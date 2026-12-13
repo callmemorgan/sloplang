@@ -40,6 +40,20 @@ python3 lab/native.py   # optional, requires GCC, G++ and GNU objcopy
 
 Generated C is an **internal kernel**. Its caller must meet the input contract and provide valid, disjoint mutable arguments. See the [lab boundary](design/lab.md) before using it.
 
+## Tokenize Slop with Slop
+
+The [tokenizer](compiler/tokenizer.slop) is written in Slop. It runs natively and can read its own source. Python and Lark still handle parsing and C generation. This is a first step toward a compiler that can build itself.
+
+With the lab dependencies installed and a C11 compiler available as `cc`, run
+
+```sh
+python3 -m bootstrap.lex --check
+python3 -m bootstrap.lex examples/mid.slop
+python3 -m unittest discover -s bootstrap -v
+```
+
+The [self-check](bootstrap/README.md) compares Slop's tokens with the initial lexer, then rebuilds the tokenizer from the Slop tokens. The two versions of the generated C must match byte for byte.
+
 ## What the full language looks like
 
 ```slop
