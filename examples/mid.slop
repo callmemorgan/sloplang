@@ -1,0 +1,4 @@
+fn mid(lo hi:u32)->u32
+  requires lo <= hi
+  ensures out == (lo+hi)/2
+= lo+(hi-lo)/2

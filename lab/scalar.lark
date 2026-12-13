@@ -1,0 +1,24 @@
+function: "fn" NAME "(" param ("," param)* ")" "->" TYPE ["requires" pred] "ensures" pred "=" body
+param: [MODE] NAME+ ":" TYPE
+MODE.2: /(?:in|mut)\b/
+TYPE.2: /(?:u32|Unit)\b/
+?body: expr | "{" assign+ "}" -> block
+assign: NAME "=" expr
+pred: comparison ("&&" comparison)*
+comparison: expr (CMP expr)+
+CMP: "==" | "!=" | ">=" | "<=" | ">" | "<"
+?expr: "if" pred "then" expr "else" expr -> branch
+     | sum
+?sum: product | sum ADD product -> binary
+?product: atom | product MUL NUMBER -> binary
+?atom: NUMBER -> number
+     | TYPE ".max" -> maximum
+     | NAME -> variable
+     | "old" "(" NAME ")" -> old
+     | "(" expr ")"
+ADD: "+" | "-"
+MUL: "*" | "/"
+NUMBER: /0|[1-9][0-9]*/
+NAME: /[a-z][a-z0-9_]*/
+%import common.WS
+%ignore WS

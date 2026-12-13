@@ -1,0 +1,7 @@
+fn transfer(mut src dst:u32,n:u32)->Unit
+  requires n <= src && dst+n <= u32.max
+  ensures src == old(src)-n && dst == old(dst)+n
+= {
+  src = src-n
+  dst = dst+n
+}

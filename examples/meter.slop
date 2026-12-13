@@ -1,0 +1,14 @@
+type Meter = {lo:i32,v:i32,hi:i32} where lo <= v <= hi
+type Cmd = Set(i32) | Shift(i32)
+
+fn apply(mut m:Meter,c:Cmd)->Result[Unit,Overflow]
+  ensures m.lo == old(m.lo) && m.hi == old(m.hi)
+  ensures is_err(out) ==> m == old(m)
+= {
+  let raw = match c {
+    Set(x) => x,
+    Shift(d) => (m.v +? d)?
+  }
+  m.v = min(m.hi,max(m.lo,raw))
+  Ok(())
+}

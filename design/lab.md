@@ -1,0 +1,62 @@
+# Scalar experiment and evaluation
+
+## What runs today
+
+Use the commands in the [README](../README.md). The [parser](../lab/scalar.lark) and [checker](../lab/slop.py) handle **one function per file**. Four positive examples and the [negative tests](../lab/test_slop.py) are the conformance set. A working C11 `cc` enables the native test. Without it that test is skipped. The tokenizer may download its two encoding tables on first run.
+
+| Supported | Boundaries |
+| --- | --- |
+| Grouped `u32` parameters, `in`, `mut`, `u32` or `Unit` result | Each argument is a distinct symbolic input. Mutable destinations are assumed disjoint. There are no call sites to check. |
+| Optional `requires`, one mandatory `ensures`, `old(name)`, `out` for value results | Contracts lift values into unbounded integers. Literals are decimal `u32` and `u32.max`. No quantifiers or external assumptions. |
+| `+`, `-`, multiplication and division by a right-hand decimal literal | Division requires a positive literal. It floors in the logic. In the body all evaluated operands must fit `u32`, so this also matches unsigned machine division. |
+| Comparisons, chains, `&&`, `if … then … else …` | Only reached operations must fit. All branches must be well formed. |
+| A single result expression or a straight-line block assigning `mut` parameters | A block returns `Unit`. The lab treats whitespace as insignificant, including between assignments. The source formatter convention is one per line. |
+
+The lab has no heap, aggregate types, calls, loops, import system, closure conversion, lifetime checker or proof cache. It cannot check [the pipeline](../examples/pipeline.slop) or [the meter](../examples/meter.slop). These examples describe the proposed language.
+
+### Reproduce a repair against a pinned source
+
+```sh
+revision=$(python3 lab/slop.py examples/mid.slop --context | python3 -c 'import json,sys; print(json.load(sys.stdin)["revision"])')
+python3 lab/slop.py examples/mid.slop --against "$revision" --body 'lo+(hi-lo)/2'
+```
+
+`--context` parses a complete file and prints its goal and source revision. This is a projection for a whole-function edit. It does not validate the body. The digest covers a lab version tag and the source text read with normalized line endings. `--against` rejects a mismatch. The lab never applies an edit, so comparing revisions is optional. A model integration should keep the revision in editor metadata. For the current midpoint file the hexadecimal digest alone costs 33 tokens in each tested encoding, more than the goal itself. No dependency closure or atomic filesystem transaction is simulated.
+
+An error goes to stderr as JSON with nonzero exit. Arithmetic sites in a replacement are relative to the candidate. Postcondition errors point to the original contract. Witnesses can differ across solver builds. The checker uses Z3's linear integer solver, seed 0 and a 100,000 resource limit per check. First query the feasibility of the input domain. Then refute violations of each range constraint and the postcondition. Unknown is a failure. `obligations` counts the latter queries, excluding feasibility.
+
+`--emit-c` runs the proof before writing C11. Inputs and output use `uint32_t`. Range proofs justify using `uint32_t` operands and `UINT32_C` literals without widening every operation. The emitter uses C conditionals for guarded branches. A pure operand of a comparison chain may be re-evaluated. `mut` becomes a writable `restrict` pointer. The foreign caller must supply live, aligned, initialized, exclusively accessible, disjoint storage and must establish `requires`. No runtime checks are inserted. The tests compile with `-O3` and execute edge cases including zero and `u32.max`. They do not prove the emitter correct or measure native performance.
+
+### Inspect the native output
+
+Run `python3 lab/native.py` with GCC, G++ and GNU objcopy. The [experiment](../lab/native.py) compares each generated kernel with the same arithmetic or updates handwritten in C++20. It extracts the nonempty `.text` section from one object per function. On x86-64 with GCC/G++ 15.2.0 and `-O3`, all four pairs had identical instruction bytes. This narrow result checks for code-generation overhead in small leaf functions. It excludes relocation metadata, callers, contract enforcement and any larger workload. Different bytes on another toolchain do not imply a slowdown.
+
+## Source measurements
+
+`python3 lab/tokens.py` encodes each of the four files separately, including the final newline, then sums the counts. It changes one spelling at a time in memory. The combined variant applies all four changes. Alternatives are text experiments, not accepted syntax aliases. Counts below use tiktoken 0.14.0.
+
+| Variant | o200k_base | cl100k_base |
+| --- | ---: | ---: |
+| As written | 180 | 185 |
+| Repeat each parameter's type and mode | 192 | 201 |
+| Abbreviate `requires` and `ensures` | 180 | 185 |
+| Use braces instead of `then` and `else` delimiters | 188 | 193 |
+| Space arithmetic operators | 197 | 202 |
+| All changes together | 217 | 226 |
+
+This tiny sample favors grouped parameters, compact arithmetic and `then`. The contract keywords tie. Keep the full words for readability. Both tokenizers come from the same family. These numbers say nothing yet about other model families, understanding, repair cost, performance or superiority over another language.
+
+## Tests that could change the design
+
+These are proposed acceptance targets. No cross-language or model benchmark has been run.
+
+1. **Generation and reading.** Freeze 150 unseen tasks in equal groups of synthesis, local repair and comprehension. Include ownership, parsing, errors, iterator code, arithmetic and state updates. Give at least three model families the same semantics, hidden tests and immutable contracts, matching tools and a language card of at most 2,000 tokens. Compare Rust with Verus and, on matched pure kernels, Dafny. Include syntax-only controls to isolate familiarity. Test whether a model correctly distinguishes a move from a read when both call sites say `f(x)`. Record first-pass parse/type/proof success, comprehension accuracy, repair turns, wall time and all prompt, diagnostic and completion tokens in each model's native tokenizer. Use a common total budget and five attempts. Charge failures the full budget. Target at least 25% lower median tokens on verified generation/repair tasks with no lower solve rate or reading accuracy. Report paired uncertainty and per-family results. If the advantage disappears, revisit the syntax and context protocol.
+2. **Proof and memory safety.** Mutate contracts, moves, overlapping places, drops, stale summaries, row labels, unproved laws and bounds. Require zero unsound admissions on at least 10,000 adversarial edits and exact agreement with clean builds. Replay proof results in a pinned environment. Compare compiled execution against an interpreter. Before claiming Rust-like guarantees, formalize preservation, progress, exclusivity, initialization, provenance and race freedom for the safe core, and audit the trusted library and foreign boundary.
+3. **Native costs.** Compare at least 20 equivalent kernels against optimized Rust and C++ on the same target with matched data, checks, arithmetic semantics, allocation strategy and optimization options. Include positive and failure paths, hot and cold caches, randomized order and repeated trials. Check results first. Report latency distributions, throughput, allocations, peak memory, binary size and build time. Target a runtime geometric mean within 5% of the faster baseline per kernel, flag regressions above 15%, and require zero heap allocations in allocation-free kernels. A throughput target is not a per-program guarantee.
+
+## Build order
+
+1. Add named calls, effect checking and explicit loan tracking. Reject a double `mut` call to `transfer`. Compare incremental verification with a clean build after a callee changes.
+2. Add sum types, matches, slices and monomorphized closures. Prove `first` and lower `sum_even` to one short-circuiting loop with zero allocation.
+3. Add owned aggregates, drops and a formal small-step model. Exercise early returns and aliasing before introducing concurrency or raw foreign storage.
+4. Run the comparative evaluations before stabilizing surface syntax or adding more abstractions.

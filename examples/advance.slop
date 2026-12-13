@@ -1,0 +1,4 @@
+fn advance(i limit:u32)->u32
+  requires i <= limit
+  ensures i <= out <= limit && out == (if i < limit then i+1 else limit)
+= if i == limit then i else i+1
