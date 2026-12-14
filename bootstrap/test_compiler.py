@@ -206,6 +206,118 @@ fn main()->Unit = {
                 self.assertFalse(result.stdout)
                 self.assertIn(b"compile ", result.stderr)
 
+    def test_forward_sum_declaration_and_constructors(self):
+        result = self.execute("""
+fn score(r:Reply)->usize = match r {
+  Pending => 0,
+  Error(e) => e.len,
+  Ok(n) => { let bonus = 1
+             n+bonus }
+}
+fn main()->Unit = {
+  let mut r = Pending
+  print_num(score(r))
+  r = reply(41)
+  print_num(score(r))
+  r = Error("oops")
+  print_num(score(r))
+  print_num(score(Pending()))
+  let Pending = 7
+  print_num(Pending)
+}
+type Reply = Ok(usize) | Error(Bytes) | Pending
+fn reply(n:usize)->Reply = Ok(n)
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"0\n42\n4\n0\n7\n")
+
+    def test_nested_match_tail_and_payload_types(self):
+        result = self.execute("""
+type Value = Byte(u8) | Flag(Bool)
+type Offset = Add(usize) | Skip
+fn convert(v:Value, offset:Offset)->usize = {
+  match v {
+    Byte(x) => match offset { Add(n) => widen(x)+n, Skip => widen(x) },
+    Flag(x) => if x then 1 else 0
+  }
+}
+fn main()->Unit = {
+  print_num(convert(Byte(255),Add(2)))
+  print_num(convert(Byte(17),Skip))
+  print_num(convert(Flag(true),Skip))
+  print_num(convert(Flag(false),Add(9)))
+}
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"257\n17\n1\n0\n")
+
+    def test_match_statement_evaluates_once_and_scopes_binders(self):
+        result = self.execute("""
+type Item = Empty | Number(usize)
+fn next_item()->Item = {
+  print_line("once")
+  Number(5)
+}
+fn main()->Unit = {
+  let mut total = 0
+  match next_item() {
+    Empty => print_line("unexpected"),
+    Number(n) => {
+      match Number(2) {
+        Number(m) => { total = n+m },
+        Empty => ()
+      }
+      print_num(n)
+    }
+  }
+  let n = 10
+  print_num(total+n)
+}
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"once\n5\n17\n")
+
+    def test_invalid_sums_and_matches_have_no_partial_c(self):
+        prefix = """type Item = Number(usize) | Empty
+type Other = Count(usize) | Missing
+fn main()->Unit = ()
+"""
+        for decl in [
+            "type Item = First | Last",
+            "type Bad = First | First",
+            "type Bad = Empty | Last",
+            "type Bad = First(Unknown) | Last",
+            "type Bad = First(Item) | Last",
+            "type Bad = First(usize,Bool) | Last",
+            "fn Number(n:usize)->usize = n",
+            "fn f()->Item = Number()",
+            "fn f()->Item = Number(1,2)",
+            "fn f()->Item = Number(true)",
+            "type Small = Byte(u8) | None\nfn f()->Small = Byte(256)",
+            "fn f()->Item = Empty(1)",
+            "fn f()->Item = Missing",
+            "fn f()->Unit = { let mut x = Empty\nx = Count(1) }",
+            "fn f()->usize = match 1 { Number(n) => n, Empty => 0 }",
+            "fn f(x:Item)->usize = match x { Number(n) => n }",
+            "fn f(x:Item)->usize = match x { Empty => 0, Empty => 1 }",
+            "fn f(x:Item)->usize = match x { Number(n) => n, Missing => 0 }",
+            "fn f(x:Item)->usize = match x { Number(n) => n, _ => 0 }",
+            "fn f(x:Item)->usize = match x { Number => 1, Empty => 0 }",
+            "fn f(x:Item)->usize = match x { Number(n) => n, Empty(m) => 0 }",
+            "fn f(x:Item)->usize = match x { Number(x) => x, Empty => 0 }",
+            "fn f(x:Item)->usize = match x { Number(n) => n, Empty => n }",
+            "fn f(x:Item)->usize = match x { Number(n) => n, Empty => false }",
+            "fn f(x:Item)->Bool = match x { Number(n) => n, Empty => 0 }",
+            "fn f(x:Item)->Unit = match x { Number(n) => { n = 1 }, Empty => () }",
+            "fn f(x:Item)->Unit = { match x { Number(n) => n, Empty => 0 }\n() }",
+            "fn f(x:Item)->Unit = { match x { Number(n) => (), Empty => () }\nprint_num(n) }",
+        ]:
+            with self.subTest(decl=decl):
+                result = self.compile(prefix + decl)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertTrue(result.stderr.strip())
+                self.assertEqual(result.stdout, b"")
+
     def test_invalid_utf8_in_strings_and_comments(self):
         for source in [b'fn main()->Unit = print_line("\xff")', b'fn main()->usize = 0 // \xc0\x80']:
             with self.subTest(source=source):

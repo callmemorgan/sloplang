@@ -110,8 +110,7 @@ fn render(mut self:Compiler,id:usize,fmt:Bytes)->Unit = {
     let first=if k=="block" then 0 else if k=="range_loop" then 3 else if k=="loop" then 2 else 1
     sequence(id,first,arity(id))
    } else if key=="T" then {
-    let t=c_type(type_of(id))
-    write(t)
+    write_type(type_of(id))
    } else if key=="i" then temp(id)
    else operand(id,widen(fmt[i])-48)
    start=i+1
@@ -138,6 +137,7 @@ fn write_expr(mut self:Compiler,id:usize)->Unit = {
   let fmt=if k=="compare" || k=="binary" then operation(id,k)
    else if k=="yes" then "true"
    else if k=="no" then "false"
+   else if k=="variable" && type_of(child(id,0))=="constructor" then "sl_$0()"
    else if k=="variable" || k=="borrow_mut" then "v_$0"
    else if k=="length" then "v_$0.len"
    else if k=="index" then "at(v_$0, $1)"
@@ -171,7 +171,8 @@ fn sequence(mut self:Compiler,id first stop:usize)->Unit = {
 
 fn write_stmt(mut self:Compiler,id:usize)->Unit = {
  let k=tag(id)
- if k=="block" then render(id,"{\n$*}\n")
+ if k=="match" then emit_match(id,"Unit")
+ else if k=="block" then render(id,"{\n$*}\n")
  else if k=="branch" then render(id,"if ($0) {\n$1} else {\n$2}\n")
  else if k=="range_loop" then render(id,
   "{\nsize_t v_$0 = $1;\nsize_t stop = $2;\nfor (; v_$0 < stop; ++v_$0) {\n$*}}\n")
@@ -194,9 +195,12 @@ fn function_body(mut self:Compiler,body:usize,result:Bytes)->Unit =
   let last=if block then arity(body)-1 else 0
   if block then sequence(body,0,last) else ()
   let tail=if block then child(body,last) else body
-  write("return ")
-  lower(tail,false)
-  write(";\n")
+  if tag(tail)=="match" then emit_match(tail,result)
+  else {
+   write("return ")
+   lower(tail,false)
+   write(";\n")
+  }
  }
 
 fn emit_variants(mut self:Compiler,id:usize)->Unit = {
@@ -216,7 +220,7 @@ fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
  let mut cursor=""
  let compiler=compiler_mode()
  write(if compiler then "static " else "static inline ")
- write(c_type(result))
+ write_type(result)
  render(id,if count==0 then " sl_$0(void" else " sl_$0(")
  let uses=!compiler && !prototype
  for pass in 0..(if uses then 2 else 1) {
@@ -229,7 +233,7 @@ fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
     if t=="mut Parser" then { cursor=arg } else ()
     if discard then write("(void)v_") else {
      if i>0 || j>0 then write(", ") else ()
-     write(c_type(t))
+     write_type(t)
      write(" v_")
     }
     write(arg)
@@ -260,7 +264,7 @@ fn functions(mut self:Compiler,prototype:Bool)->Unit = {
  for i in 0..arity(file) {
   let id=child(file,i)
   if tag(id)=="tags" then {
-   if prototype then emit_variants(id) else ()
+   if prototype && compiler_mode() then emit_variants(id) else ()
   } else if prototype && compiler_mode() && spelling(id,0)=="next_token" then ()
   else emit_function(id,prototype)
  }
@@ -273,6 +277,13 @@ fn emit_program(mut self:Compiler)->Unit = {
   write("static Token sl_next_token(Bytes, size_t);\n#include \"input.h\"\n#include \"parser_runtime.h\"\n#include \"compiler_runtime.h\"\n")
  } else ()
  write("#define SL_BYTES(s) ((Bytes){(const uint8_t *)(s), sizeof(s)-1})\n")
+ if !compiler_mode() then {
+  let file=root()
+  for i in 0..arity(file) {
+   let id=child(file,i)
+   if tag(id)=="tags" then emit_sum(id) else ()
+  }
+ } else ()
  functions(true)
  functions(false)
  if compiler then write("#include \"compile_driver.c\"\n")

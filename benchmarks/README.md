@@ -1,12 +1,14 @@
 # Slop and Python token counts
 
-Since `fff9174`, Slop's full compiler source has shrunk by **28.2–28.9%** across six encodings. Refactoring, layout, type spelling, `self` and `for` all played a part. The Python comparison grew to support both new features too.
+The tables and edit counts below record the `7c5a798` snapshot before tagged unions. Run `make benchmark` for current results.
+
+Between `fff9174` and `7c5a798`, Slop's full compiler source shrank by **28.2–28.9%** across six encodings. Refactoring, layout, type spelling, `self` and `for` all played a part. The Python comparison grew to support both new features too.
 
 ## What the language changes saved
 
 Two agents wrote [eight programs](workloads/) in the old syntax without seeing token counts. The [comparison](features.py) keeps their style and changes only the relevant code to test `self` alone, `for` alone and both together. Both compilers build each variant and we check the output. On `o200k_base`, the original 982 tokens drop to 969 with `self`, 893 with `for` and 880 with both.
 
-| Encoding | Slop at `fff9174` | Slop now | Python now | Eight originals | With both features |
+| Encoding | Slop at `fff9174` | Slop at `7c5a798` | Python at `7c5a798` | Eight originals | With both features |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | o200k_base | 12,638 | 9,028 | 5,447 | 982 | 880 |
 | cl100k_base | 12,569 | 9,026 | 5,422 | 984 | 882 |
@@ -53,4 +55,4 @@ The proof assumes plain integer inputs in the unsigned 32-bit range. Python's `t
 
 `python3 -m benchmarks.edits --check` counts one independent request per compiler function, comparing the whole file against just the definition and its direct signatures. Each request returns the existing body to hold output fixed. All 73 passed the native compiler. On `o200k_base`, median input falls from 1,685 to 154 tokens, and total input plus output falls from 145,605 to 20,592. This [control](edits.py) leaves out prompt instructions, retries, transport metadata and model runs.
 
-`python3 -m benchmarks.repairs --prompts build/prompts` writes 15 prompts to a new directory, covering one bug per compiler file in three formats (whole file, focused function and focused function with a JSON patch answer). The [replay tool](repairs.py) scores reference answers by default. Pass `--answers DIR` with `N-MODE.answer` files to score saved responses. Passing requires identical C output, which can reject equivalent implementations. The count includes only task text and answer, leaving out tooling and reasoning.
+`python3 -m benchmarks.repairs --prompts build/prompts` writes 15 prompts to a new directory, covering five seeded bugs in three formats (whole file, focused function and focused function with a JSON patch answer). The [replay tool](repairs.py) scores reference answers by default. Pass `--answers DIR` with `N-MODE.answer` files to score saved responses. Passing requires identical C output, which can reject equivalent implementations. The count includes only task text and answer, leaving out tooling and reasoning.

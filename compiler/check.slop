@@ -11,8 +11,11 @@ fn check_body(mut self:Compiler,id:usize,result:Bytes)->Unit = if result=="Unit"
   let count=arity(id)
   need(count>0,id,"missing return value")
   statements_of(id,0,count-1)
-  check(child(id,count-1),result)
- } else check(id,result)
+  check_tail(child(id,count-1),result)
+ } else check_tail(id,result)
+
+fn check_tail(mut self:Compiler,id:usize,result:Bytes)->Unit =
+ if tag(id)=="match" then check_match(id,result) else check(id,result)
 
 fn statements_of(mut self:Compiler,id start end:usize)->Unit = {
  for i in start..end { check_stmt(child(id,i)) }
@@ -53,7 +56,8 @@ fn check_stmt(mut self:Compiler,id:usize)->Unit = {
    bind(target,ty,k=="mutable",false)
    note(id,ty)
   }
- } else if k=="call" then check(id,"Unit")
+ } else if k=="match" then check_match(id,"Unit")
+ else if k=="call" then check(id,"Unit")
  else if k=="unit" then note(id,"Unit")
  else error_at(id,"unsupported statement")
 }
@@ -100,7 +104,10 @@ fn check_call(mut self:Compiler,id:usize)->Unit = {
 
 fn check_local(mut self:Compiler,id:usize,k:Bytes)->Unit = {
  let ty=local_type(spelling(id,0))
- if k=="variable" || k=="borrow_mut" then {
+ if k=="variable" && ty=="" && empty_variant(spelling(id,0)) then {
+  note(child(id,0),"constructor")
+  note(id,result_type(spelling(id,0)))
+ } else if k=="variable" || k=="borrow_mut" then {
   need(ty!="",id,"unknown local")
   let read=read_type(ty)
   need(k=="variable" || read!=ty,id,"cannot borrow mutably")

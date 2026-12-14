@@ -16,7 +16,7 @@ make check
 make run FILE=examples/factorial.slop
 ```
 
-`make check` builds the first compiler if needed, rebuilds it natively, compares the generated C byte for byte, and runs [hello](examples/hello.slop), [factorial](examples/factorial.slop) and [overlap](examples/overlap.slop). Factorial prints `3628800`. The last program finds both occurrences of `ana` in `banana`.
+`make check` builds the first compiler if needed, rebuilds it natively, compares the generated C byte for byte, and runs [hello](examples/hello.slop), [factorial](examples/factorial.slop), [overlap](examples/overlap.slop) and [reply](examples/reply.slop). Factorial prints `3628800`. Overlap finds both occurrences of `ana` in `banana`.
 
 **Upgrading an older compiler?** If your binary predates `for` or `self`, run `make bootstrap` once before `make check`.
 
@@ -31,6 +31,22 @@ cc -std=c11 -O2 -Ibootstrap build/hello.c -o build/hello
 ```
 
 Programs start with `fn main()->Unit` or `fn main()->usize`. See the [native generation card](design/card.md#native-compiler) for the executable subset. `make test` runs the full suite. `make benchmark` also measures [source size, language features and editing costs](benchmarks/README.md).
+
+## Handle every possible reply
+
+A tagged union lets a value take exactly one of several forms. Here a successful reply carries a number, a failure carries a message and a pending reply carries no data.
+
+```slop
+type Reply = Ok(usize) | Failed(Bytes) | Pending
+
+fn show(reply:Reply)->Unit = match reply {
+  Ok(n) => print_num(n),
+  Failed(message) => print_line(message),
+  Pending => print_line("waiting")
+}
+```
+
+Run `make run FILE=examples/reply.slop` to see `42`, `offline` and `waiting`. Remove the `Pending` arm and the compiler rejects the incomplete match. The [type checker](compiler/sums.slop) also prevents using `n` outside the `Ok` arm.
 
 ## Work on one function
 
@@ -119,7 +135,9 @@ Here `in` borrows a slice for the call. A statically dispatched pipeline visits 
 | Start here | What you get |
 | --- | --- |
 | [Model card](design/card.md) | A short generation prompt with examples and repair rules |
-| [Roadmap](design/roadmap.md) | Language influences, proposed features and how to test them |
+| [Roadmap](design/roadmap.md) | Priorities and what each milestone should make possible |
+| [Building Slop with Slop](design/building-slop.md) | First compiler changes, experiments and acceptance tests |
+| [Feature map](design/feature-map.md) | Longer-term language, standard library and developer tools |
 | [Language design](design/language.md) | Syntax, ownership, functional abstractions, effects and cost model |
 | [Verification and edits](design/verification.md) | Proof rules, trusted boundary, incremental checks and counterexamples |
 | [Lab and evaluation](design/lab.md) | Exact subset, reproducible measurements and tests that could change the design |

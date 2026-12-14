@@ -56,7 +56,9 @@ These are proposed acceptance targets. The [source comparisons and small edit ex
 
 ## Build order
 
-1. Add named calls, effect checking and explicit loan tracking. Reject a double `mut` call to `transfer`. Compare incremental verification with a clean build after a callee changes.
-2. Add sum types, matches, slices and monomorphized closures. Prove `first` and lower `sum_even` to one short-circuiting loop with zero allocation.
+This order concerns the verifier. See the [project roadmap](roadmap.md) for the separate compiler and tooling milestones. A feature can run in the native subset before the verifier understands it.
+
+1. Connect verification to typed source and [prove a compiler loop](building-slop.md#prove-a-real-compiler-loop). Add modular calls, effects and explicit loan tracking. Reject a double `mut` call to `transfer`. Compare incremental verification with a clean build after a callee changes.
+2. Extend proofs to sum types, matches, slices and monomorphized closures. Prove `first` and lower `sum_even` to one short-circuiting loop with zero allocation.
 3. Add owned aggregates, drops and a formal small-step model. Exercise early returns and aliasing before introducing concurrency or raw foreign storage.
 4. Run the comparative evaluations before stabilizing surface syntax or adding more abstractions.

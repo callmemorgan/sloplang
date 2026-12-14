@@ -19,7 +19,7 @@ BODY = ("Return just the entire replacement body after the definition's equals s
 PATCH = ("Return only a JSON pair [old,new] for one literal text replacement inside the function body. "
          "The old text must match exactly once.")
 
-# One local defect in each compiler file. Keep prompt text stable for replay.
+# One local defect in each of the original five compiler files. Keep prompt text stable for replay.
 CASES = (
     ("symbol", 'starts_with(src,i,"==>") then Operator(i+3)', 'starts_with(src,i,"==>") then Operator(i+2)',
      "The implication operator ==> gets split into two tokens. Each token carries its exclusive byte end."),

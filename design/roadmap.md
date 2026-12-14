@@ -1,32 +1,36 @@
-# Sloplang roadmap
+# The Sloplang roadmap
 
-These proposals build on the [language design](language.md). Neither is implemented in the native compiler yet. See the [build order](lab.md#build-order) for the verification work.
+**First, build a better way to tell whether a change worked.** Then put Slop's own type system to work inside the compiler.
 
-## TypeScript
+Take one small edit to the [worker example](../examples/reply.slop). Add `Cancelled` to `Reply`. Good tooling should flag every `match` missing a case, show the related definitions together and check that the program prints `cancelled`. We want that same workflow for changing the compiler itself.
 
-- Explore structural typing for read-only records. A function that reads a name should accept a larger record with a compatible name field.
-- Explore narrowing by tag. After testing a reply's tag, only the fields belonging to that kind of reply should be available.
-- Check that the compiler rejects access to the wrong field and that passing a larger record preserves ownership without hidden copies.
+[First engineering tasks](building-slop.md) · [Eventual feature set](feature-map.md) · [What compiles today](card.md#native-compiler)
 
-## Erlang
+## Where we are today
 
-- Explore lightweight isolated processes, typed mailboxes and supervision trees as an optional library built on the proposed owned tasks.
-- Send owned messages only. A scoped loan must never enter a mailbox.
-- Test that a supervisor can restart a failed worker while its sibling keeps running. Define what happens to queued messages and put a limit on restarts.
+Once a compatible compiler exists, Slop can build itself with a C11 toolchain. Python and Lark can supply that first build. The tagged-union draft brings exhaustive `match` to ordinary programs, though the compiler's own source still follows stricter rules.
 
-## First experiment together
+[Focus](../tools/focus.py) can check a replacement without changing a file. [The scalar lab](lab.md) proves four small programs. The native compiler still relies on runtime checks. Compiler correctness, general memory safety and matching Rust or C++ speed remain open goals.
 
-Have a worker reply with either a value or an error. Check that the caller can read the value only after establishing success. Then crash the worker before it replies. The supervisor should restart it without automatically repeating any side effects of the original request.
+## Proposed priorities
 
-## Other influences
+| Order | Deliverable | What makes it worth shipping |
+| --- | --- | --- |
+| 1 | [Reliable repair tests](building-slop.md#1-check-the-behavior-of-a-repair) and [useful errors](building-slop.md#2-give-the-model-one-actionable-error) | Catch broken fixes while accepting different valid solutions. Show the exact location and the missing case or type. |
+| 2 | [Use unions inside the compiler](building-slop.md#3-let-the-compiler-use-its-own-unions) | The checker and C generator agree on when to insert `self`. A fresh build and an upgrade emit identical final C. |
+| 3 | [A source outline tool](building-slop.md#4-ship-the-first-standalone-source-tool) | A regular Slop program reads stdin and lists functions using the compiler's tokenizer, with no special privileges or custom C wrapper. |
+| 4 | [Typed compiler data](building-slop.md#5-replace-fragile-compiler-representations) and local modules | Swapping a node ID and a byte offset fails to compile. Diagnostics name the original file in multi-file programs. |
+| 5 | [Ownership, generics and typed errors](feature-map.md#core-language-and-standard-library) | Move one growing compiler table from C into Slop. Reject stale views and conflicting writes. Clean up on early returns. |
+| 6 | [Focus written in Slop](feature-map.md#what-i-want-while-writing-slop) | Share one checked program for editing, type queries and code generation. Match a clean rebuild after each accepted edit. |
+| 7 | [A supervised test runner](feature-map.md#from-a-command-to-a-resilient-tool) | A failed worker leaves its sibling running. The caller learns which job was interrupted without blindly repeating side effects. |
 
-| Inspiration | What to explore |
-| --- | --- |
-| Rust | Ownership, borrowing and memory safety |
-| C++ and Carbon | Native performance and predictable costs |
-| Haskell | Pure functions and type classes |
-| F# | Pipelines and computation expressions |
-| Hylo | Mutable value semantics and scoped borrowing |
-| ML family | Local type inference |
+**What can move in parallel?** The outline tool needs the tokenizer and input, so it can start ahead of a full module system. Caller lookup can land in today's Focus tool before the Slop port. Begin [the first proof](building-slop.md#prove-a-real-compiler-loop) on one compiler loop while the larger type system grows.
 
-Python remains our comparison for concision. Dafny and Verus inform the verification experiments. C11 is the current compilation target.
+## How we choose features
+
+- **Model efficiency.** Count file reads, generated code, diagnostics and retries on working fixes. Charge failures to the budget. Match tool quality across languages. A shorter file alone says little about task success.
+- **Safety.** Keep tests for code that must fail. Record which facts are proved, checked at runtime, assumed or open. A reproducible compiler can reproduce the same bug.
+- **Cost.** Report allocations, copies and hidden work. Test a real compiler workload and an unrelated program on each supported target. Keep small commands independent of the solver and scheduler.
+- **Scope.** Pick a library or tool when a new language rule adds no safety or expressiveness. Run the [evaluation plan](lab.md#tests-that-could-change-the-design) before making broad claims.
+
+The [feature map](feature-map.md) links our functional language goals, TypeScript-style narrowing and read-only records, and Erlang-style fault isolation to the programs that will use them.

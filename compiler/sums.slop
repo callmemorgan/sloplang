@@ -1,0 +1,132 @@
+// Ordinary programs use nominal sums. Compiler mode keeps its private Token ABI.
+fn scalar(t:Bytes)->Bool = t=="usize" || t=="u8" || t=="Bool" || t=="Bytes"
+
+fn sum_id(in self:Compiler,t:Bytes)->usize = {
+ let mut found=0
+ if !compiler_mode() then {
+  let file=root()
+  for i in 0..arity(file) {
+   let d=child(file,i)
+   if found==0 && tag(d)=="tags" && spelling(d,0)==t then { found=d } else ()
+  }
+ } else ()
+ found
+}
+
+// Indices start at one because child zero holds the type name.
+fn variant_index(in self:Compiler,d:usize,name:Bytes)->usize = {
+ let mut index=0
+ for i in 1..arity(d) {
+  if spelling(child(d,i),0)==name then { index=i } else ()
+ }
+ index
+}
+
+fn sum_header(mut self:Compiler,d:usize)->Unit = {
+ let t=spelling(d,0)
+ need(!scalar(t) && t!="Unit" && t!="Mark" && t!="Token" && t!="Parser" && t!="Compiler",d,"reserved type name")
+ need(sum_id(t)==d,d,"duplicate type")
+ for i in 1..arity(d) {
+  let v=child(d,i)
+  need(tag(v)=="variant" && arity(v)<=2,v,"expected a variant with at most one payload")
+  register(child(v,0),t,false)
+  if arity(v)==2 then {
+   let payload=spelling(v,1)
+   need(scalar(payload),v,"expected a scalar payload")
+   parameter(payload)
+  } else ()
+ }
+}
+
+fn empty_variant(in self:Compiler,name:Bytes)->Bool = {
+ let t=result_type(name)
+ let d=sum_id(t)
+ d!=0 && arg_count(name)==0 && variant_index(d,name)!=0
+}
+
+fn check_match(mut self:Compiler,id:usize,result:Bytes)->Unit = {
+ let value=child(id,0)
+ check(value,"")
+ let d=sum_id(type_of(value))
+ need(d!=0,value,"match requires a tagged union")
+ for i in 1..arity(id) {
+  let arm=child(id,i)
+  let name=spelling(arm,0)
+  let index=variant_index(d,name)
+  need(index!=0,arm,"variant does not belong to this type")
+  for j in 1..i {
+   need(spelling(child(id,j),0)!=name,arm,"duplicate match arm")
+  }
+  let v=child(d,index)
+  need(arity(arm)==arity(v)+1,arm,"wrong number of pattern bindings")
+  let base=local_count()
+  if arity(v)==2 then bind(child(arm,1),spelling(v,1),false,false) else ()
+  check_body(child(arm,arity(v)),result)
+  rewind_locals(base)
+ }
+ need(arity(id)==arity(d),id,"non-exhaustive match")
+}
+
+// Prefix user types so even names like size_t cannot collide with C names.
+fn write_type(mut self:Compiler,t:Bytes)->Unit = {
+ if !compiler_mode() && !scalar(t) && t!="Unit" then write("ty_") else ()
+ write(c_type(t))
+}
+
+fn emit_sum(mut self:Compiler,d:usize)->Unit = {
+ let t=spelling(d,0)
+ write("typedef struct { size_t tag; union { bool empty;\n")
+ for i in 1..arity(d) {
+  let v=child(d,i)
+  if arity(v)==2 then {
+   write_type(spelling(v,1))
+   render(v," p_$0;\n")
+  } else ()
+ }
+ render(d,"} data; } ty_$0;\n")
+ for i in 1..arity(d) {
+  let v=child(d,i)
+  let payload=arity(v)==2
+  write("static inline ")
+  write_type(t)
+  render(v," sl_$0(")
+  if payload then {
+   write_type(spelling(v,1))
+   write(" x")
+  } else write("void")
+  write(") { return (")
+  write_type(t)
+  write("){.tag=")
+  digits(i,10,1)
+  if payload then render(v,",.data.p_$0=x") else ()
+  write("}; }\n")
+ }
+}
+
+// Save the value once, even when producing it has effects. Each case owns
+// a separate C block so a binding cannot leak into the next arm.
+fn emit_match(mut self:Compiler,id:usize,result:Bytes)->Unit = {
+ let value=child(id,0)
+ let t=type_of(value)
+ let d=sum_id(t)
+ write("{\n")
+ write_type(t)
+ render(id," $i = $0;\nswitch ($i.tag) {\n")
+ for i in 1..arity(id) {
+  let arm=child(id,i)
+  let index=variant_index(d,spelling(arm,0))
+  write("case ")
+  digits(index,10,1)
+  write(": {\n")
+  if arity(arm)==3 then {
+   write_type(spelling(child(d,index),1))
+   render(arm," v_$1 = ")
+   temp(id)
+   render(arm,".data.p_$0;\n(void)v_$1;\n")
+  } else ()
+  function_body(child(arm,arity(arm)-1),result)
+  if result=="Unit" then write("break;\n") else ()
+  write("}\n")
+ }
+ write("default: abort();\n}}\n")
+}

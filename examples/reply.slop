@@ -1,0 +1,13 @@
+type Reply = Ok(usize) | Failed(Bytes) | Pending
+
+fn show(reply:Reply)->Unit = match reply {
+  Ok(n) => print_num(n),
+  Failed(message) => print_line(message),
+  Pending => print_line("waiting")
+}
+
+fn main()->Unit = {
+  show(Ok(42))
+  show(Failed("offline"))
+  show(Pending)
+}

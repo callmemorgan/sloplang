@@ -59,8 +59,8 @@ fn need(mut self:Compiler,ok:Bool,id:usize,message:Bytes)->Unit =
 
 fn spelling(in self:Compiler,id index:usize)->Bytes = text(child(id,index))
 
-fn value_type(in self:Compiler,t:Bytes)->Bool = t=="usize" || t=="u8" || t=="Bool" || t=="Bytes" ||
- (compiler_mode() && (t=="Mark" || t=="Token"))
+fn value_type(in self:Compiler,t:Bytes)->Bool = scalar(t) ||
+ (compiler_mode() && (t=="Mark" || t=="Token")) || sum_id(t)!=0
 
 fn param_type(in self:Compiler,g:usize)->Bytes = {
  let mode=tag(g)
@@ -143,8 +143,12 @@ fn compile(mut self:Compiler)->Unit = {
  for pass in 0..2 {
   for i in (if tokens then 1 else 0)..arity(program) {
    let id=child(program,i)
-   need(tag(id)=="function",id,"unsupported declaration")
-   inspect(id,pass==0)
+   if !compiler_mode() && tag(id)=="tags" then {
+    if pass==0 then sum_header(id) else ()
+   } else {
+    need(tag(id)=="function",id,"unsupported declaration")
+    inspect(id,pass==0)
+   }
   }
   if pass==0 then entry_point(program) else ()
  }

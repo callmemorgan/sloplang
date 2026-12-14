@@ -68,7 +68,11 @@ check: all
 	$(NATIVE) build/overlap < build/overlap.c
 	build/overlap > build/overlap.out
 	printf '%s\n' 2 | cmp - build/overlap.out
-	@echo 'All three example programs passed.'
+	build/slopc < examples/reply.slop > build/reply.c
+	$(NATIVE) build/reply < build/reply.c
+	build/reply > build/reply.out
+	printf '%s\n' 42 offline waiting | cmp - build/reply.out
+	@echo 'All four example programs passed.'
 
 test: check
 	$(PYTHON) -m unittest discover -s bootstrap

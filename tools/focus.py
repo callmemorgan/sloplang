@@ -92,6 +92,8 @@ class Program:
         self.snapshot = self.fingerprint(self.data)
         self.declarations = declarations(compiler, self.data)
         self.functions = {}
+        self.sums = {}
+        self.constructors = {}
         self.signatures = {}
         for n, (args, result) in self.abi.items():
             receiver = "self:" if n in RECEIVERS else ""
@@ -105,9 +107,13 @@ class Program:
                 self.signatures[name] = self.data[node.start:separator(node, self.data)].decode().rstrip()
             elif node.kind == "tags":
                 result = node.children[0].text(self.data)
+                if file is not None:
+                    self.sums[result] = node.text(self.data)
                 for variant in node.children[1:]:
                     if variant.kind == "variant":
                         name = variant.children[0].text(self.data)
+                        if file is not None:
+                            self.constructors[name] = result
                         self.signatures[name] = f"{variant.text(self.data)}->{result}"
 
     def names(self):
@@ -121,14 +127,30 @@ class Program:
     def context(self, name):
         fn = self.function(name)
         dependencies = set()
+        types = set()
         stack = [fn]
         while stack:
             item = stack.pop()
             if item.kind == "call":
                 dependencies.add(item.children[0].text(self.data))
+            if self.sums and item.kind in ("call", "arm", "variable"):
+                case = item.children[0].text(self.data)
+                if case in self.constructors:
+                    types.add(self.constructors[case])
             stack.extend(item.children)
-        signatures = [self.signatures.get(dep, f"? {dep}") for dep in sorted(dependencies - {name})]
-        return "\n".join([*signatures, fn.text(self.data)]) + "\n"
+        signatures = [self.signatures.get(dep, f"? {dep}")
+                      for dep in sorted(dependencies - {name} - self.constructors.keys())]
+        context = "\n".join([*signatures, fn.text(self.data)]) + "\n"
+        # Include every case of a referenced union, even for an incomplete match.
+        if self.sums:
+            for dep in dependencies | {name}:
+                if dep in self.functions:
+                    _, params, result, *_ = self.functions[dep].children
+                    types.add(result.text(self.data))
+                    types.update(g.children[-1].text(self.data) for g in params.children if g.children)
+            types.intersection_update(self.sums)
+            context = "".join(self.sums[t] + "\n" for t in sorted(types)) + context
+        return context
 
     def body(self, name):
         fn = self.function(name)

@@ -115,19 +115,39 @@ class Parser:
         return self.take()
 
     def program(self, compiler):
-        variants, functions = [], []
+        self.compiler = compiler
+        variants, functions, sums = {}, [], {}
         if compiler:
             self.take("type")
             self.take("Token")
             self.take("=")
             while True:
-                variants.append(self.name())
+                variants[self.name()] = ("Token", SIZE)
                 self.take("(")
                 self.take("usize")
                 self.take(")")
                 if not self.accept("|"):
                     break
         while self.token.kind != "eof":
+            if not compiler and self.accept("type"):
+                name = self.name()
+                if name.text in sums or name.text in C_TYPES or name.text in ("Parser", "Compiler"):
+                    name.fail("duplicate or reserved type")
+                self.take("=")
+                cases = sums[name.text] = {}
+                while True:
+                    case = self.name()
+                    payload = None
+                    if self.accept("("):
+                        payload = self.name()
+                        if payload.text not in (SIZE, BYTE, DATA, BOOL):
+                            payload.fail("unsupported constructor payload")
+                        self.take(")")
+                    cases[case.text] = payload.text if payload else None
+                    variants[case] = (name.text, payload.text) if payload else (name.text,)
+                    if not self.accept("|"):
+                        break
+                continue
             self.take("fn")
             name = self.name()
             self.take("(")
@@ -155,7 +175,7 @@ class Parser:
             result = self.name().text
             self.take("=")
             functions.append(Function(name, params, result, self.expr()))
-        return variants, functions
+        return variants, functions, sums
 
     def block(self):
         start = self.take("{")
@@ -192,6 +212,22 @@ class Parser:
 
     def expr(self, minimum=0):
         t = self.token
+        if minimum == 0 and not self.compiler and self.accept("match"):
+            value = self.expr()
+            self.take("{")
+            arms = []
+            while True:
+                case = self.name()
+                binder = None
+                if self.accept("("):
+                    binder = self.name()
+                    self.take(")")
+                self.take("=>")
+                arms.append((case, binder, self.expr()))
+                if not self.accept(","):
+                    break
+            self.take("}")
+            return Node("match", t, (value, *arms))
         if minimum == 0 and self.accept("if"):
             test = self.expr()
             self.take("then")
@@ -285,16 +321,16 @@ INTERNAL = {
 ARITHMETIC = {"+": "add", "-": "sub", "*": "sl_mul", "/": "sl_div", "%": "sl_rem"}
 
 
-def signatures(variants, functions, compiler):
+def signatures(variants, functions, sums, compiler):
     table = STANDARD | INTERNAL if compiler else STANDARD.copy()
     receivers = {"contains", "starts_with"}
     if compiler:
         receivers.update(INTERNAL)
-    for name in variants:
+    for name, signature in variants.items():
         if name.text in table:
             name.fail("duplicate constructor")
-        table[name.text] = ("Token", SIZE)
-    values = {SIZE, BYTE, DATA, BOOL}
+        table[name.text] = signature
+    values = {SIZE, BYTE, DATA, BOOL, *sums}
     if compiler:
         values.update(("Token", "Mark"))
     params = values | ({P, MP, C, MC} if compiler else set())
@@ -322,17 +358,22 @@ def signatures(variants, functions, compiler):
     return table, receivers
 
 
+def c_type(typ):
+    return C_TYPES.get(typ, f"sum_{typ}")
+
+
 def prototype(fn):
-    typed = ", ".join(f"{C_TYPES[typ]} v_{name.text}" for name, typ in fn.params)
-    return f"static inline {C_TYPES[fn.result]} sl_{fn.name.text}({typed or 'void'})"
+    typed = ", ".join(f"{c_type(typ)} v_{name.text}" for name, typ in fn.params)
+    return f"static inline {c_type(fn.result)} sl_{fn.name.text}({typed or 'void'})"
 
 
 class Emitter:
     """Type-check a function while building its C body. No output escapes on error."""
 
-    def __init__(self, table, receivers):
+    def __init__(self, table, receivers, sums):
         self.table = table
         self.receivers = receivers
+        self.sums = sums
         self.locals = {}
         self.temps = []
 
@@ -356,7 +397,7 @@ class Emitter:
         steps, names = [], []
         for typ, code in args:
             name = f"t{len(self.temps)}"
-            self.temps.append(f"{C_TYPES[typ]} {name};")
+            self.temps.append(f"{c_type(typ)} {name};")
             steps.append(f"{name} = {code}")
             names.append(name)
         steps.append(render(*names))
@@ -391,6 +432,10 @@ class Emitter:
             escaped = "".join(f"\\{b:03o}" for b in data)
             return DATA, f'(Bytes){{(const uint8_t *)"{escaped}", {len(data)}}}'
         if op in ("local", "borrow"):
+            if op == "local" and name not in self.locals and name in self.table:
+                result, *params = self.table[name]
+                if not params and name in self.sums.get(result, {}):
+                    return self.lower(Node("call", t), wanted)
             typ, _ = self.lookup(t)
             if op == "borrow":
                 if typ not in (MP, MC):
@@ -419,6 +464,9 @@ class Emitter:
             if len(params) != len(args):
                 t.fail("wrong number of arguments")
             values = [self.expr(a, typ) for a, typ in zip(args, params)]
+            if name in self.sums.get(result, {}):
+                field = f", .data.f_{name} = {values[0][1]}" if values else ""
+                return result, f"({c_type(result)}){{.tag = tag_{name}{field}}}"
             return result, self.ordered(values, lambda *xs: f"sl_{name}({', '.join(xs)})")
         if op == "if":
             test = self.expr(args[0], BOOL)[1]
@@ -445,6 +493,8 @@ class Emitter:
 
     def statement(self, node):
         op, t, args = node.op, node.token, node.args
+        if op == "match":
+            return self.match(node, VOID)
         if op == "unit":
             return ""
         if op == "block":
@@ -480,10 +530,51 @@ class Emitter:
             if typ in (VOID, MP, MC, P, C):
                 t.fail("cannot bind Unit or a loan")
             self.bind(t, typ, op == "mutable")
-            return f"{C_TYPES[typ]} v_{t.text} = {value}; (void)v_{t.text};"
+            return f"{c_type(typ)} v_{t.text} = {value}; (void)v_{t.text};"
         if op == "call":
             return self.expr(node, VOID)[1] + ";"
         t.fail("unsupported statement")
+
+    def match(self, node, result):
+        value, *arms = node.args
+        typ, code = self.expr(value)
+        if typ not in self.sums:
+            value.token.fail("expected a tagged union")
+        remaining = self.sums[typ].copy()
+        lines = [f"{{ {c_type(typ)} subject = {code};", "switch (subject.tag) {"]
+        for case, binder, body in arms:
+            if case.text not in remaining:
+                case.fail("unknown or repeated variant")
+            payload = remaining.pop(case.text)
+            if bool(payload) != bool(binder):
+                case.fail("wrong number of pattern bindings")
+            lines.append(f"case tag_{case.text}: {{")
+            saved = self.locals.copy()
+            if binder:
+                self.bind(binder, payload)
+                var = f"v_{binder.text}"
+                lines.append(f"{c_type(payload)} {var} = subject.data.f_{case.text}; (void){var};")
+            lines.append(self.tail(body, result))
+            self.locals = saved
+            lines.append("break; }" if result == VOID else "}")
+        if remaining:
+            node.token.fail("non-exhaustive match")
+        lines.append("} }" if result == VOID else "} abort(); }")
+        return "\n".join(lines)
+
+    def tail(self, body, result):
+        if result == VOID:
+            return self.statement(body)
+        items = body.args if body.op == "block" else (body,)
+        if not items:
+            body.token.fail("missing return value")
+        lines = [self.statement(item) for item in items[:-1]]
+        last = items[-1]
+        if last.op == "match":
+            lines.append(self.match(last, result))
+        else:
+            lines.append(f"return {self.expr(last, result)[1]};")
+        return "\n".join(lines)
 
     def function(self, fn):
         lines = []
@@ -493,23 +584,21 @@ class Emitter:
         cursor = next((name.text for name, typ in fn.params if typ == MP), None)
         if cursor:
             lines.append(f"enter(v_{cursor});")
-        if fn.result == VOID:
-            lines.append(self.statement(fn.body))
-        else:
-            items = fn.body.args if fn.body.op == "block" else (fn.body,)
-            if not items:
-                fn.name.fail("missing return value")
-            lines.extend(self.statement(item) for item in items[:-1])
-            lines.append(f"return {self.expr(items[-1], fn.result)[1]};")
+        lines.append(self.tail(fn.body, fn.result))
         if cursor:
             lines.append(f"--v_{cursor}->depth;")
         return "\n".join([prototype(fn) + " {", *self.temps, *lines, "}"])
 
 
 def compile_source(data, compiler=False):
-    variants, functions = Parser(data).program(compiler)
-    table, receivers = signatures(variants, functions, compiler)
+    variants, functions, sums = Parser(data).program(compiler)
+    table, receivers = signatures(variants, functions, sums, compiler)
     output = ['#include "runtime.h"']
+    for typ, cases in sums.items():
+        tags = ", ".join(f"tag_{case}" for case in cases)
+        fields = " ".join(f"{c_type(p)} f_{case};" for case, p in cases.items() if p)
+        data_field = f" union {{ {fields} }} data;" if fields else ""
+        output.append(f"typedef struct {{ enum {{ {tags} }} tag;{data_field} }} {c_type(typ)};")
     if compiler:
         output.extend(['static inline Token sl_next_token(Bytes, size_t);',
                        '#include "input.h"', '#include "parser_runtime.h"',
@@ -521,7 +610,7 @@ def compile_source(data, compiler=False):
         if not compiler or fn.name.text != "next_token":
             output.append(prototype(fn) + ";")
     for fn in functions:
-        output.append(Emitter(table, receivers).function(fn))
+        output.append(Emitter(table, receivers, sums).function(fn))
     if compiler:
         output.append('#include "compile_driver.c"')
     elif table["main"] == (VOID,):

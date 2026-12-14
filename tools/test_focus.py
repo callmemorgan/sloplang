@@ -48,6 +48,19 @@ fn main()->Unit = print_num(bump(1))
         program.check("main", "42")
         self.assertEqual(program.data, self.file.read_bytes())
 
+    def test_match_context_keeps_unhandled_variants(self):
+        program = self.program("""type Reply = Ok(usize) | Pending
+type Color = Blue | Green
+fn get()->Reply = Pending
+fn main()->usize = match get() { Ok(n) => n }
+""")
+        context = program.context("main")
+        self.assertIn("type Reply = Ok(usize) | Pending", context)
+        self.assertNotIn("Color", context)
+        with self.assertRaisesRegex(ValueError, "non-exhaustive"):
+            program.check("main", program.body("main"))
+        program.check("main", "match get() { Ok(n) => n, Pending => 0 }")
+
     def test_replace_only_a_unique_fragment_of_the_body(self):
         program = self.program("fn main()->usize = 111+1")
         for bad in ("", "main", "1", "11", "absent"):
