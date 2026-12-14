@@ -55,4 +55,19 @@ The proof assumes plain integer inputs in the unsigned 32-bit range. Python's `t
 
 `python3 -m benchmarks.edits --check` counts one independent request per compiler function, comparing the whole file against just the definition and its direct signatures. Each request returns the existing body to hold output fixed. All 73 passed the native compiler. On `o200k_base`, median input falls from 1,685 to 154 tokens, and total input plus output falls from 145,605 to 20,592. This [control](edits.py) leaves out prompt instructions, retries, transport metadata and model runs.
 
-`python3 -m benchmarks.repairs --prompts build/prompts` writes 15 prompts to a new directory, covering five seeded bugs in three formats (whole file, focused function and focused function with a JSON patch answer). The [replay tool](repairs.py) scores reference answers by default. Pass `--answers DIR` with `N-MODE.answer` files to score saved responses. Passing requires identical C output, which can reject equivalent implementations. The count includes only task text and answer, leaving out tooling and reasoning.
+## Repair scoring and behavioral checks
+
+Run `make test-repairs` to check the scorer against known good, broken and equivalent edits. By default, `python3 -m benchmarks.repairs` compares generated C exactly and executes no candidate code. The [replay tool](repairs.py) keeps `--suite v1` as the default with the original 15 prompts and filenames. `--suite v2` appends a sixth bug in `check_match` across all three formats, for 18 prompts total.
+
+```sh
+python3 -m benchmarks.repairs --behavior --suite v2
+python3 -m benchmarks.repairs --suite v2 --prompts build/repair-v2
+```
+
+The first command runs [behavioral checks](behavior.py) on the reference answers. The second writes prompts into a new directory. Add `--answers DIR` to either scoring mode to evaluate saved `N-MODE.answer` files. For `v2`, `N` runs from `0` to `5`. The `file` and `focus` answers contain a replacement body. A `patch` answer is a JSON `[old,new]` pair. Token counts include only task text and answers.
+
+**Only use `--behavior` with reviewed, trusted answers.** It compiles and runs native code on your machine. Each distinct generated compiler is evaluated once per run in a temporary directory. On POSIX, the [runner](process.py) limits each probe command to five seconds (30 seconds for `cc`) and each output stream to 1 MiB. These limits provide no security sandbox.
+
+The probes check progress through built-ins, scanner token boundaries, pipeline precedence, receiver checks and escaped C strings. The `v2` suite also runs the [reply example](../examples/reply.slop) and checks that incomplete and duplicate matches fail with the expected diagnostics and no C output.
+
+Each compiler must pass the entire selected suite. Evaluation stops at its first failure. Exact C agreement is reported independently. For example, `j=1+next` passes the behavior checks even though it differs from the reference `j=next+1`. The stalled loop `j=next` fails. The probes cover specific regressions and cannot establish general equivalence or compiler correctness.

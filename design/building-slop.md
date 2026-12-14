@@ -1,10 +1,10 @@
 # Building Slop with Slop
 
-These are the first engineering tasks on the [roadmap](roadmap.md). The observations come from the [tagged-union draft](../compiler/sums.slop) on top of `04e7d44`. That commit alone predates the union work. The experiments used temporary files and in-memory edits. Their proposed features have not shipped.
+These are the first engineering tasks on the [roadmap](roadmap.md). The experiments used temporary files and in-memory edits on the [tagged-union compiler](../compiler/sums.slop) published in `99f6f40`. The sections below distinguish implemented checks from proposed changes.
 
 ## 1. Check the behavior of a repair
 
-**First change.** Add an opt-in behavior test for `provide` to the [repair benchmark](../benchmarks/repairs.py). Keep the current 15 prompts and answer filenames stable. Give new cases their own versioned set.
+**Implemented.** Run `make test-repairs` for the [trusted fixtures](../benchmarks/test_repairs.py). The [repair benchmark](../benchmarks/README.md#repair-scoring-and-behavioral-checks) keeps the original 15 prompts and answer filenames as `v1`. Its opt-in `--behavior` mode tests native compilers. Suite `v2` adds the match case.
 
 Use the input `fn main()->Unit = ()`. Compile three versions of the compiler with different updates to the inner loop in `provide`. Ask each version to translate the input. The broken version must report a stalled loop and emit no C. For the other two, compile the resulting C and require exit status zero and empty output.
 
@@ -26,9 +26,9 @@ I rebuilt all five deliberately broken compiler bodies in isolation. All five pa
 | `quoted_text` | A program that prints `"??="` | The C11 executable prints the three characters unchanged. The faulty version printed `#` here. |
 | `provide` | A minimal `fn main()->Unit = ()` | Registering built-ins advances beyond commas and finishes without a loop-measure failure. |
 
-- Add a sixth case from [`sums.slop`](../compiler/sums.slop). In a scratch build, removing the coverage check let a missing `Pending` compile. Both versions still ran the complete example. Check both cases.
-- Build trusted fixtures in a temporary directory with a timeout and bounded output. Checking an arbitrary patch should never execute it automatically. Make execution a separate test action with an appropriate sandbox for untrusted inputs.
-- **Done when** all broken versions fail their designated test, all reference fixes pass, and the alternate addition order passes too. A timeout, compiler crash or unrelated syntax error cannot count as a correct rejection.
+- The sixth case from [`sums.slop`](../compiler/sums.slop) weakens the coverage check so a missing `Pending` compiles. Both versions still run the complete example. Check both cases.
+- The runner builds trusted fixtures in a temporary directory with a timeout and bounded output. Checking an edit with Focus never executes it. Native scoring requires explicit opt-in and provides no sandbox for untrusted inputs.
+- The regression suite requires all broken versions to fail their designated test, all reference fixes to pass and the alternate addition order to pass too. A timeout, compiler crash or unrelated syntax error cannot count as a correct rejection.
 
 ## 2. Give the model one actionable error
 

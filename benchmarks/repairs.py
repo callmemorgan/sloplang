@@ -1,6 +1,8 @@
-"""Recreate five repairs in three formats, or score saved answers against native C."""
+"""Generate repair prompts or score answers by C identity or opt-in execution."""
 
 import argparse
+from dataclasses import dataclass
+from hashlib import sha256
 import json
 from pathlib import Path
 
@@ -39,9 +41,25 @@ CASES = (
 )
 
 
-def tasks(program):
+MATCH_CASE = (
+    "check_match", "arity(id)==arity(d)", "arity(id)<=arity(d)",
+    "A match missing a variant compiles. Require every variant exactly once. "
+    "Child zero is the subject in a match and the type name in a union declaration.",
+)
+SUITES = {"v1": CASES, "v2": (*CASES, MATCH_CASE)}
+
+
+@dataclass(frozen=True)
+class Score:
+    prompt: str
+    answer: str
+    identical: bool
+    passed: bool
+
+
+def tasks(program, suite="v1"):
     files = {name: text for name, _, text in examples(program)}
-    for i, (name, original, broken, reason) in enumerate(CASES):
+    for i, (name, original, broken, reason) in enumerate(SUITES[suite]):
         body = program.body(name)
         replacement = replace_once(body, [original, broken])
         for mode in ("file", "focus", "patch"):
@@ -52,42 +70,70 @@ def tasks(program):
             yield f"{i}-{mode}", name, mode, prompt, replacement, solution + "\n"
 
 
-def run(prompts=None, answers=None, extended=False):
+def run(prompts=None, answers=None, extended=False, *, suite="v1", behavior=False):
     program = Program.load()
     if prompts is not None:
         prompts.mkdir()
     reference = native(program.compiler, program.data, "--compiler")
+    if behavior:
+        from .behavior import check_behavior
+        probes = [case[0] for case in SUITES[suite]]
+        # All three answer formats often compile to the same candidate.
+        # Every distinct translation must pass the entire selected suite.
+        verdicts = {}
     pairs = {"file": [], "focus": [], "patch": []}
-    for key, name, mode, prompt, broken, solution in tasks(program):
+    for key, name, mode, prompt, broken, solution in tasks(program, suite):
         if prompts is not None:
             (prompts / f"{key}.txt").write_bytes(prompt.encode())
         answer = solution if answers is None else (answers / f"{key}.answer").read_bytes().decode()
         try:
             body = replace_once(broken, json.loads(answer)) if mode == "patch" else answer
-            matched = program.check(name, body, program.revision(name)) == reference
-        except ValueError:
-            matched = False
-        if not matched:
+            c = program.check(name, body, program.revision(name))
+        except ValueError as error:
+            print(f"{key} ({name}) rejected: {error}")
+            pairs[mode].append(Score(prompt, answer, False, False))
+            continue
+        matched = c == reference
+        passed = matched
+        if behavior:
+            digest = sha256(c).digest()
+            if digest not in verdicts:
+                verdicts[digest] = check_behavior(program, c, probes)
+            failure = verdicts[digest]
+            passed = failure is None
+            if failure:
+                print(f"{key} ({name}) failed {failure}")
+            elif not matched:
+                print(f"{key} ({name}) passed behavior with different C")
+        elif not matched:
             print(f"{key} ({name}) failed to reproduce the reference C")
-        pairs[mode].append((prompt, answer, matched))
+        pairs[mode].append(Score(prompt, answer, matched, passed))
     print("Saved answers" if answers else "Reference answers (no models run)")
+    if behavior:
+        print(f"Behavior {suite}: {len(probes)} probes, distinct compiler builds: {len(verdicts)}")
     for encoding, count in counters(extended).items():
         for mode, rows in pairs.items():
-            inputs = sum(count(p) for p, _, _ in rows)
-            outputs = sum(count(a) for _, a, _ in rows)
-            passed = sum(ok for _, _, ok in rows)
+            inputs = sum(count(row.prompt) for row in rows)
+            outputs = sum(count(row.answer) for row in rows)
+            exact = sum(row.identical for row in rows)
+            passed = sum(row.passed for row in rows)
+            score = f"   {passed}/{len(rows)} behavior" if behavior else ""
             print(f"{encoding} {mode:5}  {inputs:,} input + {outputs:,} output = {inputs+outputs:,} tokens"
-                  f"   {passed}/{len(rows)} identical C")
-    return all(ok for rows in pairs.values() for _, _, ok in rows)
+                  f"{score}   {exact}/{len(rows)} identical C")
+    return all(row.passed for rows in pairs.values() for row in rows)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prompts", type=Path, help="write each task to a new directory as N-MODE.txt")
     parser.add_argument("--answers", type=Path, help="score N-MODE.answer files instead of the references")
+    parser.add_argument("--suite", choices=SUITES, default="v1", help="v2 adds match coverage to the five v1 cases")
+    parser.add_argument("--behavior", action="store_true",
+                        help="compile and execute trusted repairs as native code, scoring behavior instead of C identity")
     parser.add_argument("--extended", action="store_true", help="also use four pinned external tokenizers")
     args = parser.parse_args()
     try:
-        raise SystemExit(0 if run(args.prompts, args.answers, args.extended) else 1)
+        raise SystemExit(0 if run(args.prompts, args.answers, args.extended,
+                                 suite=args.suite, behavior=args.behavior) else 1)
     except (OSError, ValueError) as error:
         parser.error(str(error))

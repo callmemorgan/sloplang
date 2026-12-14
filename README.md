@@ -30,7 +30,7 @@ cc -std=c11 -O2 -Ibootstrap build/hello.c -o build/hello
 ./build/hello
 ```
 
-Programs start with `fn main()->Unit` or `fn main()->usize`. See the [native generation card](design/card.md#native-compiler) for the executable subset. `make test` runs the full suite. `make benchmark` also measures [source size, language features and editing costs](benchmarks/README.md).
+Programs start with `fn main()->Unit` or `fn main()->usize`. See the [native generation card](design/card.md#native-compiler) for the executable subset. `make test` runs the standard suite and replay compatibility tests. `make benchmark` also measures [source size, language features and editing costs](benchmarks/README.md).
 
 ## Handle every possible reply
 
@@ -59,6 +59,8 @@ python3 -m tools.focus check_call
 ```
 
 Use `--body` for a full expression or `--body -` to read one from stdin. `--patch` reads a JSON `[old,new]` pair from stdin. The old text must appear exactly once in the body. Request a revision key with `--json` and pass it back with `--against` to reject stale edits. The native compiler rechecks the entire program through C generation. You still need tests to check its behavior.
+
+Run `make test-repairs` to exercise [behavioral repair scoring](benchmarks/README.md#repair-scoring-and-behavioral-checks) with deliberately broken, reference and equivalent compiler changes. This opt-in target builds and executes edited native compilers in temporary directories. Use it only with trusted inputs.
 
 ## Verification experiments
 

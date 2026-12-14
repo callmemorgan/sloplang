@@ -10,7 +10,7 @@ SOURCES := $(FRONT) $(sort $(filter-out $(FRONT),$(wildcard compiler/*.slop)))
 # Read C from stdin so that stage-specific filenames cannot affect the binary.
 NATIVE = $(CC) -std=c11 $(CPPFLAGS) $(CFLAGS) -Ibootstrap $(LDFLAGS) -x c - -o
 
-.PHONY: all bootstrap selfhost check test benchmark run clean ready build/compiler.slop
+.PHONY: all bootstrap selfhost check test test-repairs benchmark run clean ready build/compiler.slop
 .NOTPARALLEL:
 .DELETE_ON_ERROR:
 
@@ -78,6 +78,11 @@ test: check
 	$(PYTHON) -m unittest discover -s bootstrap
 	$(PYTHON) -m unittest discover -s lab
 	$(PYTHON) -m unittest benchmarks.test_baseline benchmarks.verified_python.test_verify tools.test_focus
+	$(PYTHON) -m unittest benchmarks.test_repairs.ReplayTests
+
+# Opt in to building and executing deliberately edited native compilers.
+test-repairs: all
+	$(PYTHON) -m unittest -v benchmarks.test_process benchmarks.test_repairs
 
 benchmark: test
 	$(PYTHON) -m benchmarks.tokens

@@ -1,6 +1,6 @@
 # The Sloplang roadmap
 
-**First, build a better way to tell whether a change worked.** Then put Slop's own type system to work inside the compiler.
+**First, check whether a repair worked.** The [behavioral tests](../benchmarks/README.md#repair-scoring-and-behavioral-checks) now cover six compiler bugs. Next, improve the errors that guide a repair and put Slop's own type system to work inside the compiler.
 
 Take one small edit to the [worker example](../examples/reply.slop). Add `Cancelled` to `Reply`. Good tooling should flag every `match` missing a case, show the related definitions together and check that the program prints `cancelled`. We want that same workflow for changing the compiler itself.
 
@@ -8,7 +8,7 @@ Take one small edit to the [worker example](../examples/reply.slop). Add `Cancel
 
 ## Where we are today
 
-Once a compatible compiler exists, Slop can build itself with a C11 toolchain. Python and Lark can supply that first build. The tagged-union draft brings exhaustive `match` to ordinary programs, though the compiler's own source still follows stricter rules.
+Once a compatible compiler exists, Slop can build itself with a C11 toolchain. Python and Lark can supply that first build. Ordinary programs support tagged unions and exhaustive `match`, though the compiler's own source still follows stricter rules.
 
 [Focus](../tools/focus.py) can check a replacement without changing a file. [The scalar lab](lab.md) proves four small programs. The native compiler still relies on runtime checks. Compiler correctness, general memory safety and matching Rust or C++ speed remain open goals.
 

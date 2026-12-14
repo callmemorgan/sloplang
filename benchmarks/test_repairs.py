@@ -1,0 +1,158 @@
+"""Keep saved answer sets compatible and test native repair scoring on trusted fixtures."""
+
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+from subprocess import CompletedProcess
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from benchmarks import behavior, repairs
+from tools.focus import Program, replace_once
+
+
+class RepairFixture(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.program = Program.load()
+        cls.v2 = list(repairs.tasks(cls.program, "v2"))
+
+    def setUp(self):
+        self.directory = Path(self.enterContext(TemporaryDirectory()))
+
+    def answers(self, cases):
+        for key, _, _, _, _, solution in cases:
+            (self.directory / f"{key}.answer").write_bytes(solution.encode())
+
+    def replay(self, **options):
+        output = StringIO()
+        # Tokenization is independent of the score. Tests should work offline.
+        with patch.object(repairs, "counters", return_value={"chars": len}), redirect_stdout(output):
+            passed = repairs.run(answers=self.directory, **options)
+        return passed, output.getvalue()
+
+
+class ReplayTests(RepairFixture):
+    def test_original_answer_set_stays_the_default(self):
+        v1 = list(repairs.tasks(self.program))
+        self.assertEqual(len(v1), 15)
+        self.assertEqual(len(self.v2), 18)
+        self.assertEqual(v1, self.v2[:15])
+        self.assertEqual([row[0] for row in v1],
+                         [f"{i}-{mode}" for i in range(5) for mode in ("file", "focus", "patch")])
+        self.answers(v1)
+        with patch.object(behavior, "check_behavior", side_effect=AssertionError("unexpected execution")):
+            passed, output = self.replay()
+            self.assertTrue(passed, output)
+            self.assertEqual(output.count("5/5 identical C"), 3)
+            (self.directory / "4-patch.answer").write_text('["j=next","j=1+next"]')
+            passed, output = self.replay()
+            self.assertFalse(passed)
+            self.assertIn("4/5 identical C", output)
+
+    def test_malformed_answers_never_reach_execution(self):
+        self.answers(self.v2)
+        (self.directory / "0-patch.answer").write_text("not json")
+        (self.directory / "1-file.answer").write_text("true")
+        (self.directory / "2-focus.answer").write_text("() fn extra()->Unit = ()")
+        with patch.object(behavior, "check_behavior", return_value=None) as evaluate:
+            passed, output = self.replay(behavior=True, suite="v2")
+        self.assertFalse(passed)
+        self.assertEqual(output.count("rejected:"), 3)
+        self.assertEqual(evaluate.call_count, 1)  # Only the repeated reference compiler.
+
+
+class BehaviorTests(RepairFixture):
+    def test_known_good_broken_and_alternate_repairs(self):
+        # Every full file answer restores the original. Leave all focused
+        # bodies broken, and use the alternative implementation for one patch.
+        self.answers(self.v2)
+        for key, _, mode, _, broken, _ in self.v2:
+            if mode == "focus":
+                (self.directory / f"{key}.answer").write_text(broken)
+        (self.directory / "4-patch.answer").write_text('["j=next","j=1+next"]')
+        passed, output = self.replay(behavior=True, suite="v2")
+        self.assertFalse(passed)
+        reasons = {
+            "symbol": "wrong token kinds or byte ends",
+            "power": "candidate parser exited 1: syntax 23 25 fn or type",
+            "check_call": "receiver type mismatch",
+            "quoted_text": r"got b'#\nA>=?7!?\n'",
+            "provide": "translate program exited 2: bootstrap failure: loop measure did not decrease",
+            "check_match": "non-exhaustive match' with exit 1, got exit 0",
+        }
+        for i, (name, *_) in enumerate(repairs.SUITES["v2"]):
+            with self.subTest(name=name):
+                prefix = f"{i}-focus ({name}) failed {name}:"
+                failures = [line for line in output.splitlines() if line.startswith(prefix)]
+                self.assertEqual(len(failures), 1, output)
+                self.assertIn(reasons[name], failures[0])
+        self.assertIn("6/6 behavior   6/6 identical C", output)
+        self.assertIn("0/6 behavior   0/6 identical C", output)
+        self.assertIn("6/6 behavior   5/6 identical C", output)
+        self.assertIn("4-patch (provide) passed behavior with different C", output)
+
+    def test_alternate_body_is_a_success_even_with_different_c(self):
+        self.answers(self.v2[:15])
+        (self.directory / "4-focus.answer").write_text(
+            self.program.body("provide").replace("j=next+1", "j=1+next"))
+        passed, output = self.replay(behavior=True)
+        self.assertTrue(passed, output)
+        self.assertIn("5/5 behavior   4/5 identical C", output)
+
+    def test_stalled_prelude_has_no_partial_output(self):
+        broken = replace_once(self.program.body("provide"), ["j=next+1", "j=next"])
+        c = self.program.check("provide", broken)
+        probes = behavior.Probes(self.directory, c, self.program)
+        result = probes.translate(b"fn main()->Unit = ()")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(result.stderr, b"bootstrap failure: loop measure did not decrease\n")
+
+    def test_superficial_fixes_still_fail(self):
+        for name, before, after, expected in [
+            ("provide", "j=next+1", "j=args.len", "wrong number of arguments"),
+            ("symbol", "Operator(i+3)", "Punct(i+3)", "wrong token kinds"),
+            ("power", 'if at("|>") then 2', 'if at("|>") then 3', "unexpected syntax tree"),
+            ("power", 'if at("|>") then 2', 'if at("|>") && line_break() then 2', "candidate parser exited 1"),
+            ("check_call", "expected==read_type(receiver)", "read_type(expected)==read_type(receiver)",
+             "receiver type mismatch' with exit 1, got exit 0"),
+            ("check_call", "expected==read_type(receiver)", 'expected=="in Parser" || expected=="in Compiler"',
+             "receiver type mismatch' with exit 1, got exit 0"),
+            ("quoted_text", "s[i]==63", "(s[i]>=62 && s[i]<=63)", "unchanged punctuation"),
+            ("check_match", "arity(id)==arity(d)", "arity(id)>=4", "non-exhaustive match"),
+        ]:
+            with self.subTest(name=name, after=after):
+                body = replace_once(self.program.body(name), [before, after])
+                c = self.program.check(name, body)
+                reason = behavior.check_behavior(self.program, c, [name])
+                self.assertIsNotNone(reason)
+                self.assertIn(expected, reason)
+
+    def test_short_octal_escape_is_allowed_before_a_non_digit(self):
+        body = replace_once(self.program.body("quoted_text"), [
+            "digits(widen(s[i]),8,3)",
+            "digits(widen(s[i]),8,if s[i]==63 && i+1<s.len && !digit(s[i+1]) then 2 else 3)",
+        ])
+        c = self.program.check("quoted_text", body)
+        self.assertIsNone(behavior.check_behavior(self.program, c, ["quoted_text"]))
+
+    def test_rejection_checks_reason_span_status_and_empty_stdout(self):
+        diagnostic = b"compile 0 1 type mismatch\n"
+        for status, stdout, stderr in [
+            (1, b"", b"syntax 0 1 type mismatch\n"),
+            (1, b"", b"compile 1 2 type mismatch\n"),
+            (1, b"", b"compile 0 1 unknown local\n"),
+            (1, b"partial C", diagnostic),
+            (0, b"", diagnostic),
+            (-11, b"", diagnostic),
+        ]:
+            with self.subTest(status=status, stderr=stderr), self.assertRaises(behavior.Failure):
+                behavior._reject(CompletedProcess([], status, stdout, stderr),
+                                 "compile", b"x", b"x", "type mismatch")
+
+    def test_limits_are_failures(self):
+        with patch.object(behavior, "run", side_effect=behavior.ProcessLimit("timeout")):
+            self.assertEqual(behavior.check_behavior(self.program, b"", ["check_match"]),
+                             "candidate: timeout")
