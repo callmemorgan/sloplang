@@ -2,7 +2,37 @@
 
 # Sloplang
 
-A language design for models that write, read and repair systems code. The unit of work is **one expression against a fixed contract**. A model can replace the expression, get a counterexample and try again without regenerating the function or editing the goal.
+**Slop can compile itself.** The [tokenizer](compiler/tokenizer.slop), [parser](compiler/parser.slop), [signature pass](compiler/compile.slop), [type checker](compiler/check.slop) and [C generator](compiler/emit.slop) are all written in Slop. A C11 runtime handles storage, I/O and bounds checks. The system C compiler optimizes and links the result.
+
+## Build and run
+
+On a fresh checkout, use GNU Make, a C11 compiler named `cc`, Python 3.11+ and Lark. The following commands install the extra dependencies for the tests and benchmarks too.
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install -r lab/requirements.txt
+make check
+make run FILE=examples/factorial.slop
+```
+
+`make check` builds the first compiler, rebuilds it natively, compares the generated C byte for byte, and runs [hello](examples/hello.slop) and [factorial](examples/factorial.slop). The latter prints `3628800`.
+
+Once you have `build/slopc`, run **`make selfhost`** without Python. A fresh checkout can also use an existing compatible binary with `make check SLOPC=/absolute/path/to/slopc`. See [how the bootstrap works](bootstrap/README.md#self-hosting) for the full sequence.
+
+Compile a program directly with
+
+```sh
+build/slopc < examples/hello.slop > build/hello.c
+cc -std=c11 -O2 -Ibootstrap build/hello.c -o build/hello
+./build/hello
+```
+
+Programs start with `fn main()->Unit` or `fn main()->usize`. The executable subset supports `Bool`, `usize`, `u8`, `Bytes`, shared byte slices, calls, conditionals, loops and printing. `make test` runs the full suite. `make benchmark` also reports [token counts for Slop and Python](benchmarks/README.md).
+
+## Verification experiments
+
+The broader 0.1 design aims to make it cheap for a model to replace one expression against a fixed contract. The native compiler uses runtime checks and rejects contracts it cannot enforce. The separate scalar lab proves four examples using Z3.
 
 ```slop
 fn mid(lo hi:u32)->u32
@@ -13,16 +43,13 @@ fn mid(lo hi:u32)->u32
 
 The specification adds mathematical integers. The body adds machine integers. Returning `(lo+hi)/2` can overflow. Returning `lo` is safe but wrong. The expression above proves both safety and the exact rounded result for every ordered pair of `u32` inputs.
 
-**Status** — draft 0.1 with an executable experiment. Four scalar programs can be verified and emitted as C11. The ownership checker, functional language, optimizer and model editing service are proposals. Rust-level safety and native performance are goals to test.
+The compiler itself has no formal correctness proof. The general ownership checker and functional abstractions remain proposals. Rust-level safety and native performance are goals to test.
 
 ## Try a repair
 
-From the repo root with Python 3.11+, create a virtual environment and install the [lab dependencies](lab/requirements.txt). The verifier uses Lark and Z3. Only the token experiment needs tiktoken.
+With the virtual environment active, try three candidate expressions.
 
 ```sh
-python3 -m venv .venv
-source .venv/bin/activate
-python3 -m pip install -r lab/requirements.txt
 python3 lab/slop.py examples/mid.slop --context
 python3 lab/slop.py examples/mid.slop --body '(lo+hi)/2'
 python3 lab/slop.py examples/mid.slop --body 'lo'
@@ -42,7 +69,7 @@ Generated C is an **internal kernel**. Its caller must meet the input contract a
 
 ## Tokenize Slop with Slop
 
-The [tokenizer](compiler/tokenizer.slop) is written in Slop. It runs natively and can read its own source. Python and Lark still handle parsing and C generation. This is a first step toward a compiler that can build itself.
+The [tokenizer](compiler/tokenizer.slop) is written in Slop. It runs natively and can read its own source.
 
 With the lab dependencies installed and a C11 compiler available as `cc`, run
 
@@ -53,6 +80,17 @@ python3 -m unittest discover -s bootstrap -v
 ```
 
 The [self-check](bootstrap/README.md) compares Slop's tokens with the initial lexer, then rebuilds the tokenizer from the Slop tokens. The two versions of the generated C must match byte for byte.
+
+## Parse Slop with Slop
+
+The [parser](compiler/parser.slop) uses the Slop tokenizer to build syntax trees. It parses its own source, the tokenizer and the design examples, including contracts, generic types, pipelines, lambdas and simple match arms.
+
+```sh
+python3 -m bootstrap.parse --check
+python3 -m bootstrap.parse examples/mid.slop
+```
+
+The [parser check](bootstrap/README.md#parser-bootstrap) compares Slop's trees and the C generated from them with the original bootstrap build. That diagnostic tool uses the Python seed as a reference. The native compiler runs these passes in Slop. The parser accepts more syntax than the code generator can compile.
 
 ## What the full language looks like
 

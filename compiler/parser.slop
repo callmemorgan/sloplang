@@ -1,0 +1,429 @@
+// mark snapshots the next byte and the tree stack. finish wraps the
+// children produced since that mark. Only leaf keeps a token's spelling.
+fn expect(mut p:Parser,in text:[u8])->Unit
+= if at(p,text) then advance(mut p) else fail(mut p,text)
+
+fn identifier(mut p:Parser)->Unit
+= if kind(p,"Name") then leaf(mut p,"NAME") else fail(mut p,"identifier")
+
+fn parse(mut p:Parser)->Unit
+= {
+  let m = mark(p)
+  if kind(p,"Eof") then fail(mut p,"declaration") else ()
+  while !kind(p,"Eof") decreases remaining(p) {
+    if at(p,"type") then parse_type(mut p)
+    else if at(p,"fn") then function(mut p)
+    else fail(mut p,"fn or type")
+  }
+  finish(mut p,m,"start")
+}
+
+fn parse_type(mut p:Parser)->Unit
+= {
+  let m = mark(p)
+  advance(mut p)
+  identifier(mut p)
+  generics(mut p)
+  expect(mut p,"=")
+  if at(p,"{") then {
+    advance(mut p)
+    field(mut p)
+    while at(p,",") decreases remaining(p) {
+      advance(mut p)
+      field(mut p)
+    }
+    expect(mut p,"}")
+    if at(p,"where") then {
+      let rule = mark(p)
+      advance(mut p)
+      expression(mut p)
+      finish(mut p,rule,"where")
+    } else ()
+    finish(mut p,m,"record")
+  } else {
+    variant(mut p)
+    while at(p,"|") decreases remaining(p) {
+      advance(mut p)
+      variant(mut p)
+    }
+    finish(mut p,m,"tags")
+  }
+}
+
+fn field(mut p:Parser)->Unit
+= {
+  let m = mark(p)
+  identifier(mut p)
+  expect(mut p,":")
+  type_ref(mut p)
+  finish(mut p,m,"field_decl")
+}
+
+fn variant(mut p:Parser)->Unit
+= {
+  let m = mark(p)
+  identifier(mut p)
+  if at(p,"(") then {
+    advance(mut p)
+    type_list(mut p)
+    expect(mut p,")")
+  } else ()
+  finish(mut p,m,"variant")
+}
+
+fn type_list(mut p:Parser)->Unit
+= {
+  type_ref(mut p)
+  while at(p,",") decreases remaining(p) {
+    advance(mut p)
+    type_ref(mut p)
+  }
+}
+
+fn type_ref(mut p:Parser)->Unit
+= {
+  let m = mark(p)
+  identifier(mut p)
+  if at(p,"[") then {
+    advance(mut p)
+    type_list(mut p)
+    expect(mut p,"]")
+    finish(mut p,m,"type_apply")
+  } else ()
+}
+
+fn generics(mut p:Parser)->Unit
+= if at(p,"[") then {
+    let m = mark(p)
+    advance(mut p)
+    generic(mut p)
+    while at(p,",") decreases remaining(p) {
+      advance(mut p)
+      generic(mut p)
+    }
+    expect(mut p,"]")
+    finish(mut p,m,"generics")
+  } else ()
+
+fn generic(mut p:Parser)->Unit
+= {
+  let m = mark(p)
+  identifier(mut p)
+  if at(p,":") then {
+    advance(mut p)
+    type_ref(mut p)
+    while at(p,"+") decreases remaining(p) {
+      advance(mut p)
+      type_ref(mut p)
+    }
+  } else ()
+  finish(mut p,m,"generic")
+}
+
+fn function(mut p:Parser)->Unit
+= {
+  let m = mark(p)
+  advance(mut p)
+  identifier(mut p)
+  generics(mut p)
+  expect(mut p,"(")
+  parameters(mut p)
+  expect(mut p,")")
+  expect(mut p,"->")
+  type_ref(mut p)
+  while at(p,"requires") || at(p,"ensures") || at(p,"decreases") decreases remaining(p) {
+    clause(mut p)
+  }
+  expect(mut p,"=")
+  expression(mut p)
+  finish(mut p,m,"function")
+}
+
+fn clause(mut p:Parser)->Unit
+= {
+  let m = mark(p)
+  let tag = if at(p,"requires") then "requires" else if at(p,"ensures") then "ensures" else "decreases"
+  advance(mut p)
+  expression(mut p)
+  finish(mut p,m,tag)
+}
+
+fn parameters(mut p:Parser)->Unit
+= {
+  let m = mark(p)
+  if !at(p,")") then {
+    group(mut p)
+    while at(p,",") decreases remaining(p) {
+      advance(mut p)
+      group(mut p)
+    }
+  } else ()
+  finish(mut p,m,"params")
+}
+
+fn group(mut p:Parser)->Unit
+= {
+  let m = mark(p)
+  let shared = at(p,"in")
+  let exclusive = at(p,"mut")
+  if shared || exclusive then advance(mut p) else ()
+  identifier(mut p)
+  while kind(p,"Name") decreases remaining(p) {
+    identifier(mut p)
+  }
+  expect(mut p,":")
+  if (shared || exclusive) && at(p,"[") then {
+    advance(mut p)
+    type_ref(mut p)
+    expect(mut p,"]")
+    let tag = if shared then "borrowed" else "exclusive_slice"
+    finish(mut p,m,tag)
+  } else {
+    type_ref(mut p)
+    let tag = if shared then "shared" else if exclusive then "exclusive" else "values"
+    finish(mut p,m,tag)
+  }
+}
+
+// A loop has a flat statement list in the seed tree. Other blocks
+// get their own node, keeping the final expression in the last slot.
+fn statements(mut p:Parser)->Unit
+= {
+  expect(mut p,"{")
+  let outer = wrapped(p)
+  set_wrap(mut p,false)
+  while !at(p,"}") decreases remaining(p) {
+    if kind(p,"Eof") then fail(mut p,"}") else ()
+    statement(mut p)
+    if !at(p,"}") && !kind(p,"Eof") && !line_break(p) then fail(mut p,"newline or }") else ()
+  }
+  advance(mut p)
+  set_wrap(mut p,outer)
+}
+
+fn statement(mut p:Parser)->Unit
+= {
+  let m = mark(p)
+  if at(p,"let") then {
+    advance(mut p)
+    let writable = at(p,"mut")
+    if writable then advance(mut p) else ()
+    identifier(mut p)
+    expect(mut p,"=")
+    expression(mut p)
+    let tag = if writable then "mutable" else "bind"
+    finish(mut p,m,tag)
+  } else if at(p,"while") then {
+    advance(mut p)
+    expression(mut p)
+    while at(p,"invariant") decreases remaining(p) {
+      let inv = mark(p)
+      advance(mut p)
+      expression(mut p)
+      finish(mut p,inv,"invariant")
+    }
+    expect(mut p,"decreases")
+    expression(mut p)
+    statements(mut p)
+    finish(mut p,m,"loop")
+  } else if kind(p,"Name") && ahead(p,"=") then {
+    identifier(mut p)
+    advance(mut p)
+    expression(mut p)
+    finish(mut p,m,"assign")
+  } else {
+    expression(mut p)
+    if at(p,"=") && !line_break(p) then {
+      if !last_is(p,"field") && !last_is(p,"index") then fail(mut p,"writable place") else ()
+      advance(mut p)
+      expression(mut p)
+      finish(mut p,m,"store")
+    } else ()
+  }
+}
+
+fn expression(mut p:Parser)->Unit
+= if at(p,"if") then {
+    let m = mark(p)
+    advance(mut p)
+    expression(mut p)
+    expect(mut p,"then")
+    expression(mut p)
+    expect(mut p,"else")
+    expression(mut p)
+    finish(mut p,m,"branch")
+  } else if at(p,"match") then {
+    let m = mark(p)
+    advance(mut p)
+    expression(mut p)
+    expect(mut p,"{")
+    arm(mut p)
+    while at(p,",") decreases remaining(p) {
+      advance(mut p)
+      arm(mut p)
+    }
+    expect(mut p,"}")
+    finish(mut p,m,"match")
+  } else if at(p,"|") then {
+    let m = mark(p)
+    advance(mut p)
+    identifier(mut p)
+    while kind(p,"Name") decreases remaining(p) {
+      identifier(mut p)
+    }
+    expect(mut p,"|")
+    expression(mut p)
+    finish(mut p,m,"lambda")
+  } else infix(mut p,0)
+
+fn arm(mut p:Parser)->Unit
+= {
+  let m = mark(p)
+  identifier(mut p)
+  if at(p,"(") then {
+    advance(mut p)
+    identifier(mut p)
+    while at(p,",") decreases remaining(p) {
+      advance(mut p)
+      identifier(mut p)
+    }
+    expect(mut p,")")
+  } else ()
+  expect(mut p,"=>")
+  expression(mut p)
+  finish(mut p,m,"arm")
+}
+
+// Larger numbers bind more tightly. A leading pipe can continue a line.
+fn power(in p:Parser)->usize
+= if at(p,"|>") then 2
+  else if line_break(p) then 0
+  else if at(p,"==>") then 1
+  else if at(p,"||") then 3
+  else if at(p,"&&") then 4
+  else if at(p,"<") || at(p,"<=") || at(p,"==") || at(p,"!=") || at(p,">=") || at(p,">") then 5
+  else if at(p,"+") || at(p,"-") || at(p,"+?") || at(p,"-?") ||
+          at(p,"+%") || at(p,"-%") || at(p,"+|") || at(p,"-|") then 6
+  else if at(p,"*") || at(p,"/") || at(p,"%") || at(p,"*?") || at(p,"*%") || at(p,"*|") then 7
+  else 0
+
+// Preserve the seed node names. Other operators keep their spelling.
+fn infix(mut p:Parser,limit:usize)->Unit
+= {
+  let m = mark(p)
+  prefix(mut p)
+  while power(p) > limit decreases remaining(p) {
+    let level = power(p)
+    if level == 5 then {
+      // A chain has one copy of each operand, including its middle terms.
+      while power(p) == 5 decreases remaining(p) {
+        leaf(mut p,"CMP")
+        infix(mut p,5)
+      }
+      finish(mut p,m,"compare")
+    } else {
+      let tag = if at(p,"+") then "add" else if at(p,"-") then "sub"
+                else if at(p,"&&") then "both" else if at(p,"||") then "either" else "binary"
+      if tag == "binary" then leaf(mut p,"OP") else advance(mut p)
+      infix(mut p,if level == 1 then 0 else level)
+      finish(mut p,m,tag)
+    }
+  }
+}
+
+fn prefix(mut p:Parser)->Unit
+= {
+  let m = mark(p)
+  if at(p,"!") || at(p,"-") then {
+    let tag = if at(p,"!") then "negate" else "minus"
+    advance(mut p)
+    prefix(mut p)
+    finish(mut p,m,tag)
+  } else {
+    atom(mut p)
+    while at(p,"?") && !line_break(p) decreases remaining(p) {
+      advance(mut p)
+      finish(mut p,m,"try")
+    }
+  }
+}
+
+// Parentheses and brackets allow newlines before an operator.
+fn grouped(mut p:Parser)->Unit
+= {
+  let outer = wrapped(p)
+  set_wrap(mut p,true)
+  expression(mut p)
+  set_wrap(mut p,outer)
+}
+
+fn atom(mut p:Parser)->Unit
+= {
+  let m = mark(p)
+  if at(p,"(") then {
+    advance(mut p)
+    if at(p,")") then {
+      advance(mut p)
+      finish(mut p,m,"unit")
+    } else {
+      grouped(mut p)
+      expect(mut p,")")
+    }
+  } else if at(p,"{") then {
+    statements(mut p)
+    finish(mut p,m,"block")
+  } else if kind(p,"Name") || at(p,"old") || at(p,"out") then named(mut p)
+  else if kind(p,"Integer") then {
+    leaf(mut p,"NUMBER")
+    finish(mut p,m,"number")
+  } else if kind(p,"StringLit") then {
+    leaf(mut p,"STRING")
+    finish(mut p,m,"string")
+  } else if at(p,"true") || at(p,"false") then {
+    let tag = if at(p,"true") then "yes" else "no"
+    advance(mut p)
+    finish(mut p,m,tag)
+  } else fail(mut p,"expression")
+}
+
+fn named(mut p:Parser)->Unit
+= {
+  let m = mark(p)
+  leaf(mut p,"NAME")
+  if at(p,"(") && !line_break(p) then {
+    advance(mut p)
+    if !at(p,")") then {
+      argument(mut p)
+      while at(p,",") decreases remaining(p) {
+        advance(mut p)
+        argument(mut p)
+      }
+    } else ()
+    expect(mut p,")")
+    finish(mut p,m,"call")
+  } else if at(p,"[") && !line_break(p) then {
+    advance(mut p)
+    grouped(mut p)
+    let range = at(p,"..")
+    if range then {
+      advance(mut p)
+      grouped(mut p)
+    } else ()
+    expect(mut p,"]")
+    let tag = if range then "slice" else "index"
+    finish(mut p,m,tag)
+  } else if at(p,".") && !line_break(p) then {
+    advance(mut p)
+    let tag = if at(p,"len") then "length" else "field"
+    identifier(mut p)
+    finish(mut p,m,tag)
+  } else finish(mut p,m,"variable")
+}
+
+fn argument(mut p:Parser)->Unit
+= if at(p,"mut") then {
+    let m = mark(p)
+    advance(mut p)
+    identifier(mut p)
+    finish(mut p,m,"borrow_mut")
+  } else grouped(mut p)

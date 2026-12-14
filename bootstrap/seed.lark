@@ -1,17 +1,19 @@
-// Only the expression and loop subset used by the scanner.
+// Only the subset used to build the tokenizer and parser.
 start: tags function+
 tags: "type" NAME "=" variant ("|" variant)*
 variant: NAME "(" NAME ")"
-function: "fn" NAME "(" params ")" "->" NAME "=" body
+function: "fn" NAME "(" params ")" "->" NAME "=" expr
 params: group ("," group)*
 group: "in" NAME ":" "[" NAME "]" -> borrowed
-     | NAME+ ":" NAME             -> values
-?body: "{" statement* expr "}"     -> block
-     | expr
+     | "in" NAME ":" NAME          -> shared
+     | "mut" NAME+ ":" NAME        -> exclusive
+     | NAME+ ":" NAME              -> values
+block: "{" statement+ "}"
 ?statement: "let" NAME "=" expr          -> bind
           | "let" "mut" NAME "=" expr    -> mutable
           | NAME "=" expr                -> assign
           | "while" expr "decreases" expr "{" statement+ "}" -> loop
+          | expr
 
 ?expr: "if" expr "then" expr "else" expr -> branch
      | disjunction
@@ -22,15 +24,19 @@ CMP: "==" | "!=" | "<" | ">" | "<=" | ">="
 ?sum: atom | sum "+" atom -> add | sum "-" atom -> sub
 ?atom: "!" atom -> negate
      | "(" expr ")"
+     | "(" ")" -> unit
+     | block
      | "true" -> yes
      | "false" -> no
      | NAME "." NAME -> length
      | NAME "[" expr "]" -> index
      | NAME "[" expr ".." expr "]" -> slice
-     | NAME "(" expr ("," expr)* ")" -> call
+     | NAME "(" arg ("," arg)* ")" -> call
      | NAME -> variable
      | NUMBER -> number
      | STRING -> string
+?arg: "mut" NAME -> borrow_mut
+    | expr
 NAME: /[A-Za-z_][A-Za-z_0-9]*/
 NUMBER: /[0-9]+/
 STRING: /"([^"\\\r\n]|\\["\\nrt])*"/

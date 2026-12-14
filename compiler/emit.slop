@@ -1,0 +1,415 @@
+// C11 backend. The checker resolves signatures and annotates expressions
+// before this pass. Only identifiers, digits and checked operators pass
+// directly from the source to C.
+fn c_type(in t:[u8])->Bytes
+= if t == "usize" then "size_t"
+  else if t == "u8" then "uint8_t"
+  else if t == "Bool" then "bool"
+  else if t == "Unit" then "void"
+  else if t == "Bytes" then "Bytes"
+  else if t == "Token" then "Token"
+  else if t == "Mark" then "Mark"
+  else if t == "in Parser" then "const Parser *"
+  else if t == "mut Parser" then "Parser *"
+  else if t == "in Compiler" then "const Compiler *"
+  else if t == "mut Compiler" then "Compiler *"
+  else ""
+
+fn emit_name(mut c:Compiler,id:usize)->Unit
+= {
+  let name = text(c,id)
+  write(mut c,name)
+}
+
+fn emit_local(mut c:Compiler,id:usize)->Unit
+= {
+  let name = child(c,id,0)
+  write(mut c,"v_")
+  emit_name(mut c,name)
+}
+
+fn emit_number(mut c:Compiler,in digits:[u8])->Unit
+= {
+  // Leading zeroes would make C read a decimal as octal.
+  let mut i = 0
+  while i+1 < digits.len && digits[i] == 48 decreases digits.len-i {
+    i = i+1
+  }
+  write(mut c,"((size_t)")
+  write(mut c,digits[i..digits.len])
+  write(mut c,")")
+}
+
+fn emit_octal(mut c:Compiler,n:usize)->Unit
+= {
+  let digits = "01234567"
+  let a = div(n,64)
+  let b = rem(div(n,8),8)
+  let d = rem(n,8)
+  write(mut c,"\\")
+  write(mut c,digits[a..a+1])
+  write(mut c,digits[b..b+1])
+  write(mut c,digits[d..d+1])
+}
+
+fn emit_string(mut c:Compiler,in s:[u8])->Unit
+= {
+  // Valid Slop escapes also work in C. Use fixed-width octal for raw
+  // control bytes, UTF-8 and '?' to avoid C trigraph substitution.
+  write(mut c,"SL_BYTES(")
+  let mut i = 0
+  while i < s.len decreases s.len-i {
+    if s[i] < 32 || s[i] >= 127 || s[i] == 63 then emit_octal(mut c,widen(s[i]))
+    else write(mut c,s[i..i+1])
+    i = i+1
+  }
+  write(mut c,")")
+}
+
+// C leaves argument evaluation order unspecified. Save eager operands
+// before the final one, except reads and literals that cannot fail or
+// produce effects. Child nodes have unique ids within this function.
+fn save_operand(in c:Compiler,id i:usize)->Bool
+= {
+  let k = tag(c,id)
+  let left = i == 0 && (k == "add" || k == "sub" || k == "binary" || k == "compare")
+  let arg = i > 0 && i+1 < arity(c,id) && (k == "call" || k == "slice")
+  let t = tag(c,child(c,id,i))
+  (left || arg) && t != "variable" && t != "borrow_mut" && t != "length" &&
+    t != "number" && t != "string" && t != "yes" && t != "no"
+}
+
+fn emit_decimal(mut c:Compiler,n:usize)->Unit
+= {
+  if n >= 10 then emit_decimal(mut c,div(n,10)) else ()
+  let digits = "0123456789"
+  let i = rem(n,10)
+  write(mut c,digits[i..i+1])
+}
+
+fn emit_temp(mut c:Compiler,id:usize)->Unit
+= {
+  write(mut c,"t_")
+  emit_decimal(mut c,id)
+}
+
+fn emit_declarations(mut c:Compiler,id:usize)->Unit
+= {
+  let count = arity(c,id)
+  let mut i = 0
+  while i < count decreases count-i {
+    let n = child(c,id,i)
+    if save_operand(c,id,i) then {
+      let t = c_type(type_of(c,n))
+      write(mut c,t)
+      write(mut c," ")
+      emit_temp(mut c,n)
+      write(mut c,";\n")
+    } else ()
+    emit_declarations(mut c,n)
+    i = i+1
+  }
+}
+
+fn emit_operand(mut c:Compiler,id i:usize)->Unit
+= {
+  let n = child(c,id,i)
+  if save_operand(c,id,i) then emit_temp(mut c,n) else emit_expr(mut c,n)
+}
+
+fn emit_arguments(mut c:Compiler,id:usize)->Unit
+= {
+  let count = arity(c,id)
+  let mut i = 1
+  while i < count decreases count-i {
+    write(mut c,if i > 1 then ", " else "")
+    emit_operand(mut c,id,i)
+    i = i+1
+  }
+  write(mut c,")")
+}
+
+fn emit_compare(mut c:Compiler,id:usize)->Unit
+= {
+  let left = child(c,id,0)
+  let op = text(c,child(c,id,1))
+  let bytes = type_of(c,left) == "Bytes"
+  write(mut c,if !bytes then "(" else if op == "==" then "equal(" else "!equal(")
+  emit_operand(mut c,id,0)
+  write(mut c,if bytes then ", " else op)
+  emit_operand(mut c,id,2)
+  write(mut c,")")
+}
+
+fn emit_expr(mut c:Compiler,id:usize)->Unit
+= {
+  // Assign at the point of use, inside any surrounding conditional,
+  // short-circuit operator or loop test. Only the declarations move.
+  let count = arity(c,id)
+  let mut saved = false
+  let mut i = 0
+  while i < count decreases count-i {
+    if save_operand(c,id,i) then {
+      if !saved then write(mut c,"(") else ()
+      saved = true
+      let n = child(c,id,i)
+      emit_temp(mut c,n)
+      write(mut c," = ")
+      emit_expr(mut c,n)
+      write(mut c,", ")
+    } else ()
+    i = i+1
+  }
+  emit_value(mut c,id)
+  if saved then write(mut c,")") else ()
+}
+
+fn emit_value(mut c:Compiler,id:usize)->Unit
+= {
+  let k = tag(c,id)
+  if k == "yes" || k == "no" then write(mut c,if k == "yes" then "true" else "false")
+  else if k == "number" || k == "string" then {
+    let literal = text(c,child(c,id,0))
+    if k == "number" then emit_number(mut c,literal) else emit_string(mut c,literal)
+  } else if k == "variable" || k == "borrow_mut" then emit_local(mut c,id)
+  else if k == "length" then {
+    emit_local(mut c,id)
+    write(mut c,".len")
+  } else if k == "index" || k == "slice" then {
+    write(mut c,if k == "index" then "at(" else "slice(")
+    emit_local(mut c,id)
+    write(mut c,", ")
+    emit_arguments(mut c,id)
+  } else if k == "call" then {
+    let callee = child(c,id,0)
+    write(mut c,"sl_")
+    emit_name(mut c,callee)
+    write(mut c,"(")
+    emit_arguments(mut c,id)
+  } else if k == "branch" then {
+    write(mut c,"(")
+    emit_operand(mut c,id,0)
+    write(mut c," ? ")
+    emit_operand(mut c,id,1)
+    write(mut c," : ")
+    emit_operand(mut c,id,2)
+    write(mut c,")")
+  } else if k == "negate" then {
+    write(mut c,"(!")
+    emit_operand(mut c,id,0)
+    write(mut c,")")
+  } else if k == "either" || k == "both" then {
+    write(mut c,"(")
+    emit_operand(mut c,id,0)
+    write(mut c,if k == "either" then " || " else " && ")
+    emit_operand(mut c,id,1)
+    write(mut c,")")
+  } else if k == "compare" then emit_compare(mut c,id)
+  else if k == "add" || k == "sub" then {
+    write(mut c,if k == "add" then "add(" else "sub(")
+    emit_operand(mut c,id,0)
+    write(mut c,", ")
+    emit_operand(mut c,id,1)
+    write(mut c,")")
+  } else if k == "binary" then {
+    let op = text(c,child(c,id,1))
+    write(mut c,if op == "*" then "sl_mul(" else if op == "/" then "sl_div(" else "sl_rem(")
+    emit_operand(mut c,id,0)
+    write(mut c,", ")
+    emit_operand(mut c,id,2)
+    write(mut c,")")
+  } else error_at(mut c,id,"cannot emit expression")
+}
+
+fn emit_statements(mut c:Compiler,id first stop:usize)->Unit
+= {
+  let mut i = first
+  while i < stop decreases stop-i {
+    let n = child(c,id,i)
+    emit_statement(mut c,n)
+    i = i+1
+  }
+}
+
+fn emit_statement(mut c:Compiler,id:usize)->Unit
+= {
+  let k = tag(c,id)
+  if k == "block" then {
+    let end = arity(c,id)
+    write(mut c,"{\n")
+    emit_statements(mut c,id,0,end)
+    write(mut c,"}\n")
+  } else if k == "branch" then {
+    let yes = child(c,id,1)
+    let no = child(c,id,2)
+    write(mut c,"if (")
+    emit_operand(mut c,id,0)
+    write(mut c,") {\n")
+    emit_statement(mut c,yes)
+    write(mut c,"} else {\n")
+    emit_statement(mut c,no)
+    write(mut c,"}\n")
+  } else if k == "loop" then {
+    let end = arity(c,id)
+    write(mut c,"while (")
+    emit_operand(mut c,id,0)
+    write(mut c,") {\nsize_t before = ")
+    emit_operand(mut c,id,1)
+    write(mut c,";\n")
+    emit_statements(mut c,id,2,end)
+    write(mut c,"require(")
+    emit_operand(mut c,id,1)
+    write(mut c," < before, \"loop measure did not decrease\");\n}\n")
+  } else if k == "bind" || k == "mutable" || k == "assign" then {
+    if k == "assign" then () else {
+      let t = c_type(type_of(c,id))
+      write(mut c,t)
+      write(mut c," ")
+    }
+    emit_local(mut c,id)
+    write(mut c," = ")
+    emit_operand(mut c,id,1)
+    write(mut c,";\n")
+    if k != "assign" && !compiler_mode(c) then {
+      write(mut c,"(void)")
+      emit_local(mut c,id)
+      write(mut c,";\n")
+    } else ()
+  } else if k == "call" then {
+    emit_expr(mut c,id)
+    write(mut c,";\n")
+  } else if k == "unit" then () else error_at(mut c,id,"cannot emit statement")
+}
+
+fn emit_body(mut c:Compiler,body:usize,in result:[u8])->Unit
+= if result == "Unit" then emit_statement(mut c,body)
+  else {
+    let block = tag(c,body) == "block"
+    let last = if block then arity(c,body)-1 else 0
+    if block then emit_statements(mut c,body,0,last) else ()
+    let tail = if block then child(c,body,last) else body
+    write(mut c,"return ")
+    emit_expr(mut c,tail)
+    write(mut c,";\n")
+  }
+
+fn emit_variants(mut c:Compiler,id:usize)->Unit
+= {
+  let count = arity(c,id)
+  let mut i = 1
+  while i < count decreases count-i {
+    let name = text(c,child(c,child(c,id,i),0))
+    write(mut c,"static Token sl_")
+    write(mut c,name)
+    write(mut c,"(size_t end) { return (Token){\"")
+    write(mut c,name)
+    write(mut c,"\", end}; }\n")
+    i = i+1
+  }
+}
+
+// An unused parameter is legal in Slop. An explicit void cast in the
+// generated function keeps strict C builds independent of use analysis.
+fn emit_param_uses(mut c:Compiler,params:usize)->Unit
+= {
+  let mut i = 0
+  while i < arity(c,params) decreases arity(c,params)-i {
+    let g = child(c,params,i)
+    let mut j = 0
+    while j+1 < arity(c,g) decreases arity(c,g)-j {
+      let arg = child(c,g,j)
+      write(mut c,"(void)v_")
+      emit_name(mut c,arg)
+      write(mut c,";\n")
+      j = j+1
+    }
+    i = i+1
+  }
+}
+
+fn emit_function(mut c:Compiler,id:usize,prototype:Bool)->Unit
+= {
+  let name = child(c,id,0)
+  let params = child(c,id,1)
+  let result = text(c,child(c,id,2))
+  let body = child(c,id,3)
+  let count = arity(c,params)
+  let mut parser_arg = ""
+  let compiler = compiler_mode(c)
+  write(mut c,if compiler then "static " else "static inline ")
+  write(mut c,c_type(result))
+  write(mut c," sl_")
+  emit_name(mut c,name)
+  write(mut c,if count == 0 then "(void" else "(")
+  let mut i = 0
+  while i < count decreases count-i {
+    let g = child(c,params,i)
+    let t = param_type(c,g)
+    let names = arity(c,g)-1
+    let mut j = 0
+    while j < names decreases names-j {
+      let arg = text(c,child(c,g,j))
+      if t == "mut Parser" then {
+        parser_arg = arg
+      } else ()
+      if i > 0 || j > 0 then write(mut c,", ") else ()
+      write(mut c,c_type(t))
+      write(mut c," v_")
+      write(mut c,arg)
+      j = j+1
+    }
+    i = i+1
+  }
+  if prototype then write(mut c,");\n")
+  else {
+    write(mut c,") {\n")
+    emit_declarations(mut c,body)
+    if !compiler then emit_param_uses(mut c,params) else ()
+    if parser_arg != "" then {
+      write(mut c,"enter(v_")
+      write(mut c,parser_arg)
+      write(mut c,");\n")
+    } else ()
+    emit_body(mut c,body,result)
+    if parser_arg != "" then {
+      write(mut c,"--v_")
+      write(mut c,parser_arg)
+      write(mut c,"->depth;\n")
+    } else ()
+    write(mut c,"}\n")
+  }
+}
+
+fn emit_functions(mut c:Compiler,prototype:Bool)->Unit
+= {
+  let file = root(c)
+  let count = arity(c,file)
+  let mut i = 0
+  while i < count decreases count-i {
+    let id = child(c,file,i)
+    if tag(c,id) == "function" then {
+      // The input runtime needs a forward declaration before the headers.
+      if prototype && compiler_mode(c) && text(c,child(c,id,0)) == "next_token" then ()
+      else emit_function(mut c,id,prototype)
+    }
+    else if prototype then emit_variants(mut c,id) else ()
+    i = i+1
+  }
+}
+
+fn emit_program(mut c:Compiler)->Unit
+= {
+  let compiler = compiler_mode(c)
+  write(mut c,"#include \"runtime.h\"\n")
+  if compiler then {
+    write(mut c,"static Token sl_next_token(Bytes, size_t);\n")
+    write(mut c,"#include \"input.h\"\n#include \"parser_runtime.h\"\n")
+    write(mut c,"#include \"compiler_runtime.h\"\n")
+  } else ()
+  write(mut c,"#define SL_BYTES(s) ((Bytes){(const uint8_t *)(s), sizeof(s)-1})\n")
+  emit_functions(mut c,true)
+  emit_functions(mut c,false)
+  if compiler then write(mut c,"#include \"compile_driver.c\"\n")
+  else if result_type(c,"main") == "Unit" then write(mut c,"int main(void) { sl_main(); return 0; }\n")
+  else write(mut c,"int main(void) { return (int)(sl_main() % 256u); }\n")
+}
