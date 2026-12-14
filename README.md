@@ -119,6 +119,7 @@ Here `in` borrows a slice for the call. A statically dispatched pipeline visits 
 | Start here | What you get |
 | --- | --- |
 | [Model card](design/card.md) | A short generation prompt with examples and repair rules |
+| [Roadmap](design/roadmap.md) | Language influences, proposed features and how to test them |
 | [Language design](design/language.md) | Syntax, ownership, functional abstractions, effects and cost model |
 | [Verification and edits](design/verification.md) | Proof rules, trusted boundary, incremental checks and counterexamples |
 | [Lab and evaluation](design/lab.md) | Exact subset, reproducible measurements and tests that could change the design |
