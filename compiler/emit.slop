@@ -285,6 +285,11 @@ fn emit_program(mut self:Compiler)->Unit = {
  functions(true)
  functions(false)
  if compiler then write("#include \"compile_driver.c\"\n")
- else if result_type("main")=="Unit" then write("int main(void) { sl_main(); return 0; }\n")
- else write("int main(void) { return (int)(sl_main() % 256u); }\n")
+ else if arg_count("main")==1 then {
+  write("#include \"program_input.h\"\nint main(void) { return ")
+  write(if result_type("main")=="Unit" then "run_input_unit" else "run_input_status")
+  write("(sl_main); }\n")
+ }
+ else if result_type("main")=="Unit" then write("int main(void) { sl_main(); return finish_program(0); }\n")
+ else write("int main(void) { return finish_program(sl_main()); }\n")
 }

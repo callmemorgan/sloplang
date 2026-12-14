@@ -535,10 +535,10 @@ class CompilerTests(ProgramChecks, unittest.TestCase):
         work = self.native_tree("upgrade")
         bridge = work / "bootstrap/bridge"
         shutil.copytree(ROOT / "bootstrap/bridge", bridge)
-        frozen = bridge / "v1.slop"
+        frozen = bridge / "v2.slop"
         previous = work / "previous.slop"
         shutil.copy(frozen, previous)
-        subprocess.run(["patch", "-s", "-R", previous], input=(bridge / "v1.patch").read_bytes(),
+        subprocess.run(["patch", "-s", "-R", previous], input=(bridge / "v2.patch").read_bytes(),
                        cwd=work, check=True, timeout=10)
         source = previous.read_bytes()
         self.assertEqual(sha256(source).hexdigest(),
@@ -604,6 +604,27 @@ class CompilerTests(ProgramChecks, unittest.TestCase):
         edited = self.compile("fn main()->Unit = ()", compiler=build / "slopc")
         self.assertEqual(edited.returncode, 0, edited.stderr)
         self.assertIn(prefix, edited.stdout)
+
+    def test_native_upgrade_without_diagnostic_primitive(self):
+        # Reproduce the de60cbf capability boundary with a compiler that
+        # already handles extra unions but lacks the new prelude entry.
+        from bootstrap.compiler import BRIDGE
+
+        work = self.native_tree("before-problem")
+        shutil.copytree(BRIDGE.parent, work / "bootstrap/bridge")
+        source = b"".join(line for line in BRIDGE.read_bytes().splitlines(keepends=True)
+                          if b',"problem")' not in line)
+        previous = self.compile(source, "--compiler")
+        self.assertEqual(previous.returncode, 0, previous.stderr)
+        exe = work / "old"
+        build_native(previous.stdout, exe)
+        rejected = self.compile(self.source, "--compiler", compiler=exe)
+        self.assertEqual(rejected.returncode, 1)
+        self.assertIn(b"unknown function", rejected.stderr)
+        subprocess.run(["make", "selfhost", f"SLOPC={exe}", "PYTHON=/not-installed"],
+                       cwd=work, check=True, timeout=90, stdout=subprocess.PIPE)
+        self.assertTrue((work / "build/bridge").is_file())
+        self.assertEqual((work / "build/stage3.c").read_bytes(), self.live_c)
 
     def compile(self, program, *options, compiler=None):
         source = program.encode() if isinstance(program, str) else program

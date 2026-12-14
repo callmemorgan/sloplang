@@ -1,0 +1,19 @@
+// Count newline bytes, runs of non-whitespace bytes and all input bytes.
+fn main(in src:[u8])->Unit = {
+ let mut lines=0
+ let mut words=0
+ let mut inside=false
+ for i in 0..src.len {
+  let c=src[i]
+  if c==10 then { lines=lines+1 } else ()
+  let space=c==32 || (c>=9 && c<=13)
+  if !space && !inside then { words=words+1 } else ()
+  inside=!space
+ }
+ print_bytes("lines ")
+ print_num(lines)
+ print_bytes("words ")
+ print_num(words)
+ print_bytes("bytes ")
+ print_num(src.len)
+}

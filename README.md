@@ -16,9 +16,9 @@ make check
 make run FILE=examples/factorial.slop
 ```
 
-`make check` builds the first compiler if needed, rebuilds it natively, compares the generated C byte for byte, and runs [hello](examples/hello.slop), [factorial](examples/factorial.slop), [overlap](examples/overlap.slop) and [reply](examples/reply.slop). Factorial prints `3628800`. Overlap finds both occurrences of `ana` in `banana`.
+`make check` builds the first compiler if needed, rebuilds it natively and compares the generated C byte for byte. It runs the standalone outline tool and five examples including [factorial](examples/factorial.slop), [overlap](examples/overlap.slop) and [wc](examples/wc.slop).
 
-**Upgrading from `d2a9950`?** Run `make check`. It verifies and builds a [one-time bridge](bootstrap/bridge/) automatically without Python, using `sha256sum` or `shasum`. If your compiler predates `for` or `self`, run `make bootstrap` first.
+**Upgrading from `de60cbf` or `d2a9950`?** Run `make check`. It verifies and builds a [one-time bridge](bootstrap/bridge/) automatically without Python, using `sha256sum` or `shasum`. If your compiler predates `for` or `self`, run `make bootstrap` first.
 
 Once you have `build/slopc`, run **`make selfhost`** without Python. A fresh checkout can also use an existing compatible binary with `make check SLOPC=/absolute/path/to/slopc`. See [how the bootstrap works](bootstrap/README.md#self-hosting) for the full sequence.
 
@@ -30,7 +30,26 @@ cc -std=c11 -O2 -Ibootstrap build/hello.c -o build/hello
 ./build/hello
 ```
 
-Programs start with `fn main()->Unit` or `fn main()->usize`. See the [native generation card](design/card.md#native-compiler) for the executable subset. `make test` runs the standard suite and replay compatibility tests. `make benchmark` also measures [source size, language features and editing costs](benchmarks/README.md).
+See the [native generation card](design/card.md#native-compiler) for the executable subset. `make test` runs the standard suite and replay compatibility tests. `make benchmark` also measures [source size, language features and editing costs](benchmarks/README.md).
+
+## Pipe data into Slop
+
+An ordinary program can read raw bytes from standard input. This one copies them to standard output.
+
+```slop
+fn main(in src:[u8])->Unit = print_bytes(src)
+```
+
+Either form of `main` can return `Unit` or `usize`. A zero-argument `main` leaves stdin untouched. The [input driver](bootstrap/README.md#standard-input) reads through EOF with a default limit of 16 MiB.
+
+```sh
+printf 'one two\nthree' | make run FILE=examples/wc.slop
+./slop outline < examples/reply.slop
+```
+
+[wc](examples/wc.slop) prints `lines 1`, `words 3` and `bytes 13` on separate lines. It counts newline bytes and treats ASCII whitespace as word separators.
+
+The [outline tool](tools/outline.slop) lists each top-level function name, a tab and the zero-based byte offset of its `fn`. It shares the compiler's tokenizer, skips strings and comments and rejects invalid UTF-8 or lexical errors before printing. It leaves syntax validation to the parser. After `make check`, the executable `build/slop-outline` runs on its own without a compiler or Python.
 
 ## Handle every possible reply
 
@@ -58,13 +77,21 @@ With a current `build/slopc`, the first command prints `count` and the signature
 python3 -m tools.focus count --file examples/overlap.slop
 python3 -m tools.focus count --file examples/overlap.slop --replace 'hits+1' '1+hits'
 python3 -m tools.focus check_call
+python3 -m tools.focus show --file examples/reply.slop --callers
+python3 -m tools.focus show --file examples/reply.slop --with-callers
 ```
 
-Use `--body` for a full expression or `--body -` to read one from stdin. `--patch` reads a JSON `[old,new]` pair from stdin. The old text must appear exactly once in the body. Request a revision key with `--json` and pass it back with `--against` to reject stale edits. The native compiler rechecks the entire program through C generation. You still need tests to check its behavior.
+`--callers` lists `main` for `show`. With `--with-callers`, Focus prints both definitions together and includes shared dependencies once.
+
+Use `--body` for a full expression or `--body -` to read one from stdin. `--patch` reads a JSON `[old,new]` pair from stdin. For repeated text, `--json` offers matching byte ranges. Use `--range START END TEXT --against REVISION` to check one range in the original body. The [editing guide](design/building-slop.md#2-give-the-model-one-actionable-error) explains how to reject stale edits. The native compiler rechecks the entire program through C generation. You still need tests to check its behavior.
+
+Try `python3 -m tools.focus letter --body 'contains("abc",true)' --json`. The diagnostic reports that argument 2 expects `u8` and got `Bool` at body bytes `[15,19)`. The native compiler also accepts `build/slopc --json` for structured diagnostics on stderr.
 
 Run `make test-repairs` to exercise [behavioral repair scoring](benchmarks/README.md#repair-scoring-and-behavioral-checks) with deliberately broken, reference and equivalent compiler changes. This opt-in target builds and executes edited native compilers in temporary directories. Use it only with trusted inputs.
 
 ## Verification experiments
+
+`make prove-scan` checks the actual [`end_of` compiler loop](compiler/compile.slop) with Z3 at both 32-bit and 64-bit `usize` widths. It proves safe indexing, termination and the first delimiter position under [explicit assumptions](design/building-slop.md#prove-a-real-compiler-loop). Generated C and the rest of the compiler remain unproved.
 
 The broader 0.1 design aims to make it cheap for a model to replace one expression against a fixed contract. The native compiler uses runtime checks and rejects contracts it cannot enforce. The separate scalar lab proves four examples using Z3.
 

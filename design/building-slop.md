@@ -39,21 +39,17 @@ python3 -m tools.focus letter --body 'contains("abc",c' --json
 python3 -m tools.focus letter --body 'contains("abc",true)' --json
 ```
 
-The first error points at the next function. The second says `type mismatch`. For an edit, I'd want the expected token at the end of my replacement or the fact that argument two of `contains` expects `u8` and got `Bool`.
-
-In a scratch test, removing the final closing delimiter from each eligible compiler body produced 75 errors at the following `fn` and one at the end of the combined file. Parsing the isolated definition again located the boundary in all 76 cases. It named the right closer in 75. The remaining case was a broken `()` that needed an expression, so the tool should avoid inserting a guessed token.
-
-**Proposed diagnostic** for the second command, using zero-based half-open UTF-8 byte offsets within the proposed body.
+**Implemented.** The first error points to byte 16 at the end of the replacement and asks for `)`. The second reports a wrong argument type. These are the key fields, with a zero-based, half-open UTF-8 byte range in the proposed body.
 
 ```json
 {"code":"argument_type","function":"letter","body":[15,19],"callee":"contains","argument":2,"expected":"u8","actual":"Bool"}
 ```
 
-- Always check the complete source. Use an isolated parse only to improve a boundary diagnostic. Keep the original file location available and preserve errors from other declarations.
-- The boundary repair can start in [Focus](../tools/focus.py). Expected and actual types need a structured channel from [the checker](../compiler/check.slop) through [the diagnostic writer](../bootstrap/parser_runtime.h). Keep the existing text mode. Never guess types from source text.
-- For an incomplete match, report the missing case name. For a borrow failure, include the resolved receiver and the access mode it expects. Report one primary problem with optional detail.
-- Keep the revision key out of the model prompt. When target text appears more than once, offer an exact byte range tied to that revision. Later, preview the checked diff and verify the revision right before writing.
-- **Done when** the delimiter cases, UTF-8, CRLF, ambiguous text, changed sibling signatures and stale revisions have tests. A proposed edit cannot rewrite another definition or weaken a contract.
+[The checker](../compiler/check.slop) supplies the types, missing case or receiver mode. [The diagnostic writer](../bootstrap/parser_runtime.h) preserves plain text by default and emits a JSON object with `--json`. Focus also reports the file, half-open `file_span`, one-based line and byte column. Native `start` and `end` refer to the full candidate source.
+
+The complete unit decides whether an edit passes. If the parser lands past the replacement, [Focus](../tools/diagnostics.py) can parse the isolated definition again. Only a syntax error exactly at its end can move the reported location. The `original` field retains the first diagnostic. A broken `()` may need an expression, so Focus never inserts a guessed token.
+
+Use `--against REVISION` with the key from `--json` to reject stale edits. If text occurs more than once, `--replace` and `--patch` can report up to eight matching byte ranges, including overlaps. Pass `--range START END TEXT --against REVISION` to check one range in the original body. The [tests](../tools/test_repairs.py) cover UTF-8 boundaries, CRLF, adjacent declarations and changes to sibling signatures. All edits stay in memory.
 
 ### Choose the smallest complete view
 
@@ -66,7 +62,9 @@ Try adding `Cancelled` to [`Reply`](../examples/reply.slop), handling it in `sho
 
 These are `o200k_base` input tokens, excluding instructions and replies. The preference held across all six [encodings](../benchmarks/encodings.py). Two requests repeat context. They also cannot authorize a type change through a body-only interface.
 
-First add a caller query and a view that shows each changed definition once. Compare its size to the file before choosing. Keep a separate interface edit that can update a type and its users together, recheck every affected caller and reject a stale version of any changed file.
+`python3 -m tools.focus show --file examples/reply.slop --callers` lists direct callers in source order. It uses the syntax tree, including calls with implicit `self` and unshadowed constructors. A pattern that takes a value apart is not a constructor call. Use `--with-callers` to show the target and callers together with shared dependencies once.
+
+On this example, the grouped view costs 91 tokens on both default encodings, including runtime signatures. That saves space over the two separate requests (113 tokens), while the original file remains the smallest view (78 tokens). These counts exclude instructions, replies and revision metadata. A separate interface edit to change a type and its users together remains future work.
 
 ## 3. Let the compiler use its own unions
 
@@ -85,21 +83,19 @@ Guarding the subtraction avoids unsigned overflow. `FullArgs` uses the arguments
 
 Run `python3 -m tools.focus check_call` to see the type, the function and its direct dependencies. Both compilers run the actual classifier on [1,092 pairs of argument counts](../bootstrap/test_compiler.py). The tests cover every pair from 0 through 32, then `(max,max)`, `(max,max-1)` and `(0,max)` with `max = 4294967295`.
 
-**Bootstrap.** The [v1 bridge](../bootstrap/bridge/) lets the previous compiler and the original [seed grammar](../bootstrap/seed.lark) build a compiler that understands additional unions after the scanner's private `Token`. The live sources use `CallForm`. A fresh build and an upgrade from `d2a9950` without Python produce byte-identical final C. The [Makefile](../Makefile) and [regression tests](../bootstrap/test_compiler.py) compare stages 2 and 3 because the previous emitter may produce different C.
+**Bootstrap.** The [v2 bridge](../bootstrap/bridge/) lets both previous compilers and the original [seed grammar](../bootstrap/seed.lark) build a compiler that understands additional unions after the scanner's private `Token`. The live sources use `CallForm`. A fresh build and upgrades from `d2a9950` and `de60cbf` without Python produce byte-identical final C. The [Makefile](../Makefile) and [regression tests](../bootstrap/test_compiler.py) compare stages 2 and 3 because the previous emitter may produce different C.
 
 **Compatibility.** Teach a compiler generation a new runtime primitive, rebuild, then use it. The [tests](../bootstrap/test_compiler.py) cross-check Slop's prelude in the bridge and current compiler, the [seed signatures](../bootstrap/sources.py) and C function types. The [Python comparison](../benchmarks/test_baseline.py) checks its own declarations against the same signatures. Keep the [lexer](../bootstrap/lex.py) and [parser](../bootstrap/parse.py) reference tests working before introducing new syntax in those front-end files.
 
-**When the preserved source gets too old**, avoid a growing chain of intermediate compilers. Evaluate releasing generated C11 source with the exact runtime files it includes. A scratch package rebuilt the same compiler and ran the examples without Python. Adopting this path would also require a documented way to regenerate and compare that C from a trusted earlier version. The v1 bridge contains Slop source only.
+**When the preserved source gets too old**, avoid a growing chain of intermediate compilers. Evaluate releasing generated C11 source with the exact runtime files it includes. A scratch package rebuilt the same compiler and ran the examples without Python. Adopting this path would also require a documented way to regenerate and compare that C from a trusted earlier version. The v2 bridge contains Slop source only.
 
 ## 4. Ship the first standalone source tool
 
-Build **`slop outline`** as an ordinary Slop program. Feed it valid UTF-8 Slop source on stdin. It should list each top-level function's name and the byte offset of its `fn`, in source order. Comments, strings and multibyte text must not confuse it.
+**Implemented.** After `make check`, run `./slop outline < examples/reply.slop`. The [Slop program](../tools/outline.slop) reads stdin and prints a function name, a tab and the byte offset of its top-level `fn` on each line. Run the same tool on `build/compiler.slop` to list the compiler itself.
 
-A scratch version reused [the scanner](../compiler/tokenizer.slop), renamed its reserved `Token` type to `Lexeme` and supplied stdin with a small C wrapper. Both compiler implementations produced the same names and offsets as the parser for 134 declarations in 21 inputs, including all 83 functions of the compiler. This was a feasibility check on valid inputs, leaving general parsing for later.
+The build combines the [unmodified tokenizer](../compiler/tokenizer.slop) and the outline source in one ordinary compilation unit. Here `Token` is an ordinary tagged union. The compiler still has a private scanner representation in `--compiler` mode. There is no outline-specific C driver. A full module system will eventually replace concatenation.
 
-- First expose a bounded input buffer whose owner survives the entry call. A proposed `fn main(in src:[u8])->Unit` can use the existing byte operations. Define input failures and size limits. Keep zero-argument programs working.
-- Separate the public token type from the private scanner representation. Reuse the real scanner from a local source dependency. Keep file identity and byte spans when combining inputs. No package registry is needed.
-- **Done when** the same source builds through both compilers with no wrapper edits or `--compiler` privileges. Compare valid files with the parser. Cover comments containing `fn`, CRLF and non-ASCII strings. Empty input lists no functions. Report invalid UTF-8 and lexical errors. A scanner can list a name in `fn f()->usize =` even though the body is missing. Leave full syntax validation to the parser.
+The [tests](../tools/test_outline.py) build the tool through both compilers and compare names and offsets against the parser. Input validation runs before any output, so a late lexical error cannot leave a partial list. Empty input lists no functions. A scanner can list a name in `fn f()->usize =` even though the body is missing. Leave full syntax validation to the parser.
 
 ## 5. Replace fragile compiler representations
 
@@ -112,12 +108,12 @@ In the tagged-union draft, 65 of 83 compiler functions directly call at least on
 
 ## Prove a real compiler loop
 
-Use [`end_of`](../compiler/compile.slop) with an entry condition `start <= s.len`. Maintain `start <= i <= s.len`. The guard allows the read at `i`. Advancing by one preserves the range and decreases `s.len-i`.
+**Implemented as a separate proof job.** Run `make prove-scan` with the [lab dependencies](../lab/requirements.txt). The [proof checker](../lab/prove_scan.py) runs the native compiler on the full source, then translates the actual [`end_of`](../compiler/compile.slop) syntax tree from the same bytes into a small Z3 model. It checks 32-bit and 64-bit `usize` separately. The report identifies the compiler, source and trusted helpers by digest, records the solver settings and lists the assumptions and unproved work.
 
-1. **Safety.** Prove termination, bounds and that the result is either the length or points to a delimiter. At the caller, `end+1` and `len+1` also need room to fit. The current built-in strings are small constants. General inputs require an explicit bound or a different loop.
-2. **Meaning.** For any delimiter position `k` with `start <= k < s.len`, maintain `i <= k`. A step can only happen when `i` is not a delimiter, so `i < k` on that path. A body that always returns the length must fail on `"a,b"` with start zero and delimiter `","`. Test adjacent delimiters, the empty suffix and a missing delimiter.
-3. **Integration.** Check the actual typed body and pin the target width, helper contracts and assumptions. Report unproved claims. Keep runtime checks during migration. Run proofs in a separate job so an ordinary native rebuild never needs a solver.
+1. **Safety.** For valid immutable byte slices and `start <= s.len`, the loop maintains `start <= i <= s.len`. Short-circuit evaluation guards the read at `i`. Advancing by one preserves the range and decreases `s.len-i`.
+2. **Meaning.** For any delimiter position `k` at or after `start`, the invariant keeps `i <= k`. The loop stops at the first delimiter or the end of the slice. Always returning the length would satisfy a weaker range check but fails on `"a,b"` with start zero and delimiter `","`.
+3. **Callers.** The two loops in `provide` use `end+1` and `len+1`. Their input lengths must be strictly below the target maximum. The checker validates the caller shapes and literal arguments in the prelude and demonstrates the overflow boundary at the maximum length.
 
-A hand-written Z3 sketch treated the delimiter test as a fixed predicate and checked the range and progress steps at 32 and 64 bits. It also found the caller overflow boundary and showed why the first contract alone is too weak. This is evidence about the proposed obligations. Slop has not verified the loop.
+The [regressions](../lab/test_prove_scan.py) reject unsafe or incorrect edits, unrecognized operations, changed helpers and inconclusive solver answers. The proof trusts the native front end, the translation, Z3 and the specified semantics of operations such as `contains`. It leaves runtime checks enabled. It does not prove C generation, the C runtime or the rest of the compiler. Native rebuilds do not need the solver.
 
 Next prove safe decimal scanning in [`fits`](../compiler/check.slop) and [`decimal`](../compiler/emit.slop), then tokenizer progress against [`scan_one`](../bootstrap/input.h). Token classification needs its own tests and claims.

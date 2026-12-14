@@ -1,0 +1,299 @@
+"""Check the native compiler's end_of loop and the arithmetic at its two call sites."""
+
+import argparse
+from hashlib import sha256
+import json
+import operator
+from pathlib import Path
+import sys
+
+import z3
+
+from bootstrap.sources import BUILTINS, RECEIVERS, compiler_source
+from tools.focus import DEFAULT_COMPILER, ROOT, declarations, native
+
+
+WIDTHS = (32, 64)
+LOGIC = "QF_UFLIA"
+OPTIONS = {"rlimit": 100_000, "random_seed": 0}
+RELATIONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt,
+             ">=": operator.ge, "==": operator.eq, "!=": operator.ne}
+# Reviewed runtime.h from the Bytes typedef through sl_contains, inclusive.
+# Detect drift in the trusted definitions. This is not a proof of the C code.
+HELPERS = "efa6cd248a58c8f524d073bc6ec39ce04e48f03dff413d7f0a462dfe796f6001"
+
+
+def check_runtime():
+    runtime = (ROOT / "bootstrap/runtime.h").read_bytes().replace(b"\r\n", b"\n")
+    trusted = runtime[runtime.index(b"typedef struct"):runtime.index(b"static inline bool sl_starts_with")]
+    if sha256(trusted).hexdigest() != HELPERS:
+        raise ValueError("review changed runtime helpers")
+    if BUILTINS.get("contains") != (["Bytes", "u8"], "Bool") or "contains" not in RECEIVERS:
+        raise ValueError("unexpected contains signature")
+
+
+def tree(node, data):
+    """Keep tags and exact arities, using token spellings only at the leaves."""
+    if not node.children and node.kind in ("NAME", "CMP", "NUMBER", "STRING"):
+        return node.text(data)
+    return (node.kind, *(tree(child, data) for child in node.children))
+
+
+def call_count(node, name):
+    if isinstance(node, str):
+        return 0
+    here = node[:2] == ("call", name)
+    return here + sum(call_count(child, name) for child in node[1:])
+
+
+def literal(arg):
+    # All current prelude arguments are unescaped ASCII byte strings.
+    match arg:
+        case ("string", str(text)) if text.isascii() and "\\" not in text:
+            return text[1:-1]
+        case _:
+            raise ValueError("expected literal arguments to provide")
+
+
+def var(name):
+    return ("variable", name)
+
+
+def check_site(loop, seq, index, result, delimiter):
+    """Tie the shared caller lemma to both guarded calls, measures and updates."""
+    length, pos, one = ("length", seq, "len"), var(index), ("number", "1")
+    scan = ("call", "end_of", var(seq), pos, ("string", delimiter))
+    match loop:
+        case ("loop", guard, measure, binding, *body, update):
+            if (guard == ("compare", pos, "<", length)
+                    and measure == ("sub", ("add", length, one), pos)
+                    and binding == ("bind", result, scan)
+                    and update == ("assign", index, ("add", var(result), one))):
+                return body
+    raise ValueError(f"unsupported provide loop for {seq}")
+
+
+def caller_lengths(program, provide, prelude):
+    if call_count(program, "end_of") != 2:
+        raise ValueError("unexpected end_of callers")
+    match provide:
+        case ("function", "provide", ("params", ("exclusive", "self", "Compiler"),
+                                     ("values", "result", "args", "names", "Bytes")),
+              "Unit", ("block", method, ("mutable", "i", ("number", "0")), outer)):
+            declare, local, inner = check_site(outer, "names", "i", "end", '" "')
+            parameter, = check_site(inner, "args", "j", "next", '","')
+            prefix = ("call", "starts_with", var("args"), ("number", "0"), ("string", '"self "'))
+            offset = ("branch", var("method"), ("number", "5"), ("number", "0"))
+            name = ("slice", "names", var("i"), var("end"))
+            arg = ("slice", "args", var("j"), var("next"))
+            if (method != ("bind", "method", prefix)
+                    or declare != ("call", "declare", name, var("result"), var("method"))
+                    or local != ("mutable", "j", offset)
+                    or parameter != ("call", "parameter", arg)):
+                raise ValueError("unsupported statements in provide")
+        case _:
+            raise ValueError("unsupported provide")
+
+    match prelude:
+        case ("function", "prelude", ("params", ("exclusive", "self", "Compiler")), "Unit",
+              ("block", *common, ("branch", ("call", "compiler_mode"), ("block", *extra), ("unit",)))):
+            sites = common + extra
+        case _:
+            raise ValueError("unsupported prelude")
+    if (any(site[:2] != ("call", "provide") for site in sites)
+            or len(sites) != call_count(program, "provide")):
+        raise ValueError("unexpected provide callers")
+    signatures = [tuple(map(literal, site[2:])) for site in sites]
+    helpers = [(t, args, names) for t, args, names in signatures if "contains" in names.split(" ")]
+    if helpers != [("Bool", "self Bytes,u8", "contains")]:
+        raise ValueError("unexpected contains declaration")
+    return [len(text) for _, args, names in signatures for text in (args, names)]
+
+
+def checked_body(compiler, data):
+    # --tree alone does no type checking. Require the same native compiler to
+    # check the entire same byte string, including all other declarations.
+    if not native(compiler, data, "--compiler"):
+        raise ValueError("empty compiler output")
+    program = ("start", *(tree(node, data) for node in declarations(compiler, data)))
+    functions = {fn[1]: fn for fn in program[1:] if fn[0] == "function"}
+    match functions.get("end_of"):
+        case ("function", "end_of", ("params", ("values", "s", "Bytes"),
+                                    ("values", "start", "usize"), ("values", "stop", "Bytes")),
+              "usize", body):
+            return body, caller_lengths(program, functions.get("provide"), functions.get("prelude"))
+        case _:
+            raise ValueError("missing or unsupported end_of signature")
+
+
+class Proof:
+    def __init__(self, bits):
+        self.bits = bits
+        self.maximum = 2**bits - 1
+        self.solver = z3.SolverFor(LOGIC)
+        self.solver.set(**OPTIONS)
+        self.goals = []
+        self.start, self.length, self.i, self.k = z3.Ints("start length i k")
+        # One immutable input and stop set per invocation. Keep the predicate
+        # arbitrary, including at positions well beyond any concrete test.
+        self.hit = z3.Function("delimiter", z3.IntSort(), z3.BoolSort())
+
+    def fits(self, n):
+        return z3.And(0 <= n, n <= self.maximum)
+
+    def satisfiable(self, name, *facts):
+        status = self.solver.check(*facts)
+        if status == z3.unknown:
+            raise ValueError(f"{self.bits}-bit {name} unknown: {self.solver.reason_unknown()}")
+        return status == z3.sat
+
+    def prove(self, name, path, goal):
+        if self.satisfiable(name, path, z3.Not(goal)):
+            raise ValueError(f"{self.bits}-bit {name} counterexample: {self.solver.model()}")
+        self.goals.append(name)
+
+    def usize(self, node, path, i):
+        match node:
+            case ("variable", "start"):
+                return self.start
+            case ("variable", "i") if i is not None:
+                return i
+            case ("length", "s", "len"):
+                return self.length
+            case ("number", str(digits)) if digits.isascii() and digits.isdecimal():
+                # An upgraded host compiler may accept a wider literal than
+                # the target. Check before treating it as a mathematical integer.
+                normal = digits.lstrip("0") or "0"
+                bound = str(self.maximum)
+                if (len(normal), normal) > (len(bound), bound):
+                    raise ValueError(f"{self.bits}-bit usize literal out of range")
+                return z3.IntVal(normal)
+            case ("add" | "sub" as op, left, right):
+                a, b = self.usize(left, path, i), self.usize(right, path, i)
+                value = a + b if op == "add" else a - b
+                self.prove(op + " fits usize", path, self.fits(value))
+                return value
+        raise ValueError(f"unsupported usize expression {node!r}")
+
+    def boolean(self, node, path, i):
+        match node:
+            case ("both" | "either" as op, left, right):
+                a = self.boolean(left, path, i)
+                both = op == "both"
+                b = self.boolean(right, z3.And(path, a if both else z3.Not(a)), i)
+                return z3.And(a, b) if both else z3.Or(a, b)
+            case ("negate", operand):
+                return z3.Not(self.boolean(operand, path, i))
+            case ("compare", left, op, right) if op in RELATIONS:
+                return RELATIONS[op](self.usize(left, path, i), self.usize(right, path, i))
+            case ("call", "contains", ("variable", "stop"), ("index", "s", offset)):
+                pos = self.usize(offset, path, i)
+                self.prove("s index in bounds", path, z3.And(0 <= pos, pos < self.length))
+                return self.hit(pos)
+            case ("yes" | "no" as value,):
+                return z3.BoolVal(value == "yes")
+        raise ValueError(f"unsupported Bool expression {node!r}")
+
+    def scan(self, body):
+        start, n, i, k = self.start, self.length, self.i, self.k
+        entry = z3.And(0 <= start, start <= n, n <= self.maximum, self.fits(k))
+        if not self.satisfiable("end_of entry", entry):
+            raise ValueError("empty end_of domain")
+        # k is arbitrary. The implication keeps the no-delimiter and empty
+        # suffix cases in the domain of every safety and progress obligation.
+        delimiter = z3.And(start <= k, k < n, self.hit(k))
+
+        def invariant(pos):
+            return z3.And(start <= pos, pos <= n, z3.Implies(delimiter, pos <= k))
+
+        match body:
+            case ("block", ("mutable", "i", init),
+                  ("loop", test, measure, ("assign", "i", step)), result):
+                self.prove("initial invariant", entry, invariant(self.usize(init, entry, None)))
+                head = z3.And(entry, invariant(i))
+                guard = self.boolean(test, head, i)
+                entered = z3.And(head, guard)
+                before = self.usize(measure, entered, i)
+                updated = self.usize(step, entered, i)
+                self.prove("inductive invariant", entered, invariant(updated))
+                after = self.usize(measure, entered, updated)
+                self.prove("measure decreases", entered, z3.And(0 <= after, after < before))
+                exit_path = z3.And(head, z3.Not(guard))
+                out = self.usize(result, exit_path, i)
+            case ("block", *_):
+                raise ValueError("unsupported end_of block")
+            case _:
+                # Also check a direct expression replacement, e.g. s.len.
+                exit_path = entry
+                out = self.usize(body, entry, None)
+        self.prove("result in range", exit_path, z3.And(start <= out, out <= n))
+        self.prove("delimiter or end", exit_path, z3.Or(out == n, self.hit(out)))
+        self.prove("first delimiter", exit_path, z3.Implies(delimiter, out <= k))
+
+    def caller(self, lengths):
+        # Both call sites matched check_site. Their guards establish the
+        # precondition, and the scan postcondition bounds the returned end.
+        n, i, end = self.length, self.i, z3.Int("end")
+        guard = z3.And(0 <= i, i < n, n < self.maximum)
+        path = z3.And(guard, i <= end, end <= n)
+        if not self.satisfiable("provide call", path):
+            raise ValueError("empty provide domain")
+        self.prove("provide call precondition", guard, z3.And(0 <= i, i <= n, self.fits(n)))
+        before, after = n + 1 - i, n + 1 - (end + 1)
+        self.prove("provide additions fit", path, z3.And(self.fits(n + 1), self.fits(end + 1)))
+        self.prove("provide measures", path, z3.And(self.fits(before), self.fits(after), after < before))
+        self.prove("prelude literal lengths", z3.BoolVal(True), z3.IntVal(max(lengths)) < self.maximum)
+        # The last byte need not be a delimiter. In that case end can equal n.
+        boundary = z3.And(n == self.maximum, i == n - 1, z3.Not(self.hit(i)), end == n)
+        if not self.satisfiable("overflow boundary", boundary):
+            raise ValueError("missing overflow witness")
+        self.prove("overflow at maximum length", boundary,
+                   z3.And(z3.Not(self.fits(n + 1)), z3.Not(self.fits(end + 1))))
+
+
+def verify(data=None, compiler=DEFAULT_COMPILER):
+    check_runtime()
+    data = compiler_source().encode() if data is None else data
+    compiler = Path(compiler).resolve()
+    binary = sha256(compiler.read_bytes()).hexdigest()
+    body, lengths = checked_body(compiler, data)
+    if sha256(compiler.read_bytes()).hexdigest() != binary:
+        raise ValueError("compiler changed during check")
+    checks = {}
+    for bits in WIDTHS:
+        proof = Proof(bits)
+        proof.scan(body)
+        proof.caller(lengths)
+        checks[bits] = {"usize_max": proof.maximum, "provide_max_length": proof.maximum - 1,
+                        "goals": proof.goals}
+    return {
+        "proved": "end_of", "checks": checks, "longest_provide_input": max(lengths),
+        "compiler_source_sha256": sha256(data).hexdigest(), "slopc_sha256": binary,
+        "runtime_helpers_sha256": HELPERS,
+        "solver": {"z3": z3.get_version_string(), "logic": LOGIC, **OPTIONS},
+        "requires": "start <= s.len, valid immutable Bytes",
+        "invariant": "start <= i <= s.len and i <= every delimiter position in [start, s.len)",
+        "ensures": "index of first byte in stop at or after start, or s.len if absent",
+        "assumes": ["native parser and type checker", "this translation and Z3",
+                    "checked usize arithmetic and short-circuit logic",
+                    "contains(stop,s[i]) is pure, total for valid reads and tests byte membership"],
+        "unproved": ["C generation and runtime", "provide beyond the two loop arithmetic checks",
+                     "the rest of the compiler"],
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compiler", type=Path, default=DEFAULT_COMPILER,
+                        help="native slopc executable (default: build/slopc)")
+    args = parser.parse_args()
+    try:
+        print(json.dumps(verify(compiler=args.compiler), indent=2))
+    except (ValueError, OSError, RecursionError, z3.Z3Exception) as error:
+        print(json.dumps({"error": str(error)}), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+if [ "$#" -ne 1 ] || [ "$1" != outline ]; then
+    echo 'usage: slop outline < source.slop' >&2
+    exit 2
+fi
+root=${0%/*}
+if [ "$root" = "$0" ]; then root=.; fi
+if [ ! -x "$root/build/slop-outline" ]; then
+    echo 'Run make check to build the compiler and slop outline.' >&2
+    exit 2
+fi
+exec "$root/build/slop-outline"

@@ -12,9 +12,60 @@ typedef struct {
     void *context;
 } Parser;
 
-static void diagnostic(const char *category, size_t start, size_t end, Bytes message) {
-    fprintf(stderr, "%s %zu %zu ", category, start, end);
-    fwrite(message.data, 1, message.len, stderr);
+typedef struct {
+    Bytes code, message, expected, actual, callee, missing, receiver;
+    size_t argument;
+} Diagnostic;
+static bool json_diagnostics;
+
+static Bytes diagnostic_text(const char *s) {
+    return (Bytes){(const uint8_t *)s, strlen(s)};
+}
+
+static void json_string(Bytes s) {
+    fputc('"', stderr);
+    while (s.len) {
+        size_t end;
+        size_t valid = utf8_error_range(s, &end);
+        for (size_t i = 0; i < valid; ++i) {
+            uint8_t ch = s.data[i];
+            if (ch < 0x20) fprintf(stderr, "\\u%04x", (unsigned)ch);
+            else {
+                if (ch == '"' || ch == '\\') fputc('\\', stderr);
+                fputc(ch, stderr);
+            }
+        }
+        if (valid == s.len) break;
+        // A compiler-supplied byte slice can end partway through a character.
+        fputs("\\ufffd", stderr);
+        s = slice(s, end, s.len);
+    }
+    fputc('"', stderr);
+}
+
+static void json_detail(const char *key, Bytes value) {
+    if (!value.len) return;
+    fprintf(stderr, ",\"%s\":", key);
+    json_string(value);
+}
+
+static void diagnostic(const char *category, size_t start, size_t end, Diagnostic d) {
+    if (json_diagnostics) {
+        fprintf(stderr, "{\"category\":\"%s\",\"code\":", category);
+        json_string(d.code.len ? d.code : diagnostic_text(category));
+        fprintf(stderr, ",\"start\":%zu,\"end\":%zu,\"message\":", start, end);
+        json_string(d.message);
+        json_detail("expected", d.expected);
+        json_detail("actual", d.actual);
+        json_detail("callee", d.callee);
+        if (d.argument) fprintf(stderr, ",\"argument\":%zu", d.argument);
+        json_detail("missing", d.missing);
+        json_detail("receiver", d.receiver);
+        fputc('}', stderr);
+    } else {
+        fprintf(stderr, "%s %zu %zu ", category, start, end);
+        fwrite(d.message.data, 1, d.message.len, stderr);
+    }
     fputc('\n', stderr);
     exit(1);
 }
@@ -34,17 +85,18 @@ static void validate_token(const Parser *p) {
     const char *k = p->current.token.kind;
     if (!strcmp(k, "Invalid") || !strcmp(k, "UnclosedString") || !strcmp(k, "BadEscape"))
         diagnostic("lexical", p->current.start, p->current.token.end,
-                   (Bytes){(const uint8_t *)k, strlen(k)});
+                   (Diagnostic){.message = diagnostic_text(k)});
 }
 
 static void sl_fail(Parser *p, Bytes expected) {
-    diagnostic("syntax", p->current.start, p->current.token.end, expected);
+    diagnostic("syntax", p->current.start, p->current.token.end,
+               (Diagnostic){.message = expected, .expected = expected});
 }
 
 static void enter(Parser *p) {
     if (++p->depth > 512)
         diagnostic("limit", p->current.start, p->current.token.end,
-                   (Bytes){(const uint8_t *)"nesting", 7});
+                   (Diagnostic){.message = diagnostic_text("nesting")});
 }
 
 static bool sl_at(const Parser *p, Bytes s) {

@@ -1,15 +1,21 @@
 --- a/compiler.slop
 +++ b/compiler.slop
-@@ -611,0 +612,2 @@
+@@ -597 +597,3 @@
+- provide("Unit","Bytes","print_line")
++ provide("Unit","Bytes","print_line print_bytes")
++ provide("usize","Bytes","utf8_error")
++ provide("Unit","Bytes,usize","report_error")
+@@ -611,0 +614,3 @@
++  provide("Unit","self mut Compiler,usize,Bytes,Bytes,Bytes,Bytes,Bytes,usize","problem")
 +  provide("Unit","self mut Compiler,usize,Bool","set_receiver")
 +  provide("Bool","self in Compiler,usize","uses_receiver")
-@@ -713 +715 @@
+@@ -713 +718 @@
 -   if !compiler_mode() && tag(id)=="tags" then {
 +   if tag(id)=="tags" then {
-@@ -990 +992 @@
+@@ -990 +995 @@
 -   if prototype && compiler_mode() then emit_variants(id) else ()
 +   if prototype && compiler_mode() && i==0 then emit_variants(id) else ()
-@@ -1003,7 +1005,5 @@
+@@ -1003,7 +1008,5 @@
 - if !compiler_mode() then {
 -  let file=root()
 -  for i in 0..arity(file) {
@@ -22,15 +28,15 @@
 +  let id=child(file,i)
 +  if tag(id)=="tags" then emit_sum(id) else ()
 + }
-@@ -1016 +1016 @@
+@@ -1016 +1019 @@
 -// Ordinary programs use nominal sums. Compiler mode keeps its private Token ABI.
 +// In compiler mode only the leading Token uses the scanner's private C layout.
-@@ -1021 +1021 @@
+@@ -1021 +1024 @@
 - if !compiler_mode() then {
 + if t!="" && !scalar(t) && t!="Unit" && t!="Token" && t!="Mark" then {
-@@ -1023 +1023 @@
+@@ -1023 +1026 @@
 -  for i in 0..arity(file) {
 +  for i in (if compiler_mode() then 1 else 0)..arity(file) {
-@@ -1087 +1087 @@
+@@ -1087 +1090 @@
 - if !compiler_mode() && !scalar(t) && t!="Unit" then write("ty_") else ()
 + if sum_id(t)!=0 then write("ty_") else ()

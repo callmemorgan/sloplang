@@ -5,26 +5,10 @@ static Compiler compiler;
 // Validate the entire file, including bytes inside comments and strings.
 // Report the same half-open span as a strict UTF-8 decoder.
 static void validate_utf8(Bytes source) {
-    const Bytes message = {(const uint8_t *)"invalid UTF-8", 13};
-    for (size_t i = 0; i < source.len;) {
-        size_t start = i;
-        uint8_t lead = source.data[i++];
-        if (lead < 0x80) continue;
-        if (lead < 0xc2 || lead > 0xf4)
-            diagnostic("lexical", start, i, message);
-        unsigned count = lead < 0xe0 ? 1 : lead < 0xf0 ? 2 : 3;
-        // Restrict the first continuation byte to rule out overlong
-        // encodings, UTF-16 surrogates, and values above U+10FFFF.
-        uint8_t lo = lead == 0xe0 ? 0xa0 : lead == 0xf0 ? 0x90 : 0x80;
-        uint8_t hi = lead == 0xed ? 0x9f : lead == 0xf4 ? 0x8f : 0xbf;
-        for (unsigned j = 0; j < count; ++j) {
-            if (i == source.len || source.data[i] < lo || source.data[i] > hi)
-                diagnostic("lexical", start, i, message);
-            ++i;
-            lo = 0x80;
-            hi = 0xbf;
-        }
-    }
+    size_t end;
+    size_t start = utf8_error_range(source, &end);
+    if (start < source.len)
+        diagnostic("lexical", start, end, (Diagnostic){.message = diagnostic_text("invalid UTF-8")});
 }
 
 static void release_compiler(void) {
@@ -39,11 +23,16 @@ static void release_compiler(void) {
 }
 
 int main(int argc, char **argv) {
-    bool tree_only = argc == 2 && !strcmp(argv[1], "--tree");
-    if (argc == 2 && !strcmp(argv[1], "--compiler")) compiler.compiler_mode = true;
-    else if (argc != 1 && !tree_only) {
-        fputs("usage: slopc [--compiler | --tree] < source.slop\n", stderr);
-        return 2;
+    bool tree_only = false;
+    for (int i = 1; i < argc; ++i) {
+        bool mode_set = compiler.compiler_mode || tree_only;
+        if (!json_diagnostics && !strcmp(argv[i], "--json")) json_diagnostics = true;
+        else if (!mode_set && !strcmp(argv[i], "--tree")) tree_only = true;
+        else if (!mode_set && !strcmp(argv[i], "--compiler")) compiler.compiler_mode = true;
+        else {
+            fputs("usage: slopc [--json] [--compiler | --tree] < source.slop\n", stderr);
+            return 2;
+        }
     }
 
     require(atexit(release_compiler) == 0, "cannot register cleanup");

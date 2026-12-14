@@ -7,11 +7,11 @@ FILE ?= examples/hello.slop
 # Match bootstrap.sources.compiler_source(), including original line endings.
 FRONT := compiler/tokenizer.slop compiler/parser.slop
 SOURCES := $(FRONT) $(sort $(filter-out $(FRONT),$(wildcard compiler/*.slop)))
-BRIDGE := bootstrap/bridge/v1
+BRIDGE := bootstrap/bridge/v2
 # Read C from stdin so that stage-specific filenames cannot affect the binary.
 NATIVE = $(CC) -std=c11 $(CPPFLAGS) $(CFLAGS) -Ibootstrap $(LDFLAGS) -x c - -o
 
-.PHONY: all bootstrap selfhost check test test-repairs benchmark run clean ready build/compiler.slop
+.PHONY: all bootstrap selfhost check test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline outline prove-scan
 .NOTPARALLEL:
 .DELETE_ON_ERROR:
 
@@ -19,6 +19,7 @@ NATIVE = $(CC) -std=c11 $(CPPFLAGS) $(CFLAGS) -Ibootstrap $(LDFLAGS) -x c - -o
 # runs only after ready finishes, even when make was launched with -j.
 all: ready
 	$(MAKE) --no-print-directory selfhost
+	$(MAKE) --no-print-directory build/slop-outline SLOPC=build/slopc
 
 # Python reads the pinned bridge. Only Slop reads the current compiler sources.
 bootstrap: build/compiler.slop
@@ -30,28 +31,29 @@ bootstrap: build/compiler.slop
 	mv build/slopc.tmp build/slopc
 
 build:
-	mkdir -p build
+	@mkdir -p build
 
 # Always read the current sources, even if an old aggregate has a newer timestamp.
 build/compiler.slop: $(SOURCES) | build
 	cat $(SOURCES) > $@
 
-# Probe a fixed input before touching the live source. Only the pre-union
-# compiler's specific rejection of the second type triggers the bridge.
+# Probe a fixed input before touching the live source. Only the known errors
+# for a second type (d2a9950) or the diagnostic primitive (de60cbf) need v2.
 # A previous emitter may produce different C, so compare two live generations.
 selfhost: build/compiler.slop
 	@command -v "$(SLOPC)" >/dev/null || { echo 'Run make bootstrap or set SLOPC to a native compiler.' >&2; exit 1; }
 	@set -eu; compiler="$(SLOPC)"; \
 	if printf '%s\n' 'type Token = Eof(usize)' 'type Probe = Ready' \
 	    'fn next_token(src:Bytes,i:usize)->Token = Eof(i)' \
-	    'fn parse(mut p:Parser)->Unit = ()' 'fn compile(mut c:Compiler)->Unit = ()' \
+	    'fn parse(mut p:Parser)->Unit = ()' 'fn compile(mut self:Compiler)->Unit = problem(0,"","","","","",0)' \
 	    | "$$compiler" --compiler > /dev/null 2> build/probe.err; then :; \
 	else \
 	    status=$$?; \
-	    if [ "$$status" -ne 1 ] || [ "$$(cat build/probe.err)" != 'compile 24 42 unsupported declaration' ]; then \
-	        cat build/probe.err >&2; exit "$$status"; \
-	    fi; \
-	    echo 'Upgrading through the Slop v1 bridge.'; \
+	    case "$$status:$$(cat build/probe.err)" in \
+	        '1:compile 24 42 unsupported declaration'|'1:compile 164 171 unknown function') ;; \
+	        *) cat build/probe.err >&2; exit "$$status" ;; \
+	    esac; \
+	    echo 'Upgrading through the Slop v2 bridge.'; \
 	    if command -v sha256sum >/dev/null; then sha256sum $(BRIDGE).slop; \
 	    else shasum -a 256 $(BRIDGE).slop; fi > build/bridge.sha256; \
 	    cmp -s build/bridge.sha256 $(BRIDGE).sha256 || { \
@@ -78,7 +80,7 @@ selfhost: build/compiler.slop
 
 # A user-supplied compiler is authoritative even on a fresh checkout.
 ready: | build
-	@if [ "$(SLOPC)" = build/slopc ] && [ ! -x build/slopc ]; then $(MAKE) --no-print-directory bootstrap; fi
+	@if [ "$(SLOPC)" = build/slopc ] && [ ! -x build/slopc ]; then $(MAKE) --no-print-directory bootstrap >&2; fi
 
 check: all
 	build/slopc < examples/hello.slop > build/hello.c
@@ -97,12 +99,37 @@ check: all
 	$(NATIVE) build/reply < build/reply.c
 	build/reply > build/reply.out
 	printf '%s\n' 42 offline waiting | cmp - build/reply.out
-	@echo 'All four example programs passed.'
+	build/slopc < examples/wc.slop > build/wc.c
+	$(NATIVE) build/wc < build/wc.c
+	printf 'one two\nthree' | build/wc > build/wc.out
+	printf 'lines 1\nwords 3\nbytes 13\n' | cmp - build/wc.out
+	printf 'fn add(a b:usize)->usize = a+b\n' | build/slop-outline > build/outline.out
+	printf 'add\t0\n' | cmp - build/outline.out
+	@echo 'All five examples and the outline tool passed.'
+
+# Honor the selected compiler and flags on each explicit build. Concurrent
+# builds must never expose a partial source, translation or executable.
+build/slop-outline: compiler/tokenizer.slop tools/outline.slop | ready
+	@set -eu; tmp=build/outline.$$$$; \
+	trap 'rm -f "$$tmp.slop" "$$tmp.c" "$$tmp.bin"' EXIT; \
+	cat $^ > "$$tmp.slop"; \
+	"$(SLOPC)" < "$$tmp.slop" > "$$tmp.c" || { \
+	    echo 'Cannot build outline. Run make check to upgrade an older compiler.' >&2; exit 1; \
+	}; \
+	$(NATIVE) "$$tmp.bin" < "$$tmp.c"; \
+	mv "$$tmp.bin" $@
+
+outline: build/slop-outline
+	@build/slop-outline
+
+prove-scan: ready
+	@$(PYTHON) -m lab.prove_scan --compiler "$(SLOPC)"
 
 test: check
 	$(PYTHON) -m unittest discover -s bootstrap
 	$(PYTHON) -m unittest discover -s lab
-	$(PYTHON) -m unittest benchmarks.test_baseline benchmarks.verified_python.test_verify tools.test_focus
+	$(PYTHON) -m unittest benchmarks.test_baseline benchmarks.verified_python.test_verify
+	$(PYTHON) -m unittest discover -s tools
 	$(PYTHON) -m unittest benchmarks.test_repairs.ReplayTests
 
 # Opt in to building and executing deliberately edited native compilers.

@@ -8,6 +8,8 @@ Give named functions signatures, such as `fn add(x y:usize)->usize = x+y`. Put `
 
 The built-in types are `Bool`, `usize`, `u8`, `Bytes` and `Unit`. Quoted UTF-8 is `Bytes`. `s.len` counts bytes and `s[i]` yields `u8`. Use `contains(Bytes,u8)->Bool` for membership, `starts_with(Bytes,usize,Bytes)->Bool` for a prefix at a byte offset and `widen(u8)->usize`. Unsigned `usize` arithmetic (`+ - * / %`) is checked at runtime.
 
+Use `fn main()->Unit` to leave stdin alone or `fn main(in src:[u8])->Unit = print_bytes(src)` to read through EOF and echo the raw bytes. Either form may return `usize` for an exit status. The default input limit is 16 MiB. `print_bytes` adds no newline. `print_line` and `print_num` each add one. `utf8_error(src)` returns the first invalid byte offset or `src.len` on success. `report_error("bad input",offset)` writes to stderr and leaves the exit status to the program.
+
 Write `if p then a else b`, or `if p then { ... } else ()` for a conditional statement. Both `&&` and `||` short-circuit. A `for i in lo..hi { ... }` loop excludes `hi` and skips reversed bounds. If both functions declare `self` first, a call one argument short inserts it first. `contains` and `starts_with` opt in.
 
 ```slop

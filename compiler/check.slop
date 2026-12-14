@@ -104,12 +104,15 @@ fn check_call(mut self:Compiler,id:usize)->Unit = {
    let receiver=local_type("self")
    let expected=arg_type(name,0)
    need(receiver!="" && has_self(name),id,"wrong number of arguments")
-   need(expected==receiver || expected==read_type(receiver),id,"receiver type mismatch")
+   if !(expected==receiver || expected==read_type(receiver)) then
+    problem(id,"receiver_type","receiver type mismatch",expected,receiver,name,0)
+   else ()
    skip=1
   },
   BadArity => error_at(id,"wrong number of arguments")
  }
- for i in 0..given { check(child(id,i+1),arg_type(name,i+skip)) }
+ // Point at the argument as written, even if self was inserted.
+ for i in 0..given { check_as(child(id,i+1),arg_type(name,i+skip),name,i+1) }
  set_receiver(id,skip==1)
  note(id,result)
 }
@@ -122,7 +125,6 @@ fn check_local(mut self:Compiler,id:usize,k:Bytes)->Unit = {
  } else if k=="variable" || k=="borrow_mut" then {
   need(ty!="",id,"unknown local")
   let read=read_type(ty)
-  need(k=="variable" || read!=ty,id,"cannot borrow mutably")
   note(id,if k=="variable" then read else ty)
  } else {
   need(ty=="Bytes",id,"expected a byte slice")
@@ -156,7 +158,9 @@ fn check_op(mut self:Compiler,id:usize,k:Bytes)->Unit = {
 
 // An empty expected type asks for inference. Each checked expression receives
 // a type annotation for code generation.
-fn check(mut self:Compiler,id:usize,want:Bytes)->Unit = {
+fn check(mut self:Compiler,id:usize,want:Bytes)->Unit = check_as(id,want,"",0)
+
+fn check_as(mut self:Compiler,id:usize,want callee:Bytes,argument:usize)->Unit = {
  let k=tag(id)
  if k=="number" then {
   let byte=want=="u8"
@@ -178,5 +182,13 @@ fn check(mut self:Compiler,id:usize,want:Bytes)->Unit = {
   note(id,"Bool")
  } else if k=="add" || k=="sub" || k=="both" || k=="either" || k=="binary" || k=="compare" then check_op(id,k)
  else error_at(id,"unsupported expression")
- need(want=="" || type_of(id)==want,id,"type mismatch")
+ let actual=type_of(id)
+ if k=="borrow_mut" && read_type(actual)==actual then {
+  let code=if spelling(id,0)=="self" then "receiver_type" else "borrow_mode"
+  let mode=if want=="mut Compiler" || want=="mut Parser" then want else "mutable context"
+  problem(id,code,"cannot borrow mutably",mode,actual,callee,argument)
+ } else if want!="" && actual!=want then {
+  let code=if argument>0 then "argument_type" else "type_mismatch"
+  problem(id,code,"type mismatch",want,actual,callee,argument)
+ } else ()
 }

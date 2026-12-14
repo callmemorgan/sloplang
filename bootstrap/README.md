@@ -4,9 +4,9 @@
 
 The [compiler](../compiler/) runs the same passes for normal programs and for itself. Passing `--compiler` enables the runtime primitives for working with tokens, syntax trees, symbols and output buffers. It selects the compiler entry points instead of the usual program's `main`. Use this mode for the trusted compiler sources.
 
-On a fresh tree, [Python and Lark](compiler.py) translate a [pinned intermediate compiler](bridge/v1.slop) to C. This bridge is written in older Slop syntax and understands additional tagged unions, so it can compile today's compiler sources. The [seed grammar](seed.lark) stays small.
+On a fresh tree, [Python and Lark](compiler.py) translate a [pinned intermediate compiler](bridge/v2.slop) to C. The bridge understands tagged unions and declares the runtime helpers used by today's compiler, while still using the original [seed grammar](seed.lark).
 
-An existing compiler gets a tiny test program first. Only the previous compiler's specific error on a second `type` triggers the [bridge build](bridge/README.md). In that case the build checks the source digest with `sha256sum` or `shasum` and builds the bridge without Python. A current compiler takes the direct native path. Errors in the live source fail the build.
+An existing compiler gets a tiny test program first. Only the known failures on a second `type` (`d2a9950`) or the compiler-only `problem` primitive (`de60cbf`) trigger the [v2 bridge](bridge/README.md). The build checks the source digest with `sha256sum` or `shasum` and builds the bridge without Python. A current compiler takes the direct native path. Errors in the live source fail the build.
 
 The native rebuild has three steps.
 
@@ -14,15 +14,29 @@ The native rebuild has three steps.
 2. The candidate emits `build/stage2.c`. Once compiled, that version emits `build/stage3.c` from the same input.
 3. The build compares those C files byte for byte, compiles the third stage and installs it as `build/slopc`. It also reports whether the native binaries match. Binary identity can depend on the toolchain.
 
-From the repo root, run `make check` to seed if needed, rebuild natively and exercise all four example programs. `make selfhost` requires an existing compiler and never uses Python. To start with a compatible compiler on a fresh tree use `make check SLOPC=/absolute/path/to/slopc`. For a binary from before `self` and `for`, run `make bootstrap` once to upgrade from Python. `make test` includes the Python tests.
+From the repo root, run `make check` to seed if needed, rebuild natively and exercise five example programs and the outline tool. `make selfhost` requires an existing compiler and never uses Python. To start with a compatible compiler on a fresh tree use `make check SLOPC=/absolute/path/to/slopc`. For a binary from before `self` and `for`, run `make bootstrap` once to upgrade from Python. `make test` includes the Python tests.
 
 The [regression tests](test_compiler.py) change the tokenizer and C generator in temporary copies and check that the rebuilt compiler picks up each change. They also check evaluation order, invalid inputs, arithmetic failures and the runtime signatures. With `patch` installed, the suite reconstructs the previous compiler source and tests the native upgrade, including a damaged bridge and a failed rebuild.
+
+## Standard input
+
+Only an explicit `fn main(in src:[u8])` opts into reading stdin. Both that form and `fn main()` can return `Unit` or `usize`. The [input driver](program_input.h) reads raw bytes, including NUL, through EOF up to a default limit of 16 MiB inclusive. The input buffer stays alive throughout the call to `main`. A read error or oversized input exits with status 2 before `main` starts.
+
+Change the limit at compile time with a flag such as `-DSLOP_STDIN_LIMIT=4096`. For example, run `make run FILE=examples/wc.slop CPPFLAGS=-DSLOP_STDIN_LIMIT=4096 < examples/reply.slop`. The limit applies to the input of ordinary programs. The compiler still reads its source independently.
+
+- `print_bytes(Bytes)->Unit` writes bytes without a trailing newline.
+- `utf8_error(Bytes)->usize` returns the first invalid byte offset or the input length when valid.
+- `report_error(Bytes,usize)->Unit` prints the message and byte offset to stderr. The caller decides whether to exit.
+
+`make build/slop-outline` builds [the outline command](../tools/outline.slop) with the [unmodified tokenizer](../compiler/tokenizer.slop). Both are ordinary Slop source. The launcher `./slop outline` runs the installed executable. Use `make outline` to rebuild and run with new compiler flags.
 
 ## Compiler boundary
 
 The Slop compiler reads one UTF-8 source unit from stdin and writes C11 on stdout. Compile the result with `-Ibootstrap` for the runtime headers. Source errors go to stderr with zero-based byte ranges and produce no partial C. The code generator accepts a smaller subset than the parser. Generic functions, records and proof contracts remain outside the native backend.
 
-Both ordinary programs and the compiler can declare tagged unions with one scalar payload per variant or no payload. The backend emits C11 structs with a tag and union, then switches on the tag. In `--compiler` mode, the leading `Token` declaration still uses the private scanner representation (kind and end offset). Unions declared after `Token` work like ordinary tagged unions. The compiler's runtime types are available in compiler mode only.
+Both ordinary programs and the compiler can declare tagged unions with one scalar payload per variant or no payload. The backend emits C11 structs with a tag and union, then switches on the tag. In ordinary code, `Token` is a user-defined union. Only `--compiler` mode reserves a leading `Token` with the private scanner representation (kind and end offset).
+
+Add `--json` to ordinary compilation, `--compiler` or `--tree` for structured source diagnostics on stderr. Success output stays the same. A diagnostic includes a category, code, message and a zero-based, half-open UTF-8 byte range (`start`, `end`). Type mismatches can include `expected`, `actual`, `callee` and `argument`, counting arguments as written from 1. An implicit receiver takes no argument number. Incomplete matches report the first missing case in declaration order.
 
 The current subset checks indices, arithmetic and `while` loop measures at runtime. [Counted loops](../design/language.md#counted-loops-and-receivers) need no explicit measure. Integer literals are limited to 0 through 4294967295 and `usize` operations use the target's `size_t`. The low eight bits of a `usize` entry point result become the exit status. See the [scalar lab](../design/lab.md) for the separate verification experiment.
 

@@ -9,7 +9,7 @@ from .seed import PARSER, emit_c
 from .sources import HERE, compiler_source as compiler_source
 
 
-BRIDGE = HERE / "bridge" / "v1.slop"
+BRIDGE = HERE / "bridge" / "v2.slop"
 
 
 def bridge_source():

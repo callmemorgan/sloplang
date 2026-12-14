@@ -1,0 +1,70 @@
+// pending holds the byte offset of a top-level fn until the next
+// significant token. No keyword can start at src.len.
+fn outline(src:Bytes,emit:Bool)->Bool = {
+ let mut pending=src.len
+ let mut depth=0
+ let mut i=0
+ let mut valid=true
+ while i<src.len && valid decreases src.len-i {
+  let mut next=src.len
+  match next_token(src,i) {
+   Keyword(end) => {
+    if depth==0 && src[i..end]=="fn" then { next=i } else ()
+    i=end
+   },
+   Name(end) => {
+    if emit && pending<src.len then {
+     print_bytes(src[i..end])
+     print_bytes("\t")
+     print_num(pending)
+    } else ()
+    i=end
+   },
+   Punct(end) => {
+    if contains("([{",src[i]) then { depth=depth+1 }
+    else if depth>0 && contains(")]}",src[i]) then { depth=depth-1 } else ()
+    i=end
+   },
+   Space(end) => {
+    next=pending
+    i=end
+   },
+   Newline(end) => {
+    next=pending
+    i=end
+   },
+   Comment(end) => {
+    next=pending
+    i=end
+   },
+   Integer(end) => { i=end },
+   StringLit(end) => { i=end },
+   Operator(end) => { i=end },
+   Eof(end) => { i=end },
+   Invalid(end) => {
+    report_error("invalid character",i)
+    valid=false
+    i=end
+   },
+   BadEscape(end) => {
+    report_error("invalid escape",i)
+    valid=false
+    i=end
+   },
+   UnclosedString(end) => {
+    report_error("unclosed string",i)
+    valid=false
+    i=end
+   }
+  }
+  pending=next
+ }
+ valid
+}
+
+fn main(in src:[u8])->usize = {
+ let bad=utf8_error(src)
+ if bad<src.len then report_error("invalid UTF-8",bad) else ()
+ // Check the whole input before printing the first name.
+ if bad==src.len && outline(src,false) && outline(src,true) then 0 else 1
+}

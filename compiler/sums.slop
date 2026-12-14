@@ -3,7 +3,7 @@ fn scalar(t:Bytes)->Bool = t=="usize" || t=="u8" || t=="Bool" || t=="Bytes"
 
 fn sum_id(in self:Compiler,t:Bytes)->usize = {
  let mut found=0
- if t!="" && !scalar(t) && t!="Unit" && t!="Token" && t!="Mark" then {
+ if t!="" && !scalar(t) && t!="Unit" && t!="Mark" && (t!="Token" || !compiler_mode()) then {
   let file=root()
   for i in (if compiler_mode() then 1 else 0)..arity(file) {
    let d=child(file,i)
@@ -24,7 +24,7 @@ fn variant_index(in self:Compiler,d:usize,name:Bytes)->usize = {
 
 fn sum_header(mut self:Compiler,d:usize)->Unit = {
  let t=spelling(d,0)
- need(!scalar(t) && t!="Unit" && t!="Mark" && t!="Token" && t!="Parser" && t!="Compiler",d,"reserved type name")
+ need(!scalar(t) && t!="Unit" && t!="Mark" && (t!="Token" || !compiler_mode()) && t!="Parser" && t!="Compiler",d,"reserved type name")
  need(sum_id(t)==d,d,"duplicate type")
  for i in 1..arity(d) {
   let v=child(d,i)
@@ -42,6 +42,17 @@ fn empty_variant(in self:Compiler,name:Bytes)->Bool = {
  let t=result_type(name)
  let d=sum_id(t)
  d!=0 && arg_count(name)==0 && variant_index(d,name)!=0
+}
+
+fn missing_case(in self:Compiler,id d:usize)->Bytes = {
+ let mut missing=""
+ for i in 1..arity(d) {
+  let name=spelling(child(d,i),0)
+  let mut seen=false
+  for j in 1..arity(id) { seen=seen || spelling(child(id,j),0)==name }
+  if !seen && missing=="" then { missing=name } else ()
+ }
+ missing
 }
 
 fn check_match(mut self:Compiler,id:usize,result:Bytes)->Unit = {
@@ -64,7 +75,11 @@ fn check_match(mut self:Compiler,id:usize,result:Bytes)->Unit = {
   check_body(child(arm,arity(v)),result)
   rewind_locals(base)
  }
- need(arity(id)==arity(d),id,"non-exhaustive match")
+ // Once duplicates and foreign cases are excluded, only a missing arm can
+ // change the count. Report the first gap in declaration order.
+ if !(arity(id)==arity(d)) then
+  problem(id,"missing_case","non-exhaustive match",missing_case(id,d),"","",0)
+ else ()
 }
 
 // Prefix user types so even names like size_t cannot collide with C names.

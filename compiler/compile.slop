@@ -27,7 +27,9 @@ fn prelude(mut self:Compiler)->Unit = {
  provide("usize","u8","widen")
  provide("usize","usize,usize","mul div rem")
  provide("Unit","usize","print_num")
- provide("Unit","Bytes","print_line")
+ provide("Unit","Bytes","print_line print_bytes")
+ provide("usize","Bytes","utf8_error")
+ provide("Unit","Bytes,usize","report_error")
  if compiler_mode() then {
   provide("Bool","self in Parser,Bytes","at ahead kind last_is")
   provide("Bool","self in Parser","line_break wrapped")
@@ -42,6 +44,7 @@ fn prelude(mut self:Compiler)->Unit = {
   provide("usize","self in Compiler,usize","arity")
   provide("usize","self in Compiler,usize,usize","child")
   provide("Unit","self mut Compiler,usize,Bytes","note error_at")
+  provide("Unit","self mut Compiler,usize,Bytes,Bytes,Bytes,Bytes,Bytes,usize","problem")
   provide("Unit","self mut Compiler,usize,Bool","set_receiver")
   provide("Bool","self in Compiler,usize","uses_receiver")
   provide("Unit","self mut Compiler,Bytes,Bytes,Bool","declare")
@@ -90,6 +93,12 @@ fn inspect(mut self:Compiler,id:usize,header:Bool)->Unit = {
  need(arity(id)==4 && tag(params)=="params",id,"generics and contracts cannot be compiled by this backend")
  let result=spelling(id,2)
  need(result=="Unit" || value_type(result),child(id,2),"unsupported result type")
+ // Ordinary Bytes parameters and borrowed slices share a runtime layout.
+ // Only an explicit borrowed slice opts an entry point into reading stdin.
+ if header && !compiler_mode() && spelling(id,0)=="main" && arity(params)>0 then {
+  let group=child(params,0)
+  need(arity(params)==1 && tag(group)=="borrowed" && arity(group)==2,params,"expected main(in src:[u8])")
+ } else ()
  if header then register(child(id,0),result,arity(params)>0 && spelling(child(params,0),0)=="self") else ()
  let mut contexts=0
  let mut writes=false
@@ -134,7 +143,7 @@ fn entry_point(mut self:Compiler,id:usize)->Unit = if compiler_mode() then {
   need(valid,id,"invalid compiler entry points")
  } else {
   let result=result_type("main")
-  need((result=="Unit" || result=="usize") && arg_count("main")==0,id,"expected fn main()->Unit or fn main()->usize")
+  need(result=="Unit" || result=="usize",id,"expected main returning Unit or usize")
  }
 
 fn compile(mut self:Compiler)->Unit = {

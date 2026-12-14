@@ -18,7 +18,7 @@ A thin command-line tool and an editor should ask the **same compiler** these qu
 
 ### How to get there
 
-1. **Start with existing tools.** Add caller lookup, a way to list the syntax supported by the installed compiler, and small runnable examples tied to real tests. A model should be able to find out whether a construct can run, only parses or belongs to the proof lab.
+1. **Start with existing tools.** Focus now lists direct callers. Add a way to list the syntax supported by the installed compiler and small runnable examples tied to real tests. A model should be able to find out whether a construct can run, only parses or belongs to the proof lab.
 2. **Make ordinary edits predictable.** Preserve comments and file positions. A formatter should produce the same output on a second pass. Renaming a local must leave unrelated names and strings untouched. Offer a diff before writing.
 3. **Share a checked representation.** Resolve names, types, implicit arguments and effects once. Give each use a source location. Let the emitter, proof exporter and editor consume that decision. A syntax-only view should label unresolved references.
 4. **Port Focus a piece at a time.** Start with read-only queries over immutable inputs. Compare against the [Python tool](../tools/focus.py) on every compiler function. Then port replacement validation. Retain tests for changed dependencies, repeated text, stale revisions and edits that escape the requested scope.

@@ -58,7 +58,7 @@ static void store_node(void *context, Bytes tag, size_t start, size_t end, size_
     }
     // Long left-associative chains can build deep trees without recursive parsing.
     if (node.height > 512)
-        diagnostic("limit", start, end, (Bytes){(const uint8_t *)"tree depth", 10});
+        diagnostic("limit", start, end, (Diagnostic){.message = diagnostic_text("tree depth")});
     c->stack.len = base;
     PUSH(c->nodes, node);
     PUSH(c->stack, c->nodes.len - 1);
@@ -103,7 +103,16 @@ static inline bool sl_uses_receiver(const Compiler *c, size_t n) {
 }
 static void sl_error_at(Compiler *c, size_t n, Bytes message) {
     const SyntaxNode *node = get_node(c, n);
-    diagnostic("compile", node->start, node->end, message);
+    diagnostic("compile", node->start, node->end, (Diagnostic){.message = message});
+}
+static inline void sl_problem(Compiler *c, size_t n, Bytes code, Bytes message, Bytes expected,
+                              Bytes actual, Bytes callee, size_t argument) {
+    const SyntaxNode *node = get_node(c, n);
+    Diagnostic d = {.code = code, .message = message, .expected = expected,
+                    .actual = actual, .callee = callee, .argument = argument};
+    if (equal(code, diagnostic_text("missing_case"))) d.missing = expected;
+    if (equal(code, diagnostic_text("receiver_type"))) d.receiver = diagnostic_text("self");
+    diagnostic("compile", node->start, node->end, d);
 }
 
 static void sl_declare(Compiler *c, Bytes name, Bytes result, bool has_self) {
