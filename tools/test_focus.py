@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tools.focus import DEFAULT_COMPILER, Program, ROOT, replace_once
 
@@ -24,8 +25,69 @@ class FocusTests(unittest.TestCase):
         self.assertIn("advance(self:mut Parser)->Unit", compiler.context("parse"))
         self.assertIn("fn parse(mut self:Parser)", compiler.context("parse"))
         self.assertIn("Name(usize)->Token", compiler.context("word"))
+        self.assertNotIn("type Token", compiler.context("word"))
         self.assertNotIn("fn parse(", compiler.context("word"))
         compiler.check("word", compiler.body("word"), compiler.revision("word"))
+        self.assertEqual(compiler.context("check_call").count(
+            "type CallForm = FullArgs | InsertSelf | BadArity"), 1)
+        compiler.check("check_call", compiler.body("check_call"), compiler.revision("check_call"))
+
+    def test_bare_constructor_respects_local_scope(self):
+        program = self.program("""type State = Idle | Busy
+type Item = Count(usize)
+fn parameter(Idle:usize)->usize = Idle
+fn local()->Unit = { let mut Idle = 0
+  print_num(Idle) }
+fn index()->Unit = { for Idle in 0..2 { print_num(Idle) } }
+fn pattern(x:Item)->usize = match x { Count(Idle) => Idle }
+fn before()->Unit = { let Idle = Idle }
+fn after()->Unit = { for Idle in 0..2 { print_num(Idle) }
+  let x = Idle }
+fn called(Idle:usize)->Unit = { let s = Idle() }
+fn main()->Unit = ()
+""")
+        for name in ("parameter", "local", "index", "pattern"):
+            self.assertNotIn("type State", program.context(name), name)
+        for name in ("before", "after", "called"):
+            self.assertIn("type State", program.context(name), name)
+        program.check("main", "()")
+
+    def test_compiler_sums_are_projected_once(self):
+        # Use the real parser and a small compiler unit so each dependency is
+        # visible in isolation, including sums in callee signatures only.
+        forms = "type CallForm = FullArgs | InsertSelf | BadArity"
+        payload = "type Reply = Ok(usize) | Pending"
+        source = f"""type Token = Name(usize) | Integer(usize)
+{forms}
+{payload}
+type Unused = Other
+fn call_form(expected given:usize)->CallForm = if expected==given then FullArgs else InsertSelf
+fn check_call()->usize = match call_form(2,1) {{ FullArgs => 0, InsertSelf => 1 }}
+fn takes(form:CallForm)->usize = 0
+fn bare()->Unit = {{ let x = BadArity }}
+fn calls()->Unit = {{ let x = Ok(2) }}
+fn via_result()->Unit = {{ let x = call_form(2,1) }}
+fn via_param()->Unit = {{ let x = takes(unknown()) }}
+fn via_arm()->usize = match unknown() {{ BadArity => 1 }}
+fn scanner()->Token = Name(0)
+"""
+        with patch("tools.focus.compiler_source", return_value=source):
+            program = Program.load()
+        for target in ("call_form", "check_call", "takes", "bare", "via_result", "via_param", "via_arm"):
+            with self.subTest(target=target):
+                context = program.context(target)
+                self.assertEqual(context.count(forms), 1)
+                self.assertNotIn("type Token", context)
+                self.assertNotIn("type Unused", context)
+                self.assertNotIn("type Reply", context)
+        self.assertIn("fn call_form(expected given:usize)->CallForm\n", program.context("check_call"))
+        self.assertEqual(program.context("calls"), payload + "\nfn calls()->Unit = { let x = Ok(2) }\n")
+        self.assertEqual(program.context("scanner"), "Name(usize)->Token\nfn scanner()->Token = Name(0)\n")
+        revision = program.revision("check_call")
+        changed = source.replace(forms, forms + " | NewCase")
+        with patch("tools.focus.compiler_source", return_value=changed):
+            with self.assertRaisesRegex(ValueError, "stale"):
+                program.check("check_call", "0", revision)
 
     def test_direct_callees_only_and_implicit_self(self):
         program = self.program("""fn helper(x:usize)->usize = x+1

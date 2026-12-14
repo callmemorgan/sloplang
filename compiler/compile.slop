@@ -42,6 +42,8 @@ fn prelude(mut self:Compiler)->Unit = {
   provide("usize","self in Compiler,usize","arity")
   provide("usize","self in Compiler,usize,usize","child")
   provide("Unit","self mut Compiler,usize,Bytes","note error_at")
+  provide("Unit","self mut Compiler,usize,Bool","set_receiver")
+  provide("Bool","self in Compiler,usize","uses_receiver")
   provide("Unit","self mut Compiler,Bytes,Bytes,Bool","declare")
   provide("Unit","self mut Compiler,Bytes","parameter write")
   provide("Bytes","self in Compiler,Bytes","result_type local_type")
@@ -143,7 +145,7 @@ fn compile(mut self:Compiler)->Unit = {
  for pass in 0..2 {
   for i in (if tokens then 1 else 0)..arity(program) {
    let id=child(program,i)
-   if !compiler_mode() && tag(id)=="tags" then {
+   if tag(id)=="tags" then {
     if pass==0 then sum_header(id) else ()
    } else {
     need(tag(id)=="function",id,"unsupported declaration")

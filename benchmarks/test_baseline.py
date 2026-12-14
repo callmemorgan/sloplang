@@ -13,15 +13,24 @@ PYTHON = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
 
 
 class PythonCompilerTests(ProgramChecks, unittest.TestCase):
+    slopc = ROOT / "build/slopc"  # Native parser for projecting real compiler functions.
+
     @classmethod
     def setUpClass(cls):
         cls.work = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
         cls.env = {"PATH": str(cls.work)}
 
-    def compile(self, program):
+    def compile(self, program, *options):
         source = program.encode() if isinstance(program, str) else program
-        return subprocess.run(PYTHON, input=source, cwd=self.work, env=self.env,
+        return subprocess.run([*PYTHON, *options], input=source, cwd=self.work, env=self.env,
                               capture_output=True, timeout=10)
+
+    def test_primitive_signatures(self):
+        from benchmarks.python.slopc import INTERNAL, STANDARD
+        from bootstrap.sources import BUILTINS, COMPILER, CURSOR
+
+        for actual, expected in ((STANDARD, BUILTINS), (INTERNAL, COMPILER | CURSOR)):
+            self.assertEqual(actual, {name: (result, *args) for name, (args, result) in expected.items()})
 
     def test_python_build_converges(self):
         # Independent implementations can format C differently. Once the

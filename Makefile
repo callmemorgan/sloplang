@@ -4,9 +4,10 @@ CC ?= cc
 CFLAGS ?= -O2
 FILE ?= examples/hello.slop
 
-# Match bootstrap.compiler.compiler_source(), including original line endings.
+# Match bootstrap.sources.compiler_source(), including original line endings.
 FRONT := compiler/tokenizer.slop compiler/parser.slop
 SOURCES := $(FRONT) $(sort $(filter-out $(FRONT),$(wildcard compiler/*.slop)))
+BRIDGE := bootstrap/bridge/v1
 # Read C from stdin so that stage-specific filenames cannot affect the binary.
 NATIVE = $(CC) -std=c11 $(CPPFLAGS) $(CFLAGS) -Ibootstrap $(LDFLAGS) -x c - -o
 
@@ -19,11 +20,12 @@ NATIVE = $(CC) -std=c11 $(CPPFLAGS) $(CFLAGS) -Ibootstrap $(LDFLAGS) -x c - -o
 all: ready
 	$(MAKE) --no-print-directory selfhost
 
-# The only build step that needs Python. Install only after both compiles succeed.
+# Python reads the pinned bridge. Only Slop reads the current compiler sources.
 bootstrap: build/compiler.slop
 	$(PYTHON) -m bootstrap.compiler > build/seed.c
 	$(NATIVE) build/seed < build/seed.c
 	build/seed --compiler < $< > build/stage1.c
+	rm -f build/slopc.tmp
 	$(NATIVE) build/slopc.tmp < build/stage1.c
 	mv build/slopc.tmp build/slopc
 
@@ -34,12 +36,34 @@ build:
 build/compiler.slop: $(SOURCES) | build
 	cat $(SOURCES) > $@
 
-# A previous compiler can emit different C after an edit to emit.slop.
-# Build the new compiler first, then compare two generations using its rules.
+# Probe a fixed input before touching the live source. Only the pre-union
+# compiler's specific rejection of the second type triggers the bridge.
+# A previous emitter may produce different C, so compare two live generations.
 selfhost: build/compiler.slop
 	@command -v "$(SLOPC)" >/dev/null || { echo 'Run make bootstrap or set SLOPC to a native compiler.' >&2; exit 1; }
-	@"$(SLOPC)" --compiler < $< > build/candidate.c || { \
-		echo 'If this compiler predates self or for, run make bootstrap once to upgrade it.' >&2; exit 1; }
+	@set -eu; compiler="$(SLOPC)"; \
+	if printf '%s\n' 'type Token = Eof(usize)' 'type Probe = Ready' \
+	    'fn next_token(src:Bytes,i:usize)->Token = Eof(i)' \
+	    'fn parse(mut p:Parser)->Unit = ()' 'fn compile(mut c:Compiler)->Unit = ()' \
+	    | "$$compiler" --compiler > /dev/null 2> build/probe.err; then :; \
+	else \
+	    status=$$?; \
+	    if [ "$$status" -ne 1 ] || [ "$$(cat build/probe.err)" != 'compile 24 42 unsupported declaration' ]; then \
+	        cat build/probe.err >&2; exit "$$status"; \
+	    fi; \
+	    echo 'Upgrading through the Slop v1 bridge.'; \
+	    if command -v sha256sum >/dev/null; then sha256sum $(BRIDGE).slop; \
+	    else shasum -a 256 $(BRIDGE).slop; fi > build/bridge.sha256; \
+	    cmp -s build/bridge.sha256 $(BRIDGE).sha256 || { \
+	        echo 'Bootstrap bridge checksum mismatch.' >&2; exit 1; \
+	    }; \
+	    "$$compiler" --compiler < $(BRIDGE).slop > build/bridge.c || { \
+	        echo 'Cannot build the bridge. For a compiler older than for/self, run make bootstrap.' >&2; exit 1; \
+	    }; \
+	    $(NATIVE) build/bridge < build/bridge.c; \
+	    compiler=build/bridge; \
+	fi; \
+	"$$compiler" --compiler < $< > build/candidate.c
 	$(NATIVE) build/candidate < build/candidate.c
 	build/candidate --compiler < $< > build/stage2.c
 	$(NATIVE) build/stage2 < build/stage2.c
@@ -48,6 +72,7 @@ selfhost: build/compiler.slop
 	$(NATIVE) build/stage3 < build/stage3.c
 	@echo 'Stage 2 and 3 generated identical C.'
 	@if cmp -s build/stage2 build/stage3; then echo 'Native binaries also match.'; fi
+	rm -f build/slopc.tmp
 	cp build/stage3 build/slopc.tmp
 	mv build/slopc.tmp build/slopc
 

@@ -68,6 +68,32 @@ def separator(fn, data):
     raise ValueError("missing function body delimiter")
 
 
+def scoped_nodes(fn, data, constructors):
+    """Track names that can shadow a bare constructor, only within their scope."""
+    stack = [(fn, frozenset())]
+    while stack:
+        node, bound = stack.pop()
+        yield node, bound
+        for i, child in enumerate(node.children):
+            # Each child sees the bindings in effect before it runs. A name
+            # becomes visible only after its initializer or both range bounds.
+            stack.append((child, bound))
+            if child.kind == "params":
+                names = (n for group in child.children for n in group.children[:-1])
+            elif child.kind in ("bind", "mutable"):
+                names = child.children[:1]
+            elif node.kind == "range_loop" and i == 2:
+                names = node.children[:1]
+            elif node.kind == "arm" and 0 < i < len(node.children) - 1:
+                names = (child,)
+            else:
+                continue
+            for name in names:
+                spelling = name.text(data)
+                if spelling in constructors:
+                    bound = bound | {spelling}
+
+
 def replace_once(body, pair):
     """Apply one unambiguous literal text substitution, including overlapping matches."""
     if not isinstance(pair, list) or len(pair) != 2 or not all(isinstance(s, str) for s in pair):
@@ -107,12 +133,14 @@ class Program:
                 self.signatures[name] = self.data[node.start:separator(node, self.data)].decode().rstrip()
             elif node.kind == "tags":
                 result = node.children[0].text(self.data)
-                if file is not None:
+                # Only the compiler's private Token ABI uses compact constructor
+                # signatures. A regular sum needs all of its cases for coverage.
+                if file is not None or result != "Token":
                     self.sums[result] = node.text(self.data)
                 for variant in node.children[1:]:
                     if variant.kind == "variant":
                         name = variant.children[0].text(self.data)
-                        if file is not None:
+                        if result in self.sums:
                             self.constructors[name] = result
                         self.signatures[name] = f"{variant.text(self.data)}->{result}"
 
@@ -128,16 +156,13 @@ class Program:
         fn = self.function(name)
         dependencies = set()
         types = set()
-        stack = [fn]
-        while stack:
-            item = stack.pop()
+        for item, bound in scoped_nodes(fn, self.data, self.constructors):
             if item.kind == "call":
                 dependencies.add(item.children[0].text(self.data))
             if self.sums and item.kind in ("call", "arm", "variable"):
                 case = item.children[0].text(self.data)
-                if case in self.constructors:
+                if case in self.constructors and (item.kind != "variable" or case not in bound):
                     types.add(self.constructors[case])
-            stack.extend(item.children)
         signatures = [self.signatures.get(dep, f"? {dep}")
                       for dep in sorted(dependencies - {name} - self.constructors.keys())]
         context = "\n".join([*signatures, fn.text(self.data)]) + "\n"

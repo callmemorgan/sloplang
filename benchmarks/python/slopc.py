@@ -115,7 +115,6 @@ class Parser:
         return self.take()
 
     def program(self, compiler):
-        self.compiler = compiler
         variants, functions, sums = {}, [], {}
         if compiler:
             self.take("type")
@@ -129,7 +128,7 @@ class Parser:
                 if not self.accept("|"):
                     break
         while self.token.kind != "eof":
-            if not compiler and self.accept("type"):
+            if self.accept("type"):
                 name = self.name()
                 if name.text in sums or name.text in C_TYPES or name.text in ("Parser", "Compiler"):
                     name.fail("duplicate or reserved type")
@@ -142,6 +141,8 @@ class Parser:
                         payload = self.name()
                         if payload.text not in (SIZE, BYTE, DATA, BOOL):
                             payload.fail("unsupported constructor payload")
+                        if self.token.text == ",":
+                            self.token.fail("expected a variant with at most one payload")
                         self.take(")")
                     cases[case.text] = payload.text if payload else None
                     variants[case] = (name.text, payload.text) if payload else (name.text,)
@@ -212,7 +213,7 @@ class Parser:
 
     def expr(self, minimum=0):
         t = self.token
-        if minimum == 0 and not self.compiler and self.accept("match"):
+        if minimum == 0 and self.accept("match"):
             value = self.expr()
             self.take("{")
             arms = []
@@ -309,6 +310,7 @@ INTERNAL = {
     "root": (SIZE, C), "tag": (DATA, C, SIZE), "text": (DATA, C, SIZE),
     "arity": (SIZE, C, SIZE), "child": (SIZE, C, SIZE, SIZE),
     "note": (VOID, MC, SIZE, DATA), "type_of": (DATA, C, SIZE),
+    "set_receiver": (VOID, MC, SIZE, BOOL), "uses_receiver": (BOOL, C, SIZE),
     "declare": (VOID, MC, DATA, DATA, BOOL), "has_self": (BOOL, C, DATA),
     "parameter": (VOID, MC, DATA),
     "result_type": (DATA, C, DATA), "arg_count": (SIZE, C, DATA),
@@ -603,7 +605,9 @@ def compile_source(data, compiler=False):
         output.extend(['static inline Token sl_next_token(Bytes, size_t);',
                        '#include "input.h"', '#include "parser_runtime.h"',
                        '#include "compiler_runtime.h"'])
-        for variant in variants:
+        for variant, signature in variants.items():
+            if signature[0] != "Token":
+                continue
             name = variant.text
             output.append(f'static inline Token sl_{name}(size_t n) {{ return (Token){{"{name}", n}}; }}')
     for fn in functions:

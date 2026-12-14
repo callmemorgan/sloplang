@@ -1,0 +1,2 @@
+# The bootstrap manifest covers the exact UTF-8 source bytes.
+bootstrap/bridge/v1.* text eol=lf

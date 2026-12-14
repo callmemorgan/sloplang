@@ -50,6 +50,8 @@ COMPILER = {
     "child": (["in Compiler", "usize", "usize"], "usize"),
     "root": (["in Compiler"], "usize"),
     "note": (["mut Compiler", "usize", "Bytes"], "Unit"),
+    "set_receiver": (["mut Compiler", "usize", "Bool"], "Unit"),
+    "uses_receiver": (["in Compiler", "usize"], "Bool"),
     "type_of": (["in Compiler", "usize"], "Bytes"),
     "declare": (["mut Compiler", "Bytes", "Bytes", "Bool"], "Unit"),
     "has_self": (["in Compiler", "Bytes"], "Bool"),

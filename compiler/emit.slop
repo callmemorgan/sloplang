@@ -156,7 +156,7 @@ fn write_expr(mut self:Compiler,id:usize)->Unit = {
 
 fn sequence(mut self:Compiler,id first stop:usize)->Unit = {
  let call=tag(id)=="call"
- let receiver=call && stop==arg_count(spelling(id,0))
+ let receiver=call && uses_receiver(id)
  if receiver then write("v_self") else ()
  for i in first..stop {
   if call then {
@@ -264,7 +264,7 @@ fn functions(mut self:Compiler,prototype:Bool)->Unit = {
  for i in 0..arity(file) {
   let id=child(file,i)
   if tag(id)=="tags" then {
-   if prototype && compiler_mode() then emit_variants(id) else ()
+   if prototype && compiler_mode() && i==0 then emit_variants(id) else ()
   } else if prototype && compiler_mode() && spelling(id,0)=="next_token" then ()
   else emit_function(id,prototype)
  }
@@ -277,13 +277,11 @@ fn emit_program(mut self:Compiler)->Unit = {
   write("static Token sl_next_token(Bytes, size_t);\n#include \"input.h\"\n#include \"parser_runtime.h\"\n#include \"compiler_runtime.h\"\n")
  } else ()
  write("#define SL_BYTES(s) ((Bytes){(const uint8_t *)(s), sizeof(s)-1})\n")
- if !compiler_mode() then {
-  let file=root()
-  for i in 0..arity(file) {
-   let id=child(file,i)
-   if tag(id)=="tags" then emit_sum(id) else ()
-  }
- } else ()
+ let file=root()
+ for i in (if compiler then 1 else 0)..arity(file) {
+  let id=child(file,i)
+  if tag(id)=="tags" then emit_sum(id) else ()
+ }
  functions(true)
  functions(false)
  if compiler then write("#include \"compile_driver.c\"\n")

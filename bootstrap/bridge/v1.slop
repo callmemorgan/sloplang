@@ -1,0 +1,1147 @@
+// The caller knows the start. Each token carries its exclusive byte end.
+type Token = Name(usize) | Keyword(usize) | Integer(usize) | StringLit(usize)
+  | Operator(usize) | Punct(usize) | Space(usize) | Newline(usize)
+  | Comment(usize) | Eof(usize) | Invalid(usize)
+  | BadEscape(usize) | UnclosedString(usize)
+
+fn letter(c:u8)->Bool = contains("_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",c)
+
+fn digit(c:u8)->Bool = contains("0123456789",c)
+
+fn keyword(w:Bytes)->Bool = w=="fn" || w=="type" || w=="let" || w=="mut" || w=="in" ||
+ w=="if" || w=="then" || w=="else" || w=="match" || w=="while" || w=="for" ||
+ w=="true" || w=="false" || w=="requires" || w=="ensures" ||
+ w=="invariant" || w=="decreases" || w=="where" || w=="old" ||
+ w=="out" || w=="pub" || w=="use" || w=="move"
+
+fn word(src:Bytes,i:usize)->Token = {
+ let mut j=i+1
+ while j<src.len && (letter(src[j]) || digit(src[j])) decreases src.len-j { j=j+1 }
+ if keyword(src[i..j]) then Keyword(j) else Name(j)
+}
+
+fn number(src:Bytes,i:usize)->Token = {
+ let mut j=i+1
+ while j<src.len && digit(src[j]) decreases src.len-j { j=j+1 }
+ Integer(j)
+}
+
+fn space(src:Bytes,i:usize)->Token = {
+ let mut j=i+1
+ while j<src.len && contains(" \t",src[j]) decreases src.len-j { j=j+1 }
+ Space(j)
+}
+
+fn comment(src:Bytes,i:usize)->Token = {
+ let mut j=i+2
+ while j<src.len && !contains("\r\n",src[j]) decreases src.len-j { j=j+1 }
+ Comment(j)
+}
+
+// Skip escaped quotes. Leave a line break for the next call, even on error.
+fn quoted(src:Bytes,i:usize)->Token = {
+ let mut j=i+1
+ let mut bad=false
+ while j<src.len && !contains("\"\r\n",src[j]) decreases src.len-j {
+  let escape=contains("\\",src[j]) && j+1<src.len && !contains("\r\n",src[j+1])
+  bad=bad || (escape && !contains("\"\\nrt",src[j+1]))
+  j=if escape then j+2 else j+1
+ }
+ if j==src.len || !contains("\"",src[j]) then UnclosedString(j)
+ else if bad then BadEscape(j+1)
+ else StringLit(j+1)
+}
+
+fn pair(a b:u8)->Bool = (contains("=!<>",a) && contains("=",b)) ||
+ (contains("=-|",a) && contains(">",b)) ||
+ (contains("+-*",a) && contains("?%|",b)) ||
+ (a==b && contains("&|.",a))
+
+// The input is UTF-8. Keep a rejected character in a single diagnostic.
+fn invalid(src:Bytes,i:usize)->Token = {
+ let mut j=i+1
+ while j<src.len && src[j]>=128 && src[j]<192 decreases src.len-j { j=j+1 }
+ Invalid(j)
+}
+
+fn symbol(src:Bytes,i:usize)->Token = if starts_with(src,i,"==>") then Operator(i+3)
+ else if i+1<src.len && pair(src[i],src[i+1]) then Operator(i+2)
+ else if contains("(){}[],:.",src[i]) then Punct(i+1)
+ else if contains("+-*/%=<>!?|",src[i]) then Operator(i+1)
+ else invalid(src,i)
+
+fn scan(src:Bytes,i:usize,c:u8)->Token = if letter(c) then word(src,i)
+ else if digit(c) then number(src,i)
+ else if contains(" \t",c) then space(src,i)
+ else if starts_with(src,i,"\r\n") then Newline(i+2)
+ else if contains("\r\n",c) then Newline(i+1)
+ else if starts_with(src,i,"//") then comment(src,i)
+ else if contains("\"",c) then quoted(src,i)
+ else symbol(src,i)
+
+fn next_token(src:Bytes,i:usize)->Token = if i>=src.len then Eof(src.len) else scan(src,i,src[i])
+// Mark a token and the current node stack. finish groups children since that mark.
+fn expect(mut self:Parser,text:Bytes)->Unit = if at(text) then advance() else fail(text)
+
+fn identifier(mut self:Parser)->Unit = if kind("Name") then leaf("NAME") else fail("identifier")
+
+fn parse(mut self:Parser)->Unit = {
+ let m=mark()
+ if kind("Eof") then fail("declaration") else ()
+ while !kind("Eof") decreases remaining() {
+  let start=mark()
+  let is_type=at("type")
+  if !is_type && !at("fn") then fail("fn or type") else ()
+  advance()
+  identifier()
+  if at("[") then {
+   let args=mark()
+   delimited("generic","]")
+   finish(args,"generics")
+  } else ()
+  if !is_type then function(start)
+  else {
+   expect("=")
+   if at("{") then {
+    delimited("field_decl","}")
+    if at("where") then clause("where") else ()
+    finish(start,"record")
+   } else {
+    list("variant","|")
+    finish(start,"tags")
+   }
+  }
+ }
+ finish(m,"start")
+}
+
+// Lists are nonempty unless the caller explicitly permits an empty group.
+fn list(mut self:Parser,item sep:Bytes)->Unit = {
+ let mut first=true
+ while first || at(sep) decreases remaining() {
+  if !first then advance() else ()
+  first=false
+  if item=="argument" then {
+   if at("mut") then {
+    let m=mark()
+    advance()
+    identifier()
+    finish(m,"borrow_mut")
+   } else grouped()
+  } else if item=="param" then group()
+  else if item=="name" then identifier()
+  else if item=="type" then type_ref()
+  else {
+   let m=mark()
+   identifier()
+   if item=="field_decl" then {
+    expect(":")
+    type_ref()
+   } else if item=="generic" then {
+    if at(":") then {
+     advance()
+     list("type","+")
+    } else ()
+   } else {
+    if at("(") then delimited(if item=="arm" then "name" else "type",")") else ()
+    if item=="arm" then {
+     expect("=>")
+     expression()
+    } else ()
+   }
+   finish(m,item)
+  }
+ }
+}
+
+fn delimited(mut self:Parser,item end:Bytes)->Unit = {
+ advance()
+ list(item,",")
+ expect(end)
+}
+
+fn clause(mut self:Parser,tag:Bytes)->Unit = {
+ let m=mark()
+ advance()
+ expression()
+ finish(m,tag)
+}
+
+fn type_ref(mut self:Parser)->Unit = {
+ let m=mark()
+ identifier()
+ if at("[") then {
+  delimited("type","]")
+  finish(m,"type_apply")
+ } else ()
+}
+
+fn function(mut self:Parser,m:Mark)->Unit = {
+ expect("(")
+ let params=mark()
+ if !at(")") then list("param",",") else ()
+ finish(params,"params")
+ expect(")")
+ expect("->")
+ type_ref()
+ while at("requires") || at("ensures") || at("decreases") decreases remaining() {
+  let tag=if at("requires") then "requires" else if at("ensures") then "ensures" else "decreases"
+  clause(tag)
+ }
+ expect("=")
+ expression()
+ finish(m,"function")
+}
+
+fn names(mut self:Parser)->Unit = {
+ identifier()
+ while kind("Name") decreases remaining() { identifier() }
+}
+
+fn group(mut self:Parser)->Unit = {
+ let m=mark()
+ let shared=at("in")
+ let exclusive=at("mut")
+ if shared || exclusive then advance() else ()
+ names()
+ expect(":")
+ let view=(shared || exclusive) && at("[")
+ if view then advance() else ()
+ type_ref()
+ if view then expect("]") else ()
+ let tag=if shared then (if view then "borrowed" else "shared")
+      else if exclusive then (if view then "exclusive_slice" else "exclusive")
+      else "values"
+ finish(m,tag)
+}
+
+fn statements(mut self:Parser)->Unit = {
+ expect("{")
+ let outer=wrapped()
+ set_wrap(false)
+ while !at("}") decreases remaining() {
+  if kind("Eof") then fail("}") else ()
+  statement()
+  if !at("}") && !kind("Eof") && !line_break() then fail("newline or }") else ()
+ }
+ advance()
+ set_wrap(outer)
+}
+
+fn statement(mut self:Parser)->Unit = {
+ let m=mark()
+ if at("let") || (kind("Name") && ahead("=")) then {
+  let bind=at("let")
+  if bind then advance() else ()
+  let writable=at("mut")
+  if writable then advance() else ()
+  identifier()
+  expect("=")
+  expression()
+  finish(m,if writable then "mutable" else if bind then "bind" else "assign")
+ } else if at("for") then {
+  advance()
+  identifier()
+  expect("in")
+  expression()
+  expect("..")
+  expression()
+  statements()
+  finish(m,"range_loop")
+ } else if at("while") then {
+  advance()
+  expression()
+  while at("invariant") decreases remaining() { clause("invariant") }
+  expect("decreases")
+  expression()
+  statements()
+  finish(m,"loop")
+ } else {
+  expression()
+  if at("=") && !line_break() then {
+   if !last_is("field") && !last_is("index") then fail("writable place") else ()
+   advance()
+   expression()
+   finish(m,"store")
+  } else ()
+ }
+}
+
+fn expression(mut self:Parser)->Unit = {
+ let m=mark()
+ if at("if") then {
+  advance()
+  expression()
+  expect("then")
+  expression()
+  expect("else")
+  expression()
+  finish(m,"branch")
+ } else if at("match") then {
+  advance()
+  expression()
+  expect("{")
+  list("arm",",")
+  expect("}")
+  finish(m,"match")
+ } else if at("|") then {
+  advance()
+  names()
+  expect("|")
+  expression()
+  finish(m,"lambda")
+ } else infix(0)
+}
+
+// Larger numbers bind more tightly. A leading pipe can continue a line.
+fn power(in self:Parser)->usize = if at("|>") then 2
+ else if line_break() then 0
+ else if at("==>") then 1
+ else if at("||") then 3
+ else if at("&&") then 4
+ else if at("<") || at("<=") || at("==") || at("!=") || at(">=") || at(">") then 5
+ else if at("+") || at("-") || at("+?") || at("-?") ||
+     at("+%") || at("-%") || at("+|") || at("-|") then 6
+ else if at("*") || at("/") || at("%") || at("*?") || at("*%") || at("*|") then 7
+ else 0
+
+// Preserve the seed node names. Other operators keep their spelling.
+fn infix(mut self:Parser,limit:usize)->Unit = {
+ let m=mark()
+ if at("!") || at("-") then {
+  let tag=if at("!") then "negate" else "minus"
+  advance()
+  infix(7)
+  finish(m,tag)
+ } else {
+  atom(m)
+  while at("?") && !line_break() decreases remaining() {
+   advance()
+   finish(m,"try")
+  }
+ }
+ let mut level=power()
+ while level>limit decreases remaining() {
+  let compare=level==5
+  let tag=if compare then "compare" else if at("+") then "add" else if at("-") then "sub"
+       else if at("&&") then "both" else if at("||") then "either" else "binary"
+  if compare then leaf("CMP")
+  else if tag=="binary" then leaf("OP")
+  else advance()
+  infix(if level==1 then 0 else level)
+  level=power()
+  // Keep the middle operands of comparison chains in a single node.
+  if !compare || level!=5 then finish(m,tag) else ()
+ }
+}
+
+// Parentheses and brackets allow newlines before an operator.
+fn grouped(mut self:Parser)->Unit = {
+ let outer=wrapped()
+ set_wrap(true)
+ expression()
+ set_wrap(outer)
+}
+
+fn atom(mut self:Parser,m:Mark)->Unit = {
+ if at("(") then {
+  advance()
+  if at(")") then {
+   advance()
+   finish(m,"unit")
+  } else {
+   grouped()
+   expect(")")
+  }
+ } else if at("{") then {
+  statements()
+  finish(m,"block")
+ } else if kind("Name") || at("old") || at("out") then named(m)
+ else if kind("Integer") then {
+  leaf("NUMBER")
+  finish(m,"number")
+ } else if kind("StringLit") then {
+  leaf("STRING")
+  finish(m,"string")
+ } else if at("true") || at("false") then {
+  let tag=if at("true") then "yes" else "no"
+  advance()
+  finish(m,tag)
+ } else fail("expression")
+}
+
+fn named(mut self:Parser,m:Mark)->Unit = {
+ leaf("NAME")
+ let same=!line_break()
+ if same && at("(") then {
+  advance()
+  if !at(")") then list("argument",",") else ()
+  expect(")")
+  finish(m,"call")
+ } else if same && at("[") then {
+  advance()
+  grouped()
+  let range=at("..")
+  if range then {
+   advance()
+   grouped()
+  } else ()
+  expect("]")
+  finish(m,if range then "slice" else "index")
+ } else if same && at(".") then {
+  advance()
+  let tag=if at("len") then "length" else "field"
+  identifier()
+  finish(m,tag)
+ } else finish(m,"variable")
+}
+fn bind(mut self:Compiler,id:usize,ty:Bytes,can_write first:Bool)->Unit = {
+ let name=text(id)
+ need(first || name!="self",id,"self must be the first parameter")
+ need(local_type(name)=="",id,"duplicate local or parameter")
+ push_local(name,ty,can_write)
+}
+
+// Value-returning blocks reserve the last expression for the result.
+fn check_body(mut self:Compiler,id:usize,result:Bytes)->Unit = if result=="Unit" then check_stmt(id)
+ else if tag(id)=="block" then {
+  let count=arity(id)
+  need(count>0,id,"missing return value")
+  statements_of(id,0,count-1)
+  check_tail(child(id,count-1),result)
+ } else check_tail(id,result)
+
+fn check_tail(mut self:Compiler,id:usize,result:Bytes)->Unit =
+ if tag(id)=="match" then check_match(id,result) else check(id,result)
+
+fn statements_of(mut self:Compiler,id start end:usize)->Unit = {
+ for i in start..end { check_stmt(child(id,i)) }
+}
+
+fn check_stmt(mut self:Compiler,id:usize)->Unit = {
+ let k=tag(id)
+ if k=="block" || k=="loop" || k=="range_loop" then {
+  let base=local_count()
+  let range=k=="range_loop"
+  if range then {
+   check(child(id,1),"usize")
+   check(child(id,2),"usize")
+   bind(child(id,0),"usize",false,false)
+  } else if k=="loop" then {
+   check(child(id,0),"Bool")
+   check(child(id,1),"usize")
+  } else ()
+  statements_of(id,if range then 3 else if k=="loop" then 2 else 0,arity(id))
+  rewind_locals(base)
+ } else if k=="branch" then {
+  check(child(id,0),"Bool")
+  check_stmt(child(id,1))
+  check_stmt(child(id,2))
+ } else if k=="assign" || k=="bind" || k=="mutable" then {
+  let target=child(id,0)
+  let value=child(id,1)
+  if k=="assign" then {
+   let name=text(target)
+   let ty=local_type(name)
+   need(ty!="",target,"unknown local")
+   need(writable(name),target,"cannot assign to immutable binding")
+   check(value,ty)
+  } else {
+   check(value,"")
+   let ty=type_of(value)
+   need(value_type(ty),value,"cannot bind Unit or a loan")
+   bind(target,ty,k=="mutable",false)
+   note(id,ty)
+  }
+ } else if k=="match" then check_match(id,"Unit")
+ else if k=="call" then check(id,"Unit")
+ else if k=="unit" then note(id,"Unit")
+ else error_at(id,"unsupported statement")
+}
+
+// Compare decimal spellings without risking overflow, even for huge literals.
+fn fits(digits bound:Bytes)->Bool = {
+ let mut start=0
+ while start+1<digits.len && digits[start]==48 decreases digits.len-start { start=start+1 }
+ let length=digits.len-start
+ let mut i=0
+ while i<length && i<bound.len && digits[start+i]==bound[i] decreases length-i { i=i+1 }
+ length<bound.len || (length==bound.len && (i==length || digits[start+i]<bound[i]))
+}
+
+// Let the other operand constrain an integer literal before defaulting to usize.
+fn check_pair(mut self:Compiler,a b:usize,want:Bytes)->Unit = {
+ let reverse=want=="" && tag(a)=="number"
+ let first=if reverse then b else a
+ let second=if reverse then a else b
+ check(first,want)
+ check(second,type_of(first))
+}
+
+fn read_type(ty:Bytes)->Bytes =
+ if ty=="mut Parser" then "in Parser" else if ty=="mut Compiler" then "in Compiler" else ty
+
+// Both signatures must opt in. Full arity always wins.
+fn check_call(mut self:Compiler,id:usize)->Unit = {
+ let name=spelling(id,0)
+ let result=result_type(name)
+ need(result!="",child(id,0),"unknown function")
+ let count=arg_count(name)
+ let given=arity(id)-1
+ let skip=if given+1==count then 1 else 0
+ if skip==1 then {
+  let receiver=local_type("self")
+  let expected=arg_type(name,0)
+  need(receiver!="" && has_self(name),id,"wrong number of arguments")
+  need(expected==receiver || expected==read_type(receiver),id,"receiver type mismatch")
+ } else need(given==count,id,"wrong number of arguments")
+ for i in 0..given { check(child(id,i+1),arg_type(name,i+skip)) }
+ note(id,result)
+}
+
+fn check_local(mut self:Compiler,id:usize,k:Bytes)->Unit = {
+ let ty=local_type(spelling(id,0))
+ if k=="variable" && ty=="" && empty_variant(spelling(id,0)) then {
+  note(child(id,0),"constructor")
+  note(id,result_type(spelling(id,0)))
+ } else if k=="variable" || k=="borrow_mut" then {
+  need(ty!="",id,"unknown local")
+  let read=read_type(ty)
+  need(k=="variable" || read!=ty,id,"cannot borrow mutably")
+  note(id,if k=="variable" then read else ty)
+ } else {
+  need(ty=="Bytes",id,"expected a byte slice")
+  if k!="length" then check(child(id,1),"usize") else ()
+  if k=="slice" then check(child(id,2),"usize") else ()
+  note(id,if k=="length" then "usize" else if k=="index" then "u8" else "Bytes")
+ }
+}
+
+fn check_op(mut self:Compiler,id:usize,k:Bytes)->Unit = {
+ let first=child(id,0)
+ let last=child(id,arity(id)-1)
+ if k=="compare" then {
+  need(arity(id)==3,id,"chained comparisons are unsupported")
+  check_pair(first,last,"")
+  let ty=type_of(first)
+  let op=spelling(id,1)
+  let eq=op=="==" || op=="!="
+  need(ty=="usize" || ty=="u8" || (eq && (ty=="Bytes" || ty=="Bool")),id,"unsupported comparison")
+  note(id,"Bool")
+ } else {
+  if k=="binary" then {
+   let op=spelling(id,1)
+   need(op=="*" || op=="/" || op=="%",id,"unsupported operator")
+  } else ()
+  let ty=if k=="both" || k=="either" then "Bool" else "usize"
+  check_pair(first,last,ty)
+  note(id,ty)
+ }
+}
+
+// An empty expected type asks for inference. Each checked expression receives
+// a type annotation for code generation.
+fn check(mut self:Compiler,id:usize,want:Bytes)->Unit = {
+ let k=tag(id)
+ if k=="number" then {
+  let byte=want=="u8"
+  let bound=if byte then "255" else "4294967295"
+  need(fits(spelling(id,0),bound),id,"integer literal out of range")
+  note(id,if byte then "u8" else "usize")
+ } else if k=="yes" || k=="no" then note(id,"Bool")
+ else if k=="string" then note(id,"Bytes")
+ else if k=="variable" || k=="borrow_mut" || k=="index" || k=="slice" || k=="length" then check_local(id,k)
+ else if k=="call" then check_call(id)
+ else if k=="branch" then {
+  check(child(id,0),"Bool")
+  let yes=child(id,1)
+  check_pair(yes,child(id,2),want)
+  let ty=type_of(yes)
+  note(id,ty)
+ } else if k=="negate" then {
+  check(child(id,0),"Bool")
+  note(id,"Bool")
+ } else if k=="add" || k=="sub" || k=="both" || k=="either" || k=="binary" || k=="compare" then check_op(id,k)
+ else error_at(id,"unsupported expression")
+ need(want=="" || type_of(id)==want,id,"type mismatch")
+}
+// Group builtins that share the exact same signature.
+fn end_of(s:Bytes,start:usize,stop:Bytes)->usize = {
+ let mut i=start
+ while i<s.len && !contains(stop,s[i]) decreases s.len-i { i=i+1 }
+ i
+}
+
+fn provide(mut self:Compiler,result args names:Bytes)->Unit = {
+ let method=starts_with(args,0,"self ")
+ let mut i=0
+ while i<names.len decreases names.len+1-i {
+  let end=end_of(names,i," ")
+  declare(names[i..end],result,method)
+  let mut j=if method then 5 else 0
+  while j<args.len decreases args.len+1-j {
+   let next=end_of(args,j,",")
+   parameter(args[j..next])
+   j=next+1
+  }
+  i=end+1
+ }
+}
+
+fn prelude(mut self:Compiler)->Unit = {
+ provide("Bool","self Bytes,u8","contains")
+ provide("Bool","self Bytes,usize,Bytes","starts_with")
+ provide("usize","u8","widen")
+ provide("usize","usize,usize","mul div rem")
+ provide("Unit","usize","print_num")
+ provide("Unit","Bytes","print_line")
+ if compiler_mode() then {
+  provide("Bool","self in Parser,Bytes","at ahead kind last_is")
+  provide("Bool","self in Parser","line_break wrapped")
+  provide("Unit","self mut Parser,Bool","set_wrap")
+  provide("usize","self in Parser","remaining")
+  provide("Mark","self in Parser","mark")
+  provide("Unit","self mut Parser","advance")
+  provide("Unit","self mut Parser,Bytes","leaf fail")
+  provide("Unit","self mut Parser,Mark,Bytes","finish")
+  provide("usize","self in Compiler","root local_count")
+  provide("Bytes","self in Compiler,usize","tag text type_of")
+  provide("usize","self in Compiler,usize","arity")
+  provide("usize","self in Compiler,usize,usize","child")
+  provide("Unit","self mut Compiler,usize,Bytes","note error_at")
+  provide("Unit","self mut Compiler,usize,Bool","set_receiver")
+  provide("Bool","self in Compiler,usize","uses_receiver")
+  provide("Unit","self mut Compiler,Bytes,Bytes,Bool","declare")
+  provide("Unit","self mut Compiler,Bytes","parameter write")
+  provide("Bytes","self in Compiler,Bytes","result_type local_type")
+  provide("usize","self in Compiler,Bytes","arg_count")
+  provide("Bytes","self in Compiler,Bytes,usize","arg_type")
+  provide("Unit","self mut Compiler,Bytes,Bytes,Bool","push_local")
+  provide("Unit","self mut Compiler,usize","rewind_locals")
+  provide("Bool","self in Compiler,Bytes","writable has_self")
+  provide("Bool","self in Compiler","compiler_mode")
+ } else ()
+}
+
+fn need(mut self:Compiler,ok:Bool,id:usize,message:Bytes)->Unit =
+ if !ok then error_at(id,message) else ()
+
+fn spelling(in self:Compiler,id index:usize)->Bytes = text(child(id,index))
+
+fn value_type(in self:Compiler,t:Bytes)->Bool = scalar(t) ||
+ (compiler_mode() && (t=="Mark" || t=="Token")) || sum_id(t)!=0
+
+fn param_type(in self:Compiler,g:usize)->Bytes = {
+ let mode=tag(g)
+ let t=spelling(g,arity(g)-1)
+ if mode=="values" && value_type(t) then t
+ else if mode=="borrowed" && t=="u8" then "Bytes"
+ else if !compiler_mode() then ""
+ else if mode=="shared" && t=="Parser" then "in Parser"
+ else if mode=="exclusive" && t=="Parser" then "mut Parser"
+ else if mode=="shared" && t=="Compiler" then "in Compiler"
+ else if mode=="exclusive" && t=="Compiler" then "mut Compiler"
+ else ""
+}
+
+fn register(mut self:Compiler,id:usize,result:Bytes,method:Bool)->Unit = {
+ let name=text(id)
+ need(result_type(name)=="",id,"duplicate function or primitive")
+ declare(name,result,method)
+}
+
+// One parameter walk. The first pass records signatures for forward calls.
+// The second binds each name and checks its function body.
+fn inspect(mut self:Compiler,id:usize,header:Bool)->Unit = {
+ let params=child(id,1)
+ need(arity(id)==4 && tag(params)=="params",id,"generics and contracts cannot be compiled by this backend")
+ let result=spelling(id,2)
+ need(result=="Unit" || value_type(result),child(id,2),"unsupported result type")
+ if header then register(child(id,0),result,arity(params)>0 && spelling(child(params,0),0)=="self") else ()
+ let mut contexts=0
+ let mut writes=false
+ for i in 0..arity(params) {
+  let g=child(params,i)
+  let t=param_type(g)
+  need(t!="",g,"unsupported parameter type or mode")
+  let count=arity(g)-1
+  if tag(g)=="exclusive" || tag(g)=="shared" then {
+   contexts=contexts+count
+   writes=writes || tag(g)=="exclusive"
+   need(!writes || (contexts==1 && result=="Unit"),g,"expected a single mutable context and Unit result")
+  } else ()
+  for j in 0..count {
+   if header then parameter(t) else bind(child(g,j),t,false,i==0 && j==0)
+  }
+ }
+ if !header then {
+  check_body(child(id,3),result)
+  rewind_locals(0)
+ } else ()
+}
+
+fn variants(mut self:Compiler,id:usize)->Unit = {
+ need(spelling(id,0)=="Token",id,"expected Token declaration")
+ for i in 1..arity(id) {
+  let v=child(id,i)
+  need(tag(v)=="variant" && arity(v)==2 && spelling(v,1)=="usize",v,"token variant requires one usize")
+  register(child(v,0),"Token",false)
+  parameter("usize")
+ }
+}
+
+fn entry(in self:Compiler,name arg:Bytes)->Bool =
+ result_type(name)=="Unit" && arg_count(name)==1 && arg_type(name,0)==arg
+
+fn entry_point(mut self:Compiler,id:usize)->Unit = if compiler_mode() then {
+  let valid=tag(child(id,0))=="tags" &&
+   result_type("next_token")=="Token" && arg_count("next_token")==2 &&
+   arg_type("next_token",0)=="Bytes" && arg_type("next_token",1)=="usize" &&
+   entry("parse","mut Parser") && entry("compile","mut Compiler")
+  need(valid,id,"invalid compiler entry points")
+ } else {
+  let result=result_type("main")
+  need((result=="Unit" || result=="usize") && arg_count("main")==0,id,"expected fn main()->Unit or fn main()->usize")
+ }
+
+fn compile(mut self:Compiler)->Unit = {
+ prelude()
+ let program=root()
+ let tokens=compiler_mode() && tag(child(program,0))=="tags"
+ if tokens then variants(child(program,0)) else ()
+ for pass in 0..2 {
+  for i in (if tokens then 1 else 0)..arity(program) {
+   let id=child(program,i)
+   if tag(id)=="tags" then {
+    if pass==0 then sum_header(id) else ()
+   } else {
+    need(tag(id)=="function",id,"unsupported declaration")
+    inspect(id,pass==0)
+   }
+  }
+  if pass==0 then entry_point(program) else ()
+ }
+ emit_program()
+}
+// The checker restricts types to the prelude. Bytes, Token and Mark keep their names.
+fn c_type(t:Bytes)->Bytes = if t=="usize" then "size_t"
+ else if t=="u8" then "uint8_t"
+ else if t=="Bool" then "bool"
+ else if t=="Unit" then "void"
+ else if t=="in Parser" then "const Parser *"
+ else if t=="mut Parser" then "Parser *"
+ else if t=="in Compiler" then "const Compiler *"
+ else if t=="mut Compiler" then "Compiler *"
+ else t
+
+fn decimal(mut self:Compiler,s:Bytes)->Unit = {
+ // Leading zeroes would make C read a decimal as octal.
+ let mut i=0
+ while i+1<s.len && s[i]==48 decreases s.len-i { i=i+1 }
+ write("((size_t)")
+ write(s[i..s.len])
+ write(")")
+}
+
+// Reuse the digit writer for decimal node IDs and fixed-width octal escapes.
+fn digits(mut self:Compiler,n base width:usize)->Unit = {
+ if width>1 || n>=base then
+  digits(div(n,base),base,if width>1 then width-1 else 1)
+ else ()
+ let alphabet="0123456789"
+ let i=rem(n,base)
+ write(alphabet[i..i+1])
+}
+
+fn quoted_text(mut self:Compiler,s:Bytes)->Unit = {
+ // Valid Slop escapes also work in C. Use fixed-width octal for raw
+ // control bytes, UTF-8 and '?' to avoid C trigraph substitution.
+ write("SL_BYTES(")
+ for i in 0..s.len {
+  if s[i]<32 || s[i]>=127 || s[i]==63 then {
+   write("\\")
+   digits(widen(s[i]),8,3)
+  } else write(s[i..i+1])
+ }
+ write(")")
+}
+
+// C leaves argument evaluation order unspecified. Save eager operands
+// before the final one, except reads and literals that cannot fail or
+// produce effects. Child nodes have unique ids within this function.
+fn needs_temp(in self:Compiler,id i:usize)->Bool = {
+ let k=tag(id)
+ let left=i==0 && (k=="add" || k=="sub" || k=="binary" || k=="compare")
+ let arg=i>0 && i+1<arity(id) && (k=="call" || k=="slice")
+ let t=tag(child(id,i))
+ (left || arg) && t!="variable" && t!="borrow_mut" && t!="length" &&
+  t!="number" && t!="string" && t!="yes" && t!="no"
+}
+
+fn temp(mut self:Compiler,id:usize)->Unit = {
+ write("t_")
+ digits(id,10,1)
+}
+
+// Pass 1 walks the subtree and declares temporaries. Pass 2 binds them
+// exactly at each use, inside the surrounding conditional or loop test.
+fn lower(mut self:Compiler,id:usize,declare_only:Bool)->Unit = {
+ let mut saved=false
+ for i in 0..arity(id) {
+  let n=child(id,i)
+  if needs_temp(id,i) then {
+   if declare_only then render(n,"$T $i;\n")
+   else {
+    if !saved then write("(") else ()
+    saved=true
+    temp(n)
+    write(" = ")
+    lower(n,false)
+    write(", ")
+   }
+  } else ()
+  if declare_only then lower(n,true) else ()
+ }
+ if !declare_only then {
+  write_expr(id)
+  if saved then write(")") else ()
+ } else ()
+}
+
+fn operand(mut self:Compiler,id i:usize)->Unit = {
+ let n=child(id,i)
+ let k=tag(n)
+ let t=type_of(n)
+ if k=="NAME" || k=="CMP" then {
+  let spelling=text(n)
+  write(spelling)
+ } else if t=="" || t=="Unit" then write_stmt(n)
+ else if needs_temp(id,i) then temp(n)
+ else lower(n,false)
+}
+
+// Templates contain only trusted C text and checked child slots.
+// $0..$2 select children, $* expands a list, $T/$i emit a C type and temporary.
+fn render(mut self:Compiler,id:usize,fmt:Bytes)->Unit = {
+ let mut start=0
+ let mut i=0
+ while i<fmt.len decreases fmt.len-i {
+  if starts_with(fmt,i,"$") then {
+   write(fmt[start..i])
+   i=i+1
+   let key=fmt[i..i+1]
+   if key=="*" then {
+    let k=tag(id)
+    let first=if k=="block" then 0 else if k=="range_loop" then 3 else if k=="loop" then 2 else 1
+    sequence(id,first,arity(id))
+   } else if key=="T" then {
+    write_type(type_of(id))
+   } else if key=="i" then temp(id)
+   else operand(id,widen(fmt[i])-48)
+   start=i+1
+  } else ()
+  i=i+1
+ }
+ write(fmt[start..i])
+}
+
+fn operation(in self:Compiler,id:usize,k:Bytes)->Bytes = {
+ let op=text(child(id,1))
+ if k=="binary" then
+  if op=="*" then "sl_mul($0, $2)" else if op=="/" then "sl_div($0, $2)" else "sl_rem($0, $2)"
+ else if type_of(child(id,0))!="Bytes" then "($0$1$2)"
+ else if op=="==" then "equal($0, $2)" else "!equal($0, $2)"
+}
+
+fn write_expr(mut self:Compiler,id:usize)->Unit = {
+ let k=tag(id)
+ if k=="number" || k=="string" then {
+  let literal=text(child(id,0))
+  if k=="number" then decimal(literal) else quoted_text(literal)
+ } else {
+  let fmt=if k=="compare" || k=="binary" then operation(id,k)
+   else if k=="yes" then "true"
+   else if k=="no" then "false"
+   else if k=="variable" && type_of(child(id,0))=="constructor" then "sl_$0()"
+   else if k=="variable" || k=="borrow_mut" then "v_$0"
+   else if k=="length" then "v_$0.len"
+   else if k=="index" then "at(v_$0, $1)"
+   else if k=="slice" then "slice(v_$0, $1, $2)"
+   else if k=="call" then "sl_$0($*)"
+   else if k=="branch" then "($0 ? $1 : $2)"
+   else if k=="negate" then "(!$0)"
+   else if k=="both" then "($0 && $1)"
+   else if k=="either" then "($0 || $1)"
+   else if k=="add" then "add($0, $1)"
+   else if k=="sub" then "sub($0, $1)"
+   else ""
+  if fmt=="" then error_at(id,"cannot emit expression") else render(id,fmt)
+ }
+}
+
+fn sequence(mut self:Compiler,id first stop:usize)->Unit = {
+ let call=tag(id)=="call"
+ let receiver=call && stop==arg_count(spelling(id,0))
+ if receiver then write("v_self") else ()
+ for i in first..stop {
+  if call then {
+   if i>first || receiver then write(", ") else ()
+   operand(id,i)
+  } else {
+   let n=child(id,i)
+   write_stmt(n)
+  }
+ }
+}
+
+fn write_stmt(mut self:Compiler,id:usize)->Unit = {
+ let k=tag(id)
+ if k=="match" then emit_match(id,"Unit")
+ else if k=="block" then render(id,"{\n$*}\n")
+ else if k=="branch" then render(id,"if ($0) {\n$1} else {\n$2}\n")
+ else if k=="range_loop" then render(id,
+  "{\nsize_t v_$0 = $1;\nsize_t stop = $2;\nfor (; v_$0 < stop; ++v_$0) {\n$*}}\n")
+ else if k=="loop" then render(id,
+  "while ($0) {\nsize_t before = $1;\n$*require($1 < before, \"loop measure did not decrease\");\n}\n")
+ else if k=="assign" then render(id,"v_$0 = $1;\n")
+ else if k=="bind" || k=="mutable" then {
+  render(id,"$T v_$0 = $1;\n")
+  if !compiler_mode() then render(id,"(void)v_$0;\n") else ()
+ } else if k=="call" then {
+  lower(id,false)
+  write(";\n")
+ } else if k=="unit" then () else error_at(id,"cannot emit statement")
+}
+
+fn function_body(mut self:Compiler,body:usize,result:Bytes)->Unit =
+ if result=="Unit" then write_stmt(body)
+ else {
+  let block=tag(body)=="block"
+  let last=if block then arity(body)-1 else 0
+  if block then sequence(body,0,last) else ()
+  let tail=if block then child(body,last) else body
+  if tag(tail)=="match" then emit_match(tail,result)
+  else {
+   write("return ")
+   lower(tail,false)
+   write(";\n")
+  }
+ }
+
+fn emit_variants(mut self:Compiler,id:usize)->Unit = {
+ for i in 1..arity(id) {
+  let v=child(id,i)
+  render(v,"static Token sl_$0(size_t end) { return (Token){\"$0\", end}; }\n")
+ }
+}
+
+// Emit parameter declarations, then cast ordinary parameters to void
+// so unused ones do not produce warnings in strict C builds.
+fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
+ let params=child(id,1)
+ let result=text(child(id,2))
+ let body=child(id,3)
+ let count=arity(params)
+ let mut cursor=""
+ let compiler=compiler_mode()
+ write(if compiler then "static " else "static inline ")
+ write_type(result)
+ render(id,if count==0 then " sl_$0(void" else " sl_$0(")
+ let uses=!compiler && !prototype
+ for pass in 0..(if uses then 2 else 1) {
+  let discard=pass==1
+  for i in 0..count {
+   let g=child(params,i)
+   let t=param_type(g)
+   for j in 0..arity(g)-1 {
+    let arg=text(child(g,j))
+    if t=="mut Parser" then { cursor=arg } else ()
+    if discard then write("(void)v_") else {
+     if i>0 || j>0 then write(", ") else ()
+     write_type(t)
+     write(" v_")
+    }
+    write(arg)
+    if discard then write(";\n") else ()
+   }
+  }
+  if !discard then write(if prototype then ");\n" else ") {\n") else ()
+ }
+ if prototype then () else {
+  lower(body,true)
+  if cursor!="" then {
+   write("enter(v_")
+   write(cursor)
+   write(");\n")
+  } else ()
+  function_body(body,result)
+  if cursor!="" then {
+   write("--v_")
+   write(cursor)
+   write("->depth;\n")
+  } else ()
+  write("}\n")
+ }
+}
+
+fn functions(mut self:Compiler,prototype:Bool)->Unit = {
+ let file=root()
+ for i in 0..arity(file) {
+  let id=child(file,i)
+  if tag(id)=="tags" then {
+   if prototype && compiler_mode() && i==0 then emit_variants(id) else ()
+  } else if prototype && compiler_mode() && spelling(id,0)=="next_token" then ()
+  else emit_function(id,prototype)
+ }
+}
+
+fn emit_program(mut self:Compiler)->Unit = {
+ let compiler=compiler_mode()
+ write("#include \"runtime.h\"\n")
+ if compiler then {
+  write("static Token sl_next_token(Bytes, size_t);\n#include \"input.h\"\n#include \"parser_runtime.h\"\n#include \"compiler_runtime.h\"\n")
+ } else ()
+ write("#define SL_BYTES(s) ((Bytes){(const uint8_t *)(s), sizeof(s)-1})\n")
+ let file=root()
+ for i in (if compiler then 1 else 0)..arity(file) {
+  let id=child(file,i)
+  if tag(id)=="tags" then emit_sum(id) else ()
+ }
+ functions(true)
+ functions(false)
+ if compiler then write("#include \"compile_driver.c\"\n")
+ else if result_type("main")=="Unit" then write("int main(void) { sl_main(); return 0; }\n")
+ else write("int main(void) { return (int)(sl_main() % 256u); }\n")
+}
+// In compiler mode only the leading Token uses the scanner's private C layout.
+fn scalar(t:Bytes)->Bool = t=="usize" || t=="u8" || t=="Bool" || t=="Bytes"
+
+fn sum_id(in self:Compiler,t:Bytes)->usize = {
+ let mut found=0
+ if t!="" && !scalar(t) && t!="Unit" && t!="Token" && t!="Mark" then {
+  let file=root()
+  for i in (if compiler_mode() then 1 else 0)..arity(file) {
+   let d=child(file,i)
+   if found==0 && tag(d)=="tags" && spelling(d,0)==t then { found=d } else ()
+  }
+ } else ()
+ found
+}
+
+// Indices start at one because child zero holds the type name.
+fn variant_index(in self:Compiler,d:usize,name:Bytes)->usize = {
+ let mut index=0
+ for i in 1..arity(d) {
+  if spelling(child(d,i),0)==name then { index=i } else ()
+ }
+ index
+}
+
+fn sum_header(mut self:Compiler,d:usize)->Unit = {
+ let t=spelling(d,0)
+ need(!scalar(t) && t!="Unit" && t!="Mark" && t!="Token" && t!="Parser" && t!="Compiler",d,"reserved type name")
+ need(sum_id(t)==d,d,"duplicate type")
+ for i in 1..arity(d) {
+  let v=child(d,i)
+  need(tag(v)=="variant" && arity(v)<=2,v,"expected a variant with at most one payload")
+  register(child(v,0),t,false)
+  if arity(v)==2 then {
+   let payload=spelling(v,1)
+   need(scalar(payload),v,"expected a scalar payload")
+   parameter(payload)
+  } else ()
+ }
+}
+
+fn empty_variant(in self:Compiler,name:Bytes)->Bool = {
+ let t=result_type(name)
+ let d=sum_id(t)
+ d!=0 && arg_count(name)==0 && variant_index(d,name)!=0
+}
+
+fn check_match(mut self:Compiler,id:usize,result:Bytes)->Unit = {
+ let value=child(id,0)
+ check(value,"")
+ let d=sum_id(type_of(value))
+ need(d!=0,value,"match requires a tagged union")
+ for i in 1..arity(id) {
+  let arm=child(id,i)
+  let name=spelling(arm,0)
+  let index=variant_index(d,name)
+  need(index!=0,arm,"variant does not belong to this type")
+  for j in 1..i {
+   need(spelling(child(id,j),0)!=name,arm,"duplicate match arm")
+  }
+  let v=child(d,index)
+  need(arity(arm)==arity(v)+1,arm,"wrong number of pattern bindings")
+  let base=local_count()
+  if arity(v)==2 then bind(child(arm,1),spelling(v,1),false,false) else ()
+  check_body(child(arm,arity(v)),result)
+  rewind_locals(base)
+ }
+ need(arity(id)==arity(d),id,"non-exhaustive match")
+}
+
+// Prefix user types so even names like size_t cannot collide with C names.
+fn write_type(mut self:Compiler,t:Bytes)->Unit = {
+ if sum_id(t)!=0 then write("ty_") else ()
+ write(c_type(t))
+}
+
+fn emit_sum(mut self:Compiler,d:usize)->Unit = {
+ let t=spelling(d,0)
+ write("typedef struct { size_t tag; union { bool empty;\n")
+ for i in 1..arity(d) {
+  let v=child(d,i)
+  if arity(v)==2 then {
+   write_type(spelling(v,1))
+   render(v," p_$0;\n")
+  } else ()
+ }
+ render(d,"} data; } ty_$0;\n")
+ for i in 1..arity(d) {
+  let v=child(d,i)
+  let payload=arity(v)==2
+  write("static inline ")
+  write_type(t)
+  render(v," sl_$0(")
+  if payload then {
+   write_type(spelling(v,1))
+   write(" x")
+  } else write("void")
+  write(") { return (")
+  write_type(t)
+  write("){.tag=")
+  digits(i,10,1)
+  if payload then render(v,",.data.p_$0=x") else ()
+  write("}; }\n")
+ }
+}
+
+// Save the value once, even when producing it has effects. Each case owns
+// a separate C block so a binding cannot leak into the next arm.
+fn emit_match(mut self:Compiler,id:usize,result:Bytes)->Unit = {
+ let value=child(id,0)
+ let t=type_of(value)
+ let d=sum_id(t)
+ write("{\n")
+ write_type(t)
+ render(id," $i = $0;\nswitch ($i.tag) {\n")
+ for i in 1..arity(id) {
+  let arm=child(id,i)
+  let index=variant_index(d,spelling(arm,0))
+  write("case ")
+  digits(index,10,1)
+  write(": {\n")
+  if arity(arm)==3 then {
+   write_type(spelling(child(d,index),1))
+   render(arm," v_$1 = ")
+   temp(id)
+   render(arm,".data.p_$0;\n(void)v_$1;\n")
+  } else ()
+  function_body(child(arm,arity(arm)-1),result)
+  if result=="Unit" then write("break;\n") else ()
+  write("}\n")
+ }
+ write("default: abort();\n}}\n")
+}

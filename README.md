@@ -18,7 +18,7 @@ make run FILE=examples/factorial.slop
 
 `make check` builds the first compiler if needed, rebuilds it natively, compares the generated C byte for byte, and runs [hello](examples/hello.slop), [factorial](examples/factorial.slop), [overlap](examples/overlap.slop) and [reply](examples/reply.slop). Factorial prints `3628800`. Overlap finds both occurrences of `ana` in `banana`.
 
-**Upgrading an older compiler?** If your binary predates `for` or `self`, run `make bootstrap` once before `make check`.
+**Upgrading from `d2a9950`?** Run `make check`. It verifies and builds a [one-time bridge](bootstrap/bridge/) automatically without Python, using `sha256sum` or `shasum`. If your compiler predates `for` or `self`, run `make bootstrap` first.
 
 Once you have `build/slopc`, run **`make selfhost`** without Python. A fresh checkout can also use an existing compatible binary with `make check SLOPC=/absolute/path/to/slopc`. See [how the bootstrap works](bootstrap/README.md#self-hosting) for the full sequence.
 
@@ -47,6 +47,8 @@ fn show(reply:Reply)->Unit = match reply {
 ```
 
 Run `make run FILE=examples/reply.slop` to see `42`, `offline` and `waiting`. Remove the `Pending` arm and the compiler rejects the incomplete match. The [type checker](compiler/sums.slop) also prevents using `n` outside the `Ok` arm.
+
+The [compiler itself](compiler/check.slop) uses this same feature. It defines `type CallForm = FullArgs | InsertSelf | BadArity` to distinguish calls that have all their arguments, might need an implicit `self`, or have the wrong argument count. After checking the signatures, types and access modes, it marks the call so the C generator follows that decision.
 
 ## Work on one function
 

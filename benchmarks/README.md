@@ -41,7 +41,7 @@ The optional `--extended` flag on `tokens`, `features`, `edits` or `repairs` dow
 | [Slop scalar programs](../examples/) with contracts | 180 | 185 |
 | [Python scalar programs](verified_python/) with contracts | 214 | 214 |
 
-The independent Python implementation uses the standard library, including regular expressions. It runs on CPython. The Slop compiler uses a C runtime for input, storage and bounds checks. The table counts that runtime separately because both backends target it when compiling the Slop compiler. The first-build Python seed, tests, generated C, build scripts and third-party tools are outside the source counts.
+The independent Python implementation uses the standard library, including regular expressions. It runs on CPython. The Slop compiler uses a C runtime for input, storage and bounds checks. The table counts that runtime separately because both backends target it when compiling the Slop compiler. Source counts cover the live compiler and exclude the [pinned bridge](../bootstrap/bridge/), first-build Python seed, tests, generated C, build scripts and third-party tools.
 
 Neither compiler is formally verified. Slop's parser accepts extra draft syntax that its backend rejects. The Python version targets the executable subset. Both pass [the same program tests](../bootstrap/test_compiler.py), including invalid inputs. The [cross-check](test_baseline.py) compiles Slop with the Python implementation and runs the resulting compiler on the same sources. Its generated C matches the native Slop compiler's output byte for byte. That result covers this input and does not prove general equivalence.
 
@@ -57,7 +57,7 @@ The proof assumes plain integer inputs in the unsigned 32-bit range. Python's `t
 
 ## Repair scoring and behavioral checks
 
-Run `make test-repairs` to check the scorer against known good, broken and equivalent edits. By default, `python3 -m benchmarks.repairs` compares generated C exactly and executes no candidate code. The [replay tool](repairs.py) keeps `--suite v1` as the default with the original 15 prompts and filenames. `--suite v2` appends a sixth bug in `check_match` across all three formats, for 18 prompts total.
+Run `make test-repairs` to check the scorer against known good, broken and equivalent edits. By default, `python3 -m benchmarks.repairs` compares generated C exactly and executes no candidate code. The [replay tool](repairs.py) keeps `--suite v1` as the default with the original 15 tasks and filenames. Prompt text follows the current compiler source. Use the same revision when replaying saved answers. `--suite v2` appends a sixth bug in `check_match` across all three formats, for 18 prompts total.
 
 ```sh
 python3 -m benchmarks.repairs --behavior --suite v2

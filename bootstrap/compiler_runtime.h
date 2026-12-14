@@ -2,7 +2,10 @@
 // Nodes and child links use indices, which stay valid across reallocations.
 typedef struct {
     Bytes tag, type;
-    size_t start, end, first, count, height;
+    size_t start, end, first, count;
+    // At most 512 after validation, or 513 while checking the next parent.
+    unsigned height;
+    enum { UNCHECKED_CALL, EXPLICIT_ARGS, IMPLICIT_SELF } receiver;
 } SyntaxNode;
 
 typedef struct { Bytes name, result; size_t first, count; bool has_self; } Signature;
@@ -46,11 +49,11 @@ static const Bytes missing = {(const uint8_t *)"", 0};
 static void store_node(void *context, Bytes tag, size_t start, size_t end, size_t count) {
     Compiler *c = context;
     size_t base = sub(c->stack.len, count);
-    SyntaxNode node = {tag, missing, start, end, c->children.len, count, 1};
+    SyntaxNode node = {tag, missing, start, end, c->children.len, count, 1, UNCHECKED_CALL};
     for (size_t i = base; i < c->stack.len; ++i) {
         size_t id = c->stack.data[i];
         PUSH(c->children, id);
-        size_t height = c->nodes.data[id].height + 1;
+        unsigned height = c->nodes.data[id].height + 1;
         if (height > node.height) node.height = height;
     }
     // Long left-associative chains can build deep trees without recursive parsing.
@@ -87,6 +90,17 @@ static void sl_note(Compiler *c, size_t n, Bytes type) {
     c->nodes.data[n].type = type;
 }
 static Bytes sl_type_of(const Compiler *c, size_t n) { return get_node(c, n)->type; }
+// Slop checks argument modes and types. Keep its decision on the call node
+// so the emitter cannot accidentally treat an unchecked call as a full one.
+static inline void sl_set_receiver(Compiler *c, size_t n, bool implicit) {
+    require(get_node(c, n)->receiver == UNCHECKED_CALL, "call already checked");
+    c->nodes.data[n].receiver = implicit ? IMPLICIT_SELF : EXPLICIT_ARGS;
+}
+static inline bool sl_uses_receiver(const Compiler *c, size_t n) {
+    const SyntaxNode *node = get_node(c, n);
+    require(node->receiver != UNCHECKED_CALL, "unchecked call");
+    return node->receiver == IMPLICIT_SELF;
+}
 static void sl_error_at(Compiler *c, size_t n, Bytes message) {
     const SyntaxNode *node = get_node(c, n);
     diagnostic("compile", node->start, node->end, message);

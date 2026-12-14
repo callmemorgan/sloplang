@@ -1,6 +1,6 @@
 # The Sloplang roadmap
 
-**First, check whether a repair worked.** The [behavioral tests](../benchmarks/README.md#repair-scoring-and-behavioral-checks) now cover six compiler bugs. Next, improve the errors that guide a repair and put Slop's own type system to work inside the compiler.
+**Make the next repair easier.** The [behavioral tests](../benchmarks/README.md#repair-scoring-and-behavioral-checks) cover six compiler bugs, and the compiler uses its own tagged unions. Next, improve the errors that guide a repair and build a standalone source outline tool.
 
 Take one small edit to the [worker example](../examples/reply.slop). Add `Cancelled` to `Reply`. Good tooling should flag every `match` missing a case, show the related definitions together and check that the program prints `cancelled`. We want that same workflow for changing the compiler itself.
 
@@ -8,7 +8,7 @@ Take one small edit to the [worker example](../examples/reply.slop). Add `Cancel
 
 ## Where we are today
 
-Once a compatible compiler exists, Slop can build itself with a C11 toolchain. Python and Lark can supply that first build. Ordinary programs support tagged unions and exhaustive `match`, though the compiler's own source still follows stricter rules.
+Slop can build itself with a C11 toolchain. Python and Lark can supply the first build through the [v1 bridge](../bootstrap/bridge/). Both ordinary programs and the compiler support tagged unions and exhaustive `match`. The [checker](../compiler/check.slop) now records when to insert `self` so the C generator follows its decision.
 
 [Focus](../tools/focus.py) can check a replacement without changing a file. [The scalar lab](lab.md) proves four small programs. The native compiler still relies on runtime checks. Compiler correctness, general memory safety and matching Rust or C++ speed remain open goals.
 
@@ -17,7 +17,7 @@ Once a compatible compiler exists, Slop can build itself with a C11 toolchain. P
 | Order | Deliverable | What makes it worth shipping |
 | --- | --- | --- |
 | 1 | [Reliable repair tests](building-slop.md#1-check-the-behavior-of-a-repair) and [useful errors](building-slop.md#2-give-the-model-one-actionable-error) | Catch broken fixes while accepting different valid solutions. Show the exact location and the missing case or type. |
-| 2 | [Use unions inside the compiler](building-slop.md#3-let-the-compiler-use-its-own-unions) | The checker and C generator agree on when to insert `self`. A fresh build and an upgrade emit identical final C. |
+| 2 | [Use unions inside the compiler](building-slop.md#3-let-the-compiler-use-its-own-unions) | **Implemented.** A fresh build and a Python-free upgrade from `d2a9950` emit identical final C. |
 | 3 | [A source outline tool](building-slop.md#4-ship-the-first-standalone-source-tool) | A regular Slop program reads stdin and lists functions using the compiler's tokenizer, with no special privileges or custom C wrapper. |
 | 4 | [Typed compiler data](building-slop.md#5-replace-fragile-compiler-representations) and local modules | Swapping a node ID and a byte offset fails to compile. Diagnostics name the original file in multi-file programs. |
 | 5 | [Ownership, generics and typed errors](feature-map.md#core-language-and-standard-library) | Move one growing compiler table from C into Slop. Reject stale views and conflicting writes. Clean up on early returns. |

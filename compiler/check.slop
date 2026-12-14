@@ -84,21 +84,33 @@ fn check_pair(mut self:Compiler,a b:usize,want:Bytes)->Unit = {
 fn read_type(ty:Bytes)->Bytes =
  if ty=="mut Parser" then "in Parser" else if ty=="mut Compiler" then "in Compiler" else ty
 
-// Both signatures must opt in. Full arity always wins.
+// A missing first argument is only a candidate until both signatures agree.
+type CallForm = FullArgs | InsertSelf | BadArity
+
+fn call_form(expected given:usize)->CallForm =
+ if given==expected then FullArgs
+ else if expected>0 && given==expected-1 then InsertSelf
+ else BadArity
+
 fn check_call(mut self:Compiler,id:usize)->Unit = {
  let name=spelling(id,0)
  let result=result_type(name)
  need(result!="",child(id,0),"unknown function")
- let count=arg_count(name)
  let given=arity(id)-1
- let skip=if given+1==count then 1 else 0
- if skip==1 then {
-  let receiver=local_type("self")
-  let expected=arg_type(name,0)
-  need(receiver!="" && has_self(name),id,"wrong number of arguments")
-  need(expected==receiver || expected==read_type(receiver),id,"receiver type mismatch")
- } else need(given==count,id,"wrong number of arguments")
+ let mut skip=0
+ match call_form(arg_count(name),given) {
+  FullArgs => (),
+  InsertSelf => {
+   let receiver=local_type("self")
+   let expected=arg_type(name,0)
+   need(receiver!="" && has_self(name),id,"wrong number of arguments")
+   need(expected==receiver || expected==read_type(receiver),id,"receiver type mismatch")
+   skip=1
+  },
+  BadArity => error_at(id,"wrong number of arguments")
+ }
  for i in 0..given { check(child(id,i+1),arg_type(name,i+skip)) }
+ set_receiver(id,skip==1)
  note(id,result)
 }
 

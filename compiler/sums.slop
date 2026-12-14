@@ -1,11 +1,11 @@
-// Ordinary programs use nominal sums. Compiler mode keeps its private Token ABI.
+// In compiler mode only the leading Token uses the scanner's private C layout.
 fn scalar(t:Bytes)->Bool = t=="usize" || t=="u8" || t=="Bool" || t=="Bytes"
 
 fn sum_id(in self:Compiler,t:Bytes)->usize = {
  let mut found=0
- if !compiler_mode() then {
+ if t!="" && !scalar(t) && t!="Unit" && t!="Token" && t!="Mark" then {
   let file=root()
-  for i in 0..arity(file) {
+  for i in (if compiler_mode() then 1 else 0)..arity(file) {
    let d=child(file,i)
    if found==0 && tag(d)=="tags" && spelling(d,0)==t then { found=d } else ()
   }
@@ -69,7 +69,7 @@ fn check_match(mut self:Compiler,id:usize,result:Bytes)->Unit = {
 
 // Prefix user types so even names like size_t cannot collide with C names.
 fn write_type(mut self:Compiler,t:Bytes)->Unit = {
- if !compiler_mode() && !scalar(t) && t!="Unit" then write("ty_") else ()
+ if sum_id(t)!=0 then write("ty_") else ()
  write(c_type(t))
 }
 

@@ -1,5 +1,7 @@
 """Compile independent programs using a compiler built by Slop itself."""
 
+from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import shutil
@@ -8,7 +10,7 @@ import sys
 import tempfile
 import unittest
 
-from bootstrap.compiler import compiler_source
+from bootstrap.sources import compiler_source
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -20,6 +22,13 @@ def build_native(source, exe):
                    timeout=60)
 
 
+SCANNER = """
+type Token = Eof(usize)
+fn next_token(src:Bytes,i:usize)->Token = Eof(i)
+fn parse(mut self:Parser)->Unit = finish(mark(),"file")
+"""
+
+
 class ProgramChecks:
     """One corpus shared with the independent Python compiler benchmark."""
 
@@ -29,6 +38,65 @@ class ProgramChecks:
         exe = self.work / "program"
         build_native(compiled.stdout, exe)
         return subprocess.run([exe], cwd=self.work, env=self.env, capture_output=True, timeout=5)
+
+    def test_compiler_sums_alongside_scanner_token(self):
+        result = self.compile(SCANNER + """
+type Form = Direct | Implicit
+fn classify(f:Form)->Reply = match f { Direct => Empty, Implicit => Found("ok") }
+type Reply = Found(Bytes) | Empty
+fn compile(mut self:Compiler)->Unit = {
+  match classify(Implicit) { Found(s) => write(s), Empty => () }
+}
+""", "--compiler")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        compiler = self.work / "sums"
+        build_native(result.stdout, compiler)
+        self.assertEqual(subprocess.check_output([compiler], input=b"", timeout=5), b"ok")
+
+    def test_compiler_rejects_invalid_sums(self):
+        for extra in (
+            "type Token = Other(usize)",
+            "type Reply = Eof",
+            "type Reply = set_receiver",
+            "type Reply = Found(Token)",
+            "type Reply = Found(usize,usize)",
+            "type Reply = A | B\nfn f()->usize = match A { A => 1 }",
+            "fn f(t:Token)->usize = match t { Eof(i) => i }",
+        ):
+            with self.subTest(extra=extra):
+                result = self.compile(SCANNER + "fn compile(mut self:Compiler)->Unit = ()\n" + extra,
+                                      "--compiler")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertRegex(result.stderr, rb"^compile \d+ \d+ .+")
+                if extra.endswith("Found(usize,usize)"):
+                    self.assertIn(b"at most one payload", result.stderr)
+                self.assertEqual(result.stdout, b"")
+                self.assertNotIn(b"Traceback", result.stderr)
+
+    def test_call_form_boundaries(self):
+        # Compile the *actual* classifier as an ordinary program, via both
+        # implementations. The last cases also exercise a 32-bit size_t limit.
+        from tools.focus import Program
+
+        source = Program.load(compiler=self.slopc).context("call_form")
+        result = self.execute(source + """
+fn show(form:CallForm)->Unit = match form {
+  FullArgs => print_num(0),
+  InsertSelf => print_num(1),
+  BadArity => print_num(2)
+}
+fn main()->Unit = {
+  for expected in 0..33 {
+    for given in 0..33 { show(call_form(expected,given)) }
+  }
+  show(call_form(4294967295,4294967295))
+  show(call_form(4294967295,4294967294))
+  show(call_form(0,4294967295))
+}
+""")
+        expected = [0 if n == m else 1 if n == m+1 else 2 for n in range(33) for m in range(33)]
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(list(map(int, result.stdout.splitlines())), expected + [0, 1, 2])
 
     def test_forward_calls_loops_and_arithmetic(self):
         result = self.execute("""
@@ -347,14 +415,88 @@ class CompilerTests(ProgramChecks, unittest.TestCase):
         # Run the two native passes away from the checkout with no tools on PATH.
         cls.env = {**os.environ, "PATH": str(cls.work)}
         cls.source = compiler_source().encode()
-        cls.native_c = subprocess.check_output([seed, "--compiler"], cwd=cls.work,
-                                               env=cls.env, input=cls.source, timeout=30)
-        build_native(cls.native_c, cls.slopc)
+        stage1 = subprocess.check_output([seed, "--compiler"], cwd=cls.work,
+                                         env=cls.env, input=cls.source, timeout=30)
+        build_native(stage1, cls.slopc)
+        cls.live_c = subprocess.check_output([cls.slopc, "--compiler"], cwd=cls.work,
+                                            env=cls.env, input=cls.source, timeout=30)
 
     def test_rebuild_is_stable(self):
-        rebuilt = subprocess.check_output([self.slopc, "--compiler"], cwd=self.work,
+        # The frozen bridge can emit older C. Compare two live generations.
+        stage2 = self.work / "stage2"
+        build_native(self.live_c, stage2)
+        rebuilt = subprocess.check_output([stage2, "--compiler"], cwd=self.work,
                                           env=self.env, input=self.source, timeout=30)
-        self.assertEqual(rebuilt, self.native_c)
+        self.assertEqual(rebuilt, self.live_c)
+
+    def test_primitive_signatures(self):
+        from bootstrap.compiler import bridge_source
+        from bootstrap.seed import TYPES
+        from bootstrap.sources import BUILTINS, COMPILER, CURSOR, RECEIVERS
+        from tools.focus import declarations
+
+        expected = BUILTINS | CURSOR | COMPILER
+        for source in (bridge_source().encode(), self.source):
+            tree = declarations(self.slopc, source)
+            prelude = next(fn for fn in tree if fn.children[0].text(source) == "prelude")
+            stack = [prelude]
+            found, receivers = {}, set()
+            while stack:
+                node = stack.pop()
+                stack.extend(node.children)
+                if node.kind == "call" and node.children[0].text(source) == "provide":
+                    result, args, names = (json.loads(n.text(source)) for n in node.children[1:])
+                    for name in names.split():
+                        self.assertNotIn(name, found)
+                        if args.startswith("self "):
+                            receivers.add(name)
+                        found[name] = (args.removeprefix("self ").split(",") if args else [], result)
+            self.assertEqual(found, expected)
+            self.assertEqual(receivers, RECEIVERS)
+
+        # Check exact C function types, including constness. Ordinary calls
+        # could silently convert a Bool to a usize, for instance.
+        assertions = []
+        for name, (params, result) in expected.items():
+            args = ", ".join(TYPES[t] for t in params) or "void"
+            assertions.append(f'_Static_assert(_Generic(&sl_{name}, {TYPES[result]} (*)({args}): 1, '
+                              f'default: 0), "{name}");')
+        subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-Ibootstrap", "-x", "c",
+                        "-fsyntax-only", "-"], cwd=ROOT, check=True, timeout=30,
+                       input=self.live_c + ("\n" + "\n".join(assertions) + "\n").encode())
+
+    def test_new_call_form_requires_checker_coverage(self):
+        changed = self.source.replace(b"| BadArity", b"| BadArity | Extra", 1)
+        self.assertNotEqual(changed, self.source)
+        result = self.compile(changed, "--compiler")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(b"non-exhaustive match", result.stderr)
+        self.assertFalse(result.stdout)
+
+    def test_tree_height_limit(self):
+        # A flat sum builds a left-associated tree. The function and file
+        # wrapper bring 509 terms to the runtime's height limit of 512.
+        source = "fn main()->usize = " + "+".join(["1"] * 509)
+        accepted = self.compile(source)
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        rejected = self.compile(source + "+1")
+        self.assertEqual(rejected.returncode, 1)
+        self.assertIn(b"tree depth", rejected.stderr)
+        self.assertFalse(rejected.stdout)
+
+    def test_emitter_requires_checked_call_decision(self):
+        # If the checker forgets to annotate a call, the emitter must never
+        # reconstruct the decision from argument counts or silently default it.
+        changed = self.source.replace(b"set_receiver(id,skip==1)", b"()", 1)
+        self.assertNotEqual(changed, self.source)
+        result = self.compile(changed, "--compiler")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        exe = self.work / "missing-annotation"
+        build_native(result.stdout, exe)
+        result = self.compile("fn main()->Unit = print_num(123)", compiler=exe)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b"unchecked call", result.stderr)
+        self.assertFalse(result.stdout)
 
     def test_shared_self_cannot_write(self):
         for helper in [
@@ -376,16 +518,77 @@ class CompilerTests(ProgramChecks, unittest.TestCase):
             self.assertIn(b"single mutable context", result.stderr)
             self.assertFalse(result.stdout)
 
-    def test_rebuild_after_emitter_change_without_python_source(self):
-        # The previous compiler's C can legitimately differ from its successor's.
-        # Only compare code emitted by builds that incorporate the new backend.
-        work = self.work / "native-only"
+    def native_tree(self, name):
+        work = self.work / name
         shutil.copytree(ROOT / "compiler", work / "compiler")
         shutil.copy(ROOT / "Makefile", work)
         (work / "bootstrap").mkdir()
         for pattern in ("*.c", "*.h"):
             for path in (ROOT / "bootstrap").glob(pattern):
                 shutil.copy(path, work / "bootstrap")
+        return work
+
+    @unittest.skipUnless(shutil.which("patch"), "patch is needed to recover the previous compiler source")
+    def test_native_upgrade_from_previous_compiler(self):
+        # Reconstruct the published d2a9950 compiler from the frozen bridge
+        # without Git, a network, or a stored executable.
+        work = self.native_tree("upgrade")
+        bridge = work / "bootstrap/bridge"
+        shutil.copytree(ROOT / "bootstrap/bridge", bridge)
+        frozen = bridge / "v1.slop"
+        previous = work / "previous.slop"
+        shutil.copy(frozen, previous)
+        subprocess.run(["patch", "-s", "-R", previous], input=(bridge / "v1.patch").read_bytes(),
+                       cwd=work, check=True, timeout=10)
+        source = previous.read_bytes()
+        self.assertEqual(sha256(source).hexdigest(),
+                         "d93a657a31931d485ffee9dbaabaacd140f36debd1e29a181e757a72091f7807")
+        build = work / "build"
+        build.mkdir()
+        installed = build / "slopc"
+        old = self.compile(source, "--compiler")
+        self.assertEqual(old.returncode, 0, old.stderr)
+        build_native(old.stdout, installed)
+        rejected = self.compile(self.source, "--compiler", compiler=installed)
+        self.assertEqual(rejected.returncode, 1)
+        self.assertIn(b"unsupported declaration", rejected.stderr)
+
+        def rebuild():
+            return subprocess.run(["make", "selfhost", "PYTHON=/not-installed", "SLOPC=build/slopc"],
+                                  cwd=work, capture_output=True, timeout=90)
+
+        before = installed.read_bytes()
+        original = frozen.read_bytes()
+        frozen.write_bytes(original + b"// damaged\n")
+        damaged = rebuild()
+        self.assertNotEqual(damaged.returncode, 0)
+        self.assertIn(b"checksum mismatch", damaged.stderr)
+        self.assertFalse((build / "bridge.c").exists())
+        self.assertEqual(installed.read_bytes(), before)
+        frozen.write_bytes(original)
+        # An interrupted earlier installation can leave a non-executable file.
+        (build / "slopc.tmp").touch(mode=0o644)
+        upgraded = rebuild()
+        self.assertEqual(upgraded.returncode, 0, upgraded.stderr)
+        self.assertTrue(os.access(installed, os.X_OK))
+        self.assertTrue((build / "bridge").is_file())
+        self.assertEqual((build / "stage3.c").read_bytes(), self.live_c)
+
+        # A live compiler error must neither retry with the bridge nor
+        # overwrite the known-good binary.
+        before = installed.read_bytes()
+        with (work / "compiler/check.slop").open("a") as out:
+            out.write("\ntype CallForm = Duplicate\n")
+        failed = rebuild()
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn(b"duplicate type", failed.stderr)
+        self.assertNotIn(b"Upgrading", failed.stdout)
+        self.assertEqual(installed.read_bytes(), before)
+
+    def test_rebuild_after_emitter_change_without_python_source(self):
+        # The previous compiler's C can legitimately differ from its successor's.
+        # Only compare code emitted by builds that incorporate the new backend.
+        work = self.native_tree("native-only")
         emitter = work / "compiler/emit.slop"
         marker = "/* changed Slop backend */"
         emitter.write_text(emitter.read_text().replace("#define SL_BYTES", marker + "#define SL_BYTES", 1))
@@ -402,9 +605,9 @@ class CompilerTests(ProgramChecks, unittest.TestCase):
         self.assertEqual(edited.returncode, 0, edited.stderr)
         self.assertIn(prefix, edited.stdout)
 
-    def compile(self, program, *, compiler=None):
+    def compile(self, program, *options, compiler=None):
         source = program.encode() if isinstance(program, str) else program
-        return subprocess.run([compiler or self.slopc], cwd=self.work, env=self.env,
+        return subprocess.run([compiler or self.slopc, *options], cwd=self.work, env=self.env,
                               input=source, capture_output=True, timeout=10)
 
     def test_rebuilt_compiler_picks_up_source_changes(self):

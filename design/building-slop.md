@@ -4,7 +4,7 @@ These are the first engineering tasks on the [roadmap](roadmap.md). The experime
 
 ## 1. Check the behavior of a repair
 
-**Implemented.** Run `make test-repairs` for the [trusted fixtures](../benchmarks/test_repairs.py). The [repair benchmark](../benchmarks/README.md#repair-scoring-and-behavioral-checks) keeps the original 15 prompts and answer filenames as `v1`. Its opt-in `--behavior` mode tests native compilers. Suite `v2` adds the match case.
+**Implemented.** Run `make test-repairs` for the [trusted fixtures](../benchmarks/test_repairs.py). The [repair benchmark](../benchmarks/README.md#repair-scoring-and-behavioral-checks) keeps the original 15 tasks and answer filenames as `v1`. Prompt text follows the current compiler source. Its opt-in `--behavior` mode tests native compilers. Suite `v2` adds the match case.
 
 Use the input `fn main()->Unit = ()`. Compile three versions of the compiler with different updates to the inner loop in `provide`. Ask each version to translate the input. The broken version must report a stalled loop and emit no C. For the other two, compile the resulting C and require exit status zero and empty output.
 
@@ -70,33 +70,26 @@ First add a caller query and a view that shows each changed definition once. Com
 
 ## 3. Let the compiler use its own unions
 
-[`check_call`](../compiler/check.slop) checks when a call can omit its first argument. [`sequence`](../compiler/emit.slop) works it out again while writing C. This is an ideal first use of a real compiler-internal type.
+**Implemented.** The [checker](../compiler/check.slop) and [C generator](../compiler/emit.slop) used to decide separately about implicit `self`. Now the checker uses Slop's own tagged unions and exhaustive `match`.
 
 ```slop
 type CallForm = FullArgs | InsertSelf | BadArity
 
 fn call_form(expected given:usize)->CallForm =
-  if given == expected then FullArgs
-  else if expected > 0 && given == expected-1 then InsertSelf
-  else BadArity
+ if given==expected then FullArgs
+ else if expected>0 && given==expected-1 then InsertSelf
+ else BadArity
 ```
 
-The guarded subtraction avoids overflowing on the largest possible argument count. Both compilers ran this as ordinary Slop for 1,092 input pairs. Try every pair from 0 through 32, then test `(max,max)`, `(max,max-1)` and `(0,max)` with `max = 4294967295`. Here `InsertSelf` is only a candidate. The checker must still validate both signatures, the type and the access mode. Ultimately store its decision on the checked call so code generation cannot reinterpret it. A rejected call must never reach the emitter.
+Guarding the subtraction avoids unsigned overflow. `FullArgs` uses the arguments as written. `BadArity` fails immediately. `InsertSelf` is a candidate until the checker validates both signatures, modes, argument types and receiver type. It records one decision on the call node for the emitter to read. Adding a case to `CallForm` without handling it makes the compiler reject its own source.
 
-**Bootstrap in two steps.** The current [seed grammar](../bootstrap/seed.lark) accepts a single leading `Token` declaration and functions. In `--compiler` mode, C reads the kind and end offset of this special type. The running compiler rejects a second union declaration.
+Run `python3 -m tools.focus check_call` to see the type, the function and its direct dependencies. Both compilers run the actual classifier on [1,092 pairs of argument counts](../bootstrap/test_compiler.py). The tests cover every pair from 0 through 32, then `(max,max)`, `(max,max-1)` and `(0,max)` with `max = 4294967295`.
 
-1. In today's compiler language, teach [registration](../compiler/compile.slop), [type lookup](../compiler/sums.slop) and [emission](../compiler/emit.slop) to support additional ordinary unions after `Token`. Preserve the scanner layout. Update the independent [Python comparison](../benchmarks/python/slopc.py) and let Focus show these declarations in compiler mode.
-2. Keep the last compiler source that the small Python seed can read as a versioned bootstrap input. Use that compiler to build the first source that uses `CallForm`. Keep a reproducible source revision, digest, build recipe and matching runtime interface. Refresh them before incompatible changes. Keep normal edits on the native path.
+**Bootstrap.** The [v1 bridge](../bootstrap/bridge/) lets the previous compiler and the original [seed grammar](../bootstrap/seed.lark) build a compiler that understands additional unions after the scanner's private `Token`. The live sources use `CallForm`. A fresh build and an upgrade from `d2a9950` without Python produce byte-identical final C. The [Makefile](../Makefile) and [regression tests](../bootstrap/test_compiler.py) compare stages 2 and 3 because the previous emitter may produce different C.
 
-A temporary prototype with this classifier passed all 83 existing tests and four examples. A fresh build using the preserved Slop source and a native upgrade produced identical final C. This tested a shared classifier. Recording a single checked decision is a follow-up.
+**Compatibility.** Teach a compiler generation a new runtime primitive, rebuild, then use it. The [tests](../bootstrap/test_compiler.py) cross-check Slop's prelude in the bridge and current compiler, the [seed signatures](../bootstrap/sources.py) and C function types. The [Python comparison](../benchmarks/test_baseline.py) checks its own declarations against the same signatures. Keep the [lexer](../bootstrap/lex.py) and [parser](../bootstrap/parse.py) reference tests working before introducing new syntax in those front-end files.
 
-To upgrade from the current native compiler, first build the intermediate compiler from the preserved source. Use that intermediate compiler to read the new `CallForm` declaration. Test this path with Python unavailable.
-
-**Done when** a clean seed build and an upgrade from the previous supported compiler emit identical final C on the same inputs, with no Python on the native path. Update [`test_rebuild_is_stable`](../bootstrap/test_compiler.py) to compare stages 2 and 3 once the new emitter is active, matching the [Makefile](../Makefile). The preserved seed can legitimately emit different C. Changing the live emitter must change the next generation's output.
-
-**Compatibility rule for every new primitive.** Check the C implementation and all signature tables for agreement. Teach a compiler generation the new primitive, rebuild, then use it. The running binary still knows the previous prelude. Keep the [lexer](../bootstrap/lex.py) and [parser](../bootstrap/parse.py) reference tests working before using new syntax in those front-end files.
-
-**When the preserved source gets too old**, avoid a growing chain of intermediate compilers. Evaluate releasing generated C11 source with the exact runtime files it includes. A scratch package rebuilt the same compiler and ran the examples without Python. Adopting this path would also require a documented way to regenerate and compare that C from a trusted earlier version. No generated seed is part of this proposal's first change.
+**When the preserved source gets too old**, avoid a growing chain of intermediate compilers. Evaluate releasing generated C11 source with the exact runtime files it includes. A scratch package rebuilt the same compiler and ran the examples without Python. Adopting this path would also require a documented way to regenerate and compare that C from a trusted earlier version. The v1 bridge contains Slop source only.
 
 ## 4. Ship the first standalone source tool
 
@@ -114,7 +107,7 @@ In the tagged-union draft, 65 of 83 compiler functions directly call at least on
 
 - **One vocabulary for syntax.** [Parsing](../compiler/parser.slop), [checking](../compiler/check.slop) and [emission](../compiler/emit.slop) communicate using strings such as `"range_loop"`. A misspelling can compile. Start with a consistency test for the tags and child shapes. Migrate one family such as calls to checked records and exhaustive cases.
 - **Distinct identities.** Give `NodeId`, `ChildIndex`, `ByteOffset` and `FileId` distinct types even if each lowers to a machine word. A `Span` groups a file and two offsets. Swapping a child index and a node ID must fail. Keep comments and the original byte ranges for editor changes.
-- **One description of runtime operations, starting with the first new primitive.** Compare the Slop [prelude](../compiler/compile.slop), [seed signatures](../bootstrap/sources.py), native headers and independent Python declarations. Make drift a failing test. Keep the comparison's checking logic independent.
+- **One description of runtime operations.** The signature tests above catch drift between the separate declarations. Consider generating them from one description while keeping the Python comparison's checking logic independent.
 - **Resolve receiver evaluation.** In `check(child(id,1),"usize")` the outer call writes through `self` while an argument reads it. A syntax-tree scan found 54 such calls in 19 compiler functions. The draft's immediate exclusive loan conflicts with this pattern. First try hoisting the read to a local. If we later allow delayed activation, forbid competing writes, escaping reads and suspension during argument evaluation. Test observable order and rejection of aliases.
 
 ## Prove a real compiler loop
