@@ -3,19 +3,27 @@
 import argparse
 import json
 from pathlib import Path
+import subprocess
 
-import tiktoken
+from .encodings import counters
 
 
 ROOT = Path(__file__).resolve().parent.parent
 SCALARS = ("advance", "gap", "mid", "transfer")
-ENCODINGS = ("o200k_base", "cl100k_base")
 RUNTIME = ("runtime.h", "input.h", "parser_runtime.h", "compiler_runtime.h", "compile_driver.c")
 
 
-def inputs():
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=ROOT)
+
+
+def inputs(commit=None):
+    compiler = sorted((ROOT / "compiler").glob("*.slop"))
+    if commit:
+        tree = git("ls-tree", "-r", "--name-only", commit, "--", "compiler")
+        compiler = [ROOT / p for p in tree.decode().splitlines() if p.endswith(".slop")]
     return {
-        "Slop compiler": sorted((ROOT / "compiler").glob("*.slop")),
+        "Slop compiler": compiler,
         "Python compiler": [ROOT / "benchmarks/python/slopc.py"],
         "Native C support": [ROOT / "bootstrap" / f for f in RUNTIME],
         "Slop with contracts": [ROOT / f"examples/{n}.slop" for n in SCALARS],
@@ -23,14 +31,16 @@ def inputs():
     }
 
 
-def measure():
-    encoders = [tiktoken.get_encoding(name) for name in ENCODINGS]
+def measure(commit=None, *, encoders=None):
+    encoders = encoders or counters()
     results = {}
-    for name, paths in inputs().items():
+    for name, paths in inputs(commit).items():
         files = {}
         for path in paths:
-            source = path.read_bytes().decode("utf-8")
-            files[str(path.relative_to(ROOT))] = [len(e.encode_ordinary(source)) for e in encoders]
+            relative = path.relative_to(ROOT).as_posix()
+            data = git("show", f"{commit}:{relative}") if commit else path.read_bytes()
+            text = data.decode("utf-8")
+            files[relative] = [count(text) for count in encoders.values()]
         results[name] = {"tokens": list(map(sum, zip(*files.values()))), "files": files}
     return results
 
@@ -38,11 +48,29 @@ def measure():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true", help="include per-file counts")
+    parser.add_argument("--against", help="also count sources from a prior Git revision")
+    parser.add_argument("--extended", action="store_true", help="also use four pinned external tokenizers")
     args = parser.parse_args()
-    results = measure()
+    encoders = counters(args.extended)
+    results = measure(encoders=encoders)
+    report = {"encodings": list(encoders), "results": results}
+    if args.against:
+        try:
+            commit = git("rev-parse", "--verify", "--end-of-options", args.against + "^{commit}").decode().strip()
+            report.update(commit=commit, baseline=measure(commit, encoders=encoders))
+        except subprocess.CalledProcessError:
+            parser.error(f"cannot read benchmark sources at {args.against!r}")
     if args.json:
-        print(json.dumps({"encodings": ENCODINGS, "results": results}, indent=2))
+        print(json.dumps(report, indent=2))
     else:
-        print(f"{'Source':25}", *(f"{n:>12}" for n in ENCODINGS))
-        for label, result in results.items():
-            print(f"{label:25}", *(f"{n:12,}" for n in result["tokens"]))
+        if args.against:
+            print(f"Comparing {commit[:8]} -> workspace")
+        for i, encoding in enumerate(encoders):
+            print(encoding)
+            for label, result in results.items():
+                current = result["tokens"][i]
+                if args.against:
+                    old = report["baseline"][label]["tokens"][i]
+                    print(f"  {label:23} {old:7,} -> {current:7,} ({current/old-1:+.1%})")
+                else:
+                    print(f"  {label:23} {current:7,}")

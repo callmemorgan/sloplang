@@ -10,7 +10,7 @@ On the first build, [Python and Lark](compiler.py) translate the compiler source
 2. The candidate emits `build/stage2.c`. Once compiled, that version emits `build/stage3.c` from the same input.
 3. The build compares those C files byte for byte, compiles the third stage and installs it as `build/slopc`. It also reports whether the native binaries match. Binary identity can depend on the toolchain.
 
-From the repo root, run `make check` to seed if needed, rebuild natively and exercise both example programs. `make selfhost` requires an existing compiler and never uses Python. To start with a previous compiler on a fresh tree use `make check SLOPC=/absolute/path/to/slopc`. Use `make bootstrap` to start over from Python. `make test` includes the Python tests.
+From the repo root, run `make check` to seed if needed, rebuild natively and exercise all three example programs. `make selfhost` requires an existing compiler and never uses Python. To start with a compatible compiler on a fresh tree use `make check SLOPC=/absolute/path/to/slopc`. For a binary from before `self` and `for`, run `make bootstrap` once to upgrade from Python. `make test` includes the Python tests.
 
 The [regression tests](test_compiler.py) change the tokenizer and C generator in temporary copies and check that the rebuilt compiler picks up each change. They also check evaluation order, invalid inputs and arithmetic failures.
 
@@ -18,15 +18,17 @@ The [regression tests](test_compiler.py) change the tokenizer and C generator in
 
 The Slop compiler reads one UTF-8 source unit from stdin and writes C11 on stdout. Compile the result with `-Ibootstrap` for the runtime headers. Source errors go to stderr with zero-based byte ranges and produce no partial C. The code generator accepts a smaller subset than the parser. Generic functions, arbitrary user-defined types and proof contracts are outside the native backend. The compiler's own runtime types are available in compiler mode only.
 
-The current subset checks indices, arithmetic and loop measures at runtime. Integer literals are limited to 0 through 4294967295 and `usize` operations use the target's `size_t`. The low eight bits of a `usize` entry point result become the exit status. See the [scalar lab](../design/lab.md) for the separate verification experiment.
+The current subset checks indices, arithmetic and `while` loop measures at runtime. [Counted loops](../design/language.md#counted-loops-and-receivers) need no explicit measure. Integer literals are limited to 0 through 4294967295 and `usize` operations use the target's `size_t`. The low eight bits of a `usize` entry point result become the exit status. See the [scalar lab](../design/lab.md) for the separate verification experiment.
+
+`build/slopc --tree` parses stdin and emits each child before its parent, without type checking. Discard the stream if parsing fails. The [focus tool](../tools/focus.py) uses these byte ranges to show one function and direct signatures. It submits edits to the native compiler with the full source in memory.
 
 ## Inspect individual passes
 
 The commands below are development tools that use the Python seed to isolate each pass. The native rebuild does not call them.
 
-The [tokenizer](../compiler/tokenizer.slop) decides where each token ends and what kind it is. The [Python bootstrap compiler](seed.py) translates a small [subset of Slop](seed.lark) to C11. The [runtime](runtime.h) checks byte access and arithmetic as the program runs. Each loop's `decreases` expression must get smaller on every iteration.
+The [tokenizer](../compiler/tokenizer.slop) decides where each token ends and what kind it is. The [Python bootstrap compiler](seed.py) translates a small [subset of Slop](seed.lark) to C11. The [runtime](runtime.h) checks byte access and arithmetic as the program runs. Each `while` loop's `decreases` expression must get smaller on every iteration.
 
-The standalone front-end tools compile the trusted tokenizer and parser sources. It does not prove contracts. The [scalar verifier](../design/lab.md) keeps its existing proof requirements.
+The standalone front-end tools compile the trusted tokenizer and parser sources. The [scalar verifier](../design/lab.md) handles proof contracts separately.
 
 ## Run it
 

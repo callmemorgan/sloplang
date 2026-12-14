@@ -16,7 +16,9 @@ make check
 make run FILE=examples/factorial.slop
 ```
 
-`make check` builds the first compiler, rebuilds it natively, compares the generated C byte for byte, and runs [hello](examples/hello.slop) and [factorial](examples/factorial.slop). The latter prints `3628800`.
+`make check` builds the first compiler if needed, rebuilds it natively, compares the generated C byte for byte, and runs [hello](examples/hello.slop), [factorial](examples/factorial.slop) and [overlap](examples/overlap.slop). Factorial prints `3628800`. The last program finds both occurrences of `ana` in `banana`.
+
+**Upgrading an older compiler?** If your binary predates `for` or `self`, run `make bootstrap` once before `make check`.
 
 Once you have `build/slopc`, run **`make selfhost`** without Python. A fresh checkout can also use an existing compatible binary with `make check SLOPC=/absolute/path/to/slopc`. See [how the bootstrap works](bootstrap/README.md#self-hosting) for the full sequence.
 
@@ -28,7 +30,19 @@ cc -std=c11 -O2 -Ibootstrap build/hello.c -o build/hello
 ./build/hello
 ```
 
-Programs start with `fn main()->Unit` or `fn main()->usize`. The executable subset supports `Bool`, `usize`, `u8`, `Bytes`, shared byte slices, calls, conditionals, loops and printing. `make test` runs the full suite. `make benchmark` also reports [token counts for Slop and Python](benchmarks/README.md).
+Programs start with `fn main()->Unit` or `fn main()->usize`. See the [native generation card](design/card.md#native-compiler) for the executable subset. `make test` runs the full suite. `make benchmark` also measures [source size, language features and editing costs](benchmarks/README.md).
+
+## Work on one function
+
+With a current `build/slopc`, the first command prints `count` and the signature of `starts_with`. The second checks a change in memory without modifying the file. Leave out `--file` to inspect the compiler itself.
+
+```sh
+python3 -m tools.focus count --file examples/overlap.slop
+python3 -m tools.focus count --file examples/overlap.slop --replace 'hits+1' '1+hits'
+python3 -m tools.focus check_call
+```
+
+Use `--body` for a full expression or `--body -` to read one from stdin. `--patch` reads a JSON `[old,new]` pair from stdin. The old text must appear exactly once in the body. Request a revision key with `--json` and pass it back with `--against` to reject stale edits. The native compiler rechecks the entire program through C generation. You still need tests to check its behavior.
 
 ## Verification experiments
 

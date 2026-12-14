@@ -39,22 +39,24 @@ static void release_compiler(void) {
 }
 
 int main(int argc, char **argv) {
+    bool tree_only = argc == 2 && !strcmp(argv[1], "--tree");
     if (argc == 2 && !strcmp(argv[1], "--compiler")) compiler.compiler_mode = true;
-    else if (argc != 1) {
-        fputs("usage: slopc [--compiler] < source.slop > program.c\n", stderr);
+    else if (argc != 1 && !tree_only) {
+        fputs("usage: slopc [--compiler | --tree] < source.slop\n", stderr);
         return 2;
     }
 
     require(atexit(release_compiler) == 0, "cannot register cleanup");
     compiler.source = read_source();
     validate_utf8(compiler.source);
-    Parser p = {.source = compiler.source, .record = store_node, .context = &compiler};
+    Parser p = {.source = compiler.source, .record = tree_only ? NULL : store_node,
+                .context = &compiler};
     p.current = look(p.source, 0);
     validate_token(&p);
     p.next = look(p.source, p.current.token.end);
     sl_parse(&p);
     require(p.current.start == p.source.len && p.nodes == 1, "incomplete parse");
-    sl_compile(&compiler);
+    if (!tree_only) sl_compile(&compiler);
     if (compiler.output.len)
         require(fwrite(compiler.output.data, 1, compiler.output.len, stdout) == compiler.output.len,
                 "output error");

@@ -112,7 +112,8 @@ class TokenizerTests(unittest.TestCase):
                 emit_c(PARSER.parse(self.source.replace(old, new)))
 
     def test_seed_rejects_stalled_scanner(self):
-        modified = self.source.replace("j = j+1", "j = j+0", 1)
+        modified = self.source.replace("j+1", "j+0", 1)
+        self.assertNotEqual(modified, self.source)
         with build(emit_c(PARSER.parse(modified))) as exe:
             result = subprocess.run([exe], input=b"abc", capture_output=True, timeout=5)
             self.assertEqual(result.returncode, 2)

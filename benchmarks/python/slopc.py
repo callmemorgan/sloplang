@@ -23,7 +23,7 @@ class Token:
 
 
 KEYWORDS = set("""
-    fn type let mut in if then else match while true false requires ensures
+    fn type let mut in if then else match while for true false requires ensures
     invariant decreases where old out pub use move
 """.split())
 
@@ -172,6 +172,12 @@ class Parser:
                 cond = self.expr()
                 self.take("decreases")
                 item = Node("loop", t, (cond, self.expr(), self.block()))
+            elif self.accept("for"):
+                name = self.name()
+                self.take("in")
+                lo = self.expr()
+                self.take("..")
+                item = Node("for", name, (lo, self.expr(), self.block()))
             elif t.kind == "name" and self.tokens[self.i+1].text == "=" and not self.tokens[self.i+1].newline:
                 self.take()
                 self.take("=")
@@ -267,7 +273,8 @@ INTERNAL = {
     "root": (SIZE, C), "tag": (DATA, C, SIZE), "text": (DATA, C, SIZE),
     "arity": (SIZE, C, SIZE), "child": (SIZE, C, SIZE, SIZE),
     "note": (VOID, MC, SIZE, DATA), "type_of": (DATA, C, SIZE),
-    "declare": (VOID, MC, DATA, DATA), "parameter": (VOID, MC, DATA),
+    "declare": (VOID, MC, DATA, DATA, BOOL), "has_self": (BOOL, C, DATA),
+    "parameter": (VOID, MC, DATA),
     "result_type": (DATA, C, DATA), "arg_count": (SIZE, C, DATA),
     "arg_type": (DATA, C, DATA, SIZE), "local_count": (SIZE, C),
     "push_local": (VOID, MC, DATA, DATA, BOOL), "rewind_locals": (VOID, MC, SIZE),
@@ -280,6 +287,9 @@ ARITHMETIC = {"+": "add", "-": "sub", "*": "sl_mul", "/": "sl_div", "%": "sl_rem
 
 def signatures(variants, functions, compiler):
     table = STANDARD | INTERNAL if compiler else STANDARD.copy()
+    receivers = {"contains", "starts_with"}
+    if compiler:
+        receivers.update(INTERNAL)
     for name in variants:
         if name.text in table:
             name.fail("duplicate constructor")
@@ -293,14 +303,14 @@ def signatures(variants, functions, compiler):
             fn.name.fail("duplicate function or primitive")
         if fn.result not in values | {VOID}:
             fn.name.fail("unsupported result type")
-        writes = 0
         for name, typ in fn.params:
             if typ not in params:
                 name.fail("unsupported parameter type or mode")
-            if typ in (MP, MC):
-                writes += 1
-                if writes > 1 or fn.result != VOID:
-                    name.fail("expected one mutable context and Unit result")
+        contexts = [typ for _, typ in fn.params if typ in (P, MP, C, MC)]
+        if (MP in contexts or MC in contexts) and (len(contexts) != 1 or fn.result != VOID):
+            fn.name.fail("expected one exclusive context and Unit result")
+        if fn.params and fn.params[0][0].text == "self":
+            receivers.add(fn.name.text)
         table[fn.name.text] = (fn.result, *(typ for _, typ in fn.params))
     if compiler:
         for entry, sig in (("next_token", ("Token", DATA, SIZE)), ("parse", (VOID, MP)),
@@ -309,7 +319,7 @@ def signatures(variants, functions, compiler):
                 raise Error("compile 0 0 invalid compiler entry points")
     elif table.get("main") not in ((SIZE,), (VOID,)):
         raise Error("compile 0 0 expected fn main()->Unit or fn main()->usize")
-    return table
+    return table, receivers
 
 
 def prototype(fn):
@@ -320,12 +330,15 @@ def prototype(fn):
 class Emitter:
     """Type-check a function while building its C body. No output escapes on error."""
 
-    def __init__(self, table):
+    def __init__(self, table, receivers):
         self.table = table
+        self.receivers = receivers
         self.locals = {}
         self.temps = []
 
-    def bind(self, token, typ, mutable=False):
+    def bind(self, token, typ, mutable=False, *, first=False):
+        if token.text == "self" and not first:
+            token.fail("self must be the first parameter")
         if token.text in self.locals:
             token.fail("duplicate local or parameter")
         self.locals[token.text] = (typ, mutable)
@@ -398,6 +411,11 @@ class Emitter:
             if name not in self.table:
                 t.fail("unknown function")
             result, *params = self.table[name]
+            if len(params) == len(args) + 1 and name in self.receivers and "self" in self.locals:
+                # Apply the usual argument and loan checks at the call site.
+                mode = "borrow" if params[0] in (MP, MC) else "local"
+                receiver = Token("name", "self", t.start, t.end)
+                args = (Node(mode, receiver), *args)
             if len(params) != len(args):
                 t.fail("wrong number of arguments")
             values = [self.expr(a, typ) for a, typ in zip(args, params)]
@@ -444,6 +462,14 @@ class Emitter:
             body = self.statement(args[2])
             return (f"while ({test}) {{\nsize_t before = {measure};\n{body}\n"
                     f'require({measure} < before, "loop measure did not decrease");\n}}')
+        if op == "for":
+            lo, hi = (self.expr(bound, SIZE)[1] for bound in args[:2])
+            self.bind(t, SIZE)
+            body = self.statement(args[2])
+            del self.locals[t.text]
+            index = f"v_{t.text}"
+            return (f"{{ size_t {index} = {lo};\nsize_t stop = {hi};\n"
+                    f"for (; {index} < stop; ++{index}) {body}\n}}")
         if op == "assign":
             typ, mutable = self.lookup(t)
             if not mutable:
@@ -461,8 +487,8 @@ class Emitter:
 
     def function(self, fn):
         lines = []
-        for name, typ in fn.params:
-            self.bind(name, typ)
+        for i, (name, typ) in enumerate(fn.params):
+            self.bind(name, typ, first=i == 0)
             lines.append(f"(void)v_{name.text};")
         cursor = next((name.text for name, typ in fn.params if typ == MP), None)
         if cursor:
@@ -482,7 +508,7 @@ class Emitter:
 
 def compile_source(data, compiler=False):
     variants, functions = Parser(data).program(compiler)
-    table = signatures(variants, functions, compiler)
+    table, receivers = signatures(variants, functions, compiler)
     output = ['#include "runtime.h"']
     if compiler:
         output.extend(['static inline Token sl_next_token(Bytes, size_t);',
@@ -495,7 +521,7 @@ def compile_source(data, compiler=False):
         if not compiler or fn.name.text != "next_token":
             output.append(prototype(fn) + ";")
     for fn in functions:
-        output.append(Emitter(table).function(fn))
+        output.append(Emitter(table, receivers).function(fn))
     if compiler:
         output.append('#include "compile_driver.c"')
     elif table["main"] == (VOID,):

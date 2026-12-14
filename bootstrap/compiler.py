@@ -4,14 +4,8 @@ import sys
 
 from lark import UnexpectedInput
 
-from .seed import PARSER, SOURCE, emit_c
-
-
-def compiler_source():
-    # Match the native build's concatenation order, including original newlines.
-    first = [SOURCE, SOURCE.with_name("parser.slop")]
-    rest = sorted(path for path in SOURCE.parent.glob("*.slop") if path not in first)
-    return b"".join(path.read_bytes() for path in first + rest).decode("utf-8")
+from .seed import PARSER, emit_c
+from .sources import compiler_source
 
 
 def main():

@@ -1,185 +1,152 @@
-// Signatures for primitives provided by the runtime. Argument lists are
-// comma-separated type names. An empty result is reserved for lookup misses.
-fn primitive(mut c:Compiler,in name:[u8],in args:[u8],in result:[u8])->Unit
-= {
-  declare(mut c,name,result)
-  let mut i = 0
-  while i < args.len decreases args.len-i {
-    let start = i
-    while i < args.len && args[i] != 44 decreases args.len-i {
-      i = i+1
-    }
-    parameter(mut c,args[start..i])
-    if i < args.len then { i = i+1 } else ()
+// Group builtins that share the exact same signature.
+fn end_of(s:Bytes,start:usize,stop:Bytes)->usize = {
+ let mut i=start
+ while i<s.len && !contains(stop,s[i]) decreases s.len-i { i=i+1 }
+ i
+}
+
+fn provide(mut self:Compiler,result args names:Bytes)->Unit = {
+ let method=starts_with(args,0,"self ")
+ let mut i=0
+ while i<names.len decreases names.len+1-i {
+  let end=end_of(names,i," ")
+  declare(names[i..end],result,method)
+  let mut j=if method then 5 else 0
+  while j<args.len decreases args.len+1-j {
+   let next=end_of(args,j,",")
+   parameter(args[j..next])
+   j=next+1
   }
+  i=end+1
+ }
 }
 
-fn prelude(mut c:Compiler)->Unit
-= {
-  primitive(mut c,"contains","Bytes,u8","Bool")
-  primitive(mut c,"starts_with","Bytes,usize,Bytes","Bool")
-  primitive(mut c,"widen","u8","usize")
-  primitive(mut c,"mul","usize,usize","usize")
-  primitive(mut c,"div","usize,usize","usize")
-  primitive(mut c,"rem","usize,usize","usize")
-  primitive(mut c,"print_num","usize","Unit")
-  primitive(mut c,"print_line","Bytes","Unit")
+fn prelude(mut self:Compiler)->Unit = {
+ provide("Bool","self Bytes,u8","contains")
+ provide("Bool","self Bytes,usize,Bytes","starts_with")
+ provide("usize","u8","widen")
+ provide("usize","usize,usize","mul div rem")
+ provide("Unit","usize","print_num")
+ provide("Unit","Bytes","print_line")
+ if compiler_mode() then {
+  provide("Bool","self in Parser,Bytes","at ahead kind last_is")
+  provide("Bool","self in Parser","line_break wrapped")
+  provide("Unit","self mut Parser,Bool","set_wrap")
+  provide("usize","self in Parser","remaining")
+  provide("Mark","self in Parser","mark")
+  provide("Unit","self mut Parser","advance")
+  provide("Unit","self mut Parser,Bytes","leaf fail")
+  provide("Unit","self mut Parser,Mark,Bytes","finish")
+  provide("usize","self in Compiler","root local_count")
+  provide("Bytes","self in Compiler,usize","tag text type_of")
+  provide("usize","self in Compiler,usize","arity")
+  provide("usize","self in Compiler,usize,usize","child")
+  provide("Unit","self mut Compiler,usize,Bytes","note error_at")
+  provide("Unit","self mut Compiler,Bytes,Bytes,Bool","declare")
+  provide("Unit","self mut Compiler,Bytes","parameter write")
+  provide("Bytes","self in Compiler,Bytes","result_type local_type")
+  provide("usize","self in Compiler,Bytes","arg_count")
+  provide("Bytes","self in Compiler,Bytes,usize","arg_type")
+  provide("Unit","self mut Compiler,Bytes,Bytes,Bool","push_local")
+  provide("Unit","self mut Compiler,usize","rewind_locals")
+  provide("Bool","self in Compiler,Bytes","writable has_self")
+  provide("Bool","self in Compiler","compiler_mode")
+ } else ()
 }
 
-// Only compiler builds link the token cursor, syntax arena and output buffer.
-fn compiler_prelude(mut c:Compiler)->Unit
-= {
-  primitive(mut c,"at","in Parser,Bytes","Bool")
-  primitive(mut c,"ahead","in Parser,Bytes","Bool")
-  primitive(mut c,"kind","in Parser,Bytes","Bool")
-  primitive(mut c,"line_break","in Parser","Bool")
-  primitive(mut c,"wrapped","in Parser","Bool")
-  primitive(mut c,"set_wrap","mut Parser,Bool","Unit")
-  primitive(mut c,"last_is","in Parser,Bytes","Bool")
-  primitive(mut c,"remaining","in Parser","usize")
-  primitive(mut c,"mark","in Parser","Mark")
-  primitive(mut c,"advance","mut Parser","Unit")
-  primitive(mut c,"leaf","mut Parser,Bytes","Unit")
-  primitive(mut c,"finish","mut Parser,Mark,Bytes","Unit")
-  primitive(mut c,"fail","mut Parser,Bytes","Unit")
+fn need(mut self:Compiler,ok:Bool,id:usize,message:Bytes)->Unit =
+ if !ok then error_at(id,message) else ()
 
-  primitive(mut c,"root","in Compiler","usize")
-  primitive(mut c,"tag","in Compiler,usize","Bytes")
-  primitive(mut c,"text","in Compiler,usize","Bytes")
-  primitive(mut c,"arity","in Compiler,usize","usize")
-  primitive(mut c,"child","in Compiler,usize,usize","usize")
-  primitive(mut c,"note","mut Compiler,usize,Bytes","Unit")
-  primitive(mut c,"type_of","in Compiler,usize","Bytes")
-  primitive(mut c,"declare","mut Compiler,Bytes,Bytes","Unit")
-  primitive(mut c,"parameter","mut Compiler,Bytes","Unit")
-  primitive(mut c,"result_type","in Compiler,Bytes","Bytes")
-  primitive(mut c,"arg_count","in Compiler,Bytes","usize")
-  primitive(mut c,"arg_type","in Compiler,Bytes,usize","Bytes")
-  primitive(mut c,"local_count","in Compiler","usize")
-  primitive(mut c,"push_local","mut Compiler,Bytes,Bytes,Bool","Unit")
-  primitive(mut c,"rewind_locals","mut Compiler,usize","Unit")
-  primitive(mut c,"local_type","in Compiler,Bytes","Bytes")
-  primitive(mut c,"writable","in Compiler,Bytes","Bool")
-  primitive(mut c,"error_at","mut Compiler,usize,Bytes","Unit")
-  primitive(mut c,"write","mut Compiler,Bytes","Unit")
-  primitive(mut c,"compiler_mode","in Compiler","Bool")
+fn spelling(in self:Compiler,id index:usize)->Bytes = text(child(id,index))
+
+fn value_type(in self:Compiler,t:Bytes)->Bool = t=="usize" || t=="u8" || t=="Bool" || t=="Bytes" ||
+ (compiler_mode() && (t=="Mark" || t=="Token"))
+
+fn param_type(in self:Compiler,g:usize)->Bytes = {
+ let mode=tag(g)
+ let t=spelling(g,arity(g)-1)
+ if mode=="values" && value_type(t) then t
+ else if mode=="borrowed" && t=="u8" then "Bytes"
+ else if !compiler_mode() then ""
+ else if mode=="shared" && t=="Parser" then "in Parser"
+ else if mode=="exclusive" && t=="Parser" then "mut Parser"
+ else if mode=="shared" && t=="Compiler" then "in Compiler"
+ else if mode=="exclusive" && t=="Compiler" then "mut Compiler"
+ else ""
 }
 
-fn value_type(in c:Compiler,in t:[u8])->Bool
-= t == "usize" || t == "u8" || t == "Bool" || t == "Bytes" ||
-  (compiler_mode(c) && (t == "Mark" || t == "Token"))
-
-// The last child of a parameter group is its type. All preceding names
-// share its mode, so f(a b:usize) has the same signature as f(a:usize,b:usize).
-fn param_type(in c:Compiler,g:usize)->Bytes
-= {
-  let mode = tag(c,g)
-  let node = child(c,g,arity(c,g)-1)
-  let t = text(c,node)
-  if tag(c,node) != "NAME" then ""
-  else if mode == "values" && value_type(c,t) then t
-  else if mode == "borrowed" && t == "u8" then "Bytes"
-  else if !compiler_mode(c) then ""
-  else if mode == "shared" && t == "Parser" then "in Parser"
-  else if mode == "exclusive" && t == "Parser" then "mut Parser"
-  else if mode == "shared" && t == "Compiler" then "in Compiler"
-  else if mode == "exclusive" && t == "Compiler" then "mut Compiler"
-  else ""
+fn register(mut self:Compiler,id:usize,result:Bytes,method:Bool)->Unit = {
+ let name=text(id)
+ need(result_type(name)=="",id,"duplicate function or primitive")
+ declare(name,result,method)
 }
 
-fn register_name(mut c:Compiler,id:usize,in result:[u8])->Unit
-= {
-  let name = text(c,id)
-  if result_type(c,name) != "" then error_at(mut c,id,"duplicate function or primitive") else ()
-  declare(mut c,name,result)
-}
-
-fn function_signature(mut c:Compiler,id:usize)->Unit
-= {
-  let name = child(c,id,0)
-  if arity(c,id) != 4 || tag(c,child(c,id,1)) != "params" then
-    error_at(mut c,id,"generics and contracts cannot be compiled by this backend")
-  else ()
-  let params = child(c,id,1)
-  let result_node = child(c,id,2)
-  let result = text(c,result_node)
-  if tag(c,result_node) != "NAME" || (!value_type(c,result) && result != "Unit") then
-    error_at(mut c,result_node,"unsupported result type")
-  else ()
-  register_name(mut c,name,result)
-  let mut i = 0
-  let mut writes = 0
-  while i < arity(c,params) decreases arity(c,params)-i {
-    let g = child(c,params,i)
-    let t = param_type(c,g)
-    if t == "" then error_at(mut c,g,"unsupported parameter type or mode") else ()
-    let count = arity(c,g)-1
-    if tag(c,g) == "exclusive" then {
-      writes = writes+count
-      if writes > 1 || result != "Unit" then error_at(mut c,g,"expected one mutable context and Unit result") else ()
-    } else ()
-    let mut j = 0
-    while j < count decreases count-j {
-      parameter(mut c,t)
-      j = j+1
-    }
-    i = i+1
+// One parameter walk. The first pass records signatures for forward calls.
+// The second binds each name and checks its function body.
+fn inspect(mut self:Compiler,id:usize,header:Bool)->Unit = {
+ let params=child(id,1)
+ need(arity(id)==4 && tag(params)=="params",id,"generics and contracts cannot be compiled by this backend")
+ let result=spelling(id,2)
+ need(result=="Unit" || value_type(result),child(id,2),"unsupported result type")
+ if header then register(child(id,0),result,arity(params)>0 && spelling(child(params,0),0)=="self") else ()
+ let mut contexts=0
+ let mut writes=false
+ for i in 0..arity(params) {
+  let g=child(params,i)
+  let t=param_type(g)
+  need(t!="",g,"unsupported parameter type or mode")
+  let count=arity(g)-1
+  if tag(g)=="exclusive" || tag(g)=="shared" then {
+   contexts=contexts+count
+   writes=writes || tag(g)=="exclusive"
+   need(!writes || (contexts==1 && result=="Unit"),g,"expected a single mutable context and Unit result")
+  } else ()
+  for j in 0..count {
+   if header then parameter(t) else bind(child(g,j),t,false,i==0 && j==0)
   }
+ }
+ if !header then {
+  check_body(child(id,3),result)
+  rewind_locals(0)
+ } else ()
 }
 
-// Token is the one tagged union whose representation the runtime consumes.
-fn token_signatures(mut c:Compiler,id:usize)->Unit
-= {
-  if text(c,child(c,id,0)) != "Token" then error_at(mut c,id,"expected Token declaration") else ()
-  let mut i = 1
-  while i < arity(c,id) decreases arity(c,id)-i {
-    let v = child(c,id,i)
-    if tag(c,v) != "variant" || arity(c,v) != 2 || text(c,child(c,v,1)) != "usize" then
-      error_at(mut c,v,"token variant requires one usize")
-    else ()
-    let name = child(c,v,0)
-    register_name(mut c,name,"Token")
-    parameter(mut c,"usize")
-    i = i+1
-  }
+fn variants(mut self:Compiler,id:usize)->Unit = {
+ need(spelling(id,0)=="Token",id,"expected Token declaration")
+ for i in 1..arity(id) {
+  let v=child(id,i)
+  need(tag(v)=="variant" && arity(v)==2 && spelling(v,1)=="usize",v,"token variant requires one usize")
+  register(child(v,0),"Token",false)
+  parameter("usize")
+ }
 }
 
-fn entry_point(mut c:Compiler,program:usize)->Unit
-= if compiler_mode(c) then {
-    if tag(c,child(c,program,0)) != "tags" ||
-       result_type(c,"next_token") != "Token" || arg_count(c,"next_token") != 2 ||
-       arg_type(c,"next_token",0) != "Bytes" || arg_type(c,"next_token",1) != "usize" ||
-       result_type(c,"parse") != "Unit" || arg_count(c,"parse") != 1 || arg_type(c,"parse",0) != "mut Parser" ||
-       result_type(c,"compile") != "Unit" || arg_count(c,"compile") != 1 || arg_type(c,"compile",0) != "mut Compiler"
-    then error_at(mut c,program,"invalid compiler entry points") else ()
-  } else {
-    let result = result_type(c,"main")
-    if (result != "Unit" && result != "usize") || arg_count(c,"main") != 0 then
-      error_at(mut c,program,"expected fn main()->Unit or fn main()->usize")
-    else ()
-  }
+fn entry(in self:Compiler,name arg:Bytes)->Bool =
+ result_type(name)=="Unit" && arg_count(name)==1 && arg_type(name,0)==arg
 
-// Collect signatures first, so definitions can refer to each other in any order.
-// No output is produced until the entire program passes checking.
-fn compile(mut c:Compiler)->Unit
-= {
-  let program = root(c)
-  prelude(mut c)
-  if compiler_mode(c) then compiler_prelude(mut c) else ()
-  let mut i = 0
-  while i < arity(c,program) decreases arity(c,program)-i {
-    let id = child(c,program,i)
-    if tag(c,id) == "function" then function_signature(mut c,id)
-    else if compiler_mode(c) && i == 0 && tag(c,id) == "tags" then token_signatures(mut c,id)
-    else error_at(mut c,id,"unsupported declaration")
-    i = i+1
+fn entry_point(mut self:Compiler,id:usize)->Unit = if compiler_mode() then {
+  let valid=tag(child(id,0))=="tags" &&
+   result_type("next_token")=="Token" && arg_count("next_token")==2 &&
+   arg_type("next_token",0)=="Bytes" && arg_type("next_token",1)=="usize" &&
+   entry("parse","mut Parser") && entry("compile","mut Compiler")
+  need(valid,id,"invalid compiler entry points")
+ } else {
+  let result=result_type("main")
+  need((result=="Unit" || result=="usize") && arg_count("main")==0,id,"expected fn main()->Unit or fn main()->usize")
+ }
+
+fn compile(mut self:Compiler)->Unit = {
+ prelude()
+ let program=root()
+ let tokens=compiler_mode() && tag(child(program,0))=="tags"
+ if tokens then variants(child(program,0)) else ()
+ for pass in 0..2 {
+  for i in (if tokens then 1 else 0)..arity(program) {
+   let id=child(program,i)
+   need(tag(id)=="function",id,"unsupported declaration")
+   inspect(id,pass==0)
   }
-  entry_point(mut c,program)
-  i = 0
-  while i < arity(c,program) decreases arity(c,program)-i {
-    let id = child(c,program,i)
-    if tag(c,id) == "function" then check_function(mut c,id) else ()
-    i = i+1
-  }
-  emit_program(mut c)
+  if pass==0 then entry_point(program) else ()
+ }
+ emit_program()
 }

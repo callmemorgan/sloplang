@@ -39,6 +39,28 @@ field      = name ":" type
 - **Types.** Fixed-width `i8` through `i64`, `u8` through `u64`, target-sized `usize`, `Bool`, `Unit`, tuples, records, sums and functions. `[T,N]` is an inline fixed array, `[T]` an unsized slice accepted by loan modes. `Vec[T]` owns capacity and elements. A target's word width and layout are part of its compilation key. Floating point needs separate IEEE rules before proof admission.
 - **Inference.** All named functions, including recursive functions, give parameter modes, argument and result types, public bounds and effects. Omitted rows are empty. Check expressions against expected types and synthesize remaining local types by unification. Generalize only immutable, syntactic values with no captured loan, affine resource or mutable state. Numeric literals use the expected type or default to `i32` if representable. Resolve trait calls from the resulting types. Never infer a conversion, clone or effect to rescue an ambiguous call. Report the first unresolved type and where to annotate it.
 
+## Counted loops and receivers
+
+The native compiler implements both features below. [Counting overlapping matches](../examples/overlap.slop) uses them together.
+
+```slop
+fn count(in self:[u8],pattern:Bytes)->usize = {
+  let mut hits = 0
+  for i in 0..self.len {
+    if starts_with(i,pattern) then { hits = hits+1 } else ()
+  }
+  hits
+}
+```
+
+`for i in lo..hi { ... }` evaluates both `usize` bounds once from left to right before the index enters scope. It visits `lo` through `hi-1` and skips empty or reversed ranges. The immutable index cannot shadow an active binding and disappears at the closing brace. A `for` loop needs no `decreases` clause. A `while` loop keeps its measure.
+
+When both caller and callee declare a first parameter named `self`, a call with exactly one fewer argument supplies the caller's `self` first. Here `starts_with(i,pattern)` means `starts_with(self,i,pattern)`. Full calls use the arguments as written. No later parameter or local may be named `self`. Types and modes must match. A writable context can be reborrowed for reading. A read-only context cannot be upgraded.
+
+In the native subset, `contains`, `starts_with` and compiler-only context primitives opt in. A writable compiler context must be the only context parameter and requires a `Unit` result. The [scalar lab](lab.md) has neither receivers nor loops.
+
+Spacing and indentation are style choices within the layout rules above. Check [multiple tokenizers and task success](../benchmarks/README.md) before standardizing a shorter spelling.
+
 ## Ownership without stored loans
 
 Ordinary values have one owner. Moving a value invalidates the source until reinitialized. `Copy` is restricted to plain duplicable values with no destructor or unique state. Only the compiler can establish this property. Larger structural copies must be visible in the cost report. Other duplication requires a named operation with declared effects.

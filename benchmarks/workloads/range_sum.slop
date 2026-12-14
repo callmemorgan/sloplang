@@ -1,0 +1,13 @@
+fn sum_multiples(first limit factor:usize)->usize = {
+    let mut total = 0
+    let mut i = first
+    while i < limit decreases limit - i {
+        if i % factor == 0 then {
+            total = total + i
+        } else ()
+        i = i + 1
+    }
+    total
+}
+
+fn main()->Unit = print_num(sum_multiples(37, 214, 7))

@@ -82,6 +82,13 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(params["start"], params["end"])
         self.assertEqual(data[body["start"]:body["end"]].decode(), '"é"')
 
+    def test_range_bounds_are_expressions(self):
+        loop = self.body("{ for i in a+1..b-1 { use_it(i) } }").children[0]
+        self.assertEqual(shape(loop), ("range_loop", "i",
+            ("add", ("variable", "a"), ("number", "1")),
+            ("sub", ("variable", "b"), ("number", "1")),
+            ("call", "use_it", ("variable", "i"))))
+
     def test_diagnostics(self):
         for expr, expected in [
             ("(a+b", ")"), ("if a then b", "else"), ("x+", "expression"),

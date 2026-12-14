@@ -1,252 +1,163 @@
-// Check one body at a time against the complete signature table. A successful
-// check leaves the emitter a type on each expression and local declaration.
-fn check_function(mut c:Compiler,id:usize)->Unit
-= {
-  let params = child(c,id,1)
-  let result = text(c,child(c,id,2))
-  let body = child(c,id,3)
-  let mut i = 0
-  while i < arity(c,params) decreases arity(c,params)-i {
-    let group_id = child(c,params,i)
-    let ty = param_type(c,group_id)
-    let mut j = 0
-    while j+1 < arity(c,group_id) decreases arity(c,group_id)-j {
-      let param = child(c,group_id,j)
-      ck_bind(mut c,param,ty,false)
-      j = j+1
-    }
-    i = i+1
-  }
-  if result == "Unit" then ck_statement(mut c,body)
-  else if tag(c,body) == "block" then {
-    let count = arity(c,body)
-    if count == 0 then error_at(mut c,body,"missing return value") else ()
-    ck_statements(mut c,body,0,count-1)
-    let tail = child(c,body,count-1)
-    ck_as(mut c,tail,result)
-  } else ck_as(mut c,body,result)
-  rewind_locals(mut c,0)
+fn bind(mut self:Compiler,id:usize,ty:Bytes,can_write first:Bool)->Unit = {
+ let name=text(id)
+ need(first || name!="self",id,"self must be the first parameter")
+ need(local_type(name)=="",id,"duplicate local or parameter")
+ push_local(name,ty,can_write)
 }
 
-fn ck_bind(mut c:Compiler,id:usize,in ty:[u8],can_write:Bool)->Unit
-= {
-  let name = text(c,id)
-  if local_type(c,name) != "" then error_at(mut c,id,"duplicate local or parameter") else ()
-  push_local(mut c,name,ty,can_write)
+// Value-returning blocks reserve the last expression for the result.
+fn check_body(mut self:Compiler,id:usize,result:Bytes)->Unit = if result=="Unit" then check_stmt(id)
+ else if tag(id)=="block" then {
+  let count=arity(id)
+  need(count>0,id,"missing return value")
+  statements_of(id,0,count-1)
+  check(child(id,count-1),result)
+ } else check(id,result)
+
+fn statements_of(mut self:Compiler,id start end:usize)->Unit = {
+ for i in start..end { check_stmt(child(id,i)) }
 }
 
-// Blocks, loop bodies and the two arms of a statement have independent scopes.
-fn ck_statements(mut c:Compiler,id start end:usize)->Unit
-= {
-  let mut i = start
-  while i < end decreases end-i {
-    let item = child(c,id,i)
-    ck_statement(mut c,item)
-    i = i+1
-  }
-}
-
-fn ck_statement(mut c:Compiler,id:usize)->Unit
-= {
-  let k = tag(c,id)
-  if k == "block" then {
-    let base = local_count(c)
-    let count = arity(c,id)
-    ck_statements(mut c,id,0,count)
-    rewind_locals(mut c,base)
-  } else if k == "loop" then {
-    let cond = child(c,id,0)
-    let measure = child(c,id,1)
-    ck_as(mut c,cond,"Bool")
-    ck_as(mut c,measure,"usize")
-    let base = local_count(c)
-    let count = arity(c,id)
-    ck_statements(mut c,id,2,count)
-    rewind_locals(mut c,base)
-  } else if k == "branch" then {
-    let cond = child(c,id,0)
-    let yes = child(c,id,1)
-    let no = child(c,id,2)
-    ck_as(mut c,cond,"Bool")
-    ck_statement(mut c,yes)
-    ck_statement(mut c,no)
-  } else if k == "assign" then {
-    let target = child(c,id,0)
-    let name = text(c,target)
-    let ty = local_type(c,name)
-    if ty == "" then error_at(mut c,target,"unknown local") else ()
-    if !writable(c,name) then error_at(mut c,target,"cannot assign to immutable binding") else ()
-    let value = child(c,id,1)
-    ck_as(mut c,value,ty)
-  } else if k == "bind" || k == "mutable" then {
-    let target = child(c,id,0)
-    let value = child(c,id,1)
-    ck_expr(mut c,value)
-    let ty = type_of(c,value)
-    if ty == "Unit" || ck_reference(ty) then error_at(mut c,value,"cannot bind Unit or a loan") else ()
-    ck_bind(mut c,target,ty,k == "mutable")
-    note(mut c,id,ty)
-  } else if k == "call" then ck_as(mut c,id,"Unit")
-  else if k == "unit" then note(mut c,id,"Unit")
-  else error_at(mut c,id,"unsupported statement")
-}
-
-fn ck_reference(in ty:[u8])->Bool
-= ty == "in Parser" || ty == "mut Parser" || ty == "in Compiler" || ty == "mut Compiler"
-
-// Compare decimal spellings before emitting a C literal. This cannot overflow
-// even if the source contains an integer with thousands of digits.
-fn ck_fits(in digits:[u8],in bound:[u8])->Bool
-= {
-  let mut i = 0
-  while i < digits.len && i < bound.len && digits[i] == bound[i] decreases digits.len-i {
-    i = i+1
-  }
-  digits.len < bound.len || (digits.len == bound.len && (i == digits.len || digits[i] < bound[i]))
-}
-
-fn ck_number(mut c:Compiler,id:usize,in ty:[u8])->Unit
-= {
-  let digits = text(c,child(c,id,0))
-  let mut start = 0
-  while start+1 < digits.len && digits[start] == 48 decreases digits.len-start {
-    start = start+1
-  }
-  let bound = if ty == "u8" then "255" else "4294967295"
-  if !ck_fits(digits[start..digits.len],bound) then error_at(mut c,id,"integer literal out of range") else ()
-  note(mut c,id,ty)
-}
-
-fn ck_as(mut c:Compiler,id:usize,in wanted:[u8])->Unit
-= {
-  if wanted == "u8" && tag(c,id) == "number" then ck_number(mut c,id,"u8")
-  else if tag(c,id) == "branch" then ck_branch(mut c,id,wanted)
-  else ck_expr(mut c,id)
-  if type_of(c,id) != wanted then error_at(mut c,id,"type mismatch") else ()
-}
-
-// Let either operand constrain an integer literal before defaulting to usize.
-fn ck_pair(mut c:Compiler,a b:usize)->Unit
-= {
-  let reverse = tag(c,a) == "number"
-  let first = if reverse then b else a
-  let second = if reverse then a else b
-  ck_expr(mut c,first)
-  let ty = type_of(c,first)
-  ck_as(mut c,second,ty)
-}
-
-fn ck_branch(mut c:Compiler,id:usize,in wanted:[u8])->Unit
-= {
-  let cond = child(c,id,0)
-  let yes = child(c,id,1)
-  let no = child(c,id,2)
-  ck_as(mut c,cond,"Bool")
-  if wanted == "" then ck_pair(mut c,yes,no)
-  else {
-    ck_as(mut c,yes,wanted)
-    ck_as(mut c,no,wanted)
-  }
-  let ty = type_of(c,yes)
-  note(mut c,id,ty)
-}
-
-fn ck_call(mut c:Compiler,id:usize)->Unit
-= {
-  let callee = child(c,id,0)
-  let name = text(c,callee)
-  let result = result_type(c,name)
-  if result == "" then error_at(mut c,callee,"unknown function") else ()
-  let count = arg_count(c,name)
-  if arity(c,id) != count+1 then error_at(mut c,id,"wrong number of arguments") else ()
-  let mut i = 0
-  while i < count decreases count-i {
-    let value = child(c,id,i+1)
-    let ty = arg_type(c,name,i)
-    ck_as(mut c,value,ty)
-    i = i+1
-  }
-  note(mut c,id,result)
-}
-
-fn ck_compare(mut c:Compiler,id:usize)->Unit
-= {
-  if arity(c,id) != 3 then error_at(mut c,id,"chained comparisons are unsupported") else ()
-  let lhs = child(c,id,0)
-  let op = text(c,child(c,id,1))
-  let rhs = child(c,id,2)
-  ck_pair(mut c,lhs,rhs)
-  let ty = type_of(c,lhs)
-  let equality = op == "==" || op == "!="
-  if ty != "usize" && ty != "u8" && !(equality && (ty == "Bytes" || ty == "Bool")) then
-    error_at(mut c,id,"unsupported comparison")
-  else ()
-  note(mut c,id,"Bool")
-}
-
-fn ck_local(mut c:Compiler,id:usize)->Unit
-= {
-  let name = text(c,child(c,id,0))
-  let ty = local_type(c,name)
-  if ty == "" then error_at(mut c,id,"unknown local") else ()
-  if tag(c,id) == "borrow_mut" then {
-    if ty != "mut Parser" && ty != "mut Compiler" then error_at(mut c,id,"cannot borrow mutably") else ()
-    note(mut c,id,ty)
-  } else {
-    let read = if ty == "mut Parser" then "in Parser" else if ty == "mut Compiler" then "in Compiler" else ty
-    note(mut c,id,read)
-  }
-}
-
-fn ck_slice(mut c:Compiler,id:usize)->Unit
-= {
-  let k = tag(c,id)
-  let name = text(c,child(c,id,0))
-  if local_type(c,name) != "Bytes" then error_at(mut c,id,"expected a byte slice") else ()
-  if k == "length" then note(mut c,id,"usize")
-  else {
-    let lo = child(c,id,1)
-    ck_as(mut c,lo,"usize")
-    if k == "index" then note(mut c,id,"u8")
-    else {
-      let hi = child(c,id,2)
-      ck_as(mut c,hi,"usize")
-      note(mut c,id,"Bytes")
-    }
-  }
-}
-
-fn ck_operator(mut c:Compiler,id:usize)->Unit
-= {
-  let k = tag(c,id)
-  let ty = if k == "both" || k == "either" then "Bool" else "usize"
-  if k == "binary" then {
-    let op = text(c,child(c,id,1))
-    if op != "*" && op != "/" && op != "%" then error_at(mut c,id,"unsupported operator") else ()
+fn check_stmt(mut self:Compiler,id:usize)->Unit = {
+ let k=tag(id)
+ if k=="block" || k=="loop" || k=="range_loop" then {
+  let base=local_count()
+  let range=k=="range_loop"
+  if range then {
+   check(child(id,1),"usize")
+   check(child(id,2),"usize")
+   bind(child(id,0),"usize",false,false)
+  } else if k=="loop" then {
+   check(child(id,0),"Bool")
+   check(child(id,1),"usize")
   } else ()
-  let lhs = child(c,id,0)
-  let rhs = child(c,id,arity(c,id)-1)
-  ck_as(mut c,lhs,ty)
-  ck_as(mut c,rhs,ty)
-  note(mut c,id,ty)
+  statements_of(id,if range then 3 else if k=="loop" then 2 else 0,arity(id))
+  rewind_locals(base)
+ } else if k=="branch" then {
+  check(child(id,0),"Bool")
+  check_stmt(child(id,1))
+  check_stmt(child(id,2))
+ } else if k=="assign" || k=="bind" || k=="mutable" then {
+  let target=child(id,0)
+  let value=child(id,1)
+  if k=="assign" then {
+   let name=text(target)
+   let ty=local_type(name)
+   need(ty!="",target,"unknown local")
+   need(writable(name),target,"cannot assign to immutable binding")
+   check(value,ty)
+  } else {
+   check(value,"")
+   let ty=type_of(value)
+   need(value_type(ty),value,"cannot bind Unit or a loan")
+   bind(target,ty,k=="mutable",false)
+   note(id,ty)
+  }
+ } else if k=="call" then check(id,"Unit")
+ else if k=="unit" then note(id,"Unit")
+ else error_at(id,"unsupported statement")
 }
 
-fn ck_expr(mut c:Compiler,id:usize)->Unit
-= {
-  let k = tag(c,id)
-  if k == "number" then ck_number(mut c,id,"usize")
-  else if k == "yes" || k == "no" then note(mut c,id,"Bool")
-  else if k == "string" then note(mut c,id,"Bytes")
-  else if k == "variable" || k == "borrow_mut" then ck_local(mut c,id)
-  else if k == "index" || k == "slice" || k == "length" then ck_slice(mut c,id)
-  else if k == "call" then ck_call(mut c,id)
-  else if k == "compare" then ck_compare(mut c,id)
-  else if k == "branch" then ck_branch(mut c,id,"")
-  else if k == "negate" then {
-    let arg = child(c,id,0)
-    ck_as(mut c,arg,"Bool")
-    note(mut c,id,"Bool")
-  } else if k == "add" || k == "sub" || k == "both" || k == "either" || k == "binary" then
-    ck_operator(mut c,id)
-  else error_at(mut c,id,"unsupported expression")
+// Compare decimal spellings without risking overflow, even for huge literals.
+fn fits(digits bound:Bytes)->Bool = {
+ let mut start=0
+ while start+1<digits.len && digits[start]==48 decreases digits.len-start { start=start+1 }
+ let length=digits.len-start
+ let mut i=0
+ while i<length && i<bound.len && digits[start+i]==bound[i] decreases length-i { i=i+1 }
+ length<bound.len || (length==bound.len && (i==length || digits[start+i]<bound[i]))
+}
+
+// Let the other operand constrain an integer literal before defaulting to usize.
+fn check_pair(mut self:Compiler,a b:usize,want:Bytes)->Unit = {
+ let reverse=want=="" && tag(a)=="number"
+ let first=if reverse then b else a
+ let second=if reverse then a else b
+ check(first,want)
+ check(second,type_of(first))
+}
+
+fn read_type(ty:Bytes)->Bytes =
+ if ty=="mut Parser" then "in Parser" else if ty=="mut Compiler" then "in Compiler" else ty
+
+// Both signatures must opt in. Full arity always wins.
+fn check_call(mut self:Compiler,id:usize)->Unit = {
+ let name=spelling(id,0)
+ let result=result_type(name)
+ need(result!="",child(id,0),"unknown function")
+ let count=arg_count(name)
+ let given=arity(id)-1
+ let skip=if given+1==count then 1 else 0
+ if skip==1 then {
+  let receiver=local_type("self")
+  let expected=arg_type(name,0)
+  need(receiver!="" && has_self(name),id,"wrong number of arguments")
+  need(expected==receiver || expected==read_type(receiver),id,"receiver type mismatch")
+ } else need(given==count,id,"wrong number of arguments")
+ for i in 0..given { check(child(id,i+1),arg_type(name,i+skip)) }
+ note(id,result)
+}
+
+fn check_local(mut self:Compiler,id:usize,k:Bytes)->Unit = {
+ let ty=local_type(spelling(id,0))
+ if k=="variable" || k=="borrow_mut" then {
+  need(ty!="",id,"unknown local")
+  let read=read_type(ty)
+  need(k=="variable" || read!=ty,id,"cannot borrow mutably")
+  note(id,if k=="variable" then read else ty)
+ } else {
+  need(ty=="Bytes",id,"expected a byte slice")
+  if k!="length" then check(child(id,1),"usize") else ()
+  if k=="slice" then check(child(id,2),"usize") else ()
+  note(id,if k=="length" then "usize" else if k=="index" then "u8" else "Bytes")
+ }
+}
+
+fn check_op(mut self:Compiler,id:usize,k:Bytes)->Unit = {
+ let first=child(id,0)
+ let last=child(id,arity(id)-1)
+ if k=="compare" then {
+  need(arity(id)==3,id,"chained comparisons are unsupported")
+  check_pair(first,last,"")
+  let ty=type_of(first)
+  let op=spelling(id,1)
+  let eq=op=="==" || op=="!="
+  need(ty=="usize" || ty=="u8" || (eq && (ty=="Bytes" || ty=="Bool")),id,"unsupported comparison")
+  note(id,"Bool")
+ } else {
+  if k=="binary" then {
+   let op=spelling(id,1)
+   need(op=="*" || op=="/" || op=="%",id,"unsupported operator")
+  } else ()
+  let ty=if k=="both" || k=="either" then "Bool" else "usize"
+  check_pair(first,last,ty)
+  note(id,ty)
+ }
+}
+
+// An empty expected type asks for inference. Each checked expression receives
+// a type annotation for code generation.
+fn check(mut self:Compiler,id:usize,want:Bytes)->Unit = {
+ let k=tag(id)
+ if k=="number" then {
+  let byte=want=="u8"
+  let bound=if byte then "255" else "4294967295"
+  need(fits(spelling(id,0),bound),id,"integer literal out of range")
+  note(id,if byte then "u8" else "usize")
+ } else if k=="yes" || k=="no" then note(id,"Bool")
+ else if k=="string" then note(id,"Bytes")
+ else if k=="variable" || k=="borrow_mut" || k=="index" || k=="slice" || k=="length" then check_local(id,k)
+ else if k=="call" then check_call(id)
+ else if k=="branch" then {
+  check(child(id,0),"Bool")
+  let yes=child(id,1)
+  check_pair(yes,child(id,2),want)
+  let ty=type_of(yes)
+  note(id,ty)
+ } else if k=="negate" then {
+  check(child(id,0),"Bool")
+  note(id,"Bool")
+ } else if k=="add" || k=="sub" || k=="both" || k=="either" || k=="binary" || k=="compare" then check_op(id,k)
+ else error_at(id,"unsupported expression")
+ need(want=="" || type_of(id)==want,id,"type mismatch")
 }

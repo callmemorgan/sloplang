@@ -38,7 +38,8 @@ build/compiler.slop: $(SOURCES) | build
 # Build the new compiler first, then compare two generations using its rules.
 selfhost: build/compiler.slop
 	@command -v "$(SLOPC)" >/dev/null || { echo 'Run make bootstrap or set SLOPC to a native compiler.' >&2; exit 1; }
-	"$(SLOPC)" --compiler < $< > build/candidate.c
+	@"$(SLOPC)" --compiler < $< > build/candidate.c || { \
+		echo 'If this compiler predates self or for, run make bootstrap once to upgrade it.' >&2; exit 1; }
 	$(NATIVE) build/candidate < build/candidate.c
 	build/candidate --compiler < $< > build/stage2.c
 	$(NATIVE) build/stage2 < build/stage2.c
@@ -63,15 +64,21 @@ check: all
 	$(NATIVE) build/factorial < build/factorial.c
 	build/factorial > build/factorial.out
 	printf '%s\n' 3628800 | cmp - build/factorial.out
-	@echo 'Both example programs passed.'
+	build/slopc < examples/overlap.slop > build/overlap.c
+	$(NATIVE) build/overlap < build/overlap.c
+	build/overlap > build/overlap.out
+	printf '%s\n' 2 | cmp - build/overlap.out
+	@echo 'All three example programs passed.'
 
 test: check
 	$(PYTHON) -m unittest discover -s bootstrap
 	$(PYTHON) -m unittest discover -s lab
-	$(PYTHON) -m unittest benchmarks.test_baseline benchmarks.verified_python.test_verify
+	$(PYTHON) -m unittest benchmarks.test_baseline benchmarks.verified_python.test_verify tools.test_focus
 
 benchmark: test
 	$(PYTHON) -m benchmarks.tokens
+	$(PYTHON) -m benchmarks.features --check
+	$(PYTHON) -m benchmarks.edits --check
 
 run: ready
 	@"$(SLOPC)" < "$(FILE)" > build/program.c

@@ -1,0 +1,15 @@
+fn equal_at(text:Bytes, left right:usize)->Bool = text[left] == text[right]
+
+fn adjacent_pairs(text:Bytes)->usize = {
+    let mut count = 0
+    let mut i = 1
+    while i < text.len decreases text.len - i {
+        if equal_at(text, i - 1, i) then {
+            count = count + 1
+        } else ()
+        i = i + 1
+    }
+    count
+}
+
+fn main()->Unit = print_num(adjacent_pairs("bookkeeper: Mississippi, brrr!"))

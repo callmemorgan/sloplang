@@ -1,13 +1,12 @@
 """Translate the compiler's small Slop subset to C11 for the first build."""
 
 import json
-from pathlib import Path
 
 from lark import Lark
 
+from .sources import BUILTINS, COMPILER, CURSOR, HERE, RECEIVERS, SOURCE
 
-HERE = Path(__file__).resolve().parent
-SOURCE = HERE.parent / "compiler" / "tokenizer.slop"
+
 PARSER = Lark.open(str(HERE / "seed.lark"), parser="lalr", lexer="basic")
 TYPES = {
     "usize": "size_t", "u8": "uint8_t", "Bool": "bool", "Bytes": "Bytes", "Token": "Token",
@@ -15,53 +14,6 @@ TYPES = {
     "in Compiler": "const Compiler *", "mut Compiler": "Compiler *",
 }
 READ_MODE = {"mut Parser": "in Parser", "mut Compiler": "in Compiler"}
-BUILTINS = {
-    "contains": (["Bytes", "u8"], "Bool"),
-    "starts_with": (["Bytes", "usize", "Bytes"], "Bool"),
-    "print_line": (["Bytes"], "Unit"),
-    "print_num": (["usize"], "Unit"),
-    "widen": (["u8"], "usize"),
-    "mul": (["usize", "usize"], "usize"),
-    "div": (["usize", "usize"], "usize"),
-    "rem": (["usize", "usize"], "usize"),
-}
-CURSOR = {
-    "at": (["in Parser", "Bytes"], "Bool"),
-    "ahead": (["in Parser", "Bytes"], "Bool"),
-    "kind": (["in Parser", "Bytes"], "Bool"),
-    "line_break": (["in Parser"], "Bool"),
-    "wrapped": (["in Parser"], "Bool"),
-    "set_wrap": (["mut Parser", "Bool"], "Unit"),
-    "last_is": (["in Parser", "Bytes"], "Bool"),
-    "remaining": (["in Parser"], "usize"),
-    "mark": (["in Parser"], "Mark"),
-    "advance": (["mut Parser"], "Unit"),
-    "leaf": (["mut Parser", "Bytes"], "Unit"),
-    "finish": (["mut Parser", "Mark", "Bytes"], "Unit"),
-    "fail": (["mut Parser", "Bytes"], "Unit"),
-}
-COMPILER = {
-    "tag": (["in Compiler", "usize"], "Bytes"),
-    "text": (["in Compiler", "usize"], "Bytes"),
-    "arity": (["in Compiler", "usize"], "usize"),
-    "child": (["in Compiler", "usize", "usize"], "usize"),
-    "root": (["in Compiler"], "usize"),
-    "note": (["mut Compiler", "usize", "Bytes"], "Unit"),
-    "type_of": (["in Compiler", "usize"], "Bytes"),
-    "declare": (["mut Compiler", "Bytes", "Bytes"], "Unit"),
-    "parameter": (["mut Compiler", "Bytes"], "Unit"),
-    "result_type": (["in Compiler", "Bytes"], "Bytes"),
-    "arg_count": (["in Compiler", "Bytes"], "usize"),
-    "arg_type": (["in Compiler", "Bytes", "usize"], "Bytes"),
-    "local_count": (["in Compiler"], "usize"),
-    "push_local": (["mut Compiler", "Bytes", "Bytes", "Bool"], "Unit"),
-    "rewind_locals": (["mut Compiler", "usize"], "Unit"),
-    "local_type": (["in Compiler", "Bytes"], "Bytes"),
-    "writable": (["in Compiler", "Bytes"], "Bool"),
-    "error_at": (["mut Compiler", "usize", "Bytes"], "Unit"),
-    "write": (["mut Compiler", "Bytes"], "Unit"),
-    "compiler_mode": (["in Compiler"], "Bool"),
-}
 
 
 def check(ok, message):
@@ -85,16 +37,33 @@ def parameters(groups):
 class Function:
     """Check local types while lowering one function. Only Unit calls can mutate."""
 
-    def __init__(self, signatures, params):
+    def __init__(self, signatures, params, receivers):
         self.signatures = signatures
+        self.receivers = receivers
+        self.temps = []
         self.types = dict(params)
         self.mutable = set()
+        check(all(n != "self" for n, _ in params[1:]), "self must be the first parameter")
         check(len(self.types) == len(params), "duplicate parameter")
 
     def expect(self, node, typ):
         actual, code = self.expr(node)
         check(typ == actual, f"expected {typ}, found {actual}")
         return code
+
+    def ordered(self, nodes, types, codes, render):
+        # C can reorder eager operands. Bind all nontrivial ones before
+        # the last in a comma expression, inside any enclosing guard or loop.
+        assignments = []
+        for i, node in enumerate(nodes[:-1]):
+            if node.data in ("variable", "borrow_mut", "length", "number", "string", "yes", "no"):
+                continue
+            tmp = f"t_{len(self.temps)}"
+            self.temps.append(f"{TYPES[types[i]]} {tmp};")
+            assignments.append(f"{tmp} = {codes[i]}")
+            codes[i] = tmp
+        code = render(*codes)
+        return f"({', '.join(assignments)}, {code})" if assignments else code
 
     def expr(self, node):
         kind, args = node.data, node.children
@@ -125,17 +94,26 @@ class Function:
             if kind == "length":
                 check(indices == ["len"], "the only slice field is len")
                 return "usize", f"v_{name}.len"
-            offsets = ", ".join(self.expect(i, "usize") for i in indices)
             if kind == "index":
-                return "u8", f"at(v_{name}, {offsets})"
-            return "Bytes", f"slice(v_{name}, {offsets})"
+                return "u8", f"at(v_{name}, {self.expect(indices[0], 'usize')})"
+            offsets = [self.expect(i, "usize") for i in indices]
+            return "Bytes", self.ordered(indices, ["usize", "usize"], offsets,
+                                         lambda a, b: f"slice(v_{name}, {a}, {b})")
         if kind == "call":
             name, *values = args
             check(name in self.signatures, f"unknown function {name}")
             types, result = self.signatures[name]
+            params = []
+            receiver = self.types.get("self")
+            if receiver is not None and name in self.receivers and len(types) == len(values) + 1:
+                check(types[0] in (receiver, READ_MODE.get(receiver)),
+                      f"expected {types[0]} for implicit self, found {receiver}")
+                params.append("v_self")
+                types = types[1:]
             check(len(values) == len(types), f"wrong number of arguments to {name}")
-            params = ", ".join(self.expect(v, t) for v, t in zip(values, types))
-            return result, f"sl_{name}({params})"
+            codes = [self.expect(v, t) for v, t in zip(values, types)]
+            return result, self.ordered(values, types, codes,
+                                        lambda *args: f"sl_{name}({', '.join([*params, *args])})")
         if kind == "branch":
             test, yes, no = args
             cond = self.expect(test, "Bool")
@@ -149,8 +127,9 @@ class Function:
             op = "&&" if kind == "both" else "||"
             return "Bool", f"({a} {op} {b})"
         if kind in ("add", "sub"):
-            a, b = (self.expect(x, "usize") for x in args)
-            return "usize", f"{kind}({a}, {b})"
+            codes = [self.expect(x, "usize") for x in args]
+            return "usize", self.ordered(args, ["usize", "usize"], codes,
+                                         lambda a, b: f"{kind}({a}, {b})")
         if kind == "compare":
             left, op, right = args
             typ, a = self.expr(left)
@@ -161,14 +140,17 @@ class Function:
             else:
                 b = self.expect(right, typ)
             if typ == "Bytes" and op in ("==", "!="):
-                test = f"equal({a}, {b})"
+                test = self.ordered([left, right], [typ, typ], [a, b],
+                                    lambda x, y: f"equal({x}, {y})")
                 return "Bool", test if op == "==" else f"(!{test})"
             check(typ in ("u8", "usize"), f"cannot compare {typ}")
-            return "Bool", f"({a} {op} {b})"
+            return "Bool", self.ordered([left, right], [typ, typ], [a, b],
+                                        lambda x, y: f"({x} {op} {y})")
         raise AssertionError(kind)
 
     def scope(self):
-        local = Function(self.signatures, list(self.types.items()))
+        local = Function(self.signatures, list(self.types.items()), self.receivers)
+        local.temps = self.temps
         local.mutable = self.mutable.copy()
         return local
 
@@ -186,6 +168,17 @@ class Function:
         if kind == "block":
             local = self.scope()
             return "{\n" + "\n".join(local.statement(s) for s in args) + "\n}"
+        if kind == "range_loop":
+            name, start, end, *body = args
+            check(name != "self", "self is reserved for the first parameter")
+            check(name not in self.types, f"duplicate local {name}")
+            lo = self.expect(start, "usize")
+            hi = self.expect(end, "usize")
+            local = self.scope()
+            local.types[name] = "usize"
+            statements = "\n".join(local.statement(s) for s in body)
+            return (f"{{\nsize_t v_{name} = {lo};\nsize_t stop = {hi};\n"
+                    f"for (; v_{name} < stop; ++v_{name}) {{\n{statements}\n}}\n}}")
         if kind == "loop":
             condition, measure, *body = args
             cond = self.expect(condition, "Bool")
@@ -199,6 +192,7 @@ class Function:
         if kind == "assign":
             check(name in self.mutable, f"cannot assign to {name}")
             return f"v_{name} = {self.expect(value, self.types[name])};"
+        check(name != "self", "self is reserved for the first parameter")
         check(name not in self.types, f"duplicate local {name}")
         typ, code = self.expr(value)
         check(typ != "Unit" and typ not in READ_MODE.values(), f"cannot bind {typ}")
@@ -227,6 +221,7 @@ def emit_c(tree, *, parser=False, compiler=False):
         signatures.update(CURSOR)
     if compiler:
         signatures.update(COMPILER)
+    receivers = signatures.keys() & RECEIVERS
     for variant in variants:
         name, typ = variant.children
         check(typ == "usize" and name not in signatures, f"invalid variant {name}")
@@ -244,11 +239,14 @@ def emit_c(tree, *, parser=False, compiler=False):
         name, groups, result, body = fn.children
         check(name not in signatures and result in TYPES, f"invalid function {name}")
         params = list(parameters(groups))
-        writes = [n for n, t in params if t in READ_MODE]
-        check(not writes or (result == "Unit" and len(writes) == 1),
-              "seed allows one mutable reference in Unit functions")
+        contexts = [t for _, t in params if t in READ_MODE or t in READ_MODE.values()]
+        if any(t in READ_MODE for t in contexts):
+            check(result == "Unit" and len(contexts) == 1,
+                  "a mutable context requires a Unit result and no other context")
+        if params and params[0][0] == "self":
+            receivers.add(name)
         signatures[name] = ([t for _, t in params], result)
-        decl = ", ".join(f"{TYPES[t]} v_{n}" for n, t in params)
+        decl = ", ".join(f"{TYPES[t]} v_{n}" for n, t in params) or "void"
         head = f"static {TYPES[result]} sl_{name}({decl})"
         if name != "next_token":
             lines.append(head + ";")
@@ -260,11 +258,12 @@ def emit_c(tree, *, parser=False, compiler=False):
     if compiler:
         check(signatures.get("compile") == (["mut Compiler"], "Unit"), "bad compiler entry point")
     for head, params, result, body in definitions:
-        code = Function(signatures, params).body(body, result)
+        function = Function(signatures, params, receivers)
+        code = function.body(body, result)
         for name, typ in params:
             if typ == "mut Parser":
                 code = f"enter(v_{name});\n{code}\n--v_{name}->depth;"
-        lines.append(f"{head} {{\n{code}\n}}")
+        lines.extend([f"{head} {{", *function.temps, code, "}"])
     driver = "compile_driver.c" if compiler else "parse_driver.c" if parser else "driver.c"
     lines.append((HERE / driver).read_text())
     return "\n".join(lines)

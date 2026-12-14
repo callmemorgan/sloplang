@@ -1,0 +1,13 @@
+fn count_cab(text:Bytes)->usize = {
+    let mut matches = 0
+    let mut i = 0
+    while i + 3 <= text.len decreases text.len - i {
+        if starts_with(text, i, "cab") then {
+            matches = matches + 1
+        } else ()
+        i = i + 1
+    }
+    matches
+}
+
+fn main()->Unit = print_num(count_cab("cababcababcabcab"))

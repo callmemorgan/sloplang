@@ -1,0 +1,10 @@
+// Count matching byte positions, including overlaps.
+fn count(in self:[u8],pattern:Bytes)->usize = {
+ let mut hits=0
+ for i in 0..self.len {
+  if starts_with(i,pattern) then { hits=hits+1 } else ()
+ }
+ hits
+}
+
+fn main()->Unit = print_num(count("banana","ana"))

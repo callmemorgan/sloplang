@@ -1,0 +1,13 @@
+fn count_vowels(text:Bytes)->usize = {
+    let mut count = 0
+    let mut i = 0
+    while i < text.len decreases text.len - i {
+        if contains("aeiouAEIOU", text[i]) then {
+            count = count + 1
+        } else ()
+        i = i + 1
+    }
+    count
+}
+
+fn main()->Unit = print_num(count_vowels("Alpine rain falls over quiet WATER at noon."))

@@ -2,6 +2,25 @@
 
 Emit ASCII. If asked for a body, return just the expression after `=`. Never change the signature or contract in a body repair. Ask for a missing callee contract before guessing what it does.
 
+## Native compiler
+
+Give named functions signatures, such as `fn add(x y:usize)->usize = x+y`. Put `=` before every body, including a block. Blocks use braces, one statement per line, no semicolons, and a final expression for the result. Bind and update variables with `let n = 0`, `let mut n = 0` and `n = n+1`.
+
+The available types are `Bool`, `usize`, `u8`, `Bytes` and `Unit`. Quoted UTF-8 is `Bytes`. `s.len` counts bytes and `s[i]` yields `u8`. Use `contains(Bytes,u8)->Bool` for membership, `starts_with(Bytes,usize,Bytes)->Bool` for a prefix at a byte offset and `widen(u8)->usize`. Unsigned `usize` arithmetic (`+ - * / %`) is checked at runtime.
+
+Write `if p then a else b`, or `if p then { ... } else ()` for a conditional statement. Both `&&` and `||` short-circuit. A `for i in lo..hi { ... }` loop excludes `hi` and skips reversed bounds. If both functions declare `self` first, a call one argument short inserts it first. `contains` and `starts_with` opt in.
+
+```slop
+fn square(n:usize)->usize = {
+  n*n
+}
+fn main()->Unit = print_num(square(7))
+```
+
+This subset has no `return` keyword or proof contracts.
+
+## Scalar lab and full design
+
 ```slop
 fn mid(lo hi:u32)->u32
   requires lo <= hi

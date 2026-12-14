@@ -5,7 +5,7 @@ typedef struct {
     size_t start, end, first, count, height;
 } SyntaxNode;
 
-typedef struct { Bytes name, result; size_t first, count; } Signature;
+typedef struct { Bytes name, result; size_t first, count; bool has_self; } Signature;
 typedef struct { Bytes name, type; bool writable; } Local;
 
 #define ARRAY(T) struct { T *data; size_t len, cap; }
@@ -92,8 +92,8 @@ static void sl_error_at(Compiler *c, size_t n, Bytes message) {
     diagnostic("compile", node->start, node->end, message);
 }
 
-static void sl_declare(Compiler *c, Bytes name, Bytes result) {
-    Signature f = {name, result, c->parameters.len, 0};
+static void sl_declare(Compiler *c, Bytes name, Bytes result, bool has_self) {
+    Signature f = {name, result, c->parameters.len, 0, has_self};
     PUSH(c->signatures, f);
 }
 static void sl_parameter(Compiler *c, Bytes type) {
@@ -109,6 +109,10 @@ static const Signature *find_signature(const Compiler *c, Bytes name) {
 static Bytes sl_result_type(const Compiler *c, Bytes name) {
     const Signature *f = find_signature(c, name);
     return f ? f->result : missing;
+}
+static bool sl_has_self(const Compiler *c, Bytes name) {
+    const Signature *f = find_signature(c, name);
+    return f && f->has_self;
 }
 static size_t sl_arg_count(const Compiler *c, Bytes name) {
     const Signature *f = find_signature(c, name);

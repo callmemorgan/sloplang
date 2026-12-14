@@ -1,0 +1,11 @@
+fn weighted_checksum(data:Bytes)->usize = {
+    let mut total = 0
+    let mut i = 0
+    while i < data.len decreases data.len - i {
+        total = total + (i + 1) * widen(data[i])
+        i = i + 1
+    }
+    total
+}
+
+fn main()->Unit = print_num(weighted_checksum("Batch #17: 3 apples, 2 pears"))

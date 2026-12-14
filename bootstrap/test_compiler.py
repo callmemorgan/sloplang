@@ -138,6 +138,74 @@ fn main()->Unit = {
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, b"1\n2\n3\n3\n4\n34\n0\n2\nab\nok\n")
 
+    def test_receiver_supplies_only_an_omitted_first_argument(self):
+        result = self.execute("""
+fn pair(self b:usize)->usize = self*10+b
+fn digit(self:usize)->usize = pair(5)+pair(1,2)
+fn echo(in self:[u8])->Unit = display()
+fn display(self:Bytes)->Unit = print_line(self)
+fn main()->Unit = {
+  print_num(digit(4))
+  echo("Slop")
+}
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"57\nSlop\n")
+
+    def test_overlapping_matches(self):
+        result = self.execute((ROOT / "examples/overlap.slop").read_bytes())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"2\n")
+
+    def test_range_orders_and_snapshots_bounds(self):
+        result = self.execute("""
+fn trace(n:usize)->usize = {
+  print_num(n)
+  n
+}
+fn main()->Unit = {
+  let mut end = 4
+  for i in trace(2)..trace(end) {
+    end = 0
+    for j in 0..2 { print_num(i*10+j) }
+  }
+  for i in 0..0 { print_num(100) }
+  for i in 3..1 { print_num(200) }
+  for i in 1..2 {}
+  let i = 42
+  print_num(i)
+}
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"2\n4\n20\n21\n30\n31\n42\n")
+
+    def test_bad_receivers_and_range_scopes(self):
+        for decl in [
+            "fn f(x self:usize)->Unit = ()",
+            "fn f()->Unit = { let self = 1 }",
+            "fn f(x:usize)->Unit = print_num()",
+            "fn f(self:usize)->Unit = print_num()",
+            "fn pair(a b:usize)->usize = a*10+b\nfn f(self:usize)->usize = pair(5)",
+            "fn pair(self b:usize)->usize = self*10+b\nfn f(x:usize)->usize = pair(5)",
+            "fn pair(self b:usize)->usize = self*10+b\nfn f(self:Bool)->usize = pair(5)",
+            "fn f(self:Bool)->Unit = print_num()",
+            "fn f(self:usize)->usize = mul()",
+            "fn f(self:usize)->usize = mul(true)",
+            "fn f(self:usize)->Unit = print_line(false)",
+            "fn f()->Unit = { for self in 0..1 {} }",
+            "fn f()->Unit = { for i in 0..3 { i = 4 } }",
+            "fn f(n:usize)->Unit = { for n in 0..n {} }",
+            "fn f()->Unit = { for i in 0..1 {}\n print_num(i) }",
+            "fn f()->Unit = { for i in 0..i {} }",
+            "fn f()->Unit = { for i in true..1 {} }",
+            "fn f()->Unit = { for i in 0..false {} }",
+        ]:
+            with self.subTest(decl=decl):
+                result = self.compile(decl + "\nfn main()->Unit = ()")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertFalse(result.stdout)
+                self.assertIn(b"compile ", result.stderr)
+
     def test_invalid_utf8_in_strings_and_comments(self):
         for source in [b'fn main()->Unit = print_line("\xff")', b'fn main()->usize = 0 // \xc0\x80']:
             with self.subTest(source=source):
@@ -176,6 +244,26 @@ class CompilerTests(ProgramChecks, unittest.TestCase):
                                           env=self.env, input=self.source, timeout=30)
         self.assertEqual(rebuilt, self.native_c)
 
+    def test_shared_self_cannot_write(self):
+        for helper in [
+            b"fn bad(in self:Parser)->Unit = advance()",
+            b'fn bad(in self:Compiler)->Unit = write("x")',
+        ]:
+            result = subprocess.run([self.slopc, "--compiler"], input=self.source + b"\n" + helper,
+                                    capture_output=True, timeout=10, cwd=self.work, env=self.env)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(b"receiver type mismatch", result.stderr)
+            self.assertFalse(result.stdout)
+
+    def test_implicit_self_cannot_alias_a_mutable_context(self):
+        for params in ("mut self:Parser,in p:Parser", "in self:Parser,mut p:Parser"):
+            helper = f"\nfn alias({params})->Unit = ()\nfn call(mut self:Parser)->Unit = alias(self)"
+            result = subprocess.run([self.slopc, "--compiler"], input=self.source + helper.encode(),
+                                    capture_output=True, timeout=10, cwd=self.work, env=self.env)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(b"single mutable context", result.stderr)
+            self.assertFalse(result.stdout)
+
     def test_rebuild_after_emitter_change_without_python_source(self):
         # The previous compiler's C can legitimately differ from its successor's.
         # Only compare code emitted by builds that incorporate the new backend.
@@ -212,7 +300,7 @@ class CompilerTests(ProgramChecks, unittest.TestCase):
         # the compiler rebuilt from this copy should reject it as a local.
         program = "fn main()->usize = { let newkeyword = 0\nnewkeyword }"
         self.assertEqual(self.compile(program).returncode, 0)
-        edited = self.source.replace(b'w == "pub"', b'w == "newkeyword"', 1)
+        edited = self.source.replace(b'"pub"', b'"newkeyword"', 1)
         self.assertNotEqual(edited, self.source)
         changed_c = subprocess.check_output([self.slopc, "--compiler"], cwd=self.work,
                                             env=self.env, input=edited, timeout=30)
