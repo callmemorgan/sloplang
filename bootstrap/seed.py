@@ -9,9 +9,13 @@ from .sources import BUILTINS, COMPILER, CURSOR, HERE, RECEIVERS, SOURCE
 
 PARSER = Lark.open(str(HERE / "seed.lark"), parser="lalr", lexer="basic")
 TYPES = {
+    "f64": "double",
     "usize": "size_t", "u8": "uint8_t", "Bool": "bool", "Bytes": "Bytes", "Token": "Token",
     "in Parser": "const Parser *", "mut Parser": "Parser *", "Mark": "Mark", "Unit": "void",
     "in Compiler": "const Compiler *", "mut Compiler": "Compiler *",
+    **{t: t for t in ("Words", "Strings", "WordMap", "Buffer", "Pattern", "PathTree",
+                       "FileMapping", "Input", "ByteVec", "ByteView")},
+    "mut ByteVec": "ByteVec *",
 }
 READ_MODE = {"mut Parser": "in Parser", "mut Compiler": "in Compiler"}
 
@@ -210,12 +214,22 @@ class Function:
         return "\n".join(lines)
 
 
-def emit_c(tree, *, parser=False, compiler=False):
+def emit_c(tree, *, parser=False, compiler=False, headers=False):
+    def include(name):
+        if headers:
+            return f'#include "{name}"'
+        text = (HERE / name).read_text()
+        if name == "compiler_runtime.h":
+            text = text.replace('#include "recheck.h"', (HERE / "recheck.h").read_text())
+        if name == "compile_driver.c":
+            text = text.replace('#include "modules.h"', (HERE / "modules.h").read_text())
+        return text
+
     parser = parser or compiler
-    tags, *functions = tree.children
+    tags, *functions = (node.children[0] if node.data == "public" else node for node in tree.children)
     typename, *variants = tags.children
     check(typename == "Token", "seed expects a Token declaration")
-    lines = [(HERE / "runtime.h").read_text()]
+    lines = [include("runtime.h")]
     signatures = BUILTINS.copy()
     if parser:
         signatures.update(CURSOR)
@@ -229,11 +243,11 @@ def emit_c(tree, *, parser=False, compiler=False):
         lines.append(f'static Token sl_{name}(size_t i) {{ return (Token){{"{name}", i}}; }}')
 
     lines.append("static Token sl_next_token(Bytes, size_t);")
-    lines.append((HERE / "input.h").read_text())
+    lines.append(include("input.h"))
     if parser:
-        lines.append((HERE / "parser_runtime.h").read_text())
+        lines.append(include("parser_runtime.h"))
     if compiler:
-        lines.append((HERE / "compiler_runtime.h").read_text())
+        lines.append(include("compiler_runtime.h"))
     definitions = []
     for fn in functions:
         name, groups, result, body = fn.children
@@ -265,5 +279,5 @@ def emit_c(tree, *, parser=False, compiler=False):
                 code = f"enter(v_{name});\n{code}\n--v_{name}->depth;"
         lines.extend([f"{head} {{", *function.temps, code, "}"])
     driver = "compile_driver.c" if compiler else "parse_driver.c" if parser else "driver.c"
-    lines.append((HERE / driver).read_text())
-    return "\n".join(lines)
+    lines.append(include(driver))
+    return "\n".join(lines) + ("\n" if headers else "")

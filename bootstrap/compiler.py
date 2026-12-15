@@ -1,5 +1,6 @@
 """Translate the pinned Slop bridge, which can then read the live compiler."""
 
+import argparse
 from hashlib import sha256
 import sys
 
@@ -9,7 +10,7 @@ from .seed import PARSER, emit_c
 from .sources import HERE, compiler_source as compiler_source
 
 
-BRIDGE = HERE / "bridge" / "v2.slop"
+BRIDGE = HERE / "bridge" / "v3.slop"
 
 
 def bridge_source():
@@ -21,8 +22,11 @@ def bridge_source():
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--headers", action="store_true", help="use #include with -Ibootstrap")
+    args = parser.parse_args()
     tree = PARSER.parse(bridge_source())
-    sys.stdout.write(emit_c(tree, compiler=True))
+    sys.stdout.write(emit_c(tree, compiler=True, headers=args.headers))
 
 
 if __name__ == "__main__":

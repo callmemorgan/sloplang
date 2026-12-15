@@ -1,6 +1,20 @@
 # Slop and Python token counts
 
-The tables and edit counts below record the `7c5a798` snapshot before tagged unions. Run `make benchmark` for current results.
+For the separate comparison of five command-line tools, see [Blood coverage and speed](blood/README.md). For compiler edit latency and reuse, see [native rechecks](../bootstrap/README.md#compiler-edit-sessions).
+
+## With the command-line runtime
+
+We measure tokens across six BPE tokenizers. Smaller counts are better. Whole-source sizes, editing costs and language-only syntax savings are separate measures.
+
+- **Source size.** On `o200k_base` the Slop compiler grew from 11,037 tokens at `aee24da` to 31,127 with the new features. The Python comparison is 19,095 tokens and shared native C now takes 59,784. These counts exclude the apps written in Slop. The [source counter](tokens.py) includes all native headers and the compiler driver.
+- **Editing cost.** Across 205 unchanged compiler function bodies, Focus reduced combined input and output from 458,977 to 72,556 tokens on `o200k_base`. Savings ranged from 84.1% to 84.3% across six tokenizers.
+- **Language syntax.** On eight programs, `for` and `self` saved 8.1–10.4% across the six tokenizers.
+
+These figures exclude prompts, reasoning and retries. Neither compiler is verified. Run `make benchmark` to measure your checkout.
+
+## Earlier measurements
+
+The tables and edit counts below record the `7c5a798` snapshot before tagged unions.
 
 Between `fff9174` and `7c5a798`, Slop's full compiler source shrank by **28.2–28.9%** across six encodings. Refactoring, layout, type spelling, `self` and `for` all played a part. The Python comparison grew to support both new features too.
 
@@ -41,7 +55,7 @@ The optional `--extended` flag on `tokens`, `features`, `edits` or `repairs` dow
 | [Slop scalar programs](../examples/) with contracts | 180 | 185 |
 | [Python scalar programs](verified_python/) with contracts | 214 | 214 |
 
-The independent Python implementation uses the standard library, including regular expressions. It runs on CPython. The Slop compiler uses a C runtime for input, storage and bounds checks. The table counts that runtime separately because both backends target it when compiling the Slop compiler. Source counts cover the live compiler and exclude the [pinned bridge](../bootstrap/bridge/), first-build Python seed, tests, generated C, build scripts and third-party tools.
+The independent Python implementation uses the standard library, including regular expressions. It runs on CPython. The Slop compiler uses a C runtime for input, storage and bounds checks. The table counts that runtime separately because both backends target it when compiling the Slop compiler. Current measurements include the [module loader](../bootstrap/modules.h) in the C total. The historical snapshots predate that file. Source counts cover the live compiler and exclude the [pinned bridge](../bootstrap/bridge/), first-build Python seed, tests, generated C, build scripts and third-party tools.
 
 Neither compiler is formally verified. Slop's parser accepts extra draft syntax that its backend rejects. The Python version targets the executable subset. Both pass [the same program tests](../bootstrap/test_compiler.py), including invalid inputs. The [cross-check](test_baseline.py) compiles Slop with the Python implementation and runs the resulting compiler on the same sources. Its generated C matches the native Slop compiler's output byte for byte. That result covers this input and does not prove general equivalence.
 

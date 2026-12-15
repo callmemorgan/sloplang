@@ -20,7 +20,7 @@ RELATIONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt,
              ">=": operator.ge, "==": operator.eq, "!=": operator.ne}
 # Reviewed runtime.h from the Bytes typedef through sl_contains, inclusive.
 # Detect drift in the trusted definitions. This is not a proof of the C code.
-HELPERS = "efa6cd248a58c8f524d073bc6ec39ce04e48f03dff413d7f0a462dfe796f6001"
+HELPERS = "bcc5d4caf24e336139c38d136dd65ff3df82754d12caa85d224ec84c5609bfea"
 
 
 def check_runtime():
@@ -73,6 +73,18 @@ def check_site(loop, seq, index, result, delimiter):
     raise ValueError(f"unsupported provide loop for {seq}")
 
 
+def prelude_signatures(prelude):
+    """Require a flat list of literal registrations on both prelude paths."""
+    match prelude:
+        case ("function", "prelude", ("params", ("exclusive", "self", "Compiler")), "Unit",
+              ("block", *common, ("branch", ("call", "compiler_mode"), ("block", *extra), ("unit",)))):
+            if any(site[:2] != ("call", "provide") or len(site) != 5 for site in common + extra):
+                raise ValueError("unsupported prelude registration")
+            return tuple([tuple(map(literal, site[2:])) for site in part] for part in (common, extra))
+        case _:
+            raise ValueError("unsupported prelude")
+
+
 def caller_lengths(program, provide, prelude):
     if call_count(program, "end_of") != 2:
         raise ValueError("unexpected end_of callers")
@@ -94,16 +106,10 @@ def caller_lengths(program, provide, prelude):
         case _:
             raise ValueError("unsupported provide")
 
-    match prelude:
-        case ("function", "prelude", ("params", ("exclusive", "self", "Compiler")), "Unit",
-              ("block", *common, ("branch", ("call", "compiler_mode"), ("block", *extra), ("unit",)))):
-            sites = common + extra
-        case _:
-            raise ValueError("unsupported prelude")
-    if (any(site[:2] != ("call", "provide") for site in sites)
-            or len(sites) != call_count(program, "provide")):
+    common, extra = prelude_signatures(prelude)
+    signatures = common + extra
+    if len(signatures) != call_count(program, "provide"):
         raise ValueError("unexpected provide callers")
-    signatures = [tuple(map(literal, site[2:])) for site in sites]
     helpers = [(t, args, names) for t, args, names in signatures if "contains" in names.split(" ")]
     if helpers != [("Bool", "self Bytes,u8", "contains")]:
         raise ValueError("unexpected contains declaration")

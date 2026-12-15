@@ -1,6 +1,6 @@
 # The Sloplang roadmap
 
-**Make it harder to mix up two kinds of data.** Standard input, the standalone outline tool, clearer errors, direct caller lookup and the first compiler loop proof now work. The next proposals are typed records, distinct IDs and local modules.
+**Move more of the compiler into Slop.** Ordinary programs now use typed errors, owned byte buffers and scoped loans. A growing compiler table will need general containers and the same checks in compiler mode.
 
 Take one small edit to the [worker example](../examples/reply.slop). Add `Cancelled` to `Reply`. Good tooling should flag every `match` missing a case, show the related definitions together and check that the program prints `cancelled`. We want that same workflow for changing the compiler itself.
 
@@ -8,9 +8,11 @@ Take one small edit to the [worker example](../examples/reply.slop). Add `Cancel
 
 ## Where we are today
 
-Slop can build itself with a C11 toolchain. Python and Lark can supply the first build through the [v2 bridge](../bootstrap/bridge/). Both ordinary programs and the compiler support tagged unions and exhaustive `match`. The [checker](../compiler/check.slop) records when to insert `self` so the C generator follows its decision.
+Slop can build itself with a C11 toolchain. Python and Lark can supply the first build through the [v3 bridge](../bootstrap/bridge/). Both ordinary programs and the compiler support records, tagged unions and exhaustive `match`. The [checker](../compiler/check.slop) records when to insert `self` so the C generator follows its decision.
 
-[Focus](../tools/focus.py) can list callers, explain a failed edit and check a replacement in memory. [The scalar lab](lab.md) proves four small programs. A separate [compiler loop proof](building-slop.md#prove-a-real-compiler-loop) checks the first delimiter scan at two target widths. The native compiler still relies on runtime checks. Compiler correctness, general memory safety and matching Rust or C++ speed remain open goals.
+[Focus](../tools/focus.py) can list callers, explain a failed edit and check a replacement in memory across a program's imports. [Native editing sessions](../bootstrap/README.md#compiler-edit-sessions) can reuse unchanged functions in both Slop's compiler source and ordinary programs with imports. [Five tools](../apps/README.md) exercise file traversal, streaming, text processing and JSON. A [WASI target](../bootstrap/README.md#webassembly) supports a smaller set of services.
+
+[The scalar lab](lab.md) proves four small programs. Separate [compiler proofs](building-slop.md#prove-a-real-compiler-loop) cover the first delimiter scan, decimal handling, tokenizer progress and [two optimization rules](../bootstrap/README.md#runtime-checks) at two target widths. The native compiler still relies on runtime checks. Compiler correctness, general memory safety and broad performance claims remain open goals.
 
 ## Proposed priorities
 
@@ -19,12 +21,12 @@ Slop can build itself with a C11 toolchain. Python and Lark can supply the first
 | 1 | [Reliable repair tests](building-slop.md#1-check-the-behavior-of-a-repair) and [useful errors](building-slop.md#2-give-the-model-one-actionable-error) | **Implemented.** Six seeded bugs have behavioral checks. Diagnostics locate type errors and name missing cases. |
 | 2 | [Use unions inside the compiler](building-slop.md#3-let-the-compiler-use-its-own-unions) | **Implemented.** A fresh build and a Python-free upgrade from `d2a9950` emit identical final C. |
 | 3 | [A source outline tool](building-slop.md#4-ship-the-first-standalone-source-tool) | **Implemented.** A regular Slop program reads stdin and lists functions using the compiler's tokenizer, with no special privileges or custom C wrapper. |
-| 4 | [Typed compiler data](building-slop.md#5-replace-fragile-compiler-representations) and local modules | Swapping a node ID and a byte offset fails to compile. Diagnostics name the original file in multi-file programs. |
-| 5 | [Ownership, generics and typed errors](feature-map.md#core-language-and-standard-library) | Move one growing compiler table from C into Slop. Reject stale views and conflicting writes. Clean up on early returns. |
+| 4 | [Typed compiler data](building-slop.md#5-replace-fragile-compiler-representations) and [local modules](../bootstrap/README.md#local-modules) | **Implemented.** The call checker rejects a byte offset in place of a node ID or child index. Programs share the tokenizer and span types. Diagnostics name the original file. |
+| 5 | [Ownership, generics and typed errors](feature-map.md#core-language-and-standard-library) | **Partly implemented.** Built-in `Result`, `?`, `ByteVec` owners, owner parameters, disjoint writes, callbacks and effects work in ordinary programs. Add user-defined generics and move one growing compiler table out of C. |
 | 6 | [Focus written in Slop](feature-map.md#what-i-want-while-writing-slop) | Share one checked program for editing, type queries and code generation. Match a clean rebuild after each accepted edit. |
 | 7 | [A supervised test runner](feature-map.md#from-a-command-to-a-resilient-tool) | A failed worker leaves its sibling running. The caller learns which job was interrupted without blindly repeating side effects. |
 
-**What can move in parallel?** Extend the proof work to decimal scanning and tokenizer progress. Use records for diagnostics and build local imports so the outline tool and compiler can share the tokenizer without concatenating files.
+**What can move in parallel?** Extend the proof jobs, move more Focus queries into Slop and validate persistent incremental checks against clean builds. Keep ordinary builds independent of the proof tools.
 
 ## How we choose features
 

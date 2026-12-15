@@ -1,0 +1,95 @@
+use apps.awk.plan.{Program,node,symbol}
+use apps.awk.fields.{Separator,field,field_count,last_field,skip_space,space_end}
+use apps.awk.values.{append_num}
+
+// Lower an arbitrary print list to a sequence of output instructions.
+// Literal concatenation and OFS are independent of column selection.
+fn put(steps:Words,kind data:usize)->Bool !{state,alloc} = {
+ word_push(steps,kind)
+ word_push(steps,data)
+ true
+}
+
+fn term(g:Program,steps:Words,id alias rhs:usize)->Bool = {
+ let x=node(g,id)
+ if x.op=="concat" then {
+  return term(g,steps,x.a,alias,rhs) && term(g,steps,x.b,alias,rhs)
+ } else ()
+ if x.op=="field" then {
+  if x.b!=0 then { return put(steps,0,x.b-1) } else ()
+  let index=node(g,x.a)
+  return index.op=="var" && symbol(g,index.a)=="NF" && put(steps,7,0)
+ } else ()
+ if x.op=="string" then { return put(steps,1,x.a) } else ()
+ if x.op=="var" then {
+  if x.a==alias then { return term(g,steps,rhs,0,0) } else ()
+  let name=symbol(g,x.a)
+  if name=="NR" then { return put(steps,4,0) } else ()
+  if name=="FNR" then { return put(steps,5,0) } else ()
+  return name=="NF" && put(steps,6,0)
+ } else ()
+ if x.op=="length" || x.op=="tolower" || x.op=="toupper" then {
+  let a=node(g,x.a)
+  if a.op!="field" || a.b==0 then { return false } else ()
+  return put(steps,if x.op=="length" then 3 else if x.op=="tolower" then 8 else 9,a.b-1)
+ } else ()
+ false
+}
+
+pub fn compile_output(g:Program,steps:Words,first alias rhs:usize)->Bool = {
+ let mut id=first
+ let mut left=word_len(g.nodes)
+ while id!=0 decreases left {
+  if id!=first then { let separator=put(steps,2,0) } else ()
+  if !term(g,steps,id,alias,rhs) then { return false } else ()
+  id=node(g,id).tail
+  left=left-1
+ }
+ first!=0
+}
+
+fn letters(buf:Buffer,text:Bytes,lower:Bool)->Unit = {
+ for i in 0..text.len {
+  let c=text[i]
+  if lower && c>=65 && c<=90 then buf_push(buf,narrow(widen(c)+32))
+  else if !lower && c>=97 && c<=122 then buf_push(buf,narrow(widen(c)-32))
+  else buf_push(buf,c)
+ }
+}
+
+// Reuse the scanner cursor for columns in increasing order. Reset only
+// when the requested column precedes the current position.
+pub fn render(g:Program,steps:Words,buf:Buffer,line:Bytes,fs:Separator,ofs:Bytes,nr fnr:usize)->Unit = {
+ let mut pos=0
+ let mut previous=0
+ for i in 0..word_len(steps)/2 {
+  let kind=word_get(steps,i*2)
+  let value=word_get(steps,i*2+1)
+  if kind==1 then buf_append(buf,symbol(g,value))
+  else if kind==2 then buf_append(buf,ofs)
+  else if kind==4 then append_num(buf,nr)
+  else if kind==5 then append_num(buf,fnr)
+  else if kind==6 then append_num(buf,field_count(line,fs))
+  else if kind==7 then buf_append(buf,last_field(line,fs))
+  else {
+   let mut text=line
+   if value!=0 && fs.spaces then {
+    if value<=previous then {
+     pos=0
+     previous=0
+    } else ()
+    for j in previous+1..value {
+     pos=space_end(line,skip_space(line,pos))
+     if pos==line.len then { break } else ()
+    }
+    let begin=skip_space(line,pos)
+    pos=space_end(line,begin)
+    previous=value
+    text=line[begin..pos]
+   } else if value!=0 then { text=field(line,fs,value) } else ()
+   if kind==0 then buf_append(buf,text)
+   else if kind==3 then append_num(buf,text.len)
+   else letters(buf,text,kind==8)
+  }
+ }
+}

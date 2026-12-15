@@ -1,8 +1,10 @@
 // The checker restricts types to the prelude. Bytes, Token and Mark keep their names.
 fn c_type(t:Bytes)->Bytes = if t=="usize" then "size_t"
+ else if t=="f64" then "double"
  else if t=="u8" then "uint8_t"
  else if t=="Bool" then "bool"
  else if t=="Unit" then "void"
+ else if t=="mut ByteVec" then "ByteVec *"
  else if t=="in Parser" then "const Parser *"
  else if t=="mut Parser" then "Parser *"
  else if t=="in Compiler" then "const Compiler *"
@@ -48,14 +50,15 @@ fn needs_temp(in self:Compiler,id i:usize)->Bool = {
  let k=tag(id)
  let left=i==0 && (k=="add" || k=="sub" || k=="binary" || k=="compare")
  let arg=i>0 && i+1<arity(id) && (k=="call" || k=="slice")
+ let bound=i==1 && k=="range_loop" && needs_steps(child(id,2))
  let t=tag(child(id,i))
- (left || arg) && t!="variable" && t!="borrow_mut" && t!="length" &&
-  t!="number" && t!="string" && t!="yes" && t!="no"
+ (left || arg || bound) && t!="variable" && t!="borrow_mut" && t!="length" &&
+  t!="number" && t!="real" && t!="string" && t!="yes" && t!="no"
 }
 
 fn temp(mut self:Compiler,id:usize)->Unit = {
  write("t_")
- digits(id,10,1)
+ digits(relative_id(id),10,1)
 }
 
 // Pass 1 walks the subtree and declares temporaries. Pass 2 binds them
@@ -64,7 +67,7 @@ fn lower(mut self:Compiler,id:usize,declare_only:Bool)->Unit = {
  let mut saved=false
  for i in 0..arity(id) {
   let n=child(id,i)
-  if needs_temp(id,i) then {
+  if needs_temp(id,i) && !needs_steps(n) then {
    if declare_only then render(n,"$T $i;\n")
    else {
     if !saved then write("(") else ()
@@ -91,7 +94,7 @@ fn operand(mut self:Compiler,id i:usize)->Unit = {
   let spelling=text(n)
   write(spelling)
  } else if t=="" || t=="Unit" then write_stmt(n)
- else if needs_temp(id,i) then temp(n)
+ else if needs_temp(id,i) || needs_steps(n) then temp(n)
  else lower(n,false)
 }
 
@@ -109,6 +112,11 @@ fn render(mut self:Compiler,id:usize,fmt:Bytes)->Unit = {
     let k=tag(id)
     let first=if k=="block" then 0 else if k=="range_loop" then 3 else if k=="loop" then 2 else 1
     sequence(id,first,arity(id))
+   } else if key=="?" then {
+    // A scalar comparison already supplies the parentheses of an if or while.
+    let test=child(id,0)
+    if tag(test)=="compare" && type_of(child(test,0))!="Bytes" && !needs_steps(test) then operand(id,0)
+    else render(id,"($0)")
    } else if key=="T" then {
     write_type(type_of(id))
    } else if key=="i" then temp(id)
@@ -128,26 +136,43 @@ fn operation(in self:Compiler,id:usize,k:Bytes)->Bytes = {
  else if op=="==" then "equal($0, $2)" else "!equal($0, $2)"
 }
 
+fn real_op(k:Bytes)->Bool = k=="add" || k=="sub" || k=="binary" || k=="minus"
+
+fn real_expr(in self:Compiler,id:usize,k:Bytes)->Bytes =
+ if k=="add" then "(($0)+($1))"
+ else if k=="sub" then "(($0)-($1))"
+ else if k=="minus" then "(-($0))"
+ else if spelling(id,1)=="*" then "(($0)*($2))"
+ else "slop_real_div($0, $2)"
+
 fn write_expr(mut self:Compiler,id:usize)->Unit = {
  let k=tag(id)
  if k=="number" || k=="string" then {
   let literal=text(child(id,0))
   if k=="number" then decimal(literal) else quoted_text(literal)
- } else {
+ } else if k=="real" then write_real(id)
+ else if k=="call" && spelling(id,0)=="move" then render(id,"slop_move_vec(&$1)")
+ else if k=="borrow_mut" && !compiler_mode() then write_place(id)
+ else if k=="call" && type_of(child(id,0))=="result_case" then emit_constructor(id)
+ else if k=="call" && parallel_fold(spelling(id,0)) then emit_fold(id)
+ else if type_of(id)=="f64" && real_op(k) then render(id,real_expr(id,k))
+ else {
   let fmt=if k=="compare" || k=="binary" then operation(id,k)
    else if k=="yes" then "true"
    else if k=="no" then "false"
    else if k=="variable" && type_of(child(id,0))=="constructor" then "sl_$0()"
+   else if k=="variable" && number_of(child(id,0))!=0 then "sl_$0"
    else if k=="variable" || k=="borrow_mut" then "v_$0"
-   else if k=="length" then "v_$0.len"
-   else if k=="index" then "at(v_$0, $1)"
+   else if k=="length" || k=="field" || k=="project" then field_format(id,k=="project")
+   else if k=="index" then (if number_of(child(id,0))==1 then "SL_AT_PROVEN(v_$0, $1)" else "at(v_$0, $1)")
    else if k=="slice" then "slice(v_$0, $1, $2)"
+   else if k=="call" && number_of(child(id,0))!=0 && tag(number_of(child(id,0)))=="callback" then "v_$0($*)"
    else if k=="call" then "sl_$0($*)"
    else if k=="branch" then "($0 ? $1 : $2)"
    else if k=="negate" then "(!$0)"
    else if k=="both" then "($0 && $1)"
    else if k=="either" then "($0 || $1)"
-   else if k=="add" then "add($0, $1)"
+   else if k=="add" then (if proven_next(id) then "SL_NEXT_PROVEN($0, $1)" else "add($0, $1)")
    else if k=="sub" then "sub($0, $1)"
    else ""
   if fmt=="" then error_at(id,"cannot emit expression") else render(id,fmt)
@@ -156,6 +181,9 @@ fn write_expr(mut self:Compiler,id:usize)->Unit = {
 
 fn sequence(mut self:Compiler,id first stop:usize)->Unit = {
  let call=tag(id)=="call"
+ let loop=tag(id)=="loop" || tag(id)=="range_loop"
+ let base=local_count()
+ if loop then push_local("","",false) else ()
  let receiver=call && uses_receiver(id)
  if receiver then write("v_self") else ()
  for i in first..stop {
@@ -167,22 +195,45 @@ fn sequence(mut self:Compiler,id first stop:usize)->Unit = {
    write_stmt(n)
   }
  }
+ if loop then {
+  drop_to(base,false)
+  rewind_locals(base)
+ } else ()
 }
 
 fn write_stmt(mut self:Compiler,id:usize)->Unit = {
  let k=tag(id)
+ if k=="assign" || k=="bind" || k=="mutable" then prepare(child(id,1))
+ else if k=="branch" || k=="match" then prepare(child(id,0))
+ else if k=="range_loop" then {
+  prepare_operand(id,1)
+  prepare_operand(id,2)
+ } else ()
  if k=="match" then emit_match(id,"Unit")
- else if k=="block" then render(id,"{\n$*}\n")
- else if k=="branch" then render(id,"if ($0) {\n$1} else {\n$2}\n")
- else if k=="range_loop" then render(id,
-  "{\nsize_t v_$0 = $1;\nsize_t stop = $2;\nfor (; v_$0 < stop; ++v_$0) {\n$*}}\n")
- else if k=="loop" then render(id,
-  "while ($0) {\nsize_t before = $1;\n$*require($1 < before, \"loop measure did not decrease\");\n}\n")
+ else if k=="block" || k=="scratch" then emit_scoped_block(id)
+ else if k=="branch" then render(id,"if $? {\n$1} else {\n$2}\n")
+ else if k=="range_loop" || k=="loop" then emit_loop(id,k=="range_loop")
+ else if k=="continue" || k=="break" then {
+  drop_to(0,true)
+  render(number_of(id),if k=="continue" then "goto next_$i;\n" else "goto done_$i;\n")
+ }
+ else if k=="return" then {
+  let result=type_of(id)
+  write("{\n")
+  function_body(child(id,0),result)
+  if result=="Unit" then {
+   drop_to(0,false)
+   write("goto slop_exit;\n")
+  } else ()
+  write("}\n")
+ }
  else if k=="assign" then render(id,"v_$0 = $1;\n")
  else if k=="bind" || k=="mutable" then {
   render(id,"$T v_$0 = $1;\n")
+  if type_of(id)=="ByteVec" then push_local(spelling(id,0),"ByteVec",false) else ()
   if !compiler_mode() then render(id,"(void)v_$0;\n") else ()
- } else if k=="call" then {
+ } else if k=="try" || (k=="call" && needs_steps(id)) then prepare(id)
+ else if k=="call" then {
   lower(id,false)
   write(";\n")
  } else if k=="unit" then () else error_at(id,"cannot emit statement")
@@ -191,16 +242,31 @@ fn write_stmt(mut self:Compiler,id:usize)->Unit = {
 fn function_body(mut self:Compiler,body:usize,result:Bytes)->Unit =
  if result=="Unit" then write_stmt(body)
  else {
+  let base=local_count()
   let block=tag(body)=="block"
   let last=if block then arity(body)-1 else 0
   if block then sequence(body,0,last) else ()
   let tail=if block then child(body,last) else body
-  if tag(tail)=="match" then emit_match(tail,result)
-  else {
-   write("return ")
-   lower(tail,false)
-   write(";\n")
+  if tag(tail)=="match" then {
+   prepare(child(tail,0))
+   emit_match(tail,result)
   }
+  else if tag(tail)=="return" then write_stmt(tail)
+  else {
+   prepare(tail)
+   if local_count()==0 then write("return ")
+   else {
+    write_type(result)
+    render(tail," out_$i = ")
+   }
+   prepared(tail)
+   write(";\n")
+   if local_count()>0 then {
+    drop_to(0,false)
+    render(tail,"return out_$i;\n")
+   } else ()
+  }
+  rewind_locals(base)
  }
 
 fn emit_variants(mut self:Compiler,id:usize)->Unit = {
@@ -213,13 +279,14 @@ fn emit_variants(mut self:Compiler,id:usize)->Unit = {
 // Emit parameter declarations, then cast ordinary parameters to void
 // so unused ones do not produce warnings in strict C builds.
 fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
+ if !prototype then section(id) else ()
  let params=child(id,1)
  let result=text(child(id,2))
- let body=child(id,3)
+ let body=child(id,arity(id)-1)
  let count=arity(params)
  let mut cursor=""
  let compiler=compiler_mode()
- write(if compiler then "static " else "static inline ")
+ write(if compiler then "static " else "SL_LOCAL ")
  write_type(result)
  render(id,if count==0 then " sl_$0(void" else " sl_$0(")
  let uses=!compiler && !prototype
@@ -228,13 +295,20 @@ fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
   for i in 0..count {
    let g=child(params,i)
    let t=param_type(g)
+   let slot=!compiler && tag(g)=="exclusive"
+   if slot then need(t=="ByteVec" || shareable(t,type_id(t)),g,"mutable slot contains a shared resource") else ()
    for j in 0..arity(g)-1 {
     let arg=text(child(g,j))
     if t=="mut Parser" then { cursor=arg } else ()
-    if discard then write("(void)v_") else {
-     if i>0 || j>0 then write(", ") else ()
+    if discard && slot then {
      write_type(t)
      write(" v_")
+     write(arg)
+     write(" = *slot_")
+    } else if discard then write("(void)v_") else {
+     if i>0 || j>0 then write(", ") else ()
+     write_type(t)
+     write(if slot then " *slot_" else " v_")
     }
     write(arg)
     if discard then write(";\n") else ()
@@ -243,6 +317,11 @@ fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
   if !discard then write(if prototype then ");\n" else ") {\n") else ()
  }
  if prototype then () else {
+  if result_key(result) then {
+   write("typedef ")
+   write_type(result)
+   write(" slop_return_type;\n(void)sizeof(slop_return_type);\n")
+  } else ()
   lower(body,true)
   if cursor!="" then {
    write("enter(v_")
@@ -250,12 +329,17 @@ fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
    write(");\n")
   } else ()
   function_body(body,result)
+  if !compiler && result=="Unit" then {
+   if has_return(body) then write("slop_exit: ;\n") else ()
+   write_back(params)
+  } else ()
   if cursor!="" then {
    write("--v_")
    write(cursor)
    write("->depth;\n")
   } else ()
   write("}\n")
+  section(0)
  }
 }
 
@@ -265,31 +349,47 @@ fn functions(mut self:Compiler,prototype:Bool)->Unit = {
   let id=child(file,i)
   if tag(id)=="tags" then {
    if prototype && compiler_mode() && i==0 then emit_variants(id) else ()
-  } else if prototype && compiler_mode() && spelling(id,0)=="next_token" then ()
+  } else if tag(id)=="record" || tag(id)=="type_apply" || tag(id)=="callback" then ()
+  else if prototype && compiler_mode() && spelling(id,0)=="next_token" then ()
+  else if !prototype && cached(id)!="" then {
+   section(id)
+   write(cached(id))
+   section(0)
+  }
   else emit_function(id,prototype)
  }
 }
 
 fn emit_program(mut self:Compiler)->Unit = {
  let compiler=compiler_mode()
- write("#include \"runtime.h\"\n")
+ if wasm_mode() then {
+  write("#define SLOP_WASM_TARGET 1\n")
+  if program_effect(root(),16) then write("#define SLOP_USE_CLOCK 1\n") else ()
+ } else ()
+ write("#ifndef _GNU_SOURCE\n#define _GNU_SOURCE\n#endif\n#ifndef _FILE_OFFSET_BITS\n#define _FILE_OFFSET_BITS 64\n#endif\n")
+ write("#include \"runtime.h\"\n#include \"system.h\"\n")
  if compiler then {
   write("static Token sl_next_token(Bytes, size_t);\n#include \"input.h\"\n#include \"parser_runtime.h\"\n#include \"compiler_runtime.h\"\n")
  } else ()
  write("#define SL_BYTES(s) ((Bytes){(const uint8_t *)(s), sizeof(s)-1})\n")
  let file=root()
- for i in (if compiler then 1 else 0)..arity(file) {
-  let id=child(file,i)
-  if tag(id)=="tags" then emit_sum(id) else ()
+ emit_layouts(file)
+ for i in 0..arity(file) {
+  let d=child(file,i)
+  if tag(d)=="callback" then emit_callback(d) else ()
  }
  functions(true)
+ if !compiler then emit_visitors(file) else ()
  functions(false)
  if compiler then write("#include \"compile_driver.c\"\n")
- else if arg_count("main")==1 then {
-  write("#include \"program_input.h\"\nint main(void) { return ")
-  write(if result_type("main")=="Unit" then "run_input_unit" else "run_input_status")
-  write("(sl_main); }\n")
+ else {
+  let input=arg_count("main")==1
+  let unit=result_type("main")=="Unit"
+  if input then write("#include \"program_input.h\"\n") else ()
+  if wasm_mode() && !program_effect(file,8) then write("int main(void) { slop_program_init(0,NULL); ")
+  else write("int main(int argc, char **argv) { slop_program_init(argc,argv); ")
+  if input then write(if unit then "return run_input_unit(sl_main);" else "return run_input_status(sl_main);")
+  else write(if unit then "sl_main(); return finish_program(0);" else "return finish_program(sl_main());")
+  write(" }\n")
  }
- else if result_type("main")=="Unit" then write("int main(void) { sl_main(); return finish_program(0); }\n")
- else write("int main(void) { return finish_program(sl_main()); }\n")
 }

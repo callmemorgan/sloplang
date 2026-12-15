@@ -1,0 +1,245 @@
+use apps.awk.reader.{failed,fail}
+use apps.awk.batch.{Batch,Action,compile_batch,no_batch,batch_rows}
+use apps.awk.plan.{Program,first_rule,node}
+use apps.awk.input.{reads,pull,queued,buffered,begin_input,filename,record_number,file_number}
+use apps.awk.state.{apply_assignment,State,Frame,Row,state,source,compare,load,current_fs,changed_fs,refresh_fs,reset_fields,final_fields}
+use apps.awk.eval.{Flow,execute,interrupted,exiting,condition,relates}
+use apps.awk.fields.{field}
+use apps.awk.fast.{Scan,compile_scan,compile_test,scan,guard,string_match,relation,integer_match,by_number}
+
+fn blocks(s:State,row:Row,phase:Bytes)->Unit = {
+ if phase=="END" then final_fields(s,row) else ()
+ let g=s.g
+ let mut id=first_rule(g)
+ let mut left=word_len(g.nodes)
+ while id!=0 && !failed(g.p) decreases left {
+  let r=node(g,id)
+  if r.op==phase then {
+   let done=execute(Frame(s,row,current_fs(s)),r.c)
+   if interrupted(done) then { break } else ()
+  } else ()
+  id=r.tail
+  left=left-1
+ }
+}
+
+// Each range is inclusive and keeps its own active bit across records.
+fn rules(f:Frame,start:usize)->Unit = {
+ let s=f.s
+ let g=s.g
+ let mut id=start
+ let mut left=word_len(g.nodes)
+ while id!=0 && !failed(g.p) decreases left {
+  let r=node(g,id)
+  if r.op=="rule" && (r.a==0 || word_get(s.ranges,id)!=0 || condition(f,r.a)) then {
+   if r.b!=0 then word_set(s.ranges,id,if condition(f,r.b) then 0 else 1) else ()
+   if interrupted(execute(f,r.c)) then { break } else ()
+  } else ()
+  id=r.tail
+  left=left-1
+ }
+}
+
+fn run_selected(f:Frame,id:usize)->Bool = {
+ let flow=execute(f,id)
+ exiting(f.s) || failed(f.s.g.p)
+}
+
+fn records(s:State,plan:Scan,batch:Batch,prior:Row,src:Bytes)->Row = {
+ if src.len==0 || failed(s.g.p) || exiting(s) then { return prior } else ()
+ if plan.op!="" then { return scan(s,plan,prior,src) } else ()
+ if word_len(batch.code)>1 then { return batch_rows(s,batch,prior,src,run_selected) } else ()
+ let q=guard(s,prior.nr-prior.fnr)
+ let test=q.test
+ let global=test.kind=="NR"
+ let numbered=global || test.kind=="FNR"
+ let right_nr=q.second.kind=="NR"
+ let right_count=right_nr || q.second.kind=="FNR"
+ let predicate=q.body!=0 && test.kind!="all" && !numbered
+ let natural=test.kind=="integer"
+ let rule=relation(test.op)
+ let variable=test.kind=="variable"
+ let mut row=prior
+ let mut pos=0
+ let mut fs=refresh_fs(s)
+ while pos<src.len && !failed(s.g.p) && !exiting(s) decreases src.len-pos {
+  let end=find_byte(src,pos,10)
+  reset_fields(s)
+  let line=src[pos..end]
+  row=Row(line,prior.file,row.nr+1,row.fnr+1)
+  pos=if end==src.len then end else end+1
+  let mut active=!numbered || by_number(test,if global then row.nr else row.fnr)
+  if changed_fs(s) then { fs=refresh_fs(s) } else ()
+  if predicate then {
+   let v=if test.index==0 then line else field(line,fs,test.index)
+   let yes=if natural then integer_match(v,test.rhs,test.number,rule)
+    else if variable then relates(compare(source(v),load(s,test.binding)),test.op)
+    else string_match(test,v)
+   active=yes!=test.negate
+  } else ()
+  if q.rhs!=0 && active!=q.either then {
+   active=if right_count then by_number(q.second,if right_nr then row.nr else row.fnr)
+    else condition(Frame(s,row,fs),q.rhs)
+  } else ()
+  if (active && q.skip) || (!active && q.rest==0) then { continue } else ()
+  let f=Frame(s,row,fs)
+  if q.body!=0 && active && interrupted(execute(f,q.body)) then { continue } else ()
+  if q.rest!=0 then rules(f,q.rest) else ()
+ }
+ row
+}
+
+// All record temporaries expire together. Scalars and arrays write copies
+// into the outer state. Preserve just the current record for END. Each
+// regular file block ends at a row boundary. A pipe may split a row across
+// any number of reads, so its incomplete suffix lives in an owned vector.
+fn process(s:State,plan:Scan,initial:Row,input:Bytes,pipe:Bool,keep:Strings)->usize = {
+ let batch=if plan.op=="" then compile_batch(s,initial.nr) else no_batch()
+ let mut carry=byte_vec()
+ let mut nr=initial.nr
+ let mut fnr=initial.fnr
+ let mut pos=0
+ let mut remaining=usize_max()
+ let mut done=false
+ while !done && !failed(s.g.p) && !exiting(s) decreases remaining {
+  remaining=remaining-1
+  scratch {
+   let mut row=Row("",initial.file,nr,fnr)
+   if pipe then {
+    let chunk=stdin_chunk(65536)
+    let mut start=0
+    if chunk.len==0 then {
+     done=true
+     if vec_len(carry)!=0 then { row=records(s,plan,batch,row,vec_bytes(carry)) } else ()
+    } else {
+     if vec_len(carry)!=0 then {
+      let first=find_byte(chunk,0,10)
+      if first==chunk.len then {
+       vec_extend(mut carry,chunk)
+       continue
+      } else ()
+      start=first+1
+      vec_extend(mut carry,chunk[0..start])
+      row=records(s,plan,batch,row,vec_bytes(carry))
+      vec_clear(mut carry)
+     } else ()
+     let last=rfind_byte(chunk,chunk.len,10)
+     let end=if last==chunk.len then start else last+1
+     if end>start then { row=records(s,plan,batch,row,chunk[start..end]) } else ()
+     if end<chunk.len then vec_extend(mut carry,chunk[end..chunk.len]) else ()
+    }
+   } else {
+    let temporary=plan.op=="" || plan.op=="computed"
+    let edge=if !temporary || input.len-pos<=262144 then input.len else find_byte(input,pos+262144,10)
+    let stop=if edge==input.len then edge else edge+1
+    row=records(s,plan,batch,row,input[pos..stop])
+    pos=stop
+    done=pos==input.len
+   }
+   if row.nr!=nr then {
+    text_set(keep,0,row.line)
+    nr=row.nr
+    fnr=row.fnr
+   } else ()
+  }
+ }
+ fnr
+}
+
+// Programs with explicit input operations use one live cursor rather
+// than a fixed scan of the current block.
+fn run_cursor(s:State,first:usize)->usize = {
+ let g=s.g
+ let keep=strings()
+ begin_input(s,first)
+ blocks(s,Row("","",0,0),"BEGIN")
+ let mut first_body=first_rule(g)
+ let mut left=word_len(g.nodes)
+ while first_body!=0 && node(g,first_body).op=="BEGIN" decreases left {
+  first_body=node(g,first_body).tail
+  left=left-1
+ }
+ let first_rule_node=node(g,first_body)
+ let test=compile_test(s,first_rule_node.a)
+ let has_filter=test.kind=="exact" || test.kind=="literal" || test.kind=="contains" ||
+  test.kind=="regex" || test.kind=="either" || test.kind=="choice" || test.kind=="set" || test.kind=="some"
+ let direct=first_rule_node.op=="rule" && first_rule_node.b==0 && has_filter
+ let mut done=first_body==0
+ let mut remaining=usize_max()
+ while !done && !failed(g.p) && !exiting(s) decreases remaining {
+  scratch {
+   let mut fs=refresh_fs(s)
+   let mut last=""
+   let mut seen=false
+   for i in 0..512 {
+    let input=if queued(s.cursor) then buffered(s.cursor) else pull(s)
+    if !input.ok then {
+     done=true
+     break
+    } else ()
+    reset_fields(s)
+    seen=true
+    last=input.text
+    if changed_fs(s) then { fs=refresh_fs(s) } else ()
+    let mut start=first_body
+    if direct && string_match(test,field(last,fs,test.index))==test.negate then {
+     start=first_rule_node.tail
+     if start==0 then { continue } else ()
+    } else ()
+    let row=Row(last,filename(s),record_number(s),file_number(s))
+    rules(Frame(s,row,fs),start)
+    if exiting(s) || failed(g.p) then { break } else ()
+   }
+   if seen then text_set(keep,0,last) else ()
+  }
+  remaining=remaining-1
+ }
+ blocks(s,Row(text_get(keep,0),filename(s),record_number(s),file_number(s)),"END")
+ input_close(s.cursor.handle)
+ if failed(g.p) then { return 2 } else ()
+ buf_write(s.buf)
+ if exiting(s) then word_get(s.control,0)-1 else 0
+}
+
+pub fn run(g:Program,first:usize)->usize = {
+ let s=state(g)
+ if reads(s) then { return run_cursor(s,first) } else ()
+ let mut row=Row("","",0,0)
+ blocks(s,row,"BEGIN")
+ let mut code=first_rule(g)
+ let mut remaining=word_len(g.nodes)
+ while code!=0 && node(g,code).op=="BEGIN" decreases remaining {
+  code=node(g,code).tail
+  remaining=remaining-1
+ }
+ if code!=0 && !exiting(s) then {
+  let mut files=0
+  let keep=strings()
+  let mut nr=0
+  let mut fnr=0
+  let mut file=""
+  for i in first..argc()+1 {
+   if failed(g.p) then { return 2 } else ()
+   let stdin=i==argc()
+   if exiting(s) || (stdin && files!=0) then { break } else ()
+   let name=if stdin then "-" else arg(i)
+   if apply_assignment(s,name) then { continue } else ()
+   files=files+1
+   file=if stdin then "" else name
+   let pipe=name=="-"
+   // End the file mapping before opening the next input. Only an owned
+   // snapshot of the last record and the counters escape this scope.
+   scratch {
+    let plan=compile_scan(s,nr)
+    let input=if pipe then "" else map_file(name)
+    fnr=process(s,plan,Row("",file,nr,0),input,pipe,keep)
+    nr=nr+fnr
+   }
+  }
+  row=Row(text_get(keep,0),file,nr,fnr)
+ } else ()
+ blocks(s,row,"END")
+ if failed(g.p) then { return 2 } else ()
+ buf_write(s.buf)
+ if exiting(s) then word_get(s.control,0)-1 else 0
+}

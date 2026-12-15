@@ -1,0 +1,712 @@
+"""Exercise Slop's search CLI on independently constructed files and pipes."""
+
+import gzip
+import os
+from pathlib import Path
+import re
+import select
+import subprocess
+import tempfile
+
+from tools.app_test import AppTests
+
+
+class GrepTests(AppTests):
+    name = "grep"
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def write(self, name, data):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    def invoke(self, *args, data=b"", status=0):
+        proc = subprocess.run([self.exe, *args], cwd=self.root, input=data,
+                              capture_output=True, timeout=10)
+        self.assertEqual(proc.returncode, status, (args, proc.stderr, proc.stdout[:100]))
+        if status != 2:
+            self.assertEqual(proc.stderr, b"")
+        return proc.stdout
+
+    def require_feature(self, *args, data, unavailable):
+        # Probe the actual binary, which may target a different libc or
+        # architecture from the Python interpreter running these tests.
+        proc = subprocess.run([self.exe, *args], cwd=self.root, input=data,
+                              capture_output=True, timeout=10)
+        if proc.returncode == 2 and proc.stderr == unavailable + b"\n":
+            self.skipTest(unavailable.decode())
+        self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, b"ok\n", b""))
+
+    def require_pcre(self):
+        self.require_feature("-P", "ok", data=b"ok\n", unavailable=b"sgrep: PCRE2 unavailable")
+
+    def require_gzip(self):
+        self.require_feature("-z", "ok", data=gzip.compress(b"ok\n"),
+                             unavailable=b"bootstrap failure: gzip decoder unavailable")
+
+    def test_pipe_and_explicit_standard_input(self):
+        data = b"ERR.code!\nerrXcode\npre_err.code\nerr.code-tail"
+        self.assertEqual(self.invoke("-Fwin", "err.code", data=data), b"1:ERR.code!\n4:err.code-tail\n")
+        self.assertEqual(self.invoke("-H", "--", "-tail", "-", data=data), b"<stdin>:err.code-tail\n")
+        self.assertEqual(self.invoke("-v", "err", data=data), b"ERR.code!\n")
+        self.assertEqual(self.invoke("-x", "foo", data=b"foo\nfoo bar\nfoo"), b"foo\nfoo\n")
+
+    def test_line_buffering_reports_more_than_one_batch_before_eof(self):
+        # A reader that waits for the next 64 KiB would deadlock a writer
+        # waiting for its second response. Keep the input open between reads.
+        command = [self.exe, "--block-buffered", "--line-buffered", "-nbF", "cat"]
+        with subprocess.Popen(command, cwd=self.root, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            try:
+                for chunk, line in [(b"cat\nskip\nc", b"1:0:cat\n"),
+                                    (b"at2\n", b"3:9:cat2\n"),
+                                    (b"cat3\nca", b"4:14:cat3\n")]:
+                    proc.stdin.write(chunk)
+                    proc.stdin.flush()
+                    self.assertTrue(select.select([proc.stdout], [], [], 5)[0], line)
+                    self.assertEqual(os.read(proc.stdout.fileno(), 4096), line)
+                self.assertEqual(proc.communicate(b"t4", timeout=5), (b"5:19:cat4\n", b""))
+                self.assertEqual(proc.returncode, 0)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        self.assertEqual(self.invoke("--line-buffered", "--block-buffered", "cat",
+                                     data=b"cat\nignore\ncat2"), b"cat\ncat2\n")
+
+    def test_line_buffering_handles_stream_read_errors(self):
+        fd = os.open(self.root, os.O_RDONLY)
+        try:
+            proc = subprocess.run([self.exe, "--line-buffered", "cat", "-"],
+                                  cwd=self.root, stdin=fd, capture_output=True, timeout=5)
+        finally:
+            os.close(fd)
+        self.assertEqual((proc.returncode, proc.stdout), (2, b""))
+        self.assertIn(b"sgrep: ", proc.stderr)
+
+    def test_explicit_input_encodings_follow_the_same_rules_for_files_and_pipes(self):
+        for encoding, raw, text in [
+            ("cp1252", b"caf\xe9 \x80", "café €"),
+            ("latin-1", b"caf\xe9", "café"),
+            ("utf16be", "dog 🦕".encode("utf-16be"), "dog 🦕"),
+            ("utf16le", b"a\x00\x00\xd8b\x00\xff", "a�b�"),
+            ("UTF-8", b"a\xf0\x9f\x98b", "a�b"),
+            ("none", b"\xef\xbb\xbfcat", "\ufeffcat"),
+        ]:
+            with self.subTest(encoding=encoding):
+                self.write("input", raw)
+                args = ["-F", "--encoding", encoding, text]
+                expected = text.encode() + b"\n"
+                self.assertEqual(self.invoke(*args, data=raw), expected)
+                self.assertEqual(self.invoke(*args, "input"), expected)
+                self.assertEqual(self.invoke(*args, "--mmap", "input"), expected)
+        self.assertEqual(self.invoke("-Elatin1", "--no-encoding", "-F", "caf",
+                                     data=b"caf\xe9\n"), b"caf\xe9\n")
+        self.assertEqual(self.invoke("-E", "bad-mode", "cat", data=b"cat", status=2), b"")
+
+    def test_parallel_walk_decodes_each_file_independently(self):
+        self.write("mix/a", "cat 🦕".encode("utf-16"))
+        self.write("mix/b", b"\xef\xbb\xbfcat 2")
+        self.write("mix/c", b"cat 3\n")
+        expected = "mix/a:cat 🦕\nmix/b:cat 2\nmix/c:cat 3\n".encode()
+        for jobs in ("1", "4"):
+            self.assertEqual(self.invoke("-F", "-j", jobs, "--sort", "path", "cat", "mix"),
+                             expected)
+
+    def test_ignore_sources_can_be_disabled_individually(self):
+        for name in ("dot", "rg", "vcs", "exclude", "extra", "BASE", "shown"):
+            self.write("project/" + name, b"cat\n")
+        self.write("project/.ignore", b"dot\n")
+        self.write("project/.rgignore", b"rg\n")
+        self.write("project/.gitignore", b"vcs\n")
+        self.write("project/.git/info/exclude", b"exclude\n")
+        self.write("rules", b"extra\nbase")
+
+        def visible(*args):
+            output = self.invoke("--one-file-system", "--sort", "path", "--files",
+                                 *args, "project")
+            return [row.removeprefix("project/") for row in output.decode().splitlines()]
+
+        basic = ["BASE", "extra", "shown"]
+        self.assertEqual(visible(), basic)
+        self.assertEqual(visible("--no-ignore-dot"), sorted(basic + ["dot", "rg"]))
+        self.assertEqual(visible("--no-ignore-exclude"), sorted(basic + ["exclude"]))
+        self.assertEqual(visible("--ignore-file", "rules"), ["BASE", "shown"])
+        self.assertEqual(visible("--ignore-file", "rules", "--no-ignore-files"), basic)
+        self.assertEqual(visible("--ignore-file", "rules", "--ignore-file-case-insensitive"),
+                         ["shown"])
+        self.assertEqual(self.invoke("--ignore-file", "missing", "--files", "project", status=2),
+                         b"")
+
+    def test_git_requirement_honors_last_switch(self):
+        self.write("src/.gitignore", b"skip\n")
+        self.write("src/skip", b"cat\n")
+        self.write("src/show", b"cat\n")
+        args = ["--files", "--sort", "path", "--no-require-git"]
+        self.assertEqual(self.invoke(*args, "src"), b"src/show\n")
+        self.assertEqual(self.invoke(*args, "--require-git", "src"), b"src/show\nsrc/skip\n")
+
+    def test_counted_ranges_use_original_record_boundaries(self):
+        # Compare a different text domain against a simple record-at-a-time
+        # oracle. Include long ranges, adjacent hits and failed prefixes.
+        rows = [b"sku=aa5; sku=bb7;", b"sku=c4;", b"sku=abcd3;", b"sku=bb!;",
+                b"tagNNN/ end", b"tagNZ/ tagX/ end", b"sku=zz7",
+                b"sku=aa0; tagK/ sku=rr2;", b"sku=" + b"a" * 127 + b"/",
+                b"sku=" + b"a" * 128 + b"/", b"sku=" + b"a" * 129 + b"/"]
+        for delim in (b"\n", b"\0"):
+            src = delim.join(rows)
+            flags = [] if delim == b"\n" else ["--null-data"]
+            self.write("records", src)
+            for term in (b"sku=[a-z]{2}[0-9];", b"tag[A-Z]+/", b"sku=[a-z]{128}/"):
+                expected = [row for row in rows if re.search(term, row)]
+                with self.subTest(term=term, delim=delim):
+                    self.assertEqual(self.invoke(*flags, "-c", term, "records"),
+                                     str(len(expected)).encode() + delim)
+                    self.assertEqual(self.invoke(*flags, "-m1", "-c", term, "records"), b"1" + delim)
+                    self.assertEqual(self.invoke(*flags, term, "records"), delim.join(expected) + delim)
+
+    def test_binary_detection_preserves_explicit_counts_and_tree_exclusions(self):
+        self.write("inputs/plain", b"needle\nneedle\n")
+        self.write("inputs/binary", b"\0needle\nNEEDLE\nmissing")
+        self.assertEqual(self.invoke("-ic", "needle", "inputs/binary"), b"2\n")
+        self.assertEqual(self.invoke("-ic", "needle", "inputs"), b"inputs/plain:2\n")
+        self.assertEqual(self.invoke("-iac", "--sort", "path", "needle", "inputs"),
+                         b"inputs/binary:2\ninputs/plain:2\n")
+
+    def test_folded_search_falls_back_on_high_bytes_at_chunk_boundaries(self):
+        self.require_pcre()
+        for padding in (30, 31, 32, 33, 65534, 65535, 65536, 65537):
+            text = b"." * padding + b"\n" + "Kite\nKITE\nextra\nkite".encode()
+            self.write("wind", text)
+            with self.subTest(padding=padding):
+                self.assertEqual(self.invoke("-i", "kite", "wind"), "Kite\nKITE\nkite\n".encode())
+                self.assertEqual(self.invoke("-ic", "kite", "wind"), b"3\n")
+
+    def test_large_file_reduction_preserves_record_order_counts_and_long_lines(self):
+        # Distinct row numbers expose chunk reordering. Some records cross
+        # both the 256 KiB split point and an entire following chunk.
+        blocks = [f"event {i} sku={i%100:02d}.".encode() + b"x" * (701 if i != 800 else 600000)
+                  for i in range(6001)]
+        data = b"\n".join(blocks)
+        self.assertGreater(len(data), 4 << 20)
+        self.write("log", data)
+        chosen = [s for i, s in enumerate(blocks) if i % 100 < 10]
+        expr = r"sku=0[0-9]\."
+        for j in ("1", "2", "4", "0"):
+            with self.subTest(jobs=j):
+                self.assertEqual(self.invoke("--mmap", "-j", j, expr, "log"),
+                                 b"\n".join(chosen) + b"\n")
+                self.assertEqual(self.invoke("--mmap", "-j", j, "-cH", expr, "log"),
+                                 b"log:" + str(len(chosen)).encode() + b"\n")
+        for flags in (("-cv",), ("--count-matches",), ("-m2",), ("-C1",),
+                      ("-nbo",), ("-r", "kept"), ("--color=always",)):
+            with self.subTest(flags=flags):
+                expect = self.invoke("-j1", *flags, expr, "log")
+                self.assertEqual(self.invoke("-j3", *flags, expr, "log"), expect)
+
+    def test_large_mapped_fold_handles_nul_separators_and_unicode(self):
+        self.require_pcre()
+        rows = [b"." * 733] * 6000
+        for i in range(7, 6000, 37):
+            rows[i] = ("Kit " + str(i)).encode()
+        self.write("events", b"\0".join(rows))
+        expected = b"".join(row + b"\0" for row in rows[7::37])
+        self.assertEqual(self.invoke("-j4", "-i", "--null-data", "kit", "events"), expected)
+        self.assertEqual(self.invoke("-j4", "-ic", "--null-data", "kit", "events"),
+                         str(len(rows[7::37])).encode() + b"\0")
+        self.assertEqual(self.invoke("-j4", "-i", "kit", "events"),
+                         self.invoke("-j1", "-i", "kit", "events"))
+
+    def test_filename_probe_uses_only_complete_records_and_recovers_late_hits(self):
+        filler = b"miss\n" * 15000
+        self.write("files/early", b"hit\n" + filler)
+        self.write("files/late", filler + b"hit")
+        # Both prefixes end with 'hit' at byte 65536, but the following
+        # byte determines whether the entire line matches.
+        split = b"x" * 65532 + b"\nhit"
+        self.write("files/near", split + b"_MORE\n")
+        self.write("files/alone", split + b"\n")
+        self.write("files/binary", b"hit\n" + filler + b"\0tail")
+        self.write("files/wide", ("gap\n" * 9000 + "hit\n").encode("utf-16"))
+        self.write("files/miss", filler)
+        yes = b"files/alone\nfiles/binary\nfiles/early\nfiles/late\nfiles/wide\n"
+        for jobs in ("1", "4"):
+            flags = ("-j", jobs, "--sort", "path", "-x")
+            self.assertEqual(self.invoke(*flags, "-l", "hit", "files"), yes)
+            self.assertEqual(self.invoke(*flags, "--files-without-match", "hit", "files"),
+                             b"files/miss\nfiles/near\n")
+        self.assertEqual(self.invoke("-xl", "--no-mmap", "hit", "files/alone"), b"files/alone\n")
+        self.assertEqual(self.invoke("-xl", "hit", "files/near", status=1), b"")
+        self.assertEqual(self.invoke("-xl", "--no-mmap", "hit", "files/late"), b"files/late\n")
+
+    def test_filename_probe_with_many_terms_preserves_case_and_file_order(self):
+        self.write("words", b"\n".join([b"bird%d" % i for i in range(20)]) + b"\nsandpiper\n")
+        self.write("birds/one", b"Sandpiper\n" + b"pipit\n" * 13000)
+        self.write("birds/two", b"pipit\n" * 13000 + b"birD19")
+        self.write("birds/no", b"pipit\n" * 13000)
+        self.assertEqual(self.invoke("--sort", "path", "-lF", "-f", "words", "birds",
+                                     status=1), b"")
+        self.assertEqual(self.invoke("--sort", "path", "-ilF", "-f", "words", "birds"),
+                         b"birds/one\nbirds/two\n")
+
+    def test_counts_occurrences_and_offsets(self):
+        self.write("a", "☁ dog dog\ncat\ndog".encode())
+        self.assertEqual(self.invoke("-c", "dog", "a"), b"2\n")
+        self.assertEqual(self.invoke("--count-matches", "dog", "a"), b"3\n")
+        self.assertEqual(self.invoke("--column", "-bo", "dog", "a"), b"1:5:4:dog\n1:9:8:dog\n3:1:16:dog\n")
+        self.assertEqual(self.invoke("--include-zero", "-c", "deer", "a", status=1), b"0\n")
+        self.assertEqual(self.invoke("-q", "cat", "a"), b"")
+        self.assertEqual(self.invoke("-q", "dog", "a", "-m0", status=1), b"")
+
+    def test_expression_sources_and_zero_width_progress(self):
+        data = b"abc\ndef\nghi"
+        self.write("patterns", b"abc\r\nghi")
+        self.write("empty", b"")
+        self.assertEqual(self.invoke("-f", "patterns", data=data), b"abc\nghi\n")
+        self.assertEqual(self.invoke("-f", "empty", data=data, status=1), b"")
+        self.assertEqual(self.invoke("-e", "^a", "-e", "i$", data=data), b"abc\nghi\n")
+        self.assertEqual(self.invoke("-on", "^", data=data), b"1:\n2:\n3:\n")
+        self.assertEqual(self.invoke("-on", "^$", data=b"x\n\ny\n"), b"2:\n")
+
+    def test_context_overlap_and_limits(self):
+        data = b"before\nhit\nnear\nhit\nafter\n...\n...\n\nhit"
+        expected = b"1-before\n2:hit\n3-near\n4:hit\n5-after\n--\n8-\n9:hit\n"
+        self.assertEqual(self.invoke("-nC1", "hit", data=data), expected)
+        self.assertEqual(self.invoke("-m", "1", "-nA2", "hit", data=data), b"2:hit\n3-near\n4:hit\n")
+
+    def test_bounded_read_needs_complete_matching_and_context_lines(self):
+        long_line = b"p" * 70_000
+        self.write("log", b"before\nhit\n" + long_line + b"\nhit\n")
+        self.assertEqual(self.invoke("-nB1", "-m1", "hit", "log"), b"1-before\n2:hit\n")
+        self.assertEqual(self.invoke("-nA1", "-m1", "hit", "log"), b"2:hit\n3-" + long_line + b"\n")
+        self.write("tail", long_line + b"\nhit")
+        self.assertEqual(self.invoke("-nm1", "hit$", "tail"), b"2:hit\n")
+
+    def test_stream_boundaries_keep_fragments_unicode_and_byte_positions(self):
+        first = b"skip\n" + b"x" * (65535 - len(b"skip\n"))
+        body = first + "αβ".encode() + b" ok\n"
+        data = body + b"x" * 140_000 + b"\nok"
+        expected = (b"2:5:[Omitted long matching line]\n"
+                    + f"4:{len(data) - 2}:ok\n".encode())
+        self.assertEqual(self.invoke("-nbM9", "ok", data=data), expected)
+        self.assertEqual(self.invoke("-bn", "ok", data=b"z" * 65535 + b"\nok\n"), b"2:65536:ok\n")
+        self.assertEqual(self.invoke("-n", "yes", data=b"yes\n" + b"no\n" * 23_000 + b"\0no\n"),
+                         b'1:yes\nbinary file matches (found "\\0" byte around offset 69004)\n')
+
+    def test_binary_line_endings_and_null_records(self):
+        self.write("dir/bin", b"foo\0bar\0foo")
+        self.assertEqual(self.invoke("foo", "dir", status=1), b"")
+        self.assertEqual(self.invoke("-x", "bar", "dir/bin"),
+                         b'binary file matches (found "\\0" byte around offset 3)\n')
+        self.assertEqual(self.invoke("-a", "foo", "dir/bin"), b"foo\0bar\0foo\n")
+        self.assertEqual(self.invoke("--null-data", "-n", "foo", "dir/bin"), b"1:foo\x003:foo\0")
+        self.assertEqual(self.invoke("--crlf", "-x", "foo", data=b"foo\r\nfoo\nfoo"), b"foo\r\nfoo\nfoo\r\n")
+        self.assertEqual(self.invoke("-b", "foo", data=b"\xef\xbb\xbffoo\n"), b"0:foo\n")
+
+    def test_directory_rules_and_explicit_files(self):
+        (self.root / "src/.git").mkdir(parents=True)
+        self.write("src/.gitignore", b"build/\n")
+        self.write("src/.rgignore", b"excluded.rs\n")
+        for name in ("a.rs", "b.txt", "build/a.rs", "sub/x.rs", ".hidden.rs", "excluded.rs"):
+            self.write("src/" + name, b"match\n")
+        args = ("--files", "--sort", "path")
+        self.assertEqual(self.invoke(*args, "src"), b"src/a.rs\nsrc/b.txt\nsrc/sub/x.rs\n")
+        self.assertEqual(self.invoke(*args, "-g", "*.rs", "-g", "!sub", "src"),
+                         b"src/.hidden.rs\nsrc/a.rs\nsrc/excluded.rs\n")
+        self.assertEqual(self.invoke(*args, "-d1", "src"), b"src/a.rs\nsrc/b.txt\n")
+        self.assertEqual(self.invoke(*args, "-0", "-g", "src/*/x.rs", "src"), b"src/sub/x.rs\0")
+        self.assertEqual(self.invoke("-g", "*.txt", "match", "src/excluded.rs"), b"match\n")
+        self.assertEqual(self.invoke("--sort", "path", "-n", "match", "src"),
+                         b"src/a.rs:1:match\nsrc/b.txt:1:match\nsrc/sub/x.rs:1:match\n")
+
+    def test_inherited_ignore_and_double_star(self):
+        self.write("src/.rgignore", b"*.bak\n")
+        self.write("src/code/task.bak", b"work")
+        self.write("src/code/work.rs", b"work")
+        self.write("src/code/lib/table.rs", b"work")
+        args = ("--files", "--sort", "path")
+        expected = b"src/code/lib/table.rs\nsrc/code/work.rs\n"
+        self.assertEqual(self.invoke(*args, "src/code"), expected)
+        self.assertEqual(self.invoke(*args, "--no-ignore-parent", "src/code"),
+                         b"src/code/lib/table.rs\nsrc/code/task.bak\nsrc/code/work.rs\n")
+        self.assertEqual(self.invoke(*args, "-g", "src/code/**/*.rs", "src"), expected)
+        self.assertEqual(self.invoke(*args, "-g", "src/code/*.rs", "src"), b"src/code/work.rs\n")
+
+    def test_alternatives_share_a_line(self):
+        data = b"left right\nother\nright\nleft\nleft left\n"
+        self.assertEqual(self.invoke("-c", "left|right", data=data), b"4\n")
+        self.assertEqual(self.invoke("--count-matches", "-e", "left", "-e", "right", data=data), b"6\n")
+        self.assertEqual(self.invoke("-o", "left|right", data=data),
+                         b"left\nright\nright\nleft\nleft\nleft\n")
+        self.assertEqual(self.invoke("-v", "left|right", data=data), b"other\n")
+
+    def test_required_literals_and_case_folded_groups_preserve_matches(self):
+        data = b"first\ncat-3 CAT-91 bat-x Bat-4\nnone\ncar:2\nother\n"
+        self.assertEqual(self.invoke("-ion", "(cat|bat)-[0-9]+", data=data),
+                         b"2:cat-3\n2:CAT-91\n2:Bat-4\n")
+        self.assertEqual(self.invoke("-in", "(car|truck):[0-9]+|other", data=data),
+                         b"4:car:2\n5:other\n")
+        self.assertEqual(self.invoke("-n", "(ab|cd)[0-9]* suffix", data=b"\n\ncd suffix\nab3 suffix\n"),
+                         b"3:cd suffix\n4:ab3 suffix\n")
+        self.assertEqual(self.invoke("-on", "abc{0,2}", data=b"ab\nabc\nabcc"), b"1:ab\n2:abc\n3:abcc\n")
+        self.assertEqual(self.invoke("-n", "foo[0-9]*|bar", data=b"bar\nfoo"), b"1:bar\n2:foo\n")
+        self.assertEqual(self.invoke("-o", "a|abc", data=b"abc ab"), b"a\na\n")
+
+    def test_parallel_groups_and_multiple_roots(self):
+        expected = set()
+        for i in range(80):
+            path = f"root/{i:03}"
+            data = f"row {i}\nrow {i} end\n".encode()
+            self.write(path, data)
+            expected.add((f"{path}:row {i}".encode(), f"{path}:row {i} end".encode()))
+        rows = self.invoke("-j4", "row", "root").splitlines()
+        self.assertEqual(len(rows), len(expected) * 2)
+        self.assertEqual(set(zip(rows[::2], rows[1::2])), expected)
+        self.assertEqual(self.invoke("-l0", "row", "root/010", "root/000"), b"root/010\0root/000\0")
+        self.assertEqual(self.invoke("row", "root/000"), b"row 0\nrow 0 end\n")
+        self.assertEqual(self.invoke("-c", "row", "root/000", "root/001"), b"root/000:2\nroot/001:2\n")
+
+    def test_compressed_and_unpacked_inputs(self):
+        self.require_gzip()
+        self.write("data/a.gz", gzip.compress(b"needle one\n") + gzip.compress(b"needle two\n"))
+        self.write("data/b", b"needle three\n")
+        self.assertEqual(self.invoke("-z", "--sort", "path", "needle", "data"),
+                         b"data/a.gz:needle one\ndata/a.gz:needle two\ndata/b:needle three\n")
+        self.assertEqual(self.invoke("-zno", "-r", "$1", "needle (.+)", "data/a.gz"),
+                         b"1:one\n2:two\n")
+
+    def test_uncompressed_passthrough_in_zip_mode(self):
+        self.assertEqual(self.invoke("-z", "needle", data=b"needle\nother\n"), b"needle\n")
+
+    def test_filtered_parallel_archives_preserve_lines_and_sort_order(self):
+        self.require_gzip()
+        # A rejected file must not be opened by a decoder. Each selected
+        # file has two independent members with context spanning the join.
+        self.write("archive/rejected.gz", b"\x1f\x8btruncated")
+        expected = []
+        for i in range(72):
+            path = f"archive/{i % 6}/job-{i:02}.gz"
+            self.write(path, gzip.compress(f"start {i}\n".encode())
+                       + gzip.compress(f"finish {i}\n".encode()))
+            expected.append(f"{path}-1-start {i}\n{path}:2:finish {i}\n")
+        flags = ("-z", "--sort", "path", "-g", "job-*.gz", "-nB1",
+                 "--context-separator", "==", "finish", "archive")
+        result = "==\n".join(sorted(expected)).encode()
+        self.assertEqual(self.invoke("-j4", *flags), result)
+        self.assertEqual(self.invoke("-j1", *flags), result)
+        self.assertEqual(self.invoke("-z", "finish", "archive/rejected.gz", status=2), b"")
+
+    def test_capture_replacements_and_multiple_matches(self):
+        data = b"row=21 region=west\nrow=7\nrow=42 region=east\nfoo\n"
+        expr = r"row=([0-9]+)( region=([a-z]+))?"
+        expected = (b"1:west:21 row=21 region=west $ 21z \n2::7 row=7 $ 7z \n"
+                    b"3:east:42 row=42 region=east $ 42z \n")
+        self.assertEqual(self.invoke("-no", "-r", "$3:$1 $0 $$ ${1}z $9", expr, data=data), expected)
+        self.assertEqual(self.invoke("--column", "-bo", "-r", "X", "cat", data=b"cat dog cat\n"),
+                         b"1:1:0:X\n1:7:6:X\n")
+        self.assertEqual(self.invoke("-x", "--replace=$1", "(foo)", data=data), b"foo\n")
+        self.assertEqual(self.invoke("-r", "", "(col)?or", data=b"color or orange\n"), b"  ange\n")
+        self.assertEqual(self.invoke("-r", "!", "^", data=b"a\nb\n"), b"!a\n!b\n")
+
+    def test_passthru_matches_and_context_are_distinct(self):
+        data = b"preface\n[tag.1] TAG.1\nsubtag.1\n"
+        self.assertEqual(self.invoke("-nFiw", "--passthru", "-r", "ok", "tag.1", data=data),
+                         b"1-preface\n2:[ok] ok\n3-subtag.1\n")
+        self.assertEqual(self.invoke("--passthru", "absent", data=data, status=1), data)
+        self.assertEqual(self.invoke("--passthru", "-m1", "-r", "X", "tag", data=data),
+                         b"preface\n[X.1] TAG.1\nsubtag.1\n")
+        self.assertEqual(self.invoke("-n", "--passthru", "-v", "tag", data=data),
+                         b"1:preface\n2-[tag.1] TAG.1\n3-subtag.1\n")
+
+    def test_context_separator_and_column_limits(self):
+        data = b"zero\ncat\ntext\ntext\ntext\ncat\nend\n"
+        before, after = b"1-zero\n2:cat\n3-text\n", b"5-text\n6:cat\n7-end\n"
+        self.assertEqual(self.invoke("-nC1", "--context-separator", "::", "cat", data=data),
+                         before + b"::\n" + after)
+        self.assertEqual(self.invoke("-nC1", "--no-context-separator", "cat", data=data), before + after)
+        # The width test includes a real terminator. A preview does not split UTF-8.
+        data = "ok\nabc\nabcd\nαβγδε\nabcd".encode()
+        self.assertEqual(self.invoke("-nv", "-M4", "--max-columns-preview", "ok", data=data),
+                         ("2:abc\n3:abcd [... omitted end of long line]\n"
+                          "4:αβγδ [... omitted end of long line]\n5:abcd\n").encode())
+        self.assertEqual(self.invoke("-M4", "-A1", "abcd", data=data),
+                         b"[Omitted long matching line]\n[Omitted long context line]\nabcd\n")
+
+    def test_custom_types_globs_and_walked_file_sizes(self):
+        self.write("src/a.rs", b"a" * 1024)
+        self.write("src/b.rs", b"b" * 1025)
+        self.write("src/c.tpl", b"nothing")
+        self.write("src/Buildfile", b"nothing")
+        self.write("src/empty", b"")
+        args = ("--files", "--sort", "path")
+        self.assertEqual(self.invoke(*args, "-t", "tpl", "--type-add", "tpl:Buildfile",
+                                     "--type-add=tpl:*.tpl", "-t", "rust", "--max-filesize", "1K", "src"),
+                         b"src/Buildfile\nsrc/a.rs\nsrc/c.tpl\n")
+        self.assertEqual(self.invoke(*args, "--type-clear", "rust", "--type-add", "rust:*.tpl",
+                                     "-trust", "src"), b"src/c.tpl\n")
+        self.assertEqual(self.invoke(*args, "--max-filesize=0", "src"), b"src/empty\n")
+        self.assertEqual(self.invoke(*args, "--max-filesize", "1", "src/b.rs"), b"src/b.rs\n")
+        self.assertEqual(self.invoke(*args, "-t", "rust", "-T", "rust", "src", status=1), b"")
+        self.assertEqual(self.invoke("-T", "rust", "-t", "rust", "nothing", "src", status=1), b"")
+        self.assertEqual(self.invoke("--files-without-match", "-0", "--max-filesize", "1k",
+                                     "--iglob", "*.RS", "absent", "src"), b"src/a.rs\0")
+        self.assertEqual(self.invoke("--max-filesize", "1", "a", "src/a.rs"), b"a" * 1024 + b"\n")
+
+    def test_sorted_worker_output_with_combined_suffix_filters(self):
+        self.write("src/b.RS", b"warn\n")
+        self.write("src/c.rs", b"warn 3\nfail\n")
+        self.write("src/a.rs", b"warn 1\nfail\n")
+        self.write("src/d.tpl", b"fail\n")
+        flags = ("--sort", "path", "-j4", "--iglob", "*.RS", "-g", "*.tpl")
+        expected = b"src/a.rs:1:warn 1\nsrc/b.RS:1:warn\nsrc/c.rs:1:warn 3\nsrc/d.tpl:1:fail\n"
+        self.assertEqual(self.invoke(*flags, "-m1", "-n", "warn|fail", "src"), expected)
+        self.assertEqual(self.invoke(*flags, "-t", "rust", "-m1", "-n", "warn|fail", "src"), expected)
+        self.assertEqual(self.invoke("--sort", "path", "-t", "rust", "-g", "!c.rs", "-l", "warn", "src"),
+                         b"src/a.rs\n")
+        self.assertEqual(self.invoke(*flags, "--max-filesize", "5", "--files-without-match", "error", "src"),
+                         b"src/b.RS\nsrc/d.tpl\n")
+
+    def test_basename_rules_apply_before_reading_and_keep_explicit_roots(self):
+        for name in ("a/check", "b/pre-a.end", "b/pre-.end", "C/pre-b.END",
+                     "a/notcheck", "C/pre-b.end.bak", "a/c/check"):
+            self.write("work/" + name, b"before\nhot!\nafter\n")
+        flags = ("--sort", "path", "-j4")
+        self.assertEqual(self.invoke(*flags, "-cwg", "check", "hot", "work"),
+                         b"work/a/c/check:1\nwork/a/check:1\n")
+        self.assertEqual(self.invoke(*flags, "--files", "--iglob", "PRE-*.END", "work"),
+                         b"work/C/pre-b.END\nwork/b/pre-.end\nwork/b/pre-a.end\n")
+        self.assertEqual(self.invoke(*flags, "-g", "pre-*.end", "-B1", "-A1", "hot", "work"),
+                         b"work/b/pre-.end-before\nwork/b/pre-.end:hot!\nwork/b/pre-.end-after\n"
+                         b"--\nwork/b/pre-a.end-before\nwork/b/pre-a.end:hot!\nwork/b/pre-a.end-after\n")
+        self.assertEqual(self.invoke(*flags, "-g", "different", "hot", "work/a/check"), b"hot!\n")
+        self.write("overlap/abc", b"x\n")
+        self.write("overlap/abbc", b"y\n")
+        self.assertEqual(self.invoke(*flags, "--files", "-g", "ab*bc", "overlap"), b"overlap/abbc\n")
+
+    def test_multiple_glob_parts_and_excluded_directories(self):
+        for name in ("report-blue-a.log", "report-red-a.log", "ReportBlue.LOG",
+                     "archive/report-blue-a.log", "live/report-blue-warn.log"):
+            self.write("src/" + name, b"error\n")
+        flags = ("--sort", "path", "--iglob", "report*BLUE*.log", "-g", "!arch*")
+        expected = b"src/ReportBlue.LOG\nsrc/live/report-blue-warn.log\nsrc/report-blue-a.log\n"
+        self.assertEqual(self.invoke(*flags, "--files", "src"), expected)
+        self.assertEqual(self.invoke(*flags, "-l", "error", "src"), expected)
+        self.assertEqual(self.invoke(*flags, "-g", "!*warn*", "-l", "error", "src"),
+                         b"src/ReportBlue.LOG\nsrc/report-blue-a.log\n")
+        self.assertEqual(self.invoke(*flags, "--files", "src/archive/report-blue-a.log"),
+                         b"src/archive/report-blue-a.log\n")
+
+    def test_case_folded_literal_alternatives_and_line_boundaries(self):
+        data = b"Alpine\nBERRY RED\nquiet\nred pepper\nother\n"
+        args = ("-i", "-e", "alPine", "-e", "berry red", "-e", "other")
+        self.assertEqual(self.invoke("-c", *args, data=data), b"3\n")
+        self.assertEqual(self.invoke("-v", *args, data=data), b"quiet\nred pepper\n")
+        self.assertEqual(self.invoke("-io", "alpine|berry red|red|other", data=data),
+                         b"Alpine\nBERRY RED\nred\nother\n")
+        self.assertEqual(self.invoke("-il", "red quiet|other alpine", data=data, status=1), b"")
+        self.assertEqual(self.invoke("-iFol", "alpine|other", data=data, status=1), b"")
+        self.assertEqual(self.invoke("-iwo", "red|pep", data=data), b"RED\nred\n")
+        self.assertEqual(self.invoke("-ilo", "other|alpine", data=b"\0alpine\n"), b"<stdin>\n")
+
+    def test_mixed_utf8_file_lists_preserve_unicode_folding_and_word_boundaries(self):
+        self.require_pcre()
+        self.write("logs/.hidden", "Key listed\n".encode())
+        self.write("logs/empty", b"")
+        self.write("logs/messages", "café\nBLOCKED comment\n".encode())
+        self.write("logs/blob", b"\0blocked")
+        self.write("logs/different", "wordé\n".encode())
+        flags = ("--sort", "path", "--hidden", "-i")
+        self.assertEqual(self.invoke(*flags, "-l", "key|blocked|waiting", "logs"),
+                         b"logs/.hidden\nlogs/messages\n")
+        self.assertEqual(self.invoke(*flags, "--files-without-match", "key|blocked|waiting", "logs"),
+                         b"logs/different\nlogs/empty\n")
+        self.assertEqual(self.invoke(*flags, "-l", "key", "logs"), b"logs/.hidden\n")
+        self.assertEqual(self.invoke(*flags, "-lw", "word", "logs", status=1), b"")
+
+    def test_folded_lines_isolate_unicode_records_even_across_blocks(self):
+        self.require_pcre()
+        pad = b"only\n" * 13107
+        # A Unicode fold at byte 65535, a mixed line without a hit, and an
+        # unterminated line longer than one search block.
+        first = "Key one\n".encode()
+        second = b"KEY and key\n"
+        last = b"z" * 70000 + " Key final".encode()
+        self.write("mixed", pad + first + second + "naïve\n".encode() + b"kEy\n" + last)
+        self.assertEqual(self.invoke("-i", "key", "mixed"), first + second + b"kEy\n" + last + b"\n")
+        self.assertEqual(self.invoke("-im2", "key", "mixed"), first + second)
+        self.assertEqual(self.invoke("-ic", "key", "mixed"), b"4\n")
+        self.assertEqual(self.invoke("-icv", "key", "mixed"), b"13108\n")
+        self.write("records", b"skip\0" + "Key\0".encode() + b"KEY\0skip")
+        self.assertEqual(self.invoke("--null-data", "-i", "key", "records"), "Key\0KEY\0".encode())
+
+    def test_default_regex_shorthand_hex_and_end_anchor(self):
+        data = b"node-12 one\nno number\nd D 423\nX\n"
+        self.assertEqual(self.invoke("-on", r"\d+", data=data), b"1:12\n3:423\n")
+        self.assertEqual(self.invoke("-on", r"\D+", data=b"42_3d\nD7"), b"1:_\n1:d\n2:D\n")
+        self.assertEqual(self.invoke("-n", r"\w+-\d{2} \S+\z", data=data), b"1:node-12 one\n")
+        for pattern in (r"\x6eode", r"\x{6e}ode", r"\u006eode", r"\u{6e}ode"):
+            with self.subTest(pattern=pattern):
+                self.assertEqual(self.invoke("-on", pattern, data=data), b"1:node\n")
+        self.assertEqual(self.invoke("-F", r"\d", data=b"d\n3\n\\d\n"), b"\\d\n")
+        self.assertEqual(self.invoke("-Son", r"abc\D+", data=b"ABC-2\nabcZ\n"), b"1:ABC-\n2:abcZ\n")
+
+    def test_default_regex_unavailable_is_not_a_silent_literal(self):
+        for pattern in (r"\q", r"(ab)\1", r"\xQ1", r"\u{D800}", r"\U00110000", r"(?<=a)b"):
+            with self.subTest(pattern=pattern):
+                self.assertEqual(self.invoke(pattern, data=b"q\nabab\nab\n", status=2), b"")
+        probe = subprocess.run([self.exe, "-P", "ok"], cwd=self.root, input=b"ok\n",
+                               capture_output=True, timeout=10)
+        if probe.returncode == 2 and probe.stderr == b"sgrep: PCRE2 unavailable\n":
+            for args in (("-i", "café"), (r"\p{L}",), ("(?i)abc",), (r"\d",)):
+                with self.subTest(args=args):
+                    self.assertEqual(self.invoke(*args, data="café ABC ٣\n".encode(), status=2), b"")
+        else:
+            self.assertEqual((probe.returncode, probe.stderr), (0, b""))
+
+    def test_default_regex_unicode_and_scoped_flags(self):
+        self.require_pcre()
+        data = "João 1\nJOÃO ٤\njoão 9\n".encode()
+        self.assertEqual(self.invoke("-i", "JOÃO", data=data), data)
+        self.assertEqual(self.invoke("-Fin", "é", data="café\nCAFÉ\n".encode()), "1:café\n2:CAFÉ\n".encode())
+        self.assertEqual(self.invoke("-S", "ÄÖ", data="ÄÖ\näö\n".encode()), "ÄÖ\n".encode())
+        self.assertEqual(self.invoke("-i", "k", data="K\nK\nk\n".encode()), "K\nK\nk\n".encode())
+        self.assertEqual(self.invoke("-w", "x", data="xé\nx\n".encode()), b"x\n")
+        self.assertEqual(self.invoke("-o", r"\p{L}+", data=data), "João\nJOÃO\njoão\n".encode())
+        self.assertEqual(self.invoke("-o", r"\p{Letter}+", data=data), "João\nJOÃO\njoão\n".encode())
+        self.assertEqual(self.invoke("-So", r"\p{Lu}+", data=data), "J\nJOÃO\n".encode())
+        self.assertEqual(self.invoke("-So", r"\u{C9}", data="éÉ\n".encode()), "É\n".encode())
+        self.assertEqual(self.invoke("-So", "(?P<Key>foo)", data=b"FOO\n"), b"FOO\n")
+        self.assertEqual(self.invoke("-o", r"\d+", data=data), "1\n٤\n9\n".encode())
+        self.assertEqual(self.invoke("-o", "[[:digit:]]+", data=data), b"1\n9\n")
+        self.assertEqual(self.invoke("-o", r"(?i)(?:foo|bar)", data=b"FOO bar\n"), b"FOO\nbar\n")
+        self.assertEqual(self.invoke("-e", "(?i)foo", "-e", "bar", data=b"FOO\nBAR\nbar\n"),
+                         b"FOO\nbar\n")
+        self.assertEqual(self.invoke("--engine", "auto", "-o", r"(?<=x)y", data=b"xy\n"), b"y\n")
+
+    def test_mandatory_text_skips_preserve_context(self):
+        data = b"head\nbefore\nFirst\nsecond\nlater\nunused\nunused\nbefore\nFIRST\nlast\n"
+        self.assertEqual(self.invoke("-inC1", "first", data=data),
+                         b"2-before\n3:First\n4-second\n--\n8-before\n9:FIRST\n10-last\n")
+        self.assertEqual(self.invoke("-im1", "-A1", "first", data=data), b"First\nsecond\n")
+        self.assertEqual(self.invoke("--count-matches", "-iw", "cat", data=b"cat CAT\ncat_2 Cat\n"),
+                         b"3\n")
+
+    def test_context_between_files_has_no_extra_separators(self):
+        self.write("notes/1", b"hit\nb\n")
+        self.write("notes/2", b"skip\n")
+        self.write("notes/3", b"hit\nd\n")
+        args = ("--sort", "path", "-j3", "-A1")
+        first, last = b"notes/1:hit\nnotes/1-b\n", b"notes/3:hit\nnotes/3-d\n"
+        self.assertEqual(self.invoke(*args, "--context-separator", "***", "hit", "notes"),
+                         first + b"***\n" + last)
+        self.assertEqual(self.invoke(*args, "--no-context-separator", "hit", "notes"), first + last)
+        self.assertEqual(self.invoke(*args, "-c", "hit", "notes"), b"notes/1:1\nnotes/3:1\n")
+
+    def test_mapping_and_copying_agree_for_explicit_files_and_symlinks(self):
+        data = b"prefix\n" * 12_000 + b"key=123\nkey=456"
+        original = self.write("src/big.log", data)
+        (self.root / "link.log").symlink_to(original)
+        for path in ("src/big.log", "link.log"):
+            for mode in ("--mmap", "--no-mmap"):
+                with self.subTest(path=path, mode=mode):
+                    self.assertEqual(self.invoke(mode, "-n", r"key=[0-9]{3}", path),
+                                     b"12001:key=123\n12002:key=456\n")
+
+    def test_character_classes_and_shared_prefixes(self):
+        data = b"aaab42; aab7; aab19;\naab012;\naab7;\n"
+        self.assertEqual(self.invoke("-o", r"aab[0-9]{2};", data=data), b"aab42;\naab19;\n")
+        self.assertEqual(self.invoke("-c", r"aab[0-9]+;", data=data), b"3\n")
+        self.assertEqual(self.invoke("-cv", r"aab[0-9]{2};", data=data), b"2\n")
+        # The engine has to backtrack when a following literal is also
+        # a member of the repeated class.
+        self.assertEqual(self.invoke("-o", r"aab[0-9]+2;", data=data), b"aab42;\naab012;\n")
+        self.assertEqual(self.invoke("-o", r"id_[a-zA-Z0-9_]+\(", data=b"id_A7_( id_x("),
+                         b"id_A7_(\nid_x(\n")
+
+    def test_fixed_ranges_preserve_overlapping_starts_and_record_counts(self):
+        expr = r"aa[A-C]{2}word[0-9]{2}"
+        data = b"aaaABword12 aaCCword34\naaADword56\naaAAword5\n6\naaCBword78"
+        self.assertEqual(self.invoke("-c", expr, data=data), b"2\n")
+        self.assertEqual(self.invoke("-cv", expr, data=data), b"3\n")
+        self.assertEqual(self.invoke("-co", expr, data=data), b"3\n")
+        self.assertEqual(self.invoke("-o", expr, data=data), b"aaABword12\naaCCword34\naaCBword78\n")
+        self.assertEqual(self.invoke("-om1", expr, data=data), b"aaABword12\naaCCword34\n")
+        self.assertEqual(self.invoke("--null-data", "-o", expr, data=data.replace(b"\n", b"\0")),
+                         b"aaABword12\0aaCCword34\0aaCBword78\0")
+
+    def test_literal_sets_skip_only_unmatched_lines(self):
+        data = b"warm up\nwarn and wait\npause\nrestart\nwarning\n"
+        args = ("-e", "warn", "-e", "wait", "-e", "restart")
+        self.assertEqual(self.invoke("-c", *args, data=data), b"3\n")
+        self.assertEqual(self.invoke("-cv", *args, data=data), b"2\n")
+        self.assertEqual(self.invoke("--count-matches", *args, data=data), b"4\n")
+        self.assertEqual(self.invoke("warn|wait|restart", data=data), b"warn and wait\nrestart\nwarning\n")
+        self.assertEqual(self.invoke("-c", "warn|restart|pause", data=data), b"4\n")
+        self.assertEqual(self.invoke("-n", "-e", "warn", "-e", "restart", "-e", "pause",
+                                     data=data), b"2:warn and wait\n3:pause\n4:restart\n5:warning\n")
+
+    def test_pcre_lookarounds_backreference_and_utf8(self):
+        self.require_pcre()
+        data = "α id=459; id=13x id=7;\n".encode()
+        self.assertEqual(self.invoke("-Pob", r"(?<=id=)\d+(?=;)", data=data), b"6:459\n21:7\n")
+        self.assertEqual(self.invoke("-Po", r"(?<=id=)\d+|fallback", data=b"fallback id=3"),
+                         b"fallback\n3\n")
+        self.assertEqual(self.invoke("--engine=pcre2", "-o", r"(\w+) \1", data="été été test\n".encode()),
+                         "été été\n".encode())
+        self.assertEqual(self.invoke("-P", "-r", "$1", "(?<=x)(a)", data=b"xa\n"), b"xa\n")
+
+    def test_literal_guards_preserve_inner_spans_and_reusable_boundaries(self):
+        self.require_pcre()
+        data = "é tag:xx; done tag:af; done tag:9; done\ntag:2; wrong\ntag:abc; done".encode()
+        expr = r"(?<=tag:)[0-9a-f]+(?=; done)"
+        expected = b"".join(str(data.index(x)).encode() + b":" + x + b"\n"
+                            for x in (b"af", b"9", b"abc"))
+        self.assertEqual(self.invoke("-Pob", expr, data=data), expected)
+        self.assertEqual(self.invoke("-Poc", expr, data=data), b"3\n")
+        self.assertEqual(self.invoke("-Pc", expr, data=data), b"2\n")
+        self.assertEqual(self.invoke("-Pno", expr, data=data), b"1:af\n1:9\n3:abc\n")
+        self.assertEqual(self.invoke("-Pob", "(?<=a)[a](?=a)", data=b"aaaaa"),
+                         b"1:a\n2:a\n3:a\n")
+        self.assertEqual(self.invoke("-P", "-r", "<$0>", "(?<=x)[A-Z]{2}(?=!)",
+                                     data=b"xAB! xCD!"), b"x<AB>! x<CD>!\n")
+        # Greedy runs may need to give a byte back to the lookahead.
+        self.assertEqual(self.invoke("-Po", "(?<=x)[a-z]+(?=z)", data=b"xazz"), b"az\n")
+        self.assertEqual(self.invoke("-Po", "-r", "$1", "(?<=x)([a-z]+)(?=z)",
+                                     data=b"xazz"), b"az\n")
+
+    def test_bad_patterns_use_cli_diagnostics(self):
+        for args in (("[",), ("[z-a]",), ("-U", "[z-a]"), ("-P", "[")):
+            with self.subTest(args=args):
+                proc = subprocess.run([self.exe, *args], cwd=self.root, input=b"unread\n",
+                                      capture_output=True, timeout=10)
+                self.assertEqual((proc.returncode, proc.stdout), (2, b""))
+                self.assertTrue(proc.stderr.startswith(b"sgrep: "), proc.stderr)
+                self.assertTrue(proc.stderr[7:].strip())
+                self.assertNotIn(b"bootstrap failure", proc.stderr)
+
+    def test_multiline_spans_include_final_line_and_context(self):
+        self.require_pcre()
+        data = b"first\nSTART 1\n  END ok\nafter\nSTART 2\n  END all\nlast"
+        expr = r"START (\d+)\n +END (\w+)"
+        self.assertEqual(self.invoke("-Uc", expr, data=data), b"2\n")
+        self.assertEqual(self.invoke("-Un", "-m1", "-A1", expr, data=data),
+                         b"2:START 1\n3:  END ok\n4-after\n")
+        self.assertEqual(self.invoke("-Unv", expr, data=data), b"1:first\n4:after\n7:last\n")
+        self.assertEqual(self.invoke("-Uno", expr, data=data), b"2:START 1\n3:  END ok\n5:START 2\n6:  END all\n")
+        self.assertEqual(self.invoke("-Un", "-r", "$2-$1", expr, data=data), b"2:ok-1\n5:all-2\n")
+        self.assertEqual(self.invoke("-Un", "-r", "<$0>", expr, data=data),
+                         b"2:<START 1\n3:  END ok>\n5:<START 2\n6:  END all>\n")
+        self.assertEqual(self.invoke("-Uc", "--multiline-dotall", "START.*END", data=data), b"1\n")
+        self.assertEqual(self.invoke("-Uc", r"\w+", data=b"one two\nthree"), b"2\n")
+        self.assertEqual(self.invoke("-Uc", r"[^\n ]+", data=b"one two\nthree"), b"2\n")
+        self.assertEqual(self.invoke("-Uc", "[[:space:]]+", data=b"a b c\n"), b"3\n")
+
+    def test_input_errors(self):
+        for args in ((), ("--bogus",), ("-m", "x", "test"), ("[",), ("--sort", "bogus", "x"),
+                     ("literal", "missing"), ("--files", "missing"), ("--type-add", "empty:", "x"),
+                     ("--files", "--type-add", "x"), ("--max-filesize", "3KiB", "x"),
+                     ("--max-filesize", "18446744073709551615G", "x"), ("--engine", "fake", "x")):
+            with self.subTest(args=args):
+                self.assertEqual(self.invoke(*args, status=2), b"")

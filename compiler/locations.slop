@@ -1,0 +1,12 @@
+// Keep the different kinds of integer distinct until the runtime boundary.
+type NodeId = {raw:usize}
+type ChildIndex = {raw:usize}
+
+fn child_at(in self:Compiler,parent:NodeId,index:ChildIndex)->NodeId =
+ NodeId(child(parent.raw,index.raw))
+
+fn source_span(in self:Compiler,node:NodeId)->Span =
+ Span(FileId(module_of(node.raw)),ByteOffset(source_start(node.raw)),ByteOffset(source_end(node.raw)))
+
+fn report(mut self:Compiler,span:Span,code message expected actual callee:Bytes,argument:usize)->Unit =
+ problem(span.file.raw,span.start.raw,span.end.raw,code,message,expected,actual,callee,argument)

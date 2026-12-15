@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -17,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def build_native(source, exe):
-    subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-O2", "-Ibootstrap",
+    subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O2", "-Ibootstrap",
                     "-x", "c", "-", "-o", exe], cwd=ROOT, input=source, check=True,
                    timeout=60)
 
@@ -157,6 +158,26 @@ fn main()->usize = {
 fn empty(in s:[u8])->Bool = s.len == 0 || s[0] == 0
 """)
         self.assertEqual(result.returncode, 37, result.stderr)
+
+    def test_conditions_with_and_without_comparisons(self):
+        result = self.execute("""
+type Value = {n:usize}
+fn read(v:Value)->usize = {
+  print_num(v.n)
+  v.n
+}
+fn main()->Unit = {
+  let mut i = 0
+  while i==0 decreases 1-i { i = i+1 }
+  if i==1 then print_num(i) else ()
+  if read(Value(2))==read(Value(3)) then print_num(0) else print_num(4)
+  if "yes"!="no" then print_num(5) else ()
+  let valid = true
+  if valid then print_num(6) else ()
+}
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"1\n2\n3\n4\n5\n6\n")
 
     def test_invalid_input_has_no_partial_c(self):
         for program in [
@@ -321,14 +342,16 @@ fn main()->Unit = {
 
     def test_match_statement_evaluates_once_and_scopes_binders(self):
         result = self.execute("""
+type Choice = First(Item) | Last
 type Item = Empty | Number(usize)
+fn unwrap(c:Choice)->Item = match c { First(item) => item, Last => Empty }
 fn next_item()->Item = {
   print_line("once")
   Number(5)
 }
 fn main()->Unit = {
   let mut total = 0
-  match next_item() {
+  match unwrap(First(next_item())) {
     Empty => print_line("unexpected"),
     Number(n) => {
       match Number(2) {
@@ -355,7 +378,6 @@ fn main()->Unit = ()
             "type Bad = First | First",
             "type Bad = Empty | Last",
             "type Bad = First(Unknown) | Last",
-            "type Bad = First(Item) | Last",
             "type Bad = First(usize,Bool) | Last",
             "fn Number(n:usize)->usize = n",
             "fn f()->Item = Number()",
@@ -429,10 +451,48 @@ class CompilerTests(ProgramChecks, unittest.TestCase):
                                           env=self.env, input=self.source, timeout=30)
         self.assertEqual(rebuilt, self.live_c)
 
+    def test_reusing_c_blocks_access_to_prior_function_bodies(self):
+        # Stand in for a future compiler pass that mistakenly visits a
+        # cached body. Its nodes have no current annotations to consult.
+        probe = self.work / "sealed"
+        build_native(b"#define main slopc_main\n" + self.live_c + b"""
+#undef main
+int main(int argc, char **argv) {
+    SyntaxNode node = {.sealed=true};
+    Compiler c = {.nodes={.data=&node, .len=1, .cap=1}};
+    switch (argv[1][0]) {
+        case 'r': (void)sl_tag(&c,0); break;
+        case 'n': sl_note_number(&c,0,4); break;
+        case 't': sl_note(&c,0,missing); break;
+        case 'w': sl_set_receiver(&c,0,false); break;
+    }
+    return 0;
+}
+""", probe)
+        for action in ("read", "number", "type", "write"):
+            with self.subTest(action=action):
+                result = subprocess.run([probe, action], cwd=self.work, env=self.env,
+                                        capture_output=True, timeout=5)
+                self.assertEqual((result.returncode, result.stdout), (2, b""))
+                self.assertIn(b"unexpected access to a reused function body", result.stderr)
+
+    def test_header_build_matches_standalone_seed(self):
+        source = subprocess.check_output([sys.executable, "-m", "bootstrap.compiler", "--headers"],
+                                         cwd=ROOT, timeout=30)
+        self.assertIn(b'#include "compiler_runtime.h"', source)
+        self.assertTrue(source.endswith(b"\n"))
+        seed = self.work / "seed-headers"
+        build_native(source, seed)
+        def translate(binary):
+            return subprocess.check_output([binary, "--compiler"], cwd=self.work,
+                                           env=self.env, input=self.source, timeout=30)
+
+        self.assertEqual(translate(seed), translate(self.work / "seed"))
+
     def test_primitive_signatures(self):
         from bootstrap.compiler import bridge_source
         from bootstrap.seed import TYPES
-        from bootstrap.sources import BUILTINS, COMPILER, CURSOR, RECEIVERS
+        from bootstrap.sources import BUILTINS, COMPILER, CURSOR, RECEIVERS, SYSTEM
         from tools.focus import declarations
 
         expected = BUILTINS | CURSOR | COMPILER
@@ -451,7 +511,10 @@ class CompilerTests(ProgramChecks, unittest.TestCase):
                         if args.startswith("self "):
                             receivers.add(name)
                         found[name] = (args.removeprefix("self ").split(",") if args else [], result)
-            self.assertEqual(found, expected)
+            # The pinned bridge predates the system library. It only has to
+            # understand the primitives used by the compiler sources.
+            surface = expected if source == self.source else {k: v for k, v in expected.items() if k not in SYSTEM}
+            self.assertEqual(found, surface)
             self.assertEqual(receivers, RECEIVERS)
 
         # Check exact C function types, including constness. Ordinary calls
@@ -461,8 +524,10 @@ class CompilerTests(ProgramChecks, unittest.TestCase):
             args = ", ".join(TYPES[t] for t in params) or "void"
             assertions.append(f'_Static_assert(_Generic(&sl_{name}, {TYPES[result]} (*)({args}): 1, '
                               f'default: 0), "{name}");')
-        subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-Ibootstrap", "-x", "c",
-                        "-fsyntax-only", "-"], cwd=ROOT, check=True, timeout=30,
+        # Use an ordinary compile. Some C drivers expect a physical output
+        # even with -fsyntax-only on a translation unit read from stdin.
+        subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Ibootstrap", "-x", "c",
+                        "-c", "-", "-o", self.work / "signatures.o"], cwd=ROOT, check=True, timeout=30,
                        input=self.live_c + ("\n" + "\n".join(assertions) + "\n").encode())
 
     def test_new_call_form_requires_checker_coverage(self):
@@ -472,6 +537,24 @@ class CompilerTests(ProgramChecks, unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn(b"non-exhaustive match", result.stderr)
         self.assertFalse(result.stdout)
+
+    def test_compiler_rejects_swapped_identities(self):
+        from tools.focus import Diagnostic, Program, replace_once
+
+        program = Program.load(compiler=self.slopc)
+        for fn, before, after, expected, actual in [
+            ("check_call", "ChildIndex(i+1)", "ByteOffset(i+1)", "ChildIndex", "ByteOffset"),
+            ("call_site", "child_at(node,", "child_at(ByteOffset(0),", "NodeId", "ByteOffset"),
+            ("source_span", "FileId(module_of", "ByteOffset(module_of", "FileId", "ByteOffset"),
+            ("source_span", "ByteOffset(source_start", "NodeId(source_start", "ByteOffset", "NodeId"),
+        ]:
+            with self.subTest(fn=fn, before=before):
+                changed = replace_once(program.body(fn), [before, after])
+                with self.assertRaises(Diagnostic) as failure:
+                    program.check(fn, changed, program.revision(fn))
+                d = failure.exception.fields
+                self.assertEqual((d["function"], d["expected"], d["actual"]), (fn, expected, actual))
+                self.assertEqual(d["code"], "argument_type")
 
     def test_tree_height_limit(self):
         # A flat sum builds a left-associated tree. The function and file
@@ -535,10 +618,10 @@ class CompilerTests(ProgramChecks, unittest.TestCase):
         work = self.native_tree("upgrade")
         bridge = work / "bootstrap/bridge"
         shutil.copytree(ROOT / "bootstrap/bridge", bridge)
-        frozen = bridge / "v2.slop"
+        frozen = bridge / "v3.slop"
         previous = work / "previous.slop"
         shutil.copy(frozen, previous)
-        subprocess.run(["patch", "-s", "-R", previous], input=(bridge / "v2.patch").read_bytes(),
+        subprocess.run(["patch", "-s", "-R", previous], input=(bridge / "v3.patch").read_bytes(),
                        cwd=work, check=True, timeout=10)
         source = previous.read_bytes()
         self.assertEqual(sha256(source).hexdigest(),
@@ -551,7 +634,8 @@ class CompilerTests(ProgramChecks, unittest.TestCase):
         build_native(old.stdout, installed)
         rejected = self.compile(self.source, "--compiler", compiler=installed)
         self.assertEqual(rejected.returncode, 1)
-        self.assertIn(b"unsupported declaration", rejected.stderr)
+        # The first unsupported token is now the scanner's public export.
+        self.assertIn(b"fn or type", rejected.stderr)
 
         def rebuild():
             return subprocess.run(["make", "selfhost", "PYTHON=/not-installed", "SLOPC=build/slopc"],

@@ -1,0 +1,668 @@
+"""Exercise the Slop AWK subset without a host awk or downloaded executable."""
+
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from tools.app_test import AppTests
+
+
+class AwkTests(AppTests):
+    name = "awk"
+
+    def invoke(self, *args, data=b"", status=0):
+        proc = subprocess.run([self.exe, *args], input=data, capture_output=True, timeout=8)
+        self.assertEqual(proc.returncode, status, proc.stderr)
+        if status:
+            self.assertTrue(proc.stderr)
+        else:
+            self.assertEqual(proc.stderr, b"")
+        return proc.stdout
+
+    def test_projection_and_whitespace(self):
+        data = b"a\tb   c d\n x  y\t\tz\n \t\n\nlast"
+        self.assertEqual(self.invoke("{ print $2, $4 }", data=data),
+                         b"b d\ny \n \n \n \n")
+        self.assertEqual(self.invoke('BEGIN { OFS=":" } { print NR, NF, $NF }', data=data),
+                         b"1:4:d\n2:3:z\n3:0: \t\n4:0:\n5:1:last\n")
+        self.assertEqual(self.invoke('NF {print $2 "|" $1, $1}', data=data),
+                         b"b|a a\ny|x x\n|last last\n")
+
+    def test_literal_and_regex_predicates(self):
+        data = b"a OK 201 foo\nb WARN 404 bar\nc ERROR 502 baz\nd ERROR 100 ok"
+        self.assertEqual(self.invoke('/ (WARN|ERROR) / {print $1}', data=data), b"b\nc\nd\n")
+        self.assertEqual(self.invoke('$2 == "ERROR" && $3 >= 400 { print $4 }', data=data), b"baz\n")
+        self.assertEqual(self.invoke('$4 !~ /^ba[rz]$/ { print $1 }', data=data), b"a\nd\n")
+        self.assertEqual(self.invoke("!/ERROR/", data=data), b"a OK 201 foo\nb WARN 404 bar\n")
+        self.assertEqual(self.invoke("-v", "low=300", "$3 > low { n++ } END { print n }",
+                                     data=data), b"2\n")
+        self.assertEqual(self.invoke("$1>499", data=b"0500\n41\n100000000000000000000\n"),
+                         b"0500\n100000000000000000000\n")
+
+    def test_separator_and_empty_fields(self):
+        self.assertEqual(self.invoke("-F,", "{ print NF, $1, $3 }", data=b",abc,def\nx,,\n\n"),
+                         b"3  def\n3 x \n0  \n")
+        self.assertEqual(self.invoke("-F", "[,:]+", "{ print NF, $2 }", data=b"a,,,:b::c\n"),
+                         b"3 b\n")
+        self.assertEqual(self.invoke("-F", "x*", "{ print NF, $2 }", data=b"axxb\nabc"),
+                         b"2 b\n1 \n")
+        self.assertEqual(self.invoke("-F", r"\t", "{print $2}", data=b"left\ta b\tend"),
+                         b"a b\n")
+
+    def test_posix_field_separator_and_option_order(self):
+        data = b"abtx\tend\n"
+        program = '{print NF, $1, $2}'
+        for flags in (("-Ft",), ("-F", "t"), ("-safe", "-Ft"), ("--safe", "-F", "t"),
+                      ("--posix", "-F", r"\t")):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.invoke(*flags, program, data=data), b"2 abtx end\n")
+        for flags in (("--posix", "-Ft"), ("-F", "t", "--posix"), ("--posix", "-F", "t"),
+                      ("-Ft", "-safe", "--posix", "--posix"), ("-F,", "-Ft", "--posix"),
+                      ("-F", r"\164"), ("-F", r"\x74"), ("-F", r"\u0074"), ("-vFS=t",)):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.invoke(*flags, program, data=data), b"2 ab x\tend\n")
+        for flags in (("-v", "FS=:", "-Ft"), ("-Ft", "-vFS=:", "--posix")):
+            self.assertEqual(self.invoke(*flags, program, data=b"x:y\n"), b"2 x y\n")
+        self.assertEqual(self.invoke("-Ft", 'BEGIN {print "[" FS "]"}', "--posix"), b"[\t]\n")
+        self.assertEqual(self.invoke("-F", "--posix", 'BEGIN {print FS}'), b"--posix\n")
+
+    def test_posix_replacement_backslashes(self):
+        slash = b"\\"
+        replacements = [slash, slash*2, slash*2+b"q", b"&", slash+b"&", slash*2+b"&",
+                        slash*3+b"&", slash*4+b"&", slash*5+b"&"]
+        data = b"\n".join(replacements)+b"\n"
+        traditional = [slash, slash*2, slash*2+b"q", b"Z", b"&", slash+b"Z", slash+b"&",
+                       slash*3+b"Z", slash*3+b"&"]
+        strict = [slash, slash, slash+b"q", b"Z", b"&", slash+b"Z", slash+b"&",
+                  slash*2+b"Z", slash*2+b"&"]
+        for flags, expected in [((), traditional), (("-safe",), traditional),
+                                (("--posix",), strict), (("--safe", "--posix"), strict)]:
+            with self.subTest(flags=flags):
+                self.assertEqual(self.invoke(*flags, '{x="Z"; sub("Z",$0,x); print x}', data=data),
+                                 b"\n".join(expected)+b"\n")
+                self.assertEqual(self.invoke(*flags, '{x="ZZ"; gsub(/[Z]/,$0,x); print x}', data=data),
+                                 b"".join(row*2+b"\n" for row in expected))
+
+    def test_posix_literal_and_argument_escapes(self):
+        # A literal replacement in a record action also exercises the batch path.
+        literal = r'{label=$0; gsub(/x/,"\\\\_",label); print label}'
+        variable = 'BEGIN {x="Q"; sub(/Q/,by,x); print x}'
+        for flags, slash in [((), b"\\\\"), (("--posix",), b"\\")]:
+            self.assertEqual(self.invoke(*flags, literal, data=b"xox\n"), slash+b"_o"+slash+b"_\n")
+            for raw in (r"\\\\", r"\134\134", r"\x5c\x5c", r"\u005c\u005c"):
+                self.assertEqual(self.invoke(*flags, "-v", "by="+raw, variable), slash+b"\n")
+            self.assertEqual(self.invoke(*flags, "-v", r"by=\&", variable), b"&\n")
+            self.assertEqual(self.invoke(*flags, r'BEGIN {x="Q"; sub(/Q/,"\&",x); print x}'), b"Q\n")
+            self.assertEqual(self.invoke(*flags, '{sub(/Q/,by); print}', r"by=\&", data=b"Q\n"),
+                             b"&\n")
+
+    def test_safe_aliases_only_allow_command_line_inputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            src = root / "rows"
+            src.write_bytes(b"x:y\n")
+            script = root / "program.awk"
+            script.write_text('{ print $2 }\n')
+            for flag in ("-safe", "--safe"):
+                with self.subTest(flag=flag):
+                    self.assertEqual(self.invoke(flag, "--posix", "-F:", "-f", script,
+                                                 src, "-", data=b"a:b\n"), b"y\nb\n")
+                    self.assertEqual(self.invoke(flag, 'BEGIN {getline x; print x}', src), b"x:y\n")
+                    self.assertEqual(self.invoke(flag, f'BEGIN {{getline x < "{src}"}}', status=2), b"")
+                    self.assertEqual(self.invoke(flag, f'BEGIN {{print "no" > "{src}"}}', status=2), b"")
+                    self.assertEqual(src.read_bytes(), b"x:y\n")
+            self.assertEqual(self.invoke("-safe", "--safe", "--", "{print}", src), b"x:y\n")
+        help_text = self.invoke("--help")
+        for flag in (b"--posix", b"-safe", b"--safe"):
+            self.assertIn(flag, help_text)
+
+    def test_option_errors_and_unsupported_aliases(self):
+        for flag in ("-posix", "--posi", "--POSIX", "-P", "-Wposix", "--posix=1",
+                     "-s", "-sa", "-safe=no", "--safe=true", "--sandbox"):
+            with self.subTest(flag=flag):
+                self.assertEqual(self.invoke(flag, "BEGIN {print 42}", status=2), b"")
+        for flags in (("--posix",), ("-safe",), ("--safe", "--"), ("--posix", "-F"),
+                      ("-safe", "-f"), ("--posix", "-v"), ("-safe", "-v", "bad", "{print}")):
+            self.assertEqual(self.invoke(*flags, status=2), b"")
+
+    def test_signed_and_fractional_sums(self):
+        csv = b"label,cost\nz,01\na,-2.75\nb,0.05\nc,2e1\nd,3.5USD\n"
+        self.assertEqual(self.invoke("-F,", "{ amount += $2 } END { print amount }", data=csv),
+                         b"21.8\n")
+        self.assertEqual(self.invoke("-F,", "NR>1 {s+=$2} END {print NR,s}", data=csv), b"6 21.8\n")
+        self.assertEqual(self.invoke("-v", "base=10", "{base+=$1} END{print base}", data=b"2\n3"),
+                         b"15\n")
+        self.assertEqual(self.invoke("{s+=$3} END { print s }"), b"\n")
+
+    def test_grouped_reductions(self):
+        data = b"1 north 1.5\n2 south 2\n3 north -1\n4 south 6\n5 north 4"
+        counts = self.invoke("{ freq[$2]++ } END { for (name in freq) print name, freq[name] }",
+                             data=data)
+        self.assertEqual(sorted(counts.splitlines()), [b"north 3", b"south 2"])
+        sums = self.invoke("{cost[$2]+=$3} END {for (k in cost) {print k,cost[k]}}", data=data)
+        self.assertEqual(sorted(sums.splitlines()), [b"north 4.5", b"south 8"])
+
+    def test_replacements_and_case(self):
+        data = b"line-01A99 one\nfoo23 two\n\n"
+        self.assertEqual(self.invoke('{gsub(/[0-9]+/, "#", $1); print $1}', data=data),
+                         b"line-#A#\nfoo#\n\n")
+        self.assertEqual(self.invoke('{sub(/[0-9]+/, "[&]"); print}', data=data),
+                         b"line-[01]A99 one\nfoo[23] two\n\n")
+        self.assertEqual(self.invoke('{gsub(/[0-9]+/, "X"); print $1}', data=data),
+                         b"line-XAX\nfooX\n\n")
+        self.assertEqual(self.invoke('{sub(/^/, "ok", $4); print}', data=b"one two"),
+                         b"one two  ok\n")
+        self.assertEqual(self.invoke('{print toupper($2),length($1)}', data=data),
+                         b"ONE 10\nTWO 5\n 0\n")
+
+    def test_multiple_files_and_script(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first, second, script = root / "file one", root / "file two", root / "source.awk"
+            script.write_text("# Count errors\n$3 >= 400 { failures++ }\nEND { print NR, failures }\n")
+            first.write_bytes(b"x y 404\nz a 201")
+            second.write_bytes(b"a b 503")
+            self.assertEqual(self.invoke("-f", script, first, second), b"3 2\n")
+            self.assertEqual(self.invoke("{print NR,FNR,$1}", first, second),
+                             b"1 1 x\n2 2 z\n3 1 a\n")
+            self.assertEqual(self.invoke("{print $2}", first, "-", second, data=b"b mid"),
+                             b"y\na\nmid\nb\n")
+
+    def test_buffer_boundaries_and_arbitrary_bytes(self):
+        data = b"prefix\x00:middle:tail\n" * 35000 + b"\xff:last"
+        self.assertEqual(self.invoke("-F:", "{print $1}", data=data),
+                         b"prefix\x00\n" * 35000 + b"\xff\n")
+
+    def test_input_chunk_boundaries_and_final_record(self):
+        block = 65536
+        rows = [b"p" * (block - 1), b"", b"q" * block, b"r" * (3 * block + 1), b"tail"]
+        data = b"\n".join(rows)
+        expected = b"1 1 65535\n2 2 0\n3 3 65536\n4 4 196609\n5 5 4\n"
+        for suffix in (b"", b"\n"):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(self.invoke("{print NR,FNR,length($0)}", data=data+suffix),
+                                 expected)
+                self.assertEqual(self.invoke("END {print NR,FNR,$0}", data=data+suffix),
+                                 b"5 5 tail\n")
+                self.assertEqual(self.invoke("{print}", data=data+suffix), data+b"\n")
+        self.assertEqual(self.invoke("END {print NR,FNR,length($0)}"), b"0 0 0\n")
+        self.assertEqual(self.invoke("END {print NR,FNR,length($0)}", data=b"x\n\n"), b"2 2 0\n")
+
+    def test_range_state_and_counts_cross_input_chunks(self):
+        data = b"open\n" + b"y 4\n" * 40000 + b"closed\noutside"
+        self.assertEqual(self.invoke('/^open/,/^closed/ {s+=$2; n++} END{print s,n,FNR}', data=data),
+                         b"160000 40002 40003\n")
+        self.assertEqual(self.invoke('{a[toupper($1)]++} END {print a["Y"],a["OUTSIDE"],FNR}',
+                                     data=data), b"40000 1 40003\n")
+        self.assertEqual(self.invoke('FNR % 15000 == 1 {print NR, $1}', data=data),
+                         b"1 open\n15001 y\n30001 y\n")
+
+    def test_mutable_guards_and_side_effecting_keys(self):
+        data = b"1\n3\n4\n6\n"
+        self.assertEqual(self.invoke("-v", "min=1", "$1>=min {print $1; min+=3}", data=data),
+                         b"1\n4\n")
+        self.assertEqual(self.invoke('{count[i++]++} END {print i,count[0],count[3]}', data=data),
+                         b"4 1 1\n")
+        self.assertEqual(self.invoke('BEGIN {a[0]=0} {a[a[0]]++} END {print a[0],a[1]}', data=data), b"1 3\n")
+
+    def test_ordered_rules_next_and_accumulators(self):
+        program = """
+            BEGIN { OFS="|"; print "daily" }
+            NR == 1 { next }
+            { if ($2 < 0) { rejects++; next } }
+            !seen[$1]++ { print NR, $1 }
+            { total[$1]+=$2; if ($2>high) { high=$2; owner=$1 } }
+            END { print owner, high, rejects, total["pen"], total["ink"] }
+        """
+        data = b"item qty\npen 2\nink -3\npen 4\nink 7\nink 5"
+        self.assertEqual(self.invoke(program, data=data), b"daily\n2|pen\n5|ink\nink|7|1|6|12\n")
+
+    def test_overlapping_ranges_reopen_and_close(self):
+        program = '/open/,/close/ {print "A", $1} $2==7,$2==9 {print "B", $1}'
+        data = b"skip 1\nopen 3\nboth 7\nclose 8\nend 9\nskip 1\nopen-close 7\nx 9"
+        self.assertEqual(self.invoke(program, data=data),
+                         b"A open\nA both\nB both\nA close\nB close\nB end\n"
+                         b"A open-close\nB open-close\nB x\n")
+
+    def test_split_reuses_and_clears_arrays(self):
+        program = """
+            { n=split($1, parts, /[:|]+/); split($2, attrs, "=")
+              print n, (3 in parts), parts[2], parts[3], attrs[2] }
+        """
+        data = b"A::B|C,key=17\np:q,k=\nsmall,empty"
+        self.assertEqual(self.invoke("-F,", program, data=data), b"3 1 B C 17\n2 0 q  \n1 0   \n")
+        self.assertEqual(self.invoke('BEGIN {n=split("a;b;", x, ";"); print n, x[1], x[3]}'),
+                         b"3 a \n")
+        self.assertEqual(self.invoke('BEGIN {n=split("abc", x, ""); print n, x[2]}'), b"3 b\n")
+
+    def test_membership_delete_and_array_iteration(self):
+        program = """
+            $1=="remove" {delete users[$2]; next}
+            {if ($2 in users) print "again", $2; else users[$2]=NR}
+            END {for (u in users) print u, users[u]}
+        """
+        data = b"add red\nadd red\nadd blue\nremove red\nadd red\nremove blue\n"
+        self.assertEqual(self.invoke(program, data=data), b"again red\nred 5\n")
+
+    def test_counter_loops_and_integer_buckets(self):
+        program = """
+            { votes[int($2/4)]++ }
+            END {
+                for (j=0; j<=2; ++j) print j*4, votes[j]+0
+                for (j=4; j>0; j-=2) { if (j%3) print j }
+            }
+        """
+        data = b"a 0\nb 3.9\nc 8\nd 11\ne 9"
+        self.assertEqual(self.invoke(program, data=data), b"0 2\n4 0\n8 3\n4\n2\n")
+
+    def test_arithmetic_and_formatted_output(self):
+        self.assertEqual(self.invoke(r'''BEGIN { x=23; x/=2
+            printf "%04d [%-5.2s] %05d %.2f %%\n", int(x), "xyz", -7, 2/3
+            printf("avg=%.3f\n", (2.75 + 1)/2) }'''),
+                         b"0011 [xy   ] -0007 0.67 %\navg=1.875\n")
+        self.assertEqual(self.invoke("{print ($1+2)*3, -7%3, 12-2*3, $(NF-1)}", data=b"4 b c"),
+                         b"18 -1 6 b\n")
+        self.assertEqual(self.invoke('{if ($1 && 12/$1>3) print $1; else print "no"}',
+                                     data=b"0\n3\n6"), b"no\n3\nno\n")
+
+    def test_mutable_record_resplits_and_rebuilds(self):
+        program = r'''BEGIN { OFS="|" }
+            { $0=tolower($0); changes=sub(/[0-9]+/, "id", $2)
+              $3=substr($3,2,2); print changes, $0, $NF, NF }
+        '''
+        self.assertEqual(self.invoke("-F:", program, data=b"A:F12:WXYZ\nB:ok:123"),
+                         b"1|a|fid|xy|xy|3\n0|b|ok|23|23|3\n")
+
+    def test_separator_changes_apply_to_new_input_and_dollar_zero(self):
+        self.assertEqual(self.invoke('BEGIN {FS=":"; $0="a:b"; print $2} '
+                                     '{FS="|"; $0="c|d"; print $2}', data=b"record\n"),
+                         b"b\nd\n")
+        script = '{FS=":"; print $2} END {FS=","; print $2}'
+        self.assertEqual(self.invoke(script, data=b"one two\nleft:right\n"),
+                         b"two\nright\nright\n")
+
+    def test_anchored_alternatives_and_negation(self):
+        data = b"red\ngreen\nredish\nothergreen\n"
+        self.assertEqual(self.invoke('$1 ~ /^(red|green)$/ {print $1}', data=data),
+                         b"red\ngreen\n")
+        self.assertEqual(self.invoke('$1 !~ /^(red|green)$/ {print NR}', data=data),
+                         b"3\n4\n")
+        self.assertEqual(self.invoke('/^red|green$/ {print $1}', data=data), data)
+
+    def test_filename_and_position_across_inputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            p = Path(directory) / "new source"
+            q = Path(directory) / "other"
+            p.write_bytes(b"alpha beta\nrow two")
+            q.write_bytes(b"last")
+            script = 'FNR==1 { print FILENAME ":" NR, $NF } END { print NR,FNR }'
+            self.assertEqual(self.invoke(script, p, q), f"{p}:1 beta\n{q}:3 last\n3 1\n".encode())
+            self.assertEqual(self.invoke('{a[$1]=$NF} END{print a["alpha"],a["row"],a["last"],$0}', p, q),
+                             b"beta two last last\n")
+            self.assertEqual(self.invoke("END{print NR,FNR,$0}", p, p, q, p), b"7 2 row two\n")
+
+    def test_bad_operations_stop_with_diagnostics(self):
+        for script in ("BEGIN { print 7/0 }", "BEGIN { a=1; a%=0 }",
+                       "BEGIN {for(i=1;i<5;i--) a++}", "BEGIN {for(i=1;i<i+1;i++) a++}",
+                       'BEGIN { printf "%d %d", 1 }', 'BEGIN { printf "%z", 1 }',
+                       'BEGIN { f=-1; print $f }'):
+            with self.subTest(script=script):
+                self.assertEqual(self.invoke(script, status=2), b"")
+
+    def test_syntax_errors_before_input(self):
+        for args in [(), ("-F",), ("-v", "oops", "{print}"), ("--csv", "{print}"),
+                     ("{print $-1}",), ("{print $1048577}",), ("{print $1",),
+                     ("{print ($1+)}",), ("{not_supported()}",), ("END {for (k in a)print k}",),
+                     ('{print "unterminated}',), ('/unterminated',),
+                     ('{a[$1]++} END {for(k in a)print missing[k]}',), ("END {next}",),
+                     ("BEGIN { x=1; x[1]=2 }",), ('{print 1.2.3}',), ('{split($1, $2)}',),
+                     ("{print x++ + }",), ("BEGIN { for(;;) print 1 }",),
+                     ("{delete $1}",), ("{for(NR=1;NR<6;NR++) print NR}",),
+                     ('{sub(/x/,"a",42)}',), ("{print " + "(" * 200 + "1" + ")" * 200 + "}",)]:
+            with self.subTest(args=args):
+                self.assertEqual(self.invoke(*args, data=b"input\n", status=2), b"")
+
+    def test_redirects_and_record_separator_fail_explicitly(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "do not create"
+            for script in (f'{{print $1 > "{path}"}}', f'{{printf "%s", $2 >> "{path}"}}',
+                           '{print "message" > "/dev/stderr"}', '{print $1 | "unsupported"}',
+                           'BEGIN {RS=""}', 'BEGIN {while (getline text < "missing") n++}'):
+                with self.subTest(script=script):
+                    p = subprocess.run([self.exe, script], input=b"a b\n", capture_output=True, timeout=3)
+                    self.assertEqual(p.returncode, 2)
+                    self.assertIn(b"unsupported", p.stderr)
+                    self.assertFalse(p.stdout)
+                    self.assertFalse(path.exists())
+        self.assertEqual(self.invoke("-v", "RS=;", "{print}", status=2), b"")
+        self.assertEqual(self.invoke('{print ($1>3), ">"}', data=b"4\n1\n"), b"1 >\n0 >\n")
+
+    def test_match_position_and_length(self):
+        program = r'''BEGIN { print RSTART, RLENGTH }
+            { print match($0, /[0-9]+/), RSTART, RLENGTH }
+            END { print match("abc", "$"), RSTART, RLENGTH }'''
+        self.assertEqual(self.invoke(program, data=b"tag:435!\nnone\n5/1"),
+                         b"0 0\n5 5 3\n0 0 -1\n1 1 1\n4 4 0\n")
+        self.assertEqual(self.invoke('-v', 'pattern=b+', '{match($1,pattern); print RLENGTH}',
+                                     data=b"abbc\nxx\n"), b"2\n-1\n")
+
+    def test_while_nested_loops_and_jumps(self):
+        program = """
+            BEGIN { x=1; while (x<70) x*=2; print x }
+            { for(i=1; i<=NF; i++) {
+                j=0
+                while(j<4) { j++; if(j==2) continue; if(j>2) break; print $i,j }
+                if(i==2) next
+              }
+              print "short" }
+        """
+        self.assertEqual(self.invoke(program, data=b"a b c\nd"), b"128\na 1\nb 1\nd 1\nshort\n")
+        for op in ("break", "continue"):
+            self.assertEqual(self.invoke(f"BEGIN {{ {op} }}", status=2), b"")
+        self.assertEqual(self.invoke('BEGIN {i=3; do {print i; i--} while(i>0)}'), b"3\n2\n1\n")
+
+    def test_scalar_functions_and_lazy_conditional(self):
+        program = """
+            function join_digits(a,b) { return a*10+b }
+            function safe(n) { return n ? 12/n : 0 }
+            BEGIN {a=20; print join_digits(1,join_digits(2,3)),join_digits(4),a}
+            {print safe($1), $1 ? $2 : "empty"}
+        """
+        self.assertEqual(self.invoke(program, data=b"0 nope\n4 ok\n"), b"33 40 20\n0 empty\n3 ok\n")
+        for script in ("function a(x,x) {return 1}", "function b(x){return b(x)}",
+                       "function c(x){return x} BEGIN {print c(1,2)}"):
+            with self.subTest(script=script):
+                self.assertEqual(self.invoke(script, status=2), b"")
+
+    def test_procedure_in_program_file_reads_and_updates_globals(self):
+        script = r'''function flush() {
+            if (!n) return
+            printf "%s %.1f\n", tag, total/n
+            n=0
+            total=0
+        }
+        $1!=tag { flush(); tag=$1 }
+        { total+=$2; n++ }
+        END { flush() }'''
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "averages.awk"
+            path.write_text(script, encoding="ascii")
+            data = b"book 3\nbook 4\npen 5\nbook 1"
+            self.assertEqual(self.invoke("-f", path, data=data), b"book 3.5\npen 5.0\nbook 1.0\n")
+
+    def test_function_parameters_are_local_and_fallthrough_returns_blank(self):
+        script = '''function double(x) { x+=x; return x }
+            function score(x,tmp) { if(x<0) return "bad"; tmp+=double(x); return tmp+1 }
+            function note(x) { hits++; if(x) return x }
+            BEGIN {
+                x=13; tmp=42
+                print score(2),score(4),score(-1),x,tmp
+                print note(7),"[" note(0) "]",hits
+            }'''
+        self.assertEqual(self.invoke(script), b"5 9 bad 13 42\n7 [] 2\n")
+
+    def test_function_return_leaves_loops_and_retains_text(self):
+        script = '''function find(needle,i) {
+                for(i=1;i<=NF;i++) if($i==needle) return i
+                return 0
+            }
+            function mark(i) {
+                while(i<NF) { i++; if($i~/^a/) return toupper($i) "!" }
+                return "-"
+            }
+            function lookup(key,j) {for(j in tags) if(j==key) return tags[j]; return "?"}
+            { tags[$1]=$2; print find("bb"),mark() }
+            END { print lookup("bb"), lookup("cc") }'''
+        self.assertEqual(self.invoke(script, data=b"aa bb cc\ndd ee ff\nbb aa"),
+                         b"2 AA!\n0 -\n1 AA!\naa ?\n")
+
+    def test_nested_function_output_precedes_outer_print(self):
+        script = '''function inside(x) { print "inside",x; OFS=":"; return x+1 }
+            BEGIN { print "before",inside(5),"after" }'''
+        self.assertEqual(self.invoke(script), b"inside 5\nbefore:6:after\n")
+        script = '''function stop(x) { if(x=="stop") exit 3 }
+            function wrap(x) { stop(x); print x }
+            { wrap($1) } END { print NR }'''
+        proc = subprocess.run([self.exe, script], input=b"one\ntwo\nstop\nthree\n",
+                              capture_output=True, timeout=3)
+        self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (3, b"one\ntwo\n3\n", b""))
+
+    def test_invalid_function_statements_fail_before_input(self):
+        for program in ("{return 4}", "function no() { next } {no()}",
+                        "function no() { break }", "function no(a) { a[1]=3 }",
+                        'function no() { print 1 > "unsupported" }',
+                        'function no() { getline x < "unsupported" }'):
+            with self.subTest(program=program):
+                self.assertEqual(self.invoke(program, data=b"input\n", status=2), b"")
+
+    def test_literal_disjunctions_and_nonliteral_fallback(self):
+        data = b"p-one-x\np-two-x\np-three-x\nother\np-twelve-x\n"
+        self.assertEqual(self.invoke('/^p-(one|two|three)-x$/ {print $1}', data=data),
+                         b"p-one-x\np-two-x\np-three-x\n")
+        self.assertEqual(self.invoke('/two|one|three/ {print NR}', data=data), b"1\n2\n3\n")
+        self.assertEqual(self.invoke('/p-(one|tw[o-z]+)-x/ {print NR}', data=data), b"1\n2\n")
+        self.assertEqual(self.invoke('/p-(one|tw[a-z]+)-x/ {print NR}', data=data), b"1\n2\n5\n")
+
+    def test_exit_runs_end_once_and_uses_requested_status(self):
+        cases = [
+            ('NR==2 { while (1) {print $1; exit 7} } END{print NR,$0}', 7, b"b\n2 b 4\n"),
+            ('BEGIN {exit 3} END {print NR; exit} END {print "later"}', 3, b"0\n"),
+            ('BEGIN {exit 2} END {exit -1}', 255, b""),
+            ('{print $1; exit} END {print NR}', 0, b"a\n1\n"),
+        ]
+        for script, status, expected in cases:
+            with self.subTest(script=script):
+                p = subprocess.run([self.exe, script], input=b"a 1\nb 4\nc 9\n",
+                                   capture_output=True, timeout=3)
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (status, expected, b""))
+
+    def test_binary64_exponents_overflow_and_accumulation(self):
+        script = """BEGIN { n=2; n^=10; print n,-2^2,2^-1,2^3^2
+                          print 1e999,-1e999,1e-999,1e-10,1e20 }
+                    { x=$1+0; sum+=x; amount[$2]+=x }
+                    END { print sum,amount["blue"],amount["red"] }"""
+        self.assertEqual(self.invoke(script, data=b"1e20 blue\n-1e20 red\n3.25 blue\n"),
+                         b"1024 -4 0.5 512\n+inf -inf 0 1e-10 100000000000000000000\n"
+                         b"3.25 100000000000000000000 -100000000000000000000\n")
+        self.assertEqual(self.invoke('{s+=$1} END {print s}', data=b"1e300\n1e300\n"),
+                         b"2.00000000000000010500952051041e+300\n")
+
+    def test_printf_owned_output_and_sprintf(self):
+        program = r'''BEGIN {
+            print "start"
+            printf "%+05d %#x %X %o %c %.3e %.4g\n", 31, 255, 27, 11, 66, 34.5, 0.00125
+            print sprintf("(%s)%s", sprintf("%.2f", 2/3), "!")
+        }'''
+        self.assertEqual(self.invoke(program), b"start\n+0031 0xff 1B 13 B 3.450e+01 0.00125\n(0.67)!\n")
+        for fmt in ("%", "%99999999999999999999f", "%.1025g", "%q"):
+            self.assertEqual(self.invoke('BEGIN {print sprintf("prefix '+fmt+'",2)}',
+                                         status=2), b"")
+
+    def test_combined_reductions_preserve_final_scalars_and_keys(self):
+        data = b"red -5 8 blue\nblue 4 6 red\nred 9 8 blue\nred 2 3 blue\n"
+        self.assertEqual(self.invoke('$3>=6 {s+=$2*2; n++; seen++} END {print n,seen,s,s/n}',
+                                     data=data), b"3 3 16 5.33333\n")
+        self.assertEqual(self.invoke('{a[$1]+=$2; n++} END {print a["red"],a["blue"],n,length(a)}',
+                                     data=data), b"6 4 4 2\n")
+        self.assertEqual(self.invoke('{b=int($3/4); hist[b]++} END {print hist[0],hist[1],hist[2],b}',
+                                     data=data), b"1 1 2 0\n")
+        self.assertEqual(self.invoke('{n++; a[n]++} END {print n,a[1],a[4],length(a)}', data=data),
+                         b"4 1 1 4\n")
+
+    def test_projection_and_logical_guard_variations(self):
+        data = b"r 21 a q\nb 4 z\ny 19 e w\nb 10 d t\n"
+        self.assertEqual(self.invoke('{x=$1; print $3,x "-" $4,$2,$1,length($0)} END{print x}', data=data),
+                         b"a r-q 21 r 8\nz b- 4 b 5\ne y-w 19 y 8\nd b-t 10 b 8\nb\n")
+        self.assertEqual(self.invoke('NR%2==0 || NR==3 {print NR,$2,$3}', data=data),
+                         b"2 4 z\n3 19 e\n4 10 d\n")
+        self.assertEqual(self.invoke('$2>=10 && !seen[$1]++ {print NR,$1} END {print length(seen)}',
+                                     data=data), b"1 r\n3 y\n4 b\n3\n")
+
+    def test_lifetimes_across_chunks_and_mutable_slots(self):
+        data = b"start alice\n" + b"row 1\n"*50000 + b"last bob"
+        program = r'''NR==1 { user=toupper($2); names[1]=user }
+            { $2=$2 "!"; saved=$0 }
+            END { print user,names[1],saved,$2,FNR }'''
+        self.assertEqual(self.invoke(program, data=data), b"ALICE ALICE last bob! bob! 50002\n")
+        self.assertEqual(self.invoke('BEGIN {a["a"]=1; delete a["a"]; print length(a),("a" in a)}'),
+                         b"0 0\n")
+
+    def test_getline_keeps_or_replaces_the_record(self):
+        script = r'''{ ok=getline more
+                       print NR,FNR,ok,NF,$0,"[" more "]" }'''
+        self.assertEqual(self.invoke(script, data=b"north 7\nextra\nsouth 3"),
+                         b"2 2 1 2 north 7 [extra]\n3 3 0 2 south 3 [extra]\n")
+        self.assertEqual(self.invoke('NR==1 {getline; print NR,NF,$2} END {print NR,$0}',
+                                     data=b"first\na b c\nlast"), b"2 3 b\n3 last\n")
+        self.assertEqual(self.invoke('BEGIN {n=getline x; print n,NR,length(x)}'), b"0 0 0\n")
+
+    def test_getline_crosses_chunks_and_preserves_empty_lines(self):
+        sizes = [65535, 0, 65536, 131079, 12]
+        data = b"\n".join(b"t"*n for n in sizes)
+        expected = b"".join(f"{i} {n}\n".encode() for i, n in enumerate(sizes, 1))
+        self.assertEqual(self.invoke('BEGIN {while ((getline row)>0) print NR,length(row)}',
+                                     data=data), expected)
+
+    def test_positional_assignments_and_getline_cross_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            first = Path(directory) / "words"
+            second = Path(directory) / "list"
+            first.write_bytes(b"a left\nb right\nc first")
+            second.write_bytes(b"final,one\nother,two")
+            args = ["tag=old", first, "FS=,", "tag=new", second, "tag=done"]
+            script = 'BEGIN {print tag} FNR==1 {print tag,NR,$2} END {print tag,NR,FNR}'
+            self.assertEqual(self.invoke(script, *args), b"\nold 1 left\nnew 4 one\ndone 5 2\n")
+            script = 'NR==3 {if(getline other) print tag,NR,FNR,$2,other} {print $1}'
+            self.assertEqual(self.invoke(script, *args), b"a\nb\nnew 4 1 first final,one\nc\nother\n")
+            self.assertEqual(self.invoke('BEGIN {while(getline) print tag,FNR,$2}', *args),
+                             b"old 1 left\nold 2 right\nold 3 first\nnew 1 one\nnew 2 two\n")
+            self.assertEqual(self.invoke('END {print NF,$2}', first, 'FS=,'), b"2 first\n")
+            self.assertEqual(self.invoke('BEGIN {getline v} END {print NF,$2}', first, 'FS=,'),
+                             b"2 first\n")
+            self.assertEqual(self.invoke('BEGIN {getline x}', Path(directory)/"missing", status=2), b"")
+        self.assertEqual(self.invoke('{print prefix,$2}', 'prefix=tag', 'FS=:', data=b"a:b"),
+                         b"tag b\n")
+
+    def test_per_file_counters_and_lookup_tables(self):
+        with tempfile.TemporaryDirectory() as directory:
+            first = Path(directory) / "rates"
+            second = Path(directory) / "items"
+            first.write_bytes(b"red:2.25\nblue:1.50")
+            second.write_bytes(b"c,a\nb,a\na,z\n")
+            script = '''FNR==NR { rate[$1]=$2; next }
+                        { if ($2=="a") paid+=rate["red"]; else paid+=rate["blue"] }
+                        END { print NR,FNR,paid }'''
+            self.assertEqual(self.invoke("-F:", script, first, "FS=,", second), b"5 3 6\n")
+            script = 'FNR>=NR { n[$2]++; next } FNR <= 1 {print $2,n[$2]}'
+            self.assertEqual(self.invoke("-F,", script, second, second), b"a 2\n")
+
+    def test_conditional_groups_and_multiple_rules(self):
+        data = b"group,amount,class\npen,2.5,x\npen,1,y\nbox,4,x\nbox,2,z\n"
+        script = '''NR>1 {
+            count[$1]++; amount[$1]+=$2
+            if ($3=="x") { a[$1]+=$2; if ($2>3) large[$1]++ }
+            else if ($3=="y") b[$1]++
+            else c[$1]++
+        }
+        END {for (k in count) print k,count[k],amount[k],a[k],large[k]+0,b[k]+0,c[k]+0}'''
+        self.assertEqual(sorted(self.invoke("-F,", script, data=data).splitlines()),
+                         [b"box 2 6 4 1 0 1", b"pen 2 3.5 2.5 0 1 0"])
+        script = 'NR>1 {total+=$2} NR>1 && $2>=minimum {big++} END {print total,big}'
+        self.assertEqual(self.invoke("-F,", "-v", "minimum=2.5", script, data=data), b"9.5 2\n")
+
+    def test_subsep_distinguishes_compound_keys(self):
+        rows = b"ab c 2\na bc 3\nab c 5\n"
+        program = r'''{ key=$1 SUBSEP $2; qty[key]+=$3 }
+            END {for (k in qty) {n=split(k, fields, SUBSEP); print n,fields[1],fields[2],qty[k]}}'''
+        self.assertEqual(self.invoke('BEGIN { print SUBSEP }'), b"\x1c\n")
+        for args in ((), ("-v", "SUBSEP=:")):
+            with self.subTest(args=args):
+                out = self.invoke(*args, program, data=rows)
+                self.assertEqual(sorted(out.splitlines()), [b"2 a bc 3", b"2 ab c 7"])
+
+    def test_map_updates_inside_short_circuit_predicates(self):
+        rows = b"red skip 4\nred ok 2\nred ok 6\nink ok 1\nink ok 9\n"
+        script = '''$2 == "ok" && $3 > 1 && !seen[$1]++ { print NR,"[" $1 ":" $3 "]" }
+                    END {print seen["red"],seen["ink"]}'''
+        self.assertEqual(self.invoke(script, data=rows), b"2 [red:2]\n5 [ink:9]\n2 1\n")
+        script = '''$2=="skip" || ++n[$1] {print NR}
+                    END {print n["red"],n["ink"]}'''
+        self.assertEqual(self.invoke(script, data=rows), b"1\n2\n3\n4\n5\n2 2\n")
+        self.assertEqual(self.invoke('{a[$1]++} ! --a[$1] {print $2}', data=b"a yes\nb ok"),
+                         b"yes\nok\n")
+
+    def test_variable_map_keys_are_read_at_each_operation(self):
+        script = '''BEGIN { k="cold" }
+            { qty[k]+=$1; k=$2; qty[k]++; if(!(k in first)) first[k]=$1
+              last[k]=$1; copy[k]=k }
+            END {print qty["cold"],qty["hot"],first["hot"],last["hot"],copy["cold"]}'''
+        self.assertEqual(self.invoke(script, data=b"2 hot\n3 cold\n4 hot"), b"7 5 2 4 cold\n")
+        script = '''{ k=$1; tally[k]++; first[NR]=k; count[NF]+=FNR; if(k in tally) last[k]=NR }
+            END {print tally[7],tally["007"],first[2],count[1],count[2],last[7],last["007"]}'''
+        self.assertEqual(self.invoke(script, data=b"007 x\n7\n007\n7 x"), b"2 2 7 5 5 4 3\n")
+
+    def test_filename_keys_and_ordered_index_updates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            first = Path(directory) / "a"
+            second = Path(directory) / "b"
+            first.write_bytes(b"one 9\ntwo 2\nthree 1")
+            second.write_bytes(b"four 7")
+            script = '''FNR==1 { paths[++n]=FILENAME }
+                { amount[FILENAME]+=$2; pos[indexer++]=indexer; name[n]=$1 }
+                END { for(i=1;i<=n;i++) print paths[i],amount[paths[i]],name[i]
+                      print pos[0],pos[3] }'''
+            expected = f"{first} 12 three\n{second} 7 four\n1 4\n".encode()
+            self.assertEqual(self.invoke(script, first, second), expected)
+
+    def test_group_order_membership_and_extrema(self):
+        data = b"coal 007\nsalt 9\ncoal 6\nsalt 11\n"
+        script = '''{ if (!($1 in n)) seq[++size]=$1
+                      n[$1]++; score[$1]+=$2
+                      if ($2 > maxval[$1]) maxval[$1]=$2 }
+                    END {for (i=1;i<=size;i++) {
+                        key=seq[i]; print key,n[key],score[key],maxval[key]
+                    }}'''
+        self.assertEqual(self.invoke(script, data=data), b"coal 2 13 007\nsalt 2 20 11\n")
+        self.assertEqual(self.invoke('{q[indexer++]=$1} END {print indexer,q[0],q[1]}',
+                                     data=b"first\nsecond"), b"2 first second\n")
+
+    def test_guarded_field_edits_and_dynamic_separators(self):
+        program = r'''BEGIN {FS=OFS=","}
+            NR>1 && $1==label && $2!="ignore" {
+                gsub(/-/,":",$2); $3=tolower($3)
+                print $2,$3,sprintf("%.1f",$4*$5)
+            }
+            END {print NR,$2}'''
+        data = b"label,name,kind,count,price\nok,a-b,Sale,2,2.75\nok,ignore,Bad,7,8\nno,c,Other,1,2\n"
+        self.assertEqual(self.invoke("-v", "label=ok", program, data=data), b"a:b,sale,5.5\n4,c\n")
+        program = '''BEGIN {FS=","}
+            $1=="keep" && $2!="skip" {
+                print NF,$2
+                if (NR==1) FS="[:|]+"; else FS=";"
+            }'''
+        self.assertEqual(self.invoke(program, data=b"keep,first\nkeep::second\nkeep;third"),
+                         b"2 first\n2 second\n2 third\n")
+
+    def test_decimal_guards_and_short_circuit_updates(self):
+        script = '''$1=="on" && ($2-$3>gap || $3-$2>gap) {print NR,$2-$3,$4}
+                    ($1=="off" || $2>0) && $4!="drop" {n++}
+                    END {print n}'''
+        data = b"on 5.25 4 keep\noff 0 1 keep\non -4 -1 keep\non 0 2 drop\n"
+        self.assertEqual(self.invoke("-v", "gap=1.25", script, data=data), b"3 -3 keep\n4 -2 drop\n2\n")
+
+    def test_literal_substitutions_and_range_boundaries(self):
+        script = r'''{label=$2; gsub(/\[|\]/,"",label); sub(/^id-/,"item:",label)
+                       if ($1=="up" || $1=="down") print NR,label}'''
+        data = b"up [id-one]\nnone [id-two]\ndown [id-three]\n"
+        self.assertEqual(self.invoke(script, data=data), b"1 item:one\n3 item:three\n")
+        script = r'''/^open / {title=$2}
+                      /^open /,/^end/ {if ($1=="warn") {sub(/^warn /,""); print title,$0}}'''
+        data = b"warn outside\nopen AA\nwarn too hot\nend\nwarn ignore\nopen BB\nwarn ok\n"
+        self.assertEqual(self.invoke(script, data=data), b"AA too hot\nBB ok\n")
+        self.assertEqual(self.invoke(r'{print match($0,/end$/),RSTART,RLENGTH}', data=b"the end\nno"),
+                         b"5 5 3\n0 0 -1\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

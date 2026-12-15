@@ -1,0 +1,328 @@
+// File-type mappings from the public bgrep 0.1.7 --type-list (anomalyco/blood).
+// One bucket per initial. Spaces delimit entries, colons separate keys from
+// values, and newlines separate patterns. This compact encoding applies only
+// to the built-ins. Custom globs retain arbitrary spaces, colons and newlines.
+fn bucket(initial:usize)->Bytes !{} = {
+  if initial==97 then { return "ada:*.adb\n*.ads agda:*.agda\n*.lagda aidl:*.aidl alire:alire.toml amake:*.bp\n*.mk asciidoc:*.adoc\n*.asc\n*.asciidoc asm:*.S\n*.asm\n*.s asp:*.ascx\n*.ascx.cs\n*.ascx.vb\n*.asp\n*.aspx\n*.aspx.cs\n*.aspx.vb ats:*.ats\n*.dats\n*.hats\n*.sats avro:*.avdl\n*.avpr\n*.avsc awk:*.awk" } else ()
+  if initial==98 then { return "bat:*.bat batch:*.bat bazel:*.BUILD\n*.bazel\n*.bazelrc\n*.bzl\nBUILD\nMODULE.bazel\nWORKSPACE\nWORKSPACE.bazel\nWORKSPACE.bzlmod bitbake:*.bb\n*.bbappend\n*.bbclass\n*.conf\n*.inc blood:*.blood boxlang:*.bx\n*.bxm\n*.bxs brotli:*.br buildstream:*.bst bzip2:*.bz2\n*.tbz2" } else ()
+  if initial==99 then { return "c:*.[chH]\n*.[chH].in\n*.cats c3:*.c3\n*.c3i\n*.c3t cabal:*.cabal candid:*.did carp:*.carp cbor:*.cbor ceylon:*.ceylon cfg:*.cfg\n*.conf\n*.config\n*.ini cfml:*.cfc\n*.cfm clj:*.clj\n*.cljc\n*.cljs\n*.cljx clojure:*.clj\n*.cljc\n*.cljs\n*.cljx cmake:*.cmake\nCMakeLists.txt cmd:*.bat\n*.cmd cml:*.cml coffeescript:*.coffee config:*.cfg\n*.conf\n*.config\n*.ini container:*Containerfile*\n*Dockerfile* coq:*.v cpp:*.[ChH]\n*.[ChH].in\n*.[ch]pp\n*.[ch]pp.in\n*.[ch]xx\n*.[ch]xx.in\n*.cc\n*.cc.in\n*.hh\n*.hh.in\n*.inl creole:*.creole crystal:*.cr\n*.ecr\nProjectfile\nshard.yml cs:*.cs csharp:*.cs cshtml:*.cshtml csproj:*.csproj css:*.css\n*.scss csv:*.csv cuda:*.cu\n*.cuh cython:*.pxd\n*.pxi\n*.pyx" } else ()
+  if initial==100 then { return "d:*.d dart:*.dart devicetree:*.dts\n*.dtsi\n*.dtso dhall:*.dhall diff:*.diff\n*.patch dita:*.dita\n*.ditamap\n*.ditaval docker:*Dockerfile* dockercompose:docker-compose.*.yml\ndocker-compose.yml dockerfile:*Dockerfile* dts:*.dts\n*.dtsi dvc:*.dvc\nDvcfile" } else ()
+  if initial==101 then { return "ebuild:*.ebuild\n*.eclass edn:*.edn elisp:*.el elixir:*.eex\n*.ex\n*.exs\n*.heex\n*.leex\n*.livemd elm:*.elm erb:*.erb erl:*.erl\n*.hrl erlang:*.erl\n*.hrl ex:*.eex\n*.ex\n*.exs\n*.heex\n*.leex\n*.livemd" } else ()
+  if initial==102 then { return "fennel:*.fnl fidl:*.fidl fish:*.fish flatbuffers:*.fbs fortran:*.F\n*.F77\n*.F90\n*.F95\n*.f\n*.f77\n*.f90\n*.f95\n*.pfo fsharp:*.fs\n*.fsi\n*.fsx fut:*.fut" } else ()
+  if initial==103 then { return "gap:*.g\n*.gap\n*.gd\n*.gi\n*.tst gdscript:*.gd gleam:*.gleam glsl:*.comp\n*.frag\n*.geom\n*.glsl\n*.tesc\n*.tese\n*.vert gn:*.gn\n*.gni go:*.go gprbuild:*.gpr gradle:*.gradle\n*.gradle.kts\ngradle-wrapper.*\ngradle.properties\ngradlew\ngradlew.bat graphql:*.graphql\n*.graphqls groovy:*.gradle\n*.groovy gzip:*.gz\n*.tgz" } else ()
+  if initial==104 then { return "h:*.h\n*.hh\n*.hpp haml:*.haml hare:*.ha haskell:*.c2hs\n*.cpphs\n*.hs\n*.hsc\n*.lhs hbs:*.hbs hs:*.hs\n*.lhs html:*.ejs\n*.htm\n*.html hurl:*.hurl hy:*.hy" } else ()
+  if initial==105 then { return "idris:*.idr\n*.lidr ini:*.cfg\n*.conf\n*.config\n*.ini" } else ()
+  if initial==106 then { return "janet:*.janet java:*.java\n*.jsp\n*.jspx\n*.properties javascript:*.cjs\n*.js\n*.jsx\n*.mjs\n*.vue jinja:*.j2\n*.jinja\n*.jinja2 jl:*.jl js:*.cjs\n*.js\n*.jsx\n*.mjs\n*.vue json:*.json\n*.sarif\ncomposer.lock jsonl:*.jsonl julia:*.jl jupyter:*.ipynb\n*.jpynb" } else ()
+  if initial==107 then { return "k:*.k kconfig:Kconfig\nKconfig.* kotlin:*.kt\n*.kts kt:*.kt\n*.kts" } else ()
+  if initial==108 then { return "lean:*.lean less:*.less license:*[.-]LICEN[CS]E*\nAGPL-*[0-9]*\nAPACHE-*[0-9]*\nBSD-*[0-9]*\nCC-BY-*\nCOPYING\nCOPYING[.-]*\nCOPYRIGHT\nCOPYRIGHT[.-]*\nEULA\nEULA[.-]*\nGFDL-*[0-9]*\nGNU-*[0-9]*\nGPL-*[0-9]*\nLGPL-*[0-9]*\nLICEN[CS]E\nLICEN[CS]E[.-]*\nMIT-*[0-9]*\nMPL-*[0-9]*\nNOTICE\nNOTICE[.-]*\nOFL-*[0-9]*\nPATENTS\nPATENTS[.-]*\nUNLICEN[CS]E\nUNLICEN[CS]E[.-]*\nagpl[.-]*\ngpl[.-]*\nlgpl[.-]*\nlicen[cs]e\nlicen[cs]e.* lilypond:*.ily\n*.ly lisp:*.el\n*.jl\n*.lisp\n*.lsp llvm:*.ll lock:*.lock\n.terraform.lock.hcl\ngradle.lockfile\npackage-lock.json\npnpm-lock.yaml\npylock*.toml log:*.log lua:*.lua lz4:*.lz4 lzma:*.lzma" } else ()
+  if initial==109 then { return "m4:*.ac\n*.m4 make:*.mak\n*.mk\nMakefile.*\n[Gg][Nn][Uu]makefile\n[Gg][Nn][Uu]makefile.am\n[Gg][Nn][Uu]makefile.in\n[Mm]akefile\n[Mm]akefile.am\n[Mm]akefile.in mako:*.mako\n*.mao man:*.[0-9][cEFMmpSx]\n*.[0-9lnpx] markdown:*.markdown\n*.md\n*.mdown\n*.mdwn\n*.mdx\n*.mkd\n*.mkdn matlab:*.m md:*.markdown\n*.md\n*.mdown\n*.mdwn\n*.mdx\n*.mkd\n*.mkdn meson:meson.build\nmeson.options\nmeson_options.txt metal:*.metal minified:*.min.css\n*.min.html\n*.min.js mint:*.mint mk:mkfile ml:*.ml mojo:*.mojo motoko:*.mo msbuild:*.csproj\n*.fsproj\n*.proj\n*.props\n*.sln\n*.slnf\n*.slnx\n*.targets\n*.vcxproj" } else ()
+  if initial==110 then { return "nim:*.nim\n*.nimble\n*.nimf\n*.nims ninja:*.ninja nix:*.nix" } else ()
+  if initial==111 then { return "objc:*.h\n*.m objcpp:*.h\n*.mm ocaml:*.ml\n*.mli\n*.mll\n*.mly org:*.org\n*.org_archive" } else ()
+  if initial==112 then { return "pants:BUILD pascal:*.dpr\n*.inc\n*.lpr\n*.pas\n*.pp pdf:*.pdf perl:*.PL\n*.perl\n*.pl\n*.plh\n*.plx\n*.pm\n*.t php:*.php\n*.php3\n*.php4\n*.php5\n*.php7\n*.php8\n*.pht\n*.phtml pkgbuild:PKGBUILD pl:*.PL\n*.perl\n*.pl\n*.plh\n*.plx\n*.pm\n*.t po:*.po pod:*.pod postscript:*.eps\n*.ps powershell:*.cdxml\n*.ps1\n*.ps1xml\n*.psc1\n*.psd1\n*.psm1\n*.psr\n*.psrc\n*.pssc\n*.psxml prolog:*.P\n*.pl\n*.pro\n*.prolog proto:*.proto protobuf:*.proto ps:*.cdxml\n*.ps1\n*.ps1xml\n*.psc1\n*.psd1\n*.psm1\n*.psr\n*.psrc\n*.pssc\n*.psxml puppet:*.epp\n*.erb\n*.pp\n*.rb purs:*.purs pwsh:*.cdxml\n*.ps1\n*.ps1xml\n*.psc1\n*.psd1\n*.psm1\n*.psr\n*.psrc\n*.pssc\n*.psxml py:*.py\n*.pyi python:*.py\n*.pyi" } else ()
+  if initial==113 then { return "qmake:*.prf\n*.pri\n*.pro qml:*.qml qrc:*.qrc qui:*.ui" } else ()
+  if initial==114 then { return "r:*.R\n*.Rmd\n*.Rnw\n*.r\n*.rmd\n*.rnw racket:*.rkt raku:*.p6\n*.pl6\n*.pm6\n*.raku\n*.rakudoc\n*.rakumod\n*.rakutest rb:*.gemspec\n*.rake\n*.rb\n*.rbw\n.irbrc\nGemfile\nRakefile\nconfig.ru rdoc:*.rdoc readme:*README\nREADME* reasonml:*.re\n*.rei red:*.r\n*.red\n*.reds rego:*.rego rescript:*.res\n*.resi robot:*.robot rocq:*.v rs:*.rs rst:*.rst ruby:*.gemspec\n*.rake\n*.rb\n*.rbw\n.irbrc\nGemfile\nRakefile\nconfig.ru rust:*.rs" } else ()
+  if initial==115 then { return "sass:*.sass\n*.scss scala:*.sbt\n*.scala scdoc:*.scd\n*.scdoc scheme:*.sc\n*.scm\n*.sld\n*.ss scss:*.scss seed7:*.s7i\n*.sd7 sh:*.bash\n*.bashrc\n*.csh\n*.cshrc\n*.env\n*.ksh\n*.kshrc\n*.sh\n*.tcsh\n*.zsh\n.bash_login\n.bash_logout\n.bash_profile\n.bashrc\n.cshrc\n.env\n.kshrc\n.login\n.logout\n.profile\n.tcshrc\n.zlogin\n.zlogout\n.zprofile\n.zshenv\n.zshrc\nbash_login\nbash_logout\nbash_profile\nbashrc\nprofile\nzlogin\nzlogout\nzprofile\nzshenv\nzshrc slim:*.skim\n*.slim\n*.slime smarty:*.tpl sml:*.sig\n*.sml sol:*.sol solidity:*.sol soy:*.soy spark:*.spark spec:*.spec sql:*.psql\n*.sql ssa:*.ssa stylus:*.styl sv:*.h\n*.sv\n*.svh\n*.v\n*.vg svelte:*.svelte\n*.svelte.ts svg:*.svg swift:*.swift swig:*.def\n*.i systemd:*.automount\n*.conf\n*.device\n*.link\n*.mount\n*.path\n*.scope\n*.service\n*.slice\n*.socket\n*.swap\n*.target\n*.timer" } else ()
+  if initial==116 then { return "taskpaper:*.taskpaper tcl:*.tcl tex:*.bib\n*.cls\n*.dtx\n*.ins\n*.ltx\n*.sty\n*.tex texinfo:*.texi textile:*.textile tf:*.terraform.lock.hcl\n*.terraformrc\n*.tf\n*.tf.json\n*.tfrc\n*.tfvars\n*.tfvars.json\nterraform.rc thrift:*.thrift toit:*.toit toml:*.toml\nCargo.lock ts:*.cts\n*.mts\n*.ts\n*.tsx twig:*.twig txt:*.txt typescript:*.cts\n*.mts\n*.ts\n*.tsx typoscript:*.ts\n*.typoscript typst:*.typ" } else ()
+  if initial==117 then { return "usd:*.usd\n*.usda\n*.usdc" } else ()
+  if initial==118 then { return "v:*.v\n*.vsh vala:*.vala vb:*.vb vcl:*.vcl verilog:*.sv\n*.svh\n*.v\n*.vh vhdl:*.vhd\n*.vhdl vim:*.vim\n.gvimrc\n.vimrc\n_gvimrc\n_vimrc\ngvimrc\nvimrc vimscript:*.vim\n.gvimrc\n.vimrc\n_gvimrc\n_vimrc\ngvimrc\nvimrc vue:*.vue" } else ()
+  if initial==119 then { return "wasm:*.wasm\n*.wat webidl:*.idl\n*.webidl\n*.widl wgsl:*.wgsl wiki:*.mediawiki\n*.wiki" } else ()
+  if initial==120 then { return "xml:*.dtd\n*.rng\n*.sch\n*.xhtml\n*.xjb\n*.xml\n*.xml.dist\n*.xsd\n*.xsl\n*.xslt xz:*.txz\n*.xz" } else ()
+  if initial==121 then { return "yacc:*.y yaml:*.yaml\n*.yml yang:*.yang yml:*.yaml\n*.yml" } else ()
+  if initial==122 then { return "z:*.Z zig:*.zig zsh:*.zsh\n.zlogin\n.zlogout\n.zprofile\n.zshenv\n.zshrc\nzlogin\nzlogout\nzprofile\nzshenv\nzshrc zstd:*.zst\n*.zstd" } else ()
+  ""
+}
+
+// Return a slice of the static bucket. A normal -t lookup never has to
+// materialize a table for all of the other types.
+pub fn defaults(t:Bytes)->Bytes !{} = {
+  if t.len==0 then { return "" } else ()
+  let rows = bucket(widen(t[0]))
+  let mut pos = 0
+  while pos<rows.len decreases rows.len-pos {
+    let colon = find_byte(rows,pos,58)
+    let end = find_byte(rows,colon+1,32)
+    if rows[pos..colon]==t then { return rows[colon+1..end] } else ()
+    pos = if end==rows.len then end else end+1
+  }
+  ""
+}
+
+// Definitions store the multiplicity of each name:pattern. Clearing drops
+// active additions and hides the built-ins for that name. Any later additions
+// start from zero, even if their patterns have already appeared.
+pub fn clear_type(definitions cleared:WordMap,t:Bytes)->Unit = {
+  map_add(cleared,t,1)
+  for i in 0..map_len(definitions) {
+    let spec = map_key(definitions,i)
+    let colon = find_byte(spec,0,58)
+    if spec[0..colon]==t then map_put(definitions,spec,0) else ()
+  }
+}
+
+pub fn all_types(definitions cleared:WordMap)->WordMap = {
+  let names = word_map()
+  for initial in 97..123 {
+    let rows = bucket(initial)
+    let mut pos = 0
+    while pos<rows.len decreases rows.len-pos {
+      let colon = find_byte(rows,pos,58)
+      let t = rows[pos..colon]
+      if map_get(cleared,t)==0 then map_put(names,t,1) else ()
+      let end = find_byte(rows,colon+1,32)
+      pos = if end==rows.len then end else end+1
+    }
+  }
+  for i in 0..map_len(definitions) {
+    let spec = map_key(definitions,i)
+    if map_get(definitions,spec)>0 then {
+      let colon = find_byte(spec,0,58)
+      map_put(names,spec[0..colon],1)
+    } else ()
+  }
+  names
+}
+
+fn collect(definitions cleared patterns:WordMap,t:Bytes)->Bool = {
+  let globs = if map_get(cleared,t)==0 then defaults(t) else ""
+  let mut found = globs.len>0
+  let mut pos = 0
+  while pos<globs.len decreases globs.len-pos {
+    let end = find_byte(globs,pos,10)
+    let pat = globs[pos..end]
+    if map_get(patterns,pat)==usize_max() then { return false } else ()
+    map_add(patterns,pat,1)
+    pos = if end==globs.len then end else end+1
+  }
+  for i in 0..map_len(definitions) {
+    let spec = map_key(definitions,i)
+    let colon = find_byte(spec,0,58)
+    if spec[0..colon]==t then {
+      let count = map_get(definitions,spec)
+      if count>0 then {
+        let pat = spec[colon+1..spec.len]
+        if count>usize_max()-map_get(patterns,pat) then { return false } else ()
+        map_add(patterns,pat,count)
+        found = true
+      } else ()
+    } else ()
+  }
+  found
+}
+
+// Snapshot all targets before modifying the destination. A later --type-clear
+// affects only the name it clears. Multiple includes can refer to that same name.
+fn include_types(definitions cleared:WordMap,t targets:Bytes)->Bool = {
+  let patterns = word_map()
+  let mut pos = 0
+  while pos<targets.len decreases targets.len-pos {
+    let end = find_byte(targets,pos,44)
+    if !collect(definitions,cleared,patterns,targets[pos..end]) then { return false } else ()
+    if end<targets.len && end+1==targets.len then { return false } else ()
+    pos = if end==targets.len then end else end+1
+  }
+  if targets.len==0 then { return false } else ()
+  let prefix = join_bytes(t,":")
+  let pending = word_map()
+  for i in 0..map_len(patterns) {
+    let pat = map_key(patterns,i)
+    let spec = join_bytes(prefix,pat)
+    let count = map_get(patterns,pat)
+    if count>=usize_max()-map_get(definitions,spec) then { return false } else ()
+    map_put(pending,spec,count)
+  }
+  for i in 0..map_len(pending) {
+    let spec = map_key(pending,i)
+    map_add(definitions,spec,map_get(pending,spec))
+  }
+  true
+}
+
+fn after_char(s:Bytes,start:usize)->usize !{} = {
+  let mut i = start+1
+  while i<s.len && s[i]>=128 && s[i]<192 decreases s.len-i { i=i+1 }
+  i
+}
+
+// An initial ] is a literal, including after class negation. Compare range
+// endpoints as complete UTF-8 sequences, which sort in code point order.
+fn class_end(glob:Bytes,start:usize)->usize !{} = {
+  let mut i = start+1
+  if i<glob.len && contains("!^",glob[i]) then { i=i+1 } else ()
+  let first = i
+  while i<glob.len decreases glob.len-i {
+    if i>first && glob[i]==93 then { return i } else ()
+    let next = after_char(glob,i)
+    if next+1<glob.len && glob[next]==45 && glob[next+1]!=93 then {
+      let end = after_char(glob,next+1)
+      if compare_bytes(glob[i..next],glob[next+1..end])==2 then { return glob.len } else ()
+      i=end
+    } else { i=next }
+  }
+  glob.len
+}
+
+// Reject excessive explicit expansion before allocating a worklist. Bound
+// the estimate to 16 MiB of pattern bytes plus 64 bytes per entry, charging
+// each pass, including intermediate rows. Alternatives add and successive
+// groups multiply. Empty alternatives count toward the upper bound too.
+fn valid_glob(glob:Bytes)->Bool = {
+  if find_any(glob,0,"\\[{}")==glob.len then { return true } else ()
+  let budget = 16777216/(glob.len+64)
+  let stack = words(0)
+  let mut groups = 0
+  let mut product = 1
+  let mut sum = 0
+  let mut i = 0
+  while i<glob.len decreases glob.len-i {
+    let c = glob[i]
+    if c==92 then {
+      if i+1==glob.len then { return false } else ()
+      i=i+1
+    } else if c==91 then {
+      i=class_end(glob,i)
+      if i==glob.len then { return false } else ()
+    } else if c==123 then {
+      word_push(stack,product)
+      word_push(stack,sum)
+      product=1
+      sum=0
+      groups=groups+1
+    } else if c==44 && word_len(stack)>0 then {
+      sum=sum+product
+      if sum>budget then { return false } else ()
+      product=1
+    } else if c==125 then {
+      if word_len(stack)==0 then { return false } else ()
+      let choices = sum+product
+      sum=word_pop(stack)
+      let prior = word_pop(stack)
+      if choices>budget/prior then { return false } else ()
+      product=prior*choices
+    } else ()
+    i=i+1
+  }
+  word_len(stack)==0 && product<=budget/(groups+1)
+}
+
+pub fn define_type(definitions cleared:WordMap,spec:Bytes)->Bool = {
+  let colon = find_byte(spec,0,58)
+  if colon==0 || colon==spec.len || colon+1==spec.len then { return false } else ()
+  let t = spec[0..colon]
+  if skip_any(t,0,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")!=t.len then { return false } else ()
+  let pat = spec[colon+1..spec.len]
+  if starts_with(pat,0,"include:") then {
+    let mut ok = false
+    scratch { ok=include_types(definitions,cleared,t,pat[8..pat.len]) }
+    return ok
+  } else ()
+  if !valid_glob(pat) || map_get(definitions,spec)>=usize_max()-1 then { return false } else ()
+  map_add(definitions,spec,1)
+  true
+}
+
+// The default names and patterns are already in order. Insert only the
+// out-of-order additions by moving indices, leaving the original keys intact.
+fn sorted(m:WordMap)->Words = {
+  let order = words(map_len(m))
+  for i in 0..map_len(m) {
+    let key = map_key(m,i)
+    let mut j = i
+    while j>0 decreases j {
+      let prior = word_get(order,j-1)
+      if compare_bytes(key,map_key(m,prior))!=0 then { break } else ()
+      word_set(order,j,prior)
+      j=j-1
+    }
+    word_set(order,j,i)
+  }
+  order
+}
+
+pub fn list_types(definitions cleared:WordMap)->Unit = {
+  let names = all_types(definitions,cleared)
+  let order = sorted(names)
+  for i in 0..map_len(names) {
+    let t = map_key(names,word_get(order,i))
+    scratch {
+      let patterns = word_map()
+      if collect(definitions,cleared,patterns,t) then {
+        let keys = sorted(patterns)
+        print_bytes(t)
+        print_bytes(": ")
+        for j in 0..map_len(patterns) {
+          let pat = map_key(patterns,word_get(keys,j))
+          for k in 0..map_get(patterns,pat) {
+            if j>0 || k>0 then print_bytes(", ") else ()
+            print_bytes(pat)
+          }
+        }
+        print_line("")
+      } else ()
+    }
+  }
+}
+
+fn remember(types:WordMap,pat:Bytes,mode:usize)->Unit =
+  if map_get(types,pat)!=2 then map_put(types,pat,mode) else ()
+
+// Expand one outer group at a time. Splitting on top-level commas keeps
+// nested alternatives, escaped commas and character classes intact. An
+// entirely empty group is literal, e.g. the {} in "name.{}".
+fn expand_one(todo:WordMap,pat:Bytes)->Bool = {
+  let mut open = 0
+  let mut depth = 0
+  let mut i = 0
+  while i<pat.len decreases pat.len-i {
+    let c = pat[i]
+    if c==92 then { i=i+1 }
+    else if c==91 then { i=class_end(pat,i) }
+    else if c==123 then {
+      if depth==0 then { open=i } else ()
+      depth=depth+1
+    } else if c==125 && depth>0 then {
+      depth=depth-1
+      if depth==0 && skip_any(pat,open+1,",")<i then {
+        let mut start = open+1
+        let mut j = start
+        while j<=i decreases i+1-j {
+          let ch = pat[j]
+          if ch==92 then { j=j+1 }
+          else if ch==91 then { j=class_end(pat,j) }
+          else if ch==123 then { depth=depth+1 }
+          else if ch==125 && depth>0 then { depth=depth-1 }
+          else if depth==0 && (ch==44 || j==i) then {
+            if j>start then {
+              let first = join_bytes(pat[0..open],pat[start..j])
+              map_put(todo,join_bytes(first,pat[i+1..pat.len]),1)
+            } else ()
+            start=j+1
+          } else ()
+          j=j+1
+        }
+        return true
+      } else ()
+    } else ()
+    i=i+1
+  }
+  false
+}
+
+// Keep the original spelling in the listing, and expand only for matching.
+// No recursion: every pass through the worklist removes at least one group.
+pub fn add_type(types:WordMap,pat:Bytes,mode:usize)->Unit = {
+  if !contains(pat,123) then { return remember(types,pat,mode) } else ()
+  scratch {
+    let todo = word_map()
+    map_put(todo,pat,1)
+    let mut start = 0
+    for pass in 0..count_byte(pat,123)+1 {
+      let end = map_len(todo)
+      if start==end then { break } else ()
+      for i in start..end {
+        let item = map_key(todo,i)
+        if !expand_one(todo,item) then remember(types,item,mode) else ()
+      }
+      start=end
+    }
+  }
+}

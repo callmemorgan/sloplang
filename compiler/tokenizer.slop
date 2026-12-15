@@ -1,5 +1,5 @@
 // The caller knows the start. Each token carries its exclusive byte end.
-type Token = Name(usize) | Keyword(usize) | Integer(usize) | StringLit(usize)
+pub type Token = Name(usize) | Keyword(usize) | Integer(usize) | Real(usize) | StringLit(usize)
   | Operator(usize) | Punct(usize) | Space(usize) | Newline(usize)
   | Comment(usize) | Eof(usize) | Invalid(usize)
   | BadEscape(usize) | UnclosedString(usize)
@@ -12,7 +12,8 @@ fn keyword(w:Bytes)->Bool = w=="fn" || w=="type" || w=="let" || w=="mut" || w=="
  w=="if" || w=="then" || w=="else" || w=="match" || w=="while" || w=="for" ||
  w=="true" || w=="false" || w=="requires" || w=="ensures" ||
  w=="invariant" || w=="decreases" || w=="where" || w=="old" ||
- w=="out" || w=="pub" || w=="use" || w=="move"
+ w=="out" || w=="pub" || w=="use" || w=="move" ||
+ w=="return" || w=="break" || w=="continue"
 
 fn word(src:Bytes,i:usize)->Token = {
  let mut j=i+1
@@ -20,10 +21,28 @@ fn word(src:Bytes,i:usize)->Token = {
  if keyword(src[i..j]) then Keyword(j) else Name(j)
 }
 
+// Leave an incomplete exponent for the next token, including its marker.
+fn has_exponent(src:Bytes,i:usize)->Bool = contains("eE",src[i]) && i+1<src.len &&
+ (digit(src[i+1]) || (contains("+-",src[i+1]) && i+2<src.len && digit(src[i+2])))
+
+fn exponent(src:Bytes,i:usize)->Token = {
+ let mut j=if i+1<src.len && contains("+-",src[i+1]) then i+2 else i+1
+ while j<src.len && digit(src[j]) decreases src.len-j { j=j+1 }
+ Real(j)
+}
+
+fn fraction(src:Bytes,i:usize)->Token = {
+ let mut j=i+1
+ while j<src.len && digit(src[j]) decreases src.len-j { j=j+1 }
+ if j<src.len && has_exponent(src,j) then exponent(src,j) else Real(j)
+}
+
 fn number(src:Bytes,i:usize)->Token = {
  let mut j=i+1
  while j<src.len && digit(src[j]) decreases src.len-j { j=j+1 }
- Integer(j)
+ if j<src.len && contains(".",src[j]) && j+1<src.len && digit(src[j+1]) then fraction(src,j+1)
+ else if j<src.len && has_exponent(src,j) then exponent(src,j)
+ else Integer(j)
 }
 
 fn space(src:Bytes,i:usize)->Token = {
@@ -79,4 +98,4 @@ fn scan(src:Bytes,i:usize,c:u8)->Token = if letter(c) then word(src,i)
  else if contains("\"",c) then quoted(src,i)
  else symbol(src,i)
 
-fn next_token(src:Bytes,i:usize)->Token = if i>=src.len then Eof(src.len) else scan(src,i,src[i])
+pub fn next_token(src:Bytes,i:usize)->Token = if i>=src.len then Eof(src.len) else scan(src,i,src[i])

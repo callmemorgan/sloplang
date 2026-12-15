@@ -17,9 +17,9 @@ class OutlineChecks:
     @classmethod
     def setUpClass(cls):
         cls.work = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
-        cls.source = SOURCE.read_bytes() + OUTLINE.read_bytes()
         cls.exe = cls.work / "outline"
-        generated = subprocess.check_output(cls.compiler, input=cls.source, cwd=cls.work, timeout=10)
+        generated = subprocess.check_output([*cls.compiler, "--file", OUTLINE, "--root", ROOT],
+                                            cwd=cls.work, timeout=10)
         build_native(generated, cls.exe)
 
     def check_outline(self, source, output=b"", error=b""):
@@ -29,9 +29,14 @@ class OutlineChecks:
         self.assertEqual(result.stdout, output)
 
     def test_new_token_needs_a_match_arm(self):
-        changed = self.source.replace(b"type Token =", b"type Token = Extra(usize) |", 1)
-        self.assertNotEqual(changed, self.source)
-        result = subprocess.run(self.compiler, input=changed, cwd=self.work, capture_output=True, timeout=10)
+        source = SOURCE.read_bytes()
+        changed = source.replace(b"type Token =", b"type Token = Extra(usize) |", 1)
+        self.assertNotEqual(changed, source)
+        (self.work / "compiler").mkdir()
+        (self.work / "compiler/tokenizer.slop").write_bytes(changed)
+        shutil.copy(OUTLINE, self.work)
+        result = subprocess.run([*self.compiler, "--file", "outline.slop"], cwd=self.work,
+                                capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn(b"non-exhaustive match", result.stderr)
         self.assertEqual(result.stdout, b"")
@@ -59,7 +64,6 @@ class OutlineChecks:
             with self.subTest(file=path.name):
                 self.compare_parser(path.read_bytes())
         self.compare_parser(compiler_source().encode())
-        self.compare_parser(self.source)
 
     def test_comments_escapes_and_byte_offsets(self):
         # The first multibyte character crosses a 4 KiB input buffer boundary.

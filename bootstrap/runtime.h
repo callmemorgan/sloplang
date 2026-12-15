@@ -1,4 +1,15 @@
 // C11 primitives shared by the seed and native Slop programs.
+// Linux stat can fail with EOVERFLOW on a post-2038 file before Slop has a
+// chance to clamp its timestamp to usize. Set both widths before libc headers.
+#if defined(__linux__) && defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 4
+#ifndef _FILE_OFFSET_BITS
+#define _FILE_OFFSET_BITS 64
+#endif
+#if _FILE_OFFSET_BITS == 64 && !defined(_TIME_BITS)
+#define _TIME_BITS 64
+#endif
+#endif
+
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -8,11 +19,21 @@
 typedef struct { const uint8_t *data; size_t len; } Bytes;
 typedef struct { const char *kind; size_t end; } Token;
 
+// Set before starting workers, cleared after joining the last one. A fatal
+// error must never run global cleanup while another thread is using the data.
+static bool slop_workers_active;
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((cold, noinline))
+#endif
+static _Noreturn void slop_fail_check(const char *reason) {
+    fprintf(stderr, "bootstrap failure: %s\n", reason);
+    if (slop_workers_active) _Exit(2);
+    exit(2);
+}
+
 static inline void require(bool ok, const char *reason) {
-    if (!ok) {
-        fprintf(stderr, "bootstrap failure: %s\n", reason);
-        exit(2);
-    }
+    if (!ok) slop_fail_check(reason);
 }
 
 static inline size_t add(size_t a, size_t b) {
@@ -103,6 +124,14 @@ static inline Bytes read_stdin(size_t limit) {
 // decides whether its input is arbitrary bytes or must be well-formed UTF-8.
 static inline size_t utf8_error_range(Bytes source, size_t *end) {
     for (size_t i = 0; i < source.len;) {
+        // Read only complete words. memcpy permits unaligned slices.
+        while (source.len - i >= 8) {
+            uint64_t word;
+            memcpy(&word, source.data + i, sizeof word);
+            if (word & UINT64_C(0x8080808080808080)) break;
+            i += 8;
+        }
+        if (i == source.len) break;
         size_t start = i;
         uint8_t lead = source.data[i++];
         if (lead < 0x80) continue;
@@ -138,17 +167,128 @@ static inline void sl_report_error(Bytes message, size_t offset) {
             fprintf(stderr, " at byte %zu\n", offset) >= 0, "output error");
 }
 
+// One callback's standard output is a group. Publish it with one locked
+// write, or copy it into owner-provided storage for ordered publication.
+#define SLOP_OUTPUT_GROUPS 1
+typedef struct SlopSnapshot {
+    struct SlopSnapshot *next;
+    uint8_t data[];
+} SlopSnapshot;
+typedef struct {
+    uint8_t *data;
+    size_t len, cap;
+    bool active;
+    SlopSnapshot *snapshots;
+} SlopOutput;
+static _Thread_local SlopOutput slop_out;
+
+// A file visitor may read slices of several results until its output group
+// ends. Keep each address stable without touching the caller's arena.
+static inline uint8_t *slop_group_bytes(size_t n) {
+    static _Thread_local uint8_t empty;
+    if (!n) return &empty;
+    require(n <= PTRDIFF_MAX - sizeof(SlopSnapshot), "byte allocation too large");
+    SlopSnapshot *b = malloc(sizeof *b + n);
+    require(b != NULL, "out of memory");
+    b->next = slop_out.snapshots;
+    slop_out.snapshots = b;
+    return b->data;
+}
+
+static inline void slop_release_snapshots(void) {
+    while (slop_out.snapshots) {
+        SlopSnapshot *b = slop_out.snapshots;
+        slop_out.snapshots = b->next;
+        free(b);
+    }
+}
+
+// Count bytes accepted by stdout, including buffered writes. Workers
+// accumulate separately and publish their counts only after joining.
+// Never interrupt an unrelated print on a narrow target.
+typedef struct { size_t bytes; bool overflow; } SlopOutputCount;
+static SlopOutputCount slop_written;
+
+static inline void slop_account(SlopOutputCount *count, size_t n) {
+    if (n > SIZE_MAX - count->bytes) count->overflow = true;
+    else count->bytes += n;
+}
+
+static inline size_t sl_stdout_bytes(void) {
+    require(!slop_written.overflow, "stdout count exceeds usize");
+    return slop_written.bytes;
+}
+
+static inline void slop_output_begin(void) {
+    require(!slop_out.active, "nested output group");
+    slop_out.active = true;
+}
+
+static inline size_t slop_output_size(void) { return slop_out.len; }
+
+static inline void slop_output_finish(void *storage) {
+    if (storage) memcpy(storage, slop_out.data, slop_out.len);
+    else if (slop_out.len)
+        require(fwrite(slop_out.data, 1, slop_out.len, stdout) == slop_out.len, "output error");
+    slop_release_snapshots();
+    slop_out.active = false;
+    slop_out.len = 0;
+}
+
+static inline void slop_output_end(void) { slop_output_finish(NULL); }
+
+static inline void slop_output_release(void) {
+    slop_release_snapshots();
+    free(slop_out.data);
+    slop_out = (SlopOutput){0};
+}
+
 static inline void sl_print_bytes(Bytes text) {
-    require(fwrite(text.data, 1, text.len, stdout) == text.len, "output error");
+    if (!text.len) return;
+    if (!slop_out.active) {
+        require(fwrite(text.data, 1, text.len, stdout) == text.len, "output error");
+        slop_account(&slop_written, text.len);
+        return;
+    }
+    size_t end = add(slop_out.len, text.len);
+    if (end > slop_out.cap) {
+        size_t cap = slop_out.cap ? slop_out.cap : 4096;
+        while (cap < end) cap = add(cap, cap);
+        uint8_t *p = realloc(slop_out.data, cap);
+        require(p != NULL, "out of memory");
+        slop_out.cap = cap;
+        slop_out.data = p;
+    }
+    memcpy(slop_out.data + slop_out.len, text.data, text.len);
+    slop_out.len = end;
+}
+
+static inline void sl_write_byte(uint8_t c) {
+    if (slop_out.active) sl_print_bytes((Bytes){&c, 1});
+    else {
+        require(putchar(c) != EOF, "output error");
+        slop_account(&slop_written, 1);
+    }
+}
+
+static inline void sl_write_num(size_t n) {
+    uint8_t buf[3 * sizeof(size_t)];
+    size_t i = sizeof buf;
+    do {
+        buf[--i] = (uint8_t)('0' + n % 10);
+        n /= 10;
+    } while (n);
+    sl_print_bytes((Bytes){buf + i, sizeof buf - i});
 }
 
 static inline void sl_print_num(size_t n) {
-    require(printf("%zu\n", n) >= 0, "output error");
+    sl_write_num(n);
+    sl_write_byte('\n');
 }
 
 static inline void sl_print_line(Bytes text) {
     sl_print_bytes(text);
-    require(putchar('\n') != EOF, "output error");
+    sl_write_byte('\n');
 }
 
 // A buffered write may only fail when the program flushes its last bytes.
@@ -156,3 +296,25 @@ static inline int finish_program(size_t status) {
     require(fflush(stdout) == 0 && !ferror(stdout), "output error");
     return (int)(status % 256u);
 }
+
+// Marked only for a direct read under the matching immutable byte range.
+#ifdef SLOP_KEEP_CHECKS
+#define SL_AT_PROVEN(s,i) at((s),(i))
+#else
+#define SL_AT_PROVEN(s,i) ((s).data[(i)])
+#endif
+
+// In a counted range, the index is strictly less than a usize endpoint.
+#ifdef SLOP_KEEP_CHECKS
+#define SL_NEXT_PROVEN(a, b) add((a), (b))
+#else
+#define SL_NEXT_PROVEN(a, b) ((a) + (b))
+#endif
+
+// A module can export several constructors and functions even when its
+// importer only needs one of them. Keep warnings enabled for the bodies.
+#if defined(__GNUC__) || defined(__clang__)
+#define SL_LOCAL static inline __attribute__((unused))
+#else
+#define SL_LOCAL static inline
+#endif

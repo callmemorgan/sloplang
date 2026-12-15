@@ -1,0 +1,232 @@
+use apps.grep.events.{Events,Stats,events,begin_file,start_line,submatch,finish_line,end_file,summary}
+use apps.grep.query.{Query,Hit,for_text,next_hit,following}
+use apps.grep.search.{Search,search_decoded,line_text}
+
+// The serial driver owns one accumulator for the whole invocation. File
+// scopes keep no references in it, so their input can be released at once.
+pub type Totals = {started:usize,values:Words}
+
+pub fn totals()->Totals = Totals(monotonic_ms(),words(7))
+
+fn add_field(w:Words,i n:usize)->Unit = word_set(w,i,word_get(w,i)+n)
+
+fn record(t:Totals,s:Stats)->Unit = {
+  add_field(t.values,0,s.elapsed)
+  add_field(t.values,1,s.searches)
+  add_field(t.values,2,s.files)
+  add_field(t.values,3,s.searched)
+  add_field(t.values,4,s.printed)
+  add_field(t.values,5,s.lines)
+  add_field(t.values,6,s.matches)
+}
+
+pub fn finish_report(t:Totals,json:Bool)->Unit = {
+  let w=t.values
+  let s=Stats(word_get(w,0),word_get(w,1),word_get(w,2),word_get(w,3),
+    word_get(w,4),word_get(w,5),word_get(w,6))
+  summary(s,monotonic_ms()-t.started,json)
+}
+
+type Counts = {printed:Bool,searched:usize,lines:usize,matches:usize,limited:Bool}
+type Block = {stop:usize,height:usize,found:Bool,hits:usize,cursor:Hit}
+
+fn through(s:Bytes,start:usize,delim:u8)->usize = {
+  let end=find_byte(s,start,delim)
+  if end<s.len then end+1 else end
+}
+
+// Save the original search start too, since a replacement may refer to a
+// capture inside a lookaround. Each row reuses the previous row's storage.
+fn remember(w:Words,h:Hit)->Unit = {
+  word_push(w,h.start)
+  word_push(w,h.end)
+  word_push(w,h.from)
+}
+
+fn line_hits(w:Words,q:Query,body:Bytes,terminated store:Bool,stop:usize)->Block = {
+  word_truncate(w,0)
+  let first=next_hit(q,body,0)
+  let mut h=first
+  let mut hits=0
+  while h.found && (terminated || h.start<body.len) decreases body.len-h.start {
+    if store then remember(w,h) else ()
+    hits=hits+1
+    h=following(q,body,h)
+    if !h.found then { break } else ()
+  }
+  Block(stop,1,first.found,hits,h)
+}
+
+// Use the same matcher and zero-width progress rule as ordinary search.
+// A span can extend the block to cover several complete physical lines.
+// A later match starting on the last of those lines joins the same event.
+fn wide_hits(w:Words,q:Query,data:Bytes,start limit:usize,delim:u8,first:Hit,store:Bool)->Block = {
+  word_truncate(w,0)
+  let mut stop=through(data,start,delim)
+  let mut h=first
+  let mut hits=0
+  while h.found && h.start<stop && (q.invert || hits<limit) decreases data.len-h.start {
+    if store then remember(w,h) else ()
+    hits=hits+1
+    if h.end>stop then {
+      stop=if data[h.end-1]==delim then h.end else through(data,h.end,delim)
+    } else ()
+    h=following(q,data,h)
+    if !h.found then { break } else ()
+  }
+  let tail=if data[stop-1]==delim then 0 else 1
+  let height=count_byte(data[start..stop],delim)+tail
+  Block(stop,height,hits!=0,hits,h)
+}
+
+fn emit(e:Events,job:Search,q:Query,data body:Bytes,start stop n:usize,w:Words,context:Bool)->Unit = {
+  start_line(e,data[start..stop],if job.style.numbered then n else 0,start,context)
+  let base=if q.multiline then start else 0
+  for i in 0..word_len(w)/3 {
+    let p=i*3
+    let h=Hit(true,word_get(w,p),word_get(w,p+1),word_get(w,p+2))
+    submatch(e,q,job.style.format,body,h,base,i!=0)
+  }
+  finish_line(e)
+}
+
+// Walk backward only over previously unprinted leading context. The
+// separator option affects ordinary output but never creates JSON records.
+fn before(e:Events,job:Search,q:Query,data:Bytes,pos n last:usize,w:Words)->Unit = {
+  let delim=job.style.delim
+  let mut first=n
+  let mut start=pos
+  while first>last+1 && n-first<job.before decreases first {
+    let previous=rfind_byte(data,start-1,delim)
+    start=if previous==data.len then 0 else previous+1
+    first=first-1
+  }
+  for i in first..n {
+    let end=through(data,start,delim)
+    let body=line_text(job.style,data,start,end-1)
+    word_truncate(w,0)
+    if q.invert && !q.multiline then {
+      let block=line_hits(w,q,body,true,true,end)
+    } else ()
+    emit(e,job,q,data,body,start,end,i,w,true)
+    start=end
+  }
+}
+
+fn scan(e:Events,job:Search,data:Bytes,json stdin:Bool)->Counts = {
+  if job.max==0 then { return Counts(false,0,0,0,false) } else ()
+  let f=job.style
+  let q=for_text(job.q,data)
+  let show=!job.quiet && !job.names && !job.missing && !job.count
+  let pass=show && job.pass
+  let emit_json=json && show
+  let w=words(0)
+  let lead=words(0)
+  let mut h=if q.multiline then next_hit(q,data,0) else Hit(false,0,0,0)
+  let mut printed=false
+  let mut lines=0
+  let mut matches=0
+  let mut hits=0
+  let mut last=0
+  let mut match_end=0
+  let mut trailing=0
+  let mut pos=0
+  let mut n=1
+  while pos<data.len decreases data.len-pos {
+    let end=find_byte(data,pos,f.delim)
+    let stop=if end<data.len then end+1 else end
+    let body=if q.multiline then data else line_text(f,data,pos,end)
+    // A final NUL record is matched with a logical terminator even when
+    // the last NUL is absent. Its JSON lines field still uses the source.
+    let null_tail=f.delim==0 && end==data.len
+    let block=if q.multiline then wide_hits(w,q,data,pos,job.max-hits,f.delim,h,emit_json)
+      else line_hits(w,q,body,end<data.len || null_tail,emit_json,stop)
+    h=block.cursor
+    let take=block.found!=q.invert && (!pass || q.invert || hits<job.max || null_tail)
+    if emit_json && !printed && (take || pass) then {
+      begin_file(e)
+      printed=true
+    } else ()
+    if take then {
+      if emit_json && job.before>0 then before(e,job,q,data,pos,n,last,lead) else ()
+      if hits<job.max then {
+        hits=hits+(if q.multiline && !q.invert then block.hits else 1)
+        trailing=if show then job.after else 0
+      } else if trailing>0 then { trailing=trailing-1 } else ()
+      match_end=block.stop
+      lines=lines+block.height
+      matches=matches+block.hits
+      if emit_json then emit(e,job,q,data,body,pos,block.stop,n,w,false) else ()
+      last=n+block.height-1
+    } else if trailing>0 || pass then {
+      if q.multiline && q.invert then {
+        // A multiline exclusion can cover several context rows. Each
+        // physical row gets its own event and consumes one context slot.
+        let mut first=pos
+        for k in 0..block.height {
+          if !pass && trailing==0 then { break } else ()
+          let next=through(data,first,f.delim)
+          if emit_json then {
+            start_line(e,data[first..next],if f.numbered then n+k else 0,first,true)
+            finish_line(e)
+          } else ()
+          last=n+k
+          first=next
+          if trailing>0 then { trailing=trailing-1 } else ()
+        }
+      } else {
+        if !q.invert then word_truncate(w,0) else ()
+        if emit_json then emit(e,job,q,data,body,pos,block.stop,n,w,true) else ()
+        last=n+block.height-1
+        if trailing>0 then { trailing=trailing-1 } else ()
+      }
+    } else ()
+    pos=block.stop
+    n=n+block.height
+    if hits==job.max && trailing==0 && !pass then { break } else ()
+  }
+  // Context beyond a match limit is printed but does not advance the
+  // reported search endpoint. Inverted file searches and exhausted
+  // multiline iterators have already inspected the complete subject.
+  let exhausted=(q.invert && (!stdin || q.multiline)) || (q.multiline && !h.found)
+  let limited=hits==job.max && !pass && !exhausted
+  Counts(printed,if limited then match_end else data.len,lines,matches,limited)
+}
+
+// For a directory walk, stop before the first record containing a NUL.
+// JSON from an explicit binary file retains its original line bytes and
+// reports the first NUL separately from the last matching record.
+fn subject(data:Bytes,zero:usize,explicit:Bool)->Bytes = {
+  if zero==data.len || explicit then { return data } else ()
+  let cut=rfind_byte(data,zero,10)
+  if cut==data.len then "" else data[0..cut+1]
+}
+
+// Stats mode lets the existing renderer produce every ordinary byte.
+// In JSON mode the counted range includes begin and all result records,
+// stopping before the end record that contains the count itself.
+pub fn report(t:Totals,job:Search,path data:Bytes,explicit prior json:Bool)->Bool = {
+  let start=monotonic_ms()
+  let base=stdout_bytes()
+  let ordinary=if json then false else search_decoded(job,path,data,explicit,prior)
+  let zero=if job.text then data.len else find_byte(data,0,0)
+  let input=subject(data,zero,explicit || job.binary)
+  let e=events(if json then path else "")
+  let result=scan(e,job,input,json,path=="<stdin>")
+  let summary_mode=job.count || job.names || job.missing
+  let notice=!json && zero<data.len && (explicit || job.binary) && !summary_mode
+  let found=if notice then ordinary else result.lines!=0
+  let searched=if notice || (!result.limited && result.searched>zero) then zero else result.searched
+  let printed=if summary_mode then 0 else stdout_bytes()-base
+  let files=if found then 1 else 0
+  let stats=Stats(monotonic_ms()-start,1,files,searched,printed,
+    if notice then files else result.lines,if notice then files else result.matches)
+  if result.printed then {
+    // The end event describes a single printed file, even when passthru
+    // printed only context. The invocation summary counts true matches.
+    let file=Stats(stats.elapsed,1,1,stats.searched,stats.printed,stats.lines,stats.matches)
+    end_file(e,file,if zero==data.len then usize_max() else zero)
+  } else ()
+  record(t,stats)
+  if json then found else ordinary
+}

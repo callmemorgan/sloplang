@@ -1,0 +1,58 @@
+// Use a checked native word for short runs of digits on both 32- and
+// 64-bit targets. Every other spelling follows the binary64 parser.
+pub fn small_uint(s:Bytes)->usize !{} = {
+ if s.len==0 || s.len>9 then { return usize_max() } else ()
+ let mut n=0
+ for i in 0..s.len {
+  let c=s[i]
+  if c<48 || c>57 then { return usize_max() } else ()
+  n=n*10+(widen(c)-48)
+ }
+ n
+}
+
+pub fn read_number(s:Bytes)->f64 !{} = {
+ let n=small_uint(s)
+ if n==usize_max() then parse_real(s) else real(n)
+}
+
+pub fn numeric_text(s:Bytes)->Bool !{} = {
+ if small_uint(s)!=usize_max() then { return true } else ()
+ let end=real_end(s)
+ end!=0 && skip_any(s,end," \t\r\n")==s.len
+}
+
+// Codes 0, 1, 2 and 3 denote less, equal, greater and unordered.
+pub fn compare_num(x y:f64)->usize !{} =
+ if x<y then 0 else if x>y then 2 else if x==y then 1 else 3
+
+pub fn byte_code(x:f64)->usize !{} = {
+ if !real_finite(x) then { return 0 } else ()
+ let n=real_rem(real_trunc(x),real(256))
+ real_uint(if n<real(0) then n+real(256) else n)
+}
+
+pub fn append_num(buf:Buffer,n:usize)->Unit !{alloc,state} = {
+ if n>=10 then append_num(buf,n/10) else ()
+ buf_push(buf,narrow(48+n%10))
+}
+
+// AWK prints integral values without an exponent and uses six significant
+// digits for other ordinary values. Preserve the input spelling of fields
+// until an arithmetic operation converts them to numbers.
+pub fn scalar_text(v:f64)->Bytes !{alloc} = {
+ if v==real(0) then { return "0" } else ()
+ if !real_finite(v) then {
+  if v==v then { return if v<real(0) then "-inf" else "+inf" } else ()
+  return if real_hi(v)>=2147483648 then "-nan" else "+nan"
+ } else ()
+ if real_trunc(v)==v then {
+  if real_fits(v) then { return number_text(real_uint(v)) } else ()
+  return real_format(v,"g",30)
+ } else ()
+ real_format(v,"g",6)
+}
+
+pub fn append_number(buf:Buffer,v:f64)->Unit !{alloc,state} =
+ if real_fits(v) && real_trunc(v)==v then append_num(buf,real_uint(v))
+ else buf_append(buf,scalar_text(v))

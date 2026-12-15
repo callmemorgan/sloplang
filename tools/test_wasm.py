@@ -1,0 +1,300 @@
+"""Check target diagnostics always, plus real WASI modules with ZIG and Node."""
+
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from tools.wasm import ROOT, TARGET
+
+
+SLOPC = ROOT / "build/slopc"
+CLI = [sys.executable, "-m", "tools.wasm", "--compiler", SLOPC]
+ZIG = shutil.which(os.environ.get("ZIG", "zig"))
+NODE = shutil.which("node")
+
+
+class DriverTests(unittest.TestCase):
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.source = self.work / "example.slop"
+        self.output = self.work / "example.wasm"
+        self.output.write_bytes(b"previous build")
+        self.zig = self.work / "fake zig"
+        self.zig.write_text("#!/bin/sh\necho 'Zig should not run' >&2\nexit 77\n")
+        self.zig.chmod(0o755)
+
+    def invoke(self, source, status=1):
+        self.source.write_text(source)
+        result = subprocess.run([*CLI, self.source, "--zig", self.zig, "-o", self.output],
+                                cwd=ROOT, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, status, result.stderr)
+        self.assertEqual(result.stdout, b"")
+        self.assertNotIn(b"Traceback", result.stderr)
+        self.assertEqual(self.output.read_bytes(), b"previous build")
+        self.assertEqual(self.source.read_text(), source)
+        self.assertFalse(list(self.work.glob(".slop-wasm-*")))
+        return result.stderr
+
+    def test_unsupported_services_rejected_before_zig(self):
+        # The same source compiles for the host. Neither unused declarations
+        # nor a branch that happens not to run may leak unsupported services.
+        for decl in (
+            'fn f()->Bytes = read_file("-")', 'fn f()->Bytes = map_file("name")',
+            'fn f()->Bytes = read_prefix("name",4)', 'fn f()->Bytes = working_dir()',
+            'fn f()->PathTree = scan_tree(".",0,1)', 'type Item = {root:PathTree}',
+            'fn f(t:PathTree)->usize = tree_len(t)', 'fn f()->Bool = stdin_is_pipe()',
+            'fn f()->Bytes = if false then unpack("a") else "b"',
+            'fn f()->Bytes = pcre_error("[a-z]",false)',
+            'fn f()->Bool = stdout_is_tty()', 'fn f()->Bytes = env_value("SLOP_TEST")',
+            'fn f()->Unit !{env} = ()',
+            'fn visit(n:usize,p b:Bytes)->usize = n\nfn f()->usize = sum_files(".",0,1,0,visit)',
+            'fn f()->Unit !{fs} = ()', 'fn f()->Unit !{parallel} = ()',
+        ):
+            with self.subTest(decl=decl):
+                source = decl + "\nfn main()->Unit = ()"
+                host = subprocess.run([SLOPC], input=source.encode(), capture_output=True, timeout=10)
+                self.assertEqual(host.returncode, 0, host.stderr)
+                error = self.invoke(source)
+                self.assertIn(b"compile ", error)
+                self.assertIn(os.fsencode(self.source), error)
+                self.assertIn(b"wasm", error.lower())
+
+    def test_native_target_and_structured_rejection(self):
+        source = b'fn main()->Unit = print_line(read_file("input"))'
+
+        def slopc(*flags):
+            return subprocess.run([SLOPC, *flags], input=source, capture_output=True, timeout=10)
+
+        host = slopc("--target", "native")
+        self.assertEqual(host.returncode, 0, host.stderr)
+        self.assertEqual(host.stdout, slopc().stdout)
+        failure = slopc("--target", TARGET, "--json")
+        self.assertEqual((failure.returncode, failure.stdout), (1, b""))
+        error = json.loads(failure.stderr)
+        self.assertEqual(error["code"], "unsupported_target")
+        self.assertEqual(source[error["start"]:error["end"]], b"read_file")
+        for flags in (("--tree", "--target", TARGET), ("--target", TARGET, "--compiler"),
+                      ("--target", "bogus"), ("--target",), ("--target", "native", "--target", TARGET)):
+            with self.subTest(flags=flags):
+                result = slopc(*flags)
+                self.assertEqual((result.returncode, result.stdout), (2, b""))
+
+    def test_record_layout_uses_target_width(self):
+        # Thirty doublings of a 4-byte word would require a 4 GiB value.
+        source = "type R0 = {n:usize}\n" + "".join(
+            f"type R{i} = {{left:R{i-1},right:R{i-1}}}\n" for i in range(1, 31))
+        error = self.invoke(source + "fn main()->Unit = ()")
+        self.assertIn(b"record layout too large", error)
+
+    def test_transitive_import_error_names_its_file(self):
+        (self.work / "middle.slop").write_text("use disk.{load}\npub fn read()->Bytes = load()")
+        disk = self.work / "disk.slop"
+        disk.write_text('pub fn load()->Bytes = read_file("config")')
+        error = self.invoke("use middle.{read}\nfn main()->Unit = print_line(read())")
+        self.assertIn(os.fsencode(disk), error)
+        self.assertIn(b"wasm", error.lower())
+
+    def test_types_and_effects_checked_before_zig(self):
+        for source, reason in (
+            ("fn main()->usize = false", b"type mismatch"),
+            ("fn main()->Unit !{} = print_num(1)", b"missing effect"),
+            ("fn main()->Unit = print_num(", b"syntax "),
+        ):
+            with self.subTest(source=source):
+                self.assertIn(reason, self.invoke(source))
+
+    def test_failed_link_preserves_output(self):
+        for exit_code in (42, 0):
+            with self.subTest(exit_code=exit_code):
+                # Zig's last argument is its output path. A nominally
+                # successful linker still needs to produce a WASM header.
+                self.zig.write_text("#!/bin/sh\nfor name do :; done\n"
+                                    f'echo partial > "$name"\nexit {exit_code}\n')
+                self.invoke("fn main()->Unit = ()", status=exit_code or 2)
+
+    def test_no_source_overwrite(self):
+        source = "fn main()->Unit = ()"
+        self.source.write_text(source)
+        result = subprocess.run([*CLI, self.source, "--zig", self.zig, "-o", self.source],
+                                cwd=ROOT, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b"refusing", result.stderr)
+        self.assertEqual(self.source.read_text(), source)
+
+
+@unittest.skipUnless(ZIG and NODE, "set ZIG to a WASI-capable Zig and put Node on PATH")
+class WasmTests(unittest.TestCase):
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.wasm = self.work / "program with spaces.wasm"
+        self.native = self.work / "native"
+
+    def build(self, entry, root):
+        subprocess.run([*CLI, entry, "--root", root, "--zig", ZIG, "-o", self.wasm],
+                       cwd=ROOT, check=True, timeout=180)
+        generated = subprocess.check_output([SLOPC, "--file", entry, "--root", root], timeout=10)
+        cc = shlex.split(os.environ.get("CC", "cc"))
+        subprocess.run([*cc, "-std=c11", "-O2", "-pthread", "-I", ROOT / "bootstrap",
+                        "-x", "c", "-", "-lm", "-o", self.native], input=generated, check=True, timeout=60)
+        metadata = subprocess.check_output([NODE, "-e", """
+const m = new WebAssembly.Module(require("node:fs").readFileSync(process.argv[1]))
+console.log(JSON.stringify(WebAssembly.Module.imports(m)))
+""", self.wasm], timeout=10)
+        imports = json.loads(metadata)
+        self.assertTrue(all(i["module"] == "wasi_snapshot_preview1" for i in imports), imports)
+        self.imports = {i["name"] for i in imports}
+        self.assertFalse(any(n.startswith(("path_", "sock_")) for n in self.imports))
+
+    def build_source(self, source):
+        entry = self.work / "sample.slop"
+        entry.write_text(source)
+        self.build(entry, self.work)
+
+    def run_wasi(self, data=b"", *args):
+        # Provide no guest environment, preopened directories or Python runtime.
+        return subprocess.run([NODE, "--no-warnings", "-e", """
+const { WASI } = require("node:wasi")
+const wasi = new WASI({version:"preview1", returnOnExit:true, args:process.argv.slice(1)})
+const m = new WebAssembly.Module(require("node:fs").readFileSync(process.argv[1]))
+const instance = new WebAssembly.Instance(m, {wasi_snapshot_preview1:wasi.wasiImport})
+process.exitCode = wasi.start(instance)
+""", self.wasm, *args], cwd=self.work, input=data, capture_output=True, timeout=15)
+
+    def compare(self, data=b"", *args):
+        host = subprocess.run([self.native, *args], cwd=self.work, input=data, capture_output=True, timeout=10)
+        wasm = self.run_wasi(data, *args)
+        self.assertEqual((wasm.returncode, wasm.stdout, wasm.stderr),
+                         (host.returncode, host.stdout, host.stderr))
+        return wasm
+
+    def check_stream_imports(self):
+        self.assertIn("fd_read", self.imports)
+        self.assertIn("fd_write", self.imports)
+        self.assertNotIn("clock_time_get", self.imports)
+        self.assertNotIn("args_get", self.imports)
+
+    def check_stream(self, data, stdout, status=0, stderr=b""):
+        result = self.compare(data)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (status, stdout, stderr))
+
+    def test_outline_uses_real_imported_tokenizer(self):
+        self.build(ROOT / "tools/outline.slop", ROOT)
+        self.check_stream_imports()
+        for data in (b"", (ROOT / "examples/reply.slop").read_bytes(),
+                     (ROOT / "compiler/tokenizer.slop").read_bytes(),
+                     b"fn ok()->Unit = ()\r\n@", b"fn ok()->Unit = ()\n//\xff"):
+            with self.subTest(length=len(data)):
+                self.compare(data)
+
+    def test_examples(self):
+        for name in ("wc", "first_line", "hello", "reply", "overlap", "factorial"):
+            with self.subTest(name=name):
+                self.build(ROOT / "examples" / (name + ".slop"), ROOT)
+                self.assertNotIn("clock_time_get", self.imports)
+                if name not in ("wc", "first_line"):
+                    self.assertNotIn("fd_read", self.imports)
+                result = self.compare(b"one two\nthree\0\xff")
+                self.assertEqual((result.returncode, result.stderr), (0, b""))
+
+    def test_unhex_does_not_print_partial_results(self):
+        self.build(ROOT / "examples/unhex.slop", ROOT)
+        self.check_stream_imports()
+        self.check_stream(b"53\t6C 6f 70\r\n00 ff", b"Slop\0\xff")
+        self.check_stream(b"53 6!", b"", 1, b"invalid hex at byte 4\n")
+        self.check_stream(b"53 6 \n", b"", 1, b"invalid hex at byte 3\n")
+
+    def test_real_arithmetic_and_conversion(self):
+        self.build_source("""
+fn main(in src:[u8])->Unit !{io,alloc} = {
+  let x = parse_real(src)
+  print_line(real_text((x+1.25)*real(2)-5e-1))
+  print_line(real_text(real_rem(-x,2.0)))
+  print_line(real_text(real_pow(x,2.0)/2.0))
+  print_num(real_uint(x))
+}
+""")
+        self.check_stream_imports()
+        self.check_stream(b"3.5", b"9\n-1.5\n6.125\n3\n")
+
+    def test_pattern_recovers_from_invalid_regex(self):
+        (self.work / "std").mkdir()
+        shutil.copy(ROOT / "std/regex.slop", self.work / "std")
+        # libc supplies the exact error text. Require a nonempty reason on each target.
+        self.build_source("""
+use std.regex.{pattern}
+fn show(expr:Bytes)->Unit !{io,alloc} = match pattern(expr,true) {
+  Ok(p) => print_line(if regex_test(p,"STAR") then "yes" else "no"),
+  Err(reason) => err_line(if reason.len>0 then "bad pattern" else "empty reason")
+}
+fn main(in src:[u8])->Unit !{io,alloc} = {
+  show(src)
+  show("^st.r$")
+  show("moon")
+}
+""")
+        self.check_stream_imports()
+        self.check_stream(b"[", b"yes\nno\n", stderr=b"bad pattern\n")
+
+    def test_find_non_ascii_from_every_byte(self):
+        self.build_source("""
+fn main(in src:[u8])->Unit !{io,alloc} = {
+  for i in 0..src.len+1 {
+    print_num(find_non_ascii(src,i))
+    print_num(skip_range(src,i,1,127))
+  }
+}
+""")
+        self.check_stream_imports()
+        for data in (b"", b"\0" * 129, b"\x7f" * 128 + b"\x80" + b"x" * 32 + b"\xff" + b"a" * 8,
+                     b"abc\0\x80abc\0def"):
+            with self.subTest(length=len(data)):
+                n = len(data)
+                offsets = (next((j for j in range(i, n) if not lo <= data[j] <= 127), n)
+                           for i in range(n + 1) for lo in (0, 1))
+                self.check_stream(data, b"".join(b"%d\n" % offset for offset in offsets))
+
+    def test_checked_arithmetic_arguments_and_status(self):
+        self.build_source("""
+fn main(in src:[u8])->usize !{args,io,alloc} = {
+  if argc()==0 then print_num(usize_max())
+  else if arg(0)=="index" then write_byte(src[src.len])
+  else print_num(parse_num(arg(0))+1)
+  513
+}
+""")
+        bits = self.run_wasi()
+        self.assertEqual((bits.returncode, bits.stdout, bits.stderr), (1, b"4294967295\n", b""))
+        overflow = self.run_wasi(b"", "4294967295")
+        self.assertEqual((overflow.returncode, overflow.stdout), (2, b""))
+        self.assertIn(b"addition overflow", overflow.stderr)
+        self.assertEqual(self.compare(b"x", "index").returncode, 2)
+        self.assertEqual(self.compare(b"", "41").stdout, b"42\n")
+
+    def test_portable_services_and_lookalike_names(self):
+        self.build_source("""
+// read_file("data") and scan_tree(".",0,1) are just comments.
+fn tree_helper()->Bytes = "read_file"
+fn main()->Unit = {
+  let m = word_map()
+  map_add(m,tree_helper(),42)
+  let b = buffer()
+  buf_append(b,number_text(map_get(m,"read_file")))
+  if regex_test(regex_compile("^[0-9]+$",false),buf_bytes(b)) then buf_write(b) else ()
+  if glob_test("*.slop","file.slop",false) then write_byte(10) else ()
+}
+""")
+        self.assertEqual(self.compare().stdout, b"42\n")
+
+    def test_clock_requested_by_callee(self):
+        self.build_source("""
+fn now()->usize = monotonic_ms()
+fn main()->usize !{clock} = if now() <= now() && now()<60000 then 0 else 1
+""")
+        self.assertIn("clock_time_get", self.imports)
+        self.assertEqual(self.compare().returncode, 0)

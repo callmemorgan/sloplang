@@ -1,0 +1,541 @@
+"""Check the native Slop finder on local trees. No external finder is needed."""
+
+import hashlib
+import os
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+import time
+import unittest
+
+from tools.app_test import AppTests
+
+
+def git_index(records, version=2, width=20, extension=b""):
+    """Produce DIRC fixtures in memory, without Git or a working tree."""
+    data = bytearray(b"DIRC" + struct.pack(">II", version, len(records)))
+    previous = b""
+    for name, mode, stage in records:
+        name = os.fsencode(name)
+        flags = min(len(name), 4095) | (stage << 12)
+        if version == 3:
+            flags |= 0x4000
+        item = struct.pack(">10I", 0, 0, 0, 0, 0, 0, mode, 0, 0, 0)
+        item += b"\xaa" * width + struct.pack(">H", flags)
+        if version == 3:
+            item += b"\x40\x00"
+        if version == 4:
+            common = 0
+            while common < min(len(name), len(previous)) and previous[common] == name[common]:
+                common += 1
+            drop = len(previous) - common
+            encoded = [drop & 127]
+            while drop >= 128:
+                drop = (drop >> 7) - 1
+                encoded.append((drop & 127) | 128)
+            item += bytes(reversed(encoded)) + name[common:] + b"\0"
+        else:
+            item += name + b"\0"
+            item += b"\0" * (-len(item) % 8)
+        previous = name
+        data.extend(item)
+    data.extend(extension)
+    return bytes(data) + (hashlib.sha1(data) if width == 20 else hashlib.sha256(data)).digest()
+
+
+class FinderTests(AppTests):
+    name = "fd"
+
+    def setUp(self):
+        self.cwd = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.root = self.cwd / "tree"
+        self.root.mkdir()
+        self.env = os.environ.copy()
+        for key in ("TERM", "NO_COLOR", "CLICOLOR", "CLICOLOR_FORCE", "FORCE_COLOR"):
+            self.env.pop(key, None)
+
+    def put(self, name, data=b""):
+        path = self.root / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes(data)
+        return path
+
+    def run_finder(self, *args, status=0, error=False, env=None):
+        proc = subprocess.run([self.exe, *args], cwd=self.cwd, input=b"", capture_output=True,
+                              env=self.env | (env or {}), timeout=10)
+        self.assertEqual(proc.returncode, status, (args, proc.stderr))
+        self.assertEqual(bool(proc.stderr), error, (args, proc.stderr))
+        return proc.stdout
+
+    def check_lines(self, expected, *args):
+        data = self.run_finder(*args)
+        self.assertEqual(data.endswith(b"\n"), bool(expected))
+        self.assertCountEqual(data.splitlines(), [os.fsencode(s) for s in expected])
+
+    def test_color_first_match_options_and_nul(self):
+        self.put("pkg/DocDoc.txt")
+        raw = b"tree/pkg/DocDoc.txt"
+        hit = b"tree/pkg/\x1b[1;32mDoc\x1b[0mDoc.txt"
+        for flags in (("-calways",), ("-c", "always"), ("--color=always",),
+                      ("--color", "never", "--color", "always")):
+            self.assertEqual(self.run_finder(*flags, "doc", "tree"), hit + b"\n")
+        self.assertEqual(self.run_finder("-calways", "-0", "--and", "txt", "doc", "tree"), hit + b"\0")
+        self.assertEqual(self.run_finder("-calways", "-g", "*.txt", "tree"),
+                         b"tree/pkg/\x1b[1;32mDocDoc.txt\x1b[0m\n")
+        self.assertEqual(self.run_finder("-calways", "-F", ".", "tree"),
+                         b"tree/pkg/DocDoc\x1b[1;32m.\x1b[0mtxt\n")
+        self.assertEqual(self.run_finder("-calways", "-q", "doc", "tree"), b"")
+        for flags in (("-cnever", "doc"), ("-calways", "-cauto", "doc"), ("-calways", "^"),
+                      ("-calways", "--and", "txt", ""), ("-calways", "-e", "txt", "")):
+            self.assertEqual(self.run_finder("-tf", *flags, "tree"), raw + b"\n")
+        for flags in (("-c",), ("-c=always",), ("--color", "sometimes"), ("--color=",)):
+            self.assertEqual(self.run_finder(*flags, status=2, error=True), b"")
+
+    def test_color_is_independent_of_kind_and_tracks_deleted_paths(self):
+        self.put("Item.txt").chmod(0o755)
+        (self.root / "Item").mkdir()
+        (self.root / "Item-link").symlink_to("Item.txt")
+        os.mkfifo(self.root / "Item-pipe")
+        self.check_lines(["tree/\x1b[1;32mItem\x1b[0m" + suffix for suffix in (".txt", "/", "-link", "-pipe")],
+                         "-calways", "Item", "tree")
+        self.put(".git/index", git_index([("docs/Item-old.txt", 0o100644, 0)]))
+        self.assertEqual(self.run_finder("--tracked", "-calways", "Item", "tree"),
+                         b"tree/docs/\x1b[1;32mItem\x1b[0m-old.txt\n")
+
+    def test_full_path_color_only_on_visible_matches(self):
+        self.put("package/source.txt")
+        self.assertEqual(self.run_finder("-calways", "-p", "package/source", "./tree"),
+                         b"./tree/\x1b[1;32mpackage/source\x1b[0m.txt\n")
+        self.assertEqual(self.run_finder("-calways", "-C", "tree", "-0", "-p", "package/source"),
+                         b"./\x1b[1;32mpackage/source\x1b[0m.txt\0")
+        hidden = os.fsencode(self.root / "package")
+        self.check_lines(["tree/package/", "tree/package/source.txt"], "-calways", "-Fp", hidden, "tree")
+        visible = b"\x1b[1;32m" + hidden + b"\x1b[0m/"
+        self.check_lines([visible, visible + b"source.txt"], "-calways", "-Fpa", hidden, "tree")
+        self.assertEqual(self.run_finder("-calways", "-gp", "**/source.*", "tree"),
+                         b"tree/package/source.txt\n")
+
+    def test_color_preserves_path_bytes(self):
+        self.put("école")
+        self.assertEqual(self.run_finder("-calways", "^.", "tree"), "tree/\x1b[1;32mé\x1b[0mcole\n".encode())
+        self.put(os.fsdecode(b"bad\xff\n.txt"))
+        self.assertEqual(self.run_finder("-calways", "-0", "bad", "tree"),
+                         b"tree/\x1b[1;32mbad\x1b[0m\xff\n.txt\0")
+
+    def test_color_environment_on_pipes(self):
+        self.put("sun")
+        plain = b"tree/sun\n"
+        green = b"tree/\x1b[1;32msun\x1b[0m\n"
+        for env in ({}, {"TERM": "xterm"}, {"FORCE_COLOR": "0"}, {"CLICOLOR_FORCE": ""},
+                    {"NO_COLOR": "0", "FORCE_COLOR": "1"}):
+            self.assertEqual(self.run_finder("sun", "tree", env=env), plain)
+        for env in ({"FORCE_COLOR": "1"}, {"CLICOLOR_FORCE": "1", "TERM": "dumb"},
+                    {"CLICOLOR": "0", "FORCE_COLOR": "2"}):
+            self.assertEqual(self.run_finder("-cauto", "sun", "tree", env=env), green)
+            self.assertEqual(self.run_finder("-cnever", "sun", "tree", env=env), plain)
+        self.assertEqual(self.run_finder("-calways", "sun", "tree", env={"NO_COLOR": "1"}), green)
+
+    @unittest.skipUnless(hasattr(os, "openpty"), "requires a pseudo-terminal")
+    def test_auto_color_on_terminals(self):
+        import tty
+        self.put("sun")
+        plain = b"tree/sun\n"
+        green = b"tree/\x1b[1;32msun\x1b[0m\n"
+        for env, flags, expected in (
+            ({}, [], green), ({"TERM": "dumb"}, [], plain), ({"CLICOLOR": "0"}, ["-cauto"], plain),
+            ({"NO_COLOR": ""}, ["--color=auto"], green), ({"NO_COLOR": "1"}, [], plain),
+            ({"CLICOLOR_FORCE": "1"}, ["-cnever"], plain),
+        ):
+            with self.subTest(env=env, flags=flags):
+                master, slave = os.openpty()
+                try:
+                    tty.setraw(slave)
+                    os.set_blocking(master, False)
+                    proc = subprocess.run([self.exe, *flags, "sun", "tree"], cwd=self.cwd, input=b"",
+                                          stdout=slave, stderr=subprocess.PIPE, env=self.env | env, timeout=10)
+                    self.assertEqual((proc.returncode, proc.stderr), (0, b""))
+                    self.assertEqual(os.read(master, 4096), expected)
+                finally:
+                    os.close(slave)
+                    os.close(master)
+
+    def test_names_globs_and_fixed_strings(self):
+        self.put("src/ABC7.RS")
+        self.put("src/test.rs")
+        self.put("src/photo.JpG")
+        self.put("src/[Data] résumé.txt")
+        self.put("README")
+        self.check_lines(["tree/src/ABC7.RS"], r"[0-9]\.rs$", "tree")
+        self.check_lines(["tree/src/ABC7.RS"], r"(?i)abc\d\.rs$", "tree")
+        self.check_lines(["tree/src/ABC7.RS"], r"(?<number>[0-9])\.(?:rs|txt)$", "tree")
+        self.check_lines([], "-s", r"[0-9]\.rs$", "tree")
+        self.check_lines(["tree/src/ABC7.RS", "tree/src/test.rs"], "-e", ".rs", "", "tree")
+        self.check_lines(["tree/src/photo.JpG"], "-HIe", "jpg", "", "tree")
+        self.check_lines(["tree/src/[Data] résumé.txt"], "-Fi", "[data]", "tree")
+        self.check_lines(["tree/src/ABC7.RS", "tree/src/test.rs", "tree/src/photo.JpG"],
+                         "-g", "*.{rs,jpg}", "tree")
+        self.check_lines(["tree/src/test.rs"], "--and", "^t", "--and", "st", r"\.rs$", "tree")
+
+    def test_invalid_regex_fails_before_opening_any_root(self):
+        self.put("match.txt")
+        missing = "unopened-root-42"
+        for args, culprit in (
+            (("[", missing), b"'['"),
+            (("--and", "(", "match", missing, "tree"), b"--and '('"),
+            (("-q", "--and", "match", "--and", "(?i)[", "", "tree", missing), b"--and '(?i)['"),
+            (("--tracked", "--and", "[", "match", missing), b"--and '['"),
+            (("-C", missing, "--and=[", "match", "tree"), b"--and '['"),
+            (("--and", "[\ncontrol", "", "tree"), b"--and"),
+        ):
+            with self.subTest(args=args):
+                proc = subprocess.run([self.exe, *args], cwd=self.cwd, input=b"", capture_output=True,
+                                      env=self.env, timeout=10)
+                self.assertEqual((proc.returncode, proc.stdout), (2, b""))
+                self.assertIn(b"sfd: invalid regular expression", proc.stderr)
+                self.assertIn(culprit, proc.stderr)
+                self.assertNotIn(b"bootstrap failure", proc.stderr)
+                self.assertNotIn(os.fsencode(missing), proc.stderr)
+                self.assertEqual(len(proc.stderr.splitlines()), 1)
+
+    def test_non_regex_patterns_keep_their_syntax_with_and(self):
+        self.put("[a1.txt")
+        self.put("a2.txt")
+        self.check_lines(["tree/[a1.txt"], "-F", "--and", "[", ".txt", "tree")
+        self.check_lines(["tree/[a1.txt"], "-g", "--and", "*1.*", "*.txt", "tree")
+        self.check_lines(["tree/[a1.txt"], "--and", r"\d\.txt$", r"(?i)^\[a", "tree")
+
+    def test_depth_directory_and_implicit_root(self):
+        self.put("a/b/c")
+        self.put("file")
+        self.check_lines(["tree/"], "-d1")
+        self.check_lines(["./tree/"], "-d", "1", "", ".")
+        self.check_lines(["tree/a/b/"], "--exact-depth", "2", "-td", "", "tree")
+        self.check_lines(["tree/a/b/c"], "--min-depth=3", "", "tree")
+        self.check_lines([], "--max-depth", "0", "", "tree")
+        self.check_lines(["tree/a/", "tree/file"], "--prune", "", "tree")
+        self.check_lines(["tree/a/b/c", "tree/file"], "-tf", "", "tree")
+        self.check_lines(["tree/a/b/c", "tree/a/b/c"], "-tf", "", "tree/a", "tree/a")
+
+    def test_explicit_root_and_absolute_matching(self):
+        self.put("a/b/needle")
+        self.check_lines(["b/needle"], "-C", "tree/a", "-p", r"/tree/a/b/needle$")
+        self.check_lines(["./b/needle"], "-Ctree/a", "-tf", "", ".")
+        self.check_lines([self.root / "a/b/needle"], "-a", "-C", "tree", "needle", "a")
+        self.check_lines([self.root / "a/../a/b/needle"], "-a", "needle", "./tree/a/../a")
+        self.check_lines(["tree/a/b/needle"], "-gp", "**/a/*/needle", "tree")
+        self.check_lines(["tree/a/b/", "tree/a/b/needle"], "-gp", "**/a/**", "tree")
+        self.assertEqual(self.run_finder("a/b", status=1, error=True), b"")
+
+    def test_multiple_path_patterns_with_pruning(self):
+        for folder in ("North1", "North4", "South2"):
+            for name in ("APP7.log", "app9.txt", "debug.log"):
+                self.put(f"{folder}/store/{name}")
+        self.put("North1/old/store/APP7.log")
+        self.check_lines(["tree/North1/store/APP7.log"], "-pi", "-e", "log", "-E", "old",
+                         "--and", "/app", "--and", "/store/", "/north[1-3]/", "tree")
+        # An alternative ending at the basename can distinguish siblings.
+        self.check_lines(["tree/South2/store/app9.txt"], "-p", "app9|/absent/", "tree/South2")
+        self.put("box/other/box/tail")
+        self.check_lines(["tree/box/"], "--prune", "--and", "^b", "box", "tree")
+        self.assertEqual(self.run_finder("-qp", "--and", "/box/", "absent", "tree", status=1), b"")
+
+    def test_wildcard_suffixes_and_literal_case(self):
+        self.put("a/Report7.LOG")
+        self.put("a/ReportB.log")
+        self.put("a/Report5.cfg")
+        self.check_lines(["tree/a/Report7.LOG"], "-g", "*[0-9].log", "tree")
+        self.check_lines(["tree/a/ReportB.log"], "-igp", "**/a/*[!0-9].LOG", "tree")
+        self.check_lines([], "-gp", "*[0-9].log", "tree")
+        self.check_lines(["tree/a/Report5.cfg"], "-iF", "rEPORt5", "tree")
+        self.check_lines(["tree/a/Report7.LOG"], "-iF", "REPORT7", "tree")
+        self.check_lines(["tree/a/Report7.LOG"], "-p", r"/a/Report7\.LOG$", "tree")
+
+    def test_glob_prefix_before_size_preserves_ranges_case_and_links(self):
+        for name in ("Log-A4.CSV", "log-c7.csv", "log-d5.csv", "log-a3.csv"):
+            self.put("deep/nested/" + name, b"text")
+        self.put("deep/nested/log-b6.csv", b"too long")
+        (self.root / "alias").symlink_to("deep/nested")
+        (self.root / "log-a6.csv").symlink_to("deep/nested/log-c7.csv")
+        for workers in ("-j1", "-j4"):
+            opts = (workers, "-tf", "-S", "-4b", "-g")
+            self.check_lines(["tree/deep/nested/log-c7.csv"], *opts, "-s", "log-[a-c][4-8].csv", "tree")
+            self.check_lines(["tree/alias/Log-A4.CSV", "tree/alias/log-c7.csv"],
+                             *opts, "-i", "LOG-[A-C][4-8].csv", "tree/alias")
+            expected = ["tree/log-a6.csv"] + [
+                f"tree/{root}/{name}" for root in ("alias", "deep/nested") for name in ("Log-A4.CSV", "log-c7.csv")
+            ]
+            self.check_lines(expected, *opts, "-iL", "log-[a-c][4-8].csv", "tree")
+            self.check_lines(expected, *opts, "-iL", "--show-errors", "log-[a-c][4-8].csv", "tree")
+
+    def test_glob_prefix_keeps_escapes_alternatives_and_complex_classes(self):
+        for name in ("log-a7.csv", "log-d8.csv", "log-e9.csv", "log-[0].csv", "écho.csv", "other.csv"):
+            self.put("nested/" + name, b"x")
+        for glob, expected in (
+            ("log-?[7-8].csv", ["log-a7.csv", "log-d8.csv"]),
+            ("log-[!a-c][89].csv", ["log-d8.csv", "log-e9.csv"]),
+            (r"log-\[0\].csv", ["log-[0].csv"]),
+            ("{écho,other}.csv", ["écho.csv", "other.csv"]),
+            ("é*.csv", ["écho.csv"]),
+        ):
+            with self.subTest(glob=glob):
+                self.check_lines(["tree/nested/" + name for name in expected], "-S1b", "-g", glob, "tree")
+        self.check_lines(["tree/nested/log-d8.csv"], "-S1b", "-pg", "**/log-[b-d]?.csv", "tree")
+        self.assertEqual(self.run_finder("-S1b", "-g", "other*.csv", "missing", status=1, error=True), b"")
+
+    def test_non_ascii_fixed_strings_keep_literal_metacharacters(self):
+        self.put(r"résumé[1].*\E.txt")
+        self.put("résumé1.unsafe")
+        self.check_lines([r"tree/résumé[1].*\E.txt"], "-Fi", r"résumé[1].*\E", "tree")
+        self.check_lines([], "-Fs", r"RÉSUMÉ[1].*\E", "tree")
+        self.put(os.fsdecode(b"item-\xff.TXT"))
+        self.assertEqual(self.run_finder("-Fi", b"\xff.txt", "tree"), b"tree/item-\xff.TXT\n")
+
+    def test_optional_unicode_literal_folding_and_highlight(self):
+        # A statically linked build without PCRE2 retains its byte matcher.
+        self.put("µ")
+        self.put("μ")
+        if self.run_finder("-Fi", "µ", "tree") == "tree/µ\n".encode():
+            self.skipTest("Unicode folding unavailable in this build")
+        self.check_lines(["tree/µ", "tree/μ"], "-Fi", "µ", "tree")
+        self.put("directory/RÉSUMÉ[1].txt")
+        self.put("directory/résumé1.txt")
+        self.check_lines(["tree/directory/RÉSUMÉ[1].txt"], "-Fi", "résumé[1]", "tree")
+        self.check_lines(["tree/directory/RÉSUMÉ[1].txt"], "-Fi", "--and", "résumé", "[1]", "tree")
+        self.put("Knot")
+        self.assertEqual(self.run_finder("-calways", "Knot", "tree"), b"tree/\x1b[1;32mKnot\x1b[0m\n")
+
+    def test_nul_records_preserve_name_bytes(self):
+        path = b"tree/path [\xff]\nwith spaces.rs"
+        self.put(os.fsdecode(path[5:]))
+        self.assertEqual(self.run_finder("-0", "-g", "*.rs"), b"./" + path + b"\0")
+        self.assertEqual(self.run_finder("-0", "-tf", "", "tree"), path + b"\0")
+        self.assertEqual(self.run_finder("-0", "-tf", "--strip-cwd-prefix"), path + b"\0")
+        self.put("-leading-dash")
+        self.assertEqual(self.run_finder("-Ctree", "--", "-leading"), b"./-leading-dash\n")
+
+    def test_ignore_files_hidden_and_pruning(self):
+        (self.root / ".git").mkdir()
+        self.put(".gitignore", b"archive/\n*.bak\n")
+        self.put(".ignore", b"scratch/\n")
+        self.put(".fdignore", b"*.obj\n")
+        for name in ["archive/x", "scratch/x", ".private/x", "x.bak", "x.obj", "x.rs"]:
+            self.put(name)
+        self.check_lines(["tree/x.rs"], "-tf", "", "tree")
+        self.check_lines(["tree/x.rs", "tree/archive/x", "tree/x.bak"], "--no-ignore-vcs", "-tf", "", "tree")
+        self.check_lines(["tree/archive/x", "tree/scratch/x", "tree/x.bak", "tree/x.obj", "tree/x.rs"],
+                         "-I", "-tf", "", "tree")
+        self.check_lines(["tree/scratch/x"], "-I", "-E", "archive", "^x$", "tree")
+        self.check_lines(["tree/.private/x", "tree/scratch/x", "tree/archive/x"], "-u", "^x$", "tree")
+        self.check_lines(["tree/x.rs"], "-Itf", "-E", "*", "-E", "!*.rs", "", "tree")
+        self.check_lines([], "-Itf", "-E", "*", "-E", "!*.rs", "-E", "*", "", "tree")
+
+    def test_nested_repository_and_ancestor_rules(self):
+        (self.root / ".git").mkdir()
+        self.put(".gitignore", b"*.tmp\n")
+        self.put(".ignore", b"*.bin\n")
+        self.put(".fdignore", b"*.obj\n")
+        for folder in ("lib", "nested"):
+            for suffix in ("tmp", "bin", "obj", "txt"):
+                self.put(f"{folder}/item.{suffix}")
+        (self.root / "nested/.git").mkdir()
+        self.check_lines(["tree/lib/item.txt"], "-tf", "", "tree/lib")
+        # A repository boundary resets only the .gitignore rules.
+        self.check_lines(["tree/nested/item.txt", "tree/nested/item.tmp"], "-tf", "", "tree/nested")
+        self.check_lines(["tree/lib/item.txt", "tree/nested/item.txt", "tree/nested/item.tmp"],
+                         "-tf", "", "tree")
+
+    def test_local_excludes_and_recursive_ignore(self):
+        self.put(".git/info/exclude", b"local.txt\n")
+        self.put(".gitignore", b"src/**/debug.log\n")
+        self.put("local.txt")
+        self.put("src/debug.log")
+        self.put("src/a/b/debug.log")
+        self.put("src/a/b/report.log")
+        self.put("other/debug.log")
+        self.check_lines(["tree/src/a/b/report.log", "tree/other/debug.log"], "-tf", "", "tree")
+
+    def test_file_types_and_intersected_byte_ranges(self):
+        self.put("exec", b"abc").chmod(0o755)
+        self.put("data", b"test")
+        self.put("empty")
+        self.put("only-hidden/.keep")
+        (self.root / "vacant").mkdir()
+        self.put("large", b"." * 1024)
+        self.check_lines(["tree/exec"], "--type", "executable", "", "tree")
+        self.check_lines(["tree/empty", "tree/vacant/"], "-te", "", "tree")
+        self.check_lines(["tree/empty"], "-tf", "-te", "", "tree")
+        self.check_lines(["tree/vacant/"], "-td", "-te", "--exact-depth=1", "", "tree")
+        self.check_lines(["tree/exec", "tree/data"], "-S+3b", "--size=-4b", "", "tree")
+        self.check_lines(["tree/large"], "-S", "+1ki", "", "tree")
+        self.check_lines([], "-S+5b", "-S-4b", "", "tree")
+
+    def test_links_following_and_dangling_targets(self):
+        self.put("src/file", b"data").chmod(0o755)
+        (self.root / "alias").symlink_to("src")
+        (self.root / "link").symlink_to("src/file")
+        (self.root / "missing").symlink_to("absent")
+        self.check_lines(["tree/alias", "tree/link", "tree/missing"], "-tl", "", "tree")
+        self.check_lines(["tree/link"], "-tl", "-S", "8b", "", "tree")
+        self.check_lines(["tree/missing"], "-L", "-tl", "", "tree")
+        self.check_lines(["tree/src/file", "tree/alias/file", "tree/link"], "-Ltf", "", "tree")
+        self.check_lines(["tree/alias/file"], "-tf", "", "tree/alias")
+
+    def test_changed_at_a_strict_utc_boundary(self):
+        epoch = 1_577_836_800_000_000_000  # 2020-01-01 UTC
+        for name, offset in (("early", -1), ("at", 0), ("late", 1)):
+            os.utime(self.put(name), ns=(epoch + offset, epoch + offset))
+        self.check_lines(["tree/early"], "--changed-before", "2020-01-01", "", "tree")
+        self.check_lines(["tree/late"], "--changed-within=2020-01-01T01:00:00+01:00", "", "tree")
+        self.check_lines(["tree/at"], "--changed-before", "2020-01-01T00:00:00.000000001Z",
+                         "--changed-within", "2019-12-31T23:59:59.999999999z", "", "tree")
+        self.check_lines(["tree/early"], "--changed-before", "2019-12-31 16:00-0800", "", "tree")
+        self.check_lines([], "--changed-before", "2020-02-29", "--changed-within", "2020-03-01",
+                         "", "tree")
+
+    def test_relative_and_malformed_times(self):
+        now = time.time()
+        for name, age in (("recent", 3600), ("old", 5 * 86400)):
+            os.utime(self.put(name), (now - age, now - age))
+        for cutoff in ("2h", "2 hours", "1h30min", "3 days", "120m", "10000s"):
+            self.check_lines(["tree/recent"], "--changed-within", cutoff, "", "tree")
+        self.check_lines(["tree/old"], "--changed-before", "3d", "--changed-within", "1w", "", "tree")
+        self.check_lines(["tree/old"], "--changed-before", "1mo", "--changed-before", "1d", "", "tree")
+        for invalid in ("", "1", "yesterday", "2d?", "1.5h", "2020-04-31", "2019-02-29",
+                        "2000-02-29T01:30:60", "2020-01-01T00:00:00+24:01", "9" * 100 + "y"):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(self.run_finder("--changed-before", invalid, status=1, error=True), b"")
+        self.assertEqual(self.run_finder("--changed-within", status=2, error=True), b"")
+
+    def test_pre_epoch_file_seconds_are_clamped(self):
+        os.utime(self.put("old"), (-30, -30))
+        # The runtime represents file seconds as an unsigned, saturating usize.
+        self.check_lines([], "--changed-before", "1970-01-01", "", "tree")
+        self.check_lines(["tree/old"], "--changed-before", "1970-01-01T00:00:01Z", "", "tree")
+
+    def test_tracked_uses_the_index_and_preserves_unmerged_entries(self):
+        self.put("src/untracked.txt")
+        self.put(".gitignore", b"src/\n")
+        records = [(".hidden/file", 0o100644, 0), ("deleted", 0o100644, 0),
+                   ("link", 0o120000, 0), ("module", 0o160000, 0),
+                   ("src/old.txt", 0o100644, 0), ("src/same.txt", 0o100644, 1),
+                   ("src/same.txt", 0o100644, 2)]
+        self.put(".git/index", git_index(records))
+        self.check_lines(["tree/deleted", "tree/link", "tree/module/", "tree/src/old.txt",
+                          "tree/src/same.txt", "tree/src/same.txt"], "--tracked", "", "tree")
+        self.check_lines(["tree/.hidden/file"], "--tracked", "-H", "file", "tree")
+        self.check_lines(["tree/module/"], "--tracked", "-td", "", "tree")
+        self.check_lines(["tree/link"], "--tracked", "-tl", "", "tree")
+        self.check_lines(["tree/src/same.txt"] * 2, "--tracked", "--and", "^s", "-e", "txt",
+                         "--exact-depth", "2", "", "tree")
+        self.check_lines([], "--tracked", "-E", "src/", "-e", "txt", "", "tree")
+        self.assertEqual(self.run_finder("--tracked", "-C", "tree/src", "-0", "old"), b"./old.txt\0")
+        (self.cwd / "alias").symlink_to("tree/src")
+        self.check_lines(["alias/old.txt"], "--tracked", "old", "alias")
+        self.check_lines([self.root / "src/old.txt"], "--tracked", "-a", "-C", "alias", "old")
+
+    def test_tracked_real_metadata_is_optional(self):
+        self.put("bin/tool", b"ABC").chmod(0o755)
+        self.put("empty")
+        os.utime(self.root / "empty", (123456, 123456))
+        self.put(".git/index", git_index([("bin/tool", 0o100644, 0), ("empty", 0o100644, 0),
+                                          ("gone", 0o100755, 0)]))
+        self.check_lines(["tree/bin/tool"], "--tracked", "-tx", "", "tree")
+        self.check_lines(["tree/empty"], "--tracked", "-te", "", "tree")
+        self.check_lines(["tree/bin/tool"], "--tracked", "-S", "3b", "", "tree")
+        self.check_lines(["tree/empty"], "--tracked", "--changed-before", "2000-01-01", "", "tree")
+
+    def test_gitdir_and_index_encodings(self):
+        self.put(".git", b"gitdir: ../metadata\n")
+        meta = self.cwd / "metadata"
+        meta.mkdir()
+        records = [(b"code/a" + b"x" * 150, 0o100644, 0), (b"code/b\n\xff", 0o100644, 0)]
+        for version in (2, 3, 4):
+            for width in (20, 32):
+                with self.subTest(version=version, width=width):
+                    data = git_index(records, version, width, b"TREE\x00\x00\x00\x01x")
+                    (meta / "index").write_bytes(data)
+                    output = self.run_finder("--tracked", "-0", "", "tree")
+                    self.assertEqual(output, b"".join(b"tree/" + row[0] + b"\0" for row in records))
+
+    def test_tracked_rejects_unsafe_or_truncated_indexes_without_partial_output(self):
+        self.assertEqual(self.run_finder("--tracked", "", "tree", status=1, error=True), b"")
+        (self.root / ".git").mkdir()
+        self.check_lines([], "--tracked", "", "tree")
+        valid = [("a", 0o100644, 0), ("b", 0o100644, 0)]
+        plain = git_index(valid)
+        extended = git_index(valid, 3)
+        compressed = git_index(valid, 4)
+        broken = [b"", b"DIRC", b"DIRC" + struct.pack(">II", 2, 0xFFFFFFFF) + b"\0" * 20,
+                  plain[:-1], git_index(valid, extension=b"link\0\0\0\0"),
+                  plain[:72] + b"\x0f\xff" + plain[74:],
+                  extended[:74] + b"\x80" + extended[75:],
+                  compressed[:74] + b"\xff" + compressed[75:]]
+        for bad_name in ("../file", "/absolute", "a//b", ".git/config", "a/./b"):
+            broken.append(git_index([valid[0], (bad_name, 0o100644, 0)]))
+        for n, data in enumerate(broken):
+            with self.subTest(n=n):
+                self.put(".git/index", data)
+                self.assertEqual(self.run_finder("--tracked", "-H", "", "tree", status=1, error=True), b"")
+        (self.root / ".git/index").unlink()
+        os.mkfifo(self.root / ".git/index")
+        self.assertEqual(self.run_finder("--tracked", "", "tree", status=1, error=True), b"")
+
+    def test_directory_filters_preserve_exceptions_and_physical_emptiness(self):
+        self.put("drop-cache/target/file")
+        self.put("drop-keep/target/file")
+        self.put("app/drop-one/target/file")
+        self.put("app/deep/target/file")
+        self.put("app/target/.hidden")
+        (self.root / "app/vacant").mkdir()
+        expected = ["tree/app/deep/target/", "tree/app/target/"]
+        for workers in ("-j1", "-j4"):
+            self.check_lines(expected, workers, "-td", "-E", "drop-*", "target", "tree")
+            self.check_lines(expected + ["tree/drop-keep/target/"], workers, "-td", "-E", "drop-*/",
+                             "-E", "!drop-keep/", "target", "tree")
+            self.check_lines(expected + ["tree/app/drop-one/target/"], workers, "-td", "-E",
+                             "/drop-*", "target", "tree")
+            self.check_lines(["tree/app/vacant/"], workers, "-td", "-te", "-E", "drop-*", "", "tree")
+
+    def test_extension_and_metadata_filters_preserve_control_files_and_links(self):
+        (self.root / ".git").mkdir()
+        self.put(".gitignore", b"cache/\n")
+        self.put(".fdignore", b"skip.dat\n")
+        self.put(".ignore", b"*.tmp\n")
+        self.put("cache/hit.txt", b"1")
+        self.put("src/skip.dat", b"2")
+        self.put("src/no.tmp", b"3")
+        self.put("src/too-large.txt", b"12345")
+        os.utime(self.put("src/a.TXT", b"12"), (123456, 123456))
+        self.put("src/b.dat", b"123")
+        (self.root / "mirror").symlink_to("src")
+        (self.root / "linked.txt").symlink_to("src/a.TXT")
+        options = ("-tf", "-S", "-3b", "-e", "txt", "-e", "DAT", "-e", "tmp", ".", "tree")
+        for workers in ("-j1", "-j4"):
+            self.check_lines(["tree/src/a.TXT", "tree/src/b.dat"], workers, *options)
+            self.check_lines(["tree/src/a.TXT", "tree/src/b.dat", "tree/mirror/a.TXT",
+                              "tree/mirror/b.dat", "tree/linked.txt"], workers, "-L", *options)
+            self.check_lines(["tree/linked.txt"], workers, "-tl", "-S", "9b", "-e", "txt", "", "tree")
+            self.check_lines(["tree/mirror/a.TXT"], workers, "-e", "txt", "--changed-before",
+                             "2000-01-01", "", "tree/mirror")
+            fast = self.run_finder(workers, "-L", *options)
+            checked = self.run_finder(workers, "-L", "--show-errors", *options)
+            self.assertCountEqual(fast.splitlines(), checked.splitlines())
+
+    def test_status_limit_and_errors(self):
+        for i in range(5):
+            self.put(f"a/{i}.txt")
+        self.assertEqual(self.run_finder("-q", "txt", "tree"), b"")
+        self.assertEqual(self.run_finder("-q", "absent", "tree", status=1), b"")
+        self.assertEqual(self.run_finder("absent", "tree"), b"")
+        self.assertEqual(len(self.run_finder("--max-results=3", "-tf").splitlines()), 3)
+        self.assertEqual(len(self.run_finder("-1", "-tf").splitlines()), 1)
+        self.assertEqual(self.run_finder("", "missing", status=1, error=True), b"")
+        for args in [("-e",), ("-e", "-d1"), ("-t", "bad"), ("-S", "3"),
+                     ("-d", "1", "--exact-depth", "2"), ("--unknown",), ("[",)]:
+            with self.subTest(args=args):
+                self.assertEqual(self.run_finder(*args, status=2, error=True), b"")
+
+
+if __name__ == "__main__":
+    unittest.main()

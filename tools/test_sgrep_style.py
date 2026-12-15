@@ -1,0 +1,194 @@
+"""Exact output bytes for grep's styled, delimited, and decoded records."""
+
+import os
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+
+from tools.app_test import AppTests
+
+
+RESET = b"\x1b[0m"
+PATH = RESET + b"\x1b[35m"
+LINE = RESET + b"\x1b[32m"
+HIT = RESET + b"\x1b[1m\x1b[31m"
+
+
+def hit(text):
+    return HIT + text + RESET
+
+
+def number(n):
+    return LINE + str(n).encode() + RESET
+
+
+class GrepStyleTests(AppTests):
+    name = "grep"
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.root / "a").mkdir()
+        (self.root / "a/b").write_bytes(b"before\n catcat!\nafter\n")
+
+    def invoke(self, *args, data=b"", status=0):
+        proc = subprocess.run([self.exe, *args], cwd=self.root, input=data,
+                              capture_output=True, timeout=10)
+        self.assertEqual(proc.returncode, status, (args, proc.stderr, proc.stdout[:100]))
+        if status != 2:
+            self.assertEqual(proc.stderr, b"")
+        return proc.stdout
+
+    def require_multiline_engine(self):
+        # Probe the compiled target. A static musl build can lack PCRE2
+        # even when the host Python installation can load it.
+        probe = subprocess.run([self.exe, "-P", "ok"], cwd=self.root, input=b"ok\n",
+                               capture_output=True, timeout=5)
+        if (probe.returncode, probe.stdout, probe.stderr) == (2, b"", b"sgrep: PCRE2 unavailable\n"):
+            self.skipTest("multiline expressions need PCRE2 on the target")
+        self.assertEqual((probe.returncode, probe.stdout, probe.stderr), (0, b"ok\n", b""))
+
+    def test_fields_and_path_have_distinct_escaping_rules(self):
+        self.assertEqual(self.invoke("-HnbC1", "--column", "--field-context-separator", " ... ",
+                                     "--field-match-separator", "::", "--path-separator", r"\x7c",
+                                     "cat", "a/b"),
+                         b"a|b ... 1 ... 0 ... before\na|b::2::2::7:: catcat!\na|b ... 3 ... 16 ... after\n")
+        for sep in ("", r"\t", "·"):
+            with self.subTest(separator=sep):
+                fields = [b"<stdin>", b"1", b"0", b"cat\n"]
+                self.assertEqual(self.invoke("-Hnb", "--field-match-separator", sep, "cat", data=b"cat"),
+                                 sep.encode().join(fields))
+        self.assertEqual(self.invoke("-Hc", "--field-match-separator", "!", "cat", "a/b"), b"a/b:1\n")
+        self.assertEqual(self.invoke("--files", "--path-separator", r"\t", "a"), b"a\tb\n")
+        self.assertEqual(self.invoke("-0l", "--path-separator", r"\0", "cat", "a"), b"a\0b\0")
+        for sep in ("..", "·", r"\q", r"\x80"):
+            with self.subTest(separator=sep):
+                self.assertEqual(self.invoke("--path-separator", sep, "--files", "a", status=2), b"")
+
+    def test_heading_and_color_precedence(self):
+        heading = PATH + b"a/b" + RESET + b"\n"
+        body = number(2) + b": " + hit(b"catcat") + b"!\n"
+        self.assertEqual(self.invoke("--pretty", "-H", "cat", "a/b"), heading + body)
+        self.assertEqual(self.invoke("--color=never", "-pH", "cat", "a/b"), heading + body)
+        self.assertEqual(self.invoke("-pH", "--color=never", "cat", "a/b"), b"a/b\n2: catcat!\n")
+        self.assertEqual(self.invoke("--color=auto", "-Hn", "cat", "a/b"), b"a/b:2: catcat!\n")
+
+    def test_null_after_path_only_and_colors_per_field(self):
+        prefix = PATH + b"a/b" + RESET + b"\0" + number(2)
+        fields = [prefix, RESET + b"2" + RESET, RESET + b"7" + RESET, b" " + hit(b"catcat") + b"!\n"]
+        self.assertEqual(self.invoke("-H0nb", "--column", "--color=ansi", "--field-match-separator",
+                                     "::", "cat", "a/b"), b"::".join(fields))
+
+    def test_colored_occurrences_replacements_and_inverted_context(self):
+        path = PATH + b"a/b" + RESET
+        prefix = path + b":" + number(2) + b":"
+        self.assertEqual(self.invoke("--color=always", "--vimgrep", "cat", "a/b"),
+                         prefix + RESET + b"2" + RESET + b": " + hit(b"cat") + b"cat!\n" +
+                         prefix + RESET + b"5" + RESET + b": cat" + hit(b"cat") + b"!\n")
+        self.assertEqual(self.invoke("--color=always", "-HvnC1", "cat", "a/b"),
+                         path + b":" + number(1) + b":before\n" +
+                         path + b"-" + number(2) + b"- " + hit(b"catcat") + b"!\n" +
+                         path + b":" + number(3) + b":after\n")
+        for replacement, expected in (("[$0]", hit(b"[cat][cat]")), ("", b"")):
+            self.assertEqual(self.invoke("--color=always", "-r", replacement, "cat", data=b" catcat!"),
+                             b" " + expected + b"!\n")
+        self.assertEqual(self.invoke("--color=always", "-o", "cat", data=b"catcat"),
+                         (hit(b"cat") + b"\n") * 2)
+        self.assertEqual(self.invoke("--color=always", "^", data=b"x\n"), b"x\n")
+
+    def test_long_line_preview_and_omitted_counts(self):
+        data = b"  catcat!\n"
+        self.assertEqual(self.invoke("--color=always", "-M5", "--max-columns-preview", "cat", data=data),
+                         b"  " + hit(b"cat") + b" [... 1 more match]\n")
+        self.assertEqual(self.invoke("-M1", "cat", data=data), b"[Omitted long matching line]\n")
+        for opt in ("--color=always", "--stats"):
+            self.assertEqual(self.invoke(opt, "-M1", "cat", data=data).splitlines()[0],
+                             b"[Omitted long line with 2 matches]")
+
+    def test_multiline_highlights_close_before_each_line_break(self):
+        self.require_multiline_engine()
+        data = b"x cat\nmouse cat\nmouse!\n"
+        self.assertEqual(self.invoke("-U", "--color=always", r"cat\nmouse", data=data),
+                         b"x " + hit(b"cat") + b"\n" + hit(b"mouse") + b" " +
+                         hit(b"cat") + b"\n" + hit(b"mouse") + b"!\n")
+        self.assertEqual(self.invoke("-Um1", "--color=always", r"cat\nmouse", data=data),
+                         b"x " + hit(b"cat") + b"\n" + hit(b"mouse") + b" cat\n")
+
+    def test_multiline_width_applies_to_each_replacement_row(self):
+        self.require_multiline_engine()
+        data = b"cat\nmouse\n"
+        args = ("-U", "-r", "[$0]", r"cat\nmouse")
+        omitted = b"[Omitted long line with 1 matches]\n"
+        self.assertEqual(self.invoke("-M1", *args, data=data), omitted * 2)
+        self.assertEqual(self.invoke("-nbM5", *args, data=data), b"1:0:[cat\n2:5:" + omitted)
+        self.assertEqual(self.invoke("-onbM5", *args, data=data),
+                         b"1:0:[cat\n2:0:[Omitted long matching line]\n")
+
+    def test_wide_preview_preserves_replacement_offsets_and_colors(self):
+        self.require_multiline_engine()
+        data = b"x cat\nmouse cat\nmouse!\n"
+        self.assertEqual(self.invoke("-U", "-M3", "--color=always", "--max-columns-preview",
+                                     "-r", "[$0]", r"cat\nmouse", data=data),
+                         b"x " + hit(b"[") + b" [... 0 more matches]\n" +
+                         hit(b"mou") + b" [... 1 more match]\n" +
+                         hit(b"mou") + b" [... 0 more matches]\n")
+        for options in ((), ("-o",), ("-m1",)):
+            with self.subTest(options=options):
+                args = ("-Unb", "--column", "--color=always", *options, "-r", "$2\n\n$1", r"(cat)\n(mouse)")
+                self.assertEqual(self.invoke("-M80", "--max-columns-preview", *args, data=data),
+                                 self.invoke(*args, data=data))
+
+    def test_hyperlinks_wrap_colored_paths_and_use_display_separator(self):
+        opts = ("--hyperlink-format", "default", "--path-separator", "|")
+        label = PATH + b"a|b" + RESET
+        link = b"\x1b]8;;file://a|b\x1b\\" + label + b"\x1b]8;;\x1b\\"
+        self.assertEqual(self.invoke(*opts, "--color=always", "--files", "a"), link + b"\n")
+        self.assertEqual(self.invoke(*opts, "--color=always", "-Hc", "cat", "a/b"), link + b":1\n")
+        self.assertEqual(self.invoke(*opts, "--color=never", "-l", "cat", "a/b"), b"a|b\n")
+        self.assertEqual(self.invoke(*opts, "--color=always", "--hyperlink-format=none", "-l", "cat", "a/b"),
+                         label + b"\n")
+
+    def test_hyperlinks_skip_control_bytes_and_invalid_utf8(self):
+        opts = ("--hyperlink-format", "default", "--color=always", "-l")
+        for suffix in (b"\x07", b"\x1b", b"\x7f", b"\xc2\x9c", b"\xff"):
+            with self.subTest(suffix=suffix):
+                path = b"a/b" + suffix
+                (self.root / os.fsdecode(path)).write_bytes(b"cat\n")
+                self.assertEqual(self.invoke(*opts, "cat", path), PATH + path + RESET + b"\n")
+        self.assertEqual(self.invoke(*opts, "--path-separator", r"\x1b", "cat", "a/b"),
+                         PATH + b"a\x1bb" + RESET + b"\n")
+
+    def test_marked_stream_decodes_once_and_offsets_count_utf8_bytes(self):
+        text = "\ufeffcat\n😸\ncat"
+        for mark, encoding in ((b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be"),
+                               (b"\xef\xbb\xbf", "utf-8")):
+            with self.subTest(encoding=encoding):
+                data = mark + text.encode(encoding)
+                self.assertEqual(self.invoke("-nb", "cat", data=data),
+                                 b"1:0:\xef\xbb\xbfcat\n3:12:cat\n")
+        for tail in (b"\xef", b"\xef\xbb", b"\xfe", b"\xff"):
+            self.assertEqual(self.invoke("-Fa", "cat", data=tail + b"cat\n"), tail + b"cat\n")
+
+    def test_split_encoding_marks(self):
+        # Packet boundaries force short reads without relying on timing a pipe.
+        if not hasattr(socket, "SOCK_SEQPACKET"):
+            self.skipTest("no sequenced packet sockets")
+        for mark, encoding in ((b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be"),
+                               (b"\xef\xbb\xbf", "utf-8")):
+            try:
+                reader, writer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            except OSError as error:
+                self.skipTest(str(error))
+            with self.subTest(encoding=encoding), reader:
+                with writer:
+                    for byte in mark:
+                        writer.sendall(bytes([byte]))
+                    writer.sendall("cat\n".encode(encoding))
+                proc = subprocess.run([self.exe, "cat", "-"], cwd=self.root, stdin=reader,
+                                      capture_output=True, timeout=10)
+                self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, b"cat\n", b""))
+
+    def test_final_nul_terminates_one_binary_record(self):
+        self.assertEqual(self.invoke("-v", "cat", data=b"cat\0cat\0", status=1), b"")
+        self.assertEqual(self.invoke("-v", "cat", data=b"cat\0cat\0\n"),
+                         b'binary file matches (found "\\0" byte around offset 3)\n')

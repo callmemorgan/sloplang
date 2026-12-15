@@ -1,0 +1,46 @@
+// Escape control bytes in terminal views. The du and path-only modes
+// intentionally use the original bytes, including for -0.
+pub fn append_name(buf:Buffer,s:Bytes,json:Bool)->Unit = {
+  let hex="0123456789abcdef"
+  let mut i=0
+  let mut valid=utf8_error(s)
+  while i<s.len decreases s.len-i {
+    let next=if json then find_control(s,i,34,92) else find_control(s,i,127,127)
+    let stop=if next<valid then next else valid
+    buf_append(buf,s[i..stop])
+    i=stop
+    if i<s.len then {
+      let b=s[i]
+      if i==valid then {
+        buf_append(buf,"�")
+        valid=i+1+utf8_error(s[i+1..s.len])
+      } else if b==10 then buf_append(buf,"\\n")
+      else if b==13 then buf_append(buf,"\\r")
+      else if b==9 then buf_append(buf,"\\t")
+      else if json && b==8 then buf_append(buf,"\\b")
+      else if json && b==12 then buf_append(buf,"\\f")
+      else if b<32 || b==127 then {
+        let code=widen(b)
+        buf_append(buf,if json then "\\u00" else "\\x")
+        buf_push(buf,hex[code/16])
+        buf_push(buf,hex[code%16])
+      } else {
+        buf_push(buf,92)
+        buf_push(buf,b)
+      }
+      i=i+1
+    } else ()
+  }
+}
+
+pub fn quoted(buf:Buffer,s:Bytes)->Unit = {
+  buf_push(buf,34)
+  append_name(buf,s,true)
+  buf_push(buf,34)
+}
+
+pub fn label(s:Bytes)->Bytes = {
+  let buf=buffer()
+  append_name(buf,s,false)
+  buf_bytes(buf)
+}

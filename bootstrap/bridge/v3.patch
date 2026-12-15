@@ -1,0 +1,305 @@
+--- a/compiler.slop
++++ b/compiler.slop
+@@ -91,0 +92,29 @@
++  let outer=mark()
++  let exported=at("pub")
++  if exported then advance() else ()
++  if !exported && at("use") then import_names(outer)
++  else {
++   declaration()
++   if exported then finish(outer,"public") else ()
++  }
++ }
++ finish(m,"start")
++}
++
++fn import_names(mut self:Parser,m:Mark)->Unit = {
++ advance()
++ let path=mark()
++ identifier()
++ while at(".") && !ahead("{") decreases remaining() {
++  advance()
++  identifier()
++ }
++ finish(path,"path")
++ expect(".")
++ expect("{")
++ list("name",",")
++ expect("}")
++ finish(m,"use")
++}
++
++fn declaration(mut self:Parser)->Unit = {
+@@ -114,2 +142,0 @@
+- }
+- finish(m,"start")
+@@ -318,3 +345,9 @@
+-  while at("?") && !line_break() decreases remaining() {
+-   advance()
+-   finish(m,"try")
++  while (at("?") || at(".")) && !line_break() decreases remaining() {
++   if at(".") then {
++    advance()
++    identifier()
++    finish(m,"project")
++   } else {
++    advance()
++    finish(m,"try")
++   }
+@@ -456 +489,2 @@
+- } else if k=="match" then check_match(id,"Unit")
++ } else if k=="store" then error_at(id,"fields and slices are read-only")
++ else if k=="match" then check_match(id,"Unit")
+@@ -491,2 +525,3 @@
+- let skip=if given+1==count then 1 else 0
+- if skip==1 then {
++ let insert=count>0 && given==count-1
++ let skip=if insert then 1 else 0
++ if insert then {
+@@ -514 +549 @@
+-  if k!="length" then check(child(id,1),"usize") else ()
++  check(child(id,1),"usize")
+@@ -516 +551 @@
+-  note(id,if k=="length" then "usize" else if k=="index" then "u8" else "Bytes")
++  note(id,if k=="index" then "u8" else "Bytes")
+@@ -553 +588,2 @@
+- else if k=="variable" || k=="borrow_mut" || k=="index" || k=="slice" || k=="length" then check_local(id,k)
++ else if k=="variable" || k=="borrow_mut" || k=="index" || k=="slice" then check_local(id,k)
++ else if k=="length" || k=="field" || k=="project" then check_field(id,k=="project")
+@@ -597 +633,3 @@
+- provide("Unit","Bytes","print_line")
++ provide("Unit","Bytes","print_line print_bytes")
++ provide("usize","Bytes","utf8_error")
++ provide("Unit","Bytes,usize","report_error")
+@@ -607,3 +645,8 @@
+-  provide("usize","self in Compiler","root local_count")
+-  provide("Bytes","self in Compiler,usize","tag text type_of")
+-  provide("usize","self in Compiler,usize","arity")
++  provide("usize","self in Compiler","root local_count module_count record_limit")
++  provide("usize","self in Compiler,usize","number_of")
++  provide("Bytes","self in Compiler,usize","tag text type_of original local_name")
++  provide("usize","self in Compiler,usize","arity module_of module_root use_target source_start source_end")
++  provide("Bool","self in Compiler,usize","is_public")
++  provide("usize","self in Compiler,usize,Bytes,Bool","lookup")
++  provide("Unit","self mut Compiler,usize,Bytes,Bool,usize","add_binding")
++  provide("Unit","self mut Compiler,usize,usize","qualify note_number")
+@@ -611,0 +655,3 @@
++  provide("Unit","self mut Compiler,usize,usize,usize,Bytes,Bytes,Bytes,Bytes,Bytes,usize","problem")
++  provide("Unit","self mut Compiler,usize,Bool","set_receiver")
++  provide("Bool","self in Compiler,usize","uses_receiver")
+@@ -613,0 +660,4 @@
++  provide("Unit","self mut Compiler,Bytes","via")
++  provide("Unit","self mut Compiler","begin_reuse")
++  provide("Bytes","self in Compiler,usize","cached")
++  provide("Unit","self mut Compiler,usize","write_real")
+@@ -620 +670,3 @@
+-  provide("Bool","self in Compiler","compiler_mode")
++  provide("Bool","self in Compiler","compiler_mode wasm_mode index_mode")
++  provide("Unit","self mut Compiler,usize","section specialize")
++  provide("usize","self in Compiler,usize","relative_id")
+@@ -630 +682 @@
+- (compiler_mode() && (t=="Mark" || t=="Token")) || sum_id(t)!=0
++ (compiler_mode() && (t=="Mark" || t=="Token")) || type_id(t)!=0
+@@ -657,0 +710,6 @@
++ // Ordinary Bytes parameters and borrowed slices share a runtime layout.
++ // Only an explicit borrowed slice opts an entry point into reading stdin.
++ if header && !compiler_mode() && spelling(id,0)=="main" && arity(params)>0 then {
++  let group=child(params,0)
++  need(arity(params)==1 && tag(group)=="borrowed" && arity(group)==2,params,"expected main(in src:[u8])")
++ } else ()
+@@ -702 +760 @@
+-  need((result=="Unit" || result=="usize") && arg_count("main")==0,id,"expected fn main()->Unit or fn main()->usize")
++  need(result=="Unit" || result=="usize",id,"expected main returning Unit or usize")
+@@ -710,0 +769 @@
++  let header=pass==0
+@@ -713,2 +772,4 @@
+-   if !compiler_mode() && tag(id)=="tags" then {
+-    if pass==0 then sum_header(id) else ()
++   if tag(id)=="tags" then {
++    if header then sum_header(id) else ()
++   } else if tag(id)=="record" then {
++    if header then record_header(id) else ()
+@@ -717 +778 @@
+-    inspect(id,pass==0)
++    inspect(id,header)
+@@ -720 +781 @@
+-  if pass==0 then entry_point(program) else ()
++  if header then entry_point(program) else ()
+@@ -834,0 +896,5 @@
++   } else if key=="?" then {
++    // A scalar comparison already supplies the parentheses of an if or while.
++    let test=child(id,0)
++    if tag(test)=="compare" && type_of(child(test,0))!="Bytes" then operand(id,0)
++    else render(id,"($0)")
+@@ -865 +931 @@
+-   else if k=="length" then "v_$0.len"
++   else if k=="length" || k=="field" || k=="project" then field_format(id,k=="project")
+@@ -899 +965 @@
+- else if k=="branch" then render(id,"if ($0) {\n$1} else {\n$2}\n")
++ else if k=="branch" then render(id,"if $? {\n$1} else {\n$2}\n")
+@@ -903 +969 @@
+-  "while ($0) {\nsize_t before = $1;\n$*require($1 < before, \"loop measure did not decrease\");\n}\n")
++  "while $? {\nsize_t before = $1;\n$*require($1 < before, \"loop measure did not decrease\");\n}\n")
+@@ -990,2 +1056,3 @@
+-   if prototype && compiler_mode() then emit_variants(id) else ()
+-  } else if prototype && compiler_mode() && spelling(id,0)=="next_token" then ()
++   if prototype && compiler_mode() && i==0 then emit_variants(id) else ()
++  } else if tag(id)=="record" then ()
++  else if prototype && compiler_mode() && spelling(id,0)=="next_token" then ()
+@@ -1003,7 +1070,6 @@
+- if !compiler_mode() then {
+-  let file=root()
+-  for i in 0..arity(file) {
+-   let id=child(file,i)
+-   if tag(id)=="tags" then emit_sum(id) else ()
+-  }
+- } else ()
++ let file=root()
++ for i in (if compiler then 1 else 0)..arity(file) {
++  let id=child(file,i)
++  if tag(id)=="tags" then emit_sum(id) else ()
++ }
++ emit_records(file)
+@@ -1013,2 +1079,26 @@
+- else if result_type("main")=="Unit" then write("int main(void) { sl_main(); return 0; }\n")
+- else write("int main(void) { return (int)(sl_main() % 256u); }\n")
++ else if arg_count("main")==1 then {
++  write("#include \"program_input.h\"\nint main(void) { return ")
++  write(if result_type("main")=="Unit" then "run_input_unit" else "run_input_status")
++  write("(sl_main); }\n")
++ }
++ else if result_type("main")=="Unit" then write("int main(void) { sl_main(); return finish_program(0); }\n")
++ else write("int main(void) { return finish_program(sl_main()); }\n")
++}
++// A record type and its positional constructor share a name. Reuse the
++// ordinary call checker, including argument order and literal constraints.
++fn record_header(mut self:Compiler,d:usize)->Unit = {
++ let name=spelling(d,0)
++ need(nominal_name(name),d,"reserved type name")
++ need(type_id(name)==d,d,"duplicate type")
++ need(arity(d)>1,d,"record needs a field")
++ register(child(d,0),name,false)
++ for i in 1..arity(d) {
++  let f=child(d,i)
++  need(tag(f)=="field_decl" && arity(f)==2,f,"expected a plain record field")
++  for j in 1..i {
++   need(spelling(child(d,j),0)!=spelling(f,0),f,"duplicate field")
++  }
++  let t=spelling(f,1)
++  need(scalar(t) || type_id(t)!=0,child(f,1),"unsupported field type")
++  parameter(t)
++ }
+@@ -1016 +1106,82 @@
+-// Ordinary programs use nominal sums. Compiler mode keeps its private Token ABI.
++
++// The first projection on a local uses the original NAME leaf. Later
++// projections and fields on computed values take an expression as their base.
++fn check_field(mut self:Compiler,id:usize,nested:Bool)->Unit = {
++ let base=child(id,0)
++ if nested then check(base,"") else note(base,local_type(text(base)))
++ let t=type_of(base)
++ need(t!="",base,"unknown local")
++ let field=child(id,1)
++ if t=="Bytes" && text(field)=="len" then note(id,"usize")
++ else {
++  let d=type_id(t)
++  need(d!=0 && tag(d)=="record",field,"expected a record")
++  for i in 1..arity(d) {
++   let f=child(d,i)
++   if spelling(f,0)==text(field) then note(id,spelling(f,1)) else ()
++  }
++  need(type_of(id)!="",field,"unknown field")
++ }
++}
++
++fn field_format(in self:Compiler,id:usize,nested:Bool)->Bytes =
++ if type_of(child(id,0))=="Bytes" then (if nested then "($0).len" else "v_$0.len")
++ else if nested then "($0).f_$1" else "v_$0.f_$1"
++
++fn emit_record(mut self:Compiler,d:usize)->Unit = {
++ write("typedef struct {\n")
++ for i in 1..arity(d) {
++  let f=child(d,i)
++  write_type(spelling(f,1))
++  render(f," f_$0;\n")
++ }
++ render(d,"} ty_$0;\nstatic inline ty_$0 sl_$0(")
++ for i in 1..arity(d) {
++  let f=child(d,i)
++  if i>1 then write(", ") else ()
++  write_type(spelling(f,1))
++  render(f," v_$0")
++ }
++ render(d,") { return (ty_$0){")
++ for i in 1..arity(d) {
++  if i>1 then write(", ") else ()
++  render(child(d,i),"v_$0")
++ }
++ write("}; }\n")
++}
++
++fn ready_record(in self:Compiler,d:usize)->Bool = {
++ let mut ready=true
++ for i in 1..arity(d) {
++  let dependency=type_id(spelling(child(d,i),1))
++  if dependency!=0 && tag(dependency)=="record" && type_of(dependency)=="" then {
++   ready=false
++  } else ()
++ }
++ ready
++}
++
++// Emit a type only after all its by-value fields have complete layouts.
++// If a pass cannot make progress the remaining graph contains a cycle.
++fn emit_records(mut self:Compiler,file:usize)->Unit = {
++ let mut left=0
++ for i in 0..arity(file) {
++  if tag(child(file,i))=="record" then { left=left+1 } else ()
++ }
++ while left>0 decreases left {
++  let before=left
++  let mut blocked=file
++  for i in 0..arity(file) {
++   let d=child(file,i)
++   if tag(d)=="record" && type_of(d)=="" then {
++    if ready_record(d) then {
++     emit_record(d)
++     note(d,"emitted")
++     left=left-1
++    } else { blocked=d }
++   } else ()
++  }
++  need(left<before,blocked,"recursive record layout")
++ }
++}
++// In compiler mode only the leading Token uses the scanner's private C layout.
+@@ -1019 +1190,5 @@
+-fn sum_id(in self:Compiler,t:Bytes)->usize = {
++fn nominal_name(in self:Compiler,t:Bytes)->Bool =
++ t!="" && !scalar(t) && t!="Unit" && t!="Mark" && (t!="Token" || !compiler_mode()) &&
++ t!="Parser" && t!="Compiler"
++
++fn type_id(in self:Compiler,t:Bytes)->usize = {
+@@ -1021 +1196 @@
+- if !compiler_mode() then {
++ if nominal_name(t) then {
+@@ -1023 +1198 @@
+-  for i in 0..arity(file) {
++  for i in (if compiler_mode() then 1 else 0)..arity(file) {
+@@ -1025 +1200 @@
+-   if found==0 && tag(d)=="tags" && spelling(d,0)==t then { found=d } else ()
++   if found==0 && (tag(d)=="tags" || tag(d)=="record") && spelling(d,0)==t then { found=d } else ()
+@@ -1030,0 +1206,5 @@
++fn sum_id(in self:Compiler,t:Bytes)->usize = {
++ let d=type_id(t)
++ if d!=0 && tag(d)=="tags" then d else 0
++}
++
+@@ -1042,2 +1222,2 @@
+- need(!scalar(t) && t!="Unit" && t!="Mark" && t!="Token" && t!="Parser" && t!="Compiler",d,"reserved type name")
+- need(sum_id(t)==d,d,"duplicate type")
++ need(nominal_name(t),d,"reserved type name")
++ need(type_id(t)==d,d,"duplicate type")
+@@ -1087 +1267 @@
+- if !compiler_mode() && !scalar(t) && t!="Unit" then write("ty_") else ()
++ if type_id(t)!=0 then write("ty_") else ()

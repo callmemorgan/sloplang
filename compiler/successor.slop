@@ -1,0 +1,29 @@
+// A range body has i < stop <= usize.max. Mark the literal's private
+// NUMBER leaf, leaving the enclosing expressions' types intact.
+fn mark_next_pair(mut self:Compiler,cursor one:usize,index:Bytes)->Unit =
+ if tag(cursor)=="variable" && spelling(cursor,0)==index &&
+    tag(one)=="number" && spelling(one,0)=="1" then note_number(child(one,0),1)
+ else ()
+
+fn mark_next_body(mut self:Compiler,id:usize,index:Bytes)->Unit = {
+ if tag(id)=="add" then {
+  let left=child(id,0)
+  let right=child(id,1)
+  mark_next_pair(left,right,index)
+  mark_next_pair(right,left,index)
+ } else ()
+ for j in 0..arity(id) { mark_next_body(child(id,j),index) }
+}
+
+// The endpoints are evaluated outside the new index's scope. The
+// checker rejects shadowing, reassignment and mutable loans of the index.
+fn mark_successors(mut self:Compiler,id:usize)->Unit = {
+ let index=spelling(id,0)
+ for j in 3..arity(id) { mark_next_body(child(id,j),index) }
+}
+
+fn marked_one(in self:Compiler,id:usize)->Bool =
+ tag(id)=="number" && number_of(child(id,0))==1
+
+fn proven_next(in self:Compiler,id:usize)->Bool =
+ marked_one(child(id,0)) || marked_one(child(id,1))

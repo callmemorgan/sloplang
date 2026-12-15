@@ -14,6 +14,15 @@ from tools.diagnostics import Diagnostic, edit_error, locate, native
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_COMPILER = ROOT / "build/slopc"
+PARALLEL_FOLDS = {
+    "sum_chunks": ("Bytes,u8,usize", "fn(T,Bytes,usize)->usize", "usize"),
+    "probe_files": ("Bytes,usize,usize", "fn(T,Bytes,usize)->Bool,fn(T,Bytes,Bytes)->usize", "usize"),
+    "sum_files": ("Bytes,usize,usize", "fn(T,Bytes,Bytes)->usize", "usize"),
+    "sum_files_limited": ("Bytes,usize,usize,usize", "fn(T,Bytes,Bytes)->usize", "usize"),
+    "sum_files_joined": ("Bytes,usize,usize,Bytes", "fn(T,Bytes,Bytes)->usize", "usize"),
+    "scan_tree_if": ("Bytes,usize,usize", "fn(T,Bytes,usize)->Bool", "PathTree"),
+    "walk_files": ("Bytes,usize,usize,usize,Bytes", "fn(T,Bytes,usize)->Bool,fn(T,Bytes,Bytes)->usize", "usize"),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,13 +31,28 @@ class Node:
     start: int
     end: int
     children: tuple
+    public_start: int | None = None
 
     def text(self, data):
         return data[self.start:self.end].decode()
 
+    @property
+    def declaration_start(self):
+        return self.start if self.public_start is None else self.public_start
+
+    def definition(self, data):
+        return data[self.declaration_start:self.end].decode()
+
 
 def source(file):
     return compiler_source().encode() if file is None else Path(file).read_bytes()
+
+
+def module_path(root, path):
+    target = path.resolve(strict=True)
+    if not target.is_relative_to(root) or not target.is_file():
+        raise ValueError("expected a regular module file inside the source root")
+    return target
 
 
 def declarations(compiler, data):
@@ -39,10 +63,39 @@ def declarations(compiler, data):
         base = len(stack) - int(count)
         if event not in ("L", "N") or not 0 <= base <= len(stack) or not 0 <= int(lo) <= int(hi) <= len(data):
             raise ValueError("malformed syntax tree")
-        stack[base:] = [Node(kind, int(lo), int(hi), tuple(stack[base:]))]
+        if kind == "public":
+            # Keep fn/type offsets for tree consumers and preserve the full
+            # declaration for context and edit boundaries.
+            if int(count) != 1 or stack[base].kind not in ("function", "tags", "record", "callback"):
+                raise ValueError("malformed public declaration")
+            item = stack[base]
+            stack[base] = Node(item.kind, item.start, item.end, item.children, int(lo))
+        else:
+            stack[base:] = [Node(kind, int(lo), int(hi), tuple(stack[base:]))]
     if len(stack) != 1 or stack[0].kind != "start":
         raise ValueError("missing syntax tree")
     return stack[0].children
+
+
+def declaration_spans(compiler, data):
+    """Only the outer declarations and names, for edit isolation and errors."""
+    rows = json.loads(native(compiler, data, "--spans"))
+    if not isinstance(rows, list):
+        raise ValueError("invalid declaration spans")
+    previous, result = 0, []
+    for row in rows:
+        if (not isinstance(row, list) or len(row) != 6 or not isinstance(row[0], str)
+                or any(type(offset) is not int for offset in row[1:])):
+            raise ValueError("invalid declaration metadata")
+        kind, outer, start, end, lo, hi = row
+        if kind not in ("function", "record", "tags", "callback", "use"):
+            raise ValueError("unknown declaration kind")
+        if not previous <= outer <= start < lo < hi <= end <= len(data):
+            raise ValueError("invalid declaration bounds")
+        name = Node("NAME", lo, hi, ())
+        result.append(Node(kind, start, end, (name,), None if outer == start else outer))
+        previous = end
+    return result
 
 
 def separator(fn, data):
@@ -55,8 +108,62 @@ def separator(fn, data):
     raise ValueError("missing function body delimiter")
 
 
-def scoped_nodes(fn, data, constructors):
-    """Track names that can shadow a bare constructor, only within their scope."""
+def signature(node, data):
+    if node.kind == "function":
+        return data[node.declaration_start:separator(node, data)].decode().rstrip()
+    return node.definition(data)
+
+
+def type_names(node, data):
+    """Read named types in the interface, including nested payloads."""
+    if node.kind == "function":
+        i = 2 if node.children[1].kind == "generics" else 1
+        params, result = node.children[i:i + 2]
+        roots = [result, *(group.children[-1] for group in params.children)]
+    elif node.kind == "callback":
+        args, result = node.children[1:3]
+        roots = [*args.children, result]
+    else:
+        roots = [t for item in node.children[1:] if item.kind in ("field_decl", "variant")
+                 for t in item.children[1:]]
+    pending = list(reversed(roots))
+    while pending:
+        ref = pending.pop()
+        if ref.kind == "type_apply":
+            # Only the head of Result[T,E] is built in. Result on its own,
+            # even inside Result[Result,E], is an ordinary declaration.
+            first = 1 if ref.children[0].text(data) == "Result" else 0
+            pending.extend(reversed(ref.children[first:]))
+        else:
+            yield ref.text(data)
+
+
+def variants(node, data):
+    for case in node.children[1:]:
+        if case.kind == "variant":
+            yield case.children[0].text(data), case
+
+
+@dataclass(eq=False, slots=True)
+class Module:
+    path: Path
+    data: bytes
+    public: dict[str, Node]
+    imports: dict[str, Path]
+    uses: tuple[Node, ...]
+
+    def use_lines(self, needed):
+        for use in self.uses:
+            names = [item.text(self.data) for item in use.children[1:]]
+            selected = [name for name in names if name in needed]
+            if selected == names:
+                yield use.text(self.data)
+            elif selected:
+                yield f"use {use.children[0].text(self.data)}.{{{','.join(selected)}}}"
+
+
+def scoped_nodes(fn, data):
+    """Track local names that can shadow constructors and function values."""
     stack = [(fn, frozenset())]
     while stack:
         node, bound = stack.pop()
@@ -76,9 +183,7 @@ def scoped_nodes(fn, data, constructors):
             else:
                 continue
             for name in names:
-                spelling = name.text(data)
-                if spelling in constructors:
-                    bound = bound | {spelling}
+                bound = bound | {name.text(data)}
 
 
 class AmbiguousEdit(ValueError):
@@ -119,22 +224,75 @@ class Program:
     """An immutable source snapshot. Only the native compiler validates edits."""
 
     @classmethod
-    def load(cls, file=None, compiler=DEFAULT_COMPILER):
-        return cls(file, Path(compiler).resolve())
+    def load(cls, file=None, compiler=DEFAULT_COMPILER, root=None):
+        return cls(file, Path(compiler).resolve(), root)
 
-    def __init__(self, file, compiler):
+    def __init__(self, file, compiler, root=None):
+        if root is not None and file is None:
+            raise ValueError("--root requires --file")
         self.file, self.compiler = file, compiler
+        self.entry_path = None
         self.abi = BUILTINS if file is not None else BUILTINS | CURSOR | COMPILER
-        self.data = source(file)
-        self.snapshot = self.fingerprint(self.data)
+        self.modules = {}
+        if file is None:
+            self.flags = ["--compiler"]
+            self.data = source(None)
+        else:
+            entry = self.entry_input = Path(file).absolute()
+            self.root_path = entry.parent if root is None else Path(root).absolute()
+            self.flags = ["--file", entry, "--root", self.root_path, "--overlay-stdin"]
+            try:
+                self.root = self.root_path.resolve(strict=True)
+                self.entry_path = module_path(self.root, entry)
+                self.data = source(self.entry_path)
+            except (OSError, RuntimeError, ValueError):
+                native(compiler, b"", *self.flags)
+                raise
         try:
             self.declarations = declarations(compiler, self.data)
         except Diagnostic as error:
             raise Diagnostic(locate(error.fields, file, self.data, self.data)) from None
-        self.functions = {}
-        self.sums = {}
+        self.uses = tuple(node for node in self.declarations if node.kind == "use")
+        self.imported = set()
         self.constructors = {}
+        self.callbacks = set()
+        self.callback_slots = {}
+        if file is not None and (self.uses or root is not None):
+            try:
+                self.modules = self.module_inputs(entry)
+            except (OSError, RuntimeError, ValueError):
+                # The file driver can point to the offending import or file.
+                native(self.compiler, self.data, *self.flags)
+                raise
+            self.entry = self.modules[entry]
+            for name, path in self.entry.imports.items():
+                module = self.modules[path]
+                node = module.public.get(name)
+                if node is None:
+                    continue
+                self.imported.add(name)
+                if node.kind == "callback":
+                    self.callbacks.add(name)
+                elif node.kind == "function":
+                    self.collect_callbacks(node, module)
+                elif node.kind == "tags":
+                    for variant, _ in variants(node, module.data):
+                        self.constructors[variant] = name
+                        self.imported.add(variant)
+        elif self.uses:
+            self.imported.update(name.text(self.data) for use in self.uses for name in use.children[1:])
+        self.snapshot = self.fingerprint(self.data)
+        self.functions = {}
+        self.types = {}
+        self.records = {}
+        self.payloads = {}
         self.signatures = {}
+        if file is not None:
+            self.signatures["move"] = "move(ByteVec)->ByteVec // transfers ownership"
+            for name, (inputs, callback, result) in PARALLEL_FOLDS.items():
+                self.signatures[name] = f"{name}({inputs},T,{callback})->{result}"
+                trailing = ("accept", "visit") if name in ("walk_files", "probe_files") else ("visit",)
+                self.callback_slots[name] = (None,) * (inputs.count(",") + 2) + trailing
         for n, (args, result) in self.abi.items():
             receiver = "self:" if n in RECEIVERS else ""
             self.signatures[n] = f"{n}({receiver}{','.join(args)})->{result}"
@@ -144,19 +302,49 @@ class Program:
                 if name in self.functions:
                     raise ValueError(f"duplicate function {name}")
                 self.functions[name] = node
-                self.signatures[name] = self.data[node.start:separator(node, self.data)].decode().rstrip()
+                self.signatures[name] = signature(node, self.data)
+            elif node.kind == "record":
+                name = node.children[0].text(self.data)
+                self.types[name] = self.signatures[name] = node.definition(self.data)
+                self.records[name] = tuple(type_names(node, self.data))
+            elif node.kind == "callback":
+                name = node.children[0].text(self.data)
+                self.callbacks.add(name)
+                self.types[name] = node.definition(self.data)
+                self.payloads[name] = tuple(type_names(node, self.data))
             elif node.kind == "tags":
                 result = node.children[0].text(self.data)
                 # Only the compiler's private Token ABI uses compact constructor
                 # signatures. A regular sum needs all of its cases for coverage.
                 if file is not None or result != "Token":
-                    self.sums[result] = node.text(self.data)
-                for variant in node.children[1:]:
-                    if variant.kind == "variant":
-                        name = variant.children[0].text(self.data)
-                        if result in self.sums:
-                            self.constructors[name] = result
-                        self.signatures[name] = f"{variant.text(self.data)}->{result}"
+                    self.types[result] = node.definition(self.data)
+                    self.payloads[result] = tuple(type_names(node, self.data))
+                for name, variant in variants(node, self.data):
+                    if result in self.types:
+                        self.constructors[name] = result
+                    self.signatures[name] = f"{variant.text(self.data)}->{result}"
+        if self.callbacks:
+            for fn in self.functions.values():
+                self.collect_callbacks(fn)
+
+    def collect_callbacks(self, fn, module=None):
+        """Keep callback parameter names in their original argument positions."""
+        data = self.data if module is None else module.data
+        params = next(child for child in fn.children if child.kind == "params")
+        slots = []
+        for group in params.children:
+            ty = group.children[-1].text(data)
+            if module is None:
+                callback = ty in self.callbacks
+            else:
+                # An imported function can refer to an alias that is not
+                # itself imported into the entry file.
+                origin = self.modules[module.imports[ty]] if ty in module.imports else module
+                ref = origin.public.get(ty)
+                callback = ref is not None and ref.kind == "callback"
+            slots.extend(n.text(data) if callback else None for n in group.children[:-1])
+        if any(slots):
+            self.callback_slots[fn.children[0].text(data)] = tuple(slots)
 
     def names(self):
         return tuple(self.functions)
@@ -167,12 +355,31 @@ class Program:
         return self.functions[name]
 
     def references(self, name):
-        """Return direct calls and the sum types inspected by match arms."""
+        """Return syntactic calls and matched types, including calls under '?'.
+
+        Visible Ok and Err values might be shadowed by contextual Result
+        construction. Keep ambiguous references so no ordinary call is lost.
+        """
         calls = set()
         patterns = set()
-        for item, bound in scoped_nodes(self.function(name), self.data, self.constructors):
+        parameters = self.callback_slots.get(name, ())
+        for item, bound in scoped_nodes(self.function(name), self.data):
             if item.kind == "call":
-                calls.add(item.children[0].text(self.data))
+                callee = item.children[0].text(self.data)
+                if callee in parameters:
+                    continue  # Its type and effect row come from the enclosing signature.
+                if (self.file is not None and callee in ("Ok", "Err")
+                        and callee not in self.signatures and callee not in self.imported):
+                    continue
+                calls.add(callee)
+                slots = self.callback_slots.get(callee)
+                if slots and (callee not in PARALLEL_FOLDS or len(item.children) == len(slots) + 1):
+                    # Only a leading self can be implicit. Match from the right.
+                    for arg, callback in zip(reversed(item.children[1:]), reversed(slots)):
+                        if callback and arg.kind == "variable":
+                            value = arg.children[0].text(self.data)
+                            if value not in bound:
+                                calls.add(value)
             elif self.constructors and item.kind in ("arm", "variable"):
                 case = item.children[0].text(self.data)
                 if case in self.constructors:
@@ -184,12 +391,13 @@ class Program:
 
     def callers(self, name):
         """Find direct callers in declaration order, including recursive calls."""
-        if name not in self.signatures:
+        if name not in self.signatures and name not in self.imported:
             raise ValueError(f"unknown function {name}")
         return tuple(fn for fn in self.functions if name in self.references(fn)[0])
 
     def context(self, name):
-        self.function(name)
+        if name not in self.types and name not in self.imported:
+            self.function(name)
         return self.group_context((name,))
 
     def group_context(self, names):
@@ -198,60 +406,166 @@ class Program:
         dependencies = set()
         types = set()
         for name in dict.fromkeys(names):
-            if name not in self.signatures:
+            if name not in self.signatures and name not in self.imported and name not in self.types:
                 raise ValueError(f"unknown function {name}")
             if name in self.functions:
-                bodies[name] = self.functions[name].text(self.data)
+                bodies[name] = self.functions[name].definition(self.data)
                 calls, patterns = self.references(name)
                 dependencies.update(calls)
                 types.update(patterns)
             else:
                 dependencies.add(name)
-        # Include every case of a referenced union, even for an incomplete match.
-        if self.sums:
+        # Follow payloads and fields transitively, even in unfinished code
+        # with cyclic layouts. The native checker still rejects such layouts.
+        if self.types or self.imported:
             for dep in dependencies | bodies.keys():
                 if dep in self.constructors:
                     types.add(self.constructors[dep])
                 elif dep in self.functions:
-                    _, params, result, *_ = self.functions[dep].children
-                    types.add(result.text(self.data))
-                    types.update(g.children[-1].text(self.data) for g in params.children if g.children)
-            types.intersection_update(self.sums)
-        lines = [self.sums[t] for t in sorted(types)]
-        lines.extend(self.signatures.get(dep, f"? {dep}")
-                     for dep in sorted(dependencies - bodies.keys() - self.constructors.keys()))
+                    types.update(type_names(self.functions[dep], self.data))
+                elif dep in self.types:
+                    types.add(dep)
+            pending = list(types)
+            while pending:
+                parent = pending.pop()
+                for field in self.records.get(parent, self.payloads.get(parent, ())):
+                    if field not in types:
+                        types.add(field)
+                        pending.append(field)
+        lines = (self.module_context(types | dependencies) if self.modules else
+                 [use.text(self.data) for use in self.uses])
+        lines.extend(self.types[t] for t in sorted(types.intersection(self.types)))
+        signatures = dependencies.difference(bodies, self.constructors, self.imported,
+                                             self.types.keys() - self.functions.keys())
+        lines.extend(self.signatures.get(dep, f"? {dep}") for dep in sorted(signatures))
         lines.extend(bodies.values())
         return "\n".join(lines) + "\n"
+
+    def module_context(self, names):
+        """Resolve each public signature's types in its own module."""
+        selected, used = {}, {}
+        pending = [(self.entry, name) for name in names if name in self.entry.imports]
+        while pending:
+            owner, name = pending.pop()
+            origin = self.modules[owner.imports[name]] if name in owner.imports else owner
+            node = origin.public.get(name)
+            if node is None or (owner is not self.entry and node.kind == "function"):
+                continue
+            if origin is not owner:
+                used.setdefault(owner, set()).add(name)
+            if name not in selected.setdefault(origin, set()):
+                selected[origin].add(name)
+                pending.extend((origin, t) for t in type_names(node, origin.data))
+        if not selected:
+            return []
+        lines = []
+        for module in [*sorted(selected, key=lambda m: m.path), self.entry]:
+            lines.append(f"// {module.path.relative_to(self.root)}")
+            lines.extend(module.use_lines(used.get(module, ())))
+            for name, node in module.public.items():
+                if name in selected.get(module, ()):
+                    lines.append(signature(node, module.data))
+        return lines
 
     def body(self, name):
         fn = self.function(name)
         return self.data[separator(fn, self.data) + 1:fn.end].lstrip().decode()
+
+    def module_inputs(self, entry):
+        """Remember every import path, including aliases, for revision checks."""
+        files, indexed = {}, {}
+        pending = [(entry, frozenset())]
+        while pending:
+            path, parents = pending.pop()
+            target = module_path(self.root, path)
+            if target in parents:
+                raise ValueError("cyclic module import")
+            if target in indexed:
+                files[path] = indexed[target]
+                continue
+            if path == entry:
+                if target != self.entry_path:
+                    raise ValueError("stale entry path")
+                data, nodes = self.data, self.declarations
+            else:
+                data = target.read_bytes()
+                nodes = declarations(self.compiler, data)
+            public = {node.children[0].text(data): node for node in nodes if node.public_start is not None}
+            uses = tuple(node for node in nodes if node.kind == "use")
+            module = Module(target, data, public, {}, uses)
+            files[path] = indexed[target] = module
+            parents = parents | {target}
+            for use in uses:
+                parts = [part.text(data) for part in use.children[0].children]
+                dependency = self.root.joinpath(*parts).with_suffix(".slop")
+                for name in use.children[1:]:
+                    module.imports[name.text(data)] = dependency
+                pending.append((dependency, parents))
+        return files
 
     def fingerprint(self, data):
         digest = sha256(self.compiler.read_bytes())
         digest.update(json.dumps(self.abi, sort_keys=True).encode())
         digest.update(json.dumps(sorted(RECEIVERS.intersection(self.abi))).encode())
         digest.update(data)
+        if self.file is not None:
+            # Even with no imports, a revision belongs to one canonical
+            # entry and root. Use the same key for an explicit default root.
+            digest.update(bytes(self.root) + b"\0")
+            digest.update(bytes(self.entry_path) + b"\0" + sha256(data).digest())
+            for module in self.modules.values():
+                if module.path != self.entry_path:
+                    digest.update(bytes(module.path) + b"\0" + sha256(module.data).digest())
         return digest.digest()
 
     def revision(self, name):
         return sha256(self.snapshot + name.encode()).hexdigest()
 
+    def inputs_current(self):
+        if self.file is None:
+            return self.snapshot == self.fingerprint(source(None))
+        if self.root_path.resolve(strict=True) != self.root:
+            return False
+        if not self.modules:
+            if module_path(self.root, self.entry_input) != self.entry_path:
+                return False
+            return self.snapshot == self.fingerprint(source(self.entry_path))
+        # The snapshot includes the entry and every transitive dependency.
+        # Check the original paths before reading any new target.
+        for path, module in self.modules.items():
+            if module_path(self.root, path) != module.path or module.path.read_bytes() != module.data:
+                return False
+        return self.snapshot == self.fingerprint(self.data)
+
     def require_current(self, name, against):
-        if against is not None and (
-            against != self.revision(name) or self.snapshot != self.fingerprint(source(self.file))
-        ):
-            raise ValueError("stale context")
+        if against is None:
+            return
+        try:
+            if against == self.revision(name) and self.inputs_current():
+                return
+        except (OSError, RuntimeError, ValueError):
+            pass
+        raise ValueError("stale context")
 
     def check(self, name, body, against=None):
+        return self._check(name, body, against, lambda data: native(self.compiler, data, *self.flags))
+
+    def _check(self, name, body, against, compile_unit):
+        """Share edit isolation and diagnostic mapping across native checkers."""
         fn = self.function(name)
         self.require_current(name, against)
+        try:
+            return self._check_body(name, fn, body, compile_unit)
+        finally:
+            self.require_current(name, against)
+
+    def _check_body(self, name, fn, body, compile_unit):
         start = fn.end - len(self.body(name).encode())
         candidate = self.data[:start] + body.encode() + self.data[fn.end:]
         delta = len(candidate) - len(self.data)
         span = (start, fn.end + delta)
         try:
-            updated = declarations(self.compiler, candidate)
+            updated = declaration_spans(self.compiler, candidate)
         except Diagnostic as error:
             raise edit_error(error, self, candidate, name, fn, span, None) from None
         # An extra declaration, or a trailing comment hiding a sibling, is
@@ -259,16 +573,20 @@ class Program:
         if len(updated) != len(self.declarations):
             raise ValueError("declarations changed")
         for old, new in zip(self.declarations, updated):
+            shift = delta if old.start >= fn.end else 0
+            prior, current = old.children[0], new.children[0]
+            if new.kind != old.kind or (current.start, current.end) != (prior.start + shift, prior.end + shift):
+                raise ValueError("declarations changed")
             if old is fn:
-                if new.start != old.start or new.end > old.end + delta:
+                if (new.start != old.start or new.declaration_start != old.declaration_start
+                        or new.end < start or new.end > old.end + delta):
                     raise ValueError("edit escaped function body")
             else:
-                shift = delta if old.start >= fn.end else 0
-                if (new.start, new.end) != (old.start + shift, old.end + shift):
+                if (new.declaration_start != old.declaration_start + shift
+                        or (new.start, new.end) != (old.start + shift, old.end + shift)):
                     raise ValueError("declarations changed")
-        flags = ["--compiler"] if self.file is None else []
         try:
-            return native(self.compiler, candidate, *flags)
+            return compile_unit(candidate)
         except Diagnostic as error:
             raise edit_error(error, self, candidate, name, fn, span, updated) from None
 
@@ -283,10 +601,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("name")
     parser.add_argument("--file", type=Path, help="ordinary Slop program (default: compiler sources)")
+    parser.add_argument("--root", type=Path, help="module directory (default: --file's parent)")
     parser.add_argument("--compiler", type=Path, default=DEFAULT_COMPILER)
     parser.add_argument("--json", action="store_true", help="return structured diagnostics and revision metadata")
     edits = parser.add_mutually_exclusive_group()
-    edits.add_argument("--callers", action="store_true", help="list direct callers in source order")
+    edits.add_argument("--callers", action="store_true",
+                       help="list direct callers in source order. Visible Ok and Err values may "
+                            "include extra callers from built-in Result syntax")
     edits.add_argument("--with-callers", action="store_true", help="show the target and callers together")
     edits.add_argument("--body", help="check this replacement or read it from stdin with -")
     edits.add_argument("--replace", nargs=2, metavar=("OLD", "NEW"),
@@ -297,7 +618,7 @@ def main():
     parser.add_argument("--against", help="reject edits from a stale revision")
     args = parser.parse_args()
     try:
-        program = Program.load(args.file, args.compiler)
+        program = Program.load(args.file, args.compiler, args.root)
         if args.range:
             start, end, text = args.range
             program.check_range(args.name, int(start), int(end), text, args.against)

@@ -1,0 +1,144 @@
+// A record type and its positional constructor share a name. Reuse the
+// ordinary call checker, including argument order and literal constraints.
+fn record_header(mut self:Compiler,d:usize)->Unit = {
+ let name=spelling(d,0)
+ need(nominal_name(name),d,"reserved type name")
+ need(type_id(name)==d,d,"duplicate type")
+ need(arity(d)>1,d,"record needs a field")
+ register(child(d,0),name,false)
+ for i in 1..arity(d) {
+  let f=child(d,i)
+  need(tag(f)=="field_decl" && arity(f)==2,f,"expected a plain record field")
+  for j in 1..i {
+   need(spelling(child(d,j),0)!=spelling(f,0),f,"duplicate field")
+  }
+  let t=spelling(f,1)
+  if wasm_mode() && host_type(t) then unavailable(child(f,1)) else ()
+  let dep=type_id(t)
+  need(scalar(t) || resource(t) || (dep!=0 && tag(dep)!="callback" && !owner_result(t)),child(f,1),"unsupported field type")
+  note_number(f,dep)
+  parameter(t)
+ }
+}
+
+// The first projection on a local uses the original NAME leaf. Later
+// projections and fields on computed values take an expression as their base.
+fn check_field(mut self:Compiler,id:usize,nested:Bool)->Unit = {
+ let base=child(id,0)
+ if nested then {
+  let view=tag(base)=="variable" && local_type(spelling(base,0))=="ByteView"
+  check(base,if view then "ByteView" else "")
+ } else note(base,local_type(text(base)))
+ let t=type_of(base)
+ need(t!="",base,"unknown local")
+ let field=child(id,1)
+ if (t=="Bytes" || t=="ByteView") && text(field)=="len" then note(id,"usize")
+ else {
+  let d=type_id(t)
+  need(d!=0 && tag(d)=="record",field,"expected a record")
+  for i in 1..arity(d) {
+   let f=child(d,i)
+   if spelling(f,0)==text(field) then note(id,spelling(f,1)) else ()
+  }
+  need(type_of(id)!="",field,"unknown field")
+ }
+}
+
+fn field_format(in self:Compiler,id:usize,nested:Bool)->Bytes =
+ if type_of(child(id,0))=="Bytes" || type_of(child(id,0))=="ByteView" then (if nested then "($0).len" else "v_$0.len")
+ else if nested then "($0).f_$1" else "v_$0.f_$1"
+
+fn emit_record(mut self:Compiler,d:usize)->Unit = {
+ write("typedef struct {\n")
+ for i in 1..arity(d) {
+  let f=child(d,i)
+  write_type(spelling(f,1))
+  render(f," f_$0;\n")
+ }
+ render(d,"} ty_$0;\nSL_LOCAL ty_$0 sl_$0(")
+ for i in 1..arity(d) {
+  let f=child(d,i)
+  if i>1 then write(", ") else ()
+  write_type(spelling(f,1))
+  render(f," v_$0")
+ }
+ render(d,") { return (ty_$0){")
+ for i in 1..arity(d) {
+  if i>1 then write(", ") else ()
+  render(child(d,i),"v_$0")
+ }
+ write("}; }\n")
+}
+
+// An applied type may appear inside another application. Its node owns
+// its own layout, so never reuse that node to store an incoming edge.
+fn dependency_of(in self:Compiler,d i:usize)->usize =
+ if tag(d)=="type_apply" then type_id(spelling(d,i)) else number_of(child(d,i))
+
+fn blocked_by(in self:Compiler,d:usize)->usize = {
+ let mut blocked=0
+ for i in 1..arity(d) {
+  let dependency=dependency_of(d,i)
+  if dependency!=0 && number_of(dependency)==0 then {
+   blocked=dependency
+  } else ()
+ }
+ blocked
+}
+
+// Conservative upper bound in target words. Records sum their fields.
+// A union needs its largest payload (at least one word) and a tag.
+fn measure_layout(mut self:Compiler,d:usize)->Unit = {
+ let record=tag(d)=="record"
+ let mut words=0
+ let mut shared=true
+ for i in 1..arity(d) {
+  let dep=dependency_of(d,i)
+  let t=member_type(d,i)
+  if !shareable(t,dep) then { shared=false } else ()
+  // Allow room for binary64 alignment on 32-bit targets.
+  let size=if dep!=0 then number_of(dep) else if t=="f64" || t=="FileMapping" then 4
+   else if t=="Bytes" then 2 else if t=="ByteVec" then 3 else 1
+  if record then {
+   need(size<=record_limit()-words,child(d,i),"record layout too large")
+   words=words+size
+  } else if size>words then { words=size } else ()
+ }
+ if !record then {
+  need(words<record_limit(),d,"union layout too large")
+  words=words+1
+ } else ()
+ note_number(d,words)
+ if !shared then note_number(child(d,0),1) else ()
+}
+
+// Emit a type only after all its by-value fields have complete layouts.
+// If a pass cannot make progress the remaining graph contains a cycle.
+fn emit_layouts(mut self:Compiler,file:usize)->Unit = {
+ let start=if compiler_mode() then 1 else 0
+ let mut left=0
+ for i in start..arity(file) {
+  let k=tag(child(file,i))
+  if k!="function" && k!="callback" then { left=left+1 } else ()
+ }
+ while left>0 decreases left {
+  let before=left
+  let mut blocked=file
+  for i in start..arity(file) {
+   let d=child(file,i)
+   if tag(d)!="function" && tag(d)!="callback" && number_of(d)==0 then {
+    if blocked_by(d)==0 then {
+     measure_layout(d)
+     if tag(d)=="record" then emit_record(d) else emit_sum(d)
+     left=left-1
+    } else { blocked=d }
+   } else ()
+  }
+  if left==before then {
+   // A dependent can be blocked without being recursive. Following one
+   // pending edge per remaining type reaches an actual cycle member.
+   for step in 0..left { blocked=blocked_by(blocked) }
+   error_at(blocked,if tag(blocked)=="record" then "recursive record layout" else "recursive union layout")
+  } else ()
+ }
+}

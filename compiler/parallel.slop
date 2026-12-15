@@ -1,0 +1,111 @@
+// One immutable context per fold, shared across the lifetime of its workers.
+// By-value record layouts are visited in dependency order. The name of a
+// record is marked when any field can reach a mutable runtime resource.
+fn shareable(in self:Compiler,t:Bytes,d:usize)->Bool =
+ if scoped_type(t) then false else if resource(t) then t=="Pattern"
+ else d==0 || number_of(child(d,0))==0
+
+fn function_id(in self:Compiler,name:Bytes)->usize = {
+ let program=root()
+ let mut result=0
+ for i in 0..arity(program) {
+  let d=child(program,i)
+  if result==0 && tag(d)=="function" && spelling(d,0)==name then { result=d } else ()
+ }
+ result
+}
+
+fn parallel_fold(n:Bytes)->Bool =
+ n=="sum_chunks" || n=="sum_files" || n=="sum_files_limited" || n=="sum_files_joined" ||
+ n=="scan_tree_if" || n=="walk_files" || n=="probe_files"
+
+// A chunk fold needs only alloc and parallel. File walks add fs.
+fn fold_effects(n:Bytes)->usize = if n=="sum_chunks" then 68 else 70
+
+// The worker argument is a named function. It receives all three arguments,
+// even if its first one is named self. Worker effects are checked separately.
+fn check_worker(mut self:Compiler,visitor site:usize,filter:Bool)->Unit = {
+ need(tag(visitor)=="variable" && local_type(spelling(visitor,0))=="",visitor,"expected a named visitor function")
+ let target=child(visitor,0)
+ if module_count()>0 then resolve_value(target,"call") else ()
+ let name=text(target)
+ let d=function_id(name)
+ let chunks=!filter && text(site)=="sum_chunks"
+ let signature=if filter then "expected predicate(T,Bytes,usize)->Bool"
+  else if chunks then "expected visitor(T,Bytes,usize)->usize" else "expected visitor(T,Bytes,Bytes)->usize"
+ need(d!=0 && !writes_slots(d) && result_type(name)==(if filter then "Bool" else "usize") && arg_count(name)==3 &&
+      arg_type(name,1)=="Bytes" && arg_type(name,2)==(if filter || chunks then "usize" else "Bytes"),visitor,signature)
+ need(callback_id(arg_type(name,0))==0,visitor,"callback cannot be a worker context")
+ // Each visitor signature has one compatible C wrapper.
+ note_number(child(d,0),if filter then 2 else if chunks then 3 else 1)
+ note_number(site,d)
+}
+
+fn check_fold(mut self:Compiler,id:usize)->Unit = {
+ let fold=spelling(id,0)
+ let chunks=fold=="sum_chunks"
+ let probe=fold=="probe_files"
+ need(!compiler_mode(),id,if chunks then "sum_chunks is unavailable in compiler mode"
+   else if probe then "probe_files is unavailable in compiler mode"
+   else "sum_files is unavailable in compiler mode")
+ let limited=fold=="sum_files_limited"
+ let joined=fold=="sum_files_joined"
+ let filter=fold=="scan_tree_if"
+ let walk=fold=="walk_files"
+ let slot=if walk then 6 else if limited || joined then 5 else 4
+ need(arity(id)==slot+(if walk || probe then 3 else 2),id,if walk then "walk_files expects eight arguments"
+  else if probe then "probe_files expects six arguments"
+  else if chunks then "sum_chunks expects five arguments"
+  else if filter then "scan_tree_if expects five arguments"
+  else if joined then "sum_files_joined expects six arguments"
+  else if limited then "sum_files_limited expects six arguments" else "sum_files expects five arguments")
+ let visitor=child(id,arity(id)-1)
+ check_worker(visitor,child(id,0),filter)
+ let ctx=arg_type(spelling(visitor,0),0)
+ if walk || probe then {
+  let accept=child(id,slot+1)
+  check_worker(accept,accept,true)
+  if probe then note_number(child(number_of(accept),0),4) else ()
+  need(arg_type(spelling(accept,0),0)==ctx,accept,"predicate and visitor need the same context")
+ } else ()
+ check_as(child(id,1),"Bytes",fold,1)
+ for i in 2..slot {
+  let t=if chunks && i==2 then "u8" else if (joined && i==4) || (walk && i==5) then "Bytes" else "usize"
+  check_as(child(id,i),t,fold,i)
+ }
+ check_as(child(id,slot),ctx,fold,slot)
+ note(id,if filter then "PathTree" else "usize")
+}
+
+fn emit_visitors(mut self:Compiler,program:usize)->Unit = {
+ for i in 0..arity(program) {
+  let d=child(program,i)
+  if tag(d)=="function" && number_of(child(d,0))!=0 then {
+   let t=arg_type(spelling(d,0),0)
+   need(shareable(t,type_id(t)),child(d,1),"mutable resource in visitor context")
+   if number_of(child(d,0))==2 || number_of(child(d,0))==4 then
+    render(d,"static bool visit_$0(const void *context, Bytes path, size_t data) {\nreturn sl_$0(*(const ")
+   else if number_of(child(d,0))==3 then
+    render(d,"static size_t visit_$0(const void *context, Bytes path, size_t data) {\nreturn sl_$0(*(const ")
+   else render(d,"static size_t visit_$0(const void *context, Bytes path, Bytes data) {\nreturn sl_$0(*(const ")
+   write_type(t)
+   write(" *)context, path, data);\n}\n")
+  } else ()
+ }
+}
+
+fn emit_fold(mut self:Compiler,id:usize)->Unit = {
+ let probe=spelling(id,0)=="probe_files"
+ let extra=arity(id)==7 && !probe
+ let walk=spelling(id,0)=="walk_files"
+ render(id,if walk then "slop_walk_files($1, $2, $3, $4, $5, ("
+  else if probe then "slop_probe_files($1, $2, $3, ("
+  else if spelling(id,0)=="sum_chunks" then "slop_sum_chunks($1, $2, $3, ("
+  else if spelling(id,0)=="scan_tree_if" then "slop_scan_tree_if($1, $2, $3, ("
+  else if spelling(id,0)=="sum_files_joined" then "slop_sum_files_joined($1, $2, $3, $4, ("
+  else if extra then "slop_sum_files_limited($1, $2, $3, $4, (" else "slop_sum_files($1, $2, $3, (")
+ write_type(type_of(child(id,if walk then 6 else if extra then 5 else 4)))
+ render(id,if walk then "[]){$6}, " else if extra then "[]){$5}, " else "[]){$4}, ")
+ if walk || probe then render(number_of(child(id,if walk then 7 else 5)),"visit_$0, ") else ()
+ render(number_of(child(id,0)),"visit_$0)")
+}

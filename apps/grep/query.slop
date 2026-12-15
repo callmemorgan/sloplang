@@ -1,0 +1,534 @@
+use apps.grep.sequence.{sequence,sequence_end}
+use apps.grep.options.{Args,on}
+use apps.grep.dialect.{metacharacters,combine,combine_bytes,hexadecimal,scalar,needs_perl,class_text}
+use std.regex.{pattern}
+use std.pcre.{perl_pattern,byte_pattern}
+
+// Keep a required literal when possible, so that a fast byte
+// search can skip whole lines before asking the regex engine for a match.
+pub type LiteralSet = {terms:Bytes,leads:Bytes,folded:Bool}
+pub type Query = {literal:Bool,prefix:Bytes,alternate:Bytes,expr:Pattern,word:Bool,invert:Bool,empty:Bool,multiline:Bool,shift:usize,behind:Bool,fold:Bool,pcre:Bool,ascii_only:Bool,initial:Bool,literals:LiteralSet,sequence:Bytes}
+pub type Hit = {found:Bool,start:usize,end:usize,from:usize}
+
+// A top-level literal run in a concatenation has to occur somewhere on
+// every matching line. Ignore optional atoms, character classes, escaped
+// bytes and groups. A top-level alternative invalidates the whole filter.
+fn required_literal(s:Bytes)->Bytes = {
+  let mut best = ""
+  let mut i = 0
+  let mut depth = 0
+  while i<s.len decreases s.len-i {
+    let stop = find_any(s,i,metacharacters())
+    if depth==0 && stop>i then {
+      let end = if stop<s.len && contains("?*{",s[stop]) then stop-1 else stop
+      if end-i>best.len then { best=s[i..end] } else ()
+    } else ()
+    if stop==s.len then { break } else ()
+    let c = s[stop]
+    i = stop+1
+    if c==124 && depth==0 then { return "" }
+    else if c==40 then { depth=depth+1 }
+    else if c==41 && depth>0 then { depth=depth-1 }
+    else if c==92 && i<s.len then { i=i+1 }
+    else if c==91 then { i=class_end(s,stop) }
+    else if c==123 then { i=find_byte(s,i,125) } else ()
+  }
+  best
+}
+
+fn class_end(s:Bytes,start:usize)->usize = {
+  let mut i = start+1
+  if i<s.len && s[i]==94 then { i=i+1 } else ()
+  if i<s.len && s[i]==93 then { i=i+1 } else ()
+  while i<s.len decreases s.len-i {
+    let c = s[i]
+    i = i+1
+    if c==93 then { return i } else ()
+    if c==92 && i<s.len then { i=i+1 }
+    else if c==91 && i<s.len && s[i]==58 then {
+      let close = find_bytes(s,i,":]")
+      if close==s.len then { break } else ()
+      i = close+2
+    } else ()
+  }
+  s.len
+}
+
+// -U permits cross-line matches. Plain line-local expressions keep
+// line-based -c and -m. Ask the regex engine whether each bracketed
+// class can consume LF, including negation, escapes and POSIX classes.
+fn may_span(s:Bytes,dotall bytes:Bool)->Result[Bool,Bytes] !{alloc,state} = {
+  let mut i = 0
+  while i<s.len decreases s.len-i {
+    let c = s[i]
+    i = i+1
+    if c==92 && i<s.len then {
+      if contains("nsDWRXxupPo0CQ",s[i]) then { return Ok(true) } else ()
+      i = i+1
+    } else if c==91 then {
+      let end = class_end(s,i-1)
+      let text = class_text(s[i-1..end],bytes)?
+      let bracket = if bytes then byte_pattern(text,false)? else perl_pattern(text,false)?
+      if regex_test(bracket,"\n") then { return Ok(true) } else ()
+      i = end
+    } else if (dotall && c==46) || (c==40 && starts_with(s,i,"?") && !starts_with(s,i,"?:")) then {
+      return Ok(true)
+    } else ()
+  }
+  Ok(false)
+}
+
+fn crosses(exprs:WordMap,fixed dotall bytes:Bool)->Result[Bool,Bytes] !{alloc,state} = {
+  for i in 0..map_len(exprs) {
+    let s = map_key(exprs,i)
+    if contains(s,10) then { return Ok(true) } else ()
+    if !fixed && may_span(s,dotall,bytes)? then { return Ok(true) } else ()
+  }
+  Ok(false)
+}
+
+// A leading positive lookbehind containing only literal bytes is a
+// required prefix immediately before the first possible match. An
+// optional assertion, alternation or start-offset anchor rules it out.
+fn lookbehind(s:Bytes)->Bytes = {
+  if !starts_with(s,0,"(?<=") || contains(s,124) || find_bytes(s,0,"\\G")<s.len then { return "" } else ()
+  let end = find_any(s,4,metacharacters())
+  if end==s.len || s[end]!=41 || (end+1<s.len && contains("?*{",s[end+1])) then { return "" } else ()
+  s[4..end]
+}
+
+// Inline flags change what the surrounding bytes mean. Multi-byte
+// atoms and alphabetic escapes need the full regex parser as well.
+fn filter_safe(s:Bytes)->Bool !{} = {
+  if !is_ascii(s) || find_bytes(s,0,"(?")<s.len then { return false } else ()
+  let mut pos = 0
+  while pos<s.len decreases s.len-pos {
+    let i = find_byte(s,pos,92)
+    if i==s.len then { break } else ()
+    if i+1==s.len || (!contains(metacharacters(),s[i+1]) && !contains("dDwWsSbBAzntvrfa",s[i+1])) then { return false } else ()
+    pos = i+2
+  }
+  true
+}
+
+fn plain(s:Bytes)->Bool !{} = find_any(s,0,metacharacters())==s.len
+
+// A literal immediately at the start of a pattern is also a safe
+// starting point for the engine. Never skip a potentially empty atom,
+// an alternative or a \G assertion that depends on the search offset.
+fn first_literal(s:Bytes)->Bytes !{} = {
+  if contains(s,124) || find_bytes(s,0,"\\G")<s.len then { return "" } else ()
+  let end = find_any(s,0,metacharacters())
+  if end>0 && end<s.len && contains("?*{",s[end]) then s[0..end-1] else s[0..end]
+}
+
+// For short sets of literal patterns a yes/no test can skip to the next
+// possible first byte. Freeze each term with its byte length. The full
+// engine still resolves match priority, replacements and offsets.
+fn literal_set(exprs:WordMap,fixed fold:Bool)->LiteralSet !{alloc,state} = {
+  let none = LiteralSet("","",false)
+  let n = map_len(exprs)
+  let minimum = if fold then 1 else 3
+  if n>8 || (n<minimum && (fixed || n!=1 || !contains(map_key(exprs,0),124))) then { return none } else ()
+  let mut terms = byte_vec()
+  let mut leads = byte_vec()
+  let index = words(256)
+  let mut distinct = true
+  for i in 0..n {
+    let key = map_key(exprs,i)
+    if key.len==0 || (!fixed && key[key.len-1]==124) then { return none } else ()
+    let mut pos = 0
+    while pos<key.len decreases key.len-pos {
+      let end = if fixed then key.len else find_byte(key,pos,124)
+      let term = key[pos..end]
+      if term.len==0 || term.len>255 || vec_len(leads)==8 || (!fixed && !plain(term)) then { return none } else ()
+      if contains(term,10) || contains(term,0) || contains(term,13) || (fold && !is_ascii(term)) then { return none } else ()
+      let letter = widen(term[0])
+      if word_get(index,letter)!=0 || vec_len(terms)>254 then { distinct=false }
+      else word_set(index,letter,vec_len(terms)+1)
+      vec_push(mut leads,term[0])
+      vec_push(mut terms,narrow(term.len))
+      vec_extend(mut terms,term)
+      pos = if end==key.len then end else end+1
+    }
+  }
+  if vec_len(leads)<minimum then { return none } else ()
+  if fold then { return LiteralSet(vec_bytes(terms),"",true) } else ()
+  if distinct then {
+    // A unique first byte identifies exactly one term. Mark the table
+    // with a zero length and store 1-based offsets for the 256 bytes.
+    let mut dispatch = byte_vec()
+    vec_push(mut dispatch,0)
+    for j in 0..256 { vec_push(mut dispatch,narrow(word_get(index,j))) }
+    vec_extend(mut dispatch,vec_bytes(terms))
+    return LiteralSet(vec_bytes(dispatch),vec_bytes(leads),false)
+  } else ()
+  LiteralSet(vec_bytes(terms),vec_bytes(leads),false)
+}
+
+// A positive ASCII hit is conclusive for an existence test. On mixed
+// text, a miss still needs Unicode folding (for example, K and K).
+fn contains_folded(q:Query,s:Bytes)->Bool !{} = {
+  let terms = q.literals.terms
+  let mut pos = 0
+  while pos<terms.len decreases terms.len-pos {
+    let end = pos+1+widen(terms[pos])
+    if find_ascii_fold(s,0,terms[pos+1..end])<s.len then { return true } else ()
+    pos = end
+  }
+  !is_ascii(s) && regex_test(q.expr,s)
+}
+
+// Search the remaining alternatives in bounded windows. A term may start
+// at the window's last byte and finish in the next one. Limit each search
+// to starts which can still beat the earliest candidate we already have.
+fn folded_tail(terms data:Bytes,from:usize)->usize !{} = {
+  if terms.len==0 then { return data.len } else ()
+  if terms.len==1+widen(terms[0]) then { return find_ascii_fold(data,from,terms[1..terms.len]) } else ()
+  let mut pos = from
+  while pos<data.len decreases data.len-pos {
+    let stop = if data.len-pos>512 then pos+512 else data.len
+    let mut best = stop
+    let mut i = 0
+    while i<terms.len && best>pos decreases terms.len-i {
+      let size = widen(terms[i])
+      let end = i+1+size
+      let reach = if data.len-best>=size then best+size-1 else data.len
+      let hit = find_ascii_fold(data[0..reach],pos,terms[i+1..end])
+      if hit<best then { best=hit } else ()
+      i = end
+    }
+    if best<stop then { return best } else ()
+    pos = stop
+  }
+  data.len
+}
+
+// The caller isolates Unicode records and handles inversion. Merge the
+// next hits from two searches, advancing only past the matching record.
+// A rare or absent term never rescans a file for each frequent match.
+pub fn count_folded(set:LiteralSet,data:Bytes,delim:u8,limit:usize)->usize !{} = {
+  let terms = set.terms
+  let end = 1+widen(terms[0])
+  let first = terms[1..end]
+  let rest = terms[end..terms.len]
+  let mut pos = 0
+  let mut hits = 0
+  let mut a = 0
+  let mut b = 0
+  while pos<data.len && hits<limit decreases data.len-pos {
+    if pos==0 || a<pos then { a=find_ascii_fold(data,pos,first) } else ()
+    if pos==0 || b<pos then { b=folded_tail(rest,data,pos) } else ()
+    let hit = if a<b then a else b
+    if hit==data.len then { break } else ()
+    hits = hits+1
+    let last = find_byte(data,hit,delim)
+    pos = if last==data.len then last else last+1
+  }
+  hits
+}
+
+pub fn find_set(set:LiteralSet,s:Bytes,from:usize)->usize !{} = {
+  let terms = set.terms
+  let mut pos = from
+  while pos<s.len decreases s.len-pos {
+    let hit = find_any(s,pos,set.leads)
+    if hit==s.len then { break } else ()
+    if terms[0]==0 then {
+      let slot = 256+widen(terms[1+widen(s[hit])])
+      let size = widen(terms[slot])
+      if starts_with(s,hit,terms[slot+1..slot+1+size]) then { return hit } else ()
+      pos = hit+1
+      continue
+    } else ()
+    let mut i = 0
+    while i<terms.len decreases terms.len-i {
+      let end = i+1+widen(terms[i])
+      if terms[i+1]==s[hit] && starts_with(s,hit,terms[i+1..end]) then { return hit } else ()
+      i = end
+    }
+    pos = hit+1
+  }
+  s.len
+}
+
+// An escaped code point is a literal too. Test the same Unicode
+// uppercase property as for a letter written directly in the pattern.
+fn upper_codepoint(value:usize)->Bool !{state,alloc} = {
+  if value<128 then { return value>=65 && value<=90 } else ()
+  regex_test(pcre_compile("\\p{Uppercase}",false),scalar(value))
+}
+
+// Smart case looks at literals and explicitly uppercase classes.
+// A group name or a shorthand such as \D is not a literal letter.
+fn smart_fold(exprs:WordMap,available fixed:Bool)->Result[Bool,Bytes] !{state,alloc} = {
+  for i in 0..map_len(exprs) {
+    let s = map_key(exprs,i)
+    if !is_ascii(s) then {
+      if !available then { return Err("PCRE2 is required for Unicode smart case") } else ()
+      if regex_test(pcre_compile("(?=[^A-Z])\\p{Uppercase}",false),s) then { return Ok(false) } else ()
+    } else ()
+    let mut pos = 0
+    while pos<s.len decreases s.len-pos {
+      let c = s[pos]
+      pos = pos+1
+      if c>=65 && c<=90 then { return Ok(false) } else ()
+      if !fixed && c==40 && (starts_with(s,pos,"?P<") ||
+          (starts_with(s,pos,"?<") && !starts_with(s,pos,"?<=") && !starts_with(s,pos,"?<!"))) then {
+        let close = find_byte(s,pos,62)
+        pos = if close==s.len then close else close+1
+      } else if !fixed && c==91 && (starts_with(s,pos,":upper:]") || starts_with(s,pos,":^upper:]")) then {
+        return Ok(false)
+      } else if !fixed && c==92 && pos<s.len then {
+        let e = s[pos]
+        pos = pos+1
+        if contains("xuU",e) then {
+          let esc = hexadecimal(s,e,pos)?
+          if esc.value>=128 && !available then { return Err("PCRE2 is required for Unicode smart case") } else ()
+          if upper_codepoint(esc.value) then { return Ok(false) } else ()
+          pos = esc.end
+        } else if contains("pP",e) && pos<s.len then {
+          if s[pos]==123 then {
+            let close = find_byte(s,pos+1,125)
+            let name = s[pos+1..close]
+            if ascii_eq(name,"Lu") || ascii_eq(name,"Lt") || ascii_eq(name,"Upper") ||
+                ascii_eq(name,"Uppercase") then { return Ok(false) } else ()
+            pos = if close==s.len then close else close+1
+          } else { pos=pos+1 }
+        } else ()
+      } else ()
+    }
+  }
+  Ok(true)
+}
+
+// Both Unicode switches control the unit a pattern consumes. A single
+// whole-expression inline flag can override them without mixing engines
+// within a match. Preserve literal input and keep the original map intact.
+type Sources = {exprs:WordMap,bytes:Bool}
+
+fn sources(exprs:WordMap,fixed bytes:Bool)->Sources !{state,alloc} = {
+  if fixed || map_len(exprs)!=1 then { return Sources(exprs,bytes) } else ()
+  let s = map_key(exprs,0)
+  let off = if starts_with(s,0,"(?-u") then 4 else if starts_with(s,0,"(?u") then 3 else 0
+  if off==0 || off==s.len then { return Sources(exprs,bytes) } else ()
+  let mut end = s.len
+  if s[off]==58 && find_any(s,off+1,"()")==s.len-1 && s[s.len-1]==41 then { end=end-1 }
+  else if s[off]!=41 then { return Sources(exprs,bytes) } else ()
+  let local = word_map()
+  map_put(local,s[off+1..end],1)
+  Sources(local,off==4)
+}
+
+// An explicit scalar in a class, e.g. [a-zé], cannot be split into its
+// UTF-8 bytes. Extended syntax can match that class with the Unicode
+// engine when no other construct depends on byte or ASCII semantics.
+fn scalar_classes(s:Bytes)->Bool !{} = {
+  if !contains(s,91) || find_bytes(s,0,"(?")<s.len || find_bytes(s,0,"[:")<s.len then { return false } else ()
+  let mut close = 0
+  let mut found = false
+  let mut pos = 0
+  while pos<s.len decreases s.len-pos {
+    let c = s[pos]
+    if c==91 && pos>=close then { close=class_end(s,pos) } else ()
+    if c>=128 && pos<close then { found=true } else ()
+    if c==92 && pos+1<s.len then {
+      let e = s[pos+1]
+      if contains("uU",e) || (e==120 && starts_with(s,pos+2,"{")) then {
+        match hexadecimal(s,e,pos+2) {
+          Ok(esc) => {
+            if pos<close && esc.value>=128 then { found=true } else ()
+            pos = esc.end
+          },
+          Err(problem) => { return false }
+        }
+        continue
+      } else if !contains(metacharacters(),e) then { return false } else ()
+      pos = pos+1
+    } else if c==46 && pos>=close then { return false } else ()
+    pos = pos+1
+  }
+  found
+}
+
+pub fn prepare(args:Args)->Result[Query,Bytes] = {
+  let opts = args.flags
+  let fixed = on(opts,"F")
+  let whole = on(opts,"x")
+  let word = on(opts,"w")
+  let wide = on(opts,"U")
+  let explicit = on(opts,"P")
+  let dotall = on(opts,"multiline-dotall")
+  let source = sources(args.exprs,fixed,on(opts,"no-unicode") || on(opts,"no-pcre2-unicode"))
+  let exprs = source.exprs
+  let size = map_len(exprs)
+  let term = if size==1 then map_key(exprs,0) else ""
+  let base = !explicit && !wide && !whole
+  let simple = base && size==1 && (fixed || plain(term))
+  // A pure literal needs no dynamic regex engine.
+  let available = size>0 && (!simple || word || on(opts,"i") || on(opts,"S")) && pcre_available()
+  let extended = explicit || (available && on(opts,"auto") && !fixed && needs_perl(exprs,wide,source.bytes))
+  let fold = if on(opts,"S") then smart_fold(exprs,available,fixed)? else on(opts,"i")
+  let bytes = source.bytes && !(extended && !word && !fold && !fixed && scalar_classes(term))
+  let pcre = wide || explicit || available
+  if !pcre && !bytes && (fold || word) then {
+    for i in 0..size {
+      if !is_ascii(map_key(exprs,i)) then { return Err("PCRE2 is required for Unicode folding and word boundaries") } else ()
+    }
+  } else ()
+  let literal = simple && (!fold || bytes || is_ascii(term))
+  let multiline = wide && (extended || crosses(exprs,fixed,dotall,bytes)?)
+  let text = if literal && !word && !fold then ""
+    else if bytes then combine_bytes(exprs,fixed,whole,pcre,word,multiline,dotall,extended,wide)?
+    else combine(exprs,fixed,whole,pcre,word,multiline,dotall,extended,wide)?
+  let anchor = if extended && !multiline && !fold && !fixed && !word && !whole then lookbehind(term) else ""
+  let head = if !literal && !multiline && !fold && !fixed && is_ascii(term) then first_literal(term) else ""
+  let mut prefix = if literal then term else if extended || fold || fixed || multiline || !filter_safe(term) then anchor
+    else required_literal(term)
+  if head.len>prefix.len then { prefix=head } else ()
+  let initial = head.len>0 && head==prefix
+  let literals = if base && !word then literal_set(exprs,fixed,fold) else LiteralSet("","",false)
+  // A pair of plain alternatives can use two substring searches.
+  // At the same offset the first written alternative takes priority.
+  let mut alternate = ""
+  if base && !fold then {
+    if size==2 then {
+      let a = map_key(exprs,0)
+      let b = map_key(exprs,1)
+      if a.len>0 && b.len>0 && (fixed || (plain(a) && plain(b))) && (!word || a[0]!=b[0]) then {
+        prefix = a
+        alternate = b
+      } else ()
+    } else if !fixed then {
+      let pivot = find_any(term,0,metacharacters())
+      if pivot>0 && pivot+1<term.len && term[pivot]==124 &&
+          find_any(term,pivot+1,metacharacters())==term.len && (!word || term[0]!=term[pivot+1]) then {
+        prefix = term[0..pivot]
+        alternate = term[pivot+1..term.len]
+      } else ()
+    } else ()
+  } else ()
+  let compiled = if !pcre then pattern(text,fold)?
+    else if bytes then byte_pattern(text,fold)? else perl_pattern(text,fold)?
+  // A required lookbehind locates the left edge without consuming its
+  // text. All other assertions, capture groups and ambiguous repetitions
+  // fall back to the already-validated regex.
+  let program = if wide || word || whole || fold || fixed then ""
+    else if anchor.len>0 then sequence(term,anchor.len+5)
+    else if initial then sequence(term,head.len) else ""
+  let restricted = !pcre && !bytes && (fold || word || (!literal && alternate.len==0 && size>0))
+  Ok(Query(literal,prefix,alternate,compiled,word && (literal || alternate.len>0 || !pcre),on(opts,"v"),
+    size==0,multiline,if whole && !pcre then 1 else 0,anchor.len!=0,literal && fold,pcre,restricted,initial,literals,program))
+}
+
+// Fast literal rules use byte comparisons on ASCII only. For non-ASCII
+// subjects, keep the compiled Unicode word and fold semantics intact.
+pub fn for_text(q:Query,s:Bytes)->Query !{} = {
+  if q.pcre && (q.fold || q.word) && !is_ascii(s) then {
+    let required = if q.word && !q.fold && q.alternate.len==0 then q.prefix else ""
+    let literals = if q.literals.folded then q.literals else LiteralSet("","",false)
+    return Query(false,required,"",q.expr,false,q.invert,q.empty,q.multiline,q.shift,false,false,true,false,false,literals,"")
+  } else ()
+  q
+}
+
+pub fn find_literal(s:Bytes,from:usize,text:Bytes,fold:Bool)->usize !{} =
+  if fold then find_ascii_fold(s,from,text) else find_bytes(s,from,text)
+
+fn part(c:u8)->Bool = (c>=65 && c<=90) || (c>=97 && c<=122) || (c>=48 && c<=57) || c==95
+
+// A failed suffix can still overlap the beginning of a later match.
+pub fn sequence_hit(prefix code:Bytes,behind:Bool,s:Bytes,from:usize)->Hit !{} = {
+  // The next match may reuse some or all of the preceding match as a
+  // left guard. Its body must still begin at or after the search offset.
+  let mut pos = if !behind then from else if from>=prefix.len then from-prefix.len else 0
+  while pos<s.len decreases s.len-pos {
+    let start = find_bytes(s,pos,prefix)
+    if start==s.len then { break } else ()
+    let body = start+prefix.len
+    let end = sequence_end(code,s,body)
+    if end!=usize_max() then {
+      let first = if behind then body else start
+      return Hit(true,first,end,first)
+    } else ()
+    pos = start+1
+  }
+  Hit(false,s.len,s.len,from)
+}
+
+// Keep the search offset, including any failed -w candidates. A capture
+// referring to the same hit must see the same subject and starting point.
+pub fn next_hit(q:Query,s:Bytes,from:usize)->Hit !{} = {
+  if q.sequence.len>0 then { return sequence_hit(q.prefix,q.sequence,q.behind,s,from) } else ()
+  if q.empty then { return Hit(false,s.len,s.len,from) } else ()
+  let mut pos = from
+  while pos<=s.len decreases s.len-pos {
+    if q.behind then {
+      let begin = if pos>=q.prefix.len then pos-q.prefix.len else 0
+      let marker = find_bytes(s,begin,q.prefix)
+      if marker==s.len then { break } else ()
+      pos = marker+q.prefix.len
+    } else if q.initial then {
+      pos = find_bytes(s,pos,q.prefix)
+      if pos==s.len then { break } else ()
+    } else ()
+    let pair = q.alternate.len>0 && (!q.pcre || pos==0 || s.len-pos<=512)
+    let literal = q.literal || pair
+    let a = if literal then find_literal(s,pos,q.prefix,q.fold) else regex_capture_start(q.expr,s,pos,0)
+    let b = if pair then find_bytes(s,pos,q.alternate) else s.len
+    let right = pair && b<a
+    let i = if right then b else a
+    if i==usize_max() || (literal && i==s.len && q.prefix.len!=0) then { break } else ()
+    let end = if literal then i+(if right then q.alternate.len else q.prefix.len)
+      else regex_capture_end(q.expr,s,pos,0)
+    if !q.word || ((i==0 || !part(s[i-1])) && (end==s.len || !part(s[end]))) then {
+      return Hit(true,i,end,pos)
+    } else ()
+    if i==s.len then { break } else ()
+    pos = i+1
+  }
+  Hit(false,s.len,s.len,from)
+}
+
+// Never return a second empty match at a preceding match's endpoint.
+pub fn following(q:Query,s:Bytes,h:Hit)->Hit = {
+  if h.start<h.end then {
+    let candidate = next_hit(q,s,h.end)
+    if !candidate.found || candidate.start!=h.end || candidate.end!=h.end then {
+      return candidate
+    } else ()
+  } else ()
+  if h.end==s.len then Hit(false,s.len,s.len,h.end) else next_hit(q,s,h.end+1)
+}
+
+// A yes/no word test can stop at the first valid literal. When the two
+// alternatives begin with different bytes they cannot compete for the
+// same start position, so no longest-match tiebreaker is necessary.
+fn has_word(s needle:Bytes,fold:Bool)->Bool = {
+  let mut pos = 0
+  while pos<s.len decreases s.len-pos {
+    let i = find_literal(s,pos,needle,fold)
+    if i==s.len then { break } else ()
+    let end = i+needle.len
+    if (i==0 || !part(s[i-1])) && (end==s.len || !part(s[end])) then { return true } else ()
+    pos = i+1
+  }
+  false
+}
+
+pub fn selected(q:Query,s:Bytes)->Bool !{} = {
+  if q.empty then { return q.invert } else ()
+  let a = q.prefix
+  let b = q.alternate
+  if q.word && a.len>0 && (q.literal || (b.len>0 && a[0]!=b[0])) then {
+    let found = has_word(s,a,q.fold) || (b.len>0 && has_word(s,b,false))
+    return found!=q.invert
+  } else ()
+  let matched = if q.word || q.behind || q.sequence.len>0 then next_hit(q,s,0).found
+    else if q.literals.folded then contains_folded(q,s)
+    else if q.literals.terms.len!=0 then find_set(q.literals,s,0)<s.len
+    else if q.alternate.len>0 then find_bytes(s,0,q.prefix)<s.len || find_bytes(s,0,q.alternate)<s.len
+    else if q.literal then q.prefix.len==0 || find_literal(s,0,q.prefix,q.fold)!=s.len
+    else regex_test(q.expr,s)
+  matched!=q.invert
+}

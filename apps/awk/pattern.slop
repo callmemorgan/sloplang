@@ -1,0 +1,54 @@
+// A simple ERE can be searched directly without entering the regex
+// engine on every record. Unsupported escapes or syntax stay with POSIX.
+// Modes are dynamic, contains, prefix, suffix, exact and byte membership.
+pub type Literal = {mode:usize,text:Bytes}
+
+fn special(c:u8)->Bool !{} = contains("[]$^.*+?(){}|\\",c)
+
+pub fn analyze(pattern:Bytes)->Literal = {
+ let prefix=starts_with(pattern,0,"^")
+ let suffix=pattern.len!=0 && pattern[pattern.len-1]==36
+ let stop=if suffix then pattern.len-1 else pattern.len
+ let mut pos=if prefix then 1 else 0
+ let mut data=byte_vec()
+ let mut alternatives=false
+ let mut width=0
+ while pos<stop decreases stop-pos {
+  let c=pattern[pos]
+  pos=pos+1
+  if c==124 then {
+   if prefix || suffix || width!=1 then { return Literal(0,"") } else ()
+   alternatives=true
+   width=0
+   continue
+  } else ()
+  if c==92 then {
+   if pos==stop || !special(pattern[pos]) then { return Literal(0,"") } else ()
+   vec_push(mut data,pattern[pos])
+   pos=pos+1
+  } else if special(c) then { return Literal(0,"") }
+  else vec_push(mut data,c)
+  width=width+1
+ }
+ if alternatives && width!=1 then { return Literal(0,"") } else ()
+ let mode=if alternatives then 5 else if prefix && suffix then 4 else if prefix then 2 else if suffix then 3 else 1
+ Literal(mode,vec_bytes(data))
+}
+
+// Use an out-of-range sentinel because a zero-width match at EOF is valid.
+pub fn locate_literal(pattern:Literal,text:Bytes,from:usize)->usize !{} = {
+ let mode=pattern.mode
+ let key=pattern.text
+ if mode==2 then { return if from==0 && starts_with(text,0,key) then 0 else usize_max() } else ()
+ if mode==3 then {
+  if key.len>text.len-from then { return usize_max() } else ()
+  let i=text.len-key.len
+  return if starts_with(text,i,key) then i else usize_max()
+ } else ()
+ if mode==4 then { return if from==0 && text==key then 0 else usize_max() } else ()
+ if key.len==0 then { return from } else ()
+ let i=if mode==5 then find_any(text,from,key) else find_bytes(text,from,key)
+ if i==text.len then usize_max() else i
+}
+
+pub fn extent(pattern:Literal)->usize !{} = if pattern.mode==5 then 1 else pattern.text.len

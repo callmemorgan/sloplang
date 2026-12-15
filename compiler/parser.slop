@@ -1,12 +1,46 @@
 // Mark a token and the current node stack. finish groups children since that mark.
 fn expect(mut self:Parser,text:Bytes)->Unit = if at(text) then advance() else fail(text)
 
-fn identifier(mut self:Parser)->Unit = if kind("Name") then leaf("NAME") else fail("identifier")
+fn identifier(mut self:Parser)->Unit = if kind("Name") then leaf("NAME")
+ else if kind("Keyword") then fail("expected an identifier, found a reserved keyword")
+ else fail("identifier")
 
 fn parse(mut self:Parser)->Unit = {
  let m=mark()
  if kind("Eof") then fail("declaration") else ()
  while !kind("Eof") decreases remaining() {
+  let outer=mark()
+  let exported=at("pub")
+  if exported then advance() else ()
+  if !exported && at("use") then import_names(outer)
+  else {
+   declaration()
+   if exported then finish(outer,"public") else ()
+  }
+ }
+ finish(m,"start")
+}
+
+fn import_names(mut self:Parser,m:Mark)->Unit = {
+ advance()
+ let outer=wrapped()
+ set_wrap(true)
+ let path=mark()
+ identifier()
+ while at(".") && !ahead("{") decreases remaining() {
+  advance()
+  identifier()
+ }
+ finish(path,"path")
+ set_wrap(outer)
+ expect(".")
+ expect("{")
+ list("name",",")
+ expect("}")
+ finish(m,"use")
+}
+
+fn declaration(mut self:Parser)->Unit = {
   let start=mark()
   let is_type=at("type")
   if !is_type && !at("fn") then fail("fn or type") else ()
@@ -20,7 +54,18 @@ fn parse(mut self:Parser)->Unit = {
   if !is_type then function(start)
   else {
    expect("=")
-   if at("{") then {
+   if at("fn") then {
+    advance()
+    expect("(")
+    let params=mark()
+    if !at(")") then list("type",",") else ()
+    expect(")")
+    finish(params,"callback_args")
+    expect("->")
+    type_ref()
+    effect_row()
+    finish(start,"callback")
+   } else if at("{") then {
     delimited("field_decl","}")
     if at("where") then clause("where") else ()
     finish(start,"record")
@@ -29,8 +74,6 @@ fn parse(mut self:Parser)->Unit = {
     finish(start,"tags")
    }
   }
- }
- finish(m,"start")
 }
 
 // Lists are nonempty unless the caller explicitly permits an empty group.
@@ -44,6 +87,10 @@ fn list(mut self:Parser,item sep:Bytes)->Unit = {
     let m=mark()
     advance()
     identifier()
+    while at(".") decreases remaining() {
+     advance()
+     identifier()
+    }
     finish(m,"borrow_mut")
    } else grouped()
   } else if item=="param" then group()
@@ -94,6 +141,15 @@ fn type_ref(mut self:Parser)->Unit = {
  } else ()
 }
 
+fn effect_row(mut self:Parser)->Unit = {
+ let row=mark()
+ expect("!")
+ expect("{")
+ if !at("}") then list("name",",") else ()
+ expect("}")
+ finish(row,"effects")
+}
+
 fn function(mut self:Parser,m:Mark)->Unit = {
  expect("(")
  let params=mark()
@@ -102,6 +158,7 @@ fn function(mut self:Parser,m:Mark)->Unit = {
  expect(")")
  expect("->")
  type_ref()
+ if at("!") then effect_row() else ()
  while at("requires") || at("ensures") || at("decreases") decreases remaining() {
   let tag=if at("requires") then "requires" else if at("ensures") then "ensures" else "decreases"
   clause(tag)
@@ -148,7 +205,15 @@ fn statements(mut self:Parser)->Unit = {
 
 fn statement(mut self:Parser)->Unit = {
  let m=mark()
- if at("let") || (kind("Name") && ahead("=")) then {
+ if at("return") then {
+  advance()
+  expression()
+  finish(m,"return")
+ } else if at("break") || at("continue") then {
+  let tag=if at("break") then "break" else "continue"
+  advance()
+  finish(m,tag)
+ } else if at("let") || (kind("Name") && ahead("=")) then {
   let bind=at("let")
   if bind then advance() else ()
   let writable=at("mut")
@@ -157,6 +222,10 @@ fn statement(mut self:Parser)->Unit = {
   expect("=")
   expression()
   finish(m,if writable then "mutable" else if bind then "bind" else "assign")
+ } else if at("scratch") && ahead("{") then {
+  advance()
+  statements()
+  finish(m,"scratch")
  } else if at("for") then {
   advance()
   identifier()
@@ -177,7 +246,8 @@ fn statement(mut self:Parser)->Unit = {
  } else {
   expression()
   if at("=") && !line_break() then {
-   if !last_is("field") && !last_is("index") then fail("writable place") else ()
+   if !last_is("field") && !last_is("length") && !last_is("project") && !last_is("index") then
+    fail("writable place") else ()
    advance()
    expression()
    finish(m,"store")
@@ -233,9 +303,15 @@ fn infix(mut self:Parser,limit:usize)->Unit = {
   finish(m,tag)
  } else {
   atom(m)
-  while at("?") && !line_break() decreases remaining() {
-   advance()
-   finish(m,"try")
+  while (at("?") || at(".")) && !line_break() decreases remaining() {
+   if at(".") then {
+    advance()
+    identifier()
+    finish(m,"project")
+   } else {
+    advance()
+    finish(m,"try")
+   }
   }
  }
  let mut level=power()
@@ -274,10 +350,13 @@ fn atom(mut self:Parser,m:Mark)->Unit = {
  } else if at("{") then {
   statements()
   finish(m,"block")
- } else if kind("Name") || at("old") || at("out") then named(m)
+ } else if kind("Name") || at("old") || at("out") || (at("move") && ahead("(")) then named(m)
  else if kind("Integer") then {
   leaf("NUMBER")
   finish(m,"number")
+ } else if kind("Real") then {
+  leaf("REAL")
+  finish(m,"real")
  } else if kind("StringLit") then {
   leaf("STRING")
   finish(m,"string")

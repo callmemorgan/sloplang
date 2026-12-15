@@ -1,13 +1,130 @@
 #!/bin/sh
 set -eu
-if [ "$#" -ne 1 ] || [ "$1" != outline ]; then
-    echo 'usage: slop outline < source.slop' >&2
-    exit 2
-fi
 root=${0%/*}
 if [ "$root" = "$0" ]; then root=.; fi
-if [ ! -x "$root/build/slop-outline" ]; then
-    echo 'Run make check to build the compiler and slop outline.' >&2
+
+print_help() {
+    printf '%s\n' \
+        'usage: slop build [--root DIR] [--json] FILE -o EXECUTABLE' \
+        '       slop check [--root DIR] [--json] FILE' \
+        '       slop run [--root DIR] [--json] FILE [-- PROGRAM-ARGS...]' \
+        '       slop outline | grep | fd | du | jq | awk | wasm [arguments...]' \
+        '' \
+        'Check validates a program without linking or running it.' \
+        "Imports start in the entry file's directory unless you set --root." \
+        'Use --json for compiler diagnostics on stderr. Pass program arguments after --.'
+}
+usage() {
+    print_help >&2
     exit 2
+}
+fail() {
+    printf 'slop: %s\n' "$1" >&2
+    exit 2
+}
+
+case ${1-} in
+    -h|--help) print_help; exit 0 ;;
+    wasm) shift; exec "${PYTHON:-python3}" "$root/tools/wasm.py" "$@" ;;
+    outline) [ "$#" -eq 1 ] || usage
+             app=slop-outline; target=check ;;
+    grep|fd|du|jq|awk) app=s$1; target=apps ;;
+    build|check|run) mode=$1; app= ;;
+    *) usage ;;
+esac
+shift
+if [ -n "$app" ]; then
+    if [ ! -x "$root/build/$app" ]; then
+        echo "Run make $target to build $app." >&2
+        exit 2
+    fi
+    exec "$root/build/$app" "$@"
 fi
-exec "$root/build/slop-outline"
+
+file= output= imports= json=
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        -h|--help) print_help; exit 0 ;;
+        --root|-o)
+            case ${2-} in ''|-*) usage ;; esac
+            if [ "$1" = --root ]; then
+                [ -z "$imports" ] || usage
+                imports=$2
+            else
+                [ "$mode" = build ] && [ -z "$output" ] || usage
+                output=$2
+            fi
+            shift ;;
+        --json) [ -z "$json" ] || usage; json=--json ;;
+        --) [ "$mode" = run ] && [ -n "$file" ] || usage; shift; break ;;
+        ''|-*) usage ;;
+        *) [ -z "$file" ] || usage; file=$1 ;;
+    esac
+    shift
+done
+[ -n "$file" ] || usage
+
+check_output() {
+    case $output in *.slop) fail "refusing to replace Slop source $output" ;; esac
+    if [ "$output" -ef "$file" ]; then fail "refusing to replace the entry file"; fi
+    if [ -e "$output" ] && [ ! -f "$output" ]; then fail "invalid output path $output"; fi
+}
+if [ "$mode" = build ]; then
+    [ -n "$output" ] || usage
+    check_output
+    # Keep the candidate on the destination filesystem for an atomic rename.
+    case $output in */*) dir=${output%/*} ;; *) dir=. ;; esac
+else
+    dir=${TMPDIR:-/tmp}
+fi
+
+compiler=${SLOPC:-$root/build/slopc}
+command -v "$compiler" >/dev/null || fail "cannot find $compiler. Run make check or set SLOPC."
+work= child=
+cleanup() {
+    trap '' HUP INT TERM
+    if [ -n "$child" ]; then
+        kill "$child" 2>/dev/null || :
+        wait "$child" 2>/dev/null || :
+    fi
+    if [ -n "$work" ]; then rm -rf "$work"; fi
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# An explicit wait lets the shell handle signals while a child runs.
+# Save stdin before the shell redirects background jobs to /dev/null.
+run_child() {
+    "$@" <&3 3<&- &
+    child=$!
+    status=0
+    wait "$child" || status=$?
+    child=
+    return "$status"
+} 3<&0
+
+compile_source() {
+    set -- --file "$file"
+    if [ -n "$imports" ]; then set -- "$@" --root "$imports"; fi
+    if [ -n "$json" ]; then set -- "$@" "$json"; fi
+    run_child "$compiler" "$@" </dev/null
+}
+if [ "$mode" = check ]; then compile_source >/dev/null; exit 0; fi
+
+case $dir in -*|@*) dir=./$dir ;; esac
+work=$(mktemp -d "$dir/.slop.XXXXXXXX")
+program=$work/program
+compile_source > "$program.c"
+TMPDIR=$work run_child "${CC:-cc}" -std=c11 -O2 -pthread -I "$root/bootstrap" \
+    "$program.c" -lm -o "$program" </dev/null
+if [ ! -f "$program" ] || [ ! -s "$program" ] || [ ! -x "$program" ] || [ -L "$program" ]; then
+    fail 'the C compiler did not produce an executable'
+fi
+if [ "$mode" = build ]; then
+    check_output
+    mv -f "$program" "$output"
+else
+    run_child "$program" "$@"
+fi

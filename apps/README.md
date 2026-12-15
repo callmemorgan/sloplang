@@ -1,0 +1,91 @@
+# Slop command-line tools
+
+Slop ships five command-line tools written as ordinary Slop programs. They cover [selected Blood workflows](../benchmarks/blood/README.md), and every app supports `--help`.
+
+## Build and run
+
+These tools target Linux. The initial build needs GNU Make, a C11 compiler, Python 3.11+ and Lark. Run the checks and build the apps from the repository root.
+
+```sh
+make check
+make apps
+```
+
+After a compatible build, `./slop` runs the compiled binaries directly without Python or recompilation. Rebuild with `make apps` after changing an app.
+
+Run `make check-apps` to build and test all five Slop tools without downloading Blood. The check finds a JSON log, measures the log directory, picks out the two failed requests, extracts their durations and adds them up. It should report that the two failed requests took 190 ms in total.
+
+A shared C runtime handles memory, byte and regex operations, I/O, file traversal and worker threads. Keep memory-mapped files unchanged while a tool is using them. Tools can read whole files or retain shared allocations, while [scratch scopes](../bootstrap/README.md#storage-and-borrowing) reclaim temporary strings and collections. Streaming limits vary by operation.
+
+## grep
+
+[Search](sgrep.slop) files or standard input with case options, globs, context lines and capture replacement.
+
+```sh
+./slop grep -n 'fn ' examples/reply.slop
+printf 'item-12\n' | ./slop grep -o '\d+'
+```
+
+- Uses PCRE2 (`libpcre2-8.so.0`) for Unicode, `-P` and richer matching. Without it, the fallback uses POSIX regexes and may reject unsupported expressions.
+- Supports `-z` for compressed inputs through `libz.so.1` (gzip) and `libzstd.so.1` (Zstandard), with a default decoded limit of 256 MiB per input.
+- Pass `--no-mmap` when searching files that may change.
+- `--json` prints events and `--stats` reports search totals. You can style matches and filter with ignore files and file types.
+- `--line-buffered` can return matching lines right away on an open stdin pipe. Complex searches like context lines, JSON reports and multiline queries still read the whole input first.
+- Slop understands UTF-16 marks along with explicit UTF-8, UTF-16 and Windows-1252 encodings. Unicode and regular expression support is incomplete.
+- For filename-only searches, [`probe_files`](../bootstrap/README.md#streams-files-and-workers) can stop after a complete matching record. A partial final record cannot establish a match. UTF-16 input and complex cases keep the full-read path.
+
+## fd
+
+[Find files](sfd.slop) with pattern, size, time, symlink and depth filters.
+
+```sh
+./slop fd -e slop '' examples
+```
+
+- `--tracked` reads Git index versions 2–4, supports SHA-1 and SHA-256 layouts and works with linked worktrees.
+- `fd` can discard impossible basename globs before checking file size metadata. It uses PCRE2 when available for case-insensitive non-ASCII literal text, falling back to byte matching without PCRE2. Unicode behavior still differs on some patterns.
+- Enforces a 256 MiB limit each for the raw index and expanded names. It checks index length but does not authenticate the checksum.
+- Does not support split or sparse indexes.
+- Clamps pre-1970 timestamps to zero and evaluates relative time cutoffs in seconds.
+- Does not run external commands or provide an `ls` alias.
+
+## du
+
+[Inspect disk usage](sdu.slop) in read-only mode with support for sparse files, hard links and exclusions. You can read JSON and ncdu v1 archives from files or stdin, and export them to stdout.
+
+```sh
+./slop du -b -s examples
+./slop du -o - examples | ./slop du -f - -b -s
+```
+
+- Does not support interactive deletion or `--exclude-kernfs`.
+- Tie order can differ.
+- Subject to the target's `usize` and JSON depth limits.
+
+## jq
+
+[Filter and reshape JSON](sjq.slop) with projections, arithmetic, sorting, grouping, updates and reductions.
+
+```sh
+printf '%s\n' '{"status":503,"path":"/upload"}' | ./slop jq -c 'select(.status >= 400) | {path}'
+printf '%s\n' '{"alerts":[false]}' '{"alerts":[]}' '{"alerts":[null]}' | ./slop jq -c 'isempty(.alerts[])'
+```
+
+- Supports comments and nonrecursive `def` functions with filter and value parameters. Multi-result assignments are unsupported.
+- The second command prints `false`, `true` and `false`. `isempty(filter)` stops after the first result, even when that value is `false` or `null`. Errors before any result still matter.
+- Handles ordinary JSON and raw `-R` input on stdin in batches. `--unbuffered` flushes each result as it finishes.
+- Memory use depends on the largest incomplete document or line. Slurp mode can hold a whole input in memory, while the count-only path caps incomplete inputs at 64 MiB.
+- Stops at the first filter error.
+
+## awk
+
+[Process structured text](sawk.slop) with rules, keyed counts, regular expressions, substitution, branches and loops. Numeric fields use binary64.
+
+```sh
+printf 'east,3\nwest,7\n' | ./slop awk -F, '{total += $2} END {print total}'
+printf 'east,3\nwest,7\n' | ./slop awk -F, 'function report(x) { if (x > 5) print x } { total += $2 } END { report(total) }'
+```
+
+- Both commands print `10`. Functions support statements, loops, returns and global updates. Declare each function before calling it, pass scalar parameters and avoid recursion.
+- Functions that call `exit` must be called in statement position. The tool rejects `next` inside a function and supports read-only `getline` on the current input.
+- Limits reads to specified input files and stdin. Shell commands, output redirection and custom record separators are unsupported.

@@ -1,0 +1,116 @@
+// Bind both local declarations and imports by their original spelling.
+// A type brings its constructors with it. A variant may share its own
+// type's name, as in type Id = Id(usize).
+fn bind_symbol(mut self:Compiler,file d site parent:usize)->Unit = {
+ let node=child(d,0)
+ let name=original(node)
+ let k=tag(d)
+ let local=module_of(d)==file
+ if local then {
+  need(!parallel_fold(name) && name!="move",node,"reserved operation")
+  need(name!="main" || (file==0 && k=="function"),node,"main must be a function in the entry file")
+  need(nominal_name(name),node,"reserved type name")
+  need(result_type(name)=="",node,"cannot redefine a primitive")
+ } else ()
+ let t=lookup(file,name,true)
+ need((t==0 || t==parent) && lookup(file,name,false)==0,if local then node else site,
+  if local then "duplicate declaration" else "duplicate or conflicting import")
+ if k=="tags" || k=="record" || k=="callback" then add_binding(file,name,true,d) else ()
+ if k=="tags" then {
+  for i in 1..arity(d) {
+   let v=child(d,i)
+   need(tag(v)=="variant",v,"expected a variant")
+   bind_symbol(file,v,site,d)
+  }
+ } else if k!="callback" then add_binding(file,name,false,d) else ()
+ if local && name!="main" then qualify(node,file) else ()
+}
+
+fn import_symbols(mut self:Compiler,file id:usize)->Unit = {
+ let target=use_target(id)
+ for i in 1..arity(id) {
+  let site=child(id,i)
+  let name=original(site)
+  let t=lookup(target,name,true)
+  let d=if t!=0 then t else lookup(target,name,false)
+  // A previous import into the target file never becomes a re-export.
+  need(d!=0 && module_of(d)==target,site,"unknown import")
+  need(tag(d)!="variant",site,"import the type instead of a constructor")
+  need(is_public(d),site,"private declaration")
+  bind_symbol(file,d,site,0)
+ }
+}
+
+fn resolve_type(mut self:Compiler,node:usize,published:Bool)->Unit = {
+ let name=original(node)
+ if tag(node)=="type_apply" then {
+  for i in 1..arity(node) { resolve_type(child(node,i),published) }
+ } else if tag(node)=="NAME" && nominal_name(name) then {
+  let d=lookup(module_of(node),name,true)
+  need(d!=0,node,"unknown type")
+  need(!published || is_public(d),node,"private type in public declaration")
+  qualify(node,module_of(d))
+ } else ()
+}
+
+fn resolve_value(mut self:Compiler,node:usize,k:Bytes)->Unit = {
+ let name=original(node)
+ let d=lookup(module_of(node),name,false)
+ // During this walk the signature table contains just the prelude.
+ if k=="call" then need(d!=0 || result_type(name)!="" || parallel_fold(name) || name=="move" || result_case(name),node,"unknown function")
+ else if k=="arm" then need((d!=0 && tag(d)=="variant") || result_case(name),node,"unknown constructor")
+ else ()
+ if d!=0 && name!="main" && (k!="variable" || tag(d)=="variant") then qualify(node,module_of(d)) else ()
+}
+
+// The checker calls this only after ruling out a local binding.
+fn resolve_bare(mut self:Compiler,id:usize)->Unit =
+ if module_count()>0 then resolve_value(child(id,0),"variable") else ()
+
+fn resolve_calls(mut self:Compiler,id params:usize)->Unit = {
+ let k=tag(id)
+ if k=="arm" || (k=="call" && !callback_parameter(params,spelling(id,0))) then resolve_value(child(id,0),k) else ()
+ for i in 0..arity(id) { resolve_calls(child(id,i),params) }
+}
+
+fn resolve_references(mut self:Compiler,d:usize)->Unit = {
+ let published=is_public(d)
+ if tag(d)=="function" then {
+  let params=child(d,1)
+  if tag(params)=="params" && (arity(d)==4 || (arity(d)==5 && tag(child(d,3))=="effects")) then {
+   for i in 0..arity(params) {
+    let group=child(params,i)
+    resolve_type(child(group,arity(group)-1),published)
+   }
+   resolve_type(child(d,2),published)
+   resolve_calls(child(d,arity(d)-1),params)
+  } else ()
+ } else if tag(d)=="callback" && arity(d)==4 then {
+  let args=child(d,1)
+  for i in 0..arity(args) { resolve_type(child(args,i),published) }
+  resolve_type(child(d,2),published)
+ } else {
+  for i in 1..arity(d) {
+   let item=child(d,i)
+   if tag(item)=="field_decl" || tag(item)=="variant" then {
+    for j in 1..arity(item) { resolve_type(child(item,j),published) }
+   } else ()
+  }
+ }
+}
+
+fn resolve_modules(mut self:Compiler)->Unit = {
+ let program=root()
+ for i in 0..arity(program) {
+  let d=child(program,i)
+  bind_symbol(module_of(d),d,child(d,0),0)
+ }
+ for file in 0..module_count() {
+  let unit=module_root(file)
+  for i in 0..arity(unit) {
+   let id=child(unit,i)
+   if tag(id)=="use" then import_symbols(file,id) else ()
+  }
+ }
+ for i in 0..arity(program) { resolve_references(child(program,i)) }
+}

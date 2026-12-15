@@ -1,0 +1,11 @@
+// Keep optional PCRE2 separate so std.regex also works on wasm32-wasi.
+pub fn perl_pattern(source:Bytes,fold:Bool)->Result[Pattern,Bytes] !{alloc} = {
+  let problem = pcre_error(source,fold)
+  if problem.len==0 then Ok(pcre_compile(source,fold)) else Err(problem)
+}
+
+// Match arbitrary bytes with ASCII character classes and case folding.
+pub fn byte_pattern(source:Bytes,fold:Bool)->Result[Pattern,Bytes] !{alloc} = {
+  let problem = pcre_bytes_error(source,fold)
+  if problem.len==0 then Ok(pcre_bytes_compile(source,fold)) else Err(problem)
+}

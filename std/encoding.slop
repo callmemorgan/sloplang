@@ -1,0 +1,123 @@
+fn named(name labels:Bytes)->Bool !{} = {
+  let mut i = 0
+  while i<labels.len decreases labels.len-i {
+    let end = find_byte(labels,i,32)
+    if ascii_eq(name,labels[i..end]) then { return true } else ()
+    i = if end<labels.len then end+1 else end
+  }
+  false
+}
+
+// Auto preserves unmarked bytes. None also preserves any byte order mark.
+pub fn encoding(name:Bytes)->usize !{} = {
+  if ascii_eq(name,"auto") then { return 0 } else ()
+  if ascii_eq(name,"none") then { return 1 } else ()
+  if named(name,"utf-8 utf8") then { return 2 } else ()
+  if named(name,"utf-16 utf16 utf-16le utf16le") then { return 3 } else ()
+  if named(name,"utf-16be utf16be") then { return 4 } else ()
+  if named(name,"latin1 latin-1 iso-8859-1 iso_8859_1 windows-1252 cp1252 x-cp1252") ||
+    named(name,"ascii us-ascii ansi_x3.4-1968 l1 cp819 ibm819 iso-ir-100") then 5 else usize_max()
+}
+
+pub fn utf16_marked(data:Bytes)->Bool !{} =
+  data.len>=2 && ((data[0]==255 && data[1]==254) || (data[0]==254 && data[1]==255))
+
+fn scalar(mut dst:ByteVec,n:usize)->Unit !{alloc,state} = {
+  if n<128 then {
+    vec_push(mut dst,narrow(n))
+    return ()
+  } else ()
+  if n<2048 then vec_push(mut dst,narrow(192+n/64))
+  else {
+    if n<65536 then vec_push(mut dst,narrow(224+n/4096))
+    else {
+      vec_push(mut dst,narrow(240+n/262144))
+      vec_push(mut dst,narrow(128+n/4096%64))
+    }
+    vec_push(mut dst,narrow(128+n/64%64))
+  }
+  vec_push(mut dst,narrow(128+n%64))
+}
+
+fn unit16(data:Bytes,i:usize,big:Bool)->usize !{} =
+  if big then widen(data[i])*256+widen(data[i+1]) else widen(data[i])+widen(data[i+1])*256
+
+fn utf16(data:Bytes,big:Bool)->Bytes !{alloc,state} = {
+  let mut dst = byte_vec()
+  let mut i = 0
+  while data.len-i>=2 decreases data.len-i {
+    let first = unit16(data,i,big)
+    i = i+2
+    if first<55296 || first>=57344 then scalar(mut dst,first)
+    else {
+      // An unpaired surrogate must leave the following unit for the next step.
+      if first<56320 && data.len-i>=2 then {
+        let low = unit16(data,i,big)
+        if low>=56320 && low<57344 then {
+          scalar(mut dst,65536+(first-55296)*1024+(low-56320))
+          i = i+2
+          continue
+        } else ()
+      } else ()
+      scalar(mut dst,65533)
+    }
+  }
+  if i<data.len then scalar(mut dst,65533) else ()
+  vec_bytes(dst)
+}
+
+// Windows-1252 differs from Latin-1 only in bytes 128 through 159.
+// These decimal code points keep the five unassigned control bytes intact.
+fn western(n:usize)->usize !{} = {
+  if n>=160 then { return n } else ()
+  let row = if n<136 then "8364 0129 8218 0402 8222 8230 8224 8225"
+    else if n<144 then "0710 8240 0352 8249 0338 0141 0381 0143"
+    else if n<152 then "0144 8216 8217 8220 8221 8226 8211 8212"
+    else "0732 8482 0353 8250 0339 0157 0382 0376"
+  let i = n%8*5
+  parse_num(row[i..i+4])
+}
+
+// utf8_error has already identified an invalid sequence. Consume only its
+// longest possible prefix so the next character survives truncation.
+fn invalid_width(data:Bytes)->usize !{} = {
+  let lead = data[0]
+  if data.len<2 || lead<224 || lead>244 then { return 1 } else ()
+  let c = data[1]
+  if c<128 || c>191 || (lead==224 && c<160) || (lead==237 && c>159) ||
+    (lead==240 && c<144) || (lead==244 && c>143) then { return 1 } else ()
+  if lead>=240 && data.len>2 && data[2]>=128 && data[2]<=191 then 3 else 2
+}
+
+fn next_change(data:Bytes,legacy:Bool)->usize !{} =
+  if legacy then find_non_ascii(data,0) else utf8_error(data)
+
+fn convert(data:Bytes,legacy:Bool)->Bytes !{alloc,state} = {
+  let mut i = next_change(data,legacy)
+  if i==data.len then { return data } else ()
+  let mut dst = byte_vec()
+  let mut start = 0
+  while i<data.len decreases data.len-i {
+    vec_extend(mut dst,data[start..i])
+    if legacy then {
+      scalar(mut dst,western(widen(data[i])))
+      start = i+1
+    } else {
+      scalar(mut dst,65533)
+      start = i+invalid_width(data[i..data.len])
+    }
+    i = start+next_change(data[start..data.len],legacy)
+  }
+  vec_extend(mut dst,data[start..data.len])
+  vec_bytes(dst)
+}
+
+// Check the result of encoding before calling. A UTF-16 mark selects byte
+// order even for an explicit encoding. Unmarked UTF-16 defaults to little-endian.
+pub fn decode(data:Bytes,mode:usize)->Bytes !{alloc,state} = {
+  if mode==1 || data.len==0 then { return data } else ()
+  if utf16_marked(data) then { return utf16(data[2..data.len],data[0]==254) } else ()
+  if mode==3 || mode==4 then { return utf16(data,mode==4) } else ()
+  let text = if data.len>=3 && data[0]==239 && data[1]==187 && data[2]==191 then data[3..data.len] else data
+  if mode==0 then text else convert(text,mode==5)
+}

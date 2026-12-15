@@ -1,0 +1,863 @@
+use apps.json.strings.{skip_space,quoted_end,part_end,decoded}
+use apps.json.data.{Json,field,kind,inner,value}
+use apps.json.numbers.{number_end}
+
+// Parse the filter once. Each instruction starts with its opcode, the word
+// width including nested instructions, and one operand. Strings are
+// interned so that escaped keys never need reparsing for each input row.
+//
+// Tape layout by opcode:
+//  1..4   path steps, 5 simple select, 6 object, 7..10 scalar queries
+// 11..15  collection, from_entries, literal, empty, not
+// 16..18  group, sort, unique, 19 argument, 20 reverse, 21 slice
+// 22..26  split, join, CSV, TSV, interpolation, 27 general select
+// 28..34  conversions, 35..38 predicates, 39 comma, 40 default
+// 41..42  or/and, 43..48 comparisons, 49 conditional
+// 50..51  min/max, 52 HTML, 53 add, 54 tonumber, 55..57 trim and index
+// 58..60  test, del, explode, 61..63 as, variable reference, reduce
+// 64..69  arithmetic, 70..72 skip and folded constants, 73 local subscript.
+// 74..76  floor, ceil, round. 77..78 path input and computed key, 79 abs.
+// 80..87  assignment and updates. Optional path steps add 100.
+// 88      placeholder while checking definitions and arguments, discarded
+//         before evaluation.
+// 89      isempty, whose argument may produce a stream.
+pub type Scope = {data:Json,slot:usize,level:usize}
+pub type Query = {src:Bytes,code:Words,names:WordMap,vars:Json,scope:Scope}
+
+pub fn after(q:Query,pc:usize)->usize = pc+word_get(q.code,pc+1)
+
+// Only the filter grammar accepts comments. JSON parsing always uses skip_space.
+fn gap(s:Bytes,start:usize)->usize = {
+ let mut i=skip_space(s,start)
+ while i<s.len && s[i]==35 decreases s.len-i {
+  i=skip_space(s,find_any(s,i,"\r\n"))
+ }
+ i
+}
+
+// Lexical links are offsets into a compile-time arena. The output tape
+// contains only ordinary instructions. No filter is reparsed for each row.
+type Builder = {src:Bytes,code:Words,names:WordMap,vars:Json,arena:Words,
+ defs:usize,frame:usize,locals:usize,level:usize,checking:Bool}
+
+fn context(q:Builder,defs frame locals level:usize,checking:Bool)->Builder =
+ Builder(q.src,q.code,q.names,q.vars,q.arena,defs,frame,locals,level,checking)
+
+fn instruction(q:Builder,op arg0:usize)->usize = {
+ let pc=word_len(q.code)
+ word_push(q.code,op)
+ word_push(q.code,3)
+ word_push(q.code,arg0)
+ pc
+}
+
+fn finish(q:Builder,pc:usize)->Unit = word_set(q.code,pc+1,word_len(q.code)-pc)
+
+pub fn intern(q:Query,name:Bytes)->usize = symbol(q.names,name)
+
+fn symbol(names:WordMap,name:Bytes)->usize = {
+ let n=map_get(names,name)
+ if n!=0 then { return n-1 } else ()
+ let id=map_len(names)
+ map_put(names,name,id+1)
+ id
+}
+
+fn head(c:u8)->Bool = c==95 || (c>=65 && c<=90) || (c>=97 && c<=122)
+
+fn key_end(s:Bytes,start:usize)->usize = {
+ if start==s.len then { return 0 } else ()
+ if s[start]==34 then { return quoted_end(s,start) } else ()
+ if !head(s[start]) then { return 0 } else ()
+ let mut i=start+1
+ while i<s.len && (head(s[i]) || (s[i]>=48 && s[i]<=57)) decreases s.len-i { i=i+1 }
+ i
+}
+
+fn key_id(q:Builder,lo hi:usize)->usize = {
+ let s=q.src
+ symbol(q.names,if s[lo]==34 then decoded(s[lo+1..hi-1]) else s[lo..hi])
+}
+
+// Command-line bindings are immutable. Resolve plain string or integer
+// subscripts here so they use the same lookup plan as literal keys.
+type Index = {end:usize,op:usize,arg0:usize}
+
+fn integer(s:Bytes,end:usize)->Index = {
+ let lo=if s[0]==45 then 1 else 0
+ if s.len==lo || s.len-lo>9 || skip_any(s,lo,"0123456789")!=s.len then { return Index(0,0,0) } else ()
+ let n=parse_num(s[lo..s.len])
+ Index(end,if lo==1 && n!=0 then 3 else 2,n)
+}
+
+fn subscript(q:Builder,start:usize)->Index = {
+ let s=q.src
+ if s[start]==36 then {
+  if start+1==s.len || !head(s[start+1]) then { return Index(0,0,0) } else ()
+  let end=key_end(s,start+1)
+  let local=local_slot(q,s[start+1..end])
+  if local!=0 then { return Index(end,73,local) } else ()
+  let id=variable(q,s[start+1..end])
+  if id==0 then { return Index(0,0,0) } else ()
+  let text=value(q.vars,id)
+  if text[0]==34 then { return Index(end,1,symbol(q.names,decoded(inner(text)))) } else ()
+  return integer(text,end)
+ } else ()
+ if s[start]==34 then {
+  let end=quoted_end(s,start)
+  if end==0 then { return Index(0,0,0) } else ()
+  return Index(end,1,key_id(q,start,end))
+ } else ()
+ let end=skip_any(s,if s[start]==45 then start+1 else start,"0123456789")
+ if end==start then { return Index(0,0,0) } else ()
+ integer(s[start..end],end)
+}
+
+// Path opcodes 1 key, 2 index, 3 negative index, 4 iterate.
+// Add 100 to an operation when '?' should suppress type errors.
+fn computed_key(s:Bytes,i:usize)->Bool = {
+ if s[i]==46 || s[i]==40 || head(s[i]) then { return true } else ()
+ let mut end=0
+ if s[i]==36 && i+1<s.len && head(s[i+1]) then { end=key_end(s,i+1) }
+ else if s[i]==34 then {
+  end=quoted_end(s,i)
+  if end==0 then { return true } else ()
+ } else if s[i]==45 || (s[i]>=48 && s[i]<=57) then { end=number_end(s,i) }
+ else { return false }
+ if end==0 then { return false } else ()
+ end=gap(s,end)
+ end<s.len && s[end]!=93 && s[end]!=58
+}
+
+fn path(q:Builder,start depth:usize,each slices:Bool)->usize = {
+ let first=word_len(q.code)
+ let end=path_steps(q,start,depth,each,slices)
+ if end==0 then { return 0 } else ()
+ // A computed subscript reads the input to this path, even after static
+ // field selectors. Record that input once before the first step.
+ let stop=word_len(q.code)
+ let mut pc=first
+ while pc<stop decreases stop-pc {
+  if word_get(q.code,pc)%100==78 then {
+   wrap(q,first,77)
+   word_set(q.code,first+1,3)
+   word_set(q.code,first+2,0)
+   break
+  } else ()
+  pc=pc+word_get(q.code,pc+1)
+ }
+ end
+}
+
+fn path_steps(q:Builder,start depth:usize,each slices:Bool)->usize = {
+ let s=q.src
+ let mut i=start
+ while i<s.len && (s[i]==46 || s[i]==91) decreases s.len-i {
+  if word_len(q.code)>4096 then { return 0 } else ()
+  let mut op=1
+  let mut operand=0
+  let mut upper=0
+  if s[i]==46 then {
+   let first=i==start
+   i=i+1
+   if first && i<s.len && s[i]<=32 then { return gap(s,i) } else ()
+   if i==s.len || s[i]!=91 then {
+    let end=key_end(s,i)
+    if end==0 then {
+     if !first || (i<s.len && s[i]==46) then { return 0 } else ()
+     if i<s.len && s[i]==63 then { i=i+1 } else ()
+     return i
+    } else ()
+    operand=key_id(q,i,end)
+    i=end
+    let optional=i<s.len && s[i]==63
+    let pc=instruction(q,if optional then 101 else 1,operand)
+    if optional then { i=i+1 } else ()
+    i=gap(s,i)
+    continue
+   } else ()
+  } else ()
+  i=gap(s,i+1)
+  if i==s.len then { return 0 } else ()
+  if computed_key(s,i) then {
+   if !slices || depth>=64 then { return 0 } else ()
+   let key=instruction(q,78,0)
+   i=chain(q,i,depth+1,false,true)
+   if i==0 || i==s.len || s[i]!=93 then { return 0 } else ()
+   i=i+1
+   if i<s.len && s[i]==63 then {
+    word_set(q.code,key,178)
+    i=i+1
+   } else ()
+   finish(q,key)
+   i=gap(s,i)
+   continue
+  } else ()
+  if s[i]==93 then {
+   if !each then { return 0 } else ()
+   op=4
+  } else {
+   // A slice endpoint encodes its sign in bit zero, reserving zero for
+   // an omitted bound. A signed index stays in the simpler op 2 or 3.
+   let omitted=s[i]==58
+   if !omitted then {
+    let index=subscript(q,i)
+    if index.end==0 || (index.op==73 && !slices) then { return 0 } else ()
+    op=index.op
+    operand=index.arg0
+    i=gap(s,index.end)
+   } else ()
+   if i<s.len && s[i]==58 then {
+    if !slices || op==73 || (!omitted && op==1) then { return 0 } else ()
+    if !omitted then { operand=operand*2+(if op==3 then 1 else 2) } else ()
+    op=21
+    i=gap(s,i+1)
+    if i==s.len then { return 0 } else ()
+    if s[i]!=93 then {
+     let index=subscript(q,i)
+     if index.end==0 || index.op==73 || index.op==1 then { return 0 } else ()
+     upper=index.arg0*2+(if index.op==3 then 1 else 2)
+     i=gap(s,index.end)
+    } else if omitted then { return 0 } else ()
+   } else ()
+  }
+  if i==s.len || s[i]!=93 then { return 0 } else ()
+  i=i+1
+  let optional=i<s.len && s[i]==63
+  let pc=instruction(q,if optional then op+100 else op,operand)
+  if op==21 then {
+   word_push(q.code,upper)
+   finish(q,pc)
+  } else ()
+  i=gap(s,if optional then i+1 else i)
+ }
+ i
+}
+
+fn scalar_end(s:Bytes,i:usize)->usize =
+ if i==s.len then 0 else if s[i]==34 then quoted_end(s,i)
+ else if starts_with(s,i,"null") || starts_with(s,i,"true") then i+4
+ else if starts_with(s,i,"false") then i+5 else number_end(s,i)
+
+fn comparison(s:Bytes,i:usize)->usize =
+ if starts_with(s,i,"==") then 1 else if starts_with(s,i,"!=") then 2
+ else if starts_with(s,i,"<=") then 3 else if starts_with(s,i,">=") then 4
+ else if s[i]==60 then 5 else if s[i]==62 then 6 else 0
+
+// Select holds an optional scalar comparison followed by its input path.
+fn select_step(q:Builder,start:usize)->usize = {
+ let s=q.src
+ let pc=instruction(q,5,0)
+ word_push(q.code,0)
+ word_push(q.code,0)
+ let first=gap(s,start)
+ if first==s.len || s[first]!=46 then { return 0 } else ()
+ let mut i=path(q,first,0,false,false)
+ if i==0 || i==s.len then { return 0 } else ()
+ if s[i]!=41 then {
+  let op=comparison(s,i)
+  if op==0 then { return 0 } else ()
+  let lo=gap(s,if op<5 then i+2 else i+1)
+  let hi=scalar_end(s,lo)
+  if hi==0 then { return 0 } else ()
+  word_set(q.code,pc+2,op)
+  word_set(q.code,pc+3,lo)
+  word_set(q.code,pc+4,hi)
+  i=gap(s,hi)
+ } else ()
+ if i==s.len || s[i]!=41 then { return 0 } else ()
+ finish(q,pc)
+ i+1
+}
+
+// Each local links to the preceding visible binding. An argument filter
+// can capture its caller's bindings while running inside another scope.
+fn local_slot(q:Builder,name:Bytes)->usize = {
+ let w=q.arena
+ let mut p=q.locals
+ while p!=0 decreases p {
+  if map_key(q.names,word_get(w,p+1))==name then { return word_get(w,p+2) } else ()
+  p=word_get(w,p)
+ }
+ 0
+}
+
+fn bind(q:Builder,name:Bytes)->Builder = {
+ let p=word_len(q.arena)
+ word_push(q.arena,q.locals)
+ word_push(q.arena,symbol(q.names,name))
+ word_push(q.arena,q.level+1)
+ context(q,q.defs,q.frame,p,q.level+1,q.checking)
+}
+
+fn variable(q:Builder,name:Bytes)->usize =
+ if name=="ARGS" then 1 else field(q.vars,field(q.vars,1,"named"),name)
+
+// Each object member owns a subprogram. {name} abbreviates {name: .name}
+// while {$name} reads a variable. An explicit $name: key uses its value.
+fn project(q:Builder,start depth:usize)->usize = {
+ let s=q.src
+ let pc=instruction(q,6,0)
+ let seen=word_map()
+ let mut i=gap(s,start+1)
+ if i<s.len && s[i]==125 then { return i+1 } else ()
+ while i<s.len decreases s.len-i {
+  let bound=s[i]==36
+  let lo=if bound then i+1 else i
+  if bound && (lo==s.len || !head(s[lo])) then { return 0 } else ()
+  let end=key_end(s,lo)
+  if end==0 then { return 0 } else ()
+  let var=if bound then variable(q,s[lo..end]) else 0
+  let local=if bound then local_slot(q,s[lo..end]) else 0
+  if bound && var==0 && local==0 then { return 0 } else ()
+  i=gap(s,end)
+  let explicit=i<s.len && s[i]==58
+  let mut k=key_id(q,lo,end)
+  if bound && explicit then {
+   if local!=0 || kind(q.vars,var)!=34 then { return 0 } else ()
+   k=symbol(q.names,decoded(inner(value(q.vars,var))))
+  } else ()
+  let entry=instruction(q,0,k)
+  // Preserve first insertion order. Point its descriptor to the last
+  // expression for that key and mark subsequent descriptors as skipped.
+  let name=map_key(q.names,k)
+  let original=map_get(seen,name)
+  if original==0 then map_put(seen,name,entry)
+  else {
+   word_set(q.code,original,entry-original)
+   word_set(q.code,entry,1)
+  }
+  if explicit then {
+   i=chain(q,gap(s,i+1),depth+1,false,false)
+   if i==0 then { return 0 } else ()
+  } else {
+   let child=instruction(q,if local!=0 then 62 else if bound then 19 else 1,if local!=0 then local else if bound then var else k)
+  }
+  finish(q,entry)
+  if i==s.len then { return 0 } else ()
+  if s[i]==125 then {
+   finish(q,pc)
+   return i+1
+  } else ()
+  if s[i]!=44 then { return 0 } else ()
+  i=gap(s,i+1)
+ }
+ 0
+}
+
+fn builtin(name:Bytes)->usize =
+ if name=="length" then 7 else if name=="type" then 8
+ else if name=="keys" then 9 else if name=="keys_unsorted" then 10
+ else if name=="from_entries" then 12 else if name=="empty" then 14
+ else if name=="not" then 15 else if name=="sort" then 17
+ else if name=="unique" then 18 else if name=="reverse" then 20
+ else if name=="@csv" then 24 else if name=="@tsv" then 25
+ else if name=="tostring" || name=="@text" then 28
+ else if name=="tojson" || name=="@json" then 29
+ else if name=="fromjson" then 30 else if name=="to_entries" then 31
+ else if name=="ascii_upcase" then 32 else if name=="ascii_downcase" then 33
+ else if name=="@uri" then 34 else if name=="@html" then 52
+ else if name=="first" then 2 else if name=="last" then 3
+ else if name=="min" then 50 else if name=="max" then 51
+ else if name=="add" then 53 else if name=="tonumber" then 54
+ else if name=="explode" then 60 else if name=="floor" then 74
+ else if name=="ceil" then 75 else if name=="round" then 76
+ else if name=="abs" then 79 else 0
+
+// Quoted strings without interpolation remain plain scalar literals.
+// A template contains alternating literal text and nested filters. Reuse
+// the ordinary parser here so inner strings can themselves contain filters.
+fn template(q:Builder,start depth:usize)->usize = {
+ let pc=instruction(q,26,0)
+ let s=q.src
+ let mut i=start+1
+ while i<s.len decreases s.len-i {
+  let end=part_end(s,i,true)
+  if end==s.len then { return 0 } else ()
+  if end>i then {
+   let part=instruction(q,0,symbol(q.names,decoded(s[i..end])))
+  } else ()
+  if s[end]==34 then {
+   finish(q,pc)
+   return end+1
+  } else ()
+  let expr=instruction(q,1,0)
+  i=chain(q,gap(s,end+2),depth+1,false,true)
+  if i==0 || i==s.len || s[i]!=41 then { return 0 } else ()
+  finish(q,expr)
+  i=i+1
+ }
+ 0
+}
+
+fn call(q:Builder,start depth op:usize)->usize = {
+ let s=q.src
+ let pc=instruction(q,op,0)
+ let i=chain(q,gap(s,start+1),depth+1,op==89,true)
+ if i==0 || i==s.len || s[i]!=41 then { return 0 } else ()
+ finish(q,pc)
+ i+1
+}
+
+fn keyword(s:Bytes,i:usize,text:Bytes)->Bool =
+ starts_with(s,i,text) && key_end(s,i)==i+text.len
+
+// Each condition and body is a distinct subprogram. An omitted final
+// else branch compiles to the identity filter.
+fn conditional(q:Builder,start depth:usize,many:Bool)->usize = {
+ let s=q.src
+ let pc=instruction(q,49,0)
+ let mut i=start
+ while i<s.len decreases s.len-i {
+  let cond=instruction(q,0,0)
+  i=chain(q,i,depth+1,false,true)
+  if i==0 || !keyword(s,i,"then") then { return 0 } else ()
+  finish(q,cond)
+  let body=instruction(q,1,0)
+  i=chain(q,gap(s,i+4),depth+1,many,true)
+  if i==0 then { return 0 } else ()
+  finish(q,body)
+  if !keyword(s,i,"elif") then { break } else ()
+  i=gap(s,i+4)
+ }
+ let fallback=instruction(q,2,0)
+ if keyword(s,i,"else") then {
+  i=chain(q,gap(s,i+4),depth+1,many,true)
+  if i==0 then { return 0 } else ()
+ } else ()
+ if !keyword(s,i,"end") then { return 0 } else ()
+ finish(q,fallback)
+ finish(q,pc)
+ i+3
+}
+
+fn primary(q:Builder,start depth:usize,many:Bool)->usize = {
+ let s=q.src
+ if start==s.len || depth>64 || word_len(q.code)>4096 then { return 0 } else ()
+ // An identity filter emits no words, so also bound expansion work.
+ if q.frame!=0 then {
+  let used=word_get(q.arena,0)
+  if used>=16384 then { return 0 } else ()
+  word_set(q.arena,0,used+1)
+ } else ()
+ let c=s[start]
+ if c==46 && start+1<s.len && s[start+1]>=48 && s[start+1]<=57 then {
+  let text=join_bytes("0",s[start..s.len])
+  let stop=number_end(text,0)
+  if stop==0 then { return 0 } else ()
+  let pc=instruction(q,71,symbol(q.names,text[0..stop]))
+  return start+stop-1
+ } else ()
+ if c==46 then { return path(q,start,depth,many,true) } else ()
+ if c==40 then {
+  let end=chain(q,gap(s,start+1),depth+1,many,true)
+  if end==0 || end==s.len || s[end]!=41 then { return 0 } else ()
+  return end+1
+ } else ()
+ if c==123 then { return project(q,start,depth) } else ()
+ if c==36 then {
+  if start+1==s.len || !head(s[start+1]) then { return 0 } else ()
+  let end=key_end(s,start+1)
+  let name=s[start+1..end]
+  let id=variable(q,name)
+  let local=local_slot(q,name)
+  if id==0 && local==0 then { return 0 } else ()
+  let pc=instruction(q,if local==0 then 19 else 62,if local==0 then id else local)
+  return end
+ } else ()
+ let literal=scalar_end(s,start)
+ if literal!=0 then {
+  let pc=instruction(q,13,start)
+  word_push(q.code,literal)
+  finish(q,pc)
+  return literal
+ } else ()
+ if c==34 then { return template(q,start,depth) } else ()
+ if c==45 then {
+  let pc=instruction(q,69,0)
+  let end=expression(q,gap(s,start+1),depth+1,46,false)
+  if end==0 then { return 0 } else ()
+  finish(q,pc)
+  return end
+ } else ()
+ let square=c==91
+ let end=if square then start else key_end(s,if c==64 then start+1 else start)
+ if end==0 && !square then { return 0 } else ()
+ let name=s[start..end]
+ let mut i=gap(s,end)
+ if !square && q.frame!=0 && (i==s.len || s[i]!=40) then {
+  let d=word_get(q.arena,q.frame)
+  for p in 0..word_get(q.arena,d+3) {
+   if map_key(q.names,word_get(q.arena,d+4+p))==name then {
+    return if actual(q,p,depth,many) then end else 0
+   } else ()
+  }
+ } else ()
+ if !square && find_def(q,name,usize_max())!=0 then {
+  return invoke(q,name,i,depth,many)
+ } else ()
+ let op=builtin(name)
+ if op!=0 then {
+  if op==14 && !many then { return 0 } else ()
+  let pc=instruction(q,op,if op==3 then 1 else 0)
+  return end
+ } else ()
+ if name=="if" then { return conditional(q,i,depth,many) } else ()
+ if name=="reduce" then { return reduction(q,i,depth) } else ()
+ if i==s.len || (!square && s[i]!=40) then { return 0 } else ()
+ if name=="isempty" then { return call(q,i,depth,89) } else ()
+ if name=="ltrimstr" || name=="rtrimstr" || name=="index" then {
+  return call(q,i,depth,if name=="index" then 57 else if name=="ltrimstr" then 55 else 56)
+ } else ()
+ if name=="test" then { return regex_call(q,i,depth) } else ()
+ if name=="del" then { return deletion(q,i) } else ()
+ if name=="join" || name=="split" then {
+  return call(q,i,depth,if name=="join" then 23 else 22)
+ } else ()
+ if name=="startswith" || name=="endswith" || name=="has" || name=="contains" then {
+  let check=if name=="startswith" then 35 else if name=="endswith" then 36 else if name=="has" then 37 else 38
+  return call(q,i,depth,check)
+ } else ()
+ if square || name=="map" then {
+  let pc=instruction(q,11,0)
+  i=gap(s,i+1)
+  if square && i<s.len && s[i]==93 then {
+   word_set(q.code,pc+2,1)
+   return i+1
+  } else ()
+  if !square then {
+   let each=instruction(q,4,0)
+  } else ()
+  i=chain(q,i,depth+1,true,true)
+  if i==0 || i==s.len || widen(s[i])!=(if square then 93 else 41) then { return 0 } else ()
+  finish(q,pc)
+  return i+1
+ } else ()
+ if name=="group_by" || name=="sort_by" || name=="unique_by" || name=="min_by" || name=="max_by" then {
+  let order=if name=="group_by" then 16 else if name=="sort_by" then 17 else if name=="unique_by" then 18
+   else if name=="min_by" then 50 else 51
+  let pc=instruction(q,order,0)
+  i=chain(q,gap(s,i+1),depth+1,true,true)
+  if i==0 || i==s.len || s[i]!=41 then { return 0 } else ()
+  finish(q,pc)
+  return i+1
+ } else ()
+ if name=="select" && many then {
+  let before=word_len(q.code)
+  let simple=select_step(q,i+1)
+  if simple!=0 then { return simple } else ()
+  word_truncate(q.code,before)
+  return call(q,i,depth,27)
+ } else ()
+ 0
+}
+
+// All tape offsets are relative. Wrap a previously parsed left operand
+// without touching jumps inside it. The new operand points to the right side.
+fn wrap(q:Builder,first op:usize)->Unit = {
+ let end=instruction(q,0,0)
+ for k in 0..end-first {
+  let at=end-1-k
+  word_set(q.code,at+3,word_get(q.code,at))
+ }
+ word_set(q.code,first,op)
+ word_set(q.code,first+2,end-first+3)
+}
+
+fn operator(s:Bytes,i:usize,many:Bool)->usize = {
+ if many && s[i]==44 then { return 39 } else ()
+ if starts_with(s,i,"//=") then { return 86 } else ()
+ if starts_with(s,i,"//") then { return 40 } else ()
+ if s[i]==61 && !starts_with(s,i,"==") then { return 80 } else ()
+ if i+1<s.len && s[i+1]==61 then {
+  if s[i]==43 then { return 81 } else ()
+  if s[i]==45 then { return 82 } else ()
+  if s[i]==42 then { return 83 } else ()
+  if s[i]==47 then { return 84 } else ()
+  if s[i]==37 then { return 85 } else ()
+  if s[i]==124 then { return 87 } else ()
+ } else ()
+ if s[i]==43 then { return 64 } else ()
+ if s[i]==45 then { return 65 } else ()
+ if s[i]==42 then { return 66 } else ()
+ if s[i]==47 then { return 67 } else ()
+ if s[i]==37 then { return 68 } else ()
+ if starts_with(s,i,"or") && key_end(s,i)==i+2 then { return 41 } else ()
+ if starts_with(s,i,"and") && key_end(s,i)==i+3 then { return 42 } else ()
+ let cmp=comparison(s,i)
+ if cmp==0 then 0 else 42+cmp
+}
+
+fn expression(q:Builder,start depth minimum:usize,many:Bool)->usize = {
+ let s=q.src
+ let first=word_len(q.code)
+ let mut i=primary(q,start,depth,many)
+ if i==0 then { return 0 } else ()
+ i=gap(s,i)
+ if i<s.len && (s[i]==46 || s[i]==91) then {
+  i=path(q,i,depth,many,true)
+  if i==0 then { return 0 } else ()
+ } else ()
+ let mut compared=false
+ while i<s.len decreases s.len-i {
+  let op=operator(s,i,many)
+  let level=if op==39 then 38 else if op>=80 then 39 else if op>=66 then 45
+   else if op>=64 then 44 else if op>42 then 43 else op
+  if level<minimum then { break } else ()
+  if compared && level==43 then { return 0 } else ()
+  compared=level==43
+  let width=if op==86 || op==42 then 3 else if op>80 then 2 else if op==39 || op>=47 then 1 else 2
+  wrap(q,first,op)
+  i=expression(q,gap(s,i+width),depth+1,if op==40 || op>=80 then level else level+1,(many && op==39) || op>=80)
+  if i==0 then { return 0 } else ()
+  finish(q,first)
+ }
+ i
+}
+
+// Pipes have lower precedence than comma, defaults, boolean operators and
+// comparisons. Object values only allow a pipe inside explicit parentheses.
+fn chain(q:Builder,start depth:usize,many pipe:Bool)->usize = {
+ let s=q.src
+ let mut i=start
+ while i<s.len decreases s.len-i {
+  let first=word_len(q.code)
+  i=expression(q,i,depth,38,many)
+  if i==0 then { return 0 } else ()
+  if pipe && keyword(s,i,"as") then {
+   let name=gap(s,i+2)
+   let end=binding_end(s,name)
+   if end==0 then { return 0 } else ()
+   i=gap(s,end)
+   if i==s.len || s[i]!=124 then { return 0 } else ()
+   wrap(q,first,61)
+   let nested=bind(q,s[name+1..end])
+   i=chain(nested,gap(s,i+1),depth+1,many,true)
+   word_truncate(q.arena,nested.locals)
+   finish(q,first)
+   return i
+  } else ()
+  if i==s.len || s[i]!=124 then { return i } else ()
+  if !pipe then { return 0 } else ()
+  i=gap(s,i+1)
+ }
+ 0
+}
+
+// A definition stores its lexical predecessor, name, body offset, arity
+// and parameter names. Only completed definitions are visible to a body.
+fn find_def(q:Builder,name:Bytes,arity:usize)->usize = {
+ let w=q.arena
+ let mut d=q.defs
+ while d!=0 decreases d {
+  if (arity==usize_max() || word_get(w,d+3)==arity) &&
+   map_key(q.names,word_get(w,d+1))==name then { return d } else ()
+  d=word_get(w,d)
+ }
+ 0
+}
+
+// The call frame saves the caller's definitions, parameters and bindings,
+// followed by the source range of each argument. Compile a filter where
+// the body uses it so its input is the current value at that point.
+fn actual(q:Builder,index depth:usize,many:Bool)->Bool = {
+ if q.checking then {
+  let placeholder=instruction(q,88,0)
+  return true
+ } else ()
+ let w=q.arena
+ let p=q.frame
+ let caller=context(q,word_get(w,p+1),word_get(w,p+2),word_get(w,p+3),q.level,false)
+ let arg0=p+4+index*2
+ chain(caller,word_get(w,arg0),depth+1,many,true)==word_get(w,arg0+1)
+}
+
+// A $parameter is a value binding, equivalent to argument as $name | body.
+// The ordinary binding instructions also handle arguments producing a stream.
+fn body(q:Builder,d frame depth:usize,many:Bool)->usize = {
+ let w=q.arena
+ let mut nested=context(q,word_get(w,d),frame,0,q.level,q.checking)
+ let bindings=words(0)
+ for p in 0..word_get(w,d+3) {
+  let name=map_key(q.names,word_get(w,d+4+p))
+  if name[0]==36 then {
+   let pc=instruction(q,61,0)
+   if !actual(nested,p,depth,many) then { return 0 } else ()
+   word_set(q.code,pc+2,word_len(q.code)-pc)
+   word_push(bindings,pc)
+   nested=bind(nested,name[1..name.len])
+  } else ()
+ }
+ let end=chain(nested,word_get(w,d+2),depth+1,many,true)
+ for p in 0..word_len(bindings) { finish(q,word_get(bindings,p)) }
+ end
+}
+
+fn invoke(q:Builder,name:Bytes,start depth:usize,many:Bool)->usize = {
+ let s=q.src
+ let w=q.arena
+ let frame=word_len(w)
+ word_push(w,0)
+ word_push(w,q.defs)
+ word_push(w,q.frame)
+ word_push(w,q.locals)
+ let mut i=start
+ if i<s.len && s[i]==40 then {
+  i=gap(s,i+1)
+  if i==s.len then { return 0 } else ()
+  if s[i]!=41 then {
+   let check=context(q,q.defs,q.frame,q.locals,q.level,true)
+   let before=word_len(q.code)
+   while i<s.len decreases s.len-i {
+    let lo=i
+    i=chain(check,i,depth+1,true,true)
+    if i==0 || i==s.len then { return 0 } else ()
+    word_truncate(q.code,before)
+    word_push(w,lo)
+    word_push(w,i)
+    if s[i]==41 then { break } else ()
+    if s[i]!=59 then { return 0 } else ()
+    i=gap(s,i+1)
+   }
+  } else ()
+  if i==s.len then { return 0 } else ()
+  i=i+1
+ } else ()
+ let d=find_def(q,name,(word_len(w)-frame-4)/2)
+ if d==0 then { return 0 } else ()
+ word_set(w,frame,d)
+ if q.checking then {
+  let placeholder=instruction(q,88,0)
+ } else {
+  let stop=body(q,d,frame,depth,many)
+  if stop==0 || stop==s.len || s[stop]!=59 then { return 0 } else ()
+ }
+ word_truncate(w,frame)
+ i
+}
+
+fn definition(q:Builder,start:usize)->usize = {
+ let s=q.src
+ let w=q.arena
+ let d=word_len(w)
+ if start==s.len || !head(s[start]) then { return 0 } else ()
+ let end=key_end(s,start)
+ word_push(w,q.defs)
+ word_push(w,symbol(q.names,s[start..end]))
+ word_push(w,0)
+ word_push(w,0)
+ let mut i=gap(s,end)
+ if i<s.len && s[i]==40 then {
+  i=gap(s,i+1)
+  if i==s.len then { return 0 } else ()
+  if s[i]!=41 then {
+   while i<s.len decreases s.len-i {
+    let first=if s[i]==36 then i+1 else i
+    if first==s.len || !head(s[first]) then { return 0 } else ()
+    let stop=key_end(s,first)
+    word_push(w,symbol(q.names,s[i..stop]))
+    i=gap(s,stop)
+    if i==s.len || s[i]==41 then { break } else ()
+    if s[i]!=59 then { return 0 } else ()
+    i=gap(s,i+1)
+   }
+  } else ()
+  if i==s.len then { return 0 } else ()
+  i=gap(s,i+1)
+ } else ()
+ if i==s.len || s[i]!=58 then { return 0 } else ()
+ let frame=word_len(w)
+ word_set(w,d+2,gap(s,i+1))
+ word_set(w,d+3,frame-d-4)
+ word_push(w,d)
+ let check=context(q,q.defs,0,0,0,true)
+ let stop=body(check,d,frame,0,true)
+ if stop==0 || stop==s.len || s[stop]!=59 || word_len(q.code)>4096 then { return 0 } else ()
+ word_truncate(q.code,0)
+ word_truncate(w,frame)
+ gap(s,stop+1)
+}
+
+pub fn compile_query(q:Query)->Bool = {
+ let s=q.src
+ if s.len==0 || utf8_error(s)!=s.len then { return false } else ()
+ let mut parser=Builder(s,q.code,q.names,q.vars,words(1),0,0,0,0,false)
+ let mut i=gap(s,0)
+ while keyword(s,i,"def") decreases s.len-i {
+  let d=word_len(parser.arena)
+  i=definition(parser,gap(s,i+3))
+  if i==0 || word_len(parser.arena)>4096 then { return false } else ()
+  parser=context(parser,d,0,0,0,false)
+ }
+ i<s.len && chain(parser,i,0,true,true)==s.len && word_len(q.code)<=4096
+}
+
+fn binding_end(s:Bytes,i:usize)->usize =
+ if i<s.len && s[i]==36 && i+1<s.len && head(s[i+1]) then key_end(s,i+1) else 0
+
+fn reduction(q:Builder,start depth:usize)->usize = {
+ let s=q.src
+ let pc=instruction(q,63,0)
+ let source=instruction(q,0,0)
+ let mut i=expression(q,start,depth+1,38,true)
+ if i==0 || !keyword(s,i,"as") then { return 0 } else ()
+ finish(q,source)
+ let name=gap(s,i+2)
+ let end=binding_end(s,name)
+ if end==0 then { return 0 } else ()
+ i=gap(s,end)
+ if i==s.len || s[i]!=40 then { return 0 } else ()
+ let initial=instruction(q,0,0)
+ i=chain(q,gap(s,i+1),depth+1,false,true)
+ if i==0 || i==s.len || s[i]!=59 then { return 0 } else ()
+ finish(q,initial)
+ let nested=bind(q,s[name+1..end])
+ i=chain(nested,gap(s,i+1),depth+1,false,true)
+ word_truncate(q.arena,nested.locals)
+ if i==0 || i==s.len || s[i]!=41 then { return 0 } else ()
+ finish(q,pc)
+ i+1
+}
+
+fn regex_call(q:Builder,start depth:usize)->usize = {
+ let s=q.src
+ let pc=instruction(q,58,0)
+ let mut i=chain(q,gap(s,start+1),depth+1,false,true)
+ if i==0 || i==s.len then { return 0 } else ()
+ // A placeholder is checked again with the actual filter when expanding
+ // a call. Only literals and command-line bindings can reach the evaluator.
+ let op=if pc+3==word_len(q.code) then 0 else word_get(q.code,pc+3)
+ if op!=13 && op!=19 && !(q.checking && op==88) then { return 0 } else ()
+ if pc+3+word_get(q.code,pc+4)!=word_len(q.code) then { return 0 } else ()
+ if s[i]==59 then {
+  i=gap(s,i+1)
+  if i==s.len || s[i]!=34 then { return 0 } else ()
+  let end=quoted_end(s,i)
+  if end==0 then { return 0 } else ()
+  word_set(q.code,pc+2,key_id(q,i,end)+1)
+  i=gap(s,end)
+ } else ()
+ if i==s.len || s[i]!=41 then { return 0 } else ()
+ finish(q,pc)
+ i+1
+}
+
+fn deletion(q:Builder,start:usize)->usize = {
+ let s=q.src
+ let pc=instruction(q,59,0)
+ let mut i=gap(s,start+1)
+ while i<s.len decreases s.len-i {
+  if s[i]!=46 then { return 0 } else ()
+  let arg0=instruction(q,0,0)
+  i=path(q,i,0,true,false)
+  if i==0 || i==s.len then { return 0 } else ()
+  finish(q,arg0)
+  if s[i]==41 then {
+   finish(q,pc)
+   return i+1
+  } else ()
+  if s[i]!=44 then { return 0 } else ()
+  i=gap(s,i+1)
+ }
+ 0
+}

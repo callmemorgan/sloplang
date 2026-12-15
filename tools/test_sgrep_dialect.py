@@ -1,0 +1,145 @@
+"""Regression cases for Slop grep's default, automatic and byte regex modes."""
+
+import subprocess
+
+from tools.app_test import AppTests
+
+
+class GrepDialectTests(AppTests):
+    name = "grep"
+    byte_flags = ("--no-unicode", "--no-pcre2-unicode")
+
+    def invoke(self, *args, data, status=0):
+        p = subprocess.run([self.exe, *args], capture_output=True, input=data, timeout=10)
+        self.assertEqual(p.returncode, status, (args, p.stderr, p.stdout[:120]))
+        if status == 2:
+            self.assertEqual(p.stdout, b"")
+            self.assertTrue(p.stderr.startswith(b"sgrep: "), p.stderr)
+            self.assertNotIn(b"bootstrap failure", p.stderr)
+        else:
+            self.assertEqual(p.stderr, b"")
+        return p.stdout
+
+    def require_pcre(self):
+        p = subprocess.run([self.exe, "-P", "ok"], capture_output=True, input=b"ok\n", timeout=10)
+        if (p.returncode, p.stderr) == (2, b"sgrep: PCRE2 unavailable\n"):
+            self.skipTest("PCRE2 unavailable")
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"ok\n", b""))
+
+    def test_byte_switches_keep_non_ascii_literals_exact(self):
+        data = "naïve 東京 ٢ 3 kK Café CAFÉ\n".encode()
+        for switch in self.byte_flags:
+            with self.subTest(switch=switch):
+                self.assertEqual(self.invoke(switch, "-io", "café", data=data), "Café\n".encode())
+                self.assertEqual(self.invoke(switch, "-Fio", "CAFÉ", data=data), "CAFÉ\n".encode())
+                self.assertEqual(self.invoke(switch, "-io", "K", data=data), b"k\n")
+                self.assertEqual(self.invoke(switch, "-o", r"\w+", data=data), b"na\nve\n3\nk\nCaf\nCAF\n")
+                self.assertEqual(self.invoke(switch, "-o", r"\d+", data=data), b"3\n")
+                self.assertEqual(self.invoke(switch, "-wo", "dog", data="dogé dog_\n".encode()), b"dog\n")
+
+    def test_byte_offsets_include_continuation_and_invalid_bytes(self):
+        raw = b"\x80x\xff \xc3\xa9\n"
+        expected = b"0:\x80\n1:x\n2:\xff\n3: \n4:\xc3\n5:\xa9\n"
+        for switch in self.byte_flags:
+            with self.subTest(switch=switch):
+                self.assertEqual(self.invoke(switch, "-bo", ".", data=raw), expected)
+                self.assertEqual(self.invoke(switch, "-bo", r"\xFF", data=raw), b"2:\xff\n")
+                self.assertEqual(self.invoke(switch, "-o", r"\xC3\xA9", data=raw), b"\xc3\xa9\n")
+                self.assertEqual(self.invoke(switch, "-o", r"[\xA9]", data=raw), b"\xa9\n")
+
+    def test_unicode_classes_in_byte_mode_are_diagnosed(self):
+        for expr in (r"\p{Letter}", r"\P{N}", r"[\pL]", "[é]", r"[\u00E9]"):
+            with self.subTest(expr=expr):
+                self.invoke("--no-unicode", expr, data="éx\n".encode(), status=2)
+        self.assertEqual(self.invoke("--no-unicode", "-F", r"\p{L}", data=b"\\p{L}\n"), b"\\p{L}\n")
+
+    def test_auto_prefers_default_syntax_and_last_engine_wins(self):
+        self.require_pcre()
+        data = "café 東京 tea\n".encode()
+        for flags in (("--auto-hybrid-regex",), ("-P", "--auto-hybrid-regex"),
+                      ("--engine", "pcre2", "--engine", "auto"), ("-P", "--engine", "default")):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.invoke(*flags, "-o", "[[:word:]]+", data=data), b"caf\ntea\n")
+        self.assertEqual(self.invoke("--auto-hybrid-regex", "-Po", "[[:word:]]+", data=data),
+                         "café\n東京\ntea\n".encode())
+        self.assertEqual(self.invoke("--engine=auto", "-o", r"\w+", data=data),
+                         "café\n東京\ntea\n".encode())
+
+    def test_auto_switches_for_assertions_and_captures(self):
+        self.require_pcre()
+        data = "xété xtea\n".encode()
+        self.assertEqual(self.invoke("--auto-hybrid-regex", "-o", "(?<=x)[[:alpha:]]+", data=data),
+                         "été\ntea\n".encode())
+        self.assertEqual(self.invoke("--engine=auto", "-o", r"(\w+) \1", data="été été\n".encode()),
+                         "été été\n".encode())
+        self.invoke("--engine=default", r"(?<=x)\w+", data=data, status=2)
+        self.invoke("--auto-hybrid-regex", "[z-a]", data=data, status=2)
+
+    def test_pcre_byte_matching_preserves_offsets_and_captures(self):
+        self.require_pcre()
+        data = "id=١٢ id=10\n".encode()
+        for flags in (("-P", "--no-unicode"), ("--no-pcre2-unicode", "-P"),
+                      ("--engine=auto", "--no-unicode")):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.invoke(*flags, "-bo", r"(?<=id=)\d+", data=data), b"11:10\n")
+                self.assertEqual(self.invoke(*flags, "-o", "-r", "<$1>", r"id=(\d+)", data=data), b"<10>\n")
+                self.invoke(*flags, r"\pL", data=data, status=2)
+        self.assertEqual(self.invoke("-Po", r"(?<=id=)\d+", data=data), "١٢\n10\n".encode())
+
+    def test_byte_and_scalar_escapes_have_distinct_repetition_units(self):
+        self.require_pcre()
+        data = "ééÉ\n".encode() + b"\xe9\n"
+        for expr in ("é+", r"\x{E9}+", r"\u00E9+", r"\U000000E9+"):
+            with self.subTest(expr=expr):
+                self.assertEqual(self.invoke("--no-unicode", "-o", expr, data=data), "éé\n".encode())
+        self.assertEqual(self.invoke("--no-unicode", "-o", r"\xE9+", data=data), b"\xe9\n")
+        self.assertEqual(self.invoke("--no-unicode", "-Uo", r"[^\n]+", data=data), data)
+
+    def test_extended_scalar_classes_never_split_a_multibyte_character(self):
+        self.require_pcre()
+        data = "hé ê ñ café\n".encode()
+        for engine in ("-P", "--engine=auto"):
+            with self.subTest(engine=engine):
+                self.assertEqual(self.invoke(engine, "--no-unicode", "-o", "[a-zé]+", data=data),
+                                 "hé\ncafé\n".encode())
+                self.assertEqual(self.invoke(engine, "--no-unicode", "-o", r"[\u00E9]", data=data),
+                                 "é\né\n".encode())
+                self.assertEqual(self.invoke(engine, "--no-unicode", "-o", r"[\xC3]", data=data),
+                                 b"\xc3\n" * 4)
+
+    def test_folded_counts_merge_alternatives_by_record(self):
+        data = b"ALERT\nok\nwarn alert\nnone\nwarninG\nok\nalert"
+        for exprs in (("alert|warn",), ("-e", "warn", "-e", "alert"),
+                      ("-F", "-e", "ALERT", "-e", "warn", "-e", "missing")):
+            with self.subTest(exprs=exprs):
+                self.assertEqual(self.invoke("-ic", *exprs, data=data), b"4\n")
+                self.assertEqual(self.invoke("-icv", *exprs, data=data), b"3\n")
+                self.assertEqual(self.invoke("-icm2", *exprs, data=data), b"2\n")
+                self.assertEqual(self.invoke("--null-data", "-ic", *exprs,
+                                             data=data.replace(b"\n", b"\0")), b"4\0")
+        self.assertEqual(self.invoke("-ioc", "alert|warn", data=data), b"5\n")
+
+    def test_folded_counts_keep_matches_crossing_search_windows(self):
+        expr = "nothing|alpha|bravo|charlie|bravissimo"
+        for size in (510, 511, 512, 513, 65535):
+            with self.subTest(size=size):
+                data = b"x" * size + b"bRaVo\nbrAVISSIMO ALPHA\nx\ncharLIE"
+                self.assertEqual(self.invoke("-ic", expr, data=data), b"3\n")
+        self.assertEqual(self.invoke("-ic", "miss|last", data=b"LAST\n" * 10000), b"10000\n")
+
+    def test_folded_counts_use_full_engine_for_mixed_unicode_records(self):
+        self.require_pcre()
+        data = "Key\nnote\nſample\nsample KEY\nok\nKey ſample".encode()
+        self.assertEqual(self.invoke("-ic", "key|sample", data=data), b"4\n")
+        self.assertEqual(self.invoke("-icm3", "sample|key", data=data), b"3\n")
+        self.assertEqual(self.invoke("-icv", "sample|key", data=data), b"2\n")
+        self.assertEqual(self.invoke("--no-unicode", "-ic", "key|sample", data=data), b"1\n")
+
+    def test_whole_pattern_inline_modes_and_fixed_strings(self):
+        self.require_pcre()
+        data = "café\n".encode()
+        for expr in (r"(?-u)\w+", r"(?-u:\w+)"):
+            self.assertEqual(self.invoke("-o", expr, data=data), b"caf\n")
+        for expr in (r"(?u)\w+", r"(?u:\w+)"):
+            self.assertEqual(self.invoke("--no-unicode", "-o", expr, data=data), data)
+        self.assertEqual(self.invoke("-F", "(?-u)x", data=b"x\n(?-u)x\n"), b"(?-u)x\n")

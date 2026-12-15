@@ -1,0 +1,113 @@
+use apps.awk.state.{State,Cursor,apply_assignment}
+use apps.awk.reader.{failed,fail}
+
+// Only positional command-line arguments may open a new input. Both the
+// top-level loop and getline consume this queue, so a record is never
+// processed twice. Meta slots hold the next argument, input phase, files
+// opened, current argument + 1, queue cursor and size, NR and FNR.
+pub type InputLine = {ok:Bool,text:Bytes}
+
+pub fn reads(s:State)->Bool !{state} = word_get(s.g.p.state,4)!=0
+pub fn record_number(s:State)->usize !{state} = word_get(s.cursor.meta,6)
+pub fn file_number(s:State)->usize !{state} = word_get(s.cursor.meta,7)
+
+pub fn filename(s:State)->Bytes = {
+ let id=word_get(s.cursor.meta,3)
+ if id==0 then "" else arg(id-1)
+}
+
+pub fn begin_input(s:State,first:usize)->Unit = word_set(s.cursor.meta,0,first)
+
+fn io_failure(s:State)->Unit = {
+ let path=filename(s)
+ if path.len!=0 then {
+  err_bytes(path)
+  err_bytes(": ")
+ } else ()
+ err_line(error_text(input_error(s.cursor.handle)))
+ fail(s.g.p,"input failed")
+}
+
+fn advance(s:State)->Bool = {
+ let c=s.cursor
+ let m=c.meta
+ if word_get(m,1)==1 then { return true } else ()
+ if word_get(m,1)==2 then { return false } else ()
+ let mut i=word_get(m,0)
+ while i<=argc() decreases argc()+1-i {
+  let implicit=i==argc()
+  if implicit && word_get(m,2)!=0 then { break } else ()
+  let name=if implicit then "-" else arg(i)
+  i=i+1
+  word_set(m,0,i)
+  if apply_assignment(s,name) then { continue } else ()
+  word_set(m,1,1)
+  word_set(m,2,word_get(m,2)+1)
+  word_set(m,3,if implicit then 0 else i)
+  word_set(m,7,0)
+  input_reopen(c.handle,name)
+  if input_error(c.handle)!=0 then {
+   io_failure(s)
+   return false
+  } else ()
+  return true
+ }
+ word_set(m,1,2)
+ false
+}
+
+fn fill(s:State)->Unit = {
+ let c=s.cursor
+ let part=input_chunk(c.handle,65536)
+ let mut count=0
+ if part.len==0 then {
+  word_set(c.meta,1,0)
+  if input_error(c.handle)!=0 then io_failure(s)
+  else if buf_size(c.carry)!=0 then {
+   text_set(c.lines,0,buf_bytes(c.carry))
+   buf_clear(c.carry)
+   count=1
+  } else ()
+ } else {
+  let mut pos=0
+  while pos<part.len decreases part.len-pos {
+   let end=find_byte(part,pos,10)
+   if end==part.len then {
+    buf_append(c.carry,part[pos..end])
+    break
+   } else ()
+   if buf_size(c.carry)!=0 then {
+    buf_append(c.carry,part[pos..end])
+    text_set(c.lines,count,buf_bytes(c.carry))
+    buf_clear(c.carry)
+   } else text_set(c.lines,count,part[pos..end])
+   count=count+1
+   pos=end+1
+  }
+ }
+ word_set(c.meta,4,0)
+ word_set(c.meta,5,count)
+}
+
+pub fn pull(s:State)->InputLine = {
+ let c=s.cursor
+ let m=c.meta
+ let mut remaining=usize_max()
+ while word_get(m,4)==word_get(m,5) decreases remaining {
+  if failed(s.g.p) || !advance(s) then { return InputLine(false,"") } else ()
+  scratch { fill(s) }
+  remaining=remaining-1
+ }
+ buffered(c)
+}
+
+pub fn queued(c:Cursor)->Bool !{state} = word_get(c.meta,4)<word_get(c.meta,5)
+
+pub fn buffered(c:Cursor)->InputLine !{state,alloc} = {
+ let m=c.meta
+ let index=word_get(m,4)
+ word_set(m,4,index+1)
+ word_set(m,6,word_get(m,6)+1)
+ word_set(m,7,word_get(m,7)+1)
+ InputLine(true,text_get(c.lines,index))
+}

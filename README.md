@@ -2,35 +2,50 @@
 
 # Sloplang
 
-**Slop can compile itself.** The [tokenizer](compiler/tokenizer.slop), [parser](compiler/parser.slop), [signature pass](compiler/compile.slop), [type checker](compiler/check.slop) and [C generator](compiler/emit.slop) are all written in Slop. A C11 runtime handles storage, I/O and bounds checks. The system C compiler optimizes and links the result.
+**Slop compiles itself and ships with [five text and file tools](apps/README.md).** The [tokenizer](compiler/tokenizer.slop), [parser](compiler/parser.slop), [signature pass](compiler/compile.slop), [type checker](compiler/check.slop), [C generator](compiler/emit.slop) and the application logic are written in Slop. A shared C11 runtime handles memory, OS I/O, file traversal, byte and regex operations and worker threads. The system C compiler optimizes and links the result.
 
 ## Build and run
 
-On a fresh checkout, use GNU Make, a C11 compiler named `cc`, Python 3.11+ and Lark. The following commands install the extra dependencies for the tests and benchmarks too.
+The reference build uses Linux, GNU Make, a C11 compiler named `cc`, Python 3.11+ and Lark. These commands install the test and benchmark dependencies too.
 
 ```sh
 python3 -m venv .venv
-source .venv/bin/activate
-python3 -m pip install -r lab/requirements.txt
+.venv/bin/python -m pip install -r lab/requirements.txt
 make check
-make run FILE=examples/factorial.slop
+make check-apps
+printf '53 6c 6f 70 20 f0 9f a6 95 0a\n' | ./slop run --root . examples/unhex.slop
+./slop grep -n 'fn ' examples/reply.slop
 ```
 
-`make check` builds the first compiler if needed, rebuilds it natively and compares the generated C byte for byte. It runs the standalone outline tool and five examples including [factorial](examples/factorial.slop), [overlap](examples/overlap.slop) and [wc](examples/wc.slop).
+`make check` builds the first compiler if needed, rebuilds it natively and compares the last two generations of C byte for byte. It runs the outline tool and nine examples. `make check-apps` builds and tests all five tools without downloading Blood. The [hex decoder](examples/unhex.slop) above prints `Slop 🦕`. Run `./slop --help` for the launcher.
 
-**Upgrading from `de60cbf` or `d2a9950`?** Run `make check`. It verifies and builds a [one-time bridge](bootstrap/bridge/) automatically without Python, using `sha256sum` or `shasum`. If your compiler predates `for` or `self`, run `make bootstrap` first.
+In the latest [blind test](benchmarks/blood/README.md#blind-confirmation-with-every-timed-output-checked), Slop matched 28 of 30 new workflows and ran at least 70% as fast as Blood on 25 of 30 across all three input groups. See the [comparison](benchmarks/blood/README.md#current-results-on-known-workloads) for retests, earlier misses and limits. Run `make blood-summary` with Python 3.11+ to see the saved results without installing Blood. The [language checks](benchmarks/blood/README.md#what-slop-can-do-as-a-language) cover a separate set of capabilities.
 
-Once you have `build/slopc`, run **`make selfhost`** without Python. A fresh checkout can also use an existing compatible binary with `make check SLOPC=/absolute/path/to/slopc`. See [how the bootstrap works](bootstrap/README.md#self-hosting) for the full sequence.
+Check a program through C generation, compile an executable and run it on three paths.
+
+```sh
+./slop check --root . --json examples/read_sizes.slop
+./slop build --root . examples/read_sizes.slop -o build/sizes
+build/sizes examples/hello.slop missing examples/unhex.slop
+```
+
+With no file named `missing`, [read_sizes](examples/read_sizes.slop) reports the path error, prints both valid sizes and exits with status 1. To pass arguments through `./slop run`, put `--` before them.
+
+**Upgrading from `aee24da`, `de60cbf` or `d2a9950`?** Run `make check`. It verifies and builds a [one-time bridge](bootstrap/bridge/) automatically without Python, using `sha256sum` or `shasum`. If your compiler predates `for` or `self`, run `make bootstrap` first.
+
+With a compatible `build/slopc`, **`make selfhost`** and the native `check`, `build` and `run` commands work without Python. A fresh checkout can also use an existing compatible binary with `make check SLOPC=/absolute/path/to/slopc`. See [how the bootstrap works](bootstrap/README.md#self-hosting) for the full sequence.
 
 Compile a program directly with
 
 ```sh
 build/slopc < examples/hello.slop > build/hello.c
-cc -std=c11 -O2 -Ibootstrap build/hello.c -o build/hello
+cc -std=c11 -O2 -Ibootstrap -pthread build/hello.c -lm -o build/hello
 ./build/hello
 ```
 
-See the [native generation card](design/card.md#native-compiler) for the executable subset. `make test` runs the standard suite and replay compatibility tests. `make benchmark` also measures [source size, language features and editing costs](benchmarks/README.md).
+With Python and the optional Zig toolchain, try `./slop wasm tools/outline.slop --root . -o build/outline.wasm` for the [WASI subset](bootstrap/README.md#webassembly).
+
+See the [native generation card](design/card.md#native-compiler) for the executable subset. `make test` runs the standard suite and replay compatibility tests. `make benchmark` also measures [source size, language features and editing costs](benchmarks/README.md). For the Python tools below, activate the virtual environment or use `.venv/bin/python` in place of `python3`.
 
 ## Pipe data into Slop
 
@@ -40,7 +55,7 @@ An ordinary program can read raw bytes from standard input. This one copies them
 fn main(in src:[u8])->Unit = print_bytes(src)
 ```
 
-Either form of `main` can return `Unit` or `usize`. A zero-argument `main` leaves stdin untouched. The [input driver](bootstrap/README.md#standard-input) reads through EOF with a default limit of 16 MiB.
+Either form of `main` can return `Unit` or `usize`. With the input parameter, the [driver](bootstrap/README.md#standard-input) reads through EOF with a default limit of 16 MiB. A zero-argument `main` reads only on request, for example with `stdin_chunk(65536)`.
 
 ```sh
 printf 'one two\nthree' | make run FILE=examples/wc.slop
@@ -50,6 +65,30 @@ printf 'one two\nthree' | make run FILE=examples/wc.slop
 [wc](examples/wc.slop) prints `lines 1`, `words 3` and `bytes 13` on separate lines. It counts newline bytes and treats ASCII whitespace as word separators.
 
 The [outline tool](tools/outline.slop) lists each top-level function name, a tab and the zero-based byte offset of its `fn`. It shares the compiler's tokenizer, skips strings and comments and rejects invalid UTF-8 or lexical errors before printing. It leaves syntax validation to the parser. After `make check`, the executable `build/slop-outline` runs on its own without a compiler or Python.
+
+```sh
+printf 'INFO\nERROR disk\nWARN ERROR\nERROR' | ./slop run examples/log_offsets.slop
+```
+
+[The log example](examples/log_offsets.slop) prints `5`, `27` and `errors 2` on separate lines. The first two numbers are byte offsets for rows that start with `ERROR` as a word. It uses [`sum_chunks`](bootstrap/README.md#streams-files-and-workers), which can process large inputs in parallel while keeping output in source order.
+
+## Share types between files
+
+A file ID and a byte offset can both hold the number 7. Slop treats them as distinct types. The compiler and [first_line](examples/first_line.slop) share these [record definitions](compiler/positions.slop).
+
+```slop
+pub type FileId = {raw:usize}
+pub type ByteOffset = {raw:usize}
+pub type Span = {file:FileId,start:ByteOffset,end:ByteOffset}
+```
+
+The example imports them with `use compiler.positions.{FileId,ByteOffset,Span}`. It finds the first line and prints the bytes from `line.start.raw` up to `line.end.raw`.
+
+```sh
+printf 'one two\nthree' | make run FILE=examples/first_line.slop ROOT=.
+```
+
+This prints `one two`. The project root `.` lets [local imports](bootstrap/README.md#local-modules) reach the compiler directory. Without it, imports start in the entry file's directory.
 
 ## Handle every possible reply
 
@@ -77,21 +116,44 @@ With a current `build/slopc`, the first command prints `count` and the signature
 python3 -m tools.focus count --file examples/overlap.slop
 python3 -m tools.focus count --file examples/overlap.slop --replace 'hits+1' '1+hits'
 python3 -m tools.focus check_call
+python3 -m tools.focus first_line --file examples/first_line.slop --root .
 python3 -m tools.focus show --file examples/reply.slop --callers
 python3 -m tools.focus show --file examples/reply.slop --with-callers
 ```
 
-`--callers` lists `main` for `show`. With `--with-callers`, Focus prints both definitions together and includes shared dependencies once.
+`--callers` lists `main` for `show`. With `--with-callers`, Focus prints both definitions together and includes shared dependencies once. The `first_line` command shows the public record types the function needs, along with their source file. Caller lookup stays local to the selected file. For an edit, Focus reads imports from disk and checks the whole program with the new body in memory.
+
+Try swapping two kinds of number in the compiler's own call checker. This deliberately fails in memory. The diagnostic says argument 2 of `child_at` expects `ChildIndex` and got `ByteOffset`.
+
+```sh
+python3 -m tools.focus check_call --replace 'ChildIndex(i+1)' 'ByteOffset(i+1)' --json
+```
 
 Use `--body` for a full expression or `--body -` to read one from stdin. `--patch` reads a JSON `[old,new]` pair from stdin. For repeated text, `--json` offers matching byte ranges. Use `--range START END TEXT --against REVISION` to check one range in the original body. The [editing guide](design/building-slop.md#2-give-the-model-one-actionable-error) explains how to reject stale edits. The native compiler rechecks the entire program through C generation. You still need tests to check its behavior.
 
 Try `python3 -m tools.focus letter --body 'contains("abc",true)' --json`. The diagnostic reports that argument 2 expects `u8` and got `Bool` at body bytes `[15,19)`. The native compiler also accepts `build/slopc --json` for structured diagnostics on stderr.
 
+[Native editing sessions](bootstrap/README.md#compiler-edit-sessions) can reuse unchanged functions in both Slop's compiler source and ordinary programs with imports.
+
+```sh
+python3 -m tools.recheck --benchmark
+python3 -m tools.recheck --benchmark --file apps/sgrep.slop --root .
+```
+
+Both commands make a separate inert edit to each function and compare the generated C byte for byte against a clean compile. The first covers all compiler functions. The second edits functions in the entry file and reads its imports from disk. These timings omit session startup.
+
 Run `make test-repairs` to exercise [behavioral repair scoring](benchmarks/README.md#repair-scoring-and-behavioral-checks) with deliberately broken, reference and equivalent compiler changes. This opt-in target builds and executes edited native compilers in temporary directories. Use it only with trusted inputs.
 
 ## Verification experiments
 
-`make prove-scan` checks the actual [`end_of` compiler loop](compiler/compile.slop) with Z3 at both 32-bit and 64-bit `usize` widths. It proves safe indexing, termination and the first delimiter position under [explicit assumptions](design/building-slop.md#prove-a-real-compiler-loop). Generated C and the rest of the compiler remain unproved.
+Separate Z3 jobs check the actual Slop source at both 32-bit and 64-bit `usize` widths under [explicit assumptions](design/building-slop.md#prove-a-real-compiler-loop).
+
+- `make prove-scan` checks that [`end_of`](compiler/compile.slop) stays in bounds, terminates and finds the first delimiter or the end.
+- `make prove-decimal` checks how [`fits`](compiler/check.slop) compares digits with a limit and how [`decimal`](compiler/emit.slop) strips leading zeros. For example, Slop emits the digits `8` for `008` so C won't read them as octal.
+- `make prove-tokenizer` checks that each [`next_token`](compiler/tokenizer.slop) step advances safely or reports the end of input. Token classification and exact token boundaries remain outside the proof.
+- `make prove-bounds` and `make prove-successor` check [two optimization rules](bootstrap/README.md#runtime-checks) for indexing and counted loops. Compile generated C with `-DSLOP_KEEP_CHECKS` to retain the checks.
+
+Separately, `make prove-range` runs Z3 on [a hand translation](lab/prove_range.py) of the scalar and AVX2 implementations of `skip_range`. Its 23 goals cover byte comparison, first mismatch selection, safe indexing and progress with 32-bit and 64-bit sizes. A digest ties the proof to the reviewed helper source. It assumes valid immutable bytes, an in-range start and the modeled SIMD and integer operations. Callers and machine code remain unproved. [A Slop test](bootstrap/test_system.py) exercises all 16,777,216 combinations of interval endpoints and starting byte on sorted input.
 
 The broader 0.1 design aims to make it cheap for a model to replace one expression against a fixed contract. The native compiler uses runtime checks and rejects contracts it cannot enforce. The separate scalar lab proves four examples using Z3.
 
@@ -104,7 +166,7 @@ fn mid(lo hi:u32)->u32
 
 The specification adds mathematical integers. The body adds machine integers. Returning `(lo+hi)/2` can overflow. Returning `lo` is safe but wrong. The expression above proves both safety and the exact rounded result for every ordered pair of `u32` inputs.
 
-The compiler itself has no formal correctness proof. The general ownership checker and functional abstractions remain proposals. Rust-level safety and native performance are goals to test.
+The compiler itself has no formal correctness proof. Slop checks ownership of `ByteVec` and its views. General ownership, Rust-level safety and broad performance claims remain open.
 
 ## Try a repair
 
@@ -166,6 +228,9 @@ Here `in` borrows a slice for the call. A statically dispatched pipeline visits 
 | Start here | What you get |
 | --- | --- |
 | [Model card](design/card.md) | A short generation prompt with examples and repair rules |
+| [CLI tools](apps/README.md) | Examples and limitations for grep, fd, du, jq and awk |
+| [Blood comparison](benchmarks/blood/README.md) | Workloads, timings, results and reproduction steps |
+| [Model quotas](tools/quotas.md) | Check six providers with `./quota.sh` |
 | [Roadmap](design/roadmap.md) | Priorities and what each milestone should make possible |
 | [Building Slop with Slop](design/building-slop.md) | First compiler changes, experiments and acceptance tests |
 | [Feature map](design/feature-map.md) | Longer-term language, standard library and developer tools |

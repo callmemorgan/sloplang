@@ -1,0 +1,141 @@
+use apps.usage.listing.{parent_of,depth_of,kind_of,name_of,path_of,row_count}
+use apps.usage.names.{append_name}
+use apps.usage.options.{Options,enabled}
+use apps.usage.scan.{Usage,amounts}
+use apps.usage.rank.{ranked,tree_order,by_extension}
+use apps.usage.format.{scaled,bar_width,fixed,human,children}
+
+fn field(buf:Buffer,text:Bytes,width:usize)->Unit = {
+  for i in text.len..width { buf_push(buf,32) }
+  buf_append(buf,text)
+}
+
+fn count_field(buf:Buffer,label:Bytes,n:usize)->Unit = {
+  buf_append(buf,label)
+  buf_append(buf,number_text(n))
+}
+
+fn summary(buf:Buffer,c:Options,u:Usage)->Unit = {
+  let si=enabled(c,"si")
+  let disk=human(word_get(u.disk,0),si,false)
+  let apparent=human(word_get(u.apparent,0),si,false)
+  buf_append(buf,"sdu: ")
+  append_name(buf,path_of(u.tree,0),false)
+  buf_append(buf,"  total=")
+  buf_append(buf,if c.apparent then apparent else disk)
+  buf_append(buf,if c.apparent then " (apparent; disk=" else " (disk; apparent=")
+  buf_append(buf,if c.apparent then disk else apparent)
+  count_field(buf,")  files=",u.files)
+  if u.links>0 then count_field(buf," symlinks=",u.links) else ()
+  count_field(buf," dirs=",u.dirs)
+  count_field(buf," errors=",u.errors)
+  count_field(buf," scan=",u.elapsed)
+  buf_append(buf,"ms\n")
+}
+
+fn share(buf:Buffer,si:Bool,bytes total:usize)->Unit = {
+  field(buf,human(bytes,si,false),10)
+  field(buf,fixed(scaled(bytes,total,1000),10),7)
+  buf_push(buf,37)
+}
+
+fn row(buf:Buffer,c:Options,u:Usage,i:usize,indent:Bool)->Unit = {
+  let t=u.tree
+  let sizes=amounts(u,c)
+  let size=word_get(sizes,i)
+  let total=word_get(sizes,0)
+  share(buf,enabled(c,"si"),size,total)
+  buf_append(buf,"  [")
+  let bars="▏▎▍▌▋▊▉█"
+  let mut width=bar_width(size,total)
+  for k in 0..12 {
+    if width==0 then buf_push(buf,32)
+    else {
+      let n=if width>8 then 8 else width
+      buf_append(buf,bars[3*n-3..3*n])
+      width=width-n
+    }
+  }
+  buf_append(buf,"]  ")
+  if indent then {
+    for level in 0..depth_of(t,i) { buf_append(buf,"  ") }
+  } else ()
+  append_name(buf,if indent && i!=0 then name_of(t,i) else path_of(t,i),false)
+  if kind_of(t,i)==2 && i!=0 then {
+    buf_push(buf,47)
+    if !indent then {
+      count_field(buf," (",word_get(u.items,i))
+      buf_push(buf,41)
+    } else ()
+  } else ()
+  buf_push(buf,10)
+}
+
+fn section(buf:Buffer,c:Options,u:Usage,rows:Words,kind:usize,title:Bytes)->Unit = {
+  let mut first=true
+  for k in 0..word_len(rows) {
+    let i=word_get(rows,k)
+    let tag=kind_of(u.tree,i)
+    if kind==0 || tag==kind || (kind==1 && tag==4) then {
+      if first then {
+        buf_push(buf,10)
+        buf_append(buf,title)
+        buf_push(buf,10)
+        first=false
+      } else ()
+      row(buf,c,u,i,false)
+    } else ()
+  }
+}
+
+fn tree_view(buf:Buffer,c:Options,u:Usage)->Unit = {
+  let t=u.tree
+  let links=children(t,tree_order(u,c),true)
+  buf_push(buf,10)
+  let mut i=0
+  let mut count=0
+  let mut down=true
+  for event in 0..row_count(t)*2 {
+    if down then {
+      if count==c.top then { break } else ()
+      row(buf,c,u,i,true)
+      count=count+1
+    } else ()
+    let child=word_get(links.first,i)
+    if down && child!=0 && depth_of(t,i)<c.depth then { i=child }
+    else {
+      if i==0 then { break } else ()
+      let next=word_get(links.sibling,i)
+      down=next!=0
+      i=if down then next else parent_of(t,i)
+    }
+  }
+}
+
+fn extension_view(buf:Buffer,c:Options,u:Usage)->Unit = {
+  let groups=by_extension(u,c)
+  let total=word_get(amounts(u,c),0)
+  if c.top>0 then buf_append(buf,"\nBy extension:\n") else ()
+  for j in 0..word_len(groups.indices) {
+    let i=word_get(groups.indices,j)
+    share(buf,enabled(c,"si"),word_get(groups.sizes,i),total)
+    field(buf,number_text(word_get(groups.counts,i)),9)
+    buf_append(buf,"  ")
+    append_name(buf,map_key(groups.keys,i),false)
+    buf_push(buf,10)
+  }
+}
+
+pub fn report(buf:Buffer,c:Options,u:Usage)->Unit = {
+  if buf_size(buf)>0 then buf_push(buf,10) else ()
+  summary(buf,c,u)
+  if enabled(c,"tree") then tree_view(buf,c,u)
+  else if enabled(c,"flat") then section(buf,c,u,ranked(u,c).entries,0,"Top entries:")
+  else if !enabled(c,"by-ext") || map_has(c.flags,"top") || enabled(c,"d") then {
+    let ranking=ranked(u,c)
+    section(buf,c,u,ranking.dirs,2,"Largest directories:")
+    section(buf,c,u,ranking.files,1,"Largest files:")
+    section(buf,c,u,ranking.files,3,"Largest symlinks:")
+  } else ()
+  if enabled(c,"by-ext") then extension_view(buf,c,u) else ()
+}

@@ -1,0 +1,76 @@
+// Applications are interned after resolving imports. The source identifier
+// Result by itself remains available for an unrelated user-defined type.
+fn result_key(t:Bytes)->Bool = starts_with(t,0,"0R")
+fn result_case(name:Bytes)->Bool = name=="Ok" || name=="Err"
+
+fn collect_instances(mut self:Compiler,id:usize)->Unit = {
+ for i in 0..arity(id) { collect_instances(child(id,i)) }
+ if tag(id)=="type_apply" then {
+  need(!compiler_mode(),id,"applied types are unavailable in compiler mode")
+  need(spelling(id,0)=="Result" && arity(id)==3,id,"expected Result[T,E]")
+  specialize(id)
+ } else ()
+}
+
+fn instance_header(mut self:Compiler,d:usize)->Unit = {
+ for i in 1..3 {
+  let t=spelling(d,i)
+  if wasm_mode() && host_type(t) then unavailable(child(d,i)) else ()
+  need(((t=="Unit" || t=="ByteVec") && i==1) || value_type(t),child(d,i),"unsupported Result payload")
+ }
+}
+
+// Constructors with no context cannot choose their other type parameter.
+// A visible, ordinary function or constructor remains a valid inference source.
+fn needs_context(in self:Compiler,id:usize)->Bool =
+ tag(id)=="number" || (tag(id)=="call" && result_case(original(child(id,0))) && result_type(spelling(id,0))=="")
+
+fn check_constructor(mut self:Compiler,id:usize,t:Bytes)->Unit = {
+ let site=child(id,0)
+ let success=original(site)=="Ok"
+ let payload=spelling(type_id(t),if success then 1 else 2)
+ need(arity(id)==2 || (payload=="Unit" && arity(id)==1),id,"wrong number of constructor arguments")
+ if arity(id)==2 then {
+  if payload=="ByteVec" then error_at(id,"owned Ok must be a direct return")
+  else if payload=="Unit" then {
+   let k=tag(child(id,1))
+   need(k=="unit" || k=="call" || k=="try",child(id,1),"expected a Unit expression")
+   check_stmt(child(id,1))
+   if k=="call" then need(!writes_slots(function_id(spelling(child(id,1),0))),child(id,1),"mutable call requires a statement") else ()
+  }
+  else check_as(child(id,1),payload,original(site),1)
+ } else ()
+ note(site,"result_case")
+ note(id,t)
+}
+
+// locate_exits left the enclosing return type on this node. Replace it
+// with the unwrapped value type only after both error types agree.
+fn check_try(mut self:Compiler,id:usize)->Unit = {
+ let result=type_of(id)
+ let input=child(id,0)
+ check(input,"")
+ let source=type_of(input)
+ if !result_key(result) then
+  report(source_span(NodeId(id)),"expected_result","? requires a Result return type","Result[T,E]",result,"",0)
+ else if !result_key(source) then
+  report(source_span(NodeId(input)),"expected_result","? requires a Result operand","Result[T,E]",source,"",0)
+ else {
+  let d=type_id(source)
+  let expected=spelling(type_id(result),2)
+  let actual=spelling(d,2)
+  if expected!=actual then
+   report(source_span(NodeId(id)),"error_type","? cannot change the error type",expected,actual,"",0)
+  else ()
+  note(id,spelling(d,1))
+ }
+}
+
+fn emit_constructor(mut self:Compiler,id:usize)->Unit = {
+ let ok=original(child(id,0))=="Ok"
+ let unit=ok && spelling(type_id(type_of(id)),1)=="Unit"
+ render(id,"(($T){.tag=")
+ write(if ok then "1" else "2")
+ if !unit then render(id,if ok then ",.data.p_Ok=$1" else ",.data.p_Err=$1") else ()
+ write("})")
+}

@@ -1,3 +1,5 @@
+use compiler.tokenizer.{Token,next_token}
+
 // pending holds the byte offset of a top-level fn until the next
 // significant token. No keyword can start at src.len.
 fn outline(src:Bytes,emit:Bool)->Bool = {
@@ -38,6 +40,7 @@ fn outline(src:Bytes,emit:Bool)->Bool = {
     i=end
    },
    Integer(end) => { i=end },
+   Real(end) => { i=end },
    StringLit(end) => { i=end },
    Operator(end) => { i=end },
    Eof(end) => { i=end },

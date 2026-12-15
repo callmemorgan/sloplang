@@ -1,0 +1,180 @@
+"""Exercise the launcher from outside the checkout."""
+
+import json
+import os
+from pathlib import Path
+import select
+import shutil
+import signal
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SLOP = ROOT / "slop"
+
+
+class CliTests(unittest.TestCase):
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="slop test "))).resolve()
+        self.tmp = self.work / "-temp dir"
+        self.tmp.mkdir()
+        self.env = dict(os.environ, TMPDIR=str(self.tmp), PYTHON="/no-python")
+        self.env.pop("SLOPC", None)
+
+    def write(self, name, text, *, executable=False):
+        file = self.work / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+        if executable:
+            file.chmod(0o755)
+        return file
+
+    def invoke(self, *args, data=b"", status=0):
+        result = subprocess.run([SLOP, *args], cwd=self.work, env=self.env, input=data,
+                                capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, status, result.stderr)
+        self.assertEqual(list(self.tmp.iterdir()), [])
+        return result
+
+    def test_usage(self):
+        help_text = self.invoke("--help").stdout
+        for mode in (b"build", b"check", b"run", b"outline", b"wasm"):
+            self.assertIn(mode, help_text)
+        for args in [(), ("other",), ("outline", "extra"), ("build", "file"), ("check",),
+                     ("build", "-o", "out", "-o", "again", "file"), ("build", "file", "-o"),
+                     ("check", "--root"), ("check", "--root", ".", "--root", ".", "file"),
+                     ("check", "--json", "--json", "file"), ("check", "file", "-o", "out"),
+                     ("run", "--unknown", "file"), ("run", "file", "arg"), ("run", "--", "file")]:
+            with self.subTest(args=args):
+                result = self.invoke(*args, status=2)
+                self.assertFalse(result.stdout)
+                self.assertIn(b"usage: slop", result.stderr)
+
+    def test_run_keeps_input_arguments_cwd_and_status(self):
+        self.env["TMPDIR"] = self.tmp.name
+        self.write("src dir/lib.slop", "pub fn status()->usize = 37")
+        self.write("src dir/main file.slop", """use lib.{status}
+fn main(in raw:[u8])->usize = {
+  print_line(read_file("local file"))
+  for i in 0..argc() { print_line(arg(i)) }
+  print_bytes(raw)
+  status()
+}
+""")
+        self.write("local file", "here")
+        # Neither translator nor linker should read any of the program's stdin.
+        for key, default in (("SLOPC", ROOT / "build/slopc"), ("CC", self.env.get("CC", "cc"))):
+            self.env["REAL_" + key] = str(default)
+            self.env[key] = f"./my {key}"
+            self.write(self.env[key], f'''#!/bin/sh
+if read -r line; then exit 99; fi
+printf '%s\\n' "$@" > {key}.args
+exec "$REAL_{key}" "$@"
+''', executable=True)
+        args = ("--json", "-o", "--", "two words", "", "*", "$(touch unexpected)")
+        data = b"one\r\n\x00\xff" * 4000
+        result = self.invoke("run", "src dir/main file.slop", "--", *args, data=data, status=37)
+        self.assertEqual(result.stdout, ("here\n" + "\n".join(args) + "\n").encode() + data)
+        self.assertFalse(result.stderr)
+        self.assertFalse((self.work / "unexpected").exists())
+        self.assertEqual((self.work / "SLOPC.args").read_text().splitlines(),
+                         ["--file", "src dir/main file.slop"])
+        flags = (self.work / "CC.args").read_text().splitlines()
+        self.assertTrue({"-std=c11", "-O2", "-pthread"}.issubset(flags))
+
+    def test_check_imports_and_json_without_cc(self):
+        self.env.update(CC="/no-cc", PATH="")
+        entry = "my project/src/main.slop"
+        self.write(entry, "use lib.{f}\nfn main()->Unit = print_num(f())")
+        lib = self.write("my project/lib.slop", "pub fn f()->usize = false")
+        result = self.invoke("check", "--json", entry, status=1)
+        self.assertEqual(json.loads(result.stderr)["code"], "module_not_found")
+        args = ("check", "--root", "my project", "--json", entry)
+        result = self.invoke(*args, status=1)
+        self.assertFalse(result.stdout)
+        error = json.loads(result.stderr)
+        self.assertEqual((error["category"], error["file"]), ("compile", str(lib)))
+        lib.write_text("pub fn f()->usize = 42")
+        result = self.invoke(*args)
+        self.assertFalse(result.stdout or result.stderr)
+
+    def test_build_keeps_last_binary_and_installs_atomically(self):
+        entry = self.write("main.slop", 'fn main()->Unit = print_line("first")')
+        output = self.work / "@bin dir/my program"
+        output.parent.mkdir()
+        args = ("build", "--json", entry.name, "-o", output.relative_to(self.work))
+        self.invoke(*args)
+        self.assertEqual(subprocess.check_output([output], timeout=5), b"first\n")
+        with output.open("rb") as previous:
+            original = previous.read()
+            entry.write_text("fn main()->usize = false")
+            result = self.invoke(*args, status=1)
+            self.assertFalse(result.stdout)
+            self.assertEqual(json.loads(result.stderr)["category"], "compile")
+            self.assertEqual(output.read_bytes(), original)
+            entry.write_text('fn main()->Unit = print_line("second")')
+            broken = self.write("bad cc", """#!/bin/sh
+while [ "$1" != -o ]; do shift; done
+printf intermediate > "$TMPDIR/leftover"
+printf partial > "$2"
+exit 23
+""", executable=True)
+            cc = self.env.get("CC", "cc")
+            for linker, status in [(str(broken), 23), ("true", 2)]:
+                self.env["CC"] = linker
+                self.invoke(*args, status=status)
+                self.assertEqual(output.read_bytes(), original)
+                self.assertEqual(list(output.parent.iterdir()), [output])
+            self.env["CC"] = cc
+            self.invoke(*args)
+            self.assertNotEqual(os.fstat(previous.fileno()).st_ino, output.stat().st_ino)
+        self.assertEqual(subprocess.check_output([output], timeout=5), b"second\n")
+        self.assertEqual(list(output.parent.iterdir()), [output])
+
+    def test_build_rejects_source_files_and_directories(self):
+        source = "fn main()->Unit = ()"
+        entry = self.write("entry", source)
+        (self.work / "hardlink").hardlink_to(entry)
+        (self.work / "symlink").symlink_to(entry)
+        self.write("other.slop", source)
+        for name in ("entry", "hardlink", "symlink", "other.slop", self.tmp):
+            with self.subTest(name=name):
+                self.invoke("build", "entry", "-o", name, status=2)
+        for name in ("entry", "hardlink", "symlink", "other.slop"):
+            self.assertEqual((self.work / name).read_text(), source)
+
+    def test_interrupt_stops_child_and_cleans_workspace(self):
+        self.write("main.slop", "fn main()->Unit = ()")
+        self.env["CC"] = str(self.write("slow cc", "#!/bin/sh\necho ready\nexec sleep 60\n",
+                                        executable=True))
+        with subprocess.Popen([SLOP, "run", "main.slop"], cwd=self.work, env=self.env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as p:
+            try:
+                self.assertTrue(select.select([p.stdout], [], [], 10)[0])
+                self.assertEqual(p.stdout.readline(), b"ready\n")
+                p.terminate()
+                p.communicate(timeout=5)
+                self.assertEqual(p.returncode, 128 + signal.SIGTERM)
+            finally:
+                if p.poll() is None:
+                    os.killpg(p.pid, signal.SIGKILL)
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_existing_dispatchers_keep_their_arguments(self):
+        script = shutil.copy(SLOP, self.work)
+        for mode, hint in (("check", b"make check"), ("outline", b"make check"), ("fd", b"make apps")):
+            args = ["file.slop"] if mode == "check" else []
+            result = subprocess.run([script, mode, *args], env=self.env, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(hint, result.stderr)
+        for mode in ("grep", "fd", "du", "jq", "awk", "wasm"):
+            with self.subTest(mode=mode):
+                app = self.write("build/s" + mode, '#!/bin/sh\nprintf "%s\\n" "$@"\n', executable=True)
+                args = ["--help", "two words"]
+                self.env["PYTHON"] = str(app)
+                output = subprocess.check_output([script, mode, *args], env=self.env, timeout=5)
+                if mode == "wasm":
+                    args.insert(0, str(self.work / "tools/wasm.py"))
+                self.assertEqual(output.decode().splitlines(), args)

@@ -1,0 +1,105 @@
+// A callback is an explicitly typed function parameter. It can be called
+// or forwarded, never stored. Each declaration has a nominal identity.
+fn callback_id(in self:Compiler,t:Bytes)->usize = {
+ let d=if compiler_mode() then 0 else type_id(t)
+ if d!=0 && tag(d)=="callback" then d else 0
+}
+
+fn callback_header(mut self:Compiler,d:usize)->Unit = {
+ let name=spelling(d,0)
+ need(!compiler_mode() && arity(d)==4,d,"expected a plain callback declaration")
+ need(nominal_name(name) && !parallel_fold(name) && result_type(name)=="",d,"reserved callback name")
+ need(type_id(name)==d,d,"duplicate type")
+ let args=child(d,1)
+ for i in 0..arity(args) {
+  let t=spelling(args,i)
+  if wasm_mode() && host_type(t) then unavailable(child(args,i)) else ()
+  need(value_type(t),child(args,i),"unsupported callback argument")
+ }
+ let result=spelling(d,2)
+ if wasm_mode() && host_type(result) then unavailable(child(d,2)) else ()
+ need(result=="Unit" || value_type(result),child(d,2),"unsupported callback result")
+ register_effects(child(d,3))
+}
+
+fn callback_binding(mut self:Compiler,site:usize)->Unit = {
+ let n=text(site)
+ let conflict=module_count()>0 && lookup(module_of(site),n,false)!=0
+ need(!conflict && result_type(n)=="" && !result_case(n) && !parallel_fold(n),site,"callback parameter hides a callable name")
+}
+
+fn callback_parameter(in self:Compiler,params:usize,name:Bytes)->Bool = {
+ let mut found=false
+ for i in 0..arity(params) {
+  let g=child(params,i)
+  for j in 0..arity(g)-1 {
+   if spelling(g,j)==name && callback_id(spelling(g,arity(g)-1))!=0 then { found=true } else ()
+  }
+ }
+ found
+}
+
+fn check_callback(mut self:Compiler,id d:usize)->Unit = {
+ let params=child(d,1)
+ let site=child(id,0)
+ need(arity(id)==arity(params)+1,id,"wrong number of callback arguments")
+ for i in 0..arity(params) {
+  check_as(child(id,i+1),spelling(params,i),text(site),i+1)
+ }
+ note_number(site,d)
+ set_receiver(id,false)
+ note(id,spelling(d,2))
+}
+
+// Resolve the complete signature here. The effect bound is checked later
+// when the transitive effects of every named provider are available.
+fn supply_callback(mut self:Compiler,id:usize,want:Bytes)->Unit = {
+ need(tag(id)=="variable",id,"expected a named callback")
+ let site=child(id,0)
+ let local=local_type(text(site))
+ if local!="" then need(local==want,id,"callback types do not match")
+ else {
+  if module_count()>0 then resolve_value(site,"call") else ()
+  let n=text(site)
+  let target=function_id(n)
+  let d=callback_id(want)
+  let params=child(d,1)
+  need(target!=0 && !writes_slots(target),id,"expected a named function without writable arguments")
+  need(result_type(n)==spelling(d,2) && arg_count(n)==arity(params),id,"callback signature mismatch")
+  for i in 0..arity(params) {
+   need(arg_type(n,i)==spelling(params,i),id,"callback parameter type mismatch")
+  }
+  note_number(site,target)
+ }
+ note(id,want)
+}
+
+fn check_providers(mut self:Compiler,id:usize)->Unit = {
+ if tag(id)=="variable" && number_of(child(id,0))!=0 then {
+  let site=child(id,0)
+  let actual=number_of(number_of(site))
+  let allowed=number_of(child(callback_id(type_of(id)),3))
+  let mut bit=1
+  for i in 0..8 {
+   if has_effect(actual,bit) && !has_effect(allowed,bit) then {
+    trace_effect(number_of(site),bit)
+    report(source_span(NodeId(site)),"callback_effect","callback exceeds effect bound",type_of(id),effect_name(bit),text(site),0)
+   } else ()
+   bit=bit*2
+  }
+ } else ()
+ for i in 0..arity(id) { check_providers(child(id,i)) }
+}
+
+fn emit_callback(mut self:Compiler,d:usize)->Unit = {
+ let params=child(d,1)
+ write("typedef ")
+ write_type(spelling(d,2))
+ render(d," (*ty_$0)(")
+ if arity(params)==0 then write("void") else ()
+ for i in 0..arity(params) {
+  if i>0 then write(", ") else ()
+  write_type(spelling(params,i))
+ }
+ write(");\n")
+}

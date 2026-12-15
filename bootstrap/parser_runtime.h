@@ -15,58 +15,108 @@ typedef struct {
 typedef struct {
     Bytes code, message, expected, actual, callee, missing, receiver;
     size_t argument;
+    const Bytes *via;
+    size_t via_count;
+    bool via_truncated;
 } Diagnostic;
 static bool json_diagnostics;
+// A session sends its single-line diagnostic on the response stream and
+// recovers only after emitting a complete rejection. Other drivers exit.
+static void (*reject_frame)(void);
+static FILE *diagnostics(void) { return reject_frame ? stdout : stderr; }
+// Unset for the streaming parser and stdin compilations. A file build
+// selects the source on entry to the parser and again for a checked node.
+static const char *diagnostic_file;
+static Bytes diagnostic_source;
 
 static Bytes diagnostic_text(const char *s) {
     return (Bytes){(const uint8_t *)s, strlen(s)};
 }
 
-static void json_string(Bytes s) {
-    fputc('"', stderr);
+static void write_json_string(FILE *stream, Bytes s) {
+    fputc('"', stream);
     while (s.len) {
         size_t end;
         size_t valid = utf8_error_range(s, &end);
         for (size_t i = 0; i < valid; ++i) {
             uint8_t ch = s.data[i];
-            if (ch < 0x20) fprintf(stderr, "\\u%04x", (unsigned)ch);
+            if (ch < 0x20) fprintf(stream, "\\u%04x", (unsigned)ch);
             else {
-                if (ch == '"' || ch == '\\') fputc('\\', stderr);
-                fputc(ch, stderr);
+                if (ch == '"' || ch == '\\') fputc('\\', stream);
+                fputc(ch, stream);
             }
         }
         if (valid == s.len) break;
         // A compiler-supplied byte slice can end partway through a character.
-        fputs("\\ufffd", stderr);
+        fputs("\\ufffd", stream);
         s = slice(s, end, s.len);
     }
-    fputc('"', stderr);
+    fputc('"', stream);
 }
+
+static void json_string(Bytes s) { write_json_string(diagnostics(), s); }
 
 static void json_detail(const char *key, Bytes value) {
     if (!value.len) return;
-    fprintf(stderr, ",\"%s\":", key);
+    fprintf(diagnostics(), ",\"%s\":", key);
     json_string(value);
 }
 
-static void diagnostic(const char *category, size_t start, size_t end, Diagnostic d) {
+static _Noreturn void diagnostic(const char *category, size_t start, size_t end, Diagnostic d) {
+    size_t line = 1, column = 1;
+    if (diagnostic_file) {
+        require(start <= end && end <= diagnostic_source.len, "invalid source range");
+        for (size_t i = 0; i < start; ++i) {
+            uint8_t ch = diagnostic_source.data[i];
+            if (ch == '\r' || ch == '\n') {
+                if (ch == '\r' || !i || diagnostic_source.data[i - 1] != '\r') ++line;
+                column = 1;
+            } else ++column;
+        }
+    }
     if (json_diagnostics) {
-        fprintf(stderr, "{\"category\":\"%s\",\"code\":", category);
+        fprintf(diagnostics(), "{\"category\":\"%s\",\"code\":", category);
         json_string(d.code.len ? d.code : diagnostic_text(category));
-        fprintf(stderr, ",\"start\":%zu,\"end\":%zu,\"message\":", start, end);
+        if (diagnostic_file) {
+            json_detail("file", diagnostic_text(diagnostic_file));
+            fprintf(diagnostics(), ",\"line\":%zu,\"column\":%zu", line, column);
+        }
+        fprintf(diagnostics(), ",\"start\":%zu,\"end\":%zu,\"message\":", start, end);
         json_string(d.message);
         json_detail("expected", d.expected);
         json_detail("actual", d.actual);
         json_detail("callee", d.callee);
-        if (d.argument) fprintf(stderr, ",\"argument\":%zu", d.argument);
+        if (d.argument) fprintf(diagnostics(), ",\"argument\":%zu", d.argument);
         json_detail("missing", d.missing);
         json_detail("receiver", d.receiver);
-        fputc('}', stderr);
+        if (d.via_count) {
+            fputs(",\"via\":[", diagnostics());
+            for (size_t i = 0; i < d.via_count; ++i) {
+                if (i) fputc(',', diagnostics());
+                json_string(d.via[i]);
+            }
+            fputc(']', diagnostics());
+            if (d.via_truncated) fputs(",\"via_truncated\":true", diagnostics());
+        }
+        fputc('}', diagnostics());
     } else {
-        fprintf(stderr, "%s %zu %zu ", category, start, end);
-        fwrite(d.message.data, 1, d.message.len, stderr);
+        if (diagnostic_file) fprintf(diagnostics(), "%s:%zu:%zu: ", diagnostic_file, line, column);
+        fprintf(diagnostics(), "%s %zu %zu ", category, start, end);
+        fwrite(d.message.data, 1, d.message.len, diagnostics());
+        if (d.via_count) {
+            Bytes label = equal(d.code, diagnostic_text("missing_effect")) ? d.expected : d.actual;
+            fputc(' ', diagnostics());
+            fwrite(label.data, 1, label.len, diagnostics());
+            fputs(" (", diagnostics());
+            for (size_t i = 0; i < d.via_count; ++i) {
+                if (i) fputs(" -> ", diagnostics());
+                fwrite(d.via[i].data, 1, d.via[i].len, diagnostics());
+            }
+            fputs(d.via_truncated ? " -> ...)" : ")", diagnostics());
+        }
     }
-    fputc('\n', stderr);
+    fputc('\n', diagnostics());
+    if (reject_frame) reject_frame();
     exit(1);
 }
 

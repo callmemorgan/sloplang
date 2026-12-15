@@ -2,7 +2,7 @@
 
 **Optimize the cost of a correct edit.** A short answer is a loss if the model must read a whole module or retry five times. Give functions small, stable interfaces, make the ordinary spelling predictable and keep proof obligations local. When goals conflict, preserve safety and the stated contract first, expose resource costs second, and break ties with measured token and repair costs.
 
-This document specifies a target. The [scalar experiment](lab.md) implements a deliberately small part of it.
+This document specifies a target. The [native card](card.md#native-compiler) lists the working syntax and the [scalar experiment](lab.md) implements a small part of the proof system. In the native compiler, an omitted effect row means inference. Write `!{}` to forbid services.
 
 ## Reading a definition
 
@@ -17,6 +17,8 @@ fn first[T:Copy](in xs:[T])->Option[T]
 The following grammar is a surface guide. The [lab grammar](../lab/scalar.lark) is executable. A file is a module. Imports name their dependencies, as in `use data.bytes.{Reader,read}`. Definitions are private unless marked `pub`. No wildcard imports, user-defined operator precedence, implicit conversions or text macros in the core.
 
 ```ebnf
+file       = {import} {function | type_decl}
+import     = "use" name {"." name} "." "{" name {"," name} "}"
 function   = ["pub"] "fn" name [generics] "(" [params] ")" "->" type
              [effects] {"requires" logic} {"ensures" logic} ["decreases" measure]
              "=" expr
@@ -26,7 +28,7 @@ generics   = "[" binding {"," binding} "]"
 binding    = name [":" bound {"+" bound}]
 effects    = "!{" [label {"," label}] ["|" rowvar] "}"
 label      = name | "drop" "[" type "]"
-type_decl  = "type" name [generics] "=" (record | variant {"|" variant}) ["where" logic]
+type_decl  = ["pub"] "type" name [generics] "=" (record | variant {"|" variant}) ["where" logic]
 variant    = Tag ["(" type {"," type} ")"]
 record     = "{" field {"," field} "}"
 field      = name ":" type
@@ -38,6 +40,14 @@ field      = name ":" type
 - **Binding strength**, tightest first, is calls/fields/index/postfix `?`, unary `-` and `!`, multiplicative, additive, comparisons, `&&`, `||`, pipe `|>`, then logical implication `==>` in specs. Arithmetic variants share their base operator's precedence. Binary arithmetic and pipes associate left. Implication associates right. Parenthesize a conditional used as an operand. `x |> f(a,b)` evaluates `x` once and calls `f(x,a,b)`.
 - **Types.** Fixed-width `i8` through `i64`, `u8` through `u64`, target-sized `usize`, `Bool`, `Unit`, tuples, records, sums and functions. `[T,N]` is an inline fixed array, `[T]` an unsized slice accepted by loan modes. `Vec[T]` owns capacity and elements. A target's word width and layout are part of its compilation key. Floating point needs separate IEEE rules before proof admission.
 - **Inference.** All named functions, including recursive functions, give parameter modes, argument and result types, public bounds and effects. Omitted rows are empty. Check expressions against expected types and synthesize remaining local types by unification. Generalize only immutable, syntactic values with no captured loan, affine resource or mutable state. Numeric literals use the expected type or default to `i32` if representable. Resolve trait calls from the resulting types. Never infer a conversion, clone or effect to rescue an ambiguous call. Report the first unresolved type and where to annotate it.
+
+## Records and local modules
+
+Each record declaration creates a distinct type. `FileId(7)` and `ByteOffset(7)` carry the same integer and have different types. A constructor evaluates its arguments once in field order. Read a nested field with `span.start.raw`. In the native subset, replace the whole value of a mutable binding to update it. Individual fields are read-only.
+
+[Local modules](../bootstrap/README.md#local-modules) resolve a dotted path from a single source root. The resolved file identifies its declarations. Two paths to the same file share its types, while separate declarations with identical names and fields remain distinct. Only explicit public names can be imported. Importing a type brings its constructors into scope. Private helpers remain local, public signatures must use public types, and imports do not create reexports. A name conflict or cycle is a compile error.
+
+Today a field can hold `Bool`, `u8`, `usize`, `f64`, `Bytes`, an ordinary tagged union or another record. Records can be variant payloads. Forward declarations work. Recursive layouts, record equality, user-defined generic records and structural subtyping are still unsupported.
 
 ## Counted loops and receivers
 

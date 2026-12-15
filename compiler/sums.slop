@@ -1,38 +1,68 @@
 // In compiler mode only the leading Token uses the scanner's private C layout.
-fn scalar(t:Bytes)->Bool = t=="usize" || t=="u8" || t=="Bool" || t=="Bytes"
+fn scalar(in self:Compiler,t:Bytes)->Bool =
+ t=="usize" || t=="u8" || t=="Bool" || t=="Bytes" || (t=="f64" && !compiler_mode())
 
-fn sum_id(in self:Compiler,t:Bytes)->usize = {
+fn host_type(t:Bytes)->Bool = t=="PathTree" || t=="FileMapping" || t=="Input"
+
+fn resource(t:Bytes)->Bool =
+ t=="Words" || t=="Strings" || t=="Buffer" || t=="WordMap" || t=="Pattern" || host_type(t)
+
+fn nominal_name(in self:Compiler,t:Bytes)->Bool =
+ t!="" && !scalar(t) && !resource(t) && t!="Unit" && t!="Mark" && (t!="Token" || !compiler_mode()) &&
+ t!="Parser" && t!="Compiler" && t!="f64" && !scoped_type(t)
+
+fn type_id(in self:Compiler,t:Bytes)->usize = {
  let mut found=0
- if t!="" && !scalar(t) && t!="Unit" && t!="Mark" && (t!="Token" || !compiler_mode()) then {
+ if nominal_name(t) then {
   let file=root()
   for i in (if compiler_mode() then 1 else 0)..arity(file) {
    let d=child(file,i)
-   if found==0 && tag(d)=="tags" && spelling(d,0)==t then { found=d } else ()
+   if found==0 && (((tag(d)=="tags" || tag(d)=="record" || tag(d)=="callback") && spelling(d,0)==t) ||
+      (tag(d)=="type_apply" && text(d)==t)) then { found=d } else ()
   }
  } else ()
  found
 }
 
+fn sum_id(in self:Compiler,t:Bytes)->usize = {
+ let d=type_id(t)
+ if d!=0 && (tag(d)=="tags" || tag(d)=="type_apply") then d else 0
+}
+
+fn variant_name(in self:Compiler,d i:usize)->Bytes =
+ if tag(d)=="type_apply" then (if i==1 then "Ok" else "Err") else spelling(child(d,i),0)
+
+fn arm_name(in self:Compiler,d arm:usize)->Bytes =
+ if tag(d)=="type_apply" then original(child(arm,0)) else spelling(arm,0)
+
+fn member_type(in self:Compiler,d i:usize)->Bytes =
+ if tag(d)=="type_apply" then spelling(d,i)
+ else if arity(child(d,i))==1 then "Unit"
+ else spelling(child(d,i),1)
+
 // Indices start at one because child zero holds the type name.
 fn variant_index(in self:Compiler,d:usize,name:Bytes)->usize = {
  let mut index=0
  for i in 1..arity(d) {
-  if spelling(child(d,i),0)==name then { index=i } else ()
+  if variant_name(d,i)==name then { index=i } else ()
  }
  index
 }
 
 fn sum_header(mut self:Compiler,d:usize)->Unit = {
  let t=spelling(d,0)
- need(!scalar(t) && t!="Unit" && t!="Mark" && (t!="Token" || !compiler_mode()) && t!="Parser" && t!="Compiler",d,"reserved type name")
- need(sum_id(t)==d,d,"duplicate type")
+ need(nominal_name(t) && !parallel_fold(t),d,"reserved type name")
+ need(type_id(t)==d,d,"duplicate type")
  for i in 1..arity(d) {
   let v=child(d,i)
   need(tag(v)=="variant" && arity(v)<=2,v,"expected a variant with at most one payload")
   register(child(v,0),t,false)
   if arity(v)==2 then {
    let payload=spelling(v,1)
-   need(scalar(payload),v,"expected a scalar payload")
+   if wasm_mode() && host_type(payload) then unavailable(child(v,1)) else ()
+   let dep=type_id(payload)
+   need(scalar(payload) || resource(payload) || (dep!=0 && tag(dep)!="callback" && !owner_result(payload)),v,"unsupported union payload")
+   note_number(v,dep)
    parameter(payload)
   } else ()
  }
@@ -41,15 +71,15 @@ fn sum_header(mut self:Compiler,d:usize)->Unit = {
 fn empty_variant(in self:Compiler,name:Bytes)->Bool = {
  let t=result_type(name)
  let d=sum_id(t)
- d!=0 && arg_count(name)==0 && variant_index(d,name)!=0
+ d!=0 && tag(d)=="tags" && arg_count(name)==0 && variant_index(d,name)!=0
 }
 
 fn missing_case(in self:Compiler,id d:usize)->Bytes = {
  let mut missing=""
  for i in 1..arity(d) {
-  let name=spelling(child(d,i),0)
+  let name=variant_name(d,i)
   let mut seen=false
-  for j in 1..arity(id) { seen=seen || spelling(child(id,j),0)==name }
+  for j in 1..arity(id) { seen=seen || arm_name(d,child(id,j))==name }
   if !seen && missing=="" then { missing=name } else ()
  }
  missing
@@ -62,47 +92,52 @@ fn check_match(mut self:Compiler,id:usize,result:Bytes)->Unit = {
  need(d!=0,value,"match requires a tagged union")
  for i in 1..arity(id) {
   let arm=child(id,i)
-  let name=spelling(arm,0)
+  let name=arm_name(d,arm)
   let index=variant_index(d,name)
   need(index!=0,arm,"variant does not belong to this type")
   for j in 1..i {
-   need(spelling(child(id,j),0)!=name,arm,"duplicate match arm")
+   need(arm_name(d,child(id,j))!=name,arm,"duplicate match arm")
   }
-  let v=child(d,index)
-  need(arity(arm)==arity(v)+1,arm,"wrong number of pattern bindings")
+  let payload=member_type(d,index)
+  need(arity(arm)==(if payload=="Unit" then 2 else 3),arm,"wrong number of pattern bindings")
   let base=local_count()
-  if arity(v)==2 then bind(child(arm,1),spelling(v,1),false,false) else ()
-  check_body(child(arm,arity(v)),result)
+  if payload!="Unit" then bind(child(arm,1),payload,false,false) else ()
+  check_body(child(arm,arity(arm)-1),result)
   rewind_locals(base)
  }
  // Once duplicates and foreign cases are excluded, only a missing arm can
  // change the count. Report the first gap in declaration order.
  if !(arity(id)==arity(d)) then
-  problem(id,"missing_case","non-exhaustive match",missing_case(id,d),"","",0)
+  report(source_span(NodeId(id)),"missing_case","non-exhaustive match",missing_case(id,d),"","",0)
  else ()
 }
 
 // Prefix user types so even names like size_t cannot collide with C names.
 fn write_type(mut self:Compiler,t:Bytes)->Unit = {
- if sum_id(t)!=0 then write("ty_") else ()
+ if type_id(t)!=0 then write("ty_") else ()
  write(c_type(t))
 }
 
 fn emit_sum(mut self:Compiler,d:usize)->Unit = {
- let t=spelling(d,0)
+ let applied=tag(d)=="type_apply"
+ let t=if applied then text(d) else spelling(d,0)
  write("typedef struct { size_t tag; union { bool empty;\n")
  for i in 1..arity(d) {
-  let v=child(d,i)
-  if arity(v)==2 then {
-   write_type(spelling(v,1))
-   render(v," p_$0;\n")
+  let payload=member_type(d,i)
+  if payload!="Unit" then {
+   write_type(payload)
+   write(" p_")
+   write(variant_name(d,i))
+   write(";\n")
   } else ()
  }
- render(d,"} data; } ty_$0;\n")
- for i in 1..arity(d) {
+ write("} data; } ty_")
+ write(t)
+ write(";\n")
+ for i in 1..(if applied then 1 else arity(d)) {
   let v=child(d,i)
   let payload=arity(v)==2
-  write("static inline ")
+  write("SL_LOCAL ")
   write_type(t)
   render(v," sl_$0(")
   if payload then {
@@ -129,18 +164,28 @@ fn emit_match(mut self:Compiler,id:usize,result:Bytes)->Unit = {
  render(id," $i = $0;\nswitch ($i.tag) {\n")
  for i in 1..arity(id) {
   let arm=child(id,i)
-  let index=variant_index(d,spelling(arm,0))
+  let name=arm_name(d,arm)
+  let index=variant_index(d,name)
   write("case ")
   digits(index,10,1)
   write(": {\n")
+  let base=local_count()
   if arity(arm)==3 then {
-   write_type(spelling(child(d,index),1))
+   let payload=member_type(d,index)
+   write_type(payload)
+   if payload=="ByteVec" then push_local(spelling(arm,1),payload,false) else ()
    render(arm," v_$1 = ")
    temp(id)
-   render(arm,".data.p_$0;\n(void)v_$1;\n")
+   write(".data.p_")
+   write(name)
+   render(arm,";\n(void)v_$1;\n")
   } else ()
   function_body(child(arm,arity(arm)-1),result)
-  if result=="Unit" then write("break;\n") else ()
+  if result=="Unit" then {
+   drop_to(base,false)
+   write("break;\n")
+  } else ()
+  rewind_locals(base)
   write("}\n")
  }
  write("default: abort();\n}}\n")

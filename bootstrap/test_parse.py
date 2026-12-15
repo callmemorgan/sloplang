@@ -89,6 +89,34 @@ class ParserTests(unittest.TestCase):
             ("sub", ("variable", "b"), ("number", "1")),
             ("call", "use_it", ("variable", "i"))))
 
+    def test_decimal_literal_shapes_and_spans(self):
+        for literal in ("1.0", "003.40E+5", "12e-3", "7E4"):
+            with self.subTest(literal=literal):
+                tree = self.body("-" + literal)
+                self.assertEqual(shape(tree), ("minus", ("real", literal)))
+                leaf = tree.children[0].children[0]
+                self.assertEqual(leaf.type, "REAL")
+                self.assertEqual((leaf.start_pos, leaf.end_pos), (15, 15 + len(literal)))
+        self.assertEqual(shape(self.body("1.member")), ("project", ("number", "1"), "member"))
+        self.assertEqual(shape(self.body("a[0..3]")), ("slice", "a", ("number", "0"), ("number", "3")))
+        for invalid in (".5", "1.", "2e", "2.0e-", "2E+x"):
+            with self.subTest(invalid=invalid), self.assertRaises(ParseError):
+                self.body(invalid)
+
+    def test_module_record_and_call_shapes(self):
+        data = (b"use compiler.positions.{FileId,Span}\n"
+                b"pub type Entry = {src:Span}\n"
+                b"pub fn inspect(e:Entry)->usize = origin(e.src,FileId(0)).start.raw")
+        use, record, export = parse(self.exe, data).children
+        self.assertEqual(shape(use), ("use", ("path", "compiler", "positions"), "FileId", "Span"))
+        self.assertEqual(shape(record), ("public", ("record", "Entry", ("field_decl", "src", "Span"))))
+        self.assertEqual(export.data, "public")
+        # CallSite and the emitter both rely on child zero naming the callee,
+        # followed by the written arguments. Project only after the call.
+        body = export.children[0].children[-1]
+        call = ("call", "origin", ("field", "e", "src"), ("call", "FileId", ("number", "0")))
+        self.assertEqual(shape(body), ("project", ("project", call, "start"), "raw"))
+
     def test_diagnostics(self):
         for expr, expected in [
             ("(a+b", ")"), ("if a then b", "else"), ("x+", "expression"),

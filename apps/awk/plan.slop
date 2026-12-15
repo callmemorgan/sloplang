@@ -1,0 +1,525 @@
+use apps.awk.reader.{Reader,intern,failed,fail,digits,identifier,unescape,left,take,peek,eat,expect,pattern_body,line_break,division_assignment}
+use apps.awk.values.{small_uint}
+use apps.awk.pattern.{analyze}
+
+// A node occupies five words. Expressions use a/b for operands. Statements
+// use tail to link siblings, leaving c for a third branch or a loop body.
+// Node zero is the empty list. All commands share the same syntax tree.
+pub type Program = {p:Reader,nodes:Words,arrays:WordMap,scalars:WordMap,writes:WordMap,functions:WordMap}
+pub type Node = {op:Bytes,a:usize,b:usize,c:usize,tail:usize}
+
+pub fn first_rule(g:Program)->usize = word_get(g.nodes,4)
+
+pub fn symbol(g:Program,id:usize)->Bytes = if id==0 then "" else map_key(g.p.pool,id-1)
+
+pub fn node(g:Program,id:usize)->Node = {
+ if id==0 then { return Node("",0,0,0,0) } else ()
+ let v=g.nodes
+ Node(symbol(g,word_get(v,id)),word_get(v,id+1),word_get(v,id+2),word_get(v,id+3),word_get(v,id+4))
+}
+
+fn build(g:Program,op:Bytes,a b c:usize)->usize = {
+ let id=word_len(g.nodes)
+ word_push(g.nodes,intern(g.p.pool,op))
+ word_push(g.nodes,a)
+ word_push(g.nodes,b)
+ word_push(g.nodes,c)
+ word_push(g.nodes,0)
+ id
+}
+
+fn link(g:Program,prev id:usize)->Unit = word_set(g.nodes,prev+4,id)
+
+fn formal(g:Program,name:Bytes)->usize = {
+ let mut id=word_get(g.p.state,3)
+ let mut left=word_len(g.nodes)
+ while id!=0 decreases left {
+  let param=node(g,id)
+  if symbol(g,param.a)==name then { return param.b } else ()
+  id=param.tail
+  left=left-1
+ }
+ 0
+}
+
+fn scalar_id(g:Program,name:Bytes)->usize = {
+ let local=formal(g,name)
+ if local!=0 then { return local } else ()
+ if name=="RS" then fail(g.p,"RS is unsupported; records are separated by newlines") else ()
+ if !identifier(name) || map_has(g.arrays,name) then fail(g.p,"expected a scalar variable") else ()
+ map_put(g.scalars,name,1)
+ intern(g.p.pool,name)
+}
+
+fn array_id(g:Program,name:Bytes,write:Bool)->usize = {
+ if formal(g,name)!=0 then fail(g.p,"array parameters are unsupported") else ()
+ if name=="RS" then fail(g.p,"RS is unsupported; records are separated by newlines") else ()
+ if !identifier(name) || map_has(g.scalars,name) || map_has(g.p.bindings,name) then
+  fail(g.p,"expected an array name") else ()
+ if write || !map_has(g.arrays,name) then map_put(g.arrays,name,if write then 2 else 1) else ()
+ intern(g.p.pool,name)
+}
+
+fn readonly(name:Bytes)->Bool = name=="NR" || name=="FNR" || name=="NF" || name=="FILENAME"
+
+fn writable(g:Program,id:usize)->Unit = {
+ let x=node(g,id)
+ if x.op=="entry" then map_put(g.arrays,symbol(g,x.a),2)
+ else if x.op!="var" && x.op!="field" then fail(g.p,"expected writable argument")
+ else if x.op=="var" then {
+  let name=symbol(g,x.a)
+  if readonly(name) then fail(g.p,"read-only record variable") else map_put(g.writes,name,1)
+ } else ()
+}
+
+fn numeric_token(t:Bytes)->Bool = t.len>0 && contains("0123456789.",t[0])
+
+// Parse integer constants and static field indexes just once. The index
+// slot uses zero for a dynamic index and n+1 for a literal $n.
+fn field_node(g:Program,number:usize)->usize = {
+ let x=node(g,number)
+ let index=if x.op=="number" && x.c==1 && x.b<=1048576 then x.b+1 else 0
+ build(g,"field",number,index,0)
+}
+
+fn number_node(g:Program,s:Bytes)->usize = {
+ let id=intern(g.p.pool,s)
+ let n=small_uint(s)
+ if n!=usize_max() then { return build(g,"number",id,n,1) } else ()
+ let x=parse_real(s)
+ build(g,"float",id,real_lo(x),real_hi(x))
+}
+
+fn builtin(g:Program,name:Bytes,depth:usize)->usize = {
+ let p=g.p
+ let mut first=0
+ let mut last=0
+ let mut count=0
+ if name=="length" && formal(g,peek(p))==0 && map_has(g.arrays,peek(p)) then {
+  let saved=word_get(p.state,0)
+  let key=take(p)
+  if eat(p,")") then { return build(g,"size",array_id(g,key,false),0,0) } else ()
+  if !failed(p) then word_set(p.state,0,saved) else ()
+ } else ()
+ if !eat(p,")") then {
+  while !failed(p) decreases left(p) {
+   let second=name=="split" && count==1
+   let arg=if second then build(g,"array",array_id(g,take(p),true),0,0)
+    else expr(g,0,depth+1)
+   if first==0 then { first=arg } else link(g,last,arg)
+   last=arg
+   count=count+1
+   if !eat(p,",") then { break } else ()
+  }
+  expect(p,")")
+ } else ()
+ if map_has(g.functions,name) then {
+  let fn_id=map_get(g.functions,name)
+  if count>node(g,fn_id).c then fail(p,"too many function arguments") else ()
+  return build(g,"call",fn_id,first,0)
+ } else ()
+ if name=="sub" || name=="gsub" then {
+  if count==2 then link(g,last,field_node(g,number_node(g,"0")))
+  else if count==3 then writable(g,last)
+  else fail(p,"expected pattern, replacement and optional target")
+ } else if name=="split" || name=="substr" then {
+  if count!=2 && count!=3 then fail(p,"expected two or three arguments") else ()
+ } else if name=="sprintf" then {
+  if count==0 then fail(p,"sprintf needs a format string") else ()
+ } else if name=="match" then {
+  if count!=2 then fail(p,"match needs a string and pattern") else ()
+  map_put(g.writes,"RSTART",1)
+  map_put(g.writes,"RLENGTH",1)
+ } else if name=="index" then {
+  if count!=2 then fail(p,"index needs two arguments") else ()
+ } else if name=="length" && count==0 then { first=field_node(g,number_node(g,"0")) }
+ else if name=="length" || name=="int" || name=="toupper" || name=="tolower" then {
+  if count!=1 then fail(p,"expected one argument") else ()
+ } else fail(p,"unsupported function")
+ build(g,name,first,0,0)
+}
+
+fn primary(g:Program,depth:usize)->usize = {
+ let p=g.p
+ if depth>96 || failed(p) then {
+  fail(p,"expression nesting limit")
+  return 0
+ } else ()
+ let t=take(p)
+ if t=="(" then {
+  let x=expr(g,0,depth+1)
+  expect(p,")")
+  return x
+ } else ()
+ if t=="$" then {
+  if eat(p,"-") then fail(p,"negative field index") else ()
+  let index=if failed(p) then 0 else primary(g,depth+1)
+  let child=node(g,index)
+  if child.op=="number" || child.op=="float" then {
+   let text=symbol(g,child.a)
+   if !digits(text) || text.len>7 || parse_num(text)>1048576 then fail(p,"invalid field number") else ()
+  } else ()
+  return field_node(g,index)
+ } else ()
+ if t=="/" then {
+  let text=pattern_body(p)
+  let literal=analyze(text)
+  return build(g,"regex",intern(p.pool,text),literal.mode,intern(p.pool,literal.text))
+ } else ()
+ if starts_with(t,0,"\"") then {
+  if failed(p) then { return 0 } else ()
+  return build(g,"string",intern(p.pool,unescape(t[1..t.len-1],false)),0,0)
+ } else ()
+ if numeric_token(t) then {
+  if real_end(t)!=t.len then fail(p,"invalid number") else ()
+  return number_node(g,t)
+ } else ()
+ if t=="!" || t=="+" || t=="-" || t=="++" || t=="--" then {
+  let x=expr(g,9,depth+1)
+  if t=="++" || t=="--" then writable(g,x) else ()
+  return build(g,join_bytes("pre",t),x,0,0)
+ } else ()
+ if t=="return" || t=="function" then {
+  fail(p,"expected a scalar expression")
+  return 0
+ } else ()
+ if t=="getline" then {
+  let next=peek(p)
+  let has_target=!line_break(p) && (next=="$" || (identifier(next) && next!="else"))
+  let target=if has_target then primary(g,depth+1) else field_node(g,number_node(g,"0"))
+  writable(g,target)
+  if peek(p)=="<" then fail(p,"getline redirection is unsupported") else ()
+  word_set(p.state,4,1)
+  return build(g,"getline",target,0,0)
+ } else ()
+ if identifier(t) then {
+  if eat(p,"(") then { return builtin(g,t,depth) } else ()
+  if t=="length" then { return build(g,"length",field_node(g,number_node(g,"0")),0,0) } else ()
+  if eat(p,"[") then {
+   let key=expr(g,0,depth+1)
+   expect(p,"]")
+   return build(g,"entry",array_id(g,t,false),key,0)
+  } else ()
+  return build(g,"var",scalar_id(g,t),0,0)
+ } else ()
+ fail(p,"expected expression")
+ 0
+}
+
+fn precedence(t:Bytes)->usize =
+ if t=="=" || t=="+=" || t=="-=" || t=="*=" || t=="/=" || t=="%=" || t=="^=" then 1
+ else if t=="||" then 2 else if t=="&&" then 3
+ else if t=="~" || t=="!~" || t=="in" then 4
+ else if t=="==" || t=="!=" || t=="<" || t==">" || t=="<=" || t==">=" then 5
+ else if t=="+" || t=="-" then 7
+ else if t=="*" || t=="/" || t=="%" then 8
+ else if t=="^" then 10
+ else if t=="++" || t=="--" then 11
+ else if t=="$" || t=="(" || starts_with(t,0,"\"") || numeric_token(t) ||
+  (identifier(t) && t!="END" && t!="BEGIN" && t!="else" && t!="in") then 6
+ else 0
+
+// Assignment groups right to left. Adjacent terms concatenate.
+fn expr(g:Program,limit depth:usize)->usize = expression(g,limit,depth,false)
+
+// At the top level of a print argument, > and | redirect output. Inside
+// parentheses a greater-than comparison is an ordinary expression.
+fn expression(g:Program,limit depth:usize,printing:Bool)->usize = {
+ let p=g.p
+ if depth>96 then {
+  fail(p,"expression nesting limit")
+  return 0
+ } else ()
+ rest(g,primary(g,depth),limit,depth,printing)
+}
+
+fn rest(g:Program,start limit depth:usize,printing:Bool)->usize = {
+ let p=g.p
+ let src=p.src
+ let mut id=start
+ let mut chain=0
+ while !failed(p) && !line_break(p) decreases left(p) {
+  let token=peek(p)
+  let t=if token=="/" && division_assignment(p) then "/=" else token
+  if t=="|" || (printing && t==">") then {
+   fail(p,"output redirection is unsupported")
+   break
+  } else ()
+  if t=="?" && limit<2 then {
+   expect(p,"?")
+   let yes=expression(g,0,depth+chain+1,printing)
+   expect(p,":")
+   let no=expression(g,0,depth+chain+1,printing)
+   return build(g,"choose",id,yes,no)
+  } else ()
+  let power=precedence(t)
+  if power<=limit then { break } else ()
+  if numeric_token(t) && (node(g,id).op=="number" || node(g,id).op=="float") && src[word_get(p.state,0)]==46 then {
+   fail(p,"invalid number")
+   break
+  } else ()
+  chain=chain+1
+  if depth+chain>96 then {
+   fail(p,"expression nesting limit")
+   break
+  } else ()
+  let op=if power==6 then "concat" else t
+  if power!=6 then expect(p,token) else ()
+  if op=="/=" then expect(p,"=") else ()
+  if power==1 || power==11 then writable(g,id) else ()
+  let rhs=if power==11 then 0 else if op=="in" then array_id(g,take(p),false)
+   else expression(g,if power==1 then 0 else if t=="^" then 9 else power,depth+chain,printing)
+  id=build(g,op,id,rhs,0)
+ }
+ id
+}
+
+fn boundary(p:Reader)->Bool = {
+ let t=peek(p)
+ t=="" || t==";" || t=="}" || t=="else" || line_break(p)
+}
+
+fn print_stmt(g:Program,format:Bool,depth:usize)->usize = {
+ let p=g.p
+ if peek(p)==">" || peek(p)=="|" then fail(p,"output redirection is unsupported") else ()
+ let paren=eat(p,"(")
+ let mut first=0
+ let mut last=0
+ if !paren && !format && boundary(p) then {
+  first=field_node(g,number_node(g,"0"))
+ } else {
+  while !failed(p) decreases left(p) {
+   let id=expression(g,0,depth+1,!paren)
+   if first==0 then { first=id } else link(g,last,id)
+   last=id
+   if !eat(p,",") then { break } else ()
+  }
+ }
+ if paren then {
+  expect(p,")")
+  // The first pair of parentheses can enclose a single subexpression.
+  if first==last then {
+   first=rest(g,first,0,depth+1,true)
+   last=first
+   while !failed(p) && eat(p,",") decreases left(p) {
+    let id=expression(g,0,depth+1,true)
+    link(g,last,id)
+    last=id
+   }
+  } else ()
+ } else ()
+ if !line_break(p) && (peek(p)==">" || peek(p)=="|") then fail(p,"output redirection is unsupported") else ()
+ build(g,if format then "printf" else "print",first,0,0)
+}
+
+fn loop_body(g:Program,records:Bool,depth:usize)->usize = {
+ let saved=word_get(g.p.state,2)
+ word_set(g.p.state,2,saved+1)
+ let body=statement(g,records,depth+1)
+ word_set(g.p.state,2,saved)
+ body
+}
+
+fn loop_stmt(g:Program,records:Bool,depth:usize)->usize = {
+ let p=g.p
+ expect(p,"(")
+ let name=take(p)
+ let var=scalar_id(g,name)
+ if readonly(name) then fail(p,"read-only record variable") else ()
+ map_put(g.writes,name,1)
+ if eat(p,"in") then {
+  let array=array_id(g,take(p),false)
+  expect(p,")")
+  return build(g,"for_in",var,array,loop_body(g,records,depth))
+ } else ()
+ expect(p,"=")
+ let init=expr(g,0,depth+1)
+ expect(p,";")
+ let cond=expr(g,0,depth+1)
+ let cmp=node(g,cond)
+ if (cmp.op!="<" && cmp.op!="<=" && cmp.op!=">" && cmp.op!=">=") ||
+   node(g,cmp.a).op!="var" || node(g,cmp.a).a!=var then
+  fail(p,"expected loop counter comparison") else ()
+ expect(p,";")
+ let step=expr(g,0,depth+1)
+ let update=node(g,step)
+ if !failed(p) then {
+  if update.op!="++" && update.op!="--" && update.op!="pre++" && update.op!="pre--" &&
+    update.op!="+=" && update.op!="-=" then fail(p,"expected loop counter update")
+  else if node(g,update.a).op!="var" || node(g,update.a).a!=var then
+   fail(p,"loop must update its counter") else ()
+ } else ()
+ expect(p,")")
+ let control=build(g,"loop",init,cond,step)
+ build(g,"for",var,control,loop_body(g,records,depth))
+}
+
+fn statement(g:Program,records:Bool,depth:usize)->usize = {
+ let p=g.p
+ if depth>96 || failed(p) then {
+  fail(p,"statement nesting limit")
+  return 0
+ } else ()
+ if peek(p)=="{" then { return block(g,records,depth+1) } else ()
+ if eat(p,"if") then {
+  expect(p,"(")
+  let test=expr(g,0,depth+1)
+  expect(p,")")
+  let yes=statement(g,records,depth+1)
+  let pos=word_get(p.state,0)
+  let extra=eat(p,";")
+  let mut no=0
+  if eat(p,"else") then { no=statement(g,records,depth+1) }
+  else if !failed(p) then word_set(p.state,0,pos) else ()
+  return build(g,"if",test,yes,no)
+ } else ()
+ if eat(p,"for") then { return loop_stmt(g,records,depth) } else ()
+ if eat(p,"do") then {
+  let body=loop_body(g,records,depth)
+  let separator=eat(p,";")
+  expect(p,"while")
+  expect(p,"(")
+  let test=expr(g,0,depth+1)
+  expect(p,")")
+  return build(g,"do",test,body,0)
+ } else ()
+ if eat(p,"while") then {
+  expect(p,"(")
+  let test=expr(g,0,depth+1)
+  expect(p,")")
+  return build(g,"while",test,loop_body(g,records,depth),0)
+ } else ()
+ if peek(p)=="break" || peek(p)=="continue" then {
+  let op=take(p)
+  if word_get(p.state,2)==0 then fail(p,"loop jump outside loop") else ()
+  return build(g,op,0,0,0)
+ } else ()
+ if eat(p,"return") then {
+  if word_get(p.state,5)==0 then fail(p,"return outside function") else ()
+  let value=if boundary(p) then 0 else expr(g,0,depth+1)
+  return build(g,"return",value,0,0)
+ } else ()
+ if eat(p,"exit") then {
+  let code=if boundary(p) then 0 else expr(g,0,depth+1)
+  return build(g,"exit",code,0,0)
+ } else ()
+ if eat(p,"delete") then {
+  let entry=primary(g,depth+1)
+  if node(g,entry).op!="entry" then fail(p,"expected array element") else writable(g,entry)
+  return build(g,"delete",entry,0,0)
+ } else ()
+ if eat(p,"next") then {
+  if word_get(p.state,5)!=0 then fail(p,"next inside function")
+  else if !records then fail(p,"next outside record rule") else ()
+  return build(g,"next",0,0,0)
+ } else ()
+ if eat(p,"print") then { return print_stmt(g,false,depth) } else ()
+ if eat(p,"printf") then { return print_stmt(g,true,depth) } else ()
+ let id=expr(g,0,depth+1)
+ let op=node(g,id).op
+ if precedence(op)!=1 && precedence(op)!=11 && op!="pre++" && op!="pre--" &&
+   op!="split" && op!="sub" && op!="gsub" && op!="match" && op!="call" && op!="getline" then fail(p,"unsupported statement") else ()
+ build(g,"eval",id,0,0)
+}
+
+fn block(g:Program,records:Bool,depth:usize)->usize = {
+ let p=g.p
+ let src=p.src
+ expect(p,"{")
+ let mut first=0
+ let mut last=0
+ while !failed(p) && !eat(p,"}") decreases left(p) {
+  if eat(p,";") then { continue } else ()
+  let id=statement(g,records,depth+1)
+  if first==0 then { first=id } else link(g,last,id)
+  last=id
+  let pos=word_get(p.state,0)
+  if !boundary(p) && (pos==0 || src[pos-1]!=125) then fail(p,"expected a separator or closing brace") else ()
+ }
+ build(g,"block",first,0,0)
+}
+
+fn rule(g:Program)->usize = {
+ let p=g.p
+ let t=peek(p)
+ if t=="BEGIN" || t=="END" then {
+  let op=take(p)
+  return build(g,op,0,0,block(g,false,0))
+ } else ()
+ let begin=if t=="{" then 0 else expr(g,0,0)
+ let end=if eat(p,",") then expr(g,0,0) else 0
+ let mut code=0
+ if peek(p)=="{" then { code=block(g,true,0) }
+ else {
+  if !boundary(p) && peek(p)!="END" then fail(p,"expected an action") else ()
+  let print=build(g,"print",field_node(g,number_node(g,"0")),0,0)
+  code=build(g,"block",print,0,0)
+ }
+ build(g,"rule",begin,end,code)
+}
+
+// Functions are declared before use. Each scalar parameter gets a
+// private slot. Registering a name only after its body also rules out
+// recursion, so a second activation cannot overwrite the first one's slots.
+fn definition(g:Program)->Unit = {
+ let p=g.p
+ let name=take(p)
+ let reserved=" if else do while for in break continue next function exit return delete print printf getline length split substr index sub gsub match sprintf toupper tolower int "
+ if !identifier(name) || map_has(g.functions,name) ||
+    find_bytes(reserved,0,join_bytes(" ",join_bytes(name," ")))!=reserved.len then {
+  fail(p,"invalid or duplicate function name")
+  return ()
+ } else ()
+ expect(p,"(")
+ let mut first=0
+ let mut last=0
+ let mut count=0
+ if !eat(p,")") then {
+  while !failed(p) decreases left(p) {
+   let param=take(p)
+   if !identifier(param) || readonly(param) || param=="RS" || formal(g,param)!=0 then {
+    fail(p,"invalid or duplicate scalar parameter")
+    break
+   } else ()
+   if count==96 then {
+    fail(p,"function argument nesting limit")
+    break
+   } else ()
+   let storage=intern(p.pool,join_bytes("@",number_text(word_len(g.nodes))))
+   let id=build(g,"parameter",intern(p.pool,param),storage,0)
+   if first==0 then {
+    first=id
+    word_set(p.state,3,first)
+   } else link(g,last,id)
+   last=id
+   count=count+1
+   if !eat(p,",") then { break } else ()
+  }
+  expect(p,")")
+ } else ()
+ word_set(p.state,5,1)
+ let body=block(g,false,0)
+ word_set(p.state,5,0)
+ word_set(p.state,3,0)
+ map_put(g.functions,name,build(g,"definition",first,body,count))
+}
+
+pub fn parse(p:Reader)->Program = {
+ let g=Program(p,words(5),word_map(),word_map(),word_map(),word_map())
+ let mut last=0
+ while !failed(p) && peek(p)!="" decreases left(p) {
+  if eat(p,";") then { continue } else ()
+  if eat(p,"function") then {
+   definition(g)
+   continue
+  } else ()
+  let id=rule(g)
+  link(g,last,id)
+  last=id
+ }
+ for i in 0..map_len(g.arrays) {
+  let name=map_key(g.arrays,i)
+  if map_get(g.arrays,name)!=2 then fail(p,"array was never defined") else ()
+ }
+ g
+}

@@ -1,0 +1,686 @@
+#ifndef SLOP_BYTE_SEARCH_H
+#define SLOP_BYTE_SEARCH_H
+
+// Operations on bounded byte slices. Every search accepts the end offset.
+// Byte searches return the original slice length when a match is absent.
+#include <fnmatch.h>
+#include <limits.h>
+#include <regex.h>
+#if defined(__AVX2__)
+#include <immintrin.h>
+
+// Input slices can start at any byte, with no extra alignment guarantee.
+static inline __m256i slop_load32(const uint8_t *p) {
+    __m256i bytes;
+    memcpy(&bytes, p, sizeof bytes);
+    return bytes;
+}
+#endif
+
+static inline size_t slop_search_end(Bytes s, size_t from) {
+    require(from == s.len, "search offset out of range");
+    return s.len;
+}
+
+static inline size_t sl_find_byte(Bytes s, size_t from, uint8_t c) {
+    if (from >= s.len) return slop_search_end(s, from);
+    const uint8_t *found = memchr(s.data + from, c, s.len - from);
+    return found ? (size_t)(found - s.data) : s.len;
+}
+
+// The upper bound is exclusive, like the second endpoint of a slice.
+static inline size_t sl_rfind_byte(Bytes s, size_t before, uint8_t c) {
+    require(before <= s.len, "reverse search offset out of range");
+#if defined(__linux__) && defined(_GNU_SOURCE)
+    if (!before) return s.len;
+    const uint8_t *found = memrchr(s.data, c, before);
+    return found ? (size_t)(found - s.data) : s.len;
+#else
+    while (before) if (s.data[--before] == c) return before;
+    return s.len;
+#endif
+}
+
+static inline size_t sl_find_bytes(Bytes s, size_t from, Bytes needle) {
+    if (from >= s.len) return slop_search_end(s, from);
+    size_t n = needle.len;
+    if (!n) return from;
+    if (n > s.len - from) return s.len;
+    if (n == 1) return sl_find_byte(s, from, needle.data[0]);
+    size_t limit = s.len - n + 1;
+#if defined(__AVX2__)
+    // Check both ends of 32 candidate positions in parallel. The second
+    // load ends at most at s.len, even on the final overlapping block.
+    // Bound the cost of a false positive on repetitive data.
+    if (n <= 16 && limit - from >= 32) {
+        __m256i a = _mm256_set1_epi8((char)needle.data[0]);
+        __m256i b = _mm256_set1_epi8((char)needle.data[n - 1]);
+        for (;;) {
+            const uint8_t *p = s.data + from;
+            __m256i left = slop_load32(p);
+            __m256i right = slop_load32(p + n - 1);
+            __m256i hits = _mm256_and_si256(_mm256_cmpeq_epi8(left, a),
+                                            _mm256_cmpeq_epi8(right, b));
+            unsigned mask = (unsigned)_mm256_movemask_epi8(hits);
+            while (mask) {
+                unsigned i = (unsigned)__builtin_ctz(mask);
+                if (n == 2 || !memcmp(p + i + 1, needle.data + 1, n - 2)) return from + i;
+                mask &= mask - 1;
+            }
+            if (from == limit - 32) return s.len;
+            from = limit - from < 64 ? limit - 32 : from + 32;
+        }
+    }
+#endif
+#if defined(__linux__) && defined(_GNU_SOURCE)
+    if (n > 16) {
+        const uint8_t *found = memmem(s.data + from, s.len - from, needle.data, n);
+        return found ? (size_t)(found - s.data) : s.len;
+    }
+#endif
+    while (from < limit) {
+        const uint8_t *p = memchr(s.data + from, needle.data[0], limit - from);
+        if (!p) break;
+        from = (size_t)(p - s.data);
+        if (!memcmp(p + 1, needle.data + 1, n - 1)) return from;
+        ++from;
+    }
+    return s.len;
+}
+
+static inline size_t slop_seek_set(Bytes s, size_t from, Bytes set, bool skip) {
+    if (from >= s.len) return slop_search_end(s, from);
+    if (!set.len) return skip ? from : s.len;
+    if (!skip && set.len == 1) return sl_find_byte(s, from, set.data[0]);
+    if (set.len <= 4) {
+        uint8_t a = set.data[0], b = set.len > 1 ? set.data[1] : a;
+        uint8_t c = set.len > 2 ? set.data[2] : a, d = set.len > 3 ? set.data[3] : a;
+#if defined(__AVX2__)
+        while (s.len - from >= 32) {
+            __m256i x = slop_load32(s.data + from);
+            __m256i hits = _mm256_cmpeq_epi8(x, _mm256_set1_epi8((char)a));
+            hits = _mm256_or_si256(hits, _mm256_cmpeq_epi8(x, _mm256_set1_epi8((char)b)));
+            if (set.len > 2) {
+                hits = _mm256_or_si256(hits, _mm256_cmpeq_epi8(x, _mm256_set1_epi8((char)c)));
+                hits = _mm256_or_si256(hits, _mm256_cmpeq_epi8(x, _mm256_set1_epi8((char)d)));
+            }
+            unsigned mask = (unsigned)_mm256_movemask_epi8(hits);
+            if (skip) mask = ~mask;
+            if (mask) return from + (unsigned)__builtin_ctz(mask);
+            from += 32;
+        }
+#endif
+        for (; from < s.len; ++from) {
+            uint8_t x = s.data[from];
+            if (((x == a) | (x == b) | (x == c) | (x == d)) != skip) break;
+        }
+    } else {
+        uint64_t bits[4] = {0};
+        for (size_t i = 0; i < set.len; ++i) {
+            uint8_t x = set.data[i];
+            bits[x / 64] |= UINT64_C(1) << (x % 64);
+        }
+        for (; from < s.len; ++from) {
+            uint8_t x = s.data[from];
+            if (((bits[x / 64] >> (x % 64)) & 1) != skip) break;
+        }
+    }
+    return from;
+}
+
+static inline size_t sl_find_any(Bytes s, size_t from, Bytes set) {
+    return slop_seek_set(s, from, set, false);
+}
+
+static inline size_t sl_skip_any(Bytes s, size_t from, Bytes set) {
+    return slop_seek_set(s, from, set, true);
+}
+
+// Return the first position outside the inclusive byte interval. As in
+// skip_any, an empty set consumes no bytes and an empty suffix is valid.
+static inline size_t sl_skip_range(Bytes s, size_t i, uint8_t low, uint8_t high) {
+    if (i >= s.len) return slop_search_end(s, i);
+    if (high < low) return i;
+#if defined(__AVX2__)
+    // In modulo-256 arithmetic x-low exceeds high-low on both sides
+    // of the interval. Saturating subtraction leaves only misses nonzero.
+    if (s.len - i >= 32) {
+        __m256i a = _mm256_set1_epi8((char)low);
+        __m256i width = _mm256_set1_epi8((char)(high - low));
+        while (s.len - i >= 32) {
+            __m256i x = _mm256_sub_epi8(slop_load32(s.data + i), a);
+            __m256i rest = _mm256_subs_epu8(x, width);
+            unsigned mask = ~(unsigned)_mm256_movemask_epi8(
+                _mm256_cmpeq_epi8(rest, _mm256_setzero_si256()));
+            if (mask) return i + (unsigned)__builtin_ctz(mask);
+            i += 32;
+        }
+    }
+#endif
+    while (i < s.len && (uint8_t)(s.data[i] - low) <= high - low) ++i;
+    return i;
+}
+
+// Stop on a control byte (0..31) or either supplied delimiter. High-bit
+// bytes are data, even on targets with signed char.
+static inline size_t sl_find_control(Bytes s, size_t from, uint8_t a, uint8_t b) {
+    if (from >= s.len) return slop_search_end(s, from);
+#if defined(__AVX2__)
+    while (s.len - from >= 32) {
+        __m256i x = slop_load32(s.data + from);
+        __m256i high = _mm256_and_si256(x, _mm256_set1_epi8((char)0xe0));
+        __m256i hits = _mm256_cmpeq_epi8(high, _mm256_setzero_si256());
+        hits = _mm256_or_si256(hits, _mm256_cmpeq_epi8(x, _mm256_set1_epi8((char)a)));
+        hits = _mm256_or_si256(hits, _mm256_cmpeq_epi8(x, _mm256_set1_epi8((char)b)));
+        unsigned mask = (unsigned)_mm256_movemask_epi8(hits);
+        if (mask) return from + (unsigned)__builtin_ctz(mask);
+        from += 32;
+    }
+#endif
+    for (; from < s.len; ++from) {
+        uint8_t x = s.data[from];
+        if (x < 32 || x == a || x == b) break;
+    }
+    return from;
+}
+
+static inline uint8_t slop_fold_ascii(uint8_t x) {
+    return x >= 'A' && x <= 'Z' ? (uint8_t)(x + ('a' - 'A')) : x;
+}
+
+// Return the absolute offset of the first byte >= 128. Callers can send
+// only the affected records through a Unicode matcher. This is a byte
+// search, so invalid UTF-8 and embedded zeros have no special meaning.
+static inline size_t sl_find_non_ascii(Bytes s, size_t i) {
+    if (i >= s.len) return slop_search_end(s, i);
+#if defined(__AVX2__)
+    while (s.len - i >= 128) {
+        const uint8_t *p = s.data + i;
+        __m256i a = _mm256_or_si256(slop_load32(p), slop_load32(p + 32));
+        __m256i b = _mm256_or_si256(slop_load32(p + 64), slop_load32(p + 96));
+        if (_mm256_movemask_epi8(_mm256_or_si256(a, b))) break;
+        i += 128;
+    }
+    while (s.len - i >= 32) {
+        unsigned mask = (unsigned)_mm256_movemask_epi8(slop_load32(s.data + i));
+        if (mask) return i + (unsigned)__builtin_ctz(mask);
+        i += 32;
+    }
+#endif
+    while (s.len - i >= 8) {
+        uint64_t word;
+        memcpy(&word, s.data + i, sizeof word);
+        if (word & UINT64_C(0x8080808080808080)) break;
+        i += 8;
+    }
+    while (i < s.len && !(s.data[i] & 0x80u)) ++i;
+    return i;
+}
+
+static inline bool sl_is_ascii(Bytes s) {
+    return sl_find_non_ascii(s, 0) == s.len;
+}
+
+static inline bool sl_ascii_eq(Bytes a, Bytes b) {
+    if (a.len != b.len) return false;
+    for (size_t i = 0; i < a.len; ++i) {
+        if (slop_fold_ascii(a.data[i]) != slop_fold_ascii(b.data[i])) return false;
+    }
+    return true;
+}
+
+// For long patterns, use the two-way substring algorithm. Factor in both
+// alphabet orders to find a critical cut and the period of its right half.
+// Keep the cut one past the suffix predecessor to avoid negative indices.
+static inline size_t slop_fold_cut(Bytes x, bool reverse, size_t *period) {
+    size_t cut = 0, j = 0, k = 1, p = 1;
+    while (k < x.len - j) {
+        uint8_t a = slop_fold_ascii(x.data[j + k]);
+        uint8_t b = slop_fold_ascii(x.data[cut + k - 1]);
+        if (a == b) {
+            if (k == p) { j += p; k = 1; }
+            else ++k;
+        } else if ((a < b) != reverse) {
+            j += k;
+            k = 1;
+            p = j + 1 - cut;
+        } else {
+            cut = ++j;
+            k = p = 1;
+        }
+    }
+    *period = p;
+    return cut;
+}
+
+static inline size_t slop_find_fold_long(Bytes s, size_t from, Bytes x) {
+    size_t p, q;
+    size_t cut = slop_fold_cut(x, false, &p);
+    size_t other = slop_fold_cut(x, true, &q);
+    if (other > cut) { cut = other; p = q; }
+    size_t saved = 0, keep = 0;
+    if (p <= x.len - cut && sl_ascii_eq((Bytes){x.data, cut}, (Bytes){x.data + p, cut}))
+        keep = x.len - p;
+    else
+        p = cut > x.len - cut ? cut : x.len - cut;
+    // Compare the right half first. On a periodic shift, reuse only the
+    // overlap that has already been checked. No scratch allocation.
+    while (from <= s.len - x.len) {
+        size_t i = cut > saved ? cut : saved;
+        while (i < x.len && slop_fold_ascii(x.data[i]) == slop_fold_ascii(s.data[from + i]))
+            ++i;
+        if (i < x.len) {
+            from += i - cut + 1;
+            saved = 0;
+            continue;
+        }
+        i = cut;
+        while (i > saved && slop_fold_ascii(x.data[i-1]) == slop_fold_ascii(s.data[from+i-1]))
+            --i;
+        if (i <= saved) return from;
+        from += p;
+        saved = keep;
+    }
+    return s.len;
+}
+
+// Fold only ASCII letters. Embedded NULs and all high bytes compare exactly.
+static inline size_t sl_find_ascii_fold(Bytes s, size_t from, Bytes needle) {
+    if (from >= s.len) return slop_search_end(s, from);
+    size_t n = needle.len;
+    if (!n) return from;
+    if (n > s.len - from) return s.len;
+    if (n > 32) return slop_find_fold_long(s, from, needle);
+    uint8_t a = slop_fold_ascii(needle.data[0]);
+    if (n == 1) {
+        if (a < 'a' || a > 'z') return sl_find_byte(s, from, a);
+        uint8_t pair[] = {a, (uint8_t)(a - 32)};
+        return sl_find_any(s, from, (Bytes){pair, 2});
+    }
+    uint8_t b = slop_fold_ascii(needle.data[n - 1]);
+    size_t limit = s.len - n + 1;
+    Bytes middle = {needle.data + 1, n - 2};
+#if defined(__AVX2__)
+    if (limit - from >= 32) {
+        // A case bit may be ignored only when the target byte is a letter.
+        __m256i ma = _mm256_set1_epi8(a >= 'a' && a <= 'z' ? 32 : 0);
+        __m256i mb = _mm256_set1_epi8(b >= 'a' && b <= 'z' ? 32 : 0);
+        __m256i first = _mm256_set1_epi8((char)a), last = _mm256_set1_epi8((char)b);
+        for (;;) {
+            const uint8_t *p = s.data + from;
+            __m256i left = _mm256_or_si256(ma, slop_load32(p));
+            __m256i right = _mm256_or_si256(mb, slop_load32(p + n - 1));
+            __m256i hits = _mm256_and_si256(_mm256_cmpeq_epi8(left, first),
+                                            _mm256_cmpeq_epi8(right, last));
+            unsigned mask = (unsigned)_mm256_movemask_epi8(hits);
+            while (mask) {
+                unsigned i = (unsigned)__builtin_ctz(mask);
+                if (sl_ascii_eq((Bytes){p + i + 1, n - 2}, middle)) return from + i;
+                mask &= mask - 1;
+            }
+            if (from == limit - 32) return s.len;
+            from = limit - from < 64 ? limit - 32 : from + 32;
+        }
+    }
+#endif
+    for (; from < limit; ++from) {
+        const uint8_t *p = s.data + from;
+        if (slop_fold_ascii(p[0]) == a && slop_fold_ascii(p[n-1]) == b &&
+            sl_ascii_eq((Bytes){p + 1, n - 2}, middle)) return from;
+    }
+    return s.len;
+}
+
+static inline size_t sl_compare_bytes(Bytes a, Bytes b) {
+    size_t n = a.len < b.len ? a.len : b.len;
+    int cmp = n ? memcmp(a.data, b.data, n) : 0;
+    if (cmp) return cmp < 0 ? 0 : 2;
+    return a.len < b.len ? 0 : a.len == b.len ? 1 : 2;
+}
+
+static inline size_t sl_parse_num(Bytes s) {
+    require(s.len != 0, "empty decimal number");
+    size_t n = 0;
+    for (size_t i = 0; i < s.len; ++i) {
+        unsigned digit = (unsigned)s.data[i] - '0';
+        require(digit < 10, "invalid decimal number");
+        require(n <= (SIZE_MAX - digit) / 10, "decimal number overflow");
+        n = n * 10 + digit;
+    }
+    return n;
+}
+
+// Patterns belong to the program. Only the program thread compiles them.
+// Use one intern table per engine and case mode. Keys are copied, so a
+// caller may compile a pattern from bytes belonging to a temporary scope.
+#include "collections.h"
+typedef struct { size_t start, end; } SlopCapture;
+static const SlopCapture slop_no_capture = {SIZE_MAX, SIZE_MAX};
+
+// Both compilers return a null handle on a validation error. A normal
+// compile has no error destination and keeps its fatal diagnostic.
+static inline void *slop_pattern_failure(Bytes *error, const char *message) {
+    require(error != NULL, message);
+    if (!*message) message = "invalid regular expression";
+    size_t n = strlen(message);
+    uint8_t *text = slop_alloc_bytes(n);
+    for (size_t i = 0; i < n; ++i)
+        text[i] = message[i] == '\r' || message[i] == '\n' ? ' ' : (uint8_t)message[i];
+    *error = (Bytes){text, n};
+    return NULL;
+}
+
+#include "pcre.h"
+
+typedef enum { SLOP_ERE, SLOP_PCRE_UTF, SLOP_PCRE_BYTES, SLOP_PATTERN_MODES } SlopPatternMode;
+
+typedef struct SlopPattern {
+    regex_t regex;
+    size_t groups;
+#ifdef SLOP_PCRE_NATIVE
+    SlopPcreCode *pcre;
+    bool byte_mode;
+#endif
+} *Pattern;
+static struct {
+    WordMap keys[2 * SLOP_PATTERN_MODES];
+    Pattern *items;
+    size_t len, cap;
+} slop_patterns;
+
+static inline void slop_release_patterns(void) {
+#ifdef SLOP_PCRE_NATIVE
+    slop_pcre_release_scratch();
+#endif
+    for (size_t i = 0; i < slop_patterns.len; ++i) {
+        Pattern p = slop_patterns.items[i];
+#ifdef SLOP_PCRE_NATIVE
+        if (p->pcre) slop_pcre.code_free(p->pcre);
+        else
+#endif
+        regfree(&p->regex);
+        free(p);
+    }
+    free(slop_patterns.items);
+#ifdef SLOP_PCRE_NATIVE
+    if (slop_pcre.lib) dlclose(slop_pcre.lib);
+#endif
+}
+
+static inline void slop_prepare_patterns(void) {
+    // A standalone availability query can acquire a library handle even
+    // when the program never compiles a pattern.
+    static bool registered;
+    if (registered) return;
+    require(atexit(slop_release_patterns) == 0, "cannot register pattern cleanup");
+    registered = true;
+}
+
+#if !defined(__wasi__) && !defined(SLOP_WASM_TARGET)
+static inline bool sl_pcre_available(void) {
+#ifdef SLOP_PCRE_NATIVE
+    slop_prepare_patterns();
+    return slop_pcre_open();
+#else
+    return false;
+#endif
+}
+#endif
+
+static inline Pattern slop_compile_pattern(Bytes source, bool fold, SlopPatternMode mode, Bytes *error) {
+    bool pcre = mode != SLOP_ERE;
+    if (source.len > INT_MAX) return slop_pattern_failure(error, "regular expression too large");
+    if (!source.len) source.data = (const uint8_t *)"";
+    if (!pcre && sl_contains(source, 0))
+        return slop_pattern_failure(error, "NUL in regular expression");
+#ifndef SLOP_PCRE_NATIVE
+    if (pcre) return slop_pattern_failure(error, "PCRE2 unavailable");
+#endif
+    WordMap *keys = &slop_patterns.keys[2 * mode + fold];
+    size_t index = *keys ? sl_map_get(*keys, source) : 0;
+    if (index) return slop_patterns.items[index - 1];
+    slop_prepare_patterns();
+
+    Pattern p;
+#ifdef SLOP_PCRE_NATIVE
+    if (pcre) {
+        size_t groups = 0;
+        bool bytes = mode == SLOP_PCRE_BYTES;
+        SlopPcreCode *code = slop_pcre_compile(source, fold, bytes, &groups, error);
+        if (!code) return NULL;
+        p = malloc(sizeof *p);
+        if (!p) slop_pcre.code_free(code);
+        require(p != NULL, "out of memory");
+        p->pcre = code;
+        p->byte_mode = bytes;
+        p->groups = groups;
+    } else
+#endif
+    {
+        p = slop_zero_array(1, sizeof *p);
+        char *text = malloc(source.len + 1);
+        if (!text) free(p);
+        require(text != NULL, "out of memory");
+        memcpy(text, source.data, source.len);
+        text[source.len] = 0;
+        int rc = regcomp(&p->regex, text, REG_EXTENDED | (fold ? REG_ICASE : 0));
+        free(text);
+        if (rc) {
+            char reason[160];
+            regerror(rc, &p->regex, reason, sizeof reason);
+            free(p);
+            return slop_pattern_failure(error, reason);
+        }
+        p->groups = p->regex.re_nsub;
+    }
+    // Only a successfully compiled pattern may allocate a permanent key.
+    if (slop_patterns.len == slop_patterns.cap)
+        slop_patterns.items = slop_grow_array(slop_patterns.items, &slop_patterns.cap,
+                                            add(slop_patterns.len, 1), sizeof(Pattern));
+    slop_patterns.items[slop_patterns.len++] = p;
+    if (!*keys) *keys = slop_word_map_in(&slop_root_arena);
+    sl_map_put(*keys, source, slop_patterns.len);
+    return p;
+}
+
+static inline Pattern sl_regex_compile(Bytes source, bool fold) {
+    return slop_compile_pattern(source, fold, SLOP_ERE, NULL);
+}
+
+static inline Pattern sl_pcre_compile(Bytes source, bool fold) {
+    return slop_compile_pattern(source, fold, SLOP_PCRE_UTF, NULL);
+}
+
+static inline Pattern sl_pcre_bytes_compile(Bytes source, bool fold) {
+    return slop_compile_pattern(source, fold, SLOP_PCRE_BYTES, NULL);
+}
+
+static inline Bytes sl_regex_error(Bytes source, bool fold) {
+    Bytes error = {(const uint8_t *)"", 0};
+    slop_compile_pattern(source, fold, SLOP_ERE, &error);
+    return error;
+}
+
+static inline Bytes sl_pcre_error(Bytes source, bool fold) {
+    Bytes error = {(const uint8_t *)"", 0};
+    slop_compile_pattern(source, fold, SLOP_PCRE_UTF, &error);
+    return error;
+}
+
+static inline Bytes sl_pcre_bytes_error(Bytes source, bool fold) {
+    Bytes error = {(const uint8_t *)"", 0};
+    slop_compile_pattern(source, fold, SLOP_PCRE_BYTES, &error);
+    return error;
+}
+
+enum { SLOP_CAPTURE_SLOTS = 33 };
+
+// ^ and $ refer to the entire slice. Searching from a later byte does not
+// create a new beginning. Reporting an empty capture is different from a
+// missing one, including when it lies precisely at the end of the slice.
+static inline bool slop_posix_exec(Pattern p, Bytes s, size_t from,
+                                  SlopCapture *spans, size_t count) {
+    int flags = from ? REG_NOTBOL : 0;
+    regmatch_t local[SLOP_CAPTURE_SLOTS];
+    regmatch_t *matches = count <= SLOP_CAPTURE_SLOTS ? local :
+                          slop_zero_array(count, sizeof *matches);
+#ifdef REG_STARTEND
+    size_t base = 0;
+    matches[0].rm_so = (regoff_t)from;
+    matches[0].rm_eo = (regoff_t)s.len;
+    flags |= REG_STARTEND;
+#else
+    size_t base = from;
+#endif
+    int rc = regexec(&p->regex, (const char *)s.data + base, count, matches, flags);
+    if (rc == 0) {
+        for (size_t i = 0; i < count; ++i) {
+            if (matches[i].rm_so < 0) continue;
+            size_t lo = (size_t)matches[i].rm_so, hi = (size_t)matches[i].rm_eo;
+            if (lo > hi || hi > s.len - base) {
+                rc = REG_ESPACE;
+                break;
+            }
+            spans[i] = (SlopCapture){base + lo, base + hi};
+        }
+    }
+    if (matches != local) free(matches);
+    return rc == 0 || rc == REG_NOMATCH;
+}
+
+static inline SlopCapture slop_capture(Pattern p, Bytes s, size_t from, size_t group) {
+    require(from <= s.len, "regex offset out of range");
+    if (group > p->groups) return slop_no_capture;
+#ifdef SLOP_PCRE_NATIVE
+    bool pcre = p->pcre != NULL;
+#else
+    bool pcre = false;
+#endif
+    if (!pcre) require(s.len <= INT_MAX, "regular expression input too large");
+#ifndef REG_STARTEND
+    if (!pcre) require(!sl_contains(s, 0), "binary regex subjects require REG_STARTEND");
+#endif
+    // Keep one answer per thread, keyed by contents. Stream buffers may
+    // reuse the same pointer for different lines. Long subjects and groups
+    // beyond the first 32 still work, using short-lived scratch space.
+    static _Thread_local struct {
+        Pattern pattern;
+        size_t len, from, count;
+        SlopCapture spans[SLOP_CAPTURE_SLOTS];
+        uint8_t text[512];
+    } last;
+    bool small = s.len < sizeof last.text && group < SLOP_CAPTURE_SLOTS;
+    if (small && last.pattern == p && last.len == s.len && last.from == from &&
+        group < last.count && !memcmp(last.text, s.data, s.len))
+        return last.spans[group];
+
+    // A plain POSIX search can skip the cost of reconstructing subgroups.
+    size_t count = group + 1;
+    if (small && (group || pcre))
+        count = p->groups < SLOP_CAPTURE_SLOTS ? p->groups + 1 : SLOP_CAPTURE_SLOTS;
+    SlopCapture *spans = count <= SLOP_CAPTURE_SLOTS ? last.spans :
+                         slop_zero_array(count, sizeof *spans);
+    last.pattern = NULL;
+    for (size_t i = 0; i < count; ++i) spans[i] = slop_no_capture;
+
+    // Some regexec wrappers inspect the argument as a C string even with
+    // REG_STARTEND. Never let such a read escape the supplied slice.
+    uint8_t *text = NULL;
+    if (small || !pcre) {
+        text = small ? last.text : slop_zero_array(add(s.len, 1), 1);
+        memcpy(text, s.data, s.len);
+        text[s.len] = 0;
+        s.data = text;
+    }
+    bool ok;
+#ifdef SLOP_PCRE_NATIVE
+    if (pcre) ok = slop_pcre_exec(p->pcre, p->groups, p->byte_mode, s, from, spans, count);
+    else
+#endif
+    ok = slop_posix_exec(p, s, from, spans, count);
+    SlopCapture answer = spans[group];
+    if (spans != last.spans) free(spans);
+    if (small) {
+        last.pattern = p;
+        last.len = s.len;
+        last.from = from;
+        last.count = count;
+    } else free(text);
+    require(ok, "regex match failed");
+    return answer;
+}
+
+static inline size_t sl_regex_capture_start(Pattern p, Bytes s, size_t from, size_t group) {
+    return slop_capture(p, s, from, group).start;
+}
+
+static inline size_t sl_regex_capture_end(Pattern p, Bytes s, size_t from, size_t group) {
+    return slop_capture(p, s, from, group).end;
+}
+
+static inline bool sl_regex_found(Pattern p, Bytes s, size_t from) {
+    return sl_regex_capture_start(p, s, from, 0) != SIZE_MAX;
+}
+
+static inline bool sl_regex_test(Pattern p, Bytes s) {
+    return sl_regex_found(p, s, 0);
+}
+
+// The original search accessors use s.len as a sentinel. Call regex_found
+// to distinguish a zero-width match at EOF.
+static inline size_t sl_regex_start(Pattern p, Bytes s, size_t from) {
+    size_t start = sl_regex_capture_start(p, s, from, 0);
+    return start == SIZE_MAX ? s.len : start;
+}
+
+static inline size_t sl_regex_end(Pattern p, Bytes s, size_t from) {
+    size_t end = sl_regex_capture_end(p, s, from, 0);
+    return end == SIZE_MAX ? s.len : end;
+}
+
+static inline bool slop_fnmatch(Bytes pattern, Bytes text, bool fold) {
+    size_t n = add(add(pattern.len, text.len), 2);
+    char local[512];
+    char *expr = n <= sizeof local ? local : malloc(n);
+    require(expr != NULL, "out of memory");
+    char *value = expr + pattern.len + 1;
+    memcpy(expr, pattern.data, pattern.len);
+    expr[pattern.len] = 0;
+    memcpy(value, text.data, text.len);
+    value[text.len] = 0;
+    int flags = 0;
+#ifdef FNM_CASEFOLD
+    if (fold) flags = FNM_CASEFOLD;
+#else
+    if (fold) {
+        for (size_t i = 0; i < n; ++i) expr[i] = (char)slop_fold_ascii((uint8_t)expr[i]);
+    }
+#endif
+    int rc = fnmatch(expr, value, flags);
+    if (expr != local) free(expr);
+    require(rc == 0 || rc == FNM_NOMATCH, "glob match failed");
+    return rc == 0;
+}
+
+// POSIX fnmatch without FNM_PATHNAME, so the caller chooses whether to
+// match a basename or a path. Slop programs use the C locale. A pattern
+// with only a single '*' wildcard needs just two bounded comparisons.
+static inline bool sl_glob_test(Bytes pattern, Bytes text, bool fold) {
+    require(!sl_contains(pattern, 0) && !sl_contains(text, 0), "NUL in glob or subject");
+    size_t star = pattern.len;
+    for (size_t i = 0; i < pattern.len; ++i) {
+        uint8_t c = pattern.data[i];
+        if (c == '*' && star == pattern.len) star = i;
+        else if (c == '*' || c == '?' || c == '[' || c == '\\')
+            return slop_fnmatch(pattern, text, fold);
+    }
+    if (star == pattern.len) return fold ? sl_ascii_eq(pattern, text) : equal(pattern, text);
+    if (pattern.len - 1 > text.len) return false;
+    size_t tail = pattern.len - star - 1;
+    Bytes a = slice(pattern, 0, star), b = slice(pattern, star + 1, pattern.len);
+    if (!fold) return sl_starts_with(text, 0, a) && sl_starts_with(text, text.len - tail, b);
+    return sl_ascii_eq(a, slice(text, 0, star)) &&
+           sl_ascii_eq(b, slice(text, text.len - tail, text.len));
+}
+
+#endif

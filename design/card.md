@@ -6,9 +6,13 @@ Emit ASCII. If asked for a body, return just the expression after `=`. Never cha
 
 Give named functions signatures, such as `fn add(x y:usize)->usize = x+y`. Put `=` before every body, including a block. Blocks use braces, one statement per line, no semicolons, and a final expression for the result. Bind and update variables with `let n = 0`, `let mut n = 0` and `n = n+1`.
 
-The built-in types are `Bool`, `usize`, `u8`, `Bytes` and `Unit`. Quoted UTF-8 is `Bytes`. `s.len` counts bytes and `s[i]` yields `u8`. Use `contains(Bytes,u8)->Bool` for membership, `starts_with(Bytes,usize,Bytes)->Bool` for a prefix at a byte offset and `widen(u8)->usize`. Unsigned `usize` arithmetic (`+ - * / %`) is checked at runtime.
+Start with `Bool`, `usize`, `u8`, `Bytes` and `Unit`. Quoted UTF-8 is `Bytes`. `s.len` counts bytes and `s[i]` yields `u8`. Use `contains(Bytes,u8)->Bool` for membership, `starts_with(Bytes,usize,Bytes)->Bool` for a prefix at a byte offset and `widen(u8)->usize`. Native indexing and unsigned arithmetic keep runtime checks except in [selected ranges and guards](../bootstrap/README.md#runtime-checks).
 
-Use `fn main()->Unit` to leave stdin alone or `fn main(in src:[u8])->Unit = print_bytes(src)` to read through EOF and echo the raw bytes. Either form may return `usize` for an exit status. The default input limit is 16 MiB. `print_bytes` adds no newline. `print_line` and `print_num` each add one. `utf8_error(src)` returns the first invalid byte offset or `src.len` on success. `report_error("bad input",offset)` writes to stderr and leaves the exit status to the program.
+Decimal literals like `1.25` and `5e-3` have type `f64`. Integer literals stay `usize` unless constrained as `u8`. Slop never mixes them implicitly, so write `real(1)+0.5`. Use `parse_real("12.5ms")` to read a prefix and `real_end` to find where it ended. Check `real_fits` before `real_uint`.
+
+Use `fn main()->Unit` to read only on request or `fn main(in src:[u8])->Unit = print_bytes(src)` to read through EOF and echo the raw bytes. Either form may return `usize` for an exit status. The automatic input limit is 16 MiB by default. `print_bytes` adds no newline. `print_line` and `print_num` each add one. `utf8_error(src)` returns the first invalid byte offset or `src.len` on success. `report_error("bad input",offset)` writes to stderr and leaves the exit status to the program.
+
+`argc()` counts user arguments, `arg(0)` returns the first one, and `stdin_chunk(65536)` reads up to 64 KiB, returning empty at EOF. For files see [std.io](../std/io.slop) and [stream cursors](../bootstrap/README.md#streams-files-and-workers).
 
 Write `if p then a else b`, or `if p then { ... } else ()` for a conditional statement. Both `&&` and `||` short-circuit. A `for i in lo..hi { ... }` loop excludes `hi` and skips reversed bounds. If both functions declare `self` first, a call one argument short inserts it first. `contains` and `starts_with` opt in.
 
@@ -19,7 +23,9 @@ fn square(n:usize)->usize = {
 fn main()->Unit = print_num(square(7))
 ```
 
-Declare a tagged union with `type Reply = Ok(usize) | Failed(Bytes) | Pending`. Each variant holds one `usize`, `u8`, `Bool` or `Bytes` value, or no payload. Construct an empty case with `Pending` or `Pending()`.
+Both loop forms support `break` and `continue`. Use `while p decreases n { ... }` with a measure that falls on each completed iteration. Exit a function early with `return value` or `return ()`.
+
+Declare a tagged union with `type Reply = Ok(usize) | Failed(Bytes) | Pending`. Each variant holds one ordinary value, including a record or another finite sum, or none. Construct an empty case with `Pending` or `Pending()`.
 
 ```slop
 fn score(r:Reply)->usize = match r {
@@ -31,7 +37,35 @@ fn score(r:Reply)->usize = match r {
 
 Use `match` as a statement or as the final result of a function or arm. Cover each variant exactly once. Payload names are immutable and scoped to their arm.
 
-This subset has no `return` keyword or proof contracts.
+Declare a record with `type ByteOffset = {raw:usize}` and construct a value with `ByteOffset(7)`. Each declaration creates a distinct type. Pass fields in declaration order and read them with dot access such as `line.end.raw`. Reassign whole mutable bindings only. Recursive layouts and record equality are unsupported.
+
+Writable Slop parameters require a `Unit` result, the `state` effect and an explicit writable local or field. `transfer(mut p.left,mut p.right,3)` is valid for distinct fields. Once a writable argument starts, later arguments cannot access overlapping places.
+
+For local modules, put `use` before declarations. Export with `pub fn` or `pub type`. Importing a type includes its constructors. Only the entry file declares `main`. Compile [this example](../examples/first_line.slop) with `build/slopc --file examples/first_line.slop --root .`.
+
+```slop
+use compiler.positions.{FileId,ByteOffset,Span}
+fn main()->Unit = {
+  let line = Span(FileId(0),ByteOffset(2),ByteOffset(5))
+  print_num(line.end.raw-line.start.raw)
+}
+```
+
+Use `Result[usize,FileError]` with `Ok(n)` or `Err(e)`. A postfix `?` unwraps a success value or returns the same error payload. `Result[Unit,E]` accepts `Ok()` and matches `Ok` without a binding. User-defined generics and native proof contracts are unavailable.
+
+Slop has eight services, written as `!{io,fs,alloc,args,clock,state,parallel,env}`. A missing row infers effects, while `!{}` allows none. Calls count transitively. Declare `type Sink = fn(u8)->Unit !{io}` to accept a named function as a callback, provided its signature and effects fit. Stored callbacks, closures and lambda arguments are unsupported.
+
+`env_value("NAME")` needs `env` and `alloc` and returns raw bytes. Use `input_chunk` for short reads from a pipe and `flush_stdout()` to make buffered output available before EOF.
+
+`skip_range(src,i,lo,hi)` skips contiguous bytes within an inclusive unsigned byte interval and returns the first outside index, or `src.len` if it reaches the end. A reversed interval consumes nothing.
+
+[`sum_chunks(data,10,0,level,locate)`](../examples/log_offsets.slop) sums a named visitor's `usize` results. It passes immutable context, a chunk ending at a record boundary and the starting byte offset. Callback output keeps its input order. Allow `alloc`, `parallel` and the [visitor's effects](../bootstrap/README.md#streams-files-and-workers).
+
+`let mut data = byte_vec()` gives one owner. Append with `vec_push(mut data,65)`. Read without copying with `let view = vec_view(data)` and `print_view(view)`. A view prevents mutation and moves until the end of its block. `move(data)` hands off ownership at the same block level or returns it, including `Ok(move(data))` in `Result[ByteVec,E]`. Use `vec_bytes(data)` for a lasting snapshot. A `Buffer` is a separate, shared handle. `ByteVec` cleanup runs on normal scope exits, loop jumps, early returns and `?`. Fatal traps terminate the process.
+
+Use `in data:ByteVec` for a read-only loan or `mut data:ByteVec` for exclusive access in a helper returning `Unit`. Shared `Buffer`, `Words`, `WordMap` and `Strings` last for the current [`scratch { ... }` block](../bootstrap/README.md#storage-and-borrowing) or the process lifetime. Keep temporary bytes inside that block.
+
+See [unhex](../examples/unhex.slop) and [read_sizes](../examples/read_sizes.slop). Use `./slop run --root . examples/unhex.slop` from the repository root.
 
 ## Scalar lab and full design
 

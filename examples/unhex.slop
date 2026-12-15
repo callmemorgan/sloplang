@@ -1,0 +1,40 @@
+use compiler.positions.{ByteOffset}
+
+fn digit_value(c:u8,i:usize)->Result[usize,ByteOffset] !{} = {
+  let n = widen(c)
+  if n>=48 && n<=57 then Ok(n-48)
+  else if n>=65 && n<=70 then Ok(n-55)
+  else if n>=97 && n<=102 then Ok(n-87)
+  else Err(ByteOffset(i))
+}
+
+fn decode(in src:[u8])->Result[ByteVec,ByteOffset] !{alloc,state} = {
+  let mut data = byte_vec()
+  let mut high = 16
+  let mut start = 0
+  for i in 0..src.len {
+    if contains(" \t\r\n",src[i]) then { continue } else ()
+    let n = digit_value(src[i],i)?
+    if high==16 then {
+      high = n
+      start = i
+    } else {
+      vec_push(mut data,narrow(high*16+n))
+      high = 16
+    }
+  }
+  if high!=16 then { return Err(ByteOffset(start)) } else ()
+  Ok(move(data))
+}
+
+fn main(in src:[u8])->usize !{io,alloc,state} =
+  match decode(src) {
+    Ok(data) => {
+      print_view(vec_view(data))
+      0
+    },
+    Err(at) => {
+      report_error("invalid hex",at.raw)
+      1
+    }
+  }

@@ -1,0 +1,54 @@
+use apps.finder.names.{Query}
+
+fn forced(value:Bytes)->Bool !{} = value!="" && value!="0"
+
+// Explicit choices override the environment, even for NUL output.
+pub fn use_color(mode:usize)->Bool !{env,alloc,io} = {
+  if mode!=0 then { return mode==1 } else ()
+  if env_value("NO_COLOR")!="" then { return false } else ()
+  if forced(env_value("CLICOLOR_FORCE")) || forced(env_value("FORCE_COLOR")) then { return true } else ()
+  stdout_is_tty() && env_value("TERM")!="dumb" && env_value("CLICOLOR")!="0"
+}
+
+type Hit = {start:usize,end:usize}
+fn continuation(c:u8)->Bool !{} = c>=128 && c<192
+
+// Only the primary pattern supplies the highlight. A glob consumes the
+// entire subject. The regex engine can match just part of a UTF-8 character,
+// so keep escape sequences outside that character on valid UTF-8 paths.
+fn first_match(q:Query,text:Bytes)->Hit = {
+  if q.fixed then {
+    let i=if q.fold then find_ascii_fold(text,0,q.text) else find_bytes(text,0,q.text)
+    return if i==text.len then Hit(0,0) else Hit(i,i+q.text.len)
+  } else ()
+  if map_len(q.globs)>0 then { return Hit(0,text.len) } else ()
+  let mut a=regex_start(q.engine,text,0)
+  let mut b=regex_end(q.engine,text,0)
+  if a>=b then { return Hit(0,0) } else ()
+  if (continuation(text[a]) || (b<text.len && continuation(text[b]))) && utf8_error(text)==text.len then {
+    while a>0 && continuation(text[a]) decreases a { a=a-1 }
+    while b<text.len && continuation(text[b]) decreases text.len-b { b=b+1 }
+  } else ()
+  Hit(a,b)
+}
+
+pub fn highlight(dest:Buffer,q:Query,shown text:Bytes,full:Bool)->Unit = {
+  let hit=first_match(q,text)
+  // In full-path mode, a leading ./ belongs only to the display. If the
+  // match began in an omitted absolute prefix, leave the whole path plain.
+  let skip=if starts_with(shown,0,"./") then 2 else 0
+  let visible=if full then shown.len-skip else text.len
+  if hit.start==hit.end || visible>text.len || visible>shown.len || hit.start<text.len-visible then {
+    buf_append(dest,shown)
+    return ()
+  } else ()
+  let start=shown.len-(text.len-hit.start)
+  let end=shown.len-(text.len-hit.end)
+  buf_append(dest,shown[0..start])
+  buf_push(dest,27)
+  buf_append(dest,"[1;32m")
+  buf_append(dest,shown[start..end])
+  buf_push(dest,27)
+  buf_append(dest,"[0m")
+  buf_append(dest,shown[end..shown.len])
+}

@@ -1,0 +1,335 @@
+use apps.json.query.{Query,Scope,compile_query}
+use apps.json.data.{Json,json,next_json,slurp}
+use apps.json.output.{Output,publish}
+use apps.json.summary.{Plan,prepare,summarize,summarize_array,count_only,count_file,count_stdin,finish_count}
+use std.io.{FileError,read,mapped}
+use apps.json.eval.{run_filter}
+use apps.json.scan.{Batch,batch,plan,compact_value,scan_paths}
+use apps.json.strings.{quote,skip_space}
+use apps.json.arguments.{Arguments,bind_value,bindings}
+
+fn usage()->Unit = {
+ print_line("usage: sjq [-crjSMesRn] [--unbuffered] [--arg NAME VALUE] [-f FILTERFILE | FILTER] [FILE ...]")
+ print_line("bindings: --arg, --argjson, --slurpfile, --rawfile, --args, --jsonargs")
+ print_line("paths, slices, select, map, keys, length, type, from_entries, sort, group_by, unique")
+ print_line("arithmetic, add, min, max, floor, ceil, round, reduce, as, del, assignments and updates")
+ print_line("tonumber, test, strings, split, join, @csv, @tsv")
+}
+
+fn raw_input(s:Bytes,all:Bool)->Bytes = {
+ let b=buffer()
+ if all then quote(b,s)
+ else {
+  let mut i=0
+  while i<s.len decreases s.len-i {
+   let end=find_byte(s,i,10)
+   quote(b,s[i..end])
+   buf_push(b,10)
+   i=if end<s.len then end+1 else end
+  }
+ }
+ buf_take_bytes(b)
+}
+
+fn stream(s:Bytes,q:Query,f:Output)->usize = {
+ let j=json(s)
+ let bad=utf8_error(s)
+ let mut last=0
+ let compact=f.compact && !f.raw && !f.sorted && word_len(q.code)==0 && !contains(s,127)
+ let fast=plan(q,f,compact)
+ let summary=prepare(q)
+ let mut i=skip_space(s,0)
+ while i<s.len decreases s.len-i {
+  if compact then {
+   let end=compact_value(s,i,q,f,fast)
+   if end!=0 && end<=bad then {
+    publish(f)
+    last=if s[i]==110 || s[i]==102 then 2 else 1
+    i=skip_space(s,end)
+    continue
+   } else ()
+  } else if fast.direct!=0 || word_len(fast.fields)!=0 || fast.selector!=0 then {
+   let result=scan_paths(s,i,q,f,fast)
+   if result.end!=0 && result.end<=bad then {
+    if result.status==5 then {
+     err_line("sjq: string contains NUL")
+     return 5
+    } else ()
+    if result.status!=0 then {
+     publish(f)
+     last=result.status
+    } else ()
+    i=skip_space(s,result.end)
+    continue
+   } else ()
+  } else ()
+  let stop=next_json(j,i)
+  if stop==0 || stop>bad then {
+   err_line("sjq: parse error: invalid JSON")
+   return 5
+  } else ()
+  // The output buffer and node tape are reused. Intermediates of computed
+  // filters are needed only until this row has been printed.
+  scratch {
+   let folded=summarize_array(j,q,f,summary)
+   let status=if folded==6 then run_filter(j,q,f) else folded
+   if status==5 then {
+    err_line("sjq: filter cannot be applied to this value")
+    return 5
+   } else ()
+   if status!=0 then { last=status } else ()
+  }
+  i=skip_space(s,stop)
+ }
+ last
+}
+
+fn source(path:Bytes)->Result[Bytes,FileError] !{fs,io,alloc,state} = {
+ if path=="-" then { return read(path) } else ()
+ // Pipes and other non-regular inputs cannot be mapped.
+ match mapped(path) {
+  Ok(s) => Ok(s),
+  Err(error) => read(path)
+ }
+}
+
+fn unmark(src:Bytes)->Bytes =
+ if src.len>=3 && src[0]==239 && src[1]==187 && src[2]==191 then src[3..src.len] else src
+
+fn input_data(i:usize)->Result[Bytes,FileError] !{fs,io,alloc,state,args} = {
+ let src=source(if i==argc() then "-" else arg(i))?
+ Ok(unmark(src))
+}
+
+fn file_error(error:FileError)->usize = {
+ err_bytes("sjq: ")
+ err_bytes(error.path)
+ err_bytes(": ")
+ err_line(error_text(error.code))
+ 7
+}
+
+// Read ahead only for a possible UTF-8 mark split across writes.
+fn first_chunk(cursor:Input)->Bytes = {
+ let s=input_chunk(cursor,65536)
+ let prefix=if s.len==1 && s[0]==239 then join_bytes(s,input_chunk(cursor,1)) else s
+ if prefix.len==2 && prefix[0]==239 && prefix[1]==187 then join_bytes(prefix,input_chunk(cursor,1))
+ else prefix
+}
+
+fn stream_stdin(q:Query,f:Output,raw:Bool)->usize = {
+ let cursor=open_input("-")
+ let pending=buffer()
+ let mut depth=0
+ let mut quoted=false
+ let mut escaped=false
+ let mut first=true
+ let mut last=0
+ let mut left=usize_max()
+ while left>0 decreases left {
+  left=left-1
+  scratch {
+   let block=if first then first_chunk(cursor) else input_chunk(cursor,65536)
+   if input_error(cursor)!=0 then { return file_error(FileError("-",input_error(cursor))) } else ()
+   let eof=block.len==0
+   let s=if first then unmark(block) else block
+   first=false
+   let state=if eof then Batch(0,0,false,false) else batch(s,Batch(0,depth,quoted,escaped),raw)
+   depth=state.depth
+   quoted=state.quoted
+   escaped=state.escaped
+   if state.end==usize_max() then {
+    buf_append(pending,s)
+    continue
+   } else ()
+   // Keep only the unfinished suffix across reads. Transfer a completed
+   // long value to this scratch scope once, without recopying its prefix.
+   let mut ready=s[0..state.end]
+   if buf_size(pending)>0 then {
+    buf_append(pending,ready)
+    ready=buf_take_bytes(pending)
+   } else ()
+   if ready.len>0 then {
+    let status=stream(if raw then raw_input(ready,false) else ready,q,f)
+    if status==5 then { return 5 } else ()
+    if status!=0 then { last=status } else ()
+   } else ()
+   if eof then { break } else ()
+   buf_append(pending,s[state.end..s.len])
+  }
+ }
+ last
+}
+
+fn counts(q:Query,f:Output,p:Plan,first stop:usize)->usize = {
+ for i in first..stop {
+  scratch {
+   let mut ok=false
+   if i==argc() || arg(i)=="-" then { ok=count_stdin(q,f,p) }
+   else {
+    match input_data(i) {
+     Ok(s) => { ok=count_file(s,q,f,p) },
+     Err(error) => { return file_error(error) }
+    }
+   }
+   if !ok then {
+    err_line("sjq: invalid JSON, count filter error or incomplete input over 64 MiB")
+    return 5
+   } else ()
+  }
+ }
+ finish_count(q,f,p)
+}
+
+fn run_all(q:Query,f:Output,first:usize,all raw:Bool)->usize = {
+ let mut last=0
+ let stop=if first==argc() then first+1 else argc()
+ if all then {
+  let p=prepare(q)
+  if !raw && count_only(p) then { return counts(q,f,p,first,stop) } else ()
+  let b=buffer()
+  if !raw then buf_push(b,91) else ()
+  for i in first..stop {
+   if !raw then buf_push(b,10) else ()
+   scratch {
+    match input_data(i) {
+     Ok(src) => {
+      if !raw && first+1==stop then {
+       let folded=summarize(src,q,f,p)
+       if folded!=6 then {
+        if folded==5 then err_line("sjq: invalid JSON or reduction") else ()
+        return folded
+       } else ()
+      } else ()
+      buf_append(b,src)
+     },
+     Err(error) => { return file_error(error) }
+    }
+   }
+  }
+  let data=buf_take_bytes(b)
+  if raw then { return stream(raw_input(data,true),q,f) } else ()
+  let j=json(data)
+  if utf8_error(data)!=data.len || !slurp(j) then {
+   err_line("sjq: parse error: invalid JSON")
+   return 5
+  } else ()
+  let result=run_filter(j,q,f)
+  if result==5 then err_line("sjq: filter cannot be applied to this value") else ()
+  return result
+ } else ()
+ for i in first..stop {
+  scratch {
+   let mut status=0
+   if i==argc() || arg(i)=="-" then { status=stream_stdin(q,f,raw) }
+   else match input_data(i) {
+    Ok(data) => { status=stream(if raw then raw_input(data,false) else data,q,f) },
+    Err(error) => { return file_error(error) }
+   }
+   if status==5 || status==7 then { return status } else ()
+   if status!=0 then { last=status } else ()
+  }
+ }
+ last
+}
+
+fn main()->usize = {
+ let mut compact=false
+ let mut raw=false
+ let mut sorted=false
+ let mut all=false
+ let mut lines=false
+ let mut empty=false
+ let mut exit_status=false
+ let mut unbuffered=false
+ let mut ending=10
+ let args=Arguments(buffer(),word_map())
+ let mut positional=false
+ let mut as_json=false
+ let mut i=0
+ let mut filter=""
+ let mut from_file=false
+ while i<argc() decreases argc()-i {
+  let flag=arg(i)
+  if flag.len<2 || flag[0]!=45 || contains(".($0123456789",flag[1]) then { break } else ()
+  i=i+1
+  if flag=="--" then { break } else ()
+  if flag=="-h" || flag=="--help" then {
+   usage()
+   return 0
+  } else if flag=="-V" || flag=="--version" then {
+   print_line("sjq 0.1")
+   return 0
+  } else if flag=="--args" || flag=="--jsonargs" then {
+   positional=true
+   as_json=flag=="--jsonargs"
+  } else if flag=="--arg" || flag=="--argjson" || flag=="--slurpfile" || flag=="--rawfile" then {
+   if i+1>=argc() then {
+    err_line("sjq: a binding needs a name and a value or filename")
+    return 2
+   } else ()
+   if !bind_value(args,flag,arg(i),arg(i+1)) then {
+    err_line("sjq: invalid UTF-8 or JSON argument")
+    return 2
+   } else ()
+   i=i+2
+  } else if flag=="-f" || flag=="--from-file" then {
+   if i==argc() then {
+    err_line("sjq: missing filter path")
+    return 2
+   } else ()
+   filter=read_file(arg(i))
+   from_file=true
+   i=i+1
+   break
+  } else if flag=="--unbuffered" then { unbuffered=true }
+  else if flag=="--raw-output0" then {
+   raw=true
+   ending=0
+  } else {
+   let flags=if flag=="--compact-output" then "-c" else if flag=="--raw-output" then "-r"
+    else if flag=="--sort-keys" then "-S" else if flag=="--join-output" then "-j"
+    else if flag=="--slurp" then "-s" else if flag=="--raw-input" then "-R"
+    else if flag=="--null-input" then "-n" else if flag=="--exit-status" then "-e"
+    else if flag=="--monochrome-output" then "-M" else flag
+   for k in 1..flags.len {
+    let c=flags[k]
+    if c==99 then { compact=true }
+    else if c==114 then { raw=true }
+    else if c==106 then {
+     raw=true
+     ending=256
+    } else if c==83 then { sorted=true }
+    else if c==115 then { all=true }
+    else if c==82 then { lines=true }
+    else if c==110 then { empty=true }
+    else if c==101 then { exit_status=true }
+    else if c!=77 then {
+     err_bytes("sjq: unknown option ")
+     err_line(flag)
+     return 2
+    } else ()
+   }
+  }
+ }
+ if !from_file then {
+  if i==argc() then { filter="." } else {
+   filter=arg(i)
+   i=i+1
+  }
+ } else ()
+ let vars=bindings(args,if positional then i else argc(),as_json)
+ if vars.src.len==0 then {
+  err_line("sjq: invalid argument value")
+  return 2
+ } else ()
+ if positional then { i=argc() } else ()
+ let q=Query(filter,words(0),word_map(),vars,Scope(vars,0,0))
+ if !compile_query(q) then {
+  err_line("sjq: invalid or unsupported filter")
+  return 3
+ } else ()
+ let f=Output(buffer(),compact,raw,sorted,ending,unbuffered)
+ let result=if empty then stream("null",q,f) else run_all(q,f,i,all,lines)
+ if result==7 then 2 else if result==5 then 5 else if !exit_status || result==1 then 0 else if result==2 then 1 else 4
+}

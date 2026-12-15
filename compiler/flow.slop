@@ -1,0 +1,48 @@
+// A match arm can produce Unit inside a value-returning function. Resolve
+// exits against the enclosing function and loop, independent of arm types.
+fn locate_exits(mut self:Compiler,id loop_id:usize,result:Bytes)->Unit = {
+ let k=tag(id)
+ if k=="break" || k=="continue" then {
+  need(!compiler_mode(),id,"loop jumps are unavailable in compiler mode")
+  need(loop_id!=0,id,"jump outside loop")
+  note_number(id,loop_id)
+  let flags=number_of(loop_id)
+  let bit=if k=="break" then 1 else 2
+  if rem(div(flags,bit),2)==0 then note_number(loop_id,flags+bit) else ()
+ } else {
+  if k=="try" then {
+   need(!compiler_mode(),id,"? is unavailable in compiler mode")
+   note(id,result)
+  } else if k=="return" then {
+   need(!compiler_mode(),id,"early return is unavailable in compiler mode")
+   note(id,result)
+  } else ()
+  if k=="range_loop" then mark_successors(id) else ()
+  let nested=if k=="range_loop" || k=="loop" then id else loop_id
+  for i in 0..arity(id) { locate_exits(child(id,i),nested,result) }
+ }
+}
+
+// C break would only leave the switch generated for a match. Target the
+// actual loop and run the decreases check even on a continued iteration.
+fn emit_loop(mut self:Compiler,id:usize,range:Bool)->Unit = {
+ if range then render(id,"{\nsize_t v_$0 = $1;\nsize_t stop = $2;\nfor (; v_$0 < stop; ++v_$0) {\n$*")
+ else if needs_steps(child(id,0)) || needs_steps(child(id,1)) then {
+  write("for (;;) {\n")
+  prepare(child(id,0))
+  render(id,"if (!($0)) break;\nsize_t before;\n{\n")
+  prepare(child(id,1))
+  render(id,"before = $1;\n}\n$*")
+ }
+ else render(id,"while $? {\nsize_t before = $1;\n$*")
+ let flags=number_of(id)
+ if flags>=2 then render(id,"next_$i: ;\n") else ()
+ if range then write("}}\n")
+ else if needs_steps(child(id,1)) then {
+  write("{\n")
+  prepare(child(id,1))
+  render(id,"require($1 < before, \"loop measure did not decrease\");\n}\n}\n")
+ }
+ else render(id,"require($1 < before, \"loop measure did not decrease\");\n}\n")
+ if rem(flags,2)==1 then render(id,"done_$i: ;\n") else ()
+}

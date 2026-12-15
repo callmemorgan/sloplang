@@ -1,0 +1,80 @@
+// Some expressions need statements before their value can be used in C11.
+// Keep the common case on the ordinary expression path. Only materialize a
+// fallible subtree in the branch or loop iteration that actually needs it.
+fn unit_success(in self:Compiler,id:usize)->Bool =
+ tag(id)=="call" && arity(id)==2 && type_of(child(id,0))=="result_case" &&
+ original(child(id,0))=="Ok" && spelling(type_id(type_of(id)),1)=="Unit"
+
+fn needs_steps(in self:Compiler,id:usize)->Bool = {
+ let mut found=false
+ if !compiler_mode() then {
+  found=tag(id)=="try" || unit_success(id)
+  for i in 0..arity(id) { found=found || needs_steps(child(id,i)) }
+ } else ()
+ found
+}
+
+fn prepared(mut self:Compiler,id:usize)->Unit =
+ if needs_steps(id) then temp(id) else lower(id,false)
+
+// A later ? must never run before a preceding sibling with side effects.
+fn prepare_operand(mut self:Compiler,id i:usize)->Unit = {
+ let n=child(id,i)
+ if needs_steps(n) then prepare(n)
+ else if needs_temp(id,i) then {
+  render(n,"$i = ")
+  lower(n,false)
+  write(";\n")
+ } else ()
+}
+
+fn choose_value(mut self:Compiler,id index:usize)->Unit = {
+ let value=child(id,index)
+ prepare(value)
+ render(id,"$i = ")
+ prepared(value)
+ write(";\n")
+}
+
+fn prepare_choice(mut self:Compiler,id:usize,k:Bytes)->Unit = {
+ prepare(child(id,0))
+ render(id,"$T $i;\nif $? {\n")
+ if k=="either" then render(id,"$i = true;\n") else choose_value(id,1)
+ write("} else {\n")
+ if k=="both" then render(id,"$i = false;\n") else choose_value(id,if k=="either" then 1 else 2)
+ write("}\n")
+}
+
+fn prepare_try(mut self:Compiler,id:usize)->Unit = {
+ let input=child(id,0)
+ prepare(input)
+ render(input,"$T try_$i = ")
+ prepared(input)
+ write(";\n")
+ // The caller can return a different success type. Always copy the exact
+ // checked error payload into the enclosing function's result layout.
+ render(input,"if (try_$i.tag == 2) {\n")
+ drop_to(0,false)
+ render(input,"return (slop_return_type){.tag=2,.data.p_Err=try_$i.data.p_Err};\n}\n")
+ if type_of(id)!="Unit" then {
+  render(id,"$T $i = ")
+  render(input,"try_$i.data.p_Ok;\n")
+ } else ()
+}
+
+fn prepare(mut self:Compiler,id:usize)->Unit = {
+ if needs_steps(id) then {
+  let k=tag(id)
+  if k=="try" then prepare_try(id)
+  else if k=="branch" || k=="both" || k=="either" then prepare_choice(id,k)
+  else {
+   if unit_success(id) then write_stmt(child(id,1))
+   else {
+    for i in 0..arity(id) { prepare_operand(id,i) }
+   }
+   if type_of(id)!="Unit" then render(id,"$T $i = ") else ()
+   write_expr(id)
+   write(";\n")
+  }
+ } else ()
+}

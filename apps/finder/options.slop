@@ -1,0 +1,212 @@
+// Only argument parsing uses string keys. The hot loop has typed filters.
+use apps.finder.names.{expand_glob}
+
+pub type Options = {
+  flags:WordMap, kinds:WordMap, extensions:WordMap, excludes:WordMap,
+  extra:WordMap, base:Buffer, positional:Words, within:Buffer, before:Buffer
+}
+
+pub fn options()->Options =
+  Options(word_map(),word_map(),word_map(),word_map(),word_map(),buffer(),words(0),buffer(),buffer())
+
+fn help()->Unit = {
+  print_line("usage: sfd [OPTIONS] [PATTERN] [PATH ...]")
+  print_line("Find matching names using extended regular expressions (smart case).")
+  print_line("  -F, --fixed-strings    literal substring")
+  print_line("  -g, --glob             shell glob")
+  print_line("  -p, --full-path        match the absolute path")
+  print_line("  -i, -s                 ignore or respect case")
+  print_line("  --and PATTERN          also match this pattern")
+  print_line("  -e, --extension EXT    include this extension (repeatable)")
+  print_line("  -t, --type TYPE        f file, d dir, l symlink, x executable, e empty, s socket, p pipe, b or c device")
+  print_line("  -S, --size [+|-]NUNIT  exact, at least or at most (b, k, ki, m, mi, g, gi, t, ti)")
+  print_line("  --changed-within WHEN  modified strictly after a UTC date or relative cutoff")
+  print_line("  --changed-before WHEN  modified strictly before a cutoff (2h, 7d, 2020-01-01T12:30Z)")
+  print_line("  -d, --max-depth N      limit depth (also --min-depth and --exact-depth)")
+  print_line("  -E, --exclude GLOB     exclude matching names or relative paths")
+  print_line("  -H, -I, -u             show hidden entries, skip ignores, or both")
+  print_line("  --tracked              list Git index entries below each root, including deleted files")
+  print_line("  --no-ignore-vcs        skip .gitignore only")
+  print_line("  -C, --base-directory D resolve relative roots under D")
+  print_line("  -L, --follow           follow symbolic links")
+  print_line("  -j, --threads N        workers (0 for auto)")
+  print_line("  --prune                omit descendants of matching directories")
+  print_line("  --one-file-system      stay on the root device")
+  print_line("  -a, -0                 print absolute paths or end each record with NUL")
+  print_line("  -c, --color WHEN       highlight the first match (always, never, or auto)")
+  print_line("  --strip-cwd-prefix[=auto|always|never]  control the leading ./")
+  print_line("  -q, --quiet            report matches by exit status only")
+  print_line("  --show-errors          report traversal failures")
+  print_line("  -1, --max-results N    first match, or first N matches")
+}
+
+fn short_flag(s:Bytes)->Bytes =
+  if s=="e" then "extension" else if s=="t" then "type"
+  else if s=="d" then "max-depth" else if s=="E" then "exclude"
+  else if s=="C" then "base-directory" else if s=="S" then "size"
+  else if s=="j" then "threads" else if s=="c" then "color"
+  else if s=="H" then "hidden" else if s=="I" then "no-ignore"
+  else if s=="u" then "unrestricted" else if s=="L" then "follow"
+  else if s=="F" then "fixed-strings" else if s=="g" then "glob"
+  else if s=="i" then "ignore-case" else if s=="s" then "case-sensitive"
+  else if s=="p" then "full-path" else if s=="0" then "print0"
+  else if s=="a" then "absolute-path" else if s=="q" then "quiet"
+  else if s=="1" then "first" else if s=="h" then "help"
+  else if s=="V" then "version" else ""
+
+fn takes_value(name:Bytes)->Bool =
+  name=="extension" || name=="type" || name=="exclude" || name=="and" ||
+  name=="max-depth" || name=="min-depth" || name=="exact-depth" ||
+  name=="threads" || name=="max-results" || name=="base-directory" ||
+  name=="changed-within" || name=="changed-before" || name=="size" || name=="color"
+
+fn file_type(s:Bytes)->Bytes =
+  if s=="f" || s=="file" then "f"
+  else if s=="d" || s=="directory" || s=="dir" then "d"
+  else if s=="l" || s=="symlink" then "l"
+  else if s=="x" || s=="executable" then "x"
+  else if s=="e" || s=="empty" then "e"
+  else if s=="p" || s=="pipe" then "p"
+  else if s=="s" || s=="socket" then "s"
+  else if s=="b" || s=="block-device" then "b"
+  else if s=="c" || s=="char-device" then "c" else ""
+
+fn scale(unit:Bytes)->usize = {
+  if ascii_eq(unit,"b") then { return 1 } else ()
+  if unit.len==0 then { return 0 } else ()
+  let power=if contains("Kk",unit[0]) then 1 else if contains("Mm",unit[0]) then 2
+    else if contains("Gg",unit[0]) then 3 else if contains("Tt",unit[0]) then 4 else 0
+  let tail=unit[1..unit.len]
+  let base=if tail=="" || ascii_eq(tail,"b") then 1000
+    else if ascii_eq(tail,"i") || ascii_eq(tail,"ib") then 1024 else 0
+  let mut result=if power==0 then 0 else 1
+  for i in 0..power { result=result*base }
+  result
+}
+
+// Intersect repeated size filters. Both bounds are inclusive.
+fn size_filter(flags:WordMap,s:Bytes)->Bool = {
+  let plus=starts_with(s,0,"+")
+  let minus=starts_with(s,0,"-")
+  let begin=if plus || minus then 1 else 0
+  let end=skip_any(s,begin,"0123456789")
+  let factor=scale(s[end..s.len])
+  if factor==0 || begin==end then { return false } else ()
+  let n=parse_num(s[begin..end])*factor
+  if !minus && n>=map_get(flags,"min-bytes") then map_put(flags,"min-bytes",n) else ()
+  if !plus && (!map_has(flags,"max-bytes") || n<map_get(flags,"max-bytes")) then
+    map_put(flags,"max-bytes",n) else ()
+  true
+}
+
+fn option(o:Options,name value:Bytes)->Bool = {
+  let flags=o.flags
+  if name=="extension" then {
+    let ext=join_bytes(".",value[skip_any(value,0,".")..value.len])
+    map_put(o.extensions,ext,1)
+  } else if name=="type" then {
+    let kind=file_type(value)
+    if kind=="" then { return false } else ()
+    map_put(o.kinds,kind,1)
+  } else if name=="and" then map_put(o.extra,value,1)
+  else if name=="exclude" then {
+    let order=map_get(flags,"order")+1
+    map_put(flags,"order",order)
+    expand_glob(o.excludes,value,order)
+  } else if name=="base-directory" then {
+    if value=="" then { return false } else ()
+    buf_clear(o.base)
+    buf_append(o.base,value)
+  }
+  else if name=="changed-within" || name=="changed-before" then {
+    let dest=if name=="changed-within" then o.within else o.before
+    buf_clear(dest)
+    buf_append(dest,value)
+    map_put(flags,name,1)
+  }
+  else if name=="size" then { return size_filter(flags,value) }
+  else if name=="color" || name=="strip-cwd-prefix" then {
+    if value!="auto" && value!="always" && value!="never" then { return false } else ()
+    let mode=if value=="always" then 1 else if value=="never" then 2 else 0
+    map_put(flags,if name=="color" then "color" else "prefix",mode)
+  } else if takes_value(name) then {
+    let start=if starts_with(value,0,"+") then 1 else 0
+    if value.len==start || skip_any(value,start,"0123456789")!=value.len then { return false } else ()
+    map_put(flags,name,parse_num(value[start..value.len]))
+  } else if name=="unrestricted" then {
+    map_put(flags,"hidden",1)
+    map_put(flags,"no-ignore",1)
+  } else if name=="ignore-case" || name=="case-sensitive" then
+    map_put(flags,"case",if name=="ignore-case" then 1 else 2)
+  else if name=="fixed-strings" || name=="glob" then
+    map_put(flags,"syntax",if name=="glob" then 2 else 1)
+  else if name=="follow" || name=="no-follow" then
+    map_put(flags,"follow",if name=="follow" then 1 else 0)
+  else if name=="quiet" || name=="has-results" then map_put(flags,"quiet",1)
+  else if name=="first" then map_put(flags,"max-results",1)
+  else if name=="hidden" || name=="no-ignore" || name=="no-ignore-vcs" ||
+          name=="tracked" || name=="print0" || name=="absolute-path" || name=="full-path" ||
+          name=="one-file-system" || name=="show-errors" || name=="prune" then
+    map_put(flags,name,1)
+  else { return false }
+  true
+}
+
+fn invalid(text:Bytes)->usize = {
+  err_bytes("sfd: invalid option or value: ")
+  err_line(text)
+  2
+}
+
+// Keep the argv indices of roots to preserve order and duplicates.
+// Return 0 to search, 1 after help/version, 2 on an invalid command line.
+pub fn parse_options(o:Options)->usize = {
+  let mut i=0
+  let mut options_on=true
+  while i<argc() decreases argc()-i {
+    let token=arg(i)
+    i=i+1
+    if options_on && token=="--" then { options_on=false }
+    else if !options_on || token.len<2 || token[0]!=45 then word_push(o.positional,i-1)
+    else {
+      let long=token[1]==45
+      let mut pos=if long then 2 else 1
+      while pos<token.len decreases token.len-pos {
+        let end=if long then find_byte(token,pos,61) else pos+1
+        let name=if long then token[pos..end] else short_flag(token[pos..end])
+        pos=end
+        if long && name=="first" then { return invalid(token) } else ()
+        if name=="help" || name=="version" then {
+          if long && pos<token.len then { return invalid(token) } else ()
+          if name=="help" then help() else print_line("sfd 0.1")
+          return 1
+        } else ()
+        let mut value=""
+        if long && pos<token.len then {
+          if !takes_value(name) && name!="strip-cwd-prefix" then { return invalid(token) } else ()
+          value=token[pos+1..token.len]
+          pos=token.len
+        } else if takes_value(name) then {
+          if pos<token.len then {
+            value=token[pos..token.len]
+            pos=token.len
+          } else {
+            if i==argc() then { return invalid(token) } else ()
+            value=arg(i)
+            if name!="size" && value.len>1 && value[0]==45 then { return invalid(token) } else ()
+            i=i+1
+          }
+        } else if name=="strip-cwd-prefix" then { value="always" } else ()
+        if !option(o,name,value) then { return invalid(token) } else ()
+      }
+    }
+  }
+  if map_has(o.flags,"exact-depth") &&
+     (map_has(o.flags,"min-depth") || map_has(o.flags,"max-depth")) then {
+    return invalid("--exact-depth with --min-depth or --max-depth")
+  } else ()
+  if map_has(o.flags,"prefix") && word_len(o.positional)>1 then {
+    return invalid("--strip-cwd-prefix with explicit paths")
+  } else ()
+  0
+}

@@ -1,0 +1,137 @@
+use apps.usage.options.{Options,enabled}
+use apps.usage.names.{quoted}
+use apps.usage.listing.{Listing}
+use apps.usage.scan.{block_bytes,ancestor_link,excluded,identity}
+use apps.usage.format.{children}
+
+fn field(buf:Buffer,key:Bytes,n:usize)->Unit = {
+  buf_append(buf,",\"")
+  buf_append(buf,key)
+  buf_append(buf,"\":")
+  buf_append(buf,number_text(n))
+}
+
+fn begin(buf:Buffer)->Unit = {
+  buf_append(buf,"[1,0,{\"progname\":\"sdu\",\"progver\":\"0.1\"")
+  field(buf,"timestamp",unix_seconds())
+  buf_append(buf,"},")
+}
+
+// Retain all archive metadata, including fields this reader never queries.
+pub fn saved_export(buf:Buffer,body:Bytes)->Unit = {
+  begin(buf)
+  buf_append(buf,body)
+  buf_append(buf,"]\n")
+}
+
+fn reason(t:PathTree,i mark:usize,c:Options)->Bytes = {
+  if mark==3 then { return "cache" } else ()
+  if mark!=1 then { return "" } else ()
+  if tree_error(t,i)!=0 then {
+    return if enabled(c,"L") && ancestor_link(t,i) then "cycle" else ""
+  } else ()
+  if excluded(t,i,c.exclude) then { return "pattern" } else ()
+  if enabled(c,"x") && tree_dev(t,i)!=tree_dev(t,0) then { return "otherfs" } else ()
+  if enabled(c,"exclude-caches") && tree_kind(t,i)==2 then "cache" else "pattern"
+}
+
+// Following symlinks can expose multiple names even for a file with one
+// physical link. Keep the filesystem's count when it already records links.
+fn aliases(t:PathTree,mark:Words,c:Options)->WordMap = {
+  let counts=word_map()
+  if enabled(c,"L") && !enabled(c,"l") then {
+    for i in 0..tree_len(t) {
+      let flag=word_get(mark,i)
+      if (flag==0 || flag==2) && tree_kind(t,i)!=2 && tree_links(t,i)==1 then {
+        let key=identity(t,i,true)
+        map_put(counts,key,map_get(counts,key)+1)
+      } else ()
+    }
+  } else ()
+  counts
+}
+
+fn entry(buf:Buffer,t:PathTree,i mark:usize,c:Options,dir:Bool,counts:WordMap)->Result[Unit,Bytes] = {
+  let why=reason(t,i,mark,c)
+  let error=tree_error(t,i)!=0 || mark==4
+  let kind=tree_kind(t,i)
+  let hard=!dir && !enabled(c,"l") && (enabled(c,"L") || tree_links(t,i)>1)
+  buf_append(buf,"{\"name\":")
+  quoted(buf,if dir && i==0 then tree_path(t,i) else tree_name(t,i))
+  if why=="" && !error then {
+    // Export the local charge for every name, including aliases. Import
+    // uses inode identity to count a hard-linked file only once.
+    let bytes=block_bytes(tree_blocks(t,i))?
+    if !dir && tree_size(t,i)>0 then field(buf,"asize",tree_size(t,i)) else ()
+    if bytes>0 then field(buf,"dsize",bytes) else ()
+  } else ()
+  let duplicate=dir && why=="pattern" && !excluded(t,i,c.exclude)
+  if !error && (why=="" || i==0 || duplicate) && !hard && tree_mtime(t,i)>0 then {
+    field(buf,"mtime",tree_mtime(t,i))
+  } else ()
+  if dir || (hard && i>0 && tree_dev(t,i)!=tree_dev(t,tree_parent(t,i))) then {
+    field(buf,"dev",tree_dev(t,i))
+  } else ()
+  if kind==3 || kind==4 then buf_append(buf,",\"notreg\":true") else ()
+  if kind==3 then buf_append(buf,",\"symlink\":true") else ()
+  if why!="" then {
+    buf_append(buf,",\"excluded\":")
+    quoted(buf,why)
+  } else {
+    if hard && !error then {
+      field(buf,"ino",tree_inode(t,i))
+      buf_append(buf,",\"hlnkc\":true")
+      let links=if tree_links(t,i)>1 then tree_links(t,i) else map_get(counts,identity(t,i,true))
+      if links>1 then field(buf,"nlink",links) else ()
+    } else ()
+    if error then buf_append(buf,",\"read_error\":true") else ()
+  }
+  buf_push(buf,125)
+  Ok()
+}
+
+pub fn live_export(buf:Buffer,t:PathTree,mark:Words,c:Options)->Result[Unit,Bytes] = {
+  begin(buf)
+  let counts=aliases(t,mark,c)
+  if tree_kind(t,0)!=2 then {
+    let path=tree_path(t,0)
+    let slash=rfind_byte(path,path.len,47)
+    let parent=if slash==path.len then "." else if slash==0 then "/" else path[0..slash]
+    buf_append(buf,"[{\"name\":")
+    quoted(buf,parent)
+    buf_append(buf,"},")
+    entry(buf,t,0,word_get(mark,0),c,false,counts)?
+    buf_append(buf,"]]\n")
+    return Ok()
+  } else ()
+  let order=words(0)
+  for k in 1..tree_len(t) { word_push(order,k) }
+  let links=children(Live(t),order,true)
+  let mut i=0
+  let mut down=true
+  // One opening and one closing event per directory, no call-stack growth.
+  for step in 0..tree_len(t)*2 {
+    let dir=tree_kind(t,i)==2 || (tree_kind(t,i)==0 && tree_mode(t,i)/4096%16==4)
+    if down then {
+      if dir then buf_push(buf,91) else ()
+      let flag=word_get(mark,i)
+      entry(buf,t,i,flag,c,dir,counts)?
+      let first=word_get(links.first,i)
+      if dir && first!=0 && flag==0 then {
+        buf_push(buf,44)
+        i=first
+        continue
+      } else ()
+    } else ()
+    if dir then buf_push(buf,93) else ()
+    if i==0 then { break } else ()
+    let next=word_get(links.sibling,i)
+    down=next!=0
+    if down then {
+      buf_push(buf,44)
+      i=next
+    } else { i=tree_parent(t,i) }
+  }
+  buf_append(buf,"]\n")
+  Ok()
+}

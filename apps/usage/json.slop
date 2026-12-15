@@ -1,0 +1,99 @@
+use apps.usage.listing.{depth_of,kind_of,name_of,path_of}
+use apps.usage.options.{Options,enabled}
+use apps.usage.scan.{Usage,amounts}
+use apps.usage.rank.{Groups,ranked,by_extension}
+use apps.usage.format.{scaled,fixed}
+use apps.usage.names.{quoted}
+
+fn field(buf:Buffer,key:Bytes,value:usize)->Unit = {
+  buf_append(buf,",\"")
+  buf_append(buf,key)
+  buf_append(buf,"\":")
+  buf_append(buf,number_text(value))
+}
+
+fn entries(buf:Buffer,u:Usage,bytes rows:Words)->Unit = {
+  let t=u.tree
+  buf_push(buf,91)
+  for j in 0..word_len(rows) {
+    let i=word_get(rows,j)
+    let kind=kind_of(t,i)
+    if j>0 then buf_push(buf,44) else ()
+    buf_append(buf,"{\"path\":")
+    quoted(buf,path_of(t,i))
+    buf_append(buf,",\"name\":")
+    quoted(buf,if i==0 then path_of(t,i) else name_of(t,i))
+    buf_append(buf,",\"kind\":")
+    quoted(buf,if kind==2 then "dir" else if kind==3 then "symlink" else if kind==1 then "file" else "other")
+    field(buf,"bytes",word_get(bytes,i))
+    field(buf,"disk_bytes",word_get(u.disk,i))
+    field(buf,"apparent_bytes",word_get(u.apparent,i))
+    buf_append(buf,",\"share_pct\":")
+    buf_append(buf,fixed(scaled(word_get(bytes,i),word_get(bytes,0),10000),100))
+    field(buf,"items",word_get(u.items,i))
+    field(buf,"depth",depth_of(t,i))
+    buf_push(buf,125)
+  }
+  buf_push(buf,93)
+}
+
+fn extensions(buf:Buffer,g:Groups)->Unit = {
+  buf_append(buf,",\"by_ext\":[")
+  for j in 0..word_len(g.indices) {
+    let i=word_get(g.indices,j)
+    if j>0 then buf_push(buf,44) else ()
+    buf_append(buf,"{\"ext\":")
+    quoted(buf,map_key(g.keys,i))
+    field(buf,"bytes",word_get(g.sizes,i))
+    field(buf,"count",word_get(g.counts,i))
+    buf_push(buf,125)
+  }
+  buf_push(buf,93)
+}
+
+pub fn json_error(path message:Bytes)->Unit = {
+  let buf=buffer()
+  buf_append(buf,"{\"root\":")
+  quoted(buf,path)
+  buf_append(buf,",\"error\":")
+  quoted(buf,message)
+  buf_write(buf)
+  print_bytes(",\"total_bytes\":0,\"disk_bytes\":0,\"apparent_bytes\":0,\"file_count\":0,\"symlink_count\":0")
+  print_line(",\"dir_count\":0,\"error_count\":1,\"scan_ms\":0,\"top_dirs\":[],\"top_files\":[],\"entries\":[],\"total_entries\":0}")
+}
+
+pub fn json_report(buf:Buffer,c:Options,u:Usage)->Unit = {
+  let bytes=amounts(u,c)
+  if buf_size(buf)>0 then buf_push(buf,44) else ()
+  buf_append(buf,"{\"root\":")
+  quoted(buf,path_of(u.tree,0))
+  field(buf,"total_bytes",word_get(bytes,0))
+  field(buf,"disk_bytes",word_get(u.disk,0))
+  field(buf,"apparent_bytes",word_get(u.apparent,0))
+  field(buf,"file_count",u.files)
+  field(buf,"symlink_count",u.links)
+  field(buf,"dir_count",u.dirs)
+  field(buf,"error_count",u.errors)
+  field(buf,"scan_ms",u.elapsed)
+  let ranking=ranked(u,c)
+  buf_append(buf,",\"top_dirs\":")
+  entries(buf,u,bytes,ranking.dirs)
+  buf_append(buf,",\"top_files\":")
+  entries(buf,u,bytes,ranking.files)
+  buf_append(buf,",\"entries\":")
+  entries(buf,u,bytes,ranking.entries)
+  field(buf,"total_entries",ranking.matches)
+  if ranking.matches>c.top then buf_append(buf,",\"truncated\":true") else ()
+  if enabled(c,"by-ext") then extensions(buf,by_extension(u,c)) else ()
+  buf_push(buf,125)
+}
+
+pub fn json_finish(buf:Buffer,total:usize,multi:Bool)->Unit = {
+  if multi then {
+    print_bytes("{\"total_bytes\":")
+    write_num(total)
+    print_bytes(",\"roots\":[")
+  } else ()
+  buf_write(buf)
+  print_line(if multi then "]}" else "")
+}

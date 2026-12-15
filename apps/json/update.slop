@@ -1,0 +1,117 @@
+use apps.json.data.{Json,kind,value,inner,children_end,field,item}
+use apps.json.strings.{decoded,quote,skip_space}
+use apps.json.transforms.{slice_bound}
+use apps.json.arithmetic.{numeric}
+
+// Keys are either UTF-8 object names or array offsets from the front/back.
+// A null in the middle of a path creates the appropriate container.
+pub type Step = {op:usize,name:Bytes,index:usize}
+pub type PathError = InvalidKey | WrongContainer | MissingFromEnd | UpdateLimit
+
+pub fn computed(s:Bytes)->Step = {
+ if s[0]==34 then { return Step(1,decoded(inner(s)),0) } else ()
+ if numeric(s[0]) then {
+  let n=real_trunc(parse_real(s))
+  let magnitude=if n<real(0) then -n else n
+  if real_fits(magnitude) then { return Step(if n<real(0) then 3 else 2,"",real_uint(magnitude)) } else ()
+ } else ()
+ Step(0,"",0)
+}
+
+pub fn target(j:Json,id:usize,key:Step)->Result[usize,PathError] = {
+ let c=kind(j,id)
+ if key.op==0 then { return Err(InvalidKey) } else ()
+ if c==110 then {
+  if key.op==3 then { return Err(MissingFromEnd) } else ()
+  return Ok(0)
+ } else ()
+ if key.op==1 then {
+  if c!=123 then { return Err(WrongContainer) } else ()
+  return Ok(field(j,id,key.name))
+ } else ()
+ if c!=91 then { return Err(WrongContainer) } else ()
+ let child=item(j,id,key.index,key.op==3)
+ if child==0 && key.op==3 then { return Err(MissingFromEnd) } else ()
+ Ok(child)
+}
+
+fn elements(j:Json,id:usize)->usize = {
+ let mut n=0
+ let mut i=id+5
+ let end=children_end(j,id)
+ while i<end decreases end-i {
+  i=children_end(j,i)
+  n=n+1
+ }
+ n
+}
+
+// Copy the two untouched spans around an existing value. For an insertion,
+// write a new member before the closing delimiter. Bound sparse array growth
+// before looping, even when the supplied offset is near the machine limit.
+pub fn replace_child(j:Json,id:usize,key:Step,child:usize,text:Bytes)->Result[Bytes,PathError] = {
+ let limit=67108864
+ if text.len>limit then { return Err(UpdateLimit) } else ()
+ let b=buffer()
+ let s=j.src
+ if child!=0 then {
+  let lo=word_get(j.tape,id)
+  let hi=word_get(j.tape,id+1)
+  let start=word_get(j.tape,child)
+  let end=word_get(j.tape,child+1)
+  if hi-lo-(end-start)>limit-text.len then { return Err(UpdateLimit) } else ()
+  buf_append(b,s[lo..start])
+  buf_append(b,text)
+  buf_append(b,s[end..hi])
+  return Ok(buf_take_bytes(b))
+ } else ()
+ let fresh=kind(j,id)==110
+ let object=key.op==1
+ if fresh then buf_push(b,if object then 123 else 91)
+ else {
+  let container=value(j,id)
+  if container.len>limit-text.len then { return Err(UpdateLimit) } else ()
+  buf_append(b,container[0..container.len-1])
+  if children_end(j,id)!=id+5 then buf_push(b,44) else ()
+ }
+ if object then {
+  if key.name.len>limit/6 then { return Err(UpdateLimit) } else ()
+  quote(b,key.name)
+  buf_push(b,58)
+ } else {
+  let n=if fresh then 0 else elements(j,id)
+  if key.index<n || key.index-n>limit/5 then { return Err(UpdateLimit) } else ()
+  for i in n..key.index { buf_append(b,"null,") }
+ }
+ if buf_size(b)>=limit-text.len then { return Err(UpdateLimit) } else ()
+ buf_append(b,text)
+ buf_push(b,if object then 125 else 93)
+ Ok(buf_take_bytes(b))
+}
+
+pub fn replace_slice(j:Json,id low high:usize,text:Bytes)->Result[Bytes,PathError] = {
+ if text[0]!=91 then { return Err(WrongContainer) } else ()
+ let n=elements(j,id)
+ let start=slice_bound(low,n,0)
+ let stop=slice_bound(high,n,n)
+ let body=inner(text)
+ let b=buffer()
+ buf_push(b,91)
+ let mut child=id+5
+ for i in 0..n+1 {
+  if i==start && skip_space(body,0)<body.len then {
+   if buf_size(b)>1 then buf_push(b,44) else ()
+   buf_append(b,body)
+  } else ()
+  if i<n then {
+   if i<start || i>=stop then {
+    if buf_size(b)>1 then buf_push(b,44) else ()
+    buf_append(b,value(j,child))
+   } else ()
+   child=children_end(j,child)
+  } else ()
+  if buf_size(b)>=67108864 then { return Err(UpdateLimit) } else ()
+ }
+ buf_push(b,93)
+ Ok(buf_take_bytes(b))
+}

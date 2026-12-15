@@ -1,0 +1,334 @@
+#ifndef SLOP_SYSTEM_H
+#define SLOP_SYSTEM_H
+
+// Program services. Immutable byte results retain their backing storage
+// until the current scratch scope closes, or through main outside scratch.
+#include <limits.h>
+#include <stddef.h>
+#include <time.h>
+
+#include "collections.h"
+#include "real.h"
+#include "byte_vec.h"
+#include "byte_search.h"
+#if defined(__wasi__) || defined(SLOP_WASM_TARGET)
+#include "wasm.h"
+#else
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include "unpack.h"
+#include "path_tree.h"
+#include "chunks.h"
+#endif
+
+static int slop_argc;
+static char **slop_argv;
+static struct timespec slop_start;
+
+static inline void slop_program_init(int argc, char **argv) {
+    slop_argc = argc ? argc - 1 : 0;
+    slop_argv = argc ? argv + 1 : argv;
+#if !defined(SLOP_WASM_TARGET) || defined(SLOP_USE_CLOCK)
+    (void)clock_gettime(CLOCK_MONOTONIC, &slop_start);
+#endif
+    static char output[65536];
+    (void)setvbuf(stdout, output, _IOFBF, sizeof output);
+}
+
+static inline size_t sl_argc(void) { return (size_t)slop_argc; }
+
+static inline Bytes sl_arg(size_t i) {
+    require(i < sl_argc(), "argument index out of range");
+    return (Bytes){(const uint8_t *)slop_argv[i], strlen(slop_argv[i])};
+}
+
+#ifndef SLOP_WASM_TARGET
+static inline bool sl_stdin_is_pipe(void) {
+    struct stat st;
+    return fstat(STDIN_FILENO, &st) == 0 &&
+           (S_ISREG(st.st_mode) || S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode));
+}
+
+static inline bool sl_stdout_is_tty(void) { return isatty(STDOUT_FILENO) != 0; }
+
+// The environment is separate from argv. Return a snapshot, since later
+// calls to getenv may invalidate the system's borrowed pointer.
+static inline Bytes sl_env_value(Bytes name) {
+    if (!name.len || sl_contains(name, 0) || sl_contains(name, '='))
+        return (Bytes){(const uint8_t *)"", 0};
+    char *key = malloc(add(name.len, 1));
+    require(key != NULL, "out of memory");
+    memcpy(key, name.data, name.len);
+    key[name.len] = 0;
+    const char *value = getenv(key);
+    free(key);
+    if (!value) return (Bytes){(const uint8_t *)"", 0};
+    return slop_copy_bytes((const uint8_t *)value, strlen(value));
+}
+#endif
+
+static inline void sl_flush_stdout(void) {
+    require(fflush(stdout) == 0 && !ferror(stdout), "output error");
+}
+
+static inline uint8_t sl_narrow(size_t n) {
+    require(n <= UINT8_MAX, "byte conversion overflow");
+    return (uint8_t)n;
+}
+
+static inline void sl_err_bytes(Bytes text) {
+    require(fwrite(text.data, 1, text.len, stderr) == text.len, "error output failed");
+}
+
+static inline void sl_err_line(Bytes text) {
+    sl_err_bytes(text);
+    require(fputc('\n', stderr) != EOF, "error output failed");
+}
+
+static inline size_t sl_usize_max(void) { return SIZE_MAX; }
+
+// A terminal can supply more data after Ctrl-D. Once any Slop reader sees
+// EOF, another reader of the same standard input must not wait for it again.
+static bool slop_stdin_eof;
+static inline bool slop_stdin_finished(void) {
+    return slop_stdin_eof || feof(stdin);
+}
+
+// Native bounded reads share the descriptor with input_chunk and read_into.
+// They cannot read ahead. Leave stdio buffered for readers consuming through
+// EOF, since some C libraries implement unbuffered fread one byte at a time.
+static inline Bytes sl_stdin_chunk(size_t requested) {
+    require(requested != 0, "expected a positive chunk size");
+    if (slop_stdin_finished()) return (Bytes){(const uint8_t *)"", 0};
+    size_t cap = requested < 65536 ? requested : 65536;
+    uint8_t *data = slop_alloc_bytes(cap);
+    size_t n = 0;
+    while (n < cap) {
+#ifdef SLOP_WASM_TARGET
+        size_t count = fread(data + n, 1, cap - n, stdin);
+        require(!ferror(stdin), "input error");
+        require(count || feof(stdin), "input stalled");
+#else
+        ssize_t count = read(STDIN_FILENO, data + n, cap - n);
+        if (count < 0 && errno == EINTR) continue;
+        require(count >= 0, "input error");
+#endif
+        if (!count) { slop_stdin_eof = true; break; }
+        n += (size_t)count;
+    }
+    return (Bytes){data, n};
+}
+
+static inline size_t sl_count_byte(Bytes s, uint8_t key) {
+    size_t offset = 0, total = 0;
+#if defined(__AVX2__) && (defined(__GNUC__) || defined(__clang__))
+    __m256i wanted = _mm256_set1_epi8((char)key);
+    while (s.len - offset >= 32) {
+        __m256i matches = _mm256_cmpeq_epi8(slop_load32(s.data + offset), wanted);
+        total += (size_t)__builtin_popcount((unsigned)_mm256_movemask_epi8(matches));
+        offset += 32;
+    }
+#endif
+    for (; offset < s.len; ++offset) total += (s.data[offset] == key);
+    return total;
+}
+
+static inline Bytes sl_number_text(size_t n) {
+    uint8_t buf[3 * sizeof(size_t)];
+    size_t start = sizeof buf;
+    do {
+        buf[--start] = (uint8_t)('0' + n % 10);
+        n /= 10;
+    } while (n);
+    return slop_copy_bytes(buf + start, sizeof buf - start);
+}
+
+static inline Bytes sl_join_bytes(Bytes a, Bytes b) {
+    size_t n = add(a.len, b.len);
+    require(a.len <= PTRDIFF_MAX && b.len <= PTRDIFF_MAX - a.len, "byte string too large");
+    uint8_t *data = slop_alloc_bytes(n);
+    if (a.len) memcpy(data, a.data, a.len);
+    if (b.len) memcpy(data + a.len, b.data, b.len);
+    return (Bytes){data, n};
+}
+
+#ifndef SLOP_WASM_TARGET
+static inline Bytes sl_working_dir(void) {
+    char *cwd = getcwd(NULL, 0);
+    require(cwd != NULL, "cannot determine working directory");
+    Bytes path = slop_copy_bytes((const uint8_t *)cwd, strlen(cwd));
+    free(cwd);
+    return path;
+}
+#endif
+
+static inline size_t sl_monotonic_ms(void) {
+    struct timespec now;
+    require(clock_gettime(CLOCK_MONOTONIC, &now) == 0, "monotonic clock unavailable");
+    uintmax_t seconds = (uintmax_t)(now.tv_sec - slop_start.tv_sec);
+    long nanos = now.tv_nsec - slop_start.tv_nsec;
+    if (nanos < 0) { --seconds; nanos += 1000000000L; }
+    require(seconds <= SIZE_MAX / 1000, "elapsed time out of range");
+    return add((size_t)seconds * 1000, (size_t)nanos / 1000000);
+}
+
+static inline Bytes sl_error_text(size_t code) {
+    require(code <= INT_MAX, "unknown error number");
+    const char *text = strerror((int)code);
+    require(text != NULL, "missing error description");
+    return slop_copy_bytes((const uint8_t *)text, strlen(text));
+}
+
+#ifndef SLOP_WASM_TARGET
+static void slop_release_input(uint8_t *data, size_t mapping) {
+    if (mapping) munmap(data, mapping);
+    else free(data);
+}
+
+static inline Bytes slop_keep_input(uint8_t *data, size_t len, bool mapped) {
+    size_t mapping = mapped ? len : 0;
+    SlopExternalBytes *item = malloc(sizeof *item);
+    if (!item) slop_release_input(data, mapping);
+    require(item != NULL, "out of memory");
+    *item = (SlopExternalBytes){slop_current_arena->external, data, mapping, slop_release_input};
+    slop_current_arena->external = item;
+    return (Bytes){data, len};
+}
+
+static inline int slop_open_read(Bytes name, int flags) {
+    require(!memchr(name.data, 0, name.len), "NUL in path");
+    char *path = malloc(add(name.len, 1));
+    require(path != NULL, "out of memory");
+    memcpy(path, name.data, name.len);
+    path[name.len] = 0;
+    int fd;
+    do { fd = open(path, O_RDONLY | O_CLOEXEC | O_NOCTTY | flags); }
+    while (fd < 0 && errno == EINTR);
+    int saved = errno;
+    free(path);
+    errno = saved;
+    return fd;
+}
+
+// Stage the entire input before replacing the buffer. Even a failed close
+// leaves the caller's bytes, aliases and immutable snapshots intact.
+static inline size_t sl_read_into(Buffer target, Bytes name) {
+    if (memchr(name.data, 0, name.len)) return EINVAL;
+    bool from_stdin = name.len == 1 && name.data[0] == '-';
+    int fd = from_stdin ? STDIN_FILENO : slop_open_read(name, 0);
+    if (fd < 0) return (size_t)errno;
+
+    struct SlBuffer pending = {.next = target->next};
+    int error = 0;
+    while (!from_stdin || !slop_stdin_finished()) {
+        uint8_t chunk[8192];
+        ssize_t n = read(fd, chunk, sizeof chunk);
+        if (n > 0) {
+            if ((size_t)n > PTRDIFF_MAX - pending.len) { error = EOVERFLOW; break; }
+            sl_buf_append(&pending, (Bytes){chunk, (size_t)n});
+        } else if (!n) {
+            if (from_stdin) slop_stdin_eof = true;
+            break;
+        }
+        else if (errno != EINTR) { error = errno; break; }
+    }
+    if (!from_stdin && close(fd) < 0 && !error) error = errno;
+    if (error) {
+        free(pending.data);
+        return (size_t)error;
+    }
+    free(target->data);
+    *target = pending;
+    return 0;
+}
+
+// A bounded, best-effort probe for file signatures. Never wait on a FIFO
+// or allocate in proportion to an untrusted limit for a short file.
+static inline Bytes sl_read_prefix(Bytes name, size_t limit) {
+    Bytes none = {(const uint8_t *)"", 0};
+    int fd = slop_open_read(name, O_NONBLOCK);
+    if (fd < 0) return none;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || !limit) {
+        close(fd);
+        return none;
+    }
+    if ((uintmax_t)st.st_size < limit) limit = (size_t)st.st_size;
+    uint8_t *bytes = slop_alloc_bytes(limit);
+    size_t len = 0;
+    while (len < limit) {
+        ssize_t n = read(fd, bytes + len, limit - len);
+        if (n > 0) len += (size_t)n;
+        else if (!n) break;
+        else if (errno != EINTR) { len = 0; break; }
+    }
+    close(fd);
+    return (Bytes){bytes, len};
+}
+
+static inline Bytes slop_read_file(Bytes name, bool map) {
+    slop_init_collections();
+    if (name.len == 1 && name.data[0] == '-') {
+        if (slop_stdin_finished()) return (Bytes){(const uint8_t *)"", 0};
+        Bytes input = read_stdin(PTRDIFF_MAX);
+        slop_stdin_eof = true;
+        return slop_keep_input((uint8_t *)input.data, input.len, false);
+    }
+    int fd = slop_open_read(name, 0);
+    if (fd < 0) {
+        int saved = errno;
+        sl_err_bytes(name);
+        fprintf(stderr, ": %s\n", strerror(saved));
+        exit(2);
+    }
+    struct stat st;
+    size_t cap = 4096, len = 0;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
+        require((uintmax_t)st.st_size < PTRDIFF_MAX, "input too large");
+        if (map) {
+            size_t size = (size_t)st.st_size;
+            void *p = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+            if (p != MAP_FAILED) {
+                close(fd);
+                return slop_keep_input(p, size, true);
+            }
+        }
+        cap = (size_t)st.st_size + 1;
+    }
+    uint8_t *bytes = malloc(cap);
+    require(bytes != NULL, "out of memory");
+    for (;;) {
+        if (len == cap) {
+            require(cap <= PTRDIFF_MAX / 2, "input too large");
+            cap *= 2;
+            uint8_t *next = realloc(bytes, cap);
+            if (!next) free(bytes);
+            require(next != NULL, "out of memory");
+            bytes = next;
+        }
+        ssize_t n = read(fd, bytes + len, cap - len);
+        if (n > 0) len += (size_t)n;
+        else if (!n) break;
+        else if (errno != EINTR) {
+            int saved = errno;
+            close(fd);
+            free(bytes);
+            sl_err_bytes(name);
+            fprintf(stderr, ": %s\n", strerror(saved));
+            exit(2);
+        }
+    }
+    close(fd);
+    return slop_keep_input(bytes, len, false);
+}
+
+static inline Bytes sl_read_file(Bytes path) { return slop_read_file(path, false); }
+// Opt-in file view. Its backing file must remain unchanged for the command.
+static inline Bytes sl_map_file(Bytes path) { return slop_read_file(path, true); }
+#endif
+#include "file_info.h"
+#include "stream.h"
+#endif

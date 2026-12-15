@@ -1,0 +1,182 @@
+use apps.usage.names.{label}
+// Keep file arguments as indices. argc() denotes the default root, ".".
+pub type Options = {paths:Words,exclude:WordMap,flags:WordMap,depth:usize,minimum:usize,top:usize,order:usize,unit:usize,apparent:Bool}
+
+pub fn enabled(self:Options,key:Bytes)->Bool = map_has(self.flags,key)
+
+fn alias(name:Bytes)->Bytes =
+ if name=="max-depth" then "d"
+ else if name=="apparent" then "a"
+ else if name=="human-readable" then "h"
+ else if name=="one-file-system" then "x"
+ else if name=="dereference" then "L"
+ else if name=="count-links" then "l"
+ else if name=="summarize" then "s"
+ else if name=="total" then "c"
+ else if name=="exclude" then "E"
+ else if name=="min-bytes" || name=="threshold" then "t"
+ else if name=="threads" then "j"
+ else if name=="print0" then "0"
+ else if name=="read-only" then "r"
+ else if name=="import-file" then "f"
+ else if name=="export-json" then "o"
+ else if name=="version" then "V"
+ else if name=="exclude-caches" || name=="by-ext" || name=="flat" || name=="tree" ||
+         name=="json" || name=="help" || name=="no-tui" || name=="paths-only" ||
+         name=="si" || name=="top" || name=="sort" then name
+ else ""
+
+// A bad command-line value should produce a usage error, even when it
+// exceeds the target's usize range before a size suffix is applied.
+pub fn number(s:Bytes)->Result[usize,Bytes] !{} = {
+  if s.len==0 then { return Err("expected unsigned integer") } else ()
+  let mut n=0
+  for i in 0..s.len {
+    if s[i]<48 || s[i]>57 then { return Err("expected unsigned integer") } else ()
+    let digit=widen(s[i])-48
+    if n>(usize_max()-digit)/10 then { return Err("integer exceeds usize range") } else ()
+    n=n*10+digit
+  }
+  Ok(n)
+}
+
+// -t 1K and 1KiB use powers of 1024. 1KB uses powers of 1000.
+fn multiplier(s:Bytes)->usize = {
+  if s=="" || ascii_eq(s,"B") then { return 1 } else ()
+  let degree=find_byte("KMGTPE",0,s[0])
+  let level=if degree==6 then find_byte("kmgtpe",0,s[0]) else degree
+  let suffix=s[1..s.len]
+  if level==6 || !(suffix=="" || ascii_eq(suffix,"B") || ascii_eq(suffix,"iB")) then {
+    return 0
+  } else ()
+  let base=if suffix.len==1 then 1000 else 1024
+  let mut factor=1
+  for step in 0..level+1 {
+    if factor>usize_max()/base then { return 0 } else ()
+    factor=factor*base
+  }
+  factor
+}
+
+fn read_size(raw:Bytes)->Result[usize,Bytes] !{} = {
+  let space=" \t\r\n"
+  let start=skip_any(raw,0,space)
+  let mut last=raw.len
+  while last>start && contains(space,raw[last-1]) decreases last { last=last-1 }
+  let s=raw[start..last]
+  let end=skip_any(s,0,"0123456789.")
+  let factor=multiplier(s[skip_any(s,end," ")..s.len])
+  let value=s[0..end]
+  let dot=find_byte(value,0,46)
+  if factor==0 || end==0 || value=="." then { return Err("invalid size") } else ()
+  let mut whole=0
+  if dot>0 then { whole=number(s[0..dot])? } else ()
+  let mut fraction=0
+  if dot+1<end then {
+    // Work right to left. Divide before multiplying so even the temporary
+    // value for .9GiB fits in a 32-bit word.
+    for i in 1..end-dot {
+      if s[end-i]==46 then { return Err("invalid fraction") } else ()
+      let digit=widen(s[end-i])-48
+      fraction=digit*(factor/10)+fraction/10+(digit*(factor%10)+fraction%10)/10
+    }
+  } else ()
+  if whole>(usize_max()-fraction)/factor then { return Err("size exceeds usize range") } else ()
+  Ok(whole*factor+fraction)
+}
+
+fn value_option(flags exclude:WordMap,key value:Bytes)->Bool = {
+  if key=="E" then map_put(exclude,value,1)
+  else if key=="sort" then {
+    if !(value=="size" || value=="name" || value=="count") then { return false } else ()
+    map_put(flags,key,if value=="size" then 0 else if value=="name" then 1 else 2)
+  } else {
+    let amount=if key=="t" then read_size(value) else number(value)
+    match amount {
+      Ok(n) => map_put(flags,key,n),
+      Err(reason) => { return false }
+    }
+  }
+  true
+}
+
+fn invalid(message detail:Bytes)->Bool = {
+  err_bytes("sdu: ")
+  err_bytes(message)
+  err_line(label(detail))
+  false
+}
+
+pub fn arguments(flags exclude:WordMap,paths:Words)->Bool = {
+  let mut operands=false
+  let mut i=0
+  while i<argc() decreases argc()-i {
+    let s=arg(i)
+    i=i+1
+    if operands || s.len<2 || s[0]!=45 then word_push(paths,i-1)
+    else if s=="--" then { operands=true }
+    else {
+      let long=s[1]==45
+      let mut j=if long then 2 else 1
+      while j<s.len decreases s.len-j {
+        let end=if long then find_byte(s,j,61) else j+1
+        let field=s[j..end]
+        let key=if long then alias(field)
+          else if contains("ahxLlscbkmd0jtErVfo",s[j]) then field else ""
+        if key=="" then { return invalid("unknown option ",s) } else ()
+        j=end
+        if key=="d" || key=="j" || key=="t" || key=="E" || key=="top" || key=="sort" ||
+           key=="f" || key=="o" then {
+          let mut value=""
+          if j<s.len then {
+            let start=if s[j]==61 then j+1 else j
+            value=s[start..s.len]
+            j=s.len
+          } else {
+            if i==argc() then { return invalid("missing value for ",s) } else ()
+            value=arg(i)
+            i=i+1
+          }
+          if key=="f" || key=="o" then {
+            if map_has(flags,key) then { return invalid("repeated option ",s) } else ()
+            if key=="o" && value!="-" then { return invalid("export supports stdout only, use -o -","") } else ()
+            if value.len==0 then { return invalid("empty file argument for ",s) } else ()
+            map_put(flags,key,i-1)
+            if key=="f" then map_put(flags,"import-offset",arg(i-1).len-value.len) else ()
+          } else if !value_option(flags,exclude,key,value) then { return invalid("invalid value ",value) } else ()
+        } else {
+          if long && j<s.len then { return invalid("unexpected value for ",s) } else ()
+          map_put(flags,key,1)
+        }
+      }
+    }
+  }
+  if map_has(flags,"b") && (map_has(flags,"k") || map_has(flags,"m")) then {
+    return invalid("-b cannot be combined with -k or -m","")
+  } else ()
+  if map_has(flags,"k") && map_has(flags,"m") then { return invalid("-k and -m cannot be combined","") } else ()
+  if map_has(flags,"f") then word_truncate(paths,0) else ()
+  if map_has(flags,"o") && word_len(paths)>1 then { return invalid("export accepts exactly one path","") } else ()
+  if word_len(paths)==0 then word_push(paths,argc()) else ()
+  true
+}
+
+pub fn import_path(c:Options)->Bytes = {
+  let text=arg(map_get(c.flags,"f"))
+  text[map_get(c.flags,"import-offset")..text.len]
+}
+
+pub fn settings(flags exclude:WordMap,paths:Words)->Options = {
+  let names=map_has(flags,"0") || map_has(flags,"paths-only")
+  if names then map_put(flags,"paths-only",1) else ()
+  let depth=if map_has(flags,"d") then map_get(flags,"d") else usize_max()
+  let top=if map_has(flags,"top") then map_get(flags,"top")
+          else if names || map_has(flags,"tree") then usize_max() else 20
+  let unit=if names || map_has(flags,"json") || map_has(flags,"o") then 0
+           else if map_has(flags,"b") then 1
+           else if map_has(flags,"m") then 1048576
+           else if map_has(flags,"k") || map_has(flags,"s") || map_has(flags,"c") then 1024
+           else 0
+  Options(paths,exclude,flags,depth,map_get(flags,"t"),top,map_get(flags,"sort"),unit,
+          map_has(flags,"a") || map_has(flags,"b"))
+}

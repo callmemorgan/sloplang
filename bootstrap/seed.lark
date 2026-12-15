@@ -1,5 +1,7 @@
 // Only the subset used to build the tokenizer and parser.
-start: tags function+
+start: (tags | public_tags) (function | public_function)+
+public_tags: "pub" tags -> public
+public_function: "pub" function -> public
 tags: "type" NAME "=" variant ("|" variant)*
 variant: NAME "(" NAME ")"
 function: "fn" NAME "(" params ")" "->" NAME "=" expr

@@ -1,0 +1,279 @@
+use apps.awk.reader.{intern,argument,assignment,fail}
+use apps.awk.plan.{Program,symbol}
+use apps.awk.fields.{Separator,separator,field,field_count,first_cell,cell}
+use apps.awk.values.{read_number,numeric_text,compare_num,scalar_text,append_number}
+
+// Undefined, string, field and numeric values have distinct AWK truth and
+// comparison rules. Fields preserve their source spelling when printed.
+pub type Value = {kind:usize,text:Bytes,num:f64}
+pub fn blank()->Value = Value(0,"",real(0))
+pub fn string(s:Bytes)->Value = Value(1,s,real(0))
+pub fn source(s:Bytes)->Value = Value(2,s,real(0))
+pub fn numeric(n:f64)->Value = Value(3,"",n)
+pub fn number(n:usize)->Value = numeric(real(n))
+
+pub fn truth(v:Value)->Bool !{} = {
+ if v.kind==3 then { return v.num!=real(0) } else ()
+ if v.kind==2 && numeric_text(v.text) then { return read_number(v.text)!=real(0) } else ()
+ v.text.len!=0
+}
+
+pub fn as_num(v:Value)->f64 !{} = if v.kind==3 then v.num else read_number(v.text)
+
+pub fn append_value(buf:Buffer,v:Value)->Unit !{alloc,state} =
+ if v.kind==3 then append_number(buf,v.num) else buf_append(buf,v.text)
+
+pub fn as_text(v:Value)->Bytes !{alloc} = if v.kind==3 then scalar_text(v.num) else v.text
+
+fn numeric_value(v:Value)->Bool !{} =
+ v.kind==3 || v.kind==0 || (v.kind==2 && numeric_text(v.text))
+
+pub fn compare(a b:Value)->usize !{alloc} =
+ if numeric_value(a) && numeric_value(b) then compare_num(as_num(a),as_num(b))
+ else compare_bytes(as_text(a),as_text(b))
+
+pub type Settings = {fs:usize,ofs:usize,ors:usize,rstart:usize,rlength:usize,result:usize}
+pub type Cursor = {handle:Input,lines:Strings,carry:Buffer,meta:Words}
+pub type State = {g:Program,vars:Words,keys:WordMap,links:Words,heads:Words,ranges:Words,
+ buf:Buffer,scratch:Buffer,values:Strings,fields:Strings,options:Settings,control:Words,cursor:Cursor}
+pub type Row = {line:Bytes,file:Bytes,nr:usize,fnr:usize}
+pub type Frame = {s:State,row:Row,fs:Separator}
+
+// Scalars and array elements share checked slots. Numeric slots store the
+// low and high halves of the IEEE bits, even on 32-bit hosts. Kind 5 marks
+// a read of an uninitialized array entry, distinguishing that case from
+// a deleted key. Both give the empty value, only the former is present.
+pub fn load(s:State,id:usize)->Value = {
+ let i=id*3
+ let k=word_get(s.vars,i)
+ let val=word_get(s.vars,i+1)
+ if k==0 || k==5 then blank()
+ else if k==3 then numeric(real_bits(val,word_get(s.vars,i+2)))
+ else Value(k,text_get(s.values,id),real(0))
+}
+
+pub fn store(s:State,id:usize,v:Value)->Unit = {
+ let i=id*3
+ if id==s.options.fs then word_set(s.control,4,1) else ()
+ if v.kind==3 then {
+  word_set(s.vars,i,3)
+  word_set(s.vars,i+1,real_lo(v.num))
+  word_set(s.vars,i+2,real_hi(v.num))
+ } else {
+  word_set(s.vars,i,if v.kind==0 then 5 else v.kind)
+  text_set(s.values,id,v.text)
+ }
+}
+
+pub fn state(g:Program)->State = {
+ let p=g.p
+ let subsep=intern(p.pool,"SUBSEP")
+ let names=Settings(intern(p.pool,"FS"),intern(p.pool,"OFS"),intern(p.pool,"ORS"),
+  intern(p.pool,"RSTART"),intern(p.pool,"RLENGTH"),intern(p.pool,"@return"))
+ for i in 0..map_len(p.bindings) {
+  let id=intern(p.pool,map_key(p.bindings,i))
+ }
+ let n=map_len(p.pool)+1
+ let s=State(g,words(n*3),word_map(),words(5),words(n),words(word_len(g.nodes)),
+  buffer(),buffer(),strings(),strings(),names,words(5),Cursor(open_input("-"),strings(),buffer(),words(8)))
+ // The default subscript separator is ASCII file separator (octal 034).
+ store(s,subsep,string(argument("\\034")))
+ store(s,names.rstart,number(0))
+ store(s,names.rlength,number(0))
+ store(s,names.fs,string(" "))
+ store(s,names.ofs,string(" "))
+ store(s,names.ors,string("\n"))
+ for i in 0..map_len(p.bindings) {
+  let name=map_key(p.bindings,i)
+  let text=symbol(g,map_get(p.bindings,name))
+  store(s,intern(p.pool,name),source(text))
+ }
+ s
+}
+
+// An entry has five words: owner, string key index, previous entry with the
+// same key, next in this array and value slot. One hash table can therefore
+// serve independent arrays without constructing a prefixed key per lookup.
+fn lookup(s:State,owner prev:usize)->usize = {
+ let mut link=prev
+ while link!=0 decreases link {
+  if word_get(s.links,link)==owner then { return word_get(s.links,link+4) } else ()
+  link=word_get(s.links,link+2)
+ }
+ 0
+}
+
+pub fn present(s:State,id:usize)->Bool = id!=0 && word_get(s.vars,id*3)!=0
+
+pub fn member(s:State,owner:usize,key:Bytes)->Bool = present(s,lookup(s,owner,map_get(s.keys,key)))
+
+pub fn erase(s:State,owner:usize,key:Bytes)->Unit = {
+ let id=lookup(s,owner,map_get(s.keys,key))
+ if id!=0 then word_set(s.vars,id*3,0) else ()
+}
+
+pub fn slot(s:State,owner:usize,key:Bytes)->usize = {
+ let entries=s.links
+ let prev=map_get(s.keys,key)
+ let existing=lookup(s,owner,prev)
+ if existing!=0 then {
+  if !present(s,existing) then word_set(s.vars,existing*3,5) else ()
+  return existing
+ } else ()
+ let index=if prev==0 then map_len(s.keys) else word_get(entries,prev+1)
+ let at=word_len(entries)
+ let id=word_len(s.vars)/3
+ word_push(s.vars,5)
+ word_push(s.vars,0)
+ word_push(s.vars,0)
+ word_push(entries,owner)
+ word_push(entries,index)
+ word_push(entries,prev)
+ word_push(entries,word_get(s.heads,owner))
+ word_push(entries,id)
+ word_set(s.heads,owner,at)
+ map_put(s.keys,key,at)
+ id
+}
+
+pub fn array_length(s:State,owner:usize)->usize !{state} = {
+ let mut link=word_get(s.heads,owner)
+ let mut count=0
+ while link!=0 decreases link {
+  if present(s,word_get(s.links,link+4)) then { count=count+1 } else ()
+  link=word_get(s.links,link+3)
+ }
+ count
+}
+
+pub fn clear_array(s:State,owner:usize)->Unit = {
+ let mut link=word_get(s.heads,owner)
+ while link!=0 decreases link {
+  word_set(s.vars,word_get(s.links,link+4)*3,0)
+  link=word_get(s.links,link+3)
+ }
+}
+
+pub fn apply_assignment(s:State,text:Bytes)->Bool = {
+ let n=assignment(text)
+ if n==0 then { return false } else ()
+ let name=text[0..n]
+ if map_has(s.g.arrays,name) then {
+  fail(s.g.p,"cannot assign a scalar argument to an array")
+  return true
+ } else ()
+ // A trailing FS assignment changes future input only. Slot zero is
+ // reserved for the separator of the last still-unmaterialized row.
+ if name=="FS" && word_get(s.control,3)==0 then {
+  text_set(s.values,0,as_text(load(s,s.options.fs)))
+  word_set(s.control,3,1)
+ } else ()
+ store(s,map_get(s.g.p.pool,name),source(argument(text[n+1..text.len])))
+ true
+}
+
+pub fn current_fs(s:State)->Separator = separator(as_text(load(s,s.options.fs)))
+// A record uses the separator in effect when it was read. Only an
+// actual FS write invalidates the cached separator for the next row.
+pub fn changed_fs(s:State)->Bool !{state} = word_get(s.control,4)!=0
+
+pub fn refresh_fs(s:State)->Separator = {
+ word_set(s.control,4,0)
+ current_fs(s)
+}
+
+pub fn ofs(s:State)->Bytes = as_text(load(s,s.options.ofs))
+pub fn ors(s:State)->Bytes = as_text(load(s,s.options.ors))
+
+// A zero in control[1] means all fields still refer to the input. After a
+// write, it holds NF + 1 and slots 0..NF retain the materialized fields.
+pub fn edited(s:State)->usize !{state} = word_get(s.control,1)
+pub fn reset_fields(s:State)->Unit !{state} = {
+ word_set(s.control,1,0)
+ word_set(s.control,3,0)
+}
+
+pub fn final_fields(s:State,row:Row)->Unit = {
+ if word_get(s.control,3)!=0 && edited(s)==0 && row.nr!=0 then {
+  materialize(s,row.line,separator(text_get(s.values,0)))
+ } else ()
+}
+
+pub fn nf(f:Frame)->usize =
+ if edited(f.s)==0 then field_count(f.row.line,f.fs) else edited(f.s)-1
+
+pub fn read_field(f:Frame,n:usize)->Value = {
+ let count=edited(f.s)
+ if count==0 then { return source(field(f.row.line,f.fs,n)) } else ()
+ if n>=count then blank() else source(text_get(f.s.fields,n))
+}
+
+fn materialize(s:State,line:Bytes,fs:Separator)->Unit = {
+ text_set(s.fields,0,line)
+ let mut count=1
+ let mut i=first_cell(line,fs)
+ while i<=line.len decreases line.len+1-i {
+  let part=cell(line,fs,i)
+  text_set(s.fields,count,part.text)
+  count=count+1
+  i=part.next
+ }
+ word_set(s.control,1,count)
+}
+
+// Changing FS applies to subsequent input. Retain the current fields for
+// later actions, including END, until a new record replaces them.
+pub fn set_variable(f:Frame,id:usize,v:Value)->Unit = {
+ if id==f.s.options.fs && edited(f.s)==0 then materialize(f.s,f.row.line,f.fs) else ()
+ store(f.s,id,v)
+}
+
+// Assignment to $0 resplits the record with the current FS. Rebuilding
+// after a field write uses OFS. Keep one table of replaceable snapshots
+// so a long succession of unrelated records does not grow the symbol pool.
+pub fn write_field(f:Frame,n:usize,text:Bytes)->Unit = {
+ let s=f.s
+ if n==0 then materialize(s,text,current_fs(s))
+ else {
+  let sep=ofs(s)
+  let v=s.fields
+  let buf=s.scratch
+  buf_clear(buf)
+  let mut count=edited(s)
+  if count==0 then {
+   let line=f.row.line
+   count=1
+   let mut pos=first_cell(line,f.fs)
+   while pos<=line.len decreases line.len+1-pos {
+    let part=cell(line,f.fs,pos)
+    let value=if n==count then text else part.text
+    text_set(v,count,value)
+    if count>1 then buf_append(buf,sep) else ()
+    buf_append(buf,value)
+    pos=part.next
+    count=count+1
+   }
+  } else {
+   if n<count then text_set(v,n,text) else ()
+   for i in 1..count {
+    if i>1 then buf_append(buf,sep) else ()
+    text_append(buf,v,i)
+   }
+  }
+  for i in count..n+1 {
+   if i>1 then buf_append(buf,sep) else ()
+   let value=if i==n then text else ""
+   text_set(v,i,value)
+   buf_append(buf,value)
+  }
+  word_set(s.control,1,if count>n then count else n+1)
+  text_set(v,0,buf_bytes(buf))
+ }
+}
+
+pub fn sync(s:State)->Unit = {
+ if buf_size(s.buf)>=262144 then {
+  buf_write(s.buf)
+  buf_clear(s.buf)
+ } else ()
+}

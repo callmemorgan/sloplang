@@ -1,0 +1,192 @@
+use apps.json.data.{Json,json,next_json,rendered,children_end,kind,value,inner}
+use apps.json.output.{Output,capture_output,show,separator,line}
+use apps.json.strings.{decoded,quote,string_length,skip_space}
+use apps.json.numbers.{put_number}
+
+pub fn string_result(f:Output,depth:usize,s:Bytes)->usize = {
+ if depth==0 && f.raw then {
+  if f.ending==0 && contains(s,0) then { return 5 } else ()
+  buf_append(f.b,s)
+ } else quote(f.b,s)
+ 1
+}
+
+pub fn slice_bound(code size default_value:usize)->usize = {
+ if code==0 then { return default_value } else ()
+ if code%2==1 then { return if code/2>size then 0 else size-code/2 } else ()
+ let i=code/2-1
+ if i>size then size else i
+}
+
+// Input is validated UTF-8, so a slice ending at a code point boundary can
+// skip every continuation byte without decoding the scalar's value.
+fn next_scalar(s:Bytes,start:usize)->usize = {
+ let mut i=start+1
+ while i<s.len && s[i]>=128 && s[i]<192 decreases s.len-i { i=i+1 }
+ i
+}
+
+fn offset(s:Bytes,n:usize)->usize = {
+ let mut i=0
+ for k in 0..n { i=next_scalar(s,i) }
+ i
+}
+
+pub fn segment(f:Output,j:Json,id depth lower upper:usize,reverse optional:Bool)->usize = {
+ let c=kind(j,id)
+ if c==110 && !reverse then { return show(f,j,id,depth) } else ()
+ if c==34 && !reverse then {
+  let text=inner(value(j,id))
+  let s=decoded(text)
+  let n=string_length(text)
+  let lo=slice_bound(lower,n,0)
+  let hi=slice_bound(upper,n,n)
+  return string_result(f,depth,if hi<=lo then "" else s[offset(s,lo)..offset(s,hi)])
+ } else ()
+ if c!=91 then { return if optional then 0 else 5 } else ()
+ let w=j.scratch
+ let base=word_len(w)
+ let end=children_end(j,id)
+ let mut i=id+5
+ while i<end decreases end-i {
+  word_push(w,i)
+  i=children_end(j,i)
+ }
+ let size=word_len(w)-base
+ let first=slice_bound(lower,size,0)
+ let stop=slice_bound(upper,size,size)
+ buf_push(f.b,91)
+ for k in first..stop {
+  separator(f,depth+1,k!=first)
+  let index=if reverse then size-k-1 else k
+  let status=show(f,j,word_get(w,base+index),depth+1)
+ }
+ if first<stop then line(f,depth) else ()
+ buf_push(f.b,93)
+ word_truncate(w,base)
+ 1
+}
+
+pub fn split_text(f:Output,j:Json,id depth:usize,sep:Bytes)->usize = {
+ if kind(j,id)!=34 then { return 5 } else ()
+ let s=decoded(inner(value(j,id)))
+ buf_push(f.b,91)
+ let mut i=0
+ while i<s.len decreases s.len-i {
+  let end=if sep.len==0 then next_scalar(s,i) else find_bytes(s,i,sep)
+  separator(f,depth+1,i>0)
+  quote(f.b,s[i..end])
+  if end==s.len then { break } else ()
+  i=end+sep.len
+  if i==s.len then {
+   separator(f,depth+1,true)
+   quote(f.b,"")
+  } else ()
+ }
+ if s.len!=0 then line(f,depth) else ()
+ buf_push(f.b,93)
+ 1
+}
+
+fn csv_cell(b:Buffer,s:Bytes)->Unit = {
+ buf_push(b,34)
+ for i in 0..s.len {
+  if s[i]==34 then buf_push(b,34) else ()
+  buf_push(b,s[i])
+ }
+ buf_push(b,34)
+}
+
+fn tsv_cell(b:Buffer,s:Bytes)->Unit = {
+ for i in 0..s.len {
+  let c=s[i]
+  if c==92 then buf_append(b,"\\\\")
+  else if c==9 then buf_append(b,"\\t")
+  else if c==10 then buf_append(b,"\\n")
+  else if c==13 then buf_append(b,"\\r")
+  else buf_push(b,c)
+ }
+}
+
+// All three operations take a row of scalars. CSV quotes every string and
+// doubles internal quotes. TSV instead escapes tabs, line breaks and slashes.
+pub fn join_row(f:Output,j:Json,id depth op:usize,sep:Bytes)->usize = {
+ if kind(j,id)!=91 then { return 5 } else ()
+ let b=buffer()
+ let end=children_end(j,id)
+ let mut i=id+5
+ while i<end decreases end-i {
+  let c=kind(j,i)
+  if c==123 || c==91 then { return 5 } else ()
+  if i!=id+5 then buf_append(b,sep) else ()
+  if c==34 then {
+   let text=decoded(inner(value(j,i)))
+   if op==24 then csv_cell(b,text)
+   else if op==25 then tsv_cell(b,text)
+   else buf_append(b,text)
+  } else if c==116 || c==102 then buf_append(b,value(j,i))
+  else if c!=110 && rendered(j) then buf_append(b,value(j,i))
+  else if c!=110 then put_number(b,value(j,i))
+  else ()
+  i=children_end(j,i)
+ }
+ string_result(f,depth,buf_bytes(b))
+}
+
+fn uri(b:Buffer,s:Bytes)->Unit = {
+ let digits="0123456789ABCDEF"
+ for i in 0..s.len {
+  let c=s[i]
+  if (c>=65 && c<=90) || (c>=97 && c<=122) || (c>=48 && c<=57) || contains("-._~",c) then buf_push(b,c)
+  else {
+   buf_push(b,37)
+   buf_push(b,digits[widen(c)/16])
+   buf_push(b,digits[widen(c)%16])
+  }
+ }
+}
+
+fn html(b:Buffer,s:Bytes)->Unit = {
+ for i in 0..s.len {
+  let c=s[i]
+  if c==38 then buf_append(b,"&amp;")
+  else if c==39 then buf_append(b,"&apos;")
+  else if c==34 then buf_append(b,"&quot;")
+  else if c==60 then buf_append(b,"&lt;")
+  else if c==62 then buf_append(b,"&gt;")
+  else buf_push(b,c)
+ }
+}
+
+fn text_of(j:Json,id:usize,as_json:Bool)->Bytes = {
+ if !as_json && kind(j,id)==34 then { return decoded(inner(value(j,id))) } else ()
+ let b=buffer()
+ let result=show(capture_output(b,false,256),j,id,0)
+ buf_bytes(b)
+}
+
+pub fn convert(f:Output,j:Json,id depth op:usize)->usize = {
+ if op==28 || op==29 then { return string_result(f,depth,text_of(j,id,op==29)) } else ()
+ if op==34 || op==52 then {
+  let b=buffer()
+  let text=text_of(j,id,false)
+  if op==34 then uri(b,text) else html(b,text)
+  return string_result(f,depth,buf_bytes(b))
+ } else ()
+ if kind(j,id)!=34 then { return 5 } else ()
+ let s=decoded(inner(value(j,id)))
+ if op==30 then {
+  let data=json(s)
+  let end=next_json(data,skip_space(s,0))
+  if end==0 || skip_space(s,end)!=s.len then { return 5 } else ()
+  return show(f,data,1,depth)
+ } else ()
+ let b=buffer()
+ for i in 0..s.len {
+  let c=s[i]
+  if op==32 && c>=97 && c<=122 then buf_push(b,narrow(widen(c)-32))
+  else if op==33 && c>=65 && c<=90 then buf_push(b,narrow(widen(c)+32))
+  else buf_push(b,c)
+ }
+ string_result(f,depth,buf_bytes(b))
+}

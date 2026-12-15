@@ -1,0 +1,97 @@
+use apps.grep.dialect.{hexadecimal,scalar}
+
+// Field separators are literal. Only path separators accept escapes.
+// Leave an invalid spelling longer than one byte for the option parser.
+pub fn decode_path(raw:Bytes)->Bytes !{alloc,state} = {
+  if raw.len==0 then { return "/" } else ()
+  if raw.len==1 then { return if raw[0]<128 then raw else "??" } else ()
+  if raw=="\\\\" then { return "\\" } else ()
+  if raw=="\\n" then { return "\n" } else ()
+  if raw=="\\r" then { return "\r" } else ()
+  if raw=="\\t" then { return "\t" } else ()
+  if raw=="\\0" then { return scalar(0) } else ()
+  if raw.len==4 && starts_with(raw,0,"\\x") then {
+    match hexadecimal(raw,120,2) {
+      Ok(code) => { if code.value<128 then { return scalar(code.value) } else () },
+      Err(e) => ()
+    }
+  } else ()
+  raw
+}
+
+fn ansi(code:Bytes)->Unit !{io} = {
+  write_byte(27)
+  print_bytes(code)
+}
+
+pub fn reset_color()->Unit !{io} = ansi("[0m")
+
+pub fn match_color()->Unit !{io} = {
+  reset_color()
+  ansi("[1m")
+  ansi("[31m")
+}
+
+// Empty slices have no visible boundary. Adjacent matches and pieces
+// of a replacement share one highlight until uncolored text resumes.
+pub fn paint(text:Bytes,previous highlight:Bool)->Bool !{io} = {
+  if text.len==0 then { return previous } else ()
+  if highlight!=previous then {
+    if highlight then match_color() else reset_color()
+  } else ()
+  print_bytes(text)
+  highlight
+}
+
+fn display_path(path separator:Bytes)->Unit !{io} = {
+  if separator=="/" then print_bytes(path)
+  else {
+    let mut start = 0
+    while start<path.len decreases path.len-start {
+      let end = find_byte(path,start,47)
+      print_bytes(path[start..end])
+      if end==path.len then { break } else ()
+      print_bytes(separator)
+      start = end+1
+    }
+  }
+}
+
+// Never put malformed text or terminal controls in an OSC target.
+// UTF-8 encodes C1 controls as C2 80..9F.
+fn link_text(text:Bytes)->Bool !{} = {
+  if utf8_error(text)!=text.len then { return false } else ()
+  for i in 0..text.len {
+    let b = text[i]
+    if b<32 || b==127 || (b==194 && text[i+1]<160) then { return false } else ()
+  }
+  true
+}
+
+pub fn path_text(path separator:Bytes,color hyperlink:Bool)->Unit !{io} = {
+  let link = color && hyperlink && link_text(path) && (!contains(path,47) || link_text(separator))
+  if link then {
+    ansi("]8;;file://")
+    display_path(path,separator)
+    ansi("\\")
+  } else ()
+  if color then {
+    reset_color()
+    ansi("[35m")
+  } else ()
+  display_path(path,separator)
+  if color then reset_color() else ()
+  if link then {
+    ansi("]8;;")
+    ansi("\\")
+  } else ()
+}
+
+pub fn field_number(value:usize,line color:Bool)->Unit !{io} = {
+  if color then {
+    reset_color()
+    if line then ansi("[32m") else ()
+  } else ()
+  write_num(value)
+  if color then reset_color() else ()
+}

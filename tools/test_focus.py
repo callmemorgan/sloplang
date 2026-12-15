@@ -7,7 +7,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tools.focus import DEFAULT_COMPILER, Program, ROOT, replace_once
+from tools.focus import (DEFAULT_COMPILER, Program, ROOT, declaration_spans, declarations,
+                         replace_once, source)
 
 
 class FocusTests(unittest.TestCase):
@@ -18,6 +19,42 @@ class FocusTests(unittest.TestCase):
     def program(self, source):
         self.file.write_bytes(source.encode())
         return Program.load(self.file)
+
+    def test_compact_edit_boundaries_match_all_top_level_nodes(self):
+        # The grammar permits incomplete draft constructs in --tree and
+        # --spans. Neither mode follows imports or performs type checking.
+        def shape(node):
+            return (node.kind, node.declaration_start, node.start, node.end,
+                    node.children[0].start, node.children[0].end)
+
+        unit = ('use missing.{T}\r\npub // π\r\nfn f(a:T)->T = a\r'
+                'type R={a:usize} pub type K=A|B(T)\nfn main()->Unit=()')
+        data = [source(None), unit.encode()]
+        for directory in ("apps", "examples", "std"):
+            data.extend(path.read_bytes() for path in sorted((ROOT / directory).rglob("*.slop")))
+        for text in data:
+            with self.subTest(prefix=text[:50]):
+                expected = [shape(node) for node in declarations(DEFAULT_COMPILER, text)]
+                actual = [shape(node) for node in declaration_spans(DEFAULT_COMPILER, text)]
+                self.assertEqual(actual, expected)
+
+    def test_spans_refuse_incompatible_modes_and_corrupt_metadata(self):
+        for flags in (["--index"], ["--file", "fake.slop"], ["--target", "native"],
+                      ["--compiler"], ["--tree"], ["--spans"]):
+            result = subprocess.run([DEFAULT_COMPILER, "--spans", *flags], capture_output=True,
+                                    input=b"fn main()->Unit=()", timeout=5)
+            self.assertEqual((result.returncode, result.stdout), (2, b""))
+        for records in ({}, [[]], [["function", 0, 0, 19, -1, 5]],
+                        [["function", False, 0, 15, 3, 7]], [["function", 0, 0, 15, 3, 7]] * 2):
+            with patch("tools.focus.native", return_value=json.dumps(records).encode()):
+                with self.assertRaises(ValueError):
+                    declaration_spans(DEFAULT_COMPILER, b"fn main()->Unit=()")
+
+    def test_reserved_word_error_names_the_problem(self):
+        result = subprocess.run([DEFAULT_COMPILER, "--json", "--spans"],
+                                input=b"fn main()->Unit={ let out=1\nprint_num(out) }", capture_output=True)
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
+        self.assertIn("reserved keyword", json.loads(result.stderr)["message"])
 
     def test_compiler_context(self):
         compiler = Program.load()

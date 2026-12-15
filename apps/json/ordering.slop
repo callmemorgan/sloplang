@@ -1,0 +1,139 @@
+use apps.json.data.{Json,kind,value,field,name_of,children_end,inner,object_keys,json,next_json}
+use apps.json.numbers.{compare_numbers}
+use apps.json.strings.{decoded}
+
+fn rank(c:u8)->usize =
+ if c==110 then 0 else if c==102 then 1 else if c==116 then 2
+ else if c==34 then 4 else if c==91 then 5 else if c==123 then 6 else 3
+
+pub fn compare(a b:Bytes)->usize = {
+ let x=rank(a[0])
+ let y=rank(b[0])
+ if x!=y then { return if x<y then 0 else 2 } else ()
+ if x>=5 && a!=b then {
+  let lhs=json(a)
+  let rhs=json(b)
+  if next_json(lhs,0)!=a.len || next_json(rhs,0)!=b.len then { return compare_bytes(a,b) } else ()
+  return compare_nodes(lhs,1,rhs,1)
+ } else ()
+ if x==3 then compare_numbers(a,b)
+ else if x==4 then compare_bytes(decoded(inner(a)),decoded(inner(b)))
+ else 1
+}
+
+// Arrays compare lexicographically. Objects first compare their sorted key
+// lists, then values in key order. Both operands can share a scratch stack.
+fn compare_entries(a b:Json,lo hi start stop:usize)->usize = {
+ let n=if hi-lo<stop-start then hi-lo else stop-start
+ for i in 0..n {
+  let x=name_of(a,word_get(a.scratch,lo+i))
+  let y=name_of(b,word_get(b.scratch,start+i))
+  let cmp=compare_bytes(x,y)
+  if cmp!=1 then { return cmp } else ()
+ }
+ if hi-lo!=stop-start then { return if hi-lo<stop-start then 0 else 2 } else ()
+ for i in 0..n {
+  let cmp=compare_nodes(a,word_get(a.scratch,lo+i),b,word_get(b.scratch,start+i))
+  if cmp!=1 then { return cmp } else ()
+ }
+ 1
+}
+
+pub fn compare_nodes(a:Json,x:usize,b:Json,y:usize)->usize = {
+ let c=kind(a,x)
+ if c!=kind(b,y) || (c!=91 && c!=123) then { return compare(value(a,x),value(b,y)) } else ()
+ if c==123 then {
+  let lo=object_keys(a,x,true)
+  let hi=word_len(a.scratch)
+  let start=object_keys(b,y,true)
+  let cmp=compare_entries(a,b,lo,hi,start,word_len(b.scratch))
+  word_truncate(b.scratch,start)
+  word_truncate(a.scratch,lo)
+  return cmp
+ } else ()
+ let mut i=x+5
+ let mut j=y+5
+ let left=children_end(a,x)
+ let right=children_end(b,y)
+ while i<left && j<right decreases left-i {
+  let cmp=compare_nodes(a,i,b,j)
+  if cmp!=1 then { return cmp } else ()
+  i=children_end(a,i)
+  j=children_end(b,j)
+ }
+ if i<left then 2 else if j<right then 0 else 1
+}
+
+fn element(a:Json,x:usize,b:Json,y:usize)->Bool = {
+ let end=children_end(a,x)
+ let mut i=x+5
+ while i<end decreases end-i {
+  if includes(a,i,b,y) then { return true } else ()
+  i=children_end(a,i)
+ }
+ false
+}
+
+fn includes(a:Json,x:usize,b:Json,y:usize)->Bool = {
+ let c=kind(a,x)
+ if rank(c)!=rank(kind(b,y)) then { return false } else ()
+ if c==34 then {
+  let text=decoded(inner(value(a,x)))
+  let part=decoded(inner(value(b,y)))
+  return part.len==0 || find_bytes(text,0,part)<text.len
+ } else ()
+ if c==91 then {
+  let end=children_end(b,y)
+  let mut i=y+5
+  while i<end decreases end-i {
+   if !element(a,x,b,i) then { return false } else ()
+   i=children_end(b,i)
+  }
+  return true
+ } else ()
+ if c==123 then {
+  let base=object_keys(b,y,false)
+  for k in base..word_len(b.scratch) {
+   let node=word_get(b.scratch,k)
+   let found=field(a,x,name_of(b,node))
+   if found==0 || !includes(a,found,b,node) then {
+    word_truncate(b.scratch,base)
+    return false
+   } else ()
+  }
+  word_truncate(b.scratch,base)
+  return true
+ } else ()
+ compare_nodes(a,x,b,y)==1
+}
+
+// Return truth status rather than a sentinel index. A present null is
+// different from an absent field for has and for object containment.
+pub fn predicate(j:Json,id op:usize,arg0:Bytes)->usize = {
+ let c=kind(j,id)
+ if op==37 then {
+  if c==110 then { return 2 } else ()
+  if c==123 && arg0[0]==34 then {
+   return if field(j,id,decoded(inner(arg0)))!=0 then 1 else 2
+  } else ()
+  if c!=91 || rank(arg0[0])!=3 then { return 5 } else ()
+  let end=children_end(j,id)
+  let mut i=id+5
+  let mut n=0
+  while i<end decreases end-i {
+   n=n+1
+   i=children_end(j,i)
+  }
+  return if n>0 && compare_numbers(arg0,"-1")==2 && compare_numbers(arg0,number_text(n))==0 then 1 else 2
+ } else ()
+ if c==34 && arg0[0]==34 then {
+  let s=decoded(inner(value(j,id)))
+  let part=decoded(inner(arg0))
+  if op==38 then { return if part.len==0 || find_bytes(s,0,part)<s.len then 1 else 2 } else ()
+  return if part.len<=s.len && starts_with(s,if op==35 then 0 else s.len-part.len,part) then 1 else 2
+ } else ()
+ if op!=38 || rank(c)!=rank(arg0[0]) then { return 5 } else ()
+ let operand=json(arg0)
+ if next_json(operand,0)!=arg0.len then { return 5 } else ()
+ if includes(j,id,operand,1) then 1 else 2
+}

@@ -1,0 +1,6 @@
+// The runtime caches valid patterns. The second lookup returns the
+// already-compiled handle, so failure is reported through Result.
+pub fn pattern(source:Bytes,fold:Bool)->Result[Pattern,Bytes] !{alloc} = {
+  let problem = regex_error(source,fold)
+  if problem.len==0 then Ok(regex_compile(source,fold)) else Err(problem)
+}

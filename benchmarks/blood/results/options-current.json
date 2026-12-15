@@ -1,0 +1,3819 @@
+{
+  "versions": {
+    "grep": "0.1.7",
+    "fd": "0.1.2",
+    "du": "0.1.1",
+    "jq": "0.1.1",
+    "awk": "0.1.1"
+  },
+  "runner_sha256": "c1bc3e5f85c568e16b7fb4e9eeed14cce2f610d48cb0d80b78cba4d3ac73b864",
+  "shared_runner_sha256": "8772c041be6362236956388549148569894e6f0db7032d011234ae5bd5f702bf",
+  "binary_sha256": {
+    "bawk": "35e31cca4edb795b48c98275f274681673013db97c426f2593e52c6bea98beeb",
+    "bdu": "f5383541aa159d9108b5f64696f900368fd0b46a7a820a63020d325e7bfcce5d",
+    "bfd": "0ee3bdedaef794642d69afd244cf4ba4f55e15acea6372eda062b005024899ac",
+    "bgrep": "e1aa45f3da3e555dc3f527d966c91f3a3d182172fea065641beec6cd7240e8a7",
+    "bjq": "c279b1f2eb2fafff4c01835baa740ce9acfe88e539b4b8082105b6d6f5ad70a2",
+    "sawk": "774ac9b659222382f53a11e8c86ae63eca7939c828459d17fcca64c531fcddc6",
+    "sdu": "65b14ee3c9bfd7a0cf42c080ed005a6430bf070d709738eaa928f1cc99f4ac0a",
+    "sfd": "e9a68130ceb1a68f9771ec3155cd842e0e082060987a0d76aca32edec4b6eb2b",
+    "sgrep": "f1375b93ed17d075c3973abc1eefc38fb4defe0469cdcbc7ab22e744cd44c502",
+    "sjq": "a0c3c990cd931d79f2fd7c9be14a18eda740586ab0b7fc05597a92ee7f54a487"
+  },
+  "tools": {
+    "grep": {
+      "help_sha256": "b073678f16d3a2338edbdaf36b54423d94ae25b8df345e7344cf6683550488fc",
+      "fixture_sha256": "dabc24c8010cc66bc9ee86fc861d1e925348e59b0f40a03d5863462f17d672bb",
+      "probes_sha256": "cb789f3445bc5a4574fefaa05e0f3165d75e562f14478af1cbb27ec3b5237f8c",
+      "listed": 98,
+      "observed": 89,
+      "matched": 89,
+      "options": {
+        "--regexp": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "3bf16e7121b01a686f42ea1f96485210ef9c05dd3b0b694037927788ffa3b7fa"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "4a9a73a12dc2f769ecd3ae677ce737c00f2720bebdee907f55c6147ba3c6c697"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "3bf16e7121b01a686f42ea1f96485210ef9c05dd3b0b694037927788ffa3b7fa"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "4a9a73a12dc2f769ecd3ae677ce737c00f2720bebdee907f55c6147ba3c6c697"
+          }
+        },
+        "--file": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "911bc3abe5d6b8268131673b1ede240250e58a0ccc2efe8915b17c7936fddfdb"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "4a9a73a12dc2f769ecd3ae677ce737c00f2720bebdee907f55c6147ba3c6c697"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "911bc3abe5d6b8268131673b1ede240250e58a0ccc2efe8915b17c7936fddfdb"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "4a9a73a12dc2f769ecd3ae677ce737c00f2720bebdee907f55c6147ba3c6c697"
+          }
+        },
+        "--fixed-strings": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "c8305dadd961b5d4f9e9b9748f62a1fc34c30995c8a98991ace4acb79bcf8599"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "44d5a2e71309d68ce40801efceb7b2de639d54de5f2f2f7d4e663da24fc19238"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "c8305dadd961b5d4f9e9b9748f62a1fc34c30995c8a98991ace4acb79bcf8599"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "44d5a2e71309d68ce40801efceb7b2de639d54de5f2f2f7d4e663da24fc19238"
+          }
+        },
+        "--multiline": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "057b7d87cf5985a34fac60eea88fe7a59caf08a4b2b44716726a1cd1b8e6661b"
+            },
+            {
+              "status": 1,
+              "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "057b7d87cf5985a34fac60eea88fe7a59caf08a4b2b44716726a1cd1b8e6661b"
+          },
+          "control": {
+            "status": 1,
+            "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          }
+        },
+        "--multiline-dotall": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "213662f5c4c756eb5fe035a508f05063e0799ce7a4530b84100bc4961d3b44e7"
+            },
+            {
+              "status": 1,
+              "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "213662f5c4c756eb5fe035a508f05063e0799ce7a4530b84100bc4961d3b44e7"
+          },
+          "control": {
+            "status": 1,
+            "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          }
+        },
+        "--pcre2": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "cc108797522be20d7403e4d2093b1b161cb76bba93cab0c1d0a6f70d65ad3954"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "d41c870ff7e55cbcd45f9a3aaefe23613e6c4b16352aad05978cad9a6bbcb049"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "cc108797522be20d7403e4d2093b1b161cb76bba93cab0c1d0a6f70d65ad3954"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "d41c870ff7e55cbcd45f9a3aaefe23613e6c4b16352aad05978cad9a6bbcb049"
+          }
+        },
+        "--auto-hybrid-regex": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "d41c870ff7e55cbcd45f9a3aaefe23613e6c4b16352aad05978cad9a6bbcb049"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "cc108797522be20d7403e4d2093b1b161cb76bba93cab0c1d0a6f70d65ad3954"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "d41c870ff7e55cbcd45f9a3aaefe23613e6c4b16352aad05978cad9a6bbcb049"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "cc108797522be20d7403e4d2093b1b161cb76bba93cab0c1d0a6f70d65ad3954"
+          }
+        },
+        "--engine": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "cc108797522be20d7403e4d2093b1b161cb76bba93cab0c1d0a6f70d65ad3954"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "f6c83e3641a08ec21aebc01296ff12f5a46780f0fbadb1c8101309123b95d2c6"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "cc108797522be20d7403e4d2093b1b161cb76bba93cab0c1d0a6f70d65ad3954"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "f6c83e3641a08ec21aebc01296ff12f5a46780f0fbadb1c8101309123b95d2c6"
+          }
+        },
+        "--no-unicode": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 1,
+              "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "7b49b9e063bd91a4f9252b413261f5557b9c570aa61516989499f64a62dbcdd6"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 1,
+            "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "7b49b9e063bd91a4f9252b413261f5557b9c570aa61516989499f64a62dbcdd6"
+          }
+        },
+        "--no-pcre2-unicode": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "d41c870ff7e55cbcd45f9a3aaefe23613e6c4b16352aad05978cad9a6bbcb049"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "cc108797522be20d7403e4d2093b1b161cb76bba93cab0c1d0a6f70d65ad3954"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "d41c870ff7e55cbcd45f9a3aaefe23613e6c4b16352aad05978cad9a6bbcb049"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "cc108797522be20d7403e4d2093b1b161cb76bba93cab0c1d0a6f70d65ad3954"
+          }
+        },
+        "--ignore-case": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "91bb3597bb806d68dea39acac3f177129321863a00c7a4117ff68d06197040ec"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "4a9a73a12dc2f769ecd3ae677ce737c00f2720bebdee907f55c6147ba3c6c697"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "91bb3597bb806d68dea39acac3f177129321863a00c7a4117ff68d06197040ec"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "4a9a73a12dc2f769ecd3ae677ce737c00f2720bebdee907f55c6147ba3c6c697"
+          }
+        },
+        "--case-sensitive": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "c967941e604dce8f7fa227257241ef1a878816e5ad8bba8008b957ef987bb3fd"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "91bb3597bb806d68dea39acac3f177129321863a00c7a4117ff68d06197040ec"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "c967941e604dce8f7fa227257241ef1a878816e5ad8bba8008b957ef987bb3fd"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "91bb3597bb806d68dea39acac3f177129321863a00c7a4117ff68d06197040ec"
+          }
+        },
+        "--smart-case": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "d82b66ccc1286fe01f684d8a7123ec70091486172f6db752841f16b9e944a235"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "44d5a2e71309d68ce40801efceb7b2de639d54de5f2f2f7d4e663da24fc19238"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "d82b66ccc1286fe01f684d8a7123ec70091486172f6db752841f16b9e944a235"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "44d5a2e71309d68ce40801efceb7b2de639d54de5f2f2f7d4e663da24fc19238"
+          }
+        },
+        "--invert-match": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "33b7db5e23ef8ecea729fe034744d628dc64965dddb31df6af3311399664983f"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "91bb3597bb806d68dea39acac3f177129321863a00c7a4117ff68d06197040ec"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "33b7db5e23ef8ecea729fe034744d628dc64965dddb31df6af3311399664983f"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "91bb3597bb806d68dea39acac3f177129321863a00c7a4117ff68d06197040ec"
+          }
+        },
+        "--word-regexp": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "f2c5122328d7676d71e5086c797366f1f26c04976e461731793542b2f39fd31f"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "c8305dadd961b5d4f9e9b9748f62a1fc34c30995c8a98991ace4acb79bcf8599"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "f2c5122328d7676d71e5086c797366f1f26c04976e461731793542b2f39fd31f"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "c8305dadd961b5d4f9e9b9748f62a1fc34c30995c8a98991ace4acb79bcf8599"
+          }
+        },
+        "--line-regexp": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "8c0cb65989dc76538ea4dd1131956bdbc60d3a8ba30a09350fa788c741a2ce0a"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "c8305dadd961b5d4f9e9b9748f62a1fc34c30995c8a98991ace4acb79bcf8599"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "8c0cb65989dc76538ea4dd1131956bdbc60d3a8ba30a09350fa788c741a2ce0a"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "c8305dadd961b5d4f9e9b9748f62a1fc34c30995c8a98991ace4acb79bcf8599"
+          }
+        },
+        "--text": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "5696727902508958caf0786c79f274fc7b508a8ea21a1d6487b3f11781362ea7"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "a76024f1376d04572d9c3c57a28a0f7deec0499ca317ae73aa51ea1d01f0a8ef"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "5696727902508958caf0786c79f274fc7b508a8ea21a1d6487b3f11781362ea7"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "a76024f1376d04572d9c3c57a28a0f7deec0499ca317ae73aa51ea1d01f0a8ef"
+          }
+        },
+        "--binary": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "50d49f824c48bb72355f61e70bb5a120bccdb4d4d3ab9a194befc3e076a43517"
+            },
+            {
+              "status": 1,
+              "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "50d49f824c48bb72355f61e70bb5a120bccdb4d4d3ab9a194befc3e076a43517"
+          },
+          "control": {
+            "status": 1,
+            "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          }
+        },
+        "--search-zip": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "4eadd71c2acb287efedaa520038ddd497f430c43b61a9a0c4ead5741fd0d3773"
+            },
+            {
+              "status": 1,
+              "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "4eadd71c2acb287efedaa520038ddd497f430c43b61a9a0c4ead5741fd0d3773"
+          },
+          "control": {
+            "status": 1,
+            "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          }
+        },
+        "--max-count": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "86c09cd59e04b779c4e0f5a34eea1b9f6b0d723001da0f0e51952db4df83cc3d"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "91bb3597bb806d68dea39acac3f177129321863a00c7a4117ff68d06197040ec"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "86c09cd59e04b779c4e0f5a34eea1b9f6b0d723001da0f0e51952db4df83cc3d"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "91bb3597bb806d68dea39acac3f177129321863a00c7a4117ff68d06197040ec"
+          }
+        },
+        "--threads": {
+          "matched": false,
+          "unobserved": "Worker count has no reliable effect on the final results"
+        },
+        "--sort": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "b6658e01b43f43aaa1e4b93565f2148df9da4c7d5e95bb03df2d5cc859269a80"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "5cdf851cb5202bffdb0f038464ac983074856a7f54f68d926f2dcee10238b14c"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "b6658e01b43f43aaa1e4b93565f2148df9da4c7d5e95bb03df2d5cc859269a80"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "5cdf851cb5202bffdb0f038464ac983074856a7f54f68d926f2dcee10238b14c"
+          }
+        },
+        "--sortr": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "8cf4eeb89d9b3eff4fc3f01011deacd3d2b018f045eb0982b6189f81f5aeb819"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "0ea67b424adc347ca611ab535fdc1c7c1e1179b82cb8d47d2caff2494d395f11"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "8cf4eeb89d9b3eff4fc3f01011deacd3d2b018f045eb0982b6189f81f5aeb819"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "0ea67b424adc347ca611ab535fdc1c7c1e1179b82cb8d47d2caff2494d395f11"
+          }
+        },
+        "--sort-files": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "640b8a3a333ee86c1416c7f1329493e6a715e020f6ffea271fd0866fcbfc50a4"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "0a3ccf1e0c16e8770605f932da2d7b0c69ac5f15289fad7d3b69be618ba01be8"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "640b8a3a333ee86c1416c7f1329493e6a715e020f6ffea271fd0866fcbfc50a4"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "0a3ccf1e0c16e8770605f932da2d7b0c69ac5f15289fad7d3b69be618ba01be8"
+          }
+        },
+        "--no-sort-files": {
+          "matched": false,
+          "unobserved": "Unsorted traversal depends on the filesystem directory order"
+        },
+        "--no-config": {
+          "matched": false,
+          "unobserved": "The sandbox has no external configuration to disable"
+        },
+        "--mmap": {
+          "matched": false,
+          "unobserved": "The reference accepts and ignores this switch"
+        },
+        "--max-depth": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "797a2235777bd3c64060d3f46999ea8a0df2efe254d4a9fbe23462813aceccb8"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "b6658e01b43f43aaa1e4b93565f2148df9da4c7d5e95bb03df2d5cc859269a80"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "797a2235777bd3c64060d3f46999ea8a0df2efe254d4a9fbe23462813aceccb8"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "b6658e01b43f43aaa1e4b93565f2148df9da4c7d5e95bb03df2d5cc859269a80"
+          }
+        },
+        "--maxdepth": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "92396e511fae3268bd971f766b91b0119a8c6281db5d6609728ccfdae1305c91"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "0ea67b424adc347ca611ab535fdc1c7c1e1179b82cb8d47d2caff2494d395f11"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "92396e511fae3268bd971f766b91b0119a8c6281db5d6609728ccfdae1305c91"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "0ea67b424adc347ca611ab535fdc1c7c1e1179b82cb8d47d2caff2494d395f11"
+          }
+        },
+        "--follow": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "ca3727e3cc5a1ffe88f4a5402cead4e37bae6cf433c9646732c50f1a1c95f263"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "640b8a3a333ee86c1416c7f1329493e6a715e020f6ffea271fd0866fcbfc50a4"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "ca3727e3cc5a1ffe88f4a5402cead4e37bae6cf433c9646732c50f1a1c95f263"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "640b8a3a333ee86c1416c7f1329493e6a715e020f6ffea271fd0866fcbfc50a4"
+          }
+        },
+        "--max-filesize": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "fe033671f37b52c3cd490e2213c9c965bf40bb28afcf2264317a798a898136fe"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "0ea67b424adc347ca611ab535fdc1c7c1e1179b82cb8d47d2caff2494d395f11"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "fe033671f37b52c3cd490e2213c9c965bf40bb28afcf2264317a798a898136fe"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "0ea67b424adc347ca611ab535fdc1c7c1e1179b82cb8d47d2caff2494d395f11"
+          }
+        },
+        "--glob": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "242c139bebe8e6960823554d1a5a31a55ee77ab5e0babe109662860a06e89cb9"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "b6658e01b43f43aaa1e4b93565f2148df9da4c7d5e95bb03df2d5cc859269a80"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "242c139bebe8e6960823554d1a5a31a55ee77ab5e0babe109662860a06e89cb9"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "b6658e01b43f43aaa1e4b93565f2148df9da4c7d5e95bb03df2d5cc859269a80"
+          }
+        },
+        "--iglob": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "17ef5e431d8f03be385949d08aa7e1280f2cddf3d3c1b5bd7d899468ba9185c2"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "25d1884dcc4cf4ab3d776bd7ca01e431229540a3520e52028ccee8b70fcf44a9"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "17ef5e431d8f03be385949d08aa7e1280f2cddf3d3c1b5bd7d899468ba9185c2"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "25d1884dcc4cf4ab3d776bd7ca01e431229540a3520e52028ccee8b70fcf44a9"
+          }
+        },
+        "--glob-case-insensitive": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "17ef5e431d8f03be385949d08aa7e1280f2cddf3d3c1b5bd7d899468ba9185c2"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "1a566ca98fc7cbc694fe4d0b3b0ddafaf2ce68358c3c06eeb555e91ddbe81e98"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "17ef5e431d8f03be385949d08aa7e1280f2cddf3d3c1b5bd7d899468ba9185c2"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "1a566ca98fc7cbc694fe4d0b3b0ddafaf2ce68358c3c06eeb555e91ddbe81e98"
+          }
+        },
+        "--no-glob-case-insensitive": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "25d1884dcc4cf4ab3d776bd7ca01e431229540a3520e52028ccee8b70fcf44a9"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "17ef5e431d8f03be385949d08aa7e1280f2cddf3d3c1b5bd7d899468ba9185c2"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "25d1884dcc4cf4ab3d776bd7ca01e431229540a3520e52028ccee8b70fcf44a9"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "17ef5e431d8f03be385949d08aa7e1280f2cddf3d3c1b5bd7d899468ba9185c2"
+          }
+        },
+        "--ignore-file": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "0a0045713039da3b493d8f217cf39454ba415f4155d08f169da43657b4f6e206"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "b6658e01b43f43aaa1e4b93565f2148df9da4c7d5e95bb03df2d5cc859269a80"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "0a0045713039da3b493d8f217cf39454ba415f4155d08f169da43657b4f6e206"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "b6658e01b43f43aaa1e4b93565f2148df9da4c7d5e95bb03df2d5cc859269a80"
+          }
+        },
+        "--ignore-file-case-insensitive": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "58ed77f8613284d759f50045ac906b2e538f2cfc5e9a4e861c4d2cd7bc276536"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "0a0045713039da3b493d8f217cf39454ba415f4155d08f169da43657b4f6e206"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "58ed77f8613284d759f50045ac906b2e538f2cfc5e9a4e861c4d2cd7bc276536"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "0a0045713039da3b493d8f217cf39454ba415f4155d08f169da43657b4f6e206"
+          }
+        },
+        "--no-ignore-dot": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "4c6740ec15e34302bf524304ddaa3d63cb1303335985decf754df24aaae48dc3"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "640b8a3a333ee86c1416c7f1329493e6a715e020f6ffea271fd0866fcbfc50a4"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "4c6740ec15e34302bf524304ddaa3d63cb1303335985decf754df24aaae48dc3"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "640b8a3a333ee86c1416c7f1329493e6a715e020f6ffea271fd0866fcbfc50a4"
+          }
+        },
+        "--no-ignore-global": {
+          "matched": false,
+          "unobserved": "The sandbox has no global ignore file"
+        },
+        "--no-ignore-exclude": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "e08e7d42db98392418df4178be925b4f7e8593062bffc1918a524c3ba43b4bed"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "b6658e01b43f43aaa1e4b93565f2148df9da4c7d5e95bb03df2d5cc859269a80"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "e08e7d42db98392418df4178be925b4f7e8593062bffc1918a524c3ba43b4bed"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "b6658e01b43f43aaa1e4b93565f2148df9da4c7d5e95bb03df2d5cc859269a80"
+          }
+        },
+        "--no-ignore-files": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "b6658e01b43f43aaa1e4b93565f2148df9da4c7d5e95bb03df2d5cc859269a80"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "0a0045713039da3b493d8f217cf39454ba415f4155d08f169da43657b4f6e206"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "b6658e01b43f43aaa1e4b93565f2148df9da4c7d5e95bb03df2d5cc859269a80"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "0a0045713039da3b493d8f217cf39454ba415f4155d08f169da43657b4f6e206"
+          }
+        },
+        "--one-file-system": {
+          "matched": false,
+          "unobserved": "The test tree stays on one filesystem"
+        },
+        "--require-git": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "1980b0a85aa61b80343436003516dc764a6160ab260c99f262e2beef88e1c720"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "5124d1b151452c5797c515b52ea6e3042c3e96f20ebda47854d55a53e7b4a082"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "1980b0a85aa61b80343436003516dc764a6160ab260c99f262e2beef88e1c720"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "5124d1b151452c5797c515b52ea6e3042c3e96f20ebda47854d55a53e7b4a082"
+          }
+        },
+        "--type": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "cc5a2f0950969b0e00b75bb227b5ac51696fa2e748381d3ca3d39f4524884182"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "0ea67b424adc347ca611ab535fdc1c7c1e1179b82cb8d47d2caff2494d395f11"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "cc5a2f0950969b0e00b75bb227b5ac51696fa2e748381d3ca3d39f4524884182"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "0ea67b424adc347ca611ab535fdc1c7c1e1179b82cb8d47d2caff2494d395f11"
+          }
+        },
+        "--type-not": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "f15bf359fc17cc5261fb541a797b959e380d9a073fa8c3c04c14d0f6e2e8561c"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "b6658e01b43f43aaa1e4b93565f2148df9da4c7d5e95bb03df2d5cc859269a80"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "f15bf359fc17cc5261fb541a797b959e380d9a073fa8c3c04c14d0f6e2e8561c"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "b6658e01b43f43aaa1e4b93565f2148df9da4c7d5e95bb03df2d5cc859269a80"
+          }
+        },
+        "--type-add": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "58ed77f8613284d759f50045ac906b2e538f2cfc5e9a4e861c4d2cd7bc276536"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "242c139bebe8e6960823554d1a5a31a55ee77ab5e0babe109662860a06e89cb9"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "58ed77f8613284d759f50045ac906b2e538f2cfc5e9a4e861c4d2cd7bc276536"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "242c139bebe8e6960823554d1a5a31a55ee77ab5e0babe109662860a06e89cb9"
+          }
+        },
+        "--type-clear": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "2b06a992c8f96490f54ab948fda880d680e9837631913e1dfe587616a931d550"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "58ed77f8613284d759f50045ac906b2e538f2cfc5e9a4e861c4d2cd7bc276536"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "2b06a992c8f96490f54ab948fda880d680e9837631913e1dfe587616a931d550"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "58ed77f8613284d759f50045ac906b2e538f2cfc5e9a4e861c4d2cd7bc276536"
+          }
+        },
+        "--type-list": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "00e9fe91af319bab2dcf5521653ed5702253d05c107f0e51d7deaf3e2e47be6d"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "242c139bebe8e6960823554d1a5a31a55ee77ab5e0babe109662860a06e89cb9"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "00e9fe91af319bab2dcf5521653ed5702253d05c107f0e51d7deaf3e2e47be6d"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "242c139bebe8e6960823554d1a5a31a55ee77ab5e0babe109662860a06e89cb9"
+          }
+        },
+        "--encoding": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "fc01dc7072dfab0d43d9f955d2a1d8d11ea95d7d8574f1325cd10e117449bbfc"
+            },
+            {
+              "status": 1,
+              "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "fc01dc7072dfab0d43d9f955d2a1d8d11ea95d7d8574f1325cd10e117449bbfc"
+          },
+          "control": {
+            "status": 1,
+            "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          }
+        },
+        "--no-encoding": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 1,
+              "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "fc01dc7072dfab0d43d9f955d2a1d8d11ea95d7d8574f1325cd10e117449bbfc"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 1,
+            "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "fc01dc7072dfab0d43d9f955d2a1d8d11ea95d7d8574f1325cd10e117449bbfc"
+          }
+        },
+        "--hidden": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "c276f82518731d6374c30b25a0199de33b30cff7315c4be9ee00663d49a33d2b"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "640b8a3a333ee86c1416c7f1329493e6a715e020f6ffea271fd0866fcbfc50a4"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "c276f82518731d6374c30b25a0199de33b30cff7315c4be9ee00663d49a33d2b"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "640b8a3a333ee86c1416c7f1329493e6a715e020f6ffea271fd0866fcbfc50a4"
+          }
+        },
+        "--no-hidden": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "b6658e01b43f43aaa1e4b93565f2148df9da4c7d5e95bb03df2d5cc859269a80"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "d6d202999a734f19ae0ce1606fce98764b6c9019ee4621c69f5c7550aa486dd7"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "b6658e01b43f43aaa1e4b93565f2148df9da4c7d5e95bb03df2d5cc859269a80"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "d6d202999a734f19ae0ce1606fce98764b6c9019ee4621c69f5c7550aa486dd7"
+          }
+        },
+        "--no-ignore": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "8fdcb2c822b53a1ee017021acb86983de16ef55a7724df9ce7fa7e7e9a74a0cf"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "b6658e01b43f43aaa1e4b93565f2148df9da4c7d5e95bb03df2d5cc859269a80"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "8fdcb2c822b53a1ee017021acb86983de16ef55a7724df9ce7fa7e7e9a74a0cf"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "b6658e01b43f43aaa1e4b93565f2148df9da4c7d5e95bb03df2d5cc859269a80"
+          }
+        },
+        "--no-ignore-vcs": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "097e8c85a67185be7b9da020d07746431ab85ef66c62ec82334a5890ae49152a"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "0ea67b424adc347ca611ab535fdc1c7c1e1179b82cb8d47d2caff2494d395f11"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "097e8c85a67185be7b9da020d07746431ab85ef66c62ec82334a5890ae49152a"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "0ea67b424adc347ca611ab535fdc1c7c1e1179b82cb8d47d2caff2494d395f11"
+          }
+        },
+        "--no-ignore-parent": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "d815ef178686f73c024d8820a928015cfa5eb0522ef546175b347aa74e737003"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "966177d6a70adfcb1bc83a6d379acaca13a8282b597394f629351f84f3192d36"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "d815ef178686f73c024d8820a928015cfa5eb0522ef546175b347aa74e737003"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "966177d6a70adfcb1bc83a6d379acaca13a8282b597394f629351f84f3192d36"
+          }
+        },
+        "--no-require-git": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "5124d1b151452c5797c515b52ea6e3042c3e96f20ebda47854d55a53e7b4a082"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "1980b0a85aa61b80343436003516dc764a6160ab260c99f262e2beef88e1c720"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "5124d1b151452c5797c515b52ea6e3042c3e96f20ebda47854d55a53e7b4a082"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "1980b0a85aa61b80343436003516dc764a6160ab260c99f262e2beef88e1c720"
+          }
+        },
+        "--unrestricted": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "885370738be30a524053006f1f5734ea5fe3405aabd1f7e21559fe75be17cc46"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "0ea67b424adc347ca611ab535fdc1c7c1e1179b82cb8d47d2caff2494d395f11"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "885370738be30a524053006f1f5734ea5fe3405aabd1f7e21559fe75be17cc46"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "0ea67b424adc347ca611ab535fdc1c7c1e1179b82cb8d47d2caff2494d395f11"
+          }
+        },
+        "--count": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "4a9a73a12dc2f769ecd3ae677ce737c00f2720bebdee907f55c6147ba3c6c697"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "4a9a73a12dc2f769ecd3ae677ce737c00f2720bebdee907f55c6147ba3c6c697"
+          }
+        },
+        "--count-matches": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "1121cfccd5913f0a63fec40a6ffd44ea64f9dc135c66634ba001d10bcf4302a2"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "1121cfccd5913f0a63fec40a6ffd44ea64f9dc135c66634ba001d10bcf4302a2"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3"
+          }
+        },
+        "--include-zero": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "ac14bfb4b608bb5b0268064c780eb873338dae37e63f5637961bcf9318169d16"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "04da232a689d499a2d61e6fa4a721a0f45acb17022ce1c05829c344174427473"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "ac14bfb4b608bb5b0268064c780eb873338dae37e63f5637961bcf9318169d16"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "04da232a689d499a2d61e6fa4a721a0f45acb17022ce1c05829c344174427473"
+          }
+        },
+        "--files-with-matches": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "640b8a3a333ee86c1416c7f1329493e6a715e020f6ffea271fd0866fcbfc50a4"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "0ea67b424adc347ca611ab535fdc1c7c1e1179b82cb8d47d2caff2494d395f11"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "640b8a3a333ee86c1416c7f1329493e6a715e020f6ffea271fd0866fcbfc50a4"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "0ea67b424adc347ca611ab535fdc1c7c1e1179b82cb8d47d2caff2494d395f11"
+          }
+        },
+        "--files-without-match": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "0f031c50414b9cd773cf876062409c89112a72a40a311dd6e323aafc1c9bb7f6"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "640b8a3a333ee86c1416c7f1329493e6a715e020f6ffea271fd0866fcbfc50a4"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "0f031c50414b9cd773cf876062409c89112a72a40a311dd6e323aafc1c9bb7f6"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "640b8a3a333ee86c1416c7f1329493e6a715e020f6ffea271fd0866fcbfc50a4"
+          }
+        },
+        "--files": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "b6658e01b43f43aaa1e4b93565f2148df9da4c7d5e95bb03df2d5cc859269a80"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "640b8a3a333ee86c1416c7f1329493e6a715e020f6ffea271fd0866fcbfc50a4"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "b6658e01b43f43aaa1e4b93565f2148df9da4c7d5e95bb03df2d5cc859269a80"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "640b8a3a333ee86c1416c7f1329493e6a715e020f6ffea271fd0866fcbfc50a4"
+          }
+        },
+        "--json": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "448863a8938e4b54dd47a414826b606ebdcb6cd080c29483697b51aeab53d174"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "4a9a73a12dc2f769ecd3ae677ce737c00f2720bebdee907f55c6147ba3c6c697"
+            }
+          ],
+          "order": "grep-json",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "448863a8938e4b54dd47a414826b606ebdcb6cd080c29483697b51aeab53d174"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "4a9a73a12dc2f769ecd3ae677ce737c00f2720bebdee907f55c6147ba3c6c697"
+          }
+        },
+        "--only-matching": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "0d8073cf37aa6dc48dbf9becaeb7ce4309201f9aae0ce2e1762fa2c356ab1d6e"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "91bb3597bb806d68dea39acac3f177129321863a00c7a4117ff68d06197040ec"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "0d8073cf37aa6dc48dbf9becaeb7ce4309201f9aae0ce2e1762fa2c356ab1d6e"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "91bb3597bb806d68dea39acac3f177129321863a00c7a4117ff68d06197040ec"
+          }
+        },
+        "--replace": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "723ec6c12c487ebd36d89bf1c775293490a55152fab07c15fee22f0937132dd6"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "91bb3597bb806d68dea39acac3f177129321863a00c7a4117ff68d06197040ec"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "723ec6c12c487ebd36d89bf1c775293490a55152fab07c15fee22f0937132dd6"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "91bb3597bb806d68dea39acac3f177129321863a00c7a4117ff68d06197040ec"
+          }
+        },
+        "--quiet": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "4a9a73a12dc2f769ecd3ae677ce737c00f2720bebdee907f55c6147ba3c6c697"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "4a9a73a12dc2f769ecd3ae677ce737c00f2720bebdee907f55c6147ba3c6c697"
+          }
+        },
+        "--pretty": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "995596e619e2f20399549de6e6d7762ff439a30a25dc28c7f63933224051d3fe"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "daa33c9c5c8fbb897f456f8cf5de9abfba888cebc7c77268f1e49b23fd0691b8"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "995596e619e2f20399549de6e6d7762ff439a30a25dc28c7f63933224051d3fe"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "daa33c9c5c8fbb897f456f8cf5de9abfba888cebc7c77268f1e49b23fd0691b8"
+          }
+        },
+        "--heading": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "534c8d2214282bfd903d63674c43fc5e5f883c8234991e510ab2ed474f293c49"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "daa33c9c5c8fbb897f456f8cf5de9abfba888cebc7c77268f1e49b23fd0691b8"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "534c8d2214282bfd903d63674c43fc5e5f883c8234991e510ab2ed474f293c49"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "daa33c9c5c8fbb897f456f8cf5de9abfba888cebc7c77268f1e49b23fd0691b8"
+          }
+        },
+        "--no-heading": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "abd3555813d9387763c81113dbec6eec06cc6946f2d17924c9c243c41e001d17"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "e37738873804e568fa96ce68d86ff355e0f29cffa936a342dff3beedaaf90f4f"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "abd3555813d9387763c81113dbec6eec06cc6946f2d17924c9c243c41e001d17"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "e37738873804e568fa96ce68d86ff355e0f29cffa936a342dff3beedaaf90f4f"
+          }
+        },
+        "--with-filename": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "d2dd7284a9af9e703eaf8fae1866e157cfc2fd2442040bdd31009fb388e2b135"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "ed1a545bb85e55816bbf9566b028b2a0bc456b88f49f6f266c0401048824194b"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "d2dd7284a9af9e703eaf8fae1866e157cfc2fd2442040bdd31009fb388e2b135"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "ed1a545bb85e55816bbf9566b028b2a0bc456b88f49f6f266c0401048824194b"
+          }
+        },
+        "--no-filename": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "4a9a73a12dc2f769ecd3ae677ce737c00f2720bebdee907f55c6147ba3c6c697"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "daa33c9c5c8fbb897f456f8cf5de9abfba888cebc7c77268f1e49b23fd0691b8"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "4a9a73a12dc2f769ecd3ae677ce737c00f2720bebdee907f55c6147ba3c6c697"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "daa33c9c5c8fbb897f456f8cf5de9abfba888cebc7c77268f1e49b23fd0691b8"
+          }
+        },
+        "--line-number": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "fb0fbfd0b6bbfad26c7f285f714ff89f936ed7fcefd31b7fdb741c8b932af0d7"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "91bb3597bb806d68dea39acac3f177129321863a00c7a4117ff68d06197040ec"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "fb0fbfd0b6bbfad26c7f285f714ff89f936ed7fcefd31b7fdb741c8b932af0d7"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "91bb3597bb806d68dea39acac3f177129321863a00c7a4117ff68d06197040ec"
+          }
+        },
+        "--no-line-number": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "ed1a545bb85e55816bbf9566b028b2a0bc456b88f49f6f266c0401048824194b"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "df3c3a1f32fb9553bc08a358ae6568041ca030ca2f45ab45fa1a3f055e38ca79"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "ed1a545bb85e55816bbf9566b028b2a0bc456b88f49f6f266c0401048824194b"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "df3c3a1f32fb9553bc08a358ae6568041ca030ca2f45ab45fa1a3f055e38ca79"
+          }
+        },
+        "--column": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "7a90359575d49c5e3531d58303472308ec42efebb4ffa86302151469155ff7c8"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "fb0fbfd0b6bbfad26c7f285f714ff89f936ed7fcefd31b7fdb741c8b932af0d7"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "7a90359575d49c5e3531d58303472308ec42efebb4ffa86302151469155ff7c8"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "fb0fbfd0b6bbfad26c7f285f714ff89f936ed7fcefd31b7fdb741c8b932af0d7"
+          }
+        },
+        "--vimgrep": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "16f74248d126e042ff015a62710658c563ba4b7e9f827ab23211ff55d1586bc7"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "8b20210bd2d1a528bdf25ae2f63f2d678075f6d395c4b167f4bf0368e4ac40ec"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "16f74248d126e042ff015a62710658c563ba4b7e9f827ab23211ff55d1586bc7"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "8b20210bd2d1a528bdf25ae2f63f2d678075f6d395c4b167f4bf0368e4ac40ec"
+          }
+        },
+        "--stats": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "716d8491b65d0908e858461b4280817f625e83dd7fa1e29fab1671662095ef46"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "4a9a73a12dc2f769ecd3ae677ce737c00f2720bebdee907f55c6147ba3c6c697"
+            }
+          ],
+          "order": "grep-stats",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "716d8491b65d0908e858461b4280817f625e83dd7fa1e29fab1671662095ef46"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "4a9a73a12dc2f769ecd3ae677ce737c00f2720bebdee907f55c6147ba3c6c697"
+          }
+        },
+        "--passthru": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "287b60d65e91aeb22c593e74198ec9c9cfcc22bc06ccc9a9d34c9be0c5f3cad8"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "549dfc17533f1f0cca2105e7ec41d8a105bcdb380006df5a09ff5bd4140cfa0e"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "287b60d65e91aeb22c593e74198ec9c9cfcc22bc06ccc9a9d34c9be0c5f3cad8"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "549dfc17533f1f0cca2105e7ec41d8a105bcdb380006df5a09ff5bd4140cfa0e"
+          }
+        },
+        "--crlf": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "1d69b23be923220fe79154e8498393e58b777184f286372efdacdec1200fb677"
+            },
+            {
+              "status": 1,
+              "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "1d69b23be923220fe79154e8498393e58b777184f286372efdacdec1200fb677"
+          },
+          "control": {
+            "status": 1,
+            "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          }
+        },
+        "--byte-offset": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "dc03c90b8283d461e875f0c19b01aabea87319c32eec1447e3459b5d49ec30d5"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "0d8073cf37aa6dc48dbf9becaeb7ce4309201f9aae0ce2e1762fa2c356ab1d6e"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "dc03c90b8283d461e875f0c19b01aabea87319c32eec1447e3459b5d49ec30d5"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "0d8073cf37aa6dc48dbf9becaeb7ce4309201f9aae0ce2e1762fa2c356ab1d6e"
+          }
+        },
+        "--null": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "88f0f2d7232bb32ce40c666be98db90b7ec863880b6136e13b081dba3d10e298"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "640b8a3a333ee86c1416c7f1329493e6a715e020f6ffea271fd0866fcbfc50a4"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "88f0f2d7232bb32ce40c666be98db90b7ec863880b6136e13b081dba3d10e298"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "640b8a3a333ee86c1416c7f1329493e6a715e020f6ffea271fd0866fcbfc50a4"
+          }
+        },
+        "--null-data": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "f29c85c4316bb781912b9e2f1f085dc8e993dcafc70cb3aa83948f82a98e39a7"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "7d3c85346d62ff1c7367379a038fa0ece21bb9de2e1e66760501e252a1062b98"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "f29c85c4316bb781912b9e2f1f085dc8e993dcafc70cb3aa83948f82a98e39a7"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "7d3c85346d62ff1c7367379a038fa0ece21bb9de2e1e66760501e252a1062b98"
+          }
+        },
+        "--path-separator": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "65d1627d58f54de3fe55ad3131b7fc5b462fac05441c724e934ed566c5c46c86"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "b6658e01b43f43aaa1e4b93565f2148df9da4c7d5e95bb03df2d5cc859269a80"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "65d1627d58f54de3fe55ad3131b7fc5b462fac05441c724e934ed566c5c46c86"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "b6658e01b43f43aaa1e4b93565f2148df9da4c7d5e95bb03df2d5cc859269a80"
+          }
+        },
+        "--max-columns": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "71decb3722f0daf3d9fb0dc8f7885173a0112c103ba8a13f439cf2533c80bbac"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "4a9a73a12dc2f769ecd3ae677ce737c00f2720bebdee907f55c6147ba3c6c697"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "71decb3722f0daf3d9fb0dc8f7885173a0112c103ba8a13f439cf2533c80bbac"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "4a9a73a12dc2f769ecd3ae677ce737c00f2720bebdee907f55c6147ba3c6c697"
+          }
+        },
+        "--max-columns-preview": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "8d4157c409eb0ba23ace6bd853593948670a17f379ac87d9c02e243513dfc422"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "71decb3722f0daf3d9fb0dc8f7885173a0112c103ba8a13f439cf2533c80bbac"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "8d4157c409eb0ba23ace6bd853593948670a17f379ac87d9c02e243513dfc422"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "71decb3722f0daf3d9fb0dc8f7885173a0112c103ba8a13f439cf2533c80bbac"
+          }
+        },
+        "--after-context": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "04a7dc1b870c9e20161f7233d886e6babf87aa82ac6fe31e5869f6c33b7e8d2e"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "ed1a545bb85e55816bbf9566b028b2a0bc456b88f49f6f266c0401048824194b"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "04a7dc1b870c9e20161f7233d886e6babf87aa82ac6fe31e5869f6c33b7e8d2e"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "ed1a545bb85e55816bbf9566b028b2a0bc456b88f49f6f266c0401048824194b"
+          }
+        },
+        "--before-context": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "04a7dc1b870c9e20161f7233d886e6babf87aa82ac6fe31e5869f6c33b7e8d2e"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "4f165a872a74203ebd1a18e368e2200eb5205dd0ab4e803cda80edf6b25bcf49"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "04a7dc1b870c9e20161f7233d886e6babf87aa82ac6fe31e5869f6c33b7e8d2e"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "4f165a872a74203ebd1a18e368e2200eb5205dd0ab4e803cda80edf6b25bcf49"
+          }
+        },
+        "--context": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "3fb94bbad79403858283986d83500d2135b0c81cf4fbb334579fc9620f6c9d41"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "4a9a73a12dc2f769ecd3ae677ce737c00f2720bebdee907f55c6147ba3c6c697"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "3fb94bbad79403858283986d83500d2135b0c81cf4fbb334579fc9620f6c9d41"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "4a9a73a12dc2f769ecd3ae677ce737c00f2720bebdee907f55c6147ba3c6c697"
+          }
+        },
+        "--trim": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "2cfc614ed9a7f3b224bc182e5021cc33903d7f35223617b540e1619500e30f9e"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "4a9a73a12dc2f769ecd3ae677ce737c00f2720bebdee907f55c6147ba3c6c697"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "2cfc614ed9a7f3b224bc182e5021cc33903d7f35223617b540e1619500e30f9e"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "4a9a73a12dc2f769ecd3ae677ce737c00f2720bebdee907f55c6147ba3c6c697"
+          }
+        },
+        "--context-separator": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "788de1d5f8221b34e715d5fbe8fcbed774c60be6660733545a03cbbc642138fc"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "3fb94bbad79403858283986d83500d2135b0c81cf4fbb334579fc9620f6c9d41"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "788de1d5f8221b34e715d5fbe8fcbed774c60be6660733545a03cbbc642138fc"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "3fb94bbad79403858283986d83500d2135b0c81cf4fbb334579fc9620f6c9d41"
+          }
+        },
+        "--no-context-separator": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "08c39f0bf0b73093ed637840eebf048bfe9a4a325d7b0f11d18daa62343476e5"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "3fb94bbad79403858283986d83500d2135b0c81cf4fbb334579fc9620f6c9d41"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "08c39f0bf0b73093ed637840eebf048bfe9a4a325d7b0f11d18daa62343476e5"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "3fb94bbad79403858283986d83500d2135b0c81cf4fbb334579fc9620f6c9d41"
+          }
+        },
+        "--color": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "2f417853fce6f0ef176d5dae37e9b4d1b68f4384442f7710217fa046e233a3e6"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "4a9a73a12dc2f769ecd3ae677ce737c00f2720bebdee907f55c6147ba3c6c697"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "2f417853fce6f0ef176d5dae37e9b4d1b68f4384442f7710217fa046e233a3e6"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "4a9a73a12dc2f769ecd3ae677ce737c00f2720bebdee907f55c6147ba3c6c697"
+          }
+        },
+        "--line-buffered": {
+          "matched": false,
+          "unobserved": "Captured output cannot show when lines were flushed"
+        },
+        "--block-buffered": {
+          "matched": false,
+          "unobserved": "Captured output cannot show when blocks were flushed"
+        },
+        "--field-match-separator": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "10f631f14db088ee57a456b98b8a1e7a1a83a77dc70a3c147ddcd0fbd3fa9271"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "f66e8c29c4adffecc14f52607beda8eccd2c807cfd9be9a77c7a7969e06673a3"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "10f631f14db088ee57a456b98b8a1e7a1a83a77dc70a3c147ddcd0fbd3fa9271"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "f66e8c29c4adffecc14f52607beda8eccd2c807cfd9be9a77c7a7969e06673a3"
+          }
+        },
+        "--field-context-separator": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "1234e8d123ecc8e2c24b26615f1c2085ebca337c9eb98eb7f0f8309849fc7d37"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "cc6dde6dbe32666e3e5b4627ff593c4f7a16e5cf70d237b757a1626c0cc23ef4"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "1234e8d123ecc8e2c24b26615f1c2085ebca337c9eb98eb7f0f8309849fc7d37"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "cc6dde6dbe32666e3e5b4627ff593c4f7a16e5cf70d237b757a1626c0cc23ef4"
+          }
+        },
+        "--hyperlink-format": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "5e91dbfc1381eabc7ce600081bbd595980093fb358899c058dbfa49c43bf86c0"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "af90cced601ff613dbee6857206e017a055a1cc0bddefb5490fd0af9e26af1aa"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "5e91dbfc1381eabc7ce600081bbd595980093fb358899c058dbfa49c43bf86c0"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "af90cced601ff613dbee6857206e017a055a1cc0bddefb5490fd0af9e26af1aa"
+          }
+        },
+        "--no-messages": {
+          "matched": false,
+          "unobserved": "Observing suppressed errors requires a control that writes to stderr"
+        }
+      }
+    },
+    "fd": {
+      "help_sha256": "45f90e9199cbe1c2fd0504ca6ddedc42af25f1a6a567af6f3164c99aae82bfe8",
+      "fixture_sha256": "1deb0264c1370a57d882ccf2787730f3e008583463ef271fb029bfd29b8fcb00",
+      "probes_sha256": "5caadb6478b59ebec7ee8797058317e654aabafc840c0fe7063c90419f883706",
+      "listed": 38,
+      "observed": 32,
+      "matched": 32,
+      "options": {
+        "--extension": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "231730295e604dbe21b8ee5bc7022bdd938c40c1e6fbde23cf5d2d9abb4077ad"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "98a1943b3384193752eef656e8b15df8422afe3327cc06680c733bb0556e8200"
+            }
+          ],
+          "order": "lines",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "231730295e604dbe21b8ee5bc7022bdd938c40c1e6fbde23cf5d2d9abb4077ad"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "98a1943b3384193752eef656e8b15df8422afe3327cc06680c733bb0556e8200"
+          }
+        },
+        "--type": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "36436042214e079da24e2a9eb2f407a7e2eaa581751b672aef67aaa619171780"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "70252ea172ddbbdb755968244a8092f4744b5def784b36866c43264db9779a97"
+            }
+          ],
+          "order": "lines",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "36436042214e079da24e2a9eb2f407a7e2eaa581751b672aef67aaa619171780"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "70252ea172ddbbdb755968244a8092f4744b5def784b36866c43264db9779a97"
+          }
+        },
+        "--max-depth": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "29582051d8fe1db29115db223d62bb063b3bbd155215015e7c36381fc6dc591a"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "9af7103b2d946724f0dab387146a4f25a89fe064794152a9dfd447584c176db1"
+            }
+          ],
+          "order": "lines",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "29582051d8fe1db29115db223d62bb063b3bbd155215015e7c36381fc6dc591a"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "9af7103b2d946724f0dab387146a4f25a89fe064794152a9dfd447584c176db1"
+          }
+        },
+        "--min-depth": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "bfb85df7046f0248e7a54217840c52eb4115ba080da86a2f4d3907dd1f78e962"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "9af7103b2d946724f0dab387146a4f25a89fe064794152a9dfd447584c176db1"
+            }
+          ],
+          "order": "lines",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "bfb85df7046f0248e7a54217840c52eb4115ba080da86a2f4d3907dd1f78e962"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "9af7103b2d946724f0dab387146a4f25a89fe064794152a9dfd447584c176db1"
+          }
+        },
+        "--exact-depth": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "807d1efb7c227a32f74a8cc8a962bc3ae18e5cc486987e010d2a33d90567bf98"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "9af7103b2d946724f0dab387146a4f25a89fe064794152a9dfd447584c176db1"
+            }
+          ],
+          "order": "lines",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "807d1efb7c227a32f74a8cc8a962bc3ae18e5cc486987e010d2a33d90567bf98"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "9af7103b2d946724f0dab387146a4f25a89fe064794152a9dfd447584c176db1"
+          }
+        },
+        "--hidden": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "be9d9d015df4ba688296a8541bfc2ec565a7bcdd96e46ebdee97eb267bf6e49f"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "be9d9d015df4ba688296a8541bfc2ec565a7bcdd96e46ebdee97eb267bf6e49f"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          }
+        },
+        "--no-ignore": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "8d83d41a62bcde45245fc7bb38e34ae56f35647ac97063fa13c8570e2abc5735"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "989c71edaf1b4e7d9605029968d874743090a0bc6309b5dc94c28ac22581ec74"
+            }
+          ],
+          "order": "lines",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "8d83d41a62bcde45245fc7bb38e34ae56f35647ac97063fa13c8570e2abc5735"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "989c71edaf1b4e7d9605029968d874743090a0bc6309b5dc94c28ac22581ec74"
+          }
+        },
+        "--no-ignore-vcs": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "8ba8a0dab5938f38f2584a1bc46d2dc0275d3787c76db84a2b136a09cc27bcbe"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "989c71edaf1b4e7d9605029968d874743090a0bc6309b5dc94c28ac22581ec74"
+            }
+          ],
+          "order": "lines",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "8ba8a0dab5938f38f2584a1bc46d2dc0275d3787c76db84a2b136a09cc27bcbe"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "989c71edaf1b4e7d9605029968d874743090a0bc6309b5dc94c28ac22581ec74"
+          }
+        },
+        "--unrestricted": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "78bc0ceec072e4ef3ac78e9088b02f0613c5bce49337dd550c0da3371669d520"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "989c71edaf1b4e7d9605029968d874743090a0bc6309b5dc94c28ac22581ec74"
+            }
+          ],
+          "order": "lines",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "78bc0ceec072e4ef3ac78e9088b02f0613c5bce49337dd550c0da3371669d520"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "989c71edaf1b4e7d9605029968d874743090a0bc6309b5dc94c28ac22581ec74"
+          }
+        },
+        "--follow": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "89e9584478fc1972c0fa7536cfe91dbe54fa9b6ca13c02c23287857a29b963a9"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            }
+          ],
+          "order": "lines",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "89e9584478fc1972c0fa7536cfe91dbe54fa9b6ca13c02c23287857a29b963a9"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          }
+        },
+        "--no-follow": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "89e9584478fc1972c0fa7536cfe91dbe54fa9b6ca13c02c23287857a29b963a9"
+            }
+          ],
+          "order": "lines",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "89e9584478fc1972c0fa7536cfe91dbe54fa9b6ca13c02c23287857a29b963a9"
+          }
+        },
+        "--exclude": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "dad5b5b736baa737acc4b42bb042eb1bdc1be678a2d82ec0dff199824e68a4a6"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "577576934c5e935919e1ea88fe8c3b3fc4829286a249224f24bfc26d74999c10"
+            }
+          ],
+          "order": "lines",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "dad5b5b736baa737acc4b42bb042eb1bdc1be678a2d82ec0dff199824e68a4a6"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "577576934c5e935919e1ea88fe8c3b3fc4829286a249224f24bfc26d74999c10"
+          }
+        },
+        "--base-directory": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "7c5252fb6f213d0d933e43f6491c372d38e1cc9c66e8704658c45ca993eca5d6"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "a92ae647f5d4fd788d73352315ff09dd142eaac6c10b56c066d967d70cbf5289"
+            }
+          ],
+          "order": "lines",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "7c5252fb6f213d0d933e43f6491c372d38e1cc9c66e8704658c45ca993eca5d6"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "a92ae647f5d4fd788d73352315ff09dd142eaac6c10b56c066d967d70cbf5289"
+          }
+        },
+        "--tracked": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "58ee5caabde423b37b4d0e2835bdf7901cf3ce247698a9da6cb3fb13c7ed336e"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "989c71edaf1b4e7d9605029968d874743090a0bc6309b5dc94c28ac22581ec74"
+            }
+          ],
+          "order": "lines",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "58ee5caabde423b37b4d0e2835bdf7901cf3ce247698a9da6cb3fb13c7ed336e"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "989c71edaf1b4e7d9605029968d874743090a0bc6309b5dc94c28ac22581ec74"
+          }
+        },
+        "--and": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "a29b62b5417e29b576db88c1dc2532d3fe7764828cee9a408b22d199999b83e0"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "577576934c5e935919e1ea88fe8c3b3fc4829286a249224f24bfc26d74999c10"
+            }
+          ],
+          "order": "lines",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "a29b62b5417e29b576db88c1dc2532d3fe7764828cee9a408b22d199999b83e0"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "577576934c5e935919e1ea88fe8c3b3fc4829286a249224f24bfc26d74999c10"
+          }
+        },
+        "--size": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "403cb3fa67bde39fac1c0a9da2b4273654b02bb551ad909aea867441495c14b3"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "defaba33dbe547d18fd445fc03438376c8d16f31bf15eb249d432d500975d476"
+            }
+          ],
+          "order": "lines",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "403cb3fa67bde39fac1c0a9da2b4273654b02bb551ad909aea867441495c14b3"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "defaba33dbe547d18fd445fc03438376c8d16f31bf15eb249d432d500975d476"
+          }
+        },
+        "--changed-within": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "6100759b6a94278179a16b4388389bf7996e3945b70fcfc178518ac4a6e1bf95"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "68a927812ac27789207965a5efcf1c4f2f69929e887615c51981eb48e71c2515"
+            }
+          ],
+          "order": "lines",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "6100759b6a94278179a16b4388389bf7996e3945b70fcfc178518ac4a6e1bf95"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "68a927812ac27789207965a5efcf1c4f2f69929e887615c51981eb48e71c2515"
+          }
+        },
+        "--changed-before": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "ea8af1d789ceafe6595204797e6e82f16128d931f6968c481173148c258c1357"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "68a927812ac27789207965a5efcf1c4f2f69929e887615c51981eb48e71c2515"
+            }
+          ],
+          "order": "lines",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "ea8af1d789ceafe6595204797e6e82f16128d931f6968c481173148c258c1357"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "68a927812ac27789207965a5efcf1c4f2f69929e887615c51981eb48e71c2515"
+          }
+        },
+        "--exec": {
+          "matched": false,
+          "unobserved": "Would run an external command per result"
+        },
+        "--exec-batch": {
+          "matched": false,
+          "unobserved": "Would run an external command on the result set"
+        },
+        "--threads": {
+          "matched": false,
+          "unobserved": "Worker count has no deterministic effect on the result set"
+        },
+        "-1": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "806c22e996cf449e348014840132bc027595b02fa9daf04169252cd55c73d69a"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "fc56ea74ea97be7f1b0c79fd2cd532efc48b4880995266738607d2338fa6b501"
+            }
+          ],
+          "order": "lines",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "806c22e996cf449e348014840132bc027595b02fa9daf04169252cd55c73d69a"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "fc56ea74ea97be7f1b0c79fd2cd532efc48b4880995266738607d2338fa6b501"
+          }
+        },
+        "--list-details": {
+          "matched": false,
+          "unobserved": "Would invoke an external listing command"
+        },
+        "--max-results": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "0dfed459a0202cf0b63e1a3fa92b3a2c3a27263b6c53d0410712d81b2ac8afa3"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "fc56ea74ea97be7f1b0c79fd2cd532efc48b4880995266738607d2338fa6b501"
+            }
+          ],
+          "order": "lines",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "0dfed459a0202cf0b63e1a3fa92b3a2c3a27263b6c53d0410712d81b2ac8afa3"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "fc56ea74ea97be7f1b0c79fd2cd532efc48b4880995266738607d2338fa6b501"
+          }
+        },
+        "--prune": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "235ebc7e29c2f3be575c6bd49db1983991c88004fa726ea9af70cd04e8794645"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "5f54002daef8048b213df9340c95c63c4e4835978846cf1247f9c61d78e66a99"
+            }
+          ],
+          "order": "lines",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "235ebc7e29c2f3be575c6bd49db1983991c88004fa726ea9af70cd04e8794645"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "5f54002daef8048b213df9340c95c63c4e4835978846cf1247f9c61d78e66a99"
+          }
+        },
+        "--one-file-system": {
+          "matched": false,
+          "unobserved": "The fixture has only one filesystem"
+        },
+        "--fixed-strings": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "d0eed5040ea81152cb953e877664abe98c36966c9882b97e57c0303ff8bce580"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "993cbc67bb3bcc900d8d9151857298433c371c3591c484158c8b515cd97444a7"
+            }
+          ],
+          "order": "lines",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "d0eed5040ea81152cb953e877664abe98c36966c9882b97e57c0303ff8bce580"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "993cbc67bb3bcc900d8d9151857298433c371c3591c484158c8b515cd97444a7"
+          }
+        },
+        "--glob": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "ea8dbbb9c6fb00ddedfb132e4b864b5593a6c29aa1a2a3d6c19da490e0fea239"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "8e2a5204fa68cdd8298f4f30fca6a3028f5c8703b100d09621ec0039042d434d"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "ea8dbbb9c6fb00ddedfb132e4b864b5593a6c29aa1a2a3d6c19da490e0fea239"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "8e2a5204fa68cdd8298f4f30fca6a3028f5c8703b100d09621ec0039042d434d"
+          }
+        },
+        "--full-path": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "79fc0ef1cfb88e7d3bff627424501c0f7d5299fdbbe76d8d8775ea4ad30cd47d"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "79fc0ef1cfb88e7d3bff627424501c0f7d5299fdbbe76d8d8775ea4ad30cd47d"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          }
+        },
+        "--ignore-case": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "a92ae647f5d4fd788d73352315ff09dd142eaac6c10b56c066d967d70cbf5289"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "56359aa331eab1a228b771a6eb61d1c69ccf0f513f24b7aae4d8e1f791aa5f3f"
+            }
+          ],
+          "order": "lines",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "a92ae647f5d4fd788d73352315ff09dd142eaac6c10b56c066d967d70cbf5289"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "56359aa331eab1a228b771a6eb61d1c69ccf0f513f24b7aae4d8e1f791aa5f3f"
+          }
+        },
+        "--case-sensitive": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "231730295e604dbe21b8ee5bc7022bdd938c40c1e6fbde23cf5d2d9abb4077ad"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "a92ae647f5d4fd788d73352315ff09dd142eaac6c10b56c066d967d70cbf5289"
+            }
+          ],
+          "order": "lines",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "231730295e604dbe21b8ee5bc7022bdd938c40c1e6fbde23cf5d2d9abb4077ad"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "a92ae647f5d4fd788d73352315ff09dd142eaac6c10b56c066d967d70cbf5289"
+          }
+        },
+        "--print0": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "d7117c6dadb81839e525af91d616403e45be3116653895ef91e8eb42e2fff97d"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "637f5135c55edef2fa44f2664d856606674706ff797641f9c151717f14b9c0d8"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "d7117c6dadb81839e525af91d616403e45be3116653895ef91e8eb42e2fff97d"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "637f5135c55edef2fa44f2664d856606674706ff797641f9c151717f14b9c0d8"
+          }
+        },
+        "--absolute-path": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "816926b776cb319044b1d35d41f9bf48d3a24d55a053be24c8ef80b6e94f153c"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "a29b62b5417e29b576db88c1dc2532d3fe7764828cee9a408b22d199999b83e0"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "816926b776cb319044b1d35d41f9bf48d3a24d55a053be24c8ef80b6e94f153c"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "a29b62b5417e29b576db88c1dc2532d3fe7764828cee9a408b22d199999b83e0"
+          }
+        },
+        "--strip-cwd-prefix": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "d5f3a05f333e29a97e766133933dcfa46f68d106e27edb8a6902dcbbd21bd5ce"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "a29b62b5417e29b576db88c1dc2532d3fe7764828cee9a408b22d199999b83e0"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "d5f3a05f333e29a97e766133933dcfa46f68d106e27edb8a6902dcbbd21bd5ce"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "a29b62b5417e29b576db88c1dc2532d3fe7764828cee9a408b22d199999b83e0"
+          }
+        },
+        "--color": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "1baa8cb703a47aeed5f5661bea46d241ac50030af5e1d7e9f47fb9ad87af35c4"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "a29b62b5417e29b576db88c1dc2532d3fe7764828cee9a408b22d199999b83e0"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "1baa8cb703a47aeed5f5661bea46d241ac50030af5e1d7e9f47fb9ad87af35c4"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "a29b62b5417e29b576db88c1dc2532d3fe7764828cee9a408b22d199999b83e0"
+          }
+        },
+        "--quiet": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "a29b62b5417e29b576db88c1dc2532d3fe7764828cee9a408b22d199999b83e0"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "a29b62b5417e29b576db88c1dc2532d3fe7764828cee9a408b22d199999b83e0"
+          }
+        },
+        "--has-results": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 1,
+              "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 1,
+            "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          }
+        },
+        "--show-errors": {
+          "matched": false,
+          "unobserved": "Requires a traversal error and a diagnostic on stderr"
+        }
+      }
+    },
+    "du": {
+      "help_sha256": "bab8a5185907807255739a437974925ab690b1ddf5c46416a210945bd46eb9a8",
+      "fixture_sha256": "c343366c4bd8c3f252e860d0a67a25b7742061e77fe4981cf3366583be066441",
+      "probes_sha256": "48aceca8ff6421f23703da34fffee7704268b249c233ccfcde8899c52b0363f1",
+      "listed": 30,
+      "observed": 25,
+      "matched": 24,
+      "options": {
+        "--top": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "1eae42d11356aba7482837f105923b9d400b0ba58efc0535bd6417d5e79bc7ab"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "68fd6f20094e03887bb5270b6e6b18c22ed3178a62d3fbe8a02f4fef32e64974"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "1eae42d11356aba7482837f105923b9d400b0ba58efc0535bd6417d5e79bc7ab"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "68fd6f20094e03887bb5270b6e6b18c22ed3178a62d3fbe8a02f4fef32e64974"
+          }
+        },
+        "--json": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "7f1e8a6cc01ba0593eca7279f7272c46f76bc0a83cbe35ba53241ea724f4628e"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "9d8295fbc2ad805f1eacec88c51f398424a5617deef7fe634cae27c4270a33c9"
+            }
+          ],
+          "order": "du-json",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "7f1e8a6cc01ba0593eca7279f7272c46f76bc0a83cbe35ba53241ea724f4628e"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "9d8295fbc2ad805f1eacec88c51f398424a5617deef7fe634cae27c4270a33c9"
+          }
+        },
+        "--by-ext": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "af3093618faf39f39fe0df6c24c7bca8fdc4563d7376994e421296c51ca07928"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "9d8295fbc2ad805f1eacec88c51f398424a5617deef7fe634cae27c4270a33c9"
+            }
+          ],
+          "order": "du-summary",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "af3093618faf39f39fe0df6c24c7bca8fdc4563d7376994e421296c51ca07928"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "9d8295fbc2ad805f1eacec88c51f398424a5617deef7fe634cae27c4270a33c9"
+          }
+        },
+        "--flat": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "6d66f6cf87dbf4de15e57d3e3ed5e8daf68bbd1da233d3088bad0c2a6475dbb0"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "e05eead40dfe68096378ca15d3498f996d25a471aca7dd209999bec07aa005da"
+            }
+          ],
+          "order": "du-summary",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "6d66f6cf87dbf4de15e57d3e3ed5e8daf68bbd1da233d3088bad0c2a6475dbb0"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "e05eead40dfe68096378ca15d3498f996d25a471aca7dd209999bec07aa005da"
+          }
+        },
+        "--tree": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "ccafbcd74f7c178272ce295b73cc1b0f978553767a6f6f956e5a4391789c8f56"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "e05eead40dfe68096378ca15d3498f996d25a471aca7dd209999bec07aa005da"
+            }
+          ],
+          "order": "du-summary",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "ccafbcd74f7c178272ce295b73cc1b0f978553767a6f6f956e5a4391789c8f56"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "e05eead40dfe68096378ca15d3498f996d25a471aca7dd209999bec07aa005da"
+          }
+        },
+        "--max-depth": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "0da71a2d65b6b3f8eb9cdc3ed20a1f772b43a39f07f0ae942bc0a8673abecb64"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "f65c3bb77a7b6d34f6662d68274f05c4ccdd1ba2ec1bd76e26e9b005a1b83863"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "0da71a2d65b6b3f8eb9cdc3ed20a1f772b43a39f07f0ae942bc0a8673abecb64"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "f65c3bb77a7b6d34f6662d68274f05c4ccdd1ba2ec1bd76e26e9b005a1b83863"
+          }
+        },
+        "--min-bytes": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "84bc2d9bb5159c97b31b276e48b93480f79217342263d3d085c6d87f38850595"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "68fd6f20094e03887bb5270b6e6b18c22ed3178a62d3fbe8a02f4fef32e64974"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "84bc2d9bb5159c97b31b276e48b93480f79217342263d3d085c6d87f38850595"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "68fd6f20094e03887bb5270b6e6b18c22ed3178a62d3fbe8a02f4fef32e64974"
+          }
+        },
+        "--apparent": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "c797b48bddca1db54466e6a5e8c067f014f89d98ed12331dceca5ad6e7f44f48"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "8984c7b54de80194c580b26a41df5b2da7f6494882e27ebfa771f81739230038"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "c797b48bddca1db54466e6a5e8c067f014f89d98ed12331dceca5ad6e7f44f48"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "8984c7b54de80194c580b26a41df5b2da7f6494882e27ebfa771f81739230038"
+          }
+        },
+        "--paths-only": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "68fd6f20094e03887bb5270b6e6b18c22ed3178a62d3fbe8a02f4fef32e64974"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "9d8295fbc2ad805f1eacec88c51f398424a5617deef7fe634cae27c4270a33c9"
+            }
+          ],
+          "order": "du-summary",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "68fd6f20094e03887bb5270b6e6b18c22ed3178a62d3fbe8a02f4fef32e64974"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "9d8295fbc2ad805f1eacec88c51f398424a5617deef7fe634cae27c4270a33c9"
+          }
+        },
+        "--print0": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "52824a4d8b0f9c4ab36d835dfc5c609908534f106e0b9883c007d3e775d3301f"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "68fd6f20094e03887bb5270b6e6b18c22ed3178a62d3fbe8a02f4fef32e64974"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "52824a4d8b0f9c4ab36d835dfc5c609908534f106e0b9883c007d3e775d3301f"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "68fd6f20094e03887bb5270b6e6b18c22ed3178a62d3fbe8a02f4fef32e64974"
+          }
+        },
+        "--threads": {
+          "matched": false,
+          "unobserved": "Changing the worker count should leave the result unchanged."
+        },
+        "--exclude": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "0f56458131cb9b6c422287a49cb4a14190ba42078a54fdbd298dd3032a03ebc4"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "e9e0604df8cceb06097ce90c1574428535899e3bf31695a0a732e322f86bf174"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "0f56458131cb9b6c422287a49cb4a14190ba42078a54fdbd298dd3032a03ebc4"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "e9e0604df8cceb06097ce90c1574428535899e3bf31695a0a732e322f86bf174"
+          }
+        },
+        "--exclude-caches": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "32690c61be6a7fb51aea376e49a0ef8feb904c3cd885c77578bec13be307ded0"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "1efb54fd203f424e2f8cc3a8c61358a115ef884be80f4b0c9cc0bc0619143ec8"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "32690c61be6a7fb51aea376e49a0ef8feb904c3cd885c77578bec13be307ded0"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "1efb54fd203f424e2f8cc3a8c61358a115ef884be80f4b0c9cc0bc0619143ec8"
+          }
+        },
+        "--exclude-kernfs": {
+          "matched": false,
+          "unobserved": "The fixture contains no virtual kernel filesystems."
+        },
+        "--one-file-system": {
+          "matched": false,
+          "unobserved": "The fixture has no mount points to cross."
+        },
+        "--export-json": {
+          "matched": false,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "7c70bd654137c42d081946d55384e343036b73da935fcd57888d467e5deb8e3c"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "9d8295fbc2ad805f1eacec88c51f398424a5617deef7fe634cae27c4270a33c9"
+            }
+          ],
+          "order": "ncdu",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "06bf7e57f0e03167a77abc305a4c62b111ae5c59d21a4c28d3da0f0cc74de4e4"
+          },
+          "reason": "option different output or exit status"
+        },
+        "--import-file": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "8ffe7a7d48b692923da5f09c95f6bb9d8b79d562f7ec9a644b9f134c5e49db95"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "add5364e12947a005299eb989f4f1fd4420a4359e2b1851fdf6f71ec44633a6a"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "8ffe7a7d48b692923da5f09c95f6bb9d8b79d562f7ec9a644b9f134c5e49db95"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "add5364e12947a005299eb989f4f1fd4420a4359e2b1851fdf6f71ec44633a6a"
+          }
+        },
+        "--read-only": {
+          "matched": false,
+          "unobserved": "This switch controls deletion in the interactive interface."
+        },
+        "--no-tui": {
+          "matched": false,
+          "unobserved": "Piped output already selects the noninteractive interface."
+        },
+        "--si": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "11026f0dce262c9e14a92e361c1f35fc01e6f6d60d4bef2573c2f9bab07ad1ea"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "9d8295fbc2ad805f1eacec88c51f398424a5617deef7fe634cae27c4270a33c9"
+            }
+          ],
+          "order": "du-summary",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "11026f0dce262c9e14a92e361c1f35fc01e6f6d60d4bef2573c2f9bab07ad1ea"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "9d8295fbc2ad805f1eacec88c51f398424a5617deef7fe634cae27c4270a33c9"
+          }
+        },
+        "--summarize": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "30a150ddb5948c8dfda56db23be2be9121e52a909fc1b17013994522163fca5e"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "57ec7e2da551f1958881cc3bf8ce5aea6303ea7edfbe729c454ed0c8db95ac7f"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "30a150ddb5948c8dfda56db23be2be9121e52a909fc1b17013994522163fca5e"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "57ec7e2da551f1958881cc3bf8ce5aea6303ea7edfbe729c454ed0c8db95ac7f"
+          }
+        },
+        "--total": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "7fb4600af34bee123de13c76c97f9f990dc3c58dde2b86ca26f6016295700c0d"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "fad33990657dc92cb1d339556df5b0a64cb0c6b69ac949190d4bec1ba24eb5d5"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "7fb4600af34bee123de13c76c97f9f990dc3c58dde2b86ca26f6016295700c0d"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "fad33990657dc92cb1d339556df5b0a64cb0c6b69ac949190d4bec1ba24eb5d5"
+          }
+        },
+        "--dereference": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "a6a6109b88184156590539612a0bd66256c766495955d93f0ecd00387db4d388"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "38a518edad2ae9b4dccc485b4571652b811c33ad6f27cbc8fe07ba8a663a32ed"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "a6a6109b88184156590539612a0bd66256c766495955d93f0ecd00387db4d388"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "38a518edad2ae9b4dccc485b4571652b811c33ad6f27cbc8fe07ba8a663a32ed"
+          }
+        },
+        "--count-links": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "f797eef88104df8e0bfe2248c88a7e18ab9e5e646227e342dcca12906b1de075"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "0c26b5e8a2ab47b1d9e5461416402afb774eb46a89e2687393ea06998a16e524"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "f797eef88104df8e0bfe2248c88a7e18ab9e5e646227e342dcca12906b1de075"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "0c26b5e8a2ab47b1d9e5461416402afb774eb46a89e2687393ea06998a16e524"
+          }
+        },
+        "-b": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "e9e0604df8cceb06097ce90c1574428535899e3bf31695a0a732e322f86bf174"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "a623f7baed974824f758423b93ceb27fd4ddfc7349c75411b6a1813a9d224621"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "e9e0604df8cceb06097ce90c1574428535899e3bf31695a0a732e322f86bf174"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "a623f7baed974824f758423b93ceb27fd4ddfc7349c75411b6a1813a9d224621"
+          }
+        },
+        "-k": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "c797b48bddca1db54466e6a5e8c067f014f89d98ed12331dceca5ad6e7f44f48"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "c61ff03bb6b0998234bb483f3c40603c1f4b7787e0deae791aaf770ba5730526"
+            }
+          ],
+          "order": "du-summary",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "c797b48bddca1db54466e6a5e8c067f014f89d98ed12331dceca5ad6e7f44f48"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "c61ff03bb6b0998234bb483f3c40603c1f4b7787e0deae791aaf770ba5730526"
+          }
+        },
+        "-m": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "e86b825e7e18d2c8d369d9a9aeb4a3ee0ac915052de5bcc0071c37e967f0a3f1"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "c797b48bddca1db54466e6a5e8c067f014f89d98ed12331dceca5ad6e7f44f48"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "e86b825e7e18d2c8d369d9a9aeb4a3ee0ac915052de5bcc0071c37e967f0a3f1"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "c797b48bddca1db54466e6a5e8c067f014f89d98ed12331dceca5ad6e7f44f48"
+          }
+        },
+        "--human-readable": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "d51b4a0ab5918f56e0f3ccf81cb91adbd3929fa51fcebd01be2fce579fe6d587"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "f2aa5bbd2e0a2ec15dbb9c8ef0888bf79ca48d7f280d3b0f724f9206676f04cf"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "d51b4a0ab5918f56e0f3ccf81cb91adbd3929fa51fcebd01be2fce579fe6d587"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "f2aa5bbd2e0a2ec15dbb9c8ef0888bf79ca48d7f280d3b0f724f9206676f04cf"
+          }
+        },
+        "--threshold": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "b31d5a7fda3bef32995587d6430eac5b3394ca1a884c0a00ab30bbfb10d70e00"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "57ec7e2da551f1958881cc3bf8ce5aea6303ea7edfbe729c454ed0c8db95ac7f"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "b31d5a7fda3bef32995587d6430eac5b3394ca1a884c0a00ab30bbfb10d70e00"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "57ec7e2da551f1958881cc3bf8ce5aea6303ea7edfbe729c454ed0c8db95ac7f"
+          }
+        },
+        "--sort": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "533bd8fb7736206b686f274d5c7d6c2a026b279e86cbb13fc1d3112da73a05c4"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "68fd6f20094e03887bb5270b6e6b18c22ed3178a62d3fbe8a02f4fef32e64974"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "533bd8fb7736206b686f274d5c7d6c2a026b279e86cbb13fc1d3112da73a05c4"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "68fd6f20094e03887bb5270b6e6b18c22ed3178a62d3fbe8a02f4fef32e64974"
+          }
+        }
+      }
+    },
+    "jq": {
+      "help_sha256": "48eeea835c074b6df52cafee0ab3c84928f1b0ecbc5f8494fdbb45b9ac85bc5d",
+      "fixture_sha256": "8d6a89db8aff12cdfb8c19b49786a6b9dfbdb1afd5472ef9616a4ad3de547306",
+      "probes_sha256": "18b6e4354ce60b0ba88e7f6893552fd4a8ed1b5cf4a602544a8b39436fbd18a7",
+      "listed": 18,
+      "observed": 16,
+      "matched": 16,
+      "options": {
+        "--compact-output": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "b7991fc112dc834168031535a42f3072573a5784aceb1d33c664b8c6cbd958fa"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "e12c94bdbd48efc45260a3de73c38dadf7048f6310736294b4c73c407c27ba29"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "b7991fc112dc834168031535a42f3072573a5784aceb1d33c664b8c6cbd958fa"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "e12c94bdbd48efc45260a3de73c38dadf7048f6310736294b4c73c407c27ba29"
+          }
+        },
+        "--raw-output": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "d3cc161ac2144a3a838f225e412d362feb6f11aae6cd2722eb2eb6842d50d2e5"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "4d5f1772898816feeed7832051ea5051470ca23efdde82fc42b7114c5800d173"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "d3cc161ac2144a3a838f225e412d362feb6f11aae6cd2722eb2eb6842d50d2e5"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "4d5f1772898816feeed7832051ea5051470ca23efdde82fc42b7114c5800d173"
+          }
+        },
+        "--raw-output0": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "5ec27bbb33acec232caadc07fca6bef57ad97b6d43caa2ecdf80370998bc05c2"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "4a0ef4c924762a79b6167af7e745153b0cb0083930a111de215d42a67eed40bc"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "5ec27bbb33acec232caadc07fca6bef57ad97b6d43caa2ecdf80370998bc05c2"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "4a0ef4c924762a79b6167af7e745153b0cb0083930a111de215d42a67eed40bc"
+          }
+        },
+        "--join-output": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "c14cddc033f64b9dea80ea675cf280a015e672516090a5626781153dc68fea11"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "4ef6480261f147c5fe8b49fcfbd1dafaf2ce5c0bacb2066b496991e8f50440af"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "c14cddc033f64b9dea80ea675cf280a015e672516090a5626781153dc68fea11"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "4ef6480261f147c5fe8b49fcfbd1dafaf2ce5c0bacb2066b496991e8f50440af"
+          }
+        },
+        "--sort-keys": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "e62bcbc36fa93078eae39e1538fb64504b143c32221c93c966ef08a4b7e08c02"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "8a25e67ed75acf6ad02cb41af9fbc77013c7abb26c5c75a4ef472abfbef7c2ae"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "e62bcbc36fa93078eae39e1538fb64504b143c32221c93c966ef08a4b7e08c02"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "8a25e67ed75acf6ad02cb41af9fbc77013c7abb26c5c75a4ef472abfbef7c2ae"
+          }
+        },
+        "--slurp": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "451d660bc5f37a981539cf07c4c6a182693a7d165b4589ecb1165a72555ff90a"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "451d660bc5f37a981539cf07c4c6a182693a7d165b4589ecb1165a72555ff90a"
+          }
+        },
+        "--raw-input": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "b2fdc855392243e7b415e0d1532105f65e22817a6bdcd54b183ee50fcf4cc1e2"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "a5e533693dc9c54b2f35ddca5117e200db346c6ff3e2f071912da3ce695e8f44"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "b2fdc855392243e7b415e0d1532105f65e22817a6bdcd54b183ee50fcf4cc1e2"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "a5e533693dc9c54b2f35ddca5117e200db346c6ff3e2f071912da3ce695e8f44"
+          }
+        },
+        "--null-input": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "38e0b9de817f645c4bec37c0d4a3e58baecccb040f5718dc069a72c7385a0bed"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "4830d1ee11b28387a21e99d165457ca29347db801e5bb2d03af6411a96d56a77"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "38e0b9de817f645c4bec37c0d4a3e58baecccb040f5718dc069a72c7385a0bed"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "4830d1ee11b28387a21e99d165457ca29347db801e5bb2d03af6411a96d56a77"
+          }
+        },
+        "--exit-status": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 1,
+              "stdout_sha256": "acb2b288b9f028830645d94e3a4417e5ffc574a024576d6f69b53d989e9d93ea"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "acb2b288b9f028830645d94e3a4417e5ffc574a024576d6f69b53d989e9d93ea"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 1,
+            "stdout_sha256": "acb2b288b9f028830645d94e3a4417e5ffc574a024576d6f69b53d989e9d93ea"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "acb2b288b9f028830645d94e3a4417e5ffc574a024576d6f69b53d989e9d93ea"
+          }
+        },
+        "--monochrome-output": {
+          "matched": false,
+          "unobserved": "The reference always prints plain text without color."
+        },
+        "--unbuffered": {
+          "matched": false,
+          "unobserved": "The final output cannot show when each value was flushed."
+        },
+        "--from-file": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "1f197e54086ff29441640098cdc9346da320f95ba0593ea6af705279e034ceb1"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "0a8c419aca911b8bfab4f3b5f8f6ff2712a64743cf6c3c01f985eef29704ae8a"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "1f197e54086ff29441640098cdc9346da320f95ba0593ea6af705279e034ceb1"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "0a8c419aca911b8bfab4f3b5f8f6ff2712a64743cf6c3c01f985eef29704ae8a"
+          }
+        },
+        "--arg": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "0a8c419aca911b8bfab4f3b5f8f6ff2712a64743cf6c3c01f985eef29704ae8a"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "c6fea5789c60d1e693954af8cc4b911946d3fabf36301c546fb86da38c4116b1"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "0a8c419aca911b8bfab4f3b5f8f6ff2712a64743cf6c3c01f985eef29704ae8a"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "c6fea5789c60d1e693954af8cc4b911946d3fabf36301c546fb86da38c4116b1"
+          }
+        },
+        "--argjson": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "06e9d52c1720fca412803e3b07c4b228ff113e303f4c7ab94665319d832bbfb7"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "2e6d31a5983a91251bfae5aefa1c0a19d8ba3cf601d0e8a706b4cfa9661a6b8a"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "06e9d52c1720fca412803e3b07c4b228ff113e303f4c7ab94665319d832bbfb7"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "2e6d31a5983a91251bfae5aefa1c0a19d8ba3cf601d0e8a706b4cfa9661a6b8a"
+          }
+        },
+        "--slurpfile": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "164872015da2584c4cbd97c09479eef813a06861e8e1afdf46b0049a438834a3"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "1683a33564a7d9ce7ef59d87aef631e0014655eef12af750d30e9568981f8b88"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "164872015da2584c4cbd97c09479eef813a06861e8e1afdf46b0049a438834a3"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "1683a33564a7d9ce7ef59d87aef631e0014655eef12af750d30e9568981f8b88"
+          }
+        },
+        "--rawfile": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "497b1e8c366bc697e014e1ee9158e7bd1ef661b8ccbf60a7d3080367037aff94"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "01ebccda56fe04a4db9adcd8ecc6cb0dc6864e9f007bc36e5ee4597b3c84a9c3"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "497b1e8c366bc697e014e1ee9158e7bd1ef661b8ccbf60a7d3080367037aff94"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "01ebccda56fe04a4db9adcd8ecc6cb0dc6864e9f007bc36e5ee4597b3c84a9c3"
+          }
+        },
+        "--args": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "4639f4550f6db3b06dde96953c79889329bc4f02da93d3cc8ef3955d634a4436"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "ed17cd7e8776182e04f638703244b24c016b78be207e75866ea6c7d0dead0bf3"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "4639f4550f6db3b06dde96953c79889329bc4f02da93d3cc8ef3955d634a4436"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "ed17cd7e8776182e04f638703244b24c016b78be207e75866ea6c7d0dead0bf3"
+          }
+        },
+        "--jsonargs": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "98033f2b6f59b7444a165e962c263f51422bbfaa2ad9384f01c201cbf86bec6e"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "e932cf3709540d2c1f73bb4b642db6ae270a8760b0bbf74c0ea11f664fe388ac"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "98033f2b6f59b7444a165e962c263f51422bbfaa2ad9384f01c201cbf86bec6e"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "e932cf3709540d2c1f73bb4b642db6ae270a8760b0bbf74c0ea11f664fe388ac"
+          }
+        }
+      }
+    },
+    "awk": {
+      "help_sha256": "05b92dba77aa43ca22672b25628924a0c8c4f8ca1ff9639122cecb82933a1e42",
+      "fixture_sha256": "eb74df20b5dc14250945a5e143a31a0fa57fd910260596aefb8080cfe3e7ff78",
+      "probes_sha256": "bc60c67563a3905917929dc392f7e4fee8a3b95cb22be62c5e877b3dc01db762",
+      "listed": 5,
+      "observed": 4,
+      "matched": 4,
+      "options": {
+        "-F": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "927d380170f215ff8faeb206c0b98af2aa6225d293b8fa23185739e2719ccf2a"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "83e0b91337729c0495b24ea904b970fb086b5ea8d4171148cfc7cfbd0a2e2170"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "927d380170f215ff8faeb206c0b98af2aa6225d293b8fa23185739e2719ccf2a"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "83e0b91337729c0495b24ea904b970fb086b5ea8d4171148cfc7cfbd0a2e2170"
+          }
+        },
+        "-v": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "fa07c496414d30d196f997d75e4282d7242cc8f3a3602b16d7eea3470a83223e"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "5539788096916549889bb31e80aa823270af2968a7e2720836066cdbc1d9bf68"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "fa07c496414d30d196f997d75e4282d7242cc8f3a3602b16d7eea3470a83223e"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "5539788096916549889bb31e80aa823270af2968a7e2720836066cdbc1d9bf68"
+          }
+        },
+        "-f": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "4261bdd22843ad5ab67a216a190db5ea8ec5bf6af0e1b6d2fa836acf4f33e28b"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "ae422601ac4b21fdd4d2e68638ecdc81b88b28b2e89b64b57555e99231973074"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "4261bdd22843ad5ab67a216a190db5ea8ec5bf6af0e1b6d2fa836acf4f33e28b"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "ae422601ac4b21fdd4d2e68638ecdc81b88b28b2e89b64b57555e99231973074"
+          }
+        },
+        "--posix": {
+          "matched": true,
+          "expected": [
+            {
+              "status": 0,
+              "stdout_sha256": "ad0fadf63cc7cd779ce475e345bf4063565b63a3c2efef1eebc89790aaa6acba"
+            },
+            {
+              "status": 0,
+              "stdout_sha256": "8d58f634a5b5051db5ee0bb9d005779b382be410e8ebd5144590f2f0429f9220"
+            }
+          ],
+          "order": "exact",
+          "option": {
+            "status": 0,
+            "stdout_sha256": "ad0fadf63cc7cd779ce475e345bf4063565b63a3c2efef1eebc89790aaa6acba"
+          },
+          "control": {
+            "status": 0,
+            "stdout_sha256": "8d58f634a5b5051db5ee0bb9d005779b382be410e8ebd5144590f2f0429f9220"
+          }
+        },
+        "-safe": {
+          "matched": false,
+          "unobserved": "Allowed reads behave the same and the reference stops with an error on a restricted read."
+        }
+      }
+    }
+  },
+  "listed": 189,
+  "observed": 166,
+  "matched": 165
+}

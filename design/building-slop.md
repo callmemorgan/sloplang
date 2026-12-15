@@ -83,26 +83,34 @@ Guarding the subtraction avoids unsigned overflow. `FullArgs` uses the arguments
 
 Run `python3 -m tools.focus check_call` to see the type, the function and its direct dependencies. Both compilers run the actual classifier on [1,092 pairs of argument counts](../bootstrap/test_compiler.py). The tests cover every pair from 0 through 32, then `(max,max)`, `(max,max-1)` and `(0,max)` with `max = 4294967295`.
 
-**Bootstrap.** The [v2 bridge](../bootstrap/bridge/) lets both previous compilers and the original [seed grammar](../bootstrap/seed.lark) build a compiler that understands additional unions after the scanner's private `Token`. The live sources use `CallForm`. A fresh build and upgrades from `d2a9950` and `de60cbf` without Python produce byte-identical final C. The [Makefile](../Makefile) and [regression tests](../bootstrap/test_compiler.py) compare stages 2 and 3 because the previous emitter may produce different C.
+**Bootstrap.** The [v3 bridge](../bootstrap/bridge/) lets previous compilers and the [seed grammar](../bootstrap/seed.lark) build a compiler that understands records, public declarations and additional unions after the scanner's private `Token`. A fresh build and Python-free upgrades from `d2a9950`, `de60cbf` and `aee24da` produce byte-identical final C. The [Makefile](../Makefile) and [regression tests](../bootstrap/test_compiler.py) compare stages 2 and 3 because the previous emitter may produce different C.
 
 **Compatibility.** Teach a compiler generation a new runtime primitive, rebuild, then use it. The [tests](../bootstrap/test_compiler.py) cross-check Slop's prelude in the bridge and current compiler, the [seed signatures](../bootstrap/sources.py) and C function types. The [Python comparison](../benchmarks/test_baseline.py) checks its own declarations against the same signatures. Keep the [lexer](../bootstrap/lex.py) and [parser](../bootstrap/parse.py) reference tests working before introducing new syntax in those front-end files.
 
-**When the preserved source gets too old**, avoid a growing chain of intermediate compilers. Evaluate releasing generated C11 source with the exact runtime files it includes. A scratch package rebuilt the same compiler and ran the examples without Python. Adopting this path would also require a documented way to regenerate and compare that C from a trusted earlier version. The v2 bridge contains Slop source only.
+**When the preserved source gets too old**, avoid a growing chain of intermediate compilers. Evaluate releasing generated C11 source with the exact runtime files it includes. A scratch package rebuilt the same compiler and ran the examples without Python. Adopting this path would also require a documented way to regenerate and compare that C from a trusted earlier version. The v3 bridge contains Slop source only.
 
 ## 4. Ship the first standalone source tool
 
 **Implemented.** After `make check`, run `./slop outline < examples/reply.slop`. The [Slop program](../tools/outline.slop) reads stdin and prints a function name, a tab and the byte offset of its top-level `fn` on each line. Run the same tool on `build/compiler.slop` to list the compiler itself.
 
-The build combines the [unmodified tokenizer](../compiler/tokenizer.slop) and the outline source in one ordinary compilation unit. Here `Token` is an ordinary tagged union. The compiler still has a private scanner representation in `--compiler` mode. There is no outline-specific C driver. A full module system will eventually replace concatenation.
+The outline program imports [the tokenizer](../compiler/tokenizer.slop) with `use compiler.tokenizer.{Token,next_token}`. Here `Token` is an ordinary tagged union. The compiler still builds from a single combined source and has a private scanner representation in `--compiler` mode. See [local modules](../bootstrap/README.md#local-modules) for the file build.
 
 The [tests](../tools/test_outline.py) build the tool through both compilers and compare names and offsets against the parser. Input validation runs before any output, so a late lexical error cannot leave a partial list. Empty input lists no functions. A scanner can list a name in `fn f()->usize =` even though the body is missing. Leave full syntax validation to the parser.
 
 ## 5. Replace fragile compiler representations
 
-In the tagged-union draft, 65 of 83 compiler functions directly call at least one operation reserved for `Parser` or `Compiler`. Some of those operations belong at the runtime boundary. Start with the ones that let a mistake slip through the type checker.
+**Implemented for calls and diagnostic spans.** The [checker](../compiler/check.slop) groups a call's syntax node, callee and written argument count in `CallSite`. [`NodeId` and `ChildIndex`](../compiler/locations.slop) distinguish the parent from the position of a child. A [`Span`](../compiler/positions.slop) groups a `FileId` and two `ByteOffset` values. Other compiler operations still use `usize`.
 
-- **One vocabulary for syntax.** [Parsing](../compiler/parser.slop), [checking](../compiler/check.slop) and [emission](../compiler/emit.slop) communicate using strings such as `"range_loop"`. A misspelling can compile. Start with a consistency test for the tags and child shapes. Migrate one family such as calls to checked records and exhaustive cases.
-- **Distinct identities.** Give `NodeId`, `ChildIndex`, `ByteOffset` and `FileId` distinct types even if each lowers to a machine word. A `Span` groups a file and two offsets. Swapping a child index and a node ID must fail. Keep comments and the original byte ranges for editor changes.
+Try the following in-memory edit. Before records, both values were machine integers. Now the checker rejects the edit because argument 2 of `child_at` needs a `ChildIndex`.
+
+```sh
+python3 -m tools.focus check_call --replace 'ChildIndex(i+1)' 'ByteOffset(i+1)' --json
+python3 -m tools.focus first_line --file examples/first_line.slop --root .
+```
+
+The second command shows [an ordinary program](../examples/first_line.slop) using the compiler's public span types. Focus includes relevant imported signatures and type definitions with their source files. Caller lookup stays within the selected file. With `--against`, revisions cover the compiler, the entry file and its transitive imports. A replacement uses the [file overlay](../bootstrap/README.md#local-modules) to check the program without changing files. Errors in dependencies keep their own locations.
+
+- **One vocabulary for syntax.** [Parsing](../compiler/parser.slop), [checking](../compiler/check.slop) and [emission](../compiler/emit.slop) communicate using strings such as `"range_loop"`. The [parser tests](../bootstrap/test_parse.py) check the tags and child positions for imports, records, calls and field access. Extend the typed approach to more families of nodes.
 - **One description of runtime operations.** The signature tests above catch drift between the separate declarations. Consider generating them from one description while keeping the Python comparison's checking logic independent.
 - **Resolve receiver evaluation.** In `check(child(id,1),"usize")` the outer call writes through `self` while an argument reads it. A syntax-tree scan found 54 such calls in 19 compiler functions. The draft's immediate exclusive loan conflicts with this pattern. First try hoisting the read to a local. If we later allow delayed activation, forbid competing writes, escaping reads and suspension during argument evaluation. Test observable order and rejection of aliases.
 
@@ -116,4 +124,14 @@ In the tagged-union draft, 65 of 83 compiler functions directly call at least on
 
 The [regressions](../lab/test_prove_scan.py) reject unsafe or incorrect edits, unrecognized operations, changed helpers and inconclusive solver answers. The proof trusts the native front end, the translation, Z3 and the specified semantics of operations such as `contains`. It leaves runtime checks enabled. It does not prove C generation, the C runtime or the rest of the compiler. Native rebuilds do not need the solver.
 
-Next prove safe decimal scanning in [`fits`](../compiler/check.slop) and [`decimal`](../compiler/emit.slop), then tokenizer progress against [`scan_one`](../bootstrap/input.h). Token classification needs its own tests and claims.
+### Compare and emit decimal digits
+
+Run `make prove-decimal`. The [proof](../lab/prove_decimal.py) checks the actual Slop source for safe indexing, arithmetic and termination on valid, immutable, nonempty ASCII digit slices. The bound must have no leading zeros unless it is `0`. Both helpers strip leading zeros and keep one zero for zero. [`fits`](../compiler/check.slop) compares length and then digits. [`decimal`](../compiler/emit.slop) emits `((size_t)D)` for the normalized digits `D`, assuming writes succeed and preserve the input. For example, `008` becomes `8` so C won't read it as octal.
+
+The [tests](../lab/test_prove_decimal.py) include long runs of zeros and incorrect edits that still stay in bounds. The proof leaves caller preconditions, output allocation, C semantics and the rest of the compiler open.
+
+### Check tokenizer progress
+
+Run `make prove-tokenizer` to check [the Slop tokenizer](../compiler/tokenizer.slop) against [`scan_one`'s progress rule](../bootstrap/input.h) for 32-bit and 64-bit `usize`. Given valid, immutable `Bytes` and `0 <= i <= src.len`, `next_token` terminates and keeps reads and arithmetic in bounds. At EOF it returns `Eof(src.len)`. Everywhere else it returns a non-EOF token with `i < end <= src.len`, even on bad escapes or unterminated strings.
+
+The [checker](../lab/prove_tokenizer.py) allows any outcome for character tests and assumes a successful prefix test means enough bytes are available. [Regression tests](../lab/test_prove_tokenizer.py) cover stalled loops, unsafe lookahead and incorrect handling of EOF. Token classification, exact token boundaries, callers and generated C remain outside the proof.

@@ -1,3 +1,4 @@
 # The bootstrap manifest covers the exact UTF-8 source bytes.
 bootstrap/bridge/v*.* text eol=lf
 slop text eol=lf
+quota.sh text eol=lf

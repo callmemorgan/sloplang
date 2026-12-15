@@ -1,0 +1,548 @@
+use apps.grep.types.{defaults,define_type,clear_type,add_type,list_types,all_types}
+use std.io.{FileError,read}
+use std.encoding.{encoding}
+use apps.grep.style.{decode_path}
+// The raw arguments are read once. The search loops use typed, immutable plans.
+pub type Args = {flags:WordMap,exprs:WordMap,paths:Words,globs:WordMap,types:WordMap,strings:WordMap,requests:WordMap,definitions:WordMap,cleared:WordMap,ignores:WordMap}
+pub type Walk = {flags:usize,jobs:usize,depth:usize,limit:usize,globs:WordMap,types:WordMap,include:Bool,typed:Bool,fold:Bool}
+
+pub fn new_args()->Args =
+  Args(word_map(),word_map(),words(0),word_map(),word_map(),word_map(),word_map(),word_map(),word_map(),word_map())
+
+pub fn on(opts:WordMap,k:Bytes)->Bool = map_get(opts,k)>0
+
+// Option values are byte strings, including empty strings. Keep a one-based
+// index into the insertion-ordered string table so zero still means absent.
+pub fn text_opt(args:Args,k fallback:Bytes)->Bytes = {
+  let id = map_get(args.flags,k)
+  if id==0 then fallback else map_key(args.strings,id-1)
+}
+
+fn alias(name:Bytes)->Bytes = {
+  if name=="encoding" then { return "E" } else ()
+  if name=="pretty" then { return "p" } else ()
+  let pairs = "e regexp f file F fixed-strings U multiline P pcre2 i ignore-case s case-sensitive S smart-case v invert-match w word-regexp x line-regexp a text z search-zip m max-count j threads d max-depth d maxdepth g glob t type T type-not . hidden u unrestricted L follow c count l files-with-matches o only-matching r replace q quiet H with-filename I no-filename n line-number N no-line-number b byte-offset 0 null A after-context B before-context C context M max-columns h help V version"
+  let mut i = 0
+  while i<pairs.len decreases pairs.len-i {
+    let start = i+2
+    let end = find_byte(pairs,start,32)
+    if name==pairs[start..end] then { return pairs[i..i+1] } else ()
+    i = if end==pairs.len then end else end+1
+  }
+  name
+}
+
+fn usage()->Unit = {
+  print_line("Usage: sgrep [OPTIONS] PATTERN [PATH ...]  or  sgrep --files [PATH ...]")
+  print_line("  -e EXPR, -f FILE    pattern or file of patterns (repeatable)")
+  print_line("  -P -U --multiline-dotall    PCRE2, multiline, dot includes newlines with -U")
+  print_line("  --engine default|auto|pcre2    allow PCRE2 extensions with auto or pcre2")
+  print_line("  --no-unicode, --no-pcre2-unicode    byte-oriented regular expressions")
+  print_line("  -E ENCODING   auto, none, UTF-8, UTF-16, Latin-1 or Windows-1252")
+  print_line("  -F -i -S -s -w -x  fixed, ignore/smart/sensitive case, word, whole line")
+  print_line("  -v -o -n -b -H -I  invert, matches only, line, byte, show/hide filename")
+  print_line("  -r TEXT --passthru  replace matches ($0, $1, ${2}, $$), show other rows")
+  print_line("  -c --count-matches --include-zero -l --files-without-match -q")
+  print_line("  -g GLOB --iglob GLOB -t TYPE -T TYPE --hidden --no-ignore -L -d DEPTH")
+  print_line("  --max-filesize SIZE[K/M/G] --type-add NAME:GLOB --type-clear NAME --type-list")
+  print_line("  --ignore-file PATH --ignore-file-case-insensitive --no-ignore-files")
+  print_line("  --no-ignore-dot --no-ignore-exclude --require-git --no-require-git")
+  print_line("  --no-mmap   copy explicit files if their contents might change during search")
+  print_line("  -A N -B N -C N -m LIMIT -j THREADS --sort path --sortr path")
+  print_line("  --context-separator TEXT --no-context-separator -M N --max-columns-preview")
+  print_line("  --field-match-separator TEXT --field-context-separator TEXT --path-separator BYTE")
+  print_line("  --json --stats --pretty --color never|always|auto|ansi")
+  print_line("  --line-buffered --block-buffered    flush matching stdin lines or use blocks")
+  print_line("  --hyperlink-format none|default   link paths in colored output")
+  print_line("  -0 --null-data --crlf -a --binary -z --column --vimgrep --trim --heading")
+  print_line("Unicode patterns with PCRE2. Without it, use literal or ASCII extended expressions.")
+}
+
+fn takes_value(key:Bytes)->Bool =
+  (key.len==1 && contains("efmjdgtTABCMrE",key[0])) || key=="engine" ||
+  key=="field-match-separator" || key=="field-context-separator" || key=="path-separator" || key=="ignore-file" ||
+  key=="type-add" || key=="type-clear" || key=="max-filesize" || key=="context-separator" ||
+  key=="sort" || key=="sortr" || key=="iglob" || key=="color" || key=="hyperlink-format"
+
+fn option(opts:WordMap,k:Bytes)->Bool = {
+  if k=="u" then {
+    let level = map_get(opts,"u")+1
+    map_put(opts,"u",level)
+    map_put(opts,"no-ignore",1)
+    if level>=2 then map_put(opts,".",1) else ()
+    if level>=3 then map_put(opts,"binary",1) else ()
+  } else if k=="i" || k=="S" || k=="s" then {
+    map_put(opts,"i",if k=="i" then 1 else 0)
+    map_put(opts,"S",if k=="S" then 1 else 0)
+  } else if k=="I" || k=="H" then {
+    map_put(opts,"I",if k=="I" then 1 else 0)
+    map_put(opts,"H",if k=="H" then 1 else 0)
+  } else if k=="l" || k=="c" || k=="count-matches" || k=="files-without-match" || k=="json" then {
+    map_put(opts,"json",if k=="json" then 1 else 0)
+    map_put(opts,"l",if k=="l" then 1 else 0)
+    map_put(opts,"c",if k=="c" then 1 else 0)
+    map_put(opts,"count-matches",if k=="count-matches" then 1 else 0)
+    map_put(opts,"files-without-match",if k=="files-without-match" then 1 else 0)
+  } else if k=="mmap" || k=="no-mmap" then map_put(opts,"mmap",if k=="mmap" then 1 else 2)
+  else if k=="line-buffered" || k=="block-buffered" then map_put(opts,"line-buffered",if k=="line-buffered" then 1 else 0)
+  else if k=="no-encoding" then map_put(opts,"encoding",0)
+  else if k=="no-require-git" || k=="require-git" then map_put(opts,"no-require-git",if k=="require-git" then 0 else 1)
+  else if k=="p" then {
+    map_put(opts,"color",1)
+    map_put(opts,"n",1)
+    map_put(opts,"heading",1)
+  }
+  else if k=="P" then {
+    map_put(opts,"P",1)
+    map_put(opts,"auto",0)
+  }
+  else if k=="auto-hybrid-regex" then {
+    map_put(opts,"auto",1)
+    map_put(opts,"P",0)
+  } else if k=="N" then map_put(opts,"n",0)
+  else if k=="no-hidden" then map_put(opts,".",0)
+  else if k=="no-follow" then map_put(opts,"L",0)
+  else if k=="no-heading" then map_put(opts,"heading",0)
+  else if k=="no-glob-case-insensitive" then map_put(opts,"glob-case-insensitive",0)
+  else if k=="passthru" then {
+    map_put(opts,"passthru",1)
+    map_put(opts,"A",0)
+    map_put(opts,"B",0)
+  }
+  else if k=="sort-files" then map_put(opts,"sort",1)
+  else if k=="no-sort-files" then map_put(opts,"sort",0)
+  else if k=="column" || k=="vimgrep" then {
+    map_put(opts,k,1)
+    if !map_has(opts,"n") then map_put(opts,"n",1) else ()
+    map_put(opts,"column",1)
+  } else if (k.len==1 && contains("FUvwxaz.Loqnb0",k[0])) ||
+      k=="type-list" || k=="stats" || k=="no-unicode" || k=="no-pcre2-unicode" ||
+      k=="no-ignore-dot" || k=="no-ignore-exclude" || k=="no-ignore-files" ||
+      k=="ignore-file-case-insensitive" || k=="one-file-system" ||
+      k=="multiline-dotall" || k=="no-context-separator" || k=="max-columns-preview" || k=="glob-case-insensitive" ||
+      k=="files" || k=="include-zero" || k=="no-ignore-vcs" || k=="no-ignore-parent" ||
+      k=="no-ignore" || k=="binary" || k=="null-data" || k=="crlf" || k=="trim" ||
+      k=="heading" || k=="no-messages" then map_put(opts,k,1)
+  else { return false }
+  true
+}
+
+fn parse_file(args:Args,path:Bytes)->Unit = {
+  map_put(args.flags,"f",1)
+  let src = read_file(path)
+  let mut pos = 0
+  while pos<src.len decreases src.len-pos {
+    let line = find_byte(src,pos,10)
+    let end = if line>pos && src[line-1]==13 then line-1 else line
+    map_put(args.exprs,src[pos..end],1)
+    pos = if line==src.len then line else line+1
+  }
+}
+
+// Additional Slop aliases are available alongside the shared registry.
+fn patterns(t:Bytes)->Bytes !{} = {
+  let names=defaults(t)
+  if names.len>0 then { return names } else ()
+  if t=="text" then { return "*.txt" } else ()
+  if t=="slop" then "*.slop" else ""
+}
+
+fn add_request(types:WordMap,t:Bytes,mode:usize)->Unit =
+  if map_get(types,t)!=2 then map_put(types,t,mode) else ()
+
+fn select_type(args:Args,t:Bytes,mode:usize)->Bool = {
+  let names = if map_get(args.cleared,t)==0 then patterns(t) else ""
+  let mut found = names.len>0
+  let mut i = 0
+  while i<names.len decreases names.len-i {
+    let end = find_byte(names,i,10)
+    add_type(args.types,names[i..end],mode)
+    i = if end==names.len then end else end+1
+  }
+  for j in 0..map_len(args.definitions) {
+    let spec = map_key(args.definitions,j)
+    let sep = find_byte(spec,0,58)
+    if spec[0..sep]==t && map_get(args.definitions,spec)>0 then {
+      add_type(args.types,spec[sep+1..spec.len],mode)
+      found = true
+    } else ()
+  }
+  found
+}
+
+// Type requests are resolved after every definition and clear.
+fn file_type(args:Args,t:Bytes)->Bool = {
+  let mode = map_get(args.requests,t)
+  if t!="all" then { return select_type(args,t,mode) } else ()
+  let names=all_types(args.definitions,args.cleared)
+  for i in 0..map_len(names) {
+    if !select_type(args,map_key(names,i),mode) then { return false } else ()
+  }
+  map_len(names)>0
+}
+
+fn filesize(opts:WordMap,value:Bytes)->Bool = {
+  let end = skip_any(value,0,"0123456789")
+  if end==0 || value.len-end>1 then { return false } else ()
+  let mut unit = 1
+  if end<value.len then {
+    let c = value[end]
+    if contains("kK",c) then { unit=1024 }
+    else if contains("mM",c) then { unit=1048576 }
+    else if contains("gG",c) then { unit=1073741824 }
+    else { return false }
+  } else ()
+  let n = parse_num(value[0..end])
+  if n>usize_max()/unit then { return false } else ()
+  map_put(opts,"max-filesize",n*unit)
+  true
+}
+
+fn setting(args:Args,k value:Bytes)->Bool = {
+  let opts = args.flags
+  if k=="e" then map_put(args.exprs,value,1)
+  else if k=="f" then parse_file(args,value)
+  else if k=="g" || k=="iglob" then {
+    if value.len==0 || value=="!" then { return false } else ()
+    if value[0]!=33 then map_put(opts,"include",1) else ()
+    map_put(args.globs,value,if k=="iglob" then 2 else 1)
+  } else if k=="t" || k=="T" then {
+    // A positive selector still restricts the set when the same type
+    // is also excluded. Excluding the sole included type yields no files.
+    if k=="t" then map_put(opts,"typed",1) else ()
+    add_request(args.requests,value,if k=="t" then 1 else 2)
+  }
+  else if k=="type-add" then {
+    let sep = find_byte(value,0,58)
+    if sep==0 || sep==value.len || sep+1==value.len then { return false } else ()
+    return define_type(args.definitions,args.cleared,value)
+  } else if k=="type-clear" then {
+    if value.len==0 then { return false } else ()
+    clear_type(args.definitions,args.cleared,value)
+  } else if k=="max-filesize" then { return filesize(opts,value) }
+  else if k=="engine" then {
+    if value!="default" && value!="pcre2" && value!="auto" then { return false } else ()
+    map_put(opts,"P",if value=="pcre2" then 1 else 0)
+    map_put(opts,"auto",if value=="auto" then 1 else 0)
+  } else if k=="E" then {
+    let mode=encoding(value)
+    if mode==usize_max() then { return false } else ()
+    map_put(opts,"encoding",mode)
+  } else if k=="ignore-file" then {
+    map_put(args.ignores,value,1)
+  } else if k=="r" || k=="context-separator" || k=="field-match-separator" ||
+            k=="field-context-separator" || k=="path-separator" then {
+    let val=if k=="path-separator" then decode_path(value) else value
+    if k=="path-separator" && val.len!=1 then { return false } else ()
+    if !map_has(args.strings,val) then map_put(args.strings,val,map_len(args.strings)+1) else ()
+    map_put(opts,k,map_get(args.strings,val))
+    if k=="context-separator" then map_put(opts,"no-context-separator",0) else ()
+  }
+  else if k=="sort" || k=="sortr" then {
+    if value!="path" && value!="none" then { return false } else ()
+    map_put(opts,"sort",if value=="none" then 0 else if k=="sort" then 1 else 2)
+  } else if k=="hyperlink-format" then {
+    if value=="none" then map_put(opts,"hyperlink",0)
+    else if value=="default" || value=="file" || value=="vscode" || value=="vscode-insiders" ||
+        value=="kitty" || value=="grep+" then map_put(opts,"hyperlink",1)
+    else { return false }
+  } else if k=="color" then {
+    if value=="auto" then map_put(opts,"color",if stdout_is_tty() then 1 else 0)
+    else if value=="ansi" || value=="always" then map_put(opts,"color",1)
+    else if value=="never" then map_put(opts,"color",0)
+    else { return false }
+  }
+  else {
+    if value.len==0 || skip_any(value,0,"0123456789")!=value.len then { return false } else ()
+    let n = parse_num(value)
+    if k=="C" || k=="A" || k=="B" then map_put(opts,"passthru",0) else ()
+    if k=="C" then {
+      map_put(opts,"A",n)
+      map_put(opts,"B",n)
+    } else map_put(opts,k,n)
+  }
+  true
+}
+
+fn bad_option(raw:Bytes)->usize = {
+  err_bytes("sgrep: invalid or unsupported argument: ")
+  err_line(raw)
+  2
+}
+
+// Paths refer to argv indices. This keeps arbitrary file names intact.
+pub fn parse_args(args:Args)->usize = {
+  let mut switches = true
+  let mut i = 0
+  while i<argc() decreases argc()-i {
+    let index = i
+    let raw = arg(i)
+    i = i+1
+    if switches && raw=="--" then { switches=false }
+    else if switches && raw.len>1 && raw[0]==45 then {
+      let long = raw[1]==45
+      let mut j = if long then 2 else 1
+      while j<raw.len decreases raw.len-j {
+        let end = if long then find_byte(raw,j,61) else j+1
+        let name = raw[j..end]
+        let k = if long then alias(name) else name
+        if k=="V" || k=="h" then {
+          if k=="V" then print_line("sgrep (Slop)") else usage()
+          return 1
+        } else ()
+        if takes_value(k) then {
+          let mut value = ""
+          if end<raw.len then {
+            let pos = if long then end+1 else end
+            value = raw[pos..raw.len]
+          } else {
+            if i==argc() then { return bad_option(raw) } else ()
+            value = arg(i)
+            i = i+1
+          }
+          if !setting(args,k,value) then {
+            if k=="E" then {
+              err_bytes("sgrep: error parsing flag -E: unknown encoding '")
+              err_bytes(value)
+              err_line("'")
+              return 2
+            } else ()
+            return bad_option(raw)
+          } else ()
+          j = raw.len
+        } else {
+          if (long && end<raw.len) || !option(args.flags,k) then { return bad_option(raw) } else ()
+          j = end
+        }
+      }
+    } else word_push(args.paths,index)
+  }
+  if on(args.flags,"type-list") then {
+    list_types(args.definitions,args.cleared)
+    return 1
+  } else ()
+  for j in 0..map_len(args.requests) {
+    let t = map_key(args.requests,j)
+    if !file_type(args,t) then { return bad_option(t) } else ()
+  }
+  if on(args.flags,"json") && !map_has(args.flags,"n") then map_put(args.flags,"n",1) else ()
+  if !on(args.flags,"files") && !on(args.flags,"f") && map_len(args.exprs)==0 then {
+    if word_len(args.paths)==0 then {
+      err_line("sgrep: expected a pattern or --files")
+      return 2
+    } else ()
+    map_put(args.flags,"first",1)
+    map_put(args.exprs,arg(word_get(args.paths,0)),1)
+  } else ()
+  0
+}
+
+pub fn walk_plan(args:Args)->Walk = {
+  let opts = args.flags
+  let include = on(opts,"include")
+  let mut flags = 128
+  if !on(opts,".") then { flags=flags+(if include || on(opts,"typed") then 1024 else 1) } else ()
+  // Read .gitignore, .ignore and .rgignore, including parent rules.
+  // An explicit positive glob can override a file rule, not an excluded directory.
+  if !on(opts,"no-ignore") then {
+    flags = flags+2+64
+    if !on(opts,"no-ignore-parent") then { flags=flags+16384 } else ()
+    if include then { flags=flags+2048 } else ()
+  } else ()
+  if on(opts,"no-ignore-vcs") then { flags=flags+256 } else ()
+  if on(opts,"L") then { flags=flags+512 } else ()
+  if on(opts,"one-file-system") then { flags=flags+32768 } else ()
+  if on(opts,"sort") then { flags=flags+32 } else ()
+  // A size limit filters by metadata before a worker opens a walked file.
+  let limit = if map_has(opts,"max-filesize") then map_get(opts,"max-filesize") else usize_max()
+  if limit!=usize_max() then { flags=flags+4 } else ()
+  if !on(opts,"files") then { flags=flags+8 } else ()
+  let depth = if map_has(opts,"d") then map_get(opts,"d") else usize_max()
+  if depth<65535 then { flags=flags+(depth+1)*65536 } else ()
+  // Explicit positive globs are file selection overrides. A negative
+  // glob by itself only removes entries from the type-selected set.
+  let types = if include then word_map() else args.types
+  Walk(flags,map_get(opts,"j"),depth,limit,args.globs,types,include,!include && on(opts,"typed"),on(opts,"glob-case-insensitive"))
+}
+
+fn strip_dot(path:Bytes)->Bytes =
+  if starts_with(path,0,"./") then path[2..path.len] else path
+
+// Freeze simple type and glob filters as (mode, glob, NUL) so workers
+// never share a mutable table. Modes 1 and 2 include and exclude a type,
+// 3 and 4 include a glob, and 5 and 6 exclude one. The even glob modes
+// fold ASCII case. Patterns with directory components or character
+// classes keep using the full path matcher.
+pub type Rules = {simple:Bool,bytes:Bytes,typed:Bool,include:Bool}
+
+fn simple_name(glob:Bytes)->Bool !{} =
+  glob.len>0 && find_any(glob,0,"?[\\/")==glob.len
+
+pub fn name_rules(w:Walk)->Rules = {
+  let fallback = Rules(false,"",false,false)
+  if map_len(w.types)==0 && map_len(w.globs)==0 then { return Rules(true,"",false,false) } else ()
+  let dst = buffer()
+  for i in 0..map_len(w.types) {
+    let glob = map_key(w.types,i)
+    if !simple_name(glob) then { return fallback } else ()
+    buf_push(dst,narrow(map_get(w.types,glob)))
+    buf_append(dst,glob)
+    buf_push(dst,0)
+  }
+  for i in 0..map_len(w.globs) {
+    let spec = map_key(w.globs,i)
+    let negative = spec[0]==33
+    let glob = spec[if negative then 1 else 0..spec.len]
+    if !simple_name(glob) then { return fallback } else ()
+    let mode = if negative then 5 else 3
+    buf_push(dst,narrow(if w.fold || map_get(w.globs,spec)==2 then mode+1 else mode))
+    buf_append(dst,glob)
+    buf_push(dst,0)
+  }
+  Rules(true,buf_take_bytes(dst),w.typed,w.include)
+}
+
+fn same(a b:Bytes,fold:Bool)->Bool !{} = if fold then ascii_eq(a,b) else a==b
+
+// Match both ends, then find the remaining literal parts in order
+// between them. No two parts may consume the same bytes.
+fn name_matches(glob name:Bytes,fold:Bool)->Bool !{} = {
+  let star = find_byte(glob,0,42)
+  if star==glob.len then { return same(glob,name,fold) } else ()
+  let last = rfind_byte(glob,glob.len,42)
+  let tail = glob[last+1..glob.len]
+  if name.len<star+tail.len || !same(glob[0..star],name[0..star],fold) ||
+      !same(tail,name[name.len-tail.len..name.len],fold) then { return false } else ()
+  let middle = name[star..name.len-tail.len]
+  let mut pos = 0
+  let mut i = star+1
+  while i<last decreases last-i {
+    let end = find_byte(glob,i,42)
+    if end>i then {
+      let part = glob[i..end]
+      let hit = if fold then find_ascii_fold(middle,pos,part) else find_bytes(middle,pos,part)
+      if hit==middle.len then { return false } else ()
+      pos = hit+part.len
+    } else ()
+    if end==last then { break } else ()
+    i = end+1
+  }
+  true
+}
+
+pub fn name_allowed(policy:Rules,name:Bytes,kind:usize)->Bool !{} = {
+  if kind!=1 && kind!=2 then { return true } else ()
+  let rules = policy.bytes
+  let directory = kind==2
+  let mut keep = directory || (!policy.include && !policy.typed)
+  let mut pos = 0
+  while pos<rules.len decreases rules.len-pos {
+    let end = find_byte(rules,pos+1,0)
+    let part = rules[pos+1..end]
+    let mode = rules[pos]
+    if (!directory || mode>=5) && name_matches(part,name,mode==4 || mode==6) then {
+      if directory || mode==2 then { return false } else ()
+      keep = mode<5
+    } else ()
+    pos = end+1
+  }
+  keep
+}
+
+// One * stays in its path component. A ** component tries zero components
+// first and consumes one more only when a later component fails.
+fn path_match(pat path:Bytes,fold:Bool)->Bool = {
+  let mut rest = if starts_with(pat,0,"/") then 1 else 0
+  let mut retry = 0
+  let mut wildcard = false
+  while retry<path.len decreases path.len-retry {
+    let mut i = rest
+    let mut pos = retry
+    while i<pat.len && pos<path.len decreases pat.len-i {
+      let end = find_byte(pat,i,47)
+      let part = pat[i..end]
+      i = if end==pat.len then end else end+1
+      if part=="**" then {
+        if end==pat.len then { return true } else ()
+        wildcard = true
+        rest = i
+        retry = pos
+      } else {
+        let boundary = find_byte(path,pos,47)
+        if !glob_test(part,path[pos..boundary],fold) then { break } else ()
+        pos = if boundary==path.len then boundary else boundary+1
+      }
+    }
+    if i==pat.len && pos==path.len then { return true } else ()
+    if !wildcard then { return false } else ()
+    let slash = find_byte(path,retry,47)
+    if slash==path.len then { return false } else ()
+    retry = slash+1
+  }
+  false
+}
+
+fn excluded_parent(tree:PathTree,id:usize,pat:Bytes,fold:Bool)->Bool = {
+  let mut i = tree_parent(tree,id)
+  while i!=0 decreases i {
+    let matched = if contains(pat,47) then path_match(pat,strip_dot(tree_path(tree,i)),fold)
+      else glob_test(pat,tree_name(tree,i),fold)
+    if matched then { return true } else ()
+    i = tree_parent(tree,i)
+  }
+  false
+}
+
+pub fn allowed(w:Walk,tree:PathTree,i:usize)->Bool = {
+  if tree_depth(tree,i)>w.depth then { return false } else ()
+  if w.limit!=usize_max() && tree_size(tree,i)>w.limit then { return false } else ()
+  let name = tree_name(tree,i)
+  if map_len(w.types)>0 then {
+    let mut matched_type = false
+    for k in 0..map_len(w.types) {
+      let pattern = map_key(w.types,k)
+      if glob_test(pattern,name,false) then {
+        if map_get(w.types,pattern)==2 then { return false } else ()
+        matched_type = true
+      } else ()
+    }
+    if w.typed && !matched_type then { return false } else ()
+  } else ()
+  if map_len(w.globs)==0 then { return true } else ()
+  let path = strip_dot(tree_path(tree,i))
+  let mut keep = !w.include
+  for j in 0..map_len(w.globs) {
+    let spec = map_key(w.globs,j)
+    let negative = spec[0]==33
+    let start = if negative then 1 else 0
+    let pat = spec[start..spec.len]
+    let fold = w.fold || map_get(w.globs,spec)==2
+    if negative && excluded_parent(tree,i,pat,fold) then { return false } else ()
+    let matched = if contains(pat,47) then path_match(pat,path,fold) else glob_test(pat,name,fold)
+    if matched then { keep=!negative } else ()
+  }
+  keep
+}
+
+pub type Ignored = {policy:usize,extra:Bytes}
+
+pub fn ignore_rules(args:Args)->Result[Ignored,Bytes] = {
+  let opts=args.flags
+  let mut policy=0
+  if on(opts,"no-ignore-dot") then { policy=policy+1 } else ()
+  if on(opts,"no-ignore-exclude") then { policy=policy+2 } else ()
+  if on(opts,"no-require-git") then { policy=policy+4 } else ()
+  if on(opts,"ignore-file-case-insensitive") then { policy=policy+8 } else ()
+  if map_len(args.ignores)==0 || on(opts,"no-ignore-files") then { return Ok(Ignored(policy,"")) } else ()
+  let rules=buffer()
+  for i in 0..map_len(args.ignores) {
+    match read(map_key(args.ignores,i)) {
+      Err(e) => { return Err(join_bytes(e.path,join_bytes(": ",error_text(e.code)))) },
+      Ok(data) => {
+        buf_append(rules,data)
+        buf_push(rules,10)
+      }
+    }
+  }
+  Ok(Ignored(policy,buf_take_bytes(rules)))
+}

@@ -28,8 +28,103 @@ fn prelude(mut self:Compiler)->Unit = {
  provide("usize","usize,usize","mul div rem")
  provide("Unit","usize","print_num")
  provide("Unit","Bytes","print_line print_bytes")
+ provide("ByteVec","","byte_vec")
+ provide("usize","ByteVec","vec_len")
+ provide("Unit","mut ByteVec,u8","vec_push")
+ provide("Unit","mut ByteVec,Bytes","vec_extend")
+ provide("Unit","mut ByteVec","vec_clear")
+ provide("Bytes","ByteVec","vec_bytes")
+ provide("ByteView","ByteVec","vec_view")
+ provide("Bytes","ByteView","view_bytes")
+ provide("Unit","ByteView","print_view")
  provide("usize","Bytes","utf8_error")
  provide("Unit","Bytes,usize","report_error")
+ provide("usize","","argc monotonic_ms usize_max")
+ provide("usize","","unix_seconds")
+ provide("Bytes","Bytes","real_path")
+ provide("usize","Bytes,Words","stat_path")
+ provide("FileMapping","Bytes","try_mapping")
+ provide("usize","FileMapping","mapping_error")
+ provide("Bytes","FileMapping","mapping_bytes")
+ provide("Input","Bytes","open_input")
+ provide("Unit","Input,Bytes","input_reopen")
+ provide("usize","Input","input_error")
+ provide("Bytes","Input,usize","input_chunk")
+ provide("Unit","Input","input_close")
+ provide("Bytes","usize","arg number_text error_text stdin_chunk")
+ provide("Bytes","Bytes","read_file map_file unpack")
+ provide("usize","Buffer,Bytes","read_into")
+ provide("Bytes","Bytes,usize","read_prefix")
+ provide("Unit","Bytes","err_line err_bytes")
+ provide("Unit","usize","write_num")
+ provide("Unit","u8","write_byte")
+ provide("u8","usize","narrow")
+ provide("usize","Bytes,usize,u8","find_byte rfind_byte")
+ provide("usize","Bytes,u8","count_byte")
+ provide("usize","Bytes,usize,Bytes","find_bytes find_any skip_any")
+ provide("Bool","Bytes,Bytes","ascii_eq")
+ provide("usize","Bytes,Bytes","compare_bytes")
+ provide("Bytes","Bytes,Bytes","join_bytes")
+ provide("usize","Bytes","parse_num")
+ provide("f64","usize","real")
+ provide("usize","f64","real_uint real_lo real_hi")
+ provide("Bool","f64","real_fits real_finite")
+ provide("f64","f64","real_trunc")
+ provide("f64","f64,f64","real_pow real_rem")
+ provide("f64","usize,usize","real_bits")
+ provide("f64","Bytes","parse_real")
+ provide("usize","Bytes","real_end")
+ provide("Bytes","f64","real_text")
+ provide("Bytes","f64,Bytes,usize","real_format")
+ provide("Bool","","pcre_available")
+ provide("Bool","Bytes","is_ascii")
+ provide("usize","Bytes,usize","find_non_ascii")
+ provide("usize","Bytes,usize,Bytes","find_ascii_fold")
+ provide("Pattern","Bytes,Bool","regex_compile pcre_compile pcre_bytes_compile")
+ provide("Bytes","Bytes,Bool","regex_error pcre_error pcre_bytes_error")
+ provide("Bool","Pattern,Bytes","regex_test")
+ provide("usize","Pattern,Bytes,usize","regex_start regex_end")
+ provide("usize","Pattern,Bytes,usize,usize","regex_capture_start regex_capture_end")
+ provide("Bool","Bytes,Bytes,Bool","glob_test")
+ provide("Buffer","","buffer")
+ provide("Unit","Buffer,u8","buf_push")
+ provide("Unit","Buffer,usize","buf_truncate")
+ provide("Unit","Buffer,Bytes","buf_append")
+ provide("Unit","Buffer","buf_clear buf_write")
+ provide("usize","Buffer","buf_size")
+ provide("Bytes","Buffer","buf_bytes buf_take_bytes")
+ provide("Words","usize","words")
+ provide("usize","Words","word_len word_pop")
+ provide("usize","Words,usize","word_get")
+ provide("Unit","Words,usize,usize","word_set")
+ provide("Unit","Words,usize","word_push word_truncate")
+ provide("Strings","","strings")
+ provide("Unit","Strings,usize,Bytes","text_set")
+ provide("Bytes","Strings,usize","text_get")
+ provide("Unit","Buffer,Strings,usize","text_append")
+ provide("usize","Strings,usize","text_length")
+ provide("WordMap","","word_map")
+ provide("usize","WordMap","map_len")
+ provide("usize","WordMap,Bytes","map_get")
+ provide("Bool","WordMap,Bytes","map_has")
+ provide("Unit","WordMap,Bytes,usize","map_put map_add")
+ provide("Bytes","WordMap,usize","map_key")
+ provide("PathTree","Bytes,usize,usize","scan_tree")
+ provide("PathTree","Bytes,usize,usize,usize","scan_tree_limited")
+ provide("PathTree","Bytes,usize,usize,usize,usize,Bytes","scan_tree_rules")
+ provide("usize","PathTree","tree_len")
+ provide("usize","PathTree,usize","tree_kind tree_parent tree_depth tree_error tree_size")
+ provide("usize","PathTree,usize","tree_blocks tree_dev tree_inode tree_links tree_mode")
+ provide("usize","PathTree,usize","tree_mtime tree_mtime_ns")
+ provide("Bytes","PathTree,usize","tree_path tree_name tree_bytes")
+ provide("Bool","","stdin_is_pipe stdout_is_tty")
+ provide("Unit","","flush_stdout")
+ provide("usize","","stdout_bytes")
+ provide("Bytes","Bytes","env_value")
+ provide("Bytes","","working_dir")
+ provide("Bool","PathTree,usize","tree_empty")
+ provide("usize","Bytes,usize,u8,u8","find_control skip_range")
+ provide("Bool","Pattern,Bytes,usize","regex_found")
  if compiler_mode() then {
   provide("Bool","self in Parser,Bytes","at ahead kind last_is")
   provide("Bool","self in Parser","line_break wrapped")
@@ -39,23 +134,34 @@ fn prelude(mut self:Compiler)->Unit = {
   provide("Unit","self mut Parser","advance")
   provide("Unit","self mut Parser,Bytes","leaf fail")
   provide("Unit","self mut Parser,Mark,Bytes","finish")
-  provide("usize","self in Compiler","root local_count")
-  provide("Bytes","self in Compiler,usize","tag text type_of")
-  provide("usize","self in Compiler,usize","arity")
+  provide("usize","self in Compiler","root local_count module_count record_limit")
+  provide("usize","self in Compiler,usize","number_of")
+  provide("Bytes","self in Compiler,usize","tag text type_of original local_name")
+  provide("usize","self in Compiler,usize","arity module_of module_root use_target source_start source_end")
+  provide("Bool","self in Compiler,usize","is_public")
+  provide("usize","self in Compiler,usize,Bytes,Bool","lookup")
+  provide("Unit","self mut Compiler,usize,Bytes,Bool,usize","add_binding")
+  provide("Unit","self mut Compiler,usize,usize","qualify note_number")
   provide("usize","self in Compiler,usize,usize","child")
   provide("Unit","self mut Compiler,usize,Bytes","note error_at")
-  provide("Unit","self mut Compiler,usize,Bytes,Bytes,Bytes,Bytes,Bytes,usize","problem")
+  provide("Unit","self mut Compiler,usize,usize,usize,Bytes,Bytes,Bytes,Bytes,Bytes,usize","problem")
   provide("Unit","self mut Compiler,usize,Bool","set_receiver")
   provide("Bool","self in Compiler,usize","uses_receiver")
   provide("Unit","self mut Compiler,Bytes,Bytes,Bool","declare")
   provide("Unit","self mut Compiler,Bytes","parameter write")
+  provide("Unit","self mut Compiler,Bytes","via")
+  provide("Unit","self mut Compiler","begin_reuse")
+  provide("Bytes","self in Compiler,usize","cached")
+  provide("Unit","self mut Compiler,usize","write_real")
   provide("Bytes","self in Compiler,Bytes","result_type local_type")
   provide("usize","self in Compiler,Bytes","arg_count")
   provide("Bytes","self in Compiler,Bytes,usize","arg_type")
   provide("Unit","self mut Compiler,Bytes,Bytes,Bool","push_local")
   provide("Unit","self mut Compiler,usize","rewind_locals")
   provide("Bool","self in Compiler,Bytes","writable has_self")
-  provide("Bool","self in Compiler","compiler_mode")
+  provide("Bool","self in Compiler","compiler_mode wasm_mode index_mode")
+  provide("Unit","self mut Compiler,usize","section specialize")
+  provide("usize","self in Compiler,usize","relative_id")
  } else ()
 }
 
@@ -64,14 +170,16 @@ fn need(mut self:Compiler,ok:Bool,id:usize,message:Bytes)->Unit =
 
 fn spelling(in self:Compiler,id index:usize)->Bytes = text(child(id,index))
 
-fn value_type(in self:Compiler,t:Bytes)->Bool = scalar(t) ||
- (compiler_mode() && (t=="Mark" || t=="Token")) || sum_id(t)!=0
+fn value_type(in self:Compiler,t:Bytes)->Bool = scalar(t) || resource(t) ||
+ (compiler_mode() && (t=="Mark" || t=="Token")) || (type_id(t)!=0 && callback_id(t)==0 && !owner_result(t))
 
 fn param_type(in self:Compiler,g:usize)->Bytes = {
  let mode=tag(g)
  let t=spelling(g,arity(g)-1)
- if mode=="values" && value_type(t) then t
+ if mode=="values" && (value_type(t) || callback_id(t)!=0) then t
  else if mode=="borrowed" && t=="u8" then "Bytes"
+ else if !compiler_mode() && (mode=="exclusive" || mode=="shared") && t=="ByteVec" then t
+ else if mode=="exclusive" && !compiler_mode() && value_type(t) && !resource(t) then t
  else if !compiler_mode() then ""
  else if mode=="shared" && t=="Parser" then "in Parser"
  else if mode=="exclusive" && t=="Parser" then "mut Parser"
@@ -82,6 +190,8 @@ fn param_type(in self:Compiler,g:usize)->Bytes = {
 
 fn register(mut self:Compiler,id:usize,result:Bytes,method:Bool)->Unit = {
  let name=text(id)
+ need(!parallel_fold(name) && name!="move",id,"reserved operation")
+ need(callback_id(name)==0,id,"duplicate callback type")
  need(result_type(name)=="",id,"duplicate function or primitive")
  declare(name,result,method)
 }
@@ -90,9 +200,13 @@ fn register(mut self:Compiler,id:usize,result:Bytes,method:Bool)->Unit = {
 // The second binds each name and checks its function body.
 fn inspect(mut self:Compiler,id:usize,header:Bool)->Unit = {
  let params=child(id,1)
- need(arity(id)==4 && tag(params)=="params",id,"generics and contracts cannot be compiled by this backend")
+ let annotated=arity(id)==5 && tag(child(id,3))=="effects"
+ need((arity(id)==4 || annotated) && tag(params)=="params",id,"generics and contracts cannot be compiled by this backend")
+ need(!annotated || !compiler_mode(),id,"effect declarations are unavailable in compiler mode")
  let result=spelling(id,2)
- need(result=="Unit" || value_type(result),child(id,2),"unsupported result type")
+ if wasm_mode() && host_type(result) then unavailable(child(id,2)) else ()
+ need(result=="Unit" || value_type(result) || (!compiler_mode() && (result=="ByteVec" || owner_result(result))),
+  child(id,2),"unsupported result type")
  // Ordinary Bytes parameters and borrowed slices share a runtime layout.
  // Only an explicit borrowed slice opts an entry point into reading stdin.
  if header && !compiler_mode() && spelling(id,0)=="main" && arity(params)>0 then {
@@ -105,19 +219,27 @@ fn inspect(mut self:Compiler,id:usize,header:Bool)->Unit = {
  for i in 0..arity(params) {
   let g=child(params,i)
   let t=param_type(g)
+  if wasm_mode() && host_type(t) then unavailable(child(g,arity(g)-1)) else ()
   need(t!="",g,"unsupported parameter type or mode")
   let count=arity(g)-1
-  if tag(g)=="exclusive" || tag(g)=="shared" then {
+  let slot=!compiler_mode() && tag(g)=="exclusive"
+  if slot then need(result=="Unit",g,"a writable parameter requires a Unit result")
+  else if compiler_mode() && (tag(g)=="exclusive" || tag(g)=="shared") then {
    contexts=contexts+count
    writes=writes || tag(g)=="exclusive"
    need(!writes || (contexts==1 && result=="Unit"),g,"expected a single mutable context and Unit result")
   } else ()
   for j in 0..count {
-   if header then parameter(t) else bind(child(g,j),t,false,i==0 && j==0)
+   if !header && callback_id(t)!=0 then callback_binding(child(g,j)) else ()
+   if header then parameter(t)
+   else bind(child(g,j),if t=="ByteVec" then "loan ByteVec" else t,slot,i==0 && j==0)
   }
  }
  if !header then {
-  check_body(child(id,3),result)
+  let body=child(id,arity(id)-1)
+  locate_exits(body,0,result)
+  check_body(body,result)
+  if !compiler_mode() then check_owners(body) else ()
   rewind_locals(0)
  } else ()
 }
@@ -148,20 +270,33 @@ fn entry_point(mut self:Compiler,id:usize)->Unit = if compiler_mode() then {
 
 fn compile(mut self:Compiler)->Unit = {
  prelude()
+ if module_count()>0 then resolve_modules() else ()
  let program=root()
+ collect_instances(program)
  let tokens=compiler_mode() && tag(child(program,0))=="tags"
  if tokens then variants(child(program,0)) else ()
  for pass in 0..2 {
+  let header=pass==0
   for i in (if tokens then 1 else 0)..arity(program) {
    let id=child(program,i)
    if tag(id)=="tags" then {
-    if pass==0 then sum_header(id) else ()
+    if header then sum_header(id) else ()
+   } else if tag(id)=="record" then {
+    if header then record_header(id) else ()
+   } else if tag(id)=="callback" then {
+    if header then callback_header(id) else ()
+   } else if tag(id)=="type_apply" then {
+    if header then instance_header(id) else ()
    } else {
     need(tag(id)=="function",id,"unsupported declaration")
-    inspect(id,pass==0)
+    if header || cached(id)=="" then inspect(id,header) else ()
    }
   }
-  if pass==0 then entry_point(program) else ()
+  if header then {
+   entry_point(program)
+   begin_reuse()
+  } else ()
  }
+ if !compiler_mode() then check_effects(program) else ()
  emit_program()
 }

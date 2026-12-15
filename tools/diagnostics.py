@@ -26,6 +26,10 @@ class Diagnostic(ValueError):
                 text += f" at body byte {d['body'][0]}"
             return text
         text = prefix + str(self)
+        if d.get("via"):
+            label = d["expected"] if d["code"] == "missing_effect" else d["actual"]
+            trace = " -> ".join(d["via"]) + (" -> ..." if d.get("via_truncated") else "")
+            return f"{text} {label} ({trace})"
         if "missing" in d:
             return f"{text} (missing {d['missing']})"
         if "actual" in d and "expected" in d:
@@ -51,8 +55,16 @@ def native(compiler, data, *flags):
             info = None
         if (isinstance(info, dict) and "category" in info and "message" in info
                 and isinstance(info.get("start"), int) and isinstance(info.get("end"), int)
-                and 0 <= info["start"] <= info["end"] <= len(data)):
-            raise Diagnostic(info)
+                and 0 <= info["start"] <= info["end"]):
+            # A dependency's offsets are relative to its own source. They can
+            # exceed the length of the entry file supplied on stdin.
+            if "--file" in flags and isinstance(info.get("file"), str):
+                info["file_span"] = [info["start"], info["end"]]
+                entry = Path(flags[flags.index("--file") + 1])
+                if info["end"] > len(data) and Path(info["file"]) != entry.resolve():
+                    raise Diagnostic(info)
+            if info["end"] <= len(data):
+                raise Diagnostic(info)
     raise ValueError(result.stderr.decode(errors="replace").strip() or f"slopc exited {result.returncode}")
 
 
@@ -88,25 +100,37 @@ def locate(info, file, before, data, anchor=None):
 
 def edit_error(error, program, candidate, name, fn, span, updated):
     """An isolated parse can relocate a syntax failure, never validate an edit."""
+    file = error.fields.get("file", program.file)
+    if "file" in error.fields and Path(file) != Path(program.file).resolve():
+        return error
     first, end = span
-    info = locate(error.fields, program.file, program.data, candidate, fn.start)
+    prefix = None
+    if "file" in error.fields and not program.modules:
+        # Keep the standalone Focus spelling when no imports need disambiguation.
+        prefix = f"{Path(file).relative_to(program.root)}."
+        file = program.file
+    info = locate(error.fields, file, program.data, candidate, fn.declaration_start)
+    if prefix:
+        for key in ("callee", "expected", "actual", "missing"):
+            if key in info:
+                info[key] = info[key].removeprefix(prefix)
     if info["category"] == "syntax" and info["start"] >= end and info["end"] > end:
         # A missing delimiter often puts the parser on the next declaration.
         # Only use its isolated diagnostic if it fails exactly at this EOF.
-        unit = candidate[fn.start:end]
+        unit = candidate[fn.declaration_start:end]
         try:
             native(program.compiler, unit, "--tree")
         except Diagnostic as local:
             d = local.fields
             if d["category"] == "syntax" and d["start"] == d["end"] == len(unit):
                 boundary = {**d, "start": end, "end": end, "original": info}
-                info = locate(boundary, program.file, program.data, candidate, fn.start)
+                info = locate(boundary, file, program.data, candidate, fn.declaration_start)
     lo, hi = info["start"], info["end"]
     if first <= lo <= hi <= end:
         info.update(function=name, body=[lo - first, hi - first])
     elif updated:
         for item in updated:
-            if item.kind == "function" and item.start <= lo <= hi <= item.end:
+            if item.kind == "function" and item.declaration_start <= lo <= hi <= item.end:
                 info["function"] = item.children[0].text(candidate)
                 break
     return Diagnostic(info)

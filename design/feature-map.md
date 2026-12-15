@@ -18,7 +18,7 @@ A thin command-line tool and an editor should ask the **same compiler** these qu
 
 ### How to get there
 
-1. **Start with existing tools.** Focus now lists direct callers. Add a way to list the syntax supported by the installed compiler and small runnable examples tied to real tests. A model should be able to find out whether a construct can run, only parses or belongs to the proof lab.
+1. **Start with existing tools.** Focus now lists direct callers in the selected file and shows relevant public types and signatures from imports. Add a way to list the syntax supported by the installed compiler and small runnable examples tied to real tests. A model should be able to find out whether a construct can run, only parses or belongs to the proof lab.
 2. **Make ordinary edits predictable.** Preserve comments and file positions. A formatter should produce the same output on a second pass. Renaming a local must leave unrelated names and strings untouched. Offer a diff before writing.
 3. **Share a checked representation.** Resolve names, types, implicit arguments and effects once. Give each use a source location. Let the emitter, proof exporter and editor consume that decision. A syntax-only view should label unresolved references.
 4. **Port Focus a piece at a time.** Start with read-only queries over immutable inputs. Compare against the [Python tool](../tools/focus.py) on every compiler function. Then port replacement validation. Retain tests for changed dependencies, repeated text, stale revisions and edits that escape the requested scope.
@@ -42,10 +42,10 @@ A thin command-line tool and an editor should ask the **same compiler** these qu
 
 ### Decisions to make before these features meet
 
-- **What does a short name mean?** Constructor names are currently global. Before introducing a prelude `Ok`, settle qualification and imports so an existing `Ok` in `Reply` cannot silently change meaning. Preserve explicit full-arity calls and require both sides to opt into `self`.
-- **What keeps bytes alive?** Today's runtime keeps source storage alive for the whole compilation. Once buffers can grow and be freed, every view needs a clear lifetime rule. Start with offsets into an immutable source owner. Keep borrowed values out of stored records and out of suspended tasks.
+- **What does a short name mean?** [Local modules](../bootstrap/README.md#local-modules) bring constructors into scope with their type and reject import conflicts. Before introducing a prelude `Ok`, decide how to qualify competing constructors so an existing `Ok` in `Reply` cannot silently change meaning. Preserve explicit full-arity calls and require both sides to opt into `self`.
+- **What keeps bytes alive?** Today's runtime keeps source storage alive for the whole compilation. A [byte view](../bootstrap/README.md#storage-and-borrowing) protects its owner until the end of the block. Extend this rule to general containers. Keep borrowed values out of stored records and out of suspended tasks.
 - **What does a record promise?** Use nominal types for identities and checked invariants. Introduce structural compatibility only for read-only requirements. Field order in a larger record must not imply a compatible C layout.
-- **When can the optimizer trust a claim?** The native subset checks arithmetic at runtime. The [proof target](verification.md) rejects unproved direct operations. Keep the distinction visible during migration. Only a proved claim with valid dependencies can justify removing a runtime check.
+- **When can the optimizer trust a claim?** The native subset checks arithmetic at runtime with [specific proved exceptions](../bootstrap/README.md#runtime-checks). The [proof target](verification.md) rejects unproved direct operations. Keep the distinction visible during migration. Only a proved claim with valid dependencies can justify removing a runtime check.
 - **How much machinery runs by default?** A byte scanner should link without a scheduler, garbage collector, package service or solver. Work requiring those services must be visible in the build or the program.
 
 ### Three projects that test the design
@@ -70,7 +70,7 @@ Distribution, live upgrades and transparent remote calls need their own failure 
 ## What can wait
 
 - **After ordinary generics and closures.** Higher-kinded abstractions, indexed types, generalized computation builders, active patterns, units of measure and guaranteed tail calls. First demonstrate an application that simpler code handles poorly.
-- **After measuring real programs.** Incremental compilation, a persistent language server, an alternate native backend, vector intrinsics and automatic specialization heuristics. Start with the C11 backend and prove cache results agree with clean builds.
+- **After measuring real programs.** Incremental compilation beyond [compiler sessions](../bootstrap/README.md#compiler-edit-sessions), a persistent language server, an alternate native backend, vector intrinsics and automatic specialization heuristics. Start with the C11 backend and check cache results against clean builds.
 - **After local tooling works.** A package registry, distributed runtime and a cross-language edition of Focus. Each is useful on its own, and none should hold up reliable local editing.
 
 ## Where the ideas came from

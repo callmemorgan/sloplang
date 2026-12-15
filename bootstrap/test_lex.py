@@ -1,5 +1,7 @@
 import json
+from itertools import product
 from pathlib import Path
+import re
 import subprocess
 import sys
 import unittest
@@ -57,6 +59,34 @@ class TokenizerTests(unittest.TestCase):
                           ("Integer", "0123"), ("Keyword", "if"),
                           ("Name", "iffy"), ("Keyword", "out")])
         self.assertEqual(self.significant("x" * 20000), [("Name", "x" * 20000)])
+
+    def test_real_literals_and_boundaries(self):
+        self.assertEqual(self.significant("-0.50 01.20E+03 42e-7 3E4"),
+                         [("Operator", "-"), ("Real", "0.50"), ("Real", "01.20E+03"),
+                          ("Real", "42e-7"), ("Real", "3E4")])
+        self.assertEqual(self.significant(".5 1. 0..3 42.field 1.5..2.5"),
+                         [("Punct", "."), ("Integer", "5"), ("Integer", "1"), ("Punct", "."),
+                          ("Integer", "0"), ("Operator", ".."), ("Integer", "3"),
+                          ("Integer", "42"), ("Punct", "."), ("Name", "field"),
+                          ("Real", "1.5"), ("Operator", ".."), ("Real", "2.5")])
+        for base, kind in (("1", "Integer"), ("1.25", "Real")):
+            for suffix in ("e", "E+", "e-"):
+                with self.subTest(base=base, suffix=suffix):
+                    self.assertEqual(self.significant(base + suffix),
+                                     [(kind, base), ("Name", suffix[0])] +
+                                     [("Operator", sign) for sign in suffix[1:]])
+
+    def test_generated_real_tokens(self):
+        # Compare full token boundaries, including leftovers after a bad exponent.
+        words = ("".join(parts) for parts in product(
+            ("0", "003", "1.", ".5", "1.25", "0..3"), ("", "e", "E"),
+            ("", "+", "-", "+-"), ("", "0", "032", "x", ".1")))
+        source = " ".join(words)
+        reference = re.compile(
+            r"(?P<Real>[0-9]+(?:\.[0-9]+(?:[eE][+-]?[0-9]+)?|[eE][+-]?[0-9]+))"
+            r"|(?P<Integer>[0-9]+)|(?P<Name>[A-Za-z][A-Za-z0-9]*)|(?P<Operator>\.\.|[-+])|(?P<Punct>\.)")
+        expected = [(m.lastgroup, m.group()) for m in reference.finditer(source)]
+        self.assertEqual(self.significant(source), expected)
 
     def test_longest_operator_wins(self):
         ops = "==> == = => -> ! != <= < >= > && || |> | +? +% +| -? -% -| *? *% *| + - * / % ? .."

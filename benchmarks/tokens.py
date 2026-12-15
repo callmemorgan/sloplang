@@ -10,7 +10,6 @@ from .encodings import counters
 
 ROOT = Path(__file__).resolve().parent.parent
 SCALARS = ("advance", "gap", "mid", "transfer")
-RUNTIME = ("runtime.h", "input.h", "parser_runtime.h", "compiler_runtime.h", "compile_driver.c")
 
 
 def git(*args):
@@ -19,13 +18,20 @@ def git(*args):
 
 def inputs(commit=None):
     compiler = sorted((ROOT / "compiler").glob("*.slop"))
+    support = ROOT / "bootstrap"
+    # All native headers plus the compiler driver. The other two .c files
+    # are standalone lexer and parser test drivers.
+    runtime = sorted(support.glob("*.h")) + [support / "compile_driver.c"]
     if commit:
-        tree = git("ls-tree", "-r", "--name-only", commit, "--", "compiler")
-        compiler = [ROOT / p for p in tree.decode().splitlines() if p.endswith(".slop")]
+        tree = git("ls-tree", "-r", "--name-only", commit, "--", "compiler", "bootstrap")
+        paths = tree.decode().splitlines()
+        compiler = [ROOT / p for p in paths if p.startswith("compiler/") and p.endswith(".slop")]
+        runtime = [ROOT / p for p in paths if p == "bootstrap/compile_driver.c" or
+                   (p.startswith("bootstrap/") and p.count("/") == 1 and p.endswith(".h"))]
     return {
         "Slop compiler": compiler,
         "Python compiler": [ROOT / "benchmarks/python/slopc.py"],
-        "Native C support": [ROOT / "bootstrap" / f for f in RUNTIME],
+        "Native C support": runtime,
         "Slop with contracts": [ROOT / f"examples/{n}.slop" for n in SCALARS],
         "Python with contracts": [ROOT / f"benchmarks/verified_python/{n}.py" for n in SCALARS],
     }

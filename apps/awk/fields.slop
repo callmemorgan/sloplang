@@ -1,0 +1,146 @@
+// Slice the original record. A plain separator preserves empty fields, while
+// a single space means runs of horizontal whitespace with trimmed ends.
+pub type Separator = {spaces:Bool,one:Bool,c:u8,many:Bool,re:Pattern}
+
+pub fn separator(s:Bytes)->Separator =
+ Separator(s==" ",s.len==1,if s.len==1 then s[0] else narrow(0),
+  s.len>1,regex_compile(if s.len>1 then s else "",false))
+
+pub fn skip_space(s:Bytes,start:usize)->usize = {
+ let mut pos=start
+ while pos<s.len && (s[pos]==32 || s[pos]==9) decreases s.len-pos { pos=pos+1 }
+ pos
+}
+
+pub fn space_end(s:Bytes,start:usize)->usize = find_any(s,start," \t")
+
+pub fn plain_field(s:Bytes,spaces:Bool,c:u8,n:usize)->Bytes = {
+ if n==0 then { return s } else ()
+ let mut pos=0
+ for i in 1..n {
+  pos=if spaces then space_end(s,skip_space(s,pos)) else find_byte(s,pos,c)
+  if pos==s.len then { return "" } else ()
+  pos=pos+1
+ }
+ if spaces then { pos=skip_space(s,pos) } else ()
+ let stop=if spaces then space_end(s,pos) else find_byte(s,pos,c)
+ s[pos..stop]
+}
+
+type Delimiter = {start:usize,end:usize}
+
+// Only nonempty matches split fields. For example, "x*" may match at
+// every character but must split "axxb" into "a" and "b" only.
+fn next_separator(s:Bytes,re:Pattern,start:usize)->Delimiter = {
+ let mut i=start
+ while i<s.len decreases s.len-i {
+  let begin=regex_start(re,s,i)
+  if begin==s.len then { break } else ()
+  let end=regex_end(re,s,i)
+  if begin<end then { return Delimiter(begin,end) } else ()
+  i=begin+1
+ }
+ Delimiter(s.len,s.len)
+}
+
+pub fn field(s:Bytes,fs:Separator,n:usize)->Bytes = {
+ if fs.one then { return plain_field(s,fs.spaces,fs.c,n) } else ()
+ if n==0 then { return s } else ()
+ if !fs.many then { return if n<=s.len then s[n-1..n] else "" } else ()
+ let mut pos=0
+ for i in 1..n {
+  let end=next_separator(s,fs.re,pos).end
+  if end==s.len then { return "" } else ()
+  pos=end
+ }
+ s[pos..next_separator(s,fs.re,pos).start]
+}
+
+// A cursor visits an entire record once for split and field mutation.
+// A cursor at len may still yield one trailing empty field. len+1 is done.
+pub type Cell = {text:Bytes,next:usize}
+
+pub fn first_cell(s:Bytes,fs:Separator)->usize = {
+ let start=if fs.spaces then skip_space(s,0) else 0
+ if start==s.len then s.len+1 else start
+}
+
+pub fn cell(s:Bytes,fs:Separator,start:usize)->Cell = {
+ if fs.spaces then {
+  let end=space_end(s,start)
+  let next=skip_space(s,end)
+  return Cell(s[start..end],if next==s.len then next+1 else next)
+ } else ()
+ if fs.one then {
+  let end=find_byte(s,start,fs.c)
+  return Cell(s[start..end],end+1)
+ } else ()
+ if fs.many then {
+  let d=next_separator(s,fs.re,start)
+  return Cell(s[start..d.start],if d.start==s.len then s.len+1 else d.end)
+ } else ()
+ Cell(s[start..start+1],if start+1==s.len then s.len+1 else start+1)
+}
+
+pub fn field_count(s:Bytes,fs:Separator)->usize = {
+ if !fs.one && !fs.many then { return s.len } else ()
+ let mut n=0
+ let mut i=first_cell(s,fs)
+ while i<=s.len decreases s.len+1-i {
+  i=cell(s,fs,i).next
+  n=n+1
+ }
+ n
+}
+
+pub fn last_field(s:Bytes,fs:Separator)->Bytes = {
+ if fs.many then { return field(s,fs,field_count(s,fs)) } else ()
+ if !fs.one then { return if s.len==0 then "" else s[s.len-1..s.len] } else ()
+ if !fs.spaces then {
+  let i=rfind_byte(s,s.len,fs.c)
+  return if i==s.len then s else s[i+1..s.len]
+ } else ()
+ let mut end=s.len
+ while end>0 && (s[end-1]==32 || s[end-1]==9) decreases end { end=end-1 }
+ // With zero fields, $NF denotes $0, including a whitespace-only record.
+ if end==0 then { return s } else ()
+ let mut start=end
+ while start>0 && s[start-1]!=32 && s[start-1]!=9 decreases start { start=start-1 }
+ s[start..end]
+}
+
+// For a simple delimiter and two ascending field numbers, the prefix
+// needed to locate the first field also starts the search for the next.
+pub type Pair = {first:Bytes,second:Bytes}
+
+pub fn pair(s:Bytes,spaces:Bool,c:u8,low high:usize)->Pair = {
+ let mut start=0
+ if !spaces then {
+  for i in 1..low {
+   let stop=find_byte(s,start,c)
+   if stop==s.len then { return Pair("","") } else ()
+   start=stop+1
+  }
+  let mut end=find_byte(s,start,c)
+  let first=s[start..end]
+  for i in low..high {
+   if end==s.len then { return Pair(first,"") } else ()
+   start=end+1
+   end=find_byte(s,start,c)
+  }
+  return Pair(first,s[start..end])
+ } else ()
+ for i in 1..low {
+  start=space_end(s,skip_space(s,start))
+  if start==s.len then { return Pair("","") } else ()
+ }
+ start=skip_space(s,start)
+ let mut end=space_end(s,start)
+ let first=s[start..end]
+ for i in low..high {
+  if end==s.len then { return Pair(first,"") } else ()
+  start=skip_space(s,end)
+  end=space_end(s,start)
+ }
+ Pair(first,s[start..end])
+}

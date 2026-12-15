@@ -4,9 +4,11 @@
 
 The [compiler](../compiler/) runs the same passes for normal programs and for itself. Passing `--compiler` enables the runtime primitives for working with tokens, syntax trees, symbols and output buffers. It selects the compiler entry points instead of the usual program's `main`. Use this mode for the trusted compiler sources.
 
-On a fresh tree, [Python and Lark](compiler.py) translate a [pinned intermediate compiler](bridge/v2.slop) to C. The bridge understands tagged unions and declares the runtime helpers used by today's compiler, while still using the original [seed grammar](seed.lark).
+On a fresh tree, [Python and Lark](compiler.py) translate a [pinned intermediate compiler](bridge/v3.slop) to C. The bridge understands tagged unions, records and `pub`. It declares the runtime helpers used by today's compiler and stays within the [seed grammar](seed.lark).
 
-An existing compiler gets a tiny test program first. Only the known failures on a second `type` (`d2a9950`) or the compiler-only `problem` primitive (`de60cbf`) trigger the [v2 bridge](bridge/README.md). The build checks the source digest with `sha256sum` or `shasum` and builds the bridge without Python. A current compiler takes the direct native path. Errors in the live source fail the build.
+The Makefile runs `python3 -m bootstrap.compiler --headers` and compiles the result with `-Ibootstrap -pthread`, linking with `-lm`. Omit `--headers` to get a self-contained C file. Both builds must produce identical C for the live compiler.
+
+An existing compiler gets a tiny test program first. Only the known failures on a record declaration or missing compiler primitives in that probe trigger the [v3 bridge](bridge/README.md). The build checks the source digest with `sha256sum` or `shasum` and builds the bridge without Python. A current compiler takes the direct native path. Errors in the live source fail the build.
 
 The native rebuild has three steps.
 
@@ -14,15 +16,17 @@ The native rebuild has three steps.
 2. The candidate emits `build/stage2.c`. Once compiled, that version emits `build/stage3.c` from the same input.
 3. The build compares those C files byte for byte, compiles the third stage and installs it as `build/slopc`. It also reports whether the native binaries match. Binary identity can depend on the toolchain.
 
-From the repo root, run `make check` to seed if needed, rebuild natively and exercise five example programs and the outline tool. `make selfhost` requires an existing compiler and never uses Python. To start with a compatible compiler on a fresh tree use `make check SLOPC=/absolute/path/to/slopc`. For a binary from before `self` and `for`, run `make bootstrap` once to upgrade from Python. `make test` includes the Python tests.
+From the repo root on Linux, run `make check` to seed if needed, rebuild natively and exercise nine example programs and the outline tool. `make selfhost` requires an existing compiler and never uses Python. To start with a compatible compiler on a fresh tree use `make check SLOPC=/absolute/path/to/slopc`. For a binary from before `self` and `for`, run `make bootstrap` once to upgrade from Python. `make test` includes the Python tests.
 
 The [regression tests](test_compiler.py) change the tokenizer and C generator in temporary copies and check that the rebuilt compiler picks up each change. They also check evaluation order, invalid inputs, arithmetic failures and the runtime signatures. With `patch` installed, the suite reconstructs the previous compiler source and tests the native upgrade, including a damaged bridge and a failed rebuild.
 
+Across eleven runs spanning earlier checkpoints and the current compiler, Slop rebuilt without Python and matched the clean build's final C output and native binary on the test machine. ARM64 and 64-bit RISC-V smoke tests used static musl cross-builds with Zig under QEMU user-mode emulation. On both targets, Slop regenerated its own C identically, the nine examples and outline passed, and a smoke test for each of the five CLI apps passed. Speed measurements apply only to native Linux x86-64.
+
 ## Standard input
 
-Only an explicit `fn main(in src:[u8])` opts into reading stdin. Both that form and `fn main()` can return `Unit` or `usize`. The [input driver](program_input.h) reads raw bytes, including NUL, through EOF up to a default limit of 16 MiB inclusive. The input buffer stays alive throughout the call to `main`. A read error or oversized input exits with status 2 before `main` starts.
+Only an explicit `fn main(in src:[u8])` opts into reading stdin **automatically**. Both that form and `fn main()` can return `Unit` or `usize`. The [input driver](program_input.h) reads raw bytes, including NUL, through EOF up to a default limit of 16 MiB inclusive. The input buffer stays alive throughout the call to `main`. A read error or oversized input exits with status 2 before `main` starts.
 
-Change the limit at compile time with a flag such as `-DSLOP_STDIN_LIMIT=4096`. For example, run `make run FILE=examples/wc.slop CPPFLAGS=-DSLOP_STDIN_LIMIT=4096 < examples/reply.slop`. The limit applies to the input of ordinary programs. The compiler still reads its source independently.
+Change the limit at compile time with a flag such as `-DSLOP_STDIN_LIMIT=4096`. For example, run `make run FILE=examples/wc.slop CPPFLAGS=-DSLOP_STDIN_LIMIT=4096 < examples/reply.slop`. The limit applies to automatic input. The compiler still reads its source independently.
 
 - `print_bytes(Bytes)->Unit` writes bytes without a trailing newline.
 - `utf8_error(Bytes)->usize` returns the first invalid byte offset or the input length when valid.
@@ -30,17 +34,106 @@ Change the limit at compile time with a flag such as `-DSLOP_STDIN_LIMIT=4096`. 
 
 `make build/slop-outline` builds [the outline command](../tools/outline.slop) with the [unmodified tokenizer](../compiler/tokenizer.slop). Both are ordinary Slop source. The launcher `./slop outline` runs the installed executable. Use `make outline` to rebuild and run with new compiler flags.
 
+## Streams, files and workers
+
+To read [a stream](stream.h), use `open_input(path)`, `input_chunk(cursor,65536)`, `input_error(cursor)`, `input_close(cursor)` and `input_reopen(cursor,path)`. Passing `"-"` borrows stdin. Reads return empty after EOF or an error, so check `input_error`. Copies of `Input` share a single cursor. Leaving the `scratch` block that owns a cursor closes its files automatically.
+
+Native programs can switch between `stdin_chunk`, `input_chunk` on a borrowed stdin cursor, `read_into` and whole-input reads without losing data. `stdin_chunk` fills the requested size up to 65,536 bytes unless it hits EOF first. `input_chunk` can return a short read while the writer is still open. Once one reader sees EOF, other standard-input readers return empty so terminal users do not have to press Ctrl-D twice. Whole-input reads stay buffered.
+
+On 32-bit Linux with GCC or Clang, the runtime asks for 64-bit file offsets and time values by default. That lets it inspect files dated after 2038 before clamping timestamps to the target `usize` range. Large-file handling still depends on target size limits.
+
+[std.io](../std/io.slop) wraps file errors in `Result`. Keep regular files unchanged while a mapping from `mapped` is in use. Reading in chunks alone does not guarantee bounded memory. Release temporary allocations as you go.
+
+`stdout_is_tty()` tests whether the output goes to a terminal, and `flush_stdout()` makes buffered output available. Use `input_chunk` for a pipe when you need short reads before EOF, since `stdin_chunk` can wait for the full request.
+
+`env_value("NAME")` needs `env` and `alloc`. It returns raw bytes, or an empty value if the name is missing, empty or invalid. Never print private settings.
+
+[`std.regex.pattern`](../std/regex.slop), [`std.pcre.perl_pattern` and `std.pcre.byte_pattern`](../std/pcre.slop) return `Result[Pattern,Bytes]`. The last two need native PCRE2. [`std.encoding`](../std/encoding.slop) decodes UTF-8, UTF-16 and Windows-1252, with Latin-1 names selecting Windows-1252.
+
+[File folds](../compiler/parallel.slop) can share immutable context and call a named visitor. `scan_tree_if` uses pure predicates on file name and kind. `walk_files` can filter files before reading, cap file size and insert separators between nonempty groups. The explicit root path is never filtered.
+
+A file worker has its own temporary storage. It can write output, unpack data and build an owned `ByteVec` with local helpers. Shared collection mutation, arbitrary I/O, environment access and nested workers stay unavailable.
+
+[`probe_files(root,flags,jobs,ctx,enough,visit)`](../bootstrap/test_probe_files.py) works like `sum_files`. For files larger than 64 KiB, it first calls the pure predicate `enough(ctx,prefix,size)` with immutable context, the opening 65,536 bytes and the file size at open. If the predicate returns true, the visitor receives only that prefix. Otherwise, reading continues on the same file descriptor before calling the visitor. Smaller files pass their full contents straight to the visitor.
+
+[`sum_chunks(data,10,0,level,locate)`](../examples/log_offsets.slop) returns a checked `usize` sum across consecutive chunks of `data`. Each chunk ends at the first separator at or beyond 256 KiB, including that byte, or at the end of the data. Empty input returns zero without calling the visitor. The named visitor `fn locate(level block:Bytes,base:usize)->usize` receives the immutable shared context, a whole-record chunk and its absolute starting byte offset. Output from callbacks is printed in input order.
+
+Using [`sum_chunks`](chunks.h) requires `alloc` and `parallel` plus the visitor's effects, with the same visitor restrictions as `sum_files`. A job count of zero chooses up to eight workers. One stays serial. The worker count is capped at 32. Large records or output groups can still need significant memory. [`grep`](../apps/grep/search.slop) uses `sum_chunks` for independent records in large mapped files and falls back for queries that need context across records.
+
+## Storage and borrowing
+
+`in data:ByteVec` lets a helper read the named owner. With `mut data:ByteVec` a helper can grow it exclusively and must return `Unit`. Never move a loan or hold a view during mutation. [Slop checks this](../compiler/ownership.slop) across the entire call, including an implicit `self` and nested later arguments. See the [hex decoder](../examples/unhex.slop) for an owned result and cleanup on `?`.
+
+Shared `Buffer`, `Words`, `WordMap` and `Strings` values last for the current `scratch` block or the process lifetime. Map keys are copied into the map's lifetime. A `scratch { ... }` block frees temporary bytes, snapshots, file mappings and collections, including those allocated in helper functions. Patterns and directory snapshots still keep process lifetime.
+
+The checker rejects assignments or arguments that store temporary data outside the block. Only primitive scalars and owner transfers can cross the boundary. Inside `scratch`, `?` is limited to primitive errors. A fatal trap ends the process.
+
+## Local modules
+
+Running the following command loads [the tokenizer](../compiler/tokenizer.slop) through `use compiler.tokenizer.{Token,next_token}` in [the outline program](../tools/outline.slop).
+
+```sh
+build/slopc --file tools/outline.slop --root . > build/outline.c
+cc -std=c11 -O2 -Ibootstrap -pthread build/outline.c -lm -o build/outline
+build/outline < examples/reply.slop
+```
+
+The default root is the entry file's directory. Dotted paths start at that root and map to files ending in `.slop`. File mode requires POSIX regular files whose resolved paths stay inside the root. The [loader](modules.h) reads each resolved path once, rejects cycles and preserves the original bytes of every source. Only the entry file may declare `main`.
+
+Place `use` statements before declarations. Export names with `pub fn` and `pub type`. Importing a type includes its constructors. The [resolver](../compiler/modules.slop) rejects conflicting names and private types in public signatures. There are no wildcards, aliases or implicit reexports. Stdin compilation never follows imports. The compiler itself still builds from one combined source in `--compiler` mode.
+
+Use `--file PATH --overlay-stdin` to check a replacement for an existing entry file while reading its dependencies from disk. This leaves the files untouched. File diagnostics report the source path, a zero-based half-open byte range within that file, and one-based line and byte column. Add `--json` for structured output.
+
 ## Compiler boundary
 
-The Slop compiler reads one UTF-8 source unit from stdin and writes C11 on stdout. Compile the result with `-Ibootstrap` for the runtime headers. Source errors go to stderr with zero-based byte ranges and produce no partial C. The code generator accepts a smaller subset than the parser. Generic functions, records and proof contracts remain outside the native backend.
+The Slop compiler reads a UTF-8 source unit from stdin or a program via `--file`, and writes C11 on stdout. Compile the result with `-Ibootstrap` for the runtime headers. Source errors go to stderr with zero-based byte ranges and produce no partial C. The code generator accepts a smaller subset than the parser. Generic functions and proof contracts remain outside the native backend.
 
-Both ordinary programs and the compiler can declare tagged unions with one scalar payload per variant or no payload. The backend emits C11 structs with a tag and union, then switches on the tag. In ordinary code, `Token` is a user-defined union. Only `--compiler` mode reserves a leading `Token` with the private scanner representation (kind and end offset).
+[Records](../compiler/records.slop) are distinct by declaration. The compiler emits them as C value structs, placing each definition after the types of its fields. It rejects recursive layouts and uses a conservative host-size limit to catch oversized layouts. Target layout and available stack space still matter when using large records.
+
+Both ordinary programs and the compiler can declare tagged unions. A variant can hold one ordinary value, including a record or another finite sum, or none. The backend emits C11 structs with a tag and union, then switches on the tag. In ordinary code, `Token` is a user-defined union. Only `--compiler` mode reserves a leading `Token` with the private scanner representation (kind and end offset).
 
 Add `--json` to ordinary compilation, `--compiler` or `--tree` for structured source diagnostics on stderr. Success output stays the same. A diagnostic includes a category, code, message and a zero-based, half-open UTF-8 byte range (`start`, `end`). Type mismatches can include `expected`, `actual`, `callee` and `argument`, counting arguments as written from 1. An implicit receiver takes no argument number. Incomplete matches report the first missing case in declaration order.
 
-The current subset checks indices, arithmetic and `while` loop measures at runtime. [Counted loops](../design/language.md#counted-loops-and-receivers) need no explicit measure. Integer literals are limited to 0 through 4294967295 and `usize` operations use the target's `size_t`. The low eight bits of a `usize` entry point result become the exit status. See the [scalar lab](../design/lab.md) for the separate verification experiment.
+The low eight bits of a `usize` entry point result become the exit status. Generic `Result[T,E]`, callbacks, effects and owned buffers are available in ordinary programs. Compiler mode has a narrower language and extra trusted primitives. See the [native card](../design/card.md#native-compiler) for working syntax.
 
-`build/slopc --tree` parses stdin and emits each child before its parent, without type checking. Discard the stream if parsing fails. The [focus tool](../tools/focus.py) uses these byte ranges to show one function and direct signatures. It submits edits to the native compiler with the full source in memory.
+## Runtime checks
+
+The native subset checks indices, unsigned arithmetic and `while` loop measures at runtime, with two specific optimizations. [Counted loops](../design/language.md#counted-loops-and-receivers) need no explicit measure. Integer literals are limited to 0 through 4294967295 and `usize` operations use the target's `size_t`.
+
+- `make prove-bounds` checks [direct indexing](../compiler/bounds.slop) in selected immutable counted ranges and simple guards, including `i<s.len` and its `>=` complement in `if` conditions and short-circuit expressions.
+- `make prove-successor` checks [`i+1` and `1+i`](../compiler/successor.slop) with the literal spelled exactly `1` and a counted index. The loop guard places the index below a `usize` upper bound.
+
+These independent Z3 jobs check both 32-bit and 64-bit widths. They assume correct syntax metadata, immutability, scopes, storage lifetime and faithful lowering. Generated C, the runtime and the rest of the compiler remain unproved. Native builds need no solver. Compile with `-DSLOP_KEEP_CHECKS` to retain runtime checks for comparison. The [scalar lab](../design/lab.md) verifies separate programs.
+
+## Floating point
+
+In ordinary Slop programs, `1.25`, `5e-3` and `-0.0` have binary64 type `f64`. Real literals round once and compile to exact hexadecimal C constants. Nonfinite literals are rejected. Write `real(1)+0.5` to convert explicitly.
+
+`parse_real("12.5ms")` parses the longest numeric prefix and returns zero when none is present. `real_end` reports where parsing stopped. Guard conversions with `real_fits` before calling `real_uint`, which requires a finite, nonnegative input whose truncated value fits. Division and `real_rem` check for zero. [Floating-point arithmetic](real.h) is outside the proof lab.
+
+## WebAssembly
+
+Run `./slop wasm tools/outline.slop --root . -o build/outline.wasm` with Python and Zig on PATH, or set `ZIG` to the executable path. The [wrapper](../tools/wasm.py) builds a `wasm32-wasi` command for a WASI Preview 1 runtime with 32-bit `usize`. Unsupported services, including host files, parallel traversal, PCRE2, decompression and `stdin_is_pipe`, fail in Slop before linking.
+
+## Compiler edit sessions
+
+`build/slopc --tree` parses stdin and emits each child before its parent, without type checking. Discard the stream if parsing fails. `--spans` returns declaration boundaries that [Focus](../tools/focus.py) uses to isolate body edits. `--index` reports function spans, C byte intervals and effective service labels, which are `null` in compiler mode. JSON errors can show a bounded `via` path through calls.
+
+[Impact](../tools/impact.py) traces syntactic dependencies and can replay an identical successful edit. [Recheck](../tools/recheck.py) tests new edits against a fixed source snapshot.
+
+- `python3 -m tools.recheck --benchmark` tries a new inert branch in every compiler function and compares each result against a clean process. Session startup is excluded from edit medians.
+- Add `--file apps/sgrep.slop --root .` to edit functions in an ordinary entry file and recheck its imports.
+- `python3 -m tools.recheck --json` reads one JSON request per line. Include `name`, `revision` from Focus and either `body` or `replace` as `[old,new]`. Edits are independent. The first valid snapshot stays fixed for that process.
+
+We [compared 205 compiler edits and 54 entry-file edits](../benchmarks/recheck.json) across Slop’s five apps against clean builds, and every generated C file matched. On one Linux x86-64 run, a full Focus check of a compiler edit took a median of 29.9 ms. Reusing 204 of 205 functions cut that to 16.3 ms. Both paths still check the source revision and the edited function’s boundaries. Each change adds a branch that does not affect behavior, and session startup is excluded. These results do not measure real model edits or Blood compiler speed.
+
+Use `build/slopc --compiler --session` for trusted compiler sources, or `build/slopc --session --file examples/first_line.slop --root . --overlay-stdin` for a regular program. Each request sends a decimal byte count, a newline and the full replacement source bytes. Imported files are read from disk again on every request.
+
+On success, the compiler returns a JSON line with `bytes`, `reused` and `checked`, followed by that many C bytes. On a source error, it prints a single JSON diagnostic to stdout and leaves the baseline unchanged.
+
+The first valid input sets the baseline for that process. Each edit is independent, with no persistent cache. Every request parses the whole program, resolves headers again and rebuilds global effect information for ordinary programs.
+
+[Reuse](recheck.h) requires the same declarations in the same order with matching signatures, visibility and parse structure. Changed imports or interfaces disable reuse. To reuse a function's previous C, its body and parse tree must match too. Functions that supply extra information to global checks, such as callback providers, worker registrations and contextual `Result` constructors, can also require fresh checks. This is a conservative optimization with no general proof of compiler correctness.
 
 ## Inspect individual passes
 
@@ -63,7 +156,7 @@ python3 -m unittest discover -s bootstrap -v
 
 Pass a file path or pipe UTF-8 source through stdin. The [command](lex.py) prints one JSON object per token. Each object contains `kind`, `text`, zero-based `start` and exclusive `end` byte offsets, and one-based `line` and `column` numbers. Columns count bytes. The output keeps spaces, comments, newlines and the final `Eof`. CRLF counts as one newline.
 
-The scanner recognizes ASCII names, decimal integers, operators, punctuation, `//` comments and double-quoted UTF-8 strings. Strings can escape a quote, a backslash, or use `\n`, `\r` and `\t`. The scanner emits `BadEscape`, `UnclosedString` or `Invalid` and keeps going. The command exits with status 1 if any token is an error. Invalid UTF-8 stops the command before scanning.
+The scanner recognizes ASCII names, decimal integers and reals, operators, punctuation, `//` comments and double-quoted UTF-8 strings. Strings can escape a quote, a backslash, or use `\n`, `\r` and `\t`. The scanner emits `BadEscape`, `UnclosedString` or `Invalid` and keeps going. The command exits with status 1 if any token is an error. Invalid UTF-8 stops the command before scanning.
 
 ## What the tokenizer self-check establishes
 

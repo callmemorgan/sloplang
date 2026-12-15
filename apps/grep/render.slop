@@ -1,0 +1,243 @@
+// Replacement output is streamed. Captures borrow their original subject,
+// so neither nested lookarounds nor a long line need a rewritten input copy.
+use apps.grep.query.{Query,Hit,following}
+use apps.grep.style.{paint,reset_color}
+
+pub type Format = {replace:Bool,template:Bytes,trim:Bool,limit:usize,preview:Bool}
+pub type Piece = {text:Bytes,next:usize}
+type Sink = {emit:Bool,trim:Bool,room:usize,size:usize,raw:usize,colored:Bool}
+type Result = {dest:Sink,hits:usize,more:usize}
+
+fn piece(dst:Sink,s:Bytes,highlight:Bool)->Sink = {
+  let start = if dst.trim then skip_any(s,0," \t\r") else 0
+  let mut end = start
+  let mut room = dst.room
+  if room==usize_max() then { end=s.len }
+  else {
+    // Limit detection uses bytes. A preview may include this many whole
+    // Unicode characters and must never truncate a UTF-8 sequence.
+    while end<s.len && room>0 decreases s.len-end {
+      end = end+1
+      while end<s.len && s[end]>=128 && s[end]<192 decreases s.len-end {
+        end = end+1
+      }
+      room = room-1
+    }
+  }
+  let colored = if dst.emit then paint(s[start..end],dst.colored,highlight) else false
+  Sink(dst.emit,dst.trim && start==s.len,room,dst.size+(s.len-start),dst.raw+s.len,colored)
+}
+
+fn group_index(name:Bytes)->usize = {
+  if name.len==0 then { return usize_max() } else ()
+  let mut n = 0
+  for i in 0..name.len {
+    if name[i]<48 || name[i]>57 then { return usize_max() } else ()
+    let digit = widen(name[i])-48
+    if n>(usize_max()-digit)/10 then { return usize_max() } else ()
+    n = n*10+digit
+  }
+  n
+}
+
+fn capture(q:Query,s:Bytes,h:Hit,name:Bytes)->Bytes = {
+  let n = group_index(name)
+  if n==0 then { return s[h.start..h.end] } else ()
+  if n==usize_max() || q.literal then { return "" } else ()
+  let a = regex_capture_start(q.expr,s,h.from,n+q.shift)
+  if a==usize_max() then { return "" } else ()
+  let b = regex_capture_end(q.expr,s,h.from,n+q.shift)
+  s[a..b]
+}
+
+// One step yields a borrowed literal or capture, including an empty
+// capture. It always consumes at least one byte of the template.
+pub fn expansion(q:Query,s:Bytes,h:Hit,text:Bytes,i:usize)->Piece = {
+  if text[i]!=36 then {
+    let end = find_byte(text,i,36)
+    return Piece(text[i..end],end)
+  } else ()
+  let pos = i+1
+  if pos<text.len && text[pos]==36 then { return Piece("$",pos+1) } else ()
+  if pos<text.len && text[pos]==123 then {
+    let close = find_byte(text,pos+1,125)
+    if close==text.len then { return Piece("$",pos) } else ()
+    return Piece(capture(q,s,h,text[pos+1..close]),close+1)
+  } else ()
+  let end = skip_any(text,pos,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+  if end==pos then Piece("$",pos) else Piece(capture(q,s,h,text[pos..end]),end)
+}
+
+fn fragment(dst:Sink,f:Format,q:Query,s:Bytes,h:Hit,highlight:Bool)->Sink = {
+  if !f.replace then { return piece(dst,s[h.start..h.end],highlight) } else ()
+  let mut result = dst
+  let mut pos = 0
+  while pos<f.template.len decreases f.template.len-pos {
+    let part = expansion(q,s,h,f.template,pos)
+    result = piece(result,part.text,highlight)
+    pos = part.next
+  }
+  result
+}
+
+pub fn rendered_size(f:Format,q:Query,s:Bytes,h:Hit)->usize =
+  if f.replace then fragment(Sink(false,false,usize_max(),0,0,false),f,q,s,h,false).raw else h.end-h.start
+
+fn finish_parts(dst:Sink,hits more:usize)->Result = {
+  if dst.colored then reset_color() else ()
+  Result(dst,hits,more)
+}
+
+fn write_parts(f:Format,q:Query,s:Bytes,first:Hit,begin finish:usize,only emit color:Bool,room focus limit:usize)->Result = {
+  let mut dst = Sink(emit,f.trim,room,0,0,false)
+  if only then { return finish_parts(fragment(dst,f,q,s,first,color),1,0) } else ()
+  let mut h = first
+  let mut end = begin
+  let mut hits = 0
+  let mut more = 0
+  while hits<limit && h.found && (h.end<=finish || (!f.replace && h.start<finish)) decreases s.len-h.start {
+    // A multiline match may cover part of this row. Keep the original
+    // subject for locating the next hit and clip only what is printed.
+    let start = if h.start<begin then begin else h.start
+    dst = piece(dst,s[end..start],false)
+    if dst.room==0 then { more=more+1 } else ()
+    hits = hits+1
+    let active = color && (focus==usize_max() || focus==dst.raw)
+    end = if h.end>finish then finish else h.end
+    dst = if f.replace then fragment(dst,f,q,s,h,active) else piece(dst,s[start..end],active)
+    if end==finish || hits==limit then { break } else ()
+    h = following(q,s,h)
+    if !h.found then { break } else ()
+  }
+  finish_parts(piece(dst,s[end..finish],false),hits,more)
+}
+
+fn omitted(context:Bool,hits:usize)->Unit = {
+  if context then print_bytes("[Omitted long context line]")
+  else if hits==0 then print_bytes("[Omitted long matching line]")
+  else {
+    print_bytes("[Omitted long line with ")
+    write_num(hits)
+    print_bytes(" matches]")
+  }
+}
+
+fn preview_end(details:Bool,more:usize)->Unit = {
+  if !details then print_bytes(" [... omitted end of long line]")
+  else {
+    print_bytes(" [... ")
+    write_num(more)
+    print_bytes(if more==1 then " more match]" else " more matches]")
+  }
+}
+
+// A width-limited multiline replacement needs the size of the *output*
+// row before printing it. Retain a borrowed fragment and its continuation
+// so only that row is replayed, even if a capture contains many newlines.
+// index == 0 marks untouched text, otherwise it is the next template byte.
+pub type Rewrite = {text:Bytes,hit:Hit,left:usize,index:usize}
+pub type RewrittenRow = {next:Rewrite,raw:usize,size:usize,hits:usize,more:usize,terminated:Bool}
+
+fn scan_replacement(f:Format,q:Query,s:Bytes,start:Rewrite,finish:usize,delim:u8,emit color:Bool)->RewrittenRow = {
+  let mut cursor = start
+  let mut dst = Sink(emit,f.trim,if emit then f.limit else usize_max(),0,0,false)
+  let mut hits = 0
+  let mut more = 0
+  while true decreases cursor.left {
+    // All fragments of one replacement count as one match on this row.
+    let mut counted = false
+    while true decreases f.template.len-cursor.index {
+      let text = cursor.text
+      let end = find_byte(text,0,delim)
+      let marked = cursor.index!=0
+      dst = piece(dst,text[0..end],color && marked)
+      // A replacement starts just after its raw prefix, even if the
+      // template expands to nothing. A carried match starts at column 1.
+      let starts = !marked && cursor.left>0 && end==text.len
+      if !counted && (starts || (marked && text.len>0)) then {
+        counted = true
+        hits = hits+1
+        if starts && dst.room==0 then { more=more+1 } else ()
+      } else ()
+      if end<text.len then {
+        let next = Rewrite(text[end+1..text.len],cursor.hit,cursor.left,cursor.index)
+        if dst.colored then reset_color() else ()
+        return RewrittenRow(next,dst.raw,dst.size,hits,more,true)
+      } else ()
+      if cursor.left==0 || cursor.index==f.template.len then { break } else ()
+      let part = expansion(q,s,cursor.hit,f.template,cursor.index)
+      cursor = Rewrite(part.text,cursor.hit,cursor.left,part.next)
+    }
+    if cursor.left==0 then { break } else ()
+    let left = cursor.left-1
+    let h = if left==0 then Hit(false,finish,finish,finish) else following(q,s,cursor.hit)
+    cursor = Rewrite(s[cursor.hit.end..h.start],h,left,0)
+  }
+  if dst.colored then reset_color() else ()
+  RewrittenRow(cursor,dst.raw,dst.size,hits,more,false)
+}
+
+pub fn measure_replacement(f:Format,q:Query,s:Bytes,start:Rewrite,finish:usize,delim:u8)->RewrittenRow =
+  scan_replacement(f,q,s,start,finish,delim,false,false)
+
+pub fn show_replacement(f:Format,q:Query,s:Bytes,start:Rewrite,finish:usize,delim:u8,only color:Bool,row:RewrittenRow)->Bool = {
+  let too_long = row.size>f.limit || (row.size==f.limit && !only && row.terminated)
+  if too_long && !f.preview then omitted(false,if only then 0 else row.hits)
+  else {
+    let shown = scan_replacement(f,q,s,start,finish,delim,true,color)
+    if too_long then preview_end(shown.hits>0,shown.more) else ()
+  }
+  too_long
+}
+
+// Unchanged lines have a known length, so clipping them takes one pass.
+// ASCII uses the byte limit directly. At the first non-ASCII byte, keep
+// counting whole characters as in the replacement renderer.
+pub fn plain(f:Format,s:Bytes,context terminated:Bool)->Unit = {
+  let first = if f.trim then skip_any(s,0," \t\r") else 0
+  let size = s.len-first
+  if f.limit==0 || size<f.limit || (size==f.limit && !terminated) then print_bytes(s[first..s.len])
+  else if !f.preview then omitted(context,0)
+  else {
+    let end = first+f.limit
+    let mut cut = end
+    for i in first..end {
+      if s[i]>=128 then {
+        cut = i
+        break
+      } else ()
+    }
+    print_bytes(s[first..cut])
+    if cut<end then {
+      let rest = piece(Sink(true,false,end-cut,0,0,false),s[cut..s.len],false)
+    } else ()
+    preview_end(false,0)
+  }
+}
+
+// -M is the only option that may need two passes. A replacement can
+// shrink a very long line or expand a single match past the limit.
+pub fn render_limited(f:Format,q:Query,s:Bytes,first:Hit,begin finish:usize,only context terminated color:Bool,focus limit:usize)->Unit = {
+  if f.limit==0 then {
+    let done = write_parts(f,q,s,first,begin,finish,only,true,color,usize_max(),focus,limit)
+  } else {
+    let length = write_parts(f,q,s,first,begin,finish,only,false,false,usize_max(),focus,limit)
+    let size = length.dest.size
+    let too_long = size>f.limit || (size==f.limit && !only && terminated)
+    if too_long && !f.preview then omitted(context,if only then 0 else length.hits)
+    else {
+      let shown = write_parts(f,q,s,first,begin,finish,only,true,color,if too_long then f.limit else usize_max(),focus,limit)
+      if too_long then preview_end(!context && shown.hits>0,shown.more) else ()
+    }
+  }
+}
+
+pub fn render_hits(f:Format,q:Query,s:Bytes,first:Hit,begin finish:usize,only context terminated color:Bool,focus:usize)->Unit =
+  render_limited(f,q,s,first,begin,finish,only,context,terminated,color,focus,usize_max())
+
+pub fn render_range(f:Format,q:Query,s:Bytes,first:Hit,begin finish:usize,only context terminated:Bool)->Unit =
+  render_hits(f,q,s,first,begin,finish,only,context,terminated,false,usize_max())
+
+pub fn render(f:Format,q:Query,s:Bytes,first:Hit,only context terminated:Bool)->Unit =
+  if !first.found then plain(f,s,context,terminated)
+  else render_range(f,q,s,first,0,s.len,only,context,terminated)

@@ -3,15 +3,19 @@ SLOPC ?= build/slopc
 CC ?= cc
 CFLAGS ?= -O2
 FILE ?= examples/hello.slop
+APPFLAGS ?= -O3 -march=native
+APPS := sgrep sfd sdu sjq sawk
 
 # Match bootstrap.sources.compiler_source(), including original line endings.
 FRONT := compiler/tokenizer.slop compiler/parser.slop
 SOURCES := $(FRONT) $(sort $(filter-out $(FRONT),$(wildcard compiler/*.slop)))
-BRIDGE := bootstrap/bridge/v2
+BRIDGE := bootstrap/bridge/v3
 # Read C from stdin so that stage-specific filenames cannot affect the binary.
-NATIVE = $(CC) -std=c11 $(CPPFLAGS) $(CFLAGS) -Ibootstrap $(LDFLAGS) -x c - -o
+NATIVE = $(CC) -std=c11 $(CPPFLAGS) $(CFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - -lm -o
 
-.PHONY: all bootstrap selfhost check test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline outline prove-scan
+.PHONY: all bootstrap selfhost check test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline outline prove-scan prove-decimal prove-tokenizer
+.PHONY: apps check-apps blood-fetch blood-check blood-extra blood-benchmark blood-series blood-series-full blood-memory blood-options blood-validation blood-summary blood-confirmation
+.PHONY: prove-bounds prove-successor prove-range $(addprefix build/,$(APPS))
 .NOTPARALLEL:
 .DELETE_ON_ERROR:
 
@@ -23,7 +27,7 @@ all: ready
 
 # Python reads the pinned bridge. Only Slop reads the current compiler sources.
 bootstrap: build/compiler.slop
-	$(PYTHON) -m bootstrap.compiler > build/seed.c
+	$(PYTHON) -m bootstrap.compiler --headers > build/seed.c
 	$(NATIVE) build/seed < build/seed.c
 	build/seed --compiler < $< > build/stage1.c
 	rm -f build/slopc.tmp
@@ -38,22 +42,33 @@ build/compiler.slop: $(SOURCES) | build
 	cat $(SOURCES) > $@
 
 # Probe a fixed input before touching the live source. Only the known errors
-# for a second type (d2a9950) or the diagnostic primitive (de60cbf) need v2.
+# for a record declaration or a missing compiler primitive trigger the bridge.
 # A previous emitter may produce different C, so compare two live generations.
 selfhost: build/compiler.slop
 	@command -v "$(SLOPC)" >/dev/null || { echo 'Run make bootstrap or set SLOPC to a native compiler.' >&2; exit 1; }
 	@set -eu; compiler="$(SLOPC)"; \
-	if printf '%s\n' 'type Token = Eof(usize)' 'type Probe = Ready' \
+	if printf '%s\n' 'type Token = Eof(usize)' 'type Probe = {value:usize}' \
 	    'fn next_token(src:Bytes,i:usize)->Token = Eof(i)' \
-	    'fn parse(mut p:Parser)->Unit = ()' 'fn compile(mut self:Compiler)->Unit = problem(0,"","","","","",0)' \
+	    'fn parse(mut p:Parser)->Unit = ()' 'fn compile(mut self:Compiler)->Unit = problem(0,0,0,"","","","","",0)' \
+	    'fn target(in self:Compiler)->Bool = wasm_mode()' \
+	    'fn apply(mut self:Compiler)->Unit = specialize(0)' \
+	    'fn entry(in self:Compiler)->Bytes = local_name(0)' \
+	    'fn detail(mut self:Compiler)->Unit = via("")' \
+	    'fn batch(mut self:Compiler)->Unit = begin_reuse()' \
+	    'fn body(in self:Compiler)->Bytes = cached(0)' \
+	    'fn constant(mut self:Compiler)->Unit = write_real(0)' \
 	    | "$$compiler" --compiler > /dev/null 2> build/probe.err; then :; \
 	else \
 	    status=$$?; \
 	    case "$$status:$$(cat build/probe.err)" in \
-	        '1:compile 24 42 unsupported declaration'|'1:compile 164 171 unknown function') ;; \
+	        '1:compile 24 50 unsupported declaration'|'1:compile 172 179 unknown function'|\
+	        '1:compile 240 249 unknown function'|'1:compile 288 298 unknown function'|\
+	        '1:compile 338 348 unknown function'|'1:compile 389 392 unknown function'|\
+	        '1:compile 433 444 unknown function'|'1:compile 482 488 unknown function'|\
+	        '1:compile 531 541 unknown function') ;; \
 	        *) cat build/probe.err >&2; exit "$$status" ;; \
 	    esac; \
-	    echo 'Upgrading through the Slop v2 bridge.'; \
+	    echo 'Upgrading through the Slop v3 bridge.'; \
 	    if command -v sha256sum >/dev/null; then sha256sum $(BRIDGE).slop; \
 	    else shasum -a 256 $(BRIDGE).slop; fi > build/bridge.sha256; \
 	    cmp -s build/bridge.sha256 $(BRIDGE).sha256 || { \
@@ -103,17 +118,32 @@ check: all
 	$(NATIVE) build/wc < build/wc.c
 	printf 'one two\nthree' | build/wc > build/wc.out
 	printf 'lines 1\nwords 3\nbytes 13\n' | cmp - build/wc.out
+	build/slopc --root . --file examples/first_line.slop > build/first_line.c
+	$(NATIVE) build/first_line < build/first_line.c
+	printf 'one two\r\nthree' | build/first_line > build/first_line.out
+	printf 'one two\n' | cmp - build/first_line.out
+	build/slopc --root . --file examples/read_sizes.slop > build/read_sizes.c
+	$(NATIVE) build/read_sizes < build/read_sizes.c
+	build/read_sizes build/first_line.out build/overlap.out > build/read_sizes.out
+	printf '%s\n' 8 2 | cmp - build/read_sizes.out
+	build/slopc --root . --file examples/unhex.slop > build/unhex.c
+	$(NATIVE) build/unhex < build/unhex.c
+	printf '53 6C 6f 70 00 ff\n' | build/unhex > build/unhex.out
+	printf 'Slop\000\377' | cmp - build/unhex.out
+	build/slopc < examples/log_offsets.slop > build/log_offsets.c
+	$(NATIVE) build/log_offsets < build/log_offsets.c
+	printf 'INFO\nERROR disk\nWARN ERROR\nERROR' | build/log_offsets > build/log_offsets.out
+	printf '5\n27\nerrors 2\n' | cmp - build/log_offsets.out
 	printf 'fn add(a b:usize)->usize = a+b\n' | build/slop-outline > build/outline.out
 	printf 'add\t0\n' | cmp - build/outline.out
-	@echo 'All five examples and the outline tool passed.'
+	@echo 'All nine examples and the outline tool passed.'
 
 # Honor the selected compiler and flags on each explicit build. Concurrent
 # builds must never expose a partial source, translation or executable.
 build/slop-outline: compiler/tokenizer.slop tools/outline.slop | ready
 	@set -eu; tmp=build/outline.$$$$; \
-	trap 'rm -f "$$tmp.slop" "$$tmp.c" "$$tmp.bin"' EXIT; \
-	cat $^ > "$$tmp.slop"; \
-	"$(SLOPC)" < "$$tmp.slop" > "$$tmp.c" || { \
+	trap 'rm -f "$$tmp.c" "$$tmp.bin"' EXIT; \
+	"$(SLOPC)" --root . --file tools/outline.slop > "$$tmp.c" || { \
 	    echo 'Cannot build outline. Run make check to upgrade an older compiler.' >&2; exit 1; \
 	}; \
 	$(NATIVE) "$$tmp.bin" < "$$tmp.c"; \
@@ -125,10 +155,26 @@ outline: build/slop-outline
 prove-scan: ready
 	@$(PYTHON) -m lab.prove_scan --compiler "$(SLOPC)"
 
+prove-decimal: ready
+	@$(PYTHON) -m lab.prove_decimal --compiler "$(SLOPC)"
+
+prove-tokenizer: ready
+	@$(PYTHON) -m lab.prove_tokenizer --compiler "$(SLOPC)"
+
+prove-bounds: ready
+	@$(PYTHON) -m lab.prove_bounds --compiler "$(SLOPC)"
+
+prove-successor: ready
+	@$(PYTHON) -m lab.prove_successor --compiler "$(SLOPC)"
+
+prove-range:
+	@$(PYTHON) -m lab.prove_range
+
 test: check
 	$(PYTHON) -m unittest discover -s bootstrap
 	$(PYTHON) -m unittest discover -s lab
 	$(PYTHON) -m unittest benchmarks.test_baseline benchmarks.verified_python.test_verify
+	$(PYTHON) -m unittest discover -s benchmarks/blood -t .
 	$(PYTHON) -m unittest discover -s tools
 	$(PYTHON) -m unittest benchmarks.test_repairs.ReplayTests
 
@@ -141,8 +187,75 @@ benchmark: test
 	$(PYTHON) -m benchmarks.features --check
 	$(PYTHON) -m benchmarks.edits --check
 
+# The tools are normal Slop programs. Build once before benchmarking so
+# compilation never enters a timed sample. Install each binary atomically.
+apps: $(addprefix build/,$(APPS))
+
+# An offline end-to-end check with known answers. Stage each command's output
+# so an error in an earlier pipeline stage cannot be hidden by a later one.
+check-apps: apps
+	@set -eu; work=$$(mktemp -d build/check-apps.XXXXXX); \
+	trap 'rm -rf "$$work"' EXIT; \
+	( cd "$$work"; mkdir logs; \
+	  printf '%s\n' '{"status":503,"ms":137}' '{"status":200,"ms":200}' \
+	      '{"status":404,"ms":53}' > logs/events.jsonl; \
+	  printf 'ignored\n' > logs/other.txt; \
+	  ../sfd -e jsonl '' logs > files; \
+	  printf 'logs/events.jsonl\n' | cmp - files; \
+	  ../sdu -b -s logs > size; \
+	  printf '79\tlogs\n' | cmp - size; \
+	  ../sgrep '"status":[45]' "$$(cat files)" > failures; \
+	  ../sjq -r '.ms' < failures > durations; \
+	  ../sawk '{ sum += $$1 } END { print NR, sum }' < durations > report; \
+	  printf '2 190\n' | cmp - report; \
+	)
+	@echo 'All five Slop tools passed. The two failed requests took 190 ms in total.'
+
+$(addprefix build/,$(APPS)): build/%: apps/%.slop | ready
+	@set -eu; tmp=$@.$$$$; \
+	trap 'rm -f "$$tmp.c" "$$tmp.bin"' EXIT; \
+	"$(SLOPC)" --root . --file "$<" > "$$tmp.c"; \
+	$(CC) -std=c11 $(CPPFLAGS) $(APPFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - -lm -o "$$tmp.bin" < "$$tmp.c"; \
+	mv "$$tmp.bin" "$@"
+
+# Network access is opt-in. Ordinary builds and tests need no Blood binaries.
+blood-summary:
+	@$(PYTHON) -m benchmarks.blood.saved
+
+blood-fetch:
+	$(PYTHON) -m benchmarks.blood.releases
+
+blood-check: apps
+	$(PYTHON) -m benchmarks.blood.run --coverage-only
+
+blood-extra: apps
+	$(PYTHON) -m benchmarks.blood.run --extra
+
+# Match the instruction level of the reference releases for timed builds.
+blood-benchmark blood-series blood-series-full blood-validation blood-confirmation blood-memory blood-options: APPFLAGS = -O3 -march=x86-64-v3
+blood-benchmark: apps
+	$(PYTHON) -m benchmarks.blood.run --json build/blood/results.json
+
+blood-series: apps
+	$(PYTHON) -m benchmarks.blood.series
+
+blood-series-full: apps
+	$(PYTHON) -m benchmarks.blood.series --extended
+
+blood-validation: apps
+	$(PYTHON) -m benchmarks.blood.series --validation
+
+blood-confirmation: apps
+	$(PYTHON) -m benchmarks.blood.series --confirmation
+
+blood-options: apps
+	$(PYTHON) -m benchmarks.blood.options --json build/blood/options.json
+
+blood-memory: apps
+	$(PYTHON) -m benchmarks.blood.memory
+
 run: ready
-	@"$(SLOPC)" < "$(FILE)" > build/program.c
+	@"$(SLOPC)" --file "$(FILE)" $(if $(ROOT),--root "$(ROOT)") > build/program.c
 	@$(NATIVE) build/program < build/program.c
 	@build/program
 

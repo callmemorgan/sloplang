@@ -1,0 +1,4 @@
+// Half-open byte ranges in one source file.
+pub type FileId = {raw:usize}
+pub type ByteOffset = {raw:usize}
+pub type Span = {file:FileId,start:ByteOffset,end:ByteOffset}

@@ -1,0 +1,21 @@
+"""Compile a Slop CLI once per test class without modifying the installed tools."""
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class AppTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.exe = Path(cls.enterClassContext(tempfile.TemporaryDirectory())) / ("s" + cls.name)
+        source = ROOT / "apps" / (cls.exe.name + ".slop")
+        code = subprocess.check_output([ROOT / "build/slopc", "--root", ROOT, "--file", source],
+                                       cwd=ROOT, timeout=30)
+        cc = shlex.split(os.environ.get("CC", "cc"))
+        subprocess.run([*cc, "-std=c11", "-O2", "-Ibootstrap", "-pthread", "-x", "c", "-", "-lm", "-o", cls.exe],
+                       cwd=ROOT, check=True, input=code, timeout=90)

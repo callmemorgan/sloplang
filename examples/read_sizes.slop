@@ -1,0 +1,22 @@
+use std.io.{FileError,Reader,read}
+
+fn size(path:Bytes,load:Reader)->Result[usize,FileError] = {
+  let data = load(path)?
+  Ok(data.len)
+}
+
+fn main()->usize = {
+  let mut status = 0
+  for i in 0..argc() {
+    match size(arg(i),read) {
+      Ok(n) => print_num(n),
+      Err(error) => {
+        err_bytes(error.path)
+        err_bytes(": ")
+        err_line(error_text(error.code))
+        status = 1
+      }
+    }
+  }
+  status
+}

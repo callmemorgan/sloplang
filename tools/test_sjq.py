@@ -1,0 +1,678 @@
+"""Exercise JSON filtering without needing jq, Blood or a network connection."""
+import json
+import os
+from pathlib import Path
+import select
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from tools.app_test import AppTests
+
+
+class JsonTests(AppTests):
+    name = "jq"
+
+    def check(self, argv, source, expected, status=0):
+        result = subprocess.run([self.exe, *argv], input=source, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, status, (argv, source[:120], result.stderr))
+        self.assertEqual(result.stdout, expected)
+        if status in (2, 3, 5):
+            self.assertTrue(result.stderr)
+            self.assertNotIn(b"bootstrap failure", result.stderr)
+        else:
+            self.assertEqual(result.stderr, b"")
+
+    def test_paths_missing_keys_and_duplicates(self):
+        rows = (b'{"a":{"x":1},"a":{"x":2}}\n{"a":{"x":4},"a":{}}\n'
+                b'{"a":{"x":3},"z":{"x":99}}\n{"a":{"\\u0078":5}}\n{}\n')
+        self.check(["-rS", ".a.x"], rows, b"2\nnull\n3\n5\nnull\n")
+        self.check(["-c", '.["a"].x'], rows, b"2\nnull\n3\n5\nnull\n")
+        self.check(["-c", ".a.x?"], b'{"a":1}{"a":null}', b"null\n")
+        self.check(["-c", ".a.x"], b'{"a":[]}', b"", 5)
+
+    def test_compact_identity_and_sorted_rendering(self):
+        values = [{"a": 2, "nested": [True, None, "01\n\t", "🥝", "b\\c"]},
+                  {"x": {"b": "a", "a": [{"z": 1, "c": "č"}]}, "empty": {}}, False, []]
+        data = b"\n".join(json.dumps(v).encode() for v in values)
+        for sort in (False, True):
+            expected = b"".join(json.dumps(v, sort_keys=sort, separators=(",", ":"),
+                                           ensure_ascii=False).encode() + b"\n" for v in values)
+            self.check(["-cS" if sort else "-c", "."], data, expected)
+        self.check(["-c", "."], b'{"x":1, "y":3,"x":9}', b'{"x":9,"y":3}\n')
+        self.check(["."], b'[{},[1],null]', b'[\n  {},\n  [\n    1\n  ],\n  null\n]\n')
+
+    def test_selection_projection_and_raw_strings(self):
+        data = (b'{"days":-1,"data":{"title":"first"}}\n'
+                b'{"days":0.031,"data":{"title":"x"}}\n'
+                b'{"days":0.3,"data":{"title":"\\ud83e\\udd95"}}\n')
+        self.check(["-c", "select(.days >= 3e-1) | {label: .data.title, days}"],
+                   data, '{"label":"🦕","days":0.3}\n'.encode())
+        self.check(["-j", ".data.title"], data, "firstx🦕".encode())
+        self.check(["--raw-output0", "."], b'"x" "y"', b"x\0y\0")
+        self.check(["--raw-output0", "."], b'"x\\u0000"', b"", 5)
+
+    def test_grouping_sorting_and_iteration(self):
+        data = b'[{"k":"b","n":[1,2]},{"k":"a","n":[3]},{"k":"b","n":[4,5]}]'
+        self.check(["-c", "group_by(.k) | map({k: .[0].k, count: length})"],
+                   data, b'[{"k":"a","count":1},{"k":"b","count":2}]\n')
+        self.check(["-c", "sort_by(.k) | map(.n[-1])"], data, b"[3,2,5]\n")
+        self.check(["-c", "unique_by(.k) | .[].n[0]"], data, b"3\n1\n")
+        self.check(["-c", "[.[] | select(.k == \"b\") | .n[]]"], data, b"[1,2,4,5]\n")
+        self.check(["-c", "keys"], b'{"z":1,"a":2}', b'["a","z"]\n')
+
+    def test_from_entries_and_slurp_files(self):
+        data = b'[{"key":"x","value":1},{"name":"a","Value":2},{"Key":"x","value":3}]'
+        self.check(["-c", "from_entries"], data, b'{"x":3,"a":2}\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            files = [Path(tmp, f"file {i}.json") for i in range(2)]
+            for i, path in enumerate(files):
+                path.write_text(f"{i}\n{i}\n")
+            self.check(["-sc", ".", *files], b"", b"[0,0,1,1]\n")
+            self.check(["-s", "length", *files], b"", b"4\n")
+            program = Path(tmp, "filter")
+            program.write_text(".k")
+            self.check(["-r", "-f", program], b'{"k":"hi"}', b"hi\n")
+
+    def test_filter_file_with_named_filters_and_comments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            program = Path(tmp, "scores.jq")
+            program.write_text("""# Fraction of positive scores, rounded to two places.
+def fraction(n; d):
+  if d == 0 then 0 else (n * 100 / d | round) / 100 end;
+def positive: map(select(. > 0)) | length;
+group_by(.team) | map({
+  team: .[0].team,
+  share: (map(.score) | fraction(positive; length))
+}) # end
+""")
+            first, second = Path(tmp, "one.jsonl"), Path(tmp, "two.jsonl")
+            first.write_bytes(b'{"team":"b","score":0}\n{"team":"a","score":2}')
+            second.write_bytes(b'{"team":"a","score":0}\n{"team":"a","score":4}')
+            self.check(["-sc", "-f", program, first, second], b"",
+                       b'[{"team":"a","share":0.67},{"team":"b","share":0}]\n')
+            second.write_bytes(b'{"team":"a","score":4} # invalid JSON')
+            self.check(["-sc", "-f", program, first, second], b"", b"", 5)
+        self.check(["-c", '# ignored\r\n["#", .["a#b"]] # tail'], b'{"a#b":1}', b'["#",1]\n')
+
+    def test_filter_parameters_follow_input_and_capture_their_caller(self):
+        self.check(["-c", "def twice(f): f | f; twice(.next) | .n"],
+                   b'{"next":{"n":2,"next":{"n":3}}}', b"3\n")
+        self.check(["-c", "def first_or(f; g): if length == 0 then g else .[0] | f end;"
+                    " first_or(.n; 1/0)"], b'[{"n":4}]', b"4\n")
+        self.check(["-c", "def hidden(f): 7 as $x | [f,$x];"
+                    " 3 as $x | hidden(. as $z | $x+$z)"], b"5", b"[8,7]\n")
+        self.check(["-c", "def scale($n): map(. * $n); scale(.[0])"],
+                   b"[3,4,5]", b"[9,12,15]\n")
+        self.check(["-c", "def a: 2; def b(x): a+x; def a: 4; [a,b(1)]"], b"0", b"[4,3]\n")
+        self.check(["-c", "def collect(f): [f]; collect(.a,.b)"],
+                   b'{"a":1,"b":2}', b"[1,2]\n")
+        self.check(["-c", "def pair($n): [$n,$n]; pair(1,2)"],
+                   b"null", b"[1,1]\n[2,2]\n")
+        self.check(["-c", "def twice(f): map(f | f); def inc(n): . + n; twice(inc(2))"],
+                   b"[1,2]", b"[5,6]\n")
+        self.check(["-c", 'def keep(p): map(select(test(p;"i"))); keep("^a#")'],
+                   b'["A#1","b","a#"]', b'["A#1","a#"]\n')
+
+    def test_invalid_filter_definitions(self):
+        for query in ("# comment", "def f: .;", "def f: . f", "def f(x): x; f",
+                      "def f(x): x; f(1;2)", "def f(x;): x; f(.)", "def f(x): x; f(1;)",
+                      "def f(x): x; f(", "def broken: missing; .", "def f(x): x; f(missing)",
+                      "def f: f; f", "def f(x): $x; f(2)", "def f: 1; f() |",
+                      "def match_it(p): test(p); match_it(.pattern)"):
+            with self.subTest(query=query):
+                self.check(["-c", query], b"0", b"", 3)
+
+    def test_filter_expansion_respects_output_and_work_limits(self):
+        # Object members accept one output. Reject a stream instead of
+        # dropping a branch or concatenating two values into invalid JSON.
+        for query in ("def values: 1,2; {n:values}", "def show($n): $n; {n:show(1,2)}"):
+            self.check(["-c", query], b"null", b"", 3)
+        definitions = "def f0: .;" + "".join(
+            f"def f{i}: f{i-1} | f{i-1};" for i in range(1, 30))
+        self.check(["-c", definitions + "f29"], b"null", b"", 3)
+
+    def test_argument_is_data_and_exit_status(self):
+        title = 'a" or | .name \\n 🦕'
+        src = json.dumps([{"title": "other"}, {"title": title}]).encode()
+        self.check(["-r", "--arg", "title", title, ".[] | select(.title == $title) | .title"],
+                   src, title.encode() + b"\n")
+        self.check(["-n", "-e", "."], b"invalid", b"null\n", 1)
+        self.check(["-e", "select(.ok)"], b'{"ok":false}', b"", 4)
+        self.check(["-ce", "."], b"false\n0", b"false\n0\n")
+        self.check(["-Rsc", "."], b"a\nb\r\n", b'"a\\nb\\r\\n"\n')
+        self.check(["-e", ".x"], b'{"x":false}', b"false\n", 1)
+
+    def test_invalid_json_even_in_unselected_subtrees(self):
+        for invalid in (b'{"x":1,"other":[2,]}', b'{"x":1}x', b'{"x":1,"other":03}',
+                        b'{"x":1,"y":"\\ud800"}', b'{"q": ["\\q"]}', b'{"a":"\xff"}',
+                        b'{"x":1,"other":"\x00"}', b'{"x":2,"e":1e+}', b'{"x":true'):
+            for args in (["-c", "."], ["-r", ".x"], ["-c", "select(.x == 0) | {x}"]):
+                with self.subTest(invalid=invalid, args=args):
+                    prefix = b'{"x":1}\n' if invalid == b'{"x":1}x' else b""
+                    if args[1] == ".x" and prefix:
+                        prefix = b"1\n"
+                    if args[1].startswith("select"):
+                        prefix = b""
+                    self.check(args, invalid, prefix, 5)
+        self.check(["-c", "."], b"1\n[", b"1\n", 5)
+
+    def test_bad_options_and_filters(self):
+        for query in ("bad", ".[", ".x |", "select(", ".a..b", ".[]|{x:}", "map(.x", ""):
+            with self.subTest(query=query):
+                self.check([query], b'{}', b"", 3)
+        self.check(["--unknown", "."], b"", b"", 2)
+
+    def test_optional_output_and_rollback(self):
+        rows = b'[{"x":1},false,{"x":3}]'
+        self.check(["-c", ".[] | {x: .x}"], rows, b'{"x":1}\n', 5)
+        self.check(["-c", "map(.x)"], rows, b"", 5)
+        self.check(["-c", "map({x: .x?})"], rows, b'[{"x":1},{"x":3}]\n')
+        self.check(["-c", "{a:.x,b:.x,a:.z}"], b'{"x":1,"z":2}', b'{"a":2,"b":1}\n')
+        self.check(["-c", "{n: (.x | length)}"], b'{"x":-2.40}', b'{"n":2.4}\n')
+        self.check(["-c", "{x, n:length, ok:true}"], b'{"x":1,"z":2}', b'{"x":1,"n":2,"ok":true}\n')
+
+    def test_wide_object_and_duplicate_keys(self):
+        pairs = [{"key": f"x{i}", "value": i} for i in reversed(range(500))]
+        obj = {x["key"]: x["value"] for x in pairs}
+        text = json.dumps(obj)[:-1] + ', "x123": "changed"}'
+        obj["x123"] = "changed"
+        compact = json.dumps(obj, separators=(",", ":")).encode() + b"\n"
+        self.check(["-c", "."], text.encode(), compact)
+        self.check(["-Sc", "keys"], text.encode(),
+                   json.dumps(sorted(obj), separators=(",", ":")).encode() + b"\n")
+        entries = {x["key"]: x["value"] for x in pairs}
+        self.check(["-Sc", "from_entries"], json.dumps(pairs).encode(),
+                   json.dumps(entries, sort_keys=True, separators=(",", ":")).encode() + b"\n")
+
+    def test_logical_operators_and_typed_arguments(self):
+        data = (b'[{"kind":"b","a":4,"b":2},{"kind":"a","a":2,"b":3},'
+                b'{"kind":"b","a":1,"b":1},{"kind":"c","a":0,"b":1}]')
+        query = ('map(select(.kind == $settings.kind and .a > .b or .kind == $backup))'
+                 ' | map(.a)')
+        self.check(["-c", "--argjson", "settings", '{"kind":"b"}',
+                    "--arg", "backup", "a", query], data, b"[4,2]\n")
+        self.check(["-c", "map((.kind == \"a\" or .kind == \"b\") and .a >= .b)"],
+                   data, b"[true,false,true,false]\n")
+        self.check(["-c", "[false and .x, true or .x, . and true]"], b"3",
+                   b"[false,true,true]\n")
+        self.check(["-c", "[.x // .y // 1, .z // 2, .k // 3]"],
+                   b'{"x":false,"y":null,"z":0,"k":""}', b'[1,0,""]\n')
+
+    def test_json_file_and_positional_bindings_are_data(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = Path(tmp, "rows with spaces.json")
+            rows.write_bytes(b'{"a": 1}\n[4,5]\nfalse  "abc"\n')
+            message = Path(tmp, "text")
+            message.write_bytes(b'line 1\n\x00$rows\n')
+            self.check(["-nc", "--slurpfile", "rows", rows, "--rawfile", "message", message,
+                        '{n:($rows|length),v:$rows[1][0],$message,tail:$rows[-2:]}'],
+                       b"", b'{"n":4,"v":4,"message":"line 1\\n\\u0000$rows\\n","tail":[false,"abc"]}\n')
+            rows.write_bytes(b"null\n[1,]")
+            self.check(["-n", "--slurpfile", "rows", rows, "$rows"], b"", b"", 2)
+        self.check(["-nc", "--arg", "key", "title", "--jsonargs",
+                    '{$key: $ARGS.positional, $key}', "null", '{"a":"look | .x"}'],
+                   b"", b'{"title":[null,{"a":"look | .x"}],"key":"title"}\n')
+        self.check(["-nc", "--args", "$ARGS.positional", "1", '["x"]'],
+                   b"", b'["1","[\\"x\\"]"]\n')
+        for bad in ("", "null | .x", "true false", '{"n": 1,}', "NaN"):
+            self.check(["-n", "--argjson", "binding", bad, "$binding"], b"", b"", 2)
+        self.check(["-n", "--jsonargs", "$ARGS", "1", "false,"], b"", b"", 2)
+
+    def test_pipeline_results_and_comma_branches(self):
+        rows = b'[{"id":"d","n":4},{"id":"a","n":1},{"id":"b","n":2}]'
+        query = ('map({key:.id,value:.n}) | sort_by(.value) | reverse'
+                 ' | .[1:] | from_entries | {list:keys, item:.a}')
+        self.check(["-c", query], rows, b'{"list":["a","b"],"item":1}\n')
+        self.check(["-c", "map(.id,.n) | reverse"], rows, b'[2,"b",1,"a",4,"d"]\n')
+        self.check(["-c", "[(.[-1], .[0]) | .id]"], rows, b'["b","d"]\n')
+        self.check(["-c", "{first: .[0]} | .first.id"], rows, b'"d"\n')
+        self.check(["-c", "[[],[],[1,2,3][1:]]"], rows, b"[[],[],[2,3]]\n")
+        self.check(["-sc", ". // [42]"], b"1 false 2", b"[1,false,2]\n")
+
+    def test_array_and_unicode_string_slices(self):
+        self.check(["-c", "[.[:2], .[-3:-1], .[1:99], .[-9:1], .[4:2]]"], b"[0,1,2,3]",
+                   b"[[0,1],[1,2],[1,2,3],[0],[]]\n")
+        src = json.dumps("x🥝élan").encode()
+        self.check(["-r", ".[1:-2]"], src, "🥝él\n".encode())
+        self.check(["-c", "[.[2:2], .[3:1], .[-1:]]"], src, b'["","","n"]\n')
+        self.check(["-c", ".[1:]?"], b'3 {} null "ab"', b'null\n"b"\n')
+
+    def test_nested_interpolation_and_fallback(self):
+        query = r'"[\($name)] \(.missing // "unknown \(.id)") -> \(.data)"'
+        args = ["--arg", "name", "a\" | .bad"]
+        data = b'{"id":6, "data":[2, {"a":3}]}'
+        text = '[a" | .bad] unknown 6 -> [2,{"a":3}]'
+        self.check(["-r", *args, query], data, text.encode() + b"\n")
+        self.check(["-c", *args, query], data, json.dumps(text).encode() + b"\n")
+        self.check(["-nr", *args, r'"$name \\($name) \($name)"'], b"",
+                   b'$name \\($name) a" | .bad\n')
+        self.check(["--raw-output0", r'"id=\(.id)"'], b'{"id":"a\\u0000b"}', b"", 5)
+
+    def test_split_join_and_line_transforms(self):
+        query = 'select(length > 1) | split("::") | {id:.[0], rest:(.[1:]|join("-"))}'
+        self.check(["-Rc", query], b"a::b::c\n\nx\nz::::\n",
+                   b'{"id":"a","rest":"b-c"}\n{"id":"z","rest":"-"}\n')
+        self.check(["-c", 'split("")'], json.dumps("🙂ér").encode(),
+                   '["🙂","é","r"]\n'.encode())
+        self.check(["-c", 'split(",")'], b'"" ",," "a,"', b'[]\n["","",""]\n["a",""]\n')
+        self.check(["-r", "--arg", "d", "+", "join($d)"],
+                   b'[1,true,null,"x",false,-2]', b"1+true++x+false+-2\n")
+
+    def test_csv_and_tsv_cells(self):
+        row = [None, 23, True, 'a\t"b",\\', 'x\ny\r', ""]
+        data = json.dumps(row).encode()
+        self.check(["-r", "@csv"], data, b',23,true,"a\t""b"",\\","x\ny\r",""\n')
+        self.check(["-r", "@tsv"], data, b'\t23\ttrue\ta\\t"b",\\\\\tx\\ny\\r\t\n')
+        self.check(["-c", '[.user, (.roles | join(", ")), .active] | @csv'],
+                   b'{"user":"Sam","roles":["ops","db"],"active":false}',
+                   b'"\\"Sam\\",\\"ops, db\\",false"\n')
+
+    def test_structural_comparison_and_order(self):
+        data = b'[[2], [1,2], [1,1], [1,2], [], {"x":1,"y":2}, {"y":2,"x":1}]'
+        self.check(["-c", "unique"], data, b'[[],[1,1],[1,2],[2],{"x":1,"y":2}]\n')
+        self.check(["-c", "[.[0] == .[1], .[-1] == .[-2], .[2] < .[1]]"],
+                   data, b"[false,true,true]\n")
+
+    def test_reject_incomplete_filters_and_wrong_input_types(self):
+        for query in (".[1:2:3]", ".[:]", ".[--1:]", ".$x", ".x.", "[.,]", "[, .]",
+                      '.a and', ". == 1 == 2", "select(.x and )", "select(.x == )",
+                      "split()", "join(,)", "reverse |", "$unknown", r'"\(.x"', r'"x\()"',
+                      r'"x\(.x)\q"', r'"\uD800\(.x)"', "@other", '. //'):
+            with self.subTest(query=query):
+                self.check(["-c", query], b"null", b"", 3)
+        for query, data in [('split(",")', b"{}"), ("join(2)", b"[1]"),
+                            ('join("/")', b"[[]]"), ("@csv", b"[null,{}]"),
+                            ("@tsv", b"null"), (".[2:]", b"3"), ("reverse", b'"hi"')]:
+            self.check(["-c", query], data, b"", 5)
+
+    def test_conditional_streams_and_lazy_branches(self):
+        rows = b'[{"x":null}, {"x":"a"}, {"y":2}, {"x":"b"}]'
+        query = ('map(if .x then .x elif has("y") then .y else null end)'
+                 ' | map(if . then [., type] else empty end)')
+        self.check(["-c", query], rows, b'[["a","string"],[2,"number"],["b","string"]]\n')
+        self.check(["-c", "if . then 1,2 else .bad end | type"], b"true",
+                   b'"number"\n"number"\n')
+        self.check(["-c", "if false then .bad end"], b"42", b"42\n")
+        for query in ("if . then .", "if true else false end", "if then else end",
+                      "if true then . elif end", "if . then . else end"):
+            self.check(["-c", query], b"null", b"", 3)
+
+    def test_isempty_checks_presence_not_truthiness(self):
+        self.check(["-c", "map([isempty(.),isempty(empty)])"],
+                   b'[null,false,0,"",[],{}]', b"[" + b",".join([b"[false,true]"] * 6) + b"]\n")
+        self.check(["-c", "map(isempty(.[]?))"], b'[[],{},[null],{"x":false},42]',
+                   b"[true,true,false,false,true]\n")
+        self.check(["-c", "map(isempty(.field?))"], b'[1,{},null,{"field":false}]',
+                   b"[true,false,false,false]\n")
+        self.check(["-ce", "isempty(.[])"], b"[] [false]", b"true\nfalse\n", 1)
+        self.check(["-ce", "isempty(.[])"], b"[0] {}", b"false\ntrue\n")
+        self.check(["-c", "isempty(isempty(empty))"], b"null", b"false\n")
+        for query in ("isempty", "isempty()", "isempty(.;.)", "isempty(.[] |)", "isempty(unknown)"):
+            with self.subTest(query=query):
+                self.check([query], b"null", b"", 3)
+
+    def test_isempty_stops_at_the_first_output_after_the_pipe(self):
+        self.check(["-c", "isempty(.[] | .x)"], b'[{},0]', b"false\n")
+        self.check(["-c", "isempty(.[] | .x)"], b'[0,{}]', b"", 5)
+        self.check(["-c", "isempty(.[] | .x)"], b'{"a":{"x":false},"b":0}', b"false\n")
+        self.check(["-c", "isempty(null, 1/0)"], b"0", b"false\n")
+        self.check(["-c", "isempty((1,2,1/0) | select(. > 1))"], b"0", b"false\n")
+        self.check(["-c", "isempty((1,2,1/0) | select(. > 2))"], b"0", b"", 5)
+        self.check(["-c", "isempty((if . then 1,1/0 else empty end) | select(. == 1))"],
+                   b"true false", b"false\ntrue\n")
+        self.check(["-c", "isempty((.[] | .x) as $v | select($v))"],
+                   b'[{"x":true},0] [{"x":false},0]', b"false\n", 5)
+        self.check(["-c", "isempty([.[] | .x])"], b'[{},0]', b"", 5)
+        self.check(["-c", "isempty(.[])"], b"[] [null] false", b"true\nfalse\n", 5)
+
+    def test_isempty_with_nested_collections_and_short_circuiting(self):
+        schedule = (b'[{"day":"Thu","rooms":[{"times":[10,14]},{"times":[]}]},'
+                    b'{"day":"Fri","rooms":[{"times":[9]}]},'
+                    b'{"day":"Sat","closed":true}]')
+        query = ('.[] | select(.closed or (isempty(.rooms[].times[] | select(. >= $hour)) | not))'
+                 ' | {day, closed: (.closed // false)}')
+        self.check(["-c", "--argjson", "hour", "12", query], schedule,
+                   b'{"day":"Thu","closed":false}\n{"day":"Sat","closed":true}\n')
+        self.check(["-c", "def none(f): isempty(.[] | select(f)); map(none(. > 7))"],
+                   b"[[1,4],[],[8,9]]", b"[true,true,false]\n")
+
+    def test_conversions_and_text_predicates(self):
+        src = json.dumps({"b": ["A", None], "a": {"x": 2}}).encode()
+        self.check(["-c", "to_entries | from_entries | tojson | fromjson"], src,
+                   b'{"b":["A",null],"a":{"x":2}}\n')
+        self.check(["-c", "to_entries"], b"[false]", b'[{"key":0,"value":false}]\n')
+        self.check(["-r", "tostring"], b'"already text" [true, null]', b"already text\n[true,null]\n")
+        self.check(["-r", "@uri"], '"café?&"'.encode(), b"caf%C3%A9%3F%26\n")
+        self.check(["-r", "@html"], b'"<&\\">"', b"&lt;&amp;&quot;&gt;\n")
+        msg = json.dumps(["AbÉc", "abéC", "other"]).encode()
+        query = ('map(ascii_downcase | select(startswith("ab") and endswith("c")'
+                 ' and contains("É")) | ascii_upcase)')
+        self.check(["-c", query], msg, '["ABÉC"]\n'.encode())
+        self.check(["-c", "fromjson"], b'"1 2"', b"", 5)
+        self.check(["-c", "contains(1)"], b"{}", b"", 5)
+        self.check(["-c", "[has(0), has(1), has(-1), contains([null])]"],
+                   b"[null]", b"[true,false,false,true]\n")
+        self.check(["-c", 'contains({"labels":["ou"]})'], b'{"labels":["south","west"]}', b"true\n")
+
+    def test_computed_ordering_and_extrema(self):
+        data = b'[{"v":1,"n":"ff"},{"v":0,"n":"q"},{"v":1,"n":"a"}]'
+        self.check(["-c", "sort_by(.v,.n) | map(.n)"], data, b'["q","a","ff"]\n')
+        self.check(["-c", "group_by(.n | length) | map(length)"], data, b"[2,1]\n")
+        self.check(["-c", "[min_by(.v).n,max_by(.v).n,first.n,last.n]"], data,
+                   b'["q","a","ff","a"]\n')
+        self.check(["-c", "map(.v) | [min,max]"], data, b"[0,1]\n")
+        self.check(["-c", "[min,max,first,last]"], b"[]", b"[null,null,null,null]\n")
+
+    def test_bound_fields_and_slice_indices(self):
+        data = b'{"not.a.path":[4,5,6,7]}'
+        args = ["-c", "--arg", "key", "not.a.path",
+                "--argjson", "lo", "1", "--argjson", "hi", "-1"]
+        self.check([*args, ".[$key][$lo:$hi]"], data, b"[5,6]\n")
+        self.check([*args, ".[$key][$hi]"], data, b"7\n")
+        self.check([*args, ".[$key][:$lo]"], data, b"[4]\n")
+        self.check([*args, ".[$missing]"], data, b"", 3)
+        self.check([*args, ".[$key][$key:]"], data, b"", 3)
+
+    def test_arithmetic_precedence_rounding_and_zero_divisor(self):
+        self.check(["-c", "[2+3*4, (2+3)*4, -(.n + 1), .n % 4, -3.8 % 2]"],
+                   b'{"n":15}', b"[14,20,-16,3,-1]\n")
+        self.check(["-nc", "[0.1+0.2, 1/7, 1e-6+0, 1e3+0, 1e100+0, .5*2]"],
+                   b"", b"[0.30000000000000004,0.14285714285714285,1e-06,1000,1e+100,1]\n")
+        self.check(["-c", "-.value"], b'{"value":8}', b"-8\n")
+        self.check(["-c", "12 / ."], b"2 0 3", b"6\n", 5)
+        self.check(["-c", "1 % 0.5"], b"0", b"", 5)
+        self.check(["-c", '"ab" * 1000000000'], b"0", b"", 5)
+
+    def test_add_values_and_merge_objects(self):
+        self.check(["-c", "add"], b'[] [null] [false] [null,4,2] {"x":3,"y":1}',
+                   b"null\nnull\nfalse\n6\n4\n")
+        self.check(["-c", "add"], b'["a","b",null,"\\n"] [[1],[ ],[3,4]]',
+                   b'"ab\\n"\n[1,3,4]\n')
+        self.check(["-c", "add"], b'[{"k":1,"x":1},{"y":2,"k":4}]',
+                   b'{"k":4,"x":1,"y":2}\n')
+        self.check(["-c", '. + {name:"changed", total:(.n*2)}'],
+                   b'{"name":"first","n":7}', b'{"name":"changed","n":7,"total":14}\n')
+        self.check(["-c", "[. + [5], . - [2,4]]"], b"[2,1,2,3,4]",
+                   b"[[2,1,2,3,4,5],[1,3]]\n")
+        self.check(["-c", '["a" + "b", "x"*3, 2*"y", "z" * -1]'],
+                   b"0", b'["ab","xxx","yy",null]\n')
+        self.check(["-c", "add"], b'[1,"x"]', b"", 5)
+
+    def test_lexical_bindings_and_shadowing(self):
+        rows = b'{"price":3,"units":[2,5]}'
+        self.check(["-c", ".price as $base | .units[] as $k | {$k,cost:($base*$k),price}"],
+                   rows, b'{"k":2,"cost":6,"price":3}\n{"k":5,"cost":15,"price":3}\n')
+        self.check(["-c", "--arg", "x", "cli", "[(.price as $x | .units as $x | $x),$x]"],
+                   rows, b'[[2,5],"cli"]\n')
+        self.check(["-c", ".units as $v | [$v[0],$v[-1],($v|length)]"], rows, b"[2,5,2]\n")
+        for query in (". as $", ". as v | .", ". as $v |", "(. as $v | .), $v"):
+            self.check(["-c", query], rows, b"", 3)
+
+    def test_reduce_uses_a_distinct_accumulator_and_element(self):
+        rows = b'{"initial":11,"parts":[{"n":3},{"n":2}]}'
+        self.check(["-c", "reduce .parts[] as $p (.initial; . + $p.n * 2)"], rows, b"21\n")
+        self.check(["-c", ".initial as $i | reduce .parts[] as $p ([]; . + [$i + $p.n])"],
+                   rows, b"[14,13]\n")
+        self.check(["-c", "reduce .[] as $v (5; . - $v)"], b"[] [1,2]", b"5\n2\n")
+        self.check(["-c", "reduce .[] as $v (0; . + $v)"], b'[1,"bad"]', b"", 5)
+        for query in ("reduce .[] as $i (0)", "reduce .[] as i (0; .)", "reduce .[] as $i (0; )"):
+            self.check(["-c", query], rows, b"", 3)
+
+    def test_string_search_and_conversion(self):
+        self.check(["-c", 'map(ltrimstr("id-") | rtrimstr("!") | tonumber)'],
+                   b'["id-0007!","id-+4!", "id-.3!", " 2.00 "]', b"[7,4,0.3,2.00]\n")
+        self.check(["-c", 'map(select(test("^x[0-9]+$";"i")))'],
+                   b'["x12","x","X1","other"]', b'["x12","X1"]\n')
+        self.check(["-c", "--arg", "pattern", "^[abc]+$", "map(test($pattern))"],
+                   b'["abc","abc3"]', b"[true,false]\n")
+        self.check(["-c", "explode"], json.dumps("¼🏡").encode(), b"[188,127969]\n")
+        self.check(["-c", '[index("z"),index("a")]'], '"É🐉a"'.encode(), b"[null,2]\n")
+        self.check(["-c", "[index(3),index([2,3]),index([])]"], b"[1,2,3]", b"[2,1,null]\n")
+        for query, src in (("tonumber", b'"3x"'), ("tonumber", b'""'), ('test("x")', b"3"),
+                           ('test("abc";"z")', b'"abc"'), ("explode", b"{}")):
+            self.check(["-c", query], src, b"", 5)
+
+    def test_del_paths_preserve_array_indices_and_original_input(self):
+        src = b'{"items":[{"secret":1,"v":7},{"v":2}],"labels":["a","b","c"],"id":1}'
+        self.check(["-c", "[del(.items[].secret,.id,.labels[0],.labels[-1]),.id,.items[0].secret]"],
+                   src, b'[{"items":[{"v":7},{"v":2}],"labels":["b"]},1,1]\n')
+        self.check(["-c", "del(.missing)"], b'{"x":1}', b'{"x":1}\n')
+        self.check(["-c", "del(.x)"], b'{"x":1} {"x":2}', b"{}\n{}\n")
+        self.check(["-c", "del(.x,.y.foo)"], b'{"x":1,"y":3}', b"", 5)
+
+    def test_reductions_preserve_missing_keys_and_duplicates(self):
+        data = b'{"v":7,"ok":true}\n{"v":3,"v":2,"ok":true}\n{"\\u0076":-1}\n{}'
+        query = ('{n:length, active:(map(select(.ok and .v > 3))|length),'
+                 ' stats:(map(.v)|[min,max,add]), mean:(map(.v)|add/length)}')
+        self.check(["-sc", query], data, b'{"n":4,"active":1,"stats":[null,7,8],"mean":2}\n')
+        self.check(["-sc", "map(.v) | [min,max,add,length]"], b"", b"[null,null,null,0]\n")
+        self.check(["-c", "map(.v) | [min,max,add,length]"], b'[{"v":4}] [] [{"v":2}]',
+                   b"[4,4,4,1]\n[null,null,null,0]\n[2,2,2,1]\n")
+        self.check(["-sc", "map(.v) | add"], b'{"v":"a"}\n{"v":"b"}', b'"ab"\n')
+        self.check(["-sc", "map(.v) | add"], b'{"v":2}\n{"v":4,"ignored":[1,]}', b"", 5)
+
+    def test_count_stream_handles_partial_tokens_and_invalid_tails(self):
+        prefix = b" " * 65534
+        for source, expected in ((b"12345 true", 2), (b"1e+4 null", 2), (b'{"n":1}[]', 2),
+                                 ('"🐉" false'.encode(), 2), (b'"' + b"x" * 180000 + b'"', 1)):
+            self.check(["-s", "length"], prefix + source, f"{expected}\n".encode())
+        for tail in (b"123x", b"1e+", b'"\xf0\xa0"', b'{"x":[1,]}', b"truefalse"):
+            self.check(["-s", "length"], prefix + tail, b"", 5)
+        self.check(["-s", "map(select(.ok and .v > 1)) | length"],
+                   b'{"ok":true,"v":2}\n{"ok":true}\n' * 5000, b"5000\n")
+        self.check(["-sc", "{rows:length,count:(map(select(.ok))|length)}"],
+                   b'{"ok":true}\n{}\n' * 6500, b'{"rows":13000,"count":6500}\n')
+
+    def test_stream_split_json_and_adjacent_documents(self):
+        # Place each possible split exactly at the 64 KiB read boundary.
+        row = '{"a": [\n"🐉\\"[]}", "\\u0042" ]}1e+3[2]"s"false'.encode()
+        expected = '{"a":["🐉\\"[]}","B"]}\n1E+3\n[2]\n"s"\nfalse\n'.encode()
+        with tempfile.TemporaryFile() as stdin:
+            for split in range(1, len(row)):
+                with self.subTest(split=split):
+                    stdin.seek(0)
+                    stdin.write(b" " * (65536 - split) + row)
+                    stdin.truncate()
+                    stdin.seek(0)
+                    result = subprocess.run([self.exe, "-ce", "."], stdin=stdin,
+                                            capture_output=True, timeout=10)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                     (1, expected, b""))
+        self.check(["-r", ".v"], b'{"v":"' + b"x" * 250000 + b'"}{}',
+                   b"x" * 250000 + b"\nnull\n")
+        for tail in (b"1e+", b"12x", b"truefalse", b'"\xf0\x9f"', b'["unfinished', b'{"a":[1,]}'):
+            with self.subTest(tail=tail):
+                self.check(["-c", "."], b"1\n" + b" " * 65532 + tail, b"1\n", 5)
+
+    def test_stream_raw_lines_and_mixed_inputs(self):
+        src = b"\xef\xbb\xbf\n \t\r\n" + b"x" * 190000 + "🥝\nlast\0".encode()
+        self.check(["-Rr", "."], src, src[3:] + b"\n")
+        self.check(["-Rr", "."], b"valid\nbad\xff", b"valid\n", 5)
+        self.check(["-Rj", "."], b"a\n\nb\r\nlast", b"ab\rlast")
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = Path(tmp, "a"), Path(tmp, "b")
+            a.write_bytes(b"true")
+            b.write_bytes(b"null")
+            self.check(["-ce", ".", a, "-", b, "-"], b"\xef\xbb\xbf42", b"true\n42\nnull\n", 1)
+            self.check(["-Rr", ".", "-", a, "-", b], b"one\ntwo", b"one\ntwo\ntrue\nnull\n")
+        self.check(["-ce", "select(.keep) | .v"], b'{"keep":true,"v":false}\n' + b"{}\n" * 30000,
+                   b"false\n", 1)
+
+    def test_stream_stdin_read_failure_is_not_eof(self):
+        with tempfile.TemporaryDirectory() as tmp, Path(tmp, "write-only").open("wb") as stdin:
+            result = subprocess.run([self.exe, "."], stdin=stdin, capture_output=True, timeout=5)
+            self.assertEqual((result.returncode, result.stdout), (2, b""))
+            self.assertIn(b"sjq: -:", result.stderr)
+
+    def test_unbuffered_pipe_delivers_before_eof(self):
+        cases = [
+            (["-c", "."], [(b"\xef", b""), (b"\xbb", b""), (b"\xbf", b""),
+                           (b'{"x":1}["a\\', b'{"x":1}\n'),
+                           (b'"b",2]1e', b'["a\\"b",2]\n'), (b"+3 ", b"1E+3\n")]),
+            (["-r", ".x"], [(b'{"x":"first"}{"x":"\xf0', b"first\n"),
+                            (b'\x9f\x90\x89"}', "🐉\n".encode())]),
+            (["-Rr", "."], [(b"first\npart", b"first\n"), (b"ial\r\n", b"partial\r\n")]),
+            (["-c", ".[] | . + 1"], [(b"[2,4]", b"3\n5\n"), (b" [6]", b"7\n")]),
+            (["-j", ".[]"], [(b'["a","b"]', b"ab"), (b'["c"]', b"c")]),
+        ]
+        for args, exchanges in cases:
+            with self.subTest(args=args), subprocess.Popen(
+                    [self.exe, "--unbuffered", *args], stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0) as child:
+                try:
+                    for block, expected in exchanges:
+                        child.stdin.write(block)
+                        received = bytearray()
+                        while len(received) < len(expected):
+                            self.assertTrue(select.select([child.stdout], [], [], 5)[0])
+                            part = os.read(child.stdout.fileno(), len(expected) - len(received))
+                            self.assertTrue(part)
+                            received.extend(part)
+                        self.assertEqual(received, expected)
+                    self.assertEqual(child.communicate(timeout=5), (b"", b""))
+                    self.assertEqual(child.returncode, 0)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux address-space limits")
+    def test_stream_memory_does_not_grow_with_total_input(self):
+        import resource
+
+        def limit_memory():
+            resource.setrlimit(resource.RLIMIT_AS, (48 << 20, 48 << 20))
+
+        line = b'{"v":3,"text":"' + b"x" * 32768 + b'"}'
+        with tempfile.TemporaryFile() as stdin:
+            for _ in range(2048):
+                stdin.write(line + b"\n")
+            for args, expected in ((["-r", ".v"], b"3\n"), (["-R", "length"], f"{len(line)}\n".encode())):
+                with self.subTest(args=args):
+                    stdin.seek(0)
+                    result = subprocess.run([self.exe, *args], stdin=stdin, capture_output=True,
+                                            timeout=20, preexec_fn=limit_memory)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, expected * 2048)
+                    self.assertEqual(result.stderr, b"")
+
+    def test_compound_selector_respects_short_circuit_and_types(self):
+        data = b'{"a":false,"x":1}\n{"a":true,"x":{"v":9}}\n{"a":true,"x":{"v":4}}'
+        self.check(["-c", "--argjson", "limit", "7",
+                    "select(.a and (.x.v > $limit or .x.v == 0)) | {a, big:.x.v}"],
+                   data, b'{"a":true,"big":9}\n')
+        self.check(["-c", "select(.a and .x.v > 2) | .a"], b'{"a":true,"x":1}', b"", 5)
+        self.check(["-c", "select(.a and .b) | .a"], b'{"a":false,"other":[2,]}', b"", 5)
+
+    def test_failed_file_inputs_have_a_distinct_exit_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            absent = Path(tmp, "missing")
+            self.check(["-e", ".", absent], b"", b"", 2)
+            self.check(["-s", "length", absent], b"", b"", 2)
+            self.check(["-sc", "map(.x) | add", absent], b"", b"", 2)
+
+    def test_static_projections_can_sort_once_in_either_layout(self):
+        data = b'{"z":1,"a":2,"user":{"age":3},"yes":true}\n{"yes":false}'
+        query = 'select(.yes and .user.age >= $cutoff) | {z,user_age:.user.age,a}'
+        args = ["-S", "--argjson", "cutoff", "2"]
+        self.check([*args, query], data, b'{\n  "a": 2,\n  "user_age": 3,\n  "z": 1\n}\n')
+        self.check(["-c", *args, query], data, b'{"a":2,"user_age":3,"z":1}\n')
+        self.check(["-cS", "{z, a}"], b'{"z":3,"a":{"z":1,"b":2}}',
+                   b'{"a":{"b":2,"z":1},"z":3}\n')
+
+    def test_bound_subscripts_and_repeated_reduction(self):
+        data = b'{"field":"name","i":-1,"obj":{"name":"A"},"a":[2,4,6]}'
+        self.check(["-c", ".field as $k | .i as $i | [.obj[$k],.a[$i]]"], data, b'["A",6]\n')
+        self.check(["-c", "reduce .[] as $n (0; . + $n)"], json.dumps(list(range(1200))).encode(),
+                   b"719400\n")
+        self.check(["-c", "add"], b'{"single":1e3}', b"1E+3\n")
+        self.check(["-c", '. / "--"'], b'"A--B----C"', b'["A","B","","C"]\n')
+
+    def test_invalid_regex_and_escaped_delimiters(self):
+        for query in ('test("[")', 'test("(")', 'test(")")', 'test("[z-a]")', 'test("a{4,2}")',
+                      'test("(?i:[)")'):
+            self.check(["-c", query], b'"x"', b"", 5)
+        self.check(["-c", r'test("\\(")'], b'"abc(" "abc"', b"true\nfalse\n")
+        for expr in (r'test("\\)")', 'test("[)]")', 'test("[[:alpha:])]")'):
+            self.check(["-c", expr], b'")" "!"', b"true\nfalse\n")
+        self.check(["-c", 'test("[^^]")'], b'"x"', b"true\n")
+
+    def test_arithmetic_and_decimal_spellings_survive_composition(self):
+        self.check(["-nc", "[1e-8 + 0, 1e-8] | map(tostring)"], b"", b'["1e-08","1E-8"]\n')
+        self.check(["-nr", '[1e-8 + 0, 1e-8] | join(" ")'], b"", b"1e-08 1E-8\n")
+        self.check(["-nc", "(1e-8 + 0) as $x | 1 as $y | [$x, $y]"], b"", b"[1e-08,1]\n")
+
+    def test_rounding_on_both_sides_of_zero(self):
+        data = b"-2.5 -1.2 -0.2 0.1 0.5 2.5 12"
+        self.check(["-c", "floor"], data, b"-3\n-2\n-1\n0\n0\n2\n12\n")
+        self.check(["-c", "ceil"], data, b"-2\n-1\n-0\n1\n1\n3\n12\n")
+        self.check(["-c", "round"], data, b"-3\n-1\n-0\n0\n1\n3\n12\n")
+        self.check(["-c", "abs"], data, b"2.5\n1.2\n0.2\n0.1\n0.5\n2.5\n12\n")
+        self.check(["-sc", "[add / length | floor, ceil]"], b"4 6 7", b"[5,6]\n")
+        for query in ("floor", "ceil", "round", "abs"):
+            self.check(["-c", query], b'"6"', b"", 5)
+
+    def test_computed_fields_and_indices_use_path_input(self):
+        data = (b'{"field":"a","i":0,"xs":[5,7,9],"row":{"a":4},'
+                b'"list":[{"field":"b","row":{"a":1,"b":2}}]}')
+        self.check(["-c", "[.row[.field], .xs[.i+1], (.xs|.[length-1])]"], data,
+                   b"[4,7,9]\n")
+        self.check(["-c", ".list[].row[.field]"], data, b"1\n")
+        self.check(["-c", ".list[] | .row[.field]"], data, b"2\n")
+        self.check(["-c", ". as $doc | .row[$doc.field]"], data, b"4\n")
+        self.check(["-c", '.row[.xs]?'], data, b"")
+
+    def test_set_update_and_arithmetic_reassignment(self):
+        data = b'{"v":8,"other":3}'
+        self.check(["-c", ".v += .other | .other = .v | .v *= 2 | .v -= 1"], data,
+                   b'{"v":21,"other":11}\n')
+        self.check(["-c", ".v |= . + 1 | .other /= 2 | .v %= 5"], data,
+                   b'{"v":4,"other":1.5}\n')
+        self.check(["-c", ".v = . | .other //= 100"], data,
+                   b'{"v":{"v":8,"other":3},"other":3}\n')
+        self.check(["-c", ".x //= 2"], b'{} {"x":false} {"x":0} {"x":null}',
+                   b'{"x":2}\n{"x":2}\n{"x":0}\n{"x":2}\n')
+        self.check(["-c", ". = 5"], data, b"5\n")
+        self.check(["-c", "[.v, (.v = 0), .v]"], data, b'[8,{"v":0,"other":3},8]\n')
+
+    def test_create_nested_containers_and_keep_escaped_keys(self):
+        key = 'café"\\with.dots'
+        base = {"k": key, "obj": {}, "existing": 5}
+        expected = dict(base, obj={key: {"a": [None, None, {"n": 5}]}})
+        self.check(["-c", ".obj[.k].a[2].n += .existing"], json.dumps(base).encode(),
+                   json.dumps(expected, ensure_ascii=False, separators=(",", ":")).encode() + b"\n")
+        self.check(["-nc", ".x.y[1].count += 3"], b"", b'{"x":{"y":[null,{"count":3}]}}\n')
+        self.check(["-c", ".[-1] = 2"], b"[1,3]", b"[1,2]\n")
+        self.check(["-c", ".a.x = 2"], b'{"a":null,"a":{"b":1}}', b'{"a":{"b":1,"x":2}}\n')
+
+    def test_dynamic_grouped_update_reduction(self):
+        data = (b'[{"meta":{"category":"p"},"n":7},{"meta":{"category":"s"},"n":4},'
+                b'{"meta":{"category":"p"},"n":2}]')
+        query = ('reduce .[] as $row ({}; .[$row.meta.category].sum += $row.n'
+                 ' | .[$row.meta.category].seen += 1'
+                 ' | .[$row.meta.category].peak = ([.[$row.meta.category].peak // 0, $row.n] | max))')
+        self.check(["-cS", query], data,
+                   b'{"p":{"peak":7,"seen":2,"sum":9},"s":{"peak":4,"seen":1,"sum":4}}\n')
+        self.check(["-c", query], b"[]", b"{}\n")
+
+    def test_wildcard_slice_and_empty_updates(self):
+        self.check(["-c", ".[] |= . + 2"], b'{"a":1,"b":3}', b'{"a":3,"b":5}\n')
+        self.check(["-c", ".[] |= select(. > 2)"], b"[1,2,3,4]", b"[3,4]\n")
+        self.check(["-c", ".[] |= empty"], b'[1,2] {"a":1}', b"[]\n{}\n")
+        self.check(["-c", ".missing.x |= empty"], b'{"a":2}', b'{"a":2}\n')
+        self.check(["-c", ".[1:3] |= reverse"], b"[1,2,3,4]", b"[1,3,2,4]\n")
+        self.check(["-c", ".[-2:] = [9]"], b"[1,2,3]", b"[1,9]\n")
+        self.check(["-c", ".items[].checked = true"], b'{"items":[{},{"id":2}]}',
+                   b'{"items":[{"checked":true},{"id":2,"checked":true}]}\n')
+
+    def test_update_errors_are_atomic_and_bounded(self):
+        for query in (".x +=", ".x = ", ".x //=", ".x |=", ".a[.x = ]"):
+            self.check(["-c", query], b"{}", b"", 3)
+        for query, src in ((".x /= 0", b'{"x":2}'), (".x //= (3/0)", b'{"x":1}'),
+                           (".x.a = 3", b'{"x":6}'), (".x[1] = 2", b'{"x":{}}'),
+                           (".[-3] = 1", b"[1]"), (".[999999999] = true", b"[]"),
+                           (".obj[.k].a = 2", b'{"obj":{},"k":null}'),
+                           (".[] |= . + 1", b'[1,2,"bad"]'), (".[:1] = 2", b"[1,2]")):
+            self.check(["-c", query], src, b"", 5)
+        self.check(["-c", ".a += 1"], b'{"a":1}\n{"a":"bad"}', b'{"a":2}\n', 5)

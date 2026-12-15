@@ -1,0 +1,120 @@
+// Ordinary mutable parameters name disjoint writable places. The caller
+// lends a slot for the invocation. No pointer is a first-class Slop value.
+fn writes_slots(in self:Compiler,d:usize)->Bool = {
+ let mut found=false
+ if d!=0 then {
+  let params=child(d,1)
+  for i in 0..arity(params) { found=found || tag(child(params,i))=="exclusive" }
+ } else ()
+ found
+}
+
+fn mutable_arg(in self:Compiler,d index:usize)->Bool = {
+ let mut found=false
+ if d!=0 then {
+  let params=child(d,1)
+  let mut first=0
+  for i in 0..arity(params) {
+   let g=child(params,i)
+   let next=first+(arity(g)-1)
+   if index>=first && index<next then { found=tag(g)=="exclusive" } else ()
+   first=next
+  }
+ } else ()
+ found
+}
+
+fn check_place(mut self:Compiler,id:usize,want callee:Bytes,position:usize)->Unit = {
+ need(tag(id)=="borrow_mut",id,"expected an explicit mut argument")
+ let name=spelling(id,0)
+ let mut t=local_type(name)
+ need(t!="",id,"unknown local")
+ if t=="loan ByteVec" then { t="ByteVec" } else ()
+ if !writable(name) then
+  report(source_span(NodeId(id)),"borrow_mode","cannot borrow an immutable place","mut",t,callee,position)
+ else ()
+ for i in 1..arity(id) {
+  let d=type_id(t)
+  need(d!=0 && tag(d)=="record",child(id,i),"expected a writable record field")
+  let field=spelling(id,i)
+  t=""
+  for j in 1..arity(d) {
+   let f=child(d,j)
+   if spelling(f,0)==field then { t=spelling(f,1) } else ()
+  }
+  need(t!="",child(id,i),"unknown field")
+ }
+ if t!=want then
+  report(source_span(NodeId(id)),"argument_type","writable argument type mismatch",want,t,callee,position)
+ else ()
+ note(id,t)
+}
+
+// Plain accesses and nested projections use different tree shapes. Compare
+// the complete path, so a read of right.x does not count as a read of left.
+fn path_parts(in self:Compiler,id:usize)->usize = {
+ let k=tag(id)
+ if k=="project" then projection_parts(path_parts(child(id,0)))
+ else if k=="field" || k=="length" || k=="borrow_mut" then arity(id)
+ else if k=="variable" then 1 else 0
+}
+
+fn projection_parts(base:usize)->usize = if base==0 then 0 else base+1
+
+fn part(in self:Compiler,id total index:usize)->Bytes =
+ if tag(id)!="project" then spelling(id,index)
+ else if index==total-1 then spelling(id,1)
+ else part(child(id,0),total-1,index)
+
+fn check_disjoint(mut self:Compiler,loan id:usize)->Unit = {
+ let k=tag(id)
+ let n=path_parts(id)
+ let mut overlap=n>0
+ if overlap then {
+  for i in 0..(if n<arity(loan) then n else arity(loan)) {
+   if part(id,n,i)!=spelling(loan,i) then { overlap=false } else ()
+  }
+ } else {
+  let name=spelling(loan,0)
+  if k=="slice" || k=="index" then { overlap=name==spelling(id,0) }
+  else if k=="call" && name=="self" && !parallel_fold(spelling(id,0)) && spelling(id,0)!="move" &&
+          type_of(child(id,0))!="result_case" then { overlap=uses_receiver(id) }
+  else ()
+  for i in 0..arity(id) { check_disjoint(loan,child(id,i)) }
+ }
+ if overlap then
+  report(source_span(NodeId(id)),"loan_conflict","overlapping access to a mutable argument","",spelling(loan,0),"",0)
+ else ()
+}
+
+fn write_place(mut self:Compiler,id:usize)->Unit = {
+ render(id,"&v_$0")
+ for i in 1..arity(id) {
+  write(".f_")
+  write(spelling(id,i))
+ }
+}
+
+fn has_return(in self:Compiler,id:usize)->Bool = {
+ let mut found=tag(id)=="return"
+ for i in 0..arity(id) { found=found || has_return(child(id,i)) }
+ found
+}
+
+// Passing by copy-in/copy-out is sound for statically disjoint slots.
+// Every ordinary Unit return reaches this one write-back point after drops.
+fn write_back(mut self:Compiler,params:usize)->Unit = {
+ for i in 0..arity(params) {
+  let g=child(params,i)
+  if tag(g)=="exclusive" then {
+   for j in 0..arity(g)-1 {
+    let name=spelling(g,j)
+    write("*slot_")
+    write(name)
+    write(" = v_")
+    write(name)
+    write(";\n")
+   }
+  } else ()
+ }
+}

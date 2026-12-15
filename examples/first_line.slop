@@ -1,0 +1,14 @@
+use compiler.positions.{FileId,ByteOffset,Span}
+
+fn first_line(file:FileId,src:Bytes)->Span = {
+  let mut i = 0
+  while i < src.len && !contains("\r\n",src[i]) decreases src.len-i {
+    i = i+1
+  }
+  Span(file,ByteOffset(0),ByteOffset(i))
+}
+
+fn main(in src:[u8])->Unit = {
+  let line = first_line(FileId(0),src)
+  print_line(src[line.start.raw..line.end.raw])
+}

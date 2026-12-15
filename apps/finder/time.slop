@@ -1,0 +1,146 @@
+// Gregorian day and time of day stay separate so a 32-bit build can parse
+// dates on both sides of 1970. Day 0 is 0001-01-01. All arithmetic is UTC.
+pub type Moment = {day:usize,seconds:usize,ns:usize}
+pub type Window = {active:Bool,after:Moment,before:Moment}
+
+fn earlier(a b:Moment)->Bool !{} =
+  a.day<b.day || (a.day==b.day && (a.seconds<b.seconds ||
+  (a.seconds==b.seconds && a.ns<b.ns)))
+
+fn moment(seconds ns:usize)->Moment !{} = Moment(719162+seconds/86400,seconds%86400,ns)
+
+// The runtime clamps file seconds to 0..usize_max(). In particular, a
+// pre-1970 mtime cannot be distinguished here from a time at the epoch.
+pub fn in_window(window:Window,seconds ns:usize)->Bool !{} = {
+  let at=moment(seconds,ns)
+  earlier(window.after,at) && earlier(at,window.before)
+}
+
+// bfd admits UTC instants representable by a signed nanosecond timestamp.
+fn checked(t:Moment)->Result[Moment,Bytes] !{} = {
+  if earlier(t,Moment(612410,763,145224192)) || earlier(Moment(825913,85636,854775807),t) then {
+    return Err("date or duration out of range")
+  } else ()
+  Ok(t)
+}
+
+fn number(text:Bytes,start end:usize)->Result[usize,Bytes] !{} = {
+  if end>text.len || start>=end then { return Err("expected digits") } else ()
+  let mut n=0
+  for i in start..end {
+    let c=text[i]
+    if c<48 || c>57 then { return Err("expected digits") } else ()
+    let digit=widen(c)-48
+    if n>(usize_max()-digit)/10 then { return Err("number too large") } else ()
+    n=n*10+digit
+  }
+  Ok(n)
+}
+
+fn month_length(year month:usize)->usize !{} =
+  if month==2 then (if year%4==0 && (year%100!=0 || year%400==0) then 29 else 28)
+  else if month==4 || month==6 || month==9 || month==11 then 30 else 31
+
+fn date(text:Bytes)->Result[Moment,Bytes] !{} = {
+  if text.len<10 || text[4]!=45 || text[7]!=45 then { return Err("invalid date") } else ()
+  let y=number(text,0,4)?
+  let m=number(text,5,7)?
+  let d=number(text,8,10)?
+  if y==0 || m==0 || m>12 || d==0 || d>month_length(y,m) then { return Err("invalid date") } else ()
+  let prior=y-1
+  let mut day=prior*365+prior/4-prior/100+prior/400+d-1
+  for month in 1..m { day=day+month_length(y,month) }
+  if text.len==10 then { return checked(Moment(day,0,0)) } else ()
+  if text.len<16 || !contains("Tt ",text[10]) || text[13]!=58 then { return Err("invalid time") } else ()
+  let hour=number(text,11,13)?
+  let minute=number(text,14,16)?
+  let mut i=16
+  let mut second=0
+  let mut ns=0
+  if starts_with(text,i,":") then {
+    second=number(text,i+1,i+3)?
+    i=i+3
+    if starts_with(text,i,".") then {
+      let start=i+1
+      i=skip_any(text,start,"0123456789")
+      if i-start>9 then { return Err("invalid fraction") } else ()
+      ns=number(text,start,i)?
+      for k in i-start..9 { ns=ns*10 }
+    } else ()
+  } else ()
+  if hour>=24 || minute>=60 || second>=60 then { return Err("invalid time") } else ()
+  // Bias by one day while applying a positive or negative UTC offset.
+  let mut seconds=86400+hour*3600+minute*60+second
+  if i<text.len && !ascii_eq(text[i..text.len],"Z") then {
+    if !contains("+-",text[i]) then { return Err("invalid time zone") } else ()
+    let hours=number(text,i+1,i+3)?
+    let start=if starts_with(text,i+3,":") then i+4 else i+3
+    let minutes=number(text,start,start+2)?
+    if start+2!=text.len || hours>=24 || minutes>=60 then { return Err("invalid time zone") } else ()
+    let offset=hours*3600+minutes*60
+    seconds=if text[i]==43 then seconds-offset else seconds+offset
+  } else ()
+  if day==0 then { return Err("date out of range") } else ()
+  checked(Moment(day-1+seconds/86400,seconds%86400,ns))
+}
+
+fn scale(unit:Bytes)->usize !{} =
+  if unit=="s" || unit=="sec" || unit=="secs" || unit=="second" || unit=="seconds" then 1
+  else if unit=="m" || unit=="min" || unit=="mins" || unit=="minute" || unit=="minutes" then 60
+  else if unit=="h" || unit=="hr" || unit=="hrs" || unit=="hour" || unit=="hours" then 3600
+  else if unit=="d" || unit=="day" || unit=="days" then 86400
+  else if unit=="w" || unit=="wk" || unit=="wks" || unit=="week" || unit=="weeks" then 7*86400
+  else if unit=="mo" || unit=="mos" || unit=="month" || unit=="months" then 30*86400
+  else if unit=="y" || unit=="yr" || unit=="yrs" || unit=="year" || unit=="years" then 365*86400
+  else 0
+
+fn duration(text:Bytes,now:Moment)->Result[Moment,Bytes] !{} = {
+  let mut at=now
+  let mut i=0
+  while i<text.len decreases text.len-i {
+    let end=skip_any(text,i,"0123456789")
+    let n=number(text,i,end)?
+    let start=skip_any(text,end," \t\r\n")
+    let stop=skip_any(text,start,"abcdefghijklmnopqrstuvwxyz")
+    let unit=text[start..stop]
+    i=skip_any(text,stop," \t\r\n")
+    let fraction=if unit=="ns" then 1000000000 else if unit=="us" then 1000000
+                 else if unit=="ms" then 1000 else 1
+    let factor=if fraction>1 then 1 else scale(unit)
+    if factor==0 then { return Err("invalid duration unit") } else ()
+    let count=n/fraction
+    let nanos=(n%fraction)*(1000000000/fraction)
+    let mut days=0
+    let mut seconds=0
+    if factor>=86400 then {
+      let mult=factor/86400
+      if count>at.day/mult then { return Err("duration too large") } else ()
+      days=count*mult
+    } else {
+      let per_day=86400/factor
+      days=count/per_day
+      seconds=count%per_day*factor
+    }
+    let sub=at.ns+1000000000-nanos
+    let clock=at.seconds+86400-seconds-(if sub<1000000000 then 1 else 0)
+    if days>=at.day then { return Err("duration too large") } else ()
+    at=Moment(at.day-days-1+clock/86400,clock%86400,sub%1000000000)
+  }
+  checked(at)
+}
+
+fn cutoff(raw:Bytes,now:Moment)->Result[Moment,Bytes] !{} = {
+  let start=skip_any(raw,0," \t\r\n")
+  let mut end=raw.len
+  while end>start && contains(" \t\r\n",raw[end-1]) decreases end { end=end-1 }
+  if start==end then { return Err("expected date or duration") } else ()
+  let value=raw[start..end]
+  if value.len>4 && value[4]==45 then date(value) else duration(value,now)
+}
+
+pub fn time_window(within before:Bytes,lo hi:Bool)->Result[Window,Bytes] !{clock} = {
+  let now=moment(if lo || hi then unix_seconds() else 0,0)
+  let after=if lo then cutoff(within,now)? else Moment(0,0,0)
+  let until=if hi then cutoff(before,now)? else Moment(usize_max(),0,0)
+  Ok(Window(lo || hi,after,until))
+}

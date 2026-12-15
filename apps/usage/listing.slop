@@ -1,0 +1,70 @@
+// Rendering needs only the hierarchy and labels. Imported paths are always
+// data, never operands for filesystem calls.
+pub type Archive = {labels:WordMap,parents:Words,depths:Words,kinds:Words,names:Words,paths:Words}
+pub type Listing = Live(PathTree) | Saved(Archive)
+
+pub fn archive()->Archive = Archive(word_map(),words(0),words(0),words(0),words(0),words(0))
+
+pub fn is_saved(t:Listing)->Bool !{} = match t {
+  Live(tree) => false,
+  Saved(a) => true
+}
+
+fn intern(labels:WordMap,value:Bytes)->usize = {
+  if !map_has(labels,value) then map_put(labels,value,map_len(labels)) else ()
+  map_get(labels,value)
+}
+
+pub fn record_entry(a:Archive,parent kind:usize,name:Bytes)->Unit = {
+  let root=word_len(a.parents)==0
+  word_push(a.parents,parent)
+  word_push(a.depths,if root then 0 else word_get(a.depths,parent)+1)
+  word_push(a.kinds,kind)
+  word_push(a.names,intern(a.labels,name))
+  word_push(a.paths,0)
+}
+
+// Build only paths that are actually compared or printed. A summary of
+// many siblings need not duplicate a long directory name for each child.
+// The JSON reader has already bounded the nesting depth.
+fn saved_path(a:Archive,i:usize)->Bytes !{alloc,state} = {
+  let id=word_get(a.paths,i)
+  if id!=0 then { return map_key(a.labels,id-1) } else ()
+  let name=map_key(a.labels,word_get(a.names,i))
+  if i==0 then { return name } else ()
+  let dir=saved_path(a,word_get(a.parents,i))
+  let tail=if dir[dir.len-1]==47 then name else join_bytes("/",name)
+  let path=join_bytes(dir,tail)
+  word_set(a.paths,i,intern(a.labels,path)+1)
+  path
+}
+
+pub fn row_count(t:Listing)->usize !{state} = match t {
+  Live(tree) => tree_len(tree),
+  Saved(a) => word_len(a.parents)
+}
+
+pub fn parent_of(t:Listing,i:usize)->usize !{state} = match t {
+  Live(tree) => tree_parent(tree,i),
+  Saved(a) => word_get(a.parents,i)
+}
+
+pub fn depth_of(t:Listing,i:usize)->usize !{state} = match t {
+  Live(tree) => tree_depth(tree,i),
+  Saved(a) => word_get(a.depths,i)
+}
+
+pub fn kind_of(t:Listing,i:usize)->usize !{state} = match t {
+  Live(tree) => tree_kind(tree,i),
+  Saved(a) => word_get(a.kinds,i)
+}
+
+pub fn name_of(t:Listing,i:usize)->Bytes !{state} = match t {
+  Live(tree) => tree_name(tree,i),
+  Saved(a) => map_key(a.labels,word_get(a.names,i))
+}
+
+pub fn path_of(t:Listing,i:usize)->Bytes !{alloc,state} = match t {
+  Live(tree) => tree_path(tree,i),
+  Saved(a) => saved_path(a,i)
+}

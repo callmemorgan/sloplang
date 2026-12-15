@@ -1,0 +1,162 @@
+use apps.usage.listing.{path_of}
+use apps.usage.names.{label}
+use apps.usage.options.{Options,arguments,settings,enabled,import_path}
+use apps.usage.importer.{load}
+use apps.usage.exporter.{saved_export,live_export}
+use apps.usage.scan.{Usage,calculate,summarize,amounts,add_size,exclusions,retain_name}
+use apps.usage.rank.{ranked}
+use apps.usage.format.{du_line,directories}
+use apps.usage.json.{json_error,json_report,json_finish}
+use apps.usage.report.{report}
+
+fn help()->Unit = {
+  print_line("usage: sdu [OPTIONS] [PATH ...]")
+  print_line("Read-only disk usage. With no path, scan the current directory.")
+  print_line("  -s, --summarize           one total per path")
+  print_line("  -c, --total               add a combined total")
+  print_line("  -a, --apparent            use file lengths instead of allocated blocks")
+  print_line("  -b | -k | -m             directory rows in apparent bytes, KiB or MiB")
+  print_line("  -h, --human-readable      format sizes for people (--si for decimal units)")
+  print_line("  -d, --max-depth N         limit displayed depth")
+  print_line("  -t, --threshold SIZE      minimum displayed size, e.g. 1.5M or 2KB")
+  print_line("  -E, --exclude GLOB        skip matching names or paths under the root")
+  print_line("  -l, --count-links         count each hard link")
+  print_line("  -L, --dereference         follow symbolic links")
+  print_line("  -x, --one-file-system     omit entries on other devices")
+  print_line("      --exclude-caches      omit marked cache directories")
+  print_line("  -j, --threads N           scan with N workers (0 for automatic)")
+  print_line("      --top N               limit ranked rows (full directory lists admit larger sizes)")
+  print_line("      --sort KEY            size, name or count")
+  print_line("      --flat | --tree       one ranking or an indented tree")
+  print_line("      --by-ext              group bytes and counts by file extension")
+  print_line("      --json                machine-readable totals and ranked entries")
+  print_line("  -f, --import-file FILE    read an ncdu v1 scan (use - for stdin)")
+  print_line("  -o, --export-json -       write an ncdu v1 scan to stdout")
+  print_line("      --paths-only          print matching paths in ranking order")
+  print_line("  -0, --print0              like --paths-only with NUL-delimited names")
+  print_line("  -V, --version             print the version")
+  print_line("      --help                print this help")
+}
+
+fn trim_slashes(path:Bytes)->Bytes = {
+  let mut end=path.len
+  while end>1 && path[end-1]==47 decreases end { end=end-1 }
+  path[0..end]
+}
+
+fn list_paths(buf:Buffer,c:Options,u:Usage)->Unit = {
+  let rows=ranked(u,c).entries
+  // In a multi-root path listing, keep a place for each distinct operand
+  // even if no entries from that root survived the display filters.
+  if word_len(rows)==0 && word_len(c.paths)>1 then word_push(rows,0) else ()
+  let nul=enabled(c,"0")
+  for i in 0..word_len(rows) {
+    buf_append(buf,path_of(u.tree,word_get(rows,i)))
+    buf_push(buf,if nul then 0 else 10)
+  }
+}
+
+fn display(buf:Buffer,c:Options,u:Usage)->Unit = {
+  if enabled(c,"s") && c.unit!=0 then {
+    let size=word_get(amounts(u,c),0)
+    if size>=c.minimum then du_line(buf,c,size,path_of(u.tree,0)) else ()
+  } else if c.unit!=0 then directories(buf,c,u)
+  else if enabled(c,"json") then json_report(buf,c,u)
+  else if enabled(c,"paths-only") then list_paths(buf,c,u)
+  else report(buf,c,u)
+}
+
+fn run(c:Options)->Result[usize,Bytes] = {
+  let buf=buffer()
+  let seen=word_map()
+  let count=word_len(c.paths)
+  let summary=enabled(c,"s") && c.unit!=0
+  let export=enabled(c,"o")
+  let json=enabled(c,"json") && !export
+  let fast=summary && count==1 && !enabled(c,"L") && !enabled(c,"o") &&
+           !enabled(c,"x") && !enabled(c,"exclude-caches")
+  let mut base=1
+  let mut total=0
+  let mut errors=0
+  let imported=enabled(c,"f")
+  if imported then {
+    let saved=load(import_path(c),c)?
+    errors=saved.usage.errors
+    total=word_get(amounts(saved.usage,c),0)
+    if export then saved_export(buf,saved.raw) else display(buf,c,saved.usage)
+  } else ()
+  let live=if imported then 0 else count
+  let rules=exclusions(c)
+  let jobs=map_get(c.flags,"j")
+  for k in 0..live {
+    let index=word_get(c.paths,k)
+    let raw=if index==argc() then "." else arg(index)
+    let path=trim_slashes(raw)
+    let directory=path.len<raw.len
+    let start=monotonic_ms()
+    // A trailing slash follows just the root link. -L follows descendants too.
+    // Detailed views count dangling links as names with no target bytes.
+    let follow=if enabled(c,"L") then 128+512+(if c.unit==0 then 8192 else 0)
+               else if directory then 128 else 0
+    let flags=4+follow+(if enabled(c,"x") then 32768 else 0)
+    let t=if rules.early.first.len>0 then scan_tree_if(path,flags,jobs,rules.early,retain_name)
+          else scan_tree(path,flags,jobs)
+    let broken=enabled(c,"L") && tree_kind(t,0)==3
+    if tree_kind(t,0)==0 || broken || (directory && tree_kind(t,0)!=2) then {
+      // A broken command-line operand is a fatal error. Retry only its
+      // metadata without the fallback to obtain the original system error.
+      let code=if broken then tree_error(scan_tree(path,128+65536,1),0) else tree_error(t,0)
+      let message=if code!=0 then error_text(code)
+                  else if broken then "Cannot resolve symbolic link" else "Not a directory"
+      if json && count==1 then json_error(raw,message)
+      else {
+        err_bytes("sdu: ")
+        err_bytes(if raw.len==0 then "''" else label(raw))
+        err_bytes(": ")
+        err_line(message)
+      }
+      return Ok(2)
+    } else ()
+    if fast then {
+      let sum=summarize(t,c.apparent,enabled(c,"l"),c.exclude,rules.late)?
+      errors=sum.errors
+      total=sum.bytes
+      if total>=c.minimum then du_line(buf,c,total,path) else ()
+    } else {
+      let u=calculate(t,c,seen,rules.late,base,start)?
+      base=base+tree_len(t)
+      errors=errors+u.errors
+      if word_get(u.mark,0)!=1 then {
+        let size=word_get(amounts(u,c),0)
+        if enabled(c,"c") || json then { total=add_size(total,size)? } else ()
+        if export then { live_export(buf,t,u.mark,c)? } else display(buf,c,u)
+      } else ()
+    }
+  }
+  if enabled(c,"c") && c.unit!=0 then du_line(buf,c,total,"total") else ()
+  if json then json_finish(buf,total,count>1) else buf_write(buf)
+  Ok(if errors==0 then 0 else 1)
+}
+
+fn main()->usize = {
+  let flags=word_map()
+  let exclude=word_map()
+  let paths=words(0)
+  if !arguments(flags,exclude,paths) then { return 2 } else ()
+  if map_has(flags,"help") then {
+    help()
+    return 0
+  } else ()
+  if map_has(flags,"V") then {
+    print_line("sdu 0.1 (Slop)")
+    return 0
+  } else ()
+  match run(settings(flags,exclude,paths)) {
+    Ok(status) => status,
+    Err(message) => {
+      err_bytes("sdu: ")
+      err_line(message)
+      2
+    }
+  }
+}

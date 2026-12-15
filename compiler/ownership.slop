@@ -1,0 +1,180 @@
+// ByteVec is a locally owned allocation. A ByteView borrows its storage,
+// whereas ordinary Bytes snapshots remain valid after the owner is gone.
+fn scoped_type(t:Bytes)->Bool = t=="ByteVec" || t=="ByteView" || t=="loan ByteVec"
+
+fn named_call(in self:Compiler,id:usize,name:Bytes)->Bool =
+ tag(id)=="call" && spelling(id,0)==name
+
+fn owner_result(in self:Compiler,t:Bytes)->Bool =
+ result_key(t) && spelling(type_id(t),1)=="ByteVec"
+
+// An owner crosses a return boundary only as a fresh value or an explicit
+// move. Forwarding a Result through ? is also a transfer into one owner.
+fn take_owner(mut self:Compiler,value:usize)->Unit = {
+ need(!compiler_mode(),value,"owned storage is unavailable in compiler mode")
+ if named_call(value,"move") then {
+  need(arity(value)==2 && tag(child(value,1))=="variable",value,"move requires an owner name")
+  need(local_type(spelling(child(value,1),0))!="loan ByteVec",value,"cannot move a borrowed owner")
+  check(child(value,1),"ByteVec")
+  note(value,"ByteVec")
+ } else if tag(value)=="call" && result_type(spelling(value,0))=="ByteVec" then check_call(call_site(NodeId(value)))
+ else if tag(value)=="try" then {
+  check_try(value)
+  need(type_of(value)=="ByteVec",value,"expected an owned byte vector")
+ }
+ else error_at(value,"expected a new owner or move")
+}
+
+fn check_init(mut self:Compiler,value:usize,changing:Bool)->Unit = {
+ if tag(value)=="call" && (named_call(value,"move") || result_type(spelling(value,0))=="ByteVec") then take_owner(value)
+ else if tag(value)=="try" then check_try(value)
+ else if named_call(value,"vec_view") then {
+  need(!compiler_mode(),value,"owned storage is unavailable in compiler mode")
+  need(!changing,value,"a view must be immutable")
+  check_call(call_site(NodeId(value)))
+ } else check(value,"")
+}
+
+// Only a named owner can lend storage. A view can also go directly from
+// vec_view to a non-escaping consumer. Neither kind is a general value.
+fn check_scoped_operand(mut self:Compiler,id:usize,actual want:Bytes)->Unit = {
+ let borrow=tag(id)=="variable" || (actual=="ByteView" && named_call(id,"vec_view"))
+ need(actual==want && borrow && !compiler_mode(),id,"scoped storage requires a named loan or move")
+}
+
+fn binding_of(in self:Compiler,id:usize,t:Bytes)->Bool =
+ (tag(id)=="bind" || tag(id)=="mutable") && type_of(id)==t
+
+// A lexical loan protects all later statements in the same block, including
+// inner scopes. Active names cannot be shadowed. A move invalidates all
+// subsequent uses. No control-flow join can resurrect a consumed owner.
+fn forbid_access(mut self:Compiler,id:usize,name code:Bytes)->Unit = {
+ let k=tag(id)
+ let read=k=="variable" || k=="index" || k=="slice" || k=="field" || k=="length"
+ if ((read && code=="use_after_move") || k=="borrow_mut" || k=="assign") && spelling(id,0)==name then
+  report(source_span(NodeId(id)),code,if code=="use_after_move" then "use after move"
+   else if code=="live_view" then "cannot mutate an owner with a live view"
+   else "overlapping access to a mutable argument","",name,"",0)
+ else if code!="use_after_move" && named_call(id,"move") && spelling(child(id,1),0)==name then
+  report(source_span(NodeId(id)),code,if code=="live_view" then "cannot move an owner with a live view"
+   else "cannot move a borrowed owner","",name,"",0)
+ else ()
+ for i in 0..arity(id) { forbid_access(child(id,i),name,code) }
+}
+
+fn check_lifetime(mut self:Compiler,scope slot:usize)->Unit = {
+ let declaration=child(scope,slot)
+ let view=binding_of(declaration,"ByteView")
+ let init=child(declaration,1)
+ if view || named_call(init,"move") then {
+  let source=spelling(child(init,1),0)
+  if !view then {
+   let mut same=false
+   for i in 0..slot {
+    let prior=child(scope,i)
+    if binding_of(prior,"ByteVec") && spelling(prior,0)==source then { same=true } else ()
+   }
+   need(same,init,"move requires an owner from this block")
+  } else ()
+  for i in slot+1..arity(scope) {
+   forbid_access(child(scope,i),source,if view then "live_view" else "use_after_move")
+  }
+ } else ()
+}
+
+// A shared vector argument borrows storage through the end of the call.
+// Inspect later subexpressions too. For example, Ok(vec_push(mut x,1))
+// can invalidate an earlier argument even though its outer type is Result.
+fn borrowed_receiver(in self:Compiler,id:usize)->Bool = {
+ let n=spelling(id,0)
+ n!="move" && !parallel_fold(n) && type_of(child(id,0))!="result_case" &&
+   uses_receiver(id) && arg_type(n,0)=="ByteVec"
+}
+
+fn check_owners(mut self:Compiler,id:usize)->Unit = {
+ let k=tag(id)
+ if k=="call" then {
+  let implicit=borrowed_receiver(id)
+  for i in 1..arity(id) {
+   let arg=child(id,i)
+   if implicit then forbid_access(arg,"self","loan_conflict") else ()
+   if tag(arg)=="borrow_mut" then {
+    for j in i+1..arity(id) { check_disjoint(arg,child(id,j)) }
+   } else if tag(arg)=="variable" && type_of(arg)=="ByteVec" then {
+    for j in i+1..arity(id) { forbid_access(child(id,j),spelling(arg,0),"loan_conflict") }
+   } else ()
+  }
+ } else ()
+ for i in 0..arity(id) {
+  let n=child(id,i)
+  if binding_of(n,"ByteVec") || binding_of(n,"ByteView") then check_lifetime(id,i) else ()
+  if tag(n)=="return" then check_return_move(id,i,child(n,0)) else ()
+  check_owners(n)
+ }
+}
+
+// Even dead code following an unconditional transfer cannot read its source.
+fn check_return_move(mut self:Compiler,scope slot expr:usize)->Unit = {
+ let ok=tag(expr)=="call" && type_of(child(expr,0))=="result_case" && original(child(expr,0))=="Ok" && arity(expr)==2
+ let value=if ok then child(expr,1) else expr
+ if named_call(value,"move") then {
+  let source=spelling(child(value,1),0)
+  for i in slot+1..arity(scope) { forbid_access(child(scope,i),source,"use_after_move") }
+ } else ()
+}
+
+// After checking and rewinding a scratch block, only enclosing bindings
+// remain in the local table. No active local may be shadowed. Each possible
+// write back to an outer variable, including a call through mut, must be
+// independent of the temporary arena. ByteVec owns its storage separately.
+fn independent(t:Bytes)->Bool =
+ t=="usize" || t=="u8" || t=="f64" || t=="Bool" || t=="Unit" || t=="ByteVec"
+
+fn check_scratch(mut self:Compiler,id:usize)->Unit = {
+ let k=tag(id)
+ if k=="assign" || k=="borrow_mut" then {
+  let outer=local_type(spelling(id,0))
+  if outer!="" then {
+   let place=if k=="assign" then outer else type_of(id)
+   need(independent(place) || place=="mut ByteVec",id,"scratch value cannot escape through an outer binding")
+  } else ()
+ } else if k=="return" then
+  need(independent(type_of(id)),id,"scratch value cannot escape through return")
+ else if k=="try" then {
+  let source=type_id(type_of(child(id,0)))
+  need(independent(spelling(source,2)),id,"scratch value cannot escape through ?")
+ } else ()
+ for i in 0..arity(id) { check_scratch(child(id,i)) }
+}
+
+// The type checker has emptied the local table. During emission use it
+// as a stack of owners, with "" for a loop and "#" for a scratch block.
+// This stack belongs to the compiler. Programs get direct calls to free.
+fn drop_to(mut self:Compiler,base:usize,jump:Bool)->Unit = {
+ let mut i=local_count()
+ let mut done=false
+ while i>base && !done decreases i {
+  i=i-1
+  let name=local_name(i)
+  if name=="" then { done=jump }
+  else if name=="#" then write("slop_scratch_leave();\n")
+  else {
+   write("slop_drop_vec(&v_")
+   write(name)
+   write(");\n")
+  }
+ }
+}
+
+fn emit_scoped_block(mut self:Compiler,id:usize)->Unit = {
+ let base=local_count()
+ write("{\n")
+ if tag(id)=="scratch" then {
+  write("slop_scratch_enter();\n")
+  push_local("#","",false)
+ } else ()
+ sequence(id,0,arity(id))
+ drop_to(base,false)
+ rewind_locals(base)
+ write("}\n")
+}

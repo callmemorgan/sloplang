@@ -1,0 +1,15 @@
+pub type FileError = {path:Bytes,code:usize}
+pub type Reader = fn(Bytes)->Result[Bytes,FileError] !{io,fs,alloc,state}
+
+pub fn read(path:Bytes)->Result[Bytes,FileError] !{io,fs,alloc,state} = {
+  let data = buffer()
+  let error = read_into(data,path)
+  if error == 0 then Ok(buf_take_bytes(data)) else Err(FileError(path,error))
+}
+
+// Keep a regular file unchanged while its read-only mapping is in use.
+pub fn mapped(path:Bytes)->Result[Bytes,FileError] !{fs,alloc} = {
+  let view = try_mapping(path)
+  let code = mapping_error(view)
+  if code == 0 then Ok(mapping_bytes(view)) else Err(FileError(path,code))
+}

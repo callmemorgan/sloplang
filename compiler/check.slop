@@ -15,7 +15,16 @@ fn check_body(mut self:Compiler,id:usize,result:Bytes)->Unit = if result=="Unit"
  } else check_tail(id,result)
 
 fn check_tail(mut self:Compiler,id:usize,result:Bytes)->Unit =
- if tag(id)=="match" then check_match(id,result) else check(id,result)
+ if tag(id)=="match" then check_match(id,result)
+ else if tag(id)=="return" then check_stmt(id)
+ else if result=="ByteVec" then take_owner(id)
+ else if owner_result(result) && tag(id)=="call" && original(child(id,0))=="Ok" then {
+  need(arity(id)==2,id,"expected one owner")
+  take_owner(child(id,1))
+  note(child(id,0),"result_case")
+  note(id,result)
+ }
+ else check(id,result)
 
 fn statements_of(mut self:Compiler,id start end:usize)->Unit = {
  for i in start..end { check_stmt(child(id,i)) }
@@ -29,6 +38,7 @@ fn check_stmt(mut self:Compiler,id:usize)->Unit = {
   if range then {
    check(child(id,1),"usize")
    check(child(id,2),"usize")
+   mark_range(id)
    bind(child(id,0),"usize",false,false)
   } else if k=="loop" then {
    check(child(id,0),"Bool")
@@ -36,8 +46,15 @@ fn check_stmt(mut self:Compiler,id:usize)->Unit = {
   } else ()
   statements_of(id,if range then 3 else if k=="loop" then 2 else 0,arity(id))
   rewind_locals(base)
+ } else if k=="scratch" then {
+  need(!compiler_mode(),id,"scratch is unavailable in compiler mode")
+  let base=local_count()
+  statements_of(id,0,arity(id))
+  rewind_locals(base)
+  check_scratch(id)
  } else if k=="branch" then {
   check(child(id,0),"Bool")
+  mark_guarded(id)
   check_stmt(child(id,1))
   check_stmt(child(id,2))
  } else if k=="assign" || k=="bind" || k=="mutable" then {
@@ -48,16 +65,22 @@ fn check_stmt(mut self:Compiler,id:usize)->Unit = {
    let ty=local_type(name)
    need(ty!="",target,"unknown local")
    need(writable(name),target,"cannot assign to immutable binding")
-   check(value,ty)
+   if scoped_type(ty) then error_at(target,"cannot reassign scoped storage") else check(value,ty)
   } else {
-   check(value,"")
+   check_init(value,k=="mutable")
    let ty=type_of(value)
-   need(value_type(ty),value,"cannot bind Unit or a loan")
+   need(value_type(ty) || scoped_type(ty),value,"cannot bind Unit or a loan")
    bind(target,ty,k=="mutable",false)
    note(id,ty)
   }
- } else if k=="match" then check_match(id,"Unit")
- else if k=="call" then check(id,"Unit")
+ } else if k=="return" then {
+  let base=local_count()
+  check_body(child(id,0),type_of(id))
+  rewind_locals(base)
+ } else if k=="break" || k=="continue" then need(number_of(id)!=0,id,"jump outside loop")
+ else if k=="store" then error_at(id,"fields and slices are read-only")
+ else if k=="match" then check_match(id,"Unit")
+ else if k=="call" || k=="try" then check(id,"Unit")
  else if k=="unit" then note(id,"Unit")
  else error_at(id,"unsupported statement")
 }
@@ -74,7 +97,7 @@ fn fits(digits bound:Bytes)->Bool = {
 
 // Let the other operand constrain an integer literal before defaulting to usize.
 fn check_pair(mut self:Compiler,a b:usize,want:Bytes)->Unit = {
- let reverse=want=="" && tag(a)=="number"
+ let reverse=want=="" && needs_context(a)
  let first=if reverse then b else a
  let second=if reverse then a else b
  check(first,want)
@@ -82,21 +105,32 @@ fn check_pair(mut self:Compiler,a b:usize,want:Bytes)->Unit = {
 }
 
 fn read_type(ty:Bytes)->Bytes =
- if ty=="mut Parser" then "in Parser" else if ty=="mut Compiler" then "in Compiler" else ty
+ if ty=="mut Parser" then "in Parser" else if ty=="mut Compiler" then "in Compiler"
+ else if ty=="mut ByteVec" || ty=="loan ByteVec" then "ByteVec" else ty
 
 // A missing first argument is only a candidate until both signatures agree.
 type CallForm = FullArgs | InsertSelf | BadArity
+type CallSite = {node:NodeId,callee:NodeId,given:usize}
+
+// Child zero names the callee. Each remaining child is a written argument.
+fn call_site(in self:Compiler,node:NodeId)->CallSite =
+ CallSite(node,child_at(node,ChildIndex(0)),arity(node.raw)-1)
 
 fn call_form(expected given:usize)->CallForm =
  if given==expected then FullArgs
  else if expected>0 && given==expected-1 then InsertSelf
  else BadArity
 
-fn check_call(mut self:Compiler,id:usize)->Unit = {
- let name=spelling(id,0)
+fn check_call(mut self:Compiler,site:CallSite)->Unit = {
+ let id=site.node.raw
+ let name=text(site.callee.raw)
  let result=result_type(name)
- need(result!="",child(id,0),"unknown function")
- let given=arity(id)-1
+ need(result!="",site.callee.raw,"unknown function")
+ if compiler_mode() then
+  need(result!="f64" && (arg_count(name)==0 || arg_type(name,0)!="f64"),id,"f64 is unavailable in compiler mode")
+ else ()
+ let decl=if compiler_mode() then 0 else function_id(name)
+ let given=site.given
  let mut skip=0
  match call_form(arg_count(name),given) {
   FullArgs => (),
@@ -104,33 +138,42 @@ fn check_call(mut self:Compiler,id:usize)->Unit = {
    let receiver=local_type("self")
    let expected=arg_type(name,0)
    need(receiver!="" && has_self(name),id,"wrong number of arguments")
+   need(!mutable_arg(decl,0),id,"write mut self explicitly")
+   need(callback_id(expected)==0,id,"pass a callback explicitly")
    if !(expected==receiver || expected==read_type(receiver)) then
-    problem(id,"receiver_type","receiver type mismatch",expected,receiver,name,0)
+    report(source_span(site.node),"receiver_type","receiver type mismatch",expected,receiver,name,0)
    else ()
    skip=1
   },
   BadArity => error_at(id,"wrong number of arguments")
  }
  // Point at the argument as written, even if self was inserted.
- for i in 0..given { check_as(child(id,i+1),arg_type(name,i+skip),name,i+1) }
+ for i in 0..given {
+  let arg=child_at(site.node,ChildIndex(i+1))
+  let t=arg_type(name,i+skip)
+  if mutable_arg(decl,i+skip) then check_place(arg.raw,t,name,i+1)
+  else check_as(arg.raw,t,name,i+1)
+ }
  set_receiver(id,skip==1)
  note(id,result)
 }
 
 fn check_local(mut self:Compiler,id:usize,k:Bytes)->Unit = {
  let ty=local_type(spelling(id,0))
+ if k=="variable" && ty=="" then resolve_bare(id) else ()
  if k=="variable" && ty=="" && empty_variant(spelling(id,0)) then {
   note(child(id,0),"constructor")
   note(id,result_type(spelling(id,0)))
  } else if k=="variable" || k=="borrow_mut" then {
+  need(arity(id)==1,id,"expected a writable field argument")
   need(ty!="",id,"unknown local")
   let read=read_type(ty)
-  note(id,if k=="variable" then read else ty)
+  note(id,if k=="variable" then read else if read=="ByteVec" && writable(spelling(id,0)) then "mut ByteVec" else ty)
  } else {
-  need(ty=="Bytes",id,"expected a byte slice")
-  if k!="length" then check(child(id,1),"usize") else ()
+  need(ty=="Bytes" || (ty=="ByteView" && k=="index"),id,"expected a byte slice")
+  check(child(id,1),"usize")
   if k=="slice" then check(child(id,2),"usize") else ()
-  note(id,if k=="length" then "usize" else if k=="index" then "u8" else "Bytes")
+  note(id,if k=="index" then "u8" else "Bytes")
  }
 }
 
@@ -143,15 +186,20 @@ fn check_op(mut self:Compiler,id:usize,k:Bytes)->Unit = {
   let ty=type_of(first)
   let op=spelling(id,1)
   let eq=op=="==" || op=="!="
-  need(ty=="usize" || ty=="u8" || (eq && (ty=="Bytes" || ty=="Bool")),id,"unsupported comparison")
+  need(ty=="usize" || ty=="u8" || ty=="f64" || (eq && (ty=="Bytes" || ty=="Bool")),id,"unsupported comparison")
+  note(id,"Bool")
+ } else if k=="both" || k=="either" then {
+  check_pair(first,last,"Bool")
+  mark_guarded(id)
   note(id,"Bool")
  } else {
+  check_pair(first,last,"")
+  let ty=type_of(first)
+  need(ty=="usize" || ty=="f64",id,"arithmetic requires usize or f64")
   if k=="binary" then {
    let op=spelling(id,1)
-   need(op=="*" || op=="/" || op=="%",id,"unsupported operator")
+   need(op=="*" || op=="/" || (op=="%" && ty=="usize"),id,"unsupported operator")
   } else ()
-  let ty=if k=="both" || k=="either" then "Bool" else "usize"
-  check_pair(first,last,ty)
   note(id,ty)
  }
 }
@@ -162,17 +210,27 @@ fn check(mut self:Compiler,id:usize,want:Bytes)->Unit = check_as(id,want,"",0)
 
 fn check_as(mut self:Compiler,id:usize,want callee:Bytes,argument:usize)->Unit = {
  let k=tag(id)
- if k=="number" then {
+ if callback_id(want)!=0 then supply_callback(id,want)
+ else if k=="number" then {
   let byte=want=="u8"
   let bound=if byte then "255" else "4294967295"
   need(fits(spelling(id,0),bound),id,"integer literal out of range")
   note(id,if byte then "u8" else "usize")
- } else if k=="yes" || k=="no" then note(id,"Bool")
+ } else if k=="real" && !compiler_mode() then note(id,"f64")
+ else if k=="yes" || k=="no" then note(id,"Bool")
  else if k=="string" then note(id,"Bytes")
- else if k=="variable" || k=="borrow_mut" || k=="index" || k=="slice" || k=="length" then check_local(id,k)
- else if k=="call" then check_call(id)
+ else if k=="variable" || k=="borrow_mut" || k=="index" || k=="slice" then check_local(id,k)
+ else if k=="length" || k=="field" || k=="project" then check_field(id,k=="project")
+ else if k=="try" then check_try(id)
+ else if k=="call" && result_key(want) && result_case(original(child(id,0))) then check_constructor(id,want)
+ else if k=="call" && needs_context(id) then error_at(id,"cannot infer Result type")
+ else if k=="call" && callback_id(local_type(spelling(id,0)))!=0 then
+  check_callback(id,callback_id(local_type(spelling(id,0))))
+ else if k=="call" && parallel_fold(spelling(id,0)) then check_fold(id)
+ else if k=="call" then check_call(call_site(NodeId(id)))
  else if k=="branch" then {
   check(child(id,0),"Bool")
+  mark_guarded(id)
   let yes=child(id,1)
   check_pair(yes,child(id,2),want)
   let ty=type_of(yes)
@@ -180,15 +238,21 @@ fn check_as(mut self:Compiler,id:usize,want callee:Bytes,argument:usize)->Unit =
  } else if k=="negate" then {
   check(child(id,0),"Bool")
   note(id,"Bool")
+ } else if k=="minus" && !compiler_mode() then {
+  check(child(id,0),"f64")
+  note(id,"f64")
  } else if k=="add" || k=="sub" || k=="both" || k=="either" || k=="binary" || k=="compare" then check_op(id,k)
  else error_at(id,"unsupported expression")
  let actual=type_of(id)
+ if callback_id(actual)!=0 then need(actual==want && k=="variable",id,"callback escapes its parameter") else ()
+ if owner_result(actual) then need(k=="call",id,"an owned Result requires a direct call") else ()
+ if scoped_type(actual) then check_scoped_operand(id,actual,want) else ()
  if k=="borrow_mut" && read_type(actual)==actual then {
   let code=if spelling(id,0)=="self" then "receiver_type" else "borrow_mode"
   let mode=if want=="mut Compiler" || want=="mut Parser" then want else "mutable context"
-  problem(id,code,"cannot borrow mutably",mode,actual,callee,argument)
+  report(source_span(NodeId(id)),code,"cannot borrow mutably",mode,actual,callee,argument)
  } else if want!="" && actual!=want then {
   let code=if argument>0 then "argument_type" else "type_mismatch"
-  problem(id,code,"type mismatch",want,actual,callee,argument)
+  report(source_span(NodeId(id)),code,"type mismatch",want,actual,callee,argument)
  } else ()
 }

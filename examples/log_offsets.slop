@@ -1,0 +1,22 @@
+// Each chunk starts at a line boundary. The last line can lack a newline.
+fn locate(level block:Bytes,base:usize)->usize !{io} = {
+  let mut i = 0
+  let mut hits = 0
+  while i<block.len decreases block.len-i {
+    let end = find_byte(block,i,10)
+    let row = block[i..end]
+    if starts_with(row,0,level) &&
+       (row.len==level.len || contains(" \t\r",row[level.len])) then {
+      print_num(base+i)
+      hits = hits+1
+    } else ()
+    i = if end<block.len then end+1 else end
+  }
+  hits
+}
+
+fn main(in src:[u8])->Unit !{io,alloc,parallel} = {
+  let hits = sum_chunks(src,10,0,"ERROR",locate)
+  print_bytes("errors ")
+  print_num(hits)
+}

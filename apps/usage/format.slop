@@ -1,0 +1,109 @@
+use apps.usage.listing.{Listing,parent_of,depth_of,kind_of,path_of,row_count}
+use apps.usage.options.{Options,enabled}
+use apps.usage.scan.{Usage,amounts}
+
+// Round n*scale/d without forming an overflowing product on large files.
+// The remainder always stays below d, including the case d == usize.max.
+fn ratio(n d scale:usize,round:Bool)->usize = {
+  if d==0 then { return 0 } else ()
+  let mut part=n%d
+  let mut base=0
+  let mut result=n/d*scale
+  let mut rest=if round then d/2 else 0
+  let mut k=scale
+  while k>0 decreases k {
+    if k%2==1 then {
+      result=result+base
+      if rest>=d-part then {
+        rest=rest-(d-part)
+        result=result+1
+      } else { rest=rest+part }
+    } else ()
+    base=base*2
+    if part>=d-part then {
+      part=part-(d-part)
+      base=base+1
+    } else { part=part*2 }
+    k=k/2
+  }
+  result
+}
+
+pub fn scaled(n d scale:usize)->usize = ratio(n,d,scale,true)
+
+// The bar rounds its share, measured in per mille, to 96 eighths.
+pub fn bar_width(n d:usize)->usize = (ratio(n,d,1000,false)*96+500)/1000
+
+pub fn fixed(n factor:usize)->Bytes = {
+  let frac=n%factor
+  let sep=if factor==100 && frac<10 then ".0" else "."
+  join_bytes(number_text(n/factor),join_bytes(sep,number_text(frac)))
+}
+
+pub fn human(n:usize,si compact:Bool)->Bytes = {
+  let unit=if si then 1000 else 1024
+  if n<unit then { return join_bytes(number_text(n),if compact then "" else " B") } else ()
+  let alphabet=" KMGTPE"
+  let mut i=1
+  let mut divisor=unit
+  // The ranked view uses a consistent TiB/TB ceiling. Compact totals
+  // continue through petabytes and exabytes.
+  while divisor<=n/unit && (compact || i<4) decreases n-divisor {
+    divisor=divisor*unit
+    i=i+1
+  }
+  let tenths=scaled(n,divisor,10)
+  let whole=compact && (tenths>=100 || tenths/10>n/divisor)
+  let value=if whole then number_text(tenths/10) else fixed(tenths,10)
+  let suffix=alphabet[i..i+1]
+  if compact then join_bytes(value,suffix)
+  else join_bytes(join_bytes(value," "),join_bytes(suffix,if si then "B" else "iB"))
+}
+
+pub fn du_line(buf:Buffer,c:Options,n:usize,path:Bytes)->Unit = {
+  if c.unit==1024 && enabled(c,"h") then buf_append(buf,human(n,enabled(c,"si"),true))
+  else buf_append(buf,number_text(n/c.unit+(if n%c.unit==0 then 0 else 1)))
+  buf_push(buf,9)
+  buf_append(buf,path)
+  buf_push(buf,10)
+}
+
+// Build adjacent sibling lists in reverse so iterative traversal retains
+// each directory's entry order without recursing on the machine stack.
+pub type Children = {first:Words,sibling:Words}
+
+pub fn children(t:Listing,order:Words,sorted:Bool)->Children = {
+  let first=words(row_count(t))
+  let sibling=words(row_count(t))
+  let n=if sorted then word_len(order) else row_count(t)-1
+  for k in 0..n {
+    let i=if sorted then word_get(order,n-1-k) else n-k
+    if i!=0 && (sorted || kind_of(t,i)==2) then {
+      let parent=parent_of(t,i)
+      word_set(sibling,i,word_get(first,parent))
+      word_set(first,parent,i)
+    } else ()
+  }
+  Children(first,sibling)
+}
+
+pub fn directories(buf:Buffer,c:Options,u:Usage)->Unit = {
+  let t=u.tree
+  let bytes=amounts(u,c)
+  let links=children(t,words(0),false)
+  let mut i=0
+  let mut down=true
+  // Each directory is entered and emitted at most once.
+  for event in 0..row_count(t)*2 {
+    let child=word_get(links.first,i)
+    if down && child!=0 && word_get(u.mark,i)==0 && depth_of(t,i)<c.depth then { i=child }
+    else {
+      let size=word_get(bytes,i)
+      if word_get(u.mark,i)!=1 && size>=c.minimum then du_line(buf,c,size,path_of(t,i)) else ()
+      if i==0 then { break } else ()
+      let next=word_get(links.sibling,i)
+      down=next!=0
+      i=if down then next else parent_of(t,i)
+    }
+  }
+}
