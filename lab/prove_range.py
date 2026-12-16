@@ -85,8 +85,12 @@ def check_bytes():
     ordered = z3.ULE(low, high)
     inside = z3.And(z3.ULE(low, x), z3.ULE(x, high))
     p.prove("reversed range consumes nothing", z3.Not(ordered), z3.Not(inside))
-    p.prove("unsigned scalar predicate", ordered, scalar(x, low, high) == inside)
-    p.prove("AVX2 lane comparison", ordered, lane(x, low, high) == cmp_byte(inside))
+    # Prove the unsigned subtraction identity once. Compare the SIMD lane
+    # to that proved predicate so the bit-vector solver need not rediscover
+    # the same identity while reasoning about saturation.
+    predicate = scalar(x, low, high)
+    p.prove("unsigned scalar predicate", ordered, predicate == inside)
+    p.prove("AVX2 lane comparison", ordered, lane(x, low, high) == cmp_byte(predicate))
 
     # The lane result above holds independently for every byte. Allow all
     # possible vectors of membership flags, including an all-inside block.

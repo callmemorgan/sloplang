@@ -70,6 +70,10 @@ class SuccessorProof(unittest.TestCase):
             ("write_expr", "sub($0, $1)", "SL_NEXT_PROVEN($0,$1)", "unexpected use of the successor macro"),
             ("emit_loop", "v_$0 < stop", "v_$0 <= stop", "strict upper bound counterexample"),
             ("check_place", "!writable(name)", "false", "review mutable loans"),
+            ("check_stmt", 'named_call(value,"baseline")', "true", "review assignment"),
+            ("check_state_field", 't=="mut Compiler"', 't=="in Compiler"', "state write permission"),
+            ("writable", "].writable", "].writable==false", "local table lookup"),
+            ("note_number", ".number=value", ".number=1", "numeric marker storage"),
         ):
             with self.subTest(name=name, old=old), self.assertRaisesRegex(ValueError, reason):
                 successor.verify(self.mutate(name, old, new))
@@ -95,6 +99,22 @@ fn main()->Unit = {
  }
 }
 """)
+
+    def test_state_values_are_not_range_indices(self):
+        data = self.source + b"""
+fn proof_next(mut self:Compiler)->Unit = {
+ for i in 0..self.stack.len {
+  self.last_end=i
+  print_num(i+1)
+  print_num(1+self.last_end)
+  print_num(self.stack[i]+1)
+ }
+}
+"""
+        code = successor.native(successor.DEFAULT_COMPILER, data, "--compiler").rsplit(b"sl_proof_next(", 1)[1]
+        self.assertEqual(code.count(b"SL_NEXT_PROVEN("), 1)
+        self.assertIn(b"SL_NEXT_PROVEN(v_i, ((size_t)1))", code)
+        self.assertEqual(code.count(b"add("), 2)
 
     @unittest.skipUnless(shutil.which(CC), "no C11 compiler")
     def test_maximum_successor_and_checked_compiler(self):

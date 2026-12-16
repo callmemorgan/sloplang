@@ -306,8 +306,14 @@ fn infix(mut self:Parser,limit:usize)->Unit = {
   while (at("?") || at(".")) && !line_break() decreases remaining() {
    if at(".") then {
     advance()
+    let call=last_is("field") && ahead("(")
     identifier()
-    finish(m,"project")
+    if call && !line_break() then {
+     advance()
+     if !at(")") then list("argument",",") else ()
+     expect(")")
+     finish(m,"method")
+    } else finish(m,"project")
    } else {
     advance()
     finish(m,"try")
@@ -382,6 +388,12 @@ fn named(mut self:Parser,m:Mark)->Unit = {
   let tag=if at("len") then "length" else "field"
   identifier()
   finish(m,tag)
+  if !line_break() && at("[") then {
+   advance()
+   grouped()
+   expect("]")
+   finish(m,"slot_index")
+  } else ()
  } else if member || (same && at("(")) then {
   if member then {
    finish(m,if at("view") then "variable" else "borrow_mut")

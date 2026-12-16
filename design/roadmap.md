@@ -1,6 +1,6 @@
 # The Sloplang roadmap
 
-**Move more of the compiler into Slop.** The compiler now builds its [generic declaration table](../compiler/templates.slop) in Slop using `Vec[NodeId]`. A useful next step is to give [local bindings](feature-map.md#three-projects-that-test-the-design) the same treatment.
+**The compiler now keeps [local bindings](../compiler/host_symbols.slop) in Slop.** The [compiler core](../bootstrap/README.md#measuring-the-compiler-core) passed the 95% Slop milestone. Next, use typed IDs in more places and let the native compiler answer Focus queries.
 
 Take one small edit to the [worker example](../examples/reply.slop). Add `Cancelled` to `Reply`. Good tooling should flag every `match` missing a case, show the related definitions together and check that the program prints `cancelled`. We want that same workflow for changing the compiler itself.
 
@@ -22,7 +22,7 @@ Slop can build itself from a [checked C snapshot](../bootstrap/snapshot/) withou
 | 2 | [Use unions inside the compiler](building-slop.md#3-let-the-compiler-use-its-own-unions) | **Implemented.** A fresh build and a Python-free upgrade from `d2a9950` emit identical final C. |
 | 3 | [A source outline tool](building-slop.md#4-ship-the-first-standalone-source-tool) | **Implemented.** A regular Slop program reads stdin and lists functions using the compiler's tokenizer, with no special privileges or custom C wrapper. |
 | 4 | [Typed compiler data](building-slop.md#5-replace-fragile-compiler-representations) and [local modules](../bootstrap/README.md#local-modules) | **Implemented.** The call checker rejects a byte offset in place of a node ID or child index. Programs share the tokenizer and span types. Diagnostics name the original file. |
-| 5 | [Ownership, generics and typed errors](feature-map.md#core-language-and-standard-library) | **Partly implemented.** Built-in `Result`, `?`, `ByteVec` owners, owner parameters, disjoint writes, callbacks and effects work in ordinary programs. [User-defined generics](../bootstrap/README.md#generics) now work for ordinary values. The compiler uses a [growable vector](card.md#growable-vectors) of typed node IDs. Ownership inside user-defined containers and nested vectors remains open. |
+| 5 | [Ownership, generics and typed errors](feature-map.md#core-language-and-standard-library) | **Partly implemented.** Built-in `Result`, `?`, `ByteVec` owners, owner parameters, disjoint writes, callbacks and effects work in ordinary programs. [User-defined generics](../bootstrap/README.md#generics) now work for ordinary values. The compiler uses [typed vectors](../compiler/host_state.slop) for syntax nodes, symbols, bindings and generic declarations. Ownership inside user-defined containers and nested vectors remains open. |
 | 6 | [Focus written in Slop](feature-map.md#what-i-want-while-writing-slop) | Share one checked program for editing, type queries and code generation. Match a clean rebuild after each accepted edit. |
 | 7 | [A supervised test runner](feature-map.md#three-projects-that-test-the-design) | A failed worker leaves its sibling running. The caller learns which job was interrupted without blindly repeating side effects. |
 

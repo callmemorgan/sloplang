@@ -45,7 +45,7 @@ python3 -m tools.focus letter --body 'contains("abc",true)' --json
 {"code":"argument_type","function":"letter","body":[15,19],"callee":"contains","argument":2,"expected":"u8","actual":"Bool"}
 ```
 
-[The checker](../compiler/check.slop) supplies the types, missing case or receiver mode. [The diagnostic writer](../bootstrap/parser_runtime.h) preserves plain text by default and emits a JSON object with `--json`. Focus also reports the file, half-open `file_span`, one-based line and byte column. Native `start` and `end` refer to the full candidate source.
+[The checker](../compiler/check.slop) supplies the types, missing case or receiver mode. [The diagnostic writer](../compiler/host_diagnostic.slop) preserves plain text by default and emits a JSON object with `--json`. Focus also reports the file, half-open `file_span`, one-based line and byte column. Native `start` and `end` refer to the full candidate source.
 
 The complete unit decides whether an edit passes. If the parser lands past the replacement, [Focus](../tools/diagnostics.py) can parse the isolated definition again. Only a syntax error exactly at its end can move the reported location. The `original` field retains the first diagnostic. A broken `()` may need an expression, so Focus never inserts a guessed token.
 
@@ -87,9 +87,9 @@ Run `python3 -m tools.focus check_call` to see the type, the function and its di
 
 **Compatibility.** Teach a compiler generation a new runtime primitive, rebuild, then use it. The [tests](../bootstrap/test_compiler.py) cross-check Slop's prelude in the bridge and current compiler, the [seed signatures](../bootstrap/sources.py) and C function types. The [Python comparison](../benchmarks/test_baseline.py) checks its own declarations against the same signatures. Keep the [lexer](../bootstrap/lex.py) and [parser](../bootstrap/parse.py) reference tests working before introducing new syntax in those front-end files.
 
-**A typed compiler table.** [`collect_templates`](../compiler/templates.slop) collects `NodeId` values in reverse declaration order so the checker can detach templates without invalidating the remaining positions. The driver keeps that `Vec[NodeId]` with the syntax tree for the lifetime of each compilation. Try `python3 -m tools.focus collect_templates --replace 'ids.push(NodeId(d))' 'ids.push(ChildIndex(d))' --json`. The checker rejects mixing a node ID and a child index, even though each wraps a `usize`.
+**A typed compiler table.** [`collect_templates`](../compiler/templates.slop) collects `NodeId` values in reverse declaration order so the checker can detach templates without invalidating the remaining positions. The [Slop driver](../compiler/host_driver.slop) keeps that `Vec[NodeId]` with the syntax tree for the lifetime of each compilation. Try `python3 -m tools.focus collect_templates --replace 'ids.push(NodeId(d))' 'ids.push(ChildIndex(d))' --json`. The checker rejects mixing a node ID and a child index, even though each wraps a `usize`.
 
-**Independent rebuild.** The [v4 bridge](../bootstrap/bridge/) and [Python comparison](../benchmarks/test_baseline.py) can each compile the earlier syntax. Leaving out the one file that already uses `Vec` lets a previous compiler build the entire vector implementation, then compile the complete Slop source. See [the reproduction procedure](../bootstrap/snapshot/README.md#reproducing-the-transition-from-the-previous-compiler).
+**Independent rebuild.** The [v4 bridge](../bootstrap/bridge/) and [Python comparison](../benchmarks/test_baseline.py) can each compile the earlier syntax. An intermediate build uses the [archived C host](../bootstrap/legacy/) and scans declarations in source order. That compiler then reads the complete Slop source. See [the reproduction procedure](../bootstrap/snapshot/README.md#reproducing-the-transition-from-the-previous-compiler).
 
 ## 4. Ship the first standalone source tool
 
@@ -134,6 +134,6 @@ The [tests](../lab/test_prove_decimal.py) include long runs of zeros and incorre
 
 ### Check tokenizer progress
 
-Run `make prove-tokenizer` to check [the Slop tokenizer](../compiler/tokenizer.slop) against [`scan_one`'s progress rule](../bootstrap/input.h) for 32-bit and 64-bit `usize`. Given valid, immutable `Bytes` and `0 <= i <= src.len`, `next_token` terminates and keeps reads and arithmetic in bounds. At EOF it returns `Eof(src.len)`. Everywhere else it returns a non-EOF token with `i < end <= src.len`, even on bad escapes or unterminated strings.
+Run `make prove-tokenizer` to check [the Slop tokenizer](../compiler/tokenizer.slop) against [`scan_one`'s progress rule](../compiler/host_parser.slop) for 32-bit and 64-bit `usize`. Given valid, immutable `Bytes` and `0 <= i <= src.len`, `next_token` terminates and keeps reads and arithmetic in bounds. At EOF it returns `Eof(src.len)`. Everywhere else it returns a non-EOF token with `i < end <= src.len`, even on bad escapes or unterminated strings.
 
 The [checker](../lab/prove_tokenizer.py) allows any outcome for character tests and assumes a successful prefix test means enough bytes are available. [Regression tests](../lab/test_prove_tokenizer.py) cover stalled loops, unsafe lookahead and incorrect handling of EOF. Token classification, exact token boundaries, callers and generated C remain outside the proof.

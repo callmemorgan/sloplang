@@ -69,7 +69,8 @@ fn check_stmt(mut self:Compiler,id:usize)->Unit = {
   } else {
    check_init(value,k=="mutable")
    let ty=type_of(value)
-   need(value_type(ty) || scoped_type(ty),value,"cannot bind Unit or a loan")
+   let prior=ty=="in Compiler" && k=="bind" && hosted() && named_call(value,"baseline")
+   need(value_type(ty) || scoped_type(ty) || prior,value,"cannot bind Unit or a loan")
    bind(target,ty,k=="mutable",false)
    note(id,ty)
   }
@@ -78,7 +79,7 @@ fn check_stmt(mut self:Compiler,id:usize)->Unit = {
   check_body(child(id,0),type_of(id))
   rewind_locals(base)
  } else if k=="break" || k=="continue" then need(number_of(id)!=0,id,"jump outside loop")
- else if k=="store" then error_at(id,"fields and slices are read-only")
+ else if k=="store" then check_store(id)
  else if k=="match" then check_match(id,"Unit")
  else if k=="call" || k=="method" || k=="try" then check(id,"Unit")
  else if k=="unit" then note(id,"Unit")
@@ -228,7 +229,12 @@ fn check_as(mut self:Compiler,id:usize,want callee:Bytes,argument:usize)->Unit =
  else if k=="string" then note(id,"Bytes")
  else if k=="variable" && local_type(spelling(id,0))=="" && callable_template(spelling(id,0))!=0 then check_generic(id,want)
  else if k=="variable" || k=="borrow_mut" || k=="index" || k=="slice" then check_local(id,k)
- else if k=="length" || k=="field" || k=="project" then check_field(id,k=="project")
+ else if k=="length" || k=="field" || k=="project" then {
+  check_field(id,k=="project")
+  if compiler_mode() && resource(type_of(id)) && context_type(type_of(child(id,0))) then
+   check_state_handle(id,callee,argument) else ()
+ }
+ else if k=="slot_index" then check_slot(id)
  else if k=="try" then check_try(id)
  else if k=="call" && result_key(want) && result_case(original(child(id,0))) then check_constructor(id,want)
  else if k=="method" then check_method(id)

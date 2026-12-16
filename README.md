@@ -4,6 +4,8 @@
 
 **Slop compiles itself and ships with [five text and file tools](apps/README.md).** The [tokenizer](compiler/tokenizer.slop), [parser](compiler/parser.slop), [signature pass](compiler/compile.slop), [type checker](compiler/check.slop), [C generator](compiler/emit.slop) and the application logic are written in Slop. A shared C11 runtime handles memory, OS I/O, file traversal, byte and regex operations and worker threads. The system C compiler optimizes and links the result.
 
+**Slop now implements 96.8% of its compiler core by source lines.** Run `make compiler-share` after `make check` to see the split. Slop now handles the [syntax tree](compiler/host_tree.slop), [symbol tables](compiler/host_symbols.slop), [module loader](compiler/host_load.slop), [diagnostics](compiler/host_diagnostic.slop) and [edit decisions](compiler/host_recheck.slop). The [source count](bootstrap/README.md#measuring-the-compiler-core) reports shared C runtime headers separately.
+
 ## Build and run
 
 Build Slop on Linux from a clean checkout with GNU Make, a C11 `cc`, standard shell tools and either `sha256sum` or `shasum`. The native build and app checks need no Python, Git or downloads.
@@ -31,7 +33,7 @@ With no file named `missing`, [read_sizes](examples/read_sizes.slop) reports the
 
 A fresh build verifies a [snapshot of the compiler in generated C](bootstrap/snapshot/) and its runtime files, then uses it to build the live Slop sources. `make verify-seed` checks that the snapshot reproduces itself. `make selfhost` uses your installed compiler when possible. To start from a specific compatible binary, run `make check SLOPC=/absolute/path/to/slopc`.
 
-**Upgrading from `f9d9ee0` or a supported older compiler?** Run `make check`. A fixed test detects older features and selects the checked C snapshot when needed. If your compiler predates `for` or `self`, run `make bootstrap` first. See [how the bootstrap works](bootstrap/README.md#self-hosting).
+**Upgrading from `35d22dd` or a supported older compiler?** Run `make check`. A fixed test detects older features and selects the checked C snapshot when needed. If your compiler predates `for` or `self`, run `make bootstrap` first. See [how the bootstrap works](bootstrap/README.md#self-hosting).
 
 Compile a program directly with
 

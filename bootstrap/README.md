@@ -2,7 +2,7 @@
 
 ## Self-hosting
 
-The [compiler](../compiler/) runs the same passes for normal programs and for itself. Passing `--compiler` enables the runtime primitives for working with tokens, syntax trees, symbols and output buffers. It selects the compiler entry points instead of the usual program's `main`. Use this mode for the trusted compiler sources.
+The [compiler](../compiler/) runs the same passes for normal programs and for itself. Use `--compiler` for trusted compiler sources. It selects the compiler entry points and their private interface to the runtime. Ordinary programs start at `main`.
 
 Run `make check` from the repo root on Linux to build the compiler, run eleven examples and test the outline command. You need GNU Make, a C11 `cc`, standard shell tools and either `sha256sum` or `shasum`. The build works without Python, Git or downloads.
 
@@ -18,7 +18,30 @@ Use `make selfhost` for the native rebuild alone or `make bootstrap` to start ex
 
 The [cold build tests](test_c_bootstrap.py) exercise a minimal checkout with Python and Git off the search path. The [compiler tests](test_compiler.py) also cover changes to the tokenizer and C generator, invalid input, runtime signatures, older compiler upgrades and a damaged seed. Python and Lark remain optional development tools. Their [historical v4 bridge](bridge/README.md) and the [frozen Python comparison](../benchmarks/python/slopc.py) independently build an intermediate compiler with the earlier syntax. That Slop compiler can then read the full current source.
 
+At the 95% milestone, three additional Linux targets regenerated identical compiler C and passed eleven examples, `outline` and all five app smoke tests. We used Zig for static musl builds, ran 32-bit x86 directly and used QEMU for ARM64 and 64-bit RISC-V.
+
 In the earlier `cac732a` campaign, across eleven runs spanning several checkpoints, Slop rebuilt without Python and matched the clean build's final C output and native binary on the test machine. ARM64 and 64-bit RISC-V smoke tests used static musl cross-builds with Zig under QEMU user-mode emulation. On both targets, Slop regenerated its own C identically, the nine examples and outline passed, and a smoke test for each of the five CLI apps passed. Speed measurements apply only to native Linux x86-64.
+
+## Measuring the compiler core
+
+Run `make compiler-share` after `make check`. The [Slop counter](../tools/compiler_share.slop) compares the dependencies that `cc -MM` reports for the live compiler and an empty program. It counts nonblank physical lines, skipping whole-line `//` comments. Both generated C files go to the preprocessor through stdin, so neither contributes source lines. The target checks the 95% threshold before rounding.
+
+| Compiler | Slop | Compiler-specific handwritten C | Slop share |
+| --- | ---: | ---: | ---: |
+| [`35d22dd`](https://github.com/callmemorgan/sloplang/commit/35d22dde10db28ebc61fc0d0b460c46524613e31) | 3,334 | 1,364 | 71.0% |
+| Slop host | 4,694 | 155 | 96.8% |
+
+The 3,723 shared runtime header lines on this Linux build appear separately. That count includes entire headers, even helpers the compiler never calls. Tests, development tools, the generated snapshot and the [archived C implementation](legacy/) sit outside the core. A [cold build](test_c_bootstrap.py) works with the archive absent. The [measurement test](test_host.py) checks the dependency lists and counts independently.
+
+## What runs in Slop
+
+Slop now runs its own [token cursor](../compiler/host_parser.slop), [builds syntax trees](../compiler/host_tree.slop), [manages locals and declarations](../compiler/host_symbols.slop), [copies generic instances](../compiler/host_instances.slop), [resolves module paths](../compiler/host_load.slop), [formats diagnostics](../compiler/host_diagnostic.slop) and [decides which function bodies to reuse](../compiler/host_recheck.slop).
+
+Each request owns typed tables in [`CompilerState`](../compiler/host_state.slop). The `locals:Vec[Binding]` table grows with scopes. Separate `WordMap` indexes track function, type and signature names. Only a writable compiler or parser context can update a vector table. The [compiler](../compiler/state.slop) generates cleanup code from the field declarations. Read-only contexts allow direct queries on the output buffer and name indexes without exposing writable handles. Those permissions stay private to the compiler, and ordinary record fields remain read-only.
+
+Run `python3 -m tools.focus find_local` to see the signature, binding type and fields used by that function. To compare two trusted compiler binaries, run `python3 -m benchmarks.host_parity --reference /path/to/35d22dd --compiler build/slopc`. The [comparison](../benchmarks/host_parity.py) checks ordinary C output, trees, diagnostics and edit sessions, allowing the compiler's own generated C to change.
+
+The first successful request in a session becomes its read-only baseline. Invalid edits discard their temporary state and leave the baseline untouched. Handwritten C still supplies [the entry point and request recovery](compile_driver.c), [low-level file and byte operations and floating-point conversion](host.h). You still need the shared C runtime and a C11 compiler.
 
 ## Standard input
 
@@ -82,7 +105,7 @@ cc -std=c11 -O2 -Ibootstrap -pthread build/outline.c -lm -o build/outline
 build/outline < examples/reply.slop
 ```
 
-The default root is the entry file's directory. Dotted paths start at that root and map to files ending in `.slop`. File mode requires POSIX regular files whose resolved paths stay inside the root. The [loader](modules.h) reads each resolved path once, rejects cycles and preserves the original bytes of every source. Only the entry file may declare `main`.
+The default root is the entry file's directory. Dotted paths start at that root and map to files ending in `.slop`. File mode requires POSIX regular files whose resolved paths stay inside the root. The [loader](../compiler/host_load.slop) reads each resolved path once, rejects cycles and preserves the original bytes of every source. Only the entry file may declare `main`.
 
 Place `use` statements before declarations. Export names with `pub fn` and `pub type`. Importing a type includes its constructors. The [resolver](../compiler/modules.slop) rejects conflicting names and private types in public signatures. There are no wildcards, aliases or implicit reexports. Stdin compilation never follows imports. The compiler itself still builds from one combined source in `--compiler` mode.
 
@@ -107,6 +130,8 @@ The native subset checks indices, unsigned arithmetic and `while` loop measures 
 - `make prove-bounds` checks [direct indexing](../compiler/bounds.slop) in selected immutable counted ranges and simple guards, including `i<s.len` and its `>=` complement in `if` conditions and short-circuit expressions.
 - `make prove-successor` checks [`i+1` and `1+i`](../compiler/successor.slop) with the literal spelled exactly `1` and a counted index. The loop guard places the index below a `usize` upper bound.
 
+`make prove-bounds` also checks two [local-variable loops](../compiler/host_symbols.slop). Z3 verifies a model of `find_local` that returns the most recent matching slot plus one, or zero when there is no match. It also confirms that `rewind_locals` safely pops back to a previously saved count. The proof assumes valid vector storage, stable name comparisons and that popping preserves earlier entries. Other tables, callers and the C implementation stay outside this proof.
+
 These independent Z3 jobs check both 32-bit and 64-bit widths. They assume correct syntax metadata, immutability, scopes, storage lifetime and faithful lowering. Generated C, the runtime and the rest of the compiler remain unproved. Native builds need no solver. Compile with `-DSLOP_KEEP_CHECKS` to retain runtime checks for comparison. The [scalar lab](../design/lab.md) verifies separate programs.
 
 The optional `make prove-vector` job uses Python and Z3 to check a [handwritten model](../lab/prove_vector.py) tied to the [C helpers](vector.h) by a source digest. Three claims cover byte counts and allocation sizes for any positive element size. Eleven more per target cover growth, indexing, replacement and popping for 32-bit and 64-bit `usize` and `ptrdiff_t` of matching widths. Every path must be reachable before the solver can rule out a counterexample.
@@ -127,13 +152,13 @@ Run `./slop wasm tools/outline.slop --root . -o build/outline.wasm` with Python 
 
 [Generic records, tagged unions, functions and callback types](../design/card.md#generics) specialize on demand. The [parser](../compiler/parser.slop) reads `name[types](args)` as a typed call while `src[i]` stays an index. A call can also omit its type arguments. The [inference pass](../compiler/inference.slop) uses the expected result, other arguments and named callback signatures. It never inserts implicit casts. Use explicit arguments when local clues are insufficient.
 
-The compiler validates template interfaces up front. It parses unused bodies, which can still contain type errors. Each combination of a resolved declaration and an ordered list of concrete types gets one [fresh syntax tree](instances.h) with the original source locations. The [Slop compiler](../compiler/generics.slop) applies the usual checks for concrete layouts, moves, calls and effects before emitting C. A recursive call at the same types reuses the instance. Each generic callback becomes a concrete function pointer type. Passing a closure or a generic function directly as a callback is unsupported.
+The compiler validates template interfaces up front. It parses unused bodies, which can still contain type errors. Each combination of a resolved declaration and an ordered list of concrete types gets one [fresh syntax tree](../compiler/host_instances.slop) with the original source locations. The [Slop compiler](../compiler/generics.slop) applies the usual checks for concrete layouts, moves, calls and effects before emitting C. A recursive call at the same types reuses the instance. Each generic callback becomes a concrete function pointer type. Passing a closure or a generic function directly as a callback is unsupported.
 
 Layouts must be finite. The compiler limits chains of new instances to 64 levels and caps distinct user specializations at 4,096 per compilation. It also limits cloned nodes and type argument slots to 1,048,576 each. Specialization can increase build time and binary size. The [generic benchmark](../benchmarks/generics.py) compares a small example with separate definitions.
 
-In `--compiler` mode, [function lookup](../compiler/locations.slop) uses `Option[NodeId]`, with its own declaration in the combined compiler source. The [template collection pass](../compiler/templates.slop) returns a `Vec[NodeId]`. The C driver keeps the table with its syntax tree and releases both together, including when a session rejects an edit. The earlier compiler interface remains available to the compatibility build. Callback types, vector parameters and the built-in `Result` remain ordinary-program features.
+In `--compiler` mode, [function lookup](../compiler/locations.slop) uses `Option[NodeId]`, with its own declaration in the combined compiler source. The [template collection pass](../compiler/templates.slop) returns a `Vec[NodeId]`. The [Slop request handler](../compiler/host_driver.slop) keeps the table with its syntax tree. Both are released together, including when a session rejects an edit. The earlier compiler interface remains available to the compatibility build. Callback types, vector parameters and the built-in `Result` remain ordinary-program features.
 
-A [test with 97 generic declarations](test_compiler.py) forces the table to grow. In a session with one rejected edit between two valid inputs, the compiler returned identical C before and after the error. Its trace showed that all three tables were released exactly once.
+A [test with 97 generic declarations](test_compiler.py) forces the table to grow. In a session with one rejected edit between two valid inputs, the compiler returned identical C before and after the error. Sessions with one or 64 rejected edits reached the same peak of 23 live vectors. The longer run recorded 727 vector allocations and 727 releases.
 
 ## Compiler edit sessions
 
@@ -145,7 +170,9 @@ A [test with 97 generic declarations](test_compiler.py) forces the table to grow
 - Add `--file apps/sgrep.slop --root .` to edit functions in an ordinary entry file and recheck its imports.
 - `python3 -m tools.recheck --json` reads one JSON request per line. Include `name`, `revision` from Focus and either `body` or `replace` as `[old,new]`. Edits are independent. The first valid snapshot stays fixed for that process.
 
-We [compared 205 compiler edits and 54 entry-file edits](../benchmarks/recheck.json) across Slop’s five apps against clean builds, and every generated C file matched. On one Linux x86-64 run, a full Focus check of a compiler edit took a median of 29.9 ms. Reusing 204 of 205 functions cut that to 16.3 ms. Both paths still check the source revision and the edited function’s boundaries. Each change adds a branch that does not affect behavior, and session startup is excluded. These results do not measure real model edits or Blood compiler speed.
+At the 95% milestone, all 406 compiler edits and all 54 entry-file edits across the five apps matched fresh C output byte for byte. Each independent compiler edit added one inert branch, rechecked one function and reused the other 405.
+
+In an [earlier comparison of 205 compiler edits and 54 entry-file edits](../benchmarks/recheck.json) on Linux x86-64, a full Focus check of a compiler edit took a median of 29.9 ms. Reusing 204 of 205 functions cut that to 16.3 ms. Both paths still check the source revision and the edited function’s boundaries. Each change adds a branch that does not affect behavior, and session startup is excluded. These results do not measure real model edits or Blood compiler speed.
 
 Use `build/slopc --compiler --session` for trusted compiler sources, or `build/slopc --session --file examples/first_line.slop --root . --overlay-stdin` for a regular program. Each request sends a decimal byte count, a newline and the full replacement source bytes. Imported files are read from disk again on every request.
 
@@ -153,7 +180,7 @@ On success, the compiler returns a JSON line with `bytes`, `reused` and `checked
 
 The first valid input sets the baseline for that process. Each edit is independent, with no persistent cache. Every request parses the whole program, resolves headers again and rebuilds global effect information for ordinary programs.
 
-[Reuse](recheck.h) requires the same declarations in the same order with matching signatures, visibility and parse structure. Changed imports or interfaces disable reuse. To reuse a function's previous C, its body and parse tree must match too. Functions that supply extra information to global checks, such as callback providers, worker registrations, generic calls and contextual `Result` constructors, can also require fresh checks. This is a conservative optimization with no general proof of compiler correctness.
+[Reuse](../compiler/host_recheck.slop) requires the same declarations in the same order with matching signatures, visibility and parse structure. Changed imports or interfaces disable reuse. To reuse a function's previous C, its body and parse tree must match too. Functions that supply extra information to global checks, such as callback providers, worker registrations, generic calls and contextual `Result` constructors, can also require fresh checks. This is a conservative optimization with no general proof of compiler correctness.
 
 ## Inspect individual passes
 
@@ -188,7 +215,7 @@ For a standalone build, `python3 -m bootstrap.lex --emit-c` prints the complete 
 
 ## Parser bootstrap
 
-Python and Lark read the trusted compiler sources first, and Python emits C. The [runtime](parser_runtime.h) supplies the token cursor and a stream of tree nodes. The native [Slop parser](../compiler/parser.slop) reads user input directly. [Python](parse.py) reconstructs the tree from those records without asking Lark to parse the user's file.
+Python and Lark read the trusted compiler sources first, and Python emits C. The [archived runtime](legacy/parser_runtime.h) supplies the token cursor and a stream of tree nodes. The native [Slop parser](../compiler/parser.slop) reads user input directly. [Python](parse.py) reconstructs the tree from those records without asking Lark to parse the user's file.
 
 ```sh
 python3 -m bootstrap.parse --check

@@ -218,12 +218,13 @@ def emit_c(tree, *, parser=False, compiler=False, headers=False):
     def include(name):
         if headers:
             return f'#include "{name}"'
-        text = (HERE / name).read_text()
+        legacy = HERE / "legacy"
+        text = ((legacy if (legacy / name).is_file() else HERE) / name).read_text()
         if name == "compiler_runtime.h":
-            text = text.replace('#include "instances.h"', (HERE / "instances.h").read_text())
-            text = text.replace('#include "recheck.h"', (HERE / "recheck.h").read_text())
+            text = text.replace('#include "instances.h"', (legacy / "instances.h").read_text())
+            text = text.replace('#include "recheck.h"', (legacy / "recheck.h").read_text())
         if name == "compile_driver.c":
-            text = text.replace('#include "modules.h"', (HERE / "modules.h").read_text())
+            text = text.replace('#include "modules.h"', (legacy / "modules.h").read_text())
         return text
 
     parser = parser or compiler

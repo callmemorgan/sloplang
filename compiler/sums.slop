@@ -11,18 +11,8 @@ fn nominal_name(in self:Compiler,t:Bytes)->Bool =
  t!="" && !scalar(t) && !resource(t) && t!="Unit" && t!="Mark" && (t!="Token" || !compiler_mode()) &&
  t!="Parser" && t!="Compiler" && t!="f64" && t!="Vec" && !scoped_type(t)
 
-fn type_id(in self:Compiler,t:Bytes)->usize = {
- let mut found=0
- if nominal_name(t) then {
-  let file=root()
-  for i in (if compiler_mode() then 1 else 0)..arity(file) {
-   let d=child(file,i)
-   if found==0 && (((tag(d)=="tags" || tag(d)=="record" || tag(d)=="callback") && spelling(d,0)==t) ||
-      (tag(d)=="type_apply" && text(d)==t)) then { found=d } else ()
-  }
- } else ()
- found
-}
+fn type_id(in self:Compiler,t:Bytes)->usize =
+ if nominal_name(t) then declaration_id(t,true) else 0
 
 fn sum_id(in self:Compiler,t:Bytes)->usize = {
  let d=type_id(t)
@@ -61,7 +51,7 @@ fn sum_header(mut self:Compiler,d:usize)->Unit = {
    let payload=spelling(v,1)
    if wasm_mode() && host_type(payload) then unavailable(child(v,1)) else ()
    let dep=type_id(payload)
-   need(scalar(payload) || resource(payload) || (dep!=0 && tag(dep)!="callback" && !owner_result(payload)),v,"unsupported union payload")
+   need(scalar(payload) || resource(payload) || (dep!=0 && !state_type(payload) && tag(dep)!="callback" && !owner_result(payload)),v,"unsupported union payload")
    note_number(v,dep)
    if template_of(d)==0 then parameter(payload) else ()
   } else ()

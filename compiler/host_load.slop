@@ -1,0 +1,130 @@
+fn parse_source(mut self:Compiler,src:Bytes)->Unit = {
+ self.input=src
+ if self.modules.len==0 then { self.diag_source=src } else select_source(self.current_file)
+ // Validate the whole source, including comments and string literals.
+ let start=utf8_error(src)
+ if start<src.len then syntax_issue("lexical",start,utf8_bad_end(src),"invalid UTF-8") else ()
+ self.stack.clear()
+ parse_input()
+}
+
+fn parse_stdin_unit(mut self:Compiler)->Unit = {
+ if !self.config.session then { self.source=input_bytes() } else ()
+ parse_source(self.source)
+ if !self.config.tree && !self.config.spans then {
+  let program=root()
+  for i in 0..arity(program) {
+   let item=child(program,i)
+   if tag(item)=="use" then module_issue(item,"use_requires_file","use requires --file") else ()
+  }
+ } else ()
+}
+
+fn entry_directory(entry:Bytes)->Bytes = {
+ let slash=rfind_byte(entry,entry.len,47)
+ real_path(if slash==entry.len then "." else if slash==0 then "/" else entry[0..slash])
+}
+
+fn read_module(mut self:Compiler,path:Bytes,site:usize)->Unit = {
+ let overlay=site==usize_max() && self.config.overlay
+ let read=checked_read(path,overlay)
+ if read.fault==1 then module_issue(site,"module_read","cannot inspect module")
+ else if read.fault==2 then module_issue(site,"module_not_regular","module must be a regular file")
+ else if read.fault==3 then module_issue(site,"module_read","cannot open module")
+ else if read.fault==4 then module_issue(site,"module_read","module changed while opening")
+ else if read.fault==5 then module_issue(site,"module_read","cannot read module")
+ else ()
+ // Check the entry on disk before consuming stdin. Sessions already have a frame.
+ let src=if !overlay then read.data else if self.config.session then self.source else input_bytes()
+ let file=self.modules.len
+ self.modules.push(SourceFile(path,src,0,self.current_file,0,false,0))
+ self.current_file=file
+ parse_source(src)
+ self.modules[file].root=root()
+}
+
+// An import of a completed module reuses its tree. Any other previously
+// visited module is still on the active chain and would close a cycle.
+fn visit_module(mut self:Compiler,path:Bytes,item:usize)->Unit = {
+ let site=if item==usize_max() then item else child(item,0)
+ if path=="" then module_issue(site,"module_not_found","module not found") else ()
+ let dir=self.root_dir
+ if !starts_with(path,0,dir) || (dir.len>1 && path.len>dir.len && path[dir.len]!=47) then
+  module_issue(site,"module_outside_root","module is outside the source root") else ()
+ let mut file=0
+ while file<self.modules.len && self.modules[file].path!=path decreases self.modules.len-file {
+  file=file+1
+ }
+ if file==self.modules.len then read_module(path,site)
+ else if !self.modules[file].complete then module_issue(site,"module_cycle","cyclic module import")
+ else ()
+ if item!=usize_max() then { self.nodes[item].target=file } else ()
+}
+
+// Use only identifier leaves. Comments and whitespace may appear between them.
+fn load_import(mut self:Compiler,item:usize,name:Buffer)->Unit = {
+ let site=child(item,0)
+ let dir=self.root_dir
+ buf_clear(name)
+ buf_append(name,dir)
+ for i in 0..arity(site) {
+  let part=original(child(site,i))
+  if part=="" || contains(part,47) || contains(part,46) || contains(part,0) then
+   module_issue(site,"module_path","invalid module path") else ()
+  if i>0 || dir[dir.len-1]!=47 then buf_push(name,47) else ()
+  buf_append(name,part)
+ }
+ buf_append(name,".slop")
+ visit_module(real_path(buf_bytes(name)),item)
+}
+
+// Keep the original roots for import resolution. The checker walks a second
+// root containing only declarations, in file discovery order.
+fn collect_declarations(mut self:Compiler)->Unit = {
+ self.current_file=0
+ select_source(0)
+ self.stack.clear()
+ for file in 0..self.modules.len {
+  let unit=module_root(file)
+  for i in 0..arity(unit) {
+   let item=child(unit,i)
+   if tag(item)!="use" then self.stack.push(item) else ()
+  }
+ }
+ let entry=module_root(0)
+ store_node(tag(entry),source_start(entry),source_end(entry),self.stack.len)
+}
+
+fn load_modules(mut self:Compiler)->Unit = {
+ let entry=self.config.file
+ self.diag_path=if self.config.has_root then self.config.root else entry
+ self.root_dir=if self.config.has_root then real_path(self.config.root) else entry_directory(entry)
+ if !self.config.has_root && self.root_dir=="" then
+  module_issue(usize_max(),"module_not_found","module not found") else ()
+ if self.root_dir=="" || !is_directory(self.root_dir) then
+  module_issue(usize_max(),"module_root","invalid source root") else ()
+ self.diag_path=entry
+ visit_module(real_path(entry),usize_max())
+ // Each step consumes one top-level item or returns to a parent file.
+ let name=buffer()
+ let mut fuel=usize_max()
+ while !self.modules[0].complete decreases fuel {
+  fuel=fuel-1
+  let file=self.current_file
+  let unit=self.modules[file]
+  if unit.next==arity(unit.root) then {
+   self.modules[file].complete=true
+   self.current_file=unit.parent
+  } else {
+   let i=unit.next
+   self.modules[file].next=i+1
+   let item=child(unit.root,i)
+   if tag(item)=="use" then {
+    if i>0 && tag(child(unit.root,i-1))!="use" then
+     module_issue(item,"use_order","use must precede declarations") else ()
+    load_import(item,name)
+   } else ()
+  }
+ }
+ collect_declarations()
+}

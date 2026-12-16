@@ -1,0 +1,247 @@
+// Replace the numeric module prefix with the path relative to the source root.
+fn display_symbol(in self:Compiler,name:Bytes)->Bytes = {
+ let mut file=0
+ let mut i=0
+ while file<module_count() && i<name.len && digit(name[i]) decreases name.len-i {
+  file=file*10+(widen(name[i])-48)
+  i=i+1
+ }
+ let mut symbol=name
+ if file<module_count() && i>0 && starts_with(name,i,"_") then {
+  let path=self.modules[file].path
+  let prefix=self.root_dir.len
+  let first=if starts_with(path,prefix,"/") then prefix+1 else prefix
+  symbol=join_bytes(path[first..path.len],join_bytes(".",name[i+1..name.len]))
+ } else ()
+ symbol
+}
+
+fn label_declaration(in self:Compiler,name:Bytes)->usize = {
+ let mut found=0
+ if starts_with(name,0,"0R") then {
+  let program=root()
+  let mut i=arity(program)
+  while i>0 && found==0 decreases i {
+   i=i-1
+   let d=child(program,i)
+   if tag(d)=="type_apply" && text(d)==name then { found=d } else ()
+  }
+ } else if starts_with(name,0,"0G") then {
+  let mut i=0
+  while i<self.instances.len && found==0 decreases self.instances.len-i {
+   let d=self.instances[i]
+   if spelling(d,0)==name then { found=d } else ()
+   i=i+1
+  }
+ } else ()
+ found
+}
+
+// A nested Pair[T,T] can expand exponentially. Stop at the first piece
+// that won't fit and leave the original key as a distinguishing suffix.
+fn label_part(dst:Buffer,part:Bytes)->Bool = {
+ let fits=part.len<=2048-buf_size(dst)
+ if fits then buf_append(dst,part) else ()
+ fits
+}
+
+fn describe_key(in self:Compiler,dst:Buffer,name:Bytes,depth:usize)->Bool = {
+ let mut complete=depth<=128
+ if complete then {
+  let view=starts_with(name,0,"0W")
+  let first=if view then 2 else if starts_with(name,0,"0V") then 4
+   else if starts_with(name,0,"0L") then 6 else name.len
+  if name.len>first then {
+   complete=label_part(dst,if view then "view Vec[" else "Vec[") &&
+    describe_key(dst,name[first..name.len],depth+1) && label_part(dst,"]")
+  } else {
+   let decl=if name.len>2 then label_declaration(name) else 0
+   if decl==0 then { complete=label_part(dst,display_symbol(name)) }
+   else {
+    let result=starts_with(name,0,"0R")
+    let base=if result then "Result" else spelling(template_of(decl),0)
+    complete=label_part(dst,display_symbol(base)) && label_part(dst,"[")
+    let count=if result then 2 else parameter_count(template_of(decl))
+    let mut i=0
+    while complete && i<count decreases count-i {
+     let t=if result then spelling(decl,i+1) else type_arg(decl,i)
+     complete=(i==0 || label_part(dst,",")) && describe_key(dst,t,depth+1)
+     i=i+1
+    }
+    complete=complete && label_part(dst,"]")
+   }
+  }
+ } else ()
+ complete
+}
+
+fn display_name(in self:Compiler,name:Bytes)->Bytes = {
+ let mut label=name
+ if name.len>2 && name[0]==48 && contains("GRLVW",name[1]) then {
+  let dst=buffer()
+  if !describe_key(dst,name,0) then {
+   buf_append(dst,"...#")
+   buf_append(dst,name)
+  } else ()
+  label=buf_take_bytes(dst)
+ } else { label=display_symbol(name) }
+ label
+}
+
+fn json_string(dst:Buffer,s:Bytes)->Unit = {
+ let hex="0123456789abcdef"
+ buf_append(dst,"\"")
+ let mut rest=s
+ while rest.len>0 decreases rest.len {
+  let valid=utf8_error(rest)
+  for i in 0..valid {
+   let ch=rest[i]
+   if ch<32 then {
+    buf_append(dst,"\\u00")
+    buf_push(dst,hex[widen(ch)/16])
+    buf_push(dst,hex[widen(ch)%16])
+   } else {
+    if contains("\"\\",ch) then buf_append(dst,"\\") else ()
+    buf_push(dst,ch)
+   }
+  }
+  if valid==rest.len then { rest="" }
+  else {
+   // A byte slice may end partway through a character.
+   buf_append(dst,"\\ufffd")
+   let next=utf8_bad_end(rest)
+   rest=rest[next..rest.len]
+  }
+ }
+ buf_append(dst,"\"")
+}
+
+fn json_detail(dst:Buffer,key value:Bytes)->Unit = if value!="" then {
+ buf_append(dst,",\"")
+ buf_append(dst,key)
+ buf_append(dst,"\":")
+ json_string(dst,value)
+} else ()
+
+fn select_source(mut self:Compiler,file:usize)->Unit = if module_count()>0 then {
+ self.diag_path=self.modules[file].path
+ self.diag_source=self.modules[file].source
+} else ()
+
+fn begin_diagnostic(in self:Compiler,category:Bytes,start end:usize,code message:Bytes)->Buffer = {
+ let dst=buffer()
+ let path=self.diag_path
+ let mut line=1
+ let mut column=1
+ if path!="" then {
+  let src=self.diag_source
+  ensure(start<=end && end<=src.len,"invalid source range")
+  for i in 0..start {
+   let ch=src[i]
+   if ch==13 || ch==10 then {
+    if ch==13 || i==0 || src[i-1]!=13 then { line=line+1 } else ()
+    column=1
+   } else { column=column+1 }
+  }
+ } else ()
+ if self.config.json then {
+  buf_append(dst,"{\"category\":")
+  json_string(dst,category)
+  json_detail(dst,"code",if code=="" then category else code)
+  if path!="" then {
+   json_detail(dst,"file",path)
+   driver_number(dst,",\"line\":",line)
+   driver_number(dst,",\"column\":",column)
+  } else ()
+  driver_number(dst,",\"start\":",start)
+  driver_number(dst,",\"end\":",end)
+  buf_append(dst,",\"message\":")
+  json_string(dst,message)
+ } else {
+  if path!="" then {
+   buf_append(dst,path)
+   driver_number(dst,":",line)
+   driver_number(dst,":",column)
+   buf_append(dst,": ")
+  } else ()
+  buf_append(dst,category)
+  driver_number(dst," ",start)
+  driver_number(dst," ",end)
+  buf_append(dst," ")
+  buf_append(dst,message)
+ }
+ dst
+}
+
+fn finish_diagnostic(in self:Compiler,dst:Buffer)->Unit = {
+ if self.config.json then buf_append(dst,"}") else ()
+ buf_append(dst,"\n")
+ if self.config.session then buf_write(dst) else err_bytes(buf_take_bytes(dst))
+ reject()
+}
+
+fn syntax_issue(mut self:Compiler,category:Bytes,start end:usize,message:Bytes)->Unit = {
+ let dst=begin_diagnostic(category,start,end,"",message)
+ if self.config.json && category=="syntax" then json_detail(dst,"expected",message) else ()
+ finish_diagnostic(dst)
+}
+
+fn module_issue(mut self:Compiler,at:usize,code message:Bytes)->Unit = {
+ let mut start=0
+ let mut end=0
+ if at!=usize_max() then {
+  select_source(module_of(at))
+  start=source_start(at)
+  end=source_end(at)
+ } else ()
+ finish_diagnostic(begin_diagnostic("module",start,end,code,message))
+}
+
+fn error_at(mut self:Compiler,n:usize,message:Bytes)->Unit = {
+ select_source(module_of(n))
+ finish_diagnostic(begin_diagnostic("compile",source_start(n),source_end(n),"",message))
+}
+
+fn via(mut self:Compiler,name:Bytes)->Unit = if self.via_path.len<16 then {
+ let label=display_name(name)
+ self.via_path.push(label)
+} else { self.via_truncated=true }
+
+fn effect_path(in self:Compiler,dst:Buffer,label:Bytes)->Unit = if self.via_path.len>0 then {
+ let json=self.config.json
+ if json then buf_append(dst,",\"via\":[")
+ else {
+  buf_append(dst," ")
+  buf_append(dst,label)
+  buf_append(dst," (")
+ }
+ for i in 0..self.via_path.len {
+  if i>0 then buf_append(dst,if json then "," else " -> ") else ()
+  if json then json_string(dst,self.via_path[i]) else buf_append(dst,self.via_path[i])
+ }
+ if json then {
+  buf_append(dst,"]")
+  if self.via_truncated then buf_append(dst,",\"via_truncated\":true") else ()
+ } else buf_append(dst,if self.via_truncated then " -> ...)" else ")")
+} else ()
+
+fn problem(mut self:Compiler,file start end:usize,code message expected actual callee:Bytes,argument:usize)->Unit = {
+ ensure(if module_count()>0 then file<module_count() else file==0,"invalid diagnostic file")
+ let src=node_source(file)
+ ensure(start<=end && end<=src.len,"invalid diagnostic span")
+ select_source(file)
+ let want=display_name(expected)
+ let got=display_name(actual)
+ let target=display_name(callee)
+ let dst=begin_diagnostic("compile",start,end,code,message)
+ if self.config.json then {
+  json_detail(dst,"expected",want)
+  json_detail(dst,"actual",got)
+  json_detail(dst,"callee",target)
+  if argument>0 then driver_number(dst,",\"argument\":",argument) else ()
+  if code=="missing_case" then json_detail(dst,"missing",want) else ()
+  if code=="receiver_type" then json_detail(dst,"receiver","self") else ()
+ } else ()
+ effect_path(dst,if code=="missing_effect" then want else got)
+ finish_diagnostic(dst)
+}

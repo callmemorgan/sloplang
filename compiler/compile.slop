@@ -125,7 +125,8 @@ fn prelude(mut self:Compiler)->Unit = {
  provide("Bool","PathTree,usize","tree_empty")
  provide("usize","Bytes,usize,u8,u8","find_control skip_range")
  provide("Bool","Pattern,Bytes,usize","regex_found")
- if compiler_mode() then {
+ if compiler_mode() && has_request() && type_id("CompilerState")!=0 then host_services()
+ else if compiler_mode() then {
   provide("Bool","self in Parser,Bytes","at ahead kind last_is after_brackets")
   provide("Bool","self in Parser","line_break wrapped")
   provide("Unit","self mut Parser,Bool","set_wrap")
@@ -177,7 +178,8 @@ fn need(mut self:Compiler,ok:Bool,id:usize,message:Bytes)->Unit =
 fn spelling(in self:Compiler,id index:usize)->Bytes = text(child(id,index))
 
 fn value_type(in self:Compiler,t:Bytes)->Bool = scalar(t) || resource(t) ||
- (compiler_mode() && (t=="Mark" || t=="Token")) || (type_id(t)!=0 && callback_id(t)==0 && !owner_result(t))
+ (compiler_mode() && (t=="Mark" || t=="Token")) ||
+ (!state_type(t) && type_id(t)!=0 && callback_id(t)==0 && !owner_result(t))
 
 fn param_type(in self:Compiler,g:usize)->Bytes = {
  let mode=tag(g)
@@ -272,6 +274,7 @@ fn entry_point(mut self:Compiler,id:usize)->Unit = if compiler_mode() then {
    arg_type("next_token",0)=="Bytes" && arg_type("next_token",1)=="usize" &&
    entry("parse","mut Parser") && entry("compile","mut Compiler")
   need(valid,id,"invalid compiler entry points")
+  if hosted() then check_host(id) else ()
   if result_type("collect_templates")!="" then {
    let t=result_type("collect_templates")
    let d=type_id("NodeId")

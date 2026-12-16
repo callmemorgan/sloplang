@@ -11,15 +11,28 @@ fn source_span(in self:Compiler,node:NodeId)->Span =
 fn report(mut self:Compiler,span:Span,code message expected actual callee:Bytes,argument:usize)->Unit =
  problem(span.file.raw,span.start.raw,span.end.raw,code,message,expected,actual,callee,argument)
 
-// All lookups use an explicit absence case. Only the annotation table
-// encodes a builtin or constructor as a zero call edge.
+// The prelude checks for the compiler entry points before modules are
+// resolved and names indexed. Search that initial tree in source order.
+fn scan_declarations(in self:Compiler,name:Bytes,types:Bool)->usize = {
+ let program=root()
+ let mut i=if types && compiler_mode() then 1 else 0
+ let mut found=0
+ while i<arity(program) && found==0 decreases arity(program)-i {
+  let d=child(program,i)
+  let k=tag(d)
+  if types && k=="type_apply" then {
+   if text(d)==name then { found=d } else ()
+  } else if (if types then k=="tags" || k=="record" || k=="callback" else k=="function") &&
+    spelling(d,0)==name then { found=d } else ()
+  i=i+1
+ }
+ found
+}
+
+// Keep absence explicit for all callers except the raw table lookup.
 type Option[T] = None | Some(T)
 
 fn function_id(in self:Compiler,name:Bytes)->Option[NodeId] = {
- let program=root()
- let mut i=0
- while i<arity(program) && (tag(child(program,i))!="function" || spelling(child(program,i),0)!=name) decreases arity(program)-i {
-  i=i+1
- }
- if i==arity(program) then None else Some(NodeId(child(program,i)))
+ let found=declaration_id(name,false)
+ if found==0 then None else Some(NodeId(found))
 }

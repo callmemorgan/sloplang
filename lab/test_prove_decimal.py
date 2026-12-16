@@ -13,8 +13,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from bootstrap.test_compiler import SCANNER, build_native
+from bootstrap.test_compiler import build_native
 from lab import prove_decimal as decimal
+from tools.diagnostics import Diagnostic
 
 
 @unittest.skipUnless(decimal.DEFAULT_COMPILER.is_file(), "run make check to build slopc")
@@ -38,6 +39,8 @@ class DecimalProof(unittest.TestCase):
         report = json.loads(proc.stdout)
         self.assertEqual(report["compiler_source_sha256"], sha256(self.source).hexdigest())
         self.assertEqual(report["slopc_sha256"], sha256(decimal.DEFAULT_COMPILER.read_bytes()).hexdigest())
+        self.assertEqual(report["runtime_helpers_sha256"], decimal.HELPERS)
+        self.assertEqual(report["buffer_helpers_sha256"], decimal.BUFFER)
         self.assertEqual(report["proved"], ["fits", "decimal"])
         self.assertTrue(report["assumes"] and report["unproved"] and report["requires"])
         self.assertEqual(set(report["checks"]), {"32", "64"})
@@ -149,9 +152,31 @@ class DecimalProof(unittest.TestCase):
             (first, declaration + "\n " + first, "write declaration"),
             (private, private + "\n if true then " + declaration + " else ()", "prelude registration"),
             ('"parameter write"', '"parameter write write"', "write declaration"),
+            ('"Buffer,Bytes","buf_append"', '"Bytes,Buffer","buf_append"', "buf_append declaration"),
+            ('"buf_append"', '"buf_append buf_append"', "buf_append declaration"),
+            ('"buf_append"', '"renamed"', "buf_append declaration"),
         ):
             with self.subTest(new=new), self.assertRaisesRegex(ValueError, reason):
                 decimal.verify(self.mutate("prelude", old, new))
+        for name in ("write", "buf_append"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name + " declaration"):
+                decimal.verify(self.mutate("host_services", "{", "{\n " + declaration.replace("write", name)))
+
+    def test_live_slop_writer(self):
+        for old, new in (
+            ("self.output", "buffer()"),
+            ("self.output,text", 'self.output,""'),
+            ("buf_append(self.output,text)", "{ buf_clear(self.output)\n buf_append(self.output,text) }"),
+            ("mut self:Compiler,text:Bytes)->Unit = buf_append(self.output",
+             "in self:Compiler,text:Bytes)->Unit = buf_append(buffer()"),
+        ):
+            with self.subTest(new=new), self.assertRaisesRegex(ValueError, "unsupported write definition"):
+                decimal.verify(self.mutate("write", old, new))
+
+    def test_compiler_rejects_read_only_writer_before_proof(self):
+        with self.assertRaisesRegex(Diagnostic, "read-only compiler context") as error:
+            decimal.verify(self.mutate("write", "mut self", "in self"))
+        self.assertEqual(error.exception.fields["category"], "compile")
 
     def test_provenance_and_dependency_drift(self):
         data = "// ✓\n".encode() + self.source + b"\nfn unrelated()->Bool = true\n"
@@ -159,10 +184,15 @@ class DecimalProof(unittest.TestCase):
         self.assertEqual(decimal.verify(data)["compiler_source_sha256"], sha256(data).hexdigest())
         with self.assertRaisesRegex(ValueError, "write declaration"):
             decimal.verify(self.mutate("prelude", "parameter write", "parameter renamed"))
+        with patch.dict(decimal.HOST, write=(["mut Compiler", "Bytes"], "Unit")):
+            with self.assertRaisesRegex(ValueError, "unexpected write primitive"):
+                decimal.check_runtime()
         read = Path.read_bytes
         for old, new, reason in (
             (b"i < s.len", b"i <= s.len", "changed runtime helpers"),
-            (b"c->output.len = end", b"c->output.len = 0", "changed sl_write"),
+            (b"b->len = end", b"b->len = 0", "changed buffer helpers"),
+            (b"b->data + b->len, text.data", b"b->data, text.data", "changed buffer helpers"),
+            (b"realloc(data, n * width)", b"realloc(data, n)", "changed buffer helpers"),
         ):
             with patch.object(Path, "read_bytes", lambda path: read(path).replace(old, new)):
                 with self.assertRaisesRegex(ValueError, reason):
@@ -196,8 +226,8 @@ class DecimalProof(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which(os.environ.get("CC", "cc")), "no C11 compiler")
     def test_native_functions_against_integer_oracle(self):
-        # Use a tiny compiler driver so decimal runs unchanged with its real
-        # write receiver, even on spellings the regular front end would reject.
+        # Replace just the compile body so decimal runs with the real Slop
+        # host and writer even on spellings the regular front end rejects.
         cases = [("0", "0"), ("1", "0"), ("0008", "9"), ("009", "8"), ("099", "100"),
                  ("100", "99"), ("0" * 16384, "0"), ("0" * 16384 + "89", "90"),
                  ("1" + "8" * 500 + "9", "1" + "8" * 500 + "8")]
@@ -206,24 +236,24 @@ class DecimalProof(unittest.TestCase):
             cases.extend(("000" + str(n), str(maximum)) for n in (maximum - 1, maximum, maximum + 1))
         calls, expected = [], []
         for digits, bound in cases:
-            calls.append(f'pair("{digits}","{bound}")')
+            calls.append(f'emit_pair("{digits}","{bound}")')
             value = int(digits.lstrip("0") or "0")
             accepted = "yes" if value <= int(bound) else "no"
             expected.append(f"{accepted} ((size_t){value})")
-        program = SCANNER + "\n".join(self.functions[n].text(self.source) for n in ("fits", "decimal"))
-        program += r"""
-fn pair(mut self:Compiler,s b:Bytes)->Unit = {
+        body = self.functions["compile"].children[3]
+        program = self.source[:body.start] + ("{\n" + "\n".join(calls) + "\n}").encode() + self.source[body.end:]
+        program += rb"""
+fn emit_pair(mut self:Compiler,s b:Bytes)->Unit = {
  write(if fits(s,b) then "yes " else "no ")
  decimal(s)
  write("\n")
 }
-fn compile(mut self:Compiler)->Unit = {
-""" + "\n".join(calls) + "\n}\n"
-        code = decimal.native(decimal.DEFAULT_COMPILER, program.encode(), "--compiler")
+"""
+        code = decimal.native(decimal.DEFAULT_COMPILER, program, "--compiler")
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "decimal"
             build_native(code, exe)
-            output = subprocess.check_output([exe], input=b"", timeout=5)
+            output = subprocess.check_output([exe], input=b"fn main()->Unit = ()", timeout=5)
         self.assertEqual(output.decode().splitlines(), expected)
 
 

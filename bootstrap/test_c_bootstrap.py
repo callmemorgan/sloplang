@@ -45,6 +45,7 @@ class NativeBootstrapTests(unittest.TestCase):
             self.assertIn(error, result.stderr, log)
 
     def test_cold_check_and_independent_seed_verification(self):
+        self.assertFalse((self.work / "bootstrap/legacy").exists())
         self.make("check")
         self.assertEqual((self.build / "stage2.c").read_bytes(),
                          (self.build / "stage3.c").read_bytes())
@@ -74,8 +75,12 @@ class NativeBootstrapTests(unittest.TestCase):
         self.make("build/seed")
         expected = {name: (self.work / name).read_bytes() for name in (SNAPSHOT, MANIFEST)}
         shutil.rmtree(self.work / "bootstrap/snapshot")
+        # Only this route builds an intermediate with the old C interface.
+        shutil.copytree(ROOT / "bootstrap/legacy", self.work / "bootstrap/legacy")
         self.make("build/previous", "SLOPC=build/seed")
         self.assertNotIn(b"ids.push(NodeId(d))", (self.build / "previous.slop").read_bytes())
+        self.assertNotIn(b"type CompilerState", (self.build / "previous.slop").read_bytes())
+        shutil.rmtree(self.work / "bootstrap/legacy")
         (self.build / "seed").unlink()
         self.make("refresh-seed", "SLOPC=build/previous")
         for path, data in expected.items():

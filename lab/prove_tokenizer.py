@@ -1,4 +1,4 @@
-"""Check next_token against the progress contract of bootstrap/input.h."""
+"""Check next_token against the Slop parser's scan_one progress contract."""
 
 import argparse
 from hashlib import sha256
@@ -9,15 +9,15 @@ import sys
 
 import z3
 
-from bootstrap.sources import BUILTINS, RECEIVERS, compiler_source
+from bootstrap.sources import BUILTINS, HOST_RECEIVERS, compiler_source
 from lab import prove_scan as scan
 from tools.focus import DEFAULT_COMPILER, ROOT, declarations, native
 
 
-# Reviewed definitions from Bytes through equal, plus the caller's contract.
+# Reviewed definitions from Bytes through equal, plus the parser's C helpers.
 # These digests force review on drift. They do not verify the C implementation.
-HELPERS = "cc80cbfeccf98fda2164bb8fe9e21db6efab0af44b26c9ba4607671940291e83"
-SCAN_ONE = "894d290ccdbf9d1f98455867e502c36472f0e32f22e2a6dd69559f74fa7f7c94"
+HELPERS = "a8827b36ac7cb00e6a8e34e36607952565a173201dc1db16a0088c078fb2fc55"
+HOST_HELPERS = "7cc669b43665e023abb1745b35390f6d1f0306ac5376fc404515c2f8afc5247a"
 PRIMITIVES = {"contains": ["Bytes", "u8"], "starts_with": ["Bytes", "usize", "Bytes"]}
 PREDICATES = {"letter": ("c", "u8"), "digit": ("c", "u8"),
               "keyword": ("w", "Bytes"), "pair": ("a", "b", "u8")}
@@ -33,11 +33,14 @@ def check_runtime():
     helpers = runtime[runtime.index(b"typedef struct"):runtime.index(b"static inline size_t sl_widen")]
     if sha256(helpers).hexdigest() != HELPERS:
         raise ValueError("review changed runtime helpers")
-    driver = (ROOT / "bootstrap/input.h").read_bytes().replace(b"\r\n", b"\n")
-    if sha256(driver[driver.index(b"static Token scan_one"):]).hexdigest() != SCAN_ONE:
-        raise ValueError("review changed scan_one contract")
+    host = (ROOT / "bootstrap/host.h").read_bytes().replace(b"\r\n", b"\n")
+    bridge = (scan.reviewed_section(host, b"static inline Bytes sl_token_tag(")
+              + scan.reviewed_section(host, b"static inline size_t sl_token_end(", b"}")
+              + scan.reviewed_section(host, b"static inline void sl_ensure("))
+    if sha256(bridge).hexdigest() != HOST_HELPERS:
+        raise ValueError("review changed parser host helpers")
     for name, args in PRIMITIVES.items():
-        if BUILTINS.get(name) != (args, "Bool") or name not in RECEIVERS:
+        if BUILTINS.get(name) != (args, "Bool") or name not in HOST_RECEIVERS:
             raise ValueError(f"unexpected {name} signature")
 
 
@@ -69,6 +72,29 @@ def check_predicate(node, params):
             raise ValueError(f"unsupported tokenizer predicate {node!r}")
 
 
+def check_scan_one(fn, record):
+    """Tie the span obligations to the guard and value returned to the parser."""
+    if record != ("record", "Lookahead", ("field_decl", "start", "usize"), ("field_decl", "kind", "Bytes"),
+                  ("field_decl", "end", "usize"), ("field_decl", "newline", "Bool")):
+        raise ValueError("review changed Lookahead layout")
+    src, start, newline, token, tag, end = map(scan.var, ("src", "start", "newline", "token", "tag", "end"))
+    length, eof = ("length", "src", "len"), ("string", '"Eof"')
+    at_end = ("both", ("compare", end, "==", length), ("compare", tag, "==", eof))
+    span = ("both", ("compare", start, "<", end), ("compare", end, "<=", length))
+    advances = ("both", span, ("compare", tag, "!=", eof))
+    params = ("params", ("values", "src", "Bytes"), ("values", "start", "usize"), ("values", "newline", "Bool"))
+    body = ("block",
+            ("bind", "token", ("call", "next_token", src, start)),
+            ("bind", "tag", ("call", "token_tag", token)),
+            ("bind", "end", ("call", "token_end", token)),
+            ("branch", ("compare", start, "==", length),
+             ("call", "ensure", at_end, ("string", '"missing EOF"')),
+             ("call", "ensure", advances, ("string", '"invalid token span"'))),
+            ("call", "Lookahead", start, tag, end, newline))
+    if fn != ("function", "scan_one", params, "Lookahead", body):
+        raise ValueError("review changed scan_one contract")
+
+
 def checked_bodies(compiler, data):
     if not native(compiler, data, "--compiler"):
         raise ValueError("empty compiler output")
@@ -86,15 +112,19 @@ def checked_bodies(compiler, data):
         raise ValueError("missing Eof variant")
 
     functions = {fn[1]: fn for fn in program if fn[0] == "function"}
-    common, extra = scan.prelude_signatures(functions.get("prelude"))
-    reserved = kinds | PREDICATES.keys() | MINIMUM.keys()
-    if any(reserved.intersection(names.split(" ")) for _, _, names in common + extra):
+    records = {r[1]: r for r in program if r[0] == "record"}
+    if "CompilerState" not in records:
+        raise ValueError("missing CompilerState declaration")
+    check_scan_one(functions.get("scan_one"), records.get("Lookahead"))
+    signatures = scan.prelude_signatures(functions)
+    reserved = kinds | PREDICATES.keys() | MINIMUM.keys() | {"scan_one", "Lookahead"}
+    if any(reserved.intersection(names.split(" ")) for _, _, _, names in signatures):
         raise ValueError("prelude shadows a tokenizer definition")
     for name, args in PRIMITIVES.items():
-        sites = [(private, result, sig) for private, group in ((False, common), (True, extra))
-                 for result, sig, names in group for n in names.split(" ") if n == name]
-        if sites != [(False, "Bool", "self " + ",".join(args))]:
-            raise ValueError(f"unexpected {name} declaration")
+        scan.check_registration(signatures, name, "common", "Bool", "self " + ",".join(args))
+    scan.check_registration(signatures, "token_tag", "host", "Bytes", "Token")
+    scan.check_registration(signatures, "token_end", "host", "usize", "Token")
+    scan.check_registration(signatures, "ensure", "host", "Unit", "Bool,Bytes")
     for name, params in PREDICATES.items():
         fn = functions.get(name)
         if not fn or len(fn) != 5 or fn[2:4] != (("params", ("values", *params)), "Bool"):
@@ -287,7 +317,7 @@ def verify(data=None, compiler=DEFAULT_COMPILER):
     return {
         "proved": "next_token", "checks": checks,
         "compiler_source_sha256": sha256(data).hexdigest(), "slopc_sha256": binary,
-        "runtime_helpers_sha256": HELPERS, "scan_one_sha256": SCAN_ONE,
+        "runtime_helpers_sha256": HELPERS, "host_helpers_sha256": HOST_HELPERS,
         "solver": {"z3": z3.get_version_string(), "logic": scan.LOGIC, **scan.OPTIONS},
         "requires": "valid immutable Bytes, 0 <= i <= src.len <= usize.max",
         "invariant": "i < j <= src.len, with an arbitrary prior error flag in quoted",
@@ -295,6 +325,7 @@ def verify(data=None, compiler=DEFAULT_COMPILER):
         "assumes": ["native parser and type checker", "this translation and Z3",
                     "checked arithmetic, indexing, slicing and short-circuit evaluation",
                     "the prelude registers the declared helper signatures",
+                    "token_tag and token_end expose the token's kind and end, and ensure rejects false",
                     "byte membership, byte equality and prefix tests are pure and total",
                     "starts_with succeeds only if the entire literal prefix fits"],
         "unproved": ["token classification or exact token boundaries", "callers and full lexing",

@@ -40,6 +40,8 @@ class TokenizerProof(unittest.TestCase):
         self.assertEqual(report["proved"], "next_token")
         self.assertEqual(report["compiler_source_sha256"], sha256(self.source).hexdigest())
         self.assertEqual(report["slopc_sha256"], sha256(tok.DEFAULT_COMPILER.read_bytes()).hexdigest())
+        self.assertEqual(report["runtime_helpers_sha256"], tok.HELPERS)
+        self.assertEqual(report["host_helpers_sha256"], tok.HOST_HELPERS)
         self.assertTrue(report["assumes"] and report["requires"] and report["unproved"])
         self.assertEqual(set(report["checks"]), {"32", "64"})
         for bits, details in report["checks"].items():
@@ -148,22 +150,69 @@ class TokenizerProof(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unknown"):
                 tok.verify(self.source)
 
+    def test_live_parser_contract(self):
+        for old, new in (
+            ("next_token(src,start)", "next_token(src,0)"),
+            ("start==src.len", "start!=src.len"),
+            ('end==src.len && tag=="Eof"', 'end==src.len || tag=="Eof"'),
+            ("start<end", "start<=end"),
+            ("end<=src.len", "true"),
+            ('tag!="Eof"', 'tag=="Eof"'),
+            ("Lookahead(start,tag,end,newline)", "Lookahead(end,tag,start,newline)"),
+        ):
+            with self.subTest(new=new), self.assertRaisesRegex(ValueError, "changed scan_one contract"):
+                tok.verify(self.mutate("scan_one", old, new))
+        with self.assertRaisesRegex(ValueError, "changed Lookahead layout"):
+            tok.verify(self.source.replace(b"start:usize,kind:Bytes,end:usize", b"end:usize,kind:Bytes,start:usize"))
+
     def test_trusted_dependencies(self):
-        for old, new, reason in (
-            ('"starts_with"', '"starts_with starts_with"', "starts_with declaration"),
-            ('"contains"', '"renamed"', "contains declaration"),
-            ('"contains"', '"contains letter"', "shadows a tokenizer definition"),
+        for name, old, new, reason in (
+            ("prelude", '"starts_with"', '"starts_with starts_with"', "starts_with declaration"),
+            ("prelude", '"contains"', '"renamed"', "contains declaration"),
+            ("prelude", '"contains"', '"contains letter"', "shadows a tokenizer definition"),
+            ("host_services", '"token_tag"', '"token_tag token_tag"', "token_tag declaration"),
+            ("host_services", '"Token","token_end"', '"Bytes","token_end"', "token_end declaration"),
+            ("host_services", '"ensure"', '"renamed"', "ensure declaration"),
+            ("host_services", '"ensure"', '"ensure scan_one"', "shadows a tokenizer definition"),
         ):
             with self.subTest(new=new), self.assertRaisesRegex(ValueError, reason):
-                tok.verify(self.mutate("prelude", old, new))
+                tok.verify(self.mutate(name, old, new))
+        with patch.dict(tok.scan.HOST, token_end=(["Token"], "Bytes")):
+            with self.assertRaisesRegex(ValueError, "unexpected token_end signature"):
+                tok.verify(self.source)
         read = Path.read_bytes
         for old, new, reason in (
             (b"word.len <= s.len - at", b"true", "changed runtime helpers"),
-            (b"start < token.end", b"start <= token.end", "changed scan_one contract"),
+            (b"strlen(token.kind)", b"0", "changed parser host helpers"),
+            (b"return token.end;", b"return 0;", "changed parser host helpers"),
+            (b"if (test) return;", b"if (!test) return;", "changed parser host helpers"),
         ):
-            with patch.object(Path, "read_bytes", lambda path: read(path).replace(old, new)):
+            with self.subTest(old=old), patch.object(Path, "read_bytes", lambda path: read(path).replace(old, new)):
                 with self.assertRaisesRegex(ValueError, reason):
                     tok.check_runtime()
+        with patch.object(Path, "read_bytes", lambda path: read(path).replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")):
+            tok.check_runtime()
+
+    @unittest.skipUnless(shutil.which(os.environ.get("CC", "cc")), "no C11 compiler")
+    def test_native_parser_rejects_bad_token_spans(self):
+        # Give the unchanged Slop caller a missing EOF, a stalled token, an
+        # early EOF and an overrun. Each must stop before the grammar runs.
+        body = self.functions["next_token"].children[3]
+        broken = b"""if i==src.len then Space(i)
+ else if src[i]==97 then Name(i)
+ else if src[i]==98 then Eof(i+1)
+ else Name(i+2)"""
+        data = self.source[:body.start] + broken + self.source[body.end:]
+        code = tok.native(tok.DEFAULT_COMPILER, data, "--compiler")
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "parser"
+            build_native(code, exe)
+            for src in (b"", b"a", b"b", b"c"):
+                with self.subTest(src=src):
+                    proc = subprocess.run([exe, "--tree"], input=src, capture_output=True, timeout=5)
+                    self.assertEqual(proc.returncode, 2, proc.stderr)
+                    self.assertIn(b"invalid token span" if src else b"missing EOF", proc.stderr)
+                    self.assertEqual(proc.stdout, b"")
 
     @unittest.skipUnless(shutil.which(os.environ.get("CC", "cc")), "no C11 compiler")
     def test_native_progress_from_every_byte(self):

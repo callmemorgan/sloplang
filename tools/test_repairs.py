@@ -49,8 +49,9 @@ class EditTests(unittest.TestCase):
                     n = len(body[:-1].encode())
                     self.assertEqual(d["body"], [n, n])
                     self.assertEqual(d["function"], name)
-                    self.assertEqual(d["expected"], "expression" if body.endswith("()") and
-                                     body[:-2].rstrip().endswith("else") else body[-1])
+                    # After a bare opening parenthesis both a Unit literal and
+                    # a zero-argument call could still take an expression.
+                    self.assertEqual(d["expected"], "expression" if body.endswith("()") else body[-1])
 
     def test_utf8_and_crlf_boundary(self):
         text = '// 🦕\r\nfn f()->Unit = ()\r\nfn main()->Unit = f()\r\n'

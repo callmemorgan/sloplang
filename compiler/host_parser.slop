@@ -1,0 +1,121 @@
+// Check progress even for tokens skipped by the grammar.
+fn scan_one(src:Bytes,start:usize,newline:Bool)->Lookahead = {
+ let token=next_token(src,start)
+ let tag=token_tag(token)
+ let end=token_end(token)
+ if start==src.len then ensure(end==src.len && tag=="Eof","missing EOF")
+ else ensure(start<end && end<=src.len && tag!="Eof","invalid token span")
+ Lookahead(start,tag,end,newline)
+}
+
+fn look(src:Bytes,start:usize)->Lookahead = {
+ let mut t=scan_one(src,start,false)
+ while t.kind=="Space" || t.kind=="Comment" || t.kind=="Newline" decreases src.len-t.start {
+  t=scan_one(src,t.end,t.newline || t.kind=="Newline")
+ }
+ t
+}
+
+// Only diagnose lexical errors once the cursor reaches the token.
+fn set_current(mut self:Parser,t:Lookahead)->Unit = {
+ self.current=t
+ if t.kind=="Invalid" || t.kind=="UnclosedString" || t.kind=="BadEscape" then
+  token_failure("lexical",t.start,t.end,t.kind)
+ else ()
+ self.following=look(self.input,t.end)
+}
+
+fn start_parser(mut self:Parser)->Unit = {
+ self.last_end=0
+ self.events=0
+ self.depth=0
+ self.wrapped=false
+ self.last_node=""
+ set_current(look(self.input,0))
+ parse()
+ ensure(self.current.start==self.input.len && self.events==1,"incomplete parse")
+}
+
+fn fail(mut self:Parser,expected:Bytes)->Unit =
+ token_failure("syntax",self.current.start,self.current.end,expected)
+
+fn parser_limit()->usize = 512
+
+fn enter(mut self:Parser)->Unit = {
+ self.depth=self.depth+1
+ if self.depth>parser_limit() then token_failure("limit",self.current.start,self.current.end,"nesting") else ()
+}
+
+fn leave(mut self:Parser)->Unit = { self.depth=self.depth-1 }
+
+fn at(in self:Parser,s:Bytes)->Bool = {
+ let src=self.input
+ src[self.current.start..self.current.end]==s
+}
+
+fn follows(in self:Parser,t:Lookahead,s:Bytes)->Bool = {
+ let src=self.input
+ (self.wrapped || !t.newline) && src[t.start..t.end]==s
+}
+
+fn ahead(in self:Parser,s:Bytes)->Bool = follows(self.following,s)
+
+// Peek past a matching bracket without changing the cursor or emitting nodes.
+fn after_brackets(in self:Parser,s:Bytes)->Bool = {
+ let src=self.input
+ let mut depth=1
+ let mut i=self.current.end
+ while depth>0 && depth<=parser_limit() && i<src.len decreases src.len-i {
+  let t=if i==self.current.end then self.following else look(src,i)
+  if t.end-t.start==1 then {
+   let ch=src[t.start]
+   if contains("[",ch) then { depth=depth+1 }
+   else if contains("]",ch) then { depth=depth-1 } else ()
+  } else ()
+  i=t.end
+ }
+ depth==0 && follows(look(src,i),s)
+}
+
+fn kind(in self:Parser,s:Bytes)->Bool = self.current.kind==s
+fn last_is(in self:Parser,name:Bytes)->Bool = self.last_node==name
+fn line_break(in self:Parser)->Bool = !self.wrapped && self.current.newline
+fn wrapped(in self:Parser)->Bool = self.wrapped
+fn set_wrap(mut self:Parser,value:Bool)->Unit = { self.wrapped=value }
+fn remaining(in self:Parser)->usize = self.input.len-self.current.start
+fn mark(in self:Parser)->Mark = make_mark(self.current.start,self.events)
+
+fn advance(mut self:Parser)->Unit = {
+ ensure(self.current.start<self.input.len,"advance past EOF")
+ self.last_end=self.current.end
+ set_current(self.following)
+}
+
+// --tree streams the same postorder reductions that build the compiler's tree.
+fn record_node(mut self:Parser,event name:Bytes,start end count:usize)->Unit = {
+ if self.config.tree then {
+  print_bytes(event)
+  write_num(start)
+  print_bytes(" ")
+  write_num(end)
+  print_bytes(" ")
+  write_num(count)
+  print_bytes(" ")
+  print_line(name)
+ } else scan_into_tree(name,start,end,count)
+ self.events=self.events-count+1
+ self.last_node=name
+}
+
+fn leaf(mut self:Parser,name:Bytes)->Unit = {
+ record_node("L ",name,self.current.start,self.current.end,0)
+ advance()
+}
+
+fn finish(mut self:Parser,m:Mark,name:Bytes)->Unit = {
+ let start=mark_start(m)
+ let count=mark_count(m)
+ ensure(count<=self.events,"invalid tree mark")
+ let end=if self.last_end<start then start else self.last_end
+ record_node("N ",name,start,end,self.events-count)
+}

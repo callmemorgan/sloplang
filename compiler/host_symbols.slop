@@ -1,0 +1,126 @@
+// Index resolved declarations once, including specializations as soon as
+// they are appended. Preserve the first definition to diagnose duplicates.
+fn index_declaration(mut self:Compiler,d:usize)->Unit = {
+ let k=tag(d)
+ let value=k=="function"
+ if value || k=="tags" || k=="record" || k=="callback" || k=="type_apply" then {
+  let table=if value then self.functions else self.types
+  let name=if k=="type_apply" then text(d) else spelling(d,0)
+  if !map_has(table,name) then map_put(table,name,d) else ()
+ } else ()
+}
+
+fn index_declarations(mut self:Compiler,program:usize)->Unit = {
+ self.types=word_map()
+ self.functions=word_map()
+ for i in (if compiler_mode() then 1 else 0)..arity(program) {
+  index_declaration(child(program,i))
+ }
+ self.indexed=true
+}
+
+fn declaration_id(in self:Compiler,name:Bytes,types:Bool)->usize =
+ if !self.indexed then scan_declarations(name,types)
+ else if types then map_get(self.types,name) else map_get(self.functions,name)
+
+// Each signature owns a contiguous run of parameter types. The index
+// stores positions plus one so zero always means an unknown name.
+fn declare(mut self:Compiler,name result:Bytes,receiver:Bool)->Unit = {
+ self.signatures.push(Signature(name,result,self.parameters.len,0,receiver))
+ map_put(self.signature_ids,name,self.signatures.len)
+}
+
+fn parameter(mut self:Compiler,ty:Bytes)->Unit = {
+ ensure(self.signatures.len>0,"no signature for parameter")
+ let i=self.signatures.len-1
+ let count=self.signatures[i].count
+ self.parameters.push(ty)
+ self.signatures[i].count=count+1
+}
+
+fn find_signature(in self:Compiler,name:Bytes)->usize = {
+ let slot=map_get(self.signature_ids,name)
+ if slot==0 then self.signatures.len else slot-1
+}
+
+fn result_type(in self:Compiler,name:Bytes)->Bytes = {
+ let i=find_signature(name)
+ if i<self.signatures.len then self.signatures[i].result else ""
+}
+
+fn has_self(in self:Compiler,name:Bytes)->Bool = {
+ let i=find_signature(name)
+ i<self.signatures.len && self.signatures[i].receiver
+}
+
+fn arg_count(in self:Compiler,name:Bytes)->usize = {
+ let i=find_signature(name)
+ ensure(i<self.signatures.len,"missing signature")
+ self.signatures[i].count
+}
+
+fn arg_type(in self:Compiler,name:Bytes,i:usize)->Bytes = {
+ let index=find_signature(name)
+ ensure(index<self.signatures.len && i<self.signatures[index].count,"parameter index out of range")
+ self.parameters[self.signatures[index].first+i]
+}
+
+fn local_count(in self:Compiler)->usize = self.locals.len
+
+fn local_name(in self:Compiler,i:usize)->Bytes = {
+ ensure(i<self.locals.len,"invalid local index")
+ self.locals[i].name
+}
+
+fn push_local(mut self:Compiler,name ty:Bytes,can_write:Bool)->Unit =
+ self.locals.push(Binding(name,ty,can_write))
+
+fn rewind_locals(mut self:Compiler,count:usize)->Unit = {
+ ensure(count<=self.locals.len,"invalid scope")
+ while self.locals.len>count decreases self.locals.len { let removed=self.locals.pop() }
+}
+
+// Search from the innermost scope. Zero means no match.
+fn find_local(in self:Compiler,name:Bytes)->usize = {
+ let mut i=self.locals.len
+ while i>0 && self.locals[i-1].name!=name decreases i { i=i-1 }
+ i
+}
+
+fn local_type(in self:Compiler,name:Bytes)->Bytes = {
+ let i=find_local(name)
+ if i>0 then self.locals[i-1].ty else ""
+}
+
+fn writable(in self:Compiler,name:Bytes)->Bool = {
+ let i=find_local(name)
+ i>0 && self.locals[i-1].writable
+}
+
+// Each module links its symbols newest first. Keep the earliest match
+// in the requested namespace, as in a forward scan of the declarations.
+fn lookup(in self:Compiler,file:usize,name:Bytes,types:Bool)->usize = {
+ ensure(file<self.modules.len,"module index out of range")
+ let mut link=self.modules[file].bindings
+ let mut decl=0
+ while link>0 decreases link {
+  let symbol=self.symbols[link-1]
+  if symbol.types==types && symbol.name==name then { decl=symbol.decl } else ()
+  link=symbol.previous
+ }
+ decl
+}
+
+fn add_binding(mut self:Compiler,file:usize,name:Bytes,types:Bool,decl:usize)->Unit = {
+ ensure(file<self.modules.len,"module index out of range")
+ let previous=self.modules[file].bindings
+ self.symbols.push(Symbol(name,types,decl,previous))
+ self.modules[file].bindings=self.symbols.len
+}
+
+// The leading digit keeps qualified names distinct from source identifiers.
+fn qualify(mut self:Compiler,n owner:usize)->Unit = {
+ ensure(owner<self.modules.len && tag(n)=="NAME","invalid name qualification")
+ let prefix=join_bytes(number_text(owner),"_")
+ rename_node(n,join_bytes(prefix,original(n)))
+}

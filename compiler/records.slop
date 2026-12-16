@@ -5,7 +5,8 @@ fn record_header(mut self:Compiler,d:usize)->Unit = {
  need(nominal_name(name),d,"reserved type name")
  need(type_id(name)==d,d,"duplicate type")
  need(arity(d)>1,d,"record needs a field")
- register(child(d,0),name,false)
+ let state=state_type(name)
+ if !state then register(child(d,0),name,false) else ()
  for i in 1..arity(d) {
   let f=child(d,i)
   need(tag(f)=="field_decl" && arity(f)==2,f,"expected a plain record field")
@@ -15,9 +16,10 @@ fn record_header(mut self:Compiler,d:usize)->Unit = {
   let t=spelling(f,1)
   if wasm_mode() && host_type(t) then unavailable(child(f,1)) else ()
   let dep=type_id(t)
-  need(scalar(t) || resource(t) || (dep!=0 && tag(dep)!="callback" && !owner_result(t)),child(f,1),"unsupported field type")
+  need(scalar(t) || resource(t) || (state && vector(t)) ||
+    (dep!=0 && !state_type(t) && tag(dep)!="callback" && !owner_result(t)),child(f,1),"unsupported field type")
   note_number(f,dep)
-  parameter(t)
+  if !state then parameter(t) else ()
  }
 }
 
@@ -25,7 +27,8 @@ fn record_header(mut self:Compiler,d:usize)->Unit = {
 // projections and fields on computed values take an expression as their base.
 fn check_field(mut self:Compiler,id:usize,nested:Bool)->Unit = {
  let base=child(id,0)
- if nested then {
+ if nested && state_field(base) then check_field(base,false)
+ else if nested then {
   let t=if tag(base)=="variable" then read_type(local_type(spelling(base,0))) else ""
   check(base,if view_type(t) || vector(t) then t else "")
  } else note(base,read_type(local_type(text(base))))
@@ -34,7 +37,7 @@ fn check_field(mut self:Compiler,id:usize,nested:Bool)->Unit = {
  let field=child(id,1)
  if (t=="Bytes" || view_type(t) || vector(t)) && text(field)=="len" then note(id,"usize")
  else {
-  let d=type_id(t)
+  let d=type_id(if context_type(t) then "CompilerState" else t)
   need(d!=0 && tag(d)=="record",field,"expected a record")
   for i in 1..arity(d) {
    let f=child(d,i)
@@ -45,7 +48,8 @@ fn check_field(mut self:Compiler,id:usize,nested:Bool)->Unit = {
 }
 
 fn field_format(in self:Compiler,id:usize,nested:Bool)->Bytes =
- if type_of(child(id,0))=="Bytes" || view_type(type_of(child(id,0))) || vector(type_of(child(id,0))) then (if nested then "($0).len" else "v_$0.len")
+ if context_type(type_of(child(id,0))) then (if nested then "($0)->f_$1" else "v_$0->f_$1")
+ else if type_of(child(id,0))=="Bytes" || view_type(type_of(child(id,0))) || vector(type_of(child(id,0))) then (if nested then "($0).len" else "v_$0.len")
  else if nested then "($0).f_$1" else "v_$0.f_$1"
 
 fn emit_record(mut self:Compiler,d:usize)->Unit = {
@@ -55,7 +59,12 @@ fn emit_record(mut self:Compiler,d:usize)->Unit = {
   write_type(spelling(f,1))
   render(f," f_$0;\n")
  }
- render(d,"} ty_$0;\nSL_LOCAL ty_$0 sl_$0(")
+ render(d,"} ty_$0;\n")
+ if !state_type(spelling(d,0)) then emit_record_constructor(d) else ()
+}
+
+fn emit_record_constructor(mut self:Compiler,d:usize)->Unit = {
+ render(d,"SL_LOCAL ty_$0 sl_$0(")
  for i in 1..arity(d) {
   let f=child(d,i)
   if i>1 then write(", ") else ()
@@ -90,12 +99,16 @@ fn blocked_by(in self:Compiler,d:usize)->usize = {
 // A union needs its largest payload (at least one word) and a tag.
 fn measure_layout(mut self:Compiler,d:usize)->Unit = {
  let record=tag(d)=="record"
+ let state=record && state_type(spelling(d,0))
  let mut words=0
  let mut shared=true
  let mut handles=false
  for i in 1..arity(d) {
   let dep=dependency_of(d,i)
   let t=member_type(d,i)
+  if state && dep!=0 then
+   need(number_of(child(dep,0))==0,child(d,i),"compiler state cannot contain nested handles")
+  else ()
   if !shareable(t,dep) then { shared=false } else ()
   if resource(t) || (dep!=0 && number_of(child(dep,0))!=0) then { handles=true } else ()
   // Allow room for binary64 alignment on 32-bit targets.

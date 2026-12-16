@@ -1,0 +1,20 @@
+// Keep EOF distinct from every byte. A complete frame precedes any
+// recoverable error. A malformed length or truncated payload is fatal.
+fn frame_size()->usize = {
+ let mut ch=read_octet()
+ let mut n=0
+ if ch==256 then { n=usize_max() }
+ else {
+  ensure(ch!=10,"expected session byte count")
+  let mut remaining=usize_max()
+  while ch!=10 decreases remaining {
+   ensure(ch>=48 && ch<=57,"expected session byte count")
+   let digit=ch-48
+   ensure(n<=(usize_max()/2-digit)/10,"session input too large")
+   n=n*10+digit
+   ch=read_octet()
+   remaining=remaining-1
+  }
+ }
+ n
+}

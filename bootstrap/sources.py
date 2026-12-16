@@ -19,8 +19,10 @@ def compiler_source():
 
 
 def previous_source():
-    """Match make build/previous for the optional pre-Vec cross-checks."""
-    return b"".join(path.read_bytes() for path in compiler_files() if path.name != "templates.slop")
+    """Match make build/previous for cross-checks with the earlier C host."""
+    parts = [path for path in compiler_files()
+             if path.name != "templates.slop" and not path.name.startswith("host_")]
+    return b"".join(path.read_bytes() for path in [*parts, HERE / "legacy/lookups.slop"])
 
 
 BUILTINS = {
@@ -256,3 +258,28 @@ COMPILER = {
 
 # These primitive signatures name their first argument self.
 RECEIVERS = {"contains", "starts_with", *CURSOR, *COMPILER}
+
+# The live compiler defines the old CURSOR and COMPILER operations in Slop.
+# Keep the older dictionaries above only for the frozen first-build checks.
+HOST = {
+    "ensure": (["Bool", "Bytes"], "Unit"),
+    "reject": ([], "Unit"),
+    "stop_usage": ([], "Unit"),
+    "word_limit": ([], "usize"),
+    "read_octet": ([], "usize"),
+    "input_bytes": ([], "Bytes"),
+    "utf8_bad_end": (["Bytes"], "usize"),
+    "hex_real": (["Bytes"], "Bytes"),
+    "is_directory": (["Bytes"], "Bool"),
+    "checked_read": (["Bytes", "Bool"], "SourceRead"),
+    "token_tag": (["Token"], "Bytes"),
+    "token_end": (["Token"], "usize"),
+    "make_mark": (["usize", "usize"], "Mark"),
+    "mark_start": (["Mark"], "usize"),
+    "mark_count": (["Mark"], "usize"),
+    "baseline": ([], "in Compiler"),
+    "parse_input": (["mut Compiler"], "Unit"),
+    "scan_into_tree": (["mut Parser", "Bytes", "usize", "usize", "usize"], "Unit"),
+    "token_failure": (["mut Parser", "Bytes", "usize", "usize", "Bytes"], "Unit"),
+}
+HOST_RECEIVERS = {"contains", "starts_with", "parse_input", "scan_into_tree", "token_failure"}

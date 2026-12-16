@@ -8,15 +8,15 @@ import sys
 
 import z3
 
-from bootstrap.sources import COMPILER, RECEIVERS, compiler_source
+from bootstrap.sources import BUILTINS, HOST, HOST_RECEIVERS, compiler_source
 from lab import prove_scan as scan
 from tools.focus import DEFAULT_COMPILER, ROOT, declarations, native
 
 
 # Reviewed definitions of Bytes, checked arithmetic, indexing and slicing,
-# followed by a separate digest for sl_write. These are drift checks only.
-HELPERS = "eb05b810e31998d9830e065a1a3ca89060e8fdb3b9ceb8b7f45205ce13f51e70"
-WRITER = "f561675bd824009cf3aa46ff7a01e11fa9e232c17c5908230e4dbac7ffd1e930"
+# followed by a separate digest for the output buffer. These detect drift only.
+HELPERS = "5bb11997e1818ddf4911ee196ea63b3122382093d56ce7dc44c34c16f631ab85"
+BUFFER = "1aa1e753dde9ff2de45cd0fb1081b4def4e0974e18ee01f69d9c8cd9ed5b1fe3"
 
 
 def check_runtime():
@@ -24,12 +24,16 @@ def check_runtime():
     helpers = runtime[runtime.index(b"typedef struct"):runtime.index(b"static inline bool sl_contains")]
     if sha256(helpers).hexdigest() != HELPERS:
         raise ValueError("review changed runtime helpers")
-    runtime = (ROOT / "bootstrap/compiler_runtime.h").read_bytes().replace(b"\r\n", b"\n")
-    start = runtime.index(b"static void sl_write")
-    if sha256(runtime[start:runtime.index(b"\n}", start) + 2]).hexdigest() != WRITER:
-        raise ValueError("review changed sl_write")
-    if COMPILER.get("write") != (["mut Compiler", "Bytes"], "Unit") or "write" not in RECEIVERS:
-        raise ValueError("unexpected write signature")
+    collections = (ROOT / "bootstrap/collections.h").read_bytes().replace(b"\r\n", b"\n")
+    writer = (scan.reviewed_section(collections, b"typedef struct SlBuffer", b"} *Buffer;")
+              + scan.reviewed_section(collections, b"static void *slop_grow_array(")
+              + scan.reviewed_section(collections, b"static inline void sl_buf_append("))
+    if sha256(writer).hexdigest() != BUFFER:
+        raise ValueError("review changed buffer helpers")
+    if BUILTINS.get("buf_append") != (["Buffer", "Bytes"], "Unit") or "buf_append" in HOST_RECEIVERS:
+        raise ValueError("unexpected buf_append signature")
+    if "write" in BUILTINS or "write" in HOST or "write" in HOST_RECEIVERS:
+        raise ValueError("unexpected write primitive")
 
 
 def checked_bodies(compiler, data):
@@ -37,12 +41,14 @@ def checked_bodies(compiler, data):
     # bytes and keep exact child counts and leaf spellings for the translation.
     if not native(compiler, data, "--compiler"):
         raise ValueError("empty compiler output")
-    functions = {}
+    functions, state = {}, ()
     for node in declarations(compiler, data):
         if node.kind == "function":
             name = node.children[0].text(data)
-            if name in ("fits", "decimal", "prelude"):
+            if name in ("fits", "decimal", "write", "prelude", "has_request", "host_services"):
                 functions[name] = scan.tree(node, data)
+        elif node.kind == "record" and node.children[0].text(data) == "CompilerState":
+            state = scan.tree(node, data)
     match functions.get("fits"):
         case ("function", "fits", ("params", ("values", "digits", "bound", "Bytes")), "Bool", fits):
             pass
@@ -54,13 +60,17 @@ def checked_bodies(compiler, data):
             pass
         case _:
             raise ValueError("missing or unsupported decimal signature")
-    # Runtime lookup takes the first declaration. An earlier registration
-    # in the common prelude must not shadow the compiler's trusted helper.
-    common, extra = scan.prelude_signatures(functions.get("prelude"))
-    writes = [(private, t, args) for private, sites in ((False, common), (True, extra))
-              for t, args, names in sites for name in names.split(" ") if name == "write"]
-    if writes != [(True, "Unit", "self mut Compiler,Bytes")]:
-        raise ValueError("unexpected write declaration")
+    # Only the legacy compiler registers write. The live host must call this
+    # Slop definition, with the actual output field and unmodified text.
+    if ("field_decl", "output", "Buffer") not in state:
+        raise ValueError("missing CompilerState output buffer")
+    if functions.get("write") != (
+            "function", "write", ("params", ("exclusive", "self", "Compiler"), ("values", "text", "Bytes")),
+            "Unit", ("call", "buf_append", ("field", "self", "output"), scan.var("text"))):
+        raise ValueError("unsupported write definition")
+    signatures = scan.prelude_signatures(functions)
+    scan.check_registration(signatures, "write", "legacy", "Unit", "self mut Compiler,Bytes")
+    scan.check_registration(signatures, "buf_append", "common", "Unit", "Buffer,Bytes")
     return {"fits": fits, "decimal": decimal}
 
 
@@ -222,7 +232,7 @@ def verify(data=None, compiler=DEFAULT_COMPILER):
     return {
         "proved": ["fits", "decimal"], "checks": checks,
         "compiler_source_sha256": sha256(data).hexdigest(), "slopc_sha256": binary,
-        "runtime_helpers_sha256": HELPERS, "sl_write_sha256": WRITER,
+        "runtime_helpers_sha256": HELPERS, "buffer_helpers_sha256": BUFFER,
         "solver": {"z3": z3.get_version_string(), "logic": scan.LOGIC, **scan.OPTIONS},
         "requires": ["valid immutable nonempty ASCII digit slices with lengths through usize.max",
                      "bound has no leading zero unless it is the single digit 0"],
@@ -236,7 +246,7 @@ def verify(data=None, compiler=DEFAULT_COMPILER):
         "assumes": ["native parser and type checker", "this translation and Z3",
                     "checked usize arithmetic, byte reads, half-open slices and short-circuit logic",
                     "the prelude registers the declared helper signatures",
-                    "write successfully appends its argument and preserves input bytes"],
+                    "buf_append successfully appends its argument and preserves input bytes"],
         "unproved": ["caller preconditions and literal limits", "output buffer growth and allocation",
                      "C interpretation, code generation, runtime and the rest of the compiler"],
     }

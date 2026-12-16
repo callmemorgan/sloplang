@@ -1,0 +1,159 @@
+fn first_leaf(in self:Compiler,id:usize)->usize = {
+ let mut n=id
+ while arity(n)>0 decreases n { n=child(n,0) }
+ n
+}
+
+fn signature_end(in self:Compiler,id:usize)->usize = child(id,arity(id)-2)
+
+// Declarations occupy contiguous postorder intervals. Compare the source
+// and the parsed shape, allowing earlier edits to shift both byte and node
+// offsets. A signature ends at the last child before the body.
+fn same_declaration(in self:Compiler,in prior:Compiler,id previous:usize,signature:Bool)->Bool = {
+ let file=module_of(id)
+ let mut same=file==module_of(prior,previous)
+ let p=self.nodes[id]
+ let q=prior.nodes[previous]
+ same=same && p.count==q.count && p.exported==q.exported && p.kind==q.kind
+ if same then {
+  let src=node_source(file)
+  let before=node_source(prior,file)
+  let first=first_leaf(id)
+  let prev=first_leaf(prior,previous)
+  let last=if signature then signature_end(id) else id
+  let past=if signature then signature_end(prior,previous) else previous
+  same=last-first==past-prev && src[p.start..source_end(last)]==before[q.start..source_end(prior,past)]
+  // Module resolution and Result interning must agree on header names.
+  let names=module_count()>0 && (signature || p.kind!="function")
+  let count=last-first+1
+  let mut i=0
+  while same && i<count decreases count-i {
+   check_node(first+i)
+   check_node(prior,prev+i)
+   let x=self.nodes[first+i]
+   let y=prior.nodes[prev+i]
+   same=x.count==y.count && x.start-p.start==y.start-q.start && x.end-p.start==y.end-q.start &&
+     x.exported==y.exported && x.kind==y.kind && (!names || x.qualified==y.qualified)
+   for j in 0..x.count {
+    same=same && self.children[x.first+j]-first==prior.children[y.first+j]-prev
+   }
+   i=i+1
+  }
+ } else ()
+ same
+}
+
+// Even with identical file paths and dependency bytes, a symlink can
+// change the target of a use. Check the freshly loaded edges as well.
+fn same_imports(in self:Compiler,in prior:Compiler)->Bool = {
+ let mut same=module_count()==module_count(prior) && self.root_dir==prior.root_dir
+ let mut file=0
+ while same && file<module_count() decreases module_count()-file {
+  let m=self.modules[file]
+  let p=prior.modules[file]
+  let count=arity(m.root)
+  same=m.path==p.path && (file==0 || m.source==p.source) && count==arity(prior,p.root)
+  let mut i=0
+  while same && i<count decreases count-i {
+   let id=child(m.root,i)
+   let previous=child(prior,p.root,i)
+   let k=tag(id)
+   same=k==tag(prior,previous) && (k!="use" ||
+     (use_target(id)==use_target(prior,previous) && same_declaration(prior,id,previous,false)))
+   i=i+1
+  }
+  file=file+1
+ }
+ same
+}
+
+// Compare all templates and headers in order before reusing any body.
+// Instances discovered by checking bodies come after the saved headers.
+fn same_headers(in self:Compiler,in prior:Compiler)->Bool = {
+ let mut same=generic_count()==generic_count(prior) && self.header_count==prior.header_count
+ let mut i=0
+ while same && i<generic_count() decreases generic_count()-i {
+  same=same_declaration(prior,generic_at(i),generic_at(prior,i),false)
+  i=i+1
+ }
+ let program=root()
+ let base=root(prior)
+ i=0
+ while same && i<self.header_count decreases self.header_count-i {
+  let id=child(program,i)
+  same=same_declaration(prior,id,child(prior,base,i),tag(id)=="function")
+  i=i+1
+ }
+ same
+}
+
+// Ordinary programs recompute effects on the new tree. Direct calls can
+// reconnect by name. Other bindings must be rebuilt by local checking.
+fn needs_binding_pass(in self:Compiler,id:usize)->Bool = {
+ let mut j=signature_end(id)+1
+ let mut needed=false
+ while !needed && j<id decreases id-j {
+  if template_of(j)!=0 then { needed=true }
+  else if tag(j)=="variable" then {
+   // A named callback still has to satisfy its effect bound.
+   needed=number_of(child(j,0))!=0
+  } else if tag(j)=="call" then {
+   // Contextual Ok or Err, indirect calls and file fold visitors.
+   let name=child(j,0)
+   let target=number_of(name)
+   needed=type_of(name)!="" || (target!=0 && (tag(target)!="function" || text(name)!=spelling(target,0)))
+  } else ()
+  j=j+1
+ }
+ needed
+}
+
+fn reuse_definitions(mut self:Compiler)->Unit = {
+ let prior=baseline()
+ let program=root()
+ let base=root(prior)
+ let discovered=prior.header_count!=arity(prior,base)
+ let output=prior.saved_output
+ for i in 0..self.nodes.len { self.cache.push("") }
+ let mut k=0
+ for i in 0..self.header_count {
+  let id=child(program,i)
+  if tag(id)=="function" then {
+   let previous=child(prior,base,i)
+   ensure(k<prior.definitions.len && prior.definitions[k].node==previous,"mismatched base definitions")
+   let def=prior.definitions[k]
+   k=k+1
+   // Revisiting instance creators preserves both discovery order and keys.
+   if same_declaration(prior,id,previous,false) &&
+      ((compiler_mode() && !discovered) || !needs_binding_pass(prior,previous)) then {
+    ensure(def.start<def.end,"empty definition in checked base")
+    self.cache.set(id,output[def.start..def.end])
+    self.reused=self.reused+1
+    // Only ordinary programs need the body for the global effects pass.
+    if compiler_mode() then {
+     for j in signature_end(id)+1..id { self.nodes[j].sealed=true }
+    } else ()
+   } else ()
+  } else ()
+ }
+ for i in k..prior.definitions.len {
+  ensure(template_of(prior,prior.definitions[i].node)!=0,"unmatched base definition")
+ }
+}
+
+fn begin_reuse(mut self:Compiler)->Unit = if self.config.session then {
+ self.header_count=arity(root())
+ let prior=baseline()
+ if prior.config.session then {
+  let files=if compiler_mode() then module_count()==0 && module_count(prior)==0
+            else module_count()>0 && module_count(prior)>0
+  ensure(compiler_mode()==compiler_mode(prior) && files && !wasm_mode() && !wasm_mode(prior) &&
+    !index_mode() && !index_mode(prior) && self.cache.len==0,"invalid recheck context")
+  if (compiler_mode() || same_imports(prior)) && same_headers(prior) then reuse_definitions() else ()
+ } else ()
+} else ()
+
+fn cached(in self:Compiler,id:usize)->Bytes = {
+ if id<self.cache.len then check_node(id) else ()
+ if id<self.cache.len then self.cache[id] else ""
+}

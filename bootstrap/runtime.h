@@ -53,16 +53,16 @@ static inline uint8_t at(Bytes s, size_t i) {
 
 static inline Bytes slice(Bytes s, size_t lo, size_t hi) {
     require(lo <= hi && hi <= s.len, "slice out of range");
-    return (Bytes){s.data + lo, hi - lo};
+    return (Bytes){s.len ? s.data + lo : (const uint8_t *)"", hi - lo};
 }
 
 static inline bool sl_contains(Bytes s, uint8_t c) {
-    return memchr(s.data, c, s.len) != NULL;
+    return s.len && memchr(s.data, c, s.len) != NULL;
 }
 
 static inline bool sl_starts_with(Bytes s, size_t at, Bytes word) {
     return at <= s.len && word.len <= s.len - at &&
-           memcmp(s.data + at, word.data, word.len) == 0;
+           (!word.len || memcmp(s.data + at, word.data, word.len) == 0);
 }
 
 static inline bool equal(Bytes a, Bytes b) {

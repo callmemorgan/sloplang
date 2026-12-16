@@ -140,6 +140,7 @@ fn separate_templates(mut self:Compiler,program:usize)->Unit = {
   let i=count-1-step
   if generic(child(program,i)) then detach_template(i) else ()
  }
+ index_declarations(program)
  for i in 0..generic_count() { validate_template(generic_at(i)) }
  validate_layouts()
 }

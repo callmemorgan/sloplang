@@ -88,7 +88,7 @@ fn main()->Unit = ()
         self.assertIn("parse", direct)
         self.assertEqual(direct.count("list"), 1)
         group = program.group_context(("advance", *direct))
-        self.assertEqual(group.count("advance(self:mut Parser)->Unit"), 1)
+        self.assertEqual(group.count("fn advance(mut self:Parser)->Unit"), 1)
         self.assertEqual(group.count("fn parse("), 1)
 
     def test_unused_builtin_and_unknown_targets(self):

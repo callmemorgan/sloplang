@@ -1,0 +1,75 @@
+// Count nonblank physical lines other than whole-line // comments. Apply
+// the same rule to the compiler's Slop source and its handwritten C files.
+fn source_lines(path:Bytes)->usize = {
+ let src=read_file(path)
+ let mut total=0
+ let mut i=0
+ while i<src.len decreases src.len-i {
+  let end=find_byte(src,i,10)
+  let text=src[i..end]
+  let start=skip_any(text,0," \t\r")
+  if start<text.len && !starts_with(text,start,"//") then { total=total+1 } else ()
+  i=if end==src.len then end else end+1
+ }
+ total
+}
+
+// Both dependency files come from cc -MM -MT unit, with C on stdin.
+// Project paths contain no spaces. Backslashes continue an output line.
+fn includes(path:Bytes)->WordMap = {
+ let files=word_map()
+ let data=read_file(path)
+ let space=" \t\r\n\\"
+ let mut i=skip_any(data,0,space)
+ while i<data.len decreases data.len-i {
+  let end=find_any(data,i,space)
+  let name=data[i..end]
+  if name!="unit:" then map_put(files,name,source_lines(name)) else ()
+  i=skip_any(data,end,space)
+ }
+ files
+}
+
+fn report(shared host:WordMap)->usize = {
+ let mut slop=0
+ for i in 2..argc() { slop=slop+source_lines(arg(i)) }
+ let mut native=0
+ let mut common=0
+ for i in 0..map_len(host) {
+  let name=map_key(host,i)
+  let count=map_get(host,name)
+  if map_has(shared,name) then { common=common+count }
+  else {
+   native=native+count
+   print_bytes(name)
+   print_bytes("  ")
+   print_num(count)
+  }
+ }
+ let total=slop+native
+ if slop==0 || native==0 || common==0 then {
+  err_line("expected Slop source, compiler-specific C and shared C")
+  return 2
+ } else ()
+ let tenths=(slop*1000+total/2)/total
+ print_bytes("Compiler core  ")
+ write_num(slop)
+ print_bytes(" Slop + ")
+ write_num(native)
+ print_bytes(" handwritten C = ")
+ write_num(tenths/10)
+ print_bytes(".")
+ write_num(tenths%10)
+ print_line("% Slop")
+ print_bytes("Separately, shared runtime headers  ")
+ print_num(common)
+ if slop*100>=total*95 then 0 else 1
+}
+
+fn main()->usize = {
+ if argc()<3 then {
+  err_line("usage: slop-share program.d compiler.d compiler/*.slop")
+  return 2
+ } else ()
+ report(includes(arg(0)),includes(arg(1)))
+}

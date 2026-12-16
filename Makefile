@@ -41,11 +41,11 @@ verify-seed: build/seed build/compiler.slop
 	@cmp -s $(SEED) build/verified-seed.c || { echo 'bootstrap snapshot is out of date' >&2; exit 1; }
 	@echo 'The checked C snapshot reproduces itself.'
 
-# Independent route from f9d9ee0. Omit the single optional compiler entry
-# point written in the new syntax. This compiler can then build it too.
+# The earlier compiler loads its host from the archived headers. The
+# intermediate compiler understands the new typed host and template table.
 build/previous: | build
 	@command -v "$(SLOPC)" >/dev/null || { echo 'Set SLOPC to a trusted compiler.' >&2; exit 1; }
-	cat $(filter-out compiler/templates.slop,$(SOURCES)) > build/previous.slop
+	cat $(filter-out compiler/templates.slop compiler/host_%.slop,$(SOURCES)) bootstrap/legacy/lookups.slop > build/previous.slop
 	"$(SLOPC)" --compiler < build/previous.slop > build/previous.c
 	$(NATIVE) build/previous < build/previous.c
 
@@ -83,6 +83,18 @@ build:
 build/compiler.slop: $(SOURCES) | build
 	cat $(SOURCES) > $@
 
+# Ask the C preprocessor which files a live compiler adds to a minimal
+# ordinary program. Feed C via stdin so generated sources are never counted.
+.PHONY: compiler-share
+compiler-share: ready build/compiler.slop
+	@"$(SLOPC)" < tools/compiler_share.slop > build/slop-share.c
+	@$(NATIVE) build/slop-share < build/slop-share.c
+	@printf '%s\n' 'fn main()->Unit=()' | "$(SLOPC)" > build/share-empty.c
+	@"$(SLOPC)" --compiler < build/compiler.slop > build/share-live.c
+	@$(CC) -std=c11 $(CPPFLAGS) $(CFLAGS) -Ibootstrap -pthread -MM -MT unit -x c - < build/share-empty.c > build/share-empty.d
+	@$(CC) -std=c11 $(CPPFLAGS) $(CFLAGS) -Ibootstrap -pthread -MM -MT unit -x c - < build/share-live.c > build/share-live.d
+	@build/slop-share build/share-empty.d build/share-live.d $(SOURCES)
+
 # Probe a fixed input before touching the live source. Only the known errors
 # for a missing compiler capability trigger the checked C seed.
 # A previous emitter may produce different C, so compare two live generations.
@@ -105,7 +117,9 @@ selfhost: build/compiler.slop
 	    'fn templates(in self:Compiler)->usize = copied_pattern()' \
 	    | "$$compiler" --compiler > /dev/null 2> build/probe.err && \
 	    printf '%s\n' 'fn main()->Unit = { let xs=Vec[usize]() }' \
-	    | "$$compiler" > /dev/null 2> build/probe.err; then :; \
+	    | "$$compiler" > /dev/null 2> build/probe.err && \
+	    printf '%s\n' 'fn peek()->Unit = self.nodes.push(1)' \
+	    | "$$compiler" --tree > /dev/null 2> build/probe.err; then :; \
 	else \
 	    status=$$?; \
 	    case "$$status:$$(cat build/probe.err)" in \
@@ -114,7 +128,7 @@ selfhost: build/compiler.slop
 	        '1:compile 338 348 unknown function'|'1:compile 389 392 unknown function'|\
 	        '1:compile 433 444 unknown function'|'1:compile 482 488 unknown function'|\
 	        '1:compile 531 541 unknown function'|'1:compile 585 599 unknown function'|\
-	        '1:compile 27 37 expected a generic function or constructor') ;; \
+	        '1:compile 27 37 expected a generic function or constructor'|'1:syntax 33 34 fn or type') ;; \
 	        *) cat build/probe.err >&2; exit "$$status" ;; \
 	    esac; \
 	    echo 'Upgrading through the checked Slop C snapshot.'; \

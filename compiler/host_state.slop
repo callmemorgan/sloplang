@@ -1,0 +1,29 @@
+// Each compilation owns one set of tables. The first successful request in
+// an edit session can also be retained as an immutable reference compilation.
+type Settings = {compiler:Bool,wasm:Bool,index:Bool,spans:Bool,tree:Bool,json:Bool,session:Bool,overlay:Bool,
+ file:Bytes,root:Bytes,has_file:Bool,has_root:Bool}
+type SyntaxNode = {kind:Bytes,start:usize,end:usize,first:usize,count:usize,height:usize,
+ exported:Bool,sealed:Bool,annotation:Bytes,number:usize,receiver:usize,
+ file:usize,target:usize,qualified:Bytes,usage:usize,enclosing:usize}
+type Binding = {name:Bytes,ty:Bytes,writable:Bool}
+type Symbol = {name:Bytes,types:Bool,decl:usize,previous:usize}
+type Signature = {name:Bytes,result:Bytes,first:usize,count:usize,receiver:Bool}
+type Definition = {node:usize,start:usize,end:usize}
+type SourceFile = {path:Bytes,source:Bytes,root:usize,parent:usize,next:usize,complete:Bool,bindings:usize}
+type TypeUse = {decl:usize,first:usize,instance:usize}
+type Lookahead = {start:usize,kind:Bytes,end:usize,newline:Bool}
+type SourceRead = {data:Bytes,fault:usize}
+
+type CompilerState = {
+ config:Settings,source:Bytes,root_dir:Bytes,current_file:usize,
+ nodes:Vec[SyntaxNode],children:Vec[usize],stack:Vec[usize],
+ modules:Vec[SourceFile],symbols:Vec[Symbol],locals:Vec[Binding],
+ indexed:Bool,types:WordMap,functions:WordMap,
+ signatures:Vec[Signature],signature_ids:WordMap,parameters:Vec[Bytes],definitions:Vec[Definition],
+ templates:Vec[NodeId],uses:Vec[TypeUse],arguments:Vec[Bytes],instances:Vec[usize],
+ via_path:Vec[Bytes],via_truncated:Bool,cache:Vec[Bytes],
+ root_capacity:usize,cloned_nodes:usize,copied_pattern:usize,local_base:usize,
+ reused:usize,header_count:usize,output:Buffer,saved_output:Bytes,
+ input:Bytes,current:Lookahead,following:Lookahead,last_end:usize,events:usize,depth:usize,
+ wrapped:Bool,last_node:Bytes,diag_path:Bytes,diag_source:Bytes
+}

@@ -93,6 +93,7 @@ fn operand(mut self:Compiler,id i:usize)->Unit = {
  let n=child(id,i)
  let k=tag(n)
  let t=type_of(n)
+ if i==0 && tag(id)=="method" && k=="field" then write("&") else ()
  if k=="NAME" || k=="CMP" || k=="type_apply" then {
   let spelling=text(n)
   write(spelling)
@@ -157,6 +158,7 @@ fn write_expr(mut self:Compiler,id:usize)->Unit = {
  else if k=="call" && spelling(id,0)=="move" then render(id,if vector(type_of(id)) then "slop_vec_take(&$1)" else "slop_move_vec(&$1)")
  else if k=="borrow_mut" && (!compiler_mode() || vector(type_of(id))) then write_place(id)
  else if k=="method" then emit_method(id)
+ else if k=="slot_index" then render(id,"SL_VEC_AT($T, $0, ($1))")
  else if k=="index" && (vector(type_of(child(id,0))) || vector_view(type_of(child(id,0)))) then emit_vector_read(id)
  else if k=="call" && type_of(child(id,0))=="vector_new" then write("((SlopVec){0})")
  else if k=="call" && type_of(child(id,0))=="result_case" then emit_constructor(id)
@@ -235,10 +237,11 @@ fn write_stmt(mut self:Compiler,id:usize)->Unit = {
   write("}\n")
  }
  else if k=="assign" then render(id,"v_$0 = $1;\n")
+ else if k=="store" then emit_store(id)
  else if k=="bind" || k=="mutable" then {
   render(id,"$T v_$0 = $1;\n")
   if owner(type_of(id)) then push_local(spelling(id,0),type_of(id),false) else ()
-  if !compiler_mode() then render(id,"(void)v_$0;\n") else ()
+  if !compiler_mode() || hosted() then render(id,"(void)v_$0;\n") else ()
  } else if k=="try" || ((k=="call" || k=="method") && needs_steps(id)) then prepare(id)
  else if k=="call" || k=="method" then {
   lower(id,false)
@@ -296,7 +299,8 @@ fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
  write(if compiler then "static " else "SL_LOCAL ")
  write_type(result)
  render(id,if count==0 then " sl_$0(void" else " sl_$0(")
- let uses=!compiler && !prototype
+ let host=hosted()
+ let uses=(!compiler || host) && !prototype
  for pass in 0..(if uses then 2 else 1) {
   let discard=pass==1
   for i in 0..count {
@@ -306,7 +310,7 @@ fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
    if slot then need(owner(t) || shareable(t,type_id(t)),g,"mutable slot contains a shared resource") else ()
    for j in 0..arity(g)-1 {
     let arg=text(child(g,j))
-    if t=="mut Parser" then { cursor=arg } else ()
+    if t=="mut Parser" && (!host || !cursor_helper(spelling(id,0))) then { cursor=arg } else ()
     if discard && slot then {
      write_type(t)
      write(" v_")
@@ -331,7 +335,7 @@ fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
   } else ()
   lower(body,true)
   if cursor!="" then {
-   write("enter(v_")
+   write(if host then "sl_enter(v_" else "enter(v_")
    write(cursor)
    write(");\n")
   } else ()
@@ -341,9 +345,9 @@ fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
    write_back(params)
   } else ()
   if cursor!="" then {
-   write("--v_")
+   write(if host then "sl_leave(v_" else "--v_")
    write(cursor)
-   write("->depth;\n")
+   write(if host then ");\n" else "->depth;\n")
   } else ()
   write("}\n")
   section(0)
@@ -375,13 +379,15 @@ fn emit_program(mut self:Compiler)->Unit = {
  } else ()
  write("#ifndef _GNU_SOURCE\n#define _GNU_SOURCE\n#endif\n#ifndef _FILE_OFFSET_BITS\n#define _FILE_OFFSET_BITS 64\n#endif\n")
  write("#include \"runtime.h\"\n#include \"system.h\"\n")
- if compiler then {
+ if hosted() then write("static Token sl_next_token(Bytes, size_t);\n")
+ else if compiler then {
   if result_type("collect_templates")!="" then write("#define SLOP_TEMPLATE_TABLE 1\n") else ()
   write("static Token sl_next_token(Bytes, size_t);\n#include \"input.h\"\n#include \"parser_runtime.h\"\n#include \"compiler_runtime.h\"\n")
  } else ()
  write("#define SL_BYTES(s) ((Bytes){(const uint8_t *)(s), sizeof(s)-1})\n")
  let file=root()
  emit_layouts(file)
+ if hosted() then emit_state() else ()
  for i in 0..arity(file) {
   let d=child(file,i)
   if tag(d)=="callback" then emit_callback(d) else ()

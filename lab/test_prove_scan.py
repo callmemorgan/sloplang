@@ -35,6 +35,7 @@ class ScanProof(unittest.TestCase):
                               capture_output=True, check=True)
         report = json.loads(proc.stdout)
         self.assertEqual(report["compiler_source_sha256"], sha256(self.source).hexdigest())
+        self.assertEqual(report["runtime_helpers_sha256"], scan.HELPERS)
         self.assertEqual(report["proved"], "end_of")
         self.assertTrue(report["assumes"] and report["unproved"])
         self.assertEqual(set(report["checks"]), {"32", "64"})
@@ -135,15 +136,31 @@ class ScanProof(unittest.TestCase):
             (b"method then 5", b"method then 6", "statements in provide"),
             (b'"self Bytes,u8","contains"', b'if true then "self Bytes,u8" else "x","contains"',
              "literal arguments"),
+            (b'type_id("CompilerState")!=0 then host_services()', b'type_id("CompilerState")==0 then host_services()',
+             "unsupported prelude"),
+            (b'compiler_mode() && has_request() &&', b'compiler_mode() &&', "unsupported prelude"),
+            (b'match function_id("run_request")', b'match function_id("compile")', "host request guard"),
+            (b'"Bool,Bytes","ensure"', b'"Bool,Bytes",if true then "ensure" else "x"', "literal arguments"),
+            (b'"Bool,Bytes","ensure"', b'"Bool,Bytes","ensure contains"', "contains declaration"),
         ):
             with self.subTest(new=new), self.assertRaisesRegex(ValueError, reason):
+                self.assertIn(old, self.source)
                 scan.verify(self.source.replace(old, new, 1))
         with self.assertRaisesRegex(ValueError, "unexpected end_of callers"):
             scan.verify(self.source + b'\nfn other()->usize = end_of("a",0,",")\n')
+        with self.assertRaisesRegex(ValueError, "unexpected host_services callers"):
+            scan.verify(self.source + b'\nfn other(mut self:Compiler)->Unit = host_services()\n')
+        with self.assertRaisesRegex(ValueError, "unexpected provide callers"):
+            scan.verify(self.source + b'\nfn other(mut self:Compiler)->Unit = provide("Unit","","x")\n')
         runtime = (scan.ROOT / "bootstrap/runtime.h").read_bytes()
         with patch.object(Path, "read_bytes", return_value=runtime.replace(b"!= NULL", b"== NULL")):
             with self.assertRaisesRegex(ValueError, "changed runtime helpers"):
                 scan.check_runtime()
+
+    def test_host_registrations_contribute_to_length_bound(self):
+        names = b"ensure " + b"x" * 200
+        data = self.source.replace(b'"Bool,Bytes","ensure"', b'"Bool,Bytes","' + names + b'"', 1)
+        self.assertEqual(scan.verify(data)["longest_provide_input"], len(names))
 
     def test_inconclusive_is_failure(self):
         with patch.object(scan.z3.Solver, "check", return_value=scan.z3.unsat):

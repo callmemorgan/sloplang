@@ -9,7 +9,7 @@ import sys
 
 import z3
 
-from bootstrap.sources import BUILTINS, RECEIVERS, compiler_source
+from bootstrap.sources import BUILTINS, HOST, HOST_RECEIVERS, compiler_source
 from tools.focus import DEFAULT_COMPILER, ROOT, declarations, native
 
 
@@ -20,7 +20,15 @@ RELATIONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt,
              ">=": operator.ge, "==": operator.eq, "!=": operator.ne}
 # Reviewed runtime.h from the Bytes typedef through sl_contains, inclusive.
 # Detect drift in the trusted definitions. This is not a proof of the C code.
-HELPERS = "bcc5d4caf24e336139c38d136dd65ff3df82754d12caa85d224ec84c5609bfea"
+HELPERS = "112b2ef00cedcbbcd2fb5e6daf3bd46709807cbcafbd5580dd29cd10633ec088"
+
+
+def reviewed_section(source, first, last=b"\n}"):
+    """Extract a unique C definition for a runtime drift check."""
+    if source.count(first) != 1:
+        raise ValueError(f"review missing or duplicate {first!r}")
+    start = source.index(first)
+    return source[start:source.index(last, start) + len(last)]
 
 
 def check_runtime():
@@ -28,7 +36,7 @@ def check_runtime():
     trusted = runtime[runtime.index(b"typedef struct"):runtime.index(b"static inline bool sl_starts_with")]
     if sha256(trusted).hexdigest() != HELPERS:
         raise ValueError("review changed runtime helpers")
-    if BUILTINS.get("contains") != (["Bytes", "u8"], "Bool") or "contains" not in RECEIVERS:
+    if BUILTINS.get("contains") != (["Bytes", "u8"], "Bool") or "contains" not in HOST_RECEIVERS:
         raise ValueError("unexpected contains signature")
 
 
@@ -73,22 +81,55 @@ def check_site(loop, seq, index, result, delimiter):
     raise ValueError(f"unsupported provide loop for {seq}")
 
 
-def prelude_signatures(prelude):
-    """Require a flat list of literal registrations on both prelude paths."""
-    match prelude:
+def prelude_signatures(functions):
+    """Keep common, Slop host and legacy registrations on their actual paths."""
+    if functions.get("has_request") != (
+            "function", "has_request", ("params", ("shared", "self", "Compiler")), "Bool",
+            ("match", ("call", "function_id", ("string", '"run_request"')),
+             ("arm", "Some", "id", ("yes",)), ("arm", "None", ("no",)))):
+        raise ValueError("unsupported host request guard")
+    match functions.get("prelude"):
         case ("function", "prelude", ("params", ("exclusive", "self", "Compiler")), "Unit",
-              ("block", *common, ("branch", ("call", "compiler_mode"), ("block", *extra), ("unit",)))):
-            if any(site[:2] != ("call", "provide") or len(site) != 5 for site in common + extra):
-                raise ValueError("unsupported prelude registration")
-            return tuple([tuple(map(literal, site[2:])) for site in part] for part in (common, extra))
+              ("block", *common,
+               ("branch", ("both", ("both", ("call", "compiler_mode"), ("call", "has_request")),
+                           ("compare", ("call", "type_id", ("string", '"CompilerState"')), "!=", ("number", "0"))),
+                ("call", "host_services"),
+                ("branch", ("call", "compiler_mode"), ("block", *legacy), ("unit",))))):
+            pass
         case _:
             raise ValueError("unsupported prelude")
+    match functions.get("host_services"):
+        case ("function", "host_services", ("params", ("exclusive", "self", "Compiler")), "Unit",
+              ("block", *host)):
+            pass
+        case _:
+            raise ValueError("unsupported host_services")
+    signatures = []
+    for scope, sites in (("common", common), ("host", host), ("legacy", legacy)):
+        for site in sites:
+            if site[:2] != ("call", "provide") or len(site) != 5:
+                raise ValueError("unsupported prelude registration")
+            signatures.append((scope, *map(literal, site[2:])))
+    return signatures
 
 
-def caller_lengths(program, provide, prelude):
+def check_registration(signatures, name, scope, result, args):
+    """A duplicate or shadow on another path also requires review."""
+    sites = [(group, t, sig) for group, t, sig, names in signatures
+             for n in names.split(" ") if n == name]
+    if sites != [(scope, result, args)]:
+        raise ValueError(f"unexpected {name} declaration")
+    if scope == "host":
+        types = args.removeprefix("self ")
+        if (HOST.get(name) != (types.split(",") if types else [], result)
+                or (name in HOST_RECEIVERS) != args.startswith("self ") or name in BUILTINS):
+            raise ValueError(f"unexpected {name} signature")
+
+
+def caller_lengths(program, functions):
     if call_count(program, "end_of") != 2:
         raise ValueError("unexpected end_of callers")
-    match provide:
+    match functions.get("provide"):
         case ("function", "provide", ("params", ("exclusive", "self", "Compiler"),
                                      ("values", "result", "args", "names", "Bytes")),
               "Unit", ("block", method, ("mutable", "i", ("number", "0")), outer)):
@@ -106,14 +147,15 @@ def caller_lengths(program, provide, prelude):
         case _:
             raise ValueError("unsupported provide")
 
-    common, extra = prelude_signatures(prelude)
-    signatures = common + extra
+    signatures = prelude_signatures(functions)
+    if call_count(program, "host_services") != 1:
+        raise ValueError("unexpected host_services callers")
     if len(signatures) != call_count(program, "provide"):
         raise ValueError("unexpected provide callers")
-    helpers = [(t, args, names) for t, args, names in signatures if "contains" in names.split(" ")]
-    if helpers != [("Bool", "self Bytes,u8", "contains")]:
+    helpers = [site for site in signatures if "contains" in site[3].split(" ")]
+    if helpers != [("common", "Bool", "self Bytes,u8", "contains")]:
         raise ValueError("unexpected contains declaration")
-    return [len(text) for _, args, names in signatures for text in (args, names)]
+    return [len(text) for _, _, args, names in signatures for text in (args, names)]
 
 
 def checked_body(compiler, data):
@@ -127,7 +169,7 @@ def checked_body(compiler, data):
         case ("function", "end_of", ("params", ("values", "s", "Bytes"),
                                     ("values", "start", "usize"), ("values", "stop", "Bytes")),
               "usize", body):
-            return body, caller_lengths(program, functions.get("provide"), functions.get("prelude"))
+            return body, caller_lengths(program, functions)
         case _:
             raise ValueError("missing or unsupported end_of signature")
 

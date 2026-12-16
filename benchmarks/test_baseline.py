@@ -37,8 +37,8 @@ class PythonCompilerTests(ProgramChecks, unittest.TestCase):
         # Independent implementations can format C differently. Once the
         # resulting executables run the Slop emitter, its output must agree.
         sources = (ROOT / "build/compiler.slop").read_bytes()
-        # Keep the Python compiler at f9d9ee0. It can still build all the
-        # Slop implementation except the one entry using Vec[NodeId].
+        # Keep Python at f9d9ee0. Its intermediate uses the archived C host
+        # and linear lookups, then compiles the full Slop implementation.
         python_c = subprocess.check_output([*PYTHON, "--compiler"], input=previous_source(),
                                            cwd=self.work, env=self.env, timeout=30)
         compiler = self.work / "slopc"

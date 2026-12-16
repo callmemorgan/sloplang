@@ -50,6 +50,112 @@ def equals(expr, text):
     return ("compare", expr, "==", ("string", f'"{text}"'))
 
 
+def host_functions(compiler, data):
+    """Check the live Slop tables that supply mutability and marker facts."""
+    program = [scan.tree(node, data) for node in declarations(compiler, data)]
+    functions = {fn[1]: fn for fn in program if fn[0] == "function"}
+    records = {r[1]: r for r in program if r[0] == "record"}
+    signatures = scan.prelude_signatures(functions)
+    scan.check_registration(signatures, "baseline", "host", "in Compiler", "")
+    if any(scope != "legacy" and functions.keys() & set(names.split(" ")) for scope, _, _, names in signatures):
+        raise ValueError("prelude shadows a Slop function")
+    if records.get("Binding") != ("record", "Binding", ("field_decl", "name", "Bytes"),
+                                  ("field_decl", "ty", "Bytes"), ("field_decl", "writable", "Bool")):
+        raise ValueError("review local binding layout")
+    for field, item in (("locals", "Binding"), ("nodes", "SyntaxNode")):
+        if ("field_decl", field, ("type_apply", "Vec", item)) not in records.get("CompilerState", ()):
+            raise ValueError(f"review compiler {field} table")
+
+    # The active stack is searched backwards. A successful lookup returns
+    # the slot plus one, and both accessors must use that same slot.
+    i, name, ty, count = map(scan.var, ("i", "name", "ty", "count"))
+    table = ("field", "self", "locals")
+    length, prev = ("project", table, "len"), ("sub", i, ONE)
+    item = ("slot_index", table, prev)
+    found = ("compare", i, ">", ZERO)
+    lookup = ("bind", "i", ("call", "find_local", name))
+    search = ("both", found, ("compare", ("project", item, "name"), "!=", name))
+    exclusive = ("exclusive", "self", "Compiler")
+    if (functions["local_count"][-1] != length
+            or functions["push_local"][2] != (
+                "params", exclusive, ("values", "name", "ty", "Bytes"), ("values", "can_write", "Bool"))
+            or functions["push_local"][-1] != (
+                "method", table, "push", ("call", "Binding", name, ty, scan.var("can_write")))
+            or functions["find_local"][-1] != (
+                "block", ("mutable", "i", length), ("loop", search, i, ("assign", "i", prev)), i)
+            or functions["local_type"][-1] != (
+                "block", lookup, ("branch", found, ("project", item, "ty"), ("string", '""')))
+            or functions["writable"][-1] != ("block", lookup, ("both", found, ("project", item, "writable")))):
+        raise ValueError("review local table lookup or mutability")
+    match functions["rewind_locals"][-1]:
+        case ("block", ("call", "ensure", test, _), loop) if (
+                test == ("compare", count, "<=", length)
+                and loop == ("loop", ("compare", length, ">", count), length,
+                             ("bind", "removed", ("method", table, "pop")))):
+            pass
+        case _:
+            raise ValueError("review local scope rewind")
+
+    # Both fresh and cloned nodes begin unmarked. The field and the
+    # constructor argument have the same offset in their respective trees.
+    syntax = records["SyntaxNode"]
+    position = syntax.index(("field_decl", "number", "usize"))
+    constructors = [(name, call) for name, fn in functions.items() for call in nodes(fn)
+                    if call[:2] == ("call", "SyntaxNode")]
+    if (sorted(name for name, _ in constructors) != ["clone_tree", "store_node"]
+            or any(len(call) != len(syntax) or call[position] != ZERO for _, call in constructors)):
+        raise ValueError("review initial numeric markers")
+    # A type annotation clears any previous marker, and a numeric write
+    # clears the type. Check the argument order as both values are usize.
+    n = scan.var("n")
+    checked = ("call", "check_node", n)
+    slot = ("slot_index", ("field", "self", "nodes"), n)
+    number, annotation = ("project", slot, "number"), ("project", slot, "annotation")
+    if (functions["number_of"][-1] != ("block", checked, number)
+            or functions["note_number"][2] != ("params", exclusive, ("values", "n", "value", "usize"))
+            or functions["note_number"][-1] != (
+                "block", checked, ("store", number, scan.var("value")), ("store", annotation, ("string", '""')))
+            or functions["note"][-1] != ("block", checked, ("store", annotation, ty), ("store", number, ZERO))):
+        raise ValueError("review numeric marker storage")
+    return functions
+
+
+def check_state_writes(functions):
+    # A store must not provide a second assignment route for a local. Its
+    # target is a field on a writable context, directly or via a table slot.
+    n, t, writing, place, slot = map(scan.var, ("n", "t", "writing", "place", "slot"))
+    local = ("call", "local_type", ("call", "spelling", n, ZERO))
+    field = ("both", equals(("call", "tag", n), "field"), ("call", "context_type", ("call", "read_type", local)))
+    baseline = ("call", "result_type", ("string", '"baseline"'))
+    if (functions["hosted"][-1] != ("both", ("call", "compiler_mode"), equals(baseline, "in Compiler"))
+            or functions["state_type"][-1] != ("both", equals(t, "CompilerState"), ("call", "hosted"))
+            or functions["context_type"][-1] != ("either", equals(t, "in Compiler"), equals(t, "in Parser"))
+            or functions["state_field"][-1] != field):
+        raise ValueError("review compiler context fields")
+    match functions["check_state_field"][-1], functions["check_table"][-1]:
+        case (("block", ("call", "need", valid, _, _), ("bind", "t", base), ("call", "need", permission, _, _), _),
+              ("block", check, ("call", "need", vector, _, _))) if (
+                valid == ("both", ("call", "state_field", n), ("call", "hosted")) and base == local
+                and permission == ("either", ("either", ("negate", writing), equals(t, "mut Compiler")),
+                                   equals(t, "mut Parser"))
+                and check == ("call", "check_state_field", n, writing)
+                and vector == ("call", "vector", ("call", "type_of", n))):
+            pass
+        case _:
+            raise ValueError("review compiler state write permission")
+    dispatch = [a[2] for a in nodes(functions["check_stmt"]) if a[:2] == ("branch", equals(KIND, "store"))]
+    child = ("call", "child", place, ZERO)
+    nested = ("both", equals(("call", "tag", place), "project"), equals(("call", "tag", child), "slot_index"))
+    match functions["check_store"][-1]:
+        case ("block", ("call", "need", ("call", "hosted"), _, _), ("bind", "place", target), _,
+              ("branch", test, ("block", ("bind", "slot", source), table, _, _), direct), _, _) if (
+                dispatch == [("call", "check_store", ID)] and target == NAME and test == nested and source == child
+                and table == ("call", "check_table", ("call", "child", slot, ZERO), ("yes",))
+                and direct == ("call", "check_state_field", place, ("yes",))):
+            return
+    raise ValueError("review compiler state stores")
+
+
 def check_bindings(functions):
     # These checks tie the frame assumptions to the active binding rules.
     # They do not model all scopes or the implementation of the local table.
@@ -62,12 +168,20 @@ def check_bindings(functions):
                 raise ValueError("review shadowing and binding mutability")
         case _:
             raise ValueError("unsupported binding setup")
-    kind = scan.var("k")
+    check_state_writes(functions)
+    kind, value = scan.var("k"), scan.var("value")
+    # The sole additional binding is an immutable reference to the baseline.
+    prior = ("both", ("both", ("both", equals(ty, "in Compiler"), equals(kind, "bind")), ("call", "hosted")),
+             ("call", "named_call", value, ("string", '"baseline"')))
+    allowed = ("either", ("either", ("call", "value_type", ty), ("call", "scoped_type", ty)), scan.var("prior"))
     arms = [n for n in nodes(functions["check_stmt"]) if n[:2] == ("branch", equals(kind, "assign"))]
     match arms:
         case [(_, _, ("block", ("bind", "name", read), _, _, ("call", "need", writable, _, _), _),
-               ("block", _, _, _, bind, _))]:
+               ("block", init, ("bind", "ty", actual), ("bind", "prior", special),
+                ("call", "need", valid, _, _), bind, _))]:
             if (read == ("call", "text", target) and writable == ("call", "writable", name)
+                    and init == ("call", "check_init", value, equals(kind, "mutable"))
+                    and actual == ("call", "type_of", value) and special == prior and valid == allowed
                     and bind == ("call", "bind", target, ty, equals(kind, "mutable"), ("no",))):
                 return
     raise ValueError("review assignment or local mutability")
@@ -190,11 +304,18 @@ def check_guard_lowering(functions):
     project = equals(KIND, "project")
     require("write_expr", ("either", ("either", equals(KIND, "length"), equals(KIND, "field")), project),
             ("call", "field_format", ID, project))
+    # Compiler tables are distinct from a named byte slice even when the
+    # element type is u8. Keep their checked slot path separate.
+    require("check_as", equals(KIND, "slot_index"), ("call", "check_slot", ID))
+    require("write_expr", equals(KIND, "slot_index"), render("SL_VEC_AT($T, $0, ($1))"))
+    require("write_stmt", equals(KIND, "store"), ("call", "emit_store", ID))
     require("operation", ("compare", ("call", "type_of", NAME), "!=", ("string", '"Bytes"')),
             ("string", '"($0$1$2)"'))
     # Vector lengths use the same field spelling. The proof still grants
     # check elision only to an immutable Bytes source.
     base_type = ("call", "type_of", NAME)
+    require("field_format", ("call", "context_type", base_type),
+            ("branch", scan.var("nested"), ("string", '"($0)->f_$1"'), ("string", '"v_$0->f_$1"')))
     require("field_format", ("either", ("either", equals(base_type, "Bytes"),
                                         ("call", "view_type", base_type)),
                              ("call", "vector", base_type)),
@@ -274,8 +395,7 @@ def checked_rule(compiler, data):
     # Require successful type checking of exactly the unit parsed by --tree.
     if not native(compiler, data, "--compiler"):
         raise ValueError("empty compiler output")
-    functions = {fn.children[0].text(data): scan.tree(fn, data) for fn in declarations(compiler, data)
-                 if fn.kind == "function"}
+    functions = host_functions(compiler, data)
     check_bindings(functions)
     guard, marked = check_hooks(functions)
 
@@ -307,6 +427,45 @@ def checked_rule(compiler, data):
 
 
 class Proof(scan.Proof):
+    def bindings(self):
+        """Model the two exact local-table loops checked by host_functions."""
+        n, i, k, count = z3.Ints("locals_len cursor position saved_count")
+        matches = z3.Function("name_matches", z3.IntSort(), z3.BoolSort())
+
+        # A free k stands for any position in the table. Every matching
+        # binding is strictly below the cursor, even if a name repeats.
+        match = z3.And(0 <= k, k < n, matches(k))
+
+        def invariant(pos):
+            return z3.And(0 <= pos, pos <= n, z3.Implies(match, k < pos))
+
+        head = z3.And(self.fits(n), invariant(i))
+        read = z3.And(head, i > 0)
+        step = z3.And(read, z3.Not(matches(i - 1)))
+        done = z3.And(head, z3.Or(i == 0, matches(i - 1)))
+        for name, path in (("skip", step), ("found", z3.And(done, i > 0)),
+                           ("missing", z3.And(done, i == 0))):
+            if not self.satisfiable(name, path, n == self.maximum):
+                raise ValueError(f"unreachable local lookup path: {name}")
+        self.prove("start at the local count", self.fits(n), invariant(n))
+        self.prove("local lookup index in bounds", read, z3.And(self.fits(i - 1), i - 1 < n))
+        self.prove("local lookup decreases", step, z3.And(invariant(i - 1), i - 1 < i))
+        self.prove("zero means no binding", z3.And(done, i == 0), z3.Not(match))
+        self.prove("most recent matching binding", z3.And(done, i > 0),
+                   z3.And(0 <= i - 1, i - 1 < n, matches(i - 1), z3.Implies(match, k <= i - 1)))
+
+        # rewind_locals checks its saved count before popping. A successful
+        # pop shortens the vector by one and preserves its remaining prefix.
+        rewind = z3.And(self.fits(n), 0 <= count, count <= n, count <= i, i <= n)
+        pop = z3.And(rewind, i > count)
+        if not self.satisfiable("rewind", pop, count == 0, i == n, n == self.maximum):
+            raise ValueError("unreachable local rewind")
+        self.prove("local pop always has an element", pop, i > 0)
+        self.prove("rewind decreases and preserves saved prefix", pop,
+                   z3.And(self.fits(i - 1), count <= i - 1, i - 1 < i,
+                          z3.Implies(z3.And(0 <= k, k < count), k < i - 1)))
+        self.prove("rewind restores the saved count", z3.And(rewind, i <= count), i == count)
+
     def predicate(self, node, facts, path):
         # Independent atoms overapproximate parser states. Even a rejected
         # node must have enough children for each inspection along its path.
@@ -460,9 +619,11 @@ def verify(data=None, compiler=DEFAULT_COMPILER):
     for bits in scan.WIDTHS:
         proof = Proof(bits)
         proof.rule(*rule)
+        proof.bindings()
         checks[bits] = {"usize_max": proof.maximum, "goals": proof.goals}
     return {
         "proved": ["mark_range", "mark_guarded"], "checks": checks,
+        "supporting_loops": ["find_local", "rewind_locals"],
         "compiler_source_sha256": sha256(data).hexdigest(),
         "slopc_sha256": binary, "runtime_helpers_sha256": HELPERS,
         "solver": {"z3": z3.get_version_string(), "logic": scan.LOGIC, **scan.OPTIONS},
@@ -470,10 +631,12 @@ def verify(data=None, compiler=DEFAULT_COMPILER):
         "invariant": "lo <= i <= max(lo, stop) and both the length snapshot and binding are stable",
         "ensures": "direct reads marked by a range or a branch or short-circuit guard satisfy 0 <= i < s.len",
         "assumes": ["native parser, unique child nodes and typed compiler input", "this translation and Z3",
+                    "valid local storage, stable name equality, pop preserves the remaining prefix",
                     "unshadowed active locals, correct writable flags and no mutation of immutable bindings",
                     "numeric annotations on other node roles never alias the private index NAME",
                     "C template expansion, expression evaluation and control flow preserve the checked guards"],
-        "unproved": ["body termination", "backing storage lifetime", "C compiler, runtime and other passes"],
+        "unproved": ["body termination", "backing storage lifetime", "other compiler tables and their callers",
+                     "C compiler, runtime and other passes"],
     }
 
 

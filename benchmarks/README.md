@@ -2,7 +2,21 @@
 
 For the separate comparison of five command-line tools, see [Blood coverage and speed](blood/README.md). For compiler edit latency and reuse, see [native rechecks](../bootstrap/README.md#compiler-edit-sessions).
 
-The [independent Python compiler](python/slopc.py) is frozen at `f9d9ee0` for the shared subset. The native compiler has since added `Vec[T]`. [The convergence test](test_baseline.py) uses Python to compile the compatible sources, then checks that this intermediate Slop compiler emits the same C for the full source as the native build. Whole-source counts exclude the [generated C snapshot](../bootstrap/snapshot/) and the historical v4 bridge.
+The [independent Python compiler](python/slopc.py) is frozen at `f9d9ee0` for the shared subset. The native compiler has since added `Vec[T]` and moved its [compiler tables](../compiler/host_state.slop) into Slop. [The convergence test](test_baseline.py) uses Python to compile the compatible sources, then checks that this intermediate Slop compiler emits the same C for the full source as the native build. Whole-source counts exclude the [generated C snapshot](../bootstrap/snapshot/) and the historical v4 bridge.
+
+## At the 95% compiler milestone
+
+- **Whole source.** Since `35d22dd`, the Slop compiler grew from 39,704 to 54,426 tokens on `o200k_base`, while native C support including the shared runtime dropped from 64,383 to 48,532. Combined source fell from 104,087 to 102,958 tokens and shrank on five of six BPE encodings. StarCoder went up 9 tokens to 123,278. The counts exclude generated C, the archived host and tests.
+- **Editing costs.** Across 406 unchanged body replacements on `o200k_base`, Focus used 132,135 tokens compared with 834,741 for whole-file edits. It saved 84.2–84.4% across six encodings. This measurement leaves out model calls, reasoning, prompt instructions and retries.
+- **Language-only comparison.** The [eight programs](features.py) went from 982 to 880 tokens on `o200k_base` with `for` and `self`. The new compiler-specific syntax is outside that test.
+
+After [installing the optional tokenizers](#how-to-reproduce), run these commands from the repository root.
+
+```sh
+python3 -m benchmarks.tokens --extended --against 35d22dd
+python3 -m benchmarks.edits --extended --check
+python3 -m benchmarks.features --extended --check
+```
 
 ## Reusing a generic helper
 
@@ -75,7 +89,7 @@ The optional `--extended` flag on `tokens`, `features`, `edits` or `repairs` dow
 | [Slop scalar programs](../examples/) with contracts | 180 | 185 |
 | [Python scalar programs](verified_python/) with contracts | 214 | 214 |
 
-The independent Python implementation uses the standard library, including regular expressions. It runs on CPython. The Slop compiler uses a C runtime for input, storage and bounds checks. The table counts that runtime separately because both backends target it when compiling the Slop compiler. Current measurements include the [module loader](../bootstrap/modules.h) in the C total. The historical snapshots predate that file. Source counts cover the live compiler and exclude the [pinned bridge](../bootstrap/bridge/), first-build Python seed, tests, generated C, build scripts and third-party tools.
+The independent Python implementation uses the standard library, including regular expressions. It runs on CPython. The Slop compiler uses a C runtime for input, storage and bounds checks. The table counts that runtime separately because both backends target it when compiling the Slop compiler. The [module loader](../compiler/host_load.slop) now counts toward Slop. The native C total includes all top-level runtime headers and the driver. The [compiler core line count](../bootstrap/README.md#measuring-the-compiler-core) reports the shared runtime separately. Source counts cover the live compiler and exclude the [archived host](../bootstrap/legacy/), [pinned bridge](../bootstrap/bridge/), first-build Python seed, tests, generated C, build scripts and third-party tools.
 
 Neither compiler is formally verified. Slop's parser accepts extra draft syntax that its backend rejects. The Python version targets the executable subset. Both pass [the same program tests](../bootstrap/test_compiler.py), including invalid inputs. The [cross-check](test_baseline.py) compiles Slop with the Python implementation and runs the resulting compiler on the same sources. Its generated C matches the native Slop compiler's output byte for byte. That result covers this input and does not prove general equivalence.
 

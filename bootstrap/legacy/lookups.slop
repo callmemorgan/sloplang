@@ -1,0 +1,5 @@
+// The compiler built on the historical C host has no per-request indexes.
+// It resolves the same declarations by scanning the program in order.
+fn index_declarations(mut self:Compiler,program:usize)->Unit = ()
+fn declaration_id(in self:Compiler,name:Bytes,types:Bool)->usize =
+ scan_declarations(name,types)

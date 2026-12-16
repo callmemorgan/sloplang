@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import sys
 
-from bootstrap.sources import BUILTINS, COMPILER, CURSOR, RECEIVERS, compiler_source
+from bootstrap.sources import BUILTINS, HOST, HOST_RECEIVERS, compiler_source
 from tools.diagnostics import Diagnostic, edit_error, locate, native
 
 
@@ -248,7 +248,7 @@ class Program:
             raise ValueError("--root requires --file")
         self.file, self.compiler = file, compiler
         self.entry_path = None
-        self.abi = BUILTINS if file is not None else BUILTINS | CURSOR | COMPILER
+        self.abi = BUILTINS if file is not None else BUILTINS | HOST
         self.modules = {}
         if file is None:
             self.flags = ["--compiler"]
@@ -305,6 +305,7 @@ class Program:
         self.functions = {}
         self.types = {}
         self.records = {}
+        self.state_fields = {}
         self.payloads = {}
         self.signatures = {
             "Vec": "Vec[T]()->Vec[T] // owned, initially empty",
@@ -317,7 +318,7 @@ class Program:
                 trailing = ("accept", "visit") if name in ("walk_files", "probe_files") else ("visit",)
                 self.callback_slots[name] = (None,) * (inputs.count(",") + 2) + trailing
         for n, (args, result) in self.abi.items():
-            receiver = "self:" if n in RECEIVERS else ""
+            receiver = "self:" if n in HOST_RECEIVERS else ""
             self.signatures[n] = f"{n}({receiver}{','.join(args)})->{result}"
         for node in self.declarations:
             if node.kind == "function":
@@ -331,6 +332,9 @@ class Program:
                 name = node.children[0].text(self.data)
                 self.types[name] = self.signatures[name] = node.definition(self.data)
                 self.records[name] = tuple(type_names(node, self.data))
+                if file is None and name == "CompilerState":
+                    self.state_fields = {field.children[0].text(self.data): field
+                                         for field in node.children[1:]}
             elif node.kind == "callback":
                 name = node.children[0].text(self.data)
                 self.callbacks.add(name)
@@ -430,6 +434,26 @@ class Program:
             raise ValueError(f"unknown function {name}")
         return tuple(fn for fn in self.functions if name in self.references(fn)[0])
 
+    def state_uses(self, fn):
+        """Select direct compiler fields without copying the entire workspace layout."""
+        if not self.state_fields:
+            return set()
+        params = next(node for node in fn.children if node.kind == "params")
+        contexts = {name.text(self.data) for group in params.children
+                    if group.kind in ("shared", "exclusive")
+                    and group.children[-1].text(self.data) in ("Parser", "Compiler")
+                    for name in group.children[:-1]}
+        fields = set()
+        for item, _ in scoped_nodes(fn, self.data):
+            if item.kind == "bind":
+                name, value = item.children
+                if value.kind == "call" and value.children[0].text(self.data) == "baseline":
+                    contexts.add(name.text(self.data))
+            elif item.kind == "field":
+                value, field = item.children
+                fields.add((value.text(self.data), field.text(self.data)))
+        return {field for value, field in fields if value in contexts and field in self.state_fields}
+
     def context(self, name):
         if name not in self.types and name not in self.imported and name not in self.constructors:
             self.function(name)
@@ -440,6 +464,7 @@ class Program:
         bodies = {}
         dependencies = set()
         types = set()
+        fields = set()
         for name in dict.fromkeys(names):
             if name not in self.signatures and name not in self.imported and name not in self.types:
                 raise ValueError(f"unknown function {name}")
@@ -448,11 +473,14 @@ class Program:
                 calls, referenced = self.references(name)
                 dependencies.update(calls)
                 types.update(referenced)
+                fields.update(self.state_uses(self.functions[name]))
             else:
                 dependencies.add(name)
         # Follow payloads and fields transitively, even in unfinished code
         # with cyclic layouts. The native checker still rejects such layouts.
         if self.types or self.imported:
+            for field in fields:
+                types.update(referenced_types(self.state_fields[field].children[1:], self.data, set()))
             for dep in dependencies | bodies.keys():
                 if dep in self.constructors:
                     types.add(self.constructors[dep])
@@ -470,6 +498,9 @@ class Program:
         lines = (self.module_context(types | dependencies) if self.modules else
                  [use.text(self.data) for use in self.uses])
         lines.extend(self.types[t] for t in sorted(types.intersection(self.types)))
+        if fields and "CompilerState" not in types:
+            lines.append("// CompilerState fields  " + ", ".join(
+                self.state_fields[field].text(self.data) for field in sorted(fields)))
         signatures = dependencies.difference(bodies, self.constructors, self.imported,
                                              self.types.keys() - self.functions.keys())
         lines.extend(self.signatures.get(dep, f"? {dep}") for dep in sorted(signatures))
@@ -544,7 +575,7 @@ class Program:
     def fingerprint(self, data):
         digest = sha256(self.compiler.read_bytes())
         digest.update(json.dumps(self.abi, sort_keys=True).encode())
-        digest.update(json.dumps(sorted(RECEIVERS.intersection(self.abi))).encode())
+        digest.update(json.dumps(sorted(HOST_RECEIVERS.intersection(self.abi))).encode())
         digest.update(data)
         if self.file is not None:
             # Even with no imports, a revision belongs to one canonical

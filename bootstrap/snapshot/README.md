@@ -18,15 +18,15 @@ The first command builds two live generations and compares their output before r
 
 ## Reproducing the transition from the previous compiler
 
-You can regenerate this release without executing the checked-in snapshot or running Python. Use a trusted `slopc` from [`f9d9ee0`](https://github.com/callmemorgan/sloplang/commit/f9d9ee04b8ca87b0934c2bfbe85b4d3434f2e0cb).
+You can regenerate this release without executing the checked-in snapshot or running Python. Use a trusted `slopc` from [`35d22dd`](https://github.com/callmemorgan/sloplang/commit/35d22dde10db28ebc61fc0d0b460c46524613e31) or [`f9d9ee0`](https://github.com/callmemorgan/sloplang/commit/f9d9ee04b8ca87b0934c2bfbe85b4d3434f2e0cb).
 
 ```sh
-make build/previous SLOPC=/path/to/f9d9ee0
+make build/previous SLOPC=/path/to/35d22dd
 make refresh-seed SLOPC=build/previous
 make verify-seed
 ```
 
-The previous compiler can build the vector implementation. The only source it cannot yet read is [`compiler/templates.slop`](../../compiler/templates.slop), which uses a vector itself. The intermediate build leaves out that file and uses the former C table. Its Slop code now understands `Vec[T]`, so it can build the complete compiler with the typed table.
+The intermediate omits `compiler/host_*.slop` and [`compiler/templates.slop`](../../compiler/templates.slop), uses the [old C implementation](../legacy/) and scans declarations in source order with [`lookups.slop`](../legacy/lookups.slop). That compiler can build all the current sources, including the typed tables. The normal build works with the archive absent.
 
 To compare before changing any files under `bootstrap/`, run these commands after `make build/previous`.
 

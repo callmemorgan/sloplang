@@ -38,6 +38,12 @@ class VectorParserTests(unittest.TestCase):
                          ("block", ("field", "ids", "push"), ("variable", "x")))
         self.assertEqual(self.body("(ids.push // method\n(x))"), self.body("ids.push(x)"))
 
+    def test_compiler_table_projection_and_method(self):
+        field = ("field", "obj", "ids")
+        self.assertEqual(self.body("obj.ids.push(x)"), ("method", field, "push", ("variable", "x")))
+        self.assertEqual(self.body("obj.ids[i].raw"),
+                         ("project", ("slot_index", field, ("variable", "i")), "raw"))
+
     def test_name_and_call_byte_spans(self):
         call = "ids . set (i, // π\r\n NodeId(42))"
         data = f"// π\r\nfn f()->Unit = {call} // trailing".encode()
@@ -55,7 +61,7 @@ class VectorParserTests(unittest.TestCase):
             with self.subTest(expr=expr), self.assertRaises(Diagnostic) as caught:
                 self.body(expr)
             self.assertEqual(caught.exception.fields["expected"], expected)
-        for expr in ("obj.ids.push(x)", "ids.view().clear()", "make().push(x)"):
+        for expr in ("ids.view().clear()", "make().push(x)"):
             with self.subTest(expr=expr), self.assertRaises(Diagnostic):
                 self.body(expr)
 

@@ -1,0 +1,197 @@
+// Copies append their own child lists after the program. Reserve a larger
+// contiguous list for the root whenever the current one fills up.
+fn append_declaration(mut self:Compiler,d:usize)->Unit = {
+ let program=root()
+ let count=arity(program)
+ if count>=self.root_capacity then {
+  let start=self.children.len
+  self.root_capacity=count+count+8
+  for i in 0..count {
+   let item=child(program,i)
+   self.children.push(item)
+  }
+  for i in count..self.root_capacity { self.children.push(0) }
+  self.nodes[program].first=start
+ } else ()
+ let slot=self.nodes[program].first+count
+ self.children.set(slot,d)
+ self.nodes[program].count=count+1
+ index_declaration(d)
+}
+
+// The template table already holds the original IDs in reverse order.
+fn detach_template(mut self:Compiler,i:usize)->Unit = {
+ let program=root()
+ let count=arity(program)
+ ensure(i<count,"invalid template position")
+ let first=self.nodes[program].first
+ for j in i+1..count {
+  let item=self.children[first+j]
+  self.children.set(first+j-1,item)
+ }
+ self.nodes[program].count=count-1
+}
+
+fn enclosing(in self:Compiler,n:usize)->usize = {
+ check_node(n)
+ self.nodes[n].enclosing
+}
+
+fn template_of(in self:Compiler,n:usize)->usize = {
+ check_node(n)
+ let usage=self.nodes[n].usage
+ if usage==0 then 0 else self.uses[usage-1].decl
+}
+
+fn type_use(in self:Compiler,site:usize)->TypeUse = {
+ ensure(template_of(site)!=0,"missing type bindings")
+ self.uses[self.nodes[site].usage-1]
+}
+
+fn parameter_count(in self:Compiler,decl:usize)->usize = arity(child(decl,1))
+
+// A site owns its argument slots throughout inference. Once specialized,
+// the copy of the declaration shares those completed bindings.
+fn begin_types(mut self:Compiler,site decl:usize)->Unit = {
+ ensure(template_of(site)==0,"duplicate type bindings")
+ let count=parameter_count(decl)
+ need(count<=1048576 && self.arguments.len<=1048576-count,site,"too many generic arguments")
+ self.uses.push(TypeUse(decl,self.arguments.len,0))
+ self.nodes[site].usage=self.uses.len
+ for i in 0..count { self.arguments.push("") }
+}
+
+fn type_arg(in self:Compiler,site i:usize)->Bytes = {
+ let binding=type_use(site)
+ ensure(i<parameter_count(binding.decl),"invalid type argument index")
+ self.arguments[binding.first+i]
+}
+
+fn assign_type(mut self:Compiler,site i:usize,name:Bytes)->Unit = {
+ let binding=type_use(site)
+ ensure(binding.instance==0 && i<parameter_count(binding.decl),"invalid type assignment")
+ self.arguments.set(binding.first+i,name)
+}
+
+fn instance(in self:Compiler,site:usize)->usize = type_use(site).instance
+
+// A parsed declaration occupies a contiguous postorder range. Copy every
+// node to keep relative IDs stable, but omit the type parameter list from
+// a concrete declaration's children. Only source and name resolution carry
+// over. Layout, effects, call modes and type bindings start fresh.
+fn clone_tree(mut self:Compiler,site decl:usize,definition:Bool)->Unit = {
+ let first=child(decl,0)
+ let count=decl-first+1
+ need(count<=1048576 && self.cloned_nodes<=1048576-count,site,"generic expansion too large")
+ self.cloned_nodes=self.cloned_nodes+count
+ let offset=self.nodes.len-first
+ let scope=if definition then decl+offset else site
+ for id in first..decl+1 {
+  check_node(id)
+  let node=self.nodes[id]
+  let start=self.children.len
+  for i in 0..node.count {
+   if !(definition && id==decl && i==1) then {
+    let item=child(id,i)
+    ensure(first<=item && item<id,"invalid template tree")
+    self.children.push(item+offset)
+   } else ()
+  }
+  self.nodes.push(SyntaxNode(node.kind,node.start,node.end,start,self.children.len-start,
+   node.height,node.exported,node.sealed,"",0,0,node.file,node.target,node.qualified,0,scope))
+ }
+}
+
+// Inference can specialize a nested expected type without annotating the
+// shared signature. Its copy resolves parameters in the caller's scope.
+fn copy_pattern(mut self:Compiler,site n:usize)->Unit = {
+ ensure(template_of(site)!=0 && tag(n)=="type_apply","invalid generic type pattern")
+ clone_tree(site,n,false)
+ self.copied_pattern=self.nodes.len-1
+}
+
+fn copied_pattern(in self:Compiler)->usize = self.copied_pattern
+
+fn find_instance(in self:Compiler,binding:TypeUse)->usize = {
+ let count=parameter_count(binding.decl)
+ let mut found=0
+ let mut i=0
+ while i<self.instances.len && found==0 decreases self.instances.len-i {
+  let prior=self.instances[i]
+  let candidate=type_use(prior)
+  if candidate.decl==binding.decl then {
+   let mut j=0
+   while j<count && self.arguments[candidate.first+j]==self.arguments[binding.first+j] decreases count-j {
+    j=j+1
+   }
+   if j==count then { found=prior } else ()
+  } else ()
+  i=i+1
+ }
+ found
+}
+
+// Look up completed substitutions before checking depth so recursive
+// calls with the same arguments can refer back to their own declaration.
+fn instantiate(mut self:Compiler,site:usize)->Unit = {
+ let binding=type_use(site)
+ let usage=self.nodes[site].usage
+ let prior=find_instance(binding)
+ if prior!=0 then { self.uses[usage-1].instance=prior }
+ else {
+  let parent=enclosing(site)
+  let mut frame=parent
+  let mut depth=0
+  while frame!=0 decreases 64-depth {
+   depth=depth+1
+   need(depth<64,site,"generic specialization depth exceeded")
+   frame=self.nodes[frame].target
+  }
+  need(self.instances.len<4096,site,"too many generic specializations")
+  clone_tree(site,binding.decl,true)
+  let copy=self.nodes.len-1
+  self.uses[usage-1].instance=copy
+  self.nodes[copy].usage=usage
+  self.nodes[copy].target=parent
+  rename_node(child(copy,0),join_bytes("0G",number_text(self.instances.len)))
+  append_declaration(copy)
+  self.instances.push(copy)
+ }
+}
+
+// Compare resolved names, including the constructor, across source files.
+fn same_application(in self:Compiler,a b:usize)->Bool = {
+ let count=arity(a)
+ let mut i=0
+ while i<count && spelling(a,i)==spelling(b,i) decreases count-i { i=i+1 }
+ i==count
+}
+
+fn specialize(mut self:Compiler,n:usize)->Unit = {
+ let program=root()
+ let count=arity(n)
+ ensure(tag(n)=="type_apply" && count>1,"invalid application")
+ if spelling(n,0)=="Vec" then {
+  // Loans, owners and views share the same element key and storage.
+  ensure(count==2,"invalid vector application")
+  rename_node(n,join_bytes("0L0V0W",spelling(n,1)))
+ } else {
+  // Result descriptors have a separate ordinal from generic declarations.
+  let mut ordinal=0
+  let mut prior=0
+  let mut i=arity(program)
+  while i>0 && prior==0 decreases i {
+   i=i-1
+   let candidate=child(program,i)
+   if tag(candidate)=="type_apply" then {
+    ordinal=ordinal+1
+    if arity(candidate)==count && same_application(n,candidate) then { prior=candidate } else ()
+   } else ()
+  }
+  if prior!=0 then rename_node(n,text(prior))
+  else {
+   rename_node(n,join_bytes("0R",number_text(ordinal)))
+   append_declaration(n)
+  }
+ }
+}

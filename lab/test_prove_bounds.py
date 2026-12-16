@@ -45,6 +45,7 @@ class RangeProof(unittest.TestCase):
                               cwd=bounds.ROOT, capture_output=True, check=True)
         report = json.loads(proc.stdout)
         self.assertEqual(report["proved"], ["mark_range", "mark_guarded"])
+        self.assertEqual(report["supporting_loops"], ["find_local", "rewind_locals"])
         self.assertEqual(report["compiler_source_sha256"], sha256(self.source).hexdigest())
         self.assertEqual(report["slopc_sha256"], sha256(bounds.DEFAULT_COMPILER.read_bytes()).hexdigest())
         self.assertTrue(report["assumes"] and report["unproved"])
@@ -54,7 +55,9 @@ class RangeProof(unittest.TestCase):
             for goal in ("exact immutable range read", "increment fits usize", "inductive invariant",
                          "empty and reversed ranges skip the body", "elided index in bounds",
                          "exact immutable guarded read", "guarded index in bounds",
-                         "empty input and end position skip the guarded read"):
+                         "empty input and end position skip the guarded read",
+                         "local lookup index in bounds", "zero means no binding",
+                         "most recent matching binding", "rewind restores the saved count"):
                 self.assertIn(goal, check["goals"])
 
     def test_equivalent_predicates(self):
@@ -146,6 +149,69 @@ class RangeProof(unittest.TestCase):
             with self.subTest(name=name, new=new), self.assertRaisesRegex(ValueError, reason):
                 bounds.verify(self.mutate(name, old, new))
 
+    def test_host_tables_and_state_writes(self):
+        for name, old, new, reason in (
+            ("host_services", '"baseline"', '"baseline writable"', "prelude shadows"),
+            ("push_local", "name ty:Bytes", "ty name:Bytes", "local table lookup"),
+            ("push_local", "name,ty,can_write", "name,ty,false", "local table lookup"),
+            ("find_local", "].name!=name", "].name==name", "local table lookup"),
+            ("find_local", "i-1].name", "i].name", "local table lookup"),
+            ("find_local", "i=i-1", "i=i-2", "local table lookup"),
+            ("local_type", "].ty", "].name", "local table lookup"),
+            ("writable", "i>0 &&", "i>0 ||", "local table lookup"),
+            ("rewind_locals", "len>count", "len>=count", "local scope rewind"),
+            ("store_node", 'false,false,"",0,0', 'false,false,"",1,0', "initial numeric markers"),
+            ("clone_tree", 'node.sealed,"",0,0', 'node.sealed,"",1,0', "initial numeric markers"),
+            ("note", ".number=0", ".number=1", "numeric marker storage"),
+            ("note_number", "n value:usize", "value n:usize", "numeric marker storage"),
+            ("number_of", "self.nodes[n].number", "self.nodes[n].count", "numeric marker storage"),
+            ("check_stmt", 'k=="bind" && hosted()', 'k=="mutable" && hosted()', "review assignment"),
+            ("check_stmt", "then check_store(id)", "then ()", "compiler state stores"),
+            ("check_store", "check_state_field(place,true)", "check_state_field(place,false)", "state stores"),
+            ("check_store", "check_table(child(slot,0),true)", "check_table(child(slot,0),false)", "state stores"),
+            ("check_table", "check_state_field(n,writing)", "check_state_field(n,false)", "state write permission"),
+            ("check_state_field", "!writing", "true", "state write permission"),
+            ("state_type", "hosted()", "compiler_mode()", "context fields"),
+            ("hosted", '"baseline"', '"other"', "context fields"),
+            ("context_type", 't=="in Parser"', 't=="Bytes"', "context fields"),
+            ("write_expr", "SL_VEC_AT($T, $0, ($1))", "at($0, $1)", "guard lowering"),
+        ):
+            with self.subTest(name=name, new=new), self.assertRaisesRegex(ValueError, reason):
+                bounds.verify(self.mutate(name, old, new))
+
+    def test_state_fields_and_slots_are_not_local_byte_ranges(self):
+        # Only the local snapshot is stable after the state field changes.
+        data = self.source + b"""
+fn proof_ranges(mut self:Compiler)->Unit = {
+ let s=self.input
+ for i in 0..s.len {
+  self.input=""
+  write_byte(s[i])
+ }
+ for i in 0..self.input.len { write_byte(s[i]) }
+ let j=0
+ if j<self.input.len then write_byte(s[j]) else ()
+ for i in 0..self.stack.len { print_num(self.stack[i]) }
+}
+"""
+        code = bounds.native(bounds.DEFAULT_COMPILER, data, "--compiler").rsplit(b"sl_proof_ranges(", 1)[1]
+        self.assertEqual(code.count(b"SL_AT_PROVEN("), 1)
+        self.assertIn(b"SL_AT_PROVEN(v_s, v_i)", code)
+        self.assertIn(b"at(v_s, v_i)", code)
+        self.assertIn(b"at(v_s, v_j)", code)
+        self.assertIn(b"SL_VEC_AT(size_t, v_self->f_stack, (v_i))", code)
+
+    def test_baseline_and_local_writes_are_rejected(self):
+        for stmt, reason in (
+            ("let mut prior=baseline()", "cannot bind Unit or a loan"),
+            ('let prior=baseline()\n prior.input=""', "read-only compiler context"),
+            ("let prior=baseline()\n prior.nodes[0].number=0", "read-only compiler context"),
+            ("let s=self.input\n s[0]=0", "fields and slices are read-only"),
+        ):
+            probe = f"\nfn probe_state(mut self:Compiler)->Unit = {{\n {stmt}\n}}\n"
+            with self.subTest(stmt=stmt), self.assertRaisesRegex(ValueError, reason):
+                bounds.native(bounds.DEFAULT_COMPILER, self.source + probe.encode(), "--compiler")
+
     def test_inconclusive_or_untrusted(self):
         with patch.object(bounds.z3.Solver, "check", return_value=bounds.z3.unknown):
             with self.assertRaisesRegex(ValueError, "unknown"):
@@ -153,6 +219,8 @@ class RangeProof(unittest.TestCase):
         with patch.object(bounds.z3.Solver, "check", return_value=bounds.z3.unsat):
             with self.assertRaisesRegex(ValueError, "empty marking domain"):
                 bounds.verify(self.source)
+            with self.assertRaisesRegex(ValueError, "unreachable local lookup path"):
+                bounds.Proof(64).bindings()
         with self.assertRaisesRegex(ValueError, "unsupported selection predicate"):
             bounds.verify(self.mutate("mark_range", "!writable(src)", "true || has_self(src)"))
         with self.assertRaisesRegex(ValueError, "compile "):

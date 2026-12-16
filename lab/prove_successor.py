@@ -11,7 +11,7 @@ import z3
 
 from bootstrap.sources import compiler_source
 from lab import prove_scan as scan
-from lab.prove_bounds import check_bindings, equals, nodes
+from lab.prove_bounds import check_bindings, equals, host_functions, nodes
 from tools.focus import DEFAULT_COMPILER, ROOT, declarations, native
 
 
@@ -91,8 +91,7 @@ def check_context(functions):
 def checked_rule(compiler, data):
     if not native(compiler, data, "--compiler"):
         raise ValueError("empty compiler output")
-    functions = {fn.children[0].text(data): scan.tree(fn, data) for fn in declarations(compiler, data)
-                 if fn.kind == "function"}
+    functions = host_functions(compiler, data)
     guard = check_context(functions)
     events = Counter(n[:2] for fn in functions.values() for n in nodes(fn) if n[0] in ("call", "string"))
     if sum(count for (kind, value), count in events.items() if kind == "string" and "SL_NEXT_PROVEN" in value) != 1:
@@ -231,7 +230,8 @@ def verify(data=None, compiler=DEFAULT_COMPILER):
         "assumes": ["native parser and type checker", "this translation and Z3",
                     "unshadowed active index, unique NUMBER leaves with no other numeric writers",
                     "the emitted loop test dominates body evaluation and the endpoint is a usize snapshot"],
-        "unproved": ["other arithmetic including the bounds", "body termination", "C compiler and runtime"],
+        "unproved": ["other arithmetic including the bounds", "compiler state and table slot bounds",
+                     "body termination", "C compiler and runtime"],
     }
 
 

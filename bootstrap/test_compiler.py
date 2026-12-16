@@ -455,7 +455,8 @@ class CompilerTests(ProgramChecks, unittest.TestCase):
         # successful compilation keeps its table until the session closes.
         from bootstrap.test_recheck import frame
 
-        self.assertIn(b"#define SLOP_TEMPLATE_TABLE 1", self.live_c)
+        self.assertIn(b"#define SLOP_HOST 1", self.live_c)
+        self.assertIn(b"slop_vec_drop(&state->f_templates)", self.live_c)
         traced = self.work / "traced-templates"
         build_native(b"#define SLOP_VEC_TRACE\n" + self.live_c, traced)
         generics = "".join(f"fn keep{i}[T](x:T)->T = x\n" for i in range(97))
@@ -464,13 +465,30 @@ class CompilerTests(ProgramChecks, unittest.TestCase):
         broken = src.replace(b'keep0("ok")', b"keep0(false)")
         good = self.compile(src, "--compiler")
         self.assertEqual(good.returncode, 0, good.stderr)
-        session = self.compile(frame(src) + frame(broken) + frame(src),
-                               "--compiler", "--session", compiler=traced)
-        self.assertEqual(session.returncode, 0, session.stderr)
-        self.assertEqual(session.stdout.count(good.stdout), 2)
-        self.assertIn(b'"code":"argument_type"', session.stdout)
-        self.assertEqual(session.stderr.splitlines(),
-                         [b"vec alloc", b"vec alloc", b"vec free", b"vec alloc", b"vec free", b"vec free"])
+
+        def trace_session(rejections):
+            session = self.compile(frame(src) + frame(broken) * rejections + frame(src),
+                                   "--compiler", "--session", compiler=traced)
+            self.assertEqual(session.returncode, 0, session.stderr)
+            self.assertEqual(session.stdout.count(good.stdout), 2)
+            self.assertEqual(session.stdout.count(b'"code":"argument_type"'), rejections)
+            trace = session.stderr.splitlines()
+            live = peak = 0
+            for event in trace:
+                self.assertIn(event, (b"vec alloc", b"vec free"))
+                live += 1 if event == b"vec alloc" else -1
+                self.assertGreaterEqual(live, 0)
+                peak = max(peak, live)
+            self.assertEqual(live, 0)
+            return peak, trace.count(b"vec alloc")
+
+        # Final balance alone would also pass if failed edits leaked their
+        # tables until process exit. The peak must stay flat across retries.
+        first, allocations = trace_session(1)
+        repeated, more = trace_session(64)
+        self.assertGreater(allocations, 3)
+        self.assertGreater(more, allocations)
+        self.assertEqual(first, repeated)
 
     def test_reusing_c_blocks_access_to_prior_function_bodies(self):
         # Stand in for a future compiler pass that mistakenly visits a
@@ -479,12 +497,12 @@ class CompilerTests(ProgramChecks, unittest.TestCase):
         build_native(b"#define main slopc_main\n" + self.live_c + b"""
 #undef main
 int main(int argc, char **argv) {
-    SyntaxNode node = {.sealed=true};
-    Compiler c = {.nodes={.data=&node, .len=1, .cap=1}};
+    ty_SyntaxNode node = {.f_sealed=true};
+    Compiler c = {.f_nodes={.data=&node, .len=1, .cap=1}};
     switch (argv[1][0]) {
         case 'r': (void)sl_tag(&c,0); break;
         case 'n': sl_note_number(&c,0,4); break;
-        case 't': sl_note(&c,0,missing); break;
+        case 't': sl_note(&c,0,SL_BYTES("")); break;
         case 'w': sl_set_receiver(&c,0,false); break;
     }
     return 0;
@@ -524,13 +542,15 @@ int main(int argc, char **argv) {
     def test_primitive_signatures(self):
         from bootstrap.compiler import bridge_source
         from bootstrap.seed import TYPES
-        from bootstrap.sources import BUILTINS, COMPILER, CURSOR, RECEIVERS, SYSTEM
+        from bootstrap.sources import (BUILTINS, COMPILER, CURSOR, HOST, HOST_RECEIVERS,
+                                       RECEIVERS, SYSTEM)
         from tools.focus import declarations
 
         expected = BUILTINS | CURSOR | COMPILER
-        for source in (bridge_source().encode(), self.source):
+        for source, routine in ((bridge_source().encode(), "prelude"), (self.source, "prelude"),
+                                (self.source, "host_services")):
             tree = declarations(self.slopc, source)
-            prelude = next(fn for fn in tree if fn.children[0].text(source) == "prelude")
+            prelude = next(fn for fn in tree if fn.children[0].text(source) == routine)
             stack = [prelude]
             found, receivers = {}, set()
             while stack:
@@ -545,16 +565,24 @@ int main(int argc, char **argv) {
                         found[name] = (args.removeprefix("self ").split(",") if args else [], result)
             # The pinned bridge predates the system library. It only has to
             # understand the primitives used by the compiler sources.
-            surface = expected if source == self.source else {k: v for k, v in expected.items() if k not in SYSTEM}
-            self.assertEqual(found, surface)
-            self.assertEqual(receivers, RECEIVERS)
+            if routine == "host_services":
+                self.assertEqual(found, HOST)
+                self.assertEqual(receivers, HOST_RECEIVERS.intersection(HOST))
+                slop_names = {item.children[0].text(source) for item in tree if item.kind == "function"}
+                self.assertFalse(slop_names.intersection(HOST))
+                self.assertFalse((set(COMPILER) | set(CURSOR)) - slop_names)
+            else:
+                surface = expected if source == self.source else {k: v for k, v in expected.items() if k not in SYSTEM}
+                self.assertEqual(found, surface)
+                self.assertEqual(receivers, RECEIVERS)
 
         # Check exact C function types, including constness. Ordinary calls
         # could silently convert a Bool to a usize, for instance.
         assertions = []
-        for name, (params, result) in expected.items():
-            args = ", ".join(TYPES[t] for t in params) or "void"
-            assertions.append(f'_Static_assert(_Generic(&sl_{name}, {TYPES[result]} (*)({args}): 1, '
+        c_types = TYPES | {"SourceRead": "ty_SourceRead"}
+        for name, (params, result) in (expected | HOST).items():
+            args = ", ".join(c_types[t] for t in params) or "void"
+            assertions.append(f'_Static_assert(_Generic(&sl_{name}, {c_types[result]} (*)({args}): 1, '
                               f'default: 0), "{name}");')
         # Use an ordinary compile. Some C drivers expect a physical output
         # even with -fsyntax-only on a translation unit read from stdin.

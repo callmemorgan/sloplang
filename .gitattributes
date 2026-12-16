@@ -1,5 +1,6 @@
 # The bootstrap manifest covers the exact UTF-8 source bytes.
 bootstrap/bridge/v*.* text eol=lf
+bootstrap/legacy/* text eol=lf
 slop text eol=lf
 quota.sh text eol=lf
 # The release seed and all inputs to its C compilation have exact LF bytes.
