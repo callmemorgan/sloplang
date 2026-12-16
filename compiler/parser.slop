@@ -370,6 +370,11 @@ fn atom(mut self:Parser,m:Mark)->Unit = {
 fn named(mut self:Parser,m:Mark)->Unit = {
  leaf("NAME")
  let same=!line_break()
+ // Only a following argument list distinguishes f[T](x) from an index.
+ if same && at("[") && after_brackets("(") then {
+  delimited("type","]")
+  finish(m,"type_apply")
+ } else ()
  if same && at("(") then {
   advance()
   if !at(")") then list("argument",",") else ()

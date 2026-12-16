@@ -123,14 +123,19 @@ fn check_wasm(mut self:Compiler,id:usize)->Unit = {
 fn connect_calls(mut self:Compiler,id:usize)->Unit = {
  if tag(id)=="call" then {
   let name=child(id,0)
-  if number_of(name)==0 && type_of(name)!="result_case" then note_number(name,function_id(text(name))) else ()
+  if number_of(name)==0 && type_of(name)!="result_case" && type_of(name)!="generic_case" then {
+   match function_id(text(name)) {
+    Some(node) => note_number(name,node.raw),
+    None => note_number(name,0)
+   }
+  } else ()
  } else ()
  for i in 0..arity(id) { connect_calls(child(id,i)) }
 }
 
 fn call_effects(in self:Compiler,name:usize)->usize = {
  let target=number_of(name)
- if type_of(name)=="result_case" then 0
+ if type_of(name)=="result_case" || type_of(name)=="generic_case" then 0
  else if target==0 then builtin_effects(text(name))
  else if tag(target)=="callback" then number_of(child(target,3))+256
  else if parallel_fold(text(name)) then merge_effects(fold_effects(text(name)),number_of(target))

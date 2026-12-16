@@ -33,7 +33,7 @@ class Dependencies:
 
     def __init__(self, program):
         self.program = program
-        self.unit = str(program.entry_path) if program.entry_path is not None else None
+        self.unit = program.unit
         self.calls = {}
         self.edges = {}
         self.signatures = program.signatures | program.types
@@ -66,9 +66,9 @@ class Dependencies:
 
     def _function(self, program, name):
         fn = program.function(name)
-        calls, patterns = program.references(name)
+        calls, types = program.references(name)
         self.calls[name] = calls
-        self.edges[name] = calls | patterns | set(type_names(fn, program.data))
+        self.edges[name] = calls | types | set(type_names(fn, program.data))
         self.definitions[name] = fn.definition(program.data)
 
     def edited(self, name, candidate):
@@ -187,7 +187,9 @@ class Impact:
         if indexed:
             entries = index(p, candidate, checked)
             affected = {name, *after["direct_callers"], *after["indirect_callers"]}
-            after["effects"] = {n: entries[self.graph.unit, n]["effects"]
+            if any(p.function_templates[self.graph.unit, n] for n in affected):
+                result["scope"] += " Effects combine all emitted specializations. Unused templates have no row."
+            after["effects"] = {n: indexed_effects(entries[self.graph.unit, n])
                                 for n in p.names() if n in affected}
         self.current(name, revision)
         result.update(after=after, validation="checked", cache_hit=hit, clean_match=True,
@@ -213,14 +215,15 @@ def control_body(program, name):
 
 
 def index(program, data, emitted):
-    """Validate the native index before using spans for C reconstruction."""
+    """Group validated C intervals by source function and specialization."""
     rows = json.loads(native(program.compiler, data, *program.flags, "--index"))
     if not isinstance(rows, list):
         raise ValueError("expected a list of definitions")
     sources = {str(m.path): m.data for m in program.modules.values()}
-    entry = str(program.entry_path) if program.entry_path is not None else None
-    sources[entry] = data
-    entries = {}
+    sources[program.unit] = data
+    # An unused generic function has no C interval. Ordinary functions have
+    # exactly one, including private functions in transitive dependencies.
+    entries = {key: {} for key in program.function_templates}
     prior = 0
     for row in rows:
         offsets = ("start", "end", "c_start", "c_end")
@@ -234,14 +237,30 @@ def index(program, data, emitted):
         if (effects is not None and (not isinstance(effects, list)
                                      or not all(isinstance(s, str) for s in effects))):
             raise ValueError("invalid effect metadata")
+        key = path, name
+        if key not in entries:
+            raise ValueError("definition index disagrees with source")
+        instance = row.get("specialization")
+        if program.function_templates[key]:
+            if not isinstance(instance, str) or not instance:
+                raise ValueError("invalid function specialization")
+        elif "specialization" in row:
+            raise ValueError("unexpected function specialization")
         start, end = row["c_start"], row["c_end"]
-        if (path, name) in entries or not prior <= start < end <= len(emitted):
+        if instance in entries[key] or not prior <= start < end <= len(emitted):
             raise ValueError("invalid C definition range")
-        entries[path, name] = row
+        entries[key][instance] = row
         prior = end
-    if {name for file, name in entries if file == entry} != set(program.names()):
+    if any(not entries[key] and not generic for key, generic in program.function_templates.items()):
         raise ValueError("definition index disagrees with source")
     return entries
+
+
+def indexed_effects(instances):
+    """Union emitted effect rows. Compiler code and unused templates have no row."""
+    if not instances or any(row["effects"] is None for row in instances.values()):
+        return None
+    return list(dict.fromkeys(label for row in instances.values() for label in row["effects"]))
 
 
 def benchmark(program, *, indexed=True):
@@ -249,6 +268,7 @@ def benchmark(program, *, indexed=True):
     session = Impact(program)
     original = native(program.compiler, program.data, *program.flags)
     base = index(program, program.data, original) if indexed else {}
+    total = sum(map(len, base.values()))
     rows = []
     for name in program.names():
         body = control_body(program, name)
@@ -266,17 +286,23 @@ def benchmark(program, *, indexed=True):
         if indexed:
             key = session.graph.unit, name
             spans = index(program, session.candidate(name, body), clean)
-            if key not in base or base.keys() != spans.keys():
+            if any(base[d].keys() != spans[d].keys() for d in base):
                 raise ValueError(f"{name} changed the definition index")
-            lo, hi = base[key]["c_start"], base[key]["c_end"]
-            start, stop = spans[key]["c_start"], spans[key]["c_end"]
-            if any(base[d]["effects"] != spans[d]["effects"] for d in base):
+            if any(base[d][i]["effects"] != spans[d][i]["effects"] for d in base for i in base[d]):
                 raise ValueError(f"{name} changed the effect index")
-            rebuilt = original[:lo] + cold[start:stop] + original[hi:]
-            if rebuilt != clean:
+            # Intervals for different specializations can be interleaved with
+            # other definitions. Keep every untouched gap from the baseline.
+            parts, cursor, reused = [], 0, len(original)
+            for instance, before in base[key].items():
+                after = spans[key][instance]
+                parts.extend((original[cursor:before["c_start"]], cold[after["c_start"]:after["c_end"]]))
+                cursor = before["c_end"]
+                reused -= cursor - before["c_start"]
+            parts.append(original[cursor:])
+            if b"".join(parts) != clean:
                 raise ValueError(f"{name} changed C outside its definition")
-            row["reused_definitions"] = len(base) - 1
-            row["reused_bytes"] = len(original) - (hi - lo)
+            row["reused_definitions"] = total - len(base[key])
+            row["reused_bytes"] = reused
         rows.append(row)
     if not rows:
         raise ValueError("no functions in selected unit")
@@ -301,7 +327,7 @@ def print_report(result):
         for key, value in result["median_ns"].items():
             print(f"Median {key:<7} {value / 1e6:.3f} ms")
         if result["indexed"]:
-            print("All single-definition C replacements matched a clean rebuild.")
+            print("All C replacements for each source function matched a clean rebuild.")
         return
     print(result["scope"])
     print("Direct callers  ", ", ".join(result["direct_callers"]) or "none")

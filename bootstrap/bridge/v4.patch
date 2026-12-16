@@ -71,6 +71,9 @@
 + provide("Unit","Bytes","print_line print_bytes")
 + provide("usize","Bytes","utf8_error")
 + provide("Unit","Bytes,usize","report_error")
+@@ -599 +637 @@
+-  provide("Bool","self in Parser,Bytes","at ahead kind last_is")
++  provide("Bool","self in Parser,Bytes","at ahead kind last_is after_brackets")
 @@ -607,3 +645,8 @@
 -  provide("usize","self in Compiler","root local_count")
 -  provide("Bytes","self in Compiler,usize","tag text type_of")
@@ -92,61 +95,69 @@
 +  provide("Unit","self mut Compiler","begin_reuse")
 +  provide("Bytes","self in Compiler,usize","cached")
 +  provide("Unit","self mut Compiler,usize","write_real")
-@@ -620 +670,3 @@
+@@ -620 +670,9 @@
 -  provide("Bool","self in Compiler","compiler_mode")
 +  provide("Bool","self in Compiler","compiler_mode wasm_mode index_mode")
-+  provide("Unit","self mut Compiler,usize","section specialize")
++  provide("Unit","self mut Compiler,usize","section specialize detach_template instantiate")
++  provide("usize","self in Compiler","generic_count copied_pattern")
++  provide("usize","self in Compiler,usize","generic_at template_of enclosing instance")
++  provide("Bytes","self in Compiler,usize,usize","type_arg")
++  provide("Unit","self mut Compiler,usize,usize","begin_types copy_pattern")
++  provide("Unit","self mut Compiler,usize,usize,Bytes","assign_type")
++  provide("Unit","self mut Compiler,usize,Bytes","rename_node")
 +  provide("usize","self in Compiler,usize","relative_id")
-@@ -630 +682 @@
+@@ -630 +688 @@
 - (compiler_mode() && (t=="Mark" || t=="Token")) || sum_id(t)!=0
 + (compiler_mode() && (t=="Mark" || t=="Token")) || type_id(t)!=0
-@@ -657,0 +710,6 @@
+@@ -657,0 +716,6 @@
 + // Ordinary Bytes parameters and borrowed slices share a runtime layout.
 + // Only an explicit borrowed slice opts an entry point into reading stdin.
 + if header && !compiler_mode() && spelling(id,0)=="main" && arity(params)>0 then {
 +  let group=child(params,0)
 +  need(arity(params)==1 && tag(group)=="borrowed" && arity(group)==2,params,"expected main(in src:[u8])")
 + } else ()
-@@ -702 +760 @@
+@@ -702 +766 @@
 -  need((result=="Unit" || result=="usize") && arg_count("main")==0,id,"expected fn main()->Unit or fn main()->usize")
 +  need(result=="Unit" || result=="usize",id,"expected main returning Unit or usize")
-@@ -710,0 +769 @@
+@@ -707,0 +772 @@
++ bridge_types(program)
+@@ -710,0 +776 @@
 +  let header=pass==0
-@@ -713,2 +772,4 @@
+@@ -713,2 +779,4 @@
 -   if !compiler_mode() && tag(id)=="tags" then {
 -    if pass==0 then sum_header(id) else ()
 +   if tag(id)=="tags" then {
 +    if header then sum_header(id) else ()
 +   } else if tag(id)=="record" then {
 +    if header then record_header(id) else ()
-@@ -717 +778 @@
+@@ -717 +785 @@
 -    inspect(id,pass==0)
 +    inspect(id,header)
-@@ -720 +781 @@
+@@ -720 +788 @@
 -  if pass==0 then entry_point(program) else ()
 +  if header then entry_point(program) else ()
-@@ -834,0 +896,5 @@
+@@ -834,0 +903,5 @@
 +   } else if key=="?" then {
 +    // A scalar comparison already supplies the parentheses of an if or while.
 +    let test=child(id,0)
 +    if tag(test)=="compare" && type_of(child(test,0))!="Bytes" then operand(id,0)
 +    else render(id,"($0)")
-@@ -865 +931 @@
+@@ -865 +938 @@
 -   else if k=="length" then "v_$0.len"
 +   else if k=="length" || k=="field" || k=="project" then field_format(id,k=="project")
-@@ -899 +965 @@
+@@ -899 +972 @@
 - else if k=="branch" then render(id,"if ($0) {\n$1} else {\n$2}\n")
 + else if k=="branch" then render(id,"if $? {\n$1} else {\n$2}\n")
-@@ -903 +969 @@
+@@ -903 +976 @@
 -  "while ($0) {\nsize_t before = $1;\n$*require($1 < before, \"loop measure did not decrease\");\n}\n")
 +  "while $? {\nsize_t before = $1;\n$*require($1 < before, \"loop measure did not decrease\");\n}\n")
-@@ -990,2 +1056,3 @@
+@@ -990,2 +1063,3 @@
 -   if prototype && compiler_mode() then emit_variants(id) else ()
 -  } else if prototype && compiler_mode() && spelling(id,0)=="next_token" then ()
 +   if prototype && compiler_mode() && i==0 then emit_variants(id) else ()
 +  } else if tag(id)=="record" then ()
 +  else if prototype && compiler_mode() && spelling(id,0)=="next_token" then ()
-@@ -1003,7 +1070,6 @@
+@@ -1003,7 +1077,2 @@
 - if !compiler_mode() then {
 -  let file=root()
 -  for i in 0..arity(file) {
@@ -155,12 +166,8 @@
 -  }
 - } else ()
 + let file=root()
-+ for i in (if compiler then 1 else 0)..arity(file) {
-+  let id=child(file,i)
-+  if tag(id)=="tags" then emit_sum(id) else ()
-+ }
-+ emit_records(file)
-@@ -1013,2 +1079,26 @@
++ emit_layouts(file)
+@@ -1013,2 +1082,72 @@
 - else if result_type("main")=="Unit" then write("int main(void) { sl_main(); return 0; }\n")
 - else write("int main(void) { return (int)(sl_main() % 256u); }\n")
 + else if arg_count("main")==1 then {
@@ -189,8 +196,7 @@
 +  need(scalar(t) || type_id(t)!=0,child(f,1),"unsupported field type")
 +  parameter(t)
 + }
-@@ -1016 +1106,82 @@
--// Ordinary programs use nominal sums. Compiler mode keeps its private Token ABI.
++}
 +
 +// The first projection on a local uses the original NAME leaf. Later
 +// projections and fields on computed values take an expression as their base.
@@ -236,14 +242,16 @@
 +  render(child(d,i),"v_$0")
 + }
 + write("}; }\n")
-+}
+@@ -1016 +1155,38 @@
+-// Ordinary programs use nominal sums. Compiler mode keeps its private Token ABI.
 +
-+fn ready_record(in self:Compiler,d:usize)->Bool = {
++fn ready_layout(in self:Compiler,d:usize)->Bool = {
 + let mut ready=true
 + for i in 1..arity(d) {
-+  let dependency=type_id(spelling(child(d,i),1))
-+  if dependency!=0 && tag(dependency)=="record" && type_of(dependency)=="" then {
-+   ready=false
++  let item=child(d,i)
++  if arity(item)==2 then {
++   let dep=type_id(spelling(item,1))
++   if dep!=0 && type_of(dep)=="" then { ready=false } else ()
 +  } else ()
 + }
 + ready
@@ -251,19 +259,20 @@
 +
 +// Emit a type only after all its by-value fields have complete layouts.
 +// If a pass cannot make progress the remaining graph contains a cycle.
-+fn emit_records(mut self:Compiler,file:usize)->Unit = {
++fn emit_layouts(mut self:Compiler,file:usize)->Unit = {
 + let mut left=0
-+ for i in 0..arity(file) {
-+  if tag(child(file,i))=="record" then { left=left+1 } else ()
++ let start=if compiler_mode() then 1 else 0
++ for i in start..arity(file) {
++  if tag(child(file,i))!="function" then { left=left+1 } else ()
 + }
 + while left>0 decreases left {
 +  let before=left
 +  let mut blocked=file
-+  for i in 0..arity(file) {
++  for i in start..arity(file) {
 +   let d=child(file,i)
-+   if tag(d)=="record" && type_of(d)=="" then {
-+    if ready_record(d) then {
-+     emit_record(d)
++   if tag(d)!="function" && type_of(d)=="" then {
++    if ready_layout(d) then {
++     if tag(d)=="record" then emit_record(d) else emit_sum(d)
 +     note(d,"emitted")
 +     left=left-1
 +    } else { blocked=d }
@@ -273,33 +282,36 @@
 + }
 +}
 +// In compiler mode only the leading Token uses the scanner's private C layout.
-@@ -1019 +1190,5 @@
+@@ -1019 +1195,5 @@
 -fn sum_id(in self:Compiler,t:Bytes)->usize = {
 +fn nominal_name(in self:Compiler,t:Bytes)->Bool =
 + t!="" && !scalar(t) && t!="Unit" && t!="Mark" && (t!="Token" || !compiler_mode()) &&
 + t!="Parser" && t!="Compiler"
 +
 +fn type_id(in self:Compiler,t:Bytes)->usize = {
-@@ -1021 +1196 @@
+@@ -1021 +1201 @@
 - if !compiler_mode() then {
 + if nominal_name(t) then {
-@@ -1023 +1198 @@
+@@ -1023 +1203 @@
 -  for i in 0..arity(file) {
 +  for i in (if compiler_mode() then 1 else 0)..arity(file) {
-@@ -1025 +1200 @@
+@@ -1025 +1205 @@
 -   if found==0 && tag(d)=="tags" && spelling(d,0)==t then { found=d } else ()
 +   if found==0 && (tag(d)=="tags" || tag(d)=="record") && spelling(d,0)==t then { found=d } else ()
-@@ -1030,0 +1206,5 @@
+@@ -1030,0 +1211,5 @@
 +fn sum_id(in self:Compiler,t:Bytes)->usize = {
 + let d=type_id(t)
 + if d!=0 && tag(d)=="tags" then d else 0
 +}
 +
-@@ -1042,2 +1222,2 @@
+@@ -1042,2 +1227,2 @@
 - need(!scalar(t) && t!="Unit" && t!="Mark" && t!="Token" && t!="Parser" && t!="Compiler",d,"reserved type name")
 - need(sum_id(t)==d,d,"duplicate type")
 + need(nominal_name(t),d,"reserved type name")
 + need(type_id(t)==d,d,"duplicate type")
-@@ -1087 +1267 @@
+@@ -1050 +1235 @@
+-   need(scalar(payload),v,"expected a scalar payload")
++   need(scalar(payload) || type_id(payload)!=0,v,"expected a value payload")
+@@ -1087 +1272 @@
 - if !compiler_mode() && !scalar(t) && t!="Unit" then write("ty_") else ()
 + if type_id(t)!=0 then write("ty_") else ()

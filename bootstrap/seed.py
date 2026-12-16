@@ -220,6 +220,7 @@ def emit_c(tree, *, parser=False, compiler=False, headers=False):
             return f'#include "{name}"'
         text = (HERE / name).read_text()
         if name == "compiler_runtime.h":
+            text = text.replace('#include "instances.h"', (HERE / "instances.h").read_text())
             text = text.replace('#include "recheck.h"', (HERE / "recheck.h").read_text())
         if name == "compile_driver.c":
             text = text.replace('#include "modules.h"', (HERE / "modules.h").read_text())

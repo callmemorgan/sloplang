@@ -33,6 +33,10 @@ static void clear_unit(Compiler *c) {
     }
     free(c->modules.data);
     free(c->file_nodes.data);
+    free(c->templates.data);
+    free(c->uses.data);
+    free(c->arguments.data);
+    free(c->instances.data);
     for (size_t i = 0; i < c->names.len; ++i) free(c->names.data[i]);
     free(c->names.data);
     free(c->nodes.data);
@@ -89,8 +93,13 @@ static bool read_frame(void) {
 
 static void accept_frame(void) {
     size_t checked = sub(compiler.definitions.len, compiler.reused);
-    printf("{\"bytes\":%zu,\"reused\":%zu,\"checked\":%zu}\n",
+    size_t specializations = 0;
+    for (size_t i = 0; i < compiler.definitions.len; ++i)
+        if (sl_template_of(&compiler, compiler.definitions.data[i].node)) ++specializations;
+    printf("{\"bytes\":%zu,\"reused\":%zu,\"checked\":%zu",
            compiler.output.len, compiler.reused, checked);
+    if (specializations) printf(",\"specializations\":%zu", specializations);
+    puts("}");
     require(fwrite(compiler.output.data, 1, compiler.output.len, stdout) == compiler.output.len,
             "output error");
     // Hold only the first successfully checked version, even across a
@@ -151,7 +160,7 @@ static void write_spans(const Compiler *c) {
 }
 
 // The byte ranges refer to the exact buffer normal compilation would write.
-static void write_index(const Compiler *c) {
+static void write_index(Compiler *c) {
     static const char *const labels[] = {"io","fs","alloc","args","clock","state","parallel","env"};
     putchar('[');
     for (size_t i = 0; i < c->definitions.len; ++i) {
@@ -163,6 +172,10 @@ static void write_index(const Compiler *c) {
         else fputs("null", stdout);
         fputs(",\"name\":", stdout);
         write_json_string(stdout, sl_original(c, sl_child(c,d->node,0)));
+        if (sl_template_of(c, d->node)) {
+            fputs(",\"specialization\":", stdout);
+            write_json_string(stdout, display_name(c, sl_text(c, sl_child(c,d->node,0))));
+        }
         printf(",\"start\":%zu,\"end\":%zu,\"c_start\":%zu,\"c_end\":%zu,\"effects\":",
                sl_source_start(c,d->node), sl_source_end(c,d->node), d->start, d->end);
         if (c->compiler_mode) fputs("null", stdout);

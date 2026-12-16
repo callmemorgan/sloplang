@@ -53,9 +53,12 @@ def check_context(functions):
     if not any(n[:2] == ("branch", borrow) and n[2][:2] == ("call", "report")
                for n in nodes(functions["check_place"])):
         raise ValueError("review mutable loans of the index")
-    result = scan.var("result")
-    visit = ("call", "locate_exits", ("call", "child", ID, scan.var("i")), scan.var("nested"), result)
-    if ("call", "locate_exits", scan.var("body"), ZERO, result) not in nodes(functions["inspect"]):
+    # The traversal carries the concrete function ID. Its return type is
+    # available even when a generic argument needs to be checked before its
+    # siblings. Require the same ID at every recursive step.
+    visit = ("call", "locate_exits", ("call", "child", ID, scan.var("i")),
+             scan.var("nested"), scan.var("fn_id"))
+    if ("call", "locate_exits", scan.var("body"), ZERO, ID) not in nodes(functions["inspect"]):
         raise ValueError("unsupported function traversal")
     match functions["locate_exits"][-1]:
         case ("block", binding, ("branch", jumps, _, ("block", *_, hook, _, loop))):

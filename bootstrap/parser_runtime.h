@@ -143,8 +143,10 @@ static void sl_fail(Parser *p, Bytes expected) {
                (Diagnostic){.message = expected, .expected = expected});
 }
 
+enum { PARSER_NESTING_LIMIT = 512 };
+
 static void enter(Parser *p) {
-    if (++p->depth > 512)
+    if (++p->depth > PARSER_NESTING_LIMIT)
         diagnostic("limit", p->current.start, p->current.token.end,
                    (Diagnostic){.message = diagnostic_text("nesting")});
 }
@@ -153,9 +155,27 @@ static bool sl_at(const Parser *p, Bytes s) {
     return equal(slice(p->source, p->current.start, p->current.token.end), s);
 }
 
+static bool follows(const Parser *p, Lookahead next, Bytes s) {
+    return (p->wrapped || !next.newline) &&
+           equal(slice(p->source, next.start, next.token.end), s);
+}
+
 static bool sl_ahead(const Parser *p, Bytes s) {
-    return (p->wrapped || !p->next.newline) &&
-           equal(slice(p->source, p->next.start, p->next.token.end), s);
+    return follows(p, p->next, s);
+}
+
+// At an opening bracket, peek past its match without consuming tokens or
+// emitting nodes. The real cursor still diagnoses invalid tokens in order.
+static inline bool sl_after_brackets(const Parser *p, Bytes s) {
+    size_t depth = 1;
+    for (Lookahead t = p->next; t.start < p->source.len; t = look(p->source, t.token.end)) {
+        if (t.token.end - t.start != 1) continue;
+        uint8_t ch = p->source.data[t.start];
+        if (ch == '[' && ++depth > PARSER_NESTING_LIMIT) return false;
+        if (ch == ']' && --depth == 0)
+            return follows(p, look(p->source, t.token.end), s);
+    }
+    return false;
 }
 
 static bool sl_kind(const Parser *p, Bytes s) {

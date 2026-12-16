@@ -8,7 +8,7 @@ Take one small edit to the [worker example](../examples/reply.slop). Add `Cancel
 
 ## Where we are today
 
-Slop can build itself with a C11 toolchain. Python and Lark can supply the first build through the [v3 bridge](../bootstrap/bridge/). Both ordinary programs and the compiler support records, tagged unions and exhaustive `match`. The [checker](../compiler/check.slop) records when to insert `self` so the C generator follows its decision.
+Slop can build itself with a C11 toolchain. Python and Lark can supply the first build through the [v4 bridge](../bootstrap/bridge/). Both ordinary programs and the compiler support generic records, tagged unions, functions and exhaustive `match`. [Function lookup](../compiler/locations.slop) returns `Option[NodeId]` so the compiler has to handle a missing declaration. The [checker](../compiler/check.slop) records when to insert `self` so the C generator follows its decision.
 
 [Focus](../tools/focus.py) can list callers, explain a failed edit and check a replacement in memory across a program's imports. [Native editing sessions](../bootstrap/README.md#compiler-edit-sessions) can reuse unchanged functions in both Slop's compiler source and ordinary programs with imports. [Five tools](../apps/README.md) exercise file traversal, streaming, text processing and JSON. A [WASI target](../bootstrap/README.md#webassembly) supports a smaller set of services.
 
@@ -22,7 +22,7 @@ Slop can build itself with a C11 toolchain. Python and Lark can supply the first
 | 2 | [Use unions inside the compiler](building-slop.md#3-let-the-compiler-use-its-own-unions) | **Implemented.** A fresh build and a Python-free upgrade from `d2a9950` emit identical final C. |
 | 3 | [A source outline tool](building-slop.md#4-ship-the-first-standalone-source-tool) | **Implemented.** A regular Slop program reads stdin and lists functions using the compiler's tokenizer, with no special privileges or custom C wrapper. |
 | 4 | [Typed compiler data](building-slop.md#5-replace-fragile-compiler-representations) and [local modules](../bootstrap/README.md#local-modules) | **Implemented.** The call checker rejects a byte offset in place of a node ID or child index. Programs share the tokenizer and span types. Diagnostics name the original file. |
-| 5 | [Ownership, generics and typed errors](feature-map.md#core-language-and-standard-library) | **Partly implemented.** Built-in `Result`, `?`, `ByteVec` owners, owner parameters, disjoint writes, callbacks and effects work in ordinary programs. Add user-defined generics and move one growing compiler table out of C. |
+| 5 | [Ownership, generics and typed errors](feature-map.md#core-language-and-standard-library) | **Partly implemented.** Built-in `Result`, `?`, `ByteVec` owners, owner parameters, disjoint writes, callbacks and effects work in ordinary programs. [User-defined generics](../bootstrap/README.md#generics) now work for ordinary values. Generalize ownership and move one growing compiler table out of C. |
 | 6 | [Focus written in Slop](feature-map.md#what-i-want-while-writing-slop) | Share one checked program for editing, type queries and code generation. Match a clean rebuild after each accepted edit. |
 | 7 | [A supervised test runner](feature-map.md#from-a-command-to-a-resilient-tool) | A failed worker leaves its sibling running. The caller learns which job was interrupted without blindly repeating side effects. |
 

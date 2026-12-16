@@ -1,7 +1,7 @@
 """Independent Python implementation of the Slop compiler subset. UTF-8 in, C11 out."""
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from graphlib import CycleError, TopologicalSorter
 import json
 import math
@@ -37,13 +37,10 @@ class Token:
 
     @property
     def symbol(self):
-        if self.module is None or self.kind == "result":
+        if self.module is None or self.kind == "resolved":
             return self.text
         # Imports precede declarations, so forward references belong to this file.
         return self.module.names.get(self.text, self.module.prefix + self.text)
-
-    def describe(self, typ):
-        return self.module.labels.get(typ, typ) if self.module else typ
 
     def fail(self, message, category="compile"):
         raise Error(category, self.start, self.end, message, self.module)
@@ -99,29 +96,57 @@ class Node:
     op: str
     token: Token
     args: tuple = ()
+    type_args: tuple = ()
+
+
+@dataclass(frozen=True)
+class TypeRef:
+    name: Token
+    args: tuple["TypeRef", ...] = ()
+    mode: str = ""
+
+    @property
+    def head(self):
+        # A bare Result can be a user declaration. Only its application
+        # names the built-in sum, even when a module imports a Result.
+        return "Result" if self.args and self.name.text == "Result" else self.name.symbol
+
+
+@dataclass
+class Template:
+    name: Token
+    parameters: tuple[Token, ...]
+    params: list[tuple[Token, TypeRef]]
+    result: TypeRef
+    body: Node | None = None  # A constructor has no function body.
+    effects: frozenset[str] | None = None
 
 
 @dataclass
 class Function:
     name: Token
-    params: list
+    params: list[tuple[Token, str]]
     result: str
     body: Node
     effects: frozenset[str] | None
+    bindings: dict[str, str]
+    depth: int
 
 
 @dataclass
 class Aggregate:
     name: Token
     kind: str
-    members: dict[str, Token | None]
+    members: dict[str, TypeRef | Token | None]
+    parameters: tuple[Token, ...] = ()
 
 
 @dataclass(frozen=True)
 class Callback:
-    params: tuple[Token, ...]
-    result: Token
+    params: tuple[TypeRef | Token, ...]
+    result: TypeRef | Token
     effects: frozenset[str]
+    parameters: tuple[Token, ...] = ()
 
     @property
     def signature(self):
@@ -187,27 +212,46 @@ class Parser:
             self.module.declare(token, public, owner)
         return token
 
-    def type_name(self, public):
-        token = self.name()
+    def type_parameters(self):
+        self.parameters = {}
         if self.accept("["):
-            if token.text != "Result" or self.compiler:
-                token.fail("unsupported type application")
-            ok = self.type_name(public)
-            self.take(",")
-            error = self.type_name(public)
-            end = self.take("]")
-            if error.symbol == VOID:
-                error.fail("Unit cannot be a Result error")
-            # Type arguments have module identities. Whitespace, comments and
-            # a local declaration named Result do not affect the application.
-            symbol = f"Result[{ok.symbol},{error.symbol}]"
-            result = Token("result", symbol, token.start, end.end, module=self.module)
-            cases = {"Ok": None if ok.symbol == VOID else ok, "Err": error}
-            self.types.setdefault(symbol, Aggregate(result, "result", cases))
-            return result
-        if self.module:
+            while True:
+                param = self.name()
+                if param.text in self.parameters:
+                    param.fail("duplicate type parameter")
+                if (param.text in C_TYPES or param.text in ("Parser", "Compiler", "Result")
+                        or self.compiler and param.text == "Token"):
+                    param.fail("reserved type parameter name")
+                self.parameters[param.text] = param
+                if self.token.text == ":":
+                    self.token.fail("unsupported type parameter constraint")
+                if not self.accept(","):
+                    break
+            self.take("]")
+        return tuple(self.parameters.values())
+
+    def type_arguments(self, public):
+        self.take("[")
+        args = [self.type_name(public)]
+        while self.accept(","):
+            args.append(self.type_name(public))
+        self.take("]")
+        return tuple(args)
+
+    def type_name(self, public, mode=""):
+        token = self.name()
+        args = self.type_arguments(public) if self.token.text == "[" else ()
+        if token.text in self.parameters:
+            if args:
+                token.fail("a type parameter cannot take type arguments")
+        elif token.text == "Result" and args:
+            if self.compiler:
+                token.fail("Result is unavailable in compiler mode")
+            if len(args) != 2:
+                token.fail("Result expects two type arguments")
+        elif self.module:
             self.module.references.append((token, public))
-        return token
+        return TypeRef(token, args, mode)
 
     def effect_row(self, compiler):
         if self.token.text != "!":
@@ -260,6 +304,9 @@ class Parser:
                 if name.text in reserved:
                     name.fail("duplicate or reserved type")
                 reserved.add(name.text)
+                parameters = self.type_parameters()
+                if parameters and name.text in ("Result", "main"):
+                    name.fail("reserved generic type name")
                 self.take("=")
                 if self.accept("fn"):
                     if compiler:
@@ -279,11 +326,11 @@ class Parser:
                     effects = self.effect_row(compiler)
                     if effects is None:
                         name.fail("a callback requires an explicit effect row")
-                    callbacks[name.symbol] = Callback(tuple(params), result, effects)
+                    callbacks[name.symbol] = Callback(tuple(params), result, effects, parameters)
                     continue
                 if self.accept("{"):
                     fields = {}
-                    self.types[name.symbol] = Aggregate(name, "record", fields)
+                    self.types[name.symbol] = Aggregate(name, "record", fields, parameters)
                     while True:
                         field = self.name()
                         if field.text in fields:
@@ -293,10 +340,10 @@ class Parser:
                         if not self.accept(","):
                             break
                     self.take("}")
-                    constructors[name] = (name.symbol, *(t.symbol for t in fields.values()))
+                    constructors[name] = (name.symbol, *fields.values())
                     continue
                 cases = {}
-                self.types[name.symbol] = Aggregate(name, "sum", cases)
+                self.types[name.symbol] = Aggregate(name, "sum", cases, parameters)
                 while True:
                     case = self.declaration(public, name)
                     payload = None
@@ -306,12 +353,13 @@ class Parser:
                             self.token.fail("expected a variant with at most one payload")
                         self.take(")")
                     cases[case.symbol] = payload
-                    constructors[case] = (name.symbol, payload.symbol) if payload else (name.symbol,)
+                    constructors[case] = (name.symbol, payload) if payload else (name.symbol,)
                     if not self.accept("|"):
                         break
                 continue
             self.take("fn")
             name = self.declaration(public)
+            parameters = self.type_parameters()
             self.take("(")
             params = []
             if not self.accept(")"):
@@ -324,12 +372,10 @@ class Parser:
                     if mode == "in" and self.accept("["):
                         self.take("u8")
                         self.take("]")
-                        typ = DATA
+                        typ = TypeRef(replace(names[0], kind="resolved", text=DATA))
                     else:
-                        typ = self.type_name(public).symbol
-                        if mode:
-                            typ = f"{mode} {typ}"
-                        elif not compiler and name.text == "main" and typ == DATA:
+                        typ = self.type_name(public, mode)
+                        if not compiler and name.text == "main" and typ.head == DATA:
                             # Only an explicit borrowed slice opts main into stdin.
                             names[0].fail("expected in name:[u8] for main")
                     params.extend((param, typ) for param in names)
@@ -337,10 +383,10 @@ class Parser:
                         break
                 self.take(")")
             self.take("->")
-            result = self.type_name(public).symbol
+            result = self.type_name(public)
             effects = self.effect_row(compiler)
             self.take("=")
-            functions.append(Function(name, params, result, self.expr(), effects))
+            functions.append(Template(name, parameters, params, result, self.expr(), effects))
         return constructors, functions, self.types, callbacks
 
     def block(self):
@@ -429,6 +475,21 @@ class Parser:
                 break
         return value
 
+    def applied_call(self):
+        # Only a following argument list distinguishes f[T](x) from a
+        # byte index. Nested applications and nested indices both balance.
+        depth = 0
+        for i in range(self.i, len(self.tokens)):
+            token = self.tokens[i]
+            if token.text == "[":
+                depth += 1
+            elif token.text == "]":
+                depth -= 1
+                if not depth:
+                    after = self.tokens[i+1]
+                    return after.text == "(" and (self.wrapped or not after.newline)
+        return False
+
     def primary(self):
         if self.token.text == "{":
             return self.block()
@@ -450,7 +511,12 @@ class Parser:
         if t.kind != "name" and t.text != "move":
             t.fail("expression", "syntax")
         if self.wrapped or not self.token.newline:
-            if self.accept("["):
+            type_args = ()
+            if self.token.text == "[" and self.applied_call():
+                if t.text in STANDARD or t.text in PARALLEL_OPS or t.text == "move":
+                    t.fail("expected a generic function or constructor")
+                type_args = self.type_arguments(False)
+            elif self.accept("["):
                 outer, self.wrapped = self.wrapped, True
                 args = [self.expr()]
                 if self.accept(".."):
@@ -475,7 +541,7 @@ class Parser:
                             break
                     self.take(")")
                 self.wrapped = outer
-                return Node("call", t, tuple(args))
+                return Node("call", t, tuple(args), type_args)
         return Node("local", t)
 
 
@@ -570,6 +636,13 @@ STANDARD = {
                     (SIZE, "PathTree", SIZE)),
 }
 INTERNAL = {
+    "after_brackets": (BOOL, P, DATA),
+    "generic_count": (SIZE, C), "generic_at": (SIZE, C, SIZE),
+    "template_of": (SIZE, C, SIZE), "enclosing": (SIZE, C, SIZE), "instance": (SIZE, C, SIZE),
+    "type_arg": (DATA, C, SIZE, SIZE), "detach_template": (VOID, MC, SIZE),
+    "instantiate": (VOID, MC, SIZE), "begin_types": (VOID, MC, SIZE, SIZE),
+    "assign_type": (VOID, MC, SIZE, SIZE, DATA), "rename_node": (VOID, MC, SIZE, DATA),
+    "copy_pattern": (VOID, MC, SIZE, SIZE), "copied_pattern": (SIZE, C),
     "local_name": (DATA, C, SIZE), "via": (VOID, MC, DATA),
     "begin_reuse": (VOID, MC), "cached": (DATA, C, SIZE),
     "write_real": (VOID, MC, SIZE),
@@ -661,121 +734,355 @@ def owned(typ):
     return typ == VEC or typ.startswith("Result[ByteVec,")
 
 
-def layouts(declarations, compiler):
-    # Every member is held by value. Records, sums and specializations must
-    # share one dependency graph to catch cycles across declaration kinds.
-    graph = TopologicalSorter()
-    weights = {SIZE: 1, BYTE: 1, BOOL: 1, DATA: 2, VEC: 3, **dict.fromkeys(HANDLES, 1)}
-    weights["FileMapping"] = 4
-    if not compiler:
-        weights[REAL] = 4
-    for typ, decl in declarations.items():
-        graph.add(typ)
-        for name, member in decl.members.items():
-            if member is None:
-                continue
-            if owned(member.symbol) and not (decl.kind == "result" and name == "Ok" and member.symbol == VEC):
-                member.fail("cannot store an owner in a field or payload")
-            if member.symbol in declarations:
-                graph.add(typ, member.symbol)
-            elif member.symbol not in weights:
-                member.fail("unsupported field or payload type")
-    try:
-        order = list(graph.static_order())
-    except CycleError as error:
-        decl = declarations[error.args[1][0]]
-        decl.name.fail(f"recursive {decl.kind} layout")
+class Specializations:
+    """Intern concrete types and queue function bodies as calls discover them."""
 
-    sums, records = {}, {}
-    shareable = {SIZE, BYTE, DATA, BOOL, "Pattern"}
-    if not compiler:
-        shareable.add(REAL)
-    for typ in order:
-        decl = declarations[typ]
-        fields = {k: v.symbol if v else None for k, v in decl.members.items()}
-        members = [value for value in fields.values() if value is not None]
-        sizes = [weights[m] for m in members]
-        if decl.kind == "record":
-            records[typ] = fields
-            words = sum(sizes)
+    def __init__(self, constructors, functions, declarations, callbacks, compiler, entry=None):
+        self.compiler = compiler
+        self.declarations = declarations
+        self.callback_templates = callbacks
+        self.labels = entry.labels if entry else {}
+        self.templates = {}
+        self.instances = {}
+        self.applications = {}
+        self.pending = {}
+        self.order = []
+        self.records = {}
+        self.sums = {}
+        self.shareable = {SIZE, BYTE, DATA, BOOL, "Pattern"}
+        self.weights = {SIZE: 1, BYTE: 1, BOOL: 1, DATA: 2, VEC: 3, **dict.fromkeys(HANDLES, 1)}
+        self.weights["FileMapping"] = 4
+        self.types = C_TYPES.copy()
+        self.inputs = {SIZE, BYTE, DATA, BOOL, *HANDLES}
+        self.results = self.inputs | {VOID}
+        if compiler:
+            self.types["Token"] = "Token"
+            self.results.update(("Token", "Mark"))
+            self.inputs.update(("Token", "Mark", P, MP, C, MC))
         else:
-            sums[typ] = fields
-            words = 1 + max(sizes, default=1)
-        if words > sys.maxsize // struct.calcsize("N"):
-            decl.name.fail(f"{decl.kind} layout too large")
-        weights[typ] = words
-        if shareable.issuperset(members):
-            shareable.add(typ)
-    return order, sums, records, shareable
+            self.weights[REAL] = 4
+            self.shareable.add(REAL)
+            self.results.update((VEC, REAL))
+            self.inputs.update((IN_VEC, MUT_VEC, REAL))
+            self.inputs.update("mut " + typ for typ in self.shareable if typ not in HANDLES)
+        self.count = 0
+        self.active = 0
+        self.constructors = {}
+        self.functions = []
+        self.callbacks = {}
+        self.values = (self.weights.keys() - {VEC}) | declarations.keys()
+        self.known = self.values | callbacks.keys() | {VOID, VEC, VIEW, "Parser", "Compiler", "Mark"}
+        if compiler:
+            self.known.add("Token")
+
+        # Reserve even unused templates. A later nongeneric declaration must
+        # not silently override a template, or vice versa.
+        names = set(STANDARD) | set(callbacks)
+        if compiler:
+            names.update(INTERNAL)
+        generic_types = {name: decl for name, decl in declarations.items() if decl.parameters}
+        for head in generic_types:
+            if head in names or head == "main":
+                declarations[head].name.fail("duplicate or reserved generic name")
+        for token, (owner, *_) in constructors.items():
+            clash = token.symbol != owner and (token.symbol in generic_types
+                                               or owner in generic_types and token.symbol in self.known)
+            if token.symbol in names or clash or owner in generic_types and token.text == "main":
+                token.fail("duplicate function, constructor or primitive")
+            names.add(token.symbol)
+        for fn in functions:
+            if (fn.name.symbol in names or fn.name.symbol in generic_types
+                    or fn.parameters and fn.name.symbol in self.known):
+                fn.name.fail("duplicate function, type or primitive")
+            names.add(fn.name.symbol)
+        self.callables = names
+        for decl in declarations.values():
+            bound = {param.text for param in decl.parameters}
+            for ref in decl.members.values():
+                if ref:
+                    self.check_type(ref, bound, value=True)
+        self.check_template_layouts(generic_types)
+        # Check every pattern before a forward reference can instantiate it.
+        for decl in declarations.values():
+            if not decl.parameters:
+                self.pending[decl.name.symbol] = self.aggregate(decl, {})
+        for name, (owner, *params) in constructors.items():
+            if compiler and owner == "Token":
+                self.constructors[name] = (owner, SIZE)
+                continue
+            decl = declarations[owner]
+            if decl.parameters:
+                result = TypeRef(decl.name, tuple(TypeRef(t) for t in decl.parameters))
+                inputs = [(t.name, t) for t in params]
+                self.templates[name.symbol] = Template(name, decl.parameters, inputs, result)
+            else:
+                self.constructors[name] = (owner, *(self.resolve(p, {}) for p in params))
+        for name, callback in callbacks.items():
+            bound = {param.text for param in callback.parameters}
+            for ref in callback.params:
+                self.check_type(ref, bound, value=True)
+            self.check_type(callback.result, bound, value=True, unit=True)
+            if not bound:
+                self.callback(name, callback, {})
+        for fn in functions:
+            bound = {param.text for param in fn.parameters}
+            self.check_function_type(fn.result, bound, result=True)
+            seen = set()
+            for name, param in fn.params:
+                if name.text in seen:
+                    name.fail("duplicate function parameter")
+                if seen and name.text == "self":
+                    name.fail("self must be the first parameter")
+                seen.add(name.text)
+                self.check_function_type(param, bound)
+                if bound and param.mode:
+                    if param.mode != "mut" or compiler or param.head in HANDLES:
+                        name.fail("unsupported parameter type or mode")
+                    if fn.result.head != VOID:
+                        name.fail("a function with writable parameters must return Unit")
+                    if fn.effects is not None and "state" not in fn.effects:
+                        name.fail("missing effect state")
+            if fn.parameters:
+                if fn.name.text == "main" or compiler and fn.name.text in ("next_token", "parse", "compile"):
+                    fn.name.fail("an entry point cannot have type parameters")
+                self.templates[fn.name.symbol] = fn
+            else:
+                self.functions.append(self.function(fn, fn.name, {}, 0))
+        self.layouts()
+
+    def check_template_layouts(self, generic_types):
+        # A by-value cycle is invalid even in an unused template. Follow
+        # arguments only when the receiving parameter contributes storage.
+        # A phantom Tag[Node[T]] need not contain a Node[T] at all.
+        graph = TopologicalSorter()
+        stored, waiting = set(), {}
+        work = [(owner, ref) for owner in generic_types
+                for ref in self.declarations[owner].members.values() if ref]
+        while work:
+            owner, ref = work.pop()
+            if not ref.args:
+                key = owner, ref.name.text
+                stored.add(key)
+                work.extend(waiting.pop(key, ()))
+            elif ref.head == "Result":
+                work.extend((owner, arg) for arg in ref.args)
+            else:
+                graph.add(owner, ref.head)
+                for param, arg in zip(self.declarations[ref.head].parameters, ref.args):
+                    key = ref.head, param.text
+                    if key in stored:
+                        work.append((owner, arg))
+                    else:
+                        waiting.setdefault(key, []).append((owner, arg))
+        try:
+            graph.prepare()
+        except CycleError as error:
+            decl = self.declarations[error.args[1][0]]
+            decl.name.fail(f"recursive {decl.kind} layout")
+
+    def check_function_type(self, ref, parameters, *, result=False):
+        # Token and Mark have a fixed compiler ABI. They can appear in a
+        # function signature but cannot substitute for a type parameter.
+        private = self.compiler and ref.head in ("Token", "Mark")
+        callback = (ref.name.text not in parameters and ref.head in self.callback_templates
+                    and not (ref.head == "Result" and ref.args))
+        if callback and (result or ref.mode):
+            ref.name.fail("callbacks require a plain function parameter")
+        self.check_type(ref, parameters, value=bool(parameters) and not (private or callback), unit=result)
+
+    def check_type(self, ref, parameters, *, value=False, unit=False):
+        if ref.name.text in parameters:
+            return
+        head = ref.head
+        if head == "Result" and ref.args:
+            ok, err = ref.args
+            self.check_type(ok, parameters, value=value, unit=True)
+            if err.head == VOID:
+                err.name.fail("Unit cannot be a Result error")
+            self.check_type(err, parameters, value=True)
+            return
+        if head not in self.known:
+            ref.name.fail(f"unknown type {ref.name.text}")
+        decl = self.declarations.get(head) or self.callback_templates.get(head)
+        arity = len(decl.parameters) if decl else 0
+        if len(ref.args) != arity:
+            ref.name.fail(f"{ref.name.text} expects {arity} type arguments")
+        if value and head not in self.values and not (unit and head == VOID):
+            ref.name.fail("expected a copyable value type")
+        for arg in ref.args:
+            self.check_type(arg, parameters, value=True)
+
+    def reserve(self, token, depth):
+        if depth > 64 or self.count >= 4096:
+            token.fail("generic specialization limit exceeded")
+        self.count += 1
+
+    def member(self, ref, bindings):
+        return replace(ref.name, kind="resolved", text=self.resolve(ref, bindings))
+
+    def aggregate(self, decl, bindings):
+        fields = {name: self.member(ref, bindings) if ref else None
+                  for name, ref in decl.members.items()}
+        return Aggregate(decl.name, decl.kind, fields)
+
+    def callback(self, symbol, decl, bindings):
+        params = tuple(self.member(p, bindings) for p in decl.params)
+        self.callbacks[symbol] = Callback(params, self.member(decl.result, bindings), decl.effects)
+        self.types[symbol] = f"cb_0g{len(self.callbacks)}" if decl.parameters else f"cb_{symbol}"
+        self.inputs.add(symbol)
+
+    def resolve(self, ref, bindings):
+        if ref.args:
+            args = tuple(self.resolve(arg, bindings) for arg in ref.args)
+            typ = self.apply(ref.name, ref.head, args)
+        else:
+            typ = bindings.get(ref.name.text, ref.head)
+        return f"{ref.mode} {typ}" if ref.mode else typ
+
+    def apply(self, token, head, args):
+        # Intern children by number so a repeated parameter in Pair[T,T]
+        # cannot double the length of a generated identifier at each level.
+        keys = [f"#{self.applications[a][2]}" if a in self.applications else a for a in args]
+        symbol = f"{head}[{','.join(keys)}]"
+        if symbol in self.applications:
+            return symbol
+        self.applications[symbol] = head, args, len(self.applications)
+        detail = ",".join(self.labels.get(a, a) for a in args)
+        if len(detail) > 1024:
+            detail = detail[:1024] + "..."
+        self.labels[symbol] = f"{self.labels.get(head, head)}[{detail}]"
+        if head == "Result":
+            ok, err = (replace(token, kind="resolved", text=arg) for arg in args)
+            cases = {"Ok": None if ok.symbol == VOID else ok, "Err": err}
+            self.pending[symbol] = Aggregate(token, "result", cases)
+        else:
+            decl = self.declarations.get(head) or self.callback_templates[head]
+            self.reserve(token, self.active + 1)
+            self.active += 1
+            bindings = {p.text: arg for p, arg in zip(decl.parameters, args)}
+            if isinstance(decl, Callback):
+                self.callback(symbol, decl, bindings)
+            else:
+                self.pending[symbol] = self.aggregate(decl, bindings)
+            self.active -= 1
+        return symbol
+
+    def function(self, template, name, bindings, depth):
+        params = [(p, self.resolve(t, bindings)) for p, t in template.params]
+        result = self.resolve(template.result, bindings)
+        return Function(name, params, result, template.body, template.effects, bindings, depth)
+
+    def layouts(self):
+        # Completed layouts stay valid as more specializations are discovered.
+        # A new cycle must lie entirely in the pending dependency graph.
+        if not self.pending:
+            return
+        graph = TopologicalSorter()
+        for typ, decl in self.pending.items():
+            graph.add(typ)
+            for name, member in decl.members.items():
+                if member is None:
+                    continue
+                if owned(member.symbol) and not (decl.kind == "result" and name == "Ok" and member.symbol == VEC):
+                    member.fail("cannot store an owner in a field or payload")
+                if member.symbol in self.pending:
+                    graph.add(typ, member.symbol)
+                elif member.symbol not in self.weights:
+                    member.fail("unsupported field or payload type")
+        try:
+            order = list(graph.static_order())
+        except CycleError as error:
+            decl = self.pending[error.args[1][0]]
+            decl.name.fail(f"recursive {decl.kind} layout")
+        for typ in order:
+            decl = self.pending[typ]
+            fields = {k: v.symbol if v else None for k, v in decl.members.items()}
+            members = [value for value in fields.values() if value is not None]
+            sizes = [self.weights[m] for m in members]
+            if decl.kind == "record":
+                self.records[typ] = fields
+                words = sum(sizes)
+            else:
+                self.sums[typ] = fields
+                words = 1 + max(sizes, default=1)
+            if words > sys.maxsize // struct.calcsize("N"):
+                decl.name.fail(f"{decl.kind} layout too large")
+            self.weights[typ] = words
+            self.results.add(typ)
+            if not owned(typ):
+                self.inputs.add(typ)
+            if self.shareable.issuperset(members):
+                self.shareable.add(typ)
+                if not self.compiler:
+                    self.inputs.add("mut " + typ)
+            if typ in self.applications:
+                prefix = "result" if is_result(typ) else "generic"
+                self.types[typ] = f"{prefix}_{len(self.order)}"
+            else:
+                prefix = "rec" if decl.kind == "record" else "sum"
+                self.types[typ] = f"{prefix}_{typ}"
+            self.order.append(typ)
+        self.pending.clear()
+
+    def signature(self, fn):
+        if fn.result not in self.results:
+            fn.name.fail("unsupported result type")
+        for name, typ in fn.params:
+            if typ not in self.inputs:
+                name.fail("unsupported parameter type or mode")
+            if writable(typ):
+                if fn.result != VOID:
+                    name.fail("a function with writable parameters must return Unit")
+                self.types[typ] = self.types[typ[4:]] + " *"
+            if typ in self.callbacks and (name.symbol in self.callables or name.text in (*PARALLEL_OPS, "Ok", "Err")):
+                name.fail("callback parameter shadows a function or constructor")
+        contexts = [typ for _, typ in fn.params if typ in (P, MP, C, MC)]
+        if (MP in contexts or MC in contexts) and (len(contexts) != 1 or fn.result != VOID):
+            fn.name.fail("expected one exclusive context and Unit result")
+        if (fn.params and fn.params[0][0].text == "self"
+                and not writable(fn.params[0][1]) and fn.params[0][1] not in self.callbacks):
+            self.receivers.add(fn.name.symbol)
+        self.table[fn.name.symbol] = (fn.result, *(typ for _, typ in fn.params))
+
+    def signatures(self, entry):
+        self.table = STANDARD | INTERNAL if self.compiler else STANDARD.copy()
+        self.receivers = {"contains", "starts_with"}
+        if self.compiler:
+            self.receivers.update(INTERNAL)
+        for name, signature in self.constructors.items():
+            self.table[name.symbol] = signature
+        for fn in self.functions:
+            self.signature(fn)
+        if self.compiler:
+            for name, sig in (("next_token", ("Token", DATA, SIZE)), ("parse", (VOID, MP)),
+                              ("compile", (VOID, MC))):
+                if self.table.get(name) != sig:
+                    raise Error("compile", 0, 0, "invalid compiler entry points")
+        elif self.table.get("main") not in ((SIZE,), (VOID,), (SIZE, DATA), (VOID, DATA)):
+            message = "expected main() or main(in src:[u8]) returning Unit or usize"
+            raise Error("compile", 0, 0, message, entry)
+        self.graph = CallGraph(self.functions, self.callbacks, self.shareable)
+
+    def specialize(self, template, bindings, depth):
+        key = template.name.symbol, tuple(bindings[p.text] for p in template.parameters)
+        if key in self.instances:
+            return self.instances[key]
+        self.reserve(template.name, depth)
+        # No source identifier begins with a digit. C adds a sl_ prefix.
+        name = f"0g{len(self.instances)}_{template.name.symbol}"
+        fn = self.function(template, replace(template.name, kind="resolved", text=name), bindings, depth)
+        self.layouts()
+        self.signature(fn)
+        self.graph.add(fn)
+        self.instances[key] = name
+        self.functions.append(fn)
+        return name
 
 
 def writable(typ):
     # Ordinary writable parameters copy in and write back on every return.
     # The compiler's private contexts use their existing pointer ABI.
     return typ.startswith("mut ") and typ not in (MP, MC)
-
-
-def signatures(constructors, functions, callbacks, sums, records, shareable, compiler, entry):
-    table = STANDARD | INTERNAL if compiler else STANDARD.copy()
-    receivers = {"contains", "starts_with"}
-    if compiler:
-        receivers.update(INTERNAL)
-    for name, signature in constructors.items():
-        if name.symbol in table or name.symbol in callbacks:
-            name.fail("duplicate constructor")
-        table[name.symbol] = signature
-    values = {SIZE, BYTE, DATA, BOOL, *HANDLES, *sums, *records}
-    if compiler:
-        values.update(("Token", "Mark"))
-    else:
-        values.update((VEC, REAL))
-    params = {typ for typ in values if not owned(typ)}
-    if compiler:
-        params.update((P, MP, C, MC))
-    else:
-        # A callback only lends a typed function pointer to a formal. Its
-        # own signature admits ordinary copyable inputs and results.
-        for callback in callbacks.values():
-            for arg in callback.params:
-                if arg.symbol not in params:
-                    arg.fail("unsupported callback argument type")
-            if callback.result.symbol != VOID and callback.result.symbol not in params:
-                callback.result.fail("unsupported callback result type")
-        params.update(callbacks)
-        params.update((IN_VEC, MUT_VEC))
-        params.update("mut " + typ for typ in shareable if typ not in HANDLES)
-    for fn in functions:
-        if fn.name.symbol in table or fn.name.symbol in callbacks:
-            fn.name.fail("duplicate function or primitive")
-        if fn.result not in values | {VOID}:
-            fn.name.fail("unsupported result type")
-        for name, typ in fn.params:
-            if typ not in params:
-                name.fail("unsupported parameter type or mode")
-            if writable(typ) and fn.result != VOID:
-                name.fail("a function with writable parameters must return Unit")
-        contexts = [typ for _, typ in fn.params if typ in (P, MP, C, MC)]
-        if (MP in contexts or MC in contexts) and (len(contexts) != 1 or fn.result != VOID):
-            fn.name.fail("expected one exclusive context and Unit result")
-        if (fn.params and fn.params[0][0].text == "self"
-                and not writable(fn.params[0][1]) and fn.params[0][1] not in callbacks):
-            receivers.add(fn.name.symbol)
-        table[fn.name.symbol] = (fn.result, *(typ for _, typ in fn.params))
-    # Check after collecting all functions so a later declaration also
-    # makes an ambiguous callback parameter illegal.
-    for fn in functions:
-        for token, typ in fn.params:
-            if typ in callbacks and (token.symbol in table or token.text in (*PARALLEL_OPS, "Ok", "Err")):
-                token.fail("callback parameter shadows a function or constructor")
-    if compiler:
-        for name, sig in (("next_token", ("Token", DATA, SIZE)), ("parse", (VOID, MP)),
-                          ("compile", (VOID, MC))):
-            if table.get(name) != sig:
-                raise Error("compile", 0, 0, "invalid compiler entry points")
-    elif table.get("main") not in ((SIZE,), (VOID,), (SIZE, DATA), (VOID, DATA)):
-        message = "expected main() or main(in src:[u8]) returning Unit or usize"
-        raise Error("compile", 0, 0, message, entry)
-    return table, receivers
 
 
 def prototype(fn, types):
@@ -819,16 +1126,26 @@ EFFECTS = {
 
 class CallGraph:
     def __init__(self, functions, callbacks, shareable):
-        self.functions = {fn.name.symbol: fn for fn in functions}
-        self.edges = {name: {} for name in self.functions}
+        self.functions = {}
+        self.edges = {}
         self.callbacks = callbacks
-        self.invoked = {name: set() for name in self.functions}
+        self.invoked = {}
         self.supplied = []
-        self.writers = {fn.name.symbol for fn in functions if any(writable(t) for _, t in fn.params)}
+        self.writers = set()
         self.scratch = set()
         self.visitors = {}
         self.predicates = {}
         self.shareable = shareable
+        for fn in functions:
+            self.add(fn)
+
+    def add(self, fn):
+        name = fn.name.symbol
+        self.functions[name] = fn
+        self.edges[name] = {}
+        self.invoked[name] = set()
+        if any(writable(t) for _, t in fn.params):
+            self.writers.add(name)
 
     def check(self):
         # An explicit bound, even !{}, is the interface seen by a caller.
@@ -925,13 +1242,14 @@ class Local:
 class Emitter:
     """Type-check a function while building its C body. No output escapes on error."""
 
-    def __init__(self, table, receivers, sums, records, types, graph):
-        self.table = table
-        self.receivers = receivers
-        self.sums = sums
-        self.records = records
-        self.types = types
-        self.graph = graph
+    def __init__(self, program):
+        self.program = program
+        self.table = program.table
+        self.receivers = program.receivers
+        self.sums = program.sums
+        self.records = program.records
+        self.types = program.types
+        self.graph = program.graph
         self.locals = {}
         self.parent = {}
         self.exclusive = []
@@ -940,6 +1258,10 @@ class Emitter:
         self.loops = []
         self.regions = []
         self.releases = []
+        self.hints = {}
+
+    def describe(self, typ):
+        return self.program.labels.get(typ, typ)
 
     @contextmanager
     def scope(self, *, scratch=False):
@@ -1082,7 +1404,7 @@ class Emitter:
         if owned(result):
             if node.op != "call":
                 node.token.fail("expected a direct Result constructor or factory")
-            if node.token.text == "Ok":
+            if node.token.text == "Ok" and not node.type_args:
                 if len(node.args) != 1:
                     node.token.fail("expected one owned payload")
                 value = self.vector_source(node.args[0], returning=True)
@@ -1113,8 +1435,7 @@ class Emitter:
         if owned(value.typ) and not transfer:
             node.token.fail("owner needs a direct binding, return, match or ?")
         if wanted and value.typ != wanted:
-            describe = node.token.describe
-            node.token.fail(f"type mismatch, expected {describe(wanted)}, got {describe(value.typ)}")
+            node.token.fail(f"type mismatch, expected {self.describe(wanted)}, got {self.describe(value.typ)}")
         return value
 
     def project(self, base, fields, *, write=False):
@@ -1124,7 +1445,7 @@ class Emitter:
                 typ, code = SIZE, code + ".len"
             else:
                 if field.text not in self.records.get(typ, {}):
-                    field.fail(f"unknown field {field.text} on {field.describe(typ)}")
+                    field.fail(f"unknown field {field.text} on {self.describe(typ)}")
                 typ = self.records[typ][field.text]
                 code += ".f_" + field.text
         return Value(typ, code, base.steps)
@@ -1144,6 +1465,11 @@ class Emitter:
             base = self.expr(node)
         return self.project(base, fields)
 
+    def provider(self, token):
+        if token.symbol not in self.graph.functions or token.symbol in self.graph.writers:
+            token.fail("expected a named Slop function without writable arguments")
+        return self.table[token.symbol]
+
     def callback_argument(self, node, typ):
         token = node.token
         if node.op != "local":
@@ -1151,12 +1477,10 @@ class Emitter:
         if token.text in self.locals:
             actual = self.lookup(token).typ
             if actual != typ:
-                token.fail(f"expected callback {token.describe(typ)}, got {token.describe(actual)}")
+                token.fail(f"expected callback {self.describe(typ)}, got {self.describe(actual)}")
             return Value(typ, f"v_{token.text}")
-        if token.symbol not in self.graph.functions:
-            token.fail("expected a named Slop function")
-        if self.table[token.symbol] != self.graph.callbacks[typ].signature:
-            token.fail(f"expected callback signature {token.describe(typ)}")
+        if self.provider(token) != self.graph.callbacks[typ].signature:
+            token.fail(f"expected callback signature {self.describe(typ)}")
         self.graph.supplied.append((token, typ))
         return Value(typ, f"sl_{token.symbol}")
 
@@ -1188,7 +1512,7 @@ class Emitter:
                 self.unborrowed(token)
             place = self.project(Value(local.typ, f"v_{token.text}"), fields, write=True)
             if place.typ != mode[4:]:
-                token.fail(f"type mismatch, expected {token.describe(mode[4:])}, got {token.describe(place.typ)}")
+                token.fail(f"type mismatch, expected {self.describe(mode[4:])}, got {self.describe(place.typ)}")
             self.check_write(token, place.typ)
             self.exclusive.append((token.text, *(field.text for field in fields)))
             values.append(Value(mode, "&" + place.code))
@@ -1198,11 +1522,196 @@ class Emitter:
         del self.shared[shared:]
         return values
 
+    def priority(self, node):
+        # Context flows from typed expressions to literals and from either
+        # of those to constructors that cannot infer their own type.
+        op, token, args = node.op, node.token, node.args
+        if op == "number":
+            return 1
+        if op == "if":
+            return min(self.priority(args[1]), self.priority(args[2]))
+        if op == "call" and token.text in ("Ok", "Err") and token.symbol not in self.table:
+            return 2
+        template = self.program.templates.get(token.symbol)
+        if template and not node.type_args:
+            if op == "local" and token.text not in self.locals:
+                return 2
+            if op == "call":
+                if not template.body:
+                    if not args or (len(template.parameters) > 1
+                                    and self.program.declarations[template.result.head].kind == "sum"):
+                        return 2
+                    return max(self.priority(arg) for arg in args)
+
+                def mentions(ref):
+                    if not ref.args:
+                        return {ref.name.text}
+                    return set().union(*(mentions(t) for t in ref.args))
+
+                params = {p.text for p in template.parameters}
+                if (len(template.params) == len(args) + 1 and template.params[0][0].text == "self"
+                        and "self" in self.locals):
+                    args = (None, *args)
+                complete, partial = [], []
+                for (_, ref), arg in zip(template.params, args):
+                    evidence = params & mentions(ref)
+                    if evidence:
+                        rank = self.priority(arg) if arg else 0
+                        (complete if evidence == params else partial).append(rank)
+                return min(complete) if complete else max(partial, default=2)
+        return 0
+
+    def hint(self, node, guide=()):
+        # Find evidence for a missing type parameter without lowering any
+        # arguments. The normal checker will still visit them once, in order,
+        # with concrete types, active loans and the right literal ranges.
+        op, token, args = node.op, node.token, node.args
+        if op in ("local", "borrow") and token.text in self.locals:
+            typ = self.locals[token.text].typ
+            for field in args:
+                typ = self.records.get(typ, {}).get(field.text)
+            return typ
+        if op in ("local", "call"):
+            if token.text in self.locals and self.locals[token.text].typ in self.graph.callbacks:
+                return self.graph.callbacks[self.locals[token.text].typ].result.symbol
+            if token.symbol in self.program.templates:
+                key = id(node), guide
+                if key not in self.hints:
+                    template = self.program.templates[token.symbol]
+                    bindings, _ = self.infer(node, template, None, guide)
+                    typ = None
+                    if bindings is not None:
+                        typ = self.program.resolve(template.result, bindings)
+                        self.program.layouts()
+                    self.hints[key] = typ
+                return self.hints[key]
+            if token.symbol in PARALLEL_OPS:
+                return "PathTree" if token.text == "scan_tree_if" else SIZE
+            return self.table.get(token.symbol, (None,))[0]
+        if op == "field":
+            base = self.hint(args[0])
+            if base in (DATA, VIEW) and token.text == "len":
+                return SIZE
+            return self.records.get(base, {}).get(token.text)
+        if op == "try":
+            return self.sums.get(self.hint(args[0]), {}).get("Ok")
+        if op == "if":
+            left, right = args[1:]
+            if self.priority(left) > self.priority(right):
+                left, right = right, left
+            return self.hint(left) or self.hint(right)
+        if op in ARITHMETIC:
+            return self.hint(args[0]) or self.hint(args[1])
+        if op in COMPARISONS or op in ("!", "&&", "||", "keyword"):
+            return BOOL
+        return {"string": DATA, "slice": DATA, "index": BYTE, "number": SIZE,
+                "real": REAL, "negate": REAL, "unit": VOID}.get(op)
+
+    def infer(self, node, template, wanted, guide=()):
+        token, args = node.token, node.args
+        parameters = [p.text for p in template.parameters]
+        if (template.body and len(template.params) == len(args)+1 and "self" in self.locals
+                and template.params[0][0].text == "self"):
+            receiver = template.params[0][1]
+            if receiver.mode == "mut":
+                token.fail("write mut self explicitly")
+            if receiver.name.text not in parameters and receiver.head in self.program.callback_templates:
+                token.fail("pass a callback explicitly")
+            args = (Node("local", replace(token, text="self")), *args)
+        if len(template.params) != len(args):
+            token.fail("wrong number of arguments")
+        bindings = {name: typ for name, typ in zip(parameters, guide) if typ}
+
+        def unbound(ref):
+            if ref.args:
+                return any(unbound(arg) for arg in ref.args)
+            return ref.name.text in parameters and ref.name.text not in bindings
+
+        def collect(ref, actual, substitution=None):
+            if not actual:
+                return
+            if not ref.args:
+                name = ref.name.text
+                if substitution is not None:
+                    if name in substitution:
+                        collect(substitution[name], actual)
+                elif name in parameters:
+                    bindings.setdefault(name, actual)
+            elif ref.args and actual in self.program.applications:
+                head, children, _ = self.program.applications[actual]
+                if head == ref.head:
+                    for arg, child in zip(ref.args, children):
+                        collect(arg, child, substitution)
+
+        if node.type_args:
+            if len(node.type_args) != len(parameters):
+                token.fail(f"expected {len(parameters)} type arguments")
+            for name, ref in zip(parameters, node.type_args):
+                self.program.check_type(ref, self.bindings, value=True)
+                bindings[name] = self.program.resolve(ref, self.bindings)
+            self.program.layouts()
+        else:
+            collect(template.result, wanted)
+            for (_, ref), arg in sorted(zip(template.params, args), key=lambda pair: self.priority(pair[1])):
+                if len(bindings) == len(parameters):
+                    break
+                if unbound(ref):
+                    callback = self.program.callback_templates.get(ref.head)
+                    if (ref.args and callback and callback.parameters and arg.op == "local"
+                            and arg.token.text not in self.locals):
+                        # The declaration may reorder or nest the function's
+                        # type parameters. Match its whole signature against
+                        # the provider, then check the concrete callback below.
+                        actual = self.provider(arg.token)
+                        if len(actual) != len(callback.params)+1:
+                            arg.token.fail("wrong number of callback arguments")
+                        subst = {p.text: a for p, a in zip(callback.parameters, ref.args)}
+                        for pattern, typ in zip((callback.result, *callback.params), actual):
+                            collect(pattern, typ, subst)
+                        continue
+                    # left(Pair(None, 7)) can know its first field from
+                    # the result context before the second has a type.
+                    nested = self.program.templates.get(arg.token.symbol)
+                    partial = ()
+                    if (ref.args and arg.op == "call" and not arg.type_args and nested
+                            and not nested.body and nested.result.head == ref.head):
+                        partial = tuple(None if unbound(part) else self.program.resolve(part, bindings)
+                                        for part in ref.args)
+                        self.program.layouts()
+                    collect(ref, self.hint(arg, partial))
+        if len(bindings) != len(parameters):
+            return None, args
+        for actual in bindings.values():
+            if actual not in self.program.weights or owned(actual):
+                token.fail("expected a copyable type argument")
+        return bindings, args
+
+    def generic_call(self, node, wanted, statement):
+        template = self.program.templates[node.token.symbol]
+        bindings, args = self.infer(node, template, wanted)
+        if bindings is None:
+            node.token.fail("cannot infer all type arguments")
+        if template.body is None:
+            result = self.program.resolve(template.result, bindings)
+            self.program.layouts()
+            if result in self.records:
+                values = self.arguments(args, self.records[result].values())
+                return self.ordered(result, values, lambda *xs: f"({self.types[result]}){{{', '.join(xs)}}}")
+            payload = self.sums[result][node.token.symbol]
+            value = self.expr(args[0], payload) if payload else None
+            return self.variant(result, node.token.symbol, value)
+        name = self.program.specialize(template, bindings, self.depth + 1)
+        if not statement and name in self.graph.writers:
+            node.token.fail("a call with writable parameters must be a statement")
+        self.calls.setdefault(name, node.token)
+        result, *params = self.table[name]
+        values = self.arguments(args, params)
+        return self.ordered(result, values, lambda *xs: f"sl_{name}({', '.join(xs)})")
+
     def pair(self, a, b, wanted=None):
         # A literal or contextual constructor can borrow its type from the
         # other operand. The evaluation order is chosen later, by ordered().
-        contextual = a.op == "call" and a.token.text in ("Ok", "Err") and a.token.symbol not in self.table
-        if not wanted and (a.op == "number" or contextual):
+        if not wanted and (self.priority(a) > self.priority(b) or self.priority(a) == 2 and not self.hint(a)):
             right = self.expr(b)
             return self.expr(a, right.typ), right
         left = self.expr(a, wanted)
@@ -1327,6 +1836,10 @@ class Emitter:
             escaped = "".join(f"\\{b:03o}" for b in data)
             return Value(DATA, f'(Bytes){{(const uint8_t *)"{escaped}", {len(data)}}}')
         if op in ("local", "borrow"):
+            if op == "local" and name not in self.locals and t.symbol in self.program.templates:
+                template = self.program.templates[t.symbol]
+                if not template.body and not template.params:
+                    return self.generic_call(node, wanted, statement)
             if op == "local" and name not in self.locals and t.symbol in self.table:
                 result, *params = self.table[t.symbol]
                 if not params and not is_result(result) and t.symbol in self.sums.get(result, {}):
@@ -1353,7 +1866,9 @@ class Emitter:
                 return Value(BYTE, f"at(v_{name}, {indices[0].code})", indices[0].steps)
             return self.ordered(DATA, indices, lambda lo, hi: f"slice(v_{name}, {lo}, {hi})")
         if op == "call":
-            if name in ("Ok", "Err") and is_result(wanted):
+            if node.type_args and t.symbol not in self.program.templates:
+                t.fail("expected a generic function or constructor")
+            if name in ("Ok", "Err") and is_result(wanted) and not node.type_args:
                 return self.result_case(wanted, t, args)
             if name in self.locals and self.locals[name].typ in self.graph.callbacks:
                 typ = self.lookup(t).typ
@@ -1364,6 +1879,8 @@ class Emitter:
                 values = self.arguments(args, params)
                 return self.ordered(result, values, lambda *xs: f"v_{name}({', '.join(xs)})")
             name = t.symbol
+            if name in self.program.templates:
+                return self.generic_call(node, wanted, statement)
             if name in VECTOR_OPS:
                 return self.vector_call(node)
             if self.return_type is None and name in REAL_OPS and REAL in REAL_OPS[name]:
@@ -1579,6 +2096,8 @@ class Emitter:
         return "\n".join(lines)
 
     def function(self, fn, compiler):
+        self.bindings = fn.bindings
+        self.depth = fn.depth
         self.return_type = None if compiler else fn.result
         self.function_name = fn.name.symbol
         self.calls = self.graph.edges[self.function_name]
@@ -1667,18 +2186,8 @@ def compile_file(entry, root=None, overlay=None):
         ctors, fns, types, local_callbacks = parser.program(False)
         module.check_types()
         owner = ".".join(module.path.relative_to(root).with_suffix("").parts)
-        for symbol in local_callbacks:
+        for symbol in (*local_callbacks, *types):
             labels[symbol] = f"{owner}.{symbol.removeprefix(module.prefix)}"
-        # Name ordinary declarations first to cover forward references.
-        # Inner Result types are interned before enclosing applications.
-        for symbol, decl in types.items():
-            if decl.kind != "result":
-                labels[symbol] = f"{owner}.{symbol.removeprefix(module.prefix)}"
-        for symbol, decl in types.items():
-            if decl.kind == "result":
-                ok, err = decl.members["Ok"], decl.members["Err"]
-                success = ok.describe(ok.symbol) if ok else VOID
-                labels[symbol] = f"Result[{success},{err.describe(err.symbol)}]"
         constructors.update(ctors)
         functions.extend(fns)
         declarations.update(types)
@@ -1688,28 +2197,28 @@ def compile_file(entry, root=None, overlay=None):
 
 
 def emit_program(constructors, functions, declarations, callbacks, compiler=False, entry=None):
-    order, sums, records, shareable = layouts(declarations, compiler)
-    table, receivers = signatures(constructors, functions, callbacks, sums, records, shareable, compiler, entry)
-    types = C_TYPES.copy()
+    program = Specializations(constructors, functions, declarations, callbacks, compiler, entry)
+    program.signatures(entry)
+    # New specializations join the same queue. Every body is checked once,
+    # and even mutually recursive calls see a signature before their bodies.
+    bodies = [Emitter(program).function(fn, compiler) for fn in program.functions]
+    graph, table, types = program.graph, program.table, program.types
+    graph.check()
     output = ["#ifndef _GNU_SOURCE", "#define _GNU_SOURCE", "#endif",
               "#ifndef _FILE_OFFSET_BITS", "#define _FILE_OFFSET_BITS 64", "#endif",
               '#include "runtime.h"', '#include "system.h"']
-    for i, name in enumerate(order):
-        if name in records:
-            types[name] = f"rec_{name}"
-            members = " ".join(f"{types[typ]} f_{field};" for field, typ in records[name].items())
+    for name in program.order:
+        if name in program.records:
+            members = " ".join(f"{types[typ]} f_{field};" for field, typ in program.records[name].items())
         else:
-            types[name] = f"result_{i}" if is_result(name) else f"sum_{name}"
-            fields = " ".join(f"{types[p]} f_{case};" for case, p in sums[name].items() if p)
+            fields = " ".join(f"{types[p]} f_{case};" for case, p in program.sums[name].items() if p)
             members = "size_t tag;" + (f" union {{ {fields} }} data;" if fields else "")
         output.append(f"typedef struct {{ {members} }} {types[name]};")
-    for name, callback in callbacks.items():
-        types[name] = f"cb_{name}"
+    for name, callback in program.callbacks.items():
         result, *params = callback.signature
         args = ", ".join(types[t] for t in params) or "void"
         output.append(f"typedef {types[result]} (*{types[name]})({args});")
     if compiler:
-        types["Token"] = "Token"
         output.extend(['static inline Token sl_next_token(Bytes, size_t);',
                        '#include "input.h"', '#include "parser_runtime.h"',
                        '#include "compiler_runtime.h"'])
@@ -1718,16 +2227,9 @@ def emit_program(constructors, functions, declarations, callbacks, compiler=Fals
                 continue
             name = variant.text
             output.append(f'static inline Token sl_{name}(size_t n) {{ return (Token){{"{name}", n}}; }}')
-    for fn in functions:
-        for _, typ in fn.params:
-            if writable(typ):
-                types[typ] = types[typ[4:]] + " *"
+    for fn in program.functions:
         if not compiler or fn.name.text != "next_token":
             output.append(prototype(fn, types) + ";")
-    graph = CallGraph(functions, callbacks, shareable)
-    bodies = [Emitter(table, receivers, sums, records, types, graph).function(fn, compiler)
-              for fn in functions]
-    graph.check()
     output.extend(graph.bridges(table, types))
     output.extend(bodies)
     if compiler:

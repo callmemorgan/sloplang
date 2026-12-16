@@ -43,6 +43,15 @@ class Node:
     def definition(self, data):
         return data[self.declaration_start:self.end].decode()
 
+    @property
+    def generics(self):
+        if len(self.children) > 1 and self.children[1].kind == "generics":
+            return self.children[1].children
+        return ()
+
+    def type_parameters(self, data):
+        return {param.children[0].text(data) for param in self.generics}
+
 
 def source(file):
     return compiler_source().encode() if file is None else Path(file).read_bytes()
@@ -116,16 +125,21 @@ def signature(node, data):
 
 def type_names(node, data):
     """Read named types in the interface, including nested payloads."""
+    i = 2 if node.generics else 1
     if node.kind == "function":
-        i = 2 if node.children[1].kind == "generics" else 1
         params, result = node.children[i:i + 2]
         roots = [result, *(group.children[-1] for group in params.children)]
     elif node.kind == "callback":
-        args, result = node.children[1:3]
+        args, result = node.children[i:i + 2]
         roots = [*args.children, result]
     else:
-        roots = [t for item in node.children[1:] if item.kind in ("field_decl", "variant")
+        roots = [t for item in node.children[i:] if item.kind in ("field_decl", "variant")
                  for t in item.children[1:]]
+    roots.extend(t for param in node.generics for t in param.children[1:])
+    yield from referenced_types(roots, data, node.type_parameters(data))
+
+
+def referenced_types(roots, data, bound):
     pending = list(reversed(roots))
     while pending:
         ref = pending.pop()
@@ -135,7 +149,9 @@ def type_names(node, data):
             first = 1 if ref.children[0].text(data) == "Result" else 0
             pending.extend(reversed(ref.children[first:]))
         else:
-            yield ref.text(data)
+            name = ref.text(data)
+            if name not in bound:
+                yield name
 
 
 def variants(node, data):
@@ -253,6 +269,10 @@ class Program:
         except Diagnostic as error:
             raise Diagnostic(locate(error.fields, file, self.data, self.data)) from None
         self.uses = tuple(node for node in self.declarations if node.kind == "use")
+        # Both the native index and session counters describe emitted functions.
+        # Keep private import names too, keyed once per canonical source file.
+        self.unit = str(self.entry_path) if self.entry_path is not None else None
+        self.function_templates = {}
         self.imported = set()
         self.constructors = {}
         self.callbacks = set()
@@ -302,6 +322,7 @@ class Program:
                 if name in self.functions:
                     raise ValueError(f"duplicate function {name}")
                 self.functions[name] = node
+                self.function_templates[self.unit, name] = bool(node.generics)
                 self.signatures[name] = signature(node, self.data)
             elif node.kind == "record":
                 name = node.children[0].text(self.data)
@@ -319,10 +340,11 @@ class Program:
                 if file is not None or result != "Token":
                     self.types[result] = node.definition(self.data)
                     self.payloads[result] = tuple(type_names(node, self.data))
+                return_type = result + (node.children[1].text(self.data) if node.generics else "")
                 for name, variant in variants(node, self.data):
                     if result in self.types:
                         self.constructors[name] = result
-                    self.signatures[name] = f"{variant.text(self.data)}->{result}"
+                    self.signatures[name] = f"{variant.text(self.data)}->{return_type}"
         if self.callbacks:
             for fn in self.functions.values():
                 self.collect_callbacks(fn)
@@ -330,11 +352,15 @@ class Program:
     def collect_callbacks(self, fn, module=None):
         """Keep callback parameter names in their original argument positions."""
         data = self.data if module is None else module.data
+        bound = fn.type_parameters(data)
         params = next(child for child in fn.children if child.kind == "params")
         slots = []
         for group in params.children:
-            ty = group.children[-1].text(data)
-            if module is None:
+            ref = group.children[-1]
+            ty = (ref.children[0] if ref.kind == "type_apply" else ref).text(data)
+            if ty in bound or (ref.kind == "type_apply" and ty == "Result"):
+                callback = False
+            elif module is None:
                 callback = ty in self.callbacks
             else:
                 # An imported function can refer to an alias that is not
@@ -355,17 +381,23 @@ class Program:
         return self.functions[name]
 
     def references(self, name):
-        """Return syntactic calls and matched types, including calls under '?'.
+        """Return syntactic calls and types used in patterns or call arguments.
 
         Visible Ok and Err values might be shadowed by contextual Result
         construction. Keep ambiguous references so no ordinary call is lost.
         """
         calls = set()
-        patterns = set()
+        types = set()
         parameters = self.callback_slots.get(name, ())
-        for item, bound in scoped_nodes(self.function(name), self.data):
+        fn = self.function(name)
+        type_params = fn.type_parameters(self.data)
+        for item, bound in scoped_nodes(fn, self.data):
             if item.kind == "call":
-                callee = item.children[0].text(self.data)
+                target = item.children[0]
+                if target.kind == "type_apply":
+                    types.update(referenced_types(target.children[1:], self.data, type_params))
+                    target = target.children[0]
+                callee = target.text(self.data)
                 if callee in parameters:
                     continue  # Its type and effect row come from the enclosing signature.
                 if (self.file is not None and callee in ("Ok", "Err")
@@ -384,10 +416,10 @@ class Program:
                 case = item.children[0].text(self.data)
                 if case in self.constructors:
                     if item.kind == "arm":
-                        patterns.add(self.constructors[case])
+                        types.add(self.constructors[case])
                     elif case not in bound:
                         calls.add(case)
-        return calls, patterns
+        return calls, types
 
     def callers(self, name):
         """Find direct callers in declaration order, including recursive calls."""
@@ -396,7 +428,7 @@ class Program:
         return tuple(fn for fn in self.functions if name in self.references(fn)[0])
 
     def context(self, name):
-        if name not in self.types and name not in self.imported:
+        if name not in self.types and name not in self.imported and name not in self.constructors:
             self.function(name)
         return self.group_context((name,))
 
@@ -410,9 +442,9 @@ class Program:
                 raise ValueError(f"unknown function {name}")
             if name in self.functions:
                 bodies[name] = self.functions[name].definition(self.data)
-                calls, patterns = self.references(name)
+                calls, referenced = self.references(name)
                 dependencies.update(calls)
-                types.update(patterns)
+                types.update(referenced)
             else:
                 dependencies.add(name)
         # Follow payloads and fields transitively, even in unfinished code
@@ -490,6 +522,9 @@ class Program:
             else:
                 data = target.read_bytes()
                 nodes = declarations(self.compiler, data)
+                for node in nodes:
+                    if node.kind == "function":
+                        self.function_templates[str(target), node.children[0].text(data)] = bool(node.generics)
             public = {node.children[0].text(data): node for node in nodes if node.public_start is not None}
             uses = tuple(node for node in nodes if node.kind == "use")
             module = Module(target, data, public, {}, uses)

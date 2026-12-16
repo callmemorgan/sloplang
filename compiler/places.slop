@@ -9,10 +9,11 @@ fn writes_slots(in self:Compiler,d:usize)->Bool = {
  found
 }
 
-fn mutable_arg(in self:Compiler,d index:usize)->Bool = {
- let mut found=false
- if d!=0 then {
-  let params=child(d,1)
+fn mutable_arg(in self:Compiler,d:Option[NodeId],index:usize)->Bool = match d {
+ None => false,
+ Some(node) => {
+  let params=child(node.raw,1)
+  let mut found=false
   let mut first=0
   for i in 0..arity(params) {
    let g=child(params,i)
@@ -20,8 +21,8 @@ fn mutable_arg(in self:Compiler,d index:usize)->Bool = {
    if index>=first && index<next then { found=tag(g)=="exclusive" } else ()
    first=next
   }
- } else ()
- found
+  found
+ }
 }
 
 fn check_place(mut self:Compiler,id:usize,want callee:Bytes,position:usize)->Unit = {
@@ -44,7 +45,7 @@ fn check_place(mut self:Compiler,id:usize,want callee:Bytes,position:usize)->Uni
   }
   need(t!="",child(id,i),"unknown field")
  }
- if t!=want then
+ if want!="" && t!=want then
   report(source_span(NodeId(id)),"argument_type","writable argument type mismatch",want,t,callee,position)
  else ()
  note(id,t)

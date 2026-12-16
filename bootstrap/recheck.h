@@ -73,6 +73,9 @@ static bool same_imports(const Compiler *c, const Compiler *b) {
 static bool needs_binding_pass(const Compiler *b, size_t old) {
     size_t header = sl_child(b, old, sl_arity(b, old) - 2);
     for (size_t j = header + 1; j < old; ++j) {
+        // The checker bound the constructor or call to a concrete instance.
+        // An unannotated call could acquire different effects on replay.
+        if (sl_template_of(b, j)) return true;
         Bytes tag = sl_tag(b, j);
         if (equal(tag, diagnostic_text("variable"))) {
             // A named function supplied as a callback must still fit its
@@ -97,20 +100,30 @@ static bool needs_binding_pass(const Compiler *b, size_t old) {
 // change to any interface, or to declaration order, invalidates every body.
 static inline void sl_begin_reuse(Compiler *c) {
     const Compiler *b = &checked_base;
-    if (!c->session || !b->session) return;
+    if (!c->session) return;
+    size_t root = sl_root(c), n = sl_arity(c, root);
+    c->header_count = n;
+    if (!b->session) return;
     require(c->compiler_mode == b->compiler_mode &&
             (c->compiler_mode ? !c->modules.len && !b->modules.len : c->modules.len && b->modules.len) &&
             !c->wasm_mode && !b->wasm_mode && !c->index_mode && !b->index_mode &&
             !c->cached, "invalid recheck context");
     if (!c->compiler_mode && !same_imports(c, b)) return;
-    size_t root = sl_root(c), base = sl_root(b), n = sl_arity(c, root);
-    if (sl_arity(b, base) != n) return;
+    // Only compare the source declarations and their signature layouts.
+    // Both runs discover specializations from bodies after this point.
+    if (c->templates.len != b->templates.len || b->header_count != n) return;
+    for (size_t i = 0; i < c->templates.len; ++i) {
+        if (!same_declaration(c, sl_generic_at(c, i), sl_generic_at(b, i), false)) return;
+    }
+    size_t base = sl_root(b);
+    bool discovered = b->header_count != sl_arity(b, base);
     Bytes function = diagnostic_text("function");
     for (size_t i = 0; i < n; ++i) {
         size_t id = sl_child(c, root, i), old = sl_child(b, base, i);
         if (!same_declaration(c, id, old, equal(sl_tag(c, id), function))) return;
     }
     c->cached = calloc(c->nodes.len, sizeof *c->cached);
+    c->cached_count = c->nodes.len;
     require(c->cached != NULL, "out of memory");
     size_t k = 0;
     for (size_t i = 0; i < n; ++i) {
@@ -121,7 +134,9 @@ static inline void sl_begin_reuse(Compiler *c) {
                 "mismatched base definitions");
         Definition def = b->definitions.data[k++];
         if (!same_declaration(c, id, old, false)) continue;
-        if (!c->compiler_mode && needs_binding_pass(b, old)) continue;
+        // Revisit each site that can create an instance. Reusing even a
+        // byte-identical caller could skip a definition or change its key.
+        if ((!c->compiler_mode || discovered) && needs_binding_pass(b, old)) continue;
         Bytes output = {b->output.data, b->output.len};
         require(def.start < def.end, "empty definition in checked base");
         c->cached[id] = slice(output, def.start, def.end);
@@ -132,11 +147,12 @@ static inline void sl_begin_reuse(Compiler *c) {
         size_t header = sl_child(c, id, sl_arity(c, id) - 2);
         for (size_t j = header + 1; j < id; ++j) c->nodes.data[j].sealed = true;
     }
-    require(k == b->definitions.len, "unmatched base definitions");
+    for (; k < b->definitions.len; ++k)
+        require(sl_template_of(b, b->definitions.data[k].node), "unmatched base definition");
 }
 
 static inline Bytes sl_cached(const Compiler *c, size_t id) {
-    if (!c->cached) return missing;
+    if (id >= c->cached_count) return missing;
     (void)get_node(c, id);
     return c->cached[id].len ? c->cached[id] : missing;
 }

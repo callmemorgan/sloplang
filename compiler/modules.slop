@@ -17,7 +17,7 @@ fn bind_symbol(mut self:Compiler,file d site parent:usize)->Unit = {
   if local then "duplicate declaration" else "duplicate or conflicting import")
  if k=="tags" || k=="record" || k=="callback" then add_binding(file,name,true,d) else ()
  if k=="tags" then {
-  for i in 1..arity(d) {
+  for i in (if generic(d) then 2 else 1)..arity(d) {
    let v=child(d,i)
    need(tag(v)=="variant",v,"expected a variant")
    bind_symbol(file,v,site,d)
@@ -41,15 +41,16 @@ fn import_symbols(mut self:Compiler,file id:usize)->Unit = {
  }
 }
 
-fn resolve_type(mut self:Compiler,node:usize,published:Bool)->Unit = {
+fn resolve_type(mut self:Compiler,d node:usize,published:Bool)->Unit = {
  let name=original(node)
  if tag(node)=="type_apply" then {
-  for i in 1..arity(node) { resolve_type(child(node,i),published) }
- } else if tag(node)=="NAME" && nominal_name(name) then {
-  let d=lookup(module_of(node),name,true)
-  need(d!=0,node,"unknown type")
-  need(!published || is_public(d),node,"private type in public declaration")
-  qualify(node,module_of(d))
+  if spelling(node,0)!="Result" then resolve_type(d,child(node,0),published) else ()
+  for i in 1..arity(node) { resolve_type(d,child(node,i),published) }
+ } else if tag(node)=="NAME" && nominal_name(name) && formal(d,name)==0 then {
+  let owner=lookup(module_of(node),name,true)
+  need(owner!=0,node,"unknown type")
+  need(!published || is_public(owner),node,"private type in public declaration")
+  qualify(node,module_of(owner))
  } else ()
 }
 
@@ -67,33 +68,39 @@ fn resolve_value(mut self:Compiler,node:usize,k:Bytes)->Unit = {
 fn resolve_bare(mut self:Compiler,id:usize)->Unit =
  if module_count()>0 then resolve_value(child(id,0),"variable") else ()
 
-fn resolve_calls(mut self:Compiler,id params:usize)->Unit = {
+fn resolve_calls(mut self:Compiler,d id params:usize)->Unit = {
  let k=tag(id)
- if k=="arm" || (k=="call" && !callback_parameter(params,spelling(id,0))) then resolve_value(child(id,0),k) else ()
- for i in 0..arity(id) { resolve_calls(child(id,i),params) }
+ if k=="call" && tag(child(id,0))=="type_apply" then {
+  let site=child(id,0)
+  resolve_value(child(site,0),k)
+  for i in 1..arity(site) { resolve_type(d,child(site,i),false) }
+ } else if k=="arm" || (k=="call" && !callback_parameter(params,spelling(id,0))) then resolve_value(child(id,0),k) else ()
+ for i in 0..arity(id) { resolve_calls(d,child(id,i),params) }
 }
 
 fn resolve_references(mut self:Compiler,d:usize)->Unit = {
  let published=is_public(d)
  if tag(d)=="function" then {
-  let params=child(d,1)
-  if tag(params)=="params" && (arity(d)==4 || (arity(d)==5 && tag(child(d,3))=="effects")) then {
+  let pos=if generic(d) then 2 else 1
+  let params=child(d,pos)
+  if tag(params)=="params" && (arity(d)==pos+3 || (arity(d)==pos+4 && tag(child(d,pos+2))=="effects")) then {
    for i in 0..arity(params) {
     let group=child(params,i)
-    resolve_type(child(group,arity(group)-1),published)
+    resolve_type(d,child(group,arity(group)-1),published)
    }
-   resolve_type(child(d,2),published)
-   resolve_calls(child(d,arity(d)-1),params)
+   resolve_type(d,child(d,pos+1),published)
+   resolve_calls(d,child(d,arity(d)-1),params)
   } else ()
- } else if tag(d)=="callback" && arity(d)==4 then {
-  let args=child(d,1)
-  for i in 0..arity(args) { resolve_type(child(args,i),published) }
-  resolve_type(child(d,2),published)
+ } else if tag(d)=="callback" then {
+  let pos=if generic(d) then 2 else 1
+  let args=child(d,pos)
+  for i in 0..arity(args) { resolve_type(d,child(args,i),published) }
+  resolve_type(d,child(d,pos+1),published)
  } else {
   for i in 1..arity(d) {
    let item=child(d,i)
    if tag(item)=="field_decl" || tag(item)=="variant" then {
-    for j in 1..arity(item) { resolve_type(child(item,j),published) }
+    for j in 1..arity(item) { resolve_type(d,child(item,j),published) }
    } else ()
   }
  }

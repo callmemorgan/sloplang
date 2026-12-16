@@ -171,6 +171,7 @@ BUILTINS.update(SYSTEM)
 CURSOR = {
     "at": (["in Parser", "Bytes"], "Bool"),
     "ahead": (["in Parser", "Bytes"], "Bool"),
+    "after_brackets": (["in Parser", "Bytes"], "Bool"),
     "kind": (["in Parser", "Bytes"], "Bool"),
     "line_break": (["in Parser"], "Bool"),
     "wrapped": (["in Parser"], "Bool"),
@@ -184,6 +185,19 @@ CURSOR = {
     "fail": (["mut Parser", "Bytes"], "Unit"),
 }
 COMPILER = {
+    "generic_count": (["in Compiler"], "usize"),
+    "copied_pattern": (["in Compiler"], "usize"),
+    "copy_pattern": (["mut Compiler", "usize", "usize"], "Unit"),
+    "generic_at": (["in Compiler", "usize"], "usize"),
+    "template_of": (["in Compiler", "usize"], "usize"),
+    "enclosing": (["in Compiler", "usize"], "usize"),
+    "instance": (["in Compiler", "usize"], "usize"),
+    "type_arg": (["in Compiler", "usize", "usize"], "Bytes"),
+    "detach_template": (["mut Compiler", "usize"], "Unit"),
+    "instantiate": (["mut Compiler", "usize"], "Unit"),
+    "begin_types": (["mut Compiler", "usize", "usize"], "Unit"),
+    "assign_type": (["mut Compiler", "usize", "usize", "Bytes"], "Unit"),
+    "rename_node": (["mut Compiler", "usize", "Bytes"], "Unit"),
     "begin_reuse": (["mut Compiler"], "Unit"),
     "cached": (["in Compiler", "usize"], "Bytes"),
     "write_real": (["mut Compiler", "usize"], "Unit"),

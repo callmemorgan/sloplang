@@ -28,7 +28,10 @@ generics   = "[" binding {"," binding} "]"
 binding    = name [":" bound {"+" bound}]
 effects    = "!{" [label {"," label}] ["|" rowvar] "}"
 label      = name | "drop" "[" type "]"
-type_decl  = ["pub"] "type" name [generics] "=" (record | variant {"|" variant}) ["where" logic]
+type_decl  = ["pub"] "type" name [generics] "=" (record | variant {"|" variant} | callback) ["where" logic]
+callback   = "fn" "(" [type {"," type}] ")" "->" type effects
+type_args  = "[" type {"," type} "]"
+call       = name [type_args] "(" [argument {"," argument}] ")"
 variant    = Tag ["(" type {"," type} ")"]
 record     = "{" field {"," field} "}"
 field      = name ":" type
@@ -47,7 +50,13 @@ Each record declaration creates a distinct type. `FileId(7)` and `ByteOffset(7)`
 
 [Local modules](../bootstrap/README.md#local-modules) resolve a dotted path from a single source root. The resolved file identifies its declarations. Two paths to the same file share its types, while separate declarations with identical names and fields remain distinct. Only explicit public names can be imported. Importing a type brings its constructors into scope. Private helpers remain local, public signatures must use public types, and imports do not create reexports. A name conflict or cycle is a compile error.
 
-Today a field can hold `Bool`, `u8`, `usize`, `f64`, `Bytes`, an ordinary tagged union or another record. Records can be variant payloads. Forward declarations work. Recursive layouts, record equality, user-defined generic records and structural subtyping are still unsupported.
+Today a field can hold `Bool`, `u8`, `usize`, `f64`, `Bytes`, an ordinary tagged union or another record. Records can be variant payloads. Forward declarations work. Recursive layouts, record equality and structural subtyping are still unsupported.
+
+## Native generics
+
+The [native subset](../bootstrap/README.md#generics) supports type parameters on records, unions, functions and named callback types. Type identity includes both the resolved declaration and the ordered list of concrete arguments. `Option[FileId]` and `Option[ByteOffset]` remain distinct even if they have the same layout. Generic parameters are local to their declaration and cannot themselves take type arguments.
+
+An explicit application like `identity[u8](65)` supplies every argument. Otherwise the expected result, arguments and provider signatures guide inference. A typed argument can constrain an earlier literal. Inference does not change left-to-right evaluation or insert a conversion. An unresolved parameter requires an explicit type or a stronger context. The compiler checks a separate concrete body for each specialization it needs. Trait bounds and the full design's rules for dropping arbitrary owned values are still proposals.
 
 ## Counted loops and receivers
 

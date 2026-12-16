@@ -124,7 +124,7 @@ fn main()->Unit = match Wrap(R(7)) { Wrap(r) => print_num(r.x) }
             "type Bad = {x:usize,y:Bool,x:Bytes}",
             "type Bad = {x:Unit}",
             "type Bad = {x:Unknown}",
-            "type Bad[T] = {x:T}",
+            "type Bad[T] = {x:Bad[T,T]}",
             "type Bad = {x:Bytes[u8]}",
             "type Bad = {x:usize} where true",
             "type Bad = {x:Bad}",

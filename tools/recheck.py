@@ -22,8 +22,8 @@ import sys
 from time import monotonic, perf_counter_ns
 
 from .diagnostics import Diagnostic, locate, native
-from .focus import AmbiguousEdit, DEFAULT_COMPILER, Program, declaration_spans, replace_once
-from .impact import control_body
+from .focus import AmbiguousEdit, DEFAULT_COMPILER, Program, replace_once
+from .impact import control_body, index
 
 
 class SessionError(RuntimeError):
@@ -36,18 +36,21 @@ class Reply:
     reused: int
     checked: int
     session_ns: int
+    specializations: int = 0
 
 
 def _header(line, size, files=None):
     meta = json.loads(line)
     if isinstance(meta, dict):
-        if (meta.keys() == {"bytes", "checked", "reused"}
+        counts = {"bytes", "checked", "reused"}
+        if (meta.keys() in (counts, counts | {"specializations"})
                 and all(type(n) is int and n >= 0 for n in meta.values()) and meta["bytes"]):
             return meta
         if (isinstance(meta.get("category"), str) and isinstance(meta.get("message"), str)
                 and type(meta.get("start")) is int and type(meta.get("end")) is int
                 and 0 <= meta["start"] <= meta["end"]
-                and not {"bytes", "checked", "reused", "body", "file_span", "function"}.intersection(meta)):
+                and counts.isdisjoint(meta)
+                and {"specializations", "body", "file_span", "function"}.isdisjoint(meta)):
             if files is None:
                 if "file" not in meta and meta["end"] <= size:
                     return meta
@@ -109,7 +112,8 @@ def _exchange(process, data, timeout, files=None):
             if len(buf) == expected:
                 if not expected:
                     raise Diagnostic(meta)
-                return Reply(bytes(buf), meta["reused"], meta["checked"], perf_counter_ns() - start)
+                return Reply(bytes(buf), meta["reused"], meta["checked"], perf_counter_ns() - start,
+                             meta.get("specializations", 0))
 
 
 class Session:
@@ -154,25 +158,27 @@ class Session:
         # Count private functions too, once per canonical dependency. Focus
         # keeps every import alias separately for its revision checks.
         self.dependencies = {str(m.path): m.data for m in p.modules.values() if m.path != p.entry_path}
-        self.total = len(p.functions) + sum(
-            node.kind == "function" for data in self.dependencies.values()
-            for node in declaration_spans(p.compiler, data))
+        self.has_generic_functions = any(p.function_templates.values())
+        self.fixed = sum(not generic for generic in p.function_templates.values())
+        self.total = 0  # No definitions are eligible for reuse on the first frame.
         self.process = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, bufsize=0, start_new_session=True)
         for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
             os.set_blocking(stream.fileno(), False)
         self.baseline = self._compile(p.data)
-        if self.baseline.reused:
-            raise SessionError("unexpected reuse on initial build")
+        self.total = self.baseline.checked
 
     def _compile(self, data):
         if self.process is None:
             raise SessionError("session is closed")
         try:
-            entry = self.program.entry_path
-            files = None if entry is None else {**self.dependencies, str(entry): data}
+            entry = self.program.unit
+            files = None if entry is None else {**self.dependencies, entry: data}
             reply = _exchange(self.process, data, self.timeout, files)
-            if reply.reused + reply.checked != self.total:
+            # A body edit can add or remove specializations, including those
+            # emitted from private generic functions in imported modules.
+            if (reply.reused > self.total or (reply.specializations and not self.has_generic_functions)
+                    or reply.reused + reply.checked != self.fixed + reply.specializations):
                 raise SessionError("invalid native function counts")
             return reply
         except Diagnostic:
@@ -232,8 +238,11 @@ def response(session, line):
         else:
             body = request["body"]
         reply = session.check(name, body, revision)
-        return {"ok": True, "name": name, "revision": revision,
-                "checked": reply.checked, "reused": reply.reused, "bytes": len(reply.output)}
+        result = {"ok": True, "name": name, "revision": revision,
+                  "checked": reply.checked, "reused": reply.reused, "bytes": len(reply.output)}
+        if session.has_generic_functions:
+            result["specializations"] = reply.specializations
+        return result
     except Diagnostic as error:
         return {"ok": False, **error.fields}
     except AmbiguousEdit as error:
@@ -256,6 +265,12 @@ def benchmark(program, timeout=10):
             program.require_current(anchor, revision)
         if session.baseline.output != original:
             raise ValueError("initial build differs from a clean compiler process")
+        base = index(program, program.data, original) if session.has_generic_functions else {}
+        if base and sum(map(len, base.values())) != session.total:
+            raise ValueError("definition index disagrees with session count")
+        # A type used only inside a body can add a layout after the native
+        # reuse decision. Keep the one-check guarantee for non-generic compilers.
+        single = program.file is None and not any(node.generics for node in program.declarations)
         seen = {sha256(session.baseline.output).digest()}
         count = len(program.functions)
         for i, name in enumerate(program.names()):
@@ -273,15 +288,21 @@ def benchmark(program, timeout=10):
             if reply.output != outputs["full_focus"]:
                 raise ValueError(f"clean C differs for {name}")
             digest = sha256(reply.output).digest()
-            if digest in seen:
+            expected = len(base[program.unit, name]) if base else 1
+            if expected and digest in seen:
                 raise ValueError(f"repeated C output for {name}")
+            if not expected and reply.output != original:
+                raise ValueError(f"unused template {name} changed C")
             seen.add(digest)
-            if not reply.checked or (program.file is None and reply.checked != 1):
+            if (reply.checked < expected or reply.checked + reply.reused != session.total
+                    or (single and reply.checked != 1)):
                 raise ValueError(f"unexpected reuse for {name}")
             rows.append({"name": name, "checked": reply.checked, "reused": reply.reused,
                          "ns": {**times, "session": reply.session_ns}})
     scope = ("Compiler sources only." if program.file is None else
              "Edits target the entry file. Counts include all imported functions.")
+    if session.has_generic_functions:
+        scope += " Counts include each emitted specialization and exclude unused templates."
     return {
         "scope": scope + " Both Focus paths check revisions and isolate the body with --spans.",
         "control": "One new inert branch per function. Independent edits use the same initial snapshot.",
@@ -315,12 +336,13 @@ def main():
                 for key in ("scope", "control", "timing"):
                     print(result[key])
                 n = result["functions"]
-                if args.file is None:
+                if args.file is None and all(r["checked"] == 1 and r["reused"] == n-1 for r in result["rows"]):
                     print(f"{n} distinct edits matched clean C. Each checked 1 function and reused {n-1}.")
                 else:
                     total = result["total_functions"]
                     used = [r["reused"] for r in result["rows"]]
-                    print(f"{n} distinct edits matched clean overlay C. "
+                    source = "clean overlay C" if args.file is not None else "clean C"
+                    print(f"{n} distinct edits matched {source}. "
                           f"Reuse ranged from {min(used)} to {max(used)} of {total} functions.")
                 for key, ns in result["median_ns"].items():
                     print(f"Median {key.replace('_', ' ')} {ns/1e6:.3f} ms")

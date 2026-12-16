@@ -14,7 +14,8 @@ typedef struct {
 
 // File builds keep a parallel table indexed by node ID. Stdin uses this
 // only if type applications need canonical names.
-typedef struct { size_t file, target; Bytes qualified; } FileNode;
+typedef struct { size_t file, target; Bytes qualified; size_t use, enclosing; } FileNode;
+typedef struct { size_t decl, first, instance; } TypeUse;
 
 typedef struct { Bytes name, result; size_t first, count; bool has_self; } Signature;
 typedef struct { Bytes name, type; bool writable; } Local;
@@ -42,12 +43,17 @@ typedef struct {
     // from that base, never node annotations or externally supplied proofs.
     bool session;
     Bytes *cached;
-    size_t reused;
+    size_t reused, header_count;
     char *root_dir;
     size_t current_file;
     ARRAY(Module) modules;
     ARRAY(FileNode) file_nodes;
     ARRAY(uint8_t *) names;
+    ARRAY(size_t) templates;
+    ARRAY(TypeUse) uses;
+    ARRAY(Bytes) arguments;
+    ARRAY(size_t) instances;
+    size_t root_capacity, cloned_nodes, copied_pattern, cached_count;
     ARRAY(SyntaxNode) nodes;
     ARRAY(size_t) children;
     ARRAY(size_t) stack;
@@ -247,24 +253,22 @@ static inline void sl_qualify(Compiler *c, size_t n, size_t owner) {
     c->file_nodes.data[n].qualified = (Bytes){name, len};
 }
 
+static void sl_error_at(Compiler *, size_t, Bytes);
+#include "instances.h"
+
 // Intern an ordered tuple of resolved names. Slop validates the application
 // and supplies its arguments bottom-up, so equal instances share a descriptor
-// across files regardless of source whitespace. The aggregate root owns the
-// last child range. Append only the representative of each distinct tuple.
+// across files regardless of source whitespace. Generic declarations may
+// appear between two Result descriptors. Keep their numbering independent.
 static inline void sl_specialize(Compiler *c, size_t n) {
     size_t root = sl_root(c), count = sl_arity(c, n);
     require(equal(sl_tag(c, n), diagnostic_text("type_apply")) && count > 1,
             "invalid application");
-    if (!c->file_nodes.len) {
-        RESERVE(c->file_nodes, c->nodes.len);
-        memset(c->file_nodes.data, 0, sizeof(FileNode) * c->nodes.len);
-        c->file_nodes.len = c->nodes.len;
-    }
-    require(n < c->file_nodes.len, "invalid application index");
+    ensure_metadata(c);
     size_t ordinal = 0;
     for (size_t i = sl_arity(c, root); i > 0; --i) {
         size_t prior = sl_child(c, root, i - 1);
-        if (!equal(sl_tag(c, prior), sl_tag(c, n))) break;
+        if (!equal(sl_tag(c, prior), sl_tag(c, n))) continue;
         ++ordinal;
         if (sl_arity(c, prior) != count) continue;
         size_t j = 0;
@@ -283,10 +287,7 @@ static inline void sl_specialize(Compiler *c, size_t n) {
     uint8_t *name = name_buffer(c, len);
     memcpy(name, key, len);
     c->file_nodes.data[n].qualified = (Bytes){name, len};
-    SyntaxNode *program = &c->nodes.data[root];
-    require(add(program->first, program->count) == c->children.len, "invalid declaration range");
-    PUSH(c->children, n);
-    ++program->count;
+    append_declaration(c, n);
 }
 
 static void select_source(const Compiler *c, size_t file) {
@@ -297,15 +298,7 @@ static void select_source(const Compiler *c, size_t file) {
 }
 
 // Turn an internal type or callee back into an unambiguous source name.
-static Bytes display_name(Compiler *c, Bytes name) {
-    if (name.len > 2 && name.data[0] == '0' && name.data[1] == 'R') {
-        size_t root = sl_root(c);
-        for (size_t i = sl_arity(c, root); i > 0; --i) {
-            size_t d = sl_child(c, root, i - 1);
-            if (!equal(sl_tag(c, d), diagnostic_text("type_apply"))) break;
-            if (equal(sl_text(c, d), name)) return sl_original(c, d);
-        }
-    }
+static Bytes display_symbol(Compiler *c, Bytes name) {
     if (!c->modules.len || !name.len || name.data[0] < '0' || name.data[0] > '9') return name;
     size_t file = 0, i = 0;
     while (i < name.len && name.data[i] >= '0' && name.data[i] <= '9') {
@@ -322,6 +315,68 @@ static Bytes display_name(Compiler *c, Bytes name) {
     text[prefix] = '.';
     memcpy(text + prefix + 1, name.data + i + 1, name.len - i - 1);
     return (Bytes){text, length};
+}
+
+// Expanding Pair[T,T] recursively can make a name exponentially larger
+// than its interned representation. Bound the text and stop walking the
+// graph as soon as the budget is exhausted.
+typedef struct { uint8_t text[2048]; size_t len; bool full; } TypeLabel;
+
+static void label_part(TypeLabel *label, Bytes text) {
+    if (label->full) return;
+    if (text.len > sizeof label->text - label->len) { label->full = true; return; }
+    if (text.len) memcpy(label->text + label->len, text.data, text.len);
+    label->len += text.len;
+}
+
+static void describe_key(Compiler *c, Bytes name, TypeLabel *label, size_t depth) {
+    if (label->full) return;
+    if (depth > 128) { label->full = true; return; }
+    bool result = name.len > 2 && name.data[0] == '0' && name.data[1] == 'R';
+    bool generic = name.len > 2 && name.data[0] == '0' && name.data[1] == 'G';
+    size_t decl = 0;
+    if (result) {
+        size_t root = sl_root(c);
+        for (size_t i = sl_arity(c, root); i > 0; --i) {
+            size_t d = sl_child(c, root, i - 1);
+            if (equal(sl_tag(c, d), diagnostic_text("type_apply")) && equal(sl_text(c, d), name)) {
+                decl = d;
+                break;
+            }
+        }
+    } else if (generic) {
+        for (size_t i = 0; i < c->instances.len; ++i) {
+            size_t d = c->instances.data[i];
+            if (equal(sl_text(c, sl_child(c, d, 0)), name)) { decl = d; break; }
+        }
+    }
+    if (!decl) { label_part(label, display_symbol(c, name)); return; }
+    Bytes base = result ? diagnostic_text("Result") : sl_text(c, sl_child(c, sl_template_of(c, decl), 0));
+    label_part(label, display_symbol(c, base));
+    label_part(label, diagnostic_text("["));
+    size_t count = result ? 2 : parameter_count(c, sl_template_of(c, decl));
+    for (size_t i = 0; i < count && !label->full; ++i) {
+        if (i) label_part(label, diagnostic_text(","));
+        Bytes t = result ? sl_text(c, sl_child(c, decl, i+1)) : sl_type_arg(c, decl, i);
+        describe_key(c, t, label, depth + 1);
+    }
+    label_part(label, diagnostic_text("]"));
+}
+
+static Bytes display_name(Compiler *c, Bytes name) {
+    if (name.len <= 2 || name.data[0] != '0' || (name.data[1] != 'G' && name.data[1] != 'R'))
+        return display_symbol(c, name);
+    TypeLabel label = {0};
+    describe_key(c, name, &label, 0);
+    // Retain a distinguishing suffix on a truncated index entry.
+    size_t len = label.full ? add(label.len, add(4, name.len)) : label.len;
+    uint8_t *dest = name_buffer(c, len);
+    memcpy(dest, label.text, label.len);
+    if (label.full) {
+        memcpy(dest + label.len, "...#", 4);
+        memcpy(dest + label.len + 4, name.data, name.len);
+    }
+    return (Bytes){dest, len};
 }
 
 static void sl_note(Compiler *c, size_t n, Bytes type) {

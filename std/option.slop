@@ -1,0 +1,24 @@
+pub type Option[T] = None | Some(T)
+pub type Transform[A,B] = fn(A)->B !{}
+
+pub fn is_some[T](option:Option[T])->Bool !{} = match option {
+  None => false,
+  Some(value) => true
+}
+
+pub fn is_none[T](option:Option[T])->Bool !{} = !is_some(option)
+
+pub fn unwrap_or[T](option:Option[T],fallback:T)->T !{} = match option {
+  None => fallback,
+  Some(value) => value
+}
+
+pub fn map[A,B](option:Option[A],f:Transform[A,B])->Option[B] !{} = match option {
+  None => None,
+  Some(value) => Some(f(value))
+}
+
+pub fn flatten[T](nested:Option[Option[T]])->Option[T] !{} = match nested {
+  None => None,
+  Some(inner) => inner
+}

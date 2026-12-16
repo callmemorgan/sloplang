@@ -10,15 +10,17 @@ from .seed import PARSER, emit_c
 from .sources import HERE, compiler_source as compiler_source
 
 
-BRIDGE = HERE / "bridge" / "v3.slop"
+BRIDGE = HERE / "bridge" / "v4.slop"
+BRIDGE_TYPES = BRIDGE.with_name("v4_types.slop")
 
 
 def bridge_source():
-    data = BRIDGE.read_bytes()
+    parts = [(path, path.read_bytes()) for path in (BRIDGE, BRIDGE_TYPES)]
     manifest = BRIDGE.with_suffix(".sha256").read_text(encoding="ascii")
-    if manifest != f"{sha256(data).hexdigest()}  {BRIDGE.relative_to(HERE.parent).as_posix()}\n":
+    if manifest != "".join(f"{sha256(data).hexdigest()}  {path.relative_to(HERE.parent).as_posix()}\n"
+                           for path, data in parts):
         raise ValueError("bootstrap bridge checksum mismatch")
-    return data.decode("utf-8")
+    return b"".join(data for _, data in parts).decode("utf-8")
 
 
 def main():

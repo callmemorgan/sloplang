@@ -25,7 +25,7 @@ fn callback_header(mut self:Compiler,d:usize)->Unit = {
 fn callback_binding(mut self:Compiler,site:usize)->Unit = {
  let n=text(site)
  let conflict=module_count()>0 && lookup(module_of(site),n,false)!=0
- need(!conflict && result_type(n)=="" && !result_case(n) && !parallel_fold(n),site,"callback parameter hides a callable name")
+ need(!conflict && result_type(n)=="" && callable_template(n)==0 && !result_case(n) && !parallel_fold(n),site,"callback parameter hides a callable name")
 }
 
 fn callback_parameter(in self:Compiler,params:usize,name:Bytes)->Bool = {
@@ -33,7 +33,11 @@ fn callback_parameter(in self:Compiler,params:usize,name:Bytes)->Bool = {
  for i in 0..arity(params) {
   let g=child(params,i)
   for j in 0..arity(g)-1 {
-   if spelling(g,j)==name && callback_id(spelling(g,arity(g)-1))!=0 then { found=true } else ()
+   if spelling(g,j)==name then {
+    let t=child(g,arity(g)-1)
+    let target=if tag(t)=="type_apply" then lookup(module_of(t),original(child(t,0)),true) else 0
+    if callback_id(text(t))!=0 || (target!=0 && tag(target)=="callback") then { found=true } else ()
+   } else ()
   }
  }
  found
@@ -61,15 +65,20 @@ fn supply_callback(mut self:Compiler,id:usize,want:Bytes)->Unit = {
  else {
   if module_count()>0 then resolve_value(site,"call") else ()
   let n=text(site)
-  let target=function_id(n)
-  let d=callback_id(want)
-  let params=child(d,1)
-  need(target!=0 && !writes_slots(target),id,"expected a named function without writable arguments")
-  need(result_type(n)==spelling(d,2) && arg_count(n)==arity(params),id,"callback signature mismatch")
-  for i in 0..arity(params) {
-   need(arg_type(n,i)==spelling(params,i),id,"callback parameter type mismatch")
+  let reason="expected a named function without writable arguments"
+  match function_id(n) {
+   None => error_at(id,reason),
+   Some(node) => {
+    let d=callback_id(want)
+    let params=child(d,1)
+    need(!writes_slots(node.raw),id,reason)
+    need(result_type(n)==spelling(d,2) && arg_count(n)==arity(params),id,"callback signature mismatch")
+    for i in 0..arity(params) {
+     need(arg_type(n,i)==spelling(params,i),id,"callback parameter type mismatch")
+    }
+    note_number(site,node.raw)
+   }
   }
-  note_number(site,target)
  }
  note(id,want)
 }

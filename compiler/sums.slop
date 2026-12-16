@@ -56,14 +56,14 @@ fn sum_header(mut self:Compiler,d:usize)->Unit = {
  for i in 1..arity(d) {
   let v=child(d,i)
   need(tag(v)=="variant" && arity(v)<=2,v,"expected a variant with at most one payload")
-  register(child(v,0),t,false)
+  if template_of(d)==0 then register(child(v,0),t,false) else ()
   if arity(v)==2 then {
    let payload=spelling(v,1)
    if wasm_mode() && host_type(payload) then unavailable(child(v,1)) else ()
    let dep=type_id(payload)
    need(scalar(payload) || resource(payload) || (dep!=0 && tag(dep)!="callback" && !owner_result(payload)),v,"unsupported union payload")
    note_number(v,dep)
-   parameter(payload)
+   if template_of(d)==0 then parameter(payload) else ()
   } else ()
  }
 }
@@ -134,7 +134,7 @@ fn emit_sum(mut self:Compiler,d:usize)->Unit = {
  write("} data; } ty_")
  write(t)
  write(";\n")
- for i in 1..(if applied then 1 else arity(d)) {
+ for i in 1..(if applied || template_of(d)!=0 then 1 else arity(d)) {
   let v=child(d,i)
   let payload=arity(v)==2
   write("SL_LOCAL ")

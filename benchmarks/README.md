@@ -2,11 +2,29 @@
 
 For the separate comparison of five command-line tools, see [Blood coverage and speed](blood/README.md). For compiler edit latency and reuse, see [native rechecks](../bootstrap/README.md#compiler-edit-sessions).
 
-## With the command-line runtime
+## Reusing a generic helper
+
+Run `python3 -m benchmarks.generics --check --extended --json` to compare [one generic optional-value type and helper](generics.py) against separate concrete definitions for one through four payloads (`usize`, `Bytes`, `u8` and `Bool`). Omit `--extended` to use the two default tokenizers. We count complete programs, definitions included, with matching formatting and call logic. Each extra concrete definition gets a one-letter suffix to keep names unique. Both compilers build all eight variants and check four inputs on every one.
+
+| Types in use | Separate definitions | Generic definition |
+| --- | ---: | ---: |
+| `usize` | 74 | 77 |
+| Add `Bytes` | 144 | 101 |
+| Add `u8` | 220 | 129 |
+| Add `Bool` | 302 | 164 |
+
+These are source tokens on `o200k_base`. Across six BPE tokenizers, generics cost 3–7 extra tokens with one type. By two types, the generic version is shorter in all six. With four types, savings range from 42.9% to 45.7%. All 16 stripped executables measured 14,536 bytes with `cc -O2 -s` on one Linux x86-64 setup. Equal file sizes for these tiny programs do not imply identical machine code, zero cost for all generics or a speedup.
+
+## With generics in the compiler
+
+- **Whole source.** On `o200k_base`, the Slop compiler grew from 31,127 tokens at `cac732a` to 37,537. The Python comparison grew from 19,095 to 24,145, and native C support grew from 59,784 to 63,077. Run `python3 -m benchmarks.tokens --against cac732a` to repeat the comparison.
+- **Editing with Focus.** Across 235 compiler functions, sending the file and returning the original body cost 559,138 tokens on `o200k_base`. Sending a focused context and returning the same body cost 88,295. Savings ranged from 84.1% to 84.3% across six encodings. This control leaves out prompt instructions, reasoning, retries and transport.
+
+## With the command-line runtime at `cac732a`
 
 We measure tokens across six BPE tokenizers. Smaller counts are better. Whole-source sizes, editing costs and language-only syntax savings are separate measures.
 
-- **Source size.** On `o200k_base` the Slop compiler grew from 11,037 tokens at `aee24da` to 31,127 with the new features. The Python comparison is 19,095 tokens and shared native C now takes 59,784. These counts exclude the apps written in Slop. The [source counter](tokens.py) includes all native headers and the compiler driver.
+- **Source size.** On `o200k_base` the Slop compiler grew from 11,037 tokens at `aee24da` to 31,127 with the new features. The Python comparison is 19,095 tokens and shared native C took 59,784. These counts exclude the apps written in Slop. The [source counter](tokens.py) includes all native headers and the compiler driver.
 - **Editing cost.** Across 205 unchanged compiler function bodies, Focus reduced combined input and output from 458,977 to 72,556 tokens on `o200k_base`. Savings ranged from 84.1% to 84.3% across six tokenizers.
 - **Language syntax.** On eight programs, `for` and `self` saved 8.1–10.4% across the six tokenizers.
 

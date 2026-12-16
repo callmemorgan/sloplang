@@ -5,16 +5,6 @@ fn shareable(in self:Compiler,t:Bytes,d:usize)->Bool =
  if scoped_type(t) then false else if resource(t) then t=="Pattern"
  else d==0 || number_of(child(d,0))==0
 
-fn function_id(in self:Compiler,name:Bytes)->usize = {
- let program=root()
- let mut result=0
- for i in 0..arity(program) {
-  let d=child(program,i)
-  if result==0 && tag(d)=="function" && spelling(d,0)==name then { result=d } else ()
- }
- result
-}
-
 fn parallel_fold(n:Bytes)->Bool =
  n=="sum_chunks" || n=="sum_files" || n=="sum_files_limited" || n=="sum_files_joined" ||
  n=="scan_tree_if" || n=="walk_files" || n=="probe_files"
@@ -29,16 +19,21 @@ fn check_worker(mut self:Compiler,visitor site:usize,filter:Bool)->Unit = {
  let target=child(visitor,0)
  if module_count()>0 then resolve_value(target,"call") else ()
  let name=text(target)
- let d=function_id(name)
  let chunks=!filter && text(site)=="sum_chunks"
  let signature=if filter then "expected predicate(T,Bytes,usize)->Bool"
   else if chunks then "expected visitor(T,Bytes,usize)->usize" else "expected visitor(T,Bytes,Bytes)->usize"
- need(d!=0 && !writes_slots(d) && result_type(name)==(if filter then "Bool" else "usize") && arg_count(name)==3 &&
-      arg_type(name,1)=="Bytes" && arg_type(name,2)==(if filter || chunks then "usize" else "Bytes"),visitor,signature)
- need(callback_id(arg_type(name,0))==0,visitor,"callback cannot be a worker context")
- // Each visitor signature has one compatible C wrapper.
- note_number(child(d,0),if filter then 2 else if chunks then 3 else 1)
- note_number(site,d)
+ match function_id(name) {
+  None => error_at(visitor,signature),
+  Some(node) => {
+   let d=node.raw
+   need(!writes_slots(d) && result_type(name)==(if filter then "Bool" else "usize") && arg_count(name)==3 &&
+        arg_type(name,1)=="Bytes" && arg_type(name,2)==(if filter || chunks then "usize" else "Bytes"),visitor,signature)
+   need(callback_id(arg_type(name,0))==0,visitor,"callback cannot be a worker context")
+   // Each visitor signature has one compatible C wrapper.
+   note_number(child(d,0),if filter then 2 else if chunks then 3 else 1)
+   note_number(site,d)
+  }
+ }
 }
 
 fn check_fold(mut self:Compiler,id:usize)->Unit = {

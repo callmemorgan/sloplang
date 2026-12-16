@@ -97,7 +97,7 @@ fn fits(digits bound:Bytes)->Bool = {
 
 // Let the other operand constrain an integer literal before defaulting to usize.
 fn check_pair(mut self:Compiler,a b:usize,want:Bytes)->Unit = {
- let reverse=want=="" && needs_context(a)
+ let reverse=want=="" && priority(a)>priority(b)
  let first=if reverse then b else a
  let second=if reverse then a else b
  check(first,want)
@@ -129,7 +129,7 @@ fn check_call(mut self:Compiler,site:CallSite)->Unit = {
  if compiler_mode() then
   need(result!="f64" && (arg_count(name)==0 || arg_type(name,0)!="f64"),id,"f64 is unavailable in compiler mode")
  else ()
- let decl=if compiler_mode() then 0 else function_id(name)
+ let decl=if compiler_mode() then None else function_id(name)
  let given=site.given
  let mut skip=0
  match call_form(arg_count(name),given) {
@@ -152,6 +152,7 @@ fn check_call(mut self:Compiler,site:CallSite)->Unit = {
   let arg=child_at(site.node,ChildIndex(i+1))
   let t=arg_type(name,i+skip)
   if mutable_arg(decl,i+skip) then check_place(arg.raw,t,name,i+1)
+  else if template_of(id)!=0 then concrete_argument(arg.raw,t,name,i+1)
   else check_as(arg.raw,t,name,i+1)
  }
  set_receiver(id,skip==1)
@@ -160,7 +161,6 @@ fn check_call(mut self:Compiler,site:CallSite)->Unit = {
 
 fn check_local(mut self:Compiler,id:usize,k:Bytes)->Unit = {
  let ty=local_type(spelling(id,0))
- if k=="variable" && ty=="" then resolve_bare(id) else ()
  if k=="variable" && ty=="" && empty_variant(spelling(id,0)) then {
   note(child(id,0),"constructor")
   note(id,result_type(spelling(id,0)))
@@ -210,6 +210,7 @@ fn check(mut self:Compiler,id:usize,want:Bytes)->Unit = check_as(id,want,"",0)
 
 fn check_as(mut self:Compiler,id:usize,want callee:Bytes,argument:usize)->Unit = {
  let k=tag(id)
+ if k=="variable" && local_type(spelling(id,0))=="" && callback_id(want)==0 then resolve_bare(id) else ()
  if callback_id(want)!=0 then supply_callback(id,want)
  else if k=="number" then {
   let byte=want=="u8"
@@ -219,10 +220,12 @@ fn check_as(mut self:Compiler,id:usize,want callee:Bytes,argument:usize)->Unit =
  } else if k=="real" && !compiler_mode() then note(id,"f64")
  else if k=="yes" || k=="no" then note(id,"Bool")
  else if k=="string" then note(id,"Bytes")
+ else if k=="variable" && local_type(spelling(id,0))=="" && callable_template(spelling(id,0))!=0 then check_generic(id,want)
  else if k=="variable" || k=="borrow_mut" || k=="index" || k=="slice" then check_local(id,k)
  else if k=="length" || k=="field" || k=="project" then check_field(id,k=="project")
  else if k=="try" then check_try(id)
  else if k=="call" && result_key(want) && result_case(original(child(id,0))) then check_constructor(id,want)
+ else if k=="call" && (tag(child(id,0))=="type_apply" || callable_template(spelling(id,0))!=0) then check_generic(id,want)
  else if k=="call" && needs_context(id) then error_at(id,"cannot infer Result type")
  else if k=="call" && callback_id(local_type(spelling(id,0)))!=0 then
   check_callback(id,callback_id(local_type(spelling(id,0))))

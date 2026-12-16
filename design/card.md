@@ -51,7 +51,26 @@ fn main()->Unit = {
 }
 ```
 
-Use `Result[usize,FileError]` with `Ok(n)` or `Err(e)`. A postfix `?` unwraps a success value or returns the same error payload. `Result[Unit,E]` accepts `Ok()` and matches `Ok` without a binding. User-defined generics and native proof contracts are unavailable.
+Use `Result[usize,FileError]` with `Ok(n)` or `Err(e)`. A postfix `?` unwraps a success value or returns the same error payload. `Result[Unit,E]` accepts `Ok()` and matches `Ok` without a binding. Proof contracts remain outside the native backend.
+
+### Generics
+
+Give a function, record, tagged union or callback one or more comma-separated type parameters.
+
+```slop
+type Option[T] = None | Some(T)
+type Pair[A,B] = {first:A,second:B}
+type Transform[A,B] = fn(A)->B !{}
+fn identity[T](x:T)->T = x
+```
+
+Slop infers arguments from the expected result, other arguments and named callback signatures. If the type is unclear, write it out with `None[usize]()` or `Pair[u8,Bytes](65,"A")`. A callback argument must be a concrete named function or a forwarded callback with compatible effects.
+
+Import the [standard helpers](../examples/generics.slop) with `use std.option.{Option,map,unwrap_or}`, `use std.pair.{Pair,swap}` or `use std.result.{map_ok,map_error,and_then}`. The compiler checks each concrete specialization. An unused generic function body can still have type errors.
+
+Use ordinary values as type arguments. Owners, views, callbacks and `Unit` cannot fill a user-defined type parameter. Built-in `Result[Unit,E]` and `Result[ByteVec,E]` keep their special handling. Trait bounds and recursive layouts are unsupported.
+
+### Effects and storage
 
 Slop has eight services, written as `!{io,fs,alloc,args,clock,state,parallel,env}`. A missing row infers effects, while `!{}` allows none. Calls count transitively. Declare `type Sink = fn(u8)->Unit !{io}` to accept a named function as a callback, provided its signature and effects fit. Stored callbacks, closures and lambda arguments are unsupported.
 

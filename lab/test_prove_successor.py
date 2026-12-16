@@ -62,6 +62,8 @@ class SuccessorProof(unittest.TestCase):
             ("locate_exits", 'k=="range_loop" then mark_successors', 'k=="loop" then mark_successors',
              "unsupported successor hook"),
             ("locate_exits", "0..arity(id)", "1..arity(id)", "unsupported successor hook"),
+            ("locate_exits", "nested,fn_id", "nested,id", "unsupported successor hook"),
+            ("inspect", "locate_exits(body,0,id)", "locate_exits(body,0,body)", "unsupported function traversal"),
             ("check_as", 'let byte=want=="u8"', 'note_number(child(id,0),1)\n let byte=want=="u8"',
              "review extra numeric annotations"),
             ("write_expr", "SL_NEXT_PROVEN($0, $1)", "SL_NEXT_PROVEN($1, $1)", "unsupported addition emitter"),

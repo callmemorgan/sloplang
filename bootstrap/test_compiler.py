@@ -618,10 +618,10 @@ int main(int argc, char **argv) {
         work = self.native_tree("upgrade")
         bridge = work / "bootstrap/bridge"
         shutil.copytree(ROOT / "bootstrap/bridge", bridge)
-        frozen = bridge / "v3.slop"
+        frozen = bridge / "v4.slop"
         previous = work / "previous.slop"
         shutil.copy(frozen, previous)
-        subprocess.run(["patch", "-s", "-R", previous], input=(bridge / "v3.patch").read_bytes(),
+        subprocess.run(["patch", "-s", "-R", previous], input=(bridge / "v4.patch").read_bytes(),
                        cwd=work, check=True, timeout=10)
         source = previous.read_bytes()
         self.assertEqual(sha256(source).hexdigest(),
@@ -692,11 +692,11 @@ int main(int argc, char **argv) {
     def test_native_upgrade_without_diagnostic_primitive(self):
         # Reproduce the de60cbf capability boundary with a compiler that
         # already handles extra unions but lacks the new prelude entry.
-        from bootstrap.compiler import BRIDGE
+        from bootstrap.compiler import BRIDGE, bridge_source
 
         work = self.native_tree("before-problem")
         shutil.copytree(BRIDGE.parent, work / "bootstrap/bridge")
-        source = b"".join(line for line in BRIDGE.read_bytes().splitlines(keepends=True)
+        source = b"".join(line for line in bridge_source().encode().splitlines(keepends=True)
                           if b',"problem")' not in line)
         previous = self.compile(source, "--compiler")
         self.assertEqual(previous.returncode, 0, previous.stderr)

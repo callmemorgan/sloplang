@@ -9,7 +9,7 @@ APPS := sgrep sfd sdu sjq sawk
 # Match bootstrap.sources.compiler_source(), including original line endings.
 FRONT := compiler/tokenizer.slop compiler/parser.slop
 SOURCES := $(FRONT) $(sort $(filter-out $(FRONT),$(wildcard compiler/*.slop)))
-BRIDGE := bootstrap/bridge/v3
+BRIDGE := bootstrap/bridge/v4
 # Read C from stdin so that stage-specific filenames cannot affect the binary.
 NATIVE = $(CC) -std=c11 $(CPPFLAGS) $(CFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - -lm -o
 
@@ -57,6 +57,7 @@ selfhost: build/compiler.slop
 	    'fn batch(mut self:Compiler)->Unit = begin_reuse()' \
 	    'fn body(in self:Compiler)->Bytes = cached(0)' \
 	    'fn constant(mut self:Compiler)->Unit = write_real(0)' \
+	    'fn templates(in self:Compiler)->usize = copied_pattern()' \
 	    | "$$compiler" --compiler > /dev/null 2> build/probe.err; then :; \
 	else \
 	    status=$$?; \
@@ -65,18 +66,23 @@ selfhost: build/compiler.slop
 	        '1:compile 240 249 unknown function'|'1:compile 288 298 unknown function'|\
 	        '1:compile 338 348 unknown function'|'1:compile 389 392 unknown function'|\
 	        '1:compile 433 444 unknown function'|'1:compile 482 488 unknown function'|\
-	        '1:compile 531 541 unknown function') ;; \
+	        '1:compile 531 541 unknown function'|'1:compile 585 599 unknown function') ;; \
 	        *) cat build/probe.err >&2; exit "$$status" ;; \
 	    esac; \
-	    echo 'Upgrading through the Slop v3 bridge.'; \
-	    if command -v sha256sum >/dev/null; then sha256sum $(BRIDGE).slop; \
-	    else shasum -a 256 $(BRIDGE).slop; fi > build/bridge.sha256; \
+	    echo 'Upgrading through the Slop v4 bridge.'; \
+	    if command -v sha256sum >/dev/null; then sha256sum $(BRIDGE).slop $(BRIDGE)_types.slop; \
+	    else shasum -a 256 $(BRIDGE).slop $(BRIDGE)_types.slop; fi > build/bridge.sha256; \
 	    cmp -s build/bridge.sha256 $(BRIDGE).sha256 || { \
 	        echo 'Bootstrap bridge checksum mismatch.' >&2; exit 1; \
 	    }; \
-	    "$$compiler" --compiler < $(BRIDGE).slop > build/bridge.c || { \
+	    cat $(BRIDGE).slop > build/headers.slop; \
+	    printf '%s\n' 'fn bridge_types(mut self:Compiler,program:usize)->Unit = need(root()==program,program,"invalid root")' >> build/headers.slop; \
+	    "$$compiler" --compiler < build/headers.slop > build/headers.c || { \
 	        echo 'Cannot build the bridge. For a compiler older than for/self, run make bootstrap.' >&2; exit 1; \
 	    }; \
+	    $(NATIVE) build/headers < build/headers.c; \
+	    cat $(BRIDGE).slop $(BRIDGE)_types.slop > build/bridge.slop; \
+	    build/headers --compiler < build/bridge.slop > build/bridge.c; \
 	    $(NATIVE) build/bridge < build/bridge.c; \
 	    compiler=build/bridge; \
 	fi; \
@@ -134,9 +140,13 @@ check: all
 	$(NATIVE) build/log_offsets < build/log_offsets.c
 	printf 'INFO\nERROR disk\nWARN ERROR\nERROR' | build/log_offsets > build/log_offsets.out
 	printf '5\n27\nerrors 2\n' | cmp - build/log_offsets.out
+	build/slopc --root . --file examples/generics.slop > build/generics.c
+	$(NATIVE) build/generics-example < build/generics.c
+	printf 'host=localhost\nport=8080\n' | build/generics-example port 80 > build/generics.out
+	printf '8080\n' | cmp - build/generics.out
 	printf 'fn add(a b:usize)->usize = a+b\n' | build/slop-outline > build/outline.out
 	printf 'add\t0\n' | cmp - build/outline.out
-	@echo 'All nine examples and the outline tool passed.'
+	@echo 'All ten examples and the outline tool passed.'
 
 # Honor the selected compiler and flags on each explicit build. Concurrent
 # builds must never expose a partial source, translation or executable.
@@ -185,6 +195,7 @@ test-repairs: all
 benchmark: test
 	$(PYTHON) -m benchmarks.tokens
 	$(PYTHON) -m benchmarks.features --check
+	$(PYTHON) -m benchmarks.generics --check
 	$(PYTHON) -m benchmarks.edits --check
 
 # The tools are normal Slop programs. Build once before benchmarking so

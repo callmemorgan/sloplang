@@ -136,7 +136,7 @@ The percentages above cover command-line tests. We test Slop's language capabili
 | Area | What works today | Current limits |
 | --- | --- | --- |
 | [Effects](../../bootstrap/test_effects.py) | Follows calls through recursion and [named callbacks](../../bootstrap/test_callbacks.py) to catch an undeclared service. Rows are inferred by default. | General handlers and effect variables are future work. |
-| [Typed errors](../../bootstrap/test_result.py) | `Result[T,E]` and `?` preserve an original error span through three functions. [A file reader](../../examples/read_sizes.slop) can report an error and continue. | No general user-defined generics. |
+| [Typed errors](../../bootstrap/test_result.py) | `Result[T,E]` and `?` preserve an original error span through three functions. [A file reader](../../examples/read_sizes.slop) can report an error and continue. | Generic ownership is still limited. User-defined generics now work for ordinary values in the [native compiler](../../bootstrap/README.md#generics). |
 | [Ownership](../../bootstrap/test_ownership.py) | `ByteVec` has one owner with checked views. [Disjoint fields](../../bootstrap/test_mut.py) can be changed together. | Shared collections still exist. Rust-level memory safety remains a goal. |
 | [Checks](../../bootstrap/README.md#runtime-checks) | Two narrow compiler optimizations can omit bounds and increment checks. Z3 jobs check models with explicit assumptions. | The rest of the compiler and generated C remain unproved. |
 | [Editing](../../bootstrap/test_file_recheck.py) | Sessions reuse unchanged functions. Tests compare the results with clean builds. | Each source is parsed again and the cache lasts one process. |

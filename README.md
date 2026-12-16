@@ -17,7 +17,7 @@ printf '53 6c 6f 70 20 f0 9f a6 95 0a\n' | ./slop run --root . examples/unhex.sl
 ./slop grep -n 'fn ' examples/reply.slop
 ```
 
-`make check` builds the first compiler if needed, rebuilds it natively and compares the last two generations of C byte for byte. It runs the outline tool and nine examples. `make check-apps` builds and tests all five tools without downloading Blood. The [hex decoder](examples/unhex.slop) above prints `Slop 🦕`. Run `./slop --help` for the launcher.
+`make check` builds the first compiler if needed, rebuilds it natively and compares the last two generations of C byte for byte. It runs the outline tool and ten examples. `make check-apps` builds and tests all five tools without downloading Blood. The [hex decoder](examples/unhex.slop) above prints `Slop 🦕`. Run `./slop --help` for the launcher.
 
 In the latest [blind test](benchmarks/blood/README.md#blind-confirmation-with-every-timed-output-checked), Slop matched 28 of 30 new workflows and ran at least 70% as fast as Blood on 25 of 30 across all three input groups. See the [comparison](benchmarks/blood/README.md#current-results-on-known-workloads) for retests, earlier misses and limits. Run `make blood-summary` with Python 3.11+ to see the saved results without installing Blood. The [language checks](benchmarks/blood/README.md#what-slop-can-do-as-a-language) cover a separate set of capabilities.
 
@@ -31,7 +31,7 @@ build/sizes examples/hello.slop missing examples/unhex.slop
 
 With no file named `missing`, [read_sizes](examples/read_sizes.slop) reports the path error, prints both valid sizes and exits with status 1. To pass arguments through `./slop run`, put `--` before them.
 
-**Upgrading from `aee24da`, `de60cbf` or `d2a9950`?** Run `make check`. It verifies and builds a [one-time bridge](bootstrap/bridge/) automatically without Python, using `sha256sum` or `shasum`. If your compiler predates `for` or `self`, run `make bootstrap` first.
+**Upgrading from `cac732a`, `aee24da`, `de60cbf` or `d2a9950`?** Run `make check`. It verifies and builds a [one-time bridge](bootstrap/bridge/) automatically without Python, using `sha256sum` or `shasum`. If your compiler predates `for` or `self`, run `make bootstrap` first.
 
 With a compatible `build/slopc`, **`make selfhost`** and the native `check`, `build` and `run` commands work without Python. A fresh checkout can also use an existing compatible binary with `make check SLOPC=/absolute/path/to/slopc`. See [how the bootstrap works](bootstrap/README.md#self-hosting) for the full sequence.
 
@@ -107,6 +107,29 @@ fn show(reply:Reply)->Unit = match reply {
 Run `make run FILE=examples/reply.slop` to see `42`, `offline` and `waiting`. Remove the `Pending` arm and the compiler rejects the incomplete match. The [type checker](compiler/sums.slop) also prevents using `n` outside the `Ok` arm.
 
 The [compiler itself](compiler/check.slop) uses this same feature. It defines `type CallForm = FullArgs | InsertSelf | BadArity` to distinguish calls that have all their arguments, might need an implicit `self`, or have the wrong argument count. After checking the signatures, types and access modes, it marks the call so the C generator follows that decision.
+
+## Reuse a definition with generics
+
+Write a type or function once and reuse it with different concrete types. Slop can infer the type from a call like `identity(42)`, or you can give it explicitly.
+
+```slop
+fn identity[T](x:T)->T = x
+
+fn main()->Unit = {
+  print_num(identity(42))
+  print_line(identity[Bytes]("hello"))
+}
+```
+
+The compiler uses generics itself. Its [function lookup](compiler/locations.slop) returns `Option[NodeId]`, so a `match` must cover both `Some(node)` for a hit and `None` for a missing function.
+
+Try reading a setting with the [generics example](examples/generics.slop).
+
+```sh
+printf 'host=local\nport=8080\n' | ./slop run --root . examples/generics.slop -- port 80
+```
+
+The example uses `Option[Pair[Bytes,Bytes]]`, `map` and `unwrap_or`. It prints `8080`, falls back to `80` when the port is missing and preserves an explicitly empty value. See the [generation card](design/card.md#generics) for syntax and [how specialization works](bootstrap/README.md#generics) for the current limits.
 
 ## Work on one function
 

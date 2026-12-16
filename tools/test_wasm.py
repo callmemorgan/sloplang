@@ -55,6 +55,9 @@ class DriverTests(unittest.TestCase):
             'fn f()->Unit !{env} = ()',
             'fn visit(n:usize,p b:Bytes)->usize = n\nfn f()->usize = sum_files(".",0,1,0,visit)',
             'fn f()->Unit !{fs} = ()', 'fn f()->Unit !{parallel} = ()',
+            'fn generic[T](v:T)->T !{parallel} = v',
+            'type Holder[T] = {item:T,handle:Input}',
+            'fn load[T](v:T)->Bytes = read_file("-")\nfn call()->Bytes = load(1)',
         ):
             with self.subTest(decl=decl):
                 source = decl + "\nfn main()->Unit = ()"
@@ -201,6 +204,14 @@ process.exitCode = wasi.start(instance)
                     self.assertNotIn("fd_read", self.imports)
                 result = self.compare(b"one two\nthree\0\xff")
                 self.assertEqual((result.returncode, result.stderr), (0, b""))
+
+    def test_generic_modules_and_callback(self):
+        self.build(ROOT / "examples/generics.slop", ROOT)
+        for data, expected in ((b"port=8080\n", b"8080\n"), (b"port=\n", b"\n"),
+                               (b"other=1\n", b"80\n")):
+            with self.subTest(data=data):
+                result = self.compare(data, "port", "80")
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
 
     def test_unhex_does_not_print_partial_results(self):
         self.build(ROOT / "examples/unhex.slop", ROOT)

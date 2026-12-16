@@ -90,7 +90,7 @@ fn operand(mut self:Compiler,id i:usize)->Unit = {
  let n=child(id,i)
  let k=tag(n)
  let t=type_of(n)
- if k=="NAME" || k=="CMP" then {
+ if k=="NAME" || k=="CMP" || k=="type_apply" then {
   let spelling=text(n)
   write(spelling)
  } else if t=="" || t=="Unit" then write_stmt(n)
@@ -154,6 +154,7 @@ fn write_expr(mut self:Compiler,id:usize)->Unit = {
  else if k=="call" && spelling(id,0)=="move" then render(id,"slop_move_vec(&$1)")
  else if k=="borrow_mut" && !compiler_mode() then write_place(id)
  else if k=="call" && type_of(child(id,0))=="result_case" then emit_constructor(id)
+ else if (k=="call" || k=="variable") && type_of(child(id,0))=="generic_case" then emit_generic_case(id)
  else if k=="call" && parallel_fold(spelling(id,0)) then emit_fold(id)
  else if type_of(id)=="f64" && real_op(k) then render(id,real_expr(id,k))
  else {

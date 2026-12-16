@@ -126,7 +126,7 @@ fn prelude(mut self:Compiler)->Unit = {
  provide("usize","Bytes,usize,u8,u8","find_control skip_range")
  provide("Bool","Pattern,Bytes,usize","regex_found")
  if compiler_mode() then {
-  provide("Bool","self in Parser,Bytes","at ahead kind last_is")
+  provide("Bool","self in Parser,Bytes","at ahead kind last_is after_brackets")
   provide("Bool","self in Parser","line_break wrapped")
   provide("Unit","self mut Parser,Bool","set_wrap")
   provide("usize","self in Parser","remaining")
@@ -160,7 +160,13 @@ fn prelude(mut self:Compiler)->Unit = {
   provide("Unit","self mut Compiler,usize","rewind_locals")
   provide("Bool","self in Compiler,Bytes","writable has_self")
   provide("Bool","self in Compiler","compiler_mode wasm_mode index_mode")
-  provide("Unit","self mut Compiler,usize","section specialize")
+  provide("Unit","self mut Compiler,usize","section specialize detach_template instantiate")
+  provide("usize","self in Compiler","generic_count copied_pattern")
+  provide("usize","self in Compiler,usize","generic_at template_of enclosing instance")
+  provide("Bytes","self in Compiler,usize,usize","type_arg")
+  provide("Unit","self mut Compiler,usize,usize","begin_types copy_pattern")
+  provide("Unit","self mut Compiler,usize,usize,Bytes","assign_type")
+  provide("Unit","self mut Compiler,usize,Bytes","rename_node")
   provide("usize","self in Compiler,usize","relative_id")
  } else ()
 }
@@ -192,7 +198,7 @@ fn register(mut self:Compiler,id:usize,result:Bytes,method:Bool)->Unit = {
  let name=text(id)
  need(!parallel_fold(name) && name!="move",id,"reserved operation")
  need(callback_id(name)==0,id,"duplicate callback type")
- need(result_type(name)=="",id,"duplicate function or primitive")
+ need(result_type(name)=="" && callable_template(name)==0 && template_type(name)==0,id,"duplicate function or primitive")
  declare(name,result,method)
 }
 
@@ -201,7 +207,7 @@ fn register(mut self:Compiler,id:usize,result:Bytes,method:Bool)->Unit = {
 fn inspect(mut self:Compiler,id:usize,header:Bool)->Unit = {
  let params=child(id,1)
  let annotated=arity(id)==5 && tag(child(id,3))=="effects"
- need((arity(id)==4 || annotated) && tag(params)=="params",id,"generics and contracts cannot be compiled by this backend")
+ need((arity(id)==4 || annotated) && tag(params)=="params",id,"contracts cannot be compiled by this backend")
  need(!annotated || !compiler_mode(),id,"effect declarations are unavailable in compiler mode")
  let result=spelling(id,2)
  if wasm_mode() && host_type(result) then unavailable(child(id,2)) else ()
@@ -237,7 +243,7 @@ fn inspect(mut self:Compiler,id:usize,header:Bool)->Unit = {
  }
  if !header then {
   let body=child(id,arity(id)-1)
-  locate_exits(body,0,result)
+  locate_exits(body,0,id)
   check_body(body,result)
   if !compiler_mode() then check_owners(body) else ()
   rewind_locals(0)
@@ -272,30 +278,38 @@ fn compile(mut self:Compiler)->Unit = {
  prelude()
  if module_count()>0 then resolve_modules() else ()
  let program=root()
- collect_instances(program)
+ separate_templates(program)
+ need(arity(program)>0,program,"missing entry point")
  let tokens=compiler_mode() && tag(child(program,0))=="tags"
  if tokens then variants(child(program,0)) else ()
- for pass in 0..2 {
-  let header=pass==0
-  for i in (if tokens then 1 else 0)..arity(program) {
-   let id=child(program,i)
-   if tag(id)=="tags" then {
-    if header then sum_header(id) else ()
-   } else if tag(id)=="record" then {
-    if header then record_header(id) else ()
-   } else if tag(id)=="callback" then {
-    if header then callback_header(id) else ()
-   } else if tag(id)=="type_apply" then {
-    if header then instance_header(id) else ()
-   } else {
-    need(tag(id)=="function",id,"unsupported declaration")
-    if header || cached(id)=="" then inspect(id,header) else ()
-   }
+ // Every new specialization registers its own header immediately, so a
+ // recursive call can refer to it before its body has been inspected.
+ for i in (if tokens then 1 else 0)..arity(program) {
+  let id=child(program,i)
+  prepare_header(id)
+  if tag(id)=="tags" then sum_header(id)
+  else if tag(id)=="record" then record_header(id)
+  else if tag(id)=="callback" then callback_header(id)
+  else {
+   need(tag(id)=="function",id,"unsupported declaration")
+   inspect(id,true)
   }
-  if header then {
-   entry_point(program)
-   begin_reuse()
-  } else ()
+ }
+ entry_point(program)
+ begin_reuse()
+ // A body can discover more instances. Process a batch at a time, without
+ // stacking several functions' local scopes. Each generation is bounded.
+ let mut first=0
+ let mut fuel=66
+ while first<arity(program) decreases fuel {
+  need(fuel>0,program,"generic specialization depth exceeded")
+  fuel=fuel-1
+  let end=arity(program)
+  for i in first..end {
+   let d=child(program,i)
+   if tag(d)=="function" && cached(d)=="" then inspect(d,false) else ()
+  }
+  first=end
  }
  if !compiler_mode() then check_effects(program) else ()
  emit_program()

@@ -1,0 +1,19 @@
+use std.option.{Transform}
+
+// Keep the other side of a result intact. A conversion is always explicit.
+pub fn map_ok[A,B,E](r:Result[A,E],f:Transform[A,B])->Result[B,E] !{} = match r {
+  Ok(value) => Ok(f(value)),
+  Err(error) => Err(error)
+}
+
+pub fn map_error[A,E,F](r:Result[A,E],f:Transform[E,F])->Result[A,F] !{} = match r {
+  Ok(value) => Ok(value),
+  Err(error) => Err(f(error))
+}
+
+pub type Step[A,B,E] = fn(A)->Result[B,E] !{}
+
+pub fn and_then[A,B,E](r:Result[A,E],step:Step[A,B,E])->Result[B,E] !{} = match r {
+  Ok(value) => step(value),
+  Err(error) => Err(error)
+}

@@ -1,0 +1,287 @@
+// Separate source templates from concrete declarations. Only concrete
+// declarations get layouts, callable signatures or C definitions.
+fn generic(in self:Compiler,d:usize)->Bool =
+ arity(d)>1 && tag(child(d,1))=="generics"
+
+// A zero position means the type name is free in this declaration.
+fn formal(in self:Compiler,d:usize,name:Bytes)->usize = {
+ let mut found=0
+ if d!=0 && generic(d) then {
+  let params=child(d,1)
+  for i in 0..arity(params) {
+   if spelling(child(params,i),0)==name then { found=i+1 } else ()
+  }
+ } else ()
+ found
+}
+
+fn template_type(in self:Compiler,name:Bytes)->usize = {
+ let mut found=0
+ for i in 0..generic_count() {
+  let d=generic_at(i)
+  if tag(d)!="function" && spelling(d,0)==name then { found=d } else ()
+ }
+ found
+}
+
+fn generic_variant(in self:Compiler,d:usize,name:Bytes)->usize = {
+ let mut found=0
+ if tag(d)=="tags" then {
+  for i in 2..arity(d) {
+   if spelling(child(d,i),0)==name then { found=i-1 } else ()
+  }
+ } else ()
+ found
+}
+
+fn callable_template(in self:Compiler,name:Bytes)->usize = {
+ let mut found=0
+ for i in 0..generic_count() {
+  let d=generic_at(i)
+  if (tag(d)=="tags" && generic_variant(d,name)!=0) ||
+     ((tag(d)=="function" || tag(d)=="record") && spelling(d,0)==name) then { found=d } else ()
+ }
+ found
+}
+
+// Resolve the complete interface even for templates without a use. A body
+// is checked for each requested substitution, never emitted untyped.
+fn validate_pattern(mut self:Compiler,d n:usize,unit callback:Bool)->Unit = {
+ if tag(n)=="type_apply" then {
+  let name=spelling(n,0)
+  let target=template_type(name)
+  let builtin=name=="Result"
+  need(formal(d,name)==0,n,"cannot apply a type parameter")
+  need(builtin || target!=0,n,"expected a generic type")
+  need(!builtin || !compiler_mode(),n,"Result is unavailable in compiler mode")
+  need(callback || builtin || tag(target)!="callback",n,"callback type requires a parameter")
+  need(arity(n)==1+(if builtin then 2 else arity(child(target,1))),n,"wrong number of type arguments")
+  for i in 1..arity(n) {
+   validate_pattern(d,child(n,i),builtin && i==1,false)
+  }
+ } else {
+  let name=text(n)
+  if wasm_mode() && host_type(name) then unavailable(n) else ()
+  need(formal(d,name)!=0 || (unit && name=="Unit") || value_type(name) || (callback && callback_id(name)!=0),n,"unknown or unsupported generic type")
+ }
+}
+
+fn validate_template(mut self:Compiler,d:usize)->Unit = {
+ let name=spelling(d,0)
+ let k=tag(d)
+ let params=child(d,1)
+ need(k=="tags" || k=="record" || k=="function" || (k=="callback" && !compiler_mode()),d,"unsupported generic declaration")
+ need(nominal_name(name) && !parallel_fold(name) && name!="move" && name!="main" &&
+      (k=="function" || original(child(d,0))!="Result"),d,"reserved generic name")
+ need(result_type(name)=="" && type_id(name)==0,d,"duplicate generic name")
+ if compiler_mode() then need(name!="compile" && name!="parse" && name!="next_token",d,"generic entry point") else ()
+ for i in 0..generic_count() {
+  let other=generic_at(i)
+  if other!=d then {
+   need(name!=spelling(other,0) && generic_variant(other,name)==0,d,"duplicate generic name")
+  } else ()
+ }
+ for i in 0..arity(params) {
+  let p=child(params,i)
+  let key=spelling(p,0)
+  need(arity(p)==1,p,"generic constraints are unavailable")
+  need(nominal_name(key) && key!="Result",p,"reserved type parameter")
+  need(formal(d,key)==i+1,p,"duplicate type parameter")
+ }
+ if k=="function" then {
+  let groups=child(d,2)
+  need(arity(d)==5 || (arity(d)==6 && tag(child(d,4))=="effects" && !compiler_mode()),d,"unsupported generic function declaration")
+  if arity(d)==6 then {
+   register_effects(child(d,4))
+   if wasm_mode() then check_wasm(child(d,4)) else ()
+  } else ()
+  let base=local_count()
+  for i in 0..arity(groups) {
+   let g=child(groups,i)
+   let mode=tag(g)
+   let ref=child(g,arity(g)-1)
+   validate_pattern(d,ref,false,mode=="values")
+   if mode=="exclusive" && !compiler_mode() then {
+    need(!resource(text(ref)),ref,"unsupported writable parameter type")
+    need(spelling(d,3)=="Unit",g,"a writable parameter requires a Unit result")
+    if arity(d)==6 then need(has_effect(number_of(child(d,4)),32),g,"missing effect state") else ()
+   } else need(mode=="values" || (mode=="borrowed" && text(ref)=="u8"),g,"unsupported parameter type or mode")
+   for j in 0..arity(g)-1 { bind(child(g,j),"_",false,i==0 && j==0) }
+  }
+  rewind_locals(base)
+  validate_pattern(d,child(d,3),true,false)
+ } else if k=="callback" then {
+  let args=child(d,2)
+  for i in 0..arity(args) { validate_pattern(d,child(args,i),false,false) }
+  validate_pattern(d,child(d,3),true,false)
+  register_effects(child(d,4))
+  if wasm_mode() then check_wasm(child(d,4)) else ()
+ } else {
+  for i in 2..arity(d) {
+   let item=child(d,i)
+   let key=spelling(item,0)
+   if k=="tags" then {
+    need(tag(item)=="variant" && arity(item)<=2,item,"expected a variant with at most one payload")
+    need(nominal_name(key) && !parallel_fold(key) && key!="move" && key!="main",item,"reserved constructor")
+    need(callable_template(key)==d && result_type(key)=="" && type_id(key)==0,item,"duplicate constructor")
+   } else need(tag(item)=="field_decl" && arity(item)==2,item,"expected a plain record field")
+   for j in 2..i { need(spelling(child(d,j),0)!=key,item,"duplicate generic member") }
+   if arity(item)==2 then validate_pattern(d,child(item,1),false,false) else ()
+  }
+ }
+}
+
+fn separate_templates(mut self:Compiler,program:usize)->Unit = {
+ let count=arity(program)
+ for step in 0..count {
+  let i=count-1-step
+  if generic(child(program,i)) then detach_template(i) else ()
+ }
+ for i in 0..generic_count() { validate_template(generic_at(i)) }
+ validate_layouts()
+}
+
+// Never admit a loan, an owner, a callback or a compiler-private handle as
+// a generic argument. Their storage rules require dedicated operations.
+fn bind_type(mut self:Compiler,site i:usize,t:Bytes,source:usize)->Unit = {
+ if wasm_mode() && host_type(t) then unavailable(source) else ()
+ need(value_type(t) && (!compiler_mode() || (t!="Token" && t!="Mark")),source,"expected an ordinary value type")
+ let prior=type_arg(site,i)
+ if prior!="" && prior!=t then
+  report(source_span(NodeId(source)),"type_mismatch","conflicting type arguments",prior,t,"",0)
+ else assign_type(site,i,t)
+}
+
+fn complete_instance(mut self:Compiler,site:usize)->Unit = {
+ let d=template_of(site)
+ for i in 0..arity(child(d,1)) {
+  if type_arg(site,i)=="" then
+   report(source_span(NodeId(site)),"generic_inference","cannot infer type argument",spelling(child(child(d,1),i),0),"",spelling(d,0),0)
+  else ()
+ }
+ let before=arity(root())
+ instantiate(site)
+ if before!=arity(root()) then {
+  let copy=instance(site)
+  prepare_header(copy)
+  if tag(copy)=="function" then inspect(copy,true)
+  else if tag(copy)=="record" then record_header(copy)
+  else if tag(copy)=="callback" then callback_header(copy)
+  else sum_header(copy)
+ } else ()
+}
+
+// Substitute only in type positions. Module resolution has already
+// distinguished the template's private names from the caller's names.
+fn concrete_type(mut self:Compiler,n:usize)->Unit = {
+ if tag(n)=="type_apply" then {
+  let scope=enclosing(n)
+  if scope!=0 then need(formal(template_of(scope),spelling(n,0))==0,n,"cannot apply a type parameter") else ()
+  if spelling(n,0)=="Result" then {
+   need(!compiler_mode(),n,"applied types are unavailable in compiler mode")
+   need(arity(n)==3,n,"expected Result[T,E]")
+   for i in 1..3 { concrete_type(child(n,i)) }
+   let before=arity(root())
+   specialize(n)
+   if arity(root())!=before then instance_header(n) else ()
+  } else {
+   let d=template_type(spelling(n,0))
+   need(d!=0,n,"expected a generic type")
+   begin_types(n,d)
+   explicit_types(n,n)
+   complete_instance(n)
+   rename_node(n,spelling(instance(n),0))
+  }
+ } else {
+  let frame=enclosing(n)
+  if frame!=0 then {
+   let key=formal(template_of(frame),text(n))
+   if key!=0 then rename_node(n,type_arg(frame,key-1)) else ()
+  } else ()
+ }
+}
+
+fn explicit_types(mut self:Compiler,site list_id:usize)->Unit = {
+ let d=template_of(site)
+ need(arity(list_id)==arity(child(d,1))+1,list_id,"wrong number of type arguments")
+ for i in 1..arity(list_id) {
+  let arg=child(list_id,i)
+  concrete_type(arg)
+  bind_type(site,i-1,text(arg),arg)
+ }
+}
+
+fn prepare_header(mut self:Compiler,d:usize)->Unit = {
+ let k=tag(d)
+ if k=="function" || k=="callback" then {
+  let params=child(d,1)
+  for i in 0..arity(params) {
+   let g=child(params,i)
+   concrete_type(if k=="callback" then g else child(g,arity(g)-1))
+  }
+  concrete_type(child(d,2))
+ } else {
+  for i in 1..arity(d) {
+   let item=child(d,i)
+   if (tag(item)=="field_decl" || tag(item)=="variant") && arity(item)==2 then
+    concrete_type(child(item,1)) else ()
+  }
+ }
+}
+
+// Validate by-value layouts even if no code needs a particular template.
+// Mark only parameters that occupy storage. For example, an empty Tag[T]
+// creates no dependency on T. Visit the dependency's layout first.
+fn layout_ready(in self:Compiler,n:usize)->Bool = {
+ let mut ready=true
+ if tag(n)=="type_apply" then {
+  let d=template_type(spelling(n,0))
+  ready=d==0 || number_of(d)!=0
+  for i in 1..arity(n) {
+   if ready && (d==0 || number_of(child(child(d,1),i-1))!=0) then {
+    ready=layout_ready(child(n,i))
+   } else ()
+  }
+ } else ()
+ ready
+}
+
+fn mark_storage(mut self:Compiler,d n:usize)->Unit = {
+ if tag(n)=="type_apply" then {
+  let target=template_type(spelling(n,0))
+  for i in 1..arity(n) {
+   if target==0 || number_of(child(child(target,1),i-1))!=0 then mark_storage(d,child(n,i)) else ()
+  }
+ } else {
+  let key=formal(d,text(n))
+  if key!=0 then note_number(child(child(d,1),key-1),1) else ()
+ }
+}
+
+fn validate_layouts(mut self:Compiler)->Unit = {
+ let mut left=generic_count()
+ while left>0 decreases left {
+  let before=left
+  let mut pending=0
+  for i in 0..generic_count() {
+   let d=generic_at(i)
+   if number_of(d)==0 then {
+    let mut ready=true
+    if tag(d)=="tags" || tag(d)=="record" then {
+     for j in 2..arity(d) {
+      let item=child(d,j)
+      if arity(item)==2 then {
+       let ref=child(item,1)
+       if layout_ready(ref) then mark_storage(d,ref) else { ready=false }
+      } else ()
+     }
+    } else ()
+    if ready then {
+     note_number(d,1)
+     left=left-1
+    } else { pending=d }
+   } else ()
+  }
+  if left==before then error_at(pending,"recursive generic layout") else ()
+ }
+}

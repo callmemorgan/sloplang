@@ -1,0 +1,34 @@
+use std.option.{Option,map,unwrap_or}
+use std.pair.{Pair}
+
+fn entry(line:Bytes)->Option[Pair[Bytes,Bytes]] !{} = {
+  let equal = find_bytes(line,0,"=")
+  if equal==line.len then None else Some(Pair(line[0..equal],line[equal+1..line.len]))
+}
+
+// The first matching key wins, even when its value is empty.
+fn lookup(src key:Bytes)->Option[Pair[Bytes,Bytes]] !{} = {
+  let mut i = 0
+  while i<src.len decreases src.len-i {
+    let end = find_any(src,i,"\r\n")
+    let item = entry(src[i..end])
+    match item {
+      Some(pair) => if pair.first==key then { return item } else (),
+      None => ()
+    }
+    i = if end<src.len then end+1 else end
+  }
+  None
+}
+
+fn value(pair:Pair[Bytes,Bytes])->Bytes !{} = pair.second
+
+fn main(in src:[u8])->usize !{io,args,alloc} = {
+  if argc()!=2 then {
+    err_line("usage: generics KEY DEFAULT < settings")
+    return 2
+  } else ()
+  let item = lookup(src,arg(0))
+  print_line(unwrap_or(map(item,value),arg(1)))
+  0
+}

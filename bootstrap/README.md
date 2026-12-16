@@ -4,11 +4,11 @@
 
 The [compiler](../compiler/) runs the same passes for normal programs and for itself. Passing `--compiler` enables the runtime primitives for working with tokens, syntax trees, symbols and output buffers. It selects the compiler entry points instead of the usual program's `main`. Use this mode for the trusted compiler sources.
 
-On a fresh tree, [Python and Lark](compiler.py) translate a [pinned intermediate compiler](bridge/v3.slop) to C. The bridge understands tagged unions, records and `pub`. It declares the runtime helpers used by today's compiler and stays within the [seed grammar](seed.lark).
+On a fresh tree, [Python and Lark](compiler.py) translate the [two pinned bridge sources](bridge/README.md) together to C. The bridge understands tagged unions, records, `pub` and the one specialization that the compiler uses to look up functions. It declares the runtime helpers used by today's compiler and stays within the [seed grammar](seed.lark).
 
 The Makefile runs `python3 -m bootstrap.compiler --headers` and compiles the result with `-Ibootstrap -pthread`, linking with `-lm`. Omit `--headers` to get a self-contained C file. Both builds must produce identical C for the live compiler.
 
-An existing compiler gets a tiny test program first. Only the known failures on a record declaration or missing compiler primitives in that probe trigger the [v3 bridge](bridge/README.md). The build checks the source digest with `sha256sum` or `shasum` and builds the bridge without Python. A current compiler takes the direct native path. Errors in the live source fail the build.
+An existing compiler gets a tiny test program first. Only the known failures on a record declaration or missing compiler primitives in that probe trigger the [v4 bridge](bridge/README.md). The build checks the source digest with `sha256sum` or `shasum` and builds the bridge without Python. A current compiler takes the direct native path. Errors in the live source fail the build.
 
 The native rebuild has three steps.
 
@@ -16,11 +16,11 @@ The native rebuild has three steps.
 2. The candidate emits `build/stage2.c`. Once compiled, that version emits `build/stage3.c` from the same input.
 3. The build compares those C files byte for byte, compiles the third stage and installs it as `build/slopc`. It also reports whether the native binaries match. Binary identity can depend on the toolchain.
 
-From the repo root on Linux, run `make check` to seed if needed, rebuild natively and exercise nine example programs and the outline tool. `make selfhost` requires an existing compiler and never uses Python. To start with a compatible compiler on a fresh tree use `make check SLOPC=/absolute/path/to/slopc`. For a binary from before `self` and `for`, run `make bootstrap` once to upgrade from Python. `make test` includes the Python tests.
+From the repo root on Linux, run `make check` to seed if needed, rebuild natively and exercise ten example programs and the outline tool. `make selfhost` requires an existing compiler and never uses Python. To start with a compatible compiler on a fresh tree use `make check SLOPC=/absolute/path/to/slopc`. For a binary from before `self` and `for`, run `make bootstrap` once to upgrade from Python. `make test` includes the Python tests.
 
 The [regression tests](test_compiler.py) change the tokenizer and C generator in temporary copies and check that the rebuilt compiler picks up each change. They also check evaluation order, invalid inputs, arithmetic failures and the runtime signatures. With `patch` installed, the suite reconstructs the previous compiler source and tests the native upgrade, including a damaged bridge and a failed rebuild.
 
-Across eleven runs spanning earlier checkpoints and the current compiler, Slop rebuilt without Python and matched the clean build's final C output and native binary on the test machine. ARM64 and 64-bit RISC-V smoke tests used static musl cross-builds with Zig under QEMU user-mode emulation. On both targets, Slop regenerated its own C identically, the nine examples and outline passed, and a smoke test for each of the five CLI apps passed. Speed measurements apply only to native Linux x86-64.
+In the earlier `cac732a` campaign, across eleven runs spanning several checkpoints, Slop rebuilt without Python and matched the clean build's final C output and native binary on the test machine. ARM64 and 64-bit RISC-V smoke tests used static musl cross-builds with Zig under QEMU user-mode emulation. On both targets, Slop regenerated its own C identically, the nine examples and outline passed, and a smoke test for each of the five CLI apps passed. Speed measurements apply only to native Linux x86-64.
 
 ## Standard input
 
@@ -86,7 +86,7 @@ Use `--file PATH --overlay-stdin` to check a replacement for an existing entry f
 
 ## Compiler boundary
 
-The Slop compiler reads a UTF-8 source unit from stdin or a program via `--file`, and writes C11 on stdout. Compile the result with `-Ibootstrap` for the runtime headers. Source errors go to stderr with zero-based byte ranges and produce no partial C. The code generator accepts a smaller subset than the parser. Generic functions and proof contracts remain outside the native backend.
+The Slop compiler reads a UTF-8 source unit from stdin or a program via `--file`, and writes C11 on stdout. Compile the result with `-Ibootstrap` for the runtime headers. Source errors go to stderr with zero-based byte ranges and produce no partial C. The code generator accepts a smaller subset than the parser. Proof contracts remain outside the native backend.
 
 [Records](../compiler/records.slop) are distinct by declaration. The compiler emits them as C value structs, placing each definition after the types of its fields. It rejects recursive layouts and uses a conservative host-size limit to catch oversized layouts. Target layout and available stack space still matter when using large records.
 
@@ -115,9 +115,19 @@ In ordinary Slop programs, `1.25`, `5e-3` and `-0.0` have binary64 type `f64`. R
 
 Run `./slop wasm tools/outline.slop --root . -o build/outline.wasm` with Python and Zig on PATH, or set `ZIG` to the executable path. The [wrapper](../tools/wasm.py) builds a `wasm32-wasi` command for a WASI Preview 1 runtime with 32-bit `usize`. Unsupported services, including host files, parallel traversal, PCRE2, decompression and `stdin_is_pipe`, fail in Slop before linking.
 
+## Generics
+
+[Generic records, tagged unions, functions and callback types](../design/card.md#generics) specialize on demand. The [parser](../compiler/parser.slop) reads `name[types](args)` as a typed call while `src[i]` stays an index. A call can also omit its type arguments. The [inference pass](../compiler/inference.slop) uses the expected result, other arguments and named callback signatures. It never inserts implicit casts. Use explicit arguments when local clues are insufficient.
+
+The compiler validates template interfaces up front. It parses unused bodies, which can still contain type errors. Each combination of a resolved declaration and an ordered list of concrete types gets one [fresh syntax tree](instances.h) with the original source locations. The [Slop compiler](../compiler/generics.slop) applies the usual checks for concrete layouts, moves, calls and effects before emitting C. A recursive call at the same types reuses the instance. Each generic callback becomes a concrete function pointer type. Passing a closure or a generic function directly as a callback is unsupported.
+
+Layouts must be finite. The compiler limits chains of new instances to 64 levels and caps distinct user specializations at 4,096 per compilation. It also limits cloned nodes and type argument slots to 1,048,576 each. Specialization can increase build time and binary size. The [generic benchmark](../benchmarks/generics.py) compares a small example with separate definitions.
+
+In `--compiler` mode, [function lookup](../compiler/locations.slop) uses `Option[NodeId]`, with its own declaration in the combined compiler source. Callback types and the built-in `Result` remain ordinary-program features.
+
 ## Compiler edit sessions
 
-`build/slopc --tree` parses stdin and emits each child before its parent, without type checking. Discard the stream if parsing fails. `--spans` returns declaration boundaries that [Focus](../tools/focus.py) uses to isolate body edits. `--index` reports function spans, C byte intervals and effective service labels, which are `null` in compiler mode. JSON errors can show a bounded `via` path through calls.
+`build/slopc --tree` parses stdin and emits each child before its parent, without type checking. Discard the stream if parsing fails. `--spans` returns declaration boundaries that [Focus](../tools/focus.py) uses to isolate body edits. `--index` reports function spans, C byte intervals and effective service labels, which are `null` in compiler mode. Each emitted generic function repeats the template’s original source span with a distinct C interval and a readable `specialization`. Unused generic functions have no row. JSON errors can show a bounded `via` path through calls, including type arguments.
 
 [Impact](../tools/impact.py) traces syntactic dependencies and can replay an identical successful edit. [Recheck](../tools/recheck.py) tests new edits against a fixed source snapshot.
 
@@ -129,11 +139,11 @@ We [compared 205 compiler edits and 54 entry-file edits](../benchmarks/recheck.j
 
 Use `build/slopc --compiler --session` for trusted compiler sources, or `build/slopc --session --file examples/first_line.slop --root . --overlay-stdin` for a regular program. Each request sends a decimal byte count, a newline and the full replacement source bytes. Imported files are read from disk again on every request.
 
-On success, the compiler returns a JSON line with `bytes`, `reused` and `checked`, followed by that many C bytes. On a source error, it prints a single JSON diagnostic to stdout and leaves the baseline unchanged.
+On success, the compiler returns a JSON line with `bytes`, `reused` and `checked`, followed by that many C bytes. The counts refer to emitted functions. If any are generic specializations, the header also includes their count in `specializations`. Edits can change the total. On a source error, it prints a single JSON diagnostic to stdout and leaves the baseline unchanged.
 
 The first valid input sets the baseline for that process. Each edit is independent, with no persistent cache. Every request parses the whole program, resolves headers again and rebuilds global effect information for ordinary programs.
 
-[Reuse](recheck.h) requires the same declarations in the same order with matching signatures, visibility and parse structure. Changed imports or interfaces disable reuse. To reuse a function's previous C, its body and parse tree must match too. Functions that supply extra information to global checks, such as callback providers, worker registrations and contextual `Result` constructors, can also require fresh checks. This is a conservative optimization with no general proof of compiler correctness.
+[Reuse](recheck.h) requires the same declarations in the same order with matching signatures, visibility and parse structure. Changed imports or interfaces disable reuse. To reuse a function's previous C, its body and parse tree must match too. Functions that supply extra information to global checks, such as callback providers, worker registrations, generic calls and contextual `Result` constructors, can also require fresh checks. This is a conservative optimization with no general proof of compiler correctness.
 
 ## Inspect individual passes
 

@@ -1,0 +1,3 @@
+pub type Pair[A,B] = {first:A,second:B}
+
+pub fn swap[A,B](pair:Pair[A,B])->Pair[B,A] !{} = Pair(pair.second,pair.first)

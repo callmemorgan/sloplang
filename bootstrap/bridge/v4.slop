@@ -634,7 +634,7 @@ fn prelude(mut self:Compiler)->Unit = {
  provide("usize","Bytes","utf8_error")
  provide("Unit","Bytes,usize","report_error")
  if compiler_mode() then {
-  provide("Bool","self in Parser,Bytes","at ahead kind last_is")
+  provide("Bool","self in Parser,Bytes","at ahead kind last_is after_brackets")
   provide("Bool","self in Parser","line_break wrapped")
   provide("Unit","self mut Parser,Bool","set_wrap")
   provide("usize","self in Parser","remaining")
@@ -668,7 +668,13 @@ fn prelude(mut self:Compiler)->Unit = {
   provide("Unit","self mut Compiler,usize","rewind_locals")
   provide("Bool","self in Compiler,Bytes","writable has_self")
   provide("Bool","self in Compiler","compiler_mode wasm_mode index_mode")
-  provide("Unit","self mut Compiler,usize","section specialize")
+  provide("Unit","self mut Compiler,usize","section specialize detach_template instantiate")
+  provide("usize","self in Compiler","generic_count copied_pattern")
+  provide("usize","self in Compiler,usize","generic_at template_of enclosing instance")
+  provide("Bytes","self in Compiler,usize,usize","type_arg")
+  provide("Unit","self mut Compiler,usize,usize","begin_types copy_pattern")
+  provide("Unit","self mut Compiler,usize,usize,Bytes","assign_type")
+  provide("Unit","self mut Compiler,usize,Bytes","rename_node")
   provide("usize","self in Compiler,usize","relative_id")
  } else ()
 }
@@ -763,6 +769,7 @@ fn entry_point(mut self:Compiler,id:usize)->Unit = if compiler_mode() then {
 fn compile(mut self:Compiler)->Unit = {
  prelude()
  let program=root()
+ bridge_types(program)
  let tokens=compiler_mode() && tag(child(program,0))=="tags"
  if tokens then variants(child(program,0)) else ()
  for pass in 0..2 {
@@ -1068,11 +1075,7 @@ fn emit_program(mut self:Compiler)->Unit = {
  } else ()
  write("#define SL_BYTES(s) ((Bytes){(const uint8_t *)(s), sizeof(s)-1})\n")
  let file=root()
- for i in (if compiler then 1 else 0)..arity(file) {
-  let id=child(file,i)
-  if tag(id)=="tags" then emit_sum(id) else ()
- }
- emit_records(file)
+ emit_layouts(file)
  functions(true)
  functions(false)
  if compiler then write("#include \"compile_driver.c\"\n")
@@ -1150,12 +1153,13 @@ fn emit_record(mut self:Compiler,d:usize)->Unit = {
  write("}; }\n")
 }
 
-fn ready_record(in self:Compiler,d:usize)->Bool = {
+fn ready_layout(in self:Compiler,d:usize)->Bool = {
  let mut ready=true
  for i in 1..arity(d) {
-  let dependency=type_id(spelling(child(d,i),1))
-  if dependency!=0 && tag(dependency)=="record" && type_of(dependency)=="" then {
-   ready=false
+  let item=child(d,i)
+  if arity(item)==2 then {
+   let dep=type_id(spelling(item,1))
+   if dep!=0 && type_of(dep)=="" then { ready=false } else ()
   } else ()
  }
  ready
@@ -1163,19 +1167,20 @@ fn ready_record(in self:Compiler,d:usize)->Bool = {
 
 // Emit a type only after all its by-value fields have complete layouts.
 // If a pass cannot make progress the remaining graph contains a cycle.
-fn emit_records(mut self:Compiler,file:usize)->Unit = {
+fn emit_layouts(mut self:Compiler,file:usize)->Unit = {
  let mut left=0
- for i in 0..arity(file) {
-  if tag(child(file,i))=="record" then { left=left+1 } else ()
+ let start=if compiler_mode() then 1 else 0
+ for i in start..arity(file) {
+  if tag(child(file,i))!="function" then { left=left+1 } else ()
  }
  while left>0 decreases left {
   let before=left
   let mut blocked=file
-  for i in 0..arity(file) {
+  for i in start..arity(file) {
    let d=child(file,i)
-   if tag(d)=="record" && type_of(d)=="" then {
-    if ready_record(d) then {
-     emit_record(d)
+   if tag(d)!="function" && type_of(d)=="" then {
+    if ready_layout(d) then {
+     if tag(d)=="record" then emit_record(d) else emit_sum(d)
      note(d,"emitted")
      left=left-1
     } else { blocked=d }
@@ -1227,7 +1232,7 @@ fn sum_header(mut self:Compiler,d:usize)->Unit = {
   register(child(v,0),t,false)
   if arity(v)==2 then {
    let payload=spelling(v,1)
-   need(scalar(payload),v,"expected a scalar payload")
+   need(scalar(payload) || type_id(payload)!=0,v,"expected a value payload")
    parameter(payload)
   } else ()
  }

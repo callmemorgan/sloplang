@@ -1,6 +1,6 @@
 // A match arm can produce Unit inside a value-returning function. Resolve
 // exits against the enclosing function and loop, independent of arm types.
-fn locate_exits(mut self:Compiler,id loop_id:usize,result:Bytes)->Unit = {
+fn locate_exits(mut self:Compiler,id loop_id fn_id:usize)->Unit = {
  let k=tag(id)
  if k=="break" || k=="continue" then {
   need(!compiler_mode(),id,"loop jumps are unavailable in compiler mode")
@@ -12,14 +12,14 @@ fn locate_exits(mut self:Compiler,id loop_id:usize,result:Bytes)->Unit = {
  } else {
   if k=="try" then {
    need(!compiler_mode(),id,"? is unavailable in compiler mode")
-   note(id,result)
+   note_number(id,fn_id)
   } else if k=="return" then {
    need(!compiler_mode(),id,"early return is unavailable in compiler mode")
-   note(id,result)
+   note(id,spelling(fn_id,2))
   } else ()
   if k=="range_loop" then mark_successors(id) else ()
   let nested=if k=="range_loop" || k=="loop" then id else loop_id
-  for i in 0..arity(id) { locate_exits(child(id,i),nested,result) }
+  for i in 0..arity(id) { locate_exits(child(id,i),nested,fn_id) }
  }
 }
 

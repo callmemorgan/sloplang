@@ -1,0 +1,42 @@
+// The bridge accepts a single specialization per tagged union. It needs
+// only nominal payloads and one parameter. The live compiler handles the
+// general case, including inference, distinct instances and functions.
+fn apply_types(mut self:Compiler,n:usize)->Unit = {
+ if tag(n)=="type_apply" then {
+  need(arity(n)==2,n,"bridge expects one type argument")
+  let mut target=0
+  for i in 0..generic_count() {
+   let d=generic_at(i)
+   if spelling(d,0)==spelling(n,0) then { target=d } else ()
+  }
+  need(target!=0,n,"unknown bridge type")
+  begin_types(n,target)
+  assign_type(n,0,spelling(n,1))
+  let before=arity(root())
+  instantiate(n)
+  let copy=instance(n)
+  if arity(root())!=before then {
+   let key=spelling(child(child(target,1),0),0)
+   for j in 1..arity(copy) {
+    let v=child(copy,j)
+    if arity(v)==2 && spelling(v,1)==key then rename_node(child(v,1),type_arg(copy,0)) else ()
+   }
+  } else ()
+  rename_node(n,spelling(copy,0))
+ } else {
+  for i in 0..arity(n) { apply_types(child(n,i)) }
+ }
+}
+
+fn bridge_types(mut self:Compiler,program:usize)->Unit = {
+ let total=arity(program)
+ for step in 0..total {
+  let i=total-1-step
+  let d=child(program,i)
+  if arity(d)>1 && tag(child(d,1))=="generics" then {
+   need(tag(d)=="tags" && arity(child(d,1))==1,d,"unsupported bridge template")
+   detach_template(i)
+  } else ()
+ }
+ apply_types(program)
+}

@@ -10,3 +10,16 @@ fn source_span(in self:Compiler,node:NodeId)->Span =
 
 fn report(mut self:Compiler,span:Span,code message expected actual callee:Bytes,argument:usize)->Unit =
  problem(span.file.raw,span.start.raw,span.end.raw,code,message,expected,actual,callee,argument)
+
+// All lookups use an explicit absence case. Only the annotation table
+// encodes a builtin or constructor as a zero call edge.
+type Option[T] = None | Some(T)
+
+fn function_id(in self:Compiler,name:Bytes)->Option[NodeId] = {
+ let program=root()
+ let mut i=0
+ while i<arity(program) && (tag(child(program,i))!="function" || spelling(child(program,i),0)!=name) decreases arity(program)-i {
+  i=i+1
+ }
+ if i==arity(program) then None else Some(NodeId(child(program,i)))
+}
