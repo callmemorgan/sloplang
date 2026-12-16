@@ -13,7 +13,7 @@ pub fn is_saved(t:Listing)->Bool !{} = match t {
 }
 
 fn intern(labels:WordMap,value:Bytes)->usize = {
-  if !map_has(labels,value) then map_put(labels,value,map_len(labels)) else ()
+  if !map_has(labels,value) { map_put(labels,value,map_len(labels)) }
   map_get(labels,value)
 }
 
@@ -31,9 +31,9 @@ pub fn record_entry(a:Archive,parent:usize,kind:EntryKind,name:Bytes)->Unit = {
 // The JSON reader has already bounded the nesting depth.
 fn saved_path(a:Archive,i:usize)->Bytes !{alloc,state} = {
   let id=word_get(a.paths,i)
-  if id!=0 then { return map_key(a.labels,id-1) } else ()
+  if id!=0 { return map_key(a.labels,id-1) }
   let name=map_key(a.labels,word_get(a.names,i))
-  if i==0 then { return name } else ()
+  if i==0 { return name }
   let dir=saved_path(a,word_get(a.parents,i))
   let tail=if dir[dir.len-1]==47 then name else join_bytes("/",name)
   let path=join_bytes(dir,tail)

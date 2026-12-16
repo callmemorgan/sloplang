@@ -20,10 +20,10 @@ pub fn begin_input(s:State,first:usize)->Unit = word_set(s.cursor.meta,0,first)
 
 fn io_failure(s:State)->Unit = {
  let path=filename(s)
- if path.len!=0 then {
+ if path.len!=0 {
   err_bytes(path)
   err_bytes(": ")
- } else ()
+ }
  err_line(error_text(input_error(s.cursor.handle)))
  fail(s.g.p,"input failed")
 }
@@ -31,25 +31,25 @@ fn io_failure(s:State)->Unit = {
 fn advance(s:State)->Bool = {
  let c=s.cursor
  let m=c.meta
- if word_get(m,1)==1 then { return true } else ()
- if word_get(m,1)==2 then { return false } else ()
+ if word_get(m,1)==1 { return true }
+ if word_get(m,1)==2 { return false }
  let mut i=word_get(m,0)
  while i<=argc() decreases argc()+1-i {
   let implicit=i==argc()
-  if implicit && word_get(m,2)!=0 then { break } else ()
+  if implicit && word_get(m,2)!=0 { break }
   let name=if implicit then "-" else arg(i)
   i=i+1
   word_set(m,0,i)
-  if apply_assignment(s,name) then { continue } else ()
+  if apply_assignment(s,name) { continue }
   word_set(m,1,1)
   word_set(m,2,word_get(m,2)+1)
   word_set(m,3,if implicit then 0 else i)
   word_set(m,7,0)
   input_reopen(c.handle,name)
-  if input_error(c.handle)!=0 then {
+  if input_error(c.handle)!=0 {
    io_failure(s)
    return false
-  } else ()
+  }
   return true
  }
  word_set(m,1,2)
@@ -63,19 +63,19 @@ fn fill(s:State)->Unit = {
  if part.len==0 then {
   word_set(c.meta,1,0)
   if input_error(c.handle)!=0 then io_failure(s)
-  else if buf_size(c.carry)!=0 then {
+  else if buf_size(c.carry)!=0 {
    text_set(c.lines,0,buf_bytes(c.carry))
    buf_clear(c.carry)
    count=1
-  } else ()
+  }
  } else {
   let mut pos=0
   while pos<part.len decreases part.len-pos {
    let end=find_byte(part,pos,10)
-   if end==part.len then {
+   if end==part.len {
     buf_append(c.carry,part[pos..end])
     break
-   } else ()
+   }
    if buf_size(c.carry)!=0 then {
     buf_append(c.carry,part[pos..end])
     text_set(c.lines,count,buf_bytes(c.carry))
@@ -94,7 +94,7 @@ pub fn pull(s:State)->InputLine = {
  let m=c.meta
  let mut remaining=usize_max()
  while word_get(m,4)==word_get(m,5) decreases remaining {
-  if failed(s.g.p) || !advance(s) then { return InputLine(false,"") } else ()
+  if failed(s.g.p) || !advance(s) { return InputLine(false,"") }
   scratch { fill(s) }
   remaining=remaining-1
  }

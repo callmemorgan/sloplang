@@ -3,17 +3,17 @@
 // into a growing table.
 fn store_node(mut self:Compiler,name:Bytes,start end count:usize)->Unit = {
  let kind=parse_kind(name)
- if same_kind(kind,KInvalid) then syntax_issue("syntax",start,end,"unknown syntax node kind")
+ if kind==KInvalid then syntax_issue("syntax",start,end,"unknown syntax node kind")
  else append_node(kind,start,end,count)
 }
 
 fn append_node(mut self:Compiler,kind:NodeKind,start end count:usize)->Unit = {
  let base=self.stack.len-count
- if same_kind(kind,KPublic) then {
+ if kind==KPublic then {
   ensure(count==1,"invalid public declaration")
   let id=self.stack[base]
   self.nodes[id].exported=true
-  if self.config.spans then { self.nodes[id].fact=NumberFact(start) } else ()
+  if self.config.spans { self.nodes[id].fact=NumberFact(start) }
  } else {
   let first=self.children.len
   let mut height=1
@@ -21,9 +21,9 @@ fn append_node(mut self:Compiler,kind:NodeKind,start end count:usize)->Unit = {
    let item=self.stack[i]
    self.children.push(item)
    let depth=self.nodes[item].height+1
-   if depth>height then { height=depth } else ()
+   if depth>height { height=depth }
   }
-  if height>parser_limit() then syntax_issue("limit",start,end,"tree depth") else ()
+  if height>parser_limit() { syntax_issue("limit",start,end,"tree depth") }
   while self.stack.len>base decreases self.stack.len { let removed=self.stack.pop() }
   let index=self.nodes.len
   self.nodes.push(SyntaxNode(kind,start,end,first,count,height,false,false,NoFact,0,
@@ -60,28 +60,8 @@ fn node_kind(in self:Compiler,n:usize)->NodeKind = {
  self.nodes[n].kind
 }
 
-// Only external consumers such as --spans need the parser spelling.
-fn kind_name(k:NodeKind)->Bytes = match k {
- KName => "NAME", KNumberToken => "NUMBER", KRealToken => "REAL", KStringToken => "STRING",
- KCmp => "CMP", KOp => "OP", KStart => "start", KPublic => "public", KPath => "path",
- KUse => "use", KFunction => "function", KParams => "params", KValues => "values",
- KBorrowed => "borrowed", KShared => "shared", KExclusive => "exclusive",
- KExclusiveSlice => "exclusive_slice", KRecord => "record", KFieldDecl => "field_decl",
- KTags => "tags", KVariant => "variant", KCallback => "callback",
- KCallbackArgs => "callback_args", KEffects => "effects", KGenerics => "generics",
- KGeneric => "generic", KTypeApply => "type_apply", KWhere => "where", KRequires => "requires",
- KEnsures => "ensures", KDecreases => "decreases", KInvariant => "invariant", KBlock => "block",
- KBind => "bind", KMutable => "mutable", KTypedBind => "typed_bind",
- KTypedMutable => "typed_mutable", KAssign => "assign", KStore => "store", KReturn => "return",
- KBreak => "break", KContinue => "continue", KScratch => "scratch", KRangeLoop => "range_loop",
- KLoop => "loop", KBranch => "branch", KMatch => "match", KArm => "arm", KLambda => "lambda",
- KUnit => "unit", KNumber => "number", KReal => "real", KString => "string", KYes => "yes",
- KNo => "no", KVariable => "variable", KBorrowMut => "borrow_mut", KIndex => "index",
- KSlice => "slice", KField => "field", KLength => "length", KProject => "project",
- KSlotIndex => "slot_index", KCall => "call", KMethod => "method", KTry => "try",
- KNegate => "negate", KMinus => "minus", KAdd => "add", KSub => "sub", KBoth => "both",
- KEither => "either", KBinary => "binary", KCompare => "compare", KInvalid => ""
-}
+fn same_kind(a b:NodeKind)->Bool = a==b
+fn same_type(a b:Type)->Bool = a==b
 
 fn tag(in self:Compiler,n:usize)->Bytes = kind_name(node_kind(n))
 
@@ -176,14 +156,14 @@ fn uses_receiver(in self:Compiler,n:usize)->Bool = {
 // before it. Keep the exact C intervals for indexing and session reuse.
 fn section(mut self:Compiler,n:usize)->Unit = {
  self.local_base=if n==0 then 0 else child(n,0)
- if index_mode() || self.config.session then {
+ if index_mode() || self.config.session {
   let pos=buf_size(self.output)
   if n!=0 then self.definitions.push(Definition(n,pos,0))
   else {
    ensure(self.definitions.len>0,"missing definition")
    self.definitions[self.definitions.len-1].end=pos
   }
- } else ()
+ }
 }
 
 fn relative_id(in self:Compiler,n:usize)->usize = {

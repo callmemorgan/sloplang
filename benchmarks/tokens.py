@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 
-from .encodings import counters
+from .encodings import counters, tokenizer_options
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -18,6 +18,7 @@ def git(*args):
 
 def inputs(commit=None):
     compiler = sorted((ROOT / "compiler").glob("*.slop"))
+    apps = sorted((ROOT / "apps").rglob("*.slop"))
     support = ROOT / "bootstrap"
     library = ROOT / "std/core.slop"
     # All handwritten native headers plus the compiler driver. The generated
@@ -25,10 +26,11 @@ def inputs(commit=None):
     runtime = sorted(support.glob("*.h")) + [support / "compile_driver.c"]
     core = [library] if library.exists() else []
     if commit:
-        tree = git("ls-tree", "-r", "--name-only", commit, "--", "compiler", "bootstrap",
+        tree = git("ls-tree", "-r", "--name-only", commit, "--", "compiler", "apps", "bootstrap",
                    "std/core.slop")
         paths = tree.decode().splitlines()
         compiler = [ROOT / p for p in paths if p.startswith("compiler/") and p.endswith(".slop")]
+        apps = [ROOT / p for p in paths if p.startswith("apps/") and p.endswith(".slop")]
         runtime = [ROOT / p for p in paths if p == "bootstrap/compile_driver.c" or
                    (p.startswith("bootstrap/") and p.count("/") == 1 and p.endswith(".h"))]
         core = [library] if "std/core.slop" in paths else []
@@ -38,6 +40,7 @@ def inputs(commit=None):
         "Python compiler": [ROOT / "benchmarks/python/slopc.py"],
         "Native C support": runtime,
         "Slop core library": core,
+        "Slop apps": apps,
         "Slop with contracts": [ROOT / f"examples/{n}.slop" for n in SCALARS],
         "Python with contracts": [ROOT / f"benchmarks/verified_python/{n}.py" for n in SCALARS],
     }
@@ -62,9 +65,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true", help="include per-file counts")
     parser.add_argument("--against", help="also count sources from a prior Git revision")
-    parser.add_argument("--extended", action="store_true", help="also use four pinned external tokenizers")
+    tokenizer_options(parser)
     args = parser.parse_args()
-    encoders = counters(args.extended)
+    encoders = counters(args.extended, unigram=args.unigram)
     results = measure(encoders=encoders)
     report = {"encodings": list(encoders), "results": results}
     if args.against:

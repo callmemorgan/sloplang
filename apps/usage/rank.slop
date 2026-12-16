@@ -9,18 +9,18 @@ pub type Ranking = {dirs:Words,files:Words,entries:Words,matches:usize}
 
 fn before(o:Order,a b:usize)->Bool = {
   let t=o.tree
-  if o.by_name then {
+  if o.by_name {
     let name_order=compare_bytes(path_of(t,a),path_of(t,b))
     return if name_order==1 then a<b else name_order==0
-  } else ()
+  }
   let x=word_get(o.weights,a)
   let y=word_get(o.weights,b)
-  if x!=y then { return x>y } else ()
-  if map_len(o.extensions)>0 then {
+  if x!=y { return x>y }
+  if map_len(o.extensions)>0 {
     return compare_bytes(map_key(o.extensions,a),map_key(o.extensions,b))==0
-  } else ()
+  }
   let cmp=compare_bytes(name_of(t,a),name_of(t,b))
-  if cmp!=1 then { return cmp==0 } else ()
+  if cmp!=1 { return cmp==0 }
   if word_len(o.ordinal)==0 then a<b
   else word_get(o.ordinal,parent_of(t,a))<word_get(o.ordinal,parent_of(t,b))
 }
@@ -33,7 +33,7 @@ fn sift(o:Order,heap:Words,item n:usize)->Unit = {
     let right=left+1<n && before(o,a,word_get(heap,left+1))
     let child=if right then left+1 else left
     let key=word_get(heap,child)
-    if !before(o,item,key) then { break } else ()
+    if !before(o,item,key) { break }
     word_set(heap,i,key)
     i=child
   }
@@ -47,13 +47,12 @@ fn offer(o:Order,heap:Words,item limit:usize)->Unit = {
     while i>0 decreases i {
       let parent=(i-1)/2
       let key=word_get(heap,parent)
-      if !before(o,key,item) then { break } else ()
+      if !before(o,key,item) { break }
       word_set(heap,i,key)
       i=parent
     }
     word_set(heap,i,item)
-  } else if limit>0 && before(o,item,word_get(heap,0)) then sift(o,heap,item,i)
-  else ()
+  } else if limit>0 && before(o,item,word_get(heap,0)) { sift(o,heap,item,i) }
 }
 
 fn finish(o:Order,heap:Words)->Unit = {
@@ -75,15 +74,15 @@ fn discovery(u:Usage,ordinal:Words)->Words = {
   let pending=words(1)
   let dirs=words(0)
   for step in 0..row_count(t) {
-    if word_len(pending)==0 then { break } else ()
+    if word_len(pending)==0 { break }
     let parent=word_pop(pending)
     let first=word_len(dirs)
     let mut i=word_get(links.first,parent)
     while i!=0 decreases row_count(t)-i {
-      if word_get(u.mark,i)==0 then {
+      if word_get(u.mark,i)==0 {
         word_push(dirs,i)
         word_set(ordinal,i,word_len(dirs))
-      } else ()
+      }
       let next=word_get(links.sibling,i)
       if next==0 then { break } else { i=next }
     }
@@ -91,7 +90,7 @@ fn discovery(u:Usage,ordinal:Words)->Words = {
     let inline=parent!=0 && end>first
     let stop=if inline then end-1 else end
     for j in first..stop { word_push(pending,word_get(dirs,stop-1-(j-first))) }
-    if inline then word_push(pending,word_get(dirs,end-1)) else ()
+    if inline { word_push(pending,word_get(dirs,end-1)) }
   }
   dirs
 }
@@ -105,7 +104,7 @@ fn offer_directory(o:Order,heap size:Words,i limit:usize)->Unit = {
     let last=word_get(heap,0)
     let a=word_get(size,i)
     let b=word_get(size,last)
-    if a>b || (a==b && before(o,i,last)) then sift(o,heap,i,limit) else ()
+    if a>b || (a==b && before(o,i,last)) { sift(o,heap,i,limit) }
   }
 }
 
@@ -114,7 +113,7 @@ fn merge(o:Order,dirs files:Words,limit:usize)->Words = {
   let mut a=0
   let mut b=0
   for j in 0..word_len(dirs)+word_len(files) {
-    if j==limit then { break } else ()
+    if j==limit { break }
     if b==word_len(files) || (a<word_len(dirs) && before(o,word_get(dirs,a),word_get(files,b))) then {
       word_push(rows,word_get(dirs,a))
       a=a+1
@@ -134,7 +133,7 @@ fn full_listing(c:Options)->Bool = word_len(c.paths)>1 || enabled(c,"tree") ||
 pub fn ranked(u:Usage,c:Options)->Ranking = {
   let dirs=words(0)
   let files=words(0)
-  if c.top==0 then { return Ranking(dirs,files,words(0),0) } else ()
+  if c.top==0 { return Ranking(dirs,files,words(0),0) }
   let t=u.tree
   let size=amounts(u,c)
   // A saved listing is already in archive order. It needs neither live
@@ -146,20 +145,20 @@ pub fn ranked(u:Usage,c:Options)->Ranking = {
   let mut matches=0
   for j in 0..word_len(traversal) {
     let i=word_get(traversal,j)
-    if depth_of(t,i)<=c.depth && word_get(size,i)>=c.minimum then {
+    if depth_of(t,i)<=c.depth && word_get(size,i)>=c.minimum {
       offer_directory(order,dirs,size,i,c.top)
       matches=matches+1
-    } else ()
+    }
   }
   let full=full_listing(c)
   for i in 0..row_count(t) {
     let mark=word_get(u.mark,i)
     let dir=is_directory(t,i)
     if (!dir || (saved && i>0)) && (mark==0 || (full && mark==4)) &&
-       depth_of(t,i)<=c.depth && word_get(size,i)>=c.minimum then {
+       depth_of(t,i)<=c.depth && word_get(size,i)>=c.minimum {
       offer(order,if dir then dirs else files,i,c.top)
       matches=matches+1
-    } else ()
+    }
   }
   finish(order,dirs)
   finish(order,files)
@@ -172,13 +171,13 @@ fn extension(name:Bytes)->Bytes = {
   let mut i=rfind_byte(name,end,46)
   while i>0 && i<end && i+1<end decreases end {
     let tail=name[i+1..end]
-    if skip_any(tail,0,"0123456789")!=tail.len then { break } else ()
+    if skip_any(tail,0,"0123456789")!=tail.len { break }
     end=i
     i=rfind_byte(name,end,46)
   }
-  if i==0 || i>=end || i+1==end then { return "(no ext)" } else ()
+  if i==0 || i>=end || i+1==end { return "(no ext)" }
   let suffix=name[i..end]
-  if find_any(suffix,0,"ABCDEFGHIJKLMNOPQRSTUVWXYZ")==suffix.len then { return suffix } else ()
+  if find_any(suffix,0,"ABCDEFGHIJKLMNOPQRSTUVWXYZ")==suffix.len { return suffix }
   let buf=buffer()
   for j in 0..suffix.len {
     let b=suffix[j]
@@ -198,22 +197,22 @@ pub fn by_extension(u:Usage,c:Options)->Groups = {
   let full=full_listing(c)
   for i in 1..row_count(t) {
     let mark=word_get(u.mark,i)
-    if (mark==0 || (full && mark==4)) && !is_directory(t,i) then {
+    if (mark==0 || (full && mark==4)) && !is_directory(t,i) {
       let key=extension(name_of(t,i))
-      if !map_has(keys,key) then {
+      if !map_has(keys,key) {
         map_put(keys,key,map_len(keys))
         word_push(counts,0)
         word_push(sizes,0)
-      } else ()
+      }
       let j=map_get(keys,key)
       word_set(counts,j,word_get(counts,j)+1)
       word_set(sizes,j,word_get(sizes,j)+word_get(amount,i))
-    } else ()
+    }
   }
   let heap=words(0)
   let order=Order(t,sizes,false,keys,words(0))
   for i in 0..map_len(keys) {
-    if word_get(sizes,i)>=c.minimum then offer(order,heap,i,c.top) else ()
+    if word_get(sizes,i)>=c.minimum { offer(order,heap,i,c.top) }
   }
   finish(order,heap)
   Groups(keys,counts,sizes,heap)
@@ -226,9 +225,9 @@ pub fn tree_order(u:Usage,c:Options)->Words = {
   let order=Order(t,size,false,word_map(),words(0))
   let heap=words(0)
   for i in 1..row_count(t) {
-    if word_get(u.mark,i)!=1 && depth_of(t,i)<=c.depth && word_get(size,i)>=c.minimum then {
+    if word_get(u.mark,i)!=1 && depth_of(t,i)<=c.depth && word_get(size,i)>=c.minimum {
       offer(order,heap,i,row_count(t))
-    } else ()
+    }
   }
   finish(order,heap)
   heap

@@ -20,14 +20,14 @@ fn literal(haystack needle:Bytes,fold:Bool)->Bool = {
 }
 
 fn ends(text suffix:Bytes,fold:Bool)->Bool = {
-  if suffix.len>text.len then { return false } else ()
+  if suffix.len>text.len { return false }
   let tail=text[text.len-suffix.len..text.len]
   if fold then ascii_eq(tail,suffix) else tail==suffix
 }
 
 fn component(glob text:Bytes,fold:Bool)->Bool = {
   let start=if starts_with(glob,0,"*") then 1 else 0
-  if find_any(glob,start,"*?[\\")!=glob.len then { return glob_test(glob,text,fold) } else ()
+  if find_any(glob,start,"*?[\\")!=glob.len { return glob_test(glob,text,fold) }
   if start==1 then ends(text,glob[1..glob.len],fold)
   else if fold then ascii_eq(text,glob) else text==glob
 }
@@ -36,16 +36,16 @@ fn component(glob text:Bytes,fold:Bool)->Bool = {
 // A component ending in "/" excludes just directories. Rejecting it early
 // is safe only when no later negation could restore the directory.
 pub fn pack_names(list:WordMap,folders:Bool)->Bytes = {
-  if map_len(list)==0 then { return "" } else ()
+  if map_len(list)==0 { return "" }
   let packed=buffer()
   for i in 0..map_len(list) {
     let value=map_key(list,i)
     let n=if folders && value.len>0 && value[value.len-1]==47 then value.len-1 else value.len
     let item=value[0..n]
-    if folders then {
-      if starts_with(item,0,"!") then { return "" } else ()
-      if n==0 || find_any(item,0,"/?[\\")!=n || count_byte(item,42)>1 then { continue } else ()
-    } else ()
+    if folders {
+      if starts_with(item,0,"!") { return "" }
+      if n==0 || find_any(item,0,"/?[\\")!=n || count_byte(item,42)>1 { continue }
+    }
     buf_append(packed,item)
     buf_push(packed,0)
   }
@@ -57,7 +57,7 @@ pub fn has_extension(name list:Bytes)->Bool !{} = {
   while i<list.len decreases list.len+1-i {
     let end=find_byte(list,i,0)
     let ext=list[i..end]
-    if name.len>ext.len && ends(name,ext,true) then { return true } else ()
+    if name.len>ext.len && ends(name,ext,true) { return true }
     i=end+1
   }
   false
@@ -72,9 +72,9 @@ fn prune_directory(name list:Bytes)->Bool !{} = {
     let item=list[i..end]
     let star=find_byte(item,0,42)
     if star==item.len then {
-      if name==item then { return true } else ()
+      if name==item { return true }
     } else if name.len>=item.len-1 && starts_with(name,0,item[0..star]) &&
-              ends(name,item[star+1..item.len],false) then { return true } else ()
+              ends(name,item[star+1..item.len],false) { return true }
     i=end+1
   }
   false
@@ -88,20 +88,20 @@ fn glob_prefix_matches(glob name:Bytes,fold:Bool)->Bool !{} = {
   let mut j=0
   while i<glob.len decreases glob.len-i {
     let c=glob[i]
-    if c==42 || c==92 || c>=128 then { return true } else ()
-    if j==name.len then { return false } else ()
+    if c==42 || c==92 || c>=128 { return true }
+    if j==name.len { return false }
     let x=name[j]
-    if x>=128 then { return true } else ()
+    if x>=128 { return true }
     if c==91 then {
-      if glob.len-i<5 || glob[i+2]!=45 || glob[i+4]!=93 then { return true } else ()
+      if glob.len-i<5 || glob[i+2]!=45 || glob[i+4]!=93 { return true }
       let lo=glob[i+1]
       let hi=glob[i+3]
       let simple=(lo>=48 && hi<=57) || (lo>=65 && hi<=90) || (lo>=97 && hi<=122)
-      if lo>hi || !simple then { return true } else ()
-      if !in_range(x,glob[i+1..i+4],fold) then { return false } else ()
+      if lo>hi || !simple { return true }
+      if !in_range(x,glob[i+1..i+4],fold) { return false }
       i=i+5
     } else {
-      if c!=63 && x!=c && (!fold || other_case(x)!=c) then { return false } else ()
+      if c!=63 && x!=c && (!fold || other_case(x)!=c) { return false }
       i=i+1
     }
     j=j+1
@@ -120,9 +120,9 @@ pub fn accept_entry(s:EntryFilter,name:Bytes,code:usize)->Bool !{} = {
   match decode_kind(code) {
     EntryError => { return true },
     Directory => { return !prune_directory(name,s.exclude) },
-    File => if !s.files then { return false } else (),
-    Symlink => if !s.links then { return false } else (),
-    Other => if !s.other then { return false } else ()
+    File => if !s.files { return false },
+    Symlink => if !s.links { return false },
+    Other => if !s.other { return false }
   }
   (s.extensions.len==0 || has_extension(name,s.extensions)) &&
   (s.glob.len==0 || glob_prefix_matches(s.glob,name,s.fold)) &&
@@ -150,7 +150,7 @@ pub fn expand_glob(list:WordMap,text:Bytes,order:usize)->Unit = {
 // A single star matches within a component. A double star also spans
 // directories. Retry after the most recent double star on a mismatch.
 fn path_glob(glob path:Bytes,fold:Bool)->Bool = {
-  if !contains(path,47) && !contains(glob,47) then { return component(glob,path,fold) } else ()
+  if !contains(path,47) && !contains(glob,47) { return component(glob,path,fold) }
   let mut p=0
   let mut globstar=false
   let mut retry=0
@@ -183,20 +183,20 @@ pub fn excluded(list:WordMap,name path:Bytes,dir:Bool)->Bool = {
   for i in 0..map_len(list) {
     let spec=map_key(list,i)
     let only_dirs=spec.len>0 && spec[spec.len-1]==47
-    if !only_dirs || dir then {
+    if !only_dirs || dir {
       let first=if starts_with(spec,0,"!") then 1 else 0
       let start=if starts_with(spec,first,"/") then first+1 else first
       let end=if only_dirs then spec.len-1 else spec.len
-      if start<end then {
+      if start<end {
         let pat=spec[start..end]
         let matched=if start==first && !contains(pat,47) then component(pat,name,false)
                     else path_glob(pat,path,false)
-        if matched && map_get(list,spec)>order then {
+        if matched && map_get(list,spec)>order {
           order=map_get(list,spec)
           blocked=first==0
-        } else ()
-      } else ()
-    } else ()
+        }
+      }
+    }
   }
   blocked
 }
@@ -204,15 +204,15 @@ pub fn excluded(list:WordMap,name path:Bytes,dir:Bool)->Bool = {
 // Captures are never returned by a file search. A non-capturing or named
 // group can use an ordinary ERE group for the same membership test.
 fn group_end(expr:Bytes,i:usize)->usize = {
-  if starts_with(expr,i,"(?:") then { return i+3 } else ()
+  if starts_with(expr,i,"(?:") { return i+3 }
   let begin=if starts_with(expr,i,"(?<") then i+3 else if starts_with(expr,i,"(?P<") then i+4 else i
-  if begin==i then { return i } else ()
+  if begin==i { return i }
   let end=skip_any(expr,begin,"_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
   if end>begin && end<expr.len && expr[end]==62 then end+1 else i
 }
 
 fn regex_text(expr:Bytes)->Bytes = {
-  if !contains(expr,92) && !contains(expr,40) then { return expr } else ()
+  if !contains(expr,92) && !contains(expr,40) { return expr }
   let text=buffer()
   let mut i=0
   let mut bracket=false
@@ -229,7 +229,7 @@ fn regex_text(expr:Bytes)->Bytes = {
       let end=group_end(expr,i)
       i=if end>i then end else i+1
     } else {
-      if c==91 || c==93 then { bracket=c==91 } else ()
+      if c==91 || c==93 { bracket=c==91 }
       buf_push(text,c)
       i=i+1
     }
@@ -241,7 +241,7 @@ fn regex_text(expr:Bytes)->Bytes = {
 // when it is the only constraint, or follows a single ASCII range.
 fn required_suffix(expr:Bytes)->Suffix = {
   let none=Suffix("",false,"")
-  if expr.len<2 || expr[expr.len-1]!=36 || contains(expr,124) then { return none } else ()
+  if expr.len<2 || expr[expr.len-1]!=36 || contains(expr,124) { return none }
   let text=buffer()
   let mut i=0
   let mut prefix=0
@@ -249,11 +249,11 @@ fn required_suffix(expr:Bytes)->Suffix = {
     let c=expr[i]
     if c==92 then {
       i=i+1
-      if i==expr.len-1 then { return none } else ()
+      if i==expr.len-1 { return none }
       if contains(".[]()*+?^$|{}\\",expr[i]) then buf_push(text,expr[i]) else buf_clear(text)
     } else if contains(".[]()*+?^${}",c) then buf_clear(text) else buf_push(text,c)
     i=i+1
-    if buf_size(text)==0 then { prefix=i } else ()
+    if buf_size(text)==0 { prefix=i }
   }
   let range=prefix==5 && expr[0]==91 && expr[2]==45 && expr[4]==93 &&
     expr[1]<128 && expr[3]<128 && expr[1]!=94 && expr[1]!=92 && expr[3]!=92
@@ -269,8 +269,8 @@ fn glob_suffix(glob:Bytes)->Suffix = {
 }
 
 fn in_range(c:u8,range:Bytes,fold:Bool)->Bool = {
-  if range[0]<=c && c<=range[2] then { return true } else ()
-  if !fold then { return false } else ()
+  if range[0]<=c && c<=range[2] { return true }
+  if !fold { return false }
   let other=other_case(c)
   range[0]<=other && other<=range[2]
 }
@@ -278,9 +278,9 @@ fn in_range(c:u8,range:Bytes,fold:Bool)->Bool = {
 // Quote the original argument, before translating escapes and case flags.
 // Keep arbitrary control bytes and very long expressions out of stderr.
 fn regex_problem(raw reason:Bytes)->Bytes = {
-  if raw.len>120 || find_control(raw,0,39,127)!=raw.len || utf8_error(raw)!=raw.len then {
+  if raw.len>120 || find_control(raw,0,39,127)!=raw.len || utf8_error(raw)!=raw.len {
     return reason
-  } else ()
+  }
   join_bytes(join_bytes("'",raw),join_bytes("': ",reason))
 }
 
@@ -290,7 +290,7 @@ fn regex_problem(raw reason:Bytes)->Bytes = {
 fn quoted_literal(text:Bytes)->Bytes = {
   let b=buffer()
   for i in 0..text.len {
-    if contains(".[]()*+?^$|{}\\",text[i]) then buf_push(b,92) else ()
+    if contains(".[]()*+?^$|{}\\",text[i]) { buf_push(b,92) }
     buf_push(b,text[i])
   }
   buf_take_bytes(b)
@@ -306,23 +306,23 @@ pub fn prepare(raw:Bytes,syntax:usize,default_fold:Bool)->Result[Query,Bytes] = 
   }
   let mut text=raw[pos..raw.len]
   if syntax==0 && (starts_with(text,0,"(?i:") || starts_with(text,0,"(?-i:")) &&
-     find_byte(text,0,41)==text.len-1 then {
+     find_byte(text,0,41)==text.len-1 {
     fold=starts_with(text,0,"(?i:")
     text=text[(if fold then 4 else 5)..text.len-1]
-  } else ()
+  }
   let glob=syntax==2
   let fixed=syntax==1 || (!glob && find_any(text,0,".[]()*+?^$|{}\\")==text.len)
   let expr=if glob || fixed then "" else regex_text(text)
   let alternatives=word_map()
-  if glob then expand_glob(alternatives,text,1) else ()
+  if glob { expand_glob(alternatives,text,1) }
   // Keep the byte matcher when PCRE2 is unavailable or cannot compile a
   // literal. A Unicode query must bypass byte-based worker rejection.
-  if fixed && fold && !is_ascii(text) && utf8_error(text)==text.len && pcre_available() then {
+  if fixed && fold && !is_ascii(text) && utf8_error(text)==text.len && pcre_available() {
     match perl_pattern(quoted_literal(text),true) {
       Ok(compiled) => { return Ok(Query(text,fold,false,Suffix("",false,""),alternatives,compiled)) },
       Err(issue) => ()
     }
-  } else ()
+  }
   let suffix=if map_len(alternatives)==1 then glob_suffix(map_key(alternatives,0))
              else required_suffix(expr)
   match pattern(expr,fold) {
@@ -336,14 +336,14 @@ pub fn prepare(raw:Bytes,syntax:usize,default_fold:Bool)->Result[Query,Bytes] = 
 // their user-supplied text to the regular expression engine.
 pub fn prepare_all(raw:Bytes,extra:WordMap,syntax:usize,fold:Bool)->Result[Query,Bytes] = {
   let primary=prepare(raw,syntax,fold)?
-  if syntax==0 then {
+  if syntax==0 {
     for i in 0..map_len(extra) {
       match prepare(map_key(extra,i),syntax,fold) {
         Ok(valid) => (),
         Err(reason) => { return Err(join_bytes("--and ",reason)) }
       }
     }
-  } else ()
+  }
   Ok(primary)
 }
 
@@ -356,13 +356,13 @@ pub fn directory_query(q:Query)->Bool = {
 
 fn matches_text(q:Query,text:Bytes)->Bool = {
   let n=q.suffix.text.len
-  if q.fixed then { return literal(text,q.text,q.fold) } else ()
-  if map_len(q.globs)>0 then {
+  if q.fixed { return literal(text,q.text,q.fold) }
+  if map_len(q.globs)>0 {
     for i in 0..map_len(q.globs) {
-      if path_glob(map_key(q.globs,i),text,q.fold) then { return true } else ()
+      if path_glob(map_key(q.globs,i),text,q.fold) { return true }
     }
     return false
-  } else ()
+  }
   if q.suffix.whole then
     q.suffix.range.len==0 || (text.len>n && in_range(text[text.len-n-1],q.suffix.range,q.fold))
   else regex_test(q.engine,text)
@@ -371,8 +371,8 @@ fn matches_text(q:Query,text:Bytes)->Bool = {
 pub fn matches(q:Query,name prefix path:Bytes,offset:usize)->Bool = {
   let n=q.suffix.text.len
   // Reject common mismatches before allocating any full paths.
-  if n>0 && n<=name.len && !ends(name,q.suffix.text,q.fold) then { return false } else ()
-  if prefix=="" then { return n<=name.len && matches_text(q,name) } else ()
+  if n>0 && n<=name.len && !ends(name,q.suffix.text,q.fold) { return false }
+  if prefix=="" { return n<=name.len && matches_text(q,name) }
   let mut hit=false
   scratch {
     let text=join_bytes(prefix,path[offset..path.len])

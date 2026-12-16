@@ -28,6 +28,8 @@ make refresh-seed SLOPC=build/previous
 make verify-seed
 ```
 
+First the trusted compiler builds the [Slop adapter](../legacy/lower.slop) with the live tokenizer and parser. It expands guarded blocks, shared match arms and comparisons against known `Type` and `NodeKind` constructors into the older syntax. Keep the tokenizer, parser and adapter readable by the older compiler. Comparisons between two variables in the shared subset still use named helpers.
+
 The intermediate omits `compiler/host_*.slop` and [`compiler/templates.slop`](../../compiler/templates.slop), uses the [old C implementation](../legacy/) and scans declarations in source order with [`lookups.slop`](../legacy/lookups.slop). That compiler can build all the current sources, including the typed tables. The normal build works with the archive absent.
 
 To compare before changing any files under `bootstrap/`, run these commands after `make build/previous`.

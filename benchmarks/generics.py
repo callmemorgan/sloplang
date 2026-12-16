@@ -8,7 +8,7 @@ import shlex
 import subprocess
 from tempfile import TemporaryDirectory
 
-from .encodings import counters
+from .encodings import counters, tokenizer_options
 from .python.slopc import compile_source
 from .tokens import ROOT
 
@@ -81,10 +81,10 @@ def measure(encoders, check=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="build with both compilers and test empty and nonempty inputs")
-    parser.add_argument("--extended", action="store_true", help="also use the four pinned external tokenizers")
+    tokenizer_options(parser)
     parser.add_argument("--json", action="store_true", help="include stripped sizes when checking")
     args = parser.parse_args()
-    encoders = counters(args.extended)
+    encoders = counters(args.extended, unigram=args.unigram)
     rows = measure(encoders, args.check)
     if args.json:
         print(json.dumps(rows, indent=2))

@@ -13,57 +13,57 @@ fn number(s:Bytes)->Result[f64,CalcError] !{} =
  if s.len>0 && numeric(s[0]) then Ok(parse_real(s)) else Err(WrongKind)
 
 pub fn formatted(x:f64)->Bytes !{alloc,state} = {
- if !real_finite(x) then {
-  if x!=x then { return "null" } else ()
+ if !real_finite(x) {
+  if x!=x { return "null" }
   return if x<real(0) then "-1.7976931348623157e+308" else "1.7976931348623157e+308"
- } else ()
- if x>real(0) && real_fits(x) && x==real_trunc(x) && x<parse_real("1e16") then {
+ }
+ if x>real(0) && real_fits(x) && x==real_trunc(x) && x<parse_real("1e16") {
   return number_text(real_uint(x))
- } else ()
+ }
  // Keep the shortest round-tripping digits. The JSON display policy uses
  // fixed notation through 15 trailing zeroes and down to 10^-4.
  let text=real_text(x)
  let e=find_byte(text,0,101)
- if e==text.len then { return text } else ()
+ if e==text.len { return text }
  let small=text[e+1]==45
  let exp_start=if small || text[e+1]==43 then e+2 else e+1
  let digits=text[exp_start..text.len]
  let order=parse_num(digits)
  let start=if text[0]==45 then 1 else 0
  let n=if e-start>1 then e-start-1 else 1
- if (small && order>4) || (!small && order>=n+15) then {
+ if (small && order>4) || (!small && order>=n+15) {
   let sign=if small then (if order<10 then "e-0" else "e-") else "e+"
   return join_bytes(text[0..e],join_bytes(sign,digits))
- } else ()
+ }
  let mut b=byte_vec()
- if start!=0 then vec_push(mut b,45) else ()
- if small then {
+ if start!=0 { vec_push(mut b,45) }
+ if small {
   vec_extend(mut b,"0.")
   for k in 1..order { vec_push(mut b,48) }
- } else ()
+ }
  let mut pos=0
  for k in start..e {
-  if text[k]==46 then { continue } else ()
-  if !small && pos==order+1 then vec_push(mut b,46) else ()
+  if text[k]==46 { continue }
+  if !small && pos==order+1 { vec_push(mut b,46) }
   vec_push(mut b,text[k])
   pos=pos+1
  }
- if !small then {
+ if !small {
   for i in pos..order+1 { vec_push(mut b,48) }
- } else ()
+ }
  vec_bytes(b)
 }
 
 fn calculate(a b:f64,op:usize)->Result[f64,CalcError] !{} = {
- if op==64 then { return Ok(a+b) } else ()
- if op==65 then { return Ok(a-b) } else ()
- if op==66 then { return Ok(a*b) } else ()
- if op==67 then {
-  if b==real(0) then { return Err(DivideByZero) } else ()
+ if op==64 { return Ok(a+b) }
+ if op==65 { return Ok(a-b) }
+ if op==66 { return Ok(a*b) }
+ if op==67 {
+  if b==real(0) { return Err(DivideByZero) }
   return Ok(a/b)
- } else ()
+ }
  let divisor=real_trunc(b)
- if divisor==real(0) then { return Err(DivideByZero) } else ()
+ if divisor==real(0) { return Err(DivideByZero) }
  let remainder=real_rem(real_trunc(a),divisor)
  Ok(if remainder==real(0) then real(0) else remainder)
 }
@@ -72,14 +72,14 @@ fn normalized(s:Bytes)->Result[Bytes,CalcError] !{state,alloc} = {
  let start=skip_space(s,0)
  let mut end=s.len
  while end>start && contains(" \n\r\t",s[end-1]) decreases end-start { end=end-1 }
- if start==end then { return Err(BadNumber) } else ()
+ if start==end { return Err(BadNumber) }
  let text=s[start..end]
  let unsigned=if text[0]==45 || text[0]==43 then text[1..text.len] else text
- if ascii_eq(unsigned,"nan") then { return Ok("null") } else ()
- if ascii_eq(unsigned,"inf") || ascii_eq(unsigned,"infinity") then {
+ if ascii_eq(unsigned,"nan") { return Ok("null") }
+ if ascii_eq(unsigned,"inf") || ascii_eq(unsigned,"infinity") {
   return Ok(if text[0]==45 then "-1.7976931348623157e+308" else "1.7976931348623157e+308")
- } else ()
- if number_end(text,0)==text.len then { return Ok(text) } else ()
+ }
+ if number_end(text,0)==text.len { return Ok(text) }
  // tonumber also accepts a leading plus, zero padding and a missing
  // integer part. Preserve significant decimal digits and trailing zeroes.
  let neg=text[0]==45
@@ -87,11 +87,11 @@ fn normalized(s:Bytes)->Result[Bytes,CalcError] !{state,alloc} = {
  let whole=skip_any(text,begin,"0123456789")
  let mut i=begin
  while i<whole && text[i]==48 decreases whole-i { i=i+1 }
- if begin==whole && (whole==text.len || text[whole]!=46) then { return Err(BadNumber) } else ()
+ if begin==whole && (whole==text.len || text[whole]!=46) { return Err(BadNumber) }
  let mut b=byte_vec()
- if neg then vec_push(mut b,45) else ()
- if i==whole then vec_push(mut b,48) else ()
- if whole==begin && text.len==whole+1 then { return Err(BadNumber) } else ()
+ if neg { vec_push(mut b,45) }
+ if i==whole { vec_push(mut b,48) }
+ if whole==begin && text.len==whole+1 { return Err(BadNumber) }
  let stop=if whole+1==text.len && text[whole]==46 then whole else text.len
  vec_extend(mut b,text[i..stop])
  let n=vec_bytes(b)
@@ -99,18 +99,18 @@ fn normalized(s:Bytes)->Result[Bytes,CalcError] !{state,alloc} = {
 }
 
 pub fn to_number(s:Bytes)->Result[Bytes,CalcError] = {
- if numeric(s[0]) then { return Ok(s) } else ()
- if s[0]!=34 then { return Err(WrongKind) } else ()
+ if numeric(s[0]) { return Ok(s) }
+ if s[0]!=34 { return Err(WrongKind) }
  normalized(decoded(inner(s)))
 }
 
 // The owned vector is released on the normal path and on every early error.
 // Cap a single generated concatenation or repetition at 64 MiB.
 fn repeat_text(s:Bytes,n:f64)->Result[Bytes,CalcError] !{alloc,state} = {
- if n<real(0) then { return Ok("null") } else ()
+ if n<real(0) { return Ok("null") }
  let text=inner(s)
- if text.len==0 then { return Ok("\"\"") } else ()
- if !real_fits(n) || real_uint(n)>67108862/text.len then { return Err(ValueLimit) } else ()
+ if text.len==0 { return Ok("\"\"") }
+ if !real_fits(n) || real_uint(n)>67108862/text.len { return Err(ValueLimit) }
  let mut b=byte_vec()
  vec_push(mut b,34)
  for i in 0..real_uint(n) { vec_extend(mut b,text) }
@@ -119,15 +119,15 @@ fn repeat_text(s:Bytes,n:f64)->Result[Bytes,CalcError] !{alloc,state} = {
 }
 
 fn combine(a b:Bytes)->Result[Bytes,CalcError] !{alloc,state} = {
- if a.len>67108864 || b.len>67108864-a.len then { return Err(ValueLimit) } else ()
+ if a.len>67108864 || b.len>67108864-a.len { return Err(ValueLimit) }
  let left=inner(a)
  let right=inner(b)
  let mut result=byte_vec()
  vec_push(mut result,a[0])
  vec_extend(mut result,left)
- if a[0]!=34 && skip_space(left,0)<left.len && skip_space(right,0)<right.len then {
+ if a[0]!=34 && skip_space(left,0)<left.len && skip_space(right,0)<right.len {
   vec_push(mut result,44)
- } else ()
+ }
  vec_extend(mut result,right)
  vec_push(mut result,a[a.len-1])
  Ok(vec_bytes(result))
@@ -136,7 +136,7 @@ fn combine(a b:Bytes)->Result[Bytes,CalcError] !{alloc,state} = {
 fn difference(a b:Bytes)->Result[Bytes,CalcError] = {
  let left=json(a)
  let right=json(b)
- if next_json(left,0)==0 || next_json(right,0)==0 then { return Err(BadNumber) } else ()
+ if next_json(left,0)==0 || next_json(right,0)==0 { return Err(BadNumber) }
  let mut result=byte_vec()
  vec_push(mut result,91)
  let stop=children_end(left,1)
@@ -145,13 +145,13 @@ fn difference(a b:Bytes)->Result[Bytes,CalcError] = {
  while i<stop decreases stop-i {
   let mut k=6
   while k<end decreases end-k {
-   if compare_nodes(left,i,right,k)==1 then { break } else ()
+   if compare_nodes(left,i,right,k)==1 { break }
    k=children_end(right,k)
   }
-  if k==end then {
-   if vec_len(result)>1 then vec_push(mut result,44) else ()
+  if k==end {
+   if vec_len(result)>1 { vec_push(mut result,44) }
    vec_extend(mut result,value(left,i))
-  } else ()
+  }
   i=children_end(left,i)
  }
  vec_push(mut result,93)
@@ -161,7 +161,7 @@ fn difference(a b:Bytes)->Result[Bytes,CalcError] = {
 // Adding null preserves the original decimal's precision. Converted
 // arithmetic results instead use binary64's shortest round-tripping digits.
 fn retained(s:Bytes)->Bytes = {
- if !numeric(s[0]) then { return s } else ()
+ if !numeric(s[0]) { return s }
  let b=buffer()
  put_number(b,s)
  buf_bytes(b)
@@ -169,17 +169,17 @@ fn retained(s:Bytes)->Bytes = {
 
 pub fn arithmetic(a b:Bytes,op:usize)->Result[Bytes,CalcError] = {
  if op==64 then {
-  if a=="null" then { return Ok(retained(b)) } else ()
-  if b=="null" then { return Ok(retained(a)) } else ()
-  if a[0]==b[0] && contains("\"[{",a[0]) then { return combine(a,b) } else ()
+  if a=="null" { return Ok(retained(b)) }
+  if b=="null" { return Ok(retained(a)) }
+  if a[0]==b[0] && contains("\"[{",a[0]) { return combine(a,b) }
  } else if op==65 && a[0]==91 && b[0]==91 then { return difference(a,b) }
  else if op==66 && a[0]==34 then {
   let n=number(b)?
   return repeat_text(a,n)
- } else if op==66 && b[0]==34 then {
+ } else if op==66 && b[0]==34 {
   let n=number(a)?
   return repeat_text(b,n)
- } else ()
+ }
  let x=number(a)?
  let y=number(b)?
  let z=calculate(x,y,op)?
@@ -198,32 +198,32 @@ fn add_range(j:Json,id base end:usize,object:Bool)->Result[Bytes,CalcError] = {
   let child=if object then word_get(j.scratch,i) else i
   i=if object then i+1 else children_end(j,i)
   let term=value(j,child)
-  if term=="null" then { continue } else ()
+  if term=="null" { continue }
   count=count+1
-  if count==1 then { first=term } else ()
+  if count==1 { first=term }
   if numeric(first[0]) then {
    let n=number(term)?
    total=total+n
   } else if term[0]==first[0] && contains("\"[{",term[0]) then {
    let body=inner(term)
-   if count==1 then vec_push(mut b,term[0]) else ()
-   if term[0]!=34 && skip_space(body,0)==body.len then { continue } else ()
-   if term[0]!=34 && vec_len(b)>1 then vec_push(mut b,44) else ()
-   if vec_len(b)>67108863 || body.len>67108863-vec_len(b) then { return Err(ValueLimit) } else ()
+   if count==1 { vec_push(mut b,term[0]) }
+   if term[0]!=34 && skip_space(body,0)==body.len { continue }
+   if term[0]!=34 && vec_len(b)>1 { vec_push(mut b,44) }
+   if vec_len(b)>67108863 || body.len>67108863-vec_len(b) { return Err(ValueLimit) }
    vec_extend(mut b,body)
-  } else if count>1 then { return Err(WrongKind) } else ()
+  } else if count>1 { return Err(WrongKind) }
  }
- if count==0 then { return Ok("null") } else ()
- if count==1 then { return Ok(if rendered(j) then first else retained(first)) } else ()
- if numeric(first[0]) then { return Ok(formatted(total)) } else ()
+ if count==0 { return Ok("null") }
+ if count==1 { return Ok(if rendered(j) then first else retained(first)) }
+ if numeric(first[0]) { return Ok(formatted(total)) }
  vec_push(mut b,first[first.len-1])
  Ok(vec_bytes(b))
 }
 
 pub fn add_values(j:Json,id:usize)->Result[Bytes,CalcError] = {
  let c=kind(j,id)
- if c==91 then { return add_range(j,id,0,children_end(j,id),false) } else ()
- if c!=123 then { return Err(WrongKind) } else ()
+ if c==91 { return add_range(j,id,0,children_end(j,id),false) }
+ if c!=123 { return Err(WrongKind) }
  let base=object_keys(j,id,false)
  let result=add_range(j,id,base,word_len(j.scratch),true)
  word_truncate(j.scratch,base)
@@ -242,9 +242,7 @@ pub fn rounded(s:Bytes,op:usize)->Result[Bytes,CalcError] !{alloc,state} = {
  else if op==76 then {
   let half=real(1)/real(2)
   if x-whole>=half then { result=whole+real(1) }
-  else if whole-x>=half then { result=whole-real(1) }
-  else ()
- } else if op==79 then { result=if x<real(0) then -x else x }
- else ()
+  else if whole-x>=half { result=whole-real(1) }
+ } else if op==79 { result=if x<real(0) then -x else x }
  Ok(formatted(result))
 }

@@ -23,45 +23,45 @@ fn child(dir name:Bytes)->Bytes = join_bytes(if dir=="/" then dir else join_byte
 // Read a complete regular file snapshot. read_prefix uses a nonblocking
 // open and a second file type check, even if the path changes after stat.
 fn snapshot(path:Bytes,size limit:usize)->Result[Bytes,Bytes] !{fs,alloc} = {
-  if size>limit then { return Err("Git metadata exceeds size limit") } else ()
+  if size>limit { return Err("Git metadata exceeds size limit") }
   let data=read_prefix(path,size+1)
-  if data.len!=size then { return Err("could not read Git metadata") } else ()
+  if data.len!=size { return Err("could not read Git metadata") }
   Ok(data)
 }
 
 fn git_dir(marker root:Bytes,meta:Words)->Result[Bytes,Bytes] = {
   let kind=mode_kind(word_get(meta,0))
-  if is_kind(kind,Directory) then { return Ok(marker) } else ()
-  if !is_kind(kind,File) then { return Err("expected .git directory or regular file") } else ()
+  if is_kind(kind,Directory) { return Ok(marker) }
+  if !is_kind(kind,File) { return Err("expected .git directory or regular file") }
   // Submodules and additional worktrees use a file relative to its parent.
   let data=snapshot(marker,word_get(meta,1),65536)?
   let mut n=data.len
   while n>0 && contains("\r\n",data[n-1]) decreases n { n=n-1 }
-  if !starts_with(data,0,"gitdir: ") || n<=8 then { return Err("invalid .git file") } else ()
+  if !starts_with(data,0,"gitdir: ") || n<=8 { return Err("invalid .git file") }
   let path=data[8..n]
-  if find_control(path,0,0,0)<path.len then { return Err("invalid Git directory") } else ()
+  if find_control(path,0,0,0)<path.len { return Err("invalid Git directory") }
   Ok(if starts_with(path,0,"/") then path else child(root,path))
 }
 
 fn repository(path:Bytes)->Result[Repository,Bytes] = {
   let dir=real_path(path)
   let info=words(3)
-  if dir=="" || stat_path(dir,info)!=0 || !is_kind(mode_kind(word_get(info,0)),Directory) then {
+  if dir=="" || stat_path(dir,info)!=0 || !is_kind(mode_kind(word_get(info,0)),Directory) {
     return Err("expected an existing directory")
-  } else ()
+  }
   let mut n=dir.len
   while n>0 decreases n {
     let root=dir[0..n]
     let marker=child(root,".git")
     let code=stat_path(marker,info)
-    if code==0 then {
+    if code==0 {
       let repo=git_dir(marker,root,info)?
       let first=if n==1 then 1 else n+1
       let prefix=if n==dir.len then "" else join_bytes(dir[first..dir.len],"/")
       return Ok(Repository(child(repo,"index"),prefix))
-    } else ()
-    if code!=2 then { return Err(error_text(code)) } else () // ENOENT
-    if n==1 then { break } else ()
+    }
+    if code!=2 { return Err(error_text(code)) } // ENOENT
+    if n==1 { break }
     let sep=rfind_byte(dir,n,47)
     n=if sep==0 then 1 else sep
   }
@@ -73,23 +73,23 @@ fn big32(data:Bytes,i:usize)->usize !{} = big16(data,i)*65536+big16(data,i+2)
 
 fn valid_path(path:Bytes,length:usize)->Bool !{} = {
   if length!=(if path.len>4095 then 4095 else path.len) ||
-     path.len==0 || path[path.len-1]==47 then { return false } else ()
+     path.len==0 || path[path.len-1]==47 { return false }
   let mut i=0
   while i<path.len decreases path.len+1-i {
     let end=find_byte(path,i,47)
     let part=path[i..end]
-    if part=="" || part=="." || part==".." || ascii_eq(part,".git") then { return false } else ()
+    if part=="" || part=="." || part==".." || ascii_eq(part,".git") { return false }
     i=end+1
   }
   true
 }
 
 fn save(rows:Words,path prefix:Bytes,offset:usize,kind:EntryKind,hidden:Bool)->Unit = {
-  if !starts_with(path,0,prefix) then { return () } else ()
+  if !starts_with(path,0,prefix) { return () }
   let relative=path[prefix.len..path.len]
-  if !hidden && (starts_with(relative,0,".") || find_bytes(relative,0,"/.")!=relative.len) then {
+  if !hidden && (starts_with(relative,0,".") || find_bytes(relative,0,"/.")!=relative.len) {
     return ()
-  } else ()
+  }
   word_push(rows,offset+prefix.len)
   word_push(rows,offset+path.len)
   word_push(rows,kind_code(kind))
@@ -105,24 +105,24 @@ fn unpack_name(data:Bytes,at:usize,previous expanded:Buffer,rows:Words,
   while i<data.len decreases data.len-i {
     let c=widen(data[i])
     i=i+1
-    if remove>buf_size(previous)/128 then { return Err("invalid Git path backreference") } else ()
+    if remove>buf_size(previous)/128 { return Err("invalid Git path backreference") }
     remove=remove*128+c%128
-    if c<128 then { break } else ()
+    if c<128 { break }
     remove=remove+1
   }
   let end=find_byte(data,i,0)
-  if remove>buf_size(previous) || end==data.len then { return Err("invalid compressed Git path") } else ()
+  if remove>buf_size(previous) || end==data.len { return Err("invalid compressed Git path") }
   buf_truncate(previous,buf_size(previous)-remove)
   buf_append(previous,data[i..end])
-  if buf_size(previous)>index_limit()-buf_size(expanded) then { return Err("expanded index too large") } else ()
+  if buf_size(previous)>index_limit()-buf_size(expanded) { return Err("expanded index too large") }
   let mut valid=false
   scratch {
     let path=buf_bytes(previous)
     valid=valid_path(path,length)
-    if valid then {
+    if valid {
       save(rows,path,prefix,buf_size(expanded),kind,hidden)
       buf_append(expanded,path)
-    } else ()
+    }
   }
   if valid then Ok(end+1) else Err("invalid Git path")
 }
@@ -130,31 +130,31 @@ fn unpack_name(data:Bytes,at:usize,previous expanded:Buffer,rows:Words,
 // Both index formats put the object ID after 40 bytes of stat data. v2/v3
 // names can be returned as slices of the original file, with no per-name copy.
 fn decode(raw:Bytes,hash_width:usize,prefix:Bytes,hidden:Bool)->Result[Index,Bytes] = {
-  if raw.len<12+hash_width then { return Err("truncated Git index") } else ()
+  if raw.len<12+hash_width { return Err("truncated Git index") }
   let data=raw[0..raw.len-hash_width]
   let version=big32(data,4)
   let count=big32(data,8)
   let fixed=42+hash_width
-  if count>(data.len-12)/(fixed+2) then { return Err("truncated Git index") } else ()
+  if count>(data.len-12)/(fixed+2) { return Err("truncated Git index") }
   let rows=words(0)
   let previous=buffer()
   let expanded=buffer()
   let mut i=12
   for entry in 0..count {
-    if fixed>data.len-i then { return Err("truncated Git entry") } else ()
+    if fixed>data.len-i { return Err("truncated Git entry") }
     let mode=big32(data,i+24)/4096
     // A Git link identifies a submodule directory, even if it is absent.
     let kind=if mode==8 then File else if mode==14 then Directory else if mode==10 then Symlink else EntryError
-    if is_kind(kind,EntryError) then { return Err("unsupported Git entry mode") } else ()
+    if is_kind(kind,EntryError) { return Err("unsupported Git entry mode") }
     let flags=big16(data,i+fixed-2)
     let extra=if flags/16384%2==1 then 2 else 0
-    if (extra!=0 && version==2) || fixed+extra>data.len-i then {
+    if (extra!=0 && version==2) || fixed+extra>data.len-i {
       return Err("invalid Git entry flags")
-    } else ()
-    if extra!=0 then {
+    }
+    if extra!=0 {
       let bits=big16(data,i+fixed)
-      if bits>=32768 || bits%8192!=0 then { return Err("unsupported Git entry flags") } else ()
-    } else ()
+      if bits>=32768 || bits%8192!=0 { return Err("unsupported Git entry flags") }
+    }
     let at=i+fixed+extra
     let length=flags%4096
     if version==4 then {
@@ -162,11 +162,11 @@ fn decode(raw:Bytes,hash_width:usize,prefix:Bytes,hidden:Bool)->Result[Index,Byt
     } else {
       let end=find_byte(data,at,0)
       let path=data[at..end]
-      if !valid_path(path,length) then { return Err("invalid Git path") } else ()
+      if !valid_path(path,length) { return Err("invalid Git path") }
       let next=end+8-(end-i)%8
-      if next>data.len then { return Err("truncated Git entry") } else ()
+      if next>data.len { return Err("truncated Git entry") }
       for pad in end..next {
-        if data[pad]!=0 then { return Err("invalid Git entry padding") } else ()
+        if data[pad]!=0 { return Err("invalid Git entry padding") }
       }
       save(rows,path,prefix,at,kind,hidden)
       i=next
@@ -175,10 +175,10 @@ fn decode(raw:Bytes,hash_width:usize,prefix:Bytes,hidden:Bool)->Result[Index,Byt
   // Uppercase extension signatures are optional. Split and sparse indexes
   // require extra data, so a partial list would give the wrong answer.
   while i<data.len decreases data.len-i {
-    if data.len-i<8 then { return Err("truncated Git extension") } else ()
-    if data[i]<65 || data[i]>90 then { return Err("unsupported required Git extension") } else ()
+    if data.len-i<8 { return Err("truncated Git extension") }
+    if data[i]<65 || data[i]>90 { return Err("unsupported required Git extension") }
     let size=big32(data,i+4)
-    if size>data.len-i-8 then { return Err("truncated Git extension") } else ()
+    if size>data.len-i-8 { return Err("truncated Git extension") }
     i=i+8+size
   }
   Ok(Index(if version==4 then buf_take_bytes(expanded) else data,rows))
@@ -188,13 +188,13 @@ pub fn read_index(path:Bytes,hidden:Bool)->Result[Index,Bytes] !{fs,alloc,state}
   let repo=repository(path)?
   let meta=words(3)
   let code=stat_path(repo.index,meta)
-  if code==2 then { return Ok(Index("",words(0))) } else ()
-  if code!=0 then { return Err(error_text(code)) } else ()
-  if !is_kind(mode_kind(word_get(meta,0)),File) then { return Err("expected a regular Git index") } else ()
+  if code==2 { return Ok(Index("",words(0))) }
+  if code!=0 { return Err(error_text(code)) }
+  if !is_kind(mode_kind(word_get(meta,0)),File) { return Err("expected a regular Git index") }
   let data=snapshot(repo.index,word_get(meta,1),index_limit())?
-  if data.len<12 || !starts_with(data,0,"DIRC") then { return Err("invalid Git index header") } else ()
+  if data.len<12 || !starts_with(data,0,"DIRC") { return Err("invalid Git index header") }
   let version=big32(data,4)
-  if version<2 || version>4 then { return Err("unsupported Git index version") } else ()
+  if version<2 || version>4 { return Err("unsupported Git index version") }
   // The header has no object ID width. Require the complete layout to fit,
   // including the trailing hash. This does not authenticate the checksum.
   match decode(data,20,repo.prefix,hidden) {

@@ -15,14 +15,14 @@ pub fn skip_space(s:Bytes,start:usize)->usize = {
 pub fn space_end(s:Bytes,start:usize)->usize = find_any(s,start," \t")
 
 pub fn plain_field(s:Bytes,spaces:Bool,c:u8,n:usize)->Bytes = {
- if n==0 then { return s } else ()
+ if n==0 { return s }
  let mut pos=0
  for i in 1..n {
   pos=if spaces then space_end(s,skip_space(s,pos)) else find_byte(s,pos,c)
-  if pos==s.len then { return "" } else ()
+  if pos==s.len { return "" }
   pos=pos+1
  }
- if spaces then { pos=skip_space(s,pos) } else ()
+ if spaces { pos=skip_space(s,pos) }
  let stop=if spaces then space_end(s,pos) else find_byte(s,pos,c)
  s[pos..stop]
 }
@@ -35,22 +35,22 @@ fn next_separator(s:Bytes,re:Pattern,start:usize)->Delimiter = {
  let mut i=start
  while i<s.len decreases s.len-i {
   let begin=regex_start(re,s,i)
-  if begin==s.len then { break } else ()
+  if begin==s.len { break }
   let end=regex_end(re,s,i)
-  if begin<end then { return Delimiter(begin,end) } else ()
+  if begin<end { return Delimiter(begin,end) }
   i=begin+1
  }
  Delimiter(s.len,s.len)
 }
 
 pub fn field(s:Bytes,fs:Separator,n:usize)->Bytes = {
- if fs.one then { return plain_field(s,fs.spaces,fs.c,n) } else ()
- if n==0 then { return s } else ()
- if !fs.many then { return if n<=s.len then s[n-1..n] else "" } else ()
+ if fs.one { return plain_field(s,fs.spaces,fs.c,n) }
+ if n==0 { return s }
+ if !fs.many { return if n<=s.len then s[n-1..n] else "" }
  let mut pos=0
  for i in 1..n {
   let end=next_separator(s,fs.re,pos).end
-  if end==s.len then { return "" } else ()
+  if end==s.len { return "" }
   pos=end
  }
  s[pos..next_separator(s,fs.re,pos).start]
@@ -66,24 +66,24 @@ pub fn first_cell(s:Bytes,fs:Separator)->usize = {
 }
 
 pub fn cell(s:Bytes,fs:Separator,start:usize)->Cell = {
- if fs.spaces then {
+ if fs.spaces {
   let end=space_end(s,start)
   let next=skip_space(s,end)
   return Cell(s[start..end],if next==s.len then next+1 else next)
- } else ()
- if fs.one then {
+ }
+ if fs.one {
   let end=find_byte(s,start,fs.c)
   return Cell(s[start..end],end+1)
- } else ()
- if fs.many then {
+ }
+ if fs.many {
   let d=next_separator(s,fs.re,start)
   return Cell(s[start..d.start],if d.start==s.len then s.len+1 else d.end)
- } else ()
+ }
  Cell(s[start..start+1],if start+1==s.len then s.len+1 else start+1)
 }
 
 pub fn field_count(s:Bytes,fs:Separator)->usize = {
- if !fs.one && !fs.many then { return s.len } else ()
+ if !fs.one && !fs.many { return s.len }
  let mut n=0
  let mut i=first_cell(s,fs)
  while i<=s.len decreases s.len+1-i {
@@ -94,16 +94,16 @@ pub fn field_count(s:Bytes,fs:Separator)->usize = {
 }
 
 pub fn last_field(s:Bytes,fs:Separator)->Bytes = {
- if fs.many then { return field(s,fs,field_count(s,fs)) } else ()
- if !fs.one then { return if s.len==0 then "" else s[s.len-1..s.len] } else ()
- if !fs.spaces then {
+ if fs.many { return field(s,fs,field_count(s,fs)) }
+ if !fs.one { return if s.len==0 then "" else s[s.len-1..s.len] }
+ if !fs.spaces {
   let i=rfind_byte(s,s.len,fs.c)
   return if i==s.len then s else s[i+1..s.len]
- } else ()
+ }
  let mut end=s.len
  while end>0 && (s[end-1]==32 || s[end-1]==9) decreases end { end=end-1 }
  // With zero fields, $NF denotes $0, including a whitespace-only record.
- if end==0 then { return s } else ()
+ if end==0 { return s }
  let mut start=end
  while start>0 && s[start-1]!=32 && s[start-1]!=9 decreases start { start=start-1 }
  s[start..end]
@@ -115,30 +115,30 @@ pub type Pair = {first:Bytes,second:Bytes}
 
 pub fn pair(s:Bytes,spaces:Bool,c:u8,low high:usize)->Pair = {
  let mut start=0
- if !spaces then {
+ if !spaces {
   for i in 1..low {
    let stop=find_byte(s,start,c)
-   if stop==s.len then { return Pair("","") } else ()
+   if stop==s.len { return Pair("","") }
    start=stop+1
   }
   let mut end=find_byte(s,start,c)
   let first=s[start..end]
   for i in low..high {
-   if end==s.len then { return Pair(first,"") } else ()
+   if end==s.len { return Pair(first,"") }
    start=end+1
    end=find_byte(s,start,c)
   }
   return Pair(first,s[start..end])
- } else ()
+ }
  for i in 1..low {
   start=space_end(s,skip_space(s,start))
-  if start==s.len then { return Pair("","") } else ()
+  if start==s.len { return Pair("","") }
  }
  start=skip_space(s,start)
  let mut end=space_end(s,start)
  let first=s[start..end]
  for i in low..high {
-  if end==s.len then { return Pair(first,"") } else ()
+  if end==s.len { return Pair(first,"") }
   start=skip_space(s,end)
   end=space_end(s,start)
  }

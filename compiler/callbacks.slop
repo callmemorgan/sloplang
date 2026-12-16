@@ -8,24 +8,24 @@ fn callback_id(in self:Compiler,t:Type)->usize = {
 fn callback_header(mut self:Compiler,d:usize)->Unit = {
  let name=spelling(d,0)
  need(!compiler_mode() && arity(d)==4,d,"expected a plain callback declaration")
- need(nominal_name(parse_type(name)) && !parallel_fold(name) && same_type(return_type(name),TUnknown),d,"reserved callback name")
+ need(nominal_name(parse_type(name)) && !parallel_fold(name) && return_type(name)==TUnknown,d,"reserved callback name")
  need(type_id(parse_type(name))==d,d,"duplicate type")
  let args=child(d,1)
  for i in 0..arity(args) {
   let t=child_type(args,i)
-  if wasm_mode() && host_type(t) then unavailable(child(args,i)) else ()
+  if wasm_mode() && host_type(t) { unavailable(child(args,i)) }
   need(value_type(t),child(args,i),"unsupported callback argument")
  }
  let result=child_type(d,2)
- if wasm_mode() && host_type(result) then unavailable(child(d,2)) else ()
- need(same_type(result,TUnit) || value_type(result),child(d,2),"unsupported callback result")
+ if wasm_mode() && host_type(result) { unavailable(child(d,2)) }
+ need(result==TUnit || value_type(result),child(d,2),"unsupported callback result")
  register_effects(child(d,3))
 }
 
 fn callback_binding(mut self:Compiler,site:usize)->Unit = {
  let n=text(site)
  let conflict=module_count()>0 && lookup(module_of(site),n,false)!=0
- need(!conflict && !integer_type(parse_type(n)) && same_type(return_type(n),TUnknown) && callable_template(n)==0 && !result_case(n) && !parallel_fold(n),site,"callback parameter hides a callable name")
+ need(!conflict && !integer_type(parse_type(n)) && return_type(n)==TUnknown && callable_template(n)==0 && !result_case(n) && !parallel_fold(n),site,"callback parameter hides a callable name")
 }
 
 fn callback_parameter(in self:Compiler,params:usize,name:Bytes)->Bool = {
@@ -33,11 +33,11 @@ fn callback_parameter(in self:Compiler,params:usize,name:Bytes)->Bool = {
  for i in 0..arity(params) {
   let g=child(params,i)
   for j in 0..arity(g)-1 {
-   if spelling(g,j)==name then {
+   if spelling(g,j)==name {
     let t=child(g,arity(g)-1)
     let target=if is_kind(t,KTypeApply) then lookup(module_of(t),original(child(t,0)),true) else 0
-    if callback_id(type_at(t))!=0 || (target!=0 && is_kind(target,KCallback)) then { found=true } else ()
-   } else ()
+    if callback_id(type_at(t))!=0 || (target!=0 && is_kind(target,KCallback)) { found=true }
+   }
   }
  }
  found
@@ -61,9 +61,9 @@ fn supply_callback(mut self:Compiler,id:usize,want:Type)->Unit = {
  need(is_kind(id,KVariable),id,"expected a named callback")
  let site=child(id,0)
  let local=binding_type(text(site))
- if !same_type(local,TUnknown) then need(same_type(local,want),id,"callback types do not match")
+ if local!=TUnknown then need(same_type(local,want),id,"callback types do not match")
  else {
-  if module_count()>0 then resolve_value(site,KCall) else ()
+  if module_count()>0 { resolve_value(site,KCall) }
   let n=text(site)
   let reason="expected a named function without writable arguments"
   match function_id(n) {
@@ -84,19 +84,19 @@ fn supply_callback(mut self:Compiler,id:usize,want:Type)->Unit = {
 }
 
 fn check_providers(mut self:Compiler,id:usize)->Unit = {
- if is_kind(id,KVariable) && number_of(child(id,0))!=0 then {
+ if is_kind(id,KVariable) && number_of(child(id,0))!=0 {
   let site=child(id,0)
   let actual=number_of(number_of(site))
   let allowed=number_of(child(callback_id(inferred_type(id)),3))
   let mut bit=1
   for i in 0..8 {
-   if has_effect(actual,bit) && !has_effect(allowed,bit) then {
+   if has_effect(actual,bit) && !has_effect(allowed,bit) {
     trace_effect(number_of(site),bit)
     report(source_span(NodeId(site)),"callback_effect","callback exceeds effect bound",diagnostic_type(inferred_type(id)),effect_name(bit),text(site),0)
-   } else ()
+   }
    bit=bit*2
   }
- } else ()
+ }
  for i in 0..arity(id) { check_providers(child(id,i)) }
 }
 
@@ -105,9 +105,9 @@ fn emit_callback(mut self:Compiler,d:usize)->Unit = {
  write("typedef ")
  write_type(child_type(d,2))
  render(d," (*ty_$0)(")
- if arity(params)==0 then write("void") else ()
+ if arity(params)==0 { write("void") }
  for i in 0..arity(params) {
-  if i>0 then write(", ") else ()
+  if i>0 { write(", ") }
   write_type(child_type(params,i))
  }
  write(");\n")

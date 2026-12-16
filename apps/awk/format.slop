@@ -10,7 +10,7 @@ fn bounded(text:Bytes,max:usize)->Result[usize,Bytes] !{} = {
  let mut n=0
  for i in 0..text.len {
   n=n*10+(widen(text[i])-48)
-  if n>max then { return Err("printf width or precision too large") } else ()
+  if n>max { return Err("printf width or precision too large") }
  }
  Ok(n)
 }
@@ -24,11 +24,11 @@ pub fn directive(s:Bytes,start:usize)->Result[Spec,Bytes] !{} = {
  let p=if precise then dot+1 else dot
  let end=skip_any(s,p,"0123456789")
  let digits=bounded(s[p..end],1024)?
- if end==s.len || !contains("scdiuoxXeEfFgG",s[end]) then {
+ if end==s.len || !contains("scdiuoxXeEfFgG",s[end]) {
   return Err("unsupported printf conversion")
- } else ()
+ }
  let alternate=contains(flags,35)
- if alternate && !contains("oxX",s[end]) then { return Err("unsupported alternate format") } else ()
+ if alternate && !contains("oxX",s[end]) { return Err("unsupported alternate format") }
  Ok(Spec(s[end..end+1],end+1,width,precise,digits,contains(flags,45),contains(flags,48),
    contains(flags,43),contains(flags,32),alternate))
 }
@@ -46,10 +46,10 @@ fn radix(n base:usize,upper:Bool)->Bytes !{alloc,state} = {
 }
 
 fn character(v:Value)->Bytes = {
- if v.kind==1 || (v.kind==2 && !numeric_text(v.text)) then {
+ if v.kind==1 || (v.kind==2 && !numeric_text(v.text)) {
   let text=v.text
-  if text.len!=0 then { return text[0..1] } else ()
- } else ()
+  if text.len!=0 { return text[0..1] }
+ }
  let byte=byte_code(as_num(v))
  let mut result=byte_vec()
  vec_push(mut result,narrow(byte))
@@ -57,27 +57,27 @@ fn character(v:Value)->Bytes = {
 }
 
 fn signed_digits(n:f64)->Bytes = {
- if n>=parse_real("9223372036854775808") then { return "9223372036854775807" } else ()
- if n<=parse_real("-9223372036854775808") then { return "-9223372036854775808" } else ()
+ if n>=parse_real("9223372036854775808") { return "9223372036854775807" }
+ if n<=parse_real("-9223372036854775808") { return "-9223372036854775808" }
  if n==real(0) || !real_finite(n) then "0" else real_format(n,"f",0)
 }
 
 pub fn converted(spec:Spec,v:Value)->Result[Bytes,Bytes] = {
  let mode=spec.mode
- if mode=="s" then {
+ if mode=="s" {
   let text=as_text(v)
-  if spec.precise && spec.digits<text.len then { return Ok(text[0..spec.digits]) } else ()
+  if spec.precise && spec.digits<text.len { return Ok(text[0..spec.digits]) }
   return Ok(text)
- } else ()
- if mode=="c" then { return Ok(character(v)) } else ()
+ }
+ if mode=="c" { return Ok(character(v)) }
  let x=as_num(v)
- if contains("fFeEgG",mode[0]) then {
+ if contains("fFeEgG",mode[0]) {
   return Ok(real_format(x,mode,if spec.precise then spec.digits else 6))
- } else ()
+ }
  let n=real_trunc(x)
- if mode=="d" || mode=="i" then { return Ok(signed_digits(n)) } else ()
+ if mode=="d" || mode=="i" { return Ok(signed_digits(n)) }
  let magnitude=if n<real(0) then -n else n
- if !real_fits(magnitude) then { return Err("unsigned printf argument out of range") } else ()
+ if !real_fits(magnitude) { return Err("unsigned printf argument out of range") }
  let word=real_uint(magnitude)
  let unsigned=if n<real(0) then usize_max()-(word-1) else word
  if mode=="u" then Ok(number_text(unsigned))

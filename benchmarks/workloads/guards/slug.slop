@@ -1,0 +1,23 @@
+// Join runs of ASCII letters and digits with a single hyphen.
+fn lower(c:u8)->u8 = if c>=65 && c<=90 then c+32 else c
+
+fn main(in src:[u8])->Unit = {
+  let mut slug = byte_vec()
+  let mut separator = false
+  for i in 0..src.len {
+    let c = lower(src[i])
+    let letter = c>=97 && c<=122
+    let digit = c>=48 && c<=57
+    if !letter && !digit then {
+      separator = vec_len(slug)>0
+      continue
+    } else ()
+    if separator then {
+      vec_push(mut slug,45)
+      separator = false
+    } else ()
+    vec_push(mut slug,c)
+  }
+  print_view(vec_view(slug))
+  print_line("")
+}

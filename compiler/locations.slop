@@ -20,10 +20,10 @@ fn scan_declarations(in self:Compiler,name:Bytes,types:Bool)->usize = {
  while i<arity(program) && found==0 decreases arity(program)-i {
   let d=child(program,i)
   let k=node_kind(d)
-  if types && same_kind(k,KTypeApply) then {
-   if text(d)==name then { found=d } else ()
-  } else if (if types then same_kind(k,KTags) || same_kind(k,KRecord) || same_kind(k,KCallback) else same_kind(k,KFunction)) &&
-    spelling(d,0)==name then { found=d } else ()
+  if types && k==KTypeApply then {
+   if text(d)==name { found=d }
+  } else if (if types then k==KTags || k==KRecord || k==KCallback else k==KFunction) &&
+    spelling(d,0)==name { found=d }
   i=i+1
  }
  found

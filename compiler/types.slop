@@ -67,7 +67,6 @@ fn type_info(t:Type)->TypeInfo = match t {
 
 fn type_key(t:Type)->Bytes = type_info(t).key
 fn same_form(a b:Type)->Bool = type_code(a)==type_code(b)
-fn same_type(a b:Type)->Bool = same_form(a,b) && type_key(a)==type_key(b)
 
 fn parse_type(key:Bytes)->Type =
  if key.len==0 then TUnknown

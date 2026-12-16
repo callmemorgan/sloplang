@@ -5,20 +5,20 @@ use apps.usage.scan.{Usage,amounts}
 // Round n*scale/d without forming an overflowing product on large files.
 // The remainder always stays below d, including the case d == usize.max.
 fn ratio(n d scale:usize,round:Bool)->usize = {
-  if d==0 then { return 0 } else ()
+  if d==0 { return 0 }
   let mut part=n%d
   let mut base=0
   let mut result=n/d*scale
   let mut rest=if round then d/2 else 0
   let mut k=scale
   while k>0 decreases k {
-    if k%2==1 then {
+    if k%2==1 {
       result=result+base
       if rest>=d-part then {
         rest=rest-(d-part)
         result=result+1
       } else { rest=rest+part }
-    } else ()
+    }
     base=base*2
     if part>=d-part then {
       part=part-(d-part)
@@ -42,7 +42,7 @@ pub fn fixed(n factor:usize)->Bytes = {
 
 pub fn human(n:usize,si compact:Bool)->Bytes = {
   let unit=if si then 1000 else 1024
-  if n<unit then { return join_bytes(number_text(n),if compact then "" else " B") } else ()
+  if n<unit { return join_bytes(number_text(n),if compact then "" else " B") }
   let alphabet=" KMGTPE"
   let mut i=1
   let mut divisor=unit
@@ -78,11 +78,11 @@ pub fn children(t:Listing,order:Words,sorted:Bool)->Children = {
   let n=if sorted then word_len(order) else row_count(t)-1
   for k in 0..n {
     let i=if sorted then word_get(order,n-1-k) else n-k
-    if i!=0 && (sorted || is_directory(t,i)) then {
+    if i!=0 && (sorted || is_directory(t,i)) {
       let parent=parent_of(t,i)
       word_set(sibling,i,word_get(first,parent))
       word_set(first,parent,i)
-    } else ()
+    }
   }
   Children(first,sibling)
 }
@@ -99,8 +99,8 @@ pub fn directories(buf:Buffer,c:Options,u:Usage)->Unit = {
     if down && child!=0 && word_get(u.mark,i)==0 && depth_of(t,i)<c.depth then { i=child }
     else {
       let size=word_get(bytes,i)
-      if word_get(u.mark,i)!=1 && size>=c.minimum then du_line(buf,c,size,path_of(t,i)) else ()
-      if i==0 then { break } else ()
+      if word_get(u.mark,i)!=1 && size>=c.minimum { du_line(buf,c,size,path_of(t,i)) }
+      if i==0 { break }
       let next=word_get(links.sibling,i)
       down=next!=0
       i=if down then next else parent_of(t,i)

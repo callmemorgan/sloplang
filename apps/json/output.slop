@@ -10,21 +10,21 @@ pub fn capture_output(b:Buffer,raw:Bool,ending:usize)->Output =
 
 pub fn publish(f:Output)->Unit = {
  buf_write(f.b)
- if f.unbuffered then {
+ if f.unbuffered {
   flush_stdout()
   buf_clear(f.b)
- } else ()
+ }
 }
 
 pub fn line(f:Output,depth:usize)->Unit = {
- if !f.compact then {
+ if !f.compact {
   buf_push(f.b,10)
   for i in 0..depth { buf_append(f.b,"  ") }
- } else ()
+ }
 }
 
 pub fn separator(f:Output,depth:usize,comma:Bool)->Unit = {
- if comma then buf_push(f.b,44) else ()
+ if comma { buf_push(f.b,44) }
  line(f,depth)
 }
 
@@ -38,7 +38,7 @@ pub fn scalar(f:Output,depth:usize,s:Bytes)->usize = {
  if s[0]==34 then {
   let raw=depth==0 && f.raw
   let text=inner(s)
-  if raw && f.ending==0 && contains(decoded(text),0) then { return 5 } else ()
+  if raw && f.ending==0 && contains(decoded(text),0) { return 5 }
   put_string(f.b,text,raw)
  } else if s[0]==45 || (s[0]>=48 && s[0]<=57) then put_number(f.b,s)
  else buf_append(f.b,s)
@@ -53,7 +53,7 @@ fn object(f:Output,j:Json,id depth:usize,keys sorted:Bool)->Unit = {
  let mut wrote=false
  for i in base..end {
   let child=word_get(w,i)
-  if word_get(j.tape,child+1)==0 then { continue } else ()
+  if word_get(j.tape,child+1)==0 { continue }
   separator(f,depth+1,wrote)
   wrote=true
   let key=name_of(j,child)
@@ -63,7 +63,7 @@ fn object(f:Output,j:Json,id depth:usize,keys sorted:Bool)->Unit = {
    let status=show(f,j,child,depth+1)
   }
  }
- if wrote then line(f,depth) else ()
+ if wrote { line(f,depth) }
  buf_push(f.b,if keys then 93 else 125)
  word_truncate(w,base)
 }
@@ -74,10 +74,10 @@ fn array(f:Output,j:Json,id depth:usize,keys:Bool)->Unit = {
  let mut count=0
  buf_push(f.b,91)
  while i<end decreases end-i {
-  if word_get(j.tape,i+1)==0 then {
+  if word_get(j.tape,i+1)==0 {
    i=children_end(j,i)
    continue
-  } else ()
+  }
   separator(f,depth+1,count!=0)
   if keys then put_num(f.b,count) else {
    let status=show(f,j,i,depth+1)
@@ -85,7 +85,7 @@ fn array(f:Output,j:Json,id depth:usize,keys:Bool)->Unit = {
   count=count+1
   i=children_end(j,i)
  }
- if count!=0 then line(f,depth) else ()
+ if count!=0 { line(f,depth) }
  buf_push(f.b,93)
 }
 
@@ -122,17 +122,17 @@ pub fn length(f:Output,j:Json,id:usize)->usize = {
   }
  } else if c==34 then { n=string_length(inner(value(j,id))) }
  else if c==116 || c==102 then { return 5 }
- else if c!=110 then {
+ else if c!=110 {
   let s=value(j,id)
   let start=if c==45 then 1 else 0
   let mut end=s.len
-  if contains(s,46) && find_any(s,0,"eE")==s.len then {
+  if contains(s,46) && find_any(s,0,"eE")==s.len {
    while end>start && s[end-1]==48 decreases end-start { end=end-1 }
-   if s[end-1]==46 then { end=end-1 } else ()
-  } else ()
+   if s[end-1]==46 { end=end-1 }
+  }
   put_number(f.b,s[start..end])
   return 1
- } else ()
+ }
  put_num(f.b,n)
  1
 }
@@ -147,21 +147,21 @@ pub fn type_name(f:Output,j:Json,id depth:usize)->usize = {
 
 fn entry_key(j:Json,i:usize)->usize = {
  let mut key=field(j,i,"key")
- if key==0 then { key=field(j,i,"Key") } else ()
- if key==0 then { key=field(j,i,"name") } else ()
- if key==0 then { key=field(j,i,"Name") } else ()
+ if key==0 { key=field(j,i,"Key") }
+ if key==0 { key=field(j,i,"name") }
+ if key==0 { key=field(j,i,"Name") }
  key
 }
 
 pub fn from_entries(f:Output,j:Json,id depth:usize)->usize = {
- if kind(j,id)!=91 then { return 5 } else ()
+ if kind(j,id)!=91 { return 5 }
  let entries=word_map()
  let end=children_end(j,id)
  let mut i=id+5
  while i<end decreases end-i {
-  if kind(j,i)!=123 then { return 5 } else ()
+  if kind(j,i)!=123 { return 5 }
   let key=entry_key(j,i)
-  if kind(j,key)!=34 then { return 5 } else ()
+  if kind(j,key)!=34 { return 5 }
   let val=field(j,i,"value")
   map_put(entries,decoded(inner(value(j,key))),if val==0 then field(j,i,"Value") else val)
   i=children_end(j,i)
@@ -175,24 +175,24 @@ pub fn from_entries(f:Output,j:Json,id depth:usize)->usize = {
   member_name(f,name)
   let status=show(f,j,map_get(entries,name),depth+1)
  }
- if count>0 then line(f,depth) else ()
+ if count>0 { line(f,depth) }
  buf_push(f.b,125)
  1
 }
 
 pub fn to_entries(f:Output,j:Json,id depth:usize)->usize = {
  let c=kind(j,id)
- if c!=123 && c!=91 then { return 5 } else ()
+ if c!=123 && c!=91 { return 5 }
  let w=j.scratch
  let base=if c==123 then object_keys(j,id,false) else word_len(w)
- if c==91 then {
+ if c==91 {
   let stop=children_end(j,id)
   let mut i=id+5
   while i<stop decreases stop-i {
    word_push(w,i)
    i=children_end(j,i)
   }
- } else ()
+ }
  buf_push(f.b,91)
  let end=word_len(w)
  for k in base..end {
@@ -208,7 +208,7 @@ pub fn to_entries(f:Output,j:Json,id depth:usize)->usize = {
   line(f,depth+1)
   buf_push(f.b,125)
  }
- if end>base then line(f,depth) else ()
+ if end>base { line(f,depth) }
  buf_push(f.b,93)
  word_truncate(w,base)
  1

@@ -1,0 +1,68 @@
+// Pending declarations link to the next ID plus one. A type annotation
+// marks a visited declaration until measure_layout replaces it with a size.
+fn require_equality(mut self:Compiler,t:Type,site:usize)->Unit = {
+ let d=type_id(t)
+ need(d!=0 && value_type(t),site,"unsupported comparison")
+ if inferred_type(d)==TUnknown {
+  let mut pending=d
+  note_number(d,1)
+  let mut fuel=arity(root())
+  while pending!=0 decreases fuel {
+   fuel=fuel-1
+   let n=pending
+   pending=number_of(n)-1
+   annotate(n,if is_kind(n,KTypeApply) then type_at(n) else child_type(n,0))
+   for i in 1..arity(n) {
+    let field=member_type(n,i)
+    if field!=TUnit && !scalar(field) {
+     let dep=type_id(field)
+     need(dep!=0 && value_type(field),site,"unsupported comparison")
+     if number_of(dep)==0 && inferred_type(dep)==TUnknown {
+      note_number(dep,pending+1)
+      pending=dep
+     }
+    }
+   }
+  }
+ }
+}
+
+fn emit_equality(mut self:Compiler,d:usize,t:Type)->Unit = {
+ let record=is_kind(d,KRecord)
+ write("SL_LOCAL bool eq_")
+ write(type_key(t))
+ write("(")
+ write_type(t)
+ write(" a, ")
+ write_type(t)
+ write(if record then " b) {\n" else " b) {\nif (a.tag != b.tag) return false;\nswitch (a.tag) {\n")
+ for i in 1..arity(d) {
+  let field=member_type(d,i)
+  if field!=TUnit {
+   if record then write(if i==1 then "return " else " && ")
+   else {
+    write("case ")
+    digits(i,10,1)
+    write(": return ")
+   }
+   let path=if record then ".f_" else ".data.p_"
+   let name=variant_name(d,i)
+   let direct=scalar(field) && field!=TBytes
+   if field==TBytes then write("equal(")
+   else if !direct {
+    write("eq_")
+    write(type_key(field))
+    write("(")
+   }
+   write("a")
+   write(path)
+   write(name)
+   write(if direct then "==b" else ", b")
+   write(path)
+   write(name)
+   if !direct { write(")") }
+   if !record { write(";\n") }
+  }
+ }
+ write(if record then ";\n}\n" else "default: return true;\n}}\n")
+}

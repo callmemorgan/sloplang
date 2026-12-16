@@ -18,13 +18,13 @@ pub type Plan = {code:Words,steps:Words,marks:Words,conditions:Words,indexed:Boo
 fn register(q:Query,code w:Words,pc op start stop:usize)->Bool = {
  let mut first=start
  let mut selector=0
- if first<stop && (word_get(q.code,first)==5 || word_get(q.code,first)==27) then {
+ if first<stop && (word_get(q.code,first)==5 || word_get(q.code,first)==27) {
   selector=first+1
   first=after(q,first)
- } else ()
+ }
  let mut i=first
  while i<stop decreases stop-i {
-  if word_get(q.code,i)>3 then { return false } else ()
+  if word_get(q.code,i)>3 { return false }
   i=after(q,i)
  }
  word_set(code,pc,72)
@@ -39,54 +39,54 @@ fn register(q:Query,code w:Words,pc op start stop:usize)->Bool = {
 }
 
 fn lower(q:Query,code w:Words,pc stop start end:usize)->Bool = {
- if pc==stop then { return false } else ()
+ if pc==stop { return false }
  let op=word_get(q.code,pc)
  let next=after(q,pc)
- if op==11 && next<stop && start==0 && pc+3<next && word_get(q.code,pc+3)==4 then {
+ if op==11 && next<stop && start==0 && pc+3<next && word_get(q.code,pc+3)==4 {
   word_set(code,pc,70)
   return lower(q,code,w,next,stop,pc+6,next)
- } else ()
- if next!=stop then { return false } else ()
- if op==7 || op==50 || op==51 || op==53 then {
+ }
+ if next!=stop { return false }
+ if op==7 || op==50 || op==51 || op==53 {
   return next==pc+3 && register(q,code,w,pc,op,start,end)
- } else ()
- if op==13 || op==19 || op==71 then { return true } else ()
- if op==11 || op==69 then { return lower(q,code,w,pc+3,stop,start,end) } else ()
- if op==6 then {
+ }
+ if op==13 || op==19 || op==71 { return true }
+ if op==11 || op==69 { return lower(q,code,w,pc+3,stop,start,end) }
+ if op==6 {
   let mut i=pc+3
   while i<stop decreases stop-i {
-   if word_get(q.code,i)!=0 || !lower(q,code,w,i+3,after(q,i),start,end) then { return false } else ()
+   if word_get(q.code,i)!=0 || !lower(q,code,w,i+3,after(q,i),start,end) { return false }
    i=after(q,i)
   }
   return true
- } else ()
- if op==39 || (op>=43 && op<=48) || (op>=64 && op<=68) then {
+ }
+ if op==39 || (op>=43 && op<=48) || (op>=64 && op<=68) {
   let right=pc+word_get(q.code,pc+2)
   return lower(q,code,w,pc+3,right,start,end) && lower(q,code,w,right,stop,start,end)
- } else ()
+ }
  false
 }
 
 fn index(q:Query,w marks conditions:Words)->Bool = {
- if map_len(q.names)>64 then { return false } else ()
+ if map_len(q.names)>64 { return false }
  for k in 0..word_len(w)/10 {
   let p=k*10
   let start=word_get(w,p+2)
   let end=word_get(w,p+3)
-  if start!=end then {
+  if start!=end {
    let node=link(q,marks,start,end)
-   if node==0 then { return false } else ()
+   if node==0 { return false }
    word_set(w,p+7,node)
-  } else ()
+  }
   let sel=word_get(w,p+8)
-  if sel!=0 then {
+  if sel!=0 {
    let pc=sel-1
    if word_get(q.code,pc)==5 then {
     let node=link(q,marks,pc+5,start)
-    if node==0 then { return false } else ()
+    if node==0 { return false }
     word_set(w,p+9,node)
-   } else if !prepare_test(q,marks,conditions,pc+3,start) then { return false } else ()
-  } else ()
+   } else if !prepare_test(q,marks,conditions,pc+3,start) { return false }
+  }
  }
  true
 }
@@ -94,13 +94,13 @@ fn index(q:Query,w marks conditions:Words)->Bool = {
 pub fn prepare(q:Query)->Plan = {
  let n=word_len(q.code)
  let w=words(0)
- if n==0 || n>1024 then { return Plan(w,w,w,w,false) } else ()
+ if n==0 || n>1024 { return Plan(w,w,w,w,false) }
  let code=words(n)
  for i in 0..n { word_set(code,i,word_get(q.code,i)) }
- if !lower(q,code,w,0,n,0,0) || word_len(w)==0 then {
+ if !lower(q,code,w,0,n,0,0) || word_len(w)==0 {
   word_truncate(w,0)
   return Plan(w,w,w,w,false)
- } else ()
+ }
  let marks=words(4+map_len(q.names))
  let cache=words(n)
  Plan(code,w,marks,cache,index(q,w,marks,cache))
@@ -113,25 +113,25 @@ fn saved(s:Bytes,w:Words,p:usize)->Bytes = slice(s,word_get(w,p+5),word_get(w,p+
 fn accumulate(w:Words,p:usize,s:Bytes,lo hi:usize)->Bool = {
  let op=word_get(w,p+1)
  let count=word_get(w,p+4)
- if op==7 then {
+ if op==7 {
   word_set(w,p+4,count+1)
   return true
- } else ()
+ }
  let text=slice(s,lo,hi)
  if op==53 then {
-  if text[0]==110 then { return true } else ()
-  if !numeric(text[0]) then { return false } else ()
-  if count>0 then {
+  if text[0]==110 { return true }
+  if !numeric(text[0]) { return false }
+  if count>0 {
    let total=if count==1 then parse_real(saved(s,w,p)) else real_bits(word_get(w,p+5),word_get(w,p+6))
    let n=total+parse_real(text)
    word_set(w,p+4,count+1)
    word_set(w,p+5,real_lo(n))
    word_set(w,p+6,real_hi(n))
    return true
-  } else ()
+  }
  } else {
-  if text[0]==123 || text[0]==91 then { return false } else ()
-  if count>0 && (compare(text,saved(s,w,p))==0)!=(op==50) then { return true } else ()
+  if text[0]==123 || text[0]==91 { return false }
+  if count>0 && (compare(text,saved(s,w,p))==0)!=(op==50) { return true }
  }
  word_set(w,p+4,count+1)
  word_set(w,p+5,lo)
@@ -141,10 +141,10 @@ fn accumulate(w:Words,p:usize,s:Bytes,lo hi:usize)->Bool = {
 
 fn accepted(s:Bytes,at:usize,q:Query,p:Plan,step sel:usize)->Bool = {
  let node=word_get(p.steps,step+9)
- if node==0 then {
+ if node==0 {
   let v=condition(s,at,q,p.marks,p.conditions,sel+3)
   return v[0]!=110 && v[0]!=102
- } else ()
+ }
  let end=word_get(p.marks,node+1)
  return passes(q,sel,if end<=at then "null" else slice(s,word_get(p.marks,node),end))
 }
@@ -154,12 +154,12 @@ fn captured(s:Bytes,start end:usize,q:Query,p:Plan)->Bool = {
  for k in 0..word_len(w)/10 {
   let step=k*10
   let sel=word_get(w,step+8)
-  if sel!=0 && !accepted(s,start,q,p,step,sel-1) then { continue } else ()
+  if sel!=0 && !accepted(s,start,q,p,step,sel-1) { continue }
   let node=word_get(w,step+7)
   let stop=if node==0 then end else word_get(p.marks,node+1)
   let hi=if stop<=start then 0 else stop
   let lo=if node==0 then start else word_get(p.marks,node)
-  if !accumulate(w,step,s,lo,hi) then { return false } else ()
+  if !accumulate(w,step,s,lo,hi) { return false }
  }
  true
 }
@@ -173,18 +173,18 @@ fn indexed_row(j:Json,q:Query,p:Plan,id:usize)->usize = {
   let sel=word_get(w,step+8)
   let start=word_get(w,step+2)
   let stop=word_get(w,step+3)
-  if sel!=0 then {
+  if sel!=0 {
    let pc=sel-1
    let ok=if word_get(q.code,pc)==5 then select_value(j,q,id,pc,start)
     else resolve(j,q,id,pc+3,start).status
-   if ok==5 then { return 5 } else ()
-   if ok!=1 then { continue } else ()
-  } else ()
+   if ok==5 { return 5 }
+   if ok!=1 { continue }
+  }
   let path=if start==stop then Access(id,1) else lookup(j,q,id,start,stop)
-  if path.status!=1 then { return path.status } else ()
+  if path.status!=1 { return path.status }
   let lo=if path.id==0 then 0 else word_get(j.tape,path.id)
   let hi=if path.id==0 then 0 else word_get(j.tape,path.id+1)
-  if !accumulate(w,step,j.src,lo,hi) then { return 6 } else ()
+  if !accumulate(w,step,j.src,lo,hi) { return 6 }
  }
  1
 }
@@ -214,20 +214,20 @@ fn finish(s:Bytes,q:Query,f:Output,p:Plan)->usize = {
 // Status 6 asks the caller to retry the unchanged input with the complete
 // evaluator. No output has been committed when this happens.
 pub fn summarize(s:Bytes,q:Query,f:Output,p:Plan)->usize = {
- if word_len(p.steps)==0 then { return 6 } else ()
- if utf8_error(s)!=s.len then { return 5 } else ()
+ if word_len(p.steps)==0 { return 6 }
+ if utf8_error(s)!=s.len { return 5 }
  let j=json(s)
  let mut i=skip_space(s,0)
  while i<s.len decreases s.len-i {
   let end=if p.indexed then scan_record(s,i,q,f,p.marks) else 0
   if end!=0 then {
-   if !captured(s,i,end,q,p) then { return 6 } else ()
+   if !captured(s,i,end,q,p) { return 6 }
    i=skip_space(s,end)
   } else {
    let stop=next_at(j,i,1)
-   if stop==0 then { return 5 } else ()
+   if stop==0 { return 5 }
    let status=indexed_row(j,q,p,1)
-   if status!=1 then { return status } else ()
+   if status!=1 { return status }
    i=skip_space(s,stop)
   }
  }
@@ -235,13 +235,13 @@ pub fn summarize(s:Bytes,q:Query,f:Output,p:Plan)->usize = {
 }
 
 pub fn summarize_array(j:Json,q:Query,f:Output,p:Plan)->usize = {
- if word_len(p.steps)==0 || kind(j,1)!=91 then { return 6 } else ()
+ if word_len(p.steps)==0 || kind(j,1)!=91 { return 6 }
  for k in 0..word_len(p.steps)/10 { word_set(p.steps,k*10+4,0) }
  let end=children_end(j,1)
  let mut i=6
  while i<end decreases end-i {
   let status=indexed_row(j,q,p,i)
-  if status!=1 then { return status } else ()
+  if status!=1 { return status }
   i=children_end(j,i)
  }
  finish(j.src,q,f,p)
@@ -250,9 +250,9 @@ pub fn summarize_array(j:Json,q:Query,f:Output,p:Plan)->usize = {
 // Count-only plans need no surviving value spans. They can consume arbitrary
 // chunks, including several inputs, while keeping just an unfinished document.
 pub fn count_only(p:Plan)->Bool = {
- if word_len(p.steps)==0 then { return false } else ()
+ if word_len(p.steps)==0 { return false }
  for k in 0..word_len(p.steps)/10 {
-  if word_get(p.steps,k*10+1)!=7 then { return false } else ()
+  if word_get(p.steps,k*10+1)!=7 { return false }
  }
  true
 }
@@ -276,15 +276,15 @@ fn count_chunk(s:Bytes,q:Query,f:Output,p:Plan,pending:Buffer,eof:Bool)->Bool = 
   let end=if fast!=0 then fast else next_at(j,i,1)
   // A scalar with no explicit closing delimiter can continue in the next
   // chunk. Wait until we see a delimiter or EOF before counting it.
-  if end==0 || (!eof && end==s.len && !contains("\"]}",s[end-1])) then {
-   if eof || s.len-i>67108864 then { return false } else ()
+  if end==0 || (!eof && end==s.len && !contains("\"]}",s[end-1])) {
+   if eof || s.len-i>67108864 { return false }
    buf_append(pending,s[i..s.len])
    return true
-  } else ()
-  if end>bad then { return false } else ()
+  }
+  if end>bad { return false }
   if fast!=0 then {
-   if !captured(s,i,end,q,p) then { return false } else ()
-  } else if indexed_row(j,q,p,1)!=1 then { return false } else ()
+   if !captured(s,i,end,q,p) { return false }
+  } else if indexed_row(j,q,p,1)!=1 { return false }
   i=skip_space(s,end)
  }
  true
@@ -304,18 +304,18 @@ pub fn count_stdin(q:Query,f:Output,p:Plan)->Bool = {
    let chunk=stdin_chunk(65536)
    let eof=chunk.len==0
    let mut s=chunk
-   if buf_size(pending)>0 then {
+   if buf_size(pending)>0 {
     buf_append(pending,chunk)
     // Retry long, incomplete documents geometrically, never rescanning
     // every partial prefix of a very large string.
-    if !eof && buf_size(pending)<retry then { continue } else ()
+    if !eof && buf_size(pending)<retry { continue }
     s=buf_bytes(pending)
     buf_clear(pending)
-   } else ()
-   if first && s.len>=3 && s[0]==239 && s[1]==187 && s[2]==191 then { s=s[3..s.len] } else ()
+   }
+   if first && s.len>=3 && s[0]==239 && s[1]==187 && s[2]==191 { s=s[3..s.len] }
    first=false
-   if !count_chunk(s,q,f,p,pending,eof) then { return false } else ()
-   if eof then { return true } else ()
+   if !count_chunk(s,q,f,p,pending,eof) { return false }
+   if eof { return true }
    retry=if buf_size(pending)>33554432 then 67108864 else buf_size(pending)*2
   }
  }

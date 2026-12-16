@@ -2,12 +2,12 @@
 // they are appended. Preserve the first definition to diagnose duplicates.
 fn index_declaration(mut self:Compiler,d:usize)->Unit = {
  let k=node_kind(d)
- let value=same_kind(k,KFunction)
- if value || same_kind(k,KTags) || same_kind(k,KRecord) || same_kind(k,KCallback) || same_kind(k,KTypeApply) then {
+ let value=k==KFunction
+ if value || k==KTags || k==KRecord || k==KCallback || k==KTypeApply {
   let table=if value then self.functions else self.types
-  let name=if same_kind(k,KTypeApply) then text(d) else spelling(d,0)
-  if !map_has(table,name) then map_put(table,name,d) else ()
- } else ()
+  let name=if k==KTypeApply then text(d) else spelling(d,0)
+  if !map_has(table,name) { map_put(table,name,d) }
+ }
 }
 
 fn index_declarations(mut self:Compiler,program:usize)->Unit = {
@@ -31,7 +31,7 @@ fn declare(mut self:Compiler,name result:Bytes,receiver:Bool)->Unit =
 fn parameter(mut self:Compiler,key:Bytes)->Unit = add_parameter(parse_type(key))
 
 fn declare_function(mut self:Compiler,name:Bytes,result:Type,receiver:Bool)->Unit = {
- self.signatures.push(Signature(name,result,self.parameters.len,0,receiver))
+ self.signatures.push(Signature(result,self.parameters.len,0,receiver,511))
  map_put(self.signature_ids,name,self.signatures.len)
 }
 
@@ -46,6 +46,19 @@ fn add_parameter(mut self:Compiler,ty:Type)->Unit = {
 fn find_signature(in self:Compiler,name:Bytes)->usize = {
  let slot=map_get(self.signature_ids,name)
  if slot==0 then self.signatures.len else slot-1
+}
+
+// Ordinary signatures and unknown names default to every effect. A
+// primitive must opt into a narrower mask when it registers its signature.
+fn service(mut self:Compiler,mask:usize,result args names:Bytes)->Unit = {
+ let first=self.signatures.len
+ provide(result,args,names)
+ for i in first..self.signatures.len { self.signatures[i].mask=mask }
+}
+
+fn service_mask(in self:Compiler,name:Bytes)->usize = {
+ let i=find_signature(name)
+ if i<self.signatures.len then self.signatures[i].mask else 511
 }
 
 fn return_type(in self:Compiler,name:Bytes)->Type = {
@@ -110,7 +123,7 @@ fn lookup(in self:Compiler,file:usize,name:Bytes,types:Bool)->usize = {
  let mut decl=0
  while link>0 decreases link {
   let symbol=self.symbols[link-1]
-  if symbol.types==types && symbol.name==name then { decl=symbol.decl } else ()
+  if symbol.types==types && symbol.name==name { decl=symbol.decl }
   link=symbol.previous
  }
  decl
@@ -128,4 +141,17 @@ fn qualify(mut self:Compiler,n owner:usize)->Unit = {
  ensure(owner<self.modules.len && is_kind(n,KName),"invalid name qualification")
  let prefix=join_bytes(number_text(owner),"_")
  rename_node(n,join_bytes(prefix,original(n)))
+}
+
+// Each match owns its table. Nested matches can consume the same tags.
+fn match_cases(in self:Compiler,id d:usize)->WordMap = {
+ let cases=word_map()
+ for i in 1..arity(d) { map_put(cases,variant_name(d,i),i) }
+ cases
+}
+
+fn claim_case(cases:WordMap,name:Bytes)->usize = {
+ let index=map_get(cases,name)
+ map_put(cases,name,0)
+ index
 }

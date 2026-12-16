@@ -77,6 +77,25 @@ class NativeBootstrapTests(unittest.TestCase):
                 finally:
                     path.write_bytes(content)
 
+    def test_failed_control_or_partial_probe_is_not_an_upgrade(self):
+        # Never turn a broken compiler into a successful seed rebuild.
+        for message, status, partial in (("syntax 0 1 old syntax", 1, ""),
+                                         ("compile 8 12 invalid type", 1, "partial"),
+                                         ("system failure", 1, ""),
+                                         ("syntax 0 1 old syntax", 2, "")):
+            with self.subTest(message=message, status=status):
+                tool = self.work / "bad-compiler"
+                tool.write_text(f"""#!/bin/sh
+cat > /dev/null
+echo '{message}' >&2
+printf '%s' '{partial}'
+exit {status}
+""")
+                tool.chmod(0o755)
+                self.make("selfhost", f"SLOPC={tool}", error=message)
+                self.assertFalse((self.build / "seed").exists())
+                self.assertFalse((self.build / "slopc").exists())
+
     def test_recreate_pinned_files_from_compatible_sources(self):
         self.make("build/seed")
         expected = self.pinned()

@@ -3,7 +3,7 @@
 fn node_kind(in self:Compiler,n:usize)->NodeKind = parse_kind(tag(n))
 
 // The C host stores parser names. Check all original nodes, including
-// detached templates, before any function body can be sealed for reuse.
+// detached templates, before checking the body of any function.
 fn index_declarations(mut self:Compiler,program:usize)->Unit = {
  for n in 0..program+1 { need(!is_kind(n,KInvalid),n,"unknown syntax node kind") }
 }
@@ -11,12 +11,20 @@ fn index_declarations(mut self:Compiler,program:usize)->Unit = {
 fn declaration_id(in self:Compiler,name:Bytes,types:Bool)->usize =
  scan_declarations(name,types)
 
+// The historical cache cannot restore requests for comparison helpers.
+// Recheck every body on this path, even in an editing session.
+fn prepare_bodies(mut self:Compiler,program:usize)->Unit = entry_point(program)
+
 // This intermediate bootstrap compiler only builds the live compiler.
 fn emit_guards(mut self:Compiler,file:usize)->Unit =
  error_at(file,"use the live compiler for ordinary programs")
 
 // The v4 bridge predates usize_max. Its 32-bit layout limit is INT32_MAX / 4.
 fn small_target(in self:Compiler)->Bool = record_limit()==536870911
+
+// Compiler mode does not check effects or target availability.
+fn service(mut self:Compiler,mask:usize,result args names:Bytes)->Unit = provide(result,args,names)
+fn service_mask(in self:Compiler,name:Bytes)->usize = 511
 
 fn core_mode(in self:Compiler)->Bool = false
 fn core_services(mut self:Compiler)->Unit = ()
@@ -60,3 +68,24 @@ fn set_fact(mut self:Compiler,n:usize,f:NodeFact)->Unit = match f {
 }
 
 fn diagnostic_type(in self:Compiler,t:Type)->Bytes = type_key(t)
+
+// The v4 bridge has no maps. Only labels in this match are candidates.
+type MatchCases = {id:usize,decl:usize}
+fn match_cases(in self:Compiler,id d:usize)->MatchCases = MatchCases(id,d)
+
+fn claim_case(in self:Compiler,cases:MatchCases,name:Bytes)->usize = {
+ let index=variant_index(cases.decl,name)
+ let mut seen=false
+ for i in 1..arity(cases.id) {
+  let pattern=child(child(cases.id,i),0)
+  for j in 0..label_count(pattern) {
+   seen=seen || number_of(arm_label(pattern,j))==index
+  }
+ }
+ if seen then 0 else index
+}
+
+// The older compiler compares only scalars. Names distinguish node kinds,
+// and type identity also includes every byte of the optional payload.
+fn same_kind(a b:NodeKind)->Bool = kind_name(a)==kind_name(b)
+fn same_type(a b:Type)->Bool = same_form(a,b) && type_key(a)==type_key(b)

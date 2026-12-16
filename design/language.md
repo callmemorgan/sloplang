@@ -50,7 +50,17 @@ Each record declaration creates a distinct type. `FileId(7)` and `ByteOffset(7)`
 
 [Local modules](../bootstrap/README.md#local-modules) resolve a dotted path from a single source root. The resolved file identifies its declarations. Two paths to the same file share its types, while separate declarations with identical names and fields remain distinct. Only explicit public names can be imported. Importing a type brings its constructors into scope. Private helpers remain local, public signatures must use public types, and imports do not create reexports. A name conflict or cycle is a compile error.
 
-Today a field can hold an integer, `Bool`, `f64`, `Bytes`, an ordinary tagged union or another record. A record with a `ByteVec`, a `Vec[T]` or another owning record becomes an owner itself. Only copyable records can be ordinary union payloads. Built-in `Result` allows an owner on success. Forward declarations work. Recursive layouts, record equality and structural subtyping remain open.
+Today a field can hold an integer, `Bool`, `f64`, `Bytes`, an ordinary tagged union or another record. A record with a `ByteVec`, a `Vec[T]` or another owning record becomes an owner itself. Only copyable records can be ordinary union payloads. Built-in `Result` allows an owner on success. Forward declarations work. Recursive layouts and structural subtyping remain open.
+
+## Native guards, shared arms and equality
+
+A braced `if p { ... }` is a statement. Its Boolean condition runs once. Only the selected block executes, with its usual local scope and cleanup. The optional `else` takes a block or another `if`. The old `if p then action() else ()` remains valid. Keep `if p then a else b` for a value.
+
+Each `match` evaluates its subject once and must cover every variant exactly once. Variants without a payload can [share one arm](../README.md#compare-values-and-share-a-match-arm), as in `Offline | TimedOut => 0`. The checker counts each label separately, rejects duplicates and reports the first missing variant in declaration order. A new variant always requires a decision.
+
+For `==` and `!=`, both operands evaluate once, from left to right, and must have the same concrete type. Records compare their fields in declaration order. A union compares its tag first and then the active payload when the tags agree. Byte sequences compare by contents, including embedded zeros. Each scalar follows its own rules, including floating-point equality. A NaN field compares unequal even to itself.
+
+The rule extends recursively to plain generic instances and `Result`, including `Result[Unit,E]`. Owners, views, callbacks and shared resource handles anywhere in the layout rule out comparison, even in inactive variants. This grants no ordering operation on records or unions.
 
 ## Native integer types and bindings
 
@@ -136,7 +146,7 @@ fn map_option[A,B](x:Option[A],f:Once(A)->B)->Option[B]
 
 The [meter example](../examples/meter.slop) also uses the standard prelude. `min` and `max` select the lesser and greater integer, `Overflow` is the checked arithmetic error and `is_err` tests a result's tag.
 
-Generic parameters use commas. Adjacent value parameters can share a type. Matches cover every constructor, with a diagnostic for a missing or unreachable case. Guards cannot establish coverage on their own. Record updates consume the old value and move unchanged fields. Executable structural equality and ordering require explicit derivation or an instance. Logical equality on modeled values denotes equality of mathematical representations.
+Generic parameters use commas. Adjacent value parameters can share a type. Matches cover every constructor, with a diagnostic for a missing or unreachable case. Pattern guards cannot establish coverage on their own. Record updates consume the old value and move unchanged fields. The [native equality rules](#native-guards-shared-arms-and-equality) cover plain values. User-defined ordering and trait instances remain proposals. Logical equality on modeled values denotes equality of mathematical representations.
 
 - **Functions.** Lambdas such as `|acc x| acc +? x` infer parameter types from the call. `Fn` is callable repeatedly with shared access to its environment, `FnMut` requires exclusive access, and `Once` can consume captures. A closure that captures by loan is confined to its scope and may flow only to a parameter whose interface guarantees no escape. A function-typed parameter such as `f:Once(A)->B` or `f:Fn(A)->B` is scoped by default. A stored callback requires an owned concrete type or an explicit owned trait object. Use `move |x| ...` to take ownership of captures. Repeated calls cannot consume the same affine capture. Fixed arity avoids implicit closure construction. Write partial application explicitly as `|x| f(a,x)`. Functions compose through pipes or ordinary higher-order functions.
 - **Type classes.** A trait declares methods and associated types. Permit one coherent implementation per trait and type tuple, defined with the trait or the principal type. No overlapping instances or specialization by import order. A derived instance expands to ordinary checked code. A law, such as associativity, can guide optimization only after proof for the particular instance. Checked machine addition is not a total monoid operation.

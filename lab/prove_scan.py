@@ -1,17 +1,16 @@
 """Check the native compiler's end_of loop and the arithmetic at its two call sites."""
 
 import argparse
-from hashlib import sha256
 import json
 import operator
-from pathlib import Path
 import sys
+from hashlib import sha256
+from pathlib import Path
 
 import z3
 
 from bootstrap.sources import BUILTINS, HOST, HOST_RECEIVERS, compiler_source
 from tools.focus import DEFAULT_COMPILER, ROOT, declarations, native
-
 
 WIDTHS = (32, 64)
 LOGIC = "QF_UFLIA"
@@ -81,6 +80,23 @@ def check_site(loop, seq, index, result, delimiter):
     raise ValueError(f"unsupported provide loop for {seq}")
 
 
+# The registered mask is a sum of disjoint bits. A repeated bit would
+# silently carry into a different effect, including the native target flag.
+SERVICE_BITS = {"pure": 0, "io": 1, "fs": 2, "alloc": 4, "args": 8, "clock": 16,
+                "state": 32, "parallel": 64, "env": 128, "serial": 256}
+
+
+def service_mask(expr, bindings):
+    match expr:
+        case ("variable", name) if name in bindings:
+            return bindings[name]
+        case ("add", left, right):
+            a, b = service_mask(left, bindings), service_mask(right, bindings)
+            if a and b and not a & b:
+                return a | b
+    raise ValueError("unsupported or overlapping service mask")
+
+
 def prelude_signatures(functions):
     """Keep core, common, Slop host and legacy registrations on their actual paths."""
     if functions.get("core_mode") != (
@@ -111,7 +127,7 @@ def prelude_signatures(functions):
                            ("compare", ("call", "type_id", ("call", "TNamed", ("string", '"CompilerState"'))),
                             "!=", ("number", "0"))),
                 ("call", "host_services"),
-                ("branch", ("call", "compiler_mode"), ("block", *legacy), ("unit",))))):
+                ("branch", ("call", "compiler_mode"), ("block", *legacy))))):
             pass
         case _:
             raise ValueError("unsupported prelude")
@@ -121,12 +137,44 @@ def prelude_signatures(functions):
             pass
         case _:
             raise ValueError("unsupported host_services")
+    # service forwards each literal unchanged to provide. native adds a
+    # target flag to the mask and preserves the same three strings.
+    params = ("params", ("exclusive", "self", "Compiler"), ("values", "mask", "usize"),
+              ("values", "result", "args", "names", "Bytes"))
+    strings = var("result"), var("args"), var("names")
+    table = ("field", "self", "signatures")
+    length = ("project", table, "len")
+    slot = ("project", ("slot_index", table, var("i")), "mask")
+    if functions.get("service") != (
+            "function", "service", params, "Unit",
+            ("block", ("bind", "first", length), ("call", "provide", *strings),
+             ("range_loop", "i", var("first"), length, ("store", slot, var("mask"))))):
+        raise ValueError("unsupported service registration")
+    if functions.get("native") != (
+            "function", "native", params, "Unit",
+            ("call", "service", ("add", var("mask"), ("number", "512")), *strings)):
+        raise ValueError("unsupported native registration")
     signatures = []
     for scope, sites in (("core", core), ("common", common), ("host", host), ("legacy", legacy)):
+        bindings = {}
         for site in sites:
-            if site[:2] != ("call", "provide") or len(site) != 5:
-                raise ValueError("unsupported prelude registration")
-            signatures.append((scope, *map(literal, site[2:])))
+            match site:
+                case ("bind", name, ("number", value)) if (
+                        scope in ("core", "common") and name not in bindings
+                        and name in SERVICE_BITS and int(value) == SERVICE_BITS[name]):
+                    bindings[name] = SERVICE_BITS[name]
+                    continue
+                case ("bind", "shared", ("add", ("variable", "serial"), ("variable", "state")) as expr) if (
+                        scope == "common" and "shared" not in bindings):
+                    bindings["shared"] = service_mask(expr, bindings)
+                    continue
+                case ("call", "provide", *args) if len(args) == 3:
+                    pass
+                case ("call", "service" | "native", mask, *args) if len(args) == 3:
+                    service_mask(mask, bindings)
+                case _:
+                    raise ValueError("unsupported prelude registration")
+            signatures.append((scope, *map(literal, args)))
     return signatures
 
 
@@ -168,7 +216,9 @@ def caller_lengths(program, functions):
     for name in ("core_services", "prelude", "host_services"):
         if call_count(program, name) != 1:
             raise ValueError(f"unexpected {name} callers")
-    if len(signatures) != call_count(program, "provide"):
+    # Exclude the two forwarding calls checked in prelude_signatures.
+    calls = sum(call_count(program, name) for name in ("provide", "service", "native"))
+    if len(signatures) != calls - 2:
         raise ValueError("unexpected provide callers")
     helpers = [site for site in signatures if "contains" in site[3].split(" ")]
     if helpers != [("common", "Bool", "self Bytes,u8", "contains")]:

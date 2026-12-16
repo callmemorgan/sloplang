@@ -12,52 +12,52 @@ use apps.json.data.{literal_end,boundary,inner,value}
 pub type Batch = {end:usize,depth:usize,quoted:Bool,escaped:Bool}
 
 pub fn batch(s:Bytes,prior:Batch,raw:Bool)->Batch = {
- if raw then {
+ if raw {
   let lf=rfind_byte(s,s.len,10)
   return Batch(if lf==s.len then usize_max() else lf+1,0,false,false)
- } else ()
+ }
  let mut depth=prior.depth
  let mut quoted=prior.quoted
  let mut end=usize_max()
  let mut i=if prior.escaped then 1 else 0
  while i<s.len decreases s.len-i {
-  if quoted then {
+  if quoted {
    i=find_control(s,i,34,92)
-   if i==s.len then { break } else ()
-   if s[i]==92 then {
-    if i+1==s.len then { return Batch(end,depth,true,true) } else ()
+   if i==s.len { break }
+   if s[i]==92 {
+    if i+1==s.len { return Batch(end,depth,true,true) }
     i=i+2
     continue
-   } else ()
-   if s[i]!=34 then { return Batch(s.len,0,false,false) } else ()
+   }
+   if s[i]!=34 { return Batch(s.len,0,false,false) }
    quoted=false
    i=i+1
-   if depth==0 then { end=i } else ()
+   if depth==0 { end=i }
    continue
-  } else ()
+  }
   if depth!=0 then {
    i=find_any(s,i,"\"[]{}")
-   if i==s.len then { break } else ()
+   if i==s.len { break }
   } else {
    let next=skip_space(s,i)
-   if next!=i then {
+   if next!=i {
     end=next
     i=next
     continue
-   } else ()
+   }
   }
   let c=s[i]
   if c==34 || c==91 || c==123 then {
-   if depth==0 then { end=i } else ()
+   if depth==0 { end=i }
    if c==34 then { quoted=true } else { depth=depth+1 }
   } else if (c==93 || c==125) && depth!=0 then {
    depth=depth-1
-   if depth==0 then { end=i+1 } else ()
+   if depth==0 { end=i+1 }
   } else {
    // A number or keyword may continue into the next chunk. A stray
    // top-level delimiter goes straight to the parser as an error.
    let next=find_any(s,i," \t\r\n,[]{}:\"")
-   if next==i then { return Batch(s.len,0,false,false) } else ()
+   if next==i { return Batch(s.len,0,false,false) }
    i=next
    continue
   }
@@ -72,15 +72,15 @@ pub fn batch(s:Bytes,prior:Batch,raw:Bool)->Batch = {
 // entire row has passed validation. Return zero to retry the indexed parser
 // on duplicate keys, uncommon numeric forms or a possible syntax error.
 fn whitespace(s:Bytes,i:usize,b:Buffer,marks:Words,pack:Bool)->usize = {
- if !pack then { return skip_space(s,i) } else ()
- if i<s.len && s[i]<=32 then {
+ if !pack { return skip_space(s,i) }
+ if i<s.len && s[i]<=32 {
   let end=skip_space(s,i)
-  if end!=i then {
+  if end!=i {
    buf_append(b,s[word_get(marks,0)..i])
    word_set(marks,0,end)
    return end
-  } else ()
- } else ()
+  }
+ }
  i
 }
 
@@ -89,28 +89,28 @@ fn whitespace(s:Bytes,i:usize,b:Buffer,marks:Words,pack:Bool)->usize = {
 fn fresh_key(s:Bytes,lo hi start depth:usize,marks:Words)->Bool = {
  let hash=if lo==hi then 0 else (widen(s[lo])*31+widen(s[hi-1])*13+(hi-lo)%512)%512
  let slot=1+depth*512+hash
- if word_get(marks,slot)>start then { return false } else ()
+ if word_get(marks,slot)>start { return false }
  word_set(marks,slot,lo)
  true
 }
 
 fn atom(s:Bytes,i:usize,b:Buffer,marks:Words)->usize = {
- if s[i]==34 then {
+ if s[i]==34 {
   let k=find_control(s,i+1,34,92)
-  if k<s.len && s[k]==34 then { return k+1 } else ()
+  if k<s.len && s[k]==34 { return k+1 }
   let end=quoted_end(s,i)
-  if end==0 then { return 0 } else ()
+  if end==0 { return 0 }
   buf_append(b,s[word_get(marks,0)..i])
   put_string(b,inner(s[i..end]),false)
   word_set(marks,0,end)
   return end
- } else ()
+ }
  let end=literal_end(s,i)
- if end==0 then { return 0 } else ()
- if (s[i]>=48 && s[i]<=57) || s[i]==45 then {
+ if end==0 { return 0 }
+ if (s[i]>=48 && s[i]<=57) || s[i]==45 {
   if find_any(s[i..end],0,"eE")!=end-i || starts_with(s,i,"0.000000") ||
-     starts_with(s,i,"-0.000000") then { return 0 } else ()
- } else ()
+     starts_with(s,i,"-0.000000") { return 0 }
+ }
  end
 }
 
@@ -122,15 +122,15 @@ pub type Result = {end:usize,status:usize}
 pub fn link(q:Query,marks:Words,start end:usize)->usize = {
  let mut pc=start
  let mut node=1
- if start==end then { return 0 } else ()
+ if start==end { return 0 }
  while pc<end decreases end-pc {
-  if word_get(q.code,pc)!=1 then { return 0 } else ()
+  if word_get(q.code,pc)!=1 { return 0 }
   let slot=node+3+word_get(q.code,pc+2)
-  if word_get(marks,slot)==0 then {
+  if word_get(marks,slot)==0 {
    word_set(marks,node+2,1)
    word_set(marks,slot,word_len(marks))
    for i in 0..map_len(q.names)+3 { word_push(marks,0) }
-  } else ()
+  }
   node=word_get(marks,slot)
   pc=after(q,pc)
  }
@@ -144,17 +144,17 @@ fn projection(q:Query,p:Scan,f:Output,start end:usize)->Bool = {
  let order=words(0)
  let mut pc=start
  while pc<end decreases end-pc {
-  if word_get(q.code,pc)!=0 then { return false } else ()
+  if word_get(q.code,pc)!=0 { return false }
   let mut i=word_len(order)
   word_push(order,pc)
-  if f.sorted then {
+  if f.sorted {
    let name=label_name(q,pc)
    while i>0 && compare_bytes(name,label_name(q,word_get(order,i-1)))==0 decreases i {
     word_set(order,i,word_get(order,i-1))
     i=i-1
    }
    word_set(order,i,pc)
-  } else ()
+  }
   pc=after(q,pc)
  }
  // Both the sorted order and the whitespace are fixed by the filter,
@@ -162,10 +162,10 @@ fn projection(q:Query,p:Scan,f:Output,start end:usize)->Bool = {
  for i in 0..word_len(order) {
   let member=word_get(order,i)
   let node=link(q,p.marks,member+3,after(q,member))
-  if node==0 then { return false } else ()
+  if node==0 { return false }
   let label=buffer()
   buf_push(label,if i==0 then 123 else 44)
-  if !f.compact then buf_append(label,"\n  ") else ()
+  if !f.compact { buf_append(label,"\n  ") }
   quote(label,label_name(q,member))
   buf_append(label,if f.compact then ":" else ": ")
   map_put(p.labels,buf_bytes(label),node)
@@ -176,8 +176,8 @@ fn projection(q:Query,p:Scan,f:Output,start end:usize)->Bool = {
 
 pub fn plan(q:Query,f:Output,compact:Bool)->Scan = {
  let n=word_len(q.code)
- if compact then { return Scan(words(1+257*512),0,0,words(0),word_map(),q.code) } else ()
- if n==0 || n>1024 || map_len(q.names)>64 then { return unindexed() } else ()
+ if compact { return Scan(words(1+257*512),0,0,words(0),word_map(),q.code) }
+ if n==0 || n>1024 || map_len(q.names)>64 { return unindexed() }
  let w=words(map_len(q.names)+4)
  let mut selector=0
  let mut pc=0
@@ -185,18 +185,18 @@ pub fn plan(q:Query,f:Output,compact:Bool)->Scan = {
  if word_get(q.code,0)==5 then {
   pc=word_get(q.code,1)
   selector=link(q,w,5,pc)
-  if selector==0 then { return unindexed() } else ()
- } else if word_get(q.code,0)==27 then {
+  if selector==0 { return unindexed() }
+ } else if word_get(q.code,0)==27 {
   pc=after(q,0)
   conditions=words(n)
-  if !prepare_test(q,w,conditions,3,pc) then { return unindexed() } else ()
+  if !prepare_test(q,w,conditions,3,pc) { return unindexed() }
   selector=1
- } else ()
+ }
  let p=Scan(w,selector,0,words(0),word_map(),conditions)
- if pc<n && word_get(q.code,pc)==6 && after(q,pc)==n then {
-  if projection(q,p,f,pc+3,n) then { return p } else ()
+ if pc<n && word_get(q.code,pc)==6 && after(q,pc)==n {
+  if projection(q,p,f,pc+3,n) { return p }
   return unindexed()
- } else ()
+ }
  Scan(w,selector,link(q,w,pc,n),p.fields,p.labels,conditions)
 }
 
@@ -205,50 +205,50 @@ pub fn plan(q:Query,f:Output,compact:Bool)->Scan = {
 fn unindexed()->Scan = Scan(words(0),0,0,words(0),word_map(),words(0))
 
 fn scan(s:Bytes,start depth:usize,b:Buffer,w:Words,keys:WordMap,node:usize,pack:Bool)->usize = {
- if depth>256 || start==s.len then { return 0 } else ()
+ if depth>256 || start==s.len { return 0 }
  let c=s[start]
  let object=c==123
- if node!=0 && !object && c!=110 then { return 0 } else ()
- if !object && c!=91 then {
+ if node!=0 && !object && c!=110 { return 0 }
+ if !object && c!=91 {
   return if pack then atom(s,start,b,w) else literal_end(s,start)
- } else ()
+ }
  let close=if object then 125 else 93
  let mut i=whitespace(s,start+1,b,w,pack)
- if i<s.len && widen(s[i])==close then { return i+1 } else ()
+ if i<s.len && widen(s[i])==close { return i+1 }
  while i<s.len decreases s.len-i {
   let mut edge=0
-  if object then {
-   if s[i]!=34 then { return 0 } else ()
+  if object {
+   if s[i]!=34 { return 0 }
    let end=find_control(s,i+1,34,92)
-   if end==s.len || s[end]!=34 then { return 0 } else ()
-   if pack && !fresh_key(s,i+1,end,start,depth,w) then { return 0 } else ()
-   if node!=0 then {
+   if end==s.len || s[end]!=34 { return 0 }
+   if pack && !fresh_key(s,i+1,end,start,depth,w) { return 0 }
+   if node!=0 {
     let k=map_get(keys,s[i+1..end])
-    if k!=0 then {
+    if k!=0 {
      edge=word_get(w,node+2+k)
      // A duplicate may replace a whole subtree. Let the generic
      // evaluator resolve it instead of leaving stale child captures.
-     if edge!=0 && word_get(w,edge+1)>start then { return 0 } else ()
-    } else ()
-   } else ()
+     if edge!=0 && word_get(w,edge+1)>start { return 0 }
+    }
+   }
    i=whitespace(s,end+1,b,w,pack)
-   if i==s.len || s[i]!=58 then { return 0 } else ()
+   if i==s.len || s[i]!=58 { return 0 }
    i=whitespace(s,i+1,b,w,pack)
-  } else ()
+  }
   let child=i
   let follow=if edge!=0 && word_get(w,edge+2)!=0 then edge else 0
   if !pack && follow==0 && i<s.len && depth<256 then {
    i=if s[i]==91 || s[i]==123 then skip_value(s,i,depth+1) else literal_end(s,i)
   } else { i=scan(s,i,depth+1,b,w,keys,follow,pack) }
-  if i==0 then { return 0 } else ()
-  if edge!=0 then {
+  if i==0 { return 0 }
+  if edge!=0 {
    word_set(w,edge,child)
    word_set(w,edge+1,i)
-  } else ()
+  }
   i=whitespace(s,i,b,w,pack)
-  if i==s.len then { return 0 } else ()
-  if widen(s[i])==close then { return i+1 } else ()
-  if s[i]!=44 then { return 0 } else ()
+  if i==s.len { return 0 }
+  if widen(s[i])==close { return i+1 }
+  if s[i]!=44 { return 0 }
   i=whitespace(s,i+1,b,w,pack)
  }
  0
@@ -263,7 +263,7 @@ pub fn compact_value(s:Bytes,start:usize,q:Query,f:Output,p:Scan)->usize = {
  buf_clear(f.b)
  word_set(p.marks,0,start)
  let end=scan(s,start,0,f.b,p.marks,q.names,0,true)
- if end==0 || !boundary(s,end) then { return 0 } else ()
+ if end==0 || !boundary(s,end) { return 0 }
  buf_append(f.b,s[word_get(p.marks,0)..end])
  buf_push(f.b,10)
  end
@@ -273,27 +273,27 @@ fn container(s:Bytes)->Bool = s[0]==123 || s[0]==91
 
 pub fn scan_paths(s:Bytes,start:usize,q:Query,f:Output,p:Scan)->Result = {
  let end=scan(s,start,0,f.b,p.marks,q.names,1,false)
- if end==0 || !boundary(s,end) then { return Result(0,0) } else ()
- if p.selector!=0 && !selected(s,start,q,p) then {
+ if end==0 || !boundary(s,end) { return Result(0,0) }
+ if p.selector!=0 && !selected(s,start,q,p) {
   return Result(end,0)
- } else ()
+ }
  buf_clear(f.b)
  let mut status=1
  if p.direct!=0 then {
   let hit=capture(s,p.marks,p.direct,start)
-  if container(hit) then { return Result(0,0) } else ()
+  if container(hit) { return Result(0,0) }
   status=scalar(f,0,hit)
  } else if word_len(p.fields)!=0 then {
   for k in 0..word_len(p.fields) {
    let hit=capture(s,p.marks,word_get(p.fields,k),start)
-   if container(hit) then { return Result(0,0) } else ()
+   if container(hit) { return Result(0,0) }
    buf_append(f.b,map_key(p.labels,k))
    let field_status=scalar(f,1,hit)
   }
-  if !f.compact then buf_push(f.b,10) else ()
+  if !f.compact { buf_push(f.b,10) }
   buf_push(f.b,125)
  } else { return Result(0,0) }
- if f.ending<256 then buf_push(f.b,narrow(f.ending)) else ()
+ if f.ending<256 { buf_push(f.b,narrow(f.ending)) }
  Result(end,status)
 }
 
@@ -302,17 +302,17 @@ pub fn scan_paths(s:Bytes,start:usize,q:Query,f:Output,p:Scan)->Result = {
 // Only lower pure field paths, comparisons, constants and boolean operators.
 // If any operand needs another operation the regular evaluator handles it.
 pub fn prepare_test(q:Query,w cache:Words,pc stop:usize)->Bool = {
- if pc==stop then { return false } else ()
+ if pc==stop { return false }
  let op=word_get(q.code,pc)
- if op==1 then {
+ if op==1 {
   let node=link(q,w,pc,stop)
-  if node==0 then { return false } else ()
+  if node==0 { return false }
   word_set(cache,pc,node)
   return true
- } else ()
- if after(q,pc)!=stop then { return false } else ()
- if op==13 || op==19 then { return true } else ()
- if op<41 || op>48 then { return false } else ()
+ }
+ if after(q,pc)!=stop { return false }
+ if op==13 || op==19 { return true }
+ if op<41 || op>48 { return false }
  let right=pc+word_get(q.code,pc+2)
  prepare_test(q,w,cache,pc+3,right) && prepare_test(q,w,cache,right,stop)
 }
@@ -321,23 +321,23 @@ fn truth(s:Bytes)->Bool = s[0]!=110 && s[0]!=102
 
 pub fn condition(s:Bytes,start:usize,q:Query,w cache:Words,pc:usize)->Bytes = {
  let op=word_get(q.code,pc)
- if op==1 then { return capture(s,w,word_get(cache,pc),start) } else ()
+ if op==1 { return capture(s,w,word_get(cache,pc),start) }
  let arg0=word_get(q.code,pc+2)
- if op==19 then { return value(q.vars,arg0) } else ()
- if op==13 then {
+ if op==19 { return value(q.vars,arg0) }
+ if op==13 {
   let src=q.src
   return src[arg0..word_get(q.code,pc+3)]
- } else ()
+ }
  let a=condition(s,start,q,w,cache,pc+3)
- if op==41 && truth(a) then { return "true" } else ()
- if op==42 && !truth(a) then { return "false" } else ()
+ if op==41 && truth(a) { return "true" }
+ if op==42 && !truth(a) { return "false" }
  let b=condition(s,start,q,w,cache,pc+arg0)
  let pass=if op<=42 then truth(b) else test(op-42,compare(a,b))
  if pass then "true" else "false"
 }
 
 fn selected(s:Bytes,start:usize,q:Query,p:Scan)->Bool = {
- if word_get(q.code,0)==27 then { return truth(condition(s,start,q,p.marks,p.conditions,3)) } else ()
+ if word_get(q.code,0)==27 { return truth(condition(s,start,q,p.marks,p.conditions,3)) }
  passes(q,0,capture(s,p.marks,p.selector,start))
 }
 
@@ -352,29 +352,29 @@ pub fn scan_record(s:Bytes,start:usize,q:Query,f:Output,w:Words)->usize = {
 // A subtree that no projection reads still has to be valid JSON. It
 // needs neither a node tape nor any key hashing or output bookkeeping.
 fn skip_value(s:Bytes,start depth:usize)->usize = {
- if start==s.len || depth>256 then { return 0 } else ()
+ if start==s.len || depth>256 { return 0 }
  let c=s[start]
  let object=c==123
- if !object && c!=91 then { return literal_end(s,start) } else ()
+ if !object && c!=91 { return literal_end(s,start) }
  let close=if object then 125 else 93
  let mut i=skip_space(s,start+1)
- if i<s.len && widen(s[i])==close then { return i+1 } else ()
+ if i<s.len && widen(s[i])==close { return i+1 }
  while i<s.len decreases s.len-i {
-  if object then {
-   if s[i]!=34 then { return 0 } else ()
+  if object {
+   if s[i]!=34 { return 0 }
    let end=quoted_end(s,i)
-   if end==0 then { return 0 } else ()
+   if end==0 { return 0 }
    i=skip_space(s,end)
-   if i==s.len || s[i]!=58 then { return 0 } else ()
+   if i==s.len || s[i]!=58 { return 0 }
    i=skip_space(s,i+1)
-  } else ()
-  if i==s.len || depth==256 then { return 0 } else ()
+  }
+  if i==s.len || depth==256 { return 0 }
   i=if s[i]==91 || s[i]==123 then skip_value(s,i,depth+1) else literal_end(s,i)
-  if i==0 then { return 0 } else ()
+  if i==0 { return 0 }
   i=skip_space(s,i)
-  if i==s.len then { return 0 } else ()
-  if widen(s[i])==close then { return i+1 } else ()
-  if s[i]!=44 then { return 0 } else ()
+  if i==s.len { return 0 }
+  if widen(s[i])==close { return i+1 }
+  if s[i]!=44 { return 0 }
   i=skip_space(s,i+1)
  }
  0

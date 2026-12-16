@@ -130,6 +130,27 @@ class FileRecheckTests(unittest.TestCase):
                     b"match v { Left(i) => add(i), Right => 0 }")
         self.check(base, 4, reused=4)
 
+    def test_grouped_imported_cases_recheck_after_edits_and_new_variants(self):
+        library = self.root / "states.slop"
+        original = b"pub type State = Ready | Idle | Busy"
+        library.write_bytes(original)
+        match = b"match s { Idle | Ready => seed(), Busy => 0 }"
+        base = (b"use states.{State}\nfn seed()->usize = 1\n"
+                b"fn value(s:State)->usize = " + match + b"\n"
+                b"fn main()->Unit = print_num(value(Ready))\n")
+        self.start()
+        self.check(base, 3, reused=0)
+        self.run_c(self.check(base.replace(b"= 1", b"= 40+2"), 3, reused=2), b"42\n")
+        self.check(base.replace(b"Idle | Ready", b"Idle => 0, Ready"), 3, reused=2)
+        error = self.reject(base.replace(b"| Ready", b"| Unknown"), "compile", b"Unknown")
+        self.assertIn("unknown constructor", error["message"])
+        library.write_bytes(original + b" | Later")
+        error = self.reject(base, "missing_case", match)
+        self.assertEqual(error["missing"], "states.slop.Later")
+        self.check(base.replace(b"Idle |", b"Later | Idle |"), 3, reused=0)
+        library.write_bytes(original)
+        self.check(base, 3, reused=3)
+
     def test_transitive_dependency_is_reread_and_errors_are_recoverable(self):
         leaf = self.root / "data.slop"
         original = b"pub fn seed()->usize = 4\n"

@@ -1,0 +1,225 @@
+[
+  {
+    "name": "infix",
+    "file": "compiler/parser.slop",
+    "good": "infix(if level==1 then 0 else level)",
+    "bad": "infix(if level==1 then 0 else level-1)",
+    "task": "A running balance of 20-6-3 prints 17 instead of 11. Chained division has the same grouping problem. Fix arithmetic grouping while keeping multiplication precedence and the special handling of implication and comparisons.",
+    "tests": [
+      {
+        "source": "fn main()->Unit = {\n print_num(20-6-3)\n print_num(96/8/2)\n}\n",
+        "stdout": "11\n6\n",
+        "before": {
+          "stdout": "17\n24\n"
+        }
+      },
+      {
+        "source": "fn main()->Unit = {\n print_num(4+2*5)\n print_num(20-(6-3))\n}\n",
+        "stdout": "14\n17\n"
+      }
+    ],
+    "full": {
+      "prompt_sha256": "580fa331a12ba42174bdb417eb0d858c29fb1dd54856fa25d5af6d6a7bf1e381",
+      "answer": "[\"infix(if level==1 then 0 else level-1)\",\"infix(if level==1 then 0 else level)\"]"
+    },
+    "compact": {
+      "prompt_sha256": "580fa331a12ba42174bdb417eb0d858c29fb1dd54856fa25d5af6d6a7bf1e381",
+      "answer": "[\"infix(if level==1 then 0 else level-1)\",\"infix(if level==1 then 0 else level)\"]"
+    }
+  },
+  {
+    "name": "fits",
+    "file": "compiler/check.slop",
+    "good": "length<bound.len || (length==bound.len && (i==length || digits[start+i]<bound[i]))",
+    "bad": "length<bound.len || (length==bound.len && (i==length || digits[i]<bound[i]))",
+    "task": "The compiler rejects u8(256) but accepts u8(000256). Make the range check treat both spellings alike, including when the value is exactly at the limit. It still needs to handle arbitrarily long input.",
+    "tests": [
+      {
+        "source": "fn main()->Unit = print_num(u8(000256))\n",
+        "diagnostic": {
+          "code": "compile",
+          "message": "integer literal out of range"
+        },
+        "before": {
+          "accepted": true
+        }
+      },
+      {
+        "source": "fn main()->Unit = {\n print_num(u8(000255))\n print_num(u8(000000))\n print_num(i8(-000128))\n}\n",
+        "stdout": "255\n0\n-128\n"
+      },
+      {
+        "source": "fn main()->Unit = print_num(u8(256))\n",
+        "diagnostic": {
+          "code": "compile",
+          "message": "integer literal out of range"
+        }
+      }
+    ],
+    "full": {
+      "prompt_sha256": "af5d167618c14d1b282ba2839dbd833dd16729b491df69665346dba9879a9558",
+      "answer": "[\"digits[i]<bound[i]\",\"digits[start+i]<bound[i]\"]"
+    },
+    "compact": {
+      "prompt_sha256": "af5d167618c14d1b282ba2839dbd833dd16729b491df69665346dba9879a9558",
+      "answer": "[\"digits[i]\",\"digits[start+i]\"]"
+    }
+  },
+  {
+    "name": "overlaps",
+    "file": "compiler/places.slop",
+    "good": "if part(a,m,i)!=part(b,n,i) { same=false }",
+    "bad": "same=part(a,m,i)==part(b,n,i)",
+    "task": "Passing mut line.left.x and reading line.right.x in the same call triggers a loan conflict. These are separate fields. Accept that call while still rejecting a second access to the same field or its parent.",
+    "tests": [
+      {
+        "source": "type Point = {x:usize,y:usize}\ntype Segment = {left:Point,right:Point}\nfn bump(mut dst:usize,by:usize)->Unit = { dst=dst+by }\nfn main()->Unit = {\n let mut line=Segment(Point(5,1),Point(7,2))\n bump(mut line.left.x,line.right.x)\n print_num(line.left.x)\n}\n",
+        "stdout": "12\n",
+        "before": {
+          "diagnostic": {
+            "code": "loan_conflict",
+            "actual": "line"
+          }
+        }
+      },
+      {
+        "source": "type Point = {x:usize,y:usize}\ntype Segment = {left:Point,right:Point}\nfn bump(mut dst:usize,by:usize)->Unit = { dst=dst+by }\nfn main()->Unit = {\n let mut line=Segment(Point(5,1),Point(7,2))\n bump(mut line.left.x,line.left.x)\n print_num(line.left.x)\n}\n",
+        "diagnostic": {
+          "code": "loan_conflict",
+          "actual": "line"
+        }
+      },
+      {
+        "source": "type Point = {x:usize,y:usize}\ntype Segment = {left:Point,right:Point}\nfn bump(mut dst:usize,by:Point)->Unit = { dst=dst+by.x }\nfn main()->Unit = {\n let mut line=Segment(Point(5,1),Point(7,2))\n bump(mut line.left.x,line.left)\n print_num(line.left.x)\n}\n",
+        "diagnostic": {
+          "code": "loan_conflict",
+          "actual": "line"
+        }
+      }
+    ],
+    "full": {
+      "prompt_sha256": "842be315fafbd186f3dc99a5958432415e28a798eea97b4281cd1852ae1736ec",
+      "answer": "[\"same=part(a,m,i)==part(b,n,i)\",\"same=if same then part(a,m,i)==part(b,n,i) else same\"]"
+    },
+    "compact": {
+      "prompt_sha256": "842be315fafbd186f3dc99a5958432415e28a798eea97b4281cd1852ae1736ec",
+      "answer": "[\"same=part(a,m,i)==part(b,n,i)\",\"same=if same then part(a,m,i)==part(b,n,i) else same\"]"
+    }
+  },
+  {
+    "name": "check_providers",
+    "file": "compiler/callbacks.slop",
+    "good": "if has_effect(actual,bit) && !has_effect(allowed,bit) {",
+    "bad": "if !has_effect(actual,bit) && has_effect(allowed,bit) {",
+    "task": "A pure function gets rejected when the callback allows io, while a function that prints slips through a pure callback. Enforce the declared callback effect bound and preserve the existing diagnostic.",
+    "tests": [
+      {
+        "source": "type Plot = fn(usize)->Unit !{io}\nfn silent(n:usize)->Unit = ()\nfn draw(f:Plot)->Unit = {\n f(4)\n print_line(\"done\")\n}\nfn main()->Unit = draw(silent)\n",
+        "stdout": "done\n",
+        "before": {
+          "diagnostic": {
+            "code": "callback_effect",
+            "expected": "Plot",
+            "actual": "io",
+            "callee": "silent"
+          }
+        }
+      },
+      {
+        "source": "type Plot = fn(usize)->Unit !{}\nfn speak(n:usize)->Unit = print_num(n)\nfn draw(f:Plot)->Unit = f(4)\nfn main()->Unit = draw(speak)\n",
+        "diagnostic": {
+          "code": "callback_effect",
+          "expected": "Plot",
+          "actual": "io",
+          "callee": "speak",
+          "via": [
+            "speak",
+            "print_num"
+          ]
+        },
+        "before": {
+          "accepted": true
+        }
+      },
+      {
+        "source": "type Plot = fn(usize)->Unit !{io}\nfn speak(n:usize)->Unit = print_num(n)\nfn draw(f:Plot)->Unit = f(4)\nfn main()->Unit = draw(speak)\n",
+        "stdout": "4\n"
+      }
+    ],
+    "full": {
+      "prompt_sha256": "e3793b9bbfe390de0dd4ff98ab84585a5d1881a06980b8c30e515c7d840f839a",
+      "answer": "[\"!has_effect(actual,bit) && has_effect(allowed,bit)\",\"has_effect(actual,bit) && !has_effect(allowed,bit)\"]"
+    },
+    "compact": {
+      "prompt_sha256": "dbd6f97dfbe3e69b8bf61565bc05af30b635d6a58fc2277f78e2fccfa4ddf54b",
+      "answer": "[\"!has_effect(actual,bit) && has_effect(allowed,bit)\",\"has_effect(actual,bit) && !has_effect(allowed,bit)\"]"
+    }
+  },
+  {
+    "name": "check_try",
+    "file": "compiler/results.slop",
+    "good": "let expected=child_type(type_id(result),2)",
+    "bad": "let expected=child_type(type_id(result),1)",
+    "task": "Using ? on Result[usize,Bytes] inside a function returning Result[Bool,Bytes] reports an error type mismatch. Let the function transform a successful value and pass through failures. Keep rejecting incompatible errors.",
+    "tests": [
+      {
+        "source": "fn count(ok:Bool)->Result[usize,Bytes] = if ok then Ok(2) else Err(\"missing\")\nfn ready(ok:Bool)->Result[Bool,Bytes] = Ok(count(ok)?>0)\nfn show(ok:Bool)->Unit = match ready(ok) {\n Ok(flag) => print_line(if flag then \"yes\" else \"no\"),\n Err(msg) => print_line(msg)\n}\nfn main()->Unit = {\n show(true)\n show(false)\n}\n",
+        "stdout": "yes\nmissing\n",
+        "before": {
+          "diagnostic": {
+            "code": "error_type",
+            "expected": "Bool",
+            "actual": "Bytes"
+          }
+        }
+      },
+      {
+        "source": "fn raw()->Result[usize,Bool] = Err(false)\nfn cooked()->Result[Bool,Bytes] = Ok(raw()?>0)\nfn main()->Unit = ()\n",
+        "diagnostic": {
+          "code": "error_type",
+          "expected": "Bytes",
+          "actual": "Bool"
+        },
+        "before": {
+          "accepted": true
+        }
+      }
+    ],
+    "compact": {
+      "prompt_sha256": "9f02b4018613fbd529959222681fd221c3a9720505e581600a948c2469e05c75",
+      "answer": "[\"let expected=child_type(type_id(result),1)\",\"let expected=child_type(type_id(result),2)\"]"
+    },
+    "full": {
+      "prompt_sha256": "8bbcb21bf82ce9b34d0969aa01f72266516d8ac0237d97538b37a36ad7d09060",
+      "answer": "[\"let expected=child_type(type_id(result),1)\",\"let expected=child_type(type_id(result),2)\"]"
+    }
+  },
+  {
+    "name": "emit_equality",
+    "file": "compiler/equality.slop",
+    "good": "if record then write(if i==1 then \"return \" else \" && \")",
+    "bad": "if record then write(if i==1 then \"return \" else \" || \")",
+    "task": "Two order lines compare equal when the names match but quantities differ, or when the quantities match but names differ. Correct generated record comparisons and keep tagged union equality working.",
+    "tests": [
+      {
+        "source": "type Line = {name:Bytes,qty:usize}\nfn label(a b:Line)->Bytes = if a==b then \"same\" else \"different\"\nfn main()->Unit = {\n print_line(label(Line(\"lime\",3),Line(\"lime\",4)))\n print_line(label(Line(\"pear\",3),Line(\"lime\",3)))\n}\n",
+        "stdout": "different\ndifferent\n",
+        "before": {
+          "stdout": "same\nsame\n"
+        }
+      },
+      {
+        "source": "type Line = {name:Bytes,qty:usize}\ntype Entry = Item(Line) | Empty\nfn label(a b:Entry)->Bytes = if a==b then \"same\" else \"different\"\nfn main()->Unit = {\n print_line(label(Item(Line(\"lime\",3)),Item(Line(\"lime\",3))))\n print_line(label(Empty,Item(Line(\"lime\",3))))\n print_line(label(Item(Line(\"pear\",5)),Item(Line(\"lime\",3))))\n}\n",
+        "stdout": "same\ndifferent\ndifferent\n"
+      }
+    ],
+    "compact": {
+      "prompt_sha256": "04dd675d3ecc054770b66c4934208684efb382fa88020dddc0ef53c991c2cd12",
+      "answer": "[\"\\\" || \\\"\",\"\\\" && \\\"\"]"
+    },
+    "full": {
+      "prompt_sha256": "fb8e46b328ea3b864ad5aa64039b44f7da27357ff4a9f55e10229c7a0b4a673a",
+      "answer": "[\"\\\" || \\\"\",\"\\\" && \\\"\"]"
+    }
+  }
+]

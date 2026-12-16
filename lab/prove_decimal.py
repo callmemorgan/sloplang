@@ -46,7 +46,7 @@ def checked_bodies(compiler, data):
         if node.kind == "function":
             name = node.children[0].text(data)
             if name in ("fits", "decimal", "write", "compile", "core_mode", "core_services",
-                        "prelude", "has_request", "host_services"):
+                        "prelude", "has_request", "host_services", "service", "native"):
                 functions[name] = scan.tree(node, data)
         elif node.kind == "record" and node.children[0].text(data) == "CompilerState":
             state = scan.tree(node, data)

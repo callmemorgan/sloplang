@@ -9,7 +9,7 @@ pub fn append_name(buf:Buffer,s:Bytes,json:Bool)->Unit = {
     let stop=if next<valid then next else valid
     buf_append(buf,s[i..stop])
     i=stop
-    if i<s.len then {
+    if i<s.len {
       let b=s[i]
       if i==valid then {
         buf_append(buf,"�")
@@ -29,7 +29,7 @@ pub fn append_name(buf:Buffer,s:Bytes,json:Bool)->Unit = {
         buf_push(buf,b)
       }
       i=i+1
-    } else ()
+    }
   }
 }
 

@@ -6,7 +6,7 @@ The [compiler](../compiler/) runs the same passes for normal programs and for it
 
 Run `make check` from the repo root on Linux to build the compiler, run twelve examples and test the outline command. You need GNU Make, a C11 `cc`, standard shell tools and either `sha256sum` or `shasum`. The build works without Python, Git or downloads.
 
-A fresh build checks [the generated C snapshot](snapshot/slopc.c), all runtime headers including [the generated core library](core.h), and [the compiler driver](compile_driver.c) against a [SHA-256 manifest](snapshot/manifest.sha256). It compiles the checked source into `build/seed`. A current compiler can rebuild directly. If one of the fixed probes identifies an older supported compiler, the build uses the checked seed. Errors in the live Slop source fail the build and leave the installed compiler in place.
+A fresh build checks [the generated C snapshot](snapshot/slopc.c), all runtime headers including [the generated core library](core.h), and [the compiler driver](compile_driver.c) against a [SHA-256 manifest](snapshot/manifest.sha256). It compiles the checked source into `build/seed`. A current compiler can rebuild directly. The build first tries a small fixed program that uses the new syntax. If the compiler rejects it, a control program in older syntax must compile before the checked seed takes over. This test is independent of byte offsets and exact diagnostic wording. Errors in the live Slop source fail the build and leave the installed compiler in place.
 
 The native rebuild has three steps.
 
@@ -18,7 +18,7 @@ Use `make selfhost` for the native rebuild alone or `make bootstrap` to start ex
 
 The [cold build tests](test_c_bootstrap.py) exercise a minimal checkout with Python and Git off the search path. The [compiler tests](test_compiler.py) also cover changes to the tokenizer and C generator, invalid input, runtime signatures, older compiler upgrades and a damaged seed. Python and Lark remain optional development tools. Their [historical v4 bridge](bridge/README.md) and the [frozen Python comparison](../benchmarks/python/slopc.py) independently build an intermediate compiler with the earlier syntax. That Slop compiler can then read the full current source.
 
-Seven earlier compiler versions from `d2a9950` through `5ceb5c2` upgraded without Python on the test machine. They produced the same final compiler C and core header as the clean build. Three additional Linux targets regenerated both outputs and passed twelve examples, `outline` and all five app smoke tests. We used Zig for static musl builds, ran 32-bit x86 directly and used QEMU for ARM64 and 64-bit RISC-V.
+Eight earlier compiler versions from `d2a9950` through `a5b7ab2` upgraded without Python on the test machine. They produced the same final compiler C and core header as the clean build. Three additional Linux targets regenerated both outputs and passed twelve examples, `outline` and all five app smoke tests. We used Zig for static musl builds, ran 32-bit x86 directly and used QEMU for ARM64 and 64-bit RISC-V.
 
 In the earlier `cac732a` campaign, across eleven runs spanning several checkpoints, Slop rebuilt without Python and matched the clean build's final C output and native binary on the test machine. ARM64 and 64-bit RISC-V smoke tests used static musl cross-builds with Zig under QEMU user-mode emulation. On both targets, Slop regenerated its own C identically, the nine examples and outline passed, and a smoke test for each of the five CLI apps passed. Speed measurements apply only to native Linux x86-64.
 
@@ -30,17 +30,20 @@ Run `make compiler-share` after `make check`. The [Slop counter](../tools/compil
 | --- | ---: | ---: | ---: |
 | [`35d22dd`](https://github.com/callmemorgan/sloplang/commit/35d22dde10db28ebc61fc0d0b460c46524613e31) | 3,334 | 1,364 | 71.0% |
 | [`5ceb5c2`](https://github.com/callmemorgan/sloplang/commit/5ceb5c27846392772ae8441de8e1a416bf1d908e) | 4,694 | 155 | 96.8% |
-| Typed compiler | 5,509 | 155 | 97.3% |
+| [`a5b7ab2`](https://github.com/callmemorgan/sloplang/commit/a5b7ab2d397eb6dfd39bdf402ac180b00188bddf) | 5,509 | 155 | 97.3% |
+| Guards, grouped arms and equality | 5,598 | 155 | 97.3% |
 
-The two builds share 3,702 lines of handwritten runtime headers on this Linux machine. The generated `core.h` accounts for 178 more lines. Both appear separately. The count includes entire shared headers, even helpers the compiler never calls. Headers used only by ordinary programs also stay outside the compiler count. Tests, development tools, the generated snapshot and the [archived C implementation](legacy/) sit outside the core. A [cold build](test_c_bootstrap.py) works with the archive absent. The [measurement test](test_host.py) checks the dependency lists and counts independently.
+The current build uses 3,705 lines of shared handwritten runtime headers on this Linux machine. The generated `core.h` accounts for 178 more lines. Both appear separately. The count includes entire shared headers, even helpers the compiler never calls. Headers used only by ordinary programs also stay outside the compiler count. Tests, development tools, the generated snapshot and the [archived C implementation](legacy/) sit outside the core. A [cold build](test_c_bootstrap.py) works with the archive absent. The [measurement test](test_host.py) checks the dependency lists and counts independently.
 
 ## What runs in Slop
 
 Slop now runs its own [token cursor](../compiler/host_parser.slop), [builds syntax trees](../compiler/host_tree.slop), [manages locals and declarations](../compiler/host_symbols.slop), [copies generic instances](../compiler/host_instances.slop), [resolves module paths](../compiler/host_load.slop), [formats diagnostics](../compiler/host_diagnostic.slop) and [decides which function bodies to reuse](../compiler/host_recheck.slop).
 
-The [tree](../compiler/host_tree.slop) converts the parser's 74 event names to [`NodeKind`](../compiler/node_kinds.slop). Expression checking and emission use exhaustive matches. [`Type`](../compiler/types.slop) distinguishes integer widths, ordinary declarations, concrete generic instances and access modes. `NodeFact` keeps numeric annotations, expression types and constructor roles separate. Stable keys still identify module-qualified names and specializations.
+The [tree](../compiler/host_tree.slop) converts the parser's 75 event names to [`NodeKind`](../compiler/node_kinds.slop). Expression checking and emission use exhaustive matches. [`Type`](../compiler/types.slop) distinguishes integer widths, ordinary declarations, concrete generic instances and access modes. `NodeFact` keeps numeric annotations, expression types and constructor roles separate. Stable keys still identify module-qualified names and specializations.
 
 Each request owns typed tables in [`CompilerState`](../compiler/host_state.slop). The `locals:Vec[Binding]` table grows with scopes. Separate `WordMap` indexes track function, type and signature names. Only a writable compiler or parser context can update a vector table. The [compiler](../compiler/state.slop) generates cleanup code from the field declarations. Read-only contexts allow direct queries on the output buffer and name indexes without exposing writable handles. Those permissions stay private to the compiler. Ordinary records use [field loans and ownership](#storage-and-borrowing).
+
+The [prelude](../compiler/compile.slop) registers each ordinary built-in signature with its effects, worker restrictions and target support. The [effects pass](../compiler/effects.slop) reads the registered mask. Unknown names start with every effect. All 145 ordinary built-ins matched the prior compiler in checks of signatures, generated C, effect diagnostics and WASI availability.
 
 Run `python3 -m tools.focus find_local` to see the signature, binding type and fields used by that function. To compare two trusted builds of the same language and emitter, run `python3 -m benchmarks.host_parity --reference /path/to/reference/slopc --compiler build/slopc`. The [comparison](../benchmarks/host_parity.py) checks ordinary C output, trees, diagnostics and edit sessions, allowing the compiler's own generated C to change.
 
@@ -135,6 +138,10 @@ The Slop compiler reads a UTF-8 source unit from stdin or a program via `--file`
 
 Both ordinary programs and the compiler can declare tagged unions. A variant can hold one ordinary value, including a record or another finite sum, or none. The backend emits C11 structs with a tag and union, then switches on the tag. In ordinary code, `Token` is a user-defined union. Only `--compiler` mode reserves a leading `Token` with the private scanner representation (kind and end offset).
 
+Several [match labels](../compiler/sums.slop) can share one body when none carry data. The checker records an index on every label and still requires complete, duplicate-free coverage. The C emitter uses one switch label per case and emits the shared body once.
+
+The compiler emits a [comparison helper](../compiler/equality.slop) only for a record or union that needs one, including dependencies. Comparing plain values visits their fields or active payload and ignores padding. A braced [guard](../design/language.md#native-guards-shared-arms-and-equality) without an `else` has just two children in the tree. The bounds pass checks that a third child exists before passing an inverted condition to it.
+
 Add `--json` to ordinary compilation, `--compiler` or `--tree` for structured source diagnostics on stderr. Success output stays the same. A diagnostic includes a category, code, message and a zero-based, half-open UTF-8 byte range (`start`, `end`). Type mismatches can include `expected`, `actual`, `callee` and `argument`, counting arguments as written from 1. An implicit receiver takes no argument number. Incomplete matches report the first missing case in declaration order.
 
 The low eight bits of a `usize` entry point result become the exit status. Generic `Result[T,E]`, callbacks, effects and owned buffers are available in ordinary programs. Compiler mode has a narrower language and extra trusted primitives. See the [native card](../design/card.md#native-compiler) for working syntax.
@@ -191,6 +198,8 @@ A [test with 97 generic declarations](test_compiler.py) forces the table to grow
 - `python3 -m tools.recheck --benchmark` tries a new inert branch in every compiler function and compares each result against a clean process. Session startup is excluded from edit medians.
 - Add `--file apps/sgrep.slop --root .` to edit functions in an ordinary entry file and recheck its imports.
 - `python3 -m tools.recheck --json` reads one JSON request per line. Include `name`, `revision` from Focus and either `body` or `replace` as `[old,new]`. Edits are independent. The first valid snapshot stays fixed for that process.
+
+On this build, all 496 compiler edits and 52 app entry edits matched clean C output byte for byte. A reused function still requests the comparison helpers it needs. Only the [historical intermediate compiler](legacy/) disables body reuse because its archived cache lacks those requests.
 
 On the typed build, [488 independent compiler edits and 52 app entry edits](../benchmarks/README.md#after-the-compiler-adopted-typed-syntax-and-types) matched clean builds byte for byte. Each compiler edit reused 487 functions.
 

@@ -4,9 +4,46 @@ For the separate comparison of five command-line tools, see [Blood coverage and 
 
 The [independent Python compiler](python/slopc.py) is frozen at `f9d9ee0` for the shared subset. The native compiler has since added `Vec[T]` and moved its [compiler tables](../compiler/host_state.slop) into Slop. [The convergence test](test_baseline.py) uses Python to compile the compatible sources, then checks that this intermediate Slop compiler emits the same C for the full source as the native build. Whole-source counts exclude the [generated C snapshot](../bootstrap/snapshot/) and the historical v4 bridge.
 
+## Shorter syntax and compact Focus
+
+**Six bugs, twelve first attempts.** An independent author chose six compiler bugs without seeing token counts. We checked that each broken compiler built and failed its own tests. Twelve fresh Codex agents each saw one repair prompt and returned a single text replacement. Each bug got one attempt with full Focus and one with compact Focus. Only three prompts changed size.
+
+All twelve repairs passed the same 15 behavior checks. Ten reproduced the original C exactly. The other two fixed the same field overlap bug with equivalent behavior on the tested inputs. Counting just the actual task prompts and replies, the total fell from 3,860 to 2,971 tokens on `o200k_base`, a **23% reduction**. Savings ranged from 20.6% to 26.7% across eight tokenizers. This small pilot leaves out agent setup, tools, reasoning, transport and billing. It cannot predict general model accuracy.
+
+The [pilot replay](repair_pilot.py) reconstructs each prompt and checks its hash before applying the [saved answer](repair_pilot.json). Run it from the same source revision. No model calls are needed. With `--behavior`, the replay also rebuilds all six faulty compilers, checks each one against its recorded failures and other tests, and verifies each distinct repaired compiler once. Only use this flag on trusted inputs, since it builds and runs native code locally without a security sandbox.
+
+```sh
+python3 -m benchmarks.repair_pilot --behavior --extended --unigram
+```
+
+**Source size, language features and editing costs are separate comparisons.** The following counts use `o200k_base`. The final column shows the reduction across six BPE tokenizers and two Unigram controls.
+
+| Measure | Before | After | Reduction |
+| --- | ---: | ---: | ---: |
+| Whole Slop compiler, [`a5b7ab2`](https://github.com/callmemorgan/sloplang/commit/a5b7ab2d397eb6dfd39bdf402ac180b00188bddf) to this version | 67,908 | 65,614 | 3.4–4.5% |
+| All five apps, same revisions | 166,376 | 160,311 | 2.8–4.1% |
+| Braced guards, six standalone programs | 1,369 | 1,323 | 2.6–3.9% |
+| Three syntax changes, one compiler unit | 68,291 | 65,580 | 4.0–5.2% |
+| Full to compact Focus, 496 compiler functions | 245,576 | 169,784 | 27.6–33.5% |
+| Full to compact Focus, 52 app entry functions | 37,612 | 36,521 | 2.6–3.3% |
+
+- **Whole source.** We count each Slop file separately, as written. The totals include refactoring, such as grouping built-in signatures with their effects. App counts cover every `.slop` file under `apps/` once. Neither row includes the standard library, generated code or native C. The separate native support count went from 50,142 to 50,201 tokens. The frozen Python compiler remains shorter at 24,145 tokens and supports an earlier subset.
+- **Syntax.** Another author wrote the [six original programs](workloads/guards/) before seeing the proposed changes. We changed only guard delimiters and checked 70 inputs each way. Separately, the [bootstrap adapter](../bootstrap/legacy/lower.slop) expands braced guards, grouped arms and direct comparisons against known constructors in the same compiler source. Both versions built compilers that emitted identical C for the live source. This comparison counts the combined unit as one input, so its totals differ slightly from the sum of individual files.
+- **Editing.** Each request starts cold and returns the original body unchanged. Only the input context changes. `--compact` abbreviates eligible large types, marks omissions and preserves the function, direct signatures and full compiler checks. The compiler uses a few large unions heavily. The app entry points see a much smaller benefit. These rows exclude instructions, model calls and retries.
+
+After [installing the optional tokenizers](#how-to-reproduce), run the following commands. Use `--json` for the detailed counts.
+
+```sh
+python3 -m benchmarks.tokens --against a5b7ab2 --extended --unigram
+python3 -m benchmarks.features --guards --check --extended --unigram
+python3 -m benchmarks.features --compiler-syntax --check --extended --unigram
+python3 -m benchmarks.edits --check --extended --unigram
+python3 -m benchmarks.edits --files apps/*.slop --root . --check --extended --unigram
+```
+
 ## After the compiler adopted typed syntax and types
 
-**Whole-source size still favors Python.** In the closer comparison at `f9d9ee0`, Slop used 1.55–1.65 times as many source tokens as Python across six BPE encodings. Python has stayed frozen since then. The live Slop compiler also handles owned fields, integer widths, local annotations and recursion guards.
+**At `a5b7ab2`, whole-source size still favored Python.** In the closer comparison at `f9d9ee0`, Slop used 1.55–1.65 times as many source tokens as Python across six BPE encodings. Python has stayed frozen since then. The live Slop compiler also handles owned fields, integer widths, local annotations and recursion guards.
 
 | Source · `o200k_base` | `f9d9ee0` | `5ceb5c2` | Typed compiler |
 | --- | ---: | ---: | ---: |
@@ -103,7 +140,9 @@ python3 -m benchmarks.tokens --extended --against fff9174
 python3 -m benchmarks.features --extended --check
 ```
 
-The optional `--extended` flag on `tokens`, `features`, `edits` or `repairs` downloads four [pinned tokenizer files](encodings.py), verifies their hashes and caches them under `build/tokenizers`. Your source stays local. Each file is counted separately as written, including comments, whitespace and contracts. The default encodings use `tiktoken` 0.14.0 and `encode_ordinary`. The other four add no special tokens.
+The optional `--extended` flag adds four BPE tokenizers. The independent `--unigram` flag adds [mT5-small](https://huggingface.co/google/mt5-small/tree/73fb5dbe4756edadc8fbe8c769b0a109493acf7a/onnx) and [XLM-RoBERTa-base](https://huggingface.co/FacebookAI/xlm-roberta-base/tree/e73636d4f797dec63c3081bb6ed5c7b0bb3f2089). These two controls normalize whitespace and can collapse unfamiliar symbols. Treat their counts as a check on the direction of the change.
+
+Both flags work with `tokens`, `features`, `generics`, `edits`, `repairs` and `repair_pilot`. The counter downloads only the selected [pinned tokenizer files](encodings.py), verifies their hashes and caches them under `build/tokenizers`. Your source stays local. The default encodings use `tiktoken` 0.14.0 and `encode_ordinary`. The optional tokenizers add no special tokens.
 
 ## Compilers and runtime
 
@@ -141,6 +180,8 @@ python3 -m benchmarks.repairs --suite v2 --prompts build/repair-v2
 The first command runs [behavioral checks](behavior.py) on the reference answers. The second writes prompts into a new directory. Add `--answers DIR` to either scoring mode to evaluate saved `N-MODE.answer` files. For `v2`, `N` runs from `0` to `5`. The `file` and `focus` answers contain a replacement body. A `patch` answer is a JSON `[old,new]` pair. Token counts include only task text and answers.
 
 **Only use `--behavior` with reviewed, trusted answers.** It compiles and runs native code on your machine. Each distinct generated compiler is evaluated once per run in a temporary directory. On POSIX, the [runner](process.py) limits each probe command to five seconds (30 seconds for `cc`) and each output stream to 1 MiB. These limits provide no security sandbox.
+
+Add `--compact` to generate or score both focused formats with shorter type declarations. The full-file format stays unchanged.
 
 The probes check progress through built-ins, scanner token boundaries, pipeline precedence, receiver checks and escaped C strings. The `v2` suite also runs the [reply example](../examples/reply.slop) and checks that incomplete and duplicate matches fail with the expected diagnostics and no C output.
 

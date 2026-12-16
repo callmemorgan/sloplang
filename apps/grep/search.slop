@@ -33,7 +33,7 @@ pub fn print_name(path:Bytes,nul:Bool,separator:Bytes,color hyperlink:Bool)->Uni
 pub fn print_path(path:Bytes,nul:Bool)->Unit = print_name(path,nul,"/",false,false)
 
 fn terminator(f:Style)->Unit = {
-  if f.crlf && f.delim==10 then write_byte(13) else ()
+  if f.crlf && f.delim==10 { write_byte(13) }
   write_byte(f.delim)
 }
 
@@ -43,10 +43,10 @@ fn heading(f:Style,path:Bytes)->Unit = {
 }
 
 fn separator(f:Style)->Unit =
-  if f.separate then {
+  if f.separate {
     print_bytes(f.separator)
     terminator(f)
-  } else ()
+  }
 
 fn field_sep(sep:Bytes)->Unit =
   if sep.len==1 then write_byte(sep[0]) else print_bytes(sep)
@@ -58,19 +58,19 @@ fn path_prefix(f:Style,path sep:Bytes)->Unit = {
 
 pub fn row_prefix(f:Style,path:Bytes,n offset col:usize,context:Bool)->Unit = {
   let sep = if context then f.context_sep else f.match_sep
-  if f.filename && !f.heading then path_prefix(f,path,sep) else ()
-  if f.numbered then {
+  if f.filename && !f.heading { path_prefix(f,path,sep) }
+  if f.numbered {
     field_number(n,true,f.color)
     field_sep(sep)
-  } else ()
-  if f.column && col!=0 then {
+  }
+  if f.column && col!=0 {
     field_number(col,false,f.color)
     field_sep(sep)
-  } else ()
-  if f.byte then {
+  }
+  if f.byte {
     field_number(offset,false,f.color)
     field_sep(sep)
-  } else ()
+  }
 }
 
 fn emit_row(job:Search,path line:Bytes,first:Hit,n offset col:usize,context crlf terminated:Bool)->Unit = {
@@ -87,7 +87,7 @@ fn emit_row(job:Search,path line:Bytes,first:Hit,n offset col:usize,context crlf
     let start = if f.format.trim then skip_any(body,0," \t\r") else 0
     print_bytes(body[start..body.len])
   }
-  if crlf then write_byte(13) else ()
+  if crlf { write_byte(13) }
   write_byte(f.delim)
 }
 
@@ -102,9 +102,9 @@ pub fn line_text(f:Style,src:Bytes,start end:usize)->Bytes =
 // boundary. -c never needs the beginning. -l needs neither boundary.
 fn literal_lines(job:Search,path data:Bytes,emit:Bool,limit:usize)->usize = {
   let f = job.style
-  if !emit && !job.q.literal && job.q.literals.folded then {
+  if !emit && !job.q.literal && job.q.literals.folded {
     return count_folded(job.q.literals,data,f.delim,limit)
-  } else ()
+  }
   let mut hits = 0
   let mut pos = 0
   while pos<data.len && hits<limit decreases data.len-pos {
@@ -119,18 +119,18 @@ fn literal_lines(job:Search,path data:Bytes,emit:Bool,limit:usize)->usize = {
         else find_set(job.q.literals,data,pos)
       tail = if i<data.len && job.q.literal then i+job.q.prefix.len else i
     }
-    if i==data.len then { break } else ()
+    if i==data.len { break }
     hits = hits+1
-    if !emit && (!job.count || job.quiet || job.names || job.missing) then { break } else ()
+    if !emit && (!job.count || job.quiet || job.names || job.missing) { break }
     let end = find_byte(data,tail,f.delim)
     let next = if end==data.len then end else end+1
-    if emit then {
+    if emit {
       let prev = rfind_byte(data,i,f.delim)
       let start = if prev==data.len then 0 else prev+1
-      if f.filename then path_prefix(f,path,f.match_sep) else ()
+      if f.filename { path_prefix(f,path,f.match_sep) }
       print_bytes(data[start..next])
-      if next==end then write_byte(f.delim) else ()
-    } else ()
+      if next==end { write_byte(f.delim) }
+    }
     pos = next
   }
   hits
@@ -146,32 +146,32 @@ fn folded_lines(job:Search,path data:Bytes,emit:Bool)->usize = {
   let mut limit = 0
   let mut hits = 0
   while pos<data.len && hits<job.max decreases data.len-pos {
-    if pos==limit then {
+    if pos==limit {
       let cut = if data.len-pos>65536 then find_byte(data,pos+65536,f.delim) else data.len
       limit = if cut==data.len then cut else cut+1
-    } else ()
+    }
     let high = find_non_ascii(data[0..limit],pos)
     let prev = if high<limit then rfind_byte(data,high,f.delim) else data.len
     let start = if high==limit then high else if prev==data.len then 0 else prev+1
-    if start>pos then {
+    if start>pos {
       hits = hits+literal_lines(job,path,data[pos..start],emit,job.max-hits)
-      if hits==job.max || (stop && hits>0) then { break } else ()
-    } else ()
-    if high==limit then {
+      if hits==job.max || (stop && hits>0) { break }
+    }
+    if high==limit {
       pos = limit
       continue
-    } else ()
+    }
     let end = find_byte(data,high,f.delim)
     pos = if end==data.len then end else end+1
-    if regex_test(job.q.expr,data[start..end]) then {
+    if regex_test(job.q.expr,data[start..end]) {
       hits = hits+1
-      if stop then { break } else ()
-      if emit then {
-        if f.filename then path_prefix(f,path,f.match_sep) else ()
+      if stop { break }
+      if emit {
+        if f.filename { path_prefix(f,path,f.match_sep) }
         print_bytes(data[start..pos])
-        if pos==end then write_byte(f.delim) else ()
-      } else ()
-    } else ()
+        if pos==end { write_byte(f.delim) }
+      }
+    }
   }
   hits
 }
@@ -179,7 +179,7 @@ fn folded_lines(job:Search,path data:Bytes,emit:Bool)->usize = {
 fn simple_lines(job:Search,path data:Bytes,emit invert_count ascii:Bool)->usize = {
   let hits = if !ascii && (job.q.fold || job.q.literals.folded) && job.q.pcre then folded_lines(job,path,data,emit)
     else literal_lines(job,path,data,emit,job.max)
-  if !invert_count then { return hits } else ()
+  if !invert_count { return hits }
   let delim = job.style.delim
   let tail = if data.len>0 && data[data.len-1]!=delim then 1 else 0
   count_byte(data,delim)+tail-hits
@@ -193,15 +193,15 @@ fn occurrences(job:Search,path line:Bytes,first:Hit,n offset:usize,crlf emit ter
   let mut shown = 0
   while h.found && (terminated || h.start<line.len) decreases line.len-h.start {
     hits = hits+1
-    if emit then {
+    if emit {
       let start = shown+(h.start-raw)
       emit_row(job,path,line,if f.only then h else first,n,offset+start,start+1,false,
         crlf || (f.only && f.crlf && f.delim==10),terminated)
       shown = start+rendered_size(f.format,job.q,line,h)
       raw = h.end
-    } else ()
+    }
     h = following(job.q,line,h)
-    if !h.found then { break } else ()
+    if !h.found { break }
   }
   hits
 }
@@ -209,9 +209,9 @@ fn occurrences(job:Search,path line:Bytes,first:Hit,n offset:usize,crlf emit ter
 // Plain -o can write each matched slice directly. Keep a running line
 // number and base offset, with no second regex test or line formatting.
 fn span_text(text:Bytes,color:Bool)->Unit = {
-  if color && text.len>0 then match_color() else ()
+  if color && text.len>0 { match_color() }
   print_bytes(text)
-  if color && text.len>0 then reset_color() else ()
+  if color && text.len>0 { reset_color() }
 }
 
 fn matching_spans(job:Search,path data:Bytes)->usize = {
@@ -222,10 +222,10 @@ fn matching_spans(job:Search,path data:Bytes)->usize = {
   let mut hits = 0
   // A verified nonempty, delimiter-free sequence can scan the full
   // input directly if neither reporting nor limits require line breaks.
-  if job.q.sequence.len>0 && !f.numbered && !f.column && job.max==usize_max() then {
+  if job.q.sequence.len>0 && !f.numbered && !f.column && job.max==usize_max() {
     while pos<data.len decreases data.len-pos {
       let h = sequence_hit(job.q.prefix,job.q.sequence,job.q.behind,data,pos)
-      if !h.found then { break } else ()
+      if !h.found { break }
       row_prefix(f,path,0,h.start,0,false)
       span_text(data[h.start..h.end],f.color)
       write_byte(f.delim)
@@ -233,19 +233,19 @@ fn matching_spans(job:Search,path data:Bytes)->usize = {
       pos = h.end
     }
     return hits
-  } else ()
+  }
   while pos<data.len && lines<job.max decreases data.len-pos {
     n = n+1
     let end = find_byte(data,pos,f.delim)
     let body = data[pos..end]
     let mut h = next_hit(job.q,body,0)
-    if h.found then { lines=lines+1 } else ()
+    if h.found { lines=lines+1 }
     while h.found && (end<data.len || h.start<body.len) decreases body.len-h.start {
       row_prefix(f,path,n,pos+h.start,h.start+1,false)
       span_text(body[h.start..h.end],f.color)
       write_byte(f.delim)
       hits = hits+1
-      if h.end==body.len then { break } else ()
+      if h.end==body.len { break }
       h = following(job.q,body,h)
     }
     pos = if end==data.len then end else end+1
@@ -275,7 +275,7 @@ fn context_before(job:Search,path data:Bytes,pos n last:usize)->Unit = {
     first = first-1
     start = previous(data,start,f.delim)
   }
-  if last>0 && first>last+1 then separator(f) else ()
+  if last>0 && first>last+1 { separator(f) }
   for i in first..n {
     let end = find_byte(data,start,f.delim)
     context_row(job,path,line_text(f,data,start,end),i,start,final_crlf(f,data,start,end),true)
@@ -286,9 +286,9 @@ fn context_before(job:Search,path data:Bytes,pos n last:usize)->Unit = {
 fn file_heading(job:Search,path:Bytes,prior:Bool)->Unit = {
   let f = job.style
   if f.heading then {
-    if prior then write_byte(f.delim) else ()
-    if f.filename then heading(f,path) else ()
-  } else if prior && (job.before>0 || job.after>0) then separator(f) else ()
+    if prior { write_byte(f.delim) }
+    if f.filename { heading(f,path) }
+  } else if prior && (job.before>0 || job.after>0) { separator(f) }
 }
 
 fn general_lines(job:Search,path data:Bytes,emit prior:Bool)->usize = {
@@ -308,20 +308,20 @@ fn general_lines(job:Search,path data:Bytes,emit prior:Bool)->usize = {
   let mut hits = 0
   let mut count = 0
   while pos<data.len decreases data.len-pos {
-    if skip && after==0 then {
+    if skip && after==0 {
       // Cache the next candidate for each literal so repeated hits in
       // one alternative never rescan the rest of the file for the other.
-      if left<=pos then { left=find_literal(data,pos,q.prefix,q.fold) } else ()
-      if right<=pos then {
+      if left<=pos { left=find_literal(data,pos,q.prefix,q.fold) }
+      if right<=pos {
         right = if q.alternate.len>0 then find_bytes(data,pos,q.alternate) else data.len
-      } else ()
+      }
       let candidate = if left<right then left else right
-      if candidate==data.len then { break } else ()
+      if candidate==data.len { break }
       let prev = rfind_byte(data,candidate,f.delim)
       let start = if prev==data.len then 0 else prev+1
-      if (f.numbered || context) && start>pos then { n=n+count_byte(data[pos..start],f.delim) } else ()
+      if (f.numbered || context) && start>pos { n=n+count_byte(data[pos..start],f.delim) }
       pos = start
-    } else ()
+    }
     n = n+1
     let end = find_byte(data,pos,f.delim)
     let body = line_text(f,data,pos,end)
@@ -331,10 +331,10 @@ fn general_lines(job:Search,path data:Bytes,emit prior:Bool)->usize = {
     let eligible = (!pass || hits<job.max) && candidate_line
     let first = if need_span && eligible then next_hit(q,body,0) else Hit(false,0,0,0)
     let matched = eligible && (if need_span then first.found else selected(q,body))
-    if emit && ((pass && n==1) || (!pass && matched && hits==0)) then file_heading(job,path,prior) else ()
+    if emit && ((pass && n==1) || (!pass && matched && hits==0)) { file_heading(job,path,prior) }
     if matched then {
-      if job.quiet || job.names || job.missing then { return 1 } else ()
-      if context then context_before(job,path,data,pos,n,last) else ()
+      if job.quiet || job.names || job.missing { return 1 }
+      if context { context_before(job,path,data,pos,n,last) }
       if hits<job.max then {
         hits = hits+1
         after = if context then job.after else 0
@@ -343,18 +343,18 @@ fn general_lines(job:Search,path data:Bytes,emit prior:Bool)->usize = {
         count = count+occurrences(job,path,body,first,n,pos,crlf,emit,end<data.len)
       } else {
         count = count+1
-        if emit then {
+        if emit {
           let col = if f.column && first.found then first.start+1 else 0
           emit_row(job,path,body,first,n,pos,col,false,crlf,end<data.len)
-        } else ()
+        }
       }
       last = n
-    } else if after>0 || pass then {
+    } else if after>0 || pass {
       context_row(job,path,body,n,pos,crlf,end<data.len)
       last = n
-      if after>0 then { after=after-1 } else ()
-    } else ()
-    if hits==job.max && after==0 && !pass then { break } else ()
+      if after>0 { after=after-1 }
+    }
+    if hits==job.max && after==0 && !pass { break }
     pos = if end==data.len then end else end+1
   }
   count
@@ -373,20 +373,20 @@ fn write_chunk(f:Style,path chunk:Bytes,cursor:Writer,highlight:Bool)->Writer = 
   let mut trim = cursor.trim
   let mut colored = cursor.colored
   while i<chunk.len decreases chunk.len-i {
-    if !opened then row_prefix(f,path,n,offset,cursor.column,false) else ()
+    if !opened { row_prefix(f,path,n,offset,cursor.column,false) }
     let end = find_byte(chunk,i,f.delim)
     let body = chunk[i..end]
     let first = if trim then skip_any(body,0," \t\r") else 0
     colored = paint(body[first..body.len],colored,highlight)
     opened = end==chunk.len
     let next = if opened then end else end+1
-    if !f.only then { offset=offset+(next-i) } else ()
+    if !f.only { offset=offset+(next-i) }
     if opened then { trim=trim && first==body.len }
     else {
-      if colored then {
+      if colored {
         reset_color()
         colored = false
-      } else ()
+      }
       write_byte(f.delim)
       n = n+1
       trim = f.format.trim
@@ -397,8 +397,8 @@ fn write_chunk(f:Style,path chunk:Bytes,cursor:Writer,highlight:Bool)->Writer = 
 }
 
 fn close_writer(f:Style,cursor:Writer)->Unit = {
-  if cursor.colored then reset_color() else ()
-  if cursor.open then terminator(f) else ()
+  if cursor.colored { reset_color() }
+  if cursor.open { terminator(f) }
 }
 
 fn write_replacement(job:Search,path data:Bytes,h:Hit,cursor:Writer)->Writer = {
@@ -424,19 +424,19 @@ fn limited_replacement(job:Search,path data:Bytes,first:Hit,begin finish hits li
   let mut continued = open
   while true decreases usize_max()-n {
     let row = measure_replacement(f.format,job.q,data,cursor,finish,f.delim)
-    if row.raw==0 && !row.terminated && (!f.only || n>line) then { break } else ()
-    if !continued then row_prefix(f,path,n,offset,col,false) else ()
+    if row.raw==0 && !row.terminated && (!f.only || n>line) { break }
+    if !continued { row_prefix(f,path,n,offset,col,false) }
     let clipped = show_replacement(f.format,job.q,data,cursor,finish,f.delim,f.only,f.color,row)
     continued = !row.terminated
-    if !row.terminated then {
+    if !row.terminated {
       break
-    } else ()
+    }
     if clipped || f.only then terminator(f) else write_byte(f.delim)
-    if !f.only then { offset=offset+row.raw+1 } else ()
+    if !f.only { offset=offset+row.raw+1 }
     n = n+1
     cursor = row.next
   }
-  if continued && !joins then terminator(f) else ()
+  if continued && !joins { terminator(f) }
   continued && joins
 }
 
@@ -447,10 +447,10 @@ fn print_span(job:Search,path data:Bytes,h:Hit,n col:usize)->Unit = {
   if f.format.replace && f.format.limit==0 then {
     let cursor = write_replacement(job,path,data,h,Writer(n,h.start,col,false,f.format.trim,false))
     close_writer(f,cursor)
-    if !cursor.open && cursor.line==n then {
+    if !cursor.open && cursor.line==n {
       row_prefix(f,path,n,h.start,col,false)
       terminator(f)
-    } else ()
+    }
   } else if f.format.replace then {
     let done = limited_replacement(job,path,data,h,h.start,h.end,1,n,col,false,false)
   } else {
@@ -460,12 +460,12 @@ fn print_span(job:Search,path data:Bytes,h:Hit,n col:usize)->Unit = {
     while pos<h.end decreases h.end-pos {
       let end = find_byte(span,pos-h.start,f.delim)+h.start
       let part = line_text(f,data,pos,end)
-      if part.len>0 then {
+      if part.len>0 {
         row_prefix(f,path,line,h.start,col,false)
         render_hits(f.format,job.q,part,Hit(true,0,part.len,0),0,part.len,true,false,false,f.color,usize_max())
         terminator(f)
-      } else ()
-      if end==h.end then { break } else ()
+      }
+      if end==h.end { break }
       pos = end+1
       line = line+1
     }
@@ -481,14 +481,14 @@ fn multiline(job:Search,path data:Bytes,emit prior:Bool)->usize = {
   let q = job.q
   let mut h = next_hit(q,data,0)
   let mut hits = 0
-  if !emit && !q.invert then {
+  if !emit && !q.invert {
     while h.found && h.start<data.len && hits<job.max decreases data.len-h.start {
       hits = hits+1
-      if job.quiet || job.names || job.missing || hits==job.max then { break } else ()
+      if job.quiet || job.names || job.missing || hits==job.max { break }
       h = following(q,data,h)
     }
     return hits
-  } else ()
+  }
   let mut pos = 0
   let mut n = 0
   let mut last = 0
@@ -509,17 +509,17 @@ fn multiline(job:Search,path data:Bytes,emit prior:Bool)->usize = {
     // The active span already counted against -m on its first row.
     // A renderer replaying it must stop before the next excluded hit.
     let remaining = job.max-(if carried && hits>0 then hits-1 else hits)
-    if !carried then { block=pos } else ()
+    if !carried { block=pos }
     let starts = h.found && h.start<=end && h.start<data.len && (q.invert || hits<job.max)
     let take = if q.invert then !carried && !starts && hits<job.max else starts || carried
-    if take && (job.quiet || job.names || job.missing) then { return 1 } else ()
-    if emit && ((pass && n==1) || (!pass && take && hits==0)) then file_heading(job,path,prior) else ()
-    if take then {
-      if context then context_before(job,path,data,pos,n,last) else ()
+    if take && (job.quiet || job.names || job.missing) { return 1 }
+    if emit && ((pass && n==1) || (!pass && take && hits==0)) { file_heading(job,path,prior) }
+    if take {
+      if context { context_before(job,path,data,pos,n,last) }
       after = if context then job.after else 0
       if q.invert then { hits=hits+1 }
-      else if !carried && f.column then { column=h.start-pos+1 } else ()
-    } else ()
+      else if !carried && f.column { column=h.start-pos+1 }
+    }
     let rewrite = emit && take && !q.invert && f.format.replace && !f.only && !f.vim
     let stream = rewrite && f.format.limit==0
     let before = hits
@@ -529,46 +529,46 @@ fn multiline(job:Search,path data:Bytes,emit prior:Bool)->usize = {
     while h.found && h.start<=end && h.start<data.len && (q.invert || hits<job.max) decreases data.len-h.start {
       active = h
       cover = h.end
-      if !q.invert then {
+      if !q.invert {
         hits = hits+1
         if emit && f.only then print_span(job,path,data,h,n,if f.column then h.start-block+1 else 0)
-        else if emit && f.vim then {
+        else if emit && f.vim {
           let body = line_text(f,data,pos,end)
           if f.color || f.details then {
             row_prefix(f,path,n,h.start,h.start-pos+1,false)
             let original = Format(false,"",f.format.trim,f.format.limit,f.format.preview)
             render_limited(original,q,data,first,pos,pos+body.len,false,false,end<data.len,f.color,h.start-pos,remaining)
-            if final_crlf(f,data,pos,end) then write_byte(13) else ()
+            if final_crlf(f,data,pos,end) { write_byte(13) }
             write_byte(f.delim)
           } else {
             emit_row(job,path,body,Hit(false,0,0,0),n,h.start,h.start-pos+1,false,final_crlf(f,data,pos,end),end<data.len)
           }
-        } else ()
-        if rewrite then {
-          if stream then {
+        }
+        if rewrite {
+          if stream {
             cursor = write_chunk(f,path,data[copied..h.start],cursor,false)
             cursor = write_replacement(job,path,data,h,cursor)
             copied = h.end
-          } else ()
+          }
           // The replacement consumes embedded newlines. Include the
           // trailing non-matching text on its final physical line.
           while end<cover && cover-end>1 decreases data.len-end {
             end = find_byte(data,end+1,f.delim)
             n = n+1
           }
-        } else ()
-      } else ()
+        }
+      }
       h = following(q,data,h)
       // If a replacement swallowed a newline, append the next matching
       // row directly. Nonmatching lines never get pulled into the group.
-      if rewrite && cover>end && cover<data.len && hits<job.max && h.found && h.start<data.len then {
+      if rewrite && cover>end && cover<data.len && hits<job.max && h.found && h.start<data.len {
         let boundary = find_byte(data,cover,f.delim)
         if h.start<=boundary && !stream then { joins=true }
-        else if h.start<=boundary then {
+        else if h.start<=boundary {
           end = boundary
           n = n+1
-        } else ()
-      } else ()
+        }
+      }
     }
     let crlf = final_crlf(f,data,pos,end)
     let next = if end==data.len then end else end+1
@@ -582,19 +582,19 @@ fn multiline(job:Search,path data:Bytes,emit prior:Bool)->usize = {
         let body = line_text(f,data,pos,end)
         row_prefix(f,path,row,pos,column,false)
         render_limited(f.format,q,data,first,pos,pos+body.len,false,false,end<data.len,f.color,usize_max(),remaining)
-        if crlf then write_byte(13) else ()
+        if crlf { write_byte(13) }
         write_byte(f.delim)
-      } else if q.invert || (!f.only && !f.vim) then {
+      } else if q.invert || (!f.only && !f.vim) {
         emit_row(job,path,line_text(f,data,pos,end),Hit(false,0,0,0),row,pos,column,false,crlf,end<data.len)
-      } else ()
+      }
       last = n
-    } else if after>0 || pass then {
+    } else if after>0 || pass {
       context_row(job,path,line_text(f,data,pos,end),n,pos,crlf,end<data.len)
       last = n
-      if after>0 then { after=after-1 } else ()
-    } else ()
+      if after>0 { after=after-1 }
+    }
     pos = next
-    if hits==job.max && !pass && after==0 && pos>=cover then { break } else ()
+    if hits==job.max && !pass && after==0 && pos>=cover { break }
   }
   hits
 }
@@ -608,7 +608,7 @@ pub fn unmark(data:Bytes)->Bytes =
 pub fn complete_prefix(job:Search,raw:Bytes)->Bool = {
   let data = unmark(raw)
   let f = job.style
-  if job.max==0 || data.len==0 || (!job.text && contains(data,0)) then { return false } else ()
+  if job.max==0 || data.len==0 || (!job.text && contains(data,0)) { return false }
   let q = for_text(job.q,data)
   let existence = job.names || job.missing || job.quiet
   let mut left = if existence then 1 else job.max
@@ -616,10 +616,10 @@ pub fn complete_prefix(job:Search,raw:Bytes)->Bool = {
   let mut pos = 0
   while pos<data.len decreases data.len-pos {
     let end = find_byte(data,pos,f.delim)
-    if end==data.len then { break } else ()
+    if end==data.len { break }
     if left==0 then { extra=extra-1 }
-    else if selected(q,line_text(f,data,pos,end)) then { left=left-1 } else ()
-    if left==0 && extra==0 then { return true } else ()
+    else if selected(q,line_text(f,data,pos,end)) { left=left-1 }
+    if left==0 && extra==0 { return true }
     pos = end+1
   }
   false
@@ -637,8 +637,8 @@ pub fn binary_match(q:Query,data:Bytes)->Bool = {
     // it (including LF) introduces an empty record.
     while start<line.len || end<data.len decreases line.len-start {
       let cut = find_byte(line,start,0)
-      if selected(q,line[start..cut]) then { return true } else ()
-      if cut==line.len then { break } else ()
+      if selected(q,line[start..cut]) { return true }
+      if cut==line.len { break }
       start = cut+1
     }
     pos = if end==data.len then end else end+1
@@ -647,10 +647,10 @@ pub fn binary_match(q:Query,data:Bytes)->Bool = {
 }
 
 pub fn notice(f:Style,path:Bytes,zero:usize,stopped:Bool)->Unit = {
-  if f.filename then {
+  if f.filename {
     path_text(path,f.path_sep,f.color,f.hyperlink)
     print_bytes(": ")
-  } else ()
+  }
   if stopped then print_bytes("WARNING: stopped searching binary file after match")
   else print_bytes("binary file matches")
   print_bytes(" (found \"\\0\" byte around offset ")
@@ -687,7 +687,7 @@ fn matching_rows(job:Search,path data:Bytes,emit prior invert_count ascii:Bool)-
 }
 
 fn write_count(f:Style,path:Bytes,count:usize)->Unit !{io} = {
-  if f.filename then path_prefix(f,path,":") else ()
+  if f.filename { path_prefix(f,path,":") }
   write_num(count)
   terminator(f)
 }
@@ -709,16 +709,16 @@ pub fn search_mapped(job:Search,path data:Bytes,prior:Bool,jobs:usize)->Bool !{i
   let across = f.heading || f.byte || f.numbered || f.column || f.vim || job.before>0 || job.after>0
   if jobs==1 || data.len<4194304 || job.q.multiline || job.max!=usize_max() ||
      job.quiet || job.names || job.missing ||
-     (!job.count && (across || (!job.text && contains(data,0)))) then {
+     (!job.count && (across || (!job.text && contains(data,0)))) {
     return search_decoded(job,path,data,true,prior)
-  } else ()
+  }
   let hits = sum_chunks(data,f.delim,jobs,Part(job,path),match_chunk)
-  if job.count && (hits>0 || job.zero) then write_count(f,path,hits) else ()
+  if job.count && (hits>0 || job.zero) { write_count(f,path,hits) }
   hits>0
 }
 
 pub fn search_decoded(config:Search,path data:Bytes,explicit prior:Bool)->Bool !{io} = {
-  if config.max==0 then { return false } else ()
+  if config.max==0 { return false }
   let f = config.style
   let emit = !config.count && !config.quiet && !config.names && !config.missing
   let invert_count = config.q.invert && config.count && !config.quiet && !config.names &&
@@ -734,28 +734,28 @@ pub fn search_decoded(config:Search,path data:Bytes,explicit prior:Bool)->Bool !
   let binary = zero!=data.len
   let by_record = !binary && config.q.fold && simple_mode(config,emit,invert_count)
   let job = if by_record then config else for_subject(config,data)
-  if binary && !explicit && !job.binary then {
+  if binary && !explicit && !job.binary {
     let end = rfind_byte(data,zero,10)
-    if end==data.len || job.count || job.missing || job.q.invert then { return false } else ()
+    if end==data.len || job.count || job.missing || job.q.invert { return false }
     let prefix = data[0..end+1]
     let found = if !emit && job.q.literals.folded then selected(job.q,prefix)
       else if job.q.multiline then multiline(job,path,prefix,emit,prior)>0
       else general_lines(job,path,prefix,emit,prior)>0
-    if found && emit then notice(f,path,zero,true) else ()
-    if found && job.names && !job.quiet then heading(f,path) else ()
+    if found && emit { notice(f,path,zero,true) }
+    if found && job.names && !job.quiet { heading(f,path) }
     return found
-  } else ()
+  }
   let count = if binary && !job.count then (if binary_match(job.q,data) then 1 else 0)
     else if job.q.literals.folded && !job.q.invert && (job.names || job.quiet || job.missing) then
       (if selected(job.q,data) then 1 else 0)
     else if job.q.multiline then multiline(job,path,data,emit,prior)
     else matching_rows(job,path,data,emit,prior,invert_count,clean==data.len)
   let found = if job.missing then count==0 else count!=0
-  if job.quiet then { return found } else ()
+  if job.quiet { return found }
   if job.names || job.missing then {
-    if found then heading(f,path) else ()
+    if found { heading(f,path) }
   } else if job.count then {
-    if found || job.zero then write_count(f,path,count) else ()
-  } else if binary && found then notice(f,path,zero,false) else ()
+    if found || job.zero { write_count(f,path,count) }
+  } else if binary && found { notice(f,path,zero,false) }
   found
 }

@@ -1,0 +1,26 @@
+// Print the first longest line's one-based number and byte length.
+type Line = {number:usize,width:usize}
+
+fn longest(src:Bytes)->Line = {
+  let mut best = Line(0,0)
+  let mut start = 0
+  let mut number = 1
+  while start<src.len decreases src.len-start {
+    let end = find_byte(src,start,10)
+    let crlf = end<src.len && end>start && src[end-1]==13
+    let width = if crlf then end-start-1 else end-start
+    if best.number==0 || width>best.width then {
+      best = Line(number,width)
+    } else ()
+    number = number+1
+    start = if end<src.len then end+1 else end
+  }
+  best
+}
+
+fn main(in src:[u8])->Unit = {
+  let line = longest(src)
+  write_num(line.number)
+  print_bytes(" ")
+  print_num(line.width)
+}

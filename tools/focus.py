@@ -15,6 +15,7 @@ from tools.diagnostics import Diagnostic, edit_error, locate, native
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_COMPILER = ROOT / "build/slopc"
 INTEGER_TYPES = ("usize", "isize", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64")
+FIELD_SCALARS = (*INTEGER_TYPES, "Bool", "Bytes", "f64")
 PARALLEL_FOLDS = {
     "sum_chunks": ("Bytes,u8,usize", "fn(T,Bytes,usize)->usize", "usize"),
     "probe_files": ("Bytes,usize,usize", "fn(T,Bytes,usize)->Bool,fn(T,Bytes,Bytes)->usize", "usize"),
@@ -161,6 +162,31 @@ def variants(node, data):
             yield case.children[0].text(data), case
 
 
+def compact_sum(node, data, used):
+    """Keep the original header and the payloads of all referenced cases."""
+    full = node.definition(data)
+    cases = list(variants(node, data))
+    shown = [case.text(data) for name, case in cases if name in used]
+    omitted = len(cases) - len(shown)
+    if omitted < 2:
+        return full
+    header = data[node.declaration_start:cases[0][1].start].decode()
+    summary = header + " | ".join([*shown, "..."]) + f" // {omitted} cases omitted"
+    # Keep small or nearly complete sums unless this saves at least half.
+    return summary if len(summary) * 2 <= len(full) else full
+
+
+def has_contract(node):
+    # An interface can itself contain expressions, including a match.
+    return any(child.kind in ("requires", "ensures", "decreases", "where") for child in node.children)
+
+
+def ambiguous_names(nodes, data):
+    names = [name.text(data) for node in nodes
+             for name in (node.children[1:] if node.kind == "use" else node.children[:1])]
+    return len(names) != len(set(names))
+
+
 @dataclass(eq=False, slots=True)
 class Module:
     path: Path
@@ -273,6 +299,7 @@ class Program:
         except Diagnostic as error:
             raise Diagnostic(locate(error.fields, file, self.data, self.data)) from None
         self.uses = tuple(node for node in self.declarations if node.kind == "use")
+        self.ambiguous = ambiguous_names(self.declarations, self.data)
         # Both the native index and session counters describe emitted functions.
         # Keep private import names too, keyed once per canonical source file.
         self.unit = str(self.entry_path) if self.entry_path is not None else None
@@ -308,6 +335,8 @@ class Program:
         self.snapshot = self.fingerprint(self.data)
         self.functions = {}
         self.types = {}
+        self.type_nodes = {}
+        self.contracts = set()
         self.records = {}
         self.state_fields = {}
         self.payloads = {}
@@ -331,6 +360,10 @@ class Program:
                 if name in self.abi:
                     self.signatures[name] = f"{name}(integer)->Unit"
         for node in self.declarations:
+            if node.kind in ("record", "tags", "callback"):
+                self.type_nodes[node.children[0].text(self.data)] = node
+            if has_contract(node):
+                self.contracts.add(node.children[0].text(self.data))
             if node.kind == "function":
                 name = node.children[0].text(self.data)
                 if name in self.functions:
@@ -352,8 +385,8 @@ class Program:
                 self.payloads[name] = tuple(type_names(node, self.data))
             elif node.kind == "tags":
                 result = node.children[0].text(self.data)
-                # Only the compiler's private Token ABI uses compact constructor
-                # signatures. A regular sum needs all of its cases for coverage.
+                # Only the compiler's private Token ABI uses constructor
+                # signatures in place of a sum declaration.
                 if file is not None or result != "Token":
                     self.types[result] = node.definition(self.data)
                     self.payloads[result] = tuple(type_names(node, self.data))
@@ -403,13 +436,24 @@ class Program:
         Visible Ok and Err values might be shadowed by contextual Result
         construction. Keep ambiguous references so no ordinary call is lost.
         """
+        calls, types, _ = self._references(name)
+        return calls, types
+
+    def _references(self, name, members=None):
         calls = set()
         types = set()
+        has_match = False
         parameters = self.callback_slots.get(name, ())
         fn = self.function(name)
         type_params = fn.type_parameters(self.data)
         for item, bound in scoped_nodes(fn, self.data):
-            if item.kind in ("typed_bind", "typed_mutable"):
+            if members is not None and item.kind in ("field", "length", "project", "borrow_mut"):
+                # Keep each spelling in every candidate record, even when
+                # we cannot infer the receiver type from the syntax.
+                members.update(child.text(self.data) for child in item.children[1:])
+            elif item.kind == "match":
+                has_match = True
+            elif item.kind in ("typed_bind", "typed_mutable"):
                 types.update(referenced_types(item.children[1:2], self.data, type_params))
             elif item.kind == "call":
                 target = item.children[0]
@@ -431,14 +475,18 @@ class Program:
                             value = arg.children[0].text(self.data)
                             if value not in bound:
                                 calls.add(value)
-            elif self.constructors and item.kind in ("arm", "variable"):
+            elif self.constructors and item.kind == "arm":
+                pattern = item.children[0]
+                cases = pattern.children if pattern.kind == "alternatives" else (pattern,)
+                for case in cases:
+                    tag = case.text(self.data)
+                    if tag in self.constructors:
+                        types.add(self.constructors[tag])
+            elif self.constructors and item.kind == "variable":
                 case = item.children[0].text(self.data)
-                if case in self.constructors:
-                    if item.kind == "arm":
-                        types.add(self.constructors[case])
-                    elif case not in bound:
-                        calls.add(case)
-        return calls, types
+                if case in self.constructors and case not in bound:
+                    calls.add(case)
+        return calls, types, has_match
 
     def callers(self, name):
         """Find direct callers in declaration order, including recursive calls."""
@@ -466,27 +514,84 @@ class Program:
                 fields.add((value.text(self.data), field.text(self.data)))
         return {field for value, field in fields if value in contexts and field in self.state_fields}
 
-    def context(self, name):
+    def context(self, name, *, compact=False):
         if name not in self.types and name not in self.imported and name not in self.constructors:
             self.function(name)
-        return self.group_context((name,))
+        return self.group_context((name,), compact=compact)
 
-    def group_context(self, names):
+    def _plain_record(self, node, module):
+        """Check every nested field in its declaring module, including imports."""
+        pending, seen = [(node, module)], set()
+        while pending:
+            item, owner = pending.pop()
+            if (item is None or item.kind != "record" or item.generics or has_contract(item)
+                    or id(item) in seen):
+                return False
+            seen.add(id(item))
+            if owner is None:
+                data, local = self.data, self.type_nodes
+                imports = self.entry.imports if self.modules else {}
+            else:
+                data, local, imports = owner.data, owner.public, owner.imports
+            fields = item.children[1:]
+            if len({f.children[0].text(data) for f in fields}) != len(fields):
+                return False
+            for field in fields:
+                ref = field.children[1]
+                name = ref.text(data)
+                if ref.kind != "NAME" or name in ("ByteVec", "ByteView"):
+                    return False
+                # Pattern is a shareable handle and always stays visible.
+                if name in FIELD_SCALARS or name == "Pattern":
+                    if name in imports or name in local:
+                        return False
+                elif name in imports:
+                    origin = self.modules[imports[name]]
+                    pending.append((origin.public.get(name), origin))
+                else:
+                    pending.append((local.get(name), owner))
+        return True
+
+    def _compact(self, node, module, calls, members):
+        data = self.data if module is None else module.data
+        if node.kind == "tags":
+            return compact_sum(node, data, calls)
+        full = signature(node, data)
+        fields = node.children[1:]
+        if (node.kind != "record" or self.ambiguous or len(fields) < 6
+                or node.children[0].text(data) in calls or not self._plain_record(node, module)):
+            return full
+        keep = [f.text(data) for f in fields if f.children[0].text(data) in members
+                or f.children[1].text(data) not in FIELD_SCALARS]
+        omitted = len(fields) - len(keep)
+        if omitted < 2:
+            return full
+        prefix = data[node.declaration_start:fields[0].start].decode()
+        summary = prefix + ",".join([*keep, "..."]) + f"}} // {omitted} fields omitted"
+        return summary if len(summary) * 2 <= len(full) else full
+
+    def group_context(self, names, *, compact=False):
         """Show each requested definition once, sharing types and signatures."""
         bodies = {}
         dependencies = set()
         types = set()
         fields = set()
+        members = set() if compact else None
         for name in dict.fromkeys(names):
             if name not in self.signatures and name not in self.imported and name not in self.types:
                 raise ValueError(f"unknown function {name}")
             if name in self.functions:
                 bodies[name] = self.functions[name].definition(self.data)
-                calls, referenced = self.references(name)
+                calls, referenced, has_match = self._references(name, members)
+                # A syntax-only query cannot infer the scrutinee of an
+                # unfinished match. Keep every case for the entire group.
+                if has_match:
+                    compact = False
                 dependencies.update(calls)
                 types.update(referenced)
                 fields.update(self.state_uses(self.functions[name]))
             else:
+                compact = False  # Explicit type and constructor queries stay complete.
                 dependencies.add(name)
         # Follow payloads and fields transitively, even in unfinished code
         # with cyclic layouts. The native checker still rejects such layouts.
@@ -507,9 +612,16 @@ class Program:
                     if field not in types:
                         types.add(field)
                         pending.append(field)
-        lines = (self.module_context(types | dependencies) if self.modules else
+        if compact and not self.contracts.isdisjoint(types | dependencies):
+            compact = False
+        calls = dependencies if compact else None
+        lines = (self.module_context(types | dependencies, calls=calls, members=members) if self.modules else
                  [use.text(self.data) for use in self.uses])
-        lines.extend(self.types[t] for t in sorted(types.intersection(self.types)))
+        for t in sorted(types.intersection(self.types)):
+            if compact:
+                lines.append(self._compact(self.type_nodes[t], None, calls, members))
+            else:
+                lines.append(self.types[t])
         if fields and "CompilerState" not in types:
             lines.append("// CompilerState fields  " + ", ".join(
                 self.state_fields[field].text(self.data) for field in sorted(fields)))
@@ -519,7 +631,7 @@ class Program:
         lines.extend(bodies.values())
         return "\n".join(lines) + "\n"
 
-    def module_context(self, names):
+    def module_context(self, names, *, calls=None, members=()):
         """Resolve each public signature's types in its own module."""
         selected, used = {}, {}
         pending = [(self.entry, name) for name in names if name in self.entry.imports]
@@ -529,6 +641,8 @@ class Program:
             node = origin.public.get(name)
             if node is None or (owner is not self.entry and node.kind == "function"):
                 continue
+            if calls is not None and has_contract(node):
+                calls = None
             if origin is not owner:
                 used.setdefault(owner, set()).add(name)
             if name not in selected.setdefault(origin, set()):
@@ -542,7 +656,10 @@ class Program:
             lines.extend(module.use_lines(used.get(module, ())))
             for name, node in module.public.items():
                 if name in selected.get(module, ()):
-                    lines.append(signature(node, module.data))
+                    if calls is not None:
+                        lines.append(self._compact(node, module, calls, members))
+                    else:
+                        lines.append(signature(node, module.data))
         return lines
 
     def body(self, name):
@@ -568,6 +685,7 @@ class Program:
             else:
                 data = target.read_bytes()
                 nodes = declarations(self.compiler, data)
+                self.ambiguous |= ambiguous_names(nodes, data)
                 for node in nodes:
                     if node.kind == "function":
                         self.function_templates[str(target), node.children[0].text(data)] = bool(node.generics)
@@ -685,6 +803,9 @@ def main():
     parser.add_argument("--root", type=Path, help="module directory (default: --file's parent)")
     parser.add_argument("--compiler", type=Path, default=DEFAULT_COMPILER)
     parser.add_argument("--json", action="store_true", help="return structured diagnostics and revision metadata")
+    parser.add_argument("--compact", action="store_true",
+                        help="shorten large tagged unions and records for functions without a match. "
+                             "Leave off --compact to see every case and field")
     edits = parser.add_mutually_exclusive_group()
     edits.add_argument("--callers", action="store_true",
                        help="list direct callers in source order. Visible Ok and Err values may "
@@ -698,6 +819,8 @@ def main():
                        help="check a half-open body byte range, requires --against")
     parser.add_argument("--against", help="reject edits from a stale revision")
     args = parser.parse_args()
+    if args.compact and (args.callers or args.range or args.body is not None or args.replace or args.patch):
+        parser.error("--compact requires a context request, optionally with --with-callers")
     try:
         program = Program.load(args.file, args.compiler, args.root)
         if args.range:
@@ -721,9 +844,9 @@ def main():
                 direct = program.callers(args.name)
                 result = {"callers": direct}
                 if args.with_callers:
-                    result["context"] = program.group_context((args.name, *direct))
+                    result["context"] = program.group_context((args.name, *direct), compact=args.compact)
             else:
-                result = {"context": program.context(args.name)}
+                result = {"context": program.context(args.name, compact=args.compact)}
         if args.json:
             print(json.dumps({**result, "revision": program.revision(args.name)}))
         elif "context" in result:

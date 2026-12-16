@@ -3,8 +3,8 @@
 fn vector(t:Type)->Bool = same_form(t,TVector(""))
 fn vector_view(t:Type)->Bool = same_form(t,TVectorView(""))
 fn vector_loan(t:Type)->Bool = same_form(t,TVectorLoan(""))
-fn owner(in self:Compiler,t:Type)->Bool = same_type(t,TByteVec) || vector(t) || record_owner(t)
-fn view_type(t:Type)->Bool = same_type(t,TByteView) || vector_view(t)
+fn owner(in self:Compiler,t:Type)->Bool = t==TByteVec || vector(t) || record_owner(t)
+fn view_type(t:Type)->Bool = t==TByteView || vector_view(t)
 fn element(t:Type)->Type = vector_element(type_key(t))
 
 fn vector_application(in self:Compiler,n:usize)->Bool =
@@ -18,13 +18,13 @@ fn resolve_vector(mut self:Compiler,n:usize)->Unit = {
  let item=child(n,1)
  concrete_type(item)
  let t=type_at(item)
- if wasm_mode() && host_type(t) then unavailable(item) else ()
- need(value_type(t) && !resource(t) && (!compiler_mode() || (!same_type(t,TToken) && !same_type(t,TMark))),
+ if wasm_mode() && host_type(t) { unavailable(item) }
+ need(value_type(t) && !resource(t) && (!compiler_mode() || (t!=TToken && t!=TMark)),
   item,"expected a copyable vector element")
  // A forward declaration can still have unresolved fields. Remember
  // the first use until measure_layout has checked the complete graph.
  let d=type_id(t)
- if d!=0 && number_of(child(d,0))==0 then note_number(child(d,0),item) else ()
+ if d!=0 && number_of(child(d,0))==0 { note_number(child(d,0),item) }
  resolve_storage(n)
 }
 
@@ -43,9 +43,9 @@ fn check_method(mut self:Compiler,id:usize)->Unit = {
  let field=is_kind(receiver,KField) || is_kind(receiver,KProject) || is_kind(receiver,KLength)
  need(field || is_kind(receiver,KBorrowMut) || is_kind(receiver,KVariable),receiver,"expected a named Vec owner")
  if field && compiler_mode() then check_table(receiver,true)
- else if field then check_named_path(receiver) else ()
+ else if field { check_named_path(receiver) }
  let t=if field then inferred_type(receiver) else read_type(binding_type(spelling(receiver,0)))
- let bytes=field && same_type(t,TByteVec)
+ let bytes=field && t==TByteVec
  need(vector(t) || bytes,receiver,if field then "non-vector fields are read-only" else "expected a named Vec owner")
  let item=if bytes then TU8 else element(t)
  let view=name=="view"
@@ -54,15 +54,15 @@ fn check_method(mut self:Compiler,id:usize)->Unit = {
  need(arity(id)==count,id,"wrong number of Vec arguments")
  if view then {
   need(!field || !compiler_mode(),id,"a compiler table cannot lend a view")
-  if !field then check(receiver,t) else ()
+  if !field { check(receiver,t) }
  }
  else {
   if !field then check_place(receiver,t,name,0)
-  else if !compiler_mode() && !writable(part(receiver,path_parts(receiver),0)) then
+  else if !compiler_mode() && !writable(part(receiver,path_parts(receiver),0)) {
    report(source_span(NodeId(receiver)),"borrow_mode","cannot borrow an immutable place","mut",diagnostic_type(t),name,0)
-  else ()
-  if name=="set" then check_as(child(id,2),TUsize,name,1) else ()
-  if count>2 then check_as(child(id,count-1),item,name,count-2) else ()
+  }
+  if name=="set" { check_as(child(id,2),TUsize,name,1) }
+  if count>2 { check_as(child(id,count-1),item,name,count-2) }
  }
  annotate(id,if view then (if bytes then TByteView else TVectorView(type_key(t))) else if name=="pop" then item else TUnit)
 }
@@ -72,7 +72,7 @@ fn method_effects(in self:Compiler,id:usize)->usize =
 
 fn emit_method(mut self:Compiler,id:usize)->Unit = {
  let name=spelling(id,1)
- if same_type(inferred_type(child(id,0)),TByteVec) then
+ if inferred_type(child(id,0))==TByteVec then
   render(id,if name=="view" then "sl_vec_view($0)" else if name=="clear" then "sl_vec_clear($0)"
    else if name=="push" then "sl_vec_push($0, $2)" else if name=="pop" then "slop_byte_pop($0)"
    else "slop_byte_set($0, $2, $3)")

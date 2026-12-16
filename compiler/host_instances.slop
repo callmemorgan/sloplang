@@ -3,7 +3,7 @@
 fn append_declaration(mut self:Compiler,d:usize)->Unit = {
  let program=root()
  let count=arity(program)
- if count>=self.root_capacity then {
+ if count>=self.root_capacity {
   let start=self.children.len
   self.root_capacity=count+count+8
   for i in 0..count {
@@ -12,7 +12,7 @@ fn append_declaration(mut self:Compiler,d:usize)->Unit = {
   }
   for i in count..self.root_capacity { self.children.push(0) }
   self.nodes[program].first=start
- } else ()
+ }
  let slot=self.nodes[program].first+count
  self.children.set(slot,d)
  self.nodes[program].count=count+1
@@ -91,11 +91,11 @@ fn clone_tree(mut self:Compiler,site decl:usize,definition:Bool)->Unit = {
   let node=self.nodes[id]
   let start=self.children.len
   for i in 0..node.count {
-   if !(definition && id==decl && i==1) then {
+   if !(definition && id==decl && i==1) {
     let item=child(id,i)
     ensure(first<=item && item<id,"invalid template tree")
     self.children.push(item+offset)
-   } else ()
+   }
   }
   self.nodes.push(SyntaxNode(node.kind,node.start,node.end,start,self.children.len-start,
    node.height,node.exported,node.sealed,NoFact,0,node.file,node.target,node.qualified,0,scope))
@@ -119,13 +119,13 @@ fn find_instance(in self:Compiler,binding:TypeUse)->usize = {
  while i<self.instances.len && found==0 decreases self.instances.len-i {
   let prior=self.instances[i]
   let candidate=type_use(prior)
-  if candidate.decl==binding.decl then {
+  if candidate.decl==binding.decl {
    let mut j=0
-   while j<count && same_type(self.arguments[candidate.first+j],self.arguments[binding.first+j]) decreases count-j {
+   while j<count && self.arguments[candidate.first+j]==self.arguments[binding.first+j] decreases count-j {
     j=j+1
    }
-   if j==count then { found=prior } else ()
-  } else ()
+   if j==count { found=prior }
+  }
   i=i+1
  }
  found
@@ -185,10 +185,10 @@ fn specialize(mut self:Compiler,n:usize)->Unit = {
  while i>0 && prior==0 decreases i {
   i=i-1
   let candidate=child(program,i)
-  if is_kind(candidate,KTypeApply) then {
+  if is_kind(candidate,KTypeApply) {
    ordinal=ordinal+1
-   if arity(candidate)==count && same_application(n,candidate) then { prior=candidate } else ()
-  } else ()
+   if arity(candidate)==count && same_application(n,candidate) { prior=candidate }
+  }
  }
  if prior!=0 then rename_node(n,text(prior))
  else {

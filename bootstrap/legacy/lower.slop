@@ -1,0 +1,80 @@
+// The historical compiler can still build today's tokenizer and parser.
+// Use their spans to expand the newer forms in the intermediate compiler.
+// Variable-to-variable comparisons in that subset use the named helpers.
+fn compile(mut self:Compiler)->Unit = {
+ let file=root()
+ for i in 0..arity(file) {
+  let d=child(file,i)
+  if tag(d)=="tags" then {
+   let name=text(child(d,0))
+   if name=="NodeKind" || name=="Type" then {
+    for j in 1..arity(d) { declare(text(child(child(d,j),0)),name,false) }
+   } else ()
+  } else ()
+ }
+ expand(file)
+ write("\n")
+}
+
+fn constructor_type(in self:Compiler,id:usize)->Bytes =
+ if tag(id)=="variable" || tag(id)=="call" then result_type(text(child(id,0))) else ""
+
+fn equality(in self:Compiler,id:usize)->Bytes = {
+ let op=text(child(id,1))
+ let right=constructor_type(child(id,2))
+ let t=if right=="" then constructor_type(child(id,0)) else right
+ if op!="==" && op!="!=" then ""
+ else if t=="Type" then "same_type"
+ else if t=="NodeKind" then "same_kind"
+ else ""
+}
+
+// The gap before a block may contain parentheses, whitespace and line
+// comments. Only a real 'then' means this branch already uses old syntax.
+fn has_then(gap:Bytes)->Bool = {
+ let mut comment=false
+ let mut found=false
+ for i in 0..gap.len {
+  if contains("\r\n",gap[i]) then { comment=false }
+  else if starts_with(gap,i,"//") then { comment=true }
+  else if !comment && starts_with(gap,i,"then") then { found=true } else ()
+ }
+ found
+}
+
+// Copy the original gaps around children, including parentheses, comments
+// and line breaks. Each alternative gets the same recursively expanded body.
+fn expand(mut self:Compiler,id:usize)->Unit = {
+ let kind=tag(id)
+ let guard=kind=="branch" && arity(id)==2
+ let shared=kind=="arm" && tag(child(id,0))=="alternatives"
+ let count=if shared then arity(child(id,0)) else 1
+ let eq=if kind=="compare" && arity(id)==3 then equality(id) else ""
+ let src=original(id)
+ let base=source_start(id)
+ if eq!="" then {
+  if text(child(id,1))=="!=" then write("!") else ()
+  write(eq)
+  write("(")
+ } else ()
+ for copy in 0..count {
+  if copy!=0 then write(", ") else ()
+  let mut pos=0
+  for i in 0..arity(id) {
+   let n=child(id,i)
+   let start=source_start(n)-base
+   write(src[pos..start])
+   if kind=="branch" && i==1 && tag(n)=="block" && !has_then(src[pos..start]) then {
+    if start==0 || !contains(" \t\r\n",src[start-1]) then write(" ") else ()
+    write("then ")
+   } else ()
+   if shared && i==0 then write(text(child(n,copy)))
+   else if eq!="" && i==1 then write(",")
+   else expand(n)
+   pos=source_end(n)-base
+  }
+  write(src[pos..src.len])
+ }
+ if guard then write(" else ()") else ()
+ if eq!="" then write(")") else ()
+}

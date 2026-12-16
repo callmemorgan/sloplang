@@ -19,9 +19,9 @@ fn look(src:Bytes,start:usize)->Lookahead = {
 // Only diagnose lexical errors once the cursor reaches the token.
 fn set_current(mut self:Parser,t:Lookahead)->Unit = {
  self.current=t
- if t.kind=="Invalid" || t.kind=="UnclosedString" || t.kind=="BadEscape" then
+ if t.kind=="Invalid" || t.kind=="UnclosedString" || t.kind=="BadEscape" {
   token_failure("lexical",t.start,t.end,t.kind)
- else ()
+ }
  self.following=look(self.input,t.end)
 }
 
@@ -43,7 +43,9 @@ fn parser_limit()->usize = 512
 
 fn enter(mut self:Parser)->Unit = {
  self.depth=self.depth+1
- if self.depth>parser_limit() then token_failure("limit",self.current.start,self.current.end,"nesting") else ()
+ if self.depth>parser_limit() {
+  token_failure("limit",self.current.start,self.current.end,"nesting")
+ }
 }
 
 fn leave(mut self:Parser)->Unit = { self.depth=self.depth-1 }
@@ -67,11 +69,11 @@ fn after_brackets(in self:Parser,s:Bytes)->Bool = {
  let mut i=self.current.end
  while depth>0 && depth<=parser_limit() && i<src.len decreases src.len-i {
   let t=if i==self.current.end then self.following else look(src,i)
-  if t.end-t.start==1 then {
+  if t.end-t.start==1 {
    let ch=src[t.start]
    if contains("[",ch) then { depth=depth+1 }
-   else if contains("]",ch) then { depth=depth-1 } else ()
-  } else ()
+   else if contains("]",ch) { depth=depth-1 }
+  }
   i=t.end
  }
  depth==0 && follows(look(src,i),s)

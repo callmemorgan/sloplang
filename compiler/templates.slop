@@ -7,7 +7,7 @@ fn collect_templates(in self:Compiler)->Vec[NodeId] = {
  let mut ids=Vec[NodeId]()
  for step in 0..count {
   let d=child(program,count-1-step)
-  if generic(d) then ids.push(NodeId(d)) else ()
+  if generic(d) { ids.push(NodeId(d)) }
  }
  move(ids)
 }

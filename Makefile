@@ -46,11 +46,15 @@ verify-seed: build/seed build/compiler.slop std/core.slop
 	@cmp -s $(CORE) build/verified-core.h || { echo 'bootstrap/core.h is out of date' >&2; exit 1; }
 	@echo 'The checked compiler reproduces both the C snapshot and core header.'
 
-# The earlier compiler loads its host from the archived headers. The
-# intermediate compiler understands the new typed host and template table.
+# Build a source translator with the earlier compiler and the live parser.
+# Only the intermediate compiler needs the older syntax and archived host.
 build/previous: | build
 	@command -v "$(SLOPC)" >/dev/null || { echo 'Set SLOPC to a trusted compiler.' >&2; exit 1; }
-	cat $(filter-out compiler/templates.slop compiler/host_%.slop,$(SOURCES)) bootstrap/legacy/lookups.slop > build/previous.slop
+	cat $(FRONT) bootstrap/legacy/lower.slop > build/lower.slop
+	"$(SLOPC)" --compiler < build/lower.slop > build/lower.c
+	$(NATIVE) build/lower < build/lower.c
+	cat $(filter-out compiler/templates.slop compiler/host_%.slop,$(SOURCES)) bootstrap/legacy/lookups.slop > build/subset.slop
+	build/lower < build/subset.slop > build/previous.slop
 	"$(SLOPC)" --compiler < build/previous.slop > build/previous.c
 	$(NATIVE) build/previous < build/previous.c
 
@@ -119,42 +123,30 @@ compiler-share: ready build/compiler.slop
 	@$(CC) -std=c11 $(CPPFLAGS) $(CFLAGS) -Ibootstrap -pthread -MM -MT unit -x c - < build/share-live.c > build/share-live.d
 	@build/slop-share build/share-empty.d build/share-live.d $(SOURCES)
 
-# Probe a fixed input before touching the live source. Only the known errors
-# for a missing compiler capability trigger the checked C seed.
-# A previous emitter may produce different C, so compare two live generations.
+# Probe the syntax used by the live compiler. If an older parser rejects
+# the probe, it must also accept the control in its own language. Never
+# retry errors in the live source or depend on exact diagnostic wording.
 selfhost: build/compiler.slop
 	@set -eu; compiler="$(SLOPC)"; \
 	if [ "$$compiler" = build/slopc ] && [ ! -x "$$compiler" ]; then \
 	    $(MAKE) --no-print-directory build/seed; compiler=build/seed; \
 	fi; \
 	command -v "$$compiler" >/dev/null || { echo 'Run make bootstrap or set SLOPC to a native compiler.' >&2; exit 1; }; \
-	if printf '%s\n' 'type Token = Eof(usize)' 'type Probe = {value:usize}' \
+	slop_compiler_probe() { printf '%s\n' 'type Token = Eof(usize)' \
 	    'fn next_token(src:Bytes,i:usize)->Token = Eof(i)' \
-	    'fn parse(mut p:Parser)->Unit = ()' 'fn compile(mut self:Compiler)->Unit = problem(0,0,0,"","","","","",0)' \
-	    'fn target(in self:Compiler)->Bool = wasm_mode()' \
-	    'fn apply(mut self:Compiler)->Unit = specialize(0)' \
-	    'fn entry(in self:Compiler)->Bytes = local_name(0)' \
-	    'fn detail(mut self:Compiler)->Unit = via("")' \
-	    'fn batch(mut self:Compiler)->Unit = begin_reuse()' \
-	    'fn body(in self:Compiler)->Bytes = cached(0)' \
-	    'fn constant(mut self:Compiler)->Unit = write_real(0)' \
-	    'fn templates(in self:Compiler)->usize = copied_pattern()' \
-	    | "$$compiler" --compiler > /dev/null 2> build/probe.err && \
-	    printf '%s\n' 'fn main()->Unit = { let xs=Vec[usize]() }' \
-	    | "$$compiler" > /dev/null 2> build/probe.err && \
-	    printf '%s\n' 'fn peek()->Unit = self.nodes.push(1)' \
-	    | "$$compiler" --tree > /dev/null 2> build/probe.err; then :; \
+	    'fn parse(mut p:Parser)->Unit = ()' "$$@"; }; \
+	if slop_compiler_probe 'type Flag = On | Off' \
+	    'fn compile(mut self:Compiler)->Unit = if On!=Off { match On { On | Off => () } }' \
+	    | "$$compiler" --compiler > build/probe.c 2> build/probe.err; then \
+	    test -s build/probe.c; \
 	else \
 	    status=$$?; \
 	    case "$$status:$$(cat build/probe.err)" in \
-	        '1:compile 24 50 unsupported declaration'|'1:compile 172 179 unknown function'|\
-	        '1:compile 240 249 unknown function'|'1:compile 288 298 unknown function'|\
-	        '1:compile 338 348 unknown function'|'1:compile 389 392 unknown function'|\
-	        '1:compile 433 444 unknown function'|'1:compile 482 488 unknown function'|\
-	        '1:compile 531 541 unknown function'|'1:compile 585 599 unknown function'|\
-	        '1:compile 27 37 expected a generic function or constructor'|'1:syntax 33 34 fn or type') ;; \
+	        '1:syntax '*|'1:compile '*) if [ -s build/probe.c ]; then cat build/probe.err >&2; exit 1; fi ;; \
 	        *) cat build/probe.err >&2; exit "$$status" ;; \
 	    esac; \
+	    slop_compiler_probe 'fn compile(mut self:Compiler)->Unit = ()' | "$$compiler" --compiler > build/control.c; \
+	    test -s build/control.c; \
 	    echo 'Upgrading through the checked Slop C snapshot.'; \
 	    $(MAKE) --no-print-directory build/seed; \
 	    compiler=build/seed; \
@@ -285,8 +277,11 @@ test-repairs: all
 benchmark: test
 	$(PYTHON) -m benchmarks.tokens
 	$(PYTHON) -m benchmarks.features --check
+	$(PYTHON) -m benchmarks.features --guards --check
+	$(PYTHON) -m benchmarks.features --compiler-syntax --check
 	$(PYTHON) -m benchmarks.generics --check
 	$(PYTHON) -m benchmarks.edits --check
+	$(PYTHON) -m benchmarks.edits --files apps/*.slop --root . --check
 
 # The tools are normal Slop programs. Build once before benchmarking so
 # compilation never enters a timed sample. Install each binary atomically.

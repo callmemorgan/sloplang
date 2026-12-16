@@ -69,7 +69,12 @@ static inline bool sl_starts_with(Bytes s, size_t at, Bytes word) {
 }
 
 static inline bool equal(Bytes a, Bytes b) {
-    return a.len == b.len && sl_starts_with(a, 0, b);
+    if (a.len != b.len) return false;
+    if (!a.len) return true;
+    // Empty descriptors can carry a null pointer. Keep the nonempty
+    // storage invariant visible when comparing payloads inside unions.
+    require(a.data && b.data, "missing byte storage");
+    return memcmp(a.data, b.data, a.len) == 0;
 }
 
 static inline size_t sl_widen(uint8_t n) {

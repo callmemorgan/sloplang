@@ -29,7 +29,7 @@ pub fn inner(s:Bytes)->Bytes = s[1..s.len-1]
 
 pub fn literal_end(s:Bytes,i:usize)->usize = {
  let c=s[i]
- if c==34 then { return quoted_end(s,i) } else ()
+ if c==34 { return quoted_end(s,i) }
  if c==110 && starts_with(s,i,"null") then i+4
   else if c==116 && starts_with(s,i,"true") then i+4
   else if c==102 && starts_with(s,i,"false") then i+5
@@ -43,7 +43,7 @@ pub fn boundary(s:Bytes,i:usize)->Bool =
 
 fn key_end(t:Words,s:Bytes,i:usize)->usize = {
  let k=find_control(s,i+1,34,92)
- if k<s.len && s[k]==34 then { return k+1 } else ()
+ if k<s.len && s[k]==34 { return k+1 }
  word_set(t,0,1)
  quoted_end(s,i)
 }
@@ -51,7 +51,7 @@ fn key_end(t:Words,s:Bytes,i:usize)->usize = {
 fn parse(j:Json,start lo hi depth:usize)->usize = {
  let s=j.src
  let t=j.tape
- if start==s.len || depth>256 then { return 0 } else ()
+ if start==s.len || depth>256 { return 0 }
  let id=word_len(t)
  let c=s[start]
  word_push(t,start)
@@ -65,31 +65,31 @@ fn parse(j:Json,start lo hi depth:usize)->usize = {
   let object=c==123
   let close=if object then 125 else 93
   i=skip_space(s,i+1)
-  if i==s.len then { return 0 } else ()
-  if widen(s[i])!=close then {
+  if i==s.len { return 0 }
+  if widen(s[i])!=close {
    while i<s.len decreases s.len-i {
     let mut key=0
     let mut end=0
-    if object then {
-     if s[i]!=34 then { return 0 } else ()
+    if object {
+     if s[i]!=34 { return 0 }
      key=i+1
      end=key_end(t,s,i)
-     if end==0 then { return 0 } else ()
+     if end==0 { return 0 }
      i=skip_space(s,end)
-     if i==s.len || s[i]!=58 then { return 0 } else ()
+     if i==s.len || s[i]!=58 { return 0 }
      i=skip_space(s,i+1)
      end=end-1
-    } else ()
+    }
     i=parse(j,i,key,end,depth+1)
-    if i==0 then { return 0 } else ()
+    if i==0 { return 0 }
     i=skip_space(s,i)
-    if i==s.len then { return 0 } else ()
-    if widen(s[i])==close then { break } else ()
-    if s[i]!=44 then { return 0 } else ()
+    if i==s.len { return 0 }
+    if widen(s[i])==close { break }
+    if s[i]!=44 { return 0 }
     i=skip_space(s,i+1)
    }
-   if i==s.len then { return 0 } else ()
-  } else ()
+   if i==s.len { return 0 }
+  }
   i=i+1
  }
  word_set(t,id+1,i)
@@ -111,7 +111,7 @@ pub fn next_at(j:Json,start depth:usize)->usize = {
 // Generated JSON is still fully parsed, but its numerical spelling is final.
 pub fn next_rendered(j:Json,start:usize)->usize = {
  let end=next_json(j,start)
- if end!=0 then word_set(j.tape,5,1) else ()
+ if end!=0 { word_set(j.tape,5,1) }
  end
 }
 
@@ -131,7 +131,7 @@ pub fn slurp(j:Json)->Bool = {
  let mut i=skip_space(s,1)
  while i<s.len decreases s.len-i {
   i=parse(j,i,0,0,1)
-  if i==0 || !boundary(s,i) then { return false } else ()
+  if i==0 || !boundary(s,i) { return false }
   i=skip_space(s,i)
  }
  word_set(t,3,word_len(t))
@@ -144,17 +144,17 @@ pub fn field(j:Json,id:usize,name:Bytes)->usize = {
  let end=children_end(j,id)
  let mut i=id+5
  let mut result=0
- if word_get(j.tape,0)==0 then {
+ if word_get(j.tape,0)==0 {
   let s=j.src
   while i<end decreases end-i {
    let lo=word_get(j.tape,i+3)
-   if word_get(j.tape,i+4)-lo==name.len && starts_with(s,lo,name) then { result=i } else ()
+   if word_get(j.tape,i+4)-lo==name.len && starts_with(s,lo,name) { result=i }
    i=children_end(j,i)
   }
   return result
- } else ()
+ }
  while i<end decreases end-i {
-  if name_of(j,i)==name then { result=i } else ()
+  if name_of(j,i)==name { result=i }
   i=children_end(j,i)
  }
  result
@@ -166,8 +166,8 @@ pub fn item(j:Json,id nth:usize,negative:Bool)->usize = {
  let mut n=0
  let mut back=id+5
  while i<end decreases end-i {
-  if !negative && n==nth then { return i } else ()
-  if negative && n>=nth then { back=children_end(j,back) } else ()
+  if !negative && n==nth { return i }
+  if negative && n>=nth { back=children_end(j,back) }
   i=children_end(j,i)
   n=n+1
  }
@@ -183,26 +183,26 @@ fn member(j:Json,base id:usize,sorted:Bool)->Unit = {
  while pos>base decreases pos-base {
   let prev=word_get(w,pos-1)
   let prior=name_of(j,prev)
-  if key==prior then {
+  if key==prior {
    word_set(w,pos-1,id)
    return ()
-  } else ()
-  if sorted && compare_bytes(prior,key)==0 then { break } else ()
+  }
+  if sorted && compare_bytes(prior,key)==0 { break }
   pos=pos-1
  }
  word_push(w,id)
- if sorted then {
+ if sorted {
   for k in pos..end {
    let dest=end-(k-pos)
    word_set(w,dest,word_get(w,dest-1))
   }
   word_set(w,pos,id)
- } else ()
+ }
 }
 
 // Merge-sort insertion indices instead of moving any key strings.
 fn sort_keys(keys:WordMap,order tmp:Words,lo hi:usize)->Unit = {
- if hi-lo>1 then {
+ if hi-lo>1 {
   let mid=lo+(hi-lo)/2
   sort_keys(keys,order,tmp,lo,mid)
   sort_keys(keys,order,tmp,mid,hi)
@@ -218,7 +218,7 @@ fn sort_keys(keys:WordMap,order tmp:Words,lo hi:usize)->Unit = {
    }
   }
   for i in lo..hi { word_set(order,i,word_get(tmp,i)) }
- } else ()
+ }
 }
 
 pub fn sorted_keys(keys:WordMap)->Words = {
@@ -239,7 +239,7 @@ pub fn object_keys(j:Json,id:usize,sorted:Bool)->usize = {
   member(j,base,i,sorted)
   i=children_end(j,i)
  }
- if i<end then {
+ if i<end {
   let keys=word_map()
   for k in base..word_len(j.scratch) {
    let node=word_get(j.scratch,k)
@@ -255,6 +255,6 @@ pub fn object_keys(j:Json,id:usize,sorted:Bool)->usize = {
    let name=map_key(keys,if sorted then word_get(order,k) else k)
    word_push(j.scratch,map_get(keys,name))
   }
- } else ()
+ }
  base
 }

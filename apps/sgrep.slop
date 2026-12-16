@@ -42,38 +42,38 @@ fn file_search(run:Run,job:Search,path raw:Bytes,explicit prior:Bool)->Result[Bo
   scratch {
     let data = decode(if job.packed then unpack(raw) else raw,run.encoding)
     valid = !job.q.ascii_only || is_ascii(data) || (!job.text && contains(data,0))
-    if valid then {
+    if valid {
       matched = if run.details then report(run.stats,job,path,data,explicit,prior,run.json)
         else search_decoded(job,path,data,explicit,prior)
-    } else ()
+    }
   }
   if valid then Ok(matched) else Err("PCRE2 is required to apply this pattern to non-ASCII text")
 }
 
 fn file_error(opts:WordMap,path:Bytes,code:usize)->Unit =
-  if !on(opts,"no-messages") then {
+  if !on(opts,"no-messages") {
     err_bytes("sgrep: ")
     err_bytes(path)
     err_bytes(": ")
     err_line(error_text(code))
-  } else ()
+  }
 
 // An explicit regular file may be shared read-only for this search.
 // Directory walks always keep independent file bytes. --no-mmap is for
 // inputs that may be truncated or otherwise changed by another writer.
 fn can_map(path:Bytes,mode:usize)->Bool !{fs,alloc,state} = {
-  if mode==2 then { return false } else ()
+  if mode==2 { return false }
   let info = words(3)
-  if stat_path(path,info)!=0 then { return false } else ()
+  if stat_path(path,info)!=0 { return false }
   let kind = mode_kind(word_get(info,0))
   is_kind(kind,Symlink) || (is_kind(kind,File) && (mode==1 || word_get(info,1)>=65536))
 }
 
 fn group_separator(job:Search)->Bytes !{alloc,state} = {
-  if !job.style.separate || job.count || job.names || job.missing then { return "" } else ()
+  if !job.style.separate || job.count || job.names || job.missing { return "" }
   let mut sep = byte_vec()
   vec_extend(mut sep,job.style.separator)
-  if job.style.crlf && job.style.delim==10 then vec_push(mut sep,13) else ()
+  if job.style.crlf && job.style.delim==10 { vec_push(mut sep,13) }
   vec_push(mut sep,job.style.delim)
   vec_bytes(sep)
 }
@@ -87,14 +87,14 @@ fn search_root(run:Run,args:Args,w:Walk,q:Query,root:Bytes,implicit many prior:B
   let prefix_safe = !run.details && run.encoding==0 && !files && !q.ascii_only &&
     !q.multiline && !on(opts,"z") && !on(opts,"passthru")
   let probe = prefix_safe && !q.invert && (on(opts,"l") || on(opts,"files-without-match"))
-  if prefix_safe && (on(opts,"m") || probe) then {
+  if prefix_safe && (on(opts,"m") || probe) {
     let prefix = read_prefix(root,65536)
     let first = plan(q,args,many)
-    if !utf16_marked(prefix) && complete_prefix(first,prefix) then {
+    if !utf16_marked(prefix) && complete_prefix(first,prefix) {
       return Ok(Status(search(first,display(root,implicit),prefix,true,prior),false))
-    } else ()
-  } else ()
-  if !files && !implicit && !q.ascii_only && !on(opts,"z") && can_map(root,map_get(opts,"mmap")) then {
+    }
+  }
+  if !files && !implicit && !q.ascii_only && !on(opts,"z") && can_map(root,map_get(opts,"mmap")) {
     let mut handled = false
     let mut matched = false
     scratch {
@@ -111,30 +111,30 @@ fn search_root(run:Run,args:Args,w:Walk,q:Query,root:Bytes,implicit many prior:B
     }
     // Unsupported mappings (including symlinks to directories) use
     // normal traversal and its usual path-specific error handling.
-    if handled then { return Ok(Status(matched,false)) } else ()
-  } else ()
+    if handled { return Ok(Status(matched,false)) }
+  }
   let rules = name_rules(w)
   let groups = on(opts,"A") || on(opts,"B")
   let flags = w.options.flags
   let policy = ignore_flags(run.ignored.policy)
   let custom = policy!=0 || run.ignored.extra.len!=0
   if !custom && !run.details && !files && !quiet && !flush && rules.simple && !q.ascii_only && (q.literal || q.pcre || q.alternate.len>0) &&
-      !backwards && !on(opts,"heading") && !map_has(opts,"d") && (!groups || !many) then {
+      !backwards && !on(opts,"heading") && !map_has(opts,"d") && (!groups || !many) {
     let v = Visit(root,implicit,plan(q,args,many),plan(q,args,true),rules,run.encoding)
     let separator = if groups then group_separator(v.batch) else ""
     let ordinary = rules.bytes.len==0 && separator.len==0 && w.limit==usize_max()
     let n = if ordinary && probe then probe_files(root,flags,w.jobs,v,enough,visit)
       else if ordinary then sum_files(root,flags,w.jobs,v,visit)
       else walk_files(root,flags,w.jobs,w.limit,separator,v,accept_file,visit)
-    if n==usize_max() then {
-      if !on(opts,"no-messages") then {
+    if n==usize_max() {
+      if !on(opts,"no-messages") {
         err_bytes("sgrep: error reading ")
         err_line(root)
-      } else ()
+      }
       return Ok(Status(false,true))
-    } else ()
+    }
     return Ok(Status(n>0,false))
-  } else ()
+  }
   let prefilter = !custom && rules.simple && rules.bytes.len>0 && w.limit==usize_max()
   let tree = if custom then scan_tree_rules(root,flags,w.jobs,w.limit,policy,run.ignored.extra)
     else if prefilter then scan_tree_if(root,flags,w.jobs,rules,name_allowed)
@@ -150,17 +150,17 @@ fn search_root(run:Run,args:Args,w:Walk,q:Query,root:Bytes,implicit many prior:B
       file_error(opts,display(tree_path(tree,i),implicit),tree_error(tree,i))
       failed = true
     } else if is_kind(kind,File) &&
-        (i==0 || (if prefilter then tree_depth(tree,i)<=w.depth else allowed(w,tree,i))) then {
+        (i==0 || (if prefilter then tree_depth(tree,i)<=w.depth else allowed(w,tree,i))) {
       let path = display(tree_path(tree,i),implicit)
       if files then {
-        if !quiet then print_name(path,job.style.nul,job.style.path_sep,job.style.color,job.style.hyperlink) else ()
+        if !quiet { print_name(path,job.style.nul,job.style.path_sep,job.style.color,job.style.hyperlink) }
         found = true
-      } else if file_search(run,job,path,tree_bytes(tree,i),i==0,found || prior)? then {
+      } else if file_search(run,job,path,tree_bytes(tree,i),i==0,found || prior)? {
         found=true
-      } else ()
-      if flush then flush_stdout() else ()
-      if found && quiet && !run.details then { break } else ()
-    } else ()
+      }
+      if flush { flush_stdout() }
+      if found && quiet && !run.details { break }
+    }
   }
   Ok(Status(found,failed))
 }
@@ -175,7 +175,7 @@ fn run(args:Args)->Result[usize,Bytes] !{args,alloc,io,state,fs,parallel,clock} 
   let piped = implicit && !on(opts,"files") && stdin_is_pipe()
   let details = !on(opts,"files") && (on(opts,"json") || on(opts,"stats"))
   let flush = on(opts,"line-buffered")
-  if details && map_has(opts,"m") && !on(opts,"m") then { return Ok(1) } else ()
+  if details && map_has(opts,"m") && !on(opts,"m") { return Ok(1) }
   let config = Run(map_get(opts,"encoding"),details,on(opts,"json"),totals(),ignore_rules(args)?)
   let mut found = false
   let mut failed = false
@@ -185,23 +185,23 @@ fn run(args:Args)->Result[usize,Bytes] !{args,alloc,io,state,fs,parallel,clock} 
       let job = plan(q,args,count>1)
       let matched = if !details && config.encoding==0 && streamable(job) then stream_lines(job,"<stdin>",flush)?
         else file_search(config,job,"<stdin>",read_file("-"),true,found)?
-      if matched then { found=true } else ()
+      if matched { found=true }
     } else {
       let status = search_root(config,args,w,q,path,implicit,count>1,found)?
       found = found || status.found
       failed = failed || status.failed
     }
-    if flush then flush_stdout() else ()
-    if on(opts,"q") && found && !details then { return Ok(0) } else ()
+    if flush { flush_stdout() }
+    if on(opts,"q") && found && !details { return Ok(0) }
   }
-  if details then finish_report(config.stats,config.json) else ()
+  if details { finish_report(config.stats,config.json) }
   Ok(if failed then 2 else if found then 0 else 1)
 }
 
 fn main()->usize = {
   let args = new_args()
   let status = parse_args(args)
-  if status!=0 then { return if status==1 then 0 else 2 } else ()
+  if status!=0 { return if status==1 then 0 else 2 }
   match run(args) {
     Ok(code) => code,
     Err(reason) => {

@@ -27,17 +27,17 @@ pub fn column(g:Program,id:usize)->usize = {
 // disjunction and goes through the regex engine with all other EREs.
 fn choices(s:Bytes,anchored:Bool)->WordMap = {
  let terms=word_map()
- if find_any(s,0,"[]$^.*+?{}\\")!=s.len then { return terms } else ()
+ if find_any(s,0,"[]$^.*+?{}\\")!=s.len { return terms }
  let bar=find_byte(s,0,124)
- if bar==s.len then { return terms } else ()
+ if bar==s.len { return terms }
  let start=find_byte(s,0,40)
  let end=find_byte(s,0,41)
  let bare=start==s.len && end==s.len
- if bare && anchored then { return terms } else ()
+ if bare && anchored { return terms }
  if !bare && (start>=bar || bar>=end || end==s.len ||
-  find_byte(s,start+1,40)!=s.len || find_any(s,end+1,")|")!=s.len) then {
+  find_byte(s,start+1,40)!=s.len || find_any(s,end+1,")|")!=s.len) {
   return terms
- } else ()
+ }
  let prefix=if bare then "" else s[0..start]
  let suffix=if bare then "" else s[end+1..s.len]
  let mut i=if bare then 0 else start+1
@@ -59,75 +59,75 @@ fn regex(index:usize,pattern:Bytes,invert:Bool)->Filter = {
  let plain=find_any(text,0,"[]$^.*+?(){}|\\")==text.len
  let terms=choices(text,anchored)
  let optimized=analyze(pattern)
- if optimized.mode!=0 then {
-  if optimized.mode==1 then { return Filter("contains",index,"",optimized.text,0,0,re,invert,terms) } else ()
-  if optimized.mode==4 then { return Filter("exact",index,"==",optimized.text,0,0,re,invert,terms) } else ()
+ if optimized.mode!=0 {
+  if optimized.mode==1 { return Filter("contains",index,"",optimized.text,0,0,re,invert,terms) }
+  if optimized.mode==4 { return Filter("exact",index,"==",optimized.text,0,0,re,invert,terms) }
   return Filter("literal",index,"",optimized.text,optimized.mode,0,re,invert,terms)
- } else ()
- if plain || map_len(terms)==1 then {
+ }
+ if plain || map_len(terms)==1 {
   let literal=if plain then text else map_key(terms,0)
   return Filter(if anchored then "exact" else "contains",index,"==",literal,0,0,re,invert,terms)
- } else ()
- if map_len(terms)==2 then {
+ }
+ if map_len(terms)==2 {
   return Filter(if anchored then "choice" else "either",index,map_key(terms,0),map_key(terms,1),0,0,re,invert,terms)
- } else ()
- if map_len(terms)>2 then {
+ }
+ if map_len(terms)>2 {
   return Filter(if anchored then "set" else "some",index,"","",0,0,re,invert,terms)
- } else ()
+ }
  Filter("regex",index,"",pattern,0,0,re,invert,terms)
 }
 
 fn any_literal(terms:WordMap,text:Bytes)->Bool = {
  for i in 0..map_len(terms) {
-  if has(text,map_key(terms,i)) then { return true } else ()
+  if has(text,map_key(terms,i)) { return true }
  }
  false
 }
 
 pub fn compile_test(s:State,id:usize)->Filter = {
  let g=s.g
- if id==0 then { return filter("all") } else ()
+ if id==0 { return filter("all") }
  let pred=node(g,id)
  let invert=pred.op=="pre!"
  let x=if invert then node(g,pred.a) else pred
- if x.op=="regex" then { return regex(0,symbol(g,x.a),invert) } else ()
+ if x.op=="regex" { return regex(0,symbol(g,x.a),invert) }
  if x.op!="~" && x.op!="!~" && x.op!="==" && x.op!="!=" && x.op!="<" &&
-   x.op!="<=" && x.op!=">" && x.op!=">=" then { return filter("") } else ()
+   x.op!="<=" && x.op!=">" && x.op!=">=" { return filter("") }
  let n=column(g,x.a)
  let rhs=node(g,x.b)
- if x.op=="~" || x.op=="!~" then {
-  if rhs.op!="regex" || n==usize_max() then { return filter("") } else ()
+ if x.op=="~" || x.op=="!~" {
+  if rhs.op!="regex" || n==usize_max() { return filter("") }
   return regex(n,symbol(g,rhs.a),invert!=(x.op=="!~"))
- } else ()
+ }
  let empty=regex_compile("",false)
- if n!=usize_max() && rhs.op=="string" && (x.op=="==" || x.op=="!=") then {
+ if n!=usize_max() && rhs.op=="string" && (x.op=="==" || x.op=="!=") {
   return Filter("exact",n,x.op,symbol(g,rhs.a),0,0,empty,invert,word_map())
- } else ()
+ }
  let mut value=0
  if rhs.op=="number" && rhs.c==1 then { value=rhs.b }
  else if rhs.op=="var" then {
   let name=symbol(g,rhs.a)
-  if name=="NR" || name=="FNR" || name=="NF" || name=="FILENAME" then { return filter("") } else ()
+  if name=="NR" || name=="FNR" || name=="NF" || name=="FILENAME" { return filter("") }
   let v=load(s,rhs.a)
   if map_has(g.writes,name) || v.kind!=2 || !digits(v.text) ||
-     v.text.len>9 || (v.text.len>1 && starts_with(v.text,0,"0")) then {
-   if n==usize_max() then { return filter("") } else ()
+     v.text.len>9 || (v.text.len>1 && starts_with(v.text,0,"0")) {
+   if n==usize_max() { return filter("") }
    return Filter("variable",n,x.op,"",0,rhs.a,empty,invert,word_map())
-  } else ()
+  }
   value=parse_num(v.text)
  } else { return filter("") }
- if n!=usize_max() then {
+ if n!=usize_max() {
   return Filter("integer",n,x.op,number_text(value),value,0,empty,invert,word_map())
- } else ()
+ }
  let mut lhs=node(g,x.a)
  let mut divisor=0
- if lhs.op=="%" then {
+ if lhs.op=="%" {
   let mod=node(g,lhs.b)
-  if mod.op!="number" || mod.c!=1 || mod.b==0 then { return filter("") } else ()
+  if mod.op!="number" || mod.c!=1 || mod.b==0 { return filter("") }
   divisor=mod.b
   lhs=node(g,lhs.a)
- } else ()
- if lhs.op!="var" then { return filter("") } else ()
+ }
+ if lhs.op!="var" { return filter("") }
  let name=symbol(g,lhs.a)
  if name=="NR" || name=="FNR" then Filter(name,divisor,x.op,"",value,0,empty,invert,word_map())
  else filter("")
@@ -156,17 +156,17 @@ pub fn normalized(g:Program,r:Node)->Node = {
 // for a whole file. Never discard a range or a side-effecting expression.
 pub fn phase(g:Program,r:Node,base:usize)->Node = {
  let rule=normalized(g,r)
- if rule.b!=0 || rule.a==0 then { return rule } else ()
+ if rule.b!=0 || rule.a==0 { return rule }
  let p=node(g,rule.a)
- if p.op!="==" && p.op!="!=" && p.op!="<" && p.op!=">" && p.op!="<=" && p.op!=">=" then {
+ if p.op!="==" && p.op!="!=" && p.op!="<" && p.op!=">" && p.op!="<=" && p.op!=">=" {
   return rule
- } else ()
+ }
  let lhs=node(g,p.a)
  let rhs=node(g,p.b)
- if lhs.op!="var" || rhs.op!="var" then { return rule } else ()
+ if lhs.op!="var" || rhs.op!="var" { return rule }
  let a=symbol(g,lhs.a)
  let b=symbol(g,rhs.a)
- if (a!="NR" && a!="FNR") || (b!="NR" && b!="FNR") then { return rule } else ()
+ if (a!="NR" && a!="FNR") || (b!="NR" && b!="FNR") { return rule }
  let order=if base==0 || a==b then 1 else if a=="NR" then 2 else 0
  Node(if relates(order,p.op) then "rule" else "never",0,0,rule.c,rule.tail)
 }
@@ -176,7 +176,7 @@ pub fn first_active(g:Program,id base:usize)->usize = {
  let mut left=word_len(g.nodes)
  while current!=0 decreases left {
   let r=node(g,current)
-  if r.op=="rule" && phase(g,r,base).op!="never" then { break } else ()
+  if r.op=="rule" && phase(g,r,base).op!="never" { break }
   current=r.tail
   left=left-1
  }
@@ -184,12 +184,12 @@ pub fn first_active(g:Program,id base:usize)->usize = {
 }
 
 fn ends_record(g:Program,r:Node)->Bool = {
- if r.a!=0 || r.b!=0 then { return false } else ()
+ if r.a!=0 || r.b!=0 { return false }
  let mut id=body(g,r.c)
  let mut left=word_len(g.nodes)
  while id!=0 decreases left {
   let cmd=node(g,id)
-  if cmd.op=="next" then { return true } else ()
+  if cmd.op=="next" { return true }
   id=cmd.tail
   left=left-1
  }
@@ -206,7 +206,7 @@ pub fn guard(s:State,base:usize)->Guard = {
  let logical=test.op=="&&" || test.op=="||"
  let lhs=if logical then test.a else r.a
  let q=if r.b==0 && first!=0 then compile_test(s,lhs) else filter("")
- if q.kind=="" then { return Guard(q,0,id,false,0,q,false) } else ()
+ if q.kind=="" { return Guard(q,0,id,false,0,q,false) }
  let rhs=if logical then test.b else 0
  let second=if logical then compile_test(s,rhs) else q
  let other=first_active(g,r.tail,base)
@@ -233,15 +233,15 @@ pub fn string_match(q:Filter,v:Bytes)->Bool =
 fn independent(g:Program,id:usize)->Bool = {
  let x=node(g,id)
  let op=x.op
- if op=="var" then { return !map_has(g.writes,symbol(g,x.a)) } else ()
- if op=="number" || op=="float" || op=="string" || op=="regex" then { return true } else ()
+ if op=="var" { return !map_has(g.writes,symbol(g,x.a)) }
+ if op=="number" || op=="float" || op=="string" || op=="regex" { return true }
  if op=="field" || op=="pre-" || op=="pre+" || op=="pre!" ||
-    op=="int" || op=="length" || op=="toupper" || op=="tolower" then {
+    op=="int" || op=="length" || op=="toupper" || op=="tolower" {
   return independent(g,x.a)
- } else ()
- if op=="+" || op=="-" || op=="*" || op=="/" || op=="%" || op=="^" || op=="concat" then {
+ }
+ if op=="+" || op=="-" || op=="*" || op=="/" || op=="%" || op=="^" || op=="concat" {
   return independent(g,x.a) && independent(g,x.b)
- } else ()
+ }
  false
 }
 
@@ -250,16 +250,16 @@ fn special(s:State,id:usize)->Bool =
 
 fn counted(counts:Words,id:usize)->Bool = {
  for i in 0..word_len(counts) {
-  if word_get(counts,i)==id then { return true } else ()
+  if word_get(counts,i)==id { return true }
  }
  false
 }
 
 fn lower(s:State,rule:Node)->Scan = {
  let g=s.g
- if rule.b!=0 then { return fallback() } else ()
+ if rule.b!=0 { return fallback() }
  let test=compile_test(s,rule.a)
- if test.kind=="" || test.kind=="variable" then { return fallback() } else ()
+ if test.kind=="" || test.kind=="variable" { return fallback() }
  let counts=words(0)
  let steps=words(0)
  let mut id=body(g,rule.c)
@@ -274,101 +274,101 @@ fn lower(s:State,rule:Node)->Scan = {
   let current=id
   id=stmt.tail
   left=left-1
-  if stmt.op=="next" then { break } else ()
+  if stmt.op=="next" { break }
   if stmt.op=="eval" then {
    let x=node(g,stmt.a)
    let lhs=node(g,x.a)
-   if lhs.op=="var" && !special(s,lhs.a) then {
-    if x.op=="++" || x.op=="pre++" then {
-     if lhs.a==alias || load(s,lhs.a).kind!=0 then { return fallback() } else ()
+   if lhs.op=="var" && !special(s,lhs.a) {
+    if x.op=="++" || x.op=="pre++" {
+     if lhs.a==alias || load(s,lhs.a).kind!=0 { return fallback() }
      word_push(counts,lhs.a)
      continue
-    } else ()
-    if x.op=="=" && action==0 && alias==0 && !counted(counts,lhs.a) && independent(g,x.b) then {
+    }
+    if x.op=="=" && action==0 && alias==0 && !counted(counts,lhs.a) && independent(g,x.b) {
      alias=lhs.a
      rhs=x.b
      continue
-    } else ()
-   } else ()
-  } else if stmt.op!="print" then { return fallback() } else ()
-  if action!=0 then { return fallback() } else ()
+    }
+   }
+  } else if stmt.op!="print" { return fallback() }
+  if action!=0 { return fallback() }
   action=current
  }
  let extra=Extras(counts,steps,alias,rhs,"",real(0))
- if action==0 then {
-  if alias!=0 || word_len(counts)==0 then { return fallback() } else ()
+ if action==0 {
+  if alias!=0 || word_len(counts)==0 { return fallback() }
   return Scan("count",test,0,0,0,false,extra)
- } else ()
+ }
  let stmt=node(g,action)
  let x=node(g,stmt.a)
- if stmt.op=="print" then {
-  if alias!=0 && column(g,rhs)==usize_max() then { return fallback() } else ()
-  if !compile_output(g,steps,stmt.a,alias,rhs) then { return fallback() } else ()
+ if stmt.op=="print" {
+  if alias!=0 && column(g,rhs)==usize_max() { return fallback() }
+  if !compile_output(g,steps,stmt.a,alias,rhs) { return fallback() }
   // Keep the common one- and two-column projections in registers.
   let size=word_len(steps)
   let one=size==2 && word_get(steps,0)==0
   let pair=size==6 && word_get(steps,0)==0 && word_get(steps,2)==2 && word_get(steps,4)==0
-  if one || pair then {
+  if one || pair {
    return Scan("print",test,0,word_get(steps,1),if pair then word_get(steps,5) else 0,pair,extra)
-  } else ()
+  }
   return Scan("output",test,0,0,0,false,extra)
- } else ()
- if x.op!="++" && x.op!="pre++" && x.op!="+=" then { return fallback() } else ()
+ }
+ if x.op!="++" && x.op!="pre++" && x.op!="+=" { return fallback() }
  let lhs=node(g,x.a)
  let group=lhs.op=="entry"
- if !group && (lhs.op!="var" || special(s,lhs.a) || counted(counts,lhs.a)) then { return fallback() } else ()
+ if !group && (lhs.op!="var" || special(s,lhs.a) || counted(counts,lhs.a)) { return fallback() }
  let mut key=0
  if group then {
   key=lhs.b
-  if alias!=0 then {
+  if alias!=0 {
    let reference=node(g,key)
-   if reference.op!="var" || reference.a!=alias then { return fallback() } else ()
+   if reference.op!="var" || reference.a!=alias { return fallback() }
    key=rhs
-  } else ()
+  }
   let n=column(g,key)
-  if x.op!="+=" then {
-   if n!=usize_max() then { return Scan("group",test,lhs.a,n,0,false,extra) } else ()
-   if independent(g,key) then { return Scan("computed",test,lhs.a,0,key,false,extra) } else ()
+  if x.op!="+=" {
+   if n!=usize_max() { return Scan("group",test,lhs.a,n,0,false,extra) }
+   if independent(g,key) { return Scan("computed",test,lhs.a,0,key,false,extra) }
    return fallback()
-  } else ()
-  if n==usize_max() then { return fallback() } else ()
+  }
+  if n==usize_max() { return fallback() }
   key=n
- } else if alias!=0 || x.op!="+=" then { return fallback() } else ()
+ } else if alias!=0 || x.op!="+=" { return fallback() }
  let expr=node(g,x.b)
  let mut index=column(g,x.b)
  let mut op=""
  let mut factor=real(0)
- if index==usize_max() then {
+ if index==usize_max() {
   op=expr.op
-  if op!="+" && op!="-" && op!="*" && op!="/" then { return fallback() } else ()
+  if op!="+" && op!="-" && op!="*" && op!="/" { return fallback() }
   index=column(g,expr.a)
   let mut c=node(g,expr.b)
-  if index==usize_max() && (op=="+" || op=="*") then {
+  if index==usize_max() && (op=="+" || op=="*") {
    index=column(g,expr.b)
    c=node(g,expr.a)
-  } else ()
-  if index==usize_max() || (c.op!="number" && c.op!="float") then { return fallback() } else ()
+  }
+  if index==usize_max() || (c.op!="number" && c.op!="float") { return fallback() }
   factor=if c.op=="number" then real(c.b) else real_bits(c.b,c.c)
-  if op=="/" && factor==real(0) then { return fallback() } else ()
- } else ()
+  if op=="/" && factor==real(0) { return fallback() }
+ }
  Scan(if group then "weighted" else "sum",test,lhs.a,index,key,false,Extras(counts,steps,alias,rhs,op,factor))
 }
 
 fn finish_counts(s:State,counts:Words,hits:usize)->Unit = {
- if hits!=0 then {
+ if hits!=0 {
   for i in 0..word_len(counts) {
    let target=word_get(counts,i)
    store(s,target,numeric(as_num(load(s,target))+real(hits)))
   }
- } else ()
+ }
 }
 
 pub fn compile_scan(s:State,base:usize)->Scan = {
  let g=s.g
  let id=first_active(g,first_rule(g),base)
- if id==0 then { return Scan("lines",filter("all"),0,0,0,false,empty()) } else ()
+ if id==0 { return Scan("lines",filter("all"),0,0,0,false,empty()) }
  let r=phase(g,node(g,id),base)
- if !ends_record(g,r) && first_active(g,r.tail,base)!=0 then { return fallback() } else ()
+ if !ends_record(g,r) && first_active(g,r.tail,base)!=0 { return fallback() }
  lower(s,r)
 }
 
@@ -383,9 +383,9 @@ pub fn relation(op:Bytes)->Relation !{} = Relation(relates(0,op),relates(1,op),r
 
 pub fn integer_match(s digits:Bytes,n:usize,rule:Relation)->Bool = {
  let v=small_uint(s)
- if v!=usize_max() then {
+ if v!=usize_max() {
   return if v<n then rule.less else if v>n then rule.greater else rule.equal
- } else ()
+ }
  let order=if numeric_text(s) then compare_num(parse_real(s),real(n)) else compare_bytes(s,digits)
  if order==0 then rule.less else if order==2 then rule.greater else rule.equal
 }
@@ -397,27 +397,27 @@ fn project(buf:Buffer,s:Bytes,fs:Separator,ofs:Bytes,a b:usize,pair:Bool)->Unit 
   let mut pos=0
   for i in 1..a {
    pos=space_end(s,skip_space(s,pos))
-   if pos==s.len then { break } else ()
+   if pos==s.len { break }
    pos=pos+1
   }
   let start=skip_space(s,pos)
   pos=space_end(s,start)
   buf_append(buf,s[start..pos])
-  if pair then {
+  if pair {
    buf_append(buf,ofs)
    for i in a+1..b {
     pos=space_end(s,skip_space(s,pos))
-    if pos==s.len then { break } else ()
+    if pos==s.len { break }
    }
    let begin=skip_space(s,pos)
    buf_append(buf,s[begin..space_end(s,begin)])
-  } else ()
+  }
  } else {
   buf_append(buf,field(s,fs,a))
-  if pair then {
+  if pair {
    buf_append(buf,ofs)
    buf_append(buf,field(s,fs,b))
-  } else ()
+  }
  }
 }
 
@@ -449,47 +449,47 @@ fn reduce(s:State,q:Scan,prior:Row,src:Bytes,fs:Separator)->Row = {
   lines=lines+1
   let mut cell=""
   if numbered then {
-   if !by_number(test,(if global then prior.nr else prior.fnr)+lines) then { continue } else ()
-  } else if !all then {
+   if !by_number(test,(if global then prior.nr else prior.fnr)+lines) { continue }
+  } else if !all {
    let mut v=last
    if paired_test then {
     let cells=pair(last,fs.spaces,fs.c,q.a,test.index)
     cell=cells.first
     v=cells.second
-   } else if test.index!=0 then { v=field(last,fs,test.index) } else ()
+   } else if test.index!=0 { v=field(last,fs,test.index) }
    let accept=if natural then integer_match(v,test.rhs,test.number,rule) else string_match(test,v)
-   if accept==test.negate then { continue } else ()
-  } else ()
+   if accept==test.negate { continue }
+  }
   hits=hits+1
-  if computed then {
+  if computed {
    let row=Row(last,prior.file,prior.nr+lines,prior.fnr+lines)
    last_key=eval(Frame(s,row,fs),q.b)
-   if failed(s.g.p) then { return row } else ()
+   if failed(s.g.p) { return row }
    map_add(keys,as_text(last_key),1)
    continue
-  } else ()
+  }
   let mut key=""
   if paired_key then {
    let cells=pair(last,fs.spaces,fs.c,q.b,q.a)
    key=cells.first
    cell=cells.second
-  } else if !paired_test then {
+  } else if !paired_test {
    cell=if fs.spaces then plain_field(last,true,32,q.a)
     else if fs.one then plain_field(last,false,fs.c,q.a) else field(last,fs,q.a)
-  } else ()
-  if group then {
+  }
+  if group {
    map_add(keys,cell,1)
-   if q.extra.alias!=0 then { last_key=source(cell) } else ()
+   if q.extra.alias!=0 { last_key=source(cell) }
    continue
-  } else ()
+  }
   let n=read_number(cell)
   let value=if op=="" then n else if op=="*" then n*factor else if op=="+" then n+factor
    else if op=="-" then n-factor else n/factor
   if weighted then {
-   if !paired_key then { key=field(last,fs,q.b) } else ()
+   if !paired_key { key=field(last,fs,q.b) }
    let index=slot(s,q.target,key)
    store(s,index,numeric(as_num(load(s,index))+value))
-   if q.extra.alias!=0 then { last_key=source(key) } else ()
+   if q.extra.alias!=0 { last_key=source(key) }
   } else { sum=sum+value }
  }
  if group || computed then {
@@ -498,27 +498,27 @@ fn reduce(s:State,q:Scan,prior:Row,src:Bytes,fs:Separator)->Row = {
    let index=slot(s,q.target,key)
    store(s,index,numeric(as_num(load(s,index))+real(map_get(keys,key))))
   }
- } else if !weighted && hits>0 then {
+ } else if !weighted && hits>0 {
   store(s,q.target,numeric(sum))
- } else ()
- if q.extra.alias!=0 && hits>0 then store(s,q.extra.alias,last_key) else ()
+ }
+ if q.extra.alias!=0 && hits>0 { store(s,q.extra.alias,last_key) }
  finish_counts(s,q.extra.counts,hits)
  Row(last,prior.file,prior.nr+lines,prior.fnr+lines)
 }
 
 pub fn scan(s:State,q:Scan,prior:Row,src:Bytes)->Row = {
- if src.len==0 then { return prior } else ()
+ if src.len==0 { return prior }
  reset_fields(s)
- if q.op=="lines" then {
+ if q.op=="lines" {
   // END may refer to the last record even when there are no rule bodies.
   let end=if src[src.len-1]==10 then src.len-1 else src.len
   let lines=count_byte(src,10)+(if end==src.len then 1 else 0)
   let last=rfind_byte(src,end,10)
   let start=if last==src.len then 0 else last+1
   return Row(src[start..end],prior.file,prior.nr+lines,prior.fnr+lines)
- } else ()
+ }
  let fs=current_fs(s)
- if q.op=="sum" || q.op=="group" || q.op=="computed" || q.op=="weighted" then { return reduce(s,q,prior,src,fs) } else ()
+ if q.op=="sum" || q.op=="group" || q.op=="computed" || q.op=="weighted" { return reduce(s,q,prior,src,fs) }
  let sep=ofs(s)
  let endmark=ors(s)
  let test=q.test
@@ -547,8 +547,8 @@ pub fn scan(s:State,q:Scan,prior:Row,src:Bytes)->Row = {
   lines=lines+1
   pos=if end==src.len then end else end+1
   if numbered then {
-   if !by_number(test,(if global then prior.nr else prior.fnr)+lines) then { continue } else ()
-  } else if !any then {
+   if !by_number(test,(if global then prior.nr else prior.fnr)+lines) { continue }
+  } else if !any {
    let v=if test.index==0 then last else field(last,fs,test.index)
    let accept=if natural then integer_match(v,test.rhs,test.number,rule)
     else if exact then (v==test.rhs)==(test.op=="==")
@@ -558,23 +558,23 @@ pub fn scan(s:State,q:Scan,prior:Row,src:Bytes)->Row = {
     else if some then any_literal(test.terms,v)
     else if regex_test_needed then regex_test(test.re,v)
     else has(v,test.rhs) || (alternatives && has(v,test.op))
-   if accept==test.negate then { continue } else ()
-  } else ()
+   if accept==test.negate { continue }
+  }
   hits=hits+1
-  if printing || output then {
-   if q.extra.alias!=0 then { assigned=last } else ()
+  if printing || output {
+   if q.extra.alias!=0 { assigned=last }
    if printing then project(s.buf,last,fs,sep,q.a,q.b,q.pair)
    else render(s.g,q.extra.steps,s.buf,last,fs,sep,prior.nr+lines,prior.fnr+lines)
    buf_append(s.buf,endmark)
-   if buf_size(s.buf)>=262144 then {
+   if buf_size(s.buf)>=262144 {
     buf_write(s.buf)
     buf_clear(s.buf)
-   } else ()
-  } else ()
+   }
+  }
  }
- if q.extra.alias!=0 && hits>0 then {
+ if q.extra.alias!=0 && hits>0 {
   store(s,q.extra.alias,source(field(assigned,fs,column(s.g,q.extra.rhs))))
- } else ()
+ }
  finish_counts(s,q.extra.counts,hits)
  Row(last,prior.file,prior.nr+lines,prior.fnr+lines)
 }

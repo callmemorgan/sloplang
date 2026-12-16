@@ -1,7 +1,7 @@
 // Both vector families have one owner. Only their read-only views and
 // parameter loans may alias the array, never an ordinary copied value.
 fn storage_type(t:Type)->Bool =
- same_type(t,TByteVec) || vector(t) || view_type(t) || same_type(t,TByteLoan) || vector_loan(t) || record_loan(t)
+ t==TByteVec || vector(t) || view_type(t) || t==TByteLoan || vector_loan(t) || record_loan(t)
 
 fn scoped_type(in self:Compiler,t:Type)->Bool = storage_type(t) || record_owner(t)
 
@@ -18,7 +18,7 @@ fn take_owner(mut self:Compiler,value:usize,want:Type)->Unit = {
   need(arity(value)==2 && is_kind(child(value,1),KVariable),value,"move requires an owner name")
   let arg=child(value,1)
   let t=binding_type(spelling(arg,0))
-  need(!same_type(t,TByteLoan) && !vector_loan(t) && !record_loan(t),value,"cannot move a borrowed owner")
+  need(t!=TByteLoan && !vector_loan(t) && !record_loan(t),value,"cannot move a borrowed owner")
   need(owner(t),arg,"move requires an owner")
   check(arg,t)
   annotate(value,t)
@@ -29,9 +29,9 @@ fn take_owner(mut self:Compiler,value:usize,want:Type)->Unit = {
  else error_at(value,"expected a new owner or move")
  let actual=inferred_type(value)
  need(owner(actual) && (!compiler_mode() || vector(actual)),value,"expected an owned value")
- if !same_type(want,TUnknown) && !same_type(actual,want) then
+ if want!=TUnknown && !same_type(actual,want) {
   report(source_span(NodeId(value)),"type_mismatch","owner type mismatch",diagnostic_type(want),diagnostic_type(actual),"",0)
- else ()
+ }
 }
 
 fn generic_call(in self:Compiler,id:usize)->Bool =
@@ -54,16 +54,16 @@ fn check_init(mut self:Compiler,value:usize,changing:Bool,want:Type)->Unit = {
   check(value,if view_type(want) then TUnknown else want)
  }
  let actual=inferred_type(value)
- if !same_type(want,TUnknown) && !same_type(actual,want) then
+ if want!=TUnknown && !same_type(actual,want) {
   report(source_span(NodeId(value)),"type_mismatch","type mismatch",diagnostic_type(want),diagnostic_type(actual),"",0)
- else ()
+ }
 }
 
 // Only a named owner can lend storage. A view can also go directly from
 // vec_view to a non-escaping consumer. Neither kind is a general value.
 fn check_scoped_operand(mut self:Compiler,id:usize,actual want:Type)->Unit = {
  let borrow=is_kind(id,KVariable) || (!compiler_mode() && owner(actual) && !is_kind(id,KBorrowMut) && path_parts(id)>0) ||
-  (same_type(actual,TByteView) && (named_call(id,"vec_view") || (is_kind(id,KMethod) && spelling(id,1)=="view")))
+  (actual==TByteView && (named_call(id,"vec_view") || (is_kind(id,KMethod) && spelling(id,1)=="view")))
  // Let the normal argument diagnostic name both element types when an
  // otherwise valid loan was passed to the wrong vector parameter.
  let matches=same_type(actual,want) || (owner(actual) && owner(want))
@@ -78,16 +78,16 @@ fn mutating_method(in self:Compiler,id:usize)->Bool =
 
 fn forbid_access(mut self:Compiler,id loan:usize,code:Bytes)->Unit = {
  let k=node_kind(id)
- let read=same_kind(k,KVariable) || same_kind(k,KIndex) || same_kind(k,KSlice) || same_kind(k,KField) || same_kind(k,KLength)
- let access=(read && code=="use_after_move") || same_kind(k,KBorrowMut) || same_kind(k,KAssign)
+ let read=k==KVariable || k==KIndex || k==KSlice || k==KField || k==KLength
+ let access=(read && code=="use_after_move") || k==KBorrowMut || k==KAssign
  if (access && overlaps(loan,id)) || (mutating_method(id) && overlaps(loan,child(id,0))) then
   report(source_span(NodeId(id)),code,if code=="use_after_move" then "use after move"
    else if code=="live_view" then "cannot mutate an owner with a live view"
    else "overlapping access to a mutable argument","",place_root(loan),"",0)
- else if code!="use_after_move" && named_call(id,"move") && overlaps(loan,child(id,1)) then
+ else if code!="use_after_move" && named_call(id,"move") && overlaps(loan,child(id,1)) {
   report(source_span(NodeId(id)),code,if code=="live_view" then "cannot move an owner with a live view"
    else "cannot move a borrowed owner","",place_root(loan),"",0)
- else ()
+ }
  for i in 0..arity(id) { forbid_access(child(id,i),loan,code) }
 }
 
@@ -107,26 +107,26 @@ fn check_transfers(mut self:Compiler,scope slot expr:usize,binding:Bool)->Unit =
  let site=child(scope,slot)
  if named_call(expr,"move") then {
   let source=child(expr,1)
-  if binding then {
+  if binding {
    let mut same=false
    for i in 0..slot {
     let prior=child(scope,i)
-    if is_binding(node_kind(prior)) && owner(inferred_type(prior)) && spelling(prior,0)==spelling(source,0) then { same=true } else ()
+    if is_binding(node_kind(prior)) && owner(inferred_type(prior)) && spelling(prior,0)==spelling(source,0) { same=true }
    }
    need(same,expr,"move requires an owner from this block")
-  } else ()
-  if !is_kind(site,KReturn) || !binds_name(site,spelling(source,0)) then {
+  }
+  if !is_kind(site,KReturn) || !binds_name(site,spelling(source,0)) {
    for i in slot+1..arity(scope) { forbid_access(child(scope,i),source,"use_after_move") }
-  } else ()
+  }
  } else if is_kind(site,KReturn) then {
   // A return can transfer an outer owner through a block or any match arm.
   for i in 0..arity(expr) { check_transfers(scope,slot,child(expr,i),false) }
- } else if owner_constructor(expr) then {
+ } else if owner_constructor(expr) {
   for i in 1..arity(expr) {
    let arg=child(expr,i)
-   if owner(inferred_type(arg)) then check_transfers(scope,slot,arg,binding) else ()
+   if owner(inferred_type(arg)) { check_transfers(scope,slot,arg,binding) }
   }
- } else ()
+ }
 }
 
 fn check_lifetime(mut self:Compiler,scope slot:usize)->Unit = {
@@ -149,30 +149,30 @@ fn borrowed_receiver(in self:Compiler,id:usize)->Bool = {
 
 fn check_owners(mut self:Compiler,id:usize)->Unit = {
  let k=node_kind(id)
- if same_kind(k,KCall) then {
+ if k==KCall then {
   let implicit=borrowed_receiver(id)
   let constructor=owner_constructor(id)
   for i in 1..arity(id) {
    let arg=child(id,i)
-   if implicit then forbid_access(arg,0,"loan_conflict") else ()
+   if implicit { forbid_access(arg,0,"loan_conflict") }
    if is_kind(arg,KBorrowMut) then {
     for j in i+1..arity(id) { check_disjoint(arg,child(id,j)) }
    } else if constructor && owner(inferred_type(arg)) then check_transfers(id,i,arg,false)
-   else if path_parts(arg)>0 && owner(inferred_type(arg)) then {
+   else if path_parts(arg)>0 && owner(inferred_type(arg)) {
     for j in i+1..arity(id) { forbid_access(child(id,j),arg,"loan_conflict") }
-   } else ()
+   }
   }
  } else if mutating_method(id) then {
   for i in 2..arity(id) { check_disjoint(child(id,0),child(id,i)) }
- } else if same_kind(k,KIndex) && vector(inferred_type(child(id,0))) then {
+ } else if k==KIndex && vector(inferred_type(child(id,0))) then {
   forbid_access(child(id,1),id,"loan_conflict")
- } else if same_kind(k,KSlotIndex) && !compiler_mode() then {
+ } else if k==KSlotIndex && !compiler_mode() {
   forbid_access(child(id,1),child(id,0),"loan_conflict")
- } else ()
+ }
  for i in 0..arity(id) {
   let n=child(id,i)
-  if is_binding(node_kind(n)) && scoped_type(inferred_type(n)) then check_lifetime(id,i) else ()
-  if is_kind(n,KReturn) && i+1<arity(id) then check_transfers(id,i,child(n,0),false) else ()
+  if is_binding(node_kind(n)) && scoped_type(inferred_type(n)) { check_lifetime(id,i) }
+  if is_kind(n,KReturn) && i+1<arity(id) { check_transfers(id,i,child(n,0),false) }
   check_owners(n)
  }
 }
@@ -182,24 +182,24 @@ fn check_owners(mut self:Compiler,id:usize)->Unit = {
 // write back to an outer variable, including a call through mut, must be
 // independent of the temporary arena. ByteVec owns its storage separately.
 fn independent(t:Type)->Bool =
- integer_type(t) || same_type(t,TF64) || same_type(t,TBool) || same_type(t,TUnit) || same_type(t,TByteVec) ||
+ integer_type(t) || t==TF64 || t==TBool || t==TUnit || t==TByteVec ||
  (vector(t) && independent(element(t)))
 
 fn check_scratch(mut self:Compiler,id:usize)->Unit = {
  let k=node_kind(id)
- if same_kind(k,KAssign) || same_kind(k,KBorrowMut) || mutating_method(id) then {
-  let target=if same_kind(k,KMethod) then child(id,0) else id
+ if k==KAssign || k==KBorrowMut || mutating_method(id) then {
+  let target=if k==KMethod then child(id,0) else id
   let outer=binding_type(place_root(target))
-  if !same_type(outer,TUnknown) then {
-   let place=if same_kind(k,KAssign) then outer else inferred_type(target)
-   need(independent(place) || same_type(place,TByteSlot),id,"scratch value cannot escape through an outer binding")
-  } else ()
- } else if same_kind(k,KReturn) then
+  if outer!=TUnknown {
+   let place=if k==KAssign then outer else inferred_type(target)
+   need(independent(place) || place==TByteSlot,id,"scratch value cannot escape through an outer binding")
+  }
+ } else if k==KReturn then
   need(independent(inferred_type(id)),id,"scratch value cannot escape through return")
- else if same_kind(k,KTry) then {
+ else if k==KTry {
   let source=type_id(inferred_type(child(id,0)))
   need(independent(child_type(source,2)),id,"scratch value cannot escape through ?")
- } else ()
+ }
  for i in 0..arity(id) { check_scratch(child(id,i)) }
 }
 
@@ -231,10 +231,10 @@ fn drop_to(mut self:Compiler,base:usize,jump:Bool)->Unit = {
 fn emit_scoped_block(mut self:Compiler,id:usize)->Unit = {
  let base=local_count()
  write("{\n")
- if is_kind(id,KScratch) then {
+ if is_kind(id,KScratch) {
   write("slop_scratch_enter();\n")
   bind_local("#",TUnknown,false)
- } else ()
+ }
  sequence(id,0,arity(id))
  drop_to(base,false)
  rewind_locals(base)

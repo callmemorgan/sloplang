@@ -26,13 +26,13 @@ pub fn saved_export(buf:Buffer,body:Bytes)->Unit = {
 }
 
 fn reason(t:PathTree,i mark:usize,c:Options)->Bytes = {
-  if mark==3 then { return "cache" } else ()
-  if mark!=1 then { return "" } else ()
-  if tree_error(t,i)!=0 then {
+  if mark==3 { return "cache" }
+  if mark!=1 { return "" }
+  if tree_error(t,i)!=0 {
     return if enabled(c,"L") && ancestor_link(t,i) then "cycle" else ""
-  } else ()
-  if excluded(t,i,c.exclude) then { return "pattern" } else ()
-  if enabled(c,"x") && tree_dev(t,i)!=tree_dev(t,0) then { return "otherfs" } else ()
+  }
+  if excluded(t,i,c.exclude) { return "pattern" }
+  if enabled(c,"x") && tree_dev(t,i)!=tree_dev(t,0) { return "otherfs" }
   if enabled(c,"exclude-caches") && tree_is(t,i,Directory) then "cache" else "pattern"
 }
 
@@ -40,15 +40,15 @@ fn reason(t:PathTree,i mark:usize,c:Options)->Bytes = {
 // physical link. Keep the filesystem's count when it already records links.
 fn aliases(t:PathTree,mark:Words,c:Options)->WordMap = {
   let counts=word_map()
-  if enabled(c,"L") && !enabled(c,"l") then {
+  if enabled(c,"L") && !enabled(c,"l") {
     for i in 0..tree_len(t) {
       let flag=word_get(mark,i)
-      if (flag==0 || flag==2) && !tree_is(t,i,Directory) && tree_links(t,i)==1 then {
+      if (flag==0 || flag==2) && !tree_is(t,i,Directory) && tree_links(t,i)==1 {
         let key=identity(t,i,true)
         map_put(counts,key,map_get(counts,key)+1)
-      } else ()
+      }
     }
-  } else ()
+  }
   counts
 }
 
@@ -59,33 +59,33 @@ fn entry(buf:Buffer,t:PathTree,i mark:usize,c:Options,dir:Bool,counts:WordMap)->
   let hard=!dir && !enabled(c,"l") && (enabled(c,"L") || tree_links(t,i)>1)
   buf_append(buf,"{\"name\":")
   quoted(buf,if dir && i==0 then tree_path(t,i) else tree_name(t,i))
-  if why=="" && !error then {
+  if why=="" && !error {
     // Export the local charge for every name, including aliases. Import
     // uses inode identity to count a hard-linked file only once.
     let bytes=block_bytes(tree_blocks(t,i))?
-    if !dir && tree_size(t,i)>0 then field(buf,"asize",tree_size(t,i)) else ()
-    if bytes>0 then field(buf,"dsize",bytes) else ()
-  } else ()
+    if !dir && tree_size(t,i)>0 { field(buf,"asize",tree_size(t,i)) }
+    if bytes>0 { field(buf,"dsize",bytes) }
+  }
   let duplicate=dir && why=="pattern" && !excluded(t,i,c.exclude)
-  if !error && (why=="" || i==0 || duplicate) && !hard && tree_mtime(t,i)>0 then {
+  if !error && (why=="" || i==0 || duplicate) && !hard && tree_mtime(t,i)>0 {
     field(buf,"mtime",tree_mtime(t,i))
-  } else ()
-  if dir || (hard && i>0 && tree_dev(t,i)!=tree_dev(t,tree_parent(t,i))) then {
+  }
+  if dir || (hard && i>0 && tree_dev(t,i)!=tree_dev(t,tree_parent(t,i))) {
     field(buf,"dev",tree_dev(t,i))
-  } else ()
-  if is_kind(kind,Symlink) || is_kind(kind,Other) then buf_append(buf,",\"notreg\":true") else ()
-  if is_kind(kind,Symlink) then buf_append(buf,",\"symlink\":true") else ()
+  }
+  if is_kind(kind,Symlink) || is_kind(kind,Other) { buf_append(buf,",\"notreg\":true") }
+  if is_kind(kind,Symlink) { buf_append(buf,",\"symlink\":true") }
   if why!="" then {
     buf_append(buf,",\"excluded\":")
     quoted(buf,why)
   } else {
-    if hard && !error then {
+    if hard && !error {
       field(buf,"ino",tree_inode(t,i))
       buf_append(buf,",\"hlnkc\":true")
       let links=if tree_links(t,i)>1 then tree_links(t,i) else map_get(counts,identity(t,i,true))
-      if links>1 then field(buf,"nlink",links) else ()
-    } else ()
-    if error then buf_append(buf,",\"read_error\":true") else ()
+      if links>1 { field(buf,"nlink",links) }
+    }
+    if error { buf_append(buf,",\"read_error\":true") }
   }
   buf_push(buf,125)
   Ok()
@@ -94,7 +94,7 @@ fn entry(buf:Buffer,t:PathTree,i mark:usize,c:Options,dir:Bool,counts:WordMap)->
 pub fn live_export(buf:Buffer,t:PathTree,mark:Words,c:Options)->Result[Unit,Bytes] = {
   begin(buf)
   let counts=aliases(t,mark,c)
-  if !tree_is(t,0,Directory) then {
+  if !tree_is(t,0,Directory) {
     let path=tree_path(t,0)
     let slash=rfind_byte(path,path.len,47)
     let parent=if slash==path.len then "." else if slash==0 then "/" else path[0..slash]
@@ -104,7 +104,7 @@ pub fn live_export(buf:Buffer,t:PathTree,mark:Words,c:Options)->Result[Unit,Byte
     entry(buf,t,0,word_get(mark,0),c,false,counts)?
     buf_append(buf,"]]\n")
     return Ok()
-  } else ()
+  }
   let order=words(0)
   for k in 1..tree_len(t) { word_push(order,k) }
   let links=children(Live(t),order,true)
@@ -114,19 +114,19 @@ pub fn live_export(buf:Buffer,t:PathTree,mark:Words,c:Options)->Result[Unit,Byte
   for step in 0..tree_len(t)*2 {
     let kind=entry_kind(t,i)
     let dir=is_kind(kind,Directory) || (is_kind(kind,EntryError) && is_kind(mode_kind(tree_mode(t,i)),Directory))
-    if down then {
-      if dir then buf_push(buf,91) else ()
+    if down {
+      if dir { buf_push(buf,91) }
       let flag=word_get(mark,i)
       entry(buf,t,i,flag,c,dir,counts)?
       let first=word_get(links.first,i)
-      if dir && first!=0 && flag==0 then {
+      if dir && first!=0 && flag==0 {
         buf_push(buf,44)
         i=first
         continue
-      } else ()
-    } else ()
-    if dir then buf_push(buf,93) else ()
-    if i==0 then { break } else ()
+      }
+    }
+    if dir { buf_push(buf,93) }
+    if i==0 { break }
     let next=word_get(links.sibling,i)
     down=next!=0
     if down then {

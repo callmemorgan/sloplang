@@ -13,12 +13,12 @@ type Index = {entries:Archive,mark:Words,disk:Words,logical:Words,seen:WordMap}
 pub type Loaded = {usage:Usage,raw:Bytes}
 
 fn text(j:Json,id:usize)->Result[Bytes,Bytes] = {
-  if kind(j,id)!=34 then { return Err("expected a string in the ncdu archive") } else ()
+  if kind(j,id)!=34 { return Err("expected a string in the ncdu archive") }
   Ok(decoded(inner(value(j,id))))
 }
 
 fn flag(j:Json,id:usize)->Result[Bool,Bytes] = {
-  if id==0 || kind(j,id)==102 then { return Ok(false) } else ()
+  if id==0 || kind(j,id)==102 { return Ok(false) }
   if kind(j,id)==116 then Ok(true) else Err("expected a boolean in the ncdu archive")
 }
 
@@ -27,21 +27,21 @@ fn count(j:Json,id:usize)->Result[usize,Bytes] =
 
 // Preserve full 64-bit inode and device keys on a 32-bit target.
 fn identity(j:Json,id:usize,fallback:Bytes)->Result[Bytes,Bytes] = {
-  if id==0 then { return Ok(fallback) } else ()
+  if id==0 { return Ok(fallback) }
   let key=value(j,id)
   if key.len>20 || skip_any(key,0,"0123456789")!=key.len ||
-     (key.len==20 && compare_bytes(key,"18446744073709551615")==2) then {
+     (key.len==20 && compare_bytes(key,"18446744073709551615")==2) {
     return Err("invalid ncdu device or inode")
-  } else ()
+  }
   Ok(key)
 }
 
 fn read_entry(j:Json,id parent:usize,device:Bytes,hidden:Bool,index:Index)->Result[usize,Bytes] !{alloc,state} = {
   let dir=kind(j,id)==91
   let header=if dir then item(j,id,0,false) else id
-  if kind(j,header)!=123 then { return Err("invalid ncdu entry header") } else ()
+  if kind(j,header)!=123 { return Err("invalid ncdu entry header") }
   let name=text(j,field(j,header,"name"))?
-  if name.len==0 || contains(name,0) then { return Err("invalid ncdu entry name") } else ()
+  if name.len==0 || contains(name,0) { return Err("invalid ncdu entry name") }
   let dev=identity(j,field(j,header,"dev"),device)?
   let inode=identity(j,field(j,header,"ino"),"")?
   let links=count(j,field(j,header,"nlink"))?
@@ -53,22 +53,22 @@ fn read_entry(j:Json,id parent:usize,device:Bytes,hidden:Bool,index:Index)->Resu
   let logical=count(j,field(j,header,"asize"))?
   let mut skip=hidden
   let reason=field(j,header,"excluded")
-  if reason!=0 then {
+  if reason!=0 {
     let why=text(j,reason)?
     skip=skip || why=="pattern" || why=="cache" || why=="otherfs" || why=="kernfs" || why=="cycle"
-  } else ()
+  }
   let category=if dir then Directory else if symlink then Symlink else if other then Other else File
   let i=word_len(index.mark)
   record_entry(index.entries,parent,category,name)
   word_push(index.mark,if skip then (if i==0 then 3 else 1) else 0)
   word_push(index.disk,disk)
   word_push(index.logical,logical)
-  if !skip && !dir && (hard || links>1) && inode!="" then {
+  if !skip && !dir && (hard || links>1) && inode!="" {
     let key=join_bytes(dev,join_bytes(":",inode))
     mark_alias(Saved(index.entries),index.mark,index.seen,1,i,key)
-  } else ()
+  }
   let mut errors=if unreadable && !skip then 1 else 0
-  if dir then {
+  if dir {
     let end=children_end(j,id)
     let mut child=children_end(j,header)
     while child<end decreases end-child {
@@ -76,24 +76,24 @@ fn read_entry(j:Json,id parent:usize,device:Bytes,hidden:Bool,index:Index)->Resu
       errors=errors+failures
       child=children_end(j,child)
     }
-  } else ()
+  }
   Ok(errors)
 }
 
 fn parse_archive(s:Bytes,c:Options,started:usize)->Result[Loaded,Bytes] !{alloc,state,clock} = {
-  if utf8_error(s)!=s.len then { return Err("invalid UTF-8 in ncdu input") } else ()
+  if utf8_error(s)!=s.len { return Err("invalid UTF-8 in ncdu input") }
   let j=json(s)
   let end=next_json(j,skip_space(s,0))
-  if end==0 || skip_space(s,end)!=s.len || kind(j,1)!=91 then {
+  if end==0 || skip_space(s,end)!=s.len || kind(j,1)!=91 {
     return Err("expected a single ncdu JSON array")
-  } else ()
+  }
   let root=item(j,1,3,false)
-  if root==0 || item(j,1,4,false)!=0 || kind(j,item(j,1,2,false))!=123 then {
+  if root==0 || item(j,1,4,false)!=0 || kind(j,item(j,1,2,false))!=123 {
     return Err("invalid ncdu archive header")
-  } else ()
+  }
   let version=count(j,item(j,1,0,false))?
   let minor=count(j,item(j,1,1,false))?
-  if version!=1 then { return Err("expected an ncdu v1 archive") } else ()
+  if version!=1 { return Err("expected an ncdu v1 archive") }
   let index=Index(archive(),words(0),words(0),words(0),word_map())
   let errors=read_entry(j,root,0,"0",false,index)?
   let usage=rollup(Saved(index.entries),index.mark,index.disk,index.logical,c.unit==0,errors,started)?

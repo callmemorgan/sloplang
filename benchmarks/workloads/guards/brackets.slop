@@ -1,0 +1,31 @@
+// Ignore non-bracket bytes and report the first mismatch or unexpected EOF.
+fn closing(c:u8)->u8 = {
+  if c==40 then 41
+  else if c==91 then 93
+  else 125
+}
+
+fn check(src:Bytes)->Result[Unit,usize] = {
+  let mut expected = Vec[u8]()
+  for i in 0..src.len {
+    let c = src[i]
+    if contains("([{",c) then {
+      expected.push(closing(c))
+    } else if contains(")]}",c) then {
+      if expected.len==0 || expected.pop()!=c then { return Err(i) } else ()
+    } else ()
+  }
+  if expected.len>0 then Err(src.len) else Ok()
+}
+
+fn main(in src:[u8])->usize = match check(src) {
+  Ok => {
+    print_line("balanced")
+    0
+  },
+  Err(offset) => {
+    print_bytes("error at ")
+    print_num(offset)
+    1
+  }
+}

@@ -14,8 +14,8 @@ fn same_declaration(in self:Compiler,in prior:Compiler,id previous:usize,signatu
  let mut same=file==module_of(prior,previous)
  let p=self.nodes[id]
  let q=prior.nodes[previous]
- same=same && p.count==q.count && p.exported==q.exported && same_kind(p.kind,q.kind)
- if same then {
+ same=same && p.count==q.count && p.exported==q.exported && p.kind==q.kind
+ if same {
   let src=node_source(file)
   let before=node_source(prior,file)
   let first=first_leaf(id)
@@ -24,7 +24,7 @@ fn same_declaration(in self:Compiler,in prior:Compiler,id previous:usize,signatu
   let past=if signature then signature_end(prior,previous) else previous
   same=last-first==past-prev && src[p.start..source_end(last)]==before[q.start..source_end(prior,past)]
   // Module resolution and Result interning must agree on header names.
-  let names=module_count()>0 && (signature || !same_kind(p.kind,KFunction))
+  let names=module_count()>0 && (signature || p.kind!=KFunction)
   let count=last-first+1
   let mut i=0
   while same && i<count decreases count-i {
@@ -33,13 +33,13 @@ fn same_declaration(in self:Compiler,in prior:Compiler,id previous:usize,signatu
    let x=self.nodes[first+i]
    let y=prior.nodes[prev+i]
    same=x.count==y.count && x.start-p.start==y.start-q.start && x.end-p.start==y.end-q.start &&
-     x.exported==y.exported && same_kind(x.kind,y.kind) && (!names || x.qualified==y.qualified)
+     x.exported==y.exported && x.kind==y.kind && (!names || x.qualified==y.qualified)
    for j in 0..x.count {
     same=same && self.children[x.first+j]-first==prior.children[y.first+j]-prev
    }
    i=i+1
   }
- } else ()
+ }
  same
 }
 
@@ -58,7 +58,7 @@ fn same_imports(in self:Compiler,in prior:Compiler)->Bool = {
    let id=child(m.root,i)
    let previous=child(prior,p.root,i)
    let k=node_kind(id)
-   same=same_kind(k,node_kind(prior,previous)) && (!same_kind(k,KUse) ||
+   same=k==node_kind(prior,previous) && (k!=KUse ||
      (use_target(id)==use_target(prior,previous) && same_declaration(prior,id,previous,false)))
    i=i+1
   }
@@ -102,12 +102,12 @@ fn needs_binding_pass(in self:Compiler,id:usize)->Bool = {
   else if is_kind(j,KVariable) then {
    // A named callback still has to satisfy its effect bound.
    needed=number_of(child(j,0))!=0
-  } else if is_kind(j,KCall) then {
+  } else if is_kind(j,KCall) {
    // Contextual Ok or Err, indirect calls and file fold visitors.
    let name=child(j,0)
    let target=number_of(name)
    needed=!plain_call(name) || (target!=0 && (!is_kind(target,KFunction) || text(name)!=spelling(target,0)))
-  } else ()
+  }
   j=j+1
  }
  needed
@@ -123,42 +123,53 @@ fn reuse_definitions(mut self:Compiler)->Unit = {
  let mut k=0
  for i in 0..self.header_count {
   let id=child(program,i)
-  if is_kind(id,KFunction) then {
+  if is_kind(id,KFunction) {
    let previous=child(prior,base,i)
    ensure(k<prior.definitions.len && prior.definitions[k].node==previous,"mismatched base definitions")
    let def=prior.definitions[k]
    k=k+1
    // Revisiting instance creators preserves both discovery order and keys.
    if same_declaration(prior,id,previous,false) &&
-      ((compiler_mode() && !discovered) || !needs_binding_pass(prior,previous)) then {
+      ((compiler_mode() && !discovered) || !needs_binding_pass(prior,previous)) {
     ensure(def.start<def.end,"empty definition in checked base")
     self.cache.set(id,output[def.start..def.end])
     self.reused=self.reused+1
-    // Only ordinary programs need the body for the global effects pass.
-    if compiler_mode() then {
-     for j in signature_end(id)+1..id { self.nodes[j].sealed=true }
-    } else ()
-   } else ()
-  } else ()
+    // A reused C call to a comparison helper still needs its definition.
+    // Replay that request before sealing the body in compiler mode.
+    for j in signature_end(id)+1..id {
+     let prev_node=previous-(id-j)
+     if is_kind(prior,prev_node,KCompare) {
+      let t=inferred_type(prior,child(prior,prev_node,0))
+      if !scalar(t) { require_equality(t,id) }
+     }
+     if compiler_mode() { self.nodes[j].sealed=true }
+    }
+   }
+  }
  }
  for i in k..prior.definitions.len {
   ensure(template_of(prior,prior.definitions[i].node)!=0,"unmatched base definition")
  }
 }
 
-fn begin_reuse(mut self:Compiler)->Unit = if self.config.session then {
+fn prepare_bodies(mut self:Compiler,program:usize)->Unit = {
+ if !core_mode() { entry_point(program) }
+ begin_reuse()
+}
+
+fn begin_reuse(mut self:Compiler)->Unit = if self.config.session {
  self.header_count=arity(root())
  let prior=baseline()
- if prior.config.session then {
+ if prior.config.session {
   let files=if compiler_mode() then module_count()==0 && module_count(prior)==0
             else module_count()>0 && module_count(prior)>0
   ensure(compiler_mode()==compiler_mode(prior) && files && !wasm_mode() && !wasm_mode(prior) &&
     !index_mode() && !index_mode(prior) && self.cache.len==0,"invalid recheck context")
-  if (compiler_mode() || same_imports(prior)) && same_headers(prior) then reuse_definitions() else ()
- } else ()
-} else ()
+  if (compiler_mode() || same_imports(prior)) && same_headers(prior) { reuse_definitions() }
+ }
+}
 
 fn cached(in self:Compiler,id:usize)->Bytes = {
- if id<self.cache.len then check_node(id) else ()
+ if id<self.cache.len { check_node(id) }
  if id<self.cache.len then self.cache[id] else ""
 }

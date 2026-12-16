@@ -23,7 +23,7 @@ fn entries(buf:Buffer,u:Usage,bytes rows:Words)->Unit = {
   buf_push(buf,91)
   for j in 0..word_len(rows) {
     let i=word_get(rows,j)
-    if j>0 then buf_push(buf,44) else ()
+    if j>0 { buf_push(buf,44) }
     buf_append(buf,"{\"path\":")
     quoted(buf,path_of(t,i))
     buf_append(buf,",\"name\":")
@@ -46,7 +46,7 @@ fn extensions(buf:Buffer,g:Groups)->Unit = {
   buf_append(buf,",\"by_ext\":[")
   for j in 0..word_len(g.indices) {
     let i=word_get(g.indices,j)
-    if j>0 then buf_push(buf,44) else ()
+    if j>0 { buf_push(buf,44) }
     buf_append(buf,"{\"ext\":")
     quoted(buf,map_key(g.keys,i))
     field(buf,"bytes",word_get(g.sizes,i))
@@ -69,7 +69,7 @@ pub fn json_error(path message:Bytes)->Unit = {
 
 pub fn json_report(buf:Buffer,c:Options,u:Usage)->Unit = {
   let bytes=amounts(u,c)
-  if buf_size(buf)>0 then buf_push(buf,44) else ()
+  if buf_size(buf)>0 { buf_push(buf,44) }
   buf_append(buf,"{\"root\":")
   quoted(buf,path_of(u.tree,0))
   field(buf,"total_bytes",word_get(bytes,0))
@@ -88,17 +88,17 @@ pub fn json_report(buf:Buffer,c:Options,u:Usage)->Unit = {
   buf_append(buf,",\"entries\":")
   entries(buf,u,bytes,ranking.entries)
   field(buf,"total_entries",ranking.matches)
-  if ranking.matches>c.top then buf_append(buf,",\"truncated\":true") else ()
-  if enabled(c,"by-ext") then extensions(buf,by_extension(u,c)) else ()
+  if ranking.matches>c.top { buf_append(buf,",\"truncated\":true") }
+  if enabled(c,"by-ext") { extensions(buf,by_extension(u,c)) }
   buf_push(buf,125)
 }
 
 pub fn json_finish(buf:Buffer,total:usize,multi:Bool)->Unit = {
-  if multi then {
+  if multi {
     print_bytes("{\"total_bytes\":")
     write_num(total)
     print_bytes(",\"roots\":[")
-  } else ()
+  }
   buf_write(buf)
   print_line(if multi then "]}" else "")
 }

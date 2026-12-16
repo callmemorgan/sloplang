@@ -1,0 +1,25 @@
+// Count Markdown tasks at the start of a line.
+type Task = Done | Open | Other
+
+fn classify(src:Bytes,start:usize)->Task = {
+  if starts_with(src,start,"- [x] ") || starts_with(src,start,"- [X] ") then Done
+  else if starts_with(src,start,"- [ ] ") then Open
+  else Other
+}
+
+fn main(in src:[u8])->Unit = {
+  let mut done = 0
+  let mut pending = 0
+  for start in 0..src.len {
+    if start>0 && src[start-1]!=10 then { continue } else ()
+    match classify(src,start) {
+      Done => { done = done+1 },
+      Open => { pending = pending+1 },
+      Other => ()
+    }
+  }
+  print_bytes("done ")
+  print_num(done)
+  print_bytes("open ")
+  print_num(pending)
+}

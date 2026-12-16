@@ -1,11 +1,11 @@
 // Use a checked native word for short runs of digits on both 32- and
 // 64-bit targets. Every other spelling follows the binary64 parser.
 pub fn small_uint(s:Bytes)->usize !{} = {
- if s.len==0 || s.len>9 then { return usize_max() } else ()
+ if s.len==0 || s.len>9 { return usize_max() }
  let mut n=0
  for i in 0..s.len {
   let c=s[i]
-  if c<48 || c>57 then { return usize_max() } else ()
+  if c<48 || c>57 { return usize_max() }
   n=n*10+(widen(c)-48)
  }
  n
@@ -17,7 +17,7 @@ pub fn read_number(s:Bytes)->f64 !{} = {
 }
 
 pub fn numeric_text(s:Bytes)->Bool !{} = {
- if small_uint(s)!=usize_max() then { return true } else ()
+ if small_uint(s)!=usize_max() { return true }
  let end=real_end(s)
  end!=0 && skip_any(s,end," \t\r\n")==s.len
 }
@@ -27,13 +27,13 @@ pub fn compare_num(x y:f64)->usize !{} =
  if x<y then 0 else if x>y then 2 else if x==y then 1 else 3
 
 pub fn byte_code(x:f64)->usize !{} = {
- if !real_finite(x) then { return 0 } else ()
+ if !real_finite(x) { return 0 }
  let n=real_rem(real_trunc(x),real(256))
  real_uint(if n<real(0) then n+real(256) else n)
 }
 
 pub fn append_num(buf:Buffer,n:usize)->Unit !{alloc,state} = {
- if n>=10 then append_num(buf,n/10) else ()
+ if n>=10 { append_num(buf,n/10) }
  buf_push(buf,narrow(48+n%10))
 }
 
@@ -41,15 +41,15 @@ pub fn append_num(buf:Buffer,n:usize)->Unit !{alloc,state} = {
 // digits for other ordinary values. Preserve the input spelling of fields
 // until an arithmetic operation converts them to numbers.
 pub fn scalar_text(v:f64)->Bytes !{alloc} = {
- if v==real(0) then { return "0" } else ()
- if !real_finite(v) then {
-  if v==v then { return if v<real(0) then "-inf" else "+inf" } else ()
+ if v==real(0) { return "0" }
+ if !real_finite(v) {
+  if v==v { return if v<real(0) then "-inf" else "+inf" }
   return if real_hi(v)>=2147483648 then "-nan" else "+nan"
- } else ()
- if real_trunc(v)==v then {
-  if real_fits(v) then { return number_text(real_uint(v)) } else ()
+ }
+ if real_trunc(v)==v {
+  if real_fits(v) { return number_text(real_uint(v)) }
   return real_format(v,"g",30)
- } else ()
+ }
  real_format(v,"g",6)
 }
 

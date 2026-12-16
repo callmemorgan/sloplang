@@ -13,8 +13,8 @@ pub fn numeric(n:f64)->Value = Value(3,"",n)
 pub fn number(n:usize)->Value = numeric(real(n))
 
 pub fn truth(v:Value)->Bool !{} = {
- if v.kind==3 then { return v.num!=real(0) } else ()
- if v.kind==2 && numeric_text(v.text) then { return read_number(v.text)!=real(0) } else ()
+ if v.kind==3 { return v.num!=real(0) }
+ if v.kind==2 && numeric_text(v.text) { return read_number(v.text)!=real(0) }
  v.text.len!=0
 }
 
@@ -54,7 +54,7 @@ pub fn load(s:State,id:usize)->Value = {
 
 pub fn store(s:State,id:usize,v:Value)->Unit = {
  let i=id*3
- if id==s.options.fs then word_set(s.control,4,1) else ()
+ if id==s.options.fs { word_set(s.control,4,1) }
  if v.kind==3 then {
   word_set(s.vars,i,3)
   word_set(s.vars,i+1,real_lo(v.num))
@@ -97,7 +97,7 @@ pub fn state(g:Program)->State = {
 fn lookup(s:State,owner prev:usize)->usize = {
  let mut link=prev
  while link!=0 decreases link {
-  if word_get(s.links,link)==owner then { return word_get(s.links,link+4) } else ()
+  if word_get(s.links,link)==owner { return word_get(s.links,link+4) }
   link=word_get(s.links,link+2)
  }
  0
@@ -109,17 +109,17 @@ pub fn member(s:State,owner:usize,key:Bytes)->Bool = present(s,lookup(s,owner,ma
 
 pub fn erase(s:State,owner:usize,key:Bytes)->Unit = {
  let id=lookup(s,owner,map_get(s.keys,key))
- if id!=0 then word_set(s.vars,id*3,0) else ()
+ if id!=0 { word_set(s.vars,id*3,0) }
 }
 
 pub fn slot(s:State,owner:usize,key:Bytes)->usize = {
  let entries=s.links
  let prev=map_get(s.keys,key)
  let existing=lookup(s,owner,prev)
- if existing!=0 then {
-  if !present(s,existing) then word_set(s.vars,existing*3,5) else ()
+ if existing!=0 {
+  if !present(s,existing) { word_set(s.vars,existing*3,5) }
   return existing
- } else ()
+ }
  let index=if prev==0 then map_len(s.keys) else word_get(entries,prev+1)
  let at=word_len(entries)
  let id=word_len(s.vars)/3
@@ -140,7 +140,7 @@ pub fn array_length(s:State,owner:usize)->usize !{state} = {
  let mut link=word_get(s.heads,owner)
  let mut count=0
  while link!=0 decreases link {
-  if present(s,word_get(s.links,link+4)) then { count=count+1 } else ()
+  if present(s,word_get(s.links,link+4)) { count=count+1 }
   link=word_get(s.links,link+3)
  }
  count
@@ -156,18 +156,18 @@ pub fn clear_array(s:State,owner:usize)->Unit = {
 
 pub fn apply_assignment(s:State,text:Bytes)->Bool = {
  let n=assignment(text)
- if n==0 then { return false } else ()
+ if n==0 { return false }
  let name=text[0..n]
- if map_has(s.g.arrays,name) then {
+ if map_has(s.g.arrays,name) {
   fail(s.g.p,"cannot assign a scalar argument to an array")
   return true
- } else ()
+ }
  // A trailing FS assignment changes future input only. Slot zero is
  // reserved for the separator of the last still-unmaterialized row.
- if name=="FS" && word_get(s.control,3)==0 then {
+ if name=="FS" && word_get(s.control,3)==0 {
   text_set(s.values,0,as_text(load(s,s.options.fs)))
   word_set(s.control,3,1)
- } else ()
+ }
  store(s,map_get(s.g.p.pool,name),source(argument(text[n+1..text.len])))
  true
 }
@@ -194,9 +194,9 @@ pub fn reset_fields(s:State)->Unit !{state} = {
 }
 
 pub fn final_fields(s:State,row:Row)->Unit = {
- if word_get(s.control,3)!=0 && edited(s)==0 && row.nr!=0 then {
+ if word_get(s.control,3)!=0 && edited(s)==0 && row.nr!=0 {
   materialize(s,row.line,separator(text_get(s.values,0)))
- } else ()
+ }
 }
 
 pub fn nf(f:Frame)->usize =
@@ -204,7 +204,7 @@ pub fn nf(f:Frame)->usize =
 
 pub fn read_field(f:Frame,n:usize)->Value = {
  let count=edited(f.s)
- if count==0 then { return source(field(f.row.line,f.fs,n)) } else ()
+ if count==0 { return source(field(f.row.line,f.fs,n)) }
  if n>=count then blank() else source(text_get(f.s.fields,n))
 }
 
@@ -224,7 +224,7 @@ fn materialize(s:State,line:Bytes,fs:Separator)->Unit = {
 // Changing FS applies to subsequent input. Retain the current fields for
 // later actions, including END, until a new record replaces them.
 pub fn set_variable(f:Frame,id:usize,v:Value)->Unit = {
- if id==f.s.options.fs && edited(f.s)==0 then materialize(f.s,f.row.line,f.fs) else ()
+ if id==f.s.options.fs && edited(f.s)==0 { materialize(f.s,f.row.line,f.fs) }
  store(f.s,id,v)
 }
 
@@ -248,20 +248,20 @@ pub fn write_field(f:Frame,n:usize,text:Bytes)->Unit = {
     let part=cell(line,f.fs,pos)
     let value=if n==count then text else part.text
     text_set(v,count,value)
-    if count>1 then buf_append(buf,sep) else ()
+    if count>1 { buf_append(buf,sep) }
     buf_append(buf,value)
     pos=part.next
     count=count+1
    }
   } else {
-   if n<count then text_set(v,n,text) else ()
+   if n<count { text_set(v,n,text) }
    for i in 1..count {
-    if i>1 then buf_append(buf,sep) else ()
+    if i>1 { buf_append(buf,sep) }
     text_append(buf,v,i)
    }
   }
   for i in count..n+1 {
-   if i>1 then buf_append(buf,sep) else ()
+   if i>1 { buf_append(buf,sep) }
    let value=if i==n then text else ""
    text_set(v,i,value)
    buf_append(buf,value)
@@ -272,8 +272,8 @@ pub fn write_field(f:Frame,n:usize,text:Bytes)->Unit = {
 }
 
 pub fn sync(s:State)->Unit = {
- if buf_size(s.buf)>=262144 then {
+ if buf_size(s.buf)>=262144 {
   buf_write(s.buf)
   buf_clear(s.buf)
- } else ()
+ }
 }

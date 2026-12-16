@@ -18,6 +18,7 @@ from lab.proof_kinds import (
     kind_cases,
     kind_is,
     node_is,
+    string,
     type_is,
 )
 from tools.focus import DEFAULT_COMPILER, ROOT, declarations, native
@@ -132,6 +133,21 @@ def host_functions(compiler, data):
     n = scan.var("n")
     checked = ("call", "check_node", n)
     slot = ("slot_index", ("field", "self", "nodes"), n)
+    # The third child of a conditional exists only when count is three.
+    # Check the stored child interval on both fresh and cloned nodes.
+    children, start = ("field", "self", "children"), scan.var("start")
+    first_at = syntax.index(("field_decl", "first", "usize"))
+    count_at = syntax.index(("field_decl", "count", "usize"))
+    intervals = {"append_node": (scan.var("first"), count),
+                 "clone_tree": (start, ("sub", ("project", children, "len"), start))}
+    size = ("project", slot, "count")
+    child = ("slot_index", children, ("add", ("project", slot, "first"), i))
+    if (any((call[first_at], call[count_at]) != intervals[name] for name, call in constructors)
+            or functions["arity"][-1] != ("block", checked, size)
+            or functions["child"][-1] != (
+                "block", checked, ("call", "ensure", ("compare", i, "<", size),
+                                   ("string", '"child index out of range"')), child)):
+        raise ValueError("review syntax child count or lookup")
     fact = ("project", slot, "fact")
     if (functions["node_fact"][-1] != ("block", checked, fact)
             or functions["set_fact"][-1] != ("block", checked, ("store", fact, scan.var("fact")))
@@ -143,7 +159,7 @@ def host_functions(compiler, data):
     # declaration can construct a numeric fact. No direct kind updates.
     public = ("project", ("slot_index", ("field", "self", "nodes"), ID), "fact")
     span = ("store", public, ("call", "NumberFact", scan.var("start")))
-    guarded = ("branch", ("project", ("field", "self", "config"), "spans"), ("block", span), ("unit",))
+    guarded = ("branch", ("project", ("field", "self", "config"), "spans"), ("block", span))
     stores = []
     roles = {scan.var(role) for role in ("ResultCall", "EmptyConstructor", "GenericCase", "VectorCall", "OwningRecord")}
     for name, fn in functions.items():
@@ -151,6 +167,11 @@ def host_functions(compiler, data):
             match node:
                 case ("store", ("project", ("slot_index", ("field", "self", "nodes"), _), "fact" | "kind"), _):
                     stores.append((name, node))
+                case ("store", ("project", ("slot_index", ("field", "self", "nodes"), target), "first" | "count"), _):
+                    # Only the program root grows or loses declarations.
+                    if (name not in ("append_declaration", "detach_template") or target != scan.var("program")
+                            or fn[-1][:2] != ("block", ("bind", "program", ("call", "root")))):
+                        raise ValueError("review syntax child interval write")
                 case ("call", "set_fact", _, value) if name not in ("annotate", "note_number") and value not in roles:
                     raise ValueError("review direct numeric marker write")
     match functions["append_node"][-1]:
@@ -172,7 +193,7 @@ def check_state_writes(functions):
     baseline = ("call", "return_type", ("string", '"baseline"'))
     state = ("call", "TNamed", ("string", '"CompilerState"'))
     if (functions["hosted"][-1] != ("both", ("call", "compiler_mode"), type_is(baseline, "TCompilerIn"))
-            or functions["state_type"][-1] != ("both", ("call", "same_type", t, state), ("call", "hosted"))
+            or functions["state_type"][-1] != ("both", ("compare", t, "==", state), ("call", "hosted"))
             or functions["context_type"][-1] != ("either", type_is(t, "TCompilerIn"), type_is(t, "TParserIn"))
             or functions["state_field"][-1] != field):
         raise ValueError("review compiler context fields")
@@ -244,7 +265,7 @@ def check_bindings(functions):
                ("branch", test,
                 ("block", ("bind", "name", read), ("bind", "ty", local), _, ("call", "need", writable, _, _), _),
                 ("block", ("bind", "changing", mutable), ("mutable", "want", ("variable", "TUnknown")),
-                 ("branch", annotated, ("block", ("bind", "ref", ref), _, ("assign", "want", want), _, _), ("unit",)),
+                 ("branch", annotated, ("block", ("bind", "ref", ref), _, ("assign", "want", want), _, _)),
                  init, ("bind", "ty", actual), ("bind", "prior", special), ("call", "need", valid, _, _),
                  bind, note)))]:
             if (dest == NAME and initializer == ("call", "initializer", ID) and test == assignment
@@ -260,13 +281,42 @@ def check_bindings(functions):
     raise ValueError("review assignment or local mutability")
 
 
+def check_comparison(functions, comparison):
+    # Guards compare scalar usize values. They must reach operation, while
+    # NodeKind and Type use the generated structural comparison.
+    def tests(tree, connective):
+        if tree[0] == connective:
+            yield from tests(tree[1], connective)
+            yield from tests(tree[2], connective)
+        else:
+            yield tree
+
+    t = scan.var("t")
+    builtins = tuple(type_is(t, tag) for tag in ("TUsize", "TU8", "TBool", "TBytes"))
+    numeric = ("both", ("negate", ("call", "compiler_mode")),
+               ("either", type_is(t, "TF64"), ("call", "integer_type", t)))
+    if (tuple(tests(functions["scalar"][-1], "either")) != (*builtins, numeric)
+            or ("negate", ("call", "scalar", t)) not in tests(functions["nominal_name"][-1], "both")
+            or functions["type_id"][-1] != (
+                "branch", ("call", "nominal_name", t), ("call", "declaration_id", ("call", "type_key", t), ("yes",)), ZERO)):
+        raise ValueError("review scalar comparison dispatch")
+    prefix = ("branch", equals(("call", "spelling", ID, ONE), "=="), string("(eq_"), string("(!eq_"))
+    if comparison != (
+            "block", ("bind", "t", ("call", "inferred_type", NAME)),
+            ("branch", ("compare", ("call", "type_id", t), "==", ZERO),
+             ("call", "render", ID, ("call", "operation", ID, KIND)),
+             ("block", ("call", "write", prefix), ("call", "write", ("call", "type_key", t)),
+              ("call", "render", ID, string("($0, $2))"))))):
+        raise ValueError("review comparison lowering in write_expr")
+
+
 def expression_cases(functions):
     # Only non-usize arithmetic can bypass the main emitter match. A
     # comparison and an index must always reach their own cases.
     add, sub, binary, minus = [kind_is(KIND, name) for name in ("add", "sub", "binary", "minus")]
     arithmetic = ("either", ("either", ("either", add, sub), binary), minus)
     bypass = ("both", ("call", "arithmetic_op", KIND),
-              ("negate", type_is(("call", "inferred_type", ID), "TUsize")))
+              ("compare", ("call", "inferred_type", ID), "!=", scan.var("TUsize")))
     binding = ("bind", "k", ("call", "node_kind", ID))
     want = scan.var("want")
     match functions["write_expr"][-1], functions["check_as"][-1]:
@@ -274,7 +324,9 @@ def expression_cases(functions):
               ("block", checker, _, ("branch", callback, _, checked), *_)) if (
                 writer == checker == binding and guard == bypass and functions["arithmetic_op"][-1] == arithmetic
                 and callback == ("compare", ("call", "callback_id", want), "!=", ZERO)):
-            return kind_cases(checked, "check_as"), kind_cases(emitted, "write_expr")
+            arms = kind_cases(emitted, "write_expr")
+            check_comparison(functions, arms["KCompare"])
+            return kind_cases(checked, "check_as"), arms
     raise ValueError("review expression kind or arithmetic dispatch")
 
 
@@ -347,14 +399,16 @@ def check_hooks(functions, emitted):
 
 def check_guard_context(functions, checked):
     # Each call sees the active environment of its test. No intervening
-    # bindings or rewinds. A successful check still requires both arms.
+    # bindings or rewinds. Only a value-producing branch needs both arms.
     boolean = scan.var("TBool")
     condition = ("call", "check", NAME, boolean)
     hook = ("call", "mark_guarded", ID)
     other = ("call", "child", ID, TWO)
     branch = kind_is(KIND, "branch")
     logical = ("either", kind_is(KIND, "both"), kind_is(KIND, "either"))
-    statement = ("block", condition, hook, ("call", "check_stmt", OFFSET), ("call", "check_stmt", other))
+    full = ("compare", ("call", "arity", ID), "==", THREE)
+    statement = ("block", condition, hook, ("call", "check_stmt", OFFSET),
+                 ("branch", full, ("block", ("call", "check_stmt", other))))
     if [n[2] for n in nodes(functions["check_stmt"]) if n[:2] == ("branch", branch)] != [statement]:
         raise ValueError("unsupported guarded read hook in check_stmt")
     last = ("call", "child", ID, ("sub", ("call", "arity", ID), ONE))
@@ -368,7 +422,8 @@ def check_guard_context(functions, checked):
         case _:
             raise ValueError("unsupported guarded read hook in check_op")
     if (checked["KBranch"] != (
-            "block", condition, hook, ("bind", "yes", OFFSET),
+            "block", ("call", "need", full, ID, ("string", '"guard needs an else branch to produce a value"')),
+            condition, hook, ("bind", "yes", OFFSET),
             ("call", "check_pair", scan.var("yes"), other, scan.var("want")),
             ("bind", "ty", ("call", "inferred_type", scan.var("yes"))), ("call", "annotate", ID, scan.var("ty")))
             or any(checked[k] != ("call", "check_op", ID, KIND, scan.var("want"))
@@ -413,8 +468,10 @@ def check_loans(functions):
     match functions["check_place"][-1]:
         case ("block", _, ("bind", "name", read), *body) if read == ("call", "spelling", ID, ZERO):
             immutable = ("negate", ("call", "writable", scan.var("name")))
-            if any(n[:2] == ("branch", immutable) and n[2][:2] == ("call", "report") for n in body):
-                return
+            for statement in body:
+                match statement:
+                    case ("branch", test, ("block", ("call", "report", *_))) if test == immutable:
+                        return
     raise ValueError("review mutable loans")
 
 
@@ -430,7 +487,9 @@ def check_guard_lowering(functions, checked, emitted):
 
     branch, both, either = [kind_is(KIND, name) for name in ("branch", "both", "either")]
     require("write_stmt", ("either", branch, kind_is(KIND, "match")), ("call", "prepare", NAME))
-    require("write_stmt", branch, render(r"if $? {\n$1} else {\n$2}\n"))
+    require("write_stmt", branch,
+            ("call", "render", ID, ("branch", ("compare", ("call", "arity", ID), "==", TWO),
+                                    ("string", r'"if $? {\n$1}\n"'), ("string", r'"if $? {\n$1} else {\n$2}\n"'))))
     base_type = ("call", "inferred_type", NAME)
     local = render("v_$0")
     # Other KVariable arms reference constructors or callbacks. A direct
@@ -441,7 +500,6 @@ def check_guard_lowering(functions, checked, emitted):
     place = ("either", ("negate", ("call", "compiler_mode")), ("call", "vector", ("call", "inferred_type", ID)))
     expected = {
         "KBranch": render("($0 ? $1 : $2)"), "KBoth": render("($0 && $1)"), "KEither": render("($0 || $1)"),
-        "KCompare": ("call", "render", ID, ("call", "operation", ID, KIND)),
         "KBinary": ("call", "render", ID, ("call", "operation", ID, KIND)),
         "KVariable": variable, "KBorrowMut": ("branch", place, ("call", "write_place", ID), local),
         "KLength": ("call", "render", ID, ("call", "field_format", ID, ("no",))),
@@ -459,7 +517,7 @@ def check_guard_lowering(functions, checked, emitted):
     match functions["operation"][-1]:
         case ("block", ("bind", "op", op), ("branch", binary, _, ("branch", scalar, fmt, _))) if (
                 op == ("call", "text", OFFSET) and binary == kind_is(KIND, "binary")
-                and scalar == ("negate", type_is(base_type, "TBytes"))
+                and scalar == ("compare", base_type, "!=", scan.var("TBytes"))
                 and fmt == ("string", '"($0$1$2)"')):
             pass
         case _:
@@ -483,7 +541,7 @@ def check_guard_lowering(functions, checked, emitted):
 
     match functions["prepare"][-1]:
         case ("block", ("branch", steps, ("block", ("bind", "k", tag),
-              ("branch", attempt, _, ("branch", choice, prepare, _))), ("unit",))) if (
+              ("branch", attempt, _, ("branch", choice, prepare, _))))) if (
                 steps == ("call", "needs_steps", ID) and tag == ("call", "node_kind", ID)
                 and attempt == kind_is(KIND, "try") and choice == ("either", ("either", branch, both), either)
                 and prepare == ("call", "prepare_choice", ID, KIND)):
@@ -508,9 +566,9 @@ def check_guard_lowering(functions, checked, emitted):
     i, n = scan.var("i"), scan.var("n")
     match functions["lower"][-1]:
         case ("block", _, ("range_loop", "i", ("number", "0"), _, ("bind", "n", child),
-              ("branch", ("both", eager, _), _, ("unit",)), recurse), _) if (
+              ("branch", ("both", eager, _), ("block", *_)), recurse), _) if (
                 child == ("call", "child", ID, i) and eager == ("call", "needs_temp", ID, i)
-                and recurse == ("branch", scan.var("declare_only"), ("call", "lower", n, ("yes",)), ("unit",))):
+                and recurse == ("branch", scan.var("declare_only"), ("block", ("call", "lower", n, ("yes",))))):
             pass
         case _:
             raise ValueError("review eager evaluation of guarded operands")
@@ -542,7 +600,7 @@ def guarded_rule(functions, checked, emitted):
               ("branch", shape, ("block", ("bind", "index", cursor), ("bind", "src", src),
                ("bind", "k", kind), ("bind", "op", op), ("branch", select, ("block",
                 ("bind", "arm", ("branch", second, ("number", "2"), ("number", "1"))),
-                visit), ("unit",))), ("unit",)))):
+                visit)))))):
             if (test == NAME and cursor == ("call", "spelling", LEFT, ZERO)
                     and src == ("call", "spelling", RIGHT, ZERO) and kind == ("call", "node_kind", ID)
                     and op == ("call", "spelling", TEST, ONE)
@@ -574,14 +632,14 @@ def checked_rule(compiler, data):
                ("bind", "src", ("call", "spelling", ("variable", "stop"), ("number", "0"))),
                ("branch", local, ("block",
                 ("bind", "index", ("call", "spelling", ("variable", "id"), ("number", "0"))),
-                roots), ("unit",))), ("unit",)))) if roots == walk("3"):
+                roots)))))) if roots == walk("3"):
             pass
         case _:
             raise ValueError("unsupported mark_range traversal")
     match functions["mark_range_reads"]:
         case ("function", "mark_range_reads", ("params", ("exclusive", "self", "Compiler"),
               ("values", "id", "usize"), ("values", "src", "index", "Bytes")), "Unit",
-              ("block", ("branch", read, ("call", "note_number", leaf, ("number", "1")), ("unit",)),
+              ("block", ("branch", read, ("block", ("call", "note_number", leaf, ("number", "1")))),
                descent)) if leaf == NAME and descent == walk("0"):
             return upper, local, read, guard, marked, guarded_rule(functions, checked, emitted)
     raise ValueError("unsupported mark_range_reads traversal")
@@ -730,9 +788,14 @@ class Proof(scan.Proof):
         # every scalar comparison to its actual relation on usize values.
         kind, op = z3.Ints("choice_kind comparison_operator")
         choices = {k: kind == j for j, k in enumerate(("branch", "both", "either"))}
+        # The choice and its comparison test are distinct nodes. The test
+        # needs three children even when the choice has no else child.
+        third = z3.Bool("choice_arity_three")
         relations = {k: op == j for j, k in enumerate(scan.RELATIONS)}
         facts = {
             **binding,
+            ("compare", ("call", "arity", ID), "==", THREE): (third, None),
+            ("compare", ("call", "arity", TEST), "==", THREE): (triple, None),
             type_is(("call", "binding_type", INDEX), "TUsize"): (usize, None),
             ("call", "writable", INDEX): (z3.Not(fixed), None),
             **{kind_is(KIND, k): (v, None) for k, v in choices.items()},
@@ -741,13 +804,16 @@ class Proof(scan.Proof):
         visit = z3.And(shaped, self.predicate(select, facts, shaped))
         other = self.predicate(second, facts, visit)
         branch, both, either = choices.values()
+        has_else = z3.And(branch, third)
         positive = z3.And(relations["<"], z3.Or(branch, both))
-        negative = z3.And(relations[">="], z3.Or(branch, either))
+        negative = z3.And(relations[">="], z3.Or(has_else, either))
+        self.prove("only a branch with an else child can visit it", visit, z3.Implies(other, has_else))
+        self.prove("no negative guard traversal without else",
+                   z3.And(branch, z3.Not(third), relations[">="]), z3.Not(visit))
         selected = z3.And(visit, direct)
         raw = scan.RELATIONS[marked](z3.If(selected, 1, 0), 1)
         self.prove("exact immutable guarded read", always,
                    raw == z3.And(match, binary, cursor, usize, fixed, z3.Or(positive, negative)))
-        self.prove("only a branch has an else child", visit, z3.Implies(other, branch))
 
         # The checked C templates enter the first arm or && operand on
         # true, and the second arm or || operand on false. A read nested in
@@ -762,8 +828,9 @@ class Proof(scan.Proof):
         self.prove("guarded index in bounds", path, z3.And(0 <= pos, pos < size))
         self.prove("empty input and end position skip the guarded read",
                    z3.And(frame, raw, i >= n), z3.Not(entered))
-        for name, role in (("then", z3.And(branch, positive)), ("else", z3.And(branch, negative)),
-                           ("&&", both), ("||", either)):
+        for name, role in (("guard", z3.And(branch, z3.Not(third), positive)),
+                           ("then", z3.And(has_else, positive)), ("else", z3.And(has_else, negative)),
+                           ("&&", z3.And(both, z3.Not(third))), ("||", z3.And(either, z3.Not(third)))):
             if not self.satisfiable(name, path, role, n == self.maximum, i == n - 1):
                 raise ValueError(f"missing last-byte witness for {name}")
 
@@ -793,6 +860,7 @@ def verify(data=None, compiler=DEFAULT_COMPILER):
         "ensures": "direct reads marked by a range or a branch or short-circuit guard satisfy 0 <= i < s.len",
         "assumes": ["native parser, unique child nodes and typed compiler input", "this translation and Z3",
                     "valid local storage, stable name equality, pop preserves the remaining prefix",
+                    "WordMap returns the last value stored for a name or zero for a missing name",
                     "unshadowed active locals, correct writable flags and no mutation of immutable bindings",
                     "numeric annotations on other node roles never alias the private index NAME",
                     "C template expansion, expression evaluation and control flow preserve the checked guards"],

@@ -108,7 +108,11 @@ fn list(mut self:Parser,item sep:Bytes)->Unit = {
      list("type","+")
     } else ()
    } else {
-    if at("(") then delimited(if item=="arm" then "name" else "type",")") else ()
+    if item=="arm" && at("|") then {
+     advance()
+     list("name","|")
+     finish(m,"alternatives")
+    } else if at("(") then delimited(if item=="arm" then "name" else "type",")") else ()
     if item=="arm" then {
      expect("=>")
      expression()
@@ -266,10 +270,23 @@ fn expression(mut self:Parser)->Unit = {
  if at("if") then {
   advance()
   expression()
-  expect("then")
-  expression()
-  expect("else")
-  expression()
+  // A braced guard has no value. Keep an absent else out of the tree
+  // so tools never see a synthetic span for code the author didn't write.
+  if at("{") then {
+   let yes=mark()
+   statements()
+   finish(yes,"block")
+   if at("else") then {
+    advance()
+    if !at("{") && !at("if") then fail("block or if") else ()
+    expression()
+   } else ()
+  } else {
+   expect("then")
+   expression()
+   expect("else")
+   expression()
+  }
   finish(m,"branch")
  } else if at("match") then {
   advance()

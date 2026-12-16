@@ -144,6 +144,17 @@ class ScanProof(unittest.TestCase):
             (b'type_id(TNamed("CompilerState"))!=0', b'type_id(TRecordLoan("CompilerState"))!=0',
              "unsupported prelude"),
             (b'compiler_mode() && has_request() &&', b'compiler_mode() &&', "unsupported prelude"),
+            (b'provide(result,args,names)', b'provide(result,names,args)', "service registration"),
+            (b'service(mask+512,result,args,names)', b'service(mask+512,names,args,result)',
+             "native registration"),
+            (b'let io=1', b'let io=2', "unsupported prelude registration"),
+            (b'let shared=serial+state', b'let shared=serial+io', "unsupported prelude registration"),
+            (b'service(io,"Unit","usize"', b'service(io+io,"Unit","usize"', "overlapping service mask"),
+            (b'native(shared,"usize","Input"', b'native(shared+state,"usize","Input"',
+             "overlapping service mask"),
+            (b'service(pure,"Bool","self Bytes,u8"', b'service(0,"Bool","self Bytes,u8"',
+             "unsupported or overlapping service mask"),
+            (b'self.signatures[i].mask=mask', b'self.signatures[first].mask=mask', "service registration"),
             (b'match function_id("run_request")', b'match function_id("compile")', "host request guard"),
             (b'"Bool,Bytes","ensure"', b'"Bool,Bytes",if true then "ensure" else "x"', "literal arguments"),
             (b'"Bool,Bytes","ensure"', b'"Bool,Bytes","ensure contains"', "contains declaration"),
@@ -161,8 +172,9 @@ class ScanProof(unittest.TestCase):
         for name in ("host_services", "core_services", "prelude"):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, f"unexpected {name} callers"):
                 scan.verify(self.source + f"\nfn other(mut self:Compiler)->Unit = {name}()\n".encode())
-        with self.assertRaisesRegex(ValueError, "unexpected provide callers"):
-            scan.verify(self.source + b'\nfn other(mut self:Compiler)->Unit = provide("Unit","","x")\n')
+        for fn in ("provide(", "service(0,", "native(0,"):
+            with self.subTest(fn=fn), self.assertRaisesRegex(ValueError, "unexpected provide callers"):
+                scan.verify(self.source + f'\nfn other(mut self:Compiler)->Unit = {fn}"Unit","","x")\n'.encode())
         runtime = (scan.ROOT / "bootstrap/runtime.h").read_bytes()
         with patch.object(Path, "read_bytes", return_value=runtime.replace(b"!= NULL", b"== NULL")):
             with self.assertRaisesRegex(ValueError, "changed runtime helpers"):

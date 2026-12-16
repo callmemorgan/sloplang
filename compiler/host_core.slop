@@ -4,15 +4,18 @@
 fn core_mode(in self:Compiler)->Bool = self.config.core
 
 fn core_services(mut self:Compiler)->Unit = {
- provide("Unit","Bool,Bytes","core_require")
- provide("usize","Bytes,usize","find_non_ascii")
- provide("usize","","usize_max")
- provide("usize","u8","widen")
- provide("u8","usize","narrow")
- provide("ByteVec","","byte_vec")
- provide("Unit","mut ByteVec,u8","vec_push")
- provide("Unit","mut ByteVec,Bytes","vec_extend")
- provide("Bytes","ByteVec","vec_bytes")
+ let pure=0
+ let alloc=4
+ let state=32
+ service(pure,"Unit","Bool,Bytes","core_require")
+ service(pure,"usize","Bytes,usize","find_non_ascii")
+ service(pure,"usize","","usize_max")
+ service(pure,"usize","u8","widen")
+ service(pure,"u8","usize","narrow")
+ service(alloc,"ByteVec","","byte_vec")
+ service(alloc+state,"Unit","mut ByteVec,u8","vec_push")
+ service(alloc+state,"Unit","mut ByteVec,Bytes","vec_extend")
+ service(alloc,"Bytes","ByteVec","vec_bytes")
 }
 
 // Keep helpers private even if an ordinary program reuses their names.
@@ -21,7 +24,9 @@ fn library_symbols(mut self:Compiler,define:Bool)->Unit = {
  for i in 0..arity(file) {
   let d=child(file,i)
   need(is_kind(d,KFunction) && spelling(d,0)!="main",d,"expected a library function")
-  if !is_public(d) then render(d,if define then "#define sl_$0 slop_private_$0\n" else "#undef sl_$0\n") else ()
+  if !is_public(d) {
+   render(d,if define then "#define sl_$0 slop_private_$0\n" else "#undef sl_$0\n")
+  }
  }
 }
 

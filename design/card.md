@@ -18,7 +18,7 @@ Use `fn main()->Unit` to read only on request or `fn main(in src:[u8])->Unit = p
 
 `argc()` counts user arguments, `arg(0)` returns the first one, and `stdin_chunk(65536)` reads up to 64 KiB, returning empty at EOF. For files see [std.io](../std/io.slop) and [stream cursors](../bootstrap/README.md#streams-files-and-workers).
 
-Write `if p then a else b`, or `if p then { ... } else ()` for a conditional statement. Both `&&` and `||` short-circuit. A `for i in lo..hi { ... }` loop excludes `hi` and skips reversed bounds. If both functions declare `self` first, a call one argument short inserts it first. `contains` and `starts_with` opt in.
+Write `if p then a else b` for a value. For a conditional statement use `if p { ... }`, optionally followed by `else { ... }` or `else if ...`. The condition runs once and names stay inside the block. Both `&&` and `||` short-circuit. A `for i in lo..hi { ... }` loop excludes `hi` and skips reversed bounds. If both functions declare `self` first, a call one argument short inserts it first. `contains` and `starts_with` opt in.
 
 ```slop
 fn square(n:usize)->usize = {
@@ -27,7 +27,7 @@ fn square(n:usize)->usize = {
 fn main()->Unit = print_num(square(7))
 ```
 
-Both loop forms support `break` and `continue`. Use `while p decreases n { ... }` with a measure that falls on each completed iteration. Exit a function early with `return value` or `return ()`. Use braces around a conditional return, as in `if done then { return 0 } else ()`. A local name cannot shadow an active binding.
+Both loop forms support `break` and `continue`. Use `while p decreases n { ... }` with a measure that falls on each completed iteration. Exit a function early with `return value` or `return ()`. Use braces around a conditional return, as in `if done { return 0 }`. A local name cannot shadow an active binding.
 
 Declare a tagged union with `type Reply = Ok(usize) | Failed(Bytes) | Pending`. Each variant holds one ordinary value, including a record or another finite sum, or none. Construct an empty case with `Pending` or `Pending()`.
 
@@ -39,9 +39,11 @@ fn score(r:Reply)->usize = match r {
 }
 ```
 
-Use `match` as a statement or as the final result of a function or arm. Cover each variant exactly once. Payload names are immutable and scoped to their arm.
+Use `match` as a statement or as the final result of a function or arm. Cover each variant exactly once. Cases without payloads can [share a body](../README.md#compare-values-and-share-a-match-arm), as in `Offline | TimedOut => 0`. Payload names are immutable and scoped to their arm.
 
-Declare a record with `type ByteOffset = {raw:usize}` and construct a value with `ByteOffset(7)`. Each declaration creates a distinct type. Pass fields in declaration order and read them with dot access such as `line.end.raw`. You can reassign a whole mutable copyable binding or pass a field to a writable parameter. Recursive layouts and record equality are unsupported.
+Declare a record with `type ByteOffset = {raw:usize}` and construct a value with `ByteOffset(7)`. Each declaration creates a distinct type. Pass fields in declaration order and read them with dot access such as `line.end.raw`. You can reassign a whole mutable copyable binding or pass a field to a writable parameter. Recursive layouts are unsupported.
+
+Use `==` and `!=` for plain values of the same concrete type. Records compare field by field, tagged unions by case and active payload, and bytes by content. Plain generic instances and `Result` work too. Owners, views, callbacks and shared resource handles rule out comparison.
 
 Writable Slop parameters require a `Unit` result, the `state` effect and an explicit writable local or field. `transfer(mut p.left,mut p.right,3)` is valid for distinct fields. Once a writable argument starts, later arguments cannot access overlapping places.
 

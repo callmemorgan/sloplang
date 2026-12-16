@@ -10,12 +10,12 @@ fn has_effect(mask bit:usize)->Bool = rem(div(mask,bit),2)==1
 fn merge_effects(a b:usize)->usize = {
  let mut bits=a
  let mut bit=1
- if a==0 then { bits=b } else if b!=0 && a!=b then {
+ if a==0 then { bits=b } else if b!=0 && a!=b {
   for i in 0..9 {
-   if has_effect(b,bit) && !has_effect(a,bit) then { bits=bits+bit } else ()
+   if has_effect(b,bit) && !has_effect(a,bit) { bits=bits+bit }
    bit=bit*2
   }
- } else ()
+ }
  bits
 }
 
@@ -32,63 +32,16 @@ fn register_effects(mut self:Compiler,row:usize)->Unit = {
  note_number(row,mask)
 }
 
-// Effects describe the program-visible service, not temporary storage inside
-// the implementation of a primitive. Unknown primitives fail closed.
 fn builtin_effects(in self:Compiler,n:Bytes)->usize =
- if core_mode() && n=="core_require" then 0
- else if type_id(return_type(n))!=0 then 0
- else if integer_type(parse_type(n)) || n=="move" || n=="vec_len" || n=="vec_view" then 0
- else if n=="vec_push" || n=="vec_extend" then 36
- else if n=="vec_clear" then 32
- else if n=="byte_vec" || n=="view_bytes" || n=="vec_bytes" then 4
- else if n=="print_view" then 1
- else if n=="print_num" || n=="print_line" || n=="print_bytes" || n=="write_num" || n=="write_byte" then 1
- else if n=="err_bytes" || n=="err_line" || n=="report_error" || n=="stdin_is_pipe" ||
-         n=="stdout_is_tty" || n=="flush_stdout" || n=="stdout_bytes" then 257
- else if n=="env_value" then 132
- else if n=="argc" || n=="arg" then 8
- else if n=="stdin_chunk" then 261
- else if n=="read_file" || n=="map_file" || n=="open_input" then 7
- else if n=="input_reopen" then 35
- else if n=="input_chunk" then 293
- else if n=="input_close" then 289
- else if n=="input_error" then 288
- else if n=="read_into" then 39
- else if n=="read_prefix" || n=="working_dir" || n=="real_path" || n=="try_mapping" then 6
- else if n=="stat_path" then 34
- else if n=="mapping_error" || n=="mapping_bytes" then 0
- else if n=="monotonic_ms" || n=="unix_seconds" then 16
- else if n=="scan_tree" || n=="scan_tree_limited" || n=="scan_tree_rules" then 70
+ if type_id(return_type(n))!=0 || integer_type(parse_type(n)) || n=="move" then 0
  else if parallel_fold(n) then fold_effects(n)
- else if n=="word_map" || n=="words" || n=="strings" || n=="buffer" || n=="number_text" || n=="join_bytes" ||
-         n=="error_text" || n=="regex_compile" || n=="pcre_compile" || n=="regex_error" || n=="pcre_error" ||
-         n=="pcre_bytes_error" || n=="pcre_bytes_compile" then 260
- // Within a file visitor, unpacked bytes belong to this one callback.
- else if n=="unpack" then 4
- else if n=="buf_bytes" || n=="buf_take_bytes" || n=="map_add" || n=="map_put" || n=="buf_push" ||
-         n=="buf_append" || n=="word_push" then 292
- else if n=="text_set" || n=="text_get" || n=="text_append" then 292
- else if n=="text_length" then 288
- else if n=="buf_write" then 289
- else if starts_with(n,0,"tree_") || starts_with(n,0,"map_") ||
-         starts_with(n,0,"word_") || starts_with(n,0,"buf_") then 288
- else if n=="glob_test" || n=="pcre_available" then 256
- else if n=="real_text" || n=="real_format" then 260
- else if n=="real" || n=="real_uint" || n=="real_fits" || n=="real_finite" || n=="real_trunc" ||
-         n=="real_pow" || n=="real_rem" || n=="real_lo" || n=="real_hi" || n=="real_bits" ||
-         n=="real_end" || n=="parse_real" || n=="is_ascii" || n=="find_non_ascii" || n=="find_ascii_fold" then 0
- else if n=="contains" || n=="starts_with" || n=="widen" || n=="mul" || n=="div" || n=="rem" ||
-         n=="utf8_error" || n=="narrow" || n=="find_byte" || n=="rfind_byte" || n=="find_bytes" ||
-         n=="count_byte" || n=="find_any" || n=="skip_any" || n=="skip_range" || n=="find_control" || n=="ascii_eq" || n=="compare_bytes" ||
-         n=="parse_num" || n=="regex_test" || n=="regex_start" || n=="regex_end" ||
-         n=="regex_capture_start" || n=="regex_capture_end" || n=="regex_found" || n=="usize_max" then 0
- else 511
+ else rem(service_mask(n),512)
 
 fn program_effect(in self:Compiler,program bit:usize)->Bool = {
  let mut found=false
  for i in 0..arity(program) {
   let d=child(program,i)
-  if is_kind(d,KFunction) && has_effect(number_of(d),bit) then { found=true } else ()
+  if is_kind(d,KFunction) && has_effect(number_of(d),bit) { found=true }
  }
  found
 }
@@ -98,39 +51,33 @@ fn unavailable(mut self:Compiler,site:usize)->Unit =
 
 fn check_wasm(mut self:Compiler,id:usize)->Unit = {
  let k=node_kind(id)
- if same_kind(k,KCall) then {
+ if k==KCall then {
   let site=child(id,0)
   let n=text(site)
-  if parallel_fold(n) || (number_of(site)==0 && type_id(return_type(n))==0 &&
-    (n=="read_file" || n=="read_into" || n=="read_prefix" || n=="map_file" || n=="working_dir" ||
-     n=="scan_tree" || n=="scan_tree_limited" || n=="scan_tree_rules" ||
-     n=="unpack" || n=="pcre_compile" || n=="pcre_error" ||
-     n=="pcre_bytes_compile" || n=="pcre_bytes_error" ||
-     n=="stat_path" || n=="try_mapping" || n=="mapping_error" || n=="mapping_bytes" || n=="real_path" ||
-     n=="open_input" || n=="input_reopen" || n=="input_error" || n=="input_chunk" || n=="input_close" ||
-     n=="stdin_is_pipe" || n=="stdout_is_tty" || n=="env_value" || n=="pcre_available" || starts_with(n,0,"tree_"))) then
-   unavailable(site) else ()
- } else if same_kind(k,KEffects) then {
+  if parallel_fold(n) || (number_of(site)==0 && has_effect(service_mask(n),512)) {
+   unavailable(site)
+  }
+ } else if k==KEffects {
   for i in 0..arity(id) {
    let label=child(id,i)
-   if text(label)=="fs" || text(label)=="env" || text(label)=="parallel" then unavailable(label) else ()
+   if text(label)=="fs" || text(label)=="env" || text(label)=="parallel" { unavailable(label) }
   }
- } else ()
+ }
  for i in 0..arity(id) { check_wasm(child(id,i)) }
 }
 
 // Call names retain a declaration ID, with zero denoting a builtin or a
 // constructor. Qualified names already distinguish same-spelled imports.
 fn connect_calls(mut self:Compiler,id:usize)->Unit = {
- if is_kind(id,KCall) then {
+ if is_kind(id,KCall) {
   let name=child(id,0)
-  if number_of(name)==0 && !is_fact(name,ResultCall) && !is_fact(name,GenericCase) && !is_fact(name,VectorCall) then {
+  if number_of(name)==0 && !is_fact(name,ResultCall) && !is_fact(name,GenericCase) && !is_fact(name,VectorCall) {
    match function_id(text(name)) {
     Some(node) => note_number(name,node.raw),
     None => note_number(name,0)
    }
-  } else ()
- } else ()
+  }
+ }
  for i in 0..arity(id) { connect_calls(child(id,i)) }
 }
 
@@ -163,13 +110,13 @@ fn effect_target(in self:Compiler,name bit:usize)->usize = {
 
 fn find_effect(in self:Compiler,id bit:usize)->usize = {
  let mut site=if bit==4 && is_kind(id,KScratch) then id else 0
- if is_kind(id,KMethod) && has_effect(method_effects(id),bit) then { site=child(id,1) } else ()
- if is_kind(id,KCall) && has_effect(call_effects(child(id,0)),bit) then {
+ if is_kind(id,KMethod) && has_effect(method_effects(id),bit) { site=child(id,1) }
+ if is_kind(id,KCall) && has_effect(call_effects(child(id,0)),bit) {
   let target=effect_target(child(id,0),bit)
-  if target==0 || number_of(child(target,1))!=0 then { site=child(id,0) } else ()
- } else ()
+  if target==0 || number_of(child(target,1))!=0 { site=child(id,0) }
+ }
  for i in 0..arity(id) {
-  if site==0 then { site=find_effect(child(id,i),bit) } else ()
+  if site==0 { site=find_effect(child(id,i),bit) }
  }
  site
 }
@@ -183,13 +130,13 @@ fn trace_effect(mut self:Compiler,d bit:usize)->Unit = {
  while remaining>0 && number_of(child(d,1))==0 decreases remaining {
   for i in 0..arity(program) {
    let f=child(program,i)
-   if is_kind(f,KFunction) && number_of(child(f,1))==0 && has_effect(number_of(f),bit) then {
+   if is_kind(f,KFunction) && number_of(child(f,1))==0 && has_effect(number_of(f),bit) {
     let params=child(f,1)
     let row=arity(f)==5 && has_effect(number_of(child(f,3)),bit)
     let input=spelling(f,0)=="main" && arity(params)>0 && has_effect(5,bit)
     if row || input || (bit==32 && writes_slots(f)) then note_number(params,f)
     else note_number(params,find_effect(child(f,arity(f)-1),bit))
-   } else ()
+   }
   }
   remaining=remaining-1
  }
@@ -202,7 +149,7 @@ fn trace_effect(mut self:Compiler,d bit:usize)->Unit = {
   else {
    via(if is_kind(site,KScratch) then "scratch" else text(site))
    cursor=effect_target(site,bit)
-   if parallel_fold(text(site)) && cursor!=0 then via(spelling(cursor,0)) else ()
+   if parallel_fold(text(site)) && cursor!=0 { via(spelling(cursor,0)) }
   }
   remaining=remaining-1
  }
@@ -210,29 +157,29 @@ fn trace_effect(mut self:Compiler,d bit:usize)->Unit = {
 
 fn enforce_effects(mut self:Compiler,d:usize)->Unit = {
  let actual=number_of(d)
- if arity(d)==5 then {
+ if arity(d)==5 {
   let declared=number_of(child(d,3))
   let mut bit=1
   for i in 0..8 {
-   if has_effect(actual,bit) && !has_effect(declared,bit) then {
+   if has_effect(actual,bit) && !has_effect(declared,bit) {
     trace_effect(d,bit)
     let site=number_of(child(d,1))
     let name=if site==0 || site==d then child(d,0) else site
     let source=if is_kind(name,KScratch) then "scratch" else text(name)
     report(source_span(NodeId(name)),"missing_effect","missing effect",effect_name(bit),"undeclared",source,0)
-   } else ()
+   }
    bit=bit*2
   }
- } else ()
+ }
  if number_of(child(d,0))==2 then {
   need(actual==0,d,"scan_tree_if requires a pure visitor")
  } else if number_of(child(d,0))==4 then {
   need(actual==0,d,"probe_files requires a pure predicate")
- } else if number_of(child(d,0))!=0 then {
+ } else if number_of(child(d,0))!=0 {
   // Worker-local slots and ByteVec storage cannot alias another worker.
   // Shared handles and process services keep the private exclusion bit.
   need(merge_effects(actual,37)==37,d,"unsupported operation in parallel visitor")
- } else ()
+ }
 }
 
 // A monotone union over call edges handles recursive cycles, forward calls,
@@ -243,50 +190,52 @@ fn check_effects(mut self:Compiler,program:usize)->Unit = {
  for i in 0..arity(program) {
   let d=child(program,i)
   if is_kind(d,KCallback) then { requested=true }
-  else if is_kind(d,KFunction) then {
+  else if is_kind(d,KFunction) {
    connect_calls(child(d,arity(d)-1))
-   if arity(d)==5 then {
+   if arity(d)==5 {
     let row=child(d,3)
     register_effects(row)
     note_number(d,number_of(row))
     requested=true
-   } else ()
-   if writes_slots(d) then note_number(d,merge_effects(number_of(d),32)) else ()
-   if number_of(child(d,0))!=0 then { requested=true } else ()
-  } else ()
+   }
+   if writes_slots(d) { note_number(d,merge_effects(number_of(d),32)) }
+   if number_of(child(d,0))!=0 { requested=true }
+  }
  }
- if requested then {
+ if requested {
   for i in 0..arity(program) {
    let d=child(program,i)
-   if is_kind(d,KFunction) then {
-    if spelling(d,0)=="main" && arity(child(d,1))>0 then note_number(d,merge_effects(number_of(d),5)) else ()
-   } else ()
+   if is_kind(d,KFunction) {
+    if spelling(d,0)=="main" && arity(child(d,1))>0 {
+     note_number(d,merge_effects(number_of(d),5))
+    }
+   }
   }
-  if wasm_mode() then check_wasm(program) else ()
+  if wasm_mode() { check_wasm(program) }
   let mut changed=true
   let mut remaining=arity(program)+1
   while changed && remaining>0 decreases remaining {
    changed=false
    for i in 0..arity(program) {
     let d=child(program,i)
-    if is_kind(d,KFunction) then {
+    if is_kind(d,KFunction) {
      let prev=number_of(d)
      let bits=merge_effects(prev,required_effects(child(d,arity(d)-1)))
-     if prev!=bits then {
+     if prev!=bits {
       changed=true
       note_number(d,bits)
-     } else ()
-    } else ()
+     }
+    }
    }
    remaining=remaining-1
   }
   need(!changed,program,"effect inference did not converge")
   for i in 0..arity(program) {
    let d=child(program,i)
-   if is_kind(d,KFunction) then {
+   if is_kind(d,KFunction) {
     enforce_effects(d)
     check_providers(child(d,arity(d)-1))
-   } else ()
+   }
   }
- } else ()
+ }
 }

@@ -130,6 +130,13 @@ class Probes:
         duplicate = "Ok(x) => print_num(x)"
         bad = replace_once(source, [arm, duplicate]).encode()
         _reject(self.translate(bad), "compile", bad, duplicate.encode(), "duplicate match arm")
+        # Count individual labels even when a single arm covers multiple cases.
+        # A fixed cutoff can otherwise pass every two- and three-case test.
+        prefix = b"type T = A | B | C | D\nfn main()->Unit = "
+        self.execute(prefix + b"match B { B | A | D | C => print_num(1) }", b"1\n")
+        partial = b"match B { B | A | D => () }"
+        _reject(self.translate(prefix + partial), "compile", prefix + partial, partial,
+                "non-exhaustive match")
 
 
 def check_behavior(program, c, cases):

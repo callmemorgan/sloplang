@@ -7,9 +7,9 @@ use apps.json.output.{Output,show,separator,line,scalar}
 use apps.json.strings.{decoded,put_num}
 
 pub fn trimmed(s part:Bytes,left:Bool)->Bytes !{} = {
- if part.len>s.len then { return s } else ()
- if left && starts_with(s,0,part) then { return s[part.len..s.len] } else ()
- if !left && starts_with(s,s.len-part.len,part) then { return s[0..s.len-part.len] } else ()
+ if part.len>s.len { return s }
+ if left && starts_with(s,0,part) { return s[part.len..s.len] }
+ if !left && starts_with(s,s.len-part.len,part) { return s[0..s.len-part.len] }
  s
 }
 
@@ -23,20 +23,20 @@ fn grouped(expr:Bytes)->Bool !{} = {
   i=i+1
   if c==92 && i<expr.len then { i=i+1 }
   else if c==91 then {
-   if i<expr.len && expr[i]==94 then { i=i+1 } else ()
-   if i<expr.len && expr[i]==93 then { i=i+1 } else ()
+   if i<expr.len && expr[i]==94 { i=i+1 }
+   if i<expr.len && expr[i]==93 { i=i+1 }
    while i<expr.len && expr[i]!=93 decreases expr.len-i {
     if starts_with(expr,i,"[:") || starts_with(expr,i,"[.") || starts_with(expr,i,"[=") then {
      let end=find_byte(expr,i+2,93)
-     if end==expr.len then { return false } else ()
+     if end==expr.len { return false }
      i=end+1
     } else { i=i+1 }
    }
   } else if c==40 then { depth=depth+1 }
-  else if c==41 then {
-   if depth==0 then { return false } else ()
+  else if c==41 {
+   if depth==0 { return false }
    depth=depth-1
-  } else ()
+  }
  }
  depth==0
 }
@@ -44,18 +44,18 @@ fn grouped(expr:Bytes)->Bool !{} = {
 // Only constant and command-line patterns reach this operation. Invalid
 // expressions are ordinary filter errors, including errors inside a group.
 pub fn regex_matches(s expr flags:Bytes)->usize = {
- if expr.len>65536 || flags.len>16 then { return 5 } else ()
+ if expr.len>65536 || flags.len>16 { return 5 }
  for i in 0..flags.len {
-  if !contains("gimsx",flags[i]) then { return 5 } else ()
+  if !contains("gimsx",flags[i]) { return 5 }
  }
  let fold=contains(flags,105)
  let pcre=pcre_available()
  let mut source=expr
  if pcre then {
-  if contains(flags,120) then { source=join_bytes("(?x)",source) } else ()
-  if contains(flags,109) then { source=join_bytes("(?s)",source) } else ()
-  if !contains(flags,115) then { source=join_bytes("(?m)",source) } else ()
- } else if contains(flags,120) || contains(flags,109) || contains(flags,115) || !grouped(source) then { return 5 } else ()
+  if contains(flags,120) { source=join_bytes("(?x)",source) }
+  if contains(flags,109) { source=join_bytes("(?s)",source) }
+  if !contains(flags,115) { source=join_bytes("(?m)",source) }
+ } else if contains(flags,120) || contains(flags,109) || contains(flags,115) || !grouped(source) { return 5 }
  let compiled=if pcre then perl_pattern(source,fold) else pattern(source,fold)
  match compiled {
   Ok(p) => if regex_test(p,s) then 1 else 2,
@@ -64,7 +64,7 @@ pub fn regex_matches(s expr flags:Bytes)->usize = {
 }
 
 pub fn explode(j:Json,f:Output,id depth:usize)->usize = {
- if kind(j,id)!=34 then { return 5 } else ()
+ if kind(j,id)!=34 { return 5 }
  let s=decoded(inner(value(j,id)))
  buf_push(f.b,91)
  let mut i=0
@@ -77,18 +77,18 @@ pub fn explode(j:Json,f:Output,id depth:usize)->usize = {
   put_num(f.b,scalar0)
   i=i+width
  }
- if i!=0 then line(f,depth) else ()
+ if i!=0 { line(f,depth) }
  buf_push(f.b,93)
  1
 }
 
 fn consecutive(j:Json,start end:usize,needle:Json)->Bool = {
- if kind(needle,1)!=91 then { return compare_nodes(j,start,needle,1)==1 } else ()
+ if kind(needle,1)!=91 { return compare_nodes(j,start,needle,1)==1 }
  let stop=children_end(needle,1)
  let mut i=start
  let mut k=6
  while k<stop decreases stop-k {
-  if i==end || compare_nodes(j,i,needle,k)!=1 then { return false } else ()
+  if i==end || compare_nodes(j,i,needle,k)!=1 { return false }
   i=children_end(j,i)
   k=children_end(needle,k)
  }
@@ -101,25 +101,25 @@ pub fn find_index(j:Json,f:Output,id depth:usize,text:Bytes)->usize = {
   let s=decoded(inner(value(j,id)))
   let pattern=decoded(inner(text))
   let at=find_bytes(s,0,pattern)
-  if pattern.len!=0 && at<s.len then {
+  if pattern.len!=0 && at<s.len {
    let mut count=0
    for i in 0..at {
-    if s[i]<128 || s[i]>=192 then { count=count+1 } else ()
+    if s[i]<128 || s[i]>=192 { count=count+1 }
    }
    put_num(f.b,count)
    return 1
-  } else ()
+  }
  } else if c==91 then {
   let needle=json(text)
-  if next_json(needle,0)!=text.len then { return 5 } else ()
+  if next_json(needle,0)!=text.len { return 5 }
   let end=children_end(j,id)
   let mut i=id+5
   let mut n=0
   while i<end decreases end-i {
-   if consecutive(j,i,end,needle) then {
+   if consecutive(j,i,end,needle) {
     put_num(f.b,n)
     return 1
-   } else ()
+   }
    n=n+1
    i=children_end(j,i)
   }
@@ -130,33 +130,33 @@ pub fn find_index(j:Json,f:Output,id depth:usize,text:Bytes)->usize = {
 // Mark all paths against the original array indices. Zero is never a real
 // node end. Save every changed end and undo the marks even on a failed path.
 fn omit(j:Json,q:Query,id start stop:usize)->Bool = {
- if id==0 then { return true } else ()
- if start==stop then {
+ if id==0 { return true }
+ if start==stop {
   let end=word_get(j.tape,id+1)
-  if end!=0 then {
+  if end!=0 {
    word_push(j.scratch,id)
    word_push(j.scratch,end)
    word_set(j.tape,id+1,0)
-  } else ()
+  }
   return true
- } else ()
+ }
  let code=word_get(q.code,start)
  let op=code%100
  let key=word_get(q.code,start+2)
  let c=kind(j,id)
  let next=after(q,start)
- if op==4 && (c==123 || c==91) then {
+ if op==4 && (c==123 || c==91) {
   let end=children_end(j,id)
   let mut i=id+5
   while i<end decreases end-i {
-   if !omit(j,q,i,next,stop) then { return false } else ()
+   if !omit(j,q,i,next,stop) { return false }
    i=children_end(j,i)
   }
   return true
- } else ()
- if c==110 && op!=4 then { return true } else ()
- if c==123 && op==1 then { return omit(j,q,field(j,id,map_key(q.names,key)),next,stop) } else ()
- if c==91 && (op==2 || op==3) then { return omit(j,q,item(j,id,key,op==3),next,stop) } else ()
+ }
+ if c==110 && op!=4 { return true }
+ if c==123 && op==1 { return omit(j,q,field(j,id,map_key(q.names,key)),next,stop) }
+ if c==91 && (op==2 || op==3) { return omit(j,q,item(j,id,key,op==3),next,stop) }
  code>=100
 }
 
@@ -166,10 +166,10 @@ pub fn delete_paths(j:Json,q:Query,f:Output,id start stop depth:usize)->usize = 
  let mut ok=true
  while pc<stop decreases stop-pc {
   let next=after(q,pc)
-  if !omit(j,q,id,pc+3,next) then {
+  if !omit(j,q,id,pc+3,next) {
    ok=false
    break
-  } else ()
+  }
   pc=next
  }
  let removed=id!=0 && word_get(j.tape,id+1)==0

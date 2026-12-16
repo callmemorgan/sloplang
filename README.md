@@ -33,7 +33,7 @@ With no file named `missing`, [read_sizes](examples/read_sizes.slop) reports the
 
 A fresh build verifies a [snapshot of the compiler in generated C](bootstrap/snapshot/) and its runtime files, then uses it to build the live Slop sources. `make verify-seed` checks that the seed regenerates both the compiler and the [standard library header](bootstrap/core.h). `make selfhost` uses your installed compiler when possible. To start from a specific compatible binary, run `make check SLOPC=/absolute/path/to/slopc`.
 
-**Upgrading from `5ceb5c2` or a supported older compiler?** Run `make check`. A fixed test detects older features and selects the checked C snapshot when needed. If your compiler predates `for` or `self`, run `make bootstrap` first. See [how the bootstrap works](bootstrap/README.md#self-hosting).
+**Upgrading from `a5b7ab2` or an earlier supported compiler?** Run `make check`. A small test program detects whether the installed compiler needs the checked C snapshot. If your compiler predates `for` or `self`, run `make bootstrap` first. See [how the bootstrap works](bootstrap/README.md#self-hosting).
 
 Compile a program directly with
 
@@ -144,6 +144,33 @@ The [compiler itself](compiler/check.slop) uses this same feature. It defines `t
 
 The compiler also uses [`NodeKind`](compiler/node_kinds.slop) for syntax and [`Type` and `NodeFact`](compiler/types.slop) for checked types and annotations. Adding a new case without updating an exhaustive match makes the compiler reject its own source.
 
+## Compare values and share a match arm
+
+Give a connection a target server, and Slop can compare the current address against it in one expression.
+
+```slop
+type Server = {host:Bytes,port:usize}
+type Link = Ready(Server) | Offline | TimedOut
+
+fn connect(link:Link,target:Server)->Unit = match link {
+  Ready(current) => {
+    if current!=target { print_line("reconnect") }
+  },
+  Offline | TimedOut => print_line("connect")
+}
+
+fn main()->Unit = {
+  let target=Server("local",8080)
+  connect(Ready(target),target)
+  connect(Ready(Server("local",80)),target)
+  connect(Offline,target)
+}
+```
+
+The first call prints nothing. The second prints `reconnect` because the port changed. Both `Offline` and `TimedOut` use the same arm and print `connect`. If the union grows, the compiler still reports a missing case.
+
+The [native language guide](design/card.md#native-compiler) covers the rules for guards, shared arms and value equality. The [token comparisons](benchmarks/README.md#shorter-syntax-and-compact-focus) separate language changes from compiler refactors and the cost of an edit.
+
 ## Reuse a definition with generics
 
 Write a type or function once and reuse it with different concrete types. Slop can infer the type from a call like `identity(42)`, or you can give it explicitly.
@@ -202,10 +229,13 @@ With a current `build/slopc`, the first command prints `count` and the signature
 python3 -m tools.focus count --file examples/overlap.slop
 python3 -m tools.focus count --file examples/overlap.slop --replace 'hits+1' '1+hits'
 python3 -m tools.focus check_call
+python3 -m tools.focus check_op --compact
 python3 -m tools.focus first_line --file examples/first_line.slop --root .
 python3 -m tools.focus show --file examples/reply.slop --callers
 python3 -m tools.focus show --file examples/reply.slop --with-callers
 ```
+
+The `check_op --compact` command shows the full function, direct signatures and the relevant cases or fields of eligible large types. Focus lists how many it omitted. Matches, explicit type lookups and ownership-sensitive record layouts keep their full detail. Drop `--compact` to expand everything. Editing still uses the complete source and the original revision checks.
 
 `--callers` lists `main` for `show`. With `--with-callers`, Focus prints both definitions together and includes shared dependencies once. The `first_line` command shows the public record types the function needs, along with their source file. Caller lookup stays local to the selected file. For an edit, Focus reads imports from disk and checks the whole program with the new body in memory.
 

@@ -593,7 +593,7 @@ fn main()->usize = sum_files(".",0,2,Context(Empty),visit)
             "fn f(x:Result[Unit,A])->Result[usize,A] = { let n = x?\nOk(1) }",
             "fn f(x:Result[usize,A])->Result[usize,A] = { x?\nOk(1) }",
             "type Result = Ok(usize) | Err(A)\nfn f(r:Result)->Result[usize,A] = Ok(r?)",
-            "fn f(x:Result[usize,A])->Bool = x==x",
+            "fn f(x:Result[usize,A],y:Result[usize,B])->Bool = x==y",
         ):
             with self.subTest(bad=bad):
                 self.reject(MAIN + types + bad)
@@ -621,6 +621,9 @@ class NativeResultTests(ResultChecks, unittest.TestCase):
 
 class PythonResultTests(ResultChecks, unittest.TestCase):
     compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+
+    def test_frozen_compiler_predates_result_equality(self):
+        self.reject(MAIN + "type A = {n:usize}\nfn f(x:Result[usize,A])->Bool = x==x")
 
 
 if __name__ == "__main__":

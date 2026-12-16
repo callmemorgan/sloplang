@@ -8,7 +8,7 @@ import tiktoken
 
 
 ENCODINGS = ("o200k_base", "cl100k_base")
-EXTRA = {
+BPE = {
     "mistralai/Mistral-7B-v0.1": (
         "27d67f1b5f57dc0953326b2601d68371d40ea8da",
         "11c08db21487c885d8c792180f0be237f6a261b89a46f128a6a80a3aa4bd1720"),
@@ -23,18 +23,35 @@ EXTRA = {
         "6190a6649d90a7fe35bfed8bff990c3e7aafc3cfa5beea185045f03f0890402b"),
 }
 
+# Use the exported JSON tokenizers as-is, including their whitespace
+# normalization. These are separate controls, not code-generation models.
+UNIGRAM = {
+    "google/mt5-small": (
+        "73fb5dbe4756edadc8fbe8c769b0a109493acf7a",
+        "93c3578052e1605d8332eb961bc08d72e246071974e4cc54aa6991826b802aa5"),
+    "FacebookAI/xlm-roberta-base": (
+        "e73636d4f797dec63c3081bb6ed5c7b0bb3f2089",
+        "a898ea75433890f6610f4e470b8ebeb0c21dce5c8dd61f892eb09eb5919d2e2c"),
+}
+
+
+def tokenizer_options(parser):
+    parser.add_argument("--extended", action="store_true", help="add four pinned BPE tokenizers")
+    parser.add_argument("--unigram", action="store_true", help="add two pinned Unigram tokenizers")
+
 
 def extra_counter(repo):
     try:
         from tokenizers import Tokenizer
     except ImportError:
-        raise SystemExit("For --extended, install tokenizers==0.22.2 in the benchmark environment.")
-    revision, checksum = EXTRA[repo]
+        raise SystemExit("For --extended or --unigram, install tokenizers==0.22.2 in the benchmark environment.")
+    revision, checksum = (UNIGRAM if repo in UNIGRAM else BPE)[repo]
     path = Path(__file__).resolve().parents[1] / "build/tokenizers" / (checksum + ".json")
     if path.exists():
         data = path.read_bytes()
     else:
-        with urlopen(f"https://huggingface.co/{repo}/resolve/{revision}/tokenizer.json", timeout=30) as f:
+        filename = "onnx/tokenizer.json" if repo == "google/mt5-small" else "tokenizer.json"
+        with urlopen(f"https://huggingface.co/{repo}/resolve/{revision}/{filename}", timeout=30) as f:
             data = f.read()
     if sha256(data).hexdigest() != checksum:
         raise ValueError(f"wrong tokenizer checksum for {repo}")
@@ -45,12 +62,13 @@ def extra_counter(repo):
     return lambda text: len(tokenizer.encode(text, add_special_tokens=False).ids)
 
 
-def counters(extended=False):
+def counters(extended=False, *, unigram=False):
     result = {}
     for name in ENCODINGS:
         encode = tiktoken.get_encoding(name).encode_ordinary
         result[name] = lambda text, encode=encode: len(encode(text))
-    if extended:
-        for repo in EXTRA:
-            result[repo.split("/")[1]] = extra_counter(repo)
+    for enabled, models in ((extended, BPE), (unigram, UNIGRAM)):
+        if enabled:
+            for repo in models:
+                result[repo.split("/")[1]] = extra_counter(repo)
     return result

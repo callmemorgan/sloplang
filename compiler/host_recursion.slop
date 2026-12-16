@@ -25,10 +25,10 @@ fn finish_order(graph:CallEdges,seen stack order:Words,start:usize)->Unit = {
   else {
    word_set(graph.heads,v,word_get(graph.links,edge))
    let w=word_get(graph.targets,edge)
-   if word_get(seen,w)==0 then {
+   if word_get(seen,w)==0 {
     word_set(seen,w,1)
     word_push(stack,w)
-   } else ()
+   }
   }
  }
 }
@@ -41,44 +41,44 @@ fn recursive_functions(in self:Compiler,file:usize)->Words = {
  let guarded=words(n)
  for i in 1..n {
   let d=child(file,i-1)
-  if is_kind(d,KFunction) then word_set(indices,d,i) else ()
+  if is_kind(d,KFunction) { word_set(indices,d,i) }
  }
  for i in 1..n {
   let d=child(file,i-1)
-  if is_kind(d,KFunction) then {
+  if is_kind(d,KFunction) {
    // Each function owns a contiguous interval of postorder nodes.
    for j in signature_end(d)+1..d {
-    if is_kind(j,KCall) then {
+    if is_kind(j,KCall) {
      let target=number_of(child(j,0))
-     if target!=0 then {
+     if target!=0 {
       let next=word_get(indices,target)
       if next==i || is_kind(target,KCallback) then word_set(guarded,i,1)
-      else if next!=0 then {
+      else if next!=0 {
        add_edge(graph,i,next)
        add_edge(reverse,next,i)
-      } else ()
-     } else ()
-    } else ()
+      }
+     }
+    }
    }
-  } else ()
+  }
  }
  let seen=words(n)
  let stack=words(0)
  let order=words(0)
  for i in 1..n {
-  if word_get(seen,i)==0 then finish_order(graph,seen,stack,order,i) else ()
+  if word_get(seen,i)==0 { finish_order(graph,seen,stack,order,i) }
  }
  let marked=words(n)
  let component=words(0)
  while word_len(order)>0 decreases word_len(order) {
   let id=word_pop(order)
-  if word_get(marked,id)==0 then {
+  if word_get(marked,id)==0 {
    word_truncate(component,0)
    finish_order(reverse,marked,stack,component,id)
-   if word_len(component)>1 then {
+   if word_len(component)>1 {
     for i in 0..word_len(component) { word_set(guarded,word_get(component,i),1) }
-   } else ()
-  } else ()
+   }
+  }
  }
  guarded
 }
@@ -92,21 +92,21 @@ fn recursion_wrapper(mut self:Compiler,id:usize)->Unit = {
   write("SL_LOCAL ")
   write_type(result)
   render(id,if i==0 then " slop_body_$0(" else " sl_$0(")
-  if arity(params)==0 then write("void") else ()
+  if arity(params)==0 { write("void") }
   forward_args(params,true)
   write(if i==0 then ");\n" else ") {\n")
  }
  write("slop_stack_enter(\"recursion limit exceeded in ")
  write(original(child(id,0)))
  write("\");\n")
- if !same_type(result,TUnit) then {
+ if result!=TUnit {
   write_type(result)
   write(" value = ")
- } else ()
+ }
  render(id,"slop_body_$0(")
  forward_args(params,false)
  write(");\nslop_stack_leave();\n")
- if !same_type(result,TUnit) then write("return value;\n") else ()
+ if result!=TUnit { write("return value;\n") }
  write("}\n")
 }
 
@@ -114,11 +114,11 @@ fn forward_args(mut self:Compiler,params:usize,declare_types:Bool)->Unit = {
  for i in 0..arity(params) {
   let group=child(params,i)
   for j in 0..arity(group)-1 {
-   if i!=0 || j!=0 then write(", ") else ()
-   if declare_types then {
+   if i!=0 || j!=0 { write(", ") }
+   if declare_types {
     write_type(param_type(group))
     write(if is_kind(group,KExclusive) then " *" else " ")
-   } else ()
+   }
    write("v_")
    write(spelling(group,j))
   }
@@ -130,15 +130,15 @@ fn emit_guards(mut self:Compiler,file:usize)->Unit = {
  let mut header=false
  for i in 0..arity(file) {
   let d=child(file,i)
-  if is_kind(d,KFunction) then {
+  if is_kind(d,KFunction) {
    if word_get(guarded,i+1)==0 then render(d,"#define slop_body_$0 sl_$0\n")
    else {
-    if !header then {
+    if !header {
      write("#include \"recursion.h\"\n")
      header=true
-    } else ()
+    }
     recursion_wrapper(d)
    }
-  } else ()
+  }
  }
 }

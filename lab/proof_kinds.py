@@ -10,7 +10,7 @@ EVENTS = (
     "tags", "variant", "callback", "callback_args", "effects", "generics", "generic", "type_apply",
     "where", "requires", "ensures", "decreases", "invariant", "block", "bind", "mutable", "typed_bind",
     "typed_mutable", "assign", "store", "return", "break", "continue", "scratch", "range_loop", "loop",
-    "branch", "match", "arm", "lambda", "unit", "number", "real", "string", "yes", "no", "variable",
+    "branch", "match", "arm", "alternatives", "lambda", "unit", "number", "real", "string", "yes", "no", "variable",
     "borrow_mut", "index", "slice", "field", "length", "project", "slot_index", "call", "method", "try",
     "negate", "minus", "add", "sub", "both", "either", "binary", "compare",
 )
@@ -25,7 +25,7 @@ KINDS = {variant(name): name for name in EVENTS} | {"KInvalid": ""}
 
 
 def kind_is(k, name):
-    return ("call", "same_kind", k, var(variant(name)))
+    return ("compare", k, "==", var(variant(name)))
 
 
 def node_is(n, name):
@@ -33,7 +33,12 @@ def node_is(n, name):
 
 
 def type_is(t, name):
-    return ("call", "same_type", t, var(name))
+    return ("compare", t, "==", var(name))
+
+
+def equality(name, ty):
+    return ("function", name, ("params", ("values", "a", "b", ty)), "Bool",
+            ("compare", var("a"), "==", var("b")))
 
 
 def check_union(program, name, variants):
@@ -44,18 +49,25 @@ def check_union(program, name, variants):
 
 
 def cases(tree, function, subject, variants):
-    """Require the exact subject and one arm per variant, retaining each payload variable."""
+    """Require exact coverage and retain each payload binding and its body."""
     if tree[:2] != ("match", subject):
         raise ValueError(f"review dispatch in {function}")
     result = {}
     for arm in tree[2:]:
         match arm:
-            case ("arm", name, *args, body) if name in variants and name not in result:
-                if len(args) != (1 if variants[name] else 0):
-                    raise ValueError(f"review {name} payload in {function}")
-                result[name] = (var(args[0]) if args else None, body)
+            case ("arm", ("alternatives", first, second, *rest), body):
+                names, args = (first, second, *rest), ()
+            case ("arm", str(name), *args, body):
+                names = (name,)
             case _:
                 raise ValueError(f"review match arm in {function}")
+        for name in names:
+            if not isinstance(name, str) or name not in variants or name in result:
+                raise ValueError(f"review match arm in {function}")
+            # Shared labels have no payload binding. They must all be nullary.
+            if len(args) != (1 if variants[name] else 0) or (args and not isinstance(args[0], str)):
+                raise ValueError(f"review {name} payload in {function}")
+            result[name] = (var(args[0]) if args else None, body)
     if result.keys() != variants.keys():
         raise ValueError(f"incomplete match in {function}")
     return result
@@ -110,6 +122,16 @@ def check_decoder(tree, function, argument, names, default, special):
 
 
 def check_kinds(program, functions, records):
+    # Swapping equal-typed arguments leaves both the function body and
+    # every call well typed, but can change the selected child or tag.
+    for function, names in (
+        ("store_node", "start end count"), ("append_node", "start end count"),
+        ("child", "n i"), ("spelling", "id index"), ("child_type", "d i"),
+        ("member_type", "d i"), ("variant_name", "d i"), ("arm_label", "pattern i"),
+        ("match_cases", "id d"), ("digits", "n base width"),
+    ):
+        if functions[function][2][-1] != ("values", *names.split(), "usize"):
+            raise ValueError(f"review index parameter order in {function}")
     check_union(program, "NodeKind", dict.fromkeys(KINDS))
     events = {kind: name for kind, name in KINDS.items() if name}
     check_decoder(functions["parse_kind"][-1], "parse_kind", "name", events, var("KInvalid"), {})
@@ -117,9 +139,8 @@ def check_kinds(program, functions, records):
     if {kind: literal(body) for kind, body in names.items()} != KINDS:
         raise ValueError("review NodeKind spellings")
 
-    check_codes("NodeKind", kind_cases(functions["kind_code"][-1], "kind_code").values())
-    a, b, n, k = map(var, ("a", "b", "n", "k"))
-    if (functions["same_kind"][-1] != ("compare", ("call", "kind_code", a), "==", ("call", "kind_code", b))
+    n, k = map(var, ("n", "k"))
+    if (functions["same_kind"] != equality("same_kind", "NodeKind")
             or functions["is_kind"][-1] != ("call", "same_kind", ("call", "node_kind", n), k)):
         raise ValueError("review NodeKind equality")
 
@@ -165,6 +186,137 @@ def string(text):
     return ("string", f'"{text}"')
 
 
+def check_match_labels(functions):
+    """Follow each case number from its declaration to the shared C body."""
+    node, arm, pattern, label = map(var, ("id", "arm", "pattern", "label"))
+    d, i, j, table, name, index = map(var, ("d", "i", "j", "cases", "name", "index"))
+    zero, one = ("number", "0"), ("number", "1")
+    shared = node_is(pattern, "alternatives")
+    if (functions["label_count"][-1] != ("branch", shared, ("call", "arity", pattern), one)
+            or functions["arm_label"][-1] != ("branch", shared, ("call", "child", pattern, i), pattern)
+            or functions["arm_name"][-1] != (
+                "branch", node_is(d, "type_apply"), ("call", "original", label), ("call", "text", label))
+            or functions["match_cases"][-1] != (
+                "block", ("bind", "cases", ("call", "word_map")),
+                ("range_loop", "i", one, ("call", "arity", d),
+                 ("call", "map_put", table, ("call", "variant_name", d, i), i)), table)
+            or functions["claim_case"][-1] != (
+                "block", ("bind", "index", ("call", "map_get", table, name)),
+                ("call", "map_put", table, name, zero), index)):
+        raise ValueError("review match label lookup")
+
+    # The checker records an index on each NAME. Emission must use that
+    # same leaf for every label and evaluate the final child as the body.
+    loop = ("range_loop", "i", one, ("call", "arity", node),
+            ("bind", "arm", ("call", "child", node, i)), ("bind", "pattern", ("call", "child", arm, zero)))
+    count = ("call", "label_count", pattern)
+    leaf = ("call", "arm_label", pattern, j)
+    body = ("call", "child", arm, ("sub", ("call", "arity", arm), one))
+    match functions["check_match"][-1]:
+        case ("block", value, _, ("bind", "d", decl), _, source, _,
+              (*head, ("bind", "count", size), _, _, labels, check, _), _) if (
+                value == ("bind", "value", ("call", "child", node, zero))
+                and decl == ("call", "sum_id", ("call", "inferred_type", var("value")))
+                and source == ("bind", "cases", ("call", "match_cases", node, d))
+                and tuple(head) == loop and size == count and check == ("call", "check_body", body, var("result"))):
+            pass
+        case _:
+            raise ValueError("review checked match subject or traversal")
+    match labels:
+        case ("range_loop", "j", ("number", "0"), ("variable", "count"), target, spelling, claim,
+              ("branch", invalid, ("block", ("call", "error_at", _, _))), note, payload,
+              ("branch", many, ("call", "need", empty, where, _), _)) if (
+                target == ("bind", "label", leaf)
+                and spelling == ("bind", "name", ("call", "arm_name", d, label))
+                and claim == ("bind", "index", ("call", "claim_case", table, name))
+                and invalid == ("compare", index, "==", zero) and note == ("call", "note_number", label, index)
+                and payload == ("bind", "payload", ("call", "member_type", d, index))
+                and many == ("compare", var("count"), ">", one)
+                and empty == type_is(var("payload"), "TUnit") and where == label):
+            pass
+        case _:
+            raise ValueError("review match label annotation")
+    cases = ("range_loop", "j", zero, count, ("call", "write", string("case ")),
+             ("call", "digits", ("call", "number_of", leaf), ("number", "10"), one), ("call", "write", string(": ")))
+    match functions["emit_match"][-1]:
+        case ("block", _, _, _, _, _, switch, (*head, emitted, _, _, ("branch", binds, _), emit, _, _, _), _) if (
+                switch == ("call", "render", node, string(r" $i = $0;\nswitch ($i.tag) {\n"))
+                and tuple(head) == loop and emitted == cases
+                and binds == ("compare", ("call", "arity", arm), "==", ("number", "3"))
+                and emit == ("call", "function_body", body, var("result"))):
+            return
+    raise ValueError("review match label emission")
+
+
+def check_union_equality(functions):
+    """NodeKind and Type use the tag and, for keyed types, active Bytes only."""
+    d, i, t, field, record, direct, path, name = map(var, ("d", "i", "t", "field", "record", "direct", "path", "name"))
+    zero, one = ("number", "0"), ("number", "1")
+    item = ("call", "child", d, i)
+    applied = node_is(d, "type_apply")
+
+    def choice(test, yes, no):
+        return ("branch", test, string(yes), string(no))
+
+    def write(value):
+        return ("call", "write", string(value) if isinstance(value, str) else value)
+
+    # A nullary variant has one child. Every Type payload is Bytes. The
+    # constructor and comparator must number the same variants from one.
+    member = ("branch", ("compare", ("call", "arity", item), "==", one),
+              var("TUnit"), ("call", "child_type", item, one))
+    if (functions["member_type"][-1] != ("branch", applied, ("call", "child_type", d, i), member)
+            or functions["variant_name"][-1] != (
+                "branch", applied, choice(("compare", i, "==", one), "Ok", "Err"), ("call", "spelling", item, zero))):
+        raise ValueError("review union payload lookup")
+    # Constructors, case labels and comparators all write their tags in
+    # decimal. A changed digit alphabet could collapse distinct ordinals.
+    n, base, width = map(var, ("n", "base", "width"))
+    padded = ("compare", width, ">", one)
+    recurse = ("call", "digits", ("call", "div", n, base), base, ("branch", padded, ("sub", width, one), one))
+    if functions["digits"][-1] != (
+            "block", ("branch", ("either", padded, ("compare", n, ">=", base)), ("block", recurse)),
+            ("bind", "alphabet", string("0123456789")), ("bind", "i", ("call", "rem", n, base)),
+            write(("slice", "alphabet", i, ("add", i, one)))):
+        raise ValueError("review decimal tag emission")
+    digits = ("call", "digits", i, ("number", "10"), one)
+    constructors = functions["emit_sum"][-1][-1]
+    skip = ("either", var("applied"), ("compare", ("call", "template_of", d), "!=", zero))
+    if (functions["emit_sum"][-1][:2] != ("block", ("bind", "applied", applied))
+            or constructors[:6] != (
+                "range_loop", "i", one, ("branch", skip, one, ("call", "arity", d)), ("bind", "v", item),
+                ("bind", "payload", ("compare", ("call", "arity", var("v")), "==", ("number", "2"))))
+            or constructors[-4:] != (
+                write("){.tag="), digits,
+                ("branch", var("payload"), ("block", ("call", "render", var("v"), string(",.data.p_$0=x")))),
+                write(r"}; }\n"))):
+        raise ValueError("review union constructor tags")
+
+    # Pin the template itself. A same-tag default is valid for nullary
+    # variants only. Each nonempty variant must return its own comparison.
+    payload = (
+        "block",
+        ("branch", record, write(choice(("compare", i, "==", one), "return ", " && ")),
+         ("block", write("case "), digits, write(": return "))),
+        ("bind", "path", choice(record, ".f_", ".data.p_")),
+        ("bind", "name", ("call", "variant_name", d, i)),
+        ("bind", "direct", ("both", ("call", "scalar", field), ("compare", field, "!=", var("TBytes")))),
+        ("branch", type_is(field, "TBytes"), write("equal("),
+         ("branch", ("negate", direct), ("block", write("eq_"), write(("call", "type_key", field)), write("(")))),
+        write("a"), write(path), write(name), write(choice(direct, "==b", ", b")), write(path), write(name),
+        ("branch", ("negate", direct), ("block", write(")"))),
+        ("branch", ("negate", record), ("block", write(r";\n"))),
+    )
+    if functions["emit_equality"][-1] != (
+            "block", ("bind", "record", node_is(d, "record")), write("SL_LOCAL bool eq_"),
+            write(("call", "type_key", t)), write("("), ("call", "write_type", t), write(" a, "), ("call", "write_type", t),
+            write(choice(record, r" b) {\n", r" b) {\nif (a.tag != b.tag) return false;\nswitch (a.tag) {\n")),
+            ("range_loop", "i", one, ("call", "arity", d), ("bind", "field", ("call", "member_type", d, i)),
+             ("branch", ("compare", field, "!=", var("TUnit")), payload)),
+            write(choice(record, r";\n}\n", r"default: return true;\n}}\n"))):
+        raise ValueError("review structural equality emitter")
+
+
 def check_types(program, functions, records):
     variants = dict.fromkeys(TYPES) | dict.fromkeys(KEYED, "Bytes")
     check_union(program, "Type", variants)
@@ -185,8 +337,7 @@ def check_types(program, functions, records):
     if (functions["type_key"][-1] != ("project", info, "key")
             or functions["c_type"][-1] != ("project", info, "native")
             or functions["same_form"][-1] != ("compare", ("call", "type_code", a), "==", ("call", "type_code", b))
-            or functions["same_type"][-1] != (
-                "both", ("call", "same_form", a, b), ("compare", ("call", "type_key", a), "==", ("call", "type_key", b)))):
+            or functions["same_type"] != equality("same_type", "Type")):
         raise ValueError("review type projections or equality")
 
     names = {tag: spelling for tag, (spelling, _) in TYPES.items() if spelling}
@@ -210,6 +361,8 @@ def check_types(program, functions, records):
             raise ValueError(f"review {fn} type test")
     if functions["view_type"][-1] != ("either", type_is(t, "TByteView"), ("call", "vector_view", t)):
         raise ValueError("review view_type test")
+    check_union_equality(functions)
+    check_match_labels(functions)
 
 
 def check_facts(program, functions):

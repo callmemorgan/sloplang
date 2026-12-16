@@ -34,6 +34,24 @@ class RepairFixture(unittest.TestCase):
 
 
 class ReplayTests(RepairFixture):
+    def test_compact_preserves_defect_and_answer_in_every_prompt(self):
+        short = list(repairs.tasks(self.program, "v2", compact=True))
+        shortened = set()
+        for before, after in zip(self.v2, short, strict=True):
+            key, name, mode, prompt, broken, answer = after
+            with self.subTest(key=key):
+                self.assertEqual(before[:3] + before[4:], (key, name, mode, broken, answer))
+                self.assertIn(broken, prompt)
+                if prompt != before[3]:
+                    self.assertIn(mode, ("focus", "patch"))
+                    self.assertIn("cases omitted", prompt)
+                    self.assertLess(len(prompt), len(before[3]))
+                    shortened.add(mode)
+        self.assertEqual(shortened, {"focus", "patch"})
+        self.answers(short)
+        passed, output = self.replay(suite="v2", compact=True)
+        self.assertTrue(passed, output)
+
     def test_original_answer_set_stays_the_default(self):
         v1 = list(repairs.tasks(self.program))
         self.assertEqual(len(v1), 15)
@@ -121,7 +139,7 @@ class BehaviorTests(RepairFixture):
             ("check_call", "same_type(expected,read_type(receiver))", 'same_type(expected,TParserIn) || same_type(expected,TCompilerIn)',
              "receiver type mismatch' with exit 1, got exit 0"),
             ("quoted_text", "s[i]==63", "(s[i]>=62 && s[i]<=63)", "unchanged punctuation"),
-            ("check_match", "arity(id)==arity(d)", "arity(id)>=4", "non-exhaustive match"),
+            ("check_match", "covered!=arity(d)", "covered<4", "non-exhaustive match"),
         ]:
             with self.subTest(name=name, after=after):
                 body = replace_once(self.program.body(name), [before, after])

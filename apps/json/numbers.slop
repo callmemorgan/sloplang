@@ -9,20 +9,20 @@ fn digits(s:Bytes,start:usize)->usize = {
 // Reject missing digits and leading zeroes before comparing or printing.
 pub fn number_end(s:Bytes,start:usize)->usize = {
  let mut i=if s[start]==45 then start+1 else start
- if i==s.len || s[i]<48 || s[i]>57 then { return 0 } else ()
+ if i==s.len || s[i]<48 || s[i]>57 { return 0 }
  i=if s[i]==48 then i+1 else digits(s,i+1)
- if i<s.len && s[i]==46 then {
+ if i<s.len && s[i]==46 {
   let first=i+1
   i=digits(s,first)
-  if i==first then { return 0 } else ()
- } else ()
- if i<s.len && (s[i]==69 || s[i]==101) then {
+  if i==first { return 0 }
+ }
+ if i<s.len && (s[i]==69 || s[i]==101) {
   i=i+1
-  if i<s.len && (s[i]==43 || s[i]==45) then { i=i+1 } else ()
+  if i<s.len && (s[i]==43 || s[i]==45) { i=i+1 }
   let first=i
   i=digits(s,i)
-  if i==first || i-first>9 then { return 0 } else ()
- } else ()
+  if i==first || i-first>9 { return 0 }
+ }
  if i-start>1000000 then 0 else i
 }
 
@@ -40,15 +40,15 @@ fn decimal(s:Bytes)->Decimal = {
  let mut first=0
  while first+1<count decreases count-first {
   let k=base+first
-  if s[if k>=dot then k+1 else k]!=48 then { break } else ()
+  if s[if k>=dot then k+1 else k]!=48 { break }
   first=first+1
  }
  let mut power=1100000000+dot-base-first-1
- if e<s.len then {
+ if e<s.len {
   let i=if s[e+1]==43 || s[e+1]==45 then e+2 else e+1
   let exp=parse_num(s[i..s.len])
   power=if s[e+1]==45 then power-exp else power+exp
- } else ()
+ }
  Decimal(s,neg,base+first,dot,count-first,power)
 }
 
@@ -59,26 +59,26 @@ fn digit(d:Decimal,n:usize)->u8 = {
 }
 
 fn magnitude(a b:Decimal)->usize = {
- if digit(a,0)==48 then { return if digit(b,0)==48 then 1 else 0 } else ()
- if digit(b,0)==48 then { return 2 } else ()
- if a.power!=b.power then { return if a.power>b.power then 2 else 0 } else ()
+ if digit(a,0)==48 { return if digit(b,0)==48 then 1 else 0 }
+ if digit(b,0)==48 { return 2 }
+ if a.power!=b.power { return if a.power>b.power then 2 else 0 }
  for i in 0..(if a.n>b.n then a.n else b.n) {
   let x=digit(a,i)
   let y=digit(b,i)
-  if x!=y then { return if x>y then 2 else 0 } else ()
+  if x!=y { return if x>y then 2 else 0 }
  }
  1
 }
 
 pub fn compare_numbers(x y:Bytes)->usize = {
- if x[0]!=45 && y[0]!=45 && find_any(x,0,"eE.")==x.len && find_any(y,0,"eE.")==y.len then {
+ if x[0]!=45 && y[0]!=45 && find_any(x,0,"eE.")==x.len && find_any(y,0,"eE.")==y.len {
   return if x.len==y.len then compare_bytes(x,y) else if x.len<y.len then 0 else 2
- } else ()
+ }
  let a=decimal(x)
  let b=decimal(y)
- if a.negative!=b.negative then {
+ if a.negative!=b.negative {
   return if digit(a,0)==48 && digit(b,0)==48 then 1 else if a.negative then 0 else 2
- } else ()
+ }
  let result=magnitude(a,b)
  if a.negative then 2-result else result
 }
@@ -87,21 +87,21 @@ pub fn put_number(b:Buffer,s:Bytes)->Unit = {
  if find_any(s,0,"eE")==s.len && !starts_with(s,0,"0.000000") && !starts_with(s,0,"-0.000000") then buf_append(b,s)
  else {
   let d=decimal(s)
-  if d.negative then buf_push(b,45) else ()
+  if d.negative { buf_push(b,45) }
   let bias=1100000000
   if d.power+1>bias+d.n || d.power<bias-6 then {
    buf_push(b,digit(d,0))
-   if d.n>1 then buf_push(b,46) else ()
+   if d.n>1 { buf_push(b,46) }
    for i in 1..d.n { buf_push(b,digit(d,i)) }
    buf_append(b,if d.power>=bias then "E+" else "E-")
    put_num(b,if d.power>=bias then d.power-bias else bias-d.power)
   } else {
-   if d.power<bias then {
+   if d.power<bias {
     buf_append(b,"0.")
     for i in 1..bias-d.power { buf_push(b,48) }
-   } else ()
+   }
    for i in 0..d.n {
-    if bias+i==d.power+1 && d.power>=bias then buf_push(b,46) else ()
+    if bias+i==d.power+1 && d.power>=bias { buf_push(b,46) }
     buf_push(b,digit(d,i))
    }
   }

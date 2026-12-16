@@ -2,23 +2,23 @@
 // exits against the enclosing function and loop, independent of arm types.
 fn locate_exits(mut self:Compiler,id loop_id fn_id:usize)->Unit = {
  let k=node_kind(id)
- if same_kind(k,KBreak) || same_kind(k,KContinue) then {
+ if k==KBreak || k==KContinue then {
   need(!compiler_mode(),id,"loop jumps are unavailable in compiler mode")
   need(loop_id!=0,id,"jump outside loop")
   note_number(id,loop_id)
   let flags=number_of(loop_id)
-  let bit=if same_kind(k,KBreak) then 1 else 2
-  if rem(div(flags,bit),2)==0 then note_number(loop_id,flags+bit) else ()
+  let bit=if k==KBreak then 1 else 2
+  if rem(div(flags,bit),2)==0 { note_number(loop_id,flags+bit) }
  } else {
-  if same_kind(k,KTry) then {
+  if k==KTry then {
    need(!compiler_mode(),id,"? is unavailable in compiler mode")
    note_number(id,fn_id)
-  } else if same_kind(k,KReturn) then {
+  } else if k==KReturn {
    need(!compiler_mode(),id,"early return is unavailable in compiler mode")
    annotate(id,child_type(fn_id,2))
-  } else ()
-  if same_kind(k,KRangeLoop) then mark_successors(id) else ()
-  let nested=if same_kind(k,KRangeLoop) || same_kind(k,KLoop) then id else loop_id
+  }
+  if k==KRangeLoop { mark_successors(id) }
+  let nested=if k==KRangeLoop || k==KLoop then id else loop_id
   for i in 0..arity(id) { locate_exits(child(id,i),nested,fn_id) }
  }
 }
@@ -36,7 +36,7 @@ fn emit_loop(mut self:Compiler,id:usize,range:Bool)->Unit = {
  }
  else render(id,"while $? {\nsize_t before = $1;\n$*")
  let flags=number_of(id)
- if flags>=2 then render(id,"next_$i: ;\n") else ()
+ if flags>=2 { render(id,"next_$i: ;\n") }
  if range then write("}}\n")
  else if needs_steps(child(id,1)) then {
   write("{\n")
@@ -44,5 +44,5 @@ fn emit_loop(mut self:Compiler,id:usize,range:Bool)->Unit = {
   render(id,"require($1 < before, \"loop measure did not decrease\");\n}\n}\n")
  }
  else render(id,"require($1 < before, \"loop measure did not decrease\");\n}\n")
- if rem(flags,2)==1 then render(id,"done_$i: ;\n") else ()
+ if rem(flags,2)==1 { render(id,"done_$i: ;\n") }
 }

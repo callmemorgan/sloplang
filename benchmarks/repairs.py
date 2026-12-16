@@ -8,7 +8,7 @@ from pathlib import Path
 
 from tools.focus import Program, native, replace_once
 from .edits import examples
-from .encodings import counters
+from .encodings import counters, tokenizer_options
 
 
 PROMPT = """Repair the single bug in function {name} in the Slop compiler. {reason}
@@ -42,9 +42,10 @@ CASES = (
 
 
 MATCH_CASE = (
-    "check_match", "arity(id)==arity(d)", "arity(id)<=arity(d)",
+    "check_match", "covered!=arity(d)", "covered>arity(d)",
     "A match missing a variant compiles. Require every variant exactly once. "
-    "Child zero is the subject in a match and the type name in a union declaration.",
+    "The count includes the subject and every label, even when several share the same body. "
+    "The declaration has one child for the type name and one per variant.",
 )
 SUITES = {"v1": CASES, "v2": (*CASES, MATCH_CASE)}
 
@@ -57,20 +58,20 @@ class Score:
     passed: bool
 
 
-def tasks(program, suite="v1"):
+def tasks(program, suite="v1", *, compact=False):
     files = {name: text for name, _, text in examples(program)}
     for i, (name, original, broken, reason) in enumerate(SUITES[suite]):
         body = program.body(name)
         replacement = replace_once(body, [original, broken])
         for mode in ("file", "focus", "patch"):
-            text = files[name] if mode == "file" else program.context(name)
+            text = files[name] if mode == "file" else program.context(name, compact=compact)
             prompt = PROMPT.format(name=name, reason=reason, instruction=PATCH if mode == "patch" else BODY,
                                    context=replace_once(text, [body, replacement]))
             solution = json.dumps([broken, original], separators=(",", ":")) if mode == "patch" else body
             yield f"{i}-{mode}", name, mode, prompt, replacement, solution + "\n"
 
 
-def run(prompts=None, answers=None, extended=False, *, suite="v1", behavior=False):
+def run(prompts=None, answers=None, extended=False, *, suite="v1", behavior=False, compact=False, unigram=False):
     program = Program.load()
     if prompts is not None:
         prompts.mkdir()
@@ -82,7 +83,7 @@ def run(prompts=None, answers=None, extended=False, *, suite="v1", behavior=Fals
         # Every distinct translation must pass the entire selected suite.
         verdicts = {}
     pairs = {"file": [], "focus": [], "patch": []}
-    for key, name, mode, prompt, broken, solution in tasks(program, suite):
+    for key, name, mode, prompt, broken, solution in tasks(program, suite, compact=compact):
         if prompts is not None:
             (prompts / f"{key}.txt").write_bytes(prompt.encode())
         answer = solution if answers is None else (answers / f"{key}.answer").read_bytes().decode()
@@ -109,9 +110,11 @@ def run(prompts=None, answers=None, extended=False, *, suite="v1", behavior=Fals
             print(f"{key} ({name}) failed to reproduce the reference C")
         pairs[mode].append(Score(prompt, answer, matched, passed))
     print("Saved answers" if answers else "Reference answers (no models run)")
+    if compact:
+        print("Compact Focus contexts for focus and patch answers")
     if behavior:
         print(f"Behavior {suite}: {len(probes)} probes, distinct compiler builds: {len(verdicts)}")
-    for encoding, count in counters(extended).items():
+    for encoding, count in counters(extended, unigram=unigram).items():
         for mode, rows in pairs.items():
             inputs = sum(count(row.prompt) for row in rows)
             outputs = sum(count(row.answer) for row in rows)
@@ -130,10 +133,12 @@ if __name__ == "__main__":
     parser.add_argument("--suite", choices=SUITES, default="v1", help="v2 adds match coverage to the five v1 cases")
     parser.add_argument("--behavior", action="store_true",
                         help="compile and execute trusted repairs as native code, scoring behavior instead of C identity")
-    parser.add_argument("--extended", action="store_true", help="also use four pinned external tokenizers")
+    tokenizer_options(parser)
+    parser.add_argument("--compact", action="store_true", help="use compact Focus for the two focused prompt formats")
     args = parser.parse_args()
     try:
         raise SystemExit(0 if run(args.prompts, args.answers, args.extended,
-                                 suite=args.suite, behavior=args.behavior) else 1)
+                                 suite=args.suite, behavior=args.behavior,
+                                 compact=args.compact, unigram=args.unigram) else 1)
     except (OSError, ValueError) as error:
         parser.error(str(error))

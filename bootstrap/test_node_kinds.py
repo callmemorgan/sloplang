@@ -26,7 +26,7 @@ class NodeKindTests(unittest.TestCase):
 
     def test_kinds_are_distinct_and_round_trip(self):
         # Run the real Slop helpers without depending on C tag numbers or layout.
-        source = self.program.group_context(("parse_kind", "kind_name", "same_kind", "kind_code"))
+        source = self.program.group_context(("parse_kind", "kind_name", "same_kind"))
         source += "fn main()->usize = {\n let mut kinds=Vec[NodeKind]()\n"
         source += "".join(f" kinds.push({k})\n" for k in self.kinds)
         source += """
@@ -68,26 +68,36 @@ class NodeKindTests(unittest.TestCase):
 
     def test_missing_kind_is_rejected_in_each_dispatch(self):
         source = self.program.data
-        for name in ("kind_code", "kind_name", "check_as", "write_expr"):
+        for name in ("kind_name", "check_as", "write_expr"):
             with self.subTest(function=name):
                 fn = self.program.functions[name]
                 for node, _ in scoped_nodes(fn, source):
                     if node.kind == "match":
                         arms = node.children[1:]
-                        labels = [arm.children[0].text(source) for arm in arms]
-                        if "KCall" in labels:
+                        patterns = [arm.children[0] for arm in arms]
+                        if any(p.text(source) == "KCall" for p in patterns):
                             break
                 else:
                     self.fail(f"{name} has no NodeKind match")
+                labels = [label.text(source) for p in patterns
+                          for label in (p.children if p.kind == "alternatives" else (p,))]
                 self.assertCountEqual(labels, self.kinds)
                 # Remove an arm and its separator using parser offsets.
-                i = labels.index("KCall")
+                i = next(i for i, p in enumerate(patterns) if p.text(source) == "KCall")
                 start, end = (arms[i - 1].end, arms[i].end) if i else (arms[0].start, arms[1].start)
                 with self.assertRaises(Diagnostic) as error:
                     native(SLOPC, source[:start] + source[end:], "--compiler")
                 issue = error.exception.fields
                 self.assertEqual(issue["code"], "missing_case", issue)
                 self.assertEqual(issue["missing"], "KCall")
+                if name != "kind_name":
+                    group = next(p for p in patterns if p.kind == "alternatives")
+                    first, second = group.children[:2]
+                    with self.assertRaises(Diagnostic) as error:
+                        native(SLOPC, source[:first.start] + source[second.start:], "--compiler")
+                    issue = error.exception.fields
+                    self.assertEqual(issue["code"], "missing_case", issue)
+                    self.assertEqual(issue["missing"], first.text(source))
 
     def test_unknown_parser_event_reports_the_identifier_span(self):
         # Simulate a parser that emits an event the tree builder does not know.

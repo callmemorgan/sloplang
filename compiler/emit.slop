@@ -11,9 +11,9 @@ fn decimal(mut self:Compiler,s:Bytes)->Unit = {
 
 // Reuse the digit writer for decimal node IDs and fixed-width octal escapes.
 fn digits(mut self:Compiler,n base width:usize)->Unit = {
- if width>1 || n>=base then
+ if width>1 || n>=base {
   digits(div(n,base),base,if width>1 then width-1 else 1)
- else ()
+ }
  let alphabet="0123456789"
  let i=rem(n,base)
  write(alphabet[i..i+1])
@@ -37,13 +37,13 @@ fn quoted_text(mut self:Compiler,s:Bytes)->Unit = {
 // produce effects. Child nodes have unique ids within this function.
 fn needs_temp(in self:Compiler,id i:usize)->Bool = {
  let k=node_kind(id)
- let left=i==0 && (same_kind(k,KAdd) || same_kind(k,KSub) || same_kind(k,KBinary) || same_kind(k,KCompare))
- let arg=i+1<arity(id) && ((i>0 && (same_kind(k,KCall) || same_kind(k,KSlice))) || (i>1 && same_kind(k,KMethod)))
- let bound=i==1 && same_kind(k,KRangeLoop) && needs_steps(child(id,2))
+ let left=i==0 && (k==KAdd || k==KSub || k==KBinary || k==KCompare)
+ let arg=i+1<arity(id) && ((i>0 && (k==KCall || k==KSlice)) || (i>1 && k==KMethod))
+ let bound=i==1 && k==KRangeLoop && needs_steps(child(id,2))
  let t=node_kind(child(id,i))
- (left || arg || bound) && !same_kind(t,KVariable) && !same_kind(t,KBorrowMut) &&
-  (!same_kind(t,KLength) || owner(inferred_type(child(child(id,i),0)))) &&
-  !same_kind(t,KNumber) && !same_kind(t,KReal) && !same_kind(t,KString) && !same_kind(t,KYes) && !same_kind(t,KNo)
+ (left || arg || bound) && t!=KVariable && t!=KBorrowMut &&
+  (t!=KLength || owner(inferred_type(child(child(id,i),0)))) &&
+  t!=KNumber && t!=KReal && t!=KString && t!=KYes && t!=KNo
 }
 
 fn temp(mut self:Compiler,id:usize)->Unit = {
@@ -57,34 +57,34 @@ fn lower(mut self:Compiler,id:usize,declare_only:Bool)->Unit = {
  let mut saved=false
  for i in 0..arity(id) {
   let n=child(id,i)
-  if needs_temp(id,i) && !needs_steps(n) then {
+  if needs_temp(id,i) && !needs_steps(n) {
    if declare_only then render(n,"$T $i;\n")
    else {
-    if !saved then write("(") else ()
+    if !saved { write("(") }
     saved=true
     temp(n)
     write(" = ")
     lower(n,false)
     write(", ")
    }
-  } else ()
-  if declare_only then lower(n,true) else ()
+  }
+  if declare_only { lower(n,true) }
  }
- if !declare_only then {
+ if !declare_only {
   write_expr(id)
-  if saved then write(")") else ()
- } else ()
+  if saved { write(")") }
+ }
 }
 
 fn operand(mut self:Compiler,id i:usize)->Unit = {
  let n=child(id,i)
  let k=node_kind(n)
  let t=inferred_type(n)
- if i==0 && is_kind(id,KMethod) && !same_kind(k,KBorrowMut) && spelling(id,1)!="view" then write("&") else ()
- if same_kind(k,KName) || same_kind(k,KCmp) || same_kind(k,KTypeApply) then {
+ if i==0 && is_kind(id,KMethod) && k!=KBorrowMut && spelling(id,1)!="view" { write("&") }
+ if k==KName || k==KCmp || k==KTypeApply then {
   let spelling=text(n)
   write(spelling)
- } else if same_type(t,TUnknown) || same_type(t,TUnit) then write_stmt(n)
+ } else if t==TUnknown || t==TUnit then write_stmt(n)
  else if needs_temp(id,i) || needs_steps(n) then temp(n)
  else lower(n,false)
 }
@@ -95,25 +95,25 @@ fn render(mut self:Compiler,id:usize,fmt:Bytes)->Unit = {
  let mut start=0
  let mut i=0
  while i<fmt.len decreases fmt.len-i {
-  if starts_with(fmt,i,"$") then {
+  if starts_with(fmt,i,"$") {
    write(fmt[start..i])
    i=i+1
    let key=fmt[i..i+1]
    if key=="*" then {
     let k=node_kind(id)
-    let first=if same_kind(k,KBlock) then 0 else if same_kind(k,KRangeLoop) then 3 else if same_kind(k,KLoop) then 2 else 1
+    let first=if k==KBlock then 0 else if k==KRangeLoop then 3 else if k==KLoop then 2 else 1
     sequence(id,first,arity(id))
    } else if key=="?" then {
     // A scalar comparison already supplies the parentheses of an if or while.
     let test=child(id,0)
-    if is_kind(test,KCompare) && !same_type(inferred_type(child(test,0)),TBytes) && !needs_steps(test) then operand(id,0)
+    if is_kind(test,KCompare) && inferred_type(child(test,0))!=TBytes && !needs_steps(test) then operand(id,0)
     else render(id,"($0)")
    } else if key=="T" then {
     write_type(inferred_type(id))
    } else if key=="i" then temp(id)
    else operand(id,widen(fmt[i])-48)
    start=i+1
-  } else ()
+  }
   i=i+1
  }
  write(fmt[start..i])
@@ -121,18 +121,18 @@ fn render(mut self:Compiler,id:usize,fmt:Bytes)->Unit = {
 
 fn operation(in self:Compiler,id:usize,k:NodeKind)->Bytes = {
  let op=text(child(id,1))
- if same_kind(k,KBinary) then
+ if k==KBinary then
   if op=="*" then "sl_mul($0, $2)" else if op=="/" then "sl_div($0, $2)" else "sl_rem($0, $2)"
- else if !same_type(inferred_type(child(id,0)),TBytes) then "($0$1$2)"
+ else if inferred_type(child(id,0))!=TBytes then "($0$1$2)"
  else if op=="==" then "equal($0, $2)" else "!equal($0, $2)"
 }
 
-fn arithmetic_op(k:NodeKind)->Bool = same_kind(k,KAdd) || same_kind(k,KSub) || same_kind(k,KBinary) || same_kind(k,KMinus)
+fn arithmetic_op(k:NodeKind)->Bool = k==KAdd || k==KSub || k==KBinary || k==KMinus
 
 fn real_expr(in self:Compiler,id:usize,k:NodeKind)->Bytes =
- if same_kind(k,KAdd) then "(($0)+($1))"
- else if same_kind(k,KSub) then "(($0)-($1))"
- else if same_kind(k,KMinus) then "(-($0))"
+ if k==KAdd then "(($0)+($1))"
+ else if k==KSub then "(($0)-($1))"
+ else if k==KMinus then "(-($0))"
  else if spelling(id,1)=="*" then "(($0)*($2))"
  else "slop_real_div($0, $2)"
 
@@ -151,8 +151,8 @@ fn bad_emit(mut self:Compiler,id:usize)->Unit = error_at(id,"cannot emit express
 
 fn write_expr(mut self:Compiler,id:usize)->Unit = {
  let k=node_kind(id)
- if arithmetic_op(k) && !same_type(inferred_type(id),TUsize) then {
-  if same_type(inferred_type(id),TF64) then render(id,real_expr(id,k)) else emit_integer_op(id)
+ if arithmetic_op(k) && inferred_type(id)!=TUsize then {
+  if inferred_type(id)==TF64 then render(id,real_expr(id,k)) else emit_integer_op(id)
  }
  else match k {
   KNumber => emit_integer_literal(id,false),
@@ -169,8 +169,7 @@ fn write_expr(mut self:Compiler,id:usize)->Unit = {
   KIndex => if vector(inferred_type(child(id,0))) || vector_view(inferred_type(child(id,0))) then emit_vector_read(id)
    else render(id,if number_of(child(id,0))==1 then "SL_AT_PROVEN(v_$0, $1)" else "at(v_$0, $1)"),
   KSlice => render(id,"slice(v_$0, $1, $2)"),
-  KLength => render(id,field_format(id,false)),
-  KField => render(id,field_format(id,false)),
+  KLength | KField => render(id,field_format(id,false)),
   KProject => render(id,field_format(id,true)),
   KSlotIndex => render(id,"SL_VEC_AT($T, $0, ($1))"),
   KCall => emit_call(id),
@@ -181,25 +180,24 @@ fn write_expr(mut self:Compiler,id:usize)->Unit = {
   KEither => render(id,"($0 || $1)"),
   KAdd => render(id,if proven_next(id) then "SL_NEXT_PROVEN($0, $1)" else "add($0, $1)"),
   KSub => render(id,"sub($0, $1)"),
-  KCompare => render(id,operation(id,k)),
+  KCompare => {
+   let t=inferred_type(child(id,0))
+   if type_id(t)==0 then render(id,operation(id,k))
+   else {
+    write(if spelling(id,1)=="==" then "(eq_" else "(!eq_")
+    write(type_key(t))
+    render(id,"($0, $2))")
+   }
+  },
   KBinary => render(id,operation(id,k)),
   // prepare_try handles ? and the arithmetic path above handles unary minus.
-  KName => bad_emit(id), KNumberToken => bad_emit(id), KRealToken => bad_emit(id),
-  KStringToken => bad_emit(id), KCmp => bad_emit(id), KOp => bad_emit(id), KStart => bad_emit(id),
-  KPublic => bad_emit(id), KPath => bad_emit(id), KUse => bad_emit(id), KFunction => bad_emit(id),
-  KParams => bad_emit(id), KValues => bad_emit(id), KBorrowed => bad_emit(id),
-  KShared => bad_emit(id), KExclusive => bad_emit(id), KExclusiveSlice => bad_emit(id),
-  KRecord => bad_emit(id), KFieldDecl => bad_emit(id), KTags => bad_emit(id),
-  KVariant => bad_emit(id), KCallback => bad_emit(id), KCallbackArgs => bad_emit(id),
-  KEffects => bad_emit(id), KGenerics => bad_emit(id), KGeneric => bad_emit(id),
-  KTypeApply => bad_emit(id), KWhere => bad_emit(id), KRequires => bad_emit(id),
-  KEnsures => bad_emit(id), KDecreases => bad_emit(id), KInvariant => bad_emit(id),
-  KBlock => bad_emit(id), KBind => bad_emit(id), KMutable => bad_emit(id),
-  KTypedBind => bad_emit(id), KTypedMutable => bad_emit(id), KAssign => bad_emit(id),
-  KStore => bad_emit(id), KReturn => bad_emit(id), KBreak => bad_emit(id),
-  KContinue => bad_emit(id), KScratch => bad_emit(id), KRangeLoop => bad_emit(id),
-  KLoop => bad_emit(id), KMatch => bad_emit(id), KArm => bad_emit(id), KLambda => bad_emit(id),
-  KUnit => bad_emit(id), KTry => bad_emit(id), KMinus => bad_emit(id), KInvalid => bad_emit(id)
+  KName | KNumberToken | KRealToken | KStringToken | KCmp | KOp | KStart | KPublic | KPath |
+   KUse | KFunction | KParams | KValues | KBorrowed | KShared | KExclusive |
+   KExclusiveSlice | KRecord | KFieldDecl | KTags | KVariant | KCallback | KCallbackArgs |
+   KEffects | KGenerics | KGeneric | KTypeApply | KWhere | KRequires | KEnsures |
+   KDecreases | KInvariant | KBlock | KBind | KMutable | KTypedBind | KTypedMutable |
+   KAssign | KStore | KReturn | KBreak | KContinue | KScratch | KRangeLoop | KLoop | KMatch |
+   KArm | KLambda | KAlternatives | KUnit | KTry | KMinus | KInvalid => bad_emit(id)
  }
 }
 
@@ -207,70 +205,70 @@ fn sequence(mut self:Compiler,id first stop:usize)->Unit = {
  let call=is_kind(id,KCall)
  let loop=is_kind(id,KLoop) || is_kind(id,KRangeLoop)
  let base=local_count()
- if loop then bind_local("",TUnknown,false) else ()
+ if loop { bind_local("",TUnknown,false) }
  let receiver=call && uses_receiver(id)
- if receiver then write("v_self") else ()
+ if receiver { write("v_self") }
  for i in first..stop {
   if call then {
-   if i>first || receiver then write(", ") else ()
+   if i>first || receiver { write(", ") }
    operand(id,i)
   } else {
    let n=child(id,i)
    write_stmt(n)
   }
  }
- if loop then {
+ if loop {
   drop_to(base,false)
   rewind_locals(base)
- } else ()
+ }
 }
 
 fn write_stmt(mut self:Compiler,id:usize)->Unit = {
  let k=node_kind(id)
- if same_kind(k,KAssign) || is_binding(k) then prepare(initializer(id))
- else if same_kind(k,KBranch) || same_kind(k,KMatch) then prepare(child(id,0))
- else if same_kind(k,KRangeLoop) then {
+ if k==KAssign || is_binding(k) then prepare(initializer(id))
+ else if k==KBranch || k==KMatch then prepare(child(id,0))
+ else if k==KRangeLoop {
   prepare_operand(id,1)
   prepare_operand(id,2)
- } else ()
- if same_kind(k,KMatch) then emit_match(id,TUnit)
- else if same_kind(k,KBlock) || same_kind(k,KScratch) then emit_scoped_block(id)
- else if same_kind(k,KBranch) then render(id,"if $? {\n$1} else {\n$2}\n")
- else if same_kind(k,KRangeLoop) || same_kind(k,KLoop) then emit_loop(id,same_kind(k,KRangeLoop))
- else if same_kind(k,KContinue) || same_kind(k,KBreak) then {
-  drop_to(0,true)
-  render(number_of(id),if same_kind(k,KContinue) then "goto next_$i;\n" else "goto done_$i;\n")
  }
- else if same_kind(k,KReturn) then {
+ if k==KMatch then emit_match(id,TUnit)
+ else if k==KBlock || k==KScratch then emit_scoped_block(id)
+ else if k==KBranch then render(id,if arity(id)==2 then "if $? {\n$1}\n" else "if $? {\n$1} else {\n$2}\n")
+ else if k==KRangeLoop || k==KLoop then emit_loop(id,k==KRangeLoop)
+ else if k==KContinue || k==KBreak then {
+  drop_to(0,true)
+  render(number_of(id),if k==KContinue then "goto next_$i;\n" else "goto done_$i;\n")
+ }
+ else if k==KReturn then {
   let result=inferred_type(id)
   write("{\n")
   function_body(child(id,0),result)
-  if same_type(result,TUnit) then {
+  if result==TUnit {
    drop_to(0,false)
    write("goto slop_exit;\n")
-  } else ()
+  }
   write("}\n")
  }
- else if same_kind(k,KAssign) then render(id,"v_$0 = $1;\n")
- else if same_kind(k,KStore) then emit_store(id)
+ else if k==KAssign then render(id,"v_$0 = $1;\n")
+ else if k==KStore then emit_store(id)
  else if is_binding(k) then {
   render(id,if typed_binding(k) then "$T v_$0 = $2;\n" else "$T v_$0 = $1;\n")
-  if owner(inferred_type(id)) then bind_local(spelling(id,0),inferred_type(id),false) else ()
-  if !compiler_mode() || hosted() then render(id,"(void)v_$0;\n") else ()
- } else if same_kind(k,KTry) || ((same_kind(k,KCall) || same_kind(k,KMethod)) && needs_steps(id)) then prepare(id)
- else if same_kind(k,KCall) || same_kind(k,KMethod) then {
+  if owner(inferred_type(id)) { bind_local(spelling(id,0),inferred_type(id),false) }
+  if !compiler_mode() || hosted() { render(id,"(void)v_$0;\n") }
+ } else if k==KTry || ((k==KCall || k==KMethod) && needs_steps(id)) then prepare(id)
+ else if k==KCall || k==KMethod then {
   lower(id,false)
   write(";\n")
- } else if same_kind(k,KUnit) then () else error_at(id,"cannot emit statement")
+ } else if k==KUnit then () else error_at(id,"cannot emit statement")
 }
 
 fn function_body(mut self:Compiler,body:usize,result:Type)->Unit =
- if same_type(result,TUnit) then write_stmt(body)
+ if result==TUnit then write_stmt(body)
  else {
   let base=local_count()
   let block=is_kind(body,KBlock)
   let last=if block then arity(body)-1 else 0
-  if block then sequence(body,0,last) else ()
+  if block { sequence(body,0,last) }
   let tail=if block then child(body,last) else body
   if is_kind(tail,KMatch) then {
    prepare(child(tail,0))
@@ -286,10 +284,10 @@ fn function_body(mut self:Compiler,body:usize,result:Type)->Unit =
    }
    prepared(tail)
    write(";\n")
-   if local_count()>0 then {
+   if local_count()>0 {
     drop_to(0,false)
     render(tail,"return out_$i;\n")
-   } else ()
+   }
   }
   rewind_locals(base)
  }
@@ -304,7 +302,7 @@ fn emit_variants(mut self:Compiler,id:usize)->Unit = {
 // Emit parameter declarations, then cast ordinary parameters to void
 // so unused ones do not produce warnings in strict C builds.
 fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
- if !prototype then section(id) else ()
+ if !prototype { section(id) }
  let params=child(id,1)
  let result=type_at(child(id,2))
  let body=child(id,arity(id)-1)
@@ -314,7 +312,7 @@ fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
  write(if compiler then "static " else "SL_LOCAL ")
  write_type(result)
  render(id,if compiler || prototype || core_mode() then " sl_$0(" else " slop_body_$0(")
- if count==0 then write("void") else ()
+ if count==0 { write("void") }
  let host=hosted()
  let uses=(!compiler || host) && !prototype
  for pass in 0..(if uses then 2 else 1) {
@@ -323,48 +321,50 @@ fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
    let g=child(params,i)
    let t=param_type(g)
    let slot=!compiler && is_kind(g,KExclusive)
-   if slot then need(owner(t) || shareable(t,type_id(t)),g,"mutable slot contains a shared resource") else ()
+   if slot {
+    need(owner(t) || shareable(t,type_id(t)),g,"mutable slot contains a shared resource")
+   }
    for j in 0..arity(g)-1 {
     let arg=text(child(g,j))
-    if same_type(t,TParserMut) && (!host || !cursor_helper(spelling(id,0))) then { cursor=arg } else ()
+    if t==TParserMut && (!host || !cursor_helper(spelling(id,0))) { cursor=arg }
     if discard && slot then {
      write_type(t)
      write(" v_")
      write(arg)
      write(" = *slot_")
     } else if discard then write("(void)v_") else {
-     if i>0 || j>0 then write(", ") else ()
+     if i>0 || j>0 { write(", ") }
      write_type(t)
      write(if slot then " *slot_" else " v_")
     }
     write(arg)
-    if discard then write(";\n") else ()
+    if discard { write(";\n") }
    }
   }
-  if !discard then write(if prototype then ");\n" else ") {\n") else ()
+  if !discard { write(if prototype then ");\n" else ") {\n") }
  }
  if prototype then () else {
-  if result_key(result) then {
+  if result_key(result) {
    write("typedef ")
    write_type(result)
    write(" slop_return_type;\n(void)sizeof(slop_return_type);\n")
-  } else ()
+  }
   lower(body,true)
-  if cursor!="" then {
+  if cursor!="" {
    write(if host then "sl_enter(v_" else "enter(v_")
    write(cursor)
    write(");\n")
-  } else ()
+  }
   function_body(body,result)
-  if !compiler && same_type(result,TUnit) then {
-   if has_return(body) then write("slop_exit: ;\n") else ()
+  if !compiler && result==TUnit {
+   if has_return(body) { write("slop_exit: ;\n") }
    write_back(params)
-  } else ()
-  if cursor!="" then {
+  }
+  if cursor!="" {
    write(if host then "sl_leave(v_" else "--v_")
    write(cursor)
    write(if host then ");\n" else "->depth;\n")
-  } else ()
+  }
   write("}\n")
   section(0)
  }
@@ -375,7 +375,7 @@ fn functions(mut self:Compiler,prototype:Bool)->Unit = {
  for i in 0..arity(file) {
   let id=child(file,i)
   if is_kind(id,KTags) then {
-   if prototype && compiler_mode() && i==0 then emit_variants(id) else ()
+   if prototype && compiler_mode() && i==0 { emit_variants(id) }
   } else if is_kind(id,KRecord) || is_kind(id,KTypeApply) || is_kind(id,KCallback) then ()
   else if prototype && compiler_mode() && spelling(id,0)=="next_token" then ()
   else if !prototype && cached(id)!="" then {
@@ -389,38 +389,38 @@ fn functions(mut self:Compiler,prototype:Bool)->Unit = {
 
 fn emit_program(mut self:Compiler)->Unit = {
  let compiler=compiler_mode()
- if wasm_mode() then {
+ if wasm_mode() {
   write("#define SLOP_WASM_TARGET 1\n")
-  if program_effect(root(),16) then write("#define SLOP_USE_CLOCK 1\n") else ()
- } else ()
+  if program_effect(root(),16) { write("#define SLOP_USE_CLOCK 1\n") }
+ }
  write("#ifndef _GNU_SOURCE\n#define _GNU_SOURCE\n#endif\n#ifndef _FILE_OFFSET_BITS\n#define _FILE_OFFSET_BITS 64\n#endif\n")
  write("#include \"runtime.h\"\n")
- if !compiler then write("#include \"integers.h\"\n") else ()
+ if !compiler { write("#include \"integers.h\"\n") }
  write("#include \"system.h\"\n")
  if hosted() then write("static Token sl_next_token(Bytes, size_t);\n")
- else if compiler then {
-  if !same_type(return_type("collect_templates"),TUnknown) then write("#define SLOP_TEMPLATE_TABLE 1\n") else ()
+ else if compiler {
+  if return_type("collect_templates")!=TUnknown { write("#define SLOP_TEMPLATE_TABLE 1\n") }
   write("static Token sl_next_token(Bytes, size_t);\n#include \"input.h\"\n#include \"parser_runtime.h\"\n#include \"compiler_runtime.h\"\n")
- } else ()
+ }
  write("#define SL_BYTES(s) ((Bytes){(const uint8_t *)(s), sizeof(s)-1})\n")
  let file=root()
  emit_layouts(file)
- if hosted() then emit_state() else ()
+ if hosted() { emit_state() }
  for i in 0..arity(file) {
   let d=child(file,i)
-  if is_kind(d,KCallback) then emit_callback(d) else ()
+  if is_kind(d,KCallback) { emit_callback(d) }
  }
  functions(true)
- if !compiler then {
+ if !compiler {
   emit_guards(file)
   emit_visitors(file)
- } else ()
+ }
  functions(false)
  if compiler then write("#include \"compile_driver.c\"\n")
  else {
   let input=arg_count("main")==1
-  let unit=same_type(return_type("main"),TUnit)
-  if input then write("#include \"program_input.h\"\n") else ()
+  let unit=return_type("main")==TUnit
+  if input { write("#include \"program_input.h\"\n") }
   if wasm_mode() && !program_effect(file,8) then write("int main(void) { slop_program_init(0,NULL); ")
   else write("int main(int argc, char **argv) { slop_program_init(argc,argv); ")
   if input then write(if unit then "return run_input_unit(sl_main);" else "return run_input_status(sl_main);")

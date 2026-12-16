@@ -2,16 +2,17 @@
 // NUMBER leaf, leaving the enclosing expressions' types intact.
 fn mark_next_pair(mut self:Compiler,cursor one:usize,index:Bytes)->Unit =
  if is_kind(cursor,KVariable) && spelling(cursor,0)==index &&
-    is_kind(one,KNumber) && spelling(one,0)=="1" then note_number(child(one,0),1)
- else ()
+    is_kind(one,KNumber) && spelling(one,0)=="1" {
+  note_number(child(one,0),1)
+ }
 
 fn mark_next_body(mut self:Compiler,id:usize,index:Bytes)->Unit = {
- if is_kind(id,KAdd) then {
+ if is_kind(id,KAdd) {
   let left=child(id,0)
   let right=child(id,1)
   mark_next_pair(left,right,index)
   mark_next_pair(right,left,index)
- } else ()
+ }
  for j in 0..arity(id) { mark_next_body(child(id,j),index) }
 }
 

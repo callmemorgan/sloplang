@@ -1,15 +1,15 @@
 // In compiler mode only the leading Token uses the scanner's private C layout.
 fn scalar(in self:Compiler,t:Type)->Bool =
- same_type(t,TUsize) || same_type(t,TU8) || same_type(t,TBool) || same_type(t,TBytes) || (!compiler_mode() && (same_type(t,TF64) || integer_type(t)))
+ t==TUsize || t==TU8 || t==TBool || t==TBytes || (!compiler_mode() && (t==TF64 || integer_type(t)))
 
-fn host_type(t:Type)->Bool = same_type(t,TPathTree) || same_type(t,TFileMapping) || same_type(t,TInput)
+fn host_type(t:Type)->Bool = t==TPathTree || t==TFileMapping || t==TInput
 
 fn resource(t:Type)->Bool =
- same_type(t,TWords) || same_type(t,TStrings) || same_type(t,TBuffer) || same_type(t,TWordMap) || same_type(t,TPattern) || host_type(t)
+ t==TWords || t==TStrings || t==TBuffer || t==TWordMap || t==TPattern || host_type(t)
 
 fn nominal_name(in self:Compiler,t:Type)->Bool =
- !same_type(t,TUnknown) && !scalar(t) && !resource(t) && !same_type(t,TUnit) && !same_type(t,TMark) && (!same_type(t,TToken) || !compiler_mode()) &&
- !same_type(t,TNamed("Parser")) && !same_type(t,TNamed("Compiler")) && !same_type(t,TF64) && !same_type(t,TNamed("Vec")) && !storage_type(t)
+ t!=TUnknown && !scalar(t) && !resource(t) && t!=TUnit && t!=TMark && (t!=TToken || !compiler_mode()) &&
+ t!=TNamed("Parser") && t!=TNamed("Compiler") && t!=TF64 && t!=TNamed("Vec") && !storage_type(t)
 
 fn type_id(in self:Compiler,t:Type)->usize =
  if nominal_name(t) then declaration_id(type_key(t),true) else 0
@@ -22,8 +22,14 @@ fn sum_id(in self:Compiler,t:Type)->usize = {
 fn variant_name(in self:Compiler,d i:usize)->Bytes =
  if is_kind(d,KTypeApply) then (if i==1 then "Ok" else "Err") else spelling(child(d,i),0)
 
-fn arm_name(in self:Compiler,d arm:usize)->Bytes =
- if is_kind(d,KTypeApply) then original(child(arm,0)) else spelling(arm,0)
+fn label_count(in self:Compiler,pattern:usize)->usize =
+ if is_kind(pattern,KAlternatives) then arity(pattern) else 1
+
+fn arm_label(in self:Compiler,pattern i:usize)->usize =
+ if is_kind(pattern,KAlternatives) then child(pattern,i) else pattern
+
+fn arm_name(in self:Compiler,d label:usize)->Bytes =
+ if is_kind(d,KTypeApply) then original(label) else text(label)
 
 fn member_type(in self:Compiler,d i:usize)->Type =
  if is_kind(d,KTypeApply) then child_type(d,i)
@@ -34,7 +40,7 @@ fn member_type(in self:Compiler,d i:usize)->Type =
 fn variant_index(in self:Compiler,d:usize,name:Bytes)->usize = {
  let mut index=0
  for i in 1..arity(d) {
-  if variant_name(d,i)==name then { index=i } else ()
+  if variant_name(d,i)==name { index=i }
  }
  index
 }
@@ -46,15 +52,15 @@ fn sum_header(mut self:Compiler,d:usize)->Unit = {
  for i in 1..arity(d) {
   let v=child(d,i)
   need(is_kind(v,KVariant) && arity(v)<=2,v,"expected a variant with at most one payload")
-  if template_of(d)==0 then register(child(v,0),t,false) else ()
-  if arity(v)==2 then {
+  if template_of(d)==0 { register(child(v,0),t,false) }
+  if arity(v)==2 {
    let payload=child_type(v,1)
-   if wasm_mode() && host_type(payload) then unavailable(child(v,1)) else ()
+   if wasm_mode() && host_type(payload) { unavailable(child(v,1)) }
    let dep=type_id(payload)
-   need(value_type(payload) && (!compiler_mode() || (!same_type(payload,TToken) && !same_type(payload,TMark))),v,"unsupported union payload")
+   need(value_type(payload) && (!compiler_mode() || (payload!=TToken && payload!=TMark)),v,"unsupported union payload")
    note_number(v,dep)
-   if template_of(d)==0 then add_parameter(payload) else ()
-  } else ()
+   if template_of(d)==0 { add_parameter(payload) }
+  }
  }
 }
 
@@ -64,42 +70,47 @@ fn empty_variant(in self:Compiler,name:Bytes)->Bool = {
  d!=0 && is_kind(d,KTags) && arg_count(name)==0 && variant_index(d,name)!=0
 }
 
-fn missing_case(in self:Compiler,id d:usize)->Bytes = {
- let mut missing=""
- for i in 1..arity(d) {
-  let name=variant_name(d,i)
-  let mut seen=false
-  for j in 1..arity(id) { seen=seen || arm_name(d,child(id,j))==name }
-  if !seen && missing=="" then { missing=name } else ()
- }
- missing
-}
-
 fn check_match(mut self:Compiler,id:usize,result:Type)->Unit = {
  let value=child(id,0)
  check(value,TUnknown)
  let d=sum_id(inferred_type(value))
  need(d!=0,value,"match requires a tagged union")
+ let cases=match_cases(id,d)
+ // Count the subject too, just as the declaration includes its type name.
+ let mut covered=1
  for i in 1..arity(id) {
   let arm=child(id,i)
-  let name=arm_name(d,arm)
-  let index=variant_index(d,name)
-  need(index!=0,arm,"variant does not belong to this type")
-  for j in 1..i {
-   need(arm_name(d,child(id,j))!=name,arm,"duplicate match arm")
-  }
-  let payload=member_type(d,index)
-  need(arity(arm)==(if same_type(payload,TUnit) then 2 else 3),arm,"wrong number of pattern bindings")
+  let pattern=child(arm,0)
+  let count=label_count(pattern)
+  covered=covered+count
   let base=local_count()
-  if !same_type(payload,TUnit) then bind(child(arm,1),payload,false,false) else ()
+  for j in 0..count {
+   let label=arm_label(pattern,j)
+   let name=arm_name(d,label)
+   let index=claim_case(cases,name)
+   if index==0 {
+    error_at(if count==1 then arm else label,
+     if variant_index(d,name)==0 then "variant does not belong to this type" else "duplicate match arm")
+   }
+   note_number(label,index)
+   let payload=member_type(d,index)
+   if count>1 then need(payload==TUnit,label,"shared match arm requires variants without payloads")
+   else {
+    need(arity(arm)==(if payload==TUnit then 2 else 3),arm,"wrong number of pattern bindings")
+    if payload!=TUnit { bind(child(arm,1),payload,false,false) }
+   }
+  }
   check_body(child(arm,arity(arm)-1),result)
   rewind_locals(base)
  }
- // Once duplicates and foreign cases are excluded, only a missing arm can
- // change the count. Report the first gap in declaration order.
- if !(arity(id)==arity(d)) then
-  report(source_span(NodeId(id)),"missing_case","non-exhaustive match",missing_case(id,d),"","",0)
- else ()
+ if covered!=arity(d) {
+  for i in 1..arity(d) {
+   let name=variant_name(d,i)
+   if claim_case(cases,name)!=0 {
+    report(source_span(NodeId(id)),"missing_case","non-exhaustive match",name,"","",0)
+   }
+  }
+ }
 }
 
 // Prefix user types so even names like size_t cannot collide with C names.
@@ -116,12 +127,12 @@ fn emit_sum(mut self:Compiler,d:usize)->Unit = {
  write("typedef struct { size_t tag; union { bool empty;\n")
  for i in 1..arity(d) {
   let payload=member_type(d,i)
-  if !same_type(payload,TUnit) then {
+  if payload!=TUnit {
    write_type(payload)
    write(" p_")
    write(variant_name(d,i))
    write(";\n")
-  } else ()
+  }
  }
  write("} data; } ty_")
  write(type_key(t))
@@ -140,7 +151,7 @@ fn emit_sum(mut self:Compiler,d:usize)->Unit = {
   write_type(t)
   write("){.tag=")
   digits(i,10,1)
-  if payload then render(v,",.data.p_$0=x") else ()
+  if payload { render(v,",.data.p_$0=x") }
   write("}; }\n")
  }
 }
@@ -156,27 +167,30 @@ fn emit_match(mut self:Compiler,id:usize,result:Type)->Unit = {
  render(id," $i = $0;\nswitch ($i.tag) {\n")
  for i in 1..arity(id) {
   let arm=child(id,i)
-  let name=arm_name(d,arm)
-  let index=variant_index(d,name)
-  write("case ")
-  digits(index,10,1)
-  write(": {\n")
+  let pattern=child(arm,0)
+  for j in 0..label_count(pattern) {
+   write("case ")
+   digits(number_of(arm_label(pattern,j)),10,1)
+   write(": ")
+  }
+  write("{\n")
   let base=local_count()
-  if arity(arm)==3 then {
-   let payload=member_type(d,index)
+  if arity(arm)==3 {
+   let name=arm_name(d,pattern)
+   let payload=member_type(d,number_of(pattern))
    write_type(payload)
-   if owner(payload) then bind_local(spelling(arm,1),payload,false) else ()
+   if owner(payload) { bind_local(spelling(arm,1),payload,false) }
    render(arm," v_$1 = ")
    temp(id)
    write(".data.p_")
    write(name)
    render(arm,";\n(void)v_$1;\n")
-  } else ()
+  }
   function_body(child(arm,arity(arm)-1),result)
-  if same_type(result,TUnit) then {
+  if result==TUnit {
    drop_to(base,false)
    write("break;\n")
-  } else ()
+  }
   rewind_locals(base)
   write("}\n")
  }

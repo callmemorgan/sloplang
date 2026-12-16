@@ -19,11 +19,11 @@ fn required_literal(s:Bytes)->Bytes = {
   let mut depth = 0
   while i<s.len decreases s.len-i {
     let stop = find_any(s,i,metacharacters())
-    if depth==0 && stop>i then {
+    if depth==0 && stop>i {
       let end = if stop<s.len && contains("?*{",s[stop]) then stop-1 else stop
-      if end-i>best.len then { best=s[i..end] } else ()
-    } else ()
-    if stop==s.len then { break } else ()
+      if end-i>best.len { best=s[i..end] }
+    }
+    if stop==s.len { break }
     let c = s[stop]
     i = stop+1
     if c==124 && depth==0 then { return "" }
@@ -31,25 +31,25 @@ fn required_literal(s:Bytes)->Bytes = {
     else if c==41 && depth>0 then { depth=depth-1 }
     else if c==92 && i<s.len then { i=i+1 }
     else if c==91 then { i=class_end(s,stop) }
-    else if c==123 then { i=find_byte(s,i,125) } else ()
+    else if c==123 { i=find_byte(s,i,125) }
   }
   best
 }
 
 fn class_end(s:Bytes,start:usize)->usize = {
   let mut i = start+1
-  if i<s.len && s[i]==94 then { i=i+1 } else ()
-  if i<s.len && s[i]==93 then { i=i+1 } else ()
+  if i<s.len && s[i]==94 { i=i+1 }
+  if i<s.len && s[i]==93 { i=i+1 }
   while i<s.len decreases s.len-i {
     let c = s[i]
     i = i+1
-    if c==93 then { return i } else ()
+    if c==93 { return i }
     if c==92 && i<s.len then { i=i+1 }
-    else if c==91 && i<s.len && s[i]==58 then {
+    else if c==91 && i<s.len && s[i]==58 {
       let close = find_bytes(s,i,":]")
-      if close==s.len then { break } else ()
+      if close==s.len { break }
       i = close+2
-    } else ()
+    }
   }
   s.len
 }
@@ -63,17 +63,17 @@ fn may_span(s:Bytes,dotall bytes:Bool)->Result[Bool,Bytes] !{alloc,state} = {
     let c = s[i]
     i = i+1
     if c==92 && i<s.len then {
-      if contains("nsDWRXxupPo0CQ",s[i]) then { return Ok(true) } else ()
+      if contains("nsDWRXxupPo0CQ",s[i]) { return Ok(true) }
       i = i+1
     } else if c==91 then {
       let end = class_end(s,i-1)
       let text = class_text(s[i-1..end],bytes)?
       let bracket = if bytes then byte_pattern(text,false)? else perl_pattern(text,false)?
-      if regex_test(bracket,"\n") then { return Ok(true) } else ()
+      if regex_test(bracket,"\n") { return Ok(true) }
       i = end
-    } else if (dotall && c==46) || (c==40 && starts_with(s,i,"?") && !starts_with(s,i,"?:")) then {
+    } else if (dotall && c==46) || (c==40 && starts_with(s,i,"?") && !starts_with(s,i,"?:")) {
       return Ok(true)
-    } else ()
+    }
   }
   Ok(false)
 }
@@ -81,8 +81,8 @@ fn may_span(s:Bytes,dotall bytes:Bool)->Result[Bool,Bytes] !{alloc,state} = {
 fn crosses(exprs:WordMap,fixed dotall bytes:Bool)->Result[Bool,Bytes] !{alloc,state} = {
   for i in 0..map_len(exprs) {
     let s = map_key(exprs,i)
-    if contains(s,10) then { return Ok(true) } else ()
-    if !fixed && may_span(s,dotall,bytes)? then { return Ok(true) } else ()
+    if contains(s,10) { return Ok(true) }
+    if !fixed && may_span(s,dotall,bytes)? { return Ok(true) }
   }
   Ok(false)
 }
@@ -91,21 +91,21 @@ fn crosses(exprs:WordMap,fixed dotall bytes:Bool)->Result[Bool,Bytes] !{alloc,st
 // required prefix immediately before the first possible match. An
 // optional assertion, alternation or start-offset anchor rules it out.
 fn lookbehind(s:Bytes)->Bytes = {
-  if !starts_with(s,0,"(?<=") || contains(s,124) || find_bytes(s,0,"\\G")<s.len then { return "" } else ()
+  if !starts_with(s,0,"(?<=") || contains(s,124) || find_bytes(s,0,"\\G")<s.len { return "" }
   let end = find_any(s,4,metacharacters())
-  if end==s.len || s[end]!=41 || (end+1<s.len && contains("?*{",s[end+1])) then { return "" } else ()
+  if end==s.len || s[end]!=41 || (end+1<s.len && contains("?*{",s[end+1])) { return "" }
   s[4..end]
 }
 
 // Inline flags change what the surrounding bytes mean. Multi-byte
 // atoms and alphabetic escapes need the full regex parser as well.
 fn filter_safe(s:Bytes)->Bool !{} = {
-  if !is_ascii(s) || find_bytes(s,0,"(?")<s.len then { return false } else ()
+  if !is_ascii(s) || find_bytes(s,0,"(?")<s.len { return false }
   let mut pos = 0
   while pos<s.len decreases s.len-pos {
     let i = find_byte(s,pos,92)
-    if i==s.len then { break } else ()
-    if i+1==s.len || (!contains(metacharacters(),s[i+1]) && !contains("dDwWsSbBAzntvrfa",s[i+1])) then { return false } else ()
+    if i==s.len { break }
+    if i+1==s.len || (!contains(metacharacters(),s[i+1]) && !contains("dDwWsSbBAzntvrfa",s[i+1])) { return false }
     pos = i+2
   }
   true
@@ -117,7 +117,7 @@ fn plain(s:Bytes)->Bool !{} = find_any(s,0,metacharacters())==s.len
 // starting point for the engine. Never skip a potentially empty atom,
 // an alternative or a \G assertion that depends on the search offset.
 fn first_literal(s:Bytes)->Bytes !{} = {
-  if contains(s,124) || find_bytes(s,0,"\\G")<s.len then { return "" } else ()
+  if contains(s,124) || find_bytes(s,0,"\\G")<s.len { return "" }
   let end = find_any(s,0,metacharacters())
   if end>0 && end<s.len && contains("?*{",s[end]) then s[0..end-1] else s[0..end]
 }
@@ -129,20 +129,20 @@ fn literal_set(exprs:WordMap,fixed fold:Bool)->LiteralSet !{alloc,state} = {
   let none = LiteralSet("","",false)
   let n = map_len(exprs)
   let minimum = if fold then 1 else 3
-  if n>8 || (n<minimum && (fixed || n!=1 || !contains(map_key(exprs,0),124))) then { return none } else ()
+  if n>8 || (n<minimum && (fixed || n!=1 || !contains(map_key(exprs,0),124))) { return none }
   let mut terms = byte_vec()
   let mut leads = byte_vec()
   let index = words(256)
   let mut distinct = true
   for i in 0..n {
     let key = map_key(exprs,i)
-    if key.len==0 || (!fixed && key[key.len-1]==124) then { return none } else ()
+    if key.len==0 || (!fixed && key[key.len-1]==124) { return none }
     let mut pos = 0
     while pos<key.len decreases key.len-pos {
       let end = if fixed then key.len else find_byte(key,pos,124)
       let term = key[pos..end]
-      if term.len==0 || term.len>255 || vec_len(leads)==8 || (!fixed && !plain(term)) then { return none } else ()
-      if contains(term,10) || contains(term,0) || contains(term,13) || (fold && !is_ascii(term)) then { return none } else ()
+      if term.len==0 || term.len>255 || vec_len(leads)==8 || (!fixed && !plain(term)) { return none }
+      if contains(term,10) || contains(term,0) || contains(term,13) || (fold && !is_ascii(term)) { return none }
       let letter = widen(term[0])
       if word_get(index,letter)!=0 || vec_len(terms)>254 then { distinct=false }
       else word_set(index,letter,vec_len(terms)+1)
@@ -152,9 +152,9 @@ fn literal_set(exprs:WordMap,fixed fold:Bool)->LiteralSet !{alloc,state} = {
       pos = if end==key.len then end else end+1
     }
   }
-  if vec_len(leads)<minimum then { return none } else ()
-  if fold then { return LiteralSet(vec_bytes(terms),"",true) } else ()
-  if distinct then {
+  if vec_len(leads)<minimum { return none }
+  if fold { return LiteralSet(vec_bytes(terms),"",true) }
+  if distinct {
     // A unique first byte identifies exactly one term. Mark the table
     // with a zero length and store 1-based offsets for the 256 bytes.
     let mut dispatch = byte_vec()
@@ -162,7 +162,7 @@ fn literal_set(exprs:WordMap,fixed fold:Bool)->LiteralSet !{alloc,state} = {
     for j in 0..256 { vec_push(mut dispatch,narrow(word_get(index,j))) }
     vec_extend(mut dispatch,vec_bytes(terms))
     return LiteralSet(vec_bytes(dispatch),vec_bytes(leads),false)
-  } else ()
+  }
   LiteralSet(vec_bytes(terms),vec_bytes(leads),false)
 }
 
@@ -173,7 +173,7 @@ fn contains_folded(q:Query,s:Bytes)->Bool !{} = {
   let mut pos = 0
   while pos<terms.len decreases terms.len-pos {
     let end = pos+1+widen(terms[pos])
-    if find_ascii_fold(s,0,terms[pos+1..end])<s.len then { return true } else ()
+    if find_ascii_fold(s,0,terms[pos+1..end])<s.len { return true }
     pos = end
   }
   !is_ascii(s) && regex_test(q.expr,s)
@@ -183,8 +183,8 @@ fn contains_folded(q:Query,s:Bytes)->Bool !{} = {
 // at the window's last byte and finish in the next one. Limit each search
 // to starts which can still beat the earliest candidate we already have.
 fn folded_tail(terms data:Bytes,from:usize)->usize !{} = {
-  if terms.len==0 then { return data.len } else ()
-  if terms.len==1+widen(terms[0]) then { return find_ascii_fold(data,from,terms[1..terms.len]) } else ()
+  if terms.len==0 { return data.len }
+  if terms.len==1+widen(terms[0]) { return find_ascii_fold(data,from,terms[1..terms.len]) }
   let mut pos = from
   while pos<data.len decreases data.len-pos {
     let stop = if data.len-pos>512 then pos+512 else data.len
@@ -195,10 +195,10 @@ fn folded_tail(terms data:Bytes,from:usize)->usize !{} = {
       let end = i+1+size
       let reach = if data.len-best>=size then best+size-1 else data.len
       let hit = find_ascii_fold(data[0..reach],pos,terms[i+1..end])
-      if hit<best then { best=hit } else ()
+      if hit<best { best=hit }
       i = end
     }
-    if best<stop then { return best } else ()
+    if best<stop { return best }
     pos = stop
   }
   data.len
@@ -217,10 +217,10 @@ pub fn count_folded(set:LiteralSet,data:Bytes,delim:u8,limit:usize)->usize !{} =
   let mut a = 0
   let mut b = 0
   while pos<data.len && hits<limit decreases data.len-pos {
-    if pos==0 || a<pos then { a=find_ascii_fold(data,pos,first) } else ()
-    if pos==0 || b<pos then { b=folded_tail(rest,data,pos) } else ()
+    if pos==0 || a<pos { a=find_ascii_fold(data,pos,first) }
+    if pos==0 || b<pos { b=folded_tail(rest,data,pos) }
     let hit = if a<b then a else b
-    if hit==data.len then { break } else ()
+    if hit==data.len { break }
     hits = hits+1
     let last = find_byte(data,hit,delim)
     pos = if last==data.len then last else last+1
@@ -233,18 +233,18 @@ pub fn find_set(set:LiteralSet,s:Bytes,from:usize)->usize !{} = {
   let mut pos = from
   while pos<s.len decreases s.len-pos {
     let hit = find_any(s,pos,set.leads)
-    if hit==s.len then { break } else ()
-    if terms[0]==0 then {
+    if hit==s.len { break }
+    if terms[0]==0 {
       let slot = 256+widen(terms[1+widen(s[hit])])
       let size = widen(terms[slot])
-      if starts_with(s,hit,terms[slot+1..slot+1+size]) then { return hit } else ()
+      if starts_with(s,hit,terms[slot+1..slot+1+size]) { return hit }
       pos = hit+1
       continue
-    } else ()
+    }
     let mut i = 0
     while i<terms.len decreases terms.len-i {
       let end = i+1+widen(terms[i])
-      if terms[i+1]==s[hit] && starts_with(s,hit,terms[i+1..end]) then { return hit } else ()
+      if terms[i+1]==s[hit] && starts_with(s,hit,terms[i+1..end]) { return hit }
       i = end
     }
     pos = hit+1
@@ -255,7 +255,7 @@ pub fn find_set(set:LiteralSet,s:Bytes,from:usize)->usize !{} = {
 // An escaped code point is a literal too. Test the same Unicode
 // uppercase property as for a letter written directly in the pattern.
 fn upper_codepoint(value:usize)->Bool !{state,alloc} = {
-  if value<128 then { return value>=65 && value<=90 } else ()
+  if value<128 { return value>=65 && value<=90 }
   regex_test(pcre_compile("\\p{Uppercase}",false),scalar(value))
 }
 
@@ -264,39 +264,39 @@ fn upper_codepoint(value:usize)->Bool !{state,alloc} = {
 fn smart_fold(exprs:WordMap,available fixed:Bool)->Result[Bool,Bytes] !{state,alloc} = {
   for i in 0..map_len(exprs) {
     let s = map_key(exprs,i)
-    if !is_ascii(s) then {
-      if !available then { return Err("PCRE2 is required for Unicode smart case") } else ()
-      if regex_test(pcre_compile("(?=[^A-Z])\\p{Uppercase}",false),s) then { return Ok(false) } else ()
-    } else ()
+    if !is_ascii(s) {
+      if !available { return Err("PCRE2 is required for Unicode smart case") }
+      if regex_test(pcre_compile("(?=[^A-Z])\\p{Uppercase}",false),s) { return Ok(false) }
+    }
     let mut pos = 0
     while pos<s.len decreases s.len-pos {
       let c = s[pos]
       pos = pos+1
-      if c>=65 && c<=90 then { return Ok(false) } else ()
+      if c>=65 && c<=90 { return Ok(false) }
       if !fixed && c==40 && (starts_with(s,pos,"?P<") ||
           (starts_with(s,pos,"?<") && !starts_with(s,pos,"?<=") && !starts_with(s,pos,"?<!"))) then {
         let close = find_byte(s,pos,62)
         pos = if close==s.len then close else close+1
       } else if !fixed && c==91 && (starts_with(s,pos,":upper:]") || starts_with(s,pos,":^upper:]")) then {
         return Ok(false)
-      } else if !fixed && c==92 && pos<s.len then {
+      } else if !fixed && c==92 && pos<s.len {
         let e = s[pos]
         pos = pos+1
         if contains("xuU",e) then {
           let esc = hexadecimal(s,e,pos)?
-          if esc.value>=128 && !available then { return Err("PCRE2 is required for Unicode smart case") } else ()
-          if upper_codepoint(esc.value) then { return Ok(false) } else ()
+          if esc.value>=128 && !available { return Err("PCRE2 is required for Unicode smart case") }
+          if upper_codepoint(esc.value) { return Ok(false) }
           pos = esc.end
-        } else if contains("pP",e) && pos<s.len then {
+        } else if contains("pP",e) && pos<s.len {
           if s[pos]==123 then {
             let close = find_byte(s,pos+1,125)
             let name = s[pos+1..close]
             if ascii_eq(name,"Lu") || ascii_eq(name,"Lt") || ascii_eq(name,"Upper") ||
-                ascii_eq(name,"Uppercase") then { return Ok(false) } else ()
+                ascii_eq(name,"Uppercase") { return Ok(false) }
             pos = if close==s.len then close else close+1
           } else { pos=pos+1 }
-        } else ()
-      } else ()
+        }
+      }
     }
   }
   Ok(true)
@@ -308,13 +308,13 @@ fn smart_fold(exprs:WordMap,available fixed:Bool)->Result[Bool,Bytes] !{state,al
 type Sources = {exprs:WordMap,bytes:Bool}
 
 fn sources(exprs:WordMap,fixed bytes:Bool)->Sources !{state,alloc} = {
-  if fixed || map_len(exprs)!=1 then { return Sources(exprs,bytes) } else ()
+  if fixed || map_len(exprs)!=1 { return Sources(exprs,bytes) }
   let s = map_key(exprs,0)
   let off = if starts_with(s,0,"(?-u") then 4 else if starts_with(s,0,"(?u") then 3 else 0
-  if off==0 || off==s.len then { return Sources(exprs,bytes) } else ()
+  if off==0 || off==s.len { return Sources(exprs,bytes) }
   let mut end = s.len
   if s[off]==58 && find_any(s,off+1,"()")==s.len-1 && s[s.len-1]==41 then { end=end-1 }
-  else if s[off]!=41 then { return Sources(exprs,bytes) } else ()
+  else if s[off]!=41 { return Sources(exprs,bytes) }
   let local = word_map()
   map_put(local,s[off+1..end],1)
   Sources(local,off==4)
@@ -324,28 +324,28 @@ fn sources(exprs:WordMap,fixed bytes:Bool)->Sources !{state,alloc} = {
 // UTF-8 bytes. Extended syntax can match that class with the Unicode
 // engine when no other construct depends on byte or ASCII semantics.
 fn scalar_classes(s:Bytes)->Bool !{} = {
-  if !contains(s,91) || find_bytes(s,0,"(?")<s.len || find_bytes(s,0,"[:")<s.len then { return false } else ()
+  if !contains(s,91) || find_bytes(s,0,"(?")<s.len || find_bytes(s,0,"[:")<s.len { return false }
   let mut close = 0
   let mut found = false
   let mut pos = 0
   while pos<s.len decreases s.len-pos {
     let c = s[pos]
-    if c==91 && pos>=close then { close=class_end(s,pos) } else ()
-    if c>=128 && pos<close then { found=true } else ()
+    if c==91 && pos>=close { close=class_end(s,pos) }
+    if c>=128 && pos<close { found=true }
     if c==92 && pos+1<s.len then {
       let e = s[pos+1]
       if contains("uU",e) || (e==120 && starts_with(s,pos+2,"{")) then {
         match hexadecimal(s,e,pos+2) {
           Ok(esc) => {
-            if pos<close && esc.value>=128 then { found=true } else ()
+            if pos<close && esc.value>=128 { found=true }
             pos = esc.end
           },
           Err(problem) => { return false }
         }
         continue
-      } else if !contains(metacharacters(),e) then { return false } else ()
+      } else if !contains(metacharacters(),e) { return false }
       pos = pos+1
-    } else if c==46 && pos>=close then { return false } else ()
+    } else if c==46 && pos>=close { return false }
     pos = pos+1
   }
   found
@@ -371,11 +371,11 @@ pub fn prepare(args:Args)->Result[Query,Bytes] = {
   let fold = if on(opts,"S") then smart_fold(exprs,available,fixed)? else on(opts,"i")
   let bytes = source.bytes && !(extended && !word && !fold && !fixed && scalar_classes(term))
   let pcre = wide || explicit || available
-  if !pcre && !bytes && (fold || word) then {
+  if !pcre && !bytes && (fold || word) {
     for i in 0..size {
-      if !is_ascii(map_key(exprs,i)) then { return Err("PCRE2 is required for Unicode folding and word boundaries") } else ()
+      if !is_ascii(map_key(exprs,i)) { return Err("PCRE2 is required for Unicode folding and word boundaries") }
     }
-  } else ()
+  }
   let literal = simple && (!fold || bytes || is_ascii(term))
   let multiline = wide && (extended || crosses(exprs,fixed,dotall,bytes)?)
   let text = if literal && !word && !fold then ""
@@ -385,29 +385,29 @@ pub fn prepare(args:Args)->Result[Query,Bytes] = {
   let head = if !literal && !multiline && !fold && !fixed && is_ascii(term) then first_literal(term) else ""
   let mut prefix = if literal then term else if extended || fold || fixed || multiline || !filter_safe(term) then anchor
     else required_literal(term)
-  if head.len>prefix.len then { prefix=head } else ()
+  if head.len>prefix.len { prefix=head }
   let initial = head.len>0 && head==prefix
   let literals = if base && !word then literal_set(exprs,fixed,fold) else LiteralSet("","",false)
   // A pair of plain alternatives can use two substring searches.
   // At the same offset the first written alternative takes priority.
   let mut alternate = ""
-  if base && !fold then {
+  if base && !fold {
     if size==2 then {
       let a = map_key(exprs,0)
       let b = map_key(exprs,1)
-      if a.len>0 && b.len>0 && (fixed || (plain(a) && plain(b))) && (!word || a[0]!=b[0]) then {
+      if a.len>0 && b.len>0 && (fixed || (plain(a) && plain(b))) && (!word || a[0]!=b[0]) {
         prefix = a
         alternate = b
-      } else ()
-    } else if !fixed then {
+      }
+    } else if !fixed {
       let pivot = find_any(term,0,metacharacters())
       if pivot>0 && pivot+1<term.len && term[pivot]==124 &&
-          find_any(term,pivot+1,metacharacters())==term.len && (!word || term[0]!=term[pivot+1]) then {
+          find_any(term,pivot+1,metacharacters())==term.len && (!word || term[0]!=term[pivot+1]) {
         prefix = term[0..pivot]
         alternate = term[pivot+1..term.len]
-      } else ()
-    } else ()
-  } else ()
+      }
+    }
+  }
   let compiled = if !pcre then pattern(text,fold)?
     else if bytes then byte_pattern(text,fold)? else perl_pattern(text,fold)?
   // A required lookbehind locates the left edge without consuming its
@@ -424,11 +424,11 @@ pub fn prepare(args:Args)->Result[Query,Bytes] = {
 // Fast literal rules use byte comparisons on ASCII only. For non-ASCII
 // subjects, keep the compiled Unicode word and fold semantics intact.
 pub fn for_text(q:Query,s:Bytes)->Query !{} = {
-  if q.pcre && (q.fold || q.word) && !is_ascii(s) then {
+  if q.pcre && (q.fold || q.word) && !is_ascii(s) {
     let required = if q.word && !q.fold && q.alternate.len==0 then q.prefix else ""
     let literals = if q.literals.folded then q.literals else LiteralSet("","",false)
     return Query(false,required,"",q.expr,false,q.invert,q.empty,q.multiline,q.shift,false,false,true,false,false,literals,"")
-  } else ()
+  }
   q
 }
 
@@ -444,13 +444,13 @@ pub fn sequence_hit(prefix code:Bytes,behind:Bool,s:Bytes,from:usize)->Hit !{} =
   let mut pos = if !behind then from else if from>=prefix.len then from-prefix.len else 0
   while pos<s.len decreases s.len-pos {
     let start = find_bytes(s,pos,prefix)
-    if start==s.len then { break } else ()
+    if start==s.len { break }
     let body = start+prefix.len
     let end = sequence_end(code,s,body)
-    if end!=usize_max() then {
+    if end!=usize_max() {
       let first = if behind then body else start
       return Hit(true,first,end,first)
-    } else ()
+    }
     pos = start+1
   }
   Hit(false,s.len,s.len,from)
@@ -459,32 +459,32 @@ pub fn sequence_hit(prefix code:Bytes,behind:Bool,s:Bytes,from:usize)->Hit !{} =
 // Keep the search offset, including any failed -w candidates. A capture
 // referring to the same hit must see the same subject and starting point.
 pub fn next_hit(q:Query,s:Bytes,from:usize)->Hit !{} = {
-  if q.sequence.len>0 then { return sequence_hit(q.prefix,q.sequence,q.behind,s,from) } else ()
-  if q.empty then { return Hit(false,s.len,s.len,from) } else ()
+  if q.sequence.len>0 { return sequence_hit(q.prefix,q.sequence,q.behind,s,from) }
+  if q.empty { return Hit(false,s.len,s.len,from) }
   let mut pos = from
   while pos<=s.len decreases s.len-pos {
     if q.behind then {
       let begin = if pos>=q.prefix.len then pos-q.prefix.len else 0
       let marker = find_bytes(s,begin,q.prefix)
-      if marker==s.len then { break } else ()
+      if marker==s.len { break }
       pos = marker+q.prefix.len
-    } else if q.initial then {
+    } else if q.initial {
       pos = find_bytes(s,pos,q.prefix)
-      if pos==s.len then { break } else ()
-    } else ()
+      if pos==s.len { break }
+    }
     let pair = q.alternate.len>0 && (!q.pcre || pos==0 || s.len-pos<=512)
     let literal = q.literal || pair
     let a = if literal then find_literal(s,pos,q.prefix,q.fold) else regex_capture_start(q.expr,s,pos,0)
     let b = if pair then find_bytes(s,pos,q.alternate) else s.len
     let right = pair && b<a
     let i = if right then b else a
-    if i==usize_max() || (literal && i==s.len && q.prefix.len!=0) then { break } else ()
+    if i==usize_max() || (literal && i==s.len && q.prefix.len!=0) { break }
     let end = if literal then i+(if right then q.alternate.len else q.prefix.len)
       else regex_capture_end(q.expr,s,pos,0)
-    if !q.word || ((i==0 || !part(s[i-1])) && (end==s.len || !part(s[end]))) then {
+    if !q.word || ((i==0 || !part(s[i-1])) && (end==s.len || !part(s[end]))) {
       return Hit(true,i,end,pos)
-    } else ()
-    if i==s.len then { break } else ()
+    }
+    if i==s.len { break }
     pos = i+1
   }
   Hit(false,s.len,s.len,from)
@@ -492,12 +492,12 @@ pub fn next_hit(q:Query,s:Bytes,from:usize)->Hit !{} = {
 
 // Never return a second empty match at a preceding match's endpoint.
 pub fn following(q:Query,s:Bytes,h:Hit)->Hit = {
-  if h.start<h.end then {
+  if h.start<h.end {
     let candidate = next_hit(q,s,h.end)
-    if !candidate.found || candidate.start!=h.end || candidate.end!=h.end then {
+    if !candidate.found || candidate.start!=h.end || candidate.end!=h.end {
       return candidate
-    } else ()
-  } else ()
+    }
+  }
   if h.end==s.len then Hit(false,s.len,s.len,h.end) else next_hit(q,s,h.end+1)
 }
 
@@ -508,22 +508,22 @@ fn has_word(s needle:Bytes,fold:Bool)->Bool = {
   let mut pos = 0
   while pos<s.len decreases s.len-pos {
     let i = find_literal(s,pos,needle,fold)
-    if i==s.len then { break } else ()
+    if i==s.len { break }
     let end = i+needle.len
-    if (i==0 || !part(s[i-1])) && (end==s.len || !part(s[end])) then { return true } else ()
+    if (i==0 || !part(s[i-1])) && (end==s.len || !part(s[end])) { return true }
     pos = i+1
   }
   false
 }
 
 pub fn selected(q:Query,s:Bytes)->Bool !{} = {
-  if q.empty then { return q.invert } else ()
+  if q.empty { return q.invert }
   let a = q.prefix
   let b = q.alternate
-  if q.word && a.len>0 && (q.literal || (b.len>0 && a[0]!=b[0])) then {
+  if q.word && a.len>0 && (q.literal || (b.len>0 && a[0]!=b[0])) {
     let found = has_word(s,a,q.fold) || (b.len>0 && has_word(s,b,false))
     return found!=q.invert
-  } else ()
+  }
   let matched = if q.word || q.behind || q.sequence.len>0 then next_hit(q,s,0).found
     else if q.literals.folded then contains_folded(q,s)
     else if q.literals.terms.len!=0 then find_set(q.literals,s,0)<s.len

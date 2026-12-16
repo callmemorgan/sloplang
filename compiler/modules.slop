@@ -6,24 +6,24 @@ fn bind_symbol(mut self:Compiler,file d site parent:usize)->Unit = {
  let name=original(node)
  let k=node_kind(d)
  let local=module_of(d)==file
- if local then {
+ if local {
   need(!parallel_fold(name) && name!="move",node,"reserved operation")
-  need(name!="main" || (file==0 && same_kind(k,KFunction)),node,"main must be a function in the entry file")
+  need(name!="main" || (file==0 && k==KFunction),node,"main must be a function in the entry file")
   need(nominal_name(parse_type(name)),node,"reserved type name")
-  need(same_type(return_type(name),TUnknown),node,"cannot redefine a primitive")
- } else ()
+  need(return_type(name)==TUnknown,node,"cannot redefine a primitive")
+ }
  let t=lookup(file,name,true)
  need((t==0 || t==parent) && lookup(file,name,false)==0,if local then node else site,
   if local then "duplicate declaration" else "duplicate or conflicting import")
- if same_kind(k,KTags) || same_kind(k,KRecord) || same_kind(k,KCallback) then add_binding(file,name,true,d) else ()
- if same_kind(k,KTags) then {
+ if k==KTags || k==KRecord || k==KCallback { add_binding(file,name,true,d) }
+ if k==KTags then {
   for i in (if generic(d) then 2 else 1)..arity(d) {
    let v=child(d,i)
    need(is_kind(v,KVariant),v,"expected a variant")
    bind_symbol(file,v,site,d)
   }
- } else if !same_kind(k,KCallback) then add_binding(file,name,false,d) else ()
- if local && name!="main" then qualify(node,file) else ()
+ } else if k!=KCallback { add_binding(file,name,false,d) }
+ if local && name!="main" { qualify(node,file) }
 }
 
 fn import_symbols(mut self:Compiler,file id:usize)->Unit = {
@@ -44,38 +44,46 @@ fn import_symbols(mut self:Compiler,file id:usize)->Unit = {
 fn resolve_type(mut self:Compiler,d node:usize,published:Bool)->Unit = {
  let name=original(node)
  if is_kind(node,KTypeApply) then {
-  if spelling(node,0)!="Result" && !vector_application(node) then resolve_type(d,child(node,0),published) else ()
+  if spelling(node,0)!="Result" && !vector_application(node) {
+   resolve_type(d,child(node,0),published)
+  }
   for i in 1..arity(node) { resolve_type(d,child(node,i),published) }
- } else if is_kind(node,KName) && nominal_name(parse_type(name)) && formal(d,name)==0 then {
+ } else if is_kind(node,KName) && nominal_name(parse_type(name)) && formal(d,name)==0 {
   let owner=lookup(module_of(node),name,true)
   need(owner!=0,node,"unknown type")
   need(!published || is_public(owner),node,"private type in public declaration")
   qualify(node,module_of(owner))
- } else ()
+ }
 }
 
 fn resolve_value(mut self:Compiler,node:usize,k:NodeKind)->Unit = {
  let name=original(node)
  let d=lookup(module_of(node),name,false)
  // During this walk the signature table contains just the prelude.
- if same_kind(k,KCall) then need(d!=0 || !same_type(return_type(name),TUnknown) || integer_type(parse_type(name)) || parallel_fold(name) || name=="move" || result_case(name),node,"unknown function")
- else if same_kind(k,KArm) then need((d!=0 && is_kind(d,KVariant)) || result_case(name),node,"unknown constructor")
- else ()
- if d!=0 && name!="main" && (!same_kind(k,KVariable) || is_kind(d,KVariant)) then qualify(node,module_of(d)) else ()
+ if k==KCall then need(d!=0 || return_type(name)!=TUnknown || integer_type(parse_type(name)) || parallel_fold(name) || name=="move" || result_case(name),node,"unknown function")
+ else if k==KArm {
+  need((d!=0 && is_kind(d,KVariant)) || result_case(name),node,"unknown constructor")
+ }
+ if d!=0 && name!="main" && (k!=KVariable || is_kind(d,KVariant)) { qualify(node,module_of(d)) }
 }
 
 // The checker calls this only after ruling out a local binding.
 fn resolve_bare(mut self:Compiler,id:usize)->Unit =
- if module_count()>0 then resolve_value(child(id,0),KVariable) else ()
+ if module_count()>0 { resolve_value(child(id,0),KVariable) }
 
 fn resolve_calls(mut self:Compiler,d id params:usize)->Unit = {
  let k=node_kind(id)
  if typed_binding(k) then resolve_type(d,child(id,1),false)
- else if same_kind(k,KCall) && is_kind(child(id,0),KTypeApply) then {
+ else if k==KCall && is_kind(child(id,0),KTypeApply) then {
   let site=child(id,0)
-  if !vector_application(site) then resolve_value(child(site,0),k) else ()
+  if !vector_application(site) { resolve_value(child(site,0),k) }
   for i in 1..arity(site) { resolve_type(d,child(site,i),false) }
- } else if same_kind(k,KArm) || (same_kind(k,KCall) && !callback_parameter(params,spelling(id,0))) then resolve_value(child(id,0),k) else ()
+ } else if k==KArm then {
+  let pattern=child(id,0)
+  for i in 0..label_count(pattern) { resolve_value(arm_label(pattern,i),k) }
+ } else if k==KCall && !callback_parameter(params,spelling(id,0)) {
+  resolve_value(child(id,0),k)
+ }
  for i in 0..arity(id) { resolve_calls(d,child(id,i),params) }
 }
 
@@ -84,14 +92,14 @@ fn resolve_references(mut self:Compiler,d:usize)->Unit = {
  if is_kind(d,KFunction) then {
   let pos=if generic(d) then 2 else 1
   let params=child(d,pos)
-  if is_kind(params,KParams) && (arity(d)==pos+3 || (arity(d)==pos+4 && is_kind(child(d,pos+2),KEffects))) then {
+  if is_kind(params,KParams) && (arity(d)==pos+3 || (arity(d)==pos+4 && is_kind(child(d,pos+2),KEffects))) {
    for i in 0..arity(params) {
     let group=child(params,i)
     resolve_type(d,child(group,arity(group)-1),published)
    }
    resolve_type(d,child(d,pos+1),published)
    resolve_calls(d,child(d,arity(d)-1),params)
-  } else ()
+  }
  } else if is_kind(d,KCallback) then {
   let pos=if generic(d) then 2 else 1
   let args=child(d,pos)
@@ -100,9 +108,9 @@ fn resolve_references(mut self:Compiler,d:usize)->Unit = {
  } else {
   for i in 1..arity(d) {
    let item=child(d,i)
-   if is_kind(item,KFieldDecl) || is_kind(item,KVariant) then {
+   if is_kind(item,KFieldDecl) || is_kind(item,KVariant) {
     for j in 1..arity(item) { resolve_type(d,child(item,j),published) }
-   } else ()
+   }
   }
  }
 }
@@ -117,7 +125,7 @@ fn resolve_modules(mut self:Compiler)->Unit = {
   let unit=module_root(file)
   for i in 0..arity(unit) {
    let id=child(unit,i)
-   if is_kind(id,KUse) then import_symbols(file,id) else ()
+   if is_kind(id,KUse) { import_symbols(file,id) }
   }
  }
  for i in 0..arity(program) { resolve_references(child(program,i)) }

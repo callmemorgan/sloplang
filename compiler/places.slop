@@ -2,10 +2,10 @@
 // lends a slot for the invocation. No pointer is a first-class Slop value.
 fn writes_slots(in self:Compiler,d:usize)->Bool = {
  let mut found=false
- if d!=0 then {
+ if d!=0 {
   let params=child(d,1)
   for i in 0..arity(params) { found=found || is_kind(child(params,i),KExclusive) }
- } else ()
+ }
  found
 }
 
@@ -18,7 +18,7 @@ fn mutable_arg(in self:Compiler,d:Option[NodeId],index:usize)->Bool = match d {
   for i in 0..arity(params) {
    let g=child(params,i)
    let next=first+(arity(g)-1)
-   if index>=first && index<next then { found=is_kind(g,KExclusive) } else ()
+   if index>=first && index<next { found=is_kind(g,KExclusive) }
    first=next
   }
   found
@@ -29,11 +29,11 @@ fn check_place(mut self:Compiler,id:usize,want:Type,callee:Bytes,position:usize)
  need(is_kind(id,KBorrowMut),id,"expected an explicit mut argument")
  let name=spelling(id,0)
  let mut t=binding_type(name)
- need(!same_type(t,TUnknown),id,"unknown local")
- if same_type(t,TByteLoan) || vector_loan(t) || record_loan(t) then { t=read_type(t) } else ()
- if !writable(name) then
+ need(t!=TUnknown,id,"unknown local")
+ if t==TByteLoan || vector_loan(t) || record_loan(t) { t=read_type(t) }
+ if !writable(name) {
   report(source_span(NodeId(id)),"borrow_mode","cannot borrow an immutable place","mut",diagnostic_type(t),callee,position)
- else ()
+ }
  for i in 1..arity(id) {
   let d=type_id(t)
   need(d!=0 && is_kind(d,KRecord),child(id,i),"expected a writable record field")
@@ -41,13 +41,13 @@ fn check_place(mut self:Compiler,id:usize,want:Type,callee:Bytes,position:usize)
   t=TUnknown
   for j in 1..arity(d) {
    let f=child(d,j)
-   if spelling(f,0)==field then { t=child_type(f,1) } else ()
+   if spelling(f,0)==field { t=child_type(f,1) }
   }
-  need(!same_type(t,TUnknown),child(id,i),"unknown field")
+  need(t!=TUnknown,child(id,i),"unknown field")
  }
- if !same_type(want,TUnknown) && !same_type(t,want) then
+ if want!=TUnknown && !same_type(t,want) {
   report(source_span(NodeId(id)),"argument_type","writable argument type mismatch",diagnostic_type(want),diagnostic_type(t),callee,position)
- else ()
+ }
  annotate(id,t)
 }
 
@@ -55,9 +55,9 @@ fn check_place(mut self:Compiler,id:usize,want:Type,callee:Bytes,position:usize)
 // the complete path, so a read of right.x does not count as a read of left.
 fn path_parts(in self:Compiler,id:usize)->usize = {
  let k=node_kind(id)
- if same_kind(k,KProject) then projection_parts(path_parts(child(id,0)))
- else if same_kind(k,KField) || same_kind(k,KLength) || same_kind(k,KBorrowMut) then arity(id)
- else if same_kind(k,KVariable) then 1 else 0
+ if k==KProject then projection_parts(path_parts(child(id,0)))
+ else if k==KField || k==KLength || k==KBorrowMut then arity(id)
+ else if k==KVariable then 1 else 0
 }
 
 fn projection_parts(base:usize)->usize = if base==0 then 0 else base+1
@@ -77,7 +77,7 @@ fn overlaps(in self:Compiler,a b:usize)->Bool = {
  let n=path_parts(b)
  let mut same=place_root(a)==place_root(b)
  for i in 1..(if m<n then m else n) {
-  if part(a,m,i)!=part(b,n,i) then { same=false } else ()
+  if part(a,m,i)!=part(b,n,i) { same=false }
  }
  same
 }
@@ -88,15 +88,14 @@ fn check_disjoint(mut self:Compiler,loan id:usize)->Unit = {
  if path_parts(id)>0 then { overlap=overlaps(loan,id) }
  else {
   let name=place_root(loan)
-  if same_kind(k,KSlice) || same_kind(k,KIndex) then { overlap=name==spelling(id,0) }
-  else if same_kind(k,KCall) && name=="self" && !parallel_fold(spelling(id,0)) && spelling(id,0)!="move" &&
-          !is_fact(child(id,0),ResultCall) then { overlap=uses_receiver(id) }
-  else ()
+  if k==KSlice || k==KIndex then { overlap=name==spelling(id,0) }
+  else if k==KCall && name=="self" && !parallel_fold(spelling(id,0)) && spelling(id,0)!="move" &&
+          !is_fact(child(id,0),ResultCall) { overlap=uses_receiver(id) }
   for i in 0..arity(id) { check_disjoint(loan,child(id,i)) }
  }
- if overlap then
+ if overlap {
   report(source_span(NodeId(id)),"loan_conflict","overlapping access to a mutable argument","",place_root(loan),"",0)
- else ()
+ }
 }
 
 fn write_place(mut self:Compiler,id:usize)->Unit = {
@@ -118,7 +117,7 @@ fn has_return(in self:Compiler,id:usize)->Bool = {
 fn write_back(mut self:Compiler,params:usize)->Unit = {
  for i in 0..arity(params) {
   let g=child(params,i)
-  if is_kind(g,KExclusive) then {
+  if is_kind(g,KExclusive) {
    for j in 0..arity(g)-1 {
     let name=spelling(g,j)
     write("*slot_")
@@ -127,6 +126,6 @@ fn write_back(mut self:Compiler,params:usize)->Unit = {
     write(name)
     write(";\n")
    }
-  } else ()
+  }
  }
 }

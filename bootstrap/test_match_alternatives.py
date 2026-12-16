@@ -1,0 +1,167 @@
+"""Shared arms list every accepted variant and check one body."""
+
+import io
+import json
+import subprocess
+import unittest
+
+from bootstrap.sources import previous_source
+from bootstrap.test_compiler import ROOT, SCANNER
+from bootstrap.test_host import CC, SLOPC
+from bootstrap.test_ownership import ALLOC, FREE, OwnershipChecks
+from bootstrap.test_recheck import frame
+from tools.diagnostics import Diagnostic, native
+from tools.focus import declarations
+
+
+class MatchAlternativesTests(unittest.TestCase):
+    compiler = (SLOPC,)
+    setUp = OwnershipChecks.setUp
+    compile = OwnershipChecks.compile
+    check = OwnershipChecks.check
+
+    def error(self, source, code, span):
+        with self.assertRaises(Diagnostic) as caught:
+            native(SLOPC, source)
+        issue = caught.exception.fields
+        self.assertEqual(issue["code"], code, issue)
+        self.assertEqual((issue["start"], issue["end"]),
+                         (source.rindex(span), source.rindex(span) + len(span)), issue)
+        return issue
+
+    def test_only_grouped_patterns_gain_an_alternatives_node(self):
+        pattern = b"Third | First // label\r\n | Second"
+        source = b"fn f(x:T)->usize = match x { " + pattern + b" => 7, Other => 8, Value(n) => n }"
+        fn, = declarations(SLOPC, source)
+        subject, group, single, payload = fn.children[-1].children
+        self.assertEqual(subject.text(source), "x")
+        labels, body = group.children
+        self.assertEqual((group.kind, labels.kind, body.text(source)), ("arm", "alternatives", "7"))
+        self.assertEqual(labels.text(source).encode(), pattern)
+        self.assertEqual([(n.kind, n.text(source)) for n in labels.children],
+                         [("NAME", name) for name in ("Third", "First", "Second")])
+        self.assertEqual([n.kind for n in single.children], ["NAME", "number"])
+        self.assertEqual([n.kind for n in payload.children], ["NAME", "NAME", "variable"])
+
+    def test_one_subject_and_one_body_for_nonconsecutive_labels(self):
+        source = """
+type Choice = First | Value(usize) | Second | Third
+fn read(x:Choice)->Choice = { print_line("read")
+ x }
+fn show(x:Choice)->Unit = match read(x) {
+ Third | First | Second => print_line("shared"),
+ Value(n) => print_num(n)
+}
+fn main()->Unit = {
+ show(First)
+ show(Second)
+ show(Third)
+ show(Value(7))
+}
+"""
+        self.check(source, b"read\nshared\n" * 3 + b"read\n7\n")
+        code = native(SLOPC, source.encode())
+        self.assertRegex(code, rb"(?:case \d+:\s*){3}\{")
+        self.assertEqual(code.count(b'"shared"'), 1)
+
+    def test_nested_matches_and_generic_instances(self):
+        self.check("""
+type Reply[T] = Present(T) | Missing | Empty
+fn fallback[T](x y:Reply[T],other:T)->T = match x {
+ Missing | Empty => match y { Present(v) => v, Empty | Missing => other },
+ Present(v) => v
+}
+fn main()->Unit = {
+ print_num(fallback[usize](Empty,Present(42),0))
+ print_line(fallback[Bytes](Missing,Empty,"none"))
+ print_num(fallback[usize](Present(9),Missing,0))
+}
+""", b"42\nnone\n9\n")
+
+    def test_owners_move_once_and_later_access_is_rejected(self):
+        source = """
+type Mode = A | B | C
+fn choose(x:Mode)->ByteVec = {
+ let mut data=byte_vec()
+ vec_push(mut data,97)
+ match x { A | B => move(data), C => byte_vec() }
+}
+fn main()->Unit = {
+ let one=choose(A)
+ let two=choose(B)
+ let three=choose(C)
+ print_line(vec_bytes(one))
+ print_line(vec_bytes(two))
+ print_num(vec_len(three))
+}
+"""
+        self.check(source, b"a\na\n0\n", ALLOC * 3 + FREE * 3)
+        bad = source.replace("match x", "return match x").replace(
+            "C => byte_vec() }", "C => byte_vec() }\n print_num(vec_len(data))\n byte_vec()")
+        self.error(bad.encode(), "use_after_move", b"data")
+
+    def test_invalid_labels_and_bindings(self):
+        header = b"type T = A | B | C | Value(usize)\ntype Other = Foreign\nfn main()->usize = match A { "
+        for arms, site, message in (
+            (b"A|B|A => 1", b"A", "duplicate"),
+            (b"A => 1, B|A => 2", b"A", "duplicate"),
+            (b"A|B => 1, C|B => 2", b"B", "duplicate"),
+            (b"A|B => 1, B => 2", b"B => 2", "duplicate"),
+            (b"A|Foreign => 1", b"Foreign", "does not belong"),
+            (b"Unknown|B => 1", b"Unknown", "does not belong"),
+            (b"A|_ => 1", b"_", "does not belong"),
+            (b"A|Value => 1", b"Value", "without payloads"),
+            (b"Value|A => 1", b"Value", "without payloads"),
+        ):
+            with self.subTest(arms=arms):
+                issue = self.error(header + arms + b" }", "compile", site)
+                self.assertIn(message, issue["message"])
+        for pattern, site in ((b"Value(n)|A", b"|"), (b"A|Value(n)", b"("),
+                              (b"A|", b"=>"), (b"|A", b"|"), (b"A||B", b"||")):
+            with self.subTest(pattern=pattern):
+                self.error(header + pattern + b" => 1 }", "syntax", site)
+        self.error(header + b"A|B => false }", "type_mismatch", b"false")
+
+    def test_missing_variant_in_declaration_order_and_no_label_limit(self):
+        match = b"match A { C | A => 1 }"
+        source = b"type T = A | B | C | D\nfn main()->usize = " + match
+        self.assertEqual(self.error(source, "missing_case", match)["missing"], "B")
+        names = b"|".join(b"V%d" % i for i in range(600))
+        match = b"match V0 { " + names + b" => 1 }"
+        source = b"type T = " + names + b"\nfn main()->usize = " + match
+        self.assertEqual(native(SLOPC, source).count(b"case "), 600)
+        extended = source.replace(b"\nfn", b"|New\nfn")
+        self.assertEqual(self.error(extended, "missing_case", match)["missing"], "New")
+
+    def test_legacy_host_agrees_on_compiler_mode_matches(self):
+        subprocess.run([*CC, "-x", "c", "-", "-lm", "-o", self.exe],
+                       input=native(SLOPC, previous_source(), "--compiler"),
+                       cwd=ROOT, check=True, timeout=60)
+        source = SCANNER.encode() + b"""
+type Choice = A | B | C
+fn pick(x:Choice)->usize = match x { B|A => 1, C => 2 }
+fn compile(mut self:Compiler)->Unit = ()
+"""
+        self.assertEqual(native(self.exe, source, "--compiler"), native(SLOPC, source, "--compiler"))
+        # The first stage uses the archived C host. Never replay a body
+        # from there without also restoring the equality helpers it needs.
+        sample = source + b"fn same(a b:Choice)->Bool = a==b\n"
+        expected = native(SLOPC, sample, "--compiler")
+        self.assertIn(b"bool eq_Choice(", expected)
+        for compiler in (self.exe, SLOPC):
+            stream = io.BytesIO(subprocess.check_output(
+                [compiler, "--compiler", "--session"], input=frame(sample) * 2, timeout=10))
+            for _ in range(2):
+                header = json.loads(stream.readline())
+                self.assertEqual(stream.read(header["bytes"]), expected)
+            self.assertFalse(stream.read())
+        for bad in (source.replace(b"B|A", b"B|B"), source.replace(b", C => 2", b"")):
+            with self.subTest(bad=bad), self.assertRaises(Diagnostic) as live:
+                native(SLOPC, bad, "--compiler")
+            with self.assertRaises(Diagnostic) as legacy:
+                native(self.exe, bad, "--compiler")
+            self.assertEqual(live.exception.fields, legacy.exception.fields)
+
+
+if __name__ == "__main__":
+    unittest.main()

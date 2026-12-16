@@ -44,7 +44,7 @@ fn list_paths(buf:Buffer,c:Options,u:Usage)->Unit = {
   let rows=ranked(u,c).entries
   // In a multi-root path listing, keep a place for each distinct operand
   // even if no entries from that root survived the display filters.
-  if word_len(rows)==0 && word_len(c.paths)>1 then word_push(rows,0) else ()
+  if word_len(rows)==0 && word_len(c.paths)>1 { word_push(rows,0) }
   let nul=enabled(c,"0")
   for i in 0..word_len(rows) {
     buf_append(buf,path_of(u.tree,word_get(rows,i)))
@@ -55,7 +55,7 @@ fn list_paths(buf:Buffer,c:Options,u:Usage)->Unit = {
 fn display(buf:Buffer,c:Options,u:Usage)->Unit = {
   if enabled(c,"s") && c.unit!=0 then {
     let size=word_get(amounts(u,c),0)
-    if size>=c.minimum then du_line(buf,c,size,path_of(u.tree,0)) else ()
+    if size>=c.minimum { du_line(buf,c,size,path_of(u.tree,0)) }
   } else if c.unit!=0 then directories(buf,c,u)
   else if enabled(c,"json") then json_report(buf,c,u)
   else if enabled(c,"paths-only") then list_paths(buf,c,u)
@@ -75,25 +75,25 @@ fn run(c:Options)->Result[usize,Bytes] = {
   let mut total=0
   let mut errors=0
   let imported=enabled(c,"f")
-  if imported then {
+  if imported {
     let saved=load(import_path(c),c)?
     errors=saved.usage.errors
     total=word_get(amounts(saved.usage,c),0)
     if export then saved_export(buf,saved.raw) else display(buf,c,saved.usage)
-  } else ()
+  }
   let live=if imported then 0 else count
   let rules=exclusions(c)
   let jobs=map_get(c.flags,"j")
   let follow=enabled(c,"L")
   let mut defaults=tree_options()
   enable(mut defaults,Metadata)
-  if follow then {
+  if follow {
     enable(mut defaults,FollowRoot)
     enable(mut defaults,FollowLinks)
     // Detailed views count dangling links as names with no target bytes.
-    if c.unit==0 then enable(mut defaults,KeepDangling) else ()
-  } else ()
-  if enabled(c,"x") then enable(mut defaults,OneFileSystem) else ()
+    if c.unit==0 { enable(mut defaults,KeepDangling) }
+  }
+  if enabled(c,"x") { enable(mut defaults,OneFileSystem) }
   for k in 0..live {
     let index=word_get(c.paths,k)
     let raw=if index==argc() then "." else arg(index)
@@ -102,12 +102,12 @@ fn run(c:Options)->Result[usize,Bytes] = {
     let start=monotonic_ms()
     // A trailing slash follows just the root link. -L follows descendants too.
     let mut options=defaults
-    if directory then enable(mut options,FollowRoot) else ()
+    if directory { enable(mut options,FollowRoot) }
     let t=if rules.early.first.len>0 then scan_tree_if(path,options.flags,jobs,rules.early,retain_name)
           else snapshot(path,options,jobs)
     let root=entry_kind(t,0)
     let broken=follow && is_kind(root,Symlink)
-    if is_kind(root,EntryError) || broken || (directory && !is_kind(root,Directory)) then {
+    if is_kind(root,EntryError) || broken || (directory && !is_kind(root,Directory)) {
       // A broken command-line operand is a fatal error. Retry only its
       // metadata without the fallback to obtain the original system error.
       let code=if broken then tree_error(inspect_root(path,FollowRoot),0) else tree_error(t,0)
@@ -121,24 +121,24 @@ fn run(c:Options)->Result[usize,Bytes] = {
         err_line(message)
       }
       return Ok(2)
-    } else ()
+    }
     if fast then {
       let sum=summarize(t,c.apparent,enabled(c,"l"),c.exclude,rules.late)?
       errors=sum.errors
       total=sum.bytes
-      if total>=c.minimum then du_line(buf,c,total,path) else ()
+      if total>=c.minimum { du_line(buf,c,total,path) }
     } else {
       let u=calculate(t,c,seen,rules.late,base,start)?
       base=base+tree_len(t)
       errors=errors+u.errors
-      if word_get(u.mark,0)!=1 then {
+      if word_get(u.mark,0)!=1 {
         let size=word_get(amounts(u,c),0)
-        if enabled(c,"c") || json then { total=add_size(total,size)? } else ()
+        if enabled(c,"c") || json { total=add_size(total,size)? }
         if export then { live_export(buf,t,u.mark,c)? } else display(buf,c,u)
-      } else ()
+      }
     }
   }
-  if enabled(c,"c") && c.unit!=0 then du_line(buf,c,total,"total") else ()
+  if enabled(c,"c") && c.unit!=0 { du_line(buf,c,total,"total") }
   if json then json_finish(buf,total,count>1) else buf_write(buf)
   Ok(if errors==0 then 0 else 1)
 }
@@ -147,15 +147,15 @@ fn main()->usize = {
   let flags=word_map()
   let exclude=word_map()
   let paths=words(0)
-  if !arguments(flags,exclude,paths) then { return 2 } else ()
-  if map_has(flags,"help") then {
+  if !arguments(flags,exclude,paths) { return 2 }
+  if map_has(flags,"help") {
     help()
     return 0
-  } else ()
-  if map_has(flags,"V") then {
+  }
+  if map_has(flags,"V") {
     print_line("sdu 0.1 (Slop)")
     return 0
-  } else ()
+  }
   match run(settings(flags,exclude,paths)) {
     Ok(status) => status,
     Err(message) => {

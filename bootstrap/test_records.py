@@ -186,8 +186,8 @@ fn main()->Unit = match Wrap(R(7)) { Wrap(r) => print_num(r.x) }
             "fn f(n:Bytes)->usize = n.value",
             "fn f()->Unit = { let mut n = NodeId(0)\nn.value = 1 }",
             "fn f()->Unit = { let mut e = Edge(NodeId(1),ChildIndex(2))\ne.node.value = 3 }",
-            "fn f(n:NodeId)->Bool = n == n",
-            "fn f(n:NodeId)->Bool = n != n",
+            "fn f(n:NodeId)->Bool = n == ByteOffset(n.value)",
+            "fn f(n:NodeId)->Bool = n != ChildIndex(n.value)",
             "fn f(n:NodeId)->usize = match n { NodeId(x) => x }",
         ])
 
@@ -198,6 +198,10 @@ class NativeRecordTests(RecordChecks, unittest.TestCase):
 
 class PythonRecordTests(RecordChecks, unittest.TestCase):
     compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+
+    def test_frozen_compiler_predates_record_equality(self):
+        self.reject(IDS + "fn main()->Unit = ()\n",
+                    [f"fn f(n:NodeId)->Bool = n {op} n" for op in ("==", "!=")])
 
 
 if __name__ == "__main__":

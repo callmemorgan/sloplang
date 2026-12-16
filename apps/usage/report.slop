@@ -27,7 +27,7 @@ fn summary(buf:Buffer,c:Options,u:Usage)->Unit = {
   buf_append(buf,if c.apparent then " (apparent; disk=" else " (disk; apparent=")
   buf_append(buf,if c.apparent then disk else apparent)
   count_field(buf,")  files=",u.files)
-  if u.links>0 then count_field(buf," symlinks=",u.links) else ()
+  if u.links>0 { count_field(buf," symlinks=",u.links) }
   count_field(buf," dirs=",u.dirs)
   count_field(buf," errors=",u.errors)
   count_field(buf," scan=",u.elapsed)
@@ -58,17 +58,17 @@ fn row(buf:Buffer,c:Options,u:Usage,i:usize,indent:Bool)->Unit = {
     }
   }
   buf_append(buf,"]  ")
-  if indent then {
+  if indent {
     for level in 0..depth_of(t,i) { buf_append(buf,"  ") }
-  } else ()
+  }
   append_name(buf,if indent && i!=0 then name_of(t,i) else path_of(t,i),false)
-  if is_directory(t,i) && i!=0 then {
+  if is_directory(t,i) && i!=0 {
     buf_push(buf,47)
-    if !indent then {
+    if !indent {
       count_field(buf," (",word_get(u.items,i))
       buf_push(buf,41)
-    } else ()
-  } else ()
+    }
+  }
   buf_push(buf,10)
 }
 
@@ -83,15 +83,15 @@ fn section(buf:Buffer,c:Options,u:Usage,rows:Words,group:Section,title:Bytes)->U
   let mut first=true
   for k in 0..word_len(rows) {
     let i=word_get(rows,k)
-    if in_section(group,kind_of(u.tree,i)) then {
-      if first then {
+    if in_section(group,kind_of(u.tree,i)) {
+      if first {
         buf_push(buf,10)
         buf_append(buf,title)
         buf_push(buf,10)
         first=false
-      } else ()
+      }
       row(buf,c,u,i,false)
-    } else ()
+    }
   }
 }
 
@@ -103,15 +103,15 @@ fn tree_view(buf:Buffer,c:Options,u:Usage)->Unit = {
   let mut count=0
   let mut down=true
   for event in 0..row_count(t)*2 {
-    if down then {
-      if count==c.top then { break } else ()
+    if down {
+      if count==c.top { break }
       row(buf,c,u,i,true)
       count=count+1
-    } else ()
+    }
     let child=word_get(links.first,i)
     if down && child!=0 && depth_of(t,i)<c.depth then { i=child }
     else {
-      if i==0 then { break } else ()
+      if i==0 { break }
       let next=word_get(links.sibling,i)
       down=next!=0
       i=if down then next else parent_of(t,i)
@@ -122,7 +122,7 @@ fn tree_view(buf:Buffer,c:Options,u:Usage)->Unit = {
 fn extension_view(buf:Buffer,c:Options,u:Usage)->Unit = {
   let groups=by_extension(u,c)
   let total=word_get(amounts(u,c),0)
-  if c.top>0 then buf_append(buf,"\nBy extension:\n") else ()
+  if c.top>0 { buf_append(buf,"\nBy extension:\n") }
   for j in 0..word_len(groups.indices) {
     let i=word_get(groups.indices,j)
     share(buf,enabled(c,"si"),word_get(groups.sizes,i),total)
@@ -134,15 +134,15 @@ fn extension_view(buf:Buffer,c:Options,u:Usage)->Unit = {
 }
 
 pub fn report(buf:Buffer,c:Options,u:Usage)->Unit = {
-  if buf_size(buf)>0 then buf_push(buf,10) else ()
+  if buf_size(buf)>0 { buf_push(buf,10) }
   summary(buf,c,u)
   if enabled(c,"tree") then tree_view(buf,c,u)
   else if enabled(c,"flat") then section(buf,c,u,ranked(u,c).entries,AllEntries,"Top entries:")
-  else if !enabled(c,"by-ext") || map_has(c.flags,"top") || enabled(c,"d") then {
+  else if !enabled(c,"by-ext") || map_has(c.flags,"top") || enabled(c,"d") {
     let ranking=ranked(u,c)
     section(buf,c,u,ranking.dirs,Only(Directory),"Largest directories:")
     section(buf,c,u,ranking.files,Only(File),"Largest files:")
     section(buf,c,u,ranking.files,Only(Symlink),"Largest symlinks:")
-  } else ()
-  if enabled(c,"by-ext") then extension_view(buf,c,u) else ()
+  }
+  if enabled(c,"by-ext") { extension_view(buf,c,u) }
 }

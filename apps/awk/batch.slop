@@ -24,8 +24,8 @@ fn reject(p:Batch)->usize = {
 }
 
 fn track(p:Batch,index:usize)->usize = {
- if index==usize_max() then { return reject(p) } else ()
- if index>word_get(p.meta,1) then word_set(p.meta,1,index) else ()
+ if index==usize_max() { return reject(p) }
+ if index>word_get(p.meta,1) { word_set(p.meta,1,index) }
  index
 }
 
@@ -34,10 +34,10 @@ fn track(p:Batch,index:usize)->usize = {
 // low three bits. Read variables when the operation runs, never at plan time.
 fn operand(g:Program,p:Batch,id:usize)->usize = {
  let x=node(g,id)
- if x.op=="field" then { return 8*track(p,column(g,id)) } else ()
- if x.op=="string" then { return 8*x.a+2 } else ()
- if x.op=="number" || x.op=="float" then { return 8*id+3 } else ()
- if x.op!="var" then { return reject(p) } else ()
+ if x.op=="field" { return 8*track(p,column(g,id)) }
+ if x.op=="string" { return 8*x.a+2 }
+ if x.op=="number" || x.op=="float" { return 8*id+3 }
+ if x.op!="var" { return reject(p) }
  let name=symbol(g,x.a)
  if name=="NF" then 4 else if name=="NR" then 5 else if name=="FNR" then 6
  else if name=="FILENAME" then 7 else 8*x.a+1
@@ -77,7 +77,7 @@ fn patch(p:Batch,from to:usize)->Unit = {
 
 fn target_id(p:Batch,name:usize)->usize = {
  for i in 0..word_len(p.targets) {
-  if word_get(p.targets,i)==name then { return i } else ()
+  if word_get(p.targets,i)==name { return i }
  }
  word_push(p.targets,name)
  word_len(p.targets)-1
@@ -88,11 +88,11 @@ fn postfix(op:Bytes)->usize !{} = if op=="++" || op=="--" then 1 else 0
 fn step(op:Bytes)->f64 !{} = if op=="--" || op=="pre--" then -real(1) else real(1)
 
 fn binding(s:State,p:Batch,lhs:Node)->usize = {
- if lhs.op!="var" && lhs.op!="entry" then { return reject(p) } else ()
+ if lhs.op!="var" && lhs.op!="entry" { return reject(p) }
  let name=lhs.a
- if name==s.options.fs || name==s.options.ofs || name==s.options.ors then { return reject(p) } else ()
+ if name==s.options.fs || name==s.options.ofs || name==s.options.ors { return reject(p) }
  let key=if lhs.op=="entry" then track(p,column(s.g,lhs.b))+1 else 0
- if word_get(p.meta,3)!=0 && word_get(p.meta,2)!=key then { return reject(p) } else ()
+ if word_get(p.meta,3)!=0 && word_get(p.meta,2)!=key { return reject(p) }
  word_set(p.meta,2,key)
  word_set(p.meta,3,1)
  target_id(p,name)
@@ -103,24 +103,24 @@ fn binding(s:State,p:Batch,lhs:Node)->usize = {
 // evaluator, as an ordinary read can change membership.
 fn constant(s:State,p:Batch,x:Node)->f64 = {
  let g=s.g
- if x.op=="number" then { return real(x.b) } else ()
- if x.op=="float" then { return real_bits(x.b,x.c) } else ()
+ if x.op=="number" { return real(x.b) }
+ if x.op=="float" { return real_bits(x.b,x.c) }
  if x.op=="var" then {
   let name=symbol(g,x.a)
-  if !map_has(g.writes,name) then {
+  if !map_has(g.writes,name) {
    let v=load(s,x.a)
-   if v.kind==3 || (v.kind==2 && numeric_text(v.text)) then { return as_num(v) } else ()
-  } else ()
- } else if x.op=="entry" then {
+   if v.kind==3 || (v.kind==2 && numeric_text(v.text)) { return as_num(v) }
+  }
+ } else if x.op=="entry" {
   let key=node(g,x.b)
-  if key.op=="string" then {
+  if key.op=="string" {
    let text=symbol(g,key.a)
-   if member(s,x.a,text) then {
+   if member(s,x.a,text) {
     word_push(p.reads,x.a)
     return as_num(load(s,slot(s,x.a,text)))
-   } else ()
-  } else ()
- } else ()
+   }
+  }
+ }
  let invalid=reject(p)
  real(0)
 }
@@ -142,64 +142,64 @@ fn mask(op:Bytes,want:Bool)->usize !{} = {
 fn branch(s:State,p:Batch,id:usize,want:Bool,tail:usize)->usize = {
  let g=s.g
  let x=node(g,id)
- if x.op=="pre!" then { return branch(s,p,x.a,!want,tail) } else ()
- if x.op=="&&" || x.op=="||" then {
+ if x.op=="pre!" { return branch(s,p,x.a,!want,tail) }
+ if x.op=="&&" || x.op=="||" {
   let early=x.op=="||"
-  if early==want then {
+  if early==want {
    let a=branch(s,p,x.a,want,tail)
    return branch(s,p,x.b,want,a)
-  } else ()
+  }
   let a=branch(s,p,x.a,early,0)
   let b=branch(s,p,x.b,want,tail)
   patch(p,a,word_len(p.code))
   return b
- } else ()
- if x.op=="in" then {
+ }
+ if x.op=="in" {
   let key=operand(g,p,x.a)
   return emit(p,9,tail,x.b,if want then 1 else 0,key,0,real(0))
- } else ()
- if update(x.op) then {
+ }
+ if update(x.op) {
   let entry=node(g,x.a)
-  if entry.op!="entry" then { return reject(p) } else ()
+  if entry.op!="entry" { return reject(p) }
   let key=operand(g,p,entry.b)
   let target=target_id(p,entry.a)
   return emit(p,8,tail,entry.a,if want then 1 else 0,key,postfix(x.op),step(x.op))
- } else ()
- if x.op!="==" && x.op!="!=" && x.op!=">" && x.op!="<" && x.op!=">=" && x.op!="<=" then {
+ }
+ if x.op!="==" && x.op!="!=" && x.op!=">" && x.op!="<" && x.op!=">=" && x.op!="<=" {
   return reject(p)
- } else ()
+ }
  let lhs=node(g,x.a)
  let rhs=node(g,x.b)
  let test=mask(x.op,want)
- if rhs.op=="entry" then {
+ if rhs.op=="entry" {
   let value=operand(g,p,x.a)
   let key=operand(g,p,rhs.b)
   return emit(p,21,tail,rhs.a,test,value,key,real(0))
- } else ()
- if rhs.op=="var" && !map_has(g.writes,symbol(g,rhs.a)) then {
+ }
+ if rhs.op=="var" && !map_has(g.writes,symbol(g,rhs.a)) {
   let v=load(s,rhs.a)
-  if v.kind==1 || (v.kind==2 && !numeric_text(v.text)) then {
+  if v.kind==1 || (v.kind==2 && !numeric_text(v.text)) {
    let index=track(p,column(g,x.a))
    return emit(p,3,tail,index,test,intern(g.p.pool,v.text),0,real(0))
-  } else ()
- } else ()
- if rhs.op=="string" then {
+  }
+ }
+ if rhs.op=="string" {
   let index=track(p,column(g,x.a))
   return emit(p,3,tail,index,test,rhs.a,0,real(0))
- } else ()
+ }
  let value=constant(s,p,rhs)
- if lhs.op=="var" then {
+ if lhs.op=="var" {
   let name=symbol(g,lhs.a)
-  if name!="NR" && name!="FNR" then { return reject(p) } else ()
+  if name!="NR" && name!="FNR" { return reject(p) }
   return emit(p,2,tail,if name=="NR" then 1 else 0,test,0,0,value)
- } else ()
- if lhs.op=="field" then {
+ }
+ if lhs.op=="field" {
   let index=track(p,column(g,x.a))
   let text=if rhs.op=="var" then as_text(load(s,rhs.a)) else scalar_text(value)
   return emit(p,4,tail,index,test,intern(g.p.pool,text),0,value)
- } else ()
+ }
  let op=op_code(lhs.op)
- if op==0 then { return reject(p) } else ()
+ if op==0 { return reject(p) }
  let a=track(p,column(g,lhs.a))
  let b=track(p,column(g,lhs.b))
  emit(p,op,tail,a,test,0,b,value)
@@ -210,11 +210,11 @@ fn branch(s:State,p:Batch,id:usize,want:Bool,tail:usize)->usize = {
 fn output(s:State,p:Batch,id last:usize)->Unit = {
  let g=s.g
  let x=node(g,id)
- if x.op=="concat" then {
+ if x.op=="concat" {
   output(s,p,x.a,2)
   output(s,p,x.b,last)
   return ()
- } else ()
+ }
  if x.op=="field" then {
   let at=emit(p,12,0,track(p,column(g,id)),last,0,0,real(0))
  } else if x.op=="string" then {
@@ -222,7 +222,7 @@ fn output(s:State,p:Batch,id last:usize)->Unit = {
  } else if x.op=="var" then {
   let name=symbol(g,x.a)
   let op=if name=="NR" then 19 else if name=="FNR" then 20 else 18
-  if name=="NF" || name=="FILENAME" then { let invalid=reject(p) } else ()
+  if name=="NF" || name=="FILENAME" { let invalid=reject(p) }
   let at=emit(p,op,0,x.a,last,0,0,real(0))
  } else if op_code(x.op)!=0 then {
   let a=track(p,column(g,x.a))
@@ -256,13 +256,13 @@ fn accumulate(s:State,p:Batch,x:Node)->Unit = {
  let sign=if x.op=="--" || x.op=="pre--" || x.op=="-=" then -real(1) else real(1)
  let explicit=x.op=="+=" || x.op=="-="
  // Only a fixed input column can reuse the per-record group cache.
- if lhs.op=="entry" && column(g,lhs.b)==usize_max() then {
+ if lhs.op=="entry" && column(g,lhs.b)==usize_max() {
   let dst=target_id(p,lhs.a)
   let key=operand(g,p,lhs.b)
   let delta=if explicit then operand(g,p,x.b) else 0
   let at=emit(p,if explicit then 26 else 25,0,lhs.a,key,delta,0,sign)
   return ()
- } else ()
+ }
  let target=binding(s,p,lhs)
  if explicit then {
   let n=column(g,x.b)
@@ -341,12 +341,12 @@ fn new_batch()->Batch = Batch(words(1),words(6),words(0),words(0))
 fn guarded(s:State,base:usize)->Batch = {
  let g=s.g
  let id=first_active(g,first_rule(g),base)
- if id==0 then { return no_batch() } else ()
+ if id==0 { return no_batch() }
  let r=phase(g,node(g,id),base)
- if r.a==0 || r.b!=0 || first_active(g,r.tail,base)!=0 then { return no_batch() } else ()
+ if r.a==0 || r.b!=0 || first_active(g,r.tail,base)!=0 { return no_batch() }
  let p=new_batch()
  let skip=branch(s,p,r.a,false,0)
- if word_get(p.meta,0)!=0 then { return no_batch() } else ()
+ if word_get(p.meta,0)!=0 { return no_batch() }
  word_set(p.meta,4,r.a)
  word_set(p.meta,5,r.c)
  let invoke=emit(p,24,0,r.c,0,0,0,real(0))
@@ -361,24 +361,24 @@ pub fn compile_batch(s:State,base:usize)->Batch = {
  let mut left=word_len(g.nodes)
  while id!=0 && word_get(p.meta,0)==0 decreases left {
   let x=node(g,id)
-  if x.op=="rule" then {
+  if x.op=="rule" {
    let r=phase(g,x,base)
-   if r.op!="never" then {
-    if r.b!=0 then { let invalid=reject(p) } else ()
+   if r.op!="never" {
+    if r.b!=0 { let invalid=reject(p) }
     let skip=if r.a==0 then 0 else branch(s,p,r.a,false,0)
     action(s,p,node(g,r.c))
     patch(p,skip,word_len(p.code))
-   } else ()
-  } else ()
+   }
+  }
   id=x.tail
   left=left-1
  }
  for i in 0..word_len(p.reads) {
   for j in 0..word_len(p.targets) {
-   if word_get(p.reads,i)==word_get(p.targets,j) then { let invalid=reject(p) } else ()
+   if word_get(p.reads,i)==word_get(p.targets,j) { let invalid=reject(p) }
   }
  }
- if !current_fs(s).one then { return no_batch() } else ()
+ if !current_fs(s).one { return no_batch() }
  if word_get(p.meta,0)!=0 then guarded(s,base) else p
 }
 
@@ -392,7 +392,7 @@ fn split(line:Bytes,fs:Separator,v:Words,limit:usize)->Record = {
  if fs.spaces then {
   for i in 1..limit+1 {
    pos=skip_space(line,pos)
-   if pos==line.len then { return Record(line,v,i-1) } else ()
+   if pos==line.len { return Record(line,v,i-1) }
    word_set(v,2*i,pos)
    pos=space_end(line,pos)
    word_set(v,2*i+1,pos)
@@ -402,7 +402,7 @@ fn split(line:Bytes,fs:Separator,v:Words,limit:usize)->Record = {
    word_set(v,2*i,pos)
    let end=find_byte(line,pos,fs.c)
    word_set(v,2*i+1,end)
-   if end==line.len then { return Record(line,v,i) } else ()
+   if end==line.len { return Record(line,v,i) }
    pos=end+1
   }
  }
@@ -411,8 +411,8 @@ fn split(line:Bytes,fs:Separator,v:Words,limit:usize)->Record = {
 
 fn cell(row:Record,index:usize)->Bytes = {
  let line=row.text
- if index==0 then { return line } else ()
- if index>row.count then { return "" } else ()
+ if index==0 { return line }
+ if index>row.count { return "" }
  let i=index*2
  line[word_get(row.spans,i)..word_get(row.spans,i+1)]
 }
@@ -420,14 +420,14 @@ fn cell(row:Record,index:usize)->Bytes = {
 fn resolve(s:State,row:Record,prior:Row,count spec:usize)->Value = {
  let kind=spec%8
  let index=spec/8
- if kind==0 then { return source(cell(row,index)) } else ()
- if kind==1 then { return load(s,index) } else ()
- if kind==2 then { return string(symbol(s.g,index)) } else ()
- if kind==3 then {
+ if kind==0 { return source(cell(row,index)) }
+ if kind==1 { return load(s,index) }
+ if kind==2 { return string(symbol(s.g,index)) }
+ if kind==3 {
   let x=node(s.g,index)
   return if x.op=="number" then number(x.b) else numeric(real_bits(x.b,x.c))
- } else ()
- if kind==4 then { return number(field_count(row.text,current_fs(s))) } else ()
+ }
+ if kind==4 { return number(field_count(row.text,current_fs(s))) }
  if kind==5 then number(prior.nr+count)
  else if kind==6 then number(prior.fnr+count)
  else string(prior.file)
@@ -477,24 +477,24 @@ pub fn batch_rows(s:State,p:Batch,prior:Row,src:Bytes,invoke:Action)->Row = {
  let mut pos=0
  let mut count=0
  let mut last=prior.line
- if src.len!=0 then reset_fields(s) else ()
+ if src.len!=0 { reset_fields(s) }
  while pos<src.len decreases src.len-pos {
   let end=find_byte(src,pos,10)
   last=src[pos..end]
   pos=if end==src.len then end else end+1
   count=count+1
-  if predicate!=0 then {
+  if predicate!=0 {
    reset_fields(s)
-   if changed_fs(s) then { fs=refresh_fs(s) } else ()
-   if !fs.one then {
+   if changed_fs(s) { fs=refresh_fs(s) }
+   if !fs.one {
     // A previous body selected a regex separator. Bypass the column
     // cache until a single-byte separator is selected again.
     let current=Row(last,prior.file,prior.nr+count,prior.fnr+count)
     let frame=Frame(s,current,fs)
-    if condition(frame,predicate) && invoke(frame,word_get(p.meta,5)) then { return current } else ()
+    if condition(frame,predicate) && invoke(frame,word_get(p.meta,5)) { return current }
     continue
-   } else ()
-  } else ()
+   }
+  }
   let row=split(last,fs,spans,width)
   let mut group=0
   let mut pc=1
@@ -508,10 +508,10 @@ pub fn batch_rows(s:State,p:Batch,prior:Row,src:Bytes,invoke:Action)->Row = {
    let next=pc+8
    if op==1 then {
     pc=word_get(code,pc+1)
-    if pc==usize_max() then { break } else ()
+    if pc==usize_max() { break }
    } else if op==24 then {
     let current=Row(last,prior.file,prior.nr+count,prior.fnr+count)
-    if invoke(Frame(s,current,fs),a) then { return current } else ()
+    if invoke(Frame(s,current,fs),a) { return current }
     pc=next
    } else if op==8 || op==9 then {
     let label=label_of(s,row,prior,count,c)
@@ -543,19 +543,19 @@ pub fn batch_rows(s:State,p:Batch,prior:Row,src:Bytes,invoke:Action)->Row = {
     pc=if accepts(b,order) then word_get(code,pc+1) else next
    } else if op<=11 then {
     let mut target=word_get(p.targets,a)
-    if key!=0 then {
-     if group==0 then {
+    if key!=0 {
+     if group==0 {
       let label=cell(row,key-1)
       group=map_get(groups,label)
-      if group==0 then {
+      if group==0 {
        group=word_len(slots)
        map_put(groups,label,group)
        for i in 0..outputs { word_push(slots,0) }
-      } else ()
-     } else ()
-     if word_get(slots,group+a)==0 then word_set(slots,group+a,slot(s,target,cell(row,key-1))) else ()
+      }
+     }
+     if word_get(slots,group+a)==0 { word_set(slots,group+a,slot(s,target,cell(row,key-1))) }
      target=word_get(slots,group+a)
-    } else ()
+    }
     let delta=if op==10 then k else k*read_number(cell(row,b))
     let previous=increment(s,target,delta)
     pc=next
@@ -566,7 +566,7 @@ pub fn batch_rows(s:State,p:Batch,prior:Row,src:Bytes,invoke:Action)->Row = {
     let v=as_text(load(s,a))
     buf_clear(s.scratch)
     let changes=replace_literal(s.scratch,v,Literal(d,symbol(s.g,c)),symbol(s.g,b),op==17,s.g.p.posix)
-    if changes!=0 then store(s,a,string(buf_bytes(s.scratch))) else ()
+    if changes!=0 { store(s,a,string(buf_bytes(s.scratch))) }
     pc=next
    } else {
     if op==12 then buf_append(s.buf,cell(row,a))
@@ -574,8 +574,8 @@ pub fn batch_rows(s:State,p:Batch,prior:Row,src:Bytes,invoke:Action)->Row = {
     else if op==18 then append_value(s.buf,load(s,a))
     else if op==19 || op==20 then append_number(s.buf,real((if op==19 then prior.nr else prior.fnr)+count))
     else buf_append(s.buf,symbol(s.g,a))
-    if b!=2 then buf_append(s.buf,if b==0 then between else after) else ()
-    if b==1 then sync(s) else ()
+    if b!=2 { buf_append(s.buf,if b==0 then between else after) }
+    if b==1 { sync(s) }
     pc=next
    }
   }

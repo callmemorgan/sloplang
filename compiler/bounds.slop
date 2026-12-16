@@ -3,9 +3,9 @@
 // result type and the loop's jump flags alone.
 fn mark_range_reads(mut self:Compiler,id:usize,src index:Bytes)->Unit = {
  if is_kind(id,KIndex) && spelling(id,0)==src &&
-    is_kind(child(id,1),KVariable) && spelling(child(id,1),0)==index then
+    is_kind(child(id,1),KVariable) && spelling(child(id,1),0)==index {
   note_number(child(id,0),1)
- else ()
+ }
  for j in 0..arity(id) { mark_range_reads(child(id,j),src,index) }
 }
 
@@ -13,13 +13,13 @@ fn mark_range_reads(mut self:Compiler,id:usize,src index:Bytes)->Unit = {
 // reassignment of s could make that snapshot stale even on iteration zero.
 fn mark_range(mut self:Compiler,id:usize)->Unit = {
  let stop=child(id,2)
- if is_kind(stop,KLength) && spelling(stop,1)=="len" then {
+ if is_kind(stop,KLength) && spelling(stop,1)=="len" {
   let src=spelling(stop,0)
-  if same_type(binding_type(src),TBytes) && !writable(src) then {
+  if binding_type(src)==TBytes && !writable(src) {
    let index=spelling(id,0)
    for j in 3..arity(id) { mark_range_reads(child(id,j),src,index) }
-  } else ()
- } else ()
+  }
+ }
 }
 
 // A branch or short-circuit operator evaluates just one subtree under
@@ -28,17 +28,17 @@ fn mark_guarded(mut self:Compiler,id:usize)->Unit = {
  let test=child(id,0)
  if is_kind(test,KCompare) && arity(test)==3 &&
     is_kind(child(test,0),KVariable) && is_kind(child(test,2),KLength) &&
-    spelling(child(test,2),1)=="len" then {
+    spelling(child(test,2),1)=="len" {
   let index=spelling(child(test,0),0)
   let src=spelling(child(test,2),0)
   let k=node_kind(id)
   let op=spelling(test,1)
-  if ((op=="<" && (same_kind(k,KBranch) || same_kind(k,KBoth))) ||
-      (op==">=" && (same_kind(k,KBranch) || same_kind(k,KEither)))) &&
-     same_type(binding_type(index),TUsize) && !writable(index) &&
-     same_type(binding_type(src),TBytes) && !writable(src) then {
-   let arm=if same_kind(k,KBranch) && op==">=" then 2 else 1
+  if ((op=="<" && (k==KBranch || k==KBoth)) ||
+      (op==">=" && ((k==KBranch && arity(id)==3) || k==KEither))) &&
+     binding_type(index)==TUsize && !writable(index) &&
+     binding_type(src)==TBytes && !writable(src) {
+   let arm=if k==KBranch && op==">=" then 2 else 1
    mark_range_reads(child(id,arm),src,index)
-  } else ()
- } else ()
+  }
+ }
 }

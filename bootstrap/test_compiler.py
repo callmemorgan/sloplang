@@ -517,8 +517,7 @@ int main(int argc, char **argv) {
                 self.assertIn(b"unexpected access to a reused function body", result.stderr)
 
     def test_legacy_python_seed_converges_with_native_snapshot(self):
-        # Independent historical path. Both versions compile the compatible
-        # Slop subset, then that compiler can build the full typed table.
+        # Each bridge builds its own adapter and intermediate compiler.
         source = subprocess.check_output([sys.executable, "-m", "bootstrap.compiler", "--headers"],
                                          cwd=ROOT, timeout=30)
         self.assertIn(b'#include "compiler_runtime.h"', source)
@@ -530,7 +529,7 @@ int main(int argc, char **argv) {
                                              cwd=ROOT, timeout=30), standalone)
         def translate(binary):
             return subprocess.check_output([binary, "--compiler"], cwd=self.work,
-                                           env=self.env, input=previous_source(), timeout=30)
+                                           env=self.env, input=previous_source([binary]), timeout=30)
 
         prior = translate(seed)
         self.assertEqual(prior, translate(standalone))
@@ -578,9 +577,11 @@ int main(int argc, char **argv) {
             while stack:
                 node = stack.pop()
                 stack.extend(node.children)
-                if node.kind == "call" and node.children[0].text(source) == "provide":
-                    result, args, names = (json.loads(n.text(source)) for n in node.children[1:])
+                if node.kind == "call" and node.children[0].text(source) in ("provide", "service", "native"):
+                    call = node.children[0].text(source)
+                    result, args, names = (json.loads(n.text(source)) for n in node.children[-3:])
                     for name in names.split():
+                        self.assertEqual(call != "provide", source == self.source and name in (BUILTINS | CORE))
                         self.assertNotIn(name, found)
                         if args.startswith("self "):
                             receivers.add(name)
@@ -790,7 +791,7 @@ int main(int argc, char **argv) {
         self.assertEqual(previous.returncode, 0, previous.stderr)
         exe = work / "old"
         build_native(previous.stdout, exe)
-        rejected = self.compile(previous_source(), "--compiler", compiler=exe)
+        rejected = self.compile(previous_source([exe]), "--compiler", compiler=exe)
         self.assertEqual(rejected.returncode, 1)
         self.assertIn(b"unknown function", rejected.stderr)
         subprocess.run(["make", "selfhost", f"SLOPC={exe}", "PYTHON=/not-installed"],

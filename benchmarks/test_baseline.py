@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 from bootstrap.test_compiler import ProgramChecks, ROOT, build_native
-from bootstrap.sources import previous_source
+from bootstrap.sources import lower_previous, previous_source
 
 
 PYTHON = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
@@ -33,13 +33,46 @@ class PythonCompilerTests(ProgramChecks, unittest.TestCase):
         for actual, expected in ((STANDARD, BUILTINS), (INTERNAL, COMPILER | CURSOR)):
             self.assertEqual(actual, {name: (result, *args) for name, (args, result) in expected.items()})
 
+    def test_historical_syntax_expansion(self):
+        # Run the result with the frozen compiler. Both copies of the shared
+        # arm need the inner guard, while the string must remain unchanged.
+        source = b"""
+type NodeKind = KCall | KName | KField
+type Type = TNamed(Bytes)
+fn kind_of(k:NodeKind)->usize = match k { KCall => 1, KName => 2, KField => 3 }
+fn text_of(t:Type)->Bytes = match t { TNamed(s) => s }
+fn same_kind(a b:NodeKind)->Bool = kind_of(a)==kind_of(b)
+fn same_type(a b:Type)->Bool = text_of(a)==text_of(b)
+fn show(k:NodeKind,t:Type)->Unit = {
+ if k!=KCall {
+  match k {
+   KCall => print_line("unexpected"),
+   KName | KField => { if t==TNamed("ok") { print_line("if a { k==KName }") } }
+  }
+ }
+ if KName==k then print_line("name") else ()
+ if k==KCall // then in a comment
+ { print_line("call") } else if k==KField { print_line("field") }
+ else { print_line("other") }
+}
+fn main()->Unit = {
+ show(KName,TNamed("ok"))
+ show(KField,TNamed("ok"))
+ show(KCall,TNamed("ok"))
+ show(KField,TNamed("no"))
+}
+"""
+        result = self.execute(lower_previous(source, PYTHON))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"if a { k==KName }\nname\nother\nif a { k==KName }\nfield\ncall\nfield\n")
+
     def test_python_build_converges(self):
         # Independent implementations can format C differently. Once the
         # resulting executables run the Slop emitter, its output must agree.
         sources = (ROOT / "build/compiler.slop").read_bytes()
-        # Keep Python at f9d9ee0. Its intermediate uses the archived C host
-        # and linear lookups, then compiles the full Slop implementation.
-        python_c = subprocess.check_output([*PYTHON, "--compiler"], input=previous_source(),
+        # Keep Python at f9d9ee0. It builds the adapter and the intermediate
+        # compiler, which then reads the full Slop implementation.
+        python_c = subprocess.check_output([*PYTHON, "--compiler"], input=previous_source(PYTHON),
                                            cwd=self.work, env=self.env, timeout=30)
         compiler = self.work / "slopc"
         build_native(python_c, compiler)

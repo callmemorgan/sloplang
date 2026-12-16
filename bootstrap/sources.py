@@ -1,6 +1,10 @@
 """Paths and runtime signatures shared by the bootstrap and editing tools."""
 
+import os
 from pathlib import Path
+import shlex
+import subprocess
+import tempfile
 
 
 HERE = Path(__file__).resolve().parent
@@ -18,11 +22,30 @@ def compiler_source():
     return b"".join(path.read_bytes() for path in compiler_files()).decode("utf-8")
 
 
-def previous_source():
+def lower_previous(source, compiler):
+    """Build the live parser and syntax adapter with the selected historical compiler."""
+    files = [*compiler_files()[:2], HERE / "legacy/lower.slop"]
+    adapter = b"".join(path.read_bytes() for path in files)
+    with tempfile.TemporaryDirectory() as tmp:
+        # Both stages run away from the checkout with no other compiler on PATH.
+        env = {"PATH": tmp}
+        code = subprocess.check_output([*compiler, "--compiler"], input=adapter,
+                                       cwd=tmp, env=env, timeout=30)
+        exe = Path(tmp) / "lower"
+        subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Ibootstrap",
+                        "-pthread", "-x", "c", "-", "-lm", "-o", exe],
+                       cwd=HERE.parent, input=code, check=True, timeout=60)
+        return subprocess.check_output([exe], input=source, cwd=tmp, env=env, timeout=30)
+
+
+def previous_source(compiler=None):
     """Match make build/previous for cross-checks with the earlier C host."""
+    if compiler is None:
+        compiler = [Path(os.environ.get("SLOPC", HERE.parent / "build/slopc")).resolve()]
     parts = [path for path in compiler_files()
              if path.name != "templates.slop" and not path.name.startswith("host_")]
-    return b"".join(path.read_bytes() for path in [*parts, HERE / "legacy/lookups.slop"])
+    source = b"".join(path.read_bytes() for path in [*parts, HERE / "legacy/lookups.slop"])
+    return lower_previous(source, compiler)
 
 
 BUILTINS = {

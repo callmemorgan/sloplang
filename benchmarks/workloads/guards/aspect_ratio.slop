@@ -1,0 +1,36 @@
+// Reduce WIDTHxHEIGHT to a ratio. Allow up to six digits per dimension.
+fn dimension(src:Bytes,start end:usize)->usize = {
+  if end-start>6 then { return 0 } else ()
+  let mut value = 0
+  for i in start..end {
+    let digit = widen(src[i])
+    if digit<48 || digit>57 then { return 0 } else ()
+    value = value*10+(digit-48)
+  }
+  value
+}
+
+fn gcd(a b:usize)->usize = {
+  let mut x = a
+  let mut y = b
+  while y>0 decreases y {
+    let remainder = x%y
+    x = y
+    y = remainder
+  }
+  x
+}
+
+fn main(in src:[u8])->usize = {
+  let end = if src.len>0 && src[src.len-1]==10 then src.len-1 else src.len
+  let split = find_byte(src,0,120)
+  if split>=end then { return 1 } else ()
+  let width = dimension(src,0,split)
+  let height = dimension(src,split+1,end)
+  if width==0 || height==0 then { return 1 } else ()
+  let divisor = gcd(width,height)
+  write_num(width/divisor)
+  print_bytes(":")
+  print_num(height/divisor)
+  0
+}

@@ -1,0 +1,33 @@
+// Convert a 24-hour HH:MM time to minutes since midnight.
+fn pair(src:Bytes,at:usize)->Result[usize,Bytes] = {
+  let a = widen(src[at])
+  let b = widen(src[at+1])
+  if a<48 || a>57 || b<48 || b>57 then {
+    return Err("expected digits")
+  } else ()
+  Ok((a-48)*10+(b-48))
+}
+
+fn minutes(src:Bytes)->Result[usize,Bytes] = {
+  let mut end = src.len
+  if end>0 && src[end-1]==10 then {
+    end = end-1
+    if end>0 && src[end-1]==13 then { end = end-1 } else ()
+  } else ()
+  if end!=5 || src[2]!=58 then { return Err("expected HH:MM") } else ()
+  let hour = pair(src,0)?
+  let minute = pair(src,3)?
+  if hour>=24 || minute>=60 then { return Err("out of range") } else ()
+  Ok(hour*60+minute)
+}
+
+fn main(in src:[u8])->usize = match minutes(src) {
+  Ok(n) => {
+    print_num(n)
+    0
+  },
+  Err(message) => {
+    print_line(message)
+    1
+  }
+}

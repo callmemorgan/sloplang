@@ -59,7 +59,7 @@ def check_context(functions):
     match functions["locate_exits"][-1]:
         case ("block", binding, ("branch", jumps, _, ("block", *_, hook, _, loop))):
             if (binding != tag or jumps != ("either", kind_is(kind, "break"), kind_is(kind, "continue"))
-                    or hook != ("branch", is_range, ("call", "mark_successors", ID), ("unit",))
+                    or hook != ("branch", is_range, ("block", ("call", "mark_successors", ID)))
                     or loop != ("range_loop", "i", ZERO, ("call", "arity", ID), visit)):
                 raise ValueError("unsupported successor hook")
         case _:
@@ -133,10 +133,10 @@ def checked_rule(compiler, data):
     pair = ("block", ("bind", "left", LEFT), ("bind", "right", RIGHT),
             ("call", "mark_next_pair", a, b, INDEX), ("call", "mark_next_pair", b, a, INDEX))
     if routine("mark_next_body", node, index) != (
-            "block", ("branch", node_is(ID, "add"), pair, ("unit",)), walk("0")):
+            "block", ("branch", node_is(ID, "add"), pair), walk("0")):
         raise ValueError("unsupported successor traversal")
     match routine("mark_next_pair", ("values", "cursor", "one", "usize"), index):
-        case ("branch", select, ("call", "note_number", leaf, ("number", "1")), ("unit",)):
+        case ("branch", select, ("block", ("call", "note_number", leaf, ("number", "1")))):
             if leaf == ("call", "child", LITERAL, ZERO):
                 return (guard, select, routine("marked_one", node, mut=False),
                         routine("proven_next", node, mut=False))
@@ -238,6 +238,7 @@ def verify(data=None, compiler=DEFAULT_COMPILER):
         "requires": "a reached body of for i in lo..hi with usize endpoints and an immutable index",
         "ensures": "marked i+1 and 1+i with the exact literal 1 equal the mathematical successor and fit usize",
         "assumes": ["native parser and type checker", "this translation and Z3",
+                    "WordMap returns the last value stored for a name or zero for a missing name",
                     "unshadowed active index, unique NUMBER leaves with no other numeric writers",
                     "the emitted loop test dominates body evaluation and the endpoint is a usize snapshot"],
         "unproved": ["other arithmetic including the bounds", "compiler state and table slot bounds",

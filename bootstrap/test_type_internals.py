@@ -74,6 +74,21 @@ class TypeInternalsTests(unittest.TestCase):
  ensure(same_type(read_type(TRecordLoan("0G1")),TInstance("0G1")),"generic record loan")
 """)
 
+    def test_primitive_masks_do_not_leak_between_signatures(self):
+        self.probe("""
+ self.signature_ids=word_map()
+ prelude()
+ // Grouped and adjacent declarations with identical parameter types.
+ ensure(builtin_effects("arg")==8 && builtin_effects("stdin_chunk")==261,"input")
+ ensure(builtin_effects("number_text")==260 && builtin_effects("error_text")==260,"formatting")
+ ensure(builtin_effects("buf_clear")==288 && builtin_effects("buf_write")==289,"buffer")
+ ensure(builtin_effects("mapping_error")==0 && has_effect(service_mask("mapping_error"),512),"target")
+ ensure(has_effect(service_mask("pcre_bytes_compile"),512) && !has_effect(service_mask("regex_compile"),512),"regex")
+ // A familiar prefix cannot supply permissions for an unclassified name.
+ declare("word_extra","Unit",false)
+ ensure(builtin_effects("word_extra")==511 && builtin_effects("tree_unknown")==511,"unknown")
+""")
+
     def test_each_node_holds_exactly_one_fact(self):
         roles = {"constructor": "EmptyConstructor", "generic_case": "GenericCase",
                  "result_case": "ResultCall", "vector_new": "VectorCall",

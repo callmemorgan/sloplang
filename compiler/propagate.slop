@@ -7,10 +7,10 @@ fn unit_success(in self:Compiler,id:usize)->Bool =
 
 fn needs_steps(in self:Compiler,id:usize)->Bool = {
  let mut found=false
- if !compiler_mode() then {
+ if !compiler_mode() {
   found=is_kind(id,KTry) || unit_success(id)
   for i in 0..arity(id) { found=found || needs_steps(child(id,i)) }
- } else ()
+ }
  found
 }
 
@@ -21,11 +21,11 @@ fn prepared(mut self:Compiler,id:usize)->Unit =
 fn prepare_operand(mut self:Compiler,id i:usize)->Unit = {
  let n=child(id,i)
  if needs_steps(n) then prepare(n)
- else if needs_temp(id,i) then {
+ else if needs_temp(id,i) {
   render(n,"$i = ")
   lower(n,false)
   write(";\n")
- } else ()
+ }
 }
 
 fn choose_value(mut self:Compiler,id index:usize)->Unit = {
@@ -39,9 +39,9 @@ fn choose_value(mut self:Compiler,id index:usize)->Unit = {
 fn prepare_choice(mut self:Compiler,id:usize,k:NodeKind)->Unit = {
  prepare(child(id,0))
  render(id,"$T $i;\nif $? {\n")
- if same_kind(k,KEither) then render(id,"$i = true;\n") else choose_value(id,1)
+ if k==KEither then render(id,"$i = true;\n") else choose_value(id,1)
  write("} else {\n")
- if same_kind(k,KBoth) then render(id,"$i = false;\n") else choose_value(id,if same_kind(k,KEither) then 1 else 2)
+ if k==KBoth then render(id,"$i = false;\n") else choose_value(id,if k==KEither then 1 else 2)
  write("}\n")
 }
 
@@ -56,17 +56,17 @@ fn prepare_try(mut self:Compiler,id:usize)->Unit = {
  render(input,"if (try_$i.tag == 2) {\n")
  drop_to(0,false)
  render(input,"return (slop_return_type){.tag=2,.data.p_Err=try_$i.data.p_Err};\n}\n")
- if !same_type(inferred_type(id),TUnit) then {
+ if inferred_type(id)!=TUnit {
   render(id,"$T $i = ")
   render(input,"try_$i.data.p_Ok;\n")
- } else ()
+ }
 }
 
 fn prepare(mut self:Compiler,id:usize)->Unit = {
- if needs_steps(id) then {
+ if needs_steps(id) {
   let k=node_kind(id)
-  if same_kind(k,KTry) then prepare_try(id)
-  else if same_kind(k,KBranch) || same_kind(k,KBoth) || same_kind(k,KEither) then prepare_choice(id,k)
+  if k==KTry then prepare_try(id)
+  else if k==KBranch || k==KBoth || k==KEither then prepare_choice(id,k)
   else {
    let base=local_count()
    if unit_success(id) then write_stmt(child(id,1))
@@ -77,15 +77,15 @@ fn prepare(mut self:Compiler,id:usize)->Unit = {
      // Until the constructor runs, a later ? can still exit. Earlier
      // owner fields then belong to the temporaries that hold them.
      let n=child(id,i)
-     if record && i>0 && i+1<arity(id) && owner(inferred_type(n)) then
+     if record && i>0 && i+1<arity(id) && owner(inferred_type(n)) {
       bind_local(record_temp_name(relative_id(n)),inferred_type(n),false)
-     else ()
+     }
     }
    }
-   if !same_type(inferred_type(id),TUnit) then render(id,"$T $i = ") else ()
+   if inferred_type(id)!=TUnit { render(id,"$T $i = ") }
    write_expr(id)
    write(";\n")
    rewind_locals(base)
   }
- } else ()
+ }
 }

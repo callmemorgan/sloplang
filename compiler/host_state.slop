@@ -7,7 +7,7 @@ type SyntaxNode = {kind:NodeKind,start:usize,end:usize,first:usize,count:usize,h
  file:usize,target:usize,qualified:Bytes,usage:usize,enclosing:usize}
 type Binding = {name:Bytes,ty:Type,writable:Bool}
 type Symbol = {name:Bytes,types:Bool,decl:usize,previous:usize}
-type Signature = {name:Bytes,result:Type,first:usize,count:usize,receiver:Bool}
+type Signature = {result:Type,first:usize,count:usize,receiver:Bool,mask:usize}
 type Definition = {node:usize,start:usize,end:usize}
 type SourceFile = {path:Bytes,source:Bytes,root:usize,parent:usize,next:usize,complete:Bool,bindings:usize}
 type TypeUse = {decl:usize,first:usize,instance:usize}

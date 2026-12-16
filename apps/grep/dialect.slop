@@ -10,18 +10,18 @@ pub fn hexadecimal(s:Bytes,kind:u8,start:usize)->Result[Escape,Bytes] !{} = {
   let digits = "0123456789abcdefABCDEF"
   let braced = start<s.len && s[start]==123
   let width = if kind==120 then 2 else if kind==117 then 4 else 8
-  if !braced && width>s.len-start then { return Err("incomplete character escape") } else ()
+  if !braced && width>s.len-start { return Err("incomplete character escape") }
   let first = if braced then start+1 else start
   let end = if braced then find_byte(s,first,125) else start+width
-  if end==first || (braced && end==s.len) then { return Err("incomplete character escape") } else ()
+  if end==first || (braced && end==s.len) { return Err("incomplete character escape") }
   let mut value = 0
   for i in first..end {
     let digit = find_byte(digits,0,s[i])
-    if digit==digits.len then { return Err("expected a hexadecimal digit") } else ()
+    if digit==digits.len { return Err("expected a hexadecimal digit") }
     value = value*16+(if digit<16 then digit else digit-6)
-    if value>1114111 then { return Err("character outside Unicode range") } else ()
+    if value>1114111 { return Err("character outside Unicode range") }
   }
-  if value>=55296 && value<=57343 then { return Err("surrogate code point in character escape") } else ()
+  if value>=55296 && value<=57343 { return Err("surrogate code point in character escape") }
   Ok(Escape(value,if braced then end+1 else end))
 }
 
@@ -49,7 +49,7 @@ pub fn scalar(value:usize)->Bytes !{alloc,state} = {
 // leave replacement and backreference IDs alone.
 fn scalar_token(text s:Bytes,end:usize,pcre:Bool)->Result[Bytes,Bytes] !{alloc} = {
   let repeat = end<s.len && contains("?*+{",s[end])
-  if repeat && !pcre then { return Err("PCRE2 is required for a repeated Unicode literal in byte mode") } else ()
+  if repeat && !pcre { return Err("PCRE2 is required for a repeated Unicode literal in byte mode") }
   Ok(if repeat then join_bytes("(?:",join_bytes(text,")")) else text)
 }
 
@@ -57,55 +57,55 @@ fn scalar_token(text s:Bytes,end:usize,pcre:Bool)->Result[Bytes,Bytes] !{alloc} 
 // whose meanings agree in that domain. Never pass an unknown escape to
 // POSIX, where it may silently become a literal letter.
 fn portable(e:u8,bracket:Bool)->Result[Bytes,Bytes] !{} = {
-  if e==100 then { return Ok(if bracket then "0-9" else "[0-9]") } else ()
-  if e==119 then { return Ok(if bracket then "[:alnum:]_" else "[[:alnum:]_]") } else ()
-  if e==115 then { return Ok(if bracket then "[:space:]" else "[[:space:]]") } else ()
-  if !bracket then {
-    if e==68 then { return Ok("[^0-9]") } else ()
-    if e==87 then { return Ok("[^[:alnum:]_]") } else ()
-    if e==83 then { return Ok("[^[:space:]]") } else ()
-    if e==65 then { return Ok("^") } else ()
-    if e==122 then { return Ok("$") } else ()
-  } else ()
+  if e==100 { return Ok(if bracket then "0-9" else "[0-9]") }
+  if e==119 { return Ok(if bracket then "[:alnum:]_" else "[[:alnum:]_]") }
+  if e==115 { return Ok(if bracket then "[:space:]" else "[[:space:]]") }
+  if !bracket {
+    if e==68 { return Ok("[^0-9]") }
+    if e==87 { return Ok("[^[:alnum:]_]") }
+    if e==83 { return Ok("[^[:space:]]") }
+    if e==65 { return Ok("^") }
+    if e==122 { return Ok("$") }
+  }
   Err("PCRE2 is required for this escape")
 }
 
 // These POSIX character classes are ASCII even in a Unicode pattern.
 fn posix(name:Bytes)->Bytes !{} = {
-  if name=="alnum" then { return "A-Za-z0-9" } else ()
-  if name=="alpha" then { return "A-Za-z" } else ()
-  if name=="ascii" then { return "\\x00-\\x7F" } else ()
-  if name=="blank" then { return "\\x09\\x20" } else ()
-  if name=="cntrl" then { return "\\x00-\\x1F\\x7F" } else ()
-  if name=="digit" then { return "0-9" } else ()
-  if name=="graph" then { return "\\x21-\\x7E" } else ()
-  if name=="lower" then { return "a-z" } else ()
-  if name=="print" then { return "\\x20-\\x7E" } else ()
-  if name=="punct" then { return "\\x21-\\x2F\\x3A-\\x40\\x5B-\\x60\\x7B-\\x7E" } else ()
-  if name=="space" then { return "\\x09-\\x0D\\x20" } else ()
-  if name=="upper" then { return "A-Z" } else ()
-  if name=="word" then { return "A-Za-z0-9_" } else ()
+  if name=="alnum" { return "A-Za-z0-9" }
+  if name=="alpha" { return "A-Za-z" }
+  if name=="ascii" { return "\\x00-\\x7F" }
+  if name=="blank" { return "\\x09\\x20" }
+  if name=="cntrl" { return "\\x00-\\x1F\\x7F" }
+  if name=="digit" { return "0-9" }
+  if name=="graph" { return "\\x21-\\x7E" }
+  if name=="lower" { return "a-z" }
+  if name=="print" { return "\\x20-\\x7E" }
+  if name=="punct" { return "\\x21-\\x2F\\x3A-\\x40\\x5B-\\x60\\x7B-\\x7E" }
+  if name=="space" { return "\\x09-\\x0D\\x20" }
+  if name=="upper" { return "A-Z" }
+  if name=="word" { return "A-Za-z0-9_" }
   if name=="xdigit" then "0-9A-Fa-f" else ""
 }
 
 // Common long names of Unicode general categories. Other properties
 // (including scripts) go to the Unicode engine unchanged.
 fn property(name:Bytes)->Bytes !{} = {
-  if ascii_eq(name,"Letter") then { return "L" } else ()
-  if ascii_eq(name,"Uppercase_Letter") || ascii_eq(name,"UppercaseLetter") then { return "Lu" } else ()
-  if ascii_eq(name,"Lowercase_Letter") || ascii_eq(name,"LowercaseLetter") then { return "Ll" } else ()
-  if ascii_eq(name,"Titlecase_Letter") || ascii_eq(name,"TitlecaseLetter") then { return "Lt" } else ()
-  if ascii_eq(name,"Number") then { return "N" } else ()
-  if ascii_eq(name,"Decimal_Number") || ascii_eq(name,"DecimalNumber") then { return "Nd" } else ()
-  if ascii_eq(name,"Separator") then { return "Z" } else ()
-  if ascii_eq(name,"Mark") then { return "M" } else ()
-  if ascii_eq(name,"Symbol") then { return "S" } else ()
-  if ascii_eq(name,"Punctuation") then { return "P" } else ()
+  if ascii_eq(name,"Letter") { return "L" }
+  if ascii_eq(name,"Uppercase_Letter") || ascii_eq(name,"UppercaseLetter") { return "Lu" }
+  if ascii_eq(name,"Lowercase_Letter") || ascii_eq(name,"LowercaseLetter") { return "Ll" }
+  if ascii_eq(name,"Titlecase_Letter") || ascii_eq(name,"TitlecaseLetter") { return "Lt" }
+  if ascii_eq(name,"Number") { return "N" }
+  if ascii_eq(name,"Decimal_Number") || ascii_eq(name,"DecimalNumber") { return "Nd" }
+  if ascii_eq(name,"Separator") { return "Z" }
+  if ascii_eq(name,"Mark") { return "M" }
+  if ascii_eq(name,"Symbol") { return "S" }
+  if ascii_eq(name,"Punctuation") { return "P" }
   if ascii_eq(name,"Other") then "C" else name
 }
 
 fn normalize(s:Bytes,pcre extended allow_lf bytes:Bool)->Result[Bytes,Bytes] !{alloc,state} = {
-  if extended && !bytes && find_bytes(s,0,"\\u")==s.len && find_bytes(s,0,"\\U")==s.len then { return Ok(s) } else ()
+  if extended && !bytes && find_bytes(s,0,"\\u")==s.len && find_bytes(s,0,"\\U")==s.len { return Ok(s) }
   let mut dst = byte_vec()
   let mut i = 0
   let mut bracket = false
@@ -114,36 +114,36 @@ fn normalize(s:Bytes,pcre extended allow_lf bytes:Bool)->Result[Bytes,Bytes] !{a
     let start = i
     let c = s[i]
     i = i+1
-    if bytes && c>=128 then {
-      if bracket then { return Err("a byte class needs single bytes, use a literal or a byte escape") } else ()
+    if bytes && c>=128 {
+      if bracket { return Err("a byte class needs single bytes, use a literal or a byte escape") }
       while i<s.len && s[i]>=128 && s[i]<192 decreases s.len-i { i=i+1 }
       let token = scalar_token(s[start..i],s,i,pcre)?
       vec_extend(mut dst,token)
       continue
-    } else ()
-    if c==92 then {
-      if i==s.len then { return Err("unfinished escape") } else ()
+    }
+    if c==92 {
+      if i==s.len { return Err("unfinished escape") }
       let e = s[i]
       i = i+1
-      if extended && e==81 then {
+      if extended && e==81 {
         // A quoted PCRE literal may contain escapes that are not syntax.
         let stop = find_bytes(s,i,"\\E")
         i = if stop==s.len then stop else stop+2
         vec_extend(mut dst,s[start..i])
         first = false
         continue
-      } else ()
-      if bytes && (e==112 || e==80) then { return Err("Unicode properties are unavailable in byte mode") } else ()
-      if extended && !contains("uU",e) && !(e==120 && i<s.len && s[i]==123) then {
+      }
+      if bytes && (e==112 || e==80) { return Err("Unicode properties are unavailable in byte mode") }
+      if extended && !contains("uU",e) && !(e==120 && i<s.len && s[i]==123) {
         vec_extend(mut dst,s[start..i])
         first = false
         continue
-      } else ()
-      if e==110 && !bracket && !allow_lf then { return Err("use -U to match a newline") } else ()
+      }
+      if e==110 && !bracket && !allow_lf { return Err("use -U to match a newline") }
       if contains("xuU",e) then {
         let decoded = hexadecimal(s,e,i)?
         if bytes && decoded.value>=128 && (e!=120 || s[i]==123) then {
-          if bracket then { return Err("a Unicode scalar cannot be a member of a byte class") } else ()
+          if bracket { return Err("a Unicode scalar cannot be a member of a byte class") }
           let text = scalar(decoded.value)
           let token = scalar_token(text,s,decoded.end,pcre)?
           vec_extend(mut dst,token)
@@ -156,10 +156,10 @@ fn normalize(s:Bytes,pcre extended allow_lf bytes:Bool)->Result[Bytes,Bytes] !{a
             vec_push(mut dst,125)
           }
         } else {
-          if decoded.value==0 || (!bytes && decoded.value>=128) then { return Err("PCRE2 is required for this character escape") } else ()
+          if decoded.value==0 || (!bytes && decoded.value>=128) { return Err("PCRE2 is required for this character escape") }
           let byte = narrow(decoded.value)
-          if bracket && contains("-^]\\",byte) then { return Err("PCRE2 is required for this class escape") } else ()
-          if !bracket && contains(metacharacters(),byte) then vec_push(mut dst,92) else ()
+          if bracket && contains("-^]\\",byte) { return Err("PCRE2 is required for this class escape") }
+          if !bracket && contains(metacharacters(),byte) { vec_push(mut dst,92) }
           vec_push(mut dst,byte)
         }
         i = decoded.end
@@ -168,7 +168,7 @@ fn normalize(s:Bytes,pcre extended allow_lf bytes:Bool)->Result[Bytes,Bytes] !{a
         vec_extend(mut dst,chars)
       } else if contains("pP",e) && i<s.len && s[i]==123 then {
         let end = find_byte(s,i+1,125)
-        if end==s.len || end==i+1 then { return Err("incomplete Unicode property") } else ()
+        if end==s.len || end==i+1 { return Err("incomplete Unicode property") }
         vec_extend(mut dst,s[start..i+1])
         vec_extend(mut dst,property(s[i+1..end]))
         vec_push(mut dst,125)
@@ -178,46 +178,46 @@ fn normalize(s:Bytes,pcre extended allow_lf bytes:Bool)->Result[Bytes,Bytes] !{a
           else if e==114 then 13 else if e==116 then 9 else 11
         vec_push(mut dst,narrow(control))
       } else {
-        if !contains("dDwWsSbBAzpP",e) && contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",e) then {
+        if !contains("dDwWsSbBAzpP",e) && contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",e) {
           return Err("unsupported escape in default syntax (use -P for PCRE2)")
-        } else ()
+        }
         vec_extend(mut dst,s[start..i])
       }
       first = false
       continue
-    } else ()
-    if !extended && !bracket && c==40 && i<s.len && (s[i]==63 || s[i]==42) then {
-      if !pcre then { return Err("PCRE2 is required for this group") } else ()
+    }
+    if !extended && !bracket && c==40 && i<s.len && (s[i]==63 || s[i]==42) {
+      if !pcre { return Err("PCRE2 is required for this group") }
       if s[i]==42 || starts_with(s,i,"?<=") || starts_with(s,i,"?<!") ||
           starts_with(s,i,"?=") || starts_with(s,i,"?!") || starts_with(s,i,"?P=") ||
-          (i+1<s.len && contains(">|#(R&'",s[i+1])) then {
+          (i+1<s.len && contains(">|#(R&'",s[i+1])) {
         return Err("use -P or --engine auto for assertions and backreferences")
-      } else ()
-    } else ()
-    if !extended && !bracket && c==10 && !allow_lf then { return Err("use -U to match a newline") } else ()
-    if !pcre && c==63 && start>0 && contains("*+?}",s[start-1]) && !bracket then {
+      }
+    }
+    if !extended && !bracket && c==10 && !allow_lf { return Err("use -U to match a newline") }
+    if !pcre && c==63 && start>0 && contains("*+?}",s[start-1]) && !bracket {
       return Err("PCRE2 is required for lazy quantifiers")
-    } else ()
-    if pcre && !extended && bracket && c==91 && i<s.len && s[i]==58 then {
+    }
+    if pcre && !extended && bracket && c==91 && i<s.len && s[i]==58 {
       let close = find_bytes(s,i+1,":]")
-      if close==s.len then { return Err("unfinished POSIX character class") } else ()
+      if close==s.len { return Err("unfinished POSIX character class") }
       let negative = starts_with(s,i+1,"^") && first && start>0 && s[start-1]==91 &&
         close+2<s.len && s[close+2]==93
       let chars = posix(s[if negative then i+2 else i+1..close])
-      if chars.len==0 then { return Err("unsupported POSIX character class") } else ()
-      if negative then vec_push(mut dst,94) else ()
+      if chars.len==0 { return Err("unsupported POSIX character class") }
+      if negative { vec_push(mut dst,94) }
       vec_extend(mut dst,chars)
       first = false
       i = close+2
       continue
-    } else ()
+    }
     if !bracket && c==91 then {
       bracket = true
       first = true
-    } else if bracket then {
-      if c==93 && !first then { bracket=false } else ()
-      if c!=94 || start==0 || s[start-1]!=91 then { first=false } else ()
-    } else ()
+    } else if bracket {
+      if c==93 && !first { bracket=false }
+      if c!=94 || start==0 || s[start-1]!=91 { first=false }
+    }
     vec_push(mut dst,c)
   }
   Ok(vec_bytes(dst))
@@ -244,19 +244,19 @@ pub fn class_text(s:Bytes,bytes:Bool)->Result[Bytes,Bytes] !{alloc,state} =
 // caller receives the updated storage when the exclusive loan ends.
 fn append_literal(mut dst:ByteVec,term:Bytes)->Unit !{alloc,state} = {
   for j in 0..term.len {
-    if contains(metacharacters(),term[j]) then vec_push(mut dst,92) else ()
+    if contains(metacharacters(),term[j]) { vec_push(mut dst,92) }
     vec_push(mut dst,term[j])
   }
 }
 
 fn assemble(exprs:WordMap,fixed whole pcre word multiline dotall extended allow_lf bytes:Bool)->Result[Bytes,Bytes] !{alloc,state} = {
   let mut dst = byte_vec()
-  if multiline then vec_extend(mut dst,if dotall then "(?ms)" else "(?m)") else ()
-  if whole then vec_extend(mut dst,if pcre then "^(?:" else "^(") else ()
-  if pcre && word then vec_extend(mut dst,"(?<!\\w)(?:") else ()
+  if multiline { vec_extend(mut dst,if dotall then "(?ms)" else "(?m)") }
+  if whole { vec_extend(mut dst,if pcre then "^(?:" else "^(") }
+  if pcre && word { vec_extend(mut dst,"(?<!\\w)(?:") }
   for i in 0..map_len(exprs) {
     let term = map_key(exprs,i)
-    if i>0 then vec_push(mut dst,124) else ()
+    if i>0 { vec_push(mut dst,124) }
     if fixed then append_literal(mut dst,term)
     else {
       let prepared = normalize(term,pcre,extended,allow_lf,bytes)?
@@ -268,8 +268,8 @@ fn assemble(exprs:WordMap,fixed whole pcre word multiline dotall extended allow_
       } else vec_extend(mut dst,prepared)
     }
   }
-  if pcre && word then vec_extend(mut dst,")(?!\\w)") else ()
-  if whole then vec_extend(mut dst,")$") else ()
+  if pcre && word { vec_extend(mut dst,")(?!\\w)") }
+  if whole { vec_extend(mut dst,")$") }
   Ok(vec_bytes(dst))
 }
 

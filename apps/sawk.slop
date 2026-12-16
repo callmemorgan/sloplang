@@ -7,15 +7,15 @@ use apps.awk.run.{run}
 
 fn set_var(p:Reader,s:Bytes)->Bool = {
  let pos=assignment(s)
- if pos==0 then {
+ if pos==0 {
   err_bytes("sawk: invalid -v option argument: ")
   err_line(s)
   return false
- } else ()
- if s[0..pos]=="RS" then {
+ }
+ if s[0..pos]=="RS" {
   err_line("sawk: RS is unsupported; records are separated by newlines")
   return false
- } else ()
+ }
  assign(p,s[0..pos],argument(s[pos+1..s.len]))
  true
 }
@@ -52,61 +52,61 @@ fn main()->usize = {
    i=i+1
   } else if starts_with(opt,0,"-F") || starts_with(opt,0,"-v") || starts_with(opt,0,"-f") then {
    i=i+1
-   if opt.len==2 && i==argc() then {
+   if opt.len==2 && i==argc() {
     if opt=="-F" then err_line("sawk: no field separator")
     else if opt=="-f" then err_line("sawk: no program filename")
     else err_line("sawk: no variable argument to -v")
     return 2
-   } else ()
+   }
    let val=if opt.len==2 then arg(i) else opt[2..opt.len]
-   if opt.len==2 then { i=i+1 } else ()
+   if opt.len==2 { i=i+1 }
    if opt[1]==70 then {
     separator=val
     field_option=true
    } else if opt[1]==102 then {
-    if loaded then buf_push(scripts,10) else ()
+    if loaded { buf_push(scripts,10) }
     buf_append(scripts,read_file(val))
     loaded=true
-   } else if !set_var(vars,val) then {
+   } else if !set_var(vars,val) {
     return 2
-   } else ()
+   }
   } else if opt.len>1 && opt[0]==45 then {
    err_bytes("sawk: unknown option ")
    err_line(opt)
    return 2
   } else { break }
  }
- if !loaded && i==argc() then {
+ if !loaded && i==argc() {
   if argc()==0 then err_line(usage()) else err_line("sawk: no program given")
   return 2
- } else ()
+ }
  // -v FS overrides -F regardless of order. Only a raw t is a tab
  // abbreviation, and a later --posix still applies to an earlier -F.
- if field_option && !map_has(vars.bindings,"FS") then {
+ if field_option && !map_has(vars.bindings,"FS") {
   assign(vars,"FS",if !posix && separator=="t" then "\t" else argument(separator))
- } else ()
+ }
  let program=if loaded then buf_bytes(scripts) else arg(i)
- if !loaded then { i=i+1 } else ()
+ if !loaded { i=i+1 }
  // Reserve scalar slots for positional assignments. Their values take
  // effect only when that argument is reached, after BEGIN.
  for file in i..argc() {
   let arg_text=arg(file)
   let n=assignment(arg_text)
-  if n!=0 then {
+  if n!=0 {
    let name=arg_text[0..n]
-   if name=="RS" then {
+   if name=="RS" {
     err_line("sawk: RS is unsupported; records are separated by newlines")
     return 2
-   } else ()
-   if name=="NR" || name=="FNR" || name=="NF" || name=="FILENAME" then {
+   }
+   if name=="NR" || name=="FNR" || name=="NF" || name=="FILENAME" {
     err_line("sawk: cannot assign a read-only record variable")
     return 2
-   } else ()
+   }
    let reserved=intern(vars.pool,name)
-  } else ()
+  }
  }
  let p=Reader(program,vars.state,vars.pool,vars.bindings,posix)
  let q=parse(p)
- if failed(p) then { return 2 } else ()
+ if failed(p) { return 2 }
  run(q,i)
 }

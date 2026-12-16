@@ -23,12 +23,12 @@ fn has_request(in self:Compiler)->Bool = match function_id("run_request") {
  Some(id) => true, None => false
 }
 
-fn state_type(in self:Compiler,t:Type)->Bool = same_type(t,TNamed("CompilerState")) && hosted()
+fn state_type(in self:Compiler,t:Type)->Bool = t==TNamed("CompilerState") && hosted()
 
 fn hosted(in self:Compiler)->Bool =
- compiler_mode() && same_type(return_type("baseline"),TCompilerIn)
+ compiler_mode() && return_type("baseline")==TCompilerIn
 
-fn context_type(t:Type)->Bool = same_type(t,TCompilerIn) || same_type(t,TParserIn)
+fn context_type(t:Type)->Bool = t==TCompilerIn || t==TParserIn
 
 fn state_field(in self:Compiler,n:usize)->Bool =
  is_kind(n,KField) && context_type(read_type(binding_type(spelling(n,0))))
@@ -41,24 +41,24 @@ fn host_member(mut self:Compiler,id:usize,record field:Bytes,ty:Type)->Unit = {
  let mut found=false
  for i in 1..arity(d) {
   let item=child(d,i)
-  if spelling(item,0)==field then {
+  if spelling(item,0)==field {
    need(same_type(child_type(item,1),ty),item,"incorrect compiler host field type")
    found=true
-  } else ()
+  }
  }
  need(found,d,"missing compiler host field")
 }
 
 fn tree_entry(in self:Compiler,name:Bytes,context last:Type)->Bool =
- same_type(return_type(name),TUnit) && arg_count(name)==5 && same_type(argument_type(name,0),context) &&
- same_type(argument_type(name,1),TBytes) && same_type(argument_type(name,2),TUsize) && same_type(argument_type(name,3),TUsize) && same_type(argument_type(name,4),last)
+ return_type(name)==TUnit && arg_count(name)==5 && same_type(argument_type(name,0),context) &&
+ argument_type(name,1)==TBytes && argument_type(name,2)==TUsize && argument_type(name,3)==TUsize && same_type(argument_type(name,4),last)
 
 fn check_host(mut self:Compiler,id:usize)->Unit = {
  need(entry("run_request",TCompilerMut) && entry("start_parser",TParserMut) &&
    entry("enter",TParserMut) && entry("leave",TParserMut) &&
    tree_entry("store_node",TCompilerMut,TUsize) && tree_entry("syntax_issue",TCompilerMut,TBytes) &&
-   same_type(return_type("read_options"),TNamed("Settings")) && arg_count("read_options")==0 &&
-   same_type(return_type("frame_size"),TUsize) && arg_count("frame_size")==0,id,"invalid compiler host interface")
+   return_type("read_options")==TNamed("Settings") && arg_count("read_options")==0 &&
+   return_type("frame_size")==TUsize && arg_count("frame_size")==0,id,"invalid compiler host interface")
  host_member(id,"CompilerState","config",TNamed("Settings"))
  host_member(id,"CompilerState","source",TBytes)
  host_member(id,"CompilerState","output",TBuffer)
@@ -74,7 +74,7 @@ fn check_host(mut self:Compiler,id:usize)->Unit = {
 fn check_state_field(mut self:Compiler,n:usize,writing:Bool)->Unit = {
  need(state_field(n) && hosted(),n,"fields and slices are read-only")
  let t=binding_type(spelling(n,0))
- need(!writing || same_type(t,TCompilerMut) || same_type(t,TParserMut),n,"read-only compiler context")
+ need(!writing || t==TCompilerMut || t==TParserMut,n,"read-only compiler context")
  check_field(n,false)
 }
 
@@ -89,7 +89,7 @@ fn check_state_handle(mut self:Compiler,id:usize,callee:Bytes,argument:usize)->U
  let mode=if is_kind(id,KField) then binding_type(spelling(id,0)) else TUnknown
  let map_read=callee=="map_get" || callee=="map_has" || callee=="map_len" || callee=="map_key"
  let buffer_read=callee=="buf_size" || callee=="buf_bytes"
- need(same_type(mode,TCompilerMut) || same_type(mode,TParserMut) || (argument==1 && (map_read || buffer_read)),
+ need(mode==TCompilerMut || mode==TParserMut || (argument==1 && (map_read || buffer_read)),
    id,"cannot expose a handle from a read-only compiler context")
 }
 
@@ -98,19 +98,19 @@ fn check_slot(mut self:Compiler,id:usize)->Unit = {
  if compiler_mode() then check_table(field,false)
  else {
   check_named_path(field)
-  need(vector(inferred_type(field)) || same_type(inferred_type(field),TByteVec),field,"non-vector fields are read-only")
+  need(vector(inferred_type(field)) || inferred_type(field)==TByteVec,field,"non-vector fields are read-only")
  }
  check(child(id,1),TUsize)
- if compiler_mode() then check_table_index(field,child(id,1)) else ()
- annotate(id,if same_type(inferred_type(field),TByteVec) then TU8 else element(inferred_type(field)))
+ if compiler_mode() { check_table_index(field,child(id,1)) }
+ annotate(id,if inferred_type(field)==TByteVec then TU8 else element(inferred_type(field)))
 }
 
 // A nested pop may change the length while the read is in progress.
 // Reads through self, including ones inside helpers, remain legal.
 fn check_table_index(mut self:Compiler,table id:usize)->Unit = {
- if is_kind(id,KMethod) && is_kind(child(id,0),KField) then
+ if is_kind(id,KMethod) && is_kind(child(id,0),KField) {
   check_disjoint(table,child(id,0))
- else ()
+ }
  for i in 0..arity(id) { check_table_index(table,child(id,i)) }
 }
 
@@ -139,7 +139,7 @@ fn emit_store(mut self:Compiler,id:usize)->Unit = {
  let slot=child(place,0)
  let t=inferred_type(place)
  write("{\n")
- if record then render(slot,"size_t pos = $1;\n") else ()
+ if record { render(slot,"size_t pos = $1;\n") }
  write_type(t)
  render(id," value = $1;\n")
  if record then {
@@ -148,7 +148,7 @@ fn emit_store(mut self:Compiler,id:usize)->Unit = {
   render(slot,", $0, pos)")
   render(place,".f_$1")
  } else {
-  if vector(t) then render(id,"slop_vec_drop(&$0);\n") else ()
+  if vector(t) { render(id,"slop_vec_drop(&$0);\n") }
   operand(id,0)
  }
  write(" = value;\n}\n")
@@ -162,7 +162,7 @@ fn emit_state(mut self:Compiler)->Unit = {
  let d=type_id(TNamed("CompilerState"))
  for i in 1..arity(d) {
   let f=child(d,i)
-  if vector(child_type(f,1)) then render(f,"slop_vec_drop(&state->f_$0);\n") else ()
+  if vector(child_type(f,1)) { render(f,"slop_vec_drop(&state->f_$0);\n") }
  }
  write("}\n")
 }

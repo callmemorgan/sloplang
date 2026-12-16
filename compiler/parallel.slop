@@ -2,7 +2,7 @@
 // By-value record layouts are visited in dependency order. The name of a
 // record is marked when any field can reach a mutable runtime resource.
 fn shareable(in self:Compiler,t:Type,d:usize)->Bool =
- if scoped_type(t) then false else if resource(t) then same_type(t,TPattern)
+ if scoped_type(t) then false else if resource(t) then t==TPattern
  else d==0 || number_of(child(d,0))!=1
 
 fn parallel_fold(n:Bytes)->Bool =
@@ -15,9 +15,9 @@ fn fold_effects(n:Bytes)->usize = if n=="sum_chunks" then 68 else 70
 // The worker argument is a named function. It receives all three arguments,
 // even if its first one is named self. Worker effects are checked separately.
 fn check_worker(mut self:Compiler,visitor site:usize,filter:Bool)->Unit = {
- need(is_kind(visitor,KVariable) && same_type(binding_type(spelling(visitor,0)),TUnknown),visitor,"expected a named visitor function")
+ need(is_kind(visitor,KVariable) && binding_type(spelling(visitor,0))==TUnknown,visitor,"expected a named visitor function")
  let target=child(visitor,0)
- if module_count()>0 then resolve_value(target,KCall) else ()
+ if module_count()>0 { resolve_value(target,KCall) }
  let name=text(target)
  let chunks=!filter && text(site)=="sum_chunks"
  let signature=if filter then "expected predicate(T,Bytes,usize)->Bool"
@@ -27,7 +27,7 @@ fn check_worker(mut self:Compiler,visitor site:usize,filter:Bool)->Unit = {
   Some(node) => {
    let d=node.raw
    need(!writes_slots(d) && same_type(return_type(name),if filter then TBool else TUsize) && arg_count(name)==3 &&
-        same_type(argument_type(name,1),TBytes) && same_type(argument_type(name,2),if filter || chunks then TUsize else TBytes),visitor,signature)
+        argument_type(name,1)==TBytes && same_type(argument_type(name,2),if filter || chunks then TUsize else TBytes),visitor,signature)
    need(callback_id(argument_type(name,0))==0,visitor,"callback cannot be a worker context")
    // Each visitor signature has one compatible C wrapper.
    note_number(child(d,0),if filter then 2 else if chunks then 3 else 1)
@@ -57,12 +57,12 @@ fn check_fold(mut self:Compiler,id:usize)->Unit = {
  let visitor=child(id,arity(id)-1)
  check_worker(visitor,child(id,0),filter)
  let ctx=argument_type(spelling(visitor,0),0)
- if walk || probe then {
+ if walk || probe {
   let accept=child(id,slot+1)
   check_worker(accept,accept,true)
-  if probe then note_number(child(number_of(accept),0),4) else ()
+  if probe { note_number(child(number_of(accept),0),4) }
   need(same_type(argument_type(spelling(accept,0),0),ctx),accept,"predicate and visitor need the same context")
- } else ()
+ }
  check_as(child(id,1),TBytes,fold,1)
  for i in 2..slot {
   let t=if chunks && i==2 then TU8 else if (joined && i==4) || (walk && i==5) then TBytes else TUsize
@@ -75,7 +75,7 @@ fn check_fold(mut self:Compiler,id:usize)->Unit = {
 fn emit_visitors(mut self:Compiler,program:usize)->Unit = {
  for i in 0..arity(program) {
   let d=child(program,i)
-  if is_kind(d,KFunction) && number_of(child(d,0))!=0 then {
+  if is_kind(d,KFunction) && number_of(child(d,0))!=0 {
    let t=argument_type(spelling(d,0),0)
    need(shareable(t,type_id(t)),child(d,1),"mutable resource in visitor context")
    if number_of(child(d,0))==2 || number_of(child(d,0))==4 then
@@ -85,7 +85,7 @@ fn emit_visitors(mut self:Compiler,program:usize)->Unit = {
    else render(d,"static size_t visit_$0(const void *context, Bytes path, Bytes data) {\nreturn sl_$0(*(const ")
    write_type(t)
    write(" *)context, path, data);\n}\n")
-  } else ()
+  }
  }
 }
 
@@ -101,6 +101,6 @@ fn emit_fold(mut self:Compiler,id:usize)->Unit = {
   else if extra then "slop_sum_files_limited($1, $2, $3, $4, (" else "slop_sum_files($1, $2, $3, (")
  write_type(inferred_type(child(id,if walk then 6 else if extra then 5 else 4)))
  render(id,if walk then "[]){$6}, " else if extra then "[]){$5}, " else "[]){$4}, ")
- if walk || probe then render(number_of(child(id,if walk then 7 else 5)),"visit_$0, ") else ()
+ if walk || probe { render(number_of(child(id,if walk then 7 else 5)),"visit_$0, ") }
  render(number_of(child(id,0)),"visit_$0)")
 }

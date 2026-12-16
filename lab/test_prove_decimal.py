@@ -147,11 +147,12 @@ class DecimalProof(unittest.TestCase):
 
     def test_write_cannot_be_shadowed(self):
         declaration = 'provide("Unit","self mut Compiler,u8","write")'
-        first = 'provide("Bool","self Bytes,u8","contains")'
-        private = 'if compiler_mode() then {'
+        first = 'service(pure,"Bool","self Bytes,u8","contains")'
+        private = 'if compiler_mode() {'
         for old, new, reason in (
             (first, declaration + "\n " + first, "write declaration"),
             (private, private + "\n if true then " + declaration + " else ()", "prelude registration"),
+            (private, private + "\n if true { " + declaration + " }", "prelude registration"),
             ('"parameter write"', '"parameter write write"', "write declaration"),
             ('"Buffer,Bytes","buf_append"', '"Bytes,Buffer","buf_append"', "buf_append declaration"),
             ('"buf_append"', '"buf_append buf_append"', "buf_append declaration"),

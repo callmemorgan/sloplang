@@ -5,15 +5,15 @@ use apps.json.numbers.{put_number}
 
 pub fn string_result(f:Output,depth:usize,s:Bytes)->usize = {
  if depth==0 && f.raw then {
-  if f.ending==0 && contains(s,0) then { return 5 } else ()
+  if f.ending==0 && contains(s,0) { return 5 }
   buf_append(f.b,s)
  } else quote(f.b,s)
  1
 }
 
 pub fn slice_bound(code size default_value:usize)->usize = {
- if code==0 then { return default_value } else ()
- if code%2==1 then { return if code/2>size then 0 else size-code/2 } else ()
+ if code==0 { return default_value }
+ if code%2==1 { return if code/2>size then 0 else size-code/2 }
  let i=code/2-1
  if i>size then size else i
 }
@@ -34,16 +34,16 @@ fn offset(s:Bytes,n:usize)->usize = {
 
 pub fn segment(f:Output,j:Json,id depth lower upper:usize,reverse optional:Bool)->usize = {
  let c=kind(j,id)
- if c==110 && !reverse then { return show(f,j,id,depth) } else ()
- if c==34 && !reverse then {
+ if c==110 && !reverse { return show(f,j,id,depth) }
+ if c==34 && !reverse {
   let text=inner(value(j,id))
   let s=decoded(text)
   let n=string_length(text)
   let lo=slice_bound(lower,n,0)
   let hi=slice_bound(upper,n,n)
   return string_result(f,depth,if hi<=lo then "" else s[offset(s,lo)..offset(s,hi)])
- } else ()
- if c!=91 then { return if optional then 0 else 5 } else ()
+ }
+ if c!=91 { return if optional then 0 else 5 }
  let w=j.scratch
  let base=word_len(w)
  let end=children_end(j,id)
@@ -61,14 +61,14 @@ pub fn segment(f:Output,j:Json,id depth lower upper:usize,reverse optional:Bool)
   let index=if reverse then size-k-1 else k
   let status=show(f,j,word_get(w,base+index),depth+1)
  }
- if first<stop then line(f,depth) else ()
+ if first<stop { line(f,depth) }
  buf_push(f.b,93)
  word_truncate(w,base)
  1
 }
 
 pub fn split_text(f:Output,j:Json,id depth:usize,sep:Bytes)->usize = {
- if kind(j,id)!=34 then { return 5 } else ()
+ if kind(j,id)!=34 { return 5 }
  let s=decoded(inner(value(j,id)))
  buf_push(f.b,91)
  let mut i=0
@@ -76,14 +76,14 @@ pub fn split_text(f:Output,j:Json,id depth:usize,sep:Bytes)->usize = {
   let end=if sep.len==0 then next_scalar(s,i) else find_bytes(s,i,sep)
   separator(f,depth+1,i>0)
   quote(f.b,s[i..end])
-  if end==s.len then { break } else ()
+  if end==s.len { break }
   i=end+sep.len
-  if i==s.len then {
+  if i==s.len {
    separator(f,depth+1,true)
    quote(f.b,"")
-  } else ()
+  }
  }
- if s.len!=0 then line(f,depth) else ()
+ if s.len!=0 { line(f,depth) }
  buf_push(f.b,93)
  1
 }
@@ -91,7 +91,7 @@ pub fn split_text(f:Output,j:Json,id depth:usize,sep:Bytes)->usize = {
 fn csv_cell(b:Buffer,s:Bytes)->Unit = {
  buf_push(b,34)
  for i in 0..s.len {
-  if s[i]==34 then buf_push(b,34) else ()
+  if s[i]==34 { buf_push(b,34) }
   buf_push(b,s[i])
  }
  buf_push(b,34)
@@ -111,14 +111,14 @@ fn tsv_cell(b:Buffer,s:Bytes)->Unit = {
 // All three operations take a row of scalars. CSV quotes every string and
 // doubles internal quotes. TSV instead escapes tabs, line breaks and slashes.
 pub fn join_row(f:Output,j:Json,id depth op:usize,sep:Bytes)->usize = {
- if kind(j,id)!=91 then { return 5 } else ()
+ if kind(j,id)!=91 { return 5 }
  let b=buffer()
  let end=children_end(j,id)
  let mut i=id+5
  while i<end decreases end-i {
   let c=kind(j,i)
-  if c==123 || c==91 then { return 5 } else ()
-  if i!=id+5 then buf_append(b,sep) else ()
+  if c==123 || c==91 { return 5 }
+  if i!=id+5 { buf_append(b,sep) }
   if c==34 then {
    let text=decoded(inner(value(j,i)))
    if op==24 then csv_cell(b,text)
@@ -126,8 +126,7 @@ pub fn join_row(f:Output,j:Json,id depth op:usize,sep:Bytes)->usize = {
    else buf_append(b,text)
   } else if c==116 || c==102 then buf_append(b,value(j,i))
   else if c!=110 && rendered(j) then buf_append(b,value(j,i))
-  else if c!=110 then put_number(b,value(j,i))
-  else ()
+  else if c!=110 { put_number(b,value(j,i)) }
   i=children_end(j,i)
  }
  string_result(f,depth,buf_bytes(b))
@@ -159,28 +158,28 @@ fn html(b:Buffer,s:Bytes)->Unit = {
 }
 
 fn text_of(j:Json,id:usize,as_json:Bool)->Bytes = {
- if !as_json && kind(j,id)==34 then { return decoded(inner(value(j,id))) } else ()
+ if !as_json && kind(j,id)==34 { return decoded(inner(value(j,id))) }
  let b=buffer()
  let result=show(capture_output(b,false,256),j,id,0)
  buf_bytes(b)
 }
 
 pub fn convert(f:Output,j:Json,id depth op:usize)->usize = {
- if op==28 || op==29 then { return string_result(f,depth,text_of(j,id,op==29)) } else ()
- if op==34 || op==52 then {
+ if op==28 || op==29 { return string_result(f,depth,text_of(j,id,op==29)) }
+ if op==34 || op==52 {
   let b=buffer()
   let text=text_of(j,id,false)
   if op==34 then uri(b,text) else html(b,text)
   return string_result(f,depth,buf_bytes(b))
- } else ()
- if kind(j,id)!=34 then { return 5 } else ()
+ }
+ if kind(j,id)!=34 { return 5 }
  let s=decoded(inner(value(j,id)))
- if op==30 then {
+ if op==30 {
   let data=json(s)
   let end=next_json(data,skip_space(s,0))
-  if end==0 || skip_space(s,end)!=s.len then { return 5 } else ()
+  if end==0 || skip_space(s,end)!=s.len { return 5 }
   return show(f,data,1,depth)
- } else ()
+ }
  let b=buffer()
  for i in 0..s.len {
   let c=s[i]
