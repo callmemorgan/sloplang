@@ -123,7 +123,7 @@ fn check_wasm(mut self:Compiler,id:usize)->Unit = {
 fn connect_calls(mut self:Compiler,id:usize)->Unit = {
  if tag(id)=="call" then {
   let name=child(id,0)
-  if number_of(name)==0 && type_of(name)!="result_case" && type_of(name)!="generic_case" then {
+  if number_of(name)==0 && type_of(name)!="result_case" && type_of(name)!="generic_case" && type_of(name)!="vector_new" then {
    match function_id(text(name)) {
     Some(node) => note_number(name,node.raw),
     None => note_number(name,0)
@@ -136,6 +136,7 @@ fn connect_calls(mut self:Compiler,id:usize)->Unit = {
 fn call_effects(in self:Compiler,name:usize)->usize = {
  let target=number_of(name)
  if type_of(name)=="result_case" || type_of(name)=="generic_case" then 0
+ else if type_of(name)=="vector_new" then 4
  else if target==0 then builtin_effects(text(name))
  else if tag(target)=="callback" then number_of(child(target,3))+256
  else if parallel_fold(text(name)) then merge_effects(fold_effects(text(name)),number_of(target))
@@ -143,7 +144,8 @@ fn call_effects(in self:Compiler,name:usize)->usize = {
 }
 
 fn required_effects(in self:Compiler,id:usize)->usize = {
- let mut bits=if tag(id)=="call" then call_effects(child(id,0)) else if tag(id)=="scratch" then 260 else 0
+ let mut bits=if tag(id)=="call" then call_effects(child(id,0))
+  else if tag(id)=="method" then method_effects(id) else if tag(id)=="scratch" then 260 else 0
  for i in 0..arity(id) { bits=merge_effects(bits,required_effects(child(id,i))) }
  bits
 }
@@ -160,6 +162,7 @@ fn effect_target(in self:Compiler,name bit:usize)->usize = {
 
 fn find_effect(in self:Compiler,id bit:usize)->usize = {
  let mut site=if bit==4 && tag(id)=="scratch" then id else 0
+ if tag(id)=="method" && has_effect(method_effects(id),bit) then { site=child(id,1) } else ()
  if tag(id)=="call" && has_effect(call_effects(child(id,0)),bit) then {
   let target=effect_target(child(id,0),bit)
   if target==0 || number_of(child(target,1))!=0 then { site=child(id,0) } else ()

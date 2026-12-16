@@ -31,7 +31,7 @@ A thin command-line tool and an editor should ask the **same compiler** these qu
 | Types | Local inference with explicit function boundaries. Generic records, sums and functions. Coherent traits and derived equality where requested. | Share one `Result[T,E]` between tokenizer, parser and checker. An index and a byte offset remain distinct after specialization. |
 | Errors | `Option[T]`, `Result[T,E]`, exhaustive matches and `?` with a visible error type. | A parser helper propagates a failure with its original span. An early return releases every initialized owner once. |
 | Access and storage | Move by default, explicit copies, scoped `in` and exclusive `mut`, checked slices, deterministic cleanup and disjoint field access. | Grow a diagnostic buffer. Reject reading an old view after growth, use after move and overlapping writes. |
-| Collections | Owned byte buffers, text builders, fixed arrays, `Vec[T]`, maps, sets, then arenas with typed handles. Distinguish raw bytes from validated UTF-8. | Replace one C table with Slop storage. Keep output deterministic even if lookup order changes. |
+| Collections | [`Vec[T]`](card.md#growable-vectors) and owned byte buffers work today. Extend them with fixed arrays, maps, sets and arenas with typed handles. Keep raw bytes distinct from validated UTF-8. | [Generic declaration IDs](../compiler/templates.slop) now use `Vec[NodeId]`. Move another table into Slop and measure allocations and copies. |
 | Modules | Explicit imports and visibility, stable symbol identities, reproducible local builds and dependency locks. Add publishing once local packages work. | Reuse one tokenizer in two programs without concatenating source by hand. |
 | Functional programming | Strict evaluation, scoped lambdas, pipes, folds, composition, explicit captures and opt-in lazy streams. | Compile [`sum_even`](../examples/pipeline.slop) to a single loop. Check short-circuiting and zero intermediate allocations. |
 | Read-only shapes | Narrow tagged values on stable paths. Accept a record with extra fields through a compatible read-only view. | Read a `span` from both a token and a diagnostic. Reject mutation through that view. Show any copying or allocation. |
@@ -77,4 +77,4 @@ Distribution, live upgrades and transparent remote calls need their own failure 
 
 Rust and Hylo inform ownership and borrowing. C++ and Carbon inform performance and visible costs. Haskell, F# and the ML family inform functions, types and inference. TypeScript inspires narrowing and read-only shapes. Erlang inspires isolation and recovery.
 
-Python is a concision and implementation comparison. Dafny and Verus are verification references. C11 remains the compilation target.
+The Python compiler is a frozen comparison for the features shared at `f9d9ee0`. Dafny and Verus are verification references. C11 remains the compilation target.

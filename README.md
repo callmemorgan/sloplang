@@ -6,18 +6,16 @@
 
 ## Build and run
 
-The reference build uses Linux, GNU Make, a C11 compiler named `cc`, Python 3.11+ and Lark. These commands install the test and benchmark dependencies too.
+Build Slop on Linux from a clean checkout with GNU Make, a C11 `cc`, standard shell tools and either `sha256sum` or `shasum`. The native build and app checks need no Python, Git or downloads.
 
 ```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r lab/requirements.txt
 make check
 make check-apps
 printf '53 6c 6f 70 20 f0 9f a6 95 0a\n' | ./slop run --root . examples/unhex.slop
 ./slop grep -n 'fn ' examples/reply.slop
 ```
 
-`make check` builds the first compiler if needed, rebuilds it natively and compares the last two generations of C byte for byte. It runs the outline tool and ten examples. `make check-apps` builds and tests all five tools without downloading Blood. The [hex decoder](examples/unhex.slop) above prints `Slop 🦕`. Run `./slop --help` for the launcher.
+`make check` builds the first compiler if needed, rebuilds it natively and compares the last two generations of C byte for byte. It runs the outline tool and eleven examples. `make check-apps` builds and tests all five tools without downloading Blood. The [hex decoder](examples/unhex.slop) above prints `Slop 🦕`. Run `./slop --help` for the launcher.
 
 In the latest [blind test](benchmarks/blood/README.md#blind-confirmation-with-every-timed-output-checked), Slop matched 28 of 30 new workflows and ran at least 70% as fast as Blood on 25 of 30 across all three input groups. See the [comparison](benchmarks/blood/README.md#current-results-on-known-workloads) for retests, earlier misses and limits. Run `make blood-summary` with Python 3.11+ to see the saved results without installing Blood. The [language checks](benchmarks/blood/README.md#what-slop-can-do-as-a-language) cover a separate set of capabilities.
 
@@ -31,9 +29,9 @@ build/sizes examples/hello.slop missing examples/unhex.slop
 
 With no file named `missing`, [read_sizes](examples/read_sizes.slop) reports the path error, prints both valid sizes and exits with status 1. To pass arguments through `./slop run`, put `--` before them.
 
-**Upgrading from `cac732a`, `aee24da`, `de60cbf` or `d2a9950`?** Run `make check`. It verifies and builds a [one-time bridge](bootstrap/bridge/) automatically without Python, using `sha256sum` or `shasum`. If your compiler predates `for` or `self`, run `make bootstrap` first.
+A fresh build verifies a [snapshot of the compiler in generated C](bootstrap/snapshot/) and its runtime files, then uses it to build the live Slop sources. `make verify-seed` checks that the snapshot reproduces itself. `make selfhost` uses your installed compiler when possible. To start from a specific compatible binary, run `make check SLOPC=/absolute/path/to/slopc`.
 
-With a compatible `build/slopc`, **`make selfhost`** and the native `check`, `build` and `run` commands work without Python. A fresh checkout can also use an existing compatible binary with `make check SLOPC=/absolute/path/to/slopc`. See [how the bootstrap works](bootstrap/README.md#self-hosting) for the full sequence.
+**Upgrading from `f9d9ee0` or a supported older compiler?** Run `make check`. A fixed test detects older features and selects the checked C snapshot when needed. If your compiler predates `for` or `self`, run `make bootstrap` first. See [how the bootstrap works](bootstrap/README.md#self-hosting).
 
 Compile a program directly with
 
@@ -41,6 +39,13 @@ Compile a program directly with
 build/slopc < examples/hello.slop > build/hello.c
 cc -std=c11 -O2 -Ibootstrap -pthread build/hello.c -lm -o build/hello
 ./build/hello
+```
+
+Python 3.11+ remains a development tool for `make test`, Focus, proofs, benchmarks and the optional WASI wrapper. For the development dependencies, run the following commands.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r lab/requirements.txt
 ```
 
 With Python and the optional Zig toolchain, try `./slop wasm tools/outline.slop --root . -o build/outline.wasm` for the [WASI subset](bootstrap/README.md#webassembly).
@@ -131,6 +136,29 @@ printf 'host=local\nport=8080\n' | ./slop run --root . examples/generics.slop --
 
 The example uses `Option[Pair[Bytes,Bytes]]`, `map` and `unwrap_or`. It prints `8080`, falls back to `80` when the port is missing and preserves an explicitly empty value. See the [generation card](design/card.md#generics) for syntax and [how specialization works](bootstrap/README.md#generics) for the current limits.
 
+## Growable vectors
+
+The compiler now collects generic declarations in a [`Vec[NodeId]`](compiler/templates.slop). The type checker catches a misplaced byte offset even though both IDs and offsets hold integers.
+
+```slop
+type NodeId = {raw:usize}
+
+fn main()->Unit = {
+  let mut ids = Vec[NodeId]()
+  ids.push(NodeId(7))
+  let last = ids.pop()
+  print_num(last.raw)
+}
+```
+
+Try the [line offsets example](examples/line_offsets.slop) with piped input.
+
+```sh
+printf 'ab\n\ncd\n' | ./slop run --root . examples/line_offsets.slop
+```
+
+It prints `4`, `3` and `0` on separate lines. These are the byte offsets of the line starts in reverse order, including the blank line. The final newline ends the last line. For a missing index, [`get(xs,i)`](std/vec.slop) returns `None`. See [vector operations and borrowing](design/card.md#growable-vectors).
+
 ## Work on one function
 
 With a current `build/slopc`, the first command prints `count` and the signature of `starts_with`. The second checks a change in memory without modifying the file. Leave out `--file` to inspect the compiler itself.
@@ -178,6 +206,8 @@ Separate Z3 jobs check the actual Slop source at both 32-bit and 64-bit `usize` 
 
 Separately, `make prove-range` runs Z3 on [a hand translation](lab/prove_range.py) of the scalar and AVX2 implementations of `skip_range`. Its 23 goals cover byte comparison, first mismatch selection, safe indexing and progress with 32-bit and 64-bit sizes. A digest ties the proof to the reviewed helper source. It assumes valid immutable bytes, an in-range start and the modeled SIMD and integer operations. Callers and machine code remain unproved. [A Slop test](bootstrap/test_system.py) exercises all 16,777,216 combinations of interval endpoints and starting byte on sorted input.
 
+`make prove-vector` checks [25 claims about vector storage arithmetic](lab/prove_vector.py). The handwritten model covers allocation sizes, byte offsets, growth, indexing, replacement and popping. [Tests](lab/test_prove_vector.py) confirm that deliberately broken rules yield counterexamples. The [proof conditions](bootstrap/README.md#runtime-checks) leave ownership and cleanup outside its scope. All vector runtime checks stay in place.
+
 The broader 0.1 design aims to make it cheap for a model to replace one expression against a fixed contract. The native compiler uses runtime checks and rejects contracts it cannot enforce. The separate scalar lab proves four examples using Z3.
 
 ```slop
@@ -189,7 +219,7 @@ fn mid(lo hi:u32)->u32
 
 The specification adds mathematical integers. The body adds machine integers. Returning `(lo+hi)/2` can overflow. Returning `lo` is safe but wrong. The expression above proves both safety and the exact rounded result for every ordered pair of `u32` inputs.
 
-The compiler itself has no formal correctness proof. Slop checks ownership of `ByteVec` and its views. General ownership, Rust-level safety and broad performance claims remain open.
+The compiler itself has no formal correctness proof. Slop checks ownership of `Vec[T]`, `ByteVec` and their views. General ownership, Rust-level safety and broad performance claims remain open.
 
 ## Try a repair
 

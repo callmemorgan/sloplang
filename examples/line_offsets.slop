@@ -1,0 +1,22 @@
+// Print the zero-based byte offsets of LF-delimited lines, last to first.
+use compiler.positions.{ByteOffset}
+
+fn main(in src:[u8])->Unit !{alloc,state,io} = {
+  let mut starts = Vec[ByteOffset]()
+  let mut start = 0
+  while start<src.len decreases src.len-start {
+    starts.push(ByteOffset(start))
+    let end = find_byte(src,start,10)
+    start = if end<src.len then end+1 else end
+  }
+
+  {
+    let view = starts.view()
+    let mut i = view.len
+    while i>0 decreases i {
+      i = i-1
+      let offset = view[i]
+      print_num(offset.raw)
+    }
+  }
+}

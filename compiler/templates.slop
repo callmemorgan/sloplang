@@ -1,0 +1,13 @@
+// The compiler driver owns this table until it releases the syntax tree.
+// Collect from the end, in the same order that separate_templates detaches
+// declarations. IDs refer to nodes and remain valid when children move.
+fn collect_templates(in self:Compiler)->Vec[NodeId] = {
+ let program=root()
+ let count=arity(program)
+ let mut ids=Vec[NodeId]()
+ for step in 0..count {
+  let d=child(program,count-1-step)
+  if generic(d) then ids.push(NodeId(d)) else ()
+ }
+ move(ids)
+}

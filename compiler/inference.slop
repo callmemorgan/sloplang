@@ -11,7 +11,9 @@ fn infer_projected(mut self:Compiler,site pattern:usize,actual:Bytes,source proj
  let d=if projection==0 then template_of(site) else template_type(spelling(projection,0))
  if tag(pattern)=="type_apply" then {
   let layout=type_id(actual)
-  if layout!=0 then {
+  if vector_application(pattern) then {
+   if vector(actual) then infer_projected(site,child(pattern,1),element(actual),source,projection) else ()
+  } else if layout!=0 then {
    let builtin=spelling(pattern,0)=="Result"
    if builtin && tag(layout)=="type_apply" then {
     for i in 1..3 { infer_projected(site,child(pattern,i),spelling(layout,i),source,projection) }
@@ -163,6 +165,7 @@ fn infer_argument(mut self:Compiler,site pattern arg pass:usize)->Unit = {
   if target!=0 && tag(target)=="callback" then infer_provider(site,pattern,arg,target)
   else {
    if tag(arg)=="borrow_mut" then check_place(arg,"","",0)
+   else if vector_application(pattern) && tag(arg)=="variable" then check_local(arg,"variable")
    else {
     guide_constructor(site,pattern,arg)
     check(arg,"")

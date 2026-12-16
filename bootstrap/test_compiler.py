@@ -11,7 +11,7 @@ import sys
 import tempfile
 import unittest
 
-from bootstrap.sources import compiler_source
+from bootstrap.sources import compiler_source, previous_source
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -431,8 +431,7 @@ class CompilerTests(ProgramChecks, unittest.TestCase):
         cls.work = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
         seed = cls.work / "seed"
         cls.slopc = cls.work / "slopc"
-        first_c = subprocess.check_output([sys.executable, "-m", "bootstrap.compiler"],
-                                          cwd=ROOT, timeout=30)
+        first_c = (ROOT / "bootstrap/snapshot/slopc.c").read_bytes()
         build_native(first_c, seed)
         # Run the two native passes away from the checkout with no tools on PATH.
         cls.env = {**os.environ, "PATH": str(cls.work)}
@@ -444,12 +443,34 @@ class CompilerTests(ProgramChecks, unittest.TestCase):
                                             env=cls.env, input=cls.source, timeout=30)
 
     def test_rebuild_is_stable(self):
-        # The frozen bridge can emit older C. Compare two live generations.
+        # An older seed can emit different C. Compare two live generations.
         stage2 = self.work / "stage2"
         build_native(self.live_c, stage2)
         rebuilt = subprocess.check_output([stage2, "--compiler"], cwd=self.work,
                                           env=self.env, input=self.source, timeout=30)
         self.assertEqual(rebuilt, self.live_c)
+
+    def test_template_vector_survives_growth_and_failed_session_edits(self):
+        # Use enough declarations to force multiple reallocations. The first
+        # successful compilation keeps its table until the session closes.
+        from bootstrap.test_recheck import frame
+
+        self.assertIn(b"#define SLOP_TEMPLATE_TABLE 1", self.live_c)
+        traced = self.work / "traced-templates"
+        build_native(b"#define SLOP_VEC_TRACE\n" + self.live_c, traced)
+        generics = "".join(f"fn keep{i}[T](x:T)->T = x\n" for i in range(97))
+        src = (SCANNER + generics +
+               'fn compile(mut self:Compiler)->Unit = write(keep96(keep48(keep0("ok"))))\n').encode()
+        broken = src.replace(b'keep0("ok")', b"keep0(false)")
+        good = self.compile(src, "--compiler")
+        self.assertEqual(good.returncode, 0, good.stderr)
+        session = self.compile(frame(src) + frame(broken) + frame(src),
+                               "--compiler", "--session", compiler=traced)
+        self.assertEqual(session.returncode, 0, session.stderr)
+        self.assertEqual(session.stdout.count(good.stdout), 2)
+        self.assertIn(b'"code":"argument_type"', session.stdout)
+        self.assertEqual(session.stderr.splitlines(),
+                         [b"vec alloc", b"vec alloc", b"vec free", b"vec alloc", b"vec free", b"vec free"])
 
     def test_reusing_c_blocks_access_to_prior_function_bodies(self):
         # Stand in for a future compiler pass that mistakenly visits a
@@ -476,18 +497,29 @@ int main(int argc, char **argv) {
                 self.assertEqual((result.returncode, result.stdout), (2, b""))
                 self.assertIn(b"unexpected access to a reused function body", result.stderr)
 
-    def test_header_build_matches_standalone_seed(self):
+    def test_legacy_python_seed_converges_with_native_snapshot(self):
+        # Independent historical path. Both versions compile the compatible
+        # Slop subset, then that compiler can build the full typed table.
         source = subprocess.check_output([sys.executable, "-m", "bootstrap.compiler", "--headers"],
                                          cwd=ROOT, timeout=30)
         self.assertIn(b'#include "compiler_runtime.h"', source)
         self.assertTrue(source.endswith(b"\n"))
         seed = self.work / "seed-headers"
         build_native(source, seed)
+        standalone = self.work / "legacy-seed"
+        build_native(subprocess.check_output([sys.executable, "-m", "bootstrap.compiler"],
+                                             cwd=ROOT, timeout=30), standalone)
         def translate(binary):
             return subprocess.check_output([binary, "--compiler"], cwd=self.work,
-                                           env=self.env, input=self.source, timeout=30)
+                                           env=self.env, input=previous_source(), timeout=30)
 
-        self.assertEqual(translate(seed), translate(self.work / "seed"))
+        prior = translate(seed)
+        self.assertEqual(prior, translate(standalone))
+        intermediate = self.work / "legacy-intermediate"
+        build_native(prior, intermediate)
+        full = self.compile(self.source, "--compiler", compiler=intermediate)
+        self.assertEqual(full.returncode, 0, full.stderr)
+        self.assertEqual(full.stdout, self.live_c)
 
     def test_primitive_signatures(self):
         from bootstrap.compiler import bridge_source
@@ -547,6 +579,7 @@ int main(int argc, char **argv) {
             ("call_site", "child_at(node,", "child_at(ByteOffset(0),", "NodeId", "ByteOffset"),
             ("source_span", "FileId(module_of", "ByteOffset(module_of", "FileId", "ByteOffset"),
             ("source_span", "ByteOffset(source_start", "NodeId(source_start", "ByteOffset", "NodeId"),
+            ("collect_templates", "ids.push(NodeId(d))", "ids.push(ChildIndex(d))", "NodeId", "ChildIndex"),
         ]:
             with self.subTest(fn=fn, before=before):
                 changed = replace_once(program.body(fn), [before, after])
@@ -605,7 +638,7 @@ int main(int argc, char **argv) {
         work = self.work / name
         shutil.copytree(ROOT / "compiler", work / "compiler")
         shutil.copy(ROOT / "Makefile", work)
-        (work / "bootstrap").mkdir()
+        shutil.copytree(ROOT / "bootstrap/snapshot", work / "bootstrap/snapshot")
         for pattern in ("*.c", "*.h"):
             for path in (ROOT / "bootstrap").glob(pattern):
                 shutil.copy(path, work / "bootstrap")
@@ -642,23 +675,24 @@ int main(int argc, char **argv) {
                                   cwd=work, capture_output=True, timeout=90)
 
         before = installed.read_bytes()
-        original = frozen.read_bytes()
-        frozen.write_bytes(original + b"// damaged\n")
+        snapshot = work / "bootstrap/snapshot/slopc.c"
+        original = snapshot.read_bytes()
+        snapshot.write_bytes(original + b"// damaged\n")
         damaged = rebuild()
         self.assertNotEqual(damaged.returncode, 0)
         self.assertIn(b"checksum mismatch", damaged.stderr)
-        self.assertFalse((build / "bridge.c").exists())
+        self.assertFalse((build / "seed").exists())
         self.assertEqual(installed.read_bytes(), before)
-        frozen.write_bytes(original)
+        snapshot.write_bytes(original)
         # An interrupted earlier installation can leave a non-executable file.
         (build / "slopc.tmp").touch(mode=0o644)
         upgraded = rebuild()
         self.assertEqual(upgraded.returncode, 0, upgraded.stderr)
         self.assertTrue(os.access(installed, os.X_OK))
-        self.assertTrue((build / "bridge").is_file())
+        self.assertTrue((build / "seed").is_file())
         self.assertEqual((build / "stage3.c").read_bytes(), self.live_c)
 
-        # A live compiler error must neither retry with the bridge nor
+        # A live compiler error must neither retry with the seed nor
         # overwrite the known-good binary.
         before = installed.read_bytes()
         with (work / "compiler/check.slop").open("a") as out:
@@ -702,12 +736,12 @@ int main(int argc, char **argv) {
         self.assertEqual(previous.returncode, 0, previous.stderr)
         exe = work / "old"
         build_native(previous.stdout, exe)
-        rejected = self.compile(self.source, "--compiler", compiler=exe)
+        rejected = self.compile(previous_source(), "--compiler", compiler=exe)
         self.assertEqual(rejected.returncode, 1)
         self.assertIn(b"unknown function", rejected.stderr)
         subprocess.run(["make", "selfhost", f"SLOPC={exe}", "PYTHON=/not-installed"],
                        cwd=work, check=True, timeout=90, stdout=subprocess.PIPE)
-        self.assertTrue((work / "build/bridge").is_file())
+        self.assertTrue((work / "build/seed").is_file())
         self.assertEqual((work / "build/stage3.c").read_bytes(), self.live_c)
 
     def compile(self, program, *options, compiler=None):

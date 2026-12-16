@@ -26,13 +26,13 @@ fn record_header(mut self:Compiler,d:usize)->Unit = {
 fn check_field(mut self:Compiler,id:usize,nested:Bool)->Unit = {
  let base=child(id,0)
  if nested then {
-  let view=tag(base)=="variable" && local_type(spelling(base,0))=="ByteView"
-  check(base,if view then "ByteView" else "")
- } else note(base,local_type(text(base)))
+  let t=if tag(base)=="variable" then read_type(local_type(spelling(base,0))) else ""
+  check(base,if view_type(t) || vector(t) then t else "")
+ } else note(base,read_type(local_type(text(base))))
  let t=type_of(base)
  need(t!="",base,"unknown local")
  let field=child(id,1)
- if (t=="Bytes" || t=="ByteView") && text(field)=="len" then note(id,"usize")
+ if (t=="Bytes" || view_type(t) || vector(t)) && text(field)=="len" then note(id,"usize")
  else {
   let d=type_id(t)
   need(d!=0 && tag(d)=="record",field,"expected a record")
@@ -45,7 +45,7 @@ fn check_field(mut self:Compiler,id:usize,nested:Bool)->Unit = {
 }
 
 fn field_format(in self:Compiler,id:usize,nested:Bool)->Bytes =
- if type_of(child(id,0))=="Bytes" || type_of(child(id,0))=="ByteView" then (if nested then "($0).len" else "v_$0.len")
+ if type_of(child(id,0))=="Bytes" || view_type(type_of(child(id,0))) || vector(type_of(child(id,0))) then (if nested then "($0).len" else "v_$0.len")
  else if nested then "($0).f_$1" else "v_$0.f_$1"
 
 fn emit_record(mut self:Compiler,d:usize)->Unit = {
@@ -92,13 +92,15 @@ fn measure_layout(mut self:Compiler,d:usize)->Unit = {
  let record=tag(d)=="record"
  let mut words=0
  let mut shared=true
+ let mut handles=false
  for i in 1..arity(d) {
   let dep=dependency_of(d,i)
   let t=member_type(d,i)
   if !shareable(t,dep) then { shared=false } else ()
+  if resource(t) || (dep!=0 && number_of(child(dep,0))!=0) then { handles=true } else ()
   // Allow room for binary64 alignment on 32-bit targets.
   let size=if dep!=0 then number_of(dep) else if t=="f64" || t=="FileMapping" then 4
-   else if t=="Bytes" then 2 else if t=="ByteVec" then 3 else 1
+   else if t=="Bytes" then 2 else if owner(t) then 3 else 1
   if record then {
    need(size<=record_limit()-words,child(d,i),"record layout too large")
    words=words+size
@@ -109,7 +111,11 @@ fn measure_layout(mut self:Compiler,d:usize)->Unit = {
   words=words+1
  } else ()
  note_number(d,words)
- if !shared then note_number(child(d,0),1) else ()
+ // Before layout this slot names the first Vec element use. Afterwards
+ // 0 means plain data, 1 a non-shareable layout, 2 shared handles only.
+ let usage=number_of(child(d,0))
+ if usage!=0 then need(!handles,usage,"a vector element cannot contain a resource handle") else ()
+ note_number(child(d,0),if !shared then 1 else if handles then 2 else 0)
 }
 
 // Emit a type only after all its by-value fields have complete layouts.

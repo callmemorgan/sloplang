@@ -9,7 +9,7 @@ fn resource(t:Bytes)->Bool =
 
 fn nominal_name(in self:Compiler,t:Bytes)->Bool =
  t!="" && !scalar(t) && !resource(t) && t!="Unit" && t!="Mark" && (t!="Token" || !compiler_mode()) &&
- t!="Parser" && t!="Compiler" && t!="f64" && !scoped_type(t)
+ t!="Parser" && t!="Compiler" && t!="f64" && t!="Vec" && !scoped_type(t)
 
 fn type_id(in self:Compiler,t:Bytes)->usize = {
  let mut found=0
@@ -173,7 +173,7 @@ fn emit_match(mut self:Compiler,id:usize,result:Bytes)->Unit = {
   if arity(arm)==3 then {
    let payload=member_type(d,index)
    write_type(payload)
-   if payload=="ByteVec" then push_local(spelling(arm,1),payload,false) else ()
+   if owner(payload) then push_local(spelling(arm,1),payload,false) else ()
    render(arm," v_$1 = ")
    temp(id)
    write(".data.p_")

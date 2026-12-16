@@ -30,7 +30,7 @@ fn check_place(mut self:Compiler,id:usize,want callee:Bytes,position:usize)->Uni
  let name=spelling(id,0)
  let mut t=local_type(name)
  need(t!="",id,"unknown local")
- if t=="loan ByteVec" then { t="ByteVec" } else ()
+ if t=="loan ByteVec" || vector_loan(t) then { t=read_type(t) } else ()
  if !writable(name) then
   report(source_span(NodeId(id)),"borrow_mode","cannot borrow an immutable place","mut",t,callee,position)
  else ()

@@ -18,6 +18,11 @@ def compiler_source():
     return b"".join(path.read_bytes() for path in compiler_files()).decode("utf-8")
 
 
+def previous_source():
+    """Match make build/previous for the optional pre-Vec cross-checks."""
+    return b"".join(path.read_bytes() for path in compiler_files() if path.name != "templates.slop")
+
+
 BUILTINS = {
     "contains": (["Bytes", "u8"], "Bool"),
     "starts_with": (["Bytes", "usize", "Bytes"], "Bool"),

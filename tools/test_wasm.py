@@ -213,6 +213,13 @@ process.exitCode = wasi.start(instance)
                 result = self.compare(data, "port", "80")
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
 
+    def test_generic_vector_of_imported_offsets(self):
+        self.build(ROOT / "examples/line_offsets.slop", ROOT)
+        self.check_stream_imports()
+        self.check_stream(b"", b"")
+        self.check_stream(b"\xff\n\nabc\0\n", b"3\n2\n0\n")
+        self.check_stream(b"a\n" * 4097, b"".join(f"{2 * i}\n".encode() for i in reversed(range(4097))))
+
     def test_unhex_does_not_print_partial_results(self):
         self.build(ROOT / "examples/unhex.slop", ROOT)
         self.check_stream_imports()

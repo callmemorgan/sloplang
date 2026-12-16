@@ -192,8 +192,12 @@ def check_guard_lowering(functions):
             ("call", "field_format", ID, project))
     require("operation", ("compare", ("call", "type_of", NAME), "!=", ("string", '"Bytes"')),
             ("string", '"($0$1$2)"'))
-    require("field_format", ("either", equals(("call", "type_of", NAME), "Bytes"),
-                             equals(("call", "type_of", NAME), "ByteView")),
+    # Vector lengths use the same field spelling. The proof still grants
+    # check elision only to an immutable Bytes source.
+    base_type = ("call", "type_of", NAME)
+    require("field_format", ("either", ("either", equals(base_type, "Bytes"),
+                                        ("call", "view_type", base_type)),
+                             ("call", "vector", base_type)),
             ("branch", scan.var("nested"), ("string", '"($0).len"'), ("string", '"v_$0.len"')))
     # Both statement and fallible-expression tests use $?. Both expansion
     # paths must use child zero, including a precomputed conditional.
@@ -239,7 +243,10 @@ def check_guard_lowering(functions):
                     result == ("either", ("either", scan.var("left"), scan.var("arg")), scan.var("bound")) and
                     left == ("either", ("either", ("either", equals(KIND, "add"), equals(KIND, "sub")),
                                         equals(KIND, "binary")), equals(KIND, "compare")) and
-                    arg == ("either", equals(KIND, "call"), equals(KIND, "slice")) and
+                    arg == ("either",
+                            ("both", ("compare", i, ">", ZERO),
+                             ("either", equals(KIND, "call"), equals(KIND, "slice"))),
+                            ("both", ("compare", i, ">", ONE), equals(KIND, "method"))) and
                     bound == equals(KIND, "range_loop")):
                 return
     raise ValueError("review eager evaluation of guarded operands")

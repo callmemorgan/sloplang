@@ -375,11 +375,22 @@ fn named(mut self:Parser,m:Mark)->Unit = {
   delimited("type","]")
   finish(m,"type_apply")
  } else ()
- if same && at("(") then {
+ // A member without an argument list is still a field, even if named view.
+ let member=same && at(".")
+ if member then advance() else ()
+ if member && !ahead("(") then {
+  let tag=if at("len") then "length" else "field"
+  identifier()
+  finish(m,tag)
+ } else if member || (same && at("(")) then {
+  if member then {
+   finish(m,if at("view") then "variable" else "borrow_mut")
+   identifier()
+  } else ()
   advance()
   if !at(")") then list("argument",",") else ()
   expect(")")
-  finish(m,"call")
+  finish(m,if member then "method" else "call")
  } else if same && at("[") then {
   advance()
   grouped()
@@ -390,10 +401,5 @@ fn named(mut self:Parser,m:Mark)->Unit = {
   } else ()
   expect("]")
   finish(m,if range then "slice" else "index")
- } else if same && at(".") then {
-  advance()
-  let tag=if at("len") then "length" else "field"
-  identifier()
-  finish(m,tag)
  } else finish(m,"variable")
 }

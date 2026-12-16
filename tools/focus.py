@@ -144,9 +144,9 @@ def referenced_types(roots, data, bound):
     while pending:
         ref = pending.pop()
         if ref.kind == "type_apply":
-            # Only the head of Result[T,E] is built in. Result on its own,
-            # even inside Result[Result,E], is an ordinary declaration.
-            first = 1 if ref.children[0].text(data) == "Result" else 0
+            # Keep the element and error types, excluding the built-in head.
+            # A bare Result can still name an ordinary declaration.
+            first = 1 if ref.children[0].text(data) in ("Result", "Vec") else 0
             pending.extend(reversed(ref.children[first:]))
         else:
             name = ref.text(data)
@@ -306,9 +306,12 @@ class Program:
         self.types = {}
         self.records = {}
         self.payloads = {}
-        self.signatures = {}
+        self.signatures = {
+            "Vec": "Vec[T]()->Vec[T] // owned, initially empty",
+            "move": "move(Vec[T])->Vec[T] // transfers ownership",
+        }
         if file is not None:
-            self.signatures["move"] = "move(ByteVec)->ByteVec // transfers ownership"
+            self.signatures["move"] += "\nmove(ByteVec)->ByteVec // transfers ownership"
             for name, (inputs, callback, result) in PARALLEL_FOLDS.items():
                 self.signatures[name] = f"{name}({inputs},T,{callback})->{result}"
                 trailing = ("accept", "visit") if name in ("walk_files", "probe_files") else ("visit",)
@@ -358,7 +361,7 @@ class Program:
         for group in params.children:
             ref = group.children[-1]
             ty = (ref.children[0] if ref.kind == "type_apply" else ref).text(data)
-            if ty in bound or (ref.kind == "type_apply" and ty == "Result"):
+            if ty in bound or (ref.kind == "type_apply" and ty in ("Result", "Vec")):
                 callback = False
             elif module is None:
                 callback = ty in self.callbacks

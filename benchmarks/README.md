@@ -2,6 +2,8 @@
 
 For the separate comparison of five command-line tools, see [Blood coverage and speed](blood/README.md). For compiler edit latency and reuse, see [native rechecks](../bootstrap/README.md#compiler-edit-sessions).
 
+The [independent Python compiler](python/slopc.py) is frozen at `f9d9ee0` for the shared subset. The native compiler has since added `Vec[T]`. [The convergence test](test_baseline.py) uses Python to compile the compatible sources, then checks that this intermediate Slop compiler emits the same C for the full source as the native build. Whole-source counts exclude the [generated C snapshot](../bootstrap/snapshot/) and the historical v4 bridge.
+
 ## Reusing a generic helper
 
 Run `python3 -m benchmarks.generics --check --extended --json` to compare [one generic optional-value type and helper](generics.py) against separate concrete definitions for one through four payloads (`usize`, `Bytes`, `u8` and `Bool`). Omit `--extended` to use the two default tokenizers. We count complete programs, definitions included, with matching formatting and call logic. Each extra concrete definition gets a one-letter suffix to keep names unique. Both compilers build all eight variants and check four inputs on every one.

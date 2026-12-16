@@ -68,7 +68,34 @@ Slop infers arguments from the expected result, other arguments and named callba
 
 Import the [standard helpers](../examples/generics.slop) with `use std.option.{Option,map,unwrap_or}`, `use std.pair.{Pair,swap}` or `use std.result.{map_ok,map_error,and_then}`. The compiler checks each concrete specialization. An unused generic function body can still have type errors.
 
-Use ordinary values as type arguments. Owners, views, callbacks and `Unit` cannot fill a user-defined type parameter. Built-in `Result[Unit,E]` and `Result[ByteVec,E]` keep their special handling. Trait bounds and recursive layouts are unsupported.
+Use ordinary values as type arguments. Owners, views, callbacks and `Unit` cannot fill a user-defined type parameter. Built-in `Result` also permits `Unit`, `ByteVec` and `Vec[T]` as its success type. Trait bounds and recursive layouts are unsupported.
+
+### Growable vectors
+
+Create an owned vector with `let mut ids = Vec[NodeId]()`. Call methods on a named vector. [The compiler](../compiler/templates.slop) uses this to track generic declarations.
+
+| Operation | Meaning | Required effects |
+| --- | --- | --- |
+| `Vec[T]()` | Start empty | `alloc` |
+| `ids.push(NodeId(7))` | Append an element | `alloc,state` |
+| `ids.len` and `ids[i]` | Read the length or copy one element | None |
+| `ids.set(i, NodeId(9))` | Replace an existing element | `state` |
+| `ids.pop()` | Remove and return the last element | `state` |
+| `ids.clear()` | Empty the vector and keep its capacity | `state` |
+| `let w = ids.view()` | Borrow the contents for `w.len` and `w[i]` | None |
+
+A view prevents writes and moves through the end of its block. Move ownership between bindings in the same block with `let saved = move(ids)`. A function can return `move(ids)` or `Ok(move(ids))` inside `Result[Vec[T],E]`. Pass a named owner for reading with `in xs:Vec[T]`. A helper that takes `mut xs:Vec[T]` must return `Unit`, and its caller writes `mut` explicitly.
+
+```slop
+fn append[T](mut xs:Vec[T],x:T)->Unit !{alloc,state} = xs.push(x)
+fn first[T](in xs:Vec[T])->T !{} = xs[0]
+```
+
+Use scalar values, `Bytes` and finite records or sums made from plain values. Shared resource handles, other owners, views, callbacks and `Unit` cannot be elements. Out-of-bounds access and popping from an empty vector stop the program. See [the storage rules](../bootstrap/README.md#storage-and-borrowing) and [line offsets](../examples/line_offsets.slop).
+
+Import the [vector helpers](../std/vec.slop) with `use std.vec.{get,first,last,extend,copy}` and `use std.option.{Option,unwrap_or}`. The read-only queries `get(xs,i)`, `first(xs)` and `last(xs)` return `Option[T]` and produce `None` for missing items. Provide a default with `unwrap_or(get(xs,i),fallback)`.
+
+`let mut saved = copy(xs)` allocates a separate array. `extend(mut saved,xs)` appends every item in order. The two owners must be distinct. Both operations require `alloc` and `state`. They copy values, so a `Bytes` value still points to the same immutable bytes. All five helpers are ordinary Slop functions.
 
 ### Effects and storage
 

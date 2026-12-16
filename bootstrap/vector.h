@@ -1,0 +1,80 @@
+#ifndef SLOP_VECTOR_H
+#define SLOP_VECTOR_H
+
+// The compiler fixes one copyable element type per owner and its views.
+typedef struct {
+    void *data;
+    size_t len, cap;
+} SlopVec;
+
+typedef struct SlopView {
+    const void *data;
+    size_t len;
+} SlopView;
+
+static inline SlopVec slop_vec_take(SlopVec *owner) {
+    SlopVec moved = *owner;
+    *owner = (SlopVec){0};
+    return moved;
+}
+
+static inline void slop_vec_drop(SlopVec *owner) {
+    if (!owner->data) return;
+    free(owner->data);
+    *owner = (SlopVec){0};
+#ifdef SLOP_VEC_TRACE
+    fputs("vec free\n", stderr);
+#endif
+}
+
+static inline SlopView slop_vec_view(SlopVec owner) {
+    return (SlopView){owner.data, owner.len};
+}
+
+static inline void slop_vec_reset(SlopVec *owner) { owner->len = 0; }
+
+static inline void slop_vec_append(SlopVec *owner, const void *value, size_t width) {
+    size_t end = add(owner->len, 1);
+    if (end > owner->cap) {
+#ifdef SLOP_VEC_TRACE
+        bool fresh = !owner->data;
+#endif
+        owner->data = slop_grow_array(owner->data, &owner->cap, end, width);
+#ifdef SLOP_VEC_TRACE
+        if (fresh) fputs("vec alloc\n", stderr);
+#endif
+    }
+    memcpy((unsigned char *)owner->data + owner->len * width, value, width);
+    owner->len = end;
+}
+
+static inline size_t slop_vec_index(size_t len, size_t index) {
+    require(index < len, "vector index out of range");
+    return index;
+}
+
+static inline size_t slop_vec_pop_index(SlopVec *owner) {
+    require(owner->len > 0, "pop from empty vector");
+    return --owner->len;
+}
+
+// Enter the helper only after all arguments have run. A bounds check in
+// the left operand of a C assignment could precede the value expression.
+static inline void slop_vec_replace(SlopVec *owner, size_t index, const void *value, size_t width) {
+    size_t i = slop_vec_index(owner->len, index);
+    memcpy((unsigned char *)owner->data + i * width, value, width);
+}
+
+// Capture the element before growth can move storage. The compiler passes
+// locals for vectors and their addresses for mutations. The comma operator
+// makes each read a value, so callers cannot take the address of a slot.
+#define SL_VEC_PUSH(T, ptr, value) \
+    slop_vec_append((ptr), (T[]){(value)}, sizeof(T))
+#define SL_VEC_SET(T, ptr, index, value) \
+    slop_vec_replace((ptr), (index), (T[]){(value)}, sizeof(T))
+#define SL_VEC_AT(T, vector, index) \
+    ((void)0, ((T const *)(vector).data)[slop_vec_index((vector).len, (index))])
+#define SL_VEC_POP(T, ptr) \
+    ((void)0, ((T const *)(ptr)->data)[slop_vec_pop_index(ptr)])
+
+#endif

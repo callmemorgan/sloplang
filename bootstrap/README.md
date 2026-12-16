@@ -4,21 +4,19 @@
 
 The [compiler](../compiler/) runs the same passes for normal programs and for itself. Passing `--compiler` enables the runtime primitives for working with tokens, syntax trees, symbols and output buffers. It selects the compiler entry points instead of the usual program's `main`. Use this mode for the trusted compiler sources.
 
-On a fresh tree, [Python and Lark](compiler.py) translate the [two pinned bridge sources](bridge/README.md) together to C. The bridge understands tagged unions, records, `pub` and the one specialization that the compiler uses to look up functions. It declares the runtime helpers used by today's compiler and stays within the [seed grammar](seed.lark).
+Run `make check` from the repo root on Linux to build the compiler, run eleven examples and test the outline command. You need GNU Make, a C11 `cc`, standard shell tools and either `sha256sum` or `shasum`. The build works without Python, Git or downloads.
 
-The Makefile runs `python3 -m bootstrap.compiler --headers` and compiles the result with `-Ibootstrap -pthread`, linking with `-lm`. Omit `--headers` to get a self-contained C file. Both builds must produce identical C for the live compiler.
-
-An existing compiler gets a tiny test program first. Only the known failures on a record declaration or missing compiler primitives in that probe trigger the [v4 bridge](bridge/README.md). The build checks the source digest with `sha256sum` or `shasum` and builds the bridge without Python. A current compiler takes the direct native path. Errors in the live source fail the build.
+A fresh build checks [the generated C snapshot](snapshot/slopc.c), all runtime headers and [the compiler driver](compile_driver.c) against a [SHA-256 manifest](snapshot/manifest.sha256). It compiles the checked source into `build/seed`. A current compiler can rebuild directly. If one of the fixed probes identifies an older supported compiler, the build uses the checked seed. Errors in the live Slop source fail the build and leave the installed compiler in place.
 
 The native rebuild has three steps.
 
-1. The previous compiler or the bridge builds a candidate from the current sources. This allows the code generator itself to change.
+1. The installed compiler or the seed builds a candidate from `compiler/*.slop`. This lets the C generator itself change.
 2. The candidate emits `build/stage2.c`. Once compiled, that version emits `build/stage3.c` from the same input.
 3. The build compares those C files byte for byte, compiles the third stage and installs it as `build/slopc`. It also reports whether the native binaries match. Binary identity can depend on the toolchain.
 
-From the repo root on Linux, run `make check` to seed if needed, rebuild natively and exercise ten example programs and the outline tool. `make selfhost` requires an existing compiler and never uses Python. To start with a compatible compiler on a fresh tree use `make check SLOPC=/absolute/path/to/slopc`. For a binary from before `self` and `for`, run `make bootstrap` once to upgrade from Python. `make test` includes the Python tests.
+Use `make selfhost` for the native rebuild alone or `make bootstrap` to start explicitly from the checked seed. See [snapshot verification and regeneration](snapshot/README.md) for `make verify-seed` and the independent route from `f9d9ee0`.
 
-The [regression tests](test_compiler.py) change the tokenizer and C generator in temporary copies and check that the rebuilt compiler picks up each change. They also check evaluation order, invalid inputs, arithmetic failures and the runtime signatures. With `patch` installed, the suite reconstructs the previous compiler source and tests the native upgrade, including a damaged bridge and a failed rebuild.
+The [cold build tests](test_c_bootstrap.py) exercise a minimal checkout with Python and Git off the search path. The [compiler tests](test_compiler.py) also cover changes to the tokenizer and C generator, invalid input, runtime signatures, older compiler upgrades and a damaged seed. Python and Lark remain optional development tools. Their [historical v4 bridge](bridge/README.md) and the [frozen Python comparison](../benchmarks/python/slopc.py) independently build an intermediate compiler with the earlier syntax. That Slop compiler can then read the full current source.
 
 In the earlier `cac732a` campaign, across eleven runs spanning several checkpoints, Slop rebuilt without Python and matched the clean build's final C output and native binary on the test machine. ARM64 and 64-bit RISC-V smoke tests used static musl cross-builds with Zig under QEMU user-mode emulation. On both targets, Slop regenerated its own C identically, the nine examples and outline passed, and a smoke test for each of the five CLI apps passed. Speed measurements apply only to native Linux x86-64.
 
@@ -52,7 +50,7 @@ On 32-bit Linux with GCC or Clang, the runtime asks for 64-bit file offsets and 
 
 [File folds](../compiler/parallel.slop) can share immutable context and call a named visitor. `scan_tree_if` uses pure predicates on file name and kind. `walk_files` can filter files before reading, cap file size and insert separators between nonempty groups. The explicit root path is never filtered.
 
-A file worker has its own temporary storage. It can write output, unpack data and build an owned `ByteVec` with local helpers. Shared collection mutation, arbitrary I/O, environment access and nested workers stay unavailable.
+A file worker has its own temporary storage. It can write output, unpack data and build local `Vec[T]` and `ByteVec` values. Shared collection mutation, arbitrary I/O, environment access and nested workers stay unavailable.
 
 [`probe_files(root,flags,jobs,ctx,enough,visit)`](../bootstrap/test_probe_files.py) works like `sum_files`. For files larger than 64 KiB, it first calls the pure predicate `enough(ctx,prefix,size)` with immutable context, the opening 65,536 bytes and the file size at open. If the predicate returns true, the visitor receives only that prefix. Otherwise, reading continues on the same file descriptor before calling the visitor. Smaller files pass their full contents straight to the visitor.
 
@@ -62,11 +60,17 @@ Using [`sum_chunks`](chunks.h) requires `alloc` and `parallel` plus the visitor'
 
 ## Storage and borrowing
 
+[`Vec[T]`](../design/card.md#growable-vectors) owns one contiguous allocation. The [Slop checker](../compiler/vectors.slop) keeps the concrete element type, including its module, on every loan and transfer. The [C storage helpers](vector.h) check allocation size, indexing, replacement and popping from an empty vector. Reading an element copies its value. For `Bytes` this copies a pointer and length, leaving the bytes in their original storage.
+
+A [view](../compiler/ownership.slop) is read-only and keeps the owner from changing or moving through the end of its block. In ordinary programs, `in xs:Vec[T]` borrows for reading and `mut xs:Vec[T]` gives a `Unit` helper exclusive use. Any later argument must respect earlier loans, including implicit `self`. Evaluate `let item = xs[0]` before `xs.push(item)` to keep the read separate from the write.
+
+Generated C frees the allocation on normal scope exits, loop jumps, early returns and `?`. An explicit `move(xs)` transfers the allocation. A successful `Result[Vec[T],E]` can transfer ownership through `?` or a direct `match`. Fatal checks terminate the process without unwinding local owners.
+
 `in data:ByteVec` lets a helper read the named owner. With `mut data:ByteVec` a helper can grow it exclusively and must return `Unit`. Never move a loan or hold a view during mutation. [Slop checks this](../compiler/ownership.slop) across the entire call, including an implicit `self` and nested later arguments. See the [hex decoder](../examples/unhex.slop) for an owned result and cleanup on `?`.
 
 Shared `Buffer`, `Words`, `WordMap` and `Strings` values last for the current `scratch` block or the process lifetime. Map keys are copied into the map's lifetime. A `scratch { ... }` block frees temporary bytes, snapshots, file mappings and collections, including those allocated in helper functions. Patterns and directory snapshots still keep process lifetime.
 
-The checker rejects assignments or arguments that store temporary data outside the block. Only primitive scalars and owner transfers can cross the boundary. Inside `scratch`, `?` is limited to primitive errors. A fatal trap ends the process.
+The checker rejects assignments or arguments that store temporary data outside the block. Only primitive scalars and independent owners can cross the boundary. For example, a `Vec[usize]` owns all its storage. The checker conservatively rejects writing to an outer `Vec[Bytes]` or a vector of records from inside `scratch`. Inside `scratch`, `?` is limited to primitive errors.
 
 ## Local modules
 
@@ -105,6 +109,10 @@ The native subset checks indices, unsigned arithmetic and `while` loop measures 
 
 These independent Z3 jobs check both 32-bit and 64-bit widths. They assume correct syntax metadata, immutability, scopes, storage lifetime and faithful lowering. Generated C, the runtime and the rest of the compiler remain unproved. Native builds need no solver. Compile with `-DSLOP_KEEP_CHECKS` to retain runtime checks for comparison. The [scalar lab](../design/lab.md) verifies separate programs.
 
+The optional `make prove-vector` job uses Python and Z3 to check a [handwritten model](../lab/prove_vector.py) tied to the [C helpers](vector.h) by a source digest. Three claims cover byte counts and allocation sizes for any positive element size. Eleven more per target cover growth, indexing, replacement and popping for 32-bit and 64-bit `usize` and `ptrdiff_t` of matching widths. Every path must be reachable before the solver can rule out a counterexample.
+
+The proof assumes valid starting storage, the correct element type, faithful translation, successful allocation on normal paths and stopping on failed checks. Lifetimes, aliasing, allocation success and cleanup, generated code and compiler correctness remain outside scope. All vector runtime checks stay in place.
+
 ## Floating point
 
 In ordinary Slop programs, `1.25`, `5e-3` and `-0.0` have binary64 type `f64`. Real literals round once and compile to exact hexadecimal C constants. Nonfinite literals are rejected. Write `real(1)+0.5` to convert explicitly.
@@ -123,7 +131,9 @@ The compiler validates template interfaces up front. It parses unused bodies, wh
 
 Layouts must be finite. The compiler limits chains of new instances to 64 levels and caps distinct user specializations at 4,096 per compilation. It also limits cloned nodes and type argument slots to 1,048,576 each. Specialization can increase build time and binary size. The [generic benchmark](../benchmarks/generics.py) compares a small example with separate definitions.
 
-In `--compiler` mode, [function lookup](../compiler/locations.slop) uses `Option[NodeId]`, with its own declaration in the combined compiler source. Callback types and the built-in `Result` remain ordinary-program features.
+In `--compiler` mode, [function lookup](../compiler/locations.slop) uses `Option[NodeId]`, with its own declaration in the combined compiler source. The [template collection pass](../compiler/templates.slop) returns a `Vec[NodeId]`. The C driver keeps the table with its syntax tree and releases both together, including when a session rejects an edit. The earlier compiler interface remains available to the compatibility build. Callback types, vector parameters and the built-in `Result` remain ordinary-program features.
+
+A [test with 97 generic declarations](test_compiler.py) forces the table to grow. In a session with one rejected edit between two valid inputs, the compiler returned identical C before and after the error. Its trace showed that all three tables were released exactly once.
 
 ## Compiler edit sessions
 

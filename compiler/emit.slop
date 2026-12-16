@@ -4,6 +4,8 @@ fn c_type(t:Bytes)->Bytes = if t=="usize" then "size_t"
  else if t=="u8" then "uint8_t"
  else if t=="Bool" then "bool"
  else if t=="Unit" then "void"
+ else if vector(t) then "SlopVec"
+ else if vector_view(t) then "SlopView"
  else if t=="mut ByteVec" then "ByteVec *"
  else if t=="in Parser" then "const Parser *"
  else if t=="mut Parser" then "Parser *"
@@ -49,10 +51,11 @@ fn quoted_text(mut self:Compiler,s:Bytes)->Unit = {
 fn needs_temp(in self:Compiler,id i:usize)->Bool = {
  let k=tag(id)
  let left=i==0 && (k=="add" || k=="sub" || k=="binary" || k=="compare")
- let arg=i>0 && i+1<arity(id) && (k=="call" || k=="slice")
+ let arg=i+1<arity(id) && ((i>0 && (k=="call" || k=="slice")) || (i>1 && k=="method"))
  let bound=i==1 && k=="range_loop" && needs_steps(child(id,2))
  let t=tag(child(id,i))
- (left || arg || bound) && t!="variable" && t!="borrow_mut" && t!="length" &&
+ (left || arg || bound) && t!="variable" && t!="borrow_mut" &&
+  (t!="length" || vector(type_of(child(child(id,i),0)))) &&
   t!="number" && t!="real" && t!="string" && t!="yes" && t!="no"
 }
 
@@ -151,8 +154,11 @@ fn write_expr(mut self:Compiler,id:usize)->Unit = {
   let literal=text(child(id,0))
   if k=="number" then decimal(literal) else quoted_text(literal)
  } else if k=="real" then write_real(id)
- else if k=="call" && spelling(id,0)=="move" then render(id,"slop_move_vec(&$1)")
- else if k=="borrow_mut" && !compiler_mode() then write_place(id)
+ else if k=="call" && spelling(id,0)=="move" then render(id,if vector(type_of(id)) then "slop_vec_take(&$1)" else "slop_move_vec(&$1)")
+ else if k=="borrow_mut" && (!compiler_mode() || vector(type_of(id))) then write_place(id)
+ else if k=="method" then emit_method(id)
+ else if k=="index" && (vector(type_of(child(id,0))) || vector_view(type_of(child(id,0)))) then emit_vector_read(id)
+ else if k=="call" && type_of(child(id,0))=="vector_new" then write("((SlopVec){0})")
  else if k=="call" && type_of(child(id,0))=="result_case" then emit_constructor(id)
  else if (k=="call" || k=="variable") && type_of(child(id,0))=="generic_case" then emit_generic_case(id)
  else if k=="call" && parallel_fold(spelling(id,0)) then emit_fold(id)
@@ -231,10 +237,10 @@ fn write_stmt(mut self:Compiler,id:usize)->Unit = {
  else if k=="assign" then render(id,"v_$0 = $1;\n")
  else if k=="bind" || k=="mutable" then {
   render(id,"$T v_$0 = $1;\n")
-  if type_of(id)=="ByteVec" then push_local(spelling(id,0),"ByteVec",false) else ()
+  if owner(type_of(id)) then push_local(spelling(id,0),type_of(id),false) else ()
   if !compiler_mode() then render(id,"(void)v_$0;\n") else ()
- } else if k=="try" || (k=="call" && needs_steps(id)) then prepare(id)
- else if k=="call" then {
+ } else if k=="try" || ((k=="call" || k=="method") && needs_steps(id)) then prepare(id)
+ else if k=="call" || k=="method" then {
   lower(id,false)
   write(";\n")
  } else if k=="unit" then () else error_at(id,"cannot emit statement")
@@ -297,7 +303,7 @@ fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
    let g=child(params,i)
    let t=param_type(g)
    let slot=!compiler && tag(g)=="exclusive"
-   if slot then need(t=="ByteVec" || shareable(t,type_id(t)),g,"mutable slot contains a shared resource") else ()
+   if slot then need(owner(t) || shareable(t,type_id(t)),g,"mutable slot contains a shared resource") else ()
    for j in 0..arity(g)-1 {
     let arg=text(child(g,j))
     if t=="mut Parser" then { cursor=arg } else ()
@@ -370,6 +376,7 @@ fn emit_program(mut self:Compiler)->Unit = {
  write("#ifndef _GNU_SOURCE\n#define _GNU_SOURCE\n#endif\n#ifndef _FILE_OFFSET_BITS\n#define _FILE_OFFSET_BITS 64\n#endif\n")
  write("#include \"runtime.h\"\n#include \"system.h\"\n")
  if compiler then {
+  if result_type("collect_templates")!="" then write("#define SLOP_TEMPLATE_TABLE 1\n") else ()
   write("static Token sl_next_token(Bytes, size_t);\n#include \"input.h\"\n#include \"parser_runtime.h\"\n#include \"compiler_runtime.h\"\n")
  } else ()
  write("#define SL_BYTES(s) ((Bytes){(const uint8_t *)(s), sizeof(s)-1})\n")

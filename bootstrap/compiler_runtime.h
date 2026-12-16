@@ -49,7 +49,11 @@ typedef struct {
     ARRAY(Module) modules;
     ARRAY(FileNode) file_nodes;
     ARRAY(uint8_t *) names;
-    ARRAY(size_t) templates;
+#ifdef SLOP_TEMPLATE_TABLE
+    SlopVec templates;
+#else
+    ARRAY(size_t) templates;  // Previous compiler ABI for independent rebuilds.
+#endif
     ARRAY(TypeUse) uses;
     ARRAY(Bytes) arguments;
     ARRAY(size_t) instances;
@@ -265,6 +269,19 @@ static inline void sl_specialize(Compiler *c, size_t n) {
     require(equal(sl_tag(c, n), diagnostic_text("type_apply")) && count > 1,
             "invalid application");
     ensure_metadata(c);
+    // Vec uses one unboxed storage ABI. Prefix the resolved element key
+    // so Slop can take slices for the loan, owner and view without a
+    // layout declaration or a new global ordinal for each constructor.
+    if (equal(sl_text(c, sl_child(c, n, 0)), diagnostic_text("Vec"))) {
+        require(count == 2, "invalid vector application");
+        Bytes item = sl_text(c, sl_child(c, n, 1));
+        size_t len = add(6, item.len);
+        uint8_t *key = name_buffer(c, len);
+        memcpy(key, "0L0V0W", 6);
+        memcpy(key + 6, item.data, item.len);
+        c->file_nodes.data[n].qualified = (Bytes){key, len};
+        return;
+    }
     size_t ordinal = 0;
     for (size_t i = sl_arity(c, root); i > 0; --i) {
         size_t prior = sl_child(c, root, i - 1);
@@ -332,6 +349,16 @@ static void label_part(TypeLabel *label, Bytes text) {
 static void describe_key(Compiler *c, Bytes name, TypeLabel *label, size_t depth) {
     if (label->full) return;
     if (depth > 128) { label->full = true; return; }
+    if (name.len > 2 && name.data[0] == '0' && strchr("LVW", name.data[1])) {
+        bool view = name.data[1] == 'W';
+        size_t first = view ? 2 : name.data[1] == 'V' ? 4 : 6;
+        if (name.len > first) {
+            label_part(label, diagnostic_text(view ? "view Vec[" : "Vec["));
+            describe_key(c, slice(name, first, name.len), label, depth + 1);
+            label_part(label, diagnostic_text("]"));
+            return;
+        }
+    }
     bool result = name.len > 2 && name.data[0] == '0' && name.data[1] == 'R';
     bool generic = name.len > 2 && name.data[0] == '0' && name.data[1] == 'G';
     size_t decl = 0;
@@ -364,7 +391,7 @@ static void describe_key(Compiler *c, Bytes name, TypeLabel *label, size_t depth
 }
 
 static Bytes display_name(Compiler *c, Bytes name) {
-    if (name.len <= 2 || name.data[0] != '0' || (name.data[1] != 'G' && name.data[1] != 'R'))
+    if (name.len <= 2 || name.data[0] != '0' || !strchr("GRLVW", name.data[1]))
         return display_symbol(c, name);
     TypeLabel label = {0};
     describe_key(c, name, &label, 0);

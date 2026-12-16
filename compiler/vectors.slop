@@ -1,0 +1,79 @@
+// A resolved element key is shared by a vector's loan, owner and view.
+// Each prefix is impossible in a source identifier. Taking a slice only
+// changes the access mode, never the underlying nominal element type.
+fn vector(t:Bytes)->Bool = starts_with(t,0,"0V")
+fn vector_view(t:Bytes)->Bool = starts_with(t,0,"0W")
+fn vector_loan(t:Bytes)->Bool = starts_with(t,0,"0L")
+fn owner(t:Bytes)->Bool = t=="ByteVec" || vector(t)
+fn view_type(t:Bytes)->Bool = t=="ByteView" || vector_view(t)
+
+fn element(t:Bytes)->Bytes =
+ if vector(t) then t[4..t.len] else t[2..t.len]
+
+fn vector_application(in self:Compiler,n:usize)->Bool =
+ tag(n)=="type_apply" && spelling(n,0)=="Vec"
+
+fn vector_new(in self:Compiler,id:usize)->Bool =
+ tag(id)=="call" && vector_application(child(id,0))
+
+fn resolve_vector(mut self:Compiler,n:usize)->Unit = {
+ need(arity(n)==2,n,"expected Vec[T]")
+ let item=child(n,1)
+ concrete_type(item)
+ let t=text(item)
+ if wasm_mode() && host_type(t) then unavailable(item) else ()
+ need(value_type(t) && !resource(t) && (!compiler_mode() || (t!="Token" && t!="Mark")),
+  item,"expected a copyable vector element")
+ // A forward declaration can still have unresolved fields. Remember
+ // the first use until measure_layout has checked the complete graph.
+ let d=type_id(t)
+ if d!=0 && number_of(child(d,0))==0 then note_number(child(d,0),item) else ()
+ specialize(n)
+ let loan=text(n)
+ note(child(n,0),loan)
+ rename_node(n,loan[2..loan.len])
+}
+
+fn check_vector_new(mut self:Compiler,id:usize)->Unit = {
+ let site=child(id,0)
+ need(arity(id)==1,id,"expected Vec[T]()")
+ concrete_type(site)
+ note(site,"vector_new")
+ set_receiver(id,false)
+ note(id,text(site))
+}
+
+fn check_method(mut self:Compiler,id:usize)->Unit = {
+ let receiver=child(id,0)
+ let name=spelling(id,1)
+ let t=read_type(local_type(spelling(receiver,0)))
+ need(vector(t),receiver,"expected a named Vec owner")
+ let view=name=="view"
+ need(view || name=="push" || name=="pop" || name=="set" || name=="clear",child(id,1),"unknown Vec method")
+ let count=if name=="push" then 3 else if name=="set" then 4 else 2
+ need(arity(id)==count,id,"wrong number of Vec arguments")
+ if view then check(receiver,t)
+ else {
+  check_place(receiver,t,name,0)
+  if name=="set" then check_as(child(id,2),"usize",name,1) else ()
+  if count>2 then check_as(child(id,count-1),element(t),name,count-2) else ()
+ }
+ note(id,if view then t[2..t.len] else if name=="pop" then element(t) else "Unit")
+}
+
+fn method_effects(in self:Compiler,id:usize)->usize =
+ if spelling(id,1)=="push" then 36 else if spelling(id,1)=="view" then 0 else 32
+
+fn emit_method(mut self:Compiler,id:usize)->Unit = {
+ let name=spelling(id,1)
+ if name=="view" then render(id,"slop_vec_view($0)")
+ else if name=="clear" then render(id,"slop_vec_reset($0)")
+ else {
+  write(if name=="push" then "SL_VEC_PUSH(" else if name=="pop" then "SL_VEC_POP(" else "SL_VEC_SET(")
+  write_type(element(type_of(child(id,0))))
+  render(id,if name=="push" then ", $0, ($2))" else if name=="pop" then ", $0)" else ", $0, ($2), ($3))")
+ }
+}
+
+fn emit_vector_read(mut self:Compiler,id:usize)->Unit =
+ render(id,"SL_VEC_AT($T, v_$0, ($1))")

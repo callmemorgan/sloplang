@@ -10,6 +10,7 @@
 #include "collections.h"
 #include "real.h"
 #include "byte_vec.h"
+#include "vector.h"
 #include "byte_search.h"
 #if defined(__wasi__) || defined(SLOP_WASM_TARGET)
 #include "wasm.h"

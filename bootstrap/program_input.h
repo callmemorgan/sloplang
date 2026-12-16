@@ -7,18 +7,27 @@
 #error "SLOP_STDIN_LIMIT must fit in size_t"
 #endif
 
-static inline int finish_input(Bytes source, size_t status) {
-    free((void *)source.data);
-    return finish_program(status);
+// A failed bounds check exits directly, bypassing the normal return from
+// the entry function. Keep its input alive until the process cleanup runs.
+static const uint8_t *slop_entry_storage;
+
+static void slop_release_entry(void) {
+    free((void *)slop_entry_storage);
+    slop_entry_storage = NULL;
+}
+
+static inline Bytes slop_entry_input(void) {
+    require(atexit(slop_release_entry) == 0, "cannot register input cleanup");
+    Bytes source = read_stdin(SLOP_STDIN_LIMIT);
+    slop_entry_storage = source.data;
+    return source;
 }
 
 static inline int run_input_unit(void (*entry)(Bytes)) {
-    Bytes source = read_stdin(SLOP_STDIN_LIMIT);
-    entry(source);
-    return finish_input(source, 0);
+    entry(slop_entry_input());
+    return finish_program(0);
 }
 
 static inline int run_input_status(size_t (*entry)(Bytes)) {
-    Bytes source = read_stdin(SLOP_STDIN_LIMIT);
-    return finish_input(source, entry(source));
+    return finish_program(entry(slop_entry_input()));
 }

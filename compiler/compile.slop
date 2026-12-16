@@ -184,7 +184,7 @@ fn param_type(in self:Compiler,g:usize)->Bytes = {
  let t=spelling(g,arity(g)-1)
  if mode=="values" && (value_type(t) || callback_id(t)!=0) then t
  else if mode=="borrowed" && t=="u8" then "Bytes"
- else if !compiler_mode() && (mode=="exclusive" || mode=="shared") && t=="ByteVec" then t
+ else if !compiler_mode() && (mode=="exclusive" || mode=="shared") && owner(t) then t
  else if mode=="exclusive" && !compiler_mode() && value_type(t) && !resource(t) then t
  else if !compiler_mode() then ""
  else if mode=="shared" && t=="Parser" then "in Parser"
@@ -196,7 +196,7 @@ fn param_type(in self:Compiler,g:usize)->Bytes = {
 
 fn register(mut self:Compiler,id:usize,result:Bytes,method:Bool)->Unit = {
  let name=text(id)
- need(!parallel_fold(name) && name!="move",id,"reserved operation")
+ need(!parallel_fold(name) && name!="move" && name!="Vec",id,"reserved operation")
  need(callback_id(name)==0,id,"duplicate callback type")
  need(result_type(name)=="" && callable_template(name)==0 && template_type(name)==0,id,"duplicate function or primitive")
  declare(name,result,method)
@@ -211,7 +211,7 @@ fn inspect(mut self:Compiler,id:usize,header:Bool)->Unit = {
  need(!annotated || !compiler_mode(),id,"effect declarations are unavailable in compiler mode")
  let result=spelling(id,2)
  if wasm_mode() && host_type(result) then unavailable(child(id,2)) else ()
- need(result=="Unit" || value_type(result) || (!compiler_mode() && (result=="ByteVec" || owner_result(result))),
+ need(result=="Unit" || value_type(result) || vector(result) || (!compiler_mode() && (result=="ByteVec" || owner_result(result))),
   child(id,2),"unsupported result type")
  // Ordinary Bytes parameters and borrowed slices share a runtime layout.
  // Only an explicit borrowed slice opts an entry point into reading stdin.
@@ -238,14 +238,17 @@ fn inspect(mut self:Compiler,id:usize,header:Bool)->Unit = {
   for j in 0..count {
    if !header && callback_id(t)!=0 then callback_binding(child(g,j)) else ()
    if header then parameter(t)
-   else bind(child(g,j),if t=="ByteVec" then "loan ByteVec" else t,slot,i==0 && j==0)
+   else {
+    let loan=if vector(t) then type_of(child(child(g,count),0)) else if t=="ByteVec" then "loan ByteVec" else t
+    bind(child(g,j),loan,slot,i==0 && j==0)
+   }
   }
  }
  if !header then {
   let body=child(id,arity(id)-1)
   locate_exits(body,0,id)
   check_body(body,result)
-  if !compiler_mode() then check_owners(body) else ()
+  check_owners(body)
   rewind_locals(0)
  } else ()
 }
@@ -269,6 +272,14 @@ fn entry_point(mut self:Compiler,id:usize)->Unit = if compiler_mode() then {
    arg_type("next_token",0)=="Bytes" && arg_type("next_token",1)=="usize" &&
    entry("parse","mut Parser") && entry("compile","mut Compiler")
   need(valid,id,"invalid compiler entry points")
+  if result_type("collect_templates")!="" then {
+   let t=result_type("collect_templates")
+   let d=type_id("NodeId")
+   need(vector(t) && element(t)=="NodeId" && d!=0 && tag(d)=="record" && arity(d)==2 &&
+     spelling(child(d,1),0)=="raw" && spelling(child(d,1),1)=="usize" &&
+     arg_count("collect_templates")==1 && arg_type("collect_templates",0)=="in Compiler",
+     id,"expected collect_templates(in self:Compiler)->Vec[NodeId] and a NodeId with raw:usize")
+  } else ()
  } else {
   let result=result_type("main")
   need(result=="Unit" || result=="usize",id,"expected main returning Unit or usize")

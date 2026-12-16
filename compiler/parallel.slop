@@ -3,7 +3,7 @@
 // record is marked when any field can reach a mutable runtime resource.
 fn shareable(in self:Compiler,t:Bytes,d:usize)->Bool =
  if scoped_type(t) then false else if resource(t) then t=="Pattern"
- else d==0 || number_of(child(d,0))==0
+ else d==0 || number_of(child(d,0))!=1
 
 fn parallel_fold(n:Bytes)->Bool =
  n=="sum_chunks" || n=="sum_files" || n=="sum_files_limited" || n=="sum_files_joined" ||

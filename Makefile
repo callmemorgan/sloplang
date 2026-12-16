@@ -1,3 +1,4 @@
+.DEFAULT_GOAL := all
 PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 SLOPC ?= build/slopc
 CC ?= cc
@@ -9,30 +10,71 @@ APPS := sgrep sfd sdu sjq sawk
 # Match bootstrap.sources.compiler_source(), including original line endings.
 FRONT := compiler/tokenizer.slop compiler/parser.slop
 SOURCES := $(FRONT) $(sort $(filter-out $(FRONT),$(wildcard compiler/*.slop)))
-BRIDGE := bootstrap/bridge/v4
 # Read C from stdin so that stage-specific filenames cannot affect the binary.
 NATIVE = $(CC) -std=c11 $(CPPFLAGS) $(CFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - -lm -o
 
 .PHONY: all bootstrap selfhost check test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline outline prove-scan prove-decimal prove-tokenizer
 .PHONY: apps check-apps blood-fetch blood-check blood-extra blood-benchmark blood-series blood-series-full blood-memory blood-options blood-validation blood-summary blood-confirmation
-.PHONY: prove-bounds prove-successor prove-range $(addprefix build/,$(APPS))
+.PHONY: prove-bounds prove-successor prove-range prove-vector $(addprefix build/,$(APPS))
 .NOTPARALLEL:
 .DELETE_ON_ERROR:
 
-# Rebuild natively if a compiler is already available. The recursive build
-# runs only after ready finishes, even when make was launched with -j.
-all: ready
-	$(MAKE) --no-print-directory selfhost
+# The release seed is C emitted by Slop. Check the exact set of paths and
+# their bytes before running the compiler, even if build/seed already exists.
+# The manifest never supplies paths or commands to the build.
+SEED = bootstrap/snapshot/slopc.c
+MANIFEST = bootstrap/snapshot/manifest.sha256
+SEED_RUNTIME = $(sort $(wildcard bootstrap/*.h)) bootstrap/compile_driver.c
+HASH = if command -v sha256sum >/dev/null; then sha256sum $(1); else shasum -a 256 $(1); fi
+
+.PHONY: build/seed verify-seed refresh-seed build/previous
+
+build/seed: | build
+	@set -eu; $(call HASH,$(SEED) $(SEED_RUNTIME)) > build/seed.sha256; \
+	cmp -s build/seed.sha256 $(MANIFEST) || { echo 'bootstrap snapshot checksum mismatch' >&2; exit 1; }
+	$(NATIVE) build/seed < $(SEED)
+
+# Always check what the pinned compiler emits, independent of an installed
+# slopc. Development edits can drift until the next explicit seed refresh.
+verify-seed: build/seed build/compiler.slop
+	build/seed --compiler < build/compiler.slop > build/verified-seed.c
+	@cmp -s $(SEED) build/verified-seed.c || { echo 'bootstrap snapshot is out of date' >&2; exit 1; }
+	@echo 'The checked C snapshot reproduces itself.'
+
+# Independent route from f9d9ee0. Omit the single optional compiler entry
+# point written in the new syntax. This compiler can then build it too.
+build/previous: | build
+	@command -v "$(SLOPC)" >/dev/null || { echo 'Set SLOPC to a trusted compiler.' >&2; exit 1; }
+	cat $(filter-out compiler/templates.slop,$(SOURCES)) > build/previous.slop
+	"$(SLOPC)" --compiler < build/previous.slop > build/previous.c
+	$(NATIVE) build/previous < build/previous.c
+
+# Release operation. Use an existing trusted Slop compiler, never the
+# snapshot being replaced. Require two independently compiled generations
+# to reproduce the same C before touching the tracked snapshot.
+refresh-seed: build/compiler.slop
+	@command -v "$(SLOPC)" >/dev/null || { echo 'Set SLOPC to a trusted compiler.' >&2; exit 1; }
+	"$(SLOPC)" --compiler < $< > build/refresh1.c
+	$(NATIVE) build/refresh1 < build/refresh1.c
+	build/refresh1 --compiler < $< > build/refresh2.c
+	$(NATIVE) build/refresh2 < build/refresh2.c
+	build/refresh2 --compiler < $< > build/refresh3.c
+	cmp build/refresh2.c build/refresh3.c
+	@set -eu; $(call HASH,build/refresh3.c) > build/refresh3.digest; \
+	read -r digest filename < build/refresh3.digest; \
+	printf '%s  %s\n' "$$digest" "$(SEED)" > build/refresh3.sha256; \
+	$(call HASH,$(SEED_RUNTIME)) >> build/refresh3.sha256; \
+	mkdir -p bootstrap/snapshot; \
+	trap 'rm -f $(SEED).tmp $(MANIFEST).tmp' EXIT; \
+	cp build/refresh3.c $(SEED).tmp; cp build/refresh3.sha256 $(MANIFEST).tmp; \
+	mv -f $(SEED).tmp $(SEED); mv -f $(MANIFEST).tmp $(MANIFEST)
+	@echo 'Updated bootstrap snapshot. Review the generated C and manifest together.'
+
+all: selfhost
 	$(MAKE) --no-print-directory build/slop-outline SLOPC=build/slopc
 
-# Python reads the pinned bridge. Only Slop reads the current compiler sources.
-bootstrap: build/compiler.slop
-	$(PYTHON) -m bootstrap.compiler --headers > build/seed.c
-	$(NATIVE) build/seed < build/seed.c
-	build/seed --compiler < $< > build/stage1.c
-	rm -f build/slopc.tmp
-	$(NATIVE) build/slopc.tmp < build/stage1.c
-	mv build/slopc.tmp build/slopc
+bootstrap: build/seed
+	$(MAKE) --no-print-directory selfhost SLOPC=build/seed
 
 build:
 	@mkdir -p build
@@ -42,11 +84,14 @@ build/compiler.slop: $(SOURCES) | build
 	cat $(SOURCES) > $@
 
 # Probe a fixed input before touching the live source. Only the known errors
-# for a record declaration or a missing compiler primitive trigger the bridge.
+# for a missing compiler capability trigger the checked C seed.
 # A previous emitter may produce different C, so compare two live generations.
 selfhost: build/compiler.slop
-	@command -v "$(SLOPC)" >/dev/null || { echo 'Run make bootstrap or set SLOPC to a native compiler.' >&2; exit 1; }
 	@set -eu; compiler="$(SLOPC)"; \
+	if [ "$$compiler" = build/slopc ] && [ ! -x "$$compiler" ]; then \
+	    $(MAKE) --no-print-directory build/seed; compiler=build/seed; \
+	fi; \
+	command -v "$$compiler" >/dev/null || { echo 'Run make bootstrap or set SLOPC to a native compiler.' >&2; exit 1; }; \
 	if printf '%s\n' 'type Token = Eof(usize)' 'type Probe = {value:usize}' \
 	    'fn next_token(src:Bytes,i:usize)->Token = Eof(i)' \
 	    'fn parse(mut p:Parser)->Unit = ()' 'fn compile(mut self:Compiler)->Unit = problem(0,0,0,"","","","","",0)' \
@@ -58,7 +103,9 @@ selfhost: build/compiler.slop
 	    'fn body(in self:Compiler)->Bytes = cached(0)' \
 	    'fn constant(mut self:Compiler)->Unit = write_real(0)' \
 	    'fn templates(in self:Compiler)->usize = copied_pattern()' \
-	    | "$$compiler" --compiler > /dev/null 2> build/probe.err; then :; \
+	    | "$$compiler" --compiler > /dev/null 2> build/probe.err && \
+	    printf '%s\n' 'fn main()->Unit = { let xs=Vec[usize]() }' \
+	    | "$$compiler" > /dev/null 2> build/probe.err; then :; \
 	else \
 	    status=$$?; \
 	    case "$$status:$$(cat build/probe.err)" in \
@@ -66,25 +113,13 @@ selfhost: build/compiler.slop
 	        '1:compile 240 249 unknown function'|'1:compile 288 298 unknown function'|\
 	        '1:compile 338 348 unknown function'|'1:compile 389 392 unknown function'|\
 	        '1:compile 433 444 unknown function'|'1:compile 482 488 unknown function'|\
-	        '1:compile 531 541 unknown function'|'1:compile 585 599 unknown function') ;; \
+	        '1:compile 531 541 unknown function'|'1:compile 585 599 unknown function'|\
+	        '1:compile 27 37 expected a generic function or constructor') ;; \
 	        *) cat build/probe.err >&2; exit "$$status" ;; \
 	    esac; \
-	    echo 'Upgrading through the Slop v4 bridge.'; \
-	    if command -v sha256sum >/dev/null; then sha256sum $(BRIDGE).slop $(BRIDGE)_types.slop; \
-	    else shasum -a 256 $(BRIDGE).slop $(BRIDGE)_types.slop; fi > build/bridge.sha256; \
-	    cmp -s build/bridge.sha256 $(BRIDGE).sha256 || { \
-	        echo 'Bootstrap bridge checksum mismatch.' >&2; exit 1; \
-	    }; \
-	    cat $(BRIDGE).slop > build/headers.slop; \
-	    printf '%s\n' 'fn bridge_types(mut self:Compiler,program:usize)->Unit = need(root()==program,program,"invalid root")' >> build/headers.slop; \
-	    "$$compiler" --compiler < build/headers.slop > build/headers.c || { \
-	        echo 'Cannot build the bridge. For a compiler older than for/self, run make bootstrap.' >&2; exit 1; \
-	    }; \
-	    $(NATIVE) build/headers < build/headers.c; \
-	    cat $(BRIDGE).slop $(BRIDGE)_types.slop > build/bridge.slop; \
-	    build/headers --compiler < build/bridge.slop > build/bridge.c; \
-	    $(NATIVE) build/bridge < build/bridge.c; \
-	    compiler=build/bridge; \
+	    echo 'Upgrading through the checked Slop C snapshot.'; \
+	    $(MAKE) --no-print-directory build/seed; \
+	    compiler=build/seed; \
 	fi; \
 	"$$compiler" --compiler < $< > build/candidate.c
 	$(NATIVE) build/candidate < build/candidate.c
@@ -144,9 +179,13 @@ check: all
 	$(NATIVE) build/generics-example < build/generics.c
 	printf 'host=localhost\nport=8080\n' | build/generics-example port 80 > build/generics.out
 	printf '8080\n' | cmp - build/generics.out
+	build/slopc --root . --file examples/line_offsets.slop > build/line_offsets.c
+	$(NATIVE) build/line_offsets < build/line_offsets.c
+	printf 'ab\n\ncd\n' | build/line_offsets > build/line_offsets.out
+	printf '4\n3\n0\n' | cmp - build/line_offsets.out
 	printf 'fn add(a b:usize)->usize = a+b\n' | build/slop-outline > build/outline.out
 	printf 'add\t0\n' | cmp - build/outline.out
-	@echo 'All ten examples and the outline tool passed.'
+	@echo 'All eleven examples and the outline tool passed.'
 
 # Honor the selected compiler and flags on each explicit build. Concurrent
 # builds must never expose a partial source, translation or executable.
@@ -179,6 +218,9 @@ prove-successor: ready
 
 prove-range:
 	@$(PYTHON) -m lab.prove_range
+
+prove-vector:
+	@$(PYTHON) -m lab.prove_vector
 
 test: check
 	$(PYTHON) -m unittest discover -s bootstrap

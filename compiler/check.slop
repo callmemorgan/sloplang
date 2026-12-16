@@ -17,10 +17,10 @@ fn check_body(mut self:Compiler,id:usize,result:Bytes)->Unit = if result=="Unit"
 fn check_tail(mut self:Compiler,id:usize,result:Bytes)->Unit =
  if tag(id)=="match" then check_match(id,result)
  else if tag(id)=="return" then check_stmt(id)
- else if result=="ByteVec" then take_owner(id)
+ else if owner(result) then take_owner(id,result)
  else if owner_result(result) && tag(id)=="call" && original(child(id,0))=="Ok" then {
   need(arity(id)==2,id,"expected one owner")
-  take_owner(child(id,1))
+  take_owner(child(id,1),spelling(type_id(result),1))
   note(child(id,0),"result_case")
   note(id,result)
  }
@@ -80,7 +80,7 @@ fn check_stmt(mut self:Compiler,id:usize)->Unit = {
  } else if k=="break" || k=="continue" then need(number_of(id)!=0,id,"jump outside loop")
  else if k=="store" then error_at(id,"fields and slices are read-only")
  else if k=="match" then check_match(id,"Unit")
- else if k=="call" || k=="try" then check(id,"Unit")
+ else if k=="call" || k=="method" || k=="try" then check(id,"Unit")
  else if k=="unit" then note(id,"Unit")
  else error_at(id,"unsupported statement")
 }
@@ -106,7 +106,8 @@ fn check_pair(mut self:Compiler,a b:usize,want:Bytes)->Unit = {
 
 fn read_type(ty:Bytes)->Bytes =
  if ty=="mut Parser" then "in Parser" else if ty=="mut Compiler" then "in Compiler"
- else if ty=="mut ByteVec" || ty=="loan ByteVec" then "ByteVec" else ty
+ else if ty=="mut ByteVec" || ty=="loan ByteVec" then "ByteVec"
+ else if vector_loan(ty) then ty[2..ty.len] else ty
 
 // A missing first argument is only a candidate until both signatures agree.
 type CallForm = FullArgs | InsertSelf | BadArity
@@ -169,8 +170,13 @@ fn check_local(mut self:Compiler,id:usize,k:Bytes)->Unit = {
   need(ty!="",id,"unknown local")
   let read=read_type(ty)
   note(id,if k=="variable" then read else if read=="ByteVec" && writable(spelling(id,0)) then "mut ByteVec" else ty)
+ } else if k=="index" && (vector(read_type(ty)) || vector_view(ty)) then {
+  let t=read_type(ty)
+  note(child(id,0),t)
+  check(child(id,1),"usize")
+  note(id,element(t))
  } else {
-  need(ty=="Bytes" || (ty=="ByteView" && k=="index"),id,"expected a byte slice")
+  need(ty=="Bytes" || (ty=="ByteView" && k=="index"),id,"expected a byte slice or vector")
   check(child(id,1),"usize")
   if k=="slice" then check(child(id,2),"usize") else ()
   note(id,if k=="index" then "u8" else "Bytes")
@@ -225,7 +231,9 @@ fn check_as(mut self:Compiler,id:usize,want callee:Bytes,argument:usize)->Unit =
  else if k=="length" || k=="field" || k=="project" then check_field(id,k=="project")
  else if k=="try" then check_try(id)
  else if k=="call" && result_key(want) && result_case(original(child(id,0))) then check_constructor(id,want)
- else if k=="call" && (tag(child(id,0))=="type_apply" || callable_template(spelling(id,0))!=0) then check_generic(id,want)
+ else if k=="method" then check_method(id)
+ else if vector_new(id) then check_vector_new(id)
+ else if generic_call(id) then check_generic(id,want)
  else if k=="call" && needs_context(id) then error_at(id,"cannot infer Result type")
  else if k=="call" && callback_id(local_type(spelling(id,0)))!=0 then
   check_callback(id,callback_id(local_type(spelling(id,0))))

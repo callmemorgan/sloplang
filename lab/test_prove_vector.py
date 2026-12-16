@@ -1,0 +1,52 @@
+"""The arithmetic model must distinguish off-by-one errors and source drift."""
+
+from pathlib import Path
+from unittest.mock import patch
+import unittest
+
+from lab import prove_vector as vector
+
+
+class VectorProof(unittest.TestCase):
+    def test_concrete_targets_and_arbitrary_element_width(self):
+        report = vector.verify()
+        self.assertIn("complete element fits allocation", report["byte_goals"])
+        self.assertEqual(set(report["checks"]), {32, 64})
+        for bits, result in report["checks"].items():
+            self.assertEqual(result["usize_max"], 2**bits - 1)
+            self.assertEqual(result["ptrdiff_max"], 2**(bits-1) - 1)
+            self.assertIn("growth arithmetic fits usize", result["goals"])
+            self.assertIn("pop reads the last live element", result["goals"])
+
+    def test_broken_helpers_have_counterexamples(self):
+        for name, change, reason in (
+            ("growth", lambda cap, need, slots: cap, "growth arithmetic"),
+            ("valid_index", lambda i, n: i <= n, "live slot"),
+            ("can_pop", lambda n: n >= 0, "zero length"),
+            ("last", lambda n: n, "last live element"),
+        ):
+            for bits in (32, 64):
+                with self.subTest(name=name, bits=bits), patch.object(vector, name, change):
+                    with self.assertRaisesRegex(ValueError, reason + ".*counterexample"):
+                        vector.check_width(bits)
+
+    def test_modified_c_needs_review(self):
+        original = Path.read_bytes
+        for file, before, after in (
+            ("vector.h", b"index < len", b"index <= len"),
+            ("vector.h", b"owner->len * width", b"end * width"),
+            ("vector.h", b"--owner->len", b"owner->len--"),
+            ("runtime.h", b"SIZE_MAX - b", b"SIZE_MAX"),
+            ("collections.h", b"PTRDIFF_MAX / width / 2", b"PTRDIFF_MAX / width"),
+        ):
+            def edited(path):
+                data = original(path)
+                return data.replace(before, after) if path.name == file else data
+
+            with self.subTest(change=after), patch.object(Path, "read_bytes", edited):
+                with self.assertRaisesRegex(ValueError, "review changed vector"):
+                    vector.verify()
+
+
+if __name__ == "__main__":
+    unittest.main()

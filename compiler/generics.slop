@@ -46,18 +46,20 @@ fn callable_template(in self:Compiler,name:Bytes)->usize = {
 
 // Resolve the complete interface even for templates without a use. A body
 // is checked for each requested substitution, never emitted untyped.
-fn validate_pattern(mut self:Compiler,d n:usize,unit callback:Bool)->Unit = {
+fn validate_pattern(mut self:Compiler,d n:usize,unit callback storage:Bool)->Unit = {
  if tag(n)=="type_apply" then {
   let name=spelling(n,0)
   let target=template_type(name)
-  let builtin=name=="Result"
+  let result=name=="Result"
+  let builtin=result || name=="Vec"
   need(formal(d,name)==0,n,"cannot apply a type parameter")
   need(builtin || target!=0,n,"expected a generic type")
-  need(!builtin || !compiler_mode(),n,"Result is unavailable in compiler mode")
+  need(!result || !compiler_mode(),n,"Result is unavailable in compiler mode")
+  need(name!="Vec" || storage,n,"Vec requires an owner result or a loan")
   need(callback || builtin || tag(target)!="callback",n,"callback type requires a parameter")
-  need(arity(n)==1+(if builtin then 2 else arity(child(target,1))),n,"wrong number of type arguments")
+  need(arity(n)==1+(if result then 2 else if builtin then 1 else arity(child(target,1))),n,"wrong number of type arguments")
   for i in 1..arity(n) {
-   validate_pattern(d,child(n,i),builtin && i==1,false)
+   validate_pattern(d,child(n,i),result && i==1,false,result && i==1 && storage)
   }
  } else {
   let name=text(n)
@@ -100,20 +102,21 @@ fn validate_template(mut self:Compiler,d:usize)->Unit = {
    let g=child(groups,i)
    let mode=tag(g)
    let ref=child(g,arity(g)-1)
-   validate_pattern(d,ref,false,mode=="values")
+   validate_pattern(d,ref,false,mode=="values",mode=="shared" || mode=="exclusive")
    if mode=="exclusive" && !compiler_mode() then {
     need(!resource(text(ref)),ref,"unsupported writable parameter type")
     need(spelling(d,3)=="Unit",g,"a writable parameter requires a Unit result")
     if arity(d)==6 then need(has_effect(number_of(child(d,4)),32),g,"missing effect state") else ()
-   } else need(mode=="values" || (mode=="borrowed" && text(ref)=="u8"),g,"unsupported parameter type or mode")
+   } else need(mode=="values" || (mode=="borrowed" && text(ref)=="u8") ||
+      (mode=="shared" && vector_application(ref) && !compiler_mode()),g,"unsupported parameter type or mode")
    for j in 0..arity(g)-1 { bind(child(g,j),"_",false,i==0 && j==0) }
   }
   rewind_locals(base)
-  validate_pattern(d,child(d,3),true,false)
+  validate_pattern(d,child(d,3),true,false,true)
  } else if k=="callback" then {
   let args=child(d,2)
-  for i in 0..arity(args) { validate_pattern(d,child(args,i),false,false) }
-  validate_pattern(d,child(d,3),true,false)
+  for i in 0..arity(args) { validate_pattern(d,child(args,i),false,false,false) }
+  validate_pattern(d,child(d,3),true,false,false)
   register_effects(child(d,4))
   if wasm_mode() then check_wasm(child(d,4)) else ()
  } else {
@@ -126,7 +129,7 @@ fn validate_template(mut self:Compiler,d:usize)->Unit = {
     need(callable_template(key)==d && result_type(key)=="" && type_id(key)==0,item,"duplicate constructor")
    } else need(tag(item)=="field_decl" && arity(item)==2,item,"expected a plain record field")
    for j in 2..i { need(spelling(child(d,j),0)!=key,item,"duplicate generic member") }
-   if arity(item)==2 then validate_pattern(d,child(item,1),false,false) else ()
+   if arity(item)==2 then validate_pattern(d,child(item,1),false,false,false) else ()
   }
  }
 }
@@ -177,7 +180,8 @@ fn concrete_type(mut self:Compiler,n:usize)->Unit = {
  if tag(n)=="type_apply" then {
   let scope=enclosing(n)
   if scope!=0 then need(formal(template_of(scope),spelling(n,0))==0,n,"cannot apply a type parameter") else ()
-  if spelling(n,0)=="Result" then {
+  if vector_application(n) then resolve_vector(n)
+  else if spelling(n,0)=="Result" then {
    need(!compiler_mode(),n,"applied types are unavailable in compiler mode")
    need(arity(n)==3,n,"expected Result[T,E]")
    for i in 1..3 { concrete_type(child(n,i)) }

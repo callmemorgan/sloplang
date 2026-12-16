@@ -4,6 +4,21 @@
 
 static Compiler compiler;
 
+#ifdef SLOP_TEMPLATE_TABLE
+static inline size_t sl_generic_at(const Compiler *c, size_t i) {
+    return SL_VEC_AT(ty_NodeId, c->templates, i).f_raw;
+}
+#endif
+
+static void compile_unit(Compiler *c) {
+#ifdef SLOP_TEMPLATE_TABLE
+    // Adopt the complete table before checking can raise a diagnostic.
+    // It travels with its compilation, including the session baseline.
+    c->templates = sl_collect_templates(c);
+#endif
+    sl_compile(c);
+}
+
 static void parse_source(Compiler *c, Bytes source, bool tree_only) {
     // Validate the entire file, including bytes inside comments and strings.
     size_t end;
@@ -33,7 +48,11 @@ static void clear_unit(Compiler *c) {
     }
     free(c->modules.data);
     free(c->file_nodes.data);
+#ifdef SLOP_TEMPLATE_TABLE
+    slop_vec_drop(&c->templates);
+#else
     free(c->templates.data);
+#endif
     free(c->uses.data);
     free(c->arguments.data);
     free(c->instances.data);
@@ -123,7 +142,7 @@ static void check_frame(const char *file, const char *root) {
         compiler.compiler_mode = !file;
         if (file) load_modules(&compiler, file, root, true);
         else parse_stdin_unit(false);
-        sl_compile(&compiler);
+        compile_unit(&compiler);
         accept_frame();
     }
     reject_frame = NULL;
@@ -243,7 +262,7 @@ int main(int argc, char **argv) {
         parse_stdin_unit(tree_only);
     }
     if (compiler.spans_only) write_spans(&compiler);
-    else if (!tree_only) sl_compile(&compiler);
+    else if (!tree_only) compile_unit(&compiler);
     if (compiler.index_mode) write_index(&compiler);
     else if (compiler.output.len)
         require(fwrite(compiler.output.data, 1, compiler.output.len, stdout) == compiler.output.len,

@@ -7,7 +7,7 @@ fn instance_header(mut self:Compiler,d:usize)->Unit = {
  for i in 1..3 {
   let t=spelling(d,i)
   if wasm_mode() && host_type(t) then unavailable(child(d,i)) else ()
-  need(((t=="Unit" || t=="ByteVec") && i==1) || value_type(t),child(d,i),"unsupported Result payload")
+  need(((t=="Unit" || owner(t)) && i==1) || value_type(t),child(d,i),"unsupported Result payload")
  }
 }
 
@@ -22,10 +22,10 @@ fn check_constructor(mut self:Compiler,id:usize,t:Bytes)->Unit = {
  let payload=spelling(type_id(t),if success then 1 else 2)
  need(arity(id)==2 || (payload=="Unit" && arity(id)==1),id,"wrong number of constructor arguments")
  if arity(id)==2 then {
-  if payload=="ByteVec" then error_at(id,"owned Ok must be a direct return")
+  if owner(payload) then error_at(id,"owned Ok must be a direct return")
   else if payload=="Unit" then {
    let k=tag(child(id,1))
-   need(k=="unit" || k=="call" || k=="try",child(id,1),"expected a Unit expression")
+   need(k=="unit" || k=="call" || k=="try" || k=="method",child(id,1),"expected a Unit expression")
    check_stmt(child(id,1))
    if k=="call" then {
     match function_id(spelling(child(id,1),0)) {

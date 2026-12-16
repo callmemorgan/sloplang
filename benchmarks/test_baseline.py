@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 from bootstrap.test_compiler import ProgramChecks, ROOT, build_native
+from bootstrap.sources import previous_source
 
 
 PYTHON = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
@@ -36,7 +37,9 @@ class PythonCompilerTests(ProgramChecks, unittest.TestCase):
         # Independent implementations can format C differently. Once the
         # resulting executables run the Slop emitter, its output must agree.
         sources = (ROOT / "build/compiler.slop").read_bytes()
-        python_c = subprocess.check_output([*PYTHON, "--compiler"], input=sources,
+        # Keep the Python compiler at f9d9ee0. It can still build all the
+        # Slop implementation except the one entry using Vec[NodeId].
+        python_c = subprocess.check_output([*PYTHON, "--compiler"], input=previous_source(),
                                            cwd=self.work, env=self.env, timeout=30)
         compiler = self.work / "slopc"
         build_native(python_c, compiler)

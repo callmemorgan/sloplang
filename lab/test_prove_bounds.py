@@ -116,6 +116,7 @@ class RangeProof(unittest.TestCase):
             ("choose_value", "child(id,index)", "child(id,1)", "fallible arm lowering"),
             ("lower", "needs_temp(id,i)", "true", "review eager evaluation"),
             ("needs_temp", 'k=="slice"', 'k=="branch"', "review eager evaluation"),
+            ("needs_temp", 'k=="method"', 'k=="both"', "review eager evaluation"),
         ):
             with self.subTest(name=name, old=old), self.assertRaisesRegex(ValueError, reason):
                 bounds.verify(self.mutate(name, old, new))

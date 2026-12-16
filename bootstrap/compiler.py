@@ -1,4 +1,4 @@
-"""Translate the pinned Slop bridge, which can then read the live compiler."""
+"""Translate the historical v4 bridge for independent pre-Vec compatibility tests."""
 
 import argparse
 from hashlib import sha256

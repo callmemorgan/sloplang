@@ -4,7 +4,7 @@ Slop ships five command-line tools written as ordinary Slop programs. They cover
 
 ## Build and run
 
-These tools target Linux. The initial build needs GNU Make, a C11 compiler, Python 3.11+ and Lark. Run the checks and build the apps from the repository root.
+These tools target Linux. The initial build needs GNU Make, a C11 `cc`, standard shell tools and either `sha256sum` or `shasum`. The native build works without Python. Run the checks and build the apps from the repository root.
 
 ```sh
 make check

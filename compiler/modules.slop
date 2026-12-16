@@ -44,7 +44,7 @@ fn import_symbols(mut self:Compiler,file id:usize)->Unit = {
 fn resolve_type(mut self:Compiler,d node:usize,published:Bool)->Unit = {
  let name=original(node)
  if tag(node)=="type_apply" then {
-  if spelling(node,0)!="Result" then resolve_type(d,child(node,0),published) else ()
+  if spelling(node,0)!="Result" && !vector_application(node) then resolve_type(d,child(node,0),published) else ()
   for i in 1..arity(node) { resolve_type(d,child(node,i),published) }
  } else if tag(node)=="NAME" && nominal_name(name) && formal(d,name)==0 then {
   let owner=lookup(module_of(node),name,true)
@@ -72,7 +72,7 @@ fn resolve_calls(mut self:Compiler,d id params:usize)->Unit = {
  let k=tag(id)
  if k=="call" && tag(child(id,0))=="type_apply" then {
   let site=child(id,0)
-  resolve_value(child(site,0),k)
+  if !vector_application(site) then resolve_value(child(site,0),k) else ()
   for i in 1..arity(site) { resolve_type(d,child(site,i),false) }
  } else if k=="arm" || (k=="call" && !callback_parameter(params,spelling(id,0))) then resolve_value(child(id,0),k) else ()
  for i in 0..arity(id) { resolve_calls(d,child(id,i),params) }

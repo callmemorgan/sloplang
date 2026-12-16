@@ -31,14 +31,23 @@ static inline void append_declaration(Compiler *c, size_t d) {
 }
 
 static inline size_t sl_generic_count(const Compiler *c) { return c->templates.len; }
+#ifdef SLOP_TEMPLATE_TABLE
+// The definition follows Slop's generated NodeId layout.
+static inline size_t sl_generic_at(const Compiler *c, size_t i);
+#else
 static inline size_t sl_generic_at(const Compiler *c, size_t i) {
     require(i < c->templates.len, "invalid template index");
     return c->templates.data[i];
 }
+#endif
 
 static inline void sl_detach_template(Compiler *c, size_t i) {
+#ifndef SLOP_TEMPLATE_TABLE
     size_t d = sl_child(c, sl_root(c), i);
     PUSH(c->templates, d);
+#else
+    require(i < sl_arity(c, sl_root(c)), "invalid template position");
+#endif
     SyntaxNode *root = &c->nodes.data[sl_root(c)];
     size_t *slot = c->children.data + root->first + i;
     memmove(slot, slot + 1, (root->count - i - 1) * sizeof *slot);
