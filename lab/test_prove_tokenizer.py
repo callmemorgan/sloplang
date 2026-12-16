@@ -137,6 +137,7 @@ class TokenizerProof(unittest.TestCase):
             ("quoted", "bad=false", "bad=letter(src[i]) && false && keyword(src)", "unsupported Bool"),
             ("comment", "j=j+1", "j=mul(j,1)+1", "unsupported usize"),
             ("word", "j=j+1", "j=j+1\nj=j+1", "unsupported tokenizer loop"),
+            ("word", "let mut j=i+1", "let mut j:usize=i+1", "unsupported tokenizer block"),
             ("word", "j=j+1", "j=false", "compile "),
         ):
             with self.subTest(new=new), self.assertRaisesRegex(ValueError, reason):
@@ -174,6 +175,7 @@ class TokenizerProof(unittest.TestCase):
             ("host_services", '"Token","token_end"', '"Bytes","token_end"', "token_end declaration"),
             ("host_services", '"ensure"', '"renamed"', "ensure declaration"),
             ("host_services", '"ensure"', '"ensure scan_one"', "shadows a tokenizer definition"),
+            ("core_services", '"core_require"', '"core_require scan_one"', "shadows a tokenizer definition"),
         ):
             with self.subTest(new=new), self.assertRaisesRegex(ValueError, reason):
                 tok.verify(self.mutate(name, old, new))

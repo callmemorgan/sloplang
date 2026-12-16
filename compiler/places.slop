@@ -4,7 +4,7 @@ fn writes_slots(in self:Compiler,d:usize)->Bool = {
  let mut found=false
  if d!=0 then {
   let params=child(d,1)
-  for i in 0..arity(params) { found=found || tag(child(params,i))=="exclusive" }
+  for i in 0..arity(params) { found=found || is_kind(child(params,i),KExclusive) }
  } else ()
  found
 }
@@ -18,73 +18,84 @@ fn mutable_arg(in self:Compiler,d:Option[NodeId],index:usize)->Bool = match d {
   for i in 0..arity(params) {
    let g=child(params,i)
    let next=first+(arity(g)-1)
-   if index>=first && index<next then { found=tag(g)=="exclusive" } else ()
+   if index>=first && index<next then { found=is_kind(g,KExclusive) } else ()
    first=next
   }
   found
  }
 }
 
-fn check_place(mut self:Compiler,id:usize,want callee:Bytes,position:usize)->Unit = {
- need(tag(id)=="borrow_mut",id,"expected an explicit mut argument")
+fn check_place(mut self:Compiler,id:usize,want:Type,callee:Bytes,position:usize)->Unit = {
+ need(is_kind(id,KBorrowMut),id,"expected an explicit mut argument")
  let name=spelling(id,0)
- let mut t=local_type(name)
- need(t!="",id,"unknown local")
- if t=="loan ByteVec" || vector_loan(t) then { t=read_type(t) } else ()
+ let mut t=binding_type(name)
+ need(!same_type(t,TUnknown),id,"unknown local")
+ if same_type(t,TByteLoan) || vector_loan(t) || record_loan(t) then { t=read_type(t) } else ()
  if !writable(name) then
-  report(source_span(NodeId(id)),"borrow_mode","cannot borrow an immutable place","mut",t,callee,position)
+  report(source_span(NodeId(id)),"borrow_mode","cannot borrow an immutable place","mut",diagnostic_type(t),callee,position)
  else ()
  for i in 1..arity(id) {
   let d=type_id(t)
-  need(d!=0 && tag(d)=="record",child(id,i),"expected a writable record field")
+  need(d!=0 && is_kind(d,KRecord),child(id,i),"expected a writable record field")
   let field=spelling(id,i)
-  t=""
+  t=TUnknown
   for j in 1..arity(d) {
    let f=child(d,j)
-   if spelling(f,0)==field then { t=spelling(f,1) } else ()
+   if spelling(f,0)==field then { t=child_type(f,1) } else ()
   }
-  need(t!="",child(id,i),"unknown field")
+  need(!same_type(t,TUnknown),child(id,i),"unknown field")
  }
- if want!="" && t!=want then
-  report(source_span(NodeId(id)),"argument_type","writable argument type mismatch",want,t,callee,position)
+ if !same_type(want,TUnknown) && !same_type(t,want) then
+  report(source_span(NodeId(id)),"argument_type","writable argument type mismatch",diagnostic_type(want),diagnostic_type(t),callee,position)
  else ()
- note(id,t)
+ annotate(id,t)
 }
 
 // Plain accesses and nested projections use different tree shapes. Compare
 // the complete path, so a read of right.x does not count as a read of left.
 fn path_parts(in self:Compiler,id:usize)->usize = {
- let k=tag(id)
- if k=="project" then projection_parts(path_parts(child(id,0)))
- else if k=="field" || k=="length" || k=="borrow_mut" then arity(id)
- else if k=="variable" then 1 else 0
+ let k=node_kind(id)
+ if same_kind(k,KProject) then projection_parts(path_parts(child(id,0)))
+ else if same_kind(k,KField) || same_kind(k,KLength) || same_kind(k,KBorrowMut) then arity(id)
+ else if same_kind(k,KVariable) then 1 else 0
 }
 
 fn projection_parts(base:usize)->usize = if base==0 then 0 else base+1
 
 fn part(in self:Compiler,id total index:usize)->Bytes =
- if tag(id)!="project" then spelling(id,index)
+ if !is_kind(id,KProject) then spelling(id,index)
  else if index==total-1 then spelling(id,1)
  else part(child(id,0),total-1,index)
 
+// A zero loan names an implicit receiver. Index and assignment nodes
+// also refer to a whole local by their first child.
+fn place_root(in self:Compiler,id:usize)->Bytes =
+ if id==0 then "self" else part(id,path_parts(id),0)
+
+fn overlaps(in self:Compiler,a b:usize)->Bool = {
+ let m=if a==0 then 0 else path_parts(a)
+ let n=path_parts(b)
+ let mut same=place_root(a)==place_root(b)
+ for i in 1..(if m<n then m else n) {
+  if part(a,m,i)!=part(b,n,i) then { same=false } else ()
+ }
+ same
+}
+
 fn check_disjoint(mut self:Compiler,loan id:usize)->Unit = {
- let k=tag(id)
- let n=path_parts(id)
- let mut overlap=n>0
- if overlap then {
-  for i in 0..(if n<arity(loan) then n else arity(loan)) {
-   if part(id,n,i)!=spelling(loan,i) then { overlap=false } else ()
-  }
- } else {
-  let name=spelling(loan,0)
-  if k=="slice" || k=="index" then { overlap=name==spelling(id,0) }
-  else if k=="call" && name=="self" && !parallel_fold(spelling(id,0)) && spelling(id,0)!="move" &&
-          type_of(child(id,0))!="result_case" then { overlap=uses_receiver(id) }
+ let k=node_kind(id)
+ let mut overlap=false
+ if path_parts(id)>0 then { overlap=overlaps(loan,id) }
+ else {
+  let name=place_root(loan)
+  if same_kind(k,KSlice) || same_kind(k,KIndex) then { overlap=name==spelling(id,0) }
+  else if same_kind(k,KCall) && name=="self" && !parallel_fold(spelling(id,0)) && spelling(id,0)!="move" &&
+          !is_fact(child(id,0),ResultCall) then { overlap=uses_receiver(id) }
   else ()
   for i in 0..arity(id) { check_disjoint(loan,child(id,i)) }
  }
  if overlap then
-  report(source_span(NodeId(id)),"loan_conflict","overlapping access to a mutable argument","",spelling(loan,0),"",0)
+  report(source_span(NodeId(id)),"loan_conflict","overlapping access to a mutable argument","",place_root(loan),"",0)
  else ()
 }
 
@@ -97,7 +108,7 @@ fn write_place(mut self:Compiler,id:usize)->Unit = {
 }
 
 fn has_return(in self:Compiler,id:usize)->Bool = {
- let mut found=tag(id)=="return"
+ let mut found=is_kind(id,KReturn)
  for i in 0..arity(id) { found=found || has_return(child(id,i)) }
  found
 }
@@ -107,7 +118,7 @@ fn has_return(in self:Compiler,id:usize)->Bool = {
 fn write_back(mut self:Compiler,params:usize)->Unit = {
  for i in 0..arity(params) {
   let g=child(params,i)
-  if tag(g)=="exclusive" then {
+  if is_kind(g,KExclusive) then {
    for j in 0..arity(g)-1 {
     let name=spelling(g,j)
     write("*slot_")

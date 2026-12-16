@@ -1,18 +1,17 @@
 """Source mutations and native comparisons for immutable, bounded byte reads."""
 
-from hashlib import sha256
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from hashlib import sha256
+from pathlib import Path
 from unittest.mock import patch
 
 from lab import prove_bounds as bounds
-
 
 CC = os.environ.get("CC", "cc")
 
@@ -61,32 +60,90 @@ class RangeProof(unittest.TestCase):
                 self.assertIn(goal, check["goals"])
 
     def test_equivalent_predicates(self):
-        data = self.mutate("mark_range", 'local_type(src)=="Bytes" && !writable(src)',
-                           '!(writable(src) || local_type(src)!="Bytes")')
+        data = self.mutate("mark_range", 'same_type(binding_type(src),TBytes) && !writable(src)',
+                           '!(writable(src) || !same_type(binding_type(src),TBytes))')
         data = "// ✓\n".encode() + data + b"\nfn unrelated()->Bool = true\n"
         data = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
         self.assertEqual(bounds.verify(data)["compiler_source_sha256"], sha256(data).hexdigest())
-        bounds.verify(self.mutate("mark_guarded", 'local_type(index)=="usize" && !writable(index)',
-                                  '!(writable(index) || local_type(index)!="usize")'))
-        bounds.verify(self.mutate("mark_guarded", 'k=="branch" && op==">="', 'op==">=" && k=="branch"'))
+        bounds.verify(self.mutate("mark_guarded", 'same_type(binding_type(index),TUsize) && !writable(index)',
+                                  '!(writable(index) || !same_type(binding_type(index),TUsize))'))
+        bounds.verify(self.mutate("mark_guarded", 'same_kind(k,KBranch) && op==">="', 'op==">=" && same_kind(k,KBranch)'))
+
+    def test_node_kind_equivalence_and_mutations(self):
+        # A new, distinct code has no effect on kind equality.
+        bounds.verify(self.mutate("kind_code", "KIndex => 58", "KIndex => 101"))
+        for name, old, new, reason in (
+            ("kind_code", "KIndex => 58", "KIndex => 057", "duplicate NodeKind code"),
+            ("same_kind", "kind_code(b)", "kind_code(a)", "NodeKind equality"),
+            ("is_kind", "node_kind(n)", "KIndex", "NodeKind equality"),
+            ("parse_kind", '"index" then KIndex', '"index" then KSlice', "parse_kind spelling"),
+            ("parse_kind", "name.len==5", "name.len==11", "parse_kind spelling or length"),
+            ("parse_kind", '"slice" then KSlice', '"index" then KSlice', "parse_kind spelling"),
+            ("parse_kind", '"both" then KBoth else KInvalid', '"both" then KBoth else KBranch',
+             "parse_kind spelling guard or fallback"),
+            ("kind_name", 'KIndex => "index"', 'KIndex => "slice"', "NodeKind spellings"),
+            ("store_node", "same_kind(kind,KInvalid)", "same_kind(kind,KNumber)", "syntax event decoding"),
+            ("node_kind", "self.nodes[n].kind", "self.nodes[0].kind", "stored NodeKind"),
+            ("append_node", "same_kind(kind,KPublic)", "same_kind(kind,KIndex)", "public syntax event"),
+            ("append_node", "SyntaxNode(kind,", "SyntaxNode(KIndex,", "node kind storage"),
+            ("clone_tree", "SyntaxNode(node.kind,", "SyntaxNode(KNumber,", "node kind storage"),
+        ):
+            with self.subTest(name=name, new=new), self.assertRaisesRegex(ValueError, reason):
+                bounds.verify(self.mutate(name, old, new))
+
+    def test_type_equality_and_fact_mutations(self):
+        # Type equality depends on distinct variants and on the complete
+        # key of any payload, even when two variants share a C layout.
+        bounds.verify(self.mutate("type_code", "TBytes => 3", "TBytes => 70"))
+        for name, old, new, reason in (
+            ("type_code", "TBytes => 3", "TBytes => 04", "duplicate Type code"),
+            ("type_info", '"usize","size_t"', '"usize","uint8_t"', "type_info key or C type"),
+            ("type_info", 'TVector(key) => TypeInfo(key,"SlopVec")', 'TVector(key) => TypeInfo("","SlopVec")', "type_info key or C type"),
+            ("same_type", "same_form(a,b)", "true", "type projections or equality"),
+            ("same_type", "type_key(b)", "type_key(a)", "type projections or equality"),
+            ("same_form", "type_code(b)", "type_code(a)", "type projections or equality"),
+            ("type_key", ".key", ".native", "type projections or equality"),
+            ("parse_type", '"Bytes" then TBytes', '"Bytes" then TUsize', "parse_type spelling"),
+            ("parse_type", "key.len==5", "key.len==14", "parse_type spelling or length"),
+            ("parse_type", "then TUnknown", "then TBytes", "parse_type spelling guard or fallback"),
+            ("named_type", "then TVector(key)", "then TNamed(key)", "named type decoding"),
+            ("type_at", "text(node)", "text(0)", "named type decoding"),
+            ("declare", "parse_type(result)", "parse_type(name)", "prelude type conversion"),
+            ("param_type", "then TBytes", "then TByteView", "parameter type conversion"),
+            ("vector", "TVector(", "TVectorLoan(", "vector type test"),
+            ("read_type", "then TCompilerIn", "then TCompilerMut", "context or loan read type"),
+            ("inspect", "TRecordLoan(type_key(t))", "TBytes", "writable parameter bindings"),
+            ("is_fact", "==fact_code(f)", "!=fact_code(f)", "NodeFact equality"),
+            ("fact_code", "NoFact => 0", "NoFact => 2", "duplicate NodeFact code"),
+            ("node_fact", "self.nodes[n]", "self.nodes[0]", "numeric marker storage"),
+            ("set_fact", "self.nodes[n].fact=fact", "self.nodes[0].fact=fact", "numeric marker storage"),
+            ("inferred_type", "HasType(t) => t", "HasType(t) => TUsize", "numeric marker storage"),
+            ("number_of", "NoFact => 0", "NoFact => 1", "numeric marker storage"),
+            ("append_node", "if self.config.spans", "if true", "direct numeric marker"),
+            ("check_local", "EmptyConstructor", "node_fact(id)", "direct numeric marker"),
+            ("check_local", "let ty=binding_type", "set_fact(child(id,0),NumberFact(1))\n let ty=binding_type",
+             "direct numeric marker"),
+        ):
+            with self.subTest(name=name, old=old), self.assertRaisesRegex(ValueError, reason):
+                bounds.verify(self.mutate(name, old, new))
 
     def test_guard_selection_mutations(self):
         for old, new, reason in (
-            ('tag(test)=="compare"', "true", "child shape before inspection"),
+            ('is_kind(test,KCompare)', "true", "child shape before inspection"),
             ("arity(test)==3", "true", "child shape before inspection"),
-            ('tag(child(test,0))=="variable"', "true", "guard operands have names"),
-            ('tag(child(test,2))=="length"', "true", "child shape before inspection"),
+            ('is_kind(child(test,0),KVariable)', "true", "guard operands have names"),
+            ('is_kind(child(test,2),KLength)', "true", "child shape before inspection"),
             ('spelling(child(test,2),1)=="len"', "true", "exact immutable guarded read"),
             ('op=="<"', 'op=="<="', "exact immutable guarded read"),
             ('op==">=" && (', 'op==">" && (', "exact immutable guarded read"),
-            ('k=="both"', 'k=="either"', "exact immutable guarded read"),
-            ('k=="either"', 'k=="both"', "exact immutable guarded read"),
-            ('local_type(index)=="usize"', "true", "exact immutable guarded read"),
-            ('local_type(src)=="Bytes"', "true", "exact immutable guarded read"),
+            ('same_kind(k,KBoth)', 'same_kind(k,KEither)', "exact immutable guarded read"),
+            ('same_kind(k,KEither)', 'same_kind(k,KBoth)', "exact immutable guarded read"),
+            ('same_type(binding_type(index),TUsize)', "true", "exact immutable guarded read"),
+            ('same_type(binding_type(src),TBytes)', "true", "exact immutable guarded read"),
             ("!writable(index)", "true", "exact immutable guarded read"),
             ("!writable(src)", "true", "exact immutable guarded read"),
-            ('k=="branch" && op==">="', 'op==">="', "only a branch has an else child"),
-            ('k=="branch" && op==">="', 'k=="branch" && op=="<"', "guarded index in bounds counterexample"),
+            ('same_kind(k,KBranch) && op==">="', 'op==">="', "only a branch has an else child"),
+            ('same_kind(k,KBranch) && op==">="', 'same_kind(k,KBranch) && op=="<"', "guarded index in bounds counterexample"),
             ("then 2 else 1", "then 1 else 2", "unsupported mark_guarded traversal"),
             ("child(id,arm)", "child(id,0)", "unsupported mark_guarded traversal"),
             ("child(id,arm),src,index", "child(id,arm),index,src", "unsupported mark_guarded traversal"),
@@ -99,12 +156,23 @@ class RangeProof(unittest.TestCase):
             ("check_stmt", "mark_guarded(id)", "mark_guarded(child(id,1))", "unsupported guarded read hook"),
             ("check_as", "mark_guarded(id)", "()", "unexpected callers"),
             ("check_op", "mark_guarded(id)", "mark_guarded(first)", "unsupported guarded read hook"),
-            ("check_local", "let ty=local_type", "note_number(child(id,0),1)\n let ty=local_type",
+            ("check_local", "let ty=binding_type", "note_number(child(id,0),1)\n let ty=binding_type",
              "review extra numeric annotations"),
             ("spelling", "child(id,index)", "child(id,0)", "review spelling lookup"),
             ("check_call", "mutable_arg(decl,i+skip)", "false", "review mutable argument"),
             ("check_place", "!writable(name)", "false", "review mutable loans"),
             ("inspect", ",slot,i==0", ",false,i==0", "review writable parameter"),
+            ("check_as", "KBoth => check_op(id,k,want)", "KBoth => check_op(id,KEither,want)",
+             "unsupported guarded read hook"),
+            ("write_expr", "let k=node_kind(id)", "let k=KBoth", "expression kind"),
+            ("arithmetic_op", "same_kind(k,KMinus)", "same_kind(k,KBoth)", "arithmetic dispatch"),
+            ("write_expr", "field_format(id,true)", "field_format(id,false)", "guard lowering"),
+            ("write_expr", "KLength => render(id,field_format(id,false))",
+             "KLength => render(id,field_format(id,true))", "guard lowering"),
+            ("write_expr", "emit_vector_read(id)", "emit_vector_read(child(id,0))", "unsupported index emitter"),
+            ("check_op", "same_kind(k,KCompare)", "same_kind(k,KBoth)", "unsupported guarded read hook"),
+            ("operation", "same_kind(k,KBinary)", "same_kind(k,KCompare)", "guard lowering"),
+            ("prepare", "same_kind(k,KTry)", "same_kind(k,KEither)", "guard lowering"),
             ("operation", "($0$1$2)", "($2$1$0)", "guard lowering"),
             ("field_format", "v_$0.len", "(v_$0.len+1)", "guard lowering"),
             ("render", "operand(id,0)", "operand(id,1)", "guard test slot"),
@@ -113,13 +181,13 @@ class RangeProof(unittest.TestCase):
             ("write_expr", "($0 && $1)", "($0 & $1)", "guard lowering"),
             ("write_expr", "($0 || $1)", "($0 && $1)", "guard lowering"),
             ("write_expr", "sub($0, $1)", "SL_AT_PROVEN($0,$1)", "unexpected use"),
-            ("prepare", "prepare_choice(id,k)", 'prepare_choice(id,"both")', "guard lowering"),
+            ("prepare", "prepare_choice(id,k)", 'prepare_choice(id,KBoth)', "guard lowering"),
             ("prepare_choice", r"if $? {\n", r"if (!$0) {\n", "fallible guard lowering"),
             ("prepare_choice", "choose_value(id,1)", "choose_value(id,2)", "fallible guard lowering"),
             ("choose_value", "child(id,index)", "child(id,1)", "fallible arm lowering"),
             ("lower", "needs_temp(id,i)", "true", "review eager evaluation"),
-            ("needs_temp", 'k=="slice"', 'k=="branch"', "review eager evaluation"),
-            ("needs_temp", 'k=="method"', 'k=="both"', "review eager evaluation"),
+            ("needs_temp", 'same_kind(k,KSlice)', 'same_kind(k,KBranch)', "review eager evaluation"),
+            ("needs_temp", 'same_kind(k,KMethod)', 'same_kind(k,KBoth)', "review eager evaluation"),
         ):
             with self.subTest(name=name, old=old), self.assertRaisesRegex(ValueError, reason):
                 bounds.verify(self.mutate(name, old, new))
@@ -127,21 +195,29 @@ class RangeProof(unittest.TestCase):
     def test_selection_and_lowering_mutations(self):
         for name, old, new, reason in (
             ("mark_range", "!writable(src)", "true", "exact immutable range read counterexample"),
-            ("mark_range", 'local_type(src)=="Bytes"', "true", "exact immutable range read"),
-            ("mark_range", 'tag(stop)=="length"', "true", "child shape before inspection"),
+            ("mark_range", 'same_type(binding_type(src),TBytes)', "true", "exact immutable range read"),
+            ("mark_range", 'is_kind(stop,KLength)', "true", "child shape before inspection"),
             ("mark_range", "3..arity(id)", "1..arity(id)", "unsupported mark_range traversal"),
             ("mark_range_reads", "spelling(id,0)==src", "true", "exact immutable range read"),
-            ("mark_range_reads", 'tag(child(id,1))=="variable"', "true", "child shape before inspection"),
+            ("mark_range_reads", 'is_kind(child(id,1),KVariable)', "true", "child shape before inspection"),
             ("mark_range_reads", "spelling(child(id,1),0)==index", "false", "empty marking domain"),
             ("mark_range_reads", "spelling(child(id,1),0)==index", "true", "exact immutable range read"),
             ("mark_range_reads", "note_number(child(id,0),1)", "note_number(id,1)",
              "unsupported mark_range_reads"),
-            ("bind", 'local_type(name)==""', "true", "review shadowing"),
+            ("bind", 'same_type(binding_type(name),TUnknown)', "true", "review shadowing"),
+            ("initializer", "arity(id)-1", "arity(id)-2", "typed binding or initializer"),
+            ("typed_binding", "KTypedMutable", "KMutable", "typed binding or initializer"),
+            ("is_binding", "typed_binding(k)", "false", "typed binding or initializer"),
+            ("check_stmt", "same_kind(k,KTypedMutable)", "same_kind(k,KTypedBind)", "review assignment"),
+            ("check_stmt", "want=type_at(ref)", 'want=TUnknown', "review assignment"),
+            ("check_stmt", "check_init(value,changing,want)", 'check_init(value,changing,TUnknown)', "review assignment"),
+            ("check_stmt", "initializer(id)", "child(id,1)", "review assignment"),
+            ("check_stmt", "if range then 3", "if range then 4", "unsupported range setup"),
             ("check_stmt", "need(writable(name)", "need(true", "review assignment"),
-            ("check_stmt", 'bind(target,ty,k=="mutable",false)', "bind(target,ty,false,false)",
+            ("check_stmt", 'bind(target,ty,changing,false)', "bind(target,ty,false,false)",
              "review assignment"),
-            ("check_stmt", 'bind(child(id,0),"usize",false,false)',
-             'bind(child(id,0),"usize",true,false)', "unsupported range setup"),
+            ("check_stmt", 'bind(child(id,0),TUsize,false,false)',
+             'bind(child(id,0),TUsize,true,false)', "unsupported range setup"),
             ("write_expr", "number_of(child(id,0))==1", "number_of(child(id,0))!=1", "only marked reads"),
             ("emit_loop", "v_$0 < stop", "v_$0 <= stop", "empty and reversed ranges"),
             ("emit_loop", "++v_$0", "--v_$0", "unsupported range template"),
@@ -152,20 +228,20 @@ class RangeProof(unittest.TestCase):
     def test_host_tables_and_state_writes(self):
         for name, old, new, reason in (
             ("host_services", '"baseline"', '"baseline writable"', "prelude shadows"),
-            ("push_local", "name ty:Bytes", "ty name:Bytes", "local table lookup"),
-            ("push_local", "name,ty,can_write", "name,ty,false", "local table lookup"),
+            ("bind_local", "name,ty,can_write", '"",ty,can_write', "local table lookup"),
+            ("bind_local", "name,ty,can_write", "name,ty,false", "local table lookup"),
             ("find_local", "].name!=name", "].name==name", "local table lookup"),
             ("find_local", "i-1].name", "i].name", "local table lookup"),
             ("find_local", "i=i-1", "i=i-2", "local table lookup"),
-            ("local_type", "].ty", "].name", "local table lookup"),
+            ("binding_type", "i-1].ty", "i].ty", "local table lookup"),
             ("writable", "i>0 &&", "i>0 ||", "local table lookup"),
             ("rewind_locals", "len>count", "len>=count", "local scope rewind"),
-            ("store_node", 'false,false,"",0,0', 'false,false,"",1,0', "initial numeric markers"),
-            ("clone_tree", 'node.sealed,"",0,0', 'node.sealed,"",1,0', "initial numeric markers"),
-            ("note", ".number=0", ".number=1", "numeric marker storage"),
+            ("append_node", 'false,false,NoFact,0', 'false,false,NumberFact(1),0', "initial numeric markers"),
+            ("clone_tree", 'node.sealed,NoFact,0', 'node.sealed,NumberFact(1),0', "initial numeric markers"),
+            ("annotate", "HasType(t)", "NumberFact(1)", "numeric marker storage"),
             ("note_number", "n value:usize", "value n:usize", "numeric marker storage"),
-            ("number_of", "self.nodes[n].number", "self.nodes[n].count", "numeric marker storage"),
-            ("check_stmt", 'k=="bind" && hosted()', 'k=="mutable" && hosted()', "review assignment"),
+            ("number_of", "NumberFact(v) => v", "NumberFact(v) => 1", "numeric marker storage"),
+            ("check_stmt", 'same_kind(k,KBind) && hosted()', 'same_kind(k,KMutable) && hosted()', "review assignment"),
             ("check_stmt", "then check_store(id)", "then ()", "compiler state stores"),
             ("check_store", "check_state_field(place,true)", "check_state_field(place,false)", "state stores"),
             ("check_store", "check_table(child(slot,0),true)", "check_table(child(slot,0),false)", "state stores"),
@@ -173,7 +249,7 @@ class RangeProof(unittest.TestCase):
             ("check_state_field", "!writing", "true", "state write permission"),
             ("state_type", "hosted()", "compiler_mode()", "context fields"),
             ("hosted", '"baseline"', '"other"', "context fields"),
-            ("context_type", 't=="in Parser"', 't=="Bytes"', "context fields"),
+            ("context_type", 'same_type(t,TParserIn)', 'same_type(t,TBytes)', "context fields"),
             ("write_expr", "SL_VEC_AT($T, $0, ($1))", "at($0, $1)", "guard lowering"),
         ):
             with self.subTest(name=name, new=new), self.assertRaisesRegex(ValueError, reason):
@@ -205,7 +281,7 @@ fn proof_ranges(mut self:Compiler)->Unit = {
         for stmt, reason in (
             ("let mut prior=baseline()", "cannot bind Unit or a loan"),
             ('let prior=baseline()\n prior.input=""', "read-only compiler context"),
-            ("let prior=baseline()\n prior.nodes[0].number=0", "read-only compiler context"),
+            ("let prior=baseline()\n prior.nodes[0].fact=NoFact", "read-only compiler context"),
             ("let s=self.input\n s[0]=0", "fields and slices are read-only"),
         ):
             probe = f"\nfn probe_state(mut self:Compiler)->Unit = {{\n {stmt}\n}}\n"
@@ -213,9 +289,9 @@ fn proof_ranges(mut self:Compiler)->Unit = {
                 bounds.native(bounds.DEFAULT_COMPILER, self.source + probe.encode(), "--compiler")
 
     def test_inconclusive_or_untrusted(self):
-        with patch.object(bounds.z3.Solver, "check", return_value=bounds.z3.unknown):
-            with self.assertRaisesRegex(ValueError, "unknown"):
-                bounds.verify(self.source)
+        with (patch.object(bounds.z3.Solver, "check", return_value=bounds.z3.unknown),
+              self.assertRaisesRegex(ValueError, "unknown")):
+            bounds.verify(self.source)
         with patch.object(bounds.z3.Solver, "check", return_value=bounds.z3.unsat):
             with self.assertRaisesRegex(ValueError, "empty marking domain"):
                 bounds.verify(self.source)
@@ -226,9 +302,9 @@ fn proof_ranges(mut self:Compiler)->Unit = {
         with self.assertRaisesRegex(ValueError, "compile "):
             bounds.verify(self.source + b"\nfn unrelated()->Bool = 0\n")
         runtime = (bounds.ROOT / "bootstrap/runtime.h").read_bytes()
-        with patch.object(Path, "read_bytes", return_value=runtime.replace(b"data[(i)]", b"data[(i)+1]")):
-            with self.assertRaisesRegex(ValueError, "changed byte access"):
-                bounds.check_runtime()
+        with (patch.object(Path, "read_bytes", return_value=runtime.replace(b"data[(i)]", b"data[(i)+1]")),
+              self.assertRaisesRegex(ValueError, "changed byte access")):
+            bounds.check_runtime()
 
     def test_only_matching_reads_are_marked(self):
         code = bounds.native(bounds.DEFAULT_COMPILER, b"""
@@ -262,6 +338,28 @@ fn main(in s:[u8])->Unit = {
         self.assertEqual(code.count(b"SL_AT_PROVEN(v_s, v_i)"), 2)
         self.assertEqual(code.count(b"SL_AT_PROVEN(v_t, v_k)"), 1)
         self.assertEqual(code.count(b"at(v_"), 10)
+
+    def test_typed_guards_exclude_writable_and_non_byte_bindings(self):
+        code = bounds.native(bounds.DEFAULT_COMPILER, b"""
+fn main(in src:[u8])->Unit = {
+ let s:Bytes=src
+ let i:usize=0
+ let mut m:Bytes=src
+ let mut j:usize=0
+ let nums:Vec[u8]=Vec[u8]()
+ for k in 0..s.len { write_byte(s[k]) }
+ for k in 0..m.len { write_byte(m[k]) }
+ for k in 0..nums.len { write_byte(nums[k]) }
+ if i<s.len then write_byte(s[i]) else ()
+ if j<s.len then write_byte(s[j]) else ()
+ if i<m.len then write_byte(m[i]) else ()
+}
+""")
+        self.assertEqual(code.count(b"SL_AT_PROVEN("), 2)
+        self.assertIn(b"SL_AT_PROVEN(v_s, v_k)", code)
+        self.assertIn(b"SL_AT_PROVEN(v_s, v_i)", code)
+        for read in (b"at(v_m, v_k)", b"at(v_s, v_j)", b"at(v_m, v_i)", b"SL_VEC_AT(uint8_t, v_nums,"):
+            self.assertIn(read, code)
 
     def test_rebinding_and_shadowing_are_rejected(self):
         for stmt, reason in (
@@ -344,9 +442,9 @@ fn main(in src:[u8])->Unit = {
             for keep in (False, True):
                 exe = build(code, tmp, keep)
                 for count in range(4):
-                    proc = subprocess.run([exe], input=b"x" * count, capture_output=True, timeout=5)
+                    proc = subprocess.run([exe], input=b"x" * count, capture_output=True, timeout=5, check=False)
                     self.assertEqual((proc.returncode, proc.stdout, proc.stderr),
-                                     (2, b"", b"bootstrap failure: index out of range\n"))
+                                     (2, b"", b"Slop runtime error: index out of range\n"))
 
     @unittest.skipUnless(shutil.which(CC), "no C11 compiler")
     def test_self_host_with_and_without_checks(self):

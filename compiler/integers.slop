@@ -1,0 +1,122 @@
+// Compare magnitudes as decimal text. The most negative value of a signed
+// type is one larger in magnitude than its positive limit. An unsigned
+// type has no negative spelling.
+type IntegerSpec = {positive:Bytes,negative:Bytes}
+
+fn integer_spec(t:Type,small:Bool)->IntegerSpec =
+ if same_type(t,TUsize) then IntegerSpec(if small then "4294967295" else "18446744073709551615","")
+ else if same_type(t,TU8) then IntegerSpec("255","")
+ else if same_type(t,TU16) then IntegerSpec("65535","")
+ else if same_type(t,TU32) then IntegerSpec("4294967295","")
+ else if same_type(t,TU64) then IntegerSpec("18446744073709551615","")
+ else if same_type(t,TI8) then IntegerSpec("127","128")
+ else if same_type(t,TI16) then IntegerSpec("32767","32768")
+ else if same_type(t,TI32) then IntegerSpec("2147483647","2147483648")
+ else if same_type(t,TI64) then IntegerSpec("9223372036854775807","9223372036854775808")
+ else if same_type(t,TIsize) then
+  if small then IntegerSpec("2147483647","2147483648")
+  else IntegerSpec("9223372036854775807","9223372036854775808")
+ else IntegerSpec("","")
+
+fn integer_type(t:Type)->Bool = integer_spec(t,false).positive!=""
+fn signed_integer(t:Type)->Bool = integer_spec(t,false).negative!=""
+fn integer_output(name:Bytes)->Bool = name=="print_num" || name=="write_num"
+fn integer_primitive(name:Bytes)->Bool = integer_output(name) || integer_type(parse_type(name))
+
+fn arithmetic_type(in self:Compiler,t:Type)->Bool =
+ same_type(t,TUsize) || same_type(t,TF64) || (!compiler_mode() && integer_type(t))
+
+fn check_literal(mut self:Compiler,id:usize,t:Type,negative:Bool)->Unit = {
+ // The portable compiler source retains its original 32-bit ceiling.
+ let spec=integer_spec(t,compiler_mode() || small_target())
+ let bound=if negative then spec.negative else spec.positive
+ let literal=if negative then child(id,0) else id
+ need(bound!="" && fits(spelling(literal,0),bound),id,"integer literal out of range")
+ if negative then annotate(literal,t) else ()
+ annotate(id,t)
+}
+
+fn check_minus(mut self:Compiler,id:usize,want:Type)->Unit = {
+ let arg=child(id,0)
+ if is_kind(arg,KNumber) then check_literal(id,if integer_type(want) then want else TI64,true)
+ else {
+  let hint=if arithmetic_type(want) then want else if priority(arg)==2 then TI64 else TUnknown
+  check(arg,hint)
+  let t=inferred_type(arg)
+  need(signed_integer(t) || same_type(t,TF64),id,"negation requires a signed integer or f64")
+  annotate(id,t)
+ }
+}
+
+// A conversion supplies a type for a bare literal. A typed argument keeps
+// its own width and signedness until the checked runtime conversion.
+fn check_integer_argument(mut self:Compiler,arg:usize,name:Bytes)->Unit = {
+ let literal=is_kind(arg,KNumber) || (is_kind(arg,KMinus) && is_kind(child(arg,0),KNumber))
+ check_as(arg,if literal && integer_type(parse_type(name)) then parse_type(name) else TUnknown,name,1)
+ let t=inferred_type(arg)
+ if !integer_type(t) then report(source_span(NodeId(arg)),"argument_type","type mismatch","integer",diagnostic_type(t),name,1) else ()
+}
+
+fn check_conversion(mut self:Compiler,id:usize)->Unit = {
+ let name=spelling(id,0)
+ need(arity(id)==2,id,"wrong number of arguments")
+ check_integer_argument(child(id,1),name)
+ set_receiver(id,false)
+ annotate(id,parse_type(name))
+}
+
+// C reads leading zeroes as octal. Larger constants need an unsigned
+// suffix. Scalar compound literals keep boundary comparisons such as
+// x>=0 on unsigned values valid under strict C warning settings.
+fn emit_integer_literal(mut self:Compiler,id:usize,negative:Bool)->Unit = {
+ let s=spelling(if negative then child(id,0) else id,0)
+ let t=inferred_type(id)
+ if compiler_mode() || (same_type(t,TUsize) && !fits(s,"0") && fits(s,"9223372036854775807")) then decimal(s)
+ else {
+  let mut i=0
+  while i+1<s.len && s[i]==48 decreases s.len-i { i=i+1 }
+  let digits=s[i..s.len]
+  render(id,"(($T){")
+  if negative && digits=="9223372036854775808" then write("INT64_MIN")
+  else if same_type(t,TU64) || same_type(t,TUsize) then {
+   write("UINT64_C(")
+   write(digits)
+   write(")")
+  } else {
+   if negative then write("-") else ()
+   write(digits)
+  }
+  write("})")
+ }
+}
+
+fn emit_integer_op(mut self:Compiler,id:usize)->Unit = {
+ let k=node_kind(id)
+ if same_kind(k,KMinus) && is_kind(child(id,0),KNumber) then emit_integer_literal(id,true)
+ else {
+  write("slop_int_")
+  write(type_key(inferred_type(id)))
+  if same_kind(k,KMinus) then render(id,"_neg($0)")
+  else if same_kind(k,KAdd) then render(id,"_add($0, $1)")
+  else if same_kind(k,KSub) then render(id,"_sub($0, $1)")
+  else if spelling(id,1)=="*" then render(id,"_mul($0, $2)")
+  else if spelling(id,1)=="/" then render(id,"_div($0, $2)")
+  else render(id,"_rem($0, $2)")
+ }
+}
+
+fn emit_integer_call(mut self:Compiler,id:usize)->Unit = {
+ let name=spelling(id,0)
+ let t=inferred_type(child(id,1))
+ if same_type(t,parse_type(name)) then render(id,"$1")
+ else {
+  write("slop_int_")
+  if name=="print_num" then write("print_")
+  else if name=="write_num" then write("write_")
+  else {
+   write(name)
+   write("_from_")
+  }
+  render(id,if signed_integer(t) then "signed($1)" else "unsigned($1)")
+ }
+}

@@ -2,13 +2,13 @@
 // Keep the common case on the ordinary expression path. Only materialize a
 // fallible subtree in the branch or loop iteration that actually needs it.
 fn unit_success(in self:Compiler,id:usize)->Bool =
- tag(id)=="call" && arity(id)==2 && type_of(child(id,0))=="result_case" &&
- original(child(id,0))=="Ok" && spelling(type_id(type_of(id)),1)=="Unit"
+ is_kind(id,KCall) && arity(id)==2 && is_fact(child(id,0),ResultCall) &&
+ original(child(id,0))=="Ok" && spelling(type_id(inferred_type(id)),1)=="Unit"
 
 fn needs_steps(in self:Compiler,id:usize)->Bool = {
  let mut found=false
  if !compiler_mode() then {
-  found=tag(id)=="try" || unit_success(id)
+  found=is_kind(id,KTry) || unit_success(id)
   for i in 0..arity(id) { found=found || needs_steps(child(id,i)) }
  } else ()
  found
@@ -36,12 +36,12 @@ fn choose_value(mut self:Compiler,id index:usize)->Unit = {
  write(";\n")
 }
 
-fn prepare_choice(mut self:Compiler,id:usize,k:Bytes)->Unit = {
+fn prepare_choice(mut self:Compiler,id:usize,k:NodeKind)->Unit = {
  prepare(child(id,0))
  render(id,"$T $i;\nif $? {\n")
- if k=="either" then render(id,"$i = true;\n") else choose_value(id,1)
+ if same_kind(k,KEither) then render(id,"$i = true;\n") else choose_value(id,1)
  write("} else {\n")
- if k=="both" then render(id,"$i = false;\n") else choose_value(id,if k=="either" then 1 else 2)
+ if same_kind(k,KBoth) then render(id,"$i = false;\n") else choose_value(id,if same_kind(k,KEither) then 1 else 2)
  write("}\n")
 }
 
@@ -56,7 +56,7 @@ fn prepare_try(mut self:Compiler,id:usize)->Unit = {
  render(input,"if (try_$i.tag == 2) {\n")
  drop_to(0,false)
  render(input,"return (slop_return_type){.tag=2,.data.p_Err=try_$i.data.p_Err};\n}\n")
- if type_of(id)!="Unit" then {
+ if !same_type(inferred_type(id),TUnit) then {
   render(id,"$T $i = ")
   render(input,"try_$i.data.p_Ok;\n")
  } else ()
@@ -64,17 +64,28 @@ fn prepare_try(mut self:Compiler,id:usize)->Unit = {
 
 fn prepare(mut self:Compiler,id:usize)->Unit = {
  if needs_steps(id) then {
-  let k=tag(id)
-  if k=="try" then prepare_try(id)
-  else if k=="branch" || k=="both" || k=="either" then prepare_choice(id,k)
+  let k=node_kind(id)
+  if same_kind(k,KTry) then prepare_try(id)
+  else if same_kind(k,KBranch) || same_kind(k,KBoth) || same_kind(k,KEither) then prepare_choice(id,k)
   else {
+   let base=local_count()
    if unit_success(id) then write_stmt(child(id,1))
    else {
-    for i in 0..arity(id) { prepare_operand(id,i) }
+    let record=owner_constructor(id)
+    for i in 0..arity(id) {
+     prepare_operand(id,i)
+     // Until the constructor runs, a later ? can still exit. Earlier
+     // owner fields then belong to the temporaries that hold them.
+     let n=child(id,i)
+     if record && i>0 && i+1<arity(id) && owner(inferred_type(n)) then
+      bind_local(record_temp_name(relative_id(n)),inferred_type(n),false)
+     else ()
+    }
    }
-   if type_of(id)!="Unit" then render(id,"$T $i = ") else ()
+   if !same_type(inferred_type(id),TUnit) then render(id,"$T $i = ") else ()
    write_expr(id)
    write(";\n")
+   rewind_locals(base)
   }
  } else ()
 }

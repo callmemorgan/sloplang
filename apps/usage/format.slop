@@ -1,4 +1,4 @@
-use apps.usage.listing.{Listing,parent_of,depth_of,kind_of,path_of,row_count}
+use apps.usage.listing.{Listing,parent_of,depth_of,is_directory,path_of,row_count}
 use apps.usage.options.{Options,enabled}
 use apps.usage.scan.{Usage,amounts}
 
@@ -78,7 +78,7 @@ pub fn children(t:Listing,order:Words,sorted:Bool)->Children = {
   let n=if sorted then word_len(order) else row_count(t)-1
   for k in 0..n {
     let i=if sorted then word_get(order,n-1-k) else n-k
-    if i!=0 && (sorted || kind_of(t,i)==2) then {
+    if i!=0 && (sorted || is_directory(t,i)) then {
       let parent=parent_of(t,i)
       word_set(sibling,i,word_get(first,parent))
       word_set(first,parent,i)

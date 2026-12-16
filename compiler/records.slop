@@ -1,26 +1,33 @@
 // A record type and its positional constructor share a name. Reuse the
 // ordinary call checker, including argument order and literal constraints.
 fn record_header(mut self:Compiler,d:usize)->Unit = {
- let name=spelling(d,0)
- need(nominal_name(name),d,"reserved type name")
- need(type_id(name)==d,d,"duplicate type")
+ let record=child_type(d,0)
+ need(nominal_name(record),d,"reserved type name")
+ need(type_id(record)==d,d,"duplicate type")
  need(arity(d)>1,d,"record needs a field")
- let state=state_type(name)
- if !state then register(child(d,0),name,false) else ()
+ let state=state_type(record)
+ if !state then register(child(d,0),record,false) else ()
  for i in 1..arity(d) {
   let f=child(d,i)
-  need(tag(f)=="field_decl" && arity(f)==2,f,"expected a plain record field")
+  need(is_kind(f,KFieldDecl) && arity(f)==2,f,"expected a plain record field")
   for j in 1..i {
    need(spelling(child(d,j),0)!=spelling(f,0),f,"duplicate field")
   }
-  let t=spelling(f,1)
+  let t=child_type(f,1)
   if wasm_mode() && host_type(t) then unavailable(child(f,1)) else ()
   let dep=type_id(t)
-  need(scalar(t) || resource(t) || (state && vector(t)) ||
-    (dep!=0 && !state_type(t) && tag(dep)!="callback" && !owner_result(t)),child(f,1),"unsupported field type")
+  need(scalar(t) || resource(t) || (state && vector(t)) || (!compiler_mode() && owner(t)) ||
+    (dep!=0 && !state_type(t) && !is_kind(dep,KCallback) && !owner_result(t)),child(f,1),"unsupported field type")
+  need(!owner(t) || state || owns_fields(d),child(f,1),"unsupported owned field")
   note_number(f,dep)
-  if !state then parameter(t) else ()
+  if !state then add_parameter(t) else ()
  }
+}
+
+fn check_named_path(mut self:Compiler,id:usize)->Unit = {
+ need(path_parts(id)>0,id,"expected a named owner")
+ if is_kind(id,KVariable) then check_local(id,KVariable)
+ else check_field(id,is_kind(id,KProject))
 }
 
 // The first projection on a local uses the original NAME leaf. Later
@@ -28,39 +35,42 @@ fn record_header(mut self:Compiler,d:usize)->Unit = {
 fn check_field(mut self:Compiler,id:usize,nested:Bool)->Unit = {
  let base=child(id,0)
  if nested && state_field(base) then check_field(base,false)
+ else if nested && !compiler_mode() && path_parts(base)>0 then check_named_path(base)
  else if nested then {
-  let t=if tag(base)=="variable" then read_type(local_type(spelling(base,0))) else ""
-  check(base,if view_type(t) || vector(t) then t else "")
- } else note(base,read_type(local_type(text(base))))
- let t=type_of(base)
- need(t!="",base,"unknown local")
+  let t=if is_kind(base,KVariable) then read_type(binding_type(spelling(base,0))) else TUnknown
+  check(base,if view_type(t) || vector(t) then t else TUnknown)
+ } else annotate(base,read_type(binding_type(text(base))))
+ let t=inferred_type(base)
+ need(!same_type(t,TUnknown),base,"unknown local")
  let field=child(id,1)
- if (t=="Bytes" || view_type(t) || vector(t)) && text(field)=="len" then note(id,"usize")
+ let byte_field=same_type(t,TByteVec) && nested && !is_kind(base,KVariable)
+ if (same_type(t,TBytes) || view_type(t) || vector(t) || byte_field) && text(field)=="len" then annotate(id,TUsize)
  else {
-  let d=type_id(if context_type(t) then "CompilerState" else t)
-  need(d!=0 && tag(d)=="record",field,"expected a record")
+  let d=type_id(if context_type(t) then TNamed("CompilerState") else t)
+  need(d!=0 && is_kind(d,KRecord),field,"expected a record")
   for i in 1..arity(d) {
    let f=child(d,i)
-   if spelling(f,0)==text(field) then note(id,spelling(f,1)) else ()
+   if spelling(f,0)==text(field) then annotate(id,child_type(f,1)) else ()
   }
-  need(type_of(id)!="",field,"unknown field")
+  need(!same_type(inferred_type(id),TUnknown),field,"unknown field")
  }
 }
 
 fn field_format(in self:Compiler,id:usize,nested:Bool)->Bytes =
- if context_type(type_of(child(id,0))) then (if nested then "($0)->f_$1" else "v_$0->f_$1")
- else if type_of(child(id,0))=="Bytes" || view_type(type_of(child(id,0))) || vector(type_of(child(id,0))) then (if nested then "($0).len" else "v_$0.len")
+ if context_type(inferred_type(child(id,0))) then (if nested then "($0)->f_$1" else "v_$0->f_$1")
+ else if same_type(inferred_type(child(id,0)),TBytes) || view_type(inferred_type(child(id,0))) || vector(inferred_type(child(id,0))) || same_type(inferred_type(child(id,0)),TByteVec) then (if nested then "($0).len" else "v_$0.len")
  else if nested then "($0).f_$1" else "v_$0.f_$1"
 
 fn emit_record(mut self:Compiler,d:usize)->Unit = {
  write("typedef struct {\n")
  for i in 1..arity(d) {
   let f=child(d,i)
-  write_type(spelling(f,1))
+  write_type(child_type(f,1))
   render(f," f_$0;\n")
  }
  render(d,"} ty_$0;\n")
- if !state_type(spelling(d,0)) then emit_record_constructor(d) else ()
+ if !state_type(child_type(d,0)) then emit_record_constructor(d) else ()
+ if owns_fields(d) then emit_record_owner(d) else ()
 }
 
 fn emit_record_constructor(mut self:Compiler,d:usize)->Unit = {
@@ -68,7 +78,7 @@ fn emit_record_constructor(mut self:Compiler,d:usize)->Unit = {
  for i in 1..arity(d) {
   let f=child(d,i)
   if i>1 then write(", ") else ()
-  write_type(spelling(f,1))
+  write_type(child_type(f,1))
   render(f," v_$0")
  }
  render(d,") { return (ty_$0){")
@@ -82,7 +92,7 @@ fn emit_record_constructor(mut self:Compiler,d:usize)->Unit = {
 // An applied type may appear inside another application. Its node owns
 // its own layout, so never reuse that node to store an incoming edge.
 fn dependency_of(in self:Compiler,d i:usize)->usize =
- if tag(d)=="type_apply" then type_id(spelling(d,i)) else number_of(child(d,i))
+ if is_kind(d,KTypeApply) then type_id(child_type(d,i)) else number_of(child(d,i))
 
 fn blocked_by(in self:Compiler,d:usize)->usize = {
  let mut blocked=0
@@ -98,8 +108,8 @@ fn blocked_by(in self:Compiler,d:usize)->usize = {
 // Conservative upper bound in target words. Records sum their fields.
 // A union needs its largest payload (at least one word) and a tag.
 fn measure_layout(mut self:Compiler,d:usize)->Unit = {
- let record=tag(d)=="record"
- let state=record && state_type(spelling(d,0))
+ let record=is_kind(d,KRecord)
+ let state=record && state_type(child_type(d,0))
  let mut words=0
  let mut shared=true
  let mut handles=false
@@ -111,9 +121,9 @@ fn measure_layout(mut self:Compiler,d:usize)->Unit = {
   else ()
   if !shareable(t,dep) then { shared=false } else ()
   if resource(t) || (dep!=0 && number_of(child(dep,0))!=0) then { handles=true } else ()
-  // Allow room for binary64 alignment on 32-bit targets.
-  let size=if dep!=0 then number_of(dep) else if t=="f64" || t=="FileMapping" then 4
-   else if t=="Bytes" then 2 else if owner(t) then 3 else 1
+  // Allow room for 64-bit alignment on 32-bit targets.
+  let size=if dep!=0 then number_of(dep) else if same_type(t,TF64) || same_type(t,TI64) || same_type(t,TU64) || same_type(t,TFileMapping) then 4
+   else if same_type(t,TBytes) then 2 else if owner(t) then 3 else 1
   if record then {
    need(size<=record_limit()-words,child(d,i),"record layout too large")
    words=words+size
@@ -128,7 +138,8 @@ fn measure_layout(mut self:Compiler,d:usize)->Unit = {
  // 0 means plain data, 1 a non-shareable layout, 2 shared handles only.
  let usage=number_of(child(d,0))
  if usage!=0 then need(!handles,usage,"a vector element cannot contain a resource handle") else ()
- note_number(child(d,0),if !shared then 1 else if handles then 2 else 0)
+ if record && owns_fields(d) then need(!handles,d,"an owning record cannot contain a resource handle")
+ else note_number(child(d,0),if !shared then 1 else if handles then 2 else 0)
 }
 
 // Emit a type only after all its by-value fields have complete layouts.
@@ -137,18 +148,18 @@ fn emit_layouts(mut self:Compiler,file:usize)->Unit = {
  let start=if compiler_mode() then 1 else 0
  let mut left=0
  for i in start..arity(file) {
-  let k=tag(child(file,i))
-  if k!="function" && k!="callback" then { left=left+1 } else ()
+  let k=node_kind(child(file,i))
+  if !same_kind(k,KFunction) && !same_kind(k,KCallback) then { left=left+1 } else ()
  }
  while left>0 decreases left {
   let before=left
   let mut blocked=file
   for i in start..arity(file) {
    let d=child(file,i)
-   if tag(d)!="function" && tag(d)!="callback" && number_of(d)==0 then {
+   if !is_kind(d,KFunction) && !is_kind(d,KCallback) && number_of(d)==0 then {
     if blocked_by(d)==0 then {
      measure_layout(d)
-     if tag(d)=="record" then emit_record(d) else emit_sum(d)
+     if is_kind(d,KRecord) then emit_record(d) else emit_sum(d)
      left=left-1
     } else { blocked=d }
    } else ()
@@ -157,7 +168,7 @@ fn emit_layouts(mut self:Compiler,file:usize)->Unit = {
    // A dependent can be blocked without being recursive. Following one
    // pending edge per remaining type reaches an actual cycle member.
    for step in 0..left { blocked=blocked_by(blocked) }
-   error_at(blocked,if tag(blocked)=="record" then "recursive record layout" else "recursive union layout")
+   error_at(blocked,if is_kind(blocked,KRecord) then "recursive record layout" else "recursive union layout")
   } else ()
  }
 }

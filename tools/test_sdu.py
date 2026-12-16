@@ -477,7 +477,7 @@ class DiskUsageTests(AppTests):
                                         input=bad, capture_output=True, timeout=5)
                 self.assertEqual((result.returncode, result.stdout), (2, b""))
                 self.assertIn(b"exceeds usize range", result.stderr)
-                self.assertNotIn(b"bootstrap failure", result.stderr)
+                self.assertNotIn(b"Slop runtime error", result.stderr)
 
     def test_tree_and_human_views(self):
         self.put("t/sub/file", b"x" * 1024)

@@ -1,8 +1,8 @@
 # Building from generated C
 
-[`slopc.c`](slopc.c) is a complete C translation of the Slop compiler. It includes the headers and driver in [`bootstrap/`](../). Keep those files together. The [manifest](manifest.sha256) records their exact bytes. The [Makefile](../../Makefile) determines the file list independently and checks it before compiling the seed.
+[`slopc.c`](slopc.c) is a complete C translation of the Slop compiler. It includes the headers and driver in [`bootstrap/`](../). Keep those files together. The [manifest](manifest.sha256) records their exact bytes, including the generated [core library header](../core.h). The [Makefile](../../Makefile) determines the file list independently and checks it before compiling the seed.
 
-From the repository root, run `make bootstrap` to rebuild from that seed or `make verify-seed` to check that it emits exactly the same C from the current Slop sources. A source edit can legitimately change the output, so `make check` compares the last two live generations and leaves the snapshot alone.
+From the repository root, run `make bootstrap` to rebuild from that seed or `make verify-seed` to check that it reproduces both `slopc.c` from `compiler/*.slop` and `bootstrap/core.h` from [`std/core.slop`](../../std/core.slop). To inspect just the header, run `build/slopc --core < std/core.slop`. A source edit can legitimately change the output, so `make check` compares the last two live generations and leaves the snapshot alone.
 
 ## Updating the snapshot
 
@@ -14,7 +14,9 @@ make verify-seed
 make check
 ```
 
-The first command builds two live generations and compares their output before replacing the snapshot and manifest. Review the Slop source, generated C, runtime changes and hashes together. The checksum detects drift. Reproducing the C checks consistency. Neither check authenticates a checkout or proves compiler correctness.
+A refresh builds the first live compiler with the current header, which must still compile. It uses that compiler to emit a new header and builds the second compiler against it. Both generations must agree on the compiler C and library header before the build replaces those two files and the manifest. It rolls back a failed rename, though a power cut could interrupt the three updates.
+
+Review the Slop source, generated C, runtime changes and hashes together. The checksum detects drift. Reproducing the C checks consistency. Neither check authenticates a checkout or proves compiler correctness.
 
 ## Reproducing the transition from the previous compiler
 

@@ -350,7 +350,7 @@ fn main()->Unit = {
             "type Handler = fn(ByteVec)->Unit !{}",
             "type Handler = fn(in x:ByteVec)->Unit !{}",
             "type Handler = fn(mut x:ByteVec)->Unit !{state}",
-            "type Box = {owner:ByteVec}", "type Box = Held(ByteView)",
+            "type Box = Held(ByteView)",
             "fn bad(x:ByteVec)->Unit = ()", "fn bad(in x:ByteView)->Unit = ()",
         ):
             with self.subTest(declaration=declaration):
@@ -371,6 +371,9 @@ class NativeOwnerParamTests(OwnerParamChecks, unittest.TestCase):
 
 class PythonOwnerParamTests(OwnerParamChecks, unittest.TestCase):
     compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+
+    def test_frozen_compiler_rejects_owner_fields(self):
+        self.reject("fn main()->Unit = ()\ntype Box = {owner:ByteVec}")
 
 
 if __name__ == "__main__":

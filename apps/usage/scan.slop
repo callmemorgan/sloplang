@@ -1,5 +1,6 @@
+use std.tree.{EntryKind,entry_kind,tree_is,mode_kind,decode_kind,is_kind}
 use apps.usage.names.{label}
-use apps.usage.listing.{Listing,row_count,path_of,kind_of,parent_of}
+use apps.usage.listing.{Listing,row_count,path_of,kind_of,is_directory,parent_of}
 use apps.usage.options.{Options,enabled}
 
 // Marks distinguish skipped subtrees (1) from another name for an inode
@@ -49,8 +50,8 @@ fn name_match(rule name:Bytes,star:usize)->Bool !{} = {
 
 // Plain -E globs apply to every entry kind, including directories.
 // Rejecting a matching directory also prevents descent into its subtree.
-pub fn retain_name(rules:NameRules,name:Bytes,kind:usize)->Bool !{} = {
-  if kind==0 then { return true } else ()
+pub fn retain_name(rules:NameRules,name:Bytes,code:usize)->Bool !{} = {
+  if is_kind(decode_kind(code),EntryError) then { return true } else ()
   if name_match(rules.first,name,rules.star) then { return false } else ()
   let list=rules.more
   let mut i=0
@@ -102,21 +103,21 @@ pub fn summarize(t:PathTree,apparent repeat:Bool,all late:WordMap)->Result[Sum,B
       if filtering then word_set(skipped,i,1) else ()
       continue
     } else ()
-    let kind=tree_kind(t,i)
+    let kind=entry_kind(t,i)
     if failed then {
       warn(t,i)
       errors=errors+1
     } else ()
-    if kind!=0 then {
+    if !is_kind(kind,EntryError) then {
       let mut charge=true
-      if kind!=2 && !repeat && tree_links(t,i)>1 then {
+      if !is_kind(kind,Directory) && !repeat && tree_links(t,i)>1 then {
         let id=identity(t,i,true)
         charge=!map_has(seen,id)
         if charge then map_put(seen,id,1) else ()
       } else ()
       if charge then {
         if !apparent then { size=add_size(size,tree_blocks(t,i))? }
-        else if kind!=2 then { size=add_size(size,tree_size(t,i))? } else ()
+        else if !is_kind(kind,Directory) then { size=add_size(size,tree_size(t,i))? } else ()
       } else ()
     } else ()
   }
@@ -132,7 +133,7 @@ pub fn excluded(t:PathTree,i:usize,filters:WordMap)->Bool = {
   for j in 0..map_len(filters) {
     let spec=map_key(filters,j)
     let dir=spec.len>0 && spec[spec.len-1]==47
-    if !dir || tree_kind(t,i)==2 then {
+    if !dir || tree_is(t,i,Directory) then {
       let glob=if dir then spec[0..spec.len-1] else spec
       let text=if contains(glob,47) then path[prefix..path.len] else name
       if glob_test(glob,text,false) then { return true } else ()
@@ -146,8 +147,8 @@ fn mark_caches(t:PathTree,mark:Words,follow:Bool)->Unit = {
   let meta=words(3)
   for i in 1..tree_len(t) {
     // The marker must be a regular file in this directory even under -L.
-    if tree_kind(t,i)==1 && tree_name(t,i)=="CACHEDIR.TAG" && tree_size(t,i)>=tag.len &&
-       (!follow || (stat_path(tree_path(t,i),meta)==0 && word_get(meta,0)/4096%16==8)) &&
+    if tree_is(t,i,File) && tree_name(t,i)=="CACHEDIR.TAG" && tree_size(t,i)>=tag.len &&
+       (!follow || (stat_path(tree_path(t,i),meta)==0 && is_kind(mode_kind(word_get(meta,0)),File))) &&
        read_prefix(tree_path(t,i),tag.len)==tag then {
       let parent=tree_parent(t,i)
       word_set(mark,parent,if parent==0 then 3 else 1)
@@ -160,7 +161,7 @@ fn mark_caches(t:PathTree,mark:Words,follow:Bool)->Unit = {
 pub fn mark_alias(t:Listing,mark:Words,seen:WordMap,base i:usize,id:Bytes)->Unit = {
   let prior=map_get(seen,id)
   if prior==0 then map_put(seen,id,base+i)
-  else if prior<base || i==0 || kind_of(t,i)==2 then word_set(mark,i,1)
+  else if prior<base || i==0 || is_directory(t,i) then word_set(mark,i,1)
   else if compare_bytes(path_of(t,i),path_of(t,prior-base))==0 then {
     word_set(mark,prior-base,2)
     map_put(seen,id,base+i)
@@ -187,11 +188,12 @@ fn filter_entries(t:PathTree,mark:Words,c:Options,seen late:WordMap,base:usize)-
   if enabled(c,"exclude-caches") then mark_caches(t,mark,follow) else ()
   let mut errors=0
   for i in 0..tree_len(t) {
-    let dir=tree_kind(t,i)==2
+    let kind=entry_kind(t,i)
+    let dir=is_kind(kind,Directory)
     let failed=tree_error(t,i)!=0
     if word_get(mark,i)==1 || (i>0 && (word_get(mark,tree_parent(t,i))!=0 ||
        ((filters || failed) && excluded(t,i,if failed then c.exclude else late)))) then word_set(mark,i,1)
-    else if follow && tree_kind(t,i)==3 then {
+    else if follow && is_kind(kind,Symlink) then {
       if !multi then warn(t,i) else ()
       errors=errors+1
       word_set(mark,i,4)
@@ -200,7 +202,7 @@ fn filter_entries(t:PathTree,mark:Words,c:Options,seen late:WordMap,base:usize)-
         if !multi then warn(t,i) else ()
         errors=errors+1
       } else ()
-      if tree_kind(t,i)==0 then word_set(mark,i,1) else ()
+      if is_kind(kind,EntryError) then word_set(mark,i,1) else ()
     } else if device && tree_dev(t,i)!=tree_dev(t,0) then word_set(mark,i,1)
     else if !links && (follow || (multi && (i==0 || dir)) || (!dir && tree_links(t,i)>1)) then {
       mark_alias(Live(t),mark,seen,base,i,identity(t,i,!multi))
@@ -223,11 +225,12 @@ pub fn rollup(t:Listing,mark disk sizes:Words,detail:Bool,errors started:usize)-
     let i=len-k
     let flag=word_get(mark,i)
     if flag==1 then { continue } else ()
-    let dir=kind_of(t,i)==2
+    let kind=kind_of(t,i)
+    let dir=is_kind(kind,Directory)
     if detail then {
       if dir then { dirs=dirs+1 }
-      else if kind_of(t,i)==3 then { links=links+1 }
-      else if kind_of(t,i)==1 then { files=files+1 } else ()
+      else if is_kind(kind,Symlink) then { links=links+1 }
+      else if is_kind(kind,File) then { files=files+1 } else ()
     } else ()
     if flag!=0 then {
       if blocks then word_set(disk,i,0) else ()
@@ -265,7 +268,7 @@ pub fn calculate(t:PathTree,c:Options,seen late:WordMap,base started:usize)->Res
         let n=block_bytes(tree_blocks(t,i))?
         word_set(disk,i,n)
       } else ()
-      if logical && tree_kind(t,i)!=2 then word_set(sizes,i,tree_size(t,i)) else ()
+      if logical && !tree_is(t,i,Directory) then word_set(sizes,i,tree_size(t,i)) else ()
     } else ()
   }
   rollup(Live(t),mark,disk,sizes,detail,errors,started)

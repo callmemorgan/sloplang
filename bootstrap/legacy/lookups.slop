@@ -1,5 +1,62 @@
 // The compiler built on the historical C host has no per-request indexes.
 // It resolves the same declarations by scanning the program in order.
-fn index_declarations(mut self:Compiler,program:usize)->Unit = ()
+fn node_kind(in self:Compiler,n:usize)->NodeKind = parse_kind(tag(n))
+
+// The C host stores parser names. Check all original nodes, including
+// detached templates, before any function body can be sealed for reuse.
+fn index_declarations(mut self:Compiler,program:usize)->Unit = {
+ for n in 0..program+1 { need(!is_kind(n,KInvalid),n,"unknown syntax node kind") }
+}
+
 fn declaration_id(in self:Compiler,name:Bytes,types:Bool)->usize =
  scan_declarations(name,types)
+
+// This intermediate bootstrap compiler only builds the live compiler.
+fn emit_guards(mut self:Compiler,file:usize)->Unit =
+ error_at(file,"use the live compiler for ordinary programs")
+
+// The v4 bridge predates usize_max. Its 32-bit layout limit is INT32_MAX / 4.
+fn small_target(in self:Compiler)->Bool = record_limit()==536870911
+
+fn core_mode(in self:Compiler)->Bool = false
+fn core_services(mut self:Compiler)->Unit = ()
+fn emit_core(mut self:Compiler)->Unit = ()
+
+// Owned records occur only in ordinary programs, outside this compiler's job.
+fn record_temp_name(n:usize)->Bytes = ""
+
+// Adapt the v4 C ABI only on the independent historical build path.
+// The archived compiler specializes vectors to a nested loan/owner/view key.
+fn resolve_storage(mut self:Compiler,n:usize)->Unit = {
+ specialize(n)
+ let raw=text(n)
+ rename_node(n,raw[2..raw.len])
+}
+
+fn vector_element(key:Bytes)->Type = parse_type(key[4..key.len])
+fn declare_function(mut self:Compiler,name:Bytes,t:Type,receiver:Bool)->Unit =
+ declare(name,type_key(t),receiver)
+fn add_parameter(mut self:Compiler,t:Type)->Unit = parameter(type_key(t))
+fn return_type(in self:Compiler,name:Bytes)->Type = parse_type(result_type(name))
+fn argument_type(in self:Compiler,name:Bytes,i:usize)->Type = parse_type(arg_type(name,i))
+fn binding_type(in self:Compiler,name:Bytes)->Type = parse_type(local_type(name))
+fn bind_local(mut self:Compiler,name:Bytes,t:Type,writable:Bool)->Unit =
+ push_local(name,type_key(t),writable)
+fn type_argument(in self:Compiler,site i:usize)->Type = parse_type(type_arg(site,i))
+fn set_type_arg(mut self:Compiler,site i:usize,t:Type)->Unit = assign_type(site,i,type_key(t))
+
+fn node_fact(in self:Compiler,n:usize)->NodeFact = {
+ let key=type_of(n)
+ if key=="" then NoFact
+ else if key=="@result" then ResultCall else if key=="@case" then GenericCase
+ else if key=="@vector" then VectorCall else if key=="@empty" then EmptyConstructor
+ else if key=="@owner" then OwningRecord else HasType(parse_type(key))
+}
+
+fn set_fact(mut self:Compiler,n:usize,f:NodeFact)->Unit = match f {
+ NoFact => note(n,""), NumberFact(id) => note_number(n,id), HasType(t) => note(n,type_key(t)),
+ ResultCall => note(n,"@result"), GenericCase => note(n,"@case"), VectorCall => note(n,"@vector"),
+ EmptyConstructor => note(n,"@empty"), OwningRecord => note(n,"@owner")
+}
+
+fn diagnostic_type(in self:Compiler,t:Type)->Bytes = type_key(t)

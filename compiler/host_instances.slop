@@ -58,16 +58,16 @@ fn begin_types(mut self:Compiler,site decl:usize)->Unit = {
  need(count<=1048576 && self.arguments.len<=1048576-count,site,"too many generic arguments")
  self.uses.push(TypeUse(decl,self.arguments.len,0))
  self.nodes[site].usage=self.uses.len
- for i in 0..count { self.arguments.push("") }
+ for i in 0..count { self.arguments.push(TUnknown) }
 }
 
-fn type_arg(in self:Compiler,site i:usize)->Bytes = {
+fn type_argument(in self:Compiler,site i:usize)->Type = {
  let binding=type_use(site)
  ensure(i<parameter_count(binding.decl),"invalid type argument index")
  self.arguments[binding.first+i]
 }
 
-fn assign_type(mut self:Compiler,site i:usize,name:Bytes)->Unit = {
+fn set_type_arg(mut self:Compiler,site i:usize,name:Type)->Unit = {
  let binding=type_use(site)
  ensure(binding.instance==0 && i<parameter_count(binding.decl),"invalid type assignment")
  self.arguments.set(binding.first+i,name)
@@ -98,14 +98,14 @@ fn clone_tree(mut self:Compiler,site decl:usize,definition:Bool)->Unit = {
    } else ()
   }
   self.nodes.push(SyntaxNode(node.kind,node.start,node.end,start,self.children.len-start,
-   node.height,node.exported,node.sealed,"",0,0,node.file,node.target,node.qualified,0,scope))
+   node.height,node.exported,node.sealed,NoFact,0,node.file,node.target,node.qualified,0,scope))
  }
 }
 
 // Inference can specialize a nested expected type without annotating the
 // shared signature. Its copy resolves parameters in the caller's scope.
 fn copy_pattern(mut self:Compiler,site n:usize)->Unit = {
- ensure(template_of(site)!=0 && tag(n)=="type_apply","invalid generic type pattern")
+ ensure(template_of(site)!=0 && is_kind(n,KTypeApply),"invalid generic type pattern")
  clone_tree(site,n,false)
  self.copied_pattern=self.nodes.len-1
 }
@@ -121,7 +121,7 @@ fn find_instance(in self:Compiler,binding:TypeUse)->usize = {
   let candidate=type_use(prior)
   if candidate.decl==binding.decl then {
    let mut j=0
-   while j<count && self.arguments[candidate.first+j]==self.arguments[binding.first+j] decreases count-j {
+   while j<count && same_type(self.arguments[candidate.first+j],self.arguments[binding.first+j]) decreases count-j {
     j=j+1
    }
    if j==count then { found=prior } else ()
@@ -167,31 +167,32 @@ fn same_application(in self:Compiler,a b:usize)->Bool = {
  i==count
 }
 
+// A vector only needs one key for its element type. Access modes live
+// in the Type union and do not change the identity of that element.
+fn resolve_storage(mut self:Compiler,n:usize)->Unit =
+ rename_node(n,join_bytes("0V",spelling(n,1)))
+
+fn vector_element(key:Bytes)->Type = parse_type(key[2..key.len])
+
 fn specialize(mut self:Compiler,n:usize)->Unit = {
  let program=root()
  let count=arity(n)
- ensure(tag(n)=="type_apply" && count>1,"invalid application")
- if spelling(n,0)=="Vec" then {
-  // Loans, owners and views share the same element key and storage.
-  ensure(count==2,"invalid vector application")
-  rename_node(n,join_bytes("0L0V0W",spelling(n,1)))
- } else {
-  // Result descriptors have a separate ordinal from generic declarations.
-  let mut ordinal=0
-  let mut prior=0
-  let mut i=arity(program)
-  while i>0 && prior==0 decreases i {
-   i=i-1
-   let candidate=child(program,i)
-   if tag(candidate)=="type_apply" then {
-    ordinal=ordinal+1
-    if arity(candidate)==count && same_application(n,candidate) then { prior=candidate } else ()
-   } else ()
-  }
-  if prior!=0 then rename_node(n,text(prior))
-  else {
-   rename_node(n,join_bytes("0R",number_text(ordinal)))
-   append_declaration(n)
-  }
+ ensure(is_kind(n,KTypeApply) && count>1,"invalid application")
+ // Result descriptors have a separate ordinal from generic declarations.
+ let mut ordinal=0
+ let mut prior=0
+ let mut i=arity(program)
+ while i>0 && prior==0 decreases i {
+  i=i-1
+  let candidate=child(program,i)
+  if is_kind(candidate,KTypeApply) then {
+   ordinal=ordinal+1
+   if arity(candidate)==count && same_application(n,candidate) then { prior=candidate } else ()
+  } else ()
+ }
+ if prior!=0 then rename_node(n,text(prior))
+ else {
+  rename_node(n,join_bytes("0R",number_text(ordinal)))
+  append_declaration(n)
  }
 }

@@ -29,7 +29,7 @@ static int slop_argc;
 static char **slop_argv;
 static struct timespec slop_start;
 
-static inline void slop_program_init(int argc, char **argv) {
+static inline void slop_process_init(int argc, char **argv) {
     slop_argc = argc ? argc - 1 : 0;
     slop_argv = argc ? argv + 1 : argv;
 #if !defined(SLOP_WASM_TARGET) || defined(SLOP_USE_CLOCK)
@@ -37,6 +37,11 @@ static inline void slop_program_init(int argc, char **argv) {
 #endif
     static char output[65536];
     (void)setvbuf(stdout, output, _IOFBF, sizeof output);
+}
+
+static inline void slop_program_init(int argc, char **argv) {
+    slop_failure_prefix = "Slop runtime error: ";
+    slop_process_init(argc, argv);
 }
 
 static inline size_t sl_argc(void) { return (size_t)slop_argc; }
@@ -75,11 +80,6 @@ static inline void sl_flush_stdout(void) {
     require(fflush(stdout) == 0 && !ferror(stdout), "output error");
 }
 
-static inline uint8_t sl_narrow(size_t n) {
-    require(n <= UINT8_MAX, "byte conversion overflow");
-    return (uint8_t)n;
-}
-
 static inline void sl_err_bytes(Bytes text) {
     require(fwrite(text.data, 1, text.len, stderr) == text.len, "error output failed");
 }
@@ -88,8 +88,6 @@ static inline void sl_err_line(Bytes text) {
     sl_err_bytes(text);
     require(fputc('\n', stderr) != EOF, "error output failed");
 }
-
-static inline size_t sl_usize_max(void) { return SIZE_MAX; }
 
 // A terminal can supply more data after Ctrl-D. Once any Slop reader sees
 // EOF, another reader of the same standard input must not wait for it again.
@@ -135,25 +133,6 @@ static inline size_t sl_count_byte(Bytes s, uint8_t key) {
 #endif
     for (; offset < s.len; ++offset) total += (s.data[offset] == key);
     return total;
-}
-
-static inline Bytes sl_number_text(size_t n) {
-    uint8_t buf[3 * sizeof(size_t)];
-    size_t start = sizeof buf;
-    do {
-        buf[--start] = (uint8_t)('0' + n % 10);
-        n /= 10;
-    } while (n);
-    return slop_copy_bytes(buf + start, sizeof buf - start);
-}
-
-static inline Bytes sl_join_bytes(Bytes a, Bytes b) {
-    size_t n = add(a.len, b.len);
-    require(a.len <= PTRDIFF_MAX && b.len <= PTRDIFF_MAX - a.len, "byte string too large");
-    uint8_t *data = slop_alloc_bytes(n);
-    if (a.len) memcpy(data, a.data, a.len);
-    if (b.len) memcpy(data + a.len, b.data, b.len);
-    return (Bytes){data, n};
 }
 
 #ifndef SLOP_WASM_TARGET

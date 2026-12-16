@@ -1,4 +1,4 @@
-use apps.usage.listing.{Listing,parent_of,depth_of,kind_of,name_of,path_of,row_count,is_saved}
+use apps.usage.listing.{Listing,parent_of,depth_of,is_directory,name_of,path_of,row_count,is_saved}
 use apps.usage.options.{Options,enabled}
 use apps.usage.scan.{Usage,amounts}
 use apps.usage.format.{children}
@@ -154,7 +154,7 @@ pub fn ranked(u:Usage,c:Options)->Ranking = {
   let full=full_listing(c)
   for i in 0..row_count(t) {
     let mark=word_get(u.mark,i)
-    let dir=kind_of(t,i)==2
+    let dir=is_directory(t,i)
     if (!dir || (saved && i>0)) && (mark==0 || (full && mark==4)) &&
        depth_of(t,i)<=c.depth && word_get(size,i)>=c.minimum then {
       offer(order,if dir then dirs else files,i,c.top)
@@ -198,7 +198,7 @@ pub fn by_extension(u:Usage,c:Options)->Groups = {
   let full=full_listing(c)
   for i in 1..row_count(t) {
     let mark=word_get(u.mark,i)
-    if (mark==0 || (full && mark==4)) && kind_of(t,i)!=2 then {
+    if (mark==0 || (full && mark==4)) && !is_directory(t,i) then {
       let key=extension(name_of(t,i))
       if !map_has(keys,key) then {
         map_put(keys,key,map_len(keys))

@@ -11,11 +11,12 @@ APPS := sgrep sfd sdu sjq sawk
 FRONT := compiler/tokenizer.slop compiler/parser.slop
 SOURCES := $(FRONT) $(sort $(filter-out $(FRONT),$(wildcard compiler/*.slop)))
 # Read C from stdin so that stage-specific filenames cannot affect the binary.
-NATIVE = $(CC) -std=c11 $(CPPFLAGS) $(CFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - -lm -o
+# Refresh can put the staged runtime first on the include path.
+NATIVE = $(CC) -std=c11 $(1) $(CPPFLAGS) $(CFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - -lm -o
 
 .PHONY: all bootstrap selfhost check test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline outline prove-scan prove-decimal prove-tokenizer
 .PHONY: apps check-apps blood-fetch blood-check blood-extra blood-benchmark blood-series blood-series-full blood-memory blood-options blood-validation blood-summary blood-confirmation
-.PHONY: prove-bounds prove-successor prove-range prove-vector $(addprefix build/,$(APPS))
+.PHONY: prove-bounds prove-successor prove-range prove-vector prove-integers prove-format $(addprefix build/,$(APPS))
 .NOTPARALLEL:
 .DELETE_ON_ERROR:
 
@@ -23,7 +24,9 @@ NATIVE = $(CC) -std=c11 $(CPPFLAGS) $(CFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x
 # their bytes before running the compiler, even if build/seed already exists.
 # The manifest never supplies paths or commands to the build.
 SEED = bootstrap/snapshot/slopc.c
+CORE = bootstrap/core.h
 MANIFEST = bootstrap/snapshot/manifest.sha256
+GENERATED = $(SEED) $(CORE) $(MANIFEST)
 SEED_RUNTIME = $(sort $(wildcard bootstrap/*.h)) bootstrap/compile_driver.c
 HASH = if command -v sha256sum >/dev/null; then sha256sum $(1); else shasum -a 256 $(1); fi
 
@@ -36,10 +39,12 @@ build/seed: | build
 
 # Always check what the pinned compiler emits, independent of an installed
 # slopc. Development edits can drift until the next explicit seed refresh.
-verify-seed: build/seed build/compiler.slop
+verify-seed: build/seed build/compiler.slop std/core.slop
 	build/seed --compiler < build/compiler.slop > build/verified-seed.c
 	@cmp -s $(SEED) build/verified-seed.c || { echo 'bootstrap snapshot is out of date' >&2; exit 1; }
-	@echo 'The checked C snapshot reproduces itself.'
+	build/seed --core < std/core.slop > build/verified-core.h
+	@cmp -s $(CORE) build/verified-core.h || { echo 'bootstrap/core.h is out of date' >&2; exit 1; }
+	@echo 'The checked compiler reproduces both the C snapshot and core header.'
 
 # The earlier compiler loads its host from the archived headers. The
 # intermediate compiler understands the new typed host and template table.
@@ -49,26 +54,45 @@ build/previous: | build
 	"$(SLOPC)" --compiler < build/previous.slop > build/previous.c
 	$(NATIVE) build/previous < build/previous.c
 
-# Release operation. Use an existing trusted Slop compiler, never the
-# snapshot being replaced. Require two independently compiled generations
-# to reproduce the same C before touching the tracked snapshot.
-refresh-seed: build/compiler.slop
+# The trusted compiler may predate --core. Use the checked header to build
+# the first live compiler, then compile the next with its freshly emitted
+# header. Copy the runtime because quoted includes look beside byte_search.h.
+refresh-seed: build/compiler.slop std/core.slop
 	@command -v "$(SLOPC)" >/dev/null || { echo 'Set SLOPC to a trusted compiler.' >&2; exit 1; }
 	"$(SLOPC)" --compiler < $< > build/refresh1.c
 	$(NATIVE) build/refresh1 < build/refresh1.c
 	build/refresh1 --compiler < $< > build/refresh2.c
-	$(NATIVE) build/refresh2 < build/refresh2.c
-	build/refresh2 --compiler < $< > build/refresh3.c
-	cmp build/refresh2.c build/refresh3.c
-	@set -eu; $(call HASH,build/refresh3.c) > build/refresh3.digest; \
-	read -r digest filename < build/refresh3.digest; \
-	printf '%s  %s\n' "$$digest" "$(SEED)" > build/refresh3.sha256; \
-	$(call HASH,$(SEED_RUNTIME)) >> build/refresh3.sha256; \
-	mkdir -p bootstrap/snapshot; \
-	trap 'rm -f $(SEED).tmp $(MANIFEST).tmp' EXIT; \
-	cp build/refresh3.c $(SEED).tmp; cp build/refresh3.sha256 $(MANIFEST).tmp; \
-	mv -f $(SEED).tmp $(SEED); mv -f $(MANIFEST).tmp $(MANIFEST)
-	@echo 'Updated bootstrap snapshot. Review the generated C and manifest together.'
+	rm -rf build/refresh
+	mkdir -p build/refresh/bootstrap/snapshot
+	cp $(filter-out $(CORE),$(SEED_RUNTIME)) build/refresh/bootstrap/
+	build/refresh1 --core < std/core.slop > build/refresh/$(CORE)
+	$(call NATIVE,-Ibuild/refresh/bootstrap) build/refresh2 < build/refresh2.c
+	build/refresh2 --compiler < $< > build/refresh/$(SEED)
+	build/refresh2 --core < std/core.slop > build/refresh3.h
+	@cmp -s build/refresh2.c build/refresh/$(SEED) || { echo 'live compilers disagree on $(SEED)' >&2; exit 1; }
+	@cmp -s build/refresh/$(CORE) build/refresh3.h || { echo 'live compilers disagree on $(CORE)' >&2; exit 1; }
+	@cd build/refresh && { $(call HASH,$(SEED) $(SEED_RUNTIME)); } > $(MANIFEST)
+# Stage each rename on the destination filesystem. If a later rename
+# fails, restore earlier files or remove outputs that were absent.
+	@set -eu; mkdir -p bootstrap/snapshot; stage=$$(mktemp -d bootstrap/.refresh.XXXXXX); \
+	trap 'rm -rf "$$stage"' EXIT; \
+	mkdir -p "$$stage/bootstrap/snapshot"; \
+	for path in $(GENERATED); do \
+	    cp "build/refresh/$$path" "$$stage/$$path"; \
+	    if [ -e "$$path" ]; then cp -p "$$path" "$$stage/$$path.old"; fi; \
+	done; \
+	rollback() { \
+	    for path in $(GENERATED); do \
+	        if [ -e "$$stage/$$path" ]; then continue; fi; \
+	        if [ -e "$$stage/$$path.old" ]; then mv -f "$$stage/$$path.old" "$$path"; \
+	        else rm -f "$$path"; fi; \
+	    done; \
+	    rm -rf "$$stage"; \
+	}; \
+	trap rollback EXIT; trap 'exit 1' HUP INT TERM; \
+	for path in $(GENERATED); do mv -f "$$stage/$$path" "$$path"; done; \
+	trap - EXIT; rm -rf "$$stage"
+	@echo 'Updated bootstrap snapshot. Review the generated C, core header and manifest together.'
 
 all: selfhost
 	$(MAKE) --no-print-directory build/slop-outline SLOPC=build/slopc
@@ -197,9 +221,13 @@ check: all
 	$(NATIVE) build/line_offsets < build/line_offsets.c
 	printf 'ab\n\ncd\n' | build/line_offsets > build/line_offsets.out
 	printf '4\n3\n0\n' | cmp - build/line_offsets.out
+	build/slopc < examples/deltas.slop > build/deltas.c
+	$(NATIVE) build/deltas < build/deltas.c
+	printf '\377\000\377' | build/deltas > build/deltas.out
+	printf 'byte deltas\n-255\n255\n' | cmp - build/deltas.out
 	printf 'fn add(a b:usize)->usize = a+b\n' | build/slop-outline > build/outline.out
 	printf 'add\t0\n' | cmp - build/outline.out
-	@echo 'All eleven examples and the outline tool passed.'
+	@echo 'All twelve examples and the outline tool passed.'
 
 # Honor the selected compiler and flags on each explicit build. Concurrent
 # builds must never expose a partial source, translation or executable.
@@ -235,6 +263,12 @@ prove-range:
 
 prove-vector:
 	@$(PYTHON) -m lab.prove_vector
+
+prove-integers:
+	@$(PYTHON) -m lab.prove_integers
+
+prove-format:
+	@$(PYTHON) -m lab.prove_format
 
 test: check
 	$(PYTHON) -m unittest discover -s bootstrap

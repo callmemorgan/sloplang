@@ -1,4 +1,5 @@
-use apps.usage.listing.{parent_of,depth_of,kind_of,name_of,path_of,row_count}
+use std.tree.{EntryKind,is_kind}
+use apps.usage.listing.{parent_of,depth_of,kind_of,is_directory,name_of,path_of,row_count}
 use apps.usage.names.{append_name}
 use apps.usage.options.{Options,enabled}
 use apps.usage.scan.{Usage,amounts}
@@ -61,7 +62,7 @@ fn row(buf:Buffer,c:Options,u:Usage,i:usize,indent:Bool)->Unit = {
     for level in 0..depth_of(t,i) { buf_append(buf,"  ") }
   } else ()
   append_name(buf,if indent && i!=0 then name_of(t,i) else path_of(t,i),false)
-  if kind_of(t,i)==2 && i!=0 then {
+  if is_directory(t,i) && i!=0 then {
     buf_push(buf,47)
     if !indent then {
       count_field(buf," (",word_get(u.items,i))
@@ -71,12 +72,18 @@ fn row(buf:Buffer,c:Options,u:Usage,i:usize,indent:Bool)->Unit = {
   buf_push(buf,10)
 }
 
-fn section(buf:Buffer,c:Options,u:Usage,rows:Words,kind:usize,title:Bytes)->Unit = {
+type Section = AllEntries | Only(EntryKind)
+
+fn in_section(group:Section,kind:EntryKind)->Bool !{} = match group {
+  AllEntries => true,
+  Only(wanted) => is_kind(kind,wanted) || (is_kind(wanted,File) && is_kind(kind,Other))
+}
+
+fn section(buf:Buffer,c:Options,u:Usage,rows:Words,group:Section,title:Bytes)->Unit = {
   let mut first=true
   for k in 0..word_len(rows) {
     let i=word_get(rows,k)
-    let tag=kind_of(u.tree,i)
-    if kind==0 || tag==kind || (kind==1 && tag==4) then {
+    if in_section(group,kind_of(u.tree,i)) then {
       if first then {
         buf_push(buf,10)
         buf_append(buf,title)
@@ -130,12 +137,12 @@ pub fn report(buf:Buffer,c:Options,u:Usage)->Unit = {
   if buf_size(buf)>0 then buf_push(buf,10) else ()
   summary(buf,c,u)
   if enabled(c,"tree") then tree_view(buf,c,u)
-  else if enabled(c,"flat") then section(buf,c,u,ranked(u,c).entries,0,"Top entries:")
+  else if enabled(c,"flat") then section(buf,c,u,ranked(u,c).entries,AllEntries,"Top entries:")
   else if !enabled(c,"by-ext") || map_has(c.flags,"top") || enabled(c,"d") then {
     let ranking=ranked(u,c)
-    section(buf,c,u,ranking.dirs,2,"Largest directories:")
-    section(buf,c,u,ranking.files,1,"Largest files:")
-    section(buf,c,u,ranking.files,3,"Largest symlinks:")
+    section(buf,c,u,ranking.dirs,Only(Directory),"Largest directories:")
+    section(buf,c,u,ranking.files,Only(File),"Largest files:")
+    section(buf,c,u,ranking.files,Only(Symlink),"Largest symlinks:")
   } else ()
   if enabled(c,"by-ext") then extension_view(buf,c,u) else ()
 }

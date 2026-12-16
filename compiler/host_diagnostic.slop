@@ -18,15 +18,15 @@ fn display_symbol(in self:Compiler,name:Bytes)->Bytes = {
 
 fn label_declaration(in self:Compiler,name:Bytes)->usize = {
  let mut found=0
- if starts_with(name,0,"0R") then {
+ if result_key(parse_type(name)) then {
   let program=root()
   let mut i=arity(program)
   while i>0 && found==0 decreases i {
    i=i-1
    let d=child(program,i)
-   if tag(d)=="type_apply" && text(d)==name then { found=d } else ()
+   if is_kind(d,KTypeApply) && text(d)==name then { found=d } else ()
   }
- } else if starts_with(name,0,"0G") then {
+ } else if same_form(parse_type(name),TInstance("")) then {
   let mut i=0
   while i<self.instances.len && found==0 decreases self.instances.len-i {
    let d=self.instances[i]
@@ -48,24 +48,21 @@ fn label_part(dst:Buffer,part:Bytes)->Bool = {
 fn describe_key(in self:Compiler,dst:Buffer,name:Bytes,depth:usize)->Bool = {
  let mut complete=depth<=128
  if complete then {
-  let view=starts_with(name,0,"0W")
-  let first=if view then 2 else if starts_with(name,0,"0V") then 4
-   else if starts_with(name,0,"0L") then 6 else name.len
-  if name.len>first then {
-   complete=label_part(dst,if view then "view Vec[" else "Vec[") &&
-    describe_key(dst,name[first..name.len],depth+1) && label_part(dst,"]")
+  let resolved=parse_type(name)
+  if vector(resolved) then {
+   complete=label_part(dst,"Vec[") && describe_key(dst,type_key(element(resolved)),depth+1) && label_part(dst,"]")
   } else {
    let decl=if name.len>2 then label_declaration(name) else 0
    if decl==0 then { complete=label_part(dst,display_symbol(name)) }
    else {
-    let result=starts_with(name,0,"0R")
+    let result=result_key(resolved)
     let base=if result then "Result" else spelling(template_of(decl),0)
     complete=label_part(dst,display_symbol(base)) && label_part(dst,"[")
     let count=if result then 2 else parameter_count(template_of(decl))
     let mut i=0
     while complete && i<count decreases count-i {
-     let t=if result then spelling(decl,i+1) else type_arg(decl,i)
-     complete=(i==0 || label_part(dst,",")) && describe_key(dst,t,depth+1)
+     let t=if result then child_type(decl,i+1) else type_argument(decl,i)
+     complete=(i==0 || label_part(dst,",")) && describe_key(dst,type_key(t),depth+1)
      i=i+1
     }
     complete=complete && label_part(dst,"]")
@@ -77,7 +74,7 @@ fn describe_key(in self:Compiler,dst:Buffer,name:Bytes,depth:usize)->Bool = {
 
 fn display_name(in self:Compiler,name:Bytes)->Bytes = {
  let mut label=name
- if name.len>2 && name[0]==48 && contains("GRLVW",name[1]) then {
+ if name.len>2 && name[0]==48 && contains("GRV",name[1]) then {
   let dst=buffer()
   if !describe_key(dst,name,0) then {
    buf_append(dst,"...#")
@@ -87,6 +84,11 @@ fn display_name(in self:Compiler,name:Bytes)->Bytes = {
  } else { label=display_symbol(name) }
  label
 }
+
+// A view and its owner have the same storage key. Retain the access
+// mode when the text diagnostic is created at the end of checking.
+fn diagnostic_type(in self:Compiler,t:Type)->Bytes =
+ if vector_view(t) then join_bytes("view ",display_name(type_key(t))) else type_key(t)
 
 fn json_string(dst:Buffer,s:Bytes)->Unit = {
  let hex="0123456789abcdef"

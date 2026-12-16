@@ -1,0 +1,135 @@
+// Source names and concrete instance keys enter the type system here.
+// Access modes have separate constructors. They cannot be manufactured
+// by naming a user type after one of the compiler's internal operations.
+type Type =
+ TUnknown | TUnit | TBool | TBytes | TUsize | TIsize | TU8 | TU16 | TU32 | TU64 | TI8 | TI16 |
+ TI32 | TI64 | TF64 | TByteVec | TByteView | TByteSlot | TByteLoan | TParserIn | TParserMut |
+ TCompilerIn | TCompilerMut | TToken | TMark | TBuffer | TWords | TWordMap | TStrings | TInput |
+ TPathTree | TPattern | TFileMapping | TNamed(Bytes) | TInstance(Bytes) | TResult(Bytes) |
+ TVector(Bytes) | TVectorView(Bytes) | TVectorLoan(Bytes) | TRecordLoan(Bytes)
+
+// Payloads carry a resolved declaration key, including the module or
+// concrete specialization. The discriminant is private to comparisons.
+fn type_code(t:Type)->usize = match t {
+ TUnknown => 0, TUnit => 1, TBool => 2, TBytes => 3, TUsize => 4, TIsize => 5, TU8 => 6,
+ TU16 => 7, TU32 => 8, TU64 => 9, TI8 => 10, TI16 => 11, TI32 => 12, TI64 => 13, TF64 => 14,
+ TByteVec => 15, TByteView => 16, TByteSlot => 17, TByteLoan => 18, TParserIn => 19, TParserMut => 20,
+ TCompilerIn => 21, TCompilerMut => 22, TToken => 23, TMark => 24, TBuffer => 25, TWords => 26,
+ TWordMap => 27, TStrings => 28, TInput => 29, TPathTree => 30, TPattern => 31,
+ TFileMapping => 32, TNamed(key) => 33, TInstance(key) => 34, TResult(key) => 35, TVector(key) => 36,
+ TVectorView(key) => 37, TVectorLoan(key) => 38, TRecordLoan(key) => 39
+}
+
+type TypeInfo = {key:Bytes,native:Bytes}
+
+fn type_info(t:Type)->TypeInfo = match t {
+ TUnknown => TypeInfo("",""),
+ TUnit => TypeInfo("Unit","void"),
+ TBool => TypeInfo("Bool","bool"),
+ TBytes => TypeInfo("Bytes","Bytes"),
+ TUsize => TypeInfo("usize","size_t"),
+ TIsize => TypeInfo("isize","ptrdiff_t"),
+ TU8 => TypeInfo("u8","uint8_t"),
+ TU16 => TypeInfo("u16","uint16_t"),
+ TU32 => TypeInfo("u32","uint32_t"),
+ TU64 => TypeInfo("u64","uint64_t"),
+ TI8 => TypeInfo("i8","int8_t"),
+ TI16 => TypeInfo("i16","int16_t"),
+ TI32 => TypeInfo("i32","int32_t"),
+ TI64 => TypeInfo("i64","int64_t"),
+ TF64 => TypeInfo("f64","double"),
+ TByteVec => TypeInfo("ByteVec","ByteVec"),
+ TByteView => TypeInfo("ByteView","ByteView"),
+ TByteSlot => TypeInfo("mut ByteVec","ByteVec *"),
+ TByteLoan => TypeInfo("loan ByteVec","ByteVec"),
+ TParserIn => TypeInfo("in Parser","const Parser *"),
+ TParserMut => TypeInfo("mut Parser","Parser *"),
+ TCompilerIn => TypeInfo("in Compiler","const Compiler *"),
+ TCompilerMut => TypeInfo("mut Compiler","Compiler *"),
+ TToken => TypeInfo("Token","Token"),
+ TMark => TypeInfo("Mark","Mark"),
+ TBuffer => TypeInfo("Buffer","Buffer"),
+ TWords => TypeInfo("Words","Words"),
+ TWordMap => TypeInfo("WordMap","WordMap"),
+ TStrings => TypeInfo("Strings","Strings"),
+ TInput => TypeInfo("Input","Input"),
+ TPathTree => TypeInfo("PathTree","PathTree"),
+ TPattern => TypeInfo("Pattern","Pattern"),
+ TFileMapping => TypeInfo("FileMapping","FileMapping"),
+ TNamed(key) => TypeInfo(key,key),
+ TInstance(key) => TypeInfo(key,key),
+ TResult(key) => TypeInfo(key,key),
+ TVector(key) => TypeInfo(key,"SlopVec"),
+ TVectorView(key) => TypeInfo(key,"SlopView"),
+ TVectorLoan(key) => TypeInfo(key,"SlopVec"),
+ TRecordLoan(key) => TypeInfo(key,key)
+}
+
+fn type_key(t:Type)->Bytes = type_info(t).key
+fn same_form(a b:Type)->Bool = type_code(a)==type_code(b)
+fn same_type(a b:Type)->Bool = same_form(a,b) && type_key(a)==type_key(b)
+
+fn parse_type(key:Bytes)->Type =
+ if key.len==0 then TUnknown
+ else if key.len==2 then
+  if key=="u8" then TU8 else if key=="i8" then TI8 else TNamed(key)
+ else if key.len==3 then
+  if key=="u16" then TU16 else if key=="u32" then TU32 else if key=="u64" then TU64 else if
+  key=="i16" then TI16 else if key=="i32" then TI32 else if key=="i64" then TI64 else if
+  key=="f64" then TF64 else named_type(key)
+ else if key.len==4 then
+  if key=="Unit" then TUnit else if key=="Bool" then TBool else if key=="Mark" then TMark else
+  named_type(key)
+ else if key.len==5 then
+  if key=="Bytes" then TBytes else if key=="usize" then TUsize else if key=="isize" then
+  TIsize else if key=="Token" then TToken else if key=="Words" then TWords else if
+  key=="Input" then TInput else named_type(key)
+ else if key.len==6 then
+  if key=="Buffer" then TBuffer else named_type(key)
+ else if key.len==7 then
+  if key=="ByteVec" then TByteVec else if key=="WordMap" then TWordMap else if key=="Strings"
+  then TStrings else if key=="Pattern" then TPattern else named_type(key)
+ else if key.len==8 then
+  if key=="ByteView" then TByteView else if key=="PathTree" then TPathTree else
+  named_type(key)
+ else if key.len==9 then
+  if key=="in Parser" then TParserIn else named_type(key)
+ else if key.len==10 then
+  if key=="mut Parser" then TParserMut else named_type(key)
+ else if key.len==11 then
+  if key=="mut ByteVec" then TByteSlot else if key=="in Compiler" then TCompilerIn else if
+  key=="FileMapping" then TFileMapping else named_type(key)
+ else if key.len==12 then
+  if key=="loan ByteVec" then TByteLoan else if key=="mut Compiler" then TCompilerMut else
+  named_type(key)
+ else named_type(key)
+
+// Only the interner produces keys starting with a digit and a letter.
+// The source grammar starts an identifier with a letter or underscore.
+fn named_type(key:Bytes)->Type =
+ if starts_with(key,0,"0V") then TVector(key)
+ else if starts_with(key,0,"0R") then TResult(key)
+ else if starts_with(key,0,"0G") then TInstance(key)
+ else TNamed(key)
+
+fn type_at(in self:Compiler,node:usize)->Type = parse_type(text(node))
+fn child_type(in self:Compiler,d i:usize)->Type = type_at(child(d,i))
+
+// An annotation is either a value type, a numeric fact, or a role for
+// the emitter. No identifier spelling can impersonate one of the roles.
+type NodeFact = NoFact | HasType(Type) | NumberFact(usize) | ResultCall | GenericCase |
+ VectorCall | EmptyConstructor | OwningRecord
+
+fn fact_code(f:NodeFact)->usize = match f {
+ NoFact => 0, HasType(t) => 1, NumberFact(n) => 2, ResultCall => 3,
+ GenericCase => 4, VectorCall => 5, EmptyConstructor => 6, OwningRecord => 7
+}
+
+fn is_fact(in self:Compiler,id:usize,f:NodeFact)->Bool = fact_code(node_fact(id))==fact_code(f)
+
+fn inferred_type(in self:Compiler,id:usize)->Type = match node_fact(id) {
+ HasType(t) => t, NoFact => TUnknown, NumberFact(n) => TUnknown, ResultCall => TUnknown,
+ GenericCase => TUnknown, VectorCall => TUnknown, EmptyConstructor => TUnknown, OwningRecord => TUnknown
+}
+
+fn annotate(mut self:Compiler,id:usize,t:Type)->Unit = set_fact(id,HasType(t))

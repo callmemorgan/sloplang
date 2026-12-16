@@ -1,17 +1,4 @@
-// The checker restricts types to the prelude. Bytes, Token and Mark keep their names.
-fn c_type(t:Bytes)->Bytes = if t=="usize" then "size_t"
- else if t=="f64" then "double"
- else if t=="u8" then "uint8_t"
- else if t=="Bool" then "bool"
- else if t=="Unit" then "void"
- else if vector(t) then "SlopVec"
- else if vector_view(t) then "SlopView"
- else if t=="mut ByteVec" then "ByteVec *"
- else if t=="in Parser" then "const Parser *"
- else if t=="mut Parser" then "Parser *"
- else if t=="in Compiler" then "const Compiler *"
- else if t=="mut Compiler" then "Compiler *"
- else t
+fn c_type(t:Type)->Bytes = type_info(t).native
 
 fn decimal(mut self:Compiler,s:Bytes)->Unit = {
  // Leading zeroes would make C read a decimal as octal.
@@ -49,14 +36,14 @@ fn quoted_text(mut self:Compiler,s:Bytes)->Unit = {
 // before the final one, except reads and literals that cannot fail or
 // produce effects. Child nodes have unique ids within this function.
 fn needs_temp(in self:Compiler,id i:usize)->Bool = {
- let k=tag(id)
- let left=i==0 && (k=="add" || k=="sub" || k=="binary" || k=="compare")
- let arg=i+1<arity(id) && ((i>0 && (k=="call" || k=="slice")) || (i>1 && k=="method"))
- let bound=i==1 && k=="range_loop" && needs_steps(child(id,2))
- let t=tag(child(id,i))
- (left || arg || bound) && t!="variable" && t!="borrow_mut" &&
-  (t!="length" || vector(type_of(child(child(id,i),0)))) &&
-  t!="number" && t!="real" && t!="string" && t!="yes" && t!="no"
+ let k=node_kind(id)
+ let left=i==0 && (same_kind(k,KAdd) || same_kind(k,KSub) || same_kind(k,KBinary) || same_kind(k,KCompare))
+ let arg=i+1<arity(id) && ((i>0 && (same_kind(k,KCall) || same_kind(k,KSlice))) || (i>1 && same_kind(k,KMethod)))
+ let bound=i==1 && same_kind(k,KRangeLoop) && needs_steps(child(id,2))
+ let t=node_kind(child(id,i))
+ (left || arg || bound) && !same_kind(t,KVariable) && !same_kind(t,KBorrowMut) &&
+  (!same_kind(t,KLength) || owner(inferred_type(child(child(id,i),0)))) &&
+  !same_kind(t,KNumber) && !same_kind(t,KReal) && !same_kind(t,KString) && !same_kind(t,KYes) && !same_kind(t,KNo)
 }
 
 fn temp(mut self:Compiler,id:usize)->Unit = {
@@ -91,13 +78,13 @@ fn lower(mut self:Compiler,id:usize,declare_only:Bool)->Unit = {
 
 fn operand(mut self:Compiler,id i:usize)->Unit = {
  let n=child(id,i)
- let k=tag(n)
- let t=type_of(n)
- if i==0 && tag(id)=="method" && k=="field" then write("&") else ()
- if k=="NAME" || k=="CMP" || k=="type_apply" then {
+ let k=node_kind(n)
+ let t=inferred_type(n)
+ if i==0 && is_kind(id,KMethod) && !same_kind(k,KBorrowMut) && spelling(id,1)!="view" then write("&") else ()
+ if same_kind(k,KName) || same_kind(k,KCmp) || same_kind(k,KTypeApply) then {
   let spelling=text(n)
   write(spelling)
- } else if t=="" || t=="Unit" then write_stmt(n)
+ } else if same_type(t,TUnknown) || same_type(t,TUnit) then write_stmt(n)
  else if needs_temp(id,i) || needs_steps(n) then temp(n)
  else lower(n,false)
 }
@@ -113,16 +100,16 @@ fn render(mut self:Compiler,id:usize,fmt:Bytes)->Unit = {
    i=i+1
    let key=fmt[i..i+1]
    if key=="*" then {
-    let k=tag(id)
-    let first=if k=="block" then 0 else if k=="range_loop" then 3 else if k=="loop" then 2 else 1
+    let k=node_kind(id)
+    let first=if same_kind(k,KBlock) then 0 else if same_kind(k,KRangeLoop) then 3 else if same_kind(k,KLoop) then 2 else 1
     sequence(id,first,arity(id))
    } else if key=="?" then {
     // A scalar comparison already supplies the parentheses of an if or while.
     let test=child(id,0)
-    if tag(test)=="compare" && type_of(child(test,0))!="Bytes" && !needs_steps(test) then operand(id,0)
+    if is_kind(test,KCompare) && !same_type(inferred_type(child(test,0)),TBytes) && !needs_steps(test) then operand(id,0)
     else render(id,"($0)")
    } else if key=="T" then {
-    write_type(type_of(id))
+    write_type(inferred_type(id))
    } else if key=="i" then temp(id)
    else operand(id,widen(fmt[i])-48)
    start=i+1
@@ -132,67 +119,95 @@ fn render(mut self:Compiler,id:usize,fmt:Bytes)->Unit = {
  write(fmt[start..i])
 }
 
-fn operation(in self:Compiler,id:usize,k:Bytes)->Bytes = {
+fn operation(in self:Compiler,id:usize,k:NodeKind)->Bytes = {
  let op=text(child(id,1))
- if k=="binary" then
+ if same_kind(k,KBinary) then
   if op=="*" then "sl_mul($0, $2)" else if op=="/" then "sl_div($0, $2)" else "sl_rem($0, $2)"
- else if type_of(child(id,0))!="Bytes" then "($0$1$2)"
+ else if !same_type(inferred_type(child(id,0)),TBytes) then "($0$1$2)"
  else if op=="==" then "equal($0, $2)" else "!equal($0, $2)"
 }
 
-fn real_op(k:Bytes)->Bool = k=="add" || k=="sub" || k=="binary" || k=="minus"
+fn arithmetic_op(k:NodeKind)->Bool = same_kind(k,KAdd) || same_kind(k,KSub) || same_kind(k,KBinary) || same_kind(k,KMinus)
 
-fn real_expr(in self:Compiler,id:usize,k:Bytes)->Bytes =
- if k=="add" then "(($0)+($1))"
- else if k=="sub" then "(($0)-($1))"
- else if k=="minus" then "(-($0))"
+fn real_expr(in self:Compiler,id:usize,k:NodeKind)->Bytes =
+ if same_kind(k,KAdd) then "(($0)+($1))"
+ else if same_kind(k,KSub) then "(($0)-($1))"
+ else if same_kind(k,KMinus) then "(-($0))"
  else if spelling(id,1)=="*" then "(($0)*($2))"
  else "slop_real_div($0, $2)"
 
+fn emit_call(mut self:Compiler,id:usize)->Unit =
+ if spelling(id,0)=="move" then emit_move(id)
+ else if is_fact(child(id,0),VectorCall) then write("((SlopVec){0})")
+ else if is_fact(child(id,0),ResultCall) then emit_constructor(id)
+ else if is_fact(child(id,0),GenericCase) then emit_generic_case(id)
+ else if parallel_fold(spelling(id,0)) then emit_fold(id)
+ else if !compiler_mode() && integer_primitive(spelling(id,0)) then emit_integer_call(id)
+ else if number_of(child(id,0))!=0 && is_kind(number_of(child(id,0)),KCallback) then
+  render(id,"v_$0($*)")
+ else render(id,"sl_$0($*)")
+
+fn bad_emit(mut self:Compiler,id:usize)->Unit = error_at(id,"cannot emit expression")
+
 fn write_expr(mut self:Compiler,id:usize)->Unit = {
- let k=tag(id)
- if k=="number" || k=="string" then {
-  let literal=text(child(id,0))
-  if k=="number" then decimal(literal) else quoted_text(literal)
- } else if k=="real" then write_real(id)
- else if k=="call" && spelling(id,0)=="move" then render(id,if vector(type_of(id)) then "slop_vec_take(&$1)" else "slop_move_vec(&$1)")
- else if k=="borrow_mut" && (!compiler_mode() || vector(type_of(id))) then write_place(id)
- else if k=="method" then emit_method(id)
- else if k=="slot_index" then render(id,"SL_VEC_AT($T, $0, ($1))")
- else if k=="index" && (vector(type_of(child(id,0))) || vector_view(type_of(child(id,0)))) then emit_vector_read(id)
- else if k=="call" && type_of(child(id,0))=="vector_new" then write("((SlopVec){0})")
- else if k=="call" && type_of(child(id,0))=="result_case" then emit_constructor(id)
- else if (k=="call" || k=="variable") && type_of(child(id,0))=="generic_case" then emit_generic_case(id)
- else if k=="call" && parallel_fold(spelling(id,0)) then emit_fold(id)
- else if type_of(id)=="f64" && real_op(k) then render(id,real_expr(id,k))
- else {
-  let fmt=if k=="compare" || k=="binary" then operation(id,k)
-   else if k=="yes" then "true"
-   else if k=="no" then "false"
-   else if k=="variable" && type_of(child(id,0))=="constructor" then "sl_$0()"
-   else if k=="variable" && number_of(child(id,0))!=0 then "sl_$0"
-   else if k=="variable" || k=="borrow_mut" then "v_$0"
-   else if k=="length" || k=="field" || k=="project" then field_format(id,k=="project")
-   else if k=="index" then (if number_of(child(id,0))==1 then "SL_AT_PROVEN(v_$0, $1)" else "at(v_$0, $1)")
-   else if k=="slice" then "slice(v_$0, $1, $2)"
-   else if k=="call" && number_of(child(id,0))!=0 && tag(number_of(child(id,0)))=="callback" then "v_$0($*)"
-   else if k=="call" then "sl_$0($*)"
-   else if k=="branch" then "($0 ? $1 : $2)"
-   else if k=="negate" then "(!$0)"
-   else if k=="both" then "($0 && $1)"
-   else if k=="either" then "($0 || $1)"
-   else if k=="add" then (if proven_next(id) then "SL_NEXT_PROVEN($0, $1)" else "add($0, $1)")
-   else if k=="sub" then "sub($0, $1)"
-   else ""
-  if fmt=="" then error_at(id,"cannot emit expression") else render(id,fmt)
+ let k=node_kind(id)
+ if arithmetic_op(k) && !same_type(inferred_type(id),TUsize) then {
+  if same_type(inferred_type(id),TF64) then render(id,real_expr(id,k)) else emit_integer_op(id)
+ }
+ else match k {
+  KNumber => emit_integer_literal(id,false),
+  KReal => write_real(id),
+  KString => quoted_text(spelling(id,0)),
+  KYes => render(id,"true"),
+  KNo => render(id,"false"),
+  KVariable => if is_fact(child(id,0),GenericCase) then emit_generic_case(id)
+   else if is_fact(child(id,0),EmptyConstructor) then render(id,"sl_$0()")
+   else if number_of(child(id,0))!=0 then render(id,"sl_$0")
+   else render(id,"v_$0"),
+  KBorrowMut => if !compiler_mode() || vector(inferred_type(id)) then write_place(id)
+   else render(id,"v_$0"),
+  KIndex => if vector(inferred_type(child(id,0))) || vector_view(inferred_type(child(id,0))) then emit_vector_read(id)
+   else render(id,if number_of(child(id,0))==1 then "SL_AT_PROVEN(v_$0, $1)" else "at(v_$0, $1)"),
+  KSlice => render(id,"slice(v_$0, $1, $2)"),
+  KLength => render(id,field_format(id,false)),
+  KField => render(id,field_format(id,false)),
+  KProject => render(id,field_format(id,true)),
+  KSlotIndex => render(id,"SL_VEC_AT($T, $0, ($1))"),
+  KCall => emit_call(id),
+  KMethod => emit_method(id),
+  KBranch => render(id,"($0 ? $1 : $2)"),
+  KNegate => render(id,"(!$0)"),
+  KBoth => render(id,"($0 && $1)"),
+  KEither => render(id,"($0 || $1)"),
+  KAdd => render(id,if proven_next(id) then "SL_NEXT_PROVEN($0, $1)" else "add($0, $1)"),
+  KSub => render(id,"sub($0, $1)"),
+  KCompare => render(id,operation(id,k)),
+  KBinary => render(id,operation(id,k)),
+  // prepare_try handles ? and the arithmetic path above handles unary minus.
+  KName => bad_emit(id), KNumberToken => bad_emit(id), KRealToken => bad_emit(id),
+  KStringToken => bad_emit(id), KCmp => bad_emit(id), KOp => bad_emit(id), KStart => bad_emit(id),
+  KPublic => bad_emit(id), KPath => bad_emit(id), KUse => bad_emit(id), KFunction => bad_emit(id),
+  KParams => bad_emit(id), KValues => bad_emit(id), KBorrowed => bad_emit(id),
+  KShared => bad_emit(id), KExclusive => bad_emit(id), KExclusiveSlice => bad_emit(id),
+  KRecord => bad_emit(id), KFieldDecl => bad_emit(id), KTags => bad_emit(id),
+  KVariant => bad_emit(id), KCallback => bad_emit(id), KCallbackArgs => bad_emit(id),
+  KEffects => bad_emit(id), KGenerics => bad_emit(id), KGeneric => bad_emit(id),
+  KTypeApply => bad_emit(id), KWhere => bad_emit(id), KRequires => bad_emit(id),
+  KEnsures => bad_emit(id), KDecreases => bad_emit(id), KInvariant => bad_emit(id),
+  KBlock => bad_emit(id), KBind => bad_emit(id), KMutable => bad_emit(id),
+  KTypedBind => bad_emit(id), KTypedMutable => bad_emit(id), KAssign => bad_emit(id),
+  KStore => bad_emit(id), KReturn => bad_emit(id), KBreak => bad_emit(id),
+  KContinue => bad_emit(id), KScratch => bad_emit(id), KRangeLoop => bad_emit(id),
+  KLoop => bad_emit(id), KMatch => bad_emit(id), KArm => bad_emit(id), KLambda => bad_emit(id),
+  KUnit => bad_emit(id), KTry => bad_emit(id), KMinus => bad_emit(id), KInvalid => bad_emit(id)
  }
 }
 
 fn sequence(mut self:Compiler,id first stop:usize)->Unit = {
- let call=tag(id)=="call"
- let loop=tag(id)=="loop" || tag(id)=="range_loop"
+ let call=is_kind(id,KCall)
+ let loop=is_kind(id,KLoop) || is_kind(id,KRangeLoop)
  let base=local_count()
- if loop then push_local("","",false) else ()
+ if loop then bind_local("",TUnknown,false) else ()
  let receiver=call && uses_receiver(id)
  if receiver then write("v_self") else ()
  for i in first..stop {
@@ -211,57 +226,57 @@ fn sequence(mut self:Compiler,id first stop:usize)->Unit = {
 }
 
 fn write_stmt(mut self:Compiler,id:usize)->Unit = {
- let k=tag(id)
- if k=="assign" || k=="bind" || k=="mutable" then prepare(child(id,1))
- else if k=="branch" || k=="match" then prepare(child(id,0))
- else if k=="range_loop" then {
+ let k=node_kind(id)
+ if same_kind(k,KAssign) || is_binding(k) then prepare(initializer(id))
+ else if same_kind(k,KBranch) || same_kind(k,KMatch) then prepare(child(id,0))
+ else if same_kind(k,KRangeLoop) then {
   prepare_operand(id,1)
   prepare_operand(id,2)
  } else ()
- if k=="match" then emit_match(id,"Unit")
- else if k=="block" || k=="scratch" then emit_scoped_block(id)
- else if k=="branch" then render(id,"if $? {\n$1} else {\n$2}\n")
- else if k=="range_loop" || k=="loop" then emit_loop(id,k=="range_loop")
- else if k=="continue" || k=="break" then {
+ if same_kind(k,KMatch) then emit_match(id,TUnit)
+ else if same_kind(k,KBlock) || same_kind(k,KScratch) then emit_scoped_block(id)
+ else if same_kind(k,KBranch) then render(id,"if $? {\n$1} else {\n$2}\n")
+ else if same_kind(k,KRangeLoop) || same_kind(k,KLoop) then emit_loop(id,same_kind(k,KRangeLoop))
+ else if same_kind(k,KContinue) || same_kind(k,KBreak) then {
   drop_to(0,true)
-  render(number_of(id),if k=="continue" then "goto next_$i;\n" else "goto done_$i;\n")
+  render(number_of(id),if same_kind(k,KContinue) then "goto next_$i;\n" else "goto done_$i;\n")
  }
- else if k=="return" then {
-  let result=type_of(id)
+ else if same_kind(k,KReturn) then {
+  let result=inferred_type(id)
   write("{\n")
   function_body(child(id,0),result)
-  if result=="Unit" then {
+  if same_type(result,TUnit) then {
    drop_to(0,false)
    write("goto slop_exit;\n")
   } else ()
   write("}\n")
  }
- else if k=="assign" then render(id,"v_$0 = $1;\n")
- else if k=="store" then emit_store(id)
- else if k=="bind" || k=="mutable" then {
-  render(id,"$T v_$0 = $1;\n")
-  if owner(type_of(id)) then push_local(spelling(id,0),type_of(id),false) else ()
+ else if same_kind(k,KAssign) then render(id,"v_$0 = $1;\n")
+ else if same_kind(k,KStore) then emit_store(id)
+ else if is_binding(k) then {
+  render(id,if typed_binding(k) then "$T v_$0 = $2;\n" else "$T v_$0 = $1;\n")
+  if owner(inferred_type(id)) then bind_local(spelling(id,0),inferred_type(id),false) else ()
   if !compiler_mode() || hosted() then render(id,"(void)v_$0;\n") else ()
- } else if k=="try" || ((k=="call" || k=="method") && needs_steps(id)) then prepare(id)
- else if k=="call" || k=="method" then {
+ } else if same_kind(k,KTry) || ((same_kind(k,KCall) || same_kind(k,KMethod)) && needs_steps(id)) then prepare(id)
+ else if same_kind(k,KCall) || same_kind(k,KMethod) then {
   lower(id,false)
   write(";\n")
- } else if k=="unit" then () else error_at(id,"cannot emit statement")
+ } else if same_kind(k,KUnit) then () else error_at(id,"cannot emit statement")
 }
 
-fn function_body(mut self:Compiler,body:usize,result:Bytes)->Unit =
- if result=="Unit" then write_stmt(body)
+fn function_body(mut self:Compiler,body:usize,result:Type)->Unit =
+ if same_type(result,TUnit) then write_stmt(body)
  else {
   let base=local_count()
-  let block=tag(body)=="block"
+  let block=is_kind(body,KBlock)
   let last=if block then arity(body)-1 else 0
   if block then sequence(body,0,last) else ()
   let tail=if block then child(body,last) else body
-  if tag(tail)=="match" then {
+  if is_kind(tail,KMatch) then {
    prepare(child(tail,0))
    emit_match(tail,result)
   }
-  else if tag(tail)=="return" then write_stmt(tail)
+  else if is_kind(tail,KReturn) then write_stmt(tail)
   else {
    prepare(tail)
    if local_count()==0 then write("return ")
@@ -291,14 +306,15 @@ fn emit_variants(mut self:Compiler,id:usize)->Unit = {
 fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
  if !prototype then section(id) else ()
  let params=child(id,1)
- let result=text(child(id,2))
+ let result=type_at(child(id,2))
  let body=child(id,arity(id)-1)
  let count=arity(params)
  let mut cursor=""
  let compiler=compiler_mode()
  write(if compiler then "static " else "SL_LOCAL ")
  write_type(result)
- render(id,if count==0 then " sl_$0(void" else " sl_$0(")
+ render(id,if compiler || prototype || core_mode() then " sl_$0(" else " slop_body_$0(")
+ if count==0 then write("void") else ()
  let host=hosted()
  let uses=(!compiler || host) && !prototype
  for pass in 0..(if uses then 2 else 1) {
@@ -306,11 +322,11 @@ fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
   for i in 0..count {
    let g=child(params,i)
    let t=param_type(g)
-   let slot=!compiler && tag(g)=="exclusive"
+   let slot=!compiler && is_kind(g,KExclusive)
    if slot then need(owner(t) || shareable(t,type_id(t)),g,"mutable slot contains a shared resource") else ()
    for j in 0..arity(g)-1 {
     let arg=text(child(g,j))
-    if t=="mut Parser" && (!host || !cursor_helper(spelling(id,0))) then { cursor=arg } else ()
+    if same_type(t,TParserMut) && (!host || !cursor_helper(spelling(id,0))) then { cursor=arg } else ()
     if discard && slot then {
      write_type(t)
      write(" v_")
@@ -340,7 +356,7 @@ fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
    write(");\n")
   } else ()
   function_body(body,result)
-  if !compiler && result=="Unit" then {
+  if !compiler && same_type(result,TUnit) then {
    if has_return(body) then write("slop_exit: ;\n") else ()
    write_back(params)
   } else ()
@@ -358,9 +374,9 @@ fn functions(mut self:Compiler,prototype:Bool)->Unit = {
  let file=root()
  for i in 0..arity(file) {
   let id=child(file,i)
-  if tag(id)=="tags" then {
+  if is_kind(id,KTags) then {
    if prototype && compiler_mode() && i==0 then emit_variants(id) else ()
-  } else if tag(id)=="record" || tag(id)=="type_apply" || tag(id)=="callback" then ()
+  } else if is_kind(id,KRecord) || is_kind(id,KTypeApply) || is_kind(id,KCallback) then ()
   else if prototype && compiler_mode() && spelling(id,0)=="next_token" then ()
   else if !prototype && cached(id)!="" then {
    section(id)
@@ -378,10 +394,12 @@ fn emit_program(mut self:Compiler)->Unit = {
   if program_effect(root(),16) then write("#define SLOP_USE_CLOCK 1\n") else ()
  } else ()
  write("#ifndef _GNU_SOURCE\n#define _GNU_SOURCE\n#endif\n#ifndef _FILE_OFFSET_BITS\n#define _FILE_OFFSET_BITS 64\n#endif\n")
- write("#include \"runtime.h\"\n#include \"system.h\"\n")
+ write("#include \"runtime.h\"\n")
+ if !compiler then write("#include \"integers.h\"\n") else ()
+ write("#include \"system.h\"\n")
  if hosted() then write("static Token sl_next_token(Bytes, size_t);\n")
  else if compiler then {
-  if result_type("collect_templates")!="" then write("#define SLOP_TEMPLATE_TABLE 1\n") else ()
+  if !same_type(return_type("collect_templates"),TUnknown) then write("#define SLOP_TEMPLATE_TABLE 1\n") else ()
   write("static Token sl_next_token(Bytes, size_t);\n#include \"input.h\"\n#include \"parser_runtime.h\"\n#include \"compiler_runtime.h\"\n")
  } else ()
  write("#define SL_BYTES(s) ((Bytes){(const uint8_t *)(s), sizeof(s)-1})\n")
@@ -390,15 +408,18 @@ fn emit_program(mut self:Compiler)->Unit = {
  if hosted() then emit_state() else ()
  for i in 0..arity(file) {
   let d=child(file,i)
-  if tag(d)=="callback" then emit_callback(d) else ()
+  if is_kind(d,KCallback) then emit_callback(d) else ()
  }
  functions(true)
- if !compiler then emit_visitors(file) else ()
+ if !compiler then {
+  emit_guards(file)
+  emit_visitors(file)
+ } else ()
  functions(false)
  if compiler then write("#include \"compile_driver.c\"\n")
  else {
   let input=arg_count("main")==1
-  let unit=result_type("main")=="Unit"
+  let unit=same_type(return_type("main"),TUnit)
   if input then write("#include \"program_input.h\"\n") else ()
   if wasm_mode() && !program_effect(file,8) then write("int main(void) { slop_program_init(0,NULL); ")
   else write("int main(int argc, char **argv) { slop_program_init(argc,argv); ")

@@ -1,11 +1,11 @@
 // Index resolved declarations once, including specializations as soon as
 // they are appended. Preserve the first definition to diagnose duplicates.
 fn index_declaration(mut self:Compiler,d:usize)->Unit = {
- let k=tag(d)
- let value=k=="function"
- if value || k=="tags" || k=="record" || k=="callback" || k=="type_apply" then {
+ let k=node_kind(d)
+ let value=same_kind(k,KFunction)
+ if value || same_kind(k,KTags) || same_kind(k,KRecord) || same_kind(k,KCallback) || same_kind(k,KTypeApply) then {
   let table=if value then self.functions else self.types
-  let name=if k=="type_apply" then text(d) else spelling(d,0)
+  let name=if same_kind(k,KTypeApply) then text(d) else spelling(d,0)
   if !map_has(table,name) then map_put(table,name,d) else ()
  } else ()
 }
@@ -25,12 +25,17 @@ fn declaration_id(in self:Compiler,name:Bytes,types:Bool)->usize =
 
 // Each signature owns a contiguous run of parameter types. The index
 // stores positions plus one so zero always means an unknown name.
-fn declare(mut self:Compiler,name result:Bytes,receiver:Bool)->Unit = {
+// Only the source prelude arrives as text.
+fn declare(mut self:Compiler,name result:Bytes,receiver:Bool)->Unit =
+ declare_function(name,parse_type(result),receiver)
+fn parameter(mut self:Compiler,key:Bytes)->Unit = add_parameter(parse_type(key))
+
+fn declare_function(mut self:Compiler,name:Bytes,result:Type,receiver:Bool)->Unit = {
  self.signatures.push(Signature(name,result,self.parameters.len,0,receiver))
  map_put(self.signature_ids,name,self.signatures.len)
 }
 
-fn parameter(mut self:Compiler,ty:Bytes)->Unit = {
+fn add_parameter(mut self:Compiler,ty:Type)->Unit = {
  ensure(self.signatures.len>0,"no signature for parameter")
  let i=self.signatures.len-1
  let count=self.signatures[i].count
@@ -43,9 +48,9 @@ fn find_signature(in self:Compiler,name:Bytes)->usize = {
  if slot==0 then self.signatures.len else slot-1
 }
 
-fn result_type(in self:Compiler,name:Bytes)->Bytes = {
+fn return_type(in self:Compiler,name:Bytes)->Type = {
  let i=find_signature(name)
- if i<self.signatures.len then self.signatures[i].result else ""
+ if i<self.signatures.len then self.signatures[i].result else TUnknown
 }
 
 fn has_self(in self:Compiler,name:Bytes)->Bool = {
@@ -59,7 +64,7 @@ fn arg_count(in self:Compiler,name:Bytes)->usize = {
  self.signatures[i].count
 }
 
-fn arg_type(in self:Compiler,name:Bytes,i:usize)->Bytes = {
+fn argument_type(in self:Compiler,name:Bytes,i:usize)->Type = {
  let index=find_signature(name)
  ensure(index<self.signatures.len && i<self.signatures[index].count,"parameter index out of range")
  self.parameters[self.signatures[index].first+i]
@@ -72,7 +77,7 @@ fn local_name(in self:Compiler,i:usize)->Bytes = {
  self.locals[i].name
 }
 
-fn push_local(mut self:Compiler,name ty:Bytes,can_write:Bool)->Unit =
+fn bind_local(mut self:Compiler,name:Bytes,ty:Type,can_write:Bool)->Unit =
  self.locals.push(Binding(name,ty,can_write))
 
 fn rewind_locals(mut self:Compiler,count:usize)->Unit = {
@@ -87,9 +92,9 @@ fn find_local(in self:Compiler,name:Bytes)->usize = {
  i
 }
 
-fn local_type(in self:Compiler,name:Bytes)->Bytes = {
+fn binding_type(in self:Compiler,name:Bytes)->Type = {
  let i=find_local(name)
- if i>0 then self.locals[i-1].ty else ""
+ if i>0 then self.locals[i-1].ty else TUnknown
 }
 
 fn writable(in self:Compiler,name:Bytes)->Bool = {
@@ -120,7 +125,7 @@ fn add_binding(mut self:Compiler,file:usize,name:Bytes,types:Bool,decl:usize)->U
 
 // The leading digit keeps qualified names distinct from source identifiers.
 fn qualify(mut self:Compiler,n owner:usize)->Unit = {
- ensure(owner<self.modules.len && tag(n)=="NAME","invalid name qualification")
+ ensure(owner<self.modules.len && is_kind(n,KName),"invalid name qualification")
  let prefix=join_bytes(number_text(owner),"_")
  rename_node(n,join_bytes(prefix,original(n)))
 }

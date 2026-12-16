@@ -1,5 +1,7 @@
 // Read the index directly, without walking the checkout or launching Git.
 // Validate all records and extension lengths before emitting a single name.
+use std.tree.{EntryKind,decode_kind,kind_code,mode_kind,is_kind}
+
 pub type Index = {data:Bytes,rows:Words}
 type Repository = {index:Bytes,prefix:Bytes}
 
@@ -14,7 +16,7 @@ pub fn indexed_path(index:Index,i:usize)->Bytes !{state} = {
   bytes[word_get(index.rows,3*i)..word_get(index.rows,3*i+1)]
 }
 
-pub fn indexed_kind(index:Index,i:usize)->usize !{state} = word_get(index.rows,3*i+2)
+pub fn indexed_kind(index:Index,i:usize)->EntryKind !{state} = decode_kind(word_get(index.rows,3*i+2))
 
 fn child(dir name:Bytes)->Bytes = join_bytes(if dir=="/" then dir else join_bytes(dir,"/"),name)
 
@@ -28,9 +30,9 @@ fn snapshot(path:Bytes,size limit:usize)->Result[Bytes,Bytes] !{fs,alloc} = {
 }
 
 fn git_dir(marker root:Bytes,meta:Words)->Result[Bytes,Bytes] = {
-  let kind=word_get(meta,0)/4096%16
-  if kind==4 then { return Ok(marker) } else ()
-  if kind!=8 then { return Err("expected .git directory or regular file") } else ()
+  let kind=mode_kind(word_get(meta,0))
+  if is_kind(kind,Directory) then { return Ok(marker) } else ()
+  if !is_kind(kind,File) then { return Err("expected .git directory or regular file") } else ()
   // Submodules and additional worktrees use a file relative to its parent.
   let data=snapshot(marker,word_get(meta,1),65536)?
   let mut n=data.len
@@ -44,7 +46,7 @@ fn git_dir(marker root:Bytes,meta:Words)->Result[Bytes,Bytes] = {
 fn repository(path:Bytes)->Result[Repository,Bytes] = {
   let dir=real_path(path)
   let info=words(3)
-  if dir=="" || stat_path(dir,info)!=0 || word_get(info,0)/4096%16!=4 then {
+  if dir=="" || stat_path(dir,info)!=0 || !is_kind(mode_kind(word_get(info,0)),Directory) then {
     return Err("expected an existing directory")
   } else ()
   let mut n=dir.len
@@ -82,7 +84,7 @@ fn valid_path(path:Bytes,length:usize)->Bool !{} = {
   true
 }
 
-fn save(rows:Words,path prefix:Bytes,offset kind:usize,hidden:Bool)->Unit = {
+fn save(rows:Words,path prefix:Bytes,offset:usize,kind:EntryKind,hidden:Bool)->Unit = {
   if !starts_with(path,0,prefix) then { return () } else ()
   let relative=path[prefix.len..path.len]
   if !hidden && (starts_with(relative,0,".") || find_bytes(relative,0,"/.")!=relative.len) then {
@@ -90,14 +92,14 @@ fn save(rows:Words,path prefix:Bytes,offset kind:usize,hidden:Bool)->Unit = {
   } else ()
   word_push(rows,offset+prefix.len)
   word_push(rows,offset+path.len)
-  word_push(rows,kind)
+  word_push(rows,kind_code(kind))
 }
 
 // Version 4 removes a variable-length count of bytes from the preceding
 // path and appends a NUL-terminated suffix. Bound the subtraction before
 // shifting, and cap the expanded data independently of the input file.
 fn unpack_name(data:Bytes,at:usize,previous expanded:Buffer,rows:Words,
-               prefix:Bytes,kind length:usize,hidden:Bool)->Result[usize,Bytes] = {
+               prefix:Bytes,kind:EntryKind,length:usize,hidden:Bool)->Result[usize,Bytes] = {
   let mut i=at
   let mut remove=0
   while i<data.len decreases data.len-i {
@@ -141,8 +143,9 @@ fn decode(raw:Bytes,hash_width:usize,prefix:Bytes,hidden:Bool)->Result[Index,Byt
   for entry in 0..count {
     if fixed>data.len-i then { return Err("truncated Git entry") } else ()
     let mode=big32(data,i+24)/4096
-    let kind=if mode==8 then 1 else if mode==14 then 2 else if mode==10 then 3 else 0
-    if kind==0 then { return Err("unsupported Git entry mode") } else ()
+    // A Git link identifies a submodule directory, even if it is absent.
+    let kind=if mode==8 then File else if mode==14 then Directory else if mode==10 then Symlink else EntryError
+    if is_kind(kind,EntryError) then { return Err("unsupported Git entry mode") } else ()
     let flags=big16(data,i+fixed-2)
     let extra=if flags/16384%2==1 then 2 else 0
     if (extra!=0 && version==2) || fixed+extra>data.len-i then {
@@ -187,7 +190,7 @@ pub fn read_index(path:Bytes,hidden:Bool)->Result[Index,Bytes] !{fs,alloc,state}
   let code=stat_path(repo.index,meta)
   if code==2 then { return Ok(Index("",words(0))) } else ()
   if code!=0 then { return Err(error_text(code)) } else ()
-  if word_get(meta,0)/4096%16!=8 then { return Err("expected a regular Git index") } else ()
+  if !is_kind(mode_kind(word_get(meta,0)),File) then { return Err("expected a regular Git index") } else ()
   let data=snapshot(repo.index,word_get(meta,1),index_limit())?
   if data.len<12 || !starts_with(data,0,"DIRC") then { return Err("invalid Git index header") } else ()
   let version=big32(data,4)

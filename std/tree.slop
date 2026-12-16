@@ -1,0 +1,106 @@
+// The runtime accepts the same flags for snapshots and worker callbacks.
+// Set each bit at most once, even when two filters need the same option.
+pub type TreeOptions = {flags:usize}
+// UseIgnore reads .ignore and repository rules. UseFdIgnore and UseRgIgnore
+// add their own rule files. FollowRoot and FollowLinks are independent.
+pub type TreeOption =
+  SkipHidden | UseIgnore | Metadata | ReadFiles | UseFdIgnore | SortPaths |
+  UseRgIgnore | FollowRoot | SkipVcs | FollowLinks | SkipHiddenDirs |
+  IgnoreDirsOnly | TargetMode | KeepDangling | InheritIgnore | OneFileSystem |
+  MaxDepth(usize)
+
+fn set_bit(flags bit:usize)->usize !{} =
+  if flags/bit%2==0 then flags+bit else flags
+
+// The root has depth zero. Limits above 65534 are left to the caller,
+// since depth + 1 must fit the high 16 bits on a 32-bit host.
+fn depth_flags(flags depth:usize)->usize !{} =
+  flags%65536 + (if depth<65535 then (depth+1)*65536 else 0)
+
+fn flags_with(bits:usize,option:TreeOption)->usize !{} = match option {
+  SkipHidden => set_bit(bits,1),
+  UseIgnore => set_bit(bits,2),
+  Metadata => set_bit(bits,4),
+  ReadFiles => set_bit(bits,8),
+  UseFdIgnore => set_bit(bits,16),
+  SortPaths => set_bit(bits,32),
+  UseRgIgnore => set_bit(bits,64),
+  FollowRoot => set_bit(bits,128),
+  SkipVcs => set_bit(bits,256),
+  FollowLinks => set_bit(bits,512),
+  SkipHiddenDirs => set_bit(bits,1024),
+  IgnoreDirsOnly => set_bit(bits,2048),
+  TargetMode => set_bit(bits,4096),
+  KeepDangling => set_bit(bits,8192),
+  InheritIgnore => set_bit(bits,16384),
+  OneFileSystem => set_bit(bits,32768),
+  MaxDepth(n) => depth_flags(bits,n)
+}
+
+pub fn tree_options()->TreeOptions !{} = TreeOptions(0)
+
+pub fn enable(mut options:TreeOptions,option:TreeOption)->Unit !{state} = {
+  options=TreeOptions(flags_with(options.flags,option))
+}
+
+// Extra ignore policy has its own word in scan_tree_rules.
+pub type IgnorePolicy = {skip_dot:Bool,skip_exclude:Bool,allow_outside_git:Bool,fold_case:Bool}
+
+pub fn ignore_flags(policy:IgnorePolicy)->usize !{} =
+  (if policy.skip_dot then 1 else 0) + (if policy.skip_exclude then 2 else 0) +
+  (if policy.allow_outside_git then 4 else 0) + (if policy.fold_case then 8 else 0)
+
+pub fn snapshot(path:Bytes,options:TreeOptions,jobs:usize)->PathTree !{fs,alloc,parallel} =
+  scan_tree(path,options.flags,jobs)
+
+// Apply one option to a single operand. Always stop at the root, even
+// when following a directory link or testing whether a directory is empty.
+pub fn inspect_root(path:Bytes,option:TreeOption)->PathTree !{fs,alloc,parallel} =
+  scan_tree(path,depth_flags(flags_with(0,option),0),1)
+
+// Keep "/" intact. A trailing slash on a link may affect how it is followed.
+pub fn trim_slashes(path:Bytes)->Bytes !{} = {
+  let mut end=path.len
+  while end>1 && path[end-1]==47 decreases end { end=end-1 }
+  path[0..end]
+}
+
+pub type EntryKind = EntryError | File | Directory | Symlink | Other
+
+// Predicates and compact saved listings use the runtime's integer codes.
+pub fn decode_kind(code:usize)->EntryKind !{} =
+  if code==1 then File else if code==2 then Directory else if code==3 then Symlink
+  else if code==4 then Other else EntryError
+
+pub fn kind_code(kind:EntryKind)->usize !{} = match kind {
+  EntryError => 0, File => 1, Directory => 2, Symlink => 3, Other => 4
+}
+
+pub fn is_kind(kind wanted:EntryKind)->Bool !{} = kind_code(kind)==kind_code(wanted)
+
+pub fn entry_kind(tree:PathTree,index:usize)->EntryKind !{state} =
+  decode_kind(tree_kind(tree,index))
+
+// A single-kind test only needs to compare the runtime code.
+pub fn tree_is(tree:PathTree,index:usize,wanted:EntryKind)->Bool !{state} =
+  tree_kind(tree,index)==kind_code(wanted)
+
+fn mode_tag(mode:usize)->usize !{} = mode/4096%16
+
+// stat_path and tree_mode report POSIX modes. TargetMode can reveal a
+// symlink's target type while the entry keeps its own kind and size.
+pub fn mode_kind(mode:usize)->EntryKind !{} = {
+  let tag=mode_tag(mode)
+  if tag==8 then File else if tag==4 then Directory else if tag==10 then Symlink
+  else if tag==0 then EntryError else Other
+}
+
+// Metadata distinguishes the special files that share the Other entry kind.
+pub type SpecialFile = Fifo | Socket | BlockDevice | CharacterDevice
+
+pub fn is_special(mode:usize,wanted:SpecialFile)->Bool !{} = match wanted {
+  Fifo => mode_tag(mode)==1,
+  Socket => mode_tag(mode)==12,
+  BlockDevice => mode_tag(mode)==6,
+  CharacterDevice => mode_tag(mode)==2
+}

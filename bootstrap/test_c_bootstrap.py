@@ -10,6 +10,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 SNAPSHOT = "bootstrap/snapshot/slopc.c"
+CORE = "bootstrap/core.h"
 MANIFEST = "bootstrap/snapshot/manifest.sha256"
 
 
@@ -29,7 +30,7 @@ class NativeBootstrapTests(unittest.TestCase):
         tools = scratch / "bin"
         tools.mkdir()
         for name in ("make", "sh", "cc", "as", "ld", "cat", "cmp", "cp", "echo", "mkdir",
-                     "mv", "printf", "rm", "test", "sha256sum", "shasum"):
+                     "mktemp", "mv", "printf", "rm", "test", "sha256sum", "shasum"):
             if path := shutil.which(name):
                 (tools / name).symlink_to(Path(path).absolute())
         self.env = {"PATH": str(tools), "LC_ALL": "C", "CFLAGS": "-O0"}
@@ -44,6 +45,9 @@ class NativeBootstrapTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, log)
             self.assertIn(error, result.stderr, log)
 
+    def pinned(self):
+        return {path: (self.work / path).read_bytes() for path in (SNAPSHOT, CORE, MANIFEST)}
+
     def test_cold_check_and_independent_seed_verification(self):
         self.assertFalse((self.work / "bootstrap/legacy").exists())
         self.make("check")
@@ -51,7 +55,9 @@ class NativeBootstrapTests(unittest.TestCase):
                          (self.build / "stage3.c").read_bytes())
         self.assertEqual((self.build / "outline.out").read_bytes(), b"add\t0\n")
         shutil.rmtree(self.build)
-        self.make("verify-seed")
+        self.make("verify-seed", "SLOPC=/no-installed-compiler")
+        for path, generated in ((SNAPSHOT, "verified-seed.c"), (CORE, "verified-core.h")):
+            self.assertEqual((self.work / path).read_bytes(), (self.build / generated).read_bytes())
 
     def test_damaged_inputs_fail_before_compiling_or_running_the_seed(self):
         self.build.mkdir()
@@ -59,7 +65,7 @@ class NativeBootstrapTests(unittest.TestCase):
         seed = self.build / "seed"
         seed.write_text("#!/bin/sh\n: > build/invoked\nexit 1\n")
         seed.chmod(0o755)
-        for name in (SNAPSHOT, "bootstrap/runtime.h"):
+        for name in (SNAPSHOT, CORE, "bootstrap/runtime.h"):
             with self.subTest(name=name):
                 path = self.work / name
                 content = path.read_bytes()
@@ -71,9 +77,9 @@ class NativeBootstrapTests(unittest.TestCase):
                 finally:
                     path.write_bytes(content)
 
-    def test_recreate_both_pinned_files_from_compatible_sources(self):
+    def test_recreate_pinned_files_from_compatible_sources(self):
         self.make("build/seed")
-        expected = {name: (self.work / name).read_bytes() for name in (SNAPSHOT, MANIFEST)}
+        expected = self.pinned()
         shutil.rmtree(self.work / "bootstrap/snapshot")
         # Only this route builds an intermediate with the old C interface.
         shutil.copytree(ROOT / "bootstrap/legacy", self.work / "bootstrap/legacy")
@@ -82,32 +88,96 @@ class NativeBootstrapTests(unittest.TestCase):
         self.assertNotIn(b"type CompilerState", (self.build / "previous.slop").read_bytes())
         shutil.rmtree(self.work / "bootstrap/legacy")
         (self.build / "seed").unlink()
+        # The intermediate cannot emit --core. Its successor needs a working
+        # header to start, but must reproduce the original bytes from Slop.
+        (self.work / CORE).write_bytes(expected[CORE] + b"/* older header */\n")
         self.make("refresh-seed", "SLOPC=build/previous")
-        for path, data in expected.items():
-            self.assertEqual((self.work / path).read_bytes(), data)
+        self.assertEqual(self.pinned(), expected)
         self.make("verify-seed")
 
-        # Even an interrupted digest calculation must leave both files intact.
+    def test_live_core_edits_require_refresh_and_the_new_header_must_compile(self):
+        expected = self.pinned()
+        source = self.work / "std/core.slop"
+        core = source.read_bytes()
+        source.write_bytes(core.replace(b"empty decimal number", b"missing digits"))
+        self.make("verify-seed", error="bootstrap/core.h is out of date")
+        self.assertEqual(self.pinned(), expected)
+        self.make("refresh-seed", "SLOPC=build/seed")
+        updated = self.pinned()
+        self.assertEqual(updated[SNAPSHOT], expected[SNAPSHOT])
+        self.assertIn(b"missing digits", updated[CORE])
+        self.assertNotEqual(updated[MANIFEST], expected[MANIFEST])
+        self.make("verify-seed")
+
+        # Reject both a bad Slop program and valid Slop that breaks C callers
+        # of ascii_eq in byte_search.h. Neither may replace the working seed.
+        for old, new, error in (
+            (b"core_require(s.len!=0,", b"core_require(s.len,", "type mismatch"),
+            (b"ascii_eq(a b:Bytes)", b"ascii_eq(a b:Bytes,extra:Bool)", "sl_ascii_eq"),
+        ):
+            with self.subTest(error=error):
+                source.write_bytes(core.replace(old, new))
+                self.make("refresh-seed", "SLOPC=build/seed", error=error)
+                self.assertEqual(self.pinned(), updated)
+
+    def test_refresh_requires_agreement_on_the_header_itself(self):
+        self.make("build/seed")
+        expected = self.pinned()
+
+        def insert_first_line(path, function, statement):
+            path = self.work / path
+            source = path.read_text()
+            start = source.index("\n", source.index("fn " + function + "(")) + 1
+            path.write_text(source[:start] + statement + "\n" + source[start:])
+
+        # Both live compilers emit the same slopc.c. Only the second uses
+        # the changed join_bytes to write the comment at the top of core.h.
+        insert_first_line("compiler/host_core.slop", "emit_core",
+                          r' write(join_bytes("// marker", "\n"))')
+        insert_first_line("std/core.slop", "join_bytes",
+                          r' if a=="// marker" then { return "// changed\n" } else ()')
+        self.make("refresh-seed", "SLOPC=build/seed", error="live compilers disagree on bootstrap/core.h")
+        self.assertEqual(self.pinned(), expected)
+
+    def test_failed_manifest_install_or_digest_preserves_all_outputs(self):
+        self.make("build/seed")
+        expected = self.pinned()
         with (self.work / "compiler/compile.slop").open("a") as stream:
             stream.write("\nfn edited()->usize = 7\n")
+        source = self.work / "std/core.slop"
+        source.write_bytes(source.read_bytes().replace(b"empty decimal number", b"missing digits"))
         tools = Path(self.env["PATH"])
+        # Fail the last rename after both generated files have changed.
+        move = tools / "mv"
+        move.rename(tools / "real-mv")
+        move.write_text(f"""#!/bin/sh
+for destination do :; done
+if [ "$destination" = "{MANIFEST}" ]; then
+    echo 'manifest install failed' >&2
+    exit 1
+fi
+exec real-mv "$@"
+""")
+        move.chmod(0o755)
+        self.make("refresh-seed", "SLOPC=build/seed", error="manifest install failed")
+        self.assertEqual(self.pinned(), expected)
+        self.assertFalse(list((self.work / "bootstrap").glob(".refresh.*")))
+
         for name in ("shasum", "sha256sum"):
             (tools / name).unlink(missing_ok=True)
-        self.make("refresh-seed", "SLOPC=build/previous", error="shasum")
-        for path, data in expected.items():
-            self.assertEqual((self.work / path).read_bytes(), data)
+        self.make("refresh-seed", "SLOPC=build/seed", error="shasum")
+        self.assertEqual(self.pinned(), expected)
 
     def test_bootstrap_accepts_live_edits_that_verify_seed_rejects(self):
         source = self.work / "compiler/compile.slop"
         helper = b"\nfn bootstrap_probe()->usize = 1\n"
         source.write_bytes(source.read_bytes() + helper)
-        pinned = {path: (self.work / path).read_bytes() for path in (SNAPSHOT, MANIFEST)}
+        pinned = self.pinned()
         self.make("bootstrap")
         installed = self.build / "slopc"
         original = installed.read_bytes()
         self.make("verify-seed", error="bootstrap snapshot is out of date")
-        for path, content in pinned.items():
-            self.assertEqual((self.work / path).read_bytes(), content)
+        self.assertEqual(self.pinned(), pinned)
 
         # A compiler source error after checksum validation must leave slopc usable.
         source.write_bytes(source.read_bytes() + helper)

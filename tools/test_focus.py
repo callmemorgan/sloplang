@@ -142,12 +142,41 @@ fn main()->Unit = print_num(bump(1))
 """)
         self.assertEqual(program.context("bump"),
                          "fn plus(self y:usize)->usize\nfn bump(self:usize)->usize = plus(1)+plus(2)\n")
-        self.assertIn("print_num(usize)->Unit", program.context("main"))
+        self.assertIn("print_num(integer)->Unit", program.context("main"))
         self.assertNotIn("helper", program.context("main"))
         program.check("bump", "plus(4)")
         program.check("bump", "helper(self)")
         with self.assertRaisesRegex(ValueError, "type mismatch"):
             program.check("bump", 'plus("x")')
+
+    def test_typed_local_mentions_an_otherwise_invisible_type(self):
+        program = self.program("""type Row = {position:usize}
+type Choice[T] = Missing | Present(T)
+type Hidden = Vacant
+fn main()->Unit = {
+  let mut Vacant:i16 = -10
+  let r:Choice[Row] = Missing
+  write_num(u32(8))
+  print_num(Vacant)
+}
+""")
+        context = program.context("main")
+        self.assertIn("type Row =", context)
+        self.assertIn("type Choice[T]", context)
+        self.assertNotIn("type Hidden =", context)
+        self.assertIn("u32(integer)->u32", context)
+        self.assertIn("write_num(integer)->Unit", context)
+        program.check("main", program.body("main"))
+
+    def test_standard_library_edits_use_the_core_prelude(self):
+        program = Program.load(ROOT / "std/core.slop")
+        self.assertIn("core_require(Bool,Bytes)->Unit", program.context("parse_num"))
+        self.assertEqual(program.check("number_text", program.body("number_text")),
+                         (ROOT / "bootstrap/core.h").read_bytes())
+        # Paths with the same basename do not select the private prelude.
+        other = self.file.with_name("core.slop")
+        other.write_text("fn main()->Unit = ()")
+        self.assertNotIn("core_require", Program.load(other).signatures)
 
     def test_bytes_grouping_and_comments(self):
         program = self.program('// 🐉\r\nfn main()->usize // =\r\n= ((2+3)) // comment\r\n')

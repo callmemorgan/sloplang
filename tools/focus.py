@@ -8,12 +8,13 @@ from pathlib import Path
 import re
 import sys
 
-from bootstrap.sources import BUILTINS, HOST, HOST_RECEIVERS, compiler_source
+from bootstrap.sources import BUILTINS, CORE, HOST, HOST_RECEIVERS, compiler_source
 from tools.diagnostics import Diagnostic, edit_error, locate, native
 
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_COMPILER = ROOT / "build/slopc"
+INTEGER_TYPES = ("usize", "isize", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64")
 PARALLEL_FOLDS = {
     "sum_chunks": ("Bytes,u8,usize", "fn(T,Bytes,usize)->usize", "usize"),
     "probe_files": ("Bytes,usize,usize", "fn(T,Bytes,usize)->Bool,fn(T,Bytes,Bytes)->usize", "usize"),
@@ -190,7 +191,7 @@ def scoped_nodes(fn, data):
             stack.append((child, bound))
             if child.kind == "params":
                 names = (n for group in child.children for n in group.children[:-1])
-            elif child.kind in ("bind", "mutable"):
+            elif child.kind in ("bind", "mutable", "typed_bind", "typed_mutable"):
                 names = child.children[:1]
             elif node.kind == "range_loop" and i == 2:
                 names = node.children[:1]
@@ -261,6 +262,9 @@ class Program:
                 self.root = self.root_path.resolve(strict=True)
                 self.entry_path = module_path(self.root, entry)
                 self.data = source(self.entry_path)
+                if self.entry_path == ROOT / "std/core.slop":
+                    self.flags = ["--core"]
+                    self.abi = CORE
             except (OSError, RuntimeError, ValueError):
                 native(compiler, b"", *self.flags)
                 raise
@@ -311,8 +315,8 @@ class Program:
             "Vec": "Vec[T]()->Vec[T] // owned, initially empty",
             "move": "move(Vec[T])->Vec[T] // transfers ownership",
         }
-        if file is not None:
-            self.signatures["move"] += "\nmove(ByteVec)->ByteVec // transfers ownership"
+        if file is not None and self.abi is not CORE:
+            self.signatures["move"] += "\nmove(ByteVec)->ByteVec // also accepts an owning record"
             for name, (inputs, callback, result) in PARALLEL_FOLDS.items():
                 self.signatures[name] = f"{name}({inputs},T,{callback})->{result}"
                 trailing = ("accept", "visit") if name in ("walk_files", "probe_files") else ("visit",)
@@ -320,6 +324,12 @@ class Program:
         for n, (args, result) in self.abi.items():
             receiver = "self:" if n in HOST_RECEIVERS else ""
             self.signatures[n] = f"{n}({receiver}{','.join(args)})->{result}"
+        if file is not None:
+            for name in INTEGER_TYPES:
+                self.signatures[name] = f"{name}(integer)->{name} // checked conversion"
+            for name in ("print_num", "write_num"):
+                if name in self.abi:
+                    self.signatures[name] = f"{name}(integer)->Unit"
         for node in self.declarations:
             if node.kind == "function":
                 name = node.children[0].text(self.data)
@@ -399,7 +409,9 @@ class Program:
         fn = self.function(name)
         type_params = fn.type_parameters(self.data)
         for item, bound in scoped_nodes(fn, self.data):
-            if item.kind == "call":
+            if item.kind in ("typed_bind", "typed_mutable"):
+                types.update(referenced_types(item.children[1:2], self.data, type_params))
+            elif item.kind == "call":
                 target = item.children[0]
                 if target.kind == "type_apply":
                     types.update(referenced_types(target.children[1:], self.data, type_params))
@@ -445,8 +457,8 @@ class Program:
                     for name in group.children[:-1]}
         fields = set()
         for item, _ in scoped_nodes(fn, self.data):
-            if item.kind == "bind":
-                name, value = item.children
+            if item.kind in ("bind", "typed_bind"):
+                name, value = item.children[0], item.children[-1]
                 if value.kind == "call" and value.children[0].text(self.data) == "baseline":
                     contexts.add(name.text(self.data))
             elif item.kind == "field":

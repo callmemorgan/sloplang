@@ -22,12 +22,15 @@ typedef struct { const char *kind; size_t end; } Token;
 // Set before starting workers, cleared after joining the last one. A fatal
 // error must never run global cleanup while another thread is using the data.
 static bool slop_workers_active;
+// The compiler and archived seeds run their own drivers. User programs
+// select their diagnostic prefix once, before starting any workers.
+static const char *slop_failure_prefix = "bootstrap failure: ";
 
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((cold, noinline))
 #endif
 static _Noreturn void slop_fail_check(const char *reason) {
-    fprintf(stderr, "bootstrap failure: %s\n", reason);
+    fprintf(stderr, "%s%s\n", slop_failure_prefix, reason);
     if (slop_workers_active) _Exit(2);
     exit(2);
 }

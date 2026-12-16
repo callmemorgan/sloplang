@@ -189,7 +189,7 @@ fn main()->Unit = {
             "fn main()->usize = 0\nfn main()->usize = 1",
             "fn main()->usize = 0\nfn mul(x:usize)->usize = x",
             "fn main()->usize = true",
-            "fn main()->usize = 4294967296",
+            "fn main()->usize = 18446744073709551616",
             "fn main()->Unit = print_num(widen(256))",
             "fn main()->usize = if 1 then 2 else 3",
             "fn main()->usize = if true then 1 else false",
@@ -502,13 +502,14 @@ int main(int argc, char **argv) {
     switch (argv[1][0]) {
         case 'r': (void)sl_tag(&c,0); break;
         case 'n': sl_note_number(&c,0,4); break;
-        case 't': sl_note(&c,0,SL_BYTES("")); break;
+        case 't': sl_annotate(&c,0,sl_TBool()); break;
+        case 'f': (void)sl_node_fact(&c,0); break;
         case 'w': sl_set_receiver(&c,0,false); break;
     }
     return 0;
 }
 """, probe)
-        for action in ("read", "number", "type", "write"):
+        for action in ("read", "number", "type", "fact", "write"):
             with self.subTest(action=action):
                 result = subprocess.run([probe, action], cwd=self.work, env=self.env,
                                         capture_output=True, timeout=5)
@@ -542,13 +543,34 @@ int main(int argc, char **argv) {
     def test_primitive_signatures(self):
         from bootstrap.compiler import bridge_source
         from bootstrap.seed import TYPES
-        from bootstrap.sources import (BUILTINS, COMPILER, CURSOR, HOST, HOST_RECEIVERS,
+        from bootstrap.sources import (BUILTINS, COMPILER, CORE, CURSOR, HOST, HOST_RECEIVERS,
                                        RECEIVERS, SYSTEM)
         from tools.focus import declarations
 
         expected = BUILTINS | CURSOR | COMPILER
+        # The archived host accepts type names as bytes. The live Slop
+        # tables carry resolved types and distinguish them from node roles.
+        replaced = {"type_arg", "assign_type", "note", "type_of", "result_type",
+                    "arg_type", "local_type", "push_local"}
+        typed = {
+            "type_argument": (["in Compiler", "usize", "usize"], "Type"),
+            "set_type_arg": (["mut Compiler", "usize", "usize", "Type"], "Unit"),
+            "annotate": (["mut Compiler", "usize", "Type"], "Unit"),
+            "inferred_type": (["in Compiler", "usize"], "Type"),
+            "return_type": (["in Compiler", "Bytes"], "Type"),
+            "argument_type": (["in Compiler", "Bytes", "usize"], "Type"),
+            "binding_type": (["in Compiler", "Bytes"], "Type"),
+            "bind_local": (["mut Compiler", "Bytes", "Type", "Bool"], "Unit"),
+            "node_kind": (["in Compiler", "usize"], "NodeKind"),
+            "node_fact": (["in Compiler", "usize"], "NodeFact"),
+            "set_fact": (["mut Compiler", "usize", "NodeFact"], "Unit"),
+            "declare_function": (["mut Compiler", "Bytes", "Type", "Bool"], "Unit"),
+            "add_parameter": (["mut Compiler", "Type"], "Unit"),
+        }
+        self.assertTrue(replaced <= COMPILER.keys())
+        live = {k: v for k, v in expected.items() if k not in replaced} | HOST | typed
         for source, routine in ((bridge_source().encode(), "prelude"), (self.source, "prelude"),
-                                (self.source, "host_services")):
+                                (self.source, "host_services"), (self.source, "core_services")):
             tree = declarations(self.slopc, source)
             prelude = next(fn for fn in tree if fn.children[0].text(source) == routine)
             stack = [prelude]
@@ -565,12 +587,16 @@ int main(int argc, char **argv) {
                         found[name] = (args.removeprefix("self ").split(",") if args else [], result)
             # The pinned bridge predates the system library. It only has to
             # understand the primitives used by the compiler sources.
-            if routine == "host_services":
+            if routine == "core_services":
+                self.assertEqual(found, CORE)
+                self.assertFalse(receivers)
+            elif routine == "host_services":
                 self.assertEqual(found, HOST)
                 self.assertEqual(receivers, HOST_RECEIVERS.intersection(HOST))
                 slop_names = {item.children[0].text(source) for item in tree if item.kind == "function"}
                 self.assertFalse(slop_names.intersection(HOST))
-                self.assertFalse((set(COMPILER) | set(CURSOR)) - slop_names)
+                self.assertFalse(slop_names.intersection(replaced))
+                self.assertFalse((COMPILER.keys() - replaced | CURSOR.keys() | typed.keys()) - slop_names)
             else:
                 surface = expected if source == self.source else {k: v for k, v in expected.items() if k not in SYSTEM}
                 self.assertEqual(found, surface)
@@ -579,8 +605,8 @@ int main(int argc, char **argv) {
         # Check exact C function types, including constness. Ordinary calls
         # could silently convert a Bool to a usize, for instance.
         assertions = []
-        c_types = TYPES | {"SourceRead": "ty_SourceRead"}
-        for name, (params, result) in (expected | HOST).items():
+        c_types = TYPES | {t: "ty_" + t for t in ("SourceRead", "NodeKind", "NodeFact", "Type")}
+        for name, (params, result) in live.items():
             args = ", ".join(c_types[t] for t in params) or "void"
             assertions.append(f'_Static_assert(_Generic(&sl_{name}, {c_types[result]} (*)({args}): 1, '
                               f'default: 0), "{name}");')

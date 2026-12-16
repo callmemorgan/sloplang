@@ -4,6 +4,32 @@ For the separate comparison of five command-line tools, see [Blood coverage and 
 
 The [independent Python compiler](python/slopc.py) is frozen at `f9d9ee0` for the shared subset. The native compiler has since added `Vec[T]` and moved its [compiler tables](../compiler/host_state.slop) into Slop. [The convergence test](test_baseline.py) uses Python to compile the compatible sources, then checks that this intermediate Slop compiler emits the same C for the full source as the native build. Whole-source counts exclude the [generated C snapshot](../bootstrap/snapshot/) and the historical v4 bridge.
 
+## After the compiler adopted typed syntax and types
+
+**Whole-source size still favors Python.** In the closer comparison at `f9d9ee0`, Slop used 1.55–1.65 times as many source tokens as Python across six BPE encodings. Python has stayed frozen since then. The live Slop compiler also handles owned fields, integer widths, local annotations and recursion guards.
+
+| Source · `o200k_base` | `f9d9ee0` | `5ceb5c2` | Typed compiler |
+| --- | ---: | ---: | ---: |
+| Slop compiler | 37,537 | 54,426 | 67,908 |
+| Frozen Python compiler | 24,145 | 24,145 | 24,145 |
+| Handwritten native C support | 63,077 | 48,532 | 50,142 |
+| [Built-in Slop library](../std/core.slop) | — | — | 677 |
+
+The portable library replaces seven routines previously counted in C. Count its Slop source once and exclude the generated header. The native support row includes shared runtime headers and program services. Its size does not tell us how much code any one executable uses.
+
+**Language-only comparisons.** On `o200k_base`, using `for` and `self` together took [eight loop-heavy programs](features.py) from 982 to 880 tokens. [Generics](generics.py) took a four-type helper from 302 to 164. These controls isolate specific features.
+
+**Editing costs.** [Focus](../tools/focus.py) saved 77.4–78.6% across six tokenizers when each of 488 compiler functions returned its original body unchanged. On `o200k_base`, the combined input and output totaled 248,665 focused tokens and 1,103,755 whole-file tokens. These measurements exclude prompts, model calls, reasoning and retries. A separate [edit check](../tools/recheck.py) compared inert changes to each of the 488 compiler functions and 52 app entry functions against clean builds. Every generated C file matched. Each compiler edit rechecked one function and reused 487. These are tooling controls. Source lengths alone cannot tell us how well a model performs.
+
+After [installing the optional tokenizers](#how-to-reproduce), run these commands from the repository root.
+
+```sh
+python3 -m benchmarks.tokens --extended --against f9d9ee0
+python3 -m benchmarks.tokens --extended --against 5ceb5c2
+python3 -m benchmarks.edits --extended --check
+python3 -m tools.recheck --benchmark
+```
+
 ## At the 95% compiler milestone
 
 - **Whole source.** Since `35d22dd`, the Slop compiler grew from 39,704 to 54,426 tokens on `o200k_base`, while native C support including the shared runtime dropped from 64,383 to 48,532. Combined source fell from 104,087 to 102,958 tokens and shrank on five of six BPE encodings. StarCoder went up 9 tokens to 123,278. The counts exclude generated C, the archived host and tests.
@@ -29,7 +55,7 @@ Run `python3 -m benchmarks.generics --check --extended --json` to compare [one g
 | Add `u8` | 220 | 129 |
 | Add `Bool` | 302 | 164 |
 
-These are source tokens on `o200k_base`. Across six BPE tokenizers, generics cost 3–7 extra tokens with one type. By two types, the generic version is shorter in all six. With four types, savings range from 42.9% to 45.7%. All 16 stripped executables measured 14,536 bytes with `cc -O2 -s` on one Linux x86-64 setup. Equal file sizes for these tiny programs do not imply identical machine code, zero cost for all generics or a speedup.
+These are source tokens on `o200k_base`. Across six BPE tokenizers, generics cost 3–7 extra tokens with one type. By two types, the generic version is shorter in all six. With four types, savings range from 42.9% to 45.7%. At the original generics checkpoint, all 16 stripped executables measured 14,536 bytes with `cc -O2 -s` on one Linux x86-64 setup. On the typed build, all eight Slop-built variants measured 14,544 bytes on this machine. The Python-built variants measured 14,544 bytes for one through three types and 18,640 bytes for four. Equal file sizes for these tiny programs do not imply identical machine code, zero cost for all generics or a speedup.
 
 ## With generics in the compiler
 
@@ -89,9 +115,9 @@ The optional `--extended` flag on `tokens`, `features`, `edits` or `repairs` dow
 | [Slop scalar programs](../examples/) with contracts | 180 | 185 |
 | [Python scalar programs](verified_python/) with contracts | 214 | 214 |
 
-The independent Python implementation uses the standard library, including regular expressions. It runs on CPython. The Slop compiler uses a C runtime for input, storage and bounds checks. The table counts that runtime separately because both backends target it when compiling the Slop compiler. The [module loader](../compiler/host_load.slop) now counts toward Slop. The native C total includes all top-level runtime headers and the driver. The [compiler core line count](../bootstrap/README.md#measuring-the-compiler-core) reports the shared runtime separately. Source counts cover the live compiler and exclude the [archived host](../bootstrap/legacy/), [pinned bridge](../bootstrap/bridge/), first-build Python seed, tests, generated C, build scripts and third-party tools.
+The independent Python implementation uses the standard library, including regular expressions. It runs on CPython. The Slop compiler uses a C runtime for input, storage and bounds checks. The table counts that runtime separately because both backends target it when compiling the Slop compiler. The [module loader](../compiler/host_load.slop) now counts toward Slop. The native C total includes the handwritten top-level runtime headers and the driver. The source of `bootstrap/core.h` is counted separately as Slop. The [compiler core line count](../bootstrap/README.md#measuring-the-compiler-core) reports the shared runtime separately. Source counts cover the live compiler and exclude the [archived host](../bootstrap/legacy/), [pinned bridge](../bootstrap/bridge/), first-build Python seed, tests, generated C, build scripts and third-party tools.
 
-Neither compiler is formally verified. Slop's parser accepts extra draft syntax that its backend rejects. The Python version targets the executable subset. Both pass [the same program tests](../bootstrap/test_compiler.py), including invalid inputs. The [cross-check](test_baseline.py) compiles Slop with the Python implementation and runs the resulting compiler on the same sources. Its generated C matches the native Slop compiler's output byte for byte. That result covers this input and does not prove general equivalence.
+Neither compiler is formally verified. Slop's parser accepts extra draft syntax that its backend rejects. The Python version targets its frozen subset. Both pass [the same program tests](../bootstrap/test_compiler.py), including invalid inputs. The [cross-check](test_baseline.py) compiles Slop with the Python implementation and runs the resulting compiler on the same sources. Its generated C matches the native Slop compiler's output byte for byte. That result covers this input and does not prove general equivalence.
 
 ## Verified functions
 
@@ -101,7 +127,7 @@ The proof assumes plain integer inputs in the unsigned 32-bit range. Python's `t
 
 ## Editing
 
-`python3 -m benchmarks.edits --check` counts one independent request per compiler function, comparing the whole file against just the definition and its direct signatures. Each request returns the existing body to hold output fixed. All 73 passed the native compiler. On `o200k_base`, median input falls from 1,685 to 154 tokens, and total input plus output falls from 145,605 to 20,592. This [control](edits.py) leaves out prompt instructions, retries, transport metadata and model runs.
+`python3 -m benchmarks.edits --check` counts one independent request per compiler function, comparing the whole file against just the definition and its direct signatures. Each request returns the existing body to hold output fixed. In the earlier 73-function run, all 73 passed the native compiler. On `o200k_base`, median input falls from 1,685 to 154 tokens, and total input plus output falls from 145,605 to 20,592. This [control](edits.py) leaves out prompt instructions, retries, transport metadata and model runs.
 
 ## Repair scoring and behavioral checks
 

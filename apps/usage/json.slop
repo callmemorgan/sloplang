@@ -1,3 +1,4 @@
+use std.tree.{EntryKind}
 use apps.usage.listing.{depth_of,kind_of,name_of,path_of}
 use apps.usage.options.{Options,enabled}
 use apps.usage.scan.{Usage,amounts}
@@ -12,19 +13,23 @@ fn field(buf:Buffer,key:Bytes,value:usize)->Unit = {
   buf_append(buf,number_text(value))
 }
 
+fn kind_name(kind:EntryKind)->Bytes !{} = match kind {
+  Directory => "dir", Symlink => "symlink", File => "file",
+  Other => "other", EntryError => "other"
+}
+
 fn entries(buf:Buffer,u:Usage,bytes rows:Words)->Unit = {
   let t=u.tree
   buf_push(buf,91)
   for j in 0..word_len(rows) {
     let i=word_get(rows,j)
-    let kind=kind_of(t,i)
     if j>0 then buf_push(buf,44) else ()
     buf_append(buf,"{\"path\":")
     quoted(buf,path_of(t,i))
     buf_append(buf,",\"name\":")
     quoted(buf,if i==0 then path_of(t,i) else name_of(t,i))
     buf_append(buf,",\"kind\":")
-    quoted(buf,if kind==2 then "dir" else if kind==3 then "symlink" else if kind==1 then "file" else "other")
+    quoted(buf,kind_name(kind_of(t,i)))
     field(buf,"bytes",word_get(bytes,i))
     field(buf,"disk_bytes",word_get(u.disk,i))
     field(buf,"apparent_bytes",word_get(u.apparent,i))

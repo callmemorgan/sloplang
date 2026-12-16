@@ -1,0 +1,76 @@
+pub fn is_ascii(s:Bytes)->Bool !{} = find_non_ascii(s,0)==s.len
+
+fn core_fold_ascii(c:u8)->u8 !{} =
+  if c>=65 && c<=90 then narrow(widen(c)+32) else c
+
+pub fn ascii_eq(a b:Bytes)->Bool !{} = {
+  if a.len!=b.len then { return false } else ()
+  for i in 0..a.len {
+    if core_fold_ascii(a[i])!=core_fold_ascii(b[i]) then { return false } else ()
+  }
+  true
+}
+
+// Return 0, 1 or 2 for less than, equal or greater than.
+pub fn compare_bytes(a b:Bytes)->usize !{} = {
+  let common = if a.len<b.len then a.len else b.len
+  for i in 0..common {
+    let x = a[i]
+    let y = b[i]
+    if x!=y then { return if x<y then 0 else 2 } else ()
+  }
+  if a.len<b.len then 0 else if a.len==b.len then 1 else 2
+}
+
+// The end of the searched prefix is exclusive. A miss returns the full length.
+pub fn rfind_byte(s:Bytes,before:usize,c:u8)->usize !{} = {
+  core_require(before<=s.len,"reverse search offset out of range")
+  let mut i = before
+  while i>0 decreases i {
+    i = i-1
+    if s[i]==c then { return i } else ()
+  }
+  s.len
+}
+
+pub fn parse_num(s:Bytes)->usize !{} = {
+  core_require(s.len!=0,"empty decimal number")
+  let mut n = 0
+  for i in 0..s.len {
+    let c = s[i]
+    core_require(c>=48 && c<=57,"invalid decimal number")
+    let digit = widen(c)-48
+    core_require(n<=(usize_max()-digit)/10,"decimal number overflow")
+    n = n*10+digit
+  }
+  n
+}
+
+pub fn number_text(n:usize)->Bytes !{alloc,state} = {
+  // Set the last digit aside so the reversed prefix always fits in usize.
+  let mut prefix = n/10
+  let mut reversed = 0
+  let mut count = 0
+  while prefix>0 decreases prefix {
+    reversed = reversed*10+prefix%10
+    count = count+1
+    prefix = prefix/10
+  }
+  // Count the digits separately to preserve zeroes at the end of the prefix.
+  let mut dst = byte_vec()
+  while count>0 decreases count {
+    vec_push(mut dst,narrow(48+reversed%10))
+    reversed = reversed/10
+    count = count-1
+  }
+  vec_push(mut dst,narrow(48+n%10))
+  vec_bytes(dst)
+}
+
+pub fn join_bytes(a b:Bytes)->Bytes !{alloc,state} = {
+  core_require(a.len+b.len<=usize_max()/2,"byte string too large")
+  let mut dst = byte_vec()
+  vec_extend(mut dst,a)
+  vec_extend(mut dst,b)
+  vec_bytes(dst)
+}

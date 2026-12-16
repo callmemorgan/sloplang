@@ -23,49 +23,49 @@ fn has_request(in self:Compiler)->Bool = match function_id("run_request") {
  Some(id) => true, None => false
 }
 
-fn state_type(in self:Compiler,t:Bytes)->Bool = t=="CompilerState" && hosted()
+fn state_type(in self:Compiler,t:Type)->Bool = same_type(t,TNamed("CompilerState")) && hosted()
 
 fn hosted(in self:Compiler)->Bool =
- compiler_mode() && result_type("baseline")=="in Compiler"
+ compiler_mode() && same_type(return_type("baseline"),TCompilerIn)
 
-fn context_type(t:Bytes)->Bool = t=="in Compiler" || t=="in Parser"
+fn context_type(t:Type)->Bool = same_type(t,TCompilerIn) || same_type(t,TParserIn)
 
 fn state_field(in self:Compiler,n:usize)->Bool =
- tag(n)=="field" && context_type(read_type(local_type(spelling(n,0))))
+ is_kind(n,KField) && context_type(read_type(binding_type(spelling(n,0))))
 
 // Check the fields and entry points used by the handwritten host before
 // emitting C. All remaining tables belong to the Slop implementation.
-fn host_member(mut self:Compiler,id:usize,record field ty:Bytes)->Unit = {
- let d=type_id(record)
- need(d!=0 && tag(d)=="record",id,"expected a compiler host record")
+fn host_member(mut self:Compiler,id:usize,record field:Bytes,ty:Type)->Unit = {
+ let d=type_id(parse_type(record))
+ need(d!=0 && is_kind(d,KRecord),id,"expected a compiler host record")
  let mut found=false
  for i in 1..arity(d) {
   let item=child(d,i)
   if spelling(item,0)==field then {
-   need(spelling(item,1)==ty,item,"incorrect compiler host field type")
+   need(same_type(child_type(item,1),ty),item,"incorrect compiler host field type")
    found=true
   } else ()
  }
  need(found,d,"missing compiler host field")
 }
 
-fn tree_entry(in self:Compiler,name context last:Bytes)->Bool =
- result_type(name)=="Unit" && arg_count(name)==5 && arg_type(name,0)==context &&
- arg_type(name,1)=="Bytes" && arg_type(name,2)=="usize" && arg_type(name,3)=="usize" && arg_type(name,4)==last
+fn tree_entry(in self:Compiler,name:Bytes,context last:Type)->Bool =
+ same_type(return_type(name),TUnit) && arg_count(name)==5 && same_type(argument_type(name,0),context) &&
+ same_type(argument_type(name,1),TBytes) && same_type(argument_type(name,2),TUsize) && same_type(argument_type(name,3),TUsize) && same_type(argument_type(name,4),last)
 
 fn check_host(mut self:Compiler,id:usize)->Unit = {
- need(entry("run_request","mut Compiler") && entry("start_parser","mut Parser") &&
-   entry("enter","mut Parser") && entry("leave","mut Parser") &&
-   tree_entry("store_node","mut Compiler","usize") && tree_entry("syntax_issue","mut Compiler","Bytes") &&
-   result_type("read_options")=="Settings" && arg_count("read_options")==0 &&
-   result_type("frame_size")=="usize" && arg_count("frame_size")==0,id,"invalid compiler host interface")
- host_member(id,"CompilerState","config","Settings")
- host_member(id,"CompilerState","source","Bytes")
- host_member(id,"CompilerState","output","Buffer")
- host_member(id,"CompilerState","saved_output","Bytes")
- host_member(id,"Settings","session","Bool")
- host_member(id,"SourceRead","fault","usize")
- host_member(id,"SourceRead","data","Bytes")
+ need(entry("run_request",TCompilerMut) && entry("start_parser",TParserMut) &&
+   entry("enter",TParserMut) && entry("leave",TParserMut) &&
+   tree_entry("store_node",TCompilerMut,TUsize) && tree_entry("syntax_issue",TCompilerMut,TBytes) &&
+   same_type(return_type("read_options"),TNamed("Settings")) && arg_count("read_options")==0 &&
+   same_type(return_type("frame_size"),TUsize) && arg_count("frame_size")==0,id,"invalid compiler host interface")
+ host_member(id,"CompilerState","config",TNamed("Settings"))
+ host_member(id,"CompilerState","source",TBytes)
+ host_member(id,"CompilerState","output",TBuffer)
+ host_member(id,"CompilerState","saved_output",TBytes)
+ host_member(id,"Settings","session",TBool)
+ host_member(id,"SourceRead","fault",TUsize)
+ host_member(id,"SourceRead","data",TBytes)
 }
 
 // A state field can be updated only through the active exclusive context.
@@ -73,38 +73,42 @@ fn check_host(mut self:Compiler,id:usize)->Unit = {
 // the context or passed to other code as aliases.
 fn check_state_field(mut self:Compiler,n:usize,writing:Bool)->Unit = {
  need(state_field(n) && hosted(),n,"fields and slices are read-only")
- let t=local_type(spelling(n,0))
- need(!writing || t=="mut Compiler" || t=="mut Parser",n,"read-only compiler context")
+ let t=binding_type(spelling(n,0))
+ need(!writing || same_type(t,TCompilerMut) || same_type(t,TParserMut),n,"read-only compiler context")
  check_field(n,false)
 }
 
 fn check_table(mut self:Compiler,n:usize,writing:Bool)->Unit = {
  check_state_field(n,writing)
- need(vector(type_of(n)),n,"expected a compiler table")
+ need(vector(inferred_type(n)),n,"expected a compiler table")
 }
 
 // A read-only context cannot hand a shared handle to a writer or a local
 // alias. A direct call to a built-in query can observe it without escaping.
 fn check_state_handle(mut self:Compiler,id:usize,callee:Bytes,argument:usize)->Unit = {
- let mode=if tag(id)=="field" then local_type(spelling(id,0)) else ""
+ let mode=if is_kind(id,KField) then binding_type(spelling(id,0)) else TUnknown
  let map_read=callee=="map_get" || callee=="map_has" || callee=="map_len" || callee=="map_key"
  let buffer_read=callee=="buf_size" || callee=="buf_bytes"
- need(mode=="mut Compiler" || mode=="mut Parser" || (argument==1 && (map_read || buffer_read)),
+ need(same_type(mode,TCompilerMut) || same_type(mode,TParserMut) || (argument==1 && (map_read || buffer_read)),
    id,"cannot expose a handle from a read-only compiler context")
 }
 
 fn check_slot(mut self:Compiler,id:usize)->Unit = {
  let field=child(id,0)
- check_table(field,false)
- check(child(id,1),"usize")
- check_table_index(field,child(id,1))
- note(id,element(type_of(field)))
+ if compiler_mode() then check_table(field,false)
+ else {
+  check_named_path(field)
+  need(vector(inferred_type(field)) || same_type(inferred_type(field),TByteVec),field,"non-vector fields are read-only")
+ }
+ check(child(id,1),TUsize)
+ if compiler_mode() then check_table_index(field,child(id,1)) else ()
+ annotate(id,if same_type(inferred_type(field),TByteVec) then TU8 else element(inferred_type(field)))
 }
 
 // A nested pop may change the length while the read is in progress.
 // Reads through self, including ones inside helpers, remain legal.
 fn check_table_index(mut self:Compiler,table id:usize)->Unit = {
- if tag(id)=="method" && tag(child(id,0))=="field" then
+ if is_kind(id,KMethod) && is_kind(child(id,0),KField) then
   check_disjoint(table,child(id,0))
  else ()
  for i in 0..arity(id) { check_table_index(table,child(id,i)) }
@@ -114,15 +118,15 @@ fn check_store(mut self:Compiler,id:usize)->Unit = {
  need(hosted(),id,"fields and slices are read-only")
  let place=child(id,0)
  let value=child(id,1)
- if tag(place)=="project" && tag(child(place,0))=="slot_index" then {
+ if is_kind(place,KProject) && is_kind(child(place,0),KSlotIndex) then {
   let slot=child(place,0)
   check_table(child(slot,0),true)
   check_field(place,true)
-  need(type_id(type_of(slot))!=0,place,"expected a table of records")
+  need(type_id(inferred_type(slot))!=0,place,"expected a table of records")
  } else check_state_field(place,true)
- let t=type_of(place)
+ let t=inferred_type(place)
  if vector(t) then {
-  need(tag(value)=="call" && !named_call(value,"move"),value,"expected a fresh compiler table")
+  need(is_kind(value,KCall) && !named_call(value,"move"),value,"expected a fresh compiler table")
   take_owner(value,t)
  } else check(value,t)
 }
@@ -131,16 +135,16 @@ fn check_store(mut self:Compiler,id:usize)->Unit = {
 // No pointer into a vector survives a call which might resize the vector.
 fn emit_store(mut self:Compiler,id:usize)->Unit = {
  let place=child(id,0)
- let record=tag(place)=="project"
+ let record=is_kind(place,KProject)
  let slot=child(place,0)
- let t=type_of(place)
+ let t=inferred_type(place)
  write("{\n")
  if record then render(slot,"size_t pos = $1;\n") else ()
  write_type(t)
  render(id," value = $1;\n")
  if record then {
   write("SL_STATE_SLOT(")
-  write_type(type_of(slot))
+  write_type(inferred_type(slot))
   render(slot,", $0, pos)")
   render(place,".f_$1")
  } else {
@@ -155,10 +159,10 @@ fn emit_store(mut self:Compiler,id:usize)->Unit = {
 fn emit_state(mut self:Compiler)->Unit = {
  write("#define SLOP_HOST 1\n#include \"host.h\"\n")
  write("static void slop_release_state(Compiler *state) {\n")
- let d=type_id("CompilerState")
+ let d=type_id(TNamed("CompilerState"))
  for i in 1..arity(d) {
   let f=child(d,i)
-  if vector(spelling(f,1)) then render(f,"slop_vec_drop(&state->f_$0);\n") else ()
+  if vector(child_type(f,1)) then render(f,"slop_vec_drop(&state->f_$0);\n") else ()
  }
  write("}\n")
 }

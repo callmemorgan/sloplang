@@ -1,33 +1,33 @@
 // Applications are interned after resolving imports. The source identifier
 // Result by itself remains available for an unrelated user-defined type.
-fn result_key(t:Bytes)->Bool = starts_with(t,0,"0R")
+fn result_key(t:Type)->Bool = same_form(t,TResult(""))
 fn result_case(name:Bytes)->Bool = name=="Ok" || name=="Err"
 
 fn instance_header(mut self:Compiler,d:usize)->Unit = {
  for i in 1..3 {
-  let t=spelling(d,i)
+  let t=child_type(d,i)
   if wasm_mode() && host_type(t) then unavailable(child(d,i)) else ()
-  need(((t=="Unit" || owner(t)) && i==1) || value_type(t),child(d,i),"unsupported Result payload")
+  need(((same_type(t,TUnit) || owner(t)) && i==1) || value_type(t),child(d,i),"unsupported Result payload")
  }
 }
 
 // Constructors with no context cannot choose their other type parameter.
 // A visible, ordinary function or constructor remains a valid inference source.
 fn needs_context(in self:Compiler,id:usize)->Bool =
- tag(id)=="number" || (tag(id)=="call" && result_case(original(child(id,0))) && result_type(spelling(id,0))=="")
+ is_kind(id,KNumber) || (is_kind(id,KCall) && result_case(original(child(id,0))) && same_type(return_type(spelling(id,0)),TUnknown))
 
-fn check_constructor(mut self:Compiler,id:usize,t:Bytes)->Unit = {
+fn check_constructor(mut self:Compiler,id:usize,t:Type)->Unit = {
  let site=child(id,0)
  let success=original(site)=="Ok"
- let payload=spelling(type_id(t),if success then 1 else 2)
- need(arity(id)==2 || (payload=="Unit" && arity(id)==1),id,"wrong number of constructor arguments")
+ let payload=child_type(type_id(t),if success then 1 else 2)
+ need(arity(id)==2 || (same_type(payload,TUnit) && arity(id)==1),id,"wrong number of constructor arguments")
  if arity(id)==2 then {
   if owner(payload) then error_at(id,"owned Ok must be a direct return")
-  else if payload=="Unit" then {
-   let k=tag(child(id,1))
-   need(k=="unit" || k=="call" || k=="try" || k=="method",child(id,1),"expected a Unit expression")
+  else if same_type(payload,TUnit) then {
+   let k=node_kind(child(id,1))
+   need(same_kind(k,KUnit) || same_kind(k,KCall) || same_kind(k,KTry) || same_kind(k,KMethod),child(id,1),"expected a Unit expression")
    check_stmt(child(id,1))
-   if k=="call" then {
+   if same_kind(k,KCall) then {
     match function_id(spelling(child(id,1),0)) {
      Some(node) => need(!writes_slots(node.raw),child(id,1),"mutable call requires a statement"),
      None => ()
@@ -36,35 +36,53 @@ fn check_constructor(mut self:Compiler,id:usize,t:Bytes)->Unit = {
   }
   else check_as(child(id,1),payload,original(site),1)
  } else ()
- note(site,"result_case")
- note(id,t)
+ set_fact(site,ResultCall)
+ annotate(id,t)
+}
+
+// For an inferred call returning Result[A,E], ? has two separate
+// sources of information. The expression supplies A, while the enclosing
+// return type supplies E. An explicit specialization always wins.
+fn guide_try(mut self:Compiler,input:usize,want result:Type)->Unit = {
+ if is_kind(input,KCall) && is_kind(child(input,0),KName) && result_key(result) then {
+  let decl=callable_template(spelling(input,0))
+  if decl!=0 && is_kind(decl,KFunction) then {
+   let pattern=child(decl,3)
+   if is_kind(pattern,KTypeApply) && spelling(pattern,0)=="Result" && arity(pattern)==3 then {
+    if template_of(input)==0 then begin_types(input,decl) else ()
+    if !same_type(want,TUnknown) then infer_pattern(input,child(pattern,1),want,input) else ()
+    infer_pattern(input,child(pattern,2),child_type(type_id(result),2),input)
+   } else ()
+  } else ()
+ } else ()
 }
 
 // locate_exits left the enclosing function on this node. Replace it
 // with the unwrapped value type only after both error types agree.
-fn check_try(mut self:Compiler,id:usize)->Unit = {
- let result=spelling(number_of(id),2)
+fn check_try(mut self:Compiler,id:usize,want:Type)->Unit = {
+ let result=child_type(number_of(id),2)
  let input=child(id,0)
- check(input,"")
- let source=type_of(input)
+ guide_try(input,want,result)
+ check(input,TUnknown)
+ let source=inferred_type(input)
  if !result_key(result) then
-  report(source_span(NodeId(id)),"expected_result","? requires a Result return type","Result[T,E]",result,"",0)
+  report(source_span(NodeId(id)),"expected_result","? requires a Result return type","Result[T,E]",diagnostic_type(result),"",0)
  else if !result_key(source) then
-  report(source_span(NodeId(input)),"expected_result","? requires a Result operand","Result[T,E]",source,"",0)
+  report(source_span(NodeId(input)),"expected_result","? requires a Result operand","Result[T,E]",diagnostic_type(source),"",0)
  else {
   let d=type_id(source)
-  let expected=spelling(type_id(result),2)
-  let actual=spelling(d,2)
-  if expected!=actual then
-   report(source_span(NodeId(id)),"error_type","? cannot change the error type",expected,actual,"",0)
+  let expected=child_type(type_id(result),2)
+  let actual=child_type(d,2)
+  if !same_type(expected,actual) then
+   report(source_span(NodeId(id)),"error_type","? cannot change the error type",diagnostic_type(expected),diagnostic_type(actual),"",0)
   else ()
-  note(id,spelling(d,1))
+  annotate(id,child_type(d,1))
  }
 }
 
 fn emit_constructor(mut self:Compiler,id:usize)->Unit = {
  let ok=original(child(id,0))=="Ok"
- let unit=ok && spelling(type_id(type_of(id)),1)=="Unit"
+ let unit=ok && spelling(type_id(inferred_type(id)),1)=="Unit"
  render(id,"(($T){.tag=")
  write(if ok then "1" else "2")
  if !unit then render(id,if ok then ",.data.p_Ok=$1" else ",.data.p_Err=$1") else ()

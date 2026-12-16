@@ -14,7 +14,7 @@ fn same_declaration(in self:Compiler,in prior:Compiler,id previous:usize,signatu
  let mut same=file==module_of(prior,previous)
  let p=self.nodes[id]
  let q=prior.nodes[previous]
- same=same && p.count==q.count && p.exported==q.exported && p.kind==q.kind
+ same=same && p.count==q.count && p.exported==q.exported && same_kind(p.kind,q.kind)
  if same then {
   let src=node_source(file)
   let before=node_source(prior,file)
@@ -24,7 +24,7 @@ fn same_declaration(in self:Compiler,in prior:Compiler,id previous:usize,signatu
   let past=if signature then signature_end(prior,previous) else previous
   same=last-first==past-prev && src[p.start..source_end(last)]==before[q.start..source_end(prior,past)]
   // Module resolution and Result interning must agree on header names.
-  let names=module_count()>0 && (signature || p.kind!="function")
+  let names=module_count()>0 && (signature || !same_kind(p.kind,KFunction))
   let count=last-first+1
   let mut i=0
   while same && i<count decreases count-i {
@@ -33,7 +33,7 @@ fn same_declaration(in self:Compiler,in prior:Compiler,id previous:usize,signatu
    let x=self.nodes[first+i]
    let y=prior.nodes[prev+i]
    same=x.count==y.count && x.start-p.start==y.start-q.start && x.end-p.start==y.end-q.start &&
-     x.exported==y.exported && x.kind==y.kind && (!names || x.qualified==y.qualified)
+     x.exported==y.exported && same_kind(x.kind,y.kind) && (!names || x.qualified==y.qualified)
    for j in 0..x.count {
     same=same && self.children[x.first+j]-first==prior.children[y.first+j]-prev
    }
@@ -57,8 +57,8 @@ fn same_imports(in self:Compiler,in prior:Compiler)->Bool = {
   while same && i<count decreases count-i {
    let id=child(m.root,i)
    let previous=child(prior,p.root,i)
-   let k=tag(id)
-   same=k==tag(prior,previous) && (k!="use" ||
+   let k=node_kind(id)
+   same=same_kind(k,node_kind(prior,previous)) && (!same_kind(k,KUse) ||
      (use_target(id)==use_target(prior,previous) && same_declaration(prior,id,previous,false)))
    i=i+1
   }
@@ -81,27 +81,32 @@ fn same_headers(in self:Compiler,in prior:Compiler)->Bool = {
  i=0
  while same && i<self.header_count decreases self.header_count-i {
   let id=child(program,i)
-  same=same_declaration(prior,id,child(prior,base,i),tag(id)=="function")
+  same=same_declaration(prior,id,child(prior,base,i),is_kind(id,KFunction))
   i=i+1
  }
  same
 }
 
-// Ordinary programs recompute effects on the new tree. Direct calls can
-// reconnect by name. Other bindings must be rebuilt by local checking.
+// Direct calls can reconnect by name on the new tree. Other bindings
+// must be rebuilt by local checking, even when the body has not changed.
+fn plain_call(in self:Compiler,n:usize)->Bool = match node_fact(n) {
+ NoFact => true, NumberFact(id) => true, HasType(t) => false, ResultCall => false,
+ GenericCase => false, VectorCall => false, EmptyConstructor => false, OwningRecord => false
+}
+
 fn needs_binding_pass(in self:Compiler,id:usize)->Bool = {
  let mut j=signature_end(id)+1
  let mut needed=false
  while !needed && j<id decreases id-j {
   if template_of(j)!=0 then { needed=true }
-  else if tag(j)=="variable" then {
+  else if is_kind(j,KVariable) then {
    // A named callback still has to satisfy its effect bound.
    needed=number_of(child(j,0))!=0
-  } else if tag(j)=="call" then {
+  } else if is_kind(j,KCall) then {
    // Contextual Ok or Err, indirect calls and file fold visitors.
    let name=child(j,0)
    let target=number_of(name)
-   needed=type_of(name)!="" || (target!=0 && (tag(target)!="function" || text(name)!=spelling(target,0)))
+   needed=!plain_call(name) || (target!=0 && (!is_kind(target,KFunction) || text(name)!=spelling(target,0)))
   } else ()
   j=j+1
  }
@@ -118,7 +123,7 @@ fn reuse_definitions(mut self:Compiler)->Unit = {
  let mut k=0
  for i in 0..self.header_count {
   let id=child(program,i)
-  if tag(id)=="function" then {
+  if is_kind(id,KFunction) then {
    let previous=child(prior,base,i)
    ensure(k<prior.definitions.len && prior.definitions[k].node==previous,"mismatched base definitions")
    let def=prior.definitions[k]

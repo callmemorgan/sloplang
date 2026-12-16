@@ -37,7 +37,7 @@ class GuardedReads(unittest.TestCase):
                 for data, expected in cases:
                     with self.subTest(keep=keep, data=data[:20], length=len(data)):
                         run = subprocess.run([exe], input=data, capture_output=True, timeout=5)
-                        error = b"bootstrap failure: index out of range\n" if failure else b""
+                        error = b"Slop runtime error: index out of range\n" if failure else b""
                         self.assertEqual((run.returncode, run.stdout, run.stderr),
                                          (2 if failure else 0, expected, error))
 

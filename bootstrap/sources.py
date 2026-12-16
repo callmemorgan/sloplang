@@ -175,6 +175,14 @@ SYSTEM = {
     "word_truncate": (["Words", "usize"], "Unit"),
 }
 BUILTINS.update(SYSTEM)
+
+# The portable standard library builds below the ordinary program prelude.
+# Its own exported functions cannot silently resolve to a previous header.
+CORE = {name: BUILTINS[name] for name in (
+    "find_non_ascii", "usize_max", "widen", "narrow",
+    "byte_vec", "vec_push", "vec_extend", "vec_bytes",
+)}
+CORE["core_require"] = (["Bool", "Bytes"], "Unit")
 CURSOR = {
     "at": (["in Parser", "Bytes"], "Bool"),
     "ahead": (["in Parser", "Bytes"], "Bool"),

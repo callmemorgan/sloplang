@@ -4,7 +4,7 @@
 
 **Slop compiles itself and ships with [five text and file tools](apps/README.md).** The [tokenizer](compiler/tokenizer.slop), [parser](compiler/parser.slop), [signature pass](compiler/compile.slop), [type checker](compiler/check.slop), [C generator](compiler/emit.slop) and the application logic are written in Slop. A shared C11 runtime handles memory, OS I/O, file traversal, byte and regex operations and worker threads. The system C compiler optimizes and links the result.
 
-**Slop now implements 96.8% of its compiler core by source lines.** Run `make compiler-share` after `make check` to see the split. Slop now handles the [syntax tree](compiler/host_tree.slop), [symbol tables](compiler/host_symbols.slop), [module loader](compiler/host_load.slop), [diagnostics](compiler/host_diagnostic.slop) and [edit decisions](compiler/host_recheck.slop). The [source count](bootstrap/README.md#measuring-the-compiler-core) reports shared C runtime headers separately.
+**Slop now implements 97.3% of its compiler core by source lines.** Run `make compiler-share` after `make check` to see the split. Slop now handles the [syntax tree](compiler/host_tree.slop), [symbol tables](compiler/host_symbols.slop), [module loader](compiler/host_load.slop), [diagnostics](compiler/host_diagnostic.slop) and [edit decisions](compiler/host_recheck.slop). The [source count](bootstrap/README.md#measuring-the-compiler-core) reports shared runtime headers and the generated library header separately.
 
 ## Build and run
 
@@ -17,7 +17,7 @@ printf '53 6c 6f 70 20 f0 9f a6 95 0a\n' | ./slop run --root . examples/unhex.sl
 ./slop grep -n 'fn ' examples/reply.slop
 ```
 
-`make check` builds the first compiler if needed, rebuilds it natively and compares the last two generations of C byte for byte. It runs the outline tool and eleven examples. `make check-apps` builds and tests all five tools without downloading Blood. The [hex decoder](examples/unhex.slop) above prints `Slop 🦕`. Run `./slop --help` for the launcher.
+`make check` builds the first compiler if needed, rebuilds it natively and compares the last two generations of C byte for byte. It runs the outline tool and twelve examples. `make check-apps` builds and tests all five tools without downloading Blood. The [hex decoder](examples/unhex.slop) above prints `Slop 🦕`. Run `./slop --help` for the launcher.
 
 In the latest [blind test](benchmarks/blood/README.md#blind-confirmation-with-every-timed-output-checked), Slop matched 28 of 30 new workflows and ran at least 70% as fast as Blood on 25 of 30 across all three input groups. See the [comparison](benchmarks/blood/README.md#current-results-on-known-workloads) for retests, earlier misses and limits. Run `make blood-summary` with Python 3.11+ to see the saved results without installing Blood. The [language checks](benchmarks/blood/README.md#what-slop-can-do-as-a-language) cover a separate set of capabilities.
 
@@ -31,9 +31,9 @@ build/sizes examples/hello.slop missing examples/unhex.slop
 
 With no file named `missing`, [read_sizes](examples/read_sizes.slop) reports the path error, prints both valid sizes and exits with status 1. To pass arguments through `./slop run`, put `--` before them.
 
-A fresh build verifies a [snapshot of the compiler in generated C](bootstrap/snapshot/) and its runtime files, then uses it to build the live Slop sources. `make verify-seed` checks that the snapshot reproduces itself. `make selfhost` uses your installed compiler when possible. To start from a specific compatible binary, run `make check SLOPC=/absolute/path/to/slopc`.
+A fresh build verifies a [snapshot of the compiler in generated C](bootstrap/snapshot/) and its runtime files, then uses it to build the live Slop sources. `make verify-seed` checks that the seed regenerates both the compiler and the [standard library header](bootstrap/core.h). `make selfhost` uses your installed compiler when possible. To start from a specific compatible binary, run `make check SLOPC=/absolute/path/to/slopc`.
 
-**Upgrading from `35d22dd` or a supported older compiler?** Run `make check`. A fixed test detects older features and selects the checked C snapshot when needed. If your compiler predates `for` or `self`, run `make bootstrap` first. See [how the bootstrap works](bootstrap/README.md#self-hosting).
+**Upgrading from `5ceb5c2` or a supported older compiler?** Run `make check`. A fixed test detects older features and selects the checked C snapshot when needed. If your compiler predates `for` or `self`, run `make bootstrap` first. See [how the bootstrap works](bootstrap/README.md#self-hosting).
 
 Compile a program directly with
 
@@ -79,6 +79,33 @@ printf 'INFO\nERROR disk\nWARN ERROR\nERROR' | ./slop run examples/log_offsets.s
 
 [The log example](examples/log_offsets.slop) prints `5`, `27` and `errors 2` on separate lines. The first two numbers are byte offsets for rows that start with `ERROR` as a word. It uses [`sum_chunks`](bootstrap/README.md#streams-files-and-workers), which can process large inputs in parallel while keeping output in source order.
 
+## Work with signed integers and owned data
+
+Try the [byte differences example](examples/deltas.slop).
+
+```sh
+printf BAC | ./slop run examples/deltas.slop
+```
+
+It prints `byte deltas`, `-1` and `2`. The byte value drops by one from B to A, then rises by two from A to C. This is the part that does the work.
+
+```slop
+type Series[T] = {label:Bytes,values:Vec[T]}
+
+fn changes(src:Bytes)->Series[i16] = {
+  let mut series = Series[i16]("byte deltas",Vec[i16]())
+  for i in 1..src.len {
+    let delta:i16 = i16(src[i])-i16(src[i-1])
+    series.values.push(delta)
+  }
+  move(series)
+}
+```
+
+An unsigned byte cannot hold a negative difference. Converting both bytes to `i16` before subtracting covers the full range from −255 to 255. The result owns the vector. The caller reads it through `series.values.view()` and Slop frees the storage when its owner leaves scope.
+
+Ordinary programs support [ten integer types](design/card.md#native-compiler) and check arithmetic and conversions. A failed check now prints a Slop runtime error and exits with status 2. A [recursion guard](bootstrap/README.md#runtime-checks) also catches deep recursion on the supported targets.
+
 ## Share types between files
 
 A file ID and a byte offset can both hold the number 7. Slop treats them as distinct types. The compiler and [first_line](examples/first_line.slop) share these [record definitions](compiler/positions.slop).
@@ -115,6 +142,8 @@ Run `make run FILE=examples/reply.slop` to see `42`, `offline` and `waiting`. Re
 
 The [compiler itself](compiler/check.slop) uses this same feature. It defines `type CallForm = FullArgs | InsertSelf | BadArity` to distinguish calls that have all their arguments, might need an implicit `self`, or have the wrong argument count. After checking the signatures, types and access modes, it marks the call so the C generator follows that decision.
 
+The compiler also uses [`NodeKind`](compiler/node_kinds.slop) for syntax and [`Type` and `NodeFact`](compiler/types.slop) for checked types and annotations. Adding a new case without updating an exhaustive match makes the compiler reject its own source.
+
 ## Reuse a definition with generics
 
 Write a type or function once and reuse it with different concrete types. Slop can infer the type from a call like `identity(42)`, or you can give it explicitly.
@@ -137,6 +166,10 @@ printf 'host=local\nport=8080\n' | ./slop run --root . examples/generics.slop --
 ```
 
 The example uses `Option[Pair[Bytes,Bytes]]`, `map` and `unwrap_or`. It prints `8080`, falls back to `80` when the port is missing and preserves an explicitly empty value. See the [generation card](design/card.md#generics) for syntax and [how specialization works](bootstrap/README.md#generics) for the current limits.
+
+## Standard library
+
+[`std/core.slop`](std/core.slop) implements seven built-in byte and number operations. Run `python3 -m tools.focus number_text --file std/core.slop` to inspect the decimal formatter. [`std/tree.slop`](std/tree.slop) gives `grep`, `fd` and `du` named traversal options and file kinds. The C runtime still handles the filesystem and low-level memory operations.
 
 ## Growable vectors
 
@@ -210,6 +243,8 @@ Separately, `make prove-range` runs Z3 on [a hand translation](lab/prove_range.p
 
 `make prove-vector` checks [25 claims about vector storage arithmetic](lab/prove_vector.py). The handwritten model covers allocation sizes, byte offsets, growth, indexing, replacement and popping. [Tests](lab/test_prove_vector.py) confirm that deliberately broken rules yield counterexamples. The [proof conditions](bootstrap/README.md#runtime-checks) leave ownership and cleanup outside its scope. All vector runtime checks stay in place.
 
+`make prove-integers` checks [signed and unsigned overflow guards](lab/prove_integers.py). `make prove-format` checks [the arithmetic](lab/prove_format.py) behind the decimal formatter in [`std/core.slop`](std/core.slop). Both use handwritten Z3 models tied to the reviewed sources by digests. The generated machine code remains outside these proofs.
+
 The broader 0.1 design aims to make it cheap for a model to replace one expression against a fixed contract. The native compiler uses runtime checks and rejects contracts it cannot enforce. The separate scalar lab proves four examples using Z3.
 
 ```slop
@@ -221,7 +256,7 @@ fn mid(lo hi:u32)->u32
 
 The specification adds mathematical integers. The body adds machine integers. Returning `(lo+hi)/2` can overflow. Returning `lo` is safe but wrong. The expression above proves both safety and the exact rounded result for every ordered pair of `u32` inputs.
 
-The compiler itself has no formal correctness proof. Slop checks ownership of `Vec[T]`, `ByteVec` and their views. General ownership, Rust-level safety and broad performance claims remain open.
+The compiler itself has no formal correctness proof. Slop checks ownership of `Vec[T]`, `ByteVec`, records that own them and their views. General ownership, Rust-level safety and broad performance claims remain open.
 
 ## Try a repair
 
@@ -270,7 +305,9 @@ python3 -m bootstrap.parse examples/mid.slop
 
 The [parser check](bootstrap/README.md#parser-bootstrap) compares Slop's trees and the C generated from them with the original bootstrap build. That diagnostic tool uses the Python seed as a reference. The native compiler runs these passes in Slop. The parser accepts more syntax than the code generator can compile.
 
-## What the full language looks like
+## Proposed syntax for pipelines
+
+The native compiler accepts `u32`. The closures, pipeline and fallible addition below remain design proposals.
 
 ```slop
 fn sum_even(in xs:[u32])->Result[u32,Overflow]
@@ -278,7 +315,7 @@ fn sum_even(in xs:[u32])->Result[u32,Overflow]
      |> try_fold(0,|acc x| acc +? x)
 ```
 
-Here `in` borrows a slice for the call. A statically dispatched pipeline visits each even element, stops at the first overflow and needs no intermediate collection. This is a design example. The lab accepts the [midpoint](examples/mid.slop), [distance](examples/gap.slop), [bounded increment](examples/advance.slop) and [transfer](examples/transfer.slop).
+In this design, `in` borrows the slice for the call. A statically dispatched pipeline visits each even element and stops on the first overflow without creating an intermediate collection. The lab accepts the [midpoint](examples/mid.slop), [distance](examples/gap.slop), [bounded increment](examples/advance.slop) and [transfer](examples/transfer.slop).
 
 | Start here | What you get |
 | --- | --- |

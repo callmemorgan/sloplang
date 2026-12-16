@@ -1,5 +1,7 @@
 // Rendering needs only the hierarchy and labels. Imported paths are always
 // data, never operands for filesystem calls.
+use std.tree.{EntryKind,entry_kind,tree_is,kind_code,decode_kind}
+
 pub type Archive = {labels:WordMap,parents:Words,depths:Words,kinds:Words,names:Words,paths:Words}
 pub type Listing = Live(PathTree) | Saved(Archive)
 
@@ -15,11 +17,11 @@ fn intern(labels:WordMap,value:Bytes)->usize = {
   map_get(labels,value)
 }
 
-pub fn record_entry(a:Archive,parent kind:usize,name:Bytes)->Unit = {
+pub fn record_entry(a:Archive,parent:usize,kind:EntryKind,name:Bytes)->Unit = {
   let root=word_len(a.parents)==0
   word_push(a.parents,parent)
   word_push(a.depths,if root then 0 else word_get(a.depths,parent)+1)
-  word_push(a.kinds,kind)
+  word_push(a.kinds,kind_code(kind))
   word_push(a.names,intern(a.labels,name))
   word_push(a.paths,0)
 }
@@ -54,9 +56,14 @@ pub fn depth_of(t:Listing,i:usize)->usize !{state} = match t {
   Saved(a) => word_get(a.depths,i)
 }
 
-pub fn kind_of(t:Listing,i:usize)->usize !{state} = match t {
-  Live(tree) => tree_kind(tree,i),
-  Saved(a) => word_get(a.kinds,i)
+pub fn kind_of(t:Listing,i:usize)->EntryKind !{state} = match t {
+  Live(tree) => entry_kind(tree,i),
+  Saved(a) => decode_kind(word_get(a.kinds,i))
+}
+
+pub fn is_directory(t:Listing,i:usize)->Bool !{state} = match t {
+  Live(tree) => tree_is(tree,i,Directory),
+  Saved(a) => word_get(a.kinds,i)==kind_code(Directory)
 }
 
 pub fn name_of(t:Listing,i:usize)->Bytes !{state} = match t {

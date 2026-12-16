@@ -54,8 +54,8 @@ class ScanProof(unittest.TestCase):
                                 "!(i>=s.len || contains(stop,s[i]))"))
 
     def test_target_width_is_independent_of_host(self):
-        # The running checker currently caps all literals at u32.max. Exercise
-        # the translation directly so a more permissive host cannot hide drift.
+        # Compiler mode caps usize literals at u32.max. Exercise the translation
+        # directly so a more permissive host cannot hide drift.
         limit = ("number", "0004294967296")
         with self.assertRaisesRegex(ValueError, "32-bit usize literal out of range"):
             scan.Proof(32).usize(limit, True, None)
@@ -124,6 +124,7 @@ class ScanProof(unittest.TestCase):
             ("!contains(stop,s[i])", "false && letter(s[i])", "unsupported Bool"),
             ("i+1", "mul(i,1)+1", "unsupported usize"),
             ("i=i+1", "i=i+1\n i=i+1", "unsupported end_of block"),
+            ("let mut i=start", "let mut i:usize=start", "unsupported end_of block"),
         ):
             with self.subTest(new=new), self.assertRaisesRegex(ValueError, reason):
                 scan.verify(self.mutate(old, new))
@@ -136,20 +137,30 @@ class ScanProof(unittest.TestCase):
             (b"method then 5", b"method then 6", "statements in provide"),
             (b'"self Bytes,u8","contains"', b'if true then "self Bytes,u8" else "x","contains"',
              "literal arguments"),
-            (b'type_id("CompilerState")!=0 then host_services()', b'type_id("CompilerState")==0 then host_services()',
+            (b'type_id(TNamed("CompilerState"))!=0 then host_services()',
+             b'type_id(TNamed("CompilerState"))==0 then host_services()', "unsupported prelude"),
+            (b'type_id(TNamed("CompilerState"))!=0', b'type_id(TNamed("NodeId"))!=0',
+             "unsupported prelude"),
+            (b'type_id(TNamed("CompilerState"))!=0', b'type_id(TRecordLoan("CompilerState"))!=0',
              "unsupported prelude"),
             (b'compiler_mode() && has_request() &&', b'compiler_mode() &&', "unsupported prelude"),
             (b'match function_id("run_request")', b'match function_id("compile")', "host request guard"),
             (b'"Bool,Bytes","ensure"', b'"Bool,Bytes",if true then "ensure" else "x"', "literal arguments"),
             (b'"Bool,Bytes","ensure"', b'"Bool,Bytes","ensure contains"', "contains declaration"),
+            (b'self.config.core', b'!self.config.core', "core mode guard"),
+            (b'core_services() else prelude()', b'prelude() else core_services()', "prelude selection"),
+            (b'"Bool,Bytes","core_require"', b'"Bool,Bytes",if true then "core_require" else "x"',
+             "literal arguments"),
+            (b'"Bool,Bytes","core_require"', b'"Bool,Bytes","core_require contains"', "contains declaration"),
         ):
             with self.subTest(new=new), self.assertRaisesRegex(ValueError, reason):
                 self.assertIn(old, self.source)
                 scan.verify(self.source.replace(old, new, 1))
         with self.assertRaisesRegex(ValueError, "unexpected end_of callers"):
             scan.verify(self.source + b'\nfn other()->usize = end_of("a",0,",")\n')
-        with self.assertRaisesRegex(ValueError, "unexpected host_services callers"):
-            scan.verify(self.source + b'\nfn other(mut self:Compiler)->Unit = host_services()\n')
+        for name in ("host_services", "core_services", "prelude"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, f"unexpected {name} callers"):
+                scan.verify(self.source + f"\nfn other(mut self:Compiler)->Unit = {name}()\n".encode())
         with self.assertRaisesRegex(ValueError, "unexpected provide callers"):
             scan.verify(self.source + b'\nfn other(mut self:Compiler)->Unit = provide("Unit","","x")\n')
         runtime = (scan.ROOT / "bootstrap/runtime.h").read_bytes()
@@ -157,10 +168,12 @@ class ScanProof(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "changed runtime helpers"):
                 scan.check_runtime()
 
-    def test_host_registrations_contribute_to_length_bound(self):
-        names = b"ensure " + b"x" * 200
-        data = self.source.replace(b'"Bool,Bytes","ensure"', b'"Bool,Bytes","' + names + b'"', 1)
-        self.assertEqual(scan.verify(data)["longest_provide_input"], len(names))
+    def test_host_and_core_registrations_contribute_to_length_bound(self):
+        for name in (b"ensure", b"core_require"):
+            names = name + b" " + b"x" * 200
+            data = self.source.replace(b'"Bool,Bytes","' + name + b'"', b'"Bool,Bytes","' + names + b'"', 1)
+            with self.subTest(name=name):
+                self.assertEqual(scan.verify(data)["longest_provide_input"], len(names))
 
     def test_inconclusive_is_failure(self):
         with patch.object(scan.z3.Solver, "check", return_value=scan.z3.unsat):

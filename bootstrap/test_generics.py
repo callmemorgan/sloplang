@@ -300,7 +300,6 @@ fn compile(mut self:Compiler)->Unit = {
             "fn bad[T](mut a:T)->Unit !{} = ()",
             "fn bad[T](mut a:Buffer)->Unit = ()",
             "type Bad[T] = {value:Unit}",
-            "type Bad[T] = {value:ByteVec}",
             "type Bad[T] = Error(ByteView) | Success(T)",
             "type Bad[T] = {x:Bad[T]}",
             "type Bad[T] = {x:Option[Bad[T]]}",
@@ -389,7 +388,7 @@ type Choice[A,B] = Left(A) | Right(B)
             "fn f()->Unit = { let x = identity[u8](256) }",
             "fn f()->Option[u8] = Some(256)",
             "fn f()->Unit = { let x = Pair[usize,u8](1,256) }",
-            "fn f()->usize = identity[usize](4294967296)",
+            "fn f()->usize = identity[usize](18446744073709551616)",
         ):
             with self.subTest(bad=bad):
                 self.reject(MAIN + IDENTITY + PAIR + OPTION + bad, reason=b"range")
@@ -505,6 +504,9 @@ fn main()->usize !{} = relay(10)
 
 class PythonGenericTests(GenericChecks, unittest.TestCase):
     compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+
+    def test_frozen_compiler_rejects_owner_fields(self):
+        self.reject("fn main()->Unit = ()\ntype Bad[T] = {value:ByteVec}")
 
 
 if __name__ == "__main__":

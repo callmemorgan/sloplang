@@ -8,7 +8,11 @@ Give named functions signatures, such as `fn add(x y:usize)->usize = x+y`. Put `
 
 Start with `Bool`, `usize`, `u8`, `Bytes` and `Unit`. Quoted UTF-8 is `Bytes`. `s.len` counts bytes and `s[i]` yields `u8`. Use `contains(Bytes,u8)->Bool` for membership, `starts_with(Bytes,usize,Bytes)->Bool` for a prefix at a byte offset and `widen(u8)->usize`. Native indexing and unsigned arithmetic keep runtime checks except in [selected ranges and guards](../bootstrap/README.md#runtime-checks).
 
-Decimal literals like `1.25` and `5e-3` have type `f64`. Integer literals stay `usize` unless constrained as `u8`. Slop never mixes them implicitly, so write `real(1)+0.5`. Use `parse_real("12.5ms")` to read a prefix and `real_end` to find where it ended. Check `real_fits` before `real_uint`.
+Use `i8`, `i16`, `i32`, `i64`, `isize` and their unsigned counterparts. `usize` and `isize` use the native compiler width or 32 bits on WASI. An integer literal defaults to `usize` and a negative one defaults to `i64`. Context can set the width. For example, write `let x:i8 = -128` or `let mut n:u16 = 256`. Local annotations also work for named types, as in `let v:Option[Bytes] = None`.
+
+Integer arithmetic and conversions are checked. Convert explicitly with `i32(x)`. Use `print_num` for an integer followed by a newline or `write_num` for the digits alone. Runtime errors exit with status 2. [Recursion limits](../bootstrap/README.md#runtime-checks) apply to active calls in cycles and to functions that invoke callbacks.
+
+Decimal literals like `1.25` and `5e-3` have type `f64`. Slop never mixes them implicitly, so write `real(1)+0.5`. Use `parse_real("12.5ms")` to read a prefix and `real_end` to find where it ended. Check `real_fits` before `real_uint`.
 
 Use `fn main()->Unit` to read only on request or `fn main(in src:[u8])->Unit = print_bytes(src)` to read through EOF and echo the raw bytes. Either form may return `usize` for an exit status. The automatic input limit is 16 MiB by default. `print_bytes` adds no newline. `print_line` and `print_num` each add one. `utf8_error(src)` returns the first invalid byte offset or `src.len` on success. `report_error("bad input",offset)` writes to stderr and leaves the exit status to the program.
 
@@ -23,7 +27,7 @@ fn square(n:usize)->usize = {
 fn main()->Unit = print_num(square(7))
 ```
 
-Both loop forms support `break` and `continue`. Use `while p decreases n { ... }` with a measure that falls on each completed iteration. Exit a function early with `return value` or `return ()`.
+Both loop forms support `break` and `continue`. Use `while p decreases n { ... }` with a measure that falls on each completed iteration. Exit a function early with `return value` or `return ()`. Use braces around a conditional return, as in `if done then { return 0 } else ()`. A local name cannot shadow an active binding.
 
 Declare a tagged union with `type Reply = Ok(usize) | Failed(Bytes) | Pending`. Each variant holds one ordinary value, including a record or another finite sum, or none. Construct an empty case with `Pending` or `Pending()`.
 
@@ -37,7 +41,7 @@ fn score(r:Reply)->usize = match r {
 
 Use `match` as a statement or as the final result of a function or arm. Cover each variant exactly once. Payload names are immutable and scoped to their arm.
 
-Declare a record with `type ByteOffset = {raw:usize}` and construct a value with `ByteOffset(7)`. Each declaration creates a distinct type. Pass fields in declaration order and read them with dot access such as `line.end.raw`. Reassign whole mutable bindings only. Recursive layouts and record equality are unsupported.
+Declare a record with `type ByteOffset = {raw:usize}` and construct a value with `ByteOffset(7)`. Each declaration creates a distinct type. Pass fields in declaration order and read them with dot access such as `line.end.raw`. You can reassign a whole mutable copyable binding or pass a field to a writable parameter. Recursive layouts and record equality are unsupported.
 
 Writable Slop parameters require a `Unit` result, the `state` effect and an explicit writable local or field. `transfer(mut p.left,mut p.right,3)` is valid for distinct fields. Once a writable argument starts, later arguments cannot access overlapping places.
 
@@ -68,7 +72,7 @@ Slop infers arguments from the expected result, other arguments and named callba
 
 Import the [standard helpers](../examples/generics.slop) with `use std.option.{Option,map,unwrap_or}`, `use std.pair.{Pair,swap}` or `use std.result.{map_ok,map_error,and_then}`. The compiler checks each concrete specialization. An unused generic function body can still have type errors.
 
-Use ordinary values as type arguments. Owners, views, callbacks and `Unit` cannot fill a user-defined type parameter. Built-in `Result` also permits `Unit`, `ByteVec` and `Vec[T]` as its success type. Trait bounds and recursive layouts are unsupported.
+Use ordinary values as type arguments. Owners, views, callbacks and `Unit` cannot fill a user-defined type parameter. Built-in `Result` also permits `Unit`, `ByteVec`, `Vec[T]` and owning records as its success type. Trait bounds and recursive layouts are unsupported.
 
 ### Growable vectors
 
@@ -96,6 +100,12 @@ Use scalar values, `Bytes` and finite records or sums made from plain values. Sh
 Import the [vector helpers](../std/vec.slop) with `use std.vec.{get,first,last,extend,copy}` and `use std.option.{Option,unwrap_or}`. The read-only queries `get(xs,i)`, `first(xs)` and `last(xs)` return `Option[T]` and produce `None` for missing items. Provide a default with `unwrap_or(get(xs,i),fallback)`.
 
 `let mut saved = copy(xs)` allocates a separate array. `extend(mut saved,xs)` appends every item in order. The two owners must be distinct. Both operations require `alloc` and `state`. They copy values, so a `Bytes` value still points to the same immutable bytes. All five helpers are ordinary Slop functions.
+
+### Records with owned fields
+
+A [record](../examples/deltas.slop) can own its storage. For example, `type Rows[T] = {ids:Vec[T],data:ByteVec}` takes an ordinary element type and owns two buffers. Use `Rows[i16](Vec[i16](),byte_vec())` to create one. A mutable binding can call `rows.ids.push(-7)`. A view such as `let ids = rows.ids.view()` keeps that field borrowed until the end of the block, and a disjoint field such as `rows.data` can still change.
+
+Pass `in rows:Rows[i16]` for reading or `mut rows:Rows[i16]` for exclusive updates in a `Unit` helper. To transfer ownership, return a fresh record or use `move(rows)`. You cannot move a single field out, store a view, or use an owner as a generic argument. [Storage and borrowing](../bootstrap/README.md#storage-and-borrowing) covers cleanup, nested records and scratch storage.
 
 ### Effects and storage
 

@@ -1,0 +1,18 @@
+// A difference between two bytes can be negative, but always fits in i16.
+type Series[T] = {label:Bytes,values:Vec[T]}
+
+fn changes(src:Bytes)->Series[i16] = {
+  let mut series = Series[i16]("byte deltas",Vec[i16]())
+  for i in 1..src.len {
+    let delta:i16 = i16(src[i])-i16(src[i-1])
+    series.values.push(delta)
+  }
+  move(series)
+}
+
+fn main(in src:[u8])->Unit = {
+  let series = changes(src)
+  let values = series.values.view()
+  print_line(series.label)
+  for i in 0..values.len { print_num(values[i]) }
+}

@@ -620,7 +620,6 @@ fn main()->Unit = ()
             for decl in (
                 f"type {typ} = Empty",
                 f"type {typ} = {{n:usize}}",
-                f"type Holder = {{data:{typ}}}",
                 f"type Item = Wrap({typ})",
                 f"type Item = Wrap(Result[usize,{typ}])",
                 f"fn f(x:{typ})->Unit = ()",
@@ -628,6 +627,7 @@ fn main()->Unit = ()
                 with self.subTest(decl=decl):
                     self.reject("fn main()->Unit = ()\n" + decl)
         for decl in (
+            "type Holder = {data:ByteView}",
             "fn f(mut x:ByteView)->Unit = ()",
             "fn f(in x:ByteView)->Unit = ()",
             "fn f()->Result[ByteView,Bytes] = Err(\"x\")",
@@ -795,6 +795,9 @@ class NativeOwnershipTests(OwnershipChecks, unittest.TestCase):
 
 class PythonOwnershipTests(OwnershipChecks, unittest.TestCase):
     compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+
+    def test_frozen_compiler_rejects_owner_fields(self):
+        self.reject("fn main()->Unit = ()\ntype Holder = {data:ByteVec}")
 
 
 if __name__ == "__main__":

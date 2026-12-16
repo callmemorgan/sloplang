@@ -35,8 +35,9 @@ fn register_effects(mut self:Compiler,row:usize)->Unit = {
 // Effects describe the program-visible service, not temporary storage inside
 // the implementation of a primitive. Unknown primitives fail closed.
 fn builtin_effects(in self:Compiler,n:Bytes)->usize =
- if type_id(result_type(n))!=0 then 0
- else if n=="move" || n=="vec_len" || n=="vec_view" then 0
+ if core_mode() && n=="core_require" then 0
+ else if type_id(return_type(n))!=0 then 0
+ else if integer_type(parse_type(n)) || n=="move" || n=="vec_len" || n=="vec_view" then 0
  else if n=="vec_push" || n=="vec_extend" then 36
  else if n=="vec_clear" then 32
  else if n=="byte_vec" || n=="view_bytes" || n=="vec_bytes" then 4
@@ -87,7 +88,7 @@ fn program_effect(in self:Compiler,program bit:usize)->Bool = {
  let mut found=false
  for i in 0..arity(program) {
   let d=child(program,i)
-  if tag(d)=="function" && has_effect(number_of(d),bit) then { found=true } else ()
+  if is_kind(d,KFunction) && has_effect(number_of(d),bit) then { found=true } else ()
  }
  found
 }
@@ -96,11 +97,11 @@ fn unavailable(mut self:Compiler,site:usize)->Unit =
  report(source_span(NodeId(site)),"unsupported_target","unavailable on wasm32-wasi","wasm32-wasi",text(site),"",0)
 
 fn check_wasm(mut self:Compiler,id:usize)->Unit = {
- let k=tag(id)
- if k=="call" then {
+ let k=node_kind(id)
+ if same_kind(k,KCall) then {
   let site=child(id,0)
   let n=text(site)
-  if parallel_fold(n) || (number_of(site)==0 && type_id(result_type(n))==0 &&
+  if parallel_fold(n) || (number_of(site)==0 && type_id(return_type(n))==0 &&
     (n=="read_file" || n=="read_into" || n=="read_prefix" || n=="map_file" || n=="working_dir" ||
      n=="scan_tree" || n=="scan_tree_limited" || n=="scan_tree_rules" ||
      n=="unpack" || n=="pcre_compile" || n=="pcre_error" ||
@@ -109,7 +110,7 @@ fn check_wasm(mut self:Compiler,id:usize)->Unit = {
      n=="open_input" || n=="input_reopen" || n=="input_error" || n=="input_chunk" || n=="input_close" ||
      n=="stdin_is_pipe" || n=="stdout_is_tty" || n=="env_value" || n=="pcre_available" || starts_with(n,0,"tree_"))) then
    unavailable(site) else ()
- } else if k=="effects" then {
+ } else if same_kind(k,KEffects) then {
   for i in 0..arity(id) {
    let label=child(id,i)
    if text(label)=="fs" || text(label)=="env" || text(label)=="parallel" then unavailable(label) else ()
@@ -121,9 +122,9 @@ fn check_wasm(mut self:Compiler,id:usize)->Unit = {
 // Call names retain a declaration ID, with zero denoting a builtin or a
 // constructor. Qualified names already distinguish same-spelled imports.
 fn connect_calls(mut self:Compiler,id:usize)->Unit = {
- if tag(id)=="call" then {
+ if is_kind(id,KCall) then {
   let name=child(id,0)
-  if number_of(name)==0 && type_of(name)!="result_case" && type_of(name)!="generic_case" && type_of(name)!="vector_new" then {
+  if number_of(name)==0 && !is_fact(name,ResultCall) && !is_fact(name,GenericCase) && !is_fact(name,VectorCall) then {
    match function_id(text(name)) {
     Some(node) => note_number(name,node.raw),
     None => note_number(name,0)
@@ -135,17 +136,17 @@ fn connect_calls(mut self:Compiler,id:usize)->Unit = {
 
 fn call_effects(in self:Compiler,name:usize)->usize = {
  let target=number_of(name)
- if type_of(name)=="result_case" || type_of(name)=="generic_case" then 0
- else if type_of(name)=="vector_new" then 4
+ if is_fact(name,ResultCall) || is_fact(name,GenericCase) then 0
+ else if is_fact(name,VectorCall) then 4
  else if target==0 then builtin_effects(text(name))
- else if tag(target)=="callback" then number_of(child(target,3))+256
+ else if is_kind(target,KCallback) then number_of(child(target,3))+256
  else if parallel_fold(text(name)) then merge_effects(fold_effects(text(name)),number_of(target))
  else number_of(target)
 }
 
 fn required_effects(in self:Compiler,id:usize)->usize = {
- let mut bits=if tag(id)=="call" then call_effects(child(id,0))
-  else if tag(id)=="method" then method_effects(id) else if tag(id)=="scratch" then 260 else 0
+ let mut bits=if is_kind(id,KCall) then call_effects(child(id,0))
+  else if is_kind(id,KMethod) then method_effects(id) else if is_kind(id,KScratch) then 260 else 0
  for i in 0..arity(id) { bits=merge_effects(bits,required_effects(child(id,i))) }
  bits
 }
@@ -155,15 +156,15 @@ fn required_effects(in self:Compiler,id:usize)->usize = {
 // may also require io because its visitor prints.
 fn effect_target(in self:Compiler,name bit:usize)->usize = {
  let target=number_of(name)
- if target==0 || tag(target)=="callback" ||
+ if target==0 || is_kind(target,KCallback) ||
     (parallel_fold(text(name)) && has_effect(fold_effects(text(name)),bit)) then 0
  else target
 }
 
 fn find_effect(in self:Compiler,id bit:usize)->usize = {
- let mut site=if bit==4 && tag(id)=="scratch" then id else 0
- if tag(id)=="method" && has_effect(method_effects(id),bit) then { site=child(id,1) } else ()
- if tag(id)=="call" && has_effect(call_effects(child(id,0)),bit) then {
+ let mut site=if bit==4 && is_kind(id,KScratch) then id else 0
+ if is_kind(id,KMethod) && has_effect(method_effects(id),bit) then { site=child(id,1) } else ()
+ if is_kind(id,KCall) && has_effect(call_effects(child(id,0)),bit) then {
   let target=effect_target(child(id,0),bit)
   if target==0 || number_of(child(target,1))!=0 then { site=child(id,0) } else ()
  } else ()
@@ -182,7 +183,7 @@ fn trace_effect(mut self:Compiler,d bit:usize)->Unit = {
  while remaining>0 && number_of(child(d,1))==0 decreases remaining {
   for i in 0..arity(program) {
    let f=child(program,i)
-   if tag(f)=="function" && number_of(child(f,1))==0 && has_effect(number_of(f),bit) then {
+   if is_kind(f,KFunction) && number_of(child(f,1))==0 && has_effect(number_of(f),bit) then {
     let params=child(f,1)
     let row=arity(f)==5 && has_effect(number_of(child(f,3)),bit)
     let input=spelling(f,0)=="main" && arity(params)>0 && has_effect(5,bit)
@@ -199,7 +200,7 @@ fn trace_effect(mut self:Compiler,d bit:usize)->Unit = {
   let site=number_of(child(cursor,1))
   if site==cursor || site==0 then { cursor=0 }
   else {
-   via(if tag(site)=="scratch" then "scratch" else text(site))
+   via(if is_kind(site,KScratch) then "scratch" else text(site))
    cursor=effect_target(site,bit)
    if parallel_fold(text(site)) && cursor!=0 then via(spelling(cursor,0)) else ()
   }
@@ -217,7 +218,7 @@ fn enforce_effects(mut self:Compiler,d:usize)->Unit = {
     trace_effect(d,bit)
     let site=number_of(child(d,1))
     let name=if site==0 || site==d then child(d,0) else site
-    let source=if tag(name)=="scratch" then "scratch" else text(name)
+    let source=if is_kind(name,KScratch) then "scratch" else text(name)
     report(source_span(NodeId(name)),"missing_effect","missing effect",effect_name(bit),"undeclared",source,0)
    } else ()
    bit=bit*2
@@ -241,8 +242,9 @@ fn check_effects(mut self:Compiler,program:usize)->Unit = {
  let mut requested=wasm_mode() || index_mode()
  for i in 0..arity(program) {
   let d=child(program,i)
-  if tag(d)=="callback" then { requested=true }
-  else if tag(d)=="function" then {
+  if is_kind(d,KCallback) then { requested=true }
+  else if is_kind(d,KFunction) then {
+   connect_calls(child(d,arity(d)-1))
    if arity(d)==5 then {
     let row=child(d,3)
     register_effects(row)
@@ -256,8 +258,7 @@ fn check_effects(mut self:Compiler,program:usize)->Unit = {
  if requested then {
   for i in 0..arity(program) {
    let d=child(program,i)
-   if tag(d)=="function" then {
-    connect_calls(child(d,arity(d)-1))
+   if is_kind(d,KFunction) then {
     if spelling(d,0)=="main" && arity(child(d,1))>0 then note_number(d,merge_effects(number_of(d),5)) else ()
    } else ()
   }
@@ -268,7 +269,7 @@ fn check_effects(mut self:Compiler,program:usize)->Unit = {
    changed=false
    for i in 0..arity(program) {
     let d=child(program,i)
-    if tag(d)=="function" then {
+    if is_kind(d,KFunction) then {
      let prev=number_of(d)
      let bits=merge_effects(prev,required_effects(child(d,arity(d)-1)))
      if prev!=bits then {
@@ -282,7 +283,7 @@ fn check_effects(mut self:Compiler,program:usize)->Unit = {
   need(!changed,program,"effect inference did not converge")
   for i in 0..arity(program) {
    let d=child(program,i)
-   if tag(d)=="function" then {
+   if is_kind(d,KFunction) then {
     enforce_effects(d)
     check_providers(child(d,arity(d)-1))
    } else ()

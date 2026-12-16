@@ -24,7 +24,7 @@ static bool check_request(void) {
 }
 
 int main(int argc, char **argv) {
-    slop_program_init(argc, argv);
+    slop_process_init(argc, argv);
     ty_Settings options = sl_read_options();
     require(atexit(release_compiler) == 0, "cannot register cleanup");
     do {

@@ -1,5 +1,7 @@
 // A path finder. The filesystem returns a snapshot in parent-before-child
 // order. Slop decides what to test, how to prune, and how to print matches.
+use std.tree.{TreeOptions,TreeOption,tree_options,enable,snapshot,inspect_root,trim_slashes,
+              EntryKind,entry_kind,tree_is,mode_kind,is_kind,SpecialFile,is_special}
 use apps.finder.color.{use_color,highlight}
 use apps.finder.index.{Index,read_index,indexed_count,indexed_path,indexed_kind}
 use apps.finder.time.{Window,time_window,in_window}
@@ -24,17 +26,21 @@ fn kinds(set:WordMap)->Kinds = {
 
 fn is_executable(mode:usize)->Bool = mode%2==1 || mode/8%2==1 || mode/64%2==1
 
-fn kind_matches(k:Kinds,t:PathTree,i kind:usize)->Bool = {
+fn kind_matches(k:Kinds,t:PathTree,i:usize,kind:EntryKind)->Bool = {
   if k.any then { return true } else ()
   if k.empty && !tree_empty(t,i) then { return false } else ()
-  if kind==1 then { return k.files && (!k.executable || is_executable(tree_mode(t,i))) } else ()
-  if kind==2 then { return k.dirs } else ()
-  if kind==3 then { return k.links && (!k.executable || is_executable(tree_mode(t,i))) } else ()
-  if k.executable then { return false } else ()
-  if !(k.pipe || k.socket || k.block || k.character) then { return false } else ()
-  let mode=tree_mode(t,i)/4096%16
-  (k.pipe && mode==1) || (k.socket && mode==12) ||
-  (k.block && mode==6) || (k.character && mode==2)
+  match kind {
+    File => k.files && (!k.executable || is_executable(tree_mode(t,i))),
+    Directory => k.dirs,
+    Symlink => k.links && (!k.executable || is_executable(tree_mode(t,i))),
+    EntryError => false,
+    Other => {
+      if k.executable || !(k.pipe || k.socket || k.block || k.character) then { return false } else ()
+      let mode=tree_mode(t,i)
+      (k.pipe && is_special(mode,Fifo)) || (k.socket && is_special(mode,Socket)) ||
+      (k.block && is_special(mode,BlockDevice)) || (k.character && is_special(mode,CharacterDevice))
+    }
+  }
 }
 
 type Bounds = {
@@ -52,38 +58,38 @@ fn bounds(flags:WordMap)->Bounds = {
          upper || map_has(flags,"min-bytes"),upper)
 }
 
-fn size_matches(b:Bounds,t:PathTree,i kind:usize)->Bool = {
+fn size_matches(b:Bounds,t:PathTree,i:usize,kind:EntryKind)->Bool = {
   // Size filters select regular files and links to regular files. With
   // --no-follow, measure the link itself even when testing its target kind.
-  if kind!=1 && !(kind==3 && tree_mode(t,i)/4096%16==8) then { return false } else ()
+  if !is_kind(kind,File) && !(is_kind(kind,Symlink) && is_kind(mode_kind(tree_mode(t,i)),File)) then {
+    return false
+  } else ()
   let n=tree_size(t,i)
   n>=b.min && (!b.upper || n<=b.max)
 }
 
-// Keep traversal options together (the PT_* bits in bootstrap/path_tree.h).
 // Always follow a root supplied as a symlink. Ordinary name and extension
 // queries can use directory entries and skip per-file metadata.
-fn scan_flags(flags:WordMap,k:Kinds,b:Bounds,by_time:Bool)->usize = {
-  let mut mode=128
-  if !map_has(flags,"hidden") then { mode=mode+1 } else ()
+fn scan_options(flags:WordMap,k:Kinds,b:Bounds,by_time:Bool)->TreeOptions = {
+  let mut options=tree_options()
+  enable(mut options,FollowRoot)
+  if !map_has(flags,"hidden") then enable(mut options,SkipHidden) else ()
   if !map_has(flags,"no-ignore") then {
-    mode=mode+2+16+16384
-    if map_has(flags,"no-ignore-vcs") then { mode=mode+256 } else ()
+    enable(mut options,UseIgnore)
+    enable(mut options,UseFdIgnore)
+    enable(mut options,InheritIgnore)
+    if map_has(flags,"no-ignore-vcs") then enable(mut options,SkipVcs) else ()
   } else ()
+  let one_fs=map_has(flags,"one-file-system")
   if k.empty || k.executable || k.pipe || k.socket || k.block || k.character ||
-     b.size_limit || by_time || map_has(flags,"one-file-system") then { mode=mode+4 } else ()
-  if map_has(flags,"one-file-system") then { mode=mode+32768 } else ()
-  if map_get(flags,"follow")==1 then { mode=mode+512+8192 }
-  else if b.size_limit || (k.executable && k.links) then { mode=mode+4096 } else ()
-  // Upper bits carry a directory depth limit. Zero means unlimited.
-  if b.depth_limit && b.to<=65534 then { mode=mode+(b.to+1)*65536 } else ()
-  mode
-}
-
-fn trim_slashes(path:Bytes)->Bytes = {
-  let mut end=path.len
-  while end>1 && path[end-1]==47 decreases end { end=end-1 }
-  path[0..end]
+     b.size_limit || by_time || one_fs then enable(mut options,Metadata) else ()
+  if one_fs then enable(mut options,OneFileSystem) else ()
+  if map_get(flags,"follow")==1 then {
+    enable(mut options,FollowLinks)
+    enable(mut options,KeepDangling)
+  } else if b.size_limit || (k.executable && k.links) then enable(mut options,TargetMode) else ()
+  if b.depth_limit then enable(mut options,MaxDepth(b.to)) else ()
+  options
 }
 
 fn slash(path:Bytes)->Bytes = if path=="/" then path else join_bytes(path,"/")
@@ -189,8 +195,8 @@ fn search(s:Search,t:PathTree,p:Prefix,dest:Buffer,limit:usize)->Result[usize,By
         continue
       } else ()
       if pass>0 && word_get(skip,i)!=0 then { continue } else ()
-      let kind=tree_kind(t,i)
-      let dir=kind==2
+      let kind=entry_kind(t,i)
+      let dir=is_kind(kind,Directory)
       let path=tree_path(t,i)
       let name=tree_name(t,i)
       let depth=tree_depth(t,i)
@@ -248,26 +254,26 @@ fn excluded_path(list:WordMap,path:Bytes,dir:Bool)->Bool = {
 
 // Kind comes from Git, even when a tracked file has been deleted. Size,
 // executable bits and timestamps need metadata from the working tree.
-fn worktree_matches(s:Search,path:Bytes,kind:usize,info:Words)->Bool = {
+fn worktree_matches(s:Search,path:Bytes,kind:EntryKind,info:Words)->Bool = {
   if stat_path(path,info)!=0 then { return false } else ()
   if s.window.active && !in_window(s.window,word_get(info,2),word_get(info,3)) then {
     return false
   } else ()
   let size=word_get(info,1)
   if s.k.empty then {
-    if kind==2 then {
-      let probe=scan_tree(path,4+65536,1)
+    if is_kind(kind,Directory) then {
+      let probe=inspect_root(path,Metadata)
       if !tree_empty(probe,0) then { return false } else ()
-    } else if kind!=1 || size!=0 then { return false } else ()
+    } else if !is_kind(kind,File) || size!=0 then { return false } else ()
   } else ()
   if s.b.size_limit || s.k.executable then {
-    if kind==3 then {
+    if is_kind(kind,Symlink) then {
       let target=real_path(path)
       if target=="" || stat_path(target,info)!=0 then { return false } else ()
     } else ()
     let mode=word_get(info,0)
     if s.k.executable && !is_executable(mode) then { return false } else ()
-    if s.b.size_limit && (mode/4096%16!=8 || size<s.b.min || (s.b.upper && size>s.b.max)) then {
+    if s.b.size_limit && (!is_kind(mode_kind(mode),File) || size<s.b.min || (s.b.upper && size>s.b.max)) then {
       return false
     } else ()
   } else ()
@@ -290,13 +296,14 @@ fn search_index(s:Search,index:Index,p:Prefix,root:Bytes,follow:Bool,dest:Buffer
       if pass>0 && word_get(skip,i)!=0 then { continue } else ()
       let path=indexed_path(index,i)
       let kind=indexed_kind(index,i)
-      let dir=kind==2
+      let dir=is_kind(kind,Directory)
       let sep=rfind_byte(path,path.len,47)
       let name=if sep==path.len then path else path[sep+1..path.len]
       if pass==0 then {
         let depth=count_byte(path,47)+1
-        let allowed=s.k.any || (kind==1 && s.k.files) || (dir && s.k.dirs) || (kind==3 && s.k.links)
-        if !allowed || (kind==3 && follow && s.b.size_limit) ||
+        let link=is_kind(kind,Symlink)
+        let allowed=s.k.any || (is_kind(kind,File) && s.k.files) || (dir && s.k.dirs) || (link && s.k.links)
+        if !allowed || (link && follow && s.b.size_limit) ||
             depth<s.b.from || (s.b.depth_limit && depth>s.b.to) ||
             (s.extensions.len>0 && !has_extension(name,s.extensions)) ||
             (map_len(s.excludes)>0 && excluded_path(s.excludes,path,dir)) then {
@@ -351,7 +358,7 @@ fn walk(o:Options,window:Window,syntax:usize,fold:Bool,query:Query)->usize = {
   let argcnt=word_len(args)
   let k=kinds(o.kinds)
   let b=bounds(flags)
-  let scan=scan_flags(flags,k,b,window.active)
+  let scan=scan_options(flags,k,b,window.active)
   let jobs=map_get(flags,"threads")
   let limit=map_get(flags,"max-results")
   let base=trim_slashes(buf_bytes(o.base))
@@ -359,7 +366,7 @@ fn walk(o:Options,window:Window,syntax:usize,fold:Bool,query:Query)->usize = {
     // A base directory must exist even when every explicit root is absolute.
     let info=words(3)
     let code=stat_path(real_path(base),info)
-    if code!=0 || word_get(info,0)/4096%16!=4 then {
+    if code!=0 || !is_kind(mode_kind(word_get(info,0)),Directory) then {
       describe_error(base,code)
       return 1
     } else ()
@@ -400,8 +407,8 @@ fn walk(o:Options,window:Window,syntax:usize,fold:Bool,query:Query)->usize = {
         }
       }
     } else {
-      let t=if early then scan_tree_if(path,scan,jobs,filter,accept_entry) else scan_tree(path,scan,jobs)
-      if tree_kind(t,0)!=2 || tree_error(t,0)!=0 then describe_error(raw,tree_error(t,0))
+      let t=if early then scan_tree_if(path,scan.flags,jobs,filter,accept_entry) else snapshot(path,scan,jobs)
+      if !tree_is(t,0,Directory) || tree_error(t,0)!=0 then describe_error(raw,tree_error(t,0))
       else {
         visited=true
         let p=prefixes(flags,tree_path(t,0),raw,base,argcnt>1)

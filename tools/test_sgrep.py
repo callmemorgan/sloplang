@@ -45,7 +45,7 @@ class GrepTests(AppTests):
 
     def require_gzip(self):
         self.require_feature("-z", "ok", data=gzip.compress(b"ok\n"),
-                             unavailable=b"bootstrap failure: gzip decoder unavailable")
+                             unavailable=b"Slop runtime error: gzip decoder unavailable")
 
     def test_pipe_and_explicit_standard_input(self):
         data = b"ERR.code!\nerrXcode\npre_err.code\nerr.code-tail"
@@ -684,7 +684,7 @@ class GrepTests(AppTests):
                 self.assertEqual((proc.returncode, proc.stdout), (2, b""))
                 self.assertTrue(proc.stderr.startswith(b"sgrep: "), proc.stderr)
                 self.assertTrue(proc.stderr[7:].strip())
-                self.assertNotIn(b"bootstrap failure", proc.stderr)
+                self.assertNotIn(b"Slop runtime error", proc.stderr)
 
     def test_multiline_spans_include_final_line_and_context(self):
         self.require_pcre()

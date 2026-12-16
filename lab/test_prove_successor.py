@@ -1,17 +1,18 @@
 """Check the successor selector and run both C expansions near SIZE_MAX."""
 
-from hashlib import sha256
 import json
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from hashlib import sha256
+from pathlib import Path
 from unittest.mock import patch
 
 from lab import prove_successor as successor
 from lab.test_prove_bounds import CC, build
+from tools.focus import declarations
 
 
 @unittest.skipUnless(successor.DEFAULT_COMPILER.is_file(), "run make check to build slopc")
@@ -20,7 +21,7 @@ class SuccessorProof(unittest.TestCase):
     def setUpClass(cls):
         cls.source = successor.compiler_source().encode()
         cls.functions = {fn.children[0].text(cls.source): fn
-                         for fn in successor.declarations(successor.DEFAULT_COMPILER, cls.source)
+                         for fn in declarations(successor.DEFAULT_COMPILER, cls.source)
                          if fn.kind == "function"}
 
     def mutate(self, name, old, new):
@@ -43,15 +44,15 @@ class SuccessorProof(unittest.TestCase):
                 self.assertIn(goal, check["goals"])
 
     def test_equivalent_rules(self):
-        successor.verify(self.mutate("mark_next_pair", 'tag(cursor)=="variable" && spelling(cursor,0)==index',
-                                     '!(tag(cursor)!="variable" || spelling(cursor,0)!=index)'))
+        successor.verify(self.mutate("mark_next_pair", 'is_kind(cursor,KVariable) && spelling(cursor,0)==index',
+                                     '!(!is_kind(cursor,KVariable) || spelling(cursor,0)!=index)'))
         successor.verify(self.mutate("proven_next", "marked_one(child(id,0)) || marked_one(child(id,1))",
                                      "marked_one(child(id,1)) || marked_one(child(id,0))"))
 
     def test_selection_and_hook_mutations(self):
         for name, old, new, reason in (
             ("mark_next_pair", "spelling(cursor,0)==index", "true", "mark only the direct pair counterexample"),
-            ("mark_next_pair", 'tag(one)=="number"', "true", "operand shape before reading"),
+            ("mark_next_pair", 'is_kind(one,KNumber)', "true", "operand shape before reading"),
             ("mark_next_pair", 'spelling(one,0)=="1"', "true", "mark only the direct pair"),
             ("mark_next_pair", 'spelling(one,0)=="1"', 'spelling(one,0)=="2"', "unsupported successor predicate"),
             ("mark_next_pair", "note_number(child(one,0),1)", "note_number(one,1)", "unsupported successor marker"),
@@ -59,34 +60,49 @@ class SuccessorProof(unittest.TestCase):
             ("mark_successors", "3..arity", "2..arity", "unsupported successor body roots"),
             ("marked_one", "==1", "!=1", "exact emission in either order"),
             ("proven_next", "||", "&&", "exact emission in either order"),
-            ("locate_exits", 'k=="range_loop" then mark_successors', 'k=="loop" then mark_successors',
+            ("locate_exits", 'same_kind(k,KRangeLoop) then mark_successors', 'same_kind(k,KLoop) then mark_successors',
              "unsupported successor hook"),
             ("locate_exits", "0..arity(id)", "1..arity(id)", "unsupported successor hook"),
             ("locate_exits", "nested,fn_id", "nested,id", "unsupported successor hook"),
             ("inspect", "locate_exits(body,0,id)", "locate_exits(body,0,body)", "unsupported function traversal"),
-            ("check_as", 'let byte=want=="u8"', 'note_number(child(id,0),1)\n let byte=want=="u8"',
+            ("check_as", 'let byte=same_type(want,TU8)', 'note_number(child(id,0),1)\n let byte=same_type(want,TU8)',
              "review extra numeric annotations"),
+            ("check_literal", "annotate(id,t)", "note_number(child(id,0),1)\n annotate(id,t)",
+             "review extra numeric annotations"),
+            ("check_as", "check_literal(id,t,false)", "check_literal(id,t,true)", "integer literal"),
+            ("write_expr", "emit_integer_literal(id,false)", "emit_integer_literal(id,true)", "integer literal"),
+            ("write_expr", '!same_type(inferred_type(id),TUsize)', 'same_type(inferred_type(id),TUsize)', "arithmetic dispatch"),
+            ("emit_integer_literal", "decimal(s)", 'decimal("2")', "positive usize literal"),
+            ("kind_code", "KNumber => 51", "KNumber => 2", "duplicate NodeKind code"),
+            ("parse_kind", '"number" then KNumber', '"number" then KNumberToken', "parse_kind spelling"),
+            ("check_stmt", "same_kind(k,KTypedMutable)", "same_kind(k,KTypedBind)", "review assignment"),
+            ("check_stmt", 'bind(child(id,0),TUsize,false,false)',
+             'bind(child(id,0),TUsize,true,false)', "unsupported range setup"),
             ("write_expr", "SL_NEXT_PROVEN($0, $1)", "SL_NEXT_PROVEN($1, $1)", "unsupported addition emitter"),
             ("write_expr", "sub($0, $1)", "SL_NEXT_PROVEN($0,$1)", "unexpected use of the successor macro"),
             ("emit_loop", "v_$0 < stop", "v_$0 <= stop", "strict upper bound counterexample"),
             ("check_place", "!writable(name)", "false", "review mutable loans"),
             ("check_stmt", 'named_call(value,"baseline")', "true", "review assignment"),
-            ("check_state_field", 't=="mut Compiler"', 't=="in Compiler"', "state write permission"),
+            ("check_state_field", 'same_type(t,TCompilerMut)', 'same_type(t,TCompilerIn)', "state write permission"),
             ("writable", "].writable", "].writable==false", "local table lookup"),
-            ("note_number", ".number=value", ".number=1", "numeric marker storage"),
+            ("number_of", "HasType(t) => 0", "HasType(t) => 1", "numeric marker storage"),
+            ("inferred_type", "NumberFact(n) => TUnknown", "NumberFact(n) => TUsize", "numeric marker storage"),
+            ("same_type", "type_key(a)==type_key(b)", "true", "type projections or equality"),
+            ("parse_type", '"usize" then TUsize', '"usize" then TU8', "parse_type spelling"),
+            ("note_number", "NumberFact(value)", "NumberFact(1)", "numeric marker storage"),
         ):
             with self.subTest(name=name, old=old), self.assertRaisesRegex(ValueError, reason):
                 successor.verify(self.mutate(name, old, new))
 
     def test_missing_witness_unknown_or_changed_macro(self):
         for status, reason in ((successor.z3.unsat, "maximum witness"), (successor.z3.unknown, "unknown")):
-            with patch.object(successor.z3.Solver, "check", return_value=status):
-                with self.assertRaisesRegex(ValueError, reason):
-                    successor.verify(self.source)
+            with (patch.object(successor.z3.Solver, "check", return_value=status),
+                  self.assertRaisesRegex(ValueError, reason)):
+                successor.verify(self.source)
         data = (successor.ROOT / "bootstrap/runtime.h").read_bytes()
-        with patch.object(Path, "read_bytes", return_value=data.replace(b"((a) + (b))", b"((a) - (b))")):
-            with self.assertRaisesRegex(ValueError, "changed successor helpers"):
-                successor.check_runtime()
+        with (patch.object(Path, "read_bytes", return_value=data.replace(b"((a) + (b))", b"((a) - (b))")),
+              self.assertRaisesRegex(ValueError, "changed successor helpers")):
+            successor.check_runtime()
 
     def test_index_cannot_be_lent_for_mutation(self):
         with self.assertRaisesRegex(ValueError, "cannot borrow an immutable place"):
@@ -115,6 +131,26 @@ fn proof_next(mut self:Compiler)->Unit = {
         self.assertEqual(code.count(b"SL_NEXT_PROVEN("), 1)
         self.assertIn(b"SL_NEXT_PROVEN(v_i, ((size_t)1))", code)
         self.assertEqual(code.count(b"add("), 2)
+
+    def test_typed_addition_and_conversions_keep_their_checks(self):
+        code = successor.native(successor.DEFAULT_COMPILER, b"""
+fn main()->Unit = {
+ for i in 0..3 {
+  let direct:usize=i+1
+  let other:u16=u16(i)+1
+  let j:usize=i
+  print_num(direct)
+  print_num(other)
+  print_num(j+1)
+  print_num(usize(i)+1)
+  print_num(i+usize(1))
+ }
+}
+""")
+        self.assertEqual(code.count(b"SL_NEXT_PROVEN("), 1)
+        self.assertIn(b"SL_NEXT_PROVEN(v_i, ((size_t)1))", code)
+        self.assertEqual(code.count(b"add("), 4)
+        self.assertIn(b"slop_int_u16_add(", code)
 
     @unittest.skipUnless(shutil.which(CC), "no C11 compiler")
     def test_maximum_successor_and_checked_compiler(self):
@@ -184,9 +220,9 @@ fn main(in src:[u8])->Unit = {
             for keep in (False, True):
                 exe = build(code, tmp, keep)
                 for count in range(8):
-                    result = subprocess.run([exe], input=b"x" * count, capture_output=True, timeout=5)
+                    result = subprocess.run([exe], input=b"x" * count, capture_output=True, timeout=5, check=False)
                     self.assertEqual((result.returncode, result.stdout, result.stderr),
-                                     (2, b"", b"bootstrap failure: addition overflow\n"))
+                                     (2, b"", b"Slop runtime error: addition overflow\n"))
 
 
 if __name__ == "__main__":

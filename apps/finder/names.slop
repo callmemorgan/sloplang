@@ -1,5 +1,6 @@
 // Compile the requested name filter once. Literal and suffix checks avoid
 // entering the regex engine for the common fixed parts of a filename.
+use std.tree.{EntryKind,decode_kind}
 use std.regex.{pattern}
 use std.pcre.{perl_pattern}
 
@@ -115,12 +116,14 @@ pub type EntryFilter = {
 
 // A directory can contain a matching descendant even if the directory
 // itself fails every file predicate. Only an explicit exclusion prunes it.
-pub fn accept_entry(s:EntryFilter,name:Bytes,kind:usize)->Bool !{} = {
-  if kind==0 then { return true } else ()
-  if kind==2 then { return !prune_directory(name,s.exclude) } else ()
-  if (kind==1 && !s.files) || (kind==3 && !s.links) || (kind==4 && !s.other) then {
-    return false
-  } else ()
+pub fn accept_entry(s:EntryFilter,name:Bytes,code:usize)->Bool !{} = {
+  match decode_kind(code) {
+    EntryError => { return true },
+    Directory => { return !prune_directory(name,s.exclude) },
+    File => if !s.files then { return false } else (),
+    Symlink => if !s.links then { return false } else (),
+    Other => if !s.other then { return false } else ()
+  }
   (s.extensions.len==0 || has_extension(name,s.extensions)) &&
   (s.glob.len==0 || glob_prefix_matches(s.glob,name,s.fold)) &&
   (s.suffix.len==0 || ends(name,s.suffix,s.fold)) &&

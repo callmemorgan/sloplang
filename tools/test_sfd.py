@@ -194,7 +194,7 @@ class FinderTests(AppTests):
                 self.assertEqual((proc.returncode, proc.stdout), (2, b""))
                 self.assertIn(b"sfd: invalid regular expression", proc.stderr)
                 self.assertIn(culprit, proc.stderr)
-                self.assertNotIn(b"bootstrap failure", proc.stderr)
+                self.assertNotIn(b"Slop runtime error", proc.stderr)
                 self.assertNotIn(os.fsencode(missing), proc.stderr)
                 self.assertEqual(len(proc.stderr.splitlines()), 1)
 

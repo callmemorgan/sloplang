@@ -29,7 +29,7 @@ CASES = (
      'if line_break() then 0\n else if at("|>") then 2',
      "A pipeline on the next line fails to continue. Only a leading |> may continue a complete line, "
      "and it must keep its usual precedence."),
-    ("check_call", "expected==read_type(receiver)", "receiver==read_type(expected)",
+    ("check_call", "same_type(expected,read_type(receiver))", "same_type(receiver,read_type(expected))",
      "An implicit mutable receiver must be accepted by a function that only reads it. "
      "The reverse conversion is illegal."),
     ("quoted_text", "s[i]==63", "s[i]==62",

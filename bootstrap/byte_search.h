@@ -28,19 +28,6 @@ static inline size_t sl_find_byte(Bytes s, size_t from, uint8_t c) {
     return found ? (size_t)(found - s.data) : s.len;
 }
 
-// The upper bound is exclusive, like the second endpoint of a slice.
-static inline size_t sl_rfind_byte(Bytes s, size_t before, uint8_t c) {
-    require(before <= s.len, "reverse search offset out of range");
-#if defined(__linux__) && defined(_GNU_SOURCE)
-    if (!before) return s.len;
-    const uint8_t *found = memrchr(s.data, c, before);
-    return found ? (size_t)(found - s.data) : s.len;
-#else
-    while (before) if (s.data[--before] == c) return before;
-    return s.len;
-#endif
-}
-
 static inline size_t sl_find_bytes(Bytes s, size_t from, Bytes needle) {
     if (from >= s.len) return slop_search_end(s, from);
     size_t n = needle.len;
@@ -217,17 +204,28 @@ static inline size_t sl_find_non_ascii(Bytes s, size_t i) {
     return i;
 }
 
-static inline bool sl_is_ascii(Bytes s) {
-    return sl_find_non_ascii(s, 0) == s.len;
+// The portable routines are ordinary Slop, compiled into a header. Keep
+// their low-level input and diagnostic services private to the runtime.
+#include "collections.h"
+#include "byte_vec.h"
+
+static inline uint8_t sl_narrow(size_t n) {
+    require(n <= UINT8_MAX, "byte conversion overflow");
+    return (uint8_t)n;
 }
 
-static inline bool sl_ascii_eq(Bytes a, Bytes b) {
-    if (a.len != b.len) return false;
-    for (size_t i = 0; i < a.len; ++i) {
-        if (slop_fold_ascii(a.data[i]) != slop_fold_ascii(b.data[i])) return false;
-    }
-    return true;
+static inline size_t sl_usize_max(void) { return SIZE_MAX; }
+
+static inline void slop_require_bytes(bool condition, Bytes message) {
+    if (condition) return;
+    char text[256];
+    size_t n = message.len < sizeof text ? message.len : sizeof text - 1;
+    if (n) memcpy(text, message.data, n);
+    text[n] = 0;
+    slop_fail_check(text);
 }
+
+#include "core.h"
 
 // For long patterns, use the two-way substring algorithm. Factor in both
 // alphabet orders to find a critical cut and the period of its right half.
@@ -329,25 +327,6 @@ static inline size_t sl_find_ascii_fold(Bytes s, size_t from, Bytes needle) {
             sl_ascii_eq((Bytes){p + 1, n - 2}, middle)) return from;
     }
     return s.len;
-}
-
-static inline size_t sl_compare_bytes(Bytes a, Bytes b) {
-    size_t n = a.len < b.len ? a.len : b.len;
-    int cmp = n ? memcmp(a.data, b.data, n) : 0;
-    if (cmp) return cmp < 0 ? 0 : 2;
-    return a.len < b.len ? 0 : a.len == b.len ? 1 : 2;
-}
-
-static inline size_t sl_parse_num(Bytes s) {
-    require(s.len != 0, "empty decimal number");
-    size_t n = 0;
-    for (size_t i = 0; i < s.len; ++i) {
-        unsigned digit = (unsigned)s.data[i] - '0';
-        require(digit < 10, "invalid decimal number");
-        require(n <= (SIZE_MAX - digit) / 10, "decimal number overflow");
-        n = n * 10 + digit;
-    }
-    return n;
 }
 
 // Patterns belong to the program. Only the program thread compiles them.

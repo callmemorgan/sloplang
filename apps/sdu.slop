@@ -1,3 +1,5 @@
+use std.tree.{TreeOption,tree_options,enable,snapshot,inspect_root,trim_slashes,
+              EntryKind,entry_kind,is_kind}
 use apps.usage.listing.{path_of}
 use apps.usage.names.{label}
 use apps.usage.options.{Options,arguments,settings,enabled,import_path}
@@ -36,12 +38,6 @@ fn help()->Unit = {
   print_line("  -0, --print0              like --paths-only with NUL-delimited names")
   print_line("  -V, --version             print the version")
   print_line("      --help                print this help")
-}
-
-fn trim_slashes(path:Bytes)->Bytes = {
-  let mut end=path.len
-  while end>1 && path[end-1]==47 decreases end { end=end-1 }
-  path[0..end]
 }
 
 fn list_paths(buf:Buffer,c:Options,u:Usage)->Unit = {
@@ -88,6 +84,16 @@ fn run(c:Options)->Result[usize,Bytes] = {
   let live=if imported then 0 else count
   let rules=exclusions(c)
   let jobs=map_get(c.flags,"j")
+  let follow=enabled(c,"L")
+  let mut defaults=tree_options()
+  enable(mut defaults,Metadata)
+  if follow then {
+    enable(mut defaults,FollowRoot)
+    enable(mut defaults,FollowLinks)
+    // Detailed views count dangling links as names with no target bytes.
+    if c.unit==0 then enable(mut defaults,KeepDangling) else ()
+  } else ()
+  if enabled(c,"x") then enable(mut defaults,OneFileSystem) else ()
   for k in 0..live {
     let index=word_get(c.paths,k)
     let raw=if index==argc() then "." else arg(index)
@@ -95,17 +101,16 @@ fn run(c:Options)->Result[usize,Bytes] = {
     let directory=path.len<raw.len
     let start=monotonic_ms()
     // A trailing slash follows just the root link. -L follows descendants too.
-    // Detailed views count dangling links as names with no target bytes.
-    let follow=if enabled(c,"L") then 128+512+(if c.unit==0 then 8192 else 0)
-               else if directory then 128 else 0
-    let flags=4+follow+(if enabled(c,"x") then 32768 else 0)
-    let t=if rules.early.first.len>0 then scan_tree_if(path,flags,jobs,rules.early,retain_name)
-          else scan_tree(path,flags,jobs)
-    let broken=enabled(c,"L") && tree_kind(t,0)==3
-    if tree_kind(t,0)==0 || broken || (directory && tree_kind(t,0)!=2) then {
+    let mut options=defaults
+    if directory then enable(mut options,FollowRoot) else ()
+    let t=if rules.early.first.len>0 then scan_tree_if(path,options.flags,jobs,rules.early,retain_name)
+          else snapshot(path,options,jobs)
+    let root=entry_kind(t,0)
+    let broken=follow && is_kind(root,Symlink)
+    if is_kind(root,EntryError) || broken || (directory && !is_kind(root,Directory)) then {
       // A broken command-line operand is a fatal error. Retry only its
       // metadata without the fallback to obtain the original system error.
-      let code=if broken then tree_error(scan_tree(path,128+65536,1),0) else tree_error(t,0)
+      let code=if broken then tree_error(inspect_root(path,FollowRoot),0) else tree_error(t,0)
       let message=if code!=0 then error_text(code)
                   else if broken then "Cannot resolve symbolic link" else "Not a directory"
       if json && count==1 then json_error(raw,message)

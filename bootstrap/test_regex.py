@@ -78,7 +78,7 @@ class RegexTests(unittest.TestCase):
         for name, app in self.apps.items():
             args = [app, engine, expr, "i" if fold else "-", str(start), *map(str, groups)]
             result = subprocess.run(args, input=data, capture_output=True, timeout=5)
-            if engine == "pcre" and result.stderr == b"bootstrap failure: PCRE2 unavailable\n":
+            if engine == "pcre" and result.stderr == b"Slop runtime error: PCRE2 unavailable\n":
                 self.skipTest("no PCRE2-8 library for this C target")
             with self.subTest(compiler=name, engine=engine):
                 self.assertEqual((result.returncode, result.stderr), (0, b""))
@@ -231,7 +231,7 @@ int main(void) {
                                    capture_output=True, timeout=5)
             expected = b"1\n" if probe.returncode == 0 else b"0\n"
             if probe.returncode:
-                self.assertEqual(probe.stderr, b"bootstrap failure: PCRE2 unavailable\n")
+                self.assertEqual(probe.stderr, b"Slop runtime error: PCRE2 unavailable\n")
             got = subprocess.check_output([app, "available"], input=b"", timeout=5)
             self.assertEqual(got, expected)
             got = subprocess.check_output([app, "available", "compile"], input=b"", timeout=5)

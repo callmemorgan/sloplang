@@ -35,10 +35,12 @@ fn report(shared host:WordMap)->usize = {
  for i in 2..argc() { slop=slop+source_lines(arg(i)) }
  let mut native=0
  let mut common=0
+ let mut generated=0
  for i in 0..map_len(host) {
   let name=map_key(host,i)
   let count=map_get(host,name)
-  if map_has(shared,name) then { common=common+count }
+  if name=="bootstrap/core.h" then { generated=generated+count }
+  else if map_has(shared,name) then { common=common+count }
   else {
    native=native+count
    print_bytes(name)
@@ -63,6 +65,8 @@ fn report(shared host:WordMap)->usize = {
  print_line("% Slop")
  print_bytes("Separately, shared runtime headers  ")
  print_num(common)
+ print_bytes("Generated standard library header  ")
+ print_num(generated)
  if slop*100>=total*95 then 0 else 1
 }
 

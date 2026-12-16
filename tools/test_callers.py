@@ -72,7 +72,7 @@ fn main()->Unit = ()
         self.assertEqual(program.callers("print_line"), ("show",))
         group = program.group_context(("show", *program.callers("show")))
         for item in ("type Reply =", "fn show(", "fn main(", "print_line(Bytes)->Unit",
-                     "print_num(usize)->Unit"):
+                     "print_num(integer)->Unit"):
             self.assertEqual(group.count(item), 1, item)
         self.assertNotIn("->Reply", group)
 

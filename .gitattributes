@@ -7,5 +7,7 @@ quota.sh text eol=lf
 bootstrap/snapshot/* text eol=lf
 bootstrap/snapshot/slopc.c linguist-generated=true
 bootstrap/*.h text eol=lf
+bootstrap/core.h linguist-generated=true
 bootstrap/compile_driver.c text eol=lf
 compiler/*.slop text eol=lf
+std/*.slop text eol=lf

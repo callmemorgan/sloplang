@@ -1,28 +1,28 @@
-fn bind(mut self:Compiler,id:usize,ty:Bytes,can_write first:Bool)->Unit = {
+fn bind(mut self:Compiler,id:usize,ty:Type,can_write first:Bool)->Unit = {
  let name=text(id)
  need(first || name!="self",id,"self must be the first parameter")
- need(local_type(name)=="",id,"duplicate local or parameter")
- push_local(name,ty,can_write)
+ need(same_type(binding_type(name),TUnknown),id,"duplicate local or parameter")
+ bind_local(name,ty,can_write)
 }
 
 // Value-returning blocks reserve the last expression for the result.
-fn check_body(mut self:Compiler,id:usize,result:Bytes)->Unit = if result=="Unit" then check_stmt(id)
- else if tag(id)=="block" then {
+fn check_body(mut self:Compiler,id:usize,result:Type)->Unit = if same_type(result,TUnit) then check_stmt(id)
+ else if is_kind(id,KBlock) then {
   let count=arity(id)
   need(count>0,id,"missing return value")
   statements_of(id,0,count-1)
   check_tail(child(id,count-1),result)
  } else check_tail(id,result)
 
-fn check_tail(mut self:Compiler,id:usize,result:Bytes)->Unit =
- if tag(id)=="match" then check_match(id,result)
- else if tag(id)=="return" then check_stmt(id)
+fn check_tail(mut self:Compiler,id:usize,result:Type)->Unit =
+ if is_kind(id,KMatch) then check_match(id,result)
+ else if is_kind(id,KReturn) then check_stmt(id)
  else if owner(result) then take_owner(id,result)
- else if owner_result(result) && tag(id)=="call" && original(child(id,0))=="Ok" then {
+ else if owner_result(result) && is_kind(id,KCall) && original(child(id,0))=="Ok" then {
   need(arity(id)==2,id,"expected one owner")
-  take_owner(child(id,1),spelling(type_id(result),1))
-  note(child(id,0),"result_case")
-  note(id,result)
+  take_owner(child(id,1),child_type(type_id(result),1))
+  set_fact(child(id,0),ResultCall)
+  annotate(id,result)
  }
  else check(id,result)
 
@@ -30,59 +30,76 @@ fn statements_of(mut self:Compiler,id start end:usize)->Unit = {
  for i in start..end { check_stmt(child(id,i)) }
 }
 
+// Bindings keep the name first and the initializer last. A type annotation
+// between them is resolved in the surrounding function's specialization.
+fn typed_binding(k:NodeKind)->Bool = same_kind(k,KTypedBind) || same_kind(k,KTypedMutable)
+
+fn is_binding(k:NodeKind)->Bool = same_kind(k,KBind) || same_kind(k,KMutable) || typed_binding(k)
+
+fn initializer(in self:Compiler,id:usize)->usize = child(id,arity(id)-1)
+
 fn check_stmt(mut self:Compiler,id:usize)->Unit = {
- let k=tag(id)
- if k=="block" || k=="loop" || k=="range_loop" then {
+ let k=node_kind(id)
+ if same_kind(k,KBlock) || same_kind(k,KLoop) || same_kind(k,KRangeLoop) then {
   let base=local_count()
-  let range=k=="range_loop"
+  let range=same_kind(k,KRangeLoop)
   if range then {
-   check(child(id,1),"usize")
-   check(child(id,2),"usize")
+   check(child(id,1),TUsize)
+   check(child(id,2),TUsize)
    mark_range(id)
-   bind(child(id,0),"usize",false,false)
-  } else if k=="loop" then {
-   check(child(id,0),"Bool")
-   check(child(id,1),"usize")
+   bind(child(id,0),TUsize,false,false)
+  } else if same_kind(k,KLoop) then {
+   check(child(id,0),TBool)
+   check(child(id,1),TUsize)
   } else ()
-  statements_of(id,if range then 3 else if k=="loop" then 2 else 0,arity(id))
+  statements_of(id,if range then 3 else if same_kind(k,KLoop) then 2 else 0,arity(id))
   rewind_locals(base)
- } else if k=="scratch" then {
+ } else if same_kind(k,KScratch) then {
   need(!compiler_mode(),id,"scratch is unavailable in compiler mode")
   let base=local_count()
   statements_of(id,0,arity(id))
   rewind_locals(base)
   check_scratch(id)
- } else if k=="branch" then {
-  check(child(id,0),"Bool")
+ } else if same_kind(k,KBranch) then {
+  check(child(id,0),TBool)
   mark_guarded(id)
   check_stmt(child(id,1))
   check_stmt(child(id,2))
- } else if k=="assign" || k=="bind" || k=="mutable" then {
+ } else if same_kind(k,KAssign) || is_binding(k) then {
   let target=child(id,0)
-  let value=child(id,1)
-  if k=="assign" then {
+  let value=initializer(id)
+  if same_kind(k,KAssign) then {
    let name=text(target)
-   let ty=local_type(name)
-   need(ty!="",target,"unknown local")
+   let ty=binding_type(name)
+   need(!same_type(ty,TUnknown),target,"unknown local")
    need(writable(name),target,"cannot assign to immutable binding")
    if scoped_type(ty) then error_at(target,"cannot reassign scoped storage") else check(value,ty)
   } else {
-   check_init(value,k=="mutable")
-   let ty=type_of(value)
-   let prior=ty=="in Compiler" && k=="bind" && hosted() && named_call(value,"baseline")
+   let changing=same_kind(k,KMutable) || same_kind(k,KTypedMutable)
+   let mut want=TUnknown
+   if typed_binding(k) then {
+    let ref=child(id,1)
+    concrete_type(ref)
+    want=type_at(ref)
+    if wasm_mode() && host_type(want) then unavailable(ref) else ()
+    need(value_type(want) || owner(want) || view_type(want),ref,"unknown or unsupported binding type")
+   } else ()
+   check_init(value,changing,want)
+   let ty=inferred_type(value)
+   let prior=same_type(ty,TCompilerIn) && same_kind(k,KBind) && hosted() && named_call(value,"baseline")
    need(value_type(ty) || scoped_type(ty) || prior,value,"cannot bind Unit or a loan")
-   bind(target,ty,k=="mutable",false)
-   note(id,ty)
+   bind(target,ty,changing,false)
+   annotate(id,ty)
   }
- } else if k=="return" then {
+ } else if same_kind(k,KReturn) then {
   let base=local_count()
-  check_body(child(id,0),type_of(id))
+  check_body(child(id,0),inferred_type(id))
   rewind_locals(base)
- } else if k=="break" || k=="continue" then need(number_of(id)!=0,id,"jump outside loop")
- else if k=="store" then check_store(id)
- else if k=="match" then check_match(id,"Unit")
- else if k=="call" || k=="method" || k=="try" then check(id,"Unit")
- else if k=="unit" then note(id,"Unit")
+ } else if same_kind(k,KBreak) || same_kind(k,KContinue) then need(number_of(id)!=0,id,"jump outside loop")
+ else if same_kind(k,KStore) then check_store(id)
+ else if same_kind(k,KMatch) then check_match(id,TUnit)
+ else if same_kind(k,KCall) || same_kind(k,KMethod) || same_kind(k,KTry) then check(id,TUnit)
+ else if same_kind(k,KUnit) then annotate(id,TUnit)
  else error_at(id,"unsupported statement")
 }
 
@@ -96,19 +113,26 @@ fn fits(digits bound:Bytes)->Bool = {
  length<bound.len || (length==bound.len && (i==length || digits[start+i]<bound[i]))
 }
 
-// Let the other operand constrain an integer literal before defaulting to usize.
-fn check_pair(mut self:Compiler,a b:usize,want:Bytes)->Unit = {
- let reverse=want=="" && priority(a)>priority(b)
+// Let the other operand constrain an integer literal before it defaults.
+fn check_pair(mut self:Compiler,a b:usize,want:Type)->Unit = {
+ let reverse=same_type(want,TUnknown) && priority(a)>priority(b)
  let first=if reverse then b else a
  let second=if reverse then a else b
+ if !compiler_mode() && same_type(want,TUnknown) && generic_count()>0 then {
+  let d=record_template(first)
+  if d!=0 && record_template(second)==d then {
+   for pass in 0..2 { share_fields(first,second,d,pass) }
+  } else ()
+ } else ()
  check(first,want)
- check(second,type_of(first))
+ check(second,inferred_type(first))
 }
 
-fn read_type(ty:Bytes)->Bytes =
- if ty=="mut Parser" then "in Parser" else if ty=="mut Compiler" then "in Compiler"
- else if ty=="mut ByteVec" || ty=="loan ByteVec" then "ByteVec"
- else if vector_loan(ty) then ty[2..ty.len] else ty
+fn read_type(ty:Type)->Type =
+ if same_type(ty,TParserMut) then TParserIn else if same_type(ty,TCompilerMut) then TCompilerIn
+ else if same_type(ty,TByteSlot) || same_type(ty,TByteLoan) then TByteVec
+ else if vector_loan(ty) then TVector(type_key(ty))
+ else if record_loan(ty) then parse_type(type_key(ty)) else ty
 
 // A missing first argument is only a candidate until both signatures agree.
 type CallForm = FullArgs | InsertSelf | BadArity
@@ -126,10 +150,10 @@ fn call_form(expected given:usize)->CallForm =
 fn check_call(mut self:Compiler,site:CallSite)->Unit = {
  let id=site.node.raw
  let name=text(site.callee.raw)
- let result=result_type(name)
- need(result!="",site.callee.raw,"unknown function")
+ let result=return_type(name)
+ need(!same_type(result,TUnknown),site.callee.raw,"unknown function")
  if compiler_mode() then
-  need(result!="f64" && (arg_count(name)==0 || arg_type(name,0)!="f64"),id,"f64 is unavailable in compiler mode")
+  need(!same_type(result,TF64) && (arg_count(name)==0 || !same_type(argument_type(name,0),TF64)),id,"f64 is unavailable in compiler mode")
  else ()
  let decl=if compiler_mode() then None else function_id(name)
  let given=site.given
@@ -137,139 +161,186 @@ fn check_call(mut self:Compiler,site:CallSite)->Unit = {
  match call_form(arg_count(name),given) {
   FullArgs => (),
   InsertSelf => {
-   let receiver=local_type("self")
-   let expected=arg_type(name,0)
-   need(receiver!="" && has_self(name),id,"wrong number of arguments")
+   let receiver=binding_type("self")
+   let expected=argument_type(name,0)
+   need(!same_type(receiver,TUnknown) && has_self(name),id,"wrong number of arguments")
    need(!mutable_arg(decl,0),id,"write mut self explicitly")
    need(callback_id(expected)==0,id,"pass a callback explicitly")
-   if !(expected==receiver || expected==read_type(receiver)) then
-    report(source_span(site.node),"receiver_type","receiver type mismatch",expected,receiver,name,0)
+   if !(same_type(expected,receiver) || same_type(expected,read_type(receiver))) then
+    report(source_span(site.node),"receiver_type","receiver type mismatch",diagnostic_type(expected),
+     diagnostic_type(receiver),name,0)
    else ()
    skip=1
   },
   BadArity => error_at(id,"wrong number of arguments")
  }
  // Point at the argument as written, even if self was inserted.
+ let constructor=same_type(parse_type(name),result) && record_owner(result)
  for i in 0..given {
   let arg=child_at(site.node,ChildIndex(i+1))
-  let t=arg_type(name,i+skip)
+  let t=argument_type(name,i+skip)
   if mutable_arg(decl,i+skip) then check_place(arg.raw,t,name,i+1)
+  else if !compiler_mode() && integer_output(name) then check_integer_argument(arg.raw,name)
+  else if constructor && owner(t) then {
+   // An inferred field was already checked as a transfer.
+   if same_type(inferred_type(arg.raw),TUnknown) then take_owner(arg.raw,t)
+   else concrete_argument(arg.raw,t,name,i+1)
+  }
+  else if same_type(t,TByteSlot) && is_kind(arg.raw,KBorrowMut) && !compiler_mode() then
+   check_place(arg.raw,TByteVec,name,i+1)
   else if template_of(id)!=0 then concrete_argument(arg.raw,t,name,i+1)
   else check_as(arg.raw,t,name,i+1)
  }
  set_receiver(id,skip==1)
- note(id,result)
+ annotate(id,result)
 }
 
-fn check_local(mut self:Compiler,id:usize,k:Bytes)->Unit = {
- let ty=local_type(spelling(id,0))
- if k=="variable" && ty=="" && empty_variant(spelling(id,0)) then {
-  note(child(id,0),"constructor")
-  note(id,result_type(spelling(id,0)))
- } else if k=="variable" || k=="borrow_mut" then {
+fn check_local(mut self:Compiler,id:usize,k:NodeKind)->Unit = {
+ let ty=binding_type(spelling(id,0))
+ if same_kind(k,KVariable) && same_type(ty,TUnknown) && empty_variant(spelling(id,0)) then {
+  set_fact(child(id,0),EmptyConstructor)
+  annotate(id,return_type(spelling(id,0)))
+ } else if same_kind(k,KVariable) || same_kind(k,KBorrowMut) then {
   need(arity(id)==1,id,"expected a writable field argument")
-  need(ty!="",id,"unknown local")
+  need(!same_type(ty,TUnknown),id,"unknown local")
   let read=read_type(ty)
-  note(id,if k=="variable" then read else if read=="ByteVec" && writable(spelling(id,0)) then "mut ByteVec" else ty)
- } else if k=="index" && (vector(read_type(ty)) || vector_view(ty)) then {
+  annotate(id,if same_kind(k,KVariable) then read else if same_type(read,TByteVec) && writable(spelling(id,0)) then TByteSlot else ty)
+ } else if same_kind(k,KIndex) && (vector(read_type(ty)) || vector_view(ty)) then {
   let t=read_type(ty)
-  note(child(id,0),t)
-  check(child(id,1),"usize")
-  note(id,element(t))
+  annotate(child(id,0),t)
+  check(child(id,1),TUsize)
+  annotate(id,element(t))
  } else {
-  need(ty=="Bytes" || (ty=="ByteView" && k=="index"),id,"expected a byte slice or vector")
-  check(child(id,1),"usize")
-  if k=="slice" then check(child(id,2),"usize") else ()
-  note(id,if k=="index" then "u8" else "Bytes")
+  need(same_type(ty,TBytes) || (same_type(ty,TByteView) && same_kind(k,KIndex)),id,"expected a byte slice or vector")
+  check(child(id,1),TUsize)
+  if same_kind(k,KSlice) then check(child(id,2),TUsize) else ()
+  annotate(id,if same_kind(k,KIndex) then TU8 else TBytes)
  }
 }
 
-fn check_op(mut self:Compiler,id:usize,k:Bytes)->Unit = {
+fn check_op(mut self:Compiler,id:usize,k:NodeKind,want:Type)->Unit = {
  let first=child(id,0)
  let last=child(id,arity(id)-1)
- if k=="compare" then {
+ if same_kind(k,KCompare) then {
   need(arity(id)==3,id,"chained comparisons are unsupported")
-  check_pair(first,last,"")
-  let ty=type_of(first)
+  check_pair(first,last,TUnknown)
+  let ty=inferred_type(first)
   let op=spelling(id,1)
   let eq=op=="==" || op=="!="
-  need(ty=="usize" || ty=="u8" || ty=="f64" || (eq && (ty=="Bytes" || ty=="Bool")),id,"unsupported comparison")
-  note(id,"Bool")
- } else if k=="both" || k=="either" then {
-  check_pair(first,last,"Bool")
+  need(arithmetic_type(ty) || same_type(ty,TU8) || (eq && (same_type(ty,TBytes) || same_type(ty,TBool))),id,"unsupported comparison")
+  annotate(id,TBool)
+ } else if same_kind(k,KBoth) || same_kind(k,KEither) then {
+  check_pair(first,last,TBool)
   mark_guarded(id)
-  note(id,"Bool")
+  annotate(id,TBool)
  } else {
-  check_pair(first,last,"")
-  let ty=type_of(first)
-  need(ty=="usize" || ty=="f64",id,"arithmetic requires usize or f64")
-  if k=="binary" then {
+  check_pair(first,last,if !compiler_mode() && arithmetic_type(want) then want else TUnknown)
+  let ty=inferred_type(first)
+  need(arithmetic_type(ty),id,"arithmetic requires integers or f64")
+  if same_kind(k,KBinary) then {
    let op=spelling(id,1)
-   need(op=="*" || op=="/" || (op=="%" && ty=="usize"),id,"unsupported operator")
+   need(op=="*" || op=="/" || (op=="%" && integer_type(ty)),id,"unsupported operator")
   } else ()
-  note(id,ty)
+  annotate(id,ty)
  }
 }
+
+fn check_member(mut self:Compiler,id:usize,nested:Bool,callee:Bytes,argument:usize)->Unit = {
+ check_field(id,nested)
+ if compiler_mode() && resource(inferred_type(id)) && context_type(inferred_type(child(id,0))) then
+  check_state_handle(id,callee,argument) else ()
+}
+
+fn check_invocation(mut self:Compiler,id:usize,want:Type)->Unit =
+ if result_key(want) && result_case(original(child(id,0))) then check_constructor(id,want)
+ else if vector_new(id) then check_vector_new(id)
+ else if generic_call(id) then check_generic(id,want)
+ else if needs_context(id) then error_at(id,"cannot infer Result type")
+ else if callback_id(binding_type(spelling(id,0)))!=0 then
+  check_callback(id,callback_id(binding_type(spelling(id,0))))
+ else if parallel_fold(spelling(id,0)) then check_fold(id)
+ else if !compiler_mode() && integer_type(child_type(id,0)) then check_conversion(id)
+ else check_call(call_site(NodeId(id)))
+
+fn bad_expr(mut self:Compiler,id:usize)->Unit = error_at(id,"unsupported expression")
 
 // An empty expected type asks for inference. Each checked expression receives
 // a type annotation for code generation.
-fn check(mut self:Compiler,id:usize,want:Bytes)->Unit = check_as(id,want,"",0)
+fn check(mut self:Compiler,id:usize,want:Type)->Unit = check_as(id,want,"",0)
 
-fn check_as(mut self:Compiler,id:usize,want callee:Bytes,argument:usize)->Unit = {
- let k=tag(id)
- if k=="variable" && local_type(spelling(id,0))=="" && callback_id(want)==0 then resolve_bare(id) else ()
+fn check_as(mut self:Compiler,id:usize,want:Type,callee:Bytes,argument:usize)->Unit = {
+ let k=node_kind(id)
+ if same_kind(k,KVariable) && same_type(binding_type(spelling(id,0)),TUnknown) && callback_id(want)==0 then resolve_bare(id) else ()
  if callback_id(want)!=0 then supply_callback(id,want)
- else if k=="number" then {
-  let byte=want=="u8"
-  let bound=if byte then "255" else "4294967295"
-  need(fits(spelling(id,0),bound),id,"integer literal out of range")
-  note(id,if byte then "u8" else "usize")
- } else if k=="real" && !compiler_mode() then note(id,"f64")
- else if k=="yes" || k=="no" then note(id,"Bool")
- else if k=="string" then note(id,"Bytes")
- else if k=="variable" && local_type(spelling(id,0))=="" && callable_template(spelling(id,0))!=0 then check_generic(id,want)
- else if k=="variable" || k=="borrow_mut" || k=="index" || k=="slice" then check_local(id,k)
- else if k=="length" || k=="field" || k=="project" then {
-  check_field(id,k=="project")
-  if compiler_mode() && resource(type_of(id)) && context_type(type_of(child(id,0))) then
-   check_state_handle(id,callee,argument) else ()
+ else match k {
+  KNumber => {
+   let byte=same_type(want,TU8)
+   let t=if byte || (!compiler_mode() && integer_type(want)) then want else TUsize
+   check_literal(id,t,false)
+  },
+  KReal => if !compiler_mode() then annotate(id,TF64) else bad_expr(id),
+  KString => annotate(id,TBytes),
+  KYes => annotate(id,TBool),
+  KNo => annotate(id,TBool),
+  KVariable => if same_type(binding_type(spelling(id,0)),TUnknown) && callable_template(spelling(id,0))!=0 then
+    check_generic(id,want) else check_local(id,k),
+  KBorrowMut => check_local(id,k),
+  KIndex => check_local(id,k),
+  KSlice => check_local(id,k),
+  KLength => check_member(id,false,callee,argument),
+  KField => check_member(id,false,callee,argument),
+  KProject => check_member(id,true,callee,argument),
+  KSlotIndex => check_slot(id),
+  KTry => check_try(id,want),
+  KCall => check_invocation(id,want),
+  KMethod => check_method(id),
+  KBranch => {
+   check(child(id,0),TBool)
+   mark_guarded(id)
+   let yes=child(id,1)
+   check_pair(yes,child(id,2),want)
+   let ty=inferred_type(yes)
+   annotate(id,ty)
+  },
+  KNegate => {
+   check(child(id,0),TBool)
+   annotate(id,TBool)
+  },
+  KMinus => if !compiler_mode() then check_minus(id,want) else bad_expr(id),
+  KAdd => check_op(id,k,want),
+  KSub => check_op(id,k,want),
+  KBoth => check_op(id,k,want),
+  KEither => check_op(id,k,want),
+  KBinary => check_op(id,k,want),
+  KCompare => check_op(id,k,want),
+  // These forms cannot supply a value in an expression position.
+  KName => bad_expr(id), KNumberToken => bad_expr(id), KRealToken => bad_expr(id),
+  KStringToken => bad_expr(id), KCmp => bad_expr(id), KOp => bad_expr(id), KStart => bad_expr(id),
+  KPublic => bad_expr(id), KPath => bad_expr(id), KUse => bad_expr(id), KFunction => bad_expr(id),
+  KParams => bad_expr(id), KValues => bad_expr(id), KBorrowed => bad_expr(id),
+  KShared => bad_expr(id), KExclusive => bad_expr(id), KExclusiveSlice => bad_expr(id),
+  KRecord => bad_expr(id), KFieldDecl => bad_expr(id), KTags => bad_expr(id),
+  KVariant => bad_expr(id), KCallback => bad_expr(id), KCallbackArgs => bad_expr(id),
+  KEffects => bad_expr(id), KGenerics => bad_expr(id), KGeneric => bad_expr(id),
+  KTypeApply => bad_expr(id), KWhere => bad_expr(id), KRequires => bad_expr(id),
+  KEnsures => bad_expr(id), KDecreases => bad_expr(id), KInvariant => bad_expr(id),
+  KBlock => bad_expr(id), KBind => bad_expr(id), KMutable => bad_expr(id),
+  KTypedBind => bad_expr(id), KTypedMutable => bad_expr(id), KAssign => bad_expr(id),
+  KStore => bad_expr(id), KReturn => bad_expr(id), KBreak => bad_expr(id),
+  KContinue => bad_expr(id), KScratch => bad_expr(id), KRangeLoop => bad_expr(id),
+  KLoop => bad_expr(id), KMatch => bad_expr(id), KArm => bad_expr(id), KLambda => bad_expr(id),
+  KUnit => bad_expr(id), KInvalid => bad_expr(id)
  }
- else if k=="slot_index" then check_slot(id)
- else if k=="try" then check_try(id)
- else if k=="call" && result_key(want) && result_case(original(child(id,0))) then check_constructor(id,want)
- else if k=="method" then check_method(id)
- else if vector_new(id) then check_vector_new(id)
- else if generic_call(id) then check_generic(id,want)
- else if k=="call" && needs_context(id) then error_at(id,"cannot infer Result type")
- else if k=="call" && callback_id(local_type(spelling(id,0)))!=0 then
-  check_callback(id,callback_id(local_type(spelling(id,0))))
- else if k=="call" && parallel_fold(spelling(id,0)) then check_fold(id)
- else if k=="call" then check_call(call_site(NodeId(id)))
- else if k=="branch" then {
-  check(child(id,0),"Bool")
-  mark_guarded(id)
-  let yes=child(id,1)
-  check_pair(yes,child(id,2),want)
-  let ty=type_of(yes)
-  note(id,ty)
- } else if k=="negate" then {
-  check(child(id,0),"Bool")
-  note(id,"Bool")
- } else if k=="minus" && !compiler_mode() then {
-  check(child(id,0),"f64")
-  note(id,"f64")
- } else if k=="add" || k=="sub" || k=="both" || k=="either" || k=="binary" || k=="compare" then check_op(id,k)
- else error_at(id,"unsupported expression")
- let actual=type_of(id)
- if callback_id(actual)!=0 then need(actual==want && k=="variable",id,"callback escapes its parameter") else ()
- if owner_result(actual) then need(k=="call",id,"an owned Result requires a direct call") else ()
+ let actual=inferred_type(id)
+ if callback_id(actual)!=0 then need(same_type(actual,want) && same_kind(k,KVariable),id,"callback escapes its parameter") else ()
+ if owner_result(actual) then need(same_kind(k,KCall),id,"an owned Result requires a direct call") else ()
  if scoped_type(actual) then check_scoped_operand(id,actual,want) else ()
- if k=="borrow_mut" && read_type(actual)==actual then {
+ if same_kind(k,KBorrowMut) && same_type(read_type(actual),actual) then {
   let code=if spelling(id,0)=="self" then "receiver_type" else "borrow_mode"
-  let mode=if want=="mut Compiler" || want=="mut Parser" then want else "mutable context"
-  report(source_span(NodeId(id)),code,"cannot borrow mutably",mode,actual,callee,argument)
- } else if want!="" && actual!=want then {
+  let mode=if same_type(want,TCompilerMut) || same_type(want,TParserMut) then type_key(want) else "mutable context"
+  report(source_span(NodeId(id)),code,"cannot borrow mutably",mode,diagnostic_type(actual),callee,argument)
+ } else if !same_type(want,TUnknown) && !same_type(actual,want) then {
   let code=if argument>0 then "argument_type" else "type_mismatch"
-  report(source_span(NodeId(id)),code,"type mismatch",want,actual,callee,argument)
+  report(source_span(NodeId(id)),code,"type mismatch",diagnostic_type(want),diagnostic_type(actual),callee,argument)
  } else ()
 }

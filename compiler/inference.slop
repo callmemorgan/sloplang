@@ -1,24 +1,24 @@
 // Unify a signature pattern with one concrete type. Type applications
 // match by declaration identity, not by layout or unqualified spelling.
-fn infer_pattern(mut self:Compiler,site pattern:usize,actual:Bytes,source:usize)->Unit = {
+fn infer_pattern(mut self:Compiler,site pattern:usize,actual:Type,source:usize)->Unit = {
  infer_projected(site,pattern,actual,source,0)
 }
 
 // A callback can use type variables in a different order from the
 // enclosing function, or nested inside records and sums. Project each
 // variable through the callback application into the caller's pattern.
-fn infer_projected(mut self:Compiler,site pattern:usize,actual:Bytes,source projection:usize)->Unit = {
+fn infer_projected(mut self:Compiler,site pattern:usize,actual:Type,source projection:usize)->Unit = {
  let d=if projection==0 then template_of(site) else template_type(spelling(projection,0))
- if tag(pattern)=="type_apply" then {
+ if is_kind(pattern,KTypeApply) then {
   let layout=type_id(actual)
   if vector_application(pattern) then {
    if vector(actual) then infer_projected(site,child(pattern,1),element(actual),source,projection) else ()
   } else if layout!=0 then {
    let builtin=spelling(pattern,0)=="Result"
-   if builtin && tag(layout)=="type_apply" then {
-    for i in 1..3 { infer_projected(site,child(pattern,i),spelling(layout,i),source,projection) }
+   if builtin && is_kind(layout,KTypeApply) then {
+    for i in 1..3 { infer_projected(site,child(pattern,i),child_type(layout,i),source,projection) }
    } else if !builtin && template_of(layout)==template_type(spelling(pattern,0)) then {
-    for i in 1..arity(pattern) { infer_projected(site,child(pattern,i),type_arg(layout,i-1),source,projection) }
+    for i in 1..arity(pattern) { infer_projected(site,child(pattern,i),type_argument(layout,i-1),source,projection) }
    } else ()
   } else ()
  } else {
@@ -30,22 +30,52 @@ fn infer_projected(mut self:Compiler,site pattern:usize,actual:Bytes,source proj
 
 fn unbound(in self:Compiler,site pattern:usize)->Bool = {
  let mut missing=false
- if tag(pattern)=="type_apply" then {
+ if is_kind(pattern,KTypeApply) then {
   for i in 1..arity(pattern) { missing=missing || unbound(site,child(pattern,i)) }
  } else {
   let key=formal(template_of(site),text(pattern))
-  missing=key!=0 && type_arg(site,key-1)==""
+  missing=key!=0 && same_type(type_argument(site,key-1),TUnknown)
  }
  missing
 }
 
 fn call_name(in self:Compiler,site:usize)->Bytes =
- if tag(site)=="type_apply" then spelling(site,0) else text(site)
+ if is_kind(site,KTypeApply) then spelling(site,0) else text(site)
 
 fn mentions(in self:Compiler,pattern:usize,name:Bytes)->Bool = {
- let mut found=tag(pattern)=="NAME" && text(pattern)==name
+ let mut found=is_kind(pattern,KName) && text(pattern)==name
  for i in 1..arity(pattern) { found=found || mentions(child(pattern,i),name) }
  found
+}
+
+// In Duo[T](a:T,b:T), either field can fix T. In left(Pair[A,B])->A,
+// only fields mentioning A can constrain the result. Rank each argument
+// once even when its field contains several type parameters.
+fn record_priority(in self:Compiler,id d pattern result:usize)->usize = {
+ let types=child(d,1)
+ let project=pattern!=0 && is_kind(pattern,KTypeApply) && spelling(pattern,0)==spelling(d,0)
+ let mut best=3
+ let mut worst=0
+ let mut complete=false
+ for i in 1..arity(id) {
+  let field=child(child(d,i+1),1)
+  let mut relevant=false
+  let mut all=true
+  for j in 0..arity(types) {
+   if !project || mentions(child(pattern,j+1),text(result)) then {
+    if mentions(field,spelling(child(types,j),0)) then { relevant=true } else { all=false }
+   } else ()
+  }
+  if relevant then {
+   let rank=priority(child(id,i))
+   if rank>worst then { worst=rank } else ()
+   if all then {
+    complete=true
+    if rank<best then { best=rank } else ()
+   } else ()
+  } else ()
+ }
+ if complete then best else worst
 }
 
 // A complete provider signature can determine every parameter of map,
@@ -53,11 +83,16 @@ fn mentions(in self:Compiler,pattern:usize,name:Bytes)->Bool = {
 fn function_priority(in self:Compiler,id d:usize)->usize = {
  let types=child(d,1)
  let groups=child(d,2)
+ // A concrete result is independent of the argument widths. For a direct
+ // result T, only parameters mentioning T can constrain its width.
+ let result=child(d,3)
+ let direct=!compiler_mode() && is_kind(result,KName)
+ let key=if direct then formal(d,text(result)) else 0
  let mut count=0
  for i in 0..arity(groups) { count=count+arity(child(groups,i))-1 }
- let implicit=arity(id)==count && count>0 && spelling(child(groups,0),0)=="self" && local_type("self")!=""
+ let implicit=arity(id)==count && count>0 && spelling(child(groups,0),0)=="self" && !same_type(binding_type("self"),TUnknown)
  let mut index=if implicit then 0 else 1
- let mut best=2
+ let mut best=3
  let mut worst=0
  let mut complete=false
  for i in 0..arity(groups) {
@@ -67,11 +102,13 @@ fn function_priority(in self:Compiler,id d:usize)->usize = {
   for j in 0..arity(types) {
    if mentions(pattern,spelling(child(types,j),0)) then { keys=keys+1 } else ()
   }
+  let guides=key!=0 && mentions(pattern,text(result))
   for j in 0..arity(group)-1 {
    if keys>0 && index<arity(id) then {
-    let rank=if index==0 then 0 else priority(child(id,index))
+    let rank=if index==0 then 0 else if guides then
+     projected_priority(child(id,index),pattern,result) else priority(child(id,index))
     if rank>worst then { worst=rank } else ()
-    if keys==arity(types) then {
+    if keys==arity(types) || guides then {
      complete=true
      if rank<best then { best=rank } else ()
     } else ()
@@ -79,37 +116,45 @@ fn function_priority(in self:Compiler,id d:usize)->usize = {
    index=index+1
   }
  }
- if complete then best else if arity(id)==1 then 2 else worst
+ if direct && key==0 then 0 else if complete then best else if arity(id)==1 then 3 else worst
 }
 
-// Use arguments with independent types first, then defaultable integers,
-// then expressions that may need clues from another argument. Source order
-// still decides the order in which the generated program evaluates them.
-fn priority(in self:Compiler,id:usize)->usize = {
- let k=tag(id)
+// Infer independent types first, then signed literals, then nonnegative
+// literals and finally expressions that need context. This ordering does
+// not affect evaluation order in the generated program.
+fn priority(in self:Compiler,id:usize)->usize = projected_priority(id,0,0)
+
+fn projected_priority(in self:Compiler,id pattern result:usize)->usize = {
+ let k=node_kind(id)
  let mut rank=0
- if k=="number" then { rank=1 }
- else if needs_context(id) then { rank=2 }
- else if generic_count()!=0 then {
-  if k=="variable" && local_type(spelling(id,0))=="" then {
+ if same_kind(k,KNumber) then { rank=2 }
+ else if needs_context(id) then { rank=3 }
+ else if same_kind(k,KMinus) then {
+  let inner=priority(child(id,0))
+  rank=if inner==2 then 1 else inner
+ } else if (same_kind(k,KBranch) && (generic_count()!=0 || !compiler_mode())) ||
+     (!compiler_mode() && (same_kind(k,KAdd) || same_kind(k,KSub) || same_kind(k,KBinary))) then {
+  let left=priority(child(id,if same_kind(k,KBranch) then 1 else 0))
+  let right=priority(child(id,arity(id)-1))
+  rank=if left<right then left else right
+ } else if generic_count()!=0 then {
+  if same_kind(k,KVariable) && same_type(binding_type(spelling(id,0)),TUnknown) then {
    let name=spelling(id,0)
    let target=if module_count()==0 then 0 else lookup(module_of(id),name,false)
    let key=if target==0 then name else spelling(target,0)
-   if callable_template(key)!=0 then { rank=2 } else ()
-  } else if k=="call" && tag(child(id,0))=="NAME" then {
+   if callable_template(key)!=0 then { rank=3 } else ()
+  } else if same_kind(k,KCall) && is_kind(child(id,0),KName) then {
    let d=callable_template(spelling(id,0))
-   if d!=0 && tag(d)=="function" then { rank=function_priority(id,d) }
-   else if d!=0 then {
-    if arity(id)==1 || (tag(d)=="tags" && arity(child(d,1))>1) then { rank=2 } else ()
+   if d!=0 && is_kind(d,KFunction) then { rank=function_priority(id,d) }
+   else if d!=0 && is_kind(d,KRecord) && arity(id)+1==arity(d) then {
+    rank=record_priority(id,d,pattern,result)
+   } else if d!=0 then {
+    if arity(id)==1 || (is_kind(d,KTags) && arity(child(d,1))>1) then { rank=3 } else ()
     for i in 1..arity(id) {
      let nested=priority(child(id,i))
      if nested>rank then { rank=nested } else ()
     }
    } else ()
-  } else if k=="branch" then {
-   let left=priority(child(id,1))
-   let right=priority(child(id,2))
-   rank=if left<right then left else right
   } else ()
  } else ()
  rank
@@ -119,22 +164,67 @@ fn priority(in self:Compiler,id:usize)->usize = {
 // For example, left(Pair(1,true)) can fix the first field to u8 from its
 // return context, while the second field still needs to infer Bool.
 fn guide_constructor(mut self:Compiler,site pattern arg:usize)->Unit = {
- if tag(pattern)=="type_apply" && tag(arg)=="call" && tag(child(arg,0))=="NAME" then {
+ if is_kind(pattern,KTypeApply) && is_kind(arg,KCall) && is_kind(child(arg,0),KName) then {
   let d=template_type(spelling(pattern,0))
   if d!=0 && d==callable_template(spelling(arg,0)) then {
    begin_types(arg,d)
    for i in 1..arity(pattern) {
     let part=child(pattern,i)
-    if tag(part)=="NAME" then {
+    if is_kind(part,KName) then {
      let key=formal(template_of(site),text(part))
-     let t=if key==0 then text(part) else type_arg(site,key-1)
-     if t!="" then bind_type(arg,i-1,t,part) else ()
+     let t=if key==0 then type_at(part) else type_argument(site,key-1)
+     if !same_type(t,TUnknown) then bind_type(arg,i-1,t,part) else ()
     } else if !unbound(site,part) then {
      copy_pattern(site,part)
      let copy=copied_pattern()
      concrete_type(copy)
-     bind_type(arg,i-1,text(copy),part)
+     bind_type(arg,i-1,type_at(copy),part)
     } else ()
+   }
+  } else ()
+ } else ()
+}
+
+// When two expressions must have the same record type, either one may
+// carry the width for a different field. Share the evidence in the first
+// constructor's inference slots before any bare positive literal defaults.
+// The concrete checker still visits both calls in source order at emission.
+fn record_template(in self:Compiler,id:usize)->usize = {
+ let d=if is_kind(id,KCall) && is_kind(child(id,0),KName) then callable_template(spelling(id,0)) else 0
+ if d!=0 && is_kind(d,KRecord) && arity(id)+1==arity(d) then d else 0
+}
+
+fn share_fields(mut self:Compiler,first peer d pass:usize)->Unit = {
+ if template_of(first)==0 then begin_types(first,d) else ()
+ for i in 1..arity(first) {
+  let field=child(child(d,i+1),1)
+  infer_argument(first,field,child(first,i),pass)
+  infer_argument(first,field,child(peer,i),pass)
+ }
+}
+
+// Look backwards from the last supplied argument, so implicit self never
+// shifts a written argument onto a different formal parameter.
+fn share_arguments(mut self:Compiler,site pattern first:usize)->Unit = {
+ let f=template_of(site)
+ if is_kind(f,KFunction) && is_kind(pattern,KName) && arity(site)>2 then {
+  let d=record_template(first)
+  if d!=0 then {
+   let params=child(f,2)
+   for pass in 0..2 {
+    let mut index=arity(site)
+    for i in 0..arity(params) {
+     let group=child(params,arity(params)-1-i)
+     let n=arity(group)-1
+     let relevant=is_kind(child(group,n),KName) && spelling(group,n)==text(pattern)
+     for j in 0..n {
+      if index>1 then {
+       index=index-1
+       let peer=child(site,index)
+       if relevant && peer!=first && record_template(peer)==d then share_fields(first,peer,d,pass) else ()
+      } else ()
+     }
+    }
    }
   } else ()
  } else ()
@@ -143,51 +233,55 @@ fn guide_constructor(mut self:Compiler,site pattern arg:usize)->Unit = {
 // A concrete provider supplies both its inputs and its return type.
 // The normal callback checks still verify modes, identity and effects.
 fn infer_provider(mut self:Compiler,site pattern arg target:usize)->Unit = {
- need(tag(arg)=="variable",arg,"expected a named callback")
+ need(is_kind(arg,KVariable),arg,"expected a named callback")
  let leaf=child(arg,0)
- let local=local_type(text(leaf))
- if local!="" then {
+ let local=binding_type(text(leaf))
+ if !same_type(local,TUnknown) then {
   need(callback_id(local)!=0,arg,"expected a named callback")
   infer_pattern(site,pattern,local,arg)
  } else {
-  if module_count()>0 then resolve_value(leaf,"call") else ()
+  if module_count()>0 then resolve_value(leaf,KCall) else ()
   let name=text(leaf)
   let args=child(target,2)
-  need(result_type(name)!="" && arg_count(name)==arity(args),arg,"callback signature mismatch")
-  for i in 0..arity(args) { infer_projected(site,child(args,i),arg_type(name,i),arg,pattern) }
-  infer_projected(site,child(target,3),result_type(name),arg,pattern)
+  need(!same_type(return_type(name),TUnknown) && arg_count(name)==arity(args),arg,"callback signature mismatch")
+  for i in 0..arity(args) { infer_projected(site,child(args,i),argument_type(name,i),arg,pattern) }
+  infer_projected(site,child(target,3),return_type(name),arg,pattern)
  }
 }
 
 fn infer_argument(mut self:Compiler,site pattern arg pass:usize)->Unit = {
- if type_of(arg)=="" && unbound(site,pattern) && priority(arg)==pass then {
-  let target=if tag(pattern)=="type_apply" then template_type(spelling(pattern,0)) else 0
-  if target!=0 && tag(target)=="callback" then infer_provider(site,pattern,arg,target)
+ if same_type(inferred_type(arg),TUnknown) && unbound(site,pattern) && priority(arg)==pass then {
+  let target=if is_kind(pattern,KTypeApply) then template_type(spelling(pattern,0)) else 0
+  if target!=0 && is_kind(target,KCallback) then infer_provider(site,pattern,arg,target)
   else {
-   if tag(arg)=="borrow_mut" then check_place(arg,"","",0)
-   else if vector_application(pattern) && tag(arg)=="variable" then check_local(arg,"variable")
+   let d=template_of(site)
+   let storage=owner_pattern(d,pattern)
+   if storage && is_kind(d,KRecord) then take_owner(arg,TUnknown)
+   else if is_kind(arg,KBorrowMut) then check_place(arg,TUnknown,"",0)
+   else if storage && path_parts(arg)>0 then check_named_path(arg)
    else {
+    share_arguments(site,pattern,arg)
     guide_constructor(site,pattern,arg)
-    check(arg,"")
+    check(arg,TUnknown)
    }
-   infer_pattern(site,pattern,type_of(arg),arg)
+   infer_pattern(site,pattern,inferred_type(arg),arg)
   }
  } else ()
 }
 
-fn infer_function(mut self:Compiler,site d:usize,want:Bytes)->Unit = {
+fn infer_function(mut self:Compiler,site d:usize,want:Type)->Unit = {
  let params=child(d,2)
  let given=arity(site)-1
  let mut count=0
  for i in 0..arity(params) { count=count+(arity(child(params,i))-1) }
  let skip=given<count && given==count-1 && spelling(child(params,0),0)=="self"
  need(given==count || skip,site,"wrong number of arguments")
- if want!="" then infer_pattern(site,child(d,3),want,site) else ()
- if skip && local_type("self")!="" then {
+ if !same_type(want,TUnknown) then infer_pattern(site,child(d,3),want,site) else ()
+ if skip && !same_type(binding_type("self"),TUnknown) then {
   let g=child(params,0)
-  infer_pattern(site,child(g,arity(g)-1),read_type(local_type("self")),site)
+  infer_pattern(site,child(g,arity(g)-1),read_type(binding_type("self")),site)
  } else ()
- for pass in 0..3 {
+ for pass in 0..4 {
   let mut index=if skip then 0 else 1
   for i in 0..arity(params) {
    let group=child(params,i)
@@ -200,20 +294,20 @@ fn infer_function(mut self:Compiler,site d:usize,want:Bytes)->Unit = {
  }
 }
 
-fn infer_data(mut self:Compiler,site d variant:usize,want:Bytes)->Unit = {
+fn infer_data(mut self:Compiler,site d variant:usize,want:Type)->Unit = {
  let expected=type_id(want)
  if expected!=0 && template_of(expected)==d then {
-  for i in 0..arity(child(d,1)) { bind_type(site,i,type_arg(expected,i),site) }
+  for i in 0..arity(child(d,1)) { bind_type(site,i,type_argument(expected,i),site) }
  } else ()
  if variant!=0 then {
   let item=child(d,variant+1)
   need(arity(site)==arity(item),site,"wrong number of constructor arguments")
   if arity(item)==2 then {
-   for pass in 0..3 { infer_argument(site,child(item,1),child(site,1),pass) }
+   for pass in 0..4 { infer_argument(site,child(item,1),child(site,1),pass) }
   } else ()
  } else {
   need(arity(site)+1==arity(d),site,"wrong number of constructor arguments")
-  for pass in 0..3 {
+  for pass in 0..4 {
    for i in 1..arity(site) { infer_argument(site,child(child(d,i+1),1),child(site,i),pass) }
   }
  }
@@ -222,24 +316,24 @@ fn infer_data(mut self:Compiler,site d variant:usize,want:Bytes)->Unit = {
 // Inference may already have checked an argument with no expected type.
 // Keep its annotations (especially ownership and implicit self) and compare
 // the result with the concrete signature instead of inspecting it twice.
-fn concrete_argument(mut self:Compiler,arg:usize,t name:Bytes,index:usize)->Unit = {
- need(tag(arg)!="borrow_mut",arg,"unexpected mut argument")
- if type_of(arg)=="" then check_as(arg,t,name,index)
- else if type_of(arg)!=t then
-  report(source_span(NodeId(arg)),"argument_type","type mismatch",t,type_of(arg),name,index)
+fn concrete_argument(mut self:Compiler,arg:usize,t:Type,name:Bytes,index:usize)->Unit = {
+ need(!is_kind(arg,KBorrowMut),arg,"unexpected mut argument")
+ if same_type(inferred_type(arg),TUnknown) then check_as(arg,t,name,index)
+ else if !same_type(inferred_type(arg),t) then
+  report(source_span(NodeId(arg)),"argument_type","type mismatch",diagnostic_type(t),diagnostic_type(inferred_type(arg)),name,index)
  else ()
 }
 
-fn check_generic(mut self:Compiler,site:usize,want:Bytes)->Unit = {
+fn check_generic(mut self:Compiler,site:usize,want:Type)->Unit = {
  let callee=child(site,0)
  let name=call_name(callee)
  let d=callable_template(name)
  need(d!=0,callee,"expected a generic function or constructor")
  let variant=generic_variant(d,name)
- need(tag(site)=="call" || variant!=0,site,"expected a call")
+ need(is_kind(site,KCall) || variant!=0,site,"expected a call")
  if template_of(site)==0 then begin_types(site,d) else ()
- if tag(callee)=="type_apply" then explicit_types(site,callee)
- else if tag(d)=="function" then infer_function(site,d,want)
+ if is_kind(callee,KTypeApply) then explicit_types(site,callee)
+ else if is_kind(d,KFunction) then infer_function(site,d,want)
  else infer_data(site,d,variant,want)
  complete_instance(site)
  let copy=instance(site)
@@ -250,16 +344,16 @@ fn check_generic(mut self:Compiler,site:usize,want:Bytes)->Unit = {
  } else {
   let item=child(copy,variant)
   need(arity(site)==arity(item),site,"wrong number of constructor arguments")
-  if arity(item)==2 then concrete_argument(child(site,1),spelling(item,1),name,1) else ()
+  if arity(item)==2 then concrete_argument(child(site,1),child_type(item,1),name,1) else ()
   rename_node(callee,name)
-  note(callee,"generic_case")
-  if tag(site)=="call" then set_receiver(site,false) else ()
-  note(site,key)
+  set_fact(callee,GenericCase)
+  if is_kind(site,KCall) then set_receiver(site,false) else ()
+  annotate(site,parse_type(key))
  }
 }
 
 fn emit_generic_case(mut self:Compiler,id:usize)->Unit = {
- let d=type_id(type_of(id))
+ let d=type_id(inferred_type(id))
  let name=spelling(id,0)
  render(id,"(($T){.tag=")
  digits(variant_index(d,name),10,1)

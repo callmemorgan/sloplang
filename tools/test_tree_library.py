@@ -1,0 +1,185 @@
+"""Check std.tree through both compilers against the native traversal ABI."""
+
+import errno
+import os
+import shutil
+import stat
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from benchmarks.test_baseline import PYTHON
+from bootstrap.test_file_input import ROOT, build_c
+
+OPTIONS = (
+    ("SkipHidden", "HIDE"), ("UseIgnore", "IGNORE"), ("Metadata", "STAT"),
+    ("ReadFiles", "READ"), ("UseFdIgnore", "FD_IGNORE"), ("SortPaths", "SORT"),
+    ("UseRgIgnore", "RG_IGNORE"), ("FollowRoot", "FOLLOW_ROOT"), ("SkipVcs", "NO_VCS"),
+    ("FollowLinks", "FOLLOW"), ("SkipHiddenDirs", "HIDE_DIRS"), ("IgnoreDirsOnly", "IGNORE_DIRS"),
+    ("TargetMode", "TARGET_MODE"), ("KeepDangling", "KEEP_DANGLING"),
+    ("InheritIgnore", "INHERIT"), ("OneFileSystem", "ONE_FS"),
+)
+POLICY = ("NO_DOT", "NO_EXCLUDE", "NO_REQUIRE_GIT", "IGNORE_CASE")
+KINDS = (("EntryError", "ERROR"), ("File", "FILE"), ("Directory", "DIR"),
+         ("Symlink", "LINK"), ("Other", "OTHER"))
+
+PROGRAM = """
+use std.tree.{TreeOption,tree_options,enable,IgnorePolicy,ignore_flags,snapshot,inspect_root,
+              trim_slashes,EntryKind,entry_kind,tree_is,decode_kind,kind_code,is_kind,mode_kind,
+              SpecialFile,is_special}
+
+fn select(wanted:EntryKind,name:Bytes,code:usize)->Bool !{} =
+  is_kind(decode_kind(code),wanted)
+
+fn display(t:PathTree)->Unit = {
+  for i in 0..tree_len(t) {
+    print_bytes(tree_path(t,i))
+    write_byte(9)
+    write_num(kind_code(entry_kind(t,i)))
+    write_byte(9)
+    write_num(kind_code(mode_kind(tree_mode(t,i))))
+    write_byte(9)
+    write_num(tree_error(t,i))
+    write_byte(9)
+    write_num(if tree_is(t,i,File) then 1 else 0)
+    write_byte(9)
+    print_line(tree_bytes(t,i))
+  }
+}
+
+fn main()->Unit = {
+  let mut opts=tree_options()
+  if arg(0)=="codes" then {
+    print_num(opts.flags)
+""" + "".join(f"""    enable(mut opts,{option})
+    enable(mut opts,{option})
+    print_num(opts.flags)
+""" for option, _ in OPTIONS) + """
+    enable(mut opts,MaxDepth(0))
+    print_num(opts.flags)
+    enable(mut opts,MaxDepth(65534))
+    print_num(opts.flags)
+    enable(mut opts,MaxDepth(65535))
+    print_num(opts.flags)
+    enable(mut opts,MaxDepth(8))
+    enable(mut opts,MaxDepth(usize_max()))
+    print_num(opts.flags)
+    for i in 0..16 {
+      print_num(ignore_flags(IgnorePolicy(i%2==1,i/2%2==1,i/4%2==1,i/8%2==1)))
+    }
+""" + "".join(f"    print_num(kind_code({kind}))\n" for kind, _ in KINDS) + """
+  } else if arg(0)=="special" then {
+    let mode=parse_num(arg(1))
+    print_num(if is_special(mode,Fifo) then 1 else 0)
+    print_num(if is_special(mode,Socket) then 1 else 0)
+    print_num(if is_special(mode,BlockDevice) then 1 else 0)
+    print_num(if is_special(mode,CharacterDevice) then 1 else 0)
+  } else if arg(0)=="trim" then print_line(trim_slashes(arg(1)))
+  else if arg(0)=="root" then display(inspect_root(arg(1),FollowRoot))
+  else {
+    enable(mut opts,SortPaths)
+    enable(mut opts,MaxDepth(1))
+    enable(mut opts,SkipHidden)
+    enable(mut opts,Metadata)
+    enable(mut opts,ReadFiles)
+    if arg(0)=="filter" then display(scan_tree_if("tree",opts.flags,3,File,select))
+    else {
+      if arg(0)=="target" then enable(mut opts,TargetMode)
+      else {
+        enable(mut opts,FollowLinks)
+        enable(mut opts,KeepDangling)
+      }
+      display(snapshot("tree",opts,3))
+    }
+  }
+}
+"""
+
+
+class TreeChecks:
+    @classmethod
+    def setUpClass(cls):
+        work = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
+        (work / "std").mkdir()
+        shutil.copy(ROOT / "std/tree.slop", work / "std")
+        (work / "main.slop").write_text(PROGRAM)
+        code = subprocess.check_output([*cls.compiler, "--root", ".", "--file", "main.slop"],
+                                       cwd=work, timeout=10)
+        # Pin the numbers checked below to the actual enum values in path_tree.h.
+        values = [(name, 1 << i) for i, (_, name) in enumerate(OPTIONS)]
+        values += [(name, 1 << i) for i, name in enumerate(POLICY)]
+        values += [(name, i) for i, (_, name) in enumerate(KINDS)]
+        checks = "".join(f'_Static_assert(PT_{name} == {n}, "PT_{name}");\n' for name, n in values)
+        cls.exe = work / "tree"
+        build_c(cls.exe, code + b"\n" + checks.encode())
+
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def invoke(self, *args):
+        result = subprocess.run([self.exe, *args], cwd=self.work, capture_output=True, timeout=5, check=False)
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        return result.stdout.splitlines()
+
+    def test_option_bits_are_idempotent_and_depth_replaces_the_previous_limit(self):
+        masks = [(1 << i) - 1 for i in range(17)]
+        masks.extend([0x1FFFF, 0xFFFFFFFF, 0xFFFF, 0xFFFF])
+        self.assertEqual(list(map(int, self.invoke("codes"))), masks + list(range(16)) + list(range(5)))
+
+    def test_incompatible_arguments_are_rejected(self):
+        for body in ("enable(mut opts,File)", 'let t=snapshot(".",4,1)', "let k=kind_code(Metadata)"):
+            with self.subTest(body=body):
+                source = """use std.tree.{TreeOption,EntryKind,enable,tree_options,snapshot,kind_code}
+fn main()->Unit = {
+  let mut opts=tree_options()
+  """ + body + "\n}\n"
+                (self.exe.parent / "bad.slop").write_text(source)
+                result = subprocess.run([*self.compiler, "--root", ".", "--file", "bad.slop"],
+                                        cwd=self.exe.parent, capture_output=True, timeout=10, check=False)
+                self.assertEqual((result.returncode, result.stdout), (1, b""))
+                self.assertIn(b"type mismatch", result.stderr)
+
+    def test_special_file_modes_do_not_include_permission_bits(self):
+        special = (stat.S_IFIFO, stat.S_IFSOCK, stat.S_IFBLK, stat.S_IFCHR)
+        for mode in (*special, stat.S_IFREG, stat.S_IFDIR, stat.S_IFLNK):
+            with self.subTest(mode=mode):
+                results = self.invoke("special", str(mode | 0o6754))
+                self.assertEqual(list(map(int, results)), [int(mode == expected) for expected in special])
+
+    def test_root_probe_follows_only_the_operand_and_preserves_errors(self):
+        (self.work / "d").mkdir()
+        (self.work / "d/f").touch()
+        (self.work / "alias").symlink_to("d")
+        (self.work / "broken").symlink_to("missing")
+        self.assertEqual(self.invoke("root", "alias"), [b"alias\t2\t0\t0\t0\t"])
+        self.assertEqual(self.invoke("root", "broken"), [b"broken\t0\t0\t%d\t0\t" % errno.ENOENT])
+        for raw, trimmed in (("", b""), ("////", b"/"), ("a//b///", b"a//b"), ("a", b"a")):
+            self.assertEqual(self.invoke("trim", raw), [trimmed])
+
+    def test_kind_conversion_with_links_special_files_and_a_pure_worker(self):
+        tree = self.work / "tree"
+        (tree / "d").mkdir(parents=True)
+        (tree / "d/deeper").touch()
+        (tree / ".hidden").touch()
+        (tree / "data").write_bytes(b"ok")
+        (tree / "link").symlink_to("data")
+        (tree / "broken").symlink_to("missing")
+        os.mkfifo(tree / "pipe")
+        root = b"tree\t2\t2\t0\t0\t"
+        regular = b"tree/data\t1\t1\t0\t1\tok"
+        self.assertEqual(self.invoke("filter"), [root, regular])
+        for action, broken, link in (("target", 0, b"3\t1\t0\t0\t"), ("follow", 3, b"1\t1\t0\t1\tok")):
+            with self.subTest(action=action):
+                self.assertEqual(self.invoke(action), [
+                    root, b"tree/broken\t3\t%d\t0\t0\t" % broken, b"tree/d\t2\t2\t0\t0\t",
+                    regular, b"tree/link\t" + link, b"tree/pipe\t4\t4\t0\t0\t",
+                ])
+
+
+class NativeTreeTests(TreeChecks, unittest.TestCase):
+    compiler = (Path(os.environ.get("SLOPC", ROOT / "build/slopc")).resolve(),)
+
+
+class PythonTreeTests(TreeChecks, unittest.TestCase):
+    compiler = PYTHON

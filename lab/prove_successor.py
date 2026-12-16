@@ -1,19 +1,27 @@
 """Check the compiler's narrow range-index successor rule for both operand orders."""
 
 import argparse
+import json
+import sys
 from collections import Counter
 from hashlib import sha256
-import json
 from pathlib import Path
-import sys
 
 import z3
 
 from bootstrap.sources import compiler_source
 from lab import prove_scan as scan
-from lab.prove_bounds import check_bindings, equals, host_functions, nodes
-from tools.focus import DEFAULT_COMPILER, ROOT, declarations, native
-
+from lab.proof_kinds import kind_is, node_is, type_is
+from lab.prove_bounds import (
+    check_bindings,
+    check_loans,
+    equals,
+    expression_cases,
+    host_functions,
+    nodes,
+    range_guard,
+)
+from tools.focus import DEFAULT_COMPILER, ROOT, native
 
 # Checked add and the two expansions of SL_NEXT_PROVEN, with LF endings.
 HELPERS = "a202e51c882f9949ad414f8869b40cc7de3ba864bc73f2c7eba0f7fe8ff1b06a"
@@ -37,22 +45,10 @@ def check_context(functions):
     # proof result or assumption about the upper bound's spelling is needed.
     check_bindings(functions)
     kind = scan.var("k")
-    is_range = equals(kind, "range_loop")
-    tag = ("bind", "k", ("call", "tag", ID))
-    match functions["check_stmt"][-1]:
-        case ("block", binding, ("branch", _, ("block", _, ("bind", "range", condition),
-              ("branch", ("variable", "range"), ("block", lo, hi, *_, index), _), _, _), _)):
-            ty = ("string", '"usize"')
-            if (binding != tag or condition != is_range or lo != ("call", "check", RIGHT, ty)
-                    or hi != ("call", "check", ("call", "child", ID, ("number", "2")), ty)
-                    or index != ("call", "bind", LEFT, ty, ("no",), ("no",))):
-                raise ValueError("unsupported range binding")
-        case _:
-            raise ValueError("unsupported range checker")
-    borrow = ("negate", ("call", "writable", scan.var("name")))
-    if not any(n[:2] == ("branch", borrow) and n[2][:2] == ("call", "report")
-               for n in nodes(functions["check_place"])):
-        raise ValueError("review mutable loans of the index")
+    is_range = kind_is(kind, "range_loop")
+    tag = ("bind", "k", ("call", "node_kind", ID))
+    check_loans(functions)
+    checked, emitted = expression_cases(functions)
     # The traversal carries the concrete function ID. Its return type is
     # available even when a generic argument needs to be checked before its
     # siblings. Require the same ID at every recursive step.
@@ -62,30 +58,44 @@ def check_context(functions):
         raise ValueError("unsupported function traversal")
     match functions["locate_exits"][-1]:
         case ("block", binding, ("branch", jumps, _, ("block", *_, hook, _, loop))):
-            if (binding != tag or jumps != ("either", equals(kind, "break"), equals(kind, "continue"))
+            if (binding != tag or jumps != ("either", kind_is(kind, "break"), kind_is(kind, "continue"))
                     or hook != ("branch", is_range, ("call", "mark_successors", ID), ("unit",))
                     or loop != ("range_loop", "i", ZERO, ("call", "arity", ID), visit)):
                 raise ValueError("unsupported successor hook")
         case _:
             raise ValueError("unsupported loop traversal")
-    for clause in nodes(functions["check_as"]):
-        if clause[:2] == ("branch", equals(kind, "number")) and scan.call_count(clause[2], "note_number"):
-            raise ValueError("review extra numeric annotations on number literals")
+    for name in ("check_as", "check_literal", "check_op", "check_local", "check_stmt"):
+        if scan.call_count(functions[name], "note_number"):
+            raise ValueError(f"review extra numeric annotations in {name}")
+    want, t = scan.var("want"), scan.var("t")
+    integer = ("both", ("negate", ("call", "compiler_mode")), ("call", "integer_type", want))
+    selection = ("branch", ("either", scan.var("byte"), integer), want, scan.var("TUsize"))
+    if (checked["KAdd"] != ("call", "check_op", ID, kind, want)
+            or checked["KNumber"] != (
+                "block", ("bind", "byte", type_is(want, "TU8")), ("bind", "t", selection),
+                ("call", "check_literal", ID, t, ("no",)))
+            or emitted["KNumber"] != ("call", "emit_integer_literal", ID, ("no",))):
+        raise ValueError("review integer literal or addition dispatch")
+
+    # A positive usize literal 1 must take the ordinary decimal path, in
+    # compiler mode and in a user program. No sign or type conversion.
+    s = scan.var("s")
+    positive = ("negate", ("call", "fits", s, ("string", '"0"')))
+    signed = ("call", "fits", s, ("string", '"9223372036854775807"'))
+    plain = ("either", ("call", "compiler_mode"), ("both", ("both", type_is(t, "TUsize"), positive), signed))
+    literal = ("branch", scan.var("negative"), LEFT, ID)
+    match functions["emit_integer_literal"][-1]:
+        case ("block", ("bind", "s", digits), ("bind", "t", ty), ("branch", test, decimal, _)) if (
+                digits == ("call", "spelling", literal, ZERO) and ty == ("call", "inferred_type", ID)
+                and test == plain and decimal == ("call", "decimal", s)):
+            pass
+        case _:
+            raise ValueError("review positive usize literal emission")
     arm = ("branch", ("call", "proven_next", ID),
            ("string", '"SL_NEXT_PROVEN($0, $1)"'), ("string", '"add($0, $1)"'))
-    if not any(n[:3] == ("branch", equals(kind, "add"), arm) for n in nodes(functions["write_expr"])):
+    if emitted["KAdd"] != ("call", "render", ID, arm):
         raise ValueError("unsupported addition emitter")
-    if ("call", "emit_loop", ID, is_range) not in nodes(functions["write_stmt"]):
-        raise ValueError("unsupported range dispatch")
-    match functions["emit_loop"][-1]:
-        case ("block", ("branch", ("variable", "range"),
-                        ("call", "render", ("variable", "id"), ("string", fmt)), _), *_):
-            prefix = r'"{\nsize_t v_$0 = $1;\nsize_t stop = $2;\nfor (; v_$0 '
-            suffix = r' stop; ++v_$0) {\n$*"'
-            for op in scan.RELATIONS:
-                if fmt == prefix + op + suffix:
-                    return op
-    raise ValueError("unsupported range template")
+    return range_guard(functions)
 
 
 def checked_rule(compiler, data):
@@ -123,7 +133,7 @@ def checked_rule(compiler, data):
     pair = ("block", ("bind", "left", LEFT), ("bind", "right", RIGHT),
             ("call", "mark_next_pair", a, b, INDEX), ("call", "mark_next_pair", b, a, INDEX))
     if routine("mark_next_body", node, index) != (
-            "block", ("branch", equals(("call", "tag", ID), "add"), pair, ("unit",)), walk("0")):
+            "block", ("branch", node_is(ID, "add"), pair, ("unit",)), walk("0")):
         raise ValueError("unsupported successor traversal")
     match routine("mark_next_pair", ("values", "cursor", "one", "usize"), index):
         case ("branch", select, ("call", "note_number", leaf, ("number", "1")), ("unit",)):
@@ -176,14 +186,14 @@ class Proof(scan.Proof):
 
         def marked(cursor, one):
             chosen = self.predicate(select, {
-                equals(("call", "tag", CURSOR), "variable"): (cursor.variable, None),
+                node_is(CURSOR, "variable"): (cursor.variable, None),
                 ("compare", ("call", "spelling", CURSOR, ZERO), "==", INDEX): (cursor.same, cursor.variable),
-                equals(("call", "tag", LITERAL), "number"): (one.number, None),
+                node_is(LITERAL, "number"): (one.number, None),
                 equals(("call", "spelling", LITERAL, ZERO), "1"): (one.exact, one.number),
             }, always)
             self.prove("mark only the direct pair", always, chosen == z3.And(cursor.cursor, one.one))
             return self.predicate(leaf, {
-                equals(("call", "tag", ID), "number"): (one.number, None),
+                node_is(ID, "number"): (one.number, None),
                 ("compare", ("call", "number_of", LEFT), "==", ONE): (chosen, one.number),
             }, always)
 

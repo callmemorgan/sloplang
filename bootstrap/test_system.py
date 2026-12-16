@@ -455,7 +455,7 @@ fn main()->Unit = {
             with self.subTest(codec=codec):
                 encoded = encode(data)
                 probe = subprocess.run([self.exe], input=encoded, capture_output=True, timeout=10)
-                unavailable = f"bootstrap failure: {codec} decoder unavailable\n".encode()
+                unavailable = f"Slop runtime error: {codec} decoder unavailable\n".encode()
                 if probe.returncode == 2 and probe.stderr == unavailable:
                     self.assertFalse(probe.stdout)
                     self.skipTest(f"no {codec} decoder for this C target")

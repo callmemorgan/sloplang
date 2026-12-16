@@ -1,0 +1,83 @@
+// Find owners before validating any signatures. A function can precede its
+// record, and an outer record can precede the owner stored inside it.
+// Type parameters stand for copyable values, so every specialization of a
+// record template has the same ownership rules.
+fn owns_fields(in self:Compiler,d:usize)->Bool = {
+ let base=template_of(d)
+ is_fact(child(if base==0 then d else base,0),OwningRecord)
+}
+
+fn record_owner(in self:Compiler,t:Type)->Bool = {
+ let d=if compiler_mode() then 0 else type_id(t)
+ d!=0 && is_kind(d,KRecord) && owns_fields(d)
+}
+
+fn owner_pattern(in self:Compiler,d ref:usize)->Bool = {
+ let applied=is_kind(ref,KTypeApply)
+ let target=if applied then template_type(spelling(ref,0)) else 0
+ if applied then vector_application(ref) || (target!=0 && is_kind(target,KRecord) && owns_fields(target))
+ else formal(d,text(ref))==0 && owner(type_at(ref))
+}
+
+fn mark_owning_records(mut self:Compiler,file:usize)->Unit = {
+ let plain=arity(file)
+ let count=plain+generic_count()
+ let mut changed=true
+ let mut remaining=count
+ while changed && remaining>0 decreases remaining {
+  remaining=remaining-1
+  changed=false
+  for i in 0..count {
+   let d=if i<plain then child(file,i) else generic_at(i-plain)
+   if is_kind(d,KRecord) && !owns_fields(d) then {
+    for j in (if generic(d) then 2 else 1)..arity(d) {
+     let f=child(d,j)
+     if is_kind(f,KFieldDecl) && owner_pattern(d,child(f,1)) then {
+      set_fact(child(d,0),OwningRecord)
+      changed=true
+     } else ()
+    }
+   } else ()
+  }
+ }
+}
+
+fn owner_constructor(in self:Compiler,id:usize)->Bool =
+ is_kind(id,KCall) && same_type(child_type(id,0),inferred_type(id)) && record_owner(inferred_type(id))
+
+fn record_loan(t:Type)->Bool = same_form(t,TRecordLoan(""))
+
+fn write_drop(mut self:Compiler,t:Type)->Unit = {
+ if vector(t) then write("slop_vec_drop")
+ else if same_type(t,TByteVec) then write("slop_drop_vec")
+ else {
+  write("drop_")
+  write(type_key(t))
+ }
+}
+
+fn emit_move(mut self:Compiler,id:usize)->Unit = {
+ let t=inferred_type(id)
+ if vector(t) then render(id,"slop_vec_take(&$1)")
+ else if same_type(t,TByteVec) then render(id,"slop_move_vec(&$1)")
+ else {
+  write("take_")
+  write(type_key(t))
+  render(id,"(&$1)")
+ }
+}
+
+// Emit inner drops before outer drops in the normal layout walk. A move
+// leaves an empty value so every scope can use its usual cleanup path.
+fn emit_record_owner(mut self:Compiler,d:usize)->Unit = {
+ render(d,"SL_LOCAL void drop_$0(ty_$0 *v) {\n")
+ for i in 1..arity(d) {
+  let f=child(d,arity(d)-i)
+  let t=child_type(f,1)
+  if owner(t) then {
+   write_drop(t)
+   render(f,"(&v->f_$0);\n")
+  } else ()
+ }
+ render(d,"}\nSL_LOCAL ty_$0 take_$0(ty_$0 *v) { ty_$0 moved = *v; *v = (ty_$0){0}; return moved; }\n")
+}

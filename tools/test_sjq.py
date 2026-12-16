@@ -20,7 +20,7 @@ class JsonTests(AppTests):
         self.assertEqual(result.stdout, expected)
         if status in (2, 3, 5):
             self.assertTrue(result.stderr)
-            self.assertNotIn(b"bootstrap failure", result.stderr)
+            self.assertNotIn(b"Slop runtime error", result.stderr)
         else:
             self.assertEqual(result.stderr, b"")
 

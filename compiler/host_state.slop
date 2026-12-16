@@ -1,13 +1,13 @@
 // Each compilation owns one set of tables. The first successful request in
 // an edit session can also be retained as an immutable reference compilation.
-type Settings = {compiler:Bool,wasm:Bool,index:Bool,spans:Bool,tree:Bool,json:Bool,session:Bool,overlay:Bool,
+type Settings = {compiler:Bool,core:Bool,wasm:Bool,index:Bool,spans:Bool,tree:Bool,json:Bool,session:Bool,overlay:Bool,
  file:Bytes,root:Bytes,has_file:Bool,has_root:Bool}
-type SyntaxNode = {kind:Bytes,start:usize,end:usize,first:usize,count:usize,height:usize,
- exported:Bool,sealed:Bool,annotation:Bytes,number:usize,receiver:usize,
+type SyntaxNode = {kind:NodeKind,start:usize,end:usize,first:usize,count:usize,height:usize,
+ exported:Bool,sealed:Bool,fact:NodeFact,receiver:usize,
  file:usize,target:usize,qualified:Bytes,usage:usize,enclosing:usize}
-type Binding = {name:Bytes,ty:Bytes,writable:Bool}
+type Binding = {name:Bytes,ty:Type,writable:Bool}
 type Symbol = {name:Bytes,types:Bool,decl:usize,previous:usize}
-type Signature = {name:Bytes,result:Bytes,first:usize,count:usize,receiver:Bool}
+type Signature = {name:Bytes,result:Type,first:usize,count:usize,receiver:Bool}
 type Definition = {node:usize,start:usize,end:usize}
 type SourceFile = {path:Bytes,source:Bytes,root:usize,parent:usize,next:usize,complete:Bool,bindings:usize}
 type TypeUse = {decl:usize,first:usize,instance:usize}
@@ -19,8 +19,8 @@ type CompilerState = {
  nodes:Vec[SyntaxNode],children:Vec[usize],stack:Vec[usize],
  modules:Vec[SourceFile],symbols:Vec[Symbol],locals:Vec[Binding],
  indexed:Bool,types:WordMap,functions:WordMap,
- signatures:Vec[Signature],signature_ids:WordMap,parameters:Vec[Bytes],definitions:Vec[Definition],
- templates:Vec[NodeId],uses:Vec[TypeUse],arguments:Vec[Bytes],instances:Vec[usize],
+ signatures:Vec[Signature],signature_ids:WordMap,parameters:Vec[Type],definitions:Vec[Definition],
+ templates:Vec[NodeId],uses:Vec[TypeUse],arguments:Vec[Type],instances:Vec[usize],
  via_path:Vec[Bytes],via_truncated:Bool,cache:Vec[Bytes],
  root_capacity:usize,cloned_nodes:usize,copied_pattern:usize,local_base:usize,
  reused:usize,header_count:usize,output:Buffer,saved_output:Bytes,

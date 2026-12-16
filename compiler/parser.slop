@@ -219,9 +219,15 @@ fn statement(mut self:Parser)->Unit = {
   let writable=at("mut")
   if writable then advance() else ()
   identifier()
+  let typed=bind && at(":")
+  if typed then {
+   advance()
+   type_ref()
+  } else ()
   expect("=")
   expression()
-  finish(m,if writable then "mutable" else if bind then "bind" else "assign")
+  if typed then finish(m,if writable then "typed_mutable" else "typed_bind")
+  else finish(m,if writable then "mutable" else if bind then "bind" else "assign")
  } else if at("scratch") && ahead("{") then {
   advance()
   statements()
@@ -306,14 +312,17 @@ fn infix(mut self:Parser,limit:usize)->Unit = {
   while (at("?") || at(".")) && !line_break() decreases remaining() {
    if at(".") then {
     advance()
-    let call=last_is("field") && ahead("(")
+    let call=(last_is("field") || last_is("length") || last_is("project")) && ahead("(")
     identifier()
     if call && !line_break() then {
      advance()
      if !at(")") then list("argument",",") else ()
      expect(")")
      finish(m,"method")
-    } else finish(m,"project")
+    } else {
+     finish(m,"project")
+     if !line_break() && at("[") then slot_index(m) else ()
+    }
    } else {
     advance()
     finish(m,"try")
@@ -373,6 +382,13 @@ fn atom(mut self:Parser,m:Mark)->Unit = {
  } else fail("expression")
 }
 
+fn slot_index(mut self:Parser,m:Mark)->Unit = {
+ advance()
+ grouped()
+ expect("]")
+ finish(m,"slot_index")
+}
+
 fn named(mut self:Parser,m:Mark)->Unit = {
  leaf("NAME")
  let same=!line_break()
@@ -388,12 +404,7 @@ fn named(mut self:Parser,m:Mark)->Unit = {
   let tag=if at("len") then "length" else "field"
   identifier()
   finish(m,tag)
-  if !line_break() && at("[") then {
-   advance()
-   grouped()
-   expect("]")
-   finish(m,"slot_index")
-  } else ()
+  if !line_break() && at("[") then slot_index(m) else ()
  } else if member || (same && at("(")) then {
   if member then {
    finish(m,if at("view") then "variable" else "borrow_mut")

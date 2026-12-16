@@ -6,10 +6,22 @@
 typedef struct {
     uint8_t *data;
     size_t len, cap;
+#ifdef SLOP_VEC_TRACE
+    bool internal;
+#endif
 } ByteVec;
 typedef Bytes ByteView;
 
 static inline ByteVec sl_byte_vec(void) { return (ByteVec){0}; }
+
+// Trace user-owned storage separately from standard-library temporaries.
+static inline ByteVec slop_internal_vec(void) {
+    ByteVec v = sl_byte_vec();
+#ifdef SLOP_VEC_TRACE
+    v.internal = true;
+#endif
+    return v;
+}
 
 static inline ByteVec slop_move_vec(ByteVec *source) {
     ByteVec moved = *source;
@@ -20,16 +32,16 @@ static inline ByteVec slop_move_vec(ByteVec *source) {
 static inline void slop_drop_vec(ByteVec *v) {
     if (!v->data) return;
     free(v->data);
-    *v = sl_byte_vec();
 #ifdef SLOP_VEC_TRACE
-    fputs("vec free\n", stderr);
+    if (!v->internal) fputs("vec free\n", stderr);
 #endif
+    *v = sl_byte_vec();
 }
 
 static inline void slop_vec_reserve(ByteVec *v, size_t need) {
     if (need <= v->cap) return;
 #ifdef SLOP_VEC_TRACE
-    bool fresh = !v->data;
+    bool fresh = !v->data && !v->internal;
 #endif
     v->data = slop_grow_array(v->data, &v->cap, need, 1);
 #ifdef SLOP_VEC_TRACE
@@ -39,6 +51,16 @@ static inline void slop_vec_reserve(ByteVec *v, size_t need) {
 
 static inline size_t sl_vec_len(ByteVec v) { return v.len; }
 static inline void sl_vec_clear(ByteVec *v) { v->len = 0; }
+
+static inline uint8_t slop_byte_pop(ByteVec *v) {
+    require(v->len > 0, "pop from empty vector");
+    return v->data[--v->len];
+}
+
+static inline void slop_byte_set(ByteVec *v, size_t i, uint8_t value) {
+    require(i < v->len, "vector index out of range");
+    v->data[i] = value;
+}
 
 static inline void sl_vec_push(ByteVec *v, uint8_t byte) {
     slop_vec_reserve(v, add(v->len, 1));

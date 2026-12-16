@@ -125,7 +125,7 @@ fn prelude(mut self:Compiler)->Unit = {
  provide("Bool","PathTree,usize","tree_empty")
  provide("usize","Bytes,usize,u8,u8","find_control skip_range")
  provide("Bool","Pattern,Bytes,usize","regex_found")
- if compiler_mode() && has_request() && type_id("CompilerState")!=0 then host_services()
+ if compiler_mode() && has_request() && type_id(TNamed("CompilerState"))!=0 then host_services()
  else if compiler_mode() then {
   provide("Bool","self in Parser,Bytes","at ahead kind last_is after_brackets")
   provide("Bool","self in Parser","line_break wrapped")
@@ -177,49 +177,49 @@ fn need(mut self:Compiler,ok:Bool,id:usize,message:Bytes)->Unit =
 
 fn spelling(in self:Compiler,id index:usize)->Bytes = text(child(id,index))
 
-fn value_type(in self:Compiler,t:Bytes)->Bool = scalar(t) || resource(t) ||
- (compiler_mode() && (t=="Mark" || t=="Token")) ||
- (!state_type(t) && type_id(t)!=0 && callback_id(t)==0 && !owner_result(t))
+fn value_type(in self:Compiler,t:Type)->Bool = scalar(t) || resource(t) ||
+ (compiler_mode() && (same_type(t,TMark) || same_type(t,TToken))) ||
+ (!state_type(t) && type_id(t)!=0 && callback_id(t)==0 && !owner_result(t) && !record_owner(t))
 
-fn param_type(in self:Compiler,g:usize)->Bytes = {
- let mode=tag(g)
- let t=spelling(g,arity(g)-1)
- if mode=="values" && (value_type(t) || callback_id(t)!=0) then t
- else if mode=="borrowed" && t=="u8" then "Bytes"
- else if !compiler_mode() && (mode=="exclusive" || mode=="shared") && owner(t) then t
- else if mode=="exclusive" && !compiler_mode() && value_type(t) && !resource(t) then t
- else if !compiler_mode() then ""
- else if mode=="shared" && t=="Parser" then "in Parser"
- else if mode=="exclusive" && t=="Parser" then "mut Parser"
- else if mode=="shared" && t=="Compiler" then "in Compiler"
- else if mode=="exclusive" && t=="Compiler" then "mut Compiler"
- else ""
+fn param_type(in self:Compiler,g:usize)->Type = {
+ let mode=node_kind(g)
+ let t=child_type(g,arity(g)-1)
+ if same_kind(mode,KValues) && (value_type(t) || callback_id(t)!=0) then t
+ else if same_kind(mode,KBorrowed) && same_type(t,TU8) then TBytes
+ else if !compiler_mode() && (same_kind(mode,KExclusive) || same_kind(mode,KShared)) && owner(t) then t
+ else if same_kind(mode,KExclusive) && !compiler_mode() && value_type(t) && !resource(t) then t
+ else if !compiler_mode() then TUnknown
+ else if same_kind(mode,KShared) && same_type(t,TNamed("Parser")) then TParserIn
+ else if same_kind(mode,KExclusive) && same_type(t,TNamed("Parser")) then TParserMut
+ else if same_kind(mode,KShared) && same_type(t,TNamed("Compiler")) then TCompilerIn
+ else if same_kind(mode,KExclusive) && same_type(t,TNamed("Compiler")) then TCompilerMut
+ else TUnknown
 }
 
-fn register(mut self:Compiler,id:usize,result:Bytes,method:Bool)->Unit = {
+fn register(mut self:Compiler,id:usize,result:Type,method:Bool)->Unit = {
  let name=text(id)
- need(!parallel_fold(name) && name!="move" && name!="Vec",id,"reserved operation")
- need(callback_id(name)==0,id,"duplicate callback type")
- need(result_type(name)=="" && callable_template(name)==0 && template_type(name)==0,id,"duplicate function or primitive")
- declare(name,result,method)
+ need(!parallel_fold(name) && name!="move" && name!="Vec" && (compiler_mode() || !integer_type(parse_type(name))),id,"reserved operation")
+ need(callback_id(parse_type(name))==0,id,"duplicate callback type")
+ need(same_type(return_type(name),TUnknown) && callable_template(name)==0 && template_type(name)==0,id,"duplicate function or primitive")
+ declare_function(name,result,method)
 }
 
 // One parameter walk. The first pass records signatures for forward calls.
 // The second binds each name and checks its function body.
 fn inspect(mut self:Compiler,id:usize,header:Bool)->Unit = {
  let params=child(id,1)
- let annotated=arity(id)==5 && tag(child(id,3))=="effects"
- need((arity(id)==4 || annotated) && tag(params)=="params",id,"contracts cannot be compiled by this backend")
+ let annotated=arity(id)==5 && is_kind(child(id,3),KEffects)
+ need((arity(id)==4 || annotated) && is_kind(params,KParams),id,"contracts cannot be compiled by this backend")
  need(!annotated || !compiler_mode(),id,"effect declarations are unavailable in compiler mode")
- let result=spelling(id,2)
+ let result=child_type(id,2)
  if wasm_mode() && host_type(result) then unavailable(child(id,2)) else ()
- need(result=="Unit" || value_type(result) || vector(result) || (!compiler_mode() && (result=="ByteVec" || owner_result(result))),
+ need(same_type(result,TUnit) || value_type(result) || vector(result) || (!compiler_mode() && (owner(result) || owner_result(result))),
   child(id,2),"unsupported result type")
  // Ordinary Bytes parameters and borrowed slices share a runtime layout.
  // Only an explicit borrowed slice opts an entry point into reading stdin.
  if header && !compiler_mode() && spelling(id,0)=="main" && arity(params)>0 then {
   let group=child(params,0)
-  need(arity(params)==1 && tag(group)=="borrowed" && arity(group)==2,params,"expected main(in src:[u8])")
+  need(arity(params)==1 && is_kind(group,KBorrowed) && arity(group)==2,params,"expected main(in src:[u8])")
  } else ()
  if header then register(child(id,0),result,arity(params)>0 && spelling(child(params,0),0)=="self") else ()
  let mut contexts=0
@@ -228,20 +228,21 @@ fn inspect(mut self:Compiler,id:usize,header:Bool)->Unit = {
   let g=child(params,i)
   let t=param_type(g)
   if wasm_mode() && host_type(t) then unavailable(child(g,arity(g)-1)) else ()
-  need(t!="",g,"unsupported parameter type or mode")
+  need(!same_type(t,TUnknown),g,"unsupported parameter type or mode")
   let count=arity(g)-1
-  let slot=!compiler_mode() && tag(g)=="exclusive"
-  if slot then need(result=="Unit",g,"a writable parameter requires a Unit result")
-  else if compiler_mode() && (tag(g)=="exclusive" || tag(g)=="shared") then {
+  let slot=!compiler_mode() && is_kind(g,KExclusive)
+  if slot then need(same_type(result,TUnit),g,"a writable parameter requires a Unit result")
+  else if compiler_mode() && (is_kind(g,KExclusive) || is_kind(g,KShared)) then {
    contexts=contexts+count
-   writes=writes || tag(g)=="exclusive"
-   need(!writes || (contexts==1 && result=="Unit"),g,"expected a single mutable context and Unit result")
+   writes=writes || is_kind(g,KExclusive)
+   need(!writes || (contexts==1 && same_type(result,TUnit)),g,"expected a single mutable context and Unit result")
   } else ()
   for j in 0..count {
    if !header && callback_id(t)!=0 then callback_binding(child(g,j)) else ()
-   if header then parameter(t)
+   if header then add_parameter(t)
    else {
-    let loan=if vector(t) then type_of(child(child(g,count),0)) else if t=="ByteVec" then "loan ByteVec" else t
+    let loan=if vector(t) then TVectorLoan(type_key(t)) else if same_type(t,TByteVec) then TByteLoan
+     else if record_owner(t) then TRecordLoan(type_key(t)) else t
     bind(child(g,j),loan,slot,i==0 && j==0)
    }
   }
@@ -259,57 +260,57 @@ fn variants(mut self:Compiler,id:usize)->Unit = {
  need(spelling(id,0)=="Token",id,"expected Token declaration")
  for i in 1..arity(id) {
   let v=child(id,i)
-  need(tag(v)=="variant" && arity(v)==2 && spelling(v,1)=="usize",v,"token variant requires one usize")
-  register(child(v,0),"Token",false)
-  parameter("usize")
+  need(is_kind(v,KVariant) && arity(v)==2 && spelling(v,1)=="usize",v,"token variant requires one usize")
+  register(child(v,0),TToken,false)
+  add_parameter(TUsize)
  }
 }
 
-fn entry(in self:Compiler,name arg:Bytes)->Bool =
- result_type(name)=="Unit" && arg_count(name)==1 && arg_type(name,0)==arg
+fn entry(in self:Compiler,name:Bytes,arg:Type)->Bool =
+ same_type(return_type(name),TUnit) && arg_count(name)==1 && same_type(argument_type(name,0),arg)
 
 fn entry_point(mut self:Compiler,id:usize)->Unit = if compiler_mode() then {
-  let valid=tag(child(id,0))=="tags" &&
-   result_type("next_token")=="Token" && arg_count("next_token")==2 &&
-   arg_type("next_token",0)=="Bytes" && arg_type("next_token",1)=="usize" &&
-   entry("parse","mut Parser") && entry("compile","mut Compiler")
+  let valid=is_kind(child(id,0),KTags) &&
+   same_type(return_type("next_token"),TToken) && arg_count("next_token")==2 &&
+   same_type(argument_type("next_token",0),TBytes) && same_type(argument_type("next_token",1),TUsize) &&
+   entry("parse",TParserMut) && entry("compile",TCompilerMut)
   need(valid,id,"invalid compiler entry points")
   if hosted() then check_host(id) else ()
-  if result_type("collect_templates")!="" then {
-   let t=result_type("collect_templates")
-   let d=type_id("NodeId")
-   need(vector(t) && element(t)=="NodeId" && d!=0 && tag(d)=="record" && arity(d)==2 &&
+  if !same_type(return_type("collect_templates"),TUnknown) then {
+   let t=return_type("collect_templates")
+   let d=type_id(TNamed("NodeId"))
+   need(vector(t) && same_type(element(t),TNamed("NodeId")) && d!=0 && is_kind(d,KRecord) && arity(d)==2 &&
      spelling(child(d,1),0)=="raw" && spelling(child(d,1),1)=="usize" &&
-     arg_count("collect_templates")==1 && arg_type("collect_templates",0)=="in Compiler",
+     arg_count("collect_templates")==1 && same_type(argument_type("collect_templates",0),TCompilerIn),
      id,"expected collect_templates(in self:Compiler)->Vec[NodeId] and a NodeId with raw:usize")
   } else ()
  } else {
-  let result=result_type("main")
-  need(result=="Unit" || result=="usize",id,"expected main returning Unit or usize")
+  let result=return_type("main")
+  need(same_type(result,TUnit) || same_type(result,TUsize),id,"expected main returning Unit or usize")
  }
 
 fn compile(mut self:Compiler)->Unit = {
- prelude()
+ if core_mode() then core_services() else prelude()
  if module_count()>0 then resolve_modules() else ()
  let program=root()
  separate_templates(program)
  need(arity(program)>0,program,"missing entry point")
- let tokens=compiler_mode() && tag(child(program,0))=="tags"
+ let tokens=compiler_mode() && is_kind(child(program,0),KTags)
  if tokens then variants(child(program,0)) else ()
  // Every new specialization registers its own header immediately, so a
  // recursive call can refer to it before its body has been inspected.
  for i in (if tokens then 1 else 0)..arity(program) {
   let id=child(program,i)
   prepare_header(id)
-  if tag(id)=="tags" then sum_header(id)
-  else if tag(id)=="record" then record_header(id)
-  else if tag(id)=="callback" then callback_header(id)
+  if is_kind(id,KTags) then sum_header(id)
+  else if is_kind(id,KRecord) then record_header(id)
+  else if is_kind(id,KCallback) then callback_header(id)
   else {
-   need(tag(id)=="function",id,"unsupported declaration")
+   need(is_kind(id,KFunction),id,"unsupported declaration")
    inspect(id,true)
   }
  }
- entry_point(program)
+ if !core_mode() then entry_point(program) else ()
  begin_reuse()
  // A body can discover more instances. Process a batch at a time, without
  // stacking several functions' local scopes. Each generation is bounded.
@@ -321,10 +322,10 @@ fn compile(mut self:Compiler)->Unit = {
   let end=arity(program)
   for i in first..end {
    let d=child(program,i)
-   if tag(d)=="function" && cached(d)=="" then inspect(d,false) else ()
+   if is_kind(d,KFunction) && cached(d)=="" then inspect(d,false) else ()
   }
   first=end
  }
  if !compiler_mode() then check_effects(program) else ()
- emit_program()
+ if core_mode() then emit_core() else emit_program()
 }

@@ -15,7 +15,7 @@ class GrepDialectTests(AppTests):
         if status == 2:
             self.assertEqual(p.stdout, b"")
             self.assertTrue(p.stderr.startswith(b"sgrep: "), p.stderr)
-            self.assertNotIn(b"bootstrap failure", p.stderr)
+            self.assertNotIn(b"Slop runtime error", p.stderr)
         else:
             self.assertEqual(p.stderr, b"")
         return p.stdout

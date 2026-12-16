@@ -1,3 +1,4 @@
+use std.tree.{EntryKind}
 use std.io.{read}
 use apps.json.data.{Json,json,next_json,kind,value,children_end,field,item,inner}
 use apps.json.strings.{decoded,skip_space}
@@ -56,7 +57,7 @@ fn read_entry(j:Json,id parent:usize,device:Bytes,hidden:Bool,index:Index)->Resu
     let why=text(j,reason)?
     skip=skip || why=="pattern" || why=="cache" || why=="otherfs" || why=="kernfs" || why=="cycle"
   } else ()
-  let category=if dir then 2 else if symlink then 3 else if other then 4 else 1
+  let category=if dir then Directory else if symlink then Symlink else if other then Other else File
   let i=word_len(index.mark)
   record_entry(index.entries,parent,category,name)
   word_push(index.mark,if skip then (if i==0 then 3 else 1) else 0)

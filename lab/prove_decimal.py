@@ -15,7 +15,7 @@ from tools.focus import DEFAULT_COMPILER, ROOT, declarations, native
 
 # Reviewed definitions of Bytes, checked arithmetic, indexing and slicing,
 # followed by a separate digest for the output buffer. These detect drift only.
-HELPERS = "5bb11997e1818ddf4911ee196ea63b3122382093d56ce7dc44c34c16f631ab85"
+HELPERS = "aaa473aedc2710bec9c37816737e69100633c3b53b6d893d8b9e2840398336f6"
 BUFFER = "1aa1e753dde9ff2de45cd0fb1081b4def4e0974e18ee01f69d9c8cd9ed5b1fe3"
 
 
@@ -45,7 +45,8 @@ def checked_bodies(compiler, data):
     for node in declarations(compiler, data):
         if node.kind == "function":
             name = node.children[0].text(data)
-            if name in ("fits", "decimal", "write", "prelude", "has_request", "host_services"):
+            if name in ("fits", "decimal", "write", "compile", "core_mode", "core_services",
+                        "prelude", "has_request", "host_services"):
                 functions[name] = scan.tree(node, data)
         elif node.kind == "record" and node.children[0].text(data) == "CompilerState":
             state = scan.tree(node, data)

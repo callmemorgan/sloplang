@@ -19,19 +19,25 @@ def git(*args):
 def inputs(commit=None):
     compiler = sorted((ROOT / "compiler").glob("*.slop"))
     support = ROOT / "bootstrap"
-    # All native headers plus the compiler driver. The other two .c files
-    # are standalone lexer and parser test drivers.
+    library = ROOT / "std/core.slop"
+    # All handwritten native headers plus the compiler driver. The generated
+    # core header is a second copy of the standard library, outside the compiler.
     runtime = sorted(support.glob("*.h")) + [support / "compile_driver.c"]
+    core = [library] if library.exists() else []
     if commit:
-        tree = git("ls-tree", "-r", "--name-only", commit, "--", "compiler", "bootstrap")
+        tree = git("ls-tree", "-r", "--name-only", commit, "--", "compiler", "bootstrap",
+                   "std/core.slop")
         paths = tree.decode().splitlines()
         compiler = [ROOT / p for p in paths if p.startswith("compiler/") and p.endswith(".slop")]
         runtime = [ROOT / p for p in paths if p == "bootstrap/compile_driver.c" or
                    (p.startswith("bootstrap/") and p.count("/") == 1 and p.endswith(".h"))]
+        core = [library] if "std/core.slop" in paths else []
+    runtime = [p for p in runtime if p.name != "core.h"]
     return {
         "Slop compiler": compiler,
         "Python compiler": [ROOT / "benchmarks/python/slopc.py"],
         "Native C support": runtime,
+        "Slop core library": core,
         "Slop with contracts": [ROOT / f"examples/{n}.slop" for n in SCALARS],
         "Python with contracts": [ROOT / f"benchmarks/verified_python/{n}.py" for n in SCALARS],
     }
@@ -47,7 +53,8 @@ def measure(commit=None, *, encoders=None):
             data = git("show", f"{commit}:{relative}") if commit else path.read_bytes()
             text = data.decode("utf-8")
             files[relative] = [count(text) for count in encoders.values()]
-        results[name] = {"tokens": list(map(sum, zip(*files.values()))), "files": files}
+        totals = [sum(row[i] for row in files.values()) for i in range(len(encoders))]
+        results[name] = {"tokens": totals, "files": files}
     return results
 
 
@@ -77,6 +84,7 @@ if __name__ == "__main__":
                 current = result["tokens"][i]
                 if args.against:
                     old = report["baseline"][label]["tokens"][i]
-                    print(f"  {label:23} {old:7,} -> {current:7,} ({current/old-1:+.1%})")
+                    change = f"{current/old-1:+.1%}" if old else ("new" if current else "unchanged")
+                    print(f"  {label:23} {old:7,} -> {current:7,} ({change})")
                 else:
                     print(f"  {label:23} {current:7,}")

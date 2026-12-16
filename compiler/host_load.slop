@@ -15,7 +15,7 @@ fn parse_stdin_unit(mut self:Compiler)->Unit = {
   let program=root()
   for i in 0..arity(program) {
    let item=child(program,i)
-   if tag(item)=="use" then module_issue(item,"use_requires_file","use requires --file") else ()
+   if is_kind(item,KUse) then module_issue(item,"use_requires_file","use requires --file") else ()
   }
  } else ()
 }
@@ -88,11 +88,11 @@ fn collect_declarations(mut self:Compiler)->Unit = {
   let unit=module_root(file)
   for i in 0..arity(unit) {
    let item=child(unit,i)
-   if tag(item)!="use" then self.stack.push(item) else ()
+   if !is_kind(item,KUse) then self.stack.push(item) else ()
   }
  }
  let entry=module_root(0)
- store_node(tag(entry),source_start(entry),source_end(entry),self.stack.len)
+ append_node(node_kind(entry),source_start(entry),source_end(entry),self.stack.len)
 }
 
 fn load_modules(mut self:Compiler)->Unit = {
@@ -119,8 +119,8 @@ fn load_modules(mut self:Compiler)->Unit = {
    let i=unit.next
    self.modules[file].next=i+1
    let item=child(unit.root,i)
-   if tag(item)=="use" then {
-    if i>0 && tag(child(unit.root,i-1))!="use" then
+   if is_kind(item,KUse) then {
+    if i>0 && !is_kind(child(unit.root,i-1),KUse) then
      module_issue(item,"use_order","use must precede declarations") else ()
     load_import(item,name)
    } else ()

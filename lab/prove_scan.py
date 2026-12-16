@@ -20,7 +20,7 @@ RELATIONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt,
              ">=": operator.ge, "==": operator.eq, "!=": operator.ne}
 # Reviewed runtime.h from the Bytes typedef through sl_contains, inclusive.
 # Detect drift in the trusted definitions. This is not a proof of the C code.
-HELPERS = "112b2ef00cedcbbcd2fb5e6daf3bd46709807cbcafbd5580dd29cd10633ec088"
+HELPERS = "5527041e4c0ec37953c0ed0c792c2302a1f2737f3cda97c9e370532cf3958d75"
 
 
 def reviewed_section(source, first, last=b"\n}"):
@@ -82,7 +82,23 @@ def check_site(loop, seq, index, result, delimiter):
 
 
 def prelude_signatures(functions):
-    """Keep common, Slop host and legacy registrations on their actual paths."""
+    """Keep core, common, Slop host and legacy registrations on their actual paths."""
+    if functions.get("core_mode") != (
+            "function", "core_mode", ("params", ("shared", "self", "Compiler")), "Bool",
+            ("project", ("field", "self", "config"), "core")):
+        raise ValueError("unsupported core mode guard")
+    match functions.get("compile"):
+        case ("function", "compile", ("params", ("exclusive", "self", "Compiler")), "Unit",
+              ("block", ("branch", ("call", "core_mode"), ("call", "core_services"), ("call", "prelude")), *_)):
+            pass
+        case _:
+            raise ValueError("unsupported prelude selection")
+    match functions.get("core_services"):
+        case ("function", "core_services", ("params", ("exclusive", "self", "Compiler")), "Unit",
+              ("block", *core)):
+            pass
+        case _:
+            raise ValueError("unsupported core_services")
     if functions.get("has_request") != (
             "function", "has_request", ("params", ("shared", "self", "Compiler")), "Bool",
             ("match", ("call", "function_id", ("string", '"run_request"')),
@@ -92,7 +108,8 @@ def prelude_signatures(functions):
         case ("function", "prelude", ("params", ("exclusive", "self", "Compiler")), "Unit",
               ("block", *common,
                ("branch", ("both", ("both", ("call", "compiler_mode"), ("call", "has_request")),
-                           ("compare", ("call", "type_id", ("string", '"CompilerState"')), "!=", ("number", "0"))),
+                           ("compare", ("call", "type_id", ("call", "TNamed", ("string", '"CompilerState"'))),
+                            "!=", ("number", "0"))),
                 ("call", "host_services"),
                 ("branch", ("call", "compiler_mode"), ("block", *legacy), ("unit",))))):
             pass
@@ -105,7 +122,7 @@ def prelude_signatures(functions):
         case _:
             raise ValueError("unsupported host_services")
     signatures = []
-    for scope, sites in (("common", common), ("host", host), ("legacy", legacy)):
+    for scope, sites in (("core", core), ("common", common), ("host", host), ("legacy", legacy)):
         for site in sites:
             if site[:2] != ("call", "provide") or len(site) != 5:
                 raise ValueError("unsupported prelude registration")
@@ -148,8 +165,9 @@ def caller_lengths(program, functions):
             raise ValueError("unsupported provide")
 
     signatures = prelude_signatures(functions)
-    if call_count(program, "host_services") != 1:
-        raise ValueError("unexpected host_services callers")
+    for name in ("core_services", "prelude", "host_services"):
+        if call_count(program, name) != 1:
+            raise ValueError(f"unexpected {name} callers")
     if len(signatures) != call_count(program, "provide"):
         raise ValueError("unexpected provide callers")
     helpers = [site for site in signatures if "contains" in site[3].split(" ")]

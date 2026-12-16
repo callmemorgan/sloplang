@@ -5,6 +5,7 @@ use apps.grep.query.{Query,prepare}
 use apps.grep.search.{Search,plan,print_name,search,search_decoded,search_mapped,complete_prefix}
 use apps.grep.report.{Totals,totals,report,finish_report}
 use apps.grep.stream.{streamable,stream_lines}
+use std.tree.{EntryKind,entry_kind,tree_is,mode_kind,is_kind,ignore_flags,snapshot}
 use std.io.{FileError,mapped}
 use std.encoding.{decode,utf16_marked}
 
@@ -64,8 +65,8 @@ fn can_map(path:Bytes,mode:usize)->Bool !{fs,alloc,state} = {
   if mode==2 then { return false } else ()
   let info = words(3)
   if stat_path(path,info)!=0 then { return false } else ()
-  let kind = word_get(info,0)/4096%16
-  kind==10 || (kind==8 && (mode==1 || word_get(info,1)>=65536))
+  let kind = mode_kind(word_get(info,0))
+  is_kind(kind,Symlink) || (is_kind(kind,File) && (mode==1 || word_get(info,1)>=65536))
 }
 
 fn group_separator(job:Search)->Bytes !{alloc,state} = {
@@ -114,15 +115,17 @@ fn search_root(run:Run,args:Args,w:Walk,q:Query,root:Bytes,implicit many prior:B
   } else ()
   let rules = name_rules(w)
   let groups = on(opts,"A") || on(opts,"B")
-  let custom = run.ignored.policy!=0 || run.ignored.extra.len!=0
+  let flags = w.options.flags
+  let policy = ignore_flags(run.ignored.policy)
+  let custom = policy!=0 || run.ignored.extra.len!=0
   if !custom && !run.details && !files && !quiet && !flush && rules.simple && !q.ascii_only && (q.literal || q.pcre || q.alternate.len>0) &&
       !backwards && !on(opts,"heading") && !map_has(opts,"d") && (!groups || !many) then {
     let v = Visit(root,implicit,plan(q,args,many),plan(q,args,true),rules,run.encoding)
     let separator = if groups then group_separator(v.batch) else ""
     let ordinary = rules.bytes.len==0 && separator.len==0 && w.limit==usize_max()
-    let n = if ordinary && probe then probe_files(root,w.flags,w.jobs,v,enough,visit)
-      else if ordinary then sum_files(root,w.flags,w.jobs,v,visit)
-      else walk_files(root,w.flags,w.jobs,w.limit,separator,v,accept_file,visit)
+    let n = if ordinary && probe then probe_files(root,flags,w.jobs,v,enough,visit)
+      else if ordinary then sum_files(root,flags,w.jobs,v,visit)
+      else walk_files(root,flags,w.jobs,w.limit,separator,v,accept_file,visit)
     if n==usize_max() then {
       if !on(opts,"no-messages") then {
         err_bytes("sgrep: error reading ")
@@ -133,20 +136,21 @@ fn search_root(run:Run,args:Args,w:Walk,q:Query,root:Bytes,implicit many prior:B
     return Ok(Status(n>0,false))
   } else ()
   let prefilter = !custom && rules.simple && rules.bytes.len>0 && w.limit==usize_max()
-  let tree = if custom then scan_tree_rules(root,w.flags,w.jobs,w.limit,run.ignored.policy,run.ignored.extra)
-    else if prefilter then scan_tree_if(root,w.flags,w.jobs,rules,name_allowed)
-    else if w.limit!=usize_max() then scan_tree_limited(root,w.flags,w.jobs,w.limit)
-    else scan_tree(root,w.flags,w.jobs)
-  let job = plan(q,args,many || tree_kind(tree,0)==2)
+  let tree = if custom then scan_tree_rules(root,flags,w.jobs,w.limit,policy,run.ignored.extra)
+    else if prefilter then scan_tree_if(root,flags,w.jobs,rules,name_allowed)
+    else if w.limit!=usize_max() then scan_tree_limited(root,flags,w.jobs,w.limit)
+    else snapshot(root,w.options,w.jobs)
+  let job = plan(q,args,many || tree_is(tree,0,Directory))
   let mut found = false
   let mut failed = false
   for index in 0..tree_len(tree) {
     let i = if backwards then tree_len(tree)-1-index else index
-    let kind = tree_kind(tree,i)
-    if kind==0 then {
+    let kind = entry_kind(tree,i)
+    if is_kind(kind,EntryError) then {
       file_error(opts,display(tree_path(tree,i),implicit),tree_error(tree,i))
       failed = true
-    } else if kind==1 && (i==0 || (if prefilter then tree_depth(tree,i)<=w.depth else allowed(w,tree,i))) then {
+    } else if is_kind(kind,File) &&
+        (i==0 || (if prefilter then tree_depth(tree,i)<=w.depth else allowed(w,tree,i))) then {
       let path = display(tree_path(tree,i),implicit)
       if files then {
         if !quiet then print_name(path,job.style.nul,job.style.path_sep,job.style.color,job.style.hyperlink) else ()

@@ -1,12 +1,12 @@
 // A range body has i < stop <= usize.max. Mark the literal's private
 // NUMBER leaf, leaving the enclosing expressions' types intact.
 fn mark_next_pair(mut self:Compiler,cursor one:usize,index:Bytes)->Unit =
- if tag(cursor)=="variable" && spelling(cursor,0)==index &&
-    tag(one)=="number" && spelling(one,0)=="1" then note_number(child(one,0),1)
+ if is_kind(cursor,KVariable) && spelling(cursor,0)==index &&
+    is_kind(one,KNumber) && spelling(one,0)=="1" then note_number(child(one,0),1)
  else ()
 
 fn mark_next_body(mut self:Compiler,id:usize,index:Bytes)->Unit = {
- if tag(id)=="add" then {
+ if is_kind(id,KAdd) then {
   let left=child(id,0)
   let right=child(id,1)
   mark_next_pair(left,right,index)
@@ -23,7 +23,7 @@ fn mark_successors(mut self:Compiler,id:usize)->Unit = {
 }
 
 fn marked_one(in self:Compiler,id:usize)->Bool =
- tag(id)=="number" && number_of(child(id,0))==1
+ is_kind(id,KNumber) && number_of(child(id,0))==1
 
 fn proven_next(in self:Compiler,id:usize)->Bool =
  marked_one(child(id,0)) || marked_one(child(id,1))

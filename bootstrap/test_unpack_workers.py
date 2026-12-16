@@ -148,13 +148,13 @@ class UnpackWorkerTests(unittest.TestCase):
         # Parallel first use can report either or both missing libraries.
         errors = set(got.stderr.splitlines())
         if got.returncode == 2 and errors and errors <= {
-            b"bootstrap failure: gzip decoder unavailable",
-            b"bootstrap failure: zstd decoder unavailable",
+            b"Slop runtime error: gzip decoder unavailable",
+            b"Slop runtime error: zstd decoder unavailable",
         }:
             self.skipTest(" / ".join(sorted(e.decode() for e in errors)))
         self.assertEqual(got.returncode, 2 if error else 0, got.stderr)
         if error:
-            self.assertIn(b"bootstrap failure:", got.stderr)
+            self.assertIn(b"Slop runtime error:", got.stderr)
             self.assertFalse(got.stdout)
         else:
             self.assertEqual(got.stderr, b"")

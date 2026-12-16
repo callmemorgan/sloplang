@@ -157,8 +157,12 @@ fn main()->Unit = print_num(wrap(last(T(29))).item)
             return sum(1 for path in paths for line in (ROOT / path).read_bytes().splitlines()
                        if line.strip() and not line.lstrip().startswith(b"//"))
 
-        plain, common = dependencies(translate(b"fn main()->Unit=()", compiler=False))
+        plain, application = dependencies(translate(b"fn main()->Unit=()", compiler=False))
         native, active = dependencies(translate(self.source))
+        common = application & active
+        generated = {"bootstrap/core.h"}
+        self.assertTrue(generated < common)
+        self.assertIn("bootstrap/integers.h", application - active)
         self.assertTrue(common < active)
         self.assertFalse(any("legacy/" in path for path in active))
         self.assertIn("bootstrap/host.h", active - common)
@@ -175,7 +179,8 @@ fn main()->Unit = print_num(wrap(last(T(29))).item)
             args = [exe, app, host, *compiler_files()]
             result = subprocess.check_output(args, cwd=ROOT, text=True)
             self.assertIn(f"{slop} Slop + {handwritten} handwritten C", result)
-            self.assertIn(f"shared runtime headers  {lines(common)}", result)
+            self.assertIn(f"shared runtime headers  {lines(common - generated)}", result)
+            self.assertIn(f"Generated standard library header  {lines(generated)}", result)
             for path in active - common:
                 self.assertIn(f"{path}  {lines([path])}\n", result)
             # An archival header returning to the dependency graph has a cost.

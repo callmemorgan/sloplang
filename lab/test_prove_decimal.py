@@ -125,6 +125,7 @@ class DecimalProof(unittest.TestCase):
         for name, old, new, reason in (
             ("fits", "digits bound:Bytes", "digits:Bytes,bound:Bytes", "unsupported fits signature"),
             ("fits", "i=i+1", "i=i+1\ni=i+1", "unsupported fits comparison loop"),
+            ("fits", "let length=", "let length:usize=", "unsupported fits block"),
             ("decimal", "s[i]==48", "false && digit(s[i])", "unsupported Bool"),
             ("decimal", "i=i+1", "i=mul(i,1)+1", "unsupported usize"),
             ("decimal", 'write(")")', 'write("u)")', "unsupported decimal block"),
@@ -158,9 +159,11 @@ class DecimalProof(unittest.TestCase):
         ):
             with self.subTest(new=new), self.assertRaisesRegex(ValueError, reason):
                 decimal.verify(self.mutate("prelude", old, new))
-        for name in ("write", "buf_append"):
-            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name + " declaration"):
-                decimal.verify(self.mutate("host_services", "{", "{\n " + declaration.replace("write", name)))
+        for services in ("host_services", "core_services"):
+            for name in ("write", "buf_append"):
+                with (self.subTest(services=services, name=name),
+                      self.assertRaisesRegex(ValueError, name + " declaration")):
+                    decimal.verify(self.mutate(services, "{", "{\n " + declaration.replace("write", name)))
 
     def test_live_slop_writer(self):
         for old, new in (
@@ -219,10 +222,14 @@ class DecimalProof(unittest.TestCase):
             build_native(code, exe)
             output = subprocess.check_output([exe], timeout=5)
         self.assertEqual(output.splitlines(), [b"0", b"8", b"255", b"4294967295"])
-        for value in (f"widen({zeros}256)", f"{zeros}4294967296"):
-            program = f"fn main()->Unit = print_num({value})"
-            with self.assertRaisesRegex(ValueError, "integer literal out of range"):
-                decimal.native(decimal.DEFAULT_COMPILER, program.encode())
+        for digits, expression in (("256", "widen({})"), ("18446744073709551616", "{}")):
+            literal = zeros + digits
+            program = f"fn main()->Unit = print_num({expression.format(literal)})".encode()
+            with self.assertRaisesRegex(Diagnostic, "integer literal out of range") as error:
+                decimal.native(decimal.DEFAULT_COMPILER, program)
+            issue = error.exception.fields
+            self.assertEqual(issue["category"], "compile")
+            self.assertEqual(program[issue["start"]:issue["end"]], literal.encode())
 
     @unittest.skipUnless(shutil.which(os.environ.get("CC", "cc")), "no C11 compiler")
     def test_native_functions_against_integer_oracle(self):

@@ -1,13 +1,19 @@
 // The cursor supplies postorder events. A reduction replaces a suffix of
 // the stack with one node ID. The tree stores indices, never live pointers
 // into a growing table.
-fn store_node(mut self:Compiler,kind:Bytes,start end count:usize)->Unit = {
+fn store_node(mut self:Compiler,name:Bytes,start end count:usize)->Unit = {
+ let kind=parse_kind(name)
+ if same_kind(kind,KInvalid) then syntax_issue("syntax",start,end,"unknown syntax node kind")
+ else append_node(kind,start,end,count)
+}
+
+fn append_node(mut self:Compiler,kind:NodeKind,start end count:usize)->Unit = {
  let base=self.stack.len-count
- if kind=="public" then {
+ if same_kind(kind,KPublic) then {
   ensure(count==1,"invalid public declaration")
   let id=self.stack[base]
   self.nodes[id].exported=true
-  if self.config.spans then { self.nodes[id].number=start } else ()
+  if self.config.spans then { self.nodes[id].fact=NumberFact(start) } else ()
  } else {
   let first=self.children.len
   let mut height=1
@@ -20,7 +26,7 @@ fn store_node(mut self:Compiler,kind:Bytes,start end count:usize)->Unit = {
   if height>parser_limit() then syntax_issue("limit",start,end,"tree depth") else ()
   while self.stack.len>base decreases self.stack.len { let removed=self.stack.pop() }
   let index=self.nodes.len
-  self.nodes.push(SyntaxNode(kind,start,end,first,count,height,false,false,"",0,0,
+  self.nodes.push(SyntaxNode(kind,start,end,first,count,height,false,false,NoFact,0,
    self.current_file,0,"",0,0))
   self.stack.push(index)
  }
@@ -29,6 +35,7 @@ fn store_node(mut self:Compiler,kind:Bytes,start end count:usize)->Unit = {
 fn compiler_mode(in self:Compiler)->Bool = self.config.compiler
 fn wasm_mode(in self:Compiler)->Bool = self.config.wasm
 fn index_mode(in self:Compiler)->Bool = self.config.index
+fn small_target(in self:Compiler)->Bool = wasm_mode() || usize_max()==4294967295
 fn record_limit(in self:Compiler)->usize = if wasm_mode() then 536870911 else word_limit()
 
 fn root(in self:Compiler)->usize = {
@@ -48,10 +55,35 @@ fn check_node(in self:Compiler,n:usize)->Unit = {
  ensure(!self.nodes[n].sealed,"unexpected access to a reused function body")
 }
 
-fn tag(in self:Compiler,n:usize)->Bytes = {
+fn node_kind(in self:Compiler,n:usize)->NodeKind = {
  check_node(n)
  self.nodes[n].kind
 }
+
+// Only external consumers such as --spans need the parser spelling.
+fn kind_name(k:NodeKind)->Bytes = match k {
+ KName => "NAME", KNumberToken => "NUMBER", KRealToken => "REAL", KStringToken => "STRING",
+ KCmp => "CMP", KOp => "OP", KStart => "start", KPublic => "public", KPath => "path",
+ KUse => "use", KFunction => "function", KParams => "params", KValues => "values",
+ KBorrowed => "borrowed", KShared => "shared", KExclusive => "exclusive",
+ KExclusiveSlice => "exclusive_slice", KRecord => "record", KFieldDecl => "field_decl",
+ KTags => "tags", KVariant => "variant", KCallback => "callback",
+ KCallbackArgs => "callback_args", KEffects => "effects", KGenerics => "generics",
+ KGeneric => "generic", KTypeApply => "type_apply", KWhere => "where", KRequires => "requires",
+ KEnsures => "ensures", KDecreases => "decreases", KInvariant => "invariant", KBlock => "block",
+ KBind => "bind", KMutable => "mutable", KTypedBind => "typed_bind",
+ KTypedMutable => "typed_mutable", KAssign => "assign", KStore => "store", KReturn => "return",
+ KBreak => "break", KContinue => "continue", KScratch => "scratch", KRangeLoop => "range_loop",
+ KLoop => "loop", KBranch => "branch", KMatch => "match", KArm => "arm", KLambda => "lambda",
+ KUnit => "unit", KNumber => "number", KReal => "real", KString => "string", KYes => "yes",
+ KNo => "no", KVariable => "variable", KBorrowMut => "borrow_mut", KIndex => "index",
+ KSlice => "slice", KField => "field", KLength => "length", KProject => "project",
+ KSlotIndex => "slot_index", KCall => "call", KMethod => "method", KTry => "try",
+ KNegate => "negate", KMinus => "minus", KAdd => "add", KSub => "sub", KBoth => "both",
+ KEither => "either", KBinary => "binary", KCompare => "compare", KInvalid => ""
+}
+
+fn tag(in self:Compiler,n:usize)->Bytes = kind_name(node_kind(n))
 
 fn arity(in self:Compiler,n:usize)->usize = {
  check_node(n)
@@ -108,28 +140,23 @@ fn rename_node(mut self:Compiler,n:usize,name:Bytes)->Unit = {
 fn generic_count(in self:Compiler)->usize = self.templates.len
 fn generic_at(in self:Compiler,i:usize)->usize = self.templates[i].raw
 
-// A numeric fact replaces a type annotation and vice versa. Keep these
-// accessors consistent even when an annotation is the empty string.
-fn note(mut self:Compiler,n:usize,ty:Bytes)->Unit = {
+// Each node stores exactly one fact. A numeric update always invalidates
+// the previous type or constructor role, including when the value is zero.
+fn set_fact(mut self:Compiler,n:usize,fact:NodeFact)->Unit = {
  check_node(n)
- self.nodes[n].annotation=ty
- self.nodes[n].number=0
+ self.nodes[n].fact=fact
 }
 
-fn type_of(in self:Compiler,n:usize)->Bytes = {
+fn node_fact(in self:Compiler,n:usize)->NodeFact = {
  check_node(n)
- self.nodes[n].annotation
+ self.nodes[n].fact
 }
 
-fn note_number(mut self:Compiler,n value:usize)->Unit = {
- check_node(n)
- self.nodes[n].number=value
- self.nodes[n].annotation=""
-}
+fn note_number(mut self:Compiler,n value:usize)->Unit = set_fact(n,NumberFact(value))
 
-fn number_of(in self:Compiler,n:usize)->usize = {
- check_node(n)
- self.nodes[n].number
+fn number_of(in self:Compiler,n:usize)->usize = match node_fact(n) {
+ NumberFact(v) => v, NoFact => 0, HasType(t) => 0, ResultCall => 0,
+ GenericCase => 0, VectorCall => 0, EmptyConstructor => 0, OwningRecord => 0
 }
 
 // The three states are unchecked, explicit arguments and inserted self.
@@ -171,3 +198,5 @@ fn write_real(mut self:Compiler,id:usize)->Unit = {
  need(literal!="",id,"floating literal out of range")
  write(literal)
 }
+
+fn record_temp_name(n:usize)->Bytes = join_bytes("!",number_text(n))
