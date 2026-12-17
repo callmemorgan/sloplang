@@ -4,7 +4,7 @@
 
 **Slop compiles itself and ships with [five text and file tools](apps/README.md).** The [tokenizer](compiler/tokenizer.slop), [parser](compiler/parser.slop), [signature pass](compiler/compile.slop), [type checker](compiler/check.slop), [C generator](compiler/emit.slop) and the application logic are written in Slop. A shared C11 runtime handles memory, OS I/O, file traversal, byte and regex operations and worker threads. The system C compiler optimizes and links the result.
 
-**Slop now implements 97.3% of its compiler core by source lines.** Run `make compiler-share` after `make check` to see the split. Slop now handles the [syntax tree](compiler/host_tree.slop), [symbol tables](compiler/host_symbols.slop), [module loader](compiler/host_load.slop), [diagnostics](compiler/host_diagnostic.slop) and [edit decisions](compiler/host_recheck.slop). The [source count](bootstrap/README.md#measuring-the-compiler-core) reports shared runtime headers and the generated library header separately.
+**Slop now implements 97.9% of its compiler core by source lines.** Run `make compiler-share` after `make check` to see the split. Slop now handles the [syntax tree](compiler/host_tree.slop), [symbol tables](compiler/host_symbols.slop), [module loader](compiler/host_load.slop), [diagnostics](compiler/host_diagnostic.slop) and [edit decisions](compiler/host_recheck.slop). The [source count](bootstrap/README.md#measuring-the-compiler-core) reports shared runtime headers and the generated library header separately.
 
 ## Build and run
 
@@ -17,7 +17,7 @@ printf '53 6c 6f 70 20 f0 9f a6 95 0a\n' | ./slop run --root . examples/unhex.sl
 ./slop grep -n 'fn ' examples/reply.slop
 ```
 
-`make check` builds the first compiler if needed, rebuilds it natively and compares the last two generations of C byte for byte. It runs the outline tool and twelve examples. `make check-apps` builds and tests all five tools without downloading Blood. The [hex decoder](examples/unhex.slop) above prints `Slop 🦕`. Run `./slop --help` for the launcher.
+`make check` builds the first compiler if needed, rebuilds it natively and compares the last two generations of C byte for byte. It runs twelve examples and checks the outline tool and native Focus. `make check-apps` builds and tests all five tools without downloading Blood. The [hex decoder](examples/unhex.slop) above prints `Slop 🦕`. Run `./slop --help` for the launcher.
 
 In the latest [blind test](benchmarks/blood/README.md#blind-confirmation-with-every-timed-output-checked), Slop matched 28 of 30 new workflows and ran at least 70% as fast as Blood on 25 of 30 across all three input groups. See the [comparison](benchmarks/blood/README.md#current-results-on-known-workloads) for retests, earlier misses and limits. Run `make blood-summary` with Python 3.11+ to see the saved results without installing Blood. The [language checks](benchmarks/blood/README.md#what-slop-can-do-as-a-language) cover a separate set of capabilities.
 
@@ -33,7 +33,7 @@ With no file named `missing`, [read_sizes](examples/read_sizes.slop) reports the
 
 A fresh build verifies a [snapshot of the compiler in generated C](bootstrap/snapshot/) and its runtime files, then uses it to build the live Slop sources. `make verify-seed` checks that the seed regenerates both the compiler and the [standard library header](bootstrap/core.h). `make selfhost` uses your installed compiler when possible. To start from a specific compatible binary, run `make check SLOPC=/absolute/path/to/slopc`.
 
-**Upgrading from `a5b7ab2` or an earlier supported compiler?** Run `make check`. A small test program detects whether the installed compiler needs the checked C snapshot. If your compiler predates `for` or `self`, run `make bootstrap` first. See [how the bootstrap works](bootstrap/README.md#self-hosting).
+**Upgrading from `10ca631` or an earlier supported compiler?** Run `make check`. A small test program detects whether the installed compiler needs the checked C snapshot. If your compiler predates `for` or `self`, run `make bootstrap` first. See [how the bootstrap works](bootstrap/README.md#self-hosting).
 
 Compile a program directly with
 
@@ -43,7 +43,7 @@ cc -std=c11 -O2 -Ibootstrap -pthread build/hello.c -lm -o build/hello
 ./build/hello
 ```
 
-Python 3.11+ remains a development tool for `make test`, Focus, proofs, benchmarks and the optional WASI wrapper. For the development dependencies, run the following commands.
+Python 3.11+ remains a development tool for `make test`, the Python reference tools, proofs, benchmarks and the optional WASI wrapper. For the development dependencies, run the following commands.
 
 ```sh
 python3 -m venv .venv
@@ -196,7 +196,7 @@ The example uses `Option[Pair[Bytes,Bytes]]`, `map` and `unwrap_or`. It prints `
 
 ## Standard library
 
-[`std/core.slop`](std/core.slop) implements seven built-in byte and number operations. Run `python3 -m tools.focus number_text --file std/core.slop` to inspect the decimal formatter. [`std/tree.slop`](std/tree.slop) gives `grep`, `fd` and `du` named traversal options and file kinds. The C runtime still handles the filesystem and low-level memory operations.
+[`std/core.slop`](std/core.slop) implements seven built-in byte and number operations. Run `./slop focus number_text --file std/core.slop` to inspect the decimal formatter. [`std/tree.slop`](std/tree.slop) gives `grep`, `fd` and `du` named traversal options and file kinds. The C runtime still handles the filesystem and low-level memory operations.
 
 ## Growable vectors
 
@@ -223,31 +223,27 @@ It prints `4`, `3` and `0` on separate lines. These are the byte offsets of the 
 
 ## Work on one function
 
-With a current `build/slopc`, the first command prints `count` and the signature of `starts_with`. The second checks a change in memory without modifying the file. Leave out `--file` to inspect the compiler itself.
+After `make check`, [Focus](tools/focus.md) runs entirely inside the Slop compiler. Queries need no Python or C compiler.
 
 ```sh
-python3 -m tools.focus count --file examples/overlap.slop
-python3 -m tools.focus count --file examples/overlap.slop --replace 'hits+1' '1+hits'
-python3 -m tools.focus check_call
-python3 -m tools.focus check_op --compact
-python3 -m tools.focus first_line --file examples/first_line.slop --root .
-python3 -m tools.focus show --file examples/reply.slop --callers
-python3 -m tools.focus show --file examples/reply.slop --with-callers
+./slop focus show --file examples/reply.slop --with-callers
+./slop focus Reply --file examples/reply.slop --matches
+./slop focus count --file examples/overlap.slop --at 47
+./slop focus count --file examples/overlap.slop --replace 'hits+1' '1+hits'
 ```
 
-The `check_op --compact` command shows the full function, direct signatures and the relevant cases or fields of eligible large types. Focus lists how many it omitted. Matches, explicit type lookups and ownership-sensitive record layouts keep their full detail. Drop `--compact` to expand everything. Editing still uses the complete source and the original revision checks.
+The first command shows what `show` does, what it needs and how `main` uses it. The second finds matches on the exact `Reply` type across the program and its imports. If you added `Cancelled` to `Reply`, it would point to `show` at line 3, column 30.
 
-`--callers` lists `main` for `show`. With `--with-callers`, Focus prints both definitions together and includes shared dependencies once. The `first_line` command shows the public record types the function needs, along with their source file. Caller lookup stays local to the selected file. For an edit, Focus reads imports from disk and checks the whole program with the new body in memory.
+In the overlap example, `--at 47` shows that `starts_with(i,pattern)` returns `Bool` and that Slop supplied `self`. The last command checks the updated expression through C generation in memory. It leaves your files untouched and skips linking and execution, so your tests still matter.
 
-Try swapping two kinds of number in the compiler's own call checker. This deliberately fails in memory. The diagnostic says argument 2 of `child_at` expects `ChildIndex` and got `ByteOffset`.
+Leave off `--file` to inspect the live compiler sources. The second command deliberately fails because argument 2 of `child_at` needs a `ChildIndex` and got a `ByteOffset`.
 
 ```sh
-python3 -m tools.focus check_call --replace 'ChildIndex(i+1)' 'ByteOffset(i+1)' --json
+./slop focus check_op --compact
+./slop focus check_call --replace 'ChildIndex(i+1)' 'ByteOffset(i+1)' --json
 ```
 
-Use `--body` for a full expression or `--body -` to read one from stdin. `--patch` reads a JSON `[old,new]` pair from stdin. For repeated text, `--json` offers matching byte ranges. Use `--range START END TEXT --against REVISION` to check one range in the original body. The [editing guide](design/building-slop.md#2-give-the-model-one-actionable-error) explains how to reject stale edits. The native compiler rechecks the entire program through C generation. You still need tests to check its behavior.
-
-Try `python3 -m tools.focus letter --body 'contains("abc",true)' --json`. The diagnostic reports that argument 2 expects `u8` and got `Bool` at body bytes `[15,19)`. The native compiler also accepts `build/slopc --json` for structured diagnostics on stderr.
+See the [Focus guide](tools/focus.md) for typed JSON, revisions, byte ranges and patches. Run `make check-focus` with the development dependencies to compare the native views with Python Focus and test valid and invalid edits against clean builds.
 
 [Native editing sessions](bootstrap/README.md#compiler-edit-sessions) can reuse unchanged functions in both Slop's compiler source and ordinary programs with imports.
 

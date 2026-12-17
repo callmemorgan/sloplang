@@ -2,14 +2,13 @@
 
 import json
 import os
-from pathlib import Path
 import select
 import shutil
 import signal
 import subprocess
 import tempfile
 import unittest
-
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SLOP = ROOT / "slop"
@@ -33,15 +32,16 @@ class CliTests(unittest.TestCase):
 
     def invoke(self, *args, data=b"", status=0):
         result = subprocess.run([SLOP, *args], cwd=self.work, env=self.env, input=data,
-                                capture_output=True, timeout=30)
+                                capture_output=True, timeout=30, check=False)
         self.assertEqual(result.returncode, status, result.stderr)
         self.assertEqual(list(self.tmp.iterdir()), [])
         return result
 
     def test_usage(self):
         help_text = self.invoke("--help").stdout
-        for mode in (b"build", b"check", b"run", b"outline", b"wasm"):
+        for mode in (b"build", b"check", b"run", b"outline", b"wasm", b"focus"):
             self.assertIn(mode, help_text)
+        self.assertIn(b"--matches", self.invoke("focus", "--help").stdout)
         for args in [(), ("other",), ("outline", "extra"), ("build", "file"), ("check",),
                      ("build", "-o", "out", "-o", "again", "file"), ("build", "file", "-o"),
                      ("check", "--root"), ("check", "--root", ".", "--root", ".", "file"),
@@ -99,6 +99,40 @@ exec "$REAL_{key}" "$@"
         lib.write_text("pub fn f()->usize = 42")
         result = self.invoke(*args)
         self.assertFalse(result.stdout or result.stderr)
+
+    def test_follow_a_new_reply_from_a_missing_arm_to_a_running_program(self):
+        original = (ROOT / "examples/reply.slop").read_text()
+        entry = self.write("worker reply.slop", original)
+        show = ("focus", "show", "--file", entry.name)
+        key = json.loads(self.invoke(*show, "--json").stdout)["revision"]
+        self.assertEqual(self.invoke(*show, "--callers").stdout, b"main\n")
+
+        # An interface change is a separate edit. An old body key no longer fits.
+        expanded = original.replace("| Pending", "| Pending | Cancelled")
+        entry.write_text(expanded)
+        stale = self.invoke(*show, "--against", key, "--body", "()", "--json", status=1)
+        self.assertEqual(json.loads(stale.stderr)["code"], "stale_context")
+        locate = ("focus", "Reply", "--file", entry.name, "--matches", "--json")
+        issue = self.invoke(*locate, status=1)
+        self.assertFalse(issue.stdout)
+        site, = json.loads(issue.stderr)["matches"]
+        self.assertEqual((site["function"], site["line"], site["column"], site["missing"]),
+                         ("worker reply.slop.show", 3, 30, ["Cancelled"]))
+
+        old = 'Pending => print_line("waiting")'
+        new = old + ',\n  Cancelled => print_line("cancelled")'
+        query = json.loads(self.invoke(*show, "--with-callers", "--json").stdout)
+        self.assertIn("fn main()", query["context"])
+        self.invoke(*show, "--patch", "--against", query["revision"], data=json.dumps([old, new]).encode())
+        self.assertEqual(entry.read_text(), expanded)
+        repaired = expanded.replace(old, new)
+        entry.write_text(repaired)
+        self.assertEqual(json.loads(self.invoke(*locate).stdout)["matches"][0]["missing"], [])
+        # Exhaustiveness alone cannot tell us whether main tests the new arm.
+        expected = b"42\noffline\nwaiting\n"
+        self.assertEqual(self.invoke("run", entry).stdout, expected)
+        entry.write_text(repaired.replace("show(Pending)", "show(Pending)\n  show(Cancelled)"))
+        self.assertEqual(self.invoke("run", entry).stdout, expected + b"cancelled\n")
 
     def test_build_keeps_last_binary_and_installs_atomically(self):
         entry = self.write("main.slop", 'fn main()->Unit = print_line("first")')
@@ -166,7 +200,7 @@ exit 23
         script = shutil.copy(SLOP, self.work)
         for mode, hint in (("check", b"make check"), ("outline", b"make check"), ("fd", b"make apps")):
             args = ["file.slop"] if mode == "check" else []
-            result = subprocess.run([script, mode, *args], env=self.env, capture_output=True, timeout=5)
+            result = subprocess.run([script, mode, *args], env=self.env, capture_output=True, timeout=5, check=False)
             self.assertEqual(result.returncode, 2)
             self.assertIn(hint, result.stderr)
         for mode in ("grep", "fd", "du", "jq", "awk", "wasm"):

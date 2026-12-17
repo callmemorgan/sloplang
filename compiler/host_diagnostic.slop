@@ -29,7 +29,7 @@ fn label_declaration(in self:Compiler,name:Bytes)->usize = {
  } else if same_form(parse_type(name),TInstance("")) {
   let mut i=0
   while i<self.instances.len && found==0 decreases self.instances.len-i {
-   let d=self.instances[i]
+   let d=self.instances[i].raw
    if spelling(d,0)==name { found=d }
    i=i+1
   }
@@ -130,45 +130,54 @@ fn select_source(mut self:Compiler,file:usize)->Unit = if module_count()>0 {
  self.diag_source=self.modules[file].source
 }
 
-fn begin_diagnostic(in self:Compiler,category:Bytes,start end:usize,code message:Bytes)->Buffer = {
- let dst=buffer()
- let path=self.diag_path
+type SourcePosition = {line:usize,column:usize}
+
+fn line_column(src:Bytes,base start:ByteOffset)->SourcePosition = {
  let mut line=1
  let mut column=1
- if path!="" {
-  let src=self.diag_source
-  ensure(start<=end && end<=src.len,"invalid source range")
-  for i in 0..start {
-   let ch=src[i]
-   if ch==13 || ch==10 then {
-    if ch==13 || i==0 || src[i-1]!=13 { line=line+1 }
-    column=1
-   } else { column=column+1 }
-  }
+ for i in base.raw..start.raw {
+  let ch=src[i]
+  if ch==13 || ch==10 then {
+   if ch==13 || i==base.raw || src[i-1]!=13 { line=line+1 }
+   column=1
+  } else { column=column+1 }
  }
+ SourcePosition(line,column)
+}
+
+fn begin_diagnostic(in self:Compiler,category:Bytes,start end:usize,code message:Bytes)->Buffer = {
+ let dst=buffer()
+ let focus=self.config.query.name!=""
+ let source=Span(FileId(0),ByteOffset(start),ByteOffset(end))
+ let part=if focus && self.parts.len!=0 && category!="focus" then focus_location(source)
+  else SourcePart(if category=="focus" then "" else self.diag_path,ByteOffset(0),ByteOffset(self.diag_source.len))
+ let path=part.path
+ if path!="" { ensure(start<=end && end<=self.diag_source.len,"invalid source range") }
+ let pos=if path!="" then line_column(self.diag_source,part.start,source.start) else SourcePosition(1,1)
  if self.config.json then {
   buf_append(dst,"{\"category\":")
   json_string(dst,category)
   json_detail(dst,"code",if code=="" then category else code)
   if path!="" {
    json_detail(dst,"file",path)
-   driver_number(dst,",\"line\":",line)
-   driver_number(dst,",\"column\":",column)
+   driver_number(dst,",\"line\":",pos.line)
+   driver_number(dst,",\"column\":",pos.column)
   }
   driver_number(dst,",\"start\":",start)
   driver_number(dst,",\"end\":",end)
   buf_append(dst,",\"message\":")
   json_string(dst,message)
+  if focus { focus_diagnostic(dst,category,part,start,end) }
  } else {
   if path!="" {
    buf_append(dst,path)
-   driver_number(dst,":",line)
-   driver_number(dst,":",column)
+   driver_number(dst,":",pos.line)
+   driver_number(dst,":",pos.column)
    buf_append(dst,": ")
   }
   buf_append(dst,category)
-  driver_number(dst," ",start)
-  driver_number(dst," ",end)
+  driver_number(dst," ",start-part.start.raw)
+  driver_number(dst," ",end-part.start.raw)
   buf_append(dst," ")
   buf_append(dst,message)
  }
@@ -183,9 +192,20 @@ fn finish_diagnostic(in self:Compiler,dst:Buffer)->Unit = {
 }
 
 fn syntax_issue(mut self:Compiler,category:Bytes,start end:usize,message:Bytes)->Unit = {
- let dst=begin_diagnostic(category,start,end,"",message)
- if self.config.json && category=="syntax" { json_detail(dst,"expected",message) }
- finish_diagnostic(dst)
+ if self.boundary_issue!="" then focus_boundary_issue(category,start,end,message)
+ else {
+  let dst=begin_diagnostic(category,start,end,"",message)
+  if self.config.json && category=="syntax" { json_detail(dst,"expected",message) }
+  let edge=self.replacement_end.raw
+  if self.editing && category=="syntax" && start>=edge && end>edge {
+   self.boundary_issue=buf_bytes(dst)
+   let src=self.input
+   self.input=src[self.edit_outer.raw..edge]
+   self.stack.clear()
+   parse_input()
+  }
+  finish_diagnostic(dst)
+ }
 }
 
 fn module_issue(mut self:Compiler,at:usize,code message:Bytes)->Unit = {
@@ -243,6 +263,14 @@ fn problem(mut self:Compiler,file start end:usize,code message expected actual c
   if argument>0 { driver_number(dst,",\"argument\":",argument) }
   if code=="missing_case" { json_detail(dst,"missing",want) }
   if code=="receiver_type" { json_detail(dst,"receiver","self") }
+ } else if self.config.query.name!="" && want!="" {
+  buf_append(dst,if code=="missing_case" then " (missing " else " (expected ")
+  buf_append(dst,want)
+  if got!="" {
+   buf_append(dst,", got ")
+   buf_append(dst,got)
+  }
+  buf_append(dst,")")
  }
  effect_path(dst,if code=="missing_effect" then want else got)
  finish_diagnostic(dst)

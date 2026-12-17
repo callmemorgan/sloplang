@@ -1,8 +1,8 @@
 # The Sloplang roadmap
 
-**Slop now uses its own unions for [syntax](../compiler/node_kinds.slop) and [types](../compiler/types.slop).** The [compiler core](../bootstrap/README.md#measuring-the-compiler-core) passed the 95% Slop milestone. Ordinary programs have checked integers, [records that own their data](../examples/deltas.slop) and named [file traversal options](../std/tree.slop). Next, use typed IDs in more places and let the native compiler answer Focus queries.
+**Slop now uses its own unions for [syntax](../compiler/node_kinds.slop) and [types](../compiler/types.slop).** The [compiler core](../bootstrap/README.md#measuring-the-compiler-core) passed the 95% Slop milestone. Ordinary programs have checked integers, [records that own their data](../examples/deltas.slop) and named [file traversal options](../std/tree.slop). The compiler now runs [Focus](../tools/focus.md) itself. Next on the roadmap is a supervised test runner.
 
-Take one small edit to the [worker example](../examples/reply.slop). Add `Cancelled` to `Reply`. Good tooling should flag every `match` missing a case, show the related definitions together and check that the program prints `cancelled`. We want that same workflow for changing the compiler itself.
+Take one small edit to the [worker example](../examples/reply.slop). Add `Cancelled` to `Reply`. Run `./slop focus Reply --file examples/reply.slop --matches` to find the missing case in `show`. Use `--with-callers` on `show` to see how `main` uses it. A test still needs to check that the program prints `cancelled`.
 
 [First engineering tasks](building-slop.md) · [Eventual feature set](feature-map.md) · [What compiles today](card.md#native-compiler)
 
@@ -10,7 +10,7 @@ Take one small edit to the [worker example](../examples/reply.slop). Add `Cancel
 
 Slop can build itself from a [checked C snapshot](../bootstrap/snapshot/) without Python. Both ordinary programs and the compiler support generic records, tagged unions, functions and exhaustive `match`. [Function lookup](../compiler/locations.slop) returns `Option[NodeId]` so the compiler has to handle a missing declaration. The [checker](../compiler/check.slop) records when to insert `self` so the C generator follows its decision.
 
-[Focus](../tools/focus.py) can list callers, explain a failed edit and check a replacement in memory across a program's imports. [Compact mode](../benchmarks/README.md#shorter-syntax-and-compact-focus) shortens large type declarations for the reader while the compiler still checks the complete source. [Native editing sessions](../bootstrap/README.md#compiler-edit-sessions) can reuse unchanged functions in both Slop's compiler source and ordinary programs with imports. [Five tools](../apps/README.md) exercise file traversal, streaming, text processing and JSON. A [WASI target](../bootstrap/README.md#webassembly) supports a smaller set of services.
+[Focus](../tools/focus.md) can list callers, explain an expression's type, find affected matches and check a replacement in memory across a program's imports. [Compact mode](../benchmarks/README.md#shorter-syntax-and-compact-focus) shortens large type declarations for the reader while the compiler still checks the complete source. [Native editing sessions](../bootstrap/README.md#compiler-edit-sessions) can reuse unchanged functions in both Slop's compiler source and ordinary programs with imports. [Five tools](../apps/README.md) exercise file traversal, streaming, text processing and JSON. A [WASI target](../bootstrap/README.md#webassembly) supports a smaller set of services.
 
 [The scalar lab](lab.md) proves four small programs. Separate [compiler proofs](building-slop.md#prove-a-real-compiler-loop) cover the first delimiter scan, decimal handling, tokenizer progress and [two optimization rules](../bootstrap/README.md#runtime-checks) at two target widths. The native compiler still relies on runtime checks. Compiler correctness, general memory safety and broad performance claims remain open goals.
 
@@ -23,10 +23,10 @@ Slop can build itself from a [checked C snapshot](../bootstrap/snapshot/) withou
 | 3 | [A source outline tool](building-slop.md#4-ship-the-first-standalone-source-tool) | **Implemented.** A regular Slop program reads stdin and lists functions using the compiler's tokenizer, with no special privileges or custom C wrapper. |
 | 4 | [Typed compiler data](building-slop.md#5-replace-fragile-compiler-representations) and [local modules](../bootstrap/README.md#local-modules) | **Implemented.** The call checker rejects a byte offset in place of a node ID or child index. Programs share the tokenizer and span types. Diagnostics name the original file. |
 | 5 | [Ownership, generics and typed errors](feature-map.md#core-language-and-standard-library) | **Partly implemented.** Built-in `Result`, `?`, `ByteVec` owners, owner parameters, disjoint writes, callbacks and effects work in ordinary programs. [User-defined generics](../bootstrap/README.md#generics) now work for ordinary values. The compiler uses [typed vectors](../compiler/host_state.slop) for syntax nodes, symbols, bindings and generic declarations. Records can own vectors, byte buffers and other owning records. Owner-valued generic arguments and nested vectors remain open. |
-| 6 | [Focus written in Slop](feature-map.md#what-i-want-while-writing-slop) | Share one checked program for editing, type queries and code generation. Match a clean rebuild after each accepted edit. |
+| 6 | [Focus written in Slop](feature-map.md#what-i-want-while-writing-slop) | **Implemented.** The native compiler runs [Focus](../tools/focus.md). Edit checks, type queries and C generation share the same checker. `make check-focus` compares edits with clean builds. |
 | 7 | [A supervised test runner](feature-map.md#three-projects-that-test-the-design) | A failed worker leaves its sibling running. The caller learns which job was interrupted without blindly repeating side effects. |
 
-**What can move in parallel?** Extend the proof jobs, move more Focus queries into Slop and validate persistent incremental checks against clean builds. Keep ordinary builds independent of the proof tools.
+**What can move in parallel?** Extend the proof jobs, trace callers beyond the entry unit and validate persistent incremental checks against clean builds. Keep ordinary builds independent of the proof tools.
 
 ## How we choose features
 

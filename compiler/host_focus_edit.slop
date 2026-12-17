@@ -1,0 +1,162 @@
+fn replace_bytes(src:Bytes,start end:ByteOffset,value:Bytes)->Bytes = {
+ let dst=buffer()
+ buf_append(dst,src[0..start.raw])
+ buf_append(dst,value)
+ buf_append(dst,src[end.raw..src.len])
+ buf_take_bytes(dst)
+}
+
+fn focus_offset(in self:Compiler,s:Bytes)->ByteOffset = {
+ if s.len==0 || skip_range(s,0,48,57)!=s.len || !fits(s,integer_spec(TUsize,usize_max()==4294967295).positive) {
+  focus_error("invalid_range","expected a nonnegative byte offset")
+ }
+ ByteOffset(parse_num(s))
+}
+
+fn focus_boundary(body:Bytes,pos:ByteOffset)->Bool =
+ pos.raw==body.len || body[pos.raw]<128 || body[pos.raw]>=192
+
+fn replace_range(in self:Compiler,body:Bytes,edit:RangeChange)->Bytes = {
+ if self.config.query.against=="" { focus_error("revision_required","--range requires --against with the current revision") }
+ let start=focus_offset(edit.start)
+ let end=focus_offset(edit.end)
+ if start.raw>end.raw || end.raw>body.len { focus_error("invalid_range","byte range outside the function body") }
+ if !focus_boundary(body,start) || !focus_boundary(body,end) {
+  focus_error("invalid_range","byte range splits a UTF-8 character")
+ }
+ replace_bytes(body,start,end,edit.text)
+}
+
+// Return a small set of overlapping alternatives, all relative to the
+// same body and revision the caller would use with --range.
+fn focus_ambiguous(in self:Compiler,body needle revision:Bytes,start:usize)->Unit = {
+ let dst=begin_diagnostic("focus",0,0,"ambiguous_text","expected exactly one match in the function body")
+ let json=self.config.json
+ if json then {
+  json_detail(dst,"revision",revision)
+  buf_append(dst,",\"ranges\":[")
+ } else buf_append(dst,". Use --range with --against. Matching byte ranges [")
+ let mut i=start
+ let mut count=0
+ while i<body.len && count<8 decreases body.len-i {
+  if count>0 { buf_append(dst,",") }
+  driver_number(dst,"[",i)
+  driver_number(dst,",",i+needle.len)
+  buf_append(dst,"]")
+  count=count+1
+  i=find_bytes(body,i+1,needle)
+ }
+ buf_append(dst,"]")
+ if json { buf_append(dst,if i<body.len then ",\"more\":true" else ",\"more\":false") }
+ finish_diagnostic(dst)
+}
+
+fn replace_text(in self:Compiler,body:Bytes,edit:TextPair,revision:Bytes)->Bytes = {
+ let needle=edit.before
+ let i=if needle.len>0 then find_bytes(body,0,needle) else body.len
+ if i==body.len { focus_error("missing_text","expected exactly one match in the function body") }
+ if find_bytes(body,i+1,needle)<body.len { focus_ambiguous(body,needle,revision,i) }
+ replace_bytes(body,ByteOffset(i),ByteOffset(i+needle.len),edit.after)
+}
+
+fn changed_body(mut self:Compiler,entry:Bytes,span:Span,revision:Bytes)->Unit = {
+ let body=entry[span.start.raw..span.end.raw]
+ let query=self.config.query
+ let mut value=""
+ let stdin=query.edit==PatchInput || query.edit==NewBody("-")
+ if stdin { value=input_bytes() }
+ if query.against!="" { focus_current(entry) }
+ match query.edit {
+  NoEdit => usage(),
+  NewBody(s) => if !stdin { value=s },
+  ByteEdit(r) => { value=replace_range(body,r) },
+  LiteralEdit(pair) => { value=replace_text(body,pair,revision) },
+  PatchInput => { value=replace_text(body,focus_patch(value),revision) }
+ }
+ self.editing=true
+ self.change=span
+ self.replacement_end=ByteOffset(span.start.raw+value.len)
+ let candidate=replace_bytes(entry,span.start,span.end,value)
+ if module_count()==0 then { self.source=candidate }
+ else { self.modules[0].source=candidate }
+ parse_source(candidate)
+}
+
+fn shifted(in self:Compiler,pos:usize)->usize =
+ if self.editing && pos>=self.change.end.raw then pos-self.change.end.raw+self.replacement_end.raw else pos
+
+// Only one body may change. Check the whole parsed declaration list,
+// including pub prefixes, names, use sites and the enclosing signature.
+// No import introduced by a candidate is followed.
+fn isolate_edit(mut self:Compiler,unit selected:NodeId)->Unit = {
+ let updated=root()
+ if arity(updated)!=arity(unit.raw) { focus_error("declarations_changed","declarations changed") }
+ for i in 0..arity(updated) {
+  let before=child(unit.raw,i)
+  let after=child(updated,i)
+  let first=child(before,0)
+  let current=child(after,0)
+  if node_kind(before)!=node_kind(after) || outer_start(after)!=shifted(outer_start(before)) ||
+    source_start(after)!=shifted(source_start(before)) ||
+    source_start(current)!=shifted(source_start(first)) || source_end(current)!=shifted(source_end(first)) {
+   focus_error("declarations_changed","declarations changed")
+  }
+  if before==selected.raw then {
+   if arity(before)!=arity(after) || source_end(signature_end(before))!=source_end(signature_end(after)) ||
+      source_end(after)<self.change.start.raw || source_end(after)>self.replacement_end.raw {
+    focus_error("escaped_body","edit escaped function body")
+   }
+  } else if source_end(after)!=shifted(source_end(before)) {
+   focus_error("declarations_changed","declarations changed")
+  }
+  if is_kind(after,KUse) { self.nodes[after].link=self.nodes[before].link }
+ }
+ if module_count()>0 {
+  self.modules[0].root=NodeId(updated)
+  collect_declarations()
+ }
+}
+
+fn focus_validate(mut self:Compiler)->Unit = {
+ self.templates=collect_templates()
+ translate_unit()
+}
+
+// A successful translation can leave a generic template uninstantiated.
+// Its replacement passed parsing, but no concrete body went through inspect.
+fn edited_instance(in self:Compiler)->Bool = {
+ let mut used=false
+ for i in 0..self.instances.len {
+  let n=self.instances[i].raw
+  if module_of(n)==0 && outer_start(n)==self.edit_outer.raw { used=true }
+ }
+ used
+}
+
+fn focus_edit(mut self:Compiler,d:NodeId,revision:Bytes)->Unit = {
+ let q=self.config.query
+ if d.raw==0 || module_of(d.raw)!=0 || !is_kind(d.raw,KFunction) {
+  focus_error("not_editable","expected a function defined in the entry source")
+ }
+ let unit=focus_unit(FileId(0))
+ let entry=node_source(0)
+ self.edit_outer=ByteOffset(outer_start(d.raw))
+ let body=focus_body(d)
+ changed_body(entry,body,revision)
+ isolate_edit(unit,d)
+ self.focus_unit_id=focus_unit(FileId(0))
+ focus_validate()
+ if q.against!="" || self.config.json { focus_current(entry) }
+ let checked=!generic(d.raw) || edited_instance()
+ if q.emit then buf_write(self.output)
+ else if self.config.json then {
+  let dst=buffer()
+  buf_append(dst,"{\"version\":1,\"checked\":")
+  json_string(dst,q.name)
+  buf_append(dst,if checked then ",\"body_checked\":true" else ",\"body_checked\":false")
+  json_detail(dst,"revision",revision)
+  buf_append(dst,"}\n")
+  buf_write(dst)
+ } else if checked then print_line(join_bytes("checked ",q.name))
+ else print_line(join_bytes("unused template, body was parsed only: ",q.name))
+}

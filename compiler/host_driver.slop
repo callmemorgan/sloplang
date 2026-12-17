@@ -3,6 +3,17 @@ fn usage()->Unit = {
  err_bytes("       slopc --compiler --session < framed-sources\n")
  err_bytes("       slopc --session --file PATH [--root DIR] --overlay-stdin < framed-sources\n")
  err_bytes("       slopc [--json] [--index] --file PATH [--root DIR] [--overlay-stdin]\n")
+ let mut focus=false
+ for i in 0..argc() {
+  if arg(i)=="--focus" || arg(i)=="--help" { focus=true }
+ }
+ if focus {
+  err_bytes("       slopc --focus NAME [--file PATH [--root DIR] | --compiler | --core] [--json]\n")
+  err_bytes("             [--compact] [--callers | --with-callers] [--checked] [--at BYTE]\n")
+  err_bytes("             [--matches] (list match sites for a tagged union)\n")
+  err_bytes("             [--body EXPR | --replace OLD NEW | --patch | --range START END TEXT]\n")
+  err_bytes("             [--against REVISION] [--emit-c]\n")
+ }
  err_bytes("       ordinary programs accept --target native|wasm32-wasi\n")
  stop_usage()
 }
@@ -23,6 +34,17 @@ fn read_options()->Settings = {
  let mut session=false
  let mut index=false
  let mut overlay=false
+ let mut name=""
+ let mut project=""
+ let mut callers=false
+ let mut group=false
+ let mut compact=false
+ let mut checked=false
+ let mut matches=false
+ let mut point=""
+ let mut edit=NoEdit
+ let mut against=""
+ let mut emit=false
  let mut i=0
  while i<argc() decreases argc()-i {
   let opt=arg(i)
@@ -31,7 +53,38 @@ fn read_options()->Settings = {
   else if !session && opt=="--session" then { session=true }
   else if !index && opt=="--index" then { index=true }
   else if !overlay && opt=="--overlay-stdin" then { overlay=true }
-  else if mode=="" && (opt=="--compiler" || opt=="--tree" || opt=="--spans" || opt=="--core") then { mode=opt }
+  else if !callers && !group && opt=="--callers" then { callers=true }
+  else if !group && !callers && opt=="--with-callers" then { group=true }
+  else if !compact && opt=="--compact" then { compact=true }
+  else if !checked && opt=="--checked" then { checked=true }
+  else if !matches && opt=="--matches" then { matches=true }
+  else if !emit && opt=="--emit-c" then { emit=true }
+  else if point=="" && opt=="--at" then {
+   point=option_value(i)
+   i=i+1
+  } else if against=="" && opt=="--against" then {
+   against=option_value(i)
+   i=i+1
+  } else if edit==NoEdit && opt=="--body" then {
+   if i==argc() { usage() }
+   edit=NewBody(arg(i))
+   i=i+1
+  } else if edit==NoEdit && opt=="--replace" then {
+   if argc()-i<2 { usage() }
+   edit=LiteralEdit(TextPair(arg(i),arg(i+1)))
+   i=i+2
+  } else if edit==NoEdit && opt=="--range" then {
+   if argc()-i<3 { usage() }
+   edit=ByteEdit(RangeChange(arg(i),arg(i+1),arg(i+2)))
+   i=i+3
+  } else if edit==NoEdit && opt=="--patch" then { edit=PatchInput }
+  else if name=="" && opt=="--focus" then {
+   name=option_value(i)
+   i=i+1
+  } else if project=="" && opt=="--project" then {
+   project=option_value(i)
+   i=i+1
+  } else if mode=="" && (opt=="--compiler" || opt=="--tree" || opt=="--spans" || opt=="--core") then { mode=opt }
   else if target=="" && opt=="--target" then {
    target=option_value(i)
    if target!="native" && target!="wasm32-wasi" { usage() }
@@ -44,17 +97,38 @@ fn read_options()->Settings = {
    i=i+1
   } else usage()
  }
+ if point!="" {
+  if compact || group || callers { usage() }
+  checked=true
+ }
+ if matches && (name=="" || edit!=NoEdit || checked || callers || group || compact) { usage() }
+ if edit==NoEdit then {
+  if emit || against!="" { usage() }
+ } else {
+  if name=="" || callers || group || compact || checked { usage() }
+  if (edit==PatchInput || edit==NewBody("-")) && (overlay || (file=="" && (project=="" || mode=="--core"))) {
+   usage()
+  }
+ }
+ if name=="" then {
+  if project!="" || group || callers || compact || checked { usage() }
+ } else {
+  if index || session || mode=="--tree" || mode=="--spans" || (callers && compact) { usage() }
+  if project!="" && mode=="" && file=="" { mode="--compiler" }
+ }
  let compiler=mode=="--compiler"
+ let core_file=project!="" && file!="" && real_path(file)!="" &&
+   real_path(file)==real_path(join_bytes(project,"/std/core.slop"))
  let tree=mode=="--tree"
  let spans=mode=="--spans"
  if file!="" then {
   if mode!="" { usage() }
  } else if root_dir!="" || overlay { usage() }
  if index && (tree || spans || mode=="--core") { usage() }
- if target!="" && mode!="" { usage() }
+ if target!="" && (mode!="" || core_file) { usage() }
  if session && (target!="" || index || !(compiler || overlay)) { usage() }
- Settings(compiler,mode=="--core",target=="wasm32-wasi",index,spans,tree,json || session,session,overlay,
-  file,root_dir,file!="",root_dir!="")
+ Settings(compiler,mode=="--core" || core_file,target=="wasm32-wasi",index || checked,spans,tree,json || session,session,overlay,
+  file,root_dir,file!="",root_dir!="",FocusOptions(name,project,callers,group,compact,checked,matches,point,edit,against,emit))
 }
 
 fn driver_number(dst:Buffer,prefix:Bytes,value:usize)->Unit = {
@@ -73,7 +147,7 @@ fn write_spans(in self:Compiler)->Unit = {
   if i>0 { buf_append(dst,",") }
   buf_append(dst,"[")
   json_string(dst,tag(id))
-  driver_number(dst,",",if is_public(id) then number_of(id) else source_start(id))
+  driver_number(dst,",",outer_start(id))
   driver_number(dst,",",source_start(id))
   driver_number(dst,",",source_end(id))
   driver_number(dst,",",source_start(name))
@@ -105,25 +179,25 @@ fn write_index(in self:Compiler)->Unit = {
  buf_append(dst,"[")
  for i in 0..self.definitions.len {
   let d=self.definitions[i]
-  let name=child(d.node,0)
+  let name=child(d.node.raw,0)
   if i>0 { buf_append(dst,",") }
   buf_append(dst,"{\"file\":")
   if module_count()>0 then {
-   let file=module_of(d.node)
+   let file=module_of(d.node.raw)
    json_string(dst,self.modules[file].path)
   } else buf_append(dst,"null")
   buf_append(dst,",\"name\":")
   json_string(dst,original(name))
-  if template_of(d.node)!=0 {
+  if template_of(d.node.raw)!=0 {
    buf_append(dst,",\"specialization\":")
    json_string(dst,display_name(text(name)))
   }
-  driver_number(dst,",\"start\":",source_start(d.node))
-  driver_number(dst,",\"end\":",source_end(d.node))
-  driver_number(dst,",\"c_start\":",d.start)
-  driver_number(dst,",\"c_end\":",d.end)
+  driver_number(dst,",\"start\":",source_start(d.node.raw))
+  driver_number(dst,",\"end\":",source_end(d.node.raw))
+  driver_number(dst,",\"c_start\":",d.start.raw)
+  driver_number(dst,",\"c_end\":",d.end.raw)
   buf_append(dst,",\"effects\":")
-  if compiler_mode() then buf_append(dst,"null") else index_effects(dst,number_of(d.node))
+  if compiler_mode() then buf_append(dst,"null") else index_effects(dst,number_of(d.node.raw))
   buf_append(dst,"}")
  }
  buf_append(dst,"]\n")
@@ -133,7 +207,7 @@ fn write_index(in self:Compiler)->Unit = {
 fn session_header(in self:Compiler)->Unit = {
  let mut specializations=0
  for i in 0..self.definitions.len {
-  if template_of(self.definitions[i].node)!=0 { specializations=specializations+1 }
+  if template_of(self.definitions[i].node.raw)!=0 { specializations=specializations+1 }
  }
  let dst=buffer()
  driver_number(dst,"{\"bytes\":",buf_size(self.output))
@@ -144,17 +218,28 @@ fn session_header(in self:Compiler)->Unit = {
  buf_write(dst)
 }
 
+// The prelude has been registered once. Render source-level queries before
+// qualification or specialization. Checks use the same bindings and input.
+fn dispatch_request(mut self:Compiler)->Unit =
+ if self.config.query.name!="" then focus_request() else translate_unit()
+
 fn run_request(mut self:Compiler)->Unit = {
- if self.config.has_file then load_modules() else parse_stdin_unit()
+ let query=self.config.query
+ if self.config.has_file && core_mode() then load_core_file()
+ else if self.config.has_file then load_modules()
+ else if compiler_mode() && query.project!="" then focus_sources()
+ else parse_stdin_unit()
  if self.config.spans then write_spans()
  else if !self.config.tree {
   self.signature_ids=word_map()
-  self.templates=collect_templates()
+  if query.name=="" { self.templates=collect_templates() }
   compile()
-  if self.config.index then write_index()
-  else {
-   if self.config.session { session_header() }
-   buf_write(self.output)
+  if query.name=="" {
+   if self.config.index then write_index()
+   else {
+    if self.config.session { session_header() }
+    buf_write(self.output)
+   }
   }
  }
 }

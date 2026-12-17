@@ -8,13 +8,13 @@ fn append_declaration(mut self:Compiler,d:usize)->Unit = {
   self.root_capacity=count+count+8
   for i in 0..count {
    let item=child(program,i)
-   self.children.push(item)
+   self.children.push(NodeId(item))
   }
-  for i in count..self.root_capacity { self.children.push(0) }
-  self.nodes[program].first=start
+  for i in count..self.root_capacity { self.children.push(NodeId(0)) }
+  self.nodes[program].first=ChildOffset(start)
  }
- let slot=self.nodes[program].first+count
- self.children.set(slot,d)
+ let slot=self.nodes[program].first.raw+count
+ self.children.set(slot,NodeId(d))
  self.nodes[program].count=count+1
  index_declaration(d)
 }
@@ -24,7 +24,7 @@ fn detach_template(mut self:Compiler,i:usize)->Unit = {
  let program=root()
  let count=arity(program)
  ensure(i<count,"invalid template position")
- let first=self.nodes[program].first
+ let first=self.nodes[program].first.raw
  for j in i+1..count {
   let item=self.children[first+j]
   self.children.set(first+j-1,item)
@@ -34,13 +34,13 @@ fn detach_template(mut self:Compiler,i:usize)->Unit = {
 
 fn enclosing(in self:Compiler,n:usize)->usize = {
  check_node(n)
- self.nodes[n].enclosing
+ self.nodes[n].enclosing.raw
 }
 
 fn template_of(in self:Compiler,n:usize)->usize = {
  check_node(n)
  let usage=self.nodes[n].usage
- if usage==0 then 0 else self.uses[usage-1].decl
+ if usage==0 then 0 else self.uses[usage-1].decl.raw
 }
 
 fn type_use(in self:Compiler,site:usize)->TypeUse = {
@@ -56,24 +56,24 @@ fn begin_types(mut self:Compiler,site decl:usize)->Unit = {
  ensure(template_of(site)==0,"duplicate type bindings")
  let count=parameter_count(decl)
  need(count<=1048576 && self.arguments.len<=1048576-count,site,"too many generic arguments")
- self.uses.push(TypeUse(decl,self.arguments.len,0))
+ self.uses.push(TypeUse(NodeId(decl),self.arguments.len,NodeId(0)))
  self.nodes[site].usage=self.uses.len
  for i in 0..count { self.arguments.push(TUnknown) }
 }
 
 fn type_argument(in self:Compiler,site i:usize)->Type = {
  let binding=type_use(site)
- ensure(i<parameter_count(binding.decl),"invalid type argument index")
+ ensure(i<parameter_count(binding.decl.raw),"invalid type argument index")
  self.arguments[binding.first+i]
 }
 
 fn set_type_arg(mut self:Compiler,site i:usize,name:Type)->Unit = {
  let binding=type_use(site)
- ensure(binding.instance==0 && i<parameter_count(binding.decl),"invalid type assignment")
+ ensure(binding.instance.raw==0 && i<parameter_count(binding.decl.raw),"invalid type assignment")
  self.arguments.set(binding.first+i,name)
 }
 
-fn instance(in self:Compiler,site:usize)->usize = type_use(site).instance
+fn instance(in self:Compiler,site:usize)->usize = type_use(site).instance.raw
 
 // A parsed declaration occupies a contiguous postorder range. Copy every
 // node to keep relative IDs stable, but omit the type parameter list from
@@ -94,11 +94,11 @@ fn clone_tree(mut self:Compiler,site decl:usize,definition:Bool)->Unit = {
    if !(definition && id==decl && i==1) {
     let item=child(id,i)
     ensure(first<=item && item<id,"invalid template tree")
-    self.children.push(item+offset)
+    self.children.push(NodeId(item+offset))
    }
   }
-  self.nodes.push(SyntaxNode(node.kind,node.start,node.end,start,self.children.len-start,
-   node.height,node.exported,node.sealed,NoFact,0,node.file,node.target,node.qualified,0,scope))
+  self.nodes.push(SyntaxNode(node.kind,node.span,ChildOffset(start),self.children.len-start,
+   node.height,node.outer,node.sealed,NoFact,0,node.link,node.qualified,0,NodeId(scope)))
  }
 }
 
@@ -107,17 +107,17 @@ fn clone_tree(mut self:Compiler,site decl:usize,definition:Bool)->Unit = {
 fn copy_pattern(mut self:Compiler,site n:usize)->Unit = {
  ensure(template_of(site)!=0 && is_kind(n,KTypeApply),"invalid generic type pattern")
  clone_tree(site,n,false)
- self.copied_pattern=self.nodes.len-1
+ self.copied_pattern=NodeId(self.nodes.len-1)
 }
 
-fn copied_pattern(in self:Compiler)->usize = self.copied_pattern
+fn copied_pattern(in self:Compiler)->usize = self.copied_pattern.raw
 
 fn find_instance(in self:Compiler,binding:TypeUse)->usize = {
- let count=parameter_count(binding.decl)
+ let count=parameter_count(binding.decl.raw)
  let mut found=0
  let mut i=0
  while i<self.instances.len && found==0 decreases self.instances.len-i {
-  let prior=self.instances[i]
+  let prior=self.instances[i].raw
   let candidate=type_use(prior)
   if candidate.decl==binding.decl {
    let mut j=0
@@ -137,7 +137,7 @@ fn instantiate(mut self:Compiler,site:usize)->Unit = {
  let binding=type_use(site)
  let usage=self.nodes[site].usage
  let prior=find_instance(binding)
- if prior!=0 then { self.uses[usage-1].instance=prior }
+ if prior!=0 then { self.uses[usage-1].instance=NodeId(prior) }
  else {
   let parent=enclosing(site)
   let mut frame=parent
@@ -145,17 +145,21 @@ fn instantiate(mut self:Compiler,site:usize)->Unit = {
   while frame!=0 decreases 64-depth {
    depth=depth+1
    need(depth<64,site,"generic specialization depth exceeded")
-   frame=self.nodes[frame].target
+   match self.nodes[frame].link {
+    InstanceParent(id) => { frame=id.raw },
+    NoLink => { frame=0 },
+    ImportedFile(id) => ensure(false,"expected an instance parent")
+   }
   }
   need(self.instances.len<4096,site,"too many generic specializations")
-  clone_tree(site,binding.decl,true)
+  clone_tree(site,binding.decl.raw,true)
   let copy=self.nodes.len-1
-  self.uses[usage-1].instance=copy
+  self.uses[usage-1].instance=NodeId(copy)
   self.nodes[copy].usage=usage
-  self.nodes[copy].target=parent
+  self.nodes[copy].link=InstanceParent(NodeId(parent))
   rename_node(child(copy,0),join_bytes("0G",number_text(self.instances.len)))
   append_declaration(copy)
-  self.instances.push(copy)
+  self.instances.push(NodeId(copy))
  }
 }
 

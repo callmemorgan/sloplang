@@ -1,0 +1,187 @@
+// The repository command reads live compiler files in the Makefile order.
+// Keep a separate table of physical source ranges for editor locations.
+type SourcePart = {path:Bytes,start:ByteOffset,end:ByteOffset}
+
+fn focus_part(mut self:Compiler,dst:Buffer,path:Bytes)->Unit = {
+ let read=checked_read(path,false)
+ if read.fault!=0 { focus_error("source_read",join_bytes("cannot read compiler source ",path)) }
+ let start=ByteOffset(buf_size(dst))
+ buf_append(dst,read.data)
+ self.parts.push(SourcePart(path,start,ByteOffset(buf_size(dst))))
+}
+
+fn focus_paths(in self:Compiler)->WordMap = {
+ let dir=real_path(join_bytes(self.config.query.project,"/compiler"))
+ if dir=="" || !is_directory(dir) { focus_error("source_dir","missing compiler directory") }
+ let paths=word_map()
+ map_put(paths,join_bytes(dir,"/tokenizer.slop"),1)
+ map_put(paths,join_bytes(dir,"/parser.slop"),1)
+ // Sort paths and limit the scan to the immediate children of the root.
+ let files=scan_tree(dir,32+2*65536,1)
+ if tree_len(files)==0 || tree_error(files,0)!=0 { focus_error("source_dir","cannot list compiler directory") }
+ for i in 1..tree_len(files) {
+  let name=tree_name(files,i)
+  if name.len>=5 && name[name.len-5..name.len]==".slop" && name!="tokenizer.slop" && name!="parser.slop" {
+   map_put(paths,tree_path(files,i),1)
+  }
+ }
+ paths
+}
+
+fn focus_sources(mut self:Compiler)->Unit = {
+ let paths=focus_paths()
+ let dst=buffer()
+ for i in 0..map_len(paths) { focus_part(dst,map_key(paths,i)) }
+ self.source=buf_take_bytes(dst)
+ parse_source(self.source)
+ no_imports()
+}
+
+fn focus_location(in self:Compiler,span:Span)->SourcePart = {
+ let mut part=SourcePart("",ByteOffset(0),ByteOffset(node_source(span.file.raw).len))
+ if module_count()>0 then { part=SourcePart(self.modules[span.file.raw].path,part.start,part.end) }
+ else {
+  for i in 0..self.parts.len {
+   let p=self.parts[i]
+   let start=shifted(p.start.raw)
+   let end=shifted(p.end.raw)
+   if start<=span.start.raw && (span.start.raw<end || end==self.source.len) && span.end.raw<=end {
+    part=SourcePart(p.path,ByteOffset(start),ByteOffset(end))
+   }
+  }
+ }
+ part
+}
+
+fn focus_body(in self:Compiler,d:NodeId)->Span = {
+ let span=source_span(d)
+ let src=node_source(span.file.raw)
+ let start=skip_any(src,focus_separator(d).raw+1," \t\r\n")
+ Span(span.file,ByteOffset(start),span.end)
+}
+
+fn focus_range(dst:Buffer,key:Bytes,part:SourcePart,start end:ByteOffset)->Unit = {
+ buf_append(dst,",\"")
+ buf_append(dst,key)
+ driver_number(dst,"\":[",start.raw-part.start.raw)
+ driver_number(dst,",",end.raw-part.start.raw)
+ buf_append(dst,"]")
+}
+
+fn focus_subject(in self:Compiler,index:FocusIndex,name:Bytes)->NodeId = {
+ let d=focus_function(index,name)
+ if d.raw!=0 then d
+ else if map_has(index.types,name) then focus_type(index,FileId(0),name)
+ else if map_has(index.cases,name) then NodeId(map_get(index.cases,name))
+ else NodeId(map_get(index.tokens,name))
+}
+
+fn focus_describe(in self:Compiler,dst:Buffer,d:NodeId)->Unit = {
+ let span=source_span(d)
+ let part=focus_location(span)
+ json_detail(dst,"file",part.path)
+ focus_range(dst,"declaration",part,ByteOffset(outer_start(d.raw)),span.end)
+ if is_kind(d.raw,KFunction) {
+  let body=focus_body(d)
+  focus_range(dst,"body",part,body.start,body.end)
+ }
+}
+
+fn focus_output(in self:Compiler,subject:NodeId,context revision:Bytes,callers:WordMap)->Unit = {
+ let query=self.config.query
+ let dst=buffer()
+ if self.config.json then {
+  buf_append(dst,"{\"version\":1,\"name\":")
+  json_string(dst,query.name)
+  json_detail(dst,"revision",revision)
+  buf_append(dst,if query.checked then ",\"checked\":true" else ",\"checked\":false")
+  if subject.raw!=0 { focus_describe(dst,subject) }
+  if query.group || query.callers {
+   buf_append(dst,",\"callers\":[")
+   for i in 0..map_len(callers) {
+    if i!=0 { buf_append(dst,",") }
+    json_string(dst,map_key(callers,i))
+   }
+   buf_append(dst,"]")
+  }
+  if !query.callers { json_detail(dst,"context",context) }
+  if query.checked && subject.raw!=0 && is_kind(subject.raw,KFunction) { focus_facts(dst,subject) }
+  buf_append(dst,"}\n")
+ } else if query.point!="" then focus_facts(dst,subject)
+ else if query.callers then {
+  for i in 0..map_len(callers) { focus_line(dst,map_key(callers,i)) }
+ } else buf_append(dst,context)
+ buf_write(dst)
+}
+
+fn focus_request(mut self:Compiler)->Unit = {
+ let query=self.config.query
+ let name=query.name
+ let revision=if self.config.json || query.against!="" then focus_revision() else ""
+ if query.against!="" && query.against!=revision { focus_stale() }
+ let index=focus_index()
+ let d=focus_subject(index,name)
+ if d.raw==0 && !focus_builtin(name) && !(query.matches && name=="Result" && !compiler_mode()) {
+  focus_error("unknown_function",join_bytes("unknown function ",name))
+ }
+ if query.point!="" && (d.raw==0 || !is_kind(d.raw,KFunction)) {
+  focus_error("not_function","--at expects a function")
+ }
+ if query.matches then focus_matches(index,revision)
+ else if query.edit!=NoEdit then focus_edit(d,revision)
+ else {
+  let callers=if query.group || query.callers then focus_callers(index,name) else word_map()
+  let context=if query.callers || query.point!="" then "" else focus_context(index,name,callers)
+  if query.checked {
+   self.focus_unit_id=focus_unit(FileId(0))
+   focus_validate()
+  }
+  if self.config.json { focus_current(node_source(0)) }
+  focus_output(d,context,revision,callers)
+ }
+}
+
+// Translate combined compiler offsets back to the user's source file. Body
+// offsets always describe the submitted replacement, including UTF-8 bytes.
+fn focus_diagnostic(in self:Compiler,dst:Buffer,category:Bytes,part:SourcePart,start end:usize)->Unit =
+ if category!="focus" {
+  if part.path!="" {
+   focus_range(dst,"file_span",part,ByteOffset(start),ByteOffset(end))
+  }
+  let entry=module_count()==0 || self.modules[0].path==part.path
+  if self.editing && entry && self.change.start.raw<=start && end<=self.replacement_end.raw then {
+   json_detail(dst,"function",self.config.query.name)
+   driver_number(dst,",\"body\":[",start-self.change.start.raw)
+   driver_number(dst,",",end-self.change.start.raw)
+   buf_append(dst,"]")
+  } else if category=="compile" && self.focus_unit_id.raw!=0 {
+   let unit=self.focus_unit_id.raw
+   for i in 0..arity(unit) {
+    let d=child(unit,i)
+    if is_kind(d,KFunction) && entry && outer_start(d)<=start && end<=source_end(d) {
+     json_detail(dst,"function",original(child(d,0)))
+    }
+   }
+  }
+ }
+
+// Reparse a single definition only to locate a missing delimiter. The
+// original whole-program failure remains authoritative and accessible.
+fn focus_boundary_issue(mut self:Compiler,category:Bytes,start end:usize,message:Bytes)->Unit = {
+ let saved=self.boundary_issue
+ if category=="syntax" && start==self.input.len && end==start then {
+  let at=self.replacement_end.raw
+  let dst=begin_diagnostic("syntax",at,at,"",message)
+  if self.config.json {
+   json_detail(dst,"expected",message)
+   buf_append(dst,",\"original\":")
+   buf_append(dst,saved)
+   buf_append(dst,"}")
+  }
+  finish_diagnostic(dst)
+ } else {
+  err_bytes(saved)
+  err_line(if self.config.json then "}" else "")
+  reject()
+ }
+}

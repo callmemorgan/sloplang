@@ -1,0 +1,82 @@
+// The patch protocol is exactly a JSON pair of strings, with no trailing
+// values. It has no dependency on a shell, Python, or the jq application.
+type TextPair = {before:Bytes,after:Bytes}
+type PatchString = {text:Bytes,next:usize}
+
+fn patch_error(in self:Compiler)->Unit =
+ focus_error("invalid_patch","expected a JSON pair of strings [old, new]")
+
+fn patch_expect(in self:Compiler,s:Bytes,start:usize,c:u8)->usize = {
+ let i=skip_any(s,start," \n\r\t")
+ if i==s.len || s[i]!=c { patch_error() }
+ i+1
+}
+
+fn patch_hex(in self:Compiler,s:Bytes,start:usize)->usize = {
+ if s.len-start<4 { patch_error() }
+ let mut n=0
+ for i in start..start+4 {
+  let c=widen(s[i])
+  let x=if c>=48 && c<=57 then c-48 else if c>=65 && c<=70 then c-55
+    else if c>=97 && c<=102 then c-87 else 16
+  if x==16 { patch_error() }
+  n=n*16+x
+ }
+ n
+}
+
+fn patch_scalar(dst:Buffer,n:usize)->Unit = if n<128 then buf_push(dst,narrow(n))
+ else {
+  if n<2048 then buf_push(dst,narrow(192+n/64))
+  else {
+   if n<65536 then buf_push(dst,narrow(224+n/4096))
+   else {
+    buf_push(dst,narrow(240+n/262144))
+    buf_push(dst,narrow(128+n/4096%64))
+   }
+   buf_push(dst,narrow(128+n/64%64))
+  }
+  buf_push(dst,narrow(128+n%64))
+ }
+
+fn patch_string(in self:Compiler,s:Bytes,start:usize)->PatchString = {
+ let dst=buffer()
+ let mut i=patch_expect(s,start,34)
+ while i<s.len && s[i]!=34 decreases s.len-i {
+  let c=s[i]
+  i=i+1
+  if c<32 then patch_error()
+  else if c!=92 then buf_push(dst,c)
+  else {
+   if i==s.len { patch_error() }
+   let escape=s[i]
+   i=i+1
+   if escape==117 then {
+    let high=patch_hex(s,i)
+    i=i+4
+    if high>=55296 && high<56320 then {
+     if !starts_with(s,i,"\\u") { patch_error() }
+     let low=patch_hex(s,i+2)
+     if low<56320 || low>=57344 { patch_error() }
+     patch_scalar(dst,65536+(high-55296)*1024+(low-56320))
+     i=i+6
+    } else if high>=56320 && high<57344 then patch_error()
+    else patch_scalar(dst,high)
+   } else if contains("\"\\/",escape) then buf_push(dst,escape)
+   else if contains("bfnrt",escape) then {
+    buf_push(dst,if escape==98 then 8 else if escape==102 then 12
+     else if escape==110 then 10 else if escape==114 then 13 else 9)
+   } else patch_error()
+  }
+ }
+ if i==s.len { patch_error() }
+ PatchString(buf_take_bytes(dst),i+1)
+}
+
+fn focus_patch(in self:Compiler,s:Bytes)->TextPair = {
+ if utf8_error(s)!=s.len { patch_error() }
+ let left=patch_string(s,patch_expect(s,0,91))
+ let right=patch_string(s,patch_expect(s,left.next,44))
+ if skip_any(s,patch_expect(s,right.next,93)," \n\r\t")!=s.len { patch_error() }
+ TextPair(left.text,right.text)
+}

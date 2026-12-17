@@ -12,23 +12,23 @@ fn append_node(mut self:Compiler,kind:NodeKind,start end count:usize)->Unit = {
  if kind==KPublic then {
   ensure(count==1,"invalid public declaration")
   let id=self.stack[base]
-  self.nodes[id].exported=true
-  if self.config.spans { self.nodes[id].fact=NumberFact(start) }
+  self.nodes[id.raw].outer=ByteOffset(start)
  } else {
   let first=self.children.len
   let mut height=1
   for i in base..self.stack.len {
    let item=self.stack[i]
    self.children.push(item)
-   let depth=self.nodes[item].height+1
+   let depth=self.nodes[item.raw].height+1
    if depth>height { height=depth }
   }
   if height>parser_limit() { syntax_issue("limit",start,end,"tree depth") }
   while self.stack.len>base decreases self.stack.len { let removed=self.stack.pop() }
   let index=self.nodes.len
-  self.nodes.push(SyntaxNode(kind,start,end,first,count,height,false,false,NoFact,0,
-   self.current_file,0,"",0,0))
-  self.stack.push(index)
+  let span=Span(self.current_file,ByteOffset(start),ByteOffset(end))
+  self.nodes.push(SyntaxNode(kind,span,ChildOffset(first),count,height,span.start,false,NoFact,0,
+   NoLink,"",0,NodeId(0)))
+  self.stack.push(NodeId(index))
  }
 }
 
@@ -40,11 +40,11 @@ fn record_limit(in self:Compiler)->usize = if wasm_mode() then 536870911 else wo
 
 fn root(in self:Compiler)->usize = {
  ensure(self.stack.len==1,"missing tree root")
- self.stack[0]
+ self.stack[0].raw
 }
 
 fn module_count(in self:Compiler)->usize = self.modules.len
-fn module_root(in self:Compiler,file:usize)->usize = self.modules[file].root
+fn module_root(in self:Compiler,file:usize)->usize = self.modules[file].root.raw
 fn node_source(in self:Compiler,file:usize)->Bytes =
  if module_count()==0 then self.source else self.modules[file].source
 
@@ -73,37 +73,47 @@ fn arity(in self:Compiler,n:usize)->usize = {
 fn child(in self:Compiler,n i:usize)->usize = {
  check_node(n)
  ensure(i<self.nodes[n].count,"child index out of range")
- self.children[self.nodes[n].first+i]
+ self.children[self.nodes[n].first.raw+i].raw
 }
 
 fn module_of(in self:Compiler,n:usize)->usize = {
  check_node(n)
- self.nodes[n].file
+ self.nodes[n].span.file.raw
 }
 
 fn use_target(in self:Compiler,n:usize)->usize = {
  check_node(n)
- self.nodes[n].target
+ let mut file=0
+ match self.nodes[n].link {
+  ImportedFile(id) => { file=id.raw },
+  NoLink => ensure(false,"unresolved import"),
+  InstanceParent(id) => ensure(false,"expected an import")
+ }
+ file
 }
 
-fn is_public(in self:Compiler,n:usize)->Bool = {
+fn outer_start(in self:Compiler,n:usize)->usize = {
  check_node(n)
- self.nodes[n].exported
+ self.nodes[n].outer.raw
 }
+
+fn is_public(in self:Compiler,n:usize)->Bool = outer_start(n)!=source_start(n)
 
 fn source_start(in self:Compiler,n:usize)->usize = {
  check_node(n)
- self.nodes[n].start
+ self.nodes[n].span.start.raw
 }
 
 fn source_end(in self:Compiler,n:usize)->usize = {
  check_node(n)
- self.nodes[n].end
+ self.nodes[n].span.end.raw
 }
 
 fn original(in self:Compiler,n:usize)->Bytes = {
- let src=node_source(module_of(n))
- src[self.nodes[n].start..self.nodes[n].end]
+ check_node(n)
+ let span=self.nodes[n].span
+ let src=node_source(span.file.raw)
+ src[span.start.raw..span.end.raw]
 }
 
 fn text(in self:Compiler,n:usize)->Bytes = {
@@ -155,10 +165,10 @@ fn uses_receiver(in self:Compiler,n:usize)->Bool = {
 // Local numbering makes a definition's generated C independent of edits
 // before it. Keep the exact C intervals for indexing and session reuse.
 fn section(mut self:Compiler,n:usize)->Unit = {
- self.local_base=if n==0 then 0 else child(n,0)
+ self.local_base=NodeId(if n==0 then 0 else child(n,0))
  if index_mode() || self.config.session {
-  let pos=buf_size(self.output)
-  if n!=0 then self.definitions.push(Definition(n,pos,0))
+  let pos=OutputOffset(buf_size(self.output))
+  if n!=0 then self.definitions.push(Definition(NodeId(n),pos,OutputOffset(0)))
   else {
    ensure(self.definitions.len>0,"missing definition")
    self.definitions[self.definitions.len-1].end=pos
@@ -168,7 +178,7 @@ fn section(mut self:Compiler,n:usize)->Unit = {
 
 fn relative_id(in self:Compiler,n:usize)->usize = {
  check_node(n)
- n-self.local_base
+ n-self.local_base.raw
 }
 
 fn write(mut self:Compiler,text:Bytes)->Unit = buf_append(self.output,text)

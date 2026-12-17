@@ -1,0 +1,352 @@
+// All output is assembled from original byte ranges. Sorting the indexes
+// leaves source order intact for declarations, parameters and callers.
+fn focus_order(names:WordMap)->Words = {
+ let count=map_len(names)
+ let mut from=words(count)
+ let mut into=words(count)
+ for i in 0..count { word_set(from,i,i) }
+ let mut width=1
+ while width<count decreases count-width {
+  let mut lo=0
+  while lo<count decreases count-lo {
+   let mid=if width<count-lo then lo+width else count
+   let hi=if width<count-mid then mid+width else count
+   let mut a=lo
+   let mut b=mid
+   for j in lo..hi {
+    let left=b==hi || (a<mid && compare_bytes(map_key(names,word_get(from,a)),map_key(names,word_get(from,b)))!=2)
+    word_set(into,j,word_get(from,if left then a else b))
+    if left then { a=a+1 } else { b=b+1 }
+   }
+   lo=hi
+  }
+  let tmp=from
+  from=into
+  into=tmp
+  width=if width<count-width then width*2 else count
+ }
+ from
+}
+
+fn focus_definition(in self:Compiler,id:NodeId)->Bytes = {
+ let span=source_span(id)
+ let src=node_source(span.file.raw)
+ src[outer_start(id.raw)..span.end.raw]
+}
+
+// The expression's first node may start inside grouping parentheses. Start
+// from the last signature child instead, skipping comments with the lexer.
+fn focus_separator(in self:Compiler,id:NodeId)->ByteOffset = {
+ let src=node_source(module_of(id.raw))
+ let sep=look(src,source_end(signature_end(id.raw)))
+ ensure(sep.start<src.len && src[sep.start]==61,"missing body delimiter")
+ ByteOffset(sep.start)
+}
+
+fn focus_signature(in self:Compiler,id:NodeId)->Bytes = {
+ let src=node_source(module_of(id.raw))
+ let mut end=focus_separator(id).raw
+ while end>0 && contains(" \r\n\t",src[end-1]) decreases end { end=end-1 }
+ src[outer_start(id.raw)..end]
+}
+
+fn focus_line(dst:Buffer,s:Bytes)->Unit = {
+ buf_append(dst,s)
+ buf_append(dst,"\n")
+}
+
+fn focus_worker_signature(dst:Buffer,name:Bytes)->Unit = {
+ let walk=name=="walk_files"
+ let probe=name=="probe_files"
+ let filter=name=="scan_tree_if"
+ buf_append(dst,if name=="sum_chunks" then "Bytes,u8,usize," else "Bytes,usize,usize,")
+ if name=="sum_files_limited" || walk { buf_append(dst,"usize,") }
+ if name=="sum_files_joined" || walk { buf_append(dst,"Bytes,") }
+ buf_append(dst,"T,")
+ if walk || probe || filter {
+  buf_append(dst,"fn(T,Bytes,usize)->Bool")
+  if !filter { buf_append(dst,",") }
+ }
+ if filter then buf_append(dst,")->PathTree")
+ else if name=="sum_chunks" then buf_append(dst,"fn(T,Bytes,usize)->usize)->usize")
+ else buf_append(dst,"fn(T,Bytes,Bytes)->usize)->usize")
+}
+
+fn focus_builtin(in self:Compiler,name:Bytes)->Bool =
+ name=="Vec" || name=="move" || return_type(name)!=TUnknown ||
+ (!compiler_mode() && (integer_type(parse_type(name)) || (!core_mode() && parallel_fold(name))))
+
+// Use the actual registered prelude. The few polymorphic operations have
+// no single signature slot, so render their source-level interface here.
+fn focus_external(in self:Compiler,index:FocusIndex,dst:Buffer,name:Bytes)->Unit = {
+ let token=map_get(index.tokens,name)
+ if token!=0 then {
+  buf_append(dst,original(token))
+  focus_line(dst,"->Token")
+ } else if name=="Vec" then focus_line(dst,"Vec[T]()->Vec[T] // owned, initially empty")
+ else if name=="move" then {
+  focus_line(dst,"move(Vec[T])->Vec[T] // transfers ownership")
+  if !compiler_mode() && !core_mode() { focus_line(dst,"move(ByteVec)->ByteVec // also accepts an owning record") }
+ } else if !focus_builtin(name) then {
+  buf_append(dst,"? ")
+  focus_line(dst,name)
+ } else {
+  buf_append(dst,name)
+  buf_append(dst,"(")
+  if !compiler_mode() && integer_type(parse_type(name)) then {
+   buf_append(dst,"integer)->")
+   buf_append(dst,name)
+   buf_append(dst," // checked conversion")
+  } else if !compiler_mode() && integer_output(name) then buf_append(dst,"integer)->Unit")
+  else if parallel_fold(name) then focus_worker_signature(dst,name)
+  else {
+   if has_self(name) { buf_append(dst,"self:") }
+   for j in 0..arg_count(name) {
+    if j!=0 { buf_append(dst,",") }
+    buf_append(dst,type_key(argument_type(name,j)))
+   }
+   buf_append(dst,")->")
+   buf_append(dst,type_key(return_type(name)))
+  }
+  buf_append(dst,"\n")
+ }
+}
+
+fn focus_characters(s:Bytes)->usize = {
+ let mut n=0
+ for i in 0..s.len {
+  if s[i]<128 || s[i]>=192 { n=n+1 }
+ }
+ n
+}
+
+// Compact records only if their entire layout is known to be plain.
+// Consult each field in its own file, including fields of imported types.
+fn focus_plain(in self:Compiler,index:FocusIndex,id:NodeId)->Bool = {
+ let pending=word_map()
+ map_put(pending,number_text(id.raw),id.raw)
+ let mut i=0
+ let mut plain=true
+ while plain && i<map_len(pending) decreases self.nodes.len-i {
+  let d=map_get(pending,map_key(pending,i))
+  plain=is_kind(d,KRecord) && !generic(d) && !focus_has_contract(NodeId(d))
+  let fields=word_map()
+  let mut j=1
+  while plain && j<arity(d) decreases arity(d)-j {
+   let field=child(d,j)
+   let field_name=spelling(field,0)
+   let ty=spelling(field,1)
+   let ref=focus_type(index,FileId(module_of(d)),ty)
+   let t=parse_type(ty)
+   plain=!map_has(fields,field_name) && is_kind(child(field,1),KName)
+   map_put(fields,field_name,1)
+   if scalar(t) || t==TF64 || integer_type(t) || t==TPattern then {
+    plain=plain && ref.raw==0 && !map_has(index.imports,focus_key(FileId(module_of(d)),ty))
+   } else {
+    let key=number_text(ref.raw)
+    plain=plain && ref.raw!=0 && !map_has(pending,key)
+    if plain { map_put(pending,key,ref.raw) }
+   }
+   j=j+1
+  }
+  i=i+1
+ }
+ plain
+}
+
+fn focus_short_type(in self:Compiler,uses:FocusUses,d:NodeId,record:Bool)->Bytes = {
+ let dst=buffer()
+ let count=arity(d.raw)
+ let first=if generic(d.raw) then 2 else 1
+ let src=node_source(module_of(d.raw))
+ buf_append(dst,src[outer_start(d.raw)..source_start(child(d.raw,first))])
+ let mut omitted=0
+ for i in first..count {
+  let item=child(d.raw,i)
+  let name=spelling(item,0)
+  let mut keep=map_has(uses.calls,name)
+  if record {
+   let ty=parse_type(spelling(item,1))
+   keep=map_has(uses.members,name) || !(scalar(ty) || integer_type(ty) || ty==TF64)
+  }
+  if keep then {
+   buf_append(dst,original(item))
+   buf_append(dst,if record then "," else " | ")
+  } else { omitted=omitted+1 }
+ }
+ let full=focus_definition(d)
+ driver_number(dst,if record then "...} // " else "... // ",omitted)
+ buf_append(dst,if record then " fields omitted" else " cases omitted")
+ let short=buf_take_bytes(dst)
+ if omitted>=2 && focus_characters(short)<=focus_characters(full)/2 then short else full
+}
+
+fn focus_decl(in self:Compiler,index:FocusIndex,uses:FocusUses,d:NodeId)->Bytes = {
+ let compact=self.config.query.compact && !map_has(uses.flags,"complete")
+ let kind=node_kind(d.raw)
+ if kind==KFunction then focus_signature(d)
+ else if compact && kind==KTags then focus_short_type(uses,d,false)
+ else if compact && kind==KRecord && arity(d.raw)>=7 && !index.ambiguous &&
+    !map_has(uses.calls,focus_name(d)) && focus_plain(index,d) then focus_short_type(uses,d,true)
+ else focus_definition(d)
+}
+
+type FocusView = {uses:FocusUses,bodies:WordMap,remote:WordMap,selected:WordMap}
+
+fn focus_select(in self:Compiler,view:FocusView,d:NodeId)->Unit = {
+ let file=module_of(d.raw)
+ if file!=0 {
+  // Order by path component, like Python's Path. NUL sorts before
+  // any filename byte, so model/sub.slop comes before model.slop.
+  let path=self.modules[file].path
+  let key=buffer()
+  for i in 0..path.len { buf_push(key,if path[i]==47 then 0 else path[i]) }
+  map_put(view.remote,buf_take_bytes(key),file)
+  map_put(view.selected,number_text(d.raw),1)
+ }
+}
+
+// Expand just the types in the requested interfaces. Use the insertion order
+// of the name table as a work list, including cyclic or incomplete drafts.
+fn focus_expand(in self:Compiler,index:FocusIndex,view:FocusView)->Unit = {
+ let uses=view.uses
+ for i in 0..map_len(uses.fields) {
+  let field=map_get(uses.fields,map_key(uses.fields,i))
+  focus_type_ref(index,uses,NodeId(field),NodeId(child(field,1)))
+ }
+ for i in 0..map_len(uses.calls) {
+  let name=map_key(uses.calls,i)
+  let d=focus_function(index,name)
+  let sum=map_get(index.cases,name)
+  if sum!=0 then map_put(uses.types,spelling(sum,0),sum)
+  else if d.raw!=0 then {
+   focus_select(view,d)
+   focus_interface(index,uses,d)
+  } else if map_has(index.types,name) { map_put(uses.types,name,map_get(index.types,name)) }
+ }
+ let mut pos=0
+ while pos<map_len(uses.types) decreases map_len(index.types)-pos {
+  let d=NodeId(map_get(uses.types,map_key(uses.types,pos)))
+  focus_select(view,d)
+  focus_interface(index,uses,d)
+  pos=pos+1
+ }
+}
+
+fn focus_import(in self:Compiler,view:FocusView,dst:Buffer,site:NodeId)->Unit = {
+ let file=FileId(module_of(site.raw))
+ let selected=buffer()
+ let mut count=0
+ for i in 1..arity(site.raw) {
+  let name=spelling(site.raw,i)
+  if map_has(view.uses.types,focus_key(file,name)) || (file.raw==0 && map_has(view.uses.calls,name)) {
+   if count!=0 { buf_append(selected,",") }
+   buf_append(selected,name)
+   count=count+1
+  }
+ }
+ if count+1==arity(site.raw) then focus_line(dst,original(site.raw))
+ else if count!=0 {
+  buf_append(dst,"use ")
+  buf_append(dst,original(child(site.raw,0)))
+  buf_append(dst,".{")
+  buf_append(dst,buf_take_bytes(selected))
+  focus_line(dst,"}")
+ }
+}
+
+fn focus_modules(in self:Compiler,index:FocusIndex,view:FocusView,dst:Buffer)->Unit = {
+ let count=map_len(view.remote)
+ if count>0 {
+  let order=focus_order(view.remote)
+  for i in 0..count+1 {
+   let file=if i==count then 0 else map_get(view.remote,map_key(view.remote,word_get(order,i)))
+   let path=self.modules[file].path
+   let start=if self.root_dir.len==1 then 1 else self.root_dir.len+1
+   buf_append(dst,"// ")
+   focus_line(dst,path[start..path.len])
+   let unit=module_root(file)
+   for j in 0..arity(unit) {
+    let item=child(unit,j)
+    if is_kind(item,KUse) then focus_import(view,dst,NodeId(item))
+    else if file!=0 && map_has(view.selected,number_text(item)) {
+     focus_line(dst,focus_decl(index,view.uses,NodeId(item)))
+    }
+   }
+  }
+ }
+}
+
+fn focus_render(in self:Compiler,index:FocusIndex,view:FocusView)->Bytes = {
+ let dst=buffer()
+ focus_modules(index,view,dst)
+ let uses=view.uses
+ let types=focus_order(uses.types)
+ for i in 0..word_len(types) {
+  let name=map_key(uses.types,word_get(types,i))
+  let d=NodeId(map_get(uses.types,name))
+  if module_of(d.raw)==0 { focus_line(dst,focus_decl(index,uses,d)) }
+ }
+ if map_len(uses.fields)>0 && !map_has(uses.types,"CompilerState") {
+  let fields=focus_order(uses.fields)
+  buf_append(dst,"// CompilerState fields  ")
+  for i in 0..word_len(fields) {
+   if i!=0 { buf_append(dst,", ") }
+   buf_append(dst,original(map_get(uses.fields,map_key(uses.fields,word_get(fields,i)))))
+  }
+  buf_append(dst,"\n")
+ }
+ let calls=focus_order(uses.calls)
+ for i in 0..word_len(calls) {
+  let name=map_key(uses.calls,word_get(calls,i))
+  if !map_has(view.bodies,name) && !map_has(index.cases,name) {
+   let d=focus_function(index,name)
+   if d.raw!=0 then {
+    if module_of(d.raw)==0 { focus_line(dst,focus_signature(d)) }
+   }
+   else if !map_has(index.types,name) { focus_external(index,dst,name) }
+  }
+ }
+ for i in 0..map_len(view.bodies) {
+  let name=map_key(view.bodies,i)
+  focus_line(dst,focus_definition(NodeId(map_get(view.bodies,name))))
+ }
+ buf_take_bytes(dst)
+}
+
+fn focus_context(in self:Compiler,index:FocusIndex,name:Bytes,callers:WordMap)->Bytes = {
+ let view=FocusView(focus_uses(),word_map(),word_map(),word_map())
+ let d=focus_function(index,name)
+ if d.raw!=0 && module_of(d.raw)==0 then map_put(view.bodies,name,d.raw)
+ else {
+  map_put(view.uses.calls,name,1)
+  map_put(view.uses.flags,"complete",1)
+ }
+ if self.config.query.group {
+  for i in 0..map_len(callers) {
+   let fn_name=map_key(callers,i)
+   map_put(view.bodies,fn_name,map_get(callers,fn_name))
+  }
+ }
+ for i in 0..map_len(view.bodies) {
+  let target=NodeId(map_get(view.bodies,map_key(view.bodies,i)))
+  focus_interface(index,view.uses,target)
+  focus_references(index,view.uses,target)
+ }
+ focus_expand(index,view)
+ focus_render(index,view)
+}
+
+fn focus_callers(in self:Compiler,index:FocusIndex,name:Bytes)->WordMap = {
+ let found=word_map()
+ let unit=focus_unit(FileId(0))
+ for i in 0..arity(unit.raw) {
+  let d=child_at(unit,ChildIndex(i))
+  if is_kind(d.raw,KFunction) {
+   let uses=focus_uses()
+   focus_references(index,uses,d)
+   if map_has(uses.calls,name) { map_put(found,focus_name(d),d.raw) }
+  }
+ }
+ found
+}

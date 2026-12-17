@@ -14,7 +14,7 @@ fn same_declaration(in self:Compiler,in prior:Compiler,id previous:usize,signatu
  let mut same=file==module_of(prior,previous)
  let p=self.nodes[id]
  let q=prior.nodes[previous]
- same=same && p.count==q.count && p.exported==q.exported && p.kind==q.kind
+ same=same && p.count==q.count && is_public(id)==is_public(prior,previous) && p.kind==q.kind
  if same {
   let src=node_source(file)
   let before=node_source(prior,file)
@@ -22,7 +22,7 @@ fn same_declaration(in self:Compiler,in prior:Compiler,id previous:usize,signatu
   let prev=first_leaf(prior,previous)
   let last=if signature then signature_end(id) else id
   let past=if signature then signature_end(prior,previous) else previous
-  same=last-first==past-prev && src[p.start..source_end(last)]==before[q.start..source_end(prior,past)]
+  same=last-first==past-prev && src[p.span.start.raw..source_end(last)]==before[q.span.start.raw..source_end(prior,past)]
   // Module resolution and Result interning must agree on header names.
   let names=module_count()>0 && (signature || p.kind!=KFunction)
   let count=last-first+1
@@ -32,10 +32,10 @@ fn same_declaration(in self:Compiler,in prior:Compiler,id previous:usize,signatu
    check_node(prior,prev+i)
    let x=self.nodes[first+i]
    let y=prior.nodes[prev+i]
-   same=x.count==y.count && x.start-p.start==y.start-q.start && x.end-p.start==y.end-q.start &&
-     x.exported==y.exported && x.kind==y.kind && (!names || x.qualified==y.qualified)
+   same=x.count==y.count && x.span.start.raw-p.span.start.raw==y.span.start.raw-q.span.start.raw &&
+     x.span.end.raw-p.span.start.raw==y.span.end.raw-q.span.start.raw && x.kind==y.kind && (!names || x.qualified==y.qualified)
    for j in 0..x.count {
-    same=same && self.children[x.first+j]-first==prior.children[y.first+j]-prev
+    same=same && self.children[x.first.raw+j].raw-first==prior.children[y.first.raw+j].raw-prev
    }
    i=i+1
   }
@@ -51,12 +51,12 @@ fn same_imports(in self:Compiler,in prior:Compiler)->Bool = {
  while same && file<module_count() decreases module_count()-file {
   let m=self.modules[file]
   let p=prior.modules[file]
-  let count=arity(m.root)
-  same=m.path==p.path && (file==0 || m.source==p.source) && count==arity(prior,p.root)
+  let count=arity(m.root.raw)
+  same=m.path==p.path && (file==0 || m.source==p.source) && count==arity(prior,p.root.raw)
   let mut i=0
   while same && i<count decreases count-i {
-   let id=child(m.root,i)
-   let previous=child(prior,p.root,i)
+   let id=child(m.root.raw,i)
+   let previous=child(prior,p.root.raw,i)
    let k=node_kind(id)
    same=k==node_kind(prior,previous) && (k!=KUse ||
      (use_target(id)==use_target(prior,previous) && same_declaration(prior,id,previous,false)))
@@ -125,14 +125,14 @@ fn reuse_definitions(mut self:Compiler)->Unit = {
   let id=child(program,i)
   if is_kind(id,KFunction) {
    let previous=child(prior,base,i)
-   ensure(k<prior.definitions.len && prior.definitions[k].node==previous,"mismatched base definitions")
+   ensure(k<prior.definitions.len && prior.definitions[k].node==NodeId(previous),"mismatched base definitions")
    let def=prior.definitions[k]
    k=k+1
    // Revisiting instance creators preserves both discovery order and keys.
    if same_declaration(prior,id,previous,false) &&
       ((compiler_mode() && !discovered) || !needs_binding_pass(prior,previous)) {
-    ensure(def.start<def.end,"empty definition in checked base")
-    self.cache.set(id,output[def.start..def.end])
+    ensure(def.start.raw<def.end.raw,"empty definition in checked base")
+    self.cache.set(id,output[def.start.raw..def.end.raw])
     self.reused=self.reused+1
     // A reused C call to a comparison helper still needs its definition.
     // Replay that request before sealing the body in compiler mode.
@@ -148,7 +148,7 @@ fn reuse_definitions(mut self:Compiler)->Unit = {
   }
  }
  for i in k..prior.definitions.len {
-  ensure(template_of(prior,prior.definitions[i].node)!=0,"unmatched base definition")
+  ensure(template_of(prior,prior.definitions[i].node.raw)!=0,"unmatched base definition")
  }
 }
 

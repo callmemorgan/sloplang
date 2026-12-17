@@ -107,7 +107,7 @@ fn check_match(mut self:Compiler,id:usize,result:Type)->Unit = {
   for i in 1..arity(d) {
    let name=variant_name(d,i)
    if claim_case(cases,name)!=0 {
-    report(source_span(NodeId(id)),"missing_case","non-exhaustive match",name,"","",0)
+    missing_case(NodeId(id),NodeId(d),ChildIndex(i))
    }
   }
  }

@@ -35,8 +35,8 @@ I rebuilt all five deliberately broken compiler bodies in isolation. All five pa
 Try these from the repository root after `make check`. Both commands deliberately fail without writing files.
 
 ```sh
-python3 -m tools.focus letter --body 'contains("abc",c' --json
-python3 -m tools.focus letter --body 'contains("abc",true)' --json
+./slop focus letter --body 'contains("abc",c' --json
+./slop focus letter --body 'contains("abc",true)' --json
 ```
 
 **Implemented.** The first error points to byte 16 at the end of the replacement and asks for `)`. The second reports a wrong argument type. These are the key fields, with a zero-based, half-open UTF-8 byte range in the proposed body.
@@ -47,9 +47,9 @@ python3 -m tools.focus letter --body 'contains("abc",true)' --json
 
 [The checker](../compiler/check.slop) supplies the types, missing case or receiver mode. [The diagnostic writer](../compiler/host_diagnostic.slop) preserves plain text by default and emits a JSON object with `--json`. Focus also reports the file, half-open `file_span`, one-based line and byte column. Native `start` and `end` refer to the full candidate source.
 
-The complete unit decides whether an edit passes. If the parser lands past the replacement, [Focus](../tools/diagnostics.py) can parse the isolated definition again. Only a syntax error exactly at its end can move the reported location. The `original` field retains the first diagnostic. A broken `()` may need an expression, so Focus never inserts a guessed token.
+The complete unit decides whether an edit passes. If the parser lands past the replacement, [Focus](../compiler/host_focus_driver.slop) can parse the isolated definition again. Only a syntax error exactly at its end can move the reported location. The `original` field retains the first diagnostic. A broken `()` may need an expression, so Focus never inserts a guessed token.
 
-Use `--against REVISION` with the key from `--json` to reject stale edits. If text occurs more than once, `--replace` and `--patch` can report up to eight matching byte ranges, including overlaps. Pass `--range START END TEXT --against REVISION` to check one range in the original body. The [tests](../tools/test_repairs.py) cover UTF-8 boundaries, CRLF, adjacent declarations and changes to sibling signatures. All edits stay in memory.
+Use `--against REVISION` with the key from `--json` to reject stale edits. If text occurs more than once, `--replace` and `--patch` can report up to eight matching byte ranges, including overlaps. Pass `--range START END TEXT --against REVISION` to check one range in the original body. The [native tests](../tools/test_native_focus.py) cover UTF-8 boundaries, CRLF, adjacent declarations and changes to sibling signatures. All edits stay in memory.
 
 ### Choose the smallest complete view
 
@@ -62,7 +62,7 @@ Try adding `Cancelled` to [`Reply`](../examples/reply.slop), handling it in `sho
 
 These are `o200k_base` input tokens, excluding instructions and replies. The preference held across all six [encodings](../benchmarks/encodings.py). Two requests repeat context. They also cannot authorize a type change through a body-only interface.
 
-`python3 -m tools.focus show --file examples/reply.slop --callers` lists direct callers in source order. It uses the syntax tree, including calls with implicit `self` and unshadowed constructors. A pattern that takes a value apart is not a constructor call. Use `--with-callers` to show the target and callers together with shared dependencies once.
+`./slop focus show --file examples/reply.slop --callers` lists direct callers in source order. It uses the syntax tree, including calls with implicit `self` and unshadowed constructors. A pattern that takes a value apart is not a constructor call. Use `--with-callers` to show the target and callers together with shared dependencies once.
 
 On this example, the grouped view costs 91 tokens on both default encodings, including runtime signatures. That saves space over the two separate requests (113 tokens), while the original file remains the smallest view (78 tokens). These counts exclude instructions, replies and revision metadata. A separate interface edit to change a type and its users together remains future work.
 
@@ -81,13 +81,13 @@ fn call_form(expected given:usize)->CallForm =
 
 Guarding the subtraction avoids unsigned overflow. `FullArgs` uses the arguments as written. `BadArity` fails immediately. `InsertSelf` is a candidate until the checker validates both signatures, modes, argument types and receiver type. It records one decision on the call node for the emitter to read. Adding a case to `CallForm` without handling it makes the compiler reject its own source.
 
-Run `python3 -m tools.focus check_call` to see the type, the function and its direct dependencies. Both compilers run the actual classifier on [1,092 pairs of argument counts](../bootstrap/test_compiler.py). The tests cover every pair from 0 through 32, then `(max,max)`, `(max,max-1)` and `(0,max)` with `max = 4294967295`.
+Run `./slop focus check_call` to see the type, the function and its direct dependencies. Both compilers run the actual classifier on [1,092 pairs of argument counts](../bootstrap/test_compiler.py). The tests cover every pair from 0 through 32, then `(max,max)`, `(max,max-1)` and `(0,max)` with `max = 4294967295`.
 
 **Bootstrap.** A clean build starts from [generated C and checked runtime files](../bootstrap/snapshot/). A current compiler goes straight to the live sources. The [Makefile](../Makefile) and [tests](../bootstrap/test_compiler.py) compare stages 2 and 3 because an earlier compiler may emit different C. `make verify-seed` separately checks the snapshot against the current compiler source.
 
 **Compatibility.** Teach a compiler generation a new runtime primitive, rebuild, then use it. The [tests](../bootstrap/test_compiler.py) cross-check Slop's prelude in the bridge and current compiler, the [seed signatures](../bootstrap/sources.py) and C function types. The [Python comparison](../benchmarks/test_baseline.py) checks its own declarations against the same signatures. Keep the [lexer](../bootstrap/lex.py) and [parser](../bootstrap/parse.py) reference tests working before introducing new syntax in those front-end files.
 
-**A typed compiler table.** [`collect_templates`](../compiler/templates.slop) collects `NodeId` values in reverse declaration order so the checker can detach templates without invalidating the remaining positions. The [Slop driver](../compiler/host_driver.slop) keeps that `Vec[NodeId]` with the syntax tree for the lifetime of each compilation. Try `python3 -m tools.focus collect_templates --replace 'ids.push(NodeId(d))' 'ids.push(ChildIndex(d))' --json`. The checker rejects mixing a node ID and a child index, even though each wraps a `usize`.
+**A typed compiler table.** [`collect_templates`](../compiler/templates.slop) collects `NodeId` values in reverse declaration order so the checker can detach templates without invalidating the remaining positions. The [Slop driver](../compiler/host_driver.slop) keeps that `Vec[NodeId]` with the syntax tree for the lifetime of each compilation. Try `./slop focus collect_templates --replace 'ids.push(NodeId(d))' 'ids.push(ChildIndex(d))' --json`. The checker rejects mixing a node ID and a child index, even though each wraps a `usize`.
 
 **Independent rebuild.** The [v4 bridge](../bootstrap/bridge/) and [Python comparison](../benchmarks/test_baseline.py) can each compile the earlier syntax. Each first builds a [Slop adapter](../bootstrap/legacy/lower.slop) that expands the new syntax. The resulting intermediate compiler uses the [archived C host](../bootstrap/legacy/) and scans declarations in source order. That compiler then reads the complete Slop source. See [the reproduction procedure](../bootstrap/snapshot/README.md#reproducing-the-transition-from-the-previous-compiler).
 
@@ -101,20 +101,26 @@ The [tests](../tools/test_outline.py) build the tool through both compilers and 
 
 ## 5. Replace fragile compiler representations
 
-**Implemented for calls and diagnostic spans.** The [checker](../compiler/check.slop) groups a call's syntax node, callee and written argument count in `CallSite`. [`NodeId` and `ChildIndex`](../compiler/locations.slop) distinguish the parent from the position of a child. A [`Span`](../compiler/positions.slop) groups a `FileId` and two `ByteOffset` values. Other compiler operations still use `usize`.
+**Implemented for calls, syntax trees, imports and generated code spans.** The [checker](../compiler/check.slop) groups a call's syntax node, callee and written argument count in `CallSite`. [`NodeId` and `ChildIndex`](../compiler/locations.slop) distinguish the parent from the position of a child. A [`Span`](../compiler/positions.slop) groups a `FileId` and two `ByteOffset` values. The [compiler tables](../compiler/host_state.slop) also distinguish an absolute `ChildOffset` from a relative `ChildIndex` and an `OutputOffset` in the C buffer. Some operations still use `usize`.
 
 Try the following in-memory edit. Before records, both values were machine integers. Now the checker rejects the edit because argument 2 of `child_at` needs a `ChildIndex`.
 
 ```sh
-python3 -m tools.focus check_call --replace 'ChildIndex(i+1)' 'ByteOffset(i+1)' --json
-python3 -m tools.focus first_line --file examples/first_line.slop --root .
+./slop focus check_call --replace 'ChildIndex(i+1)' 'ByteOffset(i+1)' --json
+./slop focus first_line --file examples/first_line.slop --root .
 ```
 
-The second command shows [an ordinary program](../examples/first_line.slop) using the compiler's public span types. Focus includes relevant imported signatures and type definitions with their source files. Caller lookup stays within the selected file. With `--against`, revisions cover the compiler, the entry file and its transitive imports. A replacement uses the [file overlay](../bootstrap/README.md#local-modules) to check the program without changing files. Errors in dependencies keep their own locations.
+The second command shows [an ordinary program](../examples/first_line.slop) using the compiler's public span types. Focus includes relevant imported signatures and type definitions with their source files. Caller lookup stays within the selected file. With `--against`, revisions cover the compiler, the entry file and its transitive imports. The [native edit check](../compiler/host_focus_edit.slop) parses a replacement in memory and keeps the original import links. Errors in dependencies keep their own locations.
 
 - **One vocabulary for syntax.** The [syntax tree](../compiler/host_tree.slop) converts the parser's 75 event names to [`NodeKind`](../compiler/node_kinds.slop). The expression checker and emitter use exhaustive matches. [`Type`](../compiler/types.slop) represents integer widths, ordinary declarations, concrete generic instances and access modes. `NodeFact` keeps numeric annotations, expression types and constructor roles separate. Stable keys for module-qualified names and specializations remain in place.
 - **One description of runtime operations.** The [prelude](../compiler/compile.slop) groups built-in signatures with their effects and native-only limits. Tests cross-check them against the runtime and the frozen Python comparison.
 - **Resolve receiver evaluation.** In `check(child(id,1),TUsize)` the outer call writes through `self` while an argument reads it. An earlier syntax-tree scan found 54 such calls in 19 compiler functions. The draft's immediate exclusive loan conflicts with this pattern. First try hoisting the read to a local. If we later allow delayed activation, forbid competing writes, escaping reads and suspension during argument evaluation. Test observable order and rejection of aliases.
+
+## 6. Run Focus in Slop
+
+`./slop focus count --file examples/overlap.slop --at 47` reports the type of `starts_with(i,pattern)` and the implicit `self` supplied by the checker. `./slop focus Reply --file examples/reply.slop --matches` lists resolved match sites, including those in dependencies. Each missing arm on the selected union is reported, and any omission fails the query. Other errors can stop the search early.
+
+Run `make check-focus` to compare five views of each compiler function and each app entry function with [Python Focus](../tools/focus.py). The [comparison](../tools/check_focus.py) checks the generated C after an inert body change and the first diagnostic after an invalid edit against fresh compiles. Neither case runs edited code. See the [guide](../tools/focus.md) for revisions and the limits of the checks.
 
 ## Prove a real compiler loop
 

@@ -2,16 +2,15 @@
 
 import json
 import os
-from pathlib import Path
 import shlex
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 
 from bootstrap.sources import compiler_files, compiler_source
 from bootstrap.test_compiler import ROOT
 from bootstrap.test_recheck import BASE
-
 
 SLOPC = Path(os.environ.get("SLOPC", ROOT / "build/slopc")).resolve()
 CC = [*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Ibootstrap", "-pthread"]
@@ -19,7 +18,7 @@ CC = [*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Ibootstrap", "-pth
 
 def translate(source, ok=True, compiler=True):
     flags = ["--compiler"] if compiler else []
-    result = subprocess.run([SLOPC, *flags, "--json"], input=source, capture_output=True, timeout=15)
+    result = subprocess.run([SLOPC, *flags, "--json"], input=source, capture_output=True, timeout=15, check=False)
     if result.returncode != (0 if ok else 1):
         raise AssertionError((result.returncode, result.stderr[:600], result.stdout[:100]))
     if ok:
@@ -46,8 +45,8 @@ class HostTests(unittest.TestCase):
     def test_active_compiler_tables_are_typed_and_exclusive(self):
         cases = (
             ("self.stack.clear()", "read-only compiler context", "in"),
-            ("self.nodes[0].start=1", "read-only compiler context", "in"),
-            ("let p=baseline()\np.stack.push(1)", "read-only compiler context", "mut"),
+            ("self.nodes[0].outer=ByteOffset(1)", "read-only compiler context", "in"),
+            ("let p=baseline()\np.stack.push(NodeId(1))", "read-only compiler context", "mut"),
             ("let x=self.stack", "scoped storage", "mut"),
             ("let x=self.stack.view()", "cannot lend", "mut"),
             ("self.stack=move(self.children)", "fresh compiler table", "mut"),
@@ -55,11 +54,28 @@ class HostTests(unittest.TestCase):
             ("self.signatures[0].count=false", "type mismatch", "mut"),
             ("let x=self.stack[true]", "type mismatch", "in"),
             ("self.nodes.push(self.nodes[0])", "overlapping access", "mut"),
-            ("let n=self.stack[1+self.stack.pop()]", "overlapping access", "mut"),
+            ("let n=self.stack[1+self.stack.pop().raw]", "overlapping access", "mut"),
         )
         for body, message, mode in cases:
             with self.subTest(body=body):
                 self.reject(f"fn probe({mode} self:Compiler)->Unit = {{ {body} }}", message)
+
+    def test_indices_retain_their_meaning_across_compiler_tables(self):
+        for body, want, got in (
+            ("self.stack.push(ChildIndex(1))", "NodeId", "ChildIndex"),
+            ("self.children.push(self.current_file)", "NodeId", "FileId"),
+            ("self.nodes[0].outer=self.definitions[0].end", "ByteOffset", "OutputOffset"),
+            ("self.nodes[0].first=ChildIndex(1)", "ChildOffset", "ChildIndex"),
+            ("self.instances.push(self.nodes[0].span.start)", "NodeId", "ByteOffset"),
+            ("self.symbols[0].decl=1", "NodeId", "usize"),
+            ("self.modules[0].parent=self.modules[0].root", "FileId", "NodeId"),
+            ("self.uses[0].instance=self.current_file", "NodeId", "FileId"),
+            ("self.nodes[0].link=ImportedFile(NodeId(1))", "FileId", "NodeId"),
+            ("self.nodes[0].link=InstanceParent(FileId(1))", "NodeId", "FileId"),
+        ):
+            with self.subTest(body=body):
+                err = self.reject(f"fn probe(mut self:Compiler)->Unit = {{ {body} }}", "type mismatch")
+                self.assertEqual((err["expected"], err["actual"]), (want, got))
 
     def test_state_is_never_an_ordinary_copyable_record(self):
         for decl, message in (
@@ -97,7 +113,7 @@ fn update(mut self:Compiler)->Unit = map_put(self.functions,"a",3)
 fn active(in self:Compiler)->usize = (self).depth
 fn saved()->usize = baseline().depth
 fn update(mut self:Compiler)->Unit = {
- self.nodes[self.stack.pop()].start=self.children.pop()
+ self.nodes[self.stack.pop().raw].enclosing=self.children.pop()
  self.stack.push(self.children[0])
 }
 """)
@@ -187,7 +203,7 @@ fn main()->Unit = print_num(wrap(last(T(29))).item)
             old = ROOT / "bootstrap/legacy/compiler_runtime.h"
             if old.exists():
                 host.write_bytes(native.rstrip() + b" bootstrap/legacy/compiler_runtime.h\n")
-                result = subprocess.run(args, cwd=ROOT, capture_output=True, text=True)
+                result = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, check=False)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("bootstrap/legacy/compiler_runtime.h", result.stdout)
 

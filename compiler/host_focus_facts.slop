@@ -1,0 +1,106 @@
+// These facts are read after the ordinary checker and emitter have finished.
+// An unused template has no concrete body. Never invent a type for it.
+fn focus_value_type(in self:Compiler,t:Type)->Bytes =
+ display_name(diagnostic_type(t))
+
+fn focus_expression(in self:Compiler,dst:Buffer,body:Span,id:NodeId)->Unit = {
+ let n=id.raw
+ let kind=node_kind(n)
+ let ty=focus_value_type(inferred_type(n))
+ let start=source_start(n)-body.start.raw
+ let end=source_end(n)-body.start.raw
+ if self.config.json then {
+  buf_append(dst,"{\"kind\":")
+  json_string(dst,tag(n))
+  driver_number(dst,",\"span\":[",start)
+  driver_number(dst,",",end)
+  buf_append(dst,"],\"type\":")
+  json_string(dst,ty)
+  if is_binding(kind) { json_detail(dst,"name",original(child(n,0))) }
+  if kind==KCall {
+   let callee=child(n,0)
+   let target=number_of(callee)
+   json_detail(dst,"callee",display_name(text(callee)))
+   if self.nodes[n].receiver!=0 {
+    buf_append(dst,if uses_receiver(n) then ",\"implicit_self\":true" else ",\"implicit_self\":false")
+   }
+   if target!=0 && is_kind(target,KCallback) {
+    json_detail(dst,"callback",display_name(spelling(target,0)))
+   }
+  }
+  if kind==KMethod { json_detail(dst,"method",original(child(n,1))) }
+  buf_append(dst,"}")
+ } else {
+  buf_append(dst,ty)
+  driver_number(dst,"  [",start)
+  driver_number(dst,", ",end)
+  buf_append(dst,")")
+  if kind==KCall && self.nodes[n].receiver==2 { buf_append(dst,"  implicit self") }
+  buf_append(dst,"\n")
+ }
+}
+
+fn focus_instance(in self:Compiler,dst:Buffer,d:NodeId,offset:ByteOffset)->Unit = {
+ let body=focus_body(d)
+ let json=self.config.json
+ let point=self.config.query.point!=""
+ let name=display_name(spelling(d.raw,0))
+ if json then {
+  buf_append(dst,"{\"name\":")
+  json_string(dst,name)
+  json_detail(dst,"result",focus_value_type(child_type(d.raw,2)))
+  buf_append(dst,",\"effects\":")
+  if compiler_mode() then buf_append(dst,"null") else index_effects(dst,number_of(d.raw))
+  buf_append(dst,if point then ",\"expression\":" else ",\"bindings_and_calls\":[")
+ } else {
+  buf_append(dst,name)
+  buf_append(dst,"  ")
+ }
+ // The body occupies one postorder interval. The first enclosing typed
+ // expression is therefore the innermost one, including in nested calls.
+ let mut first=true
+ for id in signature_end(d.raw)+1..d.raw {
+  let k=node_kind(id)
+  if inferred_type(id)!=TUnknown {
+   if point then {
+    let at=body.start.raw+offset.raw
+    if first && source_start(id)<=at && at<source_end(id) {
+     focus_expression(dst,body,NodeId(id))
+     first=false
+    }
+   } else if is_binding(k) || k==KCall || k==KMethod {
+    if !first { buf_append(dst,",") }
+    focus_expression(dst,body,NodeId(id))
+    first=false
+   }
+  }
+ }
+ if point && first { buf_append(dst,if json then "null" else "no type recorded at this byte\n") }
+ if json { buf_append(dst,if point then "}" else "]}") }
+}
+
+fn focus_facts(in self:Compiler,dst:Buffer,d:NodeId)->Unit = {
+ let point=self.config.query.point
+ let json=self.config.json
+ let mut offset=ByteOffset(0)
+ if point!="" {
+  let body=focus_body(d)
+  offset=focus_offset(point)
+  if offset.raw>=body.end.raw-body.start.raw { focus_error("invalid_range","byte outside the function body") }
+  if json { driver_number(dst,",\"at\":",offset.raw) }
+ }
+ if json { buf_append(dst,",\"instances\":[") }
+ if generic(d.raw) then {
+  let mut count=0
+  for i in 0..self.instances.len {
+   let instance=self.instances[i]
+   if template_of(instance.raw)==d.raw {
+    if count!=0 && json { buf_append(dst,",") }
+    focus_instance(dst,instance,offset)
+    count=count+1
+   }
+  }
+  if count==0 && !json { focus_line(dst,"No checked instance of this function.") }
+ } else focus_instance(dst,d,offset)
+ if json { buf_append(dst,"]") }
+}

@@ -1,0 +1,278 @@
+// A query reads the same parser events and module graph as compilation.
+// Keep source names and declaration order before resolution, specialization
+// and C emission change that tree. Zero cannot name a declaration.
+type RangeChange = {start:Bytes,end:Bytes,text:Bytes}
+type FocusEdit = NoEdit | NewBody(Bytes) | LiteralEdit(TextPair) | PatchInput | ByteEdit(RangeChange)
+type FocusOptions = {name:Bytes,project:Bytes,callers:Bool,group:Bool,compact:Bool,checked:Bool,matches:Bool,
+ point:Bytes,edit:FocusEdit,against:Bytes,emit:Bool}
+type FocusIndex = {functions:WordMap,types:WordMap,imports:WordMap,cases:WordMap,
+ tokens:WordMap,fields:WordMap,ambiguous:Bool}
+type FocusUses = {calls:WordMap,types:WordMap,members:WordMap,fields:WordMap,flags:WordMap}
+
+fn focus_uses()->FocusUses = FocusUses(word_map(),word_map(),word_map(),word_map(),word_map())
+
+fn focus_error(in self:Compiler,code message:Bytes)->Unit =
+ finish_diagnostic(begin_diagnostic("focus",0,0,code,message))
+
+fn focus_unit(in self:Compiler,file:FileId)->NodeId =
+ if module_count()==0 then NodeId(root()) else self.modules[file.raw].root
+
+fn focus_key(file:FileId,name:Bytes)->Bytes =
+ if file.raw==0 then name else join_bytes(number_text(file.raw),join_bytes(":",name))
+
+fn focus_name(in self:Compiler,id:NodeId)->Bytes = original(child(id.raw,0))
+
+fn focus_type(index:FocusIndex,file:FileId,name:Bytes)->NodeId =
+ NodeId(map_get(index.types,focus_key(file,name)))
+
+fn focus_function(index:FocusIndex,name:Bytes)->NodeId = NodeId(map_get(index.functions,name))
+
+fn focus_has_contract(in self:Compiler,id:NodeId)->Bool = {
+ let mut found=false
+ for i in 0..arity(id.raw) {
+  let k=node_kind(child(id.raw,i))
+  if k==KRequires || k==KEnsures || k==KDecreases || k==KWhere { found=true }
+ }
+ found
+}
+
+fn focus_cases(in self:Compiler,cases:WordMap,decl:NodeId)->Unit = {
+ for i in 1..arity(decl.raw) {
+  let v=child(decl.raw,i)
+  if is_kind(v,KVariant) { map_put(cases,spelling(v,0),decl.raw) }
+ }
+}
+
+// Resolve only the names visible to the reader. A draft with a bad call
+// can still show its other dependencies. Private names stay in their file.
+fn focus_index(in self:Compiler)->FocusIndex = {
+ let functions=word_map()
+ let types=word_map()
+ let imports=word_map()
+ let cases=word_map()
+ let tokens=word_map()
+ let fields=word_map()
+ let names=word_map()
+ let mut ambiguous=false
+ let files=if module_count()==0 then 1 else module_count()
+ for file in 0..files {
+  let unit=focus_unit(FileId(file))
+  for i in 0..arity(unit.raw) {
+   let d=child_at(unit,ChildIndex(i))
+   let kind=node_kind(d.raw)
+   if kind==KUse then {
+    for j in 1..arity(d.raw) {
+     let key=focus_key(FileId(file),spelling(d.raw,j))
+     if map_has(names,key) { ambiguous=true }
+     map_put(names,key,d.raw)
+     map_put(imports,key,d.raw)
+    }
+   } else {
+    let name=focus_name(d)
+    let key=focus_key(FileId(file),name)
+    if map_has(names,key) { ambiguous=true }
+    map_put(names,key,d.raw)
+    if file==0 || is_public(d.raw) {
+     if kind==KFunction then {
+      if map_has(functions,key) { focus_error("duplicate_function",join_bytes("duplicate function ",name)) }
+      map_put(functions,key,d.raw)
+     } else if compiler_mode() && kind==KTags && name=="Token" then {
+      for j in 1..arity(d.raw) {
+       let v=child(d.raw,j)
+       if is_kind(v,KVariant) { map_put(tokens,spelling(v,0),v) }
+      }
+     } else {
+      map_put(types,key,d.raw)
+      if file==0 && kind==KTags { focus_cases(cases,d) }
+      if compiler_mode() && name=="CompilerState" && kind==KRecord {
+       for j in 1..arity(d.raw) {
+        let field=child(d.raw,j)
+        if is_kind(field,KFieldDecl) { map_put(fields,spelling(field,0),field) }
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+ // Import only explicitly exported declarations. A module's own imports
+ // are not re-exports. Constructors arrive with their declaring type.
+ for i in 0..map_len(imports) {
+  let key=map_key(imports,i)
+  let site=map_get(imports,key)
+  let start=if module_of(site)==0 then 0 else find_byte(key,0,58)+1
+  let name=key[start..key.len]
+  let origin=focus_key(FileId(use_target(site)),name)
+  let ty=map_get(types,origin)
+  let fn_id=map_get(functions,origin)
+  if ty!=0 && module_of(ty)==use_target(site) {
+   map_put(types,key,ty)
+   if module_of(site)==0 && is_kind(ty,KTags) { focus_cases(cases,NodeId(ty)) }
+  }
+  if fn_id!=0 && module_of(fn_id)==use_target(site) { map_put(functions,key,fn_id) }
+ }
+ FocusIndex(functions,types,imports,cases,tokens,fields,ambiguous)
+}
+
+// A reference to a generic parameter belongs to its own definition. Built-in
+// Result and Vec heads are not ordinary type declarations.
+fn focus_type_ref(in self:Compiler,index:FocusIndex,uses:FocusUses,owner ref:NodeId)->Unit = {
+ if is_kind(ref.raw,KTypeApply) then {
+  let head=spelling(ref.raw,0)
+  for i in (if head=="Result" || head=="Vec" then 1 else 0)..arity(ref.raw) {
+   focus_type_ref(index,uses,owner,child_at(ref,ChildIndex(i)))
+  }
+ } else {
+  let name=original(ref.raw)
+  if formal(owner.raw,name)==0 {
+   let key=focus_key(FileId(module_of(owner.raw)),name)
+   let d=map_get(index.types,key)
+   if d!=0 { map_put(uses.types,key,d) }
+  }
+ }
+}
+
+fn focus_interface(in self:Compiler,index:FocusIndex,uses:FocusUses,d:NodeId)->Unit = {
+ if focus_has_contract(d) { map_put(uses.flags,"complete",1) }
+ for i in 1..arity(d.raw) {
+  let item=child_at(d,ChildIndex(i))
+  let k=node_kind(item.raw)
+  if k==KParams || k==KGenerics then {
+   for j in 0..arity(item.raw) {
+    let group=child_at(item,ChildIndex(j))
+    let start=if k==KParams then arity(group.raw)-1 else 1
+    for pos in start..arity(group.raw) {
+     focus_type_ref(index,uses,d,child_at(group,ChildIndex(pos)))
+    }
+   }
+  } else if k==KVariant || k==KFieldDecl || k==KCallbackArgs then {
+   for j in (if k==KCallbackArgs then 0 else 1)..arity(item.raw) {
+    focus_type_ref(index,uses,d,child_at(item,ChildIndex(j)))
+   }
+  } else if k==KTypeApply || k==KName { focus_type_ref(index,uses,d,item) }
+ }
+}
+
+// Align parameters from the right so omitted self has the same meaning
+// here as in check_call. Callback providers count as direct references.
+fn focus_callback(in self:Compiler,index:FocusIndex,d group:NodeId)->Bool = {
+ let ref=child(group.raw,arity(group.raw)-1)
+ let applied=is_kind(ref,KTypeApply)
+ let name=if applied then spelling(ref,0) else original(ref)
+ let ty=focus_type(index,FileId(module_of(d.raw)),name)
+ ty.raw!=0 && is_kind(ty.raw,KCallback) && formal(d.raw,name)==0 &&
+  !(applied && (name=="Vec" || name=="Result"))
+}
+
+fn focus_provider(in self:Compiler,uses:FocusUses,bound:WordMap,arg:usize)->Unit =
+ if is_kind(arg,KVariable) && map_get(bound,spelling(arg,0))==0 {
+  map_put(uses.calls,spelling(arg,0),1)
+ }
+
+fn focus_call(in self:Compiler,index:FocusIndex,uses:FocusUses,scope:FocusScope,call:NodeId)->Unit = {
+ let target=child_at(call,ChildIndex(0))
+ let applied=is_kind(target.raw,KTypeApply)
+ if applied {
+  for i in 1..arity(target.raw) {
+   focus_type_ref(index,uses,scope.fn_id,child_at(target,ChildIndex(i)))
+  }
+ }
+ let callee=if applied then spelling(target.raw,0) else original(target.raw)
+ let d=focus_function(index,callee)
+ let result=!compiler_mode() && result_case(callee) && d.raw==0 &&
+  !map_has(index.cases,callee) && !map_has(index.imports,callee) && !map_has(index.types,callee)
+ if !result && !map_has(scope.callbacks,callee) {
+  map_put(uses.calls,callee,1)
+  let count=arity(call.raw)
+  if parallel_fold(callee) && !compiler_mode() && !core_mode() then {
+   let two=callee=="walk_files" || callee=="probe_files"
+   let n=if callee=="walk_files" then 9 else if callee=="sum_files_limited" ||
+    callee=="sum_files_joined" || callee=="probe_files" then 7 else 6
+   if count==n {
+    focus_provider(uses,scope.bound,child(call.raw,count-1))
+    if two { focus_provider(uses,scope.bound,child(call.raw,count-2)) }
+   }
+  } else if d.raw!=0 {
+   let params=child(d.raw,if generic(d.raw) then 2 else 1)
+   let mut pos=count
+   for step in 0..arity(params) {
+    let group=child(params,arity(params)-1-step)
+    let callback=focus_callback(index,d,NodeId(group))
+    for i in 1..arity(group) {
+     if pos>1 {
+      pos=pos-1
+      if callback { focus_provider(uses,scope.bound,child(call.raw,pos)) }
+     }
+    }
+   }
+  }
+ }
+}
+
+type FocusScope = {fn_id:NodeId,bound:WordMap,bindings:Words,callbacks:WordMap,contexts:WordMap}
+
+fn focus_bind(in self:Compiler,scope:FocusScope,id:usize)->Unit = {
+ word_push(scope.bindings,id)
+ map_add(scope.bound,original(id),1)
+}
+
+// Match labels are type dependencies. Locals shadow bare constructors after
+// initialization, loop variables after both bounds and payloads in one arm.
+fn focus_walk(in self:Compiler,index:FocusIndex,uses:FocusUses,scope:FocusScope,n:NodeId)->Unit = {
+ let id=n.raw
+ let k=node_kind(id)
+ if k==KCall then focus_call(index,uses,scope,n)
+ else if typed_binding(k) then focus_type_ref(index,uses,scope.fn_id,child_at(n,ChildIndex(1)))
+ else if k==KMatch then map_put(uses.flags,"complete",1)
+ else if k==KArm then {
+  let pattern=child(id,0)
+  for i in 0..label_count(pattern) {
+   let ty=map_get(index.cases,original(arm_label(pattern,i)))
+   if ty!=0 { map_put(uses.types,spelling(ty,0),ty) }
+  }
+ } else if k==KVariable then {
+  let name=spelling(id,0)
+  if map_has(index.cases,name) && map_get(scope.bound,name)==0 { map_put(uses.calls,name,1) }
+ } else if k==KField || k==KLength || k==KProject || k==KBorrowMut {
+  for i in 1..arity(id) { map_put(uses.members,spelling(id,i),1) }
+  if k==KField && map_has(scope.contexts,spelling(id,0)) && map_has(index.fields,spelling(id,1)) {
+   map_put(uses.fields,spelling(id,1),map_get(index.fields,spelling(id,1)))
+  }
+ }
+ let base=word_len(scope.bindings)
+ for i in 0..arity(id) {
+  let item=child_at(n,ChildIndex(i))
+  let kind=node_kind(item.raw)
+  if kind!=KName { focus_walk(index,uses,scope,item) }
+  if is_binding(kind) then {
+   focus_bind(scope,child(item.raw,0))
+   if (kind==KBind || kind==KTypedBind) && named_call(initializer(item.raw),"baseline") {
+    map_put(scope.contexts,spelling(item.raw,0),1)
+   }
+  } else if k==KRangeLoop && i==2 then focus_bind(scope,child(id,0))
+  else if k==KArm && i>0 && i+1<arity(id) { focus_bind(scope,item.raw) }
+ }
+ while word_len(scope.bindings)>base decreases word_len(scope.bindings) {
+  let name=original(word_pop(scope.bindings))
+  map_put(scope.bound,name,map_get(scope.bound,name)-1)
+ }
+}
+
+fn focus_references(in self:Compiler,index:FocusIndex,uses:FocusUses,d:NodeId)->Unit = {
+ let scope=FocusScope(d,word_map(),words(0),word_map(),word_map())
+ let pos=if generic(d.raw) then 2 else 1
+ let params=child(d.raw,pos)
+ for i in 0..arity(params) {
+  let group=child(params,i)
+  let callback=focus_callback(index,d,NodeId(group))
+  let t=spelling(group,arity(group)-1)
+  let context=(is_kind(group,KShared) || is_kind(group,KExclusive)) && (t=="Parser" || t=="Compiler")
+  for j in 0..arity(group)-1 {
+   let name=spelling(group,j)
+   focus_bind(scope,child(group,j))
+   if callback { map_put(scope.callbacks,name,1) }
+   if context { map_put(scope.contexts,name,1) }
+  }
+ }
+ for i in pos+1..arity(d.raw) { focus_walk(index,uses,scope,child_at(d,ChildIndex(i))) }
+}

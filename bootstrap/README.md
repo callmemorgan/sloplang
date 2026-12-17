@@ -31,7 +31,8 @@ Run `make compiler-share` after `make check`. The [Slop counter](../tools/compil
 | [`35d22dd`](https://github.com/callmemorgan/sloplang/commit/35d22dde10db28ebc61fc0d0b460c46524613e31) | 3,334 | 1,364 | 71.0% |
 | [`5ceb5c2`](https://github.com/callmemorgan/sloplang/commit/5ceb5c27846392772ae8441de8e1a416bf1d908e) | 4,694 | 155 | 96.8% |
 | [`a5b7ab2`](https://github.com/callmemorgan/sloplang/commit/a5b7ab2d397eb6dfd39bdf402ac180b00188bddf) | 5,509 | 155 | 97.3% |
-| Guards, grouped arms and equality | 5,598 | 155 | 97.3% |
+| [`10ca631`](https://github.com/callmemorgan/sloplang/commit/10ca6311f9a7b249204a98690086dc2895c81cf2) | 5,598 | 155 | 97.3% |
+| Native Focus | 7,078 | 155 | 97.9% |
 
 The current build uses 3,705 lines of shared handwritten runtime headers on this Linux machine. The generated `core.h` accounts for 178 more lines. Both appear separately. The count includes entire shared headers, even helpers the compiler never calls. Headers used only by ordinary programs also stay outside the compiler count. Tests, development tools, the generated snapshot and the [archived C implementation](legacy/) sit outside the core. A [cold build](test_c_bootstrap.py) works with the archive absent. The [measurement test](test_host.py) checks the dependency lists and counts independently.
 
@@ -41,11 +42,11 @@ Slop now runs its own [token cursor](../compiler/host_parser.slop), [builds synt
 
 The [tree](../compiler/host_tree.slop) converts the parser's 75 event names to [`NodeKind`](../compiler/node_kinds.slop). Expression checking and emission use exhaustive matches. [`Type`](../compiler/types.slop) distinguishes integer widths, ordinary declarations, concrete generic instances and access modes. `NodeFact` keeps numeric annotations, expression types and constructor roles separate. Stable keys still identify module-qualified names and specializations.
 
-Each request owns typed tables in [`CompilerState`](../compiler/host_state.slop). The `locals:Vec[Binding]` table grows with scopes. Separate `WordMap` indexes track function, type and signature names. Only a writable compiler or parser context can update a vector table. The [compiler](../compiler/state.slop) generates cleanup code from the field declarations. Read-only contexts allow direct queries on the output buffer and name indexes without exposing writable handles. Those permissions stay private to the compiler. Ordinary records use [field loans and ownership](#storage-and-borrowing).
+Each request owns typed tables in [`CompilerState`](../compiler/host_state.slop). Syntax nodes carry a `Span` with a file ID and two source byte offsets. `ChildOffset` indexes the shared list of children and `ChildIndex` selects one child of a node. `OutputOffset` refers to bytes in the emitted C. The `locals:Vec[Binding]` table grows with scopes. Separate `WordMap` indexes track function, type and signature names. Only a writable compiler or parser context can update a vector table. The [compiler](../compiler/state.slop) generates cleanup code from the field declarations. Read-only contexts allow direct queries on the output buffer and name indexes without exposing writable handles. Those permissions stay private to the compiler. Ordinary records use [field loans and ownership](#storage-and-borrowing).
 
 The [prelude](../compiler/compile.slop) registers each ordinary built-in signature with its effects, worker restrictions and target support. The [effects pass](../compiler/effects.slop) reads the registered mask. Unknown names start with every effect. All 145 ordinary built-ins matched the prior compiler in checks of signatures, generated C, effect diagnostics and WASI availability.
 
-Run `python3 -m tools.focus find_local` to see the signature, binding type and fields used by that function. To compare two trusted builds of the same language and emitter, run `python3 -m benchmarks.host_parity --reference /path/to/reference/slopc --compiler build/slopc`. The [comparison](../benchmarks/host_parity.py) checks ordinary C output, trees, diagnostics and edit sessions, allowing the compiler's own generated C to change.
+Run `./slop focus find_local` to see the signature, binding type and fields used by that function. To compare two trusted builds of the same language and emitter, run `python3 -m benchmarks.host_parity --reference /path/to/reference/slopc --compiler build/slopc`. The [comparison](../benchmarks/host_parity.py) checks ordinary C output, trees, diagnostics and edit sessions, allowing the compiler's own generated C to change.
 
 The first successful request in a session becomes its read-only baseline. Invalid edits discard their temporary state and leave the baseline untouched. Handwritten C still supplies [the entry point and request recovery](compile_driver.c), [low-level file and byte operations and floating-point conversion](host.h). You still need the shared C runtime and a C11 compiler.
 
@@ -55,7 +56,7 @@ The first successful request in a session becomes its read-only baseline. Invali
 
 ```sh
 build/slopc --core < std/core.slop | cmp - bootstrap/core.h
-python3 -m tools.focus parse_num --file std/core.slop
+./slop focus parse_num --file std/core.slop
 ```
 
 `make verify-seed` checks both generated files. See [snapshot regeneration](snapshot/README.md) before updating them. [`std/tree.slop`](../std/tree.slop) is a regular importable module. It gives `grep`, `fd` and `du` typed traversal options, ignore policies and file kinds. POSIX operations, allocation, regex engines and parallel traversal still use C.
@@ -189,17 +190,27 @@ In `--compiler` mode, [function lookup](../compiler/locations.slop) uses `Option
 
 A [test with 97 generic declarations](test_compiler.py) forces the table to grow. In a session with one rejected edit between two valid inputs, the compiler returned identical C before and after the error. Sessions with one or 64 rejected edits reached the same peak of 23 live vectors. The longer run recorded 727 vector allocations and 727 releases.
 
+## Native Focus
+
+[Focus](../tools/focus.md) reads live files in the [Slop driver](../compiler/host_focus_driver.slop). The launcher supplies the repository root for compiler queries. Use `build/slopc --focus NAME` for a program on stdin, `--file PATH [--root DIR]` for modules or `--compiler` for trusted combined compiler source on stdin. When stdin supplies the source it cannot also supply a patch.
+
+For a [body edit](../compiler/host_focus_edit.slop), the driver reparses the candidate, checks its declaration boundaries and reuses only the original import links. The whole unit goes through the same checker and C emitter as an ordinary build. [Type queries](../compiler/host_focus_facts.slop) read the resulting annotations. [Match queries](../compiler/host_focus_matches.slop) take a separate diagnostic path. They collect missing cases for one resolved type and never call the C emitter.
+
+[Native revision keys](../compiler/host_focus_revision.slop) include the running executable. On Linux the compiler reads `/proc/self/exe`. If that is unavailable, the launcher supplies `SLOP_FOCUS_EXE`. Revisions also cover the mode, target, name, source root, source contents, paths and import edges. A compact view shares the same key as the full view.
+
 ## Compiler edit sessions
 
-`build/slopc --tree` parses stdin and emits each child before its parent, without type checking. Discard the stream if parsing fails. `--spans` returns declaration boundaries that [Focus](../tools/focus.py) uses to isolate body edits. `--index` reports function spans, C byte intervals and effective service labels, which are `null` in compiler mode. Each emitted generic function repeats the template’s original source span with a distinct C interval and a readable `specialization`. Unused generic functions have no row. JSON errors can show a bounded `via` path through calls, including type arguments.
+`build/slopc --tree` parses stdin and emits each child before its parent, without type checking. Discard the stream if parsing fails. `--spans` returns declaration boundaries that [Python Focus](../tools/focus.py) uses to isolate body edits. `--index` reports function spans, C byte intervals and effective service labels, which are `null` in compiler mode. Each emitted generic function repeats the template’s original source span with a distinct C interval and a readable `specialization`. Unused generic functions have no row. JSON errors can show a bounded `via` path through calls, including type arguments.
 
 [Impact](../tools/impact.py) traces syntactic dependencies and can replay an identical successful edit. [Recheck](../tools/recheck.py) tests new edits against a fixed source snapshot.
 
 - `python3 -m tools.recheck --benchmark` tries a new inert branch in every compiler function and compares each result against a clean process. Session startup is excluded from edit medians.
 - Add `--file apps/sgrep.slop --root .` to edit functions in an ordinary entry file and recheck its imports.
-- `python3 -m tools.recheck --json` reads one JSON request per line. Include `name`, `revision` from Focus and either `body` or `replace` as `[old,new]`. Edits are independent. The first valid snapshot stays fixed for that process.
+- `python3 -m tools.recheck --json` reads one JSON request per line. Include `name`, `revision` from `python3 -m tools.focus NAME --json` and either `body` or `replace` as `[old,new]`. Edits are independent. The first valid snapshot stays fixed for that process.
 
-On this build, all 496 compiler edits and 52 app entry edits matched clean C output byte for byte. A reused function still requests the comparison helpers it needs. Only the [historical intermediate compiler](legacy/) disables body reuse because its archived cache lacks those requests.
+With native Focus, all 595 compiler edits and 52 app entry edits matched fresh builds. Each independent compiler edit rechecked one function and reused 594. This test uses the session protocol. Each standalone `./slop focus` invocation starts fresh.
+
+At [`10ca631`](https://github.com/callmemorgan/sloplang/commit/10ca6311f9a7b249204a98690086dc2895c81cf2), all 496 compiler edits and 52 app entry edits matched clean C output byte for byte. A reused function still requests the comparison helpers it needs. Only the [historical intermediate compiler](legacy/) disables body reuse because its archived cache lacks those requests.
 
 On the typed build, [488 independent compiler edits and 52 app entry edits](../benchmarks/README.md#after-the-compiler-adopted-typed-syntax-and-types) matched clean builds byte for byte. Each compiler edit reused 487 functions.
 

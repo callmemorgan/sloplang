@@ -48,7 +48,22 @@ def control_tests(cases, target):
                 yield test
 
 
-def replay(encoders, behavior=False):
+def native_patch(program, name, mode, broken, expected_context, replacement):
+    """Send the actual broken unit to Slop and bind the repair to its native revision."""
+    end = program.function(name).end
+    start = end - len(program.body(name).encode())
+    source = program.data[:start] + broken.encode() + program.data[end:]
+    query = ("--compiler", "--focus", name)
+    flags = ("--compact",) if mode == "compact" else ()
+    view = json.loads(native(program.compiler, source, *query, *flags))
+    if view.get("context") != expected_context or not view.get("revision"):
+        raise ValueError(f"{name} {mode} native context differs from the recorded prompt")
+    # Stdin carries the compiler source, so pass the two decoded strings as arguments.
+    return native(program.compiler, source, *query, "--against", view["revision"],
+                  "--replace", *replacement, "--emit-c")
+
+
+def replay(encoders, behavior=False, *, native_focus=False):
     cases = json.loads(Path(__file__).with_suffix(".json").read_bytes())
     tests = [test for task in cases for test in task["tests"]]
     program = Program.load()
@@ -65,15 +80,21 @@ def replay(encoders, behavior=False):
         for mode in ("full", "compact"):
             saved = task[mode]
             text = program.context(name, compact=mode == "compact")
-            prompt = PROMPT.format(name=name, reason=task["task"], instruction=PATCH,
-                                   context=replace_once(text, [original, broken]))
+            context = replace_once(text, [original, broken])
+            prompt = PROMPT.format(name=name, reason=task["task"], instruction=PATCH, context=context)
             # Check the exact prompt originally sent, including all visible
             # declarations, line endings, and the inserted fault.
             if sha256(prompt.encode()).hexdigest() != saved["prompt_sha256"]:
                 raise ValueError(f"{name} {mode} prompt changed. Use the matching pilot revision.")
             answer = saved["answer"]
-            body = replace_once(broken, json.loads(answer))
+            replacement = json.loads(answer)
+            body = replace_once(broken, replacement)
             c = program.check(name, body, program.revision(name))
+            if native_focus:
+                checked = native_patch(program, name, mode, broken, context, replacement)
+                if checked != c:
+                    raise ValueError(f"{name} {mode} native edit changed the generated C")
+                c = checked
             digest = sha256(c).digest()
             if behavior and digest not in verified:
                 verify(program, c, tests)
@@ -90,17 +111,23 @@ if __name__ == "__main__":
     tokenizer_options(parser)
     parser.add_argument("--json", action="store_true", help="include input and answer counts for each repair")
     parser.add_argument("--behavior", action="store_true", help="compile and run trusted answers without a sandbox")
+    parser.add_argument("--native-focus", action="store_true",
+                        help="also replay each recorded context and patch through native Focus")
     args = parser.parse_args()
     try:
         encoders = counters(args.extended, unigram=args.unigram)
-        report = replay(encoders, args.behavior)
+        report = replay(encoders, args.behavior, native_focus=args.native_focus)
     except (Failure, OSError, ProcessLimit, ValueError) as error:
         parser.error(str(error))
     if args.json:
+        if args.native_focus:
+            report["native_focus_matches"] = len(report["rows"])
         print(json.dumps(report, indent=2))
     else:
         rows = report["rows"]
         print(f"{len(rows)} saved answers compiled, {sum(r['identical_c'] for r in rows)} reproduced identical C")
+        if args.native_focus:
+            print(f"Native Focus matched all {len(rows)} recorded contexts and repaired C outputs.")
         if args.behavior:
             print(f"Reproduced {report['bugs_reproduced']} original bugs.")
             print(f"Each repair passed {report['tests_per_patch']} tests across "

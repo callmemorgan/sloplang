@@ -123,7 +123,7 @@ fn lookup(in self:Compiler,file:usize,name:Bytes,types:Bool)->usize = {
  let mut decl=0
  while link>0 decreases link {
   let symbol=self.symbols[link-1]
-  if symbol.types==types && symbol.name==name { decl=symbol.decl }
+  if symbol.types==types && symbol.name==name { decl=symbol.decl.raw }
   link=symbol.previous
  }
  decl
@@ -132,7 +132,7 @@ fn lookup(in self:Compiler,file:usize,name:Bytes,types:Bool)->usize = {
 fn add_binding(mut self:Compiler,file:usize,name:Bytes,types:Bool,decl:usize)->Unit = {
  ensure(file<self.modules.len,"module index out of range")
  let previous=self.modules[file].bindings
- self.symbols.push(Symbol(name,types,decl,previous))
+ self.symbols.push(Symbol(name,types,NodeId(decl),previous))
  self.modules[file].bindings=self.symbols.len
 }
 

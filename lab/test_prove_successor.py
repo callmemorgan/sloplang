@@ -124,7 +124,7 @@ fn proof_next(mut self:Compiler)->Unit = {
   self.last_end=i
   print_num(i+1)
   print_num(1+self.last_end)
-  print_num(self.stack[i]+1)
+  print_num(self.stack[i].raw+1)
  }
 }
 """

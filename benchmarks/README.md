@@ -4,13 +4,34 @@ For the separate comparison of five command-line tools, see [Blood coverage and 
 
 The [independent Python compiler](python/slopc.py) is frozen at `f9d9ee0` for the shared subset. The native compiler has since added `Vec[T]` and moved its [compiler tables](../compiler/host_state.slop) into Slop. [The convergence test](test_baseline.py) uses Python to compile the compatible sources, then checks that this intermediate Slop compiler emits the same C for the full source as the native build. Whole-source counts exclude the [generated C snapshot](../bootstrap/snapshot/) and the historical v4 bridge.
 
+## Native Focus
+
+**Compiler size.** Moving [Focus](../tools/focus.md) into the compiler and adding more typed IDs grew the compiler source from 65,614 to 82,655 tokens on `o200k_base` since [`10ca631`](https://github.com/callmemorgan/sloplang/commit/10ca6311f9a7b249204a98690086dc2895c81cf2). The nine new Focus and revision files account for 15,211 of the 17,041 additional tokens. The earlier total excluded the separate Python editor. Shared runtime counts are unchanged. The [compiler core](../bootstrap/README.md#measuring-the-compiler-core) now has 7,078 Slop lines and 155 compiler-specific C lines. The shared runtime is counted separately.
+
+**Syntax only.** Expanding braced guards, grouped match arms and direct comparisons against known constructors in the same compiler source raised the count from 82,613 to 85,944 tokens. This check counts the joined source as one input. The per-file total above can differ.
+
+**Editing costs.** Across 595 independent requests returning the original function body unchanged, `o200k_base` counted 1,307,544 tokens for whole-file input plus replies, 305,207 with Focus and 222,264 with compact Focus. Across six BPE and two Unigram tokenizers, compact mode used 24.1–29.6% fewer tokens than regular Focus and 82.7–83.4% fewer than the whole-file baseline. This control leaves out prompt instructions, diagnostics, retries and model calls. It cannot tell us which fixes work.
+
+**Verification.** Run `make check-focus` to compare five views across 595 compiler functions and 52 functions in the five app entry files. All 3,235 views matched Python Focus byte for byte. For each function, one valid edit and one invalid edit agreed with clean compiler runs on C output or the original diagnostic fields. A separate [incremental session check](../bootstrap/README.md#compiler-edit-sessions) matched fresh builds across the same 647 edits and reused 594 of 595 functions on each compiler edit. Matching C output confirms consistency while leaving compiler correctness unproved.
+
+**Saved repairs.** Run `python3 -m benchmarks.repair_pilot --native-focus` to feed the six broken compilers from the [pilot](#shorter-syntax-and-compact-focus) to native Focus. The tool checks each view against the saved prompt and replays each replacement against the native revision. All 12 contexts matched, and both versions of Focus generated identical C for each repair. Add `--behavior` only for trusted answers because it runs edited code without a sandbox. We reproduced all six original defects. Both distinct repaired builds passed all 15 behavior checks, including two answers that differed from the reference on overlapping mutable fields.
+
+After [installing the optional tokenizers](#how-to-reproduce), run these commands for the native Focus measurements.
+
+```sh
+make check-focus
+python3 -m benchmarks.tokens --against 10ca631 --extended --unigram
+python3 -m benchmarks.features --compiler-syntax --check --extended --unigram
+python3 -m benchmarks.edits --check --extended --unigram
+```
+
 ## Shorter syntax and compact Focus
 
 **Six bugs, twelve first attempts.** An independent author chose six compiler bugs without seeing token counts. We checked that each broken compiler built and failed its own tests. Twelve fresh Codex agents each saw one repair prompt and returned a single text replacement. Each bug got one attempt with full Focus and one with compact Focus. Only three prompts changed size.
 
 All twelve repairs passed the same 15 behavior checks. Ten reproduced the original C exactly. The other two fixed the same field overlap bug with equivalent behavior on the tested inputs. Counting just the actual task prompts and replies, the total fell from 3,860 to 2,971 tokens on `o200k_base`, a **23% reduction**. Savings ranged from 20.6% to 26.7% across eight tokenizers. This small pilot leaves out agent setup, tools, reasoning, transport and billing. It cannot predict general model accuracy.
 
-The [pilot replay](repair_pilot.py) reconstructs each prompt and checks its hash before applying the [saved answer](repair_pilot.json). Run it from the same source revision. No model calls are needed. With `--behavior`, the replay also rebuilds all six faulty compilers, checks each one against its recorded failures and other tests, and verifies each distinct repaired compiler once. Only use this flag on trusted inputs, since it builds and runs native code locally without a security sandbox.
+At [`10ca631`](https://github.com/callmemorgan/sloplang/commit/10ca6311f9a7b249204a98690086dc2895c81cf2), the [pilot replay](repair_pilot.py) reconstructs each prompt and checks its hash before applying the [saved answer](repair_pilot.json). Run it from the same source revision. No model calls are needed. With `--behavior`, the replay also rebuilds all six faulty compilers, checks each one against its recorded failures and other tests, and verifies each distinct repaired compiler once. Only use this flag on trusted inputs, since it builds and runs native code locally without a security sandbox.
 
 ```sh
 python3 -m benchmarks.repair_pilot --behavior --extended --unigram
@@ -20,7 +41,7 @@ python3 -m benchmarks.repair_pilot --behavior --extended --unigram
 
 | Measure | Before | After | Reduction |
 | --- | ---: | ---: | ---: |
-| Whole Slop compiler, [`a5b7ab2`](https://github.com/callmemorgan/sloplang/commit/a5b7ab2d397eb6dfd39bdf402ac180b00188bddf) to this version | 67,908 | 65,614 | 3.4–4.5% |
+| Whole Slop compiler, [`a5b7ab2`](https://github.com/callmemorgan/sloplang/commit/a5b7ab2d397eb6dfd39bdf402ac180b00188bddf) to [`10ca631`](https://github.com/callmemorgan/sloplang/commit/10ca6311f9a7b249204a98690086dc2895c81cf2) | 67,908 | 65,614 | 3.4–4.5% |
 | All five apps, same revisions | 166,376 | 160,311 | 2.8–4.1% |
 | Braced guards, six standalone programs | 1,369 | 1,323 | 2.6–3.9% |
 | Three syntax changes, one compiler unit | 68,291 | 65,580 | 4.0–5.2% |

@@ -74,7 +74,11 @@ def host_functions(compiler, data):
     if records.get("Binding") != ("record", "Binding", ("field_decl", "name", "Bytes"),
                                   ("field_decl", "ty", "Type"), ("field_decl", "writable", "Bool")):
         raise ValueError("review local binding layout")
-    for field, item in (("locals", "Binding"), ("nodes", "SyntaxNode")):
+    for ty_name in ("NodeId", "ChildOffset"):
+        if records.get(ty_name) != ("record", ty_name, ("field_decl", "raw", "usize")):
+            raise ValueError("review compiler tree index types")
+    for field, item in (("locals", "Binding"), ("nodes", "SyntaxNode"),
+                        ("stack", "NodeId"), ("children", "NodeId")):
         if ("field_decl", field, ("type_apply", "Vec", item)) not in records.get("CompilerState", ()):
             raise ValueError(f"review compiler {field} table")
 
@@ -136,12 +140,13 @@ def host_functions(compiler, data):
     # The third child of a conditional exists only when count is three.
     # Check the stored child interval on both fresh and cloned nodes.
     children, start = ("field", "self", "children"), scan.var("start")
-    first_at = syntax.index(("field_decl", "first", "usize"))
+    first_at = syntax.index(("field_decl", "first", "ChildOffset"))
     count_at = syntax.index(("field_decl", "count", "usize"))
-    intervals = {"append_node": (scan.var("first"), count),
-                 "clone_tree": (start, ("sub", ("project", children, "len"), start))}
+    intervals = {"append_node": (("call", "ChildOffset", scan.var("first")), count),
+                 "clone_tree": (("call", "ChildOffset", start), ("sub", ("project", children, "len"), start))}
     size = ("project", slot, "count")
-    child = ("slot_index", children, ("add", ("project", slot, "first"), i))
+    first = ("project", ("project", slot, "first"), "raw")
+    child = ("project", ("slot_index", children, ("add", first, i)), "raw")
     if (any((call[first_at], call[count_at]) != intervals[name] for name, call in constructors)
             or functions["arity"][-1] != ("block", checked, size)
             or functions["child"][-1] != (
@@ -155,11 +160,8 @@ def host_functions(compiler, data):
             or functions["note_number"][-1] != ("call", "set_fact", n, ("call", "NumberFact", scan.var("value")))
             or functions["annotate"][-1] != ("call", "set_fact", ID, ("call", "HasType", scan.var("t")))):
         raise ValueError("review numeric marker storage")
-    # Apart from note_number, only the --spans position for a public
-    # declaration can construct a numeric fact. No direct kind updates.
-    public = ("project", ("slot_index", ("field", "self", "nodes"), ID), "fact")
-    span = ("store", public, ("call", "NumberFact", scan.var("start")))
-    guarded = ("branch", ("project", ("field", "self", "config"), "spans"), ("block", span))
+    # Public declaration offsets now live outside the fact slot. Only
+    # note_number may construct a numeric fact. No direct kind updates.
     stores = []
     roles = {scan.var(role) for role in ("ResultCall", "EmptyConstructor", "GenericCase", "VectorCall", "OwningRecord")}
     for name, fn in functions.items():
@@ -174,13 +176,9 @@ def host_functions(compiler, data):
                         raise ValueError("review syntax child interval write")
                 case ("call", "set_fact", _, value) if name not in ("annotate", "note_number") and value not in roles:
                     raise ValueError("review direct numeric marker write")
-    match functions["append_node"][-1]:
-        case ("block", _, ("branch", _, ("block", _, _, _, mark), _)) if (
-                mark == guarded and sorted(stores) == [("append_node", span), ("set_fact", ("store", fact, scan.var("fact")))]
-                and sum(scan.call_count(fn, "NumberFact") for fn in functions.values()) == 2):
-            pass
-        case _:
-            raise ValueError("review direct numeric marker or syntax kind writes")
+    if (stores != [("set_fact", ("store", fact, scan.var("fact")))]
+            or sum(scan.call_count(fn, "NumberFact") for fn in functions.values()) != 1):
+        raise ValueError("review direct numeric marker or syntax kind writes")
     return functions
 
 

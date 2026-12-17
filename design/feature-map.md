@@ -21,7 +21,7 @@ A thin command-line tool and an editor should ask the **same compiler** these qu
 1. **Start with existing tools.** Focus now lists direct callers in the selected file and shows relevant public types and signatures from imports. Add a way to list the syntax supported by the installed compiler and small runnable examples tied to real tests. A model should be able to find out whether a construct can run, only parses or belongs to the proof lab.
 2. **Make ordinary edits predictable.** Preserve comments and file positions. A formatter should produce the same output on a second pass. Renaming a local must leave unrelated names and strings untouched. Offer a diff before writing.
 3. **Share a checked representation.** Resolve names, types, implicit arguments and effects once. Give each use a source location. Let the emitter, proof exporter and editor consume that decision. A syntax-only view should label unresolved references.
-4. **Port Focus a piece at a time.** Start with read-only queries over immutable inputs. Compare against the [Python tool](../tools/focus.py) on every compiler function. Then port replacement validation. Retain tests for changed dependencies, repeated text, stale revisions and edits that escape the requested scope.
+4. **Keep [native Focus](../tools/focus.md) in step with the compiler.** `make check-focus` compares read-only views against the [Python tool](../tools/focus.py) on every compiler function. It also compares valid and invalid edits with clean compiles. The [native tests](../tools/test_native_focus.py) cover stale revisions, repeated text, changed dependencies and edits that escape the requested scope.
 
 ## Core language and standard library
 
@@ -50,7 +50,7 @@ A thin command-line tool and an editor should ask the **same compiler** these qu
 
 ### Three projects that test the design
 
-**A symbol table in Slop.** The [local bindings](../compiler/host_symbols.slop) now use a vector of names, types and mutability flags. The next step is to use typed IDs in more places and let the native compiler answer Focus queries.
+**A symbol table in Slop.** The [local bindings](../compiler/host_symbols.slop) now use a vector of names, types and mutability flags. The [syntax tree](../compiler/host_state.slop) also uses typed IDs, child-list offsets and file spans. Native Focus reads these tables directly.
 
 **A safe transfer.** Make [`transfer`](../examples/transfer.slop) callable from an ordinary program. Reject two writes to the same balance. For disjoint balances, show the total is preserved on success and an insufficient balance cannot silently wrap. Keep a clear boundary between proving a precondition at the call and checking untrusted inputs at runtime.
 

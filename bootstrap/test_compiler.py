@@ -699,6 +699,15 @@ int main(int argc, char **argv) {
                 shutil.copy(path, work / "bootstrap")
         return work
 
+    @staticmethod
+    def rebuild_tree(work, compiler):
+        # Like the cold-start tests, compare C across temporary stages without
+        # optimizing every copy. The reference compiler and make check use -O2.
+        env = os.environ.copy()
+        env.setdefault("CFLAGS", "-O0")
+        return subprocess.run(["make", "selfhost", "PYTHON=/not-installed", f"SLOPC={compiler}"],
+                              cwd=work, env=env, capture_output=True, timeout=90, check=False)
+
     @unittest.skipUnless(shutil.which("patch"), "patch is needed to recover the previous compiler source")
     def test_native_upgrade_from_previous_compiler(self):
         # Reconstruct the published d2a9950 compiler from the frozen bridge
@@ -725,15 +734,11 @@ int main(int argc, char **argv) {
         # The first unsupported token is now the scanner's public export.
         self.assertIn(b"fn or type", rejected.stderr)
 
-        def rebuild():
-            return subprocess.run(["make", "selfhost", "PYTHON=/not-installed", "SLOPC=build/slopc"],
-                                  cwd=work, capture_output=True, timeout=90)
-
         before = installed.read_bytes()
         snapshot = work / "bootstrap/snapshot/slopc.c"
         original = snapshot.read_bytes()
         snapshot.write_bytes(original + b"// damaged\n")
-        damaged = rebuild()
+        damaged = self.rebuild_tree(work, "build/slopc")
         self.assertNotEqual(damaged.returncode, 0)
         self.assertIn(b"checksum mismatch", damaged.stderr)
         self.assertFalse((build / "seed").exists())
@@ -741,7 +746,7 @@ int main(int argc, char **argv) {
         snapshot.write_bytes(original)
         # An interrupted earlier installation can leave a non-executable file.
         (build / "slopc.tmp").touch(mode=0o644)
-        upgraded = rebuild()
+        upgraded = self.rebuild_tree(work, "build/slopc")
         self.assertEqual(upgraded.returncode, 0, upgraded.stderr)
         self.assertTrue(os.access(installed, os.X_OK))
         self.assertTrue((build / "seed").is_file())
@@ -752,7 +757,7 @@ int main(int argc, char **argv) {
         before = installed.read_bytes()
         with (work / "compiler/check.slop").open("a") as out:
             out.write("\ntype CallForm = Duplicate\n")
-        failed = rebuild()
+        failed = self.rebuild_tree(work, "build/slopc")
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn(b"duplicate type", failed.stderr)
         self.assertNotIn(b"Upgrading", failed.stdout)
@@ -765,8 +770,8 @@ int main(int argc, char **argv) {
         emitter = work / "compiler/emit.slop"
         marker = "/* changed Slop backend */"
         emitter.write_text(emitter.read_text().replace("#define SL_BYTES", marker + "#define SL_BYTES", 1))
-        subprocess.run(["make", "selfhost", f"SLOPC={self.slopc}", "PYTHON=/not-installed"],
-                       cwd=work, check=True, stdout=subprocess.PIPE, timeout=90)
+        rebuilt = self.rebuild_tree(work, self.slopc)
+        self.assertEqual(rebuilt.returncode, 0, rebuilt.stderr)
         build = work / "build"
         # The candidate contains the marker inside a string literal. Only
         # its output actually starts the macro definition with the marker.
@@ -794,8 +799,8 @@ int main(int argc, char **argv) {
         rejected = self.compile(previous_source([exe]), "--compiler", compiler=exe)
         self.assertEqual(rejected.returncode, 1)
         self.assertIn(b"unknown function", rejected.stderr)
-        subprocess.run(["make", "selfhost", f"SLOPC={exe}", "PYTHON=/not-installed"],
-                       cwd=work, check=True, timeout=90, stdout=subprocess.PIPE)
+        upgraded = self.rebuild_tree(work, exe)
+        self.assertEqual(upgraded.returncode, 0, upgraded.stderr)
         self.assertTrue((work / "build/seed").is_file())
         self.assertEqual((work / "build/stage3.c").read_bytes(), self.live_c)
 

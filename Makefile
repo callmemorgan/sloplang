@@ -14,7 +14,7 @@ SOURCES := $(FRONT) $(sort $(filter-out $(FRONT),$(wildcard compiler/*.slop)))
 # Refresh can put the staged runtime first on the include path.
 NATIVE = $(CC) -std=c11 $(1) $(CPPFLAGS) $(CFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - -lm -o
 
-.PHONY: all bootstrap selfhost check test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline outline prove-scan prove-decimal prove-tokenizer
+.PHONY: all bootstrap selfhost check check-focus test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline outline prove-scan prove-decimal prove-tokenizer
 .PHONY: apps check-apps blood-fetch blood-check blood-extra blood-benchmark blood-series blood-series-full blood-memory blood-options blood-validation blood-summary blood-confirmation
 .PHONY: prove-bounds prove-successor prove-range prove-vector prove-integers prove-format $(addprefix build/,$(APPS))
 .NOTPARALLEL:
@@ -219,7 +219,17 @@ check: all
 	printf 'byte deltas\n-255\n255\n' | cmp - build/deltas.out
 	printf 'fn add(a b:usize)->usize = a+b\n' | build/slop-outline > build/outline.out
 	printf 'add\t0\n' | cmp - build/outline.out
-	@echo 'All twelve examples and the outline tool passed.'
+	build/slopc --file examples/reply.slop --focus show --callers > build/callers.out
+	printf 'main\n' | cmp - build/callers.out
+	build/slopc --focus count --replace 'hits+1' '1+hits' --emit-c < examples/overlap.slop > build/focus.c
+	build/slopc --focus main --body 'print_num(42)' --emit-c < examples/hello.slop > build/focus-main.c
+	printf 'fn main()->Unit = print_num(42)\n' | build/slopc > build/clean-main.c
+	cmp build/focus-main.c build/clean-main.c
+	@echo 'All twelve examples, outline and native Focus passed.'
+
+# This opt-in comparison needs Python. The command itself is native.
+check-focus: ready
+	$(PYTHON) -m tools.check_focus --compiler "$(SLOPC)" --jobs 3
 
 # Honor the selected compiler and flags on each explicit build. Concurrent
 # builds must never expose a partial source, translation or executable.

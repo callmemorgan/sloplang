@@ -8,8 +8,17 @@ print_help() {
         'usage: slop build [--root DIR] [--json] FILE -o EXECUTABLE' \
         '       slop check [--root DIR] [--json] FILE' \
         '       slop run [--root DIR] [--json] FILE [-- PROGRAM-ARGS...]' \
+        '       slop focus NAME [--file FILE [--root DIR]] [--compact] [--json]' \
+        '                       [--callers | --with-callers] [--checked] [--at BYTE]' \
+        '       slop focus UNION --matches [--file FILE [--root DIR]] [--json]' \
+        '       slop focus NAME [--file FILE [--root DIR]] [--json] [--against REVISION]' \
+        '                       [--body EXPR | --replace OLD NEW | --patch | --range START END TEXT]' \
+        '                       [--emit-c]' \
         '       slop outline | grep | fd | du | jq | awk | wasm [arguments...]' \
         '' \
+        'Focus reads the live compiler sources by default. Edits are checked in memory.' \
+        'Pass --body - or --patch to read an expression or a JSON [old,new] pair from stdin.' \
+        'Use --json to get a revision. A byte range requires --against.' \
         'Check validates a program without linking or running it.' \
         "Imports start in the entry file's directory unless you set --root." \
         'Use --json for compiler diagnostics on stderr. Pass program arguments after --.'
@@ -25,6 +34,14 @@ fail() {
 
 case ${1-} in
     -h|--help) print_help; exit 0 ;;
+    focus)
+        shift
+        case ${1-} in -h|--help) print_help; exit 0 ;; ''|-*) usage ;; esac
+        compiler=${SLOPC:-$root/build/slopc}
+        command -v "$compiler" >/dev/null || fail "cannot find $compiler. Run make check or set SLOPC."
+        SLOP_FOCUS_EXE=$(command -v "$compiler")
+        export SLOP_FOCUS_EXE
+        exec "$compiler" --project "$root" --focus "$@" ;;
     wasm) shift; exec "${PYTHON:-python3}" "$root/tools/wasm.py" "$@" ;;
     outline) [ "$#" -eq 1 ] || usage
              app=slop-outline; target=check ;;
@@ -41,7 +58,7 @@ if [ -n "$app" ]; then
     exec "$root/build/$app" "$@"
 fi
 
-file= output= imports= json=
+file='' output='' imports='' json=''
 while [ "$#" -gt 0 ]; do
     case $1 in
         -h|--help) print_help; exit 0 ;;
@@ -80,7 +97,7 @@ fi
 
 compiler=${SLOPC:-$root/build/slopc}
 command -v "$compiler" >/dev/null || fail "cannot find $compiler. Run make check or set SLOPC."
-work= child=
+work='' child=''
 cleanup() {
     trap '' HUP INT TERM
     if [ -n "$child" ]; then

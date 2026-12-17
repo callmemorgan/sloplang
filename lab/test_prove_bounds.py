@@ -155,7 +155,7 @@ class RangeProof(unittest.TestCase):
             ("set_fact", "self.nodes[n].fact=fact", "self.nodes[0].fact=fact", "numeric marker storage"),
             ("inferred_type", "HasType(t) => t", "HasType(t) => TUsize", "numeric marker storage"),
             ("number_of", "NoFact => 0", "NoFact => 1", "numeric marker storage"),
-            ("append_node", "if self.config.spans", "if true", "direct numeric marker"),
+            ("append_node", ".outer=ByteOffset(start)", ".fact=NumberFact(start)", "direct numeric marker"),
             ("check_local", "EmptyConstructor", "node_fact(id)", "direct numeric marker"),
             ("check_local", "let ty=binding_type", "set_fact(child(id,0),NumberFact(1))\n let ty=binding_type",
              "direct numeric marker"),
@@ -342,11 +342,11 @@ class RangeProof(unittest.TestCase):
             ("writable", "i>0 &&", "i>0 ||", "local table lookup"),
             ("rewind_locals", "len>count", "len>=count", "local scope rewind"),
             ("arity", "self.nodes[n].count", "self.nodes[n].height", "child count or lookup"),
-            ("child", "first+i", "first+1", "child count or lookup"),
-            ("append_node", "first,count,height", "first,height,count", "child count or lookup"),
-            ("clone_tree", "start,self.children.len-start", "start,node.height", "child count or lookup"),
+            ("child", "first.raw+i", "first.raw+1", "child count or lookup"),
+            ("append_node", "ChildOffset(first),count,height", "ChildOffset(first),height,count", "child count or lookup"),
+            ("clone_tree", "ChildOffset(start),self.children.len-start", "ChildOffset(start),node.height", "child count or lookup"),
             ("append_declaration", "self.nodes[program].count", "self.nodes[d].count", "child interval write"),
-            ("append_node", 'false,false,NoFact,0', 'false,false,NumberFact(1),0', "initial numeric markers"),
+            ("append_node", 'span.start,false,NoFact,0', 'span.start,false,NumberFact(1),0', "initial numeric markers"),
             ("clone_tree", 'node.sealed,NoFact,0', 'node.sealed,NumberFact(1),0', "initial numeric markers"),
             ("annotate", "HasType(t)", "NumberFact(1)", "numeric marker storage"),
             ("note_number", "n value:usize", "value n:usize", "numeric marker storage"),
@@ -377,7 +377,7 @@ fn proof_ranges(mut self:Compiler)->Unit = {
  for i in 0..self.input.len { write_byte(s[i]) }
  let j=0
  if j<self.input.len then write_byte(s[j]) else ()
- for i in 0..self.stack.len { print_num(self.stack[i]) }
+ for i in 0..self.stack.len { print_num(self.stack[i].raw) }
 }
 """
         code = bounds.native(bounds.DEFAULT_COMPILER, data, "--compiler").rsplit(b"sl_proof_ranges(", 1)[1]
@@ -385,7 +385,7 @@ fn proof_ranges(mut self:Compiler)->Unit = {
         self.assertIn(b"SL_AT_PROVEN(v_s, v_i)", code)
         self.assertIn(b"at(v_s, v_i)", code)
         self.assertIn(b"at(v_s, v_j)", code)
-        self.assertIn(b"SL_VEC_AT(size_t, v_self->f_stack, (v_i))", code)
+        self.assertIn(b"SL_VEC_AT(ty_NodeId, v_self->f_stack, (v_i))", code)
 
     def test_baseline_and_local_writes_are_rejected(self):
         for stmt, reason in (

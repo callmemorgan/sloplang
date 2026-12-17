@@ -1,0 +1,90 @@
+// Length-prefix each field, including paths and file bytes. Neither the
+// abbreviated display nor user-provided snippets enter a revision.
+fn focus_frame(dst:Buffer,data:Bytes)->Unit = {
+ buf_append(dst,number_text(data.len))
+ buf_append(dst,":")
+ buf_append(dst,data)
+}
+
+fn focus_revision(in self:Compiler)->Bytes = {
+ let dst=buffer()
+ buf_append(dst,"slop-focus-v1\n")
+ // Read the image actually executing, including when its path was replaced.
+ // On hosts without procfs the launcher supplies the compiler path.
+ let image=try_mapping("/proc/self/exe")
+ if mapping_error(image)==0 then focus_frame(dst,mapping_bytes(image))
+ else {
+  let path=real_path(env_value("SLOP_FOCUS_EXE"))
+  let engine=checked_read(path,false)
+  if engine.fault!=0 { focus_error("compiler_identity","cannot read the compiler executable") }
+  focus_frame(dst,engine.data)
+ }
+ focus_frame(dst,if compiler_mode() then "compiler" else if core_mode() then "core" else "program")
+ focus_frame(dst,if wasm_mode() then "wasm32-wasi" else "native")
+ focus_frame(dst,self.config.query.name)
+ focus_frame(dst,self.root_dir)
+ focus_frame(dst,number_text(module_count()))
+ if module_count()==0 then {
+  focus_frame(dst,self.source)
+  for i in 0..self.parts.len {
+   let part=self.parts[i]
+   focus_frame(dst,part.path)
+   focus_frame(dst,number_text(part.end.raw))
+  }
+ } else {
+  for i in 0..module_count() {
+   let file=self.modules[i]
+   focus_frame(dst,file.path)
+   focus_frame(dst,file.source)
+   // The same set of files can be connected differently by symlinks.
+   let unit=file.root.raw
+   for j in 0..arity(unit) {
+    let d=child(unit,j)
+    if is_kind(d,KUse) { focus_frame(dst,number_text(use_target(d))) }
+   }
+   focus_frame(dst,"")
+  }
+ }
+ focus_digest(buf_take_bytes(dst))
+}
+
+fn focus_stale(in self:Compiler)->Unit =
+ focus_error("stale_context","stale context")
+
+fn focus_check_file(in self:Compiler,path before:Bytes)->Unit = {
+ let current=checked_read(path,false)
+ if current.fault!=0 || current.data!=before { focus_stale() }
+}
+
+// Only compare with the exact snapshot used by the checker. A symlink
+// retarget, import edit or new compiler source file invalidates an edit.
+fn focus_current(mut self:Compiler,entry:Bytes)->Unit = {
+ if module_count()!=0 then {
+  let root=if self.config.has_root then real_path(self.config.root) else entry_directory(self.config.file)
+  if root!=self.root_dir || real_path(self.config.file)!=self.modules[0].path { focus_stale() }
+  let name=buffer()
+  for i in 0..module_count() {
+   let file=self.modules[i]
+   if i!=0 || !self.config.overlay { focus_check_file(file.path,if i==0 then entry else file.source) }
+   for j in 0..arity(file.root.raw) {
+    let d=child(file.root.raw,j)
+    if is_kind(d,KUse) {
+     import_path(d,name)
+     if real_path(buf_bytes(name))!=self.modules[use_target(d)].path { focus_stale() }
+    }
+   }
+  }
+ } else if self.parts.len>0 && core_mode() then {
+  let root=if self.config.has_root then real_path(self.config.root) else entry_directory(self.config.file)
+  if root!=self.root_dir || real_path(self.config.file)!=self.parts[0].path { focus_stale() }
+  if !self.config.overlay { focus_check_file(self.parts[0].path,entry) }
+ } else if self.parts.len>0 {
+  let paths=focus_paths()
+  if map_len(paths)!=self.parts.len { focus_stale() }
+  for i in 0..self.parts.len {
+   let part=self.parts[i]
+   if part.path!=map_key(paths,i) { focus_stale() }
+   focus_check_file(part.path,entry[part.start.raw..part.end.raw])
+  }
+ }
+}

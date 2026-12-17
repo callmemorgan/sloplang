@@ -306,6 +306,11 @@ fn entry_point(mut self:Compiler,id:usize)->Unit = if compiler_mode() then {
 
 fn compile(mut self:Compiler)->Unit = {
  if core_mode() then core_services() else prelude()
+ dispatch_request()
+}
+
+// All accepted edits continue through the same passes as clean programs.
+fn check_unit(mut self:Compiler)->Unit = {
  if module_count()>0 { resolve_modules() }
  let program=root()
  separate_templates(program)
@@ -341,5 +346,9 @@ fn compile(mut self:Compiler)->Unit = {
   first=end
  }
  if !compiler_mode() { check_effects(program) }
+}
+
+fn translate_unit(mut self:Compiler)->Unit = {
+ check_unit()
  if core_mode() then emit_core() else emit_program()
 }

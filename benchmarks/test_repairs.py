@@ -1,14 +1,14 @@
 """Keep saved answer sets compatible and test native repair scoring on trusted fixtures."""
 
+import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import patch
 
-from benchmarks import behavior, repairs
+from benchmarks import behavior, repair_pilot, repairs
 from tools.focus import Program, replace_once
 
 
@@ -34,6 +34,18 @@ class RepairFixture(unittest.TestCase):
 
 
 class ReplayTests(RepairFixture):
+    def test_native_focus_checks_the_broken_view_before_repair(self):
+        name, good, bad, _ = repairs.MATCH_CASE
+        original = self.program.body(name)
+        broken = replace_once(original, [good, bad])
+        context = replace_once(self.program.context(name), [original, broken])
+        expected = self.program.check(name, original)
+        self.assertEqual(repair_pilot.native_patch(self.program, name, "full", broken,
+                                                    context, [bad, good]), expected)
+        with self.assertRaisesRegex(ValueError, "context differs"):
+            repair_pilot.native_patch(self.program, name, "full", broken,
+                                      self.program.context(name), [bad, good])
+
     def test_compact_preserves_defect_and_answer_in_every_prompt(self):
         short = list(repairs.tasks(self.program, "v2", compact=True))
         shortened = set()

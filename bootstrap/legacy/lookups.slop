@@ -26,6 +26,9 @@ fn small_target(in self:Compiler)->Bool = record_limit()==536870911
 fn service(mut self:Compiler,mask:usize,result args names:Bytes)->Unit = provide(result,args,names)
 fn service_mask(in self:Compiler,name:Bytes)->usize = 511
 
+fn dispatch_request(mut self:Compiler)->Unit = translate_unit()
+fn missing_case(mut self:Compiler,site decl:NodeId,index:ChildIndex)->Unit =
+ report(source_span(site),"missing_case","non-exhaustive match",variant_name(decl.raw,index.raw),"","",0)
 fn core_mode(in self:Compiler)->Bool = false
 fn core_services(mut self:Compiler)->Unit = ()
 fn emit_core(mut self:Compiler)->Unit = ()
