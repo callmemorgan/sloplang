@@ -98,7 +98,7 @@ fn write(mut xs:Vec[Offset])->Unit = ()
             "let other = Vec[NodeId]()\nids = move(other)",
             "let x = if true then ids else ids", "let x = move(Vec[NodeId]())",
             "let x = identity(ids)", "let x = identity(move(ids))",
-            "let box = Box(move(ids))", "if true then { let x = move(ids) } else ()",
+            "let box = Box(ids)", "let box = Box(move(ids))\nprint_num(ids.len)", "if true then { let x = move(ids) } else ()",
             "for i in 0..1 { let x = move(ids) }",
         ), "fn identity[T](x:T)->T = x\ntype Box[T] = {x:T}\n")
 
@@ -234,9 +234,9 @@ fn bad()->Result[Vec[NodeId],Bytes] = """
 
     def test_invalid_elements_and_owner_storage(self):
         prefix = TYPES + MAIN + "type Step = fn(usize)->usize !{}\ntype Box[T] = {x:T}\n"
-        for element in ("Unit", "ByteVec", "ByteView", "Buffer", "Step", "Vec[NodeId]",
+        for element in ("Unit", "ByteView", "Buffer", "Step", "Vec[ByteView]",
                         "Result[Vec[NodeId],Bytes]", "Result[ByteVec,Bytes]",
-                        "Box[Vec[NodeId]]", "Missing", "NodeId,Offset"):
+                        "Box[Vec[Buffer]]", "Missing", "NodeId,Offset"):
             with self.subTest(element=element):
                 self.reject(prefix + "fn bad()->Unit = { let xs = ", f"Vec[{element}]()", " }")
                 self.reject(prefix, f"fn bad(in xs:Vec[{element}])->Unit = ()")

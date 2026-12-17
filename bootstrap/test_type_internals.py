@@ -79,14 +79,16 @@ class TypeInternalsTests(unittest.TestCase):
  self.signature_ids=word_map()
  prelude()
  // Grouped and adjacent declarations with identical parameter types.
- ensure(builtin_effects("arg")==8 && builtin_effects("stdin_chunk")==261,"input")
- ensure(builtin_effects("number_text")==260 && builtin_effects("error_text")==260,"formatting")
- ensure(builtin_effects("buf_clear")==288 && builtin_effects("buf_write")==289,"buffer")
- ensure(builtin_effects("mapping_error")==0 && has_effect(service_mask("mapping_error"),512),"target")
- ensure(has_effect(service_mask("pcre_bytes_compile"),512) && !has_effect(service_mask("regex_compile"),512),"regex")
+ ensure(builtin_effects("arg")==8 && builtin_effects("stdin_chunk")==517,"input")
+ ensure(builtin_effects("number_text")==516 && builtin_effects("error_text")==516,"formatting")
+ ensure(builtin_effects("buf_clear")==544 && builtin_effects("buf_write")==545,"buffer")
+ ensure(builtin_effects("mapping_error")==0 && has_effect(service_mask("mapping_error"),1024),"target")
+ ensure(has_effect(service_mask("pcre_bytes_compile"),1024) && !has_effect(service_mask("regex_compile"),1024),"regex")
+ ensure(builtin_effects("proc_capture")==805 && builtin_effects("proc_capture_for")==821,"command")
+ ensure(builtin_effects("proc_batch")==885 && has_effect(service_mask("proc_batch"),1024),"batch")
  // A familiar prefix cannot supply permissions for an unclassified name.
  declare("word_extra","Unit",false)
- ensure(builtin_effects("word_extra")==511 && builtin_effects("tree_unknown")==511,"unknown")
+ ensure(builtin_effects("word_extra")==1023 && builtin_effects("tree_unknown")==1023,"unknown")
 """)
 
     def test_each_node_holds_exactly_one_fact(self):

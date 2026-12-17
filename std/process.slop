@@ -27,13 +27,14 @@ pub fn capture_for(in argv:Vec[Bytes],input:Bytes,ms:usize)->Report !{process,io
 
 // Each batch owns the argument lists. It holds no pointers to the vectors
 // passed to enqueue. Commands and replies are paired by submission order.
-pub type Batch = {args:Vec[Bytes],ends:Vec[usize],feeds:Vec[Bytes]}
-pub fn batch()->Batch = Batch(Vec[Bytes](),Vec[usize](),Vec[Bytes]())
+pub type Command[T] = {argv:T,input:Bytes}
+pub type Batch = {commands:Vec[Command[Vec[Bytes]]]}
+pub fn batch()->Batch = Batch(Vec[Command[Vec[Bytes]]]())
 
 pub fn enqueue(mut jobs:Batch,in argv:Vec[Bytes],input:Bytes)->Unit = {
-  for i in 0..argv.len { jobs.args.push(argv[i]) }
-  jobs.ends.push(jobs.args.len)
-  jobs.feeds.push(input)
+  let mut saved=Vec[Bytes]()
+  for i in 0..argv.len { saved.push(argv[i]) }
+  jobs.commands.push(Command(move(saved),input))
 }
 
 pub fn run_batch(in jobs:Batch,ms:usize)->Vec[Report] !{process,io,alloc,state,clock,parallel} = {
@@ -41,14 +42,20 @@ pub fn run_batch(in jobs:Batch,ms:usize)->Vec[Report] !{process,io,alloc,state,c
   let args=strings()
   let ends=words(0)
   let feeds=strings()
-  for i in 0..jobs.args.len { text_set(args,i,jobs.args[i]) }
-  for i in 0..jobs.ends.len { word_push(ends,jobs.ends[i]) }
-  for i in 0..jobs.feeds.len { text_set(feeds,i,jobs.feeds[i]) }
+  let mut count=0
+  for i in 0..jobs.commands.len {
+    for j in 0..jobs.commands[i].argv.len {
+      text_set(args,count,jobs.commands[i].argv[j])
+      count=count+1
+    }
+    word_push(ends,count)
+    text_set(feeds,i,jobs.commands[i].input)
+  }
   let metadata=words(0)
   let output=strings()
   let errors=strings()
   let issue=proc_batch(args,ends,feeds,ms,metadata,output,errors)
-  for i in 0..jobs.ends.len {
+  for i in 0..jobs.commands.len {
     if issue!=0 then replies.push(Report(LaunchError(issue),"","",0))
     else replies.push(Report(outcome(word_get(metadata,2*i)),text_get(output,i),text_get(errors,i),word_get(metadata,2*i+1)))
   }

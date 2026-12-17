@@ -18,6 +18,7 @@ fn record_header(mut self:Compiler,d:usize)->Unit = {
   let dep=type_id(t)
   need(scalar(t) || resource(t) || (state && vector(t)) || (!compiler_mode() && owner(t)) ||
     (dep!=0 && !state_type(t) && !is_kind(dep,KCallback) && !owner_result(t)),child(f,1),"unsupported field type")
+  if !state && owner(t) && template_of(d)!=0 { set_fact(child(d,0),OwningRecord) }
   need(!owner(t) || state || owns_fields(d),child(f,1),"unsupported owned field")
   note_number(f,dep)
   if !state { add_parameter(t) }
@@ -25,8 +26,10 @@ fn record_header(mut self:Compiler,d:usize)->Unit = {
 }
 
 fn check_named_path(mut self:Compiler,id:usize)->Unit = {
- need(path_parts(id)>0,id,"expected a named owner")
- if is_kind(id,KVariable) then check_local(id,KVariable)
+ need(path_parts(id)>0 || indexed_path(id),id,"expected a named owner")
+ if is_kind(id,KIndex) then check_local(id,KIndex)
+ else if is_kind(id,KSlotIndex) then check_slot(id)
+ else if is_kind(id,KVariable) then check_local(id,KVariable)
  else check_field(id,is_kind(id,KProject))
 }
 
@@ -35,7 +38,7 @@ fn check_named_path(mut self:Compiler,id:usize)->Unit = {
 fn check_field(mut self:Compiler,id:usize,nested:Bool)->Unit = {
  let base=child(id,0)
  if nested && state_field(base) then check_field(base,false)
- else if nested && !compiler_mode() && path_parts(base)>0 then check_named_path(base)
+ else if nested && !compiler_mode() && (path_parts(base)>0 || indexed_path(base)) then check_named_path(base)
  else if nested then {
   let t=if is_kind(base,KVariable) then read_type(binding_type(spelling(base,0))) else TUnknown
   check(base,if view_type(t) || vector(t) then t else TUnknown)
@@ -97,7 +100,13 @@ fn dependency_of(in self:Compiler,d i:usize)->usize =
 fn blocked_by(in self:Compiler,d:usize)->usize = {
  let mut blocked=0
  for i in 1..arity(d) {
-  let dependency=dependency_of(d,i)
+  let mut dependency=dependency_of(d,i)
+  // Owners form a finite drop graph, even through a vector descriptor.
+  if !compiler_mode() {
+   let mut t=member_type(d,i)
+   while vector(t) decreases type_key(t).len { t=element(t) }
+   if record_owner(t) { dependency=type_id(t) }
+  }
   if dependency!=0 && number_of(dependency)==0 {
    blocked=dependency
   }
@@ -123,7 +132,7 @@ fn measure_layout(mut self:Compiler,d:usize)->Unit = {
   if resource(t) || (dep!=0 && number_of(child(dep,0))!=0) { handles=true }
   // Allow room for 64-bit alignment on 32-bit targets.
   let size=if dep!=0 then number_of(dep) else if t==TF64 || t==TI64 || t==TU64 || t==TFileMapping then 4
-   else if t==TBytes then 2 else if owner(t) then 3 else 1
+   else if t==TBytes then 2 else if vector(t) then 4 else if owner(t) then 3 else 1
   if record then {
    need(size<=record_limit()-words,child(d,i),"record layout too large")
    words=words+size

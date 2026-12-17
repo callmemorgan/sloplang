@@ -19,12 +19,13 @@ fn resolve_vector(mut self:Compiler,n:usize)->Unit = {
  concrete_type(item)
  let t=type_at(item)
  if wasm_mode() && host_type(t) { unavailable(item) }
- need(value_type(t) && !resource(t) && (!compiler_mode() || (t!=TToken && t!=TMark)),
-  item,"expected a copyable vector element")
+ let plain=value_type(t) && !resource(t) && (!compiler_mode() || (t!=TToken && t!=TMark))
+ need(plain || (!compiler_mode() && owner(t)),item,
+    if compiler_mode() then "expected a copyable vector element" else "expected a value or an owning vector element")
  // A forward declaration can still have unresolved fields. Remember
  // the first use until measure_layout has checked the complete graph.
  let d=type_id(t)
- if d!=0 && number_of(child(d,0))==0 { note_number(child(d,0),item) }
+ if d!=0 && !record_owner(t) && number_of(child(d,0))==0 { note_number(child(d,0),item) }
  resolve_storage(n)
 }
 
@@ -40,7 +41,8 @@ fn check_vector_new(mut self:Compiler,id:usize)->Unit = {
 fn check_method(mut self:Compiler,id:usize)->Unit = {
  let receiver=child(id,0)
  let name=spelling(id,1)
- let field=is_kind(receiver,KField) || is_kind(receiver,KProject) || is_kind(receiver,KLength)
+ let field=is_kind(receiver,KField) || is_kind(receiver,KProject) || is_kind(receiver,KLength) ||
+   (!compiler_mode() && indexed_path(receiver))
  need(field || is_kind(receiver,KBorrowMut) || is_kind(receiver,KVariable),receiver,"expected a named Vec owner")
  if field && compiler_mode() then check_table(receiver,true)
  else if field { check_named_path(receiver) }
@@ -58,17 +60,62 @@ fn check_method(mut self:Compiler,id:usize)->Unit = {
  }
  else {
   if !field then check_place(receiver,t,name,0)
-  else if !compiler_mode() && !writable(part(receiver,path_parts(receiver),0)) {
+  else if !compiler_mode() && !writable(place_root(receiver)) {
    report(source_span(NodeId(receiver)),"borrow_mode","cannot borrow an immutable place","mut",diagnostic_type(t),name,0)
   }
   if name=="set" { check_as(child(id,2),TUsize,name,1) }
-  if count>2 { check_as(child(id,count-1),item,name,count-2) }
+  if count>2 {
+   let value=child(id,count-1)
+   if owner(item) then take_owner(value,item) else check_as(value,item,name,count-2)
+  }
  }
  annotate(id,if view then (if bytes then TByteView else TVectorView(type_key(t))) else if name=="pop" then item else TUnit)
 }
 
 fn method_effects(in self:Compiler,id:usize)->usize =
  if spelling(id,1)=="push" then 36 else if spelling(id,1)=="view" then 0 else 32
+
+// Only the element destructor is type-erased. The helper casts the
+// allocation back to the same concrete type that was pushed into it.
+fn emit_vector_new(mut self:Compiler,id:usize)->Unit = {
+ let t=element(inferred_type(id))
+ if !owner(t) then write("((SlopVec){0})")
+ else {
+  write("((SlopVec){.drop_item=")
+  if vector(t) then write("slop_drop_vector_item")
+  else if t==TByteVec then write("slop_drop_byte_item")
+  else {
+   write("slop_elem_drop_")
+   write(type_key(t))
+  }
+  write("})")
+ }
+}
+
+// A checked indexed mutation takes one transient slot address. Evaluate
+// all receiver indices before arguments, including paths containing ?.
+// The ownership pass forbids later arguments from invalidating that slot.
+fn slot_method(in self:Compiler,id:usize)->Bool =
+ !compiler_mode() && mutating_method(id) && indexed_path(child(id,0))
+
+fn write_slot_path(mut self:Compiler,id:usize)->Unit =
+ if is_kind(id,KProject) then {
+  write_slot_path(child(id,0))
+  render(id,".f_$1")
+ } else if is_kind(id,KIndex) then render(id,"SL_VEC_SLOT($T, v_$0, ($1))")
+ else render(id,"SL_VEC_SLOT($T, $0, ($1))")
+
+fn prepare_slot(mut self:Compiler,id:usize)->Unit = {
+ let receiver=child(id,0)
+ let mut slot=receiver
+ while is_kind(slot,KProject) decreases slot { slot=child(slot,0) }
+ if is_kind(slot,KSlotIndex) { prepare_operand(slot,0) }
+ prepare_operand(slot,1)
+ write_type(inferred_type(receiver))
+ render(id," *slot_$i = &")
+ write_slot_path(receiver)
+ write(";\n")
+}
 
 fn emit_method(mut self:Compiler,id:usize)->Unit = {
  let name=spelling(id,1)

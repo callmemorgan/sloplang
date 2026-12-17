@@ -74,7 +74,7 @@ Slop infers arguments from the expected result, other arguments and named callba
 
 Import the [standard helpers](../examples/generics.slop) with `use std.option.{Option,map,unwrap_or}`, `use std.pair.{Pair,swap}` or `use std.result.{map_ok,map_error,and_then}`. The compiler checks each concrete specialization. An unused generic function body can still have type errors.
 
-Use ordinary values as type arguments. Owners, views, callbacks and `Unit` cannot fill a user-defined type parameter. Built-in `Result` also permits `Unit`, `ByteVec`, `Vec[T]` and owning records as its success type. Trait bounds and recursive layouts are unsupported.
+Records and functions can specialize on owned types. For `type Box[T] = {value:T}`, a `Box[usize]` stays copyable while a `Box[Vec[usize]]` owns its vector. A function can borrow an owned value with `in` or `mut`, or return a fresh or moved one. Ordinary union payloads and callbacks still require copyable values. Views, callbacks and `Unit` cannot fill a user-defined type parameter. Built-in `Result` also permits `Unit`, `ByteVec`, `Vec[T]` and owning records as its success type. Trait bounds and recursive layouts are unsupported.
 
 ### Growable vectors
 
@@ -97,9 +97,11 @@ fn append[T](mut xs:Vec[T],x:T)->Unit !{alloc,state} = xs.push(x)
 fn first[T](in xs:Vec[T])->T !{} = xs[0]
 ```
 
-Use scalar values, `Bytes` and finite records or sums made from plain values. Shared resource handles, other owners, views, callbacks and `Unit` cannot be elements. Out-of-bounds access and popping from an empty vector stop the program. See [the storage rules](../bootstrap/README.md#storage-and-borrowing) and [line offsets](../examples/line_offsets.slop).
+A vector can hold plain values, other vectors, `ByteVec` buffers and records that own their fields. For a `Vec[Vec[u8]]`, transfer a row with `rows.push(move(row))` or start an empty one with `rows.push(Vec[u8]())`. Read `rows[i][j]`, write with `rows[i].push(65)` or take ownership with `let last=rows.pop()`. Indexing an owner borrows it, and each index runs once before the method arguments. Taking a view of a row keeps the whole outer vector borrowed until the block ends because slot indices alone never prove disjointness. Try [the transpose example](../examples/transpose.slop).
 
-Import the [vector helpers](../std/vec.slop) with `use std.vec.{get,first,last,extend,copy}` and `use std.option.{Option,unwrap_or}`. The read-only queries `get(xs,i)`, `first(xs)` and `last(xs)` return `Option[T]` and produce `None` for missing items. Provide a default with `unwrap_or(get(xs,i),fallback)`.
+Shared resource handles, views, callbacks and `Unit` cannot be elements. Out-of-bounds access and popping from an empty vector stop the program. See [the storage rules](../bootstrap/README.md#storage-and-borrowing) and [line offsets](../examples/line_offsets.slop).
+
+For copyable element types, import the [vector helpers](../std/vec.slop) with `use std.vec.{get,first,last,extend,copy}` and `use std.option.{Option,unwrap_or}`. The read-only queries `get(xs,i)`, `first(xs)` and `last(xs)` return `Option[T]` and produce `None` for missing items. Provide a default with `unwrap_or(get(xs,i),fallback)`.
 
 `let mut saved = copy(xs)` allocates a separate array. `extend(mut saved,xs)` appends every item in order. The two owners must be distinct. Both operations require `alloc` and `state`. They copy values, so a `Bytes` value still points to the same immutable bytes. All five helpers are ordinary Slop functions.
 
@@ -107,7 +109,7 @@ Import the [vector helpers](../std/vec.slop) with `use std.vec.{get,first,last,e
 
 A [record](../examples/deltas.slop) can own its storage. For example, `type Rows[T] = {ids:Vec[T],data:ByteVec}` takes an ordinary element type and owns two buffers. Use `Rows[i16](Vec[i16](),byte_vec())` to create one. A mutable binding can call `rows.ids.push(-7)`. A view such as `let ids = rows.ids.view()` keeps that field borrowed until the end of the block, and a disjoint field such as `rows.data` can still change.
 
-Pass `in rows:Rows[i16]` for reading or `mut rows:Rows[i16]` for exclusive updates in a `Unit` helper. To transfer ownership, return a fresh record or use `move(rows)`. You cannot move a single field out, store a view, or use an owner as a generic argument. [Storage and borrowing](../bootstrap/README.md#storage-and-borrowing) covers cleanup, nested records and scratch storage.
+Pass `in rows:Rows[i16]` for reading or `mut rows:Rows[i16]` for exclusive updates in a `Unit` helper. To transfer ownership, return a fresh record or use `move(rows)`. You cannot move a single field out or store a view. [Storage and borrowing](../bootstrap/README.md#storage-and-borrowing) covers cleanup, nested records and scratch storage.
 
 ### Effects and storage
 

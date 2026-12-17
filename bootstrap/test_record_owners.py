@@ -463,7 +463,7 @@ fn main()->Unit = {
         self.reject_cases(prefix, (
             "let copy = t", "let copy = t.ids", "let copy = move(t.ids)",
             "let copy = if true then t else t", "let copy = identity(t)",
-            "let copy = identity(move(t))", "let box = Box(move(t))",
+            "let copy = identity(move(t))", "let box = Box(t)", "let box = Box(move(t))\nprint_num(t.ids.len)",
             "t = table(0)", "t.ids = Vec[usize]()", "t.ids.set(0,false)",
             "let copy = table(1).ids", "let n = table(1).name", "let n = size(table(1))",
             "let n = size(move(t))", "add(t,0)", "let n = size(mut t)",
@@ -562,11 +562,11 @@ fn set_name(mut name:Bytes)->Unit = { name = number_text(1) }
     def test_unavailable_value_storage_and_parameter_modes(self):
         for declaration in (
             "fn bad(t:Table)->Unit = ()", "fn bad(mut t:Table)->usize = t.ids.len",
-            "fn bad(in ts:Vec[Table])->Unit = ()", "fn bad()->Result[usize,Table] = Ok(1)",
+            "fn bad(in ts:Vec[Table])->Unit = ts[0].ids.clear()", "fn bad()->Result[usize,Table] = Ok(1)",
             "fn bad(x:Result[Table,Bytes])->Unit = ()", "type Action = fn(Table)->Unit !{}",
             "type Held = Hold(Table)", "type Held = {v:ByteView}",
-            "type Held = {v:Result[Table,Bytes]}", "type Held = {v:Vec[Table]}",
-            "type Held = {v:Box[Table]}", "type Outer = {t:Table}\ntype Held = Hold(Outer)",
+            "type Held = {v:Result[Table,Bytes]}", "type Held = {v:Vec[Table],h:Buffer}",
+            "type Held = {v:Box[Table],h:Buffer}", "type Outer = {t:Table}\ntype Held = Hold(Outer)",
         ):
             with self.subTest(declaration=declaration):
                 self.reject(MAIN + TABLE + "type Box[T] = {value:T}\n", declaration)

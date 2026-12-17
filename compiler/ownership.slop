@@ -22,7 +22,8 @@ fn take_owner(mut self:Compiler,value:usize,want:Type)->Unit = {
   need(owner(t),arg,"move requires an owner")
   check(arg,t)
   annotate(value,t)
- } else if vector_new(value) then check_vector_new(value)
+ } else if is_kind(value,KMethod) && spelling(value,1)=="pop" then check_method(value)
+ else if vector_new(value) then check_vector_new(value)
  else if generic_call(value) then check_generic(value,want)
  else if is_kind(value,KCall) && owner(return_type(spelling(value,0))) then check_call(call_site(NodeId(value)))
  else if is_kind(value,KTry) then check_try(value,want)
@@ -42,6 +43,7 @@ fn check_init(mut self:Compiler,value:usize,changing:Bool,want:Type)->Unit = {
     (is_kind(value,KCall) && owner(return_type(spelling(value,0)))) then take_owner(value,want)
  else if generic_call(value) then check_generic(value,want)
  else if is_kind(value,KTry) then check_try(value,want)
+ else if is_kind(value,KMethod) && spelling(value,1)=="pop" then check_method(value)
  else if is_kind(value,KMethod) && spelling(value,1)=="view" then {
   need(!changing,value,"a view must be immutable")
   check_method(value)
@@ -62,7 +64,7 @@ fn check_init(mut self:Compiler,value:usize,changing:Bool,want:Type)->Unit = {
 // Only a named owner can lend storage. A view can also go directly from
 // vec_view to a non-escaping consumer. Neither kind is a general value.
 fn check_scoped_operand(mut self:Compiler,id:usize,actual want:Type)->Unit = {
- let borrow=is_kind(id,KVariable) || (!compiler_mode() && owner(actual) && !is_kind(id,KBorrowMut) && path_parts(id)>0) ||
+ let borrow=is_kind(id,KVariable) || (!compiler_mode() && owner(actual) && !is_kind(id,KBorrowMut) && (path_parts(id)>0 || indexed_path(id))) ||
   (actual==TByteView && (named_call(id,"vec_view") || (is_kind(id,KMethod) && spelling(id,1)=="view")))
  // Let the normal argument diagnostic name both element types when an
  // otherwise valid loan was passed to the wrong vector parameter.
@@ -158,7 +160,7 @@ fn check_owners(mut self:Compiler,id:usize)->Unit = {
    if is_kind(arg,KBorrowMut) then {
     for j in i+1..arity(id) { check_disjoint(arg,child(id,j)) }
    } else if constructor && owner(inferred_type(arg)) then check_transfers(id,i,arg,false)
-   else if path_parts(arg)>0 && owner(inferred_type(arg)) {
+   else if (path_parts(arg)>0 || indexed_path(arg)) && owner(inferred_type(arg)) {
     for j in i+1..arity(id) { forbid_access(child(id,j),arg,"loan_conflict") }
    }
   }
@@ -172,6 +174,10 @@ fn check_owners(mut self:Compiler,id:usize)->Unit = {
  for i in 0..arity(id) {
   let n=child(id,i)
   if is_binding(node_kind(n)) && scoped_type(inferred_type(n)) { check_lifetime(id,i) }
+  if mutating_method(n) && arity(n)>2 {
+   let value=child(n,arity(n)-1)
+   if owner(inferred_type(value)) { check_transfers(id,i,value,true) }
+  }
   if is_kind(n,KReturn) && i+1<arity(id) { check_transfers(id,i,child(n,0),false) }
   check_owners(n)
  }

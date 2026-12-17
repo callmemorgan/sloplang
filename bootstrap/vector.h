@@ -1,10 +1,12 @@
 #ifndef SLOP_VECTOR_H
 #define SLOP_VECTOR_H
 
-// The compiler fixes one copyable element type per owner and its views.
+// The compiler fixes the element type. Only a vector of owners needs a
+// cleanup function. It travels with storage through growth, moves and pop.
 typedef struct {
     void *data;
     size_t len, cap;
+    void (*drop_item)(void *, size_t);
 } SlopVec;
 
 typedef struct SlopView {
@@ -18,8 +20,18 @@ static inline SlopVec slop_vec_take(SlopVec *owner) {
     return moved;
 }
 
+static inline void slop_vec_reset(SlopVec *owner) {
+    if (owner->drop_item) {
+        while (owner->len) {
+            --owner->len;
+            owner->drop_item(owner->data, owner->len);
+        }
+    } else owner->len = 0;
+}
+
 static inline void slop_vec_drop(SlopVec *owner) {
     if (!owner->data) return;
+    slop_vec_reset(owner);
     free(owner->data);
     *owner = (SlopVec){0};
 #ifdef SLOP_VEC_TRACE
@@ -31,7 +43,13 @@ static inline SlopView slop_vec_view(SlopVec owner) {
     return (SlopView){owner.data, owner.len};
 }
 
-static inline void slop_vec_reset(SlopVec *owner) { owner->len = 0; }
+static inline void slop_drop_vector_item(void *data, size_t i) {
+    slop_vec_drop(&((SlopVec *)data)[i]);
+}
+
+static inline void slop_drop_byte_item(void *data, size_t i) {
+    slop_drop_vec(&((ByteVec *)data)[i]);
+}
 
 static inline void slop_vec_append(SlopVec *owner, const void *value, size_t width) {
     size_t end = add(owner->len, 1);
@@ -62,6 +80,7 @@ static inline size_t slop_vec_pop_index(SlopVec *owner) {
 // the left operand of a C assignment could precede the value expression.
 static inline void slop_vec_replace(SlopVec *owner, size_t index, const void *value, size_t width) {
     size_t i = slop_vec_index(owner->len, index);
+    if (owner->drop_item) owner->drop_item(owner->data, i);
     memcpy((unsigned char *)owner->data + i * width, value, width);
 }
 
@@ -74,6 +93,9 @@ static inline void slop_vec_replace(SlopVec *owner, size_t index, const void *va
     slop_vec_replace((ptr), (index), (T[]){(value)}, sizeof(T))
 #define SL_VEC_AT(T, vector, index) \
     ((void)0, ((T const *)(vector).data)[slop_vec_index((vector).len, (index))])
+// Only an exclusive, non-escaping receiver can use this lvalue.
+#define SL_VEC_SLOT(T, vector, index) \
+    (((T *)(vector).data)[slop_vec_index((vector).len, (index))])
 #define SL_VEC_POP(T, ptr) \
     ((void)0, ((T const *)(ptr)->data)[slop_vec_pop_index(ptr)])
 

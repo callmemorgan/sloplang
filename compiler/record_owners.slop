@@ -1,10 +1,10 @@
 // Find owners before validating any signatures. A function can precede its
 // record, and an outer record can precede the owner stored inside it.
-// Type parameters stand for copyable values, so every specialization of a
-// record template has the same ownership rules.
+// A template can own storage unconditionally or acquire it only in a
+// particular specialization. Never mark the shared template for the latter.
 fn owns_fields(in self:Compiler,d:usize)->Bool = {
  let base=template_of(d)
- is_fact(child(if base==0 then d else base,0),OwningRecord)
+ is_fact(child(d,0),OwningRecord) || (base!=0 && is_fact(child(base,0),OwningRecord))
 }
 
 fn record_owner(in self:Compiler,t:Type)->Bool = {
@@ -15,8 +15,15 @@ fn record_owner(in self:Compiler,t:Type)->Bool = {
 fn owner_pattern(in self:Compiler,d ref:usize)->Bool = {
  let applied=is_kind(ref,KTypeApply)
  let target=if applied then template_type(spelling(ref,0)) else 0
- if applied then vector_application(ref) || (target!=0 && is_kind(target,KRecord) && owns_fields(target))
- else formal(d,text(ref))==0 && owner(type_at(ref))
+ let mut owned=vector_application(ref)
+ if !applied then { owned=formal(d,text(ref))==0 && owner(type_at(ref)) }
+ else if target!=0 && is_kind(target,KRecord) {
+  owned=owns_fields(target)
+  for i in 1..arity(ref) {
+   owned=owned || (stores_formal(target,i-1) && owner_pattern(d,child(ref,i)))
+  }
+ }
+ owned
 }
 
 fn mark_owning_records(mut self:Compiler,file:usize)->Unit = {
@@ -79,5 +86,6 @@ fn emit_record_owner(mut self:Compiler,d:usize)->Unit = {
    render(f,"(&v->f_$0);\n")
   }
  }
- render(d,"}\nSL_LOCAL ty_$0 take_$0(ty_$0 *v) { ty_$0 moved = *v; *v = (ty_$0){0}; return moved; }\n")
+ render(d,"}\nSL_LOCAL void slop_elem_drop_$0(void *data, size_t i) { drop_$0(&((ty_$0 *)data)[i]); }\n")
+ render(d,"SL_LOCAL ty_$0 take_$0(ty_$0 *v) { ty_$0 moved = *v; *v = (ty_$0){0}; return moved; }\n")
 }

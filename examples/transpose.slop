@@ -1,0 +1,31 @@
+// Transpose ragged byte rows. An LF starts the next row, and a missing
+// cell prints as a space. Input is raw bytes, including any CRs.
+fn collect(in src:[u8])->Vec[Vec[u8]] = {
+  let mut rows=Vec[Vec[u8]]()
+  for i in 0..src.len {
+    if i==0 || src[i-1]==10 { rows.push(Vec[u8]()) }
+    if src[i]!=10 {
+      let current=rows.len-1
+      rows[current].push(src[i])
+    }
+  }
+  move(rows)
+}
+
+fn width[T](in rows:Vec[Vec[T]])->usize = {
+  let mut longest=0
+  for i in 0..rows.len {
+    if rows[i].len>longest { longest=rows[i].len }
+  }
+  longest
+}
+
+fn main(in src:[u8])->Unit = {
+  let rows=collect(src)
+  for column in 0..width(rows) {
+    for r in 0..rows.len {
+      write_byte(if column<rows[r].len then rows[r][column] else 32)
+    }
+    write_byte(10)
+  }
+}

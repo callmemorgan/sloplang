@@ -24,6 +24,9 @@ class VectorProof(unittest.TestCase):
             ("valid_index", lambda i, n: i <= n, "live slot"),
             ("can_pop", lambda n: n >= 0, "zero length"),
             ("last", lambda n: n, "last live element"),
+            ("after_drop", lambda n: n, "reset step"),
+            ("after_drop", lambda n: n - 2, "reset step"),
+            ("after_drop", lambda n: vector.z3.If(n > 1, n - 2, n - 1), "removes exactly"),
         ):
             for bits in (32, 64):
                 with self.subTest(name=name, bits=bits), patch.object(vector, name, change):

@@ -106,6 +106,14 @@ An unsigned byte cannot hold a negative difference. Converting both bytes to `i1
 
 Ordinary programs support [ten integer types](design/card.md#native-compiler) and check arithmetic and conversions. A failed check now prints a Slop runtime error and exits with status 2. A [recursion guard](bootstrap/README.md#runtime-checks) also catches deep recursion on the supported targets.
 
+For nested vectors, try [the transpose example](examples/transpose.slop).
+
+```sh
+printf 'dog\ncat\n' | ./slop run examples/transpose.slop
+```
+
+It prints `dc`, `oa` and `gt` on separate lines. Each row owns its own byte vector. The program reads `rows[r][column]` and prints a space when a row is too short.
+
 ## Share types between files
 
 A file ID and a byte offset can both hold the number 7. Slop treats them as distinct types. The compiler and [first_line](examples/first_line.slop) share these [record definitions](compiler/positions.slop).
@@ -267,7 +275,7 @@ Separate Z3 jobs check the actual Slop source at both 32-bit and 64-bit `usize` 
 
 Separately, `make prove-range` runs Z3 on [a hand translation](lab/prove_range.py) of the scalar and AVX2 implementations of `skip_range`. Its 23 goals cover byte comparison, first mismatch selection, safe indexing and progress with 32-bit and 64-bit sizes. A digest ties the proof to the reviewed helper source. It assumes valid immutable bytes, an in-range start and the modeled SIMD and integer operations. Callers and machine code remain unproved. [A Slop test](bootstrap/test_system.py) exercises all 16,777,216 combinations of interval endpoints and starting byte on sorted input.
 
-`make prove-vector` checks [25 claims about vector storage arithmetic](lab/prove_vector.py). The handwritten model covers allocation sizes, byte offsets, growth, indexing, replacement and popping. [Tests](lab/test_prove_vector.py) confirm that deliberately broken rules yield counterexamples. The [proof conditions](bootstrap/README.md#runtime-checks) leave ownership and cleanup outside its scope. All vector runtime checks stay in place.
+`make prove-vector` checks [29 claims about vector storage arithmetic](lab/prove_vector.py). The handwritten model covers allocation sizes, byte offsets, growth, indexing, replacement, popping and reset indices. [Tests](lab/test_prove_vector.py) confirm that deliberately broken rules yield counterexamples. The [proof conditions](bootstrap/README.md#runtime-checks) leave ownership and cleanup outside its scope. All vector runtime checks stay in place.
 
 `make prove-integers` checks [signed and unsigned overflow guards](lab/prove_integers.py). `make prove-format` checks [the arithmetic](lab/prove_format.py) behind the decimal formatter in [`std/core.slop`](std/core.slop). Both use handwritten Z3 models tied to the reviewed sources by digests. The generated machine code remains outside these proofs.
 

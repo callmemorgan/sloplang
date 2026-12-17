@@ -67,12 +67,27 @@ fn part(in self:Compiler,id total index:usize)->Bytes =
  else if index==total-1 then spelling(id,1)
  else part(child(id,0),total-1,index)
 
+// An indexed element borrows the entire containing vector. In particular,
+// two different indices never imply two disjoint loans. Keep the fields
+// preceding the first index so disjoint fields remain independent.
+fn indexed_path(in self:Compiler,id:usize)->Bool =
+ is_kind(id,KIndex) || is_kind(id,KSlotIndex) ||
+ (is_kind(id,KProject) && indexed_path(child(id,0)))
+
+fn loan_source(in self:Compiler,id:usize)->usize =
+ if id!=0 && (is_kind(id,KSlotIndex) || (is_kind(id,KProject) && indexed_path(id))) then
+  loan_source(child(id,0)) else id
+
 // A zero loan names an implicit receiver. Index and assignment nodes
 // also refer to a whole local by their first child.
-fn place_root(in self:Compiler,id:usize)->Bytes =
- if id==0 then "self" else part(id,path_parts(id),0)
+fn place_root(in self:Compiler,id:usize)->Bytes = {
+ let source=loan_source(id)
+ if source==0 then "self" else part(source,path_parts(source),0)
+}
 
-fn overlaps(in self:Compiler,a b:usize)->Bool = {
+fn overlaps(in self:Compiler,left right:usize)->Bool = {
+ let a=loan_source(left)
+ let b=loan_source(right)
  let m=if a==0 then 0 else path_parts(a)
  let n=path_parts(b)
  let mut same=place_root(a)==place_root(b)

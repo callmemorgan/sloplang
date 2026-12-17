@@ -60,7 +60,9 @@ fn validate_pattern(mut self:Compiler,d n:usize,unit callback storage:Bool)->Uni
   need(callback || builtin || !is_kind(target,KCallback),n,"callback type requires a parameter")
   need(arity(n)==1+(if result then 2 else if builtin then 1 else arity(child(target,1))),n,"wrong number of type arguments")
   for i in 1..arity(n) {
-   validate_pattern(d,child(n,i),result && i==1,false,result && i==1 && storage)
+   let can_own=(storage && ((result && i==1) || name=="Vec")) ||
+     (target!=0 && is_kind(target,KRecord) && (storage || !stores_formal(target,i-1)))
+   validate_pattern(d,child(n,i),result && i==1,false,can_own)
   }
  } else {
   let name=text(n)
@@ -112,7 +114,8 @@ fn validate_template(mut self:Compiler,d:usize)->Unit = {
     need(spelling(d,3)=="Unit",g,"a writable parameter requires a Unit result")
     if arity(d)==6 { need(has_effect(number_of(child(d,4)),32),g,"missing effect state") }
    } else need(mode==KValues || (mode==KBorrowed && text(ref)=="u8") ||
-      (mode==KShared && owner_pattern(d,ref) && !compiler_mode()),g,"unsupported parameter type or mode")
+      (mode==KShared && !compiler_mode() && (owner_pattern(d,ref) ||
+        formal(d,text(ref))!=0 || (is_kind(ref,KTypeApply) && template_type(spelling(ref,0))!=0))),g,"unsupported parameter type or mode")
    for j in 0..arity(g)-1 { bind(child(g,j),TNamed("_"),false,i==0 && j==0) }
   }
   rewind_locals(base)
@@ -148,16 +151,19 @@ fn separate_templates(mut self:Compiler,program:usize)->Unit = {
   if generic(child(program,i)) { detach_template(i) }
  }
  index_declarations(program)
+ // Only parameters that reach a field can make a containing record an owner.
+ validate_layouts()
  if !compiler_mode() { mark_owning_records(program) }
  for i in 0..generic_count() { validate_template(generic_at(i)) }
- validate_layouts()
 }
 
-// Never admit a loan, an owner, a callback or a compiler-private handle as
-// a generic argument. Their storage rules require dedicated operations.
+// A record or function may specialize on an owner. The concrete signature
+// still has to use a loan or transfer. Variants and callbacks stay copyable.
 fn bind_type(mut self:Compiler,site i:usize,t:Type,source:usize)->Unit = {
  if wasm_mode() && host_type(t) { unavailable(source) }
- need(value_type(t) && (!compiler_mode() || (t!=TToken && t!=TMark)),source,"expected an ordinary value type")
+ let d=template_of(site)
+ let owned=!compiler_mode() && owner(t) && (is_kind(d,KFunction) || is_kind(d,KRecord))
+ need(owned || (value_type(t) && (!compiler_mode() || (t!=TToken && t!=TMark))),source,"expected a value or owned type")
  let prior=type_argument(site,i)
  if prior!=TUnknown && !same_type(prior,t) then
   report(source_span(NodeId(source)),"type_mismatch","conflicting type arguments",diagnostic_type(prior),diagnostic_type(t),"",0)
@@ -245,6 +251,11 @@ fn prepare_header(mut self:Compiler,d:usize)->Unit = {
  }
 }
 
+// The layout walk precedes signature checking. A bad argument count is
+// diagnosed by validate_pattern and must never index outside a parameter list.
+fn stores_formal(in self:Compiler,d index:usize)->Bool =
+ d==0 || (index<arity(child(d,1)) && number_of(child(child(d,1),index))!=0)
+
 // Validate by-value layouts even if no code needs a particular template.
 // Mark only parameters that occupy storage. For example, an empty Tag[T]
 // creates no dependency on T. Visit the dependency's layout first.
@@ -254,7 +265,7 @@ fn layout_ready(in self:Compiler,n:usize)->Bool = {
   let d=template_type(spelling(n,0))
   ready=d==0 || number_of(d)!=0
   for i in 1..arity(n) {
-   if ready && (d==0 || number_of(child(child(d,1),i-1))!=0) {
+   if ready && stores_formal(d,i-1) {
     ready=layout_ready(child(n,i))
    }
   }
@@ -266,7 +277,7 @@ fn mark_storage(mut self:Compiler,d n:usize)->Unit = {
  if is_kind(n,KTypeApply) then {
   let target=template_type(spelling(n,0))
   for i in 1..arity(n) {
-   if target==0 || number_of(child(child(target,1),i-1))!=0 { mark_storage(d,child(n,i)) }
+   if stores_formal(target,i-1) { mark_storage(d,child(n,i)) }
   }
  } else {
   let key=formal(d,text(n))

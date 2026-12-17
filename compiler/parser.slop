@@ -326,10 +326,13 @@ fn infix(mut self:Parser,limit:usize)->Unit = {
   finish(m,tag)
  } else {
   atom(m)
-  while (at("?") || at(".")) && !line_break() decreases remaining() {
-   if at(".") then {
+  while (at("?") || at(".") || (at("[") && (last_is("index") || last_is("slot_index")))) &&
+        !line_break() decreases remaining() {
+   if at("[") then slot_index(m)
+   else if at(".") then {
     advance()
-    let call=(last_is("field") || last_is("length") || last_is("project")) && ahead("(")
+    let call=(last_is("field") || last_is("length") || last_is("project") ||
+      last_is("index") || last_is("slot_index")) && ahead("(")
     identifier()
     if call && !line_break() then {
      advance()

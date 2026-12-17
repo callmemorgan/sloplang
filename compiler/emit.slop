@@ -41,7 +41,8 @@ fn needs_temp(in self:Compiler,id i:usize)->Bool = {
  let arg=i+1<arity(id) && ((i>0 && (k==KCall || k==KSlice)) || (i>1 && k==KMethod))
  let bound=i==1 && k==KRangeLoop && needs_steps(child(id,2))
  let t=node_kind(child(id,i))
- (left || arg || bound) && t!=KVariable && t!=KBorrowMut &&
+ let parent=k==KSlotIndex && i==0 && !compiler_mode() && indexed_path(child(id,0))
+ (left || arg || bound || parent) && t!=KVariable && t!=KBorrowMut &&
   (t!=KLength || owner(inferred_type(child(child(id,i),0)))) &&
   t!=KNumber && t!=KReal && t!=KString && t!=KYes && t!=KNo
 }
@@ -80,8 +81,9 @@ fn operand(mut self:Compiler,id i:usize)->Unit = {
  let n=child(id,i)
  let k=node_kind(n)
  let t=inferred_type(n)
- if i==0 && is_kind(id,KMethod) && k!=KBorrowMut && spelling(id,1)!="view" { write("&") }
- if k==KName || k==KCmp || k==KTypeApply then {
+ if i==0 && is_kind(id,KMethod) && k!=KBorrowMut && spelling(id,1)!="view" && !slot_method(id) { write("&") }
+ if i==0 && slot_method(id) then render(id,"slot_$i")
+ else if k==KName || k==KCmp || k==KTypeApply then {
   let spelling=text(n)
   write(spelling)
  } else if t==TUnknown || t==TUnit then write_stmt(n)
@@ -138,7 +140,7 @@ fn real_expr(in self:Compiler,id:usize,k:NodeKind)->Bytes =
 
 fn emit_call(mut self:Compiler,id:usize)->Unit =
  if spelling(id,0)=="move" then emit_move(id)
- else if is_fact(child(id,0),VectorCall) then write("((SlopVec){0})")
+ else if is_fact(child(id,0),VectorCall) then emit_vector_new(id)
  else if is_fact(child(id,0),ResultCall) then emit_constructor(id)
  else if is_fact(child(id,0),GenericCase) then emit_generic_case(id)
  else if parallel_fold(spelling(id,0)) then emit_fold(id)

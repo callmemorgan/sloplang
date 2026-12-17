@@ -11,7 +11,7 @@ from lab.prove_range import OPTIONS, Proof
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HELPERS = "44ef39e8ff660503d923516c624e0f5fc3ea4d87c89b255b524a2464471ae5df"
+HELPERS = "9e9b0648534d1e0be57d7b45589c3082f6af873df9903b15eb273e822bcb3660"
 
 
 def source_digest():
@@ -69,6 +69,11 @@ def last(length):
     return length - 1
 
 
+def after_drop(length):
+    # slop_vec_reset decrements before dispatching the element destructor.
+    return length - 1
+
+
 def check_width(bits):
     p = Proof("QF_LIA")
     maximum = 2**bits - 1
@@ -98,6 +103,14 @@ def check_width(bits):
     p.prove("pop reads the last live element",
             z3.And(valid, can_pop(length)),
             z3.And(0 <= last(length), last(length) < cap, last(length) + 1 == length))
+    # For a nonempty prefix, reset retires exactly the next live slot.
+    # This models the slot arithmetic, not the behavior of the destructor.
+    rest = after_drop(length)
+    p.prove("reset step stays in bounds and decreases", z3.And(valid, length > 0),
+            z3.And(0 <= rest, rest < length, rest < cap))
+    p.prove("reset removes exactly the last live index",
+            z3.And(valid, length > 0, 0 <= i, i < length),
+            z3.Xor(i < rest, i == rest))
     p.prove("cleared or moved owner has no live slot",
             z3.And(valid, 0 <= i, i <= maximum), z3.Not(valid_index(i, 0)))
     return {"usize_max": maximum, "ptrdiff_max": ptrdiff, "goals": p.goals}
@@ -114,7 +127,7 @@ def verify():
         "assumes": ["the hand translation and Z3", "matching size_t and ptrdiff_t widths",
                     "successful allocations provide aligned storage and preserve existing elements",
                     "failed checks stop execution and each operation uses the correct element type"],
-        "unproved": ["ownership, lifetimes, aliasing, allocation success and cleanup",
+        "unproved": ["ownership, lifetimes, aliasing, allocation success and destructor behavior",
                      "the Slop and C compilers, code generation and machine code"],
     }
 

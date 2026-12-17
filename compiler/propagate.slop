@@ -8,7 +8,7 @@ fn unit_success(in self:Compiler,id:usize)->Bool =
 fn needs_steps(in self:Compiler,id:usize)->Bool = {
  let mut found=false
  if !compiler_mode() {
-  found=is_kind(id,KTry) || unit_success(id)
+  found=is_kind(id,KTry) || unit_success(id) || slot_method(id)
   for i in 0..arity(id) { found=found || needs_steps(child(id,i)) }
  }
  found
@@ -73,7 +73,7 @@ fn prepare(mut self:Compiler,id:usize)->Unit = {
    else {
     let record=owner_constructor(id)
     for i in 0..arity(id) {
-     prepare_operand(id,i)
+     if i==0 && slot_method(id) then prepare_slot(id) else prepare_operand(id,i)
      // Until the constructor runs, a later ? can still exit. Earlier
      // owner fields then belong to the temporaries that hold them.
      let n=child(id,i)

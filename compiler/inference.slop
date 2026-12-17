@@ -250,6 +250,16 @@ fn infer_provider(mut self:Compiler,site pattern arg target:usize)->Unit = {
  }
 }
 
+fn owner_argument(in self:Compiler,d pattern:usize)->Bool = {
+ let params=child(d,2)
+ let mut shared=false
+ for i in 0..arity(params) {
+  let g=child(params,i)
+  if is_kind(g,KShared) && child(g,arity(g)-1)==pattern { shared=true }
+ }
+ shared
+}
+
 fn infer_argument(mut self:Compiler,site pattern arg pass:usize)->Unit = {
  if inferred_type(arg)==TUnknown && unbound(site,pattern) && priority(arg)==pass {
   let target=if is_kind(pattern,KTypeApply) then template_type(spelling(pattern,0)) else 0
@@ -259,11 +269,11 @@ fn infer_argument(mut self:Compiler,site pattern arg pass:usize)->Unit = {
    let storage=owner_pattern(d,pattern)
    if storage && is_kind(d,KRecord) then take_owner(arg,TUnknown)
    else if is_kind(arg,KBorrowMut) then check_place(arg,TUnknown,"",0)
-   else if storage && path_parts(arg)>0 then check_named_path(arg)
+   else if (storage || (is_kind(d,KFunction) && owner_argument(d,pattern))) && (path_parts(arg)>0 || indexed_path(arg)) then check_named_path(arg)
    else {
     share_arguments(site,pattern,arg)
     guide_constructor(site,pattern,arg)
-    check(arg,TUnknown)
+    if is_kind(d,KRecord) then check_init(arg,false,TUnknown) else check(arg,TUnknown)
    }
    infer_pattern(site,pattern,inferred_type(arg),arg)
   }
