@@ -3,6 +3,14 @@ pub type Status = Exited(usize) | Signalled(usize) | LaunchError(usize) | Captur
   | TimedOut | OutputLimit
 pub type Report = {status:Status,stdout:Bytes,stderr:Bytes,elapsed:usize}
 
+fn outcome(result:usize)->Status =
+  if result<256 then Exited(result)
+  else if result<512 then Signalled(result-256)
+  else if result<8192 then LaunchError(result-512)
+  else if result==16384 then TimedOut
+  else if result==16385 then OutputLimit
+  else CaptureError(result-8192)
+
 pub fn capture(in argv:Vec[Bytes],input:Bytes)->Report !{process,io,alloc,state,clock} =
   capture_for(argv,input,0)
 
@@ -14,12 +22,35 @@ pub fn capture_for(in argv:Vec[Bytes],input:Bytes,ms:usize)->Report !{process,io
   let errors = buffer()
   let start = monotonic_ms()
   let result = proc_capture_for(args,argv.len,input,output,errors,ms)
-  let elapsed = monotonic_ms()-start
-  let status = if result<256 then Exited(result)
-    else if result<512 then Signalled(result-256)
-    else if result<8192 then LaunchError(result-512)
-    else if result==16384 then TimedOut
-    else if result==16385 then OutputLimit
-    else CaptureError(result-8192)
-  Report(status,buf_take_bytes(output),buf_take_bytes(errors),elapsed)
+  Report(outcome(result),buf_take_bytes(output),buf_take_bytes(errors),monotonic_ms()-start)
+}
+
+// Each batch owns the argument lists. It holds no pointers to the vectors
+// passed to enqueue. Commands and replies are paired by submission order.
+pub type Batch = {args:Vec[Bytes],ends:Vec[usize],feeds:Vec[Bytes]}
+pub fn batch()->Batch = Batch(Vec[Bytes](),Vec[usize](),Vec[Bytes]())
+
+pub fn enqueue(mut jobs:Batch,in argv:Vec[Bytes],input:Bytes)->Unit = {
+  for i in 0..argv.len { jobs.args.push(argv[i]) }
+  jobs.ends.push(jobs.args.len)
+  jobs.feeds.push(input)
+}
+
+pub fn run_batch(in jobs:Batch,ms:usize)->Vec[Report] !{process,io,alloc,state,clock,parallel} = {
+  let mut replies=Vec[Report]()
+  let args=strings()
+  let ends=words(0)
+  let feeds=strings()
+  for i in 0..jobs.args.len { text_set(args,i,jobs.args[i]) }
+  for i in 0..jobs.ends.len { word_push(ends,jobs.ends[i]) }
+  for i in 0..jobs.feeds.len { text_set(feeds,i,jobs.feeds[i]) }
+  let metadata=words(0)
+  let output=strings()
+  let errors=strings()
+  let issue=proc_batch(args,ends,feeds,ms,metadata,output,errors)
+  for i in 0..jobs.ends.len {
+    if issue!=0 then replies.push(Report(LaunchError(issue),"","",0))
+    else replies.push(Report(outcome(word_get(metadata,2*i)),text_get(output,i),text_get(errors,i),word_get(metadata,2*i+1)))
+  }
+  move(replies)
 }

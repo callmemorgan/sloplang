@@ -1,15 +1,15 @@
 // Each case names a trusted Slop program. The suite is data, with no shell
 // expansion, interpolation or default acceptance of an unexpected exit.
 use std.io.{read,FileError}
-use std.process.{Status,Report,capture_for}
+use std.process.{Status,Report,Batch,batch,enqueue,run_batch}
 use std.supervisor.{Recovery,recovery}
 
 type Case = {name:Bytes,source:Bytes,input:Bytes,output:Bytes,errors:Bytes,code:usize,first:usize,end:usize}
-type Options = {file:Bytes,root:Bytes,built:Bytes,list:Bool,timing:Bool,timeout:usize,retries:usize}
+type Options = {file:Bytes,root:Bytes,built:Bytes,list:Bool,timing:Bool,timeout:usize,retries:usize,jobs:usize}
 type Verdict = Pass | Fail(Bytes) | Error(Bytes) | Crash(usize) | Deadline | TooMuchOutput
 
 fn usage()->Unit = {
-  print_line("usage: slop test [--suite FILE] [--root DIR] [--built DIR] [--list] [--timing] [--timeout MS] [--retry-safe NAME] [--retries N] [NAME ...]")
+  print_line("usage: slop test [--suite FILE] [--root DIR] [--built DIR] [--list] [--timing] [--jobs N] [--timeout MS] [--retry-safe NAME] [--retries N] [NAME ...]")
   print_line("Default suite: examples/tests.tsv. Run only trusted test programs.")
 }
 
@@ -20,6 +20,7 @@ fn options(names safe:WordMap)->Result[Options,Bytes] = {
   let mut list=false
   let mut timing=false
   let mut timeout=10000
+  let mut jobs=1
   let mut retries=1
   let mut changed=false
   let mut i=0
@@ -28,7 +29,14 @@ fn options(names safe:WordMap)->Result[Options,Bytes] = {
     i=i+1
     if flag=="--list" then { list=true }
     else if flag=="--timing" then { timing=true }
-    else if flag=="--retry-safe" then {
+    else if flag=="--jobs" then {
+      if i==argc() { return Err("expected a count after --jobs") }
+      let count=arg(i)
+      if count=="" || count.len>2 || skip_range(count,0,48,57)!=count.len ||
+         parse_num(count)==0 || parse_num(count)>32 { return Err("jobs must be 1 through 32") }
+      jobs=parse_num(count)
+      i=i+1
+    } else if flag=="--retry-safe" then {
       if i==argc() { return Err("expected a name after --retry-safe") }
       map_put(safe,arg(i),1)
       i=i+1
@@ -57,7 +65,7 @@ fn options(names safe:WordMap)->Result[Options,Bytes] = {
     else { map_put(names,flag,0) }
   }
   if changed && map_len(safe)==0 { return Err("--retries requires --retry-safe NAME") }
-  Ok(Options(file,root,built,list,timing,timeout,retries))
+  Ok(Options(file,root,built,list,timing,timeout,retries,jobs))
 }
 
 fn hex_digit(c:u8)->usize = {
@@ -193,32 +201,18 @@ fn check_result(item:Case,report:Report)->Verdict = match report.status {
   }
 }
 
-fn build_case(opts:Options,item:Case)->Result[Bytes,Bytes] = {
-  if opts.built!="" { return Ok(join_bytes(opts.built,join_bytes("/",item.name))) }
-  let dir=env_value("SLOP_TEST_WORK")
-  let driver=env_value("SLOP_TEST_DRIVER")
-  if dir=="" || driver=="" { return Err("use ./slop test or pass --built DIR") }
-  let path=join_bytes(dir,join_bytes("/",item.name))
-  let mut command=Vec[Bytes]()
-  command.push(driver)
-  command.push("build")
-  command.push("--root")
-  command.push(opts.root)
-  command.push(item.source)
-  command.push("-o")
-  command.push(path)
-  let report=capture_for(command,"",60000)
-  match report.status {
-    Exited(code) => {
-      if code==0 { return Ok(path) }
-      Err(join_bytes("build failed: ",report.stderr))
-    },
-    LaunchError(e) => Err(join_bytes("build launch: ",error_text(e))),
-    CaptureError(e) => Err(join_bytes("build capture: ",error_text(e))),
-    TimedOut => Err("build timed out"),
-    OutputLimit => Err("build output limit exceeded"),
-    Signalled(n) => Err(join_bytes("build signal ",number_text(n)))
-  }
+fn program(opts:Options,item:Case)->Bytes = {
+  let dir=if opts.built!="" then opts.built else env_value("SLOP_TEST_WORK")
+  join_bytes(dir,join_bytes("/",item.name))
+}
+
+fn build_issue(report:Report)->Bytes = match report.status {
+  Exited(code) => if code==0 then "" else join_bytes("build failed: ",report.stderr),
+  LaunchError(e) => join_bytes("build launch: ",error_text(e)),
+  CaptureError(e) => join_bytes("build capture: ",error_text(e)),
+  TimedOut => "build timed out",
+  OutputLimit => "build output limit exceeded",
+  Signalled(n) => join_bytes("build signal ",number_text(n))
 }
 
 // Keep an attempt's identity and outcome separate from the action taken
@@ -265,32 +259,89 @@ fn evaluate(opts:Options,item:Case,allowed:Bool,number:usize,report:Report)->Att
   Attempt(item.name,number,report.elapsed,check_result(item,report),
     recovery(report.status,number,allowed,opts.retries))
 
-fn run_case(opts:Options,item:Case,in arguments:Vec[Bytes],allowed:Bool)->usize = {
-  let log=buffer()
-  let mut command=Vec[Bytes]()
-  match build_case(opts,item) {
-    Ok(path) => command.push(path),
-    Err(message) => {
-      describe(log,Attempt(item.name,1,0,Error(message),Complete),opts.timing)
-      buf_write(log)
-      return 2
+// One bounded window at a time. Only the summary lines cross an attempt's
+// scratch boundary. Captured output is reclaimed before launching retries.
+type Window = {first:usize,count:usize,statuses:Words,logs:Strings}
+type Summary = {passed:usize,status:usize}
+
+fn record(window:Window,slot:usize,entry:Attempt,timing:Bool)->Unit = {
+  let dst=buffer()
+  text_append(dst,window.logs,slot)
+  describe(dst,entry,timing)
+  text_set(window.logs,slot,buf_bytes(dst))
+  if entry.action!=Restart { word_set(window.statuses,slot,exit_status(entry.verdict)) }
+}
+
+fn compile_window(opts:Options,window:Window,in cases:Vec[Case])->Unit = {
+  let mut builds=batch()
+  for j in 0..window.count {
+    let item=cases[window.first+j]
+    let mut command=Vec[Bytes]()
+    command.push(env_value("SLOP_TEST_DRIVER"))
+    command.push("build")
+    command.push("--root")
+    command.push(opts.root)
+    command.push(item.source)
+    command.push("-o")
+    command.push(program(opts,item))
+    enqueue(mut builds,command,"")
+  }
+  let reports=run_batch(builds,60000)
+  for j in 0..reports.len {
+    let issue=build_issue(reports[j])
+    if issue!="" {
+      let name=cases[window.first+j].name
+      record(window,j,Attempt(name,1,0,Error(issue),Complete),opts.timing)
     }
   }
-  for i in item.first..item.end { command.push(arguments[i]) }
-  let mut status=2
-  for attempt in 1..opts.retries+2 {
-    let mut again=false
-    scratch {
-      let report=capture_for(command,item.input,opts.timeout)
-      let entry=evaluate(opts,item,allowed,attempt,report)
-      describe(log,entry,opts.timing)
-      again=entry.action==Restart
-      status=exit_status(entry.verdict)
+}
+
+fn execute_window(opts:Options,window:Window,in cases:Vec[Case],in arguments:Vec[Bytes],
+                   safe:WordMap,number:usize)->Bool = {
+  let mut tasks=batch()
+  let mut slots=Vec[usize]()
+  for j in 0..window.count {
+    if word_get(window.statuses,j)==3 {
+      let item=cases[window.first+j]
+      let mut command=Vec[Bytes]()
+      command.push(program(opts,item))
+      for i in item.first..item.end { command.push(arguments[i]) }
+      enqueue(mut tasks,command,item.input)
+      slots.push(j)
     }
+  }
+  let reports=run_batch(tasks,opts.timeout)
+  let mut again=false
+  for j in 0..reports.len {
+    let slot=slots[j]
+    let item=cases[window.first+slot]
+    let entry=evaluate(opts,item,map_has(safe,item.name),number,reports[j])
+    record(window,slot,entry,opts.timing)
+    if entry.action==Restart { again=true }
+  }
+  again
+}
+
+fn run_window(opts:Options,in cases:Vec[Case],in arguments:Vec[Bytes],safe:WordMap,
+              first count:usize)->Summary = {
+  let window=Window(first,count,words(count),strings())
+  for j in 0..count { word_set(window.statuses,j,3) }
+  if opts.built=="" { scratch { compile_window(opts,window,cases) } }
+  for n in 1..opts.retries+2 {
+    let mut again=false
+    scratch { again=execute_window(opts,window,cases,arguments,safe,n) }
     if !again { break }
   }
-  buf_write(log)
-  status
+  let mut passed=0
+  let mut status=0
+  for j in 0..count {
+    print_bytes(text_get(window.logs,j))
+    let code=word_get(window.statuses,j)
+    if code==0 { passed=passed+1 }
+    if code>status { status=code }
+  }
+  flush_stdout()
+  Summary(passed,status)
 }
 
 fn run_suite(opts:Options,names safe:WordMap)->usize = {
@@ -311,25 +362,30 @@ fn run_suite(opts:Options,names safe:WordMap)->usize = {
       return 2
     }
   }
+  if opts.list {
+    for i in 0..cases.len { print_line(cases[i].name) }
+    return 0
+  }
+  if opts.built=="" && (env_value("SLOP_TEST_WORK")=="" || env_value("SLOP_TEST_DRIVER")=="") {
+    err_line("use ./slop test or pass --built DIR")
+    return 2
+  }
   let mut status=0
   let mut passed=0
-  for i in 0..cases.len {
-    if opts.list then print_line(cases[i].name)
-    else {
-      scratch {
-        let code=run_case(opts,cases[i],arguments,map_has(safe,cases[i].name))
-        flush_stdout()
-        if code==0 { passed=passed+1 }
-        if code>status { status=code }
-      }
+  let mut first=0
+  while first<cases.len decreases cases.len-first {
+    let count=if cases.len-first<opts.jobs then cases.len-first else opts.jobs
+    scratch {
+      let summary=run_window(opts,cases,arguments,safe,first,count)
+      passed=passed+summary.passed
+      if summary.status>status { status=summary.status }
     }
+    first=first+count
   }
-  if !opts.list {
-    write_num(passed)
-    write_byte(47)
-    write_num(cases.len)
-    print_line(" passed")
-  }
+  write_num(passed)
+  write_byte(47)
+  write_num(cases.len)
+  print_line(" passed")
   status
 }
 

@@ -56,9 +56,9 @@ static inline int slop_watch_signals(void) {
     return 0;
 }
 
-static inline int slop_launch(SlopChild *child, Strings args, size_t count,
+static inline int slop_launch(SlopChild *child, Strings args, size_t first, size_t count,
                               Bytes input, size_t timeout) {
-    if (!count || count > 4096) return EINVAL;
+    if (!count || count > 4096 || first > SIZE_MAX - count) return EINVAL;
     *child = (SlopChild){.fd = {-1, -1}, .timeout = timeout};
     int send[2] = {-1, -1};
     char **argv = slop_zero_array(count + 1, sizeof *argv);
@@ -70,7 +70,7 @@ static inline int slop_launch(SlopChild *child, Strings args, size_t count,
     rc = posix_spawnattr_init(&attr);
     if (rc) { posix_spawn_file_actions_destroy(&actions); free(argv); return rc; }
     for (size_t i = 0; i < count; ++i) {
-        Bytes s = sl_text_get(args, i);
+        Bytes s = sl_text_get(args, first + i);
         if (sl_contains(s, 0) || (!i && !s.len)) { rc = EINVAL; goto done; }
         argv[i] = malloc(add(s.len, 1));
         if (!argv[i]) { rc = ENOMEM; goto done; }
@@ -198,6 +198,36 @@ static inline void slop_collect(SlopChild *child, Buffer output, Buffer errors) 
     }
 }
 
+// Wait for a bounded batch, servicing every worker's pipes and clock on
+// each pass. No pending job or borrowed storage escapes the primitive.
+#define SLOP_JOB_LIMIT 32
+
+static inline void slop_await(SlopChild *jobs, size_t count, size_t *elapsed) {
+    for (;;) {
+        struct pollfd fds[2 * SLOP_JOB_LIMIT];
+        nfds_t n = 0;
+        int delay = 10;
+        for (size_t i = 0; i < count; ++i) {
+            SlopChild *job = &jobs[i];
+            if (!job->pid) continue;
+            if (slop_child_ready(job, &delay)) {
+                if (elapsed) elapsed[i] = sl_monotonic_ms() - job->start;
+                job->pid = 0;
+            } else {
+                for (int j = 0; j < 2; ++j) fds[n++] = (struct pollfd){job->fd[j], POLLIN, 0};
+            }
+        }
+        if (!n) return;
+        if (poll(fds, n, delay) < 0 && errno != EINTR) {
+            size_t error = SLOP_CAPTURE + errno;
+            for (size_t i = 0; i < count; ++i) {
+                if (jobs[i].pid) slop_finish_child(&jobs[i], error);
+            }
+            return;
+        }
+    }
+}
+
 static inline size_t sl_proc_capture_for(Strings args, size_t count, Bytes input,
                                         Buffer output, Buffer errors, size_t timeout) {
     if (output == errors) return SLOP_LAUNCH + EINVAL;
@@ -206,21 +236,51 @@ static inline size_t sl_proc_capture_for(Strings args, size_t count, Bytes input
     int rc = slop_watch_signals();
     if (rc) return SLOP_LAUNCH + rc;
     SlopChild child;
-    rc = slop_launch(&child, args, count, input, timeout);
+    rc = slop_launch(&child, args, 0, count, input, timeout);
     if (!rc) {
-        for (;;) {
-            int delay = 10;
-            if (slop_child_ready(&child, &delay)) break;
-            struct pollfd fds[2] = {{child.fd[0], POLLIN, 0}, {child.fd[1], POLLIN, 0}};
-            if (poll(fds, 2, delay) < 0 && errno != EINTR) {
-                slop_finish_child(&child, SLOP_CAPTURE + errno);
-                break;
-            }
-        }
+        slop_await(&child, 1, NULL);
         slop_collect(&child, output, errors);
     }
     slop_restore_signals(3);
     return rc ? SLOP_LAUNCH + (size_t)rc : child.result;
+}
+
+// The private ABI uses end offsets into one argument array. A failure to
+// launch one job leaves all other results in their original slots.
+static inline size_t sl_proc_batch(Strings args, Words ends, Strings feeds, size_t timeout,
+                                   Words results, Strings output, Strings errors) {
+    size_t count = ends->len;
+    if (count > SLOP_JOB_LIMIT || ends == results || output == errors ||
+        args == output || args == errors || feeds == output || feeds == errors) return EINVAL;
+    for (size_t i = 0; i < count; ++i) {
+        if (ends->data[i] > args->cap || (i && ends->data[i] < ends->data[i-1])) return EINVAL;
+    }
+    int rc = slop_watch_signals();
+    if (rc) return (size_t)rc;
+    SlopChild jobs[SLOP_JOB_LIMIT] = {0};
+    size_t elapsed[SLOP_JOB_LIMIT] = {0};
+    size_t first = 0;
+    for (size_t i = 0; i < count; ++i) {
+        size_t end = ends->data[i];
+        rc = slop_interrupt ? EINTR : slop_launch(&jobs[i], args, first, end - first,
+                                                 sl_text_get(feeds, i), timeout);
+        if (rc) {
+            jobs[i] = (SlopChild){.fd = {-1, -1}, .result = SLOP_LAUNCH + (size_t)rc};
+        }
+        first = end;
+    }
+    slop_await(jobs, count, elapsed);
+    slop_restore_signals(3);
+    results->len = 0;
+    for (size_t i = 0; i < count; ++i) {
+        SlopChild *job = &jobs[i];
+        sl_word_push(results, job->result);
+        sl_word_push(results, elapsed[i]);
+        sl_text_set(output, i, (Bytes){job->data[0].data, job->data[0].len});
+        sl_text_set(errors, i, (Bytes){job->data[1].data, job->data[1].len});
+        slop_collect(job, NULL, NULL);
+    }
+    return 0;
 }
 
 static inline size_t sl_proc_capture(Strings args, size_t count, Bytes input,

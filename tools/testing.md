@@ -26,3 +26,11 @@ Run trusted code only. There is no security sandbox. Programs can still change f
 When a test is interrupted, the supervisor reports the test and attempt and continues the suite. Because an interruption can happen after a program changes a file, retries are off by default. If you know a test is safe to repeat, run `./slop test --retry-safe reply reply`. The first `reply` allows one retry after a timeout or signal, and the second selects that test.
 
 Repeat `--retry-safe NAME` for each safe test. Add `--retries 0` through `--retries 3` to set the retry budget for each named test. Output mismatches, normal exits, output limits and runner errors never trigger retries. Every attempt stays in the report, and only the final attempt counts. The policy lives in [std/supervisor.slop](../std/supervisor.slop).
+
+## Parallel runs
+
+Use `./slop test --jobs 4` to build and run independent tests in parallel. The default is 1 and the maximum is 32. The runner builds a group of up to that many programs, runs them at the same time and retries only eligible interruptions. It prints that group's results in suite order before starting the next one. A slow worker can delay the next group.
+
+For deterministic tests, output stays stable unless you pass `--timing`, though completion order and external effects can still vary. Avoid shared writable files. On Linux, [the tests](test_runner.py) check that two workers overlap, killing one leaves its sibling running and a retry never repeats a healthy sibling.
+
+Ordinary Slop programs can also call `batch`, `enqueue` and `run_batch` from [std.process](../std/process.slop) with up to 32 commands. Each argument list starts with an executable path. The batch takes an input snapshot per command and returns a vector of reports in submission order. It requires the `parallel` and `process` services along with `clock`, `io`, `alloc` and `state`.

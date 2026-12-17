@@ -239,3 +239,94 @@ fn main()->Unit = print_num(work())
             (self.root / "count").unlink()
             self.assertEqual(p.stdout.count(b"retrying"), budget)
             self.assertTrue(p.stdout.endswith(b"PASS next\n1/2 passed\n"))
+
+    def test_parallel_peers_really_overlap_and_keep_reports_ordered(self):
+        self.suite.write_text("slow\tx\t\tfirst\\n\t\t0\nfast\tx\t\tsecond\\n\t\t0\n")
+        self.write("slow", "touch started; while ! test -f ready; do sleep 0.01; done; echo first")
+        self.write("fast", "while ! test -f started; do sleep 0.01; done; echo second; touch ready")
+        p = self.invoke("--jobs", "2", "--timeout", "2000")
+        self.assertEqual(p.stdout, b"PASS slow\nPASS fast\n2/2 passed\n")
+        self.assertEqual(self.invoke("--jobs", "1").stdout, p.stdout)
+
+    def test_worker_dies_after_start_without_restarting_a_sibling(self):
+        self.suite.write_text("killed\tx\t\t\t\t0\nok\tx\t\tok\\n\t\t0\n")
+        self.write("killed", "echo $$ > worker.pid; exec sleep 10")
+        self.write("ok", """echo once >> trace
+while ! test -s worker.pid; do sleep 0.01; done
+kill -KILL "$(cat worker.pid)"
+sleep 0.1
+echo ok""")
+        p = self.invoke("--jobs", "2", "--timeout", "2000", status=1)
+        self.assertIn(b"CRASH killed  signal 9  attempt 1 interrupted, result unknown", p.stdout)
+        self.assertTrue(p.stdout.endswith(b"PASS ok\n1/2 passed\n"))
+        self.assertEqual((self.root / "trace").read_bytes(), b"once\n")
+
+    def test_multiple_windows_retries_and_per_worker_deadlines(self):
+        self.suite.write_text("slow\tx\t\t\t\t0\nok\tx\t\tok\\n\t\t0\n"
+                              "retry\tx\t\tready\\n\t\t0\nlast\tx\t\t\t\t0\n")
+        self.write("slow", "exec sleep 10")
+        self.write("ok", "echo ok")
+        self.write("retry", "if ! test -f tried; then touch tried; kill -TERM $$; fi; echo ready")
+        self.write("last", "echo once >> trace")
+        outputs = []
+        for jobs in ("1", "2", "3", "4", "32"):
+            p = self.invoke("--jobs", jobs, "--timeout", "150", "--retry-safe", "retry", status=1)
+            self.assertIn(b"TIMEOUT slow", p.stdout)
+            self.assertIn(b"PASS retry  attempt 2", p.stdout)
+            self.assertTrue(p.stdout.endswith(b"PASS last\n3/4 passed\n"))
+            (self.root / "tried").unlink()
+            outputs.append(p.stdout)
+        self.assertEqual(len(set(outputs)), 1)
+        self.assertEqual((self.root / "trace").read_bytes(), b"once\n" * len(outputs))
+
+    def test_bad_launch_or_flood_does_not_cancel_others(self):
+        self.write("flood", "exec yes")
+        self.write("fine", "cat")
+        text = "abcdef" * 120000
+        self.suite.write_text("missing\tx\t\t\t\t0\nflood\tx\t\t\t\t0\n"
+                              f"fine\tx\t{text}\t{text}\t\t0\n")
+        p = self.invoke("--jobs", "3", status=2)
+        self.assertIn(b"ERROR missing", p.stdout)
+        self.assertIn(b"OUTPUT LIMIT flood", p.stdout)
+        self.assertTrue(p.stdout.endswith(b"PASS fine\n1/3 passed\n"))
+
+    def test_parallel_source_builds_and_invalid_job_counts(self):
+        (self.root / "ok.slop").write_text('fn main()->Unit=print_line("ok")')
+        self.suite.write_text("a\tok.slop\t\tok\\n\t\t0\nbad\tmissing.slop\t\t\t\t0\n"
+                              "b\tok.slop\t\tok\\n\t\t0\n")
+        p = self.invoke("--jobs", "3", built=False, status=2)
+        self.assertTrue(p.stdout.startswith(b"PASS a\nERROR bad"))
+        self.assertTrue(p.stdout.endswith(b"PASS b\n2/3 passed\n"))
+        for count in ["0", "-1", "33", "x", "99999999"]:
+            self.assertIn(b"jobs", self.invoke("--jobs", count, status=2).stderr)
+
+    def test_parallelism_bound_and_no_output_mixing(self):
+        import sys
+        worker = self.bin / "worker"
+        worker.write_text(f"""#!{sys.executable}
+import fcntl, os, sys, time
+def change(n):
+    with open("lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        lock.seek(0)
+        values = [int(x) for x in lock.read().split()] or [0]
+        lock.write(str(values[-1]+n) + " ")
+change(1)
+time.sleep(0.035)
+sys.stdout.write(sys.argv[1] * 20000)
+sys.stderr.write(sys.argv[1] * 20000)
+change(-1)
+""")
+        worker.chmod(0o755)
+        rows = []
+        for i in range(11):
+            name = f"job{i}"
+            (self.bin / name).symlink_to(worker)
+            text = str(i) * 20000
+            rows.append(f"{name}\tx\t\t{text}\t{text}\t0\t{i}\n")
+        self.suite.write_text("".join(rows))
+        self.assertIn(b"11/11 passed", self.invoke("--jobs", "3").stdout)
+        counts = list(map(int, (self.root / "lock").read_text().split()))
+        self.assertLessEqual(max(counts), 3)
+        self.assertGreaterEqual(max(counts), 2)
+        self.assertEqual(counts[-1], 0)

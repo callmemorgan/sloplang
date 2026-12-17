@@ -58,7 +58,7 @@ A thin command-line tool and an editor should ask the **same compiler** these qu
 
 ## From a command to a resilient tool
 
-Build the test runner in stages. Keep process scheduling, mailboxes and supervision in an optional library. The type system supplies ownership transfer, isolation rules and checked message types. An ordinary error reply, a timeout and a worker dying before it replies need different outcomes.
+The [test runner](../tools/testing.md) now implements these four stages with native subprocesses on Linux. General typed mailboxes remain a design goal. Keep process scheduling, mailboxes and supervision in an optional library. The type system supplies ownership transfer, isolation rules and checked message types. An ordinary error reply, a timeout and a worker dying before it replies need different outcomes.
 
 1. **Serial.** Run named tests on pinned inputs. Capture output, failures and timing. A failed test and a crashed runner have separate outcomes.
 2. **Isolated.** Give each worker owned input or an immutable snapshot. Send typed replies. Reject scoped loans crossing the boundary. Limit queued work and define cancellation, timeouts and backpressure.
