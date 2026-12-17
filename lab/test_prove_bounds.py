@@ -293,6 +293,10 @@ class RangeProof(unittest.TestCase):
             ("lower", "needs_temp(id,i)", "true", "review eager evaluation"),
             ("needs_temp", 'k==KSlice', 'k==KBranch', "review eager evaluation"),
             ("needs_temp", 'k==KMethod', 'k==KBoth', "review eager evaluation"),
+            ("needs_temp", "k==KSlotIndex", "k==KEither", "review eager evaluation"),
+            ("needs_temp", "|| parent", "|| k==KBoth", "review eager evaluation"),
+            ("slot_method", "mutating_method(id)", "is_kind(id,KBranch)", "review eager evaluation"),
+            ("mutating_method", "is_kind(id,KMethod)", "is_kind(id,KEither)", "review eager evaluation"),
         ):
             with self.subTest(name=name, old=old), self.assertRaisesRegex(ValueError, reason):
                 bounds.verify(self.mutate(name, old, new))

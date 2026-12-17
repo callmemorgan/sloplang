@@ -15,6 +15,7 @@ fn usage()->Unit = {
   err_bytes("             [--body EXPR | --replace OLD NEW | --patch | --range START END TEXT]\n")
   err_bytes("             [--against REVISION] [--emit-c]\n")
  }
+ err_bytes("       native --file and --compiler builds accept --cache-dir DIR [--cache-stats]\n")
  err_bytes("       ordinary programs accept --target native|wasm32-wasi\n")
  stop_usage()
 }
@@ -33,6 +34,8 @@ fn read_options()->Settings = {
  let mut root_dir=""
  let mut json=false
  let mut session=false
+ let mut directory=""
+ let mut stats=false
  let mut index=false
  let mut overlay=false
  let mut name=""
@@ -53,6 +56,10 @@ fn read_options()->Settings = {
   let opt=arg(i)
   i=i+1
   if !json && opt=="--json" then { json=true }
+  else if directory=="" && opt=="--cache-dir" then {
+   directory=option_value(i)
+   i=i+1
+  } else if !stats && opt=="--cache-stats" then { stats=true }
   else if !session && opt=="--session" then { session=true }
   else if !index && opt=="--index" then { index=true }
   else if !overlay && opt=="--overlay-stdin" then { overlay=true }
@@ -133,8 +140,10 @@ fn read_options()->Settings = {
  if index && (tree || spans || mode=="--core") { usage() }
  if target!="" && (mode!="" || core_file) { usage() }
  if session && (target!="" || index || !(compiler || overlay)) { usage() }
+ if stats && directory=="" { usage() }
+ if directory!="" && (session || index || name!="" || target=="wasm32-wasi" || (!compiler && file=="")) { usage() }
  Settings(compiler,mode=="--core" || core_file,target=="wasm32-wasi",index || checked,spans,tree,json || session,session,overlay,
-  file,root_dir,file!="",root_dir!="",FocusOptions(name,project,callers,group,compact,checked,matches,across || transitive,transitive,point,edit,against,emit))
+  file,root_dir,file!="",root_dir!="",directory,stats,FocusOptions(name,project,callers,group,compact,checked,matches,across || transitive,transitive,point,edit,against,emit))
 }
 
 fn driver_number(dst:Buffer,prefix:Bytes,value:usize)->Unit = {
@@ -231,15 +240,31 @@ fn dispatch_request(mut self:Compiler)->Unit =
 
 fn run_request(mut self:Compiler)->Unit = {
  let query=self.config.query
- if self.config.has_file && core_mode() then load_core_file()
- else if self.config.has_file then load_modules()
+ let raw=self.disk_enabled && compiler_mode()
+ if raw then {
+  self.source=input_bytes()
+  disk_start(false)
+  if !self.disk_hit {
+   parse_source(self.source)
+   no_imports()
+  }
+ }
+ else if self.config.has_file && core_mode() then load_core_file()
+ else if self.config.has_file then {
+  load_entry()
+  if !self.disk_hit { load_imports() }
+ }
  else if compiler_mode() && query.project!="" then focus_sources()
  else parse_stdin_unit()
  if self.config.spans then write_spans()
  else if !self.config.tree {
-  self.signature_ids=word_map()
-  if query.name=="" { self.templates=collect_templates() }
-  compile()
+  if self.disk_enabled && !self.disk_hit && !raw { disk_start(false) }
+  if !self.disk_hit {
+   self.signature_ids=word_map()
+   if query.name=="" { self.templates=collect_templates() }
+   compile()
+   if self.disk_enabled { disk_finish() }
+  }
   if query.name=="" {
    if self.config.index then write_index()
    else {

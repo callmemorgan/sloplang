@@ -66,6 +66,22 @@ fn check_host(mut self:Compiler,id:usize)->Unit = {
  host_member(id,"Settings","session",TBool)
  host_member(id,"SourceRead","fault",TUsize)
  host_member(id,"SourceRead","data",TBytes)
+ if return_type("disk_start")!=TUnknown {
+  need(return_type("disk_start")==TUnit && arg_count("disk_start")==2 &&
+    argument_type("disk_start",0)==TCompilerMut && argument_type("disk_start",1)==TBool &&
+    return_type("disk_status")==TUnit && arg_count("disk_status")==3 &&
+    argument_type("disk_status",0)==TCompilerIn && argument_type("disk_status",1)==TBytes &&
+    argument_type("disk_status",2)==TBool && return_type("focus_digest")==TBytes &&
+    arg_count("focus_digest")==1 && argument_type("focus_digest",0)==TBytes,id,"invalid cache host interface")
+  host_member(id,"Settings","compiler",TBool)
+  host_member(id,"Settings","file",TBytes)
+  host_member(id,"Settings","cache_dir",TBytes)
+  host_member(id,"Settings","cache_stats",TBool)
+  host_member(id,"CompilerState","disk_enabled",TBool)
+  host_member(id,"CompilerState","disk_hit",TBool)
+  host_member(id,"CompilerState","disk_prior",TBytes)
+  host_member(id,"CompilerState","disk_output",TBytes)
+ }
 }
 
 // A state field can be updated only through the active exclusive context.
@@ -157,6 +173,8 @@ fn emit_store(mut self:Compiler,id:usize)->Unit = {
 // Generate a destructor from the declared tables. New fields participate
 // automatically on accepted frames, rejected frames and process exit.
 fn emit_state(mut self:Compiler)->Unit = {
+ // Older live compilers can generate the first stage without this driver.
+ if return_type("disk_start")==TUnit { write("#define SLOP_DISK_CACHE 1\n") }
  write("#define SLOP_HOST 1\n#include \"host.h\"\n")
  write("static void slop_release_state(Compiler *state) {\n")
  let d=type_id(TNamed("CompilerState"))

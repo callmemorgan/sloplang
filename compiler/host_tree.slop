@@ -166,7 +166,7 @@ fn uses_receiver(in self:Compiler,n:usize)->Bool = {
 // before it. Keep the exact C intervals for indexing and session reuse.
 fn section(mut self:Compiler,n:usize)->Unit = {
  self.local_base=NodeId(if n==0 then 0 else child(n,0))
- if index_mode() || self.config.session {
+ if index_mode() || self.config.session || self.config.cache_dir!="" {
   let pos=OutputOffset(buf_size(self.output))
   if n!=0 then self.definitions.push(Definition(NodeId(n),pos,OutputOffset(0)))
   else {

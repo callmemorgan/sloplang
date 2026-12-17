@@ -26,6 +26,16 @@ fn main()->Unit = print_line("Hello from Slop!")
 
 Run `make check-apps` to build and test `grep`, `fd`, `du`, `jq` and `awk`. See the [apps guide](apps/README.md) for examples, optional libraries and limitations.
 
+## Reuse a build
+
+Native `check`, `build` and `run` can save and reuse generated C across separate commands. After `make check`, run this command twice from the repository root with a new private cache directory.
+
+```sh
+./slop check --cache-dir build/local-cache --cache-stats --root . examples/first_line.slop
+```
+
+The first run checks both functions. The second reports a cache hit. [Caching](bootstrap/README.md#persistent-native-cache) is opt-in and can make small programs take longer. Only use a directory you trust.
+
 ## Run tests
 
 After `make check`, run `./slop test` to execute the 12 examples in [the suite](examples/tests.tsv) without Python. Use `./slop test --list` to view test names, or `./slop test reply unhex --timing` to build and run selected programs. See [the test guide](tools/testing.md) to test your own project.

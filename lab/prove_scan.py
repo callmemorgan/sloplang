@@ -83,7 +83,8 @@ def check_site(loop, seq, index, result, delimiter):
 # The registered mask is a sum of disjoint bits. A repeated bit would
 # silently carry into a different effect, including the native target flag.
 SERVICE_BITS = {"pure": 0, "io": 1, "fs": 2, "alloc": 4, "args": 8, "clock": 16,
-                "state": 32, "parallel": 64, "env": 128, "serial": 256}
+                "state": 32, "parallel": 64, "env": 128, "process": 256, "serial": 512}
+NATIVE_BIT = 1024
 
 
 def service_mask(expr, bindings):
@@ -152,7 +153,7 @@ def prelude_signatures(functions):
         raise ValueError("unsupported service registration")
     if functions.get("native") != (
             "function", "native", params, "Unit",
-            ("call", "service", ("add", var("mask"), ("number", "512")), *strings)):
+            ("call", "service", ("add", var("mask"), ("number", str(NATIVE_BIT))), *strings)):
         raise ValueError("unsupported native registration")
     signatures = []
     for scope, sites in (("core", core), ("common", common), ("host", host), ("legacy", legacy)):

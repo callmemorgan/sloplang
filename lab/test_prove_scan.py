@@ -1,13 +1,13 @@
 """Exercise the actual compiler loop, including checked source mutations."""
 
-from hashlib import sha256
 import json
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from hashlib import sha256
+from pathlib import Path
 from unittest.mock import patch
 
 from lab import prove_scan as scan
@@ -106,7 +106,7 @@ class ScanProof(unittest.TestCase):
     def test_requires_native_checks_for_the_whole_input(self):
         with tempfile.TemporaryDirectory() as tmp:
             proc = subprocess.run([sys.executable, "-m", "lab.prove_scan", "--compiler",
-                                   Path(tmp) / "missing"], cwd=scan.ROOT, capture_output=True)
+                                   Path(tmp) / "missing"], cwd=scan.ROOT, capture_output=True, check=False)
         self.assertNotEqual(proc.returncode, 0)
         self.assertEqual(proc.stdout, b"")
         self.assertIn("missing", json.loads(proc.stderr)["error"])
@@ -114,9 +114,11 @@ class ScanProof(unittest.TestCase):
             scan.verify(self.mutate("i+1", "true"))
         with self.assertRaisesRegex(ValueError, "compile "):
             scan.verify(self.source + b"\nfn unrelated()->usize = false\n")
-        with patch.object(scan, "native", return_value=b""):
-            with self.assertRaisesRegex(ValueError, "empty compiler output"):
-                scan.verify(self.source)
+        with (
+            patch.object(scan, "native", return_value=b""),
+            self.assertRaisesRegex(ValueError, "empty compiler output"),
+        ):
+            scan.verify(self.source)
 
     def test_rejects_unsupported_nodes_even_on_dead_paths(self):
         for old, new, reason in (
@@ -145,8 +147,13 @@ class ScanProof(unittest.TestCase):
              "unsupported prelude"),
             (b'compiler_mode() && has_request() &&', b'compiler_mode() &&', "unsupported prelude"),
             (b'provide(result,args,names)', b'provide(result,names,args)', "service registration"),
-            (b'service(mask+512,result,args,names)', b'service(mask+512,names,args,result)',
+            (b'service(mask+1024,result,args,names)', b'service(mask+1024,names,args,result)',
              "native registration"),
+            (b'service(mask+1024,', b'service(mask+512,', "native registration"),
+            (b'let process=256', b'let process=128', "unsupported prelude registration"),
+            (b'let serial=512', b'let serial=256', "unsupported prelude registration"),
+            (b'native(process+io+alloc+shared,', b'native(process+io+alloc+shared+process,',
+             "overlapping service mask"),
             (b'let io=1', b'let io=2', "unsupported prelude registration"),
             (b'let shared=serial+state', b'let shared=serial+io', "unsupported prelude registration"),
             (b'service(io,"Unit","usize"', b'service(io+io,"Unit","usize"', "overlapping service mask"),
@@ -176,9 +183,11 @@ class ScanProof(unittest.TestCase):
             with self.subTest(fn=fn), self.assertRaisesRegex(ValueError, "unexpected provide callers"):
                 scan.verify(self.source + f'\nfn other(mut self:Compiler)->Unit = {fn}"Unit","","x")\n'.encode())
         runtime = (scan.ROOT / "bootstrap/runtime.h").read_bytes()
-        with patch.object(Path, "read_bytes", return_value=runtime.replace(b"!= NULL", b"== NULL")):
-            with self.assertRaisesRegex(ValueError, "changed runtime helpers"):
-                scan.check_runtime()
+        with (
+            patch.object(Path, "read_bytes", return_value=runtime.replace(b"!= NULL", b"== NULL")),
+            self.assertRaisesRegex(ValueError, "changed runtime helpers"),
+        ):
+            scan.check_runtime()
 
     def test_host_and_core_registrations_contribute_to_length_bound(self):
         for name in (b"ensure", b"core_require"):
@@ -188,12 +197,16 @@ class ScanProof(unittest.TestCase):
                 self.assertEqual(scan.verify(data)["longest_provide_input"], len(names))
 
     def test_inconclusive_is_failure(self):
-        with patch.object(scan.z3.Solver, "check", return_value=scan.z3.unsat):
-            with self.assertRaisesRegex(ValueError, "empty end_of domain"):
-                scan.verify(self.source)
-        with patch.object(scan.z3.Solver, "check", return_value=scan.z3.unknown):
-            with self.assertRaisesRegex(ValueError, "unknown"):
-                scan.verify(self.source)
+        with (
+            patch.object(scan.z3.Solver, "check", return_value=scan.z3.unsat),
+            self.assertRaisesRegex(ValueError, "empty end_of domain"),
+        ):
+            scan.verify(self.source)
+        with (
+            patch.object(scan.z3.Solver, "check", return_value=scan.z3.unknown),
+            self.assertRaisesRegex(ValueError, "unknown"),
+        ):
+            scan.verify(self.source)
 
     @unittest.skipUnless(shutil.which("cc"), "no C11 compiler")
     def test_native_results(self):

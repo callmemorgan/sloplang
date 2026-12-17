@@ -10,6 +10,10 @@ static void sl_token_failure(Parser *p, Bytes category, size_t start, size_t end
     sl_syntax_issue(p, category, start, end, message);
 }
 
+#ifdef SLOP_DISK_CACHE
+#include "cache.h"
+#endif
+
 static void release_compiler(void) {
     slop_release_state(&current_unit);
     slop_release_state(&checked_base);
@@ -38,8 +42,15 @@ int main(int argc, char **argv) {
             require(fread(data, 1, n, stdin) == n, "truncated session input");
             current_unit.f_source = (Bytes){data, n};
         }
+#ifdef SLOP_DISK_CACHE
+        SlopDisk disk = {.dir = -1};
+        if (options.f_cache_dir.len) slop_cache_read(&disk, &current_unit);
+#endif
         bool accepted = check_request();
         require(!fflush(stdout) && !ferror(stdout), "output error");
+#ifdef SLOP_DISK_CACHE
+        if (options.f_cache_dir.len) slop_cache_close(&disk, &current_unit, accepted);
+#endif
         if (accepted && options.f_session && !checked_base.f_config.f_session) {
             current_unit.f_saved_output = sl_buf_take_bytes(current_unit.f_output);
             checked_base = current_unit;

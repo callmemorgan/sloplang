@@ -154,7 +154,7 @@ fn reuse_definitions(mut self:Compiler)->Unit = {
 
 fn prepare_bodies(mut self:Compiler,program:usize)->Unit = {
  if !core_mode() { entry_point(program) }
- begin_reuse()
+ if self.disk_enabled then disk_reuse() else begin_reuse()
 }
 
 fn begin_reuse(mut self:Compiler)->Unit = if self.config.session {

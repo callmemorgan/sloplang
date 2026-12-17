@@ -70,7 +70,7 @@ Distribution, live upgrades and transparent remote calls need their own failure 
 ## What can wait
 
 - **After ordinary generics and closures.** Higher-kinded abstractions, indexed types, generalized computation builders, active patterns, units of measure and guaranteed tail calls. First demonstrate an application that simpler code handles poorly.
-- **After measuring real programs.** Incremental compilation beyond [compiler sessions](../bootstrap/README.md#compiler-edit-sessions), a persistent language server, an alternate native backend, vector intrinsics and automatic specialization heuristics. Start with the C11 backend and check cache results against clean builds.
+- **After measuring real programs.** Reuse after edits to imported modules beyond the current [persistent cache](../bootstrap/README.md#persistent-native-cache), a persistent language server, an alternate native backend, vector intrinsics and automatic specialization heuristics. Start with the C11 backend and check cache results against clean builds.
 - **After local tooling works.** A package registry, distributed runtime and a cross-language edition of Focus. Each is useful on its own, and none should hold up reliable local editing.
 
 ## Where the ideas came from

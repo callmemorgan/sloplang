@@ -19,6 +19,7 @@ print_help() {
         '       slop outline | grep | fd | du | jq | awk | wasm [arguments...]' \
         '       slop --version' \
         '' \
+        'Build, check and run accept --cache-dir DIR [--cache-stats] for a private native cache.' \
         'Focus reads the live compiler sources by default. Edits are checked in memory.' \
         'Pass --body - or --patch to read an expression or a JSON [old,new] pair from stdin.' \
         'Use --json to get a revision. A byte range requires --against.' \
@@ -76,10 +77,16 @@ if [ -n "$app" ]; then
     exec "$root/build/$app" "$@"
 fi
 
-file='' output='' imports='' json=''
+file='' output='' imports='' json='' cache='' stats=''
 while [ "$#" -gt 0 ]; do
     case $1 in
         -h|--help) print_help; exit 0 ;;
+        --cache-dir)
+            case ${2-} in ''|-*) usage ;; esac
+            [ -z "$cache" ] || usage
+            cache=$2
+            shift ;;
+        --cache-stats) [ -z "$stats" ] || usage; stats=--cache-stats ;;
         --root|-o)
             case ${2-} in ''|-*) usage ;; esac
             if [ "$1" = --root ]; then
@@ -98,6 +105,7 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 [ -n "$file" ] || usage
+if [ -n "$stats" ] && [ -z "$cache" ]; then usage; fi
 
 check_output() {
     case $output in *.slop) fail "refusing to replace Slop source $output" ;; esac
@@ -144,6 +152,8 @@ compile_source() {
     set -- --file "$file"
     if [ -n "$imports" ]; then set -- "$@" --root "$imports"; fi
     if [ -n "$json" ]; then set -- "$@" "$json"; fi
+    if [ -n "$cache" ]; then set -- "$@" --cache-dir "$cache"; fi
+    if [ -n "$stats" ]; then set -- "$@" "$stats"; fi
     run_child "$compiler" "$@" </dev/null
 }
 if [ "$mode" = check ]; then compile_source >/dev/null; exit 0; fi

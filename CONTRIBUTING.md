@@ -25,6 +25,7 @@ For broader checks, install the [development dependencies](GUIDE.md#build-and-ru
 
 - `make test` runs the compiler, lab, benchmark and tooling tests.
 - `make check-focus` compares [native Focus](tools/focus.md) with the Python reference and verifies edits against clean builds.
+- `make check-cache` compares [cached edits, rejections and repeat builds](bootstrap/README.md#persistent-native-cache) against clean processes for the compiler and five app entry files.
 - `make verify-seed` checks that the pinned compiler reproduces both generated files. An ordinary compiler edit can change that output. Follow the [snapshot guide](bootstrap/snapshot/README.md) when deliberately updating the seed.
 
 Only run behavioral repair scoring on trusted inputs. It compiles and executes edited native code without a sandbox.

@@ -30,4 +30,4 @@ SOFTWARE.
 
 ## External software
 
-Slop's native tools can load PCRE2, zlib and Zstandard from the host system. The [benchmarks](benchmarks/README.md) can download optional tokenizer data and [Blood executables](benchmarks/blood/README.md) on request. Those libraries, data files and executables are separate from this source distribution and retain their own licenses.
+Slop's native tools can load PCRE2, zlib and Zstandard from the host system. The optional compiler cache can also use the system OpenSSL library (`libcrypto.so.3`) for BLAKE2s-256. The [benchmarks](benchmarks/README.md) can download optional tokenizer data and [Blood executables](benchmarks/blood/README.md) on request. Those libraries, data files and executables are separate from this source distribution and retain their own licenses.

@@ -125,6 +125,8 @@ fn update(mut self:Compiler)->Unit = {
             (b"fn run_request(mut self:Compiler)", b"fn run_request(mut self:Parser)", "interface"),
             (b"fn enter(mut self:Parser)", b"fn enter(in self:Parser)", "interface"),
             (b"saved_output:Bytes", b"saved_output:Bool", "field type"),
+            (b"disk_output:Bytes", b"disk_output:Bool", "field type"),
+            (b"fn disk_status(in self:Compiler", b"fn disk_status(in self:Parser", "cache host interface"),
             (b"data:Bytes,fault:usize", b"data:Bytes,cause:usize", "missing compiler host field"),
         ):
             edit = self.source.replace(old, new, 1)

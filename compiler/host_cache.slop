@@ -1,0 +1,320 @@
+// Cache data contains bytes, never pointers or node IDs from an earlier
+// process. The host validates the envelope before Slop reads any fields.
+// All variable-length fields use the same length:bytes encoding as Focus.
+fn disk_field(data:Bytes,pos:Words)->Bytes = {
+ let start=word_get(pos,0)
+ let mut result=""
+ let mut next=data.len+1
+ if start<data.len {
+  let end=skip_range(data,start,48,57)
+  if start<end && end-start<=9 && end<data.len && data[end]==58 {
+   let n=parse_num(data[start..end])
+   if n<=data.len-end-1 {
+    next=end+1+n
+    result=data[end+1..next]
+   }
+  }
+ }
+ word_set(pos,0,next)
+ result
+}
+
+// Record the paths and edges as well as the dependency bytes. A symlink
+// can change which declaration a call names without changing any text.
+fn disk_dependencies(mut self:Compiler)->Unit = {
+ let dst=buffer()
+ let path=buffer()
+ focus_frame(dst,if compiler_mode() then "compiler" else "program")
+ focus_frame(dst,number_text(usize_max()))
+ focus_frame(dst,self.root_dir)
+ focus_frame(dst,number_text(module_count()))
+ for file in 0..module_count() {
+  let m=self.modules[file]
+  focus_frame(dst,m.path)
+  if file>0 { focus_frame(dst,m.source) }
+  for i in 0..arity(m.root.raw) {
+   let d=child(m.root.raw,i)
+   if is_kind(d,KUse) {
+    import_path(d,path)
+    focus_frame(dst,original(d))
+    focus_frame(dst,buf_bytes(path))
+    focus_frame(dst,self.modules[use_target(d)].path)
+   }
+  }
+  focus_frame(dst,"")
+ }
+ self.disk_inputs=buf_take_bytes(dst)
+}
+
+// With an identical entry, try the last successful import graph before
+// parsing. Check every lookup (including aliases) and every file. On any
+// difference the normal loader reconstructs the graph and owns diagnostics.
+fn disk_files(in self:Compiler,data:Bytes)->Bool = {
+ let pos=words(1)
+ let mut same=disk_field(data,pos)=="program" && disk_field(data,pos)==number_text(usize_max()) &&
+   disk_field(data,pos)==self.root_dir
+ let count=disk_offset(disk_field(data,pos))
+ same=same && count>0 && count<=data.len
+ let mut file=0
+ while same && file<count decreases count-file {
+  let path=disk_field(data,pos)
+  if file==0 then { same=path==self.modules[0].path }
+  else if under_root(self.root_dir,path) then {
+   let read=checked_read(path,false)
+   same=read.fault==0 && read.data==disk_field(data,pos)
+  } else { same=false }
+  let mut more=true
+  while same && more decreases data.len+1-word_get(pos,0) {
+   more=disk_field(data,pos)!=""
+   if more {
+    let lookup=disk_field(data,pos)
+    let target=disk_field(data,pos)
+    same=under_root(self.root_dir,lookup) && under_root(self.root_dir,target) &&
+         real_path(lookup)==target
+   }
+  }
+  file=file+1
+ }
+ same && word_get(pos,0)==data.len
+}
+
+// Early file checks use the saved graph. A changed program has to show
+// that the newly parsed graph and its dependency bytes still match before
+// any individual function can be reused. Compiler stdin has no imports.
+fn disk_start(mut self:Compiler,early:Bool)->Unit = {
+ if !early { disk_dependencies() }
+ let data=self.disk_prior
+ if data.len>0 {
+  let pos=words(1)
+  let inputs=disk_field(data,pos)
+  let source=disk_field(data,pos)
+  let identical=source==node_source(0)
+  if (if early then identical && disk_files(inputs) else inputs==self.disk_inputs) {
+   let count=disk_offset(disk_field(data,pos))
+   let generated=disk_field(data,pos)
+   let offset=word_get(pos,0)
+   if offset<data.len && count!=usize_max() && generated.len>0 {
+    if identical then {
+     self.reused=count
+     self.disk_hit=true
+     buf_append(self.output,generated)
+    } else {
+     self.disk_generated=generated
+     self.disk_tail=data[offset..data.len]
+    }
+   }
+  }
+ }
+}
+
+// Compact structural fields. The continuation bit makes even adjacent
+// numbers and empty names unambiguous on 32- and 64-bit hosts.
+fn disk_number(dst:Buffer,value:usize)->Unit = {
+ let mut n=value
+ while n>=128 decreases n {
+  buf_push(dst,narrow(128+n%128))
+  n=n/128
+ }
+ buf_push(dst,narrow(n))
+}
+
+// Match the in-memory session's declaration checks. The exact spelling
+// and postorder tree must agree, including resolved names and child links.
+// Relative offsets allow preceding functions to change length.
+fn disk_shape(in self:Compiler,dst:Buffer,d start end:usize)->Unit = {
+ let first=first_leaf(d)
+ let base=source_start(d)
+ disk_number(dst,end-start)
+ for n in start..end {
+  let node=self.nodes[n]
+  let label=kind_name(node.kind)
+  disk_number(dst,label.len)
+  buf_append(dst,label)
+  disk_number(dst,node.span.start.raw-base)
+  disk_number(dst,node.span.end.raw-base)
+  disk_number(dst,node.qualified.len)
+  buf_append(dst,node.qualified)
+  disk_number(dst,node.count)
+  for j in 0..node.count {
+   disk_number(dst,self.children[node.first.raw+j].raw-first)
+  }
+ }
+}
+
+fn disk_declaration(in self:Compiler,dst:Buffer,d:usize,signature:Bool)->Unit = {
+ let last=if signature then signature_end(d) else d
+ let src=node_source(module_of(d))
+ disk_number(dst,module_of(d))
+ disk_number(dst,arity(d))
+ disk_number(dst,if is_public(d) then 1 else 0)
+ focus_frame(dst,tag(d))
+ focus_frame(dst,src[source_start(d)..source_end(last)])
+ disk_shape(dst,d,first_leaf(d),last+1)
+}
+
+fn disk_body(in self:Compiler,d:usize)->Bytes = {
+ let dst=buffer()
+ let src=node_source(module_of(d))
+ let last=signature_end(d)
+ focus_frame(dst,src[source_end(last)..source_end(d)])
+ disk_shape(dst,d,last+1,d)
+ buf_take_bytes(dst)
+}
+
+// Keep the complete interface as the cache key. No type from the prior
+// program is deserialized. Headers and layout checks always run on edits.
+fn disk_keys(mut self:Compiler)->Unit = {
+ let dst=buffer()
+ let program=root()
+ self.header_count=arity(program)
+ disk_number(dst,generic_count())
+ for i in 0..generic_count() { disk_declaration(dst,generic_at(i),false) }
+ disk_number(dst,self.header_count)
+ for i in 0..self.header_count {
+  let d=child(program,i)
+  let function=is_kind(d,KFunction)
+  disk_declaration(dst,d,function)
+  if function {
+   let key=disk_body(d)
+   self.disk_keys.push(key)
+  }
+ }
+ self.disk_header=buf_take_bytes(dst)
+}
+
+fn disk_offset(s:Bytes)->usize =
+ if s.len>0 && s.len<=9 && skip_range(s,0,48,57)==s.len then parse_num(s) else usize_max()
+
+// The list contains only named record and union types from the unchanged
+// interface. Never use a specialization ordinal from an earlier process.
+fn disk_equalities(mut self:Compiler,d:usize,keys:Bytes)->Unit = {
+ let mut start=0
+ while start<keys.len decreases keys.len-start {
+  let end=find_byte(keys,start,32)
+  require_equality(parse_type(keys[start..end]),d)
+  start=if end<keys.len then end+1 else end
+ }
+}
+
+fn disk_reuse(mut self:Compiler)->Unit = {
+ disk_keys()
+ let data=self.disk_tail
+ let pos=words(1)
+ if data.len>0 && disk_field(data,pos)==self.disk_header {
+  let program=root()
+  let code=self.disk_generated
+  let mut j=0
+  for i in 0..self.nodes.len { self.cache.push("") }
+  for i in 0..self.header_count {
+   let d=child(program,i)
+   if is_kind(d,KFunction) {
+    let key=disk_field(data,pos)
+    let mut eq=""
+    if key!="" {
+     let start=disk_offset(disk_field(data,pos))
+     let end=disk_offset(disk_field(data,pos))
+     eq=disk_field(data,pos)
+     if start>=end || end>code.len then word_set(pos,0,data.len+1)
+     else if key==self.disk_keys[j] {
+      self.cache.set(d,code[start..end])
+      self.reused=self.reused+1
+     }
+    }
+    self.disk_needs.push(eq)
+    j=j+1
+   }
+  }
+  // Commit only after consuming a complete table. Regenerate global
+  // helpers from the union of new and replayed equality requests.
+  if word_get(pos,0)!=data.len then {
+   self.cache.clear()
+   self.reused=0
+  } else {
+   self.disk_matched=true
+   j=0
+   for i in 0..self.header_count {
+    let d=child(program,i)
+    if is_kind(d,KFunction) {
+     if cached(d)!="" {
+      disk_equalities(d,self.disk_needs[j])
+      if compiler_mode() {
+       for n in signature_end(d)+1..d { self.nodes[n].sealed=true }
+      }
+     }
+     j=j+1
+    }
+   }
+  }
+ }
+}
+
+// The in-memory session retains a checked tree. The disk cache stores C
+// and explicit requests for named equality helpers. Revisit templates,
+// callbacks, worker registrations and contextual constructors after edits.
+fn disk_requirements(in self:Compiler,d i:usize)->Option[Bytes] =
+ if cached(d)!="" then Some(self.disk_needs[i])
+ else if needs_binding_pass(d) then None
+ else disk_comparisons(d)
+
+fn disk_comparisons(in self:Compiler,d:usize)->Option[Bytes] = {
+ let mut ok=true
+ let keys=word_map()
+ let mut n=signature_end(d)+1
+ while ok && n<d decreases d-n {
+  let k=node_kind(n)
+  if k==KTypeApply then { ok=false }
+  else if k==KCompare {
+   let t=inferred_type(child(n,0))
+   if !scalar(t) {
+    if same_form(t,TNamed("")) then map_put(keys,type_key(t),1)
+    else { ok=false }
+   }
+  }
+  n=n+1
+ }
+ let dst=buffer()
+ for j in 0..map_len(keys) {
+  if j>0 { buf_push(dst,32) }
+  buf_append(dst,map_key(keys,j))
+ }
+ if ok then Some(buf_take_bytes(dst)) else None
+}
+
+fn disk_finish(mut self:Compiler)->Unit = {
+ let dst=buffer()
+ focus_frame(dst,self.disk_inputs)
+ focus_frame(dst,node_source(0))
+ focus_frame(dst,number_text(self.definitions.len))
+ focus_frame(dst,buf_bytes(self.output))
+ focus_frame(dst,self.disk_header)
+ // Concrete generic functions appended during a body check are deliberately
+ // absent from this table. Their creators must run again after an edit.
+ for i in 0..self.disk_keys.len {
+  let def=self.definitions[i]
+  match disk_requirements(def.node.raw,i) {
+   None => focus_frame(dst,""),
+   Some(eq) => {
+    focus_frame(dst,self.disk_keys[i])
+    focus_frame(dst,number_text(def.start.raw))
+    focus_frame(dst,number_text(def.end.raw))
+    focus_frame(dst,eq)
+   }
+  }
+ }
+ self.disk_output=buf_take_bytes(dst)
+}
+
+fn disk_status(in self:Compiler,reason:Bytes,stored:Bool)->Unit = {
+ let state=if !self.disk_enabled then "bypass" else if self.disk_hit then "hit"
+  else if self.reused>0 then "partial" else "miss"
+ let why=if !self.disk_enabled || reason!="loaded" then reason else if self.disk_hit then "identical"
+  else if self.disk_matched then "bodies" else if self.disk_tail=="" then "inputs" else "interfaces"
+ let dst=buffer()
+ buf_append(dst,"{\"cache\":")
+ json_string(dst,state)
+ json_detail(dst,"reason",why)
+ driver_number(dst,",\"reused\":",self.reused)
+ driver_number(dst,",\"checked\":",if self.disk_hit then 0 else self.definitions.len-self.reused)
+ buf_append(dst,if stored then ",\"stored\":true}" else ",\"stored\":false}")
+ err_line(buf_take_bytes(dst))
+}

@@ -570,14 +570,24 @@ def check_guard_lowering(functions, checked, emitted):
             pass
         case _:
             raise ValueError("review eager evaluation of guarded operands")
+    # A nested vector update can save its indexed receiver once. Neither
+    # that rule nor the special slot operand may select a conditional arm.
+    parent_test = ("both", ("both", ("both", kind_is(KIND, "slot_index"), ("compare", i, "==", ZERO)),
+                            ("negate", ("call", "compiler_mode"))), ("call", "indexed_path", NAME))
+    if (functions["slot_method"][-1] !=
+            ("both", ("both", ("negate", ("call", "compiler_mode")), ("call", "mutating_method", ID)),
+             ("call", "indexed_path", NAME)) or functions["mutating_method"][-1] !=
+            ("both", node_is(ID, "method"), ("compare", ("call", "spelling", ID, ONE), "!=", string("view")))):
+        raise ValueError("review eager evaluation of indexed receivers")
     match functions["needs_temp"][-1]:
         case ("block", ("bind", "k", tag), ("bind", "left", ("both", _, left)),
               ("bind", "arg", ("both", _, arg)), ("bind", "bound", ("both", ("both", _, bound), _)),
-              ("bind", "t", _), result):
+              ("bind", "t", _), ("bind", "parent", parent), result):
             while result[0] == "both":
                 result = result[1]
-            if (tag == ("call", "node_kind", ID) and
-                    result == ("either", ("either", scan.var("left"), scan.var("arg")), scan.var("bound")) and
+            if (tag == ("call", "node_kind", ID) and parent == parent_test and
+                    result == ("either", ("either", ("either", scan.var("left"), scan.var("arg")),
+                                          scan.var("bound")), scan.var("parent")) and
                     left == ("either", ("either", ("either", kind_is(KIND, "add"), kind_is(KIND, "sub")),
                                         kind_is(KIND, "binary")), kind_is(KIND, "compare")) and
                     arg == ("either",

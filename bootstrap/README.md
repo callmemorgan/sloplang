@@ -33,8 +33,9 @@ Run `make compiler-share` after `make check`. The [Slop counter](../tools/compil
 | [`a5b7ab2`](https://github.com/callmemorgan/sloplang/commit/a5b7ab2d397eb6dfd39bdf402ac180b00188bddf) | 5,509 | 155 | 97.3% |
 | [`10ca631`](https://github.com/callmemorgan/sloplang/commit/10ca6311f9a7b249204a98690086dc2895c81cf2) | 5,598 | 155 | 97.3% |
 | Native Focus | 7,078 | 155 | 97.9% |
+| Persistent native cache | 7,724 | 298 | 96.3% |
 
-The current build uses 3,705 lines of shared handwritten runtime headers on this Linux machine. The generated `core.h` accounts for 178 more lines. Both appear separately. The count includes entire shared headers, even helpers the compiler never calls. Headers used only by ordinary programs also stay outside the compiler count. Tests, development tools, the generated snapshot and the [archived C implementation](legacy/) sit outside the core. A [cold build](test_c_bootstrap.py) works with the archive absent. The [measurement test](test_host.py) checks the dependency lists and counts independently.
+The current build uses 3,984 lines of shared handwritten runtime headers on this Linux machine. The generated `core.h` accounts for 178 more lines. Both appear separately. The count includes entire shared headers, even helpers the compiler never calls. Headers used only by ordinary programs also stay outside the compiler count. Tests, development tools, the generated snapshot and the [archived C implementation](legacy/) sit outside the core. A [cold build](test_c_bootstrap.py) works with the archive absent. The [measurement test](test_host.py) checks the dependency lists and counts independently.
 
 ## What runs in Slop
 
@@ -224,9 +225,23 @@ Use `build/slopc --compiler --session` for trusted compiler sources, or `build/s
 
 On success, the compiler returns a JSON line with `bytes`, `reused` and `checked`, followed by that many C bytes. The counts refer to emitted functions. If any are generic specializations, the header also includes their count in `specializations`. Edits can change the total. On a source error, it prints a single JSON diagnostic to stdout and leaves the baseline unchanged.
 
-The first valid input sets the baseline for that process. Each edit is independent, with no persistent cache. Every request parses the whole program, resolves headers again and rebuilds global effect information for ordinary programs.
+The first valid input sets the baseline for that process. Each session edit is independent and stays in memory. Every request parses the whole program, resolves headers again and rebuilds global effect information for ordinary programs.
 
 [Reuse](../compiler/host_recheck.slop) requires the same declarations in the same order with matching signatures, visibility and parse structure. Changed imports or interfaces disable reuse. To reuse a function's previous C, its body and parse tree must match too. Functions that supply extra information to global checks, such as callback providers, worker registrations, generic calls and contextual `Result` constructors, can also require fresh checks. This is a conservative optimization with no general proof of compiler correctness.
+
+## Persistent native cache
+
+Pass `--cache-dir DIR` and optional `--cache-stats` to `./slop build`, `./slop check` or `./slop run` to reuse generated C across processes. Without `--cache-dir`, no disk cache is used. On Linux native targets, `build/slopc` accepts these flags with `--compiler` on stdin or `--file PATH`, including `--overlay-stdin`. Caching does not apply to `--session`, `--index`, Focus queries or WASI. Building and running still use `cc` as usual.
+
+Each successful translation may replace one cache entry per canonical program path, or one slot for `--compiler` stdin. An exact hit checks the compiler executable, target word size, root, every source byte and where imports lead, then returns the saved C without parsing. Rejecting an edit leaves the last accepted translation in place.
+
+Changes to a function body trigger full parsing and header resolution. The [Slop checker](../compiler/host_cache.slop) rechecks changed functions and functions that supply information about generic instances, callbacks, workers and some constructors. When declarations match, unchanged bodies with the same parsed structure can reuse their C. Ordinary programs still rerun global effect and recursion checks. A change to a dependency, import target, interface or compiler forces a full check.
+
+Passing `--cache-stats` prints one JSON line to stderr after a successful translation. The `cache` field reports `hit`, `partial`, `miss` or `bypass`. The line also includes `reason`, the number of functions `reused` and `checked`, and `stored` to show whether this run wrote a file.
+
+Use a trusted private directory. Slop creates the last directory if its parent already exists and requires owner-only permissions because cache files contain both source and generated C. [The host](cache.h) publishes entries up to 64 MiB through a temporary file and atomic rename. Cache files are disposable. Slop skips reuse if the directory or `/proc/self/exe` is unavailable. BLAKE2s-256 from [Slop](../compiler/host_digest.slop) or optionally `libcrypto.so.3` detects changes and corruption without authenticating cached code.
+
+Run `make check-cache` with the Python development dependencies to [compare edits, rejected changes and repeated builds](../tools/check_cache.py) against clean processes for the compiler and five app entry files. [Focused tests](test_disk_cache.py) also cover changed imports, failed writes, concurrent processes and damaged entries.
 
 ## Inspect individual passes
 

@@ -40,17 +40,22 @@ fn read_module(mut self:Compiler,path:Bytes,site:usize)->Unit = {
  let file=self.modules.len
  self.modules.push(SourceFile(path,src,NodeId(0),self.current_file,0,false,0))
  self.current_file=FileId(file)
- parse_source(src)
- self.modules[file].root=NodeId(root())
+ if file==0 && self.disk_enabled && self.disk_prior!="" { disk_start(true) }
+ if !self.disk_hit {
+  parse_source(src)
+  self.modules[file].root=NodeId(root())
+ }
 }
+
+fn under_root(dir path:Bytes)->Bool =
+ starts_with(path,0,dir) && (dir.len==1 || path.len==dir.len || path[dir.len]==47)
 
 // An import of a completed module reuses its tree. Any other previously
 // visited module is still on the active chain and would close a cycle.
 fn visit_module(mut self:Compiler,path:Bytes,item:usize)->Unit = {
  let site=if item==usize_max() then item else child(item,0)
  if path=="" { module_issue(site,"module_not_found","module not found") }
- let dir=self.root_dir
- if !starts_with(path,0,dir) || (dir.len>1 && path.len>dir.len && path[dir.len]!=47) {
+ if !under_root(self.root_dir,path) {
   module_issue(site,"module_outside_root","module is outside the source root")
  }
  let mut file=0
@@ -123,8 +128,7 @@ fn load_core_file(mut self:Compiler)->Unit = {
  self.modules.clear()
 }
 
-fn load_modules(mut self:Compiler)->Unit = {
- load_entry()
+fn load_imports(mut self:Compiler)->Unit = {
  // Each step consumes one top-level item or returns to a parent file.
  let name=buffer()
  let mut fuel=usize_max()
