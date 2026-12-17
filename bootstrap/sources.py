@@ -199,6 +199,7 @@ SYSTEM = {
 }
 # The standalone Python comparison remains frozen at its historical ABI.
 NATIVE_ONLY = {
+    "proc_capture_for": (["Strings", "usize", "Bytes", "Buffer", "Buffer", "usize"], "usize"),
     "proc_capture": (["Strings", "usize", "Bytes", "Buffer", "Buffer"], "usize"),
 }
 SYSTEM.update(NATIVE_ONLY)

@@ -127,3 +127,69 @@ fn main()->Unit = print_num(work())
             p = compile_program(data, *flags)
             self.assertEqual((p.returncode, p.stdout), (1, b""), p.stderr)
             self.assertEqual(json.loads(p.stderr)["code"], code)
+
+    def test_deadline_and_crash_are_not_exit_codes(self):
+        self.suite.write_text("normal\tx\t\t\t\t124\n"
+                              "die\tx\t\t\t\t143\n"
+                              "sleepy\tx\t\t\t\t124\n"
+                              "last\tx\t\t\t\t0\n")
+        self.write("normal", "exit 124")
+        self.write("die", "kill -TERM $$")
+        self.write("sleepy", "exec 1>&- 2>&-; exec sleep 20")
+        self.write("last", "exit 0")
+        p = self.invoke("--timeout", "150", status=1)
+        self.assertEqual(p.stdout, b"PASS normal\nCRASH die  signal 15\nTIMEOUT sleepy\nPASS last\n2/4 passed\n")
+        for value in ["0", "-1", "99999999999999", "3.5", "", "3600001"]:
+            self.assertIn(b"timeout", self.invoke("--timeout", value, status=2).stderr)
+
+    def test_timeout_kills_the_group_and_drains_open_streams(self):
+        # A descendant retains both pipes. Its delayed marker must never be written.
+        self.write("slow", "(sleep 0.5; touch late) &\nwait")
+        self.write("other", "sleep 0.6; test ! -f late")
+        self.suite.write_text("slow\tx\t\t\t\t0\n")
+        self.assertIn(b"TIMEOUT slow", self.invoke("--timeout", "100", status=1).stdout)
+        self.suite.write_text("other\tx\t\t\t\t0\n")
+        self.assertIn(b"PASS other", self.invoke().stdout)
+        self.assertFalse((self.root / "late").exists())
+
+    def test_output_limit_is_live_and_independent_for_each_pipe(self):
+        for suffix in ("", " >&2"):
+            with self.subTest(stream=suffix):
+                self.write("noisy", "exec yes X" + suffix)
+                self.suite.write_text("noisy\tx\t\t\t\t0\n")
+                p = self.invoke("--timeout", "3000", status=1)
+                self.assertEqual(p.stdout, b"OUTPUT LIMIT noisy\n0/1 passed\n")
+
+    def test_termination_reaps_worker_and_cleans_private_directory(self):
+        import time
+        self.write("active", "echo $$ > active.pid; exec sleep 60")
+        self.suite.write_text("active\tx\t\t\t\t0\n")
+        with subprocess.Popen([SLOP, "test", "--suite", self.suite, "--built", self.bin],
+                              cwd=self.root, env=self.env, start_new_session=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as parent:
+            marker = self.root / "active.pid"
+            try:
+                end = time.monotonic() + 5
+                while not (marker.is_file() and marker.stat().st_size) and time.monotonic() < end:
+                    time.sleep(0.01)
+                pid = int(marker.read_text())
+                parent.terminate()
+                parent.communicate(timeout=5)
+                self.assertNotEqual(parent.returncode, 0)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
+                self.assertEqual(list(self.tmp.iterdir()), [])
+            finally:
+                if parent.poll() is None:
+                    parent.kill()
+
+    def test_borrowed_data_cannot_be_a_child_input(self):
+        data = b"""fn main()->usize = {
+ let mut b=byte_vec()
+ let view=vec_view(b)
+ proc_capture_for(strings(),0,view,buffer(),buffer(),40)
+}
+"""
+        p = subprocess.run([ROOT / "build/slopc", "--json"], input=data, capture_output=True)
+        self.assertEqual((p.returncode, p.stdout), (1, b""))
+        self.assertIn(b"scoped storage", p.stderr)

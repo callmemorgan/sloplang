@@ -3389,10 +3389,14 @@ size_t t_1212;
 size_t t_1225;
 size_t t_1238;
 size_t t_1251;
+size_t t_1273;
 size_t t_1270;
 size_t t_1267;
 size_t t_1264;
-size_t t_1318;
+size_t t_1292;
+size_t t_1289;
+size_t t_1286;
+size_t t_1340;
 {
 size_t v_pure = ((size_t)0);
 (void)v_pure;
@@ -3522,11 +3526,12 @@ sl_native(v_self, v_shared, SL_BYTES("Bytes"), SL_BYTES("PathTree,usize"), SL_BY
 (t_1225 = add(v_io, v_serial), sl_service(v_self, t_1225, SL_BYTES("usize"), SL_BYTES(""), SL_BYTES("stdout_bytes")));
 (t_1238 = add(v_alloc, v_env), sl_native(v_self, t_1238, SL_BYTES("Bytes"), SL_BYTES("Bytes"), SL_BYTES("env_value")));
 (t_1251 = add(v_fs, v_alloc), sl_native(v_self, t_1251, SL_BYTES("Bytes"), SL_BYTES(""), SL_BYTES("working_dir")));
-(t_1270 = (t_1267 = (t_1264 = add(v_process, v_io), add(t_1264, v_alloc)), add(t_1267, v_shared)), sl_native(v_self, t_1270, SL_BYTES("usize"), SL_BYTES("Strings,usize,Bytes,Buffer,Buffer"), SL_BYTES("proc_capture")));
+(t_1273 = (t_1270 = (t_1267 = (t_1264 = add(v_process, v_io), add(t_1264, v_alloc)), add(t_1267, v_shared)), add(t_1270, v_clock)), sl_native(v_self, t_1273, SL_BYTES("usize"), SL_BYTES("Strings,usize,Bytes,Buffer,Buffer,usize"), SL_BYTES("proc_capture_for")));
+(t_1292 = (t_1289 = (t_1286 = add(v_process, v_io), add(t_1286, v_alloc)), add(t_1289, v_shared)), sl_native(v_self, t_1292, SL_BYTES("usize"), SL_BYTES("Strings,usize,Bytes,Buffer,Buffer"), SL_BYTES("proc_capture")));
 sl_native(v_self, v_shared, SL_BYTES("Bool"), SL_BYTES("PathTree,usize"), SL_BYTES("tree_empty"));
 sl_service(v_self, v_pure, SL_BYTES("usize"), SL_BYTES("Bytes,usize,u8,u8"), SL_BYTES("find_control skip_range"));
 sl_service(v_self, v_pure, SL_BYTES("Bool"), SL_BYTES("Pattern,Bytes,usize"), SL_BYTES("regex_found"));
-if (((sl_compiler_mode(v_self) && sl_has_request(v_self)) && (t_1318 = sl_type_id(v_self, sl_TNamed(SL_BYTES("CompilerState"))), (t_1318!=((size_t)0))))) {
+if (((sl_compiler_mode(v_self) && sl_has_request(v_self)) && (t_1340 = sl_type_id(v_self, sl_TNamed(SL_BYTES("CompilerState"))), (t_1340!=((size_t)0))))) {
 sl_host_services(v_self);
 } else {
 if (sl_compiler_mode(v_self)) {

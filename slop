@@ -6,7 +6,7 @@ if [ "$root" = "$0" ]; then root=.; fi
 print_help() {
     printf '%s\n' \
         'usage: slop build [--root DIR] [--json] FILE -o EXECUTABLE' \
-        '       slop test [--suite FILE] [--root DIR] [--built DIR] [--list] [--timing] [NAME ...]' \
+        '       slop test [--suite FILE] [--root DIR] [--built DIR] [--list] [--timing] [--timeout MS] [NAME ...]' \
         '       slop check [--root DIR] [--json] FILE' \
         '       slop run [--root DIR] [--json] FILE [-- PROGRAM-ARGS...]' \
         '       slop focus NAME [--file FILE [--root DIR]] [--compact] [--json]' \

@@ -1,18 +1,25 @@
 // Captured commands use an explicit executable path and literal arguments.
 pub type Status = Exited(usize) | Signalled(usize) | LaunchError(usize) | CaptureError(usize)
+  | TimedOut | OutputLimit
 pub type Report = {status:Status,stdout:Bytes,stderr:Bytes,elapsed:usize}
 
-pub fn capture(in argv:Vec[Bytes],input:Bytes)->Report !{process,io,alloc,state,clock} = {
+pub fn capture(in argv:Vec[Bytes],input:Bytes)->Report !{process,io,alloc,state,clock} =
+  capture_for(argv,input,0)
+
+// Zero means unlimited. The deadline starts as the process launches.
+pub fn capture_for(in argv:Vec[Bytes],input:Bytes,ms:usize)->Report !{process,io,alloc,state,clock} = {
   let args = strings()
   for i in 0..argv.len { text_set(args,i,argv[i]) }
   let output = buffer()
   let errors = buffer()
   let start = monotonic_ms()
-  let result = proc_capture(args,argv.len,input,output,errors)
+  let result = proc_capture_for(args,argv.len,input,output,errors,ms)
   let elapsed = monotonic_ms()-start
   let status = if result<256 then Exited(result)
     else if result<512 then Signalled(result-256)
     else if result<8192 then LaunchError(result-512)
+    else if result==16384 then TimedOut
+    else if result==16385 then OutputLimit
     else CaptureError(result-8192)
   Report(status,buf_take_bytes(output),buf_take_bytes(errors),elapsed)
 }

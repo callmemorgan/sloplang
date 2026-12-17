@@ -11,6 +11,12 @@ port	examples/generics.slop	port=8080\n	8080\n		0	port	80
 
 Names must be unique and use letters, digits, underscores, dots and hyphens. A leading hyphen and the names `.` and `..` are reserved. Source paths and program arguments are relative to the current directory. The root sets the boundary for imports. `make check` calls the same runner with `--built build/examples`, which skips compilation and runs an existing executable named after each test in that directory.
 
-Before launching anything, the [runner](test.slop) checks all rows and test names. It compares bytes exactly and reports the first differing offset starting at 0. It exits 0 on success, 1 for failed tests and 2 for suite, build, launch or capture errors. The [process library](../std/process.slop) passes arguments directly to a native executable. It accepts up to 1 MiB of captured data per stream.
+Before launching anything, the [runner](test.slop) checks all rows and test names. It compares bytes exactly and reports the first differing offset starting at 0. It exits 0 on success, 1 for failed tests and 2 for suite, build, launch or capture errors. The [process library](../std/process.slop) passes arguments directly to a native executable.
 
-Run trusted code only. There is no sandbox.
+## Isolated workers
+
+Each test runs in its own process group with private input, stdout and stderr. By default, each test has a ten-second deadline. Set a two-second limit with `./slop test --timeout 2000 reply`. Values from 1 through 3,600,000 milliseconds are accepted. Builds have a separate 60-second limit.
+
+`FAIL` means a mismatched result, `TIMEOUT` means a missed deadline, `CRASH` means a fatal signal and `OUTPUT LIMIT` means more than 1 MiB on either output stream. A normal exit with code 124 still counts as an ordinary exit. The runner stops the rest of that process group before moving on.
+
+Run trusted code only. There is no security sandbox. Programs can still change files, access the network or detach from the group.

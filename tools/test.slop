@@ -1,14 +1,14 @@
 // Each case names a trusted Slop program. The suite is data, with no shell
 // expansion, interpolation or default acceptance of an unexpected exit.
 use std.io.{read,FileError}
-use std.process.{Status,Report,capture}
+use std.process.{Status,Report,capture_for}
 
 type Case = {name:Bytes,source:Bytes,input:Bytes,output:Bytes,errors:Bytes,code:usize,first:usize,end:usize}
-type Options = {file:Bytes,root:Bytes,built:Bytes,list:Bool,timing:Bool}
-type Verdict = Pass | Fail(Bytes) | Error(Bytes)
+type Options = {file:Bytes,root:Bytes,built:Bytes,list:Bool,timing:Bool,timeout:usize}
+type Verdict = Pass | Fail(Bytes) | Error(Bytes) | Crash(usize) | Deadline | TooMuchOutput
 
 fn usage()->Unit = {
-  print_line("usage: slop test [--suite FILE] [--root DIR] [--built DIR] [--list] [--timing] [NAME ...]")
+  print_line("usage: slop test [--suite FILE] [--root DIR] [--built DIR] [--list] [--timing] [--timeout MS] [NAME ...]")
   print_line("Default suite: examples/tests.tsv. Run only trusted test programs.")
 }
 
@@ -18,12 +18,21 @@ fn options(names:WordMap)->Result[Options,Bytes] = {
   let mut built=""
   let mut list=false
   let mut timing=false
+  let mut timeout=10000
   let mut i=0
   while i<argc() decreases argc()-i {
     let flag=arg(i)
     i=i+1
     if flag=="--list" then { list=true }
     else if flag=="--timing" then { timing=true }
+    else if flag=="--timeout" then {
+      if i==argc() { return Err("expected milliseconds after --timeout") }
+      let value=arg(i)
+      if value=="" || value.len>7 || skip_range(value,0,48,57)!=value.len ||
+         parse_num(value)==0 || parse_num(value)>3600000 { return Err("timeout must be 1 through 3600000 ms") }
+      timeout=parse_num(value)
+      i=i+1
+    }
     else if flag=="--suite" || flag=="--built" || flag=="--root" then {
       if i==argc() || arg(i)=="" { return Err(join_bytes("expected a value for ",flag)) }
       if flag=="--suite" then { file=arg(i) }
@@ -33,7 +42,7 @@ fn options(names:WordMap)->Result[Options,Bytes] = {
     } else if starts_with(flag,0,"-") then { return Err(join_bytes("unknown test option ",flag)) }
     else { map_put(names,flag,0) }
   }
-  Ok(Options(file,root,built,list,timing))
+  Ok(Options(file,root,built,list,timing,timeout))
 }
 
 fn hex_digit(c:u8)->usize = {
@@ -156,7 +165,9 @@ fn difference(label expected actual:Bytes)->Bytes = {
 fn check_result(item:Case,report:Report)->Verdict = match report.status {
   LaunchError(e) => Error(join_bytes("could not start: ",error_text(e))),
   CaptureError(e) => Error(join_bytes("could not capture: ",error_text(e))),
-  Signalled(n) => Fail(join_bytes("signal ",number_text(n))),
+  Signalled(n) => Crash(n),
+  TimedOut => Deadline,
+  OutputLimit => TooMuchOutput,
   Exited(code) => {
     if code!=item.code {
       return Fail(join_bytes("expected exit ",join_bytes(number_text(item.code),join_bytes(", got ",number_text(code)))))
@@ -181,7 +192,7 @@ fn build_case(opts:Options,item:Case)->Result[Bytes,Bytes] = {
   command.push(item.source)
   command.push("-o")
   command.push(path)
-  let report=capture(command,"")
+  let report=capture_for(command,"",60000)
   match report.status {
     Exited(code) => {
       if code==0 { return Ok(path) }
@@ -189,6 +200,8 @@ fn build_case(opts:Options,item:Case)->Result[Bytes,Bytes] = {
     },
     LaunchError(e) => Err(join_bytes("build launch: ",error_text(e))),
     CaptureError(e) => Err(join_bytes("build capture: ",error_text(e))),
+    TimedOut => Err("build timed out"),
+    OutputLimit => Err("build output limit exceeded"),
     Signalled(n) => Err(join_bytes("build signal ",number_text(n)))
   }
 }
@@ -203,6 +216,20 @@ fn show_result(item:Case,verdict:Verdict,elapsed:usize,timing:Bool)->usize = {
     Fail(reason) => {
       print_bytes(join_bytes("FAIL ",item.name))
       print_bytes(join_bytes("  ",reason))
+      status=1
+    },
+    Crash(signal) => {
+      print_bytes(join_bytes("CRASH ",item.name))
+      print_bytes("  signal ")
+      write_num(signal)
+      status=1
+    },
+    Deadline => {
+      print_bytes(join_bytes("TIMEOUT ",item.name))
+      status=1
+    },
+    TooMuchOutput => {
+      print_bytes(join_bytes("OUTPUT LIMIT ",item.name))
       status=1
     },
     Error(detail) => {
@@ -224,7 +251,7 @@ fn run_case(opts:Options,item:Case,in arguments:Vec[Bytes])->usize = {
     Err(message) => { return show_result(item,Error(message),0,opts.timing) }
   }
   for i in item.first..item.end { command.push(arguments[i]) }
-  let report=capture(command,item.input)
+  let report=capture_for(command,item.input,opts.timeout)
   show_result(item,check_result(item,report),report.elapsed,opts.timing)
 }
 

@@ -144,6 +144,7 @@ fn prelude(mut self:Compiler)->Unit = {
  service(io+serial,"usize","","stdout_bytes")
  native(alloc+env,"Bytes","Bytes","env_value")
  native(fs+alloc,"Bytes","","working_dir")
+ native(process+io+alloc+shared+clock,"usize","Strings,usize,Bytes,Buffer,Buffer,usize","proc_capture_for")
  native(process+io+alloc+shared,"usize","Strings,usize,Bytes,Buffer,Buffer","proc_capture")
  native(shared,"Bool","PathTree,usize","tree_empty")
  service(pure,"usize","Bytes,usize,u8,u8","find_control skip_range")
