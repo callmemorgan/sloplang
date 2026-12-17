@@ -10,6 +10,7 @@ fn usage()->Unit = {
  if focus {
   err_bytes("       slopc --focus NAME [--file PATH [--root DIR] | --compiler | --core] [--json]\n")
   err_bytes("             [--compact] [--callers | --with-callers] [--checked] [--at BYTE]\n")
+  err_bytes("             [--all-files] [--transitive] (caller queries)\n")
   err_bytes("             [--matches] (list match sites for a tagged union)\n")
   err_bytes("             [--body EXPR | --replace OLD NEW | --patch | --range START END TEXT]\n")
   err_bytes("             [--against REVISION] [--emit-c]\n")
@@ -41,6 +42,8 @@ fn read_options()->Settings = {
  let mut compact=false
  let mut checked=false
  let mut matches=false
+ let mut across=false
+ let mut transitive=false
  let mut point=""
  let mut edit=NoEdit
  let mut against=""
@@ -57,6 +60,8 @@ fn read_options()->Settings = {
   else if !group && !callers && opt=="--with-callers" then { group=true }
   else if !compact && opt=="--compact" then { compact=true }
   else if !checked && opt=="--checked" then { checked=true }
+  else if !across && opt=="--all-files" then { across=true }
+  else if !transitive && opt=="--transitive" then { transitive=true }
   else if !matches && opt=="--matches" then { matches=true }
   else if !emit && opt=="--emit-c" then { emit=true }
   else if point=="" && opt=="--at" then {
@@ -119,6 +124,7 @@ fn read_options()->Settings = {
  let compiler=mode=="--compiler"
  let core_file=project!="" && file!="" && real_path(file)!="" &&
    real_path(file)==real_path(join_bytes(project,"/std/core.slop"))
+ if (across || transitive) && ((file=="" && project=="") || core_file || mode=="--core" || !(callers || group)) { usage() }
  let tree=mode=="--tree"
  let spans=mode=="--spans"
  if file!="" then {
@@ -128,7 +134,7 @@ fn read_options()->Settings = {
  if target!="" && (mode!="" || core_file) { usage() }
  if session && (target!="" || index || !(compiler || overlay)) { usage() }
  Settings(compiler,mode=="--core" || core_file,target=="wasm32-wasi",index || checked,spans,tree,json || session,session,overlay,
-  file,root_dir,file!="",root_dir!="",FocusOptions(name,project,callers,group,compact,checked,matches,point,edit,against,emit))
+  file,root_dir,file!="",root_dir!="",FocusOptions(name,project,callers,group,compact,checked,matches,across || transitive,transitive,point,edit,against,emit))
 }
 
 fn driver_number(dst:Buffer,prefix:Bytes,value:usize)->Unit = {

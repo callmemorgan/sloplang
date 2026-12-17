@@ -1,0 +1,221 @@
+// Retain source sites before specialization rewrites the tree. Name
+// binding then uses the compiler's ordinary module and visibility rules.
+type SourceCall = {caller:NodeId,site:NodeId}
+type FocusEdge = {call:SourceCall,next:usize}
+type CallerGraph = {heads:WordMap,found:WordMap,sites:Buffer}
+
+fn graph_calls(in self:Compiler,index:FocusIndex)->Vec[SourceCall] = {
+ let mut refs=Vec[SourceCall]()
+ let units=if module_count()==0 then 1 else module_count()
+ for file in 0..units {
+  let unit=focus_unit(FileId(file))
+  for i in 0..arity(unit.raw) {
+   let d=child_at(unit,ChildIndex(i))
+   if is_kind(d.raw,KFunction) {
+    let uses=focus_uses()
+    focus_references(index,uses,d)
+    for j in 0..word_len(uses.sites) {
+     refs.push(SourceCall(d,NodeId(word_get(uses.sites,j))))
+    }
+   }
+  }
+ }
+ move(refs)
+}
+
+fn graph_label(in self:Compiler,d:NodeId)->Bytes = if d.raw==0 then self.config.query.name
+ else if module_count()!=0 then file_symbol(FileId(module_of(d.raw)),focus_name(d))
+ else graph_compiler_label(d)
+
+fn graph_compiler_label(in self:Compiler,d:NodeId)->Bytes = {
+ let part=focus_location(source_span(d))
+ let path=part.path
+ let slash=rfind_byte(path,path.len,47)
+ let base=if slash==path.len then path else path[slash+1..path.len]
+ join_bytes(join_bytes("compiler/",base),join_bytes(".",focus_name(d)))
+}
+
+// Compiler files share one namespace. Keep source identities for detached
+// templates and distinguish each constructor from its enclosing union.
+fn graph_compiler_names(in self:Compiler)->WordMap = {
+ let names=word_map()
+ if compiler_mode() {
+  let program=root()
+  for i in 0..arity(program) {
+   let d=child(program,i)
+   if is_kind(d,KFunction) || is_kind(d,KRecord) then {
+    map_put(names,focus_name(NodeId(d)),d)
+   } else if is_kind(d,KTags) {
+    for j in 1..arity(d) {
+     let v=child(d,j)
+     if is_kind(v,KVariant) { map_put(names,focus_name(NodeId(v)),v) }
+    }
+   }
+  }
+ }
+ names
+}
+
+fn graph_lookup(in self:Compiler,names:WordMap,file:usize,name:Bytes)->usize =
+ if compiler_mode() then map_get(names,name) else lookup(file,name,false)
+
+// Prefer an entry-visible declaration. Otherwise require an unambiguous
+// spelling or the exact root-relative path and original declaration name.
+fn graph_subject(in self:Compiler,names:WordMap,name:Bytes,builtin:Bool)->NodeId = {
+ let local=graph_lookup(names,0,name)
+ let mut found=NodeId(local)
+ if local==0 && !builtin {
+  for i in 0..map_len(names) {
+   let id=NodeId(map_get(names,map_key(names,i)))
+   if graph_label(id)==name { found=id }
+  }
+  for i in 0..self.symbols.len {
+   let s=self.symbols[i]
+   if !s.types && (s.name==name || graph_label(s.decl)==name) {
+    if found.raw!=0 && found!=s.decl {
+     let both=join_bytes(graph_label(found),join_bytes(" or ",graph_label(s.decl)))
+     focus_error("ambiguous_symbol",join_bytes("qualify the name, for example ",both))
+    }
+    found=s.decl
+   }
+  }
+  if found.raw==0 { focus_error("unknown_function",join_bytes("unknown function ",name)) }
+ }
+ found
+}
+
+// Push in reverse to visit callers in file discovery and declaration order.
+// Slot zero denotes a selected builtin. Never conflate two unresolved names.
+fn graph_bind(mut self:Compiler,index:FocusIndex,heads names:WordMap,builtin:Bool)->Unit = {
+ let refs=graph_calls(index)
+ let query=self.config.query
+ if query.checked then {
+  self.focus_unit_id=focus_unit(FileId(0))
+  focus_validate()
+ } else if !compiler_mode() { bind_modules() }
+ for step in 0..refs.len {
+  let ref=refs[refs.len-1-step]
+  let site=ref.site.raw
+  let name=original(site)
+  let callee=graph_lookup(names,module_of(site),name)
+  if (callee!=0 || (builtin && name==query.name)) && !is_fact(site,ResultCall) {
+   let key=number_text(callee)
+   self.caller_edges.push(FocusEdge(ref,map_get(heads,key)))
+   map_put(heads,key,self.caller_edges.len)
+  }
+ }
+}
+
+fn graph_site(in self:Compiler,dst:Buffer,call:SourceCall,target:NodeId,depth:usize)->Unit = {
+ let span=source_span(call.site)
+ let part=focus_location(span)
+ let pos=line_column(node_source(span.file.raw),part.start,span.start)
+ if buf_size(dst)>0 { buf_append(dst,",") }
+ buf_append(dst,"{\"caller\":")
+ json_string(dst,graph_label(call.caller))
+ json_detail(dst,"callee",graph_label(target))
+ json_detail(dst,"file",part.path)
+ focus_range(dst,"file_span",part,span.start,span.end)
+ driver_number(dst,",\"line\":",pos.line)
+ driver_number(dst,",\"column\":",pos.column)
+ driver_number(dst,",\"depth\":",depth)
+ buf_append(dst,"}")
+}
+
+// Breadth-first traversal bounds a recursive cycle to one expansion per
+// declaration. Keep every source reference even for a repeated caller.
+fn graph_walk(in self:Compiler,graph:CallerGraph,subject:NodeId)->Unit = {
+ let todo=words(0)
+ let seen=word_map()
+ word_push(todo,subject.raw)
+ map_put(seen,number_text(subject.raw),1)
+ let mut front=0
+ while front<word_len(todo) decreases usize_max()-front {
+  let target=NodeId(word_get(todo,front))
+  let key=number_text(target.raw)
+  let depth=map_get(seen,key)
+  let mut next=map_get(graph.heads,key)
+  while next>0 decreases next {
+   let edge=self.caller_edges[next-1]
+   let caller=edge.call.caller
+   let name=graph_label(caller)
+   if !map_has(graph.found,name) { map_put(graph.found,name,caller.raw) }
+   if self.config.json { graph_site(graph.sites,edge.call,target,depth) }
+   let id=number_text(caller.raw)
+   if self.config.query.transitive && !map_has(seen,id) {
+    map_put(seen,id,depth+1)
+    word_push(todo,caller.raw)
+   }
+   next=edge.next
+  }
+  front=front+1
+ }
+}
+
+fn graph_definition(in self:Compiler,dst:Buffer,d:NodeId)->Unit = {
+ let span=source_span(d)
+ let part=focus_location(span)
+ let pos=line_column(node_source(span.file.raw),part.start,span.start)
+ buf_append(dst,"// ")
+ buf_append(dst,graph_label(d))
+ driver_number(dst," line ",pos.line)
+ buf_append(dst,"\n")
+ let signature=self.config.query.compact && is_kind(d.raw,KFunction)
+ focus_line(dst,if signature then focus_signature(d) else focus_definition(d))
+}
+
+fn graph_context(in self:Compiler,index:FocusIndex,found:WordMap,subject:NodeId)->Bytes = {
+ let dst=buffer()
+ if subject.raw==0 then focus_external(index,dst,self.config.query.name)
+ else if is_kind(subject.raw,KVariant) then {
+  let key=focus_key(FileId(module_of(subject.raw)),focus_name(subject))
+  let parent=map_get(index.cases,key)
+  graph_definition(dst,if parent==0 then subject else NodeId(parent))
+ } else graph_definition(dst,subject)
+ for i in 0..map_len(found) {
+  let d=NodeId(map_get(found,map_key(found,i)))
+  if d!=subject { graph_definition(dst,d) }
+ }
+ buf_take_bytes(dst)
+}
+
+fn focus_graph(mut self:Compiler,index:FocusIndex,revision:Bytes)->Unit = {
+ let graph=CallerGraph(word_map(),word_map(),buffer())
+ let builtin=focus_builtin(self.config.query.name)
+ let names=graph_compiler_names()
+ graph_bind(index,graph.heads,names,builtin)
+ let subject=graph_subject(names,self.config.query.name,builtin)
+ graph_walk(graph,subject)
+ let query=self.config.query
+ let dst=buffer()
+ let text=if query.group then graph_context(index,graph.found,subject) else ""
+ if self.config.json then {
+  focus_current(node_source(0))
+  buf_append(dst,"{\"version\":1,\"scope\":")
+  json_string(dst,if compiler_mode() then "compiler" else "imports")
+  buf_append(dst,",\"name\":")
+  json_string(dst,query.name)
+  json_detail(dst,"symbol",graph_label(subject))
+  json_detail(dst,"revision",revision)
+  buf_append(dst,if query.checked then ",\"checked\":true" else ",\"checked\":false")
+  buf_append(dst,if query.transitive then ",\"transitive\":true" else ",\"transitive\":false")
+  if subject.raw!=0 {
+   focus_describe(dst,subject)
+   if query.checked && is_kind(subject.raw,KFunction) { focus_facts(dst,subject) }
+  }
+  buf_append(dst,",\"callers\":[")
+  for i in 0..map_len(graph.found) {
+   if i!=0 { buf_append(dst,",") }
+   json_string(dst,map_key(graph.found,i))
+  }
+  buf_append(dst,"],\"sites\":[")
+  buf_append(dst,buf_take_bytes(graph.sites))
+  buf_append(dst,"]")
+  if query.group { json_detail(dst,"context",text) }
+  buf_append(dst,"}\n")
+ } else if query.group then buf_append(dst,text)
+ else {
+  for i in 0..map_len(graph.found) { focus_line(dst,map_key(graph.found,i)) }
+ }
+ buf_write(dst)
+}

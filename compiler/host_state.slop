@@ -24,6 +24,7 @@ type CompilerState = {
  nodes:Vec[SyntaxNode],children:Vec[NodeId],stack:Vec[NodeId],
  editing:Bool,change:Span,replacement_end:ByteOffset,edit_outer:ByteOffset,boundary_issue:Bytes,
  focus_unit_id:NodeId,parts:Vec[SourcePart],match_subject:NodeId,omissions:Vec[MissingArm],
+ caller_edges:Vec[FocusEdge],
  modules:Vec[SourceFile],symbols:Vec[Symbol],locals:Vec[Binding],
  indexed:Bool,types:WordMap,functions:WordMap,
  signatures:Vec[Signature],signature_ids:WordMap,parameters:Vec[Type],definitions:Vec[Definition],

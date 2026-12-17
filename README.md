@@ -67,6 +67,8 @@ Add `show(Cancelled)` after `show(Pending)` in `main`. Then run both checks.
 
 The program should print `42`, `offline`, `waiting` and `cancelled` on separate lines. The first check tells you whether `show` handles every case. Running the program tells you whether `main` actually exercises the new one.
 
+To trace a helper across files, try `./slop focus run_batch --file tools/test.slop --root . --callers --transitive`. [Cross-file Focus](tools/focus.md#follow-callers-across-files) lists callers from the closest function up to `main`.
+
 ## How it works
 
 A [checked-in C snapshot](bootstrap/snapshot/) builds the first compiler. Slop then recompiles its own sources and compares two successive generations of C byte for byte. A shared C runtime handles memory, I/O and worker threads. The system C compiler optimizes and links the result.

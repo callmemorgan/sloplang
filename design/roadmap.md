@@ -1,6 +1,6 @@
 # The Sloplang roadmap
 
-**Slop now uses its own unions for [syntax](../compiler/node_kinds.slop) and [types](../compiler/types.slop).** The [compiler core](../bootstrap/README.md#measuring-the-compiler-core) passed the 95% Slop milestone. Ordinary programs have checked integers, [records that own their data](../examples/deltas.slop) and named [file traversal options](../std/tree.slop). The compiler now runs [Focus](../tools/focus.md) itself. [The native runner](../tools/testing.md) isolates test processes and distinguishes failures, deadlines and crashes. Supervised parallel testing is now in place. Vectors can own [nested rows](../examples/transpose.slop) and generic records. Next up are cross-file caller lookup and persistent compiler reuse.
+**Slop now uses its own unions for [syntax](../compiler/node_kinds.slop) and [types](../compiler/types.slop).** The [compiler core](../bootstrap/README.md#measuring-the-compiler-core) passed the 95% Slop milestone. Ordinary programs have checked integers, [records that own their data](../examples/deltas.slop) and named [file traversal options](../std/tree.slop). The compiler now runs [Focus](../tools/focus.md) itself. [The native runner](../tools/testing.md) isolates test processes and distinguishes failures, deadlines and crashes. Supervised parallel testing is now in place. Vectors can own [nested rows](../examples/transpose.slop) and generic records. [Focus follows callers across imports](../tools/focus.md#follow-callers-across-files). Next up is persistent compiler reuse.
 
 Take one small edit to the [worker example](../examples/reply.slop). Add `Cancelled` to `Reply`. Run `./slop focus Reply --file examples/reply.slop --matches` to find the missing case in `show`. Use `--with-callers` on `show` to see how `main` uses it. A test still needs to check that the program prints `cancelled`.
 
@@ -26,7 +26,7 @@ Slop can build itself from a [checked C snapshot](../bootstrap/snapshot/) withou
 | 6 | [Focus written in Slop](feature-map.md#what-i-want-while-writing-slop) | **Implemented.** The native compiler runs [Focus](../tools/focus.md). Edit checks, type queries and C generation share the same checker. `make check-focus` compares edits with clean builds. |
 | 7 | [A supervised test runner](feature-map.md#three-projects-that-test-the-design) | **Implemented.** [Run independent tests in parallel](../tools/testing.md#parallel-runs). A failed worker leaves its sibling running. Retries require an explicit opt-in for each test. |
 
-**What can move in parallel?** Extend the proof jobs, trace callers beyond the entry unit and validate persistent incremental checks against clean builds. Keep ordinary builds independent of the proof tools.
+**What can move in parallel?** Extend the proof jobs and validate persistent incremental checks against clean builds. Keep ordinary builds independent of the proof tools.
 
 ## How we choose features
 

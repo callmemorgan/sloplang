@@ -8,12 +8,16 @@ fn display_symbol(in self:Compiler,name:Bytes)->Bytes = {
  }
  let mut symbol=name
  if file<module_count() && i>0 && starts_with(name,i,"_") {
-  let path=self.modules[file].path
-  let prefix=self.root_dir.len
-  let first=if starts_with(path,prefix,"/") then prefix+1 else prefix
-  symbol=join_bytes(path[first..path.len],join_bytes(".",name[i+1..name.len]))
+  symbol=file_symbol(FileId(file),name[i+1..name.len])
  }
  symbol
+}
+
+fn file_symbol(in self:Compiler,file:FileId,name:Bytes)->Bytes = {
+ let path=self.modules[file.raw].path
+ let prefix=self.root_dir.len
+ let first=if starts_with(path,prefix,"/") then prefix+1 else prefix
+ join_bytes(path[first..path.len],join_bytes(".",name))
 }
 
 fn label_declaration(in self:Compiler,name:Bytes)->usize = {

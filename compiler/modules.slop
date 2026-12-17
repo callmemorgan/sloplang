@@ -115,7 +115,7 @@ fn resolve_references(mut self:Compiler,d:usize)->Unit = {
  }
 }
 
-fn resolve_modules(mut self:Compiler)->Unit = {
+fn bind_modules(mut self:Compiler)->Unit = {
  let program=root()
  for i in 0..arity(program) {
   let d=child(program,i)
@@ -128,5 +128,10 @@ fn resolve_modules(mut self:Compiler)->Unit = {
    if is_kind(id,KUse) { import_symbols(file,id) }
   }
  }
+}
+
+fn resolve_modules(mut self:Compiler)->Unit = {
+ bind_modules()
+ let program=root()
  for i in 0..arity(program) { resolve_references(child(program,i)) }
 }

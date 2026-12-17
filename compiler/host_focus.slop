@@ -3,13 +3,13 @@
 // and C emission change that tree. Zero cannot name a declaration.
 type RangeChange = {start:Bytes,end:Bytes,text:Bytes}
 type FocusEdit = NoEdit | NewBody(Bytes) | LiteralEdit(TextPair) | PatchInput | ByteEdit(RangeChange)
-type FocusOptions = {name:Bytes,project:Bytes,callers:Bool,group:Bool,compact:Bool,checked:Bool,matches:Bool,
+type FocusOptions = {name:Bytes,project:Bytes,callers:Bool,group:Bool,compact:Bool,checked:Bool,matches:Bool,across:Bool,transitive:Bool,
  point:Bytes,edit:FocusEdit,against:Bytes,emit:Bool}
 type FocusIndex = {functions:WordMap,types:WordMap,imports:WordMap,cases:WordMap,
  tokens:WordMap,fields:WordMap,ambiguous:Bool}
-type FocusUses = {calls:WordMap,types:WordMap,members:WordMap,fields:WordMap,flags:WordMap}
+type FocusUses = {calls:WordMap,types:WordMap,members:WordMap,fields:WordMap,flags:WordMap,sites:Words}
 
-fn focus_uses()->FocusUses = FocusUses(word_map(),word_map(),word_map(),word_map(),word_map())
+fn focus_uses()->FocusUses = FocusUses(word_map(),word_map(),word_map(),word_map(),word_map(),words(0))
 
 fn focus_error(in self:Compiler,code message:Bytes)->Unit =
  finish_diagnostic(begin_diagnostic("focus",0,0,code,message))
@@ -36,10 +36,10 @@ fn focus_has_contract(in self:Compiler,id:NodeId)->Bool = {
  found
 }
 
-fn focus_cases(in self:Compiler,cases:WordMap,decl:NodeId)->Unit = {
+fn focus_cases(in self:Compiler,cases:WordMap,decl:NodeId,file:FileId)->Unit = {
  for i in 1..arity(decl.raw) {
   let v=child(decl.raw,i)
-  if is_kind(v,KVariant) { map_put(cases,spelling(v,0),decl.raw) }
+  if is_kind(v,KVariant) { map_put(cases,focus_key(file,spelling(v,0)),decl.raw) }
  }
 }
 
@@ -72,7 +72,7 @@ fn focus_index(in self:Compiler)->FocusIndex = {
     let key=focus_key(FileId(file),name)
     if map_has(names,key) { ambiguous=true }
     map_put(names,key,d.raw)
-    if file==0 || is_public(d.raw) {
+    if file==0 || is_public(d.raw) || self.config.query.across {
      if kind==KFunction then {
       if map_has(functions,key) { focus_error("duplicate_function",join_bytes("duplicate function ",name)) }
       map_put(functions,key,d.raw)
@@ -83,7 +83,7 @@ fn focus_index(in self:Compiler)->FocusIndex = {
       }
      } else {
       map_put(types,key,d.raw)
-      if file==0 && kind==KTags { focus_cases(cases,d) }
+      if kind==KTags { focus_cases(cases,d,FileId(file)) }
       if compiler_mode() && name=="CompilerState" && kind==KRecord {
        for j in 1..arity(d.raw) {
         let field=child(d.raw,j)
@@ -107,7 +107,7 @@ fn focus_index(in self:Compiler)->FocusIndex = {
   let fn_id=map_get(functions,origin)
   if ty!=0 && module_of(ty)==use_target(site) {
    map_put(types,key,ty)
-   if module_of(site)==0 && is_kind(ty,KTags) { focus_cases(cases,NodeId(ty)) }
+   if is_kind(ty,KTags) { focus_cases(cases,NodeId(ty),FileId(module_of(site))) }
   }
   if fn_id!=0 && module_of(fn_id)==use_target(site) { map_put(functions,key,fn_id) }
  }
@@ -164,9 +164,14 @@ fn focus_callback(in self:Compiler,index:FocusIndex,d group:NodeId)->Bool = {
   !(applied && (name=="Vec" || name=="Result"))
 }
 
+fn focus_reference(in self:Compiler,uses:FocusUses,site:usize)->Unit = {
+ map_put(uses.calls,original(site),1)
+ if self.config.query.across { word_push(uses.sites,site) }
+}
+
 fn focus_provider(in self:Compiler,uses:FocusUses,bound:WordMap,arg:usize)->Unit =
  if is_kind(arg,KVariable) && map_get(bound,spelling(arg,0))==0 {
-  map_put(uses.calls,spelling(arg,0),1)
+  focus_reference(uses,child(arg,0))
  }
 
 fn focus_call(in self:Compiler,index:FocusIndex,uses:FocusUses,scope:FocusScope,call:NodeId)->Unit = {
@@ -178,11 +183,12 @@ fn focus_call(in self:Compiler,index:FocusIndex,uses:FocusUses,scope:FocusScope,
   }
  }
  let callee=if applied then spelling(target.raw,0) else original(target.raw)
- let d=focus_function(index,callee)
+ let key=focus_key(FileId(module_of(call.raw)),callee)
+ let d=focus_function(index,key)
  let result=!compiler_mode() && result_case(callee) && d.raw==0 &&
-  !map_has(index.cases,callee) && !map_has(index.imports,callee) && !map_has(index.types,callee)
+  !map_has(index.cases,key) && !map_has(index.imports,key) && !map_has(index.types,key)
  if !result && !map_has(scope.callbacks,callee) {
-  map_put(uses.calls,callee,1)
+  focus_reference(uses,if applied then child(target.raw,0) else target.raw)
   let count=arity(call.raw)
   if parallel_fold(callee) && !compiler_mode() && !core_mode() then {
    let two=callee=="walk_files" || callee=="probe_files"
@@ -227,12 +233,14 @@ fn focus_walk(in self:Compiler,index:FocusIndex,uses:FocusUses,scope:FocusScope,
  else if k==KArm then {
   let pattern=child(id,0)
   for i in 0..label_count(pattern) {
-   let ty=map_get(index.cases,original(arm_label(pattern,i)))
+   let ty=map_get(index.cases,focus_key(FileId(module_of(id)),original(arm_label(pattern,i))))
    if ty!=0 { map_put(uses.types,spelling(ty,0),ty) }
   }
  } else if k==KVariable then {
   let name=spelling(id,0)
-  if map_has(index.cases,name) && map_get(scope.bound,name)==0 { map_put(uses.calls,name,1) }
+  if map_has(index.cases,focus_key(FileId(module_of(id)),name)) && map_get(scope.bound,name)==0 {
+   focus_reference(uses,child(id,0))
+  }
  } else if k==KField || k==KLength || k==KProject || k==KBorrowMut {
   for i in 1..arity(id) { map_put(uses.members,spelling(id,i),1) }
   if k==KField && map_has(scope.contexts,spelling(id,0)) && map_has(index.fields,spelling(id,1)) {

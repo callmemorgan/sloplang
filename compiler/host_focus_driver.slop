@@ -116,10 +116,16 @@ fn focus_output(in self:Compiler,subject:NodeId,context revision:Bytes,callers:W
 
 fn focus_request(mut self:Compiler)->Unit = {
  let query=self.config.query
- let name=query.name
  let revision=if self.config.json || query.against!="" then focus_revision() else ""
  if query.against!="" && query.against!=revision { focus_stale() }
  let index=focus_index()
+ if query.across then focus_graph(index,revision)
+ else focus_local(index,revision)
+}
+
+fn focus_local(mut self:Compiler,index:FocusIndex,revision:Bytes)->Unit = {
+ let query=self.config.query
+ let name=query.name
  let d=focus_subject(index,name)
  if d.raw==0 && !focus_builtin(name) && !(query.matches && name=="Result" && !compiler_mode()) {
   focus_error("unknown_function",join_bytes("unknown function ",name))

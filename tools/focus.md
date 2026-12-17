@@ -32,6 +32,23 @@ The first command runs through C emission. For each concrete function instance i
 
 This diagnostic query collects missing arms for the selected type, exits with status 1 if any are missing and never emits C. Other errors may stop the search early. A clean result leaves runtime behavior for tests to cover.
 
+## Follow callers across files
+
+Run `./slop focus run_batch --file tools/test.slop --root . --callers --all-files` to see both `tools/test.slop.compile_window` and `tools/test.slop.execute_window`. To follow a runtime operation through `std/process.slop.run_batch` all the way to `main`, try the first command below. The second searches Slop's own compiler.
+
+```sh
+./slop focus proc_batch --file tools/test.slop --root . --with-callers --transitive --compact
+./slop focus check_call --callers --transitive
+```
+
+- `--all-files` searches the entry program and its reachable imports while skipping unrelated files on disk. Compiler queries cover the combined compiler sources. Without either flag, caller output stays local.
+- `--transitive` includes direct callers and their callers, nearest first, and stops cleanly on cycles. Each function appears once in the caller list.
+- Names visible at the entry point take precedence. If multiple helpers share a private name, pass the exact root-relative name such as `std/process.slop.run_batch`.
+- `--with-callers` includes the selected definitions with their source locations. Add `--compact` to trim definitions down to signatures in cross-file mode.
+- `--json` includes a qualified `symbol`, `callers` and `sites`. Each site records a caller, callee, file, byte range, line, column and depth. Depth 1 is a reference to the requested symbol. A caller can have several sites, including multiple paths to the same symbol.
+
+Focus counts named callbacks and constructor uses, including references inside unused templates, and ignores match patterns. This is a source-level search. A reference can appear even if it never runs. Use `--checked` to validate the whole program through C generation. Edits stay limited to an entry function.
+
 ## Check a proposed edit
 
 ```sh

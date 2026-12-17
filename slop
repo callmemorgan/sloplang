@@ -11,6 +11,7 @@ print_help() {
         '       slop run [--root DIR] [--json] FILE [-- PROGRAM-ARGS...]' \
         '       slop focus NAME [--file FILE [--root DIR]] [--compact] [--json]' \
         '                       [--callers | --with-callers] [--checked] [--at BYTE]' \
+        '                       [--all-files] [--transitive] (caller queries)' \
         '       slop focus UNION --matches [--file FILE [--root DIR]] [--json]' \
         '       slop focus NAME [--file FILE [--root DIR]] [--json] [--against REVISION]' \
         '                       [--body EXPR | --replace OLD NEW | --patch | --range START END TEXT]' \
