@@ -12,9 +12,9 @@ The [reader](saved.py) works without installing Blood. It uses median times, fai
 
 Use `python3 -m benchmarks.blood.saved --list` to list workflow names. Run `python3 -m benchmarks.blood.saved --case grep/watchlist-files` to see a real example. On this file search for seed group `710063` after fixes, Blood took 10.812 ms and Slop took 13.734 ms. Slop reached 0.787× the throughput, meeting the 0.70× goal even though Blood was still faster.
 
-## Current results on known workloads
+## Saved results on known workloads
 
-The latest Slop build met both coverage and speed goals across all seven suites on every seed. Slop matched all **285 case entries**. All **260 timed entries** reached at least 70% of Blood's throughput on every seed, and **193 of 260** were faster than Blood every time.
+The Slop build measured at [`cac732a`](https://github.com/callmemorgan/sloplang/commit/cac732ac3d138f4b3ccafbcc6c6d3553994899ef) met both coverage and speed goals across all seven suites on every seed. Slop matched all **285 case entries**. All **260 timed entries** reached at least 70% of Blood's throughput on every seed, and **193 of 260** were faster than Blood every time.
 
 Two commands appear twice across these suites. We timed the built executables directly and checked the output on all 20,880 warm-up and measured runs. The [first five suites](results/current.json) use five seed groups each. [Validation](results/validation-current.json) and [Confirmation](results/confirmation-current.json) use three each.
 
@@ -131,13 +131,13 @@ On the larger standard-input samples, Slop's median peak resident memory was 2.6
 
 ## What Slop can do as a language
 
-The percentages above cover command-line tests. We test Slop's language capabilities directly.
+The percentages above cover the saved command-line tests. This table describes language features on `main`, including changes since the benchmark run.
 
 | Area | What works today | Current limits |
 | --- | --- | --- |
 | [Effects](../../bootstrap/test_effects.py) | Follows calls through recursion and [named callbacks](../../bootstrap/test_callbacks.py) to catch an undeclared service. Rows are inferred by default. | General handlers and effect variables are future work. |
-| [Typed errors](../../bootstrap/test_result.py) | `Result[T,E]` and `?` preserve an original error span through three functions. [A file reader](../../examples/read_sizes.slop) can report an error and continue. | Generic ownership is still limited. User-defined generics now work for ordinary values in the [native compiler](../../bootstrap/README.md#generics). |
-| [Ownership](../../bootstrap/test_ownership.py) | `ByteVec` has one owner with checked views. [Disjoint fields](../../bootstrap/test_mut.py) can be changed together. | Shared collections still exist. Rust-level memory safety remains a goal. |
+| [Typed errors](../../bootstrap/test_result.py) | `Result[T,E]` and `?` preserve an original error span through three functions. [A file reader](../../examples/read_sizes.slop) can report an error and continue. | The error type must match across `?`. [User-defined unions](../../design/card.md#generics) still require copyable payloads. |
+| [Ownership](../../bootstrap/test_ownership.py) | `ByteVec` and [nested vectors and records](../../bootstrap/test_nested_vectors.py) have checked owners and views. [Disjoint fields](../../bootstrap/test_mut.py) can be changed together. | Shared collections still exist. Rust-level memory safety remains a goal. |
 | [Checks](../../bootstrap/README.md#runtime-checks) | Two narrow compiler optimizations can omit bounds and increment checks. Z3 jobs check models with explicit assumptions. | The rest of the compiler and generated C remain unproved. |
-| [Editing](../../bootstrap/test_file_recheck.py) | Sessions reuse unchanged functions. Tests compare the results with clean builds. | Each source is parsed again and the cache lasts one process. |
-| [WebAssembly](../../tools/test_wasm.py) | Outline and selected examples run on `wasm32-wasi` with Zig and a WASI runtime. | Host file traversal, the process environment and PCRE2 stay native. |
+| [Editing](../../bootstrap/test_file_recheck.py) | Sessions and the optional [disk cache](../../bootstrap/README.md#persistent-native-cache) reuse unchanged functions. Tests compare the results with clean builds. | The compiler still parses source files on each check. Changing an imported file triggers a full check. |
+| [WebAssembly](../../tools/test_wasm.py) | Outline and selected examples run on `wasm32-wasi` with Zig and a WASI runtime. | Host file traversal, the process environment, child processes and PCRE2 stay native. |

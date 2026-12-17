@@ -1,38 +1,49 @@
-# The Sloplang roadmap
+# Sloplang roadmap
 
-**Slop now uses its own unions for [syntax](../compiler/node_kinds.slop) and [types](../compiler/types.slop).** The [compiler core](../bootstrap/README.md#measuring-the-compiler-core) passed the 95% Slop milestone. Ordinary programs have checked integers, [records that own their data](../examples/deltas.slop) and named [file traversal options](../std/tree.slop). The compiler now runs [Focus](../tools/focus.md) itself. [The native runner](../tools/testing.md) isolates test processes and distinguishes failures, deadlines and crashes. Supervised parallel testing is now in place. Vectors can own [nested rows](../examples/transpose.slop) and generic records. [Focus follows callers across imports](../tools/focus.md#follow-callers-across-files). Native builds can now [reuse checked functions across processes](../bootstrap/README.md#persistent-native-cache).
+**Next, we want to reuse more compiler work after an edit to an imported file.** In parallel, we want the proof tools to check whether a caller meets a function's requirements.
 
-Take one small edit to the [worker example](../examples/reply.slop). Add `Cancelled` to `Reply`. Run `./slop focus Reply --file examples/reply.slop --matches` to find the missing case in `show`. Use `--with-callers` on `show` to see how `main` uses it. A test still needs to check that the program prints `cancelled`.
+Everything below is a proposal with no target release date. See the [changelog](../CHANGELOG.md) for released work and changes on `main`, or the [language card](card.md#native-compiler) for syntax that works today.
 
-[First engineering tasks](building-slop.md) · [Eventual feature set](feature-map.md) · [What compiles today](card.md#native-compiler)
+## Next up
 
-## Where we are today
+### Reuse work across imported files
 
-Slop can build itself from a [checked C snapshot](../bootstrap/snapshot/) without Python. Both ordinary programs and the compiler support generic records, tagged unions, functions and exhaustive `match`. [Function lookup](../compiler/locations.slop) returns `Option[NodeId]` so the compiler has to handle a missing declaration. The [checker](../compiler/check.slop) records when to insert `self` so the C generator follows its decision.
+[The outline tool](../tools/outline.slop) imports [Slop's tokenizer](../compiler/tokenizer.slop). Changing the body of `letter` invalidates the [disk cache](../bootstrap/README.md#persistent-native-cache) for the whole program. At [`8ceb1b3`](https://github.com/callmemorgan/sloplang/commit/8ceb1b3a6a3290f3d2e86f6b56446ba296a01693), that meant rechecking all 18 functions, including `number`, which reads digits and never calls `letter`.
 
-[Focus](../tools/focus.md) can list callers, explain an expression's type, find affected matches and check a replacement in memory across a program's imports. [Compact mode](../benchmarks/README.md#shorter-syntax-and-compact-focus) shortens large type declarations for the reader while the compiler still checks the complete source. [Native editing sessions](../bootstrap/README.md#compiler-edit-sessions) can reuse unchanged functions in both Slop's compiler source and ordinary programs with imports. [Five tools](../apps/README.md) exercise file traversal, streaming, text processing and JSON. A [WASI target](../bootstrap/README.md#webassembly) supports a smaller set of services.
+After [building Slop](../README.md#build-and-run), you can trace callers from `letter` to `main`.
 
-[The scalar lab](lab.md) proves four small programs. Separate [compiler proofs](building-slop.md#prove-a-real-compiler-loop) cover the first delimiter scan, decimal handling, tokenizer progress and [two optimization rules](../bootstrap/README.md#runtime-checks) at two target widths. The native compiler still relies on runtime checks. Compiler correctness, general memory safety and broad performance claims remain open goals.
+```sh
+./slop focus letter --file tools/outline.slop --root . --callers --transitive
+```
 
-## Proposed priorities
+Focus already shows where `letter` is used. The compiler still needs to work out which cached results stay valid after an edit.
 
-| Order | Deliverable | What makes it worth shipping |
-| --- | --- | --- |
-| 1 | [Reliable repair tests](building-slop.md#1-check-the-behavior-of-a-repair) and [useful errors](building-slop.md#2-give-the-model-one-actionable-error) | **Implemented.** Six seeded bugs have behavioral checks. Diagnostics locate type errors and name missing cases. |
-| 2 | [Use unions inside the compiler](building-slop.md#3-let-the-compiler-use-its-own-unions) | **Implemented.** A fresh build and a Python-free upgrade from `d2a9950` emit identical final C. |
-| 3 | [A source outline tool](building-slop.md#4-ship-the-first-standalone-source-tool) | **Implemented.** A regular Slop program reads stdin and lists functions using the compiler's tokenizer, with no special privileges or custom C wrapper. |
-| 4 | [Typed compiler data](building-slop.md#5-replace-fragile-compiler-representations) and [local modules](../bootstrap/README.md#local-modules) | **Implemented.** The call checker rejects a byte offset in place of a node ID or child index. Programs share the tokenizer and span types. Diagnostics name the original file. |
-| 5 | [Ownership, generics and typed errors](feature-map.md#core-language-and-standard-library) | **Implemented for finite ownership trees.** Built-in `Result`, `?`, `ByteVec` owners, owner parameters, disjoint writes, callbacks and effects work in ordinary programs. [User-defined generics](../bootstrap/README.md#generics) support ordinary values and owners in records and functions. The compiler uses [typed vectors](../compiler/host_state.slop) for syntax nodes, symbols, bindings and generic declarations. Records can own vectors, byte buffers and other owning records. Vectors can own those same types. Ordinary union payloads still require copyable values. |
-| 6 | [Focus written in Slop](feature-map.md#what-i-want-while-writing-slop) | **Implemented.** The native compiler runs [Focus](../tools/focus.md). Edit checks, type queries and C generation share the same checker. `make check-focus` compares edits with clean builds. |
-| 7 | [A supervised test runner](feature-map.md#three-projects-that-test-the-design) | **Implemented.** [Run independent tests in parallel](../tools/testing.md#parallel-runs). A failed worker leaves its sibling running. Retries require an explicit opt-in for each test. |
+**First test.** Edit only the body of `letter`. The compiler should recheck `letter`, reuse an unrelated function like `number` and produce C that matches a clean build byte for byte. If the edit breaks `letter`, it should report the same error at the same location as a clean build. When dependencies are uncertain, it should fall back to a full check.
 
-**What can move in parallel?** Extend the proof jobs and explore how to reuse functions safely after changes in imported modules. Today a changed dependency triggers a full check. Use `make check-cache` to compare edits with clean builds. Keep ordinary builds independent of the proof tools.
+**How to judge it.** Extend [the clean-build comparison](building-slop.md#check-a-build-against-a-clean-process) to cover changes in imported signatures, effects and file paths. Measure cache read and write time alongside compile time, since extra cache work can still make a small build slower.
+
+### Check a contract where a function is called
+
+The [scalar lab](lab.md) can prove that [`transfer`](../examples/transfer.slop) moves money between two balances under stated conditions. It checks one function at a time, so it assumes the caller supplies two distinct balances and a valid amount.
+
+**First test.** Check that the caller uses two separate fields, has enough funds and leaves room in the destination. For balances of `10` and `3`, a transfer of `4` should leave `6` and `7`. A request for `11` should show why the source balance is too small. Passing the same field twice should fail even for a transfer of `0`.
+
+Start with a separate proof job so ordinary builds stay independent of a solver. See the [verification design](verification.md) for the proposed rules.
+
+## After that
+
+| Problem to solve | A useful first result |
+| --- | --- |
+| A type change needs several coordinated edits. | Preview a new `Cancelled` case in [`Reply`](../examples/reply.slop) and the affected matches together. Reject a stale preview and verify that the new reply prints. |
+| A borrow error can be hard to trace. | Point to both the write that failed and the view that still holds the data. Show where that view leaves scope. |
+| Programs need collections beyond vectors. | Build an [inventory report](feature-map.md#three-projects-that-test-the-design) with a typed map. Merge duplicate items, report malformed rows by line number and print results in a stable order. |
+| Yard needs to check two workspaces at once. | Give each [command its own working directory](feature-map.md#check-two-workspaces-at-once). Separately, let a runner [save a small attempt record](feature-map.md#save-a-small-attempt-record) that can survive a restart. |
+| Workers need a way to exchange owned data. | Send a byte buffer through a bounded queue. Reject a borrowed view and release queued buffers if the receiver stops. |
 
 ## How we choose features
 
-- **Model efficiency.** Count file reads, generated code, diagnostics and retries on working fixes. Charge failures to the budget. Match tool quality across languages. A shorter file alone says little about task success.
-- **Safety.** Keep tests for code that must fail. Record which facts are proved, checked at runtime, assumed or open. A reproducible compiler can reproduce the same bug.
-- **Cost.** Report allocations, copies and hidden work. Test a real compiler workload and an unrelated program on each supported target. Keep small commands independent of the solver and scheduler.
-- **Scope.** Pick a library or tool when a new language rule adds no safety or expressiveness. Run the [evaluation plan](lab.md#tests-that-could-change-the-design) before making broad claims.
+Start with a program that needs the change. Prefer a library or tool when it can solve the problem just as safely. Test both working examples and code the compiler must reject. Count the extra work, including copies, allocations and retries.
 
-The [feature map](feature-map.md) links our functional language goals, TypeScript-style narrowing and read-only records, and Erlang-style fault isolation to the programs that will use them.
+The [feature map](feature-map.md) tracks open questions about functional pipelines, read-only record views, ownership and concurrent tasks. The [evaluation plan](lab.md#tests-that-could-change-the-design) explains how to test whether a change helps people and models solve real tasks, including the cost of failed attempts.
+
+Have a small program that exposes one of these problems? [Share the example](../CONTRIBUTING.md#report-a-problem) along with the result you expected.

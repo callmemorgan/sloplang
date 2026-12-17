@@ -2,88 +2,55 @@
 
 # Sloplang
 
-Slop is an experimental systems programming language for people and coding agents. It compiles itself and ships with [five command-line tools](apps/README.md). With [Focus](tools/focus.md), you can ask the compiler to show a function and its callers, find missing cases in a `match` or check a proposed edit without changing a file.
+Slop is an experimental systems programming language for people and coding agents. Its compiler can build itself, trace a function's callers and check a proposed edit without changing any files.
 
-**[v0.1.0](https://github.com/callmemorgan/sloplang/releases/tag/v0.1.0) is our first open-source release.** Syntax, APIs and generated code can change.
-
-[Language guide](GUIDE.md) · [Examples](examples/) · [Roadmap](design/roadmap.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
+[Language guide](GUIDE.md) · [Examples](examples/README.md) · [Roadmap](design/roadmap.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
 ## Build and run
 
-On Linux you need GNU Make, a C11 compiler available as `cc`, standard shell tools and either `sha256sum` or `shasum`. Once you have the source, the native build works offline without Python or a model account.
+On Linux, you need GNU Make, a C11 compiler named `cc`, standard shell tools and either `sha256sum` or `shasum`. The native build works offline without Python. Run these commands from the repository root.
 
 ```sh
 make check
-./slop --version
 ./slop run examples/hello.slop
 ```
 
-The last two commands print `slop 0.1.0` and `Hello from Slop!`. The [hello program](examples/hello.slop) is one line.
+`make check` builds the compiler and checks the examples, the outline tool and Focus. The [hello program](examples/hello.slop) prints `Hello from Slop!`.
 
 ```slop
 fn main()->Unit = print_line("Hello from Slop!")
 ```
 
-Run `make check-apps` to build and test `grep`, `fd`, `du`, `jq` and `awk`. See the [apps guide](apps/README.md) for examples, optional libraries and limitations.
-
-## Reuse a build
-
-Native `check`, `build` and `run` can save and reuse generated C across separate commands. After `make check`, run this command twice from the repository root with a new private cache directory.
-
-```sh
-./slop check --cache-dir build/local-cache --cache-stats --root . examples/first_line.slop
-```
-
-The first run checks both functions. The second reports a cache hit. [Caching](bootstrap/README.md#persistent-native-cache) is opt-in and can make small programs take longer. Only use a directory you trust.
-
-## Run tests
-
-After `make check`, run `./slop test` to execute the 12 examples in [the suite](examples/tests.tsv) without Python. Use `./slop test --list` to view test names, or `./slop test reply unhex --timing` to build and run selected programs. See [the test guide](tools/testing.md) to test your own project.
+These docs follow `main`. The [first release](https://github.com/callmemorgan/sloplang/releases/tag/v0.1.0) and `main` both report `slop 0.1.0`. See [what changed since the release](CHANGELOG.md#unreleased-on-main) or [read the tagged guide](https://github.com/callmemorgan/sloplang/blob/v0.1.0/GUIDE.md).
 
 ## Try Focus
 
-What happens when a worker can send a new kind of reply? Copy the [example](examples/reply.slop) and inspect `show` along with its callers.
+How many times does `ana` appear in `banana`? The [overlap example](examples/overlap.slop) finds both starting positions. Ask Focus for the counting function and its caller, then try changing what happens on each hit.
 
 ```sh
-cp examples/reply.slop build/reply.slop
-./slop focus show --file build/reply.slop --with-callers
+./slop focus count --file examples/overlap.slop --with-callers
+./slop focus count --file examples/overlap.slop --replace 'hits+1' 'hits+2'
+./slop run examples/overlap.slop
 ```
 
-Edit the first line of `build/reply.slop` to add a new variant.
+Focus prints `checked count` because the replacement passes the compiler's checks, even though it would count each hit twice. The program still prints `2` because Focus checked the change in memory and left the file alone.
 
-```slop
-type Reply = Ok(usize) | Failed(Bytes) | Pending | Cancelled
-```
+Try [adding a case to a tagged union](tools/focus.md#add-a-reply-case) to see the compiler flag a missing branch, or [follow callers across files](tools/focus.md#follow-callers-across-files).
 
-Check every `match` on `Reply`.
+## Run tests
 
 ```sh
-./slop focus Reply --file build/reply.slop --matches
+./slop test --jobs 4
 ```
 
-This command should fail. It points to `show` at line 3, column 30 and names the missing case, `Cancelled`. Change the last arm in `show` to these two lines.
+The [native runner](tools/testing.md) builds and runs the 12 programs in [the suite](examples/tests.tsv) with up to four workers. It compares output and exit status, then reports results in suite order. Only run trusted suites. Each test gets its own process group with no security sandbox.
 
-```slop
-  Pending => print_line("waiting"),
-  Cancelled => print_line("cancelled")
-```
+## Where to go next
 
-Add `show(Cancelled)` after `show(Pending)` in `main`. Then run both checks.
-
-```sh
-./slop focus Reply --file build/reply.slop --matches
-./slop run build/reply.slop
-```
-
-The program should print `42`, `offline`, `waiting` and `cancelled` on separate lines. The first check tells you whether `show` handles every case. Running the program tells you whether `main` actually exercises the new one.
-
-To trace a helper across files, try `./slop focus run_batch --file tools/test.slop --root . --callers --transitive`. [Cross-file Focus](tools/focus.md#follow-callers-across-files) lists callers from the closest function up to `main`.
-
-## How it works
-
-A [checked-in C snapshot](bootstrap/snapshot/) builds the first compiler. Slop then recompiles its own sources and compares two successive generations of C byte for byte. A shared C runtime handles memory, I/O and worker threads. The system C compiler optimizes and links the result.
-
-The [native language card](design/card.md#native-compiler) covers what runs today. [Verification experiments](GUIDE.md#verification-experiments) cover selected programs and compiler operations. Compiler correctness and general memory safety remain open goals.
+- **Write a program.** [Read a first function](GUIDE.md#read-a-slop-function), [look up syntax](design/card.md#native-compiler) or [find a library helper](GUIDE.md#standard-library).
+- **Use the command-line tools.** Run `make check-apps` to build and test [`grep`, `fd`, `du`, `jq` and `awk`](apps/README.md).
+- **Explore the compiler.** A [checked-in C snapshot](bootstrap/snapshot/) builds the first compiler. The [native build](bootstrap/README.md#self-hosting) then compiles Slop with itself and compares successive generations of C. A shared C runtime handles memory, I/O and worker threads. The system C compiler optimizes and links the result.
+- **Explore verification.** [Separate proof jobs](GUIDE.md#verification-experiments) cover selected programs and compiler operations. General memory safety and compiler correctness remain open goals.
 
 ## Get involved
 

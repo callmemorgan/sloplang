@@ -1,10 +1,21 @@
-# Sloplang 0.1 · language design
+# Slop language design
+
+This is a **design proposal** with notes on what the current compiler already supports. To write a program, start with the [language guide](../GUIDE.md) or [native language card](card.md#native-compiler). The [example index](../examples/README.md) shows which files you can run, verify or parse.
+
+| Question | Native compiler on `main` | Proposed design |
+| --- | --- | --- |
+| What happens if I omit an effect list? | The compiler infers effects. Write `!{}` to forbid services. | An omitted list means no effects. |
+| What type does `1` have without context? | `usize`. Negative integer literals default to `i64`. | `i32` if representable. |
+| What happens if I add two integers? | Arithmetic is checked at runtime with [specific exceptions](../bootstrap/README.md#runtime-checks). | Direct addition needs a proof. Fallible, wrapping and saturating operations have separate spellings. |
+| Can I write a contract? | The native compiler rejects contracts. The [scalar lab](lab.md) checks one function at a time. | Callers establish preconditions and rely on proved postconditions. |
+
+[Native features](#records-and-local-modules) · [Ownership](#ownership-without-stored-loans) · [Functional programming](#functional-programming-under-an-explicit-cost-model) · [Effects](#effects-and-totality) · [Costs](#machine-behavior-and-costs)
 
 **Optimize the cost of a correct edit.** A short answer is a loss if the model must read a whole module or retry five times. Give functions small, stable interfaces, make the ordinary spelling predictable and keep proof obligations local. When goals conflict, preserve safety and the stated contract first, expose resource costs second, and break ties with measured token and repair costs.
 
-This document specifies a target. The [native card](card.md#native-compiler) lists the working syntax and the [scalar experiment](lab.md) implements a small part of the proof system. In the native compiler, an omitted effect row means inference. Write `!{}` to forbid services.
-
 ## Reading a definition
+
+This sketch uses proposed trait bounds and a contract. [`std.vec.first`](../std/vec.slop) is the working alternative for a vector of copyable values.
 
 ```slop
 fn first[T:Copy](in xs:[T])->Option[T]
@@ -14,7 +25,7 @@ fn first[T:Copy](in xs:[T])->Option[T]
 
 `T:Copy` lets the function take a value out of a shared slice without taking ownership of the element. `xs.len` has type `usize`. The index is valid only on the nonempty path. A borrowed result would require a lifetime relation to the input. The core excludes such results.
 
-The following grammar is a surface guide. The [lab grammar](../lab/scalar.lark) is executable. A file is a module. Imports name their dependencies, as in `use data.bytes.{Reader,read}`. Definitions are private unless marked `pub`. No wildcard imports, user-defined operator precedence, implicit conversions or text macros in the core.
+The following grammar sketches the proposed syntax. The [lab grammar](../lab/scalar.lark) is executable. A file is a module. Imports name their dependencies, as in `use data.bytes.{Reader,read}`. Definitions are private unless marked `pub`. No wildcard imports, user-defined operator precedence, implicit conversions or text macros in the core.
 
 ```ebnf
 file       = {import} {function | type_decl}
@@ -46,7 +57,7 @@ field      = name ":" type
 
 ## Records and local modules
 
-Each record declaration creates a distinct type. `FileId(7)` and `ByteOffset(7)` carry the same integer and have different types. A constructor evaluates its arguments once in field order. Read a nested field with `span.start.raw`. In the native subset, you can replace a mutable copyable record as a whole or pass a field as a writable argument. Owned vector fields have mutating methods. Direct field assignment stays private to the compiler host.
+This section and the next four describe working native Slop. Each record declaration creates a distinct type. `FileId(7)` and `ByteOffset(7)` carry the same integer and have different types. A constructor evaluates its arguments once in field order. Read a nested field with `span.start.raw`. In the native subset, you can replace a mutable copyable record as a whole or pass a field as a writable argument. Owned vector fields have mutating methods. Direct field assignment stays private to the compiler host.
 
 [Local modules](../bootstrap/README.md#local-modules) resolve a dotted path from a single source root. The resolved file identifies its declarations. Two paths to the same file share its types, while separate declarations with identical names and fields remain distinct. Only explicit public names can be imported. Importing a type brings its constructors into scope. Private helpers remain local, public signatures must use public types, and imports do not create reexports. A name conflict or cycle is a compile error.
 
@@ -70,7 +81,7 @@ The [native compiler](../bootstrap/README.md#runtime-checks) checks integer rang
 
 ## Native generics
 
-The [native subset](../bootstrap/README.md#generics) supports type parameters on records, unions, functions and named callback types. Type identity includes both the resolved declaration and the ordered list of concrete arguments. `Option[FileId]` and `Option[ByteOffset]` remain distinct even if they have the same layout. Generic parameters are local to their declaration and cannot themselves take type arguments.
+The [native subset](../bootstrap/README.md#generics) supports type parameters on records, unions, functions and named callback types. Type identity includes both the resolved declaration and the ordered list of concrete arguments. `Option[FileId]` and `Option[ByteOffset]` remain distinct even if they have the same layout. Generic parameters are local to their declaration and cannot themselves take type arguments. Records and functions can specialize on owned values, including [nested vectors](../examples/transpose.slop). Ordinary union payloads still require copyable values.
 
 An explicit application like `identity[u8](65)` supplies every argument. Otherwise the expected result, arguments and provider signatures guide inference. A typed argument can constrain an earlier literal. Inference does not change left-to-right evaluation or insert a conversion. An unresolved parameter requires an explicit type or a stronger context. The compiler checks a separate concrete body for each specialization it needs. Trait bounds and the full design's rules for dropping arbitrary owned values are still proposals.
 
@@ -98,6 +109,8 @@ Spacing and indentation are style choices within the layout rules above. Check [
 
 ## Ownership without stored loans
 
+**The remaining sections describe proposals.** For the rules enforced today, see [storage and borrowing](../bootstrap/README.md#storage-and-borrowing). In particular, native code lends owners to functions with `in` or `mut` and uses `move` for explicit transfers. The table below describes a broader design.
+
 Ordinary values have one owner. Moving a value invalidates the source until reinitialized. `Copy` is restricted to plain duplicable values with no destructor or unique state. Only the compiler can establish this property. Larger structural copies must be visible in the cost report. Other duplication requires a named operation with declared effects.
 
 | Parameter | Call | Access during call | After return |
@@ -121,7 +134,7 @@ fn filter[T:Copy](in xs:[T],p:Fn(T)->Bool)->scoped Producer[T]
 fn try_fold[T:Copy,A,E](s:scoped Producer[T],init:A,step:Fn(A,T)->Result[A,E])->Result[A,E]
 ```
 
-A `scoped Producer[T]` is an intermediate in the typed call tree. It must feed a scoped parameter directly, in the same expression, by nesting or pipe. It may propagate through scoped stages, but the chain must end in a consumer with an ordinary result. It cannot be bound, stored, returned from a user function, captured or suspended. Only compiler-recognized prelude stages and consumers may declare scoped producer results or parameters in 0.1. User functions can use the pipeline but cannot declare those interfaces.
+A `scoped Producer[T]` is an intermediate in the typed call tree. It must feed a scoped parameter directly, in the same expression, by nesting or pipe. It may propagate through scoped stages, but the chain must end in a consumer with an ordinary result. It cannot be bound, stored, returned from a user function, captured or suspended. Only compiler-recognized prelude stages and consumers could declare scoped producer results or parameters under this proposal. User functions can use the pipeline but cannot declare those interfaces.
 
 For `try_fold(filter(xs,p),z,f)`, the loan of `xs`, the predicate and its captures belong to the outer consumer's evaluation scope. Keep them live while evaluating `z` and `f` and running the loop. Prevent conflicting accesses throughout. On all exits, perform pending cleanup and release the loans. This gives the pipe its usual call expansion without constructing a record containing a reference.
 
@@ -129,9 +142,11 @@ Treat a path and its prefix as overlapping. Distinct record fields are disjoint.
 
 Owners drop exactly once on normal and early exits unless moved, in reverse binding order. Fields drop in reverse declaration order. Drops must be total and infallible, and their effects count against the enclosing row. Operations that can fail, such as flushing a file, need explicit calls. Owning cycles via shared handles can leak. A memory-safety claim does not imply leak freedom.
 
-Trees can own children through `Box[T]`. Graphs can use an arena owner plus checked generational handles. A handle lookup validates arena identity, slot and generation. Retire a slot before generation wrap. This buys short signatures at the cost of an indirection and sometimes a check. Self-referential records and general borrowed return types are outside 0.1.
+Trees can own children through `Box[T]`. Graphs can use an arena owner plus checked generational handles. A handle lookup validates arena identity, slot and generation. Retire a slot before generation wrap. This buys short signatures at the cost of an indirection and sometimes a check. This design leaves out self-referential records and general borrowed return types.
 
 ## Functional programming under an explicit cost model
+
+Native code can pass a named function to [`std.option.map`](../std/option.slop). The following sketch explores a callback that can consume its captures.
 
 ```slop
 type Option[T] = None | Some(T)
@@ -144,7 +159,7 @@ fn map_option[A,B](x:Option[A],f:Once(A)->B)->Option[B]
 }
 ```
 
-The [meter example](../examples/meter.slop) also uses the standard prelude. `min` and `max` select the lesser and greater integer, `Overflow` is the checked arithmetic error and `is_err` tests a result's tag.
+The [meter sketch](../examples/meter.slop) assumes a proposed set of standard operations. `min` and `max` select the lesser and greater integer, `Overflow` is the checked arithmetic error and `is_err` tests a result's tag.
 
 Generic parameters use commas. Adjacent value parameters can share a type. Matches cover every constructor, with a diagnostic for a missing or unreachable case. Pattern guards cannot establish coverage on their own. Record updates consume the old value and move unchanged fields. The [native equality rules](#native-guards-shared-arms-and-equality) cover plain values. User-defined ordering and trait instances remain proposals. Logical equality on modeled values denotes equality of mathematical representations.
 
@@ -161,13 +176,15 @@ Generic parameters use commas. Adjacent value parameters can share a type. Match
 fn each[T,e](in xs:[T],f:Fn(in T)->Unit !{|e})->Unit !{|e}
 ```
 
-The example is an interface. `e` is an effect-row variable inferred by kind from its use. The callback's effects propagate even if the generic implementation never performs I/O itself. An omitted row forbids ambient effects. An abstract callback type bounds both invocation and destruction effects. For example, the callback in `map_option` must be pure to drop even on the `None` path. Generic code that drops an unconstrained `T` must propagate its drop effects or require an effect-free drop. In an effect row, `drop[T]` expands to the union of effects from destroying a value of `T`. For example, `fn discard[T](x:T)->Unit !{drop[T]} = ()` exposes the cost of the implicit drop. `!{io,alloc}` permits these two effects. A pure expression has an empty ambient row **and** no externally visible write or other state capability. Exclusive `mut` parameters are a separate write set. Local mutation that cannot escape may implement a pure result.
+This proposed interface uses `e` as an effect-row variable. The [native compiler](card.md#effects-and-storage) supports fixed callback effects. The callback's effects propagate even if the generic implementation never performs I/O itself. An omitted row forbids ambient effects. An abstract callback type bounds both invocation and destruction effects. For example, the callback in `map_option` must be pure to drop even on the `None` path. Generic code that drops an unconstrained `T` must propagate its drop effects or require an effect-free drop. In an effect row, `drop[T]` expands to the union of effects from destroying a value of `T`. For example, `fn discard[T](x:T)->Unit !{drop[T]} = ()` exposes the cost of the implicit drop. `!{io,alloc}` permits these two effects. A pure expression has an empty ambient row **and** no externally visible write or other state capability. Exclusive `mut` parameters are a separate write set. Local mutation that cannot escape may implement a pure result.
 
 A row is an upper bound on observable operations, including implicit drops and callback invocations. `alloc` covers heap allocation, `io` external interaction, `sync` synchronization, `suspend` yielding a task, `diverge` possible nontermination and `foreign` unverified calls. An effect does not grant access to a resource. Pass an explicit handle as well. Allocation failure and domain failures are typed results. No implicit unwind. By default a loop needs a variant, and a recursive component needs a well-founded descent proof. Otherwise expose `diverge`. Effectful functions can call verified kernels. A partial or external computation cannot supply a logical fact just by returning a value.
 
 A proposed async library lowers tasks to owned state machines. Spawn transfers owned `Send` captures. A value is `Send` only if ownership can safely cross threads, and `Sync` only if simultaneous shared access is safe. Safe code cannot declare arbitrary types `Send` or `Sync`. Derive them structurally or require an audited primitive. No unsynchronized shared writes. Shared state requires audited synchronization primitives with the `sync` effect. Reading a shared handle leaves its value unchanged but its external state is not a stable logical value. Reject suspension with a live scoped loan. Cancellation drops initialized fields exactly once. Locks, atomics and shared mutable handles sit outside the first proof fragment.
 
 ## Machine behavior and costs
+
+These rules apply to the proposed verified language. [Native arithmetic](#native-integer-types-and-bindings) and [the scalar lab](lab.md) have separate behavior today.
 
 | Operation | Meaning | Required evidence or cost |
 | --- | --- | --- |

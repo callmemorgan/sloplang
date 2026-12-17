@@ -1,0 +1,67 @@
+# Slop examples
+
+Start at the repository root and run [`make check`](../README.md#build-and-run) once. Pick a program below to run, a [contract to verify](#verify-a-contract) or a [language proposal to inspect](#inspect-a-language-proposal).
+
+## Run a program
+
+All 13 programs here have a `main` function. Replace `hello` in the command below with a program name from the table and supply its input. `--root .` lets an example import code from `std/` or `compiler/`.
+
+```sh
+./slop run --root . examples/hello.slop
+```
+
+Try one program that reads stdin, one that takes arguments and one that uses both.
+
+```sh
+printf 'dog\ncat\n' | ./slop run --root . examples/transpose.slop
+./slop run --root . examples/read_sizes.slop -- examples/line.txt examples/count.txt
+printf 'port=8080\n' | ./slop run --root . examples/generics.slop -- port 80
+```
+
+In the table, `\n` means a newline. Multiple outputs appear on separate lines.
+
+| Program | What to look for | Input | Expected output |
+| --- | --- | --- | --- |
+| [hello](hello.slop) | A one-line program | None | `Hello from Slop!` |
+| [factorial](factorial.slop) | A loop with a decreasing measure | None | `3628800` |
+| [overlap](overlap.slop) | Find both copies of `ana` in `banana` | None | `2` |
+| [reply](reply.slop) | Handle each case of a tagged union | None | `42`, `offline`, `waiting` |
+| [wc](wc.slop) | Count newline bytes, words and bytes | `one two\nthree` | `lines 1`, `words 3`, `bytes 13` |
+| [first_line](first_line.slop) | Import the compiler's span types | `one two\nthree` | `one two` |
+| [log_offsets](log_offsets.slop) | Process whole records in input order | `INFO\nERROR disk\nWARN ERROR\nERROR` | `5`, `27`, `errors 2` |
+| [unhex](unhex.slop) | Decode bytes and return the offset of a bad digit | `53 6c 6f 70 0a` | `Slop` |
+| [line_offsets](line_offsets.slop) | Read a vector in reverse, including blank lines | `ab\n\ncd\n` | `4`, `3`, `0` |
+| [deltas](deltas.slop) | Store signed differences in an owned record | `BAC` | `byte deltas`, `-1`, `2` |
+| [transpose](transpose.slop) | Store rows as nested vectors | `dog\ncat\n` | `dc`, `oa`, `gt` |
+| [read_sizes](read_sizes.slop) | Report a file error and continue | Two file arguments as above | `8`, `2` |
+| [generics](generics.slop) | Read a setting or use a default | `port=8080\n` with arguments `port 80` | `8080` |
+
+[`./slop test`](../tools/testing.md) checks the 12 programs listed in [tests.tsv](tests.tsv) using that file's inputs. [Nested vector tests](../bootstrap/test_nested_vectors.py) cover `transpose` separately.
+
+## Verify a contract
+
+These files each contain a single function with a specification. After [setting up Python](../GUIDE.md#development-setup), use the [scalar lab](../design/lab.md) to check them. The native compiler rejects contracts.
+
+```sh
+.venv/bin/python lab/slop.py examples/mid.slop
+```
+
+| Function | What it proves |
+| --- | --- |
+| [mid](mid.slop) | Find the rounded-down midpoint without overflowing |
+| [gap](gap.slop) | Subtract in the right order to get the absolute difference |
+| [advance](advance.slop) | Advance by one without crossing the limit |
+| [transfer](transfer.slop) | Update two distinct balances by the requested amount under the stated conditions |
+
+To see what a failed proof looks like, [try a repair](../GUIDE.md#try-a-repair).
+
+## Inspect a language proposal
+
+[`pipeline.slop`](pipeline.slop) sketches filtering and folding with a lambda. [`meter.slop`](meter.slop) sketches a record that must keep its value within bounds. The parser can display both syntax trees. Neither the native compiler nor the scalar lab runs these examples.
+
+```sh
+build/slopc --tree < examples/pipeline.slop
+build/slopc --tree < examples/meter.slop
+```
+
+See the [language design](../design/language.md) for the proposed rules.

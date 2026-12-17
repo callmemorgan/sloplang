@@ -4,19 +4,34 @@ For the separate comparison of five command-line tools, see [Blood coverage and 
 
 The [independent Python compiler](python/slopc.py) is frozen at `f9d9ee0` for the shared subset. The native compiler has since added `Vec[T]` and moved its [compiler tables](../compiler/host_state.slop) into Slop. [The convergence test](test_baseline.py) uses Python to compile the compatible sources, then checks that this intermediate Slop compiler emits the same C for the full source as the native build. Whole-source counts exclude the [generated C snapshot](../bootstrap/snapshot/) and the historical v4 bridge.
 
+## What to run
+
+- For your checkout, follow [How to reproduce](#how-to-reproduce). `make benchmark` measures the source you have. `python3 -m benchmarks.tokens --against REV` compares it with a commit in your local Git history.
+- For a historical measurement, use the revision named in that section. [Saved repair prompts](#native-focus) include exact source text, so even an unrelated change to the compiler can invalidate a replay.
+- We measure [whole files](#compilers-and-runtime), [syntax changes](#what-the-language-changes-saved) and [editing costs](#editing) separately. Prompt size tells us how much text a model sees. To check whether a fix works, use [behavioral tests](#repair-scoring-and-behavioral-checks).
+
 ## Native Focus
 
-**Compiler size.** Moving [Focus](../tools/focus.md) into the compiler and adding more typed IDs grew the compiler source from 65,614 to 82,655 tokens on `o200k_base` since [`10ca631`](https://github.com/callmemorgan/sloplang/commit/10ca6311f9a7b249204a98690086dc2895c81cf2). The nine new Focus and revision files account for 15,211 of the 17,041 additional tokens. The earlier total excluded the separate Python editor. Shared runtime counts are unchanged. The [compiler core](../bootstrap/README.md#measuring-the-compiler-core) now has 7,078 Slop lines and 155 compiler-specific C lines. The shared runtime is counted separately.
+These measurements come from [`08c2c91`](https://github.com/callmemorgan/sloplang/commit/08c2c911437ac7259ee0b9b93616a5ce0f799fbd), when Focus first ran inside Slop.
+
+**Compiler size.** Moving [Focus](../tools/focus.md) into the compiler and adding more typed IDs grew the compiler source from 65,614 to 82,655 tokens on `o200k_base` since [`10ca631`](https://github.com/callmemorgan/sloplang/commit/10ca6311f9a7b249204a98690086dc2895c81cf2). The nine new Focus and revision files account for 15,211 of the 17,041 additional tokens. The earlier total excluded the separate Python editor. Shared runtime counts stayed the same. At that revision the [compiler core](../bootstrap/README.md#measuring-the-compiler-core) had 7,078 Slop lines and 155 compiler-specific C lines. The shared runtime is counted separately.
 
 **Syntax only.** Expanding braced guards, grouped match arms and direct comparisons against known constructors in the same compiler source raised the count from 82,613 to 85,944 tokens. This check counts the joined source as one input. The per-file total above can differ.
 
 **Editing costs.** Across 595 independent requests returning the original function body unchanged, `o200k_base` counted 1,307,544 tokens for whole-file input plus replies, 305,207 with Focus and 222,264 with compact Focus. Across six BPE and two Unigram tokenizers, compact mode used 24.1–29.6% fewer tokens than regular Focus and 82.7–83.4% fewer than the whole-file baseline. This control leaves out prompt instructions, diagnostics, retries and model calls. It cannot tell us which fixes work.
 
-**Verification.** Run `make check-focus` to compare five views across 595 compiler functions and 52 functions in the five app entry files. All 3,235 views matched Python Focus byte for byte. For each function, one valid edit and one invalid edit agreed with clean compiler runs on C output or the original diagnostic fields. A separate [incremental session check](../bootstrap/README.md#compiler-edit-sessions) matched fresh builds across the same 647 edits and reused 594 of 595 functions on each compiler edit. Matching C output confirms consistency while leaving compiler correctness unproved.
+**Verification.** `make check-focus` compared five views across 595 compiler functions and 52 functions in the five app entry files. All 3,235 views matched Python Focus byte for byte. For each function, one valid edit and one invalid edit agreed with clean compiler runs on C output or the original diagnostic fields. A separate [incremental session check](../bootstrap/README.md#compiler-edit-sessions) matched fresh builds across the same 647 edits and reused 594 of 595 functions on each compiler edit. Matching C output confirms consistency while leaving compiler correctness unproved.
 
-**Saved repairs.** Run `python3 -m benchmarks.repair_pilot --native-focus` to feed the six broken compilers from the [pilot](#shorter-syntax-and-compact-focus) to native Focus. The tool checks each view against the saved prompt and replays each replacement against the native revision. All 12 contexts matched, and both versions of Focus generated identical C for each repair. Add `--behavior` only for trusted answers because it runs edited code without a sandbox. We reproduced all six original defects. Both distinct repaired builds passed all 15 behavior checks, including two answers that differed from the reference on overlapping mutable fields.
+**Saved repairs.** To replay the six broken compilers from the [pilot](#shorter-syntax-and-compact-focus), run these commands in a checkout of `08c2c91` with the [development dependencies](../GUIDE.md#development-setup) active.
 
-After [installing the optional tokenizers](#how-to-reproduce), run these commands for the native Focus measurements.
+```sh
+make check
+python3 -m benchmarks.repair_pilot --native-focus
+```
+
+The tool checks each view against the saved prompt and replays each replacement against the native revision. If it reports that the prompt changed, check your source revision. All 12 contexts matched, and both versions of Focus generated identical C for each repair. Add `--behavior` only for trusted answers because it runs edited code without a sandbox. We reproduced all six original defects. Both distinct repaired builds passed all 15 behavior checks, including two answers that differed from the reference on overlapping mutable fields.
+
+For the other measurements, [install the optional tokenizers](#how-to-reproduce) and run these commands at `08c2c91` with `10ca631` in your local history.
 
 ```sh
 make check-focus
@@ -167,6 +182,8 @@ Both flags work with `tokens`, `features`, `generics`, `edits`, `repairs` and `r
 
 ## Compilers and runtime
 
+This table and the [editing counts](#editing) below describe [`7c5a798`](https://github.com/callmemorgan/sloplang/commit/7c5a798b1fb3ffb0a0188e969cdc644653f8745f), before Slop supported tagged unions.
+
 | Source | o200k_base | cl100k_base |
 | --- | ---: | ---: |
 | [Slop compiler](../compiler/) | 9,028 | 9,026 |
@@ -177,7 +194,7 @@ Both flags work with `tokens`, `features`, `generics`, `edits`, `repairs` and `r
 
 The independent Python implementation uses the standard library, including regular expressions. It runs on CPython. The Slop compiler uses a C runtime for input, storage and bounds checks. The table counts that runtime separately because both backends target it when compiling the Slop compiler. The [module loader](../compiler/host_load.slop) now counts toward Slop. The native C total includes the handwritten top-level runtime headers and the driver. The source of `bootstrap/core.h` is counted separately as Slop. The [compiler core line count](../bootstrap/README.md#measuring-the-compiler-core) reports the shared runtime separately. Source counts cover the live compiler and exclude the [archived host](../bootstrap/legacy/), [pinned bridge](../bootstrap/bridge/), first-build Python seed, tests, generated C, build scripts and third-party tools.
 
-Neither compiler is formally verified. Slop's parser accepts extra draft syntax that its backend rejects. The Python version targets its frozen subset. Both pass [the same program tests](../bootstrap/test_compiler.py), including invalid inputs. The [cross-check](test_baseline.py) compiles Slop with the Python implementation and runs the resulting compiler on the same sources. Its generated C matches the native Slop compiler's output byte for byte. That result covers this input and does not prove general equivalence.
+Neither compiler is formally verified. Slop's parser accepts extra draft syntax that its backend rejects. The Python version targets its frozen subset. Both pass [shared program tests](../bootstrap/test_compiler.py), including invalid inputs. The [cross-check](test_baseline.py) uses Python to build an intermediate Slop compiler from [compatible sources](../bootstrap/snapshot/README.md#reproducing-the-transition-from-the-previous-compiler). That compiler and the native one then translate the full Slop compiler to byte-identical C. That result covers this input and does not prove general equivalence.
 
 ## Verified functions
 

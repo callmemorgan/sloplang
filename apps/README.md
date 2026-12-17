@@ -13,7 +13,20 @@ make apps
 
 After a compatible build, `./slop` runs the compiled binaries directly without Python or recompilation. Rebuild with `make apps` after changing an app.
 
-Run `make check-apps` to build and test all five Slop tools without downloading Blood. The check finds a JSON log, measures the log directory, picks out the two failed requests, extracts their durations and adds them up. It should report that the two failed requests took 190 ms in total.
+### Add up failed requests
+
+Try three tools together on a small log. Here, `grep` picks out lines with a 4xx or 5xx status in this exact format, `jq` extracts each duration and `awk` counts and sums the values.
+
+```sh
+printf '%s\n' '{"status":503,"ms":137}' '{"status":200,"ms":200}' '{"status":404,"ms":53}' |
+  ./slop grep '"status":[45]' |
+  ./slop jq -r '.ms' |
+  ./slop awk '{ sum += $1 } END { print NR, sum }'
+```
+
+You should see `2 190`. The two failed requests took 190 ms in total. Run `make check-apps` to test all five tools on this example, including `fd` to find the log and `du` to measure its directory. This test works without Blood.
+
+### Runtime requirements
 
 A shared C runtime handles memory, byte and regex operations, I/O, file traversal and worker threads. Keep memory-mapped files unchanged while a tool is using them. Tools can read whole files or retain shared allocations, while [scratch scopes](../bootstrap/README.md#storage-and-borrowing) reclaim temporary strings and collections. Streaming limits vary by operation.
 
@@ -23,7 +36,7 @@ A shared C runtime handles memory, byte and regex operations, I/O, file traversa
 
 ```sh
 ./slop grep -n 'fn ' examples/reply.slop
-printf 'item-12\n' | ./slop grep -o '\d+'
+printf 'item-12\n' | ./slop grep -o '[0-9]+'
 ```
 
 - Uses PCRE2 (`libpcre2-8.so.0`) for Unicode, `-P` and richer matching. Without it, the fallback uses POSIX regexes and may reject unsupported expressions.

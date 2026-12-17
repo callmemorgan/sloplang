@@ -6,11 +6,13 @@ A small example is a great first contribution. You can build, run and contribute
 
 [Open an issue](https://github.com/callmemorgan/sloplang/issues) with a small program, the command you ran, what you expected and what happened. Include your operating system, C compiler and the output of `./slop --version`. If you built from Git, include the commit ID.
 
-For changes to syntax or ownership rules, start a design discussion in an issue with a concrete use case. The [native card](design/card.md#native-compiler) describes what works today, and the [roadmap](design/roadmap.md) covers future plans. Please [report security issues privately](SECURITY.md).
+For changes to syntax or ownership rules, start a design discussion in an issue with a concrete use case. Check [what compiles](design/card.md#native-compiler), [what changed since the last release](CHANGELOG.md) and [what's proposed](design/roadmap.md). Please [report security issues privately](SECURITY.md).
 
 ## Send a change
 
-Keep the patch focused. Review generated changes, remove private data and add a regression test for a bug fix. Include the commands you ran and any checks you skipped. For an example of a change that touches a type and its callers, try the [Focus exercise](README.md#try-focus).
+Keep the patch focused. Review generated changes, remove private data and add a regression test for a bug fix. Include the commands you ran and any checks you skipped. For an example of a change that touches a type and its callers, try the [Focus exercise](tools/focus.md#add-a-reply-case).
+
+The [roadmap](design/roadmap.md) is for open problems and the first test that would show progress. When a feature lands, list it under [Unreleased](CHANGELOG.md#unreleased-on-main) with a link to a working [example](examples/README.md). Remove the completed proposal from the roadmap or describe the next step if work remains.
 
 [CI](.github/workflows/ci.yml) runs one read-only Linux job on pushes and pull requests to `main` that change native build inputs or the workflow itself. Reproduce it from a clean checkout with these commands.
 
@@ -19,9 +21,9 @@ make -s check check-apps CFLAGS=-O0 APPFLAGS=-O0
 ./slop focus NodeKind --matches
 ```
 
-The smoke test skips optimization to keep the feedback quick. Run `make check` and `make check-apps` without those overrides to test the normal builds.
+The smoke test skips optimization to keep feedback quick. Run `make check` and `make check-apps` without those overrides to test the normal builds.
 
-For broader checks, install the [development dependencies](GUIDE.md#build-and-run) using Python 3.11 or later. Choose the checks that cover your change.
+For broader checks, install the [development dependencies](GUIDE.md#development-setup) using Python 3.11 or later. Choose the checks that cover your change.
 
 - `make test` runs the compiler, lab, benchmark and tooling tests.
 - `make check-focus` compares [native Focus](tools/focus.md) with the Python reference and verifies edits against clean builds.

@@ -1,14 +1,18 @@
-# Sloplang 0.1 · generation card
+# Slop language card
 
-Emit ASCII. If asked for a body, return just the expression after `=`. Never change the signature or contract in a body repair. Ask for a missing callee contract before guessing what it does.
+For a runnable program on `main`, use the [native compiler](#native-compiler) section. The [scalar lab](#scalar-lab) and the [design proposal](#proposed-syntax) use different rules. See the [example index](../examples/README.md) for complete files.
+
+For a body-only edit, use ASCII and return just the expression after `=`. Keep the signature and any contract fixed. Use [Focus](../tools/focus.md) to check the result in memory.
 
 ## Native compiler
 
-Give named functions signatures, such as `fn add(x y:usize)->usize = x+y`. Put `=` before every body, including a block. Blocks use braces, one statement per line, no semicolons, and a final expression for the result. Bind and update variables with `let n = 0`, `let mut n = 0` and `n = n+1`.
+[Generics](#generics) · [Vectors](#growable-vectors) · [Owned fields](#records-with-owned-fields) · [Effects](#effects-and-storage)
+
+Give every named function a signature, such as `fn add(x y:usize)->usize = x+y`. Put `=` before every body, including a block. Blocks use braces, one statement per line, no semicolons, and a final expression for the result. Bind and update variables with `let n = 0`, `let mut n = 0` and `n = n+1`.
 
 Start with `Bool`, `usize`, `u8`, `Bytes` and `Unit`. Quoted UTF-8 is `Bytes`. `s.len` counts bytes and `s[i]` yields `u8`. Use `contains(Bytes,u8)->Bool` for membership, `starts_with(Bytes,usize,Bytes)->Bool` for a prefix at a byte offset and `widen(u8)->usize`. Native indexing and unsigned arithmetic keep runtime checks except in [selected ranges and guards](../bootstrap/README.md#runtime-checks).
 
-Use `i8`, `i16`, `i32`, `i64`, `isize` and their unsigned counterparts. `usize` and `isize` use the native compiler width or 32 bits on WASI. An integer literal defaults to `usize` and a negative one defaults to `i64`. Context can set the width. For example, write `let x:i8 = -128` or `let mut n:u16 = 256`. Local annotations also work for named types, as in `let v:Option[Bytes] = None`.
+Use `i8`, `i16`, `i32`, `i64`, `isize` and their unsigned counterparts. `usize` and `isize` use the native compiler width or 32 bits on WASI. An integer literal defaults to `usize` and a negative one defaults to `i64`. Context can set the type. For example, write `let x:i8 = -128` or `let mut n:u16 = 256`. With `use std.option.{Option}`, you can write `let v:Option[Bytes] = None`.
 
 Integer arithmetic and conversions are checked. Convert explicitly with `i32(x)`. Use `print_num` for an integer followed by a newline or `write_num` for the digits alone. Runtime errors exit with status 2. [Recursion limits](../bootstrap/README.md#runtime-checks) apply to active calls in cycles and to functions that invoke callbacks.
 
@@ -18,7 +22,9 @@ Use `fn main()->Unit` to read only on request or `fn main(in src:[u8])->Unit = p
 
 `argc()` counts user arguments, `arg(0)` returns the first one, and `stdin_chunk(65536)` reads up to 64 KiB, returning empty at EOF. For files see [std.io](../std/io.slop) and [stream cursors](../bootstrap/README.md#streams-files-and-workers).
 
-Write `if p then a else b` for a value. For a conditional statement use `if p { ... }`, optionally followed by `else { ... }` or `else if ...`. The condition runs once and names stay inside the block. Both `&&` and `||` short-circuit. A `for i in lo..hi { ... }` loop excludes `hi` and skips reversed bounds. If both functions declare `self` first, a call one argument short inserts it first. `contains` and `starts_with` opt in.
+### Control flow and calls
+
+Write `if p then a else b` for a value. For a conditional statement use `if p { ... }`, optionally followed by `else { ... }` or `else if ...`. The condition runs once and names stay inside the block. Both `&&` and `||` short-circuit. A `for i in lo..hi { ... }` loop excludes `hi` and skips reversed bounds. If both caller and callee declare `self` first, omitting `self` at the call site inserts it first. `contains` and `starts_with` opt in too.
 
 ```slop
 fn square(n:usize)->usize = {
@@ -27,11 +33,15 @@ fn square(n:usize)->usize = {
 fn main()->Unit = print_num(square(7))
 ```
 
-Both loop forms support `break` and `continue`. Use `while p decreases n { ... }` with a measure that falls on each completed iteration. Exit a function early with `return value` or `return ()`. Use braces around a conditional return, as in `if done { return 0 }`. A local name cannot shadow an active binding.
+Use `while p decreases n { ... }` with a measure that falls on each completed iteration. Both `for` and `while` support `break` and `continue`. Exit a function early with `return value` or `return ()`. Use braces around a conditional return, as in `if done { return 0 }`. A local name cannot shadow an active binding.
 
-Declare a tagged union with `type Reply = Ok(usize) | Failed(Bytes) | Pending`. Each variant holds one ordinary value, including a record or another finite sum, or none. Construct an empty case with `Pending` or `Pending()`.
+### Tagged unions and records
+
+Each variant holds one copyable value, such as a record or another finite union, or no payload. Construct an empty case with `Pending` or `Pending()`.
 
 ```slop
+type Reply = Ok(usize) | Failed(Bytes) | Pending
+
 fn score(r:Reply)->usize = match r {
   Ok(n) => n,
   Failed(message) => message.len,
@@ -47,7 +57,9 @@ Use `==` and `!=` for plain values of the same concrete type. Records compare fi
 
 Writable Slop parameters require a `Unit` result, the `state` effect and an explicit writable local or field. `transfer(mut p.left,mut p.right,3)` is valid for distinct fields. Once a writable argument starts, later arguments cannot access overlapping places.
 
-For local modules, put `use` before declarations. Export with `pub fn` or `pub type`. Importing a type includes its constructors. Only the entry file declares `main`. Compile [this example](../examples/first_line.slop) with `build/slopc --file examples/first_line.slop --root .`.
+### Modules and errors
+
+For local modules, put `use` before declarations. Export with `pub fn` or `pub type`. Importing a type includes its constructors. Only the entry file declares `main`. The [first line example](../examples/first_line.slop) shares these span types with the compiler. Use `--root .` to resolve imports from the repository root.
 
 ```slop
 use compiler.positions.{FileId,ByteOffset,Span}
@@ -57,7 +69,7 @@ fn main()->Unit = {
 }
 ```
 
-Use `Result[usize,FileError]` with `Ok(n)` or `Err(e)`. A postfix `?` unwraps a success value or returns the same error payload. `Result[Unit,E]` accepts `Ok()` and matches `Ok` without a binding. Proof contracts remain outside the native backend.
+Import `FileError` with `use std.io.{FileError}`. Use `Result[usize,FileError]` with `Ok(n)` or `Err(e)`. A postfix `?` unwraps a success value or returns the same error payload. `Result[Unit,E]` accepts `Ok()` and matches `Ok` without a binding. Proof contracts remain outside the native backend.
 
 ### Generics
 
@@ -70,7 +82,7 @@ type Transform[A,B] = fn(A)->B !{}
 fn identity[T](x:T)->T = x
 ```
 
-Slop infers arguments from the expected result, other arguments and named callback signatures. If the type is unclear, write it out with `None[usize]()` or `Pair[u8,Bytes](65,"A")`. A callback argument must be a concrete named function or a forwarded callback with compatible effects.
+Slop infers type arguments from the expected result, other arguments and named callback signatures. If the type is unclear, write it out with `None[usize]()` or `Pair[u8,Bytes](65,"A")`. A callback argument must be a concrete named function or a forwarded callback with compatible effects.
 
 Import the [standard helpers](../examples/generics.slop) with `use std.option.{Option,map,unwrap_or}`, `use std.pair.{Pair,swap}` or `use std.result.{map_ok,map_error,and_then}`. The compiler checks each concrete specialization. An unused generic function body can still have type errors.
 
@@ -84,7 +96,7 @@ Create an owned vector with `let mut ids = Vec[NodeId]()`. Call methods on a nam
 | --- | --- | --- |
 | `Vec[T]()` | Start empty | `alloc` |
 | `ids.push(NodeId(7))` | Append an element | `alloc,state` |
-| `ids.len` and `ids[i]` | Read the length or copy one element | None |
+| `ids.len` and `ids[i]` | Read the length or an element. Indexing copies a plain value and borrows an owner. | None |
 | `ids.set(i, NodeId(9))` | Replace an existing element | `state` |
 | `ids.pop()` | Remove and return the last element | `state` |
 | `ids.clear()` | Empty the vector and keep its capacity | `state` |
@@ -92,9 +104,11 @@ Create an owned vector with `let mut ids = Vec[NodeId]()`. Call methods on a nam
 
 A view prevents writes and moves through the end of its block. Move ownership between bindings in the same block with `let saved = move(ids)`. A function can return `move(ids)` or `Ok(move(ids))` inside `Result[Vec[T],E]`. Pass a named owner for reading with `in xs:Vec[T]`. A helper that takes `mut xs:Vec[T]` must return `Unit`, and its caller writes `mut` explicitly.
 
+These helpers take copyable elements. `head` requires at least one element. Use [`first` from `std.vec`](../std/vec.slop) to handle an empty vector.
+
 ```slop
 fn append[T](mut xs:Vec[T],x:T)->Unit !{alloc,state} = xs.push(x)
-fn first[T](in xs:Vec[T])->T !{} = xs[0]
+fn head[T](in xs:Vec[T])->T !{} = xs[0]
 ```
 
 A vector can hold plain values, other vectors, `ByteVec` buffers and records that own their fields. For a `Vec[Vec[u8]]`, transfer a row with `rows.push(move(row))` or start an empty one with `rows.push(Vec[u8]())`. Read `rows[i][j]`, write with `rows[i].push(65)` or take ownership with `let last=rows.pop()`. Indexing an owner borrows it, and each index runs once before the method arguments. Taking a view of a row keeps the whole outer vector borrowed until the block ends because slot indices alone never prove disjointness. Try [the transpose example](../examples/transpose.slop).
@@ -113,7 +127,7 @@ Pass `in rows:Rows[i16]` for reading or `mut rows:Rows[i16]` for exclusive updat
 
 ### Effects and storage
 
-Slop has nine services, written as `!{io,fs,alloc,args,clock,state,parallel,env,process}`. A missing row infers effects, while `!{}` allows none. Calls count transitively. Declare `type Sink = fn(u8)->Unit !{io}` to accept a named function as a callback, provided its signature and effects fit. Stored callbacks, closures and lambda arguments are unsupported.
+Slop has nine services, written as `!{io,fs,alloc,args,clock,state,parallel,env,process}`. A missing effect list infers effects, while `!{}` allows none. Calls count transitively. Declare `type Sink = fn(u8)->Unit !{io}` to accept a named function as a callback, provided its signature and effects fit. Stored callbacks, closures and lambda arguments are unsupported.
 
 [Capturing a native command](../std/process.slop) requires the `process` effect. It is forbidden on WASI and inside parallel file visitors.
 
@@ -127,16 +141,20 @@ Slop has nine services, written as `!{io,fs,alloc,args,clock,state,parallel,env,
 
 Use `in data:ByteVec` for a read-only loan or `mut data:ByteVec` for exclusive access in a helper returning `Unit`. Shared `Buffer`, `Words`, `WordMap` and `Strings` last for the current [`scratch { ... }` block](../bootstrap/README.md#storage-and-borrowing) or the process lifetime. Keep temporary bytes inside that block.
 
-See [unhex](../examples/unhex.slop) and [read_sizes](../examples/read_sizes.slop). Use `./slop run --root . examples/unhex.slop` from the repository root.
+See [unhex](../examples/unhex.slop) and [read_sizes](../examples/read_sizes.slop). From the repository root, `printf '41 0a' | ./slop run --root . examples/unhex.slop` prints `A`.
 
-## Scalar lab and full design
+## Scalar lab
+
+The [lab](lab.md) checks **one function per file**. Keep [`mid.slop`](../examples/mid.slop) and [`transfer.slop`](../examples/transfer.slop) separate. The ordinary compiler rejects `requires` and `ensures`.
 
 ```slop
 fn mid(lo hi:u32)->u32
   requires lo <= hi
   ensures out == (lo+hi)/2
 = lo+(hi-lo)/2
+```
 
+```slop
 fn transfer(mut src dst:u32,n:u32)->Unit
   requires n <= src && dst+n <= u32.max
   ensures src == old(src)-n && dst == old(dst)+n
@@ -146,10 +164,13 @@ fn transfer(mut src dst:u32,n:u32)->Unit
 }
 ```
 
-- Give every named function a full signature. Group adjacent names of the same mode and type. A plain parameter takes ownership. `in` reads, `mut` writes exclusively. Call as `transfer(mut a,mut b,5)`. Never return or store a loan.
-- Contracts use mathematical integers. `out` denotes the result. `old(x)` denotes entry state. Prove all intermediate results fit and every index is in bounds. Start from the failing input, then fix the whole domain.
-- Use `if p then a else b`. Only the taken arm executes. A block returns its final expression, or `()` after a statement. Use one statement per line.
-- In the full design, prefer `Option[T]`, `Result[T,E]`, exhaustive `match` and `?` for early errors. `a +? b` returns a result. `+%` wraps and `+|` saturates. Effects such as `!{io,alloc}` must be declared. An empty row is omitted.
+- The lab checks `u32` inputs and a `u32` or `Unit` result. It assumes distinct mutable inputs. Calls, loops and collections are outside this experiment.
+- Contracts use mathematical integers. `out` denotes the result and `old(x)` denotes entry state. Every intermediate in the executed body must fit `u32`.
+- Use `if p then a else b` for a value. A block of assignments to `mut` parameters returns `Unit`. Try [repairing the midpoint](../GUIDE.md#try-a-repair).
+
+## Proposed syntax
+
+The [design](language.md#functional-programming-under-an-explicit-cost-model) proposes pipelines, lambdas and fallible arithmetic. The parser can read the following sketch. Neither the native compiler nor the scalar lab can execute it.
 
 ```slop
 fn sum_even(in xs:[u32])->Result[u32,Overflow]
@@ -157,6 +178,4 @@ fn sum_even(in xs:[u32])->Result[u32,Overflow]
      |> try_fold(0,|acc x| acc +? x)
 ```
 
-A borrowed pipeline must finish in the same expression. Never bind the result of `filter` to a local. If a direct operation cannot be proved safe, compilation fails. Use a fallible operation and handle its result.
-
-The scalar lab accepts the first two examples only. Check the supplied target profile before using other features.
+In this design, `filter` must feed its consumer in the same expression. `+?` returns `Ok` on success or `Err(Overflow)` on overflow. `+%` wraps and `+|` saturates. The proposed [proof rules](verification.md) would require proof before using direct arithmetic. Native arithmetic today uses [runtime checks](../bootstrap/README.md#runtime-checks).

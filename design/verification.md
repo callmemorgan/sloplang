@@ -1,8 +1,12 @@
 # Proofs and model edits
 
+This document proposes how verification could work across functions. Today [the scalar lab](lab.md) checks one function per file. [Focus](../tools/focus.md) checks edits through C generation, and [separate proof jobs](../GUIDE.md#verification-experiments) cover specific compiler operations. The native compiler rejects source contracts.
+
 ## What a contract means
 
-For a terminating function, every well-typed input satisfying the precondition must reach a result that satisfies the postcondition. This includes early `Err` returns. The compiler also checks access rights, resource cleanup, type invariants, bounds and each machine operation. A result may be safe and still fail its contract.
+The scalar lab can prove the body of [`transfer.slop`](../examples/transfer.slop) today. Checking its callers is [proposed work](roadmap.md#check-a-contract-where-a-function-is-called).
+
+For a terminating function, every well-typed input satisfying the precondition must reach a result that satisfies the postcondition. This includes early `Err` returns. The proposed verifier would also check access rights, cleanup, type invariants, bounds and each machine operation. A result can be safe and still fail its contract.
 
 ```slop
 fn transfer(mut src dst:u32,n:u32)->Unit
@@ -22,6 +26,8 @@ Reason about a call as a pure state transformation. At entry call the values `s0
 - The total proof profile accepts deterministic code with a finite value model, exclusive state, local computation and verified callees. In that profile there is no ambient I/O, allocation, synchronization, suspension, unproved foreign dependency or divergence. The wider language still requires static type, ownership and machine-safety checks. Resource exhaustion and hardware faults are outside the functional theorem.
 
 ## Small proof core
+
+The following rules describe the proposed verifier. The native [disk cache](../bootstrap/README.md#persistent-native-cache) stores generated C and information for rechecking functions. It stores no proofs.
 
 Elaborate pipes, operator resolution, `?`, pattern matches, closures and trait calls **before** generating obligations. Use a typed control-flow graph with explicit values, branch conditions, call contracts, initialization state, loans, assignments, drops and returns. Keep a mapping to source spans. No solver search for missing program types.
 

@@ -1,10 +1,14 @@
 # Building the Slop compiler
 
+[First build](#self-hosting) · [What runs in Slop](#what-runs-in-slop) · [Modules](#local-modules) · [Runtime checks](#runtime-checks) · [Storage](#storage-and-borrowing) · [WebAssembly](#webassembly) · [Edit sessions](#compiler-edit-sessions) · [Disk cache](#persistent-native-cache)
+
+To write a program, start with the [language guide](../GUIDE.md). This page covers compiler builds, runtime behavior and the boundaries between Slop, C and the optional Python development tools.
+
 ## Self-hosting
 
 The [compiler](../compiler/) runs the same passes for normal programs and for itself. Use `--compiler` for trusted compiler sources. It selects the compiler entry points and their private interface to the runtime. Ordinary programs start at `main`.
 
-Run `make check` from the repo root on Linux to build the compiler, run twelve examples and test the outline command. You need GNU Make, a C11 `cc`, standard shell tools and either `sha256sum` or `shasum`. The build works without Python, Git or downloads.
+Run `make check` from the repository root on Linux to build the compiler, run twelve examples with the [native test runner](../tools/testing.md) and check the outline command and Focus. You need GNU Make, a C11 `cc`, standard shell tools and either `sha256sum` or `shasum`. The build works without Python, Git or downloads.
 
 A fresh build checks [the generated C snapshot](snapshot/slopc.c), all runtime headers including [the generated core library](core.h), and [the compiler driver](compile_driver.c) against a [SHA-256 manifest](snapshot/manifest.sha256). It compiles the checked source into `build/seed`. A current compiler can rebuild directly. The build first tries a small fixed program that uses the new syntax. If the compiler rejects it, a control program in older syntax must compile before the checked seed takes over. This test is independent of byte offsets and exact diagnostic wording. Errors in the live Slop source fail the build and leave the installed compiler in place.
 
@@ -17,6 +21,8 @@ The native rebuild has three steps.
 Use `make selfhost` for the native rebuild alone or `make bootstrap` to start explicitly from the checked seed. See [snapshot verification and regeneration](snapshot/README.md) for `make verify-seed` and the independent route from `f9d9ee0`.
 
 The [cold build tests](test_c_bootstrap.py) exercise a minimal checkout with Python and Git off the search path. The [compiler tests](test_compiler.py) also cover changes to the tokenizer and C generator, invalid input, runtime signatures, older compiler upgrades and a damaged seed. Python and Lark remain optional development tools. Their [historical v4 bridge](bridge/README.md) and the [frozen Python comparison](../benchmarks/python/slopc.py) independently build an intermediate compiler with the earlier syntax. That Slop compiler can then read the full current source.
+
+### Earlier build results
 
 Eight earlier compiler versions from `d2a9950` through `a5b7ab2` upgraded without Python on the test machine. They produced the same final compiler C and core header as the clean build. Three additional Linux targets regenerated both outputs and passed twelve examples, `outline` and all five app smoke tests. We used Zig for static musl builds, ran 32-bit x86 directly and used QEMU for ARM64 and 64-bit RISC-V.
 
@@ -32,10 +38,10 @@ Run `make compiler-share` after `make check`. The [Slop counter](../tools/compil
 | [`5ceb5c2`](https://github.com/callmemorgan/sloplang/commit/5ceb5c27846392772ae8441de8e1a416bf1d908e) | 4,694 | 155 | 96.8% |
 | [`a5b7ab2`](https://github.com/callmemorgan/sloplang/commit/a5b7ab2d397eb6dfd39bdf402ac180b00188bddf) | 5,509 | 155 | 97.3% |
 | [`10ca631`](https://github.com/callmemorgan/sloplang/commit/10ca6311f9a7b249204a98690086dc2895c81cf2) | 5,598 | 155 | 97.3% |
-| Native Focus | 7,078 | 155 | 97.9% |
-| Persistent native cache | 7,724 | 298 | 96.3% |
+| [Native Focus (`08c2c91`)](https://github.com/callmemorgan/sloplang/commit/08c2c911437ac7259ee0b9b93616a5ce0f799fbd) | 7,078 | 155 | 97.9% |
+| [Persistent native cache (`8ceb1b3`)](https://github.com/callmemorgan/sloplang/commit/8ceb1b3a6a3290f3d2e86f6b56446ba296a01693) | 7,724 | 298 | 96.3% |
 
-The current build uses 3,984 lines of shared handwritten runtime headers on this Linux machine. The generated `core.h` accounts for 178 more lines. Both appear separately. The count includes entire shared headers, even helpers the compiler never calls. Headers used only by ordinary programs also stay outside the compiler count. Tests, development tools, the generated snapshot and the [archived C implementation](legacy/) sit outside the core. A [cold build](test_c_bootstrap.py) works with the archive absent. The [measurement test](test_host.py) checks the dependency lists and counts independently.
+At `8ceb1b3`, the Linux build used 3,984 lines of shared handwritten runtime headers. The generated `core.h` accounted for 178 more lines. Both appear separately. The count includes entire shared headers, even helpers the compiler never calls. Headers used only by ordinary programs also stay outside the compiler count. Tests, development tools, the generated snapshot and the [archived C implementation](legacy/) sit outside the core. A [cold build](test_c_bootstrap.py) works with the archive absent. The [measurement test](test_host.py) checks the dependency lists and counts independently.
 
 ## What runs in Slop
 
@@ -45,15 +51,15 @@ The [tree](../compiler/host_tree.slop) converts the parser's 75 event names to [
 
 Each request owns typed tables in [`CompilerState`](../compiler/host_state.slop). Syntax nodes carry a `Span` with a file ID and two source byte offsets. `ChildOffset` indexes the shared list of children and `ChildIndex` selects one child of a node. `OutputOffset` refers to bytes in the emitted C. The `locals:Vec[Binding]` table grows with scopes. Separate `WordMap` indexes track function, type and signature names. Only a writable compiler or parser context can update a vector table. The [compiler](../compiler/state.slop) generates cleanup code from the field declarations. Read-only contexts allow direct queries on the output buffer and name indexes without exposing writable handles. Those permissions stay private to the compiler. Ordinary records use [field loans and ownership](#storage-and-borrowing).
 
-The [prelude](../compiler/compile.slop) registers each ordinary built-in signature with its effects, worker restrictions and target support. The [effects pass](../compiler/effects.slop) reads the registered mask. Unknown names start with every effect. All 145 ordinary built-ins matched the prior compiler in checks of signatures, generated C, effect diagnostics and WASI availability.
+The [prelude](../compiler/compile.slop) registers each ordinary built-in signature with its effects, worker restrictions and target support. The [effects pass](../compiler/effects.slop) reads the registered mask. Unknown names start with every effect. At [`10ca631`](https://github.com/callmemorgan/sloplang/commit/10ca6311f9a7b249204a98690086dc2895c81cf2), checks of all 145 ordinary built-ins matched the prior compiler on signatures, generated C, effect diagnostics and WASI availability. The [process library](../std/process.slop) has since added three native operations.
 
 Run `./slop focus find_local` to see the signature, binding type and fields used by that function. To compare two trusted builds of the same language and emitter, run `python3 -m benchmarks.host_parity --reference /path/to/reference/slopc --compiler build/slopc`. The [comparison](../benchmarks/host_parity.py) checks ordinary C output, trees, diagnostics and edit sessions, allowing the compiler's own generated C to change.
 
-The first successful request in a session becomes its read-only baseline. Invalid edits discard their temporary state and leave the baseline untouched. Handwritten C still supplies [the entry point and request recovery](compile_driver.c), [low-level file and byte operations and floating-point conversion](host.h). You still need the shared C runtime and a C11 compiler.
+The first successful request in a session becomes its read-only baseline. Invalid edits discard their temporary state and leave the baseline untouched. Handwritten C supplies [the entry point and request recovery](compile_driver.c), [file and byte operations and floating-point conversion](host.h), and [disk cache storage](cache.h). You still need the shared C runtime and a C11 compiler.
 
 ## Building the standard library
 
-[`std/core.slop`](../std/core.slop) implements `is_ascii`, `ascii_eq`, `compare_bytes`, `rfind_byte`, `parse_num`, `number_text` and `join_bytes`. The compiler uses an [isolated prelude](../compiler/host_core.slop) for this module so a call cannot silently fall back to a previous implementation. It checks the module and emits a private header using the ordinary C emitter. The two byte builders use an internal `ByteVec` and take a snapshot before releasing it. Their public signatures retain the `alloc` effect, since they never mutate the caller's state.
+[`std/core.slop`](../std/core.slop) implements `is_ascii`, `ascii_eq`, `compare_bytes`, `rfind_byte`, `parse_num`, `number_text` and `join_bytes`. The compiler uses an [isolated prelude](../compiler/host_core.slop) for this module so a call cannot silently fall back to a previous implementation. It checks the module and emits a private header using the ordinary C emitter. The two byte builders use an internal `ByteVec` and take a snapshot before releasing it. Their internal implementations declare `alloc` and `state`. Calls through the public prelude expose `alloc` and leave the caller's state unchanged.
 
 ```sh
 build/slopc --core < std/core.slop | cmp - bootstrap/core.h
@@ -100,6 +106,12 @@ A file worker has its own temporary storage. It can write output, unpack data an
 
 Using [`sum_chunks`](chunks.h) requires `alloc` and `parallel` plus the visitor's effects, with the same visitor restrictions as `sum_files`. A job count of zero chooses up to eight workers. One stays serial. The worker count is capped at 32. Large records or output groups can still need significant memory. [`grep`](../apps/grep/search.slop) uses `sum_chunks` for independent records in large mapped files and falls back for queries that need context across records.
 
+### Running other programs
+
+The [process library](../std/process.slop) runs an explicit executable path with literal arguments. `capture_for` collects output and status for one command. `run_batch` returns reports in submission order. A zero timeout disables the deadline. Both need the `process` effect and are unavailable in file workers and WebAssembly programs.
+
+The [test runner](../tools/testing.md) uses these operations to distinguish a failed test, a timeout and a launch error. Only run trusted commands. The runner provides no sandbox.
+
 ## Storage and borrowing
 
 [`Vec[T]`](../design/card.md#growable-vectors) owns one contiguous allocation. The [Slop checker](../compiler/vectors.slop) keeps the concrete element type, including its module, on every loan and transfer. The [C storage helpers](vector.h) check allocation size, indexing, replacement and popping from an empty vector. Reading a plain element copies its value. Indexing an owned element borrows it. For `Bytes` this copies a pointer and length, leaving the bytes in their original storage.
@@ -136,6 +148,14 @@ Use `--file PATH --overlay-stdin` to check a replacement for an existing entry f
 
 ## Compiler boundary
 
+To see the intermediate C and build it directly, run these commands from the repository root after `make check`.
+
+```sh
+build/slopc < examples/hello.slop > build/hello.c
+cc -std=c11 -O2 -Ibootstrap -pthread build/hello.c -lm -o build/hello
+./build/hello
+```
+
 The Slop compiler reads a UTF-8 source unit from stdin or a program via `--file`, and writes C11 on stdout. Compile the result with `-Ibootstrap` for the runtime headers. Source errors go to stderr with zero-based byte ranges and produce no partial C. The code generator accepts a smaller subset than the parser. Proof contracts remain outside the native backend.
 
 [Records](../compiler/records.slop) are distinct by declaration. The compiler emits them as C value structs, placing each definition after the types of its fields. It rejects recursive layouts and uses a conservative host-size limit to catch oversized layouts. Target layout and available stack space still matter when using large records.
@@ -158,6 +178,7 @@ The native subset checks indices, integer arithmetic and `while` loop measures a
 
 The [call graph pass](../compiler/host_recursion.slop) identifies direct and mutual recursion. Entering a function in a cycle or one that invokes a callback counts toward a per-thread limit of 512 active entries on native targets or 128 on WASI. A generated wrapper releases the entry on every ordinary return, including `?`. Each edit regenerates these wrappers outside cached bodies, so a change elsewhere can add or remove a cycle safely. Pass a positive value such as `-DSLOP_RECURSION_LIMIT=256` when compiling generated C to change the limit. Where supported on Linux, [the guard](recursion.h) also checks remaining stack space. Large individual frames, foreign code and arbitrary stack sizes remain outside this protection.
 
+- `make prove-range` checks [a handwritten model](../lab/prove_range.py) of the scalar and AVX2 versions of `skip_range`. Its 23 goals cover byte comparisons, finding the first mismatch, safe indexing and progress. A [separate Slop test](test_system.py) exercises all 16,777,216 combinations of range endpoints and starting byte on sorted input. The model assumes valid immutable bytes, an in-range start and the specified integer and SIMD operations. It leaves callers and machine code unproved.
 - `make prove-integers` checks [21 arithmetic goals](../lab/prove_integers.py) about signed and unsigned overflow guards, including division and remainder. It excludes conversions, formatting and calling code.
 - `make prove-format` checks [90 arithmetic goals](../lab/prove_format.py) for the two decimal formatting loops, including zeroes at the end of a number. It assumes successful storage operations. Both jobs use Z3 models and source digests. Neither proves the emitted code.
 - `make prove-bounds` checks [direct indexing](../compiler/bounds.slop) in selected immutable counted ranges and simple guards, including `i<s.len` and its `>=` complement in `if` conditions and short-circuit expressions.
@@ -191,7 +212,7 @@ Layouts must be finite. The compiler limits chains of new instances to 64 levels
 
 In `--compiler` mode, [function lookup](../compiler/locations.slop) uses `Option[NodeId]`, with its own declaration in the combined compiler source. The [template collection pass](../compiler/templates.slop) returns a `Vec[NodeId]`. The [Slop request handler](../compiler/host_driver.slop) keeps the table with its syntax tree. Both are released together, including when a session rejects an edit. The earlier compiler interface remains available to the compatibility build. Callback types, vector parameters and the built-in `Result` remain ordinary-program features.
 
-A [test with 97 generic declarations](test_compiler.py) forces the table to grow. In a session with one rejected edit between two valid inputs, the compiler returned identical C before and after the error. Sessions with one or 64 rejected edits reached the same peak of 23 live vectors. The longer run recorded 727 vector allocations and 727 releases.
+A [test with 97 generic declarations](test_compiler.py) forces the table to grow. It checks that rejected edits leave the next valid input's C unchanged. A session with 64 rejected edits must reach the same peak number of live vectors as a session with one rejection, and both must release all vectors on exit.
 
 ## Native Focus
 
@@ -203,6 +224,8 @@ For a [body edit](../compiler/host_focus_edit.slop), the driver reparses the can
 
 ## Compiler edit sessions
 
+Use a session to check a series of independent edits against a fixed starting point in one process. To save the last accepted translation between processes, use the [disk cache](#persistent-native-cache). Standalone [Focus](../tools/focus.md) queries start fresh.
+
 `build/slopc --tree` parses stdin and emits each child before its parent, without type checking. Discard the stream if parsing fails. `--spans` returns declaration boundaries that [Python Focus](../tools/focus.py) uses to isolate body edits. `--index` reports function spans, C byte intervals and effective service labels, which are `null` in compiler mode. Each emitted generic function repeats the template’s original source span with a distinct C interval and a readable `specialization`. Unused generic functions have no row. JSON errors can show a bounded `via` path through calls, including type arguments.
 
 [Impact](../tools/impact.py) traces syntactic dependencies and can replay an identical successful edit. [Recheck](../tools/recheck.py) tests new edits against a fixed source snapshot.
@@ -211,7 +234,17 @@ For a [body edit](../compiler/host_focus_edit.slop), the driver reparses the can
 - Add `--file apps/sgrep.slop --root .` to edit functions in an ordinary entry file and recheck its imports.
 - `python3 -m tools.recheck --json` reads one JSON request per line. Include `name`, `revision` from `python3 -m tools.focus NAME --json` and either `body` or `replace` as `[old,new]`. Edits are independent. The first valid snapshot stays fixed for that process.
 
-With native Focus, all 595 compiler edits and 52 app entry edits matched fresh builds. Each independent compiler edit rechecked one function and reused 594. This test uses the session protocol. Each standalone `./slop focus` invocation starts fresh.
+Use `build/slopc --compiler --session` for trusted compiler sources, or `build/slopc --session --file examples/first_line.slop --root . --overlay-stdin` for a regular program. Each request sends a decimal byte count, a newline and the full replacement source bytes. Imported files are read from disk again on every request.
+
+On success, the compiler returns a JSON line with `bytes`, `reused` and `checked`, followed by that many C bytes. The counts refer to emitted functions. If any are generic specializations, the header also includes their count in `specializations`. Edits can change the total. On a source error, it prints a single JSON diagnostic to stdout and leaves the baseline unchanged.
+
+The first valid input sets the baseline for that process. Each session edit is independent and stays in memory. Every request parses the whole program, resolves headers again and rebuilds global effect information for ordinary programs.
+
+[Reuse](../compiler/host_recheck.slop) requires the same declarations in the same order with matching signatures, visibility and parse structure. Changed imports or interfaces disable reuse. To reuse a function's previous C, its body and parse tree must match too. Functions that supply extra information to global checks, such as callback providers, worker registrations, generic calls and contextual `Result` constructors, can also require fresh checks. This is a conservative optimization with no general proof of compiler correctness.
+
+### Earlier session measurements
+
+At [`08c2c91`](https://github.com/callmemorgan/sloplang/commit/08c2c911437ac7259ee0b9b93616a5ce0f799fbd), all 595 compiler edits and 52 app entry edits matched fresh builds. Each independent compiler edit rechecked one function and reused 594. This test uses the session protocol. Each standalone `./slop focus` invocation starts fresh.
 
 At [`10ca631`](https://github.com/callmemorgan/sloplang/commit/10ca6311f9a7b249204a98690086dc2895c81cf2), all 496 compiler edits and 52 app entry edits matched clean C output byte for byte. A reused function still requests the comparison helpers it needs. Only the [historical intermediate compiler](legacy/) disables body reuse because its archived cache lacks those requests.
 
@@ -220,14 +253,6 @@ On the typed build, [488 independent compiler edits and 52 app entry edits](../b
 At the 95% milestone, all 406 compiler edits and all 54 entry-file edits across the five apps matched fresh C output byte for byte. Each independent compiler edit added one inert branch, rechecked one function and reused the other 405.
 
 In an [earlier comparison of 205 compiler edits and 54 entry-file edits](../benchmarks/recheck.json) on Linux x86-64, a full Focus check of a compiler edit took a median of 29.9 ms. Reusing 204 of 205 functions cut that to 16.3 ms. Both paths still check the source revision and the edited function’s boundaries. Each change adds a branch that does not affect behavior, and session startup is excluded. These results do not measure real model edits or Blood compiler speed.
-
-Use `build/slopc --compiler --session` for trusted compiler sources, or `build/slopc --session --file examples/first_line.slop --root . --overlay-stdin` for a regular program. Each request sends a decimal byte count, a newline and the full replacement source bytes. Imported files are read from disk again on every request.
-
-On success, the compiler returns a JSON line with `bytes`, `reused` and `checked`, followed by that many C bytes. The counts refer to emitted functions. If any are generic specializations, the header also includes their count in `specializations`. Edits can change the total. On a source error, it prints a single JSON diagnostic to stdout and leaves the baseline unchanged.
-
-The first valid input sets the baseline for that process. Each session edit is independent and stays in memory. Every request parses the whole program, resolves headers again and rebuilds global effect information for ordinary programs.
-
-[Reuse](../compiler/host_recheck.slop) requires the same declarations in the same order with matching signatures, visibility and parse structure. Changed imports or interfaces disable reuse. To reuse a function's previous C, its body and parse tree must match too. Functions that supply extra information to global checks, such as callback providers, worker registrations, generic calls and contextual `Result` constructors, can also require fresh checks. This is a conservative optimization with no general proof of compiler correctness.
 
 ## Persistent native cache
 
@@ -245,15 +270,13 @@ Run `make check-cache` with the Python development dependencies to [compare edit
 
 ## Inspect individual passes
 
-The commands below are development tools that use the Python seed to isolate each pass. The native rebuild does not call them.
+These optional tools use the Python seed to isolate each pass. The native rebuild works without them. Install the [development dependencies](../GUIDE.md#development-setup) and run the examples below from the repository root, using `.venv/bin/python` in place of `python3` if needed.
 
 The [tokenizer](../compiler/tokenizer.slop) decides where each token ends and what kind it is. The [Python bootstrap compiler](seed.py) translates a small [subset of Slop](seed.lark) to C11. The [runtime](runtime.h) checks byte access and arithmetic as the program runs. Each `while` loop's `decreases` expression must get smaller on every iteration.
 
 The standalone front-end tools compile the trusted tokenizer and parser sources. The [scalar verifier](../design/lab.md) handles proof contracts separately.
 
-## Run it
-
-From the repo root, use Python 3.11+, Lark from the [lab dependencies](../lab/requirements.txt) and a C11 compiler named `cc`.
+### Run the tokenizer
 
 ```sh
 python3 -m bootstrap.lex --check
@@ -266,7 +289,7 @@ Pass a file path or pipe UTF-8 source through stdin. The [command](lex.py) print
 
 The scanner recognizes ASCII names, decimal integers and reals, operators, punctuation, `//` comments and double-quoted UTF-8 strings. Strings can escape a quote, a backslash, or use `\n`, `\r` and `\t`. The scanner emits `BadEscape`, `UnclosedString` or `Invalid` and keeps going. The command exits with status 1 if any token is an error. Invalid UTF-8 stops the command before scanning.
 
-## What the tokenizer self-check establishes
+### What the tokenizer self-check establishes
 
 1. Lark reads the tokenizer source for the first build. Python generates C and `cc` builds the native executable.
 2. That executable reads the same source. Joining the token texts must reproduce it exactly. Every significant token and its byte range must agree with the initial lexer.
@@ -276,7 +299,7 @@ For a standalone build, `python3 -m bootstrap.lex --emit-c` prints the complete 
 
 ## Parser bootstrap
 
-Python and Lark read the trusted compiler sources first, and Python emits C. The [archived runtime](legacy/parser_runtime.h) supplies the token cursor and a stream of tree nodes. The native [Slop parser](../compiler/parser.slop) reads user input directly. [Python](parse.py) reconstructs the tree from those records without asking Lark to parse the user's file.
+For this optional parser comparison, Python and Lark first read the trusted compiler sources and Python emits C. The [archived runtime](legacy/parser_runtime.h) supplies the token cursor and a stream of tree nodes. The native [Slop parser](../compiler/parser.slop) reads user input directly. [Python](parse.py) reconstructs the tree from those records without asking Lark to parse the user's file.
 
 ```sh
 python3 -m bootstrap.parse --check

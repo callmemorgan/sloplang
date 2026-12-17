@@ -1,10 +1,14 @@
 # Building Slop with Slop
 
-These are the first engineering tasks on the [roadmap](roadmap.md). The experiments used temporary files and in-memory edits on the [tagged-union compiler](../compiler/sums.slop) published in `99f6f40`. The sections below distinguish implemented checks from proposed changes.
+How do we tell whether a compiler change worked? These engineering notes explain the tests behind Slop's compiler and editing tools. The original repair and context experiments used [`99f6f40`](https://github.com/callmemorgan/sloplang/commit/99f6f405b7ba9abf17ad5c52802a3459ed101cd8). The command examples below use `main`.
+
+[Repair tests](#1-check-the-behavior-of-a-repair) · [Diagnostics](#2-give-the-model-one-actionable-error) · [Compiler data](#5-replace-fragile-compiler-representations) · [Focus](#6-run-focus-in-slop) · [Cached builds](#check-a-build-against-a-clean-process) · [Proofs](#prove-a-real-compiler-loop)
+
+Start with [`make check`](../README.md#build-and-run). For the Python checks, install the [development dependencies](../GUIDE.md#development-setup). See the [roadmap](roadmap.md) for open work.
 
 ## 1. Check the behavior of a repair
 
-**Implemented.** Run `make test-repairs` for the [trusted fixtures](../benchmarks/test_repairs.py). The [repair benchmark](../benchmarks/README.md#repair-scoring-and-behavioral-checks) keeps the original 15 tasks and answer filenames as `v1`. Prompt text follows the current compiler source. Its opt-in `--behavior` mode tests native compilers. Suite `v2` adds the match case.
+Run `make test-repairs` for the [trusted fixtures](../benchmarks/test_repairs.py). The [repair benchmark](../benchmarks/README.md#repair-scoring-and-behavioral-checks) keeps the original 15 tasks and answer filenames as `v1`. Prompt text follows the current compiler source. Its opt-in `--behavior` mode tests native compilers. Suite `v2` adds the match case.
 
 Use the input `fn main()->Unit = ()`. Compile three versions of the compiler with different updates to the inner loop in `provide`. Ask each version to translate the input. The broken version must report a stalled loop and emit no C. For the other two, compile the resulting C and require exit status zero and empty output.
 
@@ -14,9 +18,9 @@ Use the input `fn main()->Unit = ()`. Compile three versions of the compiler wit
 | `j=next` | Pass | No | Detect a stalled loop during compilation of the empty program |
 | `j=1+next` | Pass | No | Empty program runs successfully |
 
-The last row passed all five behavior probes, all 83 tests and all four examples in a fresh scratch build. Exactly one line of generated C differed from the reference, so the current benchmark rejected the repair. Keep byte-for-byte comparison between successive builds of the same source. Score different solutions by behavior.
+In the original experiment, the last row passed all five behavior probes, all 83 tests and all four examples. One line of generated C differed, so exact comparison rejected a working repair. That is why we compare successive builds of the same source byte for byte and use behavioral tests to judge alternative repairs.
 
-I rebuilt all five deliberately broken compiler bodies in isolation. All five passed the translation check. Each failed a small test.
+All five original broken compiler bodies passed translation. The first five tests below caught them. Suite `v2` adds a sixth test for incomplete matches.
 
 | Changed function | Give the rebuilt compiler | Observe |
 | --- | --- | --- |
@@ -25,8 +29,8 @@ I rebuilt all five deliberately broken compiler bodies in isolation. All five pa
 | `check_call` | The compiler sources, plus the existing [negative receiver tests](../bootstrap/test_compiler.py) | Reading through a writable receiver succeeds. Writing through a shared receiver fails. |
 | `quoted_text` | A program that prints `"??="` | The C11 executable prints the three characters unchanged. The faulty version printed `#` here. |
 | `provide` | A minimal `fn main()->Unit = ()` | Registering built-ins advances beyond commas and finishes without a loop-measure failure. |
+| `check_match` (v2) | [A reply program](../examples/reply.slop) with and without a `Pending` arm | The complete match runs. The incomplete one fails with the missing case and no C output. |
 
-- The sixth case from [`sums.slop`](../compiler/sums.slop) weakens the coverage check so a missing `Pending` compiles. Both versions still run the complete example. Check both cases.
 - The runner builds trusted fixtures in a temporary directory with a timeout and bounded output. Checking an edit with Focus never executes it. Native scoring requires explicit opt-in and provides no sandbox for untrusted inputs.
 - The regression suite requires all broken versions to fail their designated test, all reference fixes to pass and the alternate addition order to pass too. A timeout, compiler crash or unrelated syntax error cannot count as a correct rejection.
 
@@ -39,7 +43,7 @@ Try these from the repository root after `make check`. Both commands deliberatel
 ./slop focus letter --body 'contains("abc",true)' --json
 ```
 
-**Implemented.** The first error points to byte 16 at the end of the replacement and asks for `)`. The second reports a wrong argument type. These are the key fields, with a zero-based, half-open UTF-8 byte range in the proposed body.
+The first error points to byte 16 at the end of the replacement and asks for `)`. The second reports a wrong argument type. These are the key fields, with a zero-based, half-open UTF-8 byte range in the proposed body.
 
 ```json
 {"code":"argument_type","function":"letter","body":[15,19],"callee":"contains","argument":2,"expected":"u8","actual":"Bool"}
@@ -64,11 +68,11 @@ These are `o200k_base` input tokens, excluding instructions and replies. The pre
 
 `./slop focus show --file examples/reply.slop --callers` lists direct callers in source order. It uses the syntax tree, including calls with implicit `self` and unshadowed constructors. A pattern that takes a value apart is not a constructor call. Use `--with-callers` to show the target and callers together with shared dependencies once.
 
-On this example, the grouped view costs 91 tokens on both default encodings, including runtime signatures. That saves space over the two separate requests (113 tokens), while the original file remains the smallest view (78 tokens). These counts exclude instructions, replies and revision metadata. A separate interface edit to change a type and its users together remains future work.
+In the original experiment, the grouped view cost 91 tokens on both default encodings, including runtime signatures. That saves space over the two separate requests (113 tokens), while the original file remains the smallest view (78 tokens). These counts exclude instructions, replies and revision metadata. A separate interface edit to change a type and its users together remains future work.
 
 ## 3. Let the compiler use its own unions
 
-**Implemented.** The [checker](../compiler/check.slop) and [C generator](../compiler/emit.slop) used to decide separately about implicit `self`. Now the checker uses Slop's own tagged unions and exhaustive `match`.
+The [checker](../compiler/check.slop) and [C generator](../compiler/emit.slop) used to decide separately about implicit `self`. Now the checker uses Slop's own tagged unions and exhaustive `match`.
 
 ```slop
 type CallForm = FullArgs | InsertSelf | BadArity
@@ -93,7 +97,7 @@ Run `./slop focus check_call` to see the type, the function and its direct depen
 
 ## 4. Ship the first standalone source tool
 
-**Implemented.** After `make check`, run `./slop outline < examples/reply.slop`. The [Slop program](../tools/outline.slop) reads stdin and prints a function name, a tab and the byte offset of its top-level `fn` on each line. Run the same tool on `build/compiler.slop` to list the compiler itself.
+After `make check`, run `./slop outline < examples/reply.slop`. The [Slop program](../tools/outline.slop) reads stdin and prints a function name, a tab and the byte offset of its top-level `fn` on each line. Run the same tool on `build/compiler.slop` to list the compiler itself.
 
 The outline program imports [the tokenizer](../compiler/tokenizer.slop) with `use compiler.tokenizer.{Token,next_token}`. Here `Token` is an ordinary tagged union. The compiler still builds from a single combined source and has a private scanner representation in `--compiler` mode. See [local modules](../bootstrap/README.md#local-modules) for the file build.
 
@@ -101,7 +105,7 @@ The [tests](../tools/test_outline.py) build the tool through both compilers and 
 
 ## 5. Replace fragile compiler representations
 
-**Implemented for calls, syntax trees, imports and generated code spans.** The [checker](../compiler/check.slop) groups a call's syntax node, callee and written argument count in `CallSite`. [`NodeId` and `ChildIndex`](../compiler/locations.slop) distinguish the parent from the position of a child. A [`Span`](../compiler/positions.slop) groups a `FileId` and two `ByteOffset` values. The [compiler tables](../compiler/host_state.slop) also distinguish an absolute `ChildOffset` from a relative `ChildIndex` and an `OutputOffset` in the C buffer. Some operations still use `usize`.
+The [checker](../compiler/check.slop) groups a call's syntax node, callee and written argument count in `CallSite`. [`NodeId` and `ChildIndex`](../compiler/locations.slop) distinguish the parent from the position of a child. A [`Span`](../compiler/positions.slop) groups a `FileId` and two `ByteOffset` values. The [compiler tables](../compiler/host_state.slop) also distinguish an absolute `ChildOffset` from a relative `ChildIndex` and an `OutputOffset` in the C buffer. Some operations still use `usize`.
 
 Try the following in-memory edit. Before records, both values were machine integers. Now the checker rejects the edit because argument 2 of `child_at` needs a `ChildIndex`.
 
@@ -122,9 +126,21 @@ The second command shows [an ordinary program](../examples/first_line.slop) usin
 
 Run `make check-focus` to compare five views of each compiler function and each app entry function with [Python Focus](../tools/focus.py). The [comparison](../tools/check_focus.py) checks the generated C after an inert body change and the first diagnostic after an invalid edit against fresh compiles. Neither case runs edited code. See the [guide](../tools/focus.md) for revisions and the limits of the checks.
 
+## Check a build against a clean process
+
+Slop can reuse generated C in two ways. An [edit session](../bootstrap/README.md#compiler-edit-sessions) keeps a baseline in memory. The [disk cache](../bootstrap/README.md#persistent-native-cache) keeps the last accepted translation between commands.
+
+Run `make check-cache` to compare the disk cache with independent compiler processes. For each function in the compiler and the five app entry files, [the check](../tools/check_cache.py) starts with a fresh copy of an accepted cache entry.
+
+1. Add a branch that leaves behavior unchanged. Compare the generated C with a clean translation.
+2. Try an invalid call. Compare the full diagnostic with a clean rejection.
+3. Repeat the valid edit and check that it hits the cache and emits the same C. A rejected change must leave the last good entry intact.
+
+The [cache tests](../bootstrap/test_disk_cache.py) also redirect an import through a symlink without changing any source bytes. The new target changes which function a call resolves to, so the old result must be discarded.
+
 ## Prove a real compiler loop
 
-**Implemented as a separate proof job.** Run `make prove-scan` with the [lab dependencies](../lab/requirements.txt). The [proof checker](../lab/prove_scan.py) runs the native compiler on the full source, then translates the actual [`end_of`](../compiler/compile.slop) syntax tree from the same bytes into a small Z3 model. It checks 32-bit and 64-bit `usize` separately. The report identifies the compiler, source and trusted helpers by digest, records the solver settings and lists the assumptions and unproved work.
+Run `make prove-scan` with the [lab dependencies](../lab/requirements.txt). The [proof checker](../lab/prove_scan.py) runs the native compiler on the full source, then translates the actual [`end_of`](../compiler/compile.slop) syntax tree from the same bytes into a small Z3 model. It checks 32-bit and 64-bit `usize` separately. The report identifies the compiler, source and trusted helpers by digest, records the solver settings and lists the assumptions and unproved work.
 
 1. **Safety.** For valid immutable byte slices and `start <= s.len`, the loop maintains `start <= i <= s.len`. Short-circuit evaluation guards the read at `i`. Advancing by one preserves the range and decreases `s.len-i`.
 2. **Meaning.** For any delimiter position `k` at or after `start`, the invariant keeps `i <= k`. The loop stops at the first delimiter or the end of the slice. Always returning the length would satisfy a weaker range check but fails on `"a,b"` with start zero and delimiter `","`.

@@ -2,7 +2,15 @@
 
 ## What runs today
 
-Use the commands in the [README](../README.md). The [parser](../lab/scalar.lark) and [checker](../lab/slop.py) handle **one function per file**. Four positive examples and the [negative tests](../lab/test_slop.py) are the conformance set. A working C11 `cc` enables the native test. Without it that test is skipped. The tokenizer may download its two encoding tables on first run.
+The scalar lab uses Python and Z3 to verify small functions. Install the [development dependencies](../GUIDE.md#development-setup), then run the following from the repository root.
+
+```sh
+.venv/bin/python lab/slop.py examples/mid.slop
+```
+
+Expect `{"proved": "mid", "obligations": 4}`. [Try two broken solutions](../GUIDE.md#try-a-repair) to see how a counterexample helps with a repair. The remaining `python3` commands on this page assume an active virtual environment. You can also use `.venv/bin/python` explicitly.
+
+The [parser](../lab/scalar.lark) and [checker](../lab/slop.py) handle **one function per file**. The [four contract examples](../examples/README.md#verify-a-contract) and the [negative tests](../lab/test_slop.py) are the conformance set. A working C11 `cc` enables the native test. Without it, that test is skipped. The token-counting experiment may download its encoding tables on first run.
 
 | Supported | Boundaries |
 | --- | --- |
@@ -25,7 +33,7 @@ python3 lab/slop.py examples/mid.slop --against "$revision" --body 'lo+(hi-lo)/2
 
 An error goes to stderr as JSON with nonzero exit. Arithmetic sites in a replacement are relative to the candidate. Postcondition errors point to the original contract. Witnesses can differ across solver builds. The checker uses Z3's linear integer solver, seed 0 and a 100,000 resource limit per check. First query the feasibility of the input domain. Then refute violations of each range constraint and the postcondition. Unknown is a failure. `obligations` counts the latter queries, excluding feasibility.
 
-`--emit-c` runs the proof before writing C11. Inputs and output use `uint32_t`. Range proofs justify using `uint32_t` operands and `UINT32_C` literals without widening every operation. The emitter uses C conditionals for guarded branches. A pure operand of a comparison chain may be re-evaluated. `mut` becomes a writable `restrict` pointer. The foreign caller must supply live, aligned, initialized, exclusively accessible, disjoint storage and must establish `requires`. No runtime checks are inserted. The tests compile with `-O3` and execute edge cases including zero and `u32.max`. They do not prove the emitter correct or measure native performance.
+`python3 lab/slop.py examples/transfer.slop --emit-c` runs the proof before writing C11. Inputs and output use `uint32_t`. Range proofs justify using `uint32_t` operands and `UINT32_C` literals without widening every operation. The emitter uses C conditionals for guarded branches. A pure operand of a comparison chain may be re-evaluated. `mut` becomes a writable `restrict` pointer. The foreign caller must supply live, aligned, initialized, exclusively accessible, disjoint storage and must establish `requires`. No runtime checks are inserted. The tests compile with `-O3` and execute edge cases including zero and `u32.max`. They do not prove the emitter correct or measure native performance.
 
 ### Inspect the native output
 
@@ -56,9 +64,11 @@ These are proposed acceptance targets. The [source comparisons and small edit ex
 
 ## Build order
 
-This order concerns the verifier. See the [project roadmap](roadmap.md) for the separate compiler and tooling milestones. A feature can run in the native subset before the verifier understands it.
+This proposed order covers the verifier. See the [project roadmap](roadmap.md) for the separate compiler and tooling milestones. A feature can run in the native subset before the verifier understands it.
 
-1. Connect verification to typed source and [prove a compiler loop](building-slop.md#prove-a-real-compiler-loop). Add modular calls, effects and explicit loan tracking. Reject a double `mut` call to `transfer`. Compare incremental verification with a clean build after a callee changes.
-2. Extend proofs to sum types, matches, slices and monomorphized closures. Prove `first` and lower `sum_even` to one short-circuiting loop with zero allocation.
-3. Add owned aggregates, drops and a formal small-step model. Exercise early returns and aliasing before introducing concurrency or raw foreign storage.
+The separate [compiler loop proof](building-slop.md#prove-a-real-compiler-loop) already checks `end_of`. The next open question is how to use a proof at a call site.
+
+1. Add modular calls, effects and explicit loan tracking. Check that a caller of `transfer` meets the arithmetic requirements and passes two disjoint writable places. Compare incremental verification with a clean build after a callee changes.
+2. Extend proofs to sum types, matches, slices and monomorphized closures. Prove the proposed [`first`](language.md#reading-a-definition) and lower [`sum_even`](card.md#proposed-syntax) to one short-circuiting loop with zero allocation.
+3. Model owned aggregates, cleanup and individual execution steps. Exercise early returns and aliasing before extending verification to concurrency or raw foreign storage.
 4. Run the comparative evaluations before stabilizing surface syntax or adding more abstractions.
