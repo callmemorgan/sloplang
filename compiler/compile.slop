@@ -22,9 +22,9 @@ fn provide(mut self:Compiler,result args names:Bytes)->Unit = {
 }
 
 // The mask records observable effects, including the worker restriction.
-// Bit 512 marks services unavailable on wasm32-wasi.
+// Bit 1024 marks services unavailable on wasm32-wasi.
 fn native(mut self:Compiler,mask:usize,result args names:Bytes)->Unit =
- service(mask+512,result,args,names)
+ service(mask+1024,result,args,names)
 
 fn prelude(mut self:Compiler)->Unit = {
  let pure=0
@@ -36,7 +36,8 @@ fn prelude(mut self:Compiler)->Unit = {
  let state=32
  let parallel=64
  let env=128
- let serial=256
+ let process=256
+ let serial=512
  let shared=serial+state
  service(pure,"Bool","self Bytes,u8","contains")
  service(pure,"Bool","self Bytes,usize,Bytes","starts_with")
@@ -143,6 +144,7 @@ fn prelude(mut self:Compiler)->Unit = {
  service(io+serial,"usize","","stdout_bytes")
  native(alloc+env,"Bytes","Bytes","env_value")
  native(fs+alloc,"Bytes","","working_dir")
+ native(process+io+alloc+shared,"usize","Strings,usize,Bytes,Buffer,Buffer","proc_capture")
  native(shared,"Bool","PathTree,usize","tree_empty")
  service(pure,"usize","Bytes,usize,u8,u8","find_control skip_range")
  service(pure,"Bool","Pattern,Bytes,usize","regex_found")

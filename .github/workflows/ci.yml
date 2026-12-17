@@ -16,6 +16,9 @@ on:
       - 'std/**/*.slop'
       - 'apps/**/*.slop'
       - 'examples/*.slop'
+      - examples/tests.tsv
+      - 'examples/*.txt'
+      - tools/test.slop
       - tools/outline.slop
   pull_request: *changes
 

@@ -23,6 +23,7 @@
 #include "unpack.h"
 #include "path_tree.h"
 #include "chunks.h"
+#include "process.h"
 #endif
 
 static int slop_argc;

@@ -162,7 +162,7 @@ fn index_effects(dst:Buffer,bits:usize)->Unit = {
  buf_append(dst,"[")
  let mut first=true
  let mut bit=1
- while bit<256 decreases 256-bit {
+ while bit<512 decreases 512-bit {
   if has_effect(bits,bit) {
    if !first { buf_append(dst,",") }
    json_string(dst,effect_name(bit))

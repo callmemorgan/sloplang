@@ -31,7 +31,7 @@ fn declare(mut self:Compiler,name result:Bytes,receiver:Bool)->Unit =
 fn parameter(mut self:Compiler,key:Bytes)->Unit = add_parameter(parse_type(key))
 
 fn declare_function(mut self:Compiler,name:Bytes,result:Type,receiver:Bool)->Unit = {
- self.signatures.push(Signature(result,self.parameters.len,0,receiver,511))
+ self.signatures.push(Signature(result,self.parameters.len,0,receiver,1023))
  map_put(self.signature_ids,name,self.signatures.len)
 }
 
@@ -58,7 +58,7 @@ fn service(mut self:Compiler,mask:usize,result args names:Bytes)->Unit = {
 
 fn service_mask(in self:Compiler,name:Bytes)->usize = {
  let i=find_signature(name)
- if i<self.signatures.len then self.signatures[i].mask else 511
+ if i<self.signatures.len then self.signatures[i].mask else 1023
 }
 
 fn return_type(in self:Compiler,name:Bytes)->Type = {

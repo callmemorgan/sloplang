@@ -99,7 +99,7 @@ refresh-seed: build/compiler.slop std/core.slop
 	@echo 'Updated bootstrap snapshot. Review the generated C, core header and manifest together.'
 
 all: selfhost
-	$(MAKE) --no-print-directory build/slop-outline SLOPC=build/slopc
+	$(MAKE) --no-print-directory build/slop-outline build/slop-test SLOPC=build/slopc
 
 bootstrap: build/seed
 	$(MAKE) --no-print-directory selfhost SLOPC=build/seed
@@ -168,55 +168,26 @@ selfhost: build/compiler.slop
 ready: | build
 	@if [ "$(SLOPC)" = build/slopc ] && [ ! -x build/slopc ]; then $(MAKE) --no-print-directory bootstrap >&2; fi
 
-check: all
-	build/slopc < examples/hello.slop > build/hello.c
-	$(NATIVE) build/hello < build/hello.c
-	build/hello > build/hello.out
-	printf '%s\n' 'Hello from Slop!' | cmp - build/hello.out
-	build/slopc < examples/factorial.slop > build/factorial.c
-	$(NATIVE) build/factorial < build/factorial.c
-	build/factorial > build/factorial.out
-	printf '%s\n' 3628800 | cmp - build/factorial.out
-	build/slopc < examples/overlap.slop > build/overlap.c
-	$(NATIVE) build/overlap < build/overlap.c
-	build/overlap > build/overlap.out
-	printf '%s\n' 2 | cmp - build/overlap.out
-	build/slopc < examples/reply.slop > build/reply.c
-	$(NATIVE) build/reply < build/reply.c
-	build/reply > build/reply.out
-	printf '%s\n' 42 offline waiting | cmp - build/reply.out
-	build/slopc < examples/wc.slop > build/wc.c
-	$(NATIVE) build/wc < build/wc.c
-	printf 'one two\nthree' | build/wc > build/wc.out
-	printf 'lines 1\nwords 3\nbytes 13\n' | cmp - build/wc.out
-	build/slopc --root . --file examples/first_line.slop > build/first_line.c
-	$(NATIVE) build/first_line < build/first_line.c
-	printf 'one two\r\nthree' | build/first_line > build/first_line.out
-	printf 'one two\n' | cmp - build/first_line.out
-	build/slopc --root . --file examples/read_sizes.slop > build/read_sizes.c
-	$(NATIVE) build/read_sizes < build/read_sizes.c
-	build/read_sizes build/first_line.out build/overlap.out > build/read_sizes.out
-	printf '%s\n' 8 2 | cmp - build/read_sizes.out
-	build/slopc --root . --file examples/unhex.slop > build/unhex.c
-	$(NATIVE) build/unhex < build/unhex.c
-	printf '53 6C 6f 70 00 ff\n' | build/unhex > build/unhex.out
-	printf 'Slop\000\377' | cmp - build/unhex.out
-	build/slopc < examples/log_offsets.slop > build/log_offsets.c
-	$(NATIVE) build/log_offsets < build/log_offsets.c
-	printf 'INFO\nERROR disk\nWARN ERROR\nERROR' | build/log_offsets > build/log_offsets.out
-	printf '5\n27\nerrors 2\n' | cmp - build/log_offsets.out
-	build/slopc --root . --file examples/generics.slop > build/generics.c
-	$(NATIVE) build/generics-example < build/generics.c
-	printf 'host=localhost\nport=8080\n' | build/generics-example port 80 > build/generics.out
-	printf '8080\n' | cmp - build/generics.out
-	build/slopc --root . --file examples/line_offsets.slop > build/line_offsets.c
-	$(NATIVE) build/line_offsets < build/line_offsets.c
-	printf 'ab\n\ncd\n' | build/line_offsets > build/line_offsets.out
-	printf '4\n3\n0\n' | cmp - build/line_offsets.out
-	build/slopc < examples/deltas.slop > build/deltas.c
-	$(NATIVE) build/deltas < build/deltas.c
-	printf '\377\000\377' | build/deltas > build/deltas.out
-	printf 'byte deltas\n-255\n255\n' | cmp - build/deltas.out
+EXAMPLES := hello factorial overlap reply wc first_line read_sizes unhex log_offsets generics line_offsets deltas
+EXAMPLE_BINS := $(addprefix build/examples/,$(EXAMPLES))
+.PHONY: build/slop-test $(EXAMPLE_BINS)
+
+build/slop-test: tools/test.slop std/process.slop std/io.slop | ready
+	@set -eu; tmp=build/test.$$$$; \
+	trap 'rm -f "$$tmp.c" "$$tmp.bin"' EXIT; \
+	"$(SLOPC)" --root . --file tools/test.slop > "$$tmp.c"; \
+	$(NATIVE) "$$tmp.bin" < "$$tmp.c"; \
+	mv "$$tmp.bin" $@
+
+build/examples: | build
+	@mkdir -p build/examples
+
+$(EXAMPLE_BINS): build/examples/%: examples/%.slop | build/examples
+	build/slopc --root . --file $< > $@.c
+	$(NATIVE) $@ < $@.c
+
+check: all $(EXAMPLE_BINS)
+	build/slop-test --built build/examples
 	printf 'fn add(a b:usize)->usize = a+b\n' | build/slop-outline > build/outline.out
 	printf 'add\t0\n' | cmp - build/outline.out
 	build/slopc --file examples/reply.slop --focus show --callers > build/callers.out

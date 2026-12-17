@@ -197,6 +197,11 @@ SYSTEM = {
     "regex_capture_end": (["Pattern", "Bytes", "usize", "usize"], "usize"),
     "word_truncate": (["Words", "usize"], "Unit"),
 }
+# The standalone Python comparison remains frozen at its historical ABI.
+NATIVE_ONLY = {
+    "proc_capture": (["Strings", "usize", "Bytes", "Buffer", "Buffer"], "usize"),
+}
+SYSTEM.update(NATIVE_ONLY)
 BUILTINS.update(SYSTEM)
 
 # The portable standard library builds below the ordinary program prelude.

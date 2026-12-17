@@ -26,6 +26,10 @@ fn main()->Unit = print_line("Hello from Slop!")
 
 Run `make check-apps` to build and test `grep`, `fd`, `du`, `jq` and `awk`. See the [apps guide](apps/README.md) for examples, optional libraries and limitations.
 
+## Run tests
+
+After `make check`, run `./slop test` to execute the 12 examples in [the suite](examples/tests.tsv) without Python. Use `./slop test --list` to view test names, or `./slop test reply unhex --timing` to build and run selected programs. See [the test guide](tools/testing.md) to test your own project.
+
 ## Try Focus
 
 What happens when a worker can send a new kind of reply? Copy the [example](examples/reply.slop) and inspect `show` along with its callers.

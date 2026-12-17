@@ -111,7 +111,9 @@ Pass `in rows:Rows[i16]` for reading or `mut rows:Rows[i16]` for exclusive updat
 
 ### Effects and storage
 
-Slop has eight services, written as `!{io,fs,alloc,args,clock,state,parallel,env}`. A missing row infers effects, while `!{}` allows none. Calls count transitively. Declare `type Sink = fn(u8)->Unit !{io}` to accept a named function as a callback, provided its signature and effects fit. Stored callbacks, closures and lambda arguments are unsupported.
+Slop has nine services, written as `!{io,fs,alloc,args,clock,state,parallel,env,process}`. A missing row infers effects, while `!{}` allows none. Calls count transitively. Declare `type Sink = fn(u8)->Unit !{io}` to accept a named function as a callback, provided its signature and effects fit. Stored callbacks, closures and lambda arguments are unsupported.
+
+[Capturing a native command](../std/process.slop) requires the `process` effect. It is forbidden on WASI and inside parallel file visitors.
 
 `env_value("NAME")` needs `env` and `alloc` and returns raw bytes. Use `input_chunk` for short reads from a pipe and `flush_stdout()` to make buffered output available before EOF.
 

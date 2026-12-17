@@ -1,6 +1,6 @@
 # The Sloplang roadmap
 
-**Slop now uses its own unions for [syntax](../compiler/node_kinds.slop) and [types](../compiler/types.slop).** The [compiler core](../bootstrap/README.md#measuring-the-compiler-core) passed the 95% Slop milestone. Ordinary programs have checked integers, [records that own their data](../examples/deltas.slop) and named [file traversal options](../std/tree.slop). The compiler now runs [Focus](../tools/focus.md) itself. Next on the roadmap is a supervised test runner.
+**Slop now uses its own unions for [syntax](../compiler/node_kinds.slop) and [types](../compiler/types.slop).** The [compiler core](../bootstrap/README.md#measuring-the-compiler-core) passed the 95% Slop milestone. Ordinary programs have checked integers, [records that own their data](../examples/deltas.slop) and named [file traversal options](../std/tree.slop). The compiler now runs [Focus](../tools/focus.md) itself. [The native runner](../tools/testing.md) runs the example suite in order. Next comes worker isolation.
 
 Take one small edit to the [worker example](../examples/reply.slop). Add `Cancelled` to `Reply`. Run `./slop focus Reply --file examples/reply.slop --matches` to find the missing case in `show`. Use `--with-callers` on `show` to see how `main` uses it. A test still needs to check that the program prints `cancelled`.
 
@@ -24,7 +24,7 @@ Slop can build itself from a [checked C snapshot](../bootstrap/snapshot/) withou
 | 4 | [Typed compiler data](building-slop.md#5-replace-fragile-compiler-representations) and [local modules](../bootstrap/README.md#local-modules) | **Implemented.** The call checker rejects a byte offset in place of a node ID or child index. Programs share the tokenizer and span types. Diagnostics name the original file. |
 | 5 | [Ownership, generics and typed errors](feature-map.md#core-language-and-standard-library) | **Partly implemented.** Built-in `Result`, `?`, `ByteVec` owners, owner parameters, disjoint writes, callbacks and effects work in ordinary programs. [User-defined generics](../bootstrap/README.md#generics) now work for ordinary values. The compiler uses [typed vectors](../compiler/host_state.slop) for syntax nodes, symbols, bindings and generic declarations. Records can own vectors, byte buffers and other owning records. Owner-valued generic arguments and nested vectors remain open. |
 | 6 | [Focus written in Slop](feature-map.md#what-i-want-while-writing-slop) | **Implemented.** The native compiler runs [Focus](../tools/focus.md). Edit checks, type queries and C generation share the same checker. `make check-focus` compares edits with clean builds. |
-| 7 | [A supervised test runner](feature-map.md#three-projects-that-test-the-design) | A failed worker leaves its sibling running. The caller learns which job was interrupted without blindly repeating side effects. |
+| 7 | [A supervised test runner](feature-map.md#three-projects-that-test-the-design) | **Serial runner implemented.** A failed worker leaves its sibling running. The caller learns which job was interrupted without blindly repeating side effects. |
 
 **What can move in parallel?** Extend the proof jobs, trace callers beyond the entry unit and validate persistent incremental checks against clean builds. Keep ordinary builds independent of the proof tools.
 

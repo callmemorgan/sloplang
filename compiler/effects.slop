@@ -1,9 +1,9 @@
-// Labels occupy the low eight bits. Bit 256 records a primitive that cannot
+// Labels occupy the low nine bits. Bit 512 records a primitive that cannot
 // run on a file worker even with the io label (stdin and stderr, for example).
 fn effect_name(bit:usize)->Bytes =
  if bit==1 then "io" else if bit==2 then "fs" else if bit==4 then "alloc"
  else if bit==8 then "args" else if bit==16 then "clock" else if bit==32 then "state"
- else if bit==64 then "parallel" else if bit==128 then "env" else ""
+ else if bit==64 then "parallel" else if bit==128 then "env" else if bit==256 then "process" else ""
 
 fn has_effect(mask bit:usize)->Bool = rem(div(mask,bit),2)==1
 
@@ -11,7 +11,7 @@ fn merge_effects(a b:usize)->usize = {
  let mut bits=a
  let mut bit=1
  if a==0 then { bits=b } else if b!=0 && a!=b {
-  for i in 0..9 {
+  for i in 0..10 {
    if has_effect(b,bit) && !has_effect(a,bit) { bits=bits+bit }
    bit=bit*2
   }
@@ -24,8 +24,8 @@ fn register_effects(mut self:Compiler,row:usize)->Unit = {
  for i in 0..arity(row) {
   let name=child(row,i)
   let mut bit=1
-  while bit<256 && effect_name(bit)!=text(name) decreases 256-bit { bit=bit*2 }
-  need(bit<256,name,"unknown effect")
+  while bit<512 && effect_name(bit)!=text(name) decreases 512-bit { bit=bit*2 }
+  need(bit<512,name,"unknown effect")
   need(!has_effect(mask,bit),name,"duplicate effect")
   mask=mask+bit
  }
@@ -35,7 +35,7 @@ fn register_effects(mut self:Compiler,row:usize)->Unit = {
 fn builtin_effects(in self:Compiler,n:Bytes)->usize =
  if type_id(return_type(n))!=0 || integer_type(parse_type(n)) || n=="move" then 0
  else if parallel_fold(n) then fold_effects(n)
- else rem(service_mask(n),512)
+ else rem(service_mask(n),1024)
 
 fn program_effect(in self:Compiler,program bit:usize)->Bool = {
  let mut found=false
@@ -54,13 +54,13 @@ fn check_wasm(mut self:Compiler,id:usize)->Unit = {
  if k==KCall then {
   let site=child(id,0)
   let n=text(site)
-  if parallel_fold(n) || (number_of(site)==0 && has_effect(service_mask(n),512)) {
+  if parallel_fold(n) || (number_of(site)==0 && has_effect(service_mask(n),1024)) {
    unavailable(site)
   }
  } else if k==KEffects {
   for i in 0..arity(id) {
    let label=child(id,i)
-   if text(label)=="fs" || text(label)=="env" || text(label)=="parallel" { unavailable(label) }
+   if text(label)=="fs" || text(label)=="env" || text(label)=="parallel" || text(label)=="process" { unavailable(label) }
   }
  }
  for i in 0..arity(id) { check_wasm(child(id,i)) }
@@ -86,14 +86,14 @@ fn call_effects(in self:Compiler,name:usize)->usize = {
  if is_fact(name,ResultCall) || is_fact(name,GenericCase) then 0
  else if is_fact(name,VectorCall) then 4
  else if target==0 then builtin_effects(text(name))
- else if is_kind(target,KCallback) then number_of(child(target,3))+256
+ else if is_kind(target,KCallback) then number_of(child(target,3))+512
  else if parallel_fold(text(name)) then merge_effects(fold_effects(text(name)),number_of(target))
  else number_of(target)
 }
 
 fn required_effects(in self:Compiler,id:usize)->usize = {
  let mut bits=if is_kind(id,KCall) then call_effects(child(id,0))
-  else if is_kind(id,KMethod) then method_effects(id) else if is_kind(id,KScratch) then 260 else 0
+  else if is_kind(id,KMethod) then method_effects(id) else if is_kind(id,KScratch) then 516 else 0
  for i in 0..arity(id) { bits=merge_effects(bits,required_effects(child(id,i))) }
  bits
 }
@@ -160,7 +160,7 @@ fn enforce_effects(mut self:Compiler,d:usize)->Unit = {
  if arity(d)==5 {
   let declared=number_of(child(d,3))
   let mut bit=1
-  for i in 0..8 {
+  for i in 0..9 {
    if has_effect(actual,bit) && !has_effect(declared,bit) {
     trace_effect(d,bit)
     let site=number_of(child(d,1))

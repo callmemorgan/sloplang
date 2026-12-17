@@ -6,6 +6,7 @@ if [ "$root" = "$0" ]; then root=.; fi
 print_help() {
     printf '%s\n' \
         'usage: slop build [--root DIR] [--json] FILE -o EXECUTABLE' \
+        '       slop test [--suite FILE] [--root DIR] [--built DIR] [--list] [--timing] [NAME ...]' \
         '       slop check [--root DIR] [--json] FILE' \
         '       slop run [--root DIR] [--json] FILE [-- PROGRAM-ARGS...]' \
         '       slop focus NAME [--file FILE [--root DIR]] [--compact] [--json]' \
@@ -44,6 +45,20 @@ case ${1-} in
         SLOP_FOCUS_EXE=$(command -v "$compiler")
         export SLOP_FOCUS_EXE
         exec "$compiler" --project "$root" --focus "$@" ;;
+    test)
+        shift
+        runner=$root/build/slop-test
+        [ -x "$runner" ] || fail "cannot find $runner. Run make check."
+        case ${1-} in -h|--help) exec "$runner" "$@" ;; esac
+        work=$(mktemp -d "${TMPDIR:-/tmp}/.slop-test.XXXXXXXX")
+        child=''
+        trap 'rm -rf -- "$work"' EXIT
+        trap 'if [ -n "$child" ]; then kill "$child" 2>/dev/null || :; wait "$child" || :; fi; exit 130' HUP INT TERM
+        SLOP_TEST_WORK=$work SLOP_TEST_DRIVER=$root/slop "$runner" "$@" </dev/null &
+        child=$!
+        status=0
+        wait "$child" || status=$?
+        exit "$status" ;;
     wasm) shift; exec "${PYTHON:-python3}" "$root/tools/wasm.py" "$@" ;;
     outline) [ "$#" -eq 1 ] || usage
              app=slop-outline; target=check ;;

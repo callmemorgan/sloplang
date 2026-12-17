@@ -10,3 +10,5 @@ bootstrap/core.h linguist-generated=true
 bootstrap/compile_driver.c text eol=lf
 compiler/*.slop text eol=lf
 std/*.slop text eol=lf
+examples/*.txt text eol=lf
+examples/*.tsv text eol=lf

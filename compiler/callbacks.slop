@@ -89,7 +89,7 @@ fn check_providers(mut self:Compiler,id:usize)->Unit = {
   let actual=number_of(number_of(site))
   let allowed=number_of(child(callback_id(inferred_type(id)),3))
   let mut bit=1
-  for i in 0..8 {
+  for i in 0..9 {
    if has_effect(actual,bit) && !has_effect(allowed,bit) {
     trace_effect(number_of(site),bit)
     report(source_span(NodeId(site)),"callback_effect","callback exceeds effect bound",diagnostic_type(inferred_type(id)),effect_name(bit),text(site),0)

@@ -1,0 +1,13 @@
+# name	program	stdin	stdout	stderr	status	arguments...
+hello	examples/hello.slop		Hello from Slop!\n		0
+factorial	examples/factorial.slop		3628800\n		0
+overlap	examples/overlap.slop		2\n		0
+reply	examples/reply.slop		42\noffline\nwaiting\n		0
+wc	examples/wc.slop	one two\nthree	lines 1\nwords 3\nbytes 13\n		0
+first_line	examples/first_line.slop	one two\r\nthree	one two\n		0
+read_sizes	examples/read_sizes.slop		8\n2\n		0	examples/line.txt	examples/count.txt
+unhex	examples/unhex.slop	53 6C 6f 70 00 ff\n	Slop\x00\xff		0
+log_offsets	examples/log_offsets.slop	INFO\nERROR disk\nWARN ERROR\nERROR	5\n27\nerrors 2\n		0
+generics	examples/generics.slop	host=localhost\nport=8080\n	8080\n		0	port	80
+line_offsets	examples/line_offsets.slop	ab\n\ncd\n	4\n3\n0\n		0
+deltas	examples/deltas.slop	\xff\x00\xff	byte deltas\n-255\n255\n		0
