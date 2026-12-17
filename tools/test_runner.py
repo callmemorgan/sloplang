@@ -138,7 +138,8 @@ fn main()->Unit = print_num(work())
         self.write("sleepy", "exec 1>&- 2>&-; exec sleep 20")
         self.write("last", "exit 0")
         p = self.invoke("--timeout", "150", status=1)
-        self.assertEqual(p.stdout, b"PASS normal\nCRASH die  signal 15\nTIMEOUT sleepy\nPASS last\n2/4 passed\n")
+        self.assertEqual(p.stdout, b"PASS normal\nCRASH die  signal 15  attempt 1 interrupted, result unknown\n"
+                                   b"TIMEOUT sleepy  attempt 1 interrupted, result unknown\nPASS last\n2/4 passed\n")
         for value in ["0", "-1", "99999999999999", "3.5", "", "3600001"]:
             self.assertIn(b"timeout", self.invoke("--timeout", value, status=2).stderr)
 
@@ -158,7 +159,7 @@ fn main()->Unit = print_num(work())
                 self.write("noisy", "exec yes X" + suffix)
                 self.suite.write_text("noisy\tx\t\t\t\t0\n")
                 p = self.invoke("--timeout", "3000", status=1)
-                self.assertEqual(p.stdout, b"OUTPUT LIMIT noisy\n0/1 passed\n")
+                self.assertEqual(p.stdout, b"OUTPUT LIMIT noisy  attempt 1 interrupted, result unknown\n0/1 passed\n")
 
     def test_termination_reaps_worker_and_cleans_private_directory(self):
         import time
@@ -193,3 +194,48 @@ fn main()->Unit = print_num(work())
         p = subprocess.run([ROOT / "build/slopc", "--json"], input=data, capture_output=True)
         self.assertEqual((p.returncode, p.stdout), (1, b""))
         self.assertIn(b"scoped storage", p.stderr)
+
+    def test_worker_loss_does_not_implicitly_replay_side_effects(self):
+        self.suite.write_text("charge\tx\t\t\t\t0\nsibling\tx\t\tgood\\n\t\t0\n")
+        self.write("charge", "echo billed >> account; kill -KILL $$")
+        self.write("sibling", "echo good")
+        p = self.invoke("--retry-safe", "sibling", status=1)
+        self.assertEqual((self.root / "account").read_text(), "billed\n")
+        self.assertIn(b"CRASH charge  signal 9  attempt 1 interrupted, result unknown\n", p.stdout)
+        self.assertTrue(p.stdout.endswith(b"PASS sibling\n1/2 passed\n"))
+        self.assertNotIn(b"retrying", p.stdout)
+
+    def test_explicit_restart_preserves_history_but_counts_one_job(self):
+        self.suite.write_text("repeat\tx\tabc\tabc\t\t0\n")
+        for failure in ("kill -KILL $$", "exec sleep 20"):
+            with self.subTest(failure=failure):
+                self.write("repeat", f"if ! test -f seen; then touch seen; {failure}; fi; cat")
+                p = self.invoke("--retry-safe", "repeat", "--timeout", "150")
+                self.assertIn(b"attempt 1 interrupted, result unknown, retrying", p.stdout)
+                self.assertTrue(p.stdout.endswith(b"PASS repeat  attempt 2\n1/1 passed\n"))
+                (self.root / "seen").unlink()
+
+    def test_bad_outputs_and_normal_failures_never_restart(self):
+        self.suite.write_text("bad\tx\t\tgood\\n\t\t0\n")
+        for command in ("echo wrong", "exit 1", "exec yes"):
+            with self.subTest(command=command):
+                self.write("bad", "echo ran >> trace; " + command)
+                p = self.invoke("--retry-safe", "bad", "--retries", "3", status=1)
+                self.assertEqual((self.root / "trace").read_text(), "ran\n")
+                (self.root / "trace").unlink()
+                self.assertNotIn(b"retrying", p.stdout)
+
+    def test_restart_budget_and_explicit_opt_in(self):
+        self.suite.write_text("bad\tx\t\t\t\t0\nnext\tx\t\t\t\t0\n")
+        self.write("bad", "echo loss >> count; kill -KILL $$")
+        self.write("next", ":")
+        for options in (["--retries", "1"], ["--retry-safe", "missing"], ["--retry-safe", "bad", "next"],
+                        ["--retry-safe", "bad", "--retries", "4"], ["--retry-safe", "bad", "--retries", "-1"]):
+            self.invoke(*options, status=2)
+        self.assertFalse((self.root / "count").exists())
+        for budget in (0, 1, 3):
+            p = self.invoke("--retry-safe", "bad", "--retries", str(budget), status=1)
+            self.assertEqual((self.root / "count").read_text(), "loss\n" * (budget + 1))
+            (self.root / "count").unlink()
+            self.assertEqual(p.stdout.count(b"retrying"), budget)
+            self.assertTrue(p.stdout.endswith(b"PASS next\n1/2 passed\n"))

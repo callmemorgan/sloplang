@@ -20,3 +20,9 @@ Each test runs in its own process group with private input, stdout and stderr. B
 `FAIL` means a mismatched result, `TIMEOUT` means a missed deadline, `CRASH` means a fatal signal and `OUTPUT LIMIT` means more than 1 MiB on either output stream. A normal exit with code 124 still counts as an ordinary exit. The runner stops the rest of that process group before moving on.
 
 Run trusted code only. There is no security sandbox. Programs can still change files, access the network or detach from the group.
+
+## Supervision and retries
+
+When a test is interrupted, the supervisor reports the test and attempt and continues the suite. Because an interruption can happen after a program changes a file, retries are off by default. If you know a test is safe to repeat, run `./slop test --retry-safe reply reply`. The first `reply` allows one retry after a timeout or signal, and the second selects that test.
+
+Repeat `--retry-safe NAME` for each safe test. Add `--retries 0` through `--retries 3` to set the retry budget for each named test. Output mismatches, normal exits, output limits and runner errors never trigger retries. Every attempt stays in the report, and only the final attempt counts. The policy lives in [std/supervisor.slop](../std/supervisor.slop).

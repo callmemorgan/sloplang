@@ -1,0 +1,17 @@
+use std.process.{Status}
+
+// A signal or a deadline loses the worker's reply. The caller must decide
+// whether repeating its side effects is allowed. Counts start at attempt 1.
+pub type Recovery = Complete | Interrupted | Restart
+
+pub fn recovery(status:Status,attempt:usize,repeatable:Bool,retries:usize)->Recovery !{} = {
+  let can_retry=repeatable && attempt>0 && attempt<=retries && attempt<=3
+  match status {
+    Signalled(signal) => if can_retry then Restart else Interrupted,
+    TimedOut => if can_retry then Restart else Interrupted,
+    OutputLimit => Interrupted,
+    CaptureError(code) => Interrupted,
+    Exited(code) => Complete,
+    LaunchError(code) => Complete
+  }
+}

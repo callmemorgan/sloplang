@@ -2,30 +2,44 @@
 // expansion, interpolation or default acceptance of an unexpected exit.
 use std.io.{read,FileError}
 use std.process.{Status,Report,capture_for}
+use std.supervisor.{Recovery,recovery}
 
 type Case = {name:Bytes,source:Bytes,input:Bytes,output:Bytes,errors:Bytes,code:usize,first:usize,end:usize}
-type Options = {file:Bytes,root:Bytes,built:Bytes,list:Bool,timing:Bool,timeout:usize}
+type Options = {file:Bytes,root:Bytes,built:Bytes,list:Bool,timing:Bool,timeout:usize,retries:usize}
 type Verdict = Pass | Fail(Bytes) | Error(Bytes) | Crash(usize) | Deadline | TooMuchOutput
 
 fn usage()->Unit = {
-  print_line("usage: slop test [--suite FILE] [--root DIR] [--built DIR] [--list] [--timing] [--timeout MS] [NAME ...]")
+  print_line("usage: slop test [--suite FILE] [--root DIR] [--built DIR] [--list] [--timing] [--timeout MS] [--retry-safe NAME] [--retries N] [NAME ...]")
   print_line("Default suite: examples/tests.tsv. Run only trusted test programs.")
 }
 
-fn options(names:WordMap)->Result[Options,Bytes] = {
+fn options(names safe:WordMap)->Result[Options,Bytes] = {
   let mut file="examples/tests.tsv"
   let mut root="."
   let mut built=""
   let mut list=false
   let mut timing=false
   let mut timeout=10000
+  let mut retries=1
+  let mut changed=false
   let mut i=0
   while i<argc() decreases argc()-i {
     let flag=arg(i)
     i=i+1
     if flag=="--list" then { list=true }
     else if flag=="--timing" then { timing=true }
-    else if flag=="--timeout" then {
+    else if flag=="--retry-safe" then {
+      if i==argc() { return Err("expected a name after --retry-safe") }
+      map_put(safe,arg(i),1)
+      i=i+1
+    } else if flag=="--retries" then {
+      if changed || i==argc() || arg(i).len!=1 || skip_range(arg(i),0,48,51)!=1 {
+        return Err("expected --retries 0 through 3 once")
+      }
+      retries=parse_num(arg(i))
+      changed=true
+      i=i+1
+    } else if flag=="--timeout" then {
       if i==argc() { return Err("expected milliseconds after --timeout") }
       let value=arg(i)
       if value=="" || value.len>7 || skip_range(value,0,48,57)!=value.len ||
@@ -42,7 +56,8 @@ fn options(names:WordMap)->Result[Options,Bytes] = {
     } else if starts_with(flag,0,"-") then { return Err(join_bytes("unknown test option ",flag)) }
     else { map_put(names,flag,0) }
   }
-  Ok(Options(file,root,built,list,timing,timeout))
+  if changed && map_len(safe)==0 { return Err("--retries requires --retry-safe NAME") }
+  Ok(Options(file,root,built,list,timing,timeout,retries))
 }
 
 fn hex_digit(c:u8)->usize = {
@@ -206,56 +221,79 @@ fn build_case(opts:Options,item:Case)->Result[Bytes,Bytes] = {
   }
 }
 
-fn show_result(item:Case,verdict:Verdict,elapsed:usize,timing:Bool)->usize = {
-  let mut status=0
-  match verdict {
-    Pass => {
-      print_bytes("PASS ")
-      print_bytes(item.name)
-    },
-    Fail(reason) => {
-      print_bytes(join_bytes("FAIL ",item.name))
-      print_bytes(join_bytes("  ",reason))
-      status=1
-    },
-    Crash(signal) => {
-      print_bytes(join_bytes("CRASH ",item.name))
-      print_bytes("  signal ")
-      write_num(signal)
-      status=1
-    },
-    Deadline => {
-      print_bytes(join_bytes("TIMEOUT ",item.name))
-      status=1
-    },
-    TooMuchOutput => {
-      print_bytes(join_bytes("OUTPUT LIMIT ",item.name))
-      status=1
-    },
-    Error(detail) => {
-      print_bytes(join_bytes("ERROR ",item.name))
-      print_bytes(join_bytes("  ",detail))
-      status=2
-    }
-  }
-  if timing { print_bytes(join_bytes("  ",join_bytes(number_text(elapsed)," ms"))) }
-  write_byte(10)
-  flush_stdout()
-  status
+// Keep an attempt's identity and outcome separate from the action taken
+// by the supervisor. Only the last attempt contributes to the suite status.
+type Attempt = {name:Bytes,number:usize,elapsed:usize,verdict:Verdict,action:Recovery}
+
+fn exit_status(verdict:Verdict)->usize = match verdict {
+  Pass => 0,
+  Error(detail) => 2,
+  Fail(reason) => 1,
+  Crash(signal) => 1,
+  Deadline | TooMuchOutput => 1
 }
 
-fn run_case(opts:Options,item:Case,in arguments:Vec[Bytes])->usize = {
+fn describe(dst:Buffer,entry:Attempt,timing:Bool)->Unit = {
+  let name=entry.name
+  match entry.verdict {
+    Pass => buf_append(dst,join_bytes("PASS ",name)),
+    Fail(reason) => {
+      buf_append(dst,join_bytes("FAIL ",name))
+      buf_append(dst,join_bytes("  ",reason))
+    },
+    Crash(signal) => {
+      buf_append(dst,join_bytes("CRASH ",name))
+      buf_append(dst,join_bytes("  signal ",number_text(signal)))
+    },
+    Deadline => buf_append(dst,join_bytes("TIMEOUT ",name)),
+    TooMuchOutput => buf_append(dst,join_bytes("OUTPUT LIMIT ",name)),
+    Error(detail) => {
+      buf_append(dst,join_bytes("ERROR ",name))
+      buf_append(dst,join_bytes("  ",detail))
+    }
+  }
+  if entry.number>1 || entry.action!=Complete {
+    buf_append(dst,join_bytes("  attempt ",number_text(entry.number)))
+  }
+  if entry.action!=Complete { buf_append(dst," interrupted, result unknown") }
+  if entry.action==Restart { buf_append(dst,", retrying") }
+  if timing { buf_append(dst,join_bytes("  ",join_bytes(number_text(entry.elapsed)," ms"))) }
+  buf_push(dst,10)
+}
+
+fn evaluate(opts:Options,item:Case,allowed:Bool,number:usize,report:Report)->Attempt =
+  Attempt(item.name,number,report.elapsed,check_result(item,report),
+    recovery(report.status,number,allowed,opts.retries))
+
+fn run_case(opts:Options,item:Case,in arguments:Vec[Bytes],allowed:Bool)->usize = {
+  let log=buffer()
   let mut command=Vec[Bytes]()
   match build_case(opts,item) {
     Ok(path) => command.push(path),
-    Err(message) => { return show_result(item,Error(message),0,opts.timing) }
+    Err(message) => {
+      describe(log,Attempt(item.name,1,0,Error(message),Complete),opts.timing)
+      buf_write(log)
+      return 2
+    }
   }
   for i in item.first..item.end { command.push(arguments[i]) }
-  let report=capture_for(command,item.input,opts.timeout)
-  show_result(item,check_result(item,report),report.elapsed,opts.timing)
+  let mut status=2
+  for attempt in 1..opts.retries+2 {
+    let mut again=false
+    scratch {
+      let report=capture_for(command,item.input,opts.timeout)
+      let entry=evaluate(opts,item,allowed,attempt,report)
+      describe(log,entry,opts.timing)
+      again=entry.action==Restart
+      status=exit_status(entry.verdict)
+    }
+    if !again { break }
+  }
+  buf_write(log)
+  status
 }
 
-fn run_suite(opts:Options,names:WordMap)->usize = {
+fn run_suite(opts:Options,names safe:WordMap)->usize = {
   let mut cases=Vec[Case]()
   let mut arguments=Vec[Bytes]()
   let mut problem=""
@@ -264,13 +302,23 @@ fn run_suite(opts:Options,names:WordMap)->usize = {
     err_line(join_bytes(opts.file,join_bytes(": ",problem)))
     return 2
   }
+  for k in 0..map_len(safe) {
+    let name=map_key(safe,k)
+    let mut found=false
+    for j in 0..cases.len { if cases[j].name==name { found=true } }
+    if !found {
+      err_line(join_bytes("--retry-safe requires a selected test: ",name))
+      return 2
+    }
+  }
   let mut status=0
   let mut passed=0
   for i in 0..cases.len {
     if opts.list then print_line(cases[i].name)
     else {
       scratch {
-        let code=run_case(opts,cases[i],arguments)
+        let code=run_case(opts,cases[i],arguments,map_has(safe,cases[i].name))
+        flush_stdout()
         if code==0 { passed=passed+1 }
         if code>status { status=code }
       }
@@ -291,8 +339,9 @@ fn main()->usize = {
     return 0
   }
   let names=word_map()
-  match options(names) {
-    Ok(opts) => run_suite(opts,names),
+  let safe=word_map()
+  match options(names,safe) {
+    Ok(opts) => run_suite(opts,names,safe),
     Err(message) => {
       err_line(message)
       usage()
