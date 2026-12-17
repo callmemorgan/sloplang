@@ -1,0 +1,40 @@
+name: Native smoke test
+
+on:
+  push: &changes
+    branches: [main]
+    paths:
+      - .github/workflows/ci.yml
+      - .gitattributes
+      - Makefile
+      - slop
+      - 'compiler/*.slop'
+      - 'bootstrap/*.h'
+      - bootstrap/compile_driver.c
+      - bootstrap/snapshot/slopc.c
+      - bootstrap/snapshot/manifest.sha256
+      - 'std/**/*.slop'
+      - 'apps/**/*.slop'
+      - 'examples/*.slop'
+      - tools/outline.slop
+  pull_request: *changes
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rebuild Slop and check the examples, Focus and five tools
+        run: |
+          make -s check check-apps CFLAGS=-O0 APPFLAGS=-O0
+          ./slop focus NodeKind --matches

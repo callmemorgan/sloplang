@@ -15,6 +15,7 @@ print_help() {
         '                       [--body EXPR | --replace OLD NEW | --patch | --range START END TEXT]' \
         '                       [--emit-c]' \
         '       slop outline | grep | fd | du | jq | awk | wasm [arguments...]' \
+        '       slop --version' \
         '' \
         'Focus reads the live compiler sources by default. Edits are checked in memory.' \
         'Pass --body - or --patch to read an expression or a JSON [old,new] pair from stdin.' \
@@ -34,6 +35,7 @@ fail() {
 
 case ${1-} in
     -h|--help) print_help; exit 0 ;;
+    --version) [ "$#" -eq 1 ] || usage; printf '%s\n' 'slop 0.1.0'; exit 0 ;;
     focus)
         shift
         case ${1-} in -h|--help) print_help; exit 0 ;; ''|-*) usage ;; esac

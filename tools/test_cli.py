@@ -42,6 +42,7 @@ class CliTests(unittest.TestCase):
         for mode in (b"build", b"check", b"run", b"outline", b"wasm", b"focus"):
             self.assertIn(mode, help_text)
         self.assertIn(b"--matches", self.invoke("focus", "--help").stdout)
+        self.assertIn(b"--version", help_text)
         for args in [(), ("other",), ("outline", "extra"), ("build", "file"), ("check",),
                      ("build", "-o", "out", "-o", "again", "file"), ("build", "file", "-o"),
                      ("check", "--root"), ("check", "--root", ".", "--root", ".", "file"),
@@ -51,6 +52,16 @@ class CliTests(unittest.TestCase):
                 result = self.invoke(*args, status=2)
                 self.assertFalse(result.stdout)
                 self.assertIn(b"usage: slop", result.stderr)
+
+    def test_version_runs_before_bootstrap(self):
+        script = shutil.copy(SLOP, self.work)
+        self.env.update(PATH="", SLOPC="/no-compiler", CC="/no-cc")
+        result = subprocess.run([script, "--version"], cwd=self.work, env=self.env,
+                                capture_output=True, timeout=5, check=True)
+        self.assertEqual(result.stdout, b"slop 0.1.0\n")
+        self.assertFalse(result.stderr)
+        self.assertFalse((self.work / "build").exists())
+        self.invoke("--version", "unexpected", status=2)
 
     def test_run_keeps_input_arguments_cwd_and_status(self):
         self.env["TMPDIR"] = self.tmp.name

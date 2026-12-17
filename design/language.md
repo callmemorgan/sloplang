@@ -56,7 +56,7 @@ Today a field can hold an integer, `Bool`, `f64`, `Bytes`, an ordinary tagged un
 
 A braced `if p { ... }` is a statement. Its Boolean condition runs once. Only the selected block executes, with its usual local scope and cleanup. The optional `else` takes a block or another `if`. The old `if p then action() else ()` remains valid. Keep `if p then a else b` for a value.
 
-Each `match` evaluates its subject once and must cover every variant exactly once. Variants without a payload can [share one arm](../README.md#compare-values-and-share-a-match-arm), as in `Offline | TimedOut => 0`. The checker counts each label separately, rejects duplicates and reports the first missing variant in declaration order. A new variant always requires a decision.
+Each `match` evaluates its subject once and must cover every variant exactly once. Variants without a payload can [share one arm](../GUIDE.md#compare-values-and-share-a-match-arm), as in `Offline | TimedOut => 0`. The checker counts each label separately, rejects duplicates and reports the first missing variant in declaration order. A new variant always requires a decision.
 
 For `==` and `!=`, both operands evaluate once, from left to right, and must have the same concrete type. Records compare their fields in declaration order. A union compares its tag first and then the active payload when the tags agree. Byte sequences compare by contents, including embedded zeros. Each scalar follows its own rules, including floating-point equality. A NaN field compares unequal even to itself.
 

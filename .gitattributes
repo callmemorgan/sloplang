@@ -2,7 +2,6 @@
 bootstrap/bridge/v*.* text eol=lf
 bootstrap/legacy/* text eol=lf
 slop text eol=lf
-quota.sh text eol=lf
 # The release seed and all inputs to its C compilation have exact LF bytes.
 bootstrap/snapshot/* text eol=lf
 bootstrap/snapshot/slopc.c linguist-generated=true
