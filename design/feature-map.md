@@ -61,19 +61,7 @@ Keep the [snapshot ID](https://github.com/callmemorgan/slopyard/blob/dfe9e203282
 
 The [native runner](../tools/testing.md) already supervises subprocesses. Each process gets its own input and output. A test failure, a missed deadline and a fatal signal have separate outcomes. Retries require explicit permission for each test.
 
-### Check two workspaces at once
-
-When Yard restores two candidates, each verifier needs to read its own copy of `value.txt`. Today, [`capture_for` and `run_batch`](../std/process.slop) inherit the runner's working directory. `working_dir()` reports that directory, and [`--root`](../bootstrap/README.md#local-modules) controls imports.
-
-The proposed `capture_in(dir,argv,input,ms)` and `enqueue_in(mut jobs,dir,argv,input)` helpers would set the working directory and `PWD` for that child alone, leaving existing calls unchanged. Pass an absolute verifier path and literal arguments without a shell. A working directory provides no sandbox.
-
-**First test.** Give the two files different contents and include spaces in both directory names. Have each command signal that it has started, then wait until both are ready before reading `value.txt`. Confirm that each reads its own file, the caller's directory never changes and reports arrive in submission order. A missing directory should produce `LaunchError` for that command alone. Keep timeouts, process group cleanup and the 1 MiB limit on each output stream.
-
-### Save a small attempt record
-
-A separate [file operation](../std/io.slop) would let a runner replace one small record safely. The [compiler cache](../bootstrap/cache.h) is disposable, so its rename alone cannot confirm that a record will survive a crash.
-
-On Linux, write and sync a temporary file in the same directory, [replace the record atomically](https://man7.org/linux/man-pages/man2/rename.2.html), then [sync the directory](https://man7.org/linux/man-pages/man2/fsync.2.html) before reporting success. Test failures on both sides of the rename. A failed write must leave the old record intact. If the final sync fails, the new record may already be visible and its durability is uncertain. The runner still owns retry decisions.
+The [two-workspace example](../examples/README.md#check-two-workspaces) runs a command in each directory and saves both results in one record. If a worker disappears after changing a file, how can the runner tell whether to retry? A useful next test would interrupt the runner after it publishes the record and check that recovery never repeats a completed job.
 
 ### Exchange owned data between workers
 

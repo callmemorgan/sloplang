@@ -86,6 +86,8 @@ class TypeInternalsTests(unittest.TestCase):
  ensure(has_effect(service_mask("pcre_bytes_compile"),1024) && !has_effect(service_mask("regex_compile"),1024),"regex")
  ensure(builtin_effects("proc_capture")==805 && builtin_effects("proc_capture_for")==821,"command")
  ensure(builtin_effects("proc_batch")==885 && has_effect(service_mask("proc_batch"),1024),"batch")
+ ensure(builtin_effects("proc_capture_in")==821 && builtin_effects("proc_batch_in")==885,"child directories")
+ ensure(builtin_effects("file_replace_sync")==519 && has_effect(service_mask("file_replace_sync"),1024),"durable file")
  // A familiar prefix cannot supply permissions for an unclassified name.
  declare("word_extra","Unit",false)
  ensure(builtin_effects("word_extra")==1023 && builtin_effects("tree_unknown")==1023,"unknown")

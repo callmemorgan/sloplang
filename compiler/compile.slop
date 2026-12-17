@@ -76,6 +76,7 @@ fn prelude(mut self:Compiler)->Unit = {
  // Unpacked bytes belong to the current visitor.
  native(alloc,"Bytes","Bytes","unpack")
  native(io+fs+alloc+state,"usize","Buffer,Bytes","read_into")
+ native(io+fs+alloc+serial,"usize","Bytes,Bytes","file_replace_sync")
  native(fs+alloc,"Bytes","Bytes,usize","read_prefix")
  service(io+serial,"Unit","Bytes","err_line err_bytes")
  service(io,"Unit","u8","write_byte")
@@ -145,7 +146,9 @@ fn prelude(mut self:Compiler)->Unit = {
  native(alloc+env,"Bytes","Bytes","env_value")
  native(fs+alloc,"Bytes","","working_dir")
  native(process+io+alloc+shared+clock+parallel,"usize","Strings,Words,Strings,usize,Words,Strings,Strings","proc_batch")
+ native(process+io+alloc+shared+clock+parallel,"usize","Strings,Words,Strings,Words,Strings,usize,Words,Strings,Strings","proc_batch_in")
  native(process+io+alloc+shared+clock,"usize","Strings,usize,Bytes,Buffer,Buffer,usize","proc_capture_for")
+ native(process+io+alloc+shared+clock,"usize","Bytes,Strings,usize,Bytes,Buffer,Buffer,usize","proc_capture_in")
  native(process+io+alloc+shared,"usize","Strings,usize,Bytes,Buffer,Buffer","proc_capture")
  native(shared,"Bool","PathTree,usize","tree_empty")
  service(pure,"usize","Bytes,usize,u8,u8","find_control skip_range")

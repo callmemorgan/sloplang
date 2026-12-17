@@ -56,12 +56,61 @@ static inline int slop_watch_signals(void) {
     return 0;
 }
 
+// Keep inherited-directory commands usable on older libc targets.
+#ifndef SLOP_HAVE_SPAWN_CHDIR
+#if defined(__GLIBC_PREREQ)
+#define SLOP_HAVE_SPAWN_CHDIR __GLIBC_PREREQ(2, 29)
+#else
+#define SLOP_HAVE_SPAWN_CHDIR 1
+#endif
+#endif
+
+// A file action changes only the child. Build a private PWD entry for
+// programs that consult the environment instead of calling getcwd().
+static inline int slop_child_directory(posix_spawn_file_actions_t *actions,
+                                       Bytes dir, char ***env) {
+#if defined(__linux__) && defined(_GNU_SOURCE) && SLOP_HAVE_SPAWN_CHDIR
+    if (!dir.len) return EINVAL;
+    char *name = slop_path_name(dir);
+    if (!name) return errno;
+    char *absolute = realpath(name, NULL);
+    int rc = absolute ? posix_spawn_file_actions_addchdir_np(actions, absolute) : errno;
+    free(name);
+    if (rc) { free(absolute); return rc; }
+
+    size_t count = 0;
+    if (environ) while (environ[count]) ++count;
+    char **copy = calloc(count + 2, sizeof *copy);
+    size_t size = strlen(absolute) + 1;
+    if (!copy || !(copy[0] = malloc(4 + size))) {
+        free(copy);
+        free(absolute);
+        return ENOMEM;
+    }
+    memcpy(copy[0], "PWD=", 4);
+    memcpy(copy[0] + 4, absolute, size);
+    free(absolute);
+    size_t n = 1;
+    for (size_t i = 0; i < count; ++i) {
+        if (strncmp(environ[i], "PWD=", 4)) copy[n++] = environ[i];
+    }
+    *env = copy;
+    return 0;
+#else
+    (void)actions;
+    (void)dir;
+    (void)env;
+    return ENOTSUP;
+#endif
+}
+
 static inline int slop_launch(SlopChild *child, Strings args, size_t first, size_t count,
-                              Bytes input, size_t timeout) {
+                              Bytes input, size_t timeout, const Bytes *dir) {
     if (!count || count > 4096 || first > SIZE_MAX - count) return EINVAL;
     *child = (SlopChild){.fd = {-1, -1}, .timeout = timeout};
     int send[2] = {-1, -1};
     char **argv = slop_zero_array(count + 1, sizeof *argv);
+    char **env = NULL;
     FILE *source = NULL;
     posix_spawn_file_actions_t actions;
     posix_spawnattr_t attr;
@@ -76,6 +125,12 @@ static inline int slop_launch(SlopChild *child, Strings args, size_t first, size
         if (!argv[i]) { rc = ENOMEM; goto done; }
         if (s.len) memcpy(argv[i], s.data, s.len);
         argv[i][s.len] = 0;
+    }
+    if (dir) {
+        // Never resolve the verifier itself against the restored workspace.
+        if (argv[0][0] != '/') { rc = EINVAL; goto done; }
+        rc = slop_child_directory(&actions, *dir, &env);
+        if (rc) goto done;
     }
     source = tmpfile();
     if (!source) { rc = errno; goto done; }
@@ -100,12 +155,13 @@ static inline int slop_launch(SlopChild *child, Strings args, size_t first, size
     if ((rc = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP)) ||
         (rc = posix_spawnattr_setpgroup(&attr, 0))) goto done;
     child->start = sl_monotonic_ms();
-    rc = posix_spawn(&child->pid, argv[0], &actions, &attr, argv, environ);
+    rc = posix_spawn(&child->pid, argv[0], &actions, &attr, argv, env ? env : environ);
 done:
     posix_spawnattr_destroy(&attr);
     posix_spawn_file_actions_destroy(&actions);
     for (size_t i = 0; i < count; ++i) free(argv[i]);
     free(argv);
+    if (env) { free(env[0]); free(env); }
     if (source) fclose(source);
     for (int i = 0; i < 2; ++i) {
         if (send[i] >= 0) close(send[i]);
@@ -228,15 +284,15 @@ static inline void slop_await(SlopChild *jobs, size_t count, size_t *elapsed) {
     }
 }
 
-static inline size_t sl_proc_capture_for(Strings args, size_t count, Bytes input,
-                                        Buffer output, Buffer errors, size_t timeout) {
+static inline size_t slop_capture_command(const Bytes *dir, Strings args, size_t count,
+                                          Bytes input, Buffer output, Buffer errors, size_t timeout) {
     if (output == errors) return SLOP_LAUNCH + EINVAL;
     sl_buf_clear(output);
     sl_buf_clear(errors);
     int rc = slop_watch_signals();
     if (rc) return SLOP_LAUNCH + rc;
     SlopChild child;
-    rc = slop_launch(&child, args, 0, count, input, timeout);
+    rc = slop_launch(&child, args, 0, count, input, timeout, dir);
     if (!rc) {
         slop_await(&child, 1, NULL);
         slop_collect(&child, output, errors);
@@ -245,15 +301,30 @@ static inline size_t sl_proc_capture_for(Strings args, size_t count, Bytes input
     return rc ? SLOP_LAUNCH + (size_t)rc : child.result;
 }
 
+static inline size_t sl_proc_capture_for(Strings args, size_t count, Bytes input,
+                                        Buffer output, Buffer errors, size_t timeout) {
+    return slop_capture_command(NULL, args, count, input, output, errors, timeout);
+}
+
+static inline size_t sl_proc_capture_in(Bytes dir, Strings args, size_t count, Bytes input,
+                                       Buffer output, Buffer errors, size_t timeout) {
+    return slop_capture_command(&dir, args, count, input, output, errors, timeout);
+}
+
 // The private ABI uses end offsets into one argument array. A failure to
-// launch one job leaves all other results in their original slots.
-static inline size_t sl_proc_batch(Strings args, Words ends, Strings feeds, size_t timeout,
-                                   Words results, Strings output, Strings errors) {
+// launch one job leaves all other results in their original slots. The
+// presence bit distinguishes an invalid empty directory from inheritance.
+static inline size_t sl_proc_batch_in(Strings args, Words ends, Strings feeds,
+                                     Words selected, Strings dirs, size_t timeout,
+                                     Words results, Strings output, Strings errors) {
     size_t count = ends->len;
     if (count > SLOP_JOB_LIMIT || ends == results || output == errors ||
-        args == output || args == errors || feeds == output || feeds == errors) return EINVAL;
+        args == output || args == errors || feeds == output || feeds == errors ||
+        (selected && (selected->len != count || selected == results ||
+                      dirs == output || dirs == errors))) return EINVAL;
     for (size_t i = 0; i < count; ++i) {
-        if (ends->data[i] > args->cap || (i && ends->data[i] < ends->data[i-1])) return EINVAL;
+        if (ends->data[i] > args->cap || (i && ends->data[i] < ends->data[i-1]) ||
+            (selected && selected->data[i] > 1)) return EINVAL;
     }
     int rc = slop_watch_signals();
     if (rc) return (size_t)rc;
@@ -262,8 +333,12 @@ static inline size_t sl_proc_batch(Strings args, Words ends, Strings feeds, size
     size_t first = 0;
     for (size_t i = 0; i < count; ++i) {
         size_t end = ends->data[i];
+        Bytes dir;
+        bool change = selected && selected->data[i];
+        if (change) dir = sl_text_get(dirs, i);
         rc = slop_interrupt ? EINTR : slop_launch(&jobs[i], args, first, end - first,
-                                                 sl_text_get(feeds, i), timeout);
+                                                 sl_text_get(feeds, i), timeout,
+                                                 change ? &dir : NULL);
         if (rc) {
             jobs[i] = (SlopChild){.fd = {-1, -1}, .result = SLOP_LAUNCH + (size_t)rc};
         }
@@ -281,6 +356,11 @@ static inline size_t sl_proc_batch(Strings args, Words ends, Strings feeds, size
         slop_collect(job, NULL, NULL);
     }
     return 0;
+}
+
+static inline size_t sl_proc_batch(Strings args, Words ends, Strings feeds, size_t timeout,
+                                   Words results, Strings output, Strings errors) {
+    return sl_proc_batch_in(args, ends, feeds, NULL, NULL, timeout, results, output, errors);
 }
 
 static inline size_t sl_proc_capture(Strings args, size_t count, Bytes input,

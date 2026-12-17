@@ -10,6 +10,8 @@ These features are on `main` after `v0.1.0`. If you already have a checkout, run
 - **Store one collection inside another.** [Vectors](design/card.md#growable-vectors) can own vectors, byte buffers and records with owned fields. Generic records and functions can work with owned values. Try the [transpose example](examples/transpose.slop).
 - **Find callers across imports.** [Focus](tools/focus.md#follow-callers-across-files) can follow direct and indirect callers from a helper in a library back to your program. Edits still target one function in the entry file.
 - **Reuse generated C between commands.** [`--cache-dir`](bootstrap/README.md#persistent-native-cache) enables a private disk cache for native `check`, `build` and `run`. A change to an imported file triggers a full check.
+- **[Check two workspaces](examples/README.md#check-two-workspaces) at once.** `std.process.capture_in` and `enqueue_in` give each command its own working directory. Existing helper calls still work. If you build a `Command` directly, pass `None` or `Some(dir)` as the third argument.
+- **[Save a small record](bootstrap/README.md#durable-file-replacement) on Linux.** `std.fs.replace_durable` replaces a file atomically and syncs its directory. If an error happens when the new record may already be visible, you get `DurabilityUnknown` so you can check before retrying.
 
 [Compare `v0.1.0` with `main`](https://github.com/callmemorgan/sloplang/compare/v0.1.0...main)
 

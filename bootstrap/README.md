@@ -110,7 +110,25 @@ Using [`sum_chunks`](chunks.h) requires `alloc` and `parallel` plus the visitor'
 
 The [process library](../std/process.slop) runs an explicit executable path with literal arguments. `capture_for` collects output and status for one command. `run_batch` returns reports in submission order. A zero timeout disables the deadline. Both need the `process` effect and are unavailable in file workers and WebAssembly programs.
 
-The [test runner](../tools/testing.md) uses these operations to distinguish a failed test, a timeout and a launch error. Only run trusted commands. The runner provides no sandbox.
+The [test runner](../tools/testing.md) uses these operations to distinguish a failed test, a timeout and a launch error. For a [per-command working directory](../tools/testing.md#choose-a-working-directory), the Linux runtime uses a child-only spawn action and gives the child its own `PWD`, leaving the parent unchanged. Only run trusted commands. The runner provides no sandbox.
+
+The directory operation needs `posix_spawn_file_actions_addchdir_np`. When targeting glibc before 2.29 or building with `-DSLOP_HAVE_SPAWN_CHDIR=0`, a request to set the directory returns `LaunchError(ENOTSUP)`. Commands that inherit the caller's directory still run.
+
+### Durable file replacement
+
+To save a small local record on Linux, add `use std.fs.{replace_durable,ReplaceError}` before the first declaration. [`replace_durable(path,data)`](../std/fs.slop) returns `Result[Unit,ReplaceError]` and requires `io`, `fs` and `alloc`.
+
+| Outcome | What the caller knows |
+| --- | --- |
+| `Ok` | Slop synced the complete file, renamed it into place and synced the parent directory. |
+| `Err(NotReplaced(e))` | This call left the destination unchanged. Check `e.path` and the system error number in `e.code`. |
+| `Err(DurabilityUnknown(e))` | The new record may already be visible. Check the saved state before deciding whether to retry. |
+
+Both error cases carry a [`FileError`](../std/io.slop). The [runtime](durable.h) writes a temporary file in the same directory, [replaces the destination atomically](https://man7.org/linux/man-pages/man2/rename.2.html) and [syncs the directory entry](https://man7.org/linux/man-pages/man2/fsync.2.html). An I/O error during the rename, or a failure while syncing or closing the directory, can leave the outcome uncertain. Slop never retries the replacement on its own.
+
+Use an existing, trusted parent directory on a local filesystem that supports these operations. Slop makes no guarantees on arbitrary filesystems. Parent paths can follow symlinks, and the final name rejects any existing symlink, directory or special file. The new file starts with mode `0600` subject to the process umask. Replacing a file discards its old metadata. Concurrent writers can overwrite one another, and an interrupted process can leave a temporary file behind.
+
+[Tests](test_durable.py) interrupt the process on either side of the rename and simulate failed writes and syncs. Surviving a power loss also depends on the filesystem and storage device.
 
 ## Storage and borrowing
 

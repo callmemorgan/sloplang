@@ -266,15 +266,16 @@ Import only the names you use. Put `use` lines before any definitions, as in `us
 | Transform a success or error | [`std.result`](std/result.slop) | `map_ok`, `map_error`, `and_then` |
 | Read or extend a vector of copyable values | [`std.vec`](std/vec.slop) | `get`, `first`, `last`, `extend`, `copy` |
 | Read files and report errors | [`std.io`](std/io.slop) | `read`, `mapped`, `FileError` |
+| Save a small record on Linux | [`std.fs`](std/fs.slop) | `replace_durable`, `ReplaceError` |
 | Walk directories | [`std.tree`](std/tree.slop) | `TreeOptions`, `enable`, `snapshot` |
 | Decode text | [`std.encoding`](std/encoding.slop) | `encoding`, `decode` |
 | Compile regular expressions | [`std.regex`](std/regex.slop) and [`std.pcre`](std/pcre.slop) | `pattern`, `perl_pattern`, `byte_pattern` |
-| Run trusted commands | [`std.process`](std/process.slop) | `capture_for`, `batch`, `enqueue`, `run_batch` |
+| Run trusted commands | [`std.process`](std/process.slop) | `capture_for`, `capture_in`, `batch`, `enqueue`, `enqueue_in`, `run_batch` |
 | Decide whether to retry | [`std.supervisor`](std/supervisor.slop) | `Recovery`, `recovery` |
 
 [`std/core.slop`](std/core.slop) supplies built-in operations such as `parse_num` and `number_text`. You can call these without an import. Run `./slop focus number_text --file std/core.slop` to inspect the formatter.
 
-For file lifetimes, optional PCRE2 support and worker restrictions, see [streams, files and workers](bootstrap/README.md#streams-files-and-workers). For process limits and retries, see the [test runner](tools/testing.md).
+Try [checking two workspaces](examples/README.md#check-two-workspaces) to see how a program runs the same command in different directories and saves the results. For file lifetimes, optional PCRE2 support and worker restrictions, see [streams, files and workers](bootstrap/README.md#streams-files-and-workers). For process limits and retries, see the [test runner](tools/testing.md).
 
 ## Work on one function
 

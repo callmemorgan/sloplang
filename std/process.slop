@@ -1,3 +1,5 @@
+use std.option.{Option}
+
 // Captured commands use an explicit executable path and literal arguments.
 pub type Status = Exited(usize) | Signalled(usize) | LaunchError(usize) | CaptureError(usize)
   | TimedOut | OutputLimit
@@ -15,26 +17,43 @@ pub fn capture(in argv:Vec[Bytes],input:Bytes)->Report !{process,io,alloc,state,
   capture_for(argv,input,0)
 
 // Zero means unlimited. The deadline starts as the process launches.
-pub fn capture_for(in argv:Vec[Bytes],input:Bytes,ms:usize)->Report !{process,io,alloc,state,clock} = {
+pub fn capture_for(in argv:Vec[Bytes],input:Bytes,ms:usize)->Report !{process,io,alloc,state,clock} =
+  collect(None,argv,input,ms)
+
+// Only the child changes directories. argv[0] must be an absolute path.
+pub fn capture_in(dir:Bytes,in argv:Vec[Bytes],input:Bytes,ms:usize)->Report !{process,io,alloc,state,clock} =
+  collect(Some(dir),argv,input,ms)
+
+fn collect(dir:Option[Bytes],in argv:Vec[Bytes],input:Bytes,ms:usize)->Report = {
   let args = strings()
   for i in 0..argv.len { text_set(args,i,argv[i]) }
   let output = buffer()
   let errors = buffer()
   let start = monotonic_ms()
-  let result = proc_capture_for(args,argv.len,input,output,errors,ms)
+  let mut result = 0
+  match dir {
+    None => { result = proc_capture_for(args,argv.len,input,output,errors,ms) },
+    Some(path) => { result = proc_capture_in(path,args,argv.len,input,output,errors,ms) }
+  }
   Report(outcome(result),buf_take_bytes(output),buf_take_bytes(errors),monotonic_ms()-start)
 }
 
 // Each batch owns the argument lists. It holds no pointers to the vectors
 // passed to enqueue. Commands and replies are paired by submission order.
-pub type Command[T] = {argv:T,input:Bytes}
+pub type Command[T] = {argv:T,input:Bytes,dir:Option[Bytes]}
 pub type Batch = {commands:Vec[Command[Vec[Bytes]]]}
 pub fn batch()->Batch = Batch(Vec[Command[Vec[Bytes]]]())
 
-pub fn enqueue(mut jobs:Batch,in argv:Vec[Bytes],input:Bytes)->Unit = {
+pub fn enqueue(mut jobs:Batch,in argv:Vec[Bytes],input:Bytes)->Unit =
+  queue(mut jobs,None,argv,input)
+
+pub fn enqueue_in(mut jobs:Batch,dir:Bytes,in argv:Vec[Bytes],input:Bytes)->Unit =
+  queue(mut jobs,Some(dir),argv,input)
+
+fn queue(mut jobs:Batch,dir:Option[Bytes],in argv:Vec[Bytes],input:Bytes)->Unit = {
   let mut saved=Vec[Bytes]()
   for i in 0..argv.len { saved.push(argv[i]) }
-  jobs.commands.push(Command(move(saved),input))
+  jobs.commands.push(Command(move(saved),input,dir))
 }
 
 pub fn run_batch(in jobs:Batch,ms:usize)->Vec[Report] !{process,io,alloc,state,clock,parallel} = {
@@ -42,6 +61,9 @@ pub fn run_batch(in jobs:Batch,ms:usize)->Vec[Report] !{process,io,alloc,state,c
   let args=strings()
   let ends=words(0)
   let feeds=strings()
+  let dirs=strings()
+  let selected=words(jobs.commands.len)
+  let mut directed=false
   let mut count=0
   for i in 0..jobs.commands.len {
     for j in 0..jobs.commands[i].argv.len {
@@ -50,11 +72,20 @@ pub fn run_batch(in jobs:Batch,ms:usize)->Vec[Report] !{process,io,alloc,state,c
     }
     word_push(ends,count)
     text_set(feeds,i,jobs.commands[i].input)
+    match jobs.commands[i].dir {
+      None => (),
+      Some(path) => {
+        directed=true
+        word_set(selected,i,1)
+        text_set(dirs,i,path)
+      }
+    }
   }
   let metadata=words(0)
   let output=strings()
   let errors=strings()
-  let issue=proc_batch(args,ends,feeds,ms,metadata,output,errors)
+  let issue=if directed then proc_batch_in(args,ends,feeds,selected,dirs,ms,metadata,output,errors)
+            else proc_batch(args,ends,feeds,ms,metadata,output,errors)
   for i in 0..jobs.commands.len {
     if issue!=0 then replies.push(Report(LaunchError(issue),"","",0))
     else replies.push(Report(outcome(word_get(metadata,2*i)),text_get(output,i),text_get(errors,i),word_get(metadata,2*i+1)))

@@ -163,8 +163,6 @@ static inline Bytes sl_error_text(size_t code) {
 }
 
 #ifndef SLOP_WASM_TARGET
-#include "process.h"
-
 static void slop_release_input(uint8_t *data, size_t mapping) {
     if (mapping) munmap(data, mapping);
     else free(data);
@@ -313,4 +311,8 @@ static inline Bytes sl_map_file(Bytes path) { return slop_read_file(path, true);
 #endif
 #include "file_info.h"
 #include "stream.h"
+#ifndef SLOP_WASM_TARGET
+#include "durable.h"
+#include "process.h"
+#endif
 #endif

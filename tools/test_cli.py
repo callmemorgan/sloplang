@@ -145,6 +145,22 @@ exec "$REAL_{key}" "$@"
         entry.write_text(repaired.replace("show(Pending)", "show(Pending)\n  show(Cancelled)"))
         self.assertEqual(self.invoke("run", entry).stdout, expected + b"cancelled\n")
 
+    def test_check_two_workspaces_and_replace_the_attempt_record(self):
+        original = (ROOT / "examples/overlap.slop").read_text()
+        left = self.write("candidate one/overlap.slop", original)
+        right = self.write("candidate two/overlap.slop", original.replace("hits+1", "hits+2"))
+        self.invoke("check", right)
+        tool = self.work / "compare"
+        self.invoke("build", "--root", ROOT, ROOT / "examples/verify_pair.slop", "-o", tool)
+        record = self.work / "attempt"
+        for status, expected in [(1, b"passed\nwrong output\n"), (0, b"passed\npassed\n")]:
+            result = subprocess.run([tool, SLOP, left.parent, right.parent, record],
+                                    cwd=self.work, env=self.env, capture_output=True, timeout=60)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (status, expected, b""))
+            self.assertEqual(record.read_bytes(), expected)
+            right.write_text(original)
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
     def test_build_keeps_last_binary_and_installs_atomically(self):
         entry = self.write("main.slop", 'fn main()->Unit = print_line("first")')
         output = self.work / "@bin dir/my program"

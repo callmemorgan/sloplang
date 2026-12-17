@@ -1,0 +1,49 @@
+// Run two trusted copies of the overlap example. Each must print 2.
+use std.process.{Status,Report,batch,enqueue_in,run_batch}
+use std.fs.{ReplaceError,replace_durable}
+
+fn verdict(r:Report)->Bytes = match r.status {
+  Exited(code) => if code!=0 then "failed\n" else
+    if r.stdout=="2\n" then "passed\n" else "wrong output\n",
+  LaunchError(code) => "launch error\n",
+  CaptureError(code) => "capture error\n",
+  Signalled(signal) => "interrupted\n",
+  TimedOut => "timeout\n",
+  OutputLimit => "output limit\n"
+}
+
+fn main()->usize = {
+  if argc()!=4 {
+    err_line("usage: verify_pair /absolute/path/to/slop LEFT RIGHT RECORD")
+    return 2
+  }
+  let mut command=Vec[Bytes]()
+  command.push(arg(0))
+  command.push("run")
+  command.push("overlap.slop")
+  let mut jobs=batch()
+  enqueue_in(mut jobs,arg(1),command,"")
+  enqueue_in(mut jobs,arg(2),command,"")
+  let reports=run_batch(jobs,30000)
+  let left=verdict(reports[0])
+  let right=verdict(reports[1])
+  let record=join_bytes(left,right)
+  match replace_durable(arg(3),record) {
+    Ok => {
+      print_bytes(record)
+      if left=="passed\n" && right=="passed\n" then 0 else 1
+    },
+    Err(error) => match error {
+      NotReplaced(e) => {
+        err_line("record was not replaced")
+        err_line(error_text(e.code))
+        2
+      },
+      DurabilityUnknown(e) => {
+        err_line("check the record before retrying")
+        err_line(error_text(e.code))
+        3
+      }
+    }
+  }
+}

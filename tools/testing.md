@@ -46,3 +46,27 @@ Use `./slop test --jobs 4` to build and run independent tests in parallel. The d
 For deterministic tests, output stays stable unless you pass `--timing`, though completion order and external effects can still vary. Avoid shared writable files. On Linux, [the tests](test_runner.py) check that two workers overlap, killing one leaves its sibling running and a retry never repeats a healthy sibling.
 
 Ordinary Slop programs can also call `batch`, `enqueue` and `run_batch` from [std.process](../std/process.slop) with up to 32 commands. Each argument list starts with an executable path. The batch takes an input snapshot per command and returns a vector of reports in submission order. It requires the `parallel` and `process` services along with `clock`, `io`, `alloc` and `state`.
+
+## Choose a working directory
+
+Use `capture_in(dir,argv,input,ms)` for one command or `enqueue_in(mut jobs,dir,argv,input)` to queue it. Pass an absolute executable path in `argv[0]`. Slop passes the other arguments literally, without a shell. A relative `dir` is resolved from the caller's directory at launch. Only the child changes directories and gets the resolved `PWD`, while the parent stays unchanged. Run trusted commands only, as a working directory is no sandbox and the child can still access files outside it.
+
+This function runs the same executable in two directories so each child reads its own copy of `value.txt`.
+
+```slop
+use std.process.{Report,batch,enqueue_in,run_batch}
+
+fn check_both(exe left right:Bytes)->Vec[Report] = {
+  let mut cmd=Vec[Bytes]()
+  cmd.push(exe)
+  cmd.push("value.txt")
+  let mut jobs=batch()
+  enqueue_in(mut jobs,left,cmd,"")
+  enqueue_in(mut jobs,right,cmd,"")
+  run_batch(jobs,5000)
+}
+```
+
+The first report belongs to `left`, even if `right` finishes first. A missing directory produces `LaunchError(code)` for that command alone. Each job gets five seconds here, with a 1 MiB limit on each output stream. In the library, a timeout of zero disables the deadline. The [two-workspace example](../examples/README.md#check-two-workspaces) also shows how to save the results.
+
+`capture`, `capture_for` and `enqueue` still inherit the caller's directory, and you can mix `enqueue` and `enqueue_in` in one batch. If you build a `Command` directly, import `std.option.{Option}` and pass `None` or `Some(dir)` as its third argument (`None` inherits, `Some(dir)` chooses a directory).

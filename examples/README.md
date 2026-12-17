@@ -4,7 +4,7 @@ Start at the repository root and run [`make check`](../README.md#build-and-run) 
 
 ## Run a program
 
-All 13 programs here have a `main` function. Replace `hello` in the command below with a program name from the table and supply its input. `--root .` lets an example import code from `std/` or `compiler/`.
+All 14 programs here have a `main` function. Replace `hello` in the command below with a program name from the table and supply its input. `--root .` lets an example import code from `std/` or `compiler/`.
 
 ```sh
 ./slop run --root . examples/hello.slop
@@ -35,8 +35,32 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 | [transpose](transpose.slop) | Store rows as nested vectors | `dog\ncat\n` | `dc`, `oa`, `gt` |
 | [read_sizes](read_sizes.slop) | Report a file error and continue | Two file arguments as above | `8`, `2` |
 | [generics](generics.slop) | Read a setting or use a default | `port=8080\n` with arguments `port 80` | `8080` |
+| [verify_pair](verify_pair.slop) | Check two workspaces in parallel and save both results | [Two copies of overlap](#check-two-workspaces) | `passed`, `passed` |
 
-[`./slop test`](../tools/testing.md) checks the 12 programs listed in [tests.tsv](tests.tsv) using that file's inputs. [Nested vector tests](../bootstrap/test_nested_vectors.py) cover `transpose` separately.
+[`./slop test`](../tools/testing.md) checks the 12 programs listed in [tests.tsv](tests.tsv) using that file's inputs. The [nested vector tests](../bootstrap/test_nested_vectors.py) cover `transpose` and the [launcher tests](../tools/test_cli.py) cover `verify_pair`.
+
+## Check two workspaces
+
+On Linux, give [`verify_pair`](verify_pair.slop) two copies of [`overlap.slop`](overlap.slop). It runs them in their own [working directories](../tools/testing.md#choose-a-working-directory) and checks that each prints `2`. Use trusted programs only. The commands run with your permissions.
+
+```sh
+d=$(mktemp -d)
+mkdir "$d/left" "$d/right"
+cp examples/overlap.slop "$d/left/"
+cp examples/overlap.slop "$d/right/"
+./slop run --root . examples/verify_pair.slop -- "$PWD/slop" "$d/left" "$d/right" "$d/attempt"
+cat "$d/attempt"
+```
+
+Both the program and the [saved record](../bootstrap/README.md#durable-file-replacement) show `passed` twice, in left-to-right order. Now change only the second copy so it counts each hit twice.
+
+```sh
+sed 's/hits+1/hits+2/' examples/overlap.slop > "$d/right/overlap.slop"
+./slop check "$d/right/overlap.slop"
+./slop run --root . examples/verify_pair.slop -- "$PWD/slop" "$d/left" "$d/right" "$d/attempt"
+```
+
+The changed program still passes the compiler check. The verifier prints `passed` and `wrong output`, replaces the record with those results and exits with status 1. If it exits with status 3, inspect the record before retrying because the replacement may already be visible.
 
 ## Verify a contract
 

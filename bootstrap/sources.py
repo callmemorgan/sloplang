@@ -199,8 +199,12 @@ SYSTEM = {
 }
 # The standalone Python comparison remains frozen at its historical ABI.
 NATIVE_ONLY = {
+    "file_replace_sync": (["Bytes", "Bytes"], "usize"),
     "proc_batch": (["Strings", "Words", "Strings", "usize", "Words", "Strings", "Strings"], "usize"),
+    "proc_batch_in": (["Strings", "Words", "Strings", "Words", "Strings", "usize",
+                       "Words", "Strings", "Strings"], "usize"),
     "proc_capture_for": (["Strings", "usize", "Bytes", "Buffer", "Buffer", "usize"], "usize"),
+    "proc_capture_in": (["Bytes", "Strings", "usize", "Bytes", "Buffer", "Buffer", "usize"], "usize"),
     "proc_capture": (["Strings", "usize", "Bytes", "Buffer", "Buffer"], "usize"),
 }
 SYSTEM.update(NATIVE_ONLY)

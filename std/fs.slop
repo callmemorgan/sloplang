@@ -1,0 +1,12 @@
+use std.io.{FileError}
+
+// A late error can leave the new record visible. Reconcile the attempt
+// before retrying, even if the caller never received a success response.
+pub type ReplaceError = NotReplaced(FileError) | DurabilityUnknown(FileError)
+
+pub fn replace_durable(path data:Bytes)->Result[Unit,ReplaceError] !{io,fs,alloc} = {
+  let status = file_replace_sync(path,data)
+  if status==0 { return Ok() }
+  let error = FileError(path,status/2)
+  if status%2==0 then Err(NotReplaced(error)) else Err(DurabilityUnknown(error))
+}

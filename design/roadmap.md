@@ -37,7 +37,6 @@ Start with a separate proof job so ordinary builds stay independent of a solver.
 | A type change needs several coordinated edits. | Preview a new `Cancelled` case in [`Reply`](../examples/reply.slop) and the affected matches together. Reject a stale preview and verify that the new reply prints. |
 | A borrow error can be hard to trace. | Point to both the write that failed and the view that still holds the data. Show where that view leaves scope. |
 | Programs need collections beyond vectors. | Build an [inventory report](feature-map.md#three-projects-that-test-the-design) with a typed map. Merge duplicate items, report malformed rows by line number and print results in a stable order. |
-| Yard needs to check two workspaces at once. | Give each [command its own working directory](feature-map.md#check-two-workspaces-at-once). Separately, let a runner [save a small attempt record](feature-map.md#save-a-small-attempt-record) that can survive a restart. |
 | Workers need a way to exchange owned data. | Send a byte buffer through a bounded queue. Reject a borrowed view and release queued buffers if the receiver stops. |
 
 ## How we choose features
