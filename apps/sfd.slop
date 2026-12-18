@@ -1,5 +1,6 @@
 // A path finder. The filesystem returns a snapshot in parent-before-child
 // order. Slop decides what to test, how to prune, and how to print matches.
+use std.ignore.{IgnoreOption,enable_ignore}
 use std.tree.{TreeOptions,TreeOption,tree_options,enable,snapshot,inspect_root,trim_slashes,
               EntryKind,entry_kind,tree_is,mode_kind,is_kind,SpecialFile,is_special}
 use apps.finder.color.{use_color,highlight}
@@ -75,10 +76,10 @@ fn scan_options(flags:WordMap,k:Kinds,b:Bounds,by_time:Bool)->TreeOptions = {
   enable(mut options,FollowRoot)
   if !map_has(flags,"hidden") { enable(mut options,SkipHidden) }
   if !map_has(flags,"no-ignore") {
-    enable(mut options,UseIgnore)
-    enable(mut options,UseFdIgnore)
-    enable(mut options,InheritIgnore)
-    if map_has(flags,"no-ignore-vcs") { enable(mut options,SkipVcs) }
+    enable_ignore(mut options,UseIgnore)
+    enable_ignore(mut options,UseFdIgnore)
+    enable_ignore(mut options,InheritIgnore)
+    if map_has(flags,"no-ignore-vcs") { enable_ignore(mut options,SkipVcs) }
   }
   let one_fs=map_has(flags,"one-file-system")
   if k.empty || k.executable || k.pipe || k.socket || k.block || k.character ||

@@ -29,9 +29,9 @@ class DriverTests(unittest.TestCase):
         self.zig.write_text("#!/bin/sh\necho 'Zig should not run' >&2\nexit 77\n")
         self.zig.chmod(0o755)
 
-    def invoke(self, source, status=1):
+    def invoke(self, source, status=1, flags=()):
         self.source.write_text(source)
-        result = subprocess.run([*CLI, self.source, "--zig", self.zig, "-o", self.output],
+        result = subprocess.run([*CLI, self.source, *flags, "--zig", self.zig, "-o", self.output],
                                 cwd=ROOT, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, status, result.stderr)
         self.assertEqual(result.stdout, b"")
@@ -100,6 +100,19 @@ class DriverTests(unittest.TestCase):
         disk = self.work / "disk.slop"
         disk.write_text('pub fn load()->Bytes = read_file("config")')
         error = self.invoke("use middle.{read}\nfn main()->Unit = print_line(read())")
+        self.assertIn(os.fsencode(disk), error)
+        self.assertIn(b"wasm", error.lower())
+
+    def test_target_checks_use_the_selected_library(self):
+        local = self.work / "std"
+        selected = self.work / "chosen library"
+        local.mkdir()
+        selected.mkdir()
+        (local / "disk.slop").write_text('pub fn load()->Bytes = "local"')
+        disk = selected / "disk.slop"
+        disk.write_text('pub fn load()->Bytes = read_file("config")')
+        source = "use std.disk.{load}\nfn main()->Unit = print_line(load())"
+        error = self.invoke(source, flags=("--root", self.work, "--std-root", selected))
         self.assertIn(os.fsencode(disk), error)
         self.assertIn(b"wasm", error.lower())
 

@@ -84,10 +84,10 @@ printf 'INFO\nERROR disk\nWARN ERROR\nERROR' | ./slop run examples/log_offsets.s
 
 ## Read files and handle errors
 
-[`read_sizes.slop`](examples/read_sizes.slop) reports the sizes of the files you name. It uses `std.io`, so pass `--root .` to let the compiler find the standard library. Arguments after `--` go to the program.
+[`read_sizes.slop`](examples/read_sizes.slop) reports the sizes of the files you name. It imports `read` from `std.io` in the bundled standard library. Arguments after `--` go to the program.
 
 ```sh
-./slop run --root . examples/read_sizes.slop -- examples/line.txt examples/count.txt
+./slop run examples/read_sizes.slop -- examples/line.txt examples/count.txt
 ```
 
 The example prints `8` and `2` on separate lines. Its `size` helper uses a named callback, `load`, so the caller can supply the file reader.
@@ -102,7 +102,7 @@ fn size(path:Bytes,load:Reader)->Result[usize,FileError] = {
 The `?` takes the bytes out of `Ok` or returns the original `Err` from `size`. The caller uses `match` to decide what to do next. Try adding a path that doesn't exist.
 
 ```sh
-./slop run --root . examples/read_sizes.slop -- examples/line.txt missing examples/count.txt
+./slop run examples/read_sizes.slop -- examples/line.txt missing examples/count.txt
 ```
 
 If `missing` is absent, the program reports the error on stderr, still prints both sizes on stdout and exits with status 1.
@@ -174,7 +174,7 @@ The compiler uses generics itself. Its [function lookup](compiler/locations.slop
 Try reading a setting with the [generics example](examples/generics.slop).
 
 ```sh
-printf 'host=local\nport=8080\n' | ./slop run --root . examples/generics.slop -- port 80
+printf 'host=local\nport=8080\n' | ./slop run examples/generics.slop -- port 80
 ```
 
 The example uses `Option[Pair[Bytes,Bytes]]`, `map` and `unwrap_or`. It prints `8080`, falls back to `80` when the port is missing and preserves an explicitly empty value. See the [generic syntax](design/card.md#generics) and [specialization limits](bootstrap/README.md#generics).
@@ -194,7 +194,7 @@ fn main()->Unit = {
 }
 ```
 
-Try the [line offsets example](examples/line_offsets.slop) with piped input.
+Try the [line offsets example](examples/line_offsets.slop) with piped input. It imports `ByteOffset` from `compiler.positions`, so pass `--root .` to start at the project root.
 
 ```sh
 printf 'ab\n\ncd\n' | ./slop run --root . examples/line_offsets.slop
@@ -253,9 +253,11 @@ The example imports them with `use compiler.positions.{FileId,ByteOffset,Span}`.
 printf 'one two\nthree' | ./slop run --root . examples/first_line.slop
 ```
 
-This prints `one two`. The project root `.` lets [local imports](bootstrap/README.md#local-modules) reach the compiler directory. Without it, imports start in the entry file's directory.
+This prints `one two`. The project root `.` lets [local imports](bootstrap/README.md#local-modules) reach the compiler directory. Without it, project imports start in the entry file's directory.
 
 ## Standard library
+
+Your project and the standard library have separate [import roots](bootstrap/README.md#standard-library-root). You can put an application anywhere without copying Slop's library into it. To use a different library, point `--std-root` at a trusted directory containing files such as `io.slop` and `process.slop`.
 
 Import only the names you use. Put `use` lines before any definitions, as in `use std.option.{Option,unwrap_or}`. An imported union type brings its cases, so this import also gives you `Some` and `None`.
 
@@ -268,6 +270,7 @@ Import only the names you use. Put `use` lines before any definitions, as in `us
 | Read files and report errors | [`std.io`](std/io.slop) | `read`, `mapped`, `FileError` |
 | Save a small record on Linux | [`std.fs`](std/fs.slop) | `replace_durable`, `ReplaceError` |
 | Walk directories | [`std.tree`](std/tree.slop) | `TreeOptions`, `enable`, `snapshot` |
+| Apply ignore files | [`std.ignore`](std/ignore.slop) | `IgnoreOption`, `enable_ignore`, `IgnorePolicy`, `filtered_snapshot` |
 | Decode text | [`std.encoding`](std/encoding.slop) | `encoding`, `decode` |
 | Compile regular expressions | [`std.regex`](std/regex.slop) and [`std.pcre`](std/pcre.slop) | `pattern`, `perl_pattern`, `byte_pattern` |
 | Run trusted commands | [`std.process`](std/process.slop) | `capture_for`, `capture_in`, `batch`, `enqueue`, `enqueue_in`, `run_batch` |
@@ -276,6 +279,25 @@ Import only the names you use. Put `use` lines before any definitions, as in `us
 [`std/core.slop`](std/core.slop) supplies built-in operations such as `parse_num` and `number_text`. You can call these without an import. Run `./slop focus number_text --file std/core.slop` to inspect the formatter.
 
 Try [checking two workspaces](examples/README.md#check-two-workspaces) to see how a program runs the same command in different directories and saves the results. For file lifetimes, optional PCRE2 support and worker restrictions, see [streams, files and workers](bootstrap/README.md#streams-files-and-workers). For process limits and retries, see the [test runner](tools/testing.md).
+
+### Ignore files
+
+A plain directory walk includes files matched by `.gitignore`. To apply ignore rules, choose them explicitly.
+
+```slop
+use std.tree.{TreeOption,tree_options,enable,snapshot}
+use std.ignore.{IgnoreOption,enable_ignore}
+
+fn main()->Unit = {
+  let mut options=tree_options()
+  enable(mut options,SkipHidden)
+  enable_ignore(mut options,UseIgnore)
+  let tree=snapshot(".",options,1)
+  for i in 1..tree_len(tree) { print_line(tree_path(tree,i)) }
+}
+```
+
+`SkipHidden` hides dotfiles. `UseIgnore` reads `.ignore` and repository rules. Add `enable_ignore(mut options,SkipVcs)` to keep `.ignore` and skip Git rules. The same module supplies `UseFdIgnore`, `UseRgIgnore`, `InheritIgnore` and `IgnoreDirsOnly`. For older code, change `enable(mut options,UseIgnore)` to `enable_ignore(mut options,UseIgnore)` and import `IgnoreOption` and `enable_ignore` from `std.ignore`.
 
 ## Work on one function
 

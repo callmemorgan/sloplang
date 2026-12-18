@@ -152,8 +152,11 @@ class ScanProof(unittest.TestCase):
             (b'service(mask+1024,', b'service(mask+512,', "native registration"),
             (b'let process=256', b'let process=128', "unsupported prelude registration"),
             (b'let serial=512', b'let serial=256', "unsupported prelude registration"),
-            (b'native(process+io+alloc+shared,', b'native(process+io+alloc+shared+process,',
+            (b'process+io+alloc+serial+state', b'process+io+alloc+serial+state+process',
              "overlapping service mask"),
+            (b'native(mask,result,args,key)', b'native(mask,result,key,args)', "private registration"),
+            (b'join_bytes("0N_",name)', b'join_bytes("0X_",name)', "private name construction"),
+            (b'!core_mode() { library_services()', b'core_mode() { library_services()', "private registration guard"),
             (b'let io=1', b'let io=2', "unsupported prelude registration"),
             (b'let shared=serial+state', b'let shared=serial+io', "unsupported prelude registration"),
             (b'service(io,"Unit","usize"', b'service(io+io,"Unit","usize"', "overlapping service mask"),
@@ -176,10 +179,10 @@ class ScanProof(unittest.TestCase):
                 scan.verify(self.source.replace(old, new, 1))
         with self.assertRaisesRegex(ValueError, "unexpected end_of callers"):
             scan.verify(self.source + b'\nfn other()->usize = end_of("a",0,",")\n')
-        for name in ("host_services", "core_services", "prelude"):
+        for name in ("host_services", "core_services", "prelude", "library_services"):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, f"unexpected {name} callers"):
                 scan.verify(self.source + f"\nfn other(mut self:Compiler)->Unit = {name}()\n".encode())
-        for fn in ("provide(", "service(0,", "native(0,"):
+        for fn in ("provide(", "service(0,", "native(0,", 'library_native("fs",0,'):
             with self.subTest(fn=fn), self.assertRaisesRegex(ValueError, "unexpected provide callers"):
                 scan.verify(self.source + f'\nfn other(mut self:Compiler)->Unit = {fn}"Unit","","x")\n'.encode())
         runtime = (scan.ROOT / "bootstrap/runtime.h").read_bytes()
@@ -195,6 +198,9 @@ class ScanProof(unittest.TestCase):
             data = self.source.replace(b'"Bool,Bytes","' + name + b'"', b'"Bool,Bytes","' + names + b'"', 1)
             with self.subTest(name=name):
                 self.assertEqual(scan.verify(data)["longest_provide_input"], len(names))
+        name = b"x" * 200
+        changed = self.source.replace(b'"proc_batch_in"', b'"' + name + b'"', 1)
+        self.assertEqual(scan.verify(changed)["longest_provide_input"], len(b"0N_") + len(name))
 
     def test_inconclusive_is_failure(self):
         with (

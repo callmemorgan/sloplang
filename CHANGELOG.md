@@ -12,6 +12,8 @@ These features are on `main` after `v0.1.0`. If you already have a checkout, run
 - **Reuse generated C between commands.** [`--cache-dir`](bootstrap/README.md#persistent-native-cache) enables a private disk cache for native `check`, `build` and `run`. A change to an imported file triggers a full check.
 - **[Check two workspaces](examples/README.md#check-two-workspaces) at once.** `std.process.capture_in` and `enqueue_in` give each command its own working directory. Existing helper calls still work. If you build a `Command` directly, pass `None` or `Some(dir)` as the third argument.
 - **[Save a small record](bootstrap/README.md#durable-file-replacement) on Linux.** `std.fs.replace_durable` replaces a file atomically and syncs its directory. If an error happens when the new record may already be visible, you get `DurabilityUnknown` so you can check before retrying.
+- **[Choose a standard library](bootstrap/README.md#standard-library-root).** `std.*` imports now use the toolchain's library by default. Pass `--std-root DIR` to pick a trusted replacement, and keep `--root` for your own files.
+- **Import the public helpers.** Direct calls to the five `proc_*` operations and `file_replace_sync` are now private to the standard library. Use [`std.process`](std/process.slop) and [`std.fs`](std/fs.slop) instead. If you used ignore options from `std.tree`, [move those imports to `std.ignore`](GUIDE.md#ignore-files).
 
 [Compare `v0.1.0` with `main`](https://github.com/callmemorgan/sloplang/compare/v0.1.0...main)
 

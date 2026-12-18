@@ -5,7 +5,8 @@ use apps.grep.query.{Query,prepare}
 use apps.grep.search.{Search,plan,print_name,search,search_decoded,search_mapped,complete_prefix}
 use apps.grep.report.{Totals,totals,report,finish_report}
 use apps.grep.stream.{streamable,stream_lines}
-use std.tree.{EntryKind,entry_kind,tree_is,mode_kind,is_kind,ignore_flags,snapshot}
+use std.tree.{EntryKind,entry_kind,tree_is,mode_kind,is_kind,snapshot}
+use std.ignore.{ignore_flags,filtered_snapshot}
 use std.io.{FileError,mapped}
 use std.encoding.{decode,utf16_marked}
 
@@ -136,7 +137,7 @@ fn search_root(run:Run,args:Args,w:Walk,q:Query,root:Bytes,implicit many prior:B
     return Ok(Status(n>0,false))
   }
   let prefilter = !custom && rules.simple && rules.bytes.len>0 && w.limit==usize_max()
-  let tree = if custom then scan_tree_rules(root,flags,w.jobs,w.limit,policy,run.ignored.extra)
+  let tree = if custom then filtered_snapshot(root,w.options,w.jobs,w.limit,run.ignored.policy,run.ignored.extra)
     else if prefilter then scan_tree_if(root,flags,w.jobs,rules,name_allowed)
     else if w.limit!=usize_max() then scan_tree_limited(root,flags,w.jobs,w.limit)
     else snapshot(root,w.options,w.jobs)

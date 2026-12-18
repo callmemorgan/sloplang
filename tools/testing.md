@@ -21,7 +21,7 @@ port	examples/generics.slop	port=8080\n	8080\n		0	port	80
 
 To try this example, save the two rows as `build/tests.tsv`, keeping the tabs and the empty fields. Run `./slop test --suite build/tests.tsv --root .` from the repository root. Expect `2/2 passed`.
 
-Names must be unique and use letters, digits, underscores, dots and hyphens. A leading hyphen and the names `.` and `..` are reserved. Source paths and program arguments are relative to the current directory. The root sets the boundary for imports. `make check` calls the same runner with `--built build/examples`, which skips compilation and runs an existing executable named after each test in that directory.
+Names must be unique and use letters, digits, underscores, dots and hyphens. A leading hyphen and the names `.` and `..` are reserved. Source paths and program arguments are relative to the current directory. The project root sets the boundary for local imports. To select a trusted standard library for every build in a suite, add [`--std-root DIR`](../bootstrap/README.md#standard-library-root). `make check` calls the same runner with `--built build/examples`, which skips compilation and runs an existing executable named after each test in that directory.
 
 Before launching anything, the [runner](test.slop) checks all rows and test names. It compares bytes exactly and reports the first differing offset starting at 0. It exits 0 on success, 1 for failed tests and 2 for suite, build, launch or capture errors. The [process library](../std/process.slop) passes arguments directly to a native executable.
 

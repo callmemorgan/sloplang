@@ -23,6 +23,10 @@ fn focus_revision(in self:Compiler)->Bytes = {
  focus_frame(dst,if wasm_mode() then "wasm32-wasi" else "native")
  focus_frame(dst,self.config.query.name)
  focus_frame(dst,self.root_dir)
+ if self.std_dir!="" {
+  focus_frame(dst,"std")
+  focus_frame(dst,self.std_dir)
+ }
  focus_frame(dst,number_text(module_count()))
  if module_count()==0 then {
   focus_frame(dst,self.source)
@@ -61,7 +65,8 @@ fn focus_check_file(in self:Compiler,path before:Bytes)->Unit = {
 fn focus_current(mut self:Compiler,entry:Bytes)->Unit = {
  if module_count()!=0 then {
   let root=if self.config.has_root then real_path(self.config.root) else entry_directory(self.config.file)
-  if root!=self.root_dir || real_path(self.config.file)!=self.modules[0].path { focus_stale() }
+  if root!=self.root_dir || (self.std_dir!="" && standard_directory()!=self.std_dir) ||
+     real_path(self.config.file)!=self.modules[0].path { focus_stale() }
   let name=buffer()
   for i in 0..module_count() {
    let file=self.modules[i]

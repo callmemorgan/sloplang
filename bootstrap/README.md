@@ -51,7 +51,7 @@ The [tree](../compiler/host_tree.slop) converts the parser's 75 event names to [
 
 Each request owns typed tables in [`CompilerState`](../compiler/host_state.slop). Syntax nodes carry a `Span` with a file ID and two source byte offsets. `ChildOffset` indexes the shared list of children and `ChildIndex` selects one child of a node. `OutputOffset` refers to bytes in the emitted C. The `locals:Vec[Binding]` table grows with scopes. Separate `WordMap` indexes track function, type and signature names. Only a writable compiler or parser context can update a vector table. The [compiler](../compiler/state.slop) generates cleanup code from the field declarations. Read-only contexts allow direct queries on the output buffer and name indexes without exposing writable handles. Those permissions stay private to the compiler. Ordinary records use [field loans and ownership](#storage-and-borrowing).
 
-The [prelude](../compiler/compile.slop) registers each ordinary built-in signature with its effects, worker restrictions and target support. The [effects pass](../compiler/effects.slop) reads the registered mask. Unknown names start with every effect. At [`10ca631`](https://github.com/callmemorgan/sloplang/commit/10ca6311f9a7b249204a98690086dc2895c81cf2), checks of all 145 ordinary built-ins matched the prior compiler on signatures, generated C, effect diagnostics and WASI availability. The [process library](../std/process.slop) has since added three native operations.
+The [prelude](../compiler/compile.slop) registers each ordinary built-in signature with its effects, worker restrictions and target support. The [effects pass](../compiler/effects.slop) reads the registered mask. Unknown names start with every effect. At [`10ca631`](https://github.com/callmemorgan/sloplang/commit/10ca6311f9a7b249204a98690086dc2895c81cf2), checks of all 145 ordinary built-ins matched the prior compiler on signatures, generated C, effect diagnostics and WASI availability. The [private library bindings](../compiler/host_library.slop) use internal names that Slop source cannot spell. They still go through the same type, effect and target checks as the other native operations.
 
 Run `./slop focus find_local` to see the signature, binding type and fields used by that function. To compare two trusted builds of the same language and emitter, run `python3 -m benchmarks.host_parity --reference /path/to/reference/slopc --compiler build/slopc`. The [comparison](../benchmarks/host_parity.py) checks ordinary C output, trees, diagnostics and edit sessions, allowing the compiler's own generated C to change.
 
@@ -66,7 +66,7 @@ build/slopc --core < std/core.slop | cmp - bootstrap/core.h
 ./slop focus parse_num --file std/core.slop
 ```
 
-`make verify-seed` checks both generated files. See [snapshot regeneration](snapshot/README.md) before updating them. [`std/tree.slop`](../std/tree.slop) is a regular importable module. It gives `grep`, `fd` and `du` typed traversal options, ignore policies and file kinds. POSIX operations, allocation, regex engines and parallel traversal still use C.
+`make verify-seed` checks both generated files. See [snapshot regeneration](snapshot/README.md) before updating them. [`std/tree.slop`](../std/tree.slop) is a regular importable module. It gives `grep`, `fd` and `du` typed traversal options and file kinds. [`std.ignore`](../std/ignore.slop) lets `grep` and `fd` opt into [ignore rules](path_ignore.h), including the behavior of nested Git repositories. The [walker](path_tree.h) passes the filter to child jobs. POSIX operations, allocation, regex engines and parallel traversal still use C.
 
 ## Standard input
 
@@ -158,11 +158,33 @@ cc -std=c11 -O2 -Ibootstrap -pthread build/outline.c -lm -o build/outline
 build/outline < examples/reply.slop
 ```
 
-The default root is the entry file's directory. Dotted paths start at that root and map to files ending in `.slop`. File mode requires POSIX regular files whose resolved paths stay inside the root. The [loader](../compiler/host_load.slop) reads each resolved path once, rejects cycles and preserves the original bytes of every source. Only the entry file may declare `main`.
+The project root defaults to the entry file's directory. Project imports map to `.slop` files under that root. Imports starting with `std.` use a separate [standard library root](#standard-library-root). Each resolved path must be a regular file inside the selected root. The [loader](../compiler/host_load.slop) reads each resolved path once, rejects cycles and preserves the original bytes of every source. Only the entry file may declare `main`.
 
 Place `use` statements before declarations. Export names with `pub fn` and `pub type`. Importing a type includes its constructors. The [resolver](../compiler/modules.slop) rejects conflicting names and private types in public signatures. There are no wildcards, aliases or implicit reexports. Stdin compilation never follows imports. The compiler itself still builds from one combined source in `--compiler` mode.
 
 Use `--file PATH --overlay-stdin` to check a replacement for an existing entry file while reading its dependencies from disk. This leaves the files untouched. File diagnostics report the source path, a zero-based half-open byte range within that file, and one-based line and byte column. Add `--json` for structured output.
+
+### Standard library root
+
+You can build a project without copying the standard library into it. Try the following commands from the repository root.
+
+```sh
+./slop check --root examples --std-root std examples/verify_pair.slop
+./slop focus replace_durable --file examples/verify_pair.slop --std-root std --callers --all-files
+```
+
+The first command checks the example. The second reports `verify_pair.slop.main`. Here `use std.fs.{replace_durable}` resolves to `std/fs.slop`, even if `examples/std/fs.slop` exists.
+
+On Linux, a compiler in `build/` finds the adjacent `std/` directory through `/proc/self/exe`. For a standalone binary or another install layout, pass `--std-root DIR` to point directly at a trusted library directory. Slop never falls back to project files for a missing `std.*` import. Library modules can only import other library modules, and a single file cannot serve both roles in one build.
+
+`--std-root` only affects imports. Built-in functions from [`std/core.slop`](../std/core.slop) and the native runtime still come from the toolchain.
+
+Five process operations and one file operation belong to the [native library interface](../compiler/host_library.slop). The resolver binds them only inside the matching imported `process.slop` or `fs.slop` in the selected library. An entry file, a replacement on stdin or a project file with a matching name gets no special access, so raw calls to those operations in application code are rejected. Applications can still define their own functions with those names, and the other 44 public native helpers stay callable. This keeps low-level runtime calls behind the library API and does not act as a sandbox.
+
+- For one command, import `capture`, `capture_for` or `capture_in` from `std.process`. For several commands, use `batch`, `enqueue` or `enqueue_in`, then `run_batch`.
+- To save a file, import `replace_durable` and `ReplaceError` from `std.fs`. This preserves the [two error outcomes](#durable-file-replacement) instead of exposing the runtime's integer status.
+
+[Focus](../tools/focus.md), [cached builds](#persistent-native-cache) and compiler sessions use the same roots. A change to the selected library path or an imported file invalidates earlier results. Programs with no standard library imports and no explicit `--std-root` keep their existing behavior when you move the compiler.
 
 ## Compiler boundary
 
@@ -234,7 +256,7 @@ A [test with 97 generic declarations](test_compiler.py) forces the table to grow
 
 ## Native Focus
 
-[Focus](../tools/focus.md) reads live files in the [Slop driver](../compiler/host_focus_driver.slop). The launcher supplies the repository root for compiler queries. Use `build/slopc --focus NAME` for a program on stdin, `--file PATH [--root DIR]` for modules or `--compiler` for trusted combined compiler source on stdin. When stdin supplies the source it cannot also supply a patch.
+[Focus](../tools/focus.md) reads live files in the [Slop driver](../compiler/host_focus_driver.slop). The launcher supplies the repository root for compiler queries. Use `build/slopc --focus NAME` for a program on stdin, `--file PATH [--root DIR] [--std-root DIR]` for modules or `--compiler` for trusted combined compiler source on stdin. When stdin supplies the source it cannot also supply a patch.
 
 For a [body edit](../compiler/host_focus_edit.slop), the driver reparses the candidate, checks its declaration boundaries and reuses only the original import links. The whole unit goes through the same checker and C emitter as an ordinary build. [Type queries](../compiler/host_focus_facts.slop) read the resulting annotations. [Match queries](../compiler/host_focus_matches.slop) take a separate diagnostic path. They collect missing cases for one resolved type and never call the C emitter.
 

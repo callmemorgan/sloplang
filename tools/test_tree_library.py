@@ -1,4 +1,4 @@
-"""Check std.tree through both compilers against the native traversal ABI."""
+"""Check std.tree and std.ignore against the native traversal ABI."""
 
 import errno
 import os
@@ -20,12 +20,20 @@ OPTIONS = (
     ("TargetMode", "TARGET_MODE"), ("KeepDangling", "KEEP_DANGLING"),
     ("InheritIgnore", "INHERIT"), ("OneFileSystem", "ONE_FS"),
 )
+IGNORE_OPTIONS = {"UseIgnore", "UseFdIgnore", "UseRgIgnore", "SkipVcs", "IgnoreDirsOnly", "InheritIgnore"}
 POLICY = ("NO_DOT", "NO_EXCLUDE", "NO_REQUIRE_GIT", "IGNORE_CASE")
 KINDS = (("EntryError", "ERROR"), ("File", "FILE"), ("Directory", "DIR"),
          ("Symlink", "LINK"), ("Other", "OTHER"))
 
+
+def check_option(option):
+    setter = "enable_ignore" if option in IGNORE_OPTIONS else "enable"
+    return f"    {setter}(mut opts,{option})\n" * 2 + "    print_num(opts.flags)\n"
+
+
 PROGRAM = """
-use std.tree.{TreeOption,tree_options,enable,IgnorePolicy,ignore_flags,snapshot,inspect_root,
+use std.ignore.{IgnoreOption,enable_ignore,IgnorePolicy,ignore_flags}
+use std.tree.{TreeOption,tree_options,enable,snapshot,inspect_root,
               trim_slashes,EntryKind,entry_kind,tree_is,decode_kind,kind_code,is_kind,mode_kind,
               SpecialFile,is_special}
 
@@ -52,10 +60,7 @@ fn main()->Unit = {
   let mut opts=tree_options()
   if arg(0)=="codes" then {
     print_num(opts.flags)
-""" + "".join(f"""    enable(mut opts,{option})
-    enable(mut opts,{option})
-    print_num(opts.flags)
-""" for option, _ in OPTIONS) + """
+""" + "".join(check_option(option) for option, _ in OPTIONS) + """
     enable(mut opts,MaxDepth(0))
     print_num(opts.flags)
     enable(mut opts,MaxDepth(65534))
@@ -83,7 +88,11 @@ fn main()->Unit = {
     enable(mut opts,SkipHidden)
     enable(mut opts,Metadata)
     enable(mut opts,ReadFiles)
-    if arg(0)=="filter" then display(scan_tree_if("tree",opts.flags,3,File,select))
+    if arg(0)=="ignore" then {
+      enable_ignore(mut opts,UseIgnore)
+      display(snapshot("tree",opts,3))
+    }
+    else if arg(0)=="filter" then display(scan_tree_if("tree",opts.flags,3,File,select))
     else {
       if arg(0)=="target" then enable(mut opts,TargetMode)
       else {
@@ -103,10 +112,11 @@ class TreeChecks:
         work = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
         (work / "std").mkdir()
         shutil.copy(ROOT / "std/tree.slop", work / "std")
+        shutil.copy(ROOT / "std/ignore.slop", work / "std")
         (work / "main.slop").write_text(PROGRAM)
         code = subprocess.check_output([*cls.compiler, "--root", ".", "--file", "main.slop"],
                                        cwd=work, timeout=10)
-        # Pin the numbers checked below to the actual enum values in path_tree.h.
+        # Pin the numbers to the traversal and filter headers.
         values = [(name, 1 << i) for i, (_, name) in enumerate(OPTIONS)]
         values += [(name, 1 << i) for i, name in enumerate(POLICY)]
         values += [(name, i) for i, (_, name) in enumerate(KINDS)]
@@ -126,6 +136,19 @@ class TreeChecks:
         masks = [(1 << i) - 1 for i in range(17)]
         masks.extend([0x1FFFF, 0xFFFFFFFF, 0xFFFF, 0xFFFF])
         self.assertEqual(list(map(int, self.invoke("codes"))), masks + list(range(16)) + list(range(5)))
+
+    def test_repository_rules_require_explicit_selection(self):
+        tree = self.work / "tree"
+        (tree / ".git").mkdir(parents=True)
+        (tree / ".gitignore").write_text("ignored.txt\n")
+        (tree / "ignored.txt").write_text("omitted")
+        (tree / "other.txt").write_text("shown")
+
+        def paths(mode):
+            return [row.split(b"\t")[0] for row in self.invoke(mode)]
+
+        self.assertEqual(paths("target"), [b"tree", b"tree/ignored.txt", b"tree/other.txt"])
+        self.assertEqual(paths("ignore"), [b"tree", b"tree/other.txt"])
 
     def test_incompatible_arguments_are_rejected(self):
         for body in ("enable(mut opts,File)", 'let t=snapshot(".",4,1)', "let k=kind_code(Metadata)"):

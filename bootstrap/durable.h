@@ -65,7 +65,7 @@ static inline int slop_replace_record(int dir, const char *leaf, Bytes data, boo
 
 // Zero means success. On error, bit 0 means publication is possible and
 // the remaining bits carry errno. Never retry a possibly published write.
-static inline size_t sl_file_replace_sync(Bytes path, Bytes data) {
+static inline size_t sl_0N_file_replace_sync(Bytes path, Bytes data) {
 #if defined(__linux__)
     if (!path.len) return 2u * EINVAL;
     char *name = slop_path_name(path);

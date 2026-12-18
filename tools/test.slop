@@ -5,17 +5,18 @@ use std.process.{Status,Report,Batch,batch,enqueue,run_batch}
 use std.supervisor.{Recovery,recovery}
 
 type Case = {name:Bytes,source:Bytes,input:Bytes,output:Bytes,errors:Bytes,code:usize,first:usize,end:usize}
-type Options = {file:Bytes,root:Bytes,built:Bytes,list:Bool,timing:Bool,timeout:usize,retries:usize,jobs:usize}
+type Options = {file:Bytes,root:Bytes,standard:Bytes,built:Bytes,list:Bool,timing:Bool,timeout:usize,retries:usize,jobs:usize}
 type Verdict = Pass | Fail(Bytes) | Error(Bytes) | Crash(usize) | Deadline | TooMuchOutput
 
 fn usage()->Unit = {
-  print_line("usage: slop test [--suite FILE] [--root DIR] [--built DIR] [--list] [--timing] [--jobs N] [--timeout MS] [--retry-safe NAME] [--retries N] [NAME ...]")
+  print_line("usage: slop test [--suite FILE] [--root DIR] [--std-root DIR] [--built DIR] [--list] [--timing] [--jobs N] [--timeout MS] [--retry-safe NAME] [--retries N] [NAME ...]")
   print_line("Default suite: examples/tests.tsv. Run only trusted test programs.")
 }
 
 fn options(names safe:WordMap)->Result[Options,Bytes] = {
   let mut file="examples/tests.tsv"
   let mut root="."
+  let mut standard=""
   let mut built=""
   let mut list=false
   let mut timing=false
@@ -55,17 +56,21 @@ fn options(names safe:WordMap)->Result[Options,Bytes] = {
       timeout=parse_num(value)
       i=i+1
     }
-    else if flag=="--suite" || flag=="--built" || flag=="--root" then {
+    else if flag=="--suite" || flag=="--built" || flag=="--root" || flag=="--std-root" then {
       if i==argc() || arg(i)=="" { return Err(join_bytes("expected a value for ",flag)) }
       if flag=="--suite" then { file=arg(i) }
       else if flag=="--root" then { root=arg(i) }
+      else if flag=="--std-root" then {
+        if standard!="" || starts_with(arg(i),0,"-") { return Err("expected --std-root DIR once") }
+        standard=arg(i)
+      }
       else { built=arg(i) }
       i=i+1
     } else if starts_with(flag,0,"-") then { return Err(join_bytes("unknown test option ",flag)) }
     else { map_put(names,flag,0) }
   }
   if changed && map_len(safe)==0 { return Err("--retries requires --retry-safe NAME") }
-  Ok(Options(file,root,built,list,timing,timeout,retries,jobs))
+  Ok(Options(file,root,standard,built,list,timing,timeout,retries,jobs))
 }
 
 fn hex_digit(c:u8)->usize = {
@@ -281,6 +286,10 @@ fn compile_window(opts:Options,window:Window,in cases:Vec[Case])->Unit = {
     command.push("build")
     command.push("--root")
     command.push(opts.root)
+    if opts.standard!="" {
+      command.push("--std-root")
+      command.push(opts.standard)
+    }
     command.push(item.source)
     command.push("-o")
     command.push(program(opts,item))

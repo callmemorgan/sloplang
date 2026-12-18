@@ -151,6 +151,7 @@ fn check_call(mut self:Compiler,site:CallSite)->Unit = {
  let id=site.node.raw
  let name=text(site.callee.raw)
  let result=return_type(name)
+ if result==TUnknown && module_count()==0 { resolve_library_call(site.callee.raw) }
  need(result!=TUnknown,site.callee.raw,"unknown function")
  if compiler_mode() {
   need(result!=TF64 && (arg_count(name)==0 || argument_type(name,0)!=TF64),id,"f64 is unavailable in compiler mode")

@@ -1,0 +1,47 @@
+// Library operations have ordinary checked signatures but no source-level
+// binding in the prelude. Only the owning module can resolve the call.
+// The leading digit is impossible in a source name. 0N_ is distinct from
+// both a module prefix (0_) and the names of user functions on stdin.
+fn library_key(name:Bytes)->Bytes = join_bytes("0N_",name)
+
+fn library_native(mut self:Compiler,owner:Bytes,mask:usize,result args name:Bytes)->Unit = {
+ let key=library_key(name)
+ ensure(return_type(key)==TUnknown,"duplicate private library operation")
+ native(mask,result,args,key)
+ self.signatures[self.signatures.len-1].owner=owner
+}
+
+fn library_services(mut self:Compiler)->Unit = {
+ let io=1
+ let fs=2
+ let alloc=4
+ let clock=16
+ let state=32
+ let parallel=64
+ let process=256
+ let serial=512
+ let command=process+io+alloc+serial+state
+ library_native("fs",io+fs+alloc+serial,"usize","Bytes,Bytes","file_replace_sync")
+ library_native("process",command,"usize","Strings,usize,Bytes,Buffer,Buffer","proc_capture")
+ library_native("process",command+clock,"usize","Strings,usize,Bytes,Buffer,Buffer,usize","proc_capture_for")
+ library_native("process",command+clock,"usize","Bytes,Strings,usize,Bytes,Buffer,Buffer,usize","proc_capture_in")
+ library_native("process",command+clock+parallel,"usize","Strings,Words,Strings,usize,Words,Strings,Strings","proc_batch")
+ library_native("process",command+clock+parallel,"usize","Strings,Words,Strings,Words,Strings,usize,Words,Strings,Strings","proc_batch_in")
+}
+
+fn resolve_library_call(mut self:Compiler,node:usize)->Unit = {
+ let name=original(node)
+ let key=library_key(name)
+ let slot=find_signature(key)
+ need(slot<self.signatures.len,node,"unknown function")
+ let owner=self.signatures[slot].owner
+ let file=module_of(node)
+ // An entry point, including an overlaid entry, never supplies library code.
+ if file!=0 && self.modules[file].standard &&
+    self.modules[file].path==root_child(self.std_dir,join_bytes(owner,".slop")) then {
+  rename_node(node,key)
+ } else {
+  let message=join_bytes("private operation of std.",owner)
+  report(source_span(NodeId(node)),"private_native",message,"","",name,0)
+ }
+}

@@ -32,14 +32,11 @@ Two smaller tools would help here. A formatter should leave already formatted co
 | Effects and costs | [Native effects](card.md#effects-and-storage) follow ordinary calls and callbacks. | How should cleanup, suspension and indirect calls contribute to effects? Can the compiler report copies, allocations and remaining runtime checks? |
 | Arithmetic and proofs | Native arithmetic checks for overflow. The [scalar lab](lab.md) checks small contracts. | When should the programmer choose a fallible, wrapping or saturating operation? Which checks can a proof remove? |
 
-### Two library needs from Yard
+### Read files without following symlinks
 
-[Yard](https://github.com/callmemorgan/slopyard/blob/dfe9e203282f7fe4ce503273d7a69ab8653ef371/README.md) is a version store written in Slop. Today its [build](https://github.com/callmemorgan/slopyard/blob/dfe9e203282f7fe4ce503273d7a69ab8653ef371/Makefile) copies both Yard's sources and Slop's standard library into a single temporary directory. Its [file helper](https://github.com/callmemorgan/slopyard/blob/dfe9e203282f7fe4ce503273d7a69ab8653ef371/native/io.c) relies on Linux operations that ordinary Slop programs cannot request directly. Both steps give us a way to test proposed changes to Slop.
+A file inspection tool needs to tell a missing file apart from the wrong kind of entry. It should read a regular file in chunks, refuse to follow a link and return a link's target as raw bytes on request. The caller should be able to verify and use the same bytes without opening the path twice.
 
-1. **Give the standard library its own root.** Allow Yard to build directly from `src/` with a trusted `std/` directory supplied separately. A local `std/tree.slop` should never silently override the chosen library. Check that the build and [Focus](../tools/focus.md) resolve the same files and that a library change invalidates stale edits and cached results.
-2. **Read files without following symlinks.** Support reading regular files in chunks, telling a missing file apart from the wrong kind of entry and returning a symlink's target as raw bytes when requested. Yard should be able to verify the bytes it hands to a caller without reopening the path.
-
-Keep the [snapshot ID](https://github.com/callmemorgan/slopyard/blob/dfe9e203282f7fe4ce503273d7a69ab8653ef371/slop.snapshot) separate from the [Focus revision](../tools/focus.md#positions-and-revisions). Restore the same snapshot into two directories. Saving each copy should reproduce the same tree ID. Focus should report the same calls and types once paths are accounted for, and reject an edit carrying the other directory's revision.
+[Yard's file helper](https://github.com/callmemorgan/slopyard/blob/dfe9e203282f7fe4ce503273d7a69ab8653ef371/native/io.c) is a useful test case. Keep decisions about snapshot identity in the application. Slop already lets the program choose [separate import roots](../bootstrap/README.md#standard-library-root), and [Focus revisions](../tools/focus.md#positions-and-revisions) still belong to a particular checkout.
 
 ### Decisions to make before these features meet
 
@@ -83,5 +80,7 @@ A worker can fail after changing a file and before reporting success. Restarting
 ## Where the ideas came from
 
 Rust and Hylo inform ownership and borrowing. C++ and Carbon inform performance and visible costs. Haskell, F# and the ML family inform functions, types and inference. TypeScript inspires narrowing and read-only shapes. Erlang inspires isolation and recovery.
+
+[Seven possible futures](futures.md) explores how those ideas pull against one another. OCaml shows how a module can expose a record while controlling who constructs it. Clojure separates a transformation from where its results go. Its editor workflow and Unison’s definition hashes suggest ways to work on one function at a time. Koka shows how to track which effects a chosen callback needs.
 
 The [Python compiler](../benchmarks/python/slopc.py) is a frozen comparison for the features shared at `f9d9ee0`. Dafny and Verus are verification references. C11 remains the compilation target.

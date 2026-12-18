@@ -543,7 +543,7 @@ int main(int argc, char **argv) {
         from bootstrap.compiler import bridge_source
         from bootstrap.seed import TYPES
         from bootstrap.sources import (BUILTINS, COMPILER, CORE, CURSOR, HOST, HOST_RECEIVERS,
-                                       RECEIVERS, SYSTEM)
+                                       NATIVE_ONLY, RECEIVERS, SYSTEM)
         from tools.focus import declarations
 
         expected = BUILTINS | CURSOR | COMPILER
@@ -569,7 +569,8 @@ int main(int argc, char **argv) {
         self.assertTrue(replaced <= COMPILER.keys())
         live = {k: v for k, v in expected.items() if k not in replaced} | HOST | typed
         for source, routine in ((bridge_source().encode(), "prelude"), (self.source, "prelude"),
-                                (self.source, "host_services"), (self.source, "core_services")):
+                                (self.source, "host_services"), (self.source, "core_services"),
+                                (self.source, "library_services")):
             tree = declarations(self.slopc, source)
             prelude = next(fn for fn in tree if fn.children[0].text(source) == routine)
             stack = [prelude]
@@ -577,18 +578,27 @@ int main(int argc, char **argv) {
             while stack:
                 node = stack.pop()
                 stack.extend(node.children)
-                if node.kind == "call" and node.children[0].text(source) in ("provide", "service", "native"):
+                if node.kind == "call" and node.children[0].text(source) in ("provide", "service", "native", "library_native"):
                     call = node.children[0].text(source)
                     result, args, names = (json.loads(n.text(source)) for n in node.children[-3:])
                     for name in names.split():
-                        self.assertEqual(call != "provide", source == self.source and name in (BUILTINS | CORE))
+                        if call == "library_native":
+                            self.assertEqual(routine, "library_services")
+                            self.assertEqual(json.loads(node.children[1].text(source)),
+                                             "fs" if name == "file_replace_sync" else "process")
+                        else:
+                            self.assertEqual(call != "provide", source == self.source and name in (BUILTINS | CORE))
                         self.assertNotIn(name, found)
                         if args.startswith("self "):
                             receivers.add(name)
                         found[name] = (args.removeprefix("self ").split(",") if args else [], result)
             # The pinned bridge predates the system library. It only has to
             # understand the primitives used by the compiler sources.
-            if routine == "core_services":
+            if routine == "library_services":
+                self.assertEqual(found, NATIVE_ONLY)
+                self.assertTrue(found.keys().isdisjoint(BUILTINS))
+                self.assertFalse(receivers)
+            elif routine == "core_services":
                 self.assertEqual(found, CORE)
                 self.assertFalse(receivers)
             elif routine == "host_services":
@@ -607,7 +617,7 @@ int main(int argc, char **argv) {
         # could silently convert a Bool to a usize, for instance.
         assertions = []
         c_types = TYPES | {t: "ty_" + t for t in ("SourceRead", "NodeKind", "NodeFact", "Type")}
-        for name, (params, result) in live.items():
+        for name, (params, result) in (live | {"0N_" + k: v for k, v in NATIVE_ONLY.items()}).items():
             args = ", ".join(c_types[t] for t in params) or "void"
             assertions.append(f'_Static_assert(_Generic(&sl_{name}, {c_types[result]} (*)({args}): 1, '
                               f'default: 0), "{name}");')

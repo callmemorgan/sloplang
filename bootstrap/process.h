@@ -301,12 +301,12 @@ static inline size_t slop_capture_command(const Bytes *dir, Strings args, size_t
     return rc ? SLOP_LAUNCH + (size_t)rc : child.result;
 }
 
-static inline size_t sl_proc_capture_for(Strings args, size_t count, Bytes input,
+static inline size_t sl_0N_proc_capture_for(Strings args, size_t count, Bytes input,
                                         Buffer output, Buffer errors, size_t timeout) {
     return slop_capture_command(NULL, args, count, input, output, errors, timeout);
 }
 
-static inline size_t sl_proc_capture_in(Bytes dir, Strings args, size_t count, Bytes input,
+static inline size_t sl_0N_proc_capture_in(Bytes dir, Strings args, size_t count, Bytes input,
                                        Buffer output, Buffer errors, size_t timeout) {
     return slop_capture_command(&dir, args, count, input, output, errors, timeout);
 }
@@ -314,7 +314,7 @@ static inline size_t sl_proc_capture_in(Bytes dir, Strings args, size_t count, B
 // The private ABI uses end offsets into one argument array. A failure to
 // launch one job leaves all other results in their original slots. The
 // presence bit distinguishes an invalid empty directory from inheritance.
-static inline size_t sl_proc_batch_in(Strings args, Words ends, Strings feeds,
+static inline size_t sl_0N_proc_batch_in(Strings args, Words ends, Strings feeds,
                                      Words selected, Strings dirs, size_t timeout,
                                      Words results, Strings output, Strings errors) {
     size_t count = ends->len;
@@ -358,13 +358,13 @@ static inline size_t sl_proc_batch_in(Strings args, Words ends, Strings feeds,
     return 0;
 }
 
-static inline size_t sl_proc_batch(Strings args, Words ends, Strings feeds, size_t timeout,
+static inline size_t sl_0N_proc_batch(Strings args, Words ends, Strings feeds, size_t timeout,
                                    Words results, Strings output, Strings errors) {
-    return sl_proc_batch_in(args, ends, feeds, NULL, NULL, timeout, results, output, errors);
+    return sl_0N_proc_batch_in(args, ends, feeds, NULL, NULL, timeout, results, output, errors);
 }
 
-static inline size_t sl_proc_capture(Strings args, size_t count, Bytes input,
+static inline size_t sl_0N_proc_capture(Strings args, size_t count, Bytes input,
                                      Buffer output, Buffer errors) {
-    return sl_proc_capture_for(args, count, input, output, errors, 0);
+    return sl_0N_proc_capture_for(args, count, input, output, errors, 0);
 }
 #endif

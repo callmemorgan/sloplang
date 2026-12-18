@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TARGET = "wasm32-wasi"
 
 
-def build(source, output, *, root, compiler, zig):
+def build(source, output, *, root, compiler, zig, std_root=None):
     if output.suffix == ".slop" or source.resolve() == output.resolve():
         raise ValueError("refusing to replace Slop source with a WebAssembly module")
 
@@ -21,6 +21,8 @@ def build(source, output, *, root, compiler, zig):
     command = [compiler, "--target", TARGET, "--file", source.absolute()]
     if root is not None:
         command.extend(["--root", root.absolute()])
+    if std_root is not None:
+        command.extend(["--std-root", std_root.absolute()])
     result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True)
 
     # Keep the last good module on a failed build, including linker failures.
@@ -39,6 +41,7 @@ def main():
     parser = argparse.ArgumentParser(prog="slop wasm", description=__doc__)
     parser.add_argument("file", type=Path, help="entry .slop file")
     parser.add_argument("--root", type=Path, help="module root (default: entry file's directory)")
+    parser.add_argument("--std-root", type=Path, help="trusted std directory")
     parser.add_argument("--compiler", default=os.environ.get("SLOPC", ROOT / "build/slopc"),
                         help="path to slopc (default: SLOPC or build/slopc)")
     parser.add_argument("--zig", default=os.environ.get("ZIG", "zig"),
@@ -47,7 +50,7 @@ def main():
     args = parser.parse_args()
     try:
         output = args.output or Path(args.file.name).with_suffix(".wasm")
-        build(args.file, output, root=args.root, compiler=args.compiler, zig=args.zig)
+        build(args.file, output, root=args.root, compiler=args.compiler, zig=args.zig, std_root=args.std_root)
     except subprocess.CalledProcessError as exc:
         return exc.returncode if exc.returncode > 0 else 1
     except (OSError, ValueError) as exc:

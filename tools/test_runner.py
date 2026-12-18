@@ -111,15 +111,17 @@ fn main(in s:[u8])->usize = {
         self.assertIn(b"PASS copy", self.invoke().stdout)
 
     def test_process_effect_is_visible_and_native_only(self):
-        source = b"""fn work()->usize !{io,alloc,state,process} =
- proc_capture(strings(),0,"",buffer(),buffer())
-fn main()->Unit = print_num(work())
+        source = b"""use std.process.{capture_for,Report}
+fn work(in cmd:Vec[Bytes])->Report !{io,alloc,state,clock,process} =
+ capture_for(cmd,"",0)
+fn main()->Unit = ()
 """
         def compile_program(data, *flags):
-            return subprocess.run([ROOT / "build/slopc", "--json", *flags],
+            return subprocess.run([ROOT / "build/slopc", "--json", "--file", ROOT / "examples/hello.slop",
+                                   "--overlay-stdin", *flags],
                                   input=data, capture_output=True, timeout=10)
         index = json.loads(compile_program(source, "--index").stdout)
-        self.assertIn("process", index[-1]["effects"])
+        self.assertIn("process", next(row for row in index if row["name"] == "work")["effects"])
         for data, flags, code in (
             (source.replace(b",process", b""), [], "missing_effect"),
             (source, ["--target", "wasm32-wasi"], "unsupported_target"),
@@ -185,13 +187,16 @@ fn main()->Unit = print_num(work())
                     parent.kill()
 
     def test_borrowed_data_cannot_be_a_child_input(self):
-        data = b"""fn main()->usize = {
+        data = b"""use std.process.{capture_for}
+fn main()->Unit = {
+ let cmd=Vec[Bytes]()
  let mut b=byte_vec()
  let view=vec_view(b)
- proc_capture_for(strings(),0,view,buffer(),buffer(),40)
+ let report=capture_for(cmd,view,40)
 }
 """
-        p = subprocess.run([ROOT / "build/slopc", "--json"], input=data, capture_output=True)
+        p = subprocess.run([ROOT / "build/slopc", "--json", "--file", ROOT / "examples/hello.slop",
+                            "--overlay-stdin"], input=data, capture_output=True)
         self.assertEqual((p.returncode, p.stdout), (1, b""))
         self.assertIn(b"scoped storage", p.stderr)
 

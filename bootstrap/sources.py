@@ -197,7 +197,8 @@ SYSTEM = {
     "regex_capture_end": (["Pattern", "Bytes", "usize", "usize"], "usize"),
     "word_truncate": (["Words", "usize"], "Unit"),
 }
-# The standalone Python comparison remains frozen at its historical ABI.
+# The private ABI is checked separately. Application code only sees the
+# public functions in std.process and std.fs, including in Focus queries.
 NATIVE_ONLY = {
     "file_replace_sync": (["Bytes", "Bytes"], "usize"),
     "proc_batch": (["Strings", "Words", "Strings", "usize", "Words", "Strings", "Strings"], "usize"),
@@ -207,7 +208,6 @@ NATIVE_ONLY = {
     "proc_capture_in": (["Bytes", "Strings", "usize", "Bytes", "Buffer", "Buffer", "usize"], "usize"),
     "proc_capture": (["Strings", "usize", "Bytes", "Buffer", "Buffer"], "usize"),
 }
-SYSTEM.update(NATIVE_ONLY)
 BUILTINS.update(SYSTEM)
 
 # The portable standard library builds below the ordinary program prelude.

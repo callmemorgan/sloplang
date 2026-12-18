@@ -42,7 +42,7 @@ class Dependencies:
         if program.modules:
             for module in program.modules.values():
                 if module is not program.entry:
-                    path = str(module.path.relative_to(program.root))
+                    path = program.module_label(module)
                     self.module_versions[path] = sha256(module.data).hexdigest()
             for name in program.imported:
                 owner = program.constructors.get(name, name)
@@ -346,6 +346,7 @@ def main():
     parser.add_argument("name", nargs="?")
     parser.add_argument("--file", type=Path)
     parser.add_argument("--root", type=Path)
+    parser.add_argument("--std-root", type=Path, help="trusted std directory")
     parser.add_argument("--compiler", type=Path, default=DEFAULT_COMPILER)
     parser.add_argument("--replace", nargs=2, metavar=("OLD", "NEW"))
     parser.add_argument("--against", help="expected Focus revision")
@@ -359,7 +360,7 @@ def main():
     if not args.benchmark and (not args.name or args.index and not args.replace):
         parser.error("provide a function, a function with --replace and --index, or --benchmark")
     try:
-        program = Program.load(args.file, args.compiler, args.root)
+        program = Program.load(args.file, args.compiler, args.root, args.std_root)
         if args.benchmark:
             result = benchmark(program, indexed=args.index is not False)
         else:

@@ -1,0 +1,32 @@
+// File-selection policy for search tools. A normal traversal never opts in.
+use std.tree.{TreeOptions}
+
+pub type IgnoreOption =
+  UseIgnore | UseFdIgnore | UseRgIgnore | SkipVcs | IgnoreDirsOnly | InheritIgnore
+
+fn ignore_bit(rule:IgnoreOption)->usize !{} = match rule {
+  UseIgnore => 2,
+  UseFdIgnore => 16,
+  UseRgIgnore => 64,
+  SkipVcs => 256,
+  IgnoreDirsOnly => 2048,
+  InheritIgnore => 16384
+}
+
+// UseIgnore reads .ignore and repository rules. UseFdIgnore and UseRgIgnore
+// add the tool-specific rule files. Repeated options are idempotent.
+pub fn enable_ignore(mut options:TreeOptions,rule:IgnoreOption)->Unit !{state} = {
+  let bit=ignore_bit(rule)
+  if options.flags/bit%2==0 then { options=TreeOptions(options.flags+bit) } else ()
+}
+
+// Extra ignore policy has its own word in scan_tree_rules.
+pub type IgnorePolicy = {skip_dot:Bool,skip_exclude:Bool,allow_outside_git:Bool,fold_case:Bool}
+
+pub fn ignore_flags(policy:IgnorePolicy)->usize !{} =
+  (if policy.skip_dot then 1 else 0) + (if policy.skip_exclude then 2 else 0) +
+  (if policy.allow_outside_git then 4 else 0) + (if policy.fold_case then 8 else 0)
+
+pub fn filtered_snapshot(path:Bytes,options:TreeOptions,jobs limit:usize,
+                         policy:IgnorePolicy,extra:Bytes)->PathTree !{fs,alloc,parallel} =
+  scan_tree_rules(path,options.flags,jobs,limit,ignore_flags(policy),extra)

@@ -145,6 +145,23 @@ exec "$REAL_{key}" "$@"
         entry.write_text(repaired.replace("show(Pending)", "show(Pending)\n  show(Cancelled)"))
         self.assertEqual(self.invoke("run", entry).stdout, expected + b"cancelled\n")
 
+    def test_separate_standard_root_for_run_check_build_focus_and_test(self):
+        self.write("src/std/value.slop", "pub fn value()->usize = 11\n")
+        standard = self.write("selected std/value.slop", "pub fn value()->usize = 17\n").parent
+        source = self.write("src/main.slop", "use std.value.{value}\nfn main()->Unit = print_num(value())\n")
+        flags = ["--std-root", standard, "--root", source.parent]
+        bad = self.invoke("check", "--json", source, status=1)
+        self.assertEqual(json.loads(bad.stderr)["code"], "module_not_found")
+        self.invoke("check", *flags, source)
+        self.assertEqual(self.invoke("run", *flags, source).stdout, b"17\n")
+        binary = self.work / "selected"
+        self.invoke("build", *flags, source, "-o", binary)
+        self.assertEqual(subprocess.check_output([binary], cwd=self.work), b"17\n")
+        view = self.invoke("focus", "main", "--file", source, *flags, "--checked", "--json")
+        self.assertIn("// std/value.slop\n", json.loads(view.stdout)["context"])
+        suite = self.write("suite.tsv", "output\tsrc/main.slop\t\t17\\n\t\t0\n")
+        self.assertIn(b"1/1 passed", self.invoke("test", "--suite", suite, *flags).stdout)
+
     def test_check_two_workspaces_and_replace_the_attempt_record(self):
         original = (ROOT / "examples/overlap.slop").read_text()
         left = self.write("candidate one/overlap.slop", original)

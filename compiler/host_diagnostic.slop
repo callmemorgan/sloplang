@@ -7,18 +7,27 @@ fn display_symbol(in self:Compiler,name:Bytes)->Bytes = {
   i=i+1
  }
  let mut symbol=name
- if file<module_count() && i>0 && starts_with(name,i,"_") {
+ if starts_with(name,0,"0N_") then { symbol=name[3..name.len] }
+ else if file<module_count() && i>0 && starts_with(name,i,"_") {
   symbol=file_symbol(FileId(file),name[i+1..name.len])
  }
  symbol
 }
 
-fn file_symbol(in self:Compiler,file:FileId,name:Bytes)->Bytes = {
- let path=self.modules[file.raw].path
- let prefix=self.root_dir.len
- let first=if starts_with(path,prefix,"/") then prefix+1 else prefix
- join_bytes(path[first..path.len],join_bytes(".",name))
+fn module_label(in self:Compiler,file:FileId)->Bytes = {
+ let m=self.modules[file.raw]
+ let dir=if m.standard then self.std_dir else self.root_dir
+ let start=if dir.len==1 then 1 else dir.len+1
+ let path=m.path
+ let label=path[start..path.len]
+ // A project symlink can land inside a local directory named std.
+ // Keep its display name distinct from the selected toolchain module.
+ if m.standard then join_bytes("std/",label)
+ else if starts_with(label,0,"std/") then join_bytes("./",label) else label
 }
+
+fn file_symbol(in self:Compiler,file:FileId,name:Bytes)->Bytes =
+ join_bytes(module_label(file),join_bytes(".",name))
 
 fn label_declaration(in self:Compiler,name:Bytes)->usize = {
  let mut found=0

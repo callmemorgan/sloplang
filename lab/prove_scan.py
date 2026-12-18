@@ -98,8 +98,42 @@ def service_mask(expr, bindings):
     raise ValueError("unsupported or overlapping service mask")
 
 
+def library_sites(functions):
+    """Account for the bytes added to a private name before the provide loops."""
+    receiver = ("exclusive", "self", "Compiler")
+    params = ("params", receiver, ("values", "owner", "Bytes"), ("values", "mask", "usize"),
+              ("values", "result", "args", "name", "Bytes"))
+    if functions.get("library_key") != (
+            "function", "library_key", ("params", ("values", "name", "Bytes")), "Bytes",
+            ("call", "join_bytes", ("string", '"0N_"'), var("name"))):
+        raise ValueError("unsupported private name construction")
+    table = ("field", "self", "signatures")
+    last = ("sub", ("project", table, "len"), ("number", "1"))
+    if functions.get("library_native") != (
+            "function", "library_native", params, "Unit",
+            ("block", ("bind", "key", ("call", "library_key", var("name"))),
+             ("call", "ensure", ("compare", ("call", "return_type", var("key")), "==", var("TUnknown")),
+              ("string", '"duplicate private library operation"')),
+             ("call", "native", var("mask"), var("result"), var("args"), var("key")),
+             ("store", ("project", ("slot_index", table, last), "owner"), var("owner")))):
+        raise ValueError("unsupported private registration")
+    match functions.get("dispatch_request"):
+        case ("function", "dispatch_request", _, "Unit",
+              ("block", ("branch", ("both", ("negate", ("call", "compiler_mode")),
+                                     ("negate", ("call", "core_mode"))),
+                          ("block", ("call", "library_services"))), *_)):
+            pass
+        case _:
+            raise ValueError("unsupported private registration guard")
+    match functions.get("library_services"):
+        case ("function", "library_services", ("params", ("exclusive", "self", "Compiler")), "Unit",
+              ("block", *sites)):
+            return sites
+    raise ValueError("unsupported library_services")
+
+
 def prelude_signatures(functions):
-    """Keep core, common, Slop host and legacy registrations on their actual paths."""
+    """Keep core, public, private, Slop host and legacy registrations on their actual paths."""
     if functions.get("core_mode") != (
             "function", "core_mode", ("params", ("shared", "self", "Compiler")), "Bool",
             ("project", ("field", "self", "config"), "core")):
@@ -156,12 +190,13 @@ def prelude_signatures(functions):
             ("call", "service", ("add", var("mask"), ("number", str(NATIVE_BIT))), *strings)):
         raise ValueError("unsupported native registration")
     signatures = []
-    for scope, sites in (("core", core), ("common", common), ("host", host), ("legacy", legacy)):
+    for scope, sites in (("core", core), ("common", common), ("host", host), ("legacy", legacy),
+                         ("library", library_sites(functions))):
         bindings = {}
         for site in sites:
             match site:
                 case ("bind", name, ("number", value)) if (
-                        scope in ("core", "common") and name not in bindings
+                        scope in ("core", "common", "library") and name not in bindings
                         and name in SERVICE_BITS and int(value) == SERVICE_BITS[name]):
                     bindings[name] = SERVICE_BITS[name]
                     continue
@@ -169,9 +204,19 @@ def prelude_signatures(functions):
                         scope == "common" and "shared" not in bindings):
                     bindings["shared"] = service_mask(expr, bindings)
                     continue
-                case ("call", "provide", *args) if len(args) == 3:
+                case ("bind", "command", expr) if scope == "library" and "command" not in bindings:
+                    bindings["command"] = service_mask(expr, bindings)
+                    continue
+                case ("call", "library_native", owner, mask, result, params, name) if scope == "library":
+                    service_mask(mask, bindings)
+                    raw = literal(name)
+                    if not raw.isidentifier() or not literal(owner).isidentifier():
+                        raise ValueError("invalid private registration")
+                    signatures.append((scope, literal(result), literal(params), "0N_" + raw))
+                    continue
+                case ("call", "provide", *args) if len(args) == 3 and scope != "library":
                     pass
-                case ("call", "service" | "native", mask, *args) if len(args) == 3:
+                case ("call", "service" | "native", mask, *args) if len(args) == 3 and scope != "library":
                     service_mask(mask, bindings)
                 case _:
                     raise ValueError("unsupported prelude registration")
@@ -214,12 +259,12 @@ def caller_lengths(program, functions):
             raise ValueError("unsupported provide")
 
     signatures = prelude_signatures(functions)
-    for name in ("core_services", "prelude", "host_services"):
+    for name in ("core_services", "prelude", "host_services", "library_services"):
         if call_count(program, name) != 1:
             raise ValueError(f"unexpected {name} callers")
-    # Exclude the two forwarding calls checked in prelude_signatures.
-    calls = sum(call_count(program, name) for name in ("provide", "service", "native"))
-    if len(signatures) != calls - 2:
+    # Exclude the three forwarding calls checked in prelude_signatures.
+    calls = sum(call_count(program, name) for name in ("provide", "service", "native", "library_native"))
+    if len(signatures) != calls - 3:
         raise ValueError("unexpected provide callers")
     helpers = [site for site in signatures if "contains" in site[3].split(" ")]
     if helpers != [("common", "Bool", "self Bytes,u8", "contains")]:

@@ -1,7 +1,7 @@
 // Each compilation owns one set of tables. The first successful request in
 // an edit session can also be retained as an immutable reference compilation.
 type Settings = {compiler:Bool,core:Bool,wasm:Bool,index:Bool,spans:Bool,tree:Bool,json:Bool,session:Bool,overlay:Bool,
- file:Bytes,root:Bytes,has_file:Bool,has_root:Bool,cache_dir:Bytes,cache_stats:Bool,query:FocusOptions}
+ file:Bytes,root:Bytes,std_root:Bytes,has_file:Bool,has_root:Bool,cache_dir:Bytes,cache_stats:Bool,query:FocusOptions}
 // A node's child list starts at an absolute table offset. ChildIndex is
 // relative to that list. Output offsets belong to the generated C buffer.
 type ChildOffset = {raw:usize}
@@ -12,15 +12,15 @@ type SyntaxNode = {kind:NodeKind,span:Span,first:ChildOffset,count:usize,height:
  link:NodeLink,qualified:Bytes,usage:usize,enclosing:NodeId}
 type Binding = {name:Bytes,ty:Type,writable:Bool}
 type Symbol = {name:Bytes,types:Bool,decl:NodeId,previous:usize}
-type Signature = {result:Type,first:usize,count:usize,receiver:Bool,mask:usize}
+type Signature = {result:Type,first:usize,count:usize,receiver:Bool,mask:usize,owner:Bytes}
 type Definition = {node:NodeId,start:OutputOffset,end:OutputOffset}
-type SourceFile = {path:Bytes,source:Bytes,root:NodeId,parent:FileId,next:usize,complete:Bool,bindings:usize}
+type SourceFile = {path:Bytes,source:Bytes,root:NodeId,parent:FileId,next:usize,complete:Bool,bindings:usize,standard:Bool}
 type TypeUse = {decl:NodeId,first:usize,instance:NodeId}
 type Lookahead = {start:usize,kind:Bytes,end:usize,newline:Bool}
 type SourceRead = {data:Bytes,fault:usize}
 
 type CompilerState = {
- config:Settings,source:Bytes,root_dir:Bytes,current_file:FileId,
+ config:Settings,source:Bytes,root_dir:Bytes,std_dir:Bytes,current_file:FileId,
  nodes:Vec[SyntaxNode],children:Vec[NodeId],stack:Vec[NodeId],
  editing:Bool,change:Span,replacement_end:ByteOffset,edit_outer:ByteOffset,boundary_issue:Bytes,
  focus_unit_id:NodeId,parts:Vec[SourcePart],match_subject:NodeId,omissions:Vec[MissingArm],

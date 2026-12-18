@@ -27,7 +27,34 @@ fn entry_directory(entry:Bytes)->Bytes = {
  real_path(if slash==entry.len then "." else if slash==0 then "/" else entry[0..slash])
 }
 
-fn read_module(mut self:Compiler,path:Bytes,site:usize)->Unit = {
+fn root_child(dir name:Bytes)->Bytes =
+ join_bytes(if dir=="/" then dir else join_bytes(dir,"/"),name)
+
+// The default library belongs to the installed compiler, independent of
+// the project directory or the process's working directory. A standalone
+// compiler outside a build/ directory can take an explicit --std-root.
+fn standard_directory(in self:Compiler)->Bytes = {
+ let chosen=self.config.std_root
+ let mut dir=""
+ if chosen!="" then { dir=real_path(chosen) }
+ else {
+  let exe=real_path("/proc/self/exe")
+  if exe!="" {
+   let base=entry_directory(exe)
+   if base.len>=6 && base[base.len-6..base.len]=="/build" {
+    dir=real_path(root_child(entry_directory(base),"std"))
+   }
+  }
+ }
+ if dir!="" && is_directory(dir) then dir else ""
+}
+
+fn standard_import(in self:Compiler,item:usize)->Bool = {
+ let path=child(item,0)
+ arity(path)>1 && original(child(path,0))=="std"
+}
+
+fn read_module(mut self:Compiler,path:Bytes,site:usize,standard:Bool)->Unit = {
  let overlay=site==usize_max() && self.config.overlay
  let read=checked_read(path,overlay)
  if read.fault==1 then module_issue(site,"module_read","cannot inspect module")
@@ -38,7 +65,7 @@ fn read_module(mut self:Compiler,path:Bytes,site:usize)->Unit = {
  // Check the entry on disk before consuming stdin. Sessions already have a frame.
  let src=if !overlay then read.data else if self.config.session then self.source else input_bytes()
  let file=self.modules.len
- self.modules.push(SourceFile(path,src,NodeId(0),self.current_file,0,false,0))
+ self.modules.push(SourceFile(path,src,NodeId(0),self.current_file,0,false,0,standard))
  self.current_file=FileId(file)
  if file==0 && self.disk_enabled && self.disk_prior!="" { disk_start(true) }
  if !self.disk_hit {
@@ -54,17 +81,25 @@ fn under_root(dir path:Bytes)->Bool =
 // visited module is still on the active chain and would close a cycle.
 fn visit_module(mut self:Compiler,path:Bytes,item:usize)->Unit = {
  let site=if item==usize_max() then item else child(item,0)
+ let standard=item!=usize_max() && standard_import(item)
+ if !standard && item!=usize_max() && self.modules[module_of(item)].standard {
+  module_issue(site,"standard_import","standard library modules can only import std modules")
+ }
  if path=="" { module_issue(site,"module_not_found","module not found") }
- if !under_root(self.root_dir,path) {
+ let dir=if standard then self.std_dir else self.root_dir
+ if !under_root(dir,path) {
+  if standard { module_issue(site,"module_outside_root","module is outside the standard library root") }
   module_issue(site,"module_outside_root","module is outside the source root")
  }
  let mut file=0
  while file<self.modules.len && self.modules[file].path!=path decreases self.modules.len-file {
   file=file+1
  }
- if file==self.modules.len then read_module(path,site)
+ if file==self.modules.len then read_module(path,site,standard)
  else if !self.modules[file].complete {
   module_issue(site,"module_cycle","cyclic module import")
+ } else if self.modules[file].standard!=standard {
+  module_issue(site,"module_alias","a file cannot be both a project and a standard library module")
  }
  if item!=usize_max() { self.nodes[item].link=ImportedFile(FileId(file)) }
 }
@@ -72,15 +107,21 @@ fn visit_module(mut self:Compiler,path:Bytes,item:usize)->Unit = {
 // Use only identifier leaves. Comments and whitespace may appear between them.
 fn import_path(mut self:Compiler,item:usize,name:Buffer)->Unit = {
  let site=child(item,0)
- let dir=self.root_dir
+ let standard=standard_import(item)
+ // A program with no std imports has no dependency on the installation
+ // directory. Moving the same compiler must preserve those revisions.
+ if standard && self.std_dir=="" { self.std_dir=standard_directory() }
+ let dir=if standard then self.std_dir else self.root_dir
+ let first=if standard then 1 else 0
  buf_clear(name)
+ if dir=="" { module_issue(site,"standard_root","no standard library found, pass --std-root DIR") }
  buf_append(name,dir)
- for i in 0..arity(site) {
+ for i in first..arity(site) {
   let part=original(child(site,i))
   if part=="" || contains(part,47) || contains(part,46) || contains(part,0) {
    module_issue(site,"module_path","invalid module path")
   }
-  if i>0 || dir[dir.len-1]!=47 { buf_push(name,47) }
+  if i>first || dir[dir.len-1]!=47 { buf_push(name,47) }
   buf_append(name,part)
  }
  buf_append(name,".slop")
@@ -112,6 +153,13 @@ fn load_entry(mut self:Compiler)->Unit = {
  }
  if self.root_dir=="" || !is_directory(self.root_dir) {
   module_issue(usize_max(),"module_root","invalid source root")
+ }
+ if self.config.std_root!="" {
+  self.std_dir=standard_directory()
+  if self.std_dir=="" {
+   self.diag_path=self.config.std_root
+   module_issue(usize_max(),"standard_root","invalid standard library root")
+  }
  }
  self.diag_path=entry
  visit_module(real_path(entry),usize_max())

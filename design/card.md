@@ -59,7 +59,7 @@ Writable Slop parameters require a `Unit` result, the `state` effect and an expl
 
 ### Modules and errors
 
-For local modules, put `use` before declarations. Export with `pub fn` or `pub type`. Importing a type includes its constructors. Only the entry file declares `main`. The [first line example](../examples/first_line.slop) shares these span types with the compiler. Use `--root .` to resolve imports from the repository root.
+For local modules, put `use` before declarations. Export with `pub fn` or `pub type`. Importing a type includes its constructors. Only the entry file declares `main`. The [first line example](../examples/first_line.slop) shares these span types with the compiler. Use `--root .` to resolve project imports from the repository root. [`std.*` imports](../bootstrap/README.md#standard-library-root) use the bundled library unless you select a trusted one with `--std-root DIR`.
 
 ```slop
 use compiler.positions.{FileId,ByteOffset,Span}

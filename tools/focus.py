@@ -194,6 +194,7 @@ class Module:
     public: dict[str, Node]
     imports: dict[str, Path]
     uses: tuple[Node, ...]
+    standard: bool = False
 
     def use_lines(self, needed):
         for use in self.uses:
@@ -267,14 +268,18 @@ class Program:
     """An immutable source snapshot. Only the native compiler validates edits."""
 
     @classmethod
-    def load(cls, file=None, compiler=DEFAULT_COMPILER, root=None):
-        return cls(file, Path(compiler).resolve(), root)
+    def load(cls, file=None, compiler=DEFAULT_COMPILER, root=None, std_root=None):
+        return cls(file, Path(compiler).resolve(), root, std_root)
 
-    def __init__(self, file, compiler, root=None):
+    def __init__(self, file, compiler, root=None, std_root=None):
         if root is not None and file is None:
             raise ValueError("--root requires --file")
+        if std_root is not None and file is None:
+            raise ValueError("--std-root requires --file")
         self.file, self.compiler = file, compiler
         self.entry_path = None
+        self.std_path = Path(std_root).absolute() if std_root is not None else None
+        self.std_root = None
         self.abi = BUILTINS if file is not None else BUILTINS | HOST
         self.modules = {}
         if file is None:
@@ -284,8 +289,12 @@ class Program:
             entry = self.entry_input = Path(file).absolute()
             self.root_path = entry.parent if root is None else Path(root).absolute()
             self.flags = ["--file", entry, "--root", self.root_path, "--overlay-stdin"]
+            if self.std_path is not None:
+                self.flags += ["--std-root", self.std_path]
             try:
                 self.root = self.root_path.resolve(strict=True)
+                if self.std_path is not None:
+                    self.std_root = self.standard_directory()
                 self.entry_path = module_path(self.root, entry)
                 self.data = source(self.entry_path)
                 if self.entry_path == ROOT / "std/core.slop":
@@ -651,8 +660,8 @@ class Program:
         if not selected:
             return []
         lines = []
-        for module in [*sorted(selected, key=lambda m: m.path), self.entry]:
-            lines.append(f"// {module.path.relative_to(self.root)}")
+        for module in [*sorted(selected, key=lambda m: self.module_label(m).split("/")), self.entry]:
+            lines.append(f"// {self.module_label(module)}")
             lines.extend(module.use_lines(used.get(module, ())))
             for name, node in module.public.items():
                 if name in selected.get(module, ()):
@@ -666,16 +675,35 @@ class Program:
         fn = self.function(name)
         return self.data[separator(fn, self.data) + 1:fn.end].lstrip().decode()
 
+    def standard_directory(self):
+        if self.std_path is not None:
+            selected = self.std_path.resolve(strict=True)
+            if not selected.is_dir():
+                raise ValueError("invalid standard library root")
+            return selected
+        bundled = self.compiler.parent.parent / "std"
+        if self.compiler.parent.name == "build" and bundled.is_dir():
+            return bundled.resolve(strict=True)
+        return None
+
+    def module_label(self, module):
+        if module.standard:
+            return "std/" + str(module.path.relative_to(self.std_root))
+        label = str(module.path.relative_to(self.root))
+        return "./" + label if label.startswith("std/") else label
+
     def module_inputs(self, entry):
         """Remember every import path, including aliases, for revision checks."""
         files, indexed = {}, {}
-        pending = [(entry, frozenset())]
+        pending = [(entry, frozenset(), False)]
         while pending:
-            path, parents = pending.pop()
-            target = module_path(self.root, path)
+            path, parents, standard = pending.pop()
+            target = module_path(self.std_root if standard else self.root, path)
             if target in parents:
                 raise ValueError("cyclic module import")
             if target in indexed:
+                if indexed[target].standard != standard:
+                    raise ValueError("a file cannot be both a project and a standard library module")
                 files[path] = indexed[target]
                 continue
             if path == entry:
@@ -691,15 +719,25 @@ class Program:
                         self.function_templates[str(target), node.children[0].text(data)] = bool(node.generics)
             public = {node.children[0].text(data): node for node in nodes if node.public_start is not None}
             uses = tuple(node for node in nodes if node.kind == "use")
-            module = Module(target, data, public, {}, uses)
+            module = Module(target, data, public, {}, uses, standard)
             files[path] = indexed[target] = module
             parents = parents | {target}
             for use in uses:
                 parts = [part.text(data) for part in use.children[0].children]
-                dependency = self.root.joinpath(*parts).with_suffix(".slop")
+                use_std = len(parts) > 1 and parts[0] == "std"
+                if standard and not use_std:
+                    raise ValueError("standard library modules can only import std modules")
+                if use_std:
+                    if self.std_root is None:
+                        self.std_root = self.standard_directory()
+                    if self.std_root is None:
+                        raise ValueError("no standard library found, pass --std-root DIR")
+                    dependency = self.std_root.joinpath(*parts[1:]).with_suffix(".slop")
+                else:
+                    dependency = self.root.joinpath(*parts).with_suffix(".slop")
                 for name in use.children[1:]:
                     module.imports[name.text(data)] = dependency
-                pending.append((dependency, parents))
+                pending.append((dependency, parents, use_std))
         return files
 
     def fingerprint(self, data):
@@ -711,6 +749,8 @@ class Program:
             # Even with no imports, a revision belongs to one canonical
             # entry and root. Use the same key for an explicit default root.
             digest.update(bytes(self.root) + b"\0")
+            if self.std_root is not None:
+                digest.update(b"std\0" + bytes(self.std_root) + b"\0")
             digest.update(bytes(self.entry_path) + b"\0" + sha256(data).digest())
             for module in self.modules.values():
                 if module.path != self.entry_path:
@@ -725,6 +765,8 @@ class Program:
             return self.snapshot == self.fingerprint(source(None))
         if self.root_path.resolve(strict=True) != self.root:
             return False
+        if self.std_root is not None and self.standard_directory() != self.std_root:
+            return False
         if not self.modules:
             if module_path(self.root, self.entry_input) != self.entry_path:
                 return False
@@ -732,7 +774,8 @@ class Program:
         # The snapshot includes the entry and every transitive dependency.
         # Check the original paths before reading any new target.
         for path, module in self.modules.items():
-            if module_path(self.root, path) != module.path or module.path.read_bytes() != module.data:
+            root = self.std_root if module.standard else self.root
+            if module_path(root, path) != module.path or module.path.read_bytes() != module.data:
                 return False
         return self.snapshot == self.fingerprint(self.data)
 
@@ -801,6 +844,7 @@ def main():
     parser.add_argument("name")
     parser.add_argument("--file", type=Path, help="ordinary Slop program (default: compiler sources)")
     parser.add_argument("--root", type=Path, help="module directory (default: --file's parent)")
+    parser.add_argument("--std-root", type=Path, help="trusted std directory")
     parser.add_argument("--compiler", type=Path, default=DEFAULT_COMPILER)
     parser.add_argument("--json", action="store_true", help="return structured diagnostics and revision metadata")
     parser.add_argument("--compact", action="store_true",
@@ -822,7 +866,7 @@ def main():
     if args.compact and (args.callers or args.range or args.body is not None or args.replace or args.patch):
         parser.error("--compact requires a context request, optionally with --with-callers")
     try:
-        program = Program.load(args.file, args.compiler, args.root)
+        program = Program.load(args.file, args.compiler, args.root, args.std_root)
         if args.range:
             start, end, text = args.range
             program.check_range(args.name, int(start), int(end), text, args.against)

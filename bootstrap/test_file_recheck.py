@@ -20,10 +20,12 @@ class FileRecheckTests(unittest.TestCase):
         self.entry.parent.mkdir(parents=True)
         self.entry.write_bytes(b"invalid on disk\n")
 
-    def start(self, *, implicit_root=False):
+    def start(self, *, implicit_root=False, std_root=None):
         self.flags = ["--file", self.entry, "--overlay-stdin"]
         if not implicit_root:
             self.flags.extend(("--root", self.root))
+        if std_root is not None:
+            self.flags.extend(("--std-root", std_root))
         self.child = self.enterContext(subprocess.Popen(
             [SLOPC, "--session", *self.flags], cwd=self.work, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE))
@@ -211,6 +213,30 @@ class FileRecheckTests(unittest.TestCase):
         other = base.replace(b"a.{pick}", b"b.{pick}")
         self.run_c(self.check(other, 5, reused=0), b"13\n")
         self.check(base, 5, reused=5)
+
+    def test_retargeted_library_and_private_calls_match_clean_processes(self):
+        first, second = self.work / "first", self.work / "second"
+        for root in (first, second):
+            root.mkdir()
+            (root / "probe.slop").write_bytes(b"pub fn value()->usize = 1")
+        link = self.work / "selected"
+        link.symlink_to(first)
+        source = b"use std.probe.{value}\nfn main()->usize = value()"
+        self.start(std_root=link)
+        original = self.check(source, 2, reused=0)
+        self.check(source, 2, reused=2)
+        link.unlink()
+        link.symlink_to(second)
+        self.assertEqual(self.check(source, 2, reused=0), original)
+        dependency = second / "probe.slop"
+        dependency.write_bytes(b'pub fn value()->usize = file_replace_sync("path","data")')
+        self.reject(source, "private_native", b"file_replace_sync", dependency)
+        self.assertFalse((self.work / "path").exists())
+        dependency.write_bytes(b"pub fn value()->usize = 5")
+        self.assertNotEqual(self.check(source, 2, reused=0), original)
+        link.unlink()
+        link.symlink_to(first)
+        self.assertEqual(self.check(source, 2, reused=2), original)
 
     def test_alias_retargeted_between_already_loaded_modules(self):
         for name, value in (("a", 1), ("b", 2)):

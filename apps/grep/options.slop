@@ -1,5 +1,6 @@
 use apps.grep.types.{defaults,define_type,clear_type,add_type,list_types,all_types}
-use std.tree.{TreeOption,TreeOptions,tree_options,enable,IgnorePolicy,EntryKind,decode_kind,is_kind}
+use std.ignore.{IgnoreOption,enable_ignore,IgnorePolicy}
+use std.tree.{TreeOption,TreeOptions,tree_options,enable,EntryKind,decode_kind,is_kind}
 use std.io.{FileError,read}
 use std.encoding.{encoding}
 use apps.grep.style.{decode_path}
@@ -348,12 +349,12 @@ pub fn walk_plan(args:Args)->Walk = {
   }
   // An explicit positive glob can override a file rule, not an excluded directory.
   if !on(opts,"no-ignore") {
-    enable(mut options,UseIgnore)
-    enable(mut options,UseRgIgnore)
-    if !on(opts,"no-ignore-parent") { enable(mut options,InheritIgnore) }
-    if include { enable(mut options,IgnoreDirsOnly) }
+    enable_ignore(mut options,UseIgnore)
+    enable_ignore(mut options,UseRgIgnore)
+    if !on(opts,"no-ignore-parent") { enable_ignore(mut options,InheritIgnore) }
+    if include { enable_ignore(mut options,IgnoreDirsOnly) }
   }
-  if on(opts,"no-ignore-vcs") { enable(mut options,SkipVcs) }
+  if on(opts,"no-ignore-vcs") { enable_ignore(mut options,SkipVcs) }
   if on(opts,"L") { enable(mut options,FollowLinks) }
   if on(opts,"one-file-system") { enable(mut options,OneFileSystem) }
   if on(opts,"sort") { enable(mut options,SortPaths) }

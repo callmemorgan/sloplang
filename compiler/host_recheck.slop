@@ -46,13 +46,13 @@ fn same_declaration(in self:Compiler,in prior:Compiler,id previous:usize,signatu
 // Even with identical file paths and dependency bytes, a symlink can
 // change the target of a use. Check the freshly loaded edges as well.
 fn same_imports(in self:Compiler,in prior:Compiler)->Bool = {
- let mut same=module_count()==module_count(prior) && self.root_dir==prior.root_dir
+ let mut same=module_count()==module_count(prior) && self.root_dir==prior.root_dir && self.std_dir==prior.std_dir
  let mut file=0
  while same && file<module_count() decreases module_count()-file {
   let m=self.modules[file]
   let p=prior.modules[file]
   let count=arity(m.root.raw)
-  same=m.path==p.path && (file==0 || m.source==p.source) && count==arity(prior,p.root.raw)
+  same=m.path==p.path && m.standard==p.standard && (file==0 || m.source==p.source) && count==arity(prior,p.root.raw)
   let mut i=0
   while same && i<count decreases count-i {
    let id=child(m.root.raw,i)

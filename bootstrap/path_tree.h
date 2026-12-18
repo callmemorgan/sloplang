@@ -8,15 +8,12 @@
 enum {
     // Low flags control visibility, metadata and ordering. Bits 16 and up
     // optionally encode max depth + 1 (the root has depth 0).
-    PT_HIDE = 1, PT_IGNORE = 2, PT_STAT = 4, PT_READ = 8, PT_FD_IGNORE = 16,
-    PT_SORT = 32, PT_RG_IGNORE = 64, PT_FOLLOW_ROOT = 128, PT_NO_VCS = 256,
-    PT_FOLLOW = 512, PT_HIDE_DIRS = 1024, PT_IGNORE_DIRS = 2048,
-    PT_TARGET_MODE = 4096, PT_KEEP_DANGLING = 8192, PT_INHERIT = 16384, PT_ONE_FS = 32768
+    PT_HIDE = 1, PT_STAT = 4, PT_READ = 8,
+    PT_SORT = 32, PT_FOLLOW_ROOT = 128,
+    PT_FOLLOW = 512, PT_HIDE_DIRS = 1024,
+    PT_TARGET_MODE = 4096, PT_KEEP_DANGLING = 8192, PT_ONE_FS = 32768
 };
 enum { PT_ERROR, PT_FILE, PT_DIR, PT_LINK, PT_OTHER };
-// Extra policy is separate from the depth and traversal flags.
-enum { PT_NO_DOT = 1, PT_NO_EXCLUDE = 2, PT_NO_REQUIRE_GIT = 4, PT_IGNORE_CASE = 8 };
-
 typedef struct {
     uintmax_t dev, inode;
     size_t size, blocks, links, mode, mtime, mtime_ns;
@@ -170,22 +167,11 @@ static void pt_release(void) {
 
 // Each worker has a private arena. Directory tasks may point into another
 // worker's arena, but can only observe completed paths and immutable rules.
-// A higher rank wins even over a rule in a nearer directory. Zero marks a
-// nested repository, where only the two Git rule sources stop applying.
-enum { PT_BOUNDARY, PT_EXPLICIT, PT_EXCLUDE, PT_GIT_RULE, PT_DOT_RULE, PT_TOOL_RULE };
-typedef struct PtRule {
-    struct PtRule *prev;
-    char *pattern;
-    const char *components_end, *prefix;
-    size_t base;
-    unsigned priority;
-    bool include, directory, rooted, choices;
-} PtRule;
+typedef struct PtFilter PtFilter;
 typedef struct PtTask {
     struct PtTask *next;
     PtItem *dir;
-    PtRule *rules;
-    bool repo;
+    const PtFilter *filter;
     PtItem **batch;
     size_t count;
 } PtTask;
@@ -464,187 +450,7 @@ static inline void pt_file(PtWorker *w, PtItem *p, int at, const char *name, boo
 #endif
 }
 
-// Match ignore patterns bytewise, independent of the process locale.
-static void pt_lower(char *s) {
-    for (; *s; ++s) if (*s >= 'A' && *s <= 'Z') *s += 'a' - 'A';
-}
-
-// Match a rule against the basename or the path relative to its directory.
-// A leading slash anchors it; a trailing slash restricts it to directories.
-// Reversed lists give the last applicable rule in the nearest file priority.
-static PtRule *pt_parse_rules(PtWorker *w, PtRule *rules, char *line, size_t len,
-                              size_t base, const char *prefix, unsigned priority) {
-    if (!len) return rules;
-    bool binary = memchr(line, 0, len) != NULL;
-    if (binary && !w->pool->custom_rules) return rules;
-    char *limit = line + len;
-    if (len >= 3 && !memcmp(line, "\xef\xbb\xbf", 3)) line += 3;
-    while (line) {
-        char *next = memchr(line, '\n', (size_t)(limit - line));
-        size_t n = (size_t)((next ? next : limit) - line);
-        if (next) *next++ = 0;
-        // A bad line in one input must not truncate later supplied files.
-        if (binary && memchr(line, 0, n)) {
-            line = next;
-            continue;
-        }
-        if (n && line[n-1] == '\r') line[--n] = 0;
-        while (n && line[n-1] == ' ' && (n < 2 || line[n-2] != '\\')) line[--n] = 0;
-        bool include = *line == '!';
-        if (include) ++line;
-        if (*line && (include || *line != '#')) {
-            n -= include;
-            bool dir = line[n-1] == '/';
-            if (dir) line[--n] = 0;
-            bool rooted = strchr(line, '/') != NULL;
-            if (*line == '/') ++line;
-            if (*line) {
-                if (w->pool->policy & PT_IGNORE_CASE) pt_lower(line);
-                PtRule *rule = pt_alloc(w, sizeof *rule);
-                // Split globstars and brace choices by component. Simple names
-                // and anchored patterns stay on the fnmatch fast path.
-                const char *end = NULL;
-                bool choices = w->pool->custom_rules && strchr(line, '{');
-                if (choices || (rooted && strstr(line, "**"))) {
-                    end = line + strlen(line);
-                    for (char *s = line; s != end; ++s) if (*s == '/') *s = 0;
-                }
-                *rule = (PtRule){rules, line, end, prefix, base, priority, include, dir, rooted, choices};
-                rules = rule;
-            }
-        }
-        line = next;
-    }
-    return rules;
-}
-
-static PtRule *pt_rules(PtWorker *w, PtRule *rules, int fd, size_t base,
-                        const char *prefix, const char *file, unsigned priority) {
-    // Ignore rule files must be ordinary files, never symlinks or FIFOs.
-    struct stat st;
-    if (fstatat(fd, file, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode)) return rules;
-    int error = 0;
-    Bytes text = pt_read(w, fd, file, false, &error, false, NULL);
-    if (error) w->failed = true;
-    return pt_parse_rules(w, rules, (char *)text.data, text.len, base, prefix, priority);
-}
-
-// Explicit rules are anchored to the command's working directory. Keep
-// root-relative spellings (including "./") untouched in the returned tree.
-static size_t pt_explicit_base(const PtItem *root) {
-    const char *start = root->path;
-    if (*start == '/') {
-        char *cwd = getcwd(NULL, 0);
-        if (cwd) {
-            size_t n = strlen(cwd);
-            if (!strncmp(start, cwd, n) && (!start[n] || start[n] == '/')) start += n;
-            free(cwd);
-        }
-    }
-    for (;;) {
-        while (*start == '/') ++start;
-        if (start[0] != '.' || start[1] != '/') break;
-        start += 2;
-    }
-    if (!*start || !strcmp(start, "."))
-        return (size_t)root->len + (root->path[root->len - 1] != '/');
-    return (size_t)(start - root->path);
-}
-
-// Handle a flat choice per component, such as "{src,lib}/**/*.{rs,md}".
-// Match alternatives one at a time without materializing a cross product.
-static bool pt_choice(const char *part, const char *path) {
-    const char *open = strchr(part, '{');
-    const char *close = open ? strchr(open + 1, '}') : NULL;
-    if (!close || (open > part && open[-1] == '\\')) return !fnmatch(part, path, 0);
-    size_t n = strlen(part) + 1, prefix = (size_t)(open - part), tail = strlen(close + 1) + 1;
-    char local[512];
-    char *pattern = n <= sizeof local ? local : malloc(n);
-    require(pattern != NULL, "out of memory");
-    memcpy(pattern, part, prefix);
-    bool matched = false;
-    for (const char *first = open + 1; first < close && !matched;) {
-        const char *comma = memchr(first, ',', (size_t)(close - first));
-        const char *end = comma ? comma : close;
-        size_t width = (size_t)(end - first);
-        if (width) {
-            memcpy(pattern + prefix, first, width);
-            memcpy(pattern + prefix + width, close + 1, tail);
-            matched = !fnmatch(pattern, path, 0);
-        }
-        first = end + 1;
-    }
-    if (pattern != local) free(pattern);
-    return matched;
-}
-
-// Match one path component at a time. A complete "**" can absorb zero
-// or more components. Retry only the most recent globstar without recursion.
-static bool pt_globstar(const PtRule *rule, char *path) {
-    const char *part = rule->pattern, *retry = NULL;
-    char *remaining = NULL;
-    for (;;) {
-        if (!path && part > rule->components_end) return true;
-        if (path && part <= rule->components_end) {
-            if (!strcmp(part, "**")) {
-                part += 3;
-                if (part > rule->components_end) return true;
-                retry = part;
-                remaining = path;
-                continue;
-            }
-            char *slash = strchr(path, '/');
-            if (slash) *slash = 0;
-            bool matched = rule->choices ? pt_choice(part, path) : !fnmatch(part, path, 0);
-            if (slash) *slash = '/';
-            if (matched) {
-                part += strlen(part) + 1;
-                path = slash ? slash + 1 : NULL;
-                continue;
-            }
-        }
-        if (!retry) return false;
-        char *slash = strchr(remaining, '/');
-        if (!slash) return false;
-        path = remaining = slash + 1;
-        part = retry;
-    }
-}
-
-static inline bool pt_ignored(PtWorker *w, const PtItem *p, PtRule *rule) {
-    unsigned best = 0;
-    bool ignored = false, vcs = true;
-    for (; rule; rule = rule->prev) {
-        if (rule->priority == PT_BOUNDARY) {
-            vcs = false;
-            continue;
-        }
-        if (!vcs && (rule->priority == PT_EXCLUDE || rule->priority == PT_GIT_RULE)) continue;
-        if (best >= rule->priority || (rule->directory && p->kind != PT_DIR)) continue;
-        size_t base = rule->rooted ? rule->base : p->offset;
-        const char *path = p->path + base;
-        char *full = NULL;
-        bool fold = (w->pool->policy & PT_IGNORE_CASE) != 0;
-        if (fold || rule->components_end || (rule->rooted && rule->prefix)) {
-            size_t n = rule->rooted && rule->prefix ? strlen(rule->prefix) + 1 : 0;
-            size_t rest = p->len - base;
-            full = (char *)pt_buffer(w, add(add(n, rest), 1), true);
-            if (n) {
-                memcpy(full, rule->prefix, n - 1);
-                full[n - 1] = '/';
-            }
-            memcpy(full + n, path, rest + 1);
-            if (fold) pt_lower(full);
-            path = full;
-        }
-        if (rule->components_end ? pt_globstar(rule, full)
-                                 : !fnmatch(rule->pattern, path, FNM_PATHNAME)) {
-            best = rule->priority;
-            ignored = !rule->include;
-        }
-    }
-    return ignored;
-}
+#include "path_ignore.h"
 
 // Open relative to the original root. No descendant link may silently
 // replace a directory after enumeration unless the caller opted in.
@@ -684,92 +490,18 @@ static int pt_open_dir(PtPool *pool, const PtItem *dir) {
     return parent;
 }
 
-static bool pt_control(int fd, const char *name, bool directory) {
-    struct stat st;
-    if (fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) return false;
-    return S_ISREG(st.st_mode) || (directory && S_ISDIR(st.st_mode));
-}
-
-// A nested repository ends inheritance of Git rules, but leaves ordinary
-// ignore rules alone. A zero-priority marker avoids copying whole lists.
-static void pt_push_rules(PtWorker *w, PtTask *job, int fd, const char *prefix,
-                          size_t files, bool new_repo) {
-    PtRule *rules = job->rules;
-    size_t base = (size_t)job->dir->len + (job->dir->path[job->dir->len - 1] != '/');
-    size_t policy = w->pool->policy;
-    if (new_repo) {
-        if (rules && (job->repo || (policy & PT_NO_REQUIRE_GIT))) {
-            PtRule *stop = pt_alloc(w, sizeof *stop);
-            *stop = (PtRule){.prev = rules};
-            rules = stop;
-        }
-        job->repo = true;
-        if (!(policy & PT_NO_EXCLUDE) && (!prefix || (w->pool->flags & PT_INHERIT))) {
-            int mode = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
-            int git = openat(fd, ".git", mode);
-            if (git >= 0) {
-                int info = openat(git, "info", mode);
-                if (info >= 0) {
-                    rules = pt_rules(w, rules, info, base, prefix, "exclude", PT_EXCLUDE);
-                    close(info);
-                }
-                close(git);
-            }
-        }
-    }
-    // The opt-in extends to the selected root and its descendants. Git
-    // files inherited from ancestors still require a repository there.
-    if ((files & 1) && (job->repo || (!prefix && (policy & PT_NO_REQUIRE_GIT))))
-        rules = pt_rules(w, rules, fd, base, prefix, ".gitignore", PT_GIT_RULE);
-    if ((files & 2) && !(policy & PT_NO_DOT))
-        rules = pt_rules(w, rules, fd, base, prefix, ".ignore", PT_DOT_RULE);
-    if (files & 4) rules = pt_rules(w, rules, fd, base, prefix, ".fdignore", PT_TOOL_RULE);
-    if ((files & 8) && !(policy & PT_NO_DOT))
-        rules = pt_rules(w, rules, fd, base, prefix, ".rgignore", PT_TOOL_RULE);
-    job->rules = rules;
-}
-
-// Looking for a Git marker is sufficient unless callers opt in to reading
-// the parent directories' rule files. The user's displayed path stays intact.
-static void pt_ancestors(PtWorker *w, PtTask *job) {
-    size_t flags = w->pool->flags;
-    if (!(flags & (PT_IGNORE | PT_FD_IGNORE | PT_RG_IGNORE))) return;
-    char *resolved = realpath(job->dir->path, NULL);
-    if (!resolved) return;
-    size_t n = add(strlen(resolved), 1);
-    char *path = memcpy(pt_alloc(w, n), resolved, n);
-    free(resolved);
-    for (char *slash = path; slash && slash[1]; slash = strchr(slash + 1, '/')) {
-        *slash = 0;
-        int fd = open(*path ? path : "/", O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-        *slash = '/';
-        if (fd < 0) continue;
-        bool git = (flags & PT_IGNORE) && !(flags & PT_NO_VCS);
-        bool marker = git && pt_control(fd, ".git", true);
-        size_t files = 0;
-        if (flags & PT_INHERIT) {
-            if (git && pt_control(fd, ".gitignore", false)) files |= 1;
-            if ((flags & PT_IGNORE) && pt_control(fd, ".ignore", false)) files |= 2;
-            if ((flags & PT_FD_IGNORE) && pt_control(fd, ".fdignore", false)) files |= 4;
-            if ((flags & PT_RG_IGNORE) && pt_control(fd, ".rgignore", false)) files |= 8;
-        }
-        pt_push_rules(w, job, fd, slash + 1, files, marker);
-        close(fd);
-    }
-}
-
 // Build each job's list privately. A single lock acquisition publishes the
 // new slots and enqueues the child work created by this whole directory.
-static void pt_queue(PtWorker *w, PtItem *dir, PtRule *rules, bool repo,
+static void pt_queue(PtWorker *w, PtItem *dir, const PtFilter *filter,
                      PtItem **batch, size_t count) {
     PtTask *next = pt_alloc(w, sizeof *next);
-    *next = (PtTask){w->first, dir, rules, repo, batch, count};
+    *next = (PtTask){w->first, dir, filter, batch, count};
     if (!w->first) w->last = next;
     w->first = next;
 }
 
 static void pt_entries(PtWorker *w, PtItem **items, size_t count, int fd,
-                       PtRule *rules, bool repo) {
+                       const PtFilter *filter) {
     size_t flags = w->pool->flags;
     bool follow = (flags & PT_FOLLOW) != 0;
     int error = fd < 0 ? errno : 0;
@@ -790,7 +522,7 @@ static void pt_entries(PtWorker *w, PtItem **items, size_t count, int fd,
                              (Bytes){(const uint8_t *)name, p->len - p->offset}, p->kind))
             continue;
         if ((flags & PT_HIDE_DIRS) && name[0] == '.' && p->kind == PT_DIR) continue;
-        if (rules && (!(flags & PT_IGNORE_DIRS) || p->kind == PT_DIR) && pt_ignored(w, p, rules))
+        if (pt_ignored(w, p, filter))
             continue;
         if (p->kind == PT_DIR) {
             // At a depth limit only a stat query needs to establish whether
@@ -799,7 +531,7 @@ static void pt_entries(PtWorker *w, PtItem **items, size_t count, int fd,
             bool mount = (flags & PT_ONE_FS) && p->stat->dev != w->pool->root->stat->dev;
             if (!mount && (!limit || (size_t)p->depth + 1 < limit || (flags & PT_STAT))) {
                 p->index = w->count;
-                pt_queue(w, p, rules, repo, NULL, 0);
+                pt_queue(w, p, filter, NULL, 0);
             }
         } else if ((flags & PT_READ) && p->kind == PT_FILE) pt_file(w, p, fd, name, follow);
         if (p->error) w->failed = true;
@@ -813,7 +545,7 @@ static void pt_visit(PtWorker *w, PtTask *job) {
     PtItem *parent = job->dir;
     int fd = pt_open_dir(w->pool, parent);
     if (job->batch) {
-        pt_entries(w, job->batch, job->count, fd, job->rules, job->repo);
+        pt_entries(w, job->batch, job->count, fd, job->filter);
         if (fd >= 0) close(fd);
         return;
     }
@@ -835,8 +567,7 @@ static void pt_visit(PtWorker *w, PtTask *job) {
 #endif
     size_t count = 0, flags = w->pool->flags;
     size_t limit = flags >> 16;
-    bool marker = false;
-    size_t files = 0;
+    PtControls controls = {0};
     parent->empty = true;
     for (;;) {
         errno = 0;
@@ -878,13 +609,7 @@ static void pt_visit(PtWorker *w, PtTask *job) {
         if (name[0] == '.') {
             if (name[1] == 0 || (name[1] == '.' && name[2] == 0)) continue;
             parent->empty = false;
-            if ((flags & PT_IGNORE) && !(flags & PT_NO_VCS) && !strcmp(name, ".git"))
-                marker = pt_control(fd, name, true);
-            else if ((flags & PT_IGNORE) && !(flags & PT_NO_VCS) && !strcmp(name, ".gitignore"))
-                files |= 1;
-            else if ((flags & PT_IGNORE) && !strcmp(name, ".ignore")) files |= 2;
-            else if ((flags & PT_FD_IGNORE) && !strcmp(name, ".fdignore")) files |= 4;
-            else if ((flags & PT_RG_IGNORE) && !strcmp(name, ".rgignore")) files |= 8;
+            pt_filter_entry(&controls, flags, fd, name);
             if (flags & PT_HIDE) continue;
         }
         parent->empty = false;
@@ -906,7 +631,7 @@ static void pt_visit(PtWorker *w, PtTask *job) {
         w->items[count++] = entry;
     }
     if (errno) pt_error(parent, errno);
-    if (files || marker) pt_push_rules(w, job, fd, NULL, files, marker);
+    pt_filter_directory(w, job, fd, controls);
 
     // A single large directory should not serialize all reads or stats.
     size_t chunk = flags & PT_READ ? 32 : 256;
@@ -920,9 +645,9 @@ static void pt_visit(PtWorker *w, PtTask *job) {
         PtItem **batch = memcpy(pt_alloc(w, bytes), w->items, bytes);
         for (size_t start = 0; start < count; start += chunk) {
             size_t n = count - start;
-            pt_queue(w, parent, job->rules, job->repo, batch + start, n < chunk ? n : chunk);
+            pt_queue(w, parent, job->filter, batch + start, n < chunk ? n : chunk);
         }
-    } else pt_entries(w, w->items, count, fd, job->rules, job->repo);
+    } else pt_entries(w, w->items, count, fd, job->filter);
 #if defined(SYS_getdents64) && defined(__GLIBC__) && defined(_GNU_SOURCE)
     close(fd);
 #else
@@ -1029,16 +754,7 @@ static inline PathTree pt_walk_rules(Bytes path, size_t flags, size_t workers, s
         if (pool.rootfd < 0) pt_error(root, errno);
         else {
             PtTask initial = {.dir = root};
-            if (rules && rules->len) {
-                // Parsing splits the lines in place. Never modify or retain
-                // caller-owned bytes, which may be a slice or read-only data.
-                char *copy = pt_alloc(team, add(rules->len, 1));
-                memcpy(copy, rules->data, rules->len);
-                copy[rules->len] = 0;
-                initial.rules = pt_parse_rules(team, NULL, copy, rules->len,
-                                               pt_explicit_base(root), NULL, PT_EXPLICIT);
-            }
-            pt_ancestors(team, &initial);
+            pt_filter_root(team, &initial, rules);
             pool.tasks = &initial;
             // Skip thread startup on small trees and single-directory chains.
             while (pool.tasks && (workers == 1 || !pool.tasks->next)) {

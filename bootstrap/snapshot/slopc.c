@@ -376,13 +376,14 @@ bool f_session;
 bool f_overlay;
 Bytes f_file;
 Bytes f_root;
+Bytes f_std_root;
 bool f_has_file;
 bool f_has_root;
 Bytes f_cache_dir;
 bool f_cache_stats;
 ty_FocusOptions f_query;
 } ty_Settings;
-SL_LOCAL ty_Settings sl_Settings(bool v_compiler, bool v_core, bool v_wasm, bool v_index, bool v_spans, bool v_tree, bool v_json, bool v_session, bool v_overlay, Bytes v_file, Bytes v_root, bool v_has_file, bool v_has_root, Bytes v_cache_dir, bool v_cache_stats, ty_FocusOptions v_query) { return (ty_Settings){v_compiler, v_core, v_wasm, v_index, v_spans, v_tree, v_json, v_session, v_overlay, v_file, v_root, v_has_file, v_has_root, v_cache_dir, v_cache_stats, v_query}; }
+SL_LOCAL ty_Settings sl_Settings(bool v_compiler, bool v_core, bool v_wasm, bool v_index, bool v_spans, bool v_tree, bool v_json, bool v_session, bool v_overlay, Bytes v_file, Bytes v_root, Bytes v_std_root, bool v_has_file, bool v_has_root, Bytes v_cache_dir, bool v_cache_stats, ty_FocusOptions v_query) { return (ty_Settings){v_compiler, v_core, v_wasm, v_index, v_spans, v_tree, v_json, v_session, v_overlay, v_file, v_root, v_std_root, v_has_file, v_has_root, v_cache_dir, v_cache_stats, v_query}; }
 typedef struct { size_t tag; union { bool empty;
 ty_FileId p_ImportedFile;
 ty_NodeId p_InstanceParent;
@@ -425,8 +426,9 @@ size_t f_first;
 size_t f_count;
 bool f_receiver;
 size_t f_mask;
+Bytes f_owner;
 } ty_Signature;
-SL_LOCAL ty_Signature sl_Signature(ty_Type v_result, size_t v_first, size_t v_count, bool v_receiver, size_t v_mask) { return (ty_Signature){v_result, v_first, v_count, v_receiver, v_mask}; }
+SL_LOCAL ty_Signature sl_Signature(ty_Type v_result, size_t v_first, size_t v_count, bool v_receiver, size_t v_mask, Bytes v_owner) { return (ty_Signature){v_result, v_first, v_count, v_receiver, v_mask, v_owner}; }
 typedef struct {
 ty_NodeId f_node;
 ty_OutputOffset f_start;
@@ -441,8 +443,9 @@ ty_FileId f_parent;
 size_t f_next;
 bool f_complete;
 size_t f_bindings;
+bool f_standard;
 } ty_SourceFile;
-SL_LOCAL ty_SourceFile sl_SourceFile(Bytes v_path, Bytes v_source, ty_NodeId v_root, ty_FileId v_parent, size_t v_next, bool v_complete, size_t v_bindings) { return (ty_SourceFile){v_path, v_source, v_root, v_parent, v_next, v_complete, v_bindings}; }
+SL_LOCAL ty_SourceFile sl_SourceFile(Bytes v_path, Bytes v_source, ty_NodeId v_root, ty_FileId v_parent, size_t v_next, bool v_complete, size_t v_bindings, bool v_standard) { return (ty_SourceFile){v_path, v_source, v_root, v_parent, v_next, v_complete, v_bindings, v_standard}; }
 typedef struct {
 ty_NodeId f_decl;
 size_t f_first;
@@ -453,6 +456,7 @@ typedef struct {
 ty_Settings f_config;
 Bytes f_source;
 Bytes f_root_dir;
+Bytes f_std_dir;
 ty_FileId f_current_file;
 SlopVec f_nodes;
 SlopVec f_children;
@@ -718,6 +722,7 @@ static void sl_core_services(Compiler * v_self);
 static void sl_library_symbols(Compiler * v_self, bool v_define);
 static void sl_emit_core(Compiler * v_self);
 static Bytes sl_display_symbol(const Compiler * v_self, Bytes v_name);
+static Bytes sl_module_label(const Compiler * v_self, ty_FileId v_file);
 static Bytes sl_file_symbol(const Compiler * v_self, ty_FileId v_file, Bytes v_name);
 static size_t sl_label_declaration(const Compiler * v_self, Bytes v_name);
 static bool sl_label_part(Buffer v_dst, Bytes v_part);
@@ -871,11 +876,18 @@ static bool sl_same_application(const Compiler * v_self, size_t v_a, size_t v_b)
 static void sl_resolve_storage(Compiler * v_self, size_t v_n);
 static ty_Type sl_vector_element(Bytes v_key);
 static void sl_specialize(Compiler * v_self, size_t v_n);
+static Bytes sl_library_key(Bytes v_name);
+static void sl_library_native(Compiler * v_self, Bytes v_owner, size_t v_mask, Bytes v_result, Bytes v_args, Bytes v_name);
+static void sl_library_services(Compiler * v_self);
+static void sl_resolve_library_call(Compiler * v_self, size_t v_node);
 static void sl_parse_source(Compiler * v_self, Bytes v_src);
 static void sl_parse_stdin_unit(Compiler * v_self);
 static void sl_no_imports(Compiler * v_self);
 static Bytes sl_entry_directory(Bytes v_entry);
-static void sl_read_module(Compiler * v_self, Bytes v_path, size_t v_site);
+static Bytes sl_root_child(Bytes v_dir, Bytes v_name);
+static Bytes sl_standard_directory(const Compiler * v_self);
+static bool sl_standard_import(const Compiler * v_self, size_t v_item);
+static void sl_read_module(Compiler * v_self, Bytes v_path, size_t v_site, bool v_standard);
 static bool sl_under_root(Bytes v_dir, Bytes v_path);
 static void sl_visit_module(Compiler * v_self, Bytes v_path, size_t v_item);
 static void sl_import_path(Compiler * v_self, size_t v_item, Buffer v_name);
@@ -2894,31 +2906,32 @@ return ((v_given==v_expected) ? sl_FullArgs() : (((v_expected>((size_t)0)) && (v
 static void sl_check_call(Compiler * v_self, ty_CallSite v_site) {
 (void)v_self;
 (void)v_site;
-bool t_37;
-size_t t_42;
-bool t_74;
-size_t t_58;
-ty_Type t_68;
-size_t t_106;
-bool t_139;
-bool t_152;
-bool t_166;
-size_t t_162;
-ty_Span t_193;
-Bytes t_201;
-Bytes t_205;
-ty_Type t_233;
-ty_NodeId t_252;
-size_t t_285;
+size_t t_38;
+bool t_59;
+size_t t_64;
+bool t_96;
+size_t t_80;
+ty_Type t_90;
+size_t t_128;
+bool t_161;
+bool t_174;
+bool t_188;
+size_t t_184;
+ty_Span t_215;
+Bytes t_223;
+Bytes t_227;
+ty_Type t_255;
+ty_NodeId t_274;
 size_t t_307;
-ty_Type t_322;
-size_t t_330;
-size_t t_337;
+size_t t_329;
+ty_Type t_344;
+size_t t_352;
 size_t t_359;
-size_t t_371;
-size_t t_385;
+size_t t_381;
 size_t t_393;
 size_t t_407;
+size_t t_415;
+size_t t_429;
 {
 size_t v_id = (v_site.f_node).f_raw;
 (void)v_id;
@@ -2926,10 +2939,15 @@ Bytes v_name = sl_text(v_self, (v_site.f_callee).f_raw);
 (void)v_name;
 ty_Type v_result = sl_return_type(v_self, v_name);
 (void)v_result;
-(t_37 = (!eq_Type(v_result, sl_TUnknown())), t_42 = (v_site.f_callee).f_raw, sl_need(v_self, t_37, t_42, SL_BYTES("unknown function")));
+if (((eq_Type(v_result, sl_TUnknown())) && (t_38 = sl_module_count(v_self), (t_38==((size_t)0))))) {
+{
+sl_resolve_library_call(v_self, (v_site.f_callee).f_raw);
+}
+}
+(t_59 = (!eq_Type(v_result, sl_TUnknown())), t_64 = (v_site.f_callee).f_raw, sl_need(v_self, t_59, t_64, SL_BYTES("unknown function")));
 if (sl_compiler_mode(v_self)) {
 {
-(t_74 = ((!eq_Type(v_result, sl_TF64())) && ((t_58 = sl_arg_count(v_self, v_name), (t_58==((size_t)0))) || (t_68 = sl_argument_type(v_self, v_name, ((size_t)0)), (!eq_Type(t_68, sl_TF64()))))), sl_need(v_self, t_74, v_id, SL_BYTES("f64 is unavailable in compiler mode")));
+(t_96 = ((!eq_Type(v_result, sl_TF64())) && ((t_80 = sl_arg_count(v_self, v_name), (t_80==((size_t)0))) || (t_90 = sl_argument_type(v_self, v_name, ((size_t)0)), (!eq_Type(t_90, sl_TF64()))))), sl_need(v_self, t_96, v_id, SL_BYTES("f64 is unavailable in compiler mode")));
 }
 }
 ty_0G1 v_decl = (sl_compiler_mode(v_self) ? ((ty_0G1){.tag=1}) : sl_function_id(v_self, v_name));
@@ -2939,8 +2957,8 @@ size_t v_given = v_site.f_given;
 size_t v_skip = ((size_t)0);
 (void)v_skip;
 {
-ty_CallForm t_227 = (t_106 = sl_arg_count(v_self, v_name), sl_call_form(t_106, v_given));
-switch (t_227.tag) {
+ty_CallForm t_249 = (t_128 = sl_arg_count(v_self, v_name), sl_call_form(t_128, v_given));
+switch (t_249.tag) {
 case 1: {
 break;
 }
@@ -2950,12 +2968,12 @@ ty_Type v_receiver = sl_binding_type(v_self, SL_BYTES("self"));
 (void)v_receiver;
 ty_Type v_expected = sl_argument_type(v_self, v_name, ((size_t)0));
 (void)v_expected;
-(t_139 = ((!eq_Type(v_receiver, sl_TUnknown())) && sl_has_self(v_self, v_name)), sl_need(v_self, t_139, v_id, SL_BYTES("wrong number of arguments")));
-(t_152 = (!sl_mutable_arg(v_self, v_decl, ((size_t)0))), sl_need(v_self, t_152, v_id, SL_BYTES("write mut self explicitly")));
-(t_166 = (t_162 = sl_callback_id(v_self, v_expected), (t_162==((size_t)0))), sl_need(v_self, t_166, v_id, SL_BYTES("pass a callback explicitly")));
+(t_161 = ((!eq_Type(v_receiver, sl_TUnknown())) && sl_has_self(v_self, v_name)), sl_need(v_self, t_161, v_id, SL_BYTES("wrong number of arguments")));
+(t_174 = (!sl_mutable_arg(v_self, v_decl, ((size_t)0))), sl_need(v_self, t_174, v_id, SL_BYTES("write mut self explicitly")));
+(t_188 = (t_184 = sl_callback_id(v_self, v_expected), (t_184==((size_t)0))), sl_need(v_self, t_188, v_id, SL_BYTES("pass a callback explicitly")));
 if ((!(sl_same_type(v_expected, v_receiver) || sl_same_type(v_expected, sl_read_type(v_receiver))))) {
 {
-(t_193 = sl_source_span(v_self, v_site.f_node), t_201 = sl_diagnostic_type(v_self, v_expected), t_205 = sl_diagnostic_type(v_self, v_receiver), sl_report(v_self, t_193, SL_BYTES("receiver_type"), SL_BYTES("receiver type mismatch"), t_201, t_205, v_name, ((size_t)0)));
+(t_215 = sl_source_span(v_self, v_site.f_node), t_223 = sl_diagnostic_type(v_self, v_expected), t_227 = sl_diagnostic_type(v_self, v_receiver), sl_report(v_self, t_215, SL_BYTES("receiver_type"), SL_BYTES("receiver type mismatch"), t_223, t_227, v_name, ((size_t)0)));
 }
 }
 v_skip = ((size_t)1);
@@ -2968,38 +2986,38 @@ break;
 }
 default: abort();
 }}
-bool v_constructor = ((t_233 = sl_parse_type(v_name), sl_same_type(t_233, v_result)) && sl_record_owner(v_self, v_result));
+bool v_constructor = ((t_255 = sl_parse_type(v_name), sl_same_type(t_255, v_result)) && sl_record_owner(v_self, v_result));
 (void)v_constructor;
 {
 size_t v_i = ((size_t)0);
 size_t stop = v_given;
 for (; v_i < stop; ++v_i) {
-ty_NodeId v_arg = (t_252 = v_site.f_node, sl_child_at(v_self, t_252, sl_ChildIndex(SL_NEXT_PROVEN(v_i, ((size_t)1)))));
+ty_NodeId v_arg = (t_274 = v_site.f_node, sl_child_at(v_self, t_274, sl_ChildIndex(SL_NEXT_PROVEN(v_i, ((size_t)1)))));
 (void)v_arg;
 ty_Type v_t = sl_argument_type(v_self, v_name, add(v_i, v_skip));
 (void)v_t;
 if (sl_mutable_arg(v_self, v_decl, add(v_i, v_skip))) {
-(t_285 = v_arg.f_raw, sl_check_place(v_self, t_285, v_t, v_name, SL_NEXT_PROVEN(v_i, ((size_t)1))));
+(t_307 = v_arg.f_raw, sl_check_place(v_self, t_307, v_t, v_name, SL_NEXT_PROVEN(v_i, ((size_t)1))));
 } else {
 if (((!sl_compiler_mode(v_self)) && sl_integer_output(v_name))) {
-(t_307 = v_arg.f_raw, sl_check_integer_argument(v_self, t_307, v_name));
+(t_329 = v_arg.f_raw, sl_check_integer_argument(v_self, t_329, v_name));
 } else {
 if ((v_constructor && sl_owner(v_self, v_t))) {
 {
-if (t_322 = sl_inferred_type(v_self, v_arg.f_raw), (eq_Type(t_322, sl_TUnknown()))) {
-(t_330 = v_arg.f_raw, sl_take_owner(v_self, t_330, v_t));
+if (t_344 = sl_inferred_type(v_self, v_arg.f_raw), (eq_Type(t_344, sl_TUnknown()))) {
+(t_352 = v_arg.f_raw, sl_take_owner(v_self, t_352, v_t));
 } else {
-(t_337 = v_arg.f_raw, sl_concrete_argument(v_self, t_337, v_t, v_name, SL_NEXT_PROVEN(v_i, ((size_t)1))));
+(t_359 = v_arg.f_raw, sl_concrete_argument(v_self, t_359, v_t, v_name, SL_NEXT_PROVEN(v_i, ((size_t)1))));
 }
 }
 } else {
-if ((((eq_Type(v_t, sl_TByteSlot())) && (t_359 = v_arg.f_raw, sl_is_kind(v_self, t_359, sl_KBorrowMut()))) && (!sl_compiler_mode(v_self)))) {
-(t_371 = v_arg.f_raw, sl_check_place(v_self, t_371, sl_TByteVec(), v_name, SL_NEXT_PROVEN(v_i, ((size_t)1))));
+if ((((eq_Type(v_t, sl_TByteSlot())) && (t_381 = v_arg.f_raw, sl_is_kind(v_self, t_381, sl_KBorrowMut()))) && (!sl_compiler_mode(v_self)))) {
+(t_393 = v_arg.f_raw, sl_check_place(v_self, t_393, sl_TByteVec(), v_name, SL_NEXT_PROVEN(v_i, ((size_t)1))));
 } else {
-if (t_385 = sl_template_of(v_self, v_id), (t_385!=((size_t)0))) {
-(t_393 = v_arg.f_raw, sl_concrete_argument(v_self, t_393, v_t, v_name, SL_NEXT_PROVEN(v_i, ((size_t)1))));
+if (t_407 = sl_template_of(v_self, v_id), (t_407!=((size_t)0))) {
+(t_415 = v_arg.f_raw, sl_concrete_argument(v_self, t_415, v_t, v_name, SL_NEXT_PROVEN(v_i, ((size_t)1))));
 } else {
-(t_407 = v_arg.f_raw, sl_check_as(v_self, t_407, v_t, v_name, SL_NEXT_PROVEN(v_i, ((size_t)1))));
+(t_429 = v_arg.f_raw, sl_check_as(v_self, t_429, v_t, v_name, SL_NEXT_PROVEN(v_i, ((size_t)1))));
 }
 }
 }
@@ -3420,85 +3438,61 @@ size_t t_19;
 }
 static void sl_prelude(Compiler * v_self) {
 (void)v_self;
-size_t t_142;
-size_t t_155;
-size_t t_228;
-size_t t_271;
-size_t t_284;
-size_t t_297;
-size_t t_333;
-size_t t_330;
-size_t t_349;
-size_t t_346;
-size_t t_375;
-size_t t_372;
-size_t t_388;
-size_t t_411;
-size_t t_427;
-size_t t_424;
-size_t t_443;
-size_t t_440;
-size_t t_472;
-size_t t_469;
-size_t t_466;
-size_t t_491;
-size_t t_488;
-size_t t_485;
-size_t t_504;
-size_t t_517;
-size_t t_600;
-size_t t_683;
-size_t t_696;
-size_t t_739;
-size_t t_752;
-size_t t_765;
-size_t t_778;
-size_t t_831;
+size_t t_138;
+size_t t_151;
+size_t t_224;
+size_t t_267;
+size_t t_280;
+size_t t_293;
+size_t t_329;
+size_t t_326;
+size_t t_345;
+size_t t_342;
+size_t t_371;
+size_t t_368;
+size_t t_384;
+size_t t_407;
+size_t t_423;
+size_t t_420;
+size_t t_439;
+size_t t_436;
+size_t t_468;
+size_t t_465;
+size_t t_462;
+size_t t_481;
+size_t t_494;
+size_t t_577;
+size_t t_660;
+size_t t_673;
+size_t t_716;
+size_t t_729;
+size_t t_742;
+size_t t_755;
+size_t t_808;
+size_t t_821;
 size_t t_844;
 size_t t_867;
 size_t t_890;
-size_t t_913;
-size_t t_926;
+size_t t_903;
+size_t t_946;
 size_t t_969;
-size_t t_992;
-size_t t_1005;
-size_t t_1018;
+size_t t_982;
+size_t t_995;
+size_t t_1008;
 size_t t_1031;
-size_t t_1054;
+size_t t_1074;
+size_t t_1100;
 size_t t_1097;
-size_t t_1123;
-size_t t_1120;
-size_t t_1139;
-size_t t_1136;
-size_t t_1155;
-size_t t_1152;
-size_t t_1218;
-size_t t_1231;
-size_t t_1244;
-size_t t_1257;
-size_t t_1270;
+size_t t_1116;
+size_t t_1113;
+size_t t_1132;
+size_t t_1129;
+size_t t_1195;
+size_t t_1208;
+size_t t_1221;
+size_t t_1234;
+size_t t_1247;
 size_t t_1295;
-size_t t_1292;
-size_t t_1289;
-size_t t_1286;
-size_t t_1283;
-size_t t_1320;
-size_t t_1317;
-size_t t_1314;
-size_t t_1311;
-size_t t_1308;
-size_t t_1342;
-size_t t_1339;
-size_t t_1336;
-size_t t_1333;
-size_t t_1364;
-size_t t_1361;
-size_t t_1358;
-size_t t_1355;
-size_t t_1383;
-size_t t_1380;
-size_t t_1377;
-size_t t_1431;
 {
 size_t v_pure = ((size_t)0);
 (void)v_pure;
@@ -3518,8 +3512,6 @@ size_t v_parallel = ((size_t)64);
 (void)v_parallel;
 size_t v_env = ((size_t)128);
 (void)v_env;
-size_t v_process = ((size_t)256);
-(void)v_process;
 size_t v_serial = ((size_t)512);
 (void)v_serial;
 size_t v_shared = add(v_serial, v_state);
@@ -3532,37 +3524,36 @@ sl_service(v_self, v_io, SL_BYTES("Unit"), SL_BYTES("usize"), SL_BYTES("print_nu
 sl_service(v_self, v_io, SL_BYTES("Unit"), SL_BYTES("Bytes"), SL_BYTES("print_line print_bytes"));
 sl_service(v_self, v_alloc, SL_BYTES("ByteVec"), SL_BYTES(""), SL_BYTES("byte_vec"));
 sl_service(v_self, v_pure, SL_BYTES("usize"), SL_BYTES("ByteVec"), SL_BYTES("vec_len"));
-(t_142 = add(v_alloc, v_state), sl_service(v_self, t_142, SL_BYTES("Unit"), SL_BYTES("mut ByteVec,u8"), SL_BYTES("vec_push")));
-(t_155 = add(v_alloc, v_state), sl_service(v_self, t_155, SL_BYTES("Unit"), SL_BYTES("mut ByteVec,Bytes"), SL_BYTES("vec_extend")));
+(t_138 = add(v_alloc, v_state), sl_service(v_self, t_138, SL_BYTES("Unit"), SL_BYTES("mut ByteVec,u8"), SL_BYTES("vec_push")));
+(t_151 = add(v_alloc, v_state), sl_service(v_self, t_151, SL_BYTES("Unit"), SL_BYTES("mut ByteVec,Bytes"), SL_BYTES("vec_extend")));
 sl_service(v_self, v_state, SL_BYTES("Unit"), SL_BYTES("mut ByteVec"), SL_BYTES("vec_clear"));
 sl_service(v_self, v_alloc, SL_BYTES("Bytes"), SL_BYTES("ByteVec"), SL_BYTES("vec_bytes"));
 sl_service(v_self, v_pure, SL_BYTES("ByteView"), SL_BYTES("ByteVec"), SL_BYTES("vec_view"));
 sl_service(v_self, v_alloc, SL_BYTES("Bytes"), SL_BYTES("ByteView"), SL_BYTES("view_bytes"));
 sl_service(v_self, v_io, SL_BYTES("Unit"), SL_BYTES("ByteView"), SL_BYTES("print_view"));
 sl_service(v_self, v_pure, SL_BYTES("usize"), SL_BYTES("Bytes"), SL_BYTES("utf8_error parse_num real_end"));
-(t_228 = add(v_io, v_serial), sl_service(v_self, t_228, SL_BYTES("Unit"), SL_BYTES("Bytes,usize"), SL_BYTES("report_error")));
+(t_224 = add(v_io, v_serial), sl_service(v_self, t_224, SL_BYTES("Unit"), SL_BYTES("Bytes,usize"), SL_BYTES("report_error")));
 sl_service(v_self, v_args, SL_BYTES("usize"), SL_BYTES(""), SL_BYTES("argc"));
 sl_service(v_self, v_pure, SL_BYTES("usize"), SL_BYTES(""), SL_BYTES("usize_max"));
 sl_service(v_self, v_clock, SL_BYTES("usize"), SL_BYTES(""), SL_BYTES("monotonic_ms unix_seconds"));
-(t_271 = add(v_fs, v_alloc), sl_native(v_self, t_271, SL_BYTES("Bytes"), SL_BYTES("Bytes"), SL_BYTES("real_path")));
-(t_284 = add(v_fs, v_state), sl_native(v_self, t_284, SL_BYTES("usize"), SL_BYTES("Bytes,Words"), SL_BYTES("stat_path")));
-(t_297 = add(v_fs, v_alloc), sl_native(v_self, t_297, SL_BYTES("FileMapping"), SL_BYTES("Bytes"), SL_BYTES("try_mapping")));
+(t_267 = add(v_fs, v_alloc), sl_native(v_self, t_267, SL_BYTES("Bytes"), SL_BYTES("Bytes"), SL_BYTES("real_path")));
+(t_280 = add(v_fs, v_state), sl_native(v_self, t_280, SL_BYTES("usize"), SL_BYTES("Bytes,Words"), SL_BYTES("stat_path")));
+(t_293 = add(v_fs, v_alloc), sl_native(v_self, t_293, SL_BYTES("FileMapping"), SL_BYTES("Bytes"), SL_BYTES("try_mapping")));
 sl_native(v_self, v_pure, SL_BYTES("usize"), SL_BYTES("FileMapping"), SL_BYTES("mapping_error"));
 sl_native(v_self, v_pure, SL_BYTES("Bytes"), SL_BYTES("FileMapping"), SL_BYTES("mapping_bytes"));
-(t_333 = (t_330 = add(v_io, v_fs), add(t_330, v_alloc)), sl_native(v_self, t_333, SL_BYTES("Input"), SL_BYTES("Bytes"), SL_BYTES("open_input")));
-(t_349 = (t_346 = add(v_io, v_fs), add(t_346, v_state)), sl_native(v_self, t_349, SL_BYTES("Unit"), SL_BYTES("Input,Bytes"), SL_BYTES("input_reopen")));
+(t_329 = (t_326 = add(v_io, v_fs), add(t_326, v_alloc)), sl_native(v_self, t_329, SL_BYTES("Input"), SL_BYTES("Bytes"), SL_BYTES("open_input")));
+(t_345 = (t_342 = add(v_io, v_fs), add(t_342, v_state)), sl_native(v_self, t_345, SL_BYTES("Unit"), SL_BYTES("Input,Bytes"), SL_BYTES("input_reopen")));
 sl_native(v_self, v_shared, SL_BYTES("usize"), SL_BYTES("Input"), SL_BYTES("input_error"));
-(t_375 = (t_372 = add(v_io, v_alloc), add(t_372, v_shared)), sl_native(v_self, t_375, SL_BYTES("Bytes"), SL_BYTES("Input,usize"), SL_BYTES("input_chunk")));
-(t_388 = add(v_io, v_shared), sl_native(v_self, t_388, SL_BYTES("Unit"), SL_BYTES("Input"), SL_BYTES("input_close")));
+(t_371 = (t_368 = add(v_io, v_alloc), add(t_368, v_shared)), sl_native(v_self, t_371, SL_BYTES("Bytes"), SL_BYTES("Input,usize"), SL_BYTES("input_chunk")));
+(t_384 = add(v_io, v_shared), sl_native(v_self, t_384, SL_BYTES("Unit"), SL_BYTES("Input"), SL_BYTES("input_close")));
 sl_service(v_self, v_args, SL_BYTES("Bytes"), SL_BYTES("usize"), SL_BYTES("arg"));
-(t_411 = add(v_alloc, v_serial), sl_service(v_self, t_411, SL_BYTES("Bytes"), SL_BYTES("usize"), SL_BYTES("number_text error_text")));
-(t_427 = (t_424 = add(v_io, v_alloc), add(t_424, v_serial)), sl_service(v_self, t_427, SL_BYTES("Bytes"), SL_BYTES("usize"), SL_BYTES("stdin_chunk")));
-(t_443 = (t_440 = add(v_io, v_fs), add(t_440, v_alloc)), sl_native(v_self, t_443, SL_BYTES("Bytes"), SL_BYTES("Bytes"), SL_BYTES("read_file map_file")));
+(t_407 = add(v_alloc, v_serial), sl_service(v_self, t_407, SL_BYTES("Bytes"), SL_BYTES("usize"), SL_BYTES("number_text error_text")));
+(t_423 = (t_420 = add(v_io, v_alloc), add(t_420, v_serial)), sl_service(v_self, t_423, SL_BYTES("Bytes"), SL_BYTES("usize"), SL_BYTES("stdin_chunk")));
+(t_439 = (t_436 = add(v_io, v_fs), add(t_436, v_alloc)), sl_native(v_self, t_439, SL_BYTES("Bytes"), SL_BYTES("Bytes"), SL_BYTES("read_file map_file")));
 sl_native(v_self, v_alloc, SL_BYTES("Bytes"), SL_BYTES("Bytes"), SL_BYTES("unpack"));
-(t_472 = (t_469 = (t_466 = add(v_io, v_fs), add(t_466, v_alloc)), add(t_469, v_state)), sl_native(v_self, t_472, SL_BYTES("usize"), SL_BYTES("Buffer,Bytes"), SL_BYTES("read_into")));
-(t_491 = (t_488 = (t_485 = add(v_io, v_fs), add(t_485, v_alloc)), add(t_488, v_serial)), sl_native(v_self, t_491, SL_BYTES("usize"), SL_BYTES("Bytes,Bytes"), SL_BYTES("file_replace_sync")));
-(t_504 = add(v_fs, v_alloc), sl_native(v_self, t_504, SL_BYTES("Bytes"), SL_BYTES("Bytes,usize"), SL_BYTES("read_prefix")));
-(t_517 = add(v_io, v_serial), sl_service(v_self, t_517, SL_BYTES("Unit"), SL_BYTES("Bytes"), SL_BYTES("err_line err_bytes")));
+(t_468 = (t_465 = (t_462 = add(v_io, v_fs), add(t_462, v_alloc)), add(t_465, v_state)), sl_native(v_self, t_468, SL_BYTES("usize"), SL_BYTES("Buffer,Bytes"), SL_BYTES("read_into")));
+(t_481 = add(v_fs, v_alloc), sl_native(v_self, t_481, SL_BYTES("Bytes"), SL_BYTES("Bytes,usize"), SL_BYTES("read_prefix")));
+(t_494 = add(v_io, v_serial), sl_service(v_self, t_494, SL_BYTES("Unit"), SL_BYTES("Bytes"), SL_BYTES("err_line err_bytes")));
 sl_service(v_self, v_io, SL_BYTES("Unit"), SL_BYTES("u8"), SL_BYTES("write_byte"));
 sl_service(v_self, v_pure, SL_BYTES("u8"), SL_BYTES("usize"), SL_BYTES("narrow"));
 sl_service(v_self, v_pure, SL_BYTES("usize"), SL_BYTES("Bytes,usize,u8"), SL_BYTES("find_byte rfind_byte"));
@@ -3570,7 +3561,7 @@ sl_service(v_self, v_pure, SL_BYTES("usize"), SL_BYTES("Bytes,u8"), SL_BYTES("co
 sl_service(v_self, v_pure, SL_BYTES("usize"), SL_BYTES("Bytes,usize,Bytes"), SL_BYTES("find_bytes find_any skip_any find_ascii_fold"));
 sl_service(v_self, v_pure, SL_BYTES("Bool"), SL_BYTES("Bytes,Bytes"), SL_BYTES("ascii_eq"));
 sl_service(v_self, v_pure, SL_BYTES("usize"), SL_BYTES("Bytes,Bytes"), SL_BYTES("compare_bytes"));
-(t_600 = add(v_alloc, v_serial), sl_service(v_self, t_600, SL_BYTES("Bytes"), SL_BYTES("Bytes,Bytes"), SL_BYTES("join_bytes")));
+(t_577 = add(v_alloc, v_serial), sl_service(v_self, t_577, SL_BYTES("Bytes"), SL_BYTES("Bytes,Bytes"), SL_BYTES("join_bytes")));
 sl_service(v_self, v_pure, SL_BYTES("f64"), SL_BYTES("usize"), SL_BYTES("real"));
 sl_service(v_self, v_pure, SL_BYTES("usize"), SL_BYTES("f64"), SL_BYTES("real_uint real_lo real_hi"));
 sl_service(v_self, v_pure, SL_BYTES("Bool"), SL_BYTES("f64"), SL_BYTES("real_fits real_finite"));
@@ -3578,66 +3569,61 @@ sl_service(v_self, v_pure, SL_BYTES("f64"), SL_BYTES("f64"), SL_BYTES("real_trun
 sl_service(v_self, v_pure, SL_BYTES("f64"), SL_BYTES("f64,f64"), SL_BYTES("real_pow real_rem"));
 sl_service(v_self, v_pure, SL_BYTES("f64"), SL_BYTES("usize,usize"), SL_BYTES("real_bits"));
 sl_service(v_self, v_pure, SL_BYTES("f64"), SL_BYTES("Bytes"), SL_BYTES("parse_real"));
-(t_683 = add(v_alloc, v_serial), sl_service(v_self, t_683, SL_BYTES("Bytes"), SL_BYTES("f64"), SL_BYTES("real_text")));
-(t_696 = add(v_alloc, v_serial), sl_service(v_self, t_696, SL_BYTES("Bytes"), SL_BYTES("f64,Bytes,usize"), SL_BYTES("real_format")));
+(t_660 = add(v_alloc, v_serial), sl_service(v_self, t_660, SL_BYTES("Bytes"), SL_BYTES("f64"), SL_BYTES("real_text")));
+(t_673 = add(v_alloc, v_serial), sl_service(v_self, t_673, SL_BYTES("Bytes"), SL_BYTES("f64,Bytes,usize"), SL_BYTES("real_format")));
 sl_native(v_self, v_serial, SL_BYTES("Bool"), SL_BYTES(""), SL_BYTES("pcre_available"));
 sl_service(v_self, v_pure, SL_BYTES("Bool"), SL_BYTES("Bytes"), SL_BYTES("is_ascii"));
 sl_service(v_self, v_pure, SL_BYTES("usize"), SL_BYTES("Bytes,usize"), SL_BYTES("find_non_ascii"));
-(t_739 = add(v_alloc, v_serial), sl_service(v_self, t_739, SL_BYTES("Pattern"), SL_BYTES("Bytes,Bool"), SL_BYTES("regex_compile")));
-(t_752 = add(v_alloc, v_serial), sl_native(v_self, t_752, SL_BYTES("Pattern"), SL_BYTES("Bytes,Bool"), SL_BYTES("pcre_compile pcre_bytes_compile")));
-(t_765 = add(v_alloc, v_serial), sl_service(v_self, t_765, SL_BYTES("Bytes"), SL_BYTES("Bytes,Bool"), SL_BYTES("regex_error")));
-(t_778 = add(v_alloc, v_serial), sl_native(v_self, t_778, SL_BYTES("Bytes"), SL_BYTES("Bytes,Bool"), SL_BYTES("pcre_error pcre_bytes_error")));
+(t_716 = add(v_alloc, v_serial), sl_service(v_self, t_716, SL_BYTES("Pattern"), SL_BYTES("Bytes,Bool"), SL_BYTES("regex_compile")));
+(t_729 = add(v_alloc, v_serial), sl_native(v_self, t_729, SL_BYTES("Pattern"), SL_BYTES("Bytes,Bool"), SL_BYTES("pcre_compile pcre_bytes_compile")));
+(t_742 = add(v_alloc, v_serial), sl_service(v_self, t_742, SL_BYTES("Bytes"), SL_BYTES("Bytes,Bool"), SL_BYTES("regex_error")));
+(t_755 = add(v_alloc, v_serial), sl_native(v_self, t_755, SL_BYTES("Bytes"), SL_BYTES("Bytes,Bool"), SL_BYTES("pcre_error pcre_bytes_error")));
 sl_service(v_self, v_pure, SL_BYTES("Bool"), SL_BYTES("Pattern,Bytes"), SL_BYTES("regex_test"));
 sl_service(v_self, v_pure, SL_BYTES("usize"), SL_BYTES("Pattern,Bytes,usize"), SL_BYTES("regex_start regex_end"));
 sl_service(v_self, v_pure, SL_BYTES("usize"), SL_BYTES("Pattern,Bytes,usize,usize"), SL_BYTES("regex_capture_start regex_capture_end"));
 sl_service(v_self, v_serial, SL_BYTES("Bool"), SL_BYTES("Bytes,Bytes,Bool"), SL_BYTES("glob_test"));
-(t_831 = add(v_alloc, v_serial), sl_service(v_self, t_831, SL_BYTES("Buffer"), SL_BYTES(""), SL_BYTES("buffer")));
-(t_844 = add(v_alloc, v_shared), sl_service(v_self, t_844, SL_BYTES("Unit"), SL_BYTES("Buffer,u8"), SL_BYTES("buf_push")));
+(t_808 = add(v_alloc, v_serial), sl_service(v_self, t_808, SL_BYTES("Buffer"), SL_BYTES(""), SL_BYTES("buffer")));
+(t_821 = add(v_alloc, v_shared), sl_service(v_self, t_821, SL_BYTES("Unit"), SL_BYTES("Buffer,u8"), SL_BYTES("buf_push")));
 sl_service(v_self, v_shared, SL_BYTES("Unit"), SL_BYTES("Buffer,usize"), SL_BYTES("buf_truncate"));
-(t_867 = add(v_alloc, v_shared), sl_service(v_self, t_867, SL_BYTES("Unit"), SL_BYTES("Buffer,Bytes"), SL_BYTES("buf_append")));
+(t_844 = add(v_alloc, v_shared), sl_service(v_self, t_844, SL_BYTES("Unit"), SL_BYTES("Buffer,Bytes"), SL_BYTES("buf_append")));
 sl_service(v_self, v_shared, SL_BYTES("Unit"), SL_BYTES("Buffer"), SL_BYTES("buf_clear"));
-(t_890 = add(v_io, v_shared), sl_service(v_self, t_890, SL_BYTES("Unit"), SL_BYTES("Buffer"), SL_BYTES("buf_write")));
+(t_867 = add(v_io, v_shared), sl_service(v_self, t_867, SL_BYTES("Unit"), SL_BYTES("Buffer"), SL_BYTES("buf_write")));
 sl_service(v_self, v_shared, SL_BYTES("usize"), SL_BYTES("Buffer"), SL_BYTES("buf_size"));
-(t_913 = add(v_alloc, v_shared), sl_service(v_self, t_913, SL_BYTES("Bytes"), SL_BYTES("Buffer"), SL_BYTES("buf_bytes buf_take_bytes")));
-(t_926 = add(v_alloc, v_serial), sl_service(v_self, t_926, SL_BYTES("Words"), SL_BYTES("usize"), SL_BYTES("words")));
+(t_890 = add(v_alloc, v_shared), sl_service(v_self, t_890, SL_BYTES("Bytes"), SL_BYTES("Buffer"), SL_BYTES("buf_bytes buf_take_bytes")));
+(t_903 = add(v_alloc, v_serial), sl_service(v_self, t_903, SL_BYTES("Words"), SL_BYTES("usize"), SL_BYTES("words")));
 sl_service(v_self, v_shared, SL_BYTES("usize"), SL_BYTES("Words"), SL_BYTES("word_len word_pop"));
 sl_service(v_self, v_shared, SL_BYTES("usize"), SL_BYTES("Words,usize"), SL_BYTES("word_get"));
 sl_service(v_self, v_shared, SL_BYTES("Unit"), SL_BYTES("Words,usize,usize"), SL_BYTES("word_set"));
-(t_969 = add(v_alloc, v_shared), sl_service(v_self, t_969, SL_BYTES("Unit"), SL_BYTES("Words,usize"), SL_BYTES("word_push")));
+(t_946 = add(v_alloc, v_shared), sl_service(v_self, t_946, SL_BYTES("Unit"), SL_BYTES("Words,usize"), SL_BYTES("word_push")));
 sl_service(v_self, v_shared, SL_BYTES("Unit"), SL_BYTES("Words,usize"), SL_BYTES("word_truncate"));
-(t_992 = add(v_alloc, v_serial), sl_service(v_self, t_992, SL_BYTES("Strings"), SL_BYTES(""), SL_BYTES("strings")));
-(t_1005 = add(v_alloc, v_shared), sl_service(v_self, t_1005, SL_BYTES("Unit"), SL_BYTES("Strings,usize,Bytes"), SL_BYTES("text_set")));
-(t_1018 = add(v_alloc, v_shared), sl_service(v_self, t_1018, SL_BYTES("Bytes"), SL_BYTES("Strings,usize"), SL_BYTES("text_get")));
-(t_1031 = add(v_alloc, v_shared), sl_service(v_self, t_1031, SL_BYTES("Unit"), SL_BYTES("Buffer,Strings,usize"), SL_BYTES("text_append")));
+(t_969 = add(v_alloc, v_serial), sl_service(v_self, t_969, SL_BYTES("Strings"), SL_BYTES(""), SL_BYTES("strings")));
+(t_982 = add(v_alloc, v_shared), sl_service(v_self, t_982, SL_BYTES("Unit"), SL_BYTES("Strings,usize,Bytes"), SL_BYTES("text_set")));
+(t_995 = add(v_alloc, v_shared), sl_service(v_self, t_995, SL_BYTES("Bytes"), SL_BYTES("Strings,usize"), SL_BYTES("text_get")));
+(t_1008 = add(v_alloc, v_shared), sl_service(v_self, t_1008, SL_BYTES("Unit"), SL_BYTES("Buffer,Strings,usize"), SL_BYTES("text_append")));
 sl_service(v_self, v_shared, SL_BYTES("usize"), SL_BYTES("Strings,usize"), SL_BYTES("text_length"));
-(t_1054 = add(v_alloc, v_serial), sl_service(v_self, t_1054, SL_BYTES("WordMap"), SL_BYTES(""), SL_BYTES("word_map")));
+(t_1031 = add(v_alloc, v_serial), sl_service(v_self, t_1031, SL_BYTES("WordMap"), SL_BYTES(""), SL_BYTES("word_map")));
 sl_service(v_self, v_shared, SL_BYTES("usize"), SL_BYTES("WordMap"), SL_BYTES("map_len"));
 sl_service(v_self, v_shared, SL_BYTES("usize"), SL_BYTES("WordMap,Bytes"), SL_BYTES("map_get"));
 sl_service(v_self, v_shared, SL_BYTES("Bool"), SL_BYTES("WordMap,Bytes"), SL_BYTES("map_has"));
-(t_1097 = add(v_alloc, v_shared), sl_service(v_self, t_1097, SL_BYTES("Unit"), SL_BYTES("WordMap,Bytes,usize"), SL_BYTES("map_put map_add")));
+(t_1074 = add(v_alloc, v_shared), sl_service(v_self, t_1074, SL_BYTES("Unit"), SL_BYTES("WordMap,Bytes,usize"), SL_BYTES("map_put map_add")));
 sl_service(v_self, v_shared, SL_BYTES("Bytes"), SL_BYTES("WordMap,usize"), SL_BYTES("map_key"));
-(t_1123 = (t_1120 = add(v_fs, v_alloc), add(t_1120, v_parallel)), sl_native(v_self, t_1123, SL_BYTES("PathTree"), SL_BYTES("Bytes,usize,usize"), SL_BYTES("scan_tree")));
-(t_1139 = (t_1136 = add(v_fs, v_alloc), add(t_1136, v_parallel)), sl_native(v_self, t_1139, SL_BYTES("PathTree"), SL_BYTES("Bytes,usize,usize,usize"), SL_BYTES("scan_tree_limited")));
-(t_1155 = (t_1152 = add(v_fs, v_alloc), add(t_1152, v_parallel)), sl_native(v_self, t_1155, SL_BYTES("PathTree"), SL_BYTES("Bytes,usize,usize,usize,usize,Bytes"), SL_BYTES("scan_tree_rules")));
+(t_1100 = (t_1097 = add(v_fs, v_alloc), add(t_1097, v_parallel)), sl_native(v_self, t_1100, SL_BYTES("PathTree"), SL_BYTES("Bytes,usize,usize"), SL_BYTES("scan_tree")));
+(t_1116 = (t_1113 = add(v_fs, v_alloc), add(t_1113, v_parallel)), sl_native(v_self, t_1116, SL_BYTES("PathTree"), SL_BYTES("Bytes,usize,usize,usize"), SL_BYTES("scan_tree_limited")));
+(t_1132 = (t_1129 = add(v_fs, v_alloc), add(t_1129, v_parallel)), sl_native(v_self, t_1132, SL_BYTES("PathTree"), SL_BYTES("Bytes,usize,usize,usize,usize,Bytes"), SL_BYTES("scan_tree_rules")));
 sl_native(v_self, v_shared, SL_BYTES("usize"), SL_BYTES("PathTree"), SL_BYTES("tree_len"));
 sl_native(v_self, v_shared, SL_BYTES("usize"), SL_BYTES("PathTree,usize"), SL_BYTES("tree_kind tree_parent tree_depth tree_error tree_size"));
 sl_native(v_self, v_shared, SL_BYTES("usize"), SL_BYTES("PathTree,usize"), SL_BYTES("tree_blocks tree_dev tree_inode tree_links tree_mode"));
 sl_native(v_self, v_shared, SL_BYTES("usize"), SL_BYTES("PathTree,usize"), SL_BYTES("tree_mtime tree_mtime_ns"));
 sl_native(v_self, v_shared, SL_BYTES("Bytes"), SL_BYTES("PathTree,usize"), SL_BYTES("tree_path tree_name tree_bytes"));
-(t_1218 = add(v_io, v_serial), sl_native(v_self, t_1218, SL_BYTES("Bool"), SL_BYTES(""), SL_BYTES("stdin_is_pipe stdout_is_tty")));
-(t_1231 = add(v_io, v_serial), sl_service(v_self, t_1231, SL_BYTES("Unit"), SL_BYTES(""), SL_BYTES("flush_stdout")));
-(t_1244 = add(v_io, v_serial), sl_service(v_self, t_1244, SL_BYTES("usize"), SL_BYTES(""), SL_BYTES("stdout_bytes")));
-(t_1257 = add(v_alloc, v_env), sl_native(v_self, t_1257, SL_BYTES("Bytes"), SL_BYTES("Bytes"), SL_BYTES("env_value")));
-(t_1270 = add(v_fs, v_alloc), sl_native(v_self, t_1270, SL_BYTES("Bytes"), SL_BYTES(""), SL_BYTES("working_dir")));
-(t_1295 = (t_1292 = (t_1289 = (t_1286 = (t_1283 = add(v_process, v_io), add(t_1283, v_alloc)), add(t_1286, v_shared)), add(t_1289, v_clock)), add(t_1292, v_parallel)), sl_native(v_self, t_1295, SL_BYTES("usize"), SL_BYTES("Strings,Words,Strings,usize,Words,Strings,Strings"), SL_BYTES("proc_batch")));
-(t_1320 = (t_1317 = (t_1314 = (t_1311 = (t_1308 = add(v_process, v_io), add(t_1308, v_alloc)), add(t_1311, v_shared)), add(t_1314, v_clock)), add(t_1317, v_parallel)), sl_native(v_self, t_1320, SL_BYTES("usize"), SL_BYTES("Strings,Words,Strings,Words,Strings,usize,Words,Strings,Strings"), SL_BYTES("proc_batch_in")));
-(t_1342 = (t_1339 = (t_1336 = (t_1333 = add(v_process, v_io), add(t_1333, v_alloc)), add(t_1336, v_shared)), add(t_1339, v_clock)), sl_native(v_self, t_1342, SL_BYTES("usize"), SL_BYTES("Strings,usize,Bytes,Buffer,Buffer,usize"), SL_BYTES("proc_capture_for")));
-(t_1364 = (t_1361 = (t_1358 = (t_1355 = add(v_process, v_io), add(t_1355, v_alloc)), add(t_1358, v_shared)), add(t_1361, v_clock)), sl_native(v_self, t_1364, SL_BYTES("usize"), SL_BYTES("Bytes,Strings,usize,Bytes,Buffer,Buffer,usize"), SL_BYTES("proc_capture_in")));
-(t_1383 = (t_1380 = (t_1377 = add(v_process, v_io), add(t_1377, v_alloc)), add(t_1380, v_shared)), sl_native(v_self, t_1383, SL_BYTES("usize"), SL_BYTES("Strings,usize,Bytes,Buffer,Buffer"), SL_BYTES("proc_capture")));
+(t_1195 = add(v_io, v_serial), sl_native(v_self, t_1195, SL_BYTES("Bool"), SL_BYTES(""), SL_BYTES("stdin_is_pipe stdout_is_tty")));
+(t_1208 = add(v_io, v_serial), sl_service(v_self, t_1208, SL_BYTES("Unit"), SL_BYTES(""), SL_BYTES("flush_stdout")));
+(t_1221 = add(v_io, v_serial), sl_service(v_self, t_1221, SL_BYTES("usize"), SL_BYTES(""), SL_BYTES("stdout_bytes")));
+(t_1234 = add(v_alloc, v_env), sl_native(v_self, t_1234, SL_BYTES("Bytes"), SL_BYTES("Bytes"), SL_BYTES("env_value")));
+(t_1247 = add(v_fs, v_alloc), sl_native(v_self, t_1247, SL_BYTES("Bytes"), SL_BYTES(""), SL_BYTES("working_dir")));
 sl_native(v_self, v_shared, SL_BYTES("Bool"), SL_BYTES("PathTree,usize"), SL_BYTES("tree_empty"));
 sl_service(v_self, v_pure, SL_BYTES("usize"), SL_BYTES("Bytes,usize,u8,u8"), SL_BYTES("find_control skip_range"));
 sl_service(v_self, v_pure, SL_BYTES("Bool"), SL_BYTES("Pattern,Bytes,usize"), SL_BYTES("regex_found"));
-if (((sl_compiler_mode(v_self) && sl_has_request(v_self)) && (t_1431 = sl_type_id(v_self, sl_TNamed(SL_BYTES("CompilerState"))), (t_1431!=((size_t)0))))) {
+if (((sl_compiler_mode(v_self) && sl_has_request(v_self)) && (t_1295 = sl_type_id(v_self, sl_TNamed(SL_BYTES("CompilerState"))), (t_1295!=((size_t)0))))) {
 sl_host_services(v_self);
 } else {
 if (sl_compiler_mode(v_self)) {
@@ -6568,7 +6554,7 @@ return v_result;
 }
 static void sl_disk_dependencies(Compiler * v_self) {
 (void)v_self;
-size_t t_99;
+size_t t_118;
 {
 Buffer v_dst = sl_buffer();
 (void)v_dst;
@@ -6577,6 +6563,7 @@ Buffer v_path = sl_buffer();
 sl_focus_frame(v_dst, (sl_compiler_mode(v_self) ? SL_BYTES("compiler") : SL_BYTES("program")));
 sl_focus_frame(v_dst, sl_number_text(sl_usize_max()));
 sl_focus_frame(v_dst, v_self->f_root_dir);
+sl_focus_frame(v_dst, v_self->f_std_dir);
 sl_focus_frame(v_dst, sl_number_text(sl_module_count(v_self)));
 {
 size_t v_file = ((size_t)0);
@@ -6584,6 +6571,7 @@ size_t stop = sl_module_count(v_self);
 for (; v_file < stop; ++v_file) {
 ty_SourceFile v_m = SL_VEC_AT(ty_SourceFile, v_self->f_modules, (v_file));
 (void)v_m;
+sl_focus_frame(v_dst, (v_m.f_standard ? SL_BYTES("std") : SL_BYTES("project")));
 sl_focus_frame(v_dst, v_m.f_path);
 if (v_file>((size_t)0)) {
 {
@@ -6594,12 +6582,13 @@ sl_focus_frame(v_dst, v_m.f_source);
 size_t v_i = ((size_t)0);
 size_t stop = sl_arity(v_self, (v_m.f_root).f_raw);
 for (; v_i < stop; ++v_i) {
-size_t v_d = (t_99 = (v_m.f_root).f_raw, sl_child(v_self, t_99, v_i));
+size_t v_d = (t_118 = (v_m.f_root).f_raw, sl_child(v_self, t_118, v_i));
 (void)v_d;
 if (sl_is_kind(v_self, v_d, sl_KUse())) {
 {
 sl_import_path(v_self, v_d, v_path);
 sl_focus_frame(v_dst, sl_original(v_self, v_d));
+sl_focus_frame(v_dst, (sl_standard_import(v_self, v_d) ? SL_BYTES("std") : SL_BYTES("project")));
 sl_focus_frame(v_dst, sl_buf_bytes(v_path));
 sl_focus_frame(v_dst, (SL_VEC_AT(ty_SourceFile, v_self->f_modules, (sl_use_target(v_self, v_d)))).f_path);
 }
@@ -6619,19 +6608,20 @@ static bool sl_disk_files(const Compiler * v_self, Bytes v_data) {
 Bytes t_21;
 Bytes t_31;
 Bytes t_44;
-Bytes t_131;
-size_t t_145;
-Bytes t_152;
-size_t t_183;
-Bytes t_197;
-Bytes t_225;
-Bytes t_232;
-Bytes t_240;
+Bytes t_71;
+size_t t_227;
+Bytes t_234;
 size_t t_265;
+Bytes t_279;
+Bytes t_363;
+size_t t_388;
 Words v_pos = sl_words(((size_t)1));
 (void)v_pos;
 bool v_same = (((t_21 = sl_disk_field(v_data, v_pos), equal(t_21, SL_BYTES("program"))) && (t_31 = sl_disk_field(v_data, v_pos), equal(t_31, sl_number_text(sl_usize_max())))) && (t_44 = sl_disk_field(v_data, v_pos), equal(t_44, v_self->f_root_dir)));
 (void)v_same;
+Bytes v_std = sl_disk_field(v_data, v_pos);
+(void)v_std;
+v_same = (v_same && (equal(v_std, SL_BYTES("")) ? (t_71 = v_self->f_std_dir, equal(t_71, SL_BYTES(""))) : equal(v_std, sl_standard_directory(v_self))));
 size_t v_count = sl_disk_offset(sl_disk_field(v_data, v_pos));
 (void)v_count;
 v_same = ((v_same && (v_count>((size_t)0))) && (v_count<=v_data.len));
@@ -6639,18 +6629,22 @@ size_t v_file = ((size_t)0);
 (void)v_file;
 while ((v_same && (v_file<v_count))) {
 size_t before = sub(v_count, v_file);
+Bytes v_domain = sl_disk_field(v_data, v_pos);
+(void)v_domain;
+Bytes v_dir = (equal(v_domain, SL_BYTES("std")) ? v_std : v_self->f_root_dir);
+(void)v_dir;
 Bytes v_path = sl_disk_field(v_data, v_pos);
 (void)v_path;
 if (v_file==((size_t)0)) {
 {
-v_same = equal(v_path, (SL_VEC_AT(ty_SourceFile, v_self->f_modules, (((size_t)0)))).f_path);
+v_same = (equal(v_domain, SL_BYTES("project")) && equal(v_path, (SL_VEC_AT(ty_SourceFile, v_self->f_modules, (((size_t)0)))).f_path));
 }
 } else {
-if ((t_131 = v_self->f_root_dir, sl_under_root(t_131, v_path))) {
+if ((((equal(v_domain, SL_BYTES("std")) || equal(v_domain, SL_BYTES("project"))) && !equal(v_dir, SL_BYTES(""))) && sl_under_root(v_dir, v_path))) {
 {
 ty_SourceRead v_read = sl_checked_read(v_path, false);
 (void)v_read;
-v_same = ((t_145 = v_read.f_fault, (t_145==((size_t)0))) && (t_152 = v_read.f_data, equal(t_152, sl_disk_field(v_data, v_pos))));
+v_same = ((t_227 = v_read.f_fault, (t_227==((size_t)0))) && (t_234 = v_read.f_data, equal(t_234, sl_disk_field(v_data, v_pos))));
 }
 } else {
 {
@@ -6661,23 +6655,27 @@ v_same = false;
 bool v_more = true;
 (void)v_more;
 while ((v_same && v_more)) {
-size_t before = (t_183 = add(v_data.len, ((size_t)1)), sub(t_183, sl_word_get(v_pos, ((size_t)0))));
-v_more = (t_197 = sl_disk_field(v_data, v_pos), !equal(t_197, SL_BYTES("")));
+size_t before = (t_265 = add(v_data.len, ((size_t)1)), sub(t_265, sl_word_get(v_pos, ((size_t)0))));
+v_more = (t_279 = sl_disk_field(v_data, v_pos), !equal(t_279, SL_BYTES("")));
 if (v_more) {
 {
+Bytes v_kind = sl_disk_field(v_data, v_pos);
+(void)v_kind;
+Bytes v_base = (equal(v_kind, SL_BYTES("std")) ? v_std : v_self->f_root_dir);
+(void)v_base;
 Bytes v_lookup = sl_disk_field(v_data, v_pos);
 (void)v_lookup;
 Bytes v_target = sl_disk_field(v_data, v_pos);
 (void)v_target;
-v_same = (((t_225 = v_self->f_root_dir, sl_under_root(t_225, v_lookup)) && (t_232 = v_self->f_root_dir, sl_under_root(t_232, v_target))) && (t_240 = sl_real_path(v_lookup), equal(t_240, v_target)));
+v_same = (((((equal(v_kind, SL_BYTES("std")) || equal(v_kind, SL_BYTES("project"))) && !equal(v_base, SL_BYTES(""))) && sl_under_root(v_base, v_lookup)) && sl_under_root(v_base, v_target)) && (t_363 = sl_real_path(v_lookup), equal(t_363, v_target)));
 }
 }
-require((t_183 = add(v_data.len, ((size_t)1)), sub(t_183, sl_word_get(v_pos, ((size_t)0)))) < before, "loop measure did not decrease");
+require((t_265 = add(v_data.len, ((size_t)1)), sub(t_265, sl_word_get(v_pos, ((size_t)0)))) < before, "loop measure did not decrease");
 }
 v_file = add(v_file, ((size_t)1));
 require(sub(v_count, v_file) < before, "loop measure did not decrease");
 }
-return (v_same && (t_265 = sl_word_get(v_pos, ((size_t)0)), (t_265==v_data.len)));
+return (v_same && (t_388 = sl_word_get(v_pos, ((size_t)0)), (t_388==v_data.len)));
 }
 static void sl_disk_start(Compiler * v_self, bool v_early) {
 (void)v_self;
@@ -7215,8 +7213,8 @@ static Bytes sl_display_symbol(const Compiler * v_self, Bytes v_name) {
 (void)v_name;
 size_t t_50;
 size_t t_56;
-ty_FileId t_101;
-size_t t_107;
+ty_FileId t_119;
+size_t t_125;
 size_t v_file = ((size_t)0);
 (void)v_file;
 size_t v_i = ((size_t)0);
@@ -7229,25 +7227,40 @@ require(sub(v_name.len, v_i) < before, "loop measure did not decrease");
 }
 Bytes v_symbol = v_name;
 (void)v_symbol;
+if (sl_starts_with(v_name, ((size_t)0), SL_BYTES("0N_"))) {
+{
+v_symbol = slice(v_name, ((size_t)3), v_name.len);
+}
+} else {
 if ((((v_file<sl_module_count(v_self)) && (v_i>((size_t)0))) && sl_starts_with(v_name, v_i, SL_BYTES("_")))) {
 {
-v_symbol = (t_101 = sl_FileId(v_file), sl_file_symbol(v_self, t_101, (t_107 = add(v_i, ((size_t)1)), slice(v_name, t_107, v_name.len))));
+v_symbol = (t_119 = sl_FileId(v_file), sl_file_symbol(v_self, t_119, (t_125 = add(v_i, ((size_t)1)), slice(v_name, t_125, v_name.len))));
+}
 }
 }
 return v_symbol;
+}
+static Bytes sl_module_label(const Compiler * v_self, ty_FileId v_file) {
+(void)v_self;
+(void)v_file;
+ty_SourceFile v_m = SL_VEC_AT(ty_SourceFile, v_self->f_modules, (v_file.f_raw));
+(void)v_m;
+Bytes v_dir = (v_m.f_standard ? v_self->f_std_dir : v_self->f_root_dir);
+(void)v_dir;
+size_t v_start = ((v_dir.len==((size_t)1)) ? ((size_t)1) : add(v_dir.len, ((size_t)1)));
+(void)v_start;
+Bytes v_path = v_m.f_path;
+(void)v_path;
+Bytes v_label = slice(v_path, v_start, v_path.len);
+(void)v_label;
+return (v_m.f_standard ? sl_join_bytes(SL_BYTES("std/"), v_label) : (sl_starts_with(v_label, ((size_t)0), SL_BYTES("std/")) ? sl_join_bytes(SL_BYTES("./"), v_label) : v_label));
 }
 static Bytes sl_file_symbol(const Compiler * v_self, ty_FileId v_file, Bytes v_name) {
 (void)v_self;
 (void)v_file;
 (void)v_name;
-Bytes t_55;
-Bytes v_path = (SL_VEC_AT(ty_SourceFile, v_self->f_modules, (v_file.f_raw))).f_path;
-(void)v_path;
-size_t v_prefix = (v_self->f_root_dir).len;
-(void)v_prefix;
-size_t v_first = (sl_starts_with(v_path, v_prefix, SL_BYTES("/")) ? add(v_prefix, ((size_t)1)) : v_prefix);
-(void)v_first;
-return (t_55 = slice(v_path, v_first, v_path.len), sl_join_bytes(t_55, sl_join_bytes(SL_BYTES("."), v_name)));
+Bytes t_16;
+return (t_16 = sl_module_label(v_self, v_file), sl_join_bytes(t_16, sl_join_bytes(SL_BYTES("."), v_name)));
 }
 static size_t sl_label_declaration(const Compiler * v_self, Bytes v_name) {
 (void)v_self;
@@ -8079,8 +8092,8 @@ Bytes t_38;
 {
 sl_err_bytes(SL_BYTES("usage: slopc [--json] [--index] [--compiler | --tree | --spans | --core] < source.slop\n"));
 sl_err_bytes(SL_BYTES("       slopc --compiler --session < framed-sources\n"));
-sl_err_bytes(SL_BYTES("       slopc --session --file PATH [--root DIR] --overlay-stdin < framed-sources\n"));
-sl_err_bytes(SL_BYTES("       slopc [--json] [--index] --file PATH [--root DIR] [--overlay-stdin]\n"));
+sl_err_bytes(SL_BYTES("       slopc --session --file PATH [--root DIR] [--std-root DIR] --overlay-stdin < framed-sources\n"));
+sl_err_bytes(SL_BYTES("       slopc [--json] [--index] --file PATH [--root DIR] [--std-root DIR] [--overlay-stdin]\n"));
 bool v_focus = false;
 (void)v_focus;
 {
@@ -8095,7 +8108,7 @@ v_focus = true;
 }}
 if (v_focus) {
 {
-sl_err_bytes(SL_BYTES("       slopc --focus NAME [--file PATH [--root DIR] | --compiler | --core] [--json]\n"));
+sl_err_bytes(SL_BYTES("       slopc --focus NAME [--file PATH [--root DIR] [--std-root DIR] | --compiler | --core] [--json]\n"));
 sl_err_bytes(SL_BYTES("             [--compact] [--callers | --with-callers] [--checked] [--at BYTE]\n"));
 sl_err_bytes(SL_BYTES("             [--all-files] [--transitive] (caller queries)\n"));
 sl_err_bytes(SL_BYTES("             [--matches] (list match sites for a tagged union)\n"));
@@ -8125,23 +8138,23 @@ sl_usage();
 return v_value;
 }
 static ty_Settings sl_read_options(void) {
-size_t t_93;
-size_t t_437;
-size_t t_434;
-Bytes t_452;
-size_t t_488;
-size_t t_485;
-Bytes t_503;
-Bytes t_510;
-Bytes t_1020;
-Bytes t_1029;
-bool t_1256;
-bool t_1262;
-bool t_1267;
-bool t_1276;
-bool t_1290;
-bool t_1296;
-bool t_1320;
+size_t t_97;
+size_t t_441;
+size_t t_438;
+Bytes t_456;
+size_t t_492;
+size_t t_489;
+Bytes t_507;
+Bytes t_514;
+Bytes t_1052;
+Bytes t_1061;
+bool t_1295;
+bool t_1301;
+bool t_1306;
+bool t_1315;
+bool t_1331;
+bool t_1337;
+bool t_1361;
 Bytes v_mode = SL_BYTES("");
 (void)v_mode;
 Bytes v_target = SL_BYTES("");
@@ -8150,6 +8163,8 @@ Bytes v_file = SL_BYTES("");
 (void)v_file;
 Bytes v_root_dir = SL_BYTES("");
 (void)v_root_dir;
+Bytes v_std_root = SL_BYTES("");
+(void)v_std_root;
 bool v_json = false;
 (void)v_json;
 bool v_session = false;
@@ -8191,7 +8206,7 @@ bool v_emit = false;
 size_t v_i = ((size_t)0);
 (void)v_i;
 while (v_i<sl_argc()) {
-size_t before = (t_93 = sl_argc(), sub(t_93, v_i));
+size_t before = (t_97 = sl_argc(), sub(t_97, v_i));
 Bytes v_opt = sl_arg(v_i);
 (void)v_opt;
 v_i = add(v_i, ((size_t)1));
@@ -8291,23 +8306,23 @@ v_i = add(v_i, ((size_t)1));
 } else {
 if (((eq_FocusEdit(v_edit, sl_NoEdit())) && equal(v_opt, SL_BYTES("--replace")))) {
 {
-if (t_437 = (t_434 = sl_argc(), sub(t_434, v_i)), (t_437<((size_t)2))) {
+if (t_441 = (t_438 = sl_argc(), sub(t_438, v_i)), (t_441<((size_t)2))) {
 {
 sl_usage();
 }
 }
-v_edit = sl_LiteralEdit((t_452 = sl_arg(v_i), sl_TextPair(t_452, sl_arg(add(v_i, ((size_t)1))))));
+v_edit = sl_LiteralEdit((t_456 = sl_arg(v_i), sl_TextPair(t_456, sl_arg(add(v_i, ((size_t)1))))));
 v_i = add(v_i, ((size_t)2));
 }
 } else {
 if (((eq_FocusEdit(v_edit, sl_NoEdit())) && equal(v_opt, SL_BYTES("--range")))) {
 {
-if (t_488 = (t_485 = sl_argc(), sub(t_485, v_i)), (t_488<((size_t)3))) {
+if (t_492 = (t_489 = sl_argc(), sub(t_489, v_i)), (t_492<((size_t)3))) {
 {
 sl_usage();
 }
 }
-v_edit = sl_ByteEdit((t_503 = sl_arg(v_i), t_510 = sl_arg(add(v_i, ((size_t)1))), sl_RangeChange(t_503, t_510, sl_arg(add(v_i, ((size_t)2))))));
+v_edit = sl_ByteEdit((t_507 = sl_arg(v_i), t_514 = sl_arg(add(v_i, ((size_t)1))), sl_RangeChange(t_507, t_514, sl_arg(add(v_i, ((size_t)2))))));
 v_i = add(v_i, ((size_t)3));
 }
 } else {
@@ -8356,6 +8371,12 @@ v_root_dir = sl_option_value(v_i);
 v_i = add(v_i, ((size_t)1));
 }
 } else {
+if ((equal(v_std_root, SL_BYTES("")) && equal(v_opt, SL_BYTES("--std-root")))) {
+{
+v_std_root = sl_option_value(v_i);
+v_i = add(v_i, ((size_t)1));
+}
+} else {
 sl_usage();
 }
 }
@@ -8383,7 +8404,8 @@ sl_usage();
 }
 }
 }
-require((t_93 = sl_argc(), sub(t_93, v_i)) < before, "loop measure did not decrease");
+}
+require((t_97 = sl_argc(), sub(t_97, v_i)) < before, "loop measure did not decrease");
 }
 if (!equal(v_point, SL_BYTES(""))) {
 {
@@ -8446,7 +8468,7 @@ v_mode = SL_BYTES("--compiler");
 }
 bool v_compiler = equal(v_mode, SL_BYTES("--compiler"));
 (void)v_compiler;
-bool v_core_file = (((!equal(v_project, SL_BYTES("")) && !equal(v_file, SL_BYTES(""))) && (t_1020 = sl_real_path(v_file), !equal(t_1020, SL_BYTES("")))) && (t_1029 = sl_real_path(v_file), equal(t_1029, sl_real_path(sl_join_bytes(v_project, SL_BYTES("/std/core.slop"))))));
+bool v_core_file = (((!equal(v_project, SL_BYTES("")) && !equal(v_file, SL_BYTES(""))) && (t_1052 = sl_real_path(v_file), !equal(t_1052, SL_BYTES("")))) && (t_1061 = sl_real_path(v_file), equal(t_1061, sl_real_path(sl_join_bytes(v_project, SL_BYTES("/std/core.slop"))))));
 (void)v_core_file;
 if (((v_across || v_transitive) && ((((equal(v_file, SL_BYTES("")) && equal(v_project, SL_BYTES(""))) || v_core_file) || equal(v_mode, SL_BYTES("--core"))) || (!(v_callers || v_group))))) {
 {
@@ -8466,7 +8488,7 @@ sl_usage();
 }
 }
 } else {
-if ((!equal(v_root_dir, SL_BYTES("")) || v_overlay)) {
+if (((!equal(v_root_dir, SL_BYTES("")) || !equal(v_std_root, SL_BYTES(""))) || v_overlay)) {
 {
 sl_usage();
 }
@@ -8497,7 +8519,7 @@ if ((!equal(v_directory, SL_BYTES("")) && ((((v_session || v_index) || !equal(v_
 sl_usage();
 }
 }
-return (t_1256 = (equal(v_mode, SL_BYTES("--core")) || v_core_file), t_1262 = equal(v_target, SL_BYTES("wasm32-wasi")), t_1267 = (v_index || v_checked), t_1276 = (v_json || v_session), t_1290 = !equal(v_file, SL_BYTES("")), t_1296 = !equal(v_root_dir, SL_BYTES("")), sl_Settings(v_compiler, t_1256, t_1262, t_1267, v_spans, v_tree, t_1276, v_session, v_overlay, v_file, v_root_dir, t_1290, t_1296, v_directory, v_stats, (t_1320 = (v_across || v_transitive), sl_FocusOptions(v_name, v_project, v_callers, v_group, v_compact, v_checked, v_matches, t_1320, v_transitive, v_point, v_edit, v_against, v_emit))));
+return (t_1295 = (equal(v_mode, SL_BYTES("--core")) || v_core_file), t_1301 = equal(v_target, SL_BYTES("wasm32-wasi")), t_1306 = (v_index || v_checked), t_1315 = (v_json || v_session), t_1331 = !equal(v_file, SL_BYTES("")), t_1337 = !equal(v_root_dir, SL_BYTES("")), sl_Settings(v_compiler, t_1295, t_1301, t_1306, v_spans, v_tree, t_1315, v_session, v_overlay, v_file, v_root_dir, v_std_root, t_1331, t_1337, v_directory, v_stats, (t_1361 = (v_across || v_transitive), sl_FocusOptions(v_name, v_project, v_callers, v_group, v_compact, v_checked, v_matches, t_1361, v_transitive, v_point, v_edit, v_against, v_emit))));
 }
 static void sl_driver_number(Buffer v_dst, Bytes v_prefix, size_t v_value) {
 (void)v_dst;
@@ -8659,11 +8681,18 @@ sl_buf_write(v_dst);
 }
 static void sl_dispatch_request(Compiler * v_self) {
 (void)v_self;
-Bytes t_12;
-if ((t_12 = ((v_self->f_config).f_query).f_name, !equal(t_12, SL_BYTES("")))) {
+Bytes t_23;
+{
+if (((!sl_compiler_mode(v_self)) && (!sl_core_mode(v_self)))) {
+{
+sl_library_services(v_self);
+}
+}
+if ((t_23 = ((v_self->f_config).f_query).f_name, !equal(t_23, SL_BYTES("")))) {
 sl_focus_request(v_self);
 } else {
 sl_translate_unit(v_self);
+}
 }
 }
 static void sl_run_request(Compiler * v_self) {
@@ -11521,7 +11550,8 @@ static Bytes sl_focus_revision(const Compiler * v_self) {
 (void)v_self;
 size_t t_25;
 size_t t_55;
-size_t t_131;
+Bytes t_124;
+size_t t_153;
 Buffer v_dst = sl_buffer();
 (void)v_dst;
 sl_buf_append(v_dst, SL_BYTES("slop-focus-v1\n"));
@@ -11547,8 +11577,14 @@ sl_focus_frame(v_dst, (sl_compiler_mode(v_self) ? SL_BYTES("compiler") : (sl_cor
 sl_focus_frame(v_dst, (sl_wasm_mode(v_self) ? SL_BYTES("wasm32-wasi") : SL_BYTES("native")));
 sl_focus_frame(v_dst, ((v_self->f_config).f_query).f_name);
 sl_focus_frame(v_dst, v_self->f_root_dir);
+if ((t_124 = v_self->f_std_dir, !equal(t_124, SL_BYTES("")))) {
+{
+sl_focus_frame(v_dst, SL_BYTES("std"));
+sl_focus_frame(v_dst, v_self->f_std_dir);
+}
+}
 sl_focus_frame(v_dst, sl_number_text(sl_module_count(v_self)));
-if (t_131 = sl_module_count(v_self), (t_131==((size_t)0))) {
+if (t_153 = sl_module_count(v_self), (t_153==((size_t)0))) {
 {
 sl_focus_frame(v_dst, v_self->f_source);
 {
@@ -11615,24 +11651,26 @@ static void sl_focus_current(Compiler * v_self, Bytes v_entry) {
 (void)v_self;
 (void)v_entry;
 size_t t_10;
-Bytes t_50;
-Bytes t_99;
-size_t t_131;
-Bytes t_153;
-size_t t_179;
-Bytes t_222;
-Bytes t_252;
-size_t t_263;
-size_t t_275;
-Bytes t_305;
+Bytes t_46;
+Bytes t_52;
+Bytes t_66;
+Bytes t_115;
+size_t t_147;
+Bytes t_169;
+size_t t_195;
+Bytes t_238;
+Bytes t_268;
+size_t t_279;
+size_t t_291;
 Bytes t_321;
-size_t t_327;
+Bytes t_337;
+size_t t_343;
 {
 if (t_10 = sl_module_count(v_self), (t_10!=((size_t)0))) {
 {
 Bytes v_root = ((v_self->f_config).f_has_root ? sl_real_path((v_self->f_config).f_root) : sl_entry_directory((v_self->f_config).f_file));
 (void)v_root;
-if ((!equal(v_root, v_self->f_root_dir) || (t_50 = sl_real_path((v_self->f_config).f_file), !equal(t_50, (SL_VEC_AT(ty_SourceFile, v_self->f_modules, (((size_t)0)))).f_path)))) {
+if (((!equal(v_root, v_self->f_root_dir) || ((t_46 = v_self->f_std_dir, !equal(t_46, SL_BYTES(""))) && (t_52 = sl_standard_directory(v_self), !equal(t_52, v_self->f_std_dir)))) || (t_66 = sl_real_path((v_self->f_config).f_file), !equal(t_66, (SL_VEC_AT(ty_SourceFile, v_self->f_modules, (((size_t)0)))).f_path)))) {
 {
 sl_focus_stale(v_self);
 }
@@ -11647,19 +11685,19 @@ ty_SourceFile v_file = SL_VEC_AT(ty_SourceFile, v_self->f_modules, (v_i));
 (void)v_file;
 if (((v_i!=((size_t)0)) || (!(v_self->f_config).f_overlay))) {
 {
-(t_99 = v_file.f_path, sl_focus_check_file(v_self, t_99, ((v_i==((size_t)0)) ? v_entry : v_file.f_source)));
+(t_115 = v_file.f_path, sl_focus_check_file(v_self, t_115, ((v_i==((size_t)0)) ? v_entry : v_file.f_source)));
 }
 }
 {
 size_t v_j = ((size_t)0);
 size_t stop = sl_arity(v_self, (v_file.f_root).f_raw);
 for (; v_j < stop; ++v_j) {
-size_t v_d = (t_131 = (v_file.f_root).f_raw, sl_child(v_self, t_131, v_j));
+size_t v_d = (t_147 = (v_file.f_root).f_raw, sl_child(v_self, t_147, v_j));
 (void)v_d;
 if (sl_is_kind(v_self, v_d, sl_KUse())) {
 {
 sl_import_path(v_self, v_d, v_name);
-if ((t_153 = sl_real_path(sl_buf_bytes(v_name)), !equal(t_153, (SL_VEC_AT(ty_SourceFile, v_self->f_modules, (sl_use_target(v_self, v_d)))).f_path))) {
+if ((t_169 = sl_real_path(sl_buf_bytes(v_name)), !equal(t_169, (SL_VEC_AT(ty_SourceFile, v_self->f_modules, (sl_use_target(v_self, v_d)))).f_path))) {
 {
 sl_focus_stale(v_self);
 }
@@ -11670,27 +11708,27 @@ sl_focus_stale(v_self);
 }}
 }
 } else {
-if (((t_179 = (v_self->f_parts).len, (t_179>((size_t)0))) && sl_core_mode(v_self))) {
+if (((t_195 = (v_self->f_parts).len, (t_195>((size_t)0))) && sl_core_mode(v_self))) {
 {
 Bytes v_root = ((v_self->f_config).f_has_root ? sl_real_path((v_self->f_config).f_root) : sl_entry_directory((v_self->f_config).f_file));
 (void)v_root;
-if ((!equal(v_root, v_self->f_root_dir) || (t_222 = sl_real_path((v_self->f_config).f_file), !equal(t_222, (SL_VEC_AT(ty_SourcePart, v_self->f_parts, (((size_t)0)))).f_path)))) {
+if ((!equal(v_root, v_self->f_root_dir) || (t_238 = sl_real_path((v_self->f_config).f_file), !equal(t_238, (SL_VEC_AT(ty_SourcePart, v_self->f_parts, (((size_t)0)))).f_path)))) {
 {
 sl_focus_stale(v_self);
 }
 }
 if ((!(v_self->f_config).f_overlay)) {
 {
-(t_252 = (SL_VEC_AT(ty_SourcePart, v_self->f_parts, (((size_t)0)))).f_path, sl_focus_check_file(v_self, t_252, v_entry));
+(t_268 = (SL_VEC_AT(ty_SourcePart, v_self->f_parts, (((size_t)0)))).f_path, sl_focus_check_file(v_self, t_268, v_entry));
 }
 }
 }
 } else {
-if (t_263 = (v_self->f_parts).len, (t_263>((size_t)0))) {
+if (t_279 = (v_self->f_parts).len, (t_279>((size_t)0))) {
 {
 WordMap v_paths = sl_focus_paths(v_self);
 (void)v_paths;
-if (t_275 = sl_map_len(v_paths), (t_275!=(v_self->f_parts).len)) {
+if (t_291 = sl_map_len(v_paths), (t_291!=(v_self->f_parts).len)) {
 {
 sl_focus_stale(v_self);
 }
@@ -11701,12 +11739,12 @@ size_t stop = (v_self->f_parts).len;
 for (; v_i < stop; ++v_i) {
 ty_SourcePart v_part = SL_VEC_AT(ty_SourcePart, v_self->f_parts, (v_i));
 (void)v_part;
-if ((t_305 = v_part.f_path, !equal(t_305, sl_map_key(v_paths, v_i)))) {
+if ((t_321 = v_part.f_path, !equal(t_321, sl_map_key(v_paths, v_i)))) {
 {
 sl_focus_stale(v_self);
 }
 }
-(t_321 = v_part.f_path, sl_focus_check_file(v_self, t_321, (t_327 = (v_part.f_start).f_raw, slice(v_entry, t_327, (v_part.f_end).f_raw))));
+(t_337 = v_part.f_path, sl_focus_check_file(v_self, t_337, (t_343 = (v_part.f_start).f_raw, slice(v_entry, t_343, (v_part.f_end).f_raw))));
 }}
 }
 }
@@ -11868,7 +11906,7 @@ static bool sl_focus_builtin(const Compiler * v_self, Bytes v_name) {
 (void)v_self;
 (void)v_name;
 ty_Type t_25;
-return (((equal(v_name, SL_BYTES("Vec")) || equal(v_name, SL_BYTES("move"))) || (t_25 = sl_return_type(v_self, v_name), (!eq_Type(t_25, sl_TUnknown())))) || ((!sl_compiler_mode(v_self)) && (sl_integer_type(sl_parse_type(v_name)) || ((!sl_core_mode(v_self)) && sl_parallel_fold(v_name)))));
+return (((equal(v_name, SL_BYTES("Vec")) || equal(v_name, SL_BYTES("move"))) || ((t_25 = sl_return_type(v_self, v_name), (!eq_Type(t_25, sl_TUnknown()))) && (!sl_starts_with(v_name, ((size_t)0), SL_BYTES("0N_"))))) || ((!sl_compiler_mode(v_self)) && (sl_integer_type(sl_parse_type(v_name)) || ((!sl_core_mode(v_self)) && sl_parallel_fold(v_name)))));
 }
 static void sl_focus_external(const Compiler * v_self, ty_FocusIndex v_index, Buffer v_dst, Bytes v_name) {
 (void)v_self;
@@ -12114,17 +12152,17 @@ static void sl_focus_select(const Compiler * v_self, ty_FocusView v_view, ty_Nod
 (void)v_self;
 (void)v_view;
 (void)v_d;
-uint8_t t_51;
-WordMap t_68;
-Bytes t_72;
-WordMap t_79;
-Bytes t_84;
+uint8_t t_49;
+WordMap t_66;
+Bytes t_70;
+WordMap t_77;
+Bytes t_82;
 {
 size_t v_file = sl_module_of(v_self, v_d.f_raw);
 (void)v_file;
 if (v_file!=((size_t)0)) {
 {
-Bytes v_path = (SL_VEC_AT(ty_SourceFile, v_self->f_modules, (v_file))).f_path;
+Bytes v_path = sl_module_label(v_self, sl_FileId(v_file));
 (void)v_path;
 Buffer v_key = sl_buffer();
 (void)v_key;
@@ -12132,10 +12170,10 @@ Buffer v_key = sl_buffer();
 size_t v_i = ((size_t)0);
 size_t stop = v_path.len;
 for (; v_i < stop; ++v_i) {
-sl_buf_push(v_key, ((t_51 = SL_AT_PROVEN(v_path, v_i), (t_51==((size_t)47))) ? ((size_t)0) : SL_AT_PROVEN(v_path, v_i)));
+sl_buf_push(v_key, ((t_49 = SL_AT_PROVEN(v_path, v_i), (t_49==((size_t)47))) ? ((size_t)0) : SL_AT_PROVEN(v_path, v_i)));
 }}
-(t_68 = v_view.f_remote, t_72 = sl_buf_take_bytes(v_key), sl_map_put(t_68, t_72, v_file));
-(t_79 = v_view.f_selected, t_84 = sl_number_text(v_d.f_raw), sl_map_put(t_79, t_84, ((size_t)1)));
+(t_66 = v_view.f_remote, t_70 = sl_buf_take_bytes(v_key), sl_map_put(t_66, t_70, v_file));
+(t_77 = v_view.f_selected, t_82 = sl_number_text(v_d.f_raw), sl_map_put(t_77, t_82, ((size_t)1)));
 }
 }
 }
@@ -12267,10 +12305,8 @@ static void sl_focus_modules(const Compiler * v_self, ty_FocusIndex v_index, ty_
 (void)v_dst;
 WordMap t_55;
 WordMap t_59;
-size_t t_85;
-size_t t_96;
-WordMap t_165;
-ty_FocusUses t_180;
+WordMap t_132;
+ty_FocusUses t_147;
 {
 size_t v_count = sl_map_len(v_view.f_remote);
 (void)v_count;
@@ -12284,12 +12320,8 @@ size_t stop = add(v_count, ((size_t)1));
 for (; v_i < stop; ++v_i) {
 size_t v_file = ((v_i==v_count) ? ((size_t)0) : (t_55 = v_view.f_remote, sl_map_get(t_55, (t_59 = v_view.f_remote, sl_map_key(t_59, sl_word_get(v_order, v_i))))));
 (void)v_file;
-Bytes v_path = (SL_VEC_AT(ty_SourceFile, v_self->f_modules, (v_file))).f_path;
-(void)v_path;
-size_t v_start = ((t_85 = (v_self->f_root_dir).len, (t_85==((size_t)1))) ? ((size_t)1) : (t_96 = (v_self->f_root_dir).len, add(t_96, ((size_t)1))));
-(void)v_start;
 sl_buf_append(v_dst, SL_BYTES("// "));
-sl_focus_line(v_dst, slice(v_path, v_start, v_path.len));
+sl_focus_line(v_dst, sl_module_label(v_self, sl_FileId(v_file)));
 size_t v_unit = sl_module_root(v_self, v_file);
 (void)v_unit;
 {
@@ -12301,9 +12333,9 @@ size_t v_item = sl_child(v_self, v_unit, v_j);
 if (sl_is_kind(v_self, v_item, sl_KUse())) {
 sl_focus_import(v_self, v_view, v_dst, sl_NodeId(v_item));
 } else {
-if (((v_file!=((size_t)0)) && (t_165 = v_view.f_selected, sl_map_has(t_165, sl_number_text(v_item))))) {
+if (((v_file!=((size_t)0)) && (t_132 = v_view.f_selected, sl_map_has(t_132, sl_number_text(v_item))))) {
 {
-sl_focus_line(v_dst, (t_180 = v_view.f_uses, sl_focus_decl(v_self, v_index, t_180, sl_NodeId(v_item))));
+sl_focus_line(v_dst, (t_147 = v_view.f_uses, sl_focus_decl(v_self, v_index, t_147, sl_NodeId(v_item))));
 }
 }
 }
@@ -12982,6 +13014,105 @@ sl_append_declaration(v_self, v_n);
 }
 }
 }
+static Bytes sl_library_key(Bytes v_name) {
+(void)v_name;
+return sl_join_bytes(SL_BYTES("0N_"), v_name);
+}
+static void sl_library_native(Compiler * v_self, Bytes v_owner, size_t v_mask, Bytes v_result, Bytes v_args, Bytes v_name) {
+(void)v_self;
+(void)v_owner;
+(void)v_mask;
+(void)v_result;
+(void)v_args;
+(void)v_name;
+bool t_31;
+ty_Type t_27;
+size_t t_52;
+{
+Bytes v_key = sl_library_key(v_name);
+(void)v_key;
+(t_31 = (t_27 = sl_return_type(v_self, v_key), (eq_Type(t_27, sl_TUnknown()))), sl_ensure(t_31, SL_BYTES("duplicate private library operation")));
+sl_native(v_self, v_mask, v_result, v_args, v_key);
+{
+size_t pos = (t_52 = (v_self->f_signatures).len, sub(t_52, ((size_t)1)));
+Bytes value = v_owner;
+SL_STATE_SLOT(ty_Signature, v_self->f_signatures, pos).f_owner = value;
+}
+}
+}
+static void sl_library_services(Compiler * v_self) {
+(void)v_self;
+size_t t_49;
+size_t t_46;
+size_t t_43;
+size_t t_67;
+size_t t_64;
+size_t t_61;
+size_t t_94;
+size_t t_109;
+size_t t_127;
+size_t t_124;
+size_t t_145;
+size_t t_142;
+{
+size_t v_io = ((size_t)1);
+(void)v_io;
+size_t v_fs = ((size_t)2);
+(void)v_fs;
+size_t v_alloc = ((size_t)4);
+(void)v_alloc;
+size_t v_clock = ((size_t)16);
+(void)v_clock;
+size_t v_state = ((size_t)32);
+(void)v_state;
+size_t v_parallel = ((size_t)64);
+(void)v_parallel;
+size_t v_process = ((size_t)256);
+(void)v_process;
+size_t v_serial = ((size_t)512);
+(void)v_serial;
+size_t v_command = (t_49 = (t_46 = (t_43 = add(v_process, v_io), add(t_43, v_alloc)), add(t_46, v_serial)), add(t_49, v_state));
+(void)v_command;
+(t_67 = (t_64 = (t_61 = add(v_io, v_fs), add(t_61, v_alloc)), add(t_64, v_serial)), sl_library_native(v_self, SL_BYTES("fs"), t_67, SL_BYTES("usize"), SL_BYTES("Bytes,Bytes"), SL_BYTES("file_replace_sync")));
+sl_library_native(v_self, SL_BYTES("process"), v_command, SL_BYTES("usize"), SL_BYTES("Strings,usize,Bytes,Buffer,Buffer"), SL_BYTES("proc_capture"));
+(t_94 = add(v_command, v_clock), sl_library_native(v_self, SL_BYTES("process"), t_94, SL_BYTES("usize"), SL_BYTES("Strings,usize,Bytes,Buffer,Buffer,usize"), SL_BYTES("proc_capture_for")));
+(t_109 = add(v_command, v_clock), sl_library_native(v_self, SL_BYTES("process"), t_109, SL_BYTES("usize"), SL_BYTES("Bytes,Strings,usize,Bytes,Buffer,Buffer,usize"), SL_BYTES("proc_capture_in")));
+(t_127 = (t_124 = add(v_command, v_clock), add(t_124, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_127, SL_BYTES("usize"), SL_BYTES("Strings,Words,Strings,usize,Words,Strings,Strings"), SL_BYTES("proc_batch")));
+(t_145 = (t_142 = add(v_command, v_clock), add(t_142, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_145, SL_BYTES("usize"), SL_BYTES("Strings,Words,Strings,Words,Strings,usize,Words,Strings,Strings"), SL_BYTES("proc_batch_in")));
+}
+}
+static void sl_resolve_library_call(Compiler * v_self, size_t v_node) {
+(void)v_self;
+(void)v_node;
+bool t_36;
+Bytes t_80;
+Bytes t_85;
+ty_Span t_116;
+{
+Bytes v_name = sl_original(v_self, v_node);
+(void)v_name;
+Bytes v_key = sl_library_key(v_name);
+(void)v_key;
+size_t v_slot = sl_find_signature(v_self, v_key);
+(void)v_slot;
+(t_36 = (v_slot<(v_self->f_signatures).len), sl_need(v_self, t_36, v_node, SL_BYTES("unknown function")));
+Bytes v_owner = (SL_VEC_AT(ty_Signature, v_self->f_signatures, (v_slot))).f_owner;
+(void)v_owner;
+size_t v_file = sl_module_of(v_self, v_node);
+(void)v_file;
+if ((((v_file!=((size_t)0)) && (SL_VEC_AT(ty_SourceFile, v_self->f_modules, (v_file))).f_standard) && (t_80 = (SL_VEC_AT(ty_SourceFile, v_self->f_modules, (v_file))).f_path, equal(t_80, (t_85 = v_self->f_std_dir, sl_root_child(t_85, sl_join_bytes(v_owner, SL_BYTES(".slop")))))))) {
+{
+sl_rename_node(v_self, v_node, v_key);
+}
+} else {
+{
+Bytes v_message = sl_join_bytes(SL_BYTES("private operation of std."), v_owner);
+(void)v_message;
+(t_116 = sl_source_span(v_self, sl_NodeId(v_node)), sl_report(v_self, t_116, SL_BYTES("private_native"), v_message, SL_BYTES(""), SL_BYTES(""), v_name, ((size_t)0)));
+}
+}
+}
+}
 static void sl_parse_source(Compiler * v_self, Bytes v_src) {
 (void)v_self;
 (void)v_src;
@@ -13057,36 +13188,84 @@ size_t v_slash = sl_rfind_byte(v_entry, v_entry.len, ((size_t)47));
 (void)v_slash;
 return sl_real_path(((v_slash==v_entry.len) ? SL_BYTES(".") : ((v_slash==((size_t)0)) ? SL_BYTES("/") : slice(v_entry, ((size_t)0), v_slash))));
 }
-static void sl_read_module(Compiler * v_self, Bytes v_path, size_t v_site) {
+static Bytes sl_root_child(Bytes v_dir, Bytes v_name) {
+(void)v_dir;
+(void)v_name;
+Bytes t_22;
+return (t_22 = (equal(v_dir, SL_BYTES("/")) ? v_dir : sl_join_bytes(v_dir, SL_BYTES("/"))), sl_join_bytes(t_22, v_name));
+}
+static Bytes sl_standard_directory(const Compiler * v_self) {
+(void)v_self;
+Bytes t_65;
+size_t t_61;
+Bytes t_77;
+Bytes v_chosen = (v_self->f_config).f_std_root;
+(void)v_chosen;
+Bytes v_dir = SL_BYTES("");
+(void)v_dir;
+if (!equal(v_chosen, SL_BYTES(""))) {
+{
+v_dir = sl_real_path(v_chosen);
+}
+} else {
+{
+Bytes v_exe = sl_real_path(SL_BYTES("/proc/self/exe"));
+(void)v_exe;
+if (!equal(v_exe, SL_BYTES(""))) {
+{
+Bytes v_base = sl_entry_directory(v_exe);
+(void)v_base;
+if (((v_base.len>=((size_t)6)) && (t_65 = (t_61 = sub(v_base.len, ((size_t)6)), slice(v_base, t_61, v_base.len)), equal(t_65, SL_BYTES("/build"))))) {
+{
+v_dir = sl_real_path((t_77 = sl_entry_directory(v_base), sl_root_child(t_77, SL_BYTES("std"))));
+}
+}
+}
+}
+}
+}
+return ((!equal(v_dir, SL_BYTES("")) && sl_is_directory(v_dir)) ? v_dir : SL_BYTES(""));
+}
+static bool sl_standard_import(const Compiler * v_self, size_t v_item) {
+(void)v_self;
+(void)v_item;
+size_t t_20;
+Bytes t_32;
+size_t v_path = sl_child(v_self, v_item, ((size_t)0));
+(void)v_path;
+return ((t_20 = sl_arity(v_self, v_path), (t_20>((size_t)1))) && (t_32 = sl_original(v_self, sl_child(v_self, v_path, ((size_t)0))), equal(t_32, SL_BYTES("std"))));
+}
+static void sl_read_module(Compiler * v_self, Bytes v_path, size_t v_site, bool v_standard) {
 (void)v_self;
 (void)v_path;
 (void)v_site;
-size_t t_36;
-size_t t_51;
-size_t t_66;
-size_t t_81;
-size_t t_96;
-ty_NodeId t_154;
-ty_FileId t_157;
-Bytes t_185;
+(void)v_standard;
+size_t t_39;
+size_t t_54;
+size_t t_69;
+size_t t_84;
+size_t t_99;
+ty_NodeId t_157;
+ty_FileId t_160;
+Bytes t_190;
 {
 bool v_overlay = ((v_site==sl_usize_max()) && (v_self->f_config).f_overlay);
 (void)v_overlay;
 ty_SourceRead v_read = sl_checked_read(v_path, v_overlay);
 (void)v_read;
-if (t_36 = v_read.f_fault, (t_36==((size_t)1))) {
+if (t_39 = v_read.f_fault, (t_39==((size_t)1))) {
 sl_module_issue(v_self, v_site, SL_BYTES("module_read"), SL_BYTES("cannot inspect module"));
 } else {
-if (t_51 = v_read.f_fault, (t_51==((size_t)2))) {
+if (t_54 = v_read.f_fault, (t_54==((size_t)2))) {
 sl_module_issue(v_self, v_site, SL_BYTES("module_not_regular"), SL_BYTES("module must be a regular file"));
 } else {
-if (t_66 = v_read.f_fault, (t_66==((size_t)3))) {
+if (t_69 = v_read.f_fault, (t_69==((size_t)3))) {
 sl_module_issue(v_self, v_site, SL_BYTES("module_read"), SL_BYTES("cannot open module"));
 } else {
-if (t_81 = v_read.f_fault, (t_81==((size_t)4))) {
+if (t_84 = v_read.f_fault, (t_84==((size_t)4))) {
 sl_module_issue(v_self, v_site, SL_BYTES("module_read"), SL_BYTES("module changed while opening"));
 } else {
-if (t_96 = v_read.f_fault, (t_96==((size_t)5))) {
+if (t_99 = v_read.f_fault, (t_99==((size_t)5))) {
 {
 sl_module_issue(v_self, v_site, SL_BYTES("module_read"), SL_BYTES("cannot read module"));
 }
@@ -13099,12 +13278,12 @@ Bytes v_src = ((!v_overlay) ? v_read.f_data : ((v_self->f_config).f_session ? v_
 (void)v_src;
 size_t v_file = (v_self->f_modules).len;
 (void)v_file;
-SL_VEC_PUSH(ty_SourceFile, &v_self->f_modules, ((t_154 = sl_NodeId(((size_t)0)), t_157 = v_self->f_current_file, sl_SourceFile(v_path, v_src, t_154, t_157, ((size_t)0), false, ((size_t)0)))));
+SL_VEC_PUSH(ty_SourceFile, &v_self->f_modules, ((t_157 = sl_NodeId(((size_t)0)), t_160 = v_self->f_current_file, sl_SourceFile(v_path, v_src, t_157, t_160, ((size_t)0), false, ((size_t)0), v_standard))));
 {
 ty_FileId value = sl_FileId(v_file);
 v_self->f_current_file = value;
 }
-if ((((v_file==((size_t)0)) && v_self->f_disk_enabled) && (t_185 = v_self->f_disk_prior, !equal(t_185, SL_BYTES(""))))) {
+if ((((v_file==((size_t)0)) && v_self->f_disk_enabled) && (t_190 = v_self->f_disk_prior, !equal(t_190, SL_BYTES(""))))) {
 {
 sl_disk_start(v_self, true);
 }
@@ -13131,35 +13310,55 @@ static void sl_visit_module(Compiler * v_self, Bytes v_path, size_t v_item) {
 (void)v_self;
 (void)v_path;
 (void)v_item;
-Bytes t_48;
-Bytes t_83;
-size_t t_93;
+Bytes t_149;
+size_t t_159;
+bool t_213;
 {
 size_t v_site = ((v_item==sl_usize_max()) ? v_item : sl_child(v_self, v_item, ((size_t)0)));
 (void)v_site;
+bool v_standard = ((v_item!=sl_usize_max()) && sl_standard_import(v_self, v_item));
+(void)v_standard;
+if ((((!v_standard) && (v_item!=sl_usize_max())) && (SL_VEC_AT(ty_SourceFile, v_self->f_modules, (sl_module_of(v_self, v_item)))).f_standard)) {
+{
+sl_module_issue(v_self, v_site, SL_BYTES("standard_import"), SL_BYTES("standard library modules can only import std modules"));
+}
+}
 if (equal(v_path, SL_BYTES(""))) {
 {
 sl_module_issue(v_self, v_site, SL_BYTES("module_not_found"), SL_BYTES("module not found"));
 }
 }
-if ((!(t_48 = v_self->f_root_dir, sl_under_root(t_48, v_path)))) {
+Bytes v_dir = (v_standard ? v_self->f_std_dir : v_self->f_root_dir);
+(void)v_dir;
+if ((!sl_under_root(v_dir, v_path))) {
 {
+if (v_standard) {
+{
+sl_module_issue(v_self, v_site, SL_BYTES("module_outside_root"), SL_BYTES("module is outside the standard library root"));
+}
+}
 sl_module_issue(v_self, v_site, SL_BYTES("module_outside_root"), SL_BYTES("module is outside the source root"));
 }
 }
 size_t v_file = ((size_t)0);
 (void)v_file;
-while (((v_file<(v_self->f_modules).len) && (t_83 = (SL_VEC_AT(ty_SourceFile, v_self->f_modules, (v_file))).f_path, !equal(t_83, v_path)))) {
-size_t before = (t_93 = (v_self->f_modules).len, sub(t_93, v_file));
+while (((v_file<(v_self->f_modules).len) && (t_149 = (SL_VEC_AT(ty_SourceFile, v_self->f_modules, (v_file))).f_path, !equal(t_149, v_path)))) {
+size_t before = (t_159 = (v_self->f_modules).len, sub(t_159, v_file));
 v_file = add(v_file, ((size_t)1));
-require((t_93 = (v_self->f_modules).len, sub(t_93, v_file)) < before, "loop measure did not decrease");
+require((t_159 = (v_self->f_modules).len, sub(t_159, v_file)) < before, "loop measure did not decrease");
 }
 if (v_file==(v_self->f_modules).len) {
-sl_read_module(v_self, v_path, v_site);
+sl_read_module(v_self, v_path, v_site, v_standard);
 } else {
 if ((!(SL_VEC_AT(ty_SourceFile, v_self->f_modules, (v_file))).f_complete)) {
 {
 sl_module_issue(v_self, v_site, SL_BYTES("module_cycle"), SL_BYTES("cyclic module import"));
+}
+} else {
+if (t_213 = (SL_VEC_AT(ty_SourceFile, v_self->f_modules, (v_file))).f_standard, (t_213!=v_standard)) {
+{
+sl_module_issue(v_self, v_site, SL_BYTES("module_alias"), SL_BYTES("a file cannot be both a project and a standard library module"));
+}
 }
 }
 }
@@ -13178,16 +13377,34 @@ static void sl_import_path(Compiler * v_self, size_t v_item, Buffer v_name) {
 (void)v_self;
 (void)v_item;
 (void)v_name;
-uint8_t t_102;
+Bytes t_30;
+uint8_t t_157;
 {
 size_t v_site = sl_child(v_self, v_item, ((size_t)0));
 (void)v_site;
-Bytes v_dir = v_self->f_root_dir;
+bool v_standard = sl_standard_import(v_self, v_item);
+(void)v_standard;
+if ((v_standard && (t_30 = v_self->f_std_dir, equal(t_30, SL_BYTES(""))))) {
+{
+{
+Bytes value = sl_standard_directory(v_self);
+v_self->f_std_dir = value;
+}
+}
+}
+Bytes v_dir = (v_standard ? v_self->f_std_dir : v_self->f_root_dir);
 (void)v_dir;
+size_t v_first = (v_standard ? ((size_t)1) : ((size_t)0));
+(void)v_first;
 sl_buf_clear(v_name);
+if (equal(v_dir, SL_BYTES(""))) {
+{
+sl_module_issue(v_self, v_site, SL_BYTES("standard_root"), SL_BYTES("no standard library found, pass --std-root DIR"));
+}
+}
 sl_buf_append(v_name, v_dir);
 {
-size_t v_i = ((size_t)0);
+size_t v_i = v_first;
 size_t stop = sl_arity(v_self, v_site);
 for (; v_i < stop; ++v_i) {
 Bytes v_part = sl_original(v_self, sl_child(v_self, v_site, v_i));
@@ -13197,7 +13414,7 @@ if ((((equal(v_part, SL_BYTES("")) || sl_contains(v_part, ((size_t)47))) || sl_c
 sl_module_issue(v_self, v_site, SL_BYTES("module_path"), SL_BYTES("invalid module path"));
 }
 }
-if (((v_i>((size_t)0)) || (t_102 = at(v_dir, sub(v_dir.len, ((size_t)1))), (t_102!=((size_t)47))))) {
+if (((v_i>v_first) || (t_157 = at(v_dir, sub(v_dir.len, ((size_t)1))), (t_157!=((size_t)47))))) {
 {
 sl_buf_push(v_name, ((size_t)47));
 }
@@ -13249,7 +13466,10 @@ Bytes t_59;
 size_t t_67;
 Bytes t_77;
 size_t t_91;
-Bytes t_109;
+Bytes t_103;
+Bytes t_116;
+size_t t_132;
+Bytes t_152;
 {
 Bytes v_entry = (v_self->f_config).f_file;
 (void)v_entry;
@@ -13271,11 +13491,28 @@ if (((t_77 = v_self->f_root_dir, equal(t_77, SL_BYTES(""))) || (!sl_is_directory
 (t_91 = sl_usize_max(), sl_module_issue(v_self, t_91, SL_BYTES("module_root"), SL_BYTES("invalid source root")));
 }
 }
+if ((t_103 = (v_self->f_config).f_std_root, !equal(t_103, SL_BYTES("")))) {
+{
+{
+Bytes value = sl_standard_directory(v_self);
+v_self->f_std_dir = value;
+}
+if ((t_116 = v_self->f_std_dir, equal(t_116, SL_BYTES("")))) {
+{
+{
+Bytes value = (v_self->f_config).f_std_root;
+v_self->f_diag_path = value;
+}
+(t_132 = sl_usize_max(), sl_module_issue(v_self, t_132, SL_BYTES("standard_root"), SL_BYTES("invalid standard library root")));
+}
+}
+}
+}
 {
 Bytes value = v_entry;
 v_self->f_diag_path = value;
 }
-(t_109 = sl_real_path(v_entry), sl_visit_module(v_self, t_109, sl_usize_max()));
+(t_152 = sl_real_path(v_entry), sl_visit_module(v_self, t_152, sl_usize_max()));
 }
 }
 static void sl_load_core_file(Compiler * v_self) {
@@ -13770,41 +14007,43 @@ static bool sl_same_imports(const Compiler * v_self, const Compiler * v_prior) {
 (void)v_prior;
 size_t t_11;
 Bytes t_20;
-size_t t_42;
-Bytes t_74;
-Bytes t_88;
-size_t t_135;
-size_t t_148;
-size_t t_179;
-bool v_same = ((t_11 = sl_module_count(v_self), (t_11==sl_module_count(v_prior))) && (t_20 = v_self->f_root_dir, equal(t_20, v_prior->f_root_dir)));
+Bytes t_29;
+size_t t_51;
+Bytes t_83;
+bool t_91;
+Bytes t_106;
+size_t t_153;
+size_t t_166;
+size_t t_197;
+bool v_same = (((t_11 = sl_module_count(v_self), (t_11==sl_module_count(v_prior))) && (t_20 = v_self->f_root_dir, equal(t_20, v_prior->f_root_dir))) && (t_29 = v_self->f_std_dir, equal(t_29, v_prior->f_std_dir)));
 (void)v_same;
 size_t v_file = ((size_t)0);
 (void)v_file;
 while ((v_same && (v_file<sl_module_count(v_self)))) {
-size_t before = (t_42 = sl_module_count(v_self), sub(t_42, v_file));
+size_t before = (t_51 = sl_module_count(v_self), sub(t_51, v_file));
 ty_SourceFile v_m = SL_VEC_AT(ty_SourceFile, v_self->f_modules, (v_file));
 (void)v_m;
 ty_SourceFile v_p = SL_VEC_AT(ty_SourceFile, v_prior->f_modules, (v_file));
 (void)v_p;
 size_t v_count = sl_arity(v_self, (v_m.f_root).f_raw);
 (void)v_count;
-v_same = (((t_74 = v_m.f_path, equal(t_74, v_p.f_path)) && ((v_file==((size_t)0)) || (t_88 = v_m.f_source, equal(t_88, v_p.f_source)))) && (v_count==sl_arity(v_prior, (v_p.f_root).f_raw)));
+v_same = ((((t_83 = v_m.f_path, equal(t_83, v_p.f_path)) && (t_91 = v_m.f_standard, (t_91==v_p.f_standard))) && ((v_file==((size_t)0)) || (t_106 = v_m.f_source, equal(t_106, v_p.f_source)))) && (v_count==sl_arity(v_prior, (v_p.f_root).f_raw)));
 size_t v_i = ((size_t)0);
 (void)v_i;
 while ((v_same && (v_i<v_count))) {
 size_t before = sub(v_count, v_i);
-size_t v_id = (t_135 = (v_m.f_root).f_raw, sl_child(v_self, t_135, v_i));
+size_t v_id = (t_153 = (v_m.f_root).f_raw, sl_child(v_self, t_153, v_i));
 (void)v_id;
-size_t v_previous = (t_148 = (v_p.f_root).f_raw, sl_child(v_prior, t_148, v_i));
+size_t v_previous = (t_166 = (v_p.f_root).f_raw, sl_child(v_prior, t_166, v_i));
 (void)v_previous;
 ty_NodeKind v_k = sl_node_kind(v_self, v_id);
 (void)v_k;
-v_same = ((eq_NodeKind(v_k, sl_node_kind(v_prior, v_previous))) && ((!eq_NodeKind(v_k, sl_KUse())) || ((t_179 = sl_use_target(v_self, v_id), (t_179==sl_use_target(v_prior, v_previous))) && sl_same_declaration(v_self, v_prior, v_id, v_previous, false))));
+v_same = ((eq_NodeKind(v_k, sl_node_kind(v_prior, v_previous))) && ((!eq_NodeKind(v_k, sl_KUse())) || ((t_197 = sl_use_target(v_self, v_id), (t_197==sl_use_target(v_prior, v_previous))) && sl_same_declaration(v_self, v_prior, v_id, v_previous, false))));
 v_i = add(v_i, ((size_t)1));
 require(sub(v_count, v_i) < before, "loop measure did not decrease");
 }
 v_file = add(v_file, ((size_t)1));
-require((t_42 = sl_module_count(v_self), sub(t_42, v_file)) < before, "loop measure did not decrease");
+require((t_51 = sl_module_count(v_self), sub(t_51, v_file)) < before, "loop measure did not decrease");
 }
 return v_same;
 }
@@ -14437,10 +14676,10 @@ static void sl_declare_function(Compiler * v_self, Bytes v_name, ty_Type v_resul
 (void)v_result;
 (void)v_receiver;
 size_t t_26;
-WordMap t_38;
+WordMap t_40;
 {
-SL_VEC_PUSH(ty_Signature, &v_self->f_signatures, ((t_26 = (v_self->f_parameters).len, sl_Signature(v_result, t_26, ((size_t)0), v_receiver, ((size_t)1023)))));
-(t_38 = v_self->f_signature_ids, sl_map_put(t_38, v_name, (v_self->f_signatures).len));
+SL_VEC_PUSH(ty_Signature, &v_self->f_signatures, ((t_26 = (v_self->f_parameters).len, sl_Signature(v_result, t_26, ((size_t)0), v_receiver, ((size_t)1023), SL_BYTES("")))));
+(t_40 = v_self->f_signature_ids, sl_map_put(t_40, v_name, (v_self->f_signatures).len));
 }
 }
 static void sl_add_parameter(Compiler * v_self, ty_Type v_ty) {
@@ -16512,20 +16751,25 @@ static void sl_resolve_value(Compiler * v_self, size_t v_node, ty_NodeKind v_k) 
 (void)v_node;
 (void)v_k;
 size_t t_23;
-bool t_74;
-ty_Type t_45;
-bool t_104;
+ty_Type t_44;
+bool t_108;
 {
 Bytes v_name = sl_original(v_self, v_node);
 (void)v_name;
 size_t v_d = (t_23 = sl_module_of(v_self, v_node), sl_lookup(v_self, t_23, v_name, false));
 (void)v_d;
 if (eq_NodeKind(v_k, sl_KCall())) {
-(t_74 = ((((((v_d!=((size_t)0)) || (t_45 = sl_return_type(v_self, v_name), (!eq_Type(t_45, sl_TUnknown())))) || sl_integer_type(sl_parse_type(v_name))) || sl_parallel_fold(v_name)) || equal(v_name, SL_BYTES("move"))) || sl_result_case(v_name)), sl_need(v_self, t_74, v_node, SL_BYTES("unknown function")));
+{
+if (((((((v_d==((size_t)0)) && (t_44 = sl_return_type(v_self, v_name), (eq_Type(t_44, sl_TUnknown())))) && (!sl_integer_type(sl_parse_type(v_name)))) && (!sl_parallel_fold(v_name))) && !equal(v_name, SL_BYTES("move"))) && (!sl_result_case(v_name)))) {
+{
+sl_resolve_library_call(v_self, v_node);
+}
+}
+}
 } else {
 if (eq_NodeKind(v_k, sl_KArm())) {
 {
-(t_104 = (((v_d!=((size_t)0)) && sl_is_kind(v_self, v_d, sl_KVariant())) || sl_result_case(v_name)), sl_need(v_self, t_104, v_node, SL_BYTES("unknown constructor")));
+(t_108 = (((v_d!=((size_t)0)) && sl_is_kind(v_self, v_d, sl_KVariant())) || sl_result_case(v_name)), sl_need(v_self, t_108, v_node, SL_BYTES("unknown constructor")));
 }
 }
 }

@@ -4,18 +4,18 @@ Start at the repository root and run [`make check`](../README.md#build-and-run) 
 
 ## Run a program
 
-All 14 programs here have a `main` function. Replace `hello` in the command below with a program name from the table and supply its input. `--root .` lets an example import code from `std/` or `compiler/`.
+All 14 programs here have a `main` function. Replace `hello` in the command below with a program name from the table and supply its input. Use `--root .` for examples that import from `compiler/`. The toolchain finds [the standard library](../bootstrap/README.md#standard-library-root) separately.
 
 ```sh
-./slop run --root . examples/hello.slop
+./slop run examples/hello.slop
 ```
 
 Try one program that reads stdin, one that takes arguments and one that uses both.
 
 ```sh
-printf 'dog\ncat\n' | ./slop run --root . examples/transpose.slop
-./slop run --root . examples/read_sizes.slop -- examples/line.txt examples/count.txt
-printf 'port=8080\n' | ./slop run --root . examples/generics.slop -- port 80
+printf 'dog\ncat\n' | ./slop run examples/transpose.slop
+./slop run examples/read_sizes.slop -- examples/line.txt examples/count.txt
+printf 'port=8080\n' | ./slop run examples/generics.slop -- port 80
 ```
 
 In the table, `\n` means a newline. Multiple outputs appear on separate lines.
@@ -48,7 +48,7 @@ d=$(mktemp -d)
 mkdir "$d/left" "$d/right"
 cp examples/overlap.slop "$d/left/"
 cp examples/overlap.slop "$d/right/"
-./slop run --root . examples/verify_pair.slop -- "$PWD/slop" "$d/left" "$d/right" "$d/attempt"
+./slop run examples/verify_pair.slop -- "$PWD/slop" "$d/left" "$d/right" "$d/attempt"
 cat "$d/attempt"
 ```
 
@@ -57,7 +57,7 @@ Both the program and the [saved record](../bootstrap/README.md#durable-file-repl
 ```sh
 sed 's/hits+1/hits+2/' examples/overlap.slop > "$d/right/overlap.slop"
 ./slop check "$d/right/overlap.slop"
-./slop run --root . examples/verify_pair.slop -- "$PWD/slop" "$d/left" "$d/right" "$d/attempt"
+./slop run examples/verify_pair.slop -- "$PWD/slop" "$d/left" "$d/right" "$d/attempt"
 ```
 
 The changed program still passes the compiler check. The verifier prints `passed` and `wrong output`, replaces the record with those results and exits with status 1. If it exits with status 3, inspect the record before retrying because the replacement may already be visible.

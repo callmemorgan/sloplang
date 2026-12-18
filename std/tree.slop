@@ -1,13 +1,11 @@
 // The runtime accepts the same flags for snapshots and worker callbacks.
 // Set each bit at most once, even when two filters need the same option.
 pub type TreeOptions = {flags:usize}
-// UseIgnore reads .ignore and repository rules. UseFdIgnore and UseRgIgnore
-// add their own rule files. FollowRoot and FollowLinks are independent.
+// FollowRoot and FollowLinks are independent. Filtering by ignore files
+// requires a separate choice in std.ignore.
 pub type TreeOption =
-  SkipHidden | UseIgnore | Metadata | ReadFiles | UseFdIgnore | SortPaths |
-  UseRgIgnore | FollowRoot | SkipVcs | FollowLinks | SkipHiddenDirs |
-  IgnoreDirsOnly | TargetMode | KeepDangling | InheritIgnore | OneFileSystem |
-  MaxDepth(usize)
+  SkipHidden | Metadata | ReadFiles | SortPaths | FollowRoot | FollowLinks |
+  SkipHiddenDirs | TargetMode | KeepDangling | OneFileSystem | MaxDepth(usize)
 
 fn set_bit(flags bit:usize)->usize !{} =
   if flags/bit%2==0 then flags+bit else flags
@@ -19,20 +17,14 @@ fn depth_flags(flags depth:usize)->usize !{} =
 
 fn flags_with(bits:usize,option:TreeOption)->usize !{} = match option {
   SkipHidden => set_bit(bits,1),
-  UseIgnore => set_bit(bits,2),
   Metadata => set_bit(bits,4),
   ReadFiles => set_bit(bits,8),
-  UseFdIgnore => set_bit(bits,16),
   SortPaths => set_bit(bits,32),
-  UseRgIgnore => set_bit(bits,64),
   FollowRoot => set_bit(bits,128),
-  SkipVcs => set_bit(bits,256),
   FollowLinks => set_bit(bits,512),
   SkipHiddenDirs => set_bit(bits,1024),
-  IgnoreDirsOnly => set_bit(bits,2048),
   TargetMode => set_bit(bits,4096),
   KeepDangling => set_bit(bits,8192),
-  InheritIgnore => set_bit(bits,16384),
   OneFileSystem => set_bit(bits,32768),
   MaxDepth(n) => depth_flags(bits,n)
 }
@@ -42,13 +34,6 @@ pub fn tree_options()->TreeOptions !{} = TreeOptions(0)
 pub fn enable(mut options:TreeOptions,option:TreeOption)->Unit !{state} = {
   options=TreeOptions(flags_with(options.flags,option))
 }
-
-// Extra ignore policy has its own word in scan_tree_rules.
-pub type IgnorePolicy = {skip_dot:Bool,skip_exclude:Bool,allow_outside_git:Bool,fold_case:Bool}
-
-pub fn ignore_flags(policy:IgnorePolicy)->usize !{} =
-  (if policy.skip_dot then 1 else 0) + (if policy.skip_exclude then 2 else 0) +
-  (if policy.allow_outside_git then 4 else 0) + (if policy.fold_case then 8 else 0)
 
 pub fn snapshot(path:Bytes,options:TreeOptions,jobs:usize)->PathTree !{fs,alloc,parallel} =
   scan_tree(path,options.flags,jobs)

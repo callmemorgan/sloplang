@@ -60,7 +60,10 @@ fn resolve_value(mut self:Compiler,node:usize,k:NodeKind)->Unit = {
  let name=original(node)
  let d=lookup(module_of(node),name,false)
  // During this walk the signature table contains just the prelude.
- if k==KCall then need(d!=0 || return_type(name)!=TUnknown || integer_type(parse_type(name)) || parallel_fold(name) || name=="move" || result_case(name),node,"unknown function")
+ if k==KCall then {
+  if d==0 && return_type(name)==TUnknown && !integer_type(parse_type(name)) &&
+     !parallel_fold(name) && name!="move" && !result_case(name) { resolve_library_call(node) }
+ }
  else if k==KArm {
   need((d!=0 && is_kind(d,KVariant)) || result_case(name),node,"unknown constructor")
  }

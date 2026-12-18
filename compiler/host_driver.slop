@@ -1,14 +1,14 @@
 fn usage()->Unit = {
  err_bytes("usage: slopc [--json] [--index] [--compiler | --tree | --spans | --core] < source.slop\n")
  err_bytes("       slopc --compiler --session < framed-sources\n")
- err_bytes("       slopc --session --file PATH [--root DIR] --overlay-stdin < framed-sources\n")
- err_bytes("       slopc [--json] [--index] --file PATH [--root DIR] [--overlay-stdin]\n")
+ err_bytes("       slopc --session --file PATH [--root DIR] [--std-root DIR] --overlay-stdin < framed-sources\n")
+ err_bytes("       slopc [--json] [--index] --file PATH [--root DIR] [--std-root DIR] [--overlay-stdin]\n")
  let mut focus=false
  for i in 0..argc() {
   if arg(i)=="--focus" || arg(i)=="--help" { focus=true }
  }
  if focus {
-  err_bytes("       slopc --focus NAME [--file PATH [--root DIR] | --compiler | --core] [--json]\n")
+  err_bytes("       slopc --focus NAME [--file PATH [--root DIR] [--std-root DIR] | --compiler | --core] [--json]\n")
   err_bytes("             [--compact] [--callers | --with-callers] [--checked] [--at BYTE]\n")
   err_bytes("             [--all-files] [--transitive] (caller queries)\n")
   err_bytes("             [--matches] (list match sites for a tagged union)\n")
@@ -32,6 +32,7 @@ fn read_options()->Settings = {
  let mut target=""
  let mut file=""
  let mut root_dir=""
+ let mut std_root=""
  let mut json=false
  let mut session=false
  let mut directory=""
@@ -107,6 +108,9 @@ fn read_options()->Settings = {
   } else if root_dir=="" && opt=="--root" then {
    root_dir=option_value(i)
    i=i+1
+  } else if std_root=="" && opt=="--std-root" then {
+   std_root=option_value(i)
+   i=i+1
   } else usage()
  }
  if point!="" {
@@ -136,14 +140,14 @@ fn read_options()->Settings = {
  let spans=mode=="--spans"
  if file!="" then {
   if mode!="" { usage() }
- } else if root_dir!="" || overlay { usage() }
+ } else if root_dir!="" || std_root!="" || overlay { usage() }
  if index && (tree || spans || mode=="--core") { usage() }
  if target!="" && (mode!="" || core_file) { usage() }
  if session && (target!="" || index || !(compiler || overlay)) { usage() }
  if stats && directory=="" { usage() }
  if directory!="" && (session || index || name!="" || target=="wasm32-wasi" || (!compiler && file=="")) { usage() }
  Settings(compiler,mode=="--core" || core_file,target=="wasm32-wasi",index || checked,spans,tree,json || session,session,overlay,
-  file,root_dir,file!="",root_dir!="",directory,stats,FocusOptions(name,project,callers,group,compact,checked,matches,across || transitive,transitive,point,edit,against,emit))
+  file,root_dir,std_root,file!="",root_dir!="",directory,stats,FocusOptions(name,project,callers,group,compact,checked,matches,across || transitive,transitive,point,edit,against,emit))
 }
 
 fn driver_number(dst:Buffer,prefix:Bytes,value:usize)->Unit = {
@@ -235,8 +239,10 @@ fn session_header(in self:Compiler)->Unit = {
 
 // The prelude has been registered once. Render source-level queries before
 // qualification or specialization. Checks use the same bindings and input.
-fn dispatch_request(mut self:Compiler)->Unit =
+fn dispatch_request(mut self:Compiler)->Unit = {
+ if !compiler_mode() && !core_mode() { library_services() }
  if self.config.query.name!="" then focus_request() else translate_unit()
+}
 
 fn run_request(mut self:Compiler)->Unit = {
  let query=self.config.query

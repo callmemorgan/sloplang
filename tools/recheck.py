@@ -1,6 +1,6 @@
 """Check independent function-body edits against one fixed native baseline.
 
-Target the compiler by default, or an entry file with --file and optional --root.
+Target the compiler by default, or pass --file along with optional --root and --std-root.
 Use --json for one request per line. Include name, revision from tools.focus and
 either body or replace (a pair of strings). No source files are written.
 Use --benchmark to compare one new edit per function against fresh processes.
@@ -125,6 +125,8 @@ class Session:
             self.command = [program.compiler, *flags, "--session"]
         else:
             flags = ["--file", program.entry_input, "--root", program.root_path, "--overlay-stdin"]
+            if program.std_path is not None:
+                flags += ["--std-root", program.std_path]
             self.command = [program.compiler, "--session", *flags]
         if program.flags != flags:
             raise ValueError("unsupported Focus flags")
@@ -320,6 +322,7 @@ def main():
     parser.add_argument("--compiler", default=DEFAULT_COMPILER)
     parser.add_argument("--file", type=Path, help="ordinary Slop entry file (default: compiler sources)")
     parser.add_argument("--root", type=Path, help="module root (default: entry file's directory)")
+    parser.add_argument("--std-root", type=Path, help="trusted std directory")
     parser.add_argument("--timeout", type=float, default=10, help="seconds per native session frame")
     parser.add_argument("--benchmark", action="store_true")
     parser.add_argument("--json", action="store_true")
@@ -327,7 +330,7 @@ def main():
     if not args.benchmark and not args.json:
         parser.error("use --json for requests or --benchmark for the edit benchmark")
     try:
-        program = Program.load(args.file, args.compiler, args.root)
+        program = Program.load(args.file, args.compiler, args.root, args.std_root)
         if args.benchmark:
             result = benchmark(program, args.timeout)
             if args.json:

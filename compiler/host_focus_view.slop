@@ -73,7 +73,7 @@ fn focus_worker_signature(dst:Buffer,name:Bytes)->Unit = {
 }
 
 fn focus_builtin(in self:Compiler,name:Bytes)->Bool =
- name=="Vec" || name=="move" || return_type(name)!=TUnknown ||
+ name=="Vec" || name=="move" || (return_type(name)!=TUnknown && !starts_with(name,0,"0N_")) ||
  (!compiler_mode() && (integer_type(parse_type(name)) || (!core_mode() && parallel_fold(name))))
 
 // Use the actual registered prelude. The few polymorphic operations have
@@ -198,7 +198,7 @@ fn focus_select(in self:Compiler,view:FocusView,d:NodeId)->Unit = {
  if file!=0 {
   // Order by path component, like Python's Path. NUL sorts before
   // any filename byte, so model/sub.slop comes before model.slop.
-  let path=self.modules[file].path
+  let path=module_label(FileId(file))
   let key=buffer()
   for i in 0..path.len { buf_push(key,if path[i]==47 then 0 else path[i]) }
   map_put(view.remote,buf_take_bytes(key),file)
@@ -261,10 +261,8 @@ fn focus_modules(in self:Compiler,index:FocusIndex,view:FocusView,dst:Buffer)->U
   let order=focus_order(view.remote)
   for i in 0..count+1 {
    let file=if i==count then 0 else map_get(view.remote,map_key(view.remote,word_get(order,i)))
-   let path=self.modules[file].path
-   let start=if self.root_dir.len==1 then 1 else self.root_dir.len+1
    buf_append(dst,"// ")
-   focus_line(dst,path[start..path.len])
+   focus_line(dst,module_label(FileId(file)))
    let unit=module_root(file)
    for j in 0..arity(unit) {
     let item=child(unit,j)

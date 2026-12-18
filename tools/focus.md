@@ -2,7 +2,7 @@
 
 Focus shows you a function with the definitions it uses, finds callers and checks proposed edits in memory. It never writes your files or runs the edited program.
 
-After [`make check`](../README.md#build-and-run), Focus runs inside the Slop compiler without Python or a C toolchain. Pass `--file PATH` for a program or leave it off to inspect the compiler itself. Imports start in the entry file's directory unless you pass `--root DIR`.
+After [`make check`](../README.md#build-and-run), Focus runs inside the Slop compiler without Python or a C toolchain. Pass `--file PATH` for a program or leave it off to inspect the compiler itself. Project imports start in the entry file's directory unless you pass `--root DIR`. Use [`--std-root DIR`](../bootstrap/README.md#standard-library-root) to select the same library as your build.
 
 [Find callers](#follow-callers-across-files) · [Check an edit](#check-a-proposed-edit) · [Try a type change](#add-a-reply-case) · [Use JSON revisions](#positions-and-revisions)
 
@@ -38,17 +38,17 @@ This diagnostic query collects missing arms for the selected type, exits with st
 
 ## Follow callers across files
 
-Run `./slop focus run_batch --file tools/test.slop --root . --callers --all-files` to see both `tools/test.slop.compile_window` and `tools/test.slop.execute_window`. To follow a runtime operation through `std/process.slop.run_batch` all the way to `main`, try the first command below. The second searches Slop's own compiler.
+Run `./slop focus run_batch --file tools/test.slop --root . --callers --all-files` to see both `tools/test.slop.compile_window` and `tools/test.slop.execute_window`. To follow `std/process.slop.run_batch` all the way to `main`, try the first command below. The second searches Slop's own compiler.
 
 ```sh
-./slop focus proc_batch --file tools/test.slop --root . --with-callers --transitive --compact
+./slop focus run_batch --file tools/test.slop --root . --with-callers --transitive --compact
 ./slop focus check_call --callers --transitive
 ```
 
 - By default, `--callers` searches the entry unit. For compiler queries the combined compiler sources form one unit.
 - `--all-files` includes direct callers in the program's reachable imports. It skips unrelated files on disk.
 - `--transitive` also searches across files and follows callers back through their callers, nearest first. Each function appears once, even if there is a cycle.
-- Names visible at the entry point take precedence. If multiple helpers share a private name, pass the exact root-relative name such as `std/process.slop.run_batch`.
+- Names visible at the entry point take precedence. If multiple helpers share a private name, pass the exact name Focus prints, such as `std/process.slop.run_batch`. A path starting with `std/` belongs to the selected library, and Focus adds `./` to a project path like `./std/same.slop` to keep the two files distinct.
 - `--with-callers` includes the selected definitions with their source locations. Add `--compact` to trim definitions down to signatures in cross-file mode.
 - `--json` includes a qualified `symbol`, `callers` and `sites`. Each site records a caller, callee, file, byte range, line, column and depth. Depth 1 is a reference to the requested symbol. A caller can have several sites, including multiple paths to the same symbol.
 
@@ -111,7 +111,7 @@ The match is complete, but the program still prints only `42`, `offline` and `wa
 
 `--json` returns a version 1 view with the name, revision, file and byte ranges where available. Offsets start at zero, count UTF-8 bytes and exclude the end. Line numbers and byte columns start at one. `declaration`, `body` in a source view and `file_span` in diagnostics refer to the file. `--at`, `--range`, expression spans and `body` in an edit diagnostic are relative to the body. A missing final delimiter can point to its end, with the original compiler diagnostic preserved in `original`.
 
-Get the `revision` from a JSON view and pass it back with `--against` on any edit to reject a stale request. Only `--range` requires it. A revision covers the compiler binary, mode, target, name, source paths, full texts and resolved dependencies. Full and compact views of the same function share the key. The [Slop implementation](../compiler/host_digest.slop) uses [BLAKE2s](https://www.rfc-editor.org/rfc/rfc7693.html) for change detection. These keys provide no authentication.
+Get the `revision` from a JSON view and pass it back with `--against` on any edit to reject a stale request. Only `--range` requires it. A revision covers the compiler binary, mode, target, name, source paths, full texts and resolved dependencies. Switching to a different standard library directory invalidates an edit even if the selected files have identical contents. Full and compact views of the same function share the key. The [Slop implementation](../compiler/host_digest.slop) uses [BLAKE2s](https://www.rfc-editor.org/rfc/rfc7693.html) for change detection. These keys provide no authentication.
 
 ## Testing and compatibility
 

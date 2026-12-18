@@ -30,7 +30,8 @@ class PythonCompilerTests(ProgramChecks, unittest.TestCase):
         from benchmarks.python.slopc import INTERNAL, STANDARD
         from bootstrap.sources import BUILTINS, COMPILER, CURSOR, NATIVE_ONLY
 
-        for actual, expected in ((STANDARD, {k: v for k, v in BUILTINS.items() if k not in NATIVE_ONLY}), (INTERNAL, COMPILER | CURSOR)):
+        self.assertTrue(BUILTINS.keys().isdisjoint(NATIVE_ONLY))
+        for actual, expected in ((STANDARD, BUILTINS), (INTERNAL, COMPILER | CURSOR)):
             self.assertEqual(actual, {name: (result, *args) for name, (args, result) in expected.items()})
 
     def test_historical_syntax_expansion(self):

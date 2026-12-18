@@ -235,6 +235,6 @@ class DurableTests(unittest.TestCase):
             result = translate(PROGRAM.replace("io,fs,alloc", row))
             self.assertEqual((result.returncode, result.stdout), (1, b""))
             self.assertIn(b"missing effect", result.stderr)
-        result = translate('fn main()->usize = file_replace_sync("job","")', "--target", "wasm32-wasi")
+        result = translate(PROGRAM, "--target", "wasm32-wasi")
         self.assertEqual((result.returncode, result.stdout), (1, b""))
         self.assertIn(b"unavailable on wasm32-wasi", result.stderr)

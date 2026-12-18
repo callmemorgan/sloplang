@@ -27,9 +27,11 @@ fn disk_dependencies(mut self:Compiler)->Unit = {
  focus_frame(dst,if compiler_mode() then "compiler" else "program")
  focus_frame(dst,number_text(usize_max()))
  focus_frame(dst,self.root_dir)
+ focus_frame(dst,self.std_dir)
  focus_frame(dst,number_text(module_count()))
  for file in 0..module_count() {
   let m=self.modules[file]
+  focus_frame(dst,if m.standard then "std" else "project")
   focus_frame(dst,m.path)
   if file>0 { focus_frame(dst,m.source) }
   for i in 0..arity(m.root.raw) {
@@ -37,6 +39,7 @@ fn disk_dependencies(mut self:Compiler)->Unit = {
    if is_kind(d,KUse) {
     import_path(d,path)
     focus_frame(dst,original(d))
+    focus_frame(dst,if standard_import(d) then "std" else "project")
     focus_frame(dst,buf_bytes(path))
     focus_frame(dst,self.modules[use_target(d)].path)
    }
@@ -53,13 +56,17 @@ fn disk_files(in self:Compiler,data:Bytes)->Bool = {
  let pos=words(1)
  let mut same=disk_field(data,pos)=="program" && disk_field(data,pos)==number_text(usize_max()) &&
    disk_field(data,pos)==self.root_dir
+ let std=disk_field(data,pos)
+ same=same && (if std=="" then self.std_dir=="" else std==standard_directory())
  let count=disk_offset(disk_field(data,pos))
  same=same && count>0 && count<=data.len
  let mut file=0
  while same && file<count decreases count-file {
+  let domain=disk_field(data,pos)
+  let dir=if domain=="std" then std else self.root_dir
   let path=disk_field(data,pos)
-  if file==0 then { same=path==self.modules[0].path }
-  else if under_root(self.root_dir,path) then {
+  if file==0 then { same=domain=="project" && path==self.modules[0].path }
+  else if (domain=="std" || domain=="project") && dir!="" && under_root(dir,path) then {
    let read=checked_read(path,false)
    same=read.fault==0 && read.data==disk_field(data,pos)
   } else { same=false }
@@ -67,9 +74,11 @@ fn disk_files(in self:Compiler,data:Bytes)->Bool = {
   while same && more decreases data.len+1-word_get(pos,0) {
    more=disk_field(data,pos)!=""
    if more {
+    let kind=disk_field(data,pos)
+    let base=if kind=="std" then std else self.root_dir
     let lookup=disk_field(data,pos)
     let target=disk_field(data,pos)
-    same=under_root(self.root_dir,lookup) && under_root(self.root_dir,target) &&
+    same=(kind=="std" || kind=="project") && base!="" && under_root(base,lookup) && under_root(base,target) &&
          real_path(lookup)==target
    }
   }

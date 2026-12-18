@@ -4,6 +4,8 @@
 
 Everything below is a proposal with no target release date. See the [changelog](../CHANGELOG.md) for released work and changes on `main`, or the [language card](card.md#native-compiler) for syntax that works today.
 
+For a bigger design choice, compare [seven possible futures for Slop](futures.md). Each path applies the same change to a log report and asks what Slop should make easiest for a model.
+
 ## Next up
 
 ### Reuse work across imported files
