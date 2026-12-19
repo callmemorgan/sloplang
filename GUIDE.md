@@ -123,7 +123,12 @@ fn show(reply:Reply)->Unit = match reply {
 
 Run `./slop run examples/reply.slop` to see `42`, `offline` and `waiting`. Remove the `Pending` arm and the compiler rejects the incomplete match. The [type checker](compiler/sums.slop) also prevents using `n` outside the `Ok` arm.
 
-The [Focus exercise](tools/focus.md#add-a-reply-case) walks through a change to this type.
+Preview a fourth reply and the call that exercises it. The [Focus exercise](tools/focus.md#add-a-reply-case) also shows how to choose different arms when several files match on the same type.
+
+```sh
+./slop focus Reply --file examples/reply.slop --add-case Cancelled \
+  --arm 'print_line("cancelled")' --append-main 'show(Cancelled)'
+```
 
 The [compiler itself](compiler/check.slop) uses this same feature. It defines `type CallForm = FullArgs | InsertSelf | BadArity` to distinguish calls that have all their arguments, might need an implicit `self`, or have the wrong argument count. After checking the signatures, types and access modes, it marks the call so the C generator follows that decision.
 

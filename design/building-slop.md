@@ -68,7 +68,7 @@ These are `o200k_base` input tokens, excluding instructions and replies. The pre
 
 `./slop focus show --file examples/reply.slop --callers` lists direct callers in source order. It uses the syntax tree, including calls with implicit `self` and unshadowed constructors. A pattern that takes a value apart is not a constructor call. Use `--with-callers` to show the target and callers together with shared dependencies once.
 
-In the original experiment, the grouped view cost 91 tokens on both default encodings, including runtime signatures. That saves space over the two separate requests (113 tokens), while the original file remains the smallest view (78 tokens). These counts exclude instructions, replies and revision metadata. A separate interface edit to change a type and its users together remains future work.
+In the original experiment, the grouped view cost 91 tokens on both default encodings, including runtime signatures. That saves space over the two separate requests (113 tokens), while the original file remains the smallest view (78 tokens). These counts exclude instructions, replies and revision metadata. The newer [case preview](../tools/focus.md#add-a-reply-case) can check all three changes together. It was outside the original measurement.
 
 ## 3. Let the compiler use its own unions
 
@@ -123,6 +123,8 @@ The second command shows [an ordinary program](../examples/first_line.slop) usin
 ## 6. Run Focus in Slop
 
 `./slop focus count --file examples/overlap.slop --at 47` reports the type of `starts_with(i,pattern)` and the implicit `self` supplied by the checker. `./slop focus Reply --file examples/reply.slop --matches` lists resolved match sites, including those in dependencies. Each missing arm on the selected union is reported, and any omission fails the query. Other errors can stop the search early.
+
+For `--add-case`, the [preview tests](../tools/test_focus_case.py) apply the edits to a separate tree. The proposed C must match a clean compile there. The fixtures cover two importers, a private type with the same name, a nested match, several generic instances at one site and a dependency that changes while Focus is reading an arm.
 
 Run `make check-focus` to compare five views of each compiler function and each app entry function with [Python Focus](../tools/focus.py). The [comparison](../tools/check_focus.py) checks the generated C after an inert body change and the first diagnostic after an invalid edit against fresh compiles. Neither case runs edited code. See the [guide](../tools/focus.md) for revisions and the limits of the checks.
 

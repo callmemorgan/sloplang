@@ -12,6 +12,7 @@ fn usage()->Unit = {
   err_bytes("             [--compact] [--callers | --with-callers] [--checked] [--at BYTE]\n")
   err_bytes("             [--all-files] [--transitive] (caller queries)\n")
   err_bytes("             [--matches] (list match sites for a tagged union)\n")
+  err_bytes("             [--add-case VARIANT [--bind NAME] [--arm EXPR] [--arm-at SITE EXPR] [--append-main CALL]]\n")
   err_bytes("             [--body EXPR | --replace OLD NEW | --patch | --range START END TEXT]\n")
   err_bytes("             [--against REVISION] [--emit-c]\n")
   err_bytes("             [--import 'module.{name}'] [--preview] (file edits)\n")
@@ -47,6 +48,11 @@ fn read_options()->Settings = {
  let mut compact=false
  let mut checked=false
  let mut matches=false
+ let mut variant=""
+ let mut binding=""
+ let mut arm=""
+ let mut overrides=false
+ let mut call=""
  let mut across=false
  let mut transitive=false
  let mut point=""
@@ -75,6 +81,24 @@ fn read_options()->Settings = {
   else if !across && opt=="--all-files" then { across=true }
   else if !transitive && opt=="--transitive" then { transitive=true }
   else if !matches && opt=="--matches" then { matches=true }
+  else if variant=="" && opt=="--add-case" then {
+   variant=option_value(i)
+   i=i+1
+  } else if binding=="" && opt=="--bind" then {
+   binding=option_value(i)
+   i=i+1
+  } else if arm=="" && opt=="--arm" then {
+   arm=option_value(i)
+   i=i+1
+  } else if opt=="--arm-at" then {
+   let site=option_value(i)
+   let value=option_value(i+1)
+   overrides=true
+   i=i+2
+  } else if call=="" && opt=="--append-main" then {
+   call=option_value(i)
+   i=i+1
+  }
   else if !emit && opt=="--emit-c" then { emit=true }
   else if !preview && opt=="--preview" then { preview=true }
   else if !proof && opt=="--proof-input" then { proof=true }
@@ -128,7 +152,12 @@ fn read_options()->Settings = {
   checked=true
  }
  if matches && (name=="" || edit!=NoEdit || checked || callers || group || compact) { usage() }
- if edit==NoEdit then {
+ if variant!="" then {
+  if name=="" || file=="" || edit!=NoEdit || overlay || target!="" || compact || checked ||
+     group || callers || proof || added!="" || (preview && emit) { usage() }
+  matches=true
+ } else if arm!="" || binding!="" || call!="" || overrides then usage()
+ else if edit==NoEdit then {
   if emit || (against!="" && !proof) { usage() }
  } else {
   if name=="" || callers || group || compact || checked { usage() }
@@ -145,7 +174,8 @@ fn read_options()->Settings = {
  let compiler=mode=="--compiler"
  let core_file=project!="" && file!="" && real_path(file)!="" &&
    real_path(file)==real_path(join_bytes(project,"/std/core.slop"))
- if added!="" || preview || proof {
+ if variant!="" && core_file { usage() }
+ if added!="" || (preview && variant=="") || proof {
   if name=="" || file=="" || core_file || target!="" || overlay || callers || group || matches || point!="" { usage() }
   if preview && (edit==NoEdit || emit) { usage() }
   // This is a one-way export for the optional verifier. Never compile or
@@ -163,8 +193,11 @@ fn read_options()->Settings = {
  if session && (target!="" || index || !(compiler || overlay)) { usage() }
  if stats && directory=="" { usage() }
  if directory!="" && (session || index || name!="" || target=="wasm32-wasi" || (!compiler && file=="")) { usage() }
+ let cases=CaseOptions(variant,binding,arm,overrides,call)
+ let query=FocusOptions(name,project,callers,group,compact,checked,matches,across || transitive,transitive,
+  point,edit,against,emit,added,preview,proof,cases)
  Settings(compiler,mode=="--core" || core_file,target=="wasm32-wasi",index || checked || preview || proof || added!="",spans,tree,json || session,session,overlay,
-  file,root_dir,std_root,file!="",root_dir!="",directory,stats,FocusOptions(name,project,callers,group,compact,checked,matches,across || transitive,transitive,point,edit,against,emit,added,preview,proof))
+  file,root_dir,std_root,file!="",root_dir!="",directory,stats,query)
 }
 
 fn driver_number(dst:Buffer,prefix:Bytes,value:usize)->Unit = {

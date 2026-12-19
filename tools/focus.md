@@ -1,6 +1,6 @@
 # Native Focus
 
-Focus shows you a function with the definitions it uses, finds callers and checks proposed edits in memory. It never writes your files or runs the edited program.
+Focus shows a function with its dependencies, finds callers and checks proposed edits in memory. It can also preview a new union case across files. It never writes your files or runs the edited program.
 
 After [`make check`](../README.md#build-and-run), Focus runs inside the Slop compiler without Python or a C toolchain. Only the optional [`--prove` step](#prove-an-edit) calls Python and Z3. Pass `--file PATH` for a program or leave it off to inspect the compiler itself. Project imports start in the entry file's directory unless you pass `--root DIR`. Use [`--std-root DIR`](../bootstrap/README.md#standard-library-root) to select the same library as your build.
 
@@ -32,7 +32,7 @@ The first command runs through C generation. For each concrete function instance
 
 `--at BYTE` finds the innermost expression with a recorded type at a byte offset in the body. In [the overlap example](../examples/overlap.slop), the call `starts_with(i,pattern)` occupies bytes `[47,69)`. It returns `Bool`, and the compiler supplied `self`.
 
-`--matches` takes a visible tagged union name, including the built-in `Result`. It lists each resolved match on that type in the entry program and its imports. A generic function can contribute multiple instances at one source location. If you add `Cancelled` to `Reply`, this query points to `show` at line 3, column 30 and names the missing case.
+`--matches` lists every checked match on a tagged union, including the built-in `Result`. Focus prefers the name visible in the entry file. If two modules import the same type and the entry file does not, you can still ask for the public type by name. To choose between two public definitions, use a root-relative name such as `model.slop.Reply`. A generic function can contribute several instances at one source location. If you add `Cancelled` to `Reply`, this query points to `show` at line 3, column 30 and names the missing case.
 
 This diagnostic query collects missing arms for the selected type, exits with status 1 if any are missing and never emits C. Other errors may stop the search early. A clean result leaves runtime behavior for tests to cover.
 
@@ -52,7 +52,7 @@ Run `./slop focus run_batch --file tools/test.slop --root . --callers --all-file
 - `--with-callers` includes the selected definitions with their source locations. Add `--compact` to trim definitions down to signatures in cross-file mode.
 - `--json` includes a qualified `symbol`, `callers` and `sites`. Each site records a caller, callee, file, byte range, line, column and depth. Depth 1 is a reference to the requested symbol. A caller can have several sites, including multiple paths to the same symbol.
 
-Focus counts named callbacks and constructor uses, including references inside unused templates, and ignores match patterns. This is a source-level search. A reference can appear even if it never runs. Use `--checked` to validate the whole program through C generation. Edits stay limited to an entry function.
+Focus counts named callbacks and constructor uses, including references inside unused templates, and ignores match patterns. This is a source-level search. A reference can appear even if it never runs. Use `--checked` to validate the whole program through C generation. For an edit that spans imports, see [how to add a union case](#add-a-reply-case).
 
 ## Check a proposed edit
 
@@ -64,7 +64,7 @@ printf '%s\n' '["hits+1","1+hits"]' | ./slop focus count --file examples/overlap
 
 The first two commands check the same change. The third deliberately fails. Argument 2 needs `u8` and got `Bool` at body bytes `[15,19)`.
 
-Only functions declared in the entry unit can be edited. The compiler checks that the replacement stays inside that body. A normal edit rechecks the program through C generation. Adding an import requires a separate `--import` argument. The body itself cannot change a contract, add a declaration or introduce an import.
+A body edit targets a function declared in the entry unit. The compiler checks that the replacement stays inside that body. A normal edit rechecks the program through C generation. Adding an import requires a separate `--import` argument. The body itself cannot change a contract, add a declaration or introduce an import.
 
 - `--body EXPR` replaces the whole body. `--body -` reads an expression from stdin.
 - `--replace OLD NEW` requires exactly one occurrence of `OLD` in the body. `--patch` reads a JSON `[old,new]` pair from stdin.
@@ -165,46 +165,60 @@ With `--json`, look for `replay.status` equal to `not_reproduced`, `reproduced` 
 
 ## Add a reply case
 
-Suppose a worker can now be cancelled. Use a copy of [the reply example](../examples/reply.slop) so you can change the type and see what breaks. Use a fresh filename if you already have work in `build/reply.slop`.
+Suppose a worker can now be cancelled. Ask Focus what would break if you added `Cancelled` to [`Reply`](../examples/reply.slop).
 
 ```sh
-cp examples/reply.slop build/reply.slop
-./slop focus show --file build/reply.slop --with-callers
+./slop focus Reply --file examples/reply.slop --add-case Cancelled
 ```
 
-`show` handles each possible reply. Its caller, `main`, sends one of each. In your editor, change the first line of the copy.
-
-```slop
-type Reply = Ok(usize) | Failed(Bytes) | Pending | Cancelled
-```
-
-Ask the compiler which matches need another branch.
+Expect exit status 1. The match in `show` at line 3, column 30 needs an arm for `Cancelled`. Supply the expression for that arm and a call in `main` to exercise it.
 
 ```sh
-./slop focus Reply --file build/reply.slop --matches
+./slop focus Reply --file examples/reply.slop --add-case Cancelled \
+  --arm 'print_line("cancelled")' --append-main 'show(Cancelled)'
 ```
 
-Expect exit status 1. Focus points to `show` at line 3, column 30 and names the missing case, `Cancelled`. Replace the last arm of `show` with these two lines.
-
-```slop
-  Pending => print_line("waiting"),
-  Cancelled => print_line("cancelled")
-```
+You get the proposed source back. The original file still has three cases. To run this single-file preview, save it to a temporary directory yourself.
 
 ```sh
-./slop focus Reply --file build/reply.slop --matches
-./slop run build/reply.slop
+work=$(mktemp -d)
+./slop focus Reply --file examples/reply.slop --add-case Cancelled \
+  --arm 'print_line("cancelled")' --append-main 'show(Cancelled)' > "$work/reply.slop" &&
+  ./slop run "$work/reply.slop"
 ```
 
-The match is complete, but the program still prints only `42`, `offline` and `waiting`. Add `show(Cancelled)` after `show(Pending)` in `main` and run the program again. Now you should see a fourth line, `cancelled`. The [regression test](test_cli.py) checks both the missing arm and the new output.
+The copy prints `42`, `offline`, `waiting` and `cancelled` on separate lines. For a case that carries a value, give it a type and name the payload in the new arm.
+
+```sh
+./slop focus Reply --file examples/reply.slop --add-case 'Timeout(usize)' \
+  --bind ms --arm 'print_num(ms)' --append-main 'show(Timeout(35))'
+```
+
+### Choose different arms for different matches
+
+Use `--matches --json` before the edit. Each row has a `site` number. Two instances of the same generic match share one number because they share source code. In this example there is one site. The shell commands below use Slop's `jq` from `make apps` to read the revision.
+
+```sh
+revision=$(./slop focus Reply --file examples/reply.slop --matches --json | ./slop jq -r .revision)
+./slop focus Reply --file examples/reply.slop --add-case Cancelled \
+  --against "$revision" --arm-at 1 'print_line("cancelled")' --json
+```
+
+- `--arm EXPR` supplies a default for all checked matches on this type. Use `--arm -` to read it from stdin. Repeat `--arm-at SITE EXPR` for individual overrides. Each site can have one override, and `--arm-at` requires `--against`. Omit the default to find any sites you missed.
+- `--append-main CALL` adds one direct call to a `Unit` entry point. Focus wraps a single expression in a block when needed. Only a run can tell you whether the call actually reaches the new arm.
+- A case change starts with a working file-based program. Focus adds one variant to a project union. It leaves built-in `Result`, the standard library and unrelated types alone. Only reachable files and instantiated generic bodies contribute checked matches. Unused templates can still need changes when first instantiated.
+- Focus reparses the proposal, verifies the original import links and checks the whole program through C generation. A missing arm gives exit status 1 and a list of matches with the missing cases at each one. An independent error can stop checking sooner. No failed request prints a partial preview or C.
+- `--add-case` implies a preview. In a multi-file program, plain output labels each changed file. Use `--json` for exact `edits`. Apply them in reverse order per `file` using the original `start` and `end` offsets and replacement `text`. Match locations describe the proposed source, while `site` numbers stay tied to the original revision. A newly introduced match has no original number. Pass `--emit-c` to get just the checked C.
 
 ## Positions and revisions
 
 `--json` returns a version 1 view with the name, revision, file and byte ranges where available. Offsets start at zero, count UTF-8 bytes and exclude the end. Line numbers and byte columns start at one. `declaration`, `body` in a source view and `file_span` in diagnostics refer to the file. `--at`, `--range`, expression spans and `body` in an edit diagnostic are relative to the body. A missing final delimiter can point to its end, with the original compiler diagnostic preserved in `original`.
 
-Get the `revision` from a JSON view and pass it back with `--against` on any edit to reject a stale request. Only `--range` requires it. A revision covers the compiler binary, mode, target, name, source paths, full texts and resolved dependencies. Switching to a different standard library directory invalidates an edit even if the selected files have identical contents. Full and compact views of the same function share the key. The [Slop implementation](../compiler/host_digest.slop) uses [BLAKE2s](https://www.rfc-editor.org/rfc/rfc7693.html) for change detection. These keys provide no authentication.
+Get the `revision` from a JSON view and pass it back with `--against` on any edit to reject a stale request. Both `--range` and `--arm-at` require it. A preview leaves the files alone. Recheck the key before applying any edits outside Focus. A revision covers the compiler binary, mode, target, name, source paths, full texts and resolved dependencies. Switching to a different standard library directory invalidates an edit even if the selected files have identical contents. Full and compact views of the same function share the key. The [Slop implementation](../compiler/host_digest.slop) uses [BLAKE2s](https://www.rfc-editor.org/rfc/rfc7693.html) for change detection. These keys provide no authentication.
 
 ## Testing and compatibility
+
+The [case tests](test_focus_case.py) apply the returned ranges in a temporary tree and compare generated C with a clean build.
 
 Run `make check-focus` with the [development dependencies](../GUIDE.md#development-setup) to compare the native views with [Python Focus](focus.py) and check both accepted edits and rejections against fresh compiles. The [comparison](check_focus.py) also checks spans, effects and instance counts against the original files and a separate compiler index. The [native tests](test_native_focus.py) also exercise imports, scope, typed queries, stale revisions and Unicode edits with no tools on the child's `PATH`.
 

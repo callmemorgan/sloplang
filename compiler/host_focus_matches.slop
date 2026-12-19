@@ -1,5 +1,5 @@
-// Only the --matches query collects missing arms. It calls check_unit
-// directly, never enters the emitter and rejects any nonempty collection.
+// Match queries collect missing arms. A preview cannot enter the emitter
+// until both the original and proposed programs have complete matches.
 // Group by resolved declaration, so private names in other modules cannot
 // match by accident. Zero denotes the built-in Result family.
 type MissingArm = {site:NodeId,label:Bytes}
@@ -16,7 +16,7 @@ fn missing_case(mut self:Compiler,site decl:NodeId,index:ChildIndex)->Unit = {
  } else report(source_span(site),"missing_case","non-exhaustive match",name,"","",0)
 }
 
-fn focus_site(in self:Compiler,dst:Buffer,first:WordMap,fn_id site:NodeId)->Unit = {
+fn focus_site(in self:Compiler,dst:Buffer,first:WordMap,fn_id site:NodeId,number:usize)->Unit = {
  let span=source_span(site)
  let part=focus_location(span)
  let pos=line_column(node_source(span.file.raw),part.start,span.start)
@@ -26,6 +26,7 @@ fn focus_site(in self:Compiler,dst:Buffer,first:WordMap,fn_id site:NodeId)->Unit
  if json then {
   buf_append(dst,"{\"function\":")
   json_string(dst,name)
+  if number!=0 { driver_number(dst,",\"site\":",number) }
   json_detail(dst,"type",ty)
   json_detail(dst,"file",part.path)
   focus_range(dst,"file_span",part,span.start,span.end)
@@ -55,56 +56,105 @@ fn focus_site(in self:Compiler,dst:Buffer,first:WordMap,fn_id site:NodeId)->Unit
  buf_append(dst,if json then "]}" else "\n")
 }
 
-// Each match reports its omissions together, after its nested arms. Walk
-// only concrete, checked bodies. An unused template has no resolved sites.
-fn focus_sites(in self:Compiler,dst:Buffer)->Unit = {
- let first=word_map()
- for i in 0..self.omissions.len {
-  let site=self.omissions[i].site
-  if i==0 || self.omissions[i-1].site!=site { map_put(first,number_text(site.raw),i+1) }
- }
- let mut any_site=false
+// Several instantiations of a generic function can share one source site.
+// Keep one edit number per location, with a report for each checked type.
+fn match_key(in self:Compiler,n:usize)->Bytes =
+ focus_key(FileId(module_of(n)),number_text(source_start(n)))
+
+type CheckedMatch = {function:NodeId,site:NodeId}
+
+fn checked_matches(in self:Compiler,sites:WordMap)->Vec[CheckedMatch] = {
+ let mut rows=Vec[CheckedMatch]()
  let program=root()
  for i in 0..arity(program) {
   let d=child(program,i)
   if is_kind(d,KFunction) {
    for n in signature_end(d)+1..d {
     if is_kind(n,KMatch) && selected_sum(NodeId(sum_id(inferred_type(child(n,0))))) {
-     if any_site && self.config.json { buf_append(dst,",") }
-     focus_site(dst,first,NodeId(d),NodeId(n))
-     any_site=true
+     let key=match_key(n)
+     if self.case_edits.len==0 && !map_has(sites,key) { map_put(sites,key,map_len(sites)+1) }
+     rows.push(CheckedMatch(NodeId(d),NodeId(n)))
     }
    }
   }
  }
- if !any_site && !self.config.json { focus_line(dst,"No checked match sites.") }
+ move(rows)
+}
+
+// Each match reports its omissions together, after its nested arms.
+fn focus_sites(in self:Compiler,dst:Buffer,sites:WordMap)->Unit = {
+ let first=word_map()
+ for i in 0..self.omissions.len {
+  let site=self.omissions[i].site
+  if i==0 || self.omissions[i-1].site!=site { map_put(first,number_text(site.raw),i+1) }
+ }
+ let rows=checked_matches(sites)
+ for i in 0..rows.len {
+  if i!=0 && self.config.json { buf_append(dst,",") }
+  let row=rows[i]
+  focus_site(dst,first,row.function,row.site,map_get(sites,match_key(row.site.raw)))
+ }
+ if rows.len==0 && !self.config.json { focus_line(dst,"No checked match sites.") }
+}
+
+// A program can use two handlers without importing their common type
+// in main. Prefer the entry binding, then allow an exact public name.
+fn focus_union(in self:Compiler,index:FocusIndex,name:Bytes)->NodeId = {
+ let mut found=focus_type(index,FileId(0),name)
+ if found.raw==0 && name!="Result" {
+  for file in 1..module_count() {
+   let unit=module_root(file)
+   for i in 0..arity(unit) {
+    let d=NodeId(child(unit,i))
+    if is_kind(d.raw,KTags) && is_public(d.raw) && (focus_name(d)==name || graph_label(d)==name) {
+     if found.raw!=0 {
+      let both=join_bytes(graph_label(found),join_bytes(" or ",graph_label(d)))
+      focus_error("ambiguous_symbol",join_bytes("qualify the name, for example ",both))
+     }
+     found=d
+    }
+   }
+  }
+ }
+ found
 }
 
 fn focus_matches(mut self:Compiler,index:FocusIndex,revision:Bytes)->Unit = {
  let name=self.config.query.name
- let decl=focus_type(index,FileId(0),name)
+ let decl=focus_union(index,name)
  if !(decl.raw!=0 && is_kind(decl.raw,KTags)) && !(name=="Result" && !compiler_mode() && decl.raw==0) {
   focus_error("not_union","--matches expects a tagged union")
  }
  self.match_subject=decl
+ if self.config.query.cases.variant!="" { check_case_request(decl) }
  self.focus_unit_id=focus_unit(FileId(0))
  self.templates=collect_templates()
- check_unit()
+ if self.config.query.cases.variant!="" then preview_case(revision)
+ else {
+  check_unit()
+  match_report(revision,word_map())
+ }
+}
+
+fn match_report(mut self:Compiler,revision:Bytes,sites:WordMap)->Unit = {
  let bad=self.omissions.len>0
- let dst=buffer()
+ let mut dst=buffer()
+ if self.config.json || self.config.query.cases.variant!="" { focus_current(node_source(0)) }
  if self.config.json {
-  focus_current(node_source(0))
-  buf_append(dst,"{\"version\":1,\"name\":")
-  json_string(dst,name)
+  if bad then {
+   let missing=self.omissions[0]
+   let span=source_span(missing.site)
+   select_source(span.file.raw)
+   dst=begin_diagnostic("compile",span.start.raw,span.end.raw,"missing_case","non-exhaustive match")
+   json_detail(dst,"missing",missing.label)
+   buf_append(dst,",")
+  } else buf_append(dst,"{")
+  buf_append(dst,"\"version\":1,\"name\":")
+  json_string(dst,self.config.query.name)
   json_detail(dst,"revision",revision)
-  if bad {
-   json_detail(dst,"category","compile")
-   json_detail(dst,"code","missing_case")
-   json_detail(dst,"message","non-exhaustive match")
-  }
   buf_append(dst,",\"matches\":[")
  }
- focus_sites(dst)
+ focus_sites(dst,sites)
  if self.config.json { buf_append(dst,"]}\n") }
  if bad then {
   err_bytes(buf_take_bytes(dst))

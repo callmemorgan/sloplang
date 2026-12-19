@@ -14,7 +14,7 @@ type Binding = {name:Bytes,ty:Type,writable:Bool}
 type Symbol = {name:Bytes,types:Bool,decl:NodeId,previous:usize}
 type Signature = {result:Type,first:usize,count:usize,receiver:Bool,mask:usize,owner:Bytes}
 type Definition = {node:NodeId,start:OutputOffset,end:OutputOffset}
-type SourceFile = {path:Bytes,source:Bytes,root:NodeId,parent:FileId,next:usize,complete:Bool,bindings:usize,standard:Bool}
+type SourceFile = {path:Bytes,source:Bytes,disk:Bytes,root:NodeId,parent:FileId,next:usize,complete:Bool,bindings:usize,standard:Bool}
 type TypeUse = {decl:NodeId,first:usize,instance:NodeId}
 type Lookahead = {start:usize,kind:Bytes,end:usize,newline:Bool}
 type SourceRead = {data:Bytes,fault:usize}
@@ -24,7 +24,7 @@ type CompilerState = {
  nodes:Vec[SyntaxNode],children:Vec[NodeId],stack:Vec[NodeId],
  editing:Bool,change:Span,replacement_end:ByteOffset,edit_outer:ByteOffset,boundary_issue:Bytes,
  focus_unit_id:NodeId,parts:Vec[SourcePart],match_subject:NodeId,omissions:Vec[MissingArm],
- caller_edges:Vec[FocusEdge],
+ caller_edges:Vec[FocusEdge],case_edits:Vec[CaseEdit],
  disk_enabled:Bool,disk_hit:Bool,disk_matched:Bool,
  disk_prior:Bytes,disk_tail:Bytes,disk_inputs:Bytes,disk_header:Bytes,disk_output:Bytes,disk_keys:Vec[Bytes],
  disk_generated:Bytes,disk_needs:Vec[Bytes],

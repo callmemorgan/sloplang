@@ -13,6 +13,8 @@ print_help() {
         '                       [--callers | --with-callers] [--checked] [--at BYTE]' \
         '                       [--all-files] [--transitive] (caller queries)' \
         '       slop focus UNION --matches [--file FILE [--root DIR] [--std-root DIR]] [--json]' \
+        '       slop focus UNION --file FILE --add-case VARIANT [--bind NAME] [--arm EXPR] [--append-main CALL]' \
+        '                        [--against REVISION --arm-at SITE EXPR] [--preview | --emit-c] [--json]' \
         '       slop focus NAME [--file FILE [--root DIR] [--std-root DIR]] [--json] [--against REVISION]' \
         '                       [--body EXPR | --replace OLD NEW | --patch | --range START END TEXT]' \
         "                       [--import 'module.{name}'] [--preview | --emit-c] [--prove]" \
@@ -25,6 +27,7 @@ print_help() {
         'Pass --body - or --patch to read an expression or a JSON [old,new] pair from stdin.' \
         'Use --json to get a revision. A byte range requires --against.' \
         'For a file edit, --preview prints the proposed source or --json edits.' \
+        'Use --matches --json for site numbers. --add-case previews a new case across files.' \
         'Use --prove with a contracted file for optional checks with Python and Z3.' \
         'Proofs do not emit C. Repeat --import when using its revision with --against.' \
         'Check validates a program without linking or running it.' \
@@ -57,8 +60,8 @@ case ${1-} in
         for opt do
             if [ "$skip" -gt 0 ]; then skip=$((skip - 1)); continue; fi
             case $opt in
-                --body) skip=1 ;;
-                --replace) skip=2 ;;
+                --body|--arm|--bind|--add-case|--append-main) skip=1 ;;
+                --replace|--arm-at) skip=2 ;;
                 --range) skip=3 ;;
                 --prove)
                     python=${PYTHON:-"$root/.venv/bin/python"}

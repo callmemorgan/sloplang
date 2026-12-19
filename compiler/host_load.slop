@@ -67,7 +67,9 @@ fn read_module(mut self:Compiler,path:Bytes,site:usize,standard:Bool)->Unit = {
  let prefix=if file==0 then self.config.query.add_import else ""
  let src=if prefix!="" then join_bytes(prefix,read.data)
   else if !overlay then read.data else if self.config.session then self.source else input_bytes()
- self.modules.push(SourceFile(path,src,NodeId(0),self.current_file,0,false,0,standard))
+ // Keep the immutable input for the final revision check, including
+ // when a preview replaces several module sources in memory.
+ self.modules.push(SourceFile(path,src,read.data,NodeId(0),self.current_file,0,false,0,standard))
  self.current_file=FileId(file)
  if file==0 && self.disk_enabled && self.disk_prior!="" { disk_start(true) }
  if !self.disk_hit {

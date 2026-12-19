@@ -76,8 +76,7 @@ fn focus_current(mut self:Compiler,entry:Bytes)->Unit = {
   let name=buffer()
   for i in 0..module_count() {
    let file=self.modules[i]
-   if i!=0 then focus_check_file(file.path,file.source)
-   else if !self.config.overlay { focus_check_file(file.path,entry[self.config.query.add_import.len..entry.len]) }
+   if i!=0 || !self.config.overlay { focus_check_file(file.path,file.disk) }
    for j in 0..arity(file.root.raw) {
     let d=child(file.root.raw,j)
     if is_kind(d,KUse) {

@@ -1,20 +1,12 @@
 # Sloplang roadmap
 
-**Next, we want Focus to help you change a type and all the code that uses it in one preview.** We also want the compiler to explain a blocked write by showing the borrow that prevents it.
+**Next, we want the compiler to explain a blocked write by showing the borrow that prevents it.**
 
 These are proposals with no target release date. Each milestone keeps its ID when priorities change. For completed work, see the [changelog](../CHANGELOG.md). The [language card](card.md#native-compiler) covers syntax you can use today.
 
 For a bigger design choice, compare [seven possible futures for Slop](futures.md). Each path applies the same change to a log report and asks what Slop should make easiest for a model.
 
 ## Next up
-
-### M3. Preview a type change and its matches together
-
-Suppose a worker needs to reply with `Cancelled`. Try [adding that case to the worker example](../tools/focus.md#add-a-reply-case). Every function that handles a reply needs to decide what to do with the new case.
-
-**First test.** Ask Focus to preview the change to `Reply`, update every affected `match` and add a call that exercises the new case. Leave one arm out and the preview should point to the incomplete match. Edit any source file after preparing the preview and Focus should reject the stale revision.
-
-**How to judge it.** Apply the preview to a temporary copy. Check that a clean build agrees, unrelated names and comments stay intact, and the example prints `cancelled` along with its original output. Repeat with a type imported by two files.
 
 ### M4. Show why a borrow blocks a write
 

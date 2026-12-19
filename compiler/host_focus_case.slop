@@ -1,0 +1,332 @@
+// A case preview has one original graph. All edits use byte offsets in
+// that graph. "added" is the exact syntax node the parser must see.
+type CasePlan = {changes:WordMap,before:WordMap,after:WordMap}
+type CaseEdit = {span:Span,text:Bytes,added:Bytes,site:usize}
+
+// Registration is complete before Focus runs. The checker appends user
+// signatures and parameter slots. Save the builtin name index separately
+// so the second pass can start at exactly the same table boundaries.
+type CaseBuiltins = {names:WordMap,signatures:usize,parameters:usize}
+
+fn case_builtins(in self:Compiler)->CaseBuiltins = {
+ let names=word_map()
+ for i in 0..map_len(self.signature_ids) {
+  let key=map_key(self.signature_ids,i)
+  map_put(names,key,map_get(self.signature_ids,key))
+ }
+ CaseBuiltins(names,self.signatures.len,self.parameters.len)
+}
+
+fn check_case_request(in self:Compiler,decl:NodeId)->Unit = {
+ let q=self.config.query
+ if decl.raw==0 || self.modules[module_of(decl.raw)].standard {
+  focus_error("not_editable","--add-case needs a tagged union in the project")
+ }
+ let tag=q.cases.variant
+ let token=scan_one(tag,0,false)
+ let payload=token.end!=tag.len
+ if token.kind!="Name" || (payload && (tag[token.end]!=40 || tag[tag.len-1]!=41)) {
+  focus_error("invalid_case","--add-case expects one variant such as Cancelled or Timeout(usize)")
+ }
+ let binding=q.cases.binding
+ if binding!="" then {
+  let name=scan_one(binding,0,false)
+  if !payload || name.kind!="Name" || name.end!=binding.len {
+   focus_error("invalid_case","--bind needs one name and a case with a payload")
+  }
+ } else if payload && (q.cases.arm!="" || q.cases.overrides) {
+  focus_error("invalid_case","give the payload a name with --bind")
+ }
+ if q.cases.overrides && q.against=="" {
+  focus_error("revision_required","--arm-at requires --against with the --matches revision")
+ }
+}
+
+fn case_trim(s:Bytes)->Bytes = {
+ let start=skip_any(s,0," \t\r\n")
+ let mut end=s.len
+ while end>start && contains(" \t\r\n",s[end-1]) decreases end { end=end-1 }
+ s[start..end]
+}
+
+fn case_indent(src:Bytes,at:usize)->Bytes = {
+ let mut start=at
+ while start>0 && contains(" \t",src[start-1]) decreases start { start=start-1 }
+ if start==0 || contains("\r\n",src[start-1]) then src[start..at] else "  "
+}
+
+fn case_newline(src:Bytes,at:usize)->Bytes =
+ if starts_with(src,at,"\r\n") then "\r\n" else if starts_with(src,at,"\r") then "\r" else "\n"
+
+fn case_change(mut self:Compiler,changes:WordMap,parent start end:usize,text added:Bytes,site:usize)->Unit = {
+ let span=Span(FileId(module_of(parent)),ByteOffset(start),ByteOffset(end))
+ if self.modules[span.file.raw].standard {
+  focus_error("not_editable","case previews cannot edit the standard library")
+ }
+ self.case_edits.push(CaseEdit(span,text,added,site))
+ map_put(changes,number_text(parent),self.case_edits.len)
+}
+
+// Keep any end-of-line comment with its old arm. The new arm goes before
+// the first line break, using the same indentation and line ending.
+fn case_arm(mut self:Compiler,changes:WordMap,id site:usize,value:Bytes)->Unit = {
+ let src=node_source(module_of(id))
+ let last=child(id,arity(id)-1)
+ let start=source_end(last)
+ let close=source_end(id)-1
+ let gap=src[start..close]
+ let line=find_any(gap,0,"\r\n")
+ let q=self.config.query.cases
+ let tag=q.variant
+ let label=if q.binding=="" then tag else join_bytes(tag[0..scan_one(tag,0,false).end],join_bytes("(",join_bytes(q.binding,")")))
+ let added=join_bytes(label,join_bytes(" => ",case_trim(value)))
+ let dst=buffer()
+ buf_append(dst,",")
+ let mut end=start
+ if line==gap.len then buf_append(dst," ")
+ else {
+  end=start+line
+  buf_append(dst,gap[0..line])
+  buf_append(dst,case_newline(gap,line))
+  buf_append(dst,case_indent(src,source_start(last)))
+ }
+ buf_append(dst,added)
+ case_change(changes,id,start,end,buf_take_bytes(dst),added,site)
+}
+
+fn case_main_block(mut self:Compiler,changes:WordMap,d:usize,call:Bytes)->Unit = {
+ let body=child(d,arity(d)-1)
+ let src=node_source(0)
+ let close=source_end(body)-1
+ let mut pos=close
+ while pos>0 && contains(" \t",src[pos-1]) decreases pos { pos=pos-1 }
+ let multiline=pos>0 && contains("\r\n",src[pos-1])
+ let line=if multiline then pos-1 else find_any(src,0,"\r\n")
+ let eol=case_newline(src,if multiline && line>0 && starts_with(src,line-1,"\r\n") then line-1 else line)
+ let indent=if arity(body)>0 then case_indent(src,source_start(child(body,0))) else "  "
+ let dst=buffer()
+ if !multiline { buf_append(dst,eol) }
+ buf_append(dst,indent)
+ buf_append(dst,call)
+ buf_append(dst,eol)
+ case_change(changes,body,pos,if multiline then pos else close,buf_take_bytes(dst),call,0)
+}
+
+// A single-expression main needs a block around the original expression
+// and the call. Keep the two braces separate from any edits inside it.
+fn wrap_main(mut self:Compiler,changes:WordMap,d:usize,call:Bytes,opening:Bool)->Unit = {
+ let src=node_source(0)
+ let eol=case_newline(src,find_any(src,0,"\r\n"))
+ let indent=join_bytes(eol,"  ")
+ if opening then {
+  let start=focus_body(NodeId(d)).start
+  self.case_edits.push(CaseEdit(Span(FileId(0),start,start),join_bytes("{",indent),"",0))
+ } else {
+  let last=source_end(d)
+  let tail=skip_any(src,last," \t")
+  let pos=if starts_with(src,tail,"//") then find_any(src,tail,"\r\n") else last
+  let text=join_bytes(indent,join_bytes(call,join_bytes(eol,"}")))
+  case_change(changes,d,pos,pos,text,call,0)
+ }
+}
+
+// A checked generic match may appear many times. Traverse the original
+// syntax in postorder so each closing brace gets at most one edit, with
+// nested matches before their parents and files in discovery order.
+fn plan_case(mut self:Compiler,plan:CasePlan,shared:Bytes)->Unit = {
+ let q=self.config.query.cases
+ let changes=plan.changes
+ let sites=plan.before
+ let rows=checked_matches(sites)
+ // Every value accepted in this mode passed option_value, so a literal
+ // --arm-at can only be an option. Keep mutable handles out of Settings.
+ let overrides=word_map()
+ for i in 0..argc() {
+  if arg(i)=="--arm-at" {
+   let key=arg(i+1)
+   let site=focus_offset(key).raw
+   if site==0 || site>map_len(sites) || key!=number_text(site) {
+    focus_error("unknown_site","expected a site number from --matches --json")
+   }
+   if map_has(overrides,key) { focus_error("duplicate_site","supply one expression per site") }
+   map_put(overrides,key,i+2)
+  }
+ }
+ for file in 0..module_count() {
+  let unit=module_root(file)
+  for i in 0..arity(unit) {
+   let d=child(unit,i)
+   if d==self.match_subject.raw then {
+    let pos=source_end(d)
+    case_change(changes,d,pos,pos,join_bytes(" | ",q.variant),q.variant,0)
+   } else if is_kind(d,KFunction) {
+    let append=file==0 && q.call!="" && original(child(d,0))=="main"
+    let wrap=append && !is_kind(child(d,arity(d)-1),KBlock)
+    if append && return_type("main")!=TUnit {
+     focus_error("invalid_main","--append-main expects main to return Unit")
+    }
+    if wrap { wrap_main(changes,d,"",true) }
+    for n in signature_end(d)+1..d {
+     if is_kind(n,KMatch) {
+      let site=map_get(sites,match_key(n))
+      if site!=0 {
+       let index=map_get(overrides,number_text(site))
+       let value=if index==0 then shared else arg(index)
+       if value!="" { case_arm(changes,n,site,value) }
+      }
+     }
+    }
+    if wrap then wrap_main(changes,d,case_trim(q.call),false)
+    else if append { case_main_block(changes,d,case_trim(q.call)) }
+   }
+  }
+ }
+}
+
+// No new import is followed. Each insertion must be exactly one child
+// of the intended declaration, match or main block. The source outside
+// those edits is copied verbatim, including all grouping and comments.
+fn isolate_case(mut self:Compiler,plan:CasePlan,before after:usize)->Unit = {
+ let k=node_kind(before)
+ let editable=k==KTags || k==KMatch || k==KBlock || k==KFunction
+ let extra=if editable then map_get(plan.changes,number_text(before)) else 0
+ let count=arity(before)
+ let wrapped=extra!=0 && k==KFunction
+ if node_kind(after)!=k || is_public(before)!=is_public(after) ||
+    arity(after)!=count+(if extra!=0 && !wrapped then 1 else 0) {
+  focus_error("escaped_case","an edit changed syntax outside the requested case or call")
+ }
+ if extra!=0 {
+  let parent=if wrapped then child(after,count-1) else after
+  if wrapped && (!is_kind(parent,KBlock) || arity(parent)!=2) {
+   focus_error("escaped_case","expected one extra call in main")
+  }
+  let added=child(parent,arity(parent)-1)
+  let expected=if k==KTags then KVariant else if k==KMatch then KArm else KCall
+  if node_kind(added)!=expected || original(added)!=self.case_edits[extra-1].added {
+   focus_error("escaped_case","expected one case, one arm expression or one main call")
+  }
+  if k==KTags { self.match_subject=NodeId(after) }
+ }
+ // Keep the original revision's site numbers. Newly introduced matches
+ // have no address in that revision and must not take an existing number.
+ if k==KMatch {
+  let site=map_get(plan.before,match_key(before))
+  if site!=0 { map_put(plan.after,match_key(after),site) }
+ }
+ if k==KUse { self.nodes[after].link=self.nodes[before].link }
+ for i in 0..count {
+  let item=child(after,i)
+  isolate_case(plan,child(before,i),if wrapped && i+1==count then child(item,0) else item)
+ }
+}
+
+// Reparse even unchanged sources. A new constructor can affect name
+// resolution, inference, specialization and effects in any importer.
+// The first pass never emitted C or entered a cache or edit session.
+fn reparse_case(mut self:Compiler,plan:CasePlan,base:CaseBuiltins)->Unit = {
+ let mut next=0
+ for i in 0..module_count() {
+  let file=self.modules[i]
+  let src=file.disk
+  let first=next
+  let dst=buffer()
+  let mut pos=0
+  while next<self.case_edits.len && self.case_edits[next].span.file.raw==i decreases self.case_edits.len-next {
+   let edit=self.case_edits[next]
+   let start=edit.span.start.raw
+   ensure(pos<=start && start<=edit.span.end.raw && edit.span.end.raw<=src.len,"overlapping case edits")
+   buf_append(dst,src[pos..start])
+   buf_append(dst,edit.text)
+   pos=edit.span.end.raw
+   next=next+1
+  }
+  if next>first {
+   buf_append(dst,src[pos..src.len])
+   self.modules[i].source=buf_take_bytes(dst)
+  }
+  self.current_file=FileId(i)
+  parse_source(node_source(i))
+  isolate_case(plan,file.root.raw,root())
+  self.modules[i].root=NodeId(root())
+  self.modules[i].bindings=0
+ }
+ ensure(next==self.case_edits.len,"unused case edits")
+ collect_declarations()
+ self.focus_unit_id=focus_unit(FileId(0))
+ self.indexed=false
+ self.symbols.clear()
+ self.signature_ids=base.names
+ while self.signatures.len>base.signatures decreases self.signatures.len { let removed=self.signatures.pop() }
+ while self.parameters.len>base.parameters decreases self.parameters.len { let removed=self.parameters.pop() }
+ self.uses.clear()
+ self.arguments.clear()
+ self.instances.clear()
+ self.copied_pattern=NodeId(0)
+ self.cloned_nodes=0
+ self.root_capacity=0
+ self.templates=collect_templates()
+ check_unit()
+}
+
+fn case_output(mut self:Compiler,revision:Bytes,sites:WordMap)->Unit = {
+ let q=self.config.query
+ let dst=buffer()
+ if self.config.json then {
+  buf_append(dst,"{\"version\":1,\"checked\":")
+  json_string(dst,q.name)
+  json_detail(dst,"revision",revision)
+  json_detail(dst,"case",q.cases.variant)
+  buf_append(dst,",\"edits\":[")
+  for i in 0..self.case_edits.len {
+   let edit=self.case_edits[i]
+   if i!=0 { buf_append(dst,",") }
+   buf_append(dst,"{\"file\":")
+   json_string(dst,self.modules[edit.span.file.raw].path)
+   driver_number(dst,",\"start\":",edit.span.start.raw)
+   driver_number(dst,",\"end\":",edit.span.end.raw)
+   if edit.site!=0 { driver_number(dst,",\"site\":",edit.site) }
+   buf_append(dst,",\"text\":")
+   json_string(dst,edit.text)
+   buf_append(dst,"}")
+  }
+  buf_append(dst,"],\"matches\":[")
+  focus_sites(dst,sites)
+  buf_append(dst,"]}\n")
+ } else {
+  // A single changed entry can be piped straight into a temporary file.
+  for i in 0..module_count() {
+   let file=self.modules[i]
+   if file.source!=file.disk {
+    if module_count()>1 {
+     buf_append(dst,"// ")
+     focus_line(dst,module_label(FileId(i)))
+    }
+    buf_append(dst,file.source)
+    if module_count()>1 { buf_append(dst,"\n") }
+   }
+  }
+ }
+ focus_current(node_source(0))
+ buf_write(dst)
+}
+
+fn preview_case(mut self:Compiler,revision:Bytes)->Unit = {
+ let base=case_builtins()
+ check_unit()
+ if self.omissions.len>0 { match_report(revision,word_map()) }
+ let q=self.config.query
+ let shared=if q.cases.arm=="-" then input_bytes() else q.cases.arm
+ focus_current(node_source(0))
+ let plan=CasePlan(word_map(),word_map(),word_map())
+ plan_case(plan,shared)
+ reparse_case(plan,base)
+ if self.omissions.len>0 then match_report(revision,plan.after)
+ else {
+  emit_program()
+  if q.emit then {
+   focus_current(node_source(0))
+   buf_write(self.output)
+  } else case_output(revision,plan.after)
+ }
+}
