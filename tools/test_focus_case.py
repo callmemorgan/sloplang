@@ -337,6 +337,37 @@ fn main()->Unit !{} = dispatch(Ready)
         self.assertEqual(error["code"], "private_native")
         self.assertEqual(error["callee"], "proc_capture")
 
+    def test_blocked_write_in_a_proposed_arm_uses_all_three_candidate_spans(self):
+        model = self.root / "model.slop"
+        model.write_bytes(b"pub type Reply=Idle | Busy\n")
+        handler = self.root / "handler.slop"
+        handler.write_bytes(b"""use model.{Reply}
+type Pair={left:Vec[usize],right:Vec[usize]}
+pub fn handle(reply:Reply)->Unit = {
+  let mut p=Pair(Vec[usize](),Vec[usize]())
+  {
+    let items=p.left.view()
+    match reply { Idle | Busy => print_num(items.len) }
+  }
+}
+""")
+        self.entry.write_bytes(b"use model.{Reply}\nuse handler.{handle}\nfn main()->Unit=handle(Idle)")
+        before = self.sources()
+        key = self.query("--matches")["revision"]
+        args = *ADD, "--against", key, "--append-main", "handle(Cancelled)", "--arm"
+        error = self.query(*args, "p.left.push(7)", status=1)
+        self.assertEqual((error["code"], error["view"], error["owner"]), ("live_view", "items", "p.left"))
+        self.assertNotIn("edits", error)
+        proposed = before[handler].replace(b"items.len) }", b"items.len), Cancelled => p.left.push(7) }")
+        for item, text in zip((error, *error["related"]), (b"p.left.push(7)", b"let items=p.left.view()", b"}"),
+                              strict=True):
+            self.assertEqual(item["file"], str(handler))
+            self.assertEqual(proposed[slice(*item["file_span"])], text)
+        self.assertEqual([item["line"] for item in (error, *error["related"])], [7, 6, 8])
+        self.assertEqual(self.sources(), before)
+        ok = *args, "p.right.push(7)"
+        self.compare(self.query(*ok), *ok, output=b"0\n")
+
     def test_unused_union_and_an_integer_entry_do_not_require_an_exercise(self):
         self.entry.write_text("type Reply=A | B\nfn main()->usize=0")
         result = self.query(*ADD)

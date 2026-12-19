@@ -94,3 +94,8 @@ fn claim_case(in self:Compiler,cases:MatchCases,name:Bytes)->usize = {
 // and type identity also includes every byte of the optional payload.
 fn same_kind(a b:NodeKind)->Bool = kind_name(a)==kind_name(b)
 fn same_type(a b:Type)->Bool = same_form(a,b) && type_key(a)==type_key(b)
+
+// The historical host only knows single-span diagnostics.
+fn live_view_issue(mut self:Compiler,here:Span,loan:usize,origin:ViewOrigin,moving:Bool)->Unit =
+ report(here,"live_view",if moving then "cannot move an owner with a live view"
+  else "cannot mutate an owner with a live view","",place_root(loan),"",0)

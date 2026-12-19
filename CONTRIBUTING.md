@@ -27,7 +27,7 @@ For broader checks, install the [development dependencies](GUIDE.md#development-
 
 - `make test` runs the compiler, lab, benchmark and tooling tests.
 - `make check-focus` compares [native Focus](tools/focus.md) with the Python reference and verifies edits against clean builds.
-- `python3 -m unittest tools.test_focus_case` checks multi-file previews. It compiles and runs trusted examples in temporary directories.
+- `python3 -m unittest tools.test_focus_case tools.test_view_diagnostics` checks multi-file previews and borrow diagnostics. It compiles and runs trusted examples in temporary directories.
 - `make check-cache` compares [cached edits, rejections and repeat builds](bootstrap/README.md#persistent-native-cache) against clean processes for the compiler and five app entry files.
 - `make verify-seed` checks that the pinned compiler reproduces both generated files. An ordinary compiler edit can change that output. Follow the [snapshot guide](bootstrap/snapshot/README.md) when deliberately updating the seed.
 

@@ -4,7 +4,7 @@ Focus shows a function with its dependencies, finds callers and checks proposed 
 
 After [`make check`](../README.md#build-and-run), Focus runs inside the Slop compiler without Python or a C toolchain. Only the optional [`--prove` step](#prove-an-edit) calls Python and Z3. Pass `--file PATH` for a program or leave it off to inspect the compiler itself. Project imports start in the entry file's directory unless you pass `--root DIR`. Use [`--std-root DIR`](../bootstrap/README.md#standard-library-root) to select the same library as your build.
 
-[Find callers](#follow-callers-across-files) · [Check an edit](#check-a-proposed-edit) · [Preview an import](#preview-an-import-and-a-body) · [Prove an edit](#prove-an-edit) · [Try a type change](#add-a-reply-case) · [Use JSON revisions](#positions-and-revisions)
+[Find callers](#follow-callers-across-files) · [Check an edit](#check-a-proposed-edit) · [Preview an import](#preview-an-import-and-a-body) · [Prove an edit](#prove-an-edit) · [Try a type change](#add-a-reply-case) · [Fix a blocked write](#find-the-view-blocking-a-write) · [Use JSON revisions](#positions-and-revisions)
 
 ## Read a function in context
 
@@ -210,6 +210,32 @@ revision=$(./slop focus Reply --file examples/reply.slop --matches --json | ./sl
 - Focus reparses the proposal, verifies the original import links and checks the whole program through C generation. A missing arm gives exit status 1 and a list of matches with the missing cases at each one. An independent error can stop checking sooner. No failed request prints a partial preview or C.
 - `--add-case` implies a preview. In a multi-file program, plain output labels each changed file. Use `--json` for exact `edits`. Apply them in reverse order per `file` using the original `start` and `end` offsets and replacement `text`. Match locations describe the proposed source, while `site` numbers stay tied to the original revision. A newly introduced match has no original number. Pass `--emit-c` to get just the checked C.
 
+## Find the view blocking a write
+
+The [line offsets example](../examples/line_offsets.slop) walks a vector through a read-only view. Try appending to that vector inside the loop.
+
+```sh
+./slop focus main --file examples/line_offsets.slop --root . \
+  --replace 'print_num(offset.raw)' 'starts.push(offset)'
+```
+
+Slop rejects the write on line 19. The view created on line 14 still points into `starts`. Growing that vector could move its storage. The closing brace on line 21 marks the end of the borrow, even if the last read comes earlier.
+
+Move the write past the closing brace when its inputs stay in scope, or enclose the view and its reads in a smaller block. For example, this compiles without copying the vector.
+
+```slop
+fn main()->Unit = {
+  let mut xs = Vec[usize]()
+  {
+    let items = xs.view()
+    print_num(items.len)
+  }
+  xs.push(7)
+}
+```
+
+Add `--json` to the failing command to see `code` set to `live_view`. The primary range marks the write, the `mut` argument or the move. The `owner` field identifies the protected place and `view` names the binding. The `related` entries mark `view_created` and `scope_end`. A view of `pair.left` still allows a write to `pair.right`. A view of one indexed row borrows the whole containing vector.
+
 ## Positions and revisions
 
 `--json` returns a version 1 view with the name, revision, file and byte ranges where available. Offsets start at zero, count UTF-8 bytes and exclude the end. Line numbers and byte columns start at one. `declaration`, `body` in a source view and `file_span` in diagnostics refer to the file. `--at`, `--range`, expression spans and `body` in an edit diagnostic are relative to the body. A missing final delimiter can point to its end, with the original compiler diagnostic preserved in `original`.
@@ -218,7 +244,7 @@ Get the `revision` from a JSON view and pass it back with `--against` on any edi
 
 ## Testing and compatibility
 
-The [case tests](test_focus_case.py) apply the returned ranges in a temporary tree and compare generated C with a clean build.
+The [case tests](test_focus_case.py) apply the returned ranges in a temporary tree and compare generated C with a clean build. The [view tests](test_view_diagnostics.py) compare terminal and JSON locations and exercise fixes with vector allocation tracing.
 
 Run `make check-focus` with the [development dependencies](../GUIDE.md#development-setup) to compare the native views with [Python Focus](focus.py) and check both accepted edits and rejections against fresh compiles. The [comparison](check_focus.py) also checks spans, effects and instance counts against the original files and a separate compiler index. The [native tests](test_native_focus.py) also exercise imports, scope, typed queries, stale revisions and Unicode edits with no tools on the child's `PATH`.
 

@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**Next, we want the compiler to explain a blocked write by showing the borrow that prevents it.**
+**Next, we want typed maps for everyday data and bounded queues for passing work between workers.** Both need clear rules for who owns the data, when memory is released and what happens if an operation fails.
 
 These are proposals with no target release date. Each milestone keeps its ID when priorities change. For completed work, see the [changelog](../CHANGELOG.md). The [language card](card.md#native-compiler) covers syntax you can use today.
 
@@ -8,20 +8,31 @@ For a bigger design choice, compare [seven possible futures for Slop](futures.md
 
 ## Next up
 
-### M4. Show why a borrow blocks a write
+### M5. Count inventory with a typed map
 
-Suppose you take a view of a vector and later append an item. Growing the vector could move the data the view points to. A useful error should show how long that view stays live.
+Start with the [inventory report](feature-map.md#three-projects-that-test-the-design). Two rows for bolts should add to the same count. Blank quantities and bad numbers need a line number, and the report should always print the same items in the same order.
 
-**First test.** Point to the write, the line that created the view and the end of its scope. Moving the write after that scope should pass. A write to a separate field should still work while the view is live.
+**First test.** Read these five rows from stdin.
 
-**How to judge it.** Check the same source locations in a terminal and in Focus JSON. Include a view created in a nested block and a write passed through a helper. Measure how often a person or model can fix the problem without copying the data.
+```text
+washers 4
+bolts 2
+nuts ?
+bolts 3
+gaskets 0
+```
 
-## After that
+Report the bad quantity on line 3. Print `bolts 5`, `gaskets 0` and `washers 4` in that order. Keep a missing key distinct from a count of zero. Reject a lookup with the wrong key type.
 
-| Milestone | A useful first result |
-| --- | --- |
-| M5. Typed maps | Build an [inventory report](feature-map.md#three-projects-that-test-the-design) that merges duplicate items, reports malformed rows by line number and prints results in a stable order. |
-| M6. Bounded worker queues | [Send an owned byte buffer](feature-map.md#exchange-owned-data-between-workers) through a queue with a fixed capacity. Reject a borrowed view and release queued buffers if the receiver stops. |
+**How to judge it.** Check duplicate keys, overflow and growth. A key read from a temporary buffer must stay valid or be rejected before that buffer is released. Count copies and allocations. Try the same map for [compiler bindings](../compiler/host_symbols.slop) before deciding which operations need compiler support.
+
+### M6. Send owned data through a bounded queue
+
+Try [handing off a byte buffer](feature-map.md#exchange-owned-data-between-workers) to a worker. A slow receiver should limit how much work the producer can queue.
+
+**First test.** Use a queue with room for two messages. Fill it, try a third send and show who owns that buffer while the queue is full. After a successful send, reject use of the old owner. Reject a borrowed view as a message.
+
+**How to judge it.** Stop the receiver with work still queued. Every waiting sender should get an outcome, every buffer should be released exactly once and a sibling worker should finish. Compare output with a serial run, record peak memory and check that an interrupted job with side effects is never retried automatically.
 
 ## How we choose features
 

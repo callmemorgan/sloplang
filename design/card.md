@@ -104,6 +104,8 @@ Create an owned vector with `let mut ids = Vec[NodeId]()`. Call methods on a nam
 
 A view prevents writes and moves through the end of its block. Move ownership between bindings in the same block with `let saved = move(ids)`. A function can return `move(ids)` or `Ok(move(ids))` inside `Result[Vec[T],E]`. Pass a named owner for reading with `in xs:Vec[T]`. A helper that takes `mut xs:Vec[T]` must return `Unit`, and its caller writes `mut` explicitly.
 
+For a [`live_view` diagnostic](../tools/focus.md#find-the-view-blocking-a-write), look for the blocked operation, the view binding and its closing brace. Put the view and its reads in a smaller block if you need to write afterward.
+
 These helpers take copyable elements. `head` requires at least one element. Use [`first` from `std.vec`](../std/vec.slop) to handle an empty vector.
 
 ```slop

@@ -207,6 +207,8 @@ printf 'ab\n\ncd\n' | ./slop run --root . examples/line_offsets.slop
 
 It prints `4`, `3` and `0` on separate lines. These are the byte offsets of the line starts in reverse order, including the blank line. The final newline ends the last line. For a missing index, [`get(xs,i)`](std/vec.slop) returns `None`. See [vector operations and borrowing](design/card.md#growable-vectors).
 
+The example reads the vector without copying it. As long as the view is in scope, you can't grow the vector. [Try a write inside the loop](tools/focus.md#find-the-view-blocking-a-write) to see exactly where the borrow starts and ends.
+
 ## Work with signed integers and owned data
 
 Try the [byte differences example](examples/deltas.slop).

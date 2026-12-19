@@ -26,6 +26,14 @@ class Diagnostic(ValueError):
                 text += f" at body byte {d['body'][0]}"
             return text
         text = prefix + str(self)
+        if d.get("code") == "live_view" and d.get("related"):
+            lines = [text]
+            for note in d["related"]:
+                path = note.get("file", "<stdin>")
+                lines.append(f"{path}:{note['line']}:{note['column']}: {note['message']}")
+            if d.get("help"):
+                lines.append(d["help"])
+            return "\n".join(lines)
         if d.get("via"):
             label = d["expected"] if d["code"] == "missing_effect" else d["actual"]
             trace = " -> ".join(d["via"]) + (" -> ..." if d.get("via_truncated") else "")
@@ -128,6 +136,9 @@ def edit_error(error, program, candidate, name, fn, span, updated):
     lo, hi = info["start"], info["end"]
     if first <= lo <= hi <= end:
         info.update(function=name, body=[lo - first, hi - first])
+        for note in info.get("related", ()):
+            if note.get("file") == error.fields.get("file") and first <= note["start"] <= note["end"] <= end:
+                note.update(function=name, body=[note["start"] - first, note["end"] - first])
     elif updated:
         for item in updated:
             if item.kind == "function" and item.declaration_start <= lo <= hi <= item.end:

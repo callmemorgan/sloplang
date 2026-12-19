@@ -43,7 +43,7 @@ When you can state the rule precisely, [ask Focus to prove it](tools/focus.md#pr
 
 This command should fail. A status of `600` would slip through. The proof checks the original contract, including both limits, and leaves your file alone.
 
-You can also [preview a new case and its match arms across files](tools/focus.md#add-a-reply-case) or [follow callers across files](tools/focus.md#follow-callers-across-files).
+You can also [preview a new case and its match arms across files](tools/focus.md#add-a-reply-case), [find the view blocking a write](tools/focus.md#find-the-view-blocking-a-write) or [follow callers across files](tools/focus.md#follow-callers-across-files).
 
 ## Run tests
 

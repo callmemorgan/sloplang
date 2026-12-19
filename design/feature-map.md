@@ -10,7 +10,7 @@ Suppose a worker can send a new reply, `Cancelled`. [Preview the change](../tool
 | --- | --- | --- |
 | What can I use here? | [`--at` and `--checked`](../tools/focus.md#ask-the-checker) show recorded expression types, bindings and calls. | Show the expected type at an unfinished expression, valid constructors, live borrows and allowed effects. |
 | What did I break? | [`--matches`](../tools/focus.md#ask-the-checker) reports missing cases. [`--transitive`](../tools/focus.md#follow-callers-across-files) follows callers across imports. | Connect each affected site to a test. Flag branches that no test has exercised. |
-| Why did this fail? | [Diagnostics](building-slop.md#2-give-the-model-one-actionable-error) can name a file, a byte range, and the expected and actual types. | For a rejected write, show where the conflicting borrow starts and ends. |
+| Why did this fail? | A [blocked write](../tools/focus.md#find-the-view-blocking-a-write) points to the live view and the end of its scope. | Show which arguments overlap during a call and when each loan ends. |
 | Can I review this before saving? | Focus previews [an import and a body](../tools/focus.md#preview-an-import-and-a-body) or [a new case across files](../tools/focus.md#add-a-reply-case). | Preview renames and signature changes. Verify the revision again immediately before saving. |
 | How do I know I'm done? | Native checks, [tests](../tools/testing.md) and [proof jobs](../GUIDE.md#verification-experiments) answer different questions. | Show which checks ran, what they established, what they assumed and which were skipped. |
 

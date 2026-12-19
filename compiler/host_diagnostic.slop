@@ -288,3 +288,88 @@ fn problem(mut self:Compiler,file start end:usize,code message expected actual c
  effect_path(dst,if code=="missing_effect" then want else got)
  finish_diagnostic(dst)
 }
+
+// Show the same protected prefix that overlaps compares. Indexing lends
+// the containing vector, even when the conflicting access uses another index.
+fn protected_place(in self:Compiler,loan:usize)->Bytes = {
+ let source=loan_source(loan)
+ let count=path_parts(source)
+ let dst=buffer()
+ buf_append(dst,place_root(source))
+ for i in 1..count {
+  buf_append(dst,".")
+  buf_append(dst,part(source,count,i))
+ }
+ buf_take_bytes(dst)
+}
+
+fn note_position(dst:Buffer,path:Bytes,pos:SourcePosition)->Unit = {
+ buf_append(dst,if path=="" then "<stdin>" else path)
+ driver_number(dst,":",pos.line)
+ driver_number(dst,":",pos.column)
+}
+
+fn borrow_note(in self:Compiler,dst:Buffer,span:Span,role message:Bytes)->Unit = {
+ let part=focus_location(span)
+ let pos=line_column(node_source(span.file.raw),part.start,span.start)
+ if self.config.json then {
+  buf_append(dst,"{\"role\":")
+  json_string(dst,role)
+  json_detail(dst,"message",message)
+  json_detail(dst,"file",part.path)
+  driver_number(dst,",\"line\":",pos.line)
+  driver_number(dst,",\"column\":",pos.column)
+  driver_number(dst,",\"start\":",span.start.raw)
+  driver_number(dst,",\"end\":",span.end.raw)
+  if self.config.query.name!="" then focus_diagnostic(dst,"compile",part,span.start.raw,span.end.raw)
+  else if part.path!="" { focus_range(dst,"file_span",part,span.start,span.end) }
+  buf_append(dst,"}")
+ } else {
+  buf_append(dst,"\n")
+  note_position(dst,part.path,pos)
+  buf_append(dst,": ")
+  buf_append(dst,message)
+ }
+}
+
+fn live_view_issue(mut self:Compiler,here:Span,loan:usize,origin:ViewOrigin,moving:Bool)->Unit = {
+ select_source(here.file.raw)
+ let message=if moving then "cannot move an owner with a live view" else "cannot mutate an owner with a live view"
+ let dst=begin_diagnostic("compile",here.start.raw,here.end.raw,"live_view",message)
+ let created=source_span(origin.binding)
+ let scope=source_span(origin.scope)
+ let close=Span(scope.file,ByteOffset(scope.end.raw-1),scope.end)
+ let name=original(child(origin.binding.raw,0))
+ let owner=protected_place(loan)
+ let label=join_bytes("view '",join_bytes(name,"'"))
+ let first=join_bytes(label,join_bytes(" borrows '",join_bytes(owner,"' here")))
+ let last=join_bytes(label," stays live until this block ends")
+ let hint=if moving then "Put the view and its uses in a smaller block before moving the owner."
+  else "Put the view and its uses in a smaller block before the write."
+ if self.diag_path=="" && self.parts.len==0 {
+  let pos=line_column(self.diag_source,ByteOffset(0),here.start)
+  if self.config.json then {
+   driver_number(dst,",\"line\":",pos.line)
+   driver_number(dst,",\"column\":",pos.column)
+  } else {
+   buf_append(dst," at ")
+   note_position(dst,"",pos)
+  }
+ }
+ if self.config.json {
+  json_detail(dst,"actual",place_root(loan))
+  json_detail(dst,"owner",owner)
+  json_detail(dst,"view",name)
+  json_detail(dst,"help",hint)
+  buf_append(dst,",\"related\":[")
+ }
+ borrow_note(dst,created,"view_created",first)
+ if self.config.json { buf_append(dst,",") }
+ borrow_note(dst,close,"scope_end",last)
+ if self.config.json then buf_append(dst,"]")
+ else {
+  buf_append(dst,"\n")
+  buf_append(dst,hint)
+ }
+ finish_diagnostic(dst)
+}

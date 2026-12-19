@@ -218,6 +218,17 @@ switch (a.tag) {
 default: return true;
 }}
 typedef struct {
+ty_NodeId f_binding;
+ty_NodeId f_scope;
+} ty_ViewOrigin;
+SL_LOCAL ty_ViewOrigin sl_ViewOrigin(ty_NodeId v_binding, ty_NodeId v_scope) { return (ty_ViewOrigin){v_binding, v_scope}; }
+typedef struct { size_t tag; union { bool empty;
+ty_ViewOrigin p_DuringView;
+} data; } ty_AccessGuard;
+SL_LOCAL ty_AccessGuard sl_AfterMove(void) { return (ty_AccessGuard){.tag=1}; }
+SL_LOCAL ty_AccessGuard sl_DuringCall(void) { return (ty_AccessGuard){.tag=2}; }
+SL_LOCAL ty_AccessGuard sl_DuringView(ty_ViewOrigin x) { return (ty_AccessGuard){.tag=3,.data.p_DuringView=x}; }
+typedef struct {
 size_t f_raw;
 } ty_FileId;
 SL_LOCAL ty_FileId sl_FileId(size_t v_raw) { return (ty_FileId){v_raw}; }
@@ -781,6 +792,10 @@ static void sl_error_at(Compiler * v_self, size_t v_n, Bytes v_message);
 static void sl_via(Compiler * v_self, Bytes v_name);
 static void sl_effect_path(const Compiler * v_self, Buffer v_dst, Bytes v_label);
 static void sl_problem(Compiler * v_self, size_t v_file, size_t v_start, size_t v_end, Bytes v_code, Bytes v_message, Bytes v_expected, Bytes v_actual, Bytes v_callee, size_t v_argument);
+static Bytes sl_protected_place(const Compiler * v_self, size_t v_loan);
+static void sl_note_position(Buffer v_dst, Bytes v_path, ty_SourcePosition v_pos);
+static void sl_borrow_note(const Compiler * v_self, Buffer v_dst, ty_Span v_span, Bytes v_role, Bytes v_message);
+static void sl_live_view_issue(Compiler * v_self, ty_Span v_here, size_t v_loan, ty_ViewOrigin v_origin, bool v_moving);
 static size_t sl_digest_add(size_t v_a, size_t v_b);
 static Words sl_digest_table(void);
 static size_t sl_digest_xor(Words v_table, size_t v_a, size_t v_b);
@@ -1128,7 +1143,8 @@ static bool sl_generic_call(const Compiler * v_self, size_t v_id);
 static void sl_check_init(Compiler * v_self, size_t v_value, bool v_changing, ty_Type v_want);
 static void sl_check_scoped_operand(Compiler * v_self, size_t v_id, ty_Type v_actual, ty_Type v_want);
 static bool sl_mutating_method(const Compiler * v_self, size_t v_id);
-static void sl_forbid_access(Compiler * v_self, size_t v_id, size_t v_loan, Bytes v_code);
+static bool sl_guard_reads(ty_AccessGuard v_guard);
+static void sl_forbid_access(Compiler * v_self, size_t v_id, size_t v_loan, ty_AccessGuard v_guard);
 static bool sl_binds_name(const Compiler * v_self, size_t v_id, Bytes v_name);
 static void sl_check_transfers(Compiler * v_self, size_t v_scope, size_t v_slot, size_t v_expr, bool v_binding);
 static void sl_check_lifetime(Compiler * v_self, size_t v_scope, size_t v_slot);
@@ -7916,6 +7932,168 @@ sl_buf_append(v_dst, SL_BYTES(")"));
 }
 }
 sl_effect_path(v_self, v_dst, (equal(v_code, SL_BYTES("missing_effect")) ? v_want : v_got));
+sl_finish_diagnostic(v_self, v_dst);
+}
+}
+static Bytes sl_protected_place(const Compiler * v_self, size_t v_loan) {
+(void)v_self;
+(void)v_loan;
+size_t v_source = sl_loan_source(v_self, v_loan);
+(void)v_source;
+size_t v_count = sl_path_parts(v_self, v_source);
+(void)v_count;
+Buffer v_dst = sl_buffer();
+(void)v_dst;
+sl_buf_append(v_dst, sl_place_root(v_self, v_source));
+{
+size_t v_i = ((size_t)1);
+size_t stop = v_count;
+for (; v_i < stop; ++v_i) {
+sl_buf_append(v_dst, SL_BYTES("."));
+sl_buf_append(v_dst, sl_part(v_self, v_source, v_count, v_i));
+}}
+return sl_buf_take_bytes(v_dst);
+}
+static void sl_note_position(Buffer v_dst, Bytes v_path, ty_SourcePosition v_pos) {
+(void)v_dst;
+(void)v_path;
+(void)v_pos;
+{
+sl_buf_append(v_dst, (equal(v_path, SL_BYTES("")) ? SL_BYTES("<stdin>") : v_path));
+sl_driver_number(v_dst, SL_BYTES(":"), v_pos.f_line);
+sl_driver_number(v_dst, SL_BYTES(":"), v_pos.f_column);
+}
+}
+static void sl_borrow_note(const Compiler * v_self, Buffer v_dst, ty_Span v_span, Bytes v_role, Bytes v_message) {
+(void)v_self;
+(void)v_dst;
+(void)v_span;
+(void)v_role;
+(void)v_message;
+Bytes t_30;
+ty_ByteOffset t_33;
+Bytes t_119;
+size_t t_135;
+Bytes t_144;
+ty_ByteOffset t_158;
+Bytes t_184;
+{
+ty_SourcePart v_part = sl_focus_location(v_self, v_span);
+(void)v_part;
+ty_SourcePosition v_pos = (t_30 = sl_node_source(v_self, (v_span.f_file).f_raw), t_33 = v_part.f_start, sl_line_column(t_30, t_33, v_span.f_start));
+(void)v_pos;
+if ((v_self->f_config).f_json) {
+{
+sl_buf_append(v_dst, SL_BYTES("{\"role\":"));
+sl_json_string(v_dst, v_role);
+sl_json_detail(v_dst, SL_BYTES("message"), v_message);
+sl_json_detail(v_dst, SL_BYTES("file"), v_part.f_path);
+sl_driver_number(v_dst, SL_BYTES(",\"line\":"), v_pos.f_line);
+sl_driver_number(v_dst, SL_BYTES(",\"column\":"), v_pos.f_column);
+sl_driver_number(v_dst, SL_BYTES(",\"start\":"), (v_span.f_start).f_raw);
+sl_driver_number(v_dst, SL_BYTES(",\"end\":"), (v_span.f_end).f_raw);
+if ((t_119 = ((v_self->f_config).f_query).f_name, !equal(t_119, SL_BYTES("")))) {
+(t_135 = (v_span.f_start).f_raw, sl_focus_diagnostic(v_self, v_dst, SL_BYTES("compile"), v_part, t_135, (v_span.f_end).f_raw));
+} else {
+if ((t_144 = v_part.f_path, !equal(t_144, SL_BYTES("")))) {
+{
+(t_158 = v_span.f_start, sl_focus_range(v_dst, SL_BYTES("file_span"), v_part, t_158, v_span.f_end));
+}
+}
+}
+sl_buf_append(v_dst, SL_BYTES("}"));
+}
+} else {
+{
+sl_buf_append(v_dst, SL_BYTES("\n"));
+(t_184 = v_part.f_path, sl_note_position(v_dst, t_184, v_pos));
+sl_buf_append(v_dst, SL_BYTES(": "));
+sl_buf_append(v_dst, v_message);
+}
+}
+}
+}
+static void sl_live_view_issue(Compiler * v_self, ty_Span v_here, size_t v_loan, ty_ViewOrigin v_origin, bool v_moving) {
+(void)v_self;
+(void)v_here;
+(void)v_loan;
+(void)v_origin;
+(void)v_moving;
+size_t t_42;
+size_t t_47;
+ty_FileId t_72;
+ty_ByteOffset t_82;
+size_t t_78;
+size_t t_95;
+Bytes t_154;
+size_t t_163;
+Bytes t_173;
+ty_ByteOffset t_177;
+{
+sl_select_source(v_self, (v_here.f_file).f_raw);
+Bytes v_message = (v_moving ? SL_BYTES("cannot move an owner with a live view") : SL_BYTES("cannot mutate an owner with a live view"));
+(void)v_message;
+Buffer v_dst = (t_42 = (v_here.f_start).f_raw, t_47 = (v_here.f_end).f_raw, sl_begin_diagnostic(v_self, SL_BYTES("compile"), t_42, t_47, SL_BYTES("live_view"), v_message));
+(void)v_dst;
+ty_Span v_created = sl_source_span(v_self, v_origin.f_binding);
+(void)v_created;
+ty_Span v_scope = sl_source_span(v_self, v_origin.f_scope);
+(void)v_scope;
+ty_Span v_close = (t_72 = v_scope.f_file, t_82 = sl_ByteOffset((t_78 = (v_scope.f_end).f_raw, sub(t_78, ((size_t)1)))), sl_Span(t_72, t_82, v_scope.f_end));
+(void)v_close;
+Bytes v_name = sl_original(v_self, (t_95 = (v_origin.f_binding).f_raw, sl_child(v_self, t_95, ((size_t)0))));
+(void)v_name;
+Bytes v_owner = sl_protected_place(v_self, v_loan);
+(void)v_owner;
+Bytes v_label = sl_join_bytes(SL_BYTES("view '"), sl_join_bytes(v_name, SL_BYTES("'")));
+(void)v_label;
+Bytes v_first = sl_join_bytes(v_label, sl_join_bytes(SL_BYTES(" borrows '"), sl_join_bytes(v_owner, SL_BYTES("' here"))));
+(void)v_first;
+Bytes v_last = sl_join_bytes(v_label, SL_BYTES(" stays live until this block ends"));
+(void)v_last;
+Bytes v_hint = (v_moving ? SL_BYTES("Put the view and its uses in a smaller block before moving the owner.") : SL_BYTES("Put the view and its uses in a smaller block before the write."));
+(void)v_hint;
+if (((t_154 = v_self->f_diag_path, equal(t_154, SL_BYTES(""))) && (t_163 = (v_self->f_parts).len, (t_163==((size_t)0))))) {
+{
+ty_SourcePosition v_pos = (t_173 = v_self->f_diag_source, t_177 = sl_ByteOffset(((size_t)0)), sl_line_column(t_173, t_177, v_here.f_start));
+(void)v_pos;
+if ((v_self->f_config).f_json) {
+{
+sl_driver_number(v_dst, SL_BYTES(",\"line\":"), v_pos.f_line);
+sl_driver_number(v_dst, SL_BYTES(",\"column\":"), v_pos.f_column);
+}
+} else {
+{
+sl_buf_append(v_dst, SL_BYTES(" at "));
+sl_note_position(v_dst, SL_BYTES(""), v_pos);
+}
+}
+}
+}
+if ((v_self->f_config).f_json) {
+{
+sl_json_detail(v_dst, SL_BYTES("actual"), sl_place_root(v_self, v_loan));
+sl_json_detail(v_dst, SL_BYTES("owner"), v_owner);
+sl_json_detail(v_dst, SL_BYTES("view"), v_name);
+sl_json_detail(v_dst, SL_BYTES("help"), v_hint);
+sl_buf_append(v_dst, SL_BYTES(",\"related\":["));
+}
+}
+sl_borrow_note(v_self, v_dst, v_created, SL_BYTES("view_created"), v_first);
+if ((v_self->f_config).f_json) {
+{
+sl_buf_append(v_dst, SL_BYTES(","));
+}
+}
+sl_borrow_note(v_self, v_dst, v_close, SL_BYTES("scope_end"), v_last);
+if ((v_self->f_config).f_json) {
+sl_buf_append(v_dst, SL_BYTES("]"));
+} else {
+{
+sl_buf_append(v_dst, SL_BYTES("\n"));
+sl_buf_append(v_dst, v_hint);
+}
+}
 sl_finish_diagnostic(v_self, v_dst);
 }
 }
@@ -18750,39 +18928,73 @@ static bool sl_mutating_method(const Compiler * v_self, size_t v_id) {
 Bytes t_20;
 return (sl_is_kind(v_self, v_id, sl_KMethod()) && (t_20 = sl_spelling(v_self, v_id, ((size_t)1)), !equal(t_20, SL_BYTES("view"))));
 }
-static void sl_forbid_access(Compiler * v_self, size_t v_id, size_t v_loan, Bytes v_code) {
+static bool sl_guard_reads(ty_AccessGuard v_guard) {
+(void)v_guard;
+{
+ty_AccessGuard t_18 = v_guard;
+switch (t_18.tag) {
+case 1: {
+return true;
+}
+case 2: {
+return false;
+}
+case 3: {
+ty_ViewOrigin v_origin = t_18.data.p_DuringView;
+(void)v_origin;
+return false;
+}
+default: abort();
+}}
+}
+static void sl_forbid_access(Compiler * v_self, size_t v_id, size_t v_loan, ty_AccessGuard v_guard) {
 (void)v_self;
 (void)v_id;
 (void)v_loan;
-(void)v_code;
-ty_Span t_111;
-Bytes t_133;
-Bytes t_139;
-ty_Span t_175;
-Bytes t_188;
-Bytes t_194;
-size_t t_216;
+(void)v_guard;
+Bytes t_154;
+Bytes t_173;
+Bytes t_179;
+size_t t_215;
 {
 ty_NodeKind v_k = sl_node_kind(v_self, v_id);
 (void)v_k;
 bool v_read = (((((eq_NodeKind(v_k, sl_KVariable())) || (eq_NodeKind(v_k, sl_KIndex()))) || (eq_NodeKind(v_k, sl_KSlice()))) || (eq_NodeKind(v_k, sl_KField()))) || (eq_NodeKind(v_k, sl_KLength())));
 (void)v_read;
-bool v_access = (((v_read && equal(v_code, SL_BYTES("use_after_move"))) || (eq_NodeKind(v_k, sl_KBorrowMut()))) || (eq_NodeKind(v_k, sl_KAssign())));
+bool v_access = (((v_read && sl_guard_reads(v_guard)) || (eq_NodeKind(v_k, sl_KBorrowMut()))) || (eq_NodeKind(v_k, sl_KAssign())));
 (void)v_access;
-if (((v_access && sl_overlaps(v_self, v_loan, v_id)) || (sl_mutating_method(v_self, v_id) && sl_overlaps(v_self, v_loan, sl_child(v_self, v_id, ((size_t)0)))))) {
-(t_111 = sl_source_span(v_self, sl_NodeId(v_id)), t_133 = (equal(v_code, SL_BYTES("use_after_move")) ? SL_BYTES("use after move") : (equal(v_code, SL_BYTES("live_view")) ? SL_BYTES("cannot mutate an owner with a live view") : SL_BYTES("overlapping access to a mutable argument"))), t_139 = sl_place_root(v_self, v_loan), sl_report(v_self, t_111, v_code, t_133, SL_BYTES(""), t_139, SL_BYTES(""), ((size_t)0)));
-} else {
-if (((!equal(v_code, SL_BYTES("use_after_move")) && sl_named_call(v_self, v_id, SL_BYTES("move"))) && sl_overlaps(v_self, v_loan, sl_child(v_self, v_id, ((size_t)1))))) {
+bool v_moving = (((!sl_guard_reads(v_guard)) && sl_named_call(v_self, v_id, SL_BYTES("move"))) && sl_overlaps(v_self, v_loan, sl_child(v_self, v_id, ((size_t)1))));
+(void)v_moving;
+if (((v_moving || (v_access && sl_overlaps(v_self, v_loan, v_id))) || (sl_mutating_method(v_self, v_id) && sl_overlaps(v_self, v_loan, sl_child(v_self, v_id, ((size_t)0)))))) {
 {
-(t_175 = sl_source_span(v_self, sl_NodeId(v_id)), t_188 = (equal(v_code, SL_BYTES("live_view")) ? SL_BYTES("cannot move an owner with a live view") : SL_BYTES("cannot move a borrowed owner")), t_194 = sl_place_root(v_self, v_loan), sl_report(v_self, t_175, v_code, t_188, SL_BYTES(""), t_194, SL_BYTES(""), ((size_t)0)));
+ty_Span v_here = sl_source_span(v_self, sl_NodeId(v_id));
+(void)v_here;
+{
+ty_AccessGuard t_199 = v_guard;
+switch (t_199.tag) {
+case 1: {
+(t_154 = sl_place_root(v_self, v_loan), sl_report(v_self, v_here, SL_BYTES("use_after_move"), SL_BYTES("use after move"), SL_BYTES(""), t_154, SL_BYTES(""), ((size_t)0)));
+break;
 }
+case 2: {
+(t_173 = (v_moving ? SL_BYTES("cannot move a borrowed owner") : SL_BYTES("overlapping access to a mutable argument")), t_179 = sl_place_root(v_self, v_loan), sl_report(v_self, v_here, SL_BYTES("loan_conflict"), t_173, SL_BYTES(""), t_179, SL_BYTES(""), ((size_t)0)));
+break;
+}
+case 3: {
+ty_ViewOrigin v_origin = t_199.data.p_DuringView;
+(void)v_origin;
+sl_live_view_issue(v_self, v_here, v_loan, v_origin, v_moving);
+break;
+}
+default: abort();
+}}
 }
 }
 {
 size_t v_i = ((size_t)0);
 size_t stop = sl_arity(v_self, v_id);
 for (; v_i < stop; ++v_i) {
-(t_216 = sl_child(v_self, v_id, v_i), sl_forbid_access(v_self, t_216, v_loan, v_code));
+(t_215 = sl_child(v_self, v_id, v_i), sl_forbid_access(v_self, t_215, v_loan, v_guard));
 }}
 }
 }
@@ -18845,7 +19057,7 @@ if (((!sl_is_kind(v_self, v_site, sl_KReturn())) || (!sl_binds_name(v_self, v_si
 size_t v_i = add(v_slot, ((size_t)1));
 size_t stop = sl_arity(v_self, v_scope);
 for (; v_i < stop; ++v_i) {
-(t_133 = sl_child(v_self, v_scope, v_i), sl_forbid_access(v_self, t_133, v_source, SL_BYTES("use_after_move")));
+(t_133 = sl_child(v_self, v_scope, v_i), sl_forbid_access(v_self, t_133, v_source, sl_AfterMove()));
 }}
 }
 }
@@ -18885,7 +19097,8 @@ static void sl_check_lifetime(Compiler * v_self, size_t v_scope, size_t v_slot) 
 (void)v_self;
 (void)v_scope;
 (void)v_slot;
-size_t t_63;
+ty_NodeId t_53;
+size_t t_77;
 {
 size_t v_declaration = sl_child(v_self, v_scope, v_slot);
 (void)v_declaration;
@@ -18895,11 +19108,13 @@ if (sl_view_type(sl_inferred_type(v_self, v_declaration))) {
 {
 size_t v_source = sl_child(v_self, v_init, (sl_is_kind(v_self, v_init, sl_KMethod()) ? ((size_t)0) : ((size_t)1)));
 (void)v_source;
+ty_AccessGuard v_guard = sl_DuringView((t_53 = sl_NodeId(v_declaration), sl_ViewOrigin(t_53, sl_NodeId(v_scope))));
+(void)v_guard;
 {
 size_t v_i = add(v_slot, ((size_t)1));
 size_t stop = sl_arity(v_self, v_scope);
 for (; v_i < stop; ++v_i) {
-(t_63 = sl_child(v_self, v_scope, v_i), sl_forbid_access(v_self, t_63, v_source, SL_BYTES("live_view")));
+(t_77 = sl_child(v_self, v_scope, v_i), sl_forbid_access(v_self, t_77, v_source, v_guard));
 }}
 }
 } else {
@@ -18945,7 +19160,7 @@ size_t v_arg = sl_child(v_self, v_id, v_i);
 (void)v_arg;
 if (v_implicit) {
 {
-sl_forbid_access(v_self, v_arg, ((size_t)0), SL_BYTES("loan_conflict"));
+sl_forbid_access(v_self, v_arg, ((size_t)0), sl_DuringCall());
 }
 }
 if (sl_is_kind(v_self, v_arg, sl_KBorrowMut())) {
@@ -18967,7 +19182,7 @@ if ((((t_109 = sl_path_parts(v_self, v_arg), (t_109>((size_t)0))) || sl_indexed_
 size_t v_j = SL_NEXT_PROVEN(v_i, ((size_t)1));
 size_t stop = sl_arity(v_self, v_id);
 for (; v_j < stop; ++v_j) {
-(t_142 = sl_child(v_self, v_id, v_j), sl_forbid_access(v_self, t_142, v_arg, SL_BYTES("loan_conflict")));
+(t_142 = sl_child(v_self, v_id, v_j), sl_forbid_access(v_self, t_142, v_arg, sl_DuringCall()));
 }}
 }
 }
@@ -18988,12 +19203,12 @@ for (; v_i < stop; ++v_i) {
 } else {
 if (((eq_NodeKind(v_k, sl_KIndex())) && sl_vector(sl_inferred_type(v_self, sl_child(v_self, v_id, ((size_t)0)))))) {
 {
-(t_205 = sl_child(v_self, v_id, ((size_t)1)), sl_forbid_access(v_self, t_205, v_id, SL_BYTES("loan_conflict")));
+(t_205 = sl_child(v_self, v_id, ((size_t)1)), sl_forbid_access(v_self, t_205, v_id, sl_DuringCall()));
 }
 } else {
 if (((eq_NodeKind(v_k, sl_KSlotIndex())) && (!sl_compiler_mode(v_self)))) {
 {
-(t_228 = sl_child(v_self, v_id, ((size_t)1)), t_234 = sl_child(v_self, v_id, ((size_t)0)), sl_forbid_access(v_self, t_228, t_234, SL_BYTES("loan_conflict")));
+(t_228 = sl_child(v_self, v_id, ((size_t)1)), t_234 = sl_child(v_self, v_id, ((size_t)0)), sl_forbid_access(v_self, t_228, t_234, sl_DuringCall()));
 }
 }
 }
