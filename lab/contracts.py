@@ -50,6 +50,7 @@ class Node:
 class Function:
     file: int
     node: Node
+    public: bool
     effects: list
     params: tuple
     result: str
@@ -57,11 +58,11 @@ class Function:
     post: tuple
 
     @classmethod
-    def read(cls, file, node, effects):
+    def read(cls, file, node, effects, public=False):
         _, groups, result, *clauses, _ = node.args
         params = tuple((name.text, group.args[-1].text, group.kind)
                        for group in groups.args for name in group.args[:-1])
-        return cls(file, node, effects, params, result.text,
+        return cls(file, node, public, effects, params, result.text,
                    tuple(c for c in clauses if c.kind == "requires"),
                    tuple(c for c in clauses if c.kind == "ensures"))
 
@@ -77,6 +78,14 @@ class Function:
     @property
     def body(self):
         return self.node.args[-1]
+
+    def report(self, program, obligations, calls, vacuous):
+        return {
+            "name": self.name, "file": program.paths[self.file], "effects": self.effects,
+            "guarantee": "contract" if self.post and not vacuous else "safety_only",
+            "obligations": obligations, "calls": calls,
+            **({"warning": "vacuous_postcondition"} if vacuous else {}),
+        }
 
 
 class Program:
@@ -99,7 +108,7 @@ class Program:
             if node.kind == "record":
                 self.records[name] = {f.args[0].text: f.args[1].text for f in node.args[1:]}
             elif node.kind == "function":
-                self.functions[name] = Function.read(item["file"], node, item["effects"])
+                self.functions[name] = Function.read(item["file"], node, item["effects"], item.get("public", False))
             else:
                 raise ValueError("unsupported declaration in proof input")
         self.target = self.functions[data["target"]]
@@ -122,7 +131,7 @@ class Program:
             info["body"] = [lo - base, hi - base]
         raise Rejected(info)
 
-    def verify(self):
+    def verify(self, cache=None):
         if not self.target.post:
             self.reject(self.target, self.target.node.args[0], "missing_contract",
                         "the selected function needs an ensures clause")
@@ -132,18 +141,26 @@ class Program:
                  for symbol, fn in self.functions.items()}
         reports = []
         self.bodies.clear()
+        solver = {"z3": z3.get_version_string(), "logic": LOGIC, **OPTIONS}
         try:
-            for name in TopologicalSorter(graph).static_order():
-                reports.append(Check(self, self.functions[name]).verify())
+            order = tuple(TopologicalSorter(graph).static_order())
         except CycleError as exc:
             fn = self.functions[exc.args[1][0]]
             self.reject(fn, fn.node.args[0], "recursive_call", "recursive calls need a termination proof")
+        if cache is not None:
+            cache.prepare(self, solver)
+        for name in order:
+            # Even a hit is conditional on *every* current callee having
+            # passed first. A changed body cannot certify itself via a caller.
+            fn = self.functions[name]
+            prior = cache.lookup(self, fn, graph[name]) if cache is not None else None
+            reports.append(prior if prior is not None else Check(self, fn).verify())
         return {
             "proved": self.target.name, "effects": self.target.effects,
             "obligations": sum(row["obligations"] for row in reports),
             "calls": sum(row["calls"] for row in reports), "functions": reports,
             "usize_bits": self.data["usize_bits"],
-            "solver": {"z3": z3.get_version_string(), "logic": LOGIC, **OPTIONS},
+            "solver": solver,
         }
 
 
@@ -227,6 +244,10 @@ class Replay:
                 continue
             if not z3.is_true(active):
                 raise ValueError("unknown call guard")
+            if call.target.symbol not in self.program.bodies:
+                # Cache hits have no equations. Rebuild only the bodies that
+                # this failed witness visits, using today's checked trees.
+                Check(self.program, call.target).verify()
             body = self.program.bodies[call.target.symbol]
             child = z3.Model()
             self.bind(child, body.inputs, frame, call.args)
@@ -252,7 +273,9 @@ class Replay:
                 if self.difference:
                     result["difference"] = self.difference
                 return result
-        except (ValueError, RecursionError, z3.Z3Exception):
+        except (Rejected, ValueError, RecursionError, z3.Z3Exception):
+            # Even if reconstructing a cached callee runs out of solver
+            # budget, keep the caller's original counterexample and error.
             pass
         return {"status": "unknown"}
 
@@ -351,12 +374,7 @@ class Check:
                        "the result can violate the postcondition", goal=self.program.source(f, clause),
                        outcome=changes)
         self.program.bodies[f.symbol] = Body(self.initial, changes, self.calls)
-        return {
-            "name": f.name, "file": self.program.paths[f.file], "effects": f.effects,
-            "guarantee": "contract" if f.post and not vacuous else "safety_only",
-            "obligations": self.obligations, "calls": len(self.calls),
-            **({"warning": "vacuous_postcondition"} if vacuous else {}),
-        }
+        return f.report(self.program, self.obligations, len(self.calls), vacuous)
 
     def predicate(self, clause, env, old=None):
         return self.boolean(self.expr(clause.args[0], env, None, old), clause)

@@ -3,12 +3,14 @@
 import argparse
 import itertools
 import json
+import sys
 from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from lab.contracts import Check, Program, Rejected
 from lab.focus_proof import native
+from lab.proof_cache import ProofCache
 
 
 def cases():
@@ -48,28 +50,60 @@ def check_one(program, fn, case):
     return actual
 
 
-def compare(compiler):
+def export(compiler, src, batch):
+    src.write_text("".join(
+        f"fn p{i}(x:u8)->u8 requires x <= {cap} ensures out == (x+{n})%256 "
+        f"= if x < {k} then x+{a} else x-{b}\n"
+        for i, (k, a, b, n, cap) in enumerate(batch)))
+    return Program(native([compiler, "--focus", "p0", "--file", src, "--json", "--proof-input"]))
+
+
+def compare(compiler, *, check_reuse=False):
     totals = Counter()
+    hits = 0
     pending = cases()
     with TemporaryDirectory() as tmp:
         src = Path(tmp) / "rotation.slop"
         # Amortize the compiler launch. A rejected function must not hide
         # the next test, so use the single-function checker for each leaf.
         while batch := list(itertools.islice(pending, 125)):
-            src.write_text("".join(
-                f"fn p{i}(x:u8)->u8 requires x <= {cap} ensures out == (x+{n})%256 "
-                f"= if x < {k} then x+{a} else x-{b}\n"
-                for i, (k, a, b, n, cap) in enumerate(batch)))
-            data = native([compiler, "--focus", "p0", "--file", src, "--json", "--proof-input"])
-            program = Program(data)
-            for fn, case in zip(program.functions.values(), batch, strict=True):
-                totals[check_one(program, fn, case)] += 1
+            if check_reuse:
+                # First prove the correct implementation of each contract.
+                original = [(256-n, n, 256-n, n, cap) for _, _, _, n, cap in batch]
+                good = export(compiler, src, original)
+                with ProofCache(tmp, compiler) as cache:
+                    checked = good.verify(cache)
+                    cache.publish(checked["functions"])
+                    if not cache.stored:
+                        raise ValueError("could not seed a private proof cache, check the environment and rebuild slopc")
+            program = export(compiler, src, batch)
+            with ProofCache(tmp if check_reuse else None, compiler) as cache:
+                if cache:
+                    cache.prepare(program, checked["solver"])
+                for i, (fn, case) in enumerate(zip(program.functions.values(), batch, strict=True)):
+                    status = check_one(program, fn, case)
+                    totals[status] += 1
+                    if cache:
+                        # No leaf calls another. Compare each lookup with
+                        # its own fresh proof and exhaustive table above.
+                        saved = cache.lookup(program, fn, ())
+                        if (bool(saved) != (case == original[i]) or
+                                saved and (status != "proved" or saved != checked["functions"][i])):
+                            raise ValueError(f"incorrect proof reuse for {case}")
+                        hits += int(saved is not None)
     if totals.total() != 10_000 or set(totals) != {"proved", "out_of_range", "postcondition"}:
         raise ValueError(f"incomplete rotation test: {totals}")
+    if check_reuse:
+        totals["reused"] = hits
     return dict(totals)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=Path, default=Path("build/slopc"))
-    print(json.dumps(compare(parser.parse_args().compiler), sort_keys=True))
+    parser.add_argument("--check-reuse", action="store_true", help="also check every Linux proof cache lookup")
+    args = parser.parse_args()
+    if args.check_reuse and not sys.platform.startswith("linux"):
+        print("Skipping the Linux proof cache check on this host.", file=sys.stderr)
+        args.check_reuse = False
+    print(json.dumps(compare(args.compiler, check_reuse=args.check_reuse), sort_keys=True))

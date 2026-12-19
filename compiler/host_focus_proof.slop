@@ -39,6 +39,11 @@ fn proof_node(in self:Compiler,dst:Buffer,n:usize)->Unit = {
 
 fn focus_proof(mut self:Compiler,subject:NodeId,revision entry:Bytes)->Unit = {
  self.focus_unit_id=focus_unit(FileId(0))
+ // Share the native cache's import identity, including every lookup and
+ // resolved target. This key never substitutes for the edit revision.
+ let graph=buffer()
+ import_graph(graph)
+ focus_frame(graph,self.config.query.add_import)
  let program=root()
  let count=arity(program)
  for i in 0..count { proof_header(child(program,i)) }
@@ -47,6 +52,7 @@ fn focus_proof(mut self:Compiler,subject:NodeId,revision entry:Bytes)->Unit = {
  let dst=buffer()
  buf_append(dst,"{\"proof_ir\":1")
  json_detail(dst,"revision",revision)
+ json_detail(dst,"import_graph",focus_digest(buf_take_bytes(graph)))
  json_detail(dst,"name",self.config.query.name)
  json_detail(dst,"target",spelling(subject.raw,0))
  driver_number(dst,",\"usize_bits\":",if small_target() then 32 else 64)
@@ -65,6 +71,7 @@ fn focus_proof(mut self:Compiler,subject:NodeId,revision entry:Bytes)->Unit = {
   let d=child(program,i)
   if i!=0 { buf_append(dst,",") }
   driver_number(dst,"{\"file\":",module_of(d))
+  buf_append(dst,if is_public(d) then ",\"public\":true" else ",\"public\":false")
   buf_append(dst,",\"effects\":")
   index_effects(dst,number_of(d))
   buf_append(dst,",\"node\":")

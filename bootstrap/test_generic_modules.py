@@ -136,7 +136,7 @@ class PythonGenericModuleTests(GenericModuleChecks, unittest.TestCase):
 
 
 class NativeGenericModuleTests(GenericModuleChecks, unittest.TestCase):
-    compiler = [ROOT / "build/slopc"]
+    compiler = [test_file_recheck.SLOPC]
     native = True
 
     def test_index_has_one_row_per_emitted_instance_with_original_spans(self):
@@ -253,6 +253,12 @@ fn main()->Unit = {
         other = base.replace(b"a.{pick}", b"b.{pick}")
         self.start()
         self.check(base, b"1\n")
+        first = self.root / "a.slop"
+        original = first.read_bytes()
+        first.write_bytes(original.replace(b"= x", b"= y"))
+        reply = self.check(base, b"2\n")
+        self.assertEqual((reply["specializations"], reply["reused"]), (1, 2))
+        first.write_bytes(original)
         self.check(other, b"2\n")
         lib = self.root / "b.slop"
         source = lib.read_bytes()

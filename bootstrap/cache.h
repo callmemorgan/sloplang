@@ -5,7 +5,7 @@
 #include <sys/stat.h>
 
 #define SLOP_CACHE_LIMIT (64u * 1024 * 1024)
-#define SLOP_CACHE_MAGIC "SlopC01\n"
+#define SLOP_CACHE_MAGIC "SlopC02\n"
 #define SLOP_CACHE_HEADER 136u
 
 typedef struct {
@@ -101,7 +101,13 @@ static void slop_cache_read(SlopDisk *disk, Compiler *unit) {
         pos += (size_t)got;
     }
     close(fd);
-    if (pos != len || memcmp(data, SLOP_CACHE_MAGIC, 8)) return;
+    if (pos != len) return;
+    // Version 1 interleaved dependency bytes with the import graph.
+    if (!memcmp(data, "SlopC01\n", 8)) {
+        disk->reason = SL_BYTES("format_changed");
+        return;
+    }
+    if (memcmp(data, SLOP_CACHE_MAGIC, 8)) return;
     if (memcmp(data+8, disk->image.data, 64)) {
         disk->reason = SL_BYTES("compiler_changed");
         return;

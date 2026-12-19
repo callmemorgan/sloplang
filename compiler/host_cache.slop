@@ -19,10 +19,10 @@ fn disk_field(data:Bytes,pos:Words)->Bytes = {
  result
 }
 
-// Record the paths and edges as well as the dependency bytes. A symlink
-// can change which declaration a call names without changing any text.
-fn disk_dependencies(mut self:Compiler)->Unit = {
- let dst=buffer()
+// Builds and proofs share a description of how every name is imported.
+// Keep the graph separate from source bytes. A body edit can preserve
+// every edge, and a symlink can redirect an edge without changing text.
+fn import_graph(mut self:Compiler,dst:Buffer)->Unit = {
  let path=buffer()
  focus_frame(dst,if compiler_mode() then "compiler" else "program")
  focus_frame(dst,number_text(usize_max()))
@@ -33,7 +33,6 @@ fn disk_dependencies(mut self:Compiler)->Unit = {
   let m=self.modules[file]
   focus_frame(dst,if m.standard then "std" else "project")
   focus_frame(dst,m.path)
-  if file>0 { focus_frame(dst,m.source) }
   for i in 0..arity(m.root.raw) {
    let d=child(m.root.raw,i)
    if is_kind(d,KUse) {
@@ -46,13 +45,12 @@ fn disk_dependencies(mut self:Compiler)->Unit = {
   }
   focus_frame(dst,"")
  }
- self.disk_inputs=buf_take_bytes(dst)
 }
 
 // With an identical entry, try the last successful import graph before
 // parsing. Check every lookup (including aliases) and every file. On any
 // difference the normal loader reconstructs the graph and owns diagnostics.
-fn disk_files(in self:Compiler,data:Bytes)->Bool = {
+fn disk_files(in self:Compiler,data sources:Bytes,cursor:Words)->Bool = {
  let pos=words(1)
  let mut same=disk_field(data,pos)=="program" && disk_field(data,pos)==number_text(usize_max()) &&
    disk_field(data,pos)==self.root_dir
@@ -68,7 +66,7 @@ fn disk_files(in self:Compiler,data:Bytes)->Bool = {
   if file==0 then { same=domain=="project" && path==self.modules[0].path }
   else if (domain=="std" || domain=="project") && dir!="" && under_root(dir,path) then {
    let read=checked_read(path,false)
-   same=read.fault==0 && read.data==disk_field(data,pos)
+   same=read.fault==0 && read.data==disk_field(sources,cursor)
   } else { same=false }
   let mut more=true
   while same && more decreases data.len+1-word_get(pos,0) {
@@ -87,18 +85,28 @@ fn disk_files(in self:Compiler,data:Bytes)->Bool = {
  same && word_get(pos,0)==data.len
 }
 
-// Early file checks use the saved graph. A changed program has to show
-// that the newly parsed graph and its dependency bytes still match before
-// any individual function can be reused. Compiler stdin has no imports.
+// Only a complete byte match may skip parsing. Otherwise let the normal
+// loader validate every file. A matching graph allows the later header
+// and per-body comparisons to run, even if the entry itself is unchanged.
 fn disk_start(mut self:Compiler,early:Bool)->Unit = {
- if !early { disk_dependencies() }
+ if !early {
+  let graph=buffer()
+  import_graph(graph)
+  self.disk_inputs=buf_take_bytes(graph)
+ }
  let data=self.disk_prior
  if data.len>0 {
   let pos=words(1)
   let inputs=disk_field(data,pos)
   let source=disk_field(data,pos)
-  let identical=source==node_source(0)
-  if (if early then identical && disk_files(inputs) else inputs==self.disk_inputs) {
+  let mut identical=source==node_source(0)
+  if (if early then identical && disk_files(inputs,data,pos) else inputs==self.disk_inputs) {
+   if !early {
+    for file in 1..module_count() {
+     let previous=disk_field(data,pos)
+     if previous!=node_source(file) { identical=false }
+    }
+   }
    let count=disk_offset(disk_field(data,pos))
    let generated=disk_field(data,pos)
    let offset=word_get(pos,0)
@@ -177,7 +185,10 @@ fn disk_keys(mut self:Compiler)->Unit = {
  let program=root()
  self.header_count=arity(program)
  disk_number(dst,generic_count())
- for i in 0..generic_count() { disk_declaration(dst,generic_at(i),false) }
+ for i in 0..generic_count() {
+  let d=generic_at(i)
+  disk_declaration(dst,d,template_signature(d))
+ }
  disk_number(dst,self.header_count)
  for i in 0..self.header_count {
   let d=child(program,i)
@@ -293,6 +304,7 @@ fn disk_finish(mut self:Compiler)->Unit = {
  let dst=buffer()
  focus_frame(dst,self.disk_inputs)
  focus_frame(dst,node_source(0))
+ for file in 1..module_count() { focus_frame(dst,node_source(file)) }
  focus_frame(dst,number_text(self.definitions.len))
  focus_frame(dst,buf_bytes(self.output))
  focus_frame(dst,self.disk_header)

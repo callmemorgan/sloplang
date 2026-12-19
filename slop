@@ -19,7 +19,8 @@ print_help() {
         '       slop outline | grep | fd | du | jq | awk | wasm [arguments...]' \
         '       slop --version' \
         '' \
-        'Build, check and run accept --cache-dir DIR [--cache-stats] for a private native cache.' \
+        'Build, check, run and focus --prove accept --cache-dir DIR [--cache-stats].' \
+        'Use a trusted private directory. Native translations and proofs have separate entries.' \
         'Focus reads the live compiler sources by default. Edits are checked in memory.' \
         'Pass --body - or --patch to read an expression or a JSON [old,new] pair from stdin.' \
         'Use --json to get a revision. A byte range requires --against.' \

@@ -1,45 +1,35 @@
 # Sloplang roadmap
 
-**Next, we want to reuse more compiler work after an edit to an imported file.** In parallel, we want to find out which proofs can safely survive the same edit.
+**Next, we want Focus to help you change a type and all the code that uses it in one preview.** We also want the compiler to explain a blocked write by showing the borrow that prevents it.
 
-Everything below is a proposal with no target release date. See the [changelog](../CHANGELOG.md) for released work and changes on `main`, or the [language card](card.md#native-compiler) for syntax that works today.
+These are proposals with no target release date. Each milestone keeps its ID when priorities change. For completed work, see the [changelog](../CHANGELOG.md). The [language card](card.md#native-compiler) covers syntax you can use today.
 
 For a bigger design choice, compare [seven possible futures for Slop](futures.md). Each path applies the same change to a log report and asks what Slop should make easiest for a model.
 
 ## Next up
 
-### Reuse work across imported files
+### M3. Preview a type change and its matches together
 
-[The outline tool](../tools/outline.slop) imports [Slop's tokenizer](../compiler/tokenizer.slop). Changing the body of `letter` invalidates the [disk cache](../bootstrap/README.md#persistent-native-cache) for the whole program. At [`8ceb1b3`](https://github.com/callmemorgan/sloplang/commit/8ceb1b3a6a3290f3d2e86f6b56446ba296a01693), that meant rechecking all 18 functions, including `number`, which reads digits and never calls `letter`.
+Suppose a worker needs to reply with `Cancelled`. Try [adding that case to the worker example](../tools/focus.md#add-a-reply-case). Every function that handles a reply needs to decide what to do with the new case.
 
-After [building Slop](../README.md#build-and-run), you can trace callers from `letter` to `main`.
+**First test.** Ask Focus to preview the change to `Reply`, update every affected `match` and add a call that exercises the new case. Leave one arm out and the preview should point to the incomplete match. Edit any source file after preparing the preview and Focus should reject the stale revision.
 
-```sh
-./slop focus letter --file tools/outline.slop --root . --callers --transitive
-```
+**How to judge it.** Apply the preview to a temporary copy. Check that a clean build agrees, unrelated names and comments stay intact, and the example prints `cancelled` along with its original output. Repeat with a type imported by two files.
 
-Focus already shows where `letter` is used. The compiler still needs to work out which cached results stay valid after an edit.
+### M4. Show why a borrow blocks a write
 
-**First test.** Edit only the body of `letter`. The compiler should recheck `letter`, reuse an unrelated function like `number` and produce C that matches a clean build byte for byte. If the edit breaks `letter`, it should report the same error at the same location as a clean build. When dependencies are uncertain, it should fall back to a full check.
+Suppose you take a view of a vector and later append an item. Growing the vector could move the data the view points to. A useful error should show how long that view stays live.
 
-**How to judge it.** Extend [the clean-build comparison](building-slop.md#check-a-build-against-a-clean-process) to cover changes in imported signatures, effects and file paths. Measure cache read and write time alongside compile time, since extra cache work can still make a small build slower.
+**First test.** Point to the write, the line that created the view and the end of its scope. Moving the write after that scope should pass. A write to a separate field should still work while the view is live.
 
-### Reuse proofs across an edit
-
-Today [Focus proofs](verification.md#what-focus-proves-today) start from scratch each time. In [the payment example](../tools/focus.md#check-a-payment), changing the body of `transfer` should require a new proof of that helper. Once it passes, callers could reuse proofs that depend only on its unchanged contract.
-
-**First test.** Change `dst+n` to `n+dst` in the body. Reprove the helper and reuse the proof of `pay`. Then strengthen the helper's precondition and make sure the caller is checked again. A broken or unproved helper must block the result even if the contract stayed the same.
-
-**How to judge it.** Compare every result with a clean proof. Include changed imports, types, contracts, target widths and solver settings. Preserve strict source revisions for edits. [Replaying a witness](../tools/focus.md#when-a-helper-promises-too-little) still needs the current helper body.
+**How to judge it.** Check the same source locations in a terminal and in Focus JSON. Include a view created in a nested block and a write passed through a helper. Measure how often a person or model can fix the problem without copying the data.
 
 ## After that
 
-| Problem to solve | A useful first result |
+| Milestone | A useful first result |
 | --- | --- |
-| A type change needs several coordinated edits. | Preview a new `Cancelled` case in [`Reply`](../examples/reply.slop) and the affected matches together. Reject a stale preview and verify that the new reply prints. |
-| A borrow error can be hard to trace. | Point to both the write that failed and the view that still holds the data. Show where that view leaves scope. |
-| Programs need collections beyond vectors. | Build an [inventory report](feature-map.md#three-projects-that-test-the-design) with a typed map. Merge duplicate items, report malformed rows by line number and print results in a stable order. |
-| Workers need a way to exchange owned data. | Send a byte buffer through a bounded queue. Reject a borrowed view and release queued buffers if the receiver stops. |
+| M5. Typed maps | Build an [inventory report](feature-map.md#three-projects-that-test-the-design) that merges duplicate items, reports malformed rows by line number and prints results in a stable order. |
+| M6. Bounded worker queues | [Send an owned byte buffer](feature-map.md#exchange-owned-data-between-workers) through a queue with a fixed capacity. Reject a borrowed view and release queued buffers if the receiver stops. |
 
 ## How we choose features
 

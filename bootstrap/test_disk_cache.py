@@ -87,7 +87,7 @@ class DiskCache(unittest.TestCase):
         self.paired(source=initial)
         for changed in (initial.replace(b"fn bump", b"pub fn bump"),
                         initial.replace(b"a:usize,b:usize", b"b:usize,a:usize"),
-                        initial.replace(b"->T=x", b"->T={ x }"),
+                        initial.replace(b"get[T](x:T)->T=x", b"get[T](v:T)->T=v"),
                         initial.replace(b"bump(x:usize)", b"bump(x:usize )"),
                         initial + b"fn more()->Unit=()\n",
                         initial.replace(b"fn main()->Unit", b"fn main()->Unit !{io}")):
@@ -95,6 +95,29 @@ class DiskCache(unittest.TestCase):
                 meta = self.paired(source=changed)
                 self.assertEqual((meta["reused"], meta["reason"]), (0, "interfaces"))
                 self.assertEqual(self.paired(source=initial)["reused"], 0)
+
+    def test_changed_imported_template_regenerates_every_used_instance(self):
+        path = self.work / "lib.slop"
+        original = b"pub fn pick[T](x y:T)->T = x\nfn other[T](v:T)->T = v\n"
+        path.write_bytes(original)
+        self.entry.write_text("""use lib.{pick}
+fn value()->usize = pick(1,2)
+fn flag()->Bool = pick(true,false)
+fn stable()->usize = 42
+fn main()->usize = if flag() then value() else stable()
+""")
+        self.assertEqual(self.paired()["checked"], 6)
+        # Both callers, two concrete pick bodies and the newly discovered
+        # specializations of other are fresh. main and stable are reusable.
+        path.write_bytes(original.replace(b"= x", b"= other(y)"))
+        result = self.paired()
+        self.assertEqual((result["reused"], result["checked"]), (2, 6))
+        path.write_bytes(original.replace(b"= x", b"= false"))
+        self.assertEqual(self.paired(status=1)["file"], str(path))
+        path.write_bytes(original)
+        self.assertEqual(self.paired()["checked"], 4)
+        path.write_bytes(original.replace(b"= x", b"!{} = x"))
+        self.assertEqual(self.paired()["reason"], "interfaces")
 
     def test_dependency_bytes_paths_and_rejections(self):
         self.entry.write_text("use lib.{work}\nfn main()->usize=work()\n")
@@ -110,13 +133,95 @@ class DiskCache(unittest.TestCase):
         alias.symlink_to(b)
         self.assertEqual(self.paired()["reason"], "inputs")
         b.write_text("pub fn work()->usize=2\n")
-        self.assertEqual(self.paired()["reused"], 0)
+        self.assertEqual(self.paired(), {"cache": "partial", "reason": "bodies", "stored": True,
+                                         "reused": 1, "checked": 1})
         before = self.artifact().read_bytes()
         b.write_text("pub fn work()->usize=false\n")
         self.paired(status=1)
         self.assertEqual(before, self.artifact().read_bytes())
         b.write_text("pub fn work()->usize=2\n")
         self.assertEqual(self.paired()["cache"], "hit")
+
+    def test_imported_tokenizer_edit_reuses_the_rest_of_outline(self):
+        self.entry.write_bytes((ROOT / "tools/outline.slop").read_bytes())
+        (self.work / "compiler").mkdir()
+        tokenizer = self.work / "compiler/tokenizer.slop"
+        original = (ROOT / "compiler/tokenizer.slop").read_bytes()
+        tokenizer.write_bytes(original)
+        count = self.paired()["checked"]
+        self.assertIn(b"fn number(", original)
+        first = self.invoke(cache=False).stdout
+        stat = tokenizer.stat()
+        changed = original.replace(b'contains("_abc', b'contains("$abc', 1)
+        self.assertNotEqual(changed, original)
+        tokenizer.write_bytes(changed)
+        os.utime(tokenizer, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        self.assertEqual(self.paired(), {"cache": "partial", "reason": "bodies", "stored": True,
+                                         "reused": count - 1, "checked": 1})
+        self.assertNotEqual(self.invoke(cache=False).stdout, first)
+        self.assertEqual(self.paired()["cache"], "hit")
+        before = self.artifact().read_bytes()
+        tokenizer.write_bytes(changed.replace(b'contains("$abc', b'unknown("$abc', 1))
+        bad = self.paired(status=1)
+        self.assertEqual(bad["file"], str(tokenizer))
+        self.assertEqual(tokenizer.read_bytes()[bad["start"]:bad["end"]], b"unknown")
+        self.assertEqual(self.artifact().read_bytes(), before)
+        tokenizer.write_bytes(changed)
+        self.assertEqual(self.paired()["cache"], "hit")
+
+    def test_transitive_body_changes_recheck_global_effects_and_edges(self):
+        leaf = self.work / "leaf.slop"
+        mid = self.work / "mid.slop"
+        leaf.write_text("pub fn seed()->usize = 1\n")
+        middle = "use leaf.{seed}\npub fn get()->usize = seed()\n"
+        mid.write_text(middle)
+        src = b"use mid.{get}\nfn main()->usize !{} = get()+1\n"
+        self.entry.write_bytes(src)
+        self.paired()
+        # A new source position and body length do not affect the other modules.
+        leaf.write_text("// 🦕\npub fn seed()->usize = { let n=5\n n+1 }\n")
+        self.assertEqual(self.paired()["reused"], 2)
+        leaf.write_text("pub fn seed()->usize = monotonic_ms()")
+        err = self.paired(status=1)
+        self.assertEqual((err["code"], err["via"]),
+                         ("missing_effect", ["main", "mid.slop.get", "leaf.slop.seed", "monotonic_ms"]))
+        leaf.write_text("pub fn seed()->usize = 4")
+        meta = self.paired(source=src.replace(b"+1", b"+2"))
+        self.assertEqual((meta["checked"], meta["reused"]), (2, 1))
+        leaf.write_text("pub fn seed()->usize !{} = 4")
+        self.assertEqual(self.paired()["reason"], "interfaces")
+        leaf.write_text("pub fn seed()->Bool = true")
+        self.assertEqual(self.paired(status=1)["file"], str(mid))
+        leaf.write_text("pub fn seed()->usize !{} = 4")
+        self.assertEqual(self.paired()["cache"], "hit")
+        # Preserve selected bytes, but change an imported name in the use clause.
+        leaf.write_text("pub fn seed()->usize = 1\npub fn other()->usize = 8")
+        self.paired()
+        mid.write_text(middle.replace("seed", "other"))
+        self.assertEqual(self.paired()["reason"], "inputs")
+
+    def test_shifted_imported_equality_recursion_and_worker_checks(self):
+        leaf = self.work / "data.slop"
+        lib = """pub type Key = {code:usize}
+fn first(n:usize)->usize = n
+fn same(a b:Key)->Bool = a==b
+pub fn value(n:usize)->usize = if same(Key(n),Key(0)) then 0 else first(n-1)
+"""
+        self.entry.write_text('use data.{value}\nfn main()->usize = value(7)\n')
+        leaf.write_text(lib)
+        self.paired()
+        for source in (lib.replace("= n\n", "= value(n)\n"), lib,
+                       lib.replace("= n\n", "= n+1+2+3\n")):
+            leaf.write_text(source)
+            self.assertEqual(self.paired()["reused"], 3)
+        self.entry.write_text('use data.{visit}\nfn main()->usize = sum_files("files",0,1,0,visit)\n')
+        visitor = "fn now()->usize=1\npub fn visit(c:usize,p b:Bytes)->usize=now()"
+        leaf.write_text(visitor)
+        self.paired()
+        leaf.write_text(visitor.replace("=1", "=monotonic_ms()"))
+        self.assertIn("parallel visitor", self.paired(status=1)["message"])
+        leaf.write_text(visitor.replace("=1", "=7"))
+        self.assertEqual(self.paired()["reused"], 1)
 
     def test_redirected_edges_and_missing_transitive_sources(self):
         # The module list and every source byte stay identical when the
@@ -228,6 +333,11 @@ fn main()->usize=match invoke() { Ok(n)=>n, Err(e)=>1 }
         self.paired()
         file = self.artifact()
         data = file.read_bytes()
+        self.assertEqual(data[:8], b"SlopC02\n")
+        file.write_bytes(b"SlopC01\n" + data[8:])
+        changed = self.paired()
+        self.assertEqual((changed["reason"], changed["reused"]), ("format_changed", 0))
+        self.assertEqual(file.read_bytes(), data)
         self.assertEqual(data[8:72], hashlib.blake2s(self.exe.read_bytes()).hexdigest().encode())
         self.assertEqual(data[72:136], hashlib.blake2s(data[136:]).hexdigest().encode())
         for mutated in [b"", data[:135], data[:-4], data[:196] + bytes([data[196]^1]) + data[197:]]:

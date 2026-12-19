@@ -8,8 +8,8 @@ Run `./slop focus example --file examples/contracts/payment.slop --prove`. The p
 
 1. The [native editor](../compiler/host_focus_edit.slop) pins the source and import graph, isolates the replacement and checks that the function's interface stays fixed. An explicit `--import` stages one extra dependency before the edit.
 2. The [proof exporter](../compiler/host_focus_proof.slop) leaves each contract in the original syntax tree. The native compiler resolves names, checks types and loans, and computes effects for the executable bodies. The exporter sends those checked trees and the clauses to the verifier together. This path accepts a library without `main` and emits no C.
-3. The [verifier](../lab/contracts.py) checks every function in dependency order. It requires at least one valid input, proves each arithmetic step under the conditions that reach it and proves every postcondition. At a call, it first proves the callee's requirements, then introduces fresh values for the result and each writable argument, assuming only their types and proved postconditions. All other caller values stay unchanged.
-4. The [launcher for proofs](../lab/focus_proof.py) checks the source revision again before returning the result. There is no proof cache. Each request uses the whole loaded program, including imported functions that the edited body never calls.
+3. The [verifier](../lab/contracts.py) visits every function in dependency order, including imported functions the edited body never calls. A fresh proof requires at least one valid input, proves each arithmetic step under the conditions that reach it and proves every postcondition. At a call, it first proves the callee's requirements, then introduces fresh values for the result and each writable argument, assuming only their types and proved postconditions. All other caller values stay unchanged.
+4. The [launcher for proofs](../lab/focus_proof.py) checks the source revision again before returning a result or saving anything in the optional [proof cache](#when-a-proof-can-be-reused).
 
 | Area | Supported in this experiment |
 | --- | --- |
@@ -27,7 +27,19 @@ If a failure depends on a symbolic call result, Focus [replays that input](../to
 
 The proof trusts the native parser, name resolver, type, effect and loan checks, tree export, the Python translation and Z3. It leaves C lowering, runtime storage, resource exhaustion and general memory safety outside the guarantee. A revision detects stale edits. It does not authenticate a compiler or a proof.
 
-Run `make check-proofs` with the [development dependencies](../GUIDE.md#development-setup). One [test](../lab/test_focus_proof.py) checks a transfer over two bytes and compares the same bodies compiled without the clauses against an independent calculation for all 65,536 input pairs. A [second check](../lab/check_focus_proofs.py) varies one byte rotation, compares 10,000 functions against exhaustive input tables and checks each reported witness. These exercises cover specific programs and leave the verifier itself unproved.
+Run `make check-proofs` with the [development dependencies](../GUIDE.md#development-setup). One [test](../lab/test_focus_proof.py) checks a transfer over two bytes and compares the same bodies compiled without the clauses against an independent calculation for all 65,536 input pairs. A [second check](../lab/check_focus_proofs.py) varies one byte rotation, compares 10,000 functions against exhaustive input tables and checks each reported witness. It starts from proved implementations of the same contracts and checks that only the 500 unchanged bodies get cache hits. These exercises cover specific programs and leave the verifier itself unproved.
+
+## When a proof can be reused
+
+Try the [payment walkthrough](../tools/focus.md#reuse-proofs-after-an-edit). The optional [proof cache](../lab/proof_cache.py) remembers successful checks for one program per canonical entry path. Each request still loads the complete program, performs native checks, rebuilds the call graph and rejects cycles. The verifier considers a caller only after every current callee has passed.
+
+- A function's key covers its resolved signature, visibility, effects, contracts, typed body and the interfaces of its direct callees. Node offsets are only used to locate diagnostics. A comment can change the edit revision without changing a proof.
+- A changed body requires a fresh proof of that function. Callers may reuse their results if the helper keeps its guarantees and the rest of their inputs match. Changing a precondition or postcondition also requires new proofs of the direct callers.
+- Changing the import graph, source roots, record layouts, target width, compiler, verifier or solver settings invalidates the shared context. The Linux check includes the Z3 version and the identity of its loaded library. If Focus cannot identify the environment or access a private cache, it runs the proofs from scratch.
+
+Focus writes one complete cache file only after the entire program passes and the revision still matches. The file holds fingerprints, obligation counts and warnings about vacuous promises. It contains no source or solver expressions. To replay a failed witness, Focus rebuilds any missing helper equations from the current checked bodies. The [tests](../lab/test_proof_cache.py) compare reports and diagnostics with fresh proofs.
+
+Use a trusted directory accessible only to its owner. Checksums detect corruption, though anyone who can replace the cache could supply a false result since there is no independently checkable proof certificate. Leave off `--cache-dir` for a fresh run.
 
 ## What a contract means
 

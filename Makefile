@@ -203,11 +203,13 @@ check-focus: ready
 	$(PYTHON) -m tools.check_focus --compiler "$(SLOPC)" --jobs 3
 
 check-cache: ready
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest bootstrap.test_disk_cache bootstrap.test_file_recheck \
+	    bootstrap.test_generic_modules.GenericFileSessionTests bootstrap.test_library_boundaries
 	$(PYTHON) -m tools.check_cache --compiler "$(SLOPC)" --jobs 3
 
 check-proofs: ready
-	SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_focus_preview lab.test_focus_proof
-	$(PYTHON) -m lab.check_focus_proofs --compiler "$(SLOPC)"
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_focus_preview lab.test_focus_proof lab.test_proof_cache
+	$(PYTHON) -m lab.check_focus_proofs --compiler "$(SLOPC)" --check-reuse
 
 # Honor the selected compiler and flags on each explicit build. Concurrent
 # builds must never expose a partial source, translation or executable.

@@ -184,7 +184,7 @@ Five process operations and one file operation belong to the [native library int
 - For one command, import `capture`, `capture_for` or `capture_in` from `std.process`. For several commands, use `batch`, `enqueue` or `enqueue_in`, then `run_batch`.
 - To save a file, import `replace_durable` and `ReplaceError` from `std.fs`. This preserves the [two error outcomes](#durable-file-replacement) instead of exposing the runtime's integer status.
 
-[Focus](../tools/focus.md), [cached builds](#persistent-native-cache) and compiler sessions use the same roots. A change to the selected library path or an imported file invalidates earlier results. Programs with no standard library imports and no explicit `--std-root` keep their existing behavior when you move the compiler.
+[Focus](../tools/focus.md), [cached builds](#persistent-native-cache) and compiler sessions use the same roots. Changing the selected library path invalidates earlier results. Editing an imported file always changes the Focus revision, even when some functions can be reused. Programs with no standard library imports and no explicit `--std-root` keep their existing behavior when you move the compiler.
 
 ## Compiler boundary
 
@@ -282,7 +282,7 @@ On success, the compiler returns a JSON line with `bytes`, `reused` and `checked
 
 The first valid input sets the baseline for that process. Each session edit is independent and stays in memory. Every request parses the whole program, resolves headers again and rebuilds global effect information for ordinary programs.
 
-[Reuse](../compiler/host_recheck.slop) requires the same declarations in the same order with matching signatures, visibility and parse structure. Changed imports or interfaces disable reuse. To reuse a function's previous C, its body and parse tree must match too. Functions that supply extra information to global checks, such as callback providers, worker registrations, generic calls and contextual `Result` constructors, can also require fresh checks. This is a conservative optimization with no general proof of compiler correctness.
+[Reuse](../compiler/host_recheck.slop) requires the same declarations in the same order with matching signatures, visibility and parse structure. A body edit in any imported file can preserve unrelated work. Changing the import graph or an interface disables reuse. To reuse a function's previous C, its body and parse tree must match too. Functions that supply extra information to global checks, such as callback providers, worker registrations, generic calls and contextual `Result` constructors, can also require fresh checks. This is a conservative optimization with no general proof of compiler correctness.
 
 ### Earlier session measurements
 
@@ -298,17 +298,19 @@ In an [earlier comparison of 205 compiler edits and 54 entry-file edits](../benc
 
 ## Persistent native cache
 
-Pass `--cache-dir DIR` and optional `--cache-stats` to `./slop build`, `./slop check` or `./slop run` to reuse generated C across processes. Without `--cache-dir`, no disk cache is used. On Linux native targets, `build/slopc` accepts these flags with `--compiler` on stdin or `--file PATH`, including `--overlay-stdin`. Caching does not apply to `--session`, `--index`, Focus queries or WASI. Building and running still use `cc` as usual.
+Pass `--cache-dir DIR` and optional `--cache-stats` to `./slop build`, `./slop check` or `./slop run` to reuse generated C across processes. Without `--cache-dir`, no disk cache is used. On Linux native targets, `build/slopc` accepts these flags with `--compiler` on stdin or `--file PATH`, including `--overlay-stdin`. The native cache does not apply to `--session`, `--index`, Focus queries or WASI. [Focus proofs](../tools/focus.md#reuse-proofs-after-an-edit) have a separate cache. Building and running still use `cc` as usual.
 
 Each successful translation may replace one cache entry per canonical program path, or one slot for `--compiler` stdin. An exact hit checks the compiler executable, target word size, root, every source byte and where imports lead, then returns the saved C without parsing. Rejecting an edit leaves the last accepted translation in place.
 
-Changes to a function body trigger full parsing and header resolution. The [Slop checker](../compiler/host_cache.slop) rechecks changed functions and functions that supply information about generic instances, callbacks, workers and some constructors. When declarations match, unchanged bodies with the same parsed structure can reuse their C. Ordinary programs still rerun global effect and recursion checks. A change to a dependency, import target, interface or compiler forces a full check.
+After any edit, Slop parses every file and resolves all headers. The [Slop checker](../compiler/host_cache.slop) compares the import graph separately from the file contents. The graph includes both roots, canonical paths, each `use` declaration and where each lookup leads. A change to the graph, an interface or the compiler forces a full check.
 
-Passing `--cache-stats` prints one JSON line to stderr after a successful translation. The `cache` field reports `hit`, `partial`, `miss` or `bypass`. The line also includes `reason`, the number of functions `reused` and `checked`, and `stored` to show whether this run wrote a file.
+When only a function body changes, Slop can reuse matching bodies in the entry file and all imported modules. Before copying generated C, it checks the source bytes, parsed structure and resolved names. Functions that supply bindings for callbacks, workers, generic instances or some constructors are still checked fresh. Ordinary generic functions regenerate their concrete bodies from the current templates. Global effect and recursion checks run again, so a changed helper can still cause an error in an unchanged caller.
+
+Passing `--cache-stats` prints one JSON line to stderr after a successful translation. The `cache` field reports `hit`, `partial`, `miss` or `bypass`. The line also includes `reason`, the number of functions `reused` and `checked`, and `stored` to show whether this run wrote a file. The first build with a version 1 entry reports `format_changed` and replaces it after a successful translation.
 
 Use a trusted private directory. Slop creates the last directory if its parent already exists and requires owner-only permissions because cache files contain both source and generated C. [The host](cache.h) publishes entries up to 64 MiB through a temporary file and atomic rename. Cache files are disposable. Slop skips reuse if the directory or `/proc/self/exe` is unavailable. BLAKE2s-256 from [Slop](../compiler/host_digest.slop) or optionally `libcrypto.so.3` detects changes and corruption without authenticating cached code.
 
-Run `make check-cache` with the Python development dependencies to [compare edits, rejected changes and repeated builds](../tools/check_cache.py) against clean processes for the compiler and five app entry files. [Focused tests](test_disk_cache.py) also cover changed imports, failed writes, concurrent processes and damaged entries.
+Run `make check-cache` with the Python development dependencies to [compare edits, rejected changes and repeated builds](../tools/check_cache.py) against clean processes. This covers the compiler, the five app entry files and the dependencies of the apps, outline and the test runner. [Focused tests](test_disk_cache.py) also cover changed imports, failed writes, concurrent processes and damaged entries.
 
 ## Inspect individual passes
 

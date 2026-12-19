@@ -1,0 +1,384 @@
+"""Cross-process proof reuse must agree with a full proof, including diagnostics."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import patch
+
+import z3
+
+from lab import contracts, focus_proof, proof_cache
+
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLES = ROOT / "examples/contracts"
+COMPILER = Path(os.environ.get("SLOPC", ROOT / "build/slopc")).resolve()
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "private proof cache requires Linux")
+class ProofCacheTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="proof cache "))).resolve()
+        self.entry = self.root / "payment.slop"
+        self.helper = self.root / "accounts.slop"
+        self.directory = self.root / "cache"
+        self.pay = (EXAMPLES / self.entry.name).read_text()
+        self.transfer = (EXAMPLES / self.helper.name).read_text()
+        self.entry.write_text(self.pay)
+        self.helper.write_text(self.transfer)
+        self.compiler = COMPILER
+        self.name = "example"
+
+    def invoke(self, *flags, cache=True, status=0, data=b"", as_json=True, stats=True):
+        cmd = [ROOT / "slop", "focus", self.name, "--file", self.entry, "--prove", *flags]
+        if as_json:
+            cmd.append("--json")
+        if cache:
+            cmd.extend(("--cache-dir", self.directory))
+            if stats:
+                cmd.append("--cache-stats")
+        env = {"PYTHON": sys.executable, "SLOPC": str(self.compiler), "PATH": "/missing", "CC": "/missing"}
+        p = subprocess.run(cmd, env=env, cwd=self.root, capture_output=True, check=False, input=data, timeout=30)
+        self.assertEqual(p.returncode, status, (cmd, p.stderr[:1024]))
+        if status:
+            self.assertFalse(p.stdout)
+        elif not cache or not stats:
+            self.assertFalse(p.stderr)
+        return p
+
+    def paired(self, *flags, code=None, data=b""):
+        status = 1 if code else 0
+        cold = self.invoke(*flags, cache=False, status=status, data=data)
+        warm = self.invoke(*flags, status=status, data=data)
+        self.assertEqual(warm.stdout, cold.stdout)
+        if code:
+            self.assertEqual(warm.stderr, cold.stderr)
+            error = json.loads(warm.stderr)
+            self.assertEqual(error["code"], code)
+            return error
+        meta = json.loads(warm.stderr)
+        rows = meta["functions"]
+        self.assertEqual([row["name"] for row in rows],
+                         [row["name"] for row in json.loads(warm.stdout)["functions"]])
+        self.assertEqual(meta["reused"], sum(row["reused"] for row in rows))
+        self.assertEqual(meta["checked"], len(rows) - meta["reused"])
+        return meta
+
+    def artifact(self):
+        file, = self.directory.glob("slop-proof-*.cache")
+        return file
+
+    def export(self):
+        return focus_proof.native([self.compiler, "--focus", self.name, "--file", self.entry,
+                                   "--json", "--proof-input"])
+
+    def solve(self, data):
+        program = contracts.Program(data)
+        with proof_cache.ProofCache(self.directory, self.compiler) as cache:
+            result = program.verify(cache)
+            cache.publish(result["functions"])
+            return cache.stats(result["functions"])
+
+    def test_payment_proves_the_changed_body_before_reusing_both_callers(self):
+        first = self.paired()
+        self.assertEqual((first["cache"], first["checked"], first["stored"]), ("miss", 3, True))
+        self.assertEqual(self.directory.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(self.artifact().stat().st_mode & 0o777, 0o600)
+        revision = self.export()["revision"]
+        self.assertEqual(self.paired()["cache"], "hit")
+        stat = self.helper.stat()
+        changed = self.transfer.replace("dst = dst+n", "dst = n+dst")
+        self.helper.write_text(changed)
+        os.utime(self.helper, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        self.paired("--against", revision, code="stale_context")
+        edited = self.paired()
+        self.assertEqual((edited["cache"], edited["checked"], edited["stored"]), ("partial", 1, True))
+        self.assertEqual({row["name"]: row["reused"] for row in edited["functions"]},
+                         {"transfer": False, "pay": True, "example": True})
+        saved = self.artifact().read_bytes()
+        self.helper.write_text(changed.replace("n <= src", "n < src"))
+        problem = self.paired(code="precondition")
+        self.assertEqual((problem["function"], problem["callee"]), ("pay", "transfer"))
+        self.helper.write_text(changed.replace("dst = n+dst", "dst = dst"))
+        self.assertEqual(self.paired(code="postcondition")["function"], "transfer")
+        self.helper.write_text(changed.replace("n <= src", "false"))
+        self.paired(code="empty_domain")
+        self.helper.write_text(changed.replace("dst = n+dst", "dst = false"))
+        self.paired(code="type_mismatch")
+        self.assertEqual(self.artifact().read_bytes(), saved)
+        self.helper.write_text(changed)
+        self.assertEqual(self.paired()["cache"], "hit")
+        # A new, valid contract also revisits the direct caller. The
+        # grandparent depends on pay's unchanged, newly proved contract.
+        self.helper.write_text(changed.replace("n <= src", "src >= n"))
+        proof = self.paired()
+        self.assertEqual([f["name"] for f in proof["functions"] if f["reused"]], ["example"])
+
+    def test_hits_skip_solver_calls_and_changed_helpers_cannot_hide_unknown(self):
+        self.solve(self.export())
+        with patch.object(z3.Solver, "check", side_effect=AssertionError("unexpected solve")):
+            self.assertEqual(self.solve(self.export())["reused"], 3)
+        saved = self.artifact().read_bytes()
+        self.helper.write_text(self.transfer.replace("dst = dst+n", "dst = n+dst"))
+        with patch.object(z3.Solver, "check", return_value=z3.unknown), self.assertRaises(contracts.Rejected) as caught:
+            self.solve(self.export())
+        self.assertEqual(caught.exception.diagnostic["code"], "unknown")
+        self.assertEqual(caught.exception.diagnostic["function"], "transfer")
+        self.assertEqual(self.artifact().read_bytes(), saved)
+
+    def test_current_body_replay_through_reused_helpers(self):
+        self.name = "copy"
+        self.entry.write_text("""use accounts.{outer}
+fn copy(x:u32)->u32 ensures out == x = x
+""")
+        loose = """fn inner(x:u32)->u32 ensures out <= x = x
+pub fn outer(x:u32)->u32 ensures out <= x = inner(x)
+"""
+        self.helper.write_text(loose)
+        self.paired()
+        err = self.paired("--body", "outer(x)", code="postcondition")
+        self.assertEqual(err["replay"]["status"], "not_reproduced")
+        verify = contracts.Check.verify
+
+        def interrupted(check):
+            if check.fn.name == "outer":
+                check.reject(check.fn.body, "unknown", "solver interrupted during replay")
+            return verify(check)
+
+        with proof_cache.ProofCache(self.directory, self.compiler) as cache, \
+                patch.object(contracts.Check, "verify", interrupted), self.assertRaises(focus_proof.Failure) as exc:
+            focus_proof.verify(self.compiler, ROOT, self.name, ["--file", self.entry],
+                               ["--body", "outer(x)"], cache)
+        failure = exc.exception.fields
+        self.assertEqual((failure["code"], failure["replay"]["status"]), ("postcondition", "unknown"))
+        self.helper.write_text(loose.replace("x = x\n", "x = 0\n"))
+        err = self.paired("--body", "outer(x)", code="postcondition")
+        self.assertEqual(err["replay"]["status"], "reproduced")
+        self.assertEqual(self.paired()["checked"], 1)
+        self.paired("--body", "copy(x)", code="recursive_call")
+        self.assertEqual(self.paired()["cache"], "hit")
+
+    def test_real_edit_and_import_keys_preserve_the_source_revision_and_preview(self):
+        self.name = "selected"
+        self.entry.write_bytes((EXAMPLES / "report.slop").read_bytes())
+        shutil.copyfile(EXAMPLES / "http.slop", self.root / "http.slop")
+        original = self.entry.read_bytes()
+        self.paired()
+        add = ("--import", "http.{is_server_error}")
+        args = (*add, "--body", "is_server_error(status)")
+        self.assertEqual(self.paired(*args)["reused"], 0)
+        report = self.invoke(*args, stats=False)
+        revision = json.loads(report.stdout)["revision"]
+        next_edit = self.paired(*add, "--against", revision, "--body", "-",
+                                data=b"500<=status && status<=599")
+        self.assertEqual((next_edit["checked"], next_edit["reused"]), (1, 3))
+        self.paired(*add, "--against", revision, "--body", "status>=500", code="postcondition")
+        preview = self.invoke(*args, "--preview", as_json=False).stdout
+        self.assertEqual(self.entry.read_bytes(), original)
+        self.entry.write_bytes(preview)
+        self.paired("--against", revision, code="stale_context")
+        self.assertEqual(self.paired()["reused"], 0)
+
+    def test_topology_and_alias_changes_with_identical_source_sets(self):
+        for label, value in (("a", 1), ("b", 2)):
+            (self.root / f"{label}.slop").write_text(
+                f"pub fn {label}()->u8 ensures out == 0 = 0\n"
+                f"pub fn pick()->u8 ensures out == {value} = {value}\n")
+        link = self.root / "alias.slop"
+        link.symlink_to("a.slop")
+        self.entry.write_text("""use a.{a}
+use b.{b}
+use alias.{pick}
+fn example()->u8 ensures out <= 2 = pick()
+""")
+        before = self.export()
+        self.paired()
+        link.unlink()
+        link.symlink_to("b.slop")
+        after = self.export()
+        self.assertEqual(before["modules"], after["modules"])
+        self.assertNotEqual(before["import_graph"], after["import_graph"])
+        self.paired("--against", before["revision"], code="stale_context")
+        self.assertEqual(self.paired()["reason"], "context")
+
+    def test_changes_in_shapes_and_effects_and_graph_roots(self):
+        self.entry.write_text("""type Cell = {a:u8,b:u8}
+fn other()->u8 ensures out == 1 = 1
+fn example()->u8 ensures out == 1 = Cell(1,2).a
+""")
+        original = self.entry.read_text()
+        self.paired()
+        self.entry.write_text(original.replace("a:u8,b:u8", "b:u8,a:u8"))
+        self.paired(code="postcondition")
+        self.entry.write_text(original.replace("a:u8,b:u8", "a:u8,b:u16"))
+        self.assertEqual(self.paired()["reused"], 0)
+        self.entry.write_text(original)
+        self.paired()
+        self.entry.write_text(original.replace("other()->u8", "other()->u8 !{state}"))
+        self.assertEqual(self.paired()["reused"], 1)
+        self.entry.write_text(original.replace("other()->u8", "other()->u8 !{io}"))
+        self.paired(code="unsupported_effect")
+        self.entry.write_text(original)
+        self.assertEqual(self.paired("--root", self.root.parent)["reused"], 0)
+        self.assertEqual(self.paired("--root", self.root)["reused"], 0)
+        for directory in ("one", "two"):
+            std = self.root / directory
+            std.mkdir()
+            (std / "probe.slop").write_text("pub fn value()->u8 ensures out==2 = 2")
+            self.entry.write_text("use std.probe.{value}\nfn example()->u8 ensures out==2 = value()")
+            self.assertEqual(self.paired("--std-root", std)["reused"], 0)
+            self.assertEqual(self.paired("--std-root", std)["cache"], "hit")
+
+    def test_solver_settings_compiler_and_target_are_part_of_the_context(self):
+        self.entry.write_text("fn example(x:u32)->usize ensures out == x+1 = usize(x)+1")
+        data = self.export()
+        wide = dict(data, usize_bits=64)
+        self.solve(wide)
+        with self.assertRaises(contracts.Rejected) as error:
+            self.solve(dict(data, usize_bits=32))
+        self.assertEqual(error.exception.diagnostic["code"], "out_of_range")
+        self.assertEqual(self.solve(wide)["reused"], 1)
+        with patch.dict(contracts.OPTIONS, random_seed=7):
+            self.assertEqual(self.solve(wide)["reason"], "context")
+            self.assertEqual(self.solve(wide)["reused"], 1)
+        self.assertEqual(self.solve(wide)["reused"], 0)
+        with patch.object(z3, "get_full_version", return_value="different build"):
+            self.assertEqual(self.solve(wide)["reused"], 0)
+        self.assertEqual(self.solve(wide)["reused"], 0)
+        other = self.root / "alternate"
+        shutil.copy2(self.compiler, other)
+        with other.open("ab") as f:
+            f.write(b"new compiler")
+        self.compiler = other
+        self.assertEqual(self.solve(wide)["reason"], "context")
+
+    def test_cache_never_publishes_a_stale_result(self):
+        self.solve(self.export())
+        saved = self.artifact().read_bytes()
+        original = contracts.Program.verify
+        for edit in ([], ["--replace", "money,4", "money,3+1"]):
+            self.helper.write_text(self.transfer)
+
+            def change(program, cache):
+                result = original(program, cache)
+                self.helper.write_text("// changed\n" + self.transfer)
+                return result
+
+            with proof_cache.ProofCache(self.directory, self.compiler) as cache, \
+                    patch.object(contracts.Program, "verify", change):
+                with self.assertRaises(focus_proof.Failure) as exc:
+                    focus_proof.verify(self.compiler, ROOT, self.name, ["--file", self.entry], edit, cache)
+                self.assertEqual(exc.exception.fields["code"], "stale_context")
+            self.assertEqual(saved, self.artifact().read_bytes())
+
+    def test_invalid_or_unavailable_cache_never_suppresses_a_check(self):
+        self.entry.write_text("fn example(x:u8)->u8 ensures out >= 0 = x\nfn plain()->u8=7")
+        data = self.export()
+        self.paired()
+        self.assertEqual(self.paired()["cache"], "hit")  # includes the warning
+        item = self.artifact()
+        good = item.read_bytes()
+        for invalid in (b"", good[:-1], good + good, good[:90] + bytes([good[90] ^ 1]) + good[91:]):
+            item.write_bytes(invalid)
+            meta = self.solve(data)
+            self.assertEqual((meta["reused"], meta["reason"]), (0, "corrupt"))
+            self.assertEqual(item.read_bytes(), good)
+        with patch.object(os, "replace", side_effect=OSError("write failed")):
+            self.entry.write_text(self.entry.read_text().replace("=7", "=8"))
+            self.assertFalse(self.solve(self.export())["stored"])
+        self.assertEqual(item.read_bytes(), good)
+        self.assertEqual(list(self.directory.iterdir()), [item])
+        self.entry.write_text("fn example(x:u8)->u8 ensures out >= 0 = x+1")
+        self.paired(code="out_of_range")
+        for path in (item, self.directory):
+            path.chmod(0o755)
+            self.assertEqual(self.solve(data)["cache"], "bypass")
+            path.chmod(0o600 if path == item else 0o700)
+        held = self.root / "keep"
+        item.rename(held)
+        item.symlink_to(held)
+        self.assertEqual(self.solve(data)["cache"], "bypass")
+        self.assertEqual(held.read_bytes(), good)
+        item.unlink()
+        item.hardlink_to(held)
+        self.assertEqual(self.solve(data)["cache"], "bypass")
+        other = self.root / "other"
+        other.symlink_to(self.directory)
+        self.directory = other
+        self.assertEqual(self.solve(data)["cache"], "bypass")
+
+    def test_concurrent_publish_and_cli_usage(self):
+        self.entry.write_text("fn example(x:u8)->u8 ensures out == x = x")
+        args = [("--body", f"if x=={v} then {v} else x") for v in range(8)]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda flags: self.invoke(*flags), args))
+        self.assertTrue(all(json.loads(p.stderr)["stored"] for p in results))
+        self.assertEqual(len(list(self.directory.iterdir())), 1)
+        self.assertEqual(self.paired()["reason"], "functions")
+        for flags in (("--cache-stats",), ("--cache-dir", ""), ("--cache-dir", "x", "--cache-dir", "y"),
+                      ("--cache-dir", "--cache-stats")):
+            result = self.invoke(*flags, status=2, cache=False)
+            self.assertEqual(json.loads(result.stderr)["code"], "usage")
+
+    def test_a_cached_proof_cannot_authorize_a_native_build_or_the_reverse(self):
+        self.name = "main"
+        proof = "fn main()->usize ensures out == 42 = 42"
+        plain = "fn main()->usize = 42"
+        self.entry.write_text(proof)
+        self.paired()
+        slot = self.artifact()
+        saved = slot.read_bytes()
+        command = [self.compiler, "--file", self.entry, "--json", "--cache-dir", self.directory, "--cache-stats"]
+        failed = subprocess.run(command, capture_output=True, timeout=10, check=False)
+        self.assertEqual((failed.returncode, failed.stdout), (1, b""))
+        self.assertIn("contracts", json.loads(failed.stderr)["message"])
+        self.entry.write_text(plain)
+        for state in ("miss", "hit"):
+            run = subprocess.run(command, capture_output=True, timeout=10, check=True)
+            self.assertEqual(json.loads(run.stderr)["cache"], state)
+            self.assertIn(b"int main(", run.stdout)
+        self.paired(code="missing_contract")
+        self.assertEqual(slot.read_bytes(), saved)
+        self.entry.write_text(proof)
+        self.assertEqual(self.paired()["cache"], "hit")
+
+    def test_unchanged_contract_never_excuses_an_unused_broken_helper(self):
+        self.helper.write_text(self.transfer + "\nfn spare(x:u8)->u8 = x\n")
+        self.paired()
+        saved = self.artifact().read_bytes()
+        self.helper.write_text(self.transfer + "\nfn spare(x:u8)->u8 = x+1\n")
+        err = self.paired(code="out_of_range")
+        self.assertEqual((err["function"], err["inputs"]), ("spare", {"x": 255}))
+        self.assertEqual(self.artifact().read_bytes(), saved)
+        self.helper.write_text(self.transfer + "\nfn spare(x:u8)->u8 ensures out == x = x\n")
+        self.assertEqual(self.paired()["checked"], 1)
+
+    def test_contract_effect_and_resolution_changes_revisit_the_right_callers(self):
+        a = "fn leaf(x:u8)->u8 ensures out == x = x"
+        b = "fn other(x:u8)->u8 ensures out == x = x"
+        caller = "fn example(x:u8)->u8 ensures out == x = leaf(x)"
+        self.entry.write_text(f"{a}\n{b}\n{caller}")
+        before = self.export()["revision"]
+        self.paired()
+        self.entry.write_text("// 🦕\n" + self.entry.read_text())
+        self.assertNotEqual(before, self.export()["revision"])
+        self.assertEqual(self.paired()["reused"], 3)
+        self.paired("--against", before, code="stale_context")
+        changed = a.replace("ensures", "!{state} ensures")
+        self.entry.write_text(f"{changed}\n{b}\n{caller}")
+        self.assertEqual(self.paired()["checked"], 2)
+        self.entry.write_text("\n".join((changed.replace("==", "<="), b, caller)))
+        err = self.paired(code="postcondition")
+        self.assertEqual(err["function"], "example")
+        self.assertEqual(err["replay"]["status"], "not_reproduced")
+        self.entry.write_text("\n".join((changed, b, caller.replace("leaf", "other"))))
+        self.assertEqual(self.paired()["checked"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

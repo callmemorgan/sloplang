@@ -328,9 +328,9 @@ Native `check`, `build` and `run` can save generated C between commands. Try the
 ./slop check --cache-dir build/local-cache --cache-stats --root . examples/first_line.slop
 ```
 
-The first run checks both functions and reports `"cache":"miss"`. The next reports `"cache":"hit"`. A body edit can produce a partial hit. Changing an import's contents triggers a full check.
+The first run checks both functions and reports `"cache":"miss"`. The next reports `"cache":"hit"`. Editing a function body in the entry file or an imported module can produce a partial hit. Changing a signature or redirecting an import still triggers a full check.
 
-Caching is optional and can slow small programs. Keep the directory private because entries contain source and generated C. See [how the cache works](bootstrap/README.md#persistent-native-cache) for what Slop can reuse. Focus queries always start fresh.
+Caching is optional and can slow small programs. Use a trusted private directory because entries contain source and generated C. See [how the cache works](bootstrap/README.md#persistent-native-cache) for what Slop can reuse. The optional [Focus proof cache](tools/focus.md#reuse-proofs-after-an-edit) uses the same flags and stores separate entries.
 
 ## Development setup
 
@@ -347,8 +347,8 @@ The Makefile uses `.venv/bin/python` when available. Choose a check by what you 
 | --- | --- |
 | `make test` | The compiler, lab, benchmarks and developer tools |
 | `make check-focus` | Focus views against the Python reference, plus edits and errors against clean compiles |
-| `make check-proofs` | Focus previews and proofs, including counterexamples and 10,000 small integer functions checked against all their permitted inputs |
-| `make check-cache` | Edits, errors and repeats across separate compiler processes |
+| `make check-proofs` | Focus previews, cached and fresh proofs, counterexamples and 10,000 small integer functions checked against all their permitted inputs |
+| `make check-cache` | Edits in entry files and imported modules, errors and repeat builds against clean compiler processes |
 | `make test-repairs` | [Behavior of edited native compilers](benchmarks/README.md#repair-scoring-and-behavioral-checks). Use trusted inputs only. There is no sandbox. |
 | `make benchmark` | The test suite and separate measures of [source size, language features and editing costs](benchmarks/README.md) |
 

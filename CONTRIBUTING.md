@@ -12,7 +12,7 @@ For changes to syntax or ownership rules, start a design discussion in an issue 
 
 Keep the patch focused. Review generated changes, remove private data and add a regression test for a bug fix. Include the commands you ran and any checks you skipped. For an example of a change that touches a type and its callers, try the [Focus exercise](tools/focus.md#add-a-reply-case).
 
-The [roadmap](design/roadmap.md) is for open problems and the first test that would show progress. When a feature lands, list it under [Unreleased](CHANGELOG.md#unreleased-on-main) with a link to a working [example](examples/README.md). Remove the completed proposal from the roadmap or describe the next step if work remains.
+The [roadmap](design/roadmap.md) is for open problems and the first test that would show progress. Keep milestone IDs stable when priorities change. When a feature lands, move its ID and a link to a working [example](examples/README.md) to [Unreleased](CHANGELOG.md#unreleased-on-main). Give new milestones the next unused ID.
 
 [CI](.github/workflows/ci.yml) runs one read-only Linux job on pushes and pull requests to `main` that change native build inputs or the workflow itself. Reproduce it from a clean checkout with these commands.
 

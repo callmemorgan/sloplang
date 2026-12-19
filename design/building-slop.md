@@ -130,13 +130,25 @@ Run `make check-focus` to compare five views of each compiler function and each 
 
 Slop can reuse generated C in two ways. An [edit session](../bootstrap/README.md#compiler-edit-sessions) keeps a baseline in memory. The [disk cache](../bootstrap/README.md#persistent-native-cache) keeps the last accepted translation between commands.
 
-Run `make check-cache` to compare the disk cache with independent compiler processes. For each function in the compiler and the five app entry files, [the check](../tools/check_cache.py) starts with a fresh copy of an accepted cache entry.
+Run `make check-cache` to compare the disk cache with independent compiler processes. [The check](../tools/check_cache.py) covers each function in the compiler and the five app entry files. It also changes each imported function in temporary copies of the five apps, outline and the test runner. Each edit starts from the same accepted build for that program.
 
 1. Add a branch that leaves behavior unchanged. Compare the generated C with a clean translation.
-2. Try an invalid call. Compare the full diagnostic with a clean rejection.
+2. Try an invalid call or a non-Boolean condition. Compare the full diagnostic with a clean rejection.
 3. Repeat the valid edit and check that it hits the cache and emits the same C. A rejected change must leave the last good entry intact.
 
-The [cache tests](../bootstrap/test_disk_cache.py) also redirect an import through a symlink without changing any source bytes. The new target changes which function a call resolves to, so the old result must be discarded.
+Try changing how the [outline tool](../tools/outline.slop) recognizes letters. These commands move the underscore inside the character list in [`letter`](../compiler/tokenizer.slop), so the tokenizer still accepts the same names.
+
+```sh
+work=$(mktemp -d)
+mkdir "$work/compiler"
+cp tools/outline.slop "$work/"
+cp compiler/tokenizer.slop "$work/compiler/"
+./slop check "$work/outline.slop" --cache-dir "$work/cache" --cache-stats
+sed -i 's/_abc/abc_/' "$work/compiler/tokenizer.slop"
+./slop check "$work/outline.slop" --cache-dir "$work/cache" --cache-stats
+```
+
+The second run rechecks `letter` and reuses the other 17 functions, including `number`. The [cache tests](../bootstrap/test_disk_cache.py) also redirect an import through a symlink without changing any source bytes. The new target changes which function a call resolves to, so the old result must be discarded.
 
 ## Prove a real compiler loop
 

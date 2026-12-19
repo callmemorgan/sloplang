@@ -43,8 +43,8 @@ fn same_declaration(in self:Compiler,in prior:Compiler,id previous:usize,signatu
  same
 }
 
-// Even with identical file paths and dependency bytes, a symlink can
-// change the target of a use. Check the freshly loaded edges as well.
+// A changed module can still have the same imports. Compare each edge
+// (including aliases) here and each declaration in the next two passes.
 fn same_imports(in self:Compiler,in prior:Compiler)->Bool = {
  let mut same=module_count()==module_count(prior) && self.root_dir==prior.root_dir && self.std_dir==prior.std_dir
  let mut file=0
@@ -52,7 +52,7 @@ fn same_imports(in self:Compiler,in prior:Compiler)->Bool = {
   let m=self.modules[file]
   let p=prior.modules[file]
   let count=arity(m.root.raw)
-  same=m.path==p.path && m.standard==p.standard && (file==0 || m.source==p.source) && count==arity(prior,p.root.raw)
+  same=m.path==p.path && m.standard==p.standard && count==arity(prior,p.root.raw)
   let mut i=0
   while same && i<count decreases count-i {
    let id=child(m.root.raw,i)
@@ -67,13 +67,20 @@ fn same_imports(in self:Compiler,in prior:Compiler)->Bool = {
  same
 }
 
+// Ordinary generic functions are never emitted directly. Each creator
+// must be inspected again, so all concrete bodies come from today's
+// template. A generic type's layout is part of the interface.
+fn template_signature(in self:Compiler,d:usize)->Bool =
+ !compiler_mode() && is_kind(d,KFunction)
+
 // Compare all templates and headers in order before reusing any body.
 // Instances discovered by checking bodies come after the saved headers.
 fn same_headers(in self:Compiler,in prior:Compiler)->Bool = {
  let mut same=generic_count()==generic_count(prior) && self.header_count==prior.header_count
  let mut i=0
  while same && i<generic_count() decreases generic_count()-i {
-  same=same_declaration(prior,generic_at(i),generic_at(prior,i),false)
+  let d=generic_at(i)
+  same=same_declaration(prior,d,generic_at(prior,i),template_signature(d))
   i=i+1
  }
  let program=root()

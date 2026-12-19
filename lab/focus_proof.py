@@ -4,6 +4,11 @@ import json
 import subprocess
 import sys
 
+if __package__:
+    from .proof_cache import ProofCache
+else:
+    from proof_cache import ProofCache
+
 
 class Failure(Exception):
     def __init__(self, code, message, status=1, *, fields=None):
@@ -16,6 +21,7 @@ def split(args):
     """Preserve literal edit arguments, including values that look like flags."""
     base, edit = [], []
     opts = set()
+    directory = None
     i = 0
     while i < len(args):
         flag = args[i]
@@ -24,17 +30,24 @@ def split(args):
         opts.add(flag)
         count = {"--prove": 0, "--json": 0, "--preview": 0, "--file": 1, "--root": 1,
                  "--std-root": 1, "--import": 1, "--against": 1, "--body": 1,
-                 "--replace": 2, "--patch": 0, "--range": 3}.get(flag)
+                 "--replace": 2, "--patch": 0, "--range": 3,
+                 "--cache-dir": 1, "--cache-stats": 0}.get(flag)
         if count is None or i + count >= len(args):
             raise Failure("usage", f"unexpected or incomplete option {flag} with --prove", 2)
-        if flag not in ("--prove", "--json", "--preview"):
+        if flag == "--cache-dir":
+            directory = args[i+1]
+            if not directory or directory.startswith("-"):
+                raise Failure("usage", "expected a directory after --cache-dir", 2)
+        elif flag not in ("--prove", "--json", "--preview", "--cache-stats"):
             target = base if flag in ("--file", "--root", "--std-root", "--import") else edit
             target.extend(args[i:i + count + 1])
         i += count + 1
     changing = opts & {"--patch", "--replace", "--body", "--range"}
     if "--file" not in opts or "--prove" not in opts or ("--preview" in opts and not changing):
         raise Failure("usage", "expected --file FILE --prove and an edit for --preview", 2)
-    return base, edit, opts
+    if "--cache-stats" in opts and directory is None:
+        raise Failure("usage", "--cache-stats requires --cache-dir", 2)
+    return base, edit, opts, directory
 
 
 def native(command, *, stdin=False):
@@ -47,7 +60,7 @@ def native(command, *, stdin=False):
     return json.loads(run.stdout)
 
 
-def verify(compiler, project, name, base, edit):
+def verify(compiler, project, name, base, edit, cache=None):
     try:
         import z3
         if __package__:
@@ -65,7 +78,7 @@ def verify(compiler, project, name, base, edit):
     program = Program(data)
     failure = None
     try:
-        result = program.verify()
+        result = program.verify(cache) if cache is not None else program.verify()
     except Rejected as exc:
         failure = Failure(exc.diagnostic["code"], str(exc), fields=exc.diagnostic)
     except z3.Z3Exception as exc:
@@ -99,6 +112,8 @@ def verify(compiler, project, name, base, edit):
              "before": before.functions[key].effects, "after": f.effects}
             for key, f in program.functions.items() if before.functions[key].effects != f.effects
         ]
+    if cache is not None:
+        cache.publish(result["functions"])
     return result, data["modules"][0]["source"]
 
 
@@ -139,9 +154,12 @@ def count(n, what):
 def main(compiler, project, name, *args):
     as_json = "--json" in args
     try:
-        base, edit, opts = split(args)
+        base, edit, opts, directory = split(args)
         as_json = "--json" in opts
-        result, source = verify(compiler, project, name, base, edit)
+        with ProofCache(directory, compiler) as cache:
+            result, source = verify(compiler, project, name, base, edit, cache)
+            if "--cache-stats" in opts:
+                print(json.dumps(cache.stats(result["functions"])), file=sys.stderr)
         if as_json:
             print(json.dumps(result))
         elif "--preview" in opts:

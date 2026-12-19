@@ -122,6 +122,24 @@ The [payment example](../examples/contracts/payment.slop) moves 4 between two ba
 
 The first request proves that the final balances are 6 and 7. The other two fail. A payment of 11 fails the caller's requirement at `pay`. The native checker rejects a second loan of the same field even for a payment of zero.
 
+### Reuse proofs after an edit
+
+On Linux, pass `--cache-dir DIR` to keep successful proof results in a trusted private directory. Try this in a temporary copy of the payment example. Both versions of `transfer` add the same amount to the destination.
+
+```sh
+work=$(mktemp -d)
+cp examples/contracts/payment.slop examples/contracts/accounts.slop "$work/"
+./slop focus example --file "$work/payment.slop" --prove --cache-dir "$work/cache" --cache-stats
+sed -i 's/dst = dst+n/dst = n+dst/' "$work/accounts.slop"
+./slop focus example --file "$work/payment.slop" --prove --cache-dir "$work/cache" --cache-stats
+```
+
+The first request proves `transfer`, `pay` and `example`. The second proves the changed `transfer` and reuses both callers' proofs. The eight obligations in the report cover the whole program. On success, `--cache-stats` writes a separate JSON line to stderr with `checked` and `reused` function counts and a decision for each function. A third unchanged request can reuse all three.
+
+Now try changing the helper's requirement from `n <= src` to `n < src`. The caller still allows a transfer of the entire balance, so Focus should report a precondition failure in `pay`. A broken helper also blocks the proof even when its contract stays the same. A failed edit leaves the last successful cache entry intact.
+
+Focus still checks the current sources and rejects a stale `--against` revision, even on a cache hit. Leave off `--cache-dir` to run every proof from scratch. The [proof cache](../design/verification.md#when-a-proof-can-be-reused) and [native build cache](../bootstrap/README.md#persistent-native-cache) can share a private directory because they store separate files. Cache overhead can outweigh the savings on small inputs.
+
 ### Read a proof result
 
 - Success reports the function count, the call count and the number of proof obligations. With `--json`, each function lists its effects and reports `contract` or `safety_only`. A condition such as `out >= 0` on a `u32` result allows every value and gets a warning.
@@ -192,4 +210,4 @@ Run `make check-focus` with the [development dependencies](../GUIDE.md#developme
 
 To replay earlier agent answers without running the repaired compilers, follow the [saved repair instructions](../benchmarks/README.md#native-focus) at `08c2c91`. The replay checks the original prompts byte for byte and stops if the source has changed.
 
-The Python tool still generates separate revision keys for `tools.recheck` and the benchmarks, and native and Python keys are not interchangeable. Each `./slop focus` run starts fresh. To reuse checked functions within one process, use [edit sessions](../bootstrap/README.md#compiler-edit-sessions). The [disk cache](../bootstrap/README.md#persistent-native-cache) is a separate option for native builds.
+The Python tool still generates separate revision keys for `tools.recheck` and the benchmarks, and native and Python keys are not interchangeable. Each `./slop focus` run reads the sources again. Only `--prove` accepts a [proof cache](#reuse-proofs-after-an-edit). To reuse checked functions within one process, use [edit sessions](../bootstrap/README.md#compiler-edit-sessions).

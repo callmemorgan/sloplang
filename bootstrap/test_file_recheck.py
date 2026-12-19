@@ -165,9 +165,10 @@ class FileRecheckTests(unittest.TestCase):
         stat = leaf.stat()
         leaf.write_bytes(original.replace(b"4", b"9"))
         os.utime(leaf, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-        self.check(base, 3, reused=0)
+        self.check(base, 3, reused=2)
+        self.check(base.replace(b"= load()", b"= load()+1"), 3, reused=1)
         leaf.write_bytes(original + b"// only a comment\n")
-        self.check(base, 3, reused=0)
+        self.check(base, 3, reused=3)
         leaf.write_bytes(original.replace(b"4", b"monotonic_ms()"))
         problem = self.reject(base, "missing_effect", b"load")
         self.assertEqual(problem["via"],

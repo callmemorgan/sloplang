@@ -11,7 +11,7 @@ import sys
 from time import perf_counter_ns
 
 from .focus import (DEFAULT_COMPILER, Diagnostic, Program, declarations, native,
-                    replace_once, signature, type_names, variants)
+                    replace_once, separator, signature, type_names, variants)
 
 
 def hashed(parts):
@@ -201,11 +201,15 @@ class Impact:
 
 def control_body(program, name):
     """Introduce a local and an inert branch. Body behavior stays unchanged."""
-    fn = program.function(name)
+    return control_definition(program.function(name), program.data)
+
+
+def control_definition(fn, data):
+    """Use the same edit for private and public functions in imported modules."""
     expr = fn.children[-1]
-    raw = program.body(name).encode()
+    raw = data[separator(fn, data) + 1:fn.end].lstrip()
     local = b"impact_probe"
-    while local in fn.text(program.data).encode():
+    while local in fn.text(data).encode():
         local += b"_"
     extra = b"\n let " + local + b"=0\n if " + local + b"==0 then () else ()\n"
     if expr.kind == "block":

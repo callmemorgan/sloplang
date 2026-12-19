@@ -706,8 +706,8 @@ static bool sl_layout_ready(const Compiler * v_self, size_t v_n);
 static void sl_mark_storage(Compiler * v_self, size_t v_d, size_t v_n);
 static void sl_validate_layouts(Compiler * v_self);
 static Bytes sl_disk_field(Bytes v_data, Words v_pos);
-static void sl_disk_dependencies(Compiler * v_self);
-static bool sl_disk_files(const Compiler * v_self, Bytes v_data);
+static void sl_import_graph(Compiler * v_self, Buffer v_dst);
+static bool sl_disk_files(const Compiler * v_self, Bytes v_data, Bytes v_sources, Words v_cursor);
 static void sl_disk_start(Compiler * v_self, bool v_early);
 static void sl_disk_number(Buffer v_dst, size_t v_value);
 static void sl_disk_shape(const Compiler * v_self, Buffer v_dst, size_t v_d, size_t v_start, size_t v_end);
@@ -933,6 +933,7 @@ static size_t sl_first_leaf(const Compiler * v_self, size_t v_id);
 static size_t sl_signature_end(const Compiler * v_self, size_t v_id);
 static bool sl_same_declaration(const Compiler * v_self, const Compiler * v_prior, size_t v_id, size_t v_previous, bool v_signature);
 static bool sl_same_imports(const Compiler * v_self, const Compiler * v_prior);
+static bool sl_template_signature(const Compiler * v_self, size_t v_d);
 static bool sl_same_headers(const Compiler * v_self, const Compiler * v_prior);
 static bool sl_plain_call(const Compiler * v_self, size_t v_n);
 static bool sl_needs_binding_pass(const Compiler * v_self, size_t v_id);
@@ -6568,12 +6569,11 @@ v_result = (t_120 = add(v_end, ((size_t)1)), slice(v_data, t_120, v_next));
 sl_word_set(v_pos, ((size_t)0), v_next);
 return v_result;
 }
-static void sl_disk_dependencies(Compiler * v_self) {
+static void sl_import_graph(Compiler * v_self, Buffer v_dst) {
 (void)v_self;
-size_t t_118;
-{
-Buffer v_dst = sl_buffer();
 (void)v_dst;
+size_t t_102;
+{
 Buffer v_path = sl_buffer();
 (void)v_path;
 sl_focus_frame(v_dst, (sl_compiler_mode(v_self) ? SL_BYTES("compiler") : SL_BYTES("program")));
@@ -6589,16 +6589,11 @@ ty_SourceFile v_m = SL_VEC_AT(ty_SourceFile, v_self->f_modules, (v_file));
 (void)v_m;
 sl_focus_frame(v_dst, (v_m.f_standard ? SL_BYTES("std") : SL_BYTES("project")));
 sl_focus_frame(v_dst, v_m.f_path);
-if (v_file>((size_t)0)) {
-{
-sl_focus_frame(v_dst, v_m.f_source);
-}
-}
 {
 size_t v_i = ((size_t)0);
 size_t stop = sl_arity(v_self, (v_m.f_root).f_raw);
 for (; v_i < stop; ++v_i) {
-size_t v_d = (t_118 = (v_m.f_root).f_raw, sl_child(v_self, t_118, v_i));
+size_t v_d = (t_102 = (v_m.f_root).f_raw, sl_child(v_self, t_102, v_i));
 (void)v_d;
 if (sl_is_kind(v_self, v_d, sl_KUse())) {
 {
@@ -6612,32 +6607,30 @@ sl_focus_frame(v_dst, (SL_VEC_AT(ty_SourceFile, v_self->f_modules, (sl_use_targe
 }}
 sl_focus_frame(v_dst, SL_BYTES(""));
 }}
-{
-Bytes value = sl_buf_take_bytes(v_dst);
-v_self->f_disk_inputs = value;
 }
 }
-}
-static bool sl_disk_files(const Compiler * v_self, Bytes v_data) {
+static bool sl_disk_files(const Compiler * v_self, Bytes v_data, Bytes v_sources, Words v_cursor) {
 (void)v_self;
 (void)v_data;
-Bytes t_21;
-Bytes t_31;
-Bytes t_44;
-Bytes t_71;
-size_t t_227;
-Bytes t_234;
-size_t t_265;
-Bytes t_279;
-Bytes t_363;
-size_t t_388;
+(void)v_sources;
+(void)v_cursor;
+Bytes t_25;
+Bytes t_35;
+Bytes t_48;
+Bytes t_75;
+size_t t_231;
+Bytes t_238;
+size_t t_269;
+Bytes t_283;
+Bytes t_367;
+size_t t_392;
 Words v_pos = sl_words(((size_t)1));
 (void)v_pos;
-bool v_same = (((t_21 = sl_disk_field(v_data, v_pos), equal(t_21, SL_BYTES("program"))) && (t_31 = sl_disk_field(v_data, v_pos), equal(t_31, sl_number_text(sl_usize_max())))) && (t_44 = sl_disk_field(v_data, v_pos), equal(t_44, v_self->f_root_dir)));
+bool v_same = (((t_25 = sl_disk_field(v_data, v_pos), equal(t_25, SL_BYTES("program"))) && (t_35 = sl_disk_field(v_data, v_pos), equal(t_35, sl_number_text(sl_usize_max())))) && (t_48 = sl_disk_field(v_data, v_pos), equal(t_48, v_self->f_root_dir)));
 (void)v_same;
 Bytes v_std = sl_disk_field(v_data, v_pos);
 (void)v_std;
-v_same = (v_same && (equal(v_std, SL_BYTES("")) ? (t_71 = v_self->f_std_dir, equal(t_71, SL_BYTES(""))) : equal(v_std, sl_standard_directory(v_self))));
+v_same = (v_same && (equal(v_std, SL_BYTES("")) ? (t_75 = v_self->f_std_dir, equal(t_75, SL_BYTES(""))) : equal(v_std, sl_standard_directory(v_self))));
 size_t v_count = sl_disk_offset(sl_disk_field(v_data, v_pos));
 (void)v_count;
 v_same = ((v_same && (v_count>((size_t)0))) && (v_count<=v_data.len));
@@ -6660,7 +6653,7 @@ if ((((equal(v_domain, SL_BYTES("std")) || equal(v_domain, SL_BYTES("project")))
 {
 ty_SourceRead v_read = sl_checked_read(v_path, false);
 (void)v_read;
-v_same = ((t_227 = v_read.f_fault, (t_227==((size_t)0))) && (t_234 = v_read.f_data, equal(t_234, sl_disk_field(v_data, v_pos))));
+v_same = ((t_231 = v_read.f_fault, (t_231==((size_t)0))) && (t_238 = v_read.f_data, equal(t_238, sl_disk_field(v_sources, v_cursor))));
 }
 } else {
 {
@@ -6671,8 +6664,8 @@ v_same = false;
 bool v_more = true;
 (void)v_more;
 while ((v_same && v_more)) {
-size_t before = (t_265 = add(v_data.len, ((size_t)1)), sub(t_265, sl_word_get(v_pos, ((size_t)0))));
-v_more = (t_279 = sl_disk_field(v_data, v_pos), !equal(t_279, SL_BYTES("")));
+size_t before = (t_269 = add(v_data.len, ((size_t)1)), sub(t_269, sl_word_get(v_pos, ((size_t)0))));
+v_more = (t_283 = sl_disk_field(v_data, v_pos), !equal(t_283, SL_BYTES("")));
 if (v_more) {
 {
 Bytes v_kind = sl_disk_field(v_data, v_pos);
@@ -6683,24 +6676,30 @@ Bytes v_lookup = sl_disk_field(v_data, v_pos);
 (void)v_lookup;
 Bytes v_target = sl_disk_field(v_data, v_pos);
 (void)v_target;
-v_same = (((((equal(v_kind, SL_BYTES("std")) || equal(v_kind, SL_BYTES("project"))) && !equal(v_base, SL_BYTES(""))) && sl_under_root(v_base, v_lookup)) && sl_under_root(v_base, v_target)) && (t_363 = sl_real_path(v_lookup), equal(t_363, v_target)));
+v_same = (((((equal(v_kind, SL_BYTES("std")) || equal(v_kind, SL_BYTES("project"))) && !equal(v_base, SL_BYTES(""))) && sl_under_root(v_base, v_lookup)) && sl_under_root(v_base, v_target)) && (t_367 = sl_real_path(v_lookup), equal(t_367, v_target)));
 }
 }
-require((t_265 = add(v_data.len, ((size_t)1)), sub(t_265, sl_word_get(v_pos, ((size_t)0)))) < before, "loop measure did not decrease");
+require((t_269 = add(v_data.len, ((size_t)1)), sub(t_269, sl_word_get(v_pos, ((size_t)0)))) < before, "loop measure did not decrease");
 }
 v_file = add(v_file, ((size_t)1));
 require(sub(v_count, v_file) < before, "loop measure did not decrease");
 }
-return (v_same && (t_388 = sl_word_get(v_pos, ((size_t)0)), (t_388==v_data.len)));
+return (v_same && (t_392 = sl_word_get(v_pos, ((size_t)0)), (t_392==v_data.len)));
 }
 static void sl_disk_start(Compiler * v_self, bool v_early) {
 (void)v_self;
 (void)v_early;
-Buffer t_141;
+Buffer t_191;
 {
 if ((!v_early)) {
 {
-sl_disk_dependencies(v_self);
+Buffer v_graph = sl_buffer();
+(void)v_graph;
+sl_import_graph(v_self, v_graph);
+{
+Bytes value = sl_buf_take_bytes(v_graph);
+v_self->f_disk_inputs = value;
+}
 }
 }
 Bytes v_data = v_self->f_disk_prior;
@@ -6715,8 +6714,24 @@ Bytes v_source = sl_disk_field(v_data, v_pos);
 (void)v_source;
 bool v_identical = equal(v_source, sl_node_source(v_self, ((size_t)0)));
 (void)v_identical;
-if ((v_early ? (v_identical && sl_disk_files(v_self, v_inputs)) : equal(v_inputs, v_self->f_disk_inputs))) {
+if ((v_early ? (v_identical && sl_disk_files(v_self, v_inputs, v_data, v_pos)) : equal(v_inputs, v_self->f_disk_inputs))) {
 {
+if ((!v_early)) {
+{
+{
+size_t v_file = ((size_t)1);
+size_t stop = sl_module_count(v_self);
+for (; v_file < stop; ++v_file) {
+Bytes v_previous = sl_disk_field(v_data, v_pos);
+(void)v_previous;
+if (!equal(v_previous, sl_node_source(v_self, v_file))) {
+{
+v_identical = false;
+}
+}
+}}
+}
+}
 size_t v_count = sl_disk_offset(sl_disk_field(v_data, v_pos));
 (void)v_count;
 Bytes v_generated = sl_disk_field(v_data, v_pos);
@@ -6735,7 +6750,7 @@ v_self->f_reused = value;
 bool value = true;
 v_self->f_disk_hit = value;
 }
-(t_141 = v_self->f_output, sl_buf_append(t_141, v_generated));
+(t_191 = v_self->f_output, sl_buf_append(t_191, v_generated));
 }
 } else {
 {
@@ -6849,7 +6864,6 @@ return sl_buf_take_bytes(v_dst);
 }
 static void sl_disk_keys(Compiler * v_self) {
 (void)v_self;
-size_t t_39;
 {
 Buffer v_dst = sl_buffer();
 (void)v_dst;
@@ -6864,7 +6878,9 @@ sl_disk_number(v_dst, sl_generic_count(v_self));
 size_t v_i = ((size_t)0);
 size_t stop = sl_generic_count(v_self);
 for (; v_i < stop; ++v_i) {
-(t_39 = sl_generic_at(v_self, v_i), sl_disk_declaration(v_self, v_dst, t_39, false));
+size_t v_d = sl_generic_at(v_self, v_i);
+(void)v_d;
+sl_disk_declaration(v_self, v_dst, v_d, sl_template_signature(v_self, v_d));
 }}
 sl_disk_number(v_dst, v_self->f_header_count);
 {
@@ -7096,12 +7112,18 @@ return (v_ok ? ((ty_0G0){.tag=2,.data.p_Some=sl_buf_take_bytes(v_dst)}) : ((ty_0
 }
 static void sl_disk_finish(Compiler * v_self) {
 (void)v_self;
-size_t t_73;
+size_t t_87;
 {
 Buffer v_dst = sl_buffer();
 (void)v_dst;
 sl_focus_frame(v_dst, v_self->f_disk_inputs);
 sl_focus_frame(v_dst, sl_node_source(v_self, ((size_t)0)));
+{
+size_t v_file = ((size_t)1);
+size_t stop = sl_module_count(v_self);
+for (; v_file < stop; ++v_file) {
+sl_focus_frame(v_dst, sl_node_source(v_self, v_file));
+}}
 sl_focus_frame(v_dst, sl_number_text((v_self->f_definitions).len));
 sl_focus_frame(v_dst, sl_buf_bytes(v_self->f_output));
 sl_focus_frame(v_dst, v_self->f_disk_header);
@@ -7112,14 +7134,14 @@ for (; v_i < stop; ++v_i) {
 ty_Definition v_def = SL_VEC_AT(ty_Definition, v_self->f_definitions, (v_i));
 (void)v_def;
 {
-ty_0G0 t_127 = (t_73 = (v_def.f_node).f_raw, sl_disk_requirements(v_self, t_73, v_i));
-switch (t_127.tag) {
+ty_0G0 t_141 = (t_87 = (v_def.f_node).f_raw, sl_disk_requirements(v_self, t_87, v_i));
+switch (t_141.tag) {
 case 1: {
 sl_focus_frame(v_dst, SL_BYTES(""));
 break;
 }
 case 2: {
-Bytes v_eq = t_127.data.p_Some;
+Bytes v_eq = t_141.data.p_Some;
 (void)v_eq;
 {
 sl_focus_frame(v_dst, SL_VEC_AT(Bytes, v_self->f_disk_keys, (v_i)));
@@ -11770,14 +11792,18 @@ static void sl_focus_proof(Compiler * v_self, ty_NodeId v_subject, Bytes v_revis
 (void)v_subject;
 (void)v_revision;
 (void)v_entry;
-bool t_57;
-size_t t_53;
-size_t t_102;
+bool t_76;
+size_t t_72;
+size_t t_133;
 {
 {
 ty_NodeId value = sl_focus_unit(v_self, sl_FileId(((size_t)0)));
 v_self->f_focus_unit_id = value;
 }
+Buffer v_graph = sl_buffer();
+(void)v_graph;
+sl_import_graph(v_self, v_graph);
+sl_focus_frame(v_graph, ((v_self->f_config).f_query).f_add_import);
 size_t v_program = sl_root(v_self);
 (void)v_program;
 size_t v_count = sl_arity(v_self, v_program);
@@ -11789,13 +11815,14 @@ for (; v_i < stop; ++v_i) {
 sl_proof_header(v_self, sl_child(v_self, v_program, v_i));
 }}
 sl_check_unit(v_self);
-(t_57 = (t_53 = sl_arity(v_self, v_program), (t_53==v_count)), sl_need(v_self, t_57, v_program, SL_BYTES("proof modules cannot use specialized types")));
+(t_76 = (t_72 = sl_arity(v_self, v_program), (t_72==v_count)), sl_need(v_self, t_76, v_program, SL_BYTES("proof modules cannot use specialized types")));
 Buffer v_dst = sl_buffer();
 (void)v_dst;
 sl_buf_append(v_dst, SL_BYTES("{\"proof_ir\":1"));
 sl_json_detail(v_dst, SL_BYTES("revision"), v_revision);
+sl_json_detail(v_dst, SL_BYTES("import_graph"), sl_focus_digest(sl_buf_take_bytes(v_graph)));
 sl_json_detail(v_dst, SL_BYTES("name"), ((v_self->f_config).f_query).f_name);
-sl_json_detail(v_dst, SL_BYTES("target"), (t_102 = v_subject.f_raw, sl_spelling(v_self, t_102, ((size_t)0))));
+sl_json_detail(v_dst, SL_BYTES("target"), (t_133 = v_subject.f_raw, sl_spelling(v_self, t_133, ((size_t)0))));
 sl_driver_number(v_dst, SL_BYTES(",\"usize_bits\":"), (sl_small_target(v_self) ? ((size_t)32) : ((size_t)64)));
 sl_focus_changes(v_self, v_dst);
 sl_buf_append(v_dst, SL_BYTES(",\"modules\":["));
@@ -11827,6 +11854,7 @@ sl_buf_append(v_dst, SL_BYTES(","));
 }
 }
 sl_driver_number(v_dst, SL_BYTES("{\"file\":"), sl_module_of(v_self, v_d));
+sl_buf_append(v_dst, (sl_is_public(v_self, v_d) ? SL_BYTES(",\"public\":true") : SL_BYTES(",\"public\":false")));
 sl_buf_append(v_dst, SL_BYTES(",\"effects\":"));
 sl_index_effects(v_dst, sl_number_of(v_self, v_d));
 sl_buf_append(v_dst, SL_BYTES(",\"node\":"));
@@ -14366,10 +14394,9 @@ Bytes t_29;
 size_t t_51;
 Bytes t_83;
 bool t_91;
-Bytes t_106;
-size_t t_153;
-size_t t_166;
-size_t t_197;
+size_t t_137;
+size_t t_150;
+size_t t_181;
 bool v_same = (((t_11 = sl_module_count(v_self), (t_11==sl_module_count(v_prior))) && (t_20 = v_self->f_root_dir, equal(t_20, v_prior->f_root_dir))) && (t_29 = v_self->f_std_dir, equal(t_29, v_prior->f_std_dir)));
 (void)v_same;
 size_t v_file = ((size_t)0);
@@ -14382,18 +14409,18 @@ ty_SourceFile v_p = SL_VEC_AT(ty_SourceFile, v_prior->f_modules, (v_file));
 (void)v_p;
 size_t v_count = sl_arity(v_self, (v_m.f_root).f_raw);
 (void)v_count;
-v_same = ((((t_83 = v_m.f_path, equal(t_83, v_p.f_path)) && (t_91 = v_m.f_standard, (t_91==v_p.f_standard))) && ((v_file==((size_t)0)) || (t_106 = v_m.f_source, equal(t_106, v_p.f_source)))) && (v_count==sl_arity(v_prior, (v_p.f_root).f_raw)));
+v_same = (((t_83 = v_m.f_path, equal(t_83, v_p.f_path)) && (t_91 = v_m.f_standard, (t_91==v_p.f_standard))) && (v_count==sl_arity(v_prior, (v_p.f_root).f_raw)));
 size_t v_i = ((size_t)0);
 (void)v_i;
 while ((v_same && (v_i<v_count))) {
 size_t before = sub(v_count, v_i);
-size_t v_id = (t_153 = (v_m.f_root).f_raw, sl_child(v_self, t_153, v_i));
+size_t v_id = (t_137 = (v_m.f_root).f_raw, sl_child(v_self, t_137, v_i));
 (void)v_id;
-size_t v_previous = (t_166 = (v_p.f_root).f_raw, sl_child(v_prior, t_166, v_i));
+size_t v_previous = (t_150 = (v_p.f_root).f_raw, sl_child(v_prior, t_150, v_i));
 (void)v_previous;
 ty_NodeKind v_k = sl_node_kind(v_self, v_id);
 (void)v_k;
-v_same = ((eq_NodeKind(v_k, sl_node_kind(v_prior, v_previous))) && ((!eq_NodeKind(v_k, sl_KUse())) || ((t_197 = sl_use_target(v_self, v_id), (t_197==sl_use_target(v_prior, v_previous))) && sl_same_declaration(v_self, v_prior, v_id, v_previous, false))));
+v_same = ((eq_NodeKind(v_k, sl_node_kind(v_prior, v_previous))) && ((!eq_NodeKind(v_k, sl_KUse())) || ((t_181 = sl_use_target(v_self, v_id), (t_181==sl_use_target(v_prior, v_previous))) && sl_same_declaration(v_self, v_prior, v_id, v_previous, false))));
 v_i = add(v_i, ((size_t)1));
 require(sub(v_count, v_i) < before, "loop measure did not decrease");
 }
@@ -14402,23 +14429,29 @@ require((t_51 = sl_module_count(v_self), sub(t_51, v_file)) < before, "loop meas
 }
 return v_same;
 }
+static bool sl_template_signature(const Compiler * v_self, size_t v_d) {
+(void)v_self;
+(void)v_d;
+return ((!sl_compiler_mode(v_self)) && sl_is_kind(v_self, v_d, sl_KFunction()));
+}
 static bool sl_same_headers(const Compiler * v_self, const Compiler * v_prior) {
 (void)v_self;
 (void)v_prior;
 size_t t_11;
 size_t t_20;
 size_t t_42;
-size_t t_53;
-size_t t_59;
-size_t t_97;
-size_t t_122;
+size_t t_63;
+size_t t_104;
+size_t t_129;
 bool v_same = ((t_11 = sl_generic_count(v_self), (t_11==sl_generic_count(v_prior))) && (t_20 = v_self->f_header_count, (t_20==v_prior->f_header_count)));
 (void)v_same;
 size_t v_i = ((size_t)0);
 (void)v_i;
 while ((v_same && (v_i<sl_generic_count(v_self)))) {
 size_t before = (t_42 = sl_generic_count(v_self), sub(t_42, v_i));
-v_same = (t_53 = sl_generic_at(v_self, v_i), t_59 = sl_generic_at(v_prior, v_i), sl_same_declaration(v_self, v_prior, t_53, t_59, false));
+size_t v_d = sl_generic_at(v_self, v_i);
+(void)v_d;
+v_same = (t_63 = sl_generic_at(v_prior, v_i), sl_same_declaration(v_self, v_prior, v_d, t_63, sl_template_signature(v_self, v_d)));
 v_i = add(v_i, ((size_t)1));
 require((t_42 = sl_generic_count(v_self), sub(t_42, v_i)) < before, "loop measure did not decrease");
 }
@@ -14428,12 +14461,12 @@ size_t v_base = sl_root(v_prior);
 (void)v_base;
 v_i = ((size_t)0);
 while ((v_same && (v_i<v_self->f_header_count))) {
-size_t before = (t_97 = v_self->f_header_count, sub(t_97, v_i));
+size_t before = (t_104 = v_self->f_header_count, sub(t_104, v_i));
 size_t v_id = sl_child(v_self, v_program, v_i);
 (void)v_id;
-v_same = (t_122 = sl_child(v_prior, v_base, v_i), sl_same_declaration(v_self, v_prior, v_id, t_122, sl_is_kind(v_self, v_id, sl_KFunction())));
+v_same = (t_129 = sl_child(v_prior, v_base, v_i), sl_same_declaration(v_self, v_prior, v_id, t_129, sl_is_kind(v_self, v_id, sl_KFunction())));
 v_i = add(v_i, ((size_t)1));
-require((t_97 = v_self->f_header_count, sub(t_97, v_i)) < before, "loop measure did not decrease");
+require((t_104 = v_self->f_header_count, sub(t_104, v_i)) < before, "loop measure did not decrease");
 }
 return v_same;
 }

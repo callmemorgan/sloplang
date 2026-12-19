@@ -1,0 +1,216 @@
+"""Private, opt-in cache of successful Focus proof checks.
+
+One atomic snapshot per entry file. Store no solver expressions, source,
+diagnostics or executable code. The checksum detects damaged data only.
+Just like the native build cache, the directory must have a trusted owner.
+"""
+
+import hashlib
+import json
+import os
+import secrets
+import shutil
+import stat
+import struct
+import sys
+from contextlib import suppress
+from pathlib import Path
+
+MAGIC = b"SlopP01\n"
+LIMIT = 16 * 1024 * 1024
+# Version, checksum over the context and rows, shared context fingerprint.
+HEADER = struct.Struct(">8s32s32s")
+# Function fingerprint, obligation count, vacuous postcondition.
+ROW = struct.Struct(">32sIB")
+
+
+def digest(value):
+    return hashlib.blake2s(value).digest()
+
+
+def fingerprint(*parts):
+    return digest(json.dumps(parts, ensure_ascii=True, separators=(",", ":")).encode())
+
+
+def term(node):
+    # Offsets locate errors only. Preserve tree shape, resolved names,
+    # implicit receivers, inferred types, constants and operator order.
+    return [node.kind, node.ty, node.text, *map(term, node.args)]
+
+
+def solver_build():
+    # The Python bindings can load a different shared library from the one
+    # in their package. Pin the actual local build without reading its many
+    # megabytes on each hit. If its identity is unclear, bypass the cache.
+    import z3
+    images = set()
+    for line in Path("/proc/self/maps").read_bytes().splitlines():
+        fields = line.split(None, 5)
+        if len(fields) != 6 or not os.path.basename(fields[-1]).startswith(b"libz3.so"):
+            continue
+        dev, ino, path = fields[3:]
+        meta = os.stat(path)
+        if (meta.st_ino != int(ino) or
+                meta.st_dev != os.makedev(*(int(n, 16) for n in dev.split(b":")))):
+            raise OSError("Z3 image changed")
+        images.add((meta.st_dev, meta.st_ino, meta.st_ctime_ns, meta.st_mtime_ns, meta.st_size))
+    if len(images) != 1:
+        raise OSError("cannot identify the loaded Z3 image")
+    return z3.get_full_version(), images.pop()
+
+
+def profile(compiler, program, solver):
+    """Inputs common to all functions, including record layout in field order."""
+    import z3
+    exe = shutil.which(compiler)
+    if not exe:
+        raise OSError("cannot identify the compiler")
+    files = (exe, __file__, Path(__file__).with_name("contracts.py"),
+             Path(__file__).with_name("focus_proof.py"), z3.z3.__file__, z3.z3core.__file__)
+    implementation = []
+    for path in files:
+        with open(path, "rb") as stream:
+            implementation.append(hashlib.file_digest(stream, "blake2s").hexdigest())
+    data = program.data
+    layouts = [(name, list(fields.items())) for name, fields in program.records.items()]
+    return fingerprint(implementation, sys.version, solver_build(), solver, data["proof_ir"],
+                       data["usize_bits"], data["import_graph"], program.paths, layouts)
+
+
+def private(meta):
+    return meta.st_uid == os.geteuid() and not meta.st_mode & 0o077
+
+
+def private_file(meta):
+    return stat.S_ISREG(meta.st_mode) and meta.st_nlink <= 1 and private(meta)
+
+
+class ProofCache:
+    def __init__(self, directory, compiler):
+        self.directory = directory
+        self.compiler = compiler
+        self.fd = None
+
+    def __enter__(self):
+        return self if self.directory is not None else None
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def close(self):
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+    def prepare(self, program, solver):
+        self.close()
+        self.prior = {}
+        self.entries = []
+        self.reason = "unavailable"
+        self.enabled = self.stored = False
+        if not sys.platform.startswith("linux") or "import_graph" not in program.data:
+            return
+        try:
+            self.context = profile(self.compiler, program, solver)
+            self.slot = "slop-proof-" + digest(os.fsencode(program.paths[0])).hex() + ".cache"
+            path = Path(self.directory)
+            path.mkdir(mode=0o700, exist_ok=True)
+            self.fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            if not private(os.fstat(self.fd)):
+                return
+            self.load()
+        except OSError:
+            return
+        self.enabled = True
+        # A caller sees signatures, effects and contracts. The dependency
+        # walk checks each implementation separately before any of its users.
+        self.interfaces = {
+            fn.symbol: fingerprint(fn.file, fn.public, fn.effects, list(map(term, fn.node.args[:-1]))).hex()
+            for fn in program.functions.values()
+        }
+
+    def load(self):
+        try:
+            fd = os.open(self.slot, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.fd)
+        except FileNotFoundError:
+            self.reason = "empty"
+            return
+        with os.fdopen(fd, "rb") as stream:
+            meta = os.fstat(fd)
+            if not private_file(meta):
+                raise OSError("expected a private file")
+            self.reason = "corrupt"
+            if not HEADER.size < meta.st_size <= LIMIT or (meta.st_size - HEADER.size) % ROW.size:
+                return
+            data = stream.read(meta.st_size)
+        if len(data) != meta.st_size:
+            return
+        magic, checksum, context = HEADER.unpack_from(data)
+        rows = data[HEADER.size:]
+        if magic != MAGIC or digest(context + rows) != checksum:
+            return
+        if context != self.context:
+            self.reason = "context"
+            return
+        prior = {}
+        for key, obligations, vacuous in ROW.iter_unpack(rows):
+            if key in prior or vacuous > 1:
+                return
+            prior[key] = (obligations, bool(vacuous))
+        self.prior = prior
+        self.reason = "functions"
+
+    def lookup(self, program, fn, calls):
+        key = None
+        if self.enabled:
+            key = fingerprint(self.interfaces[fn.symbol], term(fn.body),
+                              [self.interfaces[name] for name in calls])
+        saved = self.prior.get(key)
+        if saved and (saved[0] < len(fn.post) or (saved[1] and not fn.post)):
+            saved = None
+        self.entries.append((key, saved is not None))
+        if saved is None:
+            return None
+        obligations, vacuous = saved
+        return fn.report(program, obligations, len(calls), vacuous)
+
+    def publish(self, reports):
+        # Only reached after the final source revision check, and only if
+        # the entire dependency graph succeeded. Keep the last good file
+        # on an invalid edit, a failed solver query or a short write.
+        if not self.enabled or all(reused for _, reused in self.entries):
+            return
+        if HEADER.size + ROW.size * len(reports) > LIMIT:
+            return
+        rows = b"".join(ROW.pack(key, report["obligations"], "warning" in report)
+                        for (key, _), report in zip(self.entries, reports, strict=True))
+        header = HEADER.pack(MAGIC, digest(self.context + rows), self.context)
+        try:
+            self.replace(header + rows)
+        except OSError:
+            return
+        self.stored = True
+
+    def replace(self, data):
+        tmp = f".{self.slot}.{secrets.token_hex(10)}"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=self.fd)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+            with suppress(FileNotFoundError):
+                if not private_file(os.stat(self.slot, dir_fd=self.fd, follow_symlinks=False)):
+                    raise OSError("expected a private file")
+            os.replace(tmp, self.slot, src_dir_fd=self.fd, dst_dir_fd=self.fd)
+        finally:
+            with suppress(FileNotFoundError):
+                os.unlink(tmp, dir_fd=self.fd)
+
+    def stats(self, reports):
+        reused = sum(hit for _, hit in self.entries)
+        checked = len(reports) - reused
+        state = ("bypass" if not self.enabled else "hit" if not checked else
+                 "partial" if reused else "miss")
+        return {"cache": state, "reason": self.reason, "checked": checked, "reused": reused,
+                "stored": self.stored,
+                "functions": [{"file": row["file"], "name": row["name"], "reused": hit}
+                              for (_, hit), row in zip(self.entries, reports, strict=True)]}
