@@ -24,7 +24,7 @@ Two smaller tools would help here. A formatter should leave already formatted co
 | --- | --- | --- |
 | Data and types | Named records, distinct IDs, tagged unions and [generic functions](card.md#generics) | Can we allow `match` in more expressions and support reusable operations through coherent traits? |
 | Errors | [`Result[T,E]` and `?`](../examples/unhex.slop) preserve error types. A successful result can carry an owner. | How can an ordinary union hold an owned value and still clean it up exactly once on every path? |
-| Collections | [Nested vectors](../examples/transpose.slop) own rows. Existing `WordMap` handles map bytes to machine words. | What would typed maps, sets, fixed arrays and arenas with checked handles cost in copies and allocations? |
+| Collections | [Nested vectors](../examples/transpose.slop) own rows. [Ordered maps](card.md#ordered-maps) pair copyable keys and values. | How should a map transfer an owned value on replacement or removal? What would sets, fixed arrays and arenas with checked handles cost? |
 | Modules | [Explicit imports](../bootstrap/README.md#local-modules) resolve local files from a root. | How can local packages preserve stable identities and reproducible builds across machines? |
 | Files and text | [Input cursors](../bootstrap/README.md#streams-files-and-workers) read chunks. `Bytes` can contain any bytes. | Can a program copy a binary file in bounded memory, report a failed write and close the file reliably? How should validated UTF-8 differ from raw bytes? |
 | Functional code | Named callbacks and generic helpers like [`map`](../std/option.slop) | Can [`sum_even`](../examples/pipeline.slop) use scoped lambdas, pipes and a fold that stops on overflow without allocating an intermediate list? |
@@ -48,11 +48,11 @@ A file inspection tool needs to tell a missing file apart from the wrong kind of
 
 ### Three projects that test the design
 
-**A symbol table in Slop.** [Local bindings](../compiler/host_symbols.slop) already live in a vector. Measure the cost of lookup and growth in a compiler build, including allocations and copies. Use that workload to judge a typed map.
+**A symbol table in Slop.** The [local binding replay](building-slop.md#measure-a-map-on-compiler-bindings) favors the compiler's short vector. Would an index help with larger scopes or [module declarations](../compiler/host_symbols.slop)?
 
 **A safe transfer.** Extend [`transfer`](../examples/transfer.slop) from the scalar lab to a checked call. Preserve the total on success, reject overlapping writes and report an insufficient balance before either account changes.
 
-**An inventory report.** Read item names and quantities from stdin. Merge duplicates in a typed map, report malformed lines by number, handle overflow and print results in a stable order. Compare with a straightforward Python implementation on the same inputs and failure cases.
+**An inventory report.** [Inventory](../examples/README.md#count-inventory) combines duplicate names and prints valid counts in order. [Tests](../bootstrap/test_map.py) compare both output streams and exit status with a Python dictionary. Can a streaming version keep just the distinct keys while releasing each input block?
 
 ## From a command to a resilient tool
 

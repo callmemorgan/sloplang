@@ -1,0 +1,137 @@
+// An ordered map. Use one pure total order throughout a map's lifetime.
+// Equal keys occupy one slot. A put replaces both the key and the value.
+use std.option.{Option}
+
+pub type Order = Less | Equal | Greater
+pub type Compare[K] = fn(K,K)->Order !{}
+
+pub fn by_bytes(a b:Bytes)->Order !{} = {
+  let result = compare_bytes(a,b)
+  if result==0 then Less else if result==1 then Equal else Greater
+}
+
+pub fn by_usize(a b:usize)->Order !{} =
+  if a<b then Less else if a==b then Equal else Greater
+
+pub type Entry[K,V] = {key:K,value:V}
+
+// An AA tree indexes the entries. Links are one-based with zero for an
+// empty subtree. Rotations only touch links, even for large records.
+pub type Link = {left:usize,right:usize,level:usize,count:usize}
+pub type Map[K,V] = {entries:Vec[Entry[K,V]],links:Vec[Link],root:usize}
+
+pub fn empty[K,V]()->Map[K,V] !{alloc} =
+  Map(Vec[Entry[K,V]](),Vec[Link](),0)
+
+pub fn size[K,V](in m:Map[K,V])->usize !{} = m.entries.len
+
+fn reset(mut root:usize)->Unit !{state} = { root = 0 }
+
+pub fn clear[K,V](mut m:Map[K,V])->Unit !{state} = {
+  m.entries.clear()
+  m.links.clear()
+  reset(mut m.root)
+}
+
+fn node(in links:Vec[Link],i:usize)->Link !{} =
+  if i==0 then Link(0,0,0,0) else links[i-1]
+
+// A hit names the storage slot. A miss gives the sorted insertion rank.
+type Position = Found(usize) | Missing(usize)
+
+fn locate[K,V](in m:Map[K,V],key:K,cmp:Compare[K])->Position !{} = {
+  let mut i = m.root
+  let mut rank = 0
+  for step in 0..m.entries.len {
+    if i==0 { break }
+    let link = m.links[i-1]
+    match cmp(key,m.entries[i-1].key) {
+      Equal => { return Found(i-1) },
+      Less => { i = link.left },
+      Greater => {
+        rank = rank+node(m.links,link.left).count+1
+        i = link.right
+      }
+    }
+  }
+  Missing(rank)
+}
+
+fn relink(mut links:Vec[Link],i left right level:usize)->Unit !{state} = {
+  let count = 1+node(links,left).count+node(links,right).count
+  links.set(i-1,Link(left,right,level,count))
+}
+
+// Insert by rank so recursion carries only indices and the vector loan.
+fn insert(mut links:Vec[Link],mut root:usize,rank:usize)->Unit !{alloc,state} = {
+  if root==0 {
+    links.push(Link(0,0,1,1))
+    root = links.len
+    return ()
+  }
+  let saved = links[root-1]
+  let mut left = saved.left
+  let mut right = saved.right
+  let less = node(links,left).count
+  if rank<=less then insert(mut links,mut left,rank)
+  else insert(mut links,mut right,rank-less-1)
+
+  // Skew a same-level left link to the right.
+  let a = node(links,left)
+  if a.level==saved.level {
+    relink(mut links,root,a.right,right,saved.level)
+    right = root
+    root = left
+    left = a.left
+  }
+  // Split two consecutive same-level right links by promoting the middle.
+  let b = node(links,right)
+  if node(links,b.right).level==saved.level {
+    relink(mut links,root,left,b.left,saved.level)
+    relink(mut links,right,root,b.right,saved.level+1)
+    root = right
+  } else {
+    relink(mut links,root,left,right,saved.level)
+  }
+}
+
+pub fn put_by[K,V](mut m:Map[K,V],key:K,value:V,cmp:Compare[K])->Unit !{alloc,state} =
+  match locate(m,key,cmp) {
+    Found(i) => m.entries.set(i,Entry(key,value)),
+    Missing(rank) => {
+      m.entries.push(Entry(key,value))
+      insert(mut m.links,mut m.root,rank)
+    }
+  }
+
+pub fn lookup_by[K,V](in m:Map[K,V],key:K,cmp:Compare[K])->Option[V] !{} =
+  match locate(m,key,cmp) {
+    Found(i) => Some(m.entries[i].value),
+    Missing(rank) => None
+  }
+
+// Byte keys use the unsigned lexicographic order of compare_bytes.
+pub fn lookup[V](in m:Map[Bytes,V],key:Bytes)->Option[V] !{} =
+  lookup_by(m,key,by_bytes)
+
+pub fn put[V](mut m:Map[Bytes,V],key:Bytes,value:V)->Unit !{alloc,state} =
+  put_by(mut m,key,value,by_bytes)
+
+// Sorted rank is zero-based and can change after a new key is inserted.
+pub fn entry_at[K,V](in m:Map[K,V],index:usize)->Option[Entry[K,V]] !{} = {
+  if index>=m.entries.len { return None }
+  let mut i = m.root
+  let mut rank = index
+  for step in 0..m.entries.len {
+    if i==0 { break }
+    let link = m.links[i-1]
+    let less = node(m.links,link.left).count
+    if rank==less { return Some(m.entries[i-1]) }
+    if rank<less then { i = link.left }
+    else {
+      rank = rank-less-1
+      i = link.right
+    }
+  }
+  None
+}

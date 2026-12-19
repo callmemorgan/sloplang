@@ -11,3 +11,4 @@ log_offsets	examples/log_offsets.slop	INFO\nERROR disk\nWARN ERROR\nERROR	5\n27\
 generics	examples/generics.slop	host=localhost\nport=8080\n	8080\n		0	port	80
 line_offsets	examples/line_offsets.slop	ab\n\ncd\n	4\n3\n0\n		0
 deltas	examples/deltas.slop	\xff\x00\xff	byte deltas\n-255\n255\n		0
+inventory	examples/inventory.slop	washers 4\nbolts 2\nnuts ?\nbolts 3\ngaskets 0\n	bolts 5\ngaskets 0\nwashers 4\n	line 3: invalid quantity\n	1

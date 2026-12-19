@@ -1,0 +1,343 @@
+"""Exercise std.map through ordinary imports, including the inventory program."""
+
+from itertools import permutations
+import json
+import os
+from pathlib import Path
+import random
+import re
+import shlex
+import subprocess
+import tempfile
+import unittest
+
+from bootstrap.test_ownership import ALLOC, FREE
+
+
+ROOT = Path(__file__).resolve().parents[1]
+COMPILER = Path(os.environ.get("SLOPC", ROOT / "build/slopc")).resolve()
+INVENTORY = ROOT / "examples/inventory.slop"
+IMPORTS = """use std.map.{Map,Order,Entry,empty,put,lookup,size,clear,entry_at,put_by,lookup_by,by_usize}
+use std.option.{Option,unwrap_or,is_none}
+"""
+
+
+def compile_map(source=None, *flags):
+    args = [COMPILER, "--json", "--file", INVENTORY, "--std-root", ROOT / "std", *flags]
+    if source is not None:
+        args.append("--overlay-stdin")
+    return subprocess.run(args, input=source, capture_output=True, timeout=15)
+
+
+def build(exe, source=None, *, trace=False):
+    result = compile_map(source)
+    if result.returncode or result.stderr:
+        raise AssertionError(result.stderr)
+    cc = shlex.split(os.environ.get("CC", "cc"))
+    flags = ["-DSLOP_VEC_TRACE"] if trace else []
+    subprocess.run([*cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
+                    "-pthread", "-I", ROOT / "bootstrap", *flags, "-x", "c", "-", "-lm", "-o", exe],
+                   input=result.stdout, check=True, timeout=90)
+
+
+class MapTests(unittest.TestCase):
+    def check(self, source, expected, allocations, data=b""):
+        exe = Path(self.enterContext(tempfile.TemporaryDirectory())) / "program"
+        build(exe, (IMPORTS + source).encode(), trace=True)
+        result = subprocess.run([exe], input=data, capture_output=True, timeout=15)
+        self.assertEqual((result.returncode, result.stdout), (0, expected), result.stderr[:512])
+        self.assertEqual(result.stderr, ALLOC * allocations + FREE * allocations)
+
+    def test_missing_zero_overwrite_and_pure_queries(self):
+        self.check("""
+fn read(in xs:Map[Bytes,usize],key:Bytes)->usize !{} = unwrap_or(lookup(xs,key),77)
+fn main()->Unit = {
+  let mut xs = empty[Bytes,usize]()
+  print_num(read(xs,""))
+  put(mut xs,"",0)
+  put(mut xs,"a",42)
+  put(mut xs,"a",9)
+  print_num(read(xs,""))
+  print_num(read(xs,"a"))
+  print_num(size(xs))
+  let mut flags = empty[Bytes,Option[Bool]]()
+  put(mut flags,"unknown",None[Bool]())
+  if lookup(flags,"unknown")==Some(None[Bool]()) { print_line("present") }
+  if is_none(lookup(flags,"other")) { print_line("missing") }
+}
+""", b"77\n0\n9\n2\npresent\nmissing\n", 4)
+
+    def test_nominal_keys_and_values_follow_the_chosen_order(self):
+        self.check("""
+type Bin = {id:usize,label:Bytes}
+type Stock = Uncounted | Counted(usize)
+fn newest(a b:Bin)->Order !{} = by_usize(b.id,a.id)
+fn main()->Unit = {
+  let mut bins = empty[Bin,Stock]()
+  put_by(mut bins,Bin(1,"one"),Counted(1),newest)
+  put_by(mut bins,Bin(9,"nine"),Uncounted,newest)
+  put_by(mut bins,Bin(1,"first"),Counted(5),newest)
+  if lookup_by(bins,Bin(1,""),newest)==Some(Counted(5)) { print_num(size(bins)) }
+  for i in 0..size(bins) {
+    match entry_at(bins,i) {
+      Some(pair) => print_line(pair.key.label),
+      None => print_line("missing")
+    }
+  }
+}
+""", b"2\nnine\nfirst\n", 2)
+
+    def test_sorted_ranks_and_tree_invariants_after_growth_and_reuse(self):
+        self.check("""
+fn valid(in m:Map[usize,usize],n:usize)->Bool !{} = {
+  if size(m)!=n || m.links.len!=n || m.links[m.root-1].count!=n { return false }
+  for i in 0..n {
+    let link = m.links[i]
+    let l = link.left
+    let r = link.right
+    let left = if l==0 then 0 else m.links[l-1].level
+    let right = if r==0 then 0 else m.links[r-1].level
+    let count = 1+(if l==0 then 0 else m.links[l-1].count)+(if r==0 then 0 else m.links[r-1].count)
+    if left+1!=link.level || right<left || right>link.level || count!=link.count { return false }
+    if r!=0 {
+      let last = m.links[r-1].right
+      if last!=0 && m.links[last-1].level>=link.level { return false }
+    }
+    if lookup_by(m,i,by_usize)!=Some(n-i) { return false }
+    match entry_at(m,i) {
+      None => { return false },
+      Some(e) => if e.key!=i || e.value!=n-i { return false }
+    }
+  }
+  is_none(entry_at(m,n)) && is_none(entry_at(m,usize_max())) && is_none(lookup_by(m,n,by_usize))
+}
+
+fn main()->Unit = {
+  let mut xs = empty[usize,usize]()
+  let n = 8192
+  for pass in 0..3 {
+    for i in 0..n {
+      let k = if pass==0 then i else if pass==1 then n-1-i else i*4051%n
+      put_by(mut xs,k,i,by_usize)
+    }
+    for i in 0..n { put_by(mut xs,i,n-i,by_usize) }
+    if valid(xs,n) { print_num(size(xs)) }
+    clear(mut xs)
+    if size(xs)!=0 || !is_none(entry_at(xs,0)) || !is_none(lookup_by(xs,0,by_usize)) { return () }
+  }
+  print_line("cleared")
+}
+""", b"8192\n8192\n8192\ncleared\n", 2)
+
+    def test_every_insertion_order_of_eight_keys_and_each_prefix(self):
+        # The input itself is the oracle for presence, value and sorted rank.
+        orders = b"".join(bytes(order) for order in permutations(range(8)))
+        self.check("""
+fn check(in m:Map[usize,usize],prefix:Bytes)->Bool = {
+  if size(m)!=prefix.len { return false }
+  let mut rank = 0
+  for key in 0..8 {
+    let pos = find_byte(prefix,0,narrow(key))
+    let found = lookup_by(m,key,by_usize)
+    if pos==prefix.len then {
+      if !is_none(found) { return false }
+    } else {
+      if found!=Some(pos) || entry_at(m,rank)!=Some(Entry(key,pos)) { return false }
+      rank = rank+1
+    }
+  }
+  is_none(entry_at(m,rank))
+}
+fn main(in src:[u8])->usize = {
+  let mut m = empty[usize,usize]()
+  for i in 0..src.len/8 {
+    let keys = src[i*8..i*8+8]
+    clear(mut m)
+    for j in 0..8 {
+      put_by(mut m,widen(keys[j]),j+1,by_usize)
+      put_by(mut m,widen(keys[j]),j,by_usize)
+      if !check(m,keys[0..j+1]) { return 1 }
+    }
+  }
+  print_num(src.len/8)
+  0
+}
+""", b"40320\n", 2, orders)
+
+    def test_snapshot_survives_owner_release_and_map_transfer(self):
+        self.check("""
+fn names()->Map[Bytes,Bytes] = {
+  let mut data = byte_vec()
+  vec_extend(mut data,"first")
+  let mut xs = empty[Bytes,Bytes]()
+  put(mut xs,vec_bytes(data),"saved")
+  vec_clear(mut data)
+  vec_extend(mut data,"other")
+  put(mut xs,"second",vec_bytes(data))
+  move(xs)
+}
+fn main()->Unit = {
+  let original = names()
+  let xs = move(original)
+  print_line(unwrap_or(lookup(xs,"first"),"?"))
+  print_line(unwrap_or(lookup(xs,"second"),"?"))
+  print_line(unwrap_or(lookup(xs,"other"),"absent"))
+}
+""", b"saved\nother\nabsent\n", 3)
+
+    def test_error_propagation_releases_both_arrays(self):
+        self.check("""
+fn quantity()->Result[usize,Bytes] = Err("missing")
+fn load()->Result[Map[Bytes,usize],Bytes] = {
+  let mut xs = empty[Bytes,usize]()
+  put(mut xs,"bolts",2)
+  let n = quantity()?
+  put(mut xs,"nuts",n)
+  Ok(move(xs))
+}
+fn main()->Unit = match load() {
+  Ok(counts) => print_num(size(counts)),
+  Err(e) => print_line(e)
+}
+""", b"missing\n", 2)
+
+    def test_scratch_return_and_missing_effects(self):
+        for source, code, reason in [
+            ("""fn leak()->Map[Bytes,usize] = {
+  scratch {
+    let mut xs = empty[Bytes,usize]()
+    put(mut xs,number_text(8),1)
+    return move(xs)
+  }
+  empty[Bytes,usize]()
+}
+fn main()->Unit = ()""", "compile", "scratch value cannot escape through return"),
+            ("""fn main()->Unit !{alloc} = {
+  let mut xs = empty[Bytes,usize]()
+  put(mut xs,"x",1)
+}""", "missing_effect", "state"),
+            ("""fn main()->Unit !{state} = {
+  let mut xs = empty[Bytes,usize]()
+  clear(mut xs)
+}""", "missing_effect", "alloc"),
+        ]:
+            with self.subTest(reason=reason):
+                result = compile_map((IMPORTS + source).encode())
+                self.assertEqual((result.returncode, result.stdout), (1, b""), result.stderr)
+                issue = json.loads(result.stderr)
+                self.assertEqual(issue["code"], code)
+                self.assertEqual(issue.get("expected", issue["message"]), reason)
+
+    def test_reject_wrong_types_loans_temporary_storage_and_effectful_order(self):
+        prefix = IMPORTS + """
+fn noisy(a b:usize)->Order = {
+  print_num(a)
+  by_usize(a,b)
+}
+fn main()->Unit = {
+  let mut xs = empty[Bytes,usize]()
+  let mut ys = empty[usize,Bytes]()
+"""
+        for body, code, span in [
+            ("let result = lookup(xs,7)", "argument_type", "7"),
+            ('put(mut xs,"x",false)', "argument_type", "false"),
+            ('let result = lookup_by(ys,"x",by_usize)', "argument_type", '"x"'),
+            ('put_by(mut ys,4,"x",noisy)', "callback_effect", "noisy"),
+            ('let later = move(xs)\n put(mut xs,"x",9)', "use_after_move", "mut xs"),
+            ('let w = xs.entries.view()\n put(mut xs,"x",1)', "live_view", "mut xs"),
+            ('put(mut xs,"x",size(xs))', "loan_conflict", "xs"),
+            ('let v = byte_vec()\n let w = vec_view(v)\n put(mut xs,w,3)', "compile", "w"),
+            ('scratch { put(mut xs,number_text(8),4) }', "compile", "mut xs"),
+            ('scratch { put_by(mut ys,7,number_text(8),by_usize) }', "compile", "mut ys"),
+        ]:
+            with self.subTest(body=body):
+                source = (prefix + body + "\n}\n").encode()
+                result = compile_map(source)
+                self.assertEqual((result.returncode, result.stdout), (1, b""), result.stderr)
+                issue = json.loads(result.stderr)
+                self.assertEqual(issue["code"], code, issue)
+                self.assertEqual(issue["file"], str(INVENTORY))
+                self.assertEqual(issue["start"], source.rindex(span.encode()))
+                self.assertEqual(source[issue["start"]:issue["end"]], span.encode())
+                if body.startswith("scratch"):
+                    self.assertIn("scratch value cannot escape", issue["message"])
+
+    def test_focus_reports_the_wrong_key_in_the_callers_body(self):
+        result = compile_map(None, "--focus", "updated", "--replace",
+                             "lookup(counts,item.name)", "lookup(counts,item.count)")
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
+        issue = json.loads(result.stderr)
+        self.assertEqual((issue["code"], issue["function"], issue["argument"],
+                          issue["expected"], issue["actual"]),
+                         ("argument_type", "updated", 2, "Bytes", "usize"))
+        self.assertIn("body", issue)
+
+
+def inventory(data, limit):
+    """Independent reference using exact integers and a dictionary sorted at output."""
+    rows = data.split(b"\n")
+    if not rows[-1]:
+        rows.pop()
+    totals, errors = {}, []
+    for number, row in enumerate(rows, 1):
+        fields = re.findall(rb"[^ \t\r]+", row)
+        if not fields:
+            message = "missing item"
+        elif len(fields) == 1:
+            message = "missing quantity"
+        elif len(fields) > 2:
+            message = "unexpected field"
+        elif not fields[1].isdigit():
+            message = "invalid quantity"
+        else:
+            name, digits = fields
+            # Skip Python's limit on conversion of very long decimal strings.
+            digits = digits.lstrip(b"0") or b"0"
+            amount = int(digits) if len(digits) <= len(str(limit)) else limit + 1
+            total = totals.get(name, 0) + amount
+            if amount > limit:
+                message = "quantity overflow"
+            elif total > limit:
+                message = "total overflow"
+            else:
+                totals[name] = total
+                continue
+        errors.append(f"line {number}: {message}\n".encode())
+    report = b"".join(name + b" %d\n" % totals[name] for name in sorted(totals))
+    return int(bool(errors)), report, b"".join(errors)
+
+
+class InventoryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        work = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
+        cls.exe = work / "inventory"
+        build(cls.exe)
+        build(work / "limit", b"fn main()->Unit = print_num(usize_max())")
+        cls.limit = int(subprocess.check_output([work / "limit"], timeout=5))
+
+    def compare(self, data):
+        expected = inventory(data, self.limit)
+        result = subprocess.run([self.exe], input=data, capture_output=True, timeout=15)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), expected)
+
+    def test_invalid_rows_keep_valid_counts_and_original_line_numbers(self):
+        limit = self.limit
+        for data in (b"", b"\n", b"\t  \r\nbolt 0\nbolt\t\nbolt 004\n",
+                     b"washers 4\nbolts 2\nnuts ?\nbolts 3\ngaskets 0\n",
+                     b"  a 2 \r\nb -1\nc 1x\nx 0 0\nb +1\nb 1.0\nb\n\t a\t3",
+                     b"\xff 8\na\0x 0\nz 1\na 3\n\0 9\na\0 2\na\0x 11\n",
+                     b"x %d\nx 1\ny %d\ny 2\nx 0\nz 7\nz %d\nz 2" % (limit, limit+1, limit),
+                     b"all " + b"9"*5000 + b"\nall 0000\nall 1",
+                     b"a " + b"9"*5000 + b"x\nb " + b"0"*5000 + b"1"):
+            with self.subTest(data=data):
+                self.compare(data)
+
+    def test_same_totals_in_every_order_with_duplicates_and_shared_prefixes(self):
+        rows = [b"part-%05d %d\n" % (i, i % 17) for i in range(8193)]
+        rows.extend(b"part-%05d 7\n" % i for i in range(0, 8193, 3))
+        rows.sort()
+        self.compare(b"".join(rows))
+        self.compare(b"".join(reversed(rows)))
+        random.Random(5405).shuffle(rows)
+        self.compare(b"".join(rows))

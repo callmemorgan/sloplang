@@ -122,6 +122,24 @@ The second command shows [an ordinary program](../examples/first_line.slop) usin
 - **One description of runtime operations.** The [prelude](../compiler/compile.slop) groups built-in signatures with their effects and native-only limits. Tests cross-check them against the runtime and the frozen Python comparison.
 - **Resolve receiver evaluation.** In `check(child(id,1),TUsize)` the outer call writes through `self` while an argument reads it. An earlier syntax-tree scan found 54 such calls in 19 compiler functions. The draft's immediate exclusive loan conflicts with this pattern. First try hoisting the read to a local. If we later allow delayed activation, forbid competing writes, escaping reads and suspension during argument evaluation. Test observable order and rejection of aliases.
 
+### Measure a map on compiler bindings
+
+Run `make check-map` after `make check`. The [tests](../bootstrap/test_map.py) try all 40,320 insertion orders of eight keys and compare the [inventory report](../examples/inventory.slop) with a Python dictionary, including bad rows and overflow. Then the command tries the same [Slop map](../std/map.slop) on [compiler bindings](../compiler/host_symbols.slop).
+
+The [measurement script](../benchmarks/maps.py) builds a temporary compiler that logs each local binding, lookup and scope exit during a self-build. It requires byte-identical generated C. A separate [Slop program](../benchmarks/map_bindings.slop) replays the names with a reverse vector scan and with a map plus a stack to restore shadowed names. Both must reproduce every slot, including zero for an unbound name.
+
+On one Linux x86-64 run, 4,035 bindings and 5,441 scope rewinds produced 54,488 lookups. At most 39 names were live at once. Scanning backward took 223,028 name comparisons, about four per lookup. The vector was faster, so it stays in the compiler. The inventory report benefits from reading the map in sorted order.
+
+| Workload | First allocations | Growth calls | Vector slot writes | Bytes written to slots | Median per replay |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Local names in a vector | 1 | 2 | 4,035 | 64,560 | 2.07 ms |
+| Local names in a map with an undo stack | 3 | 6 | 23,678 | 679,208 | 4.46 ms |
+| Inventory with 4,096 names entered twice in reverse order | 2 | 16 | 65,512 | 2,030,848 | Untimed |
+
+The timing covers only the name operations and checks, with the trace already decoded. Each figure is the median of seven batches of 100 replays, alternating which implementation ran first. The replay leaves out the type and mutability fields of a full compiler binding. These timings cannot predict whole-build speed.
+
+A separate build counts vector pushes and replacements, including tree links. Every vector allocation had a matching release. No workload copied key contents through the runtime snapshot helper. The totals exclude compiler temporaries, input buffers and any copying inside `realloc`. Because an allocation can grow in place, the script sums the live bytes at each growth and reports them as `growth_live_bytes`.
+
 ## 6. Run Focus in Slop
 
 `./slop focus count --file examples/overlap.slop --at 47` reports the type of `starts_with(i,pattern)` and the implicit `self` supplied by the checker. `./slop focus Reply --file examples/reply.slop --matches` lists resolved match sites, including those in dependencies. Each missing arm on the selected union is reported, and any omission fails the query. Other errors can stop the search early.

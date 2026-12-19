@@ -19,6 +19,7 @@ These features are on `main` after `v0.1.0`. If you already have a checkout, run
 - **M2. [Reuse proofs after an edit](tools/focus.md#reuse-proofs-after-an-edit).** Pass `--cache-dir DIR` to `focus --prove` on Linux. After a helper changes, Focus proves the new body before reusing any caller's proof. A changed contract makes Focus check the direct callers again.
 - **M3. [Preview a new case across files](tools/focus.md#add-a-reply-case).** Add `Cancelled` to [`Reply`](examples/reply.slop), supply an arm for each checked match and append a call in `main`. Focus checks the changes together and returns the proposed source or byte edits without writing files.
 - **M4. [Find the view blocking a write](tools/focus.md#find-the-view-blocking-a-write).** Try growing the vector in [line offsets](examples/line_offsets.slop) while reading its view. Slop points to the write, the binding that created the view and the closing brace that ends the borrow. Focus JSON includes all three locations.
+- **M5. [Count inventory with an ordered map](examples/README.md#count-inventory).** [`std.map`](std/map.slop) stores typed keys and values and returns `None` for a missing key. The [inventory example](examples/inventory.slop) adds duplicate rows, reports bad quantities and overflow by line number, and prints the valid totals in key order.
 
 [Compare `v0.1.0` with `main`](https://github.com/callmemorgan/sloplang/compare/v0.1.0...main)
 

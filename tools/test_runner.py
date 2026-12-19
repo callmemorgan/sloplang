@@ -37,7 +37,8 @@ class RunnerTests(unittest.TestCase):
 
     def test_default_names_and_filter(self):
         lines = subprocess.check_output([SLOP, "test", "--list"], cwd=ROOT).splitlines()
-        self.assertEqual(len(set(lines)), 12)
+        self.assertEqual(len(set(lines)), 13)
+        self.assertIn(b"inventory", lines)
         self.assertEqual(lines[:2], [b"hello", b"factorial"])
         result = subprocess.check_output([SLOP, "test", "reply", "hello", "reply"], cwd=ROOT, timeout=30)
         self.assertEqual(result, b"PASS hello\nPASS reply\n2/2 passed\n")

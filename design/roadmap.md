@@ -1,30 +1,12 @@
 # Sloplang roadmap
 
-**Next, we want typed maps for everyday data and bounded queues for passing work between workers.** Both need clear rules for who owns the data, when memory is released and what happens if an operation fails.
+**Next, we want to pass work between workers without losing track of who owns each buffer.** A bounded queue should tell the sender when it fills up or the receiver stops.
 
 These are proposals with no target release date. Each milestone keeps its ID when priorities change. For completed work, see the [changelog](../CHANGELOG.md). The [language card](card.md#native-compiler) covers syntax you can use today.
 
 For a bigger design choice, compare [seven possible futures for Slop](futures.md). Each path applies the same change to a log report and asks what Slop should make easiest for a model.
 
 ## Next up
-
-### M5. Count inventory with a typed map
-
-Start with the [inventory report](feature-map.md#three-projects-that-test-the-design). Two rows for bolts should add to the same count. Blank quantities and bad numbers need a line number, and the report should always print the same items in the same order.
-
-**First test.** Read these five rows from stdin.
-
-```text
-washers 4
-bolts 2
-nuts ?
-bolts 3
-gaskets 0
-```
-
-Report the bad quantity on line 3. Print `bolts 5`, `gaskets 0` and `washers 4` in that order. Keep a missing key distinct from a count of zero. Reject a lookup with the wrong key type.
-
-**How to judge it.** Check duplicate keys, overflow and growth. A key read from a temporary buffer must stay valid or be rejected before that buffer is released. Count copies and allocations. Try the same map for [compiler bindings](../compiler/host_symbols.slop) before deciding which operations need compiler support.
 
 ### M6. Send owned data through a bounded queue
 

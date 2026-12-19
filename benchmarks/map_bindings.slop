@@ -1,0 +1,85 @@
+// Replay the name-stack operations recorded by benchmarks.maps. Check every
+// slot against the real compiler. Decode once, outside the timed section.
+use std.map.{empty,lookup,put,clear}
+use std.option.{unwrap_or}
+
+type Binding = {name:Bytes,slot:usize}
+type Event = Bind(Bytes) | Rewind(usize) | Find(Binding)
+
+fn decode(src:Bytes)->Vec[Event] = {
+  let mut events = Vec[Event]()
+  let mut i = 0
+  while i<src.len decreases src.len-i {
+    let stop = find_byte(src,i,10)
+    let data = src[i+1..stop]
+    if src[i]==43 then events.push(Bind(data))
+    else if src[i]==45 then events.push(Rewind(parse_num(data)))
+    else {
+      let space = find_byte(data,0,32)
+      events.push(Find(Binding(data[space+1..data.len],parse_num(data[0..space]))))
+    }
+    i = stop+1
+  }
+  move(events)
+}
+
+fn scan(in events:Vec[Event])->Bool = {
+  let mut names = Vec[Bytes]()
+  for i in 0..events.len {
+    match events[i] {
+      Bind(name) => names.push(name),
+      Rewind(base) => {
+        while names.len>base decreases names.len { let removed = names.pop() }
+      },
+      Find(query) => {
+        let mut at = names.len
+        while at>0 && names[at-1]!=query.name decreases at { at = at-1 }
+        if at!=query.slot { return false }
+      }
+    }
+  }
+  true
+}
+
+// A slot of zero means unbound in the compiler. Restore shadowed bindings
+// on scope exit and discard the whole index at a function boundary.
+fn indexed(in events:Vec[Event])->Bool = {
+  let mut names = empty[Bytes,usize]()
+  let mut undo = Vec[Binding]()
+  for i in 0..events.len {
+    match events[i] {
+      Bind(name) => {
+        undo.push(Binding(name,unwrap_or(lookup(names,name),0)))
+        put(mut names,name,undo.len)
+      },
+      Rewind(base) => {
+        if base==0 then {
+          undo.clear()
+          clear(mut names)
+        } else {
+          while undo.len>base decreases undo.len {
+            let prior = undo.pop()
+            put(mut names,prior.name,prior.slot)
+          }
+        }
+      },
+      Find(query) => if unwrap_or(lookup(names,query.name),0)!=query.slot { return false }
+    }
+  }
+  true
+}
+
+fn main(in src:[u8])->usize = {
+  let events = decode(src)
+  let table = arg(0)=="map"
+  let repeat = parse_num(arg(1))
+  if argc()==3 { err_line("begin replay") }
+  let start = monotonic_ms()
+  for r in 0..repeat {
+    let ok = if table then indexed(events) else scan(events)
+    if !ok { return 1 }
+  }
+  print_num(monotonic_ms()-start)
+  if argc()==3 { err_line("end replay") }
+  0
+}

@@ -14,7 +14,7 @@ SOURCES := $(FRONT) $(sort $(filter-out $(FRONT),$(wildcard compiler/*.slop)))
 # Refresh can put the staged runtime first on the include path.
 NATIVE = $(CC) -std=c11 $(1) $(CPPFLAGS) $(CFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - -lm -o
 
-.PHONY: all bootstrap selfhost check check-focus check-cache check-proofs test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline outline prove-scan prove-decimal prove-tokenizer
+.PHONY: all bootstrap selfhost check check-focus check-cache check-proofs check-map test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline outline prove-scan prove-decimal prove-tokenizer
 .PHONY: apps check-apps blood-fetch blood-check blood-extra blood-benchmark blood-series blood-series-full blood-memory blood-options blood-validation blood-summary blood-confirmation
 .PHONY: prove-bounds prove-successor prove-range prove-vector prove-integers prove-format $(addprefix build/,$(APPS))
 .NOTPARALLEL:
@@ -168,7 +168,7 @@ selfhost: build/compiler.slop
 ready: | build
 	@if [ "$(SLOPC)" = build/slopc ] && [ ! -x build/slopc ]; then $(MAKE) --no-print-directory bootstrap >&2; fi
 
-EXAMPLES := hello factorial overlap reply wc first_line read_sizes unhex log_offsets generics line_offsets deltas
+EXAMPLES := hello factorial overlap reply wc first_line read_sizes unhex log_offsets generics line_offsets deltas inventory
 EXAMPLE_BINS := $(addprefix build/examples/,$(EXAMPLES))
 .PHONY: build/slop-test $(EXAMPLE_BINS)
 
@@ -196,7 +196,7 @@ check: all $(EXAMPLE_BINS)
 	build/slopc --focus main --body 'print_num(42)' --emit-c < examples/hello.slop > build/focus-main.c
 	printf 'fn main()->Unit = print_num(42)\n' | build/slopc > build/clean-main.c
 	cmp build/focus-main.c build/clean-main.c
-	@echo 'All twelve examples, outline and native Focus passed.'
+	@echo 'All $(words $(EXAMPLES)) examples, outline and native Focus passed.'
 
 # This opt-in comparison needs Python. The command itself is native.
 check-focus: ready
@@ -210,6 +210,11 @@ check-cache: ready
 check-proofs: ready
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_focus_preview lab.test_focus_proof lab.test_proof_cache
 	$(PYTHON) -m lab.check_focus_proofs --compiler "$(SLOPC)" --check-reuse
+
+# The normal native check covers the inventory example without Python.
+check-map: ready
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest bootstrap.test_map
+	SLOPC="$(SLOPC)" $(PYTHON) -m benchmarks.maps
 
 # Honor the selected compiler and flags on each explicit build. Concurrent
 # builds must never expose a partial source, translation or executable.

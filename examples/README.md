@@ -4,7 +4,7 @@ Start at the repository root and run [`make check`](../README.md#build-and-run) 
 
 ## Run a program
 
-All 14 programs here have a `main` function. Replace `hello` in the command below with a program name from the table and supply its input. Use `--root .` for examples that import from `compiler/`. The toolchain finds [the standard library](../bootstrap/README.md#standard-library-root) separately.
+Each program here has a `main` function. Replace `hello` in the command below with a program name from the table and supply its input. Use `--root .` for examples that import from `compiler/`. The toolchain finds [the standard library](../bootstrap/README.md#standard-library-root) separately.
 
 ```sh
 ./slop run examples/hello.slop
@@ -35,9 +35,34 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 | [transpose](transpose.slop) | Store rows as nested vectors | `dog\ncat\n` | `dc`, `oa`, `gt` |
 | [read_sizes](read_sizes.slop) | Report a file error and continue | Two file arguments as above | `8`, `2` |
 | [generics](generics.slop) | Read a setting or use a default | `port=8080\n` with arguments `port 80` | `8080` |
+| [inventory](inventory.slop) | Combine duplicate keys in an ordered map | `washers 4\nbolts 2\nbolts 3\n` | `bolts 5`, `washers 4` |
 | [verify_pair](verify_pair.slop) | Check two workspaces in parallel and save both results | [Two copies of overlap](#check-two-workspaces) | `passed`, `passed` |
 
-[`./slop test`](../tools/testing.md) checks the 12 programs listed in [tests.tsv](tests.tsv) using that file's inputs. The [nested vector tests](../bootstrap/test_nested_vectors.py) cover `transpose` and the [launcher tests](../tools/test_cli.py) cover `verify_pair`.
+[`./slop test`](../tools/testing.md) checks the 13 programs listed in [tests.tsv](tests.tsv) using that file's inputs. The [nested vector tests](../bootstrap/test_nested_vectors.py) cover `transpose` and the [launcher tests](../tools/test_cli.py) cover `verify_pair`.
+
+## Count inventory
+
+Give [inventory](inventory.slop) an item name and an unsigned decimal quantity per line. Try a duplicate, a bad quantity and an item with a count of zero.
+
+```sh
+printf 'washers 4\nbolts 2\nnuts ?\nbolts 3\ngaskets 0\n' | ./slop run examples/inventory.slop
+```
+
+The program writes `line 3: invalid quantity` to stderr and exits with status `1`. The valid totals still go to stdout in byte order.
+
+```text
+bolts 5
+gaskets 0
+washers 4
+```
+
+The program reads all of stdin with the [usual 16 MiB default limit](../bootstrap/README.md#standard-input). Each LF ends a row. The last row can end at EOF. Spaces, tabs and carriage returns separate fields, so CRLF input works too. Names are case-sensitive raw bytes. Blank rows, missing or extra fields, bad digits and quantities or totals that exceed `usize` all report a line number. A bad row leaves earlier counts intact. The program exits with status `0` when every row is valid.
+
+Try looking up an item by quantity in [Focus](../tools/focus.md). It rejects the second argument because the map expects `Bytes` and the count is a `usize`. The file stays unchanged.
+
+```sh
+./slop focus updated --file examples/inventory.slop --replace 'lookup(counts,item.name)' 'lookup(counts,item.count)' --json
+```
 
 ## Check two workspaces
 

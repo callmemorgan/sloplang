@@ -121,6 +121,38 @@ For copyable element types, import the [vector helpers](../std/vec.slop) with `u
 
 `let mut saved = copy(xs)` allocates a separate array. `extend(mut saved,xs)` appends every item in order. The two owners must be distinct. Both operations require `alloc` and `state`. They copy values, so a `Bytes` value still points to the same immutable bytes. All five helpers are ordinary Slop functions.
 
+### Ordered maps
+
+[`std.map`](../std/map.slop) implements `Map[K,V]` in Slop using two owned vectors. Use copyable keys and values. Start with [the short example](../GUIDE.md#count-items-by-name) or [count inventory from stdin](../examples/README.md#count-inventory).
+
+One vector holds entries. The other holds a balanced search tree with a count for each subtree. Looking up a key or inserting it takes a logarithmic number of comparisons. Reading by rank also takes logarithmic time. As with other vectors, growing the storage may copy the entire array. [Measure the costs](building-slop.md#measure-a-map-on-compiler-bindings) with `make check-map`.
+
+| Operation | Meaning | Required effects |
+| --- | --- | --- |
+| `empty[Bytes,usize]()` | Create an empty map with byte keys and machine-word counts | `alloc` |
+| `put(mut m,key,value)` | Insert or replace a byte key and its value | `alloc,state` |
+| `lookup(m,key)` | Return `Some(value)` or `None` for a missing byte key | None |
+| `size(m)` | Count distinct keys | None |
+| `entry_at(m,i)` | Return `Some(Entry(key,value))` at zero-based rank `i` in key order, or `None` out of range | None |
+| `clear(mut m)` | Remove all entries and keep both vectors' capacity | `state` |
+
+The byte helpers use unsigned lexicographic order. For a different key type, pass a named pure comparison function to `put_by` and `lookup_by`. These have the same effects as `put` and `lookup`. For example, `std.map` supplies `by_usize` for numbers and `by_bytes` for names.
+
+```slop
+use std.map.{empty,put_by,lookup_by,by_usize}
+use std.option.{unwrap_or}
+
+fn main()->Unit = {
+  let mut labels = empty[usize,Bytes]()
+  put_by(mut labels,7,"bolts",by_usize)
+  print_line(unwrap_or(lookup_by(labels,7,by_usize),"missing"))
+}
+```
+
+For your own key type, import `Order` and write a function with signature `fn(K,K)->Order !{}` that returns `Less`, `Equal` or `Greater`. Use the same ordering for every operation on one map. Slop checks the signature and effects. The caller must ensure the order is consistent. Keys that compare equal share one slot, and the latest write supplies both the key and the value.
+
+Read through `in m:Map[K,V]`, write through `mut m:Map[K,V]` and transfer the owner with `move(m)`. Use the helpers to maintain the tree. Its record fields are visible and editing them directly can invalidate the index. A new key can change the rank of an existing entry. A `Bytes` value keeps its original backing storage, so [scratch lifetime checks](../bootstrap/README.md#storage-and-borrowing) apply.
+
 ### Records with owned fields
 
 A [record](../examples/deltas.slop) can own its storage. For example, `type Rows[T] = {ids:Vec[T],data:ByteVec}` takes an ordinary element type and owns two buffers. Use `Rows[i16](Vec[i16](),byte_vec())` to create one. A mutable binding can call `rows.ids.push(-7)`. A view such as `let ids = rows.ids.view()` keeps that field borrowed until the end of the block, and a disjoint field such as `rows.data` can still change.

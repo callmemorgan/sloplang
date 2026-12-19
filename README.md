@@ -51,7 +51,7 @@ You can also [preview a new case and its match arms across files](tools/focus.md
 ./slop test --jobs 4
 ```
 
-The [native runner](tools/testing.md) builds and runs the 12 programs in [the suite](examples/tests.tsv) with up to four workers. It compares output and exit status, then reports results in suite order. Only run trusted suites. Each test gets its own process group with no security sandbox.
+The [native runner](tools/testing.md) builds and runs the programs in [the suite](examples/tests.tsv) with up to four workers. It compares output and exit status, then reports results in suite order. Try `./slop test inventory` to check just the [inventory report](examples/README.md#count-inventory). Only run trusted suites. Each test gets its own process group with no security sandbox.
 
 ## Where to go next
 

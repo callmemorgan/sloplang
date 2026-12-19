@@ -1,0 +1,69 @@
+// Count valid rows even if another row fails. Keys are slices of stdin,
+// which lives for the whole call to main.
+use std.map.{Map,empty,size,lookup,put,entry_at}
+use std.option.{Option,unwrap_or}
+
+type Item = {name:Bytes,count:usize}
+
+fn parse_row(line:Bytes)->Result[Item,Bytes] !{} = {
+  let space = " \t\r"
+  let start = skip_any(line,0,space)
+  let end = find_any(line,start,space)
+  if start==end { return Err("missing item") }
+  let first = skip_any(line,end,space)
+  if first==line.len { return Err("missing quantity") }
+  let stop = find_any(line,first,space)
+  if skip_any(line,stop,space)!=line.len { return Err("unexpected field") }
+  if skip_range(line,first,48,57)!=stop { return Err("invalid quantity") }
+
+  let mut count = 0
+  for i in first..stop {
+    let digit = widen(line[i])-48
+    if count>(usize_max()-digit)/10 { return Err("quantity overflow") }
+    count = count*10+digit
+  }
+  Ok(Item(line[start..end],count))
+}
+
+fn updated(in counts:Map[Bytes,usize],line:Bytes)->Result[Item,Bytes] !{} = {
+  let item = parse_row(line)?
+  let previous = unwrap_or(lookup(counts,item.name),0)
+  if item.count>usize_max()-previous then Err("total overflow")
+  else Ok(Item(item.name,previous+item.count))
+}
+
+fn main(in src:[u8])->usize !{alloc,state,io} = {
+  let mut counts = empty[Bytes,usize]()
+  let mut start = 0
+  let mut line = 1
+  let mut status = 0
+  while start<src.len decreases src.len-start {
+    let end = find_byte(src,start,10)
+    match updated(counts,src[start..end]) {
+      Ok(item) => put(mut counts,item.name,item.count),
+      Err(reason) => {
+        scratch {
+          err_bytes("line ")
+          err_bytes(number_text(line))
+          err_bytes(": ")
+          err_line(reason)
+        }
+        status = 1
+      }
+    }
+    start = if end<src.len then end+1 else end
+    line = line+1
+  }
+
+  for i in 0..size(counts) {
+    match entry_at(counts,i) {
+      Some(item) => {
+        print_bytes(item.key)
+        write_byte(32)
+        print_num(item.value)
+      },
+      None => ()
+    }
+  }
+  status
+}

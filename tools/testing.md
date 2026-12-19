@@ -1,6 +1,6 @@
 # Testing Slop programs
 
-After [`make check`](../README.md#build-and-run), `./slop test` builds and runs the 12 examples listed in [examples/tests.tsv](../examples/tests.tsv). It needs a C toolchain to build programs and runs without Python. Only run suites you trust. There is no security sandbox.
+After [`make check`](../README.md#build-and-run), `./slop test` builds and runs the examples listed in [examples/tests.tsv](../examples/tests.tsv). It needs a C toolchain to build programs and runs without Python. Only run suites you trust. There is no security sandbox.
 
 ```sh
 ./slop test --list

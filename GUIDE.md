@@ -13,7 +13,7 @@ make check
 ./slop run examples/hello.slop
 ```
 
-`make check` builds the compiler, compares two successive generations of C and runs twelve examples plus the outline and Focus checks. The second command prints `Hello from Slop!`. Run `./slop --help` for the available commands.
+`make check` builds the compiler, compares two successive generations of C and runs the [example suite](examples/tests.tsv) plus the outline and Focus checks. The second command prints `Hello from Slop!`. Run `./slop --help` for the available commands.
 
 If you checked out a release tag, use the guide that came with it. The [changelog](CHANGELOG.md) explains which commands and features came after `v0.1.0`.
 
@@ -209,6 +209,28 @@ It prints `4`, `3` and `0` on separate lines. These are the byte offsets of the 
 
 The example reads the vector without copying it. As long as the view is in scope, you can't grow the vector. [Try a write inside the loop](tools/focus.md#find-the-view-blocking-a-write) to see exactly where the borrow starts and ends.
 
+## Count items by name
+
+An [ordered map](std/map.slop) pairs each key with one value. In `Map[Bytes,usize]`, the key is an item name and the value is its count. A count of zero means someone counted the item. A missing key means nobody has entered it yet.
+
+```slop
+use std.map.{empty,lookup,put}
+use std.option.{Option}
+
+fn main()->Unit = {
+  let mut counts = empty[Bytes,usize]()
+  put(mut counts,"gaskets",0)
+  match lookup(counts,"gaskets") {
+    Some(n) => print_num(n),
+    None => print_line("missing")
+  }
+}
+```
+
+This prints `0`. Change just the lookup to `lookup(counts,"bolts")` and it prints `missing`. A second `put` for the same key replaces the value. To add quantities, read the previous value before calling `put` with `mut counts`, as the [inventory report](examples/README.md#count-inventory) does.
+
+See [ordered maps](design/card.md#ordered-maps) for numeric and record keys, the effect requirements and how to read entries in order.
+
 ## Work with signed integers and owned data
 
 Try the [byte differences example](examples/deltas.slop).
@@ -274,6 +296,7 @@ Import only the names you use. Put `use` lines before any definitions, as in `us
 | Carry two values together | [`std.pair`](std/pair.slop) | `Pair`, `swap` |
 | Transform a success or error | [`std.result`](std/result.slop) | `map_ok`, `map_error`, `and_then` |
 | Read or extend a vector of copyable values | [`std.vec`](std/vec.slop) | `get`, `first`, `last`, `extend`, `copy` |
+| Look up a value or read entries in key order | [`std.map`](std/map.slop) | `Map`, `empty`, `lookup`, `put`, `entry_at`, `size`, `clear` |
 | Read files and report errors | [`std.io`](std/io.slop) | `read`, `mapped`, `FileError` |
 | Save a small record on Linux | [`std.fs`](std/fs.slop) | `replace_durable`, `ReplaceError` |
 | Walk directories | [`std.tree`](std/tree.slop) | `TreeOptions`, `enable`, `snapshot` |

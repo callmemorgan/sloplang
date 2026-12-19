@@ -233,6 +233,17 @@ process.exitCode = wasi.start(instance)
         self.check_stream(b"\xff\n\nabc\0\n", b"3\n2\n0\n")
         self.check_stream(b"a\n" * 4097, b"".join(f"{2 * i}\n".encode() for i in reversed(range(4097))))
 
+    def test_ordered_map_grows_and_checks_target_sized_totals(self):
+        self.build(ROOT / "examples/inventory.slop", ROOT)
+        self.check_stream_imports()
+        self.check_stream(b"washers 4\nbolts 2\nnuts ?\nbolts 3\ngaskets 0\n",
+                          b"bolts 5\ngaskets 0\nwashers 4\n", 1, b"line 3: invalid quantity\n")
+        rows = [b"bin%04d 1\n" % i for i in range(2049)]
+        self.check_stream(b"".join(reversed(rows)), b"".join(rows))
+        result = self.run_wasi(b"a 4294967295\na 1\nb 4294967296\nb 0")
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (1, b"a 4294967295\nb 0\n", b"line 2: total overflow\nline 3: quantity overflow\n"))
+
     def test_unhex_does_not_print_partial_results(self):
         self.build(ROOT / "examples/unhex.slop", ROOT)
         self.check_stream_imports()
