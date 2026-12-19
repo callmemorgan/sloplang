@@ -28,6 +28,8 @@ static inline size_t sl_find_byte(Bytes s, size_t from, uint8_t c) {
     return found ? (size_t)(found - s.data) : s.len;
 }
 
+static inline size_t slop_find_long(Bytes s, size_t from, Bytes x, bool fold);
+
 static inline size_t sl_find_bytes(Bytes s, size_t from, Bytes needle) {
     if (from >= s.len) return slop_search_end(s, from);
     size_t n = needle.len;
@@ -65,11 +67,26 @@ static inline size_t sl_find_bytes(Bytes s, size_t from, Bytes needle) {
         return found ? (size_t)(found - s.data) : s.len;
     }
 #endif
+    // Without memmem, a repetitive long needle can make candidate checks
+    // cost n bytes per position. Count the bytes they compare, and switch
+    // to the linear two-way search once that work exceeds twice the
+    // distance scanned. Ordinary text keeps the fast memchr loop.
+    size_t start = from, work = 0;
     while (from < limit) {
         const uint8_t *p = memchr(s.data + from, needle.data[0], limit - from);
         if (!p) break;
         from = (size_t)(p - s.data);
-        if (!memcmp(p + 1, needle.data + 1, n - 1)) return from;
+        if (n <= 16) {
+            if (!memcmp(p + 1, needle.data + 1, n - 1)) return from;
+        } else {
+            size_t i = 1;
+            while (i < n && p[i] == needle.data[i]) ++i;
+            if (i == n) return from;
+            if (i > SIZE_MAX - work) return slop_find_long(s, from + 1, needle, false);
+            work += i;
+            if (work > 4096 && (work - 4096) / 2 > from - start)
+                return slop_find_long(s, from + 1, needle, false);
+        }
         ++from;
     }
     return s.len;
@@ -216,10 +233,26 @@ static inline uint8_t sl_narrow(size_t n) {
 
 static inline size_t sl_usize_max(void) { return SIZE_MAX; }
 
+// Report the exact message, including bytes past the first 255 and any
+// embedded NUL. One fwrite keeps the line whole when several workers fail.
+// Without memory for the line, fall back to a bounded C-string copy.
 static inline void slop_require_bytes(bool condition, Bytes message) {
     if (condition) return;
+    size_t head = strlen(slop_failure_prefix);
+    size_t n = message.len <= SIZE_MAX - head - 1 ? head + message.len + 1 : 0;
+    uint8_t *line = n ? malloc(n) : NULL;
+    if (line) {
+        memcpy(line, slop_failure_prefix, head);
+        if (message.len) memcpy(line + head, message.data, message.len);
+        line[n - 1] = '\n';
+        (void)fwrite(line, 1, n, stderr);
+        free(line);
+        (void)fflush(stderr);
+        if (slop_workers_active) _Exit(2);
+        exit(2);
+    }
     char text[256];
-    size_t n = message.len < sizeof text ? message.len : sizeof text - 1;
+    n = message.len < sizeof text ? message.len : sizeof text - 1;
     if (n) memcpy(text, message.data, n);
     text[n] = 0;
     slop_fail_check(text);
@@ -230,11 +263,16 @@ static inline void slop_require_bytes(bool condition, Bytes message) {
 // For long patterns, use the two-way substring algorithm. Factor in both
 // alphabet orders to find a critical cut and the period of its right half.
 // Keep the cut one past the suffix predecessor to avoid negative indices.
-static inline size_t slop_fold_cut(Bytes x, bool reverse, size_t *period) {
+// Callers pass a constant fold, so each mode compiles to its own loop.
+static inline uint8_t slop_search_key(uint8_t x, bool fold) {
+    return fold ? slop_fold_ascii(x) : x;
+}
+
+static inline size_t slop_fold_cut(Bytes x, bool fold, bool reverse, size_t *period) {
     size_t cut = 0, j = 0, k = 1, p = 1;
     while (k < x.len - j) {
-        uint8_t a = slop_fold_ascii(x.data[j + k]);
-        uint8_t b = slop_fold_ascii(x.data[cut + k - 1]);
+        uint8_t a = slop_search_key(x.data[j + k], fold);
+        uint8_t b = slop_search_key(x.data[cut + k - 1], fold);
         if (a == b) {
             if (k == p) { j += p; k = 1; }
             else ++k;
@@ -251,13 +289,17 @@ static inline size_t slop_fold_cut(Bytes x, bool reverse, size_t *period) {
     return cut;
 }
 
-static inline size_t slop_find_fold_long(Bytes s, size_t from, Bytes x) {
+// The caller guarantees 0 < x.len <= s.len - from.
+static inline size_t slop_find_long(Bytes s, size_t from, Bytes x, bool fold) {
     size_t p, q;
-    size_t cut = slop_fold_cut(x, false, &p);
-    size_t other = slop_fold_cut(x, true, &q);
+    size_t cut = slop_fold_cut(x, fold, false, &p);
+    size_t other = slop_fold_cut(x, fold, true, &q);
     if (other > cut) { cut = other; p = q; }
     size_t saved = 0, keep = 0;
-    if (p <= x.len - cut && sl_ascii_eq((Bytes){x.data, cut}, (Bytes){x.data + p, cut}))
+    bool periodic = p <= x.len - cut &&
+        (fold ? sl_ascii_eq((Bytes){x.data, cut}, (Bytes){x.data + p, cut})
+              : !cut || !memcmp(x.data, x.data + p, cut));
+    if (periodic)
         keep = x.len - p;
     else
         p = cut > x.len - cut ? cut : x.len - cut;
@@ -265,7 +307,8 @@ static inline size_t slop_find_fold_long(Bytes s, size_t from, Bytes x) {
     // overlap that has already been checked. No scratch allocation.
     while (from <= s.len - x.len) {
         size_t i = cut > saved ? cut : saved;
-        while (i < x.len && slop_fold_ascii(x.data[i]) == slop_fold_ascii(s.data[from + i]))
+        while (i < x.len &&
+               slop_search_key(x.data[i], fold) == slop_search_key(s.data[from + i], fold))
             ++i;
         if (i < x.len) {
             from += i - cut + 1;
@@ -273,7 +316,8 @@ static inline size_t slop_find_fold_long(Bytes s, size_t from, Bytes x) {
             continue;
         }
         i = cut;
-        while (i > saved && slop_fold_ascii(x.data[i-1]) == slop_fold_ascii(s.data[from+i-1]))
+        while (i > saved &&
+               slop_search_key(x.data[i-1], fold) == slop_search_key(s.data[from+i-1], fold))
             --i;
         if (i <= saved) return from;
         from += p;
@@ -288,7 +332,7 @@ static inline size_t sl_find_ascii_fold(Bytes s, size_t from, Bytes needle) {
     size_t n = needle.len;
     if (!n) return from;
     if (n > s.len - from) return s.len;
-    if (n > 32) return slop_find_fold_long(s, from, needle);
+    if (n > 32) return slop_find_long(s, from, needle, true);
     uint8_t a = slop_fold_ascii(needle.data[0]);
     if (n == 1) {
         if (a < 'a' || a > 'z') return sl_find_byte(s, from, a);
@@ -358,7 +402,8 @@ typedef struct SlopPattern {
     size_t groups;
 #ifdef SLOP_PCRE_NATIVE
     SlopPcreCode *pcre;
-    bool byte_mode;
+    bool byte_mode, jit;
+    uint32_t lookbehind;
 #endif
 } *Pattern;
 static struct {
@@ -424,14 +469,18 @@ static inline Pattern slop_compile_pattern(Bytes source, bool fold, SlopPatternM
 #ifdef SLOP_PCRE_NATIVE
     if (pcre) {
         size_t groups = 0;
-        bool bytes = mode == SLOP_PCRE_BYTES;
-        SlopPcreCode *code = slop_pcre_compile(source, fold, bytes, &groups, error);
+        bool bytes = mode == SLOP_PCRE_BYTES, jit = false;
+        uint32_t lookbehind = UINT32_MAX;
+        SlopPcreCode *code = slop_pcre_compile(source, fold, bytes, &groups, &jit, &lookbehind,
+                                               error);
         if (!code) return NULL;
         p = malloc(sizeof *p);
         if (!p) slop_pcre.code_free(code);
         require(p != NULL, "out of memory");
         p->pcre = code;
         p->byte_mode = bytes;
+        p->jit = jit;
+        p->lookbehind = lookbehind;
         p->groups = groups;
     } else
 #endif
@@ -497,21 +546,57 @@ enum { SLOP_CAPTURE_SLOTS = 33 };
 // ^ and $ refer to the entire slice. Searching from a later byte does not
 // create a new beginning. Reporting an empty capture is different from a
 // missing one, including when it lies precisely at the end of the slice.
-static inline bool slop_posix_exec(Pattern p, Bytes s, size_t from,
+//
+// REG_STARTEND accepts a slice, but some sanitizer wrappers call strlen
+// before passing it to libc. Give these wrappers a terminated suffix with
+// one preceding byte of context for C-locale word boundaries. Define
+// SLOP_REGEXEC_COPY for other interceptors requiring the same workaround.
+#ifndef SLOP_REGEXEC_COPY
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__) || defined(__SANITIZE_HWADDRESS__)
+#define SLOP_REGEXEC_COPY
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(memory_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(hwaddress_sanitizer)
+#define SLOP_REGEXEC_COPY
+#endif
+#endif
+#endif
+
+// Without REG_STARTEND the subject is a C string beginning at 'from'.
+// Reject NULs in that suffix. The engine cannot see prior word context.
+static inline bool slop_posix_exec(Pattern p, Bytes s, size_t from, bool terminated,
                                   SlopCapture *spans, size_t count) {
     int flags = from ? REG_NOTBOL : 0;
+    bool copy_input = !terminated;
+#if defined(REG_STARTEND) && !defined(SLOP_REGEXEC_COPY)
+    size_t base = 0;
+    copy_input = false;
+#elif defined(REG_STARTEND)
+    size_t base = from ? from - 1 : 0;
+#else
+    size_t base = from;
+    require(memchr(s.data + from, 0, s.len - from) == NULL,
+            "binary regex subjects require REG_STARTEND");
+#endif
+    const char *subject = (const char *)s.data + base;
+    char *copy = NULL;
+    if (copy_input) {
+        size_t n = s.len - base;
+        copy = malloc(add(n, 1));
+        require(copy != NULL, "out of memory");
+        if (n) memcpy(copy, subject, n);
+        copy[n] = 0;
+        subject = copy;
+    }
     regmatch_t local[SLOP_CAPTURE_SLOTS];
     regmatch_t *matches = count <= SLOP_CAPTURE_SLOTS ? local :
                           slop_zero_array(count, sizeof *matches);
 #ifdef REG_STARTEND
-    size_t base = 0;
-    matches[0].rm_so = (regoff_t)from;
-    matches[0].rm_eo = (regoff_t)s.len;
+    matches[0].rm_so = (regoff_t)(from - base);
+    matches[0].rm_eo = (regoff_t)(s.len - base);
     flags |= REG_STARTEND;
-#else
-    size_t base = from;
 #endif
-    int rc = regexec(&p->regex, (const char *)s.data + base, count, matches, flags);
+    int rc = regexec(&p->regex, subject, count, matches, flags);
+    free(copy);
     if (rc == 0) {
         for (size_t i = 0; i < count; ++i) {
             if (matches[i].rm_so < 0) continue;
@@ -536,9 +621,6 @@ static inline SlopCapture slop_capture(Pattern p, Bytes s, size_t from, size_t g
     bool pcre = false;
 #endif
     if (!pcre) require(s.len <= INT_MAX, "regular expression input too large");
-#ifndef REG_STARTEND
-    if (!pcre) require(!sl_contains(s, 0), "binary regex subjects require REG_STARTEND");
-#endif
     // Keep one answer per thread, keyed by contents. Stream buffers may
     // reuse the same pointer for different lines. Long subjects and groups
     // beyond the first 32 still work, using short-lived scratch space.
@@ -562,21 +644,19 @@ static inline SlopCapture slop_capture(Pattern p, Bytes s, size_t from, size_t g
     last.pattern = NULL;
     for (size_t i = 0; i < count; ++i) spans[i] = slop_no_capture;
 
-    // Some regexec wrappers inspect the argument as a C string even with
-    // REG_STARTEND. Never let such a read escape the supplied slice.
-    uint8_t *text = NULL;
-    if (small || !pcre) {
-        text = small ? last.text : slop_zero_array(add(s.len, 1), 1);
-        memcpy(text, s.data, s.len);
-        text[s.len] = 0;
-        s.data = text;
+    // The small cache's private copy also serves C-string regex engines.
+    if (small) {
+        memcpy(last.text, s.data, s.len);
+        last.text[s.len] = 0;
+        s.data = last.text;
     }
     bool ok;
 #ifdef SLOP_PCRE_NATIVE
-    if (pcre) ok = slop_pcre_exec(p->pcre, p->groups, p->byte_mode, s, from, spans, count);
+    if (pcre) ok = slop_pcre_exec(p->pcre, p->groups, p->byte_mode, p->jit, p->lookbehind,
+                                  s, from, spans, count);
     else
 #endif
-    ok = slop_posix_exec(p, s, from, spans, count);
+    ok = slop_posix_exec(p, s, from, small, spans, count);
     SlopCapture answer = spans[group];
     if (spans != last.spans) free(spans);
     if (small) {
@@ -584,7 +664,7 @@ static inline SlopCapture slop_capture(Pattern p, Bytes s, size_t from, size_t g
         last.len = s.len;
         last.from = from;
         last.count = count;
-    } else free(text);
+    }
     require(ok, "regex match failed");
     return answer;
 }

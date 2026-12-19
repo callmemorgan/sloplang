@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -165,6 +166,12 @@ fn main()->Unit = ()
                 self.assertEqual(p.stdout, b"OUTPUT LIMIT noisy  attempt 1 interrupted, result unknown\n0/1 passed\n")
 
     def test_termination_reaps_worker_and_cleans_private_directory(self):
+        self.check_worker_shutdown(interrupt=False)
+
+    def test_terminal_interrupt_reaps_the_worker_without_a_shell_diagnostic(self):
+        self.check_worker_shutdown(interrupt=True)
+
+    def check_worker_shutdown(self, *, interrupt):
         import time
         self.write("active", "echo $$ > active.pid; exec sleep 60")
         self.suite.write_text("active\tx\t\t\t\t0\n")
@@ -177,9 +184,13 @@ fn main()->Unit = ()
                 while not (marker.is_file() and marker.stat().st_size) and time.monotonic() < end:
                     time.sleep(0.01)
                 pid = int(marker.read_text())
-                parent.terminate()
-                parent.communicate(timeout=5)
-                self.assertNotEqual(parent.returncode, 0)
+                if interrupt:
+                    # Ctrl-C reaches the launcher's entire foreground group.
+                    os.killpg(parent.pid, signal.SIGINT)
+                else:
+                    parent.terminate()
+                output = parent.communicate(timeout=5)
+                self.assertEqual((parent.returncode, output), (130, (b"", b"")))
                 with self.assertRaises(ProcessLookupError):
                     os.kill(pid, 0)
                 self.assertEqual(list(self.tmp.iterdir()), [])

@@ -302,6 +302,7 @@ fn entry_point(mut self:Compiler,id:usize)->Unit = if compiler_mode() then {
   }
  } else {
   let result=return_type("main")
+  need(result!=TUnknown,id,"missing fn main")
   need(result==TUnit || result==TUsize,id,"expected main returning Unit or usize")
  }
 

@@ -78,7 +78,9 @@ class Function:
         if kind in ("yes", "no"):
             return "Bool", "true" if kind == "yes" else "false"
         if kind == "string":
-            data = json.loads(args[0]).encode("utf-8")
+            # The scanner already restricts escapes to the five shared with
+            # JSON. Slop also permits literal tabs and other control bytes.
+            data = json.loads(args[0], strict=False).encode("utf-8")
             # Fixed-width escapes avoid C's escape and character-set rules.
             literal = "".join(f"\\{b:03o}" for b in data)
             return "Bytes", f'(Bytes){{(const uint8_t *)"{literal}", {len(data)}}}'
@@ -150,7 +152,7 @@ class Function:
             check(typ in ("u8", "usize"), f"cannot compare {typ}")
             return "Bool", self.ordered([left, right], [typ, typ], [a, b],
                                         lambda x, y: f"({x} {op} {y})")
-        raise AssertionError(kind)
+        raise ValueError(f"unsupported expression {kind}")
 
     def scope(self):
         local = Function(self.signatures, list(self.types.items()), self.receivers)

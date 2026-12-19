@@ -10,10 +10,12 @@ pub type TreeOption =
 fn set_bit(flags bit:usize)->usize !{} =
   if flags/bit%2==0 then flags+bit else flags
 
-// The root has depth zero. Limits above 65534 are left to the caller,
-// since depth + 1 must fit the high 16 bits on a 32-bit host.
-fn depth_flags(flags depth:usize)->usize !{} =
-  flags%65536 + (if depth<65535 then (depth+1)*65536 else 0)
+// The root has depth zero. Larger limits saturate at 65534, since depth + 1
+// must fit the high 16 bits on a 32-bit host and zero means unlimited.
+fn depth_flags(flags depth:usize)->usize !{} = {
+  let bounded=if depth<65534 then depth else 65534
+  flags%65536 + (bounded+1)*65536
+}
 
 fn flags_with(bits:usize,option:TreeOption)->usize !{} = match option {
   SkipHidden => set_bit(bits,1),

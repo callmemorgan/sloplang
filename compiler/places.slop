@@ -62,8 +62,11 @@ fn path_parts(in self:Compiler,id:usize)->usize = {
 
 fn projection_parts(base:usize)->usize = if base==0 then 0 else base+1
 
+// total comes from path_parts. A projection of a computed value, such as
+// f(x).field, has no named parts. Callers branch on path_parts first.
 fn part(in self:Compiler,id total index:usize)->Bytes =
  if !is_kind(id,KProject) then spelling(id,index)
+ else if total==0 then ""
  else if index==total-1 then spelling(id,1)
  else part(child(id,0),total-1,index)
 

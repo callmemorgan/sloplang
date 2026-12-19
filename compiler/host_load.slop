@@ -77,10 +77,12 @@ fn read_module(mut self:Compiler,path:Bytes,site:usize,standard:Bool)->Unit = {
   // Validate the complete proposed prefix before following ANY of its
   // imports. It must account for exactly one new declaration, ending
   // before the separating newline and independent of the original file.
+  // An entry with no declarations of its own leaves the import alone.
   if prefix!="" {
-   let first=child(root(),0)
-   if arity(root())<2 || !is_kind(first,KUse) || source_start(first)!=0 ||
-      source_end(first)!=prefix.len-1 || source_start(child(root(),1))<prefix.len ||
+   let count=arity(root())
+   let first=if count==0 then 0 else child(root(),0)
+   if count==0 || !is_kind(first,KUse) || source_start(first)!=0 ||
+      source_end(first)!=prefix.len-1 || (count>1 && source_start(child(root(),1))<prefix.len) ||
       contains(prefix,13) || find_byte(prefix,0,10)!=prefix.len-1 {
     focus_error("invalid_import","expected one import such as math.{mid}")
    }

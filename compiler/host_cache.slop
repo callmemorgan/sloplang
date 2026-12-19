@@ -100,7 +100,10 @@ fn disk_start(mut self:Compiler,early:Bool)->Unit = {
   let inputs=disk_field(data,pos)
   let source=disk_field(data,pos)
   let mut identical=source==node_source(0)
-  if (if early then identical && disk_files(inputs,data,pos) else inputs==self.disk_inputs) {
+  let framed=inputs!="" && word_get(pos,0)<=data.len
+  self.disk_reason=if framed then "inputs" else "corrupt"
+  if framed && (if early then identical && disk_files(inputs,data,pos) else inputs==self.disk_inputs) {
+   self.disk_reason="corrupt"
    if !early {
     for file in 1..module_count() {
      let previous=disk_field(data,pos)
@@ -109,19 +112,40 @@ fn disk_start(mut self:Compiler,early:Bool)->Unit = {
    }
    let count=disk_offset(disk_field(data,pos))
    let generated=disk_field(data,pos)
+   let header=disk_field(data,pos)
    let offset=word_get(pos,0)
-   if offset<data.len && count!=usize_max() && generated.len>0 {
-    if identical then {
+   if offset<data.len && count>0 && count!=usize_max() && generated.len>0 && header!="" {
+    if identical && disk_complete(data,pos,count,generated.len) then {
      self.reused=count
      self.disk_hit=true
+     self.disk_reason="identical"
      buf_append(self.output,generated)
-    } else {
+    } else if !identical {
+     self.disk_reason="interfaces"
+     self.disk_header=header
      self.disk_generated=generated
      self.disk_tail=data[offset..data.len]
     }
    }
   }
  }
+}
+
+// A complete hit skips parsing, so validate the framing without consulting
+// syntax nodes. Specializations count as definitions but have no body row.
+fn disk_complete(data:Bytes,pos:Words,count bytes:usize)->Bool = {
+ let mut rows=0
+ let mut valid=true
+ while valid && word_get(pos,0)<data.len && rows<count decreases count-rows {
+  if disk_field(data,pos)!="" {
+   let start=disk_offset(disk_field(data,pos))
+   let end=disk_offset(disk_field(data,pos))
+   let eq=disk_field(data,pos)
+   valid=start<end && end<=bytes
+  }
+  rows=rows+1
+ }
+ valid && word_get(pos,0)==data.len
 }
 
 // Compact structural fields. The continuation bit makes even adjacent
@@ -217,10 +241,11 @@ fn disk_equalities(mut self:Compiler,d:usize,keys:Bytes)->Unit = {
 }
 
 fn disk_reuse(mut self:Compiler)->Unit = {
+ let previous=self.disk_header
  disk_keys()
  let data=self.disk_tail
  let pos=words(1)
- if data.len>0 && disk_field(data,pos)==self.disk_header {
+ if data.len>0 && previous==self.disk_header {
   let program=root()
   let code=self.disk_generated
   let mut j=0
@@ -249,8 +274,9 @@ fn disk_reuse(mut self:Compiler)->Unit = {
   if word_get(pos,0)!=data.len then {
    self.cache.clear()
    self.reused=0
+   self.disk_reason="corrupt"
   } else {
-   self.disk_matched=true
+   self.disk_reason="bodies"
    j=0
    for i in 0..self.header_count {
     let d=child(program,i)
@@ -328,8 +354,7 @@ fn disk_finish(mut self:Compiler)->Unit = {
 fn disk_status(in self:Compiler,reason:Bytes,stored:Bool)->Unit = {
  let state=if !self.disk_enabled then "bypass" else if self.disk_hit then "hit"
   else if self.reused>0 then "partial" else "miss"
- let why=if !self.disk_enabled || reason!="loaded" then reason else if self.disk_hit then "identical"
-  else if self.disk_matched then "bodies" else if self.disk_tail=="" then "inputs" else "interfaces"
+ let why=if reason=="loaded" then self.disk_reason else reason
  let dst=buffer()
  buf_append(dst,"{\"cache\":")
  json_string(dst,state)

@@ -134,7 +134,7 @@ class TreeChecks:
 
     def test_option_bits_are_idempotent_and_depth_replaces_the_previous_limit(self):
         masks = [(1 << i) - 1 for i in range(17)]
-        masks.extend([0x1FFFF, 0xFFFFFFFF, 0xFFFF, 0xFFFF])
+        masks.extend([0x1FFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF])
         self.assertEqual(list(map(int, self.invoke("codes"))), masks + list(range(16)) + list(range(5)))
 
     def test_repository_rules_require_explicit_selection(self):

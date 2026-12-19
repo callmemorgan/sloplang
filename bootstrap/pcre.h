@@ -94,12 +94,15 @@ unavailable:
     return false;
 }
 
+// Report whether the code was JIT-compiled, and its longest lookbehind in
+// characters, or UINT32_MAX when the library cannot say.
 static inline SlopPcreCode *slop_pcre_compile(Bytes source, bool fold, bool bytes, size_t *groups,
-                                             Bytes *issue) {
+                                             bool *jit, uint32_t *lookbehind, Bytes *issue) {
     enum {
         CASELESS = 0x08, NEVER_UCP = 0x00000800, NEVER_UTF = 0x00001000,
         UCP = 0x00020000, UTF = 0x00080000, MATCH_INVALID_UTF = 0x04000000,
-        BAD_OPTIONS = 117, CAPTURE_COUNT = 4, JIT_COMPLETE = 1
+        BAD_OPTIONS = 117, CAPTURE_COUNT = 4, JIT_SIZE = 10, MAX_LOOKBEHIND = 15,
+        JIT_COMPLETE = 1
     };
     if (!slop_pcre_open()) return slop_pattern_failure(issue, "PCRE2 unavailable");
     int error;
@@ -132,14 +135,18 @@ static inline SlopPcreCode *slop_pcre_compile(Bytes source, bool fold, bool byte
         return slop_pattern_failure(issue, "PCRE2 pattern info failed");
     }
     *groups = captures;
+    uint32_t behind;
+    *lookbehind = slop_pcre.pattern_info(code, MAX_LOOKBEHIND, &behind) ? UINT32_MAX : behind;
     // Compile once before sharing the code. JIT can ignore depth and
     // heap limits and counts match steps differently. Keep expressions
     // with explicit resource limits on the interpreter, along with any
     // pattern or platform that cannot use JIT.
     static const uint8_t limit[] = "(*LIMIT_";
-    if (slop_pcre.jit_compile &&
-        sl_find_bytes(source, 0, (Bytes){limit, sizeof limit - 1}) == source.len)
-        (void)slop_pcre.jit_compile(code, JIT_COMPLETE);
+    size_t size = 0;
+    *jit = slop_pcre.jit_compile &&
+           sl_find_bytes(source, 0, (Bytes){limit, sizeof limit - 1}) == source.len &&
+           slop_pcre.jit_compile(code, JIT_COMPLETE) == 0 &&
+           slop_pcre.pattern_info(code, JIT_SIZE, &size) == 0 && size;
     return code;
 }
 
@@ -162,28 +169,46 @@ static inline SlopPcreData *slop_pcre_scratch(const SlopPcreCode *code, size_t g
     return fresh;
 }
 
-static inline bool slop_pcre_utf8(Bytes s) {
+// Is s[lo..hi) valid UTF-8, counting a character that starts before hi
+// but ends after it as valid? The caller chooses where the window ends.
+static inline bool slop_pcre_utf8(Bytes s, size_t lo, size_t hi) {
+    size_t end = s.len - hi > 3 ? hi + 3 : s.len;
+    Bytes window = {s.data + lo, end - lo};
 #if defined(__AVX2__)
-    if (s.len >= 32 && sl_is_ascii(s)) return true;
+    if (window.len >= 32 && sl_is_ascii(window)) return true;
 #endif
-    return sl_utf8_error(s) == s.len;
+    return lo + sl_utf8_error(window) >= hi;
 }
 
-static inline bool slop_pcre_exec(const SlopPcreCode *code, size_t groups, bool bytes,
-                                 Bytes s, size_t from, SlopCapture *spans, size_t count) {
+static inline bool slop_pcre_exec(const SlopPcreCode *code, size_t groups, bool bytes, bool jit,
+                                 uint32_t lookbehind, Bytes s, size_t from,
+                                 SlopCapture *spans, size_t count) {
     enum { JIT_BADOPTION = -45, JIT_STACKLIMIT = -46, NO_JIT = 0x00002000 };
     bool temporary = false;
     SlopPcreData *data = slop_pcre_scratch(code, groups, &temporary);
     // Search offsets are bytes. Advance a mid-character starting point to
     // the next UTF-8 boundary without manufacturing a new start anchor.
     if (!bytes && from) while (from < s.len && (s.data[from] & 0xc0u) == 0x80u) ++from;
-    // Some PCRE2 versions disagree about empty matches at invalid UTF-8
-    // boundaries in JIT and interpreted code. Keep the interpreter's
-    // behavior on malformed input. Never bypass PCRE2's UTF checks.
-    uint32_t options = !bytes && slop_pcre.jit_compile && !slop_pcre_utf8(s) ? NO_JIT : 0;
-    int rc = slop_pcre.match(code, s.data, s.len, from, options, data, NULL);
-    if (rc == JIT_STACKLIMIT || rc == JIT_BADOPTION)
+    int rc = slop_pcre.match(code, s.data, s.len, from, 0, data, NULL);
+    if (rc == JIT_STACKLIMIT || rc == JIT_BADOPTION) {
         rc = slop_pcre.match(code, s.data, s.len, from, NO_JIT, data, NULL);
+    } else if (!bytes && jit && !(rc <= -3 && rc >= -23)) {
+        // Some PCRE2 versions disagree about empty matches at invalid UTF-8
+        // boundaries in JIT and interpreted code. Keep the interpreter's
+        // behavior on malformed input. Never bypass PCRE2's UTF checks.
+        // Check the reported lookbehind, the search through the match and
+        // the following character. A failed search checks the rest of the
+        // subject. Rerun on the interpreter if this window is malformed.
+        // PCRE2 reports lookbehind in characters. Reserve four bytes each
+        // and allow for a partial character at the left edge.
+        size_t end = rc > 0 ? slop_pcre.get_ovector_pointer(data)[1] : s.len;
+        size_t back = lookbehind < UINT32_MAX / 4 ? 4 * ((size_t)lookbehind + 1) : SIZE_MAX;
+        size_t lo = from > back ? from - back : 0;
+        for (int k = 0; lo && k < 3 && lo < from && (s.data[lo] & 0xc0u) == 0x80u; ++k) ++lo;
+        if (end > s.len || end < from) end = s.len;
+        if (!slop_pcre_utf8(s, lo, end == s.len ? s.len : end + 1))
+            rc = slop_pcre.match(code, s.data, s.len, from, NO_JIT, data, NULL);
+    }
     if (rc > 0) {
         size_t *offsets = slop_pcre.get_ovector_pointer(data);
         for (size_t i = 0; i < count && i < (size_t)rc; ++i) {

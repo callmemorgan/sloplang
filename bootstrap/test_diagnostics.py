@@ -39,6 +39,12 @@ class DiagnosticTests(unittest.TestCase):
                     "start": start, "end": end, **details,
                 })
 
+    def test_missing_entry_is_distinct_from_wrong_result(self):
+        missing = b"fn helper()->usize = 1"
+        wrong = b"fn main()->Bool = true"
+        self.check_error(missing, missing, "missing fn main")
+        self.check_error(wrong, wrong, "expected main returning Unit or usize")
+
     def test_type_mismatch_uses_byte_offsets(self):
         source = PREFIX + 'fn main()->usize = "茶"\r\n'.encode()
         self.check_error(source, '"茶"'.encode(), "type mismatch",

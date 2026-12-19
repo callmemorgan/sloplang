@@ -79,7 +79,7 @@ case ${1-} in
         work=$(mktemp -d "${TMPDIR:-/tmp}/.slop-test.XXXXXXXX")
         child=''
         trap 'rm -rf -- "$work"' EXIT
-        trap 'if [ -n "$child" ]; then kill "$child" 2>/dev/null || :; wait "$child" || :; fi; exit 130' HUP INT TERM
+        trap 'if [ -n "$child" ]; then kill "$child" 2>/dev/null || :; wait "$child" 2>/dev/null || :; fi; exit 130' HUP INT TERM
         SLOP_TEST_WORK=$work SLOP_TEST_DRIVER=$root/slop "$runner" "$@" </dev/null &
         child=$!
         status=0

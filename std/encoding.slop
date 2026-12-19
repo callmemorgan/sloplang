@@ -119,5 +119,8 @@ pub fn decode(data:Bytes,mode:usize)->Bytes !{alloc,state} = {
   if utf16_marked(data) then { return utf16(data[2..data.len],data[0]==254) } else ()
   if mode==3 || mode==4 then { return utf16(data,mode==4) } else ()
   let text = if data.len>=3 && data[0]==239 && data[1]==187 && data[2]==191 then data[3..data.len] else data
-  if mode==0 then text else convert(text,mode==5)
+  // A UTF-8 mark and a valid body agree. Keep a requested single-byte
+  // fallback for marked files whose remaining bytes are invalid UTF-8.
+  if mode==0 || (mode==5 && text.len!=data.len && utf8_error(text)==text.len)
+    then text else convert(text,mode==5)
 }

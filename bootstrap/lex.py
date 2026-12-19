@@ -5,12 +5,14 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from itertools import accumulate
 import json
+import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
 
-from lark import Token as Terminal
+from lark import Token as Terminal, UnexpectedInput
 
 from .seed import PARSER, SOURCE, check, emit_c
 
@@ -33,7 +35,8 @@ class Token:
 def build(c_source):
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / "slop-lex"
-        subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-x", "c",
+        cc = shlex.split(os.environ.get("CC", "cc"))
+        subprocess.run([*cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-x", "c",
                         "-", "-o", exe], text=True, input=c_source, check=True)
         yield exe
 
@@ -130,5 +133,5 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, UnexpectedInput, subprocess.CalledProcessError) as error:
         sys.exit(f"slop-lex: {error}")

@@ -767,7 +767,7 @@ static inline PathTree pt_walk_rules(Bytes path, size_t flags, size_t workers, s
             if (pool.tasks) {
                 pthread_t threads[PT_MAX_WORKERS];
 #ifdef SLOP_OUTPUT_GROUPS
-                slop_workers_active = true;
+                slop_begin_workers();
 #endif
                 while (used < workers) {
                     team[used].pool = &pool;

@@ -16,8 +16,9 @@ fn focus_paths(in self:Compiler)->WordMap = {
  let paths=word_map()
  map_put(paths,join_bytes(dir,"/tokenizer.slop"),1)
  map_put(paths,join_bytes(dir,"/parser.slop"),1)
- // Sort paths and limit the scan to the immediate children of the root.
- let files=scan_tree(dir,32+2*65536,1)
+ // Match Make's compiler/*.slop glob. Sort immediate children and skip
+ // hidden editor backups, even if they have a .slop suffix.
+ let files=scan_tree(dir,1+32+2*65536,1)
  if tree_len(files)==0 || tree_error(files,0)!=0 { focus_error("source_dir","cannot list compiler directory") }
  for i in 1..tree_len(files) {
   let name=tree_name(files,i)

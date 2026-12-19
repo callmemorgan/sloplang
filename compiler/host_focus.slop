@@ -3,7 +3,7 @@
 // and C emission change that tree. Zero cannot name a declaration.
 type RangeChange = {start:Bytes,end:Bytes,text:Bytes}
 type FocusEdit = NoEdit | NewBody(Bytes) | LiteralEdit(TextPair) | PatchInput | ByteEdit(RangeChange)
-type CaseOptions = {variant:Bytes,binding:Bytes,arm:Bytes,overrides:Bool,call:Bytes}
+type CaseOptions = {variant:Bytes,binding:Bytes,arm:Bytes,overrides:usize,call:Bytes}
 type FocusOptions = {name:Bytes,project:Bytes,callers:Bool,group:Bool,compact:Bool,checked:Bool,matches:Bool,across:Bool,transitive:Bool,
  point:Bytes,edit:FocusEdit,against:Bytes,emit:Bool,add_import:Bytes,preview:Bool,proof:Bool,cases:CaseOptions}
 type FocusIndex = {functions:WordMap,types:WordMap,imports:WordMap,cases:WordMap,

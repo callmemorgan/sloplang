@@ -911,9 +911,10 @@ def main():
             fields.update(error.fields)
             message = error.explain()
         elif isinstance(error, AmbiguousEdit):
+            revision = program.revision(args.name)
             fields.update(code="ambiguous_text", ranges=error.ranges, more=error.more,
-                          revision=program.revision(args.name))
-            message += f". Use --range with --against. Matching byte ranges {error.ranges}"
+                          revision=revision)
+            message += f". Use --range with --against {revision}. Matching byte ranges {error.ranges}"
         print(json.dumps(fields) if args.json else message, file=sys.stderr)
         return 1
     return 0

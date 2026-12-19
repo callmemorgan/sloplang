@@ -21,10 +21,13 @@ static SLOP_STACK_LOCAL size_t slop_stack_depth;
 #include <pthread.h>
 
 // The frame limit alone is insufficient for large frames or small stacks.
-// Cache each downward-growing Linux stack's lower bound. Leave enough room
-// for diagnostics and cleanup. If the bounds query fails, keep the depth cap.
+// Cache each downward-growing Linux stack's lower bound. In addition to
+// diagnostic space, reserve the largest step seen in this chain. This
+// helps with repeated large frames, but cannot predict the first one.
 static _Thread_local uintptr_t slop_stack_floor;
-static inline bool slop_stack_space(void) {
+static _Thread_local uintptr_t slop_previous_frame, slop_largest_step;
+// Read the frame below the caller's locals even if its wrapper was inlined.
+__attribute__((noinline)) static bool slop_stack_space(void) {
     if (!slop_stack_floor) {
         slop_stack_floor = 1;
         pthread_attr_t attr;
@@ -36,7 +39,13 @@ static inline bool slop_stack_space(void) {
             pthread_attr_destroy(&attr);
         }
     }
-    return (uintptr_t)__builtin_frame_address(0) > slop_stack_floor;
+    if (slop_stack_floor == 1) return true;
+    uintptr_t here = (uintptr_t)__builtin_frame_address(0);
+    if (!slop_stack_depth) slop_largest_step = 0;
+    else if (here < slop_previous_frame && slop_previous_frame - here > slop_largest_step)
+        slop_largest_step = slop_previous_frame - here;
+    slop_previous_frame = here;
+    return here > slop_stack_floor && here - slop_stack_floor > slop_largest_step;
 }
 #else
 static inline bool slop_stack_space(void) { return true; }

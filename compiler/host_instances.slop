@@ -139,7 +139,10 @@ fn instantiate(mut self:Compiler,site:usize)->Unit = {
  let prior=find_instance(binding)
  if prior!=0 then { self.uses[usage-1].instance=NodeId(prior) }
  else {
-  let parent=enclosing(site)
+  // A copied constructor pattern resolves type parameters at the call
+  // site. Its depth still comes from the instance containing that call.
+  let scope=enclosing(site)
+  let parent=if scope!=0 && is_kind(scope,KCall) then enclosing(scope) else scope
   let mut frame=parent
   let mut depth=0
   while frame!=0 decreases 64-depth {

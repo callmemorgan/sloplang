@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from lark import Token
 
-from bootstrap.parse import PARSER_SOURCE, ParseError, as_json, compiler_source, parse, self_check
+from bootstrap.parse import PARSER_SOURCE, ParseError, as_json, front_end_source, parse, self_check
 from bootstrap.seed import PARSER, SOURCE, emit_c
 
 
@@ -25,7 +25,7 @@ class ParserTests(unittest.TestCase):
     def setUpClass(cls):
         from bootstrap.lex import build
 
-        cls.source = compiler_source()
+        cls.source = front_end_source()
         cls.seed = PARSER.parse(cls.source)
         cls.c = emit_c(cls.seed, parser=True)
         cls.exe = cls.enterClassContext(build(cls.c))

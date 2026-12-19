@@ -56,23 +56,35 @@ fn queue(mut jobs:Batch,dir:Option[Bytes],in argv:Vec[Bytes],input:Bytes)->Unit 
   jobs.commands.push(Command(move(saved),input,dir))
 }
 
+// At most 32 commands run at once. A larger batch runs in consecutive
+// windows of 32, and each deadline still starts when its command launches.
 pub fn run_batch(in jobs:Batch,ms:usize)->Vec[Report] !{process,io,alloc,state,clock,parallel} = {
   let mut replies=Vec[Report]()
+  let total=jobs.commands.len
+  for w in 0..(total+31)/32 {
+    let end=if total-32*w>32 then 32*w+32 else total
+    run_window(jobs,32*w,end,ms,mut replies)
+  }
+  move(replies)
+}
+
+fn run_window(in jobs:Batch,first end ms:usize,mut replies:Vec[Report])->Unit = {
   let args=strings()
   let ends=words(0)
   let feeds=strings()
   let dirs=strings()
-  let selected=words(jobs.commands.len)
+  let selected=words(end-first)
   let mut directed=false
   let mut count=0
-  for i in 0..jobs.commands.len {
-    for j in 0..jobs.commands[i].argv.len {
-      text_set(args,count,jobs.commands[i].argv[j])
+  for i in 0..end-first {
+    let k=first+i
+    for j in 0..jobs.commands[k].argv.len {
+      text_set(args,count,jobs.commands[k].argv[j])
       count=count+1
     }
     word_push(ends,count)
-    text_set(feeds,i,jobs.commands[i].input)
-    match jobs.commands[i].dir {
+    text_set(feeds,i,jobs.commands[k].input)
+    match jobs.commands[k].dir {
       None => (),
       Some(path) => {
         directed=true
@@ -86,9 +98,8 @@ pub fn run_batch(in jobs:Batch,ms:usize)->Vec[Report] !{process,io,alloc,state,c
   let errors=strings()
   let issue=if directed then proc_batch_in(args,ends,feeds,selected,dirs,ms,metadata,output,errors)
             else proc_batch(args,ends,feeds,ms,metadata,output,errors)
-  for i in 0..jobs.commands.len {
+  for i in 0..end-first {
     if issue!=0 then replies.push(Report(LaunchError(issue),"","",0))
     else replies.push(Report(outcome(word_get(metadata,2*i)),text_get(output,i),text_get(errors,i),word_get(metadata,2*i+1)))
   }
-  move(replies)
 }

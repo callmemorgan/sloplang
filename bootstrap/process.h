@@ -24,18 +24,26 @@ typedef struct {
 
 // Intercept cancellation only while responsible for a child. Reap before
 // propagating the signal. Neither the handler nor a child mutates Slop state.
+// A signal the process inherited as ignored stays ignored, so nohup and
+// background jobs keep running and children still inherit SIG_IGN.
+// Auto-reaping (SIGCHLD ignored or SA_NOCLDWAIT) is suspended until every
+// child is reaped: it would discard the status and free a PID that the
+// group cleanup still signals.
 static volatile sig_atomic_t slop_interrupt;
-static const int slop_signals[] = {SIGINT, SIGTERM, SIGHUP};
-static struct sigaction slop_previous[3];
+static const int slop_signals[] = {SIGINT, SIGTERM, SIGHUP, SIGCHLD};
+enum { SLOP_SIGNAL_COUNT = 4 };
+static struct sigaction slop_previous[SLOP_SIGNAL_COUNT];
+static bool slop_replaced[SLOP_SIGNAL_COUNT];
 
 static inline void slop_cancel_signal(int sig) { slop_interrupt = sig; }
 
-static inline void slop_restore_signals(int count) {
-    while (count) {
-        --count;
-        sigaction(slop_signals[count], &slop_previous[count], NULL);
+static inline void slop_restore_signals(void) {
+    for (int i = SLOP_SIGNAL_COUNT; i--;) {
+        if (slop_replaced[i]) sigaction(slop_signals[i], &slop_previous[i], NULL);
+        slop_replaced[i] = false;
     }
     if (slop_interrupt) {
+        // Only signals that were not ignored were intercepted.
         int sig = slop_interrupt;
         raise(sig);
         _Exit(128 + sig);
@@ -44,16 +52,24 @@ static inline void slop_restore_signals(int count) {
 
 static inline int slop_watch_signals(void) {
     slop_interrupt = 0;
-    struct sigaction action = {.sa_handler = slop_cancel_signal};
-    sigemptyset(&action.sa_mask);
-    for (int i = 0; i < 3; ++i) {
-        if (sigaction(slop_signals[i], &action, &slop_previous[i])) {
-            int error = errno;
-            slop_restore_signals(i);
-            return error;
-        }
+    struct sigaction cancel = {.sa_handler = slop_cancel_signal};
+    struct sigaction reap = {.sa_handler = SIG_DFL};
+    sigemptyset(&cancel.sa_mask);
+    sigemptyset(&reap.sa_mask);
+    for (int i = 0; i < SLOP_SIGNAL_COUNT; ++i) {
+        int sig = slop_signals[i];
+        struct sigaction now;
+        if (sigaction(sig, NULL, &now)) goto fail;
+        bool ignored = now.sa_handler == SIG_IGN;
+        if (sig == SIGCHLD ? !ignored && !(now.sa_flags & SA_NOCLDWAIT) : ignored) continue;
+        if (sigaction(sig, sig == SIGCHLD ? &reap : &cancel, &slop_previous[i])) goto fail;
+        slop_replaced[i] = true;
     }
     return 0;
+fail:;
+    int error = errno;
+    slop_restore_signals();
+    return error;
 }
 
 // Keep inherited-directory commands usable on older libc targets.
@@ -192,6 +208,17 @@ static inline size_t slop_drain(SlopChild *child, int i) {
     return 0;
 }
 
+// Read until a pass gains nothing. The stream limit bounds a writer that
+// survives its leader.
+static inline size_t slop_drain_rest(SlopChild *child, int i) {
+    size_t before, issue;
+    do {
+        before = child->data[i].len;
+        issue = slop_drain(child, i);
+    } while (!issue && child->data[i].len > before);
+    return issue;
+}
+
 static inline void slop_finish_child(SlopChild *child, size_t forced) {
     // Keep the leader unreaped until its group is stopped so its PID cannot
     // be recycled between observing a crash and cleaning up the other writers.
@@ -202,15 +229,7 @@ static inline void slop_finish_child(SlopChild *child, size_t forced) {
         child->result = SLOP_CAPTURE + errno;
         return;
     }
-    if (!forced) {
-        for (int i = 0; i < 2 && !forced; ++i) {
-            size_t before;
-            do {
-                before = child->data[i].len;
-                forced = slop_drain(child, i);
-            } while (!forced && child->data[i].len > before);
-        }
-    }
+    for (int i = 0; i < 2 && !forced; ++i) forced = slop_drain_rest(child, i);
     child->result = forced ? forced : (size_t)(WIFEXITED(status) ?
                     WEXITSTATUS(status) : SLOP_SIGNAL + WTERMSIG(status));
 }
@@ -221,7 +240,17 @@ static inline bool slop_child_ready(SlopChild *child, int *delay) {
     siginfo_t info = {0};
     int rc = waitid(P_PID, (id_t)child->pid, &info, WEXITED | WNOHANG | WNOWAIT);
     if (rc && errno != EINTR) {
-        child->result = SLOP_CAPTURE + errno;
+        size_t error = SLOP_CAPTURE + errno;
+        if (errno != ECHILD) {
+            // Pass only stream errors so the normal cleanup also drains
+            // pending bytes before we report the wait error below.
+            slop_finish_child(child, issue);
+        } else {
+            // Someone else reaped the leader. Its PID may already name an
+            // unrelated process or group. Keep the bytes and signal nothing.
+            for (int i = 0; i < 2 && !issue; ++i) issue = slop_drain_rest(child, i);
+        }
+        child->result = issue ? issue : error;
         return true;
     }
     if (!rc && info.si_pid) {
@@ -297,7 +326,7 @@ static inline size_t slop_capture_command(const Bytes *dir, Strings args, size_t
         slop_await(&child, 1, NULL);
         slop_collect(&child, output, errors);
     }
-    slop_restore_signals(3);
+    slop_restore_signals();
     return rc ? SLOP_LAUNCH + (size_t)rc : child.result;
 }
 
@@ -323,7 +352,9 @@ static inline size_t sl_0N_proc_batch_in(Strings args, Words ends, Strings feeds
         (selected && (selected->len != count || selected == results ||
                       dirs == output || dirs == errors))) return EINVAL;
     for (size_t i = 0; i < count; ++i) {
-        if (ends->data[i] > args->cap || (i && ends->data[i] < ends->data[i-1]) ||
+        // A trailing empty argument needs no storage. The offsets carry
+        // the logical lengths and slop_launch checks each argument count.
+        if ((i && ends->data[i] < ends->data[i-1]) ||
             (selected && selected->data[i] > 1)) return EINVAL;
     }
     int rc = slop_watch_signals();
@@ -345,7 +376,7 @@ static inline size_t sl_0N_proc_batch_in(Strings args, Words ends, Strings feeds
         first = end;
     }
     slop_await(jobs, count, elapsed);
-    slop_restore_signals(3);
+    slop_restore_signals();
     results->len = 0;
     for (size_t i = 0; i < count; ++i) {
         SlopChild *job = &jobs[i];

@@ -17,6 +17,7 @@
 #else
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -59,6 +60,26 @@ static inline bool sl_stdin_is_pipe(void) {
 }
 
 static inline bool sl_stdout_is_tty(void) { return isatty(STDOUT_FILENO) != 0; }
+
+// stdin_chunk promises a filled chunk or EOF. The fallible cursor and
+// read_into interfaces keep reporting EAGAIN to the caller instead.
+static inline ssize_t slop_read_stdin_wait(void *data, size_t size) {
+    for (;;) {
+        ssize_t count = read(STDIN_FILENO, data, size);
+        if (count >= 0) return count;
+        if (errno == EINTR) continue;
+        if (errno != EAGAIN
+#if defined(EWOULDBLOCK) && EWOULDBLOCK != EAGAIN
+            && errno != EWOULDBLOCK
+#endif
+        ) return -1;
+        struct pollfd input = {STDIN_FILENO, POLLIN, 0};
+        int ready;
+        do { ready = poll(&input, 1, -1); }
+        while (ready < 0 && errno == EINTR);
+        if (ready < 0) return -1;
+    }
+}
 
 // The environment is separate from argv. Return a snapshot, since later
 // calls to getenv may invalidate the system's borrowed pointer.
@@ -111,8 +132,7 @@ static inline Bytes sl_stdin_chunk(size_t requested) {
         require(!ferror(stdin), "input error");
         require(count || feof(stdin), "input stalled");
 #else
-        ssize_t count = read(STDIN_FILENO, data + n, cap - n);
-        if (count < 0 && errno == EINTR) continue;
+        ssize_t count = slop_read_stdin_wait(data + n, cap - n);
         require(count >= 0, "input error");
 #endif
         if (!count) { slop_stdin_eof = true; break; }
@@ -229,6 +249,7 @@ static inline size_t sl_read_into(Buffer target, Bytes name) {
 // or allocate in proportion to an untrusted limit for a short file.
 static inline Bytes sl_read_prefix(Bytes name, size_t limit) {
     Bytes none = {(const uint8_t *)"", 0};
+    if (memchr(name.data, 0, name.len)) return none;
     int fd = slop_open_read(name, O_NONBLOCK);
     if (fd < 0) return none;
     struct stat st;

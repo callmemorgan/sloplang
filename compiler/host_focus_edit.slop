@@ -30,12 +30,18 @@ fn replace_range(in self:Compiler,body:Bytes,edit:RangeChange)->Bytes = {
 // Return a small set of overlapping alternatives, all relative to the
 // same body and revision the caller would use with --range.
 fn focus_ambiguous(in self:Compiler,body needle revision:Bytes,start:usize)->Unit = {
+ // Text mode computes no revision up front. The sources are still unedited.
+ let current=if revision=="" then focus_revision() else revision
  let dst=begin_diagnostic("focus",0,0,"ambiguous_text","expected exactly one match in the function body")
  let json=self.config.json
  if json then {
-  json_detail(dst,"revision",revision)
+  json_detail(dst,"revision",current)
   buf_append(dst,",\"ranges\":[")
- } else buf_append(dst,". Use --range with --against. Matching byte ranges [")
+ } else {
+  buf_append(dst,". Use --range with --against ")
+  buf_append(dst,current)
+  buf_append(dst,". Matching byte ranges [")
+ }
  let mut i=start
  let mut count=0
  while i<body.len && count<8 decreases body.len-i {

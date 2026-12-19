@@ -140,6 +140,57 @@ class RuleChecks:
         self.assertEqual(list(self.scan(policy=8, rules=rules)),
                          ["tree/keep", "tree/lib/sub/x.py", "tree/other/c.rs"])
 
+    def test_empty_and_repeated_flat_choices(self):
+        for name in ("build/kept", "build-cache/kept", "build-other/kept"):
+            self.put("tree/" + name)
+        for stem in ("foo.a.in", "foo.a.out", "foo.b.in", "foo.b.out",
+                     "foo.a.err", "foo.c.in", "foo.a.in.out"):
+            self.put("tree/" + stem)
+        for name in ("mid", "midpost", "premid", "premidpost", "pre", "post"):
+            self.put("tree/" + name)
+        rules = (b"build{,-cache}/\n"
+                 b"tree/foo.{a,b}.{in,out}\n"
+                 b"tree/{,pre}mid{,post}\n")
+        self.assertEqual(set(self.scan(rules=rules)), {
+            "tree/build-other/kept", "tree/foo.a.err", "tree/foo.c.in",
+            "tree/foo.a.in.out", "tree/pre", "tree/post",
+        })
+
+    def test_escaped_literal_and_malformed_braces(self):
+        names = (
+            "literal{a,b}", "literala", "literalb",
+            "commaa,b", "commac", "commaa", "commab",
+            "closea}", "closeb", "closea",
+            "open{a,b", "opena", "openb",
+        )
+        for name in names:
+            self.put("tree/" + name)
+        rules = (b"tree/literal\\{a,b}\n"
+                 b"tree/comma{a\\,b,c}\n"
+                 b"tree/close{a\\},b}\n"
+                 b"tree/open{a,b\n")
+        self.assertEqual(set(self.scan(rules=rules)), {
+            "tree/literala", "tree/literalb", "tree/commaa", "tree/commab",
+            "tree/closea", "tree/opena", "tree/openb",
+        })
+
+    def test_choice_matching_preserves_glob_atoms(self):
+        for name in ("file7.c", "file7.h", "file7.rs", "filea.c",
+                     "x.rs", "x.md", "xx.rs", "literal{", "literal}", "literalx"):
+            self.put("tree/" + name)
+        rules = b"tree/file[0-9].{c,h}\ntree/?.{rs,md}\ntree/literal[{}]\n"
+        self.assertEqual(set(self.scan(rules=rules)), {
+            "tree/file7.rs", "tree/filea.c", "tree/xx.rs", "tree/literalx",
+        })
+
+    def test_many_flat_choices_share_matching_work(self):
+        count = 24
+        matching = ("a" * count, "b" * count, "ab" * (count // 2))
+        for name in (*matching, "a" * (count - 1) + "c"):
+            self.put("tree/" + name)
+        rules = b"tree/" + b"{a,b}" * count + b"\n"
+        self.assertEqual(set(self.scan(rules=rules)), {"tree/" + "a" * (count - 1) + "c"})
+
     def test_signature_and_required_effects(self):
         good = 'fn list()->PathTree !{fs,alloc,parallel} = scan_tree_rules(".",8,1,4,0,"")'
         for decl in (good, good.replace('0,""', "0"), good.replace('0,""', 'false,""'),

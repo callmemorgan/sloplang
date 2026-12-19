@@ -58,6 +58,8 @@ fn bind_local(mut self:Compiler,name:Bytes,t:Type,writable:Bool)->Unit =
 fn type_argument(in self:Compiler,site i:usize)->Type = parse_type(type_arg(site,i))
 fn set_type_arg(mut self:Compiler,site i:usize,t:Type)->Unit = assign_type(site,i,type_key(t))
 
+// The old host reads numeric notes separately through number_of. Here
+// they look like NoFact, including the indistinguishable numeric zero.
 fn node_fact(in self:Compiler,n:usize)->NodeFact = {
  let key=type_of(n)
  if key=="" then NoFact

@@ -90,6 +90,7 @@ class GrepTests(AppTests):
         for encoding, raw, text in [
             ("cp1252", b"caf\xe9 \x80", "café €"),
             ("latin-1", b"caf\xe9", "café"),
+            ("latin-1", "\ufeffcafé 🦕".encode(), "café 🦕"),
             ("utf16be", "dog 🦕".encode("utf-16be"), "dog 🦕"),
             ("utf16le", b"a\x00\x00\xd8b\x00\xff", "a�b�"),
             ("UTF-8", b"a\xf0\x9f\x98b", "a�b"),

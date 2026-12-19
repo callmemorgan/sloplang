@@ -329,7 +329,7 @@ class FileRecheckTests(unittest.TestCase):
         original = self.check(base, 5, reused=0)
         self.check(base.replace(b"= 1", b"= 1+2+3"), 5, reused=3)
         for source, worker, message in (
-            (base.replace(b"true", b"monotonic_ms()>0"), accept, "pure visitor"),
+            (base.replace(b"true", b"monotonic_ms()>0"), accept, "walk_files requires a pure predicate"),
             (base.replace(b"= 1", b"= monotonic_ms()"), visit, "parallel visitor"),
         ):
             with self.subTest(worker=worker):

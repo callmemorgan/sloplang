@@ -121,30 +121,145 @@ static size_t pt_explicit_base(const PtItem *root) {
     return (size_t)(start - root->path);
 }
 
-// Handle a flat choice per component, such as "{src,lib}/**/*.{rs,md}".
-// Match alternatives one at a time without materializing a cross product.
-static bool pt_choice(const char *part, const char *path) {
-    const char *open = strchr(part, '{');
-    const char *close = open ? strchr(open + 1, '}') : NULL;
-    if (!close || (open > part && open[-1] == '\\')) return !fnmatch(part, path, 0);
-    size_t n = strlen(part) + 1, prefix = (size_t)(open - part), tail = strlen(close + 1) + 1;
-    char local[512];
-    char *pattern = n <= sizeof local ? local : malloc(n);
-    require(pattern != NULL, "out of memory");
-    memcpy(pattern, part, prefix);
-    bool matched = false;
-    for (const char *first = open + 1; first < close && !matched;) {
-        const char *comma = memchr(first, ',', (size_t)(close - first));
-        const char *end = comma ? comma : close;
-        size_t width = (size_t)(end - first);
-        if (width) {
-            memcpy(pattern + prefix, first, width);
-            memcpy(pattern + prefix + width, close + 1, tail);
-            matched = !fnmatch(pattern, path, 0);
+static const char *pt_class_end(const char *part) {
+    const char *p = part + 1;
+    if (*p == '!' || *p == '^') ++p;
+    if (*p == ']') ++p;
+    for (; *p; ++p) {
+        if (*p == '\\' && p[1]) {
+            ++p;
+            continue;
         }
-        first = end + 1;
+        if (*p == '[' && (p[1] == ':' || p[1] == '.' || p[1] == '=')) {
+            char marker[3] = {p[1], ']', 0};
+            const char *end = strstr(p + 2, marker);
+            if (end) {
+                p = end + 1;
+                continue;
+            }
+        }
+        if (*p == ']') return p;
     }
-    if (pattern != local) free(pattern);
+    return NULL;
+}
+
+static const char *pt_group_end(const char *open) {
+    for (const char *p = open + 1; *p; ++p) {
+        if (*p == '\\' && p[1]) {
+            ++p;
+            continue;
+        }
+        if (*p == '[') {
+            const char *end = pt_class_end(p);
+            if (end) {
+                p = end;
+                continue;
+            }
+        }
+        if (*p == '{') return NULL;
+        if (*p == '}') return p;
+    }
+    return NULL;
+}
+
+static void pt_choice_epsilon(const char *part, const size_t *links,
+                              unsigned char *active, size_t n) {
+    for (size_t i = 0; i + 1 < n; ++i) {
+        if (!active[i]) continue;
+        if (part[i] == '*') active[i + 1] = 1;
+        if (!links[i]) continue;
+        size_t after = links[i];
+        if (part[i] == '{') {
+            active[i + 1] = 1;
+            for (size_t j = i + 1; j + 1 < after; ++j)
+                if (part[j] == ',' && links[j] == after) active[j + 1] = 1;
+        } else if (part[i] == ',' || part[i] == '}') active[after] = 1;
+    }
+}
+
+// Compile flat choices to a small glob automaton. Its states are pattern
+// offsets, so repeated choices need neither recursion nor a cross product.
+static bool pt_choice(const char *part, const char *path) {
+    if (!strchr(part, '{')) return !fnmatch(part, path, 0);
+    // Jump offsets, a writable copy for bracket classes and two sets of
+    // active states share one allocation. The shared rule stays immutable.
+    size_t n = strlen(part) + 1;
+    require(n <= PTRDIFF_MAX / (sizeof(size_t) + 3), "ignore pattern too large");
+    size_t *links = calloc(n, sizeof *links + 3);
+    require(links != NULL, "out of memory");
+    char *pattern = (char *)(links + n);
+    memcpy(pattern, part, n);
+    bool choices = false;
+    for (size_t i = 0; i + 1 < n; ++i) {
+        if (pattern[i] == '\\' && pattern[i + 1]) {
+            ++i;
+            continue;
+        }
+        if (pattern[i] == '[') {
+            const char *end = pt_class_end(pattern + i);
+            if (end) {
+                links[i] = (size_t)(end - pattern) + 1;
+                i = links[i] - 1;
+            }
+            continue;
+        }
+        if (pattern[i] != '{') continue;
+        const char *close = pt_group_end(pattern + i);
+        if (!close) continue;
+        size_t end = (size_t)(close - pattern), after = end + 1;
+        choices = true;
+        links[i] = links[end] = after;
+        for (size_t j = i + 1; j < end; ++j) {
+            if (pattern[j] == '\\' && pattern[j + 1]) {
+                ++j;
+                continue;
+            }
+            if (pattern[j] == '[') {
+                const char *class_end = pt_class_end(pattern + j);
+                if (class_end) {
+                    links[j] = (size_t)(class_end - pattern) + 1;
+                    j = links[j] - 1;
+                }
+            } else if (pattern[j] == ',') links[j] = after;
+        }
+        i = end;
+    }
+    if (!choices) {
+        int result = fnmatch(part, path, 0);
+        free(links);
+        return !result;
+    }
+    unsigned char *active = (unsigned char *)(pattern + n), *next = active + n;
+    active[0] = 1;
+    pt_choice_epsilon(pattern, links, active, n);
+    for (; *path; ++path) {
+        memset(next, 0, n);
+        char text[2] = {*path, 0};
+        for (size_t i = 0; i + 1 < n; ++i) {
+            if (!active[i]) continue;
+            char c = pattern[i];
+            if (c == '*') next[i] = 1;
+            else if (c == '?') next[i + 1] = 1;
+            else if (c == '\\') {
+                if (pattern[i + 1] && pattern[i + 1] == *path) next[i + 2] = 1;
+            } else if (c == '[' && links[i]) {
+                size_t end = links[i];
+                char saved = pattern[end];
+                pattern[end] = 0;
+                int result = fnmatch(pattern + i, text, 0);
+                pattern[end] = saved;
+                if (!result) next[end] = 1;
+            } else if ((c == '{' || c == ',' || c == '}') && links[i]) {
+                continue;
+            } else if (c == *path) next[i + 1] = 1;
+        }
+        unsigned char *swap = active;
+        active = next;
+        next = swap;
+        pt_choice_epsilon(pattern, links, active, n);
+    }
+    bool matched = active[n - 1];
+    free(links);
     return matched;
 }
 

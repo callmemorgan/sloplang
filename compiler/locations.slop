@@ -11,11 +11,15 @@ fn source_span(in self:Compiler,node:NodeId)->Span =
 fn report(mut self:Compiler,span:Span,code message expected actual callee:Bytes,argument:usize)->Unit =
  problem(span.file.raw,span.start.raw,span.end.raw,code,message,expected,actual,callee,argument)
 
+// In compiler mode child 0 is the Token tags. Lookups before and after
+// indexing both start here, so they always find the same declaration.
+fn first_declaration(in self:Compiler)->usize = if compiler_mode() then 1 else 0
+
 // The prelude checks for the compiler entry points before modules are
 // resolved and names indexed. Search that initial tree in source order.
 fn scan_declarations(in self:Compiler,name:Bytes,types:Bool)->usize = {
  let program=root()
- let mut i=if types && compiler_mode() then 1 else 0
+ let mut i=first_declaration()
  let mut found=0
  while i<arity(program) && found==0 decreases arity(program)-i {
   let d=child(program,i)

@@ -186,6 +186,7 @@ fn main()->Unit !{alloc,io,fs,parallel} = {
         source = """
 fn main(in input:[u8])->Unit !{io,alloc,state} = {
   let items=strings()
+  text_set(items,usize_max(),"")
   text_set(items,80,input)
   let before=text_get(items,80)
   text_set(items,80,"replacement")
@@ -364,6 +365,31 @@ fn main(in s:[u8])->Unit !{io,alloc,fs,parallel} =
                 body = lines[4:-1]
                 self.assertEqual(len(body), 2 * len(pairs))
                 self.assertCountEqual(zip(body[::2], body[1::2]), pairs)
+
+    def test_worker_failure_preserves_output_from_before_the_fold(self):
+        self.build("""
+fn chunk(divisor:usize,part:Bytes,offset:usize)->usize = {
+  print_line("unpublished")
+  part.len/divisor
+}
+fn file(divisor:usize,name data:Bytes)->usize = chunk(divisor,data,0)
+fn main(in src:[u8])->Unit = {
+  let jobs = parse_num(arg(0))
+  print_line("before")
+  if arg(1)=="chunks" then print_num(sum_chunks(src,10,jobs,0,chunk))
+  else print_num(sum_files("files",0,jobs,0,file))
+}
+""")
+        for directory in ("one", "two"):
+            path = self.work / "files" / directory
+            path.mkdir(parents=True)
+            (path / "part").write_bytes(b"x")
+        # One small chunk uses the caller even when more workers were requested.
+        for mode, data in (("chunks", b"x"), ("chunks", b"x" * 262144 + b"\ny"), ("files", b"")):
+            for jobs in ("1", "4"):
+                with self.subTest(mode=mode, length=len(data), jobs=jobs):
+                    output = self.run_program(jobs, mode, data=data, error=b"division by zero")
+                    self.assertEqual(output, b"before\n")
 
     def test_failed_traversal_sentinel_and_overflow(self):
         self.build("""

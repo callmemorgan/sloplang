@@ -60,7 +60,7 @@ fn check_fold(mut self:Compiler,id:usize)->Unit = {
  if walk || probe {
   let accept=child(id,slot+1)
   check_worker(accept,accept,true)
-  if probe { note_number(child(number_of(accept),0),4) }
+  note_number(child(number_of(accept),0),if probe then 4 else 5)
   need(same_type(argument_type(spelling(accept,0),0),ctx),accept,"predicate and visitor need the same context")
  }
  check_as(child(id,1),TBytes,fold,1)
@@ -78,9 +78,10 @@ fn emit_visitors(mut self:Compiler,program:usize)->Unit = {
   if is_kind(d,KFunction) && number_of(child(d,0))!=0 {
    let t=argument_type(spelling(d,0),0)
    need(shareable(t,type_id(t)),child(d,1),"mutable resource in visitor context")
-   if number_of(child(d,0))==2 || number_of(child(d,0))==4 then
+   let role=number_of(child(d,0))
+   if role==2 || role==4 || role==5 then
     render(d,"static bool visit_$0(const void *context, Bytes path, size_t data) {\nreturn sl_$0(*(const ")
-   else if number_of(child(d,0))==3 then
+   else if role==3 then
     render(d,"static size_t visit_$0(const void *context, Bytes path, size_t data) {\nreturn sl_$0(*(const ")
    else render(d,"static size_t visit_$0(const void *context, Bytes path, Bytes data) {\nreturn sl_$0(*(const ")
    write_type(t)

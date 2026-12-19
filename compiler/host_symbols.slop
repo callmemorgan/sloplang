@@ -13,7 +13,7 @@ fn index_declaration(mut self:Compiler,d:usize)->Unit = {
 fn index_declarations(mut self:Compiler,program:usize)->Unit = {
  self.types=word_map()
  self.functions=word_map()
- for i in (if compiler_mode() then 1 else 0)..arity(program) {
+ for i in first_declaration()..arity(program) {
   index_declaration(child(program,i))
  }
  self.indexed=true

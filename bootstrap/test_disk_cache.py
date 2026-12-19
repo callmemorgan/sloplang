@@ -348,8 +348,49 @@ fn main()->usize=match invoke() { Ok(n)=>n, Err(e)=>1 }
         # Invalid lengths cannot cause an out-of-range read even with a new digest.
         for malformed in (b"999999999999999999999:bad", b"99:short", b":x"):
             file.write_bytes(data[:72] + hashlib.blake2s(malformed).hexdigest().encode() + malformed)
-            self.assertEqual(self.paired()["reused"], 0)
+            result = self.paired()
+            self.assertEqual((result["reason"], result["reused"]), ("corrupt", 0))
             self.assertEqual(file.read_bytes(), data)
+
+    def test_bad_framing_after_matching_inputs_reports_corruption(self):
+        self.paired()
+        path = self.artifact()
+        data = path.read_bytes()
+        payload = data[136:]
+        offset = 0
+        # Skip the import graph, entry source, definition count and generated C.
+        for _ in range(4):
+            colon = payload.index(b":", offset)
+            offset = colon + 1 + int(payload[offset:colon])
+        for broken in (payload[:offset], payload[:offset] + b"999999:short",
+                       payload[:-1], payload + b"extra"):
+            for source in (BASE, BASE.replace(b"x+1", b"x+2")):
+                with self.subTest(length=len(broken), edit=source != BASE):
+                    path.write_bytes(data[:72] + hashlib.blake2s(broken).hexdigest().encode() + broken)
+                    result = self.paired(source=source)
+                    self.assertEqual((result["reason"], result["reused"]), ("corrupt", 0))
+                    self.assertTrue(result["stored"])
+                    self.assertEqual(self.paired(source=source)["cache"], "hit")
+
+    def test_interrupted_writer_with_reused_pid_cannot_block_publication(self):
+        self.paired()
+        path = self.artifact()
+        edited = BASE.replace(b"x+1", b"x+2")
+        run = """import os, sys
+from pathlib import Path
+path = Path(sys.argv[1])
+path.with_name(f'.{path.name}.{os.getpid()}').write_bytes(b'unfinished')
+os.execv(sys.argv[2], sys.argv[2:])
+"""
+        p = subprocess.run([sys.executable, "-c", run, path, self.exe, *self.flags,
+                            "--overlay-stdin", "--cache-dir", self.dir, "--cache-stats"],
+                           cwd=self.work, env=self.env, input=edited,
+                           capture_output=True, timeout=30, check=True)
+        self.assertEqual(p.stdout, self.invoke(source=edited, cache=False).stdout)
+        self.assertTrue(json.loads(p.stderr)["stored"])
+        self.assertEqual(self.paired(source=edited)["cache"], "hit")
+        other, = set(self.dir.iterdir()) - {path}
+        self.assertEqual(other.read_bytes(), b"unfinished")
 
     def test_unsafe_storage_requests_fall_back_without_replacing_other_files(self):
         self.dir.mkdir(mode=0o755)

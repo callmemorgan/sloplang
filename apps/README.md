@@ -44,7 +44,7 @@ printf 'item-12\n' | ./slop grep -o '[0-9]+'
 - Pass `--no-mmap` when searching files that may change.
 - `--json` prints events and `--stats` reports search totals. You can style matches and filter with ignore files and file types.
 - `--line-buffered` can return matching lines right away on an open stdin pipe. Complex searches like context lines, JSON reports and multiline queries still read the whole input first.
-- Slop understands UTF-16 marks along with explicit UTF-8, UTF-16 and Windows-1252 encodings. Unicode and regular expression support is incomplete.
+- Slop understands UTF-16 marks along with explicit UTF-8, UTF-16 and Windows-1252 encodings. When a UTF-8 mark comes before valid UTF-8 text, a Latin-1 or Windows-1252 request keeps that text intact. Unicode and regular expression support is incomplete.
 - For filename-only searches, [`probe_files`](../bootstrap/README.md#streams-files-and-workers) can stop after a complete matching record. A partial final record cannot establish a match. UTF-16 input and complex cases keep the full-read path.
 
 ## fd

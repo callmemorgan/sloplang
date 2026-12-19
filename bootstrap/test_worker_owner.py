@@ -243,15 +243,18 @@ fn main()->usize = sum_files(".",0,2,Config(Missing),visit)
                     b"live")
         self.reject(FOLD.replace("print_bytes(prefix)", "print_num(vec_len(v))"), b"after move")
         self.reject(FOLD.replace('name!="skip"', "{ let v = byte_vec()\nvec_len(v)==0 }")
-                    .replace("->Bool !{}", "->Bool"), b"visitor")
+                    .replace("->Bool !{}", "->Bool"), self.predicate_error)
 
 
 class NativeWorkerOwnerTests(WorkerOwnerChecks, unittest.TestCase):
     compiler = [ROOT / "build/slopc"]
+    predicate_error = b"walk_files requires a pure predicate"
 
 
 class PythonWorkerOwnerTests(WorkerOwnerChecks, unittest.TestCase):
     compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+    # The frozen Python comparison predates the separate walk_files diagnostic.
+    predicate_error = b"scan_tree_if requires a pure visitor"
 
 
 if __name__ == "__main__":

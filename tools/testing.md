@@ -45,7 +45,7 @@ Use `./slop test --jobs 4` to build and run independent tests in parallel. The d
 
 For deterministic tests, output stays stable unless you pass `--timing`, though completion order and external effects can still vary. Avoid shared writable files. On Linux, [the tests](test_runner.py) check that two workers overlap, killing one leaves its sibling running and a retry never repeats a healthy sibling.
 
-Ordinary Slop programs can also call `batch`, `enqueue` and `run_batch` from [std.process](../std/process.slop) with up to 32 commands. Each argument list starts with an executable path. The batch takes an input snapshot per command and returns a vector of reports in submission order. It requires the `parallel` and `process` services along with `clock`, `io`, `alloc` and `state`.
+Ordinary Slop programs can also call `batch`, `enqueue` and `run_batch` from [std.process](../std/process.slop). A batch can hold more than 32 commands. Slop runs them in groups of up to 32, waiting for each group to finish before starting the next. Each timeout starts when its command launches. Each argument list starts with an executable path. The batch takes an input snapshot per command and returns a vector of reports in submission order. It requires the `parallel` and `process` services along with `clock`, `io`, `alloc` and `state`.
 
 ## Choose a working directory
 

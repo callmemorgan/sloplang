@@ -176,10 +176,13 @@ fn enforce_effects(mut self:Compiler,d:usize)->Unit = {
    bit=bit*2
   }
  }
+ // parallel.slop tags each worker with its C wrapper and fold.
  if number_of(child(d,0))==2 then {
   need(actual==0,d,"scan_tree_if requires a pure visitor")
  } else if number_of(child(d,0))==4 then {
   need(actual==0,d,"probe_files requires a pure predicate")
+ } else if number_of(child(d,0))==5 then {
+  need(actual==0,d,"walk_files requires a pure predicate")
  } else if number_of(child(d,0))!=0 {
   // Worker-local slots and ByteVec storage cannot alias another worker.
   // Shared handles and process services keep the private exclusion bit.

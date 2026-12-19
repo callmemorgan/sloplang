@@ -7,7 +7,7 @@ import re
 import subprocess
 import sys
 
-from lark import Token, Tree
+from lark import Token, Tree, UnexpectedInput
 
 from .lex import build
 from .seed import PARSER, SOURCE, check, emit_c
@@ -16,8 +16,8 @@ from .seed import PARSER, SOURCE, check, emit_c
 PARSER_SOURCE = SOURCE.with_name("parser.slop")
 
 
-def compiler_source():
-    # Keep original newlines. All positions returned by the parser are in bytes.
+def front_end_source():
+    """Join only the tokenizer and parser, preserving their byte offsets."""
     return "\n".join(path.read_bytes().decode() for path in (SOURCE, PARSER_SOURCE))
 
 
@@ -80,8 +80,8 @@ def self_check(exe, source, reference, original):
     check(tokenizer == seed, "tokenizer trees differ")
     check(emit_c(tokenizer) == emit_c(seed), "tokenizer C differs")
     actual = parse(exe, source.encode())
-    check(actual == reference, "combined compiler trees differ")
-    check(emit_c(actual, parser=True) == original, "combined compiler C differs")
+    check(actual == reference, "front-end trees differ")
+    check(emit_c(actual, parser=True) == original, "front-end C differs")
 
 
 def main():
@@ -92,8 +92,8 @@ def main():
     mode.add_argument("--emit-c", action="store_true", help="write the standalone parser as C11")
     args = parser.parse_args()
     if args.file and (args.check or args.emit_c):
-        parser.error("--check and --emit-c operate on the compiler sources")
-    source = compiler_source()
+        parser.error("--check and --emit-c operate on the tokenizer and parser")
+    source = front_end_source()
     reference = PARSER.parse(source)
     original = emit_c(reference, parser=True)
     if args.emit_c:
@@ -103,7 +103,7 @@ def main():
     with build(original) as exe:
         if args.check:
             self_check(exe, source, reference, original)
-            print("Slop and Lark produced identical trees and C for the tokenizer and combined compiler sources.")
+            print("Slop and Lark produced identical trees and C for the tokenizer and parser sources.")
             return 0
         data = args.file.read_bytes() if args.file else sys.stdin.buffer.read()
         try:
@@ -120,5 +120,5 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, RuntimeError, UnexpectedInput, subprocess.CalledProcessError) as error:
         sys.exit(f"slop-parse: {error}")

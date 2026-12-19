@@ -1,0 +1,457 @@
+"""Bounded byte search, POSIX regex subjects, PCRE2 UTF checks and failure text."""
+
+import os
+from pathlib import Path
+import random
+import shlex
+import struct
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parent.parent
+CC = shlex.split(os.environ.get("CC", "cc"))
+
+# One harness serves every configuration. Subjects live in exact-size heap
+# blocks with no terminator, so a sanitizer sees any read past the slice.
+HARNESS = rb"""
+#ifdef SEARCH_GNU
+#define _GNU_SOURCE
+#endif
+#include <regex.h>
+#if defined(__linux__) && defined(SEARCH_GNU)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+#ifdef SEARCH_NO_STARTEND
+#undef REG_STARTEND
+#endif
+#include "runtime.h"
+// Count work performed by Slop helpers, independent of host load or clock.
+// The C library and regex engine themselves are outside these counters.
+static size_t allocated, compared, validated;
+static inline void *counted_alloc(size_t n) {
+    allocated += n;
+    return malloc(n);
+}
+static inline int counted_compare(const void *a, const void *b, size_t n) {
+    compared += n;
+    return memcmp(a, b, n);
+}
+static inline size_t counted_utf8(Bytes s) {
+    validated += s.len;
+    return sl_utf8_error(s);
+}
+#define malloc counted_alloc
+#define memcmp counted_compare
+#define sl_utf8_error counted_utf8
+#include "byte_search.h"
+#undef sl_utf8_error
+#undef memcmp
+#undef malloc
+
+static uint8_t *take(FILE *in, size_t n) {
+    uint8_t *p = malloc(n ? n : 1);
+    if (!p || (n && fread(p, 1, n, in) != n)) abort();
+    return p;
+}
+
+static uint32_t word(FILE *in, bool *done) {
+    uint8_t b[4];
+    size_t got = fread(b, 1, 4, in);
+    if (!got) { *done = true; return 0; }
+    if (got != 4) abort();
+    return (uint32_t)b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24;
+}
+
+static void endpoint(size_t n) {
+    if (n == SIZE_MAX) printf(" -");
+    else printf(" %zu", n);
+}
+
+// Walk the matches the way the grep and awk apps do: one call per accessor.
+static void find_all(Pattern p, Bytes s, size_t from) {
+    for (int i = 0; i < 64 && from <= s.len; ++i) {
+        if (!sl_regex_found(p, s, from)) break;
+        size_t a = sl_regex_start(p, s, from), b = sl_regex_end(p, s, from);
+        printf(" %zu:%zu", a, b);
+        endpoint(sl_regex_capture_start(p, s, from, 1));
+        endpoint(sl_regex_capture_end(p, s, from, 1));
+        if (b == s.len) break;
+        from = b > a ? b : b + 1;
+    }
+}
+
+#ifdef REG_STARTEND
+// The previous implementation: the whole slice, terminated, from offset 0.
+static void reference(Bytes pattern, bool fold, Bytes s, size_t from) {
+    char *expr = malloc(pattern.len + 1);
+    if (!expr) abort();
+    memcpy(expr, pattern.data, pattern.len);
+    expr[pattern.len] = 0;
+    regex_t re;
+    if (regcomp(&re, expr, REG_EXTENDED | (fold ? REG_ICASE : 0))) abort();
+    char *text = malloc(s.len + 1);
+    memcpy(text, s.data, s.len);
+    text[s.len] = 0;
+    for (int i = 0; i < 64 && from <= s.len; ++i) {
+        regmatch_t m[2];
+        m[0].rm_so = (regoff_t)from;
+        m[0].rm_eo = (regoff_t)s.len;
+        int rc = regexec(&re, text, re.re_nsub ? 2 : 1, m,
+                         REG_STARTEND | (from ? REG_NOTBOL : 0));
+        if (rc == REG_NOMATCH) break;
+        if (rc) abort();
+        size_t a = (size_t)m[0].rm_so, b = (size_t)m[0].rm_eo;
+        printf(" %zu:%zu", a, b);
+        if (re.re_nsub && m[1].rm_so >= 0) printf(" %zu %zu", (size_t)m[1].rm_so,
+                                                  (size_t)m[1].rm_eo);
+        else printf(" - -");
+        if (b == s.len) break;
+        from = b > a ? b : b + 1;
+    }
+    regfree(&re);
+    free(text);
+    free(expr);
+}
+#endif
+
+static int work(const char *what, size_t n) {
+    uint8_t *buf = malloc(n);
+    if (!buf) abort();
+    Bytes s = {buf, n};
+    size_t count = 0;
+    allocated = compared = validated = 0;
+    if (!strcmp(what, "pcre")) {
+        // Two-byte characters with a match every 1000 bytes.
+        if (!sl_pcre_available()) { puts("nopcre"); return 0; }
+        for (size_t i = 0; i + 1 < n; i += 2) memcpy(buf + i, "\xc3\xa9", 2);
+        for (size_t i = 0; i + 1 < n; i += 1000) memcpy(buf + i, "Zq", 2);
+        Pattern p = sl_pcre_compile((Bytes){(const uint8_t *)"Zq", 2}, false);
+        for (size_t from = 0; from < n; ++count) {
+            if (sl_regex_start(p, s, from) == n) break;
+            from = sl_regex_end(p, s, from);
+        }
+    } else if (!strcmp(what, "ere-tail")) {
+        memset(buf, 'a', n);
+        Pattern p = sl_regex_compile((Bytes){(const uint8_t *)"a$", 2}, false);
+        allocated = 0;
+        for (size_t i = 0; i < 500; ++i) count += sl_regex_start(p, s, n - 8) == n - 1;
+    } else if (!strcmp(what, "ere-all")) {
+        memset(buf, 'a', n);
+        Pattern p = sl_regex_compile((Bytes){(const uint8_t *)"x", 1}, false);
+        for (size_t i = 0; i < n; i += 1024) buf[i] = 'x';
+        allocated = 0;
+        for (size_t i = 0; i < n; i += 1024) count += sl_regex_start(p, s, i) == i;
+    } else if (!strcmp(what, "find")) {
+        // A periodic needle over a periodic haystack, without memmem.
+        memset(buf, 'a', n);
+        uint8_t needle[4096];
+        memset(needle, 'a', sizeof needle);
+        needle[sizeof needle - 1] = 'b';
+        count = sl_find_bytes(s, 0, (Bytes){needle, sizeof needle});
+    } else abort();
+    printf("%zu %zu %zu %zu\n", count, allocated, compared, validated);
+    free(buf);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "features")) {
+#ifdef REG_STARTEND
+        puts("bounded");
+#ifndef SLOP_REGEXEC_COPY
+        puts("direct");
+#endif
+#endif
+        return 0;
+    }
+#if defined(__linux__) && defined(SEARCH_GNU)
+    if (argc == 2 && !strcmp(argv[1], "guard")) {
+        size_t n = (size_t)sysconf(_SC_PAGESIZE);
+        uint8_t *buf = mmap(NULL, 2*n, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
+        if (buf == MAP_FAILED || mprotect(buf + n, n, PROT_NONE)) abort();
+        memset(buf, 'a', n);
+        Pattern re = sl_regex_compile((Bytes){(const uint8_t *)"a$", 2}, false);
+        Bytes s = {buf, n};
+        if (sl_regex_start(re, s, 0) != n-1 || sl_regex_end(re, s, n-1) != n) abort();
+        if (munmap(buf, 2*n)) abort();
+        return 0;
+    }
+#endif
+    if (argc > 1 && !strcmp(argv[1], "fail")) {
+        size_t n = (size_t)strtoul(argv[2], NULL, 10);
+        uint8_t *message = take(stdin, n);
+        slop_workers_active = argc > 3;
+        slop_require_bytes(true, (Bytes){message, n});
+        slop_require_bytes(false, (Bytes){message, n});
+        return 0;
+    }
+    if (argc == 4 && !strcmp(argv[1], "work")) return work(argv[2], strtoul(argv[3], NULL, 10));
+    for (;;) {
+        bool done = false;
+        uint32_t head = word(stdin, &done);
+        if (done) break;
+        char kind = (char)(head & 0xff);
+        bool fold = (head >> 8) & 1;
+        size_t plen = word(stdin, &done);
+        Bytes pattern = {take(stdin, plen), plen};
+        size_t slen = word(stdin, &done);
+        Bytes s = {take(stdin, slen), slen};
+        size_t from = word(stdin, &done);
+        printf("%c", kind);
+        if (kind == 'E') find_all(sl_regex_compile(pattern, fold), s, from);
+#ifdef REG_STARTEND
+        else if (kind == 'R') reference(pattern, fold, s, from);
+#endif
+        else if (kind == 'P' || kind == 'B') {
+            if (!sl_pcre_available()) printf(" nopcre");
+            else find_all(kind == 'P' ? sl_pcre_compile(pattern, fold)
+                                      : sl_pcre_bytes_compile(pattern, fold), s, from);
+        } else if (kind == 'F') printf(" %zu", sl_find_bytes(s, from, pattern));
+        else if (kind == 'f') printf(" %zu", sl_find_ascii_fold(s, from, pattern));
+        else abort();
+        printf("\n");
+        free((void *)pattern.data);
+        free((void *)s.data);
+    }
+    return 0;
+}
+"""
+
+
+def record(kind, pattern, subject, start=0, fold=False):
+    return (struct.pack("<II", ord(kind) | fold << 8, len(pattern)) + pattern +
+            struct.pack("<I", len(subject)) + subject + struct.pack("<I", start))
+
+
+def subjects(rng, pieces, count, longest):
+    for _ in range(count):
+        size = rng.choice((rng.randrange(0, 40), rng.randrange(500, 530),
+                           rng.randrange(0, longest)))
+        out = bytearray()
+        while len(out) < size:
+            out += rng.choice(pieces)
+        yield bytes(out)
+
+
+class SearchRuntimeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.work = Path(cls.enterClassContext(tempfile.TemporaryDirectory())).resolve()
+        cls.builds = {}
+
+    def build(self, name, *flags):
+        if name not in self.builds:
+            exe = self.work / name
+            subprocess.run([*CC, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
+                            "-pthread", "-I", ROOT / "bootstrap", *flags, "-x", "c", "-",
+                            "-o", exe], input=HARNESS, check=True, timeout=120)
+            self.builds[name] = exe
+        return self.builds[name]
+
+    def sanitized(self):
+        try:
+            return self.build("asan", "-DSEARCH_GNU", "-O1", "-g", "-fno-omit-frame-pointer",
+                              "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie")
+        except subprocess.CalledProcessError:
+            self.skipTest("no address sanitizer for this C compiler")
+
+    def run_records(self, exe, data, timeout=120):
+        env = dict(os.environ, ASAN_OPTIONS="detect_leaks=0")
+        result = subprocess.run([exe], input=data, capture_output=True, timeout=timeout, env=env)
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        return result.stdout.splitlines()
+
+    def ere_records(self, rng):
+        patterns = [b"a", b"b+", b"(a|ab)(c|bcd)?", b"^a", b"a$", b"$", b"^", b"x*",
+                    rb"\<b", rb"b\>", rb"\bab", rb"\Bb", b"(b*)", b"[^a]", b"a.b", b"(a)\\1"]
+        pieces = [b"a", b"b", b"ab", b" ", b"x", b"\0", b"\xff", b"bcd", b"\n"]
+        out = []
+        for subject in subjects(rng, pieces, 300, 1400):
+            pattern = rng.choice(patterns)
+            start = rng.choice((0, 1, len(subject), rng.randrange(0, len(subject) + 1)))
+            fold = rng.random() < 0.3
+            out.append((pattern, subject, start, fold))
+        # Word assertions at `from` must see the byte before it.
+        for size in (5, 600):
+            for pattern in (rb"\<b", rb"\bb", rb"\Bb", rb"b\>"):
+                for prefix in (b"a", b" "):
+                    subject = b"x" * (size - 2) + prefix + b"b"
+                    out.append((pattern, subject, size - 1, False))
+        return out
+
+    def test_bounded_regex_matches_whole_subject_search(self):
+        # Compare each find-all walk with the old whole-subject search.
+        plain = self.build("plain", "-DSEARCH_GNU")
+        if b"bounded" not in subprocess.check_output([plain, "features"]):
+            self.skipTest("the reference walk needs REG_STARTEND")
+        rng = random.Random(1)
+        cases = self.ere_records(rng)
+        data = b"".join(record("E", *c) + record("R", *c) for c in cases)
+        for name, exe in (("plain", plain),
+                          ("copy", self.build("copy", "-DSEARCH_GNU", "-DSLOP_REGEXEC_COPY")),
+                          ("asan", self.sanitized())):
+            lines = self.run_records(exe, data)
+            self.assertEqual(len(lines), 2 * len(cases))
+            for case, got, want in zip(cases, lines[::2], lines[1::2]):
+                with self.subTest(build=name, case=case[0] + b" @" + str(case[2]).encode()):
+                    self.assertEqual(got[1:], want[1:])
+
+    @unittest.skipUnless(os.path.exists("/proc/self/maps"), "Linux guard-page check")
+    def test_unterminated_slice_next_to_an_unreadable_page(self):
+        for exe in (self.build("plain", "-DSEARCH_GNU"), self.sanitized()):
+            run = subprocess.run([exe, "guard"], input=b"", capture_output=True, timeout=10)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"", b""))
+
+    def test_regex_without_startend(self):
+        # musl and WASI lack REG_STARTEND. A NUL from `from` on is fatal;
+        # one before it is not passed to regexec, so it is harmless.
+        exe = self.build("no-startend", "-DSEARCH_NO_STARTEND")
+        lines = self.run_records(exe, record("E", b"(b)", b"\0" * 600 + b"ab", 600) +
+                                 record("E", b"(b)", b"a\0b", 2) +
+                                 record("E", b"^b", b"xxb", 2) +
+                                 # Documented: \< at `from` cannot see the byte before.
+                                 record("E", rb"\<b", b"a" * 600 + b"b", 600))
+        self.assertEqual(lines, [b"E 601:602 601 602", b"E 2:3 2 3", b"E", b"E 600:601 - -"])
+        for subject, start in ((b"ab\0", 0), (b"a" * 600 + b"\0b", 100)):
+            result = subprocess.run([exe], input=record("E", b"b", subject, start),
+                                    capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(b"binary regex subjects require REG_STARTEND", result.stderr)
+
+    def test_regex_takes_a_bounded_slice_or_copies_only_the_required_suffix(self):
+        size = 512 * 1024
+        exe = self.build("plain", "-DSEARCH_GNU")
+        if b"direct" in subprocess.check_output([exe, "features"]):
+            values = subprocess.check_output([exe, "work", "ere-all", str(size)], timeout=20)
+            count, allocated, _, _ = map(int, values.split())
+            self.assertEqual(count, size // 1024)
+            self.assertLessEqual(allocated, size)
+        for options in ((), ("-DSLOP_REGEXEC_COPY",), ("-DSEARCH_NO_STARTEND",)):
+            binary = self.build("tail" + "".join(options), "-DSEARCH_GNU", *options)
+            values = subprocess.check_output([binary, "work", "ere-tail", str(size)], timeout=20)
+            count, allocated, _, _ = map(int, values.split())
+            self.assertEqual(count, 500)
+            self.assertLessEqual(allocated, 500 * 10)
+
+    def test_exact_search_without_memmem(self):
+        # Without _GNU_SOURCE there is no memmem. Repetitive long needles
+        # hand off to two-way search; everything must agree with bytes.find.
+        rng = random.Random(2)
+        cases = []
+        pieces = [b"a", b"a", b"a", b"b", b"ab", b"\0", b"\xff"]
+        for subject in subjects(rng, pieces, 400, 9000):
+            n = rng.choice((1, 2, 16, 17, 33, 100, 4500))
+            if subject and rng.random() < 0.5:
+                at = rng.randrange(0, len(subject))
+                needle = subject[at:at + n]
+            else:
+                needle = b"a" * (n - 1) + rng.choice((b"b", b"a", b"\0"))
+            if not needle:
+                continue
+            start = rng.randrange(0, len(subject) + 1) if subject else 0
+            cases.append((needle, subject, start))
+        cases.append((b"a" * 40 + b"b", b"a" * 20000 + b"b", 0))
+        cases.append((b"a" * 40 + b"b", b"a" * 20000 + b"b" + b"a" * 40 + b"b", 0))
+        data = b"".join(record("F", *c) for c in cases)
+        for flags in ((), ("-DSEARCH_GNU",)):
+            exe = self.build("find" if not flags else "plain", *flags)
+            lines = self.run_records(exe, data)
+            self.assertEqual(len(cases), len(lines))
+            for (needle, subject, start), got in zip(cases, lines):
+                pos = subject.find(needle, start)
+                with self.subTest(flags=flags, needle=len(needle), size=len(subject), start=start):
+                    self.assertEqual(got, b"F %d" % (len(subject) if pos < 0 else pos))
+        size = 1024 * 1024
+        out = subprocess.check_output([self.build("find"), "work", "find", str(size)], timeout=20)
+        result, _, compared, _ = map(int, out.split())
+        self.assertEqual(result, size)
+        self.assertLessEqual(compared, size * 2)
+
+    def test_folded_long_search_still_agrees(self):
+        rng = random.Random(3)
+        cases = []
+        for subject in subjects(rng, [b"a", b"A", b"b", b"B", b"\xc1"], 200, 5000):
+            n = rng.choice((33, 34, 100))
+            needle = bytes(rng.choice(b"aAbB") for _ in range(n - 1)) + rng.choice((b"b", b"a"))
+            start = rng.randrange(0, len(subject) + 1) if subject else 0
+            cases.append((needle, subject, start))
+        lines = self.run_records(self.build("plain", "-DSEARCH_GNU"),
+                                 b"".join(record("f", *c) for c in cases))
+        for (needle, subject, start), got in zip(cases, lines):
+            pos = subject.lower().find(needle.lower(), start)
+            self.assertEqual(got, b"f %d" % (len(subject) if pos < 0 else pos))
+
+    def test_failure_message_is_written_exactly(self):
+        exe = self.build("plain", "-DSEARCH_GNU")
+        for message in (b"x" * 400 + b"!", b"before\0after", b"", b"\xff tail"):
+            for workers in ((), ("workers",)):
+                with self.subTest(size=len(message), workers=bool(workers)):
+                    result = subprocess.run([exe, "fail", str(len(message)), *workers],
+                                            input=message, capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(result.stdout, b"")
+                    self.assertEqual(result.stderr, b"bootstrap failure: " + message + b"\n")
+
+    def pcre_cases(self, rng):
+        patterns = [b"^", b"$", rb"\b", rb"\B", b"", b"x*", b"(.+)", b"(\xc3\xa9|x)?",
+                    rb"(?<=\xc3\xa9)\w", rb"(?<=ab|c)(x)", rb"\w+", b".", rb"(x)?$",
+                    rb"\X", b"(?<=a)", rb"a\Kb", rb"(?!\x{e9})."]
+        pieces = [b"a", b"x", b"\xc3\xa9", b"\xe2\x82\xac", b"\xff", b"\x80", b"\xc3", b" ",
+                  b"\0", b"ab", b"c"]
+        out = []
+        for subject in subjects(rng, pieces, 1000, 1500):
+            pattern = rng.choice(patterns)
+            start = rng.choice((0, 1, len(subject), rng.randrange(0, len(subject) + 1)))
+            out.append((pattern, subject, start, rng.random() < 0.2))
+        # A valid stretch after invalid bytes, with invalid bytes far ahead.
+        for pad in (8, 30, 600):
+            subject = b"\xff" + b"a" * pad + b"x" * 3 + b"\xc3\xa9" * pad + b"\x80"
+            for pattern in (rb"\b", b"(x)?", b"$", b"(?<=a)x", rb"\B"):
+                out.append((pattern, subject, 1 + pad, False))
+                out.append((pattern, subject, 3, False))
+        # An invalid byte just before `from` is inside the lookbehind window.
+        for pad in (4, 600):
+            for bad in (b"\xff", b"\x80", b"\xc3"):
+                subject = b"x" * pad + bad + b"ab" * pad
+                for pattern in (rb"\B", rb"\b", b"(?<=a)", rb"(?<=\w\w)b", b"^"):
+                    out.append((pattern, subject, pad + len(bad), False))
+        return out
+
+    def test_pcre_jit_answers_match_the_interpreter(self):
+        # JIT results stand only when the bytes they involve are valid UTF-8.
+        # Every find-all walk must match the interpreter-only build exactly.
+        rng = random.Random(4)
+        cases = self.pcre_cases(rng)
+        data = b"".join(record("P", *c) for c in cases) + \
+            b"".join(record("B", *c) for c in cases)
+        fast = self.run_records(self.build("plain", "-DSEARCH_GNU"), data)
+        if fast[0] == b"P nopcre":
+            self.skipTest("no PCRE2-8 library for this C target")
+        slow = self.run_records(self.build("interpreter", "-DSEARCH_GNU", "-DSLOP_NO_PCRE2_JIT"),
+                                data)
+        checked = self.run_records(self.sanitized(), data)
+        self.assertEqual(len(fast), 2 * len(cases))
+        self.assertEqual(len(slow), len(fast))
+        self.assertEqual(len(checked), len(fast))
+        for i, (got, want, asan) in enumerate(zip(fast, slow, checked)):
+            pattern, subject, start, fold = cases[i % len(cases)]
+            with self.subTest(pattern=pattern, size=len(subject), start=start, fold=fold):
+                self.assertEqual(got, want)
+                self.assertEqual(asan, want)
+
+    def test_pcre_find_all_bounds_repeated_utf8_checks(self):
+        size = 512 * 1024
+        exe = self.build("plain", "-DSEARCH_GNU")
+        out = subprocess.check_output([exe, "work", "pcre", str(size)], timeout=30)
+        if out.strip() == b"nopcre":
+            self.skipTest("no PCRE2-8 library for this C target")
+        count, _, _, validated = map(int, out.split())
+        self.assertEqual(count, (size + 999) // 1000)
+        self.assertLessEqual(validated, size * 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

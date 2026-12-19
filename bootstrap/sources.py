@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import tempfile
 
@@ -12,9 +13,10 @@ SOURCE = HERE.parent / "compiler" / "tokenizer.slop"
 
 
 def compiler_files():
-    # Match the native build's concatenation order.
+    # Match the order and dotfile exclusion of compiler/*.slop in Make.
     first = [SOURCE, SOURCE.with_name("parser.slop")]
-    rest = sorted(path for path in SOURCE.parent.glob("*.slop") if path not in first)
+    rest = sorted(path for path in SOURCE.parent.glob("*.slop")
+                  if path not in first and not path.name.startswith("."))
     return first + rest
 
 
@@ -41,7 +43,14 @@ def lower_previous(source, compiler):
 def previous_source(compiler=None):
     """Match make build/previous for cross-checks with the earlier C host."""
     if compiler is None:
-        compiler = [Path(os.environ.get("SLOPC", HERE.parent / "build/slopc")).resolve()]
+        raw = os.environ.get("SLOPC", str(HERE.parent / "build/slopc"))
+        if os.path.basename(raw) == raw:
+            # The adapter runs in a temporary directory with an empty PATH.
+            found = shutil.which(raw)
+            if found is None:
+                raise FileNotFoundError(f"compiler not found on PATH: {raw}")
+            raw = found
+        compiler = [Path(raw).resolve()]
     parts = [path for path in compiler_files()
              if path.name != "templates.slop" and not path.name.startswith("host_")]
     source = b"".join(path.read_bytes() for path in [*parts, HERE / "legacy/lookups.slop"])

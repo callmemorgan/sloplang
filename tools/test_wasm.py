@@ -283,6 +283,22 @@ fn main(in src:[u8])->Unit !{io,alloc} = {
         self.check_stream_imports()
         self.check_stream(b"[", b"yes\nno\n", stderr=b"bad pattern\n")
 
+    def test_posix_regex_can_start_after_a_nul_byte(self):
+        self.build_source("""
+fn main(in src:[u8])->Unit = {
+  let p = regex_compile("(b)",false)
+  print_num(regex_capture_start(p,src,1,1))
+  print_num(regex_end(p,src,1))
+}
+""")
+        self.check_stream(b"\0ab", b"2\n3\n")
+        self.check_stream(b"\0" + b"a" * 600 + b"b", b"601\n602\n")
+        # WASI libc uses a C string, so a NUL in the actual search must
+        # produce an error rather than a silent partial match.
+        result = self.run_wasi(b"a\0b")
+        self.assertEqual((result.returncode, result.stdout), (2, b""))
+        self.assertIn(b"binary regex subjects require REG_STARTEND", result.stderr)
+
     def test_find_non_ascii_from_every_byte(self):
         self.build_source("""
 fn main(in src:[u8])->Unit !{io,alloc} = {

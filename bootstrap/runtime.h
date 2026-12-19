@@ -227,6 +227,13 @@ static inline size_t sl_stdout_bytes(void) {
     return slop_written.bytes;
 }
 
+// A failed worker uses _Exit. Flush the caller's completed output now,
+// before another thread can hold the stream lock or publish a group.
+static inline void slop_begin_workers(void) {
+    require(fflush(stdout) == 0 && !ferror(stdout), "output error");
+    slop_workers_active = true;
+}
+
 static inline void slop_output_begin(void) {
     require(!slop_out.active, "nested output group");
     slop_out.active = true;

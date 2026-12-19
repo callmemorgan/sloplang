@@ -83,7 +83,7 @@ static inline size_t slop_sum_chunks(Bytes data, uint8_t delim, size_t jobs,
                           .ready = PTHREAD_COND_INITIALIZER};
     pthread_t threads[PT_MAX_WORKERS - 1];
     size_t started = 0;
-    slop_workers_active = true;
+    slop_begin_workers();
     // A failed launch leaves the unclaimed suffix available to the caller
     // and every worker already started. The caller always participates.
     while (started + 1 < jobs) {

@@ -95,7 +95,8 @@ fn check_stmt(mut self:Compiler,id:usize)->Unit = {
   let base=local_count()
   check_body(child(id,0),inferred_type(id))
   rewind_locals(base)
- } else if k==KBreak || k==KContinue then need(number_of(id)!=0,id,"jump outside loop")
+ // locate_exits reports a jump outside a loop before any body is checked.
+ } else if k==KBreak || k==KContinue then need(number_of(id)!=0,id,"internal error: loop jump was not resolved")
  else if k==KStore then check_store(id)
  else if k==KMatch then check_match(id,TUnit)
  else if k==KCall || k==KMethod || k==KTry then check(id,TUnit)
@@ -202,6 +203,8 @@ fn check_local(mut self:Compiler,id:usize,k:NodeKind)->Unit = {
   set_fact(child(id,0),EmptyConstructor)
   annotate(id,return_type(spelling(id,0)))
  } else if k==KVariable || k==KBorrowMut then {
+  // Only a writable parameter accepts a field path. check_place handles it.
+  need(arity(id)==1 || k!=KBorrowMut,id,"a mut field argument requires a writable parameter")
   need(arity(id)==1,id,"expected a writable field argument")
   need(ty!=TUnknown,id,"unknown local")
   let read=read_type(ty)

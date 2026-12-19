@@ -476,6 +476,27 @@ fn main()->Unit !{state,io} = {
 class NativeGenericTests(GenericChecks, unittest.TestCase):
     compiler = [ROOT / "build/slopc"]
 
+    def test_inferred_and_explicit_nested_types_share_the_depth_budget(self):
+        # Inferring Pair's first field copies Tag[A] from pick's signature.
+        # Tag and Box take the last two slots in a chain of 64 instances.
+        prefix = PAIR + """
+type Box[T] = {x:T}
+type Tag[T] = Missing | Present(Box[T])
+fn pick[A,B](x:A,p:Pair[Tag[A],B])->Unit = ()
+fn main()->Unit = step1(1)
+"""
+        for name in ("Pair", "Pair[Tag[T],Bool]"):
+            for depth in (62, 63):
+                with self.subTest(name=name, depth=depth):
+                    steps = "".join(f"fn step{i}[T](x:T)->Unit = step{i+1}(x)\n"
+                                    for i in range(1, depth))
+                    source = prefix + steps + f"fn step{depth}[T](x:T)->Unit = pick(x,{name}(Missing,true))"
+                    if depth == 62:
+                        result = self.compile(source)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                    else:
+                        self.reject(source, reason=b"generic specialization depth exceeded")
+
     def test_diagnostics_identify_the_concrete_types_and_effect_path(self):
         prefix = OPTION + IDENTITY + PAIR
         result = self.compile(prefix + MAIN + """

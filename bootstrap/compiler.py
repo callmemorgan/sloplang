@@ -7,7 +7,7 @@ import sys
 from lark import UnexpectedInput
 
 from .seed import PARSER, emit_c
-from .sources import HERE, compiler_source as compiler_source
+from .sources import HERE
 
 
 BRIDGE = HERE / "bridge" / "v4.slop"

@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-from bootstrap.parse import compiler_source
+from bootstrap.parse import front_end_source
 from bootstrap.seed import PARSER, SOURCE, emit_c
 
 
@@ -33,7 +33,7 @@ fn primitive(self:Bytes,b:u8)->Bool = contains(b)
                 emit_c(PARSER.parse(source + "\n" + extra))
 
     def test_exclusive_context(self):
-        source = compiler_source()
+        source = front_end_source()
         for params in ("mut p:Parser,in q:Parser", "in c:Compiler,mut p:Parser",
                        "mut c:Compiler,mut p:Parser", "mut c:Compiler,in d:Compiler"):
             with self.subTest(params=params), self.assertRaisesRegex(ValueError, "mutable context"):

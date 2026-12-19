@@ -142,6 +142,8 @@ fn check_store(mut self:Compiler,id:usize)->Unit = {
  } else check_state_field(place,true)
  let t=inferred_type(place)
  if vector(t) then {
+  // emit_store releases the previous table only for a CompilerState field.
+  need(!is_kind(place,KProject),place,"a table record cannot own a compiler table")
   need(is_kind(value,KCall) && !named_call(value,"move"),value,"expected a fresh compiler table")
   take_owner(value,t)
  } else check(value,t)

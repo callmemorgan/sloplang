@@ -108,6 +108,14 @@ class EncodingChecks:
             raw = units.encode(codec, "surrogatepass")
             self.check(codec, raw, raw.decode(codec, "replace").encode())
 
+    def test_utf8_mark_with_valid_text_takes_priority_over_a_legacy_label(self):
+        text = "café 🦕".encode()
+        for label in ("latin1", "cp1252", "ascii"):
+            self.check(label, codecs.BOM_UTF8 + text, text)
+            self.check(label, codecs.BOM_UTF8 * 2 + text, codecs.BOM_UTF8 + text)
+            self.check(label, b"\xc3\xa9", "Ã©".encode())
+            self.check(label, codecs.BOM_UTF8 + b"caf\xe9", "café".encode())
+
     def test_latin_labels_share_the_windows_table(self):
         raw = bytes(range(256))
         expected = "".join(

@@ -132,10 +132,15 @@ static bool slop_cache_put(int fd, Bytes data) {
 static bool slop_cache_publish(SlopDisk *disk, Bytes payload) {
     if (!payload.len || payload.len > SLOP_CACHE_LIMIT - SLOP_CACHE_HEADER) return false;
     int dir = disk->dir;
-    char tmp[96];
-    snprintf(tmp, sizeof tmp, ".%s.%ld", disk->name, (long)getpid());
     Bytes sum = slop_cache_digest(payload);
-    int fd = openat(dir, tmp, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    // An interrupted writer may have left a temporary file. A fresh name
+    // avoids PID reuse without removing a different writer's in-flight data.
+    char tmp[32];
+#if defined(__linux__)
+    int fd = slop_record_temp(dir, disk->name, tmp);
+#else
+    int fd = -1;
+#endif
     if (fd < 0) return false;
     bool ok = slop_cache_put(fd, SL_BYTES(SLOP_CACHE_MAGIC)) &&
               slop_cache_put(fd, disk->image) && slop_cache_put(fd, sum) &&

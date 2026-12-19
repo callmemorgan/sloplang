@@ -317,6 +317,8 @@ static inline Strings sl_strings(void) {
 static inline void sl_text_set(Strings t, size_t index, Bytes text) {
     require(text.len <= PTRDIFF_MAX, "text too large");
     if (index >= t->cap) {
+        // Missing slots already read as empty, including at SIZE_MAX.
+        if (!text.len) return;
         size_t first = t->cap;
         t->slots = slop_grow_array(t->slots, &t->cap, add(index, 1), sizeof *t->slots);
         for (size_t i = first; i < t->cap; ++i) t->slots[i] = (SlopText){0};

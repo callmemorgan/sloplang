@@ -68,6 +68,9 @@ class NativeFocusTests(unittest.TestCase):
         first = self.query(*args, "--checked", raw=True)
         self.assertEqual(first["file"], str(src / "driver.slop"))
         self.assertIsNone(first["instances"][0]["effects"])
+        (src / "._driver.slop").write_bytes(b"\xff")
+        (src / ".#driver.slop").symlink_to(src / "missing.slop")
+        self.assertEqual(self.query(*args, "--checked", raw=True), first)
         extra = src / "extra.slop"
         extra.write_text('fn extra()->Unit = ()\n')
         command = *args, "--against", first["revision"], "--body", 'write("ok")'

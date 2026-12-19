@@ -53,15 +53,24 @@ static inline Bytes sl_input_chunk(Input input, size_t request) {
     require(request != 0, "expected a positive chunk size");
     if (input->fd >= 0 && (!input->borrowed || !slop_stdin_finished())) {
         // A short read is a complete chunk, including on a still-open pipe.
-        // Only its actual bytes occupy space in the caller's current arena.
-        uint8_t buffer[65536];
-        size_t limit = request < sizeof buffer ? request : sizeof buffer;
+        // Keep the stack small and retain only the bytes actually read.
+        size_t limit = request < 65536 ? request : 65536;
+        uint8_t small[1024];
+        uint8_t *buffer = limit <= sizeof small ? small : malloc(limit);
+        require(buffer != NULL, "out of memory");
         ssize_t count;
         do { count = read(input->fd, buffer, limit); }
         while (count < 0 && errno == EINTR);
-        if (count > 0) return slop_copy_bytes(buffer, (size_t)count);
         if (count < 0) input->error = errno;
-        else if (input->borrowed) slop_stdin_eof = true;
+        if (count > 0) {
+            if (buffer != small && (size_t)count == limit)
+                return slop_keep_input(buffer, limit, false);
+            Bytes chunk = slop_copy_bytes(buffer, (size_t)count);
+            if (buffer != small) free(buffer);
+            return chunk;
+        }
+        if (buffer != small) free(buffer);
+        if (!count && input->borrowed) slop_stdin_eof = true;
         sl_input_close(input);
     }
     return (Bytes){(const uint8_t *)"", 0};

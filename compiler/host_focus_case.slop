@@ -34,10 +34,10 @@ fn check_case_request(in self:Compiler,decl:NodeId)->Unit = {
   if !payload || name.kind!="Name" || name.end!=binding.len {
    focus_error("invalid_case","--bind needs one name and a case with a payload")
   }
- } else if payload && (q.cases.arm!="" || q.cases.overrides) {
+ } else if payload && (q.cases.arm!="" || q.cases.overrides!=0) {
   focus_error("invalid_case","give the payload a name with --bind")
  }
- if q.cases.overrides && q.against=="" {
+ if q.cases.overrides!=0 && q.against=="" {
   focus_error("revision_required","--arm-at requires --against with the --matches revision")
  }
 }
@@ -63,6 +63,8 @@ fn case_change(mut self:Compiler,changes:WordMap,parent start end:usize,text add
  if self.modules[span.file.raw].standard {
   focus_error("not_editable","case previews cannot edit the standard library")
  }
+ // isolate_case finds at most one edit for each parent node.
+ ensure(!map_has(changes,number_text(parent)),"two case edits share a parent")
  self.case_edits.push(CaseEdit(span,text,added,site))
  map_put(changes,number_text(parent),self.case_edits.len)
 }
@@ -152,6 +154,7 @@ fn plan_case(mut self:Compiler,plan:CasePlan,shared:Bytes)->Unit = {
    map_put(overrides,key,i+2)
   }
  }
+ ensure(map_len(overrides)==q.overrides,"--arm-at options differ from read_options")
  for file in 0..module_count() {
   let unit=module_root(file)
   for i in 0..arity(unit) {

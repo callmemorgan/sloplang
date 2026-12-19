@@ -69,7 +69,7 @@ fn focus_instance(in self:Compiler,dst:Buffer,d:NodeId,offset:ByteOffset)->Unit 
      first=false
     }
    } else if is_binding(k) || k==KCall || k==KMethod {
-    if !first { buf_append(dst,",") }
+    if json && !first { buf_append(dst,",") }
     focus_expression(dst,body,NodeId(id))
     first=false
    }

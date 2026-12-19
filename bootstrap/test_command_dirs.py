@@ -183,6 +183,18 @@ class CommandDirectories(unittest.TestCase):
         self.assertEqual(self.run_in("@empty", self.folder("ready")),
                          launch(errno.EINVAL) + b"exit 0\nready/\nready!\n")
 
+    def test_later_batch_windows_keep_directory_and_error_slots_in_order(self):
+        # Two complete windows followed by one job. Keep this cheap by
+        # using mostly failed launches, with real calls at the boundaries.
+        a, b = self.folder("a"), self.folder("b")
+        jobs = ["missing"] * 65
+        expected = [launch(errno.ENOENT)] * len(jobs)
+        for i, path, name in ((0, a, "a"), (31, b, "b"), (32, "@parent", "parent"),
+                              (63, a, "a"), (64, b, "b")):
+            jobs[i] = path
+            expected[i] = f"exit 0\n{name}/input\n{name}!\n".encode()
+        self.assertEqual(self.run_in(*jobs, data=b"input"), b"".join(expected))
+
     def test_unsupported_spawn_action_fails_without_running_in_wrong_directory(self):
         self.bin = self.work / "older libc"
         build_c(self.bin, b"#define SLOP_HAVE_SPAWN_CHDIR 0\n" + compile_program(PROGRAM).stdout)

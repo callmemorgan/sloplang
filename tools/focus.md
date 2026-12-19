@@ -68,7 +68,7 @@ A body edit targets a function declared in the entry unit. The compiler checks t
 
 - `--body EXPR` replaces the whole body. `--body -` reads an expression from stdin.
 - `--replace OLD NEW` requires exactly one occurrence of `OLD` in the body. `--patch` reads a JSON `[old,new]` pair from stdin.
-- `--range START END TEXT --against REVISION` targets a byte range and rejects a split inside a UTF-8 character. For repeated text, `--json` gives up to eight candidate ranges including overlaps.
+- `--range START END TEXT --against REVISION` targets a byte range and rejects a split inside a UTF-8 character. For repeated text, both the terminal and `--json` show the revision and up to eight candidate ranges, including overlaps. Use the revision from the same tool that will check the range.
 - `--emit-c` writes the generated C to stdout on success. With `--json`, errors still go to stderr.
 - A successful JSON edit reports `body_checked` as `false` if the template had no concrete uses. Only the syntax and signature of that function were checked.
 
