@@ -14,6 +14,7 @@ fn usage()->Unit = {
   err_bytes("             [--matches] (list match sites for a tagged union)\n")
   err_bytes("             [--body EXPR | --replace OLD NEW | --patch | --range START END TEXT]\n")
   err_bytes("             [--against REVISION] [--emit-c]\n")
+  err_bytes("             [--import 'module.{name}'] [--preview] (file edits)\n")
  }
  err_bytes("       native --file and --compiler builds accept --cache-dir DIR [--cache-stats]\n")
  err_bytes("       ordinary programs accept --target native|wasm32-wasi\n")
@@ -52,6 +53,9 @@ fn read_options()->Settings = {
  let mut edit=NoEdit
  let mut against=""
  let mut emit=false
+ let mut added=""
+ let mut preview=false
+ let mut proof=false
  let mut i=0
  while i<argc() decreases argc()-i {
   let opt=arg(i)
@@ -72,6 +76,12 @@ fn read_options()->Settings = {
   else if !transitive && opt=="--transitive" then { transitive=true }
   else if !matches && opt=="--matches" then { matches=true }
   else if !emit && opt=="--emit-c" then { emit=true }
+  else if !preview && opt=="--preview" then { preview=true }
+  else if !proof && opt=="--proof-input" then { proof=true }
+  else if added=="" && opt=="--import" then {
+   added=join_bytes("use ",join_bytes(option_value(i),"\n"))
+   i=i+1
+  }
   else if point=="" && opt=="--at" then {
    point=option_value(i)
    i=i+1
@@ -119,7 +129,7 @@ fn read_options()->Settings = {
  }
  if matches && (name=="" || edit!=NoEdit || checked || callers || group || compact) { usage() }
  if edit==NoEdit then {
-  if emit || against!="" { usage() }
+  if emit || (against!="" && !proof) { usage() }
  } else {
   if name=="" || callers || group || compact || checked { usage() }
   if (edit==PatchInput || edit==NewBody("-")) && (overlay || (file=="" && (project=="" || mode=="--core"))) {
@@ -135,6 +145,13 @@ fn read_options()->Settings = {
  let compiler=mode=="--compiler"
  let core_file=project!="" && file!="" && real_path(file)!="" &&
    real_path(file)==real_path(join_bytes(project,"/std/core.slop"))
+ if added!="" || preview || proof {
+  if name=="" || file=="" || core_file || target!="" || overlay || callers || group || matches || point!="" { usage() }
+  if preview && (edit==NoEdit || emit) { usage() }
+  // This is a one-way export for the optional verifier. Never compile or
+  // run a program based on a solver answer passed back through the CLI.
+  if proof && (!json || emit || checked || compact) { usage() }
+ }
  if (across || transitive) && ((file=="" && project=="") || core_file || mode=="--core" || !(callers || group)) { usage() }
  let tree=mode=="--tree"
  let spans=mode=="--spans"
@@ -146,8 +163,8 @@ fn read_options()->Settings = {
  if session && (target!="" || index || !(compiler || overlay)) { usage() }
  if stats && directory=="" { usage() }
  if directory!="" && (session || index || name!="" || target=="wasm32-wasi" || (!compiler && file=="")) { usage() }
- Settings(compiler,mode=="--core" || core_file,target=="wasm32-wasi",index || checked,spans,tree,json || session,session,overlay,
-  file,root_dir,std_root,file!="",root_dir!="",directory,stats,FocusOptions(name,project,callers,group,compact,checked,matches,across || transitive,transitive,point,edit,against,emit))
+ Settings(compiler,mode=="--core" || core_file,target=="wasm32-wasi",index || checked || preview || proof || added!="",spans,tree,json || session,session,overlay,
+  file,root_dir,std_root,file!="",root_dir!="",directory,stats,FocusOptions(name,project,callers,group,compact,checked,matches,across || transitive,transitive,point,edit,against,emit,added,preview,proof))
 }
 
 fn driver_number(dst:Buffer,prefix:Bytes,value:usize)->Unit = {

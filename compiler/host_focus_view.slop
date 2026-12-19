@@ -314,6 +314,11 @@ fn focus_render(in self:Compiler,index:FocusIndex,view:FocusView)->Bytes = {
 
 fn focus_context(in self:Compiler,index:FocusIndex,name:Bytes,callers:WordMap)->Bytes = {
  let view=FocusView(focus_uses(),word_map(),word_map(),word_map())
+ // Show the proposed interface before the model has written its first call.
+ if self.config.query.add_import!="" {
+  let item=child(module_root(0),0)
+  for j in 1..arity(item) { map_put(view.uses.calls,spelling(item,j),1) }
+ }
  let d=focus_function(index,name)
  if d.raw!=0 && module_of(d.raw)==0 then map_put(view.bodies,name,d.raw)
  else {

@@ -14,7 +14,7 @@ SOURCES := $(FRONT) $(sort $(filter-out $(FRONT),$(wildcard compiler/*.slop)))
 # Refresh can put the staged runtime first on the include path.
 NATIVE = $(CC) -std=c11 $(1) $(CPPFLAGS) $(CFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - -lm -o
 
-.PHONY: all bootstrap selfhost check check-focus check-cache test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline outline prove-scan prove-decimal prove-tokenizer
+.PHONY: all bootstrap selfhost check check-focus check-cache check-proofs test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline outline prove-scan prove-decimal prove-tokenizer
 .PHONY: apps check-apps blood-fetch blood-check blood-extra blood-benchmark blood-series blood-series-full blood-memory blood-options blood-validation blood-summary blood-confirmation
 .PHONY: prove-bounds prove-successor prove-range prove-vector prove-integers prove-format $(addprefix build/,$(APPS))
 .NOTPARALLEL:
@@ -204,6 +204,10 @@ check-focus: ready
 
 check-cache: ready
 	$(PYTHON) -m tools.check_cache --compiler "$(SLOPC)" --jobs 3
+
+check-proofs: ready
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_focus_preview lab.test_focus_proof
+	$(PYTHON) -m lab.check_focus_proofs --compiler "$(SLOPC)"
 
 # Honor the selected compiler and flags on each explicit build. Concurrent
 # builds must never expose a partial source, translation or executable.

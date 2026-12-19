@@ -1,10 +1,37 @@
 # Proofs and model edits
 
-This document proposes how verification could work across functions. Today [the scalar lab](lab.md) checks one function per file. [Focus](../tools/focus.md) checks edits through C generation, and [separate proof jobs](../GUIDE.md#verification-experiments) cover specific compiler operations. The native compiler rejects source contracts.
+[Focus](../tools/focus.md#prove-an-edit) can check contracts across functions and modules in a limited subset of Slop. The [original scalar lab](lab.md) checks one function per file. [Separate proof jobs](../GUIDE.md#verification-experiments) cover specific compiler operations. Ordinary builds still reject source contracts.
+
+## What Focus proves today
+
+Run `./slop focus example --file examples/contracts/payment.slop --prove`. The proof covers the two updates inside `transfer`, the conditions under which `pay` calls it and the final balances in `example`. Use [the walkthrough](../tools/focus.md#check-a-payment) to try a failing edit.
+
+1. The [native editor](../compiler/host_focus_edit.slop) pins the source and import graph, isolates the replacement and checks that the function's interface stays fixed. An explicit `--import` stages one extra dependency before the edit.
+2. The [proof exporter](../compiler/host_focus_proof.slop) leaves each contract in the original syntax tree. The native compiler resolves names, checks types and loans, and computes effects for the executable bodies. The exporter sends those checked trees and the clauses to the verifier together. This path accepts a library without `main` and emits no C.
+3. The [verifier](../lab/contracts.py) checks every function in dependency order. It requires at least one valid input, proves each arithmetic step under the conditions that reach it and proves every postcondition. At a call, it first proves the callee's requirements, then introduces fresh values for the result and each writable argument, assuming only their types and proved postconditions. All other caller values stay unchanged.
+4. The [launcher for proofs](../lab/focus_proof.py) checks the source revision again before returning the result. There is no proof cache. Each request uses the whole loaded program, including imported functions that the edited body never calls.
+
+| Area | Supported in this experiment |
+| --- | --- |
+| Values | `Bool`, `u8`, `u16`, `u32`, `u64`, native `usize`, plain records of those values and `Unit` returns |
+| Code | Local bindings, assignment, blocks, conditionals, short-circuit tests, nonrecursive named calls, disjoint `mut` arguments, unsigned conversions and record constructors |
+| Arithmetic | Checked addition and subtraction. Multiplication, division and remainder need a literal right operand. Divisors must be positive. Every intermediate value in the body must fit its inferred type. |
+| Contracts | Mathematical integers, comparisons and chains, Boolean operators, implication, conditions, unsigned type limits, `old(place)` and `out`. Only parameters are in scope at entry. Locals never enter the contract. |
+| Limits | Only the `state` effect is allowed. No loops, early returns, generic definitions, heap collections, callbacks, external code or calls inside specifications. Unsupported constructs fail even in dead branches. |
+
+The selected function needs a postcondition. A function without one proves only safety within this profile. The verifier also checks whether arbitrary well-typed results and writes already satisfy all the postconditions under the entry conditions. If so, the report marks the function `safety_only` with a `vacuous_postcondition` warning. This check cannot tell whether a stronger specification matches what you meant.
+
+Z3 uses quantifier-free linear integer arithmetic, seed 0 and a resource limit of 100,000 per query. A function can introduce at most 4,096 fresh scalar values. Feasibility and vacuity checks are separate from the obligation count. A solver limit or unknown result leaves the proof open and the command fails.
+
+If a failure depends on a symbolic call result, Focus [replays that input](../tools/focus.md#when-a-helper-promises-too-little) using the previously proved equations. Each call gets a fresh model for its arguments, return value and writable slots. Replay stops at a depth of 64 nested calls or a budget of 4,096 call sites and scalar bindings. Incomplete replay reports `unknown`. The proof failure stays final either way, and neither replay nor the solver ever runs native code from the edited program.
+
+The proof trusts the native parser, name resolver, type, effect and loan checks, tree export, the Python translation and Z3. It leaves C lowering, runtime storage, resource exhaustion and general memory safety outside the guarantee. A revision detects stale edits. It does not authenticate a compiler or a proof.
+
+Run `make check-proofs` with the [development dependencies](../GUIDE.md#development-setup). One [test](../lab/test_focus_proof.py) checks a transfer over two bytes and compares the same bodies compiled without the clauses against an independent calculation for all 65,536 input pairs. A [second check](../lab/check_focus_proofs.py) varies one byte rotation, compares 10,000 functions against exhaustive input tables and checks each reported witness. These exercises cover specific programs and leave the verifier itself unproved.
 
 ## What a contract means
 
-The scalar lab can prove the body of [`transfer.slop`](../examples/transfer.slop) today. Checking its callers is [proposed work](roadmap.md#check-a-contract-where-a-function-is-called).
+The scalar lab can prove the body of [`transfer.slop`](../examples/transfer.slop). Focus also checks the [version with callers](../examples/contracts/payment.slop). The rest of this section describes the broader design, including features outside today's proof profile.
 
 For a terminating function, every well-typed input satisfying the precondition must reach a result that satisfies the postcondition. This includes early `Err` returns. The proposed verifier would also check access rights, cleanup, type invariants, bounds and each machine operation. A result can be safe and still fail its contract.
 
@@ -79,7 +106,7 @@ The trusted base includes the front end, ownership and effect rules, obligation 
 
 An editor can hide most of the program. The checker must still know all of it.
 
-The [native Focus tool](../tools/focus.md) implements part of this design for the native subset. It displays a function and its direct signatures, checks optional revision keys against the sources, resolved imports, target, function and compiler binary, then rechecks the complete source through C emission. It neither writes the file nor proves the replacement. The steps below describe the full target.
+The [native Focus tool](../tools/focus.md) displays a function and its direct signatures and checks optional revision keys against the sources, resolved imports, target, function and compiler binary. Ordinary edits go through C generation. The optional proof step above checks a fixed contract instead. Neither path writes the file. The steps below describe the full target.
 
 1. **Request.** Identify a declaration and a typed hole. Freeze the source revision, hole span, expected type, in-scope names, live loans and moves, path facts, permitted effects, write set, postconditions and termination budget. Include callable signatures and proof status. The whole-body hole in the lab is the expression after `=`.
 2. **Render.** Return a budgeted projection with a revision key. The editor retains the full digest as transport metadata, binds it to the pending edit and sends only the goal and relevant facts to the model. A short edit handle suffices when multiple edits are pending. Prefer locals and direct dependencies. Use stable qualified IDs for omitted details and a one-hop `expand(id)` request. Bound the number and total bytes of expansions per edit. If the goal itself cannot fit, return `context_too_small` with the required size. Never truncate a predicate into a different predicate.

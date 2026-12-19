@@ -2,9 +2,9 @@
 
 Focus shows you a function with the definitions it uses, finds callers and checks proposed edits in memory. It never writes your files or runs the edited program.
 
-After [`make check`](../README.md#build-and-run), Focus runs inside the Slop compiler without Python or a C toolchain. Pass `--file PATH` for a program or leave it off to inspect the compiler itself. Project imports start in the entry file's directory unless you pass `--root DIR`. Use [`--std-root DIR`](../bootstrap/README.md#standard-library-root) to select the same library as your build.
+After [`make check`](../README.md#build-and-run), Focus runs inside the Slop compiler without Python or a C toolchain. Only the optional [`--prove` step](#prove-an-edit) calls Python and Z3. Pass `--file PATH` for a program or leave it off to inspect the compiler itself. Project imports start in the entry file's directory unless you pass `--root DIR`. Use [`--std-root DIR`](../bootstrap/README.md#standard-library-root) to select the same library as your build.
 
-[Find callers](#follow-callers-across-files) · [Check an edit](#check-a-proposed-edit) · [Try a type change](#add-a-reply-case) · [Use JSON revisions](#positions-and-revisions)
+[Find callers](#follow-callers-across-files) · [Check an edit](#check-a-proposed-edit) · [Preview an import](#preview-an-import-and-a-body) · [Prove an edit](#prove-an-edit) · [Try a type change](#add-a-reply-case) · [Use JSON revisions](#positions-and-revisions)
 
 ## Read a function in context
 
@@ -64,13 +64,86 @@ printf '%s\n' '["hits+1","1+hits"]' | ./slop focus count --file examples/overlap
 
 The first two commands check the same change. The third deliberately fails. Argument 2 needs `u8` and got `Bool` at body bytes `[15,19)`.
 
-Only functions declared in the entry unit can be edited. The compiler checks that the replacement stays inside that body and rechecks the program through C generation. It never follows new imports introduced by the replacement, leaves files untouched and skips linking and execution.
+Only functions declared in the entry unit can be edited. The compiler checks that the replacement stays inside that body. A normal edit rechecks the program through C generation. Adding an import requires a separate `--import` argument. The body itself cannot change a contract, add a declaration or introduce an import.
 
 - `--body EXPR` replaces the whole body. `--body -` reads an expression from stdin.
 - `--replace OLD NEW` requires exactly one occurrence of `OLD` in the body. `--patch` reads a JSON `[old,new]` pair from stdin.
 - `--range START END TEXT --against REVISION` targets a byte range and rejects a split inside a UTF-8 character. For repeated text, `--json` gives up to eight candidate ranges including overlaps.
 - `--emit-c` writes the generated C to stdout on success. With `--json`, errors still go to stderr.
 - A successful JSON edit reports `body_checked` as `false` if the template had no concrete uses. Only the syntax and signature of that function were checked.
+
+## Preview an import and a body
+
+Suppose you want to change [hello](../examples/hello.slop) to use a library function. Try a preview first. This example needs only the native compiler.
+
+```sh
+./slop focus main --file examples/hello.slop --import 'std.option.{Option,unwrap_or}' --json
+./slop focus main --file examples/hello.slop --import 'std.option.{Option,unwrap_or}' --body 'print_num(unwrap_or(Some(42),0))' --preview
+```
+
+The first command shows the imported interfaces and returns a revision for the proposed import and the original body. Include the same `--import` when you pass that revision to `--against`. Changing the dependency or using a revision from a view without the import makes the edit stale.
+
+The second command prints the full proposed entry file. Focus adds one `use` line at the top and changes only the selected function body. You can import multiple names from the same module. Normal visibility, cycle and name conflict checks still apply.
+
+Use `--preview --json` to get the exact `edits` and checked `instances`, including effects. Each edit has `start`, `end` and `text`. To build the preview in memory, replace those byte ranges in the original file from last to first. The view's `declaration` and `body` ranges still refer to the original file, while diagnostics and line numbers refer to the proposed source, including the added line. A JSON body edit with `--import` includes these fields automatically.
+
+## Prove an edit
+
+Run [the development setup](../GUIDE.md#development-setup) first. The launcher uses `PYTHON` if set, then `.venv/bin/python` in the checkout, then `python3`. The proof step checks proof trees in Python and Z3 and never emits C or runs the edited program.
+
+The [report](../examples/contracts/report.slop) should count only statuses from 500 through 599. See what happens if you forget the upper bound.
+
+```sh
+./slop focus selected --file examples/contracts/report.slop --prove --body 'status>=500'
+```
+
+The command exits with status 1. For example, `selected(status=600)` gives `out=true`, which violates the fixed `ensures` clause. The solver may choose a different failing input.
+
+Now try a repair with a [library helper](../examples/contracts/http.slop). The following shell example pins the proposed import before submitting the edit.
+
+```sh
+file=examples/contracts/report.slop
+add='http.{is_server_error}'
+revision=$(./slop focus selected --file "$file" --import "$add" --json | .venv/bin/python -c 'import json,sys; print(json.load(sys.stdin)["revision"])')
+./slop focus selected --file "$file" --import "$add" --against "$revision" --body 'is_server_error(status)' --prove --json
+```
+
+Focus checks all four functions, including `count_one` and `duration`. It proves the helper's contract before using it at the call. A proof request accepts `--body`, `--replace`, `--patch` or `--range` and can also check the existing program. Use `--preview` on a repair to print the proposed source only if the proof succeeds.
+
+### Check a payment
+
+The [payment example](../examples/contracts/payment.slop) moves 4 between two balances, starting at 10 and 3. Its [transfer helper](../examples/contracts/accounts.slop) needs enough funds and room for the deposit.
+
+```sh
+./slop focus example --file examples/contracts/payment.slop --prove
+./slop focus example --file examples/contracts/payment.slop --prove --replace 'money,4' 'money,11'
+./slop focus pay --file examples/contracts/payment.slop --prove --body 'transfer(mut balances.debit,mut balances.debit,0)'
+```
+
+The first request proves that the final balances are 6 and 7. The other two fail. A payment of 11 fails the caller's requirement at `pay`. The native checker rejects a second loan of the same field even for a payment of zero.
+
+### Read a proof result
+
+- Success reports the function count, the call count and the number of proof obligations. With `--json`, each function lists its effects and reports `contract` or `safety_only`. A condition such as `out >= 0` on a `u32` result allows every value and gets a warning.
+- For a body edit, `effects_before` and `effect_changes` compare the old and new bodies with the same proposed imports. If the original program fails to type-check, those fields are `null`. An empty list means no change.
+- On failure, `--json` writes a diagnostic to stderr. A witness can include `inputs`, the `arguments` at a call or an `outcome`. An `input` witness comes directly from the checked expression. A `contract` witness uses a result that the callee's contract allows, even if its actual body never returns that value. Check whether the callee needs a tighter promise.
+- Focus rechecks the revision after the solver finishes. A stale input, unsupported construct, unknown solver result or impossible precondition cannot produce a successful proof.
+
+Start with unsigned integers, Booleans, records and nonrecursive calls. Every function in every loaded file must fit the [proof rules](../design/verification.md#what-focus-proves-today). The selected function needs an `ensures` clause. Ordinary `check`, `build` and `run` still reject contracts. A successful proof covers the source model and leaves generated C, the runtime and the compiler itself unproved.
+
+### When a helper promises too little
+
+The [two helpers in this example](../examples/contracts/witness.slop) both promise `out <= x`. The caller needs `out == x`. Both commands below fail the same proof.
+
+```sh
+./slop focus copy --file examples/contracts/witness.slop --prove --body 'bounded(x)'
+./slop focus copy --file examples/contracts/witness.slop --prove --body 'zero(x)'
+```
+
+- `bounded` returns `x`. Its contract would allow it to return 0 for an input of 1. Focus checks the same input against the helper's proved equations and sees that the failure disappears. The helper could promise equality.
+- `zero` always returns 0. The failure still happens when Focus uses the helper's equations. Tightening the promise alone would leave a broken helper.
+
+With `--json`, look for `replay.status` equal to `not_reproduced`, `reproduced` or `unknown`. A `difference` names the first direct helper whose allowed result differs from its computed value. Replay only explains one input, and the proof failure stays final.
 
 ## Add a reply case
 

@@ -11,7 +11,7 @@ Suppose a worker can send a new reply, `Cancelled`. [Try the change](../tools/fo
 | What can I use here? | [`--at` and `--checked`](../tools/focus.md#ask-the-checker) show recorded expression types, bindings and calls. | Show the expected type at an unfinished expression, valid constructors, live borrows and allowed effects. |
 | What did I break? | [`--matches`](../tools/focus.md#ask-the-checker) reports missing cases. [`--transitive`](../tools/focus.md#follow-callers-across-files) follows callers across imports. | Connect each affected site to a test. Flag branches that no test has exercised. |
 | Why did this fail? | [Diagnostics](building-slop.md#2-give-the-model-one-actionable-error) can name a file, a byte range, and the expected and actual types. | For a rejected write, show where the conflicting borrow starts and ends. |
-| Can I review this before saving? | [Focus](../tools/focus.md#check-a-proposed-edit) checks a replacement in one function body and can reject a stale revision. | Preview coordinated edits to a type and its users. Preserve comments and verify the revision again before writing. |
+| Can I review this before saving? | [Focus](../tools/focus.md#preview-an-import-and-a-body) previews an import and a body edit together and can reject a stale revision. | Preview coordinated edits to a type and its users. Preserve comments and verify the revision again before writing. |
 | How do I know I'm done? | Native checks, [tests](../tools/testing.md) and [proof jobs](../GUIDE.md#verification-experiments) answer different questions. | Show which checks ran, what they established, what they assumed and which were skipped. |
 
 The compiler should supply the same facts to a person, an editor and a coding agent. Let each choose how much to display and ask for more detail when needed. If an answer depends on missing information, say so. A useful diagnostic for unfinished code should never make that code runnable.
@@ -30,7 +30,7 @@ Two smaller tools would help here. A formatter should leave already formatted co
 | Functional code | Named callbacks and generic helpers like [`map`](../std/option.slop) | Can [`sum_even`](../examples/pipeline.slop) use scoped lambdas, pipes and a fold that stops on overflow without allocating an intermediate list? |
 | Read-only views | Records have distinct types. A `match` exposes the payload of one variant. | Can a token and a diagnostic share a read-only `span` interface while keeping their layouts and identities? When can a condition narrow a value's type? |
 | Effects and costs | [Native effects](card.md#effects-and-storage) follow ordinary calls and callbacks. | How should cleanup, suspension and indirect calls contribute to effects? Can the compiler report copies, allocations and remaining runtime checks? |
-| Arithmetic and proofs | Native arithmetic checks for overflow. The [scalar lab](lab.md) checks small contracts. | When should the programmer choose a fallible, wrapping or saturating operation? Which checks can a proof remove? |
+| Arithmetic and proofs | Native arithmetic checks for overflow. [Focus](verification.md#what-focus-proves-today) can prove small contracts across modules. | When should the programmer choose a fallible, wrapping or saturating operation? Which checks can a proof remove? |
 
 ### Read files without following symlinks
 

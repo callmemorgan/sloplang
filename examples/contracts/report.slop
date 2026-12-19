@@ -1,0 +1,11 @@
+fn selected(status:u32)->Bool
+  ensures out == (500 <= status < 600)
+= status>=500 && status<600
+
+fn count_one(status:u32)->u32
+  ensures out == (if 500 <= status < 600 then 1 else 0)
+= if selected(status) then 1 else 0
+
+fn duration(status ms:u32)->u32
+  ensures out == (if 500 <= status < 600 then ms else 0)
+= if selected(status) then ms else 0

@@ -23,6 +23,12 @@ fn focus_revision(in self:Compiler)->Bytes = {
  focus_frame(dst,if wasm_mode() then "wasm32-wasi" else "native")
  focus_frame(dst,self.config.query.name)
  focus_frame(dst,self.root_dir)
+ // An overlay must never share a revision with a file that already
+ // contains the proposed import, even if their parsed trees are equal.
+ if self.config.query.add_import!="" {
+  focus_frame(dst,"import")
+  focus_frame(dst,self.config.query.add_import)
+ }
  if self.std_dir!="" {
   focus_frame(dst,"std")
   focus_frame(dst,self.std_dir)
@@ -70,7 +76,8 @@ fn focus_current(mut self:Compiler,entry:Bytes)->Unit = {
   let name=buffer()
   for i in 0..module_count() {
    let file=self.modules[i]
-   if i!=0 || !self.config.overlay { focus_check_file(file.path,if i==0 then entry else file.source) }
+   if i!=0 then focus_check_file(file.path,file.source)
+   else if !self.config.overlay { focus_check_file(file.path,entry[self.config.query.add_import.len..entry.len]) }
    for j in 0..arity(file.root.raw) {
     let d=child(file.root.raw,j)
     if is_kind(d,KUse) {

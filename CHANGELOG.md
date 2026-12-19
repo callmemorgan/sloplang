@@ -14,6 +14,8 @@ These features are on `main` after `v0.1.0`. If you already have a checkout, run
 - **[Save a small record](bootstrap/README.md#durable-file-replacement) on Linux.** `std.fs.replace_durable` replaces a file atomically and syncs its directory. If an error happens when the new record may already be visible, you get `DurabilityUnknown` so you can check before retrying.
 - **[Choose a standard library](bootstrap/README.md#standard-library-root).** `std.*` imports now use the toolchain's library by default. Pass `--std-root DIR` to pick a trusted replacement, and keep `--root` for your own files.
 - **Import the public helpers.** Direct calls to the five `proc_*` operations and `file_replace_sync` are now private to the standard library. Use [`std.process`](std/process.slop) and [`std.fs`](std/fs.slop) instead. If you used ignore options from `std.tree`, [move those imports to `std.ignore`](GUIDE.md#ignore-files).
+- **[Preview an import and a function edit together](tools/focus.md#preview-an-import-and-a-body).** Focus can show the full proposed source or the two byte ranges to change. The revision includes the proposed import and its dependencies.
+- **[Prove a repair](tools/focus.md#prove-an-edit).** The optional `--prove` check uses Python and Z3 with the native compiler's checked program. Try the [payment example](examples/contracts/payment.slop) to check a call across modules. Ordinary builds stay solver-free and still reject source contracts.
 
 [Compare `v0.1.0` with `main`](https://github.com/callmemorgan/sloplang/compare/v0.1.0...main)
 

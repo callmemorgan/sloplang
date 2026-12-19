@@ -1,0 +1,15 @@
+use accounts.{Balances,transfer}
+
+fn pay(mut balances:Balances,n:u32)->Unit
+  requires n <= balances.debit && balances.credit+n <= u32.max
+  ensures balances.debit == old(balances.debit)-n
+  ensures balances.credit == old(balances.credit)+n
+= transfer(mut balances.debit,mut balances.credit,n)
+
+fn example()->Balances
+  ensures out.debit == 6 && out.credit == 7
+= {
+  let mut money = Balances(10,3)
+  pay(mut money,4)
+  money
+}

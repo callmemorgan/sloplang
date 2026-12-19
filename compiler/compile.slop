@@ -221,8 +221,9 @@ fn register(mut self:Compiler,id:usize,result:Type,method:Bool)->Unit = {
 // The second binds each name and checks its function body.
 fn inspect(mut self:Compiler,id:usize,header:Bool)->Unit = {
  let params=child(id,1)
- let annotated=arity(id)==5 && is_kind(child(id,3),KEffects)
- need((arity(id)==4 || annotated) && is_kind(params,KParams),id,"contracts cannot be compiled by this backend")
+ let annotated=has_effect_row(id)
+ let plain=arity(id)==4 || (annotated && arity(id)==5)
+ need((plain || proof_mode()) && is_kind(params,KParams),id,"contracts cannot be compiled by this backend")
  need(!annotated || !compiler_mode(),id,"effect declarations are unavailable in compiler mode")
  let result=child_type(id,2)
  if wasm_mode() && host_type(result) { unavailable(child(id,2)) }

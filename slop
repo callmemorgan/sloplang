@@ -15,7 +15,7 @@ print_help() {
         '       slop focus UNION --matches [--file FILE [--root DIR] [--std-root DIR]] [--json]' \
         '       slop focus NAME [--file FILE [--root DIR] [--std-root DIR]] [--json] [--against REVISION]' \
         '                       [--body EXPR | --replace OLD NEW | --patch | --range START END TEXT]' \
-        '                       [--emit-c]' \
+        "                       [--import 'module.{name}'] [--preview | --emit-c] [--prove]" \
         '       slop outline | grep | fd | du | jq | awk | wasm [arguments...]' \
         '       slop --version' \
         '' \
@@ -23,6 +23,9 @@ print_help() {
         'Focus reads the live compiler sources by default. Edits are checked in memory.' \
         'Pass --body - or --patch to read an expression or a JSON [old,new] pair from stdin.' \
         'Use --json to get a revision. A byte range requires --against.' \
+        'For a file edit, --preview prints the proposed source or --json edits.' \
+        'Use --prove with a contracted file for optional checks with Python and Z3.' \
+        'Proofs do not emit C. Repeat --import when using its revision with --against.' \
         'Check validates a program without linking or running it.' \
         "Project imports start in the entry file's directory unless you set --root." \
         'Use --std-root DIR to select a trusted std/ directory for std.* imports.' \
@@ -47,6 +50,22 @@ case ${1-} in
         command -v "$compiler" >/dev/null || fail "cannot find $compiler. Run make check or set SLOPC."
         SLOP_FOCUS_EXE=$(command -v "$compiler")
         export SLOP_FOCUS_EXE
+        # Keep ordinary Focus fully native, including when a literal edit
+        # happens to contain "--prove". Only this option starts the lab.
+        skip=0
+        for opt do
+            if [ "$skip" -gt 0 ]; then skip=$((skip - 1)); continue; fi
+            case $opt in
+                --body) skip=1 ;;
+                --replace) skip=2 ;;
+                --range) skip=3 ;;
+                --prove)
+                    python=${PYTHON:-"$root/.venv/bin/python"}
+                    if [ -z "${PYTHON:-}" ] && [ ! -x "$python" ]; then python=python3; fi
+                    command -v "$python" >/dev/null || fail 'Focus proofs need Python and Z3. See GUIDE.md.'
+                    exec "$python" "$root/lab/focus_proof.py" "$compiler" "$root" "$@" ;;
+            esac
+        done
         exec "$compiler" --project "$root" --focus "$@" ;;
     test)
         shift

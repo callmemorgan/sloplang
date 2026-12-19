@@ -7,7 +7,7 @@ This is a **design proposal** with notes on what the current compiler already su
 | What happens if I omit an effect list? | The compiler infers effects. Write `!{}` to forbid services. | An omitted list means no effects. |
 | What type does `1` have without context? | `usize`. Negative integer literals default to `i64`. | `i32` if representable. |
 | What happens if I add two integers? | Arithmetic is checked at runtime with [specific exceptions](../bootstrap/README.md#runtime-checks). | Direct addition needs a proof. Fallible, wrapping and saturating operations have separate spellings. |
-| Can I write a contract? | The native compiler rejects contracts. The [scalar lab](lab.md) checks one function at a time. | Callers establish preconditions and rely on proved postconditions. |
+| Can I write a contract? | [Focus proofs](verification.md#what-focus-proves-today) check calls in a limited subset. Ordinary builds reject contracts. | Extend these guarantees to more types, effects and control flow. |
 
 [Native features](#records-and-local-modules) · [Ownership](#ownership-without-stored-loans) · [Functional programming](#functional-programming-under-an-explicit-cost-model) · [Effects](#effects-and-totality) · [Costs](#machine-behavior-and-costs)
 

@@ -64,7 +64,17 @@ The changed program still passes the compiler check. The verifier prints `passed
 
 ## Verify a contract
 
-These files each contain a single function with a specification. After [setting up Python](../GUIDE.md#development-setup), use the [scalar lab](../design/lab.md) to check them. The native compiler rejects contracts.
+After [setting up Python](../GUIDE.md#development-setup), try [Focus proofs](../tools/focus.md#prove-an-edit). These examples stay in memory. Ordinary builds reject contracts.
+
+```sh
+./slop focus example --file examples/contracts/payment.slop --prove
+./slop focus selected --file examples/contracts/report.slop --prove --import 'http.{is_server_error}' --body 'is_server_error(status)'
+```
+
+- [Payment](contracts/payment.slop) moves 4 between balances of 10 and 3. The checker follows the call into [accounts](contracts/accounts.slop) and verifies the final balances of 6 and 7.
+- [Report](contracts/report.slop) counts requests and selects durations for status codes 500 through 599. Focus previews an import from [http](contracts/http.slop) and a call to its helper, then checks both consumers.
+
+The four files below also work in the [original scalar lab](../design/lab.md), which checks one function per file.
 
 ```sh
 .venv/bin/python lab/slop.py examples/mid.slop

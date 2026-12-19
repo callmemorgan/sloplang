@@ -133,11 +133,41 @@ fn edited_instance(in self:Compiler)->Bool = {
  used
 }
 
+// Both changes address the same unmodified entry file. A client can show
+// the exact diff by applying these ranges in reverse order to that revision.
+fn focus_changes(in self:Compiler,dst:Buffer)->Unit = {
+ let prefix=self.config.query.add_import
+ buf_append(dst,",\"edits\":[")
+ if prefix!="" {
+  buf_append(dst,"{\"start\":0,\"end\":0,\"text\":")
+  json_string(dst,prefix)
+  buf_append(dst,"}")
+ }
+ if self.editing {
+  let src=node_source(0)
+  if prefix!="" { buf_append(dst,",") }
+  driver_number(dst,"{\"start\":",self.change.start.raw-prefix.len)
+  driver_number(dst,",\"end\":",self.change.end.raw-prefix.len)
+  buf_append(dst,",\"text\":")
+  json_string(dst,src[self.change.start.raw..self.replacement_end.raw])
+  buf_append(dst,"}")
+ }
+ buf_append(dst,"]")
+}
+
+fn focus_edited(in self:Compiler)->NodeId = {
+ let unit=module_root(0)
+ let mut found=NodeId(0)
+ for i in 0..arity(unit) {
+  let d=child(unit,i)
+  if outer_start(d)==self.edit_outer.raw && is_kind(d,KFunction) { found=NodeId(d) }
+ }
+ ensure(found.raw!=0,"missing edited function")
+ found
+}
+
 fn focus_edit(mut self:Compiler,d:NodeId,revision:Bytes)->Unit = {
  let q=self.config.query
- if d.raw==0 || module_of(d.raw)!=0 || !is_kind(d.raw,KFunction) {
-  focus_error("not_editable","expected a function defined in the entry source")
- }
  let unit=focus_unit(FileId(0))
  let entry=node_source(0)
  self.edit_outer=ByteOffset(outer_start(d.raw))
@@ -145,8 +175,14 @@ fn focus_edit(mut self:Compiler,d:NodeId,revision:Bytes)->Unit = {
  changed_body(entry,body,revision)
  isolate_edit(unit,d)
  self.focus_unit_id=focus_unit(FileId(0))
+ if q.proof then focus_proof(focus_edited(),revision,entry)
+ else focus_translate(d,revision,entry)
+}
+
+fn focus_translate(mut self:Compiler,d:NodeId,revision entry:Bytes)->Unit = {
+ let q=self.config.query
  focus_validate()
- if q.against!="" || self.config.json { focus_current(entry) }
+ if q.against!="" || self.config.json || q.preview || q.add_import!="" { focus_current(entry) }
  let checked=!generic(d.raw) || edited_instance()
  if q.emit then buf_write(self.output)
  else if self.config.json then {
@@ -155,8 +191,14 @@ fn focus_edit(mut self:Compiler,d:NodeId,revision:Bytes)->Unit = {
   json_string(dst,q.name)
   buf_append(dst,if checked then ",\"body_checked\":true" else ",\"body_checked\":false")
   json_detail(dst,"revision",revision)
+  if q.preview || q.add_import!="" {
+   json_detail(dst,"file",self.modules[0].path)
+   focus_changes(dst)
+   focus_facts(dst,focus_edited())
+  }
   buf_append(dst,"}\n")
   buf_write(dst)
- } else if checked then print_line(join_bytes("checked ",q.name))
+ } else if q.preview then print_bytes(node_source(0))
+ else if checked then print_line(join_bytes("checked ",q.name))
  else print_line(join_bytes("unused template, body was parsed only: ",q.name))
 }

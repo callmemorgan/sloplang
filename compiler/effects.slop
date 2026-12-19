@@ -7,6 +7,11 @@ fn effect_name(bit:usize)->Bytes =
 
 fn has_effect(mask bit:usize)->Bool = rem(div(mask,bit),2)==1
 
+// A logical clause can also be the fourth child. Check its kind, since
+// counting children cannot distinguish an effect list from a contract.
+fn has_effect_row(in self:Compiler,d:usize)->Bool =
+ arity(d)>4 && is_kind(child(d,3),KEffects)
+
 fn merge_effects(a b:usize)->usize = {
  let mut bits=a
  let mut bit=1
@@ -132,7 +137,7 @@ fn trace_effect(mut self:Compiler,d bit:usize)->Unit = {
    let f=child(program,i)
    if is_kind(f,KFunction) && number_of(child(f,1))==0 && has_effect(number_of(f),bit) {
     let params=child(f,1)
-    let row=arity(f)==5 && has_effect(number_of(child(f,3)),bit)
+    let row=has_effect_row(f) && has_effect(number_of(child(f,3)),bit)
     let input=spelling(f,0)=="main" && arity(params)>0 && has_effect(5,bit)
     if row || input || (bit==32 && writes_slots(f)) then note_number(params,f)
     else note_number(params,find_effect(child(f,arity(f)-1),bit))
@@ -157,7 +162,7 @@ fn trace_effect(mut self:Compiler,d bit:usize)->Unit = {
 
 fn enforce_effects(mut self:Compiler,d:usize)->Unit = {
  let actual=number_of(d)
- if arity(d)==5 {
+ if has_effect_row(d) {
   let declared=number_of(child(d,3))
   let mut bit=1
   for i in 0..9 {
@@ -192,7 +197,7 @@ fn check_effects(mut self:Compiler,program:usize)->Unit = {
   if is_kind(d,KCallback) then { requested=true }
   else if is_kind(d,KFunction) {
    connect_calls(child(d,arity(d)-1))
-   if arity(d)==5 {
+   if has_effect_row(d) {
     let row=child(d,3)
     register_effects(row)
     note_number(d,number_of(row))

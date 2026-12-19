@@ -1,0 +1,3 @@
+pub fn is_server_error(status:u32)->Bool !{}
+  ensures out == (500 <= status < 600)
+= status/100 == 5

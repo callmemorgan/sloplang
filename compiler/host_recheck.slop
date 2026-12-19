@@ -153,7 +153,8 @@ fn reuse_definitions(mut self:Compiler)->Unit = {
 }
 
 fn prepare_bodies(mut self:Compiler,program:usize)->Unit = {
- if !core_mode() { entry_point(program) }
+ // A proof can target a library without an executable entry point.
+ if !core_mode() && (!proof_mode() || return_type("main")!=TUnknown) { entry_point(program) }
  if self.disk_enabled then disk_reuse() else begin_reuse()
 }
 

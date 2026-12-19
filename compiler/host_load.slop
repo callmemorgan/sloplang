@@ -63,13 +63,26 @@ fn read_module(mut self:Compiler,path:Bytes,site:usize,standard:Bool)->Unit = {
  else if read.fault==4 then module_issue(site,"module_read","module changed while opening")
  else if read.fault==5 { module_issue(site,"module_read","cannot read module") }
  // Check the entry on disk before consuming stdin. Sessions already have a frame.
- let src=if !overlay then read.data else if self.config.session then self.source else input_bytes()
  let file=self.modules.len
+ let prefix=if file==0 then self.config.query.add_import else ""
+ let src=if prefix!="" then join_bytes(prefix,read.data)
+  else if !overlay then read.data else if self.config.session then self.source else input_bytes()
  self.modules.push(SourceFile(path,src,NodeId(0),self.current_file,0,false,0,standard))
  self.current_file=FileId(file)
  if file==0 && self.disk_enabled && self.disk_prior!="" { disk_start(true) }
  if !self.disk_hit {
   parse_source(src)
+  // Validate the complete proposed prefix before following ANY of its
+  // imports. It must account for exactly one new declaration, ending
+  // before the separating newline and independent of the original file.
+  if prefix!="" {
+   let first=child(root(),0)
+   if arity(root())<2 || !is_kind(first,KUse) || source_start(first)!=0 ||
+      source_end(first)!=prefix.len-1 || source_start(child(root(),1))<prefix.len ||
+      contains(prefix,13) || find_byte(prefix,0,10)!=prefix.len-1 {
+    focus_error("invalid_import","expected one import such as math.{mid}")
+   }
+  }
   self.modules[file].root=NodeId(root())
  }
 }

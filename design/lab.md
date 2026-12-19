@@ -2,7 +2,7 @@
 
 ## What runs today
 
-The scalar lab uses Python and Z3 to verify small functions. Install the [development dependencies](../GUIDE.md#development-setup), then run the following from the repository root.
+The original scalar lab uses Python and Z3 to verify small functions. To check a call across modules, try [Focus proofs](../tools/focus.md#prove-an-edit). The two tools have different front ends and revision keys. To use the single-function lab below, install the [development dependencies](../GUIDE.md#development-setup), then run the following from the repository root.
 
 ```sh
 .venv/bin/python lab/slop.py examples/mid.slop
@@ -66,9 +66,9 @@ These are proposed acceptance targets. The [source comparisons and small edit ex
 
 This proposed order covers the verifier. See the [project roadmap](roadmap.md) for the separate compiler and tooling milestones. A feature can run in the native subset before the verifier understands it.
 
-The separate [compiler loop proof](building-slop.md#prove-a-real-compiler-loop) already checks `end_of`. The next open question is how to use a proof at a call site.
+The separate [compiler loop proof](building-slop.md#prove-a-real-compiler-loop) checks `end_of`. [Focus](verification.md#what-focus-proves-today) checks calls, disjoint writes and arithmetic for a restricted set of functions.
 
-1. Add modular calls, effects and explicit loan tracking. Check that a caller of `transfer` meets the arithmetic requirements and passes two disjoint writable places. Compare incremental verification with a clean build after a callee changes.
+1. [Reuse proofs across an edit](roadmap.md#reuse-proofs-across-an-edit). Compare incremental verification with a clean proof after a callee changes.
 2. Extend proofs to sum types, matches, slices and monomorphized closures. Prove the proposed [`first`](language.md#reading-a-definition) and lower [`sum_even`](card.md#proposed-syntax) to one short-circuiting loop with zero allocation.
 3. Model owned aggregates, cleanup and individual execution steps. Exercise early returns and aliasing before extending verification to concurrency or raw foreign storage.
 4. Run the comparative evaluations before stabilizing surface syntax or adding more abstractions.

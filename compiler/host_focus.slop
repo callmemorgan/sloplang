@@ -4,7 +4,7 @@
 type RangeChange = {start:Bytes,end:Bytes,text:Bytes}
 type FocusEdit = NoEdit | NewBody(Bytes) | LiteralEdit(TextPair) | PatchInput | ByteEdit(RangeChange)
 type FocusOptions = {name:Bytes,project:Bytes,callers:Bool,group:Bool,compact:Bool,checked:Bool,matches:Bool,across:Bool,transitive:Bool,
- point:Bytes,edit:FocusEdit,against:Bytes,emit:Bool}
+ point:Bytes,edit:FocusEdit,against:Bytes,emit:Bool,add_import:Bytes,preview:Bool,proof:Bool}
 type FocusIndex = {functions:WordMap,types:WordMap,imports:WordMap,cases:WordMap,
  tokens:WordMap,fields:WordMap,ambiguous:Bool}
 type FocusUses = {calls:WordMap,types:WordMap,members:WordMap,fields:WordMap,flags:WordMap,sites:Words}
@@ -282,5 +282,7 @@ fn focus_references(in self:Compiler,index:FocusIndex,uses:FocusUses,d:NodeId)->
    if context { map_put(scope.contexts,name,1) }
   }
  }
- for i in pos+1..arity(d.raw) { focus_walk(index,uses,scope,child_at(d,ChildIndex(i))) }
+ // Contracts are part of the displayed signature. Their logical operators
+ // (in particular old) are not runtime calls or caller graph edges.
+ focus_walk(index,uses,scope,child_at(d,ChildIndex(arity(d.raw)-1)))
 }

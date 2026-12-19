@@ -35,6 +35,14 @@ How many times does `ana` appear in `banana`? The [overlap example](examples/ove
 
 Focus prints `checked count` because the replacement passes the compiler's checks, even though it would count each hit twice. The program still prints `2` because Focus checked the change in memory and left the file alone.
 
+When you can state the rule precisely, [ask Focus to prove it](tools/focus.md#prove-an-edit). With the [optional Python and Z3 setup](GUIDE.md#development-setup), try replacing a check for status codes 500 through 599 with just its lower bound.
+
+```sh
+./slop focus selected --file examples/contracts/report.slop --prove --body 'status>=500'
+```
+
+This command should fail. A status of `600` would slip through. The proof checks the original contract, including both limits, and leaves your file alone.
+
 Try [adding a case to a tagged union](tools/focus.md#add-a-reply-case) to see the compiler flag a missing branch, or [follow callers across files](tools/focus.md#follow-callers-across-files).
 
 ## Run tests

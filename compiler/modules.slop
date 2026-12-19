@@ -95,7 +95,7 @@ fn resolve_references(mut self:Compiler,d:usize)->Unit = {
  if is_kind(d,KFunction) then {
   let pos=if generic(d) then 2 else 1
   let params=child(d,pos)
-  if is_kind(params,KParams) && (arity(d)==pos+3 || (arity(d)==pos+4 && is_kind(child(d,pos+2),KEffects))) {
+  if is_kind(params,KParams) && (proof_mode() || arity(d)==pos+3 || (arity(d)==pos+4 && is_kind(child(d,pos+2),KEffects))) {
    for i in 0..arity(params) {
     let group=child(params,i)
     resolve_type(d,child(group,arity(group)-1),published)

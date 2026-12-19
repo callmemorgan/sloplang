@@ -1,0 +1,169 @@
+"""Optional solver front end for ./slop focus NAME --file FILE --prove."""
+
+import json
+import subprocess
+import sys
+
+
+class Failure(Exception):
+    def __init__(self, code, message, status=1, *, fields=None):
+        self.fields = fields or {"category": "proof", "code": code, "message": message}
+        self.status = status
+        super().__init__(message)
+
+
+def split(args):
+    """Preserve literal edit arguments, including values that look like flags."""
+    base, edit = [], []
+    opts = set()
+    i = 0
+    while i < len(args):
+        flag = args[i]
+        if flag in opts:
+            raise Failure("usage", f"repeated {flag}", 2)
+        opts.add(flag)
+        count = {"--prove": 0, "--json": 0, "--preview": 0, "--file": 1, "--root": 1,
+                 "--std-root": 1, "--import": 1, "--against": 1, "--body": 1,
+                 "--replace": 2, "--patch": 0, "--range": 3}.get(flag)
+        if count is None or i + count >= len(args):
+            raise Failure("usage", f"unexpected or incomplete option {flag} with --prove", 2)
+        if flag not in ("--prove", "--json", "--preview"):
+            target = base if flag in ("--file", "--root", "--std-root", "--import") else edit
+            target.extend(args[i:i + count + 1])
+        i += count + 1
+    changing = opts & {"--patch", "--replace", "--body", "--range"}
+    if "--file" not in opts or "--prove" not in opts or ("--preview" in opts and not changing):
+        raise Failure("usage", "expected --file FILE --prove and an edit for --preview", 2)
+    return base, edit, opts
+
+
+def native(command, *, stdin=False):
+    run = subprocess.run(command, stdin=None if stdin else subprocess.DEVNULL, capture_output=True, check=False)
+    if run.returncode == 1 and not run.stdout:
+        info = json.loads(run.stderr)
+        raise Failure(info["code"], info["message"], fields=info)
+    if run.returncode or run.stderr:
+        raise Failure("native_check", "native proof request failed, check options and rebuild with make check", 2)
+    return json.loads(run.stdout)
+
+
+def verify(compiler, project, name, base, edit):
+    try:
+        import z3
+        if __package__:
+            from .contracts import Program, Rejected
+        else:
+            from contracts import Program, Rejected
+    except ImportError as exc:
+        raise Failure("proof_dependencies", "install the development dependencies in GUIDE.md to use Z3", 2) from exc
+
+    command = [compiler, "--project", project, "--focus", name, "--json", *base]
+    # Native Focus consumes stdin itself, after checking --against, and
+    # supplies all inputs in one immutable snapshot. Never reread a source
+    # to reconstruct a term or to locate a diagnostic.
+    data = native([*command, "--proof-input", *edit], stdin=True)
+    program = Program(data)
+    failure = None
+    try:
+        result = program.verify()
+    except Rejected as exc:
+        failure = Failure(exc.diagnostic["code"], str(exc), fields=exc.diagnostic)
+    except z3.Z3Exception as exc:
+        failure = Failure("unknown", f"solver error: {exc}")
+
+    # A valid repair might start from a type error. In that case the
+    # original effect set is unavailable, even though its revision exists.
+    before = None
+    changed = any(item["end"] > 0 for item in data["edits"])
+    if changed and not failure:
+        try:
+            before = Program(native([*command, "--proof-input"]))
+        except Failure as exc:
+            if exc.status != 1:
+                raise
+    try:
+        view = native(command)
+    except Failure as exc:
+        raise Failure("stale_context", "could not confirm the source revision") from exc
+    if view["revision"] != data["revision"] or before and before.data["revision"] != data["revision"]:
+        raise Failure("stale_context", "source or dependencies changed during proof")
+    if failure:
+        raise failure
+
+    result.update(version=1, revision=data["revision"], file=program.paths[0],
+                  edits=data["edits"], body_checked=True)
+    if changed:
+        result["effects_before"] = before.target.effects if before else None
+        result["effect_changes"] = None if not before else [
+            {"name": f.name, "file": program.paths[f.file],
+             "before": before.functions[key].effects, "after": f.effects}
+            for key, f in program.functions.items() if before.functions[key].effects != f.effects
+        ]
+    return result, data["modules"][0]["source"]
+
+
+def explain(info):
+    pos = f'{info["file"]}:{info["line"]}:{info["column"]} ' if info.get("file") else ""
+    head = f'{info["function"]} — ' if "function" in info else ""
+    lines = [pos + head + info["message"]]
+    if info.get("goal"):
+        lines.append(info["goal"])
+    for key in ("inputs", "arguments"):
+        if info.get(key):
+            owner = info["function"] if key == "inputs" else info["callee"]
+            lines.append(owner + "(" + ", ".join(f"{k}={json.dumps(v)}" for k, v in info[key].items()) + ")")
+    if info.get("outcome"):
+        lines.append("  → " + ", ".join(f"{k}={json.dumps(v)}" for k, v in info["outcome"].items()))
+    if info.get("witness") == "contract":
+        replay = info["replay"]
+        if replay["status"] == "reproduced":
+            lines.append("The same input fails with the proved helper bodies.")
+        elif replay["status"] == "not_reproduced":
+            lines.append("This failure disappears with the proved helper bodies. Check the callee contract.")
+        else:
+            lines.append("The contract permits this result. Replay could not confirm it.")
+        if difference := replay.get("difference"):
+            lines.append(f'{difference["callee"]} allowed {json.dumps(difference["allowed"])}'
+                         f' but computes {json.dumps(difference["computed"])} for this input.')
+    return "\n".join(lines)
+
+
+def effects(labels):
+    return "unavailable" if labels is None else "!{" + ",".join(labels) + "}"
+
+
+def count(n, what):
+    return f"{n} {what}" + ("" if n == 1 else "s")
+
+
+def main(compiler, project, name, *args):
+    as_json = "--json" in args
+    try:
+        base, edit, opts = split(args)
+        as_json = "--json" in opts
+        result, source = verify(compiler, project, name, base, edit)
+        if as_json:
+            print(json.dumps(result))
+        elif "--preview" in opts:
+            sys.stdout.buffer.write(source.encode())
+        else:
+            print("  ·  ".join([f"proved {name}", count(result["obligations"], "obligation"),
+                               count(len(result["functions"]), "function"), count(result["calls"], "call")]))
+            for row in result["functions"]:
+                if row.get("warning"):
+                    print(f'Warning — {row["name"]} allows every well-typed outcome. Only safety was proved.')
+                elif row["guarantee"] == "safety_only":
+                    print(f'{row["name"]} has no ensures clause. Only safety was proved.')
+            if "effects_before" in result:
+                print(f'effects {effects(result["effects_before"])} -> {effects(result["effects"])}')
+        return 0
+    except Failure as exc:
+        error = exc
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, IndexError) as exc:
+        error = Failure("proof_input", f"could not verify the native proof input: {exc}", 2)
+    print(json.dumps(error.fields) if as_json else explain(error.fields), file=sys.stderr)
+    return error.status
+
+
+if __name__ == "__main__":
+    sys.exit(main(*sys.argv[1:]))

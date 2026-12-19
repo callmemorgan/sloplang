@@ -211,6 +211,10 @@ def scoped_nodes(fn, data):
     stack = [(fn, frozenset())]
     while stack:
         node, bound = stack.pop()
+        if node.kind in ("requires", "ensures", "decreases"):
+            # Logical operators such as old(...) are not runtime calls.
+            # Loop measures are plain expression children in the parser.
+            continue
         yield node, bound
         for i, child in enumerate(node.children):
             # Each child sees the bindings in effect before it runs. A name

@@ -10,7 +10,7 @@
 
 A small language, a rich library and strong editing tools are one way to pursue that brief, yet each piece has a catch. Cheap edits can hide expensive first drafts. A proof can establish the wrong property. A self-hosting compiler can carry its own bugs forward.
 
-Today, the [native compiler](card.md#native-compiler) checks selected ownership rules and uses a [trusted C runtime](../bootstrap/README.md#compiler-boundary), while the [scalar lab](lab.md) proves one function at a time. General memory safety, whole-program verification and C++-class speed remain goals.
+Today, the [native compiler](card.md#native-compiler) checks selected ownership rules and uses a [trusted C runtime](../bootstrap/README.md#compiler-boundary). [Focus proofs](verification.md#what-focus-proves-today) cover calls across files in a small subset. General memory safety, verification of arbitrary programs and C++-class speed remain goals.
 
 ## One change, seven designs
 
@@ -102,7 +102,7 @@ Compact source can help both writing and reading, yet every fact left out of the
 
 Give Focus a request to replace the filter and add a library import, and have it return the relevant definitions, the exact proposed patch, any change in effects and the tests that exercise it. Borrow [Clojure’s editor feedback loop](https://clojure.org/guides/repl/enhancing_your_repl_workflow) and [Unison’s distinction between names and definitions](https://www.unison-lang.org/docs/language-reference/hashes/), while keeping ordinary files and strict [revision checks](../tools/focus.md#positions-and-revisions). Recognizing an unchanged definition must never authorize an edit to a different checkout, and running a candidate would still require an explicit action.
 
-The model reads less and a person gets a small diff to review, yet a missing caller, borrow or contract can make that narrow view misleading. Full checks still need the whole program. Better tools can explain a generic call or a conflicting borrow, though they add little to standalone generation or runtime speed. Today Focus only [checks one body](../tools/focus.md#check-a-proposed-edit) and cannot add the missing import.
+The model reads less and a person gets a small diff to review, yet a missing caller, borrow or contract can make that narrow view misleading. Full checks still need the whole program. Better tools can explain a generic call or a conflicting borrow, though they add little to standalone generation or runtime speed. Today Focus can [preview one import and one body together](../tools/focus.md#preview-an-import-and-a-body).
 
 **Decision test.** Change an import and a body together, reject stale edits, and match clean builds and diagnostics. Compare completed repairs against equally good tools for other languages, charging for queries, failed attempts and retries.
 
@@ -186,7 +186,7 @@ Use the [benchmark dependencies and optional tokenizers](../benchmarks/README.md
 
 ## Which way to go first
 
-**As a first experiment, try compiler-guided editing with a fixed contract.** Ask Focus to suggest the import and body together, show the resulting effects and present a counterexample when the verifier finds one. An edit must never quietly weaken its own contract.
+**As a first experiment, try compiler-guided editing with a fixed contract.** [Try the report repair](../tools/focus.md#prove-an-edit) with a proposed import and body, inspect the resulting effects and ask for a counterexample when the verifier finds one. An edit must never quietly weaken its own contract.
 
 Keep plain source usable without an editing service. Default to one owner and opt into shared versions only where keeping history pays off. Keep supervision in libraries so a single-threaded filter can run without a scheduler.
 

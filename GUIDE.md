@@ -301,7 +301,7 @@ fn main()->Unit = {
 
 ## Work on one function
 
-After `make check`, [Focus](tools/focus.md) runs entirely inside the Slop compiler. It looks at the compiler itself unless you select a program with `--file`.
+After `make check`, ordinary [Focus](tools/focus.md) requests run entirely inside the Slop compiler. It looks at the compiler itself unless you select a program with `--file`. Only the optional [`--prove` check](tools/focus.md#prove-an-edit) needs Python and Z3.
 
 ```sh
 ./slop focus show --file examples/reply.slop --with-callers
@@ -347,6 +347,7 @@ The Makefile uses `.venv/bin/python` when available. Choose a check by what you 
 | --- | --- |
 | `make test` | The compiler, lab, benchmarks and developer tools |
 | `make check-focus` | Focus views against the Python reference, plus edits and errors against clean compiles |
+| `make check-proofs` | Focus previews and proofs, including counterexamples and 10,000 small integer functions checked against all their permitted inputs |
 | `make check-cache` | Edits, errors and repeats across separate compiler processes |
 | `make test-repairs` | [Behavior of edited native compilers](benchmarks/README.md#repair-scoring-and-behavioral-checks). Use trusted inputs only. There is no sandbox. |
 | `make benchmark` | The test suite and separate measures of [source size, language features and editing costs](benchmarks/README.md) |
@@ -368,7 +369,7 @@ A second group checks handwritten models of [byte scanning](lab/prove_range.py),
 
 ### The scalar lab
 
-The native compiler rejects proof contracts. The separate [scalar lab](design/lab.md) proves four single-function files with Z3, one function per file. Here is [the midpoint example](examples/mid.slop).
+Ordinary builds reject proof contracts. Both [Focus proofs](tools/focus.md#prove-an-edit) and the original [scalar lab](design/lab.md) can check [the midpoint example](examples/mid.slop).
 
 ```slop
 fn mid(lo hi:u32)->u32
@@ -381,18 +382,18 @@ The contract uses mathematical integers, so `lo+hi` always fits. The body uses `
 
 ## Try a repair
 
-Read the midpoint contract with `--context`, then try three replacement expressions.
+Read the midpoint contract, then try three replacement expressions.
 
 ```sh
-.venv/bin/python lab/slop.py examples/mid.slop --context
-.venv/bin/python lab/slop.py examples/mid.slop --body '(lo+hi)/2'
-.venv/bin/python lab/slop.py examples/mid.slop --body 'lo'
-.venv/bin/python lab/slop.py examples/mid.slop --body 'lo+(hi-lo)/2'
+./slop focus mid --file examples/mid.slop
+./slop focus mid --file examples/mid.slop --prove --body '(lo+hi)/2'
+./slop focus mid --file examples/mid.slop --prove --body 'lo'
+./slop focus mid --file examples/mid.slop --prove --body 'lo+(hi-lo)/2'
 ```
 
 The first candidate can overflow. The second returns the wrong midpoint. Each exits with an error and a counterexample. The last candidate proves four obligations, including the exact result. No command changes the file.
 
-The [lab guide](design/lab.md) explains the assumptions a caller must satisfy before using the emitted C and how to reproduce a repair against a specific revision.
+Next, try [checking both sides of a call](tools/focus.md#check-a-payment) or [pinning an edit to a revision](tools/focus.md#preview-an-import-and-a-body). Focus proofs never emit C. The [original lab](design/lab.md) can also emit an isolated C kernel with assumptions about its caller.
 
 ## Explore the implementation
 

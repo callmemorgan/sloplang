@@ -1,0 +1,12 @@
+// Both helpers meet the same promise. Only one always preserves x.
+fn bounded(x:u32)->u32
+  ensures out <= x
+= x
+
+fn zero(x:u32)->u32
+  ensures out <= x
+= 0
+
+fn copy(x:u32)->u32
+  ensures out == x
+= x

@@ -56,6 +56,12 @@ class FocusTests(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout), (1, b""))
         self.assertIn("reserved keyword", json.loads(result.stderr)["message"])
 
+    def test_logical_old_is_part_of_the_contract_only(self):
+        entry = ROOT / "examples/transfer.slop"
+        program = Program.load(entry)
+        self.assertEqual(program.context("transfer"), entry.read_text())
+        self.assertNotIn("old", program.references("transfer")[0])
+
     def test_compiler_context(self):
         compiler = Program.load()
         self.assertIn("compile", compiler.names())

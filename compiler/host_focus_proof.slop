@@ -1,0 +1,81 @@
+// Proof requests share the native parser, import bindings, edit isolation,
+// type checker, loans and effect analysis. No path from this mode emits C.
+// The logical clauses stay in their original child slots. Only the last
+// child is executable, just as in an ordinary function without a contract.
+fn proof_mode(in self:Compiler)->Bool = self.config.query.proof
+
+fn proof_header(mut self:Compiler,d:usize)->Unit = {
+ need(!generic(d) && (is_kind(d,KFunction) || is_kind(d,KRecord)),d,
+  "proof modules support ordinary functions and records")
+ if is_kind(d,KFunction) {
+  let prefix=if has_effect_row(d) then 4 else 3
+  for i in prefix..arity(d)-1 {
+   let clause=child(d,i)
+   need(is_kind(clause,KRequires) || is_kind(clause,KEnsures),clause,
+    "only requires and ensures are supported in proofs")
+  }
+ }
+}
+
+// A node is [kind, start, end, inferred type, resolved token, ...children].
+// A caller and its callee use the same module-qualified token. A proof
+// must never look up a function by its display name alone.
+fn proof_node(in self:Compiler,dst:Buffer,n:usize)->Unit = {
+ let k=node_kind(n)
+ buf_append(dst,"[")
+ json_string(dst,if k==KCall && self.nodes[n].receiver==2 then "implicit_call" else tag(n))
+ driver_number(dst,",",source_start(n))
+ driver_number(dst,",",source_end(n))
+ buf_append(dst,",")
+ json_string(dst,type_key(inferred_type(n)))
+ buf_append(dst,",")
+ json_string(dst,if k==KName || k==KNumberToken || k==KCmp || k==KOp then text(n) else "")
+ for i in 0..arity(n) {
+  buf_append(dst,",")
+  proof_node(dst,child(n,i))
+ }
+ buf_append(dst,"]")
+}
+
+fn focus_proof(mut self:Compiler,subject:NodeId,revision entry:Bytes)->Unit = {
+ self.focus_unit_id=focus_unit(FileId(0))
+ let program=root()
+ let count=arity(program)
+ for i in 0..count { proof_header(child(program,i)) }
+ check_unit()
+ need(arity(program)==count,program,"proof modules cannot use specialized types")
+ let dst=buffer()
+ buf_append(dst,"{\"proof_ir\":1")
+ json_detail(dst,"revision",revision)
+ json_detail(dst,"name",self.config.query.name)
+ json_detail(dst,"target",spelling(subject.raw,0))
+ driver_number(dst,",\"usize_bits\":",if small_target() then 32 else 64)
+ focus_changes(dst)
+ buf_append(dst,",\"modules\":[")
+ for i in 0..module_count() {
+  if i!=0 { buf_append(dst,",") }
+  buf_append(dst,"{\"path\":")
+  json_string(dst,self.modules[i].path)
+  buf_append(dst,",\"source\":")
+  json_string(dst,node_source(i))
+  buf_append(dst,"}")
+ }
+ buf_append(dst,"],\"definitions\":[")
+ for i in 0..count {
+  let d=child(program,i)
+  if i!=0 { buf_append(dst,",") }
+  driver_number(dst,"{\"file\":",module_of(d))
+  buf_append(dst,",\"effects\":")
+  index_effects(dst,number_of(d))
+  buf_append(dst,",\"node\":")
+  proof_node(dst,d)
+  buf_append(dst,"}")
+ }
+ buf_append(dst,"]")
+ let span=focus_body(subject)
+ driver_number(dst,",\"body\":[",if self.editing then self.change.start.raw else span.start.raw)
+ driver_number(dst,",",if self.editing then self.replacement_end.raw else span.end.raw)
+ buf_append(dst,"]}\n")
+ focus_current(entry)
+ buf_write(dst)
+}
