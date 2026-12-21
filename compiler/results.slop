@@ -63,7 +63,7 @@ fn check_try(mut self:Compiler,id:usize,want:Type)->Unit = {
  let result=child_type(number_of(id),2)
  let input=child(id,0)
  guide_try(input,want,result)
- check(input,TUnknown)
+ if fallible_integer(input) then check_integer_mode(input,want) else check(input,TUnknown)
  let source=inferred_type(input)
  if !result_key(result) then
   report(source_span(NodeId(id)),"expected_result","? requires a Result return type","Result[T,E]",diagnostic_type(result),"",0)

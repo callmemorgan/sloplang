@@ -63,6 +63,8 @@ For a call that accepts callbacks, `--checked --json` and `--at BYTE --json` inc
 
 Run `./slop focus slow --file examples/threshold.slop --at 8 --json` to inspect two [scoped lambdas](../design/card.md#scoped-lambdas). An inline provider has `provider` set to `lambda` and a `captures` list with each name and type. The selector captures `minimum` of type `usize`. The step captures nothing. Querying a call inside the lambda still uses offsets in the original function body.
 
+Run `./slop focus sum_even --file examples/sum_even.slop --at 93 --json` to inspect [a fallible addition](../examples/sum_even.slop). Focus reports `operator` as `+?` and `operand_type` as `u32`. The expression type is `Result[u32,std/arithmetic.slop.Overflow]`. The enclosing function returns `Result[u32,sum_even.slop.At]` after mapping the error.
+
 ## Follow callers across files
 
 Run `./slop focus run_batch --file tools/test.slop --root . --callers --all-files` to see both `tools/test.slop.compile_window` and `tools/test.slop.execute_window`. To follow `std/process.slop.run_batch` all the way to `main`, try the first command below. The second searches Slop's own compiler.

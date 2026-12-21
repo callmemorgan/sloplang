@@ -29,8 +29,25 @@ class IntegerProof(unittest.TestCase):
         self.assertIn("division and remainder reject MIN / -1 even with zero remainder", signed)
         self.assertEqual(sum(g.startswith("multiplication guard exact") for g in signed), 4)
         self.assertIn("multiplication guard exact", report["checks"]["unsigned"])
-        for checks in report["checks"].values():
+        self.assertEqual(len(report["checks"]["modes"]), 7)
+        self.assertEqual(len(report["checks"]["wrap"]), 12)
+        for checks in (signed, report["checks"]["unsigned"]):
             self.assertIn("division and remainder reject zero", checks)
+
+    def test_broken_modes_produce_counterexamples(self):
+        limits = proof.saturation_limits
+
+        def wrong_sign(a, b, lo, hi, signed):
+            add, sub, mul = limits(a, b, lo, hi, signed)
+            return add, sub, hi if signed else mul
+
+        for name, change, goal in (
+            ("saturation_limits", wrong_sign, "signed mul saturation on failure"),
+            ("signed_bits", lambda bits, mask, hi: z3.If(bits <= hi, bits, bits - mask), "signed wrap"),
+        ):
+            with (self.subTest(name=name), patch.object(proof, name, change),
+                  self.assertRaisesRegex(ValueError, goal + ".*counterexample")):
+                proof.check_modes()
 
     def test_signed_counterexamples(self):
         add, sub, mul = proof.signed_add, proof.signed_sub, proof.signed_mul
@@ -79,6 +96,9 @@ class IntegerProof(unittest.TestCase):
             (b"hi - b", b"hi + b"), (b"lo + b", b"lo - b"), (b"hi / a", b"lo / a"),
             (b"b != -1", b"b != 1"), (b"a % b", b"a / b"), (b"INT16_MIN", b"INT32_MIN"),
             (b"!b ||", b"b ||"), (b"PTRDIFF_MAX", b"SIZE_MAX"),
+            (b"mask - bits", b"mask + bits"), (b"bits &= mask", b"bits |= mask"),
+            (b"(uint64_t)a op", b"a op"), (b"b > 0 ? hi : lo", b"b > 0 ? lo : hi"),
+            (b".tag=2", b".tag=1"), (b"name, mul, *", b"name, mul, +"),
         ):
             with (self.subTest(before=before),
                   patch.object(Path, "read_bytes", return_value=source.replace(before, after)),

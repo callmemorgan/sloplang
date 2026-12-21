@@ -137,6 +137,7 @@ fn emit_sum(mut self:Compiler,d:usize)->Unit = {
  write("} data; } ty_")
  write(type_key(t))
  write(";\n")
+ if applied { emit_arithmetic_result(d) }
  for i in 1..(if applied || template_of(d)!=0 then 1 else arity(d)) {
   let v=child(d,i)
   let payload=arity(v)==2

@@ -2,7 +2,7 @@
 
 **Slop is pursuing [all seven goals](futures.md).** [M9](#m9-run-a-report-in-one-pass) brings callback effects and validated statuses together in a one-pass report. [M10](#m10-check-the-reports-storage-and-cleanup) checks how it borrows input and releases temporary storage. [M11](#m11-keep-old-reports-available) measures the cost of keeping old reports. [M12](#m12-run-the-report-on-supervised-workers) tests what happens when a worker publishes a result and disappears before sending its acknowledgement.
 
-[Milestones](#milestones-after-m6) · [Seven goals](#how-we-judge-progress) · [Delivered work](#delivered-work) · [Language card](card.md#native-compiler)
+[Milestones](#milestones-after-m6) · [Beyond the first report](#beyond-the-first-report) · [Seven goals](#how-we-judge-progress) · [Delivered work](#delivered-work) · [Language card](card.md#native-compiler)
 
 Keep ordinary source usable on its own. Give each buffer one owner by default. Let a program opt into shared history or supervised workers, and let the developer request a proof. A byte scanner should run without a solver, a garbage collector or a scheduler.
 
@@ -48,8 +48,8 @@ flowchart LR
 | Milestone | Status | Decision test |
 | --- | --- | --- |
 | M13 · Scoped lambdas | [Delivered](#m13-pass-a-scoped-lambda) | Capture a threshold in the report. Check effect bounds, cleanup on early exits and the absence of heap allocations for captures. |
-| M14 · Recoverable arithmetic | Next | Let a checked sum return an error on overflow. Test every integer width and keep error handling visible. |
-| M15 · Filter and fold | Candidate | Feed a filter directly to a checked fold. Keep a single pass, observable callback order, original error positions and a bounded loan. |
+| M14 · Recoverable arithmetic | [Delivered](#m14-handle-integer-overflow) | Let a checked sum return an error on overflow. Test every integer width and keep error handling visible. |
+| M15 · Filter and fold | Next | Feed a filter directly to a checked fold. Keep a single pass, observable callback order, original error positions and a bounded loan. |
 
 ## How we judge progress
 
@@ -87,6 +87,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M11 | [Keep old reports available](#m11-keep-old-reports-available) |
 | M12 | [Run the report on supervised workers](#m12-run-the-report-on-supervised-workers) |
 | M13 | [Pass a scoped lambda](#m13-pass-a-scoped-lambda) |
+| M14 | [Handle integer overflow](#m14-handle-integer-overflow) |
+
+### M14. Handle integer overflow
+
+[The new sum](../examples/sum_even.slop) adds even `u32` values with `+?`. It uses a [scoped lambda](card.md#scoped-lambdas) to put the original row number in the error. The [operator table](card.md#choose-an-overflow-policy) also covers wrapping and saturation for all ten native integer types.
+
+The [tests](../bootstrap/test_integer_modes.py) compare all nine operators with unbounded arithmetic on every pair of signed and unsigned byte inputs and samples at larger widths. A [separate proof](../lab/prove_integers.py) checks a model of the underlying arithmetic. [Counting tokens](../benchmarks/iteration/README.md#choosing-an-overflow-policy) shows a saving on a scalar sum and a small increase for the row-indexed report.
 
 ### M13. Pass a scoped lambda
 

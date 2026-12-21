@@ -83,7 +83,7 @@ The rule extends recursively to plain generic instances and `Result`, including 
 
 Ordinary programs support `u8`, `u16`, `u32`, `u64`, `usize`, `i8`, `i16`, `i32`, `i64` and `isize`. The last type in each family follows the target word size. A local binding may include its type after the name, as in `let mut x:i32 = -1`. Context constrains bare literals before the defaults of `usize` for positive and zero literals and `i64` for negative literals. Use an explicit call such as `u16(x)` to change the type of a value. Mixed-width arithmetic requires an explicit conversion.
 
-The [native compiler](../bootstrap/README.md#runtime-checks) checks integer ranges and uses runtime guards. The later sections on proof obligations and fallible operators describe the proposed verified language.
+The [native compiler](../bootstrap/README.md#runtime-checks) checks integer ranges and uses runtime guards. For addition, subtraction and multiplication, [choose a suffix](card.md#choose-an-overflow-policy) to return a result, wrap or saturate. The proposed proof profile below would check ordinary arithmetic before execution.
 
 ## Native generics
 

@@ -6,28 +6,67 @@
 _Static_assert(PTRDIFF_MIN >= INT64_MIN && PTRDIFF_MAX <= INT64_MAX && SIZE_MAX <= UINT64_MAX,
                "Slop integer conversions require at most 64-bit isize and usize");
 
-// Check the bounds before evaluating the operation. In particular, only
-// divide the lower bound by a positive number, since MIN / -1 overflows.
-static inline int64_t slop_int_mul(int64_t a, int64_t b, int64_t lo, int64_t hi) {
-    if (a > 0) require(b > 0 ? a <= hi / b : b >= lo / a, "multiplication overflow");
-    if (a < 0) require(b > 0 ? a >= lo / b : b >= hi / a, "multiplication overflow");
-    return a * b;
+// Signed wrapping decodes the low bits without an implementation-defined
+// conversion of a large unsigned value to a signed type.
+_Static_assert(PTRDIFF_MIN == -PTRDIFF_MAX - 1, "isize requires two's complement");
+static inline int64_t slop_int_signed_bits(uint64_t bits, int64_t hi) {
+    uint64_t mask = (uint64_t)hi * 2 + 1;
+    bits &= mask;
+    return bits <= (uint64_t)hi ? (int64_t)bits : -1 - (int64_t)(mask - bits);
 }
 
-// Generate typed functions so even a narrow result has its Slop type and
-// argument expressions are evaluated exactly once.
+// Only divide the lower bound by a positive number. MIN / -1 overflows.
+static inline bool slop_int_can_mul(int64_t a, int64_t b, int64_t lo, int64_t hi) {
+    if (a > 0) return b > 0 ? a <= hi / b : b >= lo / a;
+    if (a < 0) return b > 0 ? a >= lo / b : b >= hi / a;
+    return true;
+}
+
+// Evaluate operands once. Checked and saturating operations share a guard.
+// For wrapping, widen before arithmetic so even u16 products avoid signed
+// integer promotion. Keeping the low bits commutes with reduction mod 2^64.
+#define SLOP_INT_OP(name, T, kind, op, limit, message) \
+static inline T slop_int_##name##_##kind(T a, T b) { \
+    require(slop_int_##name##_can_##kind(a, b), message); \
+    return (T)(a op b); \
+} \
+static inline T slop_int_##name##_sat_##kind(T a, T b) { \
+    if (!slop_int_##name##_can_##kind(a, b)) return (T)(limit); \
+    return (T)(a op b); \
+} \
+static inline T slop_int_##name##_wrap_##kind(T a, T b) { \
+    return slop_int_##name##_bits((uint64_t)a op (uint64_t)b); \
+}
+
+// The compiler instantiates these only for Result[T,Overflow]. Its error
+// payload is an ordinary, single-variant sum with no data.
+#define SLOP_FALLIBLE_OP(R, T, name, kind, op) \
+SL_LOCAL R slop_try_##R##_##kind(T a, T b) { \
+    if (!slop_int_##name##_can_##kind(a, b)) \
+        return (R){.tag=2, .data.p_Err={.tag=1}}; \
+    return (R){.tag=1, .data.p_Ok=(T)(a op b)}; \
+}
+#define SLOP_FALLIBLE_INTS(R, T, name) \
+SLOP_FALLIBLE_OP(R, T, name, add, +) \
+SLOP_FALLIBLE_OP(R, T, name, sub, -) \
+SLOP_FALLIBLE_OP(R, T, name, mul, *)
+
 #define SLOP_SIGNED_INT(name, T, lo, hi) \
-static inline T slop_int_##name##_add(T a, T b) { \
-    require(b > 0 ? a <= hi - b : a >= lo - b, "addition overflow"); \
-    return (T)(a + b); \
+static inline T slop_int_##name##_bits(uint64_t bits) { \
+    return (T)slop_int_signed_bits(bits, hi); \
 } \
-static inline T slop_int_##name##_sub(T a, T b) { \
-    require(b > 0 ? a >= lo + b : a <= hi + b, "subtraction overflow"); \
-    return (T)(a - b); \
+static inline bool slop_int_##name##_can_add(T a, T b) { \
+    return b > 0 ? a <= hi - b : a >= lo - b; \
 } \
-static inline T slop_int_##name##_mul(T a, T b) { \
-    return (T)slop_int_mul(a, b, lo, hi); \
+static inline bool slop_int_##name##_can_sub(T a, T b) { \
+    return b > 0 ? a >= lo + b : a <= hi + b; \
 } \
+static inline bool slop_int_##name##_can_mul(T a, T b) { \
+    return slop_int_can_mul(a, b, lo, hi); \
+} \
+SLOP_INT_OP(name, T, add, +, b > 0 ? hi : lo, "addition overflow") \
+SLOP_INT_OP(name, T, sub, -, b > 0 ? lo : hi, "subtraction overflow") \
+SLOP_INT_OP(name, T, mul, *, (a < 0) == (b < 0) ? hi : lo, "multiplication overflow") \
 static inline T slop_int_##name##_div(T a, T b) { \
     require(b != 0, "division by zero"); \
     require(a != lo || b != -1, "division overflow"); \
@@ -59,18 +98,21 @@ SLOP_SIGNED_INT(isize, ptrdiff_t, PTRDIFF_MIN, PTRDIFF_MAX)
 #undef SLOP_SIGNED_INT
 
 #define SLOP_UNSIGNED_INT(name, T, hi) \
-static inline T slop_int_##name##_add(T a, T b) { \
-    require(a <= hi - b, "addition overflow"); \
-    return (T)(a + b); \
+static inline T slop_int_##name##_bits(uint64_t bits) { \
+    return (T)bits; \
 } \
-static inline T slop_int_##name##_sub(T a, T b) { \
-    require(a >= b, "subtraction underflow"); \
-    return (T)(a - b); \
+static inline bool slop_int_##name##_can_add(T a, T b) { \
+    return a <= hi - b; \
 } \
-static inline T slop_int_##name##_mul(T a, T b) { \
-    require(!b || a <= hi / b, "multiplication overflow"); \
-    return (T)(a * b); \
+static inline bool slop_int_##name##_can_sub(T a, T b) { \
+    return a >= b; \
 } \
+static inline bool slop_int_##name##_can_mul(T a, T b) { \
+    return !b || a <= hi / b; \
+} \
+SLOP_INT_OP(name, T, add, +, hi, "addition overflow") \
+SLOP_INT_OP(name, T, sub, -, 0, "subtraction underflow") \
+SLOP_INT_OP(name, T, mul, *, hi, "multiplication overflow") \
 static inline T slop_int_##name##_div(T a, T b) { \
     require(b != 0, "division by zero"); \
     return (T)(a / b); \
@@ -93,6 +135,7 @@ SLOP_UNSIGNED_INT(u16, uint16_t, UINT16_MAX)
 SLOP_UNSIGNED_INT(u32, uint32_t, UINT32_MAX)
 SLOP_UNSIGNED_INT(u64, uint64_t, UINT64_MAX)
 SLOP_UNSIGNED_INT(usize, size_t, SIZE_MAX)
+#undef SLOP_INT_OP
 #undef SLOP_UNSIGNED_INT
 
 // Keep all 64 bits even when the target's size_t is narrower.

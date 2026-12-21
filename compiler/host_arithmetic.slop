@@ -1,0 +1,46 @@
+// The marker is a normal sum type. A record named Overflow cannot silently
+// acquire a made-up row number, and private or unrelated sums stay distinct.
+fn overflow_marker(in self:Compiler,d:usize)->Bool =
+ d!=0 && is_kind(d,KTags) && arity(d)==2 && template_of(d)==0 &&
+ original(child(d,0))=="Overflow" && arity(child(d,1))==1 &&
+ original(child(child(d,1),0))=="Overflow"
+
+// A fallible expression can appear as a match subject or in an untyped let.
+// Intern its Result just like an explicit type, including in lambda bodies.
+fn arithmetic_result(mut self:Compiler,id:usize,t:Type)->Unit = {
+ let d=if module_count()==0 then type_id(TNamed("Overflow")) else lookup(module_of(id),"Overflow",true)
+ if !overflow_marker(d) {
+  report(source_span(NodeId(child(id,1))),"overflow_type","fallible arithmetic needs use std.arithmetic.{Overflow} or type Overflow = Overflow",
+   "type Overflow = Overflow","","",0)
+ }
+ let key=spelling(d,0)
+ let slot=result_slot(type_key(t),key)
+ if slot.prior!=0 then annotate(id,type_at(slot.prior))
+ else {
+  let start=self.children.len
+  let first=self.nodes.len
+  header_node(KName,id,start,"Result")
+  header_node(KName,id,start,type_key(t))
+  header_node(KName,id,start,key)
+  for i in first..first+3 { self.children.push(NodeId(i)) }
+  let ref=self.nodes.len
+  header_node(KTypeApply,id,start,"")
+  append_result(ref,slot.ordinal)
+  instance_header(ref)
+  annotate(id,type_at(ref))
+ }
+}
+
+// Only concrete Result layouts with the nullary marker can use these helpers.
+fn emit_arithmetic_result(mut self:Compiler,d:usize)->Unit = {
+ let t=child_type(d,1)
+ if integer_type(t) && overflow_marker(type_id(child_type(d,2))) {
+  write("SLOP_FALLIBLE_INTS(")
+  write_type(type_at(d))
+  write(", ")
+  write_type(t)
+  write(", ")
+  write(type_key(t))
+  write(")\n")
+ }
+}

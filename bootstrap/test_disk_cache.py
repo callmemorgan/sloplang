@@ -284,6 +284,16 @@ pub fn value(n:usize)->usize = if same(Key(n),Key(0)) then 0 else first(n-1)
         api.write_bytes(direct)
         self.assertEqual(self.paired()["reused"], 0)
 
+    def test_inferred_arithmetic_results_preserve_layout_order_on_partial_hits(self):
+        from bootstrap.test_integer_modes import CACHE
+
+        self.assertEqual(self.paired(source=CACHE)["cache"], "miss")
+        for ty in (b"u8", b"i16", b"u32"):
+            source = CACHE.replace(b"u32", ty)
+            self.assertEqual(self.paired(source=source)["cache"], "partial")
+            self.assertEqual(self.paired(source=source)["cache"], "hit")
+        self.paired(source=CACHE.replace(b"= Overflow\n", b"= Oops\n"), status=1)
+
     def test_lambda_and_named_callback_abi_changes_do_not_reuse_stale_bodies(self):
         from bootstrap.test_lambdas import SWITCH
 

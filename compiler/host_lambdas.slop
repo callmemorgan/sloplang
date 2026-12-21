@@ -7,22 +7,15 @@ fn lambda_function(in self:Compiler,d:usize)->Bool =
 fn lambda_arity(in self:Compiler,id:usize)->usize =
  if is_kind(child(id,0),KOp) then 0 else arity(id)-1
 
-fn lambda_node(mut self:Compiler,kind:NodeKind,site start:usize,name:Bytes)->Unit = {
- let span=source_span(NodeId(site))
- let scope=NodeId(enclosing(site))
- self.nodes.push(SyntaxNode(kind,span,ChildOffset(start),self.children.len-start,1,span.start,
-    false,false,false,NoFact,0,NoLink,name,0,scope))
-}
-
 fn lambda_parameter(mut self:Compiler,param:usize,t:Type)->Unit = {
  let start=self.children.len
  let leaf=self.nodes.len
  let name=text(param)
- lambda_node(KName,param,start,name)
- lambda_node(KName,param,start,type_key(t))
+ header_node(KName,param,start,name)
+ header_node(KName,param,start,type_key(t))
  self.children.push(NodeId(leaf))
  self.children.push(NodeId(leaf+1))
- lambda_node(KValues,param,start,"")
+ header_node(KValues,param,start,"")
 }
 
 fn lambda_body(mut self:Compiler,site first:usize)->Unit = {
@@ -153,7 +146,7 @@ fn lift_lambda(mut self:Compiler,id:usize,want:Type)->Unit = {
   map_put(self.captured_callbacks,type_key(want),1)
  }
  let start=self.nodes.len
- lambda_node(KName,id,self.children.len,key)
+ header_node(KName,id,self.children.len,key)
  for i in 0..count {
   let param=child(id,i)
   need(binding_type(text(param))==TUnknown,param,"lambda parameter hides an active binding")
@@ -171,10 +164,10 @@ fn lift_lambda(mut self:Compiler,id:usize,want:Type)->Unit = {
  }
  let groups=self.children.len
  for i in 0..count+extra { self.children.push(NodeId(start+3*(i+1))) }
- lambda_node(KParams,id,groups,"")
+ header_node(KParams,id,groups,"")
  let params=self.nodes.len-1
  let result=spelling(cb,2)
- lambda_node(KName,id,self.children.len,result)
+ header_node(KName,id,self.children.len,result)
  let offset=self.nodes.len-first
  lambda_body(id,first)
  let body=self.nodes.len-1
@@ -183,7 +176,7 @@ fn lift_lambda(mut self:Compiler,id:usize,want:Type)->Unit = {
  self.children.push(NodeId(params))
  self.children.push(NodeId(params+1))
  self.children.push(NodeId(body))
- lambda_node(KFunction,id,index,"")
+ header_node(KFunction,id,index,"")
  let d=self.nodes.len-1
  append_declaration(d)
  inspect(d,true)

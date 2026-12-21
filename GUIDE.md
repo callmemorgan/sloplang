@@ -93,6 +93,17 @@ printf 'INFO\nERROR disk\nWARN ERROR\nERROR' | ./slop run examples/log_offsets.s
 
 The [example](examples/threshold.slop) prints `8`, `5` and `0`. It runs the same checked fold with three minimum durations. Focus shows that only the selector captures `minimum`. Both callbacks are pure. The [language card](design/card.md#scoped-lambdas) explains when to use an inline callback.
 
+## Handle overflow
+
+```sh
+./slop run examples/sum_even.slop
+./slop focus sum_even --file examples/sum_even.slop --at 93 --json
+```
+
+The [example](examples/sum_even.slop) prints `6` and then `overflow at row 3`. Focus shows that `sum +? x` adds two `u32` values and returns a result with an `Overflow` error. The callback uses `map_error` to replace `Overflow` with the original input position.
+
+For a simple sum, `fn plus(a b:u32)->Result[u32,Overflow] = a +? b` replaces a guard like `if b>4294967295-a then Err(Overflow) else Ok(a+b)`. Both versions import `use std.arithmetic.{Overflow}`. See [the operator table](design/card.md#choose-an-overflow-policy) and [a token comparison](benchmarks/iteration/README.md#choosing-an-overflow-policy).
+
 ## Read files and handle errors
 
 [`read_sizes.slop`](examples/read_sizes.slop) reports the sizes of the files you name. It imports `read` from `std.io` in the bundled standard library. Arguments after `--` go to the program.
@@ -454,4 +465,4 @@ Next, try [checking both sides of a call](tools/focus.md#check-a-payment) or [pi
 - [Build Slop from its own source](bootstrap/README.md#self-hosting) or [verify the C snapshot](bootstrap/snapshot/README.md). The [source count](bootstrap/README.md#measuring-the-compiler-core) separates Slop, compiler-specific C and shared runtime code.
 - [Inspect the tokenizer and parser](bootstrap/README.md#inspect-individual-passes) or [see how the checker handles a change](design/building-slop.md).
 - [Build and test the command-line tools](apps/README.md). [Saved measurements](benchmarks/blood/README.md) compare selected workflows with Blood.
-- Read the [roadmap](design/roadmap.md) and [language design](design/language.md) for proposals, including [scoped filtering and fallible arithmetic](examples/pipeline.slop).
+- Read the [roadmap](design/roadmap.md) and [language design](design/language.md) for proposals, including [scoped filtering and slices](examples/pipeline.slop).

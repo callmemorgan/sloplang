@@ -1,0 +1,2 @@
+// A fallible integer operation returns this marker on overflow or underflow.
+pub type Overflow = Overflow

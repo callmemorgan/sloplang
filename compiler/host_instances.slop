@@ -168,14 +168,6 @@ fn instantiate(mut self:Compiler,site:usize)->Unit = {
  }
 }
 
-// Compare resolved names, including the constructor, across source files.
-fn same_application(in self:Compiler,a b:usize)->Bool = {
- let count=arity(a)
- let mut i=0
- while i<count && spelling(a,i)==spelling(b,i) decreases count-i { i=i+1 }
- i==count
-}
-
 // A vector only needs one key for its element type. Access modes live
 // in the Type union and do not change the identity of that element.
 fn resolve_storage(mut self:Compiler,n:usize)->Unit =
@@ -183,11 +175,13 @@ fn resolve_storage(mut self:Compiler,n:usize)->Unit =
 
 fn vector_element(key:Bytes)->Type = parse_type(key[2..key.len])
 
-fn specialize(mut self:Compiler,n:usize)->Unit = {
+// Only Result applications have a slot in the program's type list.
+// Explicit types and fallible arithmetic share the same pair of resolved
+// payload names, including the defining module of the error type.
+type ResultSlot = {prior:usize,ordinal:usize}
+
+fn result_slot(in self:Compiler,value error:Bytes)->ResultSlot = {
  let program=root()
- let count=arity(n)
- ensure(is_kind(n,KTypeApply) && count>1,"invalid application")
- // Result descriptors have a separate ordinal from generic declarations.
  let mut ordinal=0
  let mut prior=0
  let mut i=arity(program)
@@ -196,12 +190,28 @@ fn specialize(mut self:Compiler,n:usize)->Unit = {
   let candidate=child(program,i)
   if is_kind(candidate,KTypeApply) {
    ordinal=ordinal+1
-   if arity(candidate)==count && same_application(n,candidate) { prior=candidate }
+   if spelling(candidate,1)==value && spelling(candidate,2)==error { prior=candidate }
   }
  }
- if prior!=0 then rename_node(n,text(prior))
- else {
-  rename_node(n,join_bytes("0R",number_text(ordinal)))
-  append_declaration(n)
- }
+ ResultSlot(prior,ordinal)
+}
+
+fn append_result(mut self:Compiler,n ordinal:usize)->Unit = {
+ rename_node(n,join_bytes("0R",number_text(ordinal)))
+ append_declaration(n)
+}
+
+fn specialize(mut self:Compiler,n:usize)->Unit = {
+ ensure(is_kind(n,KTypeApply) && arity(n)==3 && spelling(n,0)=="Result","invalid application")
+ let slot=result_slot(spelling(n,1),spelling(n,2))
+ if slot.prior!=0 then rename_node(n,text(slot.prior)) else append_result(n,slot.ordinal)
+}
+
+// Synthetic signature and type nodes inherit their source site. They carry
+// no expression facts, bindings or ownership state.
+fn header_node(mut self:Compiler,kind:NodeKind,site start:usize,name:Bytes)->Unit = {
+ let span=source_span(NodeId(site))
+ let scope=NodeId(enclosing(site))
+ self.nodes.push(SyntaxNode(kind,span,ChildOffset(start),self.children.len-start,1,span.start,
+    false,false,false,NoFact,0,NoLink,name,0,scope))
 }

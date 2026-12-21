@@ -238,6 +238,9 @@ fn check_op(mut self:Compiler,id:usize,k:NodeKind,want:Type)->Unit = {
   check_pair(first,last,TBool)
   mark_guarded(id)
   annotate(id,TBool)
+ } else if k==KBinary && integer_mode(spelling(id,1)) then {
+  let t=if result_key(want) && fallible_integer(id) then child_type(type_id(want),1) else want
+  check_integer_mode(id,t)
  } else {
   check_pair(first,last,if !compiler_mode() && arithmetic_type(want) then want else TUnknown)
   let ty=inferred_type(first)

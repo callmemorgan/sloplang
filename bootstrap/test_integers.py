@@ -36,7 +36,9 @@ def native(code, exe):
                    cwd=exe.parent, input=code, check=True, timeout=60)
 
 
-class NativeIntegerTests(unittest.TestCase):
+class IntegerPrograms:
+    """Common compile, run and diagnostic checks for ordinary and explicit operators."""
+
     @classmethod
     def setUpClass(cls):
         # A native build can use a different word size from the Python test runner.
@@ -107,6 +109,8 @@ class NativeIntegerTests(unittest.TestCase):
                                         capture_output=True, timeout=10, check=False)
                 self.check_failure(result, message)
 
+
+class NativeIntegerTests(IntegerPrograms, unittest.TestCase):
     def test_decimal_extremes_in_arguments_returns_and_output(self):
         declarations, statements, expected = [], [], []
         for t, (lo, hi) in self.bounds.items():

@@ -43,6 +43,8 @@ fn infer_lambda(mut self:Compiler,site pattern id:usize)->Unit = error_at(id,"us
 fn has_environment(in self:Compiler,d:usize)->Bool = false
 fn emit_adapters(mut self:Compiler)->Unit = ()
 fn emit_provider(mut self:Compiler,id:usize)->Unit = render(id,"sl_$0")
+fn arithmetic_result(mut self:Compiler,id:usize,t:Type)->Unit = error_at(id,"use the live compiler for fallible arithmetic")
+fn emit_arithmetic_result(mut self:Compiler,d:usize)->Unit = ()
 fn core_services(mut self:Compiler)->Unit = ()
 fn emit_core(mut self:Compiler)->Unit = ()
 

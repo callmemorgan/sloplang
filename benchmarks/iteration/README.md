@@ -92,3 +92,22 @@ These are medians over 12 trials on the same model of processor, pinned to logic
 | 8 | 177 | 149 |
 
 **Editing.** Reading and returning the four unchanged bodies of the threshold example used 1,244 tokens with whole-file context and 709 with Focus on `o200k_base`. On `cl100k_base` the counts were 1,252 and 717. Each request starts cold. The counts exclude prompts, commands, metadata and retries. This control checks context size and compiler acceptance. The [model evaluation](../../design/lab.md#tests-that-could-change-the-design) still needs independent reading and repair tasks.
+
+## Choosing an overflow policy
+
+```sh
+.venv/bin/python -m benchmarks.tokens --against c8353a2
+.venv/bin/python -m benchmarks.arithmetic
+.venv/bin/python -m benchmarks.edits --files examples/sum_even.slop --root . --check
+```
+
+**Whole source.** From M13 to M14 the Slop compiler grew from 108,620 to 109,683 tokens on `o200k_base`. The handwritten C support grew from 69,789 to 70,425. These counts cover all nine new operators and exclude the generated snapshot.
+
+**Language comparison.** The [runner](../arithmetic.py) builds and runs both versions of each program. It checks the expected output before counting tokens in each complete source file. The scalar example imports the same error marker in both versions. It tests a small sum, the largest `u32` and an overflow. The [indexed example](../../examples/sum_even.slop) reports the first failing row. The manual guard can construct `At(i)` directly. The fallible version imports `Overflow` and `map_error`, then converts the error.
+
+| Task | Guard, o200k | `+?`, o200k | Guard, cl100k | `+?`, cl100k |
+| --- | ---: | ---: | ---: | ---: |
+| Add two integers | 106 | 93 | 108 | 95 |
+| Add even values and keep the row | 199 | 206 | 198 | 206 |
+
+**Editing.** Three independent requests to read and return the unchanged bodies of the indexed example cost 753 tokens with whole-file context and 566 with Focus on both encodings. The counts omit prompts, metadata, commands and retries. They measure context size. They say nothing about the probability of a correct repair.

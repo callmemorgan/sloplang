@@ -325,6 +325,16 @@ class FileRecheckTests(unittest.TestCase):
         api.write_bytes(direct)
         self.assertEqual(self.check(source, 3), before)
 
+    def test_fallible_operators_rebuild_discovered_result_layouts(self):
+        from bootstrap.test_integer_modes import CACHE
+
+        self.start()
+        for ty in (b"u32", b"u8", b"i16", b"u8"):
+            self.run_c(self.check(CACHE.replace(b"u32", ty), 3), b"7\n255\n")
+        invalid = CACHE.replace(b"= Overflow\n", b"= Overflow(u8)\n").replace(b"+?5", b"-?5")
+        self.reject(invalid, "overflow_type", b"+?")
+        self.run_c(self.check(CACHE, 3), b"7\n255\n")
+
     def test_scoped_callback_rechecks_when_the_environment_appears_or_disappears(self):
         from bootstrap.test_lambdas import SWITCH
 

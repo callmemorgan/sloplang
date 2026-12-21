@@ -92,9 +92,41 @@ fn emit_integer_literal(mut self:Compiler,id:usize,negative:Bool)->Unit = {
  }
 }
 
+fn integer_mode(op:Bytes)->Bool =
+ op=="+?" || op=="-?" || op=="*?" || op=="+%" || op=="-%" || op=="*%" ||
+ op=="+|" || op=="-|" || op=="*|"
+
+fn fallible_integer(in self:Compiler,id:usize)->Bool = {
+ let op=if is_kind(id,KBinary) then spelling(id,1) else ""
+ op=="+?" || op=="-?" || op=="*?"
+}
+
+// The two operands have the same type. Only the fallible mode changes
+// the result type. A postfix ? can guide the width of literal operands.
+fn check_integer_mode(mut self:Compiler,id:usize,want:Type)->Unit = {
+ need(!compiler_mode(),id,"explicit arithmetic modes are unavailable in compiler mode")
+ check_pair(child(id,0),child(id,2),if integer_type(want) then want else TUnknown)
+ let t=inferred_type(child(id,0))
+ need(integer_type(t),id,"explicit arithmetic modes require integers")
+ if fallible_integer(id) then arithmetic_result(id,t) else annotate(id,t)
+}
+
+fn emit_integer_mode(mut self:Compiler,id:usize)->Unit = {
+ let op=spelling(id,1)
+ if fallible_integer(id) then render(id,"slop_try_$T")
+ else {
+  write("slop_int_")
+  write(type_key(inferred_type(id)))
+  write(if op[1..2]=="%" then "_wrap" else "_sat")
+ }
+ let sign=op[0..1]
+ render(id,if sign=="+" then "_add($0, $2)" else if sign=="-" then "_sub($0, $2)" else "_mul($0, $2)")
+}
+
 fn emit_integer_op(mut self:Compiler,id:usize)->Unit = {
  let k=node_kind(id)
- if k==KMinus && is_kind(child(id,0),KNumber) then emit_integer_literal(id,true)
+ if k==KBinary && integer_mode(spelling(id,1)) then emit_integer_mode(id)
+ else if k==KMinus && is_kind(child(id,0),KNumber) then emit_integer_literal(id,true)
  else {
   write("slop_int_")
   write(type_key(inferred_type(id)))

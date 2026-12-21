@@ -135,7 +135,8 @@ class RangeProof(unittest.TestCase):
             ("lambda_body", "SyntaxNode(node.kind,", "SyntaxNode(KNumber,", "node kind storage"),
             ("lambda_body", "NodeId(item+offset)", "NodeId(item)", "lambda body copy"),
             ("lambda_body", "NoFact,0,node.link", "node.fact,0,node.link", "initial numeric markers"),
-            ("lambda_parameter", "lambda_node(KValues,", "lambda_node(KIndex,", "lambda header kind"),
+            ("lambda_parameter", "header_node(KValues,", "header_node(KIndex,", "synthetic header kind"),
+            ("arithmetic_result", "header_node(KTypeApply,", "header_node(KIndex,", "synthetic header kind"),
             ("bind_lambda", ".kind=KVariable", ".kind=KNumber", "lambda provider"),
             ("restore_lambda", ".count=count", ".count=1", "lambda provider"),
         ):

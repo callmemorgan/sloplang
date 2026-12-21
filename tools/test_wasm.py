@@ -226,6 +226,14 @@ process.exitCode = wasi.start(instance)
         self.build_source(EXITS)
         self.check_stream(b"", b"0\n1\n2\n6\n0\n0\n")
 
+    def test_integer_modes_recover_and_propagate_on_wasm(self):
+        from bootstrap.test_integer_modes import ORDER, ORDER_OUTPUT
+
+        self.build(ROOT / "examples/sum_even.slop", ROOT)
+        self.check_stream(b"", b"6\noverflow at row 3\n")
+        self.build_source(ORDER)
+        self.check_stream(b"", ORDER_OUTPUT)
+
     def test_scoped_lambda_uses_the_callers_environment_and_owns_its_exits(self):
         from bootstrap.test_lambdas import EXITS, RECURSIVE
 

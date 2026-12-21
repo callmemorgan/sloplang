@@ -106,7 +106,7 @@ fn needs_binding_pass(in self:Compiler,id:usize)->Bool = {
  let mut j=signature_end(id)+1
  let mut needed=false
  while !needed && j<id decreases id-j {
-  if template_of(j)!=0 then { needed=true }
+  if template_of(j)!=0 || fallible_integer(j) then { needed=true }
   else if is_kind(j,KVariable) then {
    // A named callback still has to satisfy its effect bound.
    needed=number_of(child(j,0))!=0

@@ -6,7 +6,7 @@ For a body-only edit, use ASCII and return just the expression after `=`. Keep t
 
 ## Native compiler
 
-[Generics](#generics) · [Vectors](#growable-vectors) · [Owned fields](#records-with-owned-fields) · [Effects](#effects-and-storage)
+[Overflow](#choose-an-overflow-policy) · [Generics](#generics) · [Vectors](#growable-vectors) · [Owned fields](#records-with-owned-fields) · [Effects](#effects-and-storage)
 
 Give every named function a signature, such as `fn add(x y:usize)->usize = x+y`. Put `=` before every body, including a block. Blocks use braces, one statement per line, no semicolons, and a final expression for the result. Bind and update variables with `let n = 0`, `let mut n = 0` and `n = n+1`.
 
@@ -14,7 +14,7 @@ Start with `Bool`, `usize`, `u8`, `Bytes` and `Unit`. Quoted UTF-8 is `Bytes`. `
 
 Use `i8`, `i16`, `i32`, `i64`, `isize` and their unsigned counterparts. `usize` and `isize` use the native compiler width or 32 bits on WASI. An integer literal defaults to `usize` and a negative one defaults to `i64`. Context can set the type. For example, write `let x:i8 = -128` or `let mut n:u16 = 256`. With `use std.option.{Option}`, you can write `let v:Option[Bytes] = None`.
 
-Integer arithmetic and conversions are checked. Convert explicitly with `i32(x)`. Use `print_num` for an integer followed by a newline or `write_num` for the digits alone. Runtime errors exit with status 2. [Recursion limits](../bootstrap/README.md#runtime-checks) apply to active calls in cycles and to functions that invoke callbacks.
+Ordinary integer arithmetic and conversions are checked. Convert explicitly with `i32(x)`. Use `print_num` for an integer followed by a newline or `write_num` for the digits alone. Runtime errors exit with status 2. [Recursion limits](../bootstrap/README.md#runtime-checks) apply to active calls in cycles and to functions that invoke callbacks.
 
 Decimal literals like `1.25` and `5e-3` have type `f64`. Slop never mixes them implicitly, so write `real(1)+0.5`. Use `parse_real("12.5ms")` to read a prefix and `real_end` to find where it ended. Check `real_fits` before `real_uint`.
 
@@ -36,6 +36,27 @@ fn main()->Unit = print_num(square(7))
 Use `while p decreases n { ... }` with a measure that falls on each completed iteration. Both `for` and `while` support `break` and `continue`. Exit a function early with `return value` or `return ()`. Use braces around a conditional return, as in `if done { return 0 }`. A local name cannot shadow an active binding.
 
 Write `x |> f(y)` for `f(x,y)` or `x |> f` for `f(x)`. Each input runs once, before the other arguments. A chain can continue on a new line starting with `|>`. Use parentheses in `(x |> f)==0`. Use `x |> parse()?` to propagate a failed result.
+
+### Choose an overflow policy
+
+These operators use the same precedence and operand types as ordinary addition, subtraction and multiplication. A suffix changes only that operation. For example, in `a +? b*c` the multiplication still stops the program if it overflows.
+
+| Operators | What happens on overflow or underflow | Adding 1 to 255 at `u8` |
+| --- | --- | --- |
+| `+`, `-`, `*` | Stop with a runtime error | Exit 2 |
+| `+?`, `-?`, `*?` | Return a `Result` | `Err(Overflow)` |
+| `+%`, `-%`, `*%` | Wrap to the width of the type | `0` |
+| `+\|`, `-\|`, `*\|` | Clamp to the nearest limit | `255` |
+
+```slop
+use std.arithmetic.{Overflow}
+fn charge(price count fee:u32)->Result[u32,Overflow] !{} =
+  (price *? count)? +? fee
+```
+
+A fallible operator returns `Ok(value)` when the answer fits. Postfix `?` propagates the first error. In `charge`, an overflowing multiplication skips the addition. Use [the standard marker](../std/arithmetic.slop) to share the same error type across files. A standalone program may declare `type Overflow = Overflow`. Like other sum types, `Overflow` types declared in separate files are distinct.
+
+To include a row number, [map the error](../examples/sum_even.slop) with `map_error(sum +? x,|e| At(i))`. Each operand runs once, left to right. The operators also work on signed integers. For example, `i8(127)+%1` gives `-128`. Division, remainder, unary minus and conversions keep their usual checks.
 
 ### Tagged unions and records
 
@@ -289,7 +310,7 @@ fn transfer(mut src dst:u32,n:u32)->Unit
 
 ## Proposed syntax
 
-The native compiler supports pipes and [scoped lambdas](#scoped-lambdas). The following sketch also needs the proposed slice type, scoped filter and fallible arithmetic. The parser can read it. Neither the native compiler nor the scalar lab can execute the whole sketch.
+The native compiler supports pipes, [scoped lambdas](#scoped-lambdas) and [fallible arithmetic](#choose-an-overflow-policy). The following sketch also needs the proposed slice type and scoped filter. See [the working vector version](../examples/sum_even.slop). The parser can read it. Neither the native compiler nor the scalar lab can execute the whole sketch.
 
 ```slop
 fn sum_even(in xs:[u32])->Result[u32,Overflow]
@@ -297,4 +318,4 @@ fn sum_even(in xs:[u32])->Result[u32,Overflow]
      |> try_fold(0,|acc x| acc +? x)
 ```
 
-In this design, `filter` must feed its consumer in the same expression. `+?` returns `Ok` on success or `Err(Overflow)` on overflow. `+%` wraps and `+|` saturates. The proposed [proof rules](verification.md) would require proof before using direct arithmetic. Native arithmetic today uses [runtime checks](../bootstrap/README.md#runtime-checks).
+In this design, `filter` must feed its consumer in the same expression. The proposed [proof rules](verification.md) would require proof before using direct arithmetic. Native arithmetic today uses [runtime checks](../bootstrap/README.md#runtime-checks).

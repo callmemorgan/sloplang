@@ -24,6 +24,8 @@ The [pipeline benchmark](iteration/README.md) compares the Slop report with hand
 
 The [scoped callback comparison](iteration/README.md#capturing-a-threshold) derives a captured cutoff from each batch and checks the first overflow against a loop. A separate control counts the cost of repeating the same callback.
 
+[The arithmetic comparison](iteration/README.md#choosing-an-overflow-policy) counts two complete programs with either manual overflow checks or fallible addition. One preserves the original row index.
+
 ## Native Focus
 
 These measurements come from [`08c2c91`](https://github.com/callmemorgan/sloplang/commit/08c2c911437ac7259ee0b9b93616a5ce0f799fbd), when Focus first ran inside Slop.

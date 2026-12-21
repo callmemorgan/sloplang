@@ -101,10 +101,12 @@ def check_lambda_nodes(functions):
         raise ValueError("review lambda provider or preview transformation")
     # Synthetic headers cannot supply expression nodes or proven reads.
     headers = {scan.var(k) for k in ("KName", "KValues", "KParams", "KFunction")}
-    for fn in functions.values():
+    for name, fn in functions.items():
         for call in nodes(fn):
-            if call[:2] == ("call", "lambda_node") and call[2] not in headers:
-                raise ValueError("review lambda header kind")
+            if call[:2] == ("call", "header_node") and call[2] not in headers:
+                if name != "arithmetic_result" or call != (
+                        "call", "header_node", scan.var("KTypeApply"), ID, scan.var("start"), string("")):
+                    raise ValueError("review synthetic header kind")
     n, first, offset, item = map(scan.var, ("n", "first", "offset", "item"))
     table = ("field", "self", "nodes")
     children = ("field", "self", "children")
@@ -184,7 +186,7 @@ def host_functions(compiler, data):
     constructors = [(name, call) for name, fn in functions.items() for call in nodes(fn)
                     if call[:2] == ("call", "SyntaxNode")]
     sources = {"append_node": scan.var("kind"), "clone_tree": ("field", "node", "kind"),
-               "lambda_node": scan.var("kind"), "lambda_body": ("field", "node", "kind")}
+               "header_node": scan.var("kind"), "lambda_body": ("field", "node", "kind")}
     kind = syntax.index(("field_decl", "kind", "NodeKind"))
     if (sorted(name for name, _ in constructors) != sorted(sources)
             or any(len(call) != len(syntax) or call[position] != scan.var("NoFact") for _, call in constructors)):
@@ -192,7 +194,7 @@ def host_functions(compiler, data):
     for field in ("restricted", "hidden"):
         visibility = syntax.index(("field_decl", field, "Bool"))
         flags = {"append_node": ("no",), "clone_tree": ("field", "node", field),
-                 "lambda_node": ("no",), "lambda_body": ("no",)}
+                 "header_node": ("no",), "lambda_body": ("no",)}
         if any(call[visibility] != flags[name] for name, call in constructors):
             raise ValueError("review record constructor visibility")
     entry = scan.var("entry")
@@ -216,7 +218,7 @@ def host_functions(compiler, data):
     intervals = {"append_node": (("call", "ChildOffset", scan.var("first")), count),
                  "clone_tree": (("call", "ChildOffset", start), ("sub", ("project", children, "len"), start)),
                  "lambda_body": (("call", "ChildOffset", start), ("field", "node", "count"))}
-    intervals["lambda_node"] = intervals["clone_tree"]
+    intervals["header_node"] = intervals["clone_tree"]
     size = ("project", slot, "count")
     first = ("project", ("project", slot, "first"), "raw")
     child = ("project", ("slot_index", children, ("add", first, i)), "raw")
@@ -386,12 +388,13 @@ def check_comparison(functions, comparison):
 
 
 def expression_cases(functions):
-    # Only non-usize arithmetic can bypass the main emitter match. A
-    # comparison and an index must always reach their own cases.
+    # Arithmetic on non-usize types and explicit binary modes can bypass
+    # the main match. Comparisons and indices must reach their own cases.
     add, sub, binary, minus = [kind_is(KIND, name) for name in ("add", "sub", "binary", "minus")]
     arithmetic = ("either", ("either", ("either", add, sub), binary), minus)
+    explicit = ("both", binary, ("call", "integer_mode", ("call", "spelling", ID, ONE)))
     bypass = ("both", ("call", "arithmetic_op", KIND),
-              ("compare", ("call", "inferred_type", ID), "!=", scan.var("TUsize")))
+              ("either", ("compare", ("call", "inferred_type", ID), "!=", scan.var("TUsize")), explicit))
     binding = ("bind", "k", ("call", "node_kind", ID))
     want = scan.var("want")
     match functions["write_expr"][-1], functions["check_as"][-1]:

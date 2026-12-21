@@ -30,7 +30,7 @@ Two smaller tools would help here. A formatter should leave already formatted co
 | Functional code | Pipes, [scoped lambdas](card.md#scoped-lambdas) and [one-pass reductions](card.md#filter-and-fold-a-vector) | Can [`sum_even`](../examples/pipeline.slop) fuse a filter with a checked fold while preserving borrowing, allocation and the first error? |
 | Read-only views | Records have distinct types. A `match` exposes the payload of one variant. | Can a token and a diagnostic share a read-only `span` interface while keeping their layouts and identities? When can a condition narrow a value's type? |
 | Effects and costs | [Native effects](card.md#effects-and-storage) follow ordinary calls and callbacks. | How should cleanup, suspension and indirect calls contribute to effects? Can the compiler report copies, allocations and remaining runtime checks? |
-| Arithmetic and proofs | Native arithmetic checks for overflow. [Focus](verification.md#what-focus-proves-today) can prove small contracts across modules. | When should the programmer choose a fallible, wrapping or saturating operation? Which checks can a proof remove? |
+| Arithmetic and proofs | [Fallible, wrapping and saturating operations](card.md#choose-an-overflow-policy). [Focus](verification.md#what-focus-proves-today) can prove small contracts across modules. | Can Focus prove contracts for the new operators? Which checks can a proof remove? |
 
 ### Read files without following symlinks
 

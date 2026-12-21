@@ -241,6 +241,18 @@ fn main()->usize = choose(now(),nil,now)
         self.assertEqual(main["effects"], ["clock"])
         self.assertEqual(main["expression"]["callee_effects"], [])
 
+    def test_arithmetic_reports_operand_width_and_result_before_error_mapping(self):
+        path = ROOT / "examples/sum_even.slop"
+        start, end = self.query("sum_even", "--file", path, "--at", "0")["body"]
+        body = path.read_bytes()[start:end]
+        for offset in (body.index(b"+?"), body.index(b"+?") + 1):
+            data = self.query("sum_even", "--file", path, "--at", str(offset))
+            expr = data["instances"][0]["expression"]
+            self.assertEqual((expr["kind"], expr["operator"], expr["operand_type"]), ("binary", "+?", "u32"))
+            self.assertEqual(expr["type"], "Result[u32,std/arithmetic.slop.Overflow]")
+            self.assertEqual(body[slice(*expr["span"])], b"sum +? x")
+            self.assertEqual(data["instances"][0]["result"], "Result[u32,sum_even.slop.At]")
+
     def test_lambda_source_slots_effects_and_capture_types(self):
         path = ROOT / "examples/threshold.slop"
         source = path.read_bytes()

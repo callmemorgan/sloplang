@@ -1,0 +1,31 @@
+use std.arithmetic.{Overflow}
+use std.iter.{try_fold}
+use std.option.{Option}
+use std.result.{map_error}
+
+type At = {row:usize}
+
+fn sum_even(in xs:Vec[u32])->Result[u32,At] !{} =
+  xs |> try_fold(
+    |x| if x%2==0 then Some(x) else None,
+    0,
+    |sum x i| map_error(sum +? x,|e| At(i)))
+
+fn show(in xs:Vec[u32])->Unit = match sum_even(xs) {
+  Ok(n) => print_num(n),
+  Err(at) => {
+    print_bytes("overflow at row ")
+    print_num(at.row)
+  }
+}
+
+fn main()->Unit = {
+  let mut xs=Vec[u32]()
+  xs.push(2)
+  xs.push(3)
+  xs.push(4)
+  show(xs)
+  xs.push(4294967294)
+  xs.push(2)
+  show(xs)
+}

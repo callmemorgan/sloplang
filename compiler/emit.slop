@@ -154,7 +154,7 @@ fn bad_emit(mut self:Compiler,id:usize)->Unit = error_at(id,"cannot emit express
 
 fn write_expr(mut self:Compiler,id:usize)->Unit = {
  let k=node_kind(id)
- if arithmetic_op(k) && inferred_type(id)!=TUsize then {
+ if arithmetic_op(k) && (inferred_type(id)!=TUsize || (k==KBinary && integer_mode(spelling(id,1)))) then {
   if inferred_type(id)==TF64 then render(id,real_expr(id,k)) else emit_integer_op(id)
  }
  else match k {

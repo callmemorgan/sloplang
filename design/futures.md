@@ -140,6 +140,8 @@ For this report, passing the collector explicitly shows a model exactly which fu
 
 **M13 result.** [An inline selector](../examples/threshold.slop) can capture an immutable cutoff. The [comparison](../benchmarks/iteration/README.md#capturing-a-threshold) checks the sum and overflow position against a loop. It also shows how repeating a callback can reverse a token saving.
 
+**M14 result.** [Fallible addition](../examples/sum_even.slop) can return the original row of a failed sum through an explicit error conversion. The [scalar and indexed comparisons](../benchmarks/iteration/README.md#choosing-an-overflow-policy) show how imports and conversion affect the token cost.
+
 ### 6. Persistent values
 
 In [Clojure’s terms](https://clojure.org/about/state), the report has a stable identity, while the old 190 ms result and the new 137 ms result are two distinct values. Ordinary copies are enough to keep both around. [Persistent collections](https://clojure.org/reference/data_structures) could share unchanged parts, and [transients](https://clojure.org/reference/transients) could build a new value under exclusive access. The key design choice is whether every collection supports this or callers opt in through a library.

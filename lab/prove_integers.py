@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prove the arithmetic guards in a hand model of bootstrap/integers.h."""
+"""Prove the arithmetic guards and overflow modes in a hand model of bootstrap/integers.h."""
 
 import json
 import sys
@@ -14,7 +14,7 @@ else:
     from lab.prove_range import OPTIONS, Proof
 
 ROOT = Path(__file__).resolve().parents[1]
-HELPERS = "2ed307df7905dca40c965702d6cb61027a0e84e2e278bc1fe2b7c724e999a949"
+HELPERS = "7a66bd625b8961de58a68abf79b19055924f0e1802de0da3cd4983b59adb2deb"
 
 
 def source_digest():
@@ -121,19 +121,68 @@ def check_unsigned():
     return p.goals
 
 
+def saturation_limits(a, b, lo, hi, signed):
+    if not signed:
+        return hi, 0, hi
+    return (z3.If(b > 0, hi, lo), z3.If(b > 0, lo, hi),
+            z3.If((a < 0) == (b < 0), hi, lo))
+
+
+def signed_bits(bits, mask, hi):
+    # bits is already masked. The negative arm casts mask - bits to int64_t.
+    return z3.If(bits <= hi, bits, -1 - (mask - bits))
+
+
+def check_modes():
+    # Compose these claims with the exact-guard lemmas above. A failed guard
+    # skips the operation even if its mathematical result would not fit C.
+    p = Proof("QF_NIA")
+    a, b, hi, bits = z3.Ints("a b hi bits")
+    lo = -hi - 1
+    for signed, lower in ((True, lo), (False, 0)):
+        limits = saturation_limits(a, b, lower, hi, signed)
+        inputs = z3.And(hi > 0, fits(a, lower, hi), fits(b, lower, hi))
+        for name, value, limit in zip(("add", "sub", "mul"), (a + b, a - b, a * b), limits):
+            clamp = z3.If(value < lower, lower, hi)
+            p.prove(("signed" if signed else "unsigned") + f" {name} saturation on failure",
+                    z3.And(inputs, z3.Not(fits(value, lower, hi))), limit == clamp)
+    mask = 2 * hi + 1
+    domain = z3.And(hi > 0, hi < 2**63, fits(bits, 0, mask))
+    value = signed_bits(bits, mask, hi)
+    p.prove("signed wrap decoding uses only representable intermediates", domain,
+            z3.And(mask < 2**64, z3.Implies(bits > hi, fits(mask - bits, 0, hi)),
+                   fits(value, lo, hi), value == z3.If(bits <= hi, bits, bits - (mask + 1))))
+    return p.goals
+
+
+def check_wrap():
+    # Interpret each operand as its 64-bit C conversion. This covers every
+    # conversion result including sign extensions of negative narrow values.
+    p = Proof("QF_BV")
+    ctx = z3.Context()
+    a, b = z3.BitVecs("a b", 64, ctx=ctx)
+    for width in (8, 16, 32, 64):
+        x, y = z3.Extract(width - 1, 0, a), z3.Extract(width - 1, 0, b)
+        for name, widened, direct in (("add", a + b, x + y), ("sub", a - b, x - y), ("mul", a * b, x * y)):
+            p.prove(f"{width}-bit wrap {name} preserves low bits", z3.BoolVal(True, ctx),
+                    (widened & ((1 << width) - 1)) == z3.ZeroExt(64 - width, direct))
+    return p.goals
+
+
 def verify():
     if source_digest() != HELPERS:
         raise ValueError("review changed integer helpers and their model")
     return {
-        "proved": "integer arithmetic guard model", "runtime_helpers_sha256": HELPERS,
-        "checks": {"signed": check_signed(), "unsigned": check_unsigned()},
-        "solver": {"z3": z3.get_version_string(), "logics": ["QF_NIA"], **OPTIONS},
+        "proved": "integer arithmetic guards and explicit overflow modes", "runtime_helpers_sha256": HELPERS,
+        "checks": {"signed": check_signed(), "unsigned": check_unsigned(),
+                   "modes": check_modes(), "wrap": check_wrap()},
+        "solver": {"z3": z3.get_version_string(), "logics": ["QF_NIA", "QF_BV"], **OPTIONS},
         "requires": "Operands in [-H-1,H] for signed or [0,H] for unsigned, for any integer H >= 1",
-        "ensures": "Guard calculations fit and arithmetic is accepted exactly when defined in range",
+        "ensures": "Guards are exact, saturation selects the correct bound and wrapping keeps the low bits",
         "assumes": ["the hand translation and Z3", "failed checks stop before the operation",
                     "C11 integer promotions preserve inputs and conditional evaluation short-circuits",
                     "for d != 0, n = q*d + r with |r| < |d| and r zero or the same sign as n"],
-        "unproved": ["conversions and formatting", "callers, preprocessing, compilers and machine code"],
+        "unproved": ["conversions, Result layouts, tag construction and formatting", "callers, preprocessing, compilers and machine code"],
     }
 
 

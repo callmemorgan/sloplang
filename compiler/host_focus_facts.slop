@@ -75,6 +75,10 @@ fn focus_expression(in self:Compiler,dst:Buffer,body:Span,id:NodeId)->Unit = {
   buf_append(dst,"],\"type\":")
   json_string(dst,ty)
   if inline_provider(n) { focus_captures(dst,n) }
+  if kind==KBinary && integer_mode(spelling(n,1)) {
+   json_detail(dst,"operator",spelling(n,1))
+   json_detail(dst,"operand_type",focus_value_type(inferred_type(child(n,0))))
+  }
   if is_binding(kind) { json_detail(dst,"name",original(child(n,0))) }
   if kind==KCall {
    let callee=child(n,0)
