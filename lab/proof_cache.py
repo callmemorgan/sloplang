@@ -103,7 +103,7 @@ def profile(compiler, program, solver):
                for name, record in program.layouts.items()]
     return fingerprint(implementation, sys.version, solver_build(), solver, data["proof_ir"],
                        data["usize_bits"], data["import_graph"], program.paths, layouts,
-                       program.results)
+                       program.results, [(name, term(node)) for name, node in program.markers.items()])
 
 
 def private(meta):

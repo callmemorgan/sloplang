@@ -14203,23 +14203,23 @@ static void sl_proof_header(Compiler * v_self, size_t v_d) {
 (void)v_self;
 (void)v_d;
 bool t_14;
-bool t_39;
-size_t t_68;
-bool t_93;
+bool t_44;
+size_t t_73;
+bool t_98;
 {
 (t_14 = (!sl_hidden_fields(v_self, v_d)), sl_need(v_self, t_14, v_d, SL_BYTES("opaque records are outside the proof profile")));
-(t_39 = ((!sl_generic(v_self, v_d)) && (sl_is_kind(v_self, v_d, sl_KFunction()) || sl_is_kind(v_self, v_d, sl_KRecord()))), sl_need(v_self, t_39, v_d, SL_BYTES("proof modules support ordinary functions and records")));
+(t_44 = ((!sl_generic(v_self, v_d)) && ((sl_is_kind(v_self, v_d, sl_KFunction()) || sl_is_kind(v_self, v_d, sl_KRecord())) || sl_overflow_marker(v_self, v_d))), sl_need(v_self, t_44, v_d, SL_BYTES("proof modules support ordinary functions, records and the Overflow marker")));
 if (sl_is_kind(v_self, v_d, sl_KFunction())) {
 {
 size_t v_prefix = (sl_has_effect_row(v_self, v_d) ? ((size_t)4) : ((size_t)3));
 (void)v_prefix;
 {
 size_t v_i = v_prefix;
-size_t stop = (t_68 = sl_arity(v_self, v_d), sub(t_68, ((size_t)1)));
+size_t stop = (t_73 = sl_arity(v_self, v_d), sub(t_73, ((size_t)1)));
 for (; v_i < stop; ++v_i) {
 size_t v_clause = sl_child(v_self, v_d, v_i);
 (void)v_clause;
-(t_93 = (sl_is_kind(v_self, v_clause, sl_KRequires()) || sl_is_kind(v_self, v_clause, sl_KEnsures())), sl_need(v_self, t_93, v_clause, SL_BYTES("only requires and ensures are supported in proofs")));
+(t_98 = (sl_is_kind(v_self, v_clause, sl_KRequires()) || sl_is_kind(v_self, v_clause, sl_KEnsures())), sl_need(v_self, t_98, v_clause, SL_BYTES("only requires and ensures are supported in proofs")));
 }}
 }
 }

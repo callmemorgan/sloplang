@@ -302,6 +302,8 @@ See [unhex](../examples/unhex.slop) and [read_sizes](../examples/read_sizes.slop
 
 Use `./slop focus NAME --file FILE --prove` with [Python and Z3](../GUIDE.md#development-setup). The selected function needs an `ensures` clause. Keep `requires` and `ensures` fixed during a repair. Use `old(place)` for entry values and `out` for a result. The verifier checks unsigned integers, Booleans, plain records and nonrecursive calls across modules. See the [supported operations](verification.md#what-focus-proves-today) and [payment example](../examples/contracts/payment.slop). This command emits no C.
 
+Focus can check the [explicit overflow policies](#choose-an-overflow-policy) on unsigned integers. Multiplication requires a literal right operand. Write the contract in mathematical integers, and use `match out` to specify both outcomes. The [charge example](../examples/contracts/charge.slop) propagates an error with `?` before adding a fee.
+
 ## Scalar lab
 
 The [lab](lab.md) checks **one function per file**. Keep [`mid.slop`](../examples/mid.slop) and [`transfer.slop`](../examples/transfer.slop) separate. The ordinary compiler rejects `requires` and `ensures`.

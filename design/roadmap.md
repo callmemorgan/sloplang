@@ -51,8 +51,8 @@ flowchart LR
 | M13 · Scoped lambdas | [Delivered](#m13-pass-a-scoped-lambda) | Capture a threshold in the report. Check effect bounds, cleanup on early exits and the absence of heap allocations for captures. |
 | M14 · Recoverable arithmetic | [Delivered](#m14-handle-integer-overflow) | Let a checked sum return an error on overflow. Test every integer width and keep error handling visible. |
 | M15 · Filter and fold | [Delivered](#m15-feed-a-filter-directly-to-its-consumer) | Feed a filter directly to a checked fold. Keep a single pass, observable callback order, original error positions and a bounded loan. |
-| M16 · Arithmetic contracts | Next | Prove when an unsigned sum succeeds. Find a concrete counterexample when a contract rules out a possible overflow. Replay the proof after a code change. |
-| M17 · Typed input slices | Candidate | Run the sum over a borrowed range of a vector. Keep the owner live, reject conflicting access and make bounds failures predictable. |
+| M16 · Arithmetic contracts | [Delivered](#m16-prove-what-happens-on-overflow) | Prove when an unsigned sum succeeds. Find a concrete counterexample when a contract rules out a possible overflow. Replay the proof after a code change. |
+| M17 · Typed input slices | Next | Run the sum over a borrowed range of a vector. Keep the owner live, reject conflicting access and make bounds failures predictable. |
 
 ## How we judge progress
 
@@ -92,6 +92,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M13 | [Pass a scoped lambda](#m13-pass-a-scoped-lambda) |
 | M14 | [Handle integer overflow](#m14-handle-integer-overflow) |
 | M15 | [Feed a filter directly to its consumer](#m15-feed-a-filter-directly-to-its-consumer) |
+| M16 | [Prove what happens on overflow](#m16-prove-what-happens-on-overflow) |
+
+### M16. Prove what happens on overflow
+
+[The charge example](../examples/contracts/charge.slop) doubles an unsigned price and adds a fee. Focus checks that the result is exact whenever it fits and that overflow returns an error. The [walkthrough](../tools/focus.md#prove-an-overflow-policy) shows a one-operator edit that gets the answer wrong.
+
+[The tests](../lab/test_integer_contracts.py) check all nine explicit operations on the five unsigned types. They compare a counterexample with native execution and exercise the first error across two `?` expressions. The [proof profile](verification.md#explicit-arithmetic-and-propagation) still requires a literal multiplier and excludes signed arithmetic.
 
 ### M15. Feed a filter directly to its consumer
 

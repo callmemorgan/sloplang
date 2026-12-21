@@ -174,6 +174,26 @@ class ProofCacheTests(unittest.TestCase):
         self.assertEqual(self.paired()["reused"], 0)
         self.assertEqual(self.paired()["cache"], "hit")
 
+    def test_checked_arithmetic_replay_and_cache_rejection_after_an_edit(self):
+        self.name = "pair_cost"
+        self.entry.write_text((EXAMPLES / "charge.slop").read_text())
+        helper = self.root / "checked.slop"
+        source = (EXAMPLES / "checked.slop").read_text()
+        helper.write_text(source)
+        self.assertEqual(self.paired()["checked"], 2)
+        self.assertEqual(self.paired()["reused"], 2)
+        saved = self.artifact().read_bytes()
+        bad = self.paired("--body", "plus(price *| 2,fee)", code="postcondition")
+        self.assertEqual((bad["replay"]["status"], bad["inputs"]["fee"]), ("reproduced", 0))
+        self.assertEqual(self.artifact().read_bytes(), saved)
+        helper.write_text(source.replace("a +? b", "Ok(a +% b)"))
+        bad = self.paired(code="postcondition")
+        self.assertEqual(bad["function"], "plus")
+        self.assertEqual(self.artifact().read_bytes(), saved)
+        helper.write_text(source.replace("a +? b", "b +? a"))
+        meta = self.paired()
+        self.assertEqual([row["name"] for row in meta["functions"] if row["reused"]], ["pair_cost"])
+
     def test_result_payload_types_are_in_the_cache_key(self):
         self.name = "carry"
         source = """fn carry(v:Result[u8,u8])->Bool

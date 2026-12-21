@@ -1,0 +1,9 @@
+use std.arithmetic.{Overflow}
+use checked.{plus}
+
+fn pair_cost(price fee:u32)->Result[u32,Overflow] !{}
+  ensures match out {
+    Ok(n) => n == price*2 + fee,
+    Err(e) => price*2 + fee > u32.max
+  }
+= plus((price *? 2)?,fee)

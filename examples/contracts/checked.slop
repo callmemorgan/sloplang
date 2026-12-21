@@ -1,0 +1,8 @@
+use std.arithmetic.{Overflow}
+
+pub fn plus(a b:u32)->Result[u32,Overflow] !{}
+  ensures match out {
+    Ok(n) => n == a+b,
+    Err(e) => a+b > u32.max
+  }
+= a +? b

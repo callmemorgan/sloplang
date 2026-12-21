@@ -161,6 +161,19 @@ Try the same approach on the original report. This also checks the count and dur
 
 The [proof rules](../design/verification.md#private-record-invariants) explain what the verifier assumes about a private record. Use `--json` to see `invariants` with their files and conditions. A failed construction reports `record_invariant`. A caller that bypasses a required check can fail with `precondition`. Trying to construct `Status` outside the module is a native `private_constructor` error.
 
+### Prove an overflow policy
+
+[The charge example](../examples/contracts/charge.slop) doubles a price and adds a fee. The contract uses mathematical integers. An `Ok` must carry the exact total. An `Err` is allowed only when the total exceeds `u32.max`.
+
+```sh
+./slop focus pair_cost --file examples/contracts/charge.slop --prove
+./slop focus pair_cost --file examples/contracts/charge.slop --prove --body 'plus(price *| 2,fee)'
+```
+
+The first command checks the multiplication and [the addition helper](../examples/contracts/checked.slop). If `price *? 2` overflows, postfix `?` returns the error and skips `plus`.
+
+The second command switches to saturating multiplication. For example, at a price of 2,147,483,648 and a fee of 0, the mathematical total is 4,294,967,296. Saturation drops one unit and the helper returns `Ok(4294967295)`. Focus exits with status 1 and can choose any failing input. When the replay says `reproduced`, the checked helper bodies fail on that same input. [An execution test](../lab/test_integer_contracts.py) separately runs both versions without the logical clauses.
+
 ### Check a payment
 
 The [payment example](../examples/contracts/payment.slop) moves 4 between two balances, starting at 10 and 3. Its [transfer helper](../examples/contracts/accounts.slop) needs enough funds and room for the deposit.

@@ -13,11 +13,11 @@ Run `./slop focus example --file examples/contracts/payment.slop --prove`. The p
 
 | Area | Supported in this experiment |
 | --- | --- |
-| Values | `Bool`, `u8`, `u16`, `u32`, `u64`, native `usize`, plain records, `Result[T,E]` with supported value payloads and `Unit` returns |
-| Code | Local bindings, assignment, blocks, conditionals, short-circuit tests, nonrecursive named calls, disjoint `mut` arguments, unsigned conversions, record constructors, `Ok`, `Err` and exhaustive `Result` matches |
-| Arithmetic | Checked addition and subtraction. Multiplication, division and remainder need a literal right operand. Divisors must be positive. Every intermediate value in the body must fit its inferred type. |
+| Values | `Bool`, `u8`, `u16`, `u32`, `u64`, native `usize`, plain records, the [singleton `Overflow` marker](../std/arithmetic.slop), `Result[T,E]` with supported value payloads and `Unit` returns |
+| Code | Local bindings, assignment, blocks, conditionals, short-circuit tests, nonrecursive named calls, disjoint `mut` arguments, unsigned conversions, record constructors, `Ok`, `Err`, propagation with `?` and exhaustive `Result` matches |
+| Arithmetic | Ordinary arithmetic must fit its inferred type. Unsigned addition, subtraction and multiplication also support explicit overflow policies. Multiplication, division and remainder need a literal right operand. Divisors must be positive. |
 | Contracts | Mathematical integers, comparisons and chains, Boolean operators, implication, conditions, unsigned type limits, `old(place)`, `out`, `match` on a `Result` and `where` on a record with a private constructor. Only parameters are in scope at function entry. Locals never enter the contract. |
-| Limits | Only the `state` effect is allowed. No loops, early returns, `?`, `Unit` payloads, user-defined generics, heap collections, callbacks, external code or calls inside specifications. Unsupported constructs fail even in dead branches. |
+| Limits | Only the `state` effect is allowed. No loops, explicit `return`, `Unit` payloads, user-defined generics, heap collections, callbacks, external code or calls inside specifications. Unsupported constructs fail even in dead branches. |
 
 The selected function needs a postcondition. A function without one proves only safety within this profile. The verifier also checks whether arbitrary well-typed results and writes already satisfy all the postconditions under the entry conditions. If so, the report marks the function `safety_only` with a `vacuous_postcondition` warning. This check cannot tell whether a stronger specification matches what you meant.
 
@@ -28,6 +28,18 @@ If a failure depends on a symbolic call result, Focus [replays that input](../to
 The proof trusts the native parser, name resolver, type, effect and loan checks, tree export, the Python translation and Z3. It leaves C lowering, runtime storage, resource exhaustion and general memory safety outside the guarantee. A revision detects stale edits. It does not authenticate a compiler or a proof.
 
 Run `make check-proofs` with the [development dependencies](../GUIDE.md#development-setup). One [test](../lab/test_focus_proof.py) checks a transfer over two bytes and compares the same bodies compiled without the clauses against an independent calculation for all 65,536 input pairs. A [second check](../lab/check_focus_proofs.py) varies one byte rotation, compares 10,000 functions against exhaustive input tables and checks each reported witness. It starts from proved implementations of the same contracts and checks that only the 500 unchanged bodies get cache hits. These exercises cover specific programs and leave the verifier itself unproved.
+
+## Explicit arithmetic and propagation
+
+Use [the native operators](card.md#choose-an-overflow-policy) in a function body. Keep mathematical arithmetic in contracts. For unsigned operands of the same width, let `v` be the exact mathematical answer and `H` the largest value of that type.
+
+- Fallible arithmetic produces `Ok(v)` exactly when `0 <= v <= H`. Otherwise it produces `Err(Overflow)`. Focus checks the resolved marker type, including its defining module.
+- Wrapping takes the nonnegative remainder of `v` modulo `H+1`. This also covers subtraction below zero.
+- Saturation chooses 0 below the range, `H` above it and `v` within it.
+
+A postfix `?` returns the original error payload, even when the enclosing function has a different success type. The verifier tracks when a path has already returned and keeps the first error along it. A skipped call contributes no preconditions, assumptions or replay steps on that path. Later arithmetic checks and record invariants also apply only on paths that reach them. The type checker still checks the whole expression.
+
+[Try an edit](../tools/focus.md#prove-an-overflow-policy) that changes the result of an overflowing multiplication. [The tests](../lab/test_integer_contracts.py) also exercise two failing operands, skipped calls, record invariants and a combination of all three policies on every byte input. [Separate arithmetic checks](../bootstrap/README.md#runtime-checks) cover a model of the C helpers. The Focus proof itself stops at the checked Slop bodies.
 
 ## Private record invariants
 
@@ -45,7 +57,7 @@ Try the [payment walkthrough](../tools/focus.md#reuse-proofs-after-an-edit). The
 
 - A function's key covers its resolved signature, visibility, effects, contracts, typed body and the interfaces of its direct callees. Node offsets are only used to locate diagnostics. A comment can change the edit revision without changing a proof.
 - A changed body requires a fresh proof of that function. Callers may reuse their results if the helper keeps its guarantees and the rest of their inputs match. Changing a precondition or postcondition also requires new proofs of the direct callers.
-- Changing the import graph, source roots, record layouts, constructor visibility, record invariants, `Result` payload types, target width, compiler, verifier or solver settings invalidates the shared context. On Linux, Focus checks the Z3 version along with the identity of the loaded library. A change to the library's device, inode, size, or timestamps can trigger a fresh proof, even when its contents stay the same. If Focus cannot identify the environment or access a private cache, it runs the proofs from scratch.
+- Changing the import graph, source roots, record layouts, constructor visibility, record invariants, `Result` payload types, marker identities, target width, compiler, verifier or solver settings invalidates the shared context. On Linux, Focus checks the Z3 version along with the identity of the loaded library. A change to the library's device, inode, size, or timestamps can trigger a fresh proof, even when its contents stay the same. If Focus cannot identify the environment or access a private cache, it runs the proofs from scratch.
 
 Focus rechecks that each record invariant has a solution even on a cache hit. It writes one complete cache file only after the entire program passes and the revision still matches. The file holds fingerprints, obligation counts and warnings about vacuous promises. It contains no source or solver expressions. To replay a failed witness, Focus rebuilds any missing helper equations from the current checked bodies. The [tests](../lab/test_proof_cache.py) compare reports and diagnostics with fresh proofs.
 

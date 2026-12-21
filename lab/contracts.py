@@ -1,8 +1,9 @@
 """Modular proofs over the checked trees from native Focus.
 
-Contracts use mathematical integers. Every evaluated machine operation has
-a separate range obligation. A call sees only a previously proved contract,
-the result and parameter types, and the frame enforced by Slop's loan checker.
+Contracts use mathematical integers. Ordinary machine arithmetic carries
+a range obligation. Explicit overflow policies have their own equations.
+A call sees only a previously proved contract, the result and parameter types,
+and the frame enforced by Slop's loan checker.
 """
 
 import operator
@@ -17,6 +18,7 @@ COMPARE = {"<": operator.lt, ">": operator.gt, "<=": operator.le, ">=": operator
            "==": operator.eq, "!=": operator.ne}
 ARITHMETIC = {"+": operator.add, "-": operator.sub, "*": operator.mul,
               "/": operator.truediv, "%": operator.mod}
+EXPLICIT = {op + suffix for op in "+-*" for suffix in "?%|"}
 
 
 class Rejected(Exception):
@@ -111,13 +113,14 @@ class Program:
         self.sources = [item["source"].encode() for item in data["modules"]]
         self.records = {}
         self.layouts = {}
+        self.markers = {}
         self.results = data.get("result_types", {})
         self.functions = {}
         self.bodies = {}
         for item in data["definitions"]:
             node = Node.read(item["node"])
             name = node.args[0].text
-            if name in self.functions or name in self.records:
+            if name in self.functions or name in self.records or name in self.markers:
                 raise ValueError("duplicate resolved name in proof input")
             if node.kind == "record":
                 private = item.get("private_constructor", False)
@@ -131,6 +134,14 @@ class Program:
                     raise ValueError("invalid record fields in proof input")
                 self.records[name] = {f.args[0].text: f.args[1].text for f in fields}
                 self.layouts[name] = Record(item["file"], node, private, rule)
+            elif node.kind == "tags":
+                # Only the reviewed singleton is part of this proof profile.
+                # Its identity includes the declaring module.
+                if (name != f"{item['file']}_Overflow" or len(node.args) != 2
+                        or node.args[1].kind != "variant" or len(node.args[1].args) != 1
+                        or node.args[1].args[0].text != name):
+                    raise ValueError("invalid Overflow marker in proof input")
+                self.markers[name] = node
             elif node.kind == "function":
                 self.functions[name] = Function.read(item["file"], node, item["effects"], item.get("public", False))
             else:
@@ -217,6 +228,11 @@ class Program:
 
 
 @dataclass(frozen=True, slots=True)
+class Marker:
+    symbol: str
+
+
+@dataclass(frozen=True, slots=True)
 class Outcome:
     # The two payloads are logical slots. Only the active one can be bound
     # by a match, shown in a witness or read while replaying a call.
@@ -226,6 +242,8 @@ class Outcome:
 
 
 def values(model, value):
+    if isinstance(value, Marker):
+        return "Overflow"
     if isinstance(value, Outcome):
         if values(model, value.ok):
             return {"Ok": values(model, value.success)}
@@ -248,6 +266,10 @@ def update(scope, path, value):
 
 
 def merge(test, yes, no):
+    if isinstance(yes, Marker):
+        if yes != no:
+            raise ValueError("incompatible markers")
+        return yes
     if isinstance(yes, Outcome):
         return Outcome(z3.If(test, yes.ok, no.ok), merge(test, yes.success, no.success),
                        merge(test, yes.error, no.error))
@@ -293,7 +315,10 @@ class Replay:
     def bind(self, dest, formals, src, actuals):
         for name, formal in formals.items():
             actual = actuals[name]
-            if isinstance(formal, Outcome):
+            if isinstance(formal, Marker):
+                if actual != formal:
+                    raise ValueError("different replay markers")
+            elif isinstance(formal, Outcome):
                 ok = src.eval(actual.ok)
                 if not (z3.is_true(ok) or z3.is_false(ok)):
                     raise ValueError("incomplete result tag")
@@ -367,6 +392,8 @@ class Check:
         self.obligations = 0
         self.calls = []
         self.initial = {}
+        self.live = z3.BoolVal(True)
+        self.failure = None
 
     def reject(self, node, code, message, **extra):
         self.program.reject(self.fn, node, code, message, **extra)
@@ -391,6 +418,8 @@ class Check:
         if self.serial > 4096:
             self.reject(site, "proof_limit", "too many symbolic values")
         name = f"v{self.serial}"
+        if ty in self.program.markers:
+            return Marker(ty)
         if ty == "Bool":
             return z3.Bool(name)
         if ty not in self.program.limits:
@@ -454,6 +483,13 @@ class Check:
         result = self.body(f.body, env, z3.BoolVal(True), f.result != "Unit")
         after = {name: env[name] for name in self.initial}
         changes = {key: env[key] for key, _, mode in f.params if mode == "exclusive"}
+        if self.failure is not None:
+            # Native checking allows writable parameters only for Unit
+            # functions. There is no outstanding write-back on a ? exit.
+            if changes or not isinstance(result, Outcome):
+                self.unsupported(f.body, "propagation with mutable outputs")
+            result = Outcome(z3.And(self.live, result.ok), result.success,
+                             merge(self.live, result.error, self.failure))
         if f.result != "Unit":
             after["out"] = changes["out"] = result
         for clause in f.post:
@@ -520,12 +556,47 @@ class Check:
                 env[key] = merge(value.ok, left[key], right[key])
         return merge(value.ok, a, b) if returns else None
 
+    def active(self, path):
+        # An earlier evaluation, including a sibling operand, may have
+        # returned an error. A path alone describes only enclosing branches.
+        return path if self.failure is None else z3.And(path, self.live)
+
+    def propagate(self, node, value, path):
+        source = self.program.results.get(node.args[0].ty)
+        result = self.program.results.get(self.fn.result)
+        if (not isinstance(value, Outcome) or not source or not result
+                or source[0] != node.ty or source[1] != result[1]):
+            self.unsupported(node, "incompatible Result propagation")
+        # Guards are disjoint by construction. Retain the first payload
+        # from an active failure, including when the two Ok types differ.
+        failed = z3.And(self.active(path), z3.Not(value.ok))
+        self.failure = value.error if self.failure is None else merge(failed, value.error, self.failure)
+        self.live = z3.And(self.live, z3.Not(failed))
+        return value.success
+
+    def explicit_integer(self, node, policy, value):
+        left, _, right = node.args
+        ty = left.ty
+        if ty != right.ty or ty not in self.program.limits:
+            self.unsupported(node, f"explicit arithmetic on {ty}")
+        hi = self.program.limits[ty]
+        if policy == "?":
+            payloads = self.program.results.get(node.ty)
+            if not payloads or payloads[0] != ty or payloads[1] not in self.program.markers:
+                self.unsupported(node, "fallible arithmetic without the matching Overflow marker")
+            return Outcome(z3.And(0 <= value, value <= hi), value, Marker(payloads[1]))
+        if node.ty != ty:
+            self.unsupported(node, "inconsistent arithmetic width")
+        if policy == "%":
+            return value % (hi + 1)
+        return z3.If(value < 0, 0, z3.If(value > hi, hi, value))
+
     def expr(self, node, env, path, old=None):
         # None is contract logic. A Boolean guard (even false) is machine code.
         k, a = node.kind, node.args
         if (path is not None and node.ty and node.ty not in ("Bool", "Unit")
                 and node.ty not in self.program.limits and node.ty not in self.program.records
-                and node.ty not in self.program.results):
+                and node.ty not in self.program.results and node.ty not in self.program.markers):
             self.unsupported(node, f"type {node.ty}")
 
         def evaluate(part, guard=path):
@@ -539,7 +610,11 @@ class Check:
         if k in ("yes", "no"):
             return z3.BoolVal(k == "yes")
         if k == "variable":
+            if path is not None and node.ty in self.program.markers and a[0].text == node.ty:
+                return Marker(node.ty)
             return self.field(env, a[0])
+        if k == "try" and path is not None:
+            return self.propagate(node, evaluate(a[0]), path)
         if k in ("field", "length", "project"):
             if (path is None and k == "field" and a[0].text not in env
                     and a[0].text in self.program.limits and a[1].text == "max"):
@@ -584,6 +659,11 @@ class Check:
             facts = []
             for op, term in zip(a[1::2], a[2::2]):
                 right = evaluate(term)
+                if (isinstance(left, Marker) and isinstance(right, Marker) and left == right
+                        and op.text in ("==", "!=")):
+                    facts.append(z3.BoolVal(op.text == "=="))
+                    left = right
+                    continue
                 if not (z3.is_int(left) and z3.is_int(right) or
                         op.text in ("==", "!=") and z3.is_bool(left) and z3.is_bool(right)):
                     self.reject(op, "contract_type", "expected comparable scalar values")
@@ -594,6 +674,11 @@ class Check:
             op = a[1].text if k == "binary" else "+" if k == "add" else "-"
             if op == "==>" and path is None:
                 return z3.Implies(self.boolean(evaluate(a[0]), a[0]), self.boolean(evaluate(a[2]), a[2]))
+            policy = None
+            if op in EXPLICIT:
+                if path is None:
+                    self.unsupported(node, "machine overflow policies in contracts")
+                op, policy = op[0], op[1]
             left = self.integer(evaluate(a[0]), a[0])
             right = self.integer(evaluate(a[-1]), a[-1])
             if op in ("*", "/", "%") and a[-1].kind != "number":
@@ -603,6 +688,8 @@ class Check:
             if op not in ARITHMETIC:
                 self.unsupported(node, f"operator {op}")
             value = ARITHMETIC[op](left, right)
+            if policy is not None:
+                return self.explicit_integer(node, policy, value)
             if path is not None:
                 self.range_check(node, value, path)
             return value
@@ -612,7 +699,7 @@ class Check:
         if node.ty not in self.program.limits:
             self.unsupported(node, f"arithmetic on {node.ty}")
         fits = z3.And(0 <= value, value <= self.program.limits[node.ty])
-        self.prove(z3.Implies(path, fits), node, "out_of_range", f"operation can leave the {node.ty} range",
+        self.prove(z3.Implies(self.active(path), fits), node, "out_of_range", f"operation can leave the {node.ty} range",
                    outcome={"value": value})
 
     def call(self, node, env, path):
@@ -622,6 +709,8 @@ class Check:
             value = self.integer(self.expr(args[0], env, path), args[0])
             self.range_check(node, value, path)
             return value
+        if symbol in self.program.markers and not args and symbol == node.ty:
+            return Marker(symbol)
         if symbol in self.program.records:
             record = self.program.layouts[symbol]
             if record.private and self.fn.file != record.file:
@@ -630,7 +719,7 @@ class Check:
                      for field, arg in zip(self.program.records[symbol], args, strict=True)}
             rule = record.invariant
             if rule:
-                self.prove(z3.Implies(path, self.predicate(rule, value)), node, "record_invariant",
+                self.prove(z3.Implies(self.active(path), self.predicate(rule, value)), node, "record_invariant",
                            f"construction can violate the invariant of {record.name}",
                            record=record.name, goal=self.program.source(record, rule), outcome=value)
             return value
@@ -652,6 +741,8 @@ class Check:
                 writes[param] = place
             else:
                 actual[param] = self.expr(arg, env, path)
+        # Arguments run first. A ? in any of them can skip this call.
+        path = self.active(path)
         for clause in target.pre:
             self.prove(z3.Implies(path, self.predicate(clause, actual)), node, "precondition",
                        f"call may violate {target.name}'s precondition", args=actual,

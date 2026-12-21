@@ -441,6 +441,14 @@ Run `./slop run examples/history.slop` to compare an original report with two la
 
 Use `make prove-report` for a [worked cleanup proof](design/verification.md#report-storage-and-cleanup). It checks the current compiler's output for the report, including an overflow after a partial collection. See [the tests](lab/test_prove_report.py) for failures that the proof must catch.
 
+### Prove both outcomes of a charge
+
+```sh
+./slop focus pair_cost --file examples/contracts/charge.slop --prove
+```
+
+[The multiplication](examples/contracts/charge.slop) returns a result. If it fails, `?` skips the call to [the addition helper](examples/contracts/checked.slop). Focus verifies that the program returns the exact charge when it fits in `u32` and reports overflow otherwise. [Change one operator](tools/focus.md#prove-an-overflow-policy) to see a counterexample.
+
 ### The scalar lab
 
 Ordinary builds reject proof contracts. Both [Focus proofs](tools/focus.md#prove-an-edit) and the original [scalar lab](design/lab.md) can check [the midpoint example](examples/mid.slop).

@@ -209,7 +209,7 @@ check-cache: ready
 	$(PYTHON) -m tools.check_cache --compiler "$(SLOPC)" --jobs 3
 
 check-proofs: ready
-	SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_focus_preview lab.test_focus_proof lab.test_proof_cache lab.test_invariants
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_focus_preview lab.test_focus_proof lab.test_proof_cache lab.test_invariants lab.test_integer_contracts
 	$(PYTHON) -m lab.check_focus_proofs --compiler "$(SLOPC)" --check-reuse
 
 # The normal native check covers the inventory example without Python.

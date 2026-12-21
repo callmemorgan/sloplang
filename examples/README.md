@@ -174,6 +174,7 @@ After [setting up Python](../GUIDE.md#development-setup), try [Focus proofs](../
 ./slop focus selected --file examples/contracts/report.slop --prove --import 'http.{is_server_error}' --body 'is_server_error(status)'
 ```
 
+- [Pair cost](contracts/charge.slop) doubles a price and adds a fee using [a checked helper](contracts/checked.slop). Run `./slop focus pair_cost --file examples/contracts/charge.slop --prove` to verify both successful charges and overflows. [Try a change to the overflow policy](../tools/focus.md#prove-an-overflow-policy).
 - [Validated status](contracts/validated.slop) uses [a private constructor](contracts/status.slop). Run `./slop focus selected --file examples/contracts/validated.slop --prove` to check the filter for every `u32`, including 600.
 - [Payment](contracts/payment.slop) moves 4 between balances of 10 and 3. The checker follows the call into [accounts](contracts/accounts.slop) and verifies the final balances of 6 and 7.
 - [Report](contracts/report.slop) counts requests and selects durations for status codes 500 through 599. Focus previews an import from [http](contracts/http.slop) and a call to its helper, then checks both consumers.

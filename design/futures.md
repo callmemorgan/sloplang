@@ -116,6 +116,8 @@ Contracts spend tokens up front, yet they can replace whole function bodies when
 
 **Decision test.** Freeze the contract before repair and reject any caller that skips validation. Catch both a bad boundary and a no-op [transfer](../examples/transfer.slop) that preserves the total while moving nothing, and record timeouts and assumptions alongside proofs.
 
+**M16 result.** One unchanged [contract](../examples/contracts/charge.slop) distinguishes an exact charge from a saturated one. Focus finds [a failing input](../tools/focus.md#prove-an-overflow-policy) and replays the checked helper. A separate test runs both bodies on that input.
+
 ### 4. Native systems
 
 Let one owner reuse a bounded input buffer, borrow each record only for the duration of a single step, stop on overflow and release storage on every normal exit. Draw on [Rust borrowing](https://doc.rust-lang.org/book/ch04-02-references-and-borrowing.html), [Hylo’s parameter modes](https://docs.hylo-lang.org/language-tour/functions-and-methods) and [C++ resource management](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#Rr-raii).
