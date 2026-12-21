@@ -61,6 +61,7 @@ fn check_named_path(mut self:Compiler,id:usize)->Unit = {
 fn check_field(mut self:Compiler,id:usize,nested:Bool)->Unit = {
  let base=child(id,0)
  if nested && state_field(base) then check_field(base,false)
+ else if nested && !compiler_mode() && is_kind(base,KSlice) then check_slice(base)
  else if nested && !compiler_mode() && (path_parts(base)>0 || indexed_path(base)) then check_named_path(base)
  else if nested then {
   let t=if is_kind(base,KVariable) then read_type(binding_type(spelling(base,0))) else TUnknown

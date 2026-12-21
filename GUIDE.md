@@ -240,6 +240,15 @@ It prints `4`, `3` and `0` on separate lines. These are the byte offsets of the 
 
 The example reads the vector without copying it. As long as the view is in scope, you can't grow the vector. [Try a write inside the loop](tools/focus.md#find-the-view-blocking-a-write) to see exactly where the borrow starts and ends.
 
+## Borrow part of a vector
+
+```sh
+./slop run examples/pipeline.slop
+./slop focus main --file examples/pipeline.slop --at 121 --json
+```
+
+The [pipeline](examples/pipeline.slop) passes `xs[1..xs.len]` to a helper taking `in xs:[u32]`. The helper reads every element after the first without allocating another vector. [The slice](design/card.md#typed-slices) lives in a smaller block so the caller can append another element afterward.
+
 ## Count items by name
 
 An [ordered map](std/map.slop) pairs each key with one value. In `Map[Bytes,usize]`, the key is an item name and the value is its count. A count of zero means someone counted the item. A missing key means nobody has entered it yet.
@@ -482,4 +491,4 @@ Next, try [checking both sides of a call](tools/focus.md#check-a-payment) or [pi
 - [Build Slop from its own source](bootstrap/README.md#self-hosting) or [verify the C snapshot](bootstrap/snapshot/README.md). The [source count](bootstrap/README.md#measuring-the-compiler-core) separates Slop, compiler-specific C and shared runtime code.
 - [Inspect the tokenizer and parser](bootstrap/README.md#inspect-individual-passes) or [see how the checker handles a change](design/building-slop.md).
 - [Build and test the command-line tools](apps/README.md). [Saved measurements](benchmarks/blood/README.md) compare selected workflows with Blood.
-- Read the [roadmap](design/roadmap.md) and [language design](design/language.md) for proposals, including [borrowed slices and trait bounds](examples/pipeline.slop).
+- Read the [roadmap](design/roadmap.md) and [language design](design/language.md) for proposals, including [a contract for the first element](design/language.md#reading-a-definition).

@@ -37,6 +37,7 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 | [generics](generics.slop) | Read a setting or use a default | `port=8080\n` with arguments `port 80` | `8080` |
 | [inventory](inventory.slop) | Combine duplicate keys in an ordered map | `washers 4\nbolts 2\nbolts 3\n` | `bolts 5`, `washers 4` |
 | [verify_pair](verify_pair.slop) | Check two workspaces in parallel and save both results | [Two copies of overlap](#check-two-workspaces) | `passed`, `passed` |
+| [pipeline](pipeline.slop) | Borrow a window without copying | None | `overflow`, `10`, `3`, `4`, `8`, `0` |
 | [stream](stream.slop) | Sum even values and collect a subset | None | `6`, `3`, `4`, `overflow` |
 | [sum_even](sum_even.slop) | Return the first row that overflows a sum | None | `6`, `overflow at row 3` |
 | [threshold](threshold.slop) | Capture a minimum duration in a callback | None | `8`, `5`, `0` |
@@ -49,6 +50,17 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 | [dispatch](dispatch.slop) | Pass owned buffers to a pair of child processes | None | `sender kept three`, `one`, `two`, `three` |
 
 [`./slop test`](../tools/testing.md) checks the programs listed in [tests.tsv](tests.tsv) using that file's inputs. The [nested vector tests](../bootstrap/test_nested_vectors.py) cover `transpose` and the [launcher tests](../tools/test_cli.py) cover `verify_pair`.
+
+## Borrow a window
+
+```sh
+./slop run examples/pipeline.slop
+./slop focus main --file examples/pipeline.slop --at 121 --json
+```
+
+In [the pipeline](pipeline.slop) the sum over the whole vector overflows. The slice starting at index 1 contains 3, 4 and 6. Its even values sum to 10. The first element is 3, and the smaller range `window[1..2]` contains only 4. When the block ends, the program can append 8. The last two calls read the new element and an empty range.
+
+The [language card](../design/card.md#typed-slices) explains how long the owner stays borrowed. The [design](../design/language.md#reading-a-definition) keeps the proposed contract for `first`.
 
 ## Filter in one pass
 
@@ -196,10 +208,9 @@ To see what a failed proof looks like, [try a repair](../GUIDE.md#try-a-repair).
 
 ## Inspect a language proposal
 
-[`pipeline.slop`](pipeline.slop) sketches filtering and folding a borrowed slice. [A runnable version](stream.slop) uses a vector. [`meter.slop`](meter.slop) sketches a record that must keep its value within bounds. The parser can display both syntax trees. Neither the native compiler nor the scalar lab runs these examples.
+[`meter.slop`](meter.slop) sketches a record that must keep its value within bounds. The parser displays its syntax tree. Neither the native compiler nor the scalar lab runs this proposal.
 
 ```sh
-build/slopc --tree < examples/pipeline.slop
 build/slopc --tree < examples/meter.slop
 ```
 

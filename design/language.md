@@ -15,7 +15,7 @@ This is a **design proposal** with notes on what the current compiler already su
 
 ## Reading a definition
 
-This sketch uses proposed trait bounds and a contract. [`std.vec.first`](../std/vec.slop) is the working alternative for a vector of copyable values.
+The [native version](../examples/pipeline.slop) accepts an empty or nonempty slice. This sketch adds a proposed constraint and a contract. [`std.vec.first`](../std/vec.slop) works on a whole vector or a borrowed range.
 
 ```slop
 fn first[T:Copy](in xs:[T])->Option[T]
@@ -115,7 +115,7 @@ Spacing and indentation are style choices within the layout rules above. Check [
 
 ## Ownership without stored loans
 
-**The remaining sections describe proposals.** For the rules enforced today, see [storage and borrowing](../bootstrap/README.md#storage-and-borrowing). In particular, native code lends owners to functions with `in` or `mut` and uses `move` for explicit transfers. The table below describes a broader design.
+Native code lends owners to functions with `in` or `mut` and uses `move` for explicit transfers. A [typed slice](card.md#typed-slices) borrows a range of copyable elements. The table below describes a broader design. See [storage and borrowing](../bootstrap/README.md#storage-and-borrowing) for the rules enforced today.
 
 Ordinary values have one owner. Moving a value invalidates the source until reinitialized. `Copy` is restricted to plain duplicable values with no destructor or unique state. Only the compiler can establish this property. Larger structural copies must be visible in the cost report. Other duplication requires a named operation with declared effects.
 
@@ -135,7 +135,7 @@ transfer(mut xs[i],mut xs[j],3)         // reject unless disjointness is proved
 
 **Scoped producers.** [The native example](../examples/stream.slop) borrows a vector through one call to [`std.stream`](../std/stream.slop). A filter must be the first argument of `try_fold`, `try_fold_at` or `collect`. The compiler resolves the consumer and passes the vector and predicate as separate arguments. No producer value is stored. Focus can show the stage as `scoped Producer[T]` and identify its consumer. A second filter in the same chain is outside this first version.
 
-The more general [slice example](../examples/pipeline.slop) would use these interfaces.
+The [slice example](../examples/pipeline.slop) uses library functions with ordinary callback parameters. A more general design could expose the following interfaces.
 
 ```slop
 fn filter[T:Copy](in xs:[T],p:Fn(T)->Bool)->scoped Producer[T]

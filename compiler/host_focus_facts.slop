@@ -82,6 +82,15 @@ fn focus_expression(in self:Compiler,dst:Buffer,body:Span,id:NodeId)->Unit = {
   buf_append(dst,"],\"type\":")
   json_string(dst,ty)
   if inline_provider(n) { focus_captures(dst,n) }
+  if kind==KSlice && vector_view(inferred_type(n)) {
+   json_detail(dst,"source",protected_place(view_source(n)))
+   json_detail(dst,"element_type",focus_value_type(element(inferred_type(n))))
+   driver_number(dst,",\"lower\":[",source_start(child(n,1))-body.start.raw)
+   driver_number(dst,",",source_end(child(n,1))-body.start.raw)
+   driver_number(dst,"],\"upper\":[",source_start(child(n,2))-body.start.raw)
+   driver_number(dst,",",source_end(child(n,2))-body.start.raw)
+   buf_append(dst,"]")
+  }
   if kind==KBinary && integer_mode(spelling(n,1)) {
    json_detail(dst,"operator",spelling(n,1))
    json_detail(dst,"operand_type",focus_value_type(inferred_type(child(n,0))))
@@ -110,6 +119,10 @@ fn focus_expression(in self:Compiler,dst:Buffer,body:Span,id:NodeId)->Unit = {
   driver_number(dst,"  [",start)
   driver_number(dst,", ",end)
   buf_append(dst,")")
+  if kind==KSlice && vector_view(inferred_type(n)) {
+   buf_append(dst,"  borrows ")
+   buf_append(dst,protected_place(view_source(n)))
+  }
   if stage {
    buf_append(dst,"  consumed by ")
    buf_append(dst,text(n))

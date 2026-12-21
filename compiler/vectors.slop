@@ -22,11 +22,15 @@ fn resolve_vector(mut self:Compiler,n:usize)->Unit = {
  let plain=value_type(t) && !resource(t) && (!compiler_mode() || (t!=TToken && t!=TMark))
  need(plain || (!compiler_mode() && owner(t)),item,
     if compiler_mode() then "expected a copyable vector element" else "expected a value or an owning vector element")
- // A forward declaration can still have unresolved fields. Remember
- // the first use until measure_layout has checked the complete graph.
+ note_vector_element(t,item)
+ resolve_storage(n)
+}
+
+// A forward declaration can still have unresolved fields. Remember the
+// first use until layout checking has seen the complete dependency graph.
+fn note_vector_element(mut self:Compiler,t:Type,item:usize)->Unit = {
  let d=type_id(t)
  if d!=0 && !record_owner(t) && number_of(child(d,0))==0 { note_number(child(d,0),item) }
- resolve_storage(n)
 }
 
 fn check_vector_new(mut self:Compiler,id:usize)->Unit = {
@@ -134,3 +138,52 @@ fn emit_method(mut self:Compiler,id:usize)->Unit = {
 
 fn emit_vector_read(mut self:Compiler,id:usize)->Unit =
  render(id,"SL_VEC_AT($T, v_$0, ($1))")
+
+// Locals have a name leaf. A projected field or nested range supplies
+// an already structured place. A byte slice always keeps its Bytes origin.
+fn check_slice(mut self:Compiler,id:usize)->Unit = {
+ let base=child(id,0)
+ if is_kind(base,KName) then annotate(base,read_type(binding_type(text(base))))
+ else if is_kind(base,KSlice) then check_slice(base)
+ else check_named_path(base)
+ let t=inferred_type(base)
+ need(t==TBytes || vector(t) || vector_view(t),id,"expected a byte slice or vector")
+ if t!=TBytes { need(!owner(element(t)),id,"a slice needs copyable elements") }
+ check(child(id,1),TUsize)
+ check(child(id,2),TUsize)
+ annotate(id,if t==TBytes then TBytes else TVectorView(type_key(t)))
+}
+
+// A slice parameter accepts an existing loan or a place that owns the
+// vector. Keep the latter's annotation intact for the ownership walk.
+fn check_slice_argument(mut self:Compiler,id:usize,want:Type,name:Bytes,index:usize)->Unit = {
+ let k=node_kind(id)
+ need(k!=KBorrowMut,id,"a read-only slice cannot take mut")
+ if inferred_type(id)==TUnknown {
+  if k==KSlice then check_local(id,k)
+  else if k==KMethod && spelling(id,1)=="view" then check_method(id)
+  else check_named_path(id)
+ }
+ let actual=inferred_type(id)
+ need(vector(actual) || vector_view(actual),id,"expected a vector or a typed view")
+ need(!owner(element(actual)),id,"a slice needs copyable elements")
+ if want!=TUnknown && type_key(actual)!=type_key(want) {
+  report(source_span(NodeId(id)),"argument_type","type mismatch",diagnostic_type(want),diagnostic_type(actual),name,index)
+ }
+}
+
+fn emit_slice(mut self:Compiler,id:usize)->Unit = {
+ let t=inferred_type(id)
+ let named=is_kind(child(id,0),KName)
+ if !vector_view(t) then render(id,if named then "slice(v_$0, $1, $2)" else "slice($0, $1, $2)")
+ else {
+  let whole=vector(inferred_type(child(id,0)))
+  write("slop_vec_slice(")
+  if whole { write("slop_vec_view(") }
+  render(id,if named then "v_$0" else "$0")
+  if whole { write(")") }
+  render(id,", $1, $2, sizeof(")
+  write_type(element(t))
+  write("))")
+ }
+}

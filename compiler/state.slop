@@ -112,13 +112,14 @@ fn check_state_handle(mut self:Compiler,id:usize,callee:Bytes,argument:usize)->U
 fn check_slot(mut self:Compiler,id:usize)->Unit = {
  let field=child(id,0)
  if compiler_mode() then check_table(field,false)
+ else if is_kind(field,KSlice) then check_slice(field)
  else {
   check_named_path(field)
   need(vector(inferred_type(field)) || inferred_type(field)==TByteVec,field,"non-vector fields are read-only")
  }
  check(child(id,1),TUsize)
  if compiler_mode() { check_table_index(field,child(id,1)) }
- annotate(id,if inferred_type(field)==TByteVec then TU8 else element(inferred_type(field)))
+ annotate(id,if inferred_type(field)==TByteVec || inferred_type(field)==TBytes then TU8 else element(inferred_type(field)))
 }
 
 // A nested pop may change the length while the read is in progress.

@@ -336,7 +336,7 @@ fn infix(mut self:Parser,limit:usize)->Unit = {
   finish(m,tag)
  } else {
   atom(m)
-  while (at("?") || at(".") || (at("[") && (last_is("index") || last_is("slot_index")))) &&
+  while (at("?") || at(".") || (at("[") && (last_is("index") || last_is("slot_index") || last_is("slice")))) &&
         !line_break() decreases remaining() {
    if at("[") then slot_index(m)
    else if at(".") then {
@@ -443,8 +443,13 @@ fn atom(mut self:Parser,m:Mark)->Unit = {
 fn slot_index(mut self:Parser,m:Mark)->Unit = {
  advance()
  grouped()
+ let range=at("..")
+ if range then {
+  advance()
+  grouped()
+ } else ()
  expect("]")
- finish(m,"slot_index")
+ finish(m,if range then "slice" else "slot_index")
 }
 
 fn named(mut self:Parser,m:Mark)->Unit = {

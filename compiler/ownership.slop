@@ -47,7 +47,10 @@ fn check_init(mut self:Compiler,value:usize,changing:Bool,want:Type)->Unit = {
  else if generic_call(value) then check_generic(value,want)
  else if is_kind(value,KTry) then check_try(value,want)
  else if is_kind(value,KMethod) && spelling(value,1)=="pop" then check_method(value)
- else if is_kind(value,KMethod) && spelling(value,1)=="view" then {
+ else if !compiler_mode() && is_kind(value,KSlice) then {
+  check_local(value,KSlice)
+  if vector_view(inferred_type(value)) { need(!changing,value,"a view must be immutable") }
+ } else if is_kind(value,KMethod) && spelling(value,1)=="view" then {
   need(!changing,value,"a view must be immutable")
   check_method(value)
  } else if named_call(value,"vec_view") then {
@@ -67,6 +70,10 @@ fn check_init(mut self:Compiler,value:usize,changing:Bool,want:Type)->Unit = {
 // Only a named owner can lend storage. A view can also go directly from
 // vec_view to a non-escaping consumer. Neither kind is a general value.
 fn check_scoped_operand(mut self:Compiler,id:usize,actual want:Type)->Unit = {
+ if want==TBytes && (vector(actual) || vector_view(actual)) && element(actual)==TU8 {
+  report(source_span(NodeId(id)),"byte_loan","a borrowed vector of u8 cannot become immutable Bytes",
+   "Bytes",diagnostic_type(actual),"",0)
+ }
  let borrow=is_kind(id,KVariable) || (!compiler_mode() && owner(actual) && !is_kind(id,KBorrowMut) && (path_parts(id)>0 || indexed_path(id))) ||
   (actual==TByteView && (named_call(id,"vec_view") || (is_kind(id,KMethod) && spelling(id,1)=="view")))
  // Let the normal argument diagnostic name both element types when an
@@ -145,11 +152,17 @@ fn check_transfers(mut self:Compiler,scope slot expr:usize,binding:Bool)->Unit =
  }
 }
 
+// A range starts at a named local. A method view can also come from a
+// record field or an indexed owner. Reborrowing a view cannot extend it.
+fn view_source(in self:Compiler,id:usize)->usize =
+ if is_kind(id,KSlice) && !is_kind(child(id,0),KName) then view_source(child(id,0))
+ else if is_kind(id,KMethod) then child(id,0) else if is_kind(id,KCall) then child(id,1) else id
+
 fn check_lifetime(mut self:Compiler,scope slot:usize)->Unit = {
  let declaration=child(scope,slot)
  let init=initializer(declaration)
  if view_type(inferred_type(declaration)) then {
-  let source=child(init,if is_kind(init,KMethod) then 0 else 1)
+  let source=view_source(init)
   let guard=DuringView(ViewOrigin(NodeId(declaration),NodeId(scope)))
   for i in slot+1..arity(scope) { forbid_access(child(scope,i),source,guard) }
  } else check_transfers(scope,slot,init,true)
@@ -174,6 +187,8 @@ fn check_owners(mut self:Compiler,id:usize)->Unit = {
    if implicit { forbid_access(arg,0,DuringCall) }
    if is_kind(arg,KBorrowMut) then {
     for j in i+1..arity(id) { check_disjoint(arg,child(id,j)) }
+   } else if vector_view(inferred_type(arg)) then {
+    for j in i+1..arity(id) { forbid_access(child(id,j),view_source(arg),DuringCall) }
    } else if constructor && owner(inferred_type(arg)) then check_transfers(id,i,arg,false)
    else if (path_parts(arg)>0 || indexed_path(arg)) && owner(inferred_type(arg)) {
     for j in i+1..arity(id) { forbid_access(child(id,j),arg,DuringCall) }
@@ -181,10 +196,14 @@ fn check_owners(mut self:Compiler,id:usize)->Unit = {
   }
  } else if mutating_method(id) then {
   for i in 2..arity(id) { check_disjoint(child(id,0),child(id,i)) }
+ } else if k==KSlice && vector_view(inferred_type(id)) then {
+  let source=view_source(id)
+  forbid_access(child(id,1),source,DuringCall)
+  forbid_access(child(id,2),source,DuringCall)
  } else if k==KIndex && vector(inferred_type(child(id,0))) then {
   forbid_access(child(id,1),id,DuringCall)
  } else if k==KSlotIndex && !compiler_mode() {
-  forbid_access(child(id,1),child(id,0),DuringCall)
+  forbid_access(child(id,1),view_source(child(id,0)),DuringCall)
  }
  for i in 0..arity(id) {
   let n=child(id,i)

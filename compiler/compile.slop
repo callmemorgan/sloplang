@@ -198,7 +198,9 @@ fn param_type(in self:Compiler,g:usize)->Type = {
  let mode=node_kind(g)
  let t=child_type(g,arity(g)-1)
  if mode==KValues && (value_type(t) || callback_id(t)!=0) then t
- else if mode==KBorrowed && t==TU8 then TBytes
+ // Literal [u8] keeps the immutable byte API, including stdin.
+ else if mode==KBorrowed && t==TU8 && original(child(g,arity(g)-1))=="u8" then TBytes
+ else if mode==KBorrowed && !compiler_mode() then slice_type(t)
  else if !compiler_mode() && (mode==KExclusive || mode==KShared) && owner(t) then t
  else if mode==KExclusive && !compiler_mode() && value_type(t) && !resource(t) then t
  else if !compiler_mode() then TUnknown
@@ -229,11 +231,11 @@ fn inspect(mut self:Compiler,id:usize,header:Bool)->Unit = {
  if wasm_mode() && host_type(result) { unavailable(child(id,2)) }
  need(result==TUnit || value_type(result) || vector(result) || (!compiler_mode() && (owner(result) || owner_result(result))),
   child(id,2),"unsupported result type")
- // Ordinary Bytes parameters and borrowed slices share a runtime layout.
- // Only an explicit borrowed slice opts an entry point into reading stdin.
+ // Only an explicit byte slice opts an entry point into reading stdin.
  if header && !compiler_mode() && spelling(id,0)=="main" && arity(params)>0 {
   let group=child(params,0)
-  need(arity(params)==1 && is_kind(group,KBorrowed) && arity(group)==2,params,"expected main(in src:[u8])")
+  need(arity(params)==1 && is_kind(group,KBorrowed) && arity(group)==2 && param_type(group)==TBytes,
+       params,"expected main(in src:[u8])")
  }
  if header {
   register(child(id,0),result,arity(params)>0 && spelling(child(params,0),0)=="self")
@@ -245,6 +247,7 @@ fn inspect(mut self:Compiler,id:usize,header:Bool)->Unit = {
   let t=param_type(g)
   if wasm_mode() && host_type(t) { unavailable(child(g,arity(g)-1)) }
   need(t!=TUnknown,g,"unsupported parameter type or mode")
+  if header && vector_view(t) { note_vector_element(element(t),child(g,arity(g)-1)) }
   let count=arity(g)-1
   let slot=!compiler_mode() && is_kind(g,KExclusive)
   if slot then need(result==TUnit,g,"a writable parameter requires a Unit result")

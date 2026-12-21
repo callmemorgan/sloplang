@@ -241,6 +241,21 @@ fn main()->usize = choose(now(),nil,now)
         self.assertEqual(main["effects"], ["clock"])
         self.assertEqual(main["expression"]["callee_effects"], [])
 
+    def test_slice_bounds_and_lifetime_are_body_relative(self):
+        path = ROOT / "examples/pipeline.slop"
+        q = ("main", "--file", path)
+        info = self.query(*q, "--at", "0")
+        body = path.read_bytes()[slice(*info["body"])]
+        expr = self.query(*q, "--at", str(body.index(b"..")))["instances"][0]["expression"]
+        self.assertEqual((expr["kind"], expr["type"], expr["source"], expr["element_type"]),
+                         ("slice", "view Vec[u32]", "xs", "u32"))
+        self.assertEqual(body[slice(*expr["lower"])], b"1")
+        self.assertEqual(body[slice(*expr["upper"])], b"xs.len")
+        self.assertEqual(body[slice(*expr["span"])], b"xs[1..xs.len]")
+        issue = self.query(*q, "--replace", "show(window)", "xs.push(2)", status=1)
+        self.assertEqual((issue["code"], issue["owner"], issue["view"]), ("live_view", "xs", "window"))
+        self.assertIn("body", issue)
+
     def test_filter_and_consumer_keep_source_spans_and_callback_effects(self):
         path = ROOT / "examples/stream.slop"
         src = path.read_bytes()

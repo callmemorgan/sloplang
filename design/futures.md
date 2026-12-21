@@ -128,6 +128,8 @@ Hylo’s `set` offers a way to fill an empty output slot without inventing a dum
 
 **Decision test.** Run the sum alone on growing streams, and compare peak memory, allocation count and throughput against equally checked Rust and C++ loops. Reject stale views and conflicting writes, and fail any fast result with different overflow behavior.
 
+**M17 result.** The [pipeline](../examples/pipeline.slop) can read part of a vector without allocating another one. The [overlapping-window comparison](../benchmarks/iteration/README.md#borrowing-overlapping-windows) counts the extra storage requests when the caller asks for copies.
+
 ### 5. Functional pipelines
 
 Write the filter and projection once, then either collect the durations or add them. Combine [F# pipes](https://learn.microsoft.com/en-us/dotnet/fsharp/language-reference/functions/#pipelines), [Haskell constraints](https://www.haskell.org/tutorial/classes.html), [Clojure transducers](https://clojure.org/reference/transducers) and [Koka’s polymorphic effects](https://koka-lang.github.io/koka/doc/book.html#sec-polymorphic-effects). Pipes keep the steps readable, and a reusable transformation lets the caller choose where results go.

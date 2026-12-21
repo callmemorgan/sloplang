@@ -182,6 +182,7 @@ fn check_call(mut self:Compiler,site:CallSite)->Unit = {
   let arg=child_at(site.node,ChildIndex(i+1))
   let t=argument_type(name,i+skip)
   if mutable_arg(decl,i+skip) then check_place(arg.raw,t,name,i+1)
+  else if vector_view(t) then check_slice_argument(arg.raw,t,name,i+1)
   else if !compiler_mode() && integer_output(name) then check_integer_argument(arg.raw,name)
   else if constructor && owner(t) then {
    // An inferred field was already checked as a transfer.
@@ -209,7 +210,8 @@ fn check_local(mut self:Compiler,id:usize,k:NodeKind)->Unit = {
   need(ty!=TUnknown,id,"unknown local")
   let read=read_type(ty)
   annotate(id,if k==KVariable then read else if read==TByteVec && writable(spelling(id,0)) then TByteSlot else ty)
- } else if k==KIndex && (vector(read_type(ty)) || vector_view(ty)) then {
+ } else if !compiler_mode() && k==KSlice then check_slice(id)
+ else if k==KIndex && (vector(read_type(ty)) || vector_view(ty)) then {
   let t=read_type(ty)
   annotate(child(id,0),t)
   check(child(id,1),TUsize)

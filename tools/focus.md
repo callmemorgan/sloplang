@@ -67,6 +67,8 @@ Run `./slop focus sum_even --file examples/sum_even.slop --at 93 --json` to insp
 
 [The stream example](../examples/stream.slop) has two useful query points. Running `./slop focus sum_even --file examples/stream.slop --at 7 --json` reports kind `filter`, type `scoped Producer[u32]` and consumer `try_fold`. This type describes a stage in the expression. You cannot bind it to a local. Change the offset to `35` to see both callbacks and their effects on the consuming call.
 
+In the [slice example](../examples/pipeline.slop), run `./slop focus main --file examples/pipeline.slop --at 121 --json`. The selected range is `xs[1..xs.len]`. The `source` field names the borrowed place. The `element_type` is `u32`. The `lower` and `upper` arrays give the byte spans of both bound expressions within the body.
+
 ## Follow callers across files
 
 Run `./slop focus run_batch --file tools/test.slop --root . --callers --all-files` to see both `tools/test.slop.compile_window` and `tools/test.slop.execute_window`. To follow `std/process.slop.run_batch` all the way to `main`, try the first command below. The second searches Slop's own compiler.

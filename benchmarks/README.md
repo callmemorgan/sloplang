@@ -28,6 +28,8 @@ The [scoped callback comparison](iteration/README.md#capturing-a-threshold) deri
 
 [The stream comparison](iteration/README.md#filtering-without-an-intermediate-vector) times three ways to report an overflow in the same loop. A separate control compares token counts for a filter, a direct call and an option selector.
 
+[Borrowing overlapping windows](iteration/README.md#borrowing-overlapping-windows) compares slices and explicit copies of the same ranges. It checks their sums and vector lifetimes before reporting times.
+
 ## Native Focus
 
 These measurements come from [`08c2c91`](https://github.com/callmemorgan/sloplang/commit/08c2c911437ac7259ee0b9b93616a5ce0f799fbd), when Focus first ran inside Slop.

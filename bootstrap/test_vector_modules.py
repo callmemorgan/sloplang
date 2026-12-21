@@ -52,6 +52,23 @@ fn main()->Unit = {
         self.check(source, b"10\n11\n12\n0\n129\n0\n16\n17\n260\n42\n")
         self.reject(source.replace(b"\n}", b"\n  extend(mut x,x)\n}"), "loan_conflict", b"x")
 
+    def test_change_vector_loans_to_views_and_edit_bounds(self):
+        self.start()
+        original = b"""fn read(in data:Vec[u16])->u16 = data[0]
+fn main()->Unit = {
+ let mut xs=Vec[u16]()
+ xs.push(11)
+ xs.push(42)
+ print_num(read(xs))
+}
+"""
+        view = original.replace(b"Vec[u16]", b"[u16]", 1)
+        section = view.replace(b"read(xs)", b"read(xs[1..2])")
+        for s in (original, view, section, view, original):
+            self.check(s, b"42\n" if s == section else b"11\n")
+        self.reject(section.replace(b"in data:[u16]", b"in data:[u32]").replace(
+            b"->u16", b"->u32"), "argument_type", b"xs[1..2]")
+
     def test_unchanged_constructors_after_an_earlier_body_adds_a_type(self):
         (self.root / "model.slop").write_text("""pub type Id = {n:usize}
 pub type Box[T] = {item:T}

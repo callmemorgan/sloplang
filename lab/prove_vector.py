@@ -14,7 +14,7 @@ else:
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HELPERS = "9e9b0648534d1e0be57d7b45589c3082f6af873df9903b15eb273e822bcb3660"
+HELPERS = "13337320a2ead6bfb6dbbb82b9772f205b8f3928c351ad264617a3612d38ec6a"
 
 
 def source_digest():
@@ -51,6 +51,13 @@ def byte_arithmetic():
             z3.And(width > 0, i >= 0, i < cap, cap * width <= maximum),
             z3.And(i * width >= 0, i * width + width <= cap * width,
                    i * width + width <= maximum))
+    lo, hi = z3.Ints("lo hi")
+    span = z3.And(width > 0, 0 <= lo, lo < hi, hi <= cap, cap * width <= maximum)
+    offset = lo * width
+    size = (hi - lo) * width
+    p.prove("nonempty slice offset and byte span fit the allocation", span,
+            z3.And(0 <= offset, 0 < size, offset + size == hi * width,
+                   offset + size <= cap * width, offset + size <= maximum))
     return p.goals
 
 
@@ -62,6 +69,14 @@ def growth(cap, need, slots):
 
 def valid_index(i, length):
     return i < length
+
+
+def valid_slice(lo, hi, length):
+    return z3.And(lo <= hi, hi <= length)
+
+
+def slice_length(lo, hi):
+    return hi - lo
 
 
 def can_pop(length):
@@ -106,6 +121,24 @@ def check_width(bits):
     p.prove("pop reads the last live element",
             z3.And(valid, can_pop(length)),
             z3.And(0 <= last(length), last(length) < cap, last(length) + 1 == length))
+    lo, hi, j, k = z3.Ints("lo hi j k")
+    bounds = z3.And(valid, 0 <= lo, lo <= maximum, 0 <= hi, hi <= maximum)
+    accepted = valid_slice(lo, hi, length)
+    count = slice_length(lo, hi)
+    p.prove("slice rejects a reversed or past-end range",
+            z3.And(bounds, z3.Or(lo > hi, hi > length)), z3.Not(accepted))
+    p.prove("slice admits the full range and every subrange",
+            z3.And(bounds, lo <= hi, hi <= length),
+            z3.And(accepted, 0 <= count, count <= length, lo + count == hi))
+    p.prove("empty slice has no valid index",
+            z3.And(bounds, accepted, lo == hi, i >= 0), z3.Not(valid_index(i, count)))
+    p.prove("slice index selects a live original slot",
+            z3.And(bounds, accepted, 0 <= i, valid_index(i, count)),
+            z3.And(lo <= lo+i, lo+i < hi, lo+i < length, lo+i < cap))
+    p.prove("nested slice lies in the original interval",
+            z3.And(bounds, accepted, 0 <= j, 0 <= k, valid_slice(j, k, count)),
+            z3.And(lo <= lo+j, lo+j <= lo+k, lo+k <= hi, lo+k <= maximum,
+                   valid_slice(lo+j, lo+k, length), slice_length(lo+j, lo+k) == k-j))
     # For a nonempty prefix, reset retires exactly the next live slot.
     # This models the slot arithmetic, not the behavior of the destructor.
     rest = after_drop(length)

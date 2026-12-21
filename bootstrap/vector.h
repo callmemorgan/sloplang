@@ -43,6 +43,14 @@ static inline SlopView slop_vec_view(SlopVec owner) {
     return (SlopView){owner.data, owner.len};
 }
 
+// A nonempty subrange stays within the existing allocation. An empty
+// range can start at the end of a vector whose data pointer is null.
+static inline SlopView slop_vec_slice(SlopView view, size_t lo, size_t hi, size_t width) {
+    require(lo <= hi && hi <= view.len, "vector slice out of range");
+    if (lo == hi) return (SlopView){0};
+    return (SlopView){(const unsigned char *)view.data + lo * width, hi - lo};
+}
+
 static inline void slop_drop_vector_item(void *data, size_t i) {
     slop_vec_drop(&((SlopVec *)data)[i]);
 }

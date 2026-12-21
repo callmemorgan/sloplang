@@ -1,7 +1,33 @@
+use std.arithmetic.{Overflow}
+use std.stream.{try_fold}
+use std.option.{Option,unwrap_or}
+
 fn sum_even(in xs:[u32])->Result[u32,Overflow]
 = xs |> filter(|x| x%2 == 0)
      |> try_fold(0,|acc x| acc +? x)
 
-fn first[T:Copy](in xs:[T])->Option[T]
-  ensures out == (if xs.len == 0 then None else Some(xs[0]))
+fn first[T](in xs:[T])->Option[T]
 = if xs.len == 0 then None else Some(xs[0])
+
+fn show(in xs:[u32])->Unit = match sum_even(xs) {
+  Ok(n) => print_num(n),
+  Err(e) => print_line("overflow")
+}
+
+fn main()->Unit = {
+  let mut xs=Vec[u32]()
+  xs.push(4294967294)
+  xs.push(3)
+  xs.push(4)
+  xs.push(6)
+  show(xs)
+  {
+    let window=xs[1..xs.len]
+    show(window)
+    print_num(unwrap_or(first(window),0))
+    show(window[1..2])
+  }
+  xs.push(8)
+  show(xs[4..5])
+  show(xs[5..5])
+}

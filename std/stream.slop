@@ -1,41 +1,32 @@
 // The filter stage supplies the input and predicate to the same call.
-// Keep the view local to the consumer so it ends even on an early Err.
+// Borrow only the supplied range, including on paths that return early.
 pub type Predicate[T] = fn(T)->Bool !{io,alloc,state}
 pub type Step[A,T,E] = fn(A,T)->Result[A,E] !{io,alloc,state}
 pub type IndexedStep[A,T,E] = fn(A,T,usize)->Result[A,E] !{io,alloc,state}
 
-pub fn try_fold[T,A,E](in xs:Vec[T],keep:Predicate[T],seed:A,step:Step[A,T,E])->Result[A,E] = {
+pub fn try_fold[T,A,E](in xs:[T],keep:Predicate[T],seed:A,step:Step[A,T,E])->Result[A,E] = {
   let mut total=seed
-  {
-    let items=xs.view()
-    for i in 0..items.len {
-      let x=items[i]
-      if keep(x) { total=step(total,x)? }
-    }
+  for i in 0..xs.len {
+    let x=xs[i]
+    if keep(x) { total=step(total,x)? }
   }
   Ok(total)
 }
 
-pub fn try_fold_at[T,A,E](in xs:Vec[T],keep:Predicate[T],seed:A,step:IndexedStep[A,T,E])->Result[A,E] = {
+pub fn try_fold_at[T,A,E](in xs:[T],keep:Predicate[T],seed:A,step:IndexedStep[A,T,E])->Result[A,E] = {
   let mut total=seed
-  {
-    let items=xs.view()
-    for i in 0..items.len {
-      let x=items[i]
-      if keep(x) { total=step(total,x,i)? }
-    }
+  for i in 0..xs.len {
+    let x=xs[i]
+    if keep(x) { total=step(total,x,i)? }
   }
   Ok(total)
 }
 
-pub fn collect[T](in xs:Vec[T],keep:Predicate[T])->Vec[T] = {
+pub fn collect[T](in xs:[T],keep:Predicate[T])->Vec[T] = {
   let mut values=Vec[T]()
-  {
-    let items=xs.view()
-    for i in 0..items.len {
-      let x=items[i]
-      if keep(x) { values.push(x) }
-    }
+  for i in 0..xs.len {
+    let x=xs[i]
+    if keep(x) { values.push(x) }
   }
   move(values)
 }

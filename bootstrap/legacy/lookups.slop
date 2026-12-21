@@ -60,6 +60,7 @@ fn resolve_storage(mut self:Compiler,n:usize)->Unit = {
  rename_node(n,raw[2..raw.len])
 }
 
+fn slice_type(in self:Compiler,t:Type)->Type = TUnknown
 fn vector_element(key:Bytes)->Type = parse_type(key[4..key.len])
 fn declare_function(mut self:Compiler,name:Bytes,t:Type,receiver:Bool)->Unit =
  declare(name,type_key(t),receiver)

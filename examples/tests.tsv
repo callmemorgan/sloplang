@@ -21,3 +21,4 @@ worker_filter	examples/worker_filter.slop		3\n5\n137\n145\n		0
 threshold	examples/threshold.slop		8\n5\n0\n		0
 sum_even	examples/sum_even.slop		6\noverflow at row 3\n		0
 stream	examples/stream.slop		6\n3\n4\noverflow\n		0
+pipeline	examples/pipeline.slop		overflow\n10\n3\n4\n8\n0\n		0

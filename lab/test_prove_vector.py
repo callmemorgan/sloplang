@@ -26,12 +26,16 @@ class VectorProof(unittest.TestCase):
             self.assertEqual(result["ptrdiff_max"], 2**(bits-1) - 1)
             self.assertIn("growth arithmetic fits usize", result["goals"])
             self.assertIn("pop reads the last live element", result["goals"])
+            self.assertIn("nested slice lies in the original interval", result["goals"])
 
     def test_broken_helpers_have_counterexamples(self):
         for name, change, reason in (
             ("growth", lambda cap, need, slots: cap, "growth arithmetic"),
             ("valid_index", lambda i, n: i <= n, "live slot"),
             ("can_pop", lambda n: n >= 0, "zero length"),
+            ("valid_slice", lambda lo, hi, n: hi <= n, "slice rejects"),
+            ("valid_slice", lambda lo, hi, n: lo <= hi, "slice rejects"),
+            ("slice_length", lambda lo, hi: hi - lo + 1, "slice admits"),
             ("last", lambda n: n, "last live element"),
             ("after_drop", lambda n: n, "reset step"),
             ("after_drop", lambda n: n - 2, "reset step"),
@@ -48,6 +52,9 @@ class VectorProof(unittest.TestCase):
             ("vector.h", b"index < len", b"index <= len"),
             ("vector.h", b"owner->len * width", b"end * width"),
             ("vector.h", b"--owner->len", b"owner->len--"),
+            ("vector.h", b"lo * width", b"hi * width"),
+            ("vector.h", b"lo <= hi", b"lo >= hi"),
+            ("vector.h", b"lo == hi", b"lo > hi"),
             ("runtime.h", b"SIZE_MAX - b", b"SIZE_MAX"),
             ("collections.h", b"PTRDIFF_MAX / width / 2", b"PTRDIFF_MAX / width"),
         ):

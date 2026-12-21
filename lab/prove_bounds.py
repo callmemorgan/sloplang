@@ -567,13 +567,19 @@ def check_loans(functions):
     g, mode, t = map(scan.var, ("g", "mode", "t"))
     reference = ("call", "child_type", g, ("sub", ("call", "arity", g), ONE))
     plain = ("either", ("call", "value_type", t), ("compare", ("call", "callback_id", t), "!=", ZERO))
+    byte_name = equals(("call", "original", ("call", "child", g, reference[-1])), "u8")
+    legacy = ("both", ("both", kind_is(mode, "borrowed"), type_is(t, "TU8")), byte_name)
+    slice_mode = ("both", kind_is(mode, "borrowed"), ("negate", ("call", "compiler_mode")))
+    slice_input = ("both", ("call", "value_type", t), ("negate", ("call", "resource", t)))
+    view = ("call", "TVectorView", ("call", "join_bytes", string("0V"), ("call", "type_key", t)))
     match functions["param_type"][-1]:
         case ("block", ("bind", "mode", kind), ("bind", "t", ty),
-              ("branch", value, result, ("branch", borrowed, byte_slice, _))) if (
+              ("branch", value, result, ("branch", borrowed, byte_slice, ("branch", typed, form, _)))) if (
                 kind == ("call", "node_kind", g) and ty == reference
                 and value == ("both", kind_is(mode, "values"), plain) and result == t
-                and borrowed == ("both", kind_is(mode, "borrowed"), type_is(t, "TU8"))
-                and byte_slice == scan.var("TBytes")):
+                and borrowed == legacy and byte_slice == scan.var("TBytes")
+                and typed == slice_mode and form == ("call", "slice_type", t)
+                and functions["slice_type"][-1] == ("branch", slice_input, view, scan.var("TUnknown"))):
             pass
         case _:
             raise ValueError("review parameter type conversion")
@@ -701,10 +707,12 @@ def check_guard_lowering(functions, checked, emitted):
             pass
         case _:
             raise ValueError("review eager evaluation of guarded operands")
-    # A nested vector update can save its indexed receiver once. Neither
-    # that rule nor the special slot operand may select a conditional arm.
-    parent_test = ("both", ("both", ("both", kind_is(KIND, "slot_index"), ("compare", i, "==", ZERO)),
-                            ("negate", ("call", "compiler_mode"))), ("call", "indexed_path", NAME))
+    # Save a nested slice or an indexed receiver exactly where it is
+    # evaluated. This rule must never select a conditional arm.
+    container = ("either", kind_is(KIND, "slot_index"), kind_is(KIND, "slice"))
+    receiver = ("either", ("call", "indexed_path", NAME), kind_is(scan.var("t"), "slice"))
+    parent_test = ("both", ("both", ("both", container, ("compare", i, "==", ZERO)),
+                            ("negate", ("call", "compiler_mode"))), receiver)
     if (functions["slot_method"][-1] !=
             ("both", ("both", ("negate", ("call", "compiler_mode")), ("call", "mutating_method", ID)),
              ("call", "indexed_path", NAME)) or functions["mutating_method"][-1] !=
@@ -713,10 +721,11 @@ def check_guard_lowering(functions, checked, emitted):
     match functions["needs_temp"][-1]:
         case ("block", ("bind", "k", tag), ("bind", "left", ("both", _, left)),
               ("bind", "arg", ("both", _, arg)), ("bind", "bound", ("both", ("both", _, bound), _)),
-              ("bind", "t", _), ("bind", "parent", parent), result):
+              ("bind", "t", child_kind), ("bind", "parent", parent), result):
             while result[0] == "both":
                 result = result[1]
             if (tag == ("call", "node_kind", ID) and parent == parent_test and
+                    child_kind == ("call", "node_kind", ("call", "child", ID, i)) and
                     result == ("either", ("either", ("either", scan.var("left"), scan.var("arg")),
                                           scan.var("bound")), scan.var("parent")) and
                     left == ("either", ("either", ("either", kind_is(KIND, "add"), kind_is(KIND, "sub")),

@@ -161,3 +161,34 @@ These are medians over 12 trials at `-O3`, pinned to logical CPU 4 on the same h
 In a separate check on this machine, the staged and direct versions produced identical executable `.text` sections within each compiler at `-O3`. This observation concerns the small runnable example. Different workloads and targets can generate different code.
 
 **Editing.** Four cold requests each returned one unchanged body in `stream.slop`. Whole-file context and replies used 991 tokens on `o200k_base` and 986 on `cl100k_base`. Focus and replies used 616 and 611 respectively. Prompts, metadata, commands and retries are excluded.
+
+## Borrowing overlapping windows
+
+```sh
+.venv/bin/python -m benchmarks.slices --trials 12
+CC=clang .venv/bin/python -m benchmarks.slices --trials 12
+```
+
+The [runner](../slices.py) fills a vector with the integers 0 through 65,535. It sums 512 windows of 32,768 elements each, moving the lower bound forward by 64 on every step. One program passes each range directly to the read-only helper. The other explicitly calls [`copy`](../../std/vec.slop) first. Both return 549,210,554,368.
+
+A separate build with `SLOP_VEC_TRACE` checks the vector lifetimes. The borrowing version allocates and frees the input vector once. The copying version also creates and releases 512 temporary vectors. These counts exclude capacity increases and allocations outside the vector helpers. They count owners over the run. They do not measure peak memory.
+
+| Build | Borrow, ms | Copy, ms |
+| --- | ---: | ---: |
+| GCC 16.2.1 | 4.495 | 7.815 |
+| Clang 23.1.7 | 4.498 | 8.099 |
+
+Each entry is a median over 12 trials after one warmup, compiled at `-O3` and pinned to logical CPU 4 on the same host. The programs alternate order. These end-to-end times include startup, filling the input, computing the sum and printing it. Tracing is off. Overlapping windows favor reuse. If the result must outlive its source, a copy can be appropriate.
+
+### Three token measures at M17
+
+```sh
+.venv/bin/python -m benchmarks.tokens --against 9dc27bd
+.venv/bin/python -m benchmarks.edits --files examples/pipeline.slop --root . --check
+```
+
+**Whole source.** From M16 to M17 the compiler grew from 110,584 to 112,095 tokens on `o200k_base`. Handwritten C support grew from 70,425 to 70,539 tokens. These counts exclude the generated C snapshot.
+
+**Language comparison.** The window runner also compiles and executes [the stream example](../../examples/stream.slop) twice. Changing only its three read-only parameters from `in xs:Vec[u32]` to `in xs:[u32]` takes the full program from 213 to 210 tokens on `o200k_base` and from 212 to 209 on `cl100k_base`.
+
+**Editing.** Four independent requests returning unchanged bodies in [the pipeline](../../examples/pipeline.slop) cost 1,123 tokens with whole-file context on both encodings. With Focus the counts were 677 on `o200k_base` and 678 on `cl100k_base`. These counts exclude prompts, metadata, commands and retries.

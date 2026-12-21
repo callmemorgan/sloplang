@@ -226,6 +226,16 @@ process.exitCode = wasi.start(instance)
         self.build_source(EXITS)
         self.check_stream(b"", b"0\n1\n2\n6\n0\n0\n")
 
+    def test_slices_keep_element_width_call_order_and_byte_separation(self):
+        from bootstrap.test_slices import BYTES, FIELDS, HELPERS, INDEXED
+
+        self.build(ROOT / "examples/pipeline.slop", ROOT)
+        self.check_stream(b"", b"overflow\n10\n3\n4\n8\n0\n")
+        for source, expected in ((BYTES, b"65\n66\nASCII\n"), (FIELDS, b"42\n2\n0212042\n53\nll\n108\n"),
+                                 (HELPERS, b"4294967297\n4294967300\n12\n13\n"), (INDEXED, b"11\n3\n3\n2\n5\n")):
+            self.build_source(source)
+            self.check_stream(b"", expected)
+
     def test_scoped_stream_order_collection_and_early_errors(self):
         from bootstrap.test_streams import EARLY, TRACE
 

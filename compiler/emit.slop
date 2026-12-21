@@ -41,7 +41,8 @@ fn needs_temp(in self:Compiler,id i:usize)->Bool = {
  let arg=i+1<arity(id) && ((i>0 && (k==KCall || k==KSlice)) || (i>1 && k==KMethod))
  let bound=i==1 && k==KRangeLoop && needs_steps(child(id,2))
  let t=node_kind(child(id,i))
- let parent=k==KSlotIndex && i==0 && !compiler_mode() && indexed_path(child(id,0))
+ let parent=(k==KSlotIndex || k==KSlice) && i==0 && !compiler_mode() &&
+   (indexed_path(child(id,0)) || t==KSlice)
  (left || arg || bound || parent) && t!=KVariable && t!=KBorrowMut &&
   (t!=KLength || owner(inferred_type(child(child(id,i),0)))) &&
   t!=KNumber && t!=KReal && t!=KString && t!=KYes && t!=KNo
@@ -171,7 +172,7 @@ fn write_expr(mut self:Compiler,id:usize)->Unit = {
    else render(id,"v_$0"),
   KIndex => if vector(inferred_type(child(id,0))) || vector_view(inferred_type(child(id,0))) then emit_vector_read(id)
    else render(id,if number_of(child(id,0))==1 then "SL_AT_PROVEN(v_$0, $1)" else "at(v_$0, $1)"),
-  KSlice => render(id,"slice(v_$0, $1, $2)"),
+  KSlice => emit_slice(id),
   KLength | KField => render(id,field_format(id,false)),
   KProject => render(id,field_format(id,true)),
   KSlotIndex => render(id,"SL_VEC_AT($T, $0, ($1))"),
@@ -214,7 +215,11 @@ fn sequence(mut self:Compiler,id first stop:usize)->Unit = {
  for i in first..stop {
   if call then {
    if i>first || receiver { write(", ") }
+   let borrow=!compiler_mode() && vector(inferred_type(child(id,i))) &&
+     vector_view(argument_type(spelling(id,0),if receiver then i else i-1))
+   if borrow { write("slop_vec_view(") }
    operand(id,i)
+   if borrow { write(")") }
   } else {
    let n=child(id,i)
    write_stmt(n)

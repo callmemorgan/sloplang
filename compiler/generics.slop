@@ -113,7 +113,7 @@ fn validate_template(mut self:Compiler,d:usize)->Unit = {
     need(!resource(type_at(ref)),ref,"unsupported writable parameter type")
     need(spelling(d,3)=="Unit",g,"a writable parameter requires a Unit result")
     if arity(d)==6 { need(has_effect(number_of(child(d,4)),32),g,"missing effect state") }
-   } else need(mode==KValues || (mode==KBorrowed && text(ref)=="u8") ||
+   } else need(mode==KValues || (mode==KBorrowed && (text(ref)=="u8" || (!compiler_mode() && !resource(type_at(ref))))) ||
       (mode==KShared && !compiler_mode() && (owner_pattern(d,ref) ||
         formal(d,text(ref))!=0 || (is_kind(ref,KTypeApply) && template_type(spelling(ref,0))!=0))),g,"unsupported parameter type or mode")
    for j in 0..arity(g)-1 { bind(child(g,j),TNamed("_"),false,i==0 && j==0) }

@@ -284,6 +284,20 @@ pub fn value(n:usize)->usize = if same(Key(n),Key(0)) then 0 else first(n-1)
         api.write_bytes(direct)
         self.assertEqual(self.paired()["reused"], 0)
 
+    def test_view_and_owner_parameters_have_different_cache_keys(self):
+        source = b"""fn read(in xs:Vec[u32])->u32 = xs[0]
+fn main()->Unit = {
+ let mut xs=Vec[u32]()
+ xs.push(4)
+ print_num(read(xs))
+}
+"""
+        view = source.replace(b"Vec[u32]", b"[u32]", 1)
+        for code in (source, view, view.replace(b"read(xs)", b"read(xs[0..1])"), source):
+            self.assertNotEqual(self.paired(source=code)["cache"], "hit")
+            self.assertEqual(self.paired(source=code)["cache"], "hit")
+        self.paired(source=source.replace(b"read(xs)", b"read(xs[0..1])"), status=1)
+
     def test_filter_and_direct_consumers_reuse_only_matching_bodies(self):
         from bootstrap.test_streams import STREAM
 

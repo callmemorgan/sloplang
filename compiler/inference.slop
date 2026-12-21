@@ -260,11 +260,24 @@ fn owner_argument(in self:Compiler,d pattern:usize)->Bool = {
  shared
 }
 
+fn slice_pattern(in self:Compiler,d pattern:usize)->Bool = {
+ let params=child(d,2)
+ let mut borrowed=false
+ for i in 0..arity(params) {
+  let g=child(params,i)
+  if is_kind(g,KBorrowed) && child(g,arity(g)-1)==pattern { borrowed=true }
+ }
+ borrowed
+}
+
 fn infer_argument(mut self:Compiler,site pattern arg pass:usize)->Unit = {
  if !is_kind(arg,KLambda) && inferred_type(arg)==TUnknown && unbound(site,pattern) && priority(arg)==pass {
   let target=if is_kind(pattern,KTypeApply) then template_type(spelling(pattern,0)) else 0
   if target!=0 && is_kind(target,KCallback) then infer_provider(site,pattern,arg,target)
-  else {
+  else if !compiler_mode() && is_kind(template_of(site),KFunction) && slice_pattern(template_of(site),pattern) then {
+   check_slice_argument(arg,TUnknown,"",0)
+   infer_pattern(site,pattern,element(inferred_type(arg)),arg)
+  } else {
    let d=template_of(site)
    let storage=owner_pattern(d,pattern)
    if storage && is_kind(d,KRecord) then take_owner(arg,TUnknown)
@@ -290,7 +303,9 @@ fn infer_function(mut self:Compiler,site d:usize,want:Type)->Unit = {
  if want!=TUnknown { infer_pattern(site,child(d,3),want,site) }
  if skip && binding_type("self")!=TUnknown {
   let g=child(params,0)
-  infer_pattern(site,child(g,arity(g)-1),read_type(binding_type("self")),site)
+  let receiver=read_type(binding_type("self"))
+  let t=if is_kind(g,KBorrowed) && vector_view(receiver) then element(receiver) else receiver
+  infer_pattern(site,child(g,arity(g)-1),t,site)
  }
  for pass in 0..(if compiler_mode() then 4 else 5) {
   let mut index=if skip then 0 else 1

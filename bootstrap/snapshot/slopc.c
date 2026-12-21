@@ -1103,6 +1103,7 @@ static Words sl_recursive_functions(const Compiler * v_self, size_t v_file);
 static void sl_recursion_wrapper(Compiler * v_self, size_t v_id);
 static void sl_forward_args(Compiler * v_self, size_t v_params, bool v_declare_types);
 static void sl_emit_guards(Compiler * v_self, size_t v_file);
+static ty_Type sl_slice_type(const Compiler * v_self, ty_Type v_t);
 static bool sl_stream_consumer(const Compiler * v_self, size_t v_id, size_t v_params);
 static void sl_fuse_filter(Compiler * v_self, size_t v_id);
 static void sl_resolve_filter(Compiler * v_self, size_t v_id, size_t v_params);
@@ -1191,6 +1192,7 @@ static void sl_share_fields(Compiler * v_self, size_t v_first, size_t v_peer, si
 static void sl_share_arguments(Compiler * v_self, size_t v_site, size_t v_pattern, size_t v_first);
 static void sl_infer_provider(Compiler * v_self, size_t v_site, size_t v_pattern, size_t v_arg, size_t v_target);
 static bool sl_owner_argument(const Compiler * v_self, size_t v_d, size_t v_pattern);
+static bool sl_slice_pattern(const Compiler * v_self, size_t v_d, size_t v_pattern);
 static void sl_infer_argument(Compiler * v_self, size_t v_site, size_t v_pattern, size_t v_arg, size_t v_pass);
 static void sl_infer_function(Compiler * v_self, size_t v_site, size_t v_d, ty_Type v_want);
 static void sl_infer_data(Compiler * v_self, size_t v_site, size_t v_d, size_t v_variant, ty_Type v_want);
@@ -1245,6 +1247,7 @@ static bool sl_guard_reads(ty_AccessGuard v_guard);
 static void sl_forbid_access(Compiler * v_self, size_t v_id, size_t v_loan, ty_AccessGuard v_guard);
 static bool sl_binds_name(const Compiler * v_self, size_t v_id, Bytes v_name);
 static void sl_check_transfers(Compiler * v_self, size_t v_scope, size_t v_slot, size_t v_expr, bool v_binding);
+static size_t sl_view_source(const Compiler * v_self, size_t v_id);
 static void sl_check_lifetime(Compiler * v_self, size_t v_scope, size_t v_slot);
 static bool sl_borrowed_receiver(const Compiler * v_self, size_t v_id);
 static void sl_check_owners(Compiler * v_self, size_t v_id);
@@ -1373,6 +1376,7 @@ static ty_Type sl_element(ty_Type v_t);
 static bool sl_vector_application(const Compiler * v_self, size_t v_n);
 static bool sl_vector_new(const Compiler * v_self, size_t v_id);
 static void sl_resolve_vector(Compiler * v_self, size_t v_n);
+static void sl_note_vector_element(Compiler * v_self, ty_Type v_t, size_t v_item);
 static void sl_check_vector_new(Compiler * v_self, size_t v_id);
 static void sl_check_method(Compiler * v_self, size_t v_id);
 static size_t sl_method_effects(const Compiler * v_self, size_t v_id);
@@ -1382,6 +1386,9 @@ static void sl_write_slot_path(Compiler * v_self, size_t v_id);
 static void sl_prepare_slot(Compiler * v_self, size_t v_id);
 static void sl_emit_method(Compiler * v_self, size_t v_id);
 static void sl_emit_vector_read(Compiler * v_self, size_t v_id);
+static void sl_check_slice(Compiler * v_self, size_t v_id);
+static void sl_check_slice_argument(Compiler * v_self, size_t v_id, ty_Type v_want, Bytes v_name, size_t v_index);
+static void sl_emit_slice(Compiler * v_self, size_t v_id);
 static bool sl_letter(uint8_t v_c) {
 (void)v_c;
 return sl_contains(SL_BYTES("_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"), v_c);
@@ -2167,7 +2174,7 @@ sl_finish(v_self, v_m, v_tag);
 } else {
 {
 sl_atom(v_self, v_m);
-while ((((sl_at(v_self, SL_BYTES("\077")) || sl_at(v_self, SL_BYTES("."))) || (sl_at(v_self, SL_BYTES("[")) && (sl_last_is(v_self, SL_BYTES("index")) || sl_last_is(v_self, SL_BYTES("slot_index"))))) && (!sl_line_break(v_self)))) {
+while ((((sl_at(v_self, SL_BYTES("\077")) || sl_at(v_self, SL_BYTES("."))) || (sl_at(v_self, SL_BYTES("[")) && ((sl_last_is(v_self, SL_BYTES("index")) || sl_last_is(v_self, SL_BYTES("slot_index"))) || sl_last_is(v_self, SL_BYTES("slice"))))) && (!sl_line_break(v_self)))) {
 size_t before = sl_remaining(v_self);
 if (sl_at(v_self, SL_BYTES("["))) {
 sl_slot_index(v_self, v_m);
@@ -2374,8 +2381,17 @@ sl_enter(v_self);
 {
 sl_advance(v_self);
 sl_grouped(v_self);
+bool v_range = sl_at(v_self, SL_BYTES(".."));
+(void)v_range;
+if (v_range) {
+{
+sl_advance(v_self);
+sl_grouped(v_self);
+}
+} else {
+}
 sl_expect(v_self, SL_BYTES("]"));
-sl_finish(v_self, v_m, SL_BYTES("slot_index"));
+sl_finish(v_self, v_m, (v_range ? SL_BYTES("slice") : SL_BYTES("slot_index")));
 }
 sl_leave(v_self);
 }
@@ -3182,15 +3198,16 @@ Bytes t_227;
 ty_Type t_255;
 ty_NodeId t_274;
 size_t t_307;
-size_t t_329;
-ty_Type t_344;
-size_t t_352;
-size_t t_359;
-size_t t_381;
-size_t t_393;
-size_t t_407;
-size_t t_415;
-size_t t_429;
+size_t t_325;
+size_t t_347;
+ty_Type t_362;
+size_t t_370;
+size_t t_377;
+size_t t_399;
+size_t t_411;
+size_t t_425;
+size_t t_433;
+size_t t_447;
 {
 size_t v_id = (v_site.f_node).f_raw;
 (void)v_id;
@@ -3258,25 +3275,29 @@ ty_Type v_t = sl_argument_type(v_self, v_name, add(v_i, v_skip));
 if (sl_mutable_arg(v_self, v_decl, add(v_i, v_skip))) {
 (t_307 = v_arg.f_raw, sl_check_place(v_self, t_307, v_t, v_name, SL_NEXT_PROVEN(v_i, ((size_t)1))));
 } else {
+if (sl_vector_view(v_t)) {
+(t_325 = v_arg.f_raw, sl_check_slice_argument(v_self, t_325, v_t, v_name, SL_NEXT_PROVEN(v_i, ((size_t)1))));
+} else {
 if (((!sl_compiler_mode(v_self)) && sl_integer_output(v_name))) {
-(t_329 = v_arg.f_raw, sl_check_integer_argument(v_self, t_329, v_name));
+(t_347 = v_arg.f_raw, sl_check_integer_argument(v_self, t_347, v_name));
 } else {
 if ((v_constructor && sl_owner(v_self, v_t))) {
 {
-if (t_344 = sl_inferred_type(v_self, v_arg.f_raw), (eq_Type(t_344, sl_TUnknown()))) {
-(t_352 = v_arg.f_raw, sl_take_owner(v_self, t_352, v_t));
+if (t_362 = sl_inferred_type(v_self, v_arg.f_raw), (eq_Type(t_362, sl_TUnknown()))) {
+(t_370 = v_arg.f_raw, sl_take_owner(v_self, t_370, v_t));
 } else {
-(t_359 = v_arg.f_raw, sl_concrete_argument(v_self, t_359, v_t, v_name, SL_NEXT_PROVEN(v_i, ((size_t)1))));
+(t_377 = v_arg.f_raw, sl_concrete_argument(v_self, t_377, v_t, v_name, SL_NEXT_PROVEN(v_i, ((size_t)1))));
 }
 }
 } else {
-if ((((eq_Type(v_t, sl_TByteSlot())) && (t_381 = v_arg.f_raw, sl_is_kind(v_self, t_381, sl_KBorrowMut()))) && (!sl_compiler_mode(v_self)))) {
-(t_393 = v_arg.f_raw, sl_check_place(v_self, t_393, sl_TByteVec(), v_name, SL_NEXT_PROVEN(v_i, ((size_t)1))));
+if ((((eq_Type(v_t, sl_TByteSlot())) && (t_399 = v_arg.f_raw, sl_is_kind(v_self, t_399, sl_KBorrowMut()))) && (!sl_compiler_mode(v_self)))) {
+(t_411 = v_arg.f_raw, sl_check_place(v_self, t_411, sl_TByteVec(), v_name, SL_NEXT_PROVEN(v_i, ((size_t)1))));
 } else {
-if (t_407 = sl_template_of(v_self, v_id), (t_407!=((size_t)0))) {
-(t_415 = v_arg.f_raw, sl_concrete_argument(v_self, t_415, v_t, v_name, SL_NEXT_PROVEN(v_i, ((size_t)1))));
+if (t_425 = sl_template_of(v_self, v_id), (t_425!=((size_t)0))) {
+(t_433 = v_arg.f_raw, sl_concrete_argument(v_self, t_433, v_t, v_name, SL_NEXT_PROVEN(v_i, ((size_t)1))));
 } else {
-(t_429 = v_arg.f_raw, sl_check_as(v_self, t_429, v_t, v_name, SL_NEXT_PROVEN(v_i, ((size_t)1))));
+(t_447 = v_arg.f_raw, sl_check_as(v_self, t_447, v_t, v_name, SL_NEXT_PROVEN(v_i, ((size_t)1))));
+}
 }
 }
 }
@@ -3297,11 +3318,11 @@ size_t t_84;
 bool t_109;
 size_t t_105;
 bool t_121;
-size_t t_197;
-size_t t_207;
-bool t_240;
-size_t t_252;
-size_t t_268;
+size_t t_211;
+size_t t_221;
+bool t_254;
+size_t t_266;
+size_t t_282;
 {
 ty_Type v_ty = sl_binding_type(v_self, sl_spelling(v_self, v_id, ((size_t)0)));
 (void)v_ty;
@@ -3321,24 +3342,28 @@ ty_Type v_read = sl_read_type(v_ty);
 sl_annotate(v_self, v_id, ((eq_NodeKind(v_k, sl_KVariable())) ? v_read : (((eq_Type(v_read, sl_TByteVec())) && sl_writable(v_self, sl_spelling(v_self, v_id, ((size_t)0)))) ? sl_TByteSlot() : v_ty)));
 }
 } else {
+if (((!sl_compiler_mode(v_self)) && (eq_NodeKind(v_k, sl_KSlice())))) {
+sl_check_slice(v_self, v_id);
+} else {
 if (((eq_NodeKind(v_k, sl_KIndex())) && (sl_vector(sl_read_type(v_ty)) || sl_vector_view(v_ty)))) {
 {
 ty_Type v_t = sl_read_type(v_ty);
 (void)v_t;
-(t_197 = sl_child(v_self, v_id, ((size_t)0)), sl_annotate(v_self, t_197, v_t));
-(t_207 = sl_child(v_self, v_id, ((size_t)1)), sl_check(v_self, t_207, sl_TUsize()));
+(t_211 = sl_child(v_self, v_id, ((size_t)0)), sl_annotate(v_self, t_211, v_t));
+(t_221 = sl_child(v_self, v_id, ((size_t)1)), sl_check(v_self, t_221, sl_TUsize()));
 sl_annotate(v_self, v_id, sl_element(v_t));
 }
 } else {
 {
-(t_240 = ((eq_Type(v_ty, sl_TBytes())) || ((eq_Type(v_ty, sl_TByteView())) && (eq_NodeKind(v_k, sl_KIndex())))), sl_need(v_self, t_240, v_id, SL_BYTES("expected a byte slice or vector")));
-(t_252 = sl_child(v_self, v_id, ((size_t)1)), sl_check(v_self, t_252, sl_TUsize()));
+(t_254 = ((eq_Type(v_ty, sl_TBytes())) || ((eq_Type(v_ty, sl_TByteView())) && (eq_NodeKind(v_k, sl_KIndex())))), sl_need(v_self, t_254, v_id, SL_BYTES("expected a byte slice or vector")));
+(t_266 = sl_child(v_self, v_id, ((size_t)1)), sl_check(v_self, t_266, sl_TUsize()));
 if (eq_NodeKind(v_k, sl_KSlice())) {
 {
-(t_268 = sl_child(v_self, v_id, ((size_t)2)), sl_check(v_self, t_268, sl_TUsize()));
+(t_282 = sl_child(v_self, v_id, ((size_t)2)), sl_check(v_self, t_282, sl_TUsize()));
 }
 }
 sl_annotate(v_self, v_id, ((eq_NodeKind(v_k, sl_KIndex())) ? sl_TU8() : sl_TBytes()));
+}
 }
 }
 }
@@ -3973,11 +3998,13 @@ static ty_Type sl_param_type(const Compiler * v_self, size_t v_g) {
 (void)v_g;
 size_t t_22;
 size_t t_41;
+Bytes t_75;
+size_t t_70;
 ty_NodeKind v_mode = sl_node_kind(v_self, v_g);
 (void)v_mode;
 ty_Type v_t = sl_child_type(v_self, v_g, (t_22 = sl_arity(v_self, v_g), sub(t_22, ((size_t)1))));
 (void)v_t;
-return (((eq_NodeKind(v_mode, sl_KValues())) && (sl_value_type(v_self, v_t) || (t_41 = sl_callback_id(v_self, v_t), (t_41!=((size_t)0))))) ? v_t : (((eq_NodeKind(v_mode, sl_KBorrowed())) && (eq_Type(v_t, sl_TU8()))) ? sl_TBytes() : ((((!sl_compiler_mode(v_self)) && ((eq_NodeKind(v_mode, sl_KExclusive())) || (eq_NodeKind(v_mode, sl_KShared())))) && sl_owner(v_self, v_t)) ? v_t : (((((eq_NodeKind(v_mode, sl_KExclusive())) && (!sl_compiler_mode(v_self))) && sl_value_type(v_self, v_t)) && (!sl_resource(v_t))) ? v_t : ((!sl_compiler_mode(v_self)) ? sl_TUnknown() : (((eq_NodeKind(v_mode, sl_KShared())) && (eq_Type(v_t, sl_TNamed(SL_BYTES("Parser"))))) ? sl_TParserIn() : (((eq_NodeKind(v_mode, sl_KExclusive())) && (eq_Type(v_t, sl_TNamed(SL_BYTES("Parser"))))) ? sl_TParserMut() : (((eq_NodeKind(v_mode, sl_KShared())) && (eq_Type(v_t, sl_TNamed(SL_BYTES("Compiler"))))) ? sl_TCompilerIn() : (((eq_NodeKind(v_mode, sl_KExclusive())) && (eq_Type(v_t, sl_TNamed(SL_BYTES("Compiler"))))) ? sl_TCompilerMut() : sl_TUnknown())))))))));
+return (((eq_NodeKind(v_mode, sl_KValues())) && (sl_value_type(v_self, v_t) || (t_41 = sl_callback_id(v_self, v_t), (t_41!=((size_t)0))))) ? v_t : ((((eq_NodeKind(v_mode, sl_KBorrowed())) && (eq_Type(v_t, sl_TU8()))) && (t_75 = sl_original(v_self, sl_child(v_self, v_g, (t_70 = sl_arity(v_self, v_g), sub(t_70, ((size_t)1))))), equal(t_75, SL_BYTES("u8")))) ? sl_TBytes() : (((eq_NodeKind(v_mode, sl_KBorrowed())) && (!sl_compiler_mode(v_self))) ? sl_slice_type(v_self, v_t) : ((((!sl_compiler_mode(v_self)) && ((eq_NodeKind(v_mode, sl_KExclusive())) || (eq_NodeKind(v_mode, sl_KShared())))) && sl_owner(v_self, v_t)) ? v_t : (((((eq_NodeKind(v_mode, sl_KExclusive())) && (!sl_compiler_mode(v_self))) && sl_value_type(v_self, v_t)) && (!sl_resource(v_t))) ? v_t : ((!sl_compiler_mode(v_self)) ? sl_TUnknown() : (((eq_NodeKind(v_mode, sl_KShared())) && (eq_Type(v_t, sl_TNamed(SL_BYTES("Parser"))))) ? sl_TParserIn() : (((eq_NodeKind(v_mode, sl_KExclusive())) && (eq_Type(v_t, sl_TNamed(SL_BYTES("Parser"))))) ? sl_TParserMut() : (((eq_NodeKind(v_mode, sl_KShared())) && (eq_Type(v_t, sl_TNamed(SL_BYTES("Compiler"))))) ? sl_TCompilerIn() : (((eq_NodeKind(v_mode, sl_KExclusive())) && (eq_Type(v_t, sl_TNamed(SL_BYTES("Compiler"))))) ? sl_TCompilerMut() : sl_TUnknown()))))))))));
 }
 static void sl_register(Compiler * v_self, size_t v_id, ty_Type v_result, bool v_method) {
 (void)v_self;
@@ -4012,21 +4039,24 @@ bool t_134;
 size_t t_140;
 Bytes t_155;
 size_t t_164;
-bool t_202;
+bool t_211;
 size_t t_182;
 size_t t_197;
-size_t t_218;
-size_t t_224;
-Bytes t_238;
-size_t t_235;
-size_t t_289;
-bool t_303;
-size_t t_313;
-bool t_338;
-bool t_395;
-size_t t_415;
-size_t t_478;
-size_t t_511;
+ty_Type t_206;
+size_t t_227;
+size_t t_233;
+Bytes t_247;
+size_t t_244;
+size_t t_298;
+bool t_312;
+ty_Type t_329;
+size_t t_336;
+size_t t_348;
+bool t_373;
+bool t_430;
+size_t t_450;
+size_t t_513;
+size_t t_546;
 {
 size_t v_params = sl_child(v_self, v_id, ((size_t)1));
 (void)v_params;
@@ -4048,12 +4078,12 @@ if ((((v_header && (!sl_compiler_mode(v_self))) && (t_155 = sl_spelling(v_self, 
 {
 size_t v_group = sl_child(v_self, v_params, ((size_t)0));
 (void)v_group;
-(t_202 = (((t_182 = sl_arity(v_self, v_params), (t_182==((size_t)1))) && sl_is_kind(v_self, v_group, sl_KBorrowed())) && (t_197 = sl_arity(v_self, v_group), (t_197==((size_t)2)))), sl_need(v_self, t_202, v_params, SL_BYTES("expected main(in src:[u8])")));
+(t_211 = ((((t_182 = sl_arity(v_self, v_params), (t_182==((size_t)1))) && sl_is_kind(v_self, v_group, sl_KBorrowed())) && (t_197 = sl_arity(v_self, v_group), (t_197==((size_t)2)))) && (t_206 = sl_param_type(v_self, v_group), (eq_Type(t_206, sl_TBytes())))), sl_need(v_self, t_211, v_params, SL_BYTES("expected main(in src:[u8])")));
 }
 }
 if (v_header) {
 {
-(t_218 = sl_child(v_self, v_id, ((size_t)0)), sl_register(v_self, t_218, v_result, ((t_224 = sl_arity(v_self, v_params), (t_224>((size_t)0))) && (t_238 = (t_235 = sl_child(v_self, v_params, ((size_t)0)), sl_spelling(v_self, t_235, ((size_t)0))), equal(t_238, SL_BYTES("self"))))));
+(t_227 = sl_child(v_self, v_id, ((size_t)0)), sl_register(v_self, t_227, v_result, ((t_233 = sl_arity(v_self, v_params), (t_233>((size_t)0))) && (t_247 = (t_244 = sl_child(v_self, v_params, ((size_t)0)), sl_spelling(v_self, t_244, ((size_t)0))), equal(t_247, SL_BYTES("self"))))));
 }
 }
 size_t v_contexts = ((size_t)0);
@@ -4070,22 +4100,27 @@ ty_Type v_t = sl_param_type(v_self, v_g);
 (void)v_t;
 if ((sl_wasm_mode(v_self) && sl_host_type(v_t))) {
 {
-sl_unavailable(v_self, sl_child(v_self, v_g, (t_289 = sl_arity(v_self, v_g), sub(t_289, ((size_t)1)))));
+sl_unavailable(v_self, sl_child(v_self, v_g, (t_298 = sl_arity(v_self, v_g), sub(t_298, ((size_t)1)))));
 }
 }
-(t_303 = (!eq_Type(v_t, sl_TUnknown())), sl_need(v_self, t_303, v_g, SL_BYTES("unsupported parameter type or mode")));
-size_t v_count = (t_313 = sl_arity(v_self, v_g), sub(t_313, ((size_t)1)));
+(t_312 = (!eq_Type(v_t, sl_TUnknown())), sl_need(v_self, t_312, v_g, SL_BYTES("unsupported parameter type or mode")));
+if ((v_header && sl_vector_view(v_t))) {
+{
+(t_329 = sl_element(v_t), sl_note_vector_element(v_self, t_329, sl_child(v_self, v_g, (t_336 = sl_arity(v_self, v_g), sub(t_336, ((size_t)1))))));
+}
+}
+size_t v_count = (t_348 = sl_arity(v_self, v_g), sub(t_348, ((size_t)1)));
 (void)v_count;
 bool v_slot = ((!sl_compiler_mode(v_self)) && sl_is_kind(v_self, v_g, sl_KExclusive()));
 (void)v_slot;
 if (v_slot) {
-(t_338 = (eq_Type(v_result, sl_TUnit())), sl_need(v_self, t_338, v_g, SL_BYTES("a writable parameter requires a Unit result")));
+(t_373 = (eq_Type(v_result, sl_TUnit())), sl_need(v_self, t_373, v_g, SL_BYTES("a writable parameter requires a Unit result")));
 } else {
 if ((sl_compiler_mode(v_self) && (sl_is_kind(v_self, v_g, sl_KExclusive()) || sl_is_kind(v_self, v_g, sl_KShared())))) {
 {
 v_contexts = add(v_contexts, v_count);
 v_writes = (v_writes || sl_is_kind(v_self, v_g, sl_KExclusive()));
-(t_395 = ((!v_writes) || ((v_contexts==((size_t)1)) && (eq_Type(v_result, sl_TUnit())))), sl_need(v_self, t_395, v_g, SL_BYTES("expected a single mutable context and Unit result")));
+(t_430 = ((!v_writes) || ((v_contexts==((size_t)1)) && (eq_Type(v_result, sl_TUnit())))), sl_need(v_self, t_430, v_g, SL_BYTES("expected a single mutable context and Unit result")));
 }
 }
 }
@@ -4093,7 +4128,7 @@ v_writes = (v_writes || sl_is_kind(v_self, v_g, sl_KExclusive()));
 size_t v_j = ((size_t)0);
 size_t stop = v_count;
 for (; v_j < stop; ++v_j) {
-if (((!v_header) && (t_415 = sl_callback_id(v_self, v_t), (t_415!=((size_t)0))))) {
+if (((!v_header) && (t_450 = sl_callback_id(v_self, v_t), (t_450!=((size_t)0))))) {
 {
 sl_callback_binding(v_self, sl_child(v_self, v_g, v_j));
 }
@@ -4104,14 +4139,14 @@ sl_add_parameter(v_self, v_t);
 {
 ty_Type v_loan = (sl_vector(v_t) ? sl_TVectorLoan(sl_type_key(v_t)) : ((eq_Type(v_t, sl_TByteVec())) ? sl_TByteLoan() : (sl_record_owner(v_self, v_t) ? sl_TRecordLoan(sl_type_key(v_t)) : v_t)));
 (void)v_loan;
-(t_478 = sl_child(v_self, v_g, v_j), sl_bind(v_self, t_478, v_loan, v_slot, ((v_i==((size_t)0)) && (v_j==((size_t)0)))));
+(t_513 = sl_child(v_self, v_g, v_j), sl_bind(v_self, t_513, v_loan, v_slot, ((v_i==((size_t)0)) && (v_j==((size_t)0)))));
 }
 }
 }}
 }}
 if ((!v_header)) {
 {
-size_t v_body = sl_child(v_self, v_id, (t_511 = sl_arity(v_self, v_id), sub(t_511, ((size_t)1))));
+size_t v_body = sl_child(v_self, v_id, (t_546 = sl_arity(v_self, v_id), sub(t_546, ((size_t)1))));
 (void)v_body;
 sl_locate_exits(v_self, v_body, ((size_t)0), v_id);
 sl_check_body(v_self, v_body, v_result);
@@ -4745,7 +4780,7 @@ static bool sl_needs_temp(const Compiler * v_self, size_t v_id, size_t v_i) {
 (void)v_id;
 (void)v_i;
 size_t t_57;
-size_t t_201;
+size_t t_215;
 ty_NodeKind v_k = sl_node_kind(v_self, v_id);
 (void)v_k;
 bool v_left = ((v_i==((size_t)0)) && ((((eq_NodeKind(v_k, sl_KAdd())) || (eq_NodeKind(v_k, sl_KSub()))) || (eq_NodeKind(v_k, sl_KBinary()))) || (eq_NodeKind(v_k, sl_KCompare()))));
@@ -4756,9 +4791,9 @@ bool v_bound = (((v_i==((size_t)1)) && (eq_NodeKind(v_k, sl_KRangeLoop()))) && s
 (void)v_bound;
 ty_NodeKind v_t = sl_node_kind(v_self, sl_child(v_self, v_id, v_i));
 (void)v_t;
-bool v_parent = ((((eq_NodeKind(v_k, sl_KSlotIndex())) && (v_i==((size_t)0))) && (!sl_compiler_mode(v_self))) && sl_indexed_path(v_self, sl_child(v_self, v_id, ((size_t)0))));
+bool v_parent = (((((eq_NodeKind(v_k, sl_KSlotIndex())) || (eq_NodeKind(v_k, sl_KSlice()))) && (v_i==((size_t)0))) && (!sl_compiler_mode(v_self))) && (sl_indexed_path(v_self, sl_child(v_self, v_id, ((size_t)0))) || (eq_NodeKind(v_t, sl_KSlice()))));
 (void)v_parent;
-return (((((((((((v_left || v_arg) || v_bound) || v_parent) && (!eq_NodeKind(v_t, sl_KVariable()))) && (!eq_NodeKind(v_t, sl_KBorrowMut()))) && ((!eq_NodeKind(v_t, sl_KLength())) || sl_owner(v_self, sl_inferred_type(v_self, (t_201 = sl_child(v_self, v_id, v_i), sl_child(v_self, t_201, ((size_t)0))))))) && (!eq_NodeKind(v_t, sl_KNumber()))) && (!eq_NodeKind(v_t, sl_KReal()))) && (!eq_NodeKind(v_t, sl_KString()))) && (!eq_NodeKind(v_t, sl_KYes()))) && (!eq_NodeKind(v_t, sl_KNo())));
+return (((((((((((v_left || v_arg) || v_bound) || v_parent) && (!eq_NodeKind(v_t, sl_KVariable()))) && (!eq_NodeKind(v_t, sl_KBorrowMut()))) && ((!eq_NodeKind(v_t, sl_KLength())) || sl_owner(v_self, sl_inferred_type(v_self, (t_215 = sl_child(v_self, v_id, v_i), sl_child(v_self, t_215, ((size_t)0))))))) && (!eq_NodeKind(v_t, sl_KNumber()))) && (!eq_NodeKind(v_t, sl_KReal()))) && (!eq_NodeKind(v_t, sl_KString()))) && (!eq_NodeKind(v_t, sl_KYes()))) && (!eq_NodeKind(v_t, sl_KNo())));
 }
 static void sl_temp(Compiler * v_self, size_t v_id) {
 (void)v_self;
@@ -4995,8 +5030,8 @@ size_t t_116;
 size_t t_130;
 size_t t_147;
 size_t t_225;
-size_t t_359;
-Bytes t_380;
+size_t t_357;
+Bytes t_378;
 {
 ty_NodeKind v_k = sl_node_kind(v_self, v_id);
 (void)v_k;
@@ -5010,8 +5045,8 @@ sl_emit_integer_op(v_self, v_id);
 }
 } else {
 {
-ty_NodeKind t_478 = v_k;
-switch (t_478.tag) {
+ty_NodeKind t_476 = v_k;
+switch (t_476.tag) {
 case 51: {
 sl_emit_integer_literal(v_self, v_id, false);
 break;
@@ -5065,7 +5100,7 @@ sl_render(v_self, v_id, ((t_225 = sl_number_of(v_self, sl_child(v_self, v_id, ((
 break;
 }
 case 59: {
-sl_render(v_self, v_id, SL_BYTES("slice(v_$0, $1, $2)"));
+sl_emit_slice(v_self, v_id);
 break;
 }
 case 61: case 60: {
@@ -5116,11 +5151,11 @@ case 74: {
 {
 ty_Type v_t = sl_inferred_type(v_self, sl_child(v_self, v_id, ((size_t)0)));
 (void)v_t;
-if (t_359 = sl_type_id(v_self, v_t), (t_359==((size_t)0))) {
+if (t_357 = sl_type_id(v_self, v_t), (t_357==((size_t)0))) {
 sl_render(v_self, v_id, sl_operation(v_self, v_id, v_k));
 } else {
 {
-sl_write(v_self, ((t_380 = sl_spelling(v_self, v_id, ((size_t)1)), equal(t_380, SL_BYTES("=="))) ? SL_BYTES("(eq_") : SL_BYTES("(!eq_")));
+sl_write(v_self, ((t_378 = sl_spelling(v_self, v_id, ((size_t)1)), equal(t_378, SL_BYTES("=="))) ? SL_BYTES("(eq_") : SL_BYTES("(!eq_")));
 sl_write(v_self, sl_type_key(v_t));
 sl_render(v_self, v_id, SL_BYTES("($0, $2))"));
 }
@@ -5146,6 +5181,7 @@ static void sl_sequence(Compiler * v_self, size_t v_id, size_t v_first, size_t v
 (void)v_id;
 (void)v_first;
 (void)v_stop;
+Bytes t_110;
 {
 bool v_call = sl_is_kind(v_self, v_id, sl_KCall());
 (void)v_call;
@@ -5176,7 +5212,19 @@ if (((v_i>v_first) || v_receiver)) {
 sl_write(v_self, SL_BYTES(", "));
 }
 }
+bool v_borrow = (((!sl_compiler_mode(v_self)) && sl_vector(sl_inferred_type(v_self, sl_child(v_self, v_id, v_i)))) && sl_vector_view((t_110 = sl_spelling(v_self, v_id, ((size_t)0)), sl_argument_type(v_self, t_110, (v_receiver ? v_i : sub(v_i, ((size_t)1)))))));
+(void)v_borrow;
+if (v_borrow) {
+{
+sl_write(v_self, SL_BYTES("slop_vec_view("));
+}
+}
 sl_operand(v_self, v_id, v_i);
+if (v_borrow) {
+{
+sl_write(v_self, SL_BYTES(")"));
+}
+}
 }
 } else {
 {
@@ -6086,29 +6134,29 @@ Bytes t_473;
 size_t t_486;
 bool t_503;
 size_t t_500;
-bool t_585;
+bool t_597;
 Bytes t_528;
-size_t t_558;
-size_t t_577;
-size_t t_598;
-size_t t_608;
-ty_Type t_612;
-size_t t_642;
-size_t t_677;
-size_t t_691;
-bool t_761;
-size_t t_756;
-bool t_793;
-bool t_827;
-size_t t_803;
-ty_Type t_811;
-size_t t_822;
-bool t_849;
-size_t t_844;
-bool t_875;
-Bytes t_871;
-size_t t_868;
-size_t t_885;
+size_t t_570;
+size_t t_589;
+size_t t_610;
+size_t t_620;
+ty_Type t_624;
+size_t t_654;
+size_t t_689;
+size_t t_703;
+bool t_773;
+size_t t_768;
+bool t_805;
+bool t_839;
+size_t t_815;
+ty_Type t_823;
+size_t t_834;
+bool t_861;
+size_t t_856;
+bool t_887;
+Bytes t_883;
+size_t t_880;
+size_t t_897;
 {
 Bytes v_name = sl_spelling(v_self, v_d, ((size_t)0));
 (void)v_name;
@@ -6187,17 +6235,17 @@ if (t_486 = sl_arity(v_self, v_d), (t_486==((size_t)6))) {
 }
 }
 } else {
-(t_585 = (((eq_NodeKind(v_mode, sl_KValues())) || ((eq_NodeKind(v_mode, sl_KBorrowed())) && (t_528 = sl_text(v_self, v_ref), equal(t_528, SL_BYTES("u8"))))) || (((eq_NodeKind(v_mode, sl_KShared())) && (!sl_compiler_mode(v_self))) && ((sl_owner_pattern(v_self, v_d, v_ref) || (t_558 = sl_formal(v_self, v_d, sl_text(v_self, v_ref)), (t_558!=((size_t)0)))) || (sl_is_kind(v_self, v_ref, sl_KTypeApply()) && (t_577 = sl_template_type(v_self, sl_spelling(v_self, v_ref, ((size_t)0))), (t_577!=((size_t)0))))))), sl_need(v_self, t_585, v_g, SL_BYTES("unsupported parameter type or mode")));
+(t_597 = (((eq_NodeKind(v_mode, sl_KValues())) || ((eq_NodeKind(v_mode, sl_KBorrowed())) && ((t_528 = sl_text(v_self, v_ref), equal(t_528, SL_BYTES("u8"))) || ((!sl_compiler_mode(v_self)) && (!sl_resource(sl_type_at(v_self, v_ref))))))) || (((eq_NodeKind(v_mode, sl_KShared())) && (!sl_compiler_mode(v_self))) && ((sl_owner_pattern(v_self, v_d, v_ref) || (t_570 = sl_formal(v_self, v_d, sl_text(v_self, v_ref)), (t_570!=((size_t)0)))) || (sl_is_kind(v_self, v_ref, sl_KTypeApply()) && (t_589 = sl_template_type(v_self, sl_spelling(v_self, v_ref, ((size_t)0))), (t_589!=((size_t)0))))))), sl_need(v_self, t_597, v_g, SL_BYTES("unsupported parameter type or mode")));
 }
 {
 size_t v_j = ((size_t)0);
-size_t stop = (t_598 = sl_arity(v_self, v_g), sub(t_598, ((size_t)1)));
+size_t stop = (t_610 = sl_arity(v_self, v_g), sub(t_610, ((size_t)1)));
 for (; v_j < stop; ++v_j) {
-(t_608 = sl_child(v_self, v_g, v_j), t_612 = sl_TNamed(SL_BYTES("_")), sl_bind(v_self, t_608, t_612, false, ((v_i==((size_t)0)) && (v_j==((size_t)0)))));
+(t_620 = sl_child(v_self, v_g, v_j), t_624 = sl_TNamed(SL_BYTES("_")), sl_bind(v_self, t_620, t_624, false, ((v_i==((size_t)0)) && (v_j==((size_t)0)))));
 }}
 }}
 sl_rewind_locals(v_self, v_base);
-(t_642 = sl_child(v_self, v_d, ((size_t)3)), sl_validate_pattern(v_self, v_d, t_642, true, false, true));
+(t_654 = sl_child(v_self, v_d, ((size_t)3)), sl_validate_pattern(v_self, v_d, t_654, true, false, true));
 }
 } else {
 if (eq_NodeKind(v_k, sl_KCallback())) {
@@ -6208,9 +6256,9 @@ size_t v_args = sl_child(v_self, v_d, ((size_t)2));
 size_t v_i = ((size_t)0);
 size_t stop = sl_arity(v_self, v_args);
 for (; v_i < stop; ++v_i) {
-(t_677 = sl_child(v_self, v_args, v_i), sl_validate_pattern(v_self, v_d, t_677, false, false, false));
+(t_689 = sl_child(v_self, v_args, v_i), sl_validate_pattern(v_self, v_d, t_689, false, false, false));
 }}
-(t_691 = sl_child(v_self, v_d, ((size_t)3)), sl_validate_pattern(v_self, v_d, t_691, true, false, false));
+(t_703 = sl_child(v_self, v_d, ((size_t)3)), sl_validate_pattern(v_self, v_d, t_703, true, false, false));
 sl_register_effects(v_self, sl_child(v_self, v_d, ((size_t)4)));
 if (sl_wasm_mode(v_self)) {
 {
@@ -6230,20 +6278,20 @@ Bytes v_key = sl_spelling(v_self, v_item, ((size_t)0));
 (void)v_key;
 if (eq_NodeKind(v_k, sl_KTags())) {
 {
-(t_761 = (sl_is_kind(v_self, v_item, sl_KVariant()) && (t_756 = sl_arity(v_self, v_item), (t_756<=((size_t)2)))), sl_need(v_self, t_761, v_item, SL_BYTES("expected a variant with at most one payload")));
-(t_793 = (((sl_nominal_name(v_self, sl_parse_type(v_key)) && (!sl_parallel_fold(v_key))) && !equal(v_key, SL_BYTES("move"))) && !equal(v_key, SL_BYTES("main"))), sl_need(v_self, t_793, v_item, SL_BYTES("reserved constructor")));
-(t_827 = (((t_803 = sl_callable_template(v_self, v_key), (t_803==v_d)) && (t_811 = sl_return_type(v_self, v_key), (eq_Type(t_811, sl_TUnknown())))) && (t_822 = sl_type_id(v_self, sl_parse_type(v_key)), (t_822==((size_t)0)))), sl_need(v_self, t_827, v_item, SL_BYTES("duplicate constructor")));
+(t_773 = (sl_is_kind(v_self, v_item, sl_KVariant()) && (t_768 = sl_arity(v_self, v_item), (t_768<=((size_t)2)))), sl_need(v_self, t_773, v_item, SL_BYTES("expected a variant with at most one payload")));
+(t_805 = (((sl_nominal_name(v_self, sl_parse_type(v_key)) && (!sl_parallel_fold(v_key))) && !equal(v_key, SL_BYTES("move"))) && !equal(v_key, SL_BYTES("main"))), sl_need(v_self, t_805, v_item, SL_BYTES("reserved constructor")));
+(t_839 = (((t_815 = sl_callable_template(v_self, v_key), (t_815==v_d)) && (t_823 = sl_return_type(v_self, v_key), (eq_Type(t_823, sl_TUnknown())))) && (t_834 = sl_type_id(v_self, sl_parse_type(v_key)), (t_834==((size_t)0)))), sl_need(v_self, t_839, v_item, SL_BYTES("duplicate constructor")));
 }
 } else {
-(t_849 = (sl_is_kind(v_self, v_item, sl_KFieldDecl()) && (t_844 = sl_arity(v_self, v_item), (t_844==((size_t)2)))), sl_need(v_self, t_849, v_item, SL_BYTES("expected a plain record field")));
+(t_861 = (sl_is_kind(v_self, v_item, sl_KFieldDecl()) && (t_856 = sl_arity(v_self, v_item), (t_856==((size_t)2)))), sl_need(v_self, t_861, v_item, SL_BYTES("expected a plain record field")));
 }
 {
 size_t v_j = ((size_t)2);
 size_t stop = v_i;
 for (; v_j < stop; ++v_j) {
-(t_875 = (t_871 = (t_868 = sl_child(v_self, v_d, v_j), sl_spelling(v_self, t_868, ((size_t)0))), !equal(t_871, v_key)), sl_need(v_self, t_875, v_item, SL_BYTES("duplicate generic member")));
+(t_887 = (t_883 = (t_880 = sl_child(v_self, v_d, v_j), sl_spelling(v_self, t_880, ((size_t)0))), !equal(t_883, v_key)), sl_need(v_self, t_887, v_item, SL_BYTES("duplicate generic member")));
 }}
-if (t_885 = sl_arity(v_self, v_item), (t_885==((size_t)2))) {
+if (t_897 = sl_arity(v_self, v_item), (t_897==((size_t)2))) {
 {
 size_t v_ref = sl_child(v_self, v_item, ((size_t)1));
 (void)v_ref;
@@ -12879,10 +12927,14 @@ size_t t_49;
 Bytes t_86;
 size_t t_103;
 size_t t_115;
-size_t t_331;
-size_t t_384;
-size_t t_488;
-size_t t_526;
+size_t t_245;
+size_t t_265;
+size_t t_285;
+size_t t_305;
+size_t t_458;
+size_t t_511;
+size_t t_646;
+size_t t_684;
 {
 size_t v_n = v_id.f_raw;
 (void)v_n;
@@ -12909,6 +12961,17 @@ sl_json_string(v_dst, v_ty);
 if (sl_inline_provider(v_self, v_n)) {
 {
 sl_focus_captures(v_self, v_dst, v_n);
+}
+}
+if (((eq_NodeKind(v_kind, sl_KSlice())) && sl_vector_view(sl_inferred_type(v_self, v_n)))) {
+{
+sl_json_detail(v_dst, SL_BYTES("source"), sl_protected_place(v_self, sl_view_source(v_self, v_n)));
+sl_json_detail(v_dst, SL_BYTES("element_type"), sl_focus_value_type(v_self, sl_element(sl_inferred_type(v_self, v_n))));
+sl_driver_number(v_dst, SL_BYTES(",\"lower\":["), (t_245 = sl_source_start(v_self, sl_child(v_self, v_n, ((size_t)1))), sub(t_245, (v_body.f_start).f_raw)));
+sl_driver_number(v_dst, SL_BYTES(","), (t_265 = sl_source_end(v_self, sl_child(v_self, v_n, ((size_t)1))), sub(t_265, (v_body.f_start).f_raw)));
+sl_driver_number(v_dst, SL_BYTES("],\"upper\":["), (t_285 = sl_source_start(v_self, sl_child(v_self, v_n, ((size_t)2))), sub(t_285, (v_body.f_start).f_raw)));
+sl_driver_number(v_dst, SL_BYTES(","), (t_305 = sl_source_end(v_self, sl_child(v_self, v_n, ((size_t)2))), sub(t_305, (v_body.f_start).f_raw)));
+sl_buf_append(v_dst, SL_BYTES("]"));
 }
 }
 if (((eq_NodeKind(v_kind, sl_KBinary())) && sl_integer_mode(sl_spelling(v_self, v_n, ((size_t)1))))) {
@@ -12944,7 +13007,7 @@ if (v_piped) {
 sl_buf_append(v_dst, SL_BYTES(",\"piped\":true"));
 }
 }
-if (t_331 = (SL_VEC_AT(ty_SyntaxNode, v_self->f_nodes, (v_n))).f_receiver, (t_331!=((size_t)0))) {
+if (t_458 = (SL_VEC_AT(ty_SyntaxNode, v_self->f_nodes, (v_n))).f_receiver, (t_458!=((size_t)0))) {
 {
 sl_buf_append(v_dst, (sl_uses_receiver(v_self, v_n) ? SL_BYTES(",\"implicit_self\":true") : SL_BYTES(",\"implicit_self\":false")));
 }
@@ -12954,7 +13017,7 @@ if (((v_target!=((size_t)0)) && sl_is_kind(v_self, v_target, sl_KCallback()))) {
 sl_json_detail(v_dst, SL_BYTES("callback"), sl_display_name(v_self, sl_spelling(v_self, v_target, ((size_t)0))));
 }
 }
-if (t_384 = (v_self->f_effects).len, (t_384!=((size_t)0))) {
+if (t_511 = (v_self->f_effects).len, (t_511!=((size_t)0))) {
 {
 sl_focus_providers(v_self, v_dst, v_n);
 }
@@ -12975,13 +13038,19 @@ sl_buf_append(v_dst, v_ty);
 sl_driver_number(v_dst, SL_BYTES("  ["), v_start);
 sl_driver_number(v_dst, SL_BYTES(", "), v_end);
 sl_buf_append(v_dst, SL_BYTES(")"));
+if (((eq_NodeKind(v_kind, sl_KSlice())) && sl_vector_view(sl_inferred_type(v_self, v_n)))) {
+{
+sl_buf_append(v_dst, SL_BYTES("  borrows "));
+sl_buf_append(v_dst, sl_protected_place(v_self, sl_view_source(v_self, v_n)));
+}
+}
 if (v_stage) {
 {
 sl_buf_append(v_dst, SL_BYTES("  consumed by "));
 sl_buf_append(v_dst, sl_text(v_self, v_n));
 }
 }
-if (((eq_NodeKind(v_kind, sl_KCall())) && (t_488 = (SL_VEC_AT(ty_SyntaxNode, v_self->f_nodes, (v_n))).f_receiver, (t_488==((size_t)2))))) {
+if (((eq_NodeKind(v_kind, sl_KCall())) && (t_646 = (SL_VEC_AT(ty_SyntaxNode, v_self->f_nodes, (v_n))).f_receiver, (t_646==((size_t)2))))) {
 {
 sl_buf_append(v_dst, SL_BYTES("  implicit self"));
 }
@@ -12991,7 +13060,7 @@ if (v_piped) {
 sl_buf_append(v_dst, SL_BYTES("  first argument from pipe"));
 }
 }
-if ((((eq_NodeKind(v_kind, sl_KCall())) && (!v_stage)) && (t_526 = (v_self->f_effects).len, (t_526!=((size_t)0))))) {
+if ((((eq_NodeKind(v_kind, sl_KCall())) && (!v_stage)) && (t_684 = (v_self->f_effects).len, (t_684!=((size_t)0))))) {
 {
 sl_focus_providers(v_self, v_dst, v_n);
 }
@@ -18329,6 +18398,11 @@ sl_recursion_wrapper(v_self, v_d);
 }}
 }
 }
+static ty_Type sl_slice_type(const Compiler * v_self, ty_Type v_t) {
+(void)v_self;
+(void)v_t;
+return ((sl_value_type(v_self, v_t) && (!sl_resource(v_t))) ? sl_TVectorView(sl_join_bytes(SL_BYTES("0V"), sl_type_key(v_t))) : sl_TUnknown());
+}
 static bool sl_stream_consumer(const Compiler * v_self, size_t v_id, size_t v_params) {
 (void)v_self;
 (void)v_id;
@@ -19912,6 +19986,30 @@ v_shared = true;
 }}
 return v_shared;
 }
+static bool sl_slice_pattern(const Compiler * v_self, size_t v_d, size_t v_pattern) {
+(void)v_self;
+(void)v_d;
+(void)v_pattern;
+size_t t_52;
+size_t t_48;
+size_t v_params = sl_child(v_self, v_d, ((size_t)2));
+(void)v_params;
+bool v_borrowed = false;
+(void)v_borrowed;
+{
+size_t v_i = ((size_t)0);
+size_t stop = sl_arity(v_self, v_params);
+for (; v_i < stop; ++v_i) {
+size_t v_g = sl_child(v_self, v_params, v_i);
+(void)v_g;
+if ((sl_is_kind(v_self, v_g, sl_KBorrowed()) && (t_52 = sl_child(v_self, v_g, (t_48 = sl_arity(v_self, v_g), sub(t_48, ((size_t)1)))), (t_52==v_pattern)))) {
+{
+v_borrowed = true;
+}
+}
+}}
+return v_borrowed;
+}
 static void sl_infer_argument(Compiler * v_self, size_t v_site, size_t v_pattern, size_t v_arg, size_t v_pass) {
 (void)v_self;
 (void)v_site;
@@ -19920,8 +20018,11 @@ static void sl_infer_argument(Compiler * v_self, size_t v_site, size_t v_pattern
 (void)v_pass;
 ty_Type t_22;
 size_t t_38;
-size_t t_150;
-ty_Type t_213;
+size_t t_93;
+size_t t_102;
+ty_Type t_127;
+size_t t_196;
+ty_Type t_259;
 {
 if (((((!sl_is_kind(v_self, v_arg, sl_KLambda())) && (t_22 = sl_inferred_type(v_self, v_arg), (eq_Type(t_22, sl_TUnknown())))) && sl_unbound(v_self, v_site, v_pattern)) && (t_38 = sl_priority(v_self, v_arg), (t_38==v_pass)))) {
 {
@@ -19929,6 +20030,12 @@ size_t v_target = (sl_is_kind(v_self, v_pattern, sl_KTypeApply()) ? sl_template_
 (void)v_target;
 if (((v_target!=((size_t)0)) && sl_is_kind(v_self, v_target, sl_KCallback()))) {
 sl_infer_provider(v_self, v_site, v_pattern, v_arg, v_target);
+} else {
+if ((((!sl_compiler_mode(v_self)) && (t_93 = sl_template_of(v_self, v_site), sl_is_kind(v_self, t_93, sl_KFunction()))) && (t_102 = sl_template_of(v_self, v_site), sl_slice_pattern(v_self, t_102, v_pattern)))) {
+{
+sl_check_slice_argument(v_self, v_arg, sl_TUnknown(), SL_BYTES(""), ((size_t)0));
+(t_127 = sl_element(sl_inferred_type(v_self, v_arg)), sl_infer_pattern(v_self, v_site, v_pattern, t_127, v_arg));
+}
 } else {
 {
 size_t v_d = sl_template_of(v_self, v_site);
@@ -19941,7 +20048,7 @@ sl_take_owner(v_self, v_arg, sl_TUnknown());
 if (sl_is_kind(v_self, v_arg, sl_KBorrowMut())) {
 sl_check_place(v_self, v_arg, sl_TUnknown(), SL_BYTES(""), ((size_t)0));
 } else {
-if (((v_storage || (sl_is_kind(v_self, v_d, sl_KFunction()) && sl_owner_argument(v_self, v_d, v_pattern))) && ((t_150 = sl_path_parts(v_self, v_arg), (t_150>((size_t)0))) || sl_indexed_path(v_self, v_arg)))) {
+if (((v_storage || (sl_is_kind(v_self, v_d, sl_KFunction()) && sl_owner_argument(v_self, v_d, v_pattern))) && ((t_196 = sl_path_parts(v_self, v_arg), (t_196>((size_t)0))) || sl_indexed_path(v_self, v_arg)))) {
 sl_check_named_path(v_self, v_arg);
 } else {
 {
@@ -19956,7 +20063,8 @@ sl_check(v_self, v_arg, sl_TUnknown());
 }
 }
 }
-(t_213 = sl_inferred_type(v_self, v_arg), sl_infer_pattern(v_self, v_site, v_pattern, t_213, v_arg));
+(t_259 = sl_inferred_type(v_self, v_arg), sl_infer_pattern(v_self, v_site, v_pattern, t_259, v_arg));
+}
 }
 }
 }
@@ -19975,11 +20083,10 @@ size_t t_81;
 bool t_100;
 size_t t_120;
 ty_Type t_133;
-size_t t_160;
-size_t t_156;
-ty_Type t_166;
-size_t t_213;
-size_t t_225;
+size_t t_188;
+size_t t_184;
+size_t t_237;
+size_t t_249;
 {
 size_t v_params = sl_child(v_self, v_d, ((size_t)2));
 (void)v_params;
@@ -20005,7 +20112,11 @@ if ((v_skip && (t_133 = sl_binding_type(v_self, SL_BYTES("self")), (!eq_Type(t_1
 {
 size_t v_g = sl_child(v_self, v_params, ((size_t)0));
 (void)v_g;
-(t_160 = sl_child(v_self, v_g, (t_156 = sl_arity(v_self, v_g), sub(t_156, ((size_t)1)))), t_166 = sl_read_type(sl_binding_type(v_self, SL_BYTES("self"))), sl_infer_pattern(v_self, v_site, t_160, t_166, v_site));
+ty_Type v_receiver = sl_read_type(sl_binding_type(v_self, SL_BYTES("self")));
+(void)v_receiver;
+ty_Type v_t = ((sl_is_kind(v_self, v_g, sl_KBorrowed()) && sl_vector_view(v_receiver)) ? sl_element(v_receiver) : v_receiver);
+(void)v_t;
+(t_188 = sl_child(v_self, v_g, (t_184 = sl_arity(v_self, v_g), sub(t_184, ((size_t)1)))), sl_infer_pattern(v_self, v_site, t_188, v_t, v_site));
 }
 }
 {
@@ -20020,11 +20131,11 @@ size_t stop = sl_arity(v_self, v_params);
 for (; v_i < stop; ++v_i) {
 size_t v_group = sl_child(v_self, v_params, v_i);
 (void)v_group;
-size_t v_pattern = sl_child(v_self, v_group, (t_213 = sl_arity(v_self, v_group), sub(t_213, ((size_t)1))));
+size_t v_pattern = sl_child(v_self, v_group, (t_237 = sl_arity(v_self, v_group), sub(t_237, ((size_t)1))));
 (void)v_pattern;
 {
 size_t v_j = ((size_t)0);
-size_t stop = (t_225 = sl_arity(v_self, v_group), sub(t_225, ((size_t)1)));
+size_t stop = (t_249 = sl_arity(v_self, v_group), sub(t_249, ((size_t)1)));
 for (; v_j < stop; ++v_j) {
 if (v_index>((size_t)0)) {
 {
@@ -21330,13 +21441,14 @@ static void sl_check_init(Compiler * v_self, size_t v_value, bool v_changing, ty
 (void)v_changing;
 (void)v_want;
 Bytes t_88;
-Bytes t_109;
-bool t_118;
-bool t_138;
-bool t_147;
-ty_Span t_208;
-Bytes t_216;
-Bytes t_220;
+bool t_123;
+Bytes t_143;
+bool t_152;
+bool t_172;
+bool t_181;
+ty_Span t_243;
+Bytes t_251;
+Bytes t_255;
 {
 if ((((sl_owner(v_self, v_want) || sl_vector_new(v_self, v_value)) || sl_named_call(v_self, v_value, SL_BYTES("move"))) || (sl_is_kind(v_self, v_value, sl_KCall()) && sl_owner(v_self, sl_return_type(v_self, sl_spelling(v_self, v_value, ((size_t)0))))))) {
 sl_take_owner(v_self, v_value, v_want);
@@ -21350,16 +21462,26 @@ sl_check_try(v_self, v_value, v_want);
 if ((sl_is_kind(v_self, v_value, sl_KMethod()) && (t_88 = sl_spelling(v_self, v_value, ((size_t)1)), equal(t_88, SL_BYTES("pop"))))) {
 sl_check_method(v_self, v_value);
 } else {
-if ((sl_is_kind(v_self, v_value, sl_KMethod()) && (t_109 = sl_spelling(v_self, v_value, ((size_t)1)), equal(t_109, SL_BYTES("view"))))) {
+if (((!sl_compiler_mode(v_self)) && sl_is_kind(v_self, v_value, sl_KSlice()))) {
 {
-(t_118 = (!v_changing), sl_need(v_self, t_118, v_value, SL_BYTES("a view must be immutable")));
+sl_check_local(v_self, v_value, sl_KSlice());
+if (sl_vector_view(sl_inferred_type(v_self, v_value))) {
+{
+(t_123 = (!v_changing), sl_need(v_self, t_123, v_value, SL_BYTES("a view must be immutable")));
+}
+}
+}
+} else {
+if ((sl_is_kind(v_self, v_value, sl_KMethod()) && (t_143 = sl_spelling(v_self, v_value, ((size_t)1)), equal(t_143, SL_BYTES("view"))))) {
+{
+(t_152 = (!v_changing), sl_need(v_self, t_152, v_value, SL_BYTES("a view must be immutable")));
 sl_check_method(v_self, v_value);
 }
 } else {
 if (sl_named_call(v_self, v_value, SL_BYTES("vec_view"))) {
 {
-(t_138 = (!sl_compiler_mode(v_self)), sl_need(v_self, t_138, v_value, SL_BYTES("owned storage is unavailable in compiler mode")));
-(t_147 = (!v_changing), sl_need(v_self, t_147, v_value, SL_BYTES("a view must be immutable")));
+(t_172 = (!sl_compiler_mode(v_self)), sl_need(v_self, t_172, v_value, SL_BYTES("owned storage is unavailable in compiler mode")));
+(t_181 = (!v_changing), sl_need(v_self, t_181, v_value, SL_BYTES("a view must be immutable")));
 sl_check_call(v_self, sl_call_site(v_self, sl_NodeId(v_value)));
 }
 } else {
@@ -21372,11 +21494,12 @@ sl_check(v_self, v_value, (sl_view_type(v_want) ? sl_TUnknown() : v_want));
 }
 }
 }
+}
 ty_Type v_actual = sl_inferred_type(v_self, v_value);
 (void)v_actual;
 if (((!eq_Type(v_want, sl_TUnknown())) && (!sl_same_type(v_actual, v_want)))) {
 {
-(t_208 = sl_source_span(v_self, sl_NodeId(v_value)), t_216 = sl_diagnostic_type(v_self, v_want), t_220 = sl_diagnostic_type(v_self, v_actual), sl_report(v_self, t_208, SL_BYTES("type_mismatch"), SL_BYTES("type mismatch"), t_216, t_220, SL_BYTES(""), ((size_t)0)));
+(t_243 = sl_source_span(v_self, sl_NodeId(v_value)), t_251 = sl_diagnostic_type(v_self, v_want), t_255 = sl_diagnostic_type(v_self, v_actual), sl_report(v_self, t_243, SL_BYTES("type_mismatch"), SL_BYTES("type mismatch"), t_251, t_255, SL_BYTES(""), ((size_t)0)));
 }
 }
 }
@@ -21386,15 +21509,23 @@ static void sl_check_scoped_operand(Compiler * v_self, size_t v_id, ty_Type v_ac
 (void)v_id;
 (void)v_actual;
 (void)v_want;
-size_t t_39;
-Bytes t_74;
-bool t_116;
+ty_Type t_32;
+ty_Span t_44;
+Bytes t_54;
+size_t t_88;
+Bytes t_123;
+bool t_165;
 {
-bool v_borrow = ((sl_is_kind(v_self, v_id, sl_KVariable()) || ((((!sl_compiler_mode(v_self)) && sl_owner(v_self, v_actual)) && (!sl_is_kind(v_self, v_id, sl_KBorrowMut()))) && ((t_39 = sl_path_parts(v_self, v_id), (t_39>((size_t)0))) || sl_indexed_path(v_self, v_id)))) || ((eq_Type(v_actual, sl_TByteView())) && (sl_named_call(v_self, v_id, SL_BYTES("vec_view")) || (sl_is_kind(v_self, v_id, sl_KMethod()) && (t_74 = sl_spelling(v_self, v_id, ((size_t)1)), equal(t_74, SL_BYTES("view")))))));
+if ((((eq_Type(v_want, sl_TBytes())) && (sl_vector(v_actual) || sl_vector_view(v_actual))) && (t_32 = sl_element(v_actual), (eq_Type(t_32, sl_TU8()))))) {
+{
+(t_44 = sl_source_span(v_self, sl_NodeId(v_id)), t_54 = sl_diagnostic_type(v_self, v_actual), sl_report(v_self, t_44, SL_BYTES("byte_loan"), SL_BYTES("a borrowed vector of u8 cannot become immutable Bytes"), SL_BYTES("Bytes"), t_54, SL_BYTES(""), ((size_t)0)));
+}
+}
+bool v_borrow = ((sl_is_kind(v_self, v_id, sl_KVariable()) || ((((!sl_compiler_mode(v_self)) && sl_owner(v_self, v_actual)) && (!sl_is_kind(v_self, v_id, sl_KBorrowMut()))) && ((t_88 = sl_path_parts(v_self, v_id), (t_88>((size_t)0))) || sl_indexed_path(v_self, v_id)))) || ((eq_Type(v_actual, sl_TByteView())) && (sl_named_call(v_self, v_id, SL_BYTES("vec_view")) || (sl_is_kind(v_self, v_id, sl_KMethod()) && (t_123 = sl_spelling(v_self, v_id, ((size_t)1)), equal(t_123, SL_BYTES("view")))))));
 (void)v_borrow;
 bool v_matches = (sl_same_type(v_actual, v_want) || (sl_owner(v_self, v_actual) && sl_owner(v_self, v_want)));
 (void)v_matches;
-(t_116 = ((v_matches && v_borrow) && ((!sl_compiler_mode(v_self)) || sl_vector(v_actual))), sl_need(v_self, t_116, v_id, SL_BYTES("scoped storage requires a named loan or move")));
+(t_165 = ((v_matches && v_borrow) && ((!sl_compiler_mode(v_self)) || sl_vector(v_actual))), sl_need(v_self, t_165, v_id, SL_BYTES("scoped storage requires a named loan or move")));
 }
 }
 static bool sl_mutating_method(const Compiler * v_self, size_t v_id) {
@@ -21568,12 +21699,18 @@ sl_check_transfers(v_self, v_scope, v_slot, v_arg, v_binding);
 }
 }
 }
+static size_t sl_view_source(const Compiler * v_self, size_t v_id) {
+(void)v_self;
+(void)v_id;
+size_t t_21;
+return ((sl_is_kind(v_self, v_id, sl_KSlice()) && (!(t_21 = sl_child(v_self, v_id, ((size_t)0)), sl_is_kind(v_self, t_21, sl_KName())))) ? sl_view_source(v_self, sl_child(v_self, v_id, ((size_t)0))) : (sl_is_kind(v_self, v_id, sl_KMethod()) ? sl_child(v_self, v_id, ((size_t)0)) : (sl_is_kind(v_self, v_id, sl_KCall()) ? sl_child(v_self, v_id, ((size_t)1)) : v_id)));
+}
 static void sl_check_lifetime(Compiler * v_self, size_t v_scope, size_t v_slot) {
 (void)v_self;
 (void)v_scope;
 (void)v_slot;
-ty_NodeId t_53;
-size_t t_77;
+ty_NodeId t_42;
+size_t t_66;
 {
 size_t v_declaration = sl_child(v_self, v_scope, v_slot);
 (void)v_declaration;
@@ -21581,15 +21718,15 @@ size_t v_init = sl_initializer(v_self, v_declaration);
 (void)v_init;
 if (sl_view_type(sl_inferred_type(v_self, v_declaration))) {
 {
-size_t v_source = sl_child(v_self, v_init, (sl_is_kind(v_self, v_init, sl_KMethod()) ? ((size_t)0) : ((size_t)1)));
+size_t v_source = sl_view_source(v_self, v_init);
 (void)v_source;
-ty_AccessGuard v_guard = sl_DuringView((t_53 = sl_NodeId(v_declaration), sl_ViewOrigin(t_53, sl_NodeId(v_scope))));
+ty_AccessGuard v_guard = sl_DuringView((t_42 = sl_NodeId(v_declaration), sl_ViewOrigin(t_42, sl_NodeId(v_scope))));
 (void)v_guard;
 {
 size_t v_i = add(v_slot, ((size_t)1));
 size_t stop = sl_arity(v_self, v_scope);
 for (; v_i < stop; ++v_i) {
-(t_77 = sl_child(v_self, v_scope, v_i), sl_forbid_access(v_self, t_77, v_source, v_guard));
+(t_66 = sl_child(v_self, v_scope, v_i), sl_forbid_access(v_self, t_66, v_source, v_guard));
 }}
 }
 } else {
@@ -21608,16 +21745,20 @@ return ((((!equal(v_n, SL_BYTES("move")) && (!sl_parallel_fold(v_n))) && (!(t_35
 static void sl_check_owners(Compiler * v_self, size_t v_id) {
 (void)v_self;
 (void)v_id;
-size_t t_109;
-size_t t_142;
-size_t t_172;
+size_t t_110;
+size_t t_114;
+size_t t_141;
+size_t t_174;
 size_t t_205;
-size_t t_228;
-size_t t_234;
-size_t t_286;
-size_t t_299;
-size_t t_334;
-size_t t_352;
+size_t t_240;
+size_t t_252;
+size_t t_282;
+size_t t_305;
+size_t t_313;
+size_t t_366;
+size_t t_379;
+size_t t_414;
+size_t t_432;
 {
 ty_NodeKind v_k = sl_node_kind(v_self, v_id);
 (void)v_k;
@@ -21648,17 +21789,28 @@ sl_check_disjoint(v_self, v_arg, sl_child(v_self, v_id, v_j));
 }}
 }
 } else {
-if ((v_constructor && sl_owner(v_self, sl_inferred_type(v_self, v_arg)))) {
-sl_check_transfers(v_self, v_id, v_i, v_arg, false);
-} else {
-if ((((t_109 = sl_path_parts(v_self, v_arg), (t_109>((size_t)0))) || sl_indexed_path(v_self, v_arg)) && sl_owner(v_self, sl_inferred_type(v_self, v_arg)))) {
+if (sl_vector_view(sl_inferred_type(v_self, v_arg))) {
 {
 {
 size_t v_j = SL_NEXT_PROVEN(v_i, ((size_t)1));
 size_t stop = sl_arity(v_self, v_id);
 for (; v_j < stop; ++v_j) {
-(t_142 = sl_child(v_self, v_id, v_j), sl_forbid_access(v_self, t_142, v_arg, sl_DuringCall()));
+(t_110 = sl_child(v_self, v_id, v_j), t_114 = sl_view_source(v_self, v_arg), sl_forbid_access(v_self, t_110, t_114, sl_DuringCall()));
 }}
+}
+} else {
+if ((v_constructor && sl_owner(v_self, sl_inferred_type(v_self, v_arg)))) {
+sl_check_transfers(v_self, v_id, v_i, v_arg, false);
+} else {
+if ((((t_141 = sl_path_parts(v_self, v_arg), (t_141>((size_t)0))) || sl_indexed_path(v_self, v_arg)) && sl_owner(v_self, sl_inferred_type(v_self, v_arg)))) {
+{
+{
+size_t v_j = SL_NEXT_PROVEN(v_i, ((size_t)1));
+size_t stop = sl_arity(v_self, v_id);
+for (; v_j < stop; ++v_j) {
+(t_174 = sl_child(v_self, v_id, v_j), sl_forbid_access(v_self, t_174, v_arg, sl_DuringCall()));
+}}
+}
 }
 }
 }
@@ -21672,18 +21824,27 @@ if (sl_mutating_method(v_self, v_id)) {
 size_t v_i = ((size_t)2);
 size_t stop = sl_arity(v_self, v_id);
 for (; v_i < stop; ++v_i) {
-(t_172 = sl_child(v_self, v_id, ((size_t)0)), sl_check_disjoint(v_self, t_172, sl_child(v_self, v_id, v_i)));
+(t_205 = sl_child(v_self, v_id, ((size_t)0)), sl_check_disjoint(v_self, t_205, sl_child(v_self, v_id, v_i)));
 }}
+}
+} else {
+if (((eq_NodeKind(v_k, sl_KSlice())) && sl_vector_view(sl_inferred_type(v_self, v_id)))) {
+{
+size_t v_source = sl_view_source(v_self, v_id);
+(void)v_source;
+(t_240 = sl_child(v_self, v_id, ((size_t)1)), sl_forbid_access(v_self, t_240, v_source, sl_DuringCall()));
+(t_252 = sl_child(v_self, v_id, ((size_t)2)), sl_forbid_access(v_self, t_252, v_source, sl_DuringCall()));
 }
 } else {
 if (((eq_NodeKind(v_k, sl_KIndex())) && sl_vector(sl_inferred_type(v_self, sl_child(v_self, v_id, ((size_t)0)))))) {
 {
-(t_205 = sl_child(v_self, v_id, ((size_t)1)), sl_forbid_access(v_self, t_205, v_id, sl_DuringCall()));
+(t_282 = sl_child(v_self, v_id, ((size_t)1)), sl_forbid_access(v_self, t_282, v_id, sl_DuringCall()));
 }
 } else {
 if (((eq_NodeKind(v_k, sl_KSlotIndex())) && (!sl_compiler_mode(v_self)))) {
 {
-(t_228 = sl_child(v_self, v_id, ((size_t)1)), t_234 = sl_child(v_self, v_id, ((size_t)0)), sl_forbid_access(v_self, t_228, t_234, sl_DuringCall()));
+(t_305 = sl_child(v_self, v_id, ((size_t)1)), t_313 = sl_view_source(v_self, sl_child(v_self, v_id, ((size_t)0))), sl_forbid_access(v_self, t_305, t_313, sl_DuringCall()));
+}
 }
 }
 }
@@ -21700,9 +21861,9 @@ if ((sl_is_binding(sl_node_kind(v_self, v_n)) && sl_scoped_type(v_self, sl_infer
 sl_check_lifetime(v_self, v_id, v_i);
 }
 }
-if ((sl_mutating_method(v_self, v_n) && (t_286 = sl_arity(v_self, v_n), (t_286>((size_t)2))))) {
+if ((sl_mutating_method(v_self, v_n) && (t_366 = sl_arity(v_self, v_n), (t_366>((size_t)2))))) {
 {
-size_t v_value = sl_child(v_self, v_n, (t_299 = sl_arity(v_self, v_n), sub(t_299, ((size_t)1))));
+size_t v_value = sl_child(v_self, v_n, (t_379 = sl_arity(v_self, v_n), sub(t_379, ((size_t)1))));
 (void)v_value;
 if (sl_owner(v_self, sl_inferred_type(v_self, v_value))) {
 {
@@ -21711,9 +21872,9 @@ sl_check_transfers(v_self, v_id, v_i, v_value, true);
 }
 }
 }
-if ((sl_is_kind(v_self, v_n, sl_KReturn()) && (t_334 = SL_NEXT_PROVEN(v_i, ((size_t)1)), (t_334<sl_arity(v_self, v_id))))) {
+if ((sl_is_kind(v_self, v_n, sl_KReturn()) && (t_414 = SL_NEXT_PROVEN(v_i, ((size_t)1)), (t_414<sl_arity(v_self, v_id))))) {
 {
-(t_352 = sl_child(v_self, v_n, ((size_t)0)), sl_check_transfers(v_self, v_id, v_i, t_352, false));
+(t_432 = sl_child(v_self, v_n, ((size_t)0)), sl_check_transfers(v_self, v_id, v_i, t_432, false));
 }
 }
 sl_check_owners(v_self, v_n);
@@ -22810,20 +22971,23 @@ static void sl_check_field(Compiler * v_self, size_t v_id, bool v_nested) {
 (void)v_self;
 (void)v_id;
 (void)v_nested;
-size_t t_41;
-bool t_125;
-Bytes t_180;
-bool t_220;
-Bytes t_253;
-bool t_281;
-ty_Type t_277;
+size_t t_58;
+bool t_143;
+Bytes t_198;
+bool t_238;
+Bytes t_271;
+bool t_299;
+ty_Type t_295;
 {
 size_t v_base = sl_child(v_self, v_id, ((size_t)0));
 (void)v_base;
 if ((v_nested && sl_state_field(v_self, v_base))) {
 sl_check_field(v_self, v_base, false);
 } else {
-if (((v_nested && (!sl_compiler_mode(v_self))) && ((t_41 = sl_path_parts(v_self, v_base), (t_41>((size_t)0))) || sl_indexed_path(v_self, v_base)))) {
+if (((v_nested && (!sl_compiler_mode(v_self))) && sl_is_kind(v_self, v_base, sl_KSlice()))) {
+sl_check_slice(v_self, v_base);
+} else {
+if (((v_nested && (!sl_compiler_mode(v_self))) && ((t_58 = sl_path_parts(v_self, v_base), (t_58>((size_t)0))) || sl_indexed_path(v_self, v_base)))) {
 sl_check_named_path(v_self, v_base);
 } else {
 if (v_nested) {
@@ -22837,20 +23001,21 @@ sl_annotate(v_self, v_base, sl_read_type(sl_binding_type(v_self, sl_text(v_self,
 }
 }
 }
+}
 ty_Type v_t = sl_inferred_type(v_self, v_base);
 (void)v_t;
-(t_125 = (!eq_Type(v_t, sl_TUnknown())), sl_need(v_self, t_125, v_base, SL_BYTES("unknown local")));
+(t_143 = (!eq_Type(v_t, sl_TUnknown())), sl_need(v_self, t_143, v_base, SL_BYTES("unknown local")));
 size_t v_field = sl_child(v_self, v_id, ((size_t)1));
 (void)v_field;
 bool v_byte_field = (((eq_Type(v_t, sl_TByteVec())) && v_nested) && (!sl_is_kind(v_self, v_base, sl_KVariable())));
 (void)v_byte_field;
-if ((((((eq_Type(v_t, sl_TBytes())) || sl_view_type(v_t)) || sl_vector(v_t)) || v_byte_field) && (t_180 = sl_text(v_self, v_field), equal(t_180, SL_BYTES("len"))))) {
+if ((((((eq_Type(v_t, sl_TBytes())) || sl_view_type(v_t)) || sl_vector(v_t)) || v_byte_field) && (t_198 = sl_text(v_self, v_field), equal(t_198, SL_BYTES("len"))))) {
 sl_annotate(v_self, v_id, sl_TUsize());
 } else {
 {
 size_t v_d = sl_type_id(v_self, (sl_context_type(v_t) ? sl_TNamed(SL_BYTES("CompilerState")) : v_t));
 (void)v_d;
-(t_220 = ((v_d!=((size_t)0)) && sl_is_kind(v_self, v_d, sl_KRecord())), sl_need(v_self, t_220, v_field, SL_BYTES("expected a record")));
+(t_238 = ((v_d!=((size_t)0)) && sl_is_kind(v_self, v_d, sl_KRecord())), sl_need(v_self, t_238, v_field, SL_BYTES("expected a record")));
 sl_field_access(v_self, v_d, v_field, false);
 {
 size_t v_i = ((size_t)1);
@@ -22858,13 +23023,13 @@ size_t stop = sl_record_end(v_self, v_d);
 for (; v_i < stop; ++v_i) {
 size_t v_f = sl_child(v_self, v_d, v_i);
 (void)v_f;
-if ((t_253 = sl_spelling(v_self, v_f, ((size_t)0)), equal(t_253, sl_text(v_self, v_field)))) {
+if ((t_271 = sl_spelling(v_self, v_f, ((size_t)0)), equal(t_271, sl_text(v_self, v_field)))) {
 {
 sl_annotate(v_self, v_id, sl_child_type(v_self, v_f, ((size_t)1)));
 }
 }
 }}
-(t_281 = (t_277 = sl_inferred_type(v_self, v_id), (!eq_Type(t_277, sl_TUnknown()))), sl_need(v_self, t_281, v_field, SL_BYTES("unknown field")));
+(t_299 = (t_295 = sl_inferred_type(v_self, v_id), (!eq_Type(t_295, sl_TUnknown()))), sl_need(v_self, t_299, v_field, SL_BYTES("unknown field")));
 }
 }
 }
@@ -23552,28 +23717,33 @@ bool v_buffer_read = (equal(v_callee, SL_BYTES("buf_size")) || equal(v_callee, S
 static void sl_check_slot(Compiler * v_self, size_t v_id) {
 (void)v_self;
 (void)v_id;
-bool t_43;
-ty_Type t_38;
-size_t t_57;
-ty_Type t_81;
+bool t_53;
+ty_Type t_48;
+size_t t_68;
+ty_Type t_92;
+ty_Type t_100;
 {
 size_t v_field = sl_child(v_self, v_id, ((size_t)0));
 (void)v_field;
 if (sl_compiler_mode(v_self)) {
 sl_check_table(v_self, v_field, false);
 } else {
+if (sl_is_kind(v_self, v_field, sl_KSlice())) {
+sl_check_slice(v_self, v_field);
+} else {
 {
 sl_check_named_path(v_self, v_field);
-(t_43 = (sl_vector(sl_inferred_type(v_self, v_field)) || (t_38 = sl_inferred_type(v_self, v_field), (eq_Type(t_38, sl_TByteVec())))), sl_need(v_self, t_43, v_field, SL_BYTES("non-vector fields are read-only")));
+(t_53 = (sl_vector(sl_inferred_type(v_self, v_field)) || (t_48 = sl_inferred_type(v_self, v_field), (eq_Type(t_48, sl_TByteVec())))), sl_need(v_self, t_53, v_field, SL_BYTES("non-vector fields are read-only")));
 }
 }
-(t_57 = sl_child(v_self, v_id, ((size_t)1)), sl_check(v_self, t_57, sl_TUsize()));
+}
+(t_68 = sl_child(v_self, v_id, ((size_t)1)), sl_check(v_self, t_68, sl_TUsize()));
 if (sl_compiler_mode(v_self)) {
 {
 sl_check_table_index(v_self, v_field, sl_child(v_self, v_id, ((size_t)1)));
 }
 }
-sl_annotate(v_self, v_id, ((t_81 = sl_inferred_type(v_self, v_field), (eq_Type(t_81, sl_TByteVec()))) ? sl_TU8() : sl_element(sl_inferred_type(v_self, v_field))));
+sl_annotate(v_self, v_id, (((t_92 = sl_inferred_type(v_self, v_field), (eq_Type(t_92, sl_TByteVec()))) || (t_100 = sl_inferred_type(v_self, v_field), (eq_Type(t_100, sl_TBytes())))) ? sl_TU8() : sl_element(sl_inferred_type(v_self, v_field))));
 }
 }
 static void sl_check_table_index(Compiler * v_self, size_t v_table, size_t v_id) {
@@ -24626,8 +24796,6 @@ static void sl_resolve_vector(Compiler * v_self, size_t v_n) {
 bool t_17;
 size_t t_13;
 bool t_95;
-size_t t_131;
-size_t t_143;
 {
 (t_17 = (t_13 = sl_arity(v_self, v_n), (t_13==((size_t)2))), sl_need(v_self, t_17, v_n, SL_BYTES("expected Vec[T]")));
 size_t v_item = sl_child(v_self, v_n, ((size_t)1));
@@ -24643,14 +24811,24 @@ sl_unavailable(v_self, v_item);
 bool v_plain = ((sl_value_type(v_self, v_t) && (!sl_resource(v_t))) && ((!sl_compiler_mode(v_self)) || ((!eq_Type(v_t, sl_TToken())) && (!eq_Type(v_t, sl_TMark())))));
 (void)v_plain;
 (t_95 = (v_plain || ((!sl_compiler_mode(v_self)) && sl_owner(v_self, v_t))), sl_need(v_self, t_95, v_item, (sl_compiler_mode(v_self) ? SL_BYTES("expected a copyable vector element") : SL_BYTES("expected a value or an owning vector element"))));
+sl_note_vector_element(v_self, v_t, v_item);
+sl_resolve_storage(v_self, v_n);
+}
+}
+static void sl_note_vector_element(Compiler * v_self, ty_Type v_t, size_t v_item) {
+(void)v_self;
+(void)v_t;
+(void)v_item;
+size_t t_37;
+size_t t_49;
+{
 size_t v_d = sl_type_id(v_self, v_t);
 (void)v_d;
-if ((((v_d!=((size_t)0)) && (!sl_record_owner(v_self, v_t))) && (t_131 = sl_number_of(v_self, sl_child(v_self, v_d, ((size_t)0))), (t_131==((size_t)0))))) {
+if ((((v_d!=((size_t)0)) && (!sl_record_owner(v_self, v_t))) && (t_37 = sl_number_of(v_self, sl_child(v_self, v_d, ((size_t)0))), (t_37==((size_t)0))))) {
 {
-(t_143 = sl_child(v_self, v_d, ((size_t)0)), sl_note_number(v_self, t_143, v_item));
+(t_49 = sl_child(v_self, v_d, ((size_t)0)), sl_note_number(v_self, t_49, v_item));
 }
 }
-sl_resolve_storage(v_self, v_n);
 }
 }
 static void sl_check_vector_new(Compiler * v_self, size_t v_id) {
@@ -24863,5 +25041,114 @@ static void sl_emit_vector_read(Compiler * v_self, size_t v_id) {
 (void)v_self;
 (void)v_id;
 sl_render(v_self, v_id, SL_BYTES("SL_VEC_AT($T, v_$0, ($1))"));
+}
+static void sl_check_slice(Compiler * v_self, size_t v_id) {
+(void)v_self;
+(void)v_id;
+bool t_73;
+bool t_92;
+size_t t_106;
+size_t t_116;
+{
+size_t v_base = sl_child(v_self, v_id, ((size_t)0));
+(void)v_base;
+if (sl_is_kind(v_self, v_base, sl_KName())) {
+sl_annotate(v_self, v_base, sl_read_type(sl_binding_type(v_self, sl_text(v_self, v_base))));
+} else {
+if (sl_is_kind(v_self, v_base, sl_KSlice())) {
+sl_check_slice(v_self, v_base);
+} else {
+sl_check_named_path(v_self, v_base);
+}
+}
+ty_Type v_t = sl_inferred_type(v_self, v_base);
+(void)v_t;
+(t_73 = (((eq_Type(v_t, sl_TBytes())) || sl_vector(v_t)) || sl_vector_view(v_t)), sl_need(v_self, t_73, v_id, SL_BYTES("expected a byte slice or vector")));
+if (!eq_Type(v_t, sl_TBytes())) {
+{
+(t_92 = (!sl_owner(v_self, sl_element(v_t))), sl_need(v_self, t_92, v_id, SL_BYTES("a slice needs copyable elements")));
+}
+}
+(t_106 = sl_child(v_self, v_id, ((size_t)1)), sl_check(v_self, t_106, sl_TUsize()));
+(t_116 = sl_child(v_self, v_id, ((size_t)2)), sl_check(v_self, t_116, sl_TUsize()));
+sl_annotate(v_self, v_id, ((eq_Type(v_t, sl_TBytes())) ? sl_TBytes() : sl_TVectorView(sl_type_key(v_t))));
+}
+}
+static void sl_check_slice_argument(Compiler * v_self, size_t v_id, ty_Type v_want, Bytes v_name, size_t v_index) {
+(void)v_self;
+(void)v_id;
+(void)v_want;
+(void)v_name;
+(void)v_index;
+bool t_30;
+ty_Type t_39;
+Bytes t_67;
+bool t_100;
+bool t_113;
+Bytes t_128;
+ty_Span t_142;
+Bytes t_150;
+Bytes t_154;
+{
+ty_NodeKind v_k = sl_node_kind(v_self, v_id);
+(void)v_k;
+(t_30 = (!eq_NodeKind(v_k, sl_KBorrowMut())), sl_need(v_self, t_30, v_id, SL_BYTES("a read-only slice cannot take mut")));
+if (t_39 = sl_inferred_type(v_self, v_id), (eq_Type(t_39, sl_TUnknown()))) {
+{
+if (eq_NodeKind(v_k, sl_KSlice())) {
+sl_check_local(v_self, v_id, v_k);
+} else {
+if (((eq_NodeKind(v_k, sl_KMethod())) && (t_67 = sl_spelling(v_self, v_id, ((size_t)1)), equal(t_67, SL_BYTES("view"))))) {
+sl_check_method(v_self, v_id);
+} else {
+sl_check_named_path(v_self, v_id);
+}
+}
+}
+}
+ty_Type v_actual = sl_inferred_type(v_self, v_id);
+(void)v_actual;
+(t_100 = (sl_vector(v_actual) || sl_vector_view(v_actual)), sl_need(v_self, t_100, v_id, SL_BYTES("expected a vector or a typed view")));
+(t_113 = (!sl_owner(v_self, sl_element(v_actual))), sl_need(v_self, t_113, v_id, SL_BYTES("a slice needs copyable elements")));
+if (((!eq_Type(v_want, sl_TUnknown())) && (t_128 = sl_type_key(v_actual), !equal(t_128, sl_type_key(v_want))))) {
+{
+(t_142 = sl_source_span(v_self, sl_NodeId(v_id)), t_150 = sl_diagnostic_type(v_self, v_want), t_154 = sl_diagnostic_type(v_self, v_actual), sl_report(v_self, t_142, SL_BYTES("argument_type"), SL_BYTES("type mismatch"), t_150, t_154, v_name, v_index));
+}
+}
+}
+}
+static void sl_emit_slice(Compiler * v_self, size_t v_id) {
+(void)v_self;
+(void)v_id;
+size_t t_22;
+{
+ty_Type v_t = sl_inferred_type(v_self, v_id);
+(void)v_t;
+bool v_named = (t_22 = sl_child(v_self, v_id, ((size_t)0)), sl_is_kind(v_self, t_22, sl_KName()));
+(void)v_named;
+if ((!sl_vector_view(v_t))) {
+sl_render(v_self, v_id, (v_named ? SL_BYTES("slice(v_$0, $1, $2)") : SL_BYTES("slice($0, $1, $2)")));
+} else {
+{
+bool v_whole = sl_vector(sl_inferred_type(v_self, sl_child(v_self, v_id, ((size_t)0))));
+(void)v_whole;
+sl_write(v_self, SL_BYTES("slop_vec_slice("));
+if (v_whole) {
+{
+sl_write(v_self, SL_BYTES("slop_vec_view("));
+}
+}
+sl_render(v_self, v_id, (v_named ? SL_BYTES("v_$0") : SL_BYTES("$0")));
+if (v_whole) {
+{
+sl_write(v_self, SL_BYTES(")"));
+}
+}
+sl_render(v_self, v_id, SL_BYTES(", $1, $2, sizeof("));
+sl_write_type(v_self, sl_element(v_t));
+sl_write(v_self, SL_BYTES("))"));
+}
+}
+}
 }
 #include "compile_driver.c"

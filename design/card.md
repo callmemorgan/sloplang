@@ -6,7 +6,7 @@ For a body-only edit, use ASCII and return just the expression after `=`. Keep t
 
 ## Native compiler
 
-[Overflow](#choose-an-overflow-policy) · [Generics](#generics) · [Vectors](#growable-vectors) · [Owned fields](#records-with-owned-fields) · [Effects](#effects-and-storage)
+[Overflow](#choose-an-overflow-policy) · [Generics](#generics) · [Vectors](#growable-vectors) · [Slices](#typed-slices) · [Owned fields](#records-with-owned-fields) · [Effects](#effects-and-storage)
 
 Give every named function a signature, such as `fn add(x y:usize)->usize = x+y`. Put `=` before every body, including a block. Blocks use braces, one statement per line, no semicolons, and a final expression for the result. Bind and update variables with `let n = 0`, `let mut n = 0` and `n = n+1`.
 
@@ -163,6 +163,23 @@ For copyable element types, import the [vector helpers](../std/vec.slop) with `u
 
 `let mut saved = copy(xs)` allocates a separate array. `extend(mut saved,xs)` appends every item in order. The two owners must be distinct. Both operations require `alloc` and `state`. They copy values, so a `Bytes` value still points to the same immutable bytes. All five helpers are ordinary Slop functions.
 
+### Typed slices
+
+Use `in xs:[u32]` to accept a whole `Vec[u32]`, a named view or a range such as `ids[lo..hi]`. The upper bound is exclusive. Both bounds are checked and must satisfy `0 <= lo <= hi <= ids.len`. An empty range, including one starting at the end, is valid. Index 0 in the slice is index `lo` in the input.
+
+```slop
+use std.arithmetic.{Overflow}
+use std.stream.{try_fold}
+
+fn sum_even(in xs:[u32])->Result[u32,Overflow]
+= xs |> filter(|x| x%2 == 0)
+     |> try_fold(0,|acc x| acc +? x)
+```
+
+The [runnable pipeline](../examples/pipeline.slop) passes both the full input and smaller windows. A temporary slice lasts through the call. A named slice like `let window=xs[1..xs.len]` keeps the owner borrowed until the end of its block. You can index or reslice it. You cannot mutate, store, return or capture it. To keep independent storage, use [`copy(window)`](../std/vec.slop).
+
+Use `in xs:[T]` in a generic helper for copyable vector elements, including `u8`. The literal spelling `in src:[u8]` keeps its original meaning of immutable `Bytes`. A range of a growable `Vec[u8]` cannot become `Bytes`. Use a generic slice helper to read it.
+
 ### Filter and fold a vector
 
 ```slop
@@ -177,7 +194,7 @@ fn sum_even(in xs:Vec[u32])->Result[u32,Overflow] !{} =
 In [this example](../examples/stream.slop), `filter` supplies the vector and predicate to [`std.stream`](../std/stream.slop). Import the consumer. The compiler recognizes `filter` at the call site unless your own function or callback supplies that name. Use one filter per consumer. A filter cannot be saved, returned or passed to an arbitrary function.
 
 - `xs |> filter(keep) |> try_fold(seed,step)` calls `step(total,x)` on each hit.
-- `xs |> filter(keep) |> try_fold_at(seed,step)` also passes the original zero-based input position as the third argument. Import `try_fold_at` to use it.
+- `xs |> filter(keep) |> try_fold_at(seed,step)` also passes the zero-based position in the supplied vector or slice as the third argument. Import `try_fold_at` to use it.
 - `xs |> filter(keep) |> collect` returns a fresh vector in input order.
 
 The first form also works as `try_fold(filter(xs,keep),seed,step)` or `try_fold(xs,keep,seed,step)`. The input stays borrowed while the seed runs. An error in the seed skips every callback. An error in a step stops the loop. Neither fold needs an intermediate vector. If you need type arguments, put them on the consumer, as in `try_fold[u32,u32,Overflow]`.
@@ -331,12 +348,6 @@ fn transfer(mut src dst:u32,n:u32)->Unit
 
 ## Proposed syntax
 
-The native compiler runs [the vector version](../examples/stream.slop) of this sketch. The proposed input type `[u32]` would also let the caller pass a borrowed slice. The parser accepts the sketch.
-
-```slop
-fn sum_even(in xs:[u32])->Result[u32,Overflow]
-= xs |> filter(|x| x%2 == 0)
-     |> try_fold(0,|acc x| acc +? x)
-```
+The [working `first`](../examples/pipeline.slop) borrows a typed slice. The [design sketch](language.md#reading-a-definition) adds an explicit `Copy` constraint and an `ensures` clause.
 
 The proposed [proof rules](verification.md) would require proof before using direct arithmetic. Native arithmetic today uses [runtime checks](../bootstrap/README.md#runtime-checks).

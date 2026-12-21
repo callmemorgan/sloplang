@@ -171,6 +171,10 @@ Use an existing, trusted parent directory on a local filesystem that supports th
 
 A [view](../compiler/ownership.slop) is read-only and keeps the owner from changing or moving through the end of its block. In ordinary programs, `in xs:Vec[T]` borrows for reading and `mut xs:Vec[T]` gives a `Unit` helper exclusive use. Any later argument must respect earlier loans, including implicit `self`. Evaluate `let item = xs[0]` before `xs.push(item)` to keep the read separate from the write.
 
+A [typed slice](../design/card.md#typed-slices) uses the existing `SlopView` pointer and element count. A whole vector passed to `in xs:[T]` lends a view. A range checks both bounds, then advances the pointer by the lower index times the element size. An empty range uses a null pointer and length zero, avoiding pointer arithmetic on an empty input. [The ownership walk](../compiler/ownership.slop) protects the source through both bound expressions, later arguments and the call. Binding a slice to a name keeps the loan active until the end of the enclosing block. Borrowing one named field still lets you write to a disjoint field. Indexing an array of owners protects the containing vector.
+
+A parameter written literally as `in src:[u8]` still accepts immutable `Bytes`. The compiler keeps this spelling distinct from specializing a generic `in xs:[T]` on a vector of bytes. Treating vector storage as ordinary `Bytes` would let its address escape the loan.
+
 Generated C frees the allocation on normal scope exits, loop jumps, early returns and `?`. An explicit `move(xs)` transfers the allocation. A successful `Result[Vec[T],E]` can transfer ownership through `?` or a direct `match`. Fatal checks terminate the process without unwinding local owners.
 
 `in data:ByteVec` lets a helper read the named owner. With `mut data:ByteVec` a helper can grow it exclusively and must return `Unit`. Never move a loan or hold a view during mutation. [Slop checks this](../compiler/ownership.slop) across the entire call, including an implicit `self` and nested later arguments. See the [hex decoder](../examples/unhex.slop) for an owned result and cleanup on `?`.
@@ -275,7 +279,7 @@ The [call graph pass](../compiler/host_recursion.slop) identifies direct and mut
 
 These independent Z3 jobs check both 32-bit and 64-bit widths. They assume correct syntax metadata, immutability, scopes, storage lifetime and faithful lowering. Generated C, the runtime and the rest of the compiler remain unproved. Native builds need no solver. Compile with `-DSLOP_KEEP_CHECKS` to retain runtime checks for comparison. The [scalar lab](../design/lab.md) verifies separate programs.
 
-The optional `make prove-vector` job uses Python and Z3 to check a [handwritten model](../lab/prove_vector.py) tied to the [C helpers](vector.h) by a source digest. Three claims cover byte counts and allocation sizes for any positive element size. Thirteen more per target cover growth, indexing, replacement, popping and reset indices for 32-bit and 64-bit `usize` and `ptrdiff_t` of matching widths. Every path must be reachable before the solver can rule out a counterexample.
+The optional `make prove-vector` job uses Python and Z3 to check a [handwritten model](../lab/prove_vector.py) tied to the [C helpers](vector.h) by a source digest. Four claims cover byte counts, slice offsets and allocation sizes for any positive element size. Eighteen more per target cover growth, indexing, slicing, replacement, popping and reset indices for 32-bit and 64-bit `usize` and `ptrdiff_t` of matching widths. Every path must be reachable before the solver can rule out a counterexample.
 
 The proof assumes valid starting storage, the correct element type, faithful translation, successful allocation on normal paths and stopping on failed checks. Lifetimes, aliasing, allocation success and cleanup, generated code and compiler correctness remain outside scope. All vector runtime checks stay in place.
 
@@ -434,6 +438,6 @@ The check compares Slop's syntax trees with Lark's for the tokenizer alone and f
 
 Pass a file path or pipe UTF-8 source through stdin. Each JSON node includes `kind`, zero-based `start` and exclusive `end` byte offsets, and either `children` or the original token `text`. Errors go to stderr as JSON with a one-based line number and byte column. The parser stops at the first error. The runtime limits nested parser calls to 512.
 
-The parser handles the syntax in the example files. Parsing does not establish correct types, prove contracts or enable arbitrary Slop programs to compile. For instance, the parser can read a pipeline while the bootstrap compiler has no code generation rule for it yet.
+The parser handles the syntax in the example files. Parsing does not establish correct types, prove contracts or enable arbitrary Slop programs to compile. For instance, the parser can read [the meter proposal](../examples/meter.slop), including its contract. A normal build still rejects a contract.
 
 `python3 -m bootstrap.parse --emit-c` prints the standalone C11 parser source. Its [driver](parse_driver.c) reads UTF-8 on stdin and writes each child before its parent. The Python command turns those records into JSON.
