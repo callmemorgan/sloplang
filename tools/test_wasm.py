@@ -218,6 +218,14 @@ process.exitCode = wasi.start(instance)
                 result = self.compare(b"one two\nthree\0\xff")
                 self.assertEqual((result.returncode, result.stderr), (0, b""))
 
+    def test_report_success_and_temporary_cleanup_paths(self):
+        from bootstrap.test_iter import EXITS
+
+        self.build(ROOT / "examples/report.slop", ROOT)
+        self.check_stream(b"", b"3\n5\n8\n")
+        self.build_source(EXITS)
+        self.check_stream(b"", b"0\n1\n2\n6\n0\n0\n")
+
     def test_generic_modules_and_callback(self):
         self.build(ROOT / "examples/generics.slop", ROOT)
         for data, expected in ((b"port=8080\n", b"8080\n"), (b"port=\n", b"\n"),

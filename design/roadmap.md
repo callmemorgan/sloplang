@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**Slop is pursuing [all seven goals](futures.md).** [M9](#m9-run-a-report-in-one-pass) brings callback effects and validated statuses together in a one-pass report. M10 will check how it borrows input and releases temporary storage.
+**Slop is pursuing [all seven goals](futures.md).** [M9](#m9-run-a-report-in-one-pass) brings callback effects and validated statuses together in a one-pass report. [M10](#m10-check-the-reports-storage-and-cleanup) checks how it borrows input and releases temporary storage. Next, M11 and M12 explore optional history and supervision.
 
 [Milestones](#milestones-after-m6) · [Seven goals](#how-we-judge-progress) · [Delivered work](#delivered-work) · [Language card](card.md#native-compiler)
 
@@ -26,8 +26,8 @@ We use [one shared report](futures.md#one-change-seven-designs) to test these mi
 | M7 · Precise callback effects | [Delivered](#m7-check-callback-effects-at-each-call) | A pure callback can pass through a reusable helper without requiring allocation or mutation. A collector still declares its effects. A printing callback fails in a pure context. Focus explains why. |
 | M8 · Verified module boundaries | [Delivered](#m8-validate-a-status-at-the-module-boundary) | A module controls construction of a validated status. Prove that callers validate it and that the public filter excludes 600. Reject an attempt to forge the value. |
 | M9 · One-pass pipelines | [Delivered](#m9-run-a-report-in-one-pass) | Reuse one filter for collection and summation. Preserve order and the first error. Show the sum takes one pass without an intermediate list. Measure actual allocations separately from effect permissions. |
-| M10 · Ownership and cleanup proofs | Next | Prove that the report's borrowed view stays inside its loop and each temporary buffer is released once, including on early exits. Identify the assumptions about the runtime. |
-| M11 · Shared snapshots | Experiment | Compare opt-in snapshots, copying and replay for a single correction and a full refilter. Measure retained memory before and after releasing old versions. |
+| M10 · Ownership and cleanup proofs | [Delivered](#m10-check-the-reports-storage-and-cleanup) | Prove that the report's borrowed view stays inside its loop and each temporary buffer is released once, including on early exits. Identify the assumptions about the runtime. |
+| M11 · Shared snapshots | Next experiment | Compare opt-in snapshots, copying and replay for a single correction and a full refilter. Measure retained memory before and after releasing old versions. |
 | M12 · Supervised workers | Experiment | Transfer owned batches to long-lived workers. Interrupt a worker after publication and before its reply. Keep the sibling's result, flag the uncertain outcome and prevent double counting. |
 
 The [verifier plan](lab.md#build-order) tracks a separate question. Which parts of a running program can we prove? A feature may work in the native compiler while its proof remains open.
@@ -64,6 +64,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M7 | [Check callback effects at each call](#m7-check-callback-effects-at-each-call) |
 | M8 | [Validate a status at the module boundary](#m8-validate-a-status-at-the-module-boundary) |
 | M9 | [Run a report in one pass](#m9-run-a-report-in-one-pass) |
+| M10 | [Check the report's storage and cleanup](#m10-check-the-reports-storage-and-cleanup) |
+
+### M10. Check the report's storage and cleanup
+
+Run `make prove-report` to check the [loop and ownership model](verification.md#report-storage-and-cleanup) against the compiler's native and WebAssembly output. A successful collection hands one owned vector to the caller. On overflow, the consumer releases any partial vector and leaves the caller's input alone.
+
+The [tests](../lab/test_prove_report.py) remove cleanup from the compiler and verify that the resulting translation fails the proof. This work covers the report's three consumers and example caller. It relies on the stated runtime assumptions and leaves general memory safety open.
 
 ### M9. Run a report in one pass
 

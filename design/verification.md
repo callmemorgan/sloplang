@@ -53,6 +53,31 @@ When Focus publishes a proof snapshot, it also tries to clean up private proof t
 
 Use a trusted directory accessible only to its owner. Checksums detect corruption, though anyone who can replace the cache could supply a false result since there is no independently checkable proof certificate. Leave off `--cache-dir` for a fresh run.
 
+## Report storage and cleanup
+
+Run `make prove-report` after [setting up the lab](../GUIDE.md#development-setup). It checks one program, [the report](../examples/report.slop), with the current compiler. This is a separate experiment from `focus --prove`. The ordinary build still needs no solver.
+
+The [reader](../lab/report_flow.py) asks for the generated C and the function index for native and `wasm32-wasi` builds. It recognizes the complete bodies of three specialized consumers and their example caller. Each consumer creates a view in the block around its loop. The only reads through that view are its length and an indexed copy of a request. The callbacks get plain values. The view goes out of scope before a successful return, and the error path returns just a row index.
+
+The reader checks the rest of the translation against a reviewed digest, including the two callbacks, the record destructor and the functions that pass these callbacks to the consumers. A change to that code, an unknown statement or an unsupported use of the view stops the check. Changes to the surrounding code need a fresh review of the model.
+
+The [Z3 model](../lab/prove_report.py) starts with an empty output. At input index `i`, the selected count `k` is between zero and `i`. A collector owns exactly one live vector allocation when `k>0` and none when `k==0`. The sum-only consumer owns none. Growing the backing store preserves a single logical owner. Each proof considers an arbitrary index and prefix, so the check covers every input length that fits the storage assumptions.
+
+| Path | Obligation |
+| --- | --- |
+| Read | The row fits the borrowed input, the index can advance and no operation invalidates the input. |
+| Skip | Advance without changing the selected prefix or the total. |
+| Accept | Check addition before appending. Keep every earlier slot unchanged. |
+| Overflow | Return the original row index. Free any partial output exactly once. A nonzero starting total can cause an error before the first append. |
+| Return | Transfer the collection to the caller. Dropping the cleared source releases nothing. |
+| Caller | Release the successful result after reading it. Release the original input on either path. |
+
+The job checks 36 loop obligations for each native word width (32 and 64 bits) and for 32-bit WebAssembly. It checks two more caller paths per translation. Each condition must be reachable and its negated claim unsatisfiable. The caller check allows either outcome, even though the four literal rows in the example succeed.
+
+**Limits.** The proof assumes valid input storage, a request width of two machine words, one word per duration and a matching signed pointer width. It reuses the [vector arithmetic model](../lab/prove_vector.py). It trusts the reader, the translation into solver terms, Z3 and the runtime behavior of moves, drops and successful allocations. The allocator must keep live buffers disjoint and preserve the existing elements on growth. Printing and stack guards must complete normally. This leaves allocation failure, process termination, arbitrary C semantics, machine code and general compiler correctness open.
+
+[Mutation tests](../lab/test_prove_report.py) rebuild the compiler with the cleanup for `?` removed. The resulting proof fails on an overflow after a successful append. They also test shallow copies, wrong bounds, view escapes and missing caller cleanup. [Native tests](../bootstrap/test_iter.py) trace allocations and exercise both early exits. The [WebAssembly tests](../tools/test_wasm.py) compare execution with native output.
+
 ## What a contract means
 
 The scalar lab can prove the body of [`transfer.slop`](../examples/transfer.slop). Focus also checks the [version with callers](../examples/contracts/payment.slop). The rest of this section describes the broader design, including features outside today's proof profile.

@@ -8,10 +8,13 @@ pub type Collected[U,A] = {values:Vec[U],total:A}
 
 pub fn try_fold[T,U,A,E](in xs:Vec[T],pick:Select[T,U],seed:A,step:Fold[A,U,E])->Result[A,E] = {
   let mut total=seed
-  for i in 0..xs.len {
-    match pick(xs[i]) {
-      Some(value) => { total=step(total,value,i)? },
-      None => ()
+  {
+    let items=xs.view()
+    for i in 0..items.len {
+      match pick(items[i]) {
+        Some(value) => { total=step(total,value,i)? },
+        None => ()
+      }
     }
   }
   Ok(total)
@@ -19,10 +22,13 @@ pub fn try_fold[T,U,A,E](in xs:Vec[T],pick:Select[T,U],seed:A,step:Fold[A,U,E])-
 
 pub fn collect[T,U](in xs:Vec[T],pick:Select[T,U])->Vec[U] = {
   let mut values=Vec[U]()
-  for i in 0..xs.len {
-    match pick(xs[i]) {
-      Some(value) => values.push(value),
-      None => ()
+  {
+    let items=xs.view()
+    for i in 0..items.len {
+      match pick(items[i]) {
+        Some(value) => values.push(value),
+        None => ()
+      }
     }
   }
   move(values)
@@ -32,13 +38,16 @@ pub fn collect[T,U](in xs:Vec[T],pick:Select[T,U])->Vec[U] = {
 pub fn try_collect[T,U,A,E](in xs:Vec[T],pick:Select[T,U],seed:A,step:Fold[A,U,E])->Result[Collected[U,A],E] = {
   let mut values=Vec[U]()
   let mut total=seed
-  for i in 0..xs.len {
-    match pick(xs[i]) {
-      Some(value) => {
-        total=step(total,value,i)?
-        values.push(value)
-      },
-      None => ()
+  {
+    let items=xs.view()
+    for i in 0..items.len {
+      match pick(items[i]) {
+        Some(value) => {
+          total=step(total,value,i)?
+          values.push(value)
+        },
+        None => ()
+      }
     }
   }
   Ok(Collected(move(values),total))

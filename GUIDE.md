@@ -405,6 +405,8 @@ These optional jobs use Z3. The first group checks selected rules and loops in t
 
 A second group checks handwritten models of [byte scanning](lab/prove_range.py), [vector storage](lab/prove_vector.py), [integer guards](lab/prove_integers.py) and [decimal formatting](lab/prove_format.py). Run `make prove-range`, `make prove-vector`, `make prove-integers` or `make prove-format`. Source digests tie the models to the reviewed code. These checks leave generated machine code, general memory safety and overall compiler correctness unproved.
 
+Use `make prove-report` for a [worked cleanup proof](design/verification.md#report-storage-and-cleanup). It checks the current compiler's output for the report, including an overflow after a partial collection. See [the tests](lab/test_prove_report.py) for failures that the proof must catch.
+
 ### The scalar lab
 
 Ordinary builds reject proof contracts. Both [Focus proofs](tools/focus.md#prove-an-edit) and the original [scalar lab](design/lab.md) can check [the midpoint example](examples/mid.slop).

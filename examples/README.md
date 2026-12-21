@@ -54,7 +54,7 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 
 [The program](report.slop) sees statuses 499, 500, 599 and 600. Only the middle two match. It prints their durations, 3 and 5, followed by 8. The `sum` function can skip the list entirely. Focus shows that the pipe supplies the first argument and that this call needs no service effects.
 
-The same `duration` selector works with [all three consumers](../design/card.md#filter-and-fold-a-vector). Either checked reduction can return `Overflow(row)` with the original row index. The [comparison with Rust and C++](../benchmarks/iteration/README.md) checks that they also stop at that row.
+The same `duration` selector works with [all three consumers](../design/card.md#filter-and-fold-a-vector). Either checked reduction can return `Overflow(row)` with the original row index. The [comparison with Rust and C++](../benchmarks/iteration/README.md) checks that they also stop at that row. With [lab dependencies](../GUIDE.md#development-setup), run `make prove-report` to [check ownership and cleanup](../design/verification.md#report-storage-and-cleanup) on both outcomes.
 
 ## Hand off three buffers
 

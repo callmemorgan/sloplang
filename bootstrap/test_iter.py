@@ -13,6 +13,25 @@ from bootstrap.test_file_input import ROOT, build_c
 
 REPORT = ROOT / "examples/report.slop"
 HEADER = REPORT.read_text().split("fn main()", 1)[0]
+EXITS = HEADER + """fn run(in rows:Vec[Request],seed:usize)->Unit = {
+  match rows |> try_collect(duration,seed,add) {
+    Ok(r) => { print_num(r.values.len)
+      print_num(r.total) },
+    Err(e) => print_num(e.row)
+  }
+}
+fn main()->Unit = {
+  let mut rows=Vec[Request]()
+  rows.push(Request(503,1))
+  run(rows,usize_max())
+  rows.push(Request(500,2))
+  run(rows,usize_max()-1)
+  rows.set(1,Request(599,5))
+  run(rows,0)
+  rows.clear()
+  run(rows,0)
+}
+"""
 DRIVER = """fn display(in values:Vec[usize])->Unit = {
   for i in 0..values.len {
     write_num(values[i])
@@ -82,6 +101,17 @@ class Iteration(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertCountEqual(run.stderr.splitlines(), [b"vec alloc", b"vec free"] * allocs)
         return run.stdout.decode().splitlines()
+
+    def test_borrow_ends_after_first_error_later_error_and_return(self):
+        # One input allocation, one failed prefix and one successful
+        # collection. Failure before the first append and empty need none.
+        self.assertEqual(self.run_checked(self.traced(EXITS), 3), ["0", "1", "2", "6", "0", "0"])
+
+    def test_an_outer_view_is_still_live_after_the_fold(self):
+        bad = EXITS.replace("run(rows,usize_max())", "let outer=rows.view()\n  run(rows,usize_max())")
+        issue = self.compile(bad, status=1)
+        self.assertEqual(issue["code"], "live_view")
+        self.assertIn("rows", bad[issue["start"]:issue["end"]])
 
     def test_select_once_in_order_and_stop_at_first_error(self):
         # B and D are the only selected inputs before failure at row 3.

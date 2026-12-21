@@ -261,6 +261,8 @@ The optional `make prove-vector` job uses Python and Z3 to check a [handwritten 
 
 The proof assumes valid starting storage, the correct element type, faithful translation, successful allocation on normal paths and stopping on failed checks. Lifetimes, aliasing, allocation success and cleanup, generated code and compiler correctness remain outside scope. All vector runtime checks stay in place.
 
+For a specific use of those vectors, [`make prove-report`](../design/verification.md#report-storage-and-cleanup) checks the ownership of the collected prefix, the input view's scope and cleanup on both outcomes of the report.
+
 ## Floating point
 
 In ordinary Slop programs, `1.25`, `5e-3` and `-0.0` have binary64 type `f64`. Real literals round once and compile to exact hexadecimal C constants. Nonfinite literals are rejected. Write `real(1)+0.5` to convert explicitly.
