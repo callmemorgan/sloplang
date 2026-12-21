@@ -55,6 +55,8 @@ In a contract, write `out == Some(n)` or `out == None`. Focus gets the concrete 
 
 A local binding or reassignment can take its value from a match. Focus merges the result and any changes to outer variables under the selected case. [Adjust a reading](../GUIDE.md#bind-a-match-result) checks the default and both ends of the signed range. The [tests](../lab/test_option_contracts.py) exercise writes and early errors in a single arm. Explicit jumps remain outside the profile.
 
+A [match inside another expression](../GUIDE.md#use-a-match-in-an-expression) can have an arm that updates a local. Focus preserves earlier argument values and applies writes only when the corresponding operand runs. [An execution test](../lab/test_option_contracts.py) compares both fields of the resulting record for a missing byte, every present byte and both choices of a Boolean guard.
+
 ## Generic function proofs
 
 The [generic first-element query](../examples/contracts/generic_first.slop) has one definition and two callers. The verifier checks both `first[u16]` and `first[u32]`. These results cover every valid input for the listed specializations. A different type needs its own check.

@@ -111,7 +111,7 @@ fn check_local_arm(mut self:Compiler,arm:usize,want:Type)->Unit = {
 }
 
 fn check_match(mut self:Compiler,id:usize,result:Type,local:Bool)->Unit = {
- if local && result!=TUnknown { need(value_type(result),id,"match binding requires a plain value") }
+ if local && result!=TUnknown { need(value_type(result),id,"match expression requires a plain value") }
  let value=child(id,0)
  check(value,TUnknown)
  let d=sum_id(inferred_type(value))
@@ -162,7 +162,7 @@ fn check_match(mut self:Compiler,id:usize,result:Type,local:Bool)->Unit = {
   }
  }
  if local {
-  need(yields,id,"match binding needs a value on at least one path")
+  need(yields,id,"match expression needs a value on at least one path")
   annotate(id,output)
  }
 }

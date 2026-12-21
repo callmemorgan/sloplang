@@ -32,6 +32,28 @@ fn quoted_text(mut self:Compiler,s:Bytes)->Unit = {
  write(")")
 }
 
+// A later expression can now contain an arm that writes an outer local.
+// Take the earlier plain value before entering that arm. Loans stay under
+// check_owners and cannot be invalidated during the remaining arguments.
+fn writes_name(in self:Compiler,id:usize,name:Bytes)->Bool = {
+ let k=node_kind(id)
+ let mut changed=(k==KAssign || k==KBorrowMut) && spelling(id,0)==name
+ for i in 0..arity(id) { changed=changed || writes_name(child(id,i),name) }
+ changed
+}
+
+fn read_before_write(in self:Compiler,id i:usize)->Bool = {
+ let mut save=false
+ let n=child(id,i)
+ if !compiler_mode() && value_type(inferred_type(n)) {
+  for j in i+1..arity(id) {
+   let later=child(id,j)
+   save=save || (needs_steps(later) && writes_name(later,spelling(n,0)))
+  }
+ }
+ save
+}
+
 // C leaves argument evaluation order unspecified. Save eager operands
 // before the final one, except reads and literals that cannot fail or
 // produce effects. Child nodes have unique ids within this function.
@@ -43,8 +65,8 @@ fn needs_temp(in self:Compiler,id i:usize)->Bool = {
  let t=node_kind(child(id,i))
  let parent=(k==KSlotIndex || k==KSlice) && i==0 && !compiler_mode() &&
    (indexed_path(child(id,0)) || t==KSlice)
- (left || arg || bound || parent) && t!=KVariable && t!=KBorrowMut &&
-  (t!=KLength || owner(inferred_type(child(child(id,i),0)))) &&
+ (left || arg || bound || parent) && (t!=KVariable || read_before_write(id,i)) && t!=KBorrowMut &&
+  (t!=KLength || owner(inferred_type(child(child(id,i),0))) || read_before_write(id,i)) &&
   t!=KNumber && t!=KReal && t!=KString && t!=KYes && t!=KNo
 }
 

@@ -107,7 +107,7 @@ fn check_disjoint(mut self:Compiler,loan id:usize)->Unit = {
  if path_parts(id)>0 then { overlap=overlaps(loan,id) }
  else {
   let name=place_root(loan)
-  if k==KSlice || k==KIndex then { overlap=name==spelling(id,0) }
+  if k==KSlice || k==KIndex || k==KAssign then { overlap=name==spelling(id,0) }
   else if k==KCall && name=="self" && !parallel_fold(spelling(id,0)) && spelling(id,0)!="move" &&
           !is_fact(child(id,0),ResultCall) { overlap=uses_receiver(id) }
   for i in 0..arity(id) { check_disjoint(loan,child(id,i)) }

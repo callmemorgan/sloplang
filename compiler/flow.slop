@@ -7,6 +7,10 @@ fn locate_exits(mut self:Compiler,id loop_id fn_id:usize)->Unit = {
  else if k==KBreak || k==KContinue then {
   need(!compiler_mode(),id,"loop jumps are unavailable in compiler mode")
   need(loop_id!=0,id,"jump outside loop")
+  // A match can contain a block even in a loop endpoint or test.
+  // A jump there would enter the body before its locals exist.
+  let header=child(loop_id,if is_kind(loop_id,KRangeLoop) then 2 else 1)
+  need(source_start(id)>=source_end(header),id,"cannot jump from a loop header")
   note_number(id,loop_id)
   let flags=number_of(loop_id)
   let bit=if k==KBreak then 1 else 2

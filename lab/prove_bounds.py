@@ -616,7 +616,7 @@ def check_loans(functions):
 
 
 def check_guard_lowering(functions, checked, emitted):
-    # Simple expressions use C short-circuiting. A ? in an arm instead
+    # Simple expressions use C short-circuiting. A ? or a value match
     # introduces statements. Pin both paths and the scalar comparison.
     def require(fn, test, value):
         if [n[2] for n in nodes(functions[fn]) if n[:2] == ("branch", test)] != [value]:
@@ -626,6 +626,20 @@ def check_guard_lowering(functions, checked, emitted):
         return ("call", "render", ID, ("string", f'"{fmt}"'))
 
     branch, both, either = [kind_is(KIND, name) for name in ("branch", "both", "either")]
+    if checked["KMatch"] != ("branch", ("call", "compiler_mode"), ("call", "bad_expr", ID),
+                             ("call", "check_match", ID, scan.var("want"), ("yes",))):
+        raise ValueError("unsupported guard lowering for a match expression")
+    match_value = ("both", node_is(ID, "match"), ("compare", ("call", "inferred_type", ID),
+                                                   "!=", scan.var("TUnknown")))
+    special = ("either", ("either", ("either", node_is(ID, "try"), match_value),
+                          ("call", "unit_success", ID)), ("call", "slot_method", ID))
+    found = scan.var("found")
+    child = ("call", "needs_steps", ("call", "child", ID, scan.var("i")))
+    descend = ("range_loop", "i", ZERO, ("call", "arity", ID), ("assign", "found", ("either", found, child)))
+    if functions["needs_steps"][-1] != (
+            "block", ("mutable", "found", ("no",)), ("branch", ("negate", ("call", "compiler_mode")),
+            ("block", ("assign", "found", special), descend)), found):
+        raise ValueError("unsupported guard lowering in needs_steps")
     require("write_stmt", ("either", branch, kind_is(KIND, "match")), ("call", "prepare", NAME))
     require("write_stmt", branch,
             ("call", "render", ID, ("branch", ("compare", ("call", "arity", ID), "==", TWO),

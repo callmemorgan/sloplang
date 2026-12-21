@@ -306,6 +306,7 @@ fn check_as(mut self:Compiler,id:usize,want:Type,callee:Bytes,argument:usize)->U
   KProject => check_member(id,true,callee,argument),
   KSlotIndex => check_slot(id),
   KTry => check_try(id,want),
+  KMatch => if compiler_mode() then bad_expr(id) else check_match(id,want,true),
   KCall => check_invocation(id,want),
   KMethod => check_method(id),
   KBranch => {
@@ -329,7 +330,7 @@ fn check_as(mut self:Compiler,id:usize,want:Type,callee:Bytes,argument:usize)->U
    KExclusiveSlice | KRecord | KFieldDecl | KTags | KVariant | KCallback | KCallbackArgs |
    KEffects | KGenerics | KGeneric | KTypeApply | KWhere | KRequires | KEnsures |
    KDecreases | KInvariant | KBlock | KBind | KMutable | KTypedBind | KTypedMutable |
-   KAssign | KStore | KReturn | KBreak | KContinue | KScratch | KRangeLoop | KLoop | KMatch |
+   KAssign | KStore | KReturn | KBreak | KContinue | KScratch | KRangeLoop | KLoop |
    KArm | KLambda | KAlternatives | KUnit | KInvalid => bad_expr(id)
  }
  let actual=inferred_type(id)

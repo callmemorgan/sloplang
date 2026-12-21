@@ -60,6 +60,8 @@ flowchart LR
     V --> P2
     O --> M["M26 · Bind the result of a match"]
     M --> X["M27 · Use a match inside an expression"]
+    X --> U["M28 · Prove custom variants"]
+    O --> U
 ```
 
 | Milestone | Status | Decision test |
@@ -78,7 +80,8 @@ flowchart LR
 | M24 · Prove signed arithmetic | [Delivered](#m24-prove-signed-arithmetic) | Check both ends of the signed range, including negative operands. Compare native behavior with proofs and check minimum-value corner cases. |
 | M25 · Prove the checked fold | [Delivered](#m25-prove-the-checked-fold) | Check the sum and the first failing row for borrowed input of arbitrary length. Tie the proof to the generated loops. |
 | M26 · Bind the result of a match | [Delivered](#m26-bind-the-result-of-a-match) | Use a match to initialize a local. Evaluate the subject once, run only the chosen arm and preserve cleanup, effects and type checks. |
-| M27 · Use a match inside an expression | Next | Pass a match directly to a function. Preserve left-to-right evaluation, short-circuiting, borrowing and cleanup. |
+| M27 · Use a match inside an expression | [Delivered](#m27-use-a-match-inside-an-expression) | Pass a match directly to a function. Preserve left-to-right evaluation, short-circuiting, borrowing and cleanup. |
+| M28 · Prove custom variants | Next | Check a contract over a user-defined tagged union. Report the failing case and payload, cover grouped labels and distinguish imported types. |
 
 ## How we judge progress
 
@@ -129,6 +132,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M24 | [Prove signed arithmetic](#m24-prove-signed-arithmetic) |
 | M25 | [Prove the checked fold](#m25-prove-the-checked-fold) |
 | M26 | [Bind the result of a match](#m26-bind-the-result-of-a-match) |
+| M27 | [Use a match inside an expression](#m27-use-a-match-inside-an-expression) |
+
+### M27. Use a match inside an expression
+
+A match can feed a call, supply an index or serve as one side of an operation. [Try the checked addition](../GUIDE.md#use-a-match-in-an-expression) without the local binding. [Focus and a fresh build](../tools/test_native_focus.py) produce identical C for this edit.
+
+[Execution tests](../bootstrap/test_match_expressions.py) cover evaluation order, skipped operands, active loans and cleanup of partially constructed records. [Proof tests](../lab/test_option_contracts.py) check which changes reach the caller.
 
 ### M26. Bind the result of a match
 

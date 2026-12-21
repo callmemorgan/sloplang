@@ -135,6 +135,94 @@ fn main()->Unit = {{
         self.assertEqual((error["code"], error["inputs"]["reading"]), ("postcondition", "None"))
         self.assertNotEqual(error["outcome"]["out"], {"Ok": error["inputs"]["bias"]})
 
+    def test_embedded_match_in_a_checked_sum(self):
+        entry = EXAMPLES / "adjust.slop"
+        body = "(match reading { None => 0, Some(n) => n }) +? bias"
+        result = self.query("adjust", "--body", body, entry=entry)
+        self.assertEqual(result["functions"][0]["guarantee"], "contract")
+        wrong = self.query("adjust", "--body", body.replace("None => 0", "None => 1"), entry=entry, expect=1)
+        self.assertEqual((wrong["code"], wrong["inputs"]["reading"]), ("postcondition", "None"))
+
+    def test_conditional_expression_writes_only_on_the_selected_path(self):
+        operand = "(match x { None=>false, Some(n)=>{ saved=n\n true } })"
+        for expression in ("take && P", "!take || P", "if take then P else false", "if !take then false else P"):
+            with self.subTest(expression=expression):
+                source = OPTION + """fn f(x:Option[u32],take:Bool)->u32 !{state}
+ ensures match x { None=>out==2, Some(n)=>out==(if take then n else 2) }
+= {
+ let mut saved:u32=2
+ let ignored=EXPR
+ saved
+}
+""".replace("EXPR", expression.replace("P", operand))
+                self.check(source)
+                # An unconditional update would prove this false promise.
+                wrong = self.check(source.replace("if take then n else 2", "n"), code="postcondition")
+                self.assertFalse(wrong["inputs"]["take"])
+                self.assertNotEqual(wrong["inputs"]["x"], "None")
+                self.assertEqual(wrong["outcome"], {"out": 2})
+
+    def test_skipped_updates_and_argument_copies_on_every_optional_byte(self):
+        # Replacing the second operand with an unconditional write would
+        # make the two returned fields agree on the wrong paths.
+        source = OPTION + """type Seen = {before:u8,after:u8}
+fn observe(x:Option[u8],take:Bool)->Seen !{state}
+ ensures out.before==7
+ ensures match x { None=>out.after==7, Some(n)=>out.after==(if take then n else 7) }
+= {
+ let mut saved:u8=7
+ Seen(saved,if take then match x {
+   None=>saved,
+   Some(n)=>{ saved=n
+    saved }
+ } else saved)
+}
+"""
+        self.check(source, name="observe")
+        self.entry.write_text("\n".join(executable(source)) + """
+fn show(x:Option[u8],take:Bool)->Unit = {
+ let pair=observe(x,take)
+ write_byte(pair.before)
+ write_byte(pair.after)
+}
+fn main()->Unit = {
+ show(None,false)
+ show(None,true)
+ for i in 0..256 {
+   show(Some(u8(i)),false)
+   show(Some(u8(i)),true)
+ }
+}
+""")
+        code = subprocess.check_output([focus.SLOPC, "--file", self.entry], timeout=10)
+        exe = self.root / "observed"
+        build_c(exe, code)
+        expected = bytes([7]*4) + b"".join(bytes([7, 7, 7, i]) for i in range(256))
+        self.assertEqual(subprocess.check_output([exe], timeout=10), expected)
+
+    def test_mixed_operands_see_copies_and_later_writes(self):
+        self.check(OPTION + """fn pair(x y:i16)->i16
+ ensures out==x
+= x
+fn f(choice:Option[i16],base:i16)->i16 !{state}
+ ensures out==base
+= {
+ let mut n=base
+ pair(n,match choice { None=>n, Some(x)=>{ n=x
+   n } })
+}
+""")
+        self.check(OPTION + """fn f(x:Option[u32],take:Bool)->u32 !{state}
+ ensures match x { None=>out==0, Some(n)=>out==(if take then n else 3) }
+= {
+ let mut saved:u32=0
+ let choice=if take then match x { None=>0, Some(n)=>{ saved=n
+  1 } } else match x { None=>2, Some(n)=>{ saved=3
+  0 } }
+ saved
+}
+""")
+
     def test_local_match_evaluates_selected_writes_and_propagation(self):
         source = OPTION + """fn f(mut y z:i16,x:Option[i16])->Unit !{state}
  ensures match x { None=>y==1 && z==old(y), Some(n)=>y==n && z==n }

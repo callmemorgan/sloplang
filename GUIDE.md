@@ -212,6 +212,23 @@ With the [proof tools](#development-setup) installed, verify [the same body](exa
 
 The first command succeeds. The second shows how a missing reading can produce the wrong answer. Neither changes the file.
 
+### Use a match in an expression
+
+Pass a match directly to a call or use it as an operand. Put parentheses around it when combining it with an operator.
+
+```slop
+print_num(match reading { None => 0, Some(n) => n })
+```
+
+You can remove the local from [the adjustment example](examples/adjust.slop) and keep the same contract. Preview the new body in Focus.
+
+```sh
+./slop focus adjust --file examples/contracts/adjust.slop --prove \
+  --body '(match reading { None => 0, Some(n) => n }) +? bias'
+```
+
+The check covers both cases, including signed overflow. An earlier argument keeps its value if a later arm changes a local. If a mutable loan is still active, the compiler rejects an overlapping access.
+
 ## Reuse a definition with generics
 
 Write a type or function once and reuse it with different concrete types. Slop can infer the type from a call like `identity(42)`, or you can give it explicitly.

@@ -330,6 +330,22 @@ fn main()->Unit = print_num(show(Ok))
         for arg in args:
             self.assertEqual(arg["bound"], ["io", "alloc", "state"])
 
+    def test_match_operand_preview_matches_a_clean_build_and_preserves_effects(self):
+        entry = ROOT / "examples/adjust.slop"
+        original = entry.read_bytes()
+        target = ("adjust", "--file", entry)
+        before = self.query(*target)
+        replacement = b"(match reading { None => 0, Some(n) => n }) +? bias"
+        generated = self.invoke(*target, "--against", before["revision"], "--body", replacement.decode(), "--emit-c")
+        start, end = before["body"]
+        self.entry.write_bytes(original[:start] + replacement + original[end:])
+        self.assertEqual(generated, self.invoke("--file", self.entry, raw=True))
+        view, = self.query("adjust", "--file", self.entry, "--at", "1")["instances"]
+        expr = view["expression"]
+        self.assertEqual((view["effects"], expr["kind"], expr["type"]), ([], "match", "i16"))
+        self.assertEqual(replacement[slice(*expr["span"])], b"match reading { None => 0, Some(n) => n }")
+        self.assertEqual(entry.read_bytes(), original)
+
     def test_arithmetic_reports_operand_width_and_result_before_error_mapping(self):
         path = ROOT / "examples/sum_even.slop"
         start, end = self.query("sum_even", "--file", path, "--at", "0")["body"]

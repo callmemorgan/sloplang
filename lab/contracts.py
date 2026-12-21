@@ -371,6 +371,8 @@ def update(scope, path, value):
 
 
 def merge(test, yes, no):
+    if yes is no:
+        return yes
     if isinstance(yes, Option):
         if not isinstance(no, Option) or yes.ty != no.ty:
             raise ValueError("incompatible option types")
@@ -892,6 +894,15 @@ class Check:
         def evaluate(part, when=None, want=None):
             def under(guard):
                 return guard if guard is None or when is None else z3.And(guard, when)
+            if path is not None and when is not None:
+                # A match inside an expression can assign an outer local.
+                # The right side of && or || and the two arms of if change
+                # their caller's state only when that operand runs.
+                local = env.copy()
+                value = self.expr(part, local, under(path), old, under(logic), want)
+                for key in env:
+                    env[key] = merge(when, local[key], env[key])
+                return value
             return self.expr(part, env, under(path), old, under(logic), want)
 
         if k == "number":

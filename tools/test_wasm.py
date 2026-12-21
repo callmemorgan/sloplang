@@ -246,6 +246,14 @@ process.exitCode = wasi.start(instance)
         self.build_source(EARLY)
         self.check_stream(b"", b"S77\nSPF88\nSPF12\n")
 
+    def test_match_expressions_on_wasm(self):
+        from bootstrap.test_match_expressions import LAZY, ORDER, RECORD, VECTOR
+
+        for source, output in [(LAZY, b"7\n3\n3\n2\n1\n0\n11\n13\n11\n12\n"),
+                               (ORDER, b"308\n20\n12\n301\n36\n"), (RECORD, b"15\n21\n"), (VECTOR, b"1277\n77\n")]:
+            self.build_source(source)
+            self.check_stream(b"", output)
+
     def test_local_match_values_on_wasm(self):
         from bootstrap.test_match_values import OWNERS, LOOPS
 

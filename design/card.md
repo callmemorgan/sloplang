@@ -72,9 +72,9 @@ fn score(r:Reply)->usize = match r {
 }
 ```
 
-Use `match` as a statement, as the final result of a function or arm, or to initialize or reassign a local. Cover each variant exactly once. Cases without payloads can [share a body](../GUIDE.md#compare-values-and-share-a-match-arm), as in `Offline | TimedOut => 0`. Payload names are immutable and scoped to their arm.
+Use `match` as a statement, as the final result of a function or arm, to set a local or [inside an expression](../GUIDE.md#use-a-match-in-an-expression). Cover each variant exactly once. Cases without payloads can [share a body](../GUIDE.md#compare-values-and-share-a-match-arm), as in `Offline | TimedOut => 0`. Payload names are immutable and scoped to their arm.
 
-In an [ordinary program](../examples/adjust.slop), write `let value = match reading { None => 0, Some(n) => n }`. The subject runs once. One arm supplies the value. All arms that produce a value must agree on its type. Add an annotation such as `let value:i16 = …` when inference needs help. A local match result cannot be an owner, view or callback.
+In an [ordinary program](../examples/adjust.slop), write `let value = match reading { None => 0, Some(n) => n }`. The subject runs once. One arm supplies the value. All arms that produce a value must agree on its type. Add an annotation such as `let value:i16 = …` when inference needs help. A match inside an expression or binding cannot produce an owner, view or callback. Write `(match reading { None => 0, Some(n) => n }) +? bias` to use it as an operand.
 
 Declare a record with `type ByteOffset = {raw:usize}` and construct a value with `ByteOffset(7)`. Each declaration creates a distinct type. Pass fields in declaration order and read them with dot access such as `line.end.raw`. You can reassign a whole mutable copyable binding or pass a field to a writable parameter. Recursive layouts are unsupported.
 
