@@ -24,6 +24,59 @@ class JsonTests(AppTests):
         else:
             self.assertEqual(result.stderr, b"")
 
+    def test_options_interleaved_with_filter_and_input_files(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        a, b, query = root / "a", root / "b", root / "filter.jq"
+        a.write_text('{"x":1}')
+        b.write_text('{"x":2}')
+        query.write_text("{x, tag:$tag}")
+        self.check([".x", a, "-c", b], b"", b"1\n2\n")
+        self.check(["-f", query, a, "--arg", "tag", "-c", b, "-c"], b"",
+                   b'{"x":1,"tag":"-c"}\n{"x":2,"tag":"-c"}\n')
+        self.check(["--from-file", query, "-c", "--argjson", "tag", "2"],
+                   b'{"x":0}', b'{"x":0,"tag":2}\n')
+        self.check(["map(.x)", a, "-s", b, "-c"], b"", b"[1,2]\n")
+        self.check(["length", a, "-s", "-", "-c", b], b"false true", b"4\n")
+        self.check(["$ARGS.positional", "-nc", "--args", "1", "--jsonargs", "-2",
+                    "--args", "--", "-c", "--arg"], b"", b'["1",-2,"-c","--arg"]\n')
+        self.check([".", "-c", "--bad-option"], b"1", b"", 2)
+        self.check(["-f", "-c"], b"", b"", 2)
+        self.check(["-f", root / "missing"], b"", b"", 2)
+        (root / "-c").write_text("7")
+        result = subprocess.run([self.exe, ".", "--", "-c"], cwd=root, input=b"9",
+                                capture_output=True, timeout=5)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"7\n", b""))
+
+    def test_reduce_limits_each_accumulator_independently(self):
+        # The sum of the intermediate lengths exceeds 64 MiB. The largest
+        # object is less than 32 KiB and each key retains a small counter.
+        rows = [{"k": f"key-{i % 1600}"} for i in range(6400)]
+        query = 'reduce .[] as $r ({}; .[$r.k] += 1) | [length,.["key-1599"]]'
+        self.check(["-c", query], json.dumps(rows).encode(), b"[1600,4]\n")
+
+    def test_assignment_binds_more_tightly_than_default(self):
+        data = b'{"a":0,"b":null} {"a":null,"b":null}'
+        self.check(["-c", ".a = .b // 1"], data, b'{"a":null,"b":null}\n' * 2)
+        self.check(["-c", ".a = (.b // 1)"], data, b'{"a":1,"b":null}\n' * 2)
+        self.check(["-c", ".a // .b = 1"], data, b'0\n{"a":null,"b":1}\n')
+        self.check(["-c", ".a += 1 // 2"], data, b'{"a":1,"b":null}\n' * 2)
+        self.check(["-c", ".a |= . // 2"], data, b'{"a":0,"b":null}\n{"a":null,"b":null}\n')
+        for program in (".a = .b = 3", ".a |= .b += 1", ".a //= .b = 0"):
+            self.check(["-c", program], data, b"", 3)
+
+    def test_recursive_merge_respects_insertion_order_and_decoded_keys(self):
+        data = (br'{"a":{"p":1,"x":0},"z":[1],"d":0,"a":{"p":2,"x":3}}' b'\n')
+        self.check(["-c", r'. * {"\u0061":{y:1,x:4},z:[2],d:null,f:{v:5}}'], data,
+                   b'{"a":{"p":2,"x":4,"y":1},"z":[2],"d":null,"f":{"v":5}}\n')
+        self.check(["-c", '.a *= {k:{n:true}}'], data,
+                   b'{"a":{"p":2,"x":3,"k":{"n":true}},"z":[1],"d":0}\n')
+        self.check(["-c", '. * {a:{b:{c:2}},e:{}} | .a.b'], b'{"a":{"b":{"d":1}}}',
+                   b'{"d":1,"c":2}\n')
+        self.check(["-c", ". * {}"], b"[]", b"", 5)
+        full = b'{"a":' * 256 + b'0' + b'}' * 256
+        self.check(["-c", ". * ."], full, full + b"\n")
+        self.check(["-c", ". * ."], b'{"a":' + full + b'}', b"", 5)
+
     def test_paths_missing_keys_and_duplicates(self):
         rows = (b'{"a":{"x":1},"a":{"x":2}}\n{"a":{"x":4},"a":{}}\n'
                 b'{"a":{"x":3},"z":{"x":99}}\n{"a":{"\\u0078":5}}\n{}\n')

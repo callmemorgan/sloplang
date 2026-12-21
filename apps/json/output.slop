@@ -45,66 +45,47 @@ pub fn scalar(f:Output,depth:usize,s:Bytes)->usize = {
  if s=="null" || s=="false" then 2 else 1
 }
 
-fn object(f:Output,j:Json,id depth:usize,keys sorted:Bool)->Unit = {
- let w=j.scratch
- let base=object_keys(j,id,sorted)
- let end=word_len(w)
- buf_push(f.b,if keys then 91 else 123)
- let mut wrote=false
- for i in base..end {
-  let child=word_get(w,i)
-  if word_get(j.tape,child+1)==0 { continue }
-  separator(f,depth+1,wrote)
-  wrote=true
-  let key=name_of(j,child)
-  if keys then quote(f.b,key)
-  else {
-   member_name(f,key)
-   let status=show(f,j,child,depth+1)
+// One recursive call per JSON level leaves room for the enclosing filter
+// even when a merge produces a value at the parser's full depth limit.
+fn render(f:Output,j:Json,id depth:usize,keys sorted:Bool)->usize = {
+ let c=kind(j,id)
+ let object=c==123
+ if !object && c!=91 {
+  if keys { return 5 }
+  if (c==45 || (c>=48 && c<=57)) && rendered(j) {
+   buf_append(f.b,value(j,id))
+   return 1
   }
+  return scalar(f,depth,value(j,id))
  }
- if wrote { line(f,depth) }
- buf_push(f.b,if keys then 93 else 125)
- word_truncate(w,base)
-}
-
-fn array(f:Output,j:Json,id depth:usize,keys:Bool)->Unit = {
- let end=children_end(j,id)
- let mut i=id+5
+ let base=if object then object_keys(j,id,sorted) else id+5
+ let end=if object then word_len(j.scratch) else children_end(j,id)
+ let braces=object && !keys
+ buf_push(f.b,if braces then 123 else 91)
  let mut count=0
- buf_push(f.b,91)
+ let mut i=base
  while i<end decreases end-i {
-  if word_get(j.tape,i+1)==0 {
-   i=children_end(j,i)
-   continue
-  }
+  let child=if object then word_get(j.scratch,i) else i
+  i=if object then i+1 else children_end(j,child)
+  if word_get(j.tape,child+1)==0 { continue }
   separator(f,depth+1,count!=0)
-  if keys then put_num(f.b,count) else {
-   let status=show(f,j,i,depth+1)
+  if keys then {
+   if object then quote(f.b,name_of(j,child)) else put_num(f.b,count)
+  } else {
+   if object { member_name(f,name_of(j,child)) }
+   let status=render(f,j,child,depth+1,false,f.sorted)
   }
   count=count+1
-  i=children_end(j,i)
  }
  if count!=0 { line(f,depth) }
- buf_push(f.b,93)
-}
-
-pub fn show(f:Output,j:Json,id depth:usize)->usize = {
- let c=kind(j,id)
- if c==123 then object(f,j,id,depth,false,f.sorted)
- else if c==91 then array(f,j,id,depth,false)
- else if (c==45 || (c>=48 && c<=57)) && rendered(j) then buf_append(f.b,value(j,id))
- else { return scalar(f,depth,value(j,id)) }
+ buf_push(f.b,if braces then 125 else 93)
+ if object { word_truncate(j.scratch,base) }
  1
 }
 
-pub fn keys_of(f:Output,j:Json,id depth:usize,sorted:Bool)->usize = {
- let c=kind(j,id)
- if c==123 then object(f,j,id,depth,true,sorted)
- else if c==91 then array(f,j,id,depth,true)
- else { return 5 }
- 1
-}
+pub fn show(f:Output,j:Json,id depth:usize)->usize = render(f,j,id,depth,false,f.sorted)
+
+pub fn keys_of(f:Output,j:Json,id depth:usize,sorted:Bool)->usize = render(f,j,id,depth,true,sorted)
 
 pub fn length(f:Output,j:Json,id:usize)->usize = {
  let c=kind(j,id)

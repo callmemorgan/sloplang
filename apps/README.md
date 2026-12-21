@@ -86,6 +86,9 @@ printf '%s\n' '{"alerts":[false]}' '{"alerts":[]}' '{"alerts":[null]}' | ./slop 
 
 - Supports comments and nonrecursive `def` functions with filter and value parameters. Multi-result assignments are unsupported.
 - The second command prints `false`, `true` and `false`. `isempty(filter)` stops after the first result, even when that value is `false` or `null`. Errors before any result still matter.
+- You can put options after the filter or `-f FILE`. Add `--` before any filename or positional argument that starts with a dash.
+- Use `*` to merge objects recursively. When both objects share a key, the right value wins unless both values are objects. Assignment binds more tightly than `//`, so write `.a = (.b // 1)` to assign the fallback.
+- Each `reduce` accumulator can hold up to 64 MiB of JSON. This limit applies separately to the initial value and to the result of each step.
 - Handles ordinary JSON and raw `-R` input on stdin in batches. `--unbuffered` flushes each result as it finishes.
 - Memory use depends on the largest incomplete document or line. Slurp mode can hold a whole input in memory, while the count-only path caps incomplete inputs at 64 MiB.
 - Stops at the first filter error.

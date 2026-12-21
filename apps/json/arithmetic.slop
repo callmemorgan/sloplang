@@ -1,4 +1,4 @@
-use apps.json.data.{Json,json,next_json,rendered,kind,value,inner,object_keys,children_end}
+use apps.json.data.{Json,json,next_json,rendered,kind,value,inner,name_of,object_keys,children_end}
 use apps.json.numbers.{number_end,put_number}
 use apps.json.ordering.{compare_nodes}
 use apps.json.strings.{decoded,skip_space}
@@ -133,6 +133,56 @@ fn combine(a b:Bytes)->Result[Bytes,CalcError] !{alloc,state} = {
  Ok(vec_bytes(result))
 }
 
+// Map order is first insertion order, while the stored node is the last
+// occurrence of each decoded key. Index each object once, even for wide rows.
+fn members(j:Json,id:usize)->WordMap = {
+ let m=word_map()
+ let end=children_end(j,id)
+ let mut i=id+5
+ while i<end decreases end-i {
+  map_put(m,name_of(j,i),i)
+  i=children_end(j,i)
+ }
+ m
+}
+
+fn merge_into(dst:Buffer,a b:Json,x y:usize)->Unit = {
+ scratch {
+  let left=members(a,x)
+  let right=members(b,y)
+  for i in 0..map_len(right) {
+   let name=map_key(right,i)
+   if !map_has(left,name) { map_put(left,name,0) }
+  }
+  buf_push(dst,123)
+  for i in 0..map_len(left) {
+   if i>0 { buf_push(dst,44) }
+   let key=map_key(left,i)
+   let l=map_get(left,key)
+   let r=map_get(right,key)
+   let row=if r!=0 then b else a
+   let id=if r!=0 then r else l
+   let s=row.src
+   buf_append(dst,s[word_get(row.tape,id+3)-1..word_get(row.tape,id+4)+1])
+   buf_push(dst,58)
+   if kind(a,l)==123 && kind(b,r)==123 then merge_into(dst,a,b,l,r)
+   else buf_append(dst,value(row,id))
+  }
+  buf_push(dst,125)
+ }
+}
+
+fn merge_objects(a b:Bytes)->Result[Bytes,CalcError] = {
+ // The output uses original key and value spans and never exceeds their combined size.
+ if a.len>67108864 || b.len>67108864-a.len { return Err(ValueLimit) }
+ let left=json(a)
+ let right=json(b)
+ if next_json(left,0)!=a.len || next_json(right,0)!=b.len { return Err(BadNumber) }
+ let dst=buffer()
+ merge_into(dst,left,right,1,1)
+ Ok(buf_take_bytes(dst))
+}
+
 fn difference(a b:Bytes)->Result[Bytes,CalcError] = {
  let left=json(a)
  let right=json(b)
@@ -173,6 +223,7 @@ pub fn arithmetic(a b:Bytes,op:usize)->Result[Bytes,CalcError] = {
   if b=="null" { return Ok(retained(a)) }
   if a[0]==b[0] && contains("\"[{",a[0]) { return combine(a,b) }
  } else if op==65 && a[0]==91 && b[0]==91 then { return difference(a,b) }
+ else if op==66 && a[0]==123 && b[0]==123 then { return merge_objects(a,b) }
  else if op==66 && a[0]==34 then {
   let n=number(b)?
   return repeat_text(a,n)

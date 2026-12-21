@@ -598,17 +598,18 @@ fn expression(q:Builder,start depth minimum:usize,many:Bool)->usize = {
   i=path(q,i,depth,many,true)
   if i==0 { return 0 }
  }
- let mut compared=false
+ let mut prior=0
  while i<s.len decreases s.len-i {
   let op=operator(s,i,many)
-  let level=if op==39 then 38 else if op>=80 then 39 else if op>=66 then 45
+  let level=if op==39 then 38 else if op==40 then 39 else if op>=80 then 40 else if op>=66 then 45
    else if op>=64 then 44 else if op>42 then 43 else op
   if level<minimum { break }
-  if compared && level==43 { return 0 }
-  compared=level==43
+  // Assignment and comparisons are non-associative. Only // groups to the right.
+  if level==prior && (level==40 || level==43) { return 0 }
+  prior=level
   let width=if op==86 || op==42 then 3 else if op>80 then 2 else if op==39 || op>=47 then 1 else 2
   wrap(q,first,op)
-  i=expression(q,gap(s,i+width),depth+1,if op==40 || op>=80 then level else level+1,(many && op==39) || op>=80)
+  i=expression(q,gap(s,i+width),depth+1,if op==40 then level else level+1,(many && op==39) || op>=80)
   if i==0 { return 0 }
   finish(q,first)
  }

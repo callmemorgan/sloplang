@@ -793,14 +793,12 @@ fn reduction(j:Json,q:Query,id source stop:usize)->Operand = {
  }
  let cache=json("")
  let end=children_end(data,target)
+ // Each step replaces one slot. Limit each live accumulator, including the last one.
+ if current.text.len>67108864 { return Operand("",5) }
  let slot=strings()
  text_set(slot,0,current.text)
  let mut i=target+5
- let mut budget=67108864
  while i<end decreases end-i {
-  let n=text_length(slot,0)
-  if n>budget { return Operand("",5) }
-  budget=budget-n
   if !reduce_step(q,data,i,cache,slot,update,stop) { return Operand("",5) }
   i=children_end(data,i)
  }
@@ -817,7 +815,7 @@ fn reduce_step(q:Query,j:Json,id:usize,cache:Json,slot:Strings,update stop:usize
   let nested=bound(q,j,id)
   if nested.scope.level==0 { return false }
   let result=resolve(acc,nested,1,update,stop)
-  if result.status==5 { return false }
+  if result.status==5 || result.text.len>67108864 { return false }
   text_set(slot,0,if result.status==0 then "null" else result.text)
  }
  true

@@ -6,7 +6,7 @@ use std.io.{FileError,read,mapped}
 use apps.json.eval.{run_filter}
 use apps.json.scan.{Batch,batch,plan,compact_value,scan_paths}
 use apps.json.strings.{quote,skip_space}
-use apps.json.arguments.{Arguments,bind_value,bindings}
+use apps.json.arguments.{Arguments,bind_value,bind_positional,bindings}
 
 fn usage()->Unit = {
  print_line("usage: sjq [-crjSMesRn] [--unbuffered] [--arg NAME VALUE] [-f FILTERFILE | FILTER] [FILE ...]")
@@ -161,8 +161,9 @@ fn stream_stdin(q:Query,f:Output,raw:Bool)->usize = {
  last
 }
 
-fn counts(q:Query,f:Output,p:Plan,first stop:usize)->usize = {
- for i in first..stop {
+fn counts(q:Query,f:Output,p:Plan,files:Words)->usize = {
+ for n in 0..word_len(files) {
+  let i=word_get(files,n)
   scratch {
    let mut ok=false
    if i==argc() || arg(i)=="-" then { ok=count_stdin(q,f,p) }
@@ -181,20 +182,21 @@ fn counts(q:Query,f:Output,p:Plan,first stop:usize)->usize = {
  finish_count(q,f,p)
 }
 
-fn run_all(q:Query,f:Output,first:usize,all raw:Bool)->usize = {
+fn run_all(q:Query,f:Output,files:Words,all raw:Bool)->usize = {
  let mut last=0
- let stop=if first==argc() then first+1 else argc()
+ if word_len(files)==0 { word_push(files,argc()) }
  if all {
   let p=prepare(q)
-  if !raw && count_only(p) { return counts(q,f,p,first,stop) }
+  if !raw && count_only(p) { return counts(q,f,p,files) }
   let b=buffer()
   if !raw { buf_push(b,91) }
-  for i in first..stop {
+  for n in 0..word_len(files) {
+   let i=word_get(files,n)
    if !raw { buf_push(b,10) }
    scratch {
     match input_data(i) {
      Ok(src) => {
-      if !raw && first+1==stop {
+      if !raw && word_len(files)==1 {
        let folded=summarize(src,q,f,p)
        if folded!=6 {
         if folded==5 { err_line("sjq: invalid JSON or reduction") }
@@ -218,7 +220,8 @@ fn run_all(q:Query,f:Output,first:usize,all raw:Bool)->usize = {
   if result==5 { err_line("sjq: filter cannot be applied to this value") }
   return result
  }
- for i in first..stop {
+ for n in 0..word_len(files) {
+  let i=word_get(files,n)
   scratch {
    let mut status=0
    if i==argc() || arg(i)=="-" then { status=stream_stdin(q,f,raw) }
@@ -243,17 +246,33 @@ fn main()->usize = {
  let mut exit_status=false
  let mut unbuffered=false
  let mut ending=10
- let args=Arguments(buffer(),word_map())
+ let args=Arguments(buffer(),word_map(),buffer())
+ let files=words(0)
+ let mut options=true
+ let mut have_filter=false
  let mut positional=false
  let mut as_json=false
  let mut i=0
- let mut filter=""
+ let mut filter="."
  let mut from_file=false
  while i<argc() decreases argc()-i {
   let flag=arg(i)
-  if flag.len<2 || flag[0]!=45 || contains(".($0123456789",flag[1]) { break }
   i=i+1
-  if flag=="--" { break }
+  if !options || flag.len<2 || flag[0]!=45 || contains(".($0123456789",flag[1]) {
+   if !have_filter then {
+    filter=flag
+    have_filter=true
+   } else if !positional then word_push(files,i-1)
+   else if !bind_positional(args,flag,as_json) {
+    err_line("sjq: invalid argument value")
+    return 2
+   }
+   continue
+  }
+  if flag=="--" {
+   options=false
+   continue
+  }
   if flag=="-h" || flag=="--help" then {
    usage()
    return 0
@@ -274,14 +293,7 @@ fn main()->usize = {
    }
    i=i+2
   } else if flag=="-f" || flag=="--from-file" then {
-   if i==argc() {
-    err_line("sjq: missing filter path")
-    return 2
-   }
-   filter=read_file(arg(i))
    from_file=true
-   i=i+1
-   break
   } else if flag=="--unbuffered" then { unbuffered=true }
   else if flag=="--raw-output0" then {
    raw=true
@@ -312,24 +324,30 @@ fn main()->usize = {
    }
   }
  }
- if !from_file {
-  if i==argc() then { filter="." } else {
-   filter=arg(i)
-   i=i+1
+ if from_file {
+  if !have_filter {
+   err_line("sjq: missing filter path")
+   return 2
+  }
+  match read(filter) {
+   Ok(src) => { filter=src },
+   Err(error) => {
+    let status=file_error(error)
+    return 2
+   }
   }
  }
- let vars=bindings(args,if positional then i else argc(),as_json)
+ let vars=bindings(args)
  if vars.src.len==0 {
   err_line("sjq: invalid argument value")
   return 2
  }
- if positional { i=argc() }
  let q=Query(filter,words(0),word_map(),vars,Scope(vars,0,0))
  if !compile_query(q) {
   err_line("sjq: invalid or unsupported filter")
   return 3
  }
  let f=Output(buffer(),compact,raw,sorted,ending,unbuffered)
- let result=if empty then stream("null",q,f) else run_all(q,f,i,all,lines)
+ let result=if empty then stream("null",q,f) else run_all(q,f,files,all,lines)
  if result==7 then 2 else if result==5 then 5 else if !exit_status || result==1 then 0 else if result==2 then 1 else 4
 }

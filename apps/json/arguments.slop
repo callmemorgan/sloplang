@@ -4,7 +4,7 @@ use apps.json.strings.{quote,skip_space}
 // Build the immutable $ARGS object separately from the query source. Each
 // argument is data, even inside interpolation or when its text looks like a
 // filter. A slurped file contributes one array element per validated document.
-pub type Arguments = {named:Buffer,seen:WordMap}
+pub type Arguments = {named:Buffer,seen:WordMap,positional:Buffer}
 
 fn append_json(b:Buffer,s:Bytes,all:Bool)->Bool = {
  let j=json(s)
@@ -39,17 +39,19 @@ pub fn bind_value(args:Arguments,flag name source:Bytes)->Bool = {
  append_json(b,s,flag=="--slurpfile")
 }
 
-pub fn bindings(args:Arguments,first:usize,as_json:Bool)->Json = {
+pub fn bind_positional(args:Arguments,s:Bytes,as_json:Bool)->Bool = {
+ if utf8_error(s)!=s.len { return false }
+ let b=args.positional
+ if buf_size(b)>0 { buf_push(b,44) }
+ if as_json { return append_json(b,s,false) }
+ quote(b,s)
+ true
+}
+
+pub fn bindings(args:Arguments)->Json = {
  let b=buffer()
  buf_append(b,"{\"positional\":[")
- for i in first..argc() {
-  if i>first { buf_push(b,44) }
-  let s=arg(i)
-  if utf8_error(s)!=s.len { return json("") }
-  if as_json then {
-   if !append_json(b,s,false) { return json("") }
-  } else quote(b,s)
- }
+ buf_append(b,buf_bytes(args.positional))
  buf_append(b,"],\"named\":{")
  buf_append(b,buf_bytes(args.named))
  buf_append(b,"}}")
