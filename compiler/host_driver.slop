@@ -3,6 +3,7 @@ fn usage()->Unit = {
  err_bytes("       slopc --compiler --session < framed-sources\n")
  err_bytes("       slopc --session --file PATH [--root DIR] [--std-root DIR] --overlay-stdin < framed-sources\n")
  err_bytes("       slopc [--json] [--index] --file PATH [--root DIR] [--std-root DIR] [--overlay-stdin]\n")
+ err_bytes("       slopc --symbols [--checked] [--json] [--file PATH [--root DIR] [--std-root DIR] [--overlay-stdin]]\n")
  let mut focus=false
  for i in 0..argc() {
   if arg(i)=="--focus" || arg(i)=="--help" { focus=true }
@@ -44,6 +45,7 @@ fn read_options()->Settings = {
  let mut directory=""
  let mut stats=false
  let mut index=false
+ let mut symbols=false
  let mut overlay=false
  let mut name=""
  let mut project=""
@@ -77,6 +79,7 @@ fn read_options()->Settings = {
   } else if !stats && opt=="--cache-stats" then { stats=true }
   else if !session && opt=="--session" then { session=true }
   else if !index && opt=="--index" then { index=true }
+  else if !symbols && opt=="--symbols" then { symbols=true }
   else if !overlay && opt=="--overlay-stdin" then { overlay=true }
   else if !callers && !group && opt=="--callers" then { callers=true }
   else if !group && !callers && opt=="--with-callers" then { group=true }
@@ -171,8 +174,9 @@ fn read_options()->Settings = {
    usage()
   }
  }
+ if symbols && (name!="" || index || session || mode!="" || point!="" || directory!="" || target!="") { usage() }
  if name=="" then {
-  if project!="" || group || callers || compact || checked { usage() }
+  if project!="" || group || callers || compact || (checked && !symbols) { usage() }
  } else {
   if index || session || mode=="--tree" || mode=="--spans" || (callers && compact) { usage() }
   if project!="" && mode=="" && file=="" { mode="--compiler" }
@@ -202,7 +206,7 @@ fn read_options()->Settings = {
  let cases=CaseOptions(variant,binding,arm,overrides,call)
  let query=FocusOptions(name,project,callers,group,compact,checked,matches,across || transitive,transitive,
   point,edit,against,emit,added,preview,proof,cases)
- Settings(compiler,mode=="--core" || core_file,target=="wasm32-wasi",index || checked || preview || proof || added!="",spans,tree,json || session,session,overlay,
+ Settings(compiler,mode=="--core" || core_file,target=="wasm32-wasi",index || checked || preview || proof || added!="",spans,symbols,tree,json || session,session,overlay,
   file,root_dir,std_root,file!="",root_dir!="",directory,stats,query)
 }
 
@@ -297,7 +301,8 @@ fn session_header(in self:Compiler)->Unit = {
 // qualification or specialization. Checks use the same bindings and input.
 fn dispatch_request(mut self:Compiler)->Unit = {
  if !compiler_mode() && !core_mode() { library_services() }
- if self.config.query.name!="" then focus_request() else translate_unit()
+ if self.config.symbols then focus_symbols()
+ else if self.config.query.name!="" then focus_request() else translate_unit()
 }
 
 fn run_request(mut self:Compiler)->Unit = {
@@ -323,11 +328,11 @@ fn run_request(mut self:Compiler)->Unit = {
   if self.disk_enabled && !self.disk_hit && !raw { disk_start(false) }
   if !self.disk_hit {
    self.signature_ids=word_map()
-   if query.name=="" { self.templates=collect_templates() }
+   if query.name=="" && !self.config.symbols { self.templates=collect_templates() }
    compile()
    if self.disk_enabled { disk_finish() }
   }
-  if query.name=="" {
+  if query.name=="" && !self.config.symbols {
    if self.config.index then write_index()
    else {
     if self.config.session { session_header() }

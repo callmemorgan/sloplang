@@ -1,6 +1,7 @@
 """Native patches and edit replay, including binary data and long inputs."""
 
 import json
+import os
 from pathlib import Path
 import random
 import shutil
@@ -9,6 +10,7 @@ import tempfile
 import unittest
 
 from tools.app_test import AppTests
+from bootstrap.sources import compiler_path
 
 
 def distance(a, b):
@@ -28,9 +30,11 @@ class DiffTests(AppTests):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.a, self.b = self.root / "a", self.root / "b"
+        self.env = dict(os.environ, SLOPC=str(compiler_path()))
 
     def invoke(self, *args, data=b"", status=1):
-        p = subprocess.run([self.exe, *args], cwd=self.root, input=data, capture_output=True, timeout=15)
+        p = subprocess.run([self.exe, *args], cwd=self.root, input=data, capture_output=True, timeout=15,
+                           env=self.env)
         self.assertEqual(p.returncode, status, (args, p.stderr[:500], p.stdout[:300]))
         if status == 2:
             self.assertTrue(p.stderr.startswith(b"sdiff:"), p.stderr[:200])
@@ -138,6 +142,81 @@ class DiffTests(AppTests):
                            input=patch, capture_output=True, check=True, timeout=10)
             self.assertEqual(target.read_bytes(), b)
 
+    def test_slop_declarations_and_source_order(self):
+        left = (b"// ignored fake()\npub type Item = None | Some(usize)\n"
+                b"pub fn f(x:usize)->usize = x+2\nfn gone()->Unit = ()\n"
+                b"fn use_it()->Item = Some(f(f(3)))\nfn fake()->Bytes = \"f(2)\"\n")
+        right = (left.replace(b"None", b"Empty").replace(b"pub fn f", b"fn f")
+                 .replace(b"gone", b"new_fn").replace(b"Some(f(f(3)))", b"Empty"))
+        doc = self.replay(left, right, "--slop")
+        self.assertFalse(doc["checked"])
+        item, f, gone, use_it, new = doc["symbols"]
+        self.assertEqual([(s["name"], s["change"], s["public_interface"]) for s in doc["symbols"]],
+                         [("Item", "modified", True), ("f", "modified", True), ("gone", "removed", False),
+                          ("use_it", "modified", False), ("new_fn", "added", False)])
+        self.assertEqual(item["before"]["callers"], ["use_it"])
+        self.assertEqual(item["after"]["callers"], ["use_it"])
+        self.assertEqual(f["before"]["callers"], ["use_it"])
+        self.assertEqual(f["after"]["callers"], [])
+        self.assertIsNone(gone["after"])
+        self.assertIsNone(new["before"])
+        self.assertIsNone(use_it["before"]["effects"])
+        old = f["before"]
+        self.assertEqual(left[old["start"]:old["header_end"]], b"pub fn f(x:usize)->usize")
+        self.assertEqual(left[old["header_end"]:old["end"]], b" = x+2")
+        self.assertIn(b'modified f  public interface  callers ["use_it"] -> []',
+                      self.invoke("--slop", "a", "b"))
+
+    def test_slop_checked_propagates_effect_changes_and_keeps_edits(self):
+        a = b"pub fn emit()->Unit = ()\nfn main()->Unit = emit()\n"
+        b = a.replace(b"= ()", b'= print_line("go")')
+        doc = self.replay(a, b, "--checked")
+        self.assertTrue(doc["checked"])
+        self.assertEqual([s["name"] for s in doc["symbols"]], ["emit", "main"])
+        for s, change in zip(doc["symbols"], ["modified", "affected"]):
+            self.assertEqual(s["change"], change)
+            self.assertFalse(s["public_interface"])
+            self.assertEqual((s["before"]["effects"], s["after"]["effects"]), ([], ["io"]))
+        self.assertEqual(self.invoke("--slop", "--checked", "-", "b", data=a),
+                         b'modified emit  callers ["main"]  effects [] -> ["io"]\n'
+                         b'affected main  effects [] -> ["io"]\n')
+        self.assertEqual(self.invoke("--checked", "a", "-", data=a, status=0), b"")
+        self.assertEqual(self.replay(a, b"// new comment\n" + a, "--slop")["symbols"], [])
+        self.assertIn(b"outside declarations", self.invoke("--slop", "a", "b"))
+        self.assertEqual(len(self.replay(b"", a, "--slop")["symbols"]), 2)
+        self.assertEqual(len(self.replay(a, b"", "--slop")["symbols"]), 2)
+
+    def test_slop_sibling_roots_and_checked_errors(self):
+        src = b"use lib.{sink}\nfn main()->Unit = sink()\n"
+        for name, body in [("old", "()"), ("new", 'print_line("new")')]:
+            folder = self.root / name
+            folder.mkdir()
+            (folder / "main.slop").write_bytes(src)
+            (folder / "lib.slop").write_text("pub fn sink()->Unit = " + body)
+        a, b = "old/main.slop", "new/main.slop"
+        self.assertEqual(self.invoke("--slop", a, b, status=0), b"")
+        doc = json.loads(self.invoke("--checked", "--json", a, b))
+        self.assertTrue(doc["equal"])
+        self.assertEqual(doc["edits"], [])
+        self.assertEqual(doc["symbols"][0]["change"], "affected")
+        self.assertEqual(self.invoke("--checked", "--root", "old", "-", a, data=src, status=0), b"")
+        self.invoke("--checked", "--json", a, "-", data=b"fn main()->Unit = missing()", status=2)
+        self.invoke("--slop", a, "-", data=b"fn broken(", status=2)
+        self.invoke("--slop", a, "-", data=src + src, status=2)
+
+    def test_slop_requires_valid_focus_data_only_when_requested(self):
+        self.files(b"fn main()->Unit = ()\n", b"fn main()->Unit = print_num(2)\n")
+        self.env["SLOPC"] = str(self.root / "missing")
+        self.invoke("--json", "a", "b")
+        self.assertIn(b"cannot start slopc", self.invoke("--slop", "a", "b", status=2))
+        fake = self.root / "fake slopc"
+        self.env["SLOPC"] = str(fake)
+        for payload in ["", "{}", "[]", '{"version":1,"bytes":21,"symbols":[{}],"effects":null}',
+                        '{"version":1,"bytes":21,"symbols":[],"effects":null}{}']:
+            fake.write_text("#!/bin/sh\nprintf '%s' '" + payload + "'\n")
+            fake.chmod(0o755)
+            self.invoke("--slop", "--json", "a", "b", status=2)
+
     def test_usage_and_input_errors(self):
         self.files(b"foo", b"bar")
         (self.root / "-q").write_bytes(b"bar")
@@ -145,7 +224,9 @@ class DiffTests(AppTests):
         for args in [(), ("a",), ("-", "-"), ("a", "b", "c"), ("--extra", "a", "b"),
                      ("a", "missing"), (".", "a"), ("-U", "-1", "a", "b"), ("-U",),
                      ("-U" + "9"*40, "a", "b"), ("-Lx", "-Ly", "-Lz", "a", "b"),
-                     ("--json", "--stat", "a", "b")]:
+                     ("--json", "--stat", "a", "b"), ("--slop", "-q", "a", "b"),
+                     ("--checked", "--stat", "a", "b"), ("--root", ".", "a", "b"),
+                     ("--slop", "-U2", "a", "b"), ("--slop", "--std-root", "--", "a", "b")]:
             self.invoke(*args, status=2)
         self.assertIn(b"usage:", self.invoke("--help", status=0))
         self.assertIn(b"sdiff", self.invoke("--version", status=0))

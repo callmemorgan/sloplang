@@ -4,6 +4,7 @@ use apps.diff.lines.{lines}
 use apps.diff.edit.{compare}
 use apps.diff.unified.{unified}
 use apps.diff.json.{json_diff,total}
+use apps.diff.report.{Analysis,analyze}
 use apps.usage.names.{label}
 
 fn help()->Unit = {
@@ -18,6 +19,10 @@ fn help()->Unit = {
   print_line("  -s, --report-identical-files   report identical inputs")
   print_line("      --stat             count added and removed lines")
   print_line("      --json             byte edits in the original file, in ascending order")
+  print_line("      --slop             report changed declarations, interfaces and callers")
+  print_line("      --checked          also check both programs and compare inferred effects")
+  print_line("      --root DIR         project import root for both Slop sources")
+  print_line("      --std-root DIR     standard library root for both Slop sources")
   print_line("Exit statuses are 0 for equal, 1 for different and 2 for an error.")
 }
 
@@ -33,8 +38,25 @@ fn run(o:Options)->Result[usize,FileError] = {
   let left=read(o.left)?
   let right=read(o.right)?
   let equal=left==right
-  let status=if equal then 0 else 1
-  if o.mode==Brief || o.mode==Unified {
+  let mut status=if equal then 0 else 1
+  let mut extra=""
+  if o.slop then {
+    match analyze(o,left,right) {
+      Err(reason) => {
+        err_bytes("sdiff: ")
+        err_line(reason)
+        return Ok(2)
+      },
+      Ok(result) => {
+        if result.count>0 { status=1 }
+        if o.mode==Unified {
+          print_bytes(result.report)
+          return Ok(status)
+        }
+        extra=result.report
+      }
+    }
+  } else if o.mode==Brief || o.mode==Unified {
     if equal {
       if o.identical { report(o,false,true) }
       return Ok(0)
@@ -51,7 +73,7 @@ fn run(o:Options)->Result[usize,FileError] = {
   let a=lines(left)
   let b=lines(right)
   let edits=compare(a,b,o.minimal)
-  if o.mode==JsonDiff then json_diff(a,b,edits,o.from_name,o.to_name,"")
+  if o.mode==JsonDiff then json_diff(a,b,edits,o.from_name,o.to_name,extra)
   else if o.mode==Summary then {
     let counts=total(edits)
     write_num(counts.added)

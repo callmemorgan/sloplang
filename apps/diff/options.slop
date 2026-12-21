@@ -2,7 +2,8 @@ use apps.common.decimal.{number}
 
 pub type Format = Unified | Brief | Summary | JsonDiff
 pub type Options = {left:Bytes,right:Bytes,from_name:Bytes,to_name:Bytes,mode:Format,
-                   context:usize,identical:Bool,text:Bool,minimal:Bool}
+                   context:usize,identical:Bool,text:Bool,minimal:Bool,
+                   slop:Bool,checked:Bool,root:Bytes,library:Bytes}
 
 fn name(labels:Strings,i n:usize,path:Bytes)->Bytes =
   if i<n then text_get(labels,i) else path
@@ -16,6 +17,11 @@ pub fn parse()->Result[Options,Bytes] = {
   let mut same=false
   let mut text=false
   let mut minimal=false
+  let mut slop=false
+  let mut checked=false
+  let mut root=""
+  let mut library=""
+  let mut patch=false
   let mut options=true
   let mut i=0
   while i<argc() decreases argc()-i {
@@ -32,7 +38,22 @@ pub fn parse()->Result[Options,Bytes] = {
     if s=="-s" || s=="--report-identical-files" then { same=true }
     else if s=="-a" || s=="--text" then { text=true }
     else if s=="-d" || s=="--minimal" then { minimal=true }
-    else if s=="-u" || s=="--unified" then { ctx=3 }
+    else if s=="--slop" then { slop=true }
+    else if s=="--checked" then {
+      slop=true
+      checked=true
+    } else if s=="--root" || s=="--std-root" then {
+      if i==argc() || arg(i)=="" || starts_with(arg(i),0,"--") {
+        return Err(join_bytes("expected a directory after ",s))
+      }
+      if s=="--root" && root=="" then { root=arg(i) }
+      else if s=="--std-root" && library=="" then { library=arg(i) }
+      else { return Err(join_bytes("repeated option ",s)) }
+      i=i+1
+    } else if s=="-u" || s=="--unified" then {
+      patch=true
+      ctx=3
+    }
     else if s=="--stat" || s=="--json" || s=="-q" || s=="--brief" then {
       if mode!=Unified { return Err("choose just one of --brief, --stat and --json") }
       mode=if s=="--stat" then Summary else if s=="--json" then JsonDiff else Brief
@@ -53,12 +74,20 @@ pub fn parse()->Result[Options,Bytes] = {
         if count==2 { return Err("at most two labels are allowed") }
         text_set(labels,count,value)
         count=count+1
-      } else { ctx=number(value)? }
+      } else {
+        patch=true
+        ctx=number(value)?
+      }
     }
   }
   if word_len(paths)!=2 { return Err("expected two files") }
   let a=arg(word_get(paths,0))
   let b=arg(word_get(paths,1))
   if a=="-" && b=="-" { return Err("only one input may be stdin") }
-  Ok(Options(a,b,name(labels,0,count,a),name(labels,1,count,b),mode,ctx,same,text,minimal))
+  if !slop && (root!="" || library!="") { return Err("import roots need --slop or --checked") }
+  if slop && (mode==Brief || mode==Summary || patch || same || text) {
+    return Err("use --slop on its own or with --json")
+  }
+  Ok(Options(a,b,name(labels,0,count,a),name(labels,1,count,b),mode,ctx,same,text,minimal,
+             slop,checked,root,library))
 }

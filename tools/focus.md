@@ -20,6 +20,16 @@ A plain view needs valid syntax and module structure. It can still show unresolv
 - `--with-callers` includes the callers' definitions and shares their dependencies.
 - `--compact` labels omitted fields and cases. Wide records can shrink even when several fields share the same nested record type. Those fields stay visible. Recursive and unresolved layouts, match contexts, and explicit type lookups stay complete. Checking always uses the full source.
 
+## Export declarations
+
+```sh
+build/slopc --symbols --checked --file examples/reply.slop
+```
+
+The compiler writes a single JSON object for [Slop Diff](../apps/README.md#compare-slop-programs). Version 1 includes the source length in bytes, the entry file's declarations in source order and their direct callers. The byte offsets `start`, `header_end` and `end` start at zero. Both end offsets are exclusive. For a type, the header covers the whole declaration.
+
+Without `--checked`, `effects` is `null`. With it, the compiler combines the inferred effects of all checked instances of each entry function. Unused generic functions have no entry in `effects`. Use `--overlay-stdin` with `--file` to supply a draft while keeping the file's import paths.
+
 ## Ask the checker
 
 ```sh

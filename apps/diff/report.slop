@@ -1,0 +1,104 @@
+use apps.diff.options.{Options,Format}
+use apps.diff.symbols.{Symbol,Symbols,inspect,symbol}
+use apps.json.strings.{quote,put_num}
+use apps.usage.names.{label}
+
+pub type Analysis = {count:usize,report:Bytes}
+
+fn describe(dst:Buffer,s:Symbol)->Unit = {
+  if s.kind=="" {
+    buf_append(dst,"null")
+    return ()
+  }
+  buf_append(dst,"{\"kind\":")
+  quote(dst,s.kind)
+  buf_append(dst,",\"public\":")
+  buf_append(dst,if s.visible then "true" else "false")
+  buf_append(dst,",\"start\":")
+  put_num(dst,s.start)
+  buf_append(dst,",\"header_end\":")
+  put_num(dst,s.header)
+  buf_append(dst,",\"end\":")
+  put_num(dst,s.end)
+  buf_append(dst,",\"callers\":")
+  buf_append(dst,s.callers)
+  buf_append(dst,",\"effects\":")
+  buf_append(dst,s.effects)
+  buf_push(dst,125)
+}
+
+fn transition(dst:Buffer,before after:Bytes)->Unit = {
+  if before!=after {
+    buf_append(dst,before)
+    buf_append(dst," -> ")
+  }
+  buf_append(dst,after)
+}
+
+fn display(dst:Buffer,name change:Bytes,api:Bool,x y:Symbol)->Unit = {
+  buf_append(dst,change)
+  buf_push(dst,32)
+  buf_append(dst,label(name))
+  if api { buf_append(dst,"  public interface") }
+  if x.callers!="[]" || y.callers!="[]" {
+    buf_append(dst,"  callers ")
+    transition(dst,x.callers,y.callers)
+  }
+  if x.effects!=y.effects {
+    buf_append(dst,"  effects ")
+    transition(dst,x.effects,y.effects)
+  }
+  buf_push(dst,10)
+}
+
+fn difference(dst:Buffer,a b:Symbols,name:Bytes,machine first:Bool)->Bool = {
+  let x=symbol(a,name)
+  let y=symbol(b,name)
+  let prev=a.source
+  let next=b.source
+  let change=if x.kind=="" then "added" else if y.kind=="" then "removed"
+    else if prev[x.start..x.end]!=next[y.start..y.end] then "modified"
+    else if x.effects!=y.effects then "affected" else ""
+  if change=="" { return false }
+  let api=(x.visible || y.visible) && prev[x.start..x.header]!=next[y.start..y.header]
+  if machine then {
+    if !first { buf_push(dst,44) }
+    buf_append(dst,"{\"name\":")
+    quote(dst,name)
+    buf_append(dst,",\"change\":")
+    quote(dst,change)
+    buf_append(dst,",\"public_interface\":")
+    buf_append(dst,if api then "true" else "false")
+    buf_append(dst,",\"before\":")
+    describe(dst,x)
+    buf_append(dst,",\"after\":")
+    describe(dst,y)
+    buf_push(dst,125)
+  } else display(dst,name,change,api,x,y)
+  true
+}
+
+// Match source names, keeping the old declaration order and appending
+// additions in the order in which they appear in the new source.
+pub fn analyze(o:Options,left right:Bytes)->Result[Analysis,Bytes] = {
+  let a=inspect(o,o.left,o.right,left)?
+  let b=inspect(o,o.right,o.left,right)?
+  let dst=buffer()
+  let machine=o.mode==JsonDiff
+  if machine {
+    buf_append(dst,",\"checked\":")
+    buf_append(dst,if o.checked then "true" else "false")
+    buf_append(dst,",\"symbols\":[")
+  }
+  let mut count=0
+  for i in 0..map_len(a.slots) {
+    if difference(dst,a,b,map_key(a.slots,i),machine,count==0) { count=count+1 }
+  }
+  for i in 0..map_len(b.slots) {
+    let name=map_key(b.slots,i)
+    if !map_has(a.slots,name) && difference(dst,a,b,name,machine,count==0) { count=count+1 }
+  }
+  if machine then buf_push(dst,93)
+  else if count==0 && left!=right { buf_append(dst,"File bytes changed outside declarations or only their order changed.\n") }
+  Ok(Analysis(count,buf_take_bytes(dst)))
+}

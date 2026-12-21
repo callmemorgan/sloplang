@@ -1,0 +1,106 @@
+// Export the entry source in one pass. Build the inverse of Focus's
+// call sets before specialization renames references or detaches templates.
+type SymbolCalls = {heads:WordMap,links:Words}
+
+fn symbol_calls(in self:Compiler,unit:NodeId,index:FocusIndex)->SymbolCalls = {
+ let heads=word_map()
+ let links=words(1)
+ let count=arity(unit.raw)
+ for i in 0..count {
+  let d=child_at(unit,ChildIndex(count-1-i))
+  if is_kind(d.raw,KFunction) {
+   let uses=focus_uses()
+   focus_references(index,uses,d)
+   let linked=word_map()
+   for j in 0..map_len(uses.calls) {
+    let target=map_key(uses.calls,j)
+    let variant=map_get(index.cases,target)
+    let name=if variant==0 then target else focus_name(NodeId(variant))
+    if (variant==0 || module_of(variant)==0) && !map_has(linked,name) {
+     map_put(linked,name,1)
+     let slot=word_len(links)
+     word_push(links,map_get(heads,name))
+     word_push(links,d.raw)
+     map_put(heads,name,slot)
+    }
+   }
+  }
+ }
+ SymbolCalls(heads,links)
+}
+
+fn symbol_row(in self:Compiler,dst:Buffer,d:NodeId,calls:SymbolCalls)->Unit = {
+ let name=focus_name(d)
+ let start=outer_start(d.raw)
+ let end=source_end(d.raw)
+ let header=if is_kind(d.raw,KFunction) then start+focus_signature(d).len else end
+ buf_append(dst,"{\"name\":")
+ json_string(dst,name)
+ json_detail(dst,"kind",tag(d.raw))
+ buf_append(dst,if is_public(d.raw) then ",\"public\":true" else ",\"public\":false")
+ driver_number(dst,",\"start\":",start)
+ driver_number(dst,",\"header_end\":",header)
+ driver_number(dst,",\"end\":",end)
+ buf_append(dst,",\"callers\":[")
+ let first=map_get(calls.heads,name)
+ let mut slot=first
+ while slot!=0 decreases slot {
+  if slot!=first { buf_append(dst,",") }
+  json_string(dst,focus_name(NodeId(word_get(calls.links,slot+1))))
+  slot=word_get(calls.links,slot)
+ }
+ buf_append(dst,"]}")
+}
+
+// Combine the checked specializations of each function. Missing keys
+// distinguish an unused template from a checked pure function with [].
+fn symbol_effects(in self:Compiler,dst:Buffer)->Unit = {
+ let masks=word_map()
+ for i in 0..self.definitions.len {
+  let d=self.definitions[i].node
+  if module_of(d.raw)==0 {
+   let name=focus_name(d)
+   map_put(masks,name,merge_effects(map_get(masks,name),number_of(d.raw)))
+  }
+ }
+ buf_append(dst,"{")
+ for i in 0..map_len(masks) {
+  if i>0 { buf_append(dst,",") }
+  let name=map_key(masks,i)
+  json_string(dst,name)
+  buf_append(dst,":")
+  index_effects(dst,map_get(masks,name))
+ }
+ buf_append(dst,"}")
+}
+
+fn focus_symbols(mut self:Compiler)->Unit = {
+ let unit=focus_unit(FileId(0))
+ let entry=node_source(0)
+ let index=focus_index()
+ let calls=symbol_calls(unit,index)
+ let names=word_map()
+ let dst=buffer()
+ buf_append(dst,"{\"version\":1")
+ driver_number(dst,",\"bytes\":",entry.len)
+ buf_append(dst,",\"symbols\":[")
+ for i in 0..arity(unit.raw) {
+  let d=child_at(unit,ChildIndex(i))
+  if !is_kind(d.raw,KUse) {
+   let name=focus_name(d)
+   if map_has(names,name) { focus_error("duplicate_symbol",join_bytes("duplicate symbol ",name)) }
+   if map_len(names)!=0 { buf_append(dst,",") }
+   map_put(names,name,1)
+   symbol_row(dst,d,calls)
+  }
+ }
+ buf_append(dst,"],\"effects\":")
+ if self.config.query.checked then {
+  self.focus_unit_id=unit
+  focus_validate()
+  symbol_effects(dst)
+ } else buf_append(dst,"null")
+ focus_current(entry)
+ buf_append(dst,"}\n")
+ buf_write(dst)
+}

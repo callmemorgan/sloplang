@@ -71,6 +71,26 @@ Use `-U N` to set the context size and pass `-L NAME` twice to label the old and
 
 The [line comparison](diff/edit.slop) holds both files and uses linear working space. For very different files it can split the search around a shared line. Pass `--minimal` to request a shortest sequence of line insertions and deletions. This can take much longer.
 
+### Compare Slop programs
+
+Use `--slop` to see which declarations changed and who calls them. Add `--checked` to check both programs and compare their inferred effects. Neither command runs the programs.
+
+```sh
+printf '%s\n' 'fn emit()->Unit = ()' 'fn main()->Unit = emit()' > build/a.slop
+printf '%s\n' 'fn emit()->Unit = print_num(1)' 'fn main()->Unit = emit()' > build/b.slop
+./slop diff --slop build/a.slop build/b.slop
+./slop diff --checked --json build/a.slop build/b.slop
+```
+
+Here `emit` gained the `io` effect. The checked report also marks `main` as `affected` because it calls `emit`, even though its own text stayed the same.
+
+- [Focus](../tools/focus.md#export-declarations) matches declarations by name in the two entry files. A rename appears as a removal and an addition. Each report lists direct callers in the same file, including functions that pass a callback or use a constructor.
+- The comparison uses exact source bytes within each declaration. A change to a public function header or a public type counts as a public interface change, including edits to spacing inside the header. Imports, comments between declarations and reordering still appear in the byte diff.
+- With `--json`, the report adds `checked` and `symbols` to the edits. Each changed symbol has a `before` and `after` entry, with `null` for an absent declaration. An empty effects list means the function was checked and has no effects. A `null` value means there is no inferred result.
+- `--checked` implies `--slop` and needs two complete programs. It exits with 1 if an imported change affects a function in the entry file, even if `equal` is true for the file bytes. For drafts, use `--slop` alone. It needs valid syntax and imports and accepts an empty file for additions or removals.
+
+Each file uses its own directory for project imports. A revision piped through `-` uses the other file's path. Use `--root DIR` or `--std-root DIR` to override the roots for both revisions. Slop analysis uses the compiler next to `sdiff` or the path in `SLOPC`. Each compiler run has a 60-second deadline and a 1 MiB limit per output stream.
+
 ## grep
 
 [Search](sgrep.slop) files or standard input with case options, globs, context lines and capture replacement.

@@ -307,7 +307,13 @@ check-apps: apps
 	  status=0; ../sdiff -u before report > changes || status=$$?; \
 	  test "$$status" = 1; \
 	  printf '%s\n' '--- before' '+++ report' '@@ -1 +1 @@' '-2 180' '+2 190' | cmp - changes; \
-	)
+	); \
+	printf '%s\n' 'fn emit()->Unit = ()' 'fn main()->Unit = emit()' > "$$work/a.slop"; \
+	printf '%s\n' 'fn emit()->Unit = print_num(1)' 'fn main()->Unit = emit()' > "$$work/b.slop"; \
+	status=0; SLOPC="$(SLOPC)" ./slop diff --checked "$$work/a.slop" "$$work/b.slop" > "$$work/symbols" || status=$$?; \
+	test "$$status" = 1; \
+	printf '%s\n' 'modified emit  callers ["main"]  effects [] -> ["io"]' \
+	    'affected main  effects [] -> ["io"]' | cmp - "$$work/symbols"
 	@echo 'All $(words $(APPS)) Slop tools passed. The two failed requests took 190 ms in total.'
 
 $(addprefix build/,$(APPS)): build/%: apps/%.slop | ready

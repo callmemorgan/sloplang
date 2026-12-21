@@ -1,0 +1,129 @@
+// Ask Focus for one snapshot of each entry source. The bytes on stdin
+// also drive the textual diff. No source under comparison is executed.
+use std.process.{Status,Report,capture_for}
+use apps.diff.options.{Options}
+use apps.common.decimal.{number}
+use apps.json.data.{Json,json,next_json,field,name_of,value,kind,inner,children_end}
+use apps.json.strings.{decoded,skip_space}
+use apps.usage.names.{label}
+
+pub type Symbols = {source:Bytes,doc:Json,slots:WordMap,effects:WordMap}
+pub type Symbol = {kind:Bytes,start:usize,header:usize,end:usize,visible:Bool,callers:Bytes,effects:Bytes}
+
+fn engine()->Result[Bytes,Bytes] = {
+  let path=env_value("SLOPC")
+  if path!="" {
+    if !contains(path,47) { return Err("set SLOPC to a compiler path or use ./slop diff") }
+    return Ok(path)
+  }
+  let exe=real_path("/proc/self/exe")
+  let slash=rfind_byte(exe,exe.len,47)
+  if slash==exe.len { return Err("set SLOPC to a compiler path") }
+  Ok(join_bytes(exe[0..slash+1],"slopc"))
+}
+
+fn query(o:Options,path src:Bytes)->Result[Bytes,Bytes] = {
+  let compiler=engine()?
+  let mut args=Vec[Bytes]()
+  args.push(compiler)
+  args.push("--symbols")
+  args.push("--file")
+  args.push(if starts_with(path,0,"--") then join_bytes("./",path) else path)
+  args.push("--overlay-stdin")
+  if o.checked { args.push("--checked") }
+  if o.root!="" {
+    args.push("--root")
+    args.push(o.root)
+  }
+  if o.library!="" {
+    args.push("--std-root")
+    args.push(o.library)
+  }
+  let result=capture_for(args,src,60000)
+  match result.status {
+    Exited(code) => {
+      if code==0 && result.stderr=="" { return Ok(result.stdout) }
+      let err=result.stderr
+      if err.len==0 { return Err(join_bytes("compiler exit ",number_text(code))) }
+      Err(label(err[0..find_byte(err,0,10)]))
+    },
+    Signalled(sig) => Err(join_bytes("compiler signal ",number_text(sig))),
+    LaunchError(code) => Err(join_bytes("cannot start slopc: ",error_text(code))),
+    CaptureError(code) => Err(error_text(code)),
+    TimedOut => Err("compiler timed out"),
+    OutputLimit => Err("compiler symbol report exceeds 1 MiB")
+  }
+}
+
+fn list_of_names(j:Json,id:usize)->Bool = {
+  if kind(j,id)!=91 { return false }
+  let end=children_end(j,id)
+  let mut pos=id+5
+  while pos<end decreases end-pos {
+    if kind(j,pos)!=34 { return false }
+    pos=children_end(j,pos)
+  }
+  true
+}
+
+fn property(j:Json,id:usize,key:Bytes)->Bytes = value(j,field(j,id,key))
+
+fn inventory(src data:Bytes,checked:Bool)->Result[Symbols,Bytes] = {
+  let j=json(data)
+  let end=next_json(j,0)
+  let bad="invalid compiler symbol report"
+  if end==0 || skip_space(data,end)!=data.len || kind(j,1)!=123 || utf8_error(data)!=data.len ||
+     property(j,1,"version")!="1" || property(j,1,"bytes")!=number_text(src.len) { return Err(bad) }
+  let symbols=field(j,1,"symbols")
+  let effects=field(j,1,"effects")
+  if kind(j,symbols)!=91 || effects==0 || kind(j,effects)!=(if checked then 123 else 110) { return Err(bad) }
+  let slots=word_map()
+  let masks=word_map()
+  let stop=children_end(j,symbols)
+  let mut i=symbols+5
+  let mut last=0
+  while i<stop decreases stop-i {
+    if kind(j,i)!=123 || kind(j,field(j,i,"name"))!=34 || kind(j,field(j,i,"kind"))!=34 ||
+       !list_of_names(j,field(j,i,"callers")) { return Err(bad) }
+    let name=decoded(inner(property(j,i,"name")))
+    let start=number(property(j,i,"start"))?
+    let header=number(property(j,i,"header_end"))?
+    let finish=number(property(j,i,"end"))?
+    let visible=property(j,i,"public")
+    if name=="" || property(j,i,"kind")=="\"\"" || map_has(slots,name) || (visible!="true" && visible!="false") ||
+       start<last || start>=header || header>finish || finish>src.len { return Err(bad) }
+    map_put(slots,name,i)
+    last=finish
+    i=children_end(j,i)
+  }
+  if checked {
+    let done=children_end(j,effects)
+    let mut pos=effects+5
+    while pos<done decreases done-pos {
+      let name=name_of(j,pos)
+      if !map_has(slots,name) || map_has(masks,name) || !list_of_names(j,pos) { return Err(bad) }
+      map_put(masks,name,pos)
+      pos=children_end(j,pos)
+    }
+  }
+  Ok(Symbols(src,j,slots,masks))
+}
+
+pub fn inspect(o:Options,path other data:Bytes)->Result[Symbols,Bytes] = {
+  if data.len==0 && !o.checked { return Ok(Symbols(data,json(""),word_map(),word_map())) }
+  // A piped revision uses the named side's directory to resolve imports.
+  let file=if path=="-" then other else path
+  match query(o,file,data) {
+    Ok(result) => inventory(data,result,o.checked),
+    Err(message) => Err(join_bytes(label(path),join_bytes(": ",message)))
+  }
+}
+
+pub fn symbol(s:Symbols,name:Bytes)->Symbol = {
+  let j=s.doc
+  let id=map_get(s.slots,name)
+  if id==0 { return Symbol("",0,0,0,false,"[]","null") }
+  Symbol(inner(property(j,id,"kind")),parse_num(property(j,id,"start")),
+         parse_num(property(j,id,"header_end")),parse_num(property(j,id,"end")),
+         property(j,id,"public")=="true",property(j,id,"callers"),value(j,map_get(s.effects,name)))
+}

@@ -34,6 +34,47 @@ class NativeFocusTests(unittest.TestCase):
     def query(self, *args, **kwargs):
         return json.loads(self.invoke(*args, "--json", **kwargs))
 
+    def test_symbol_inventory_uses_original_spans_and_aggregates_callers(self):
+        source = b"""pub type Choice = Empty | Full(usize)
+type Sink = fn(usize)->usize !{}
+fn apply(f:Sink,n:usize)->usize = f(n)
+fn inc(n:usize)->usize !{} = n+1
+fn same[T](x:T)->T = x
+fn idle[T](x:T)->T = x
+fn unwrap(c:Choice)->usize = match c { Empty => 0, Full(n) => n }
+fn main()->Unit = {
+  print_num(apply(inc,unwrap(Full(same(3)))))
+  print_num(unwrap(same(Empty)))
+}
+"""
+        self.entry.write_text("fn dummy()->Unit = ()\n")
+        args = ("--symbols", "--file", self.entry, "--overlay-stdin")
+        plain = self.query(*args, raw=True, data=source)
+        self.assertEqual((plain["version"], plain["bytes"], plain["effects"]), (1, len(source), None))
+        doc = self.query(*args, "--checked", raw=True, data=source)
+        self.assertEqual(doc["symbols"], plain["symbols"])
+        self.assertEqual(doc["effects"]["same"], [])
+        self.assertEqual(doc["effects"]["main"], ["io"])
+        self.assertNotIn("idle", doc["effects"])
+        entries = {s["name"]: s for s in doc["symbols"]}
+        for key in ("same", "apply", "Choice", "inc", "unwrap"):
+            self.assertEqual(entries[key]["callers"], ["main"], key)
+        self.assertTrue(entries["Choice"]["public"])
+        for s in doc["symbols"]:
+            self.assertLessEqual(s["header_end"], s["end"])
+            self.assertIn(s["name"].encode(), source[s["start"]:s["header_end"]])
+        self.assertEqual(self.entry.read_text(), "fn dummy()->Unit = ()\n")
+
+    def test_symbol_mode_uses_a_separate_output_format(self):
+        for flags in [("--index",), ("--focus", "demo"), ("--session",), ("--tree",),
+                      ("--target", "native"), ("--cache-dir", "."), ("--symbols",), ("--callers",)]:
+            self.assertIn(b"usage: slopc", self.invoke("--symbols", *flags, raw=True, status=2))
+        for code in (b"fn demo()->Unit=()\nfn demo()->Unit=()", b"type X=A|B\ntype X=C|D"):
+            self.assertIn("duplicate", self.query("--symbols", data=code, raw=True, status=1)["message"])
+        self.assertEqual(self.query("--symbols", raw=True, data=b"fn draft()->Unit=unknown()")
+                         ["symbols"][0]["name"], "draft")
+        self.invoke("--symbols", "--checked", raw=True, data=b"fn main()->Unit=unknown()", status=1)
+
     def test_live_compiler_without_tools_or_stale_combined_file(self):
         clean = self.invoke("--compiler", raw=True, data=compiler_source().encode())
         for name in ("check_call", "collect_templates", "parse", "focus_edit"):

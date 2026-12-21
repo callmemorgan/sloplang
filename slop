@@ -104,6 +104,12 @@ if [ -n "$app" ]; then
         echo "Run make $target to build $app." >&2
         exit 2
     fi
+    if [ "$app" = sdiff ]; then
+        # Only Slop-aware comparisons invoke the compiler.
+        compiler=${SLOPC:-$root/build/slopc}
+        SLOPC=$(command -v "$compiler" 2>/dev/null) || SLOPC=$compiler
+        export SLOPC
+    fi
     exec "$root/build/$app" "$@"
 fi
 
