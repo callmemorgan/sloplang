@@ -3,7 +3,8 @@ use std.io.{read}
 use apps.json.data.{Json,json,next_json,kind,value,children_end,field,item,inner}
 use apps.json.strings.{decoded,skip_space}
 use apps.usage.listing.{Archive,Listing,archive,record_entry}
-use apps.usage.options.{Options,number}
+use apps.usage.options.{Options}
+use apps.common.decimal.{number}
 use apps.usage.names.{label}
 use apps.usage.scan.{Usage,mark_alias,rollup}
 

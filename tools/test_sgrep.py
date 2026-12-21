@@ -54,6 +54,20 @@ class GrepTests(AppTests):
         self.assertEqual(self.invoke("-v", "err", data=data), b"ERR.code!\n")
         self.assertEqual(self.invoke("-x", "foo", data=b"foo\nfoo bar\nfoo"), b"foo\nfoo\n")
 
+    def test_explicit_context_overrides_both_directions_default(self):
+        data = b"a\nb\nc\nd\nx\n1\n2\n3\n4\n"
+        for opts in (("-A1", "-C3"), ("-C3", "-A1"), ("-C2", "-A1", "-C3")):
+            self.assertEqual(self.invoke(*opts, "x", data=data), b"b\nc\nd\nx\n1\n")
+        self.assertEqual(self.invoke("-B0", "-C2", "x", data=data), b"x\n1\n2\n")
+        self.assertEqual(self.invoke("-A1", "--passthru", "-C2", "x", data=data), b"c\nd\nx\n1\n2\n")
+
+    def test_oversized_flags_are_usage_errors(self):
+        for key in ("-m", "-d", "-M", "-j", "-A", "-B", "-C", "--max-filesize"):
+            result = subprocess.run([self.exe, key, "9" * 100, "x"], cwd=self.root, input=b"",
+                                    capture_output=True, timeout=5)
+            self.assertEqual((result.returncode, result.stdout), (2, b""), key)
+            self.assertTrue(result.stderr.startswith(b"sgrep: invalid"), result.stderr)
+
     def test_line_buffering_reports_more_than_one_batch_before_eof(self):
         # A reader that waits for the next 64 KiB would deadlock a writer
         # waiting for its second response. Keep the input open between reads.

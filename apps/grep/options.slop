@@ -1,3 +1,4 @@
+use apps.common.decimal.{number,scaled}
 use apps.common.glob.{expand_glob}
 use apps.grep.types.{defaults,define_type,clear_type,add_type,list_types,all_types}
 use std.ignore.{IgnoreOption,enable_ignore,IgnorePolicy}
@@ -112,6 +113,8 @@ fn option(opts:WordMap,k:Bytes)->Bool = {
   else if k=="no-glob-case-insensitive" then map_put(opts,"glob-case-insensitive",0)
   else if k=="passthru" then {
     map_put(opts,"passthru",1)
+    map_put(opts,"after-set",0)
+    map_put(opts,"before-set",0)
     map_put(opts,"A",0)
     map_put(opts,"B",0)
   }
@@ -198,9 +201,10 @@ fn filesize(opts:WordMap,value:Bytes)->Bool = {
     else if contains("gG",c) then { unit=1073741824 }
     else { return false }
   }
-  let n = parse_num(value[0..end])
-  if n>usize_max()/unit { return false }
-  map_put(opts,"max-filesize",n*unit)
+  match scaled(value[0..end],unit) {
+    Ok(n) => map_put(opts,"max-filesize",n),
+    Err(reason) => { return false }
+  }
   true
 }
 
@@ -277,13 +281,22 @@ fn setting(args:Args,k value:Bytes)->Bool = {
     else { return false }
   }
   else {
-    if value.len==0 || skip_any(value,0,"0123456789")!=value.len { return false }
-    let n = parse_num(value)
+    let mut n=0
+    match number(value) {
+      Ok(amount) => { n=amount },
+      Err(reason) => { return false }
+    }
     if k=="C" || k=="A" || k=="B" { map_put(opts,"passthru",0) }
+    // -C supplies defaults. An explicit side, even zero, takes priority
+    // until --passthru clears the context settings.
     if k=="C" then {
-      map_put(opts,"A",n)
-      map_put(opts,"B",n)
-    } else map_put(opts,k,n)
+      if !on(opts,"after-set") { map_put(opts,"A",n) }
+      if !on(opts,"before-set") { map_put(opts,"B",n) }
+    } else {
+      if k=="A" { map_put(opts,"after-set",1) }
+      if k=="B" { map_put(opts,"before-set",1) }
+      map_put(opts,k,n)
+    }
   }
   true
 }

@@ -1,0 +1,19 @@
+// A bad command-line value should produce a usage error, even when it
+// exceeds the target's usize range before a size suffix is applied.
+pub fn number(s:Bytes)->Result[usize,Bytes] !{} = {
+  if s.len==0 { return Err("expected unsigned integer") }
+  let mut n=0
+  for i in 0..s.len {
+    if s[i]<48 || s[i]>57 { return Err("expected unsigned integer") }
+    let digit=widen(s[i])-48
+    if n>(usize_max()-digit)/10 { return Err("integer exceeds usize range") }
+    n=n*10+digit
+  }
+  Ok(n)
+}
+
+pub fn scaled(s:Bytes,factor:usize)->Result[usize,Bytes] !{} = {
+  let n=number(s)?
+  if factor==0 || n>usize_max()/factor { return Err("invalid size or size exceeds usize range") }
+  Ok(n*factor)
+}

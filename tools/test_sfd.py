@@ -536,6 +536,37 @@ class FinderTests(AppTests):
             checked = self.run_finder(workers, "-L", "--show-errors", *options)
             self.assertCountEqual(fast.splitlines(), checked.splitlines())
 
+    def test_dash_prefix_uses_first_displayed_component(self):
+        names = ["-folder/file", "-top", "safe/-file"]
+        for name in names:
+            self.put(name)
+        self.put(".git/index", git_index([(name, 0o100644, 0) for name in names]))
+        expected = ["./-folder/file", "./-top", "safe/-file"]
+        for mode in ((), ("--tracked",)):
+            args = (*mode, "-C", "tree", "-tf")
+            self.check_lines(expected, *args)
+            zero = self.run_finder(*args, "-0", "--strip-cwd-prefix")
+            self.assertCountEqual(zero.split(b"\0"), [os.fsencode(s) for s in expected] + [b""])
+            self.check_lines(["tree/" + name for name in names], *mode, "-tf", "", "tree")
+        self.check_lines(["./-folder/file"], "-C", "tree", "--", "file", "-folder")
+
+    def test_pattern_and_base_diagnostics(self):
+        self.put("sub/file")
+        for args, expected in [(("file", "--and", "f", "--and", "sub/file"), b"--full-path"),
+                               (("-C", "missing", "file"), b"sfd: missing:")]:
+            proc = subprocess.run([self.exe, *args], cwd=self.cwd, capture_output=True, timeout=5)
+            self.assertEqual((proc.returncode, proc.stdout), (1, b""))
+            self.assertIn(expected, proc.stderr)
+        self.check_lines(["tree/sub/file"], "-p", "file", "--and", "sub/file")
+
+    def test_oversized_flags_are_usage_errors(self):
+        huge = "9" * 100
+        for key in ("-d", "--min-depth", "--exact-depth", "-j", "--max-results", "-S"):
+            value = "+99999999999t" if key == "-S" else huge
+            proc = subprocess.run([self.exe, key, value], cwd=self.cwd, capture_output=True, timeout=5)
+            self.assertEqual((proc.returncode, proc.stdout), (2, b""), key)
+            self.assertTrue(proc.stderr.startswith(b"sfd: invalid option"), proc.stderr)
+
     def test_status_limit_and_errors(self):
         for i in range(5):
             self.put(f"a/{i}.txt")

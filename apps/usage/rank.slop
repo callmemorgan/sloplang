@@ -130,6 +130,9 @@ fn merge(o:Order,dirs files:Words,limit:usize)->Words = {
 fn full_listing(c:Options)->Bool = word_len(c.paths)>1 || enabled(c,"tree") ||
   (enabled(c,"paths-only") && !enabled(c,"json") && !map_has(c.flags,"top"))
 
+fn entry_order(u:Usage,c:Options,size ordinal:Words)->Order =
+  Order(u.tree,if c.order==2 then u.items else size,c.order==1,word_map(),ordinal)
+
 pub fn ranked(u:Usage,c:Options)->Ranking = {
   let dirs=words(0)
   let files=words(0)
@@ -141,7 +144,7 @@ pub fn ranked(u:Usage,c:Options)->Ranking = {
   let saved=is_saved(t)
   let ordinal=words(if saved then 0 else row_count(t))
   let traversal=if saved then words(0) else discovery(u,ordinal)
-  let order=Order(t,if c.order==2 then u.items else size,c.order==1,word_map(),ordinal)
+  let order=entry_order(u,c,size,ordinal)
   let mut matches=0
   for j in 0..word_len(traversal) {
     let i=word_get(traversal,j)
@@ -222,7 +225,7 @@ pub fn by_extension(u:Usage,c:Options)->Groups = {
 pub fn tree_order(u:Usage,c:Options)->Words = {
   let t=u.tree
   let size=amounts(u,c)
-  let order=Order(t,size,false,word_map(),words(0))
+  let order=entry_order(u,c,size,words(0))
   let heap=words(0)
   for i in 1..row_count(t) {
     if word_get(u.mark,i)!=1 && depth_of(t,i)<=c.depth && word_get(size,i)>=c.minimum {

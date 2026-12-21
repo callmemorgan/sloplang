@@ -1,3 +1,4 @@
+use apps.common.decimal.{number}
 use apps.usage.names.{label}
 // Keep file arguments as indices. argc() denotes the default root, ".".
 pub type Options = {paths:Words,exclude:WordMap,flags:WordMap,depth:usize,minimum:usize,top:usize,order:usize,unit:usize,apparent:Bool}
@@ -25,20 +26,6 @@ fn alias(name:Bytes)->Bytes =
          name=="json" || name=="help" || name=="no-tui" || name=="paths-only" ||
          name=="si" || name=="top" || name=="sort" then name
  else ""
-
-// A bad command-line value should produce a usage error, even when it
-// exceeds the target's usize range before a size suffix is applied.
-pub fn number(s:Bytes)->Result[usize,Bytes] !{} = {
-  if s.len==0 { return Err("expected unsigned integer") }
-  let mut n=0
-  for i in 0..s.len {
-    if s[i]<48 || s[i]>57 { return Err("expected unsigned integer") }
-    let digit=widen(s[i])-48
-    if n>(usize_max()-digit)/10 { return Err("integer exceeds usize range") }
-    n=n*10+digit
-  }
-  Ok(n)
-}
 
 // -t 1K and 1KiB use powers of 1024. 1KB uses powers of 1000.
 fn multiplier(s:Bytes)->usize = {

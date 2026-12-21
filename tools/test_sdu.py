@@ -489,6 +489,18 @@ class DiskUsageTests(AppTests):
         self.assertNotIn("sub/", self.invoke("--tree", "-a", "-t", "2M", "t").decode())
         self.assertIn("Largest files:", self.invoke("t").decode())
 
+    def test_tree_sort_key_for_live_and_archived_siblings(self):
+        for folder, count, size in [("a", 1, 2), ("b", 2, 1000), ("c", 3, 1)]:
+            for i in range(count):
+                self.put(f"t/{folder}/{i}", b"x" * size)
+        self.put("saved", self.invoke("-o", "-", "t"))
+        for args in (("t",), ("-f", "saved")):
+            for key, order in [("size", "bca"), ("name", "abc"), ("count", "cba")]:
+                with self.subTest(key=key, args=args):
+                    tree = self.invoke("-a", "--tree", "--sort", key, *args).decode()
+                    dirs = [line.split()[-1] for line in tree.splitlines() if line.endswith("/")]
+                    self.assertEqual(dirs, [name + "/" for name in order])
+
     def test_cli_errors_and_double_dash(self):
         self.put("-s", b"raw")
         self.assertEqual(self.rows("-bs", "--", "-s"), {"-s": 3})

@@ -39,6 +39,7 @@ A shared C runtime handles memory, byte and regex operations, I/O, file traversa
 printf 'item-12\n' | ./slop grep -o '[0-9]+'
 ```
 
+- `-C` sets both context lengths. You can override either side with `-A` or `-B` in any order, including zero. Passing `--passthru` clears those settings.
 - `-g` and `--iglob` support nested and repeated brace groups, and rule order still matters. Without PCRE2, `-w` can pick a shorter match at the same starting point, so `-w -o '[0-9]+\.?'` matches `12` in `12.x`.
 - Uses PCRE2 (`libpcre2-8.so.0`) for Unicode, `-P` and richer matching. Without it, the fallback uses POSIX regexes and may reject unsupported expressions.
 - Supports `-z` for compressed inputs through `libz.so.1` (gzip) and `libzstd.so.1` (Zstandard), with a default decoded limit of 256 MiB per input.
@@ -56,6 +57,7 @@ printf 'item-12\n' | ./slop grep -o '[0-9]+'
 ./slop fd -e slop '' examples
 ```
 
+- If a relative result would start with `-`, `fd` keeps a leading `./` even with `--strip-cwd-prefix` enabled. This also applies to paths inside a directory like `-folder` and to `--tracked` results.
 - `--tracked` reads Git index versions 2–4, supports SHA-1 and SHA-256 layouts and works with linked worktrees.
 - `-g` and `-E` accept patterns like `*.{c,h}.{in,out}`. Both `fd` and `grep` reject overly large brace expansions before walking the directory.
 - `fd` can discard impossible basename globs before checking file size metadata. It uses PCRE2 when available for case-insensitive non-ASCII literal text, falling back to byte matching without PCRE2. Unicode behavior still differs on some patterns.
@@ -73,6 +75,7 @@ printf 'item-12\n' | ./slop grep -o '[0-9]+'
 ./slop du -o - examples | ./slop du -f - -b -s
 ```
 
+- In `--tree` output, `--sort` orders siblings by size, name, or item count. The same ordering applies to both live scans and saved archives.
 - Does not support interactive deletion or `--exclude-kernfs`.
 - Tie order can differ.
 - Subject to the target's `usize` and JSON depth limits.

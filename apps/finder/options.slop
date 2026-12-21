@@ -1,4 +1,5 @@
 // Only argument parsing uses string keys. The hot loop has typed filters.
+use apps.common.decimal.{number,scaled}
 use apps.common.glob.{expand_glob}
 
 pub type Options = {
@@ -79,8 +80,12 @@ fn scale(unit:Bytes)->usize = {
   let tail=unit[1..unit.len]
   let base=if tail=="" || ascii_eq(tail,"b") then 1000
     else if ascii_eq(tail,"i") || ascii_eq(tail,"ib") then 1024 else 0
-  let mut result=if power==0 then 0 else 1
-  for i in 0..power { result=result*base }
+  if base==0 || power==0 { return 0 }
+  let mut result=1
+  for i in 0..power {
+    if result>usize_max()/base { return 0 }
+    result=result*base
+  }
   result
 }
 
@@ -91,8 +96,11 @@ fn size_filter(flags:WordMap,s:Bytes)->Bool = {
   let begin=if plus || minus then 1 else 0
   let end=skip_any(s,begin,"0123456789")
   let factor=scale(s[end..s.len])
-  if factor==0 || begin==end { return false }
-  let n=parse_num(s[begin..end])*factor
+  let mut n=0
+  match scaled(s[begin..end],factor) {
+    Ok(size) => { n=size },
+    Err(reason) => { return false }
+  }
   if !minus && n>=map_get(flags,"min-bytes") { map_put(flags,"min-bytes",n) }
   if !plus && (!map_has(flags,"max-bytes") || n<map_get(flags,"max-bytes")) {
     map_put(flags,"max-bytes",n)
@@ -141,8 +149,10 @@ fn option(o:Options,name value:Bytes)->Bool = {
     map_put(flags,if name=="color" then "color" else "prefix",mode)
   } else if takes_value(name) then {
     let start=if starts_with(value,0,"+") then 1 else 0
-    if value.len==start || skip_any(value,start,"0123456789")!=value.len { return false }
-    map_put(flags,name,parse_num(value[start..value.len]))
+    match number(value[start..value.len]) {
+      Ok(n) => map_put(flags,name,n),
+      Err(reason) => { return false }
+    }
   } else if name=="unrestricted" then {
     map_put(flags,"hidden",1)
     map_put(flags,"no-ignore",1)
