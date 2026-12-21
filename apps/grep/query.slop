@@ -418,7 +418,7 @@ pub fn prepare(args:Args)->Result[Query,Bytes] = {
     else if initial then sequence(term,head.len) else ""
   let restricted = !pcre && !bytes && (fold || word || (!literal && alternate.len==0 && size>0))
   Ok(Query(literal,prefix,alternate,compiled,word && (literal || alternate.len>0 || !pcre),on(opts,"v"),
-    size==0,multiline,if whole && !pcre then 1 else 0,anchor.len!=0,literal && fold,pcre,restricted,initial,literals,program))
+    size==0,multiline,if (whole || word) && !pcre then 1 else 0,anchor.len!=0,literal && fold,pcre,restricted,initial,literals,program))
 }
 
 // Fast literal rules use byte comparisons on ASCII only. For non-ASCII
@@ -474,13 +474,13 @@ pub fn next_hit(q:Query,s:Bytes,from:usize)->Hit !{} = {
     }
     let pair = q.alternate.len>0 && (!q.pcre || pos==0 || s.len-pos<=512)
     let literal = q.literal || pair
-    let a = if literal then find_literal(s,pos,q.prefix,q.fold) else regex_capture_start(q.expr,s,pos,0)
+    let a = if literal then find_literal(s,pos,q.prefix,q.fold) else regex_capture_start(q.expr,s,pos,q.shift)
     let b = if pair then find_bytes(s,pos,q.alternate) else s.len
     let right = pair && b<a
     let i = if right then b else a
     if i==usize_max() || (literal && i==s.len && q.prefix.len!=0) { break }
     let end = if literal then i+(if right then q.alternate.len else q.prefix.len)
-      else regex_capture_end(q.expr,s,pos,0)
+      else regex_capture_end(q.expr,s,pos,q.shift)
     if !q.word || ((i==0 || !part(s[i-1])) && (end==s.len || !part(s[end]))) {
       return Hit(true,i,end,pos)
     }

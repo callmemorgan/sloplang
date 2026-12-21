@@ -268,6 +268,20 @@ class FinderTests(AppTests):
             self.check_lines(expected, *opts, "-iL", "log-[a-c][4-8].csv", "tree")
             self.check_lines(expected, *opts, "-iL", "--show-errors", "log-[a-c][4-8].csv", "tree")
 
+    def test_multiple_brace_groups_in_globs_and_exclusions(self):
+        for name in ("src/a.c.in", "src/a.c.out", "lib/b.h.out", "lib/!keep", "other/a.py.in"):
+            self.put(name, b"x")
+        for jobs in ("-j1", "-j4"):
+            args = (jobs, "-tf", "-S1b")
+            self.check_lines(["tree/src/a.c.in", "tree/src/a.c.out", "tree/lib/b.h.out"],
+                             *args, "-g", "*.{c,h}.{in,{t,out}}", "tree")
+            self.check_lines(["tree/src/a.c.out", "tree/lib/b.h.out"], *args,
+                             "-pg", "**/{src,lib}/{a,b}.{c,h}.out", "tree")
+            self.check_lines(["tree/other/a.py.in"], *args, "-E", "{src,lib}/{a,b}.*",
+                             "-E", "{!keep,other.txt}", "", "tree")
+        for mode in ("-g", "-E"):
+            self.run_finder(mode, "{a,b}" * 32, status=2, error=True)
+
     def test_glob_prefix_keeps_escapes_alternatives_and_complex_classes(self):
         for name in ("log-a7.csv", "log-d8.csv", "log-e9.csv", "log-[0].csv", "écho.csv", "other.csv"):
             self.put("nested/" + name, b"x")

@@ -333,8 +333,8 @@ fn search_index(s:Search,index:Index,p:Prefix,root:Bytes,follow:Bool,dest:Buffer
   Ok(count)
 }
 
-fn bad_regex(reason:Bytes)->usize = {
-  err_bytes("sfd: invalid regular expression: ")
+fn bad_pattern(reason:Bytes,syntax:usize)->usize = {
+  err_bytes(if syntax==2 then "sfd: glob error: " else "sfd: invalid regular expression: ")
   err_line(reason)
   2
 }
@@ -350,7 +350,7 @@ fn run(o:Options,window:Window)->usize = {
   let fold=smart_case(text,map_get(flags,"case"))
   match prepare_all(text,o.extra,syntax,fold) {
     Ok(query) => walk(o,window,syntax,fold,query),
-    Err(reason) => bad_regex(reason)
+    Err(reason) => bad_pattern(reason,syntax)
   }
 }
 
@@ -397,7 +397,7 @@ fn walk(o:Options,window:Window,syntax:usize,fold:Bool,query:Query)->usize = {
             let p=prefixes(flags,"",raw,base,argcnt>1)
             match search_index(s,index,p,path,map_get(flags,"follow")==1,dest,budget) {
               Ok(found) => { total=total+found },
-              Err(reason) => { return bad_regex(reason) }
+              Err(reason) => { return bad_pattern(reason,syntax) }
             }
           },
           Err(message) => {
@@ -416,7 +416,7 @@ fn walk(o:Options,window:Window,syntax:usize,fold:Bool,query:Query)->usize = {
         let p=prefixes(flags,tree_path(t,0),raw,base,argcnt>1)
         match search(s,t,p,dest,budget) {
           Ok(found) => { total=total+found },
-          Err(reason) => { return bad_regex(reason) }
+          Err(reason) => { return bad_pattern(reason,syntax) }
         }
       }
     }

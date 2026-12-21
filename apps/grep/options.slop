@@ -1,3 +1,4 @@
+use apps.common.glob.{expand_glob}
 use apps.grep.types.{defaults,define_type,clear_type,add_type,list_types,all_types}
 use std.ignore.{IgnoreOption,enable_ignore,IgnorePolicy}
 use std.tree.{TreeOption,TreeOptions,tree_options,enable,EntryKind,decode_kind,is_kind}
@@ -5,11 +6,14 @@ use std.io.{FileError,read}
 use std.encoding.{encoding}
 use apps.grep.style.{decode_path}
 // The raw arguments are read once. The search loops use typed, immutable plans.
-pub type Args = {flags:WordMap,exprs:WordMap,paths:Words,globs:WordMap,types:WordMap,strings:WordMap,requests:WordMap,definitions:WordMap,cleared:WordMap,ignores:WordMap}
-pub type Walk = {options:TreeOptions,jobs:usize,depth:usize,limit:usize,globs:WordMap,types:WordMap,include:Bool,typed:Bool,fold:Bool}
+// Patterns are interned, but keep every occurrence and its mode in order.
+// A later expanded alternative can override an earlier exclusion.
+pub type Globs = {patterns:WordMap,rules:Words}
+pub type Args = {flags:WordMap,exprs:WordMap,paths:Words,globs:Globs,types:WordMap,strings:WordMap,requests:WordMap,definitions:WordMap,cleared:WordMap,ignores:WordMap}
+pub type Walk = {options:TreeOptions,jobs:usize,depth:usize,limit:usize,globs:Globs,types:WordMap,include:Bool,typed:Bool,fold:Bool}
 
 pub fn new_args()->Args =
-  Args(word_map(),word_map(),words(0),word_map(),word_map(),word_map(),word_map(),word_map(),word_map(),word_map())
+  Args(word_map(),word_map(),words(0),Globs(word_map(),words(0)),word_map(),word_map(),word_map(),word_map(),word_map(),word_map())
 
 pub fn on(opts:WordMap,k:Bytes)->Bool = map_get(opts,k)>0
 
@@ -200,14 +204,32 @@ fn filesize(opts:WordMap,value:Bytes)->Bool = {
   true
 }
 
+fn add_glob(args:Args,value:Bytes,fold:Bool)->Bool = {
+  let neg=starts_with(value,0,"!")
+  if value.len==0 || value=="!" { return false }
+  let pat=if neg then value[1..value.len] else value
+  let mode=(if neg then 5 else 3)+(if fold then 1 else 0)
+  let g=args.globs
+  scratch {
+    let items=word_map()
+    if !expand_glob(items,pat,1) { return false }
+    for i in 0..map_len(items) {
+      let key=map_key(items,i)
+      if !map_has(g.patterns,key) { map_put(g.patterns,key,map_len(g.patterns)) }
+      word_push(g.rules,map_get(g.patterns,key))
+      word_push(g.rules,mode)
+    }
+  }
+  if !neg { map_put(args.flags,"include",1) }
+  true
+}
+
 fn setting(args:Args,k value:Bytes)->Bool = {
   let opts = args.flags
   if k=="e" then map_put(args.exprs,value,1)
   else if k=="f" then parse_file(args,value)
   else if k=="g" || k=="iglob" then {
-    if value.len==0 || value=="!" { return false }
-    if value[0]!=33 { map_put(opts,"include",1) }
-    map_put(args.globs,value,if k=="iglob" then 2 else 1)
+    return add_glob(args,value,k=="iglob")
   } else if k=="t" || k=="T" then {
     // A positive selector still restricts the set when the same type
     // is also excluded. Excluding the sole included type yields no files.
@@ -385,7 +407,7 @@ fn simple_name(glob:Bytes)->Bool !{} =
 
 pub fn name_rules(w:Walk)->Rules = {
   let fallback = Rules(false,"",false,false)
-  if map_len(w.types)==0 && map_len(w.globs)==0 { return Rules(true,"",false,false) }
+  if map_len(w.types)==0 && word_len(w.globs.rules)==0 { return Rules(true,"",false,false) }
   let dst = buffer()
   for i in 0..map_len(w.types) {
     let glob = map_key(w.types,i)
@@ -394,13 +416,11 @@ pub fn name_rules(w:Walk)->Rules = {
     buf_append(dst,glob)
     buf_push(dst,0)
   }
-  for i in 0..map_len(w.globs) {
-    let spec = map_key(w.globs,i)
-    let negative = spec[0]==33
-    let glob = spec[if negative then 1 else 0..spec.len]
+  for i in 0..word_len(w.globs.rules)/2 {
+    let glob=map_key(w.globs.patterns,word_get(w.globs.rules,i*2))
     if !simple_name(glob) { return fallback }
-    let mode = if negative then 5 else 3
-    buf_push(dst,narrow(if w.fold || map_get(w.globs,spec)==2 then mode+1 else mode))
+    let mode=word_get(w.globs.rules,i*2+1)
+    buf_push(dst,narrow(if w.fold && mode%2==1 then mode+1 else mode))
     buf_append(dst,glob)
     buf_push(dst,0)
   }
@@ -514,15 +534,14 @@ pub fn allowed(w:Walk,tree:PathTree,i:usize)->Bool = {
     }
     if w.typed && !matched_type { return false }
   }
-  if map_len(w.globs)==0 { return true }
+  if word_len(w.globs.rules)==0 { return true }
   let path = strip_dot(tree_path(tree,i))
   let mut keep = !w.include
-  for j in 0..map_len(w.globs) {
-    let spec = map_key(w.globs,j)
-    let negative = spec[0]==33
-    let start = if negative then 1 else 0
-    let pat = spec[start..spec.len]
-    let fold = w.fold || map_get(w.globs,spec)==2
+  for j in 0..word_len(w.globs.rules)/2 {
+    let pat=map_key(w.globs.patterns,word_get(w.globs.rules,j*2))
+    let mode=word_get(w.globs.rules,j*2+1)
+    let negative=mode>=5
+    let fold=w.fold || mode%2==0
     if negative && excluded_parent(tree,i,pat,fold) { return false }
     let matched = if contains(pat,47) then path_match(pat,path,fold) else glob_test(pat,name,fold)
     if matched { keep=!negative }

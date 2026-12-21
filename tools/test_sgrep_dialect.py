@@ -5,7 +5,7 @@ import subprocess
 from tools.app_test import AppTests
 
 
-class GrepDialectTests(AppTests):
+class DialectCase(AppTests):
     name = "grep"
     byte_flags = ("--no-unicode", "--no-pcre2-unicode")
 
@@ -26,6 +26,38 @@ class GrepDialectTests(AppTests):
             self.skipTest("PCRE2 unavailable")
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"ok\n", b""))
 
+
+class PortableGrepTests(DialectCase):
+    cppflags = ("-DSLOP_NO_PCRE2",)
+
+    def test_bracket_escapes_and_posix_classes(self):
+        self.assertEqual(self.invoke(r'[\.]x', data=b'a\\x\nax\n.x\n'), b'.x\n')
+        self.assertEqual(self.invoke(r'[^\"]+', data=b'\\\n"\nx\n'), b'\\\nx\n')
+        self.assertEqual(self.invoke(r'[\]]', data=b']\n\\]\nx\n'), b']\n\\]\n')
+        self.assertEqual(self.invoke("-o", r'[[:alpha:]\d]+', data=b'ab1!\n'), b'ab1\n')
+        self.invoke(r'[a\-z]', data=b'b\n', status=2)
+        self.invoke(r'[a\]]', data=b']\n', status=2)
+        self.invoke(r'[[:alpha:]', data=b'x\n', status=2)
+
+    def test_optional_literals_and_lazy_quantifiers(self):
+        for c in "?*+}":
+            with self.subTest(c=c):
+                data = ("what\nwhat" + c + "\n").encode()
+                self.assertEqual(self.invoke("-x", "what\\" + c + "?", data=data), data)
+        for pat in (r"a*?", r"a{1,2}?", r"\\+?", r"\*??"):
+            self.invoke(pat, data=b'aa\n', status=2)
+
+    def test_portable_word_match_keeps_separator_and_capture_numbers(self):
+        data = b"12.x 39. 1c 2x 5\n"
+        self.assertEqual(self.invoke("-wo", r"[0-9]+\.?", data=data), b"12\n39.\n5\n")
+        self.assertEqual(self.invoke("-wr", "<$0:$1:$2>", r"([0-9]+)\.?", data=data),
+                         b"<12:12:>.x <39.:39:> 1c 2x <5:5:>\n")
+        self.assertEqual(self.invoke("-w", r"12\.$", data=b"12.x\n12.\n"), b"12.\n")
+        self.assertEqual(self.invoke("-wxr", "$1", r"([0-9]+)\.?", data=b"12.\n12.x\n"), b"12\n")
+        self.assertEqual(self.invoke("-wo", r"a.|a", data=b"a.b aa.b\n"), b"a\naa\n")
+
+
+class GrepDialectTests(DialectCase):
     def test_byte_switches_keep_non_ascii_literals_exact(self):
         data = "naïve 東京 ٢ 3 kK Café CAFÉ\n".encode()
         for switch in self.byte_flags:

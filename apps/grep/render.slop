@@ -47,7 +47,8 @@ fn capture(q:Query,s:Bytes,h:Hit,name:Bytes)->Bytes = {
   let a = regex_capture_start(q.expr,s,h.from,n+q.shift)
   if a==usize_max() { return "" }
   let b = regex_capture_end(q.expr,s,h.from,n+q.shift)
-  s[a..b]
+  // A POSIX -w suffix is a private capture outside the requested hit.
+  if !q.pcre && b>h.end then "" else s[a..b]
 }
 
 // One step yields a borrowed literal or capture, including an empty

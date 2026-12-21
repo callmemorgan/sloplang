@@ -1,5 +1,6 @@
 // Compile the requested name filter once. Literal and suffix checks avoid
 // entering the regex engine for the common fixed parts of a filename.
+use apps.common.glob.{expand_glob,valid_glob}
 use std.tree.{EntryKind,decode_kind}
 use std.regex.{pattern}
 use std.pcre.{perl_pattern}
@@ -128,23 +129,6 @@ pub fn accept_entry(s:EntryFilter,name:Bytes,code:usize)->Bool !{} = {
   (s.glob.len==0 || glob_prefix_matches(s.glob,name,s.fold)) &&
   (s.suffix.len==0 || ends(name,s.suffix,s.fold)) &&
   (s.needle.len==0 || literal(name,s.needle,s.fold))
-}
-
-// Expand one group of shell alternatives without recursive expansion.
-pub fn expand_glob(list:WordMap,text:Bytes,order:usize)->Unit = {
-  let open=find_byte(text,0,123)
-  let close=find_byte(text,open,125)
-  if close==text.len || !contains(text[open..close],44) then map_put(list,text,order)
-  else {
-    let mut i=open+1
-    while i<=close decreases close+1-i {
-      let comma=find_byte(text,i,44)
-      let end=if comma<close then comma else close
-      let before=join_bytes(text[0..open],text[i..end])
-      map_put(list,join_bytes(before,text[close+1..text.len]),order)
-      i=end+1
-    }
-  }
 }
 
 // A single star matches within a component. A double star also spans
@@ -314,7 +298,7 @@ pub fn prepare(raw:Bytes,syntax:usize,default_fold:Bool)->Result[Query,Bytes] = 
   let fixed=syntax==1 || (!glob && find_any(text,0,".[]()*+?^$|{}\\")==text.len)
   let expr=if glob || fixed then "" else regex_text(text)
   let alternatives=word_map()
-  if glob { expand_glob(alternatives,text,1) }
+  if glob && !expand_glob(alternatives,text,1) { return Err("invalid or too large") }
   // Keep the byte matcher when PCRE2 is unavailable or cannot compile a
   // literal. A Unicode query must bypass byte-based worker rejection.
   if fixed && fold && !is_ascii(text) && utf8_error(text)==text.len && pcre_available() {
@@ -336,6 +320,11 @@ pub fn prepare(raw:Bytes,syntax:usize,default_fold:Bool)->Result[Query,Bytes] = 
 // their user-supplied text to the regular expression engine.
 pub fn prepare_all(raw:Bytes,extra:WordMap,syntax:usize,fold:Bool)->Result[Query,Bytes] = {
   let primary=prepare(raw,syntax,fold)?
+  if syntax==2 {
+    for i in 0..map_len(extra) {
+      if !valid_glob(map_key(extra,i)) { return Err("invalid or oversized --and pattern") }
+    }
+  }
   if syntax==0 {
     for i in 0..map_len(extra) {
       match prepare(map_key(extra,i),syntax,fold) {

@@ -1,0 +1,137 @@
+fn after_char(s:Bytes,start:usize)->usize !{} = {
+  let mut i = start+1
+  while i<s.len && s[i]>=128 && s[i]<192 decreases s.len-i { i=i+1 }
+  i
+}
+
+// An initial ] is a literal, including after class negation. Compare range
+// endpoints as complete UTF-8 sequences, which sort in code point order.
+fn class_end(glob:Bytes,start:usize)->usize !{} = {
+  let mut i = start+1
+  if i<glob.len && contains("!^",glob[i]) { i=i+1 }
+  let first = i
+  while i<glob.len decreases glob.len-i {
+    if i>first && glob[i]==93 { return i }
+    let next = after_char(glob,i)
+    if next+1<glob.len && glob[next]==45 && glob[next+1]!=93 then {
+      let end = after_char(glob,next+1)
+      if compare_bytes(glob[i..next],glob[next+1..end])==2 { return glob.len }
+      i=end
+    } else { i=next }
+  }
+  glob.len
+}
+
+// Reject excessive explicit expansion before allocating a worklist. Bound
+// the estimate to 16 MiB of pattern bytes plus 64 bytes per entry, charging
+// each pass, including intermediate rows. Alternatives add and successive
+// groups multiply. Empty alternatives count toward the upper bound too.
+pub fn valid_glob(glob:Bytes)->Bool = {
+  if find_any(glob,0,"\\[{}")==glob.len { return true }
+  let budget = 16777216/(glob.len+64)
+  let stack = words(0)
+  let mut groups = 0
+  let mut product = 1
+  let mut sum = 0
+  let mut i = 0
+  while i<glob.len decreases glob.len-i {
+    let c = glob[i]
+    if c==92 then {
+      if i+1==glob.len { return false }
+      i=i+1
+    } else if c==91 then {
+      i=class_end(glob,i)
+      if i==glob.len { return false }
+    } else if c==123 then {
+      word_push(stack,product)
+      word_push(stack,sum)
+      product=1
+      sum=0
+      groups=groups+1
+    } else if c==44 && word_len(stack)>0 then {
+      sum=sum+product
+      if sum>budget { return false }
+      product=1
+    } else if c==125 {
+      if word_len(stack)==0 { return false }
+      let choices = sum+product
+      sum=word_pop(stack)
+      let prior = word_pop(stack)
+      if choices>budget/prior { return false }
+      product=prior*choices
+    }
+    i=i+1
+  }
+  word_len(stack)==0 && product<=budget/(groups+1)
+}
+
+// Expand one outer group at a time. Splitting on top-level commas keeps
+// nested alternatives, escaped commas and character classes intact. An
+// empty branch is ignored when there are nonempty alternatives.
+fn expand_one(todo:WordMap,pat:Bytes)->Bool = {
+  let mut open = 0
+  let mut depth = 0
+  let mut i = 0
+  while i<pat.len decreases pat.len-i {
+    let c = pat[i]
+    if c==92 then { i=i+1 }
+    else if c==91 then { i=class_end(pat,i) }
+    else if c==123 then {
+      if depth==0 { open=i }
+      depth=depth+1
+    } else if c==125 && depth>0 {
+      depth=depth-1
+      if depth==0 {
+        if skip_any(pat,open+1,",")==i {
+          map_put(todo,join_bytes(pat[0..open],pat[i+1..pat.len]),1)
+          return true
+        }
+        let mut start = open+1
+        let mut j = start
+        while j<=i decreases i+1-j {
+          let ch = pat[j]
+          if ch==92 then { j=j+1 }
+          else if ch==91 then { j=class_end(pat,j) }
+          else if ch==123 then { depth=depth+1 }
+          else if ch==125 && depth>0 then { depth=depth-1 }
+          else if depth==0 && (ch==44 || j==i) {
+            if j>start {
+              let first = join_bytes(pat[0..open],pat[start..j])
+              map_put(todo,join_bytes(first,pat[i+1..pat.len]),1)
+            }
+            start=j+1
+          }
+          j=j+1
+        }
+        return true
+      }
+    }
+    i=i+1
+  }
+  false
+}
+
+// Validate before allocating the worklist. Each pass removes at least
+// one group. Only the final alternatives escape the scratch scope.
+pub fn expand_glob(list:WordMap,pat:Bytes,mode:usize)->Bool = {
+  if !valid_glob(pat) { return false }
+  if !contains(pat,123) {
+    map_put(list,pat,mode)
+    return true
+  }
+  scratch {
+    let todo = word_map()
+    map_put(todo,pat,1)
+    let mut start = 0
+    for pass in 0..count_byte(pat,123)+1 {
+      let end = map_len(todo)
+      if start==end { break }
+      for i in start..end {
+        let item = map_key(todo,i)
+        if !expand_one(todo,item) { map_put(list,item,mode) }
+      }
+      start=end
+    }
+  }
+  true
+}

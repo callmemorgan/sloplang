@@ -455,6 +455,25 @@ class GrepTests(AppTests):
                                      "--iglob", "*.RS", "absent", "src"), b"src/a.rs\0")
         self.assertEqual(self.invoke("--max-filesize", "1", "a", "src/a.rs"), b"a" * 1024 + b"\n")
 
+    def test_brace_globs_keep_order_and_case_in_workers_and_tree_walks(self):
+        for name in ("a.rs", "b.toml", "c.RS", "other.c", "!keep", "z.{a,b}", "lib/a.rs"):
+            self.write("src/" + name, b"needle\n")
+        for jobs in ("-j1", "-j4"):
+            for mode in (("--files",), ("-l", "needle")):
+                args = (jobs, "--sort", "path", *mode)
+                self.assertEqual(self.invoke(*args, "-g", "*.{rs,toml}", "src"),
+                                 b"src/a.rs\nsrc/b.toml\nsrc/lib/a.rs\n")
+                self.assertEqual(self.invoke(*args, "--iglob", "{a,b,c}.{rs,{toml,h}}",
+                                             "-g", "!{lib,c.RS}", "src"), b"src/a.rs\nsrc/b.toml\n")
+                self.assertEqual(self.invoke(*args, "-g", "*.rs", "-g", "!*.rs", "-g", "*.{rs,cpp}",
+                                             "src"), b"src/a.rs\nsrc/lib/a.rs\n")
+                self.assertEqual(self.invoke(*args, "-g", r"{!keep,z.\{a\,b\}}", "src"),
+                                 b"src/!keep\nsrc/z.{a,b}\n")
+                self.assertEqual(self.invoke(*args, "-g", "{src,more}/{a,b}.{[r]s,toml}", "src"),
+                                 b"src/a.rs\nsrc/b.toml\n")
+        for bad in ("{a,b}" * 32, "unclosed{a,b"):
+            self.invoke("--files", "-g", bad, "src", status=2)
+
     def test_sorted_worker_output_with_combined_suffix_filters(self):
         self.write("src/b.RS", b"warn\n")
         self.write("src/c.rs", b"warn 3\nfail\n")

@@ -39,6 +39,7 @@ A shared C runtime handles memory, byte and regex operations, I/O, file traversa
 printf 'item-12\n' | ./slop grep -o '[0-9]+'
 ```
 
+- `-g` and `--iglob` support nested and repeated brace groups, and rule order still matters. Without PCRE2, `-w` can pick a shorter match at the same starting point, so `-w -o '[0-9]+\.?'` matches `12` in `12.x`.
 - Uses PCRE2 (`libpcre2-8.so.0`) for Unicode, `-P` and richer matching. Without it, the fallback uses POSIX regexes and may reject unsupported expressions.
 - Supports `-z` for compressed inputs through `libz.so.1` (gzip) and `libzstd.so.1` (Zstandard), with a default decoded limit of 256 MiB per input.
 - Pass `--no-mmap` when searching files that may change.
@@ -56,6 +57,7 @@ printf 'item-12\n' | ./slop grep -o '[0-9]+'
 ```
 
 - `--tracked` reads Git index versions 2–4, supports SHA-1 and SHA-256 layouts and works with linked worktrees.
+- `-g` and `-E` accept patterns like `*.{c,h}.{in,out}`. Both `fd` and `grep` reject overly large brace expansions before walking the directory.
 - `fd` can discard impossible basename globs before checking file size metadata. It uses PCRE2 when available for case-insensitive non-ASCII literal text, falling back to byte matching without PCRE2. Unicode behavior still differs on some patterns.
 - Enforces a 256 MiB limit each for the raw index and expanded names. It checks index length but does not authenticate the checksum.
 - Does not support split or sparse indexes.

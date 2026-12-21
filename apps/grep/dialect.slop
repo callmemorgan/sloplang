@@ -110,7 +110,10 @@ fn normalize(s:Bytes,pcre extended allow_lf bytes:Bool)->Result[Bytes,Bytes] !{a
   let mut i = 0
   let mut bracket = false
   let mut first = false
+  let mut quantifier = false
   while i<s.len decreases s.len-i {
+    let previous_repeat = quantifier
+    quantifier = false
     let start = i
     let c = s[i]
     i = i+1
@@ -181,7 +184,17 @@ fn normalize(s:Bytes,pcre extended allow_lf bytes:Bool)->Result[Bytes,Bytes] !{a
         if !contains("dDwWsSbBAzpP",e) && contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",e) {
           return Err("unsupported escape in default syntax (use -P for PCRE2)")
         }
-        vec_extend(mut dst,s[start..i])
+        if !pcre && bracket then {
+          // Backslash itself is a member of a POSIX bracket expression.
+          // A leading ] or - is literal. Elsewhere it may close the class
+          // or form a range, and a leading ^ would invert the class.
+          if e==92 || (e==93 && !first) || (e==94 && first) ||
+              (e==45 && !first && !starts_with(s,i,"]")) ||
+              (e==91 && i<s.len && contains(":.=",s[i])) {
+            return Err("PCRE2 is required for this class escape")
+          }
+          vec_push(mut dst,e)
+        } else vec_extend(mut dst,s[start..i])
       }
       first = false
       continue
@@ -195,12 +208,19 @@ fn normalize(s:Bytes,pcre extended allow_lf bytes:Bool)->Result[Bytes,Bytes] !{a
       }
     }
     if !extended && !bracket && c==10 && !allow_lf { return Err("use -U to match a newline") }
-    if !pcre && c==63 && start>0 && contains("*+?}",s[start-1]) && !bracket {
+    if !pcre && c==63 && previous_repeat {
       return Err("PCRE2 is required for lazy quantifiers")
     }
-    if pcre && !extended && bracket && c==91 && i<s.len && s[i]==58 {
+    quantifier = !bracket && contains("*+?}",c)
+    if !extended && bracket && c==91 && i<s.len && s[i]==58 {
       let close = find_bytes(s,i+1,":]")
       if close==s.len { return Err("unfinished POSIX character class") }
+      if !pcre {
+        i = close+2
+        vec_extend(mut dst,s[start..i])
+        first = false
+        continue
+      }
       let negative = starts_with(s,i+1,"^") && first && start>0 && s[start-1]==91 &&
         close+2<s.len && s[close+2]==93
       let chars = posix(s[if negative then i+2 else i+1..close])
@@ -253,6 +273,9 @@ fn assemble(exprs:WordMap,fixed whole pcre word multiline dotall extended allow_
   let mut dst = byte_vec()
   if multiline { vec_extend(mut dst,if dotall then "(?ms)" else "(?m)") }
   if whole { vec_extend(mut dst,if pcre then "^(?:" else "^(") }
+  // POSIX has no lookahead. Keep the right boundary outside group 1 so
+  // a shorter match at the same start can win without consuming that byte.
+  if !pcre && word && !whole { vec_push(mut dst,40) }
   if pcre && word { vec_extend(mut dst,"(?<!\\w)(?:") }
   for i in 0..map_len(exprs) {
     let term = map_key(exprs,i)
@@ -269,6 +292,7 @@ fn assemble(exprs:WordMap,fixed whole pcre word multiline dotall extended allow_
     }
   }
   if pcre && word { vec_extend(mut dst,")(?!\\w)") }
+  if !pcre && word && !whole { vec_extend(mut dst,")([^[:alnum:]_]|$)") }
   if whole { vec_extend(mut dst,")$") }
   Ok(vec_bytes(dst))
 }

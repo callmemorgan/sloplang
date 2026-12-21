@@ -1,5 +1,5 @@
 // Only argument parsing uses string keys. The hot loop has typed filters.
-use apps.finder.names.{expand_glob}
+use apps.common.glob.{expand_glob}
 
 pub type Options = {
   flags:WordMap, kinds:WordMap, extensions:WordMap, excludes:WordMap,
@@ -113,7 +113,16 @@ fn option(o:Options,name value:Bytes)->Bool = {
   else if name=="exclude" then {
     let order=map_get(flags,"order")+1
     map_put(flags,"order",order)
-    expand_glob(o.excludes,value,order)
+    scratch {
+      let items=word_map()
+      if !expand_glob(items,value,order) { return false }
+      for i in 0..map_len(items) {
+        let pat=map_key(items,i)
+        // Negation belongs to the original rule, never to one alternative.
+        let literal=starts_with(pat,0,"!") && !starts_with(value,0,"!")
+        map_put(o.excludes,if literal then join_bytes("\\",pat) else pat,order)
+      }
+    }
   } else if name=="base-directory" then {
     if value=="" { return false }
     buf_clear(o.base)
