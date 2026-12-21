@@ -54,7 +54,17 @@ pub fn load(s:State,id:usize)->Value = {
 
 pub fn store(s:State,id:usize,v:Value)->Unit = {
  let i=id*3
- if id==s.options.fs { word_set(s.control,4,1) }
+ if id==s.options.fs {
+  let fs=as_text(v)
+  if fs.len>1 {
+   let issue=regex_error(fs,false)
+   if issue.len!=0 {
+    fail(s.g.p,issue)
+    return ()
+   }
+  }
+  word_set(s.control,4,1)
+ }
  if v.kind==3 then {
   word_set(s.vars,i,3)
   word_set(s.vars,i+1,real_lo(v.num))
@@ -205,7 +215,7 @@ pub fn nf(f:Frame)->usize =
 pub fn read_field(f:Frame,n:usize)->Value = {
  let count=edited(f.s)
  if count==0 { return source(field(f.row.line,f.fs,n)) }
- if n>=count then blank() else source(text_get(f.s.fields,n))
+ if n>=count then source("") else source(text_get(f.s.fields,n))
 }
 
 fn materialize(s:State,line:Bytes,fs:Separator)->Unit = {
@@ -269,6 +279,16 @@ pub fn write_field(f:Frame,n:usize,text:Bytes)->Unit = {
   word_set(s.control,1,if count>n then count else n+1)
   text_set(v,0,buf_bytes(buf))
  }
+}
+
+// Publish all completed statements before a blocking read or a file
+// open that can terminate the process. printf also uses stdout directly.
+pub fn flush(s:State)->Unit = {
+ if buf_size(s.buf)>0 {
+  buf_write(s.buf)
+  buf_clear(s.buf)
+ }
+ flush_stdout()
 }
 
 pub fn sync(s:State)->Unit = {

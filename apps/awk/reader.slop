@@ -2,7 +2,7 @@
 // an unset variable, so IDs start at one.
 pub type Reader = {src:Bytes,state:Words,pool:WordMap,bindings:WordMap,posix:Bool}
 
-pub fn reader(src:Bytes)->Reader = Reader(src,words(6),word_map(),word_map(),false)
+pub fn reader(src:Bytes)->Reader = Reader(src,words(7),word_map(),word_map(),false)
 
 pub fn intern(pool:WordMap,text:Bytes)->usize = {
  let id=map_get(pool,text)
@@ -17,10 +17,13 @@ pub fn assign(p:Reader,name text:Bytes)->Unit =
 
 pub fn failed(p:Reader)->Bool = word_get(p.state,1)!=0
 
+// The parse cursor no longer describes a location once execution starts.
+pub fn begin_execution(p:Reader)->Unit = word_set(p.state,6,1)
+
 pub fn fail(p:Reader,reason:Bytes)->Unit = {
  if !failed(p) {
   err_bytes("sawk: ")
-  report_error(reason,word_get(p.state,0))
+  if word_get(p.state,6)==0 then report_error(reason,word_get(p.state,0)) else err_line(reason)
   word_set(p.state,0,p.src.len)
   word_set(p.state,1,1)
  }
@@ -72,6 +75,11 @@ fn decode(s:Bytes,regex cli:Bool)->Bytes = {
   if c==92 && i<s.len then {
    let x=s[i]
    i=i+1
+   if !cli && x==10 { continue }
+   if !cli && x==13 && i<s.len && s[i]==10 {
+    i=i+1
+    continue
+   }
    if x==116 then buf_push(buf,9)
    else if x==110 then buf_push(buf,10)
    else if x==114 then buf_push(buf,13)
@@ -108,12 +116,23 @@ fn decode(s:Bytes,regex cli:Bool)->Bytes = {
  buf_bytes(buf)
 }
 
-pub fn left(p:Reader)->usize = p.src.len-word_get(p.state,0)
+// Failure at EOF still consumes the final parser step.
+pub fn left(p:Reader)->usize = if failed(p) then 0 else p.src.len-word_get(p.state,0)+1
 
-fn skip(s:Bytes,pos:usize)->usize = {
- let mut i=skip_any(s,pos," \r\t\n")
- while i<s.len && s[i]==35 decreases s.len-i {
-  i=skip_any(s,find_byte(s,i,10)," \r\t\n")
+// Keep offsets in the original script. A continued physical line is part
+// of the current statement, but a newline after a comment ends it.
+fn skip(s:Bytes,pos:usize,stop_at_line:Bool)->usize = {
+ let mut i=pos
+ while i<s.len decreases s.len-i {
+  let c=s[i]
+  if c==32 || c==9 then { i=i+1 }
+  else if c==35 then { i=find_byte(s,i,10) }
+  else if c==10 || c==13 then {
+   if stop_at_line { break }
+   i=i+1
+  } else if starts_with(s,i,"\\\n") then { i=i+2 }
+  else if starts_with(s,i,"\\\r\n") then { i=i+3 }
+  else { break }
  }
  i
 }
@@ -121,9 +140,29 @@ fn skip(s:Bytes,pos:usize)->usize = {
 fn quoted_end(p:Reader,s:Bytes,start:usize)->usize = {
  let quote=s[start]
  let mut i=start+1
+ let mut bracket=false
+ let mut first=false
  while i<s.len decreases s.len-i {
-  if s[i]==quote { return i+1 }
-  if s[i]==92 && i+1<s.len then { i=i+2 } else { i=i+1 }
+  let c=s[i]
+  if c==quote && !bracket { return i+1 }
+  if c==92 && i+1<s.len {
+   first=false
+   i=i+2
+   continue
+  }
+  if quote==47 && !bracket && c==91 then {
+   bracket=true
+   first=true
+   if starts_with(s,i+1,"^") { i=i+1 }
+  } else if bracket {
+   if c==91 && i+1<s.len && contains(":.=",s[i+1]) {
+    let end=find_bytes(s,i+2,join_bytes(s[i+1..i+2],"]"))
+    if end==s.len { break }
+    i=end+1
+   } else if c==93 && !first { bracket=false }
+   first=false
+  }
+  i=i+1
  }
  fail(p,"unterminated literal")
  s.len
@@ -138,18 +177,18 @@ pub fn pattern_body(p:Reader)->Bytes = {
  if failed(p) { return "" }
  word_set(p.state,0,end)
  let re=unescape(s[start+1..end-1],true)
- let checked=regex_compile(re,false)
+ let issue=regex_error(re,false)
+ if issue.len!=0 { fail(p,issue) }
  re
 }
 
 pub fn line_break(p:Reader)->Bool = {
  let s=p.src
- let mark=word_get(p.state,0)
- let next=skip(s,mark)
- find_any(s[mark..next],0,"\n\r")<next-mark
+ let next=skip(s,word_get(p.state,0),true)
+ next<s.len && (s[next]==10 || s[next]==13)
 }
 
-pub fn division_assignment(p:Reader)->Bool = starts_with(p.src,skip(p.src,word_get(p.state,0)),"/=")
+pub fn division_assignment(p:Reader)->Bool = starts_with(p.src,skip(p.src,word_get(p.state,0),false),"/=")
 
 fn token_end(p:Reader,s:Bytes,i:usize)->usize = {
  let c=s[i]
@@ -173,7 +212,7 @@ fn token_end(p:Reader,s:Bytes,i:usize)->usize = {
 
 pub fn take(p:Reader)->Bytes = {
  let s=p.src
- let start=skip(s,word_get(p.state,0))
+ let start=skip(s,word_get(p.state,0),false)
  let end=if start==s.len then start else token_end(p,s,start)
  word_set(p.state,0,end)
  s[start..end]

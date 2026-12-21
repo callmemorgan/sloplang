@@ -1,6 +1,8 @@
 """Exercise the Slop AWK subset without a host awk or downloaded executable."""
 
+import os
 from pathlib import Path
+import select
 import subprocess
 import tempfile
 import unittest
@@ -301,6 +303,111 @@ class AwkTests(AppTests):
             self.assertEqual(self.invoke('{a[$1]=$NF} END{print a["alpha"],a["row"],a["last"],$0}', p, q),
                              b"beta two last last\n")
             self.assertEqual(self.invoke("END{print NR,FNR,$0}", p, p, q, p), b"7 2 row two\n")
+
+    def test_completed_output_survives_later_failures(self):
+        for program, expected in (
+            ('{ print $1 } END { print 1/0 }', b"a\nb\n"),
+            ('BEGIN {print "first"; printf "second "; print "third"; print "partial",1/0}',
+             b"first\nsecond third\n"),
+            ('function f() {print "inside"; return 1/0} BEGIN {print "partial",f()}',
+             b"inside\n"),
+            ('BEGIN {getline x; print x; print 1/0}', b"a 1\n"),
+            ('BEGIN {print "ok"; printf "%d %d",1}', b"ok\n"),
+            ('BEGIN {print "ok"; x="["; print ("text" ~ x)}', b"ok\n"),
+            ('BEGIN {print "ok"; x="["; print match("a",x)}', b"ok\n"),
+            ('BEGIN {print "ok"; x="["; print gsub(x,"")}', b"ok\n"),
+            ('BEGIN {print "ok"; print split("a",a,"[x")}', b"ok\n"),
+            ('BEGIN {print "ok"; FS="[x"}', b"ok\n"),
+        ):
+            with self.subTest(program=program):
+                p = subprocess.run([self.exe, program], input=b"a 1\nb 2\n", capture_output=True,
+                                   timeout=5)
+                self.assertEqual((p.returncode, p.stdout), (2, expected))
+                self.assertTrue(p.stderr.startswith(b"sawk: "), p.stderr)
+                self.assertNotIn(b"at byte", p.stderr)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        good = root / "good"
+        good.write_bytes(b"good\n")
+        for program in ('{print}', 'BEGIN {while (getline x) print x}'):
+            self.assertEqual(self.invoke(program, good, root / "missing", status=2), b"good\n")
+
+    def test_stdin_publishes_complete_records_before_the_next_read(self):
+        for script in ('{print}', '/err/ {print}', 'BEGIN {while (getline x) print x}',
+                       r'{printf "%s\n",$0}'):
+            with self.subTest(script=script), subprocess.Popen(
+                    [self.exe, script], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE) as proc:
+                try:
+                    for part, expected in ((b"err1\ner", b"err1\n"), (b"r2\nerr", b"err2\n")):
+                        proc.stdin.write(part)
+                        proc.stdin.flush()
+                        self.assertTrue(select.select([proc.stdout], [], [], 3)[0])
+                        self.assertEqual(os.read(proc.stdout.fileno(), 128), expected)
+                    self.assertEqual(proc.communicate(b"3", timeout=5), (b"err3\n", b""))
+                    self.assertEqual(proc.returncode, 0)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+
+    def test_nonblocking_stdin_waits_for_data_and_preserves_short_reads(self):
+        for action in ("{print}", "BEGIN {while (getline x) print x}"):
+            rd, wr = os.pipe()
+            with self.subTest(action=action), os.fdopen(rd, "rb") as src, os.fdopen(wr, "wb", 0) as dst:
+                os.set_blocking(rd, False)
+                script = 'BEGIN {print "ready"} ' + action
+                with subprocess.Popen([self.exe, script], stdin=src, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE) as proc:
+                    try:
+                        for expected in (b"ready\n", b"one\n"):
+                            self.assertTrue(select.select([proc.stdout], [], [], 3)[0])
+                            self.assertEqual(os.read(proc.stdout.fileno(), 128), expected)
+                            self.assertFalse(select.select([proc.stdout], [], [], 0.05)[0])
+                            dst.write(b"one\n" if expected == b"ready\n" else b"two")
+                        dst.close()
+                        self.assertEqual(proc.communicate(timeout=3), (b"two\n", b""))
+                        self.assertEqual(proc.returncode, 0)
+                    finally:
+                        if proc.poll() is None:
+                            proc.kill()
+
+    def test_rule_breaks_and_physical_line_continuations(self):
+        data = b"a b\nc d\n"
+        self.assertEqual(self.invoke('/a/ # first rule\n{ print "x" }', data=data),
+                         b"a b\nx\nx\n")
+        self.assertEqual(self.invoke('/a/\n{ print $2 }', data=data), b"a b\nb\nd\n")
+        script = Path(self.enterContext(tempfile.TemporaryDirectory())) / "script"
+        for newline in ("\n", "\r\n"):
+            code = '/a/ \\' + newline + '{print $1, \\' + newline + '$2, "c\\' + newline + 'd"}'
+            script.write_bytes(code.encode())
+            self.assertEqual(self.invoke("-f", script, data=data), b"a b cd\n")
+        self.assertEqual(self.invoke('BEGIN {print 1 \\\n + 2}'), b"3\n")
+        self.assertEqual(self.invoke('BEGIN\n{print 1}', status=2), b"")
+
+    def test_call_adjacency_and_parenthesized_concatenation(self):
+        program = 'BEGIN {print x (y),x (y+1),length ("abc")}'
+        self.assertEqual(self.invoke("-vx=1", "-vy=2", program), b"12 13 3\n")
+        fn = "function twice(x) {return 2*x} BEGIN {print "
+        self.assertEqual(self.invoke(fn + "twice(2)}"), b"4\n")
+        self.assertEqual(self.invoke(fn + "twice (2)}", status=2), b"")
+        self.assertEqual(self.invoke("BEGIN {print absent(2)}", status=2), b"")
+
+    def test_missing_fields_keep_their_string_comparison_after_writes(self):
+        code = '{print ($5==0),($5==""),$5+0; $1=$1; print ($5==0),($5==""),$5+0}'
+        self.assertEqual(self.invoke(code, data=b"a b\n"), b"0 1 0\n" * 2)
+        self.assertEqual(self.invoke("$5==0 {print NR}", data=b"a b\na b c d 0\n"), b"2\n")
+        self.assertEqual(self.invoke("{$1=$1} $5==0 {print NR}", data=b"a b\na b c d 0\n"), b"2\n")
+
+    def test_regex_slash_inside_brackets_and_truncated_programs(self):
+        data = b"a/b\nxyz\n]\n3\n"
+        self.assertEqual(self.invoke("/[/]/ {print}", data=data), b"a/b\n")
+        self.assertEqual(self.invoke("/[]/]/ {print}", data=data), b"a/b\n]\n")
+        self.assertEqual(self.invoke("/[[:digit:]/]/ {print}", data=data), b"a/b\n3\n")
+        for script in ("BEGIN { print 1", "BEGIN { print (1),", "function f(a,", "/[/",
+                       "BEGIN {print substr(", "BEGIN{if(1){", "BEGIN {print /[z-a]/}"):
+            with self.subTest(script=script):
+                p = subprocess.run([self.exe, script], input=b"", capture_output=True, timeout=4)
+                self.assertEqual((p.returncode, p.stdout), (2, b""))
+                self.assertRegex(p.stderr, rb"^sawk: [^\n]+ at byte [0-9]+\n$")
 
     def test_bad_operations_stop_with_diagnostics(self):
         for script in ("BEGIN { print 7/0 }", "BEGIN { a=1; a%=0 }",

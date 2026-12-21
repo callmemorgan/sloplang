@@ -1,13 +1,14 @@
-use apps.awk.reader.{failed,fail}
+use apps.awk.reader.{failed,begin_execution}
 use apps.awk.batch.{Batch,Action,compile_batch,no_batch,batch_rows}
 use apps.awk.plan.{Program,first_rule,node}
-use apps.awk.input.{reads,pull,queued,buffered,begin_input,filename,record_number,file_number}
-use apps.awk.state.{apply_assignment,State,Frame,Row,state,source,compare,load,current_fs,changed_fs,refresh_fs,reset_fields,final_fields}
+use apps.awk.input.{read_chunk,reads,pull,queued,buffered,begin_input,filename,record_number,file_number}
+use apps.awk.state.{apply_assignment,State,Frame,Row,state,source,compare,load,current_fs,changed_fs,refresh_fs,reset_fields,final_fields,flush}
 use apps.awk.eval.{Flow,execute,interrupted,exiting,condition,relates}
 use apps.awk.fields.{field}
 use apps.awk.fast.{Scan,compile_scan,compile_test,scan,guard,string_match,relation,integer_match,by_number}
 
 fn blocks(s:State,row:Row,phase:Bytes)->Unit = {
+ if failed(s.g.p) { return () }
  if phase=="END" { final_fields(s,row) }
  let g=s.g
  let mut id=first_rule(g)
@@ -106,7 +107,8 @@ fn process(s:State,plan:Scan,initial:Row,input:Bytes,pipe:Bool,keep:Strings)->us
   scratch {
    let mut row=Row("",initial.file,nr,fnr)
    if pipe then {
-    let chunk=stdin_chunk(65536)
+    flush(s)
+    let chunk=read_chunk(s.cursor.handle,true)
     let mut start=0
     if chunk.len==0 then {
      done=true
@@ -195,13 +197,17 @@ fn run_cursor(s:State,first:usize)->usize = {
   remaining=remaining-1
  }
  blocks(s,Row(text_get(keep,0),filename(s),record_number(s),file_number(s)),"END")
+ finish(s)
+}
+
+fn finish(s:State)->usize = {
  input_close(s.cursor.handle)
- if failed(g.p) { return 2 }
- buf_write(s.buf)
- if exiting(s) then word_get(s.control,0)-1 else 0
+ flush(s)
+ if failed(s.g.p) then 2 else if exiting(s) then word_get(s.control,0)-1 else 0
 }
 
 pub fn run(g:Program,first:usize)->usize = {
+ begin_execution(g.p)
  let s=state(g)
  if reads(s) { return run_cursor(s,first) }
  let mut row=Row("","",0,0)
@@ -219,7 +225,7 @@ pub fn run(g:Program,first:usize)->usize = {
   let mut fnr=0
   let mut file=""
   for i in first..argc()+1 {
-   if failed(g.p) { return 2 }
+   if failed(g.p) { break }
    let stdin=i==argc()
    if exiting(s) || (stdin && files!=0) { break }
    let name=if stdin then "-" else arg(i)
@@ -231,6 +237,7 @@ pub fn run(g:Program,first:usize)->usize = {
    // snapshot of the last record and the counters escape this scope.
    scratch {
     let plan=compile_scan(s,nr)
+    if !pipe { flush(s) }
     let input=if pipe then "" else map_file(name)
     fnr=process(s,plan,Row("",file,nr,0),input,pipe,keep)
     nr=nr+fnr
@@ -239,7 +246,5 @@ pub fn run(g:Program,first:usize)->usize = {
   row=Row(text_get(keep,0),file,nr,fnr)
  }
  blocks(s,row,"END")
- if failed(g.p) { return 2 }
- buf_write(s.buf)
- if exiting(s) then word_get(s.control,0)-1 else 0
+ finish(s)
 }

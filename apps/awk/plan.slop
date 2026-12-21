@@ -91,6 +91,10 @@ fn number_node(g:Program,s:Bytes)->usize = {
  build(g,"float",id,real_lo(x),real_hi(x))
 }
 
+fn builtin_name(name:Bytes)->Bool =
+ name=="length" || name=="split" || name=="substr" || name=="index" || name=="sub" ||
+ name=="gsub" || name=="match" || name=="sprintf" || name=="toupper" || name=="tolower" || name=="int"
+
 fn builtin(g:Program,name:Bytes,depth:usize)->usize = {
  let p=g.p
  let mut first=0
@@ -194,7 +198,14 @@ fn primary(g:Program,depth:usize)->usize = {
   return build(g,"getline",target,0,0)
  }
  if identifier(t) {
-  if eat(p,"(") { return builtin(g,t,depth) }
+  // User functions require an adjacent "(". With a space, x (y)
+  // concatenates a scalar and a parenthesized expression.
+  let adjacent=starts_with(p.src,word_get(p.state,0),"(")
+  if (adjacent || (builtin_name(t) && !line_break(p))) && eat(p,"(") { return builtin(g,t,depth) }
+  if map_has(g.functions,t) {
+   fail(p,"expected ( immediately after function name")
+   return 0
+  }
   if t=="length" { return build(g,"length",field_node(g,number_node(g,"0")),0,0) }
   if eat(p,"[") {
    let key=expr(g,0,depth+1)
@@ -432,6 +443,10 @@ fn block(g:Program,records:Bool,depth:usize)->usize = {
  let mut first=0
  let mut last=0
  while !failed(p) && !eat(p,"}") decreases left(p) {
+  if peek(p)=="" {
+   fail(p,"expected closing brace")
+   break
+  }
   if eat(p,";") { continue }
   let id=statement(g,records,depth+1)
   if first==0 then { first=id } else link(g,last,id)
@@ -447,12 +462,13 @@ fn rule(g:Program)->usize = {
  let t=peek(p)
  if t=="BEGIN" || t=="END" {
   let op=take(p)
+  if line_break(p) { fail(p,"expected an action on the same line") }
   return build(g,op,0,0,block(g,false,0))
  }
  let begin=if t=="{" then 0 else expr(g,0,0)
- let end=if eat(p,",") then expr(g,0,0) else 0
+ let end=if !line_break(p) && eat(p,",") then expr(g,0,0) else 0
  let mut code=0
- if peek(p)=="{" then { code=block(g,true,0) }
+ if t=="{" || (!line_break(p) && peek(p)=="{") then { code=block(g,true,0) }
  else {
   if !boundary(p) && peek(p)!="END" { fail(p,"expected an action") }
   let print=build(g,"print",field_node(g,number_node(g,"0")),0,0)
@@ -467,8 +483,8 @@ fn rule(g:Program)->usize = {
 fn definition(g:Program)->Unit = {
  let p=g.p
  let name=take(p)
- let reserved=" if else do while for in break continue next function exit return delete print printf getline length split substr index sub gsub match sprintf toupper tolower int "
- if !identifier(name) || map_has(g.functions,name) ||
+ let reserved=" if else do while for in break continue next function exit return delete print printf getline "
+ if !identifier(name) || builtin_name(name) || map_has(g.functions,name) ||
     find_bytes(reserved,0,join_bytes(" ",join_bytes(name," ")))!=reserved.len {
   fail(p,"invalid or duplicate function name")
   return ()

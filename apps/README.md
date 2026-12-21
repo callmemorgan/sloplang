@@ -105,5 +105,7 @@ printf 'east,3\nwest,7\n' | ./slop awk -F, 'function report(x) { if (x > 5) prin
 ```
 
 - Both commands print `10`. Functions support statements, loops, returns and global updates. Declare each function before calling it, pass scalar parameters and avoid recursion.
+- Keep a pattern and its opening `{` on the same line, or end the line with a backslash to continue it. A pattern on its own prints each matching record. In `report(total)`, put `(` right after the function name. For scalar variables, `x (y)` concatenates their values.
+- When reading from stdin, `sawk` flushes completed output before reading the next chunk. If a later statement or input file fails, earlier output is preserved.
 - Functions that call `exit` must be called in statement position. The tool rejects `next` inside a function and supports read-only `getline` on the current input.
 - Limits reads to specified input files and stdin. Shell commands, output redirection and custom record separators are unsupported.

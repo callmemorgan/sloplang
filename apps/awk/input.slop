@@ -1,4 +1,4 @@
-use apps.awk.state.{State,Cursor,apply_assignment}
+use apps.awk.state.{State,Cursor,apply_assignment,flush}
 use apps.awk.reader.{failed,fail}
 
 // Only positional command-line arguments may open a new input. Both the
@@ -56,9 +56,20 @@ fn advance(s:State)->Bool = {
  false
 }
 
+// A cursor returns short reads immediately. On a nonblocking stdin it
+// closes its borrowed view after EAGAIN. Retry through stdin_chunk, which
+// waits for readiness. Request one byte so a partial line never stalls it.
+pub fn read_chunk(handle:Input,stdin:Bool)->Bytes = {
+ let part=input_chunk(handle,65536)
+ if !stdin || input_error(handle)==0 { return part }
+ input_reopen(handle,"-")
+ stdin_chunk(1)
+}
+
 fn fill(s:State)->Unit = {
  let c=s.cursor
- let part=input_chunk(c.handle,65536)
+ let id=word_get(c.meta,3)
+ let part=read_chunk(c.handle,id==0 || arg(id-1)=="-")
  let mut count=0
  if part.len==0 then {
   word_set(c.meta,1,0)
@@ -94,6 +105,7 @@ pub fn pull(s:State)->InputLine = {
  let m=c.meta
  let mut remaining=usize_max()
  while word_get(m,4)==word_get(m,5) decreases remaining {
+  flush(s)
   if failed(s.g.p) || !advance(s) { return InputLine(false,"") }
   scratch { fill(s) }
   remaining=remaining-1

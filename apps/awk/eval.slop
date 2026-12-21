@@ -1,3 +1,4 @@
+use std.regex.{pattern}
 use apps.awk.reader.{failed,fail}
 use apps.awk.format.{directive,converted}
 use apps.awk.input.{reads,pull,filename,record_number,file_number}
@@ -73,9 +74,15 @@ fn literal(f:Frame,id:usize)->Literal = {
 }
 
 fn test_pattern(f:Frame,id:usize,text:Bytes)->Bool = {
- let pattern=literal(f,id)
- if pattern.mode!=0 then locate_literal(pattern,text,0)!=usize_max()
- else regex_test(regex_compile(regex_text(f,id),false),text)
+ let direct=literal(f,id)
+ if direct.mode!=0 { return locate_literal(direct,text,0)!=usize_max() }
+ match pattern(regex_text(f,id),false) {
+  Ok(re) => regex_test(re,text),
+  Err(reason) => {
+   fail(f.s.g.p,reason)
+   false
+  }
+ }
 }
 
 // Capture APIs distinguish no match from a zero-width match at EOF.
@@ -83,16 +90,23 @@ fn locate(f:Frame,id:usize)->Value = {
  let s=f.s
  let text=as_text(operand(f,id))
  let arg=node(s.g,id).tail
- let pattern=literal(f,arg)
+ let direct=literal(f,arg)
  let mut start=usize_max()
  let mut length=0
- if pattern.mode==0 then {
-  let re=regex_compile(regex_text(f,arg),false)
-  start=regex_capture_start(re,text,0,0)
-  if start!=usize_max() { length=regex_capture_end(re,text,0,0)-start }
+ if direct.mode==0 then {
+  match pattern(regex_text(f,arg),false) {
+   Err(reason) => {
+    fail(s.g.p,reason)
+    return blank()
+   },
+   Ok(re) => {
+    start=regex_capture_start(re,text,0,0)
+    if start!=usize_max() { length=regex_capture_end(re,text,0,0)-start }
+   }
+  }
  } else {
-  start=locate_literal(pattern,text,0)
-  length=extent(pattern)
+  start=locate_literal(direct,text,0)
+  length=extent(direct)
  }
  let found=start!=usize_max()
  let result=number(if found then start+1 else 0)
@@ -109,7 +123,17 @@ fn split(f:Frame,id:usize)->Value = {
  let mut fs=f.fs
  if arg3.op=="regex" then {
   fs=Separator(false,false,0,true,regex_compile(symbol(s.g,arg3.a),false))
- } else if array.tail!=0 then { fs=separator(as_text(operand(f,array.tail))) }
+ } else if array.tail!=0 then {
+  let sep=as_text(operand(f,array.tail))
+  if sep.len>1 {
+   let issue=regex_error(sep,false)
+   if issue.len!=0 {
+    fail(s.g.p,issue)
+    return blank()
+   }
+  }
+  fs=separator(sep)
+ }
  else { fs=current_fs(s) }
  clear_array(s,array.a)
  let mut count=0
@@ -190,8 +214,8 @@ pub fn replace_literal(buf:Buffer,s:Bytes,pattern:Literal,by:Bytes,all posix:Boo
 }
 
 fn substitute(f:Frame,id:usize,all:Bool)->Value = {
- let pattern=literal(f,id)
- let direct=pattern.mode!=0 && extent(pattern)!=0
+ let lit=literal(f,id)
+ let direct=lit.mode!=0 && extent(lit)!=0
  let source_pattern=if direct then "" else regex_text(f,id)
  let arg2=node(f.s.g,id).tail
  let by=as_text(operand(f,arg2))
@@ -199,8 +223,12 @@ fn substitute(f:Frame,id:usize,all:Bool)->Value = {
  let s=as_text(read_at(f,target))
  let buf=f.s.scratch
  buf_clear(buf)
- let count=if direct then replace_literal(buf,s,pattern,by,all,f.s.g.p.posix)
-  else replace(buf,s,regex_compile(source_pattern,false),by,all,f.s.g.p.posix)
+ let mut count=0
+ if direct then { count=replace_literal(buf,s,lit,by,all,f.s.g.p.posix) }
+ else match pattern(source_pattern,false) {
+  Ok(re) => { count=replace(buf,s,re,by,all,f.s.g.p.posix) },
+  Err(reason) => fail(f.s.g.p,reason)
+ }
  if count>0 { write_at(f,target,string(buf_bytes(buf))) }
  number(count)
 }
@@ -375,6 +403,7 @@ fn print_arguments(f:Frame,first:usize)->Unit = {
   count=count+1
   left=left-1
  }
+ if failed(f.s.g.p) { return () }
  let between=ofs(f.s)
  for i in 0..count {
   if i!=0 { buf_append(f.s.buf,between) }
@@ -384,10 +413,11 @@ fn print_arguments(f:Frame,first:usize)->Unit = {
 }
 
 fn print_list(f:Frame,first:usize)->Unit = {
- if map_len(f.s.g.functions)!=0 && node(f.s.g,first).tail!=0 {
+ if map_len(f.s.g.functions)!=0 || reads(f.s) {
   scratch { print_arguments(f,first) }
   return ()
  }
+ let mark=buf_size(f.s.buf)
  let mut id=first
  let mut left=word_len(f.s.g.nodes)
  while id!=0 && !failed(f.s.g.p) decreases left {
@@ -399,7 +429,7 @@ fn print_list(f:Frame,first:usize)->Unit = {
   id=x.tail
   left=left-1
  }
- buf_append(f.s.buf,ors(f.s))
+ if failed(f.s.g.p) then buf_truncate(f.s.buf,mark) else buf_append(f.s.buf,ors(f.s))
 }
 
 // Blocks forward jumps to the enclosing loop, record or program. Only
