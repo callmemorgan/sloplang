@@ -36,6 +36,7 @@ fn missing_case(mut self:Compiler,site decl:NodeId,index:ChildIndex)->Unit =
  report(source_span(site),"missing_case","non-exhaustive match",variant_name(decl.raw,index.raw),"","",0)
 fn core_mode(in self:Compiler)->Bool = false
 fn proof_mode(in self:Compiler)->Bool = false
+fn private_constructor(in self:Compiler,n:usize)->Bool = false
 fn core_services(mut self:Compiler)->Unit = ()
 fn emit_core(mut self:Compiler)->Unit = ()
 

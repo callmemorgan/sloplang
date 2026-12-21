@@ -188,6 +188,7 @@ fn disk_declaration(in self:Compiler,dst:Buffer,d:usize,signature:Bool)->Unit = 
  disk_number(dst,module_of(d))
  disk_number(dst,arity(d))
  disk_number(dst,if is_public(d) then 1 else 0)
+ disk_number(dst,if private_constructor(d) then 1 else 0)
  focus_frame(dst,tag(d))
  focus_frame(dst,src[source_start(d)..source_end(last)])
  disk_shape(dst,d,first_leaf(d),last+1)

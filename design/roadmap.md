@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**Slop is pursuing [all seven goals](futures.md).** [M7](#m7-check-callback-effects-at-each-call) lets a pure sum and a stateful collector use the same helper. Next, M8 will let a module control how callers construct a validated status.
+**Slop is pursuing [all seven goals](futures.md).** [M7](#m7-check-callback-effects-at-each-call) lets a pure sum and a stateful collector use the same helper. [M8](#m8-validate-a-status-at-the-module-boundary) protects the status they check. M9 will put both pieces to work in a one-pass report.
 
 [Milestones](#milestones-after-m6) · [Seven goals](#how-we-judge-progress) · [Delivered work](#delivered-work) · [Language card](card.md#native-compiler)
 
@@ -24,8 +24,8 @@ We use [one shared report](futures.md#one-change-seven-designs) to test these mi
 | Milestone | Status | What would count as success |
 | --- | --- | --- |
 | M7 · Precise callback effects | [Delivered](#m7-check-callback-effects-at-each-call) | A pure callback can pass through a reusable helper without requiring allocation or mutation. A collector still declares its effects. A printing callback fails in a pure context. Focus explains why. |
-| M8 · Verified module boundaries | Next | A module controls construction of a validated status. Prove that callers validate it and that the public filter excludes 600. Reject an attempt to forge the value. |
-| M9 · One-pass pipelines | Planned | Reuse one filter for collection and summation. Preserve order and the first error. Show the sum takes one pass without an intermediate list. Measure actual allocations separately from effect permissions. |
+| M8 · Verified module boundaries | [Delivered](#m8-validate-a-status-at-the-module-boundary) | A module controls construction of a validated status. Prove that callers validate it and that the public filter excludes 600. Reject an attempt to forge the value. |
+| M9 · One-pass pipelines | Next | Reuse one filter for collection and summation. Preserve order and the first error. Show the sum takes one pass without an intermediate list. Measure actual allocations separately from effect permissions. |
 | M10 · Ownership and cleanup proofs | Planned | Prove that the report's borrowed view stays inside its loop and each temporary buffer is released once, including on early exits. Identify the assumptions about the runtime. |
 | M11 · Shared snapshots | Experiment | Compare opt-in snapshots, copying and replay for a single correction and a full refilter. Measure retained memory before and after releasing old versions. |
 | M12 · Supervised workers | Experiment | Transfer owned batches to long-lived workers. Interrupt a worker after publication and before its reply. Keep the sibling's result, flag the uncertain outcome and prevent double counting. |
@@ -62,6 +62,15 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M.Stable | [Stability review](stability.md) and [second review](review-wave2.md) |
 | M6 | [Pass owned buffers through a bounded queue](#m6-send-owned-data-through-a-bounded-queue) |
 | M7 | [Check callback effects at each call](#m7-check-callback-effects-at-each-call) |
+| M8 | [Validate a status at the module boundary](#m8-validate-a-status-at-the-module-boundary) |
+
+### M8. Validate a status at the module boundary
+
+Run `./slop run examples/status.slop`. The [validator](../std/http.slop) accepts codes from 100 through 599, so the helper that receives a `Status` only has to check the lower bound of 500. Callers can read the code. Only the module can construct a value.
+
+[Focus proves](../tools/focus.md#prove-a-status-filter) that every construction meets the range rule and that the public filter selects exactly 500 through 599 for every `u32`. Using the shorter test directly on the raw input fails at 600. [Tests](../lab/test_invariants.py) compare the proof and runtime definitions and check 63 variations of a smaller validator against all 256 byte inputs.
+
+On one Linux x86-64 machine, the optimized filter and a direct C range check produced identical 13-byte functions within each build using GCC 16.2.1 and Clang 23.1.7 at `-O3`. The proof ran separately in about 109 ms, the median of five uncached runs including startup. To check your own build, run `python3 -m benchmarks.status` with [lab dependencies](../GUIDE.md#development-setup) and GNU binutils. The [measurement](../benchmarks/status.py) covers this one filter. The proof leaves C generation and machine code outside its scope.
 
 ### M7. Check callback effects at each call
 

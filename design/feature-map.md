@@ -40,7 +40,7 @@ A file inspection tool needs to tell a missing file apart from the wrong kind of
 
 ### Decisions to make before these features meet
 
-- **Names.** Importing a type brings its constructors into scope. A new standard helper must preserve the meaning of an existing `Ok` in [`Reply`](../examples/reply.slop). Keep full-arity calls explicit and require both sides to opt into `self`.
+- **Names.** Importing a type brings its public constructors into scope. [Private construction](language.md#records-and-local-modules) keeps a record's fields readable. A new standard helper must preserve the meaning of an existing `Ok` in [`Reply`](../examples/reply.slop). Keep full-arity calls explicit and require both sides to opt into `self`.
 - **Lifetimes.** A [view](../bootstrap/README.md#storage-and-borrowing) protects its owner until the block ends. Growing a collection must never leave a stale view. Keep borrowed data out of stored records and suspended tasks.
 - **Layout.** A shared field name does not guarantee a compatible C layout. Keep structural access read-only and make any copying visible.
 - **Proofs.** Only a proved claim with valid dependencies can justify removing a check. Keep [native runtime behavior](../bootstrap/README.md#runtime-checks) distinct from the [proposed proof rules](verification.md).

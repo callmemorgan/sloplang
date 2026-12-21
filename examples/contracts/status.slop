@@ -1,0 +1,17 @@
+pub type Status = private {code:u32} where 100 <= code < 600
+
+fn checked(code:u32)->Status !{}
+  requires 100 <= code < 600
+  ensures out.code == code
+= Status(code)
+
+pub fn parse_status(code:u32)->Result[Status,u32] !{}
+  ensures match out {
+    Ok(s) => s.code == code,
+    Err(raw) => raw == code && (code < 100 || code >= 600)
+  }
+= if code>=100 && code<600 then Ok(checked(code)) else Err(code)
+
+pub fn is_server_error(status:Status)->Bool !{}
+  ensures out == (500 <= status.code < 600)
+= status.code>=500

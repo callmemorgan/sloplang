@@ -37,6 +37,7 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 | [generics](generics.slop) | Read a setting or use a default | `port=8080\n` with arguments `port 80` | `8080` |
 | [inventory](inventory.slop) | Combine duplicate keys in an ordered map | `washers 4\nbolts 2\nbolts 3\n` | `bolts 5`, `washers 4` |
 | [verify_pair](verify_pair.slop) | Check two workspaces in parallel and save both results | [Two copies of overlap](#check-two-workspaces) | `passed`, `passed` |
+| [status](status.slop) | Validate raw codes, then keep server errors | None | `500`, `599` |
 | [accumulate](accumulate.slop) | Collect two durations in order and add them | None | `3`, `5`, `8` |
 | [dispatch](dispatch.slop) | Pass owned buffers to a pair of child processes | None | `sender kept three`, `one`, `two`, `three` |
 
@@ -108,6 +109,7 @@ After [setting up Python](../GUIDE.md#development-setup), try [Focus proofs](../
 ./slop focus selected --file examples/contracts/report.slop --prove --import 'http.{is_server_error}' --body 'is_server_error(status)'
 ```
 
+- [Validated status](contracts/validated.slop) uses [a private constructor](contracts/status.slop). Run `./slop focus selected --file examples/contracts/validated.slop --prove` to check the filter for every `u32`, including 600.
 - [Payment](contracts/payment.slop) moves 4 between balances of 10 and 3. The checker follows the call into [accounts](contracts/accounts.slop) and verifies the final balances of 6 and 7.
 - [Report](contracts/report.slop) counts requests and selects durations for status codes 500 through 599. Focus previews an import from [http](contracts/http.slop) and a call to its helper, then checks both consumers.
 

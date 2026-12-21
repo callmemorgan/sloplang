@@ -268,6 +268,22 @@ pub fn value(n:usize)->usize = if same(Key(n),Key(0)) then 0 else first(n-1)
         self.paired()
         self.assertEqual(self.paired()["cache"], "hit")
 
+    def test_imported_constructor_becomes_private(self):
+        api = self.work / "api.slop"
+        direct = b"pub type T = {x:usize}\npub fn make(x:usize)->T = T(x)\n"
+        restricted = direct.replace(b"= {", b"= private {")
+        api.write_bytes(direct)
+        source = b"use api.{T,make}\nfn main()->usize = T(20).x\n"
+        self.entry.write_bytes(source)
+        self.assertEqual(self.paired()["cache"], "miss")
+        api.write_bytes(restricted)
+        self.assertEqual(self.paired(status=1)["code"], "private_constructor")
+        safe = source.replace(b"T(20)", b"make(20)")
+        self.assertEqual(self.paired(source=safe)["reused"], 0)
+        self.assertEqual(self.paired(source=safe)["cache"], "hit")
+        api.write_bytes(direct)
+        self.assertEqual(self.paired()["reused"], 0)
+
     def test_unchanged_callers_still_check_effects_and_recursion(self):
         src = b"""fn leaf()->Unit = ()
 fn relay()->Unit !{} = leaf()

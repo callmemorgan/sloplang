@@ -1,0 +1,11 @@
+// A caller can read the code. Only this module can construct a Status.
+pub type Status = private {code:u32}
+
+fn checked(code:u32)->Status !{}
+= Status(code)
+
+pub fn parse_status(code:u32)->Result[Status,u32] !{}
+= if code>=100 && code<600 then Ok(checked(code)) else Err(code)
+
+pub fn is_server_error(status:Status)->Bool !{}
+= status.code>=500

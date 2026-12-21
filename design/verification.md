@@ -13,11 +13,11 @@ Run `./slop focus example --file examples/contracts/payment.slop --prove`. The p
 
 | Area | Supported in this experiment |
 | --- | --- |
-| Values | `Bool`, `u8`, `u16`, `u32`, `u64`, native `usize`, plain records of those values and `Unit` returns |
-| Code | Local bindings, assignment, blocks, conditionals, short-circuit tests, nonrecursive named calls, disjoint `mut` arguments, unsigned conversions and record constructors |
+| Values | `Bool`, `u8`, `u16`, `u32`, `u64`, native `usize`, plain records, `Result[T,E]` with supported value payloads and `Unit` returns |
+| Code | Local bindings, assignment, blocks, conditionals, short-circuit tests, nonrecursive named calls, disjoint `mut` arguments, unsigned conversions, record constructors, `Ok`, `Err` and exhaustive `Result` matches |
 | Arithmetic | Checked addition and subtraction. Multiplication, division and remainder need a literal right operand. Divisors must be positive. Every intermediate value in the body must fit its inferred type. |
-| Contracts | Mathematical integers, comparisons and chains, Boolean operators, implication, conditions, unsigned type limits, `old(place)` and `out`. Only parameters are in scope at entry. Locals never enter the contract. |
-| Limits | Only the `state` effect is allowed. No loops, early returns, generic definitions, heap collections, callbacks, external code or calls inside specifications. Unsupported constructs fail even in dead branches. |
+| Contracts | Mathematical integers, comparisons and chains, Boolean operators, implication, conditions, unsigned type limits, `old(place)`, `out`, `match` on a `Result` and `where` on a record with a private constructor. Only parameters are in scope at function entry. Locals never enter the contract. |
+| Limits | Only the `state` effect is allowed. No loops, early returns, `?`, `Unit` payloads, user-defined generics, heap collections, callbacks, external code or calls inside specifications. Unsupported constructs fail even in dead branches. |
 
 The selected function needs a postcondition. A function without one proves only safety within this profile. The verifier also checks whether arbitrary well-typed results and writes already satisfy all the postconditions under the entry conditions. If so, the report marks the function `safety_only` with a `vacuous_postcondition` warning. This check cannot tell whether a stronger specification matches what you meant.
 
@@ -29,15 +29,25 @@ The proof trusts the native parser, name resolver, type, effect and loan checks,
 
 Run `make check-proofs` with the [development dependencies](../GUIDE.md#development-setup). One [test](../lab/test_focus_proof.py) checks a transfer over two bytes and compares the same bodies compiled without the clauses against an independent calculation for all 65,536 input pairs. A [second check](../lab/check_focus_proofs.py) varies one byte rotation, compares 10,000 functions against exhaustive input tables and checks each reported witness. It starts from proved implementations of the same contracts and checks that only the 500 unchanged bodies get cache hits. These exercises cover specific programs and leave the verifier itself unproved.
 
+## Private record invariants
+
+In the [status proof](../examples/contracts/status.slop), `where 100 <= code < 600` describes the valid values of a `Status`. The field names are in scope in this clause. Focus checks that at least one value can satisfy each rule, including those on nested fields. An impossible rule or unknown result stops the proof, even for an unused type.
+
+A function can rely on these rules for its inputs and for the results of checked calls. In return, every constructor must establish its rule on every path that reaches it. The native checker limits construction to the defining module and prevents writable loans into the record. Replacing a whole record still requires a value of the same type.
+
+For `Result[T,E]`, the verifier tracks which case is active and checks each arm under that condition. Only a match can expose the payload. A counterexample shows only the active case. Each arm must bind its payload to a fresh name. Both arms of a match inside a contract must return the same scalar type.
+
+Try [the two-module walkthrough](../tools/focus.md#prove-a-status-filter). The [tests](../lab/test_invariants.py) compare the executable definitions in the proof files with those in the native example, after removing logical clauses and adjusting the import path. Ordinary builds continue to reject contracts. Keep the runtime guard in the executable code.
+
 ## When a proof can be reused
 
 Try the [payment walkthrough](../tools/focus.md#reuse-proofs-after-an-edit). The optional [proof cache](../lab/proof_cache.py) remembers successful checks for one program per canonical entry path. Each request still loads the complete program, performs native checks, rebuilds the call graph and rejects cycles. The verifier considers a caller only after every current callee has passed.
 
 - A function's key covers its resolved signature, visibility, effects, contracts, typed body and the interfaces of its direct callees. Node offsets are only used to locate diagnostics. A comment can change the edit revision without changing a proof.
 - A changed body requires a fresh proof of that function. Callers may reuse their results if the helper keeps its guarantees and the rest of their inputs match. Changing a precondition or postcondition also requires new proofs of the direct callers.
-- Changing the import graph, source roots, record layouts, target width, compiler, verifier or solver settings invalidates the shared context. On Linux, Focus checks the Z3 version along with the identity of the loaded library. A change to the library's device, inode, size, or timestamps can trigger a fresh proof, even when its contents stay the same. If Focus cannot identify the environment or access a private cache, it runs the proofs from scratch.
+- Changing the import graph, source roots, record layouts, constructor visibility, record invariants, `Result` payload types, target width, compiler, verifier or solver settings invalidates the shared context. On Linux, Focus checks the Z3 version along with the identity of the loaded library. A change to the library's device, inode, size, or timestamps can trigger a fresh proof, even when its contents stay the same. If Focus cannot identify the environment or access a private cache, it runs the proofs from scratch.
 
-Focus writes one complete cache file only after the entire program passes and the revision still matches. The file holds fingerprints, obligation counts and warnings about vacuous promises. It contains no source or solver expressions. To replay a failed witness, Focus rebuilds any missing helper equations from the current checked bodies. The [tests](../lab/test_proof_cache.py) compare reports and diagnostics with fresh proofs.
+Focus rechecks that each record invariant has a solution even on a cache hit. It writes one complete cache file only after the entire program passes and the revision still matches. The file holds fingerprints, obligation counts and warnings about vacuous promises. It contains no source or solver expressions. To replay a failed witness, Focus rebuilds any missing helper equations from the current checked bodies. The [tests](../lab/test_proof_cache.py) compare reports and diagnostics with fresh proofs.
 
 When Focus publishes a proof snapshot, it also tries to clean up private proof temporary files that are at least a day old. Active writers hold a lock through the rename, so a paused writer can still finish.
 

@@ -310,6 +310,21 @@ class FileRecheckTests(unittest.TestCase):
         api.write_bytes(unused)
         self.assertEqual(self.check(base, 4), first)
 
+    def test_restricting_a_record_rechecks_writable_paths(self):
+        api = self.root / "api.slop"
+        direct = b"pub type T = {x:usize}\npub fn make(x:usize)->T = T(x)\n"
+        api.write_bytes(direct)
+        source = (b"use api.{T,make}\nfn reset(mut n:usize)->Unit = { n=0 }\n"
+                  b"fn main()->Unit = { let mut t=make(1)\n reset(mut t.x) }\n")
+        self.start()
+        before = self.check(source, 3, reused=0)
+        api.write_bytes(direct.replace(b"= {", b"= private {"))
+        self.reject(source, "private_field", b"x")
+        self.reject(source.replace(b"make(1)", b"T(1)"), "private_constructor", b"T")
+        self.check(source.replace(b"reset(mut t.x)", b"t=make(0)"), 3, reused=0)
+        api.write_bytes(direct)
+        self.assertEqual(self.check(source, 3), before)
+
     def test_worker_registration_survives_body_edits(self):
         (self.work / "files").mkdir()
         (self.work / "files/one").write_bytes(b"data")

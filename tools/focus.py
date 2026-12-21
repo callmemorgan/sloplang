@@ -71,6 +71,9 @@ def declarations(compiler, data):
     stack = []
     for record in native(compiler, data, "--tree").splitlines():
         event, lo, hi, count, kind = record.decode("ascii").split()
+        if kind == "private_record":
+            # Context keeps the source declaration, including the modifier.
+            kind = "record"
         base = len(stack) - int(count)
         if event not in ("L", "N") or not 0 <= base <= len(stack) or not 0 <= int(lo) <= int(hi) <= len(data):
             raise ValueError("malformed syntax tree")

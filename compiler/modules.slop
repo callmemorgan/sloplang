@@ -1,6 +1,6 @@
 // Bind both local declarations and imports by their original spelling.
-// A type brings its constructors with it. A variant may share its own
-// type's name, as in type Id = Id(usize).
+// Keep a private constructor in scope for diagnostics. Its defining module
+// is checked at each call, including calls in unspecialized templates.
 fn bind_symbol(mut self:Compiler,file d site parent:usize)->Unit = {
  let node=child(d,0)
  let name=original(node)
@@ -61,6 +61,9 @@ fn resolve_value(mut self:Compiler,node:usize,k:NodeKind)->Unit = {
  let d=lookup(module_of(node),name,false)
  // During this walk the signature table contains just the prelude.
  if k==KCall then {
+  if d!=0 && private_constructor(d) && module_of(d)!=module_of(node) {
+   report(source_span(NodeId(node)),"private_constructor","only the defining module can construct this record","","",name,0)
+  }
   if d==0 && return_type(name)==TUnknown && !integer_type(parse_type(name)) &&
      !parallel_fold(name) && name!="move" && !result_case(name) { resolve_library_call(node) }
  }

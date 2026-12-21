@@ -149,6 +149,45 @@ class ProofCacheTests(unittest.TestCase):
         proof = self.paired()
         self.assertEqual([f["name"] for f in proof["functions"] if f["reused"]], ["example"])
 
+    def test_invariant_changes_invalidate_all_consumers(self):
+        self.name = "selected"
+        status = (EXAMPLES / "status.slop").read_text()
+        self.entry.write_text((EXAMPLES / "validated.slop").read_text().replace("use status.", "use accounts."))
+        self.helper.write_text(status)
+        self.assertEqual(self.paired()["checked"], 4)
+        prior = self.artifact().read_bytes()
+        revision = self.export()["revision"]
+        self.assertEqual(self.paired()["reused"], 4)
+        # Even on a hit an unknown answer for the type itself fails closed.
+        with patch.object(z3.Solver, "check", return_value=z3.unknown), self.assertRaises(contracts.Rejected) as error:
+            self.solve(self.export())
+        self.assertEqual(error.exception.diagnostic["code"], "unknown")
+        self.helper.write_text(status.replace("where 100 <= code", "where 600 <= code"))
+        self.paired(code="empty_invariant")
+        self.helper.write_text(status.replace("where 100 <= code < 600", "where 100 <= code <= 600"))
+        self.paired("--against", revision, code="stale_context")
+        self.assertEqual(self.paired(code="postcondition")["inputs"], {"status": {"code": 600}})
+        self.helper.write_text(status.replace("code<600 then", "code<=600 then"))
+        self.assertEqual(self.paired(code="precondition")["arguments"], {"code": 600})
+        self.assertEqual(self.artifact().read_bytes(), prior)
+        self.helper.write_text(status.replace("where 100 <= code", "where 99 <= code"))
+        self.assertEqual(self.paired()["reused"], 0)
+        self.assertEqual(self.paired()["cache"], "hit")
+
+    def test_result_payload_types_are_in_the_cache_key(self):
+        self.name = "carry"
+        source = """fn carry(v:Result[u8,u8])->Bool
+  ensures out = match v { Ok(n) => n<=255, Err(e) => e<=255 }
+"""
+        self.entry.write_text(source)
+        self.assertEqual(self.paired()["checked"], 1)
+        self.assertEqual(self.paired()["reused"], 1)
+        for changed, tag in [("u16,u8", "Ok"), ("u8,u16", "Err")]:
+            self.entry.write_text(source.replace("u8,u8", changed))
+            self.assertGreater(self.paired(code="postcondition")["inputs"]["v"][tag], 255)
+        self.entry.write_text(source)
+        self.assertEqual(self.paired()["reused"], 1)
+
     def test_hits_skip_solver_calls_and_changed_helpers_cannot_hide_unknown(self):
         self.solve(self.export())
         with patch.object(z3.Solver, "check", side_effect=AssertionError("unexpected solve")):

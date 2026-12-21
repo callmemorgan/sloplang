@@ -88,6 +88,18 @@ class Function:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class Record:
+    file: int
+    node: Node
+    private: bool
+    invariant: Node | None
+
+    @property
+    def name(self):
+        return self.node.args[0].text.split("_", 1)[-1]
+
+
 class Program:
     def __init__(self, data):
         if data.get("proof_ir") != 1 or data["usize_bits"] not in (32, 64):
@@ -98,6 +110,8 @@ class Program:
         self.paths = [item["path"] for item in data["modules"]]
         self.sources = [item["source"].encode() for item in data["modules"]]
         self.records = {}
+        self.layouts = {}
+        self.results = data.get("result_types", {})
         self.functions = {}
         self.bodies = {}
         for item in data["definitions"]:
@@ -106,7 +120,17 @@ class Program:
             if name in self.functions or name in self.records:
                 raise ValueError("duplicate resolved name in proof input")
             if node.kind == "record":
-                self.records[name] = {f.args[0].text: f.args[1].text for f in node.args[1:]}
+                private = item.get("private_constructor", False)
+                fields = node.args[1:]
+                rule = fields[-1] if fields and fields[-1].kind == "where" else None
+                if rule:
+                    if not private:
+                        raise ValueError("a record invariant requires a private constructor")
+                    fields = fields[:-1]
+                if not fields or any(f.kind != "field_decl" or len(f.args) != 2 for f in fields):
+                    raise ValueError("invalid record fields in proof input")
+                self.records[name] = {f.args[0].text: f.args[1].text for f in fields}
+                self.layouts[name] = Record(item["file"], node, private, rule)
             elif node.kind == "function":
                 self.functions[name] = Function.read(item["file"], node, item["effects"], item.get("public", False))
             else:
@@ -131,10 +155,37 @@ class Program:
             info["body"] = [lo - base, hi - base]
         raise Rejected(info)
 
+    def check_invariants(self):
+        # An inconsistent refinement must never supply a false assumption,
+        # even for an unused record or a symbolic result in a dead branch.
+        types = self.records.keys() | self.results.keys()
+        graph = {k: [t for t in fields.values() if t in types] for k, fields in self.records.items()}
+        graph.update({k: [t for t in payloads if t in types] for k, payloads in self.results.items()})
+        try:
+            order = tuple(TopologicalSorter(graph).static_order())
+        except CycleError as exc:
+            record = next(self.layouts[k] for k in exc.args[1] if k in self.layouts)
+            self.reject(record, record.node, "recursive_record", "recursive record layout")
+        rules = []
+        for symbol in order:
+            if symbol in self.results:
+                continue
+            record = self.layouts[symbol]
+            rule = record.invariant
+            if rule:
+                check = Check(self, record)
+                check.fresh(symbol, rule)
+                if check.model(z3.BoolVal(True), rule) is None:
+                    self.reject(record, rule, "empty_invariant", "no value meets the record invariant")
+                rules.append({"record": record.name, "file": self.paths[record.file],
+                              "goal": self.source(record, rule)})
+        return rules
+
     def verify(self, cache=None):
         if not self.target.post:
             self.reject(self.target, self.target.node.args[0], "missing_contract",
                         "the selected function needs an ensures clause")
+        invariants = self.check_invariants()
         # Check every caller and every imported function, including code that
         # does not occur in the editor's compact view. Never assume a cycle.
         graph = {symbol: tuple(c for c in fn.body.calls() if c in self.functions)
@@ -161,10 +212,24 @@ class Program:
             "calls": sum(row["calls"] for row in reports), "functions": reports,
             "usize_bits": self.data["usize_bits"],
             "solver": solver,
+            **({"invariants": invariants} if invariants else {}),
         }
 
 
+@dataclass(frozen=True, slots=True)
+class Outcome:
+    # The two payloads are logical slots. Only the active one can be bound
+    # by a match, shown in a witness or read while replaying a call.
+    ok: z3.BoolRef
+    success: object
+    error: object
+
+
 def values(model, value):
+    if isinstance(value, Outcome):
+        if values(model, value.ok):
+            return {"Ok": values(model, value.success)}
+        return {"Err": values(model, value.error)}
     if isinstance(value, dict):
         return {k: values(model, v) for k, v in value.items()}
     result = model.eval(value, model_completion=True)
@@ -183,6 +248,9 @@ def update(scope, path, value):
 
 
 def merge(test, yes, no):
+    if isinstance(yes, Outcome):
+        return Outcome(z3.If(test, yes.ok, no.ok), merge(test, yes.success, no.success),
+                       merge(test, yes.error, no.error))
     if isinstance(yes, dict):
         return {k: merge(test, v, no[k]) for k, v in yes.items()}
     return z3.If(test, yes, no)
@@ -225,7 +293,16 @@ class Replay:
     def bind(self, dest, formals, src, actuals):
         for name, formal in formals.items():
             actual = actuals[name]
-            if isinstance(formal, dict):
+            if isinstance(formal, Outcome):
+                ok = src.eval(actual.ok)
+                if not (z3.is_true(ok) or z3.is_false(ok)):
+                    raise ValueError("incomplete result tag")
+                self.spend()
+                dest.update_value(formal.ok, ok)
+                a, b = ((formal.success, actual.success) if z3.is_true(ok)
+                        else (formal.error, actual.error))
+                self.bind(dest, {"payload": a}, src, {"payload": b})
+            elif isinstance(formal, dict):
                 self.bind(dest, formal, src, actual)
             else:
                 self.spend()
@@ -298,8 +375,18 @@ class Check:
         self.reject(node, "unsupported_proof", f"cannot prove {feature} in this profile")
 
     def fresh(self, ty, site):
+        if ty in self.program.results:
+            success, error = self.program.results[ty]
+            return Outcome(self.fresh("Bool", site), self.fresh(success, site), self.fresh(error, site))
         if ty in self.program.records:
-            return {name: self.fresh(t, site) for name, t in self.program.records[ty].items()}
+            value = {name: self.fresh(t, site) for name, t in self.program.records[ty].items()}
+            # Inputs and results of already checked calls are well-formed.
+            # Private fields cannot be lent for mutation. Every construction
+            # in every body must establish this property under its path guard.
+            rule = self.program.layouts[ty].invariant
+            if rule:
+                self.solver.add(self.predicate(rule, value))
+            return value
         self.serial += 1
         if self.serial > 4096:
             self.reject(site, "proof_limit", "too many symbolic values")
@@ -401,11 +488,44 @@ class Check:
             return self.path(node.args[0]) + [node.args[1].text]
         self.reject(node, "expected_place", "expected a variable or record field")
 
+    def match_result(self, node, env, path, old=None, returns=True):
+        subject, *arms = node.args
+        value = self.expr(subject, env, path, old)
+        if not isinstance(value, Outcome):
+            self.reject(subject, "contract_type", "expected a Result")
+        if len(arms) != 2 or {arm.text for arm in arms} != {"Ok", "Err"}:
+            self.reject(node, "result_pattern", "expected one Ok arm and one Err arm")
+        branches = {}
+        for arm in arms:
+            if len(arm.args) != 3:
+                self.reject(arm, "result_pattern", "each arm must bind its payload")
+            _, binding, body = arm.args
+            if binding.text in env:
+                self.reject(binding, "result_pattern", "payload binding hides an existing name")
+            yes = arm.text == "Ok"
+            local = env.copy()
+            local[binding.text] = value.success if yes else value.error
+            if path is None:
+                result = self.expr(body, local, None, old)
+            else:
+                guard = z3.And(path, value.ok if yes else z3.Not(value.ok))
+                result = self.body(body, local, guard, returns)
+            branches[arm.text] = (result, local)
+        (a, left), (b, right) = branches["Ok"], branches["Err"]
+        if path is None:
+            if not z3.is_expr(a) or not z3.is_expr(b) or a.sort() != b.sort():
+                self.reject(node, "contract_type", "expected matching scalar arm types")
+        else:
+            for key in env:
+                env[key] = merge(value.ok, left[key], right[key])
+        return merge(value.ok, a, b) if returns else None
+
     def expr(self, node, env, path, old=None):
         # None is contract logic. A Boolean guard (even false) is machine code.
         k, a = node.kind, node.args
         if (path is not None and node.ty and node.ty not in ("Bool", "Unit")
-                and node.ty not in self.program.limits and node.ty not in self.program.records):
+                and node.ty not in self.program.limits and node.ty not in self.program.records
+                and node.ty not in self.program.results):
             self.unsupported(node, f"type {node.ty}")
 
         def evaluate(part, guard=path):
@@ -435,13 +555,23 @@ class Check:
             return self.expr(a[1], old, None)
         if k in ("call", "implicit_call") and path is not None:
             return self.call(node, env, path)
+        if k in ("ok", "err") and path is not None:
+            if len(a) != 2 or node.ty not in self.program.results:
+                self.unsupported(node, "a Result without a value payload")
+            success, error = self.program.results[node.ty]
+            payload = evaluate(a[1])
+            if k == "ok":
+                return Outcome(z3.BoolVal(True), payload, self.fresh(error, node))
+            return Outcome(z3.BoolVal(False), self.fresh(success, node), payload)
+        if k == "match":
+            return self.match_result(node, env, path, old)
         if k == "negate":
             return z3.Not(self.boolean(evaluate(a[0]), a[0]))
         if k == "branch" and len(a) == 3:
             test = self.boolean(evaluate(a[0]), a[0])
             yes = evaluate(a[1], None if path is None else z3.And(path, test))
             no = evaluate(a[2], None if path is None else z3.And(path, z3.Not(test)))
-            if path is None and (isinstance(yes, dict) or isinstance(no, dict) or yes.sort() != no.sort()):
+            if path is None and (not z3.is_expr(yes) or not z3.is_expr(no) or yes.sort() != no.sort()):
                 self.reject(node, "contract_type", "expected matching scalar branch types")
             return merge(test, yes, no)
         if k in ("both", "either"):
@@ -493,8 +623,17 @@ class Check:
             self.range_check(node, value, path)
             return value
         if symbol in self.program.records:
-            return {field: self.expr(arg, env, path)
-                    for field, arg in zip(self.program.records[symbol], args, strict=True)}
+            record = self.program.layouts[symbol]
+            if record.private and self.fn.file != record.file:
+                self.reject(name, "private_constructor", "only the defining module can construct this record")
+            value = {field: self.expr(arg, env, path)
+                     for field, arg in zip(self.program.records[symbol], args, strict=True)}
+            rule = record.invariant
+            if rule:
+                self.prove(z3.Implies(path, self.predicate(rule, value)), node, "record_invariant",
+                           f"construction can violate the invariant of {record.name}",
+                           record=record.name, goal=self.program.source(record, rule), outcome=value)
+            return value
         target = self.program.functions.get(symbol)
         if target is None:
             self.unsupported(name, f"call to {symbol}")
@@ -548,7 +687,9 @@ class Check:
             return result
         if returns:
             return self.expr(node, env, path)
-        if node.kind == "branch":
+        if node.kind == "match":
+            self.match_result(node, env, path, returns=False)
+        elif node.kind == "branch":
             test = self.boolean(self.expr(node.args[0], env, path), node.args[0])
             yes, no = env.copy(), env.copy()
             self.body(node.args[1], yes, z3.And(path, test), False)

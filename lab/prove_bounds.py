@@ -143,6 +143,10 @@ def host_functions(compiler, data):
     if (sorted(name for name, _ in constructors) != sorted(sources)
             or any(len(call) != len(syntax) or call[position] != scan.var("NoFact") for _, call in constructors)):
         raise ValueError("review initial numeric markers")
+    visibility = syntax.index(("field_decl", "restricted", "Bool"))
+    flags = {"append_node": ("no",), "clone_tree": ("field", "node", "restricted")}
+    if any(call[visibility] != flags[name] for name, call in constructors):
+        raise ValueError("review record constructor visibility")
     entry = scan.var("entry")
     root = ("call", "append_node", ("call", "node_kind", entry), ("call", "source_start", entry),
             ("call", "source_end", entry), ("project", ("field", "self", "stack"), "len"))

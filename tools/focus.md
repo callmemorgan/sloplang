@@ -131,6 +131,26 @@ revision=$(./slop focus selected --file "$file" --import "$add" --json | .venv/b
 
 Focus checks all four functions, including `count_one` and `duration`. It proves the helper's contract before using it at the call. A proof request accepts `--body`, `--replace`, `--patch` or `--range` and can also check the existing program. Use `--preview` on a repair to print the proposed source only if the proof succeeds.
 
+### Prove a status filter
+
+```sh
+./slop run examples/status.slop
+./slop focus selected --file examples/contracts/validated.slop --prove
+./slop focus selected --file examples/contracts/validated.slop --prove --body 'code>=500'
+```
+
+The first command prints 500 and 599. The second proves six obligations across four functions. The last one should fail with a counterexample at 600.
+
+The [status module](../examples/contracts/status.slop) keeps construction private. Its `where` clause requires a code from 100 through 599. The helper taking a `Status` can safely use `status.code>=500`. The [public filter](../examples/contracts/validated.slop) accepts any `u32`. It checks the `Result` from `parse_status` and returns false for every invalid code.
+
+Try the same approach on the original report. This also checks the count and duration functions against their existing contracts.
+
+```sh
+./slop focus selected --file examples/contracts/report.slop --prove --import 'status.{parse_status,is_server_error}' --body 'match parse_status(status) { Ok(s) => is_server_error(s), Err(raw) => false }'
+```
+
+The [proof rules](../design/verification.md#private-record-invariants) explain what the verifier assumes about a private record. Use `--json` to see `invariants` with their files and conditions. A failed construction reports `record_invariant`. A caller that bypasses a required check can fail with `precondition`. Trying to construct `Status` outside the module is a native `private_constructor` error.
+
 ### Check a payment
 
 The [payment example](../examples/contracts/payment.slop) moves 4 between two balances, starting at 10 and 3. Its [transfer helper](../examples/contracts/accounts.slop) needs enough funds and room for the deposit.

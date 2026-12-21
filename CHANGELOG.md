@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **M8. [Validate a status at the module boundary](tools/focus.md#prove-a-status-filter).** A record with a private constructor exposes read-only fields. `std.http.parse_status` returns a validated `Status` or the original invalid code. Focus can check record invariants and both arms of a `Result` in the [proof subset](design/verification.md#what-focus-proves-today).
 - **M7. [Check callback effects at each call](tools/focus.md#inspect-callback-effects).** A pure sum can now use the same helper as a stateful collector. Focus shows which callbacks the helper might invoke and which effects each one needs.
 - **[Run commands in parallel](apps/README.md#parallel-and-xargs).** `./slop parallel` and `./slop xargs` share one native runner. Preview the arguments with `--dry-run`, keep results in input order with `-k` or use `--json` to collect each job's output and status.
 - **M6. [Hand off owned buffers](examples/README.md#hand-off-three-buffers).** `std.queue` adds a bounded FIFO queue that leaves unsent items with the sender when the queue is full or closed. With a [process pool](bootstrap/README.md#refill-a-process-pool), you can start another command as soon as a worker finishes.

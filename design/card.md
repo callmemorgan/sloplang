@@ -59,7 +59,7 @@ Writable Slop parameters require a `Unit` result, the `state` effect and an expl
 
 ### Modules and errors
 
-For local modules, put `use` before declarations. Export with `pub fn` or `pub type`. Importing a type includes its constructors. Only the entry file declares `main`. The [first line example](../examples/first_line.slop) shares these span types with the compiler. Use `--root .` to resolve project imports from the repository root. [`std.*` imports](../bootstrap/README.md#standard-library-root) use the bundled library unless you select a trusted one with `--std-root DIR`.
+For local modules, put `use` before declarations. Export with `pub fn` or `pub type`. Importing a type includes its public constructors. Only the entry file declares `main`. The [first line example](../examples/first_line.slop) shares these span types with the compiler. Use `--root .` to resolve project imports from the repository root. [`std.*` imports](../bootstrap/README.md#standard-library-root) use the bundled library unless you select a trusted one with `--std-root DIR`.
 
 ```slop
 use compiler.positions.{FileId,ByteOffset,Span}
@@ -68,6 +68,8 @@ fn main()->Unit = {
   print_num(line.end.raw-line.start.raw)
 }
 ```
+
+Use `pub type Status = private {code:u32}` to keep construction in one module. Callers can read `s.code` and replace a whole value. Fields are read-only everywhere, even inside the module. Use plain values for these fields. See [the status example](../examples/status.slop).
 
 Import `FileError` with `use std.io.{FileError}`. Use `Result[usize,FileError]` with `Ok(n)` or `Err(e)`. A postfix `?` unwraps a success value or returns the same error payload. `Result[Unit,E]` accepts `Ok()` and matches `Ok` without a binding. Proof contracts remain outside the native backend.
 

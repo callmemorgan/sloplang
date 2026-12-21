@@ -168,7 +168,7 @@ selfhost: build/compiler.slop
 ready: | build
 	@if [ "$(SLOPC)" = build/slopc ] && [ ! -x build/slopc ]; then $(MAKE) --no-print-directory bootstrap >&2; fi
 
-EXAMPLES := hello factorial overlap reply wc first_line read_sizes unhex log_offsets generics line_offsets deltas inventory accumulate
+EXAMPLES := hello factorial overlap reply wc first_line read_sizes unhex log_offsets generics line_offsets deltas inventory accumulate status
 EXAMPLE_BINS := $(addprefix build/examples/,$(EXAMPLES))
 .PHONY: build/slop-test $(EXAMPLE_BINS)
 
@@ -209,7 +209,7 @@ check-cache: ready
 	$(PYTHON) -m tools.check_cache --compiler "$(SLOPC)" --jobs 3
 
 check-proofs: ready
-	SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_focus_preview lab.test_focus_proof lab.test_proof_cache
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_focus_preview lab.test_focus_proof lab.test_proof_cache lab.test_invariants
 	$(PYTHON) -m lab.check_focus_proofs --compiler "$(SLOPC)" --check-reuse
 
 # The normal native check covers the inventory example without Python.

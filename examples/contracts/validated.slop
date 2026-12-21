@@ -1,0 +1,8 @@
+use status.{Status,parse_status,is_server_error}
+
+pub fn selected(code:u32)->Bool !{}
+  ensures out == (500 <= code < 600)
+= match parse_status(code) {
+  Ok(s) => is_server_error(s),
+  Err(raw) => false
+}

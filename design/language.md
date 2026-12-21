@@ -39,7 +39,7 @@ generics   = "[" binding {"," binding} "]"
 binding    = name [":" bound {"+" bound}]
 effects    = "!{" [label {"," label}] ["|" rowvar] "}"
 label      = name | "drop" "[" type "]"
-type_decl  = ["pub"] "type" name [generics] "=" (record | variant {"|" variant} | callback) ["where" logic]
+type_decl  = ["pub"] "type" name [generics] "=" (["private"] record | variant {"|" variant} | callback) ["where" logic]
 callback   = "fn" "(" [type {"," type}] ")" "->" type effects
 type_args  = "[" type {"," type} "]"
 call       = name [type_args] "(" [argument {"," argument}] ")"
@@ -59,7 +59,11 @@ field      = name ":" type
 
 This section and the next four describe working native Slop. Each record declaration creates a distinct type. `FileId(7)` and `ByteOffset(7)` carry the same integer and have different types. A constructor evaluates its arguments once in field order. Read a nested field with `span.start.raw`. In the native subset, you can replace a mutable copyable record as a whole or pass a field as a writable argument. Owned vector fields have mutating methods. Direct field assignment stays private to the compiler host.
 
-[Local modules](../bootstrap/README.md#local-modules) resolve project paths from the project root and `std.*` paths from the selected standard library. A file cannot belong to both in one compilation. Within either root, two paths to the same file share its types, while separate declarations with identical names and fields remain distinct. Only explicit public names can be imported. Importing a type brings its constructors into scope. Private helpers remain local, public signatures must use public types, and imports do not create reexports. A name conflict or cycle is a compile error.
+[Local modules](../bootstrap/README.md#local-modules) resolve project paths from the project root and `std.*` paths from the selected standard library. A file cannot belong to both in one compilation. Within either root, two paths to the same file share its types, while separate declarations with identical names and fields remain distinct. Only explicit public names can be imported. Importing a type brings its public constructors into scope. Private helpers remain local, public signatures must use public types, and imports do not create reexports. A name conflict or cycle is a compile error.
+
+Write `pub type Status = private {code:u32}` to let clients read a field while keeping construction inside the defining module. `private` has this meaning only between `=` and `{`. An ordinary or generic record with a private constructor must have plain fields, with no owners or resource handles at any depth. Even the defining module must replace the whole value to update it. A writable argument cannot reach through a read-only field.
+
+The [optional verifier](verification.md#private-record-invariants) can also check a `where` clause on a nongeneric private record. A private constructor alone makes no promise about which inputs the module accepts.
 
 Today a field can hold an integer, `Bool`, `f64`, `Bytes`, an ordinary tagged union or another record. A record with a `ByteVec`, a `Vec[T]` or another owning record becomes an owner itself. Only copyable records can be ordinary union payloads. Built-in `Result` allows an owner on success. Forward declarations work. Recursive layouts and structural subtyping remain open.
 

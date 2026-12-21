@@ -145,13 +145,19 @@ def check_kinds(program, functions, records):
         raise ValueError("review NodeKind equality")
 
     kind, start, end, count = map(var, ("kind", "start", "end", "count"))
-    match functions["store_node"][-1]:
-        case ("block", ("bind", "kind", ("call", "parse_kind", ("variable", "name"))),
-              ("branch", test, ("call", "syntax_issue", _, _, _, _), append)) if (
-                test == kind_is(kind, "invalid") and append == ("call", "append_node", kind, start, end, count)):
-            pass
-        case _:
-            raise ValueError("review syntax event decoding")
+    # A private_record event has the same child layout as a record. Only
+    # that spelling may bypass the decoder, and it marks the new node.
+    table = ("field", "self", "nodes")
+    last = ("slot_index", table, ("sub", ("project", table, "len"), ("number", "1")))
+    restricted = var("restricted")
+    if functions["store_node"][-1] != (
+            "block", ("bind", "restricted", ("compare", var("name"), "==", string("private_record"))),
+            ("bind", "kind", ("branch", restricted, var("KRecord"), ("call", "parse_kind", var("name")))),
+            ("branch", kind_is(kind, "invalid"),
+             ("call", "syntax_issue", string("syntax"), start, end, string("unknown syntax node kind")),
+             ("call", "append_node", kind, start, end, count)),
+            ("branch", restricted, ("block", ("store", ("project", last, "restricted"), ("yes",))))):
+        raise ValueError("review syntax event decoding")
     match functions["append_node"][-1]:
         case ("block", _, ("branch", test, _, _)) if test == kind_is(kind, "public"):
             pass

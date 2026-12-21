@@ -37,6 +37,11 @@ fn check_place(mut self:Compiler,id:usize,want:Type,callee:Bytes,position:usize)
  for i in 1..arity(id) {
   let d=type_id(t)
   need(d!=0 && is_kind(d,KRecord),child(id,i),"expected a writable record field")
+  // Replacing a whole value is fine. A writable field could bypass the
+  // constructor, including through a nested record or another function.
+  if private_constructor(d) {
+   report(source_span(NodeId(child(id,i))),"private_field","fields of this record are read-only","","",spelling(d,0),0)
+  }
   let field=spelling(id,i)
   t=TUnknown
   for j in 1..arity(d) {

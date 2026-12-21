@@ -1,19 +1,30 @@
+// A proof-only invariant is a clause after the last field. It supplies
+// neither a constructor argument nor a field that code can project.
+fn record_end(in self:Compiler,d:usize)->usize = {
+ let size=arity(d)
+ if proof_mode() && private_constructor(d) && is_kind(child(d,size-1),KWhere) then size-1 else size
+}
+
 // A record type and its positional constructor share a name. Reuse the
 // ordinary call checker, including argument order and literal constraints.
 fn record_header(mut self:Compiler,d:usize)->Unit = {
  let record=child_type(d,0)
  need(nominal_name(record),d,"reserved type name")
  need(type_id(record)==d,d,"duplicate type")
- need(arity(d)>1,d,"record needs a field")
+ let end=record_end(d)
+ need(end>1,d,"record needs a field")
+ let restricted=private_constructor(d)
+ need(!restricted || !compiler_mode(),d,"private constructors require an ordinary program")
  let state=state_type(record)
  if !state { register(child(d,0),record,false) }
- for i in 1..arity(d) {
+ for i in 1..end {
   let f=child(d,i)
   need(is_kind(f,KFieldDecl) && arity(f)==2,f,"expected a plain record field")
   for j in 1..i {
    need(spelling(child(d,j),0)!=spelling(f,0),f,"duplicate field")
   }
   let t=child_type(f,1)
+  need(!restricted || (!owner(t) && !resource(t)),f,"a private constructor requires plain fields")
   if wasm_mode() && host_type(t) { unavailable(child(f,1)) }
   let dep=type_id(t)
   need(scalar(t) || resource(t) || (state && vector(t)) || (!compiler_mode() && owner(t)) ||
@@ -51,7 +62,7 @@ fn check_field(mut self:Compiler,id:usize,nested:Bool)->Unit = {
  else {
   let d=type_id(if context_type(t) then TNamed("CompilerState") else t)
   need(d!=0 && is_kind(d,KRecord),field,"expected a record")
-  for i in 1..arity(d) {
+  for i in 1..record_end(d) {
    let f=child(d,i)
    if spelling(f,0)==text(field) { annotate(id,child_type(f,1)) }
   }
@@ -146,6 +157,7 @@ fn measure_layout(mut self:Compiler,d:usize)->Unit = {
  // Before layout this slot names the first Vec element use. Afterwards
  // 0 means plain data, 1 a non-shareable layout, 2 shared handles only.
  let usage=number_of(child(d,0))
+ if private_constructor(d) { need(!handles,d,"a private constructor requires plain fields") }
  if usage!=0 { need(!handles,usage,"a vector element cannot contain a resource handle") }
  if record && owns_fields(d) then need(!handles,d,"an owning record cannot contain a resource handle")
  else note_number(child(d,0),if !shared then 1 else if handles then 2 else 0)

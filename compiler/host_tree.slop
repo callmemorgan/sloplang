@@ -2,9 +2,13 @@
 // the stack with one node ID. The tree stores indices, never live pointers
 // into a growing table.
 fn store_node(mut self:Compiler,name:Bytes,start end count:usize)->Unit = {
- let kind=parse_kind(name)
+ // Constructor visibility is a property of a record. Its fields, type
+ // identity, layout and equality follow the usual record rules.
+ let restricted=name=="private_record"
+ let kind=if restricted then KRecord else parse_kind(name)
  if kind==KInvalid then syntax_issue("syntax",start,end,"unknown syntax node kind")
  else append_node(kind,start,end,count)
+ if restricted { self.nodes[self.nodes.len-1].restricted=true }
 }
 
 fn append_node(mut self:Compiler,kind:NodeKind,start end count:usize)->Unit = {
@@ -26,7 +30,7 @@ fn append_node(mut self:Compiler,kind:NodeKind,start end count:usize)->Unit = {
   while self.stack.len>base decreases self.stack.len { let removed=self.stack.pop() }
   let index=self.nodes.len
   let span=Span(self.current_file,ByteOffset(start),ByteOffset(end))
-  self.nodes.push(SyntaxNode(kind,span,ChildOffset(first),count,height,span.start,false,NoFact,0,
+  self.nodes.push(SyntaxNode(kind,span,ChildOffset(first),count,height,span.start,false,false,NoFact,0,
    NoLink,"",0,NodeId(0)))
   self.stack.push(NodeId(index))
  }
@@ -98,6 +102,11 @@ fn outer_start(in self:Compiler,n:usize)->usize = {
 }
 
 fn is_public(in self:Compiler,n:usize)->Bool = outer_start(n)!=source_start(n)
+
+fn private_constructor(in self:Compiler,n:usize)->Bool = {
+ check_node(n)
+ self.nodes[n].restricted
+}
 
 fn source_start(in self:Compiler,n:usize)->usize = {
  check_node(n)

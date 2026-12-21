@@ -189,6 +189,8 @@ def main(compiler, project, name, *args):
         else:
             lines = ["  ·  ".join([f"proved {name}", count(result["obligations"], "obligation"),
                                    count(len(result["functions"]), "function"), count(result["calls"], "call")])]
+            for rule in result.get("invariants", []):
+                lines.append(f'{rule["record"]}  ·  {rule["goal"]}')
             for row in result["functions"]:
                 if row.get("warning"):
                     lines.append(f'Warning — {row["name"]} allows every well-typed outcome. Only safety was proved.')

@@ -187,7 +187,9 @@ build/outline < examples/reply.slop
 
 The project root defaults to the entry file's directory. Project imports map to `.slop` files under that root. Imports starting with `std.` use a separate [standard library root](#standard-library-root). Each resolved path must be a regular file inside the selected root. The [loader](../compiler/host_load.slop) reads each resolved path once, rejects cycles and preserves the original bytes of every source. Only the entry file may declare `main`.
 
-Place `use` statements before declarations. Export names with `pub fn` and `pub type`. Importing a type includes its constructors. The [resolver](../compiler/modules.slop) rejects conflicting names and private types in public signatures. There are no wildcards, aliases or implicit reexports. Stdin compilation never follows imports. The compiler itself still builds from one combined source in `--compiler` mode.
+Place `use` statements before declarations. Export names with `pub fn` and `pub type`. Importing a type includes its public constructors. The [resolver](../compiler/modules.slop) rejects conflicting names and private types in public signatures. There are no wildcards, aliases or implicit reexports. Stdin compilation never follows imports. The compiler itself still builds from one combined source in `--compiler` mode.
+
+For [records with a private constructor](../design/language.md#records-and-local-modules), the resolver checks calls against the module that defines the record. This includes calls in generic bodies. The writable place checker rejects loans into these records. You can still replace the whole record with another valid value. `--symbols --json` marks the declaration with `private_constructor: true`, and `--tree` reports a `private_record` event.
 
 Use `--file PATH --overlay-stdin` to check a replacement for an existing entry file while reading its dependencies from disk. This leaves the files untouched. File diagnostics report the source path, a zero-based half-open byte range within that file, and one-based line and byte column. Add `--json` for structured output.
 

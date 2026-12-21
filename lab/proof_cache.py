@@ -97,9 +97,13 @@ def profile(compiler, program, solver):
         with open(path, "rb") as stream:
             implementation.append(hashlib.file_digest(stream, "blake2s").hexdigest())
     data = program.data
-    layouts = [(name, list(fields.items())) for name, fields in program.records.items()]
+    # A changed invariant can affect every consumer, even through a nested
+    # field or a callee with an unchanged signature and postcondition.
+    layouts = [(name, record.file, record.private, term(record.node))
+               for name, record in program.layouts.items()]
     return fingerprint(implementation, sys.version, solver_build(), solver, data["proof_ir"],
-                       data["usize_bits"], data["import_graph"], program.paths, layouts)
+                       data["usize_bits"], data["import_graph"], program.paths, layouts,
+                       program.results)
 
 
 def private(meta):

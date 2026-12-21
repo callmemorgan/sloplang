@@ -1,0 +1,20 @@
+use std.http.{Status,parse_status,is_server_error}
+
+pub fn selected(code:u32)->Bool !{}
+= match parse_status(code) {
+  Ok(s) => is_server_error(s),
+  Err(raw) => false
+}
+
+fn show(code:u32)->Unit !{io} = {
+  if selected(code) { print_num(code) }
+}
+
+fn main()->Unit !{io} = {
+  show(99)
+  show(100)
+  show(499)
+  show(500)
+  show(599)
+  show(600)
+}

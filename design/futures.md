@@ -108,9 +108,9 @@ The model reads less and a person gets a small diff to review, yet a missing cal
 
 ### 3. Verified components
 
-Use [OCaml-style private construction](https://ocaml.org/manual/5.3/privatetypes.html) for a validated status type. Callers could read its fields, and the module would expose a checked function for creating values. Today Slop [imports constructors with the type](language.md#records-and-local-modules). Look to [Dafny](https://dafny.org/dafny/OnlineTutorial/guide) and [Verus](https://verus-lang.github.io/verus/guide/) for proving that a caller meets a function’s requirements.
+[M8](roadmap.md#m8-validate-a-status-at-the-module-boundary) uses [OCaml-style private construction](https://ocaml.org/manual/5.3/privatetypes.html) for a validated status type. Callers can read its fields and use [a checked function](../std/http.slop) to create values. Look to [Dafny](https://dafny.org/dafny/OnlineTutorial/guide) and [Verus](https://verus-lang.github.io/verus/guide/) for proving that a caller meets a function’s requirements.
 
-Under that design, the four-token predicate becomes correct **inside** a function accepting only validated statuses from 100 through 599. The public entry still has to handle 600. Count the cost of that validation and proof when judging the shorter expression.
+With that range guarantee, the four-token predicate is correct **inside** a function accepting only validated statuses from 100 through 599. The public entry still has to handle 600. Count the cost of that validation and proof when judging the shorter expression.
 
 Contracts spend tokens up front, yet they can replace whole function bodies when a model reasons about a call and give people a stable target to review. Even then, proving a predicate leaves ownership, resource limits and foreign code as separate obligations. Pure functions fit well, while closures, shared state and higher-order effects demand heavier proof machinery. Keep proof work outside ordinary execution.
 
