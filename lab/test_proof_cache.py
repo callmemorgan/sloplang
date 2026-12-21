@@ -174,6 +174,36 @@ class ProofCacheTests(unittest.TestCase):
         self.assertEqual(self.paired()["reused"], 0)
         self.assertEqual(self.paired()["cache"], "hit")
 
+    def test_slice_replay_and_bounds_on_cached_and_edited_helpers(self):
+        from lab.test_slice_contracts import FIRST, LAST, LOOKUP
+
+        self.name = "first"
+        self.entry.write_text(FIRST.read_text())
+        helper = self.root / LOOKUP.name
+        source = LOOKUP.read_text()
+        helper.write_text(source)
+        self.assertEqual(self.paired()["checked"], 2)
+        self.assertEqual(self.paired()["reused"], 2)
+        saved = self.artifact().read_bytes()
+        revision = self.export()["revision"]
+        bad = self.paired("--body", LAST, code="postcondition")
+        self.assertEqual(bad["replay"]["status"], "reproduced")
+        self.paired("--body", "Ok(xs[0])", code="out_of_bounds")
+        helper.write_text(source.replace("i < xs.len then", "i <= xs.len then"))
+        self.paired("--against", revision, code="stale_context")
+        self.assertEqual(self.paired(code="out_of_bounds")["function"], "get")
+        helper.write_text(source.replace("i < xs.len && ", ""))
+        self.assertEqual(self.paired(code="contract_bounds")["function"], "get")
+        helper.write_text(source.replace(" && n == xs[i]", ""))
+        self.assertEqual(self.paired(code="postcondition")["replay"]["status"], "not_reproduced")
+        self.assertEqual(self.artifact().read_bytes(), saved)
+        helper.write_text(source.replace("i < xs.len then", "xs.len > i then"))
+        self.assertEqual(self.paired()["reused"], 1)
+        self.assertEqual(self.paired()["cache"], "hit")
+        self.entry.write_text(FIRST.read_text().replace("u32", "u64"))
+        helper.write_text(source.replace("u32", "u64"))
+        self.assertEqual(self.paired()["reused"], 0)
+
     def test_checked_arithmetic_replay_and_cache_rejection_after_an_edit(self):
         self.name = "pair_cost"
         self.entry.write_text((EXAMPLES / "charge.slop").read_text())

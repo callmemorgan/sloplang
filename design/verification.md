@@ -14,20 +14,33 @@ Run `./slop focus example --file examples/contracts/payment.slop --prove`. The p
 | Area | Supported in this experiment |
 | --- | --- |
 | Values | `Bool`, `u8`, `u16`, `u32`, `u64`, native `usize`, plain records, the [singleton `Overflow` marker](../std/arithmetic.slop), `Result[T,E]` with supported value payloads and `Unit` returns |
+| Slices | Read-only `in xs:[T]` for concrete `u16`, `u32`, `u64` and `usize` elements. Lengths, indexing, subranges and calls that borrow them. |
 | Code | Local bindings, assignment, blocks, conditionals, short-circuit tests, nonrecursive named calls, disjoint `mut` arguments, unsigned conversions, record constructors, `Ok`, `Err`, propagation with `?` and exhaustive `Result` matches |
 | Arithmetic | Ordinary arithmetic must fit its inferred type. Unsigned addition, subtraction and multiplication also support explicit overflow policies. Multiplication, division and remainder need a literal right operand. Divisors must be positive. |
 | Contracts | Mathematical integers, comparisons and chains, Boolean operators, implication, conditions, unsigned type limits, `old(place)`, `out`, `match` on a `Result` and `where` on a record with a private constructor. Only parameters are in scope at function entry. Locals never enter the contract. |
-| Limits | Only the `state` effect is allowed. No loops, explicit `return`, `Unit` payloads, user-defined generics, heap collections, callbacks, external code or calls inside specifications. Unsupported constructs fail even in dead branches. |
+| Limits | Only the `state` effect is allowed. No loops, explicit `return`, `Unit` payloads, user-defined generics, owning collections, callbacks, external code or calls inside specifications. Unsupported constructs fail even in dead branches. |
 
 The selected function needs a postcondition. A function without one proves only safety within this profile. The verifier also checks whether arbitrary well-typed results and writes already satisfy all the postconditions under the entry conditions. If so, the report marks the function `safety_only` with a `vacuous_postcondition` warning. This check cannot tell whether a stronger specification matches what you meant.
 
-Z3 uses quantifier-free linear integer arithmetic, seed 0 and a resource limit of 100,000 per query. A function can introduce at most 4,096 fresh scalar values. Feasibility and vacuity checks are separate from the obligation count. A solver limit or unknown result leaves the proof open and the command fails.
+Z3 uses quantifier-free linear integer arithmetic (`QF_LIA`). A program with borrowed slices adds arrays (`QF_AUFLIA`). Both use seed 0 and a resource limit of 100,000 per query. A function can introduce at most 4,096 fresh scalar values. Feasibility and vacuity checks are separate from the obligation count. A solver limit or unknown result leaves the proof open and the command fails.
 
 If a failure depends on a symbolic call result, Focus [replays that input](../tools/focus.md#when-a-helper-promises-too-little) using the previously proved equations. Each call gets a fresh model for its arguments, return value and writable slots. Replay stops at a depth of 64 nested calls or a budget of 4,096 call sites and scalar bindings. Incomplete replay reports `unknown`. The proof failure stays final either way, and neither replay nor the solver ever runs native code from the edited program.
 
 The proof trusts the native parser, name resolver, type, effect and loan checks, tree export, the Python translation and Z3. It leaves C lowering, runtime storage, resource exhaustion and general memory safety outside the guarantee. A revision detects stale edits. It does not authenticate a compiler or a proof.
 
 Run `make check-proofs` with the [development dependencies](../GUIDE.md#development-setup). One [test](../lab/test_focus_proof.py) checks a transfer over two bytes and compares the same bodies compiled without the clauses against an independent calculation for all 65,536 input pairs. A [second check](../lab/check_focus_proofs.py) varies one byte rotation, compares 10,000 functions against exhaustive input tables and checks each reported witness. It starts from proved implementations of the same contracts and checks that only the 500 unchanged bodies get cache hits. These exercises cover specific programs and leave the verifier itself unproved.
+
+## Read-only slice contracts
+
+[Try the first-element query](../tools/focus.md#prove-a-slice-read). A parameter such as `in xs:[u32]` represents an immutable sequence of unsigned values. Its length can be zero. The verifier assumes valid Slop storage and a signed pointer limit of the native word width, as in the [vector runtime](../bootstrap/collections.h). The length cannot exceed that limit divided by the element size.
+
+Each input has an independent array. Subranges of the same input share its cells. The verifier checks `0 <= lo <= hi <= xs.len` before forming `xs[lo..hi]` and `0 <= i < xs.len` before reading `xs[i]`. It tracks offsets through nested ranges and calls. An observed cell must fit its element type. This models every possible sequence without enumerating it.
+
+A contract must be defined on every allowed input and every well-typed result, even a result the implementation never returns. For example, the `Ok(n)` arm in [the contract](../examples/contracts/first.slop) checks `xs.len > 0` before reading `xs[0]`. Earlier requirements, branch conditions and short-circuit logic can guard a read. An unsafe contract reports `contract_bounds`. A possible runtime bounds failure reports `out_of_bounds`.
+
+After a failure, the verifier tries shorter slices and smaller values. These optional queries cannot change the proof result. The failing example keeps every cell the proof read and fills the remaining positions with zero. A replayed helper sees those same values. The [tests](../lab/test_slice_contracts.py) compare 72 edits with every binary slice of length zero through four and every index from zero through four. They also check 32-bit and 64-bit length limits and run two versions of the query as native programs.
+
+This proof covers the concrete `Result` version. The [generic `Option` version](../examples/pipeline.slop), `[u8]` byte strings, mutation of backing storage and allocation are outside this profile.
 
 ## Explicit arithmetic and propagation
 

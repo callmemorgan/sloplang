@@ -460,6 +460,14 @@ Use `make prove-report` for a [worked cleanup proof](design/verification.md#repo
 
 [The multiplication](examples/contracts/charge.slop) returns a result. If it fails, `?` skips the call to [the addition helper](examples/contracts/checked.slop). Focus verifies that the program returns the exact charge when it fits in `u32` and reports overflow otherwise. [Change one operator](tools/focus.md#prove-an-overflow-policy) to see a counterexample.
 
+### Prove a read from a slice
+
+```sh
+./slop focus first --file examples/contracts/first.slop --prove
+```
+
+[The query](examples/contracts/first.slop) returns the first `u32` or the failed index on empty input. Try [two edits](tools/focus.md#prove-a-slice-read) to see a bounds failure and an in-bounds read that returns the wrong value.
+
 ### The scalar lab
 
 Ordinary builds reject proof contracts. Both [Focus proofs](tools/focus.md#prove-an-edit) and the original [scalar lab](design/lab.md) can check [the midpoint example](examples/mid.slop).

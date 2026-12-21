@@ -68,8 +68,8 @@ This proposed order covers the verifier. See the [project roadmap](roadmap.md) f
 
 The separate [compiler loop proof](building-slop.md#prove-a-real-compiler-loop) checks `end_of`. [Focus](verification.md#what-focus-proves-today) checks calls, disjoint writes and arithmetic for a restricted set of functions. Its optional [proof cache](../tools/focus.md#reuse-proofs-after-an-edit) can reuse a caller's proof when a helper's contract stays the same and its new body passes.
 
-Focus now supports [value payloads and matches on `Result`](verification.md#private-record-invariants). A [separate report proof](verification.md#report-storage-and-cleanup) covers three specific vector loops, including cleanup on overflow.
+Focus now supports [value payloads and matches on `Result`](verification.md#private-record-invariants) and [queries on read-only slices](verification.md#read-only-slice-contracts). A [separate report proof](verification.md#report-storage-and-cleanup) covers three specific vector loops, including cleanup on overflow.
 
-1. Extend proofs to user-defined sum types, general matches, slices and monomorphized closures. Prove the proposed [`first`](language.md#reading-a-definition) and lower [`sum_even`](card.md#proposed-syntax) to one short-circuiting loop with zero allocation.
+1. Extend proofs to user-defined sum types, general matches, more slice element types and monomorphized closures. Generalize the [concrete proof](../examples/contracts/first.slop) to the proposed [`first`](language.md#reading-a-definition) and lower [`sum_even`](card.md#proposed-syntax) to one short-circuiting loop with zero allocation.
 2. Model owned aggregates, cleanup and individual execution steps. Exercise early returns and aliasing before extending verification to concurrency or raw foreign storage.
 3. Run the comparative evaluations before stabilizing surface syntax or adding more abstractions.

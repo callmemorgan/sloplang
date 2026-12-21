@@ -131,6 +131,18 @@ def verify(compiler, project, name, base, edit, cache=None):
     return result, data["modules"][0]["source"]
 
 
+def show_argument(value):
+    # Keep the machine-readable witness sparse even if the length is huge.
+    # In the terminal, a handful of actual elements is easier to replay.
+    if (isinstance(value, dict) and value.keys() == {"len", "default", "items"}
+            and isinstance(value["items"], list) and value["len"] <= 8):
+        elements = [value["default"]] * value["len"]
+        for i, item in value["items"]:
+            elements[i] = item
+        return json.dumps(elements)
+    return json.dumps(value)
+
+
 def explain(info):
     pos = f'{info["file"]}:{info["line"]}:{info["column"]} ' if info.get("file") else ""
     head = f'{info["function"]} — ' if "function" in info else ""
@@ -140,7 +152,7 @@ def explain(info):
     for key in ("inputs", "arguments"):
         if info.get(key):
             owner = info["function"] if key == "inputs" else info["callee"]
-            lines.append(owner + "(" + ", ".join(f"{k}={json.dumps(v)}" for k, v in info[key].items()) + ")")
+            lines.append(owner + "(" + ", ".join(f"{k}={show_argument(v)}" for k, v in info[key].items()) + ")")
     if info.get("outcome"):
         lines.append("  → " + ", ".join(f"{k}={json.dumps(v)}" for k, v in info["outcome"].items()))
     if info.get("witness") == "contract":

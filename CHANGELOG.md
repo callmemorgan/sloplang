@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **M19. [Prove a slice read](tools/focus.md#prove-a-slice-read).** Focus checks bounds in code and contracts for borrowed `u16`, `u32`, `u64` and `usize` slices. It can show a small input where two in-bounds reads disagree.
 - **M18. [Require a copyable type](design/card.md#generics).** Add `T:Copy` to a type or function. The compiler checks the concrete type, including private fields and every variant. The [vector](std/vec.slop) and [stream](std/stream.slop) helpers now require copyable elements.
 - **M17. [Borrow a typed slice](examples/README.md#borrow-a-window).** Pass `xs[lo..hi]` to a read-only parameter such as `in xs:[u32]`. The original [pipeline](examples/pipeline.slop) now runs. Focus shows the source and both bounds of a slice.
 - **M16. [Prove what happens on overflow](tools/focus.md#prove-an-overflow-policy).** Focus can check contracts for fallible, wrapping and saturating unsigned operations. It follows `?` through the first error. Multiplication still requires a literal right operand.

@@ -1,0 +1,6 @@
+pub fn get(in xs:[u32],i:usize)->Result[u32,usize] !{}
+  ensures match out {
+    Ok(n) => i < xs.len && n == xs[i],
+    Err(e) => i >= xs.len && e == i
+  }
+= if i < xs.len then Ok(xs[i]) else Err(i)

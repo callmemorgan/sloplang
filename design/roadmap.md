@@ -47,6 +47,8 @@ flowchart LR
     S --> T["M18 · Copy constraints"]
     S --> I["M19 · Prove the first element"]
     V --> I
+    B --> G["M20 · Measure a complete repair"]
+    I --> G
 ```
 
 | Milestone | Status | Decision test |
@@ -57,7 +59,8 @@ flowchart LR
 | M16 · Arithmetic contracts | [Delivered](#m16-prove-what-happens-on-overflow) | Prove when an unsigned sum succeeds. Find a concrete counterexample when a contract rules out a possible overflow. Replay the proof after a code change. |
 | M17 · Typed input slices | [Delivered](#m17-borrow-a-typed-slice) | Run the sum over a borrowed range of a vector. Keep the owner live, reject conflicting access and make bounds failures predictable. |
 | M18 · Copy constraints | [Delivered](#m18-check-copy-at-specialization) | Let a generic helper state that its argument type can be copied. Reject an owner or a hidden handle before entering the helper. |
-| M19 · Prove the first element | Next | Specify the empty and nonempty cases of a read-only query. Reject an invalid read and show an input that distinguishes first from last. |
+| M19 · Prove the first element | [Delivered](#m19-prove-the-first-element) | Specify the empty and nonempty cases of a read-only query. Reject an invalid read and show an input that distinguishes first from last. |
+| M20 · Measure a complete repair | Next | Fix a filter across imports under a fixed contract. Count queries, diagnostics, metadata and retries. Reproduce a failing edit and a clean repair. |
 
 ## How we judge progress
 
@@ -100,6 +103,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M16 | [Prove what happens on overflow](#m16-prove-what-happens-on-overflow) |
 | M17 | [Borrow a typed slice](#m17-borrow-a-typed-slice) |
 | M18 | [Check Copy at specialization](#m18-check-copy-at-specialization) |
+| M19 | [Prove the first element](#m19-prove-the-first-element) |
+
+### M19. Prove the first element
+
+Focus proves the [first-element query](../examples/contracts/first.slop) for every valid read-only `u32` slice. It checks the empty case, the helper and the return value. [Two edits](../tools/focus.md#prove-a-slice-read) show why a bounds check alone is insufficient. Even an in-bounds read can return the wrong element.
+
+The [slice proof](verification.md#read-only-slice-contracts) uses a concrete `Result` type. The [generic `Option` contract](language.md#reading-a-definition) remains open.
 
 ### M18. Check Copy at specialization
 

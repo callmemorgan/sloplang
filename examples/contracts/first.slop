@@ -1,0 +1,8 @@
+use lookup.{get}
+
+pub fn first(in xs:[u32])->Result[u32,usize] !{}
+  ensures match out {
+    Ok(n) => xs.len > 0 && n == xs[0],
+    Err(e) => xs.len == 0 && e == 0
+  }
+= get(xs,0)

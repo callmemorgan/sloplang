@@ -163,6 +163,20 @@ Try the same approach on the original report. This also checks the count and dur
 
 The [proof rules](../design/verification.md#private-record-invariants) explain what the verifier assumes about a private record. Use `--json` to see `invariants` with their files and conditions. A failed construction reports `record_invariant`. A caller that bypasses a required check can fail with `precondition`. Trying to construct `Status` outside the module is a native `private_constructor` error.
 
+### Prove a slice read
+
+The [first-element query](../examples/contracts/first.slop) calls [`get`](../examples/contracts/lookup.slop) with index zero. It must return `Ok(xs[0])` for any nonempty input and `Err(0)` for an empty one.
+
+```sh
+./slop focus first --file examples/contracts/first.slop --prove
+./slop focus first --file examples/contracts/first.slop --prove --body 'Ok(xs[0])'
+./slop focus first --file examples/contracts/first.slop --prove --body 'if xs.len == 0 then Err(0) else get(xs,xs.len-1)'
+```
+
+The first command proves five obligations across two functions. The second fails on `[]` because there is no element at index zero. The third stays in bounds and returns the last element. On `[0, 1]` it returns 1, and the contract requires 0. Focus [replays the helper](#when-a-helper-promises-too-little) to check that the same input fails with its actual body.
+
+The solver may choose a different example. With `--json`, the input `[0, 1]` appears as `{"len":2,"default":0,"items":[[1,1]]}`. Each pair gives an index and its value. All other positions hold the default. This [sparse format](../design/verification.md#read-only-slice-contracts) also works for very long inputs.
+
 ### Prove an overflow policy
 
 [The charge example](../examples/contracts/charge.slop) doubles a price and adds a fee. The contract uses mathematical integers. An `Ok` must carry the exact total. An `Err` is allowed only when the total exceeds `u32.max`.

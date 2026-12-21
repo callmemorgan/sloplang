@@ -14,6 +14,7 @@ import z3
 
 OPTIONS = {"rlimit": 100_000, "random_seed": 0}
 LOGIC = "QF_LIA"
+SLICE_ELEMENTS = {"u16", "u32", "u64", "usize"}
 COMPARE = {"<": operator.lt, ">": operator.gt, "<=": operator.le, ">=": operator.ge,
            "==": operator.eq, "!=": operator.ne}
 ARITHMETIC = {"+": operator.add, "-": operator.sub, "*": operator.mul,
@@ -147,6 +148,8 @@ class Program:
             else:
                 raise ValueError("unsupported declaration in proof input")
         self.target = self.functions[data["target"]]
+        slices = any(mode == "borrowed" for f in self.functions.values() for _, _, mode in f.params)
+        self.logic = "QF_AUFLIA" if slices else LOGIC
         if self.target.file != 0 or self.target.name != data["name"]:
             raise ValueError("invalid target in proof input")
 
@@ -203,7 +206,7 @@ class Program:
                  for symbol, fn in self.functions.items()}
         reports = []
         self.bodies.clear()
-        solver = {"z3": z3.get_version_string(), "logic": LOGIC, **OPTIONS}
+        solver = {"z3": z3.get_version_string(), "logic": self.logic, **OPTIONS}
         try:
             order = tuple(TopologicalSorter(graph).static_order())
         except CycleError as exc:
@@ -233,6 +236,43 @@ class Marker:
 
 
 @dataclass(frozen=True, slots=True)
+class Slice:
+    """Immutable view. All subranges share the array and its observed indices."""
+
+    element: str
+    data: z3.ArrayRef
+    start: z3.ArithRef
+    length: z3.ArithRef
+    reads: list
+
+    def concrete(self, model):
+        # No expression can inspect a complete array. Preserve every index
+        # observed by the failing query and use zero elsewhere. In particular,
+        # unseen reads in a replayed callee must see the published default.
+        size = values(model, self.length)
+        cells = z3.K(z3.IntSort(), z3.IntVal(0))
+        for i in sorted({values(model, pos) for pos in self.reads}):
+            if 0 <= i < size:
+                n = values(model, self.data[i])
+                if n:
+                    cells = z3.Store(cells, i, n)
+        return cells
+
+    def describe(self, model):
+        start, size = values(model, self.start), values(model, self.length)
+        data = model.eval(self.data)
+        items = []
+        while z3.is_store(data):
+            data, key, value = data.children()
+            i = key.as_long() - start
+            if 0 <= i < size:
+                items.append([i, value.as_long()])
+        if not z3.is_const_array(data) or data.arg(0).as_long() != 0:
+            raise ValueError("expected a materialized slice witness")
+        return {"len": size, "default": 0, "items": sorted(items)}
+
+
+@dataclass(frozen=True, slots=True)
 class Outcome:
     # The two payloads are logical slots. Only the active one can be bound
     # by a match, shown in a witness or read while replaying a call.
@@ -242,6 +282,8 @@ class Outcome:
 
 
 def values(model, value):
+    if isinstance(value, Slice):
+        return value.describe(model)
     if isinstance(value, Marker):
         return "Overflow"
     if isinstance(value, Outcome):
@@ -266,6 +308,11 @@ def update(scope, path, value):
 
 
 def merge(test, yes, no):
+    if isinstance(yes, Slice):
+        # A view binding cannot be reassigned by either branch.
+        if yes is not no:
+            raise ValueError("a slice cannot change across branches")
+        return yes
     if isinstance(yes, Marker):
         if yes != no:
             raise ValueError("incompatible markers")
@@ -315,7 +362,12 @@ class Replay:
     def bind(self, dest, formals, src, actuals):
         for name, formal in formals.items():
             actual = actuals[name]
-            if isinstance(formal, Marker):
+            if isinstance(formal, Slice):
+                self.spend()
+                dest.update_value(formal.data, src.eval(actual.data))
+                self.bind(dest, {"start": formal.start, "len": formal.length}, src,
+                          {"start": actual.start, "len": actual.length})
+            elif isinstance(formal, Marker):
                 if actual != formal:
                     raise ValueError("different replay markers")
             elif isinstance(formal, Outcome):
@@ -386,7 +438,11 @@ class Check:
     def __init__(self, program, fn):
         self.program = program
         self.fn = fn
-        self.solver = z3.SolverFor(LOGIC)
+        # A cache hit skips earlier declarations. Keep their allocation
+        # order out of array solving so cold and warm witnesses agree.
+        # Only the solver needs this context. Replay shares the outer one.
+        self.context = z3.Context() if program.logic != LOGIC else None
+        self.solver = z3.SolverFor(program.logic, ctx=self.context)
         self.solver.set(**OPTIONS)
         self.serial = 0
         self.obligations = 0
@@ -401,6 +457,18 @@ class Check:
     def unsupported(self, node, feature):
         self.reject(node, "unsupported_proof", f"cannot prove {feature} in this profile")
 
+    def borrowed(self, ty, site):
+        # Literal [u8] uses the Bytes ABI. Keep that profile separate.
+        if ty not in SLICE_ELEMENTS:
+            self.unsupported(site, f"borrowed [{ty}]")
+        length = self.fresh("usize", site)
+        start = z3.Int(f"start{self.serial}")
+        data = z3.Array(f"slice{self.serial}", z3.IntSort(), z3.IntSort())
+        width = self.program.limits[ty].bit_length() // 8
+        # slop_grow_array limits the backing allocation to PTRDIFF_MAX.
+        self.add(start == 0, length <= self.program.limits["usize"] // 2 // width)
+        return Slice(ty, data, start, length, [])
+
     def fresh(self, ty, site):
         if ty in self.program.results:
             success, error = self.program.results[ty]
@@ -412,7 +480,7 @@ class Check:
             # in every body must establish this property under its path guard.
             rule = self.program.layouts[ty].invariant
             if rule:
-                self.solver.add(self.predicate(rule, value))
+                self.add(self.predicate(rule, value))
             return value
         self.serial += 1
         if self.serial > 4096:
@@ -425,21 +493,64 @@ class Check:
         if ty not in self.program.limits:
             self.unsupported(site, f"type {ty}")
         x = z3.Int(name)
-        self.solver.add(0 <= x, x <= self.program.limits[ty])
+        self.add(0 <= x, x <= self.program.limits[ty])
         return x
 
-    def model(self, test, site):
-        result = self.solver.check(test)
-        if result != z3.sat and result != z3.unsat:
+    def terms(self, facts):
+        return facts if self.context is None else [t.translate(self.context) for t in facts]
+
+    def add(self, *facts):
+        self.solver.add(*self.terms(facts))
+
+    def model(self, test, site, *assumptions):
+        result = self.solver.check(*self.terms((test, *assumptions)))
+        if result == z3.sat:
+            model = self.solver.model()
+            return model if self.context is None else model.translate(test.ctx)
+        # Only optional witness simplifications have no proof site.
+        if result != z3.unsat and site is not None:
             self.reject(site, "unknown", "solver could not decide this obligation",
                         detail=self.solver.reason_unknown())
-        return self.solver.model() if result == z3.sat else None
+        return None
+
+    def slice_witness(self, model, violation, node):
+        inputs = [v for v in self.initial.values() if isinstance(v, Slice)]
+        if not inputs:
+            return model
+        # A satisfying assignment can have an enormous length. Prefer a
+        # short example without restricting the original proof or losing
+        # the first witness when an optional follow-up is inconclusive.
+        for limit in (0, 1, 2, 4, 8):
+            if all(values(model, x.length) <= limit for x in inputs):
+                break
+            short = z3.And(*(x.length <= limit for x in inputs))
+            smaller = self.model(violation, None, short)
+            if smaller is not None:
+                model = smaller
+                break
+        # Prefer small cell values too, while keeping any short lengths.
+        if any(x.reads for x in inputs):
+            sizes = [x.length == values(model, x.length) for x in inputs]
+            bits = [x.data[i] <= 1 for x in inputs for i in x.reads]
+            smaller = self.model(violation, None, *sizes, *bits)
+            if smaller is not None:
+                model = smaller
+        # Materialize all inputs before replacing any array. A read on
+        # one slice may select the index to observe on a different slice.
+        arrays = [(x.data, x.concrete(model)) for x in inputs]
+        for data, cells in arrays:
+            model.update_value(data, cells)
+        if not z3.is_true(model.eval(violation, model_completion=True)):
+            self.reject(node, "unknown", "could not reconstruct a slice witness")
+        return model
 
     def prove(self, condition, node, code, message, *, args=None, outcome=None, **extra):
         self.obligations += 1
-        model = self.model(z3.Not(condition), node)
+        violation = z3.Not(condition)
+        model = self.model(violation, node)
         if model is None:
             return
+        model = self.slice_witness(model, violation, node)
         if args is not None:
             extra["arguments"] = values(model, args)
         if outcome is not None:
@@ -459,11 +570,14 @@ class Check:
             self.reject(f.node.args[0], "unsupported_effect", "proofs allow only local computation and state",
                         effects=f.effects)
         for name, ty, mode in f.params:
+            if mode == "borrowed":
+                self.initial[name] = self.borrowed(ty, f.node.args[1])
+                continue
             if mode not in ("values", "exclusive"):
                 self.unsupported(f.node.args[1], f"parameter mode {mode}")
             self.initial[name] = self.fresh(ty, f.node.args[1])
         for clause in f.pre:
-            self.solver.add(self.predicate(clause, self.initial))
+            self.add(self.predicate(clause, self.initial, check_reads=True))
         if self.model(z3.BoolVal(True), f.node) is None:
             self.reject(f.pre[0] if f.pre else f.node, "empty_domain", "no input meets the precondition")
 
@@ -476,7 +590,7 @@ class Check:
                 possible[name] = self.fresh(ty, f.node.args[1])
         if f.result != "Unit":
             possible["out"] = self.fresh(f.result, f.node.args[2])
-        promise = z3.And(*[self.predicate(c, possible, self.initial) for c in f.post])
+        promise = z3.And(*[self.predicate(c, possible, self.initial, check_reads=True) for c in f.post])
         vacuous = bool(f.post) and self.model(z3.Not(promise), f.post[0]) is None
 
         env = self.initial.copy()
@@ -499,8 +613,11 @@ class Check:
         self.program.bodies[f.symbol] = Body(self.initial, changes, self.calls)
         return f.report(self.program, self.obligations, len(self.calls), vacuous)
 
-    def predicate(self, clause, env, old=None):
-        return self.boolean(self.expr(clause.args[0], env, None, old), clause)
+    def predicate(self, clause, env, old=None, *, check_reads=False):
+        # Establish totality once at the declaration, including for arbitrary
+        # well-typed outputs. Calls can then substitute under their own guards.
+        guard = z3.BoolVal(True) if check_reads else None
+        return self.boolean(self.expr(clause.args[0], env, None, old, guard), clause)
 
     def boolean(self, value, node):
         if not z3.is_bool(value):
@@ -513,6 +630,8 @@ class Check:
         return value
 
     def field(self, env, name):
+        if isinstance(env, Slice) and name.text == "len":
+            return env.length
         if not isinstance(env, dict) or name.text not in env:
             self.reject(name, "unknown_name", f"unknown name {name.text}")
         return env[name.text]
@@ -524,9 +643,9 @@ class Check:
             return self.path(node.args[0]) + [node.args[1].text]
         self.reject(node, "expected_place", "expected a variable or record field")
 
-    def match_result(self, node, env, path, old=None, returns=True):
+    def match_result(self, node, env, path, old=None, returns=True, logic=None):
         subject, *arms = node.args
-        value = self.expr(subject, env, path, old)
+        value = self.expr(subject, env, path, old, logic)
         if not isinstance(value, Outcome):
             self.reject(subject, "contract_type", "expected a Result")
         if len(arms) != 2 or {arm.text for arm in arms} != {"Ok", "Err"}:
@@ -541,11 +660,11 @@ class Check:
             yes = arm.text == "Ok"
             local = env.copy()
             local[binding.text] = value.success if yes else value.error
+            taken = value.ok if yes else z3.Not(value.ok)
             if path is None:
-                result = self.expr(body, local, None, old)
+                result = self.expr(body, local, None, old, z3.And(logic, taken) if logic is not None else None)
             else:
-                guard = z3.And(path, value.ok if yes else z3.Not(value.ok))
-                result = self.body(body, local, guard, returns)
+                result = self.body(body, local, z3.And(path, taken), returns)
             branches[arm.text] = (result, local)
         (a, left), (b, right) = branches["Ok"], branches["Err"]
         if path is None:
@@ -591,16 +710,48 @@ class Check:
             return value % (hi + 1)
         return z3.If(value < 0, 0, z3.If(value > hi, hi, value))
 
-    def expr(self, node, env, path, old=None):
+    def access(self, node, base, bounds, path, logic):
+        if not isinstance(base, Slice):
+            self.unsupported(node, "indexing a value other than a borrowed slice")
+        length = base.length
+        if node.kind == "slice":
+            lo, hi = bounds
+            safe = z3.And(0 <= lo, lo <= hi, hi <= length)
+            detail = {"lower": lo, "upper": hi, "length": length}
+            message = "slice bounds may violate 0 <= lower <= upper <= length"
+        else:
+            i, = bounds
+            safe = z3.And(0 <= i, i < length)
+            detail = {"index": i, "length": length}
+            message = "index may be outside the slice"
+        if path is not None:
+            self.prove(z3.Implies(self.active(path), safe), node, "out_of_bounds", message, outcome=detail)
+        elif logic is not None:
+            self.prove(z3.Implies(logic, safe), node, "contract_bounds",
+                       f"contract is undefined because the {message}", outcome=detail)
+        if node.kind == "slice":
+            return Slice(base.element, base.data, base.start + lo, hi - lo, base.reads)
+        # Each observed cell has the element type's range. Unobserved
+        # cells can always be filled with zero. Never assume index safety.
+        position = base.start + i
+        base.reads.append(position)
+        value = base.data[position]
+        self.add(0 <= value, value <= self.program.limits[base.element])
+        return value
+
+    def expr(self, node, env, path, old=None, logic=None):
         # None is contract logic. A Boolean guard (even false) is machine code.
         k, a = node.kind, node.args
         if (path is not None and node.ty and node.ty not in ("Bool", "Unit")
                 and node.ty not in self.program.limits and node.ty not in self.program.records
-                and node.ty not in self.program.results and node.ty not in self.program.markers):
+                and node.ty not in self.program.results and node.ty not in self.program.markers
+                and not (node.ty.startswith("0V") and node.ty[2:] in SLICE_ELEMENTS)):
             self.unsupported(node, f"type {node.ty}")
 
-        def evaluate(part, guard=path):
-            return self.expr(part, env, guard, old)
+        def evaluate(part, when=None):
+            def under(guard):
+                return guard if guard is None or when is None else z3.And(guard, when)
+            return self.expr(part, env, under(path), old, under(logic))
 
         if k == "number":
             digits = a[0].text.lstrip("0") or "0"
@@ -615,6 +766,10 @@ class Check:
             return self.field(env, a[0])
         if k == "try" and path is not None:
             return self.propagate(node, evaluate(a[0]), path)
+        if k in ("slice", "index", "slot_index"):
+            base = self.field(env, a[0]) if a[0].kind == "NAME" else evaluate(a[0])
+            bounds = [self.integer(evaluate(b), b) for b in a[1:]]
+            return self.access(node, base, bounds, path, logic)
         if k in ("field", "length", "project"):
             if (path is None and k == "field" and a[0].text not in env
                     and a[0].text in self.program.limits and a[1].text == "max"):
@@ -627,7 +782,7 @@ class Check:
             if old is None:
                 self.reject(node, "old_outside_ensures", "old is available only in ensures")
             self.path(a[1])
-            return self.expr(a[1], old, None)
+            return self.expr(a[1], old, None, logic=logic)
         if k in ("call", "implicit_call") and path is not None:
             return self.call(node, env, path)
         if k in ("ok", "err") and path is not None:
@@ -639,20 +794,20 @@ class Check:
                 return Outcome(z3.BoolVal(True), payload, self.fresh(error, node))
             return Outcome(z3.BoolVal(False), self.fresh(success, node), payload)
         if k == "match":
-            return self.match_result(node, env, path, old)
+            return self.match_result(node, env, path, old, logic=logic)
         if k == "negate":
             return z3.Not(self.boolean(evaluate(a[0]), a[0]))
         if k == "branch" and len(a) == 3:
             test = self.boolean(evaluate(a[0]), a[0])
-            yes = evaluate(a[1], None if path is None else z3.And(path, test))
-            no = evaluate(a[2], None if path is None else z3.And(path, z3.Not(test)))
+            yes = evaluate(a[1], test)
+            no = evaluate(a[2], z3.Not(test))
             if path is None and (not z3.is_expr(yes) or not z3.is_expr(no) or yes.sort() != no.sort()):
                 self.reject(node, "contract_type", "expected matching scalar branch types")
             return merge(test, yes, no)
         if k in ("both", "either"):
             left = self.boolean(evaluate(a[0]), a[0])
             guard = left if k == "both" else z3.Not(left)
-            right = self.boolean(evaluate(a[1], None if path is None else z3.And(path, guard)), a[1])
+            right = self.boolean(evaluate(a[1], guard), a[1])
             return z3.And(left, right) if k == "both" else z3.Or(left, right)
         if k == "compare":
             left = evaluate(a[0])
@@ -673,7 +828,8 @@ class Check:
         if k in ("add", "sub", "binary"):
             op = a[1].text if k == "binary" else "+" if k == "add" else "-"
             if op == "==>" and path is None:
-                return z3.Implies(self.boolean(evaluate(a[0]), a[0]), self.boolean(evaluate(a[2]), a[2]))
+                test = self.boolean(evaluate(a[0]), a[0])
+                return z3.Implies(test, self.boolean(evaluate(a[2], test), a[2]))
             policy = None
             if op in EXPLICIT:
                 if path is None:
@@ -759,7 +915,7 @@ class Check:
         if target.result != "Unit":
             after["out"] = self.fresh(target.result, node)
         for clause in target.post:
-            self.solver.add(z3.Implies(path, self.predicate(clause, after, actual)))
+            self.add(z3.Implies(path, self.predicate(clause, after, actual)))
         results = {key: after[key] for key in writes}
         if "out" in after:
             results["out"] = after["out"]

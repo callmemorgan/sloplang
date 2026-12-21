@@ -118,6 +118,8 @@ Contracts spend tokens up front, yet they can replace whole function bodies when
 
 **M16 result.** One unchanged [contract](../examples/contracts/charge.slop) distinguishes an exact charge from a saturated one. Focus finds [a failing input](../tools/focus.md#prove-an-overflow-policy) and replays the checked helper. A separate test runs both bodies on that input.
 
+**M19 result.** The [first-element query](../examples/contracts/first.slop) proves both empty and nonempty cases. Focus finds [two different mistakes](../tools/focus.md#prove-a-slice-read) when the query skips the length check or stays in bounds and returns the wrong element.
+
 ### 4. Native systems
 
 Let one owner reuse a bounded input buffer, borrow each record only for the duration of a single step, stop on overflow and release storage on every normal exit. Draw on [Rust borrowing](https://doc.rust-lang.org/book/ch04-02-references-and-borrowing.html), [Hylo’s parameter modes](https://docs.hylo-lang.org/language-tour/functions-and-methods) and [C++ resource management](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#Rr-raii).
