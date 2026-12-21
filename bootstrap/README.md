@@ -170,7 +170,7 @@ Use [std.fs](../std/fs.slop) to write a new file in an existing, trusted local d
 - `DestinationError(reason)` carries `NotCreated` or `CreationUnknown`.
 - `CopyLimit` means the loop used all `usize_max()` reads without reaching EOF. It discards the pending output.
 
-[Tests](test_file_sink.py) force partial writes, failed closes, a lost rename response and a race between eight writers. The [memory measurement](../benchmarks/README.md#copying-binary-files) includes a file larger than the process address-space limit.
+[Tests](test_file_sink.py) force partial writes, failed closes, a lost rename response and a race between eight writers. Use `make prove-copy` to [check the publication and cleanup rules](../design/verification.md#publishing-a-new-file) after a successful open. The [memory measurement](../benchmarks/README.md#copying-binary-files) includes a file larger than the process address-space limit.
 
 ### Durable file replacement
 

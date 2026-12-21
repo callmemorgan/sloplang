@@ -506,6 +506,8 @@ Run `./slop run examples/history.slop` to compare an original report with two la
 
 Use `make prove-report` for a [worked cleanup proof](design/verification.md#report-storage-and-cleanup). It checks the current compiler's output for the report, including an overflow after a partial collection. See [the tests](lab/test_prove_report.py) for failures that the proof must catch.
 
+Run `make prove-copy` to check [when a copy can become visible](design/verification.md#publishing-a-new-file). The proof covers short writes, early exits and repeated calls through a second handle.
+
 Run `make prove-stream` to check [both versions of `sum_even`](design/verification.md#checked-folds-over-borrowed-slices) on borrowed input of any valid length, including which row the indexed version reports on overflow.
 
 ### Check more than one repair

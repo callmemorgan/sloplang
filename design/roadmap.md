@@ -63,6 +63,7 @@ flowchart LR
     X --> U["M28 · Prove custom variants"]
     O --> U
     D["M29 · Copy a file in bounded memory"] --> P3["M30 · Check publication and cleanup"]
+    D --> I3["M31 · Inspect files and links"]
 ```
 
 | Milestone | Status | Decision test |
@@ -84,7 +85,8 @@ flowchart LR
 | M27 · Use a match inside an expression | [Delivered](#m27-use-a-match-inside-an-expression) | Pass a match directly to a function. Preserve left-to-right evaluation, short-circuiting, borrowing and cleanup. |
 | M28 · Prove custom variants | [Delivered](#m28-prove-custom-variants) | Check a contract over a user-defined tagged union. Report the failing case and payload, cover grouped labels and distinguish imported types. |
 | M29 · Copy a file in bounded memory | [Delivered](#m29-copy-a-file-in-bounded-memory) | Stream binary data to a new file. Protect existing destinations, surface write and close failures and measure memory as the input grows. |
-| M30 · Check publication and cleanup | Next | Check the conditions for publishing a staged file. Cover short writes, early exits, failure after publication and repeated calls through an alias. |
+| M30 · Check publication and cleanup | [Delivered](#m30-check-publication-and-cleanup) | Check the conditions for publishing a staged file. Cover short writes, early exits, failure after publication and repeated calls through an alias. |
+| M31 · Inspect files and links | Next | Read a regular file in chunks without following a final symlink. Return a link target as bytes on request. Distinguish a missing file from an entry of the wrong kind. |
 
 ## How we judge progress
 
@@ -138,6 +140,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M27 | [Use a match inside an expression](#m27-use-a-match-inside-an-expression) |
 | M28 | [Prove custom variants](#m28-prove-custom-variants) |
 | M29 | [Copy a file in bounded memory](#m29-copy-a-file-in-bounded-memory) |
+| M30 | [Check publication and cleanup](#m30-check-publication-and-cleanup) |
+
+### M30. Check publication and cleanup
+
+Run `make prove-copy` to [check the copy loop and staged output](verification.md#publishing-a-new-file) at both native word widths. A short write must preserve the exact prefix. No incomplete copy may reach the destination. The proof starts after a successful open and assumes local Linux filesystem behavior.
+
+[The tests](../lab/test_prove_copy.py) combine failures, compare 1,792 outcomes with a separate calculation and check that 29 deliberate mistakes yield counterexamples.
 
 ### M29. Copy a file in bounded memory
 

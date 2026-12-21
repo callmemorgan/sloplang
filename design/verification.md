@@ -162,6 +162,24 @@ Z3 checks 12 obligations on the plain fold and 13 on the indexed fold. It repeat
 
 This experiment uses the [integer](../lab/prove_integers.py) and [vector](../lab/prove_vector.py) helper models. It assumes a valid immutable slice, four-byte elements, matching pointer and word widths, correct tag and payload layouts, and stack guards that return normally. It trusts the readers, hand translation, C arithmetic and Z3. It leaves arbitrary callbacks, compilers and machine code unproved. `focus --prove` still excludes loops.
 
+## Publishing a new file
+
+A short write succeeds for only part of the data. If a write accepts 3 bytes out of 10, the next request must start at byte 3. `make prove-copy` checks that step and the decision to publish the finished file. It uses the native translation of [the copy example](../examples/copy_file.slop) and the [Linux output helpers](../bootstrap/file_sink.h).
+
+The [reader](../lab/copy_flow.py) extracts the loop guards, scratch exits, publication flags and error handling. It checks the rest of the generated program and the relevant runtime sources against reviewed digests. A change outside those extracted parts requires a new review. The [model](../lab/prove_copy.py) runs 36 checks at 32 bits and again at 64 bits.
+
+| Step | What the checks establish after a successful open |
+| --- | --- |
+| Write | Each successful write extends the prefix by the number of bytes accepted. An error stops later writes. |
+| Read | A completed chunk extends the input and output prefixes equally. Each iteration releases its scratch scope, even on an error or EOF. |
+| Finish | A copy can publish only after EOF, successful writes and successful closes of the input and staged file. Running out of reads discards the staged copy. |
+| Rename | An existing name blocks publication. A lost reply or a failed directory close after publication produces `CreationUnknown`. |
+| Cleanup | Cleanup tries to cancel any unfinished file. Repeating a final action through an alias cannot publish twice. The first error survives cleanup. |
+
+The [tests](../lab/test_prove_copy.py) require counterexamples for 29 changes, including four edits recompiled from Slop. On Linux, a separate reference calculation checks 1,792 combinations of input, write, close, rename and removal outcomes against the compiled copy. It also counts the temporary files left by failed removals.
+
+The proof assumes valid bytes, serialized handle use, normal scope cleanup and a trusted local directory. Reads supply the stream and writes accept the prefix they report. A close consumes its descriptor. The filesystem must honor no-replace renames. Only `EIO` and `EINTR` can hide a successful rename in this model. The checks rely on the translation into solver logic, C and runtime semantics and Z3. Allocation, path lookup, compiler and kernel correctness, termination and power loss stay outside the proof.
+
 ## History search and reference counts
 
 Run `make prove-history` to check the arithmetic behind [`std.history`](../std/history.slop). The [model](../lab/prove_history.py) reads selected comparisons and count changes from Slop and the stamp guard from C. It checks the rest of those definitions against a reviewed digest. Any change outside the recognized expressions needs a fresh review.

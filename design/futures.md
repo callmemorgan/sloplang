@@ -144,6 +144,8 @@ Hylo’s `set` offers a way to fill an empty output slot without inventing a dum
 
 **M29 result.** [Binary copies](../examples/copy_file.slop) release each input chunk before the next read. [All 18 runs](../benchmarks/README.md#copying-binary-files) matched the original bytes, including copies of a 128 MiB file under a 16 MiB address-space limit.
 
+**M30 result.** [The publication checks](verification.md#publishing-a-new-file) cover short writes, cleanup and the difference between a definite failure and a lost rename reply. They assume a trusted local Linux directory and a successful open.
+
 ### 5. Functional pipelines
 
 Write the filter and projection once, then either collect the durations or add them. Combine [F# pipes](https://learn.microsoft.com/en-us/dotnet/fsharp/language-reference/functions/#pipelines), [Haskell constraints](https://www.haskell.org/tutorial/classes.html), [Clojure transducers](https://clojure.org/reference/transducers) and [Koka’s polymorphic effects](https://koka-lang.github.io/koka/doc/book.html#sec-polymorphic-effects). Pipes keep the steps readable, and a reusable transformation lets the caller choose where results go.
