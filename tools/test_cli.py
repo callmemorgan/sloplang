@@ -43,6 +43,8 @@ class CliTests(unittest.TestCase):
             self.assertIn(mode, help_text)
         self.assertIn(b"--matches", self.invoke("focus", "--help").stdout)
         self.assertIn(b"--version", help_text)
+        self.assertIn(b"slop outline < FILE\n", help_text)
+        self.assertIn(b"standard input", self.invoke("outline", "--help").stdout)
         for args in [(), ("other",), ("outline", "extra"), ("build", "file"), ("check",),
                      ("build", "-o", "out", "-o", "again", "file"), ("build", "file", "-o"),
                      ("check", "--root"), ("check", "--root", ".", "--root", ".", "file"),
@@ -222,6 +224,53 @@ exit 23
                 self.invoke("build", "entry", "-o", name, status=2)
         for name in ("entry", "hardlink", "symlink", "other.slop"):
             self.assertEqual((self.work / name).read_text(), source)
+
+    def test_terminal_interrupt_reaches_the_program_and_cleans_workspace(self):
+        # A small stand-in for the linker emits an executable with distinct
+        # interrupt and termination handlers, without depending on a C ABI.
+        self.write("main.slop", "fn main()->Unit = ()")
+        self.env["CC"] = str(self.write("my=linker", """#!/bin/sh
+for last do :; done
+cat > "$last" <<'PROGRAM'
+#!/bin/sh
+trap 'echo interrupted; exit 23' INT
+trap 'echo terminated; exit 24' TERM
+echo ready
+while :; do :; done
+PROGRAM
+chmod +x "$last"
+""", executable=True))
+        for group in (False, True):
+            with self.subTest(group=group), subprocess.Popen(
+                [SLOP, "run", "main.slop"], cwd=self.work, env=self.env, start_new_session=True,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            ) as p:
+                try:
+                    self.assertTrue(select.select([p.stdout], [], [], 10)[0])
+                    self.assertEqual(p.stdout.readline(), b"ready\n")
+                    (os.killpg if group else os.kill)(p.pid, signal.SIGINT)
+                    out, err = p.communicate(timeout=5)
+                    self.assertEqual((p.returncode, out, err), (130, b"interrupted\n", b""))
+                finally:
+                    if p.poll() is None:
+                        os.killpg(p.pid, signal.SIGKILL)
+            self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_run_preserves_intentionally_ignored_interrupts(self):
+        def ignore():
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            signal.signal(signal.SIGQUIT, signal.SIG_IGN)
+
+        self.env["SLOPC"] = str(self.write("compiler", """#!/bin/sh
+kill -INT $$
+kill -QUIT $$
+echo inherited >&2
+exit 23
+""", executable=True))
+        p = subprocess.run([SLOP, "run", "main.slop"], cwd=self.work, env=self.env, preexec_fn=ignore,
+                           input=b"", capture_output=True, timeout=10)
+        self.assertEqual((p.returncode, p.stderr), (23, b"inherited\n"))
+        self.assertEqual(list(self.tmp.iterdir()), [])
 
     def test_interrupt_stops_child_and_cleans_workspace(self):
         self.write("main.slop", "fn main()->Unit = ()")

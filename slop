@@ -18,7 +18,8 @@ print_help() {
         '       slop focus NAME [--file FILE [--root DIR] [--std-root DIR]] [--json] [--against REVISION]' \
         '                       [--body EXPR | --replace OLD NEW | --patch | --range START END TEXT]' \
         "                       [--import 'module.{name}'] [--preview | --emit-c] [--prove]" \
-        '       slop outline | grep | fd | du | jq | awk | wasm [arguments...]' \
+        '       slop outline < FILE' \
+        '       slop grep | fd | du | jq | awk | wasm [arguments...]' \
         '       slop --version' \
         '' \
         'Build, check, run and focus --prove accept --cache-dir DIR [--cache-stats].' \
@@ -86,8 +87,13 @@ case ${1-} in
         wait "$child" || status=$?
         exit "$status" ;;
     wasm) shift; exec "${PYTHON:-python3}" "$root/tools/wasm.py" "$@" ;;
-    outline) [ "$#" -eq 1 ] || usage
-             app=slop-outline; target=check ;;
+    outline)
+        if [ "$#" -eq 2 ] && { [ "$2" = --help ] || [ "$2" = -h ]; }; then
+            printf '%s\n' 'usage: slop outline < FILE' 'Read Slop source from standard input.'
+            exit 0
+        fi
+        [ "$#" -eq 1 ] || usage
+        app=slop-outline; target=check ;;
     grep|fd|du|jq|awk) app=s$1; target=apps ;;
     build|check|run) mode=$1; app= ;;
     *) usage ;;
@@ -150,31 +156,6 @@ fi
 
 compiler=${SLOPC:-$root/build/slopc}
 command -v "$compiler" >/dev/null || fail "cannot find $compiler. Run make check or set SLOPC."
-work='' child=''
-cleanup() {
-    trap '' HUP INT TERM
-    if [ -n "$child" ]; then
-        kill "$child" 2>/dev/null || :
-        wait "$child" 2>/dev/null || :
-    fi
-    if [ -n "$work" ]; then rm -rf "$work"; fi
-}
-trap cleanup EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
-
-# An explicit wait lets the shell handle signals while a child runs.
-# Save stdin before the shell redirects background jobs to /dev/null.
-run_child() {
-    "$@" <&3 3<&- &
-    child=$!
-    status=0
-    wait "$child" || status=$?
-    child=
-    return "$status"
-} 3<&0
-
 compile_source() {
     set -- --file "$file"
     if [ -n "$imports" ]; then set -- "$@" --root "$imports"; fi
@@ -182,9 +163,57 @@ compile_source() {
     if [ -n "$json" ]; then set -- "$@" "$json"; fi
     if [ -n "$cache" ]; then set -- "$@" --cache-dir "$cache"; fi
     if [ -n "$stats" ]; then set -- "$@" "$stats"; fi
+    # A check owns no temporary files and needs no supervising shell.
+    if [ "$mode" = check ]; then exec "$compiler" "$@" </dev/null; fi
     run_child "$compiler" "$@" </dev/null
 }
 if [ "$mode" = check ]; then compile_source >/dev/null; exit 0; fi
+
+work='' child='' stop=TERM
+cleanup() {
+    trap '' HUP INT QUIT TERM
+    if [ -n "$child" ]; then
+        kill -s "$stop" "$child" 2>/dev/null || :
+        wait "$child" 2>/dev/null || :
+    fi
+    if [ -n "$work" ]; then rm -rf "$work"; fi
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'stop=INT; exit 130' INT
+trap 'stop=QUIT; exit 131' QUIT
+trap 'exit 143' TERM
+
+# An explicit wait lets the shell handle signals while a child runs.
+# Save stdin before the shell redirects background jobs to /dev/null.
+# Some shells hard-code ignored INT and QUIT for asynchronous commands,
+# even after trap resets. Where GNU env is available, restore just the
+# signals the caller left at their defaults. Probe in the foreground.
+restore=''
+if signals=$(LC_ALL=C env --list-signal-handling /bin/sh -c : 2>&1); then
+    case $signals in *'INT '*) ;; *) restore=INT ;; esac
+    case $signals in *'QUIT '*) ;; *) restore=${restore:+$restore,}QUIT ;; esac
+elif [ -z "${BASH_VERSION-}" ]; then
+    # A shell that cannot reset these signals must still be able to stop
+    # the job on cancellation. Retain the original TERM fallback.
+    trap 'exit 130' INT
+    trap 'exit 131' QUIT
+fi
+run_child() {
+    (
+        trap - INT QUIT
+        if [ -n "$restore" ]; then
+            # Keep executable paths containing '=' out of env's assignments.
+            exec env "--default-signal=$restore" /bin/sh -c 'exec "$@"' slop-child "$@"
+        fi
+        exec "$@"
+    ) <&3 3<&- &
+    child=$!
+    status=0
+    wait "$child" || status=$?
+    child=
+    return "$status"
+} 3<&0
 
 case $dir in -*|@*) dir=./$dir ;; esac
 work=$(mktemp -d "$dir/.slop.XXXXXXXX")

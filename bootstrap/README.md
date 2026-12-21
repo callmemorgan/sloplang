@@ -74,6 +74,8 @@ Only an explicit `fn main(in src:[u8])` opts into reading stdin **automatically*
 
 Change the limit at compile time with a flag such as `-DSLOP_STDIN_LIMIT=4096`. For example, run `make run FILE=examples/wc.slop CPPFLAGS=-DSLOP_STDIN_LIMIT=4096 < examples/reply.slop`. The limit applies to automatic input. The compiler still reads its source independently.
 
+`make run` defaults to `examples/hello.slop`. Pass the import root directly in the command, for example `make run FILE=examples/hello.slop ROOT=.`, since an exported `ROOT` has no effect on the import path.
+
 - `print_bytes(Bytes)->Unit` writes bytes without a trailing newline.
 - `utf8_error(Bytes)->usize` returns the first invalid byte offset or the input length when valid.
 - `report_error(Bytes,usize)->Unit` prints the message and byte offset to stderr. The caller decides whether to exit.

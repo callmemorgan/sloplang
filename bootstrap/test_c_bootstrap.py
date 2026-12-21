@@ -68,6 +68,16 @@ class NativeBootstrapTests(unittest.TestCase):
         # A direct request must honor SLOPC even when a live compiler exists.
         self.make("build/examples/hello", "SLOPC=/no-such-compiler", error="no-such-compiler")
 
+    def test_run_uses_only_an_explicit_import_root(self):
+        env = dict(self.env, ROOT="/environment", MAKEFLAGS="")
+        for extra, expected in (([], ""), (["ROOT=import dir"], ' --root "import dir"')):
+            result = subprocess.run(["make", "-n", "run", "SLOPC=/bin/true", *extra],
+                                    cwd=self.work, env=env, capture_output=True, check=True, timeout=10)
+            line, = [row for row in result.stdout.decode().splitlines() if "> build/program.c" in row]
+            self.assertIn('--file "examples/hello.slop"' + expected, line)
+            self.assertNotIn("/environment", line)
+            self.assertEqual("--root" in line, bool(extra))
+
     def test_damaged_inputs_fail_before_compiling_or_running_the_seed(self):
         self.build.mkdir()
         # Catch both reuse of a stale seed and any attempt to invoke CC.

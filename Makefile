@@ -346,6 +346,11 @@ blood-options: apps
 blood-memory: apps
 	$(PYTHON) -m benchmarks.blood.memory
 
+# ROOT is also a common environment variable outside Slop. Treat it as
+# an import boundary only when the caller explicitly passes it to make.
+ifneq ($(origin ROOT),command line)
+run: private override ROOT :=
+endif
 run: ready
 	@"$(SLOPC)" --file "$(FILE)" $(if $(ROOT),--root "$(ROOT)") > build/program.c
 	@$(NATIVE) build/program < build/program.c

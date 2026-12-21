@@ -88,6 +88,19 @@ fn main(in s:[u8])->usize = {
         self.assertIn(b"unknown test option", self.invoke("--bogus", status=2).stderr)
         self.assertIn(b"expected a value", self.invoke("--root", status=2).stderr)
 
+    def test_help_and_option_errors_use_separate_streams(self):
+        help_text = subprocess.run([SLOP, "test", "--help"], cwd=self.root, env=self.env,
+                                   capture_output=True, check=True, timeout=5)
+        self.assertTrue(help_text.stdout.startswith(b"usage: slop test "))
+        self.assertFalse(help_text.stderr)
+        for args in (("--bogus",), ("--suite", "other"), ("--built", "other"),
+                     ("--root", ".", "--root", "other"), ("--std-root", ".", "--std-root", "other")):
+            with self.subTest(args=args):
+                result = self.invoke(*args, status=2)
+                self.assertFalse(result.stdout)
+                self.assertTrue(result.stderr.endswith(help_text.stdout), result.stderr)
+                self.assertIn(args[0].encode(), result.stderr.splitlines()[0])
+
     def test_failures_compare_both_streams_and_exit_then_continue(self):
         self.suite.write_text("mismatch\tx\t\tok\\n\t\t0\n"
                               "error\tx\t\t\ta\t0\nstatus\tx\t\t\t\t0\n"

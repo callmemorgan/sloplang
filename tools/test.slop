@@ -8,16 +8,15 @@ type Case = {name:Bytes,source:Bytes,input:Bytes,output:Bytes,errors:Bytes,code:
 type Options = {file:Bytes,root:Bytes,standard:Bytes,built:Bytes,list:Bool,timing:Bool,timeout:usize,retries:usize,jobs:usize}
 type Verdict = Pass | Fail(Bytes) | Error(Bytes) | Crash(usize) | Deadline | TooMuchOutput
 
-fn usage()->Unit = {
-  print_line("usage: slop test [--suite FILE] [--root DIR] [--std-root DIR] [--built DIR] [--list] [--timing] [--jobs N] [--timeout MS] [--retry-safe NAME] [--retries N] [NAME ...]")
-  print_line("Default suite: examples/tests.tsv. Run only trusted test programs.")
-}
+fn usage()->Bytes =
+  "usage: slop test [--suite FILE] [--root DIR] [--std-root DIR] [--built DIR] [--list] [--timing] [--jobs N] [--timeout MS] [--retry-safe NAME] [--retries N] [NAME ...]\nDefault suite: examples/tests.tsv. Run only trusted test programs."
 
 fn options(names safe:WordMap)->Result[Options,Bytes] = {
   let mut file="examples/tests.tsv"
   let mut root="."
   let mut standard=""
   let mut built=""
+  let paths=word_map()
   let mut list=false
   let mut timing=false
   let mut timeout=10000
@@ -58,10 +57,12 @@ fn options(names safe:WordMap)->Result[Options,Bytes] = {
     }
     else if flag=="--suite" || flag=="--built" || flag=="--root" || flag=="--std-root" then {
       if i==argc() || arg(i)=="" { return Err(join_bytes("expected a value for ",flag)) }
+      if map_has(paths,flag) { return Err(join_bytes("repeated test option ",flag)) }
+      map_put(paths,flag,1)
       if flag=="--suite" then { file=arg(i) }
       else if flag=="--root" then { root=arg(i) }
       else if flag=="--std-root" then {
-        if standard!="" || starts_with(arg(i),0,"-") { return Err("expected --std-root DIR once") }
+        if starts_with(arg(i),0,"-") { return Err("expected --std-root DIR once") }
         standard=arg(i)
       }
       else { built=arg(i) }
@@ -400,7 +401,7 @@ fn run_suite(opts:Options,names safe:WordMap)->usize = {
 
 fn main()->usize = {
   if argc()==1 && (arg(0)=="--help" || arg(0)=="-h") {
-    usage()
+    print_line(usage())
     return 0
   }
   let names=word_map()
@@ -409,7 +410,7 @@ fn main()->usize = {
     Ok(opts) => run_suite(opts,names,safe),
     Err(message) => {
       err_line(message)
-      usage()
+      err_line(usage())
       2
     }
   }

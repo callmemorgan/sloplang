@@ -57,6 +57,8 @@ printf 'no digits' | ./build/digits
 
 This time the answer is `0`. Use `./slop test --jobs 4` to run the repository's [example suite](examples/tests.tsv), or [write a suite](tools/testing.md#write-a-suite) for your own program.
 
+`./slop run` lets your program handle Ctrl-C and cleans up the temporary build directory when it exits. For background jobs, the launcher can use GNU `env` to restore interrupt and quit signals. When that support is unavailable, shells that leave those signals ignored may need to stop the job with `SIGTERM`.
+
 ## Pipe data into Slop
 
 This one-line program copies raw input to standard output without adding a newline.
