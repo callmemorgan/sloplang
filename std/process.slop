@@ -103,3 +103,59 @@ fn run_window(in jobs:Batch,first end ms:usize,mut replies:Vec[Report])->Unit = 
     else replies.push(Report(outcome(word_get(metadata,2*i)),text_get(output,i),text_get(errors,i),word_get(metadata,2*i+1)))
   }
 }
+
+// A serial dispatcher can drive up to 32 concurrent child processes. Close
+// the pool explicitly or let the enclosing scratch scope clean it up.
+pub type Pool = {key:Words}
+pub type Completion = {id:usize,report:Report}
+pub type Event = Completed(Completion) | InputData(Bytes) | EndOfInput | Idle
+
+pub fn open_pool(limit:usize)->Result[Pool,usize] !{process,io,alloc,state,clock,parallel} = {
+  let key=words(0)
+  let issue=proc_pool_open(key,limit)
+  if issue==0 then Ok(Pool(key)) else Err(issue)
+}
+
+// IDs must be unique among outstanding submissions. A full pool or a
+// duplicate ID fails immediately. A launch error arrives as a completion.
+pub fn submit(pool:Pool,id:usize,in argv:Vec[Bytes],input:Bytes,ms:usize)->Result[Unit,usize]
+    !{process,io,alloc,state,clock,parallel} = {
+  let args=strings()
+  for i in 0..argv.len { text_set(args,i,argv[i]) }
+  let issue=proc_pool_submit(pool.key,id,args,argv.len,input,ms)
+  if issue==0 then Ok() else Err(issue)
+}
+
+fn next_event(pool:Pool,request:usize,block:Bool)->Result[Event,usize] = {
+  let meta=words(0)
+  let output=buffer()
+  let errors=buffer()
+  let issue=proc_pool_wait(pool.key,request,block,meta,output,errors)
+  if issue!=0 { return Err(issue) }
+  let tag=word_get(meta,0)
+  if tag==0 { return Ok(Idle) }
+  if tag==2 { return Ok(InputData(buf_take_bytes(output))) }
+  if tag==3 { return Ok(EndOfInput) }
+  let report=Report(outcome(word_get(meta,2)),buf_take_bytes(output),buf_take_bytes(errors),word_get(meta,3))
+  Ok(Completed(Completion(word_get(meta,1),report)))
+}
+
+// Zero disables stdin. A positive request reads up to 64 KiB and can
+// return a short block while the pipe stays open.
+pub fn wait_event(pool:Pool,request:usize)->Result[Event,usize] !{process,io,alloc,state,clock,parallel} =
+  next_event(pool,request,true)
+
+pub fn poll_event(pool:Pool)->Result[Event,usize] !{process,io,alloc,state,clock,parallel} =
+  next_event(pool,0,false)
+
+// Cancelling one job still produces its completion. Closing the entire
+// pool stops its children and discards all uncollected replies.
+pub fn cancel_job(pool:Pool,id:usize)->Result[Unit,usize] !{process,io,alloc,state,clock,parallel} = {
+  let issue=proc_pool_cancel(pool.key,id)
+  if issue==0 then Ok() else Err(issue)
+}
+
+pub fn close_pool(pool:Pool)->Result[Unit,usize] !{process,io,alloc,state,clock,parallel} = {
+  let issue=proc_pool_close(pool.key)
+  if issue==0 then Ok() else Err(issue)
+}

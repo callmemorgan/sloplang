@@ -121,6 +121,32 @@ For copyable element types, import the [vector helpers](../std/vec.slop) with `u
 
 `let mut saved = copy(xs)` allocates a separate array. `extend(mut saved,xs)` appends every item in order. The two owners must be distinct. Both operations require `alloc` and `state`. They copy values, so a `Bytes` value still points to the same immutable bytes. All five helpers are ordinary Slop functions.
 
+### Bounded queues
+
+Use [`std.queue`](../std/queue.slop) to pass work through a single dispatcher. `bounded[ByteVec](2)` makes a FIFO queue that can hold two owned buffers. The [dispatch example](../examples/README.md#hand-off-three-buffers) hands the work to two child processes.
+
+```slop
+use std.queue.{Transfer,bounded,try_send,try_receive}
+fn main()->Unit = {
+  let mut q=bounded[ByteVec](2)
+  let mut pending=Vec[ByteVec]()
+  let mut data=byte_vec()
+  vec_extend(mut data,"hello")
+  pending.push(move(data))
+  let mut status=Empty
+  try_send(mut q,mut pending,mut status)
+  let mut received=Vec[ByteVec]()
+  try_receive(mut q,mut received,mut status)
+  if status==Received { print_line(vec_bytes(received[0])) }
+}
+```
+
+`try_send` moves the last pending item into the queue and sets `status` to `Sent`. If the queue is `Full` or `Closed`, the sender keeps the item. With an open queue and no pending item, `try_send` reports `Empty`. A capacity of zero always leaves a pending item with its sender.
+
+`try_receive` appends the oldest item to the destination and reports `Received`. If there is nothing to receive, it reports `Empty` while the queue is open and `Closed` after it closes. Neither call blocks. Use `queued(q)` to count the waiting items. `close(mut q)` stops new sends and lets the receiver drain the queue. `stop(mut q)` closes the queue and drops any waiting items.
+
+The queue uses two vectors. Each item moves between the vectors at most once, and moving a `ByteVec` leaves its bytes in place. Use the helpers to preserve the queue's capacity and order. Only the dispatcher touches the queue. [Child processes](../bootstrap/README.md#refill-a-process-pool) get their own input snapshots.
+
 ### Ordered maps
 
 [`std.map`](../std/map.slop) implements `Map[K,V]` in Slop using two owned vectors. Use copyable keys and values. Start with [the short example](../GUIDE.md#count-items-by-name) or [count inventory from stdin](../examples/README.md#count-inventory).

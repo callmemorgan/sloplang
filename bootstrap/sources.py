@@ -227,6 +227,11 @@ NATIVE_ONLY = {
     "proc_capture_for": (["Strings", "usize", "Bytes", "Buffer", "Buffer", "usize"], "usize"),
     "proc_capture_in": (["Bytes", "Strings", "usize", "Bytes", "Buffer", "Buffer", "usize"], "usize"),
     "proc_capture": (["Strings", "usize", "Bytes", "Buffer", "Buffer"], "usize"),
+    "proc_pool_open": (["Words", "usize"], "usize"),
+    "proc_pool_submit": (["Words", "usize", "Strings", "usize", "Bytes", "usize"], "usize"),
+    "proc_pool_wait": (["Words", "usize", "Bool", "Words", "Buffer", "Buffer"], "usize"),
+    "proc_pool_cancel": (["Words", "usize"], "usize"),
+    "proc_pool_close": (["Words"], "usize"),
 }
 BUILTINS.update(SYSTEM)
 

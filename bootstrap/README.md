@@ -128,6 +128,17 @@ Slop keeps any inherited settings that ignore `SIGHUP`, `SIGINT`, or `SIGTERM`. 
 
 The directory operation needs `posix_spawn_file_actions_addchdir_np`. When targeting glibc before 2.29 or building with `-DSLOP_HAVE_SPAWN_CHDIR=0`, a request to set the directory returns `LaunchError(ENOTSUP)`. Commands that inherit the caller's directory still run.
 
+### Refill a process pool
+
+The [dispatch example](../examples/dispatch.slop) uses [`std.process`](../std/process.slop) to keep up to two commands running. One dispatcher owns the pool and makes all calls. A program can have only one open pool at a time. Close it before using `capture` or `run_batch`.
+
+- `open_pool(limit)` accepts 1 through 32 workers. `submit(pool,id,argv,input,ms)` starts a command with literal arguments and a private copy of stdin. Use an explicit executable path. Zero disables the timeout.
+- Pick a unique ID for each outstanding job. A full pool or duplicate ID returns an error immediately. An accepted job holds its slot until you collect its reply. Even a failed launch produces a `Completed(job)` event with `job.id` and `job.report`.
+- `wait_event(pool,0)` waits for a completion or returns `Idle` if there are no jobs. Pass a positive byte count to watch stdin at the same time. That call can also return `InputData(bytes)` with up to 64 KiB or `EndOfInput`. After EOF, pass zero to finish collecting replies. `poll_event(pool)` checks for a completion without waiting or reading stdin.
+- `cancel_job(pool,id)` stops one job and leaves its reply available. `close_pool(pool)` stops all remaining jobs, discards pending replies and invalidates every alias of the pool. Leaving the scratch scope that opened a pool also closes it.
+
+Keep calling the event functions to drain pipes and check deadlines. Each reply includes the child's output, with each stream capped at 1 MiB. A timeout or interruption can happen after a command changes a file. The pool never retries a job. See the [process pool tests](test_process_pool.py) for examples of cancellation and cleanup.
+
 ### Durable file replacement
 
 To save a small local record on Linux, add `use std.fs.{replace_durable,ReplaceError}` before the first declaration. [`replace_durable(path,data)`](../std/fs.slop) returns `Result[Unit,ReplaceError]` and requires `io`, `fs` and `alloc`.
@@ -195,7 +206,7 @@ On Linux, a compiler in `build/` finds the adjacent `std/` directory through `/p
 
 `--std-root` only affects imports. Built-in functions from [`std/core.slop`](../std/core.slop) and the native runtime still come from the toolchain.
 
-Five process operations and one file operation belong to the [native library interface](../compiler/host_library.slop). The resolver binds them only inside the matching imported `process.slop` or `fs.slop` in the selected library. An entry file, a replacement on stdin or a project file with a matching name gets no special access, so raw calls to those operations in application code are rejected. Applications can still define their own functions with those names, and the other 44 public native helpers stay callable. This keeps low-level runtime calls behind the library API and does not act as a sandbox.
+The [native library interface](../compiler/host_library.slop) keeps low-level process and file operations private. The resolver binds them only inside the matching imported `process.slop` or `fs.slop` in the selected library. An entry file, a replacement on stdin or a project file with a matching name gets no special access, so raw calls to those operations in application code are rejected. Applications can still define their own functions with those names and call the public native helpers.
 
 - For one command, import `capture`, `capture_for` or `capture_in` from `std.process`. For several commands, use `batch`, `enqueue` or `enqueue_in`, then `run_batch`.
 - To save a file, import `replace_durable` and `ReplaceError` from `std.fs`. This preserves the [two error outcomes](#durable-file-replacement) instead of exposing the runtime's integer status.

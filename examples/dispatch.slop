@@ -1,0 +1,72 @@
+// Three buffers, two queue slots and two child processes.
+use std.queue.{Transfer,bounded,try_send,try_receive}
+use std.process.{Pool,Event,Status,open_pool,submit,wait_event,close_pool}
+
+fn message(text:Bytes)->ByteVec = {
+  let mut bytes=byte_vec()
+  vec_extend(mut bytes,text)
+  move(bytes)
+}
+
+fn collect(pool:Pool,replies:Strings)->Result[Bool,usize] = {
+  match wait_event(pool,0)? {
+    Completed(job) => {
+      text_set(replies,job.id,job.report.stdout)
+      Ok(job.report.status==Exited(0))
+    },
+    Idle => Ok(false),
+    InputData(data) => Ok(false),
+    EndOfInput => Ok(false)
+  }
+}
+
+fn dispatch(pool:Pool)->Result[Bool,usize] = {
+  let mut queue=bounded[ByteVec](2)
+  let mut pending=Vec[ByteVec]()
+  let mut status=Empty
+  pending.push(message("one"))
+  try_send(mut queue,mut pending,mut status)
+  pending.push(message("two"))
+  try_send(mut queue,mut pending,mut status)
+  pending.push(message("three"))
+  try_send(mut queue,mut pending,mut status)
+  if status!=Full { return Ok(false) }
+  print_bytes("sender kept ")
+  print_line(vec_bytes(pending[0]))
+
+  let mut cmd=Vec[Bytes]()
+  cmd.push("/bin/cat")
+  let mut received=Vec[ByteVec]()
+  let replies=strings()
+  let mut passed=true
+  for id in 0..3 {
+    if id==2 { passed=collect(pool,replies)? }
+    try_receive(mut queue,mut received,mut status)
+    if status!=Received { return Ok(false) }
+    let item=received.pop()
+    // The child gets its own stdin snapshot. The owner drops at loop exit.
+    submit(pool,id,cmd,vec_bytes(item),5000)?
+    if pending.len>0 { try_send(mut queue,mut pending,mut status) }
+  }
+  for i in 0..2 {
+    let ok=collect(pool,replies)?
+    passed=passed && ok
+  }
+  for i in 0..3 { print_line(text_get(replies,i)) }
+  Ok(passed)
+}
+
+fn run()->Result[Bool,usize] = {
+  let pool=open_pool(2)?
+  let result=dispatch(pool)
+  close_pool(pool)?
+  result
+}
+
+fn main()->usize = match run() {
+  Ok(passed) => if passed then 0 else 1,
+  Err(code) => {
+    err_line(error_text(code))
+    2
+  }
+}

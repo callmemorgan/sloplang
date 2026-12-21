@@ -1,0 +1,42 @@
+// A nonblocking FIFO for a single dispatcher. Move the last pending item
+// only on success. Two stacks let us use pop even for non-copyable items.
+pub type Queue[T] = {incoming:Vec[T],outgoing:Vec[T],capacity:usize,closed:Bool}
+pub type Transfer = Sent | Received | Full | Empty | Closed
+
+pub fn bounded[T](capacity:usize)->Queue[T] !{alloc} =
+  Queue(Vec[T](),Vec[T](),capacity,false)
+
+pub fn queued[T](in q:Queue[T])->usize !{} = q.incoming.len+q.outgoing.len
+
+pub fn try_send[T](mut q:Queue[T],mut pending:Vec[T],mut status:Transfer)->Unit !{alloc,state} = {
+  if q.closed then { status=Closed }
+  else if pending.len==0 then { status=Empty }
+  else if queued(q)>=q.capacity then { status=Full }
+  else {
+    q.incoming.push(pending.pop())
+    status=Sent
+  }
+}
+
+pub fn try_receive[T](mut q:Queue[T],mut dst:Vec[T],mut status:Transfer)->Unit !{alloc,state} = {
+  if q.outgoing.len==0 {
+    for i in 0..q.incoming.len { q.outgoing.push(q.incoming.pop()) }
+  }
+  if q.outgoing.len==0 then { status=if q.closed then Closed else Empty }
+  else {
+    dst.push(q.outgoing.pop())
+    status=Received
+  }
+}
+
+fn mark_closed(mut closed:Bool)->Unit !{state} = { closed=true }
+
+// Close the sending end. A receiver can still drain the queue.
+pub fn close[T](mut q:Queue[T])->Unit !{state} = mark_closed(mut q.closed)
+
+// Stop the receiver and release every message still waiting for it.
+pub fn stop[T](mut q:Queue[T])->Unit !{state} = {
+  close(mut q)
+  q.incoming.clear()
+  q.outgoing.clear()
+}

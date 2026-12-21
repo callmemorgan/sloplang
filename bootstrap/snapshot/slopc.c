@@ -14919,6 +14919,16 @@ size_t t_148;
 size_t t_145;
 size_t t_166;
 size_t t_163;
+size_t t_184;
+size_t t_181;
+size_t t_202;
+size_t t_199;
+size_t t_220;
+size_t t_217;
+size_t t_238;
+size_t t_235;
+size_t t_256;
+size_t t_253;
 {
 size_t v_io = ((size_t)1);
 (void)v_io;
@@ -14945,6 +14955,11 @@ sl_library_native(v_self, SL_BYTES("process"), v_command, SL_BYTES("usize"), SL_
 (t_130 = add(v_command, v_clock), sl_library_native(v_self, SL_BYTES("process"), t_130, SL_BYTES("usize"), SL_BYTES("Bytes,Strings,usize,Bytes,Buffer,Buffer,usize"), SL_BYTES("proc_capture_in")));
 (t_148 = (t_145 = add(v_command, v_clock), add(t_145, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_148, SL_BYTES("usize"), SL_BYTES("Strings,Words,Strings,usize,Words,Strings,Strings"), SL_BYTES("proc_batch")));
 (t_166 = (t_163 = add(v_command, v_clock), add(t_163, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_166, SL_BYTES("usize"), SL_BYTES("Strings,Words,Strings,Words,Strings,usize,Words,Strings,Strings"), SL_BYTES("proc_batch_in")));
+(t_184 = (t_181 = add(v_command, v_clock), add(t_181, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_184, SL_BYTES("usize"), SL_BYTES("Words,usize"), SL_BYTES("proc_pool_open")));
+(t_202 = (t_199 = add(v_command, v_clock), add(t_199, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_202, SL_BYTES("usize"), SL_BYTES("Words,usize,Strings,usize,Bytes,usize"), SL_BYTES("proc_pool_submit")));
+(t_220 = (t_217 = add(v_command, v_clock), add(t_217, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_220, SL_BYTES("usize"), SL_BYTES("Words,usize,Bool,Words,Buffer,Buffer"), SL_BYTES("proc_pool_wait")));
+(t_238 = (t_235 = add(v_command, v_clock), add(t_235, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_238, SL_BYTES("usize"), SL_BYTES("Words,usize"), SL_BYTES("proc_pool_cancel")));
+(t_256 = (t_253 = add(v_command, v_clock), add(t_253, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_256, SL_BYTES("usize"), SL_BYTES("Words"), SL_BYTES("proc_pool_close")));
 }
 }
 static void sl_resolve_library_call(Compiler * v_self, size_t v_node) {

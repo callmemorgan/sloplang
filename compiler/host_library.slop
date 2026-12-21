@@ -28,6 +28,11 @@ fn library_services(mut self:Compiler)->Unit = {
  library_native("process",command+clock,"usize","Bytes,Strings,usize,Bytes,Buffer,Buffer,usize","proc_capture_in")
  library_native("process",command+clock+parallel,"usize","Strings,Words,Strings,usize,Words,Strings,Strings","proc_batch")
  library_native("process",command+clock+parallel,"usize","Strings,Words,Strings,Words,Strings,usize,Words,Strings,Strings","proc_batch_in")
+ library_native("process",command+clock+parallel,"usize","Words,usize","proc_pool_open")
+ library_native("process",command+clock+parallel,"usize","Words,usize,Strings,usize,Bytes,usize","proc_pool_submit")
+ library_native("process",command+clock+parallel,"usize","Words,usize,Bool,Words,Buffer,Buffer","proc_pool_wait")
+ library_native("process",command+clock+parallel,"usize","Words,usize","proc_pool_cancel")
+ library_native("process",command+clock+parallel,"usize","Words","proc_pool_close")
 }
 
 fn resolve_library_call(mut self:Compiler,node:usize)->Unit = {

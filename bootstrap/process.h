@@ -30,10 +30,11 @@ typedef struct {
 // child is reaped: it would discard the status and free a PID that the
 // group cleanup still signals.
 static volatile sig_atomic_t slop_interrupt;
-static const int slop_signals[] = {SIGINT, SIGTERM, SIGHUP, SIGCHLD};
+static const int slop_signals[] = {SIGINT, SIGTERM, SIGHUP, SIGCHLD, SIGPIPE};
 enum { SLOP_SIGNAL_COUNT = sizeof slop_signals / sizeof *slop_signals };
 static struct sigaction slop_previous[SLOP_SIGNAL_COUNT];
 static bool slop_replaced[SLOP_SIGNAL_COUNT];
+static bool slop_watching;
 
 static inline void slop_cancel_signal(int sig) { slop_interrupt = sig; }
 
@@ -42,6 +43,7 @@ static inline void slop_restore_signals(void) {
         if (slop_replaced[i]) sigaction(slop_signals[i], &slop_previous[i], NULL);
         slop_replaced[i] = false;
     }
+    slop_watching = false;
     if (slop_interrupt) {
         // Only signals that were not ignored were intercepted.
         int sig = slop_interrupt;
@@ -51,6 +53,10 @@ static inline void slop_restore_signals(void) {
 }
 
 static inline int slop_watch_signals(void) {
+    // A live pool owns signal handling across calls. A nested capture or
+    // batch must not reset its interruption flag or overwrite its handlers.
+    if (slop_watching) return EBUSY;
+    slop_watching = true;
     slop_interrupt = 0;
     struct sigaction cancel = {.sa_handler = slop_cancel_signal};
     sigemptyset(&cancel.sa_mask);
@@ -405,4 +411,6 @@ static inline size_t sl_0N_proc_capture(Strings args, size_t count, Bytes input,
                                      Buffer output, Buffer errors) {
     return sl_0N_proc_capture_for(args, count, input, output, errors, 0);
 }
+
+#include "process_pool.h"
 #endif

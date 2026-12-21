@@ -37,8 +37,19 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 | [generics](generics.slop) | Read a setting or use a default | `port=8080\n` with arguments `port 80` | `8080` |
 | [inventory](inventory.slop) | Combine duplicate keys in an ordered map | `washers 4\nbolts 2\nbolts 3\n` | `bolts 5`, `washers 4` |
 | [verify_pair](verify_pair.slop) | Check two workspaces in parallel and save both results | [Two copies of overlap](#check-two-workspaces) | `passed`, `passed` |
+| [dispatch](dispatch.slop) | Pass owned buffers to a pair of child processes | None | `sender kept three`, `one`, `two`, `three` |
 
 [`./slop test`](../tools/testing.md) checks the 13 programs listed in [tests.tsv](tests.tsv) using that file's inputs. The [nested vector tests](../bootstrap/test_nested_vectors.py) cover `transpose` and the [launcher tests](../tools/test_cli.py) cover `verify_pair`.
+
+## Hand off three buffers
+
+```sh
+./slop run examples/dispatch.slop
+```
+
+The [queue](../design/card.md#bounded-queues) holds two messages. When the third send returns `Full`, the sender can still read `three`. Once the dispatcher takes the first message, the queue has room for the third.
+
+The dispatcher starts two copies of `/bin/cat`, each with its own input. As soon as either finishes, the dispatcher starts the last command. It saves replies by job ID so they print in input order. The [queue tests](../bootstrap/test_queue.py) also check that stopping a receiver releases its queued buffers and leaves unsent messages with their senders.
 
 ## Count inventory
 
