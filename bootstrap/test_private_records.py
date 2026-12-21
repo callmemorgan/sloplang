@@ -13,6 +13,13 @@ pub fn start()->Status = Status(100)
 pub fn finish()->Status = Status(599)
 """
 USE = "use api.{Status,start,finish}\n"
+OPAQUE = """type Root = {tag:usize}
+pub type Store[T] = opaque {root:Root,items:Vec[T]}
+pub fn open[T]()->Store[T] = Store[T](Root(1),Vec[T]())
+pub fn insert[T](mut s:Store[T],row:T)->Unit = s.items.push(row)
+pub fn read[T](in s:Store[T])->T = s.items[0]
+"""
+CLIENT = "use api.{Store,open,insert,read}\n"
 
 
 class PrivateRecords(unittest.TestCase):
@@ -146,3 +153,61 @@ fn main()->Unit = {
         self.check("", b"3\n", *flags)
         self.reject(flags, "private_constructor", "Status", "--focus", "accept", "--body",
                     "if is_server_error(Status(raw)) then 1 else 2")
+
+    def test_opaque_generic_owner_allows_only_module_operations(self):
+        body = CLIENT + """fn main()->Unit = {
+ let mut s=open[usize]()
+ insert(mut s,42)
+ print_num(read(s))
+}
+"""
+        self.check("", b"42\n", *self.files(OPAQUE, body))
+        for expr, token in [("s.items[0]", "items"), ("s.root.tag", "root")]:
+            with self.subTest(expr=expr):
+                self.reject(self.files(OPAQUE, body.replace("read(s)", expr)), "opaque_field", token)
+        unnamed = body.replace("read(s)", "open[usize]().root.tag")
+        err = self.reject(self.files(OPAQUE, unnamed), "compile", "open[usize]()")
+        self.assertIn("named loan", err["message"])
+        self.reject(self.files(OPAQUE, body.replace("insert(mut s,42)", "s.items.push(1)")),
+                    "opaque_field", "items")
+        self.reject(self.files(OPAQUE, body.replace("open[usize]()", "Store[usize](1,Vec[usize]())")),
+                    "private_constructor", "Store")
+        self.reject(self.files(OPAQUE, body.replace("read(s)", "extract(s)") +
+                               "fn extract[T](in s:T)->usize = s.root.tag\n"), "opaque_field", "root")
+        self.reject(self.files(OPAQUE, body.replace("insert(mut s,42)", "touch(mut s.root.tag)") +
+                               "fn touch(mut n:usize)->Unit = { n=0 }\n"), "opaque_field", "root")
+
+    def test_opaque_plain_value_can_be_mutated_in_its_own_module(self):
+        api = """pub type Counter = opaque {n:usize}
+pub fn zero()->Counter = Counter(0)
+fn add(mut n:usize)->Unit = { n=n+1 }
+pub fn advance(mut c:Counter)->Unit = add(mut c.n)
+pub fn read(c:Counter)->usize = c.n
+"""
+        source = """use api.{Counter,zero,advance,read}
+type Box = {value:Counter}
+fn main()->Unit = {
+ let mut b=Box(zero())
+ advance(mut b.value)
+ print_num(read(b.value))
+}
+"""
+        self.check("", b"1\n", *self.files(api, source))
+        self.reject(self.files(api, source.replace("read(b.value)", "b.value.n")), "opaque_field", "n")
+        self.reject(self.files(api, source.replace("read(b.value)", "zero().n")), "opaque_field", "n")
+        self.reject(self.files(api, source.replace("advance(mut b.value)", "f(mut b.value.n)") +
+                               "fn f(mut x:usize)->Unit = { x=2 }\n"), "opaque_field", "n")
+        self.check("fn opaque()->usize = 0\nfn main()->usize = opaque()", b"")
+        self.assertIn(b"opaque_record\n", self.generated(api, "--tree"))
+        symbol = json.loads(self.generated(api, "--symbols", "--json"))["symbols"][0]
+        self.assertTrue(symbol["private_constructor"] and symbol["opaque"])
+
+    def test_only_a_hidden_layout_can_reference_a_private_type(self):
+        visible = OPAQUE.replace("= opaque", "=")
+        self.reject(self.files(visible, CLIENT + "fn main()->Unit = ()"), "compile", "Root")
+
+    def test_opaque_types_stay_outside_the_contract_profile(self):
+        decl = "type Stored = opaque {n:u32}"
+        flags = self.files("", f"pub {decl}\nfn unwrap(x:Stored)->u32 = x.n\n")
+        err = self.reject(flags, "compile", decl, "--focus", "unwrap", "--proof-input")
+        self.assertIn("outside the proof profile", err["message"])

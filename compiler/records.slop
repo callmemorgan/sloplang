@@ -13,8 +13,8 @@ fn record_header(mut self:Compiler,d:usize)->Unit = {
  need(type_id(record)==d,d,"duplicate type")
  let end=record_end(d)
  need(end>1,d,"record needs a field")
- let restricted=private_constructor(d)
- need(!restricted || !compiler_mode(),d,"private constructors require an ordinary program")
+ let restricted=private_constructor(d) && !hidden_fields(d)
+ need(!private_constructor(d) || !compiler_mode(),d,"private constructors require an ordinary program")
  let state=state_type(record)
  if !state { register(child(d,0),record,false) }
  for i in 1..end {
@@ -33,6 +33,18 @@ fn record_header(mut self:Compiler,d:usize)->Unit = {
   need(!owner(t) || state || owns_fields(d),child(f,1),"unsupported owned field")
   note_number(f,dep)
   if !state { add_parameter(t) }
+ }
+}
+
+// An opaque representation belongs to its module. Check the projection's
+// original file, including for generic code instantiated by another module.
+fn field_access(mut self:Compiler,d field:usize,writing:Bool)->Unit = {
+ if hidden_fields(d) then {
+  if module_of(field)!=module_of(d) {
+   report(source_span(NodeId(field)),"opaque_field","only the defining module can access this field","","",spelling(d,0),0)
+  }
+ } else if writing && private_constructor(d) {
+  report(source_span(NodeId(field)),"private_field","fields of this record are read-only","","",spelling(d,0),0)
  }
 }
 
@@ -62,6 +74,7 @@ fn check_field(mut self:Compiler,id:usize,nested:Bool)->Unit = {
  else {
   let d=type_id(if context_type(t) then TNamed("CompilerState") else t)
   need(d!=0 && is_kind(d,KRecord),field,"expected a record")
+  field_access(d,field,false)
   for i in 1..record_end(d) {
    let f=child(d,i)
    if spelling(f,0)==text(field) { annotate(id,child_type(f,1)) }
@@ -157,7 +170,7 @@ fn measure_layout(mut self:Compiler,d:usize)->Unit = {
  // Before layout this slot names the first Vec element use. Afterwards
  // 0 means plain data, 1 a non-shareable layout, 2 shared handles only.
  let usage=number_of(child(d,0))
- if private_constructor(d) { need(!handles,d,"a private constructor requires plain fields") }
+ if private_constructor(d) && !hidden_fields(d) { need(!handles,d,"a private constructor requires plain fields") }
  if usage!=0 { need(!handles,usage,"a vector element cannot contain a resource handle") }
  if record && owns_fields(d) then need(!handles,d,"an owning record cannot contain a resource handle")
  else note_number(child(d,0),if !shared then 1 else if handles then 2 else 0)

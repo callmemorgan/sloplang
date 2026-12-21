@@ -4,10 +4,13 @@
 // both a module prefix (0_) and the names of user functions on stdin.
 fn library_key(name:Bytes)->Bytes = join_bytes("0N_",name)
 
-fn library_native(mut self:Compiler,owner:Bytes,mask:usize,result args name:Bytes)->Unit = {
+fn library_native(mut self:Compiler,owner:Bytes,mask:usize,result args name:Bytes)->Unit =
+ library_service(owner,mask+1024,result,args,name)
+
+fn library_service(mut self:Compiler,owner:Bytes,mask:usize,result args name:Bytes)->Unit = {
  let key=library_key(name)
  ensure(return_type(key)==TUnknown,"duplicate private library operation")
- native(mask,result,args,key)
+ service(mask,result,args,key)
  self.signatures[self.signatures.len-1].owner=owner
 }
 
@@ -21,6 +24,7 @@ fn library_services(mut self:Compiler)->Unit = {
  let process=256
  let serial=512
  let command=process+io+alloc+serial+state
+ library_service("history",serial+state,"usize","","history_stamp")
  library_native("fs",io+fs+alloc+serial,"usize","Bytes,Bytes","file_replace_sync")
  library_native("fs",fs+alloc+state+serial,"Bytes","Words","file_walk_status")
  library_native("process",command,"usize","Strings,usize,Bytes,Buffer,Buffer","proc_capture")

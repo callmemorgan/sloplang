@@ -5,6 +5,7 @@
 fn proof_mode(in self:Compiler)->Bool = self.config.query.proof
 
 fn proof_header(mut self:Compiler,d:usize)->Unit = {
+ need(!hidden_fields(d),d,"opaque records are outside the proof profile")
  need(!generic(d) && (is_kind(d,KFunction) || is_kind(d,KRecord)),d,
   "proof modules support ordinary functions and records")
  if is_kind(d,KFunction) {

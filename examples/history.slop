@@ -1,0 +1,45 @@
+use std.history.{History,Version,Change,history,publish,refilter,revise,lookup,release}
+use std.map.{Entry}
+use std.option.{unwrap_or}
+use std.http.{parse_status,is_server_error}
+
+type Sample = {status:u32,ms:usize}
+
+fn server(row:usize,r:Sample)->Bool !{} = match parse_status(r.status) {
+  Ok(status) => is_server_error(status),
+  Err(raw) => false
+}
+
+fn saved(change:Change)->Result[Version,Change] !{} = match change {
+  Saved(v) => Ok(v),
+  StaleVersion | MissingKey | HistoryFull => Err(change),
+  OutOfOrder(i) => Err(change)
+}
+
+fn duration(in h:History[Sample],v:Version,key:usize)->usize !{} =
+  unwrap_or(lookup(h,v,key),Sample(0,0)).ms
+
+fn total(in h:History[Sample],v:Version)->usize !{} =
+  duration(h,v,0)+duration(h,v,2)
+
+fn run()->Result[Unit,Change] = {
+  let mut entries=Vec[Entry[usize,Sample]]()
+  entries.push(Entry(0,Sample(503,137)))
+  entries.push(Entry(2,Sample(404,53)))
+  let mut h=history[Sample]()
+  let mut change=StaleVersion
+  publish(mut h,entries,mut change)
+  let baseline=saved(change)?
+  revise(mut h,baseline,0,Sample(503,130),mut change)
+  let correction=saved(change)?
+  refilter(mut h,baseline,server,mut change)
+  let filtered=saved(change)?
+
+  print_num(total(h,baseline))
+  print_num(total(h,correction))
+  release(mut h,baseline)
+  print_num(total(h,filtered))
+  Ok()
+}
+
+fn main()->usize = match run() { Ok=>0, Err(problem)=>1 }

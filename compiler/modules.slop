@@ -115,7 +115,7 @@ fn resolve_references(mut self:Compiler,d:usize)->Unit = {
   for i in 1..arity(d) {
    let item=child(d,i)
    if is_kind(item,KFieldDecl) || is_kind(item,KVariant) {
-    for j in 1..arity(item) { resolve_type(d,child(item,j),published) }
+    for j in 1..arity(item) { resolve_type(d,child(item,j),published && !hidden_fields(d)) }
    }
   }
  }

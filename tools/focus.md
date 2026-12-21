@@ -20,6 +20,8 @@ A plain view needs valid syntax and module structure. It can still show unresolv
 - `--with-callers` includes the callers' definitions and shares their dependencies.
 - `--compact` labels omitted fields and cases. Wide records can shrink even when several fields share the same nested record type. Those fields stay visible. Recursive and unresolved layouts, match contexts, and explicit type lookups stay complete. Checking always uses the full source.
 
+An imported [opaque record](../design/language.md#records-and-local-modules) appears as a header such as `pub type History[T] = opaque {...}`. Run `./slop focus total --file examples/history.slop --compact` to see it. When the defining module is the entry file, Focus can show the layout.
+
 ## Export declarations
 
 ```sh

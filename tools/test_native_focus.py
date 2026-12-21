@@ -264,6 +264,21 @@ fn main()->usize = choose(now(),nil,now)
         bad = self.query(*query, "--body", original.replace("0", "false"), status=1)
         self.assertIn("body", bad)
 
+    def test_imported_opaque_record_shows_the_interface_only(self):
+        from bootstrap.test_private_records import CLIENT, OPAQUE
+
+        api = self.work / "api.slop"
+        api.write_text(OPAQUE)
+        self.entry.write_text(CLIENT + "fn main()->Unit = { let mut s=open[usize]()\n insert(mut s,1) }\n")
+        program = Program.load(self.entry, compiler=SLOPC)
+        for compact in (False, True):
+            flags = ["--compact"] if compact else []
+            shown = self.invoke("main", "--file", self.entry, *flags).decode()
+            self.assertEqual(shown, program.context("main", compact=compact))
+            self.assertIn("pub type Store[T] = opaque {...}", shown)
+            self.assertNotIn("root:Root", shown)
+        self.assertIn(b"root:Root", self.invoke("read", "--file", api))
+
     def test_per_specialization_and_unchecked_templates(self):
         self.entry.write_text("""fn keep[T](x:T)->T = x
 fn never[T](x:T)->T = x+true

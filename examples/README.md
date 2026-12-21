@@ -37,12 +37,24 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 | [generics](generics.slop) | Read a setting or use a default | `port=8080\n` with arguments `port 80` | `8080` |
 | [inventory](inventory.slop) | Combine duplicate keys in an ordered map | `washers 4\nbolts 2\nbolts 3\n` | `bolts 5`, `washers 4` |
 | [verify_pair](verify_pair.slop) | Check two workspaces in parallel and save both results | [Two copies of overlap](#check-two-workspaces) | `passed`, `passed` |
+| [history](history.slop) | Keep a baseline, a correction and a refiltered report | None | `190`, `183`, `137` |
 | [report](report.slop) | Collect matching durations and add them in one pass | None | `3`, `5`, `8` |
 | [status](status.slop) | Validate raw codes, then keep server errors | None | `500`, `599` |
 | [accumulate](accumulate.slop) | Collect two durations in order and add them | None | `3`, `5`, `8` |
 | [dispatch](dispatch.slop) | Pass owned buffers to a pair of child processes | None | `sender kept three`, `one`, `two`, `three` |
 
 [`./slop test`](../tools/testing.md) checks the programs listed in [tests.tsv](tests.tsv) using that file's inputs. The [nested vector tests](../bootstrap/test_nested_vectors.py) cover `transpose` and the [launcher tests](../tools/test_cli.py) cover `verify_pair`.
+
+## Keep old reports available
+
+```sh
+./slop run examples/history.slop
+./slop focus total --file examples/history.slop --compact
+```
+
+[The original report](history.slop) contains a 503 that took 137 ms and a 404 that took 53 ms. Correcting the first duration to 130 gives a new total of 183. Filtering the original for server errors gives 137. The program releases the original before reading that last result.
+
+[The language card](../design/card.md#immutable-versions) covers the operations and error cases. Focus shows the public `History` type without listing its private storage.
 
 ## Filter and sum a report
 

@@ -15,3 +15,4 @@ inventory	examples/inventory.slop	washers 4\nbolts 2\nnuts ?\nbolts 3\ngaskets 0
 accumulate	examples/accumulate.slop		3\n5\n8\n		0
 status	examples/status.slop		500\n599\n		0
 report	examples/report.slop		3\n5\n8\n		0
+history	examples/history.slop		190\n183\n137\n		0

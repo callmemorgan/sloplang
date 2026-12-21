@@ -65,13 +65,14 @@ fn declaration(mut self:Parser)->Unit = {
     type_ref()
     effect_row()
     finish(start,"callback")
-   } else if at("{") || (at("private") && ahead("{")) then {
-    // Contextual here only. A variant or function named private stays valid.
-    let restricted=at("private")
+   } else if at("{") || ((at("private") || at("opaque")) && ahead("{")) then {
+    // These modifiers remain ordinary identifiers everywhere else.
+    let restricted=at("private") || at("opaque")
+    let hidden=at("opaque")
     if restricted then advance() else ()
     delimited("field_decl","}")
     if at("where") then clause("where") else ()
-    finish(start,if restricted then "private_record" else "record")
+    finish(start,if hidden then "opaque_record" else if restricted then "private_record" else "record")
    } else {
     list("variant","|")
     finish(start,"tags")

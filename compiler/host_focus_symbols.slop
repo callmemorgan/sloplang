@@ -38,6 +38,7 @@ fn symbol_row(in self:Compiler,dst:Buffer,d:NodeId,calls:SymbolCalls)->Unit = {
  json_string(dst,name)
  json_detail(dst,"kind",tag(d.raw))
  if private_constructor(d.raw) { buf_append(dst,",\"private_constructor\":true") }
+ if hidden_fields(d.raw) { buf_append(dst,",\"opaque\":true") }
  buf_append(dst,if is_public(d.raw) then ",\"public\":true" else ",\"public\":false")
  driver_number(dst,",\"start\":",start)
  driver_number(dst,",\"header_end\":",header)

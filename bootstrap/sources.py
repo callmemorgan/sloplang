@@ -217,8 +217,9 @@ SYSTEM = {
     "word_truncate": (["Words", "usize"], "Unit"),
 }
 # The private ABI is checked separately. Application code only sees the
-# public functions in std.process and std.fs, including in Focus queries.
+# public functions in the owning modules, including in Focus queries.
 NATIVE_ONLY = {
+    "history_stamp": ([], "usize"),
     "file_replace_sync": (["Bytes", "Bytes"], "usize"),
     "file_walk_status": (["Words"], "Bytes"),
     "proc_batch": (["Strings", "Words", "Strings", "usize", "Words", "Strings", "Strings"], "usize"),

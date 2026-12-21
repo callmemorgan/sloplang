@@ -284,6 +284,17 @@ pub fn value(n:usize)->usize = if same(Key(n),Key(0)) then 0 else first(n-1)
         api.write_bytes(direct)
         self.assertEqual(self.paired()["reused"], 0)
 
+    def test_hiding_a_field_invalidates_a_cached_reader(self):
+        api = self.work / "api.slop"
+        visible = b"pub type T = private {x:usize}\npub fn make()->T = T(1)\n"
+        api.write_bytes(visible)
+        self.entry.write_bytes(b"use api.{T,make}\nfn main()->usize = make().x\n")
+        self.assertEqual(self.paired()["cache"], "miss")
+        api.write_bytes(visible.replace(b"private", b"opaque"))
+        self.assertEqual(self.paired(status=1)["code"], "opaque_field")
+        api.write_bytes(visible)
+        self.assertEqual(self.paired()["cache"], "hit")
+
     def test_pipes_and_direct_calls_keep_body_edits_distinct(self):
         source = b"fn minus(a b:usize)->usize = a-b\nfn main()->usize = 9 |> minus(2)\n"
         self.entry.write_bytes(source)

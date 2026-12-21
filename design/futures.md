@@ -146,6 +146,8 @@ Models can describe changes as small updates, and reviewers can compare both ver
 
 **Decision test.** Compare a shared map against copying and against replaying edits on a fixed baseline. Measure both one-record corrections and full refilters, including peak and retained memory after old versions are dropped. Keep unique ownership as the default if sharing only pays off on history-heavy workloads.
 
+**M11 result.** [Shared pages](card.md#immutable-versions) save space over copies when many small edits coexist. [Replay](../benchmarks/history/README.md) used even less space for those edits. After a refilter, replay still had to keep the original data. Ordinary collections still have a single owner. Programs can opt into a history when they need it.
+
 ### 7. Supervised workers
 
 Split a large report into bounded chunks, transfer each owned batch to a worker and combine the results in input order. Use [Erlang/OTP supervision](https://www.erlang.org/doc/system/sup_princ.html) to contain failure. A supervisor can replace a worker, yet repeating a completed batch could count the same 137 ms twice. The [test runner](../tools/testing.md#supervision-and-retries) already makes retries an explicit choice.

@@ -325,6 +325,18 @@ class FileRecheckTests(unittest.TestCase):
         api.write_bytes(direct)
         self.assertEqual(self.check(source, 3), before)
 
+    def test_opaque_edits_recheck_the_unchanged_client(self):
+        api = self.root / "api.slop"
+        visible = b"pub type T = private {n:usize}\npub fn make()->T = T(8)\n"
+        api.write_bytes(visible)
+        source = b"use api.{T,make}\nfn main()->usize = make().n\n"
+        self.start()
+        before = self.check(source, 2, reused=0)
+        api.write_bytes(visible.replace(b"private", b"opaque"))
+        self.reject(source, "opaque_field", b"n")
+        api.write_bytes(visible)
+        self.assertEqual(self.check(source, 2), before)
+
     def test_worker_registration_survives_body_edits(self):
         (self.work / "files").mkdir()
         (self.work / "files/one").write_bytes(b"data")

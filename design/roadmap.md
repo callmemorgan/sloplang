@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**Slop is pursuing [all seven goals](futures.md).** [M9](#m9-run-a-report-in-one-pass) brings callback effects and validated statuses together in a one-pass report. [M10](#m10-check-the-reports-storage-and-cleanup) checks how it borrows input and releases temporary storage. Next, M11 and M12 explore optional history and supervision.
+**Slop is pursuing [all seven goals](futures.md).** [M9](#m9-run-a-report-in-one-pass) brings callback effects and validated statuses together in a one-pass report. [M10](#m10-check-the-reports-storage-and-cleanup) checks how it borrows input and releases temporary storage. [M11](#m11-keep-old-reports-available) measures the cost of keeping old reports. Next, M12 tests supervision.
 
 [Milestones](#milestones-after-m6) · [Seven goals](#how-we-judge-progress) · [Delivered work](#delivered-work) · [Language card](card.md#native-compiler)
 
@@ -27,8 +27,8 @@ We use [one shared report](futures.md#one-change-seven-designs) to test these mi
 | M8 · Verified module boundaries | [Delivered](#m8-validate-a-status-at-the-module-boundary) | A module controls construction of a validated status. Prove that callers validate it and that the public filter excludes 600. Reject an attempt to forge the value. |
 | M9 · One-pass pipelines | [Delivered](#m9-run-a-report-in-one-pass) | Reuse one filter for collection and summation. Preserve order and the first error. Show the sum takes one pass without an intermediate list. Measure actual allocations separately from effect permissions. |
 | M10 · Ownership and cleanup proofs | [Delivered](#m10-check-the-reports-storage-and-cleanup) | Prove that the report's borrowed view stays inside its loop and each temporary buffer is released once, including on early exits. Identify the assumptions about the runtime. |
-| M11 · Shared snapshots | Next experiment | Compare opt-in snapshots, copying and replay for a single correction and a full refilter. Measure retained memory before and after releasing old versions. |
-| M12 · Supervised workers | Experiment | Transfer owned batches to long-lived workers. Interrupt a worker after publication and before its reply. Keep the sibling's result, flag the uncertain outcome and prevent double counting. |
+| M11 · Shared snapshots | [Delivered](#m11-keep-old-reports-available) | Compare opt-in snapshots, copying and replay for a single correction and a full refilter. Measure retained memory before and after releasing old versions. |
+| M12 · Supervised workers | Next experiment | Transfer owned batches to long-lived workers. Interrupt a worker after publication and before its reply. Keep the sibling's result, flag the uncertain outcome and prevent double counting. |
 
 The [verifier plan](lab.md#build-order) tracks a separate question. Which parts of a running program can we prove? A feature may work in the native compiler while its proof remains open.
 
@@ -65,6 +65,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M8 | [Validate a status at the module boundary](#m8-validate-a-status-at-the-module-boundary) |
 | M9 | [Run a report in one pass](#m9-run-a-report-in-one-pass) |
 | M10 | [Check the report's storage and cleanup](#m10-check-the-reports-storage-and-cleanup) |
+| M11 | [Keep old reports available](#m11-keep-old-reports-available) |
+
+### M11. Keep old reports available
+
+[Run the example](../examples/README.md#keep-old-reports-available) to read three versions of the same report. The [library](../std/history.slop) shares pages that stay the same. One history owns all the storage. A version is a small copyable handle, and releasing it invalidates every copy of that handle.
+
+**Keep sharing optional.** In the [comparison](../benchmarks/history/README.md), keeping 32 independent corrections took about 2.0 MiB with shared pages, 49.5 MiB with full copies and 1.5 MiB with replay. After a full refilter, a plain copy kept the least memory once the old version was gone. [Proofs](verification.md#history-search-and-reference-counts) cover search and reference count arithmetic under explicit assumptions.
 
 ### M10. Check the report's storage and cleanup
 

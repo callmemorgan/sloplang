@@ -24,7 +24,7 @@ Two smaller tools would help here. A formatter should leave already formatted co
 | --- | --- | --- |
 | Data and types | Named records, distinct IDs, tagged unions and [generic functions](card.md#generics) | Can we allow `match` in more expressions and support reusable operations through coherent traits? |
 | Errors | [`Result[T,E]` and `?`](../examples/unhex.slop) preserve error types. A successful result can carry an owner. | How can an ordinary union hold an owned value and still clean it up exactly once on every path? |
-| Collections | [Nested vectors](../examples/transpose.slop) own rows. [Ordered maps](card.md#ordered-maps) pair copyable keys and values. | How should a map transfer an owned value on replacement or removal? What would sets, fixed arrays and arenas with checked handles cost? |
+| Collections | [Nested vectors](../examples/transpose.slop) own rows. [Ordered maps](card.md#ordered-maps) pair copyable keys and values. [Histories](card.md#immutable-versions) can share unchanged pages. | How should a map transfer an owned value on replacement or removal? What would sets, fixed arrays and arenas with checked handles cost? |
 | Modules | [Explicit imports](../bootstrap/README.md#local-modules) resolve local files from a root. | How can local packages preserve stable identities and reproducible builds across machines? |
 | Files and text | [Input cursors](../bootstrap/README.md#streams-files-and-workers) read chunks. `Bytes` can contain any bytes. | Can a program copy a binary file in bounded memory, report a failed write and close the file reliably? How should validated UTF-8 differ from raw bytes? |
 | Functional code | Pipes and [one-pass reductions](card.md#filter-and-fold-a-vector) with named callbacks | Can [`sum_even`](../examples/pipeline.slop) use scoped lambdas with the same guarantees about borrowing, allocation and the first error? |
@@ -40,7 +40,7 @@ A file inspection tool needs to tell a missing file apart from the wrong kind of
 
 ### Decisions to make before these features meet
 
-- **Names.** Importing a type brings its public constructors into scope. [Private construction](language.md#records-and-local-modules) keeps a record's fields readable. A new standard helper must preserve the meaning of an existing `Ok` in [`Reply`](../examples/reply.slop). Keep full-arity calls explicit and require both sides to opt into `self`.
+- **Names.** Importing a type brings its public constructors into scope. A [`private` record](language.md#records-and-local-modules) keeps fields readable. An `opaque` record hides them from other modules. A new standard helper must preserve the meaning of an existing `Ok` in [`Reply`](../examples/reply.slop). Keep full-arity calls explicit and require both sides to opt into `self`.
 - **Lifetimes.** A [view](../bootstrap/README.md#storage-and-borrowing) protects its owner until the block ends. Growing a collection must never leave a stale view. Keep borrowed data out of stored records and suspended tasks.
 - **Layout.** A shared field name does not guarantee a compatible C layout. Keep structural access read-only and make any copying visible.
 - **Proofs.** Only a proved claim with valid dependencies can justify removing a check. Keep [native runtime behavior](../bootstrap/README.md#runtime-checks) distinct from the [proposed proof rules](verification.md).

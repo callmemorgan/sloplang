@@ -199,10 +199,17 @@ fn focus_short_type(in self:Compiler,uses:FocusUses,d:NodeId,record:Bool)->Bytes
  if omitted>=2 && focus_characters(short)<=focus_characters(full)/2 then short else full
 }
 
+fn opaque_header(in self:Compiler,d:NodeId)->Bytes = {
+ let last=if generic(d.raw) then 1 else 0
+ let src=node_source(module_of(d.raw))
+ join_bytes(src[outer_start(d.raw)..source_end(child(d.raw,last))]," = opaque {...}")
+}
+
 fn focus_decl(in self:Compiler,index:FocusIndex,uses:FocusUses,d:NodeId)->Bytes = {
  let compact=self.config.query.compact && !map_has(uses.flags,"complete")
  let kind=node_kind(d.raw)
  if kind==KFunction then focus_signature(d)
+ else if hidden_fields(d.raw) && module_of(d.raw)!=0 then opaque_header(d)
  else if compact && kind==KTags then focus_short_type(uses,d,false)
  else if compact && kind==KRecord && arity(d.raw)>=7 && !index.ambiguous &&
     !map_has(uses.calls,focus_name(d)) && focus_plain(index,d) then focus_short_type(uses,d,true)
@@ -246,7 +253,7 @@ fn focus_expand(in self:Compiler,index:FocusIndex,view:FocusView)->Unit = {
  while pos<map_len(uses.types) decreases map_len(index.types)-pos {
   let d=NodeId(map_get(uses.types,map_key(uses.types,pos)))
   focus_select(view,d)
-  focus_interface(index,uses,d)
+  if !hidden_fields(d.raw) || module_of(d.raw)==0 { focus_interface(index,uses,d) }
   pos=pos+1
  }
 }

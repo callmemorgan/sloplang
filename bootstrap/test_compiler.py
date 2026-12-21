@@ -578,13 +578,16 @@ int main(int argc, char **argv) {
             while stack:
                 node = stack.pop()
                 stack.extend(node.children)
-                if node.kind == "call" and node.children[0].text(source) in ("provide", "service", "native", "library_native"):
+                if node.kind == "call" and node.children[0].text(source) in (
+                        "provide", "service", "native", "library_native", "library_service"):
                     call = node.children[0].text(source)
                     result, args, names = (json.loads(n.text(source)) for n in node.children[-3:])
                     for name in names.split():
-                        if call == "library_native":
+                        if call in ("library_native", "library_service"):
                             self.assertEqual(routine, "library_services")
+                            self.assertEqual(call == "library_service", name == "history_stamp")
                             self.assertEqual(json.loads(node.children[1].text(source)),
+                                             "history" if name == "history_stamp" else
                                              "fs" if name.startswith("file_") else "process")
                         else:
                             self.assertEqual(call != "provide", source == self.source and name in (BUILTINS | CORE))

@@ -1,0 +1,277 @@
+// A version belongs to one history. Reusing a storage slot never revives
+// a released version. Each live directory owns one reference per page.
+use std.map.{Entry}
+use std.option.{Option}
+
+pub type Version = private {slot:usize,revision:usize}
+pub type Change = Saved(Version) | StaleVersion | MissingKey | OutOfOrder(usize) | HistoryFull
+pub type Keep[T] = fn(usize,T)->Bool !{}
+pub type Step[T,A] = fn(A,usize,T)->A !{io,alloc,state}
+
+type Part = {page:usize,high:usize,past:usize}
+type Root = {parts:Vec[Part],revision:usize}
+
+pub type History[T] = opaque {
+  pages:Vec[Vec[Entry[usize,T]]],refs:Vec[usize],free_pages:Vec[usize],
+  roots:Vec[Root],free_roots:Vec[usize]
+}
+
+// Decode a new baseline straight into pages. Keep the builder separate
+// from the history until every key has passed validation.
+pub type Batch[T] = opaque {pages:Vec[Vec[Entry[usize,T]]]}
+
+pub fn batch[T]()->Batch[T] !{alloc} = Batch(Vec[Vec[Entry[usize,T]]]())
+
+pub fn staged[T](in b:Batch[T])->usize !{} = {
+  let n=b.pages.len
+  if n==0 then 0 else (n-1)*page_size()+b.pages[n-1].len
+}
+
+pub fn stage[T](mut b:Batch[T],row:Entry[usize,T])->Unit !{alloc,state} = {
+  if b.pages.len==0 || b.pages[b.pages.len-1].len==page_size() {
+    b.pages.push(Vec[Entry[usize,T]]())
+  }
+  let last=b.pages.len-1
+  b.pages[last].push(row)
+}
+
+pub fn discard[T](mut b:Batch[T])->Unit !{state} = b.pages.clear()
+
+pub fn history[T]()->History[T] !{alloc} =
+  History(Vec[Vec[Entry[usize,T]]](),Vec[usize](),Vec[usize](),Vec[Root](),Vec[usize]())
+
+pub fn page_size()->usize !{} = 128
+
+pub fn live_pages[T](in h:History[T])->usize !{} = h.pages.len-h.free_pages.len
+
+pub fn live_versions[T](in h:History[T])->usize !{} = h.roots.len-h.free_roots.len
+
+pub fn active[T](in h:History[T],v:Version)->Bool !{} =
+  v.revision!=0 && v.slot<h.roots.len && h.roots[v.slot].revision==v.revision
+
+fn count[T](in h:History[T],slot:usize)->usize !{} = {
+  let n=h.roots[slot].parts.len
+  if n==0 then 0 else h.roots[slot].parts[n-1].past
+}
+
+pub fn size[T](in h:History[T],v:Version)->Option[usize] !{} =
+  if active(h,v) then Some(count(h,v.slot)) else None
+
+// Search by largest key or exclusive ending rank. After a refilter,
+// pages can have different lengths. Empty pages are never linked.
+fn segment[T](in h:History[T],slot needle:usize,rank:Bool)->usize !{} = {
+  let mut lo=0
+  let mut hi=h.roots[slot].parts.len
+  while lo<hi decreases hi-lo {
+    let mid=lo+(hi-lo)/2
+    let p=h.roots[slot].parts[mid]
+    if (if rank then needle>=p.past else needle>p.high) then { lo=mid+1 }
+    else { hi=mid }
+  }
+  lo
+}
+
+fn locate[T](in h:History[T],page key:usize)->usize !{} = {
+  let mut lo=0
+  let mut hi=h.pages[page].len
+  while lo<hi decreases hi-lo {
+    let mid=lo+(hi-lo)/2
+    if h.pages[page][mid].key<key then { lo=mid+1 } else { hi=mid }
+  }
+  lo
+}
+
+pub fn lookup[T](in h:History[T],v:Version,key:usize)->Option[T] !{} = {
+  if !active(h,v) { return None }
+  let part=segment(h,v.slot,key,false)
+  if part==h.roots[v.slot].parts.len { return None }
+  let page=h.roots[v.slot].parts[part].page
+  let row=h.pages[page][locate(h,page,key)]
+  if row.key==key then Some(row.value) else None
+}
+
+pub fn entry_at[T](in h:History[T],v:Version,index:usize)->Option[Entry[usize,T]] !{} = {
+  if !active(h,v) || index>=count(h,v.slot) { return None }
+  let p=h.roots[v.slot].parts[segment(h,v.slot,index,true)]
+  let start=p.past-h.pages[p.page].len
+  Some(h.pages[p.page][index-start])
+}
+
+// Walk in key order without searching the directory for every row.
+pub fn fold[T,A](in h:History[T],v:Version,seed:A,step:Step[T,A])->Option[A] = {
+  if !active(h,v) { return None }
+  let mut total=seed
+  for i in 0..h.roots[v.slot].parts.len {
+    let page=h.roots[v.slot].parts[i].page
+    for j in 0..h.pages[page].len {
+      let row=h.pages[page][j]
+      total=step(total,row.key,row.value)
+    }
+  }
+  Some(total)
+}
+
+fn directory[T](mut h:History[T],stamp:usize,mut slot:usize)->Unit !{alloc,state} = {
+  if h.free_roots.len==0 then {
+    slot=h.roots.len
+    h.roots.push(Root(Vec[Part](),stamp))
+  } else {
+    slot=h.free_roots.pop()
+    h.roots.set(slot,Root(Vec[Part](),stamp))
+  }
+}
+
+fn reserve[T](mut h:History[T],mut page:usize)->Unit !{alloc,state} = {
+  if h.free_pages.len==0 then {
+    page=h.pages.len
+    h.pages.push(Vec[Entry[usize,T]]())
+    h.refs.push(0)
+  } else { page=h.free_pages.pop() }
+}
+
+fn link[T](mut h:History[T],slot page:usize)->Unit !{alloc,state} = {
+  let n=h.pages[page].len
+  let last=h.pages[page][n-1].key
+  let past=count(h,slot)+n
+  let users=h.refs[page]
+  h.refs.set(page,users+1)
+  h.roots[slot].parts.push(Part(page,last,past))
+}
+
+// Move page buffers only on success. Reverse the short list of page
+// indices to restore the original order after popping the builder.
+pub fn publish_staged[T](mut h:History[T],mut b:Batch[T],mut result:Change)->Unit !{alloc,state} = {
+  let mut previous=0
+  let mut index=0
+  for i in 0..b.pages.len {
+    for j in 0..b.pages[i].len {
+      let key=b.pages[i][j].key
+      if index>0 && previous>=key { result=OutOfOrder(index)
+        return () }
+      previous=key
+      index=index+1
+    }
+  }
+  let stamp=history_stamp()
+  if stamp==0 { result=HistoryFull
+    return () }
+  let mut slot=0
+  directory(mut h,stamp,mut slot)
+  let mut pages=Vec[usize]()
+  for i in 0..b.pages.len {
+    let mut page=0
+    reserve(mut h,mut page)
+    h.pages.set(page,b.pages.pop())
+    pages.push(page)
+  }
+  for i in 0..pages.len {
+    let page=pages.pop()
+    link(mut h,slot,page)
+  }
+  result=Saved(Version(slot,stamp))
+}
+
+// Check all keys before changing the history.
+pub fn publish[T](mut h:History[T],in rows:Vec[Entry[usize,T]],mut result:Change)->Unit !{alloc,state} = {
+  for i in 1..rows.len {
+    if rows[i-1].key>=rows[i].key { result=OutOfOrder(i)
+      return () }
+  }
+  let stamp=history_stamp()
+  if stamp==0 { result=HistoryFull
+    return () }
+  let mut slot=0
+  directory(mut h,stamp,mut slot)
+  let mut i=0
+  while i<rows.len decreases rows.len-i {
+    let stop=if rows.len-i<page_size() then rows.len else i+page_size()
+    let mut page=0
+    reserve(mut h,mut page)
+    for j in i..stop { h.pages[page].push(rows[j]) }
+    link(mut h,slot,page)
+    i=stop
+  }
+  result=Saved(Version(slot,stamp))
+}
+
+// Copy only the page containing the correction. All other pages keep
+// their identity, even if the base is itself a branch of an older version.
+pub fn revise[T](mut h:History[T],base:Version,key:usize,value:T,mut result:Change)->Unit !{alloc,state} = {
+  if !active(h,base) { result=StaleVersion
+    return () }
+  let part=segment(h,base.slot,key,false)
+  let n=h.roots[base.slot].parts.len
+  if part==n { result=MissingKey
+    return () }
+  let source=h.roots[base.slot].parts[part].page
+  let index=locate(h,source,key)
+  if h.pages[source][index].key!=key { result=MissingKey
+    return () }
+  let stamp=history_stamp()
+  if stamp==0 { result=HistoryFull
+    return () }
+  let mut slot=0
+  directory(mut h,stamp,mut slot)
+  let mut page=0
+  reserve(mut h,mut page)
+  for i in 0..h.pages[source].len {
+    let row=if i==index then Entry(key,value) else h.pages[source][i]
+    h.pages[page].push(row)
+  }
+  for i in 0..n {
+    let child=if i==part then page else h.roots[base.slot].parts[i].page
+    link(mut h,slot,child)
+  }
+  result=Saved(Version(slot,stamp))
+}
+
+// On the first rejected row, copy the already accepted prefix and start
+// a new page. An entirely accepted page needs no copy or second scan.
+pub fn refilter[T](mut h:History[T],base:Version,keep:Keep[T],mut result:Change)->Unit !{alloc,state} = {
+  if !active(h,base) { result=StaleVersion
+    return () }
+  let stamp=history_stamp()
+  if stamp==0 { result=HistoryFull
+    return () }
+  let mut slot=0
+  directory(mut h,stamp,mut slot)
+  for i in 0..h.roots[base.slot].parts.len {
+    let source=h.roots[base.slot].parts[i].page
+    let mut page=0
+    let mut changed=false
+    for j in 0..h.pages[source].len {
+      let row=h.pages[source][j]
+      if keep(row.key,row.value) then {
+        if changed { h.pages[page].push(row) }
+      } else if !changed {
+        changed=true
+        reserve(mut h,mut page)
+        for k in 0..j {
+          let first=h.pages[source][k]
+          h.pages[page].push(first)
+        }
+      }
+    }
+    if !changed then link(mut h,slot,source)
+    else if h.pages[page].len>0 then link(mut h,slot,page)
+    else h.free_pages.push(page)
+  }
+  result=Saved(Version(slot,stamp))
+}
+
+// Release backing arrays immediately at zero references. Reuse the empty
+// descriptors later. Dropping the history releases all surviving versions.
+pub fn release[T](mut h:History[T],v:Version)->Unit !{alloc,state} = {
+  if !active(h,v) { return () }
+  for i in 0..h.roots[v.slot].parts.len {
+    let page=h.roots[v.slot].parts[i].page
+    let left=h.refs[page]-1
+    h.refs.set(page,left)
+    if left==0 {
+      h.pages.set(page,Vec[Entry[usize,T]]())
+      h.free_pages.push(page)
+    }
+  }
+  h.roots.set(v.slot,Root(Vec[Part](),0))
+  h.free_roots.push(v.slot)
+}

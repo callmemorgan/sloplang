@@ -98,7 +98,7 @@ fn clone_tree(mut self:Compiler,site decl:usize,definition:Bool)->Unit = {
    }
   }
   self.nodes.push(SyntaxNode(node.kind,node.span,ChildOffset(start),self.children.len-start,
-   node.height,node.outer,node.sealed,node.restricted,NoFact,0,node.link,node.qualified,0,NodeId(scope)))
+   node.height,node.outer,node.sealed,node.hidden,node.restricted,NoFact,0,node.link,node.qualified,0,NodeId(scope)))
  }
 }
 

@@ -14,7 +14,8 @@ fn same_declaration(in self:Compiler,in prior:Compiler,id previous:usize,signatu
  let mut same=file==module_of(prior,previous)
  let p=self.nodes[id]
  let q=prior.nodes[previous]
- same=same && p.count==q.count && is_public(id)==is_public(prior,previous) && p.kind==q.kind && p.restricted==q.restricted
+ same=same && p.count==q.count && is_public(id)==is_public(prior,previous) && p.kind==q.kind &&
+  p.restricted==q.restricted && p.hidden==q.hidden
  if same {
   let src=node_source(file)
   let before=node_source(prior,file)

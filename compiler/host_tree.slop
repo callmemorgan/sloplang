@@ -4,13 +4,17 @@
 fn store_node(mut self:Compiler,name:Bytes,start end count:usize)->Unit = {
  // Constructor visibility is a property of a record. Its fields, type
  // identity, layout and equality follow the usual record rules.
- let restricted=name=="private_record"
+ let hidden=name=="opaque_record"
+ let restricted=hidden || name=="private_record"
  let piped=name=="pipe"
  let kind=if restricted then KRecord else if piped then KCall else parse_kind(name)
  if piped { pipe_arguments(count) }
  if kind==KInvalid then syntax_issue("syntax",start,end,"unknown syntax node kind")
  else append_node(kind,start,end,count)
- if restricted { self.nodes[self.nodes.len-1].restricted=true }
+ if restricted {
+  self.nodes[self.nodes.len-1].restricted=true
+  self.nodes[self.nodes.len-1].hidden=hidden
+ }
 }
 
 // x |> f(y) arrives as [x, f, y]. Move the name in front before the
@@ -43,7 +47,7 @@ fn append_node(mut self:Compiler,kind:NodeKind,start end count:usize)->Unit = {
   while self.stack.len>base decreases self.stack.len { let removed=self.stack.pop() }
   let index=self.nodes.len
   let span=Span(self.current_file,ByteOffset(start),ByteOffset(end))
-  self.nodes.push(SyntaxNode(kind,span,ChildOffset(first),count,height,span.start,false,false,NoFact,0,
+  self.nodes.push(SyntaxNode(kind,span,ChildOffset(first),count,height,span.start,false,false,false,NoFact,0,
    NoLink,"",0,NodeId(0)))
   self.stack.push(NodeId(index))
  }
@@ -119,6 +123,11 @@ fn is_public(in self:Compiler,n:usize)->Bool = outer_start(n)!=source_start(n)
 fn private_constructor(in self:Compiler,n:usize)->Bool = {
  check_node(n)
  self.nodes[n].restricted
+}
+
+fn hidden_fields(in self:Compiler,n:usize)->Bool = {
+ check_node(n)
+ self.nodes[n].hidden
 }
 
 fn source_start(in self:Compiler,n:usize)->usize = {

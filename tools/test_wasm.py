@@ -209,7 +209,7 @@ process.exitCode = wasi.start(instance)
                 self.compare(data)
 
     def test_examples(self):
-        for name in ("wc", "first_line", "hello", "reply", "overlap", "factorial"):
+        for name in ("wc", "first_line", "hello", "reply", "overlap", "factorial", "history"):
             with self.subTest(name=name):
                 self.build(ROOT / "examples" / (name + ".slop"), ROOT)
                 self.assertNotIn("clock_time_get", self.imports)
@@ -225,6 +225,12 @@ process.exitCode = wasi.start(instance)
         self.check_stream(b"", b"3\n5\n8\n")
         self.build_source(EXITS)
         self.check_stream(b"", b"0\n1\n2\n6\n0\n0\n")
+
+    def test_staged_history_keeps_the_batch_on_validation_error(self):
+        from bootstrap.test_history import STAGED
+
+        self.build_source(STAGED)
+        self.check_stream(b"", b"128\n129\n0\n385\n385\n0\n1\n1\n0\n5\n385\n385\n0\n0\n")
 
     def test_generic_modules_and_callback(self):
         self.build(ROOT / "examples/generics.slop", ROOT)

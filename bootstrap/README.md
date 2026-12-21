@@ -189,7 +189,11 @@ The project root defaults to the entry file's directory. Project imports map to 
 
 Place `use` statements before declarations. Export names with `pub fn` and `pub type`. Importing a type includes its public constructors. The [resolver](../compiler/modules.slop) rejects conflicting names and private types in public signatures. There are no wildcards, aliases or implicit reexports. Stdin compilation never follows imports. The compiler itself still builds from one combined source in `--compiler` mode.
 
-For [records with a private constructor](../design/language.md#records-and-local-modules), the resolver checks calls against the module that defines the record. This includes calls in generic bodies. The writable place checker rejects loans into these records. You can still replace the whole record with another valid value. `--symbols --json` marks the declaration with `private_constructor: true`, and `--tree` reports a `private_record` event.
+For [`private` records](../design/language.md#records-and-local-modules), the resolver checks calls against the module that defines the record. This includes calls in generic bodies. The writable place checker rejects loans into these records. You can still replace the whole record with another valid value. `--symbols --json` marks the declaration with `private_constructor: true`, and `--tree` reports a `private_record` event.
+
+An `opaque` record also restricts construction. Outside its defining module the checker rejects reads and writable loans into its fields with `opaque_field`. The module can change its own storage, including fields with private types. The symbol includes both `private_constructor: true` and `opaque: true`, and the parser emits `opaque_record`. Changing visibility invalidates cached client checks.
+
+The [history library](../std/history.slop) manages its pages in Slop. Its one [private runtime operation](system.h) issues a fresh nonzero `usize` stamp for each version, or zero on exhaustion. Both native and WASI builds support it. The compiler marks this operation serial, so publishing a version from a parallel visitor fails even through a helper.
 
 Use `--file PATH --overlay-stdin` to check a replacement for an existing entry file while reading its dependencies from disk. This leaves the files untouched. File diagnostics report the source path, a zero-based half-open byte range within that file, and one-based line and byte column. Add `--json` for structured output.
 

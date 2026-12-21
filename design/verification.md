@@ -78,6 +78,14 @@ The job checks 36 loop obligations for each native word width (32 and 64 bits) a
 
 [Mutation tests](../lab/test_prove_report.py) rebuild the compiler with the cleanup for `?` removed. The resulting proof fails on an overflow after a successful append. They also test shallow copies, wrong bounds, view escapes and missing caller cleanup. [Native tests](../bootstrap/test_iter.py) trace allocations and exercise both early exits. The [WebAssembly tests](../tools/test_wasm.py) compare execution with native output.
 
+## History search and reference counts
+
+Run `make prove-history` to check the arithmetic behind [`std.history`](../std/history.slop). The [model](../lab/prove_history.py) reads selected comparisons and count changes from Slop and the stamp guard from C. It checks the rest of those definitions against a reviewed digest. Any change outside the recognized expressions needs a fresh review.
+
+The 19 checks at each of 32 and 64 bits distinguish a page's inclusive highest key from its exclusive ending rank. They cover binary search progress, bounds inside a partial page, the last reference to a shared page and the use of a fresh stamp when a slot is reused. [Changing a comparison](../lab/test_prove_history.py) can produce a counterexample.
+
+The model assumes sorted nonempty pages, correct directory boundaries, one link per page per directory, one release per link, serialized publication and valid vector operations. It trusts the hand translation and Z3. The [execution tests](../bootstrap/test_history.py) check how the code builds and retires pages. Directory construction, allocation, destructors and general memory safety remain open proof obligations. The separate `focus --prove` profile rejects opaque records.
+
 ## What a contract means
 
 The scalar lab can prove the body of [`transfer.slop`](../examples/transfer.slop). Focus also checks the [version with callers](../examples/contracts/payment.slop). The rest of this section describes the broader design, including features outside today's proof profile.

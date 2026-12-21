@@ -34,6 +34,7 @@ class Node:
     end: int
     children: tuple
     public_start: int | None = None
+    opaque: bool = False
 
     def text(self, data):
         return data[self.start:self.end].decode()
@@ -71,7 +72,8 @@ def declarations(compiler, data):
     stack = []
     for record in native(compiler, data, "--tree").splitlines():
         event, lo, hi, count, kind = record.decode("ascii").split()
-        if kind == "private_record":
+        opaque = kind == "opaque_record"
+        if kind == "private_record" or opaque:
             # Context keeps the source declaration, including the modifier.
             kind = "record"
         base = len(stack) - int(count)
@@ -88,9 +90,9 @@ def declarations(compiler, data):
             if int(count) != 1 or stack[base].kind not in ("function", "tags", "record", "callback"):
                 raise ValueError("malformed public declaration")
             item = stack[base]
-            stack[base] = Node(item.kind, item.start, item.end, item.children, int(lo))
+            stack[base] = Node(item.kind, item.start, item.end, item.children, int(lo), item.opaque)
         else:
-            stack[base:] = [Node(kind, int(lo), int(hi), tuple(stack[base:]))]
+            stack[base:] = [Node(kind, int(lo), int(hi), tuple(stack[base:]), opaque=opaque)]
     if len(stack) != 1 or stack[0].kind != "start":
         raise ValueError("missing syntax tree")
     return stack[0].children
@@ -677,7 +679,8 @@ class Program:
                 used.setdefault(owner, set()).add(name)
             if name not in selected.setdefault(origin, set()):
                 selected[origin].add(name)
-                pending.extend((origin, t) for t in type_names(node, origin.data))
+                if not node.opaque:
+                    pending.extend((origin, t) for t in type_names(node, origin.data))
         if not selected:
             return []
         lines = []
@@ -686,7 +689,10 @@ class Program:
             lines.extend(module.use_lines(used.get(module, ())))
             for name, node in module.public.items():
                 if name in selected.get(module, ()):
-                    if calls is not None:
+                    if node.opaque:
+                        end = node.children[1 if node.generics else 0].end
+                        lines.append(module.data[node.declaration_start:end].decode() + " = opaque {...}")
+                    elif calls is not None:
                         lines.append(self._compact(node, module, calls, members))
                     else:
                         lines.append(signature(node, module.data))

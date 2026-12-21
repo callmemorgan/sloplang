@@ -8,7 +8,7 @@ type ChildOffset = {raw:usize}
 type OutputOffset = {raw:usize}
 type NodeLink = NoLink | ImportedFile(FileId) | InstanceParent(NodeId)
 type SyntaxNode = {kind:NodeKind,span:Span,first:ChildOffset,count:usize,height:usize,
- outer:ByteOffset,sealed:Bool,restricted:Bool,fact:NodeFact,receiver:usize,
+ outer:ByteOffset,sealed:Bool,hidden:Bool,restricted:Bool,fact:NodeFact,receiver:usize,
  link:NodeLink,qualified:Bytes,usage:usize,enclosing:NodeId}
 type Binding = {name:Bytes,ty:Type,writable:Bool}
 type Symbol = {name:Bytes,types:Bool,decl:NodeId,previous:usize}

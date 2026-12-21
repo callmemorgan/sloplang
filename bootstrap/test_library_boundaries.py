@@ -61,7 +61,7 @@ class LibraryBoundaries(unittest.TestCase):
 
     def test_private_names_are_neither_global_nor_exported_by_the_wrapper(self):
         for name, (params, result) in NATIVE_ONLY.items():
-            owner = "fs" if name.startswith("file_") else "process"
+            owner = "history" if name == "history_stamp" else "fs" if name.startswith("file_") else "process"
             with self.subTest(name=name):
                 # Keep the full native signature valid so visibility is the
                 # only reason to reject the call.

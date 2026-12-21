@@ -129,10 +129,15 @@ def library_sites(functions):
     last = ("sub", ("project", table, "len"), ("number", "1"))
     if functions.get("library_native") != (
             "function", "library_native", params, "Unit",
+            ("call", "library_service", var("owner"), ("add", var("mask"), ("number", str(NATIVE_BIT))),
+             var("result"), var("args"), var("name"))):
+        raise ValueError("unsupported private registration")
+    if functions.get("library_service") != (
+            "function", "library_service", params, "Unit",
             ("block", ("bind", "key", ("call", "library_key", var("name"))),
              ("call", "ensure", ("compare", ("call", "return_type", var("key")), "==", var("TUnknown")),
               ("string", '"duplicate private library operation"')),
-             ("call", "native", var("mask"), var("result"), var("args"), var("key")),
+             ("call", "service", var("mask"), var("result"), var("args"), var("key")),
              ("store", ("project", ("slot_index", table, last), "owner"), var("owner")))):
         raise ValueError("unsupported private registration")
     match functions.get("dispatch_request"):
@@ -225,7 +230,7 @@ def prelude_signatures(functions):
                 case ("bind", "command", expr) if scope == "library" and "command" not in bindings:
                     bindings["command"] = service_mask(expr, bindings)
                     continue
-                case ("call", "library_native", owner, mask, result, params, name) if scope == "library":
+                case ("call", "library_native" | "library_service", owner, mask, result, params, name) if scope == "library":
                     service_mask(mask, bindings)
                     raw = literal(name)
                     if not raw.isidentifier() or not literal(owner).isidentifier():
@@ -280,9 +285,10 @@ def caller_lengths(program, functions):
     for name in ("core_services", "prelude", "host_services", "library_services"):
         if call_count(program, name) != 1:
             raise ValueError(f"unexpected {name} callers")
-    # Exclude the three forwarding calls checked in prelude_signatures.
-    calls = sum(call_count(program, name) for name in ("provide", "service", "native", "library_native"))
-    if len(signatures) != calls - 3:
+    # Exclude the four forwarding calls checked in prelude_signatures.
+    calls = sum(call_count(program, name) for name in
+                ("provide", "service", "native", "library_native", "library_service"))
+    if len(signatures) != calls - 4:
         raise ValueError("unexpected provide callers")
     helpers = [site for site in signatures if "contains" in site[3].split(" ")]
     if helpers != [("common", "Bool", "self Bytes,u8", "contains")]:

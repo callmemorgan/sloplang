@@ -193,6 +193,16 @@ For your own key type, import `Order` and write a function with signature `fn(K,
 
 Read through `in m:Map[K,V]`, write through `mut m:Map[K,V]` and transfer the owner with `move(m)`. Use the helpers to maintain the tree. Its record fields are visible and editing them directly can invalidate the index. A new key can change the rank of an existing entry. A `Bytes` value keeps its original backing storage, so [scratch lifetime checks](../bootstrap/README.md#storage-and-borrowing) apply.
 
+### Immutable versions
+
+Use [`std.history`](../std/history.slop) to keep several versions of a sorted map with `usize` keys and plain values. The [example](../examples/history.slop) branches twice from the same baseline. One `History[T]` owns the pages and directories. Its `opaque` declaration lets only the module see its fields and call its constructor.
+
+- Start with `let mut h=history[Sample]()` and `let mut result=StaleVersion`. Call `publish(mut h,entries,mut result)` to copy a sorted `Vec[Entry[usize,Sample]]`. For new input, `stage(mut b,row)` into a `batch[Sample]()` and use `publish_staged(mut h,mut b,mut result)` to move the pages. A rejected batch keeps its rows. Use `staged(b)` to count them or `discard(mut b)` to start over.
+- Match `Saved(v)` to get a version. `OutOfOrder(i)` gives the first duplicate or descending key's zero-based position. `HistoryFull` means the program has used every nonzero version number available at its word width.
+- `revise(mut h,v,key,value,mut result)` changes an existing key or reports `MissingKey`. `refilter(mut h,v,keep,mut result)` calls a pure `keep(key,value)` once per entry. Each success creates a new version and leaves `v` intact. Both reject a stale or foreign handle with `StaleVersion`.
+- `lookup(h,v,key)`, `entry_at(h,v,index)`, `size(h,v)` and `fold(h,v,seed,step)` return an `Option`. A fold visits keys in order and calls `step(total,key,value)`. Check `active(h,v)` to distinguish a retired version from a missing entry.
+- `release(mut h,v)` retires the version, including copies of its handle. Calling it again does nothing. Dropping the history frees everything still live. Use `live_versions(h)` and `live_pages(h)` for counts. See the [memory comparison](../benchmarks/history/README.md) for storage that stays allocated after release.
+
 ### Records with owned fields
 
 A [record](../examples/deltas.slop) can own its storage. For example, `type Rows[T] = {ids:Vec[T],data:ByteVec}` takes an ordinary element type and owns two buffers. Use `Rows[i16](Vec[i16](),byte_vec())` to create one. A mutable binding can call `rows.ids.push(-7)`. A view such as `let ids = rows.ids.view()` keeps that field borrowed until the end of the block, and a disjoint field such as `rows.data` can still change.

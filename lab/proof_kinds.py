@@ -149,10 +149,11 @@ def check_kinds(program, functions, records):
     # in the parser's pending stack before constructing one ordinary call.
     table = ("field", "self", "nodes")
     last = ("slot_index", table, ("sub", ("project", table, "len"), ("number", "1")))
-    restricted = var("restricted")
+    hidden, restricted = var("hidden"), var("restricted")
     piped = var("piped")
     if functions["store_node"][-1] != (
-            "block", ("bind", "restricted", ("compare", var("name"), "==", string("private_record"))),
+            "block", ("bind", "hidden", ("compare", var("name"), "==", string("opaque_record"))),
+            ("bind", "restricted", ("either", hidden, ("compare", var("name"), "==", string("private_record")))),
             ("bind", "piped", ("compare", var("name"), "==", string("pipe"))),
             ("bind", "kind", ("branch", restricted, var("KRecord"),
                               ("branch", piped, var("KCall"), ("call", "parse_kind", var("name"))))),
@@ -160,7 +161,8 @@ def check_kinds(program, functions, records):
             ("branch", kind_is(kind, "invalid"),
              ("call", "syntax_issue", string("syntax"), start, end, string("unknown syntax node kind")),
              ("call", "append_node", kind, start, end, count)),
-            ("branch", restricted, ("block", ("store", ("project", last, "restricted"), ("yes",))))):
+            ("branch", restricted, ("block", ("store", ("project", last, "restricted"), ("yes",)),
+                                    ("store", ("project", last, "hidden"), hidden)))):
         raise ValueError("review syntax event decoding")
     stack = ("field", "self", "stack")
     length = ("project", stack, "len")

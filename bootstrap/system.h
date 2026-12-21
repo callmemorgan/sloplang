@@ -26,6 +26,13 @@
 #include "chunks.h"
 #endif
 
+// Only std.history can request a stamp. The compiler excludes this service
+// from worker threads. Zero signals exhaustion without recycling a version.
+static inline size_t sl_0N_history_stamp(void) {
+    static size_t last;
+    return last == SIZE_MAX ? 0 : ++last;
+}
+
 static int slop_argc;
 static char **slop_argv;
 static struct timespec slop_start;
