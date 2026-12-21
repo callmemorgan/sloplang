@@ -58,10 +58,17 @@ def native(command, *, stdin=False):
     run = subprocess.run(command, stdin=None if stdin else subprocess.DEVNULL,
                          capture_output=True, check=False, env=env)
     if run.returncode == 1 and not run.stdout:
-        info = json.loads(run.stderr)
-        raise Failure(info["code"], info["message"], fields=info)
+        try:
+            info = json.loads(run.stderr)
+        except (ValueError, RecursionError):
+            info = None
+        if (isinstance(info, dict) and isinstance(info.get("code"), str)
+                and isinstance(info.get("message"), str)):
+            raise Failure(info["code"], info["message"], fields=info)
     if run.returncode or run.stderr:
-        raise Failure("native_check", "native proof request failed, check options and rebuild with make check", 2)
+        lines = run.stderr[:512].decode(errors="replace").strip().splitlines()
+        detail = lines[0] if lines else f"exit status {run.returncode}"
+        raise Failure("native_check", f"native proof request failed ({detail})", 2)
     return json.loads(run.stdout)
 
 
@@ -102,7 +109,9 @@ def verify(compiler, project, name, base, edit, cache=None):
     try:
         view = native(command)
     except Failure as exc:
-        raise Failure("stale_context", "could not confirm the source revision") from exc
+        if exc.status != 1:
+            raise
+        raise Failure("stale_context", f"could not confirm the source revision ({exc})") from exc
     if view["revision"] != data["revision"] or before and before.data["revision"] != data["revision"]:
         raise Failure("stale_context", "source or dependencies changed during proof")
     if failure:
@@ -156,6 +165,14 @@ def count(n, what):
     return f"{n} {what}" + ("" if n == 1 else "s")
 
 
+def human(text, stream):
+    try:
+        print(text, file=stream)
+    except UnicodeEncodeError:
+        plain = text.translate(str.maketrans({"·": "|", "—": "-", "→": "->"}))
+        print(plain.encode("ascii", "backslashreplace").decode("ascii"), file=stream)
+
+
 def main(compiler, project, name, *args):
     as_json = "--json" in args
     try:
@@ -170,21 +187,25 @@ def main(compiler, project, name, *args):
         elif "--preview" in opts:
             sys.stdout.buffer.write(source.encode())
         else:
-            print("  ·  ".join([f"proved {name}", count(result["obligations"], "obligation"),
-                               count(len(result["functions"]), "function"), count(result["calls"], "call")]))
+            lines = ["  ·  ".join([f"proved {name}", count(result["obligations"], "obligation"),
+                                   count(len(result["functions"]), "function"), count(result["calls"], "call")])]
             for row in result["functions"]:
                 if row.get("warning"):
-                    print(f'Warning — {row["name"]} allows every well-typed outcome. Only safety was proved.')
+                    lines.append(f'Warning — {row["name"]} allows every well-typed outcome. Only safety was proved.')
                 elif row["guarantee"] == "safety_only":
-                    print(f'{row["name"]} has no ensures clause. Only safety was proved.')
+                    lines.append(f'{row["name"]} has no ensures clause. Only safety was proved.')
             if "effects_before" in result:
-                print(f'effects {effects(result["effects_before"])} -> {effects(result["effects"])}')
+                lines.append(f'effects {effects(result["effects_before"])} -> {effects(result["effects"])}')
+            human("\n".join(lines), sys.stdout)
         return 0
     except Failure as exc:
         error = exc
     except (OSError, ValueError, KeyError, TypeError, RecursionError, IndexError) as exc:
         error = Failure("proof_input", f"could not verify the native proof input: {exc}", 2)
-    print(json.dumps(error.fields) if as_json else explain(error.fields), file=sys.stderr)
+    if as_json:
+        print(json.dumps(error.fields), file=sys.stderr)
+    else:
+        human(explain(error.fields), sys.stderr)
     return error.status
 
 

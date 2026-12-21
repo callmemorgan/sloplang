@@ -31,7 +31,7 @@ python3 lab/slop.py examples/mid.slop --against "$revision" --body 'lo+(hi-lo)/2
 
 `--context` parses a complete file and prints its goal and source revision. This is a projection for a whole-function edit. It does not validate the body. The digest covers a lab version tag and the source text read with normalized line endings. `--against` rejects a mismatch. The lab never applies an edit, so comparing revisions is optional. A model integration should keep the revision in editor metadata. For the current midpoint file the hexadecimal digest alone costs 33 tokens in each tested encoding, more than the goal itself. No dependency closure or atomic filesystem transaction is simulated.
 
-An error goes to stderr as JSON with nonzero exit. Arithmetic sites in a replacement are relative to the candidate. Postcondition errors point to the original contract. Witnesses can differ across solver builds. The checker uses Z3's linear integer solver, seed 0 and a 100,000 resource limit per check. First query the feasibility of the input domain. Then refute violations of each range constraint and the postcondition. Unknown is a failure. `obligations` counts the latter queries, excluding feasibility.
+An error goes to stderr as JSON with nonzero exit. Syntax errors include `where` so you can see whether the line and column point to the original `file` or the replacement `body` from `--body`. Arithmetic sites in a replacement are relative to the candidate. Postcondition errors point to the original contract. Witnesses can differ across solver builds. The checker uses Z3's linear integer solver, seed 0 and a 100,000 resource limit per check. First query the feasibility of the input domain. Then refute violations of each range constraint and the postcondition. Unknown is a failure. `obligations` counts the latter queries, excluding feasibility.
 
 `python3 lab/slop.py examples/transfer.slop --emit-c` runs the proof before writing C11. Inputs and output use `uint32_t`. Range proofs justify using `uint32_t` operands and `UINT32_C` literals without widening every operation. The emitter uses C conditionals for guarded branches. A pure operand of a comparison chain may be re-evaluated. `mut` becomes a writable `restrict` pointer. The foreign caller must supply live, aligned, initialized, exclusively accessible, disjoint storage and must establish `requires`. No runtime checks are inserted. The tests compile with `-O3` and execute edge cases including zero and `u32.max`. They do not prove the emitter correct or measure native performance.
 
@@ -41,7 +41,7 @@ Run `python3 lab/native.py` with GCC, G++ and GNU objcopy. The [experiment](../l
 
 ## Source measurements
 
-`python3 lab/tokens.py` encodes each of the four files separately, including the final newline, then sums the counts. It changes one spelling at a time in memory. The combined variant applies all four changes. Alternatives are text experiments, not accepted syntax aliases. Counts below use tiktoken 0.14.0.
+`python3 lab/tokens.py` encodes each of the four files separately, including the final newline, then sums the counts. It changes one spelling at a time in memory. The abbreviation experiment changes only whole `requires` and `ensures` keywords in code. Longer identifiers, strings and line comments stay untouched. The combined variant applies all four changes. The alternatives are experimental spellings. The parser still uses the original syntax. Counts below use tiktoken 0.14.0.
 
 | Variant | o200k_base | cl100k_base |
 | --- | ---: | ---: |

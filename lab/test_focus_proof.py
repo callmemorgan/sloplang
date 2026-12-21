@@ -55,6 +55,37 @@ class FocusProofTests(unittest.TestCase):
             for name in (wrapper.name, wrapper):
                 self.assertEqual(focus_proof.native([name]), {"ok": True})
 
+    def test_native_failures_retain_the_first_diagnostic(self):
+        compiler = self.root / "wrapper"
+        self.env["SLOPC"] = str(compiler)
+        for status, message, expected in ((2, b"unsupported option\nlater", "unsupported option"),
+                                          (1, b"cannot read \xff\nlater", "cannot read \ufffd"),
+                                          (1, b"{}\nlater", "{}"), (1, b"[]", "[]"),
+                                          (2, b"", "exit status 2"), (0, b"warning", "warning")):
+            with self.subTest(status=status, message=message):
+                output = b"echo '{}'\n" if not status else b""
+                compiler.write_bytes(b"#!/bin/sh\n" + output + b"printf '%s' '" + message +
+                                     b"' >&2\nexit " + str(status).encode() + b"\n")
+                compiler.chmod(0o700)
+                error = self.query("f", expect=2)
+                self.assertEqual(error["code"], "native_check")
+                self.assertIn(expected, error["message"])
+                self.assertNotIn("later", error["message"])
+
+    def test_non_utf8_output_keeps_the_proof_status(self):
+        self.entry = self.root / "café.slop"
+        self.entry.write_text("fn f(x:u8)->u8 ensures out >= 0 = x")
+        for encoding in ("ascii", "latin-1"):
+            self.env["PYTHONIOENCODING"] = encoding
+            with self.subTest(encoding=encoding):
+                result = self.query("f", as_json=False).decode(encoding)
+                self.assertIn("proved f", result)
+                self.assertIn("Warning", result)
+                self.assertIn("Only safety was proved", result)
+                self.assertEqual(self.query("f")["file"], str(self.entry))
+                failure = self.query("f", "--body", "x+1", as_json=False, expect=1)
+                self.assertIn(b"255", failure)
+
     def test_original_examples_match_scalar_lab_obligation_counts(self):
         for name, count in (("mid", 4), ("advance", 2), ("gap", 3), ("transfer", 3)):
             with self.subTest(name=name):

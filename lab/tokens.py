@@ -14,7 +14,10 @@ def ungroup(text):
 
 
 def short(text):
-    return text.replace("requires", "req").replace("ensures", "ens")
+    # Consume line comments and quoted strings whole, including escaped quotes.
+    tokens = r'//[^\r\n]*|"(?:\\[^\r\n]|[^"\\\r\n])*"?|\b(?:requires|ensures)\b'
+    names = {"requires": "req", "ensures": "ens"}
+    return re.sub(tokens, lambda match: names.get(match[0], match[0]), text)
 
 
 def braces(text):

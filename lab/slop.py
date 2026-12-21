@@ -33,7 +33,8 @@ def parse(text, start):
     try:
         return PARSER.parse(text, start=start)
     except UnexpectedInput as error:
-        raise Rejected("syntax", line=error.line, column=error.column) from error
+        where = "body" if start == "body" else "file"
+        raise Rejected("syntax", where=where, line=error.line, column=error.column) from error
 
 
 def literal(token):

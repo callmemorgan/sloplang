@@ -84,6 +84,14 @@ class Verification(unittest.TestCase):
         self.rejects(code.replace("lo hi:", "lo lo:"), "invalid_parameter")
         self.rejects(code.replace("lo hi:", "out hi:"), "invalid_parameter")
 
+    def test_syntax_locations_distinguish_file_and_replacement(self):
+        for file, body, where, line in ((source("mid"), "lo+\n?", "body", 2),
+                                        ("?", "lo+\n?", "file", 1)):
+            with self.subTest(where=where), self.assertRaises(Rejected) as caught:
+                Check(file, body)
+            self.assertEqual(caught.exception.diagnostic,
+                             {"error": "syntax", "where": where, "line": line, "column": 1})
+
     def test_no_c_after_failure(self):
         proc = subprocess.run([sys.executable, HERE / "slop.py", EXAMPLES / "mid.slop",
                                "--emit-c", "--body", "(lo+hi)/2"], text=True, capture_output=True)
