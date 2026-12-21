@@ -142,7 +142,15 @@ pub fn arguments(flags exclude:WordMap,paths:Words)->Bool = {
     return invalid("-b cannot be combined with -k or -m","")
   }
   if map_has(flags,"k") && map_has(flags,"m") { return invalid("-k and -m cannot be combined","") }
-  if map_has(flags,"f") { word_truncate(paths,0) }
+  if map_has(flags,"f") {
+    if word_len(paths)!=0 { return invalid("cannot combine -f with path operands","") }
+    if map_has(flags,"L") || map_has(flags,"j") || map_has(flags,"exclude-caches") {
+      return invalid("-L, -j and --exclude-caches require a live scan","")
+    }
+    if map_has(flags,"o") && (map_has(flags,"l") || map_has(flags,"x") || map_len(exclude)>0) {
+      return invalid("cannot change link counts or filter a re-exported archive","")
+    }
+  }
   if map_has(flags,"o") && word_len(paths)>1 { return invalid("export accepts exactly one path","") }
   if word_len(paths)==0 { word_push(paths,argc()) }
   true

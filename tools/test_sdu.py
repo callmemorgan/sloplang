@@ -194,6 +194,32 @@ class DiskUsageTests(AppTests):
         self.assertEqual([(e["kind"], e["bytes"]) for e in summary["roots"][0]["top_files"]],
                          [("symlink", 0), ("file", 2)])
 
+    def test_mixed_operands_keep_successes_and_json_errors_in_order(self):
+        self.put("a/f", b"ok")
+        self.put("b/f", b"yes")
+        roots = ("a", "missing", "b", "b/f/")
+        result = subprocess.run([self.exe, "-bsc", *roots], cwd=self.work, capture_output=True, timeout=5)
+        self.assertEqual((result.returncode, result.stdout), (2, b"2\ta\n3\tb\n5\ttotal\n"))
+        self.assertIn(b"sdu: missing:", result.stderr)
+        self.assertIn(b"sdu: b/f/:", result.stderr)
+        report = json.loads(self.invoke("-a", "--json", *roots, status=2))
+        self.assertEqual(report["total_bytes"], 5)
+        self.assertEqual([row["root"] for row in report["roots"]], list(roots))
+        self.assertEqual([row["error_count"] for row in report["roots"]], [0, 1, 0, 1])
+        self.assertTrue(report["roots"][1]["error"])
+
+    def test_multiple_roots_report_unreadable_directory(self):
+        self.put("a/blocked/file", b"missing")
+        self.put("b/file", b"ok")
+        blocked = self.work / "a/blocked"
+        blocked.chmod(0)
+        self.addCleanup(blocked.chmod, 0o700)
+        if os.access(blocked, os.R_OK):
+            self.skipTest("this account can read directories with mode 000")
+        result = subprocess.run([self.exe, "-bs", "a", "b"], cwd=self.work, capture_output=True, timeout=5)
+        self.assertEqual((result.returncode, result.stdout), (1, b"0\ta\n2\tb\n"))
+        self.assertIn(b"sdu: cannot access 'a/blocked':", result.stderr)
+
     def test_trailing_slash_and_ancestor_cycle(self):
         self.put("real/dir/file", b"123456789")
         (self.work / "real/dir/parent").symlink_to("..")
@@ -296,6 +322,18 @@ class DiskUsageTests(AppTests):
         report = json.loads(self.invoke("--json", "."))
         self.assertEqual(report["entries"][0]["name"], name.decode(errors="replace"))
 
+    def test_literal_backslash_and_newline_labels_are_distinct(self):
+        names = [r"a\nb", "a\nb"]
+        for name in names:
+            self.put("t/" + name)
+        for flags in (("--tree",), ("--flat",)):
+            text = self.invoke("-a", *flags, "t").decode()
+            self.assertIn(r"a\\nb", text)
+            self.assertIn(r"a\nb", text)
+        self.assertCountEqual(self.invoke("-0", "t").split(b"\0"), [b"t/a\\nb", b"t/a\nb", b""])
+        report = json.loads(self.invoke("--json", "t"))
+        self.assertCountEqual([entry["name"] for entry in report["entries"]], names)
+
     def test_json_large_ratios_and_multiple_roots(self):
         # Scaled percentages may overflow a 32-bit multiplication even when
         # all file sizes themselves fit.
@@ -379,6 +417,13 @@ class DiskUsageTests(AppTests):
         report = json.loads(self.invoke("-fscan.json", "--json", "--sort=name"))
         self.assertEqual([e["path"] for e in report["top_files"]], ["/saved/a", "/saved/disk/z"])
         self.assertEqual((report["file_count"], report["dir_count"], report["disk_bytes"]), (3, 2, 8192))
+        self.assertEqual(self.rows("-bl", "-fscan.json"), {"/saved": 963, "/saved/disk": 321})
+        self.assertEqual(self.rows("-bx", "-fscan.json"), {"/saved": 321})
+        self.assertEqual(self.rows("-b", "-E", "disk/", "-fscan.json"), {"/saved": 321})
+        self.assertEqual(self.rows("-b", "-E", "disk/z", "-fscan.json"),
+                         {"/saved": 321, "/saved/disk": 0})
+        self.assertEqual(self.rows("-b", "-E", "a", "-fscan.json"),
+                         {"/saved": 642, "/saved/disk": 321})
 
     def test_ncdu_saved_ranks_use_archive_order_and_recorded_counts(self):
         scan = self.archive([
@@ -429,10 +474,19 @@ class DiskUsageTests(AppTests):
             {"name": "socket", "notreg": True},
             {"name": "line\nbreak", "asize": 17},
         ])
-        result = json.loads(self.invoke("-f", "-", "-aL", "--exclude-caches", "--json", data=scan, status=1))
+        result = json.loads(self.invoke("-f", "-", "-a", "--json", data=scan, status=1))
         self.assertEqual((result["error_count"], result["total_bytes"]), (1, 22))
         self.assertEqual([e["kind"] for e in result["top_files"]], ["file", "symlink", "other"])
         self.assertEqual(result["top_files"][0]["name"], "line\nbreak")
+
+    def test_ncdu_import_rejects_operands_and_live_scan_options(self):
+        scan = self.archive([{"name": "/never/read/this"}])
+        for args in [("extra",), ("--", "-file"), ("-L",), ("-j1",), ("--exclude-caches",),
+                     ("-o-", "-l"), ("-o-", "-E", "name"), ("-x", "-o-")]:
+            run = subprocess.run([self.exe, "-f-", *args], input=scan, cwd=self.work,
+                                 capture_output=True, timeout=5)
+            self.assertEqual((run.returncode, run.stdout), (2, b""), args)
+            self.assertTrue(run.stderr.startswith(b"sdu: "), run.stderr)
 
     def test_ncdu_rejects_invalid_documents_without_partial_output(self):
         invalid = [b"", b"\xff", b"[]", b"null", b"{}", b"[2,0,{},[{\"name\":\"x\"}]]",
@@ -505,9 +559,10 @@ class DiskUsageTests(AppTests):
         self.put("-s", b"raw")
         self.assertEqual(self.rows("-bs", "--", "-s"), {"-s": 3})
         for args in [("--top",), ("-mk",), ("-bk",), ("-t", "."), ("-d", "bad"),
-                     ("--sort", "other"), ("-s", "missing"), ("--unknown",), ("-s", "--", "-s", "missing")]:
+                     ("--sort", "other"), ("-s", "missing"), ("--unknown",)]:
             with self.subTest(args=args):
                 self.assertEqual(self.invoke(*args, status=2), b"")
+        self.assertEqual(self.invoke("-bs", "--", "-s", "missing", status=2), b"3\t-s\n")
         missing = json.loads(self.invoke("--json", "missing", status=2))
         self.assertEqual((missing["root"], missing["error_count"]), ("missing", 1))
 

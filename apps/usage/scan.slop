@@ -1,6 +1,6 @@
 use std.tree.{EntryKind,entry_kind,tree_is,mode_kind,decode_kind,is_kind}
 use apps.usage.names.{label}
-use apps.usage.listing.{Listing,row_count,path_of,kind_of,is_directory,parent_of}
+use apps.usage.listing.{Listing,row_count,path_of,name_of,kind_of,is_directory,parent_of}
 use apps.usage.options.{Options,enabled}
 
 // Marks distinguish skipped subtrees (1) from another name for an inode
@@ -125,17 +125,24 @@ pub fn summarize(t:PathTree,apparent repeat:Bool,all late:WordMap)->Result[Sum,B
   Ok(Sum(size,errors))
 }
 
-pub fn excluded(t:PathTree,i:usize,filters:WordMap)->Bool = {
-  let name=tree_name(t,i)
-  let root=tree_path(t,0)
-  let path=tree_path(t,i)
-  let prefix=if root=="/" then 1 else root.len+1
+pub fn excluded(t:PathTree,i:usize,filters:WordMap)->Bool = excluded_entry(Live(t),i,filters)
+
+// Saved names are opaque. Only construct a path for a rule that uses one.
+pub fn excluded_entry(t:Listing,i:usize,filters:WordMap)->Bool !{alloc,state} = {
+  let name=name_of(t,i)
   for j in 0..map_len(filters) {
     let spec=map_key(filters,j)
     let dir=spec.len>0 && spec[spec.len-1]==47
-    if !dir || tree_is(t,i,Directory) {
+    if !dir || is_directory(t,i) {
       let glob=if dir then spec[0..spec.len-1] else spec
-      let text=if contains(glob,47) then path[prefix..path.len] else name
+      let mut text=name
+      if contains(glob,47) {
+        let root=path_of(t,0)
+        let prefix=if root[root.len-1]==47 then root.len else root.len+1
+        let path=path_of(t,i)
+        if prefix>path.len { continue }
+        text=path[prefix..path.len]
+      }
       if glob_test(glob,text,false) { return true }
     }
   }
@@ -199,7 +206,7 @@ fn filter_entries(t:PathTree,mark:Words,c:Options,seen late:WordMap,base:usize)-
       word_set(mark,i,4)
     } else if failed then {
       if !follow || !ancestor_link(t,i) {
-        if !multi { warn(t,i) }
+        warn(t,i)
         errors=errors+1
       }
       if is_kind(kind,EntryError) { word_set(mark,i,1) }

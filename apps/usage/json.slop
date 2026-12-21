@@ -56,15 +56,14 @@ fn extensions(buf:Buffer,g:Groups)->Unit = {
   buf_push(buf,93)
 }
 
-pub fn json_error(path message:Bytes)->Unit = {
-  let buf=buffer()
+pub fn json_error(buf:Buffer,path message:Bytes)->Unit = {
+  if buf_size(buf)>0 { buf_push(buf,44) }
   buf_append(buf,"{\"root\":")
   quoted(buf,path)
   buf_append(buf,",\"error\":")
   quoted(buf,message)
-  buf_write(buf)
-  print_bytes(",\"total_bytes\":0,\"disk_bytes\":0,\"apparent_bytes\":0,\"file_count\":0,\"symlink_count\":0")
-  print_line(",\"dir_count\":0,\"error_count\":1,\"scan_ms\":0,\"top_dirs\":[],\"top_files\":[],\"entries\":[],\"total_entries\":0}")
+  buf_append(buf,",\"total_bytes\":0,\"disk_bytes\":0,\"apparent_bytes\":0,\"file_count\":0,\"symlink_count\":0")
+  buf_append(buf,",\"dir_count\":0,\"error_count\":1,\"scan_ms\":0,\"top_dirs\":[],\"top_files\":[],\"entries\":[],\"total_entries\":0}")
 }
 
 pub fn json_report(buf:Buffer,c:Options,u:Usage)->Unit = {

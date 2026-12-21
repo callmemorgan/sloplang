@@ -78,6 +78,8 @@ printf 'item-12\n' | ./slop grep -o '[0-9]+'
 ./slop du -o - examples | ./slop du -f - -b -s
 ```
 
+- If a root fails, `du` keeps scanning the other roots and exits with status 2. A JSON report records the error in that root's place, and only successful roots count toward the combined total.
+- Use `-f` to read a saved scan without opening the paths it lists. `-E`, `-x`, and `-l` work from the saved names, device IDs, and hard-link metadata. Re-exporting with `-o -` keeps the saved tree intact and rejects those three flags. Path operands, `-j`, `-L`, and `--exclude-caches` need a live scan.
 - In `--tree` output, `--sort` orders siblings by size, name, or item count. The same ordering applies to both live scans and saved archives.
 - Does not support interactive deletion or `--exclude-kernfs`.
 - Tie order can differ.

@@ -3,14 +3,15 @@ use std.io.{read}
 use apps.json.data.{Json,json,next_json,kind,value,children_end,field,item,inner}
 use apps.json.strings.{decoded,skip_space}
 use apps.usage.listing.{Archive,Listing,archive,record_entry}
-use apps.usage.options.{Options}
+use apps.usage.options.{Options,enabled}
 use apps.common.decimal.{number}
 use apps.usage.names.{label}
-use apps.usage.scan.{Usage,mark_alias,rollup}
+use apps.usage.scan.{Usage,mark_alias,rollup,excluded_entry}
 
 // Saved scans are data. An entry's name, device and inode identify archive
-// rows only. Even -L or --exclude-caches must never open an archived name.
-type Index = {entries:Archive,mark:Words,disk:Words,logical:Words,seen:WordMap}
+// rows only. Filtering never opens an archived name on the host.
+type Index = {entries:Archive,mark:Words,disk:Words,logical:Words,seen:WordMap,
+              exclude:WordMap,links:Bool,one_device:Bool}
 pub type Loaded = {usage:Usage,raw:Bytes}
 
 fn text(j:Json,id:usize)->Result[Bytes,Bytes] = {
@@ -37,7 +38,7 @@ fn identity(j:Json,id:usize,fallback:Bytes)->Result[Bytes,Bytes] = {
   Ok(key)
 }
 
-fn read_entry(j:Json,id parent:usize,device:Bytes,hidden:Bool,index:Index)->Result[usize,Bytes] !{alloc,state} = {
+fn read_entry(j:Json,id parent:usize,device root_device:Bytes,hidden:Bool,index:Index)->Result[usize,Bytes] !{alloc,state} = {
   let dir=kind(j,id)==91
   let header=if dir then item(j,id,0,false) else id
   if kind(j,header)!=123 { return Err("invalid ncdu entry header") }
@@ -61,10 +62,15 @@ fn read_entry(j:Json,id parent:usize,device:Bytes,hidden:Bool,index:Index)->Resu
   let category=if dir then Directory else if symlink then Symlink else if other then Other else File
   let i=word_len(index.mark)
   record_entry(index.entries,parent,category,name)
+  let root=if i==0 then dev else root_device
+  if !skip && i!=0 {
+    skip=(index.one_device && dev!=root) ||
+         (map_len(index.exclude)>0 && excluded_entry(Saved(index.entries),i,index.exclude))
+  }
   word_push(index.mark,if skip then (if i==0 then 3 else 1) else 0)
   word_push(index.disk,disk)
   word_push(index.logical,logical)
-  if !skip && !dir && (hard || links>1) && inode!="" {
+  if !skip && !index.links && !dir && (hard || links>1) && inode!="" {
     let key=join_bytes(dev,join_bytes(":",inode))
     mark_alias(Saved(index.entries),index.mark,index.seen,1,i,key)
   }
@@ -73,7 +79,7 @@ fn read_entry(j:Json,id parent:usize,device:Bytes,hidden:Bool,index:Index)->Resu
     let end=children_end(j,id)
     let mut child=children_end(j,header)
     while child<end decreases end-child {
-      let failures=read_entry(j,child,i,dev,skip,index)?
+      let failures=read_entry(j,child,i,dev,root,skip,index)?
       errors=errors+failures
       child=children_end(j,child)
     }
@@ -95,8 +101,8 @@ fn parse_archive(s:Bytes,c:Options,started:usize)->Result[Loaded,Bytes] !{alloc,
   let version=count(j,item(j,1,0,false))?
   let minor=count(j,item(j,1,1,false))?
   if version!=1 { return Err("expected an ncdu v1 archive") }
-  let index=Index(archive(),words(0),words(0),words(0),word_map())
-  let errors=read_entry(j,root,0,"0",false,index)?
+  let index=Index(archive(),words(0),words(0),words(0),word_map(),c.exclude,enabled(c,"l"),enabled(c,"x"))
+  let errors=read_entry(j,root,0,"0","0",false,index)?
   let usage=rollup(Saved(index.entries),index.mark,index.disk,index.logical,c.unit==0,errors,started)?
   Ok(Loaded(usage,value(j,root)))
 }
