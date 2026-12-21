@@ -96,14 +96,14 @@ fn main()->Unit = {{
             self.assertEqual(subprocess.check_output([exe], timeout=10), f"empty\n{a}\n{last}\n{b}\n".encode())
 
     def test_lengths_and_elements_at_both_target_widths(self):
-        for ty in ("u16", "u32", "u64", "usize"):
+        for ty in ("u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize"):
             for bits in (32, 64):
                 with self.subTest(ty=ty, bits=bits):
-                    width = (bits if ty == "usize" else int(ty[1:])) // 8
+                    width = (bits if ty in ("usize", "isize") else int(ty[1:])) // 8
                     length = (2**(bits - 1) - 1) // width
                     data = self.export(f"""fn f(in xs:[{ty}],i:usize)->{ty}
  requires i<xs.len
- ensures xs.len<={length} && 0<=out<={ty}.max && out==xs[i]
+ ensures xs.len<={length} && {ty}.min<=out<={ty}.max && out==xs[i]
 = xs[i..xs.len][0]
 """)
                     program = contracts.Program(dict(data, usize_bits=bits))
@@ -292,7 +292,7 @@ fn f(in xs:[u32])->Result[u32,usize]
     def test_the_scalar_profile_and_unsupported_elements(self):
         scalar = self.check("fn f(n:usize)->usize ensures out==n = n")
         self.assertEqual(scalar["solver"]["logic"], "QF_LIA")
-        for ty in ("u8", "i32", "Bool", "Row"):
+        for ty in ("u8", "f64", "Bool", "Row"):
             with self.subTest(ty=ty):
                 self.check(f"type Row = {{id:u32}}\nfn f(in xs:[{ty}])->usize ensures out==xs.len = xs.len",
                            code="unsupported_proof")

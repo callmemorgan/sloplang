@@ -14,12 +14,26 @@ import z3
 
 OPTIONS = {"rlimit": 100_000, "random_seed": 0}
 LOGIC = "QF_LIA"
-SLICE_ELEMENTS = {"u16", "u32", "u64", "usize"}
+SLICE_ELEMENTS = {"u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize"}
 COMPARE = {"<": operator.lt, ">": operator.gt, "<=": operator.le, ">=": operator.ge,
            "==": operator.eq, "!=": operator.ne}
 ARITHMETIC = {"+": operator.add, "-": operator.sub, "*": operator.mul,
               "/": operator.truediv, "%": operator.mod}
 EXPLICIT = {op + suffix for op in "+-*" for suffix in "?%|"}
+
+
+def literal(node):
+    return node.kind == "number" or (node.kind == "minus" and node.args[0].kind == "number")
+
+
+def truncating_division(left, divisor):
+    # The divisor is a nonzero integer constant. Divide magnitudes with
+    # mathematical arithmetic, including abs(MIN), then restore the sign.
+    magnitude = abs(divisor)
+    q = z3.If(left < 0, -((-left) / magnitude), left / magnitude)
+    if divisor < 0:
+        q = -q
+    return q, left - q * divisor
 
 
 class Rejected(Exception):
@@ -123,8 +137,12 @@ class Program:
         if data.get("proof_ir") != 1 or data["usize_bits"] not in (32, 64):
             raise ValueError("unsupported native proof input")
         self.data = data
-        self.limits = {f"u{n}": 2**n - 1 for n in (8, 16, 32, 64)}
-        self.limits["usize"] = 2**data["usize_bits"] - 1
+        self.bounds = {}
+        for suffix in ("8", "16", "32", "64", "size"):
+            width = data["usize_bits"] if suffix == "size" else int(suffix)
+            half = 2**(width - 1)
+            self.bounds["u" + suffix] = (0, 2*half - 1)
+            self.bounds["i" + suffix] = (-half, half - 1)
         self.paths = [item["path"] for item in data["modules"]]
         self.sources = [item["source"].encode() for item in data["modules"]]
         self.records = {}
@@ -522,9 +540,10 @@ class Check:
         length = self.fresh("usize", site)
         start = z3.Int(f"start{self.serial}")
         data = z3.Array(f"slice{self.serial}", z3.IntSort(), z3.IntSort())
-        width = self.program.limits[ty].bit_length() // 8
+        lo, hi = self.program.bounds[ty]
+        width = (hi - lo).bit_length() // 8
         # slop_grow_array limits the backing allocation to PTRDIFF_MAX.
-        self.add(start == 0, length <= self.program.limits["usize"] // 2 // width)
+        self.add(start == 0, length <= self.program.bounds["usize"][1] // 2 // width)
         return Slice(ty, data, start, length, [])
 
     def fresh(self, ty, site):
@@ -551,10 +570,11 @@ class Check:
             return Marker(ty)
         if ty == "Bool":
             return z3.Bool(name)
-        if ty not in self.program.limits:
+        if ty not in self.program.bounds:
             self.unsupported(site, f"type {ty}")
         x = z3.Int(name)
-        self.add(0 <= x, x <= self.program.limits[ty])
+        lo, hi = self.program.bounds[ty]
+        self.add(lo <= x, x <= hi)
         return x
 
     def terms(self, facts):
@@ -592,7 +612,7 @@ class Check:
         # Prefer small cell values too, while keeping any short lengths.
         if any(x.reads for x in inputs):
             sizes = [x.length == values(model, x.length) for x in inputs]
-            bits = [x.data[i] <= 1 for x in inputs for i in x.reads]
+            bits = [z3.And(-1 <= x.data[i], x.data[i] <= 1) for x in inputs for i in x.reads]
             smaller = self.model(violation, None, *sizes, *bits)
             if smaller is not None:
                 model = smaller
@@ -771,19 +791,43 @@ class Check:
     def explicit_integer(self, node, policy, value):
         left, _, right = node.args
         ty = left.ty
-        if ty != right.ty or ty not in self.program.limits:
+        if ty != right.ty or ty not in self.program.bounds:
             self.unsupported(node, f"explicit arithmetic on {ty}")
-        hi = self.program.limits[ty]
+        lo, hi = self.program.bounds[ty]
         if policy == "?":
             payloads = self.program.results.get(node.ty)
             if not payloads or payloads[0] != ty or payloads[1] not in self.program.markers:
                 self.unsupported(node, "fallible arithmetic without the matching Overflow marker")
-            return Outcome(z3.And(0 <= value, value <= hi), value, Marker(payloads[1]))
+            return Outcome(z3.And(lo <= value, value <= hi), value, Marker(payloads[1]))
         if node.ty != ty:
             self.unsupported(node, "inconsistent arithmetic width")
         if policy == "%":
-            return value % (hi + 1)
-        return z3.If(value < 0, 0, z3.If(value > hi, hi, value))
+            return lo + (value - lo) % (hi - lo + 1)
+        return z3.If(value < lo, lo, z3.If(value > hi, hi, value))
+
+    def divide(self, node, op, left, right, path):
+        denominator = node.args[-1]
+        if not literal(denominator):
+            self.unsupported(denominator, f"{op} without a literal divisor")
+        divisor = right.as_long()
+        if not divisor:
+            self.reject(denominator, "zero_divisor", "expected a nonzero literal divisor")
+        if path is None and op in ("/", "%"):
+            # Keep the original mathematical meaning in specifications.
+            if divisor < 0:
+                self.unsupported(denominator, "a negative divisor in logical / or %")
+            return ARITHMETIC[op](left, right)
+        if path is not None and node.ty.startswith("u"):
+            return ARITHMETIC[op](left, right)
+        quotient, remainder = truncating_division(left, divisor)
+        if op in ("/", "trunc_div"):
+            return quotient
+        if path is not None and divisor == -1:
+            # MIN % -1 traps even though its mathematical remainder is zero.
+            lo, _ = self.program.bounds[node.ty]
+            self.prove(z3.Implies(self.active(path), left != lo), node, "out_of_range",
+                       f"remainder needs a representable {node.ty} quotient", outcome={"quotient": quotient})
+        return remainder
 
     def access(self, node, base, bounds, path, logic):
         if not isinstance(base, Slice):
@@ -811,7 +855,8 @@ class Check:
         position = base.start + i
         base.reads.append(position)
         value = base.data[position]
-        self.add(0 <= value, value <= self.program.limits[base.element])
+        lo, hi = self.program.bounds[base.element]
+        self.add(lo <= value, value <= hi)
         return value
 
     def option_owner(self, ty, node):
@@ -828,7 +873,7 @@ class Check:
         _, element = self.program.options[left.ty]
         if element in self.program.options:
             equal = self.option_equal(left.payload, right.payload, node)
-        elif element in self.program.limits or element == "Bool":
+        elif element in self.program.bounds or element == "Bool":
             equal = left.payload == right.payload
         else:
             self.unsupported(node, "equality on this Option payload")
@@ -838,7 +883,7 @@ class Check:
         # None is contract logic. A Boolean guard (even false) is machine code.
         k, a = node.kind, node.args
         if (path is not None and node.ty and node.ty not in ("Bool", "Unit")
-                and node.ty not in self.program.limits and node.ty not in self.program.records
+                and node.ty not in self.program.bounds and node.ty not in self.program.records
                 and node.ty not in self.program.results and node.ty not in self.program.markers
                 and node.ty not in self.program.options
                 and not (node.ty.startswith("0V") and node.ty[2:] in SLICE_ELEMENTS)):
@@ -854,6 +899,15 @@ class Check:
             if len(digits) > 20 or int(digits) >= 2**64:
                 self.reject(node, "literal_out_of_range", "integer literal exceeds u64")
             return z3.IntVal(digits)
+        if k == "minus":
+            operand = self.integer(evaluate(a[0]), a[0])
+            if a[0].kind == "number":
+                # The native checker accepts MIN as one signed literal.
+                return z3.IntVal(-operand.as_long())
+            value = -operand
+            if path is not None:
+                self.range_check(node, value, path)
+            return value
         if k in ("yes", "no"):
             return z3.BoolVal(k == "yes")
         # Native constructors have already been resolved. In a contract
@@ -874,7 +928,7 @@ class Check:
                 if path is None and some:
                     if element == "Bool":
                         self.boolean(payload, node)
-                    elif element in self.program.limits:
+                    elif element in self.program.bounds:
                         self.integer(payload, node)
                     elif element in self.program.options:
                         if not isinstance(payload, Option) or payload.ty != element:
@@ -893,15 +947,20 @@ class Check:
             bounds = [self.integer(evaluate(b), b) for b in a[1:]]
             return self.access(node, base, bounds, path, logic)
         if k in ("field", "length", "project"):
-            if path is None and k == "field" and a[0].text not in env and a[1].text == "max":
+            if path is None and k == "field" and a[0].text not in env and a[1].text in ("min", "max"):
                 name = a[0].text
                 if isinstance(self.scope, Function):
                     name = next((key for p, key, _ in self.scope.substitution if p == name), name)
-                if name in self.program.limits:
-                    return z3.IntVal(self.program.limits[name])
+                if name in self.program.bounds:
+                    lo, hi = self.program.bounds[name]
+                    return z3.IntVal(lo if a[1].text == "min" else hi)
             base = evaluate(a[0]) if k == "project" else self.field(env, a[0])
             return self.field(base, a[1])
         if k == "call" and path is None:
+            if a[0].text in ("trunc_div", "trunc_rem") and len(a) == 3 and a[0].kind == "NAME":
+                left = self.integer(evaluate(a[1]), a[1])
+                right = self.integer(evaluate(a[2]), a[2])
+                return self.divide(node, a[0].text, left, right, None)
             if a[0].text != "old" or len(a) != 2:
                 self.unsupported(node, "calls inside a contract")
             if old is None:
@@ -972,13 +1031,12 @@ class Check:
                 op, policy = op[0], op[1]
             left = self.integer(evaluate(a[0]), a[0])
             right = self.integer(evaluate(a[-1]), a[-1])
-            if op in ("*", "/", "%") and a[-1].kind != "number":
+            if op == "*" and not literal(a[-1]):
                 self.unsupported(node, f"{op} without a literal right operand")
-            if op in ("/", "%") and right.as_long() == 0:
-                self.reject(a[-1], "zero_divisor", "expected a positive literal divisor")
             if op not in ARITHMETIC:
                 self.unsupported(node, f"operator {op}")
-            value = ARITHMETIC[op](left, right)
+            value = (self.divide(node, op, left, right, path) if op in ("/", "%")
+                     else ARITHMETIC[op](left, right))
             if policy is not None:
                 return self.explicit_integer(node, policy, value)
             if path is not None:
@@ -987,16 +1045,17 @@ class Check:
         self.unsupported(node, k)
 
     def range_check(self, node, value, path):
-        if node.ty not in self.program.limits:
+        if node.ty not in self.program.bounds:
             self.unsupported(node, f"arithmetic on {node.ty}")
-        fits = z3.And(0 <= value, value <= self.program.limits[node.ty])
+        lo, hi = self.program.bounds[node.ty]
+        fits = z3.And(lo <= value, value <= hi)
         self.prove(z3.Implies(self.active(path), fits), node, "out_of_range", f"operation can leave the {node.ty} range",
                    outcome={"value": value})
 
     def call(self, node, env, path):
         name, *args = node.args
         symbol = name.text
-        if symbol in self.program.limits and len(args) == 1:
+        if symbol in self.program.bounds and len(args) == 1:
             value = self.integer(self.expr(args[0], env, path), args[0])
             self.range_check(node, value, path)
             return value

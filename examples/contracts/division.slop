@@ -1,0 +1,8 @@
+type Parts = {whole:i16,rest:i16}
+
+fn split(x:i16)->Parts !{}
+  ensures out.whole == trunc_div(x,10)
+  ensures out.rest == trunc_rem(x,10)
+  ensures out.whole*10 + out.rest == x
+  ensures -10 < out.rest < 10
+= Parts(x/10,x%10)

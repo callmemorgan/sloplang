@@ -1,0 +1,15 @@
+use std.arithmetic.{Overflow}
+
+pub fn magnitude(x:i16)->Result[i16,Overflow] !{}
+  ensures match out {
+    Ok(n) => n == (if x < 0 then -x else x),
+    Err(e) => x == i16.min
+  }
+= if x < 0 then 0 -? x else Ok(x)
+
+fn distance(a b:i16)->Result[i16,Overflow] !{}
+  ensures match out {
+    Ok(n) => n == (if a < b then b-a else a-b),
+    Err(e) => a-b > i16.max || b-a > i16.max
+  }
+= magnitude((a -? b)?)

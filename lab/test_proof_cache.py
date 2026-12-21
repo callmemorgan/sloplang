@@ -248,6 +248,25 @@ class ProofCacheTests(unittest.TestCase):
         self.entry.write_text(PHANTOM)
         self.assertEqual(self.paired()["cache"], "hit")
 
+    def test_signed_proofs_keep_the_last_valid_bodies_after_a_failed_repair(self):
+        from lab.test_signed_contracts import DISTANCE
+
+        self.name = "distance"
+        self.entry.write_text(DISTANCE.read_text())
+        self.assertEqual(self.paired()["checked"], 2)
+        self.assertEqual(self.paired()["cache"], "hit")
+        original = self.artifact().read_bytes()
+        bad = self.paired("--body", "magnitude(a -| b)", code="postcondition")
+        self.assertEqual(bad["replay"]["status"], "reproduced")
+        self.assertGreater(bad["inputs"]["a"] - bad["inputs"]["b"], 32767)
+        self.name = "magnitude"
+        bad = self.paired("--body", "if x<0 then Ok(-x) else Ok(x)", code="out_of_range")
+        self.assertEqual(bad["inputs"], {"x": -32768})
+        self.assertEqual(self.artifact().read_bytes(), original)
+        self.assertEqual(self.paired()["cache"], "hit")
+        self.entry.write_text(DISTANCE.read_text().replace("i16", "i32"))
+        self.assertEqual(self.paired()["reused"], 0)
+
     def test_each_generic_use_needs_its_own_current_proof(self):
         from lab.test_generic_contracts import NEXT, NARROW
 

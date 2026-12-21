@@ -482,7 +482,9 @@ If you only need to know whether the element exists, use [the `Option` version](
 ./slop focus first --file examples/contracts/generic_first.slop --prove
 ```
 
-The [example](examples/contracts/generic_first.slop) has callers for `u16` and `u32`. Focus checks the body and its contract separately at each type. See [what happens when an edit works for only one of them](tools/focus.md#prove-a-generic-function).
+The [generic example](examples/contracts/generic_first.slop) has callers for `u16` and `u32`. Focus checks the body and its contract separately at each type. See [what happens when an edit works for only one of them](tools/focus.md#prove-a-generic-function).
+
+For a signed example, run `./slop focus distance --file examples/contracts/distance.slop --prove`. Then [try negating the smallest `i16`](tools/focus.md#prove-a-signed-distance).
 
 ### The scalar lab
 

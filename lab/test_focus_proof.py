@@ -455,7 +455,7 @@ fn f(mut w:Wrap)->Unit
     def test_cycles_and_unsupported_programs_fail_closed(self):
         self.check("fn f(x:u8)->u8 ensures out == x = f(x)", code="recursive_call")
         self.check("fn f()->u32 ensures out == 0 = g()\nfn g()->u32 = f()", code="recursive_call")
-        self.check("fn f(x:i32)->i32 ensures out == x = x", code="unsupported_proof")
+        self.check("fn f(x:f64)->f64 ensures out == x = x", code="unsupported_proof")
         self.check("fn f(x:u32)->u32 ensures out == x = { print_num(x)\n x }", code="unsupported_effect")
         self.check("fn f(x:u8)->u8 ensures out == x = { return x }", code="unsupported_proof")
         self.check("fn f(x:u8)->u8 ensures out == x = { for i in 0..1 { () }\n x }", code="unsupported_proof")

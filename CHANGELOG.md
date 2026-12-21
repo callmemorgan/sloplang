@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **M24. [Prove signed arithmetic](design/verification.md#signed-arithmetic).** Focus checks both ends of each signed range. Use `trunc_div` and `trunc_rem` in contracts for machine division and remainder.
 - **M23. [Prove concrete uses of a generic function](tools/focus.md#prove-a-generic-function).** Focus lists the instances it checked, resolves `T.max` in unsigned contracts and reports the type arguments for a failing instance.
 - **M22. [Prove an optional result](tools/focus.md#prove-a-first-element-or-a-fallback).** Focus can check `None`, `Some` and both arms of a match. The first-element example uses the original contract on a concrete `u32` slice.
 - **M21. [Keep an error and its row](examples/README.md#keep-the-error-and-its-row).** `std.stream.at_row` adds an input position to the original error without an extra callback. Row numbers start at zero in the supplied vector or slice.

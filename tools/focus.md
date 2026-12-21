@@ -238,6 +238,20 @@ The first command checks the multiplication and [the addition helper](../example
 
 The second command switches to saturating multiplication. For example, at a price of 2,147,483,648 and a fee of 0, the mathematical total is 4,294,967,296. Saturation drops one unit and the helper returns `Ok(4294967295)`. Focus exits with status 1 and can choose any failing input. When the replay says `reproduced`, the checked helper bodies fail on that same input. [An execution test](../lab/test_integer_contracts.py) separately runs both versions without the logical clauses.
 
+### Prove a signed distance
+
+```sh
+./slop focus distance --file examples/contracts/distance.slop --prove
+./slop focus magnitude --file examples/contracts/distance.slop --prove \
+  --body 'if x < 0 then Ok(-x) else Ok(x)'
+./slop focus magnitude --file examples/contracts/distance.slop --prove \
+  --body 'if x < 0 then Ok(0 -| x) else Ok(x)'
+```
+
+The [original](../examples/contracts/distance.slop) checks subtraction before taking the magnitude. Both edits fail for `x = -32768`. Direct negation would produce 32768, which exceeds `i16.max`. Saturation returns `Ok(32767)` where the contract requires `Err(Overflow)`.
+
+For division, run `./slop focus split --file examples/contracts/division.slop --prove`. The [contract](../examples/contracts/division.slop) uses `trunc_div` and `trunc_rem` to [match machine rounding](../design/verification.md#signed-arithmetic) on negative inputs.
+
 ### Check a payment
 
 The [payment example](../examples/contracts/payment.slop) moves 4 between two balances, starting at 10 and 3. Its [transfer helper](../examples/contracts/accounts.slop) needs enough funds and room for the deposit.
@@ -275,7 +289,7 @@ Focus still checks the current sources and rejects a stale `--against` revision,
 - On failure, `--json` writes a diagnostic to stderr. A witness can include `inputs`, the `arguments` at a call or an `outcome`. An `input` witness comes directly from the checked expression. A `contract` witness uses a result that the callee's contract allows, even if its actual body never returns that value. Check whether the callee needs a tighter promise.
 - Focus rechecks the revision after the solver finishes. A stale input, unsupported construct, unknown solver result or impossible precondition cannot produce a successful proof.
 
-Start with unsigned integers, Booleans, records and nonrecursive calls. Every function in every loaded file must fit the [proof rules](../design/verification.md#what-focus-proves-today). The selected function needs an `ensures` clause. Ordinary `check`, `build` and `run` still reject contracts. A successful proof covers the source model and leaves generated C, the runtime and the compiler itself unproved.
+Start with signed or unsigned integers, Booleans, records and nonrecursive calls. Every function in every loaded file must fit the [proof rules](../design/verification.md#what-focus-proves-today). The selected function needs an `ensures` clause. Ordinary `check`, `build` and `run` still reject contracts. A successful proof covers the source model and leaves generated C, the runtime and the compiler itself unproved.
 
 ### When a helper promises too little
 

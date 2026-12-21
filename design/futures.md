@@ -126,6 +126,8 @@ Contracts spend tokens up front, yet they can replace whole function bodies when
 
 **M23 result.** Focus checks [two calls to the same generic helper](../examples/contracts/generic_first.slop) at different widths. A [successor edit](../tools/focus.md#prove-a-generic-function) that works at one width fails at the other.
 
+**M24 result.** The [distance contract](../examples/contracts/distance.slop) catches a [saturating edit](../tools/focus.md#prove-a-signed-distance) that loses the error at the smallest signed input.
+
 ### 4. Native systems
 
 Let one owner reuse a bounded input buffer, borrow each record only for the duration of a single step, stop on overflow and release storage on every normal exit. Draw on [Rust borrowing](https://doc.rust-lang.org/book/ch04-02-references-and-borrowing.html), [Hylo’s parameter modes](https://docs.hylo-lang.org/language-tour/functions-and-methods) and [C++ resource management](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#Rr-raii).

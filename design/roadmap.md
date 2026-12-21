@@ -55,6 +55,9 @@ flowchart LR
     O --> G2["M23 · Check generic instances"]
     V --> N["M24 · Prove signed arithmetic"]
     G2 --> N
+    S --> P2["M25 · Prove the checked fold"]
+    R --> P2
+    V --> P2
 ```
 
 | Milestone | Status | Decision test |
@@ -70,7 +73,8 @@ flowchart LR
 | M21 · Label errors on demand | [Delivered](#m21-label-errors-on-demand) | Attach a row to the first overflow. Measure how much work happens on successful rows and keep stack protection on indirect calls. |
 | M22 · Prove an optional result | [Delivered](#m22-prove-an-optional-result) | Check the empty and nonempty cases using `None` and `Some`. Reject the wrong case or the wrong payload. State which element types the proof covers. |
 | M23 · Check generic instances | [Delivered](#m23-check-generic-instances) | Use one contracted body with several concrete types. List every checked instance. Reject an unused target and show which instance failed after an edit. |
-| M24 · Prove signed arithmetic | Next | Check both ends of the signed range, including negative operands. Compare native behavior with proofs and check minimum-value corner cases. |
+| M24 · Prove signed arithmetic | [Delivered](#m24-prove-signed-arithmetic) | Check both ends of the signed range, including negative operands. Compare native behavior with proofs and check minimum-value corner cases. |
+| M25 · Prove the checked fold | Next | Check the sum and the first failing row for borrowed input of arbitrary length. Tie the proof to the generated loops. |
 
 ## How we judge progress
 
@@ -118,6 +122,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M21 | [Label errors on demand](#m21-label-errors-on-demand) |
 | M22 | [Prove an optional result](#m22-prove-an-optional-result) |
 | M23 | [Check generic instances](#m23-check-generic-instances) |
+| M24 | [Prove signed arithmetic](#m24-prove-signed-arithmetic) |
+
+### M24. Prove signed arithmetic
+
+[Distance](../examples/contracts/distance.slop) returns an error when the difference or its magnitude exceeds the signed range. [Two plausible edits](../tools/focus.md#prove-a-signed-distance) fail at the smallest input. [Division](verification.md#signed-arithmetic) makes the rounding rule explicit.
+
+[Tests](../lab/test_signed_contracts.py) cover all nine explicit policies at all five signed widths. They check the quotient and remainder against native execution for every valid signed byte pair.
 
 ### M23. Check generic instances
 
@@ -165,7 +176,7 @@ The [window benchmark](../benchmarks/iteration/README.md#borrowing-overlapping-w
 
 [The charge example](../examples/contracts/charge.slop) doubles an unsigned price and adds a fee. Focus checks that the result is exact whenever it fits and that overflow returns an error. The [walkthrough](../tools/focus.md#prove-an-overflow-policy) shows a one-operator edit that gets the answer wrong.
 
-[The tests](../lab/test_integer_contracts.py) check all nine explicit operations on the five unsigned types. They compare a counterexample with native execution and exercise the first error across two `?` expressions. The [proof profile](verification.md#explicit-arithmetic-and-propagation) still requires a literal multiplier and excludes signed arithmetic.
+[The tests](../lab/test_integer_contracts.py) check all nine explicit operations on the five unsigned types. They compare a counterexample with native execution and exercise the first error across two `?` expressions. The [proof profile](verification.md#explicit-arithmetic-and-propagation) still requires a literal multiplier. [M24](#m24-prove-signed-arithmetic) adds signed arithmetic.
 
 ### M15. Feed a filter directly to its consumer
 

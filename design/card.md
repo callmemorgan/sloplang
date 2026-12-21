@@ -321,9 +321,11 @@ See [unhex](../examples/unhex.slop) and [read_sizes](../examples/read_sizes.slop
 
 ## Focus proofs
 
-Use `./slop focus NAME --file FILE --prove` with [Python and Z3](../GUIDE.md#development-setup). The selected function needs an `ensures` clause. Keep `requires` and `ensures` fixed during a repair. Use `old(place)` for entry values and `out` for a result. The verifier checks unsigned integers, Booleans, plain records and nonrecursive calls across modules. See the [supported operations](verification.md#what-focus-proves-today) and [payment example](../examples/contracts/payment.slop). This command emits no C.
+Use `./slop focus NAME --file FILE --prove` with [Python and Z3](../GUIDE.md#development-setup). The selected function needs an `ensures` clause. Keep `requires` and `ensures` fixed during a repair. Use `old(place)` for entry values and `out` for a result. The verifier checks signed and unsigned integers, Booleans, plain records and nonrecursive calls across modules. See the [supported operations](verification.md#what-focus-proves-today) and [payment example](../examples/contracts/payment.slop). This command emits no C.
 
-Focus can check the [explicit overflow policies](#choose-an-overflow-policy) on unsigned integers. Multiplication requires a literal right operand. Write the contract in mathematical integers, and use `match out` to specify both outcomes. The [charge example](../examples/contracts/charge.slop) propagates an error with `?` before adding a fee.
+Focus can check the [explicit overflow policies](#choose-an-overflow-policy) on signed and unsigned integers. Multiplication requires a literal right operand. Write the contract in mathematical integers, and use `match out` to specify both outcomes. The [charge example](../examples/contracts/charge.slop) propagates an error with `?` before adding a fee.
+
+For [signed arithmetic](verification.md#signed-arithmetic), use `i16.min`, `i16.max` or the bounds of another integer type. In a contract, `/` rounds down. Use `trunc_div(x,10)` and `trunc_rem(x,10)` for the quotient and remainder a body computes with `x/10` and `x%10`.
 
 ## Scalar lab
 

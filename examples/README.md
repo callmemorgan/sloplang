@@ -196,6 +196,7 @@ After [setting up Python](../GUIDE.md#development-setup), try [Focus proofs](../
 ./slop focus selected --file examples/contracts/report.slop --prove --import 'http.{is_server_error}' --body 'is_server_error(status)'
 ```
 
+- [Signed distance](contracts/distance.slop) checks both subtraction and magnitude. [Try two failing edits](../tools/focus.md#prove-a-signed-distance). [Division](contracts/division.slop) shows how to describe the quotient and remainder for negative inputs.
 - [Generic first element](contracts/generic_first.slop) checks the same body on `u16` and `u32` slices. Run `./slop focus first --file examples/contracts/generic_first.slop --prove`. The [successor](contracts/successor.slop) shows how to [find a width-specific failure](../tools/focus.md#prove-a-generic-function).
 - [Optional first element](contracts/optional.slop) returns `None` or `Some`. Run `./slop focus first_or --file examples/contracts/first_or.slop --prove` to check both this helper and [its caller](contracts/first_or.slop). [Try two incorrect answers](../tools/focus.md#prove-a-first-element-or-a-fallback).
 - [First element](contracts/first.slop) uses [an indexed read](contracts/lookup.slop) on a borrowed slice. Run `./slop focus first --file examples/contracts/first.slop --prove` or [try two incorrect edits](../tools/focus.md#prove-a-slice-read).

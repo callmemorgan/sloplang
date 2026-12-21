@@ -210,7 +210,8 @@ check-cache: ready
 
 check-proofs: ready
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_focus_preview lab.test_focus_proof lab.test_proof_cache lab.test_invariants lab.test_integer_contracts \
-	    lab.test_slice_contracts lab.test_option_contracts lab.test_generic_contracts lab.test_proof_session benchmarks.test_guided
+	    lab.test_signed_contracts lab.test_slice_contracts lab.test_option_contracts lab.test_generic_contracts \
+	    lab.test_proof_session benchmarks.test_guided
 	$(PYTHON) -m lab.check_focus_proofs --compiler "$(SLOPC)" --check-reuse
 
 # The normal native check covers the inventory example without Python.

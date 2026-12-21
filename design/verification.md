@@ -13,12 +13,12 @@ Run `./slop focus example --file examples/contracts/payment.slop --prove`. The p
 
 | Area | Supported in this experiment |
 | --- | --- |
-| Values | `Bool`, `u8`, `u16`, `u32`, `u64`, native `usize`, plain records, the [singleton `Overflow` marker](../std/arithmetic.slop), `Result[T,E]` and [`Option[T]`](#optional-results) with supported value payloads, and `Unit` returns |
-| Slices | Read-only `in xs:[T]` for concrete `u16`, `u32`, `u64` and `usize` elements. Lengths, indexing, subranges and calls that borrow them. |
-| Code | Local bindings, assignment, blocks, conditionals, short-circuit tests, nonrecursive named calls, disjoint `mut` arguments, unsigned conversions, record constructors, `Ok`, `Err`, propagation with `?` and exhaustive `Result` and `Option` matches |
+| Values | `Bool`, signed and unsigned 8-, 16-, 32-, 64-bit and native word integers, plain records, the [singleton `Overflow` marker](../std/arithmetic.slop), `Result[T,E]` and [`Option[T]`](#optional-results) with supported value payloads, and `Unit` returns |
+| Slices | Read-only `in xs:[T]` for concrete integer elements except `u8`. The spelling `[u8]` means `Bytes`. Lengths, indexing, subranges and calls that borrow them. |
+| Code | Local bindings, assignment, blocks, conditionals, short-circuit tests, nonrecursive named calls, disjoint `mut` arguments, integer conversions, record constructors, `Ok`, `Err`, propagation with `?` and exhaustive `Result` and `Option` matches |
 | Generics | [Concrete specializations](#generic-function-proofs) of contracted functions. Each needs a call site. |
-| Arithmetic | Ordinary arithmetic must fit its inferred type. Unsigned addition, subtraction and multiplication also support explicit overflow policies. Multiplication, division and remainder need a literal right operand. Divisors must be positive. |
-| Contracts | Mathematical integers, comparisons and chains, Boolean operators, implication, conditions, unsigned type limits, `old(place)`, `out`, `match` on a `Result` or `Option` and `where` on a record with a private constructor. Only parameters are in scope at function entry. Locals never enter the contract. |
+| Arithmetic | Ordinary arithmetic must fit its inferred type. Both signed and unsigned addition, subtraction and multiplication support explicit overflow policies. Multiplication, division and remainder need a literal right operand. Machine divisors can have either sign and must be nonzero. |
+| Contracts | Mathematical integers, comparisons and chains, Boolean operators, implication, conditions, integer type limits, `trunc_div` and `trunc_rem`, `old(place)`, `out`, `match` on a `Result` or `Option` and `where` on a record with a private constructor. Only parameters are in scope at function entry. Locals never enter the contract. |
 | Limits | Only the `state` effect is allowed. No loops, explicit `return`, `Unit` payloads, generic types other than `Option` and `Result`, owning collections, callbacks, external code or function calls inside specifications. Unsupported constructs fail even in dead branches. |
 
 The selected function needs a postcondition. A function without one proves only safety within this profile. The verifier also checks whether arbitrary well-typed results and writes already satisfy all the postconditions under the entry conditions. If so, the report marks the function `safety_only` with a `vacuous_postcondition` warning. This check cannot tell whether a stronger specification matches what you meant.
@@ -49,7 +49,7 @@ The slice proof assumes valid input storage. It excludes `[u8]` byte strings, mu
 
 A result is either `None` or `Some(value)`. The payload matters only in the `Some` case. That rule applies to comparison, pattern matching, counterexamples and replay. A match needs exactly one arm for each case. Bind the payload in the `Some` arm only.
 
-In a contract, write `out == Some(n)` or `out == None`. Focus gets the concrete `Option` type from the typed side. Payload comparisons work on unsigned integers, Booleans and nested options of those types. Use a match to inspect a record or `Result` payload. Leave off explicit type arguments on constructors in contracts. Function calls in contracts remain unsupported.
+In a contract, write `out == Some(n)` or `out == None`. Focus gets the concrete `Option` type from the typed side. Payload comparisons work on integers, Booleans and nested options of those types. Use a match to inspect a record or `Result` payload. Leave off explicit type arguments on constructors in contracts. Function calls in contracts remain unsupported.
 
 [Tests](../lab/test_option_contracts.py) compare all nine pairs of possible `Option[Bool]` values against native execution. They also exercise nested options, private invariants, a helper from another module and two different declarations with the same spelling. The [cache](../lab/proof_cache.py) includes the concrete types and which declaration each module can see.
 
@@ -59,21 +59,31 @@ The [generic first-element query](../examples/contracts/generic_first.slop) has 
 
 The [native compiler](../compiler/host_focus_proof.slop) exports each concrete body once, with its resolved calls and type arguments. Focus checks all the functions in the program, including imported helpers and the instances they use. Each generic function needs an `ensures` clause and at least one concrete use. A template without a call stops the proof with `unused_generic`. Recursion still needs a termination proof and falls outside this profile.
 
-In a contract, `T.max` is the maximum value of the concrete unsigned type bound to `T`. Even when `T` appears only in a contract, the [cache](../lab/proof_cache.py) keeps each concrete binding separate. At a call, the callee's type parameters and constructors keep their original meanings.
+In a contract, `T.min` and `T.max` give the bounds of the concrete integer type bound to `T`. Even when `T` appears only in a contract, the [cache](../lab/proof_cache.py) keeps each concrete binding separate. At a call, the callee's type parameters and constructors keep their original meanings.
 
 [The tests](../lab/test_generic_contracts.py) check inferred and explicit types, calls through another template, mutation, failed edits, effect changes and replay. [The walkthrough](../tools/focus.md#prove-a-generic-function) shows why one successful specialization can leave a bug undetected.
 
 ## Explicit arithmetic and propagation
 
-Use [the native operators](card.md#choose-an-overflow-policy) in a function body. Keep mathematical arithmetic in contracts. For unsigned operands of the same width, let `v` be the exact mathematical answer and `H` the largest value of that type.
+Use [the native operators](card.md#choose-an-overflow-policy) in a function body. Keep mathematical arithmetic in contracts. For operands of the same integer type, let `v` be the exact mathematical answer and `L` and `H` the smallest and largest representable values.
 
-- Fallible arithmetic produces `Ok(v)` exactly when `0 <= v <= H`. Otherwise it produces `Err(Overflow)`. Focus checks the resolved marker type, including its defining module.
-- Wrapping takes the nonnegative remainder of `v` modulo `H+1`. This also covers subtraction below zero.
-- Saturation chooses 0 below the range, `H` above it and `v` within it.
+- Fallible arithmetic produces `Ok(v)` exactly when `L <= v <= H`. Otherwise it produces `Err(Overflow)`. Focus checks the resolved marker type, including its defining module.
+- Wrapping gives `L + ((v - L) % (H - L + 1))` with a nonnegative remainder.
+- Saturation chooses `L` below the range, `H` above it and `v` within it.
 
 A postfix `?` returns the original error payload, even when the enclosing function has a different success type. The verifier tracks when a path has already returned and keeps the first error along it. A skipped call contributes no preconditions, assumptions or replay steps on that path. Later arithmetic checks and record invariants also apply only on paths that reach them. The type checker still checks the whole expression.
 
 [Try an edit](../tools/focus.md#prove-an-overflow-policy) that changes the result of an overflowing multiplication. [The tests](../lab/test_integer_contracts.py) also exercise two failing operands, skipped calls, record invariants and a combination of all three policies on every byte input. [Separate arithmetic checks](../bootstrap/README.md#runtime-checks) cover a model of the C helpers. The Focus proof itself stops at the checked Slop bodies.
+
+## Signed arithmetic
+
+[Distance](../examples/contracts/distance.slop) checks two ways a calculation can fail. The difference might overflow. It can also equal `i16.min`, which cannot be negated in `i16`. The contract states the exact mathematical distance on success and when to report an error.
+
+In a body, `x/d` truncates toward zero and `x%d` has the sign of `x` or is zero. Both must have a representable quotient. For example, `i8.min % -1` traps even though the mathematical remainder is zero. Negation and narrowing conversions also need a result in range. A negative literal such as `-128` can itself be a valid `i8`.
+
+In a contract, `/` rounds down and `%` gives a nonnegative remainder. Both require a positive literal divisor. Use the logical forms `trunc_div(x,d)` and `trunc_rem(x,d)` to describe machine rounding with any nonzero literal divisor. These forms work on mathematical integers, so a separate range check still applies in the body. For example, `-17/10` and `-17%10` in a contract give `-2` and `3`. The [body of `split`](../examples/contracts/division.slop) gives `-1` and `-7`.
+
+The [signed tests](../lab/test_signed_contracts.py) prove the division identity and the remainder's sign and size without using `trunc_div` or `trunc_rem`. They compare native results for all 65,279 valid signed byte pairs and check both overflow traps.
 
 ## Private record invariants
 
@@ -161,7 +171,7 @@ fn transfer(mut src dst:u32,n:u32)->Unit
 Reason about a call as a pure state transformation. At entry call the values `s0,d0,n`. Prove the two destinations denote disjoint initialized storage, then prove `n <= s0` and `d0+n <= 4294967295`. In the body, `s1 = s0-n` and `d1 = d0+n` are mathematical equations with separate range obligations. At exit substitute `s1,d1` for `src,dst` and the entry values for `old`. No other caller-owned storage can change in this fragment. The implementation can still write two registers or memory locations in place. Calling with the same cell twice would invalidate that proof.
 
 - Omitted `requires` means true. Multiple clauses conjoin. Omitted `ensures` establishes only type, invariant and frame guarantees. Record this as **safety only**. A satisfiable precondition does not prove a useful specification. Warn on tautologies, try simple mutations and report surviving alternatives. Strengthening a precondition requires checking all callers.
-- Specifications are total, side-effect-free and erased after verification. Integers lift to mathematical integers. In this profile logical `/` and `%` require a positive literal divisor. Logical division rounds down and `x%d` equals `x-d*(x/d)`, so the logical remainder is nonnegative. Use an explicit truncation function to describe signed machine division when inputs may be negative. `old(place)` is an entry snapshot in postconditions. `out` is the returned value. Implication and Boolean connectives guard partial accesses, so well-definedness is proved only on the paths evaluating them.
+- Specifications are total, side-effect-free and erased after verification. Integers lift to mathematical integers. In this profile logical `/` and `%` require a positive literal divisor. Logical division rounds down and `x%d` equals `x-d*(x/d)`, so the logical remainder is nonnegative. Use [the truncation forms](#signed-arithmetic) to describe signed machine division when inputs may be negative. `old(place)` is an entry snapshot in postconditions. `out` is the returned value. Implication and Boolean connectives guard partial accesses, so well-definedness is proved only on the paths evaluating them.
 - A record's `where` clause is a construction and visibility invariant. Open it only under exclusive access. Re-establish it before exposing the record, borrowing the whole record, invoking an observer or leaving via any exit. An error result does not roll back earlier writes. The [meter example](../examples/meter.slop) computes its fallible value before the first write and explicitly promises unchanged state on error.
 - The total proof profile accepts deterministic code with a finite value model, exclusive state, local computation and verified callees. In that profile there is no ambient I/O, allocation, synchronization, suspension, unproved foreign dependency or divergence. The wider language still requires static type, ownership and machine-safety checks. Resource exhaustion and hardware faults are outside the functional theorem.
 
