@@ -1,6 +1,6 @@
 # Seven possible futures for Slop
 
-**What should make a model reach for Slop first?** Imagine we can spend the next release on just one answer. Each path below makes a different promise and postpones something valuable. The [roadmap](roadmap.md) still lists the near-term proposals.
+**What should make a model reach for Slop first?** This thought experiment gives each goal a release to itself. The [roadmap](roadmap.md#milestones-after-m6) pursues all seven. The choices below help us decide what to build first and which costs a program should opt into.
 
 [Compare the paths](#what-each-path-buys) · [See the evidence](#what-the-evidence-can-tell-us) · [Choose a first experiment](#which-way-to-go-first)
 
@@ -186,9 +186,11 @@ Use the [benchmark dependencies and optional tokenizers](../benchmarks/README.md
 
 ## Which way to go first
 
-**As a first experiment, try compiler-guided editing with a fixed contract.** [Try the report repair](../tools/focus.md#prove-an-edit) with a proposed import and body, inspect the resulting effects and ask for a counterexample when the verifier finds one. An edit must never quietly weaken its own contract.
+**Start with a compiler-guided edit against a fixed contract.** [Try the report repair](../tools/focus.md#prove-an-edit) with a proposed import and body, inspect the resulting effects and ask for a counterexample when the verifier finds one. An edit must never quietly weaken its own contract.
 
 Keep plain source usable without an editing service. Default to one owner and opt into shared versions only where keeping history pays off. Keep supervision in libraries so a single-threaded filter can run without a scheduler.
+
+The [next milestones](roadmap.md#milestones-after-m6) use the same report to test callback effects, module boundaries and pipelines. The [seven goals](roadmap.md#how-we-judge-progress) give us a way to assess each result.
 
 Ask a model to introduce a checked helper for the new status rule, import it and update both consumers. Judge the run against three separate questions.
 

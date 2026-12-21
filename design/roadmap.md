@@ -1,12 +1,66 @@
 # Sloplang roadmap
 
-**Slop can now move owned buffers through a bounded queue.** The first application is [Parallel](../apps/README.md#parallel-and-xargs), which hands work to child processes as slots open up.
+**Slop is pursuing [all seven goals](futures.md).** The next step is M7, tracking callback effects closely enough that the same helper works for both a pure sum and a stateful collector.
 
-Each milestone keeps its ID when priorities change. See the [changelog](../CHANGELOG.md) for completed work and the [language card](card.md#native-compiler) for syntax you can use today.
+[Milestones](#milestones-after-m6) · [Seven goals](#how-we-judge-progress) · [Delivered work](#delivered-work) · [Language card](card.md#native-compiler)
 
-For a bigger design choice, compare [seven possible futures for Slop](futures.md). Each path applies the same change to a log report and asks what Slop should make easiest for a model.
+Keep ordinary source usable on its own. Give each buffer one owner by default. Let a program opt into shared history or supervised workers, and let the developer request a proof. A byte scanner should run without a solver, a garbage collector or a scheduler.
 
-## Latest milestone
+## Milestones after M6
+
+The numbers identify pieces of work. The arrows show which results we want to use together. We can explore M8 alongside M7. M11 and M12 are independent experiments.
+
+```mermaid
+flowchart LR
+    E["M7 · Callback effects"] --> P["M9 · One-pass pipelines"]
+    B["M8 · Verified boundaries"] --> P
+    P --> L["M10 · Cleanup proofs"]
+    L --> S["M11 · Shared snapshots"]
+    L --> W["M12 · Supervised workers"]
+```
+
+We use [one shared report](futures.md#one-change-seven-designs) to test these milestones. Given unsigned status codes and durations, keep only 500 through 599. Return the durations in order or compute their checked sum. The public entry must handle 600. Keep the specification fixed when testing repairs.
+
+| Milestone | Status | What would count as success |
+| --- | --- | --- |
+| M7 · Precise callback effects | Next | A pure callback can pass through a reusable helper without requiring allocation or mutation. A collector still declares its effects. A printing callback fails in a pure context. Focus explains why. |
+| M8 · Verified module boundaries | Planned | A module controls construction of a validated status. Prove that callers validate it and that the public filter excludes 600. Reject an attempt to forge the value. |
+| M9 · One-pass pipelines | Planned | Reuse one filter for collection and summation. Preserve order and the first error. Show the sum takes one pass without an intermediate list. Measure actual allocations separately from effect permissions. |
+| M10 · Ownership and cleanup proofs | Planned | Prove that the report's borrowed view stays inside its loop and each temporary buffer is released once, including on early exits. Identify the assumptions about the runtime. |
+| M11 · Shared snapshots | Experiment | Compare opt-in snapshots, copying and replay for a single correction and a full refilter. Measure retained memory before and after releasing old versions. |
+| M12 · Supervised workers | Experiment | Transfer owned batches to long-lived workers. Interrupt a worker after publication and before its reply. Keep the sibling's result, flag the uncertain outcome and prevent double counting. |
+
+The [verifier plan](lab.md#build-order) tracks a separate question. Which parts of a running program can we prove? A feature may work in the native compiler while its proof remains open.
+
+## How we judge progress
+
+The same seven questions apply across releases. Check the first four at each milestone and the remaining three as those capabilities develop. Record what was tested, proved, assumed or left open. Keep failures visible even when another measure improves.
+
+| Goal | Evidence to collect |
+| --- | --- |
+| [1. Standalone source](futures.md#1-standalone-source) | Give models a short language card and unfamiliar tasks without Focus. Track first-pass success, reading accuracy and total tokens. Keep whole-file size and syntax-only comparisons separate. |
+| [2. Compiler-guided editing](futures.md#2-compiler-guided-editing) | Compare repairs with and without Focus. Charge every query, diagnostic and retry. Reject stale edits and compare both success and error results with clean builds. |
+| [3. Verified components](futures.md#3-verified-components) | Freeze contracts. Try invalid callers, weakened guarantees and unsupported constructs. Report the exact scope of each proof, including unknown results. |
+| [4. Native systems](futures.md#4-native-systems) | Compare with Rust and C++ loops that perform the same checks. Measure time, allocations, copies, peak memory and code size on success and failure. |
+| [5. Functional pipelines](futures.md#5-functional-pipelines) | Compare with a handwritten loop. Check effect order, intermediate storage, the first failure and the cost of specializing more callbacks. |
+| [6. Persistent values](futures.md#6-persistent-values) | Check that previous versions keep their values. Find when sharing saves work and when it retains too much storage. |
+| [7. Supervised workers](futures.md#7-supervised-workers) | Check queue bounds, cancellation, lost replies and duplicate publication. Compare ordered results with a serial run. |
+
+The report is a public example. Reserve unseen tasks for the [model evaluation](lab.md#tests-that-could-change-the-design). Its target of 25% fewer median tokens for verified generation and repair also requires maintaining solve rates and reading accuracy. Our local checks alone do not establish that result.
+
+## Delivered work
+
+Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md#unreleased-on-main) records what shipped. These are the starting points for M7 and later work.
+
+| Milestone | Evidence on main |
+| --- | --- |
+| M1 | [Reuse native work across imports](building-slop.md#check-a-build-against-a-clean-process) |
+| M2 | [Reuse proofs after a checked edit](verification.md#when-a-proof-can-be-reused) |
+| M3 | [Preview a new case across files](../tools/focus.md#add-a-reply-case) |
+| M4 | [Explain which view blocks a write](../tools/focus.md#find-the-view-blocking-a-write) |
+| M5 | [Count inventory with a typed ordered map](../examples/README.md#count-inventory) |
+| M.Stable | [Stability review](stability.md) and [second review](review-wave2.md) |
+| M6 | [Pass owned buffers through a bounded queue](#m6-send-owned-data-through-a-bounded-queue) |
 
 ### M6. Send owned data through a bounded queue
 

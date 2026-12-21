@@ -1,6 +1,6 @@
 # Slop language and tooling ideas
 
-The [roadmap](roadmap.md) proposes what to tackle next. This page collects longer-term proposals alongside the programs that would make them useful. For working syntax today, use the [language card](card.md#native-compiler).
+The [roadmap](roadmap.md#milestones-after-m6) orders the next milestones and [tracks seven goals](roadmap.md#how-we-judge-progress). This page collects longer-term proposals alongside the programs that would make them useful. For working syntax today, use the [language card](card.md#native-compiler).
 
 ## What I want while writing Slop
 
