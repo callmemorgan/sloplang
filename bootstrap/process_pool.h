@@ -1,11 +1,15 @@
 #ifndef SLOP_PROCESS_POOL_H
 #define SLOP_PROCESS_POOL_H
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 
 // Included by process.h. The dispatcher is serial. Only the child processes
 // run concurrently, with a private stdin snapshot and output pipes per job.
 typedef struct {
     SlopChild child;
     size_t id, elapsed;
+    int watch;
     bool occupied;
 } SlopSlot;
 
@@ -22,12 +26,26 @@ typedef struct {
 // Its contents are irrelevant. Closing a pool invalidates all its aliases.
 static SlopPool *slop_pool;
 
+// Both pipes can reach EOF just before the leader exits. Reuse one freed
+// descriptor to wake poll on exit instead of sleeping through that gap.
+// A failed or unavailable pidfd falls back to the ordinary waitid timer.
+static inline int slop_pool_watch(pid_t pid) {
+#if defined(SYS_pidfd_open) && defined(_GNU_SOURCE) && !defined(SLOP_NO_PIDFD)
+    int fd = (int)syscall(SYS_pidfd_open, pid, 0);
+    if (fd >= 0) return fd;
+#else
+    (void)pid;
+#endif
+    return -2;
+}
+
 static inline void slop_pool_release(uint8_t *data, size_t ignored) {
     (void)ignored;
     SlopPool *pool = (SlopPool *)(void *)data;
     slop_pool = NULL;
     for (size_t i = 0; i < pool->limit; ++i) {
         if (!pool->slots[i].occupied) continue;
+        if (pool->slots[i].watch >= 0) close(pool->slots[i].watch);
         SlopChild *child = &pool->slots[i].child;
         if (child->pid) {
             // Do not signal a group if another reaper already took the PID.
@@ -74,6 +92,8 @@ static inline size_t sl_0N_proc_pool_open(Words key, size_t limit) {
 
 static inline void slop_pool_completed(SlopPool *pool, size_t i) {
     SlopSlot *slot = pool->slots + i;
+    if (slot->watch >= 0) close(slot->watch);
+    slot->watch = -1;
     if (slot->child.pid) slot->elapsed = sl_monotonic_ms() - slot->child.start;
     slot->child.pid = 0;
     pool->ready[(pool->first + pool->count) % pool->limit] = i;
@@ -94,7 +114,7 @@ static inline size_t sl_0N_proc_pool_submit(Words key, size_t id, Strings args, 
     }
     if (index == pool->limit) return EAGAIN;
     SlopSlot *slot = pool->slots + index;
-    *slot = (SlopSlot){.id = id, .occupied = true, .child.fd = {-1, -1}};
+    *slot = (SlopSlot){.id = id, .occupied = true, .watch = -1, .child.fd = {-1, -1}};
     int rc = slop_launch(&slot->child, args, 0, count, input, timeout, NULL);
     if (rc) {
         slot->child = (SlopChild){.fd = {-1, -1}, .result = SLOP_LAUNCH + (size_t)rc};
@@ -138,10 +158,17 @@ static inline size_t sl_0N_proc_pool_wait(Words key, size_t request, bool block,
         nfds_t n = 0;
         int delay = 10;
         for (size_t i = 0; i < pool->limit; ++i) {
-            SlopChild *child = &pool->slots[i].child;
+            SlopSlot *slot = pool->slots + i;
+            SlopChild *child = &slot->child;
             if (!child->pid) continue;
             if (slop_child_ready(child, &delay)) slop_pool_completed(pool, i);
-            else for (int j = 0; j < 2; ++j) fds[n++] = (struct pollfd){child->fd[j], POLLIN, 0};
+            else if (child->fd[0] < 0 && child->fd[1] < 0) {
+                if (slot->watch == -1) slot->watch = slop_pool_watch(child->pid);
+                if (slot->watch < 0) delay = 1;
+                fds[n++] = (struct pollfd){slot->watch, POLLIN, 0};
+            } else {
+                for (int j = 0; j < 2; ++j) fds[n++] = (struct pollfd){child->fd[j], POLLIN, 0};
+            }
         }
         if (slop_interrupt) return sl_0N_proc_pool_close(key);
         if (pool->count) {

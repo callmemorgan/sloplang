@@ -279,7 +279,6 @@ static inline bool slop_child_ready(SlopChild *child, int *delay) {
         slop_finish_child(child, issue ? issue : SLOP_CAPTURE + EINTR);
         return true;
     }
-    if (child->fd[0] < 0 && child->fd[1] < 0) *delay = 1;
     return false;
 }
 
@@ -312,6 +311,7 @@ static inline void slop_await(SlopChild *jobs, size_t count, size_t *elapsed) {
                 if (elapsed) elapsed[i] = sl_monotonic_ms() - job->start;
                 job->pid = 0;
             } else {
+                if (job->fd[0] < 0 && job->fd[1] < 0) delay = 1;
                 for (int j = 0; j < 2; ++j) fds[n++] = (struct pollfd){job->fd[j], POLLIN, 0};
             }
         }

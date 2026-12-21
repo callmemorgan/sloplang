@@ -3,6 +3,7 @@
 import errno
 import os
 from pathlib import Path
+import resource
 import select
 import signal
 import subprocess
@@ -59,6 +60,21 @@ fn admission(result:Result[Unit,usize])->Unit = match result {
 }
 
 fn drive(p:Pool,mode:Bytes)->Result[Unit,usize] = {
+  if mode=="quiet" {
+    let mut cmd=Vec[Bytes]()
+    cmd.push("/bin/true")
+    for i in 0..96 {
+      scratch {
+        submit(p,i,cmd,"",5000)?
+        display(wait_event(p,0)?)
+      }
+    }
+    worker(p,96,"quiet",350)?
+    worker(p,97,"quiet-error",5000)?
+    display(wait_event(p,0)?)
+    display(wait_event(p,0)?)
+    return Ok()
+  }
   if mode=="admit" {
     display(poll_event(p)?)
     display(wait_event(p,0)?)
@@ -169,6 +185,11 @@ elif mode == "streams":
         sys.stderr.buffer.write(b"e"*4096)
 elif mode == "overflow":
     sys.stdout.buffer.write(b"x"*1048577)
+elif mode in ("quiet", "quiet-error"):
+    os.close(1)
+    os.close(2)
+    time.sleep(30 if mode == "quiet" else .01)
+    os._exit(42)
 elif mode == "echo":
     sys.stdout.buffer.write(b"received")
 else:
@@ -186,6 +207,8 @@ class PoolTests(unittest.TestCase):
         if code.returncode:
             raise RuntimeError(code.stderr.decode())
         build_c(cls.exe, code.stdout)
+        cls.fallback = tmp / "driver-fallback"
+        build_c(cls.fallback, b"#define SLOP_NO_PIDFD\n" + code.stdout)
         cls.script = tmp / "worker helper.py"
         cls.script.write_text(WORKER)
 
@@ -229,6 +252,20 @@ class PoolTests(unittest.TestCase):
     def test_dual_stream_limit_and_independent_timeout(self):
         self.assertCountEqual(self.invoke("timeout"), ["2 exit 0", "1048576", "1048576", "1 timeout"])
         self.assertCountEqual(self.invoke("overflow"), ["1 limit", "2 exit 0", "8", "0"])
+
+    def test_closed_pipes_still_wait_for_exit_and_recycle_descriptors(self):
+        def low_limit():
+            soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+            resource.setrlimit(resource.RLIMIT_NOFILE, (min(32, soft), hard))
+
+        for exe in (self.exe, self.fallback):
+            with self.subTest(exe=exe):
+                p = subprocess.run([exe, *self.args("quiet")[1:]], cwd=self.root, preexec_fn=low_limit,
+                                   capture_output=True, timeout=10)
+                self.assertEqual((p.returncode, p.stderr), (0, b""), p)
+                lines = p.stdout.decode().splitlines()
+                self.assertEqual(lines[:-2], [s for i in range(96) for s in (f"{i} exit 0", "0", "0")])
+                self.assertCountEqual(lines[-2:], ["96 timeout", "97 exit 42"])
 
     def test_normal_close_scratch_exit_and_fatal_check_reap_children(self):
         for mode in ("close", "scratch", "trap"):
