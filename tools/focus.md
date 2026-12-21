@@ -18,7 +18,7 @@ A plain view needs valid syntax and module structure. It can still show unresolv
 
 - `--callers` lists direct references in the entry unit in declaration order. A constructor in a pattern is separate from a call that creates a value.
 - `--with-callers` includes the callers' definitions and shares their dependencies.
-- `--compact` labels omitted fields and cases. Match contexts and explicit type lookups stay complete. Checking always uses the full source.
+- `--compact` labels omitted fields and cases. Wide records can shrink even when several fields share the same nested record type. Those fields stay visible. Recursive and unresolved layouts, match contexts, and explicit type lookups stay complete. Checking always uses the full source.
 
 ## Ask the checker
 
@@ -247,6 +247,8 @@ Get the `revision` from a JSON view and pass it back with `--against` on any edi
 The [case tests](test_focus_case.py) apply the returned ranges in a temporary tree and compare generated C with a clean build. The [view tests](test_view_diagnostics.py) compare terminal and JSON locations and exercise fixes with vector allocation tracing.
 
 Run `make check-focus` with the [development dependencies](../GUIDE.md#development-setup) to compare the native views with [Python Focus](focus.py) and check both accepted edits and rejections against fresh compiles. The [comparison](check_focus.py) also checks spans, effects and instance counts against the original files and a separate compiler index. The [native tests](test_native_focus.py) also exercise imports, scope, typed queries, stale revisions and Unicode edits with no tools on the child's `PATH`.
+
+Python Focus gives each compiler request up to 60 seconds through its [diagnostic helper](diagnostics.py). You can change that limit by setting `SLOP_COMPILER_TIMEOUT` to a positive number of seconds. A timeout reports a compiler failure without a source span. For edit sessions, `tools.recheck --timeout` sets a separate deadline for each frame.
 
 To replay earlier agent answers without running the repaired compilers, follow the [saved repair instructions](../benchmarks/README.md#native-focus) at `08c2c91`. The replay checks the original prompts byte for byte and stops if the source has changed.
 

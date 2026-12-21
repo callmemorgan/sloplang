@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -20,6 +21,22 @@ class FocusTests(unittest.TestCase):
     def program(self, source):
         self.file.write_bytes(source.encode())
         return Program.load(self.file)
+
+    def test_stalled_compiler_is_an_operational_error_without_a_source_span(self):
+        self.file.write_text("fn main()->usize = 42")
+        compiler = self.file.with_name("stall")
+        compiler.write_text("#!/bin/sh\nexec /bin/sleep 60\n")
+        compiler.chmod(0o700)
+        cmd = [sys.executable, "-m", "tools.focus", "main", "--file", self.file,
+               "--compiler", compiler, "--json"]
+        env = dict(os.environ, SLOP_COMPILER_TIMEOUT="0.1")
+        result = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, timeout=5)
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
+        self.assertEqual(json.loads(result.stderr), {"error": "slopc timed out after 0.1 seconds"})
+        for invalid in ("0", "-1", "inf", "nan", "1e20", "slow"):
+            with self.subTest(invalid=invalid), patch.dict(os.environ, SLOP_COMPILER_TIMEOUT=invalid):
+                with self.assertRaisesRegex(ValueError, "SLOP_COMPILER_TIMEOUT"):
+                    Program.load(self.file)
 
     def test_compiler_searches_path_but_honors_an_explicit_relative_path(self):
         self.file.write_text("fn main()->usize = 42")

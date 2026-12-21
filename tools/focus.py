@@ -534,13 +534,22 @@ class Program:
 
     def _plain_record(self, node, module):
         """Check every nested field in its declaring module, including imports."""
-        pending, seen = [(node, module)], set()
+        pending = [(node, module, False)]
+        active, checked = set(), set()
         while pending:
-            item, owner = pending.pop()
+            item, owner, leaving = pending.pop()
+            key = id(item)
+            if leaving:
+                active.remove(key)
+                checked.add(key)
+                continue
+            if key in checked:
+                continue
             if (item is None or item.kind != "record" or item.generics or has_contract(item)
-                    or id(item) in seen):
+                    or key in active):
                 return False
-            seen.add(id(item))
+            active.add(key)
+            pending.append((item, owner, True))
             if owner is None:
                 data, local = self.data, self.type_nodes
                 imports = self.entry.imports if self.modules else {}
@@ -560,9 +569,9 @@ class Program:
                         return False
                 elif name in imports:
                     origin = self.modules[imports[name]]
-                    pending.append((origin.public.get(name), origin))
+                    pending.append((origin.public.get(name), origin, False))
                 else:
-                    pending.append((local.get(name), owner))
+                    pending.append((local.get(name), owner, False))
         return True
 
     def _compact(self, node, module, calls, members):

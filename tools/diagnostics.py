@@ -1,6 +1,7 @@
 """Map one native Slop error back to a source file and an optional edit."""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 
@@ -51,7 +52,20 @@ class Diagnostic(ValueError):
 
 
 def native(compiler, data, *flags):
-    result = subprocess.run([compiler, *flags, "--json"], input=data, capture_output=True)
+    setting = os.environ.get("SLOP_COMPILER_TIMEOUT") or "60"
+    try:
+        timeout = float(setting)
+        # poll(2) takes a signed 32-bit count of milliseconds.
+        if not 0 < timeout <= 2_147_483:
+            raise ValueError
+    except ValueError:
+        raise ValueError("SLOP_COMPILER_TIMEOUT must be positive and at most 2147483 seconds") from None
+    try:
+        result = subprocess.run([compiler, *flags, "--json"], input=data, capture_output=True,
+                                timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # A stalled compiler cannot supply a source location or an edit.
+        raise ValueError(f"slopc timed out after {timeout:g} seconds") from None
     if result.returncode == 0:
         return result.stdout
     # Usage errors, runtime failures and external tool failures are never

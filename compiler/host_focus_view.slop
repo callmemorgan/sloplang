@@ -120,36 +120,54 @@ fn focus_characters(s:Bytes)->usize = {
  n
 }
 
-// Compact records only if their entire layout is known to be plain.
-// Consult each field in its own file, including fields of imported types.
-fn focus_plain(in self:Compiler,index:FocusIndex,id:NodeId)->Bool = {
- let pending=word_map()
- map_put(pending,number_text(id.raw),id.raw)
- let mut i=0
- let mut plain=true
- while plain && i<map_len(pending) decreases self.nodes.len-i {
-  let d=map_get(pending,map_key(pending,i))
-  plain=is_kind(d,KRecord) && !generic(d) && !focus_has_contract(NodeId(d))
-  let fields=word_map()
-  let mut j=1
-  while plain && j<arity(d) decreases arity(d)-j {
-   let field=child(d,j)
-   let field_name=spelling(field,0)
-   let ty=spelling(field,1)
-   let ref=focus_type(index,FileId(module_of(d)),ty)
-   let t=parse_type(ty)
-   plain=!map_has(fields,field_name) && is_kind(child(field,1),KName)
-   map_put(fields,field_name,1)
-   if scalar(t) || t==TF64 || integer_type(t) || t==TPattern then {
-    plain=plain && ref.raw==0 && !map_has(index.imports,focus_key(FileId(module_of(d)),ty))
-   } else {
-    let key=number_text(ref.raw)
-    plain=plain && ref.raw!=0 && !map_has(pending,key)
-    if plain { map_put(pending,key,ref.raw) }
-   }
-   j=j+1
+// Check each field in its declaring module and schedule nested layouts.
+fn focus_plain_fields(in self:Compiler,index:FocusIndex,d:usize,pending:Words)->Bool = {
+ let mut plain=is_kind(d,KRecord) && !generic(d) && !focus_has_contract(NodeId(d))
+ let fields=word_map()
+ let mut j=1
+ while plain && j<arity(d) decreases arity(d)-j {
+  let field=child(d,j)
+  let field_name=spelling(field,0)
+  let ty=spelling(field,1)
+  let ref=focus_type(index,FileId(module_of(d)),ty)
+  let t=parse_type(ty)
+  plain=!map_has(fields,field_name) && is_kind(child(field,1),KName)
+  map_put(fields,field_name,1)
+  if scalar(t) || t==TF64 || integer_type(t) || t==TPattern then {
+   plain=plain && ref.raw==0 && !map_has(index.imports,focus_key(FileId(module_of(d)),ty))
+  } else {
+   plain=plain && ref.raw!=0
+   if plain { word_push(pending,ref.raw) }
   }
-  i=i+1
+  j=j+1
+ }
+ plain
+}
+
+// A zero marker closes a record after all its children. Only a reference
+// to an open record forms a cycle. A completed record can be shared.
+fn focus_plain(in self:Compiler,index:FocusIndex,id:NodeId)->Bool = {
+ let pending=words(0)
+ let state=word_map()
+ word_push(pending,id.raw)
+ // One initial visit, at most one visit per field and one close per record.
+ let mut left=self.nodes.len
+ let mut plain=true
+ while plain && word_len(pending)>0 decreases left {
+  left=left-1
+  let d=word_pop(pending)
+  if d==0 then map_put(state,number_text(word_pop(pending)),2)
+  else {
+   let key=number_text(d)
+   let seen=map_get(state,key)
+   if seen==1 then { plain=false }
+   else if seen==0 {
+    map_put(state,key,1)
+    word_push(pending,d)
+    word_push(pending,0)
+    plain=focus_plain_fields(index,d,pending)
+   }
+  }
  }
  plain
 }

@@ -193,6 +193,27 @@ fn read(m:Metrics)->usize = m.len
         p = Program.load(self.entry)
         self.assertEqual(p.context("read", compact=True), p.context("read"))
 
+    def test_shared_nested_records_are_distinct_from_cycles(self):
+        inner = self.entry.with_name("inner.slop")
+        self.entry.write_text("use model.{Metrics}\nfn read(m:Metrics)->usize = m.len\n")
+        layout = WIDE.replace("first:usize,last:usize", "first:Point,last:Point")
+        self.model.write_text("use inner.{Point}\n" + layout)
+        for fields, short in (("x:usize", True), ("x:Point", False), ("x:ByteVec", False),
+                              ("x:Delta,y:Delta", True), ("x:Loop", False)):
+            with self.subTest(fields=fields):
+                inner.write_text("pub type Delta = {d:usize}\n"
+                                 + ("pub type Loop = {other:Point}\n" if fields == "x:Loop" else "")
+                                 + "pub type Point = {" + fields + "}\n")
+                p = Program.load(self.entry)
+                expected = p.context("read", compact=True)
+                result = subprocess.check_output([p.compiler, "--file", self.entry, "--focus", "read",
+                                                  "--compact"], timeout=10)
+                self.assertEqual(result, expected.encode())
+                self.assertEqual("fields omitted" in expected, short)
+                self.assertIn("first:Point,last:Point", expected)
+                if not short:
+                    self.assertEqual(expected, p.context("read"))
+
     def test_shareable_pattern_is_never_omitted(self):
         self.entry.write_text(WIDE.replace("last:usize", "last:Pattern") +
                               "fn read(m:Metrics)->usize = m.len\nfn main()->Unit = ()")
