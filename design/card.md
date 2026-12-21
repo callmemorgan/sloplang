@@ -165,6 +165,25 @@ For copyable element types, import the [vector helpers](../std/vec.slop) with `u
 
 ### Filter and fold a vector
 
+```slop
+use std.arithmetic.{Overflow}
+use std.stream.{try_fold,collect}
+
+fn sum_even(in xs:Vec[u32])->Result[u32,Overflow] !{} =
+  xs |> filter(|x| x%2==0)
+     |> try_fold(0,|acc x| acc +? x)
+```
+
+In [this example](../examples/stream.slop), `filter` supplies the vector and predicate to [`std.stream`](../std/stream.slop). Import the consumer. The compiler recognizes `filter` at the call site unless your own function or callback supplies that name. Use one filter per consumer. A filter cannot be saved, returned or passed to an arbitrary function.
+
+- `xs |> filter(keep) |> try_fold(seed,step)` calls `step(total,x)` on each hit.
+- `xs |> filter(keep) |> try_fold_at(seed,step)` also passes the original zero-based input position as the third argument. Import `try_fold_at` to use it.
+- `xs |> filter(keep) |> collect` returns a fresh vector in input order.
+
+The first form also works as `try_fold(filter(xs,keep),seed,step)` or `try_fold(xs,keep,seed,step)`. The input stays borrowed while the seed runs. An error in the seed skips every callback. An error in a step stops the loop. Neither fold needs an intermediate vector. If you need type arguments, put them on the consumer, as in `try_fold[u32,u32,Overflow]`.
+
+#### Select and transform
+
 [The report](../examples/report.slop) uses `std.iter` with a named selector that returns `None` to skip an item or `Some(value)` to keep it. Each consumer borrows the input vector for one pass.
 
 - `rows |> collect(duration)` returns the selected durations in a fresh vector.
@@ -310,7 +329,7 @@ fn transfer(mut src dst:u32,n:u32)->Unit
 
 ## Proposed syntax
 
-The native compiler supports pipes, [scoped lambdas](#scoped-lambdas) and [fallible arithmetic](#choose-an-overflow-policy). The following sketch also needs the proposed slice type and scoped filter. See [the working vector version](../examples/sum_even.slop). The parser can read it. Neither the native compiler nor the scalar lab can execute the whole sketch.
+The native compiler runs [the vector version](../examples/stream.slop) of this sketch. The proposed input type `[u32]` would also let the caller pass a borrowed slice. The parser accepts the sketch.
 
 ```slop
 fn sum_even(in xs:[u32])->Result[u32,Overflow]
@@ -318,4 +337,4 @@ fn sum_even(in xs:[u32])->Result[u32,Overflow]
      |> try_fold(0,|acc x| acc +? x)
 ```
 
-In this design, `filter` must feed its consumer in the same expression. The proposed [proof rules](verification.md) would require proof before using direct arithmetic. Native arithmetic today uses [runtime checks](../bootstrap/README.md#runtime-checks).
+The proposed [proof rules](verification.md) would require proof before using direct arithmetic. Native arithmetic today uses [runtime checks](../bootstrap/README.md#runtime-checks).

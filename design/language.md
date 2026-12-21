@@ -133,7 +133,9 @@ transfer(mut a,mut a,3)                 // reject, overlapping writes
 transfer(mut xs[i],mut xs[j],3)         // reject unless disjointness is proved
 ```
 
-**Scoped producer rule.** The prelude has a second-class result form for borrowed iteration. These are interfaces for the pure pipeline in [the example](../examples/pipeline.slop).
+**Scoped producers.** [The native example](../examples/stream.slop) borrows a vector through one call to [`std.stream`](../std/stream.slop). A filter must be the first argument of `try_fold`, `try_fold_at` or `collect`. The compiler resolves the consumer and passes the vector and predicate as separate arguments. No producer value is stored. Focus can show the stage as `scoped Producer[T]` and identify its consumer. A second filter in the same chain is outside this first version.
+
+The more general [slice example](../examples/pipeline.slop) would use these interfaces.
 
 ```slop
 fn filter[T:Copy](in xs:[T],p:Fn(T)->Bool)->scoped Producer[T]

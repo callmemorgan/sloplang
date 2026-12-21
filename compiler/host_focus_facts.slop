@@ -59,17 +59,24 @@ fn focus_providers(in self:Compiler,dst:Buffer,call:usize)->Unit = {
  if !first && json { buf_append(dst,"]") }
 }
 
+// A filter has no runtime value. Its source span still identifies the
+// input, the scoped predicate and the consumer that holds the loan.
+fn filter_stage(in self:Compiler,n:usize)->Bool =
+ is_kind(n,KCall) && spelling(n,0)=="0S_filter"
+
 fn focus_expression(in self:Compiler,dst:Buffer,body:Span,id:NodeId)->Unit = {
  let n=id.raw
  let kind=node_kind(n)
  // The first written argument precedes the name only in a pipe.
  let piped=kind==KCall && arity(n)>1 && source_start(child(n,1))<source_start(child(n,0))
- let ty=focus_value_type(inferred_type(n))
+ let stage=filter_stage(n)
+ let ty=if stage then join_bytes("scoped Producer[",join_bytes(focus_value_type(element(inferred_type(child(n,1)))),"]"))
+  else focus_value_type(inferred_type(n))
  let start=source_start(n)-body.start.raw
  let end=source_end(n)-body.start.raw
  if self.config.json then {
   buf_append(dst,"{\"kind\":")
-  json_string(dst,if inline_provider(n) then "lambda" else tag(n))
+  json_string(dst,if stage then "filter" else if inline_provider(n) then "lambda" else tag(n))
   driver_number(dst,",\"span\":[",start)
   driver_number(dst,",",end)
   buf_append(dst,"],\"type\":")
@@ -80,7 +87,10 @@ fn focus_expression(in self:Compiler,dst:Buffer,body:Span,id:NodeId)->Unit = {
    json_detail(dst,"operand_type",focus_value_type(inferred_type(child(n,0))))
   }
   if is_binding(kind) { json_detail(dst,"name",original(child(n,0))) }
-  if kind==KCall {
+  if stage then {
+   json_detail(dst,"consumer",text(n))
+   if piped { buf_append(dst,",\"piped\":true") }
+  } else if kind==KCall {
    let callee=child(n,0)
    let target=number_of(callee)
    json_detail(dst,"callee",display_name(text(callee)))
@@ -100,9 +110,13 @@ fn focus_expression(in self:Compiler,dst:Buffer,body:Span,id:NodeId)->Unit = {
   driver_number(dst,"  [",start)
   driver_number(dst,", ",end)
   buf_append(dst,")")
+  if stage {
+   buf_append(dst,"  consumed by ")
+   buf_append(dst,text(n))
+  }
   if kind==KCall && self.nodes[n].receiver==2 { buf_append(dst,"  implicit self") }
   if piped { buf_append(dst,"  first argument from pipe") }
-  if kind==KCall && self.effects.len!=0 { focus_providers(dst,n) }
+  if kind==KCall && !stage && self.effects.len!=0 { focus_providers(dst,n) }
   buf_append(dst,"\n")
  }
 }
@@ -129,7 +143,7 @@ fn focus_instance(in self:Compiler,dst:Buffer,d:NodeId,offset:ByteOffset)->Unit 
  for source in signature_end(d.raw)+1..d.raw {
   let id=checked_node(source)
   let k=node_kind(id)
-  if inferred_type(id)!=TUnknown {
+  if inferred_type(id)!=TUnknown || filter_stage(id) {
    if point then {
     let at=body.start.raw+offset.raw
     if first && source_start(id)<=at && at<source_end(id) {

@@ -37,6 +37,7 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 | [generics](generics.slop) | Read a setting or use a default | `port=8080\n` with arguments `port 80` | `8080` |
 | [inventory](inventory.slop) | Combine duplicate keys in an ordered map | `washers 4\nbolts 2\nbolts 3\n` | `bolts 5`, `washers 4` |
 | [verify_pair](verify_pair.slop) | Check two workspaces in parallel and save both results | [Two copies of overlap](#check-two-workspaces) | `passed`, `passed` |
+| [stream](stream.slop) | Sum even values and collect a subset | None | `6`, `3`, `4`, `overflow` |
 | [sum_even](sum_even.slop) | Return the first row that overflows a sum | None | `6`, `overflow at row 3` |
 | [threshold](threshold.slop) | Capture a minimum duration in a callback | None | `8`, `5`, `0` |
 | [workers](workers.slop) | Confirm two sums before combining them | None | `137`, `5`, `142` |
@@ -48,6 +49,15 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 | [dispatch](dispatch.slop) | Pass owned buffers to a pair of child processes | None | `sender kept three`, `one`, `two`, `three` |
 
 [`./slop test`](../tools/testing.md) checks the programs listed in [tests.tsv](tests.tsv) using that file's inputs. The [nested vector tests](../bootstrap/test_nested_vectors.py) cover `transpose` and the [launcher tests](../tools/test_cli.py) cover `verify_pair`.
+
+## Filter in one pass
+
+```sh
+./slop run examples/stream.slop
+./slop focus sum_even --file examples/stream.slop --at 7 --json
+```
+
+[The sum](stream.slop) reads 2, 3 and 4 and adds only the even values. It prints `6`. A separate call collects values of 3 or more and prints `3` and `4`. The final sum reports overflow. Focus shows that `try_fold` consumes the filter. See [the language card](../design/card.md#filter-and-fold-a-vector) for all three consumers.
 
 ## Find the first overflow
 
@@ -185,7 +195,7 @@ To see what a failed proof looks like, [try a repair](../GUIDE.md#try-a-repair).
 
 ## Inspect a language proposal
 
-[`pipeline.slop`](pipeline.slop) sketches filtering and folding a borrowed slice. [A runnable version](sum_even.slop) uses a vector. [`meter.slop`](meter.slop) sketches a record that must keep its value within bounds. The parser can display both syntax trees. Neither the native compiler nor the scalar lab runs these examples.
+[`pipeline.slop`](pipeline.slop) sketches filtering and folding a borrowed slice. [A runnable version](stream.slop) uses a vector. [`meter.slop`](meter.slop) sketches a record that must keep its value within bounds. The parser can display both syntax trees. Neither the native compiler nor the scalar lab runs these examples.
 
 ```sh
 build/slopc --tree < examples/pipeline.slop

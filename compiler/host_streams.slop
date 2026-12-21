@@ -1,0 +1,63 @@
+// A scoped filter has no value representation. During resolution the
+// consumer gets both arguments, in order. Keep the old child list for
+// Focus, which compares edits with the original, unexpanded syntax.
+type FilterSite = {call:NodeId,first:ChildOffset}
+
+fn stream_consumer(in self:Compiler,id params:usize)->Bool = {
+ let site=child(id,0)
+ let name=original(if is_kind(site,KTypeApply) then child(site,0) else site)
+ let recognized=name=="try_fold" || name=="try_fold_at" || name=="collect"
+ let d=if recognized then lookup(module_of(id),name,false) else 0
+ let file=if d==0 then 0 else module_of(d)
+ file!=0 && is_kind(d,KFunction) && self.modules[file].standard &&
+ self.modules[file].path==root_child(self.std_dir,"stream.slop") && !callback_parameter(params,name)
+}
+
+fn fuse_filter(mut self:Compiler,id:usize)->Unit = {
+ ensure(is_kind(id,KCall) && arity(id)>1,"expected a consumer call")
+ let stage=child(id,1)
+ ensure(is_kind(stage,KCall) && arity(stage)==3,"expected a filter stage")
+ let count=arity(id)
+ let first=self.children.len
+ let head=child(id,0)
+ let source=child(stage,1)
+ let keep=child(stage,2)
+ self.children.push(NodeId(head))
+ self.children.push(NodeId(source))
+ self.children.push(NodeId(keep))
+ for i in 2..count {
+  let arg=child(id,i)
+  self.children.push(NodeId(arg))
+ }
+ let saved=self.nodes[id].first
+ self.filters.push(FilterSite(NodeId(id),saved))
+ self.nodes[id].first=ChildOffset(first)
+ self.nodes[id].count=count+1
+ // The detached call has no effects. The consumer invokes its predicate.
+ rename_node(child(stage,0),"0S_filter")
+ rename_node(stage,original(if is_kind(head,KTypeApply) then child(head,0) else head))
+}
+
+fn resolve_filter(mut self:Compiler,id params:usize)->Unit = {
+ let stage=child(id,1)
+ let site=child(stage,0)
+ let name=original(if is_kind(site,KTypeApply) then child(site,0) else site)
+ if name=="filter" && lookup(module_of(id),name,false)==0 &&
+    !callback_parameter(params,name) && stream_consumer(id,params) {
+  need(is_kind(site,KName),site,"specialize the stream consumer instead of filter")
+  need(arity(stage)==3,stage,"filter needs a vector and a predicate")
+  fuse_filter(id)
+ }
+}
+
+fn restore_filters(mut self:Compiler)->Unit = {
+ for i in 0..self.filters.len {
+  let run=self.filters[i]
+  let id=run.call.raw
+  let count=arity(id)
+  ensure(is_kind(id,KCall) && count>=3,"invalid filter expansion")
+  self.nodes[id].first=run.first
+  self.nodes[id].count=count-1
+ }
+ self.filters.clear()
+}

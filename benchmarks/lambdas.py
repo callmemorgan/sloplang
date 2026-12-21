@@ -22,7 +22,25 @@ def translate(source):
                input=source.encode(), stdout=subprocess.PIPE).stdout
 
 
-def spelling():
+def stream_spellings():
+    source = (ROOT / "examples/stream.slop").read_text()
+    direct = source
+    option = source.replace("use std.stream.", "use std.option.{Option}\nuse std.iter.")
+    for before, flat, selected in (
+        ("xs |> filter(|x| x%2==0)\n     |> try_fold(0,|acc x| acc +? x)",
+         "xs |> try_fold(|x| x%2==0,0,|acc x| acc +? x)",
+         "xs |> try_fold(|x| if x%2==0 then Some(x) else None,0,|acc x i| acc +? x)"),
+        ("xs |> filter(|x| x>=limit) |> collect", "xs |> collect(|x| x>=limit)",
+         "xs |> collect(|x| if x>=limit then Some(x) else None)"),
+    ):
+        if source.count(before) != 1:
+            raise ValueError("review the current stream example and both controls")
+        direct = direct.replace(before, flat)
+        option = option.replace(before, selected)
+    return {"staged": source, "direct": direct, "option": option}
+
+
+def spelling(stream=False):
     from benchmarks.encodings import counters
 
     result = {}
@@ -30,6 +48,18 @@ def spelling():
     cc = shlex.split(os.environ.get("CC", "cc"))
     with TemporaryDirectory() as name:
         exe = Path(name) / "program"
+
+        def checked(text, expected):
+            generated = translate(text)
+            run([*cc, "-std=c11", "-O2", "-pthread", "-I", ROOT / "bootstrap",
+                 "-x", "c", "-", "-lm", "-o", exe], input=generated)
+            output = run([exe], capture_output=True)
+            if output.stdout != expected or output.stderr:
+                raise AssertionError("incorrect result in the spelling control")
+            return {k: encode(text) for k, encode in encoders.items()}
+
+        if stream:
+            return {k: checked(text, b"6\n3\n4\noverflow\n") for k, text in stream_spellings().items()}
         for uses in (1, 2, 4, 8):
             counts = {}
             for label, callback in (("named", "inc"), ("inline", "|x| x+1")):
@@ -40,32 +70,35 @@ def spelling():
                 for n in range(uses):
                     text += f"  print_num(unwrap_or(map(Some({n}),{callback}),0))\n"
                 text += "}\n"
-                generated = translate(text)
-                run([*cc, "-std=c11", "-O2", "-pthread", "-I", ROOT / "bootstrap",
-                     "-x", "c", "-", "-lm", "-o", exe], input=generated)
-                output = run([exe], capture_output=True)
-                if output.stdout != b"".join(b"%d\n" % (i+1) for i in range(uses)) or output.stderr:
-                    raise AssertionError("incorrect result in the spelling control")
-                counts[label] = {k: encode(text) for k, encode in encoders.items()}
+                counts[label] = checked(text, b"".join(b"%d\n" % (i + 1) for i in range(uses)))
             result[uses] = counts
     return result
 
 
-def build(work):
+def build(work, stream=False):
     cc = shlex.split(os.environ.get("CC", "cc"))
     version = run([*cc, "--version"], stdout=subprocess.PIPE).stdout.decode().splitlines()[0]
-    head, sep, _ = ENTRY.read_text().partition("fn show(")
-    if not sep or head.count("    0,\n") != 1 or head.count(",minimum:usize)") != 1:
-        raise ValueError("review the current threshold example before adding a starting total")
-    head = head.replace(",minimum:usize)", ",minimum seed:usize)").replace("    0,\n", "    seed,\n")
-    generated = translate(head + (SOURCES / "threshold.slop").read_text())
+    loop = (SOURCES / "threshold.slop").read_text()
+    if stream:
+        head = (SOURCES / "stream.slop").read_text()
+        loop = loop.replace("Overflow", "At")
+    else:
+        head, sep, _ = ENTRY.read_text().partition("fn show(")
+        if not sep or head.count("    0,\n") != 1 or head.count(",minimum:usize)") != 1:
+            raise ValueError("review the current threshold example before adding a starting total")
+        head = head.replace(",minimum:usize)", ",minimum seed:usize)").replace("    0,\n", "    seed,\n")
+    generated = translate(head + loop)
     (work / "report.c").write_bytes(generated)
     result = re.search(rb"SL_LOCAL (ty_0R\d+) sl_0_slow\(", generated)
     if not result:
         raise ValueError("missing threshold wrapper")
     run([*cc, "-std=c11", "-O2", "-x", "c", "-", "-o", work / "monitor"], input=MONITOR)
     sizes = {}
-    for label, kernel in (("inline", "slow"), ("loop", "direct")):
+    kernels = {"inline": "slow"}
+    if stream:
+        kernels = {"stream": "slow", "matched": "matched", "guarded": "guarded"}
+    kernels["loop"] = "direct"
+    for label, kernel in kernels.items():
         exe = work / label
         run([*cc, "-O3", "-std=c11", "-pthread", "-ffunction-sections", "-fdata-sections",
              "-I", ROOT / "bootstrap", "-I", work, "-DCAPTURE_MINIMUM",
@@ -78,16 +111,17 @@ def build(work):
     return version, sizes
 
 
-def measure(trials):
+def measure(trials, stream=False):
     with TemporaryDirectory() as name:
         work = Path(name)
-        compiler, sizes = build(work)
+        compiler, sizes = build(work, stream)
         cases = {}
         for mode in (0, 1):
-            samples = {"inline": [], "loop": []}
+            samples = {label: [] for label in sizes}
             reference = None
-            for i in range(trials):
-                for label in (("loop", "inline") if i%2 else ("inline", "loop")):
+            order = list(samples)
+            for _ in range(trials):
+                for label in order:
                     row = trial(work, label, 256, mode)
                     if any(row[k] for k in ("allocations", "resizes", "releases")):
                         raise AssertionError((label, "allocator call during reduction"))
@@ -96,6 +130,7 @@ def measure(trials):
                         raise AssertionError((label, "different answers", reference, facts))
                     reference = facts
                     samples[label].append(row["nanos"])
+                order = order[1:] + order[:1]
             cases["overflow" if mode else "sum"] = {
                 "checked": reference, "median_ms": {k: median(t)/1e6 for k,t in samples.items()},
                 "samples_ns": samples}
@@ -105,9 +140,10 @@ def measure(trials):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tokens", action="store_true", help="measure callback spelling only")
+    parser.add_argument("--tokens", action="store_true", help="count the runnable spelling controls")
+    parser.add_argument("--stream", action="store_true", help="use the scoped filter examples")
     parser.add_argument("--trials", type=int, default=10)
     options = parser.parse_args()
     if options.trials <= 0:
         parser.error("use a positive trial count")
-    print(json.dumps(spelling() if options.tokens else measure(options.trials), indent=2))
+    print(json.dumps(spelling(options.stream) if options.tokens else measure(options.trials, options.stream), indent=2))

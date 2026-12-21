@@ -41,15 +41,18 @@ flowchart LR
     P["M9 · One-pass pipelines"] --> C["M13 · Scoped lambdas"]
     C --> F["M15 · Filter and fold"]
     A["M14 · Recoverable arithmetic"] --> F
-    A --> V["Check arithmetic contracts"]
+    A --> V["M16 · Arithmetic contracts"]
     B["M8 · Verified boundaries"] --> V
+    F --> S["M17 · Typed input slices"]
 ```
 
 | Milestone | Status | Decision test |
 | --- | --- | --- |
 | M13 · Scoped lambdas | [Delivered](#m13-pass-a-scoped-lambda) | Capture a threshold in the report. Check effect bounds, cleanup on early exits and the absence of heap allocations for captures. |
 | M14 · Recoverable arithmetic | [Delivered](#m14-handle-integer-overflow) | Let a checked sum return an error on overflow. Test every integer width and keep error handling visible. |
-| M15 · Filter and fold | Next | Feed a filter directly to a checked fold. Keep a single pass, observable callback order, original error positions and a bounded loan. |
+| M15 · Filter and fold | [Delivered](#m15-feed-a-filter-directly-to-its-consumer) | Feed a filter directly to a checked fold. Keep a single pass, observable callback order, original error positions and a bounded loan. |
+| M16 · Arithmetic contracts | Next | Prove when an unsigned sum succeeds. Find a concrete counterexample when a contract rules out a possible overflow. Replay the proof after a code change. |
+| M17 · Typed input slices | Candidate | Run the sum over a borrowed range of a vector. Keep the owner live, reject conflicting access and make bounds failures predictable. |
 
 ## How we judge progress
 
@@ -88,6 +91,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M12 | [Run the report on supervised workers](#m12-run-the-report-on-supervised-workers) |
 | M13 | [Pass a scoped lambda](#m13-pass-a-scoped-lambda) |
 | M14 | [Handle integer overflow](#m14-handle-integer-overflow) |
+| M15 | [Feed a filter directly to its consumer](#m15-feed-a-filter-directly-to-its-consumer) |
+
+### M15. Feed a filter directly to its consumer
+
+[The vector version](../examples/stream.slop) runs the two pipeline stages in the [original sketch](../examples/pipeline.slop). A filter feeds one [stream consumer](../std/stream.slop) immediately. The sum visits each input at most once and builds no intermediate vector. The caller can also request the original row index or collect the selected values.
+
+[Execution tests](../bootstrap/test_streams.py) observe callback order, effects, allocation and early exits. A seed expression that tries to mutate the borrowed vector fails to compile. The [performance and token controls](../benchmarks/iteration/README.md#filtering-without-an-intermediate-vector) compare several ways to express the same work.
 
 ### M14. Handle integer overflow
 

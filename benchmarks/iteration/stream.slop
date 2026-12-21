@@ -1,0 +1,28 @@
+use std.arithmetic.{Overflow}
+use std.stream.{try_fold_at}
+use std.http.{parse_status,is_server_error}
+use std.result.{map_error}
+
+type Request = {status:u32,ms:usize}
+type At = {row:usize}
+
+fn server(code:u32)->Bool !{} = match parse_status(code) {
+  Ok(s) => is_server_error(s),
+  Err(raw) => false
+}
+
+fn slow(in rows:Vec[Request],minimum seed:usize)->Result[usize,At] !{} =
+  rows |> filter(|r| r.ms>=minimum && server(r.status))
+       |> try_fold_at(seed,|total r i| map_error(total +? r.ms,|e| At(i)))
+
+// Preserve the pipeline but change how the first error gets its row.
+fn matched(in rows:Vec[Request],minimum seed:usize)->Result[usize,At] !{} =
+  rows |> filter(|r| r.ms>=minimum && server(r.status))
+       |> try_fold_at(seed,|total r i| match total +? r.ms {
+            Ok(n) => Ok(n),
+            Err(e) => Err(At(i))
+          })
+
+fn guarded(in rows:Vec[Request],minimum seed:usize)->Result[usize,At] !{} =
+  rows |> filter(|r| r.ms>=minimum && server(r.status))
+       |> try_fold_at(seed,|total r i| if r.ms>usize_max()-total then Err(At(i)) else Ok(total+r.ms))

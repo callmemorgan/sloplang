@@ -284,6 +284,17 @@ pub fn value(n:usize)->usize = if same(Key(n),Key(0)) then 0 else first(n-1)
         api.write_bytes(direct)
         self.assertEqual(self.paired()["reused"], 0)
 
+    def test_filter_and_direct_consumers_reuse_only_matching_bodies(self):
+        from bootstrap.test_streams import STREAM
+
+        piped = STREAM.encode()
+        direct = piped.replace(b"xs |> filter(|x| x>=limit) |> collect", b"collect(xs,|x| x>=limit)")
+        self.assertEqual(self.paired(source=piped)["cache"], "miss")
+        for source in (direct, piped, piped.replace(b">=limit", b">limit")):
+            self.assertEqual(self.paired(source=source)["cache"], "partial")
+            self.assertEqual(self.paired(source=source)["cache"], "hit")
+        self.paired(source=piped.replace(b" |> collect", b""), status=1)
+
     def test_inferred_arithmetic_results_preserve_layout_order_on_partial_hits(self):
         from bootstrap.test_integer_modes import CACHE
 

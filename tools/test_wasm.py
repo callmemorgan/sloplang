@@ -226,6 +226,16 @@ process.exitCode = wasi.start(instance)
         self.build_source(EXITS)
         self.check_stream(b"", b"0\n1\n2\n6\n0\n0\n")
 
+    def test_scoped_stream_order_collection_and_early_errors(self):
+        from bootstrap.test_streams import EARLY, TRACE
+
+        self.build(ROOT / "examples/stream.slop", ROOT)
+        self.check_stream(b"", b"6\n3\n4\noverflow\n")
+        self.build_source(TRACE)
+        self.check_stream(b"", b"SAB1CD33\nABCDEFGH1357\n")
+        self.build_source(EARLY)
+        self.check_stream(b"", b"S77\nSPF88\nSPF12\n")
+
     def test_integer_modes_recover_and_propagate_on_wasm(self):
         from bootstrap.test_integer_modes import ORDER, ORDER_OUTPUT
 

@@ -111,3 +111,53 @@ These are medians over 12 trials on the same model of processor, pinned to logic
 | Add even values and keep the row | 199 | 206 | 198 | 206 |
 
 **Editing.** Three independent requests to read and return the unchanged bodies of the indexed example cost 753 tokens with whole-file context and 566 with Focus on both encodings. The counts omit prompts, metadata, commands and retries. They measure context size. They say nothing about the probability of a correct repair.
+
+## Filtering without an intermediate vector
+
+```sh
+.venv/bin/python -m benchmarks.lambdas --stream --trials 12
+CC=clang .venv/bin/python -m benchmarks.lambdas --stream --trials 12
+```
+
+The [stream benchmark](stream.slop) borrows the same request batches as the [threshold example](#capturing-a-threshold). It uses one `filter` and one `try_fold_at`. The step receives the accumulator, the whole selected row and its original index. Three step bodies produce the same result.
+
+- `map_error` attaches the row number to the error from `+?` with a second callback.
+- `match` handles the two outcomes of `+?` directly.
+- The guard compares the duration with the remaining space before adding.
+
+The fourth program uses the [direct loop](threshold.slop). The [driver](driver.c) checks each result and counts allocator calls. The runner rotates the order so each implementation goes first three times in 12 trials.
+
+All four implementations selected 1,786,570 of 16,777,216 rows. They returned 1,092,862,823 and reported the same first overflow at row 16,777,212 with a large starting total. The wrapper counters were zero during reduction. They exclude input setup and calls inside shared libraries.
+
+| Build and path | `+?` with `map_error` | `+?` with `match` | Guard | Direct loop |
+| --- | ---: | ---: | ---: | ---: |
+| GCC 16.2.1 sum, ms | 23.836 | 19.877 | 19.497 | 19.581 |
+| GCC overflow, ms | 23.819 | 19.838 | 19.475 | 19.604 |
+| GCC `.text` bytes | 3,036 | 2,828 | 2,908 | 2,188 |
+| Clang 23.1.7 sum, ms | 39.770 | 37.712 | 37.569 | 37.720 |
+| Clang overflow, ms | 39.822 | 37.783 | 37.510 | 37.514 |
+| Clang `.text` bytes | 2,869 | 2,692 | 2,789 | 2,360 |
+
+These are medians over 12 trials at `-O3`, pinned to logical CPU 4 on the same host. Code sizes include the driver. The `match` and guard versions ran close to the loop on this data. The `map_error` version took longer with both compilers. The generated C enters a [stack guard](../../bootstrap/README.md#runtime-checks) for `map_error` on each selected row, even when the addition succeeds. The error callback itself runs only on failure. The measurements include other code generation differences too.
+
+### Three token measures at M15
+
+```sh
+.venv/bin/python -m benchmarks.tokens --against beb30a2
+.venv/bin/python -m benchmarks.lambdas --stream --tokens
+.venv/bin/python -m benchmarks.edits --files examples/stream.slop --root . --check
+```
+
+**Whole source.** The compiler grew from 109,683 to 110,575 tokens on `o200k_base`. Handwritten C support stayed at 70,425 tokens. These totals exclude the generated snapshot and the separate stream module.
+
+**Language comparison.** The [runner](../lambdas.py) builds three versions of [the same program](../../examples/stream.slop). It checks the sum, collected values and overflow output. The direct form passes the predicate as an ordinary argument. The staged version spells out `filter`. The third version uses a selector that returns `Some` or `None` in `std.iter`. The counts include the imports for each version.
+
+| Complete source | o200k_base | cl100k_base |
+| --- | ---: | ---: |
+| Direct calls | 206 | 205 |
+| Filter stages | 213 | 212 |
+| Option selectors | 227 | 226 |
+
+In a separate check on this machine, the staged and direct versions produced identical executable `.text` sections within each compiler at `-O3`. This observation concerns the small runnable example. Different workloads and targets can generate different code.
+
+**Editing.** Four cold requests each returned one unchanged body in `stream.slop`. Whole-file context and replies used 991 tokens on `o200k_base` and 986 on `cl100k_base`. Focus and replies used 616 and 611 respectively. Prompts, metadata, commands and retries are excluded.

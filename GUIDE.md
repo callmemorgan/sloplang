@@ -93,6 +93,15 @@ printf 'INFO\nERROR disk\nWARN ERROR\nERROR' | ./slop run examples/log_offsets.s
 
 The [example](examples/threshold.slop) prints `8`, `5` and `0`. It runs the same checked fold with three minimum durations. Focus shows that only the selector captures `minimum`. Both callbacks are pure. The [language card](design/card.md#scoped-lambdas) explains when to use an inline callback.
 
+## Filter while reading a vector
+
+```sh
+./slop run examples/stream.slop
+./slop focus sum_even --file examples/stream.slop --at 7 --json
+```
+
+[This program](examples/stream.slop) uses `filter` twice. The first call adds even numbers without building a list. The second asks `collect` to return a new vector. [The consumer](design/card.md#filter-and-fold-a-vector) determines how long the input stays borrowed.
+
 ## Handle overflow
 
 ```sh
@@ -465,4 +474,4 @@ Next, try [checking both sides of a call](tools/focus.md#check-a-payment) or [pi
 - [Build Slop from its own source](bootstrap/README.md#self-hosting) or [verify the C snapshot](bootstrap/snapshot/README.md). The [source count](bootstrap/README.md#measuring-the-compiler-core) separates Slop, compiler-specific C and shared runtime code.
 - [Inspect the tokenizer and parser](bootstrap/README.md#inspect-individual-passes) or [see how the checker handles a change](design/building-slop.md).
 - [Build and test the command-line tools](apps/README.md). [Saved measurements](benchmarks/blood/README.md) compare selected workflows with Blood.
-- Read the [roadmap](design/roadmap.md) and [language design](design/language.md) for proposals, including [scoped filtering and slices](examples/pipeline.slop).
+- Read the [roadmap](design/roadmap.md) and [language design](design/language.md) for proposals, including [borrowed slices and trait bounds](examples/pipeline.slop).

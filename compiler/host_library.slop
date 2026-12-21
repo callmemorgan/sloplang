@@ -65,6 +65,9 @@ fn library_services(mut self:Compiler)->Unit = {
 
 fn resolve_library_call(mut self:Compiler,node:usize)->Unit = {
  let name=original(node)
+ if name=="filter" {
+  report(source_span(NodeId(node)),"scoped_filter","filter must feed try_fold, try_fold_at or collect from std.stream directly","","",name,0)
+ }
  let key=library_key(name)
  let slot=find_signature(key)
  need(slot<self.signatures.len,node,"unknown function")

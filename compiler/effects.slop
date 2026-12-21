@@ -38,7 +38,7 @@ fn register_effects(mut self:Compiler,row:usize)->Unit = {
 }
 
 fn builtin_effects(in self:Compiler,n:Bytes)->usize =
- if type_id(return_type(n))!=0 || integer_type(parse_type(n)) || n=="move" then 0
+ if type_id(return_type(n))!=0 || integer_type(parse_type(n)) || n=="move" || n=="0S_filter" then 0
  else if parallel_fold(n) then fold_effects(n)
  else rem(service_mask(n),1024)
 

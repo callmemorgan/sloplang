@@ -124,6 +124,55 @@ def check_lambda_nodes(functions):
         raise ValueError("review lambda body copy")
 
 
+def check_filter_nodes(functions):
+    """Only the consumer's child interval can change. Keep all operands once, in order."""
+    def call(name, *args):
+        return ("call", name, *args)
+
+    stage, count, head, first, i = map(scan.var, ("stage", "count", "head", "first", "i"))
+    args, saved = ("field", "self", "children"), ("field", "self", "filters")
+    slot = ("slot_index", ("field", "self", "nodes"), ID)
+    start, size = ("project", slot, "first"), ("project", slot, "count")
+    length = ("bind", "count", call("arity", ID))
+
+    def guard(node, n, op, bound, message):
+        return call("ensure", ("both", node_is(node, "call"), ("compare", n, op, bound)), string(message))
+
+    def push(name):
+        return ("method", args, "push", call("NodeId", scan.var(name)))
+
+    target = ("branch", node_is(head, "type_apply"), call("child", head, ZERO), head)
+    fuse = (
+        "block", guard(ID, call("arity", ID), ">", ONE, "expected a consumer call"),
+        ("bind", "stage", OFFSET),
+        guard(stage, call("arity", stage), "==", THREE, "expected a filter stage"),
+        length, ("bind", "first", ("project", args, "len")), ("bind", "head", NAME),
+        ("bind", "source", call("child", stage, ONE)), ("bind", "keep", call("child", stage, TWO)),
+        push("head"), push("source"), push("keep"),
+        ("range_loop", "i", TWO, count, ("bind", "arg", call("child", ID, i)), push("arg")),
+        ("bind", "saved", start),
+        ("method", saved, "push", call("FilterSite", call("NodeId", ID), scan.var("saved"))),
+        ("store", start, call("ChildOffset", first)), ("store", size, ("add", count, ONE)),
+        call("rename_node", call("child", stage, ZERO), string("0S_filter")),
+        call("rename_node", stage, call("original", target)))
+    restore = ("range_loop", "i", ZERO, ("project", saved, "len"),
+               ("bind", "run", ("slot_index", saved, i)),
+               ("bind", "id", ("project", ("field", "run", "call"), "raw")), length,
+               guard(ID, count, ">=", THREE, "invalid filter expansion"),
+               ("store", start, ("field", "run", "first")), ("store", size, ("sub", count, ONE)))
+    if (functions["fuse_filter"][-1] != fuse or functions["restore_filters"][-1] != (
+            "block", restore, ("method", saved, "clear"))
+            or sum(scan.call_count(fn, "fuse_filter") for fn in functions.values()) != 1
+            or call("fuse_filter", ID) not in nodes(functions["resolve_filter"])
+            or sum(scan.call_count(fn, "restore_filters") for fn in functions.values()) != 1
+            or functions["reparse_case"][-1][1] != call("restore_filters")):
+        raise ValueError("review scoped filter operand order or restoration")
+    for name, fn in functions.items():
+        if name not in ("fuse_filter", "restore_filters") and any(
+                saved in node or node[:3] == ("borrow_mut", "self", "filters") for node in nodes(fn)):
+            raise ValueError("review scoped filter table use")
+
+
 def host_functions(compiler, data):
     """Check the live Slop tables that supply mutability and marker facts."""
     program = [scan.tree(node, data) for node in declarations(compiler, data)]
@@ -133,6 +182,7 @@ def host_functions(compiler, data):
     check_types(program, functions, records)
     check_facts(program, functions)
     check_lambda_nodes(functions)
+    check_filter_nodes(functions)
     signatures = scan.prelude_signatures(functions)
     scan.check_registration(signatures, "baseline", "host", "in Compiler", "")
     if any(scope != "legacy" and functions.keys() & set(names.split(" ")) for scope, _, _, names in signatures):
@@ -236,14 +286,14 @@ def host_functions(compiler, data):
             or functions["annotate"][-1] != ("call", "set_fact", ID, ("call", "HasType", scan.var("t")))):
         raise ValueError("review numeric marker storage")
     # Public declaration offsets now live outside the fact slot. Only
-    # note_number may construct a numeric fact. The two lambda updates
-    # already checked in full above never touch a marked read or addition.
+    # note_number may construct a numeric fact. The lambda and filter
+    # updates checked above never touch a marked read or addition.
     stores = []
     roles = {scan.var(role) for role in ("ResultCall", "EmptyConstructor", "GenericCase", "VectorCall", "OwningRecord")}
     for name, fn in functions.items():
         for node in nodes(fn):
             check_node_table_use(node)
-            if name in ("bind_lambda", "restore_lambda"):
+            if name in ("bind_lambda", "restore_lambda", "fuse_filter", "restore_filters"):
                 continue
             match node:
                 case ("store", ("project", ("slot_index", ("field", "self", "nodes"), _), "fact" | "kind"), _):

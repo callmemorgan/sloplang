@@ -307,6 +307,12 @@ The checker repeats this analysis after a body edit, including on reused definit
 
 The [tests](test_lambdas.py) cover recursive calls with different active captures, mixed providers, local cleanup and capture rejection. The [benchmark](../benchmarks/iteration/README.md#capturing-a-threshold) checks the emitted report against a direct loop.
 
+### Scoped filters
+
+During module resolution, [the compiler](../compiler/host_streams.slop) recognizes an unbound `filter` only in the first argument of a [standard stream consumer](../std/stream.slop). It checks the resolved module and honors ordinary function and callback bindings. The consumer receives the source and predicate followed by its remaining arguments. Existing checks for callback effects, argument loans, evaluation order and cleanup then apply to one ordinary call.
+
+Focus keeps the stage span and restores the original argument list before comparing a case preview with a fresh parse. [The bounds checks](../lab/prove_bounds.py) verify the shape and operand order of this rewrite. [Program tests](test_streams.py) cover collection, nested calls, conflicting mutation in the seed and the first failing step. This does not establish general memory safety.
+
 ## Generics
 
 [Generic records, tagged unions, functions and callback types](../design/card.md#generics) specialize on demand. The [parser](../compiler/parser.slop) reads `name[types](args)` as a typed call while `src[i]` stays an index. A call can also omit its type arguments. The [inference pass](../compiler/inference.slop) uses the expected result, other arguments and named callback signatures. A local type annotation can guide a constructor or a generic call. For `let rows:Rows[i16] = load()?`, the binding supplies the success type and the enclosing function supplies the error type. It never inserts implicit casts. Use explicit arguments when local clues are insufficient.

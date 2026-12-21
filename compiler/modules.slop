@@ -79,6 +79,7 @@ fn resolve_bare(mut self:Compiler,id:usize)->Unit =
 
 fn resolve_calls(mut self:Compiler,d id params:usize)->Unit = {
  let k=node_kind(id)
+ if k==KCall && arity(id)>1 && is_kind(child(id,1),KCall) { resolve_filter(id,params) }
  if typed_binding(k) then resolve_type(d,child(id,1),false)
  else if k==KCall && is_kind(child(id,0),KTypeApply) then {
   let site=child(id,0)

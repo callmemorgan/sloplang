@@ -229,6 +229,7 @@ fn isolate_case(mut self:Compiler,plan:CasePlan,before after:usize)->Unit = {
 // resolution, inference, specialization and effects in any importer.
 // The first pass never emitted C or entered a cache or edit session.
 fn reparse_case(mut self:Compiler,plan:CasePlan,base:CaseBuiltins)->Unit = {
+ restore_filters()
  let mut next=0
  for i in 0..module_count() {
   let file=self.modules[i]

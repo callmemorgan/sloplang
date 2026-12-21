@@ -51,7 +51,7 @@ class FileRecheckTests(unittest.TestCase):
         self.assertTrue(line.endswith(b"\n"), line[:120])
         return fresh, line
 
-    def check(self, source, total, *, reused=None):
+    def check(self, source, total, *, reused=None, specializations=0):
         fresh, line = self.exchange(source, 0)
         self.assertEqual(fresh.stderr, b"")
         header = json.loads(line)
@@ -61,8 +61,10 @@ class FileRecheckTests(unittest.TestCase):
         if reused is None:  # Some bodies require a fresh check even when unchanged.
             reused = header["reused"]
             self.assertIn(reused, range(total + 1))
-        self.assertEqual(header, {"bytes": len(generated), "reused": reused,
-                                  "checked": total - reused})
+        expected = {"bytes": len(generated), "reused": reused, "checked": total - reused}
+        if specializations:
+            expected["specializations"] = specializations
+        self.assertEqual(header, expected)
         return generated
 
     def reject(self, source, code, span=None, path=None):
@@ -324,6 +326,17 @@ class FileRecheckTests(unittest.TestCase):
         self.check(source.replace(b"reset(mut t.x)", b"t=make(0)"), 3, reused=0)
         api.write_bytes(direct)
         self.assertEqual(self.check(source, 3), before)
+
+    def test_stage_expansion_survives_session_rechecks(self):
+        from bootstrap.test_streams import STREAM
+
+        self.start(std_root=ROOT / "std")
+        piped = STREAM.encode()
+        direct = piped.replace(b"xs |> filter(|x| x>=limit) |> collect", b"collect(xs,|x| x>=limit)")
+        for s in (piped, direct, piped):
+            self.run_c(self.check(s, 9, specializations=2), b"6\n3\n4\noverflow\n")
+            self.run_c(self.check(s.replace(b">=limit", b">limit"), 9, specializations=2), b"6\n4\noverflow\n")
+        self.reject(piped.replace(b" |> collect", b""), "scoped_filter", b"filter")
 
     def test_fallible_operators_rebuild_discovered_result_layouts(self):
         from bootstrap.test_integer_modes import CACHE

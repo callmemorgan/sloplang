@@ -139,6 +139,11 @@ class RangeProof(unittest.TestCase):
             ("arithmetic_result", "header_node(KTypeApply,", "header_node(KIndex,", "synthetic header kind"),
             ("bind_lambda", ".kind=KVariable", ".kind=KNumber", "lambda provider"),
             ("restore_lambda", ".count=count", ".count=1", "lambda provider"),
+            ("fuse_filter", "NodeId(keep)", "NodeId(source)", "scoped filter"),
+            ("fuse_filter", "2..count", "1..count", "scoped filter"),
+            ("fuse_filter", "is_kind(id,KCall)", "is_kind(id,KIndex)", "scoped filter"),
+            ("fuse_filter", "first=ChildOffset(first)", "first=ChildOffset(0)", "scoped filter"),
+            ("restore_filters", ".count=count-1", ".count=count", "scoped filter"),
         ):
             with self.subTest(name=name, new=new), self.assertRaisesRegex(ValueError, reason):
                 bounds.verify(self.mutate(name, old, new))

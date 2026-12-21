@@ -241,6 +241,37 @@ fn main()->usize = choose(now(),nil,now)
         self.assertEqual(main["effects"], ["clock"])
         self.assertEqual(main["expression"]["callee_effects"], [])
 
+    def test_filter_and_consumer_keep_source_spans_and_callback_effects(self):
+        path = ROOT / "examples/stream.slop"
+        src = path.read_bytes()
+        q = ("at_least", "--file", path)
+        a, b = self.query(*q, "--at", "0")["body"]
+        body = src[a:b]
+        stage = self.query(*q, "--at", str(body.index(b"filter")))["instances"][0]["expression"]
+        self.assertEqual((stage["kind"], stage["type"], stage["consumer"]),
+                         ("filter", "scoped Producer[u32]", "collect"))
+        self.assertTrue(stage["piped"])
+        self.assertEqual(body[slice(*stage["span"])], b"xs |> filter(|x| x>=limit)")
+        info = self.query(*q, "--at", str(body.index(b"collect")))["instances"][0]["expression"]
+        self.assertEqual(info["type"], "Vec[u32]")
+        self.assertIn("alloc", info["callee_effects"])
+        provider, = info["callback_arguments"]
+        self.assertEqual(provider["captures"], [{"name": "limit", "type": "u32"}])
+        self.assertEqual(provider["effects"], [])
+        self.assertTrue(provider["invoked"])
+        self.assertNotIn(b"0S_filter", self.invoke(*q, "--checked", "--json"))
+
+    def test_filter_case_preview_compares_the_unexpanded_tree(self):
+        from bootstrap.test_streams import PREVIEW
+
+        self.entry.write_text(PREVIEW)
+        q = ("Reply", "--file", self.entry)
+        match, = self.query(*q, "--matches")["matches"]
+        self.assertEqual((match["function"], match["site"]), ("main", 1))
+        data = self.query(*q, "--add-case", "Pause", "--arm", "false")
+        self.assertEqual([e["text"] for e in data["edits"]], [" | Pause", ", Pause => false"])
+        self.assertEqual(self.entry.read_text(), PREVIEW)
+
     def test_arithmetic_reports_operand_width_and_result_before_error_mapping(self):
         path = ROOT / "examples/sum_even.slop"
         start, end = self.query("sum_even", "--file", path, "--at", "0")["body"]

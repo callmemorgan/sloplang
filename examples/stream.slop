@@ -1,0 +1,26 @@
+use std.arithmetic.{Overflow}
+use std.stream.{try_fold,collect}
+
+fn sum_even(in xs:Vec[u32])->Result[u32,Overflow] !{} =
+  xs |> filter(|x| x%2==0)
+     |> try_fold(0,|acc x| acc +? x)
+
+fn at_least(in xs:Vec[u32],limit:u32)->Vec[u32] =
+  xs |> filter(|x| x>=limit) |> collect
+
+fn show(in xs:Vec[u32])->Unit = match sum_even(xs) {
+  Ok(total) => print_num(total),
+  Err(e) => print_line("overflow")
+}
+
+fn main()->Unit = {
+  let mut xs=Vec[u32]()
+  xs.push(2)
+  xs.push(3)
+  xs.push(4)
+  show(xs)
+  let selected=at_least(xs,3)
+  for i in 0..selected.len { print_num(selected[i]) }
+  xs.push(4294967294)
+  show(xs)
+}

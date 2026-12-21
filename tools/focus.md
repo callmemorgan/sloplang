@@ -65,6 +65,8 @@ Run `./slop focus slow --file examples/threshold.slop --at 8 --json` to inspect 
 
 Run `./slop focus sum_even --file examples/sum_even.slop --at 93 --json` to inspect [a fallible addition](../examples/sum_even.slop). Focus reports `operator` as `+?` and `operand_type` as `u32`. The expression type is `Result[u32,std/arithmetic.slop.Overflow]`. The enclosing function returns `Result[u32,sum_even.slop.At]` after mapping the error.
 
+[The stream example](../examples/stream.slop) has two useful query points. Running `./slop focus sum_even --file examples/stream.slop --at 7 --json` reports kind `filter`, type `scoped Producer[u32]` and consumer `try_fold`. This type describes a stage in the expression. You cannot bind it to a local. Change the offset to `35` to see both callbacks and their effects on the consuming call.
+
 ## Follow callers across files
 
 Run `./slop focus run_batch --file tools/test.slop --root . --callers --all-files` to see both `tools/test.slop.compile_window` and `tools/test.slop.execute_window`. To follow `std/process.slop.run_batch` all the way to `main`, try the first command below. The second searches Slop's own compiler.

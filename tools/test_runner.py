@@ -39,7 +39,8 @@ class RunnerTests(unittest.TestCase):
 
     def test_default_names_and_filter(self):
         lines = subprocess.check_output([SLOP, "test", "--list"], cwd=ROOT).splitlines()
-        self.assertEqual(len(set(lines)), 21)
+        self.assertEqual(len(set(lines)), 22)
+        self.assertIn(b"stream", lines)
         self.assertIn(b"sum_even", lines)
         self.assertIn(b"threshold", lines)
         self.assertIn(b"worker_filter", lines)
