@@ -165,9 +165,9 @@ work=$(mktemp -d)
 mkdir "$work/compiler"
 cp tools/outline.slop "$work/"
 cp compiler/tokenizer.slop "$work/compiler/"
-./slop check "$work/outline.slop" --cache-dir "$work/cache" --cache-stats
+./slop check --no-verify "$work/outline.slop" --cache-dir "$work/cache" --cache-stats
 sed -i 's/_abc/abc_/' "$work/compiler/tokenizer.slop"
-./slop check "$work/outline.slop" --cache-dir "$work/cache" --cache-stats
+./slop check --no-verify "$work/outline.slop" --cache-dir "$work/cache" --cache-stats
 ```
 
 The second run rechecks `letter` and reuses the other 17 functions, including `number`. The [cache tests](../bootstrap/test_disk_cache.py) also redirect an import through a symlink without changing any source bytes. The new target changes which function a call resolves to, so the old result must be discarded.

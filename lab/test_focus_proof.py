@@ -374,7 +374,7 @@ fn settle(x y:u8)->Pair
   }
 }
 """)
-        observed = subprocess.check_output([LAUNCHER, "run", self.entry], cwd=self.root,
+        observed = subprocess.check_output([LAUNCHER, "run", "--no-verify", self.entry], cwd=self.root,
                                            env={**os.environ, "SLOPC": str(SLOPC)}, timeout=60)
         expected = bytearray()
         for x in range(256):

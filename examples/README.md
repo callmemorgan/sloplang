@@ -4,18 +4,20 @@ Start at the repository root and run [`make check`](../README.md#build-and-run) 
 
 ## Run a program
 
+For a verified program, try `./slop run examples/contracts/increment.slop` after [installing the solver](../GUIDE.md#verify-a-program-before-you-run-it). The wider examples below use `--no-verify` to exercise parts of Slop outside the proof rules.
+
 Each program here has a `main` function. Replace `hello` in the command below with a program name from the table and supply its input. Use `--root .` for examples that import from `compiler/`. The toolchain finds [the standard library](../bootstrap/README.md#standard-library-root) separately.
 
 ```sh
-./slop run examples/hello.slop
+./slop run --no-verify examples/hello.slop
 ```
 
 Try one program that reads stdin, one that takes arguments and one that uses both.
 
 ```sh
-printf 'dog\ncat\n' | ./slop run examples/transpose.slop
-./slop run examples/read_sizes.slop -- examples/line.txt examples/count.txt
-printf 'port=8080\n' | ./slop run examples/generics.slop -- port 80
+printf 'dog\ncat\n' | ./slop run --no-verify examples/transpose.slop
+./slop run --no-verify examples/read_sizes.slop -- examples/line.txt examples/count.txt
+printf 'port=8080\n' | ./slop run --no-verify examples/generics.slop -- port 80
 ```
 
 In the table, `\n` means a newline. Multiple outputs appear on separate lines.
@@ -62,7 +64,7 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 ## Borrow a window
 
 ```sh
-./slop run examples/pipeline.slop
+./slop run --no-verify examples/pipeline.slop
 ./slop focus main --file examples/pipeline.slop --at 121 --json
 ```
 
@@ -73,7 +75,7 @@ The [language card](../design/card.md#typed-slices) explains how long the owner 
 ## Filter in one pass
 
 ```sh
-./slop run examples/stream.slop
+./slop run --no-verify examples/stream.slop
 ./slop focus sum_even --file examples/stream.slop --at 7 --json
 ```
 
@@ -81,12 +83,12 @@ The [language card](../design/card.md#typed-slices) explains how long the owner 
 
 ## Find the first overflow
 
-Run `./slop run examples/sum_even.slop`. The [example](sum_even.slop) adds 2 and 4, skipping 3. The next even value would take the total past the largest `u32`. The [fallible addition](../design/card.md#choose-an-overflow-policy) returns `Err(Overflow)`. The step uses [`map_error`](../std/result.slop) to attach the original zero-based index, so the program prints `overflow at row 3` and skips the last element.
+Run `./slop run --no-verify examples/sum_even.slop`. The [example](sum_even.slop) adds 2 and 4, skipping 3. The next even value would take the total past the largest `u32`. The [fallible addition](../design/card.md#choose-an-overflow-policy) returns `Err(Overflow)`. The step uses [`map_error`](../std/result.slop) to attach the original zero-based index, so the program prints `overflow at row 3` and skips the last element.
 
 ## Keep the error and its row
 
 ```sh
-./slop run examples/row_error.slop
+./slop run --no-verify examples/row_error.slop
 ./slop focus sum_even --file examples/row_error.slop --checked --json
 ```
 
@@ -95,7 +97,7 @@ Run `./slop run examples/sum_even.slop`. The [example](sum_even.slop) adds 2 and
 ## Capture a report threshold
 
 ```sh
-./slop run examples/threshold.slop
+./slop run --no-verify examples/threshold.slop
 ./slop focus slow --file examples/threshold.slop --at 8 --json
 ```
 
@@ -106,8 +108,8 @@ Run `./slop run examples/sum_even.slop`. The [example](sum_even.slop) adds 2 and
 On native Linux, run both examples from the repository root.
 
 ```sh
-./slop run examples/workers.slop
-./slop run examples/worker_filter.slop
+./slop run --no-verify examples/workers.slop
+./slop run --no-verify examples/worker_filter.slop
 ```
 
 [The sum example](workers.slop) gives each of two workers a pair of rows. It prints each confirmed sum in input order. Both workers must confirm before the dispatcher prints the total of 142. [The interrupted run](../bootstrap/test_workers.py) prints `uncertain 137`, then `5`, and exits with status 1.
@@ -117,7 +119,7 @@ On native Linux, run both examples from the repository root.
 ## Keep old reports available
 
 ```sh
-./slop run examples/history.slop
+./slop run --no-verify examples/history.slop
 ./slop focus total --file examples/history.slop --compact
 ```
 
@@ -128,7 +130,7 @@ On native Linux, run both examples from the repository root.
 ## Filter and sum a report
 
 ```sh
-./slop run examples/report.slop
+./slop run --no-verify examples/report.slop
 ./slop focus sum --file examples/report.slop --at 8
 ./slop focus duration --file examples/report.slop --callers
 ```
@@ -140,7 +142,7 @@ The same `duration` selector works with [all three consumers](../design/card.md#
 ## Hand off three buffers
 
 ```sh
-./slop run examples/dispatch.slop
+./slop run --no-verify examples/dispatch.slop
 ```
 
 The [queue](../design/card.md#bounded-queues) holds two messages. When the third send returns `Full`, the sender can still read `three`. Once the dispatcher takes the first message, the queue has room for the third.
@@ -152,7 +154,7 @@ The dispatcher starts two copies of `/bin/cat`, each with its own input. As soon
 Give [inventory](inventory.slop) an item name and an unsigned decimal quantity per line. Try a duplicate, a bad quantity and an item with a count of zero.
 
 ```sh
-printf 'washers 4\nbolts 2\nnuts ?\nbolts 3\ngaskets 0\n' | ./slop run examples/inventory.slop
+printf 'washers 4\nbolts 2\nnuts ?\nbolts 3\ngaskets 0\n' | ./slop run --no-verify examples/inventory.slop
 ```
 
 The program writes `line 3: invalid quantity` to stderr and exits with status `1`. The valid totals still go to stdout in byte order.
@@ -180,7 +182,7 @@ d=$(mktemp -d)
 mkdir "$d/left" "$d/right"
 cp examples/overlap.slop "$d/left/"
 cp examples/overlap.slop "$d/right/"
-./slop run examples/verify_pair.slop -- "$PWD/slop" "$d/left" "$d/right" "$d/attempt"
+./slop run --no-verify examples/verify_pair.slop -- "$PWD/slop" "$d/left" "$d/right" "$d/attempt"
 cat "$d/attempt"
 ```
 
@@ -188,15 +190,15 @@ Both the program and the [saved record](../bootstrap/README.md#durable-file-repl
 
 ```sh
 sed 's/hits+1/hits+2/' examples/overlap.slop > "$d/right/overlap.slop"
-./slop check "$d/right/overlap.slop"
-./slop run examples/verify_pair.slop -- "$PWD/slop" "$d/left" "$d/right" "$d/attempt"
+./slop check --no-verify "$d/right/overlap.slop"
+./slop run --no-verify examples/verify_pair.slop -- "$PWD/slop" "$d/left" "$d/right" "$d/attempt"
 ```
 
 The changed program still passes the compiler check. The verifier prints `passed` and `wrong output`, replaces the record with those results and exits with status 1. If it exits with status 3, inspect the record before retrying because the replacement may already be visible.
 
 ## Verify a contract
 
-After [setting up Python](../GUIDE.md#development-setup), try [Focus proofs](../tools/focus.md#prove-an-edit). These edits stay in memory. For a [verified executable](../GUIDE.md#verify-a-program-before-you-run-it), try `./slop run --verify examples/contracts/service.slop`.
+After [setting up Python](../GUIDE.md#development-setup), try [Focus proofs](../tools/focus.md#prove-an-edit). These edits stay in memory. For a [verified executable](../GUIDE.md#verify-a-program-before-you-run-it), try `./slop run examples/contracts/service.slop`.
 
 ```sh
 ./slop focus example --file examples/contracts/payment.slop --prove

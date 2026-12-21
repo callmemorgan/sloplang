@@ -2,7 +2,7 @@
 // neither a constructor argument nor a field that code can project.
 fn record_end(in self:Compiler,d:usize)->usize = {
  let size=arity(d)
- if proof_mode() && private_constructor(d) && is_kind(child(d,size-1),KWhere) then size-1 else size
+ if contracts_allowed() && private_constructor(d) && is_kind(child(d,size-1),KWhere) then size-1 else size
 }
 
 // All other layouts already consist of runtime members only.

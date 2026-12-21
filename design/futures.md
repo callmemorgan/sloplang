@@ -10,7 +10,7 @@
 
 A small language, a rich library and strong editing tools are one way to pursue that brief, yet each piece has a catch. Cheap edits can hide expensive first drafts. A proof can establish the wrong property. A self-hosting compiler can carry its own bugs forward.
 
-Today, the [native compiler](card.md#native-compiler) checks selected ownership rules and uses a [trusted C runtime](../bootstrap/README.md#compiler-boundary). [Focus proofs](verification.md#what-focus-proves-today) cover calls across files in a small subset. General memory safety, verification of arbitrary programs and C++-class speed remain goals.
+Today, the [native compiler](card.md#native-compiler) checks selected ownership rules and uses a [trusted C runtime](../bootstrap/README.md#compiler-boundary). [Verified builds](verification.md#verified-builds) now check calls across files by default in a small subset. General memory safety, verification of arbitrary programs and C++-class speed remain goals.
 
 ## One change, seven designs
 

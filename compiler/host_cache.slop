@@ -19,12 +19,17 @@ fn disk_field(data:Bytes,pos:Words)->Bytes = {
  result
 }
 
+// An unchecked translation can contain contracts which a raw build
+// would reject. Key both the quick file check and the full graph on this.
+fn disk_mode(in self:Compiler)->Bytes =
+ if compiler_mode() then "compiler" else if self.config.erase then "unverified" else "program"
+
 // Builds and proofs share a description of how every name is imported.
 // Keep the graph separate from source bytes. A body edit can preserve
 // every edge, and a symlink can redirect an edge without changing text.
 fn import_graph(mut self:Compiler,dst:Buffer)->Unit = {
  let path=buffer()
- focus_frame(dst,if compiler_mode() then "compiler" else "program")
+ focus_frame(dst,disk_mode())
  focus_frame(dst,number_text(usize_max()))
  focus_frame(dst,self.root_dir)
  focus_frame(dst,self.std_dir)
@@ -52,7 +57,7 @@ fn import_graph(mut self:Compiler,dst:Buffer)->Unit = {
 // difference the normal loader reconstructs the graph and owns diagnostics.
 fn disk_files(in self:Compiler,data sources:Bytes,cursor:Words)->Bool = {
  let pos=words(1)
- let mut same=disk_field(data,pos)=="program" && disk_field(data,pos)==number_text(usize_max()) &&
+ let mut same=disk_field(data,pos)==disk_mode() && disk_field(data,pos)==number_text(usize_max()) &&
    disk_field(data,pos)==self.root_dir
  let std=disk_field(data,pos)
  same=same && (if std=="" then self.std_dir=="" else std==standard_directory())

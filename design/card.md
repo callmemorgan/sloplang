@@ -352,7 +352,7 @@ The callback type sets a ceiling. When a helper infers its effects, each call co
 
 Use `in data:ByteVec` for a read-only loan or `mut data:ByteVec` for exclusive access in a helper returning `Unit`. Shared `Buffer`, `Words`, `WordMap` and `Strings` last for the current [`scratch { ... }` block](../bootstrap/README.md#storage-and-borrowing) or the process lifetime. Keep temporary bytes inside that block. A flat record whose fields are all integers, `f64` or `Bool` can cross the boundary. See [the streaming example](../examples/check_utf8.slop).
 
-See [unhex](../examples/unhex.slop) and [read_sizes](../examples/read_sizes.slop). From the repository root, `printf '41 0a' | ./slop run --root . examples/unhex.slop` prints `A`.
+See [unhex](../examples/unhex.slop) and [read_sizes](../examples/read_sizes.slop). From the repository root, `printf '41 0a' | ./slop run --no-verify --root . examples/unhex.slop` prints `A`.
 
 ## Focus proofs
 
@@ -393,4 +393,4 @@ fn transfer(mut src dst:u32,n:u32)->Unit
 
 The [working `first`](../examples/pipeline.slop) uses `T:Copy` to read from a typed slice. The [proof example](../examples/contracts/generic_first.slop) adds the `ensures` clause from the [language design](language.md#reading-a-definition). Focus checks both concrete callers.
 
-The proposed [proof rules](verification.md) would require proof before using direct arithmetic. Native arithmetic today uses [runtime checks](../bootstrap/README.md#runtime-checks).
+[Verified builds](verification.md#verified-builds) require a proof for direct arithmetic in the supported subset. Native arithmetic retains its [runtime checks](../bootstrap/README.md#runtime-checks).

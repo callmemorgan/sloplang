@@ -31,6 +31,10 @@ class CliTests(unittest.TestCase):
         return file
 
     def invoke(self, *args, data=b"", status=0):
+        # These cases exercise the native launcher without a solver. The
+        # verified defaults and conflicts are covered by lab.test_policy.
+        if args and args[0] in ("check", "build", "run", "test"):
+            args = (args[0], "--no-verify", *args[1:])
         result = subprocess.run([SLOP, *args], cwd=self.work, env=self.env, input=data,
                                 capture_output=True, timeout=30, check=False)
         self.assertEqual(result.returncode, status, result.stderr)
@@ -93,7 +97,7 @@ exec "$REAL_{key}" "$@"
         self.assertFalse(result.stderr)
         self.assertFalse((self.work / "unexpected").exists())
         self.assertEqual((self.work / "SLOPC.args").read_text().splitlines(),
-                         ["--file", "src dir/main file.slop"])
+                         ["--file", "src dir/main file.slop", "--no-verify"])
         flags = (self.work / "CC.args").read_text().splitlines()
         self.assertTrue({"-std=c11", "-O2", "-pthread"}.issubset(flags))
 
@@ -111,7 +115,8 @@ exec "$REAL_{key}" "$@"
         self.assertEqual((error["category"], error["file"]), ("compile", str(lib)))
         lib.write_text("pub fn f()->usize = 42")
         result = self.invoke(*args)
-        self.assertFalse(result.stdout or result.stderr)
+        self.assertFalse(result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"verification": "disabled"})
 
     def test_follow_a_new_reply_from_a_missing_arm_to_a_running_program(self):
         original = (ROOT / "examples/reply.slop").read_text()
@@ -242,7 +247,7 @@ chmod +x "$last"
 """, executable=True))
         for group in (False, True):
             with self.subTest(group=group), subprocess.Popen(
-                [SLOP, "run", "main.slop"], cwd=self.work, env=self.env, start_new_session=True,
+                [SLOP, "run", "--no-verify", "main.slop"], cwd=self.work, env=self.env, start_new_session=True,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             ) as p:
                 try:
@@ -267,7 +272,7 @@ kill -QUIT $$
 echo inherited >&2
 exit 23
 """, executable=True))
-        p = subprocess.run([SLOP, "run", "main.slop"], cwd=self.work, env=self.env, preexec_fn=ignore,
+        p = subprocess.run([SLOP, "run", "--no-verify", "main.slop"], cwd=self.work, env=self.env, preexec_fn=ignore,
                            input=b"", capture_output=True, timeout=10)
         self.assertEqual((p.returncode, p.stderr), (23, b"inherited\n"))
         self.assertEqual(list(self.tmp.iterdir()), [])
@@ -276,7 +281,7 @@ exit 23
         self.write("main.slop", "fn main()->Unit = ()")
         self.env["CC"] = str(self.write("slow cc", "#!/bin/sh\necho ready\nexec sleep 60\n",
                                         executable=True))
-        with subprocess.Popen([SLOP, "run", "main.slop"], cwd=self.work, env=self.env,
+        with subprocess.Popen([SLOP, "run", "--no-verify", "main.slop"], cwd=self.work, env=self.env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as p:
             try:
                 self.assertTrue(select.select([p.stdout], [], [], 10)[0])

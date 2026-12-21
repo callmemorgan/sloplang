@@ -166,7 +166,7 @@ See the [scripted comparison](../benchmarks/README.md#complete-proof-repairs) fo
 ### Prove a status filter
 
 ```sh
-./slop run examples/status.slop
+./slop run --no-verify examples/status.slop
 ./slop focus selected --file examples/contracts/validated.slop --prove
 ./slop focus selected --file examples/contracts/validated.slop --prove --body 'code>=500'
 ```
@@ -301,7 +301,7 @@ Focus still checks the current sources and rejects a stale `--against` revision,
 - On failure, `--json` writes a diagnostic to stderr. A witness can include `inputs`, the `arguments` at a call or an `outcome`. An `input` witness comes directly from the checked expression. A `contract` witness uses a result that the callee's contract allows, even if its actual body never returns that value. Check whether the callee needs a tighter promise.
 - Focus rechecks the revision after the solver finishes. A stale input, unsupported construct, unknown solver result or impossible precondition cannot produce a successful proof.
 
-Start with signed or unsigned integers, Booleans, records and nonrecursive calls. Every function in every loaded file must fit the [proof rules](../design/verification.md#what-focus-proves-today). The selected function needs an `ensures` clause. With a `main` function, you can [check, build or run the same file](../GUIDE.md#verify-a-program-before-you-run-it) using `--verify`. A successful proof covers the source model and leaves generated C, the runtime and the compiler itself unproved.
+Start with signed or unsigned integers, Booleans, records and nonrecursive calls. Every function in every loaded file must fit the [proof rules](../design/verification.md#what-focus-proves-today). The selected function needs an `ensures` clause. With a `main` function, you can [check, build or run the same file](../GUIDE.md#verify-a-program-before-you-run-it) directly, since verification is on by default. A successful proof covers the source model and leaves generated C, the runtime and the compiler itself unproved.
 
 ### When a helper promises too little
 
@@ -338,7 +338,7 @@ You get the proposed source back. The original file still has three cases. To ru
 work=$(mktemp -d)
 ./slop focus Reply --file examples/reply.slop --add-case Cancelled \
   --arm 'print_line("cancelled")' --append-main 'show(Cancelled)' > "$work/reply.slop" &&
-  ./slop run "$work/reply.slop"
+  ./slop run --no-verify "$work/reply.slop"
 ```
 
 The copy prints `42`, `offline`, `waiting` and `cancelled` on separate lines. For a case that carries a value, give it a type and name the payload in the new arm.

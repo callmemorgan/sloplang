@@ -20,6 +20,8 @@ fn main()->usize = {
   let mut command=Vec[Bytes]()
   command.push(arg(0))
   command.push("run")
+  // This harness compares overlapping matches by running the programs.
+  command.push("--no-verify")
   command.push("overlap.slop")
   let mut jobs=batch()
   enqueue_in(mut jobs,arg(1),command,"")

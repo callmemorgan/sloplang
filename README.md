@@ -8,31 +8,34 @@ Slop is an experimental systems programming language for people and coding agent
 
 ## Build and run
 
-On Linux, you need GNU Make, a C11 compiler named `cc`, standard shell tools and either `sha256sum` or `shasum`. The native build works offline without Python. Run these commands from the repository root.
+On Linux, you need GNU Make, a C11 compiler named `cc`, standard shell tools and either `sha256sum` or `shasum`. The compiler bootstraps offline. To verify your programs, install Python 3.11 or later and the solver. Run these commands from the repository root.
 
 ```sh
 make check
-./slop run examples/hello.slop
+python3 -m venv .venv
+.venv/bin/python -m pip install -r lab/verification-requirements.txt
+./slop check examples/contracts/increment.slop
+./slop run examples/contracts/increment.slop
 ```
 
-`make check` builds the compiler and checks the examples, the outline tool and Focus. The [hello program](examples/hello.slop) prints `Hello from Slop!`.
+`make check` builds the compiler and checks the examples, the outline tool and Focus. The first verified program proves that adding one fits in a byte for all permitted inputs. It exits with status zero.
 
-```slop
-fn main()->Unit = print_line("Hello from Slop!")
-```
+**Slop verifies programs by default.** The [supported subset](design/verification.md#what-focus-proves-today) is still small. When a program uses features outside it, you can choose `--no-verify` for that command. This skips proof and keeps the native compiler's type, ownership and effect checks. To try the [hello program](examples/hello.slop) with I/O, run `./slop run --no-verify examples/hello.slop`.
 
 These docs follow `main`. The [first release](https://github.com/callmemorgan/sloplang/releases/tag/v0.1.0) and `main` both report `slop 0.1.0`. See [what changed since the release](CHANGELOG.md#unreleased-on-main) or [read the tagged guide](https://github.com/callmemorgan/sloplang/blob/v0.1.0/GUIDE.md).
 
 ## Prove and run the same file
 
-With [Python and Z3 installed](GUIDE.md#verify-a-program-before-you-run-it), try a program whose caller has to prove that adding one cannot overflow a byte.
+The [example](examples/contracts/increment.slop) states the caller's obligation and the result in the same file as the code.
 
-```sh
-./slop check --verify examples/contracts/increment.slop
-./slop run --verify examples/contracts/increment.slop
+```slop
+fn add_one(n:u8)->u8 !{}
+  requires n < 255
+  ensures out == n+1
+= n+1
 ```
 
-Change the call to `add_one(255)` and the proof fails before the C compiler runs. The [proof covers the Slop source](design/verification.md#verified-builds) within a restricted part of the language. The native backend and runtime are still trusted.
+Change the call to `add_one(255)` and the proof fails before the C compiler runs. See [how to build and inspect the report](GUIDE.md#verify-a-program-before-you-run-it). The [proof covers the Slop source](design/verification.md#verified-builds) within a restricted part of the language. The native backend and runtime are still trusted.
 
 ## Try Focus
 
@@ -41,12 +44,12 @@ How many times does `ana` appear in `banana`? The [overlap example](examples/ove
 ```sh
 ./slop focus count --file examples/overlap.slop --with-callers
 ./slop focus count --file examples/overlap.slop --replace 'hits+1' 'hits+2'
-./slop run examples/overlap.slop
+./slop run --no-verify examples/overlap.slop
 ```
 
 Focus prints `checked count` because the replacement passes the compiler's checks, even though it would count each hit twice. The program still prints `2` because Focus checked the change in memory and left the file alone.
 
-When you can state the rule precisely, [ask Focus to prove it](tools/focus.md#prove-an-edit). With the [optional Python and Z3 setup](GUIDE.md#development-setup), try replacing a check for status codes 500 through 599 with just its lower bound.
+When you can state the rule precisely, [ask Focus to prove it](tools/focus.md#prove-an-edit). Try replacing a check for status codes 500 through 599 with just its lower bound.
 
 ```sh
 ./slop focus selected --file examples/contracts/report.slop --prove --body 'status>=500'
@@ -59,10 +62,11 @@ You can also [preview a new case and its match arms across files](tools/focus.md
 ## Run tests
 
 ```sh
-./slop test --jobs 4
+./slop test --suite examples/contracts/tests.tsv --root examples/contracts
+./slop test --no-verify --jobs 4
 ```
 
-The [native runner](tools/testing.md) builds and runs the programs in [the suite](examples/tests.tsv) with up to four workers. It compares output and exit status, then reports results in suite order. Try `./slop test inventory` to check just the [inventory report](examples/README.md#count-inventory). Only run trusted suites. Each test gets its own process group with no security sandbox.
+The first command builds and runs the [verified examples](examples/contracts/tests.tsv). The second uses the [native runner](tools/testing.md) for the [full example suite](examples/tests.tsv) with up to four workers. It compares output and exit status, then reports results in suite order. Try `./slop test --no-verify inventory` to check just the [inventory report](examples/README.md#count-inventory). Only run trusted suites. Each test gets its own process group with no security sandbox.
 
 ## Where to go next
 

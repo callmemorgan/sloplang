@@ -72,9 +72,9 @@ build/slopc --core < std/core.slop | cmp - bootstrap/core.h
 
 Only an explicit `fn main(in src:[u8])` opts into reading stdin **automatically**. Both that form and `fn main()` can return `Unit` or `usize`. The [input driver](program_input.h) reads raw bytes, including NUL, through EOF up to a default limit of 16 MiB inclusive. The input buffer stays alive throughout the call to `main`. A read error or oversized input exits with status 2 before `main` starts.
 
-Change the limit at compile time with a flag such as `-DSLOP_STDIN_LIMIT=4096`. For example, run `make run FILE=examples/wc.slop CPPFLAGS=-DSLOP_STDIN_LIMIT=4096 < examples/reply.slop`. The limit applies to automatic input. The compiler still reads its source independently.
+Change the limit at compile time with a flag such as `-DSLOP_STDIN_LIMIT=4096`. For example, run `make run VERIFY=0 FILE=examples/wc.slop CPPFLAGS=-DSLOP_STDIN_LIMIT=4096 < examples/reply.slop`. The limit applies to automatic input. The compiler still reads its source independently.
 
-`make run` defaults to `examples/hello.slop`. Pass the import root directly in the command, for example `make run FILE=examples/hello.slop ROOT=.`, since an exported `ROOT` has no effect on the import path.
+`make run` defaults to [the verified increment](../examples/contracts/increment.slop) through the launcher. For the older native path with custom C flags, use `make run VERIFY=0` on the command line. This defaults to `examples/hello.slop`. Pass the import root directly in the command, for example `make run VERIFY=0 FILE=examples/hello.slop ROOT=.`, since an exported `ROOT` has no effect on the import path.
 
 - `print_bytes(Bytes)->Unit` writes bytes without a trailing newline.
 - `utf8_error(Bytes)->usize` returns the first invalid byte offset or the input length when valid.
@@ -261,7 +261,7 @@ Use `--file PATH --overlay-stdin` to check a replacement for an existing entry f
 You can build a project without copying the standard library into it. Try the following commands from the repository root.
 
 ```sh
-./slop check --root examples --std-root std examples/verify_pair.slop
+./slop check --no-verify --root examples --std-root std examples/verify_pair.slop
 ./slop focus replace_durable --file examples/verify_pair.slop --std-root std --callers --all-files
 ```
 
@@ -342,7 +342,7 @@ In ordinary Slop programs, `1.25`, `5e-3` and `-0.0` have binary64 type `f64`. R
 
 ## WebAssembly
 
-Run `./slop wasm tools/outline.slop --root . -o build/outline.wasm` with Python and Zig on PATH, or set `ZIG` to the executable path. The [wrapper](../tools/wasm.py) builds a `wasm32-wasi` command for a WASI Preview 1 runtime with 32-bit `usize`. Unsupported services, including host files, parallel traversal, PCRE2, decompression and `stdin_is_pipe`, fail in Slop before linking.
+Run `./slop wasm --no-verify tools/outline.slop --root . -o build/outline.wasm` with Python and Zig on PATH, or set `ZIG` to the executable path. The [wrapper](../tools/wasm.py) builds a `wasm32-wasi` command for a WASI Preview 1 runtime with 32-bit `usize`. Unsupported services, including host files, parallel traversal, PCRE2, decompression and `stdin_is_pipe`, fail in Slop before linking.
 
 ## Callback effects
 
@@ -390,7 +390,7 @@ For a [case preview](../compiler/host_focus_case.slop), Focus first checks the o
 
 The [ownership checker](../compiler/ownership.slop) distinguishes a moved owner, a temporary argument loan and a named view. For a [live view](../tools/focus.md#find-the-view-blocking-a-write), the primary location marks the conflicting operation. The two related locations cover the binding and the exact closing brace of its lexical scope. The view stays live until that brace, even after the last read.
 
-For [`./slop focus NAME --file FILE --prove`](../tools/focus.md#prove-an-edit), the [native exporter](../compiler/host_focus_proof.slop) sends the checked trees and fixed contracts to a separate Python and Z3 verifier. The internal `--proof-input` flag only exports verifier inputs. It never certifies a result or emits C. Ordinary compilation and bootstrap have no dependency on the verifier.
+For [`./slop focus NAME --file FILE --prove`](../tools/focus.md#prove-an-edit), the [native exporter](../compiler/host_focus_proof.slop) sends the checked trees and fixed contracts to a separate Python and Z3 verifier. The internal `--proof-input` flag only exports verifier inputs. It never certifies a result or emits C. The [program launcher](../GUIDE.md#verify-a-program-before-you-run-it) requires proof by default. Bootstrap and the raw C translator remain independent of the verifier.
 
 [Native revision keys](../compiler/host_focus_revision.slop) include the running executable. On Linux the compiler reads `/proc/self/exe`. If that is unavailable, the launcher supplies `SLOP_FOCUS_EXE`. Revisions also cover the mode, target, name, source root, source contents, paths and import edges. A compact view shares the same key as the full view.
 
@@ -428,7 +428,7 @@ In an [earlier comparison of 205 compiler edits and 54 entry-file edits](../benc
 
 ## Persistent native cache
 
-Pass `--cache-dir DIR` and optional `--cache-stats` to `./slop build`, `./slop check` or `./slop run` to reuse generated C across processes. Without `--cache-dir`, no disk cache is used. On Linux native targets, `build/slopc` accepts these flags with `--compiler` on stdin or `--file PATH`, including `--overlay-stdin`. The native cache does not apply to `--session`, `--index`, Focus queries or WASI. [Focus proofs](../tools/focus.md#reuse-proofs-after-an-edit) have a separate cache. Building and running still use `cc` as usual.
+Pass `--cache-dir DIR` and optional `--cache-stats` with `--no-verify` on `./slop build`, `./slop check` or `./slop run` to reuse generated C across processes. With verification enabled these flags select the [proof cache](../design/verification.md#when-a-proof-can-be-reused). Without `--cache-dir`, no disk cache is used. On Linux native targets, `build/slopc` accepts these flags with `--compiler` on stdin or `--file PATH`, including `--overlay-stdin`. The native cache does not apply to `--session`, `--index`, Focus queries or WASI. [Focus proofs](../tools/focus.md#reuse-proofs-after-an-edit) have a separate cache. Building and running still use `cc` as usual.
 
 Each successful translation may replace one cache entry per canonical program path, or one slot for `--compiler` stdin. An exact hit checks the compiler executable, target word size, root, every source byte and where imports lead, then returns the saved C without parsing. Rejecting an edit leaves the last accepted translation in place.
 

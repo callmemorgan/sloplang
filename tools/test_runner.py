@@ -32,7 +32,7 @@ class RunnerTests(unittest.TestCase):
 
     def invoke(self, *args, status=0, built=True):
         flags = ["--built", self.bin] if built else []
-        p = subprocess.run([SLOP, "test", "--suite", self.suite, *flags, *args], cwd=self.root,
+        p = subprocess.run([SLOP, "test", "--no-verify", "--suite", self.suite, *flags, *args], cwd=self.root,
                            env=self.env, capture_output=True, timeout=30)
         self.assertEqual((p.returncode, list(self.tmp.iterdir())), (status, []), (p.stdout, p.stderr))
         return p
@@ -58,7 +58,7 @@ class RunnerTests(unittest.TestCase):
         self.assertIn(b"accumulate", lines)
         self.assertIn(b"inventory", lines)
         self.assertEqual(lines[:2], [b"hello", b"factorial"])
-        result = subprocess.check_output([SLOP, "test", "reply", "hello", "reply"], cwd=ROOT, timeout=30)
+        result = subprocess.check_output([SLOP, "test", "--no-verify", "reply", "hello", "reply"], cwd=ROOT, timeout=30)
         self.assertEqual(result, b"PASS hello\nPASS reply\n2/2 passed\n")
 
     def test_compile_from_sources_and_check_binary_data(self):
@@ -205,7 +205,7 @@ fn main()->Unit = ()
         import time
         self.write("active", "echo $$ > active.pid; exec sleep 60")
         self.suite.write_text("active\tx\t\t\t\t0\n")
-        with subprocess.Popen([SLOP, "test", "--suite", self.suite, "--built", self.bin],
+        with subprocess.Popen([SLOP, "test", "--no-verify", "--suite", self.suite, "--built", self.bin],
                               cwd=self.root, env=self.env, start_new_session=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as parent:
             marker = self.root / "active.pid"

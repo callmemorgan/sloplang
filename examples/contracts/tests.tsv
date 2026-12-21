@@ -1,0 +1,3 @@
+# name	program	stdin	stdout	stderr	status
+increment	examples/contracts/increment.slop				0
+service	examples/contracts/service.slop				0

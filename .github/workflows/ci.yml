@@ -17,6 +17,8 @@ on:
       - 'apps/**/*.slop'
       - 'examples/*.slop'
       - 'examples/contracts/*.slop'
+      - examples/contracts/tests.tsv
+      - tools/wasm.py
       - 'lab/*.py'
       - lab/verification-requirements.txt
       - examples/tests.tsv

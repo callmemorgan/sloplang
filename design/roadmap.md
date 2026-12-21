@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**M7 through M33 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. Programs opt into [shared history](#m11-keep-old-reports-available), [workers](#m12-run-the-report-on-supervised-workers) or [proofs](verification.md) when they need them.
+**M7 through M33 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
 
 | Start here | What to try |
 | --- | --- |
@@ -16,7 +16,7 @@ A program should say what it promises and carry enough information for the compi
 | Step | Acceptance test |
 | --- | --- |
 | V1 · [Verified builds](verification.md#verified-builds) · Delivered | Check the same tree that supplies the executable. Reject a bad caller or a changed import and preserve the last good binary. |
-| V2 · Default verification | Require proof unless the developer explicitly opts out. Never fall back on an unsupported program or solver failure. |
+| V2 · [Default verification](verification.md#verified-builds) · Delivered | Require proof in native, WebAssembly and test builds. Only `--no-verify` opts out. |
 | V3 · Induction and termination | Prove that a loop starts and stays within its invariant and makes progress. Check that recursive calls decrease. |
 | V4 · Data | Check accesses to real input, slices and generic values, including bounds and arithmetic. |
 | V5 · Ownership | Connect the proof of a function to the lifetime and contents of its storage. |
@@ -345,7 +345,7 @@ The [benchmark](../benchmarks/iteration/README.md) compares Slop, C++ and Rust o
 
 ### M8. Validate a status at the module boundary
 
-Run `./slop run examples/status.slop`. The [validator](../std/http.slop) accepts codes from 100 through 599, so the helper that receives a `Status` only has to check the lower bound of 500. Callers can read the code. Only the module can construct a value.
+Run `./slop run --no-verify examples/status.slop`. The [validator](../std/http.slop) accepts codes from 100 through 599, so the helper that receives a `Status` only has to check the lower bound of 500. Callers can read the code. Only the module can construct a value.
 
 [Focus proves](../tools/focus.md#prove-a-status-filter) that every construction meets the range rule and that the public filter selects exactly 500 through 599 for every `u32`. Using the shorter test directly on the raw input fails at 600. [Tests](../lab/test_invariants.py) compare the proof and runtime definitions and check 63 variations of a smaller validator against all 256 byte inputs.
 
@@ -353,7 +353,7 @@ On one Linux x86-64 machine, the optimized filter and a direct C range check pro
 
 ### M7. Check callback effects at each call
 
-Run `./slop run examples/accumulate.slop` to collect two durations and add them. [Focus](../tools/focus.md#inspect-callback-effects) reports separate effects for the two calls to `accumulate`. Addition needs no services. Appending to the collection needs `alloc` and `state`.
+Run `./slop run --no-verify examples/accumulate.slop` to collect two durations and add them. [Focus](../tools/focus.md#inspect-callback-effects) reports separate effects for the two calls to `accumulate`. Addition needs no services. Appending to the collection needs `alloc` and `state`.
 
 [Native tests](../bootstrap/test_callback_effects.py) check recursive forwarding, unused arguments, effect diagnostics and the restrictions on parallel visitors. They also compare the compiler with a separate evaluator on 324 combinations of recursive calls and callback arguments. We check changes across imports in both [edit sessions](../bootstrap/test_file_recheck.py) and [fresh processes](../bootstrap/test_disk_cache.py).
 
@@ -363,7 +363,7 @@ The [compiler benchmark](../benchmarks/callbacks.py) tests a chain of 2,000 help
 
 ### M6. Send owned data through a bounded queue
 
-Run `./slop run examples/dispatch.slop` to watch [three buffers pass through two slots](../examples/README.md#hand-off-three-buffers). The sender keeps the third buffer until a slot opens. The compiler rejects sending a borrowed message, reading the previous owner after a move and moving a buffer with a live view.
+Run `./slop run --no-verify examples/dispatch.slop` to watch [three buffers pass through two slots](../examples/README.md#hand-off-three-buffers). The sender keeps the third buffer until a slot opens. The compiler rejects sending a borrowed message, reading the previous owner after a move and moving a buffer with a live view.
 
 The [queue tests](../bootstrap/test_queue.py) stop the receiver with both internal vectors holding messages. They check that allocations and frees balance and that each sender can recover its unsent buffer. The [process tests](../bootstrap/test_process_pool.py) cancel a job after it writes a file. Its sibling finishes and the file records just one attempt.
 

@@ -3,7 +3,12 @@ PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 SLOPC ?= build/slopc
 CC ?= cc
 CFLAGS ?= -O2
+# A caller has to opt out on the command line, never through an inherited setting.
+ifeq ($(origin VERIFY):$(VERIFY),command line:0)
 FILE ?= examples/hello.slop
+else
+FILE ?= examples/contracts/increment.slop
+endif
 APPFLAGS ?= -O3 -march=native
 APPS := sgrep sfd sdu sjq sawk scsv sdiff sparallel
 
@@ -188,7 +193,7 @@ $(EXAMPLE_BINS): build/examples/%: examples/%.slop | build/examples ready
 
 check: all
 	$(MAKE) --no-print-directory $(EXAMPLE_BINS) SLOPC=build/slopc
-	build/slop-test --built build/examples
+	build/slop-test --no-verify --built build/examples
 	printf 'fn add(a b:usize)->usize = a+b\n' | build/slop-outline > build/outline.out
 	printf 'add\t0\n' | cmp - build/outline.out
 	build/slopc --file examples/reply.slop --focus show --callers > build/callers.out
@@ -208,8 +213,9 @@ check-cache: ready
 	    bootstrap.test_generic_modules.GenericFileSessionTests bootstrap.test_library_boundaries
 	$(PYTHON) -m tools.check_cache --compiler "$(SLOPC)" --jobs 3
 
-check-verified: ready
-	SLOPC="$(SLOPC)" $(PYTHON) -m unittest lab.test_verified
+check-verified: ready build/slop-test
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest lab.test_verified lab.test_policy
+	PYTHON="$(PYTHON)" SLOPC="$(SLOPC)" ./slop test --suite examples/contracts/tests.tsv --root examples/contracts
 
 check-proofs: ready check-verified
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_focus_preview lab.test_focus_proof lab.test_proof_cache lab.test_invariants lab.test_integer_contracts \
@@ -396,9 +402,13 @@ ifneq ($(origin ROOT),command line)
 run: private override ROOT :=
 endif
 run: ready
-	@"$(SLOPC)" --file "$(FILE)" $(if $(ROOT),--root "$(ROOT)") > build/program.c
+ifeq ($(origin VERIFY):$(VERIFY),command line:0)
+	@"$(SLOPC)" --no-verify --file "$(FILE)" $(if $(ROOT),--root "$(ROOT)") > build/program.c
 	@$(NATIVE) build/program < build/program.c
 	@build/program
+else
+	@SLOPC="$(SLOPC)" PYTHON="$(PYTHON)" ./slop run --verify "$(FILE)" $(if $(ROOT),--root "$(ROOT)")
+endif
 
 clean:
 	rm -rf build

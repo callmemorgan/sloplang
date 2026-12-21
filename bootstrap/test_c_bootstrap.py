@@ -69,9 +69,12 @@ class NativeBootstrapTests(unittest.TestCase):
         self.make("build/examples/hello", "SLOPC=/no-such-compiler", error="no-such-compiler")
 
     def test_run_uses_only_an_explicit_import_root(self):
-        env = dict(self.env, ROOT="/environment", MAKEFLAGS="")
+        env = dict(self.env, ROOT="/environment", MAKEFLAGS="", VERIFY="0")
+        default = subprocess.check_output(["make", "-n", "run", "SLOPC=/bin/true"], cwd=self.work, env=env)
+        self.assertIn(b'./slop run --verify "examples/contracts/increment.slop"', default)
+        self.assertNotIn(b"/environment", default)
         for extra, expected in (([], ""), (["ROOT=import dir"], ' --root "import dir"')):
-            result = subprocess.run(["make", "-n", "run", "SLOPC=/bin/true", *extra],
+            result = subprocess.run(["make", "-n", "run", "SLOPC=/bin/true", "VERIFY=0", *extra],
                                     cwd=self.work, env=env, capture_output=True, check=True, timeout=10)
             line, = [row for row in result.stdout.decode().splitlines() if "> build/program.c" in row]
             self.assertIn('--file "examples/hello.slop"' + expected, line)

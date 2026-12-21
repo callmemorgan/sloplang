@@ -14,7 +14,7 @@ from tools.wasm import ROOT, TARGET
 
 
 SLOPC = ROOT / "build/slopc"
-CLI = [sys.executable, "-m", "tools.wasm", "--compiler", SLOPC]
+CLI = [sys.executable, "-m", "tools.wasm", "--no-verify", "--compiler", SLOPC]
 ZIG = shutil.which(os.environ.get("ZIG", "zig"))
 NODE = shutil.which("node")
 

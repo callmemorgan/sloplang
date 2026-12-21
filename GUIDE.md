@@ -6,11 +6,11 @@ Start with a program that counts digits in piped input. Then try [tagged unions]
 
 ## Build and run
 
-On Linux, install GNU Make, a C11 compiler named `cc`, standard shell tools and either `sha256sum` or `shasum`. Run the commands in this guide from the repository root. The native build needs no Python, Git or downloads.
+On Linux, install GNU Make, a C11 compiler named `cc`, standard shell tools and either `sha256sum` or `shasum`. Run the commands in this guide from the repository root. The compiler itself builds offline. **Slop verifies programs by default.** [Install the solver](#verify-a-program-before-you-run-it) for verified builds. The examples below use `--no-verify` when they need features outside the proof rules.
 
 ```sh
 make check
-./slop run examples/hello.slop
+./slop run --no-verify examples/hello.slop
 ```
 
 `make check` builds the compiler, compares two successive generations of C and runs the [example suite](examples/tests.tsv) plus the outline and Focus checks. The second command prints `Hello from Slop!`. Run `./slop --help` for the available commands.
@@ -36,8 +36,8 @@ fn main(in src:[u8])->Unit = print_num(count_digits(src))
 ```
 
 ```sh
-./slop check build/digits.slop
-printf 'room 42, level 3\n' | ./slop run build/digits.slop
+./slop check --no-verify build/digits.slop
+printf 'room 42, level 3\n' | ./slop run --no-verify build/digits.slop
 ```
 
 The program prints `3`. It counts the two digits in `42` and the one in `3`.
@@ -48,14 +48,14 @@ The program prints `3`. It counts the two digits in `42` and the one in `3`.
 - `contains` looks for one byte in a byte sequence. This example recognizes ASCII digits. A UTF-8 character can take several bytes.
 - `main` is the entry point. `in src:[u8]` gives it read-only access to stdin. `print_num` prints a number and a newline. `Unit` means there is no value to return.
 
-`./slop check` stops after C generation. `./slop run` also compiles, links and runs your program. To keep an executable, use `build`.
+`./slop check` checks the source without linking or running it. `./slop run` also compiles, links and runs your program. To keep an executable, use `build`.
 
 ```sh
-./slop build build/digits.slop -o build/digits
+./slop build --no-verify build/digits.slop -o build/digits
 printf 'no digits' | ./build/digits
 ```
 
-This time the answer is `0`. Use `./slop test --jobs 4` to run the repository's [example suite](examples/tests.tsv), or [write a suite](tools/testing.md#write-a-suite) for your own program.
+This time the answer is `0`. Use `./slop test --no-verify --jobs 4` to run the repository's [example suite](examples/tests.tsv), or [write a suite](tools/testing.md#write-a-suite) for your own program.
 
 `./slop run` lets your program handle Ctrl-C and cleans up the temporary build directory when it exits. For background jobs, the launcher can use GNU `env` to restore interrupt and quit signals. When that support is unavailable, shells that leave those signals ignored may need to stop the job with `SIGTERM`.
 
@@ -70,7 +70,7 @@ fn main(in src:[u8])->Unit = print_bytes(src)
 When `main` takes `in src:[u8]`, the [driver](bootstrap/README.md#standard-input) reads through EOF with a default limit of 16 MiB. A zero-argument `main` reads only when you ask, for example with `stdin_chunk(65536)`. Either form can return `Unit` or a `usize` exit status.
 
 ```sh
-printf 'one two\nthree' | ./slop run examples/wc.slop
+printf 'one two\nthree' | ./slop run --no-verify examples/wc.slop
 ./slop outline < examples/reply.slop
 ```
 
@@ -79,7 +79,7 @@ printf 'one two\nthree' | ./slop run examples/wc.slop
 The [outline tool](tools/outline.slop) lists each top-level function name, a tab and the zero-based byte offset of its `fn`. It shares the compiler's tokenizer, skips strings and comments and rejects invalid UTF-8 or lexical errors before printing. It leaves syntax validation to the parser. After `make check`, the executable `build/slop-outline` runs on its own without a compiler or Python.
 
 ```sh
-printf 'INFO\nERROR disk\nWARN ERROR\nERROR' | ./slop run examples/log_offsets.slop
+printf 'INFO\nERROR disk\nWARN ERROR\nERROR' | ./slop run --no-verify examples/log_offsets.slop
 ```
 
 [The log example](examples/log_offsets.slop) prints `5`, `27` and `errors 2` on separate lines. The first two numbers are byte offsets for rows that start with `ERROR` as a word. It uses [`sum_chunks`](bootstrap/README.md#streams-files-and-workers), which can process large inputs in parallel while keeping output in source order.
@@ -87,7 +87,7 @@ printf 'INFO\nERROR disk\nWARN ERROR\nERROR' | ./slop run examples/log_offsets.s
 ## Pass an inline callback
 
 ```sh
-./slop run examples/threshold.slop
+./slop run --no-verify examples/threshold.slop
 ./slop focus slow --file examples/threshold.slop --at 8 --json
 ```
 
@@ -96,7 +96,7 @@ The [example](examples/threshold.slop) prints `8`, `5` and `0`. It runs the same
 ## Filter while reading a vector
 
 ```sh
-./slop run examples/stream.slop
+./slop run --no-verify examples/stream.slop
 ./slop focus sum_even --file examples/stream.slop --at 7 --json
 ```
 
@@ -105,7 +105,7 @@ The [example](examples/threshold.slop) prints `8`, `5` and `0`. It runs the same
 ## Handle overflow
 
 ```sh
-./slop run examples/sum_even.slop
+./slop run --no-verify examples/sum_even.slop
 ./slop focus sum_even --file examples/sum_even.slop --at 93 --json
 ```
 
@@ -118,7 +118,7 @@ For a simple sum, `fn plus(a b:u32)->Result[u32,Overflow] = a +? b` replaces a g
 [`read_sizes.slop`](examples/read_sizes.slop) reports the sizes of the files you name. It imports `read` from `std.io` in the bundled standard library. Arguments after `--` go to the program.
 
 ```sh
-./slop run examples/read_sizes.slop -- examples/line.txt examples/count.txt
+./slop run --no-verify examples/read_sizes.slop -- examples/line.txt examples/count.txt
 ```
 
 The example prints `8` and `2` on separate lines. Its `size` helper uses a named callback, `load`, so the caller can supply the file reader.
@@ -133,7 +133,7 @@ fn size(path:Bytes,load:Reader)->Result[usize,FileError] = {
 The `?` takes the bytes out of `Ok` or returns the original `Err` from `size`. The caller uses `match` to decide what to do next. Try adding a path that doesn't exist.
 
 ```sh
-./slop run examples/read_sizes.slop -- examples/line.txt missing examples/count.txt
+./slop run --no-verify examples/read_sizes.slop -- examples/line.txt missing examples/count.txt
 ```
 
 If `missing` is absent, the program reports the error on stderr, still prints both sizes on stdout and exits with status 1.
@@ -143,10 +143,10 @@ If `missing` is absent, the program reports the error on stderr, still prints bo
 Use [`std.inspect`](std/inspect.slop) when a path must lead to a regular file without going through a symlink. Run the [example](examples/inspect_file.slop) with `file` to print a file's bytes in chunks, or with `link` to print a symlink's stored target even when it points to a missing file.
 
 ```sh
-./slop run examples/inspect_file.slop -- file examples/count.txt
+./slop run --no-verify examples/inspect_file.slop -- file examples/count.txt
 d=$(mktemp -d)
 ln -s ../missing "$d/link"
-./slop run examples/inspect_file.slop -- link "$d/link"
+./slop run --no-verify examples/inspect_file.slop -- link "$d/link"
 ```
 
 The last command prints `../missing` without adding a newline. Using `file` on that same path reports the wrong entry kind. Neither operation follows a symlink in a parent directory.
@@ -176,9 +176,9 @@ The [regular file reader](bootstrap/README.md#inspect-files-and-links) requires 
 `Bytes` can hold arbitrary data. Use [`from_utf8`](std/text.slop) to check those bytes and pass a read-only `Text` view to functions that need valid UTF-8. If a sequence is invalid, `InvalidUtf8.offset` gives the zero-based byte offset where it starts.
 
 ```sh
-printf 'Aé🎯' | ./slop run examples/text.slop
-printf 'Aé🎯' | ./slop run examples/text.slop -- 1 3
-printf 'Aé🎯' | ./slop run examples/text.slop -- 1 2
+printf 'Aé🎯' | ./slop run --no-verify examples/text.slop
+printf 'Aé🎯' | ./slop run --no-verify examples/text.slop -- 1 3
+printf 'Aé🎯' | ./slop run --no-verify examples/text.slop -- 1 2
 ```
 
 The first command reports 7 bytes and 3 Unicode scalar values. The second prints `é`, which occupies bytes 1 and 2. The last command exits with status 1 and reports `split code point at byte 2`.
@@ -190,8 +190,8 @@ The first command reports 7 bytes and 3 Unicode scalar values. The second prints
 Use [`std.utf8`](std/utf8.slop) when you need to check a stream without keeping all its bytes. [The example](examples/check_utf8.slop) keeps one small record across reads and releases each chunk in a `scratch` block.
 
 ```sh
-printf 'Aé🎯' | ./slop run examples/check_utf8.slop
-printf 'abc\360\220' | ./slop run examples/check_utf8.slop
+printf 'Aé🎯' | ./slop run --no-verify examples/check_utf8.slop
+printf 'abc\360\220' | ./slop run --no-verify examples/check_utf8.slop
 ```
 
 The first command reports 7 bytes and 3 scalar values. The second stops during a four-byte sequence and reports `invalid UTF-8 at byte 3`. A partial sequence at the end of a chunk is fine if the next chunk completes it. Call `finish_utf8` when the stream ends.
@@ -204,9 +204,9 @@ Choose a fresh destination in a trusted local directory. This example also works
 
 ```sh
 d=$(mktemp -d)
-./slop run examples/copy_file.slop -- examples/count.txt "$d/copied"
+./slop run --no-verify examples/copy_file.slop -- examples/count.txt "$d/copied"
 cmp examples/count.txt "$d/copied"
-printf 'a\000b\377c' | ./slop run examples/copy_file.slop -- - "$d/binary"
+printf 'a\000b\377c' | ./slop run --no-verify examples/copy_file.slop -- - "$d/binary"
 ```
 
 The [program](examples/copy_file.slop) uses [`copy_new`](std/fs.slop) to copy at most 64 KiB per read. It leaves an existing destination alone. If another writer has claimed that path by the time the copy finishes, the final rename fails. Use [`replace_durable`](bootstrap/README.md#durable-file-replacement) when you intend to replace a small record and need to sync it to disk.
@@ -227,7 +227,7 @@ fn show(reply:Reply)->Unit = match reply {
 }
 ```
 
-Run `./slop run examples/reply.slop` to see `42`, `offline` and `waiting`. Remove the `Pending` arm and the compiler rejects the incomplete match. The [type checker](compiler/sums.slop) also prevents using `n` outside the `Ok` arm.
+Run `./slop run --no-verify examples/reply.slop` to see `42`, `offline` and `waiting`. Remove the `Pending` arm and the compiler rejects the incomplete match. The [type checker](compiler/sums.slop) also prevents using `n` outside the `Ok` arm.
 
 Preview a fourth reply and the call that exercises it. The [Focus exercise](tools/focus.md#add-a-reply-case) also shows how to choose different arms when several files match on the same type.
 
@@ -274,7 +274,7 @@ let value = match reading { None => 0, Some(n) => n }
 value +? bias
 ```
 
-Run `./slop run examples/adjust.slop`. The [example](examples/adjust.slop) uses zero when the reading is missing, then adds a signed adjustment. The caller sees either the exact value or an overflow error. A missing reading gives `-7` in the first call. The next three calls print `25`, `overflow` and `overflow`.
+Run `./slop run --no-verify examples/adjust.slop`. The [example](examples/adjust.slop) uses zero when the reading is missing, then adds a signed adjustment. The caller sees either the exact value or an overflow error. A missing reading gives `-7` in the first call. The next three calls print `25`, `overflow` and `overflow`.
 
 For a constant fallback, [`unwrap_or(reading,0)`](std/option.slop) is shorter. A match lets you do work only if the reading is missing, such as printing a warning. [Compare the two cases](benchmarks/iteration/README.md#binding-a-match-result).
 
@@ -324,7 +324,7 @@ The compiler uses generics itself. Its [function lookup](compiler/locations.slop
 Try reading a setting with the [generics example](examples/generics.slop).
 
 ```sh
-printf 'host=local\nport=8080\n' | ./slop run examples/generics.slop -- port 80
+printf 'host=local\nport=8080\n' | ./slop run --no-verify examples/generics.slop -- port 80
 ```
 
 The example uses `Option[Pair[Bytes,Bytes]]`, `map` and `unwrap_or`. It prints `8080`, falls back to `80` when the port is missing and preserves an explicitly empty value. See the [generic syntax](design/card.md#generics) and [specialization limits](bootstrap/README.md#generics).
@@ -347,7 +347,7 @@ fn main()->Unit = {
 Try the [line offsets example](examples/line_offsets.slop) with piped input. It imports `ByteOffset` from `compiler.positions`, so pass `--root .` to start at the project root.
 
 ```sh
-printf 'ab\n\ncd\n' | ./slop run --root . examples/line_offsets.slop
+printf 'ab\n\ncd\n' | ./slop run --no-verify --root . examples/line_offsets.slop
 ```
 
 It prints `4`, `3` and `0` on separate lines. These are the byte offsets of the line starts in reverse order, including the blank line. The final newline ends the last line. For a missing index, [`get(xs,i)`](std/vec.slop) returns `None`. See [vector operations and borrowing](design/card.md#growable-vectors).
@@ -357,7 +357,7 @@ The example reads the vector without copying it. As long as the view is in scope
 ## Borrow part of a vector
 
 ```sh
-./slop run examples/pipeline.slop
+./slop run --no-verify examples/pipeline.slop
 ./slop focus main --file examples/pipeline.slop --at 121 --json
 ```
 
@@ -392,7 +392,7 @@ See [ordered maps](design/card.md#ordered-maps) for numeric and record keys, the
 Try the [byte differences example](examples/deltas.slop).
 
 ```sh
-printf BAC | ./slop run examples/deltas.slop
+printf BAC | ./slop run --no-verify examples/deltas.slop
 ```
 
 It prints `byte deltas`, `-1` and `2`. The byte value drops by one from B to A, then rises by two from A to C. This is the part that does the work.
@@ -417,7 +417,7 @@ Ordinary programs support [ten integer types](design/card.md#native-compiler) an
 For nested vectors, try [the transpose example](examples/transpose.slop).
 
 ```sh
-printf 'dog\ncat\n' | ./slop run examples/transpose.slop
+printf 'dog\ncat\n' | ./slop run --no-verify examples/transpose.slop
 ```
 
 It prints `dc`, `oa` and `gt` on separate lines. The outer vector owns a byte vector for each row. The program reads `rows[r][column]` and prints a space when a row is too short.
@@ -435,7 +435,7 @@ pub type Span = {file:FileId,start:ByteOffset,end:ByteOffset}
 The example imports them with `use compiler.positions.{FileId,ByteOffset,Span}`. It finds the first line and prints the bytes from `line.start.raw` up to `line.end.raw`.
 
 ```sh
-printf 'one two\nthree' | ./slop run --root . examples/first_line.slop
+printf 'one two\nthree' | ./slop run --no-verify --root . examples/first_line.slop
 ```
 
 This prints `one two`. The project root `.` lets [local imports](bootstrap/README.md#local-modules) reach the compiler directory. Without it, project imports start in the entry file's directory.
@@ -492,6 +492,8 @@ The root starts at depth 0, and `enable(mut options,MaxDepth(1))` stops at its i
 
 ## Verify a program before you run it
 
+`check`, `build`, `run`, `wasm` and test builds require a proof by default. You can also pass `--verify` explicitly. When a proof fails, the command stops and never retries without verification. Pass `--no-verify` to skip the proof for one command. Native compiler checks still run in this mode. Contract clauses such as `requires` and `ensures` are ignored, so code that breaks its promises can still run.
+
 [This program](examples/contracts/increment.slop) adds one to a byte. At 255 the result would overflow, so every caller must establish `n < 255`. The proof checks the body for every permitted input, even though `main` only calls it with 41.
 
 ```slop
@@ -510,15 +512,15 @@ After `make check`, install the solver once with Python 3.11 or later. You can s
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r lab/verification-requirements.txt
-./slop check --verify examples/contracts/increment.slop
-./slop run --verify examples/contracts/increment.slop
-./slop build --verify --json examples/contracts/service.slop -o build/service
+./slop check examples/contracts/increment.slop
+./slop run examples/contracts/increment.slop
+./slop build --json examples/contracts/service.slop -o build/service
 ./build/service
 ```
 
 The first check proves four obligations. Both programs exit successfully without printing anything. The [service](examples/contracts/service.slop) checks the boundaries of a server error across three files. The JSON report lists the files, functions, solver, native word size and hashes of the generated C and executable. `run` keeps the program's output and exit status.
 
-Try changing `add_one(41)` to `add_one(255)` in a copy. The caller fails the precondition. In a fresh copy, change the body of `add_one` to `n` and the function fails its own postcondition. With `--verify`, neither broken build can overwrite a working executable.
+Try changing `add_one(41)` to `add_one(255)` in a copy. The caller fails the precondition. In a fresh copy, change the body of `add_one` to `n` and the function fails its own postcondition. By default, neither broken build can overwrite a working executable.
 
 A verified program needs a contract on `main` and public functions if they return a value or write to a parameter. A private helper can skip the postcondition. Its callers can then rely only on the output types. Look for `safety_only` in the report. [See the supported language and trusted components](design/verification.md#verified-builds). Use [Focus](tools/focus.md#prove-an-edit) for a library without a `main` or for trying an edit in memory.
 
@@ -545,10 +547,10 @@ Expect this command to fail. Argument 2 of `child_at` needs a `ChildIndex` and g
 
 ## Reuse a build
 
-Native `check`, `build` and `run` can save generated C between commands. Try the following command twice with a fresh private directory.
+Verified builds use the [proof cache](tools/focus.md#reuse-proofs-after-an-edit) when you pass `--cache-dir`. With `--no-verify`, native `check`, `build` and `run` can save generated C between commands. Try the following command twice with a fresh private directory.
 
 ```sh
-./slop check --cache-dir build/local-cache --cache-stats --root . examples/first_line.slop
+./slop check --no-verify --cache-dir build/local-cache --cache-stats --root . examples/first_line.slop
 ```
 
 The first run checks both functions and reports `"cache":"miss"`. The next reports `"cache":"hit"`. Editing a function body in the entry file or an imported module can produce a partial hit. Changing a signature or redirecting an import still triggers a full check.
@@ -557,7 +559,7 @@ Caching is optional and can slow small programs. Use a trusted private directory
 
 ## Development setup
 
-The rest of this guide covers optional tools. Install Python 3.11 or later and the development dependencies for the lab, reference compilers and benchmarks.
+Install Python 3.11 or later and the development dependencies for the lab, reference compilers and benchmarks. This includes the solver for normal builds.
 
 ```sh
 python3 -m venv .venv
@@ -578,7 +580,7 @@ Choose a check by what you changed.
 | `make test-repairs` | [Behavior of edited native compilers](benchmarks/README.md#repair-scoring-and-behavioral-checks). Use trusted inputs only. There is no sandbox. |
 | `make benchmark` | The test suite and separate measures of [source size, language features and editing costs](benchmarks/README.md) |
 
-To build a WebAssembly command, install Zig as well as Python. Run `./slop wasm tools/outline.slop --root . -o build/outline.wasm`. The [WASI subset](bootstrap/README.md#webassembly) supports fewer services than a native program.
+To build a WebAssembly command, install Zig as well as Python. Run `./slop wasm --no-verify tools/outline.slop --root . -o build/outline.wasm`. The [WASI subset](bootstrap/README.md#webassembly) supports fewer services than a native program.
 
 ## Verification experiments
 
@@ -595,7 +597,7 @@ A second group checks handwritten models of [byte scanning](lab/prove_range.py),
 
 Use `make prove-workers` to check the [worker protocol model](design/verification.md#ordered-worker-receipts), including the difference between publication and acknowledgement. The [process tests](bootstrap/test_workers.py) interrupt real children at this boundary.
 
-Run `./slop run examples/history.slop` to compare an original report with two later versions. See the [history API](design/card.md#immutable-versions), [memory measurements](benchmarks/history/README.md) and [arithmetic checks](design/verification.md#history-search-and-reference-counts) from `make prove-history`.
+Run `./slop run --no-verify examples/history.slop` to compare an original report with two later versions. See the [history API](design/card.md#immutable-versions), [memory measurements](benchmarks/history/README.md) and [arithmetic checks](design/verification.md#history-search-and-reference-counts) from `make prove-history`.
 
 Use `make prove-report` for a [worked cleanup proof](design/verification.md#report-storage-and-cleanup). It checks the current compiler's output for the report, including an overflow after a partial collection. See [the tests](lab/test_prove_report.py) for failures that the proof must catch.
 

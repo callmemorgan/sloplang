@@ -225,7 +225,7 @@ fn inspect(mut self:Compiler,id:usize,header:Bool)->Unit = {
  let params=child(id,1)
  let annotated=has_effect_row(id)
  let plain=arity(id)==4 || (annotated && arity(id)==5)
- need((plain || proof_mode()) && is_kind(params,KParams),id,"contracts cannot be compiled by this backend")
+ need((plain || contracts_allowed()) && is_kind(params,KParams),id,"contracts cannot be compiled by this backend")
  need(!annotated || !compiler_mode(),id,"effect declarations are unavailable in compiler mode")
  let result=child_type(id,2)
  if wasm_mode() && host_type(result) { unavailable(child(id,2)) }

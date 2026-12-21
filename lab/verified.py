@@ -25,6 +25,24 @@ def confirm(command, revision):
         raise Failure("stale_context", "source, dependencies or compiler changed during the build")
 
 
+def check_destination(report, output):
+    if output and os.path.exists(output):
+        for module in report["modules"]:
+            if os.path.samefile(module["path"], output):
+                raise Failure("source_output", "refusing to replace a source file with an executable", 2)
+
+
+def command_for(compiler, project, source, root=None, std_root=None, target=None):
+    command = [compiler, "--project", project, "--focus", "main", "--json", "--file", source]
+    if root:
+        command.extend(["--root", root])
+    if std_root:
+        command.extend(["--std-root", std_root])
+    if target:
+        command.extend(["--target", target])
+    return command
+
+
 def prove(command, cache=None):
     try:
         import z3
@@ -59,7 +77,10 @@ def prove(command, cache=None):
     bits = report["usize_bits"]
     check = f'\n_Static_assert(sizeof(size_t) * CHAR_BIT == {bits}, "proof target width mismatch");\n'
     code = (candidate + check).encode()
-    report.update(version=1, verification="source", revision=revision, file=program.paths[0],
+    target = command[command.index("--target")+1] if "--target" in command else "native"
+    if target == "wasm32-wasi" and bits != 32:
+        raise ValueError("expected a 32-bit proof for WebAssembly")
+    report.update(version=1, verification="source", target=target, revision=revision, file=program.paths[0],
                   c_sha256=sha256(code).hexdigest(),
                   modules=[{"path": path, "sha256": sha256(source).hexdigest()}
                            for path, source in zip(program.paths, program.sources, strict=True)])
@@ -81,21 +102,11 @@ def describe(report, as_json):
 
 
 def run(args):
-    command = [args.compiler, "--project", args.project, "--focus", "main", "--json", "--file", args.file]
-    if args.root:
-        command.extend(["--root", args.root])
-    if args.std_root:
-        command.extend(["--std-root", args.std_root])
+    command = command_for(args.compiler, args.project, args.file, args.root, args.std_root)
     if args.mode != "check":
         work = Path(args.work)
         candidate = work / "program.c"
         record = work / "verification.json"
-
-    def check_destination(report):
-        if args.output and os.path.exists(args.output):
-            for module in report["modules"]:
-                if os.path.samefile(module["path"], args.output):
-                    raise Failure("source_output", "refusing to replace a source file with an executable", 2)
 
     if args.mode == "confirm":
         report = json.loads(record.read_text(encoding="utf-8"))
@@ -104,7 +115,7 @@ def run(args):
         with (work / "program").open("rb") as stream:
             report["executable_sha256"] = sha256(stream.read()).hexdigest()
         confirm(command, report["revision"])
-        check_destination(report)
+        check_destination(report, args.output)
         print(describe(report, args.json))
         return
 
@@ -115,13 +126,23 @@ def run(args):
     if args.mode == "check":
         print(describe(report, args.json))
     else:
-        check_destination(report)
+        check_destination(report, args.output)
         candidate.write_bytes(code)
         record.write_text(json.dumps(report), encoding="utf-8")
 
 
+def diagnose(error, as_json):
+    if as_json:
+        print(json.dumps(error.fields), file=sys.stderr)
+    else:
+        human(explain(error.fields), sys.stderr)
+        if error.fields.get("category") == "proof":
+            print("Verification failed. Use --no-verify only to build without proof.", file=sys.stderr)
+    return error.status
+
+
 def main():
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("compiler")
     parser.add_argument("project")
     parser.add_argument("mode", choices=("check", "prepare", "confirm"))
@@ -141,11 +162,7 @@ def main():
         error = exc
     except (OSError, ValueError, KeyError, TypeError, RecursionError, IndexError, AttributeError) as exc:
         error = Failure("proof_input", f"could not verify the native proof input: {exc}", 2)
-    if args.json:
-        print(json.dumps(error.fields), file=sys.stderr)
-    else:
-        human(explain(error.fields), sys.stderr)
-    return error.status
+    return diagnose(error, args.json)
 
 
 if __name__ == "__main__":

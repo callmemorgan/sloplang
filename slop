@@ -5,10 +5,10 @@ if [ "$root" = "$0" ]; then root=.; fi
 
 print_help() {
     printf '%s\n' \
-        'usage: slop build [--verify] [--root DIR] [--std-root DIR] [--json] FILE -o EXECUTABLE' \
-        '       slop test [--suite FILE] [--root DIR] [--std-root DIR] [--built DIR] [--list] [--timing] [--jobs N] [--timeout MS] [--retry-safe NAME] [--retries N] [NAME ...]' \
-        '       slop check [--verify] [--root DIR] [--std-root DIR] [--json] FILE' \
-        '       slop run [--verify] [--root DIR] [--std-root DIR] [--json] FILE [-- PROGRAM-ARGS...]' \
+        'usage: slop build [--verify | --no-verify] [--root DIR] [--std-root DIR] [--json] FILE -o EXECUTABLE' \
+        '       slop test [--verify | --no-verify] [--suite FILE] [--root DIR] [--std-root DIR] [--built DIR] [--list] [--timing] [--jobs N] [--timeout MS] [--retry-safe NAME] [--retries N] [NAME ...]' \
+        '       slop check [--verify | --no-verify] [--root DIR] [--std-root DIR] [--json] FILE' \
+        '       slop run [--verify | --no-verify] [--root DIR] [--std-root DIR] [--json] FILE [-- PROGRAM-ARGS...]' \
         '       slop focus NAME [--file FILE [--root DIR] [--std-root DIR]] [--compact] [--json]' \
         '                       [--callers | --with-callers] [--checked] [--at BYTE]' \
         '                       [--all-files] [--transitive] (caller queries)' \
@@ -33,7 +33,8 @@ print_help() {
         'Use --prove with a contracted file for optional checks with Python and Z3.' \
         'Add --session to try independent JSON line edits against the same revision.' \
         'Focus proofs do not emit C. Repeat --import when using its revision with --against.' \
-        'Use --verify on check, build or run to require proof of the exact program being compiled.' \
+        'Check, build, run, test and wasm require source verification by default.' \
+        'Use --no-verify to skip proof explicitly. Native type, ownership and effect checks still run.' \
         'Check validates a program without linking or running it.' \
         "Project imports start in the entry file's directory unless you set --root." \
         'Use --std-root DIR to select a trusted std/ directory for std.* imports.' \
@@ -90,7 +91,11 @@ case ${1-} in
         status=0
         wait "$child" || status=$?
         exit "$status" ;;
-    wasm) shift; exec "${PYTHON:-python3}" "$root/tools/wasm.py" "$@" ;;
+    wasm)
+        shift
+        python=${PYTHON:-"$root/.venv/bin/python"}
+        if [ -z "${PYTHON:-}" ] && [ ! -x "$python" ]; then python=python3; fi
+        exec "$python" "$root/tools/wasm.py" "$@" ;;
     outline)
         if [ "$#" -eq 2 ] && { [ "$2" = --help ] || [ "$2" = -h ]; }; then
             printf '%s\n' 'usage: slop outline < FILE' 'Read Slop source from standard input.'
@@ -144,7 +149,7 @@ while [ "$#" -gt 0 ]; do
             fi
             shift ;;
         --json) [ -z "$json" ] || usage; json=--json ;;
-        --verify) [ -z "$verify" ] || usage; verify=yes ;;
+        --verify|--no-verify) [ -z "$verify" ] || usage; verify=$1 ;;
         --) [ "$mode" = run ] && [ -n "$file" ] || usage; shift; break ;;
         ''|-*) usage ;;
         *) [ -z "$file" ] || usage; file=$1 ;;
@@ -170,7 +175,7 @@ fi
 
 compiler=${SLOPC:-$root/build/slopc}
 command -v "$compiler" >/dev/null || fail "cannot find $compiler. Run make check or set SLOPC."
-if [ -n "$verify" ]; then
+if [ "$verify" != --no-verify ]; then
     python=${PYTHON:-"$root/.venv/bin/python"}
     if [ -z "${PYTHON:-}" ] && [ ! -x "$python" ]; then python=python3; fi
     if ! command -v "$python" >/dev/null; then
@@ -189,7 +194,7 @@ compile_source() {
     if [ -n "$json" ]; then set -- "$@" "$json"; fi
     if [ -n "$cache" ]; then set -- "$@" --cache-dir "$cache"; fi
     if [ -n "$stats" ]; then set -- "$@" "$stats"; fi
-    if [ -n "$verify" ]; then
+    if [ "$verify" != --no-verify ]; then
         if [ "$mode" = check ]; then
             exec "$python" "$root/lab/verified.py" "$compiler" "$root" check "$@" </dev/null
         fi
@@ -197,12 +202,20 @@ compile_source() {
         run_child "$python" "$root/lab/verified.py" "$compiler" "$root" "$phase" --work "$work" "$@" </dev/null
         return
     fi
-    # A check owns no temporary files and needs no supervising shell.
-    if [ "$mode" = check ]; then exec "$compiler" "$@" </dev/null; fi
-    run_child "$compiler" "$@" </dev/null
+    if [ "$mode" = check ]; then "$compiler" "$@" --no-verify </dev/null; return; fi
+    run_child "$compiler" "$@" --no-verify </dev/null
+}
+unverified_report() {
+    if [ -n "$json" ]; then printf '%s\n' '{"verification":"disabled"}'
+    else printf '%s\n' 'verification disabled (--no-verify)'; fi
 }
 if [ "$mode" = check ]; then
-    if [ -n "$verify" ]; then compile_source check; else compile_source check >/dev/null; fi
+    if [ "$verify" != --no-verify ]; then
+        compile_source check
+    else
+        compile_source check >/dev/null
+        unverified_report
+    fi
     exit 0
 fi
 
@@ -255,7 +268,7 @@ run_child() {
 case $dir in -*|@*) dir=./$dir ;; esac
 work=$(mktemp -d "$dir/.slop.XXXXXXXX")
 program=$work/program
-if [ -n "$verify" ]; then
+if [ "$verify" != --no-verify ]; then
     compile_source prepare
     [ -s "$program.c" ] && [ -s "$work/verification.json" ] || fail 'missing verified translation'
 else
@@ -266,14 +279,14 @@ TMPDIR=$work run_child "${CC:-cc}" -std=c11 -O2 -pthread -I "$root/bootstrap" \
 if [ ! -f "$program" ] || [ ! -s "$program" ] || [ ! -x "$program" ] || [ -L "$program" ]; then
     fail 'the C compiler did not produce an executable'
 fi
-if [ -n "$verify" ]; then
+if [ "$verify" != --no-verify ]; then
     compile_source confirm > "$work/report"
     [ -s "$work/report" ] || fail 'missing build report'
 fi
 if [ "$mode" = build ]; then
     check_output
     mv -f "$program" "$output"
-    if [ -n "$verify" ]; then cat "$work/report"; fi
+    if [ "$verify" != --no-verify ]; then cat "$work/report"; else unverified_report; fi
 else
     run_child "$program" "$@"
 fi

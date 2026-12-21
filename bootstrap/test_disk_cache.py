@@ -602,16 +602,16 @@ os.execv(sys.argv[1], sys.argv[1:])
 
     def test_native_launcher_and_opt_in_only(self):
         for mode in ("check", "build", "run"):
-            opts = [SLOP, mode, "--cache-dir", self.dir, "--cache-stats", self.entry]
+            opts = [SLOP, mode, "--no-verify", "--cache-dir", self.dir, "--cache-stats", self.entry]
             if mode == "build":
                 opts.extend(["-o", self.work / "demo"])
             p = subprocess.run(opts, cwd=self.work, env=dict(os.environ, SLOPC=str(self.exe)),
                                capture_output=True, check=True, timeout=30)
             self.assertEqual(json.loads(p.stderr)["cache"], "miss" if mode == "check" else "hit")
-            self.assertEqual(p.stdout, b"7\n" if mode == "run" else b"")
-        p = subprocess.run([SLOP, "check", self.entry, "--cache-dir", self.dir], cwd=self.work,
+            self.assertEqual(p.stdout, b"7\n" if mode == "run" else b"verification disabled (--no-verify)\n")
+        p = subprocess.run([SLOP, "check", "--no-verify", self.entry, "--cache-dir", self.dir], cwd=self.work,
                            env=dict(os.environ, SLOPC=str(self.exe)), capture_output=True, timeout=30, check=False)
-        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"verification disabled (--no-verify)\n", b""))
         for flags in [["--cache-stats"], ["--cache-dir", self.dir], ["--cache-dir", self.dir, "--index", *self.flags],
                       ["--compiler", "--session", "--cache-dir", self.dir],
                       ["--cache-dir", self.dir, *self.flags, "--target", "wasm32-wasi"],

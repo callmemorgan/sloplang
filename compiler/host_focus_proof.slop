@@ -3,12 +3,12 @@
 // C candidate for the solver driver, derived from this same checked tree.
 // The logical clauses stay in their original child slots. Only the last
 // child is executable, just as in an ordinary function without a contract.
-fn proof_mode(in self:Compiler)->Bool = self.config.query.proof
+fn contracts_allowed(in self:Compiler)->Bool = self.config.query.proof || self.config.erase
 
 // Body errors occur before a checked proof tree can reach the solver.
 // The same source positions can belong to several concrete instances.
 fn inspect_body(mut self:Compiler,d:usize)->Unit = {
- if proof_mode() && template_of(d)!=0 { self.proof_instance=NodeId(d) }
+ if self.config.query.proof && template_of(d)!=0 { self.proof_instance=NodeId(d) }
  inspect(d,false)
  self.proof_instance=NodeId(0)
 }
