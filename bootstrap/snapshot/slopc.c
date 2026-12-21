@@ -661,6 +661,7 @@ static void sl_statement(Parser * v_self);
 static void sl_expression(Parser * v_self);
 static size_t sl_power(const Parser * v_self);
 static void sl_infix(Parser * v_self, size_t v_limit);
+static void sl_pipe_step(Parser * v_self, Mark v_m);
 static void sl_grouped(Parser * v_self);
 static void sl_atom(Parser * v_self, Mark v_m);
 static void sl_slot_index(Parser * v_self, Mark v_m);
@@ -1083,6 +1084,7 @@ static void sl_qualify(Compiler * v_self, size_t v_n, size_t v_owner);
 static WordMap sl_match_cases(const Compiler * v_self, size_t v_id, size_t v_d);
 static size_t sl_claim_case(WordMap v_cases, Bytes v_name);
 static void sl_store_node(Compiler * v_self, Bytes v_name, size_t v_start, size_t v_end, size_t v_count);
+static void sl_pipe_arguments(Compiler * v_self, size_t v_count);
 static void sl_append_node(Compiler * v_self, ty_NodeKind v_kind, size_t v_start, size_t v_end, size_t v_count);
 static bool sl_compiler_mode(const Compiler * v_self);
 static bool sl_wasm_mode(const Compiler * v_self);
@@ -2145,6 +2147,17 @@ size_t v_level = sl_power(v_self);
 (void)v_level;
 while (v_level>v_limit) {
 size_t before = sl_remaining(v_self);
+if (v_level==((size_t)2)) {
+{
+sl_pipe_step(v_self, v_m);
+v_level = sl_power(v_self);
+if (v_level>((size_t)2)) {
+sl_fail(v_self, SL_BYTES("parentheses around a pipeline before another operator"));
+} else {
+}
+}
+} else {
+{
 bool v_compare = (v_level==((size_t)5));
 (void)v_compare;
 Bytes v_tag = (v_compare ? SL_BYTES("compare") : (sl_at(v_self, SL_BYTES("+")) ? SL_BYTES("add") : (sl_at(v_self, SL_BYTES("-")) ? SL_BYTES("sub") : (sl_at(v_self, SL_BYTES("&&")) ? SL_BYTES("both") : (sl_at(v_self, SL_BYTES("||")) ? SL_BYTES("either") : SL_BYTES("binary"))))));
@@ -2164,7 +2177,47 @@ if (((!v_compare) || (v_level!=((size_t)5)))) {
 sl_finish(v_self, v_m, v_tag);
 } else {
 }
+}
+}
 require(sl_remaining(v_self) < before, "loop measure did not decrease");
+}
+}
+sl_leave(v_self);
+}
+static void sl_pipe_step(Parser * v_self, Mark v_m) {
+(void)v_self;
+(void)v_m;
+sl_enter(v_self);
+{
+sl_advance(v_self);
+Mark v_site = sl_mark(v_self);
+(void)v_site;
+sl_identifier(v_self);
+if (((!sl_line_break(v_self)) && sl_at(v_self, SL_BYTES("[")))) {
+{
+sl_delimited(v_self, SL_BYTES("type"), SL_BYTES("]"));
+sl_finish(v_self, v_site, SL_BYTES("type_apply"));
+}
+} else {
+}
+if (((!sl_line_break(v_self)) && sl_at(v_self, SL_BYTES("(")))) {
+{
+sl_advance(v_self);
+if ((!sl_at(v_self, SL_BYTES(")")))) {
+sl_list(v_self, SL_BYTES("argument"), SL_BYTES(","));
+} else {
+}
+sl_expect(v_self, SL_BYTES(")"));
+}
+} else {
+}
+sl_finish(v_self, v_m, SL_BYTES("pipe"));
+if (((!sl_line_break(v_self)) && sl_at(v_self, SL_BYTES("\077")))) {
+{
+sl_advance(v_self);
+sl_finish(v_self, v_m, SL_BYTES("try"));
+}
+} else {
 }
 }
 sl_leave(v_self);
@@ -12309,22 +12362,26 @@ static void sl_focus_expression(const Compiler * v_self, Buffer v_dst, ty_Span v
 (void)v_dst;
 (void)v_body;
 (void)v_id;
-size_t t_38;
-size_t t_50;
-size_t t_164;
-size_t t_217;
-size_t t_302;
-size_t t_326;
+size_t t_36;
+size_t t_49;
+size_t t_74;
+size_t t_86;
+size_t t_210;
+size_t t_263;
+size_t t_348;
+size_t t_382;
 {
 size_t v_n = v_id.f_raw;
 (void)v_n;
 ty_NodeKind v_kind = sl_node_kind(v_self, v_n);
 (void)v_kind;
+bool v_piped = (((eq_NodeKind(v_kind, sl_KCall())) && (t_36 = sl_arity(v_self, v_n), (t_36>((size_t)1)))) && (t_49 = sl_source_start(v_self, sl_child(v_self, v_n, ((size_t)1))), (t_49<sl_source_start(v_self, sl_child(v_self, v_n, ((size_t)0))))));
+(void)v_piped;
 Bytes v_ty = sl_focus_value_type(v_self, sl_inferred_type(v_self, v_n));
 (void)v_ty;
-size_t v_start = (t_38 = sl_source_start(v_self, v_n), sub(t_38, (v_body.f_start).f_raw));
+size_t v_start = (t_74 = sl_source_start(v_self, v_n), sub(t_74, (v_body.f_start).f_raw));
 (void)v_start;
-size_t v_end = (t_50 = sl_source_end(v_self, v_n), sub(t_50, (v_body.f_start).f_raw));
+size_t v_end = (t_86 = sl_source_end(v_self, v_n), sub(t_86, (v_body.f_start).f_raw));
 (void)v_end;
 if ((v_self->f_config).f_json) {
 {
@@ -12346,7 +12403,12 @@ size_t v_callee = sl_child(v_self, v_n, ((size_t)0));
 size_t v_target = sl_number_of(v_self, v_callee);
 (void)v_target;
 sl_json_detail(v_dst, SL_BYTES("callee"), sl_display_name(v_self, sl_text(v_self, v_callee)));
-if (t_164 = (SL_VEC_AT(ty_SyntaxNode, v_self->f_nodes, (v_n))).f_receiver, (t_164!=((size_t)0))) {
+if (v_piped) {
+{
+sl_buf_append(v_dst, SL_BYTES(",\"piped\":true"));
+}
+}
+if (t_210 = (SL_VEC_AT(ty_SyntaxNode, v_self->f_nodes, (v_n))).f_receiver, (t_210!=((size_t)0))) {
 {
 sl_buf_append(v_dst, (sl_uses_receiver(v_self, v_n) ? SL_BYTES(",\"implicit_self\":true") : SL_BYTES(",\"implicit_self\":false")));
 }
@@ -12356,7 +12418,7 @@ if (((v_target!=((size_t)0)) && sl_is_kind(v_self, v_target, sl_KCallback()))) {
 sl_json_detail(v_dst, SL_BYTES("callback"), sl_display_name(v_self, sl_spelling(v_self, v_target, ((size_t)0))));
 }
 }
-if (t_217 = (v_self->f_effects).len, (t_217!=((size_t)0))) {
+if (t_263 = (v_self->f_effects).len, (t_263!=((size_t)0))) {
 {
 sl_focus_providers(v_self, v_dst, v_n);
 }
@@ -12376,12 +12438,17 @@ sl_buf_append(v_dst, v_ty);
 sl_driver_number(v_dst, SL_BYTES("  ["), v_start);
 sl_driver_number(v_dst, SL_BYTES(", "), v_end);
 sl_buf_append(v_dst, SL_BYTES(")"));
-if (((eq_NodeKind(v_kind, sl_KCall())) && (t_302 = (SL_VEC_AT(ty_SyntaxNode, v_self->f_nodes, (v_n))).f_receiver, (t_302==((size_t)2))))) {
+if (((eq_NodeKind(v_kind, sl_KCall())) && (t_348 = (SL_VEC_AT(ty_SyntaxNode, v_self->f_nodes, (v_n))).f_receiver, (t_348==((size_t)2))))) {
 {
 sl_buf_append(v_dst, SL_BYTES("  implicit self"));
 }
 }
-if (((eq_NodeKind(v_kind, sl_KCall())) && (t_326 = (v_self->f_effects).len, (t_326!=((size_t)0))))) {
+if (v_piped) {
+{
+sl_buf_append(v_dst, SL_BYTES("  first argument from pipe"));
+}
+}
+if (((eq_NodeKind(v_kind, sl_KCall())) && (t_382 = (v_self->f_effects).len, (t_382!=((size_t)0))))) {
 {
 sl_focus_providers(v_self, v_dst, v_n);
 }
@@ -17458,12 +17525,19 @@ static void sl_store_node(Compiler * v_self, Bytes v_name, size_t v_start, size_
 (void)v_start;
 (void)v_end;
 (void)v_count;
-size_t t_69;
+size_t t_90;
 {
 bool v_restricted = equal(v_name, SL_BYTES("private_record"));
 (void)v_restricted;
-ty_NodeKind v_kind = (v_restricted ? sl_KRecord() : sl_parse_kind(v_name));
+bool v_piped = equal(v_name, SL_BYTES("pipe"));
+(void)v_piped;
+ty_NodeKind v_kind = (v_restricted ? sl_KRecord() : (v_piped ? sl_KCall() : sl_parse_kind(v_name)));
 (void)v_kind;
+if (v_piped) {
+{
+sl_pipe_arguments(v_self, v_count);
+}
+}
 if (eq_NodeKind(v_kind, sl_KInvalid())) {
 sl_syntax_issue(v_self, SL_BYTES("syntax"), v_start, v_end, SL_BYTES("unknown syntax node kind"));
 } else {
@@ -17472,12 +17546,30 @@ sl_append_node(v_self, v_kind, v_start, v_end, v_count);
 if (v_restricted) {
 {
 {
-size_t pos = (t_69 = (v_self->f_nodes).len, sub(t_69, ((size_t)1)));
+size_t pos = (t_90 = (v_self->f_nodes).len, sub(t_90, ((size_t)1)));
 bool value = true;
 SL_STATE_SLOT(ty_SyntaxNode, v_self->f_nodes, pos).f_restricted = value;
 }
 }
 }
+}
+}
+static void sl_pipe_arguments(Compiler * v_self, size_t v_count) {
+(void)v_self;
+(void)v_count;
+bool t_25;
+size_t t_34;
+size_t t_75;
+{
+(t_25 = ((v_count>=((size_t)2)) && (v_count<=(v_self->f_stack).len)), sl_ensure(t_25, SL_BYTES("invalid pipe arguments")));
+size_t v_first = (t_34 = (v_self->f_stack).len, sub(t_34, v_count));
+(void)v_first;
+ty_NodeId v_input = SL_VEC_AT(ty_NodeId, v_self->f_stack, (v_first));
+(void)v_input;
+ty_NodeId v_site = SL_VEC_AT(ty_NodeId, v_self->f_stack, (add(v_first, ((size_t)1))));
+(void)v_site;
+SL_VEC_SET(ty_NodeId, &v_self->f_stack, (v_first), (v_site));
+(t_75 = add(v_first, ((size_t)1)), SL_VEC_SET(ty_NodeId, &v_self->f_stack, (t_75), (v_input)));
 }
 }
 static void sl_append_node(Compiler * v_self, ty_NodeKind v_kind, size_t v_start, size_t v_end, size_t v_count) {

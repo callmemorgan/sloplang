@@ -77,6 +77,11 @@ def declarations(compiler, data):
         base = len(stack) - int(count)
         if event not in ("L", "N") or not 0 <= base <= len(stack) or not 0 <= int(lo) <= int(hi) <= len(data):
             raise ValueError("malformed syntax tree")
+        if kind == "pipe":
+            if int(count) < 2:
+                raise ValueError("missing pipe arguments")
+            stack[base], stack[base + 1] = stack[base + 1], stack[base]
+            kind = "call"
         if kind == "public":
             # Keep fn/type offsets for tree consumers and preserve the full
             # declaration for context and edit boundaries.

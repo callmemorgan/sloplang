@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **M9. [Run a report in one pass](examples/README.md#filter-and-sum-a-report).** Use `rows |> try_fold(duration,0,add)` to sum the selected durations. [`std.iter`](std/iter.slop) can collect them in order or return the collection and total together. Both checked reductions stop at the first error.
 - **M8. [Validate a status at the module boundary](tools/focus.md#prove-a-status-filter).** A record with a private constructor exposes read-only fields. `std.http.parse_status` returns a validated `Status` or the original invalid code. Focus can check record invariants and both arms of a `Result` in the [proof subset](design/verification.md#what-focus-proves-today).
 - **M7. [Check callback effects at each call](tools/focus.md#inspect-callback-effects).** A pure sum can now use the same helper as a stateful collector. Focus shows which callbacks the helper might invoke and which effects each one needs.
 - **[Run commands in parallel](apps/README.md#parallel-and-xargs).** `./slop parallel` and `./slop xargs` share one native runner. Preview the arguments with `--dry-run`, keep results in input order with `-k` or use `--json` to collect each job's output and status.

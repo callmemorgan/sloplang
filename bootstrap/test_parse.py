@@ -68,7 +68,9 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(shape(self.body("a < b <= c")), ("compare", a, "<", b, "<=", c))
         self.assertEqual(shape(self.body("!a || b && c?")),
                          ("either", ("negate", a), ("both", b, ("try", c))))
-        self.assertEqual(shape(self.body("a |> b\n |> c")), ("binary", ("binary", a, "|>", b), "|>", c))
+        self.assertEqual(shape(self.body("a |> b\n |> c")), ("pipe", ("pipe", a, "b"), "c"))
+        self.assertEqual(shape(self.body("a+b |> f[T](c)?")),
+                         ("try", ("pipe", ("add", a, b), ("type_apply", "f", "T"), c)))
 
     def test_layout_and_spans(self):
         self.assertEqual(shape(self.body("(a\n - b)")), shape(self.body("a-b")))

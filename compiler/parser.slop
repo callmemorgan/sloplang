@@ -354,17 +354,45 @@ fn infix(mut self:Parser,limit:usize)->Unit = {
  }
  let mut level=power()
  while level>limit decreases remaining() {
-  let compare=level==5
-  let tag=if compare then "compare" else if at("+") then "add" else if at("-") then "sub"
-       else if at("&&") then "both" else if at("||") then "either" else "binary"
-  if compare then leaf("CMP")
-  else if tag=="binary" then leaf("OP")
-  else advance()
-  infix(if level==1 then 0 else level)
-  level=power()
-  // Keep the middle operands of comparison chains in a single node.
-  if !compare || level!=5 then finish(m,tag) else ()
+  if level==2 then {
+   pipe_step(m)
+   level=power()
+   if level>2 then fail("parentheses around a pipeline before another operator") else ()
+  } else {
+   let compare=level==5
+   let tag=if compare then "compare" else if at("+") then "add" else if at("-") then "sub"
+        else if at("&&") then "both" else if at("||") then "either" else "binary"
+   if compare then leaf("CMP")
+   else if tag=="binary" then leaf("OP")
+   else advance()
+   infix(if level==1 then 0 else level)
+   level=power()
+   // Keep the middle operands of comparison chains in a single node.
+   if !compare || level!=5 then finish(m,tag) else ()
+  }
  }
+}
+
+// The input is already on the stack. Keep the callee and its arguments
+// separate so the checker can build one ordinary call with that input.
+fn pipe_step(mut self:Parser,m:Mark)->Unit = {
+ advance()
+ let site=mark()
+ identifier()
+ if !line_break() && at("[") then {
+  delimited("type","]")
+  finish(site,"type_apply")
+ } else ()
+ if !line_break() && at("(") then {
+  advance()
+  if !at(")") then list("argument",",") else ()
+  expect(")")
+ } else ()
+ finish(m,"pipe")
+ if !line_break() && at("?") then {
+  advance()
+  finish(m,"try")
+ } else ()
 }
 
 // Parentheses and brackets allow newlines before an operator.

@@ -1,0 +1,53 @@
+# Measuring the report
+
+The [report](../../examples/report.slop) reads decoded rows with an unsigned status and a duration in milliseconds. It accepts 500 through 599. You can ask for the sum, an owned vector of durations, or both. The sum stops at the first overflow and returns the original zero-based row index.
+
+## Reproduce the comparison
+
+On 64-bit Linux with GCC, G++, Rust, GNU binutils and [the development environment](../../GUIDE.md#development-setup), run these from the repository root.
+
+```sh
+make check
+.venv/bin/python -m benchmarks.pipeline --trials 9
+CC=clang CXX=clang++ .venv/bin/python -m benchmarks.pipeline --trials 9
+.venv/bin/python -m benchmarks.pipeline --repeat-input --trials 3
+```
+
+The [driver](driver.c) reuses one 1 MiB batch of 65,536 records. It generates fresh data before each timed call. About one in seven rows matches. The [Slop functions](reduce.slop), [C++ loop](reduce.cpp) and [Rust loop](reduce.rs) all receive the same rows and starting total. Each must return the expected running total after every batch. For the overflow test the starting total is one above the largest safe value, so the last selected record must be the first failure. The driver checks that row too.
+
+Each process warms up once. Timing covers the calls that consume the batches. It excludes data generation, startup and printing. The [runner](../pipeline.py) rotates the order of implementations across trials. `--repeat-input` repeats the same status sequence as a control. That can change the timings substantially, even on the same machine.
+
+## Local results
+
+These are medians in milliseconds from nine trials on a Ryzen 9 9900X3D, pinned to logical CPU 4. The first build used GCC and G++ 16.2.1. The second used Clang and Clang++ 23.1.7. Both used `-O3` for C and C++ and Rust 1.97.1 with `-O` for the Rust function.
+
+| Build | Rows supplied | Outcome | Slop pipeline | Slop loop | C++ | Rust |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| GCC | 1,048,576 | Sum | 1.079 | 1.081 | 1.154 | 1.262 |
+| GCC | 16,777,216 | Sum | 16.620 | 17.115 | 18.542 | 19.512 |
+| GCC | 16,777,216 | Overflow | 16.551 | 17.169 | 18.538 | 19.542 |
+| Clang | 1,048,576 | Sum | 1.082 | 1.094 | 1.082 | 1.089 |
+| Clang | 16,777,216 | Sum | 16.755 | 17.284 | 17.119 | 17.031 |
+| Clang | 16,777,216 | Overflow | 16.663 | 17.306 | 17.115 | 17.072 |
+
+For the larger input all four returned 1,192,505,072 on success and row 16,777,212 on failure. Peak RSS across these sum runs ranged from about 3,000 to 3,200 KiB, including the input batch and driver. With GCC, the pipeline executable's `.text` section was 2,556 bytes, against 2,124 for the Slop loop, 2,017 for C++ and 2,031 for Rust. These sizes include the driver. The pipeline includes the [indirect call guard](../../bootstrap/README.md#runtime-checks). The workload fits a particular memory and branch pattern, so these rankings may differ on other data or hardware.
+
+## Allocation checks
+
+During timed sums the linker wrappers observed zero calls to `malloc`, `calloc`, `realloc` and `free` from the executables. This excludes calls within shared libraries. The inputs were already allocated. A separate check compares every output value with its input in order, including when the consumer requests the sum too.
+
+For the first 65,536 rows, 9,208 matched. The collection and combined report each allocated one vector, resized it ten times and freed it once. Its largest storage request was 131,072 bytes. Across resizes, 130,944 live bytes were subject to relocation. The allocator may grow a block in place, so that figure cannot tell us how many bytes were physically copied. Forcing the last selected duration to `usize_max()` released the prefix of 9,207 values on the error path. [Tests](../../bootstrap/test_iter.py) also check the order of callbacks and stop both callbacks at the first failure.
+
+## Three token measurements
+
+```sh
+.venv/bin/python -m benchmarks.tokens --against 2d025da
+.venv/bin/python -m benchmarks.pipeline --tokens
+.venv/bin/python -m benchmarks.edits --files examples/report.slop --root . --check
+```
+
+These measurements use `o200k_base` at M9.
+
+- **Whole source.** The compiler grew from 100,886 tokens after M6 to 104,111 at M9. The handwritten C support stayed at 65,247. The [counting rules](../README.md#compilers-and-runtime) exclude generated C.
+- **Syntax only.** Changing just the three pipes in the report to direct calls kept the source at 331 tokens and produced identical C. Both spellings also used 334 tokens on `cl100k_base`.
+- **Editing.** Six cold requests, each returning one unchanged body, used 2,161 tokens with whole-file context or 1,166 with Focus. This adds the source view and returned body for each request. It excludes commands, metadata, prompts and retries. The [model evaluation](../../design/lab.md#tests-that-could-change-the-design) still needs actual repairs and reading checks.

@@ -37,11 +37,24 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 | [generics](generics.slop) | Read a setting or use a default | `port=8080\n` with arguments `port 80` | `8080` |
 | [inventory](inventory.slop) | Combine duplicate keys in an ordered map | `washers 4\nbolts 2\nbolts 3\n` | `bolts 5`, `washers 4` |
 | [verify_pair](verify_pair.slop) | Check two workspaces in parallel and save both results | [Two copies of overlap](#check-two-workspaces) | `passed`, `passed` |
+| [report](report.slop) | Collect matching durations and add them in one pass | None | `3`, `5`, `8` |
 | [status](status.slop) | Validate raw codes, then keep server errors | None | `500`, `599` |
 | [accumulate](accumulate.slop) | Collect two durations in order and add them | None | `3`, `5`, `8` |
 | [dispatch](dispatch.slop) | Pass owned buffers to a pair of child processes | None | `sender kept three`, `one`, `two`, `three` |
 
 [`./slop test`](../tools/testing.md) checks the programs listed in [tests.tsv](tests.tsv) using that file's inputs. The [nested vector tests](../bootstrap/test_nested_vectors.py) cover `transpose` and the [launcher tests](../tools/test_cli.py) cover `verify_pair`.
+
+## Filter and sum a report
+
+```sh
+./slop run examples/report.slop
+./slop focus sum --file examples/report.slop --at 8
+./slop focus duration --file examples/report.slop --callers
+```
+
+[The program](report.slop) sees statuses 499, 500, 599 and 600. Only the middle two match. It prints their durations, 3 and 5, followed by 8. The `sum` function can skip the list entirely. Focus shows that the pipe supplies the first argument and that this call needs no service effects.
+
+The same `duration` selector works with [all three consumers](../design/card.md#filter-and-fold-a-vector). Either checked reduction can return `Overflow(row)` with the original row index. The [comparison with Rust and C++](../benchmarks/iteration/README.md) checks that they also stop at that row.
 
 ## Hand off three buffers
 

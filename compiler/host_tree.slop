@@ -5,10 +5,23 @@ fn store_node(mut self:Compiler,name:Bytes,start end count:usize)->Unit = {
  // Constructor visibility is a property of a record. Its fields, type
  // identity, layout and equality follow the usual record rules.
  let restricted=name=="private_record"
- let kind=if restricted then KRecord else parse_kind(name)
+ let piped=name=="pipe"
+ let kind=if restricted then KRecord else if piped then KCall else parse_kind(name)
+ if piped { pipe_arguments(count) }
  if kind==KInvalid then syntax_issue("syntax",start,end,"unknown syntax node kind")
  else append_node(kind,start,end,count)
  if restricted { self.nodes[self.nodes.len-1].restricted=true }
+}
+
+// x |> f(y) arrives as [x, f, y]. Move the name in front before the
+// usual call reduction. Preserve the original spans and evaluation order.
+fn pipe_arguments(mut self:Compiler,count:usize)->Unit = {
+ ensure(count>=2 && count<=self.stack.len,"invalid pipe arguments")
+ let first=self.stack.len-count
+ let input=self.stack[first]
+ let site=self.stack[first+1]
+ self.stack.set(first,site)
+ self.stack.set(first+1,input)
 }
 
 fn append_node(mut self:Compiler,kind:NodeKind,start end count:usize)->Unit = {

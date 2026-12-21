@@ -35,6 +35,8 @@ fn main()->Unit = print_num(square(7))
 
 Use `while p decreases n { ... }` with a measure that falls on each completed iteration. Both `for` and `while` support `break` and `continue`. Exit a function early with `return value` or `return ()`. Use braces around a conditional return, as in `if done { return 0 }`. A local name cannot shadow an active binding.
 
+Write `x |> f(y)` for `f(x,y)` or `x |> f` for `f(x)`. Each input runs once, before the other arguments. A chain can continue on a new line starting with `|>`. Use parentheses in `(x |> f)==0`. Use `x |> parse()?` to propagate a failed result.
+
 ### Tagged unions and records
 
 Each variant holds one copyable value, such as a record or another finite union, or no payload. Construct an empty case with `Pending` or `Pending()`.
@@ -122,6 +124,16 @@ Shared resource handles, views, callbacks and `Unit` cannot be elements. Out-of-
 For copyable element types, import the [vector helpers](../std/vec.slop) with `use std.vec.{get,first,last,extend,copy}` and `use std.option.{Option,unwrap_or}`. The read-only queries `get(xs,i)`, `first(xs)` and `last(xs)` return `Option[T]` and produce `None` for missing items. Provide a default with `unwrap_or(get(xs,i),fallback)`.
 
 `let mut saved = copy(xs)` allocates a separate array. `extend(mut saved,xs)` appends every item in order. The two owners must be distinct. Both operations require `alloc` and `state`. They copy values, so a `Bytes` value still points to the same immutable bytes. All five helpers are ordinary Slop functions.
+
+### Filter and fold a vector
+
+[The report](../examples/report.slop) uses `std.iter` with a named selector that returns `None` to skip an item or `Some(value)` to keep it. Each consumer borrows the input vector for one pass.
+
+- `rows |> collect(duration)` returns the selected durations in a fresh vector.
+- `rows |> try_fold(duration,0,add)` returns a checked sum. The step receives the total, the selected value and its zero-based index in the original vector.
+- `rows |> try_collect(duration,0,add)` returns a `Collected` record with `values` and `total` on success.
+
+The two reductions return the first `Err` without visiting later rows. The selector and step can use `io`, `alloc` and `state`. [Your choice of callbacks](#effects-and-storage) determines which of these effects a call needs. Building an output vector also requires `alloc` and `state`.
 
 ### Bounded queues
 

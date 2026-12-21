@@ -150,7 +150,9 @@ Trees can own children through `Box[T]`. Graphs can use an arena owner plus chec
 
 ## Functional programming under an explicit cost model
 
-Native code can pass a named function to [`std.option.map`](../std/option.slop). The following sketch explores a callback that can consume its captures.
+Native code can pass a named function to [`std.option.map`](../std/option.slop) or use [`std.iter`](../std/iter.slop) to select and reduce a vector in one pass. The compiler turns `x |> f(y)` into the ordinary call `f(x,y)` before type checking. The left side is the first written argument. Implicit `self`, effects, moves, loans and short-circuiting follow the same rules as for a direct call. A bare name, a call with arguments, or an explicitly specialized name such as `keep[usize]` can follow the pipe. A trailing `?` applies to the result of that step. Wrap the pipeline in parentheses before applying arithmetic or a comparison.
+
+The [working report](../examples/report.slop) uses named callbacks. The following sketch explores a callback that can consume its captures.
 
 ```slop
 type Option[T] = None | Some(T)

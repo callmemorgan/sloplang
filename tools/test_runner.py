@@ -39,7 +39,8 @@ class RunnerTests(unittest.TestCase):
 
     def test_default_names_and_filter(self):
         lines = subprocess.check_output([SLOP, "test", "--list"], cwd=ROOT).splitlines()
-        self.assertEqual(len(set(lines)), 15)
+        self.assertEqual(len(set(lines)), 16)
+        self.assertIn(b"report", lines)
         self.assertIn(b"status", lines)
         self.assertIn(b"accumulate", lines)
         self.assertIn(b"inventory", lines)

@@ -1,0 +1,38 @@
+use std.http.{parse_status,is_server_error}
+use std.option.{Option}
+use std.iter.{Collected,collect,try_fold,try_collect}
+
+pub type Request = {status:u32,ms:usize}
+pub type Overflow = {row:usize}
+
+fn duration(r:Request)->Option[usize] !{} = match parse_status(r.status) {
+  Ok(s) => if is_server_error(s) then Some(r.ms) else None,
+  Err(raw) => None
+}
+
+fn add(total ms row:usize)->Result[usize,Overflow] !{} =
+  if ms>usize_max()-total then Err(Overflow(row)) else Ok(total+ms)
+
+pub fn sum(in rows:Vec[Request])->Result[usize,Overflow] !{} =
+  rows |> try_fold(duration,0,add)
+
+pub fn durations(in rows:Vec[Request])->Vec[usize] !{alloc,state} =
+  rows |> collect(duration)
+
+pub fn report(in rows:Vec[Request])->Result[Collected[usize,usize],Overflow] !{alloc,state} =
+  rows |> try_collect(duration,0,add)
+
+fn main()->Unit = {
+  let mut rows=Vec[Request]()
+  rows.push(Request(499,2))
+  rows.push(Request(500,3))
+  rows.push(Request(599,5))
+  rows.push(Request(600,7))
+  match report(rows) {
+    Ok(r) => {
+      for i in 0..r.values.len { print_num(r.values[i]) }
+      print_num(r.total)
+    },
+    Err(e) => print_num(e.row)
+  }
+}

@@ -51,6 +51,16 @@ class InvariantTests(unittest.TestCase):
         self.assertEqual(error["code"], "argument_type")
         self.assertEqual(self.entry.read_text(), REPORT)
 
+    def test_piped_validator_checks_the_same_contract(self):
+        self.entry.write_text(REPORT)
+        (self.root / "status.slop").write_text(STATUS)
+        body = "match code |> parse_status { Ok(s)=>s |> is_server_error, Err(raw)=>false }"
+        result = self.query("selected", "--body", body)
+        self.assertEqual((result["obligations"], result["calls"]), (6, 3))
+        error = self.query("selected", "--body", body.replace("false", "raw==600"), expect=1)
+        self.assertEqual((error["code"], error["inputs"]), ("postcondition", {"code": 600}))
+        self.assertEqual(error["replay"]["status"], "reproduced")
+
     def test_existing_report_and_both_consumers_keep_their_contracts(self):
         args = ("--import", "status.{parse_status,is_server_error}", "--body",
                 "match parse_status(status) { Ok(s) => is_server_error(s), Err(raw) => false }")

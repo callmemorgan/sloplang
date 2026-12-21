@@ -1,0 +1,45 @@
+use std.option.{Option}
+
+// A selector can skip a row or produce one value. A step gets the original
+// zero-based position even when earlier rows were skipped.
+pub type Select[T,U] = fn(T)->Option[U] !{io,alloc,state}
+pub type Fold[A,U,E] = fn(A,U,usize)->Result[A,E] !{io,alloc,state}
+pub type Collected[U,A] = {values:Vec[U],total:A}
+
+pub fn try_fold[T,U,A,E](in xs:Vec[T],pick:Select[T,U],seed:A,step:Fold[A,U,E])->Result[A,E] = {
+  let mut total=seed
+  for i in 0..xs.len {
+    match pick(xs[i]) {
+      Some(value) => { total=step(total,value,i)? },
+      None => ()
+    }
+  }
+  Ok(total)
+}
+
+pub fn collect[T,U](in xs:Vec[T],pick:Select[T,U])->Vec[U] = {
+  let mut values=Vec[U]()
+  for i in 0..xs.len {
+    match pick(xs[i]) {
+      Some(value) => values.push(value),
+      None => ()
+    }
+  }
+  move(values)
+}
+
+// Append only after the step succeeds. On an error, ? releases the prefix.
+pub fn try_collect[T,U,A,E](in xs:Vec[T],pick:Select[T,U],seed:A,step:Fold[A,U,E])->Result[Collected[U,A],E] = {
+  let mut values=Vec[U]()
+  let mut total=seed
+  for i in 0..xs.len {
+    match pick(xs[i]) {
+      Some(value) => {
+        total=step(total,value,i)?
+        values.push(value)
+      },
+      None => ()
+    }
+  }
+  Ok(Collected(move(values),total))
+}

@@ -46,6 +46,8 @@ The first command runs through C generation. For each concrete function instance
 
 This diagnostic query collects missing arms for the selected type, exits with status 1 if any are missing and never emits C. Other errors may stop the search early. A clean result leaves runtime behavior for tests to cover.
 
+For a pipe, the call includes the input on the left. Try `./slop focus sum --file examples/report.slop --at 8 --json`. The call has `piped` set to true, and its span covers `rows |> try_fold(duration,0,add)`. At byte 0, Focus returns the type of `rows`.
+
 ## Inspect callback effects
 
 ```sh

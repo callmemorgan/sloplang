@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**Slop is pursuing [all seven goals](futures.md).** [M7](#m7-check-callback-effects-at-each-call) lets a pure sum and a stateful collector use the same helper. [M8](#m8-validate-a-status-at-the-module-boundary) protects the status they check. M9 will put both pieces to work in a one-pass report.
+**Slop is pursuing [all seven goals](futures.md).** [M9](#m9-run-a-report-in-one-pass) brings callback effects and validated statuses together in a one-pass report. M10 will check how it borrows input and releases temporary storage.
 
 [Milestones](#milestones-after-m6) · [Seven goals](#how-we-judge-progress) · [Delivered work](#delivered-work) · [Language card](card.md#native-compiler)
 
@@ -25,8 +25,8 @@ We use [one shared report](futures.md#one-change-seven-designs) to test these mi
 | --- | --- | --- |
 | M7 · Precise callback effects | [Delivered](#m7-check-callback-effects-at-each-call) | A pure callback can pass through a reusable helper without requiring allocation or mutation. A collector still declares its effects. A printing callback fails in a pure context. Focus explains why. |
 | M8 · Verified module boundaries | [Delivered](#m8-validate-a-status-at-the-module-boundary) | A module controls construction of a validated status. Prove that callers validate it and that the public filter excludes 600. Reject an attempt to forge the value. |
-| M9 · One-pass pipelines | Next | Reuse one filter for collection and summation. Preserve order and the first error. Show the sum takes one pass without an intermediate list. Measure actual allocations separately from effect permissions. |
-| M10 · Ownership and cleanup proofs | Planned | Prove that the report's borrowed view stays inside its loop and each temporary buffer is released once, including on early exits. Identify the assumptions about the runtime. |
+| M9 · One-pass pipelines | [Delivered](#m9-run-a-report-in-one-pass) | Reuse one filter for collection and summation. Preserve order and the first error. Show the sum takes one pass without an intermediate list. Measure actual allocations separately from effect permissions. |
+| M10 · Ownership and cleanup proofs | Next | Prove that the report's borrowed view stays inside its loop and each temporary buffer is released once, including on early exits. Identify the assumptions about the runtime. |
 | M11 · Shared snapshots | Experiment | Compare opt-in snapshots, copying and replay for a single correction and a full refilter. Measure retained memory before and after releasing old versions. |
 | M12 · Supervised workers | Experiment | Transfer owned batches to long-lived workers. Interrupt a worker after publication and before its reply. Keep the sibling's result, flag the uncertain outcome and prevent double counting. |
 
@@ -63,6 +63,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M6 | [Pass owned buffers through a bounded queue](#m6-send-owned-data-through-a-bounded-queue) |
 | M7 | [Check callback effects at each call](#m7-check-callback-effects-at-each-call) |
 | M8 | [Validate a status at the module boundary](#m8-validate-a-status-at-the-module-boundary) |
+| M9 | [Run a report in one pass](#m9-run-a-report-in-one-pass) |
+
+### M9. Run a report in one pass
+
+[The report](../examples/report.slop) uses one selector to collect durations, compute their checked sum, or do both in one pass. The sum needs no intermediate vector. The combined report releases the partial collection when it hits an overflow. [Tests](../bootstrap/test_iter.py) compare 71 batches with an independent calculation and check the order of calls on error.
+
+The [benchmark](../benchmarks/iteration/README.md) compares Slop, C++ and Rust over the same batches. It measures runtime, allocation calls, memory use and code size separately. The [token counts](../benchmarks/iteration/README.md#three-token-measurements) cover source size, the spelling of the three pipes and the cost of reading and returning the existing function bodies.
 
 ### M8. Validate a status at the module boundary
 
@@ -78,7 +85,7 @@ Run `./slop run examples/accumulate.slop` to collect two durations and add them.
 
 [Native tests](../bootstrap/test_callback_effects.py) check recursive forwarding, unused arguments, effect diagnostics and the restrictions on parallel visitors. They also compare the compiler with a separate evaluator on 324 combinations of recursive calls and callback arguments. We check changes across imports in both [edit sessions](../bootstrap/test_file_recheck.py) and [fresh processes](../bootstrap/test_disk_cache.py).
 
-These checks cover permissions. M9 will measure allocations and test the complete report, including overflow.
+These checks cover permissions. [M9](#m9-run-a-report-in-one-pass) measures allocations and tests the complete report, including overflow.
 
 The [compiler benchmark](../benchmarks/callbacks.py) tests a chain of 2,000 helpers forwarding a callback. On one Linux x86-64 machine over 11 trials, the median time to build the same effect index dropped from 202 ms before M7 to 15 ms with M7. The difference was much smaller for `sgrep`, `sjq` and `sdiff`, where both compilers emitted identical C. Run `python3 -m benchmarks.callbacks` after `make check`. Add `--before PATH` to compare with a compatible older compiler.
 

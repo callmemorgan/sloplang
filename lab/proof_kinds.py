@@ -145,19 +145,36 @@ def check_kinds(program, functions, records):
         raise ValueError("review NodeKind equality")
 
     kind, start, end, count = map(var, ("kind", "start", "end", "count"))
-    # A private_record event has the same child layout as a record. Only
-    # that spelling may bypass the decoder, and it marks the new node.
+    # A private record keeps its fields. A pipe swaps the input and name
+    # in the parser's pending stack before constructing one ordinary call.
     table = ("field", "self", "nodes")
     last = ("slot_index", table, ("sub", ("project", table, "len"), ("number", "1")))
     restricted = var("restricted")
+    piped = var("piped")
     if functions["store_node"][-1] != (
             "block", ("bind", "restricted", ("compare", var("name"), "==", string("private_record"))),
-            ("bind", "kind", ("branch", restricted, var("KRecord"), ("call", "parse_kind", var("name")))),
+            ("bind", "piped", ("compare", var("name"), "==", string("pipe"))),
+            ("bind", "kind", ("branch", restricted, var("KRecord"),
+                              ("branch", piped, var("KCall"), ("call", "parse_kind", var("name"))))),
+            ("branch", piped, ("block", ("call", "pipe_arguments", count))),
             ("branch", kind_is(kind, "invalid"),
              ("call", "syntax_issue", string("syntax"), start, end, string("unknown syntax node kind")),
              ("call", "append_node", kind, start, end, count)),
             ("branch", restricted, ("block", ("store", ("project", last, "restricted"), ("yes",))))):
         raise ValueError("review syntax event decoding")
+    stack = ("field", "self", "stack")
+    length = ("project", stack, "len")
+    first = var("first")
+    second = ("add", first, ("number", "1"))
+    valid = ("both", ("compare", count, ">=", ("number", "2")), ("compare", count, "<=", length))
+    if functions["pipe_arguments"][-1] != (
+            "block", ("call", "ensure", valid, string("invalid pipe arguments")),
+            ("bind", "first", ("sub", length, count)),
+            ("bind", "input", ("slot_index", stack, first)),
+            ("bind", "site", ("slot_index", stack, second)),
+            ("method", stack, "set", first, var("site")),
+            ("method", stack, "set", second, var("input"))):
+        raise ValueError("review pipe argument order")
     match functions["append_node"][-1]:
         case ("block", _, ("branch", test, _, _)) if test == kind_is(kind, "public"):
             pass

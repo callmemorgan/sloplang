@@ -41,6 +41,8 @@ fn focus_providers(in self:Compiler,dst:Buffer,call:usize)->Unit = {
 fn focus_expression(in self:Compiler,dst:Buffer,body:Span,id:NodeId)->Unit = {
  let n=id.raw
  let kind=node_kind(n)
+ // The first written argument precedes the name only in a pipe.
+ let piped=kind==KCall && arity(n)>1 && source_start(child(n,1))<source_start(child(n,0))
  let ty=focus_value_type(inferred_type(n))
  let start=source_start(n)-body.start.raw
  let end=source_end(n)-body.start.raw
@@ -56,6 +58,7 @@ fn focus_expression(in self:Compiler,dst:Buffer,body:Span,id:NodeId)->Unit = {
    let callee=child(n,0)
    let target=number_of(callee)
    json_detail(dst,"callee",display_name(text(callee)))
+   if piped { buf_append(dst,",\"piped\":true") }
    if self.nodes[n].receiver!=0 {
     buf_append(dst,if uses_receiver(n) then ",\"implicit_self\":true" else ",\"implicit_self\":false")
    }
@@ -72,6 +75,7 @@ fn focus_expression(in self:Compiler,dst:Buffer,body:Span,id:NodeId)->Unit = {
   driver_number(dst,", ",end)
   buf_append(dst,")")
   if kind==KCall && self.nodes[n].receiver==2 { buf_append(dst,"  implicit self") }
+  if piped { buf_append(dst,"  first argument from pipe") }
   if kind==KCall && self.effects.len!=0 { focus_providers(dst,n) }
   buf_append(dst,"\n")
  }

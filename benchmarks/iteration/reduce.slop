@@ -1,0 +1,15 @@
+// Appended to examples/report.slop. Carry the sum across bounded batches.
+fn piped(in rows:Vec[Request],seed:usize)->Result[usize,Overflow] !{} =
+  rows |> try_fold(duration,seed,add)
+
+fn direct(in rows:Vec[Request],seed:usize)->Result[usize,Overflow] !{} = {
+  let mut total=seed
+  for i in 0..rows.len {
+    let r=rows[i]
+    if r.status>=500 && r.status<600 {
+      if r.ms>usize_max()-total { return Err(Overflow(i)) }
+      total=total+r.ms
+    }
+  }
+  Ok(total)
+}

@@ -10,6 +10,10 @@ The [independent Python compiler](python/slopc.py) is frozen at `f9d9ee0` for th
 - For a historical measurement, use the revision named in that section. [Saved repair prompts](#native-focus) include exact source text, so even an unrelated change to the compiler can invalidate a replay.
 - We measure [whole files](#compilers-and-runtime), [syntax changes](#what-the-language-changes-saved) and [editing costs](#editing) separately. Prompt size tells us how much text a model sees. To check whether a fix works, use [behavioral tests](#repair-scoring-and-behavioral-checks).
 
+## One-pass report
+
+The [pipeline benchmark](iteration/README.md) compares the Slop report with handwritten loops in Slop, C++ and Rust. Its [token measurements](iteration/README.md#three-token-measurements) separate the compiler's size, the three pipe expressions and the cost of six editing requests.
+
 ## Native Focus
 
 These measurements come from [`08c2c91`](https://github.com/callmemorgan/sloplang/commit/08c2c911437ac7259ee0b9b93616a5ce0f799fbd), when Focus first ran inside Slop.

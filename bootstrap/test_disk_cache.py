@@ -284,6 +284,16 @@ pub fn value(n:usize)->usize = if same(Key(n),Key(0)) then 0 else first(n-1)
         api.write_bytes(direct)
         self.assertEqual(self.paired()["reused"], 0)
 
+    def test_pipes_and_direct_calls_keep_body_edits_distinct(self):
+        source = b"fn minus(a b:usize)->usize = a-b\nfn main()->usize = 9 |> minus(2)\n"
+        self.entry.write_bytes(source)
+        self.assertEqual(self.paired()["checked"], 2)
+        self.assertEqual(self.paired(source=source.replace(b"9 |>", b"true |>"), status=1)["argument"], 1)
+        plain = source.replace(b"9 |> minus(2)", b"minus(9,2)")
+        self.assertEqual(self.paired(source=plain)["reused"], 1)
+        self.assertEqual(self.paired()["reused"], 1)
+        self.assertEqual(self.paired()["cache"], "hit")
+
     def test_unchanged_callers_still_check_effects_and_recursion(self):
         src = b"""fn leaf()->Unit = ()
 fn relay()->Unit !{} = leaf()

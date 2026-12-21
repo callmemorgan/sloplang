@@ -241,6 +241,29 @@ fn main()->usize = choose(now(),nil,now)
         self.assertEqual(main["effects"], ["clock"])
         self.assertEqual(main["expression"]["callee_effects"], [])
 
+    def test_pipeline_call_context_spans_and_forwarding(self):
+        report = ROOT / "examples/report.slop"
+        query = "sum", "--file", report
+        program = Program.load(report, compiler=SLOPC)
+        self.assertEqual(self.invoke(*query).decode(), program.context("sum"))
+        self.assertEqual(self.invoke("duration", "--file", report, "--callers"),
+                         b"sum\ndurations\nreport\n")
+        facts = self.query(*query, "--at", "8")
+        call = facts["instances"][0]["expression"]
+        self.assertTrue(call["piped"])
+        self.assertEqual(call["callee_effects"], [])
+        self.assertEqual([arg["parameter"] for arg in call["callback_arguments"]], ["pick", "step"])
+        original = "rows |> try_fold(duration,0,add)"
+        self.assertEqual(call["span"], [0, len(original)])
+        self.assertIn(b"first argument from pipe", self.invoke(*query, "--at", "8"))
+        left = self.query(*query, "--at", "0")["instances"][0]["expression"]
+        self.assertEqual(left["span"], [0, 4])
+        direct = "try_fold(rows,duration,0,add)"
+        self.assertEqual(self.invoke(*query, "--body", original, "--emit-c"),
+                         self.invoke(*query, "--body", direct, "--emit-c"))
+        bad = self.query(*query, "--body", original.replace("0", "false"), status=1)
+        self.assertIn("body", bad)
+
     def test_per_specialization_and_unchecked_templates(self):
         self.entry.write_text("""fn keep[T](x:T)->T = x
 fn never[T](x:T)->T = x+true
