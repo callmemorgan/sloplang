@@ -401,8 +401,42 @@ static inline void *slop_pattern_failure(Bytes *error, const char *message) {
 
 typedef enum { SLOP_ERE, SLOP_PCRE_UTF, SLOP_PCRE_BYTES, SLOP_PATTERN_MODES } SlopPatternMode;
 
+// REG_STARTEND accepts a slice, but some sanitizer wrappers call strlen
+// before passing it to libc. Give these wrappers a terminated suffix with
+// one preceding byte of context for C-locale word boundaries. Define
+// SLOP_REGEXEC_COPY for other interceptors requiring the same workaround.
+#ifndef SLOP_REGEXEC_COPY
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__) || defined(__SANITIZE_HWADDRESS__)
+#define SLOP_REGEXEC_COPY
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(memory_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(hwaddress_sanitizer)
+#define SLOP_REGEXEC_COPY
+#endif
+#endif
+#endif
+
+#if defined(REG_STARTEND) && defined(SLOP_REGEXEC_COPY)
+// In a single-byte locale, a simple ERE can consume at most one byte per
+// source byte. Reserve one more for word assertions and the true end of
+// input. Decline the bound for repeats, backreferences and collating
+// elements. False positives here only select the full suffix copy.
+static inline size_t slop_ere_copy_span(Bytes source) {
+    if (MB_CUR_MAX != 1) return 0;
+    for (size_t i = 0; i < source.len; ++i) {
+        uint8_t c = source.data[i];
+        if (c == '*' || c == '+' || c == '{') return 0;
+        if (i && source.data[i-1] == '\\' && c >= '0' && c <= '9') return 0;
+        if (i && source.data[i-1] == '[' && (c == '.' || c == '=')) return 0;
+    }
+    return source.len + 1;
+}
+#endif
+
 typedef struct SlopPattern {
     regex_t regex;
+#if defined(REG_STARTEND) && defined(SLOP_REGEXEC_COPY)
+    size_t copy_span;
+#endif
     size_t groups;
 #ifdef SLOP_PCRE_NATIVE
     SlopPcreCode *pcre;
@@ -504,6 +538,9 @@ static inline Pattern slop_compile_pattern(Bytes source, bool fold, SlopPatternM
             return slop_pattern_failure(error, reason);
         }
         p->groups = p->regex.re_nsub;
+#if defined(REG_STARTEND) && defined(SLOP_REGEXEC_COPY)
+        p->copy_span = slop_ere_copy_span(source);
+#endif
     }
     // Only a successfully compiled pattern may allocate a permanent key.
     if (slop_patterns.len == slop_patterns.cap)
@@ -551,20 +588,6 @@ enum { SLOP_CAPTURE_SLOTS = 33 };
 // create a new beginning. Reporting an empty capture is different from a
 // missing one, including when it lies precisely at the end of the slice.
 //
-// REG_STARTEND accepts a slice, but some sanitizer wrappers call strlen
-// before passing it to libc. Give these wrappers a terminated suffix with
-// one preceding byte of context for C-locale word boundaries. Define
-// SLOP_REGEXEC_COPY for other interceptors requiring the same workaround.
-#ifndef SLOP_REGEXEC_COPY
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__) || defined(__SANITIZE_HWADDRESS__)
-#define SLOP_REGEXEC_COPY
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer) || __has_feature(memory_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(hwaddress_sanitizer)
-#define SLOP_REGEXEC_COPY
-#endif
-#endif
-#endif
-
 // Without REG_STARTEND the subject is a C string beginning at 'from'.
 // Reject NULs in that suffix. The engine cannot see prior word context.
 static inline bool slop_posix_exec(Pattern p, Bytes s, size_t from, bool terminated,
@@ -581,31 +604,46 @@ static inline bool slop_posix_exec(Pattern p, Bytes s, size_t from, bool termina
     require(memchr(s.data + from, 0, s.len - from) == NULL,
             "binary regex subjects require REG_STARTEND");
 #endif
-    const char *subject = (const char *)s.data + base;
-    char *copy = NULL;
-    if (copy_input) {
-        size_t n = s.len - base;
-        copy = malloc(add(n, 1));
-        require(copy != NULL, "out of memory");
-        if (n) memcpy(copy, subject, n);
-        copy[n] = 0;
-        subject = copy;
-    }
     regmatch_t local[SLOP_CAPTURE_SLOTS];
     regmatch_t *matches = count <= SLOP_CAPTURE_SLOTS ? local :
                           slop_zero_array(count, sizeof *matches);
-#ifdef REG_STARTEND
-    matches[0].rm_so = (regoff_t)(from - base);
-    matches[0].rm_eo = (regoff_t)(s.len - base);
-    flags |= REG_STARTEND;
+    size_t length = s.len - base, n = length;
+#if defined(REG_STARTEND) && defined(SLOP_REGEXEC_COPY)
+    if (copy_input && p->copy_span && n > 128) n = 128;
 #endif
-    int rc = regexec(&p->regex, subject, count, matches, flags);
-    free(copy);
+    int rc;
+    for (;;) {
+        const char *subject = (const char *)s.data + base;
+        char *copy = NULL;
+        if (copy_input) {
+            copy = malloc(add(n, 1));
+            require(copy != NULL, "out of memory");
+            if (n) memcpy(copy, subject, n);
+            copy[n] = 0;
+            subject = copy;
+        }
+#ifdef REG_STARTEND
+        matches[0].rm_so = (regoff_t)(from - base);
+        matches[0].rm_eo = (regoff_t)n;
+        flags |= REG_STARTEND;
+#endif
+        rc = regexec(&p->regex, subject, count, matches, flags | (n < length ? REG_NOTEOL : 0));
+        free(copy);
+#if defined(REG_STARTEND) && defined(SLOP_REGEXEC_COPY)
+        if (n == length || (rc && rc != REG_NOMATCH)) break;
+        // Every match starting at or before this one fits, so later
+        // bytes cannot change which match is leftmost and longest.
+        if (!rc && n >= p->copy_span && (size_t)matches[0].rm_so <= n - p->copy_span) break;
+        n = n > length / 2 ? length : 2 * n;
+#else
+        break;
+#endif
+    }
     if (rc == 0) {
         for (size_t i = 0; i < count; ++i) {
             if (matches[i].rm_so < 0) continue;
             size_t lo = (size_t)matches[i].rm_so, hi = (size_t)matches[i].rm_eo;
-            if (lo > hi || hi > s.len - base) {
+            if (lo > hi || hi > n) {
                 rc = REG_ESPACE;
                 break;
             }

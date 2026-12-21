@@ -100,6 +100,10 @@ On 32-bit Linux with GCC or Clang, the runtime asks for 64-bit file offsets and 
 
 For POSIX regular expressions, the [runtime](byte_search.h) uses `REG_STARTEND` where available to search a bounded slice. Without it, a NUL byte in the searched suffix raises a runtime error. A NUL before the starting offset is allowed. On that fallback path, a word boundary at the starting offset cannot see the character before it.
 
+Some sanitizer wrappers require a NUL-terminated string. With `REG_STARTEND` in a single-byte locale, Slop can copy a small window and grow it as needed for patterns with a known maximum match length. When a pattern has no safe bound, like `.*`, Slop copies the rest of the input, and finding every match that way can cause quadratic copying. Pass `-DSLOP_REGEXEC_COPY` for other wrappers that require a terminated string.
+
+PCRE2 versions can behave differently on malformed UTF-8. For Unicode patterns that might look past the match, including lookahead, conditionals, and `\K`, the runtime uses the interpreter. Because this check is conservative, even a quoted spelling can turn off JIT.
+
 [File folds](../compiler/parallel.slop) can share immutable context and call a named visitor. `scan_tree_if` uses pure predicates on file name and kind. `walk_files` can filter files before reading, cap file size and insert separators between nonempty groups. The explicit root path is never filtered.
 
 A file worker has its own temporary storage. It can write output, unpack data and build local `Vec[T]` and `ByteVec` values. Shared collection mutation, arbitrary I/O, environment access and nested workers stay unavailable. The caller flushes earlier output before starting workers. A fatal trap still ends the process and can discard unfinished worker output.

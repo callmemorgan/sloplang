@@ -212,7 +212,12 @@ int main(int argc, char **argv) {
             if (!sl_pcre_available()) printf(" nopcre");
             else find_all(kind == 'P' ? sl_pcre_compile(pattern, fold)
                                       : sl_pcre_bytes_compile(pattern, fold), s, from);
-        } else if (kind == 'F') printf(" %zu", sl_find_bytes(s, from, pattern));
+        }
+#ifdef SLOP_PCRE_NATIVE
+        else if (kind == 'J' && sl_pcre_available()) printf(" %d", sl_pcre_compile(pattern, fold)->jit);
+#endif
+        else if (kind == 'J') printf(" nopcre");
+        else if (kind == 'F') printf(" %zu", sl_find_bytes(s, from, pattern));
         else if (kind == 'f') printf(" %zu", sl_find_ascii_fold(s, from, pattern));
         else abort();
         printf("\n");
@@ -283,6 +288,14 @@ class SearchRuntimeTests(unittest.TestCase):
                 for prefix in (b"a", b" "):
                     subject = b"x" * (size - 2) + prefix + b"b"
                     out.append((pattern, subject, size - 1, False))
+        # A partial copy may end in a short alternative or a false word
+        # boundary. An earlier start may still beat a complete later match.
+        for edge in (128, 256, 512, 1024):
+            for start in (0, 3):
+                subject = b" " * (edge - 2) + b"aabb" + b" " * 1100
+                for pattern in (rb"(a|aabb)", rb"aabb|a", rb"aabb|ab", rb"aa\b",
+                                rb"aa$", rb"aa.*z|a", rb"(a)\1b", rb"a{2}b"):
+                    out.append((pattern, subject + b"z", start, False))
         return out
 
     def test_bounded_regex_matches_whole_subject_search(self):
@@ -327,11 +340,13 @@ class SearchRuntimeTests(unittest.TestCase):
     def test_regex_takes_a_bounded_slice_or_copies_only_the_required_suffix(self):
         size = 512 * 1024
         exe = self.build("plain", "-DSEARCH_GNU")
-        if b"direct" in subprocess.check_output([exe, "features"]):
-            values = subprocess.check_output([exe, "work", "ere-all", str(size)], timeout=20)
-            count, allocated, _, _ = map(int, values.split())
-            self.assertEqual(count, size // 1024)
-            self.assertLessEqual(allocated, size)
+        if b"bounded" in subprocess.check_output([exe, "features"]):
+            for binary in (exe, self.build("copy", "-DSEARCH_GNU", "-DSLOP_REGEXEC_COPY"),
+                           self.sanitized()):
+                values = subprocess.check_output([binary, "work", "ere-all", str(size)], timeout=20)
+                count, allocated, _, _ = map(int, values.split())
+                self.assertEqual(count, size // 1024)
+                self.assertLessEqual(allocated, size)
         for options in ((), ("-DSLOP_REGEXEC_COPY",), ("-DSEARCH_NO_STARTEND",)):
             binary = self.build("tail" + "".join(options), "-DSEARCH_GNU", *options)
             values = subprocess.check_output([binary, "work", "ere-tail", str(size)], timeout=20)
@@ -425,7 +440,20 @@ class SearchRuntimeTests(unittest.TestCase):
                 subject = b"x" * pad + bad + b"ab" * pad
                 for pattern in (rb"\B", rb"\b", b"(?<=a)", rb"(?<=\w\w)b", b"^"):
                     out.append((pattern, subject, pad + len(bad), False))
+        for pattern in (rb"(?=.*?\b)", rb"(?!.*?\B)", rb"a\K(?=.*?\b)", rb"(?(?=.+\b)a|b)"):
+            for start in (0, 1, 4):
+                out.append((pattern, b"abc\xffdz", start, False))
         return out
+
+    def test_utf_forward_probes_do_not_trust_a_short_jit_window(self):
+        # Some PCRE2 versions agree even on the malformed subject. Check
+        # the engine choice independently of which version is installed.
+        probes = [rb"(?=.*?\b)", rb"(?!.*?\B)", rb"a\Kb", rb"(?(?=.+\b)a|b)"]
+        data = b"".join(record("J", pattern, b"") for pattern in probes)
+        results = self.run_records(self.build("plain", "-DSEARCH_GNU"), data)
+        if results[0] == b"J nopcre":
+            self.skipTest("no PCRE2-8 library for this C target")
+        self.assertEqual(results, [b"J 0"] * len(probes))
 
     def test_pcre_jit_answers_match_the_interpreter(self):
         # JIT results stand only when the bytes they involve are valid UTF-8.

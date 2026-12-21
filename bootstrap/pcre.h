@@ -94,6 +94,20 @@ unavailable:
     return false;
 }
 
+// A forward assertion can inspect arbitrary bytes beyond the reported end.
+// PCRE2 exposes a lookbehind bound, but no corresponding lookahead bound.
+// Include conditionals, (*pla:...) and non-atomic assertions, and \K resets.
+// A quoted or escaped spelling can conservatively disable JIT too.
+static inline bool slop_pcre_probes_ahead(Bytes s) {
+    for (size_t i = 1; i < s.len; ++i) {
+        if (s.data[i-1] == '\\' && s.data[i] == 'K') return true;
+        if (s.data[i-1] != '(') continue;
+        if (s.data[i] == '*') return true;
+        if (s.data[i] == '?' && i + 1 < s.len && strchr("=!(*", s.data[i+1])) return true;
+    }
+    return false;
+}
+
 // Report whether the code was JIT-compiled, and its longest lookbehind in
 // characters, or UINT32_MAX when the library cannot say.
 static inline SlopPcreCode *slop_pcre_compile(Bytes source, bool fold, bool bytes, size_t *groups,
@@ -143,7 +157,7 @@ static inline SlopPcreCode *slop_pcre_compile(Bytes source, bool fold, bool byte
     // pattern or platform that cannot use JIT.
     static const uint8_t limit[] = "(*LIMIT_";
     size_t size = 0;
-    *jit = slop_pcre.jit_compile &&
+    *jit = slop_pcre.jit_compile && (bytes || !slop_pcre_probes_ahead(source)) &&
            sl_find_bytes(source, 0, (Bytes){limit, sizeof limit - 1}) == source.len &&
            slop_pcre.jit_compile(code, JIT_COMPLETE) == 0 &&
            slop_pcre.pattern_info(code, JIT_SIZE, &size) == 0 && size;
