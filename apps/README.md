@@ -61,7 +61,8 @@ printf 'item-12\n' | ./slop grep -o '[0-9]+'
 ```
 
 - If a relative result would start with `-`, `fd` keeps a leading `./` even with `--strip-cwd-prefix` enabled. This also applies to paths inside a directory like `-folder` and to `--tracked` results.
-- `--tracked` reads Git index versions 2–4, supports SHA-1 and SHA-256 layouts and works with linked worktrees.
+- `--tracked` reads Git index versions 2–4 with SHA-1 or SHA-256 layouts and works in linked worktrees. It follows symlinks to `.git` and the index, and the index must resolve to a regular file.
+- Smart case checks the main pattern and every `--and` pattern for uppercase ASCII literals. Regex escapes like `\S` and capture names don't count, and an inline flag like `(?i)` still applies to its own pattern.
 - `-g` and `-E` accept patterns like `*.{c,h}.{in,out}`. Both `fd` and `grep` reject overly large brace expansions before walking the directory.
 - `fd` can discard impossible basename globs before checking file size metadata. It uses PCRE2 when available for case-insensitive non-ASCII literal text, falling back to byte matching without PCRE2. Unicode behavior still differs on some patterns.
 - Enforces a 256 MiB limit each for the raw index and expanded names. It checks index length but does not authenticate the checksum.

@@ -350,7 +350,7 @@ fn run(o:Options,window:Window)->usize = {
     }
   }
   let syntax=map_get(flags,"syntax")
-  let fold=smart_case(text,map_get(flags,"case"))
+  let fold=smart_case(text,o.extra,syntax,map_get(flags,"case"))
   match prepare_all(text,o.extra,syntax,fold) {
     Ok(query) => walk(o,window,syntax,fold,query),
     Err(reason) => bad_pattern(reason,syntax)

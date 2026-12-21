@@ -448,6 +448,24 @@ class FinderTests(AppTests):
         self.check_lines(["alias/old.txt"], "--tracked", "old", "alias")
         self.check_lines([self.root / "src/old.txt"], "--tracked", "-a", "-C", "alias", "old")
 
+    def test_smart_case_uses_literals_across_all_patterns(self):
+        names = ["XFOO", "xfoo", "lowerUPPER", "lowerupper", "LOWERUPPER", "LOWERupper"]
+        for name in names:
+            self.put(name)
+        self.put(".git/index", git_index([(name, 0o100644, 0) for name in names]))
+        for mode in ((), ("--tracked",)):
+            for expr in (r"\S+foo", r"\Dfoo", r"(?P<Upper>[a-z])foo"):
+                self.check_lines(["tree/XFOO", "tree/xfoo"], *mode, expr, "tree")
+            self.check_lines(["tree/lowerUPPER"], *mode, "lower", "--and", "UPPER", "tree")
+            self.check_lines(["tree/lowerUPPER"], *mode, "UPPER", "--and", "lower", "tree")
+            self.check_lines(["tree/lowerUPPER", "tree/LOWERUPPER"], *mode, "(?i)lower", "--and", "UPPER", "tree")
+            self.check_lines(["tree/" + name for name in names[2:]], *mode, "-i", "lower", "--and", "UPPER", "tree")
+            self.check_lines(["tree/lowerUPPER"], *mode, "-F", "lower", "--and", "UPPER", "tree")
+        self.put(r"\Sfoo")
+        self.put(r"\sFOO")
+        self.check_lines([r"tree/\Sfoo"], r"\\Sfoo", "tree")
+        self.check_lines([r"tree/\Sfoo"], "-F", r"\Sfoo", "tree")
+
     def test_tracked_real_metadata_is_optional(self):
         self.put("bin/tool", b"ABC").chmod(0o755)
         self.put("empty")
@@ -471,6 +489,34 @@ class FinderTests(AppTests):
                     (meta / "index").write_bytes(data)
                     output = self.run_finder("--tracked", "-0", "", "tree")
                     self.assertEqual(output, b"".join(b"tree/" + row[0] + b"\0" for row in records))
+
+    def test_linked_git_metadata_still_requires_regular_files(self):
+        repo = self.cwd / "metadata"
+        repo.mkdir()
+        (self.root / ".git").symlink_to("../metadata")
+        (repo / "index").symlink_to("../saved-index")
+        saved = self.cwd / "saved-index"
+        saved.write_bytes(git_index([("found", 0o100644, 0)]))
+        self.check_lines(["tree/found"], "--tracked", "", "tree")
+        (self.root / ".git").unlink()
+        (self.cwd / "marker").write_bytes(b"gitdir: ../metadata\n")
+        (self.root / ".git").symlink_to("../marker")
+        self.check_lines(["tree/found"], "--tracked", "", "tree")
+        saved.unlink()
+        self.assertEqual(self.run_finder("--tracked", "", "tree", status=1, error=True), b"")
+        os.mkfifo(saved)
+        self.assertEqual(self.run_finder("--tracked", "", "tree", status=1, error=True), b"")
+
+    def test_corrupt_extension_reports_the_layout_that_got_further(self):
+        for version in (2, 3, 4):
+            for width in (20, 32):
+                with self.subTest(version=version, width=width):
+                    data = git_index([("hello.txt", 0o100644, 0)], version, width, b"TREE")
+                    self.put(".git/index", data)
+                    proc = subprocess.run([self.exe, "--tracked", "", "tree"], cwd=self.cwd,
+                                          capture_output=True, timeout=5)
+                    self.assertEqual((proc.returncode, proc.stdout), (1, b""))
+                    self.assertEqual(proc.stderr, b"sfd: tree: truncated Git extension\n")
 
     def test_tracked_rejects_unsafe_or_truncated_indexes_without_partial_output(self):
         self.assertEqual(self.run_finder("--tracked", "", "tree", status=1, error=True), b"")

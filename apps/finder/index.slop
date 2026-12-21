@@ -4,6 +4,7 @@ use std.tree.{EntryKind,decode_kind,kind_code,mode_kind,is_kind}
 
 pub type Index = {data:Bytes,rows:Words}
 type Repository = {index:Bytes,prefix:Bytes}
+type LayoutError = {reached:usize,message:Bytes}
 
 fn index_limit()->usize !{} = 256*1024*1024
 
@@ -19,6 +20,17 @@ pub fn indexed_path(index:Index,i:usize)->Bytes !{state} = {
 pub fn indexed_kind(index:Index,i:usize)->EntryKind !{state} = decode_kind(word_get(index.rows,3*i+2))
 
 fn child(dir name:Bytes)->Bytes = join_bytes(if dir=="/" then dir else join_bytes(dir,"/"),name)
+
+// The caller already checked the metadata entry itself. Follow a link
+// before testing the target kind and reading the bounded snapshot.
+fn metadata_path(path:Bytes,meta:Words)->Result[Bytes,Bytes] = {
+  if !is_kind(mode_kind(word_get(meta,0)),Symlink) { return Ok(path) }
+  let target=real_path(path)
+  if target=="" { return Err("cannot resolve Git metadata link") }
+  let code=stat_path(target,meta)
+  if code!=0 { return Err(error_text(code)) }
+  Ok(target)
+}
 
 // Read a complete regular file snapshot. read_prefix uses a nonblocking
 // open and a second file type check, even if the path changes after stat.
@@ -55,7 +67,8 @@ fn repository(path:Bytes)->Result[Repository,Bytes] = {
     let marker=child(root,".git")
     let code=stat_path(marker,info)
     if code==0 {
-      let repo=git_dir(marker,root,info)?
+      let resolved=metadata_path(marker,info)?
+      let repo=git_dir(resolved,root,info)?
       let first=if n==1 then 1 else n+1
       let prefix=if n==dir.len then "" else join_bytes(dir[first..dir.len],"/")
       return Ok(Repository(child(repo,"index"),prefix))
@@ -129,44 +142,48 @@ fn unpack_name(data:Bytes,at:usize,previous expanded:Buffer,rows:Words,
 
 // Both index formats put the object ID after 40 bytes of stat data. v2/v3
 // names can be returned as slices of the original file, with no per-name copy.
-fn decode(raw:Bytes,hash_width:usize,prefix:Bytes,hidden:Bool)->Result[Index,Bytes] = {
-  if raw.len<12+hash_width { return Err("truncated Git index") }
+fn decode(raw:Bytes,hash_width:usize,prefix:Bytes,hidden:Bool)->Result[Index,LayoutError] = {
+  let mut i=0
+  if raw.len<12+hash_width { return Err(LayoutError(i,"truncated Git index")) }
   let data=raw[0..raw.len-hash_width]
   let version=big32(data,4)
   let count=big32(data,8)
   let fixed=42+hash_width
-  if count>(data.len-12)/(fixed+2) { return Err("truncated Git index") }
+  if count>(data.len-12)/(fixed+2) { return Err(LayoutError(i,"truncated Git index")) }
   let rows=words(0)
   let previous=buffer()
   let expanded=buffer()
-  let mut i=12
+  i=12
   for entry in 0..count {
-    if fixed>data.len-i { return Err("truncated Git entry") }
+    if fixed>data.len-i { return Err(LayoutError(i,"truncated Git entry")) }
     let mode=big32(data,i+24)/4096
     // A Git link identifies a submodule directory, even if it is absent.
     let kind=if mode==8 then File else if mode==14 then Directory else if mode==10 then Symlink else EntryError
-    if is_kind(kind,EntryError) { return Err("unsupported Git entry mode") }
+    if is_kind(kind,EntryError) { return Err(LayoutError(i,"unsupported Git entry mode")) }
     let flags=big16(data,i+fixed-2)
     let extra=if flags/16384%2==1 then 2 else 0
     if (extra!=0 && version==2) || fixed+extra>data.len-i {
-      return Err("invalid Git entry flags")
+      return Err(LayoutError(i,"invalid Git entry flags"))
     }
     if extra!=0 {
       let bits=big16(data,i+fixed)
-      if bits>=32768 || bits%8192!=0 { return Err("unsupported Git entry flags") }
+      if bits>=32768 || bits%8192!=0 { return Err(LayoutError(i,"unsupported Git entry flags")) }
     }
     let at=i+fixed+extra
     let length=flags%4096
     if version==4 then {
-      i=unpack_name(data,at,previous,expanded,rows,prefix,kind,length,hidden)?
+      match unpack_name(data,at,previous,expanded,rows,prefix,kind,length,hidden) {
+        Ok(end) => { i=end },
+        Err(problem) => { return Err(LayoutError(i,problem)) }
+      }
     } else {
       let end=find_byte(data,at,0)
       let path=data[at..end]
-      if !valid_path(path,length) { return Err("invalid Git path") }
+      if !valid_path(path,length) { return Err(LayoutError(i,"invalid Git path")) }
       let next=end+8-(end-i)%8
-      if next>data.len { return Err("truncated Git entry") }
+      if next>data.len { return Err(LayoutError(i,"truncated Git entry")) }
       for pad in end..next {
-        if data[pad]!=0 { return Err("invalid Git entry padding") }
+        if data[pad]!=0 { return Err(LayoutError(i,"invalid Git entry padding")) }
       }
       save(rows,path,prefix,at,kind,hidden)
       i=next
@@ -175,10 +192,10 @@ fn decode(raw:Bytes,hash_width:usize,prefix:Bytes,hidden:Bool)->Result[Index,Byt
   // Uppercase extension signatures are optional. Split and sparse indexes
   // require extra data, so a partial list would give the wrong answer.
   while i<data.len decreases data.len-i {
-    if data.len-i<8 { return Err("truncated Git extension") }
-    if data[i]<65 || data[i]>90 { return Err("unsupported required Git extension") }
+    if data.len-i<8 { return Err(LayoutError(i,"truncated Git extension")) }
+    if data[i]<65 || data[i]>90 { return Err(LayoutError(i,"unsupported required Git extension")) }
     let size=big32(data,i+4)
-    if size>data.len-i-8 { return Err("truncated Git extension") }
+    if size>data.len-i-8 { return Err(LayoutError(i,"truncated Git extension")) }
     i=i+8+size
   }
   Ok(Index(if version==4 then buf_take_bytes(expanded) else data,rows))
@@ -190,19 +207,26 @@ pub fn read_index(path:Bytes,hidden:Bool)->Result[Index,Bytes] !{fs,alloc,state}
   let code=stat_path(repo.index,meta)
   if code==2 { return Ok(Index("",words(0))) }
   if code!=0 { return Err(error_text(code)) }
+  let resolved=metadata_path(repo.index,meta)?
   if !is_kind(mode_kind(word_get(meta,0)),File) { return Err("expected a regular Git index") }
-  let data=snapshot(repo.index,word_get(meta,1),index_limit())?
+  let data=snapshot(resolved,word_get(meta,1),index_limit())?
   if data.len<12 || !starts_with(data,0,"DIRC") { return Err("invalid Git index header") }
   let version=big32(data,4)
   if version<2 || version>4 { return Err("unsupported Git index version") }
   // The header has no object ID width. Require the complete layout to fit,
   // including the trailing hash. This does not authenticate the checksum.
+  // On failure, prefer the layout with the longest validated prefix.
   match decode(data,20,repo.prefix,hidden) {
     Ok(index) => Ok(index),
     Err(first) => {
       match decode(data,32,repo.prefix,hidden) {
         Ok(index) => Ok(index),
-        Err(second) => Err(first)
+        Err(second) => {
+          if first.reached==second.reached && first.message!=second.message {
+            return Err(join_bytes("20-byte IDs: ",join_bytes(first.message,join_bytes(", 32-byte IDs: ",second.message))))
+          }
+          Err(if second.reached>first.reached then second.message else first.message)
+        }
       }
     }
   }

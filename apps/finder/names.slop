@@ -8,8 +8,42 @@ use std.pcre.{perl_pattern}
 pub type Suffix = {text:Bytes,whole:Bool,range:Bytes}
 pub type Query = {text:Bytes,fold:Bool,fixed:Bool,suffix:Suffix,globs:WordMap,engine:Pattern}
 
-pub fn smart_case(text:Bytes,choice:usize)->Bool =
-  choice==1 || (choice==0 && find_any(text,0,"ABCDEFGHIJKLMNOPQRSTUVWXYZ")==text.len)
+// Only uppercase literals affect regex smart case. Escapes such as \S
+// and the name in (?P<Name>...) do not match literal uppercase letters.
+fn uppercase(text:Bytes,syntax:usize)->Bool = {
+  if syntax!=0 { return find_any(text,0,"ABCDEFGHIJKLMNOPQRSTUVWXYZ")!=text.len }
+  let mut i=0
+  let mut bracket=false
+  while i<text.len decreases text.len-i {
+    let c=text[i]
+    if c==92 && i+1<text.len {
+      i=i+2
+      continue
+    }
+    if !bracket && c==40 {
+      let end=group_end(text,i)
+      if end>i {
+        i=end
+        continue
+      }
+    }
+    if c>=65 && c<=90 { return true }
+    if c==91 || c==93 { bracket=c==91 }
+    i=i+1
+  }
+  false
+}
+
+// fd chooses the default from all conjuncts. Each expression can still
+// override that default with its own inline flags in prepare().
+pub fn smart_case(text:Bytes,extra:WordMap,syntax choice:usize)->Bool = {
+  if choice!=0 { return choice==1 }
+  if uppercase(text,syntax) { return false }
+  for i in 0..map_len(extra) {
+    if uppercase(map_key(extra,i),syntax) { return false }
+  }
+  true
+}
 
 fn other_case(c:u8)->u8 =
   if c>=65 && c<=90 then narrow(widen(c)+32)
