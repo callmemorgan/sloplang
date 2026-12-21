@@ -162,6 +162,35 @@ In a separate check on this machine, the staged and direct versions produced ide
 
 **Editing.** Four cold requests each returned one unchanged body in `stream.slop`. Whole-file context and replies used 991 tokens on `o200k_base` and 986 on `cl100k_base`. Focus and replies used 616 and 611 respectively. Prompts, metadata, commands and retries are excluded.
 
+## Keeping the error and its row
+
+```sh
+taskset -c 4 .venv/bin/python -m benchmarks.lambdas --row-errors --trials 20
+CC=clang taskset -c 4 .venv/bin/python -m benchmarks.lambdas --row-errors --trials 20
+.venv/bin/python -m benchmarks.lambdas --row-errors --tokens
+```
+
+The [four kernels](row_error.slop) all return `Result[usize,RowError[Overflow]]`. This keeps the payload and layout the same, including in the direct loop. The [driver](driver.c) checks the total on success and the position of the first error on overflow. The [runner](../lambdas.py) rotates the order and rejects any allocator call during the reduction.
+
+These medians cover 20 trials of 16,777,216 input rows on a Ryzen 9 9900X3D, pinned to logical CPU 4 at `-O3`. The total was 1,092,862,823. The overflow runs stopped at row 16,777,212. Both cases selected 1,786,570 rows. Code sizes include the driver.
+
+| Build and path | `at_row` | `map_error` | `match` | Direct loop |
+| --- | ---: | ---: | ---: | ---: |
+| GCC 16.2.1 sum, ms | 19.818 | 21.895 | 19.792 | 19.621 |
+| GCC overflow, ms | 19.732 | 21.763 | 19.694 | 19.396 |
+| GCC `.text` bytes | 2,812 | 3,036 | 2,828 | 2,188 |
+| Clang 23.1.7 sum, ms | 37.544 | 38.663 | 37.506 | 37.351 |
+| Clang overflow, ms | 37.496 | 38.643 | 37.542 | 37.410 |
+| Clang `.text` bytes | 2,644 | 2,853 | 2,644 | 2,360 |
+
+The fold still checks its stack budget. Only `map_error` takes another guarded entry on each selected row. Its callback runs only on failure. The [one-entry test](../../bootstrap/test_row_error.py) checks this distinction. The [library helper](../../std/stream.slop) evaluates both arguments in order and constructs the wrapper only on error. Timing differences also depend on the compiler and the input.
+
+**Whole source.** The Slop compiler and handwritten C stayed unchanged. The separate stream module grew from 321 to 405 tokens on `o200k_base` and from 322 to 408 on `cl100k_base`.
+
+**Language comparison.** The [runnable example](../../examples/row_error.slop) used 190 tokens with `at_row` and 201 with `map_error` on both encodings, including imports. An inline `match` used 201 on `o200k_base` and 202 on `cl100k_base`. All versions printed the same total and the same two row numbers.
+
+**Editing.** Three independent [body replacements](../edits.py) cost 702 tokens with file context and 589 with Focus on each encoding. This control excludes the prompt, protocol and retries. See the [complete repair comparison](../README.md#complete-proof-repairs) for those costs.
+
 ## Borrowing overlapping windows
 
 ```sh

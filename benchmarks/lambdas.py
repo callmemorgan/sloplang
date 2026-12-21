@@ -40,7 +40,19 @@ def stream_spellings():
     return {"staged": source, "direct": direct, "option": option}
 
 
-def spelling(stream=False):
+def row_spellings():
+    source = (ROOT / "examples/row_error.slop").read_text()
+    call = "at_row(sum +? x,i)"
+    if source.count(call) != 1 or source.count("RowError,at_row") != 1:
+        raise ValueError("review the row error example and controls")
+    mapped = source.replace("RowError,at_row}", "RowError}\nuse std.result.{map_error}")
+    matched = source.replace("RowError,at_row", "RowError")
+    return {"at_row": source,
+            "map_error": mapped.replace(call, "map_error(sum +? x,|e| RowError(i,e))"),
+            "match": matched.replace(call, "match sum +? x { Ok(n)=>Ok(n),Err(e)=>Err(RowError(i,e)) }")}
+
+
+def spelling(stream=False, row_errors=False):
     from benchmarks.encodings import counters
 
     result = {}
@@ -58,6 +70,9 @@ def spelling(stream=False):
                 raise AssertionError("incorrect result in the spelling control")
             return {k: encode(text) for k, encode in encoders.items()}
 
+        if row_errors:
+            expected = b"6\noverflow at row 3\noverflow at row 2\n"
+            return {k: checked(text, expected) for k, text in row_spellings().items()}
         if stream:
             return {k: checked(text, b"6\n3\n4\noverflow\n") for k, text in stream_spellings().items()}
         for uses in (1, 2, 4, 8):
@@ -75,11 +90,14 @@ def spelling(stream=False):
     return result
 
 
-def build(work, stream=False):
+def build(work, stream=False, row_errors=False):
     cc = shlex.split(os.environ.get("CC", "cc"))
     version = run([*cc, "--version"], stdout=subprocess.PIPE).stdout.decode().splitlines()[0]
     loop = (SOURCES / "threshold.slop").read_text()
-    if stream:
+    if row_errors:
+        head = (SOURCES / "row_error.slop").read_text()
+        loop = ""
+    elif stream:
         head = (SOURCES / "stream.slop").read_text()
         loop = loop.replace("Overflow", "At")
     else:
@@ -89,13 +107,16 @@ def build(work, stream=False):
         head = head.replace(",minimum:usize)", ",minimum seed:usize)").replace("    0,\n", "    seed,\n")
     generated = translate(head + loop)
     (work / "report.c").write_bytes(generated)
-    result = re.search(rb"SL_LOCAL (ty_0R\d+) sl_0_slow\(", generated)
+    entry = b"located" if row_errors else b"slow"
+    result = re.search(rb"SL_LOCAL (ty_0R\d+) sl_0_" + entry + rb"\(", generated)
     if not result:
         raise ValueError("missing threshold wrapper")
     run([*cc, "-std=c11", "-O2", "-x", "c", "-", "-o", work / "monitor"], input=MONITOR)
     sizes = {}
     kernels = {"inline": "slow"}
-    if stream:
+    if row_errors:
+        kernels = {"at_row": "located", "map_error": "mapped", "match": "matched"}
+    elif stream:
         kernels = {"stream": "slow", "matched": "matched", "guarded": "guarded"}
     kernels["loop"] = "direct"
     for label, kernel in kernels.items():
@@ -111,10 +132,10 @@ def build(work, stream=False):
     return version, sizes
 
 
-def measure(trials, stream=False):
+def measure(trials, stream=False, row_errors=False):
     with TemporaryDirectory() as name:
         work = Path(name)
-        compiler, sizes = build(work, stream)
+        compiler, sizes = build(work, stream, row_errors)
         cases = {}
         for mode in (0, 1):
             samples = {label: [] for label in sizes}
@@ -141,9 +162,13 @@ def measure(trials, stream=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tokens", action="store_true", help="count the runnable spelling controls")
-    parser.add_argument("--stream", action="store_true", help="use the scoped filter examples")
+    kind = parser.add_mutually_exclusive_group()
+    kind.add_argument("--stream", action="store_true", help="use the scoped filter examples")
+    kind.add_argument("--row-errors", action="store_true", help="preserve the original error and its row")
     parser.add_argument("--trials", type=int, default=10)
     options = parser.parse_args()
     if options.trials <= 0:
         parser.error("use a positive trial count")
-    print(json.dumps(spelling(options.stream) if options.tokens else measure(options.trials, options.stream), indent=2))
+    report = (spelling(options.stream, options.row_errors) if options.tokens
+              else measure(options.trials, options.stream, options.row_errors))
+    print(json.dumps(report, indent=2))

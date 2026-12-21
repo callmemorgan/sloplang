@@ -1,0 +1,40 @@
+use std.arithmetic.{Overflow}
+use std.stream.{try_fold_at,RowError,at_row}
+use std.http.{parse_status,is_server_error}
+use std.result.{map_error}
+
+type Request = {status:u32,ms:usize}
+
+fn server(code:u32)->Bool !{} = match parse_status(code) {
+  Ok(s) => is_server_error(s),
+  Err(raw) => false
+}
+
+fn located(in rows:Vec[Request],minimum seed:usize)->Result[usize,RowError[Overflow]] !{} =
+  rows |> filter(|r| r.ms>=minimum && server(r.status))
+       |> try_fold_at(seed,|total r i| at_row(total +? r.ms,i))
+
+fn mapped(in rows:Vec[Request],minimum seed:usize)->Result[usize,RowError[Overflow]] !{} =
+  rows |> filter(|r| r.ms>=minimum && server(r.status))
+       |> try_fold_at(seed,|total r i| map_error(total +? r.ms,|e| RowError(i,e)))
+
+fn matched(in rows:Vec[Request],minimum seed:usize)->Result[usize,RowError[Overflow]] !{} =
+  rows |> filter(|r| r.ms>=minimum && server(r.status))
+       |> try_fold_at(seed,|total r i| match total +? r.ms {
+            Ok(n) => Ok(n),
+            Err(e) => Err(RowError(i,e))
+          })
+
+fn direct(in rows:Vec[Request],minimum seed:usize)->Result[usize,RowError[Overflow]] !{} = {
+  let mut total=seed
+  for i in 0..rows.len {
+    let r=rows[i]
+    if r.ms>=minimum && server(r.status) {
+      if r.ms>usize_max()-total { return Err(RowError(i,Overflow)) }
+      total=total+r.ms
+    }
+  }
+  Ok(total)
+}
+
+fn main()->Unit = ()

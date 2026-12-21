@@ -154,6 +154,8 @@ For this report, passing the collector explicitly shows a model exactly which fu
 
 **M18 result.** The [first-element query](../examples/pipeline.slop) now says `T:Copy`. A caller can see that the helper copies an element. The compiler [rejects](../bootstrap/test_copy.py) even an opaque record containing a handle.
 
+**M21 result.** [`at_row`](../examples/row_error.slop) keeps the original error and its position. On the [same input](../benchmarks/iteration/README.md#keeping-the-error-and-its-row), the helper and a handwritten `match` took similar time. Both preserved the first failing row.
+
 ### 6. Persistent values
 
 In [Clojure’s terms](https://clojure.org/about/state), the report has a stable identity, while the old 190 ms result and the new 137 ms result are two distinct values. Ordinary copies are enough to keep both around. [Persistent collections](https://clojure.org/reference/data_structures) could share unchanged parts, and [transients](https://clojure.org/reference/transients) could build a new value under exclusive access. The key design choice is whether every collection supports this or callers opt in through a library.

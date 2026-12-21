@@ -13,6 +13,14 @@ pub fn try_fold[T:Copy,A,E](in xs:[T],keep:Predicate[T],seed:A,step:Step[A,T,E])
   Ok(total)
 }
 
+// Keep the original error and add its position only on the failure path.
+pub type RowError[E:Copy] = {row:usize,error:E}
+
+pub fn at_row[A:Copy,E:Copy](r:Result[A,E],i:usize)->Result[A,RowError[E]] !{} = match r {
+  Ok(value) => Ok(value),
+  Err(error) => Err(RowError(i,error))
+}
+
 pub fn try_fold_at[T:Copy,A,E](in xs:[T],keep:Predicate[T],seed:A,step:IndexedStep[A,T,E])->Result[A,E] = {
   let mut total=seed
   for i in 0..xs.len {

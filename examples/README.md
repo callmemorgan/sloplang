@@ -37,6 +37,7 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 | [generics](generics.slop) | Read a setting or use a default | `port=8080\n` with arguments `port 80` | `8080` |
 | [inventory](inventory.slop) | Combine duplicate keys in an ordered map | `washers 4\nbolts 2\nbolts 3\n` | `bolts 5`, `washers 4` |
 | [verify_pair](verify_pair.slop) | Check two workspaces in parallel and save both results | [Two copies of overlap](#check-two-workspaces) | `passed`, `passed` |
+| [row_error](row_error.slop) | Keep an error and its position in a filtered slice | None | `6`, `overflow at row 3`, `overflow at row 2` |
 | [pipeline](pipeline.slop) | Borrow a window without copying | None | `overflow`, `10`, `3`, `4`, `8`, `0` |
 | [stream](stream.slop) | Sum even values and collect a subset | None | `6`, `3`, `4`, `overflow` |
 | [sum_even](sum_even.slop) | Return the first row that overflows a sum | None | `6`, `overflow at row 3` |
@@ -74,6 +75,15 @@ The [language card](../design/card.md#typed-slices) explains how long the owner 
 ## Find the first overflow
 
 Run `./slop run examples/sum_even.slop`. The [example](sum_even.slop) adds 2 and 4, skipping 3. The next even value would take the total past the largest `u32`. The [fallible addition](../design/card.md#choose-an-overflow-policy) returns `Err(Overflow)`. The step uses [`map_error`](../std/result.slop) to attach the original zero-based index, so the program prints `overflow at row 3` and skips the last element.
+
+## Keep the error and its row
+
+```sh
+./slop run examples/row_error.slop
+./slop focus sum_even --file examples/row_error.slop --checked --json
+```
+
+[The example](row_error.slop) uses `at_row(sum +? x,i)` to return a [`RowError[Overflow]`](../std/stream.slop). The first sum succeeds with 6. After two more pushes, the same sum overflows at row 3. When the last call skips the first element, the same value is at row 2 in that slice. Filtering odd values does not renumber the rows.
 
 ## Capture a report threshold
 

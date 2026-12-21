@@ -251,6 +251,8 @@ process.exitCode = wasi.start(instance)
 
         self.build(ROOT / "examples/sum_even.slop", ROOT)
         self.check_stream(b"", b"6\noverflow at row 3\n")
+        self.build(ROOT / "examples/row_error.slop", ROOT)
+        self.check_stream(b"", b"6\noverflow at row 3\noverflow at row 2\n")
         self.build_source(ORDER)
         self.check_stream(b"", ORDER_OUTPUT)
 

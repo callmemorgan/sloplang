@@ -251,6 +251,8 @@ The example reads the vector without copying it. As long as the view is in scope
 
 The [pipeline](examples/pipeline.slop) passes `xs[1..xs.len]` to a helper taking `in xs:[u32]`. The helper reads every element after the first without allocating another vector. [The slice](design/card.md#typed-slices) lives in a smaller block so the caller can append another element afterward.
 
+To keep the original error along with its position, use [`at_row`](std/stream.slop) inside `try_fold_at`. Run [the example](examples/README.md#keep-the-error-and-its-row) to see how the row number changes when you pass a slice.
+
 ## Count items by name
 
 An [ordered map](std/map.slop) pairs each key with one value. In `Map[Bytes,usize]`, the key is an item name and the value is its count. A count of zero means someone counted the item. A missing key means nobody has entered it yet.

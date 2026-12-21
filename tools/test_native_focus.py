@@ -317,6 +317,19 @@ fn main()->Unit = print_num(show(Ok))
         self.assertEqual([e["text"] for e in data["edits"]], [" | Pause", ", Pause => false"])
         self.assertEqual(self.entry.read_text(), PREVIEW)
 
+    def test_row_errors_keep_the_cause_and_both_callback_bounds(self):
+        path = ROOT / "examples/row_error.slop"
+        row, = self.query("sum_even", "--file", path, "--checked")["instances"]
+        expected = "Result[u32,std/stream.slop.RowError[std/arithmetic.slop.Overflow]]"
+        self.assertEqual((row["result"], row["effects"]), (expected, []))
+        call = row["bindings_and_calls"][-1]
+        self.assertEqual((call["type"], call["callee_effects"]), (expected, []))
+        self.assertTrue(call["piped"])
+        args = call["callback_arguments"]
+        self.assertEqual([(p["parameter"], p["effects"]) for p in args], [("keep", []), ("step", [])])
+        for arg in args:
+            self.assertEqual(arg["bound"], ["io", "alloc", "state"])
+
     def test_arithmetic_reports_operand_width_and_result_before_error_mapping(self):
         path = ROOT / "examples/sum_even.slop"
         start, end = self.query("sum_even", "--file", path, "--at", "0")["body"]

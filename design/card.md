@@ -56,7 +56,7 @@ fn charge(price count fee:u32)->Result[u32,Overflow] !{} =
 
 A fallible operator returns `Ok(value)` when the answer fits. Postfix `?` propagates the first error. In `charge`, an overflowing multiplication skips the addition. Use [the standard marker](../std/arithmetic.slop) to share the same error type across files. A standalone program may declare `type Overflow = Overflow`. Like other sum types, `Overflow` types declared in separate files are distinct.
 
-To include a row number, [map the error](../examples/sum_even.slop) with `map_error(sum +? x,|e| At(i))`. Each operand runs once, left to right. The operators also work on signed integers. For example, `i8(127)+%1` gives `-128`. Division, remainder, unary minus and conversions keep their usual checks.
+To replace the error with a row number, [map the error](../examples/sum_even.slop) with `map_error(sum +? x,|e| At(i))`. Each operand runs once, left to right. The operators also work on signed integers. For example, `i8(127)+%1` gives `-128`. Division, remainder, unary minus and conversions keep their usual checks.
 
 ### Tagged unions and records
 
@@ -200,6 +200,8 @@ In [this example](../examples/stream.slop), `filter` supplies the vector and pre
 - `xs |> filter(keep) |> collect` returns a fresh vector in input order.
 
 The first form also works as `try_fold(filter(xs,keep),seed,step)` or `try_fold(xs,keep,seed,step)`. The input stays borrowed while the seed runs. An error in the seed skips every callback. An error in a step stops the loop. Neither fold needs an intermediate vector. If you need type arguments, put them on the consumer, as in `try_fold[u32,u32,Overflow]`.
+
+To keep the error and its row, add `use std.stream.{try_fold_at,RowError,at_row}`. In [the step](../examples/row_error.slop), `at_row(sum +? x,i)` leaves `Ok(n)` alone and turns `Err(e)` into `Err(RowError(i,e))`. Both payload types must satisfy `Copy`. The index argument is evaluated even on success. Only the error path builds the record. Use [`map_error`](../std/result.slop) for a custom conversion.
 
 #### Select and transform
 

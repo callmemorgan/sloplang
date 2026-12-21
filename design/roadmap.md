@@ -50,6 +50,8 @@ flowchart LR
     B --> G["M20 · Measure a complete repair"]
     I --> G
     F --> R["M21 · Label errors on demand"]
+    I --> O["M22 · Prove an optional result"]
+    T --> O
 ```
 
 | Milestone | Status | Decision test |
@@ -62,7 +64,8 @@ flowchart LR
 | M18 · Copy constraints | [Delivered](#m18-check-copy-at-specialization) | Let a generic helper state that its argument type can be copied. Reject an owner or a hidden handle before entering the helper. |
 | M19 · Prove the first element | [Delivered](#m19-prove-the-first-element) | Specify the empty and nonempty cases of a read-only query. Reject an invalid read and show an input that distinguishes first from last. |
 | M20 · Measure a complete repair | [Delivered](#m20-measure-a-complete-repair) | Fix a filter across imports under a fixed contract. Count queries, diagnostics, metadata and retries. Reproduce a failing edit and a clean repair. |
-| M21 · Label errors on demand | Next | Attach a row to the first overflow. Measure how much work happens on successful rows and keep stack protection on indirect calls. |
+| M21 · Label errors on demand | [Delivered](#m21-label-errors-on-demand) | Attach a row to the first overflow. Measure how much work happens on successful rows and keep stack protection on indirect calls. |
+| M22 · Prove an optional result | Next | Check the empty and nonempty cases using `None` and `Some`. Reject the wrong case or the wrong payload. State which element types the proof covers. |
 
 ## How we judge progress
 
@@ -107,6 +110,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M18 | [Check Copy at specialization](#m18-check-copy-at-specialization) |
 | M19 | [Prove the first element](#m19-prove-the-first-element) |
 | M20 | [Measure a complete repair](#m20-measure-a-complete-repair) |
+| M21 | [Label errors on demand](#m21-label-errors-on-demand) |
+
+### M21. Label errors on demand
+
+Use [`at_row`](../examples/row_error.slop) to add the index of the first failed step without losing the original error. Only a failure builds the record. The [stack check](../bootstrap/test_row_error.py) still catches nested indirect calls.
+
+In the [four-way comparison](../benchmarks/iteration/README.md#keeping-the-error-and-its-row) the helper took about as long as a direct `match` with both GCC and Clang. It used fewer tokens in the example on all eight encodings.
 
 ### M20. Measure a complete repair
 
