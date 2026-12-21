@@ -13,12 +13,12 @@ Run `./slop focus example --file examples/contracts/payment.slop --prove`. The p
 
 | Area | Supported in this experiment |
 | --- | --- |
-| Values | `Bool`, `u8`, `u16`, `u32`, `u64`, native `usize`, plain records, the [singleton `Overflow` marker](../std/arithmetic.slop), `Result[T,E]` with supported value payloads and `Unit` returns |
+| Values | `Bool`, `u8`, `u16`, `u32`, `u64`, native `usize`, plain records, the [singleton `Overflow` marker](../std/arithmetic.slop), `Result[T,E]` and [`Option[T]`](#optional-results) with supported value payloads, and `Unit` returns |
 | Slices | Read-only `in xs:[T]` for concrete `u16`, `u32`, `u64` and `usize` elements. Lengths, indexing, subranges and calls that borrow them. |
-| Code | Local bindings, assignment, blocks, conditionals, short-circuit tests, nonrecursive named calls, disjoint `mut` arguments, unsigned conversions, record constructors, `Ok`, `Err`, propagation with `?` and exhaustive `Result` matches |
+| Code | Local bindings, assignment, blocks, conditionals, short-circuit tests, nonrecursive named calls, disjoint `mut` arguments, unsigned conversions, record constructors, `Ok`, `Err`, propagation with `?` and exhaustive `Result` and `Option` matches |
 | Arithmetic | Ordinary arithmetic must fit its inferred type. Unsigned addition, subtraction and multiplication also support explicit overflow policies. Multiplication, division and remainder need a literal right operand. Divisors must be positive. |
-| Contracts | Mathematical integers, comparisons and chains, Boolean operators, implication, conditions, unsigned type limits, `old(place)`, `out`, `match` on a `Result` and `where` on a record with a private constructor. Only parameters are in scope at function entry. Locals never enter the contract. |
-| Limits | Only the `state` effect is allowed. No loops, explicit `return`, `Unit` payloads, user-defined generics, owning collections, callbacks, external code or calls inside specifications. Unsupported constructs fail even in dead branches. |
+| Contracts | Mathematical integers, comparisons and chains, Boolean operators, implication, conditions, unsigned type limits, `old(place)`, `out`, `match` on a `Result` or `Option` and `where` on a record with a private constructor. Only parameters are in scope at function entry. Locals never enter the contract. |
+| Limits | Only the `state` effect is allowed. No loops, explicit `return`, `Unit` payloads, generic functions, generic types other than `Option` and `Result`, owning collections, callbacks, external code or function calls inside specifications. Unsupported constructs fail even in dead branches. |
 
 The selected function needs a postcondition. A function without one proves only safety within this profile. The verifier also checks whether arbitrary well-typed results and writes already satisfy all the postconditions under the entry conditions. If so, the report marks the function `safety_only` with a `vacuous_postcondition` warning. This check cannot tell whether a stronger specification matches what you meant.
 
@@ -40,7 +40,17 @@ A contract must be defined on every allowed input and every well-typed result, e
 
 After a failure, the verifier tries shorter slices and smaller values. These optional queries cannot change the proof result. The failing example keeps every cell the proof read and fills the remaining positions with zero. A replayed helper sees those same values. The [tests](../lab/test_slice_contracts.py) compare 72 edits with every binary slice of length zero through four and every index from zero through four. They also check 32-bit and 64-bit length limits and run two versions of the query as native programs.
 
-This proof covers the concrete `Result` version. The [generic `Option` version](../examples/pipeline.slop), `[u8]` byte strings, mutation of backing storage and allocation are outside this profile.
+The slice proof assumes valid input storage. It excludes `[u8]` byte strings, mutation of backing storage and allocation.
+
+## Optional results
+
+[The optional query](../examples/contracts/optional.slop) uses the same declaration as [the library](../std/option.slop), `type Option[T] = None | Some(T)`. The proof module declares the type locally because the library's generic functions and callbacks are outside the profile. The [native exporter](../compiler/host_focus_proof.slop) checks both constructors, their order and the reference to the type parameter. Each specialization keeps its resolved payload and the identity of its defining module.
+
+A result is either `None` or `Some(value)`. The payload matters only in the `Some` case. That rule applies to comparison, pattern matching, counterexamples and replay. A match needs exactly one arm for each case. Bind the payload in the `Some` arm only.
+
+In a contract, write `out == Some(n)` or `out == None`. Focus gets the concrete `Option` type from the typed side. Payload comparisons work on unsigned integers, Booleans and nested options of those types. Use a match to inspect a record or `Result` payload. Leave off explicit type arguments on constructors in contracts. Function calls in contracts remain unsupported.
+
+[Tests](../lab/test_option_contracts.py) compare all nine pairs of possible `Option[Bool]` values against native execution. They also exercise nested options, private invariants, a helper from another module and two different declarations with the same spelling. The [cache](../lab/proof_cache.py) includes the concrete types and which declaration each module can see.
 
 ## Explicit arithmetic and propagation
 

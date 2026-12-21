@@ -1,0 +1,5 @@
+use optional.{Option,first}
+
+fn first_or(in xs:[u32],fallback:u32)->u32
+  ensures out == (if xs.len == 0 then fallback else xs[0])
+= match first(xs) { None => fallback, Some(v) => v }

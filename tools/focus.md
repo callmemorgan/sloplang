@@ -197,6 +197,20 @@ The first command proves five obligations across two functions. The second fails
 
 The solver may choose a different example. With `--json`, the input `[0, 1]` appears as `{"len":2,"default":0,"items":[[1,1]]}`. Each pair gives an index and its value. All other positions hold the default. This [sparse format](../design/verification.md#read-only-slice-contracts) also works for very long inputs.
 
+### Prove a first element or a fallback
+
+[The optional query](../examples/contracts/optional.slop) returns `None` on empty input or `Some(xs[0])` otherwise. [The caller](../examples/contracts/first_or.slop) returns a fallback only on `None`.
+
+```sh
+./slop focus first_or --file examples/contracts/first_or.slop --prove
+./slop focus first --file examples/contracts/optional.slop --prove --body 'None'
+./slop focus first --file examples/contracts/optional.slop --prove --body 'if xs.len == 0 then None else Some(xs[xs.len-1])'
+```
+
+The first command proves both functions. The second tries a body that always returns the wrong case on nonempty input. The third tries a body that can pick the right case with the wrong payload. For example, on `[1, 0]` it returns `Some(0)` when the contract requires `Some(1)`. The solver can choose other inputs.
+
+With `--json`, a missing value appears as `"None"` and a present zero as `{"Some":0}`. The [proof profile](../design/verification.md#optional-results) covers this concrete `u32` query.
+
 ### Prove an overflow policy
 
 [The charge example](../examples/contracts/charge.slop) doubles a price and adds a fee. The contract uses mathematical integers. An `Ok` must carry the exact total. An `Err` is allowed only when the total exceeds `u32.max`.

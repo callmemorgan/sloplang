@@ -1,0 +1,5 @@
+pub type Option[T] = None | Some(T)
+
+pub fn first(in xs:[u32])->Option[u32]
+  ensures out == (if xs.len == 0 then None else Some(xs[0]))
+= if xs.len == 0 then None else Some(xs[0])

@@ -52,6 +52,7 @@ flowchart LR
     F --> R["M21 · Label errors on demand"]
     I --> O["M22 · Prove an optional result"]
     T --> O
+    O --> G2["M23 · Check generic instances"]
 ```
 
 | Milestone | Status | Decision test |
@@ -65,7 +66,8 @@ flowchart LR
 | M19 · Prove the first element | [Delivered](#m19-prove-the-first-element) | Specify the empty and nonempty cases of a read-only query. Reject an invalid read and show an input that distinguishes first from last. |
 | M20 · Measure a complete repair | [Delivered](#m20-measure-a-complete-repair) | Fix a filter across imports under a fixed contract. Count queries, diagnostics, metadata and retries. Reproduce a failing edit and a clean repair. |
 | M21 · Label errors on demand | [Delivered](#m21-label-errors-on-demand) | Attach a row to the first overflow. Measure how much work happens on successful rows and keep stack protection on indirect calls. |
-| M22 · Prove an optional result | Next | Check the empty and nonempty cases using `None` and `Some`. Reject the wrong case or the wrong payload. State which element types the proof covers. |
+| M22 · Prove an optional result | [Delivered](#m22-prove-an-optional-result) | Check the empty and nonempty cases using `None` and `Some`. Reject the wrong case or the wrong payload. State which element types the proof covers. |
+| M23 · Check generic instances | Next | Use one contracted body with several concrete types. List every checked instance. Reject an unused target and show which instance failed after an edit. |
 
 ## How we judge progress
 
@@ -111,6 +113,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M19 | [Prove the first element](#m19-prove-the-first-element) |
 | M20 | [Measure a complete repair](#m20-measure-a-complete-repair) |
 | M21 | [Label errors on demand](#m21-label-errors-on-demand) |
+| M22 | [Prove an optional result](#m22-prove-an-optional-result) |
+
+### M22. Prove an optional result
+
+The [optional query](../examples/contracts/optional.slop) uses the postcondition from the [original design](language.md#reading-a-definition) for a concrete `u32` slice. [Its caller](../examples/contracts/first_or.slop) supplies a fallback. The [walkthrough](../tools/focus.md#prove-a-first-element-or-a-fallback) shows failures for both the wrong case and the wrong payload.
+
+The [proof](verification.md#optional-results) tracks the identity of the module that declared `Option`. Checking `first` for every possible `T:Copy` remains open.
 
 ### M21. Label errors on demand
 

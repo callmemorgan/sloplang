@@ -116,6 +116,17 @@ class Program:
         self.layouts = {}
         self.markers = {}
         self.results = data.get("result_types", {})
+        self.options = data.get("option_types", {})
+        self.visible_option = [module.get("option") for module in data["modules"]]
+        for ty, (owner, payload) in self.options.items():
+            if (not ty.startswith("0G") or not ty[2:].isdecimal() or not isinstance(owner, str)
+                    or owner not in self.visible_option or not isinstance(payload, str) or not payload
+                    or ty in self.results):
+                raise ValueError("invalid Option specialization in proof input")
+            module = owner.removesuffix("_Option")
+            if (not module.isdecimal() or owner != f"{module}_Option"
+                    or int(module) >= len(self.paths) or self.visible_option[int(module)] != owner):
+                raise ValueError("invalid Option declaration in proof input")
         self.functions = {}
         self.bodies = {}
         for item in data["definitions"]:
@@ -172,17 +183,20 @@ class Program:
     def check_invariants(self):
         # An inconsistent refinement must never supply a false assumption,
         # even for an unused record or a symbolic result in a dead branch.
-        types = self.records.keys() | self.results.keys()
+        types = self.records.keys() | self.results.keys() | self.options.keys()
         graph = {k: [t for t in fields.values() if t in types] for k, fields in self.records.items()}
         graph.update({k: [t for t in payloads if t in types] for k, payloads in self.results.items()})
+        graph.update({k: [t] if t in types else [] for k, (_, t) in self.options.items()})
         try:
             order = tuple(TopologicalSorter(graph).static_order())
         except CycleError as exc:
-            record = next(self.layouts[k] for k in exc.args[1] if k in self.layouts)
+            record = next((self.layouts[k] for k in exc.args[1] if k in self.layouts), None)
+            if record is None:
+                raise ValueError("recursive payload in proof input") from exc
             self.reject(record, record.node, "recursive_record", "recursive record layout")
         rules = []
         for symbol in order:
-            if symbol in self.results:
+            if symbol not in self.layouts:
                 continue
             record = self.layouts[symbol]
             rule = record.invariant
@@ -236,6 +250,13 @@ class Marker:
 
 
 @dataclass(frozen=True, slots=True)
+class Option:
+    ty: str
+    present: z3.BoolRef
+    payload: object
+
+
+@dataclass(frozen=True, slots=True)
 class Slice:
     """Immutable view. All subranges share the array and its observed indices."""
 
@@ -282,6 +303,8 @@ class Outcome:
 
 
 def values(model, value):
+    if isinstance(value, Option):
+        return {"Some": values(model, value.payload)} if values(model, value.present) else "None"
     if isinstance(value, Slice):
         return value.describe(model)
     if isinstance(value, Marker):
@@ -308,6 +331,10 @@ def update(scope, path, value):
 
 
 def merge(test, yes, no):
+    if isinstance(yes, Option):
+        if not isinstance(no, Option) or yes.ty != no.ty:
+            raise ValueError("incompatible option types")
+        return Option(yes.ty, z3.If(test, yes.present, no.present), merge(test, yes.payload, no.payload))
     if isinstance(yes, Slice):
         # A view binding cannot be reassigned by either branch.
         if yes is not no:
@@ -370,6 +397,14 @@ class Replay:
             elif isinstance(formal, Marker):
                 if actual != formal:
                     raise ValueError("different replay markers")
+            elif isinstance(formal, Option):
+                present = src.eval(actual.present)
+                if formal.ty != actual.ty or not (z3.is_true(present) or z3.is_false(present)):
+                    raise ValueError("incompatible replay option")
+                self.spend()
+                dest.update_value(formal.present, present)
+                if z3.is_true(present):
+                    self.bind(dest, {"payload": formal.payload}, src, {"payload": actual.payload})
             elif isinstance(formal, Outcome):
                 ok = src.eval(actual.ok)
                 if not (z3.is_true(ok) or z3.is_false(ok)):
@@ -438,6 +473,7 @@ class Check:
     def __init__(self, program, fn):
         self.program = program
         self.fn = fn
+        self.scope = fn.file
         # A cache hit skips earlier declarations. Keep their allocation
         # order out of array solving so cold and warm witnesses agree.
         # Only the solver needs this context. Replay shares the outer one.
@@ -470,6 +506,9 @@ class Check:
         return Slice(ty, data, start, length, [])
 
     def fresh(self, ty, site):
+        if ty in self.program.options:
+            _, element = self.program.options[ty]
+            return Option(ty, self.fresh("Bool", site), self.fresh(element, site))
         if ty in self.program.results:
             success, error = self.program.results[ty]
             return Outcome(self.fresh("Bool", site), self.fresh(success, site), self.fresh(error, site))
@@ -480,7 +519,7 @@ class Check:
             # in every body must establish this property under its path guard.
             rule = self.program.layouts[ty].invariant
             if rule:
-                self.add(self.predicate(rule, value))
+                self.add(self.predicate(rule, value, owner=self.program.layouts[ty]))
             return value
         self.serial += 1
         if self.serial > 4096:
@@ -613,11 +652,17 @@ class Check:
         self.program.bodies[f.symbol] = Body(self.initial, changes, self.calls)
         return f.report(self.program, self.obligations, len(self.calls), vacuous)
 
-    def predicate(self, clause, env, old=None, *, check_reads=False):
+    def predicate(self, clause, env, old=None, *, check_reads=False, owner=None):
         # Establish totality once at the declaration, including for arbitrary
         # well-typed outputs. Calls can then substitute under their own guards.
         guard = z3.BoolVal(True) if check_reads else None
-        return self.boolean(self.expr(clause.args[0], env, None, old, guard), clause)
+        # A substituted contract still sees its defining module's constructors.
+        previous = self.scope
+        self.scope = (owner or self.fn).file
+        try:
+            return self.boolean(self.expr(clause.args[0], env, None, old, guard), clause)
+        finally:
+            self.scope = previous
 
     def boolean(self, value, node):
         if not z3.is_bool(value):
@@ -643,37 +688,45 @@ class Check:
             return self.path(node.args[0]) + [node.args[1].text]
         self.reject(node, "expected_place", "expected a variable or record field")
 
-    def match_result(self, node, env, path, old=None, returns=True, logic=None):
+    def match(self, node, env, path, old=None, returns=True, logic=None):
         subject, *arms = node.args
         value = self.expr(subject, env, path, old, logic)
-        if not isinstance(value, Outcome):
-            self.reject(subject, "contract_type", "expected a Result")
-        if len(arms) != 2 or {arm.text for arm in arms} != {"Ok", "Err"}:
-            self.reject(node, "result_pattern", "expected one Ok arm and one Err arm")
+        if isinstance(value, Option):
+            self.option_owner(value.ty, subject)
+            tag, yes, no, issue = value.present, "Some", "None", "option_pattern"
+            payloads = {yes: value.payload}
+        elif isinstance(value, Outcome):
+            tag, yes, no, issue = value.ok, "Ok", "Err", "result_pattern"
+            payloads = {yes: value.success, no: value.error}
+        else:
+            self.reject(subject, "contract_type", "expected a Result or Option")
+        if len(arms) != 2 or {arm.text for arm in arms} != {yes, no}:
+            self.reject(node, issue, f"expected one {yes} arm and one {no} arm")
         branches = {}
         for arm in arms:
-            if len(arm.args) != 3:
-                self.reject(arm, "result_pattern", "each arm must bind its payload")
-            _, binding, body = arm.args
-            if binding.text in env:
-                self.reject(binding, "result_pattern", "payload binding hides an existing name")
-            yes = arm.text == "Ok"
+            if arm.args[0].kind != "NAME" or len(arm.args) != (3 if arm.text in payloads else 2):
+                self.reject(arm, issue, f"invalid pattern for {arm.text}")
+            body = arm.args[-1]
             local = env.copy()
-            local[binding.text] = value.success if yes else value.error
-            taken = value.ok if yes else z3.Not(value.ok)
+            if arm.text in payloads:
+                binding = arm.args[1]
+                if binding.text in env:
+                    self.reject(binding, issue, "payload binding hides an existing name")
+                local[binding.text] = payloads[arm.text]
+            taken = tag if arm.text == yes else z3.Not(tag)
             if path is None:
                 result = self.expr(body, local, None, old, z3.And(logic, taken) if logic is not None else None)
             else:
                 result = self.body(body, local, z3.And(path, taken), returns)
             branches[arm.text] = (result, local)
-        (a, left), (b, right) = branches["Ok"], branches["Err"]
+        (a, left), (b, right) = branches[yes], branches[no]
         if path is None:
             if not z3.is_expr(a) or not z3.is_expr(b) or a.sort() != b.sort():
                 self.reject(node, "contract_type", "expected matching scalar arm types")
         else:
             for key in env:
-                env[key] = merge(value.ok, left[key], right[key])
-        return merge(value.ok, a, b) if returns else None
+                env[key] = merge(tag, left[key], right[key])
+        return merge(tag, a, b) if returns else None
 
     def active(self, path):
         # An earlier evaluation, including a sibling operand, may have
@@ -739,19 +792,40 @@ class Check:
         self.add(0 <= value, value <= self.program.limits[base.element])
         return value
 
-    def expr(self, node, env, path, old=None, logic=None):
+    def option_owner(self, ty, node):
+        owner, _ = self.program.options[ty]
+        if self.program.visible_option[self.scope] != owner:
+            self.reject(node, "option_scope", "import the matching Option type to use its constructors")
+
+    def option_equal(self, left, right, node):
+        if not isinstance(right, Option) or left.ty != right.ty:
+            self.reject(node, "contract_type", "expected the same Option specialization")
+        tag = left.present == right.present
+        if z3.is_false(left.present) or z3.is_false(right.present):
+            return tag
+        _, element = self.program.options[left.ty]
+        if element in self.program.options:
+            equal = self.option_equal(left.payload, right.payload, node)
+        elif element in self.program.limits or element == "Bool":
+            equal = left.payload == right.payload
+        else:
+            self.unsupported(node, "equality on this Option payload")
+        return z3.And(tag, z3.Implies(left.present, equal))
+
+    def expr(self, node, env, path, old=None, logic=None, expected=None):
         # None is contract logic. A Boolean guard (even false) is machine code.
         k, a = node.kind, node.args
         if (path is not None and node.ty and node.ty not in ("Bool", "Unit")
                 and node.ty not in self.program.limits and node.ty not in self.program.records
                 and node.ty not in self.program.results and node.ty not in self.program.markers
+                and node.ty not in self.program.options
                 and not (node.ty.startswith("0V") and node.ty[2:] in SLICE_ELEMENTS)):
             self.unsupported(node, f"type {node.ty}")
 
-        def evaluate(part, when=None):
+        def evaluate(part, when=None, want=None):
             def under(guard):
                 return guard if guard is None or when is None else z3.And(guard, when)
-            return self.expr(part, env, under(path), old, under(logic))
+            return self.expr(part, env, under(path), old, under(logic), want)
 
         if k == "number":
             digits = a[0].text.lstrip("0") or "0"
@@ -760,6 +834,32 @@ class Check:
             return z3.IntVal(digits)
         if k in ("yes", "no"):
             return z3.BoolVal(k == "yes")
+        # Native constructors have already been resolved. In a contract
+        # the opposite side of an equality supplies the specialization.
+        choice = node.ty if path is not None else expected
+        if k in ("variable", "call") and choice in self.program.options:
+            owner, element = self.program.options[choice]
+            prefix = owner.removesuffix("Option") if path is not None else ""
+            if path is None and a[0].kind == "type_apply" and a[0].args[0].text in ("Some", "None"):
+                self.unsupported(a[0], "explicit type arguments on a contract constructor")
+            label = a[0].text
+            if label in (prefix + "Some", prefix + "None") and label not in env:
+                self.option_owner(choice, a[0])
+                some = label == prefix + "Some"
+                if len(a) != 1 + int(some) or (path is None and a[0].kind != "NAME"):
+                    self.reject(node, "contract_type", "expected None or Some(value)")
+                payload = evaluate(a[1], want=element) if some else self.fresh(element, node)
+                if path is None and some:
+                    if element == "Bool":
+                        self.boolean(payload, node)
+                    elif element in self.program.limits:
+                        self.integer(payload, node)
+                    elif element in self.program.options:
+                        if not isinstance(payload, Option) or payload.ty != element:
+                            self.reject(node, "contract_type", "expected a matching Option payload")
+                    else:
+                        self.unsupported(node, "this Some payload in a contract")
+                return Option(choice, z3.BoolVal(some), payload)
         if k == "variable":
             if path is not None and node.ty in self.program.markers and a[0].text == node.ty:
                 return Marker(node.ty)
@@ -794,14 +894,15 @@ class Check:
                 return Outcome(z3.BoolVal(True), payload, self.fresh(error, node))
             return Outcome(z3.BoolVal(False), self.fresh(success, node), payload)
         if k == "match":
-            return self.match_result(node, env, path, old, logic=logic)
+            return self.match(node, env, path, old, logic=logic)
         if k == "negate":
             return z3.Not(self.boolean(evaluate(a[0]), a[0]))
         if k == "branch" and len(a) == 3:
             test = self.boolean(evaluate(a[0]), a[0])
-            yes = evaluate(a[1], test)
-            no = evaluate(a[2], z3.Not(test))
-            if path is None and (not z3.is_expr(yes) or not z3.is_expr(no) or yes.sort() != no.sort()):
+            yes = evaluate(a[1], test, expected)
+            no = evaluate(a[2], z3.Not(test), expected)
+            options = isinstance(yes, Option) and isinstance(no, Option) and yes.ty == no.ty
+            if path is None and not options and (not z3.is_expr(yes) or not z3.is_expr(no) or yes.sort() != no.sort()):
                 self.reject(node, "contract_type", "expected matching scalar branch types")
             return merge(test, yes, no)
         if k in ("both", "either"):
@@ -810,10 +911,19 @@ class Check:
             right = self.boolean(evaluate(a[1], guard), a[1])
             return z3.And(left, right) if k == "both" else z3.Or(left, right)
         if k == "compare":
+            if (path is None and len(a) == 3 and a[1].text in ("==", "!=")
+                    and a[0].kind in ("variable", "call") and a[0].args[0].text in ("None", "Some")
+                    and a[0].args[0].text not in env):
+                a = a[::-1]
             left = evaluate(a[0])
             facts = []
             for op, term in zip(a[1::2], a[2::2]):
-                right = evaluate(term)
+                right = evaluate(term, want=left.ty if isinstance(left, Option) else None)
+                if isinstance(left, Option) and op.text in ("==", "!="):
+                    equal = self.option_equal(left, right, op)
+                    facts.append(equal if op.text == "==" else z3.Not(equal))
+                    left = right
+                    continue
                 if (isinstance(left, Marker) and isinstance(right, Marker) and left == right
                         and op.text in ("==", "!=")):
                     facts.append(z3.BoolVal(op.text == "=="))
@@ -875,7 +985,7 @@ class Check:
                      for field, arg in zip(self.program.records[symbol], args, strict=True)}
             rule = record.invariant
             if rule:
-                self.prove(z3.Implies(self.active(path), self.predicate(rule, value)), node, "record_invariant",
+                self.prove(z3.Implies(self.active(path), self.predicate(rule, value, owner=record)), node, "record_invariant",
                            f"construction can violate the invariant of {record.name}",
                            record=record.name, goal=self.program.source(record, rule), outcome=value)
             return value
@@ -900,7 +1010,7 @@ class Check:
         # Arguments run first. A ? in any of them can skip this call.
         path = self.active(path)
         for clause in target.pre:
-            self.prove(z3.Implies(path, self.predicate(clause, actual)), node, "precondition",
+            self.prove(z3.Implies(path, self.predicate(clause, actual, owner=target)), node, "precondition",
                        f"call may violate {target.name}'s precondition", args=actual,
                        callee=target.name, contract_file=self.program.paths[target.file],
                        goal=self.program.source(target, clause))
@@ -915,7 +1025,7 @@ class Check:
         if target.result != "Unit":
             after["out"] = self.fresh(target.result, node)
         for clause in target.post:
-            self.add(z3.Implies(path, self.predicate(clause, after, actual)))
+            self.add(z3.Implies(path, self.predicate(clause, after, actual, owner=target)))
         results = {key: after[key] for key in writes}
         if "out" in after:
             results["out"] = after["out"]
@@ -935,7 +1045,7 @@ class Check:
         if returns:
             return self.expr(node, env, path)
         if node.kind == "match":
-            self.match_result(node, env, path, returns=False)
+            self.match(node, env, path, returns=False)
         elif node.kind == "branch":
             test = self.boolean(self.expr(node.args[0], env, path), node.args[0])
             yes, no = env.copy(), env.copy()

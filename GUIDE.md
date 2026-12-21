@@ -474,6 +474,8 @@ Use a [proof session](tools/focus.md#try-several-edits-against-one-revision) to 
 
 [The query](examples/contracts/first.slop) returns the first `u32` or the failed index on empty input. Try [two edits](tools/focus.md#prove-a-slice-read) to see a bounds failure and an in-bounds read that returns the wrong value.
 
+If you only need to know whether the element exists, use [the `Option` version](examples/contracts/optional.slop). [Check its caller](tools/focus.md#prove-a-first-element-or-a-fallback) to verify exactly when it uses the fallback.
+
 ### The scalar lab
 
 Ordinary builds reject proof contracts. Both [Focus proofs](tools/focus.md#prove-an-edit) and the original [scalar lab](design/lab.md) can check [the midpoint example](examples/mid.slop).

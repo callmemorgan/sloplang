@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **M22. [Prove an optional result](tools/focus.md#prove-a-first-element-or-a-fallback).** Focus can check `None`, `Some` and both arms of a match. The first-element example uses the original contract on a concrete `u32` slice.
 - **M21. [Keep an error and its row](examples/README.md#keep-the-error-and-its-row).** `std.stream.at_row` adds an input position to the original error without an extra callback. Row numbers start at zero in the supplied vector or slice.
 - **M20. [Try several repairs](tools/focus.md#try-several-edits-against-one-revision).** `./slop focus NAME --file FILE --prove --session` accepts a series of JSON edits against one revision. Add `--details` for the full proof report.
 - **M19. [Prove a slice read](tools/focus.md#prove-a-slice-read).** Focus checks bounds in code and contracts for borrowed `u16`, `u32`, `u64` and `usize` slices. It can show a small input where two in-bounds reads disagree.

@@ -352,6 +352,6 @@ fn transfer(mut src dst:u32,n:u32)->Unit
 
 ## Proposed syntax
 
-The [working `first`](../examples/pipeline.slop) uses `T:Copy` to read from a typed slice. The [design sketch](language.md#reading-a-definition) adds an `ensures` clause.
+The [working `first`](../examples/pipeline.slop) uses `T:Copy` to read from a typed slice. The [design sketch](language.md#reading-a-definition) adds an `ensures` clause. Focus can verify that clause for a [concrete `u32` version](../examples/contracts/optional.slop).
 
 The proposed [proof rules](verification.md) would require proof before using direct arithmetic. Native arithmetic today uses [runtime checks](../bootstrap/README.md#runtime-checks).

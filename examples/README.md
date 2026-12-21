@@ -196,6 +196,7 @@ After [setting up Python](../GUIDE.md#development-setup), try [Focus proofs](../
 ./slop focus selected --file examples/contracts/report.slop --prove --import 'http.{is_server_error}' --body 'is_server_error(status)'
 ```
 
+- [Optional first element](contracts/optional.slop) returns `None` or `Some`. Run `./slop focus first_or --file examples/contracts/first_or.slop --prove` to check both this helper and [its caller](contracts/first_or.slop). [Try two incorrect answers](../tools/focus.md#prove-a-first-element-or-a-fallback).
 - [First element](contracts/first.slop) uses [an indexed read](contracts/lookup.slop) on a borrowed slice. Run `./slop focus first --file examples/contracts/first.slop --prove` or [try two incorrect edits](../tools/focus.md#prove-a-slice-read).
 - [Pair cost](contracts/charge.slop) doubles a price and adds a fee using [a checked helper](contracts/checked.slop). Run `./slop focus pair_cost --file examples/contracts/charge.slop --prove` to verify both successful charges and overflows. [Try a change to the overflow policy](../tools/focus.md#prove-an-overflow-policy).
 - [Validated status](contracts/validated.slop) uses [a private constructor](contracts/status.slop). Run `./slop focus selected --file examples/contracts/validated.slop --prove` to check the filter for every `u32`, including 600.

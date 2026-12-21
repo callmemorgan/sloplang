@@ -204,6 +204,33 @@ class ProofCacheTests(unittest.TestCase):
         helper.write_text(source.replace("u32", "u64"))
         self.assertEqual(self.paired()["reused"], 0)
 
+    def test_optional_results_recheck_tag_payload_and_declaration(self):
+        from lab.test_option_contracts import BODY, CALLER, LAST, OPTIONAL
+
+        self.name = "first_or"
+        self.entry.write_text(CALLER.read_text())
+        helper = self.root / OPTIONAL.name
+        original = OPTIONAL.read_text()
+        helper.write_text(original)
+        self.assertEqual(self.paired()["checked"], 2)
+        saved = self.artifact().read_bytes()
+        self.assertEqual(self.paired()["reused"], 2)
+        wrong = "match first(xs) { None=>0, Some(v)=>v }"
+        issue = self.paired("--body", wrong, code="postcondition")
+        self.assertEqual(issue["replay"]["status"], "reproduced")
+        for body in ("None", LAST, "Some(0)"):
+            helper.write_text(original.replace("= " + BODY, "= " + body))
+            self.assertEqual(self.paired(code="postcondition")["function"], "first")
+        helper.write_text(original.replace("Some(T)", "Some(u32)"))
+        self.paired(code="compile")
+        self.assertEqual(self.artifact().read_bytes(), saved)
+        helper.write_text(original.replace("= " + BODY, "= " + BODY.replace("== 0", "< 1")))
+        self.assertEqual(self.paired()["reused"], 1)
+        helper.write_text(original.replace("u32", "u16"))
+        self.entry.write_text(CALLER.read_text().replace("u32", "u16"))
+        self.assertEqual(self.paired()["reused"], 0)
+        self.assertEqual(self.paired()["cache"], "hit")
+
     def test_checked_arithmetic_replay_and_cache_rejection_after_an_edit(self):
         self.name = "pair_cost"
         self.entry.write_text((EXAMPLES / "charge.slop").read_text())
