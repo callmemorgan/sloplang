@@ -21,6 +21,7 @@ These features are on `main` after `v0.1.0`. If you already have a checkout, run
 - **M4. [Find the view blocking a write](tools/focus.md#find-the-view-blocking-a-write).** Try growing the vector in [line offsets](examples/line_offsets.slop) while reading its view. Slop points to the write, the binding that created the view and the closing brace that ends the borrow. Focus JSON includes all three locations.
 - **M5. [Count inventory with an ordered map](examples/README.md#count-inventory).** [`std.map`](std/map.slop) stores typed keys and values and returns `None` for a missing key. The [inventory example](examples/inventory.slop) adds duplicate rows, reports bad quantities and overflow by line number, and prints the valid totals in key order.
 - **M.Stable. [Handle interrupted work and edge cases](design/stability.md).** Output printed before a fold survives if a worker fails. Batches with more than 32 commands run in groups. Focus prints the revision you need to narrow an ambiguous edit, and the compiler applies the same depth limit to inferred and explicit generic types.
+- **[Second stability review](design/review-wave2.md).** Grep reports failed reads while keeping other matches, disk reports keep successful roots, and AWK preserves completed output on error. Focus can shorten records that share nested types, and the proof tools give more precise diagnostics.
 
 [Compare `v0.1.0` with `main`](https://github.com/callmemorgan/sloplang/compare/v0.1.0...main)
 
