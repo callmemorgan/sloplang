@@ -1,0 +1,126 @@
+use std.queue.{Transfer,bounded,queued,try_send,try_receive,stop}
+use std.process.{Event,wait_event,open_pool,close_pool}
+use apps.parallel.options.{Options}
+use apps.parallel.input.{Reader,reader,group}
+use apps.parallel.jobs.{Run,runner,active,issued,available,stopped,result,start,complete,progress,halt}
+
+pub fn diagnose(xargs:Bool,reason:Bytes)->Unit = {
+  err_bytes(if xargs then "xargs: " else "sparallel: ")
+  err_line(reason)
+}
+
+fn problem(xargs:Bool,reason:Bytes)->Bool = {
+  diagnose(xargs,reason)
+  false
+}
+
+fn success(r:Run,action:Result[Unit,Bytes])->Bool =
+  match action { Ok => true, Err(reason) => problem(r.o.xargs,reason) }
+
+fn message(data:Bytes)->ByteVec = {
+  let mut bytes=byte_vec()
+  vec_extend(mut bytes,data)
+  move(bytes)
+}
+
+// Read at most two complete jobs ahead of the workers. Drain these before
+// releasing the input block. Only an unfinished item or batch spans reads.
+fn feed(r:Run,source:Reader,block:Bytes,last:Bool)->Bool = {
+  let mut q=bounded[ByteVec](2)
+  let mut pending=Vec[ByteVec]()
+  let mut received=Vec[ByteVec]()
+  let mut status=Empty
+  let mut i=if r.o.items then r.o.end+1 else 0
+  let mut more=true
+  let mut fuel=usize_max()
+  while more || queued(q)>0 decreases fuel {
+    fuel=fuel-1
+    if more && queued(q)<q.capacity {
+      scratch {
+        match group(source,r.o,block,i,last) {
+          Err(reason) => { return problem(r.o.xargs,reason) },
+          Ok(job) => {
+            i=job.next
+            more=job.data!=""
+            if more { pending.push(message(job.data)) }
+          }
+        }
+      }
+      if more {
+        try_send(mut q,mut pending,mut status)
+        if status!=Sent { return problem(r.o.xargs,"queue refused a job") }
+      }
+    }
+    if active(r)>0 {
+      let wait=!available(r) && (queued(q)==q.capacity || !more)
+      scratch {
+        if !success(r,progress(r,wait)) { return false }
+      }
+    }
+    if stopped(r) {
+      stop(mut q)
+      return true
+    }
+    if available(r) && queued(q)>0 {
+      try_receive(mut q,mut received,mut status)
+      if status!=Received { return problem(r.o.xargs,"missing queued job") }
+      scratch {
+        let job=received.pop()
+        if !success(r,start(r,vec_bytes(job))) { return false }
+      }
+    }
+  }
+  true
+}
+
+fn consume(r:Run)->Bool = {
+  let source=reader(r.o)
+  if r.o.items { return feed(r,source,"",true) }
+  let mut fuel=usize_max()
+  while !stopped(r) decreases fuel {
+    fuel=fuel-1
+    scratch {
+      match wait_event(r.pool,65536) {
+        Err(code) => { return problem(r.o.xargs,error_text(code)) },
+        Ok(event) => match event {
+          InputData(bytes) => { if !feed(r,source,bytes,false) { return false } },
+          EndOfInput => { return feed(r,source,"",true) },
+          Completed(job) => { if !success(r,complete(r,job)) { return false } },
+          Idle => { return problem(r.o.xargs,"input polling stopped") }
+        }
+      }
+    }
+  }
+  true
+}
+
+fn drive(r:Run)->usize = {
+  // A bad input record closes admission. Every command already launched
+  // still gets a reply, including jobs cancelled by --halt=now.
+  let valid=consume(r)
+  if !valid && !success(r,halt(r,0)) { return 2 }
+  if valid && issued(r)==0 && r.o.empty && !success(r,start(r,"")) { return 2 }
+  while active(r)>0 decreases active(r) {
+    scratch {
+      if !success(r,progress(r,true)) { return 2 }
+    }
+  }
+  if valid then result(r) else 2
+}
+
+pub fn dispatch(o:Options)->usize = match open_pool(o.jobs) {
+  Err(code) => {
+    diagnose(o.xargs,error_text(code))
+    2
+  },
+  Ok(pool) => {
+    let status=drive(runner(o,pool))
+    match close_pool(pool) {
+      Ok => status,
+      Err(code) => {
+        diagnose(o.xargs,error_text(code))
+        2
+      }
+    }
+  }
+}

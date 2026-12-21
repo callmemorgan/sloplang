@@ -1,0 +1,136 @@
+use std.process.{Pool,Completion,Event,submit,cancel_job,wait_event,poll_event}
+use apps.parallel.options.{Options}
+use apps.parallel.command.{executable,command}
+use apps.parallel.output.{arguments,preview,outcome,publish}
+
+// Slots are recycled only after publication. A slow first job can leave
+// at most two windows of running and completed jobs in the dispatcher.
+// Counts track issued jobs, active jobs, printed replies, status and halt.
+pub type Run = {o:Options,pool:Pool,path:Bytes,counts:Words,ids:Words,commands:Strings,
+                names:Strings,codes:Words,times:Words,output:Strings,errors:Strings}
+
+pub fn runner(o:Options,pool:Pool)->Run = {
+  let n=2*o.jobs
+  let path=if o.dry then o.command else executable(o.command)
+  Run(o,pool,path,words(5),words(n),strings(),strings(),words(n),words(n),strings(),strings())
+}
+
+pub fn issued(r:Run)->usize = word_get(r.counts,0)
+pub fn active(r:Run)->usize = word_get(r.counts,1)
+fn printed(r:Run)->usize = word_get(r.counts,2)
+pub fn result(r:Run)->usize = word_get(r.counts,3)
+pub fn stopped(r:Run)->Bool = word_get(r.counts,4)!=0
+
+pub fn available(r:Run)->Bool =
+  active(r)<r.o.jobs && issued(r)-printed(r)<word_len(r.ids)
+
+fn slot(r:Run,id:usize)->usize = {
+  for i in 0..word_len(r.ids) {
+    if word_get(r.ids,i)==id { return i }
+  }
+  word_len(r.ids)
+}
+
+pub fn start(r:Run,data:Bytes)->Result[Unit,Bytes] = {
+  if issued(r)==usize_max() { return Err("too many jobs") }
+  let id=issued(r)+1
+  let o=r.o
+  let mut argv=command(o,data,id)?
+  let input=if o.pipe then data else ""
+  let description=if o.trace || o.json || o.dry then arguments(argv) else ""
+  if o.trace { err_line(description) }
+  if o.dry {
+    preview(o,id,description,input)
+    word_set(r.counts,0,id)
+    word_set(r.counts,2,id)
+    return Ok()
+  }
+  let i=slot(r,0)
+  if i==word_len(r.ids) { return Err("no free reply slot") }
+  argv.set(0,r.path)
+  match submit(r.pool,id,argv,input,o.timeout) {
+    Ok => (),
+    Err(code) => { return Err(error_text(code)) }
+  }
+  word_set(r.ids,i,id)
+  if o.json { text_set(r.commands,i,description) }
+  word_set(r.counts,0,id)
+  word_set(r.counts,1,active(r)+1)
+  Ok()
+}
+
+fn show(r:Run,i:usize)->Unit = {
+  publish(r.o,word_get(r.ids,i),text_get(r.commands,i),text_get(r.names,i),
+          word_get(r.codes,i),word_get(r.times,i),text_get(r.output,i),text_get(r.errors,i))
+  word_set(r.ids,i,0)
+  text_set(r.commands,i,"")
+  text_set(r.names,i,"")
+  text_set(r.output,i,"")
+  text_set(r.errors,i,"")
+  word_set(r.counts,2,printed(r)+1)
+}
+
+pub fn halt(r:Run,finished:usize)->Result[Unit,Bytes] = {
+  word_set(r.counts,4,1)
+  if r.o.halt==2 {
+    for i in 0..word_len(r.ids) {
+      let id=word_get(r.ids,i)
+      if id!=0 && id!=finished && text_length(r.names,i)==0 {
+        match cancel_job(r.pool,id) {
+          Ok => (),
+          Err(code) => { return Err(error_text(code)) }
+        }
+      }
+    }
+  }
+  Ok()
+}
+
+pub fn complete(r:Run,job:Completion)->Result[Unit,Bytes] = {
+  let i=slot(r,job.id)
+  if i==word_len(r.ids) { return Err("unknown job ID") }
+  word_set(r.counts,1,active(r)-1)
+  let report=job.report
+  let exit=outcome(r.o,report.status)
+  if !stopped(r) && exit.status>result(r) { word_set(r.counts,3,exit.status) }
+  // A downstream pipe can block. Cancel siblings before publishing a
+  // failure. The completion just received no longer has a process slot.
+  if !stopped(r) && exit.status!=0 && (exit.halt || r.o.halt!=0) { halt(r,job.id)? }
+  // Keep out-of-order output as raw bytes. Encode only while printing it.
+  if !r.o.ordered || job.id==printed(r)+1 then {
+    publish(r.o,job.id,text_get(r.commands,i),exit.name,exit.code,report.elapsed,report.stdout,report.stderr)
+    text_set(r.commands,i,"")
+    word_set(r.ids,i,0)
+    word_set(r.counts,2,printed(r)+1)
+    if r.o.ordered {
+      for k in 0..word_len(r.ids) {
+        if printed(r)==issued(r) { break }
+        let next=slot(r,printed(r)+1)
+        if next==word_len(r.ids) || text_length(r.names,next)==0 { break }
+        scratch { show(r,next) }
+      }
+    }
+  } else {
+    text_set(r.names,i,exit.name)
+    word_set(r.codes,i,exit.code)
+    word_set(r.times,i,report.elapsed)
+    text_set(r.output,i,report.stdout)
+    text_set(r.errors,i,report.stderr)
+  }
+  Ok()
+}
+
+// While feeding a buffered block, keep draining child pipes and checking
+// deadlines. Wait only when the worker or reply window is full.
+pub fn progress(r:Run,wait:Bool)->Result[Unit,Bytes] = {
+  let event=if wait then wait_event(r.pool,0) else poll_event(r.pool)
+  match event {
+    Err(code) => Err(error_text(code)),
+    Ok(ev) => match ev {
+      Completed(job) => complete(r,job),
+      Idle => Ok(),
+      EndOfInput => Err("unexpected end of input"),
+      InputData(data) => Err("unexpected input")
+    }
+  }
+}

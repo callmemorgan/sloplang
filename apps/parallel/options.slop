@@ -1,0 +1,145 @@
+use apps.common.decimal.{number,scaled}
+
+pub type Options = {xargs:Bool,jobs:usize,batch:usize,limit:usize,timeout:usize,
+                   split:Bool,delim:u8,pipe:Bool,marker:Bytes,empty:Bool,
+                   ordered:Bool,halt:usize,json:Bool,dry:Bool,trace:Bool,
+                   command:Bytes,first:usize,end:usize,items:Bool}
+
+fn separator(s:Bytes)->Result[usize,Bytes] = {
+  if s.len==1 { return Ok(widen(s[0])) }
+  if s=="\\n" { return Ok(10) }
+  if s=="\\0" { return Ok(0) }
+  if s=="\\t" { return Ok(9) }
+  if s=="\\r" { return Ok(13) }
+  if s=="\\\\" { return Ok(92) }
+  Err("expected a single delimiter byte or \\n, \\0, \\t, \\r or \\\\")
+}
+
+fn duration(s:Bytes)->Result[usize,Bytes] = {
+  if s.len>=2 && s[s.len-2..s.len]=="ms" { return number(s[0..s.len-2]) }
+  if s.len>=1 && s[s.len-1]==115 { return scaled(s[0..s.len-1],1000) }
+  number(s)
+}
+
+fn value_flag(s:Bytes)->Bytes = {
+  if s=="--jobs" || s=="--max-procs" || s=="-j" || s=="-P" { return "jobs" }
+  if s=="--max-args" || s=="-n" { return "batch" }
+  if s=="--max-chars" || s=="-s" { return "size" }
+  if s=="--delimiter" || s=="-d" { return "delim" }
+  if s=="--replace" || s=="-I" { return "marker" }
+  if s=="--timeout" { return "time" }
+  ""
+}
+
+fn halt_mode(s:Bytes)->usize = {
+  if s=="soon" || s=="soon,fail=1" { return 1 }
+  if s=="now" || s=="now,fail=1" { return 2 }
+  0
+}
+
+// After the executable name every flag belongs to the child. Only the
+// optional ::: separator has meaning to the dispatcher at that point.
+pub fn parse(xargs:Bool)->Result[Options,Bytes] = {
+  let flags=word_map()
+  let mut jobs=if xargs then 1 else 4
+  let mut batch=if xargs then 256 else 1
+  let mut limit=131072
+  let mut ms=0
+  let mut delim=10
+  let mut marker=if xargs then "" else "{}"
+  let mut halt=0
+  let mut i=if xargs then 1 else 0
+  while i<argc() decreases argc()-i {
+    let s=arg(i)
+    if s.len<2 || s[0]!=45 { break }
+    i=i+1
+    if s=="--" { break }
+    if s=="--keep-order" then map_put(flags,"k",1)
+    else if s=="--json" then map_put(flags,"json",1)
+    else if s=="--pipe" then map_put(flags,"pipe",1)
+    else if s=="--dry-run" then map_put(flags,"dry",1)
+    else if s=="--no-run-if-empty" then map_put(flags,"r",1)
+    else if s=="--verbose" then map_put(flags,"t",1)
+    else if s=="--null" then {
+      map_put(flags,"delim",1)
+      delim=0
+    } else if s=="--halt" || s=="--halt-on-error" || s=="--halt-now" || starts_with(s,0,"--halt=") then {
+      halt=if s=="--halt-now" then 2 else 1
+      if starts_with(s,0,"--halt=") then {
+        halt=halt_mode(s[7..s.len])
+        if halt==0 { return Err("expected soon or now after --halt=") }
+      } else if s=="--halt" && i<argc() && halt_mode(arg(i))!=0 {
+        halt=halt_mode(arg(i))
+        i=i+1
+      }
+    } else {
+      let long=s[1]==45
+      let mut start=1
+      if !long {
+        while start<s.len && contains("0krt",s[start]) decreases s.len-start {
+          let flag=s[start..start+1]
+          if flag=="0" then {
+            map_put(flags,"delim",1)
+            delim=0
+          } else map_put(flags,flag,1)
+          start=start+1
+        }
+        if start==s.len { continue }
+      }
+      let stop=if long then find_byte(s,2,61) else start+1
+      let name=if long then s[0..stop] else join_bytes("-",s[start..stop])
+      let key=value_flag(name)
+      if key=="" { return Err(join_bytes("unknown option ",name)) }
+      let mut value=""
+      if stop<s.len then {
+        value=s[if long then stop+1 else stop..s.len]
+      } else {
+        if i==argc() { return Err(join_bytes("missing value for ",name)) }
+        value=arg(i)
+        i=i+1
+      }
+      if value=="" { return Err(join_bytes("empty value for ",name)) }
+      map_put(flags,key,1)
+      if key=="jobs" then { jobs=number(value)? }
+      else if key=="batch" then { batch=number(value)? }
+      else if key=="size" then { limit=number(value)? }
+      else if key=="time" then { ms=duration(value)? }
+      else if key=="delim" then { delim=separator(value)? }
+      else { marker=value }
+    }
+  }
+  if jobs==0 { jobs=32 }
+  if jobs>32 { return Err("expected 1 to 32 jobs, or 0 for 32") }
+  if batch==0 { return Err("expected a positive item count") }
+  let pipe=map_has(flags,"pipe")
+  let replace=map_has(flags,"marker")
+  if xargs && (replace || pipe) && !map_has(flags,"batch") { batch=1 }
+  if limit==0 || limit>131072 { return Err("expected a command size between 1 and 131072 bytes") }
+  if !pipe && batch>4095 { return Err("at most 4095 items per command") }
+  if pipe && replace { return Err("--pipe and -I cannot be combined") }
+  if !xargs && marker=="{#}" { return Err("{#} is reserved for the job number") }
+  let mut end=argc()
+  for k in i..argc() {
+    if arg(k)==":::" {
+      end=k
+      break
+    }
+  }
+  if i==end && !xargs { return Err("expected a command") }
+  let command=if i==end then "/bin/echo" else arg(i)
+  if command=="" { return Err("empty command name") }
+  if i<end { i=i+1 }
+  if end-i>=4096 { return Err("too many fixed arguments") }
+  if pipe && end<argc() { return Err("--pipe reads from stdin") }
+  if pipe {
+    for j in i..end {
+      let a=arg(j)
+      if marker!="" && find_bytes(a,0,marker)<a.len { return Err("--pipe sends items to stdin, omit the item placeholder") }
+    }
+  }
+  let split=xargs && !map_has(flags,"delim") && !replace && !pipe
+  let empty=xargs && !replace && !pipe && !map_has(flags,"r")
+  Ok(Options(xargs,jobs,batch,limit,ms,split,narrow(delim),pipe,marker,empty,
+             map_has(flags,"k"),halt,map_has(flags,"json"),map_has(flags,"dry"),map_has(flags,"t"),
+             command,i,end,end<argc()))
+}

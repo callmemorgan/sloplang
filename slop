@@ -19,7 +19,7 @@ print_help() {
         '                       [--body EXPR | --replace OLD NEW | --patch | --range START END TEXT]' \
         "                       [--import 'module.{name}'] [--preview | --emit-c] [--prove]" \
         '       slop outline < FILE' \
-        '       slop grep | fd | du | jq | awk | csv | diff | wasm [arguments...]' \
+        '       slop grep | fd | du | jq | awk | csv | diff | parallel | xargs | wasm [arguments...]' \
         '       slop --version' \
         '' \
         'Build, check, run and focus --prove accept --cache-dir DIR [--cache-stats].' \
@@ -94,12 +94,15 @@ case ${1-} in
         fi
         [ "$#" -eq 1 ] || usage
         app=slop-outline; target=check ;;
-    grep|fd|du|jq|awk|csv|diff) app=s$1; target=apps ;;
+    grep|fd|du|jq|awk|csv|diff|parallel) app=s$1; target=apps ;;
+    xargs) app=sparallel; target=apps ;;
     build|check|run) mode=$1; app= ;;
     *) usage ;;
 esac
+tool=$1
 shift
 if [ -n "$app" ]; then
+    if [ "$tool" = xargs ]; then set -- --xargs "$@"; fi
     if [ ! -x "$root/build/$app" ]; then
         echo "Run make $target to build $app." >&2
         exit 2

@@ -62,12 +62,9 @@ The [two-workspace example](../examples/README.md#check-two-workspaces) runs a c
 
 ### Exchange owned data between workers
 
-For longer-lived workers, explore an optional library for typed messages and supervision. A first exercise could send owned byte buffers through a queue with a fixed capacity.
+The [first implementation](roadmap.md#m6-send-owned-data-through-a-bounded-queue) uses a local queue and separate child processes. The dispatcher knows who owns each buffer and which jobs still need results. Each child receives an input snapshot.
 
-1. Transfer ownership to the receiving worker. Reject a borrowed view that might outlive its owner.
-2. Specify what happens when the queue fills up or the receiver stops. Release queued data on cancellation.
-3. Stop one worker after it starts a task. Its sibling should finish. Identify the interrupted request and distinguish a lost reply from an ordinary error.
-4. Compare serial and parallel results in a stable order. Measure throughput and peak memory.
+Could long-lived Slop workers exchange typed messages directly? A useful experiment would transfer a buffer between workers without taking a snapshot, keep the same guarantees when the receiver stops and measure how much copying that saves. Compare output order, throughput and peak memory with [the process version](roadmap.md#reproduce-the-measurement).
 
 A worker can fail after changing a file and before reporting success. Restarting it cannot guarantee that an operation happened exactly once.
 

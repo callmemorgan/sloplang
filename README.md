@@ -56,7 +56,7 @@ The [native runner](tools/testing.md) builds and runs the programs in [the suite
 ## Where to go next
 
 - **Write a program.** [Read a first function](GUIDE.md#read-a-slop-function), [look up syntax](design/card.md#native-compiler) or [find a library helper](GUIDE.md#standard-library).
-- **Use the command-line tools.** Run `make check-apps` to build and test [`grep`, `fd`, `du`, `jq`, `awk`, `csv` and `diff`](apps/README.md).
+- **Use the command-line tools.** Run `make check-apps` to build and test [`grep`, `fd`, `du`, `jq`, `awk`, `csv`, `diff` and `parallel`](apps/README.md). Try [counting two CSV files in parallel](apps/README.md#parallel-and-xargs).
 - **Explore the compiler.** A [checked-in C snapshot](bootstrap/snapshot/) builds the first compiler. The [native build](bootstrap/README.md#self-hosting) then compiles Slop with itself and compares successive generations of C. A shared C runtime handles memory, I/O and worker threads. The system C compiler optimizes and links the result.
 - **Explore verification.** [Separate proof jobs](GUIDE.md#verification-experiments) cover selected programs and compiler operations. General memory safety and compiler correctness remain open goals.
 

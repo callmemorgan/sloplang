@@ -98,16 +98,16 @@ static inline Bytes sl_env_value(Bytes name) {
 #endif
 
 static inline void sl_flush_stdout(void) {
-    require(fflush(stdout) == 0 && !ferror(stdout), "output error");
+    slop_check_write(fflush(stdout) == 0 && !ferror(stdout), "output error");
 }
 
 static inline void sl_err_bytes(Bytes text) {
-    require(fwrite(text.data, 1, text.len, stderr) == text.len, "error output failed");
+    slop_check_write(fwrite(text.data, 1, text.len, stderr) == text.len, "error output failed");
 }
 
 static inline void sl_err_line(Bytes text) {
     sl_err_bytes(text);
-    require(fputc('\n', stderr) != EOF, "error output failed");
+    slop_check_write(fputc('\n', stderr) != EOF, "error output failed");
 }
 
 // A terminal can supply more data after Ctrl-D. Once any Slop reader sees

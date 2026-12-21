@@ -296,12 +296,15 @@ exit 23
             result = subprocess.run([script, mode, *args], env=self.env, capture_output=True, timeout=5, check=False)
             self.assertEqual(result.returncode, 2)
             self.assertIn(hint, result.stderr)
-        for mode in ("grep", "fd", "du", "jq", "awk", "csv", "diff", "wasm"):
+        for mode in ("grep", "fd", "du", "jq", "awk", "csv", "diff", "parallel", "xargs", "wasm"):
             with self.subTest(mode=mode):
-                app = self.write("build/s" + mode, '#!/bin/sh\nprintf "%s\\n" "$@"\n', executable=True)
+                name = "parallel" if mode == "xargs" else mode
+                app = self.write("build/s" + name, '#!/bin/sh\nprintf "%s\\n" "$@"\n', executable=True)
                 args = ["--help", "two words"]
                 self.env["PYTHON"] = str(app)
                 output = subprocess.check_output([script, mode, *args], env=self.env, timeout=5)
                 if mode == "wasm":
                     args.insert(0, str(self.work / "tools/wasm.py"))
+                if mode == "xargs":
+                    args.insert(0, "--xargs")
                 self.assertEqual(output.decode().splitlines(), args)

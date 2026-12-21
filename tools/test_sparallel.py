@@ -1,0 +1,287 @@
+"""Literal input, command dispatch, order, cancellation and process limits."""
+
+import errno
+import json
+import os
+from pathlib import Path
+import select
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+from tools.app_test import AppTests
+
+WORKER = r'''
+import os, sys, time
+item = sys.argv[1]
+with open("attempts", "a") as f:
+    print(item, os.getpid(), file=f)
+def wait(name):
+    while not os.path.exists(name):
+        time.sleep(.005)
+if item == "first":
+    open("started","w").close()
+    wait("release")
+if item == "second":
+    wait("started")
+if item == "fourth":
+    open("fourth","w").close()
+if item == "third":
+    open("release","w").close()
+if item in ("fail", "large-failure"):
+    wait("started")
+    if item == "large-failure":
+        print("x"*500000)
+    sys.stderr.write("problem\n")
+    sys.exit(7)
+if item == "overflow":
+    sys.stdout.buffer.write(b"x"*1048577)
+if item == "slow":
+    time.sleep(30)
+if item == "signal":
+    import signal
+    os.kill(os.getpid(), signal.SIGTERM)
+if item == "binary":
+    sys.stdout.buffer.write(b"\xff\x00")
+    sys.stderr.buffer.write(b"\xfefe")
+    sys.exit(0)
+if item == "copy":
+    sys.stdout.buffer.write(sys.stdin.buffer.read())
+    sys.exit(0)
+print(item)
+'''
+
+
+class ParallelTests(AppTests):
+    name = "parallel"
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="slop jobs ")))
+        script = self.root / "worker helper.py"
+        script.write_text(WORKER)
+        self.worker = (sys.executable, "-S", script)
+
+    def invoke(self, *args, data=b"", status=0, errors=False, env=None):
+        p = subprocess.run([self.exe, *args], cwd=self.root, input=data, env=env,
+                           timeout=15, capture_output=True)
+        self.assertEqual(p.returncode, status, (args[:5], p.stderr[:400], p.stdout[:300]))
+        if not errors:
+            self.assertEqual(p.stderr, b"")
+        self.assertNotIn(b"Slop runtime error", p.stderr)
+        return p
+
+    def docs(self, *args, **kw):
+        return [json.loads(line) for line in self.invoke(*args, **kw).stdout.splitlines()]
+
+    def attempts(self):
+        return [(name, int(pid)) for name, pid in
+                (row.split() for row in (self.root / "attempts").read_text().splitlines())]
+
+    def test_arguments_are_literal_and_not_reprocessed(self):
+        items = ["two words", "", "line\nend", "$(touch injected)", "a; echo nope", "{}", "{#}", "*"]
+        p = self.invoke("-kj3", "--", "printf", "%s\\0", "p{#}-{}-{}", ":::", *items)
+        self.assertEqual(p.stdout, b"".join(f"p{i}-{s}-{s}\0".encode() for i, s in enumerate(items, 1)))
+        self.assertFalse((self.root / "injected").exists())
+        self.assertEqual(self.invoke("-k", "printf", "<%s>\\n", data=b"one two\n\"three\"\n\nx").stdout,
+                         b'<one two>\n<"three">\n<>\n<x>\n')
+        self.assertEqual(self.invoke("--keep-order", "-I%", "printf", "%s", data=b"").stdout, b"")
+        self.assertEqual(self.invoke("-k", "-IX", "printf", "%s", "X/X", data=b"z\n").stdout, b"z/z")
+
+    def test_binary_delimiters_and_json_round_trip(self):
+        items = [b"line\nend", b"", b"\xff\x01", b"two words", b"\x1b[0m"]
+        p = self.invoke("-0k", "-j2", "printf", "%s\\0", data=b"\0".join(items))
+        self.assertEqual(p.stdout, b"\0".join(items) + b"\0")
+        docs = self.docs("-0k", "--json", "printf", "%s", data=b"\0".join(items))
+        self.assertEqual([row["id"] for row in docs], [1, 2, 3, 4, 5])
+        self.assertEqual(docs[2]["argv"][-1], {"hex": "ff01"})
+        self.assertEqual(docs[2]["stdout"], {"hex": "ff01"})
+        self.assertTrue(all(row["status"] == "exit" and row["code"] == 0 for row in docs))
+        row, = self.docs("--json", *self.worker, ":::", "binary")
+        self.assertEqual((row["stdout"], row["stderr"]), ({"hex": "ff00"}, {"hex": "fe6665"}))
+
+    def test_dry_run_includes_argv_and_does_no_work(self):
+        docs = self.docs("--dry-run", "-n2", "not-installed", "--opt={}", "{#}", ":::", "a", "b b", "c")
+        self.assertEqual(docs, [["not-installed", "--opt=a", "--opt=b b", "1"],
+                                ["not-installed", "--opt=c", "2"]])
+        rows = self.docs("--dry-run", "--pipe", "--json", *self.worker, "copy", data=b"one\ntwo")
+        self.assertEqual([r["stdin_bytes"] for r in rows], [4, 3])
+        self.assertTrue(all(r["status"] == "dry_run" for r in rows))
+        self.assertFalse((self.root / "attempts").exists())
+        p = self.invoke("-t", "printf", "%s", ":::", "a b", errors=True)
+        self.assertEqual((p.stdout, json.loads(p.stderr)), (b"a b", ["printf", "%s", "a b"]))
+
+    def test_default_xargs_grouping_quotes_and_empty_input(self):
+        opts = ("--xargs", "-P2", "-kn3", "--dry-run", "echo")
+        data = b"""  one "two three"\tfour\\ five\n'' a'b'"c" "d'e" e\\x"""
+        self.assertEqual(self.docs(*opts, data=data),
+                         [["echo", "one", "two three", "four five"], ["echo", "", "abc", "d'e"], ["echo", "ex"]])
+        self.assertEqual(self.invoke("--xargs", data=b"").stdout, b"\n")
+        self.assertEqual(self.invoke("--xargs", "-r", data=b" \n").stdout, b"")
+        self.assertEqual(self.invoke("echo", data=b"").stdout, b"")
+        self.assertEqual(self.invoke("--xargs", "-IXX", "printf", "%s,", "XX",
+                                     data=b"one two\nthree").stdout, b"one two,three,")
+        self.assertEqual(self.docs("--xargs", "-d:", "-n2", "--dry-run", "echo",
+                                   data=b"one two:'three':four::"),
+                         [["echo", "one two", "'three'"], ["echo", "four", ""]])
+        self.assertEqual(self.docs("--xargs", "-s11", "--dry-run", "echo", data=b"aa bb cc"),
+                         [["echo", "aa", "bb"], ["echo", "cc"]])
+
+    def test_quoted_word_and_records_across_reads(self):
+        data = b"x" * 65534
+        for word in (b"'" + data + b" y'", data + b"\\ y", b"'" + data + b"'" + b"\\ y"):
+            self.assertEqual(self.docs("--xargs", "--dry-run", "echo", data=word),
+                             [["echo", data.decode() + " y"]])
+        records = [data + b"\t", b"\t", data + b"more\t", b"last"]
+        self.assertEqual(self.invoke("-kj3", "--pipe", "-n2", "-d\\t", "cat",
+                                     data=b"".join(records)).stdout, b"".join(records))
+        raw = b"row\xff\n\x00two\x00\x00last\n"
+        self.assertEqual(self.invoke("--pipe", "-0k", "-n2", "cat", data=raw).stdout, raw)
+        self.assertEqual(self.invoke("--pipe", "cat", data=b"x"*1048576).stdout, b"x"*1048576)
+
+    def test_continuous_refill_and_ordered_replies(self):
+        args = ("-j2", "--timeout", "4s", *self.worker, ":::", "first", "second", "third")
+        p = self.invoke(*args)
+        self.assertEqual(p.stdout.splitlines()[0], b"second")
+        self.assertCountEqual(p.stdout.splitlines(), [b"first", b"second", b"third"])
+        (self.root / "started").unlink()
+        (self.root / "release").unlink()
+        self.assertEqual(self.invoke("-k", *args).stdout, b"first\nsecond\nthird\n")
+
+    def test_halt_now_cancels_earlier_work_and_discards_waiting_input(self):
+        docs = self.docs("--json", "--halt", "now,fail=1", "-kj2", "--timeout", "4s",
+                         *self.worker, ":::", "first", "fail", "never", "also-never", status=1)
+        self.assertEqual([(d["id"], d["status"], d["code"]) for d in docs],
+                         [(1, "signal", signal.SIGKILL), (2, "exit", 7)])
+        self.assertEqual(docs[1]["stderr"], "problem\n")
+        self.assertCountEqual([name for name, pid in self.attempts()], ["first", "fail"])
+        for name, pid in self.attempts():
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+
+    def test_halt_now_cancels_before_writing_a_large_reply(self):
+        args = ["--json", "--halt=now", "-j2", "--timeout", "8s", *self.worker,
+                ":::", "first", "large-failure"]
+        with subprocess.Popen([self.exe, *args], cwd=self.root, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as p:
+            try:
+                self.assertTrue(select.select([p.stdout], [], [], 5)[0])
+                pid = dict(self.attempts())["first"]
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
+            finally:
+                output, errors = p.communicate(timeout=10)
+        self.assertEqual((p.returncode, errors), (1, b""))
+        self.assertEqual([(r["id"], r["status"]) for r in map(json.loads, output.splitlines())],
+                         [(2, "exit"), (1, "signal")])
+
+    def test_ordered_replies_put_a_bound_on_read_ahead(self):
+        args = ["-kj2", "--timeout", "8s", *self.worker, ":::", "first", "second", "quick",
+                "fourth", *map(str, range(16))]
+        with subprocess.Popen([self.exe, *args], cwd=self.root, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as p:
+            try:
+                until = time.monotonic() + 5
+                while not (self.root / "fourth").is_file() and time.monotonic() < until:
+                    time.sleep(.005)
+                self.assertTrue((self.root / "fourth").is_file())
+                self.assertFalse(select.select([p.stdout], [], [], .1)[0])
+                self.assertEqual(len(self.attempts()), 4)
+            finally:
+                (self.root / "release").touch()
+                output, errors = p.communicate(timeout=10)
+        self.assertEqual((p.returncode, errors), (0, b""))
+        self.assertEqual(output.decode().splitlines(), args[args.index(":::") + 1:])
+
+    def test_malformed_input_still_reports_every_accepted_job(self):
+        p = self.invoke("--json", "-j2", "printf", "%s", data=b"good\nnot\0valid\nnever\n",
+                        status=2, errors=True)
+        self.assertIn(b"NUL", p.stderr)
+        self.assertEqual(json.loads(p.stdout)["stdout"], "good")
+
+    def test_downstream_close_reaps_active_children_without_a_diagnostic(self):
+        reader, writer = os.pipe()
+        os.close(reader)
+        with os.fdopen(writer, "wb") as dest:
+            p = subprocess.run([self.exe, "-j2", "--timeout", "5s", *self.worker, ":::",
+                                "first", "second"], cwd=self.root, stdout=dest,
+                               stderr=subprocess.PIPE, timeout=10)
+        self.assertEqual((p.returncode, p.stderr), (-signal.SIGPIPE, b""))
+        self.assertEqual(len(self.attempts()), 2)
+        for item, pid in self.attempts():
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+
+    def test_halt_soon_finishes_active_work_and_never_retries(self):
+        docs = self.docs("--json", "--halt", "-kj2", "--timeout", "500ms",
+                         *self.worker, ":::", "first", "fail", "never", status=1)
+        self.assertEqual([d["status"] for d in docs], ["timeout", "exit"])
+        self.assertCountEqual([name for name, pid in self.attempts()], ["first", "fail"])
+
+    def test_failure_isolation_and_statuses(self):
+        rows = self.docs("--json", "-kj3", "--timeout=800ms", *self.worker, "{}", ":::",
+                         "overflow", "signal", "ok", "slow", "last", status=1)
+        self.assertEqual([row["status"] for row in rows],
+                         ["output_limit", "signal", "exit", "timeout", "exit"])
+        self.assertEqual(rows[1]["code"], signal.SIGTERM)
+        self.assertIsNone(rows[3]["code"])
+        self.assertEqual(rows[4]["stdout"], "last\n")
+        self.assertCountEqual([item for item, pid in self.attempts()],
+                              ["overflow", "signal", "ok", "slow", "last"])
+        row, = self.docs("--json", "not-a-real-slop-command", ":::", "one", status=1)
+        self.assertEqual((row["status"], row["code"]), ("launch_error", errno.ENOENT))
+
+    def test_xargs_exit_codes_and_paths(self):
+        self.invoke("--xargs", "/bin/false", data=b"x", status=123)
+        self.invoke("--xargs", "-n1", sys.executable, "-S", "-c", "raise SystemExit(255)",
+                    data=b"x y", status=124, errors=True)
+        self.invoke("--xargs", *self.worker, data=b"signal", status=125, errors=True)
+        f = self.root / "noexec"
+        f.write_bytes(b"echo wrong\n")
+        self.invoke("--xargs", str(f), data=b"x", status=126, errors=True)
+        self.invoke("--xargs", "missing", data=b"x", status=127, errors=True)
+        (self.root / "custom").symlink_to("/bin/echo")
+        self.assertEqual(self.invoke("custom", ":::", "hi", env=dict(os.environ, PATH=str(self.root))).stdout,
+                         b"hi\n")
+        self.invoke("custom", ":::", "hi", env=dict(os.environ, PATH="/nonexistent"), status=1, errors=True)
+
+    def test_streaming_while_stdin_stays_open_and_signal_cleanup(self):
+        with subprocess.Popen([self.exe, "-j2", "--timeout", "5000", *self.worker], cwd=self.root,
+                              bufsize=0, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as p:
+            try:
+                p.stdin.write(b"first\nsecond\n")
+                self.assertTrue(select.select([p.stdout], [], [], 4)[0])
+                self.assertEqual(p.stdout.readline(), b"second\n")
+                p.stdin.write(b"another\n")
+                self.assertTrue(select.select([p.stdout], [], [], 4)[0])
+                self.assertEqual(p.stdout.readline(), b"another\n")
+                p.terminate()
+                p.communicate(timeout=5)
+                self.assertEqual(p.returncode, -signal.SIGTERM)
+            finally:
+                if p.poll() is None:
+                    p.terminate()
+                    p.communicate(timeout=6)
+        for item, pid in self.attempts():
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+
+    def test_usage_and_data_errors(self):
+        for args in [(), ("-j33", "echo"), ("-n0", "echo"), ("--unknown", "echo"),
+                     ("-dlong", "echo"), ("--jobs",), ("-I", "", "echo"),
+                     ("--pipe", "echo", ":::", "x"), ("--pipe", "-I!", "echo"),
+                     ("--halt=never", "echo"), ("--timeout", "-1", "echo"),
+                     ("-s0", "echo"), ("-n4096", "echo"), ("--timeout", "9"*50, "echo")]:
+            with self.subTest(args=args):
+                p = self.invoke(*args, status=2, errors=True)
+                self.assertTrue(p.stderr.startswith(b"sparallel: "), p.stderr)
+        for args, data in [(("--xargs", "echo"), b"'unfinished"), (("--xargs",), b"back\\"),
+                           (("echo",), b"a\0b"), (("-s7", "echo"), b"xx"),
+                           (("--pipe", "cat"), b"x"*1048577), (("echo", "{}{}"), b"x"*66000)]:
+            with self.subTest(args=args):
+                self.assertTrue(self.invoke(*args, status=2, errors=True, data=data).stderr)
+        self.assertIn(b"--keep-order", self.invoke("--help").stdout)
+        self.assertIn(b"xargs", self.invoke("--xargs", "--help").stdout)
+        self.assertIn(b"sparallel", self.invoke("--version").stdout)

@@ -91,6 +91,47 @@ Here `emit` gained the `io` effect. The checked report also marks `main` as `aff
 
 Each file uses its own directory for project imports. A revision piped through `-` uses the other file's path. Use `--root DIR` or `--std-root DIR` to override the roots for both revisions. Slop analysis uses the compiler next to `sdiff` or the path in `SLOPC`. Each compiler run has a 60-second deadline and a 1 MiB limit per output stream.
 
+## parallel and xargs
+
+[`sparallel`](sparallel.slop) starts a job for each input line or each item after `:::`. By default, up to four jobs run at once, and the runner prints each job's output together when it finishes. Use `-j N` to set the worker count and `-k` to print results in input order.
+
+Try counting the records in two CSV files at once. The first count should be 2 and the second should be 1. Diff stays silent when the counts match.
+
+```sh
+printf 'id,name\n1,Ada\n2,Lin\n' > build/east.csv
+printf 'id,name\n3,"Kai, Lee"\n' > 'build/west side.csv'
+./slop parallel -kj2 ./slop csv count '{}' ::: build/east.csv 'build/west side.csv' > build/counts
+printf '2\n1\n' > build/expected
+./slop diff build/expected build/counts
+```
+
+For a stream of filenames, pass `-0` to keep spaces and newlines inside each name. The [same runner](parallel/dispatch.slop) accepts `./slop xargs` or `build/sparallel --xargs`. In this mode, `-P` sets the worker count and `-n` limits the items per command.
+
+```sh
+printf '%s\0' build/east.csv 'build/west side.csv' |
+  ./slop xargs -0 -P2 -k -n1 ./slop csv count
+printf 'alpha\nbeta\n' | ./slop parallel --pipe -k tr a-z A-Z
+./slop parallel --dry-run printf '%s\n' '{#} {}' ::: 'two words' 'a;b'
+```
+
+### Choose how to pass the input
+
+- Use an executable path or a command on `PATH`. Put runner options before the command. The runner passes literal arguments and never evaluates a shell command string. Only run commands you trust. The children have the same access to files as the caller.
+- With `parallel`, `{}` stands for the item and `{#}` for the job number, starting at 1. Use `-I STRING` to choose a different item marker. If a template argument contains the marker, the runner repeats that argument for each item in the group. With no item marker, it appends the items. Empty input runs no jobs.
+- With `xargs`, the defaults are one worker, up to 256 words per command and `/bin/echo` if you omit the command. Spaces, tabs and newlines separate words. Quotes and backslashes protect characters. Use `-I STRING` to replace a marker with a literal line. Empty input runs the command once unless you pass `-r`, `-I` or `--pipe`.
+- `-0` and `-d CHAR` read literal items with a single-byte delimiter. In both modes, `--pipe` sends whole records to the child's stdin, including the original delimiters. It defaults to one record per job. Without `--pipe`, child stdin is empty.
+- `-n N` groups up to N items. A command can have up to 4,096 arguments and 131,072 bytes, including the program name and each terminating NUL. Use `-s N` for a smaller byte limit. Oversized template expansions fail. A pipe job accepts up to 1 MiB of input.
+
+### Inspect results and stop on failure
+
+`--dry-run` prints JSON argument lists without starting children. Use `-t` to trace the same lists on stderr during a run. `--json` writes one JSON object per job with its ID, arguments, status, code, elapsed milliseconds and both output streams. An argument or stream with invalid UTF-8 appears as an object with a `hex` field. With `--json --dry-run`, each preview includes how many bytes would go to stdin.
+
+The [process pool](../bootstrap/README.md#refill-a-process-pool) supports 1 to 32 workers. Both `-j` and `-P` accept 0 for 32. Each job can write up to 1 MiB on each stream. With `-k`, the runner keeps at most twice the worker count in running jobs and results waiting to print. It pauses submission if the next result is slow.
+
+Use `--timeout 500` for a 500 ms deadline per job, or `--timeout 2s` for two seconds. By default, there is no deadline. `--halt` stops new submissions after a failure and lets active jobs finish. `--halt=now` cancels active jobs too. A cancelled or timed-out job may already have changed a file. The runner never retries jobs.
+
+`parallel` returns 0 on success, 1 if any job fails and 2 for runner or input errors. In `xargs` mode, ordinary child failures return 123. A child exit of 255 stops new submissions and returns 124. A signal, timeout or capture failure returns 125. Launch failures return 126, or 127 if the executable is missing.
+
 ## grep
 
 [Search](sgrep.slop) files or standard input with case options, globs, context lines and capture replacement.

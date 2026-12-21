@@ -1,0 +1,92 @@
+use apps.parallel.options.{Options}
+
+// Keep the selected pathname, including its basename when it is a symlink.
+// The native launcher still makes the final decision about executability.
+pub fn executable(name:Bytes)->Bytes = {
+  if contains(name,47) { return name }
+  let configured=env_value("PATH")
+  let path=if configured=="" then "/usr/bin:/bin" else configured
+  let info=words(3)
+  let mut first=""
+  let mut found=""
+  let mut i=0
+  while i<=path.len decreases path.len+1-i {
+    let end=find_byte(path,i,58)
+    let dir=if i==end then "." else path[i..end]
+    let candidate=join_bytes(dir,join_bytes("/",name))
+    if first=="" { first=candidate }
+    let target=real_path(candidate)
+    if target!="" && stat_path(target,info)==0 {
+      if found=="" { found=candidate }
+      let mode=word_get(info,0)
+      if mode/4096%16==8 && (mode%2==1 || mode/8%2==1 || mode/64%2==1) {
+        return candidate
+      }
+    }
+    i=end+1
+  }
+  if found!="" then found else first
+}
+
+// Scan the template once. Inserted bytes are never scanned as another
+// placeholder. A repeated marker cannot expand beyond the command budget.
+fn replace(o:Options,s item seq:Bytes,room:usize)->Result[Bytes,Bytes] = {
+  let problem="expanded command exceeds the size limit"
+  if room==0 { return Err(problem) }
+  let dst=buffer()
+  let mut i=0
+  let mut start=0
+  while i<s.len decreases s.len-i {
+    let marker=o.marker!="" && starts_with(s,i,o.marker)
+    if !marker && (o.xargs || !starts_with(s,i,"{#}")) {
+      i=i+1
+      continue
+    }
+    let insert=if marker then item else seq
+    if i-start+insert.len>=room-buf_size(dst) { return Err(problem) }
+    buf_append(dst,s[start..i])
+    buf_append(dst,insert)
+    i=i+(if marker then o.marker.len else 3)
+    start=i
+  }
+  if s.len-start>=room-buf_size(dst) { return Err(problem) }
+  if start==0 { return Ok(s) }
+  buf_append(dst,s[start..s.len])
+  Ok(buf_take_bytes(dst))
+}
+
+pub fn command(o:Options,group:Bytes,id:usize)->Result[Vec[Bytes],Bytes] = {
+  let seq=number_text(id)
+  let mut args=Vec[Bytes]()
+  args.push(o.command)
+  let mut size=o.command.len+1
+  if size>o.limit { return Err("command name exceeds the size limit") }
+  let mut replaced=false
+  for i in o.first..o.end {
+    let s=arg(i)
+    let expand=!o.pipe && o.marker!="" && find_bytes(s,0,o.marker)<s.len
+    if expand { replaced=true }
+    let mut at=0
+    let end=if expand then group.len else 1
+    while at<end decreases end-at {
+      if args.len==4096 { return Err("expanded command exceeds 4096 arguments") }
+      let stop=if expand then find_byte(group,at,0) else 0
+      let item=if expand then group[at..stop] else ""
+      let a=replace(o,s,item,seq,o.limit-size)?
+      args.push(a)
+      size=size+a.len+1
+      at=stop+1
+    }
+  }
+  if !o.pipe && !replaced {
+    if group.len>o.limit-size { return Err("command exceeds the size limit") }
+    let mut at=0
+    while at<group.len decreases group.len-at {
+      if args.len==4096 { return Err("command exceeds 4096 arguments") }
+      let end=find_byte(group,at,0)
+      args.push(group[at..end])
+      at=end+1
+    }
+  }
+  Ok(move(args))
+}

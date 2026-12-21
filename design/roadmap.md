@@ -1,20 +1,36 @@
 # Sloplang roadmap
 
-**Next, we want to pass work between workers without losing track of who owns each buffer.** A bounded queue should tell the sender when it fills up or the receiver stops.
+**Slop can now move owned buffers through a bounded queue.** The first application is [Parallel](../apps/README.md#parallel-and-xargs), which hands work to child processes as slots open up.
 
-These are proposals with no target release date. Each milestone keeps its ID when priorities change. For completed work, see the [changelog](../CHANGELOG.md). The [language card](card.md#native-compiler) covers syntax you can use today.
+Each milestone keeps its ID when priorities change. See the [changelog](../CHANGELOG.md) for completed work and the [language card](card.md#native-compiler) for syntax you can use today.
 
 For a bigger design choice, compare [seven possible futures for Slop](futures.md). Each path applies the same change to a log report and asks what Slop should make easiest for a model.
 
-## Next up
+## Latest milestone
 
 ### M6. Send owned data through a bounded queue
 
-Try [handing off a byte buffer](feature-map.md#exchange-owned-data-between-workers) to a worker. A slow receiver should limit how much work the producer can queue.
+Run `./slop run examples/dispatch.slop` to watch [three buffers pass through two slots](../examples/README.md#hand-off-three-buffers). The sender keeps the third buffer until a slot opens. The compiler rejects sending a borrowed message, reading the previous owner after a move and moving a buffer with a live view.
 
-**First test.** Use a queue with room for two messages. Fill it, try a third send and show who owns that buffer while the queue is full. After a successful send, reject use of the old owner. Reject a borrowed view as a message.
+The [queue tests](../bootstrap/test_queue.py) stop the receiver with both internal vectors holding messages. They check that allocations and frees balance and that each sender can recover its unsent buffer. The [process tests](../bootstrap/test_process_pool.py) cancel a job after it writes a file. Its sibling finishes and the file records just one attempt.
 
-**How to judge it.** Stop the receiver with work still queued. Every waiting sender should get an outcome, every buffer should be released exactly once and a sibling worker should finish. Compare output with a serial run, record peak memory and check that an interrupted job with side effects is never retried automatically.
+The queue lives in one dispatcher. Moving a buffer through it transfers ownership without copying the contents. In `--pipe` mode the dispatcher copies each group into an owned buffer, takes a snapshot and writes the bytes to the child's private input. [Long-lived workers exchanging messages directly](feature-map.md#exchange-owned-data-between-workers) remain an open question.
+
+### Reproduce the measurement
+
+```sh
+make apps
+python3 -m benchmarks.parallel
+```
+
+The [Linux benchmark](../benchmarks/parallel.py) sends 2,048 records of 32 KiB each through `/bin/cat` with ordered output. It checks all 64 MiB byte for byte on every run. A local run across five trials per worker count gave these results.
+
+| Workers | Median seconds | Jobs per second | Peak RSS in KiB |
+| ---: | ---: | ---: | ---: |
+| 1 | 0.4515 | 4,536 | 3,088 |
+| 4 | 0.1489 | 13,755 | 3,052 |
+
+Peak RSS is the highest single-process figure reported by `wait4` across the trials. It excludes the combined memory of simultaneous children. Timing includes starting a process for each record. Both measures depend on the machine and workload.
 
 ## How we choose features
 

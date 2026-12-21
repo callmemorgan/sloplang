@@ -1,0 +1,57 @@
+use apps.parallel.options.{parse}
+use apps.parallel.dispatch.{dispatch,diagnose}
+
+fn usage(xargs:Bool)->Bytes =
+  if xargs then "usage: slop xargs [OPTIONS] [--] [COMMAND [ARG ...]]"
+  else "usage: sparallel [OPTIONS] [--] COMMAND [ARG ...] [::: ITEM ...]"
+
+fn help(xargs:Bool)->Unit = {
+  print_line(usage(xargs))
+  if xargs then {
+    print_line("Read quoted words from stdin. Defaults are one worker and up to 256 items.")
+    print_line("Omit COMMAND to use /bin/echo.")
+    print_line("Use -I STRING to read literal lines and replace STRING in each argument.")
+  } else {
+    print_line("Run one job per line or per item after ::: with up to four workers by default.")
+    print_line("Use {} for an item and {#} for the job number. Otherwise items are appended.")
+    print_line("Use --xargs for quoted words and larger batches.")
+  }
+  print_line("Commands receive literal arguments without shell expansion.")
+  print_line("  -j, -P, --jobs N       simultaneous jobs (1 to 32, 0 selects 32)")
+  print_line("  -k, --keep-order       print replies in input order")
+  print_line("  -n, --max-args N       group up to N items per job")
+  print_line("  -s, --max-chars N      maximum argument bytes including NULs (default 131072)")
+  print_line("  -0, --null             read NUL-delimited items")
+  print_line("  -d, --delimiter C      read literal items delimited by C, \\t, \\r, \\n or \\0")
+  print_line("  -I, --replace STRING   replace STRING in command arguments")
+  print_line("  -r, --no-run-if-empty  skip empty input (default in parallel)")
+  print_line("      --pipe             send records including delimiters to child stdin")
+  print_line("      --timeout MS       per-job deadline (0 disables it, 2s means 2000 ms)")
+  print_line("      --halt[=soon|now]  stop on failure, finish active jobs or cancel them now")
+  print_line("  -t, --verbose          trace each argument list on stderr")
+  print_line("      --dry-run          show argument lists without executing them")
+  print_line("      --json             write one JSON reply per job")
+  print_line("Each job can write up to 1 MiB per stream. Jobs are never retried.")
+  if !xargs { print_line("Exit statuses are 0 for success, 1 for failed jobs and 2 for runner errors.") }
+}
+
+fn main()->usize = {
+  let xargs=argc()>0 && arg(0)=="--xargs"
+  let first=if xargs then 1 else 0
+  if first<argc() && (arg(first)=="--help" || arg(first)=="-h") {
+    help(xargs)
+    return 0
+  }
+  if first<argc() && (arg(first)=="--version" || arg(first)=="-V") {
+    print_line(if xargs then "xargs (Slop)" else "sparallel (Slop)")
+    return 0
+  }
+  match parse(xargs) {
+    Ok(o) => dispatch(o),
+    Err(reason) => {
+      diagnose(xargs,reason)
+      err_line(usage(xargs))
+      2
+    }
+  }
+}

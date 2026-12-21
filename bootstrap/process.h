@@ -29,7 +29,6 @@ typedef struct {
 // Auto-reaping (SIGCHLD ignored or SA_NOCLDWAIT) is suspended until every
 // child is reaped: it would discard the status and free a PID that the
 // group cleanup still signals.
-static volatile sig_atomic_t slop_interrupt;
 static const int slop_signals[] = {SIGINT, SIGTERM, SIGHUP, SIGCHLD, SIGPIPE};
 enum { SLOP_SIGNAL_COUNT = sizeof slop_signals / sizeof *slop_signals };
 static struct sigaction slop_previous[SLOP_SIGNAL_COUNT];

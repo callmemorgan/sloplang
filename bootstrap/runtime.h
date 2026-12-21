@@ -15,6 +15,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if !defined(__wasi__) && !defined(SLOP_WASM_TARGET)
+#include <signal.h>
+static volatile sig_atomic_t slop_interrupt;
+#endif
 
 typedef struct { const uint8_t *data; size_t len; } Bytes;
 typedef struct { const char *kind; size_t end; } Token;
@@ -170,9 +174,19 @@ static inline size_t sl_utf8_error(Bytes source) {
     return utf8_error_range(source, &end);
 }
 
+static inline void slop_check_write(bool ok, const char *reason) {
+    if (ok) return;
+#if !defined(__wasi__) && !defined(SLOP_WASM_TARGET) && defined(SIGPIPE)
+    // A downstream reader stopped. Let pool cleanup reap the children and
+    // propagate SIGPIPE. Other write failures keep their normal diagnostic.
+    if (!slop_workers_active && slop_interrupt == SIGPIPE) exit(2);
+#endif
+    slop_fail_check(reason);
+}
+
 static inline void sl_report_error(Bytes message, size_t offset) {
-    require(fwrite(message.data, 1, message.len, stderr) == message.len &&
-            fprintf(stderr, " at byte %zu\n", offset) >= 0, "output error");
+    slop_check_write(fwrite(message.data, 1, message.len, stderr) == message.len &&
+                     fprintf(stderr, " at byte %zu\n", offset) >= 0, "output error");
 }
 
 // One callback's standard output is a group. Publish it with one locked
@@ -230,7 +244,7 @@ static inline size_t sl_stdout_bytes(void) {
 // A failed worker uses _Exit. Flush the caller's completed output now,
 // before another thread can hold the stream lock or publish a group.
 static inline void slop_begin_workers(void) {
-    require(fflush(stdout) == 0 && !ferror(stdout), "output error");
+    slop_check_write(fflush(stdout) == 0 && !ferror(stdout), "output error");
     slop_workers_active = true;
 }
 
@@ -244,7 +258,7 @@ static inline size_t slop_output_size(void) { return slop_out.len; }
 static inline void slop_output_finish(void *storage) {
     if (storage) memcpy(storage, slop_out.data, slop_out.len);
     else if (slop_out.len)
-        require(fwrite(slop_out.data, 1, slop_out.len, stdout) == slop_out.len, "output error");
+        slop_check_write(fwrite(slop_out.data, 1, slop_out.len, stdout) == slop_out.len, "output error");
     slop_release_snapshots();
     slop_out.active = false;
     slop_out.len = 0;
@@ -261,7 +275,7 @@ static inline void slop_output_release(void) {
 static inline void sl_print_bytes(Bytes text) {
     if (!text.len) return;
     if (!slop_out.active) {
-        require(fwrite(text.data, 1, text.len, stdout) == text.len, "output error");
+        slop_check_write(fwrite(text.data, 1, text.len, stdout) == text.len, "output error");
         slop_account(&slop_written, text.len);
         return;
     }
@@ -281,7 +295,7 @@ static inline void sl_print_bytes(Bytes text) {
 static inline void sl_write_byte(uint8_t c) {
     if (slop_out.active) sl_print_bytes((Bytes){&c, 1});
     else {
-        require(putchar(c) != EOF, "output error");
+        slop_check_write(putchar(c) != EOF, "output error");
         slop_account(&slop_written, 1);
     }
 }
@@ -308,7 +322,7 @@ static inline void sl_print_line(Bytes text) {
 
 // A buffered write may only fail when the program flushes its last bytes.
 static inline int finish_program(size_t status) {
-    require(fflush(stdout) == 0 && !ferror(stdout), "output error");
+    slop_check_write(fflush(stdout) == 0 && !ferror(stdout), "output error");
     return (int)(status % 256u);
 }
 

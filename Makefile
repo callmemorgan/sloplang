@@ -5,7 +5,7 @@ CC ?= cc
 CFLAGS ?= -O2
 FILE ?= examples/hello.slop
 APPFLAGS ?= -O3 -march=native
-APPS := sgrep sfd sdu sjq sawk scsv sdiff
+APPS := sgrep sfd sdu sjq sawk scsv sdiff sparallel
 
 # Match bootstrap.sources.compiler_source(), including original line endings.
 FRONT := compiler/tokenizer.slop compiler/parser.slop
@@ -307,6 +307,14 @@ check-apps: apps
 	  status=0; ../sdiff -u before report > changes || status=$$?; \
 	  test "$$status" = 1; \
 	  printf '%s\n' '--- before' '+++ report' '@@ -1 +1 @@' '-2 180' '+2 190' | cmp - changes; \
+	  ../sparallel -j2 -k printf '%s\n' '{#} {}' ::: 'front end' api > workers; \
+	  printf '%s\n' '1 front end' '2 api' | cmp - workers; \
+	  printf '%s\0' 'front end' api > items; \
+	  ../sparallel --xargs -0 -n2 printf '%s, %s\n' < items > joined; \
+	  printf '%s\n' 'front end, api' | cmp - joined; \
+	  ../sparallel -kj2 ../scsv count '{}' ::: calls.csv services > counts; \
+	  printf '3\n2\n' > expected; \
+	  ../sdiff expected counts; \
 	); \
 	printf '%s\n' 'fn emit()->Unit = ()' 'fn main()->Unit = emit()' > "$$work/a.slop"; \
 	printf '%s\n' 'fn emit()->Unit = print_num(1)' 'fn main()->Unit = emit()' > "$$work/b.slop"; \
