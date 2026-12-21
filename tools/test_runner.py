@@ -1,5 +1,6 @@
 """Run the native suite through the public launcher, including its error paths."""
 
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
@@ -179,6 +180,7 @@ fn main()->Unit = ()
                               cwd=self.root, env=self.env, start_new_session=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as parent:
             marker = self.root / "active.pid"
+            pid = None
             try:
                 end = time.monotonic() + 5
                 while not (marker.is_file() and marker.stat().st_size) and time.monotonic() < end:
@@ -195,8 +197,13 @@ fn main()->Unit = ()
                     os.kill(pid, 0)
                 self.assertEqual(list(self.tmp.iterdir()), [])
             finally:
-                if parent.poll() is None:
-                    parent.kill()
+                # The launcher and runner share one group. Capture starts
+                # the worker in its own group within this private session.
+                with suppress(ProcessLookupError):
+                    os.killpg(parent.pid, signal.SIGKILL)
+                with suppress(ProcessLookupError):
+                    if pid and os.getsid(pid) == parent.pid:
+                        os.killpg(pid, signal.SIGKILL)
 
     def test_borrowed_data_cannot_be_a_child_input(self):
         data = b"""use std.process.{capture_for}

@@ -31,7 +31,7 @@ typedef struct {
 // group cleanup still signals.
 static volatile sig_atomic_t slop_interrupt;
 static const int slop_signals[] = {SIGINT, SIGTERM, SIGHUP, SIGCHLD};
-enum { SLOP_SIGNAL_COUNT = 4 };
+enum { SLOP_SIGNAL_COUNT = sizeof slop_signals / sizeof *slop_signals };
 static struct sigaction slop_previous[SLOP_SIGNAL_COUNT];
 static bool slop_replaced[SLOP_SIGNAL_COUNT];
 
@@ -53,16 +53,23 @@ static inline void slop_restore_signals(void) {
 static inline int slop_watch_signals(void) {
     slop_interrupt = 0;
     struct sigaction cancel = {.sa_handler = slop_cancel_signal};
-    struct sigaction reap = {.sa_handler = SIG_DFL};
     sigemptyset(&cancel.sa_mask);
-    sigemptyset(&reap.sa_mask);
     for (int i = 0; i < SLOP_SIGNAL_COUNT; ++i) {
         int sig = slop_signals[i];
         struct sigaction now;
         if (sigaction(sig, NULL, &now)) goto fail;
         bool ignored = now.sa_handler == SIG_IGN;
-        if (sig == SIGCHLD ? !ignored && !(now.sa_flags & SA_NOCLDWAIT) : ignored) continue;
-        if (sigaction(sig, sig == SIGCHLD ? &reap : &cancel, &slop_previous[i])) goto fail;
+        if (sig == SIGCHLD) {
+            if (!ignored && !(now.sa_flags & SA_NOCLDWAIT)) continue;
+            // Keep notification handlers, their masks and SA_SIGINFO. Only
+            // automatic reaping conflicts with collecting the exit status.
+            now.sa_flags &= ~SA_NOCLDWAIT;
+            if (ignored) now.sa_handler = SIG_DFL;
+        } else {
+            if (ignored) continue;
+            now = cancel;
+        }
+        if (sigaction(sig, &now, &slop_previous[i])) goto fail;
         slop_replaced[i] = true;
     }
     return 0;

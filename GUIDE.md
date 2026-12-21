@@ -327,7 +327,7 @@ fn main()->Unit = {
 }
 ```
 
-To stop at the immediate children, use `enable(mut options,MaxDepth(1))`. The root has depth zero. Values above 65,534 are capped at 65,534. Leave out `MaxDepth` for an unlimited walk.
+The root starts at depth 0, and `enable(mut options,MaxDepth(1))` stops at its immediate children. `MaxDepth` caps larger values at 65,534, and you can check that limit with `tree_depth_limit()`. Leave out `MaxDepth` when you want an unlimited walk.
 
 `SkipHidden` hides dotfiles. `UseIgnore` reads `.ignore` and repository rules. Add `enable_ignore(mut options,SkipVcs)` to keep `.ignore` and skip Git rules. The same module supplies `UseFdIgnore`, `UseRgIgnore`, `InheritIgnore` and `IgnoreDirsOnly`. For older code, change `enable(mut options,UseIgnore)` to `enable_ignore(mut options,UseIgnore)` and import `IgnoreOption` and `enable_ignore` from `std.ignore`.
 

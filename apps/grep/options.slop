@@ -2,7 +2,7 @@ use apps.common.decimal.{number,scaled}
 use apps.common.glob.{expand_glob}
 use apps.grep.types.{defaults,define_type,clear_type,add_type,list_types,all_types}
 use std.ignore.{IgnoreOption,enable_ignore,IgnorePolicy}
-use std.tree.{TreeOption,TreeOptions,tree_options,enable,EntryKind,decode_kind,is_kind}
+use std.tree.{TreeOption,TreeOptions,tree_options,tree_depth_limit,enable,EntryKind,decode_kind,is_kind}
 use std.io.{FileError,read}
 use std.encoding.{encoding}
 use apps.grep.style.{decode_path}
@@ -50,7 +50,8 @@ fn usage()->Unit = {
   print_line("  -v -o -n -b -H -I  invert, matches only, line, byte, show/hide filename")
   print_line("  -r TEXT --passthru  replace matches ($0, $1, ${2}, $$), show other rows")
   print_line("  -c --count-matches --include-zero -l --files-without-match -q")
-  print_line("  -g GLOB --iglob GLOB -t TYPE -T TYPE --hidden --no-ignore -L -d DEPTH")
+  print_line("  -g GLOB --iglob GLOB -t TYPE -T TYPE --hidden --no-ignore -L")
+  print_line("  -d, --max-depth N   limit depth to 0..65534 (default unlimited)")
   print_line("  --max-filesize SIZE[K/M/G] --type-add NAME:GLOB --type-clear NAME --type-list")
   print_line("  --ignore-file PATH --ignore-file-case-insensitive --no-ignore-files")
   print_line("  --no-ignore-dot --no-ignore-exclude --require-git --no-require-git")
@@ -358,6 +359,10 @@ pub fn parse_args(args:Args)->usize = {
     list_types(args.definitions,args.cleared)
     return 1
   }
+  if map_get(args.flags,"d")>tree_depth_limit() {
+    err_line("sgrep: --max-depth must be between 0 and 65534")
+    return 2
+  }
   for j in 0..map_len(args.requests) {
     let t = map_key(args.requests,j)
     if !file_type(args,t) { return bad_option(t) }
@@ -398,7 +403,7 @@ pub fn walk_plan(args:Args)->Walk = {
   if limit!=usize_max() { enable(mut options,Metadata) }
   if !on(opts,"files") { enable(mut options,ReadFiles) }
   let depth = if map_has(opts,"d") then map_get(opts,"d") else usize_max()
-  enable(mut options,MaxDepth(depth))
+  if map_has(opts,"d") { enable(mut options,MaxDepth(depth)) }
   // Explicit positive globs are file selection overrides. A negative
   // glob by itself only removes entries from the type-selected set.
   let types = if include then word_map() else args.types

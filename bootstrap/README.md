@@ -116,7 +116,7 @@ The [process library](../std/process.slop) runs an explicit executable path with
 
 The [test runner](../tools/testing.md) uses these operations to distinguish a failed test, a timeout and a launch error. For a [per-command working directory](../tools/testing.md#choose-a-working-directory), the Linux runtime uses a child-only spawn action and gives the child its own `PWD`, leaving the parent unchanged. Only run trusted commands. The runner provides no sandbox.
 
-While capturing commands, Slop keeps inherited settings that ignore `SIGHUP`, `SIGINT` or `SIGTERM`. It temporarily disables automatic child reaping through `SIGCHLD` so it can collect exit statuses, then restores the setting. If an outside handler already reaped a child, Slop reports `CaptureError(ECHILD)` and avoids signaling a potentially reused process ID. In that case descendants may outlive the command.
+Slop keeps any inherited settings that ignore `SIGHUP`, `SIGINT`, or `SIGTERM`. During capture, it temporarily turns off automatic reaping so it can collect the exit status, and custom `SIGCHLD` handlers still receive notifications. Let Slop reap the commands it starts. If it detects that another handler has already reaped a child, it reports `CaptureError(ECHILD)` and skips signaling a process ID that may have been reused. When that happens, descendant processes can outlive the command.
 
 The directory operation needs `posix_spawn_file_actions_addchdir_np`. When targeting glibc before 2.29 or building with `-DSLOP_HAVE_SPAWN_CHDIR=0`, a request to set the directory returns `LaunchError(ENOTSUP)`. Commands that inherit the caller's directory still run.
 

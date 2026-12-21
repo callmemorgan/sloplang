@@ -30,6 +30,8 @@ You should see `2 190`. The two failed requests took 190 ms in total. Run `make 
 
 A shared C runtime handles memory, byte and regex operations, I/O, file traversal and worker threads. Keep memory-mapped files unchanged while a tool is using them. Tools can read whole files or retain shared allocations, while [scratch scopes](../bootstrap/README.md#storage-and-borrowing) reclaim temporary strings and collections. Streaming limits vary by operation.
 
+By default, `grep` and `fd` search all depths. Both accept `--max-depth` with values from 0 through 65534, and `fd --exact-depth` uses the same range.
+
 ## grep
 
 [Search](sgrep.slop) files or standard input with case options, globs, context lines and capture replacement.

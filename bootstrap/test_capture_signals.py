@@ -172,6 +172,36 @@ __attribute__((constructor)) static void enable_auto_reap(void) {
                 head = b"reports 2\n" if mode == "many" else b""
                 self.assertEqual(strip_mask(out), head + b"exit 0\nexit 0\n")
 
+    def test_no_child_wait_preserves_notification_handler(self):
+        program = self.work / "notify"
+        build_c(program, self.source + rb'''
+static volatile sig_atomic_t notified;
+static void notify(int sig, siginfo_t *info, void *context) {
+    (void)context;
+    if (sig == SIGCHLD && info && info->si_code == CLD_EXITED) notified = 1;
+}
+static void check_handler(void) {
+    struct sigaction current;
+    int flags = SA_SIGINFO | SA_NOCLDWAIT | SA_RESTART;
+    if (!notified || sigaction(SIGCHLD, NULL, &current) ||
+        (current.sa_flags & flags) != flags || current.sa_sigaction != notify ||
+        !sigismember(&current.sa_mask, SIGUSR1)) abort();
+}
+__attribute__((constructor)) static void enable_notifications(void) {
+    struct sigaction action = {.sa_sigaction = notify,
+                               .sa_flags = SA_SIGINFO | SA_NOCLDWAIT | SA_RESTART};
+    sigemptyset(&action.sa_mask);
+    sigaddset(&action.sa_mask, SIGUSR1);
+    if (sigaction(SIGCHLD, &action, NULL) || atexit(check_handler)) abort();
+}
+''')
+        for mode in ("one", "many"):
+            with self.subTest(mode=mode):
+                rc, out, err = self.run_program(mode, 2, 5000, "/bin/true", exe=program)
+                self.assertEqual((rc, err), (0, b""))
+                head = b"reports 2\n" if mode == "many" else b""
+                self.assertEqual(strip_mask(out), head + b"exit 0\nexit 0\n")
+
     def test_ignored_sigchld_batch_reaps_every_job_in_order(self):
         script = 'read n; sleep 0.0$((n % 3)); printf "job$n"; exit $((n % 7))'
         for count in (0, 1, 32, 33, 70):

@@ -560,6 +560,12 @@ class FinderTests(AppTests):
         self.check_lines(["tree/sub/file"], "-p", "file", "--and", "sub/file")
 
     def test_oversized_flags_are_usage_errors(self):
+        self.put("ok")
+        self.check_lines(["tree/ok"], "-d65534", "ok")
+        for key in ("-d", "--exact-depth"):
+            proc = subprocess.run([self.exe, key, "65535"], cwd=self.cwd, capture_output=True, timeout=5)
+            self.assertEqual((proc.returncode, proc.stdout), (2, b""))
+            self.assertIn(b"65534", proc.stderr)
         huge = "9" * 100
         for key in ("-d", "--min-depth", "--exact-depth", "-j", "--max-results", "-S"):
             value = "+99999999999t" if key == "-S" else huge

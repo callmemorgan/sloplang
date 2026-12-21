@@ -62,6 +62,12 @@ class GrepTests(AppTests):
         self.assertEqual(self.invoke("-A1", "--passthru", "-C2", "x", data=data), b"c\nd\nx\n1\n2\n")
 
     def test_oversized_flags_are_usage_errors(self):
+        self.write("tree/ok", b"x\n")
+        self.assertEqual(self.invoke("-d65534", "--files", "tree"), b"tree/ok\n")
+        result = subprocess.run([self.exe, "-d65535", "--files", "tree"], cwd=self.root,
+                                capture_output=True, timeout=5)
+        self.assertEqual((result.returncode, result.stdout), (2, b""))
+        self.assertIn(b"65534", result.stderr)
         for key in ("-m", "-d", "-M", "-j", "-A", "-B", "-C", "--max-filesize"):
             result = subprocess.run([self.exe, key, "9" * 100, "x"], cwd=self.root, input=b"",
                                     capture_output=True, timeout=5)

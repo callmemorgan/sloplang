@@ -1,6 +1,7 @@
 // Only argument parsing uses string keys. The hot loop has typed filters.
 use apps.common.decimal.{number,scaled}
 use apps.common.glob.{expand_glob}
+use std.tree.{tree_depth_limit}
 
 pub type Options = {
   flags:WordMap, kinds:WordMap, extensions:WordMap, excludes:WordMap,
@@ -23,7 +24,8 @@ fn help()->Unit = {
   print_line("  -S, --size [+|-]NUNIT  exact, at least or at most (b, k, ki, m, mi, g, gi, t, ti)")
   print_line("  --changed-within WHEN  modified strictly after a UTC date or relative cutoff")
   print_line("  --changed-before WHEN  modified strictly before a cutoff (2h, 7d, 2020-01-01T12:30Z)")
-  print_line("  -d, --max-depth N      limit depth (also --min-depth and --exact-depth)")
+  print_line("  -d, --max-depth N      limit depth to 0..65534 (default unlimited)")
+  print_line("  --min-depth N, --exact-depth N   select a minimum or exact depth")
   print_line("  -E, --exclude GLOB     exclude matching names or relative paths")
   print_line("  -H, -I, -u             show hidden entries, skip ignores, or both")
   print_line("  --tracked              list Git index entries below each root, including deleted files")
@@ -220,6 +222,10 @@ pub fn parse_options(o:Options)->usize = {
         if !option(o,name,value) { return invalid(token) }
       }
     }
+  }
+  if map_get(o.flags,"max-depth")>tree_depth_limit() || map_get(o.flags,"exact-depth")>tree_depth_limit() {
+    err_line("sfd: --max-depth and --exact-depth must be between 0 and 65534")
+    return 2
   }
   if map_has(o.flags,"exact-depth") &&
      (map_has(o.flags,"min-depth") || map_has(o.flags,"max-depth")) {
