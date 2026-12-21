@@ -143,6 +143,26 @@ revision=$(./slop focus selected --file "$file" --import "$add" --json | .venv/b
 
 Focus checks all four functions, including `count_one` and `duration`. It proves the helper's contract before using it at the call. A proof request accepts `--body`, `--replace`, `--patch` or `--range` and can also check the existing program. Use `--preview` on a repair to print the proposed source only if the proof succeeds.
 
+### Try several edits against one revision
+
+Use `--prove --session` to try one body after another without repeating the file, import and revision. The session uses JSON Lines. This example sends a failed proposal and then a repair.
+
+```sh
+./slop focus selected --file examples/contracts/report.slop \
+  --import 'http.{is_server_error}' --prove --session <<'END'
+{"body":"status>=500"}
+{"body":"is_server_error(status)"}
+END
+```
+
+1. Read the opening view. It includes the original `revision`, byte ranges, context and staged import. `checked:false` means this view can describe a draft with a type error. To reopen a known revision, pass `--against REVISION` on the command line.
+2. Send one UTF-8 JSON object per line. Use `{"body":"expression"}` or `{"replace":["old","new"]}`. Each proposal starts from the opening source and inherits the staged import. A replacement must match exactly once in the original body. Represent line breaks inside a string with `\n`. A request may take up to 64 KiB including its newline.
+3. Read one reply per request. The first proposal above returns an `error` with a counterexample. The second returns `proved`, the exact `edits`, the number of checked functions, effects, solver settings and any `safety_only` rows. Apply the byte ranges to the opening revision in reverse order to preview a patch. Focus never writes to the source file or runs a proposal.
+
+Use `--details` for the full per-function report and revision on each success. With `--cache-dir DIR --cache-stats`, successful replies include `cache_stats`. A source change ends the session with `stale_context` and exit status 1. An oversized request ends it with status 2. Normal end of input returns 0 even if some proposals failed. Always inspect the reply to each proposal.
+
+See the [scripted comparison](../benchmarks/README.md#complete-proof-repairs) for the cost of an exchange, including failed attempts.
+
 ### Prove a status filter
 
 ```sh

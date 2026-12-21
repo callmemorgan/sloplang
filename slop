@@ -18,6 +18,7 @@ print_help() {
         '       slop focus NAME [--file FILE [--root DIR] [--std-root DIR]] [--json] [--against REVISION]' \
         '                       [--body EXPR | --replace OLD NEW | --patch | --range START END TEXT]' \
         "                       [--import 'module.{name}'] [--preview | --emit-c] [--prove]" \
+        '       slop focus NAME --file FILE --prove --session [--details] [--import MODULE] [--against REVISION]' \
         '       slop outline < FILE' \
         '       slop grep | fd | du | jq | awk | csv | diff | parallel | xargs | wasm [arguments...]' \
         '       slop --version' \
@@ -30,6 +31,7 @@ print_help() {
         'For a file edit, --preview prints the proposed source or --json edits.' \
         'Use --matches --json for site numbers. --add-case previews a new case across files.' \
         'Use --prove with a contracted file for optional checks with Python and Z3.' \
+        'Add --session to try independent JSON line edits against the same revision.' \
         'Proofs do not emit C. Repeat --import when using its revision with --against.' \
         'Check validates a program without linking or running it.' \
         "Project imports start in the entry file's directory unless you set --root." \

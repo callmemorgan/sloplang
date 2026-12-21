@@ -106,6 +106,8 @@ The model reads less and a person gets a small diff to review, yet a missing cal
 
 **Decision test.** Change an import and a body together, reject stale edits, and match clean builds and diagnostics. Compare completed repairs against equally good tools for other languages, charging for queries, failed attempts and retries.
 
+**M20 result.** A [proof session](../tools/focus.md#try-several-edits-against-one-revision) can keep a proposed import in view across a failed attempt and its repair. [Three scripted exchanges](../benchmarks/README.md#complete-proof-repairs) cost fewer tokens on all eight encodings, even with full proof details. We still need live model trials.
+
 ### 3. Verified components
 
 [M8](roadmap.md#m8-validate-a-status-at-the-module-boundary) uses [OCaml-style private construction](https://ocaml.org/manual/5.3/privatetypes.html) for a validated status type. Callers can read its fields and use [a checked function](../std/http.slop) to create values. Look to [Dafny](https://dafny.org/dafny/OnlineTutorial/guide) and [Verus](https://verus-lang.github.io/verus/guide/) for proving that a caller meets a function’s requirements.

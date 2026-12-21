@@ -209,7 +209,8 @@ check-cache: ready
 	$(PYTHON) -m tools.check_cache --compiler "$(SLOPC)" --jobs 3
 
 check-proofs: ready
-	SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_focus_preview lab.test_focus_proof lab.test_proof_cache lab.test_invariants lab.test_integer_contracts
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_focus_preview lab.test_focus_proof lab.test_proof_cache lab.test_invariants lab.test_integer_contracts \
+	    lab.test_slice_contracts lab.test_proof_session benchmarks.test_guided
 	$(PYTHON) -m lab.check_focus_proofs --compiler "$(SLOPC)" --check-reuse
 
 # The normal native check covers the inventory example without Python.
@@ -270,7 +271,7 @@ prove-format:
 test: check
 	$(PYTHON) -m unittest discover -s bootstrap
 	$(PYTHON) -m unittest discover -s lab
-	$(PYTHON) -m unittest benchmarks.test_baseline benchmarks.verified_python.test_verify
+	$(PYTHON) -m unittest benchmarks.test_baseline benchmarks.test_guided benchmarks.verified_python.test_verify
 	$(PYTHON) -m unittest discover -s benchmarks/blood -t .
 	$(PYTHON) -m unittest discover -s tools
 	$(PYTHON) -m unittest benchmarks.test_repairs.ReplayTests

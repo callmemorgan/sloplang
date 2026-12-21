@@ -30,7 +30,8 @@ def split(args):
         if flag in opts:
             raise Failure("usage", f"repeated {flag}", 2)
         opts.add(flag)
-        count = {"--prove": 0, "--json": 0, "--preview": 0, "--file": 1, "--root": 1,
+        count = {"--prove": 0, "--session": 0, "--details": 0, "--json": 0,
+                 "--preview": 0, "--file": 1, "--root": 1,
                  "--std-root": 1, "--import": 1, "--against": 1, "--body": 1,
                  "--replace": 2, "--patch": 0, "--range": 3,
                  "--cache-dir": 1, "--cache-stats": 0}.get(flag)
@@ -40,11 +41,15 @@ def split(args):
             directory = args[i+1]
             if not directory or directory.startswith("-"):
                 raise Failure("usage", "expected a directory after --cache-dir", 2)
-        elif flag not in ("--prove", "--json", "--preview", "--cache-stats"):
+        elif flag not in ("--prove", "--session", "--details", "--json", "--preview", "--cache-stats"):
             target = base if flag in ("--file", "--root", "--std-root", "--import") else edit
             target.extend(args[i:i + count + 1])
         i += count + 1
     changing = opts & {"--patch", "--replace", "--body", "--range"}
+    if "--session" in opts and (changing or "--preview" in opts):
+        raise Failure("usage", "send edits on stdin after opening a proof session", 2)
+    if "--details" in opts and "--session" not in opts:
+        raise Failure("usage", "--details requires --session", 2)
     if "--file" not in opts or "--prove" not in opts or ("--preview" in opts and not changing):
         raise Failure("usage", "expected --file FILE --prove and an edit for --preview", 2)
     if "--cache-stats" in opts and directory is None:
@@ -72,7 +77,7 @@ def native(command, *, stdin=False):
     return json.loads(run.stdout)
 
 
-def verify(compiler, project, name, base, edit, cache=None):
+def verify(compiler, project, name, base, edit, cache=None, *, stdin=True):
     try:
         import z3
         if __package__:
@@ -86,7 +91,7 @@ def verify(compiler, project, name, base, edit, cache=None):
     # Native Focus consumes stdin itself, after checking --against, and
     # supplies all inputs in one immutable snapshot. Never reread a source
     # to reconstruct a term or to locate a diagnostic.
-    data = native([*command, "--proof-input", *edit], stdin=True)
+    data = native([*command, "--proof-input", *edit], stdin=stdin)
     program = Program(data)
     failure = None
     try:
@@ -129,6 +134,94 @@ def verify(compiler, project, name, base, edit, cache=None):
     if cache is not None:
         cache.publish(result["functions"])
     return result, data["modules"][0]["source"]
+
+
+# Frames go to the native editor as literal arguments. Keep each below
+# the host argument limit and never let an edit consume the next frame.
+FRAME_LIMIT = 64 * 1024
+
+
+def session_edit(raw):
+    def one(pairs):
+        if len(pairs) != 1:
+            raise ValueError("expected one field")
+        return dict(pairs)
+
+    try:
+        request = json.loads(raw.decode("utf-8"), object_pairs_hook=one)
+        if isinstance(request, dict):
+            key, value = next(iter(request.items()))
+            if key == "body":
+                args = ["--body", value]
+            elif key == "replace" and isinstance(value, list) and len(value) == 2:
+                args = ["--replace", *value]
+            else:
+                raise ValueError("expected an edit")
+            if all(isinstance(s, str) and b"\0" not in s.encode() for s in args):
+                return args
+    except (ValueError, RecursionError):
+        pass
+    raise Failure("invalid_request", 'expected {"body":"..."} or {"replace":["old","new"]}')
+
+
+def session_result(result):
+    # Identity and the base file came with the opening view. Keep the
+    # complete patch, solver profile, effect changes and every weak claim.
+    row = {k: v for k, v in result.items() if k not in ("functions", "revision", "file", "version")}
+    row["checked_functions"] = len(result["functions"])
+    weak = [f for f in result["functions"] if f["guarantee"] != "contract"]
+    if weak:
+        row["safety_only"] = weak
+    return row
+
+
+def send_frame(row):
+    stream = sys.stdout.buffer
+    stream.write(json.dumps(row, separators=(",", ":")).encode() + b"\n")
+    stream.flush()
+
+
+def session(compiler, project, name, base, edit, opts, directory):
+    command = [compiler, "--project", project, "--focus", name, "--json", *base]
+    view = native(command)
+    revision = view["revision"]
+    if edit and edit != ["--against", revision]:
+        raise Failure("stale_context", "stale context")
+    if "body" not in view or view["file"] != os.path.realpath(base[base.index("--file") + 1]):
+        raise Failure("not_editable", "expected a function defined in the entry source")
+    send_frame(view)
+    while raw := sys.stdin.buffer.readline(FRAME_LIMIT + 1):
+        try:
+            if len(raw) > FRAME_LIMIT:
+                raise Failure("frame_too_large", "proof session request exceeds 64 KiB", 2)
+            change = session_edit(raw)
+            with ProofCache(directory, compiler) as cache:
+                result, _ = verify(compiler, project, name, base,
+                                   ["--against", revision, *change], cache, stdin=False)
+                if result["revision"] != revision:
+                    raise Failure("stale_context", "source or dependencies changed during proof")
+                row = result if "--details" in opts else session_result(result)
+                if "--cache-stats" in opts:
+                    row["cache_stats"] = cache.stats(result["functions"])
+        except Failure as exc:
+            error = exc.fields.copy()
+            # Even a syntax error can come from a changed dependency before
+            # the native editor has computed the requested revision.
+            if exc.status == 1 and error["code"] != "stale_context":
+                try:
+                    current = native(command)["revision"]
+                except Failure:
+                    current = None
+                if current != revision:
+                    error = Failure("stale_context", "source or dependencies changed").fields
+            if "--details" not in opts and error.get("revision") == revision:
+                del error["revision"]
+            send_frame({"error": error})
+            if exc.status != 1 or error["code"] == "stale_context":
+                return exc.status
+            continue
+        send_frame(row)
+    return 0
 
 
 def show_argument(value):
@@ -190,6 +283,8 @@ def main(compiler, project, name, *args):
     try:
         base, edit, opts, directory = split(args)
         as_json = "--json" in opts
+        if "--session" in opts:
+            return session(compiler, project, name, base, edit, opts, directory)
         with ProofCache(directory, compiler) as cache:
             result, source = verify(compiler, project, name, base, edit, cache)
             if "--cache-stats" in opts:

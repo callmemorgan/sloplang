@@ -49,6 +49,7 @@ flowchart LR
     V --> I
     B --> G["M20 · Measure a complete repair"]
     I --> G
+    F --> R["M21 · Label errors on demand"]
 ```
 
 | Milestone | Status | Decision test |
@@ -60,7 +61,8 @@ flowchart LR
 | M17 · Typed input slices | [Delivered](#m17-borrow-a-typed-slice) | Run the sum over a borrowed range of a vector. Keep the owner live, reject conflicting access and make bounds failures predictable. |
 | M18 · Copy constraints | [Delivered](#m18-check-copy-at-specialization) | Let a generic helper state that its argument type can be copied. Reject an owner or a hidden handle before entering the helper. |
 | M19 · Prove the first element | [Delivered](#m19-prove-the-first-element) | Specify the empty and nonempty cases of a read-only query. Reject an invalid read and show an input that distinguishes first from last. |
-| M20 · Measure a complete repair | Next | Fix a filter across imports under a fixed contract. Count queries, diagnostics, metadata and retries. Reproduce a failing edit and a clean repair. |
+| M20 · Measure a complete repair | [Delivered](#m20-measure-a-complete-repair) | Fix a filter across imports under a fixed contract. Count queries, diagnostics, metadata and retries. Reproduce a failing edit and a clean repair. |
+| M21 · Label errors on demand | Next | Attach a row to the first overflow. Measure how much work happens on successful rows and keep stack protection on indirect calls. |
 
 ## How we judge progress
 
@@ -104,6 +106,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M17 | [Borrow a typed slice](#m17-borrow-a-typed-slice) |
 | M18 | [Check Copy at specialization](#m18-check-copy-at-specialization) |
 | M19 | [Prove the first element](#m19-prove-the-first-element) |
+| M20 | [Measure a complete repair](#m20-measure-a-complete-repair) |
+
+### M20. Measure a complete repair
+
+A [proof session](../tools/focus.md#try-several-edits-against-one-revision) pins the source and import once. Every proposal gets a fresh check against that revision. Changing a dependency ends the session.
+
+The [comparison](../benchmarks/README.md#complete-proof-repairs) counts three scripted repairs from prompt to proved patch. On `o200k_base`, sessions saved 23.2% with full replies and 46.1% with short ones. Live model trials and comparisons with other languages remain open.
 
 ### M19. Prove the first element
 

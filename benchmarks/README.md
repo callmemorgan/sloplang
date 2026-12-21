@@ -30,6 +30,35 @@ The [scoped callback comparison](iteration/README.md#capturing-a-threshold) deri
 
 [Borrowing overlapping windows](iteration/README.md#borrowing-overlapping-windows) compares slices and explicit copies of the same ranges. It checks their sums and vector lifetimes before reporting times.
 
+## Complete proof repairs
+
+[The runner](guided.py) tries the same edits with separate commands and with a [proof session](../tools/focus.md#try-several-edits-against-one-revision). It uses a fixed prompt, one rejected proposal and one successful proposal for each of three refactors. All three start from working programs.
+
+- [Report](../examples/contracts/report.slop) drops a boundary check, then imports a helper and uses it to select only statuses from 500 through 599.
+- [First](../examples/contracts/first.slop) reads index zero unconditionally, then inlines the lookup with a check for empty input.
+- [Charge](../examples/contracts/charge.slop) saturates the product, then inlines the addition and propagates overflow.
+
+For each case, the runner counts the prompt, commands or request lines, opening view, both proposals, diagnostic and successful proof reply. Each message counts separately, including its final newline. Both session modes reuse one revision and send JSON without extra spaces. The detailed session preserves every field in the standalone proof and diagnostic. The shorter reply summarizes successful functions and keeps all warnings, effects and edits.
+
+| Editing tokens on `o200k_base` | Separate commands | Session with `--details` | Short session |
+| --- | ---: | ---: | ---: |
+| Report | 1,030 | 783 | 491 |
+| First | 980 | 751 | 547 |
+| Charge | 1,034 | 804 | 603 |
+| **Total** | **3,044** | **2,338** | **1,641** |
+
+At M20, detailed sessions saved 23.2% on `o200k_base` and 23.6% on `cl100k_base`. Short sessions saved 46.1% and 46.5%. Across [all eight encodings](encodings.py), the ranges were 12.5–25.8% and 38.0–48.7%. Absolute file paths and revisions affect the exact counts.
+
+Every run compares the opening view, error and successful patch across modes. The runner applies the edits in a temporary directory and repeats the proof from disk. This independent check, process setup, model reasoning and chat transport are outside the count. The proposals are scripted. How often models would find the repair is still open.
+
+```sh
+.venv/bin/python -m benchmarks.guided
+.venv/bin/python -m benchmarks.guided --case report --transcript
+.venv/bin/python -m benchmarks.guided --extended --unigram --json
+```
+
+The last command uses the [optional tokenizers](#how-to-reproduce) and includes costs per phase. Keep these editing costs separate from compiler size and source spelling.
+
 ## Native Focus
 
 These measurements come from [`08c2c91`](https://github.com/callmemorgan/sloplang/commit/08c2c911437ac7259ee0b9b93616a5ce0f799fbd), when Focus first ran inside Slop.
