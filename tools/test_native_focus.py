@@ -212,6 +212,35 @@ fn main()->Unit = ()
         self.assertEqual(main["instances"][0]["effects"], ["io"])
         self.assertFalse(main["instances"][0]["bindings_and_calls"][0]["implicit_self"])
 
+    def test_callback_effects_at_calls_and_forwarded_bounds(self):
+        path = ROOT / "examples/accumulate.slop"
+        for name, provider, effects in [("sum", "add", []), ("collect", "append", ["alloc", "state"])]:
+            with self.subTest(name=name):
+                instance, = self.query(name, "--file", path, "--at", "0")["instances"]
+                call = instance["expression"]
+                self.assertEqual((instance["effects"], call["callee_effects"]), (effects, effects))
+                self.assertEqual(call["callback_arguments"], [
+                    {"parameter": "step", "provider": "accumulate.slop." + provider,
+                     "forwarded": False, "invoked": True, "bound": ["alloc", "state"],
+                     "effects": effects}])
+        self.assertIn(b"callee effects []", self.invoke("sum", "--file", path, "--at", "1"))
+        self.entry.write_text("""type Read = fn()->usize !{clock}
+fn choose(x:usize,a b:Read)->usize = a()+x
+fn relay(a b:Read)->usize = choose(0,b,a)
+fn now()->usize = monotonic_ms()
+fn nil()->usize = 0
+fn main()->usize = choose(now(),nil,now)
+""")
+        relay, = self.query("relay", "--file", self.entry, "--checked")["instances"]
+        call, = relay["bindings_and_calls"]
+        self.assertEqual(call["callee_effects"], ["clock"])
+        self.assertEqual([(arg["provider"], arg["invoked"], arg["forwarded"])
+                          for arg in call["callback_arguments"]], [("b", True, True), ("a", False, True)])
+        main, = self.query("main", "--file", self.entry, "--at", "0")["instances"]
+        # Evaluating now() costs clock even though the callback now is ignored.
+        self.assertEqual(main["effects"], ["clock"])
+        self.assertEqual(main["expression"]["callee_effects"], [])
+
     def test_per_specialization_and_unchecked_templates(self):
         self.entry.write_text("""fn keep[T](x:T)->T = x
 fn never[T](x:T)->T = x+true

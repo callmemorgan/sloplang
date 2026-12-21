@@ -3,6 +3,41 @@
 fn focus_value_type(in self:Compiler,t:Type)->Bytes =
  display_name(diagnostic_type(t))
 
+// Show the effect of this invocation separately from evaluating its
+// arguments. Forwarded parameters still have their full declared bound.
+fn focus_providers(in self:Compiler,dst:Buffer,call:usize)->Unit = {
+ let json=self.config.json
+ let mut first=true
+ for i in 1..arity(call) {
+  let arg=child(call,i)
+  let leaf=self.effects[arg].formal
+  if leaf!=0 {
+   if first {
+    buf_append(dst,if json then ",\"callee_effects\":" else "  callee effects ")
+    index_effects(dst,applied_effects(call))
+    if json { buf_append(dst,",\"callback_arguments\":[") }
+   }
+   if json {
+    if !first { buf_append(dst,",") }
+    let name=child(arg,0)
+    let cb=callback_id(inferred_type(arg))
+    buf_append(dst,"{\"parameter\":")
+    json_string(dst,text(leaf))
+    json_detail(dst,"provider",display_name(text(name)))
+    buf_append(dst,if number_of(name)==0 then ",\"forwarded\":true" else ",\"forwarded\":false")
+    buf_append(dst,if invoked_callback(arg)==0 then ",\"invoked\":false" else ",\"invoked\":true")
+    buf_append(dst,",\"bound\":")
+    index_effects(dst,bound_effects(cb))
+    buf_append(dst,",\"effects\":")
+    index_effects(dst,provider_effects(arg,cb))
+    buf_append(dst,"}")
+   }
+   first=false
+  }
+ }
+ if !first && json { buf_append(dst,"]") }
+}
+
 fn focus_expression(in self:Compiler,dst:Buffer,body:Span,id:NodeId)->Unit = {
  let n=id.raw
  let kind=node_kind(n)
@@ -27,6 +62,7 @@ fn focus_expression(in self:Compiler,dst:Buffer,body:Span,id:NodeId)->Unit = {
    if target!=0 && is_kind(target,KCallback) {
     json_detail(dst,"callback",display_name(spelling(target,0)))
    }
+   if self.effects.len!=0 { focus_providers(dst,n) }
   }
   if kind==KMethod { json_detail(dst,"method",original(child(n,1))) }
   buf_append(dst,"}")
@@ -36,6 +72,7 @@ fn focus_expression(in self:Compiler,dst:Buffer,body:Span,id:NodeId)->Unit = {
   driver_number(dst,", ",end)
   buf_append(dst,")")
   if kind==KCall && self.nodes[n].receiver==2 { buf_append(dst,"  implicit self") }
+  if kind==KCall && self.effects.len!=0 { focus_providers(dst,n) }
   buf_append(dst,"\n")
  }
 }

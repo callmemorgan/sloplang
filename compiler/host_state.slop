@@ -32,7 +32,7 @@ type CompilerState = {
  indexed:Bool,types:WordMap,functions:WordMap,
  signatures:Vec[Signature],signature_ids:WordMap,parameters:Vec[Type],definitions:Vec[Definition],
  templates:Vec[NodeId],uses:Vec[TypeUse],arguments:Vec[Type],instances:Vec[NodeId],
- via_path:Vec[Bytes],via_truncated:Bool,cache:Vec[Bytes],
+ effects:Vec[EffectInfo],via_path:Vec[Bytes],via_truncated:Bool,cache:Vec[Bytes],
  root_capacity:usize,cloned_nodes:usize,copied_pattern:NodeId,local_base:NodeId,
  reused:usize,header_count:usize,output:Buffer,saved_output:Bytes,
  input:Bytes,current:Lookahead,following:Lookahead,last_end:usize,events:usize,depth:usize,

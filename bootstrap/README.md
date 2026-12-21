@@ -269,6 +269,14 @@ In ordinary Slop programs, `1.25`, `5e-3` and `-0.0` have binary64 type `f64`. R
 
 Run `./slop wasm tools/outline.slop --root . -o build/outline.wasm` with Python and Zig on PATH, or set `ZIG` to the executable path. The [wrapper](../tools/wasm.py) builds a `wasm32-wasi` command for a WASI Preview 1 runtime with 32-bit `usize`. Unsupported services, including host files, parallel traversal, PCRE2, decompression and `stdin_is_pipe`, fail in Slop before linking.
 
+## Callback effects
+
+A callback type bounds what its provider can do. Slop [tracks each parameter](../compiler/host_effects.slop) that a helper might call, even through recursive forwarding or a conditional branch. The helper's own effect list has to cover every legal provider for those parameters. Its general index entry reports that upper bound.
+
+At each call, Slop combines the helper's own operations and explicit effects with the effects of the providers it might invoke. Passing an unused callback requires a compatible signature and effect bound. Evaluating arguments still counts. Parallel visitors still forbid indirect calls, even with a pure provider.
+
+The checker repeats this analysis after a body edit, including on reused definitions. [Focus](../tools/focus.md#inspect-callback-effects) shows the effects at a call. A [diagnostic path](../compiler/host_effect_trace.slop) can lead through a helper and its callback to the operation or the declared effect that requires permission.
+
 ## Generics
 
 [Generic records, tagged unions, functions and callback types](../design/card.md#generics) specialize on demand. The [parser](../compiler/parser.slop) reads `name[types](args)` as a typed call while `src[i]` stays an index. A call can also omit its type arguments. The [inference pass](../compiler/inference.slop) uses the expected result, other arguments and named callback signatures. A local type annotation can guide a constructor or a generic call. For `let rows:Rows[i16] = load()?`, the binding supplies the success type and the enclosing function supplies the error type. It never inserts implicit casts. Use explicit arguments when local clues are insufficient.

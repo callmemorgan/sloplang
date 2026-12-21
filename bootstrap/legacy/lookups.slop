@@ -23,6 +23,10 @@ fn emit_guards(mut self:Compiler,file:usize)->Unit =
 fn small_target(in self:Compiler)->Bool = record_limit()==536870911
 
 // Compiler mode does not check effects or target availability.
+fn infer_effects(mut self:Compiler,program:usize,callbacks:Bool)->Unit =
+ error_at(program,"use the live compiler for ordinary effects")
+fn trace_effect(mut self:Compiler,d bit:usize)->Unit =
+ error_at(d,"use the live compiler for ordinary effects")
 fn service(mut self:Compiler,mask:usize,result args names:Bytes)->Unit = provide(result,args,names)
 fn service_mask(in self:Compiler,name:Bytes)->usize = 511
 

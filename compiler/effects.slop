@@ -86,79 +86,10 @@ fn connect_calls(mut self:Compiler,id:usize)->Unit = {
  for i in 0..arity(id) { connect_calls(child(id,i)) }
 }
 
-fn call_effects(in self:Compiler,name:usize)->usize = {
- let target=number_of(name)
+fn primitive_effects(in self:Compiler,name:usize)->usize =
  if is_fact(name,ResultCall) || is_fact(name,GenericCase) then 0
  else if is_fact(name,VectorCall) then 4
- else if target==0 then builtin_effects(text(name))
- else if is_kind(target,KCallback) then number_of(child(target,3))+512
- else if parallel_fold(text(name)) then merge_effects(fold_effects(text(name)),number_of(target))
- else number_of(target)
-}
-
-fn required_effects(in self:Compiler,id:usize)->usize = {
- let mut bits=if is_kind(id,KCall) then call_effects(child(id,0))
-  else if is_kind(id,KMethod) then method_effects(id) else if is_kind(id,KScratch) then 516 else 0
- for i in 0..arity(id) { bits=merge_effects(bits,required_effects(child(id,i))) }
- bits
-}
-
-// Follow an ordinary call only if it is the source of the missing effect.
-// A callback's row is its interface. A fold has its own services and
-// may also require io because its visitor prints.
-fn effect_target(in self:Compiler,name bit:usize)->usize = {
- let target=number_of(name)
- if target==0 || is_kind(target,KCallback) ||
-    (parallel_fold(text(name)) && has_effect(fold_effects(text(name)),bit)) then 0
- else target
-}
-
-fn find_effect(in self:Compiler,id bit:usize)->usize = {
- let mut site=if bit==4 && is_kind(id,KScratch) then id else 0
- if is_kind(id,KMethod) && has_effect(method_effects(id),bit) { site=child(id,1) }
- if is_kind(id,KCall) && has_effect(call_effects(child(id,0)),bit) {
-  let target=effect_target(child(id,0),bit)
-  if target==0 || number_of(child(target,1))!=0 { site=child(id,0) }
- }
- for i in 0..arity(id) {
-  if site==0 { site=find_effect(child(id,i),bit) }
- }
- site
-}
-
-// On a failed check only, attach one witness to each parameter list. A
-// witness is a direct source or an edge to an already explained function.
-// Recursive calls cannot make the resulting path cycle.
-fn trace_effect(mut self:Compiler,d bit:usize)->Unit = {
- let program=root()
- let mut remaining=arity(program)
- while remaining>0 && number_of(child(d,1))==0 decreases remaining {
-  for i in 0..arity(program) {
-   let f=child(program,i)
-   if is_kind(f,KFunction) && number_of(child(f,1))==0 && has_effect(number_of(f),bit) {
-    let params=child(f,1)
-    let row=has_effect_row(f) && has_effect(number_of(child(f,3)),bit)
-    let input=spelling(f,0)=="main" && arity(params)>0 && has_effect(5,bit)
-    if row || input || (bit==32 && writes_slots(f)) then note_number(params,f)
-    else note_number(params,find_effect(child(f,arity(f)-1),bit))
-   }
-  }
-  remaining=remaining-1
- }
- let mut cursor=d
- via(spelling(cursor,0))
- remaining=arity(program)
- while remaining>0 && cursor!=0 decreases remaining {
-  let site=number_of(child(cursor,1))
-  if site==cursor || site==0 then { cursor=0 }
-  else {
-   via(if is_kind(site,KScratch) then "scratch" else text(site))
-   cursor=effect_target(site,bit)
-   if parallel_fold(text(site)) && cursor!=0 { via(spelling(cursor,0)) }
-  }
-  remaining=remaining-1
- }
-}
+ else builtin_effects(text(name))
 
 fn enforce_effects(mut self:Compiler,d:usize)->Unit = {
  let actual=number_of(d)
@@ -195,9 +126,13 @@ fn enforce_effects(mut self:Compiler,d:usize)->Unit = {
 // even when the current body happens not to use the full allowance.
 fn check_effects(mut self:Compiler,program:usize)->Unit = {
  let mut requested=wasm_mode() || index_mode()
+ let mut callbacks=false
  for i in 0..arity(program) {
   let d=child(program,i)
-  if is_kind(d,KCallback) then { requested=true }
+  if is_kind(d,KCallback) then {
+   callbacks=true
+   requested=true
+  }
   else if is_kind(d,KFunction) {
    connect_calls(child(d,arity(d)-1))
    if has_effect_row(d) {
@@ -220,29 +155,12 @@ fn check_effects(mut self:Compiler,program:usize)->Unit = {
    }
   }
   if wasm_mode() { check_wasm(program) }
-  let mut changed=true
-  let mut remaining=arity(program)+1
-  while changed && remaining>0 decreases remaining {
-   changed=false
-   for i in 0..arity(program) {
-    let d=child(program,i)
-    if is_kind(d,KFunction) {
-     let prev=number_of(d)
-     let bits=merge_effects(prev,required_effects(child(d,arity(d)-1)))
-     if prev!=bits {
-      changed=true
-      note_number(d,bits)
-     }
-    }
-   }
-   remaining=remaining-1
-  }
-  need(!changed,program,"effect inference did not converge")
+  infer_effects(program,callbacks)
   for i in 0..arity(program) {
    let d=child(program,i)
    if is_kind(d,KFunction) {
-    enforce_effects(d)
     check_providers(child(d,arity(d)-1))
+    enforce_effects(d)
    }
   }
  }

@@ -1,0 +1,88 @@
+// On a failed check only, find a path to an operation or declared bound.
+// Requiring an already explained target prevents cycles, even when one
+// callback is forwarded around several mutually recursive functions.
+type EffectWitness = {site:usize,target:usize,via:usize}
+
+fn call_witness(in self:Compiler,call bit:usize,fixed:Bool)->EffectWitness = {
+ let site=child(call,0)
+ let target=number_of(site)
+ let none=EffectWitness(0,0,0)
+ let local=EffectWitness(site,0,0)
+ let fold=parallel_fold(text(site))
+ let mut result=none
+ if target==0 then {
+  if has_effect(primitive_effects(site),bit) { result=local }
+ } else if is_kind(target,KCallback) then {
+  if !fixed && has_effect(bound_effects(target),bit) { result=local }
+ } else if fold && has_effect(fold_effects(text(site)),bit) then { result=local }
+ else if has_effect(fixed_effects(target),bit) && number_of(child(target,1))!=0 then {
+  result=EffectWitness(site,target,if fold then child(target,0) else 0)
+ } else {
+  if !fold && self.effects.len!=0 {
+   for i in 1..arity(call) {
+    let arg=child(call,i)
+    let cb=invoked_callback(arg)
+    if result.site==0 && cb!=0 && has_effect(provider_effects(arg,cb),bit) {
+     let name=child(arg,0)
+     let provider=number_of(name)
+     if provider==0 then {
+      if !fixed { result=EffectWitness(site,0,name) }
+     } else if number_of(child(provider,1))!=0 { result=EffectWitness(site,provider,name) }
+    }
+   }
+  }
+ }
+ result
+}
+
+// Prefer a fixed cause if one exists. A general helper may invoke an
+// effectful callback AND perform the same operation itself. A caller can
+// still require the effect when it passes a pure function.
+fn find_effect(in self:Compiler,id bit:usize,fixed:Bool)->EffectWitness = {
+ let mut found=if bit==4 && is_kind(id,KScratch) then EffectWitness(id,0,0)
+  else if is_kind(id,KMethod) && has_effect(method_effects(id),bit) then EffectWitness(child(id,1),0,0)
+  else if is_kind(id,KCall) then call_witness(id,bit,fixed) else EffectWitness(0,0,0)
+ for i in 0..arity(id) {
+  if found.site==0 { found=find_effect(child(id,i),bit,fixed) }
+ }
+ found
+}
+
+fn trace_effect(mut self:Compiler,d bit:usize)->Unit = {
+ let program=root()
+ let targets=words(self.nodes.len)
+ let providers=words(self.nodes.len)
+ let mut remaining=arity(program)
+ while remaining>0 && number_of(child(d,1))==0 decreases remaining {
+  for i in 0..arity(program) {
+   let f=child(program,i)
+   if is_kind(f,KFunction) && number_of(child(f,1))==0 && has_effect(number_of(f),bit) {
+    let params=child(f,1)
+    let row=has_effect_row(f) && has_effect(number_of(child(f,3)),bit)
+    let input=spelling(f,0)=="main" && arity(params)>0 && has_effect(5,bit)
+    if row || input || (bit==32 && writes_slots(f)) then note_number(params,f)
+    else {
+     let witness=find_effect(child(f,arity(f)-1),bit,has_effect(fixed_effects(f),bit))
+     note_number(params,witness.site)
+     word_set(targets,f,witness.target)
+     word_set(providers,f,witness.via)
+    }
+   }
+  }
+  remaining=remaining-1
+ }
+ let mut cursor=d
+ via(spelling(cursor,0))
+ remaining=arity(program)
+ while remaining>0 && cursor!=0 decreases remaining {
+  let site=number_of(child(cursor,1))
+  if site==cursor || site==0 then { cursor=0 }
+  else {
+   via(if is_kind(site,KScratch) then "scratch" else text(site))
+   let provider=word_get(providers,cursor)
+   if provider!=0 { via(text(provider)) }
+   cursor=word_get(targets,cursor)
+  }
+  remaining=remaining-1
+ }
+}

@@ -108,7 +108,11 @@ fn indirect(x:usize)->usize = invoke(x,inc)
 fn main()->Unit = print_num(apply(41,indirect))
 """
         self.check(source.replace("!{io}", "!{}"), b"42\n")
-        self.reject(source, reason=b"callback")
+        if self.precise_callbacks:
+            self.check(source, b"42\n")
+        else:
+            self.reject(source, reason=b"callback")
+        self.reject(source.replace("= op(x)", "!{io} = op(x)"), reason=b"callback")
 
     def test_wrong_signature_arity_and_nominal_types(self):
         prefix = APPLY + INC + IDS + MAIN + """
@@ -183,10 +187,12 @@ fn main()->Unit = print_num(apply(inc))
 
 
 class NativeGenericCallbackTests(GenericCallbackChecks, unittest.TestCase):
+    precise_callbacks = True
     compiler = [ROOT / "build/slopc"]
 
 
 class PythonGenericCallbackTests(GenericCallbackChecks, unittest.TestCase):
+    precise_callbacks = False  # The frozen Python bootstrap charges the whole bound.
     compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
 
 

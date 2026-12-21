@@ -289,6 +289,27 @@ class FileRecheckTests(unittest.TestCase):
         self.reject(timed, "callback_effect", b"now")
         self.check(base, 4)
 
+    def test_callback_invocation_changes_in_an_imported_body(self):
+        api = self.root / "api.slop"
+        unused = (b"pub type Fetch = fn()->usize !{clock}\n"
+                  b"pub fn call(f:Fetch)->usize = 1\n")
+        api.write_bytes(unused)
+        (self.root / "bridge.slop").write_bytes(
+            b"use api.{Fetch,call}\npub fn relay(f:Fetch)->usize = call(f)\n")
+        base = (b"use bridge.{relay}\nfn read()->usize = monotonic_ms()\n"
+                b"fn main()->usize !{} = relay(read)\n")
+        self.start()
+        first = self.check(base, 4, reused=0)
+        api.write_bytes(unused.replace(b"= 1", b"= f()"))
+        problem = self.reject(base, "missing_effect", b"relay")
+        self.assertEqual(problem["via"], ["main", "bridge.slop.relay",
+                                          "bin/main.slop.read", "monotonic_ms"])
+        quiet = base.replace(b"monotonic_ms()", b"0")
+        self.check(quiet, 4, reused=1)
+        self.reject(base, "missing_effect", b"relay")
+        api.write_bytes(unused)
+        self.assertEqual(self.check(base, 4), first)
+
     def test_worker_registration_survives_body_edits(self):
         (self.work / "files").mkdir()
         (self.work / "files/one").write_bytes(b"data")

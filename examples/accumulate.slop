@@ -1,0 +1,22 @@
+// Apply the same step to two selected durations, in order.
+type Step[T] = fn(T,usize)->T !{alloc,state}
+
+fn accumulate[T](seed:T,a b:usize,step:Step[T])->T = step(step(seed,a),b)
+
+fn add(total ms:usize)->usize !{} = total+ms
+
+fn append(rows:Words,ms:usize)->Words = {
+ word_push(rows,ms)
+ rows
+}
+
+fn sum(a b:usize)->usize !{} = accumulate(0,a,b,add)
+
+fn collect(a b:usize)->Words !{alloc,state} = accumulate(words(0),a,b,append)
+
+fn main()->Unit !{alloc,state,io} = {
+ let rows=collect(3,5)
+ print_num(word_get(rows,0))
+ print_num(word_get(rows,1))
+ print_num(sum(3,5))
+}

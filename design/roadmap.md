@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**Slop is pursuing [all seven goals](futures.md).** The next step is M7, tracking callback effects closely enough that the same helper works for both a pure sum and a stateful collector.
+**Slop is pursuing [all seven goals](futures.md).** [M7](#m7-check-callback-effects-at-each-call) lets a pure sum and a stateful collector use the same helper. Next, M8 will let a module control how callers construct a validated status.
 
 [Milestones](#milestones-after-m6) · [Seven goals](#how-we-judge-progress) · [Delivered work](#delivered-work) · [Language card](card.md#native-compiler)
 
@@ -8,7 +8,7 @@ Keep ordinary source usable on its own. Give each buffer one owner by default. L
 
 ## Milestones after M6
 
-The numbers identify pieces of work. The arrows show which results we want to use together. We can explore M8 alongside M7. M11 and M12 are independent experiments.
+The numbers identify pieces of work. The arrows show which results we want to use together. M7 and M8 address independent questions. M11 and M12 are independent experiments.
 
 ```mermaid
 flowchart LR
@@ -23,8 +23,8 @@ We use [one shared report](futures.md#one-change-seven-designs) to test these mi
 
 | Milestone | Status | What would count as success |
 | --- | --- | --- |
-| M7 · Precise callback effects | Next | A pure callback can pass through a reusable helper without requiring allocation or mutation. A collector still declares its effects. A printing callback fails in a pure context. Focus explains why. |
-| M8 · Verified module boundaries | Planned | A module controls construction of a validated status. Prove that callers validate it and that the public filter excludes 600. Reject an attempt to forge the value. |
+| M7 · Precise callback effects | [Delivered](#m7-check-callback-effects-at-each-call) | A pure callback can pass through a reusable helper without requiring allocation or mutation. A collector still declares its effects. A printing callback fails in a pure context. Focus explains why. |
+| M8 · Verified module boundaries | Next | A module controls construction of a validated status. Prove that callers validate it and that the public filter excludes 600. Reject an attempt to forge the value. |
 | M9 · One-pass pipelines | Planned | Reuse one filter for collection and summation. Preserve order and the first error. Show the sum takes one pass without an intermediate list. Measure actual allocations separately from effect permissions. |
 | M10 · Ownership and cleanup proofs | Planned | Prove that the report's borrowed view stays inside its loop and each temporary buffer is released once, including on early exits. Identify the assumptions about the runtime. |
 | M11 · Shared snapshots | Experiment | Compare opt-in snapshots, copying and replay for a single correction and a full refilter. Measure retained memory before and after releasing old versions. |
@@ -50,7 +50,7 @@ The report is a public example. Reserve unseen tasks for the [model evaluation](
 
 ## Delivered work
 
-Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md#unreleased-on-main) records what shipped. These are the starting points for M7 and later work.
+Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md#unreleased-on-main) records what shipped. The table links each milestone to an example or a check.
 
 | Milestone | Evidence on main |
 | --- | --- |
@@ -61,6 +61,17 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M5 | [Count inventory with a typed ordered map](../examples/README.md#count-inventory) |
 | M.Stable | [Stability review](stability.md) and [second review](review-wave2.md) |
 | M6 | [Pass owned buffers through a bounded queue](#m6-send-owned-data-through-a-bounded-queue) |
+| M7 | [Check callback effects at each call](#m7-check-callback-effects-at-each-call) |
+
+### M7. Check callback effects at each call
+
+Run `./slop run examples/accumulate.slop` to collect two durations and add them. [Focus](../tools/focus.md#inspect-callback-effects) reports separate effects for the two calls to `accumulate`. Addition needs no services. Appending to the collection needs `alloc` and `state`.
+
+[Native tests](../bootstrap/test_callback_effects.py) check recursive forwarding, unused arguments, effect diagnostics and the restrictions on parallel visitors. They also compare the compiler with a separate evaluator on 324 combinations of recursive calls and callback arguments. We check changes across imports in both [edit sessions](../bootstrap/test_file_recheck.py) and [fresh processes](../bootstrap/test_disk_cache.py).
+
+These checks cover permissions. M9 will measure allocations and test the complete report, including overflow.
+
+The [compiler benchmark](../benchmarks/callbacks.py) tests a chain of 2,000 helpers forwarding a callback. On one Linux x86-64 machine over 11 trials, the median time to build the same effect index dropped from 202 ms before M7 to 15 ms with M7. The difference was much smaller for `sgrep`, `sjq` and `sdiff`, where both compilers emitted identical C. Run `python3 -m benchmarks.callbacks` after `make check`. Add `--before PATH` to compare with a compatible older compiler.
 
 ### M6. Send owned data through a bounded queue
 

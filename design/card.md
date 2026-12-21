@@ -189,6 +189,8 @@ Pass `in rows:Rows[i16]` for reading or `mut rows:Rows[i16]` for exclusive updat
 
 Slop has nine services, written as `!{io,fs,alloc,args,clock,state,parallel,env,process}`. A missing effect list infers effects, while `!{}` allows none. Calls count transitively. Declare `type Sink = fn(u8)->Unit !{io}` to accept a named function as a callback, provided its signature and effects fit. Stored callbacks, closures and lambda arguments are unsupported.
 
+The callback type sets a ceiling. When a helper infers its effects, each call counts the effects of the functions the helper might invoke, including through another helper. A function's explicit list always counts in full. An unused callback must still fit its type. See [one helper that sums or collects](../examples/accumulate.slop).
+
 [Capturing a native command](../tools/testing.md#choose-a-working-directory) requires the `process` effect. To set the child's directory, use `capture_in(dir,argv,input,ms)` with an absolute executable path. [Saving a record](../bootstrap/README.md#durable-file-replacement) with `replace_durable(path,data)` requires `io`, `fs` and `alloc`. Both operations are unavailable on WASI and inside parallel file visitors.
 
 `env_value("NAME")` needs `env` and `alloc` and returns raw bytes. Use `input_chunk` for short reads from a pipe and `flush_stdout()` to make buffered output available before EOF.

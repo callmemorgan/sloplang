@@ -245,6 +245,29 @@ pub fn value(n:usize)->usize = if same(Key(n),Key(0)) then 0 else first(n-1)
         (self.work / "a.slop").write_bytes(b"\xff")
         self.assertEqual(self.paired(status=1)["category"], "lexical")
 
+    def test_callback_demand_is_recomputed_for_reused_forwarders(self):
+        api = self.work / "api.slop"
+        first = (b"pub type Get = fn()->usize !{clock}\n"
+                 b"pub fn choose(a b:Get)->usize = a()\n")
+        api.write_bytes(first)
+        source = (b"use api.{Get,choose}\nfn relay(x y:Get)->usize = choose(y,x)\n"
+                  b"fn quiet()->usize = 1\nfn tick()->usize = monotonic_ms()\n"
+                  b"fn main()->usize !{} = relay(tick,quiet)\n")
+        self.entry.write_bytes(source)
+        self.assertEqual(self.paired()["cache"], "miss")
+        original = self.artifact().read_bytes()
+        api.write_bytes(first.replace(b"= a()", b"= b()"))
+        error = self.paired(status=1)
+        self.assertEqual(error["code"], "missing_effect")
+        self.assertEqual(error["via"], ["main", "main.slop.relay", "main.slop.tick", "monotonic_ms"])
+        self.assertEqual(self.artifact().read_bytes(), original)
+        partial = self.paired(source=source.replace(b"monotonic_ms()", b"1"))
+        self.assertEqual((partial["cache"], partial["reused"]), ("partial", 2))
+        self.paired(status=1)
+        api.write_bytes(first)
+        self.paired()
+        self.assertEqual(self.paired()["cache"], "hit")
+
     def test_unchanged_callers_still_check_effects_and_recursion(self):
         src = b"""fn leaf()->Unit = ()
 fn relay()->Unit !{} = leaf()

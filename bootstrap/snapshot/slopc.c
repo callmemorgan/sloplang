@@ -19,6 +19,18 @@ size_t f_column;
 } ty_SourcePosition;
 SL_LOCAL ty_SourcePosition sl_SourcePosition(size_t v_line, size_t v_column) { return (ty_SourcePosition){v_line, v_column}; }
 typedef struct {
+size_t f_site;
+size_t f_target;
+size_t f_via;
+} ty_EffectWitness;
+SL_LOCAL ty_EffectWitness sl_EffectWitness(size_t v_site, size_t v_target, size_t v_via) { return (ty_EffectWitness){v_site, v_target, v_via}; }
+typedef struct {
+size_t f_formal;
+size_t f_invoked;
+size_t f_fixed;
+} ty_EffectInfo;
+SL_LOCAL ty_EffectInfo sl_EffectInfo(size_t v_formal, size_t v_invoked, size_t v_fixed) { return (ty_EffectInfo){v_formal, v_invoked, v_fixed}; }
+typedef struct {
 Bytes f_start;
 Bytes f_end;
 Bytes f_text;
@@ -551,6 +563,7 @@ SlopVec f_templates;
 SlopVec f_uses;
 SlopVec f_arguments;
 SlopVec f_instances;
+SlopVec f_effects;
 SlopVec f_via_path;
 bool f_via_truncated;
 SlopVec f_cache;
@@ -596,6 +609,7 @@ slop_vec_drop(&state->f_templates);
 slop_vec_drop(&state->f_uses);
 slop_vec_drop(&state->f_arguments);
 slop_vec_drop(&state->f_instances);
+slop_vec_drop(&state->f_effects);
 slop_vec_drop(&state->f_via_path);
 slop_vec_drop(&state->f_cache);
 }
@@ -708,11 +722,7 @@ static bool sl_program_effect(const Compiler * v_self, size_t v_program, size_t 
 static void sl_unavailable(Compiler * v_self, size_t v_site);
 static void sl_check_wasm(Compiler * v_self, size_t v_id);
 static void sl_connect_calls(Compiler * v_self, size_t v_id);
-static size_t sl_call_effects(const Compiler * v_self, size_t v_name);
-static size_t sl_required_effects(const Compiler * v_self, size_t v_id);
-static size_t sl_effect_target(const Compiler * v_self, size_t v_name, size_t v_bit);
-static size_t sl_find_effect(const Compiler * v_self, size_t v_id, size_t v_bit);
-static void sl_trace_effect(Compiler * v_self, size_t v_d, size_t v_bit);
+static size_t sl_primitive_effects(const Compiler * v_self, size_t v_name);
 static void sl_enforce_effects(Compiler * v_self, size_t v_d);
 static void sl_check_effects(Compiler * v_self, size_t v_program);
 static Bytes sl_c_type(ty_Type v_t);
@@ -824,6 +834,19 @@ static void sl_write_index(const Compiler * v_self);
 static void sl_session_header(const Compiler * v_self);
 static void sl_dispatch_request(Compiler * v_self);
 static void sl_run_request(Compiler * v_self);
+static ty_EffectWitness sl_call_witness(const Compiler * v_self, size_t v_call, size_t v_bit, bool v_fixed);
+static ty_EffectWitness sl_find_effect(const Compiler * v_self, size_t v_id, size_t v_bit, bool v_fixed);
+static void sl_trace_effect(Compiler * v_self, size_t v_d, size_t v_bit);
+static size_t sl_callback_slot(const Compiler * v_self, size_t v_params, size_t v_site);
+static void sl_callback_links(Compiler * v_self, size_t v_params, size_t v_call, size_t v_target, ty_CallEdges v_links);
+static void sl_callback_flow(Compiler * v_self, size_t v_program);
+static size_t sl_invoked_callback(const Compiler * v_self, size_t v_arg);
+static size_t sl_fixed_effects(const Compiler * v_self, size_t v_d);
+static size_t sl_bound_effects(const Compiler * v_self, size_t v_cb);
+static size_t sl_provider_effects(const Compiler * v_self, size_t v_arg, size_t v_cb);
+static size_t sl_applied_effects(const Compiler * v_self, size_t v_call);
+static size_t sl_local_effects(const Compiler * v_self, size_t v_d, ty_CallEdges v_users);
+static void sl_infer_effects(Compiler * v_self, size_t v_program, bool v_callbacks);
 static ty_FocusUses sl_focus_uses(void);
 static void sl_focus_error(const Compiler * v_self, Bytes v_code, Bytes v_message);
 static ty_NodeId sl_focus_unit(const Compiler * v_self, ty_FileId v_file);
@@ -886,6 +909,7 @@ static ty_NodeId sl_focus_edited(const Compiler * v_self);
 static void sl_focus_edit(Compiler * v_self, ty_NodeId v_d, Bytes v_revision);
 static void sl_focus_translate(Compiler * v_self, ty_NodeId v_d, Bytes v_revision, Bytes v_entry);
 static Bytes sl_focus_value_type(const Compiler * v_self, ty_Type v_t);
+static void sl_focus_providers(const Compiler * v_self, Buffer v_dst, size_t v_call);
 static void sl_focus_expression(const Compiler * v_self, Buffer v_dst, ty_Span v_body, ty_NodeId v_id);
 static void sl_focus_instance(const Compiler * v_self, Buffer v_dst, ty_NodeId v_d, ty_ByteOffset v_offset);
 static void sl_focus_facts(const Compiler * v_self, Buffer v_dst, ty_NodeId v_d);
@@ -4329,147 +4353,10 @@ sl_connect_calls(v_self, sl_child(v_self, v_id, v_i));
 }}
 }
 }
-static size_t sl_call_effects(const Compiler * v_self, size_t v_name) {
+static size_t sl_primitive_effects(const Compiler * v_self, size_t v_name) {
 (void)v_self;
 (void)v_name;
-size_t t_63;
-size_t t_79;
-size_t v_target = sl_number_of(v_self, v_name);
-(void)v_target;
-return ((sl_is_fact(v_self, v_name, sl_ResultCall()) || sl_is_fact(v_self, v_name, sl_GenericCase())) ? ((size_t)0) : (sl_is_fact(v_self, v_name, sl_VectorCall()) ? ((size_t)4) : ((v_target==((size_t)0)) ? sl_builtin_effects(v_self, sl_text(v_self, v_name)) : (sl_is_kind(v_self, v_target, sl_KCallback()) ? (t_63 = sl_number_of(v_self, sl_child(v_self, v_target, ((size_t)3))), add(t_63, ((size_t)512))) : (sl_parallel_fold(sl_text(v_self, v_name)) ? (t_79 = sl_fold_effects(sl_text(v_self, v_name)), sl_merge_effects(t_79, sl_number_of(v_self, v_target))) : sl_number_of(v_self, v_target))))));
-}
-static size_t sl_required_effects(const Compiler * v_self, size_t v_id) {
-(void)v_self;
-(void)v_id;
-size_t v_bits = (sl_is_kind(v_self, v_id, sl_KCall()) ? sl_call_effects(v_self, sl_child(v_self, v_id, ((size_t)0))) : (sl_is_kind(v_self, v_id, sl_KMethod()) ? sl_method_effects(v_self, v_id) : (sl_is_kind(v_self, v_id, sl_KScratch()) ? ((size_t)516) : ((size_t)0))));
-(void)v_bits;
-{
-size_t v_i = ((size_t)0);
-size_t stop = sl_arity(v_self, v_id);
-for (; v_i < stop; ++v_i) {
-v_bits = sl_merge_effects(v_bits, sl_required_effects(v_self, sl_child(v_self, v_id, v_i)));
-}}
-return v_bits;
-}
-static size_t sl_effect_target(const Compiler * v_self, size_t v_name, size_t v_bit) {
-(void)v_self;
-(void)v_name;
-(void)v_bit;
-size_t t_41;
-size_t v_target = sl_number_of(v_self, v_name);
-(void)v_target;
-return ((((v_target==((size_t)0)) || sl_is_kind(v_self, v_target, sl_KCallback())) || (sl_parallel_fold(sl_text(v_self, v_name)) && (t_41 = sl_fold_effects(sl_text(v_self, v_name)), sl_has_effect(t_41, v_bit)))) ? ((size_t)0) : v_target);
-}
-static size_t sl_find_effect(const Compiler * v_self, size_t v_id, size_t v_bit) {
-(void)v_self;
-(void)v_id;
-(void)v_bit;
-size_t t_40;
-size_t t_69;
-size_t t_81;
-size_t t_99;
-size_t t_137;
-size_t v_site = (((v_bit==((size_t)4)) && sl_is_kind(v_self, v_id, sl_KScratch())) ? v_id : ((size_t)0));
-(void)v_site;
-if ((sl_is_kind(v_self, v_id, sl_KMethod()) && (t_40 = sl_method_effects(v_self, v_id), sl_has_effect(t_40, v_bit)))) {
-{
-v_site = sl_child(v_self, v_id, ((size_t)1));
-}
-}
-if ((sl_is_kind(v_self, v_id, sl_KCall()) && (t_69 = sl_call_effects(v_self, sl_child(v_self, v_id, ((size_t)0))), sl_has_effect(t_69, v_bit)))) {
-{
-size_t v_target = (t_81 = sl_child(v_self, v_id, ((size_t)0)), sl_effect_target(v_self, t_81, v_bit));
-(void)v_target;
-if (((v_target==((size_t)0)) || (t_99 = sl_number_of(v_self, sl_child(v_self, v_target, ((size_t)1))), (t_99!=((size_t)0))))) {
-{
-v_site = sl_child(v_self, v_id, ((size_t)0));
-}
-}
-}
-}
-{
-size_t v_i = ((size_t)0);
-size_t stop = sl_arity(v_self, v_id);
-for (; v_i < stop; ++v_i) {
-if (v_site==((size_t)0)) {
-{
-v_site = (t_137 = sl_child(v_self, v_id, v_i), sl_find_effect(v_self, t_137, v_bit));
-}
-}
-}}
-return v_site;
-}
-static void sl_trace_effect(Compiler * v_self, size_t v_d, size_t v_bit) {
-(void)v_self;
-(void)v_d;
-(void)v_bit;
-size_t t_33;
-size_t t_69;
-size_t t_79;
-size_t t_105;
-Bytes t_117;
-size_t t_125;
-size_t t_176;
-size_t t_172;
-{
-size_t v_program = sl_root(v_self);
-(void)v_program;
-size_t v_remaining = sl_arity(v_self, v_program);
-(void)v_remaining;
-while (((v_remaining>((size_t)0)) && (t_33 = sl_number_of(v_self, sl_child(v_self, v_d, ((size_t)1))), (t_33==((size_t)0))))) {
-size_t before = v_remaining;
-{
-size_t v_i = ((size_t)0);
-size_t stop = sl_arity(v_self, v_program);
-for (; v_i < stop; ++v_i) {
-size_t v_f = sl_child(v_self, v_program, v_i);
-(void)v_f;
-if (((sl_is_kind(v_self, v_f, sl_KFunction()) && (t_69 = sl_number_of(v_self, sl_child(v_self, v_f, ((size_t)1))), (t_69==((size_t)0)))) && (t_79 = sl_number_of(v_self, v_f), sl_has_effect(t_79, v_bit)))) {
-{
-size_t v_params = sl_child(v_self, v_f, ((size_t)1));
-(void)v_params;
-bool v_row = (sl_has_effect_row(v_self, v_f) && (t_105 = sl_number_of(v_self, sl_child(v_self, v_f, ((size_t)3))), sl_has_effect(t_105, v_bit)));
-(void)v_row;
-bool v_input = (((t_117 = sl_spelling(v_self, v_f, ((size_t)0)), equal(t_117, SL_BYTES("main"))) && (t_125 = sl_arity(v_self, v_params), (t_125>((size_t)0)))) && sl_has_effect(((size_t)5), v_bit));
-(void)v_input;
-if (((v_row || v_input) || ((v_bit==((size_t)32)) && sl_writes_slots(v_self, v_f)))) {
-sl_note_number(v_self, v_params, v_f);
-} else {
-sl_note_number(v_self, v_params, (t_176 = sl_child(v_self, v_f, (t_172 = sl_arity(v_self, v_f), sub(t_172, ((size_t)1)))), sl_find_effect(v_self, t_176, v_bit)));
-}
-}
-}
-}}
-v_remaining = sub(v_remaining, ((size_t)1));
-require(v_remaining < before, "loop measure did not decrease");
-}
-size_t v_cursor = v_d;
-(void)v_cursor;
-sl_via(v_self, sl_spelling(v_self, v_cursor, ((size_t)0)));
-v_remaining = sl_arity(v_self, v_program);
-while (((v_remaining>((size_t)0)) && (v_cursor!=((size_t)0)))) {
-size_t before = v_remaining;
-size_t v_site = sl_number_of(v_self, sl_child(v_self, v_cursor, ((size_t)1)));
-(void)v_site;
-if (((v_site==v_cursor) || (v_site==((size_t)0)))) {
-{
-v_cursor = ((size_t)0);
-}
-} else {
-{
-sl_via(v_self, (sl_is_kind(v_self, v_site, sl_KScratch()) ? SL_BYTES("scratch") : sl_text(v_self, v_site)));
-v_cursor = sl_effect_target(v_self, v_site, v_bit);
-if ((sl_parallel_fold(sl_text(v_self, v_site)) && (v_cursor!=((size_t)0)))) {
-{
-sl_via(v_self, sl_spelling(v_self, v_cursor, ((size_t)0)));
-}
-}
-}
-}
-v_remaining = sub(v_remaining, ((size_t)1));
-require(v_remaining < before, "loop measure did not decrease");
-}
-}
+return ((sl_is_fact(v_self, v_name, sl_ResultCall()) || sl_is_fact(v_self, v_name, sl_GenericCase())) ? ((size_t)0) : (sl_is_fact(v_self, v_name, sl_VectorCall()) ? ((size_t)4) : sl_builtin_effects(v_self, sl_text(v_self, v_name))));
 }
 static void sl_enforce_effects(Compiler * v_self, size_t v_d) {
 (void)v_self;
@@ -4542,19 +4429,18 @@ if (t_224 = sl_number_of(v_self, sl_child(v_self, v_d, ((size_t)0))), (t_224!=((
 static void sl_check_effects(Compiler * v_self, size_t v_program) {
 (void)v_self;
 (void)v_program;
-size_t t_54;
-size_t t_100;
-size_t t_114;
-Bytes t_156;
-size_t t_168;
-size_t t_181;
-size_t t_206;
-size_t t_263;
-bool t_302;
-size_t t_340;
+size_t t_60;
+size_t t_106;
+size_t t_120;
+Bytes t_162;
+size_t t_174;
+size_t t_187;
+size_t t_239;
 {
 bool v_requested = (sl_wasm_mode(v_self) || sl_index_mode(v_self));
 (void)v_requested;
+bool v_callbacks = false;
+(void)v_callbacks;
 {
 size_t v_i = ((size_t)0);
 size_t stop = sl_arity(v_self, v_program);
@@ -4563,12 +4449,13 @@ size_t v_d = sl_child(v_self, v_program, v_i);
 (void)v_d;
 if (sl_is_kind(v_self, v_d, sl_KCallback())) {
 {
+v_callbacks = true;
 v_requested = true;
 }
 } else {
 if (sl_is_kind(v_self, v_d, sl_KFunction())) {
 {
-sl_connect_calls(v_self, sl_child(v_self, v_d, (t_54 = sl_arity(v_self, v_d), sub(t_54, ((size_t)1)))));
+sl_connect_calls(v_self, sl_child(v_self, v_d, (t_60 = sl_arity(v_self, v_d), sub(t_60, ((size_t)1)))));
 if (sl_has_effect_row(v_self, v_d)) {
 {
 size_t v_row = sl_child(v_self, v_d, ((size_t)3));
@@ -4580,10 +4467,10 @@ v_requested = true;
 }
 if (sl_writes_slots(v_self, v_d)) {
 {
-sl_note_number(v_self, v_d, (t_100 = sl_number_of(v_self, v_d), sl_merge_effects(t_100, ((size_t)32))));
+sl_note_number(v_self, v_d, (t_106 = sl_number_of(v_self, v_d), sl_merge_effects(t_106, ((size_t)32))));
 }
 }
-if (t_114 = sl_number_of(v_self, sl_child(v_self, v_d, ((size_t)0))), (t_114!=((size_t)0))) {
+if (t_120 = sl_number_of(v_self, sl_child(v_self, v_d, ((size_t)0))), (t_120!=((size_t)0))) {
 {
 v_requested = true;
 }
@@ -4602,9 +4489,9 @@ size_t v_d = sl_child(v_self, v_program, v_i);
 (void)v_d;
 if (sl_is_kind(v_self, v_d, sl_KFunction())) {
 {
-if (((t_156 = sl_spelling(v_self, v_d, ((size_t)0)), equal(t_156, SL_BYTES("main"))) && (t_168 = sl_arity(v_self, sl_child(v_self, v_d, ((size_t)1))), (t_168>((size_t)0))))) {
+if (((t_162 = sl_spelling(v_self, v_d, ((size_t)0)), equal(t_162, SL_BYTES("main"))) && (t_174 = sl_arity(v_self, sl_child(v_self, v_d, ((size_t)1))), (t_174>((size_t)0))))) {
 {
-sl_note_number(v_self, v_d, (t_181 = sl_number_of(v_self, v_d), sl_merge_effects(t_181, ((size_t)5))));
+sl_note_number(v_self, v_d, (t_187 = sl_number_of(v_self, v_d), sl_merge_effects(t_187, ((size_t)5))));
 }
 }
 }
@@ -4615,13 +4502,7 @@ if (sl_wasm_mode(v_self)) {
 sl_check_wasm(v_self, v_program);
 }
 }
-bool v_changed = true;
-(void)v_changed;
-size_t v_remaining = (t_206 = sl_arity(v_self, v_program), add(t_206, ((size_t)1)));
-(void)v_remaining;
-while ((v_changed && (v_remaining>((size_t)0)))) {
-size_t before = v_remaining;
-v_changed = false;
+sl_infer_effects(v_self, v_program, v_callbacks);
 {
 size_t v_i = ((size_t)0);
 size_t stop = sl_arity(v_self, v_program);
@@ -4630,33 +4511,8 @@ size_t v_d = sl_child(v_self, v_program, v_i);
 (void)v_d;
 if (sl_is_kind(v_self, v_d, sl_KFunction())) {
 {
-size_t v_prev = sl_number_of(v_self, v_d);
-(void)v_prev;
-size_t v_bits = sl_merge_effects(v_prev, sl_required_effects(v_self, sl_child(v_self, v_d, (t_263 = sl_arity(v_self, v_d), sub(t_263, ((size_t)1))))));
-(void)v_bits;
-if (v_prev!=v_bits) {
-{
-v_changed = true;
-sl_note_number(v_self, v_d, v_bits);
-}
-}
-}
-}
-}}
-v_remaining = sub(v_remaining, ((size_t)1));
-require(v_remaining < before, "loop measure did not decrease");
-}
-(t_302 = (!v_changed), sl_need(v_self, t_302, v_program, SL_BYTES("effect inference did not converge")));
-{
-size_t v_i = ((size_t)0);
-size_t stop = sl_arity(v_self, v_program);
-for (; v_i < stop; ++v_i) {
-size_t v_d = sl_child(v_self, v_program, v_i);
-(void)v_d;
-if (sl_is_kind(v_self, v_d, sl_KFunction())) {
-{
+sl_check_providers(v_self, sl_child(v_self, v_d, (t_239 = sl_arity(v_self, v_d), sub(t_239, ((size_t)1)))));
 sl_enforce_effects(v_self, v_d);
-sl_check_providers(v_self, sl_child(v_self, v_d, (t_340 = sl_arity(v_self, v_d), sub(t_340, ((size_t)1)))));
 }
 }
 }}
@@ -9292,6 +9148,640 @@ sl_buf_write(v_self->f_output);
 }
 }
 }
+static ty_EffectWitness sl_call_witness(const Compiler * v_self, size_t v_call, size_t v_bit, bool v_fixed) {
+(void)v_self;
+(void)v_call;
+(void)v_bit;
+(void)v_fixed;
+size_t t_69;
+size_t t_93;
+size_t t_113;
+size_t t_127;
+size_t t_138;
+size_t t_171;
+size_t t_200;
+size_t t_218;
+size_t t_266;
+size_t v_site = sl_child(v_self, v_call, ((size_t)0));
+(void)v_site;
+size_t v_target = sl_number_of(v_self, v_site);
+(void)v_target;
+ty_EffectWitness v_none = sl_EffectWitness(((size_t)0), ((size_t)0), ((size_t)0));
+(void)v_none;
+ty_EffectWitness v_local = sl_EffectWitness(v_site, ((size_t)0), ((size_t)0));
+(void)v_local;
+bool v_fold = sl_parallel_fold(sl_text(v_self, v_site));
+(void)v_fold;
+ty_EffectWitness v_result = v_none;
+(void)v_result;
+if (v_target==((size_t)0)) {
+{
+if ((t_69 = sl_primitive_effects(v_self, v_site), sl_has_effect(t_69, v_bit))) {
+{
+v_result = v_local;
+}
+}
+}
+} else {
+if (sl_is_kind(v_self, v_target, sl_KCallback())) {
+{
+if (((!v_fixed) && (t_93 = sl_bound_effects(v_self, v_target), sl_has_effect(t_93, v_bit)))) {
+{
+v_result = v_local;
+}
+}
+}
+} else {
+if ((v_fold && (t_113 = sl_fold_effects(sl_text(v_self, v_site)), sl_has_effect(t_113, v_bit)))) {
+{
+v_result = v_local;
+}
+} else {
+if (((t_127 = sl_fixed_effects(v_self, v_target), sl_has_effect(t_127, v_bit)) && (t_138 = sl_number_of(v_self, sl_child(v_self, v_target, ((size_t)1))), (t_138!=((size_t)0))))) {
+{
+v_result = sl_EffectWitness(v_site, v_target, (v_fold ? sl_child(v_self, v_target, ((size_t)0)) : ((size_t)0)));
+}
+} else {
+{
+if (((!v_fold) && (t_171 = (v_self->f_effects).len, (t_171!=((size_t)0))))) {
+{
+{
+size_t v_i = ((size_t)1);
+size_t stop = sl_arity(v_self, v_call);
+for (; v_i < stop; ++v_i) {
+size_t v_arg = sl_child(v_self, v_call, v_i);
+(void)v_arg;
+size_t v_cb = sl_invoked_callback(v_self, v_arg);
+(void)v_cb;
+if ((((t_200 = v_result.f_site, (t_200==((size_t)0))) && (v_cb!=((size_t)0))) && (t_218 = sl_provider_effects(v_self, v_arg, v_cb), sl_has_effect(t_218, v_bit)))) {
+{
+size_t v_name = sl_child(v_self, v_arg, ((size_t)0));
+(void)v_name;
+size_t v_provider = sl_number_of(v_self, v_name);
+(void)v_provider;
+if (v_provider==((size_t)0)) {
+{
+if ((!v_fixed)) {
+{
+v_result = sl_EffectWitness(v_site, ((size_t)0), v_name);
+}
+}
+}
+} else {
+if (t_266 = sl_number_of(v_self, sl_child(v_self, v_provider, ((size_t)1))), (t_266!=((size_t)0))) {
+{
+v_result = sl_EffectWitness(v_site, v_provider, v_name);
+}
+}
+}
+}
+}
+}}
+}
+}
+}
+}
+}
+}
+}
+return v_result;
+}
+static ty_EffectWitness sl_find_effect(const Compiler * v_self, size_t v_id, size_t v_bit, bool v_fixed) {
+(void)v_self;
+(void)v_id;
+(void)v_bit;
+(void)v_fixed;
+size_t t_45;
+size_t t_56;
+size_t t_97;
+size_t t_109;
+ty_EffectWitness v_found = (((v_bit==((size_t)4)) && sl_is_kind(v_self, v_id, sl_KScratch())) ? sl_EffectWitness(v_id, ((size_t)0), ((size_t)0)) : ((sl_is_kind(v_self, v_id, sl_KMethod()) && (t_45 = sl_method_effects(v_self, v_id), sl_has_effect(t_45, v_bit))) ? (t_56 = sl_child(v_self, v_id, ((size_t)1)), sl_EffectWitness(t_56, ((size_t)0), ((size_t)0))) : (sl_is_kind(v_self, v_id, sl_KCall()) ? sl_call_witness(v_self, v_id, v_bit, v_fixed) : sl_EffectWitness(((size_t)0), ((size_t)0), ((size_t)0)))));
+(void)v_found;
+{
+size_t v_i = ((size_t)0);
+size_t stop = sl_arity(v_self, v_id);
+for (; v_i < stop; ++v_i) {
+if (t_97 = v_found.f_site, (t_97==((size_t)0))) {
+{
+v_found = (t_109 = sl_child(v_self, v_id, v_i), sl_find_effect(v_self, t_109, v_bit, v_fixed));
+}
+}
+}}
+return v_found;
+}
+static void sl_trace_effect(Compiler * v_self, size_t v_d, size_t v_bit) {
+(void)v_self;
+(void)v_d;
+(void)v_bit;
+size_t t_51;
+size_t t_87;
+size_t t_97;
+size_t t_123;
+Bytes t_135;
+size_t t_143;
+size_t t_192;
+size_t t_188;
+size_t t_199;
+{
+size_t v_program = sl_root(v_self);
+(void)v_program;
+Words v_targets = sl_words((v_self->f_nodes).len);
+(void)v_targets;
+Words v_providers = sl_words((v_self->f_nodes).len);
+(void)v_providers;
+size_t v_remaining = sl_arity(v_self, v_program);
+(void)v_remaining;
+while (((v_remaining>((size_t)0)) && (t_51 = sl_number_of(v_self, sl_child(v_self, v_d, ((size_t)1))), (t_51==((size_t)0))))) {
+size_t before = v_remaining;
+{
+size_t v_i = ((size_t)0);
+size_t stop = sl_arity(v_self, v_program);
+for (; v_i < stop; ++v_i) {
+size_t v_f = sl_child(v_self, v_program, v_i);
+(void)v_f;
+if (((sl_is_kind(v_self, v_f, sl_KFunction()) && (t_87 = sl_number_of(v_self, sl_child(v_self, v_f, ((size_t)1))), (t_87==((size_t)0)))) && (t_97 = sl_number_of(v_self, v_f), sl_has_effect(t_97, v_bit)))) {
+{
+size_t v_params = sl_child(v_self, v_f, ((size_t)1));
+(void)v_params;
+bool v_row = (sl_has_effect_row(v_self, v_f) && (t_123 = sl_number_of(v_self, sl_child(v_self, v_f, ((size_t)3))), sl_has_effect(t_123, v_bit)));
+(void)v_row;
+bool v_input = (((t_135 = sl_spelling(v_self, v_f, ((size_t)0)), equal(t_135, SL_BYTES("main"))) && (t_143 = sl_arity(v_self, v_params), (t_143>((size_t)0)))) && sl_has_effect(((size_t)5), v_bit));
+(void)v_input;
+if (((v_row || v_input) || ((v_bit==((size_t)32)) && sl_writes_slots(v_self, v_f)))) {
+sl_note_number(v_self, v_params, v_f);
+} else {
+{
+ty_EffectWitness v_witness = (t_192 = sl_child(v_self, v_f, (t_188 = sl_arity(v_self, v_f), sub(t_188, ((size_t)1)))), sl_find_effect(v_self, t_192, v_bit, (t_199 = sl_fixed_effects(v_self, v_f), sl_has_effect(t_199, v_bit))));
+(void)v_witness;
+sl_note_number(v_self, v_params, v_witness.f_site);
+sl_word_set(v_targets, v_f, v_witness.f_target);
+sl_word_set(v_providers, v_f, v_witness.f_via);
+}
+}
+}
+}
+}}
+v_remaining = sub(v_remaining, ((size_t)1));
+require(v_remaining < before, "loop measure did not decrease");
+}
+size_t v_cursor = v_d;
+(void)v_cursor;
+sl_via(v_self, sl_spelling(v_self, v_cursor, ((size_t)0)));
+v_remaining = sl_arity(v_self, v_program);
+while (((v_remaining>((size_t)0)) && (v_cursor!=((size_t)0)))) {
+size_t before = v_remaining;
+size_t v_site = sl_number_of(v_self, sl_child(v_self, v_cursor, ((size_t)1)));
+(void)v_site;
+if (((v_site==v_cursor) || (v_site==((size_t)0)))) {
+{
+v_cursor = ((size_t)0);
+}
+} else {
+{
+sl_via(v_self, (sl_is_kind(v_self, v_site, sl_KScratch()) ? SL_BYTES("scratch") : sl_text(v_self, v_site)));
+size_t v_provider = sl_word_get(v_providers, v_cursor);
+(void)v_provider;
+if (v_provider!=((size_t)0)) {
+{
+sl_via(v_self, sl_text(v_self, v_provider));
+}
+}
+v_cursor = sl_word_get(v_targets, v_cursor);
+}
+}
+v_remaining = sub(v_remaining, ((size_t)1));
+require(v_remaining < before, "loop measure did not decrease");
+}
+}
+}
+static size_t sl_callback_slot(const Compiler * v_self, size_t v_params, size_t v_site) {
+(void)v_self;
+(void)v_params;
+(void)v_site;
+size_t t_41;
+Bytes t_50;
+bool t_73;
+Bytes v_name = sl_text(v_self, v_site);
+(void)v_name;
+size_t v_found = ((size_t)0);
+(void)v_found;
+{
+size_t v_i = ((size_t)0);
+size_t stop = sl_arity(v_self, v_params);
+for (; v_i < stop; ++v_i) {
+size_t v_group = sl_child(v_self, v_params, v_i);
+(void)v_group;
+{
+size_t v_j = ((size_t)0);
+size_t stop = (t_41 = sl_arity(v_self, v_group), sub(t_41, ((size_t)1)));
+for (; v_j < stop; ++v_j) {
+if ((t_50 = sl_spelling(v_self, v_group, v_j), equal(t_50, v_name))) {
+{
+v_found = sl_child(v_self, v_group, v_j);
+}
+}
+}}
+}}
+(t_73 = (v_found!=((size_t)0)), sl_ensure(t_73, SL_BYTES("missing checked callback parameter")));
+return v_found;
+}
+static void sl_callback_links(Compiler * v_self, size_t v_params, size_t v_call, size_t v_target, ty_CallEdges v_links) {
+(void)v_self;
+(void)v_params;
+(void)v_call;
+(void)v_target;
+(void)v_links;
+size_t t_45;
+size_t t_42;
+size_t t_59;
+bool t_107;
+size_t t_121;
+size_t t_118;
+size_t t_149;
+{
+size_t v_callee = sl_child(v_self, v_target, ((size_t)1));
+(void)v_callee;
+size_t v_pos = sl_arity(v_self, v_call);
+(void)v_pos;
+{
+size_t v_i = ((size_t)0);
+size_t stop = sl_arity(v_self, v_callee);
+for (; v_i < stop; ++v_i) {
+size_t v_group = sl_child(v_self, v_callee, (t_45 = (t_42 = sl_arity(v_self, v_callee), sub(t_42, v_i)), sub(t_45, ((size_t)1))));
+(void)v_group;
+size_t v_cb = sl_callback_id(v_self, sl_child_type(v_self, v_group, (t_59 = sl_arity(v_self, v_group), sub(t_59, ((size_t)1)))));
+(void)v_cb;
+{
+size_t v_j = ((size_t)1);
+size_t stop = sl_arity(v_self, v_group);
+for (; v_j < stop; ++v_j) {
+v_pos = sub(v_pos, ((size_t)1));
+if (v_cb!=((size_t)0)) {
+{
+size_t v_arg = sl_child(v_self, v_call, v_pos);
+(void)v_arg;
+(t_107 = ((v_pos>((size_t)0)) && sl_is_kind(v_self, v_arg, sl_KVariable())), sl_ensure(t_107, SL_BYTES("missing checked callback argument")));
+size_t v_leaf = sl_child(v_self, v_group, (t_121 = (t_118 = sl_arity(v_self, v_group), sub(t_118, ((size_t)1))), sub(t_121, v_j)));
+(void)v_leaf;
+{
+size_t pos = v_arg;
+size_t value = v_leaf;
+SL_STATE_SLOT(ty_EffectInfo, v_self->f_effects, pos).f_formal = value;
+}
+size_t v_site = sl_child(v_self, v_arg, ((size_t)0));
+(void)v_site;
+if (t_149 = sl_number_of(v_self, v_site), (t_149==((size_t)0))) {
+{
+sl_add_edge(v_links, v_leaf, sl_callback_slot(v_self, v_params, v_site));
+}
+}
+}
+}
+}}
+}}
+}
+}
+static void sl_callback_flow(Compiler * v_self, size_t v_program) {
+(void)v_self;
+(void)v_program;
+size_t t_57;
+size_t t_110;
+size_t t_173;
+Words t_197;
+Words t_214;
+size_t t_226;
+Words t_260;
+{
+ty_CallEdges v_links = sl_call_edges((v_self->f_nodes).len);
+(void)v_links;
+Words v_todo = sl_words(((size_t)0));
+(void)v_todo;
+{
+size_t v_i = ((size_t)0);
+size_t stop = sl_arity(v_self, v_program);
+for (; v_i < stop; ++v_i) {
+size_t v_d = sl_child(v_self, v_program, v_i);
+(void)v_d;
+if (sl_is_kind(v_self, v_d, sl_KFunction())) {
+{
+size_t v_params = sl_child(v_self, v_d, ((size_t)1));
+(void)v_params;
+{
+size_t v_n = (t_57 = sl_signature_end(v_self, v_d), add(t_57, ((size_t)1)));
+size_t stop = v_d;
+for (; v_n < stop; ++v_n) {
+if (sl_is_kind(v_self, v_n, sl_KCall())) {
+{
+size_t v_name = sl_child(v_self, v_n, ((size_t)0));
+(void)v_name;
+size_t v_target = sl_number_of(v_self, v_name);
+(void)v_target;
+if (v_target!=((size_t)0)) {
+{
+if (sl_is_kind(v_self, v_target, sl_KCallback())) {
+{
+size_t v_leaf = sl_callback_slot(v_self, v_params, v_name);
+(void)v_leaf;
+if (t_110 = (SL_VEC_AT(ty_EffectInfo, v_self->f_effects, (v_leaf))).f_invoked, (t_110==((size_t)0))) {
+{
+{
+size_t pos = v_leaf;
+size_t value = v_target;
+SL_STATE_SLOT(ty_EffectInfo, v_self->f_effects, pos).f_invoked = value;
+}
+sl_word_push(v_todo, v_leaf);
+}
+}
+}
+} else {
+if ((!sl_parallel_fold(sl_text(v_self, v_name)))) {
+{
+sl_callback_links(v_self, v_params, v_n, v_target, v_links);
+}
+}
+}
+}
+}
+}
+}
+}}
+}
+}
+}}
+size_t v_fuel = (v_self->f_nodes).len;
+(void)v_fuel;
+while (t_173 = sl_word_len(v_todo), (t_173>((size_t)0))) {
+size_t before = v_fuel;
+v_fuel = sub(v_fuel, ((size_t)1));
+size_t v_leaf = sl_word_pop(v_todo);
+(void)v_leaf;
+size_t v_link = (t_197 = v_links.f_heads, sl_word_get(t_197, v_leaf));
+(void)v_link;
+while (v_link!=((size_t)0)) {
+size_t before = v_link;
+size_t v_src = (t_214 = v_links.f_targets, sl_word_get(t_214, v_link));
+(void)v_src;
+if (t_226 = (SL_VEC_AT(ty_EffectInfo, v_self->f_effects, (v_src))).f_invoked, (t_226==((size_t)0))) {
+{
+{
+size_t pos = v_src;
+size_t value = (SL_VEC_AT(ty_EffectInfo, v_self->f_effects, (v_leaf))).f_invoked;
+SL_STATE_SLOT(ty_EffectInfo, v_self->f_effects, pos).f_invoked = value;
+}
+sl_word_push(v_todo, v_src);
+}
+}
+v_link = (t_260 = v_links.f_links, sl_word_get(t_260, v_link));
+require(v_link < before, "loop measure did not decrease");
+}
+require(v_fuel < before, "loop measure did not decrease");
+}
+}
+}
+static size_t sl_invoked_callback(const Compiler * v_self, size_t v_arg) {
+(void)v_self;
+(void)v_arg;
+return (SL_VEC_AT(ty_EffectInfo, v_self->f_effects, ((SL_VEC_AT(ty_EffectInfo, v_self->f_effects, (v_arg))).f_formal))).f_invoked;
+}
+static size_t sl_fixed_effects(const Compiler * v_self, size_t v_d) {
+(void)v_self;
+(void)v_d;
+size_t t_13;
+return ((t_13 = (v_self->f_effects).len, (t_13==((size_t)0))) ? sl_number_of(v_self, v_d) : (SL_VEC_AT(ty_EffectInfo, v_self->f_effects, (v_d))).f_fixed);
+}
+static size_t sl_bound_effects(const Compiler * v_self, size_t v_cb) {
+(void)v_self;
+(void)v_cb;
+return sl_number_of(v_self, sl_child(v_self, v_cb, ((size_t)3)));
+}
+static size_t sl_provider_effects(const Compiler * v_self, size_t v_arg, size_t v_cb) {
+(void)v_self;
+(void)v_arg;
+(void)v_cb;
+size_t v_provider = sl_number_of(v_self, sl_child(v_self, v_arg, ((size_t)0)));
+(void)v_provider;
+return ((v_provider==((size_t)0)) ? sl_bound_effects(v_self, v_cb) : sl_number_of(v_self, v_provider));
+}
+static size_t sl_applied_effects(const Compiler * v_self, size_t v_call) {
+(void)v_self;
+(void)v_call;
+size_t v_bits = sl_fixed_effects(v_self, sl_number_of(v_self, sl_child(v_self, v_call, ((size_t)0))));
+(void)v_bits;
+{
+size_t v_i = ((size_t)1);
+size_t stop = sl_arity(v_self, v_call);
+for (; v_i < stop; ++v_i) {
+size_t v_arg = sl_child(v_self, v_call, v_i);
+(void)v_arg;
+size_t v_cb = sl_invoked_callback(v_self, v_arg);
+(void)v_cb;
+if (v_cb!=((size_t)0)) {
+{
+v_bits = sl_merge_effects(v_bits, sl_provider_effects(v_self, v_arg, v_cb));
+}
+}
+}}
+return v_bits;
+}
+static size_t sl_local_effects(const Compiler * v_self, size_t v_d, ty_CallEdges v_users) {
+(void)v_self;
+(void)v_d;
+(void)v_users;
+size_t t_22;
+size_t t_143;
+size_t t_166;
+size_t v_bits = sl_number_of(v_self, v_d);
+(void)v_bits;
+{
+size_t v_id = (t_22 = sl_signature_end(v_self, v_d), add(t_22, ((size_t)1)));
+size_t stop = v_d;
+for (; v_id < stop; ++v_id) {
+if (sl_is_kind(v_self, v_id, sl_KMethod())) {
+{
+v_bits = sl_merge_effects(v_bits, sl_method_effects(v_self, v_id));
+}
+} else {
+if (sl_is_kind(v_self, v_id, sl_KScratch())) {
+{
+v_bits = sl_merge_effects(v_bits, ((size_t)516));
+}
+} else {
+if (sl_is_kind(v_self, v_id, sl_KCall())) {
+{
+size_t v_site = sl_child(v_self, v_id, ((size_t)0));
+(void)v_site;
+size_t v_target = sl_number_of(v_self, v_site);
+(void)v_target;
+if (v_target==((size_t)0)) {
+{
+v_bits = sl_merge_effects(v_bits, sl_primitive_effects(v_self, v_site));
+}
+} else {
+if (sl_is_kind(v_self, v_target, sl_KCallback())) {
+{
+v_bits = sl_merge_effects(v_bits, ((size_t)512));
+}
+} else {
+{
+sl_add_edge(v_users, v_target, v_d);
+if (sl_parallel_fold(sl_text(v_self, v_site))) {
+{
+v_bits = sl_merge_effects(v_bits, sl_fold_effects(sl_text(v_self, v_site)));
+}
+} else {
+if (t_143 = (v_self->f_effects).len, (t_143!=((size_t)0))) {
+{
+{
+size_t v_i = ((size_t)1);
+size_t stop = sl_arity(v_self, v_id);
+for (; v_i < stop; ++v_i) {
+size_t v_arg = sl_child(v_self, v_id, v_i);
+(void)v_arg;
+if (t_166 = sl_invoked_callback(v_self, v_arg), (t_166!=((size_t)0))) {
+{
+size_t v_provider = sl_number_of(v_self, sl_child(v_self, v_arg, ((size_t)0)));
+(void)v_provider;
+if (v_provider!=((size_t)0)) {
+{
+sl_add_edge(v_users, v_provider, v_d);
+}
+}
+}
+}
+}}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}
+}}
+return v_bits;
+}
+static void sl_infer_effects(Compiler * v_self, size_t v_program, bool v_callbacks) {
+(void)v_self;
+(void)v_program;
+(void)v_callbacks;
+size_t t_118;
+size_t t_127;
+Words t_151;
+Words t_168;
+Words t_213;
+size_t t_289;
+{
+slop_vec_reset(&v_self->f_effects);
+if (v_callbacks) {
+{
+{
+size_t v_i = ((size_t)0);
+size_t stop = (v_self->f_nodes).len;
+for (; v_i < stop; ++v_i) {
+SL_VEC_PUSH(ty_EffectInfo, &v_self->f_effects, (sl_EffectInfo(((size_t)0), ((size_t)0), ((size_t)0))));
+}}
+sl_callback_flow(v_self, v_program);
+}
+}
+ty_CallEdges v_users = sl_call_edges((v_self->f_nodes).len);
+(void)v_users;
+Words v_todo = sl_words(((size_t)0));
+(void)v_todo;
+{
+size_t v_i = ((size_t)0);
+size_t stop = sl_arity(v_self, v_program);
+for (; v_i < stop; ++v_i) {
+size_t v_d = sl_child(v_self, v_program, v_i);
+(void)v_d;
+if (sl_is_kind(v_self, v_d, sl_KFunction())) {
+{
+size_t v_bits = sl_local_effects(v_self, v_d, v_users);
+(void)v_bits;
+sl_note_number(v_self, v_d, v_bits);
+if (v_bits!=((size_t)0)) {
+{
+sl_word_push(v_todo, v_d);
+}
+}
+}
+}
+}}
+size_t v_remaining = (t_118 = sl_arity(v_self, v_program), sl_mul(t_118, ((size_t)10)));
+(void)v_remaining;
+while (t_127 = sl_word_len(v_todo), (t_127>((size_t)0))) {
+size_t before = v_remaining;
+v_remaining = sub(v_remaining, ((size_t)1));
+size_t v_d = sl_word_pop(v_todo);
+(void)v_d;
+size_t v_edge = (t_151 = v_users.f_heads, sl_word_get(t_151, v_d));
+(void)v_edge;
+while (v_edge!=((size_t)0)) {
+size_t before = v_edge;
+size_t v_caller = (t_168 = v_users.f_targets, sl_word_get(t_168, v_edge));
+(void)v_caller;
+size_t v_prev = sl_number_of(v_self, v_caller);
+(void)v_prev;
+size_t v_bits = sl_merge_effects(v_prev, sl_number_of(v_self, v_d));
+(void)v_bits;
+if (v_bits!=v_prev) {
+{
+sl_note_number(v_self, v_caller, v_bits);
+sl_word_push(v_todo, v_caller);
+}
+}
+v_edge = (t_213 = v_users.f_links, sl_word_get(t_213, v_edge));
+require(v_edge < before, "loop measure did not decrease");
+}
+require(v_remaining < before, "loop measure did not decrease");
+}
+if (v_callbacks) {
+{
+{
+size_t v_i = ((size_t)0);
+size_t stop = sl_arity(v_self, v_program);
+for (; v_i < stop; ++v_i) {
+size_t v_d = sl_child(v_self, v_program, v_i);
+(void)v_d;
+if (sl_is_kind(v_self, v_d, sl_KFunction())) {
+{
+size_t v_params = sl_child(v_self, v_d, ((size_t)1));
+(void)v_params;
+size_t v_bits = sl_number_of(v_self, v_d);
+(void)v_bits;
+{
+size_t pos = v_d;
+size_t value = v_bits;
+SL_STATE_SLOT(ty_EffectInfo, v_self->f_effects, pos).f_fixed = value;
+}
+{
+size_t v_j = ((size_t)0);
+size_t stop = sl_arity(v_self, v_params);
+for (; v_j < stop; ++v_j) {
+size_t v_group = sl_child(v_self, v_params, v_j);
+(void)v_group;
+{
+size_t v_k = ((size_t)0);
+size_t stop = (t_289 = sl_arity(v_self, v_group), sub(t_289, ((size_t)1)));
+for (; v_k < stop; ++v_k) {
+size_t v_cb = (SL_VEC_AT(ty_EffectInfo, v_self->f_effects, (sl_child(v_self, v_group, v_k)))).f_invoked;
+(void)v_cb;
+if (v_cb!=((size_t)0)) {
+{
+v_bits = sl_merge_effects(v_bits, sl_bound_effects(v_self, v_cb));
+}
+}
+}}
+}}
+sl_note_number(v_self, v_d, v_bits);
+}
+}
+}}
+}
+}
+}
+}
 static ty_FocusUses sl_focus_uses(void) {
 WordMap t_5;
 WordMap t_7;
@@ -11737,6 +12227,72 @@ static Bytes sl_focus_value_type(const Compiler * v_self, ty_Type v_t) {
 (void)v_t;
 return sl_display_name(v_self, sl_diagnostic_type(v_self, v_t));
 }
+static void sl_focus_providers(const Compiler * v_self, Buffer v_dst, size_t v_call) {
+(void)v_self;
+(void)v_dst;
+(void)v_call;
+size_t t_147;
+size_t t_164;
+{
+bool v_json = (v_self->f_config).f_json;
+(void)v_json;
+bool v_first = true;
+(void)v_first;
+{
+size_t v_i = ((size_t)1);
+size_t stop = sl_arity(v_self, v_call);
+for (; v_i < stop; ++v_i) {
+size_t v_arg = sl_child(v_self, v_call, v_i);
+(void)v_arg;
+size_t v_leaf = (SL_VEC_AT(ty_EffectInfo, v_self->f_effects, (v_arg))).f_formal;
+(void)v_leaf;
+if (v_leaf!=((size_t)0)) {
+{
+if (v_first) {
+{
+sl_buf_append(v_dst, (v_json ? SL_BYTES(",\"callee_effects\":") : SL_BYTES("  callee effects ")));
+sl_index_effects(v_dst, sl_applied_effects(v_self, v_call));
+if (v_json) {
+{
+sl_buf_append(v_dst, SL_BYTES(",\"callback_arguments\":["));
+}
+}
+}
+}
+if (v_json) {
+{
+if ((!v_first)) {
+{
+sl_buf_append(v_dst, SL_BYTES(","));
+}
+}
+size_t v_name = sl_child(v_self, v_arg, ((size_t)0));
+(void)v_name;
+size_t v_cb = sl_callback_id(v_self, sl_inferred_type(v_self, v_arg));
+(void)v_cb;
+sl_buf_append(v_dst, SL_BYTES("{\"parameter\":"));
+sl_json_string(v_dst, sl_text(v_self, v_leaf));
+sl_json_detail(v_dst, SL_BYTES("provider"), sl_display_name(v_self, sl_text(v_self, v_name)));
+sl_buf_append(v_dst, ((t_147 = sl_number_of(v_self, v_name), (t_147==((size_t)0))) ? SL_BYTES(",\"forwarded\":true") : SL_BYTES(",\"forwarded\":false")));
+sl_buf_append(v_dst, ((t_164 = sl_invoked_callback(v_self, v_arg), (t_164==((size_t)0))) ? SL_BYTES(",\"invoked\":false") : SL_BYTES(",\"invoked\":true")));
+sl_buf_append(v_dst, SL_BYTES(",\"bound\":"));
+sl_index_effects(v_dst, sl_bound_effects(v_self, v_cb));
+sl_buf_append(v_dst, SL_BYTES(",\"effects\":"));
+sl_index_effects(v_dst, sl_provider_effects(v_self, v_arg, v_cb));
+sl_buf_append(v_dst, SL_BYTES("}"));
+}
+}
+v_first = false;
+}
+}
+}}
+if (((!v_first) && v_json)) {
+{
+sl_buf_append(v_dst, SL_BYTES("]"));
+}
+}
+}
+}
 static void sl_focus_expression(const Compiler * v_self, Buffer v_dst, ty_Span v_body, ty_NodeId v_id) {
 (void)v_self;
 (void)v_dst;
@@ -11745,7 +12301,9 @@ static void sl_focus_expression(const Compiler * v_self, Buffer v_dst, ty_Span v
 size_t t_38;
 size_t t_50;
 size_t t_164;
-size_t t_285;
+size_t t_217;
+size_t t_302;
+size_t t_326;
 {
 size_t v_n = v_id.f_raw;
 (void)v_n;
@@ -11787,6 +12345,11 @@ if (((v_target!=((size_t)0)) && sl_is_kind(v_self, v_target, sl_KCallback()))) {
 sl_json_detail(v_dst, SL_BYTES("callback"), sl_display_name(v_self, sl_spelling(v_self, v_target, ((size_t)0))));
 }
 }
+if (t_217 = (v_self->f_effects).len, (t_217!=((size_t)0))) {
+{
+sl_focus_providers(v_self, v_dst, v_n);
+}
+}
 }
 }
 if (eq_NodeKind(v_kind, sl_KMethod())) {
@@ -11802,9 +12365,14 @@ sl_buf_append(v_dst, v_ty);
 sl_driver_number(v_dst, SL_BYTES("  ["), v_start);
 sl_driver_number(v_dst, SL_BYTES(", "), v_end);
 sl_buf_append(v_dst, SL_BYTES(")"));
-if (((eq_NodeKind(v_kind, sl_KCall())) && (t_285 = (SL_VEC_AT(ty_SyntaxNode, v_self->f_nodes, (v_n))).f_receiver, (t_285==((size_t)2))))) {
+if (((eq_NodeKind(v_kind, sl_KCall())) && (t_302 = (SL_VEC_AT(ty_SyntaxNode, v_self->f_nodes, (v_n))).f_receiver, (t_302==((size_t)2))))) {
 {
 sl_buf_append(v_dst, SL_BYTES("  implicit self"));
+}
+}
+if (((eq_NodeKind(v_kind, sl_KCall())) && (t_326 = (v_self->f_effects).len, (t_326!=((size_t)0))))) {
+{
+sl_focus_providers(v_self, v_dst, v_n);
 }
 }
 sl_buf_append(v_dst, SL_BYTES("\n"));

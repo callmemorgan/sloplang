@@ -102,8 +102,12 @@ fn main()->Unit !{io} = {
 }
 """
         self.check(source, b"LR37\n44\n")
-        # Even pure providers run behind the declared Source interface.
-        self.reject(source + "fn quiet()->usize !{} = run(pure,pure,join)\n",
+        quiet = source + "fn quiet()->usize !{} = run(pure,pure,join)\n"
+        if self.precise_callbacks:
+            self.check(quiet, b"LR37\n44\n")
+        else:
+            self.reject(quiet, reason=b"missing effect")
+        self.reject(source + "fn noisy()->usize !{} = run(pure,right,join)\n",
                     reason=b"missing effect")
 
     def test_unused_callback_still_checks_its_provider(self):
@@ -142,7 +146,11 @@ fn use_pure(g:Pure)->usize = g()
 fn main()->Unit = print_num(use_pure(provide))
 """
         self.check(source.replace("!{io}", "!{}"), b"3\n")
-        self.reject(source, reason=b"callback")
+        if self.precise_callbacks:
+            self.check(source, b"3\n")
+        else:
+            self.reject(source, reason=b"callback")
+        self.reject(source.replace("= 3", "!{io} = 3"), reason=b"callback")
 
     def test_callback_arguments_respect_an_earlier_writable_loan(self):
         source = STEP + """
@@ -335,10 +343,12 @@ fn main()->usize = sum_files("empty",0,1,compute(0),visit)
 
 
 class PythonCallbackTests(CallbackChecks, unittest.TestCase):
+    precise_callbacks = False  # The frozen Python bootstrap charges the whole bound.
     compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
 
 
 class NativeCallbackTests(CallbackChecks, unittest.TestCase):
+    precise_callbacks = True
     compiler = [ROOT / "build/slopc"]
 
     def diagnostic(self, source, code, span, *flags):

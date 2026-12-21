@@ -1,0 +1,198 @@
+// Inferred effects are a fixed set plus the effects of invoked callback
+// parameters. Named providers cannot themselves take callbacks. Forwarded
+// parameters have the same nominal type, so every edge preserves the bound.
+// The checker records the formal at each argument, invocations at formal
+// parameters, and fixed effects at declarations. Index by node ID.
+type EffectInfo = {formal:usize,invoked:usize,fixed:usize}
+
+fn callback_slot(in self:Compiler,params site:usize)->usize = {
+ let name=text(site)
+ let mut found=0
+ for i in 0..arity(params) {
+  let group=child(params,i)
+  for j in 0..arity(group)-1 {
+   if spelling(group,j)==name { found=child(group,j) }
+  }
+ }
+ ensure(found!=0,"missing checked callback parameter")
+ found
+}
+
+// Work backwards from an invocation along every forwarding edge. This
+// handles recursive reordering of parameters without unrolling calls.
+fn callback_links(mut self:Compiler,params call target:usize,links:CallEdges)->Unit = {
+ let callee=child(target,1)
+ // Right align arguments. Only a non-callback self may be implicit.
+ let mut pos=arity(call)
+ for i in 0..arity(callee) {
+  let group=child(callee,arity(callee)-i-1)
+  let cb=callback_id(child_type(group,arity(group)-1))
+  for j in 1..arity(group) {
+   pos=pos-1
+   if cb!=0 {
+    let arg=child(call,pos)
+    ensure(pos>0 && is_kind(arg,KVariable),"missing checked callback argument")
+    let leaf=child(group,arity(group)-1-j)
+    self.effects[arg].formal=leaf
+    let site=child(arg,0)
+    if number_of(site)==0 {
+     add_edge(links,leaf,callback_slot(params,site))
+    }
+   }
+  }
+ }
+}
+
+fn callback_flow(mut self:Compiler,program:usize)->Unit = {
+ let links=call_edges(self.nodes.len)
+ let todo=words(0)
+ for i in 0..arity(program) {
+  let d=child(program,i)
+  if is_kind(d,KFunction) {
+   let params=child(d,1)
+   for n in signature_end(d)+1..d {
+    if is_kind(n,KCall) {
+     let name=child(n,0)
+     let target=number_of(name)
+     if target!=0 {
+      if is_kind(target,KCallback) then {
+       let leaf=callback_slot(params,name)
+       if self.effects[leaf].invoked==0 {
+        self.effects[leaf].invoked=target
+        word_push(todo,leaf)
+       }
+      } else if !parallel_fold(text(name)) { callback_links(params,n,target,links) }
+     }
+    }
+   }
+  }
+ }
+ let mut fuel=self.nodes.len
+ while word_len(todo)>0 decreases fuel {
+  fuel=fuel-1
+  let leaf=word_pop(todo)
+  let mut link=word_get(links.heads,leaf)
+  while link!=0 decreases link {
+   let src=word_get(links.targets,link)
+   if self.effects[src].invoked==0 {
+    self.effects[src].invoked=self.effects[leaf].invoked
+    word_push(todo,src)
+   }
+   link=word_get(links.links,link)
+  }
+ }
+}
+
+// Return the callback declaration only for a parameter whose value may
+// actually be called. Unused providers still go through check_providers.
+fn invoked_callback(in self:Compiler,arg:usize)->usize =
+ self.effects[self.effects[arg].formal].invoked
+
+fn fixed_effects(in self:Compiler,d:usize)->usize =
+ if self.effects.len==0 then number_of(d) else self.effects[d].fixed
+
+fn bound_effects(in self:Compiler,cb:usize)->usize = number_of(child(cb,3))
+
+fn provider_effects(in self:Compiler,arg cb:usize)->usize = {
+ let provider=number_of(child(arg,0))
+ if provider==0 then bound_effects(cb) else number_of(provider)
+}
+
+// Focus can substitute the providers of an individual invocation after
+// inference. An abstract parameter still contributes its full bound.
+fn applied_effects(in self:Compiler,call:usize)->usize = {
+ let mut bits=fixed_effects(number_of(child(call,0)))
+ for i in 1..arity(call) {
+  let arg=child(call,i)
+  let cb=invoked_callback(arg)
+  if cb!=0 { bits=merge_effects(bits,provider_effects(arg,cb)) }
+ }
+ bits
+}
+
+// Scan a body once. Intrinsic effects belong to the function. Propagate
+// later changes only to callers, including uses of a named provider.
+fn local_effects(in self:Compiler,d:usize,users:CallEdges)->usize = {
+ let mut bits=number_of(d)
+ for id in signature_end(d)+1..d {
+  if is_kind(id,KMethod) then { bits=merge_effects(bits,method_effects(id)) }
+  else if is_kind(id,KScratch) then { bits=merge_effects(bits,516) }
+  else if is_kind(id,KCall) {
+   let site=child(id,0)
+   let target=number_of(site)
+   if target==0 then { bits=merge_effects(bits,primitive_effects(site)) }
+   else if is_kind(target,KCallback) then {
+    // Indirect calls remain unavailable in parallel visitors.
+    bits=merge_effects(bits,512)
+   } else {
+    add_edge(users,target,d)
+    if parallel_fold(text(site)) then { bits=merge_effects(bits,fold_effects(text(site))) }
+    else if self.effects.len!=0 {
+     for i in 1..arity(id) {
+      let arg=child(id,i)
+      if invoked_callback(arg)!=0 {
+       let provider=number_of(child(arg,0))
+       if provider!=0 { add_edge(users,provider,d) }
+      }
+     }
+    }
+   }
+  }
+ }
+ bits
+}
+
+fn infer_effects(mut self:Compiler,program:usize,callbacks:Bool)->Unit = {
+ self.effects.clear()
+ if callbacks {
+  for i in 0..self.nodes.len { self.effects.push(EffectInfo(0,0,0)) }
+  callback_flow(program)
+ }
+ let users=call_edges(self.nodes.len)
+ let todo=words(0)
+ for i in 0..arity(program) {
+  let d=child(program,i)
+  if is_kind(d,KFunction) {
+   let bits=local_effects(d,users)
+   note_number(d,bits)
+   if bits!=0 { word_push(todo,d) }
+  }
+ }
+ // Each enqueue adds at least one of nine visible bits or the worker bit.
+ let mut remaining=arity(program)*10
+ while word_len(todo)>0 decreases remaining {
+  remaining=remaining-1
+  let d=word_pop(todo)
+  let mut edge=word_get(users.heads,d)
+  while edge!=0 decreases edge {
+   let caller=word_get(users.targets,edge)
+   let prev=number_of(caller)
+   let bits=merge_effects(prev,number_of(d))
+   if bits!=prev {
+    note_number(caller,bits)
+    word_push(todo,caller)
+   }
+   edge=word_get(users.links,edge)
+  }
+ }
+ // Check each helper's own declaration against all legal arguments.
+ // Index and Focus report this general bound on the helper itself.
+ if callbacks {
+  for i in 0..arity(program) {
+   let d=child(program,i)
+   if is_kind(d,KFunction) {
+    let params=child(d,1)
+    let mut bits=number_of(d)
+    self.effects[d].fixed=bits
+    for j in 0..arity(params) {
+     let group=child(params,j)
+     for k in 0..arity(group)-1 {
+      let cb=self.effects[child(group,k)].invoked
+      if cb!=0 { bits=merge_effects(bits,bound_effects(cb)) }
+     }
+    }
+    note_number(d,bits)
+   }
+  }
+ }
+}
