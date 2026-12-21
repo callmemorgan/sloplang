@@ -386,11 +386,17 @@ def check_bindings(functions):
     allowed = ("either", ("either", ("call", "value_type", ty), ("call", "scoped_type", ty)), scan.var("prior"))
     assignment = kind_is(kind, "assign")
     dispatch = ("either", assignment, ("call", "is_binding", kind))
+    match_value = ("both", node_is(value, "match"), ("negate", ("call", "compiler_mode")))
+    assign = ("branch", ("call", "scoped_type", ty),
+              ("call", "error_at", target, string("cannot reassign scoped storage")),
+              ("branch", match_value, ("call", "check_match", value, ty, ("yes",)), ("call", "check", value, ty)))
+    initialize = ("branch", match_value, ("call", "check_match", value, scan.var("want"), ("yes",)),
+                  ("call", "check_init", value, scan.var("changing"), scan.var("want")))
     arms = [n[2] for n in nodes(functions["check_stmt"]) if n[:2] == ("branch", dispatch)]
     match arms:
         case [("block", ("bind", "target", dest), ("bind", "value", initializer),
                ("branch", test,
-                ("block", ("bind", "name", read), ("bind", "ty", local), _, ("call", "need", writable, _, _), _),
+                ("block", ("bind", "name", read), ("bind", "ty", local), _, ("call", "need", writable, _, _), write),
                 ("block", ("bind", "changing", mutable), ("mutable", "want", ("variable", "TUnknown")),
                  ("branch", annotated, ("block", ("bind", "ref", ref), _, ("assign", "want", want), _, _)),
                  init, ("bind", "ty", actual), ("bind", "prior", special), ("call", "need", valid, _, _),
@@ -400,7 +406,7 @@ def check_bindings(functions):
                     and writable == ("call", "writable", name) and mutable == changing
                     and annotated == ("call", "typed_binding", kind) and ref == OFFSET
                     and want == ("call", "type_at", scan.var("ref"))
-                    and init == ("call", "check_init", value, scan.var("changing"), scan.var("want"))
+                    and write == assign and init == initialize
                     and actual == ("call", "inferred_type", value) and special == prior and valid == allowed
                     and bind == ("call", "bind", target, ty, scan.var("changing"), ("no",))
                     and note == ("call", "annotate", ID, ty)):
@@ -676,8 +682,11 @@ def check_guard_lowering(functions, checked, emitted):
 
     match functions["prepare"][-1]:
         case ("block", ("branch", steps, ("block", ("bind", "k", tag),
-              ("branch", attempt, _, ("branch", choice, prepare, _))))) if (
+              ("branch", attempt, _, ("branch", pattern, produce, ("branch", choice, prepare, _)))))) if (
                 steps == ("call", "needs_steps", ID) and tag == ("call", "node_kind", ID)
+                and pattern == kind_is(KIND, "match")
+                and produce == ("block", ("call", "prepare", NAME), render(r"$T $i;\n"),
+                                ("call", "emit_match", ID, scan.var("TUnit")))
                 and attempt == kind_is(KIND, "try") and choice == ("either", ("either", branch, both), either)
                 and prepare == ("call", "prepare_choice", ID, KIND)):
             pass
@@ -794,6 +803,24 @@ def checked_rule(compiler, data):
 
 
 class Proof(scan.Proof):
+    def match_order(self):
+        """Relate the checked arm permutation to the source-order switch."""
+        n, first, i, j = z3.Ints("match_arity first_arm slot other_slot")
+        valid = z3.And(self.fits(n), 1 <= first, first < n, 1 <= i, i < n)
+
+        def visit(slot):
+            return z3.If(slot == 1, first, z3.If(slot <= first, slot-1, slot))
+
+        # Child zero is the subject. The checker starts at 1, so a
+        # match with no arms has no iterations and performs no lookup.
+        index = visit(i)
+        inverse = z3.If(i == first, 1, z3.If(i < first, i+1, i))
+        self.prove("inference checks only match arms", valid, z3.And(1 <= index, index < n))
+        self.prove("inference visits every arm", valid,
+                   z3.And(1 <= inverse, inverse < n, visit(inverse) == i))
+        self.prove("inference never repeats an arm", z3.And(valid, 1 <= j, j < n, i != j),
+                   index != visit(j))
+
     def bindings(self):
         """Model the two exact local-table loops checked by host_functions."""
         n, i, k, count = z3.Ints("locals_len cursor position saved_count")
@@ -996,6 +1023,7 @@ def verify(data=None, compiler=DEFAULT_COMPILER):
         proof = Proof(bits)
         proof.rule(*rule)
         proof.bindings()
+        proof.match_order()
         checks[bits] = {"usize_max": proof.maximum, "goals": proof.goals}
     return {
         "proved": ["mark_range", "mark_guarded"], "checks": checks,

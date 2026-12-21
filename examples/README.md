@@ -25,6 +25,7 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 | [hello](hello.slop) | A one-line program | None | `Hello from Slop!` |
 | [factorial](factorial.slop) | A loop with a decreasing measure | None | `3628800` |
 | [overlap](overlap.slop) | Find both copies of `ana` in `banana` | None | `2` |
+| [adjust](adjust.slop) | Use the value of a match before checked addition | None | `-7`, `25`, `overflow`, `overflow` |
 | [reply](reply.slop) | Handle each case of a tagged union | None | `42`, `offline`, `waiting` |
 | [wc](wc.slop) | Count newline bytes, words and bytes | `one two\nthree` | `lines 1`, `words 3`, `bytes 13` |
 | [first_line](first_line.slop) | Import the compiler's span types | `one two\nthree` | `one two` |
@@ -196,6 +197,7 @@ After [setting up Python](../GUIDE.md#development-setup), try [Focus proofs](../
 ./slop focus selected --file examples/contracts/report.slop --prove --import 'http.{is_server_error}' --body 'is_server_error(status)'
 ```
 
+- [Adjust a reading](contracts/adjust.slop) checks a local `match` on `Option[i16]`. [Try a wrong default](../GUIDE.md#bind-a-match-result) and compare the failure with the original contract.
 - [Signed distance](contracts/distance.slop) checks both subtraction and magnitude. [Try two failing edits](../tools/focus.md#prove-a-signed-distance). [Division](contracts/division.slop) shows how to describe the quotient and remainder for negative inputs.
 - [Generic first element](contracts/generic_first.slop) checks the same body on `u16` and `u32` slices. Run `./slop focus first --file examples/contracts/generic_first.slop --prove`. The [successor](contracts/successor.slop) shows how to [find a width-specific failure](../tools/focus.md#prove-a-generic-function).
 - [Optional first element](contracts/optional.slop) returns `None` or `Some`. Run `./slop focus first_or --file examples/contracts/first_or.slop --prove` to check both this helper and [its caller](contracts/first_or.slop). [Try two incorrect answers](../tools/focus.md#prove-a-first-element-or-a-fallback).

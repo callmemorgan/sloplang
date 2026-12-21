@@ -75,6 +75,10 @@ A braced `if p { ... }` is a statement. Its Boolean condition runs once. Only th
 
 Each `match` evaluates its subject once and must cover every variant exactly once. Variants without a payload can [share one arm](../GUIDE.md#compare-values-and-share-a-match-arm), as in `Offline | TimedOut => 0`. The checker counts each label separately, rejects duplicates and reports the first missing variant in declaration order. A new variant always requires a decision.
 
+In ordinary programs, a `match` can also [initialize a local](../GUIDE.md#bind-a-match-result) or replace the value of a writable local. An annotation or assignment target supplies the type. Otherwise the checker looks for an arm with a concrete type before defaulting literals. In the [adjustment example](../examples/adjust.slop), `Some(n) => n` gives the zero in `None => 0` the type `i16`.
+
+An arm may end in a nested match or a block. The last expression supplies the value. An arm that exits through `return`, `break` or `continue` supplies no value. At least one arm must produce a value. The selected arm can work with owned data. The result must be an ordinary value that can leave that scope. The compiler copies that value before releasing arm locals. Use a separate binding before passing the result to a call.
+
 For `==` and `!=`, both operands evaluate once, from left to right, and must have the same concrete type. Records compare their fields in declaration order. A union compares its tag first and then the active payload when the tags agree. Byte sequences compare by contents, including embedded zeros. Each scalar follows its own rules, including floating-point equality. A NaN field compares unequal even to itself.
 
 The rule extends recursively to plain generic instances and `Result`, including `Result[Unit,E]`. Owners, views, callbacks and shared resource handles anywhere in the layout rule out comparison, even in inactive variants. This grants no ordering operation on records or unions.

@@ -1,0 +1,16 @@
+use std.arithmetic.{Overflow}
+
+type Option[T] = None | Some(T)
+
+fn adjust(reading:Option[i16],bias:i16)->Result[i16,Overflow] !{}
+  ensures match reading {
+    None => match out { Ok(x) => x == bias, Err(e) => false },
+    Some(n) => match out {
+      Ok(x) => x == n + bias,
+      Err(e) => n + bias < i16.min || n + bias > i16.max
+    }
+  }
+= {
+  let value = match reading { None => 0, Some(n) => n }
+  value +? bias
+}

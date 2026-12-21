@@ -164,6 +164,8 @@ For this report, passing the collector explicitly shows a model exactly which fu
 
 **M25 result.** The [checked folds](verification.md#checked-folds-over-borrowed-slices) have a proof for arbitrary valid input lengths. The first overflowing row keeps its index even when earlier rows failed the filter.
 
+**M26 result.** A [local match](../examples/adjust.slop) can start from a default or a present reading. It can also [log a missing value](../benchmarks/iteration/README.md#binding-a-match-result) without running that code for present readings.
+
 ### 6. Persistent values
 
 In [Clojure’s terms](https://clojure.org/about/state), the report has a stable identity, while the old 190 ms result and the new 137 ms result are two distinct values. Ordinary copies are enough to keep both around. [Persistent collections](https://clojure.org/reference/data_structures) could share unchanged parts, and [transients](https://clojure.org/reference/transients) could build a new value under exclusive access. The key design choice is whether every collection supports this or callers opt in through a library.

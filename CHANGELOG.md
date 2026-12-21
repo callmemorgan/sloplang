@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **M26. [Bind the result of a match](GUIDE.md#bind-a-match-result).** Use `match` to initialize a local or assign a new value to it. The selected arm can use owned data, return early or propagate an error.
 - **M25. [Prove the checked fold](design/verification.md#checked-folds-over-borrowed-slices).** `make prove-stream` checks the even sum and the first overflowing row against the generated loops for native and WebAssembly targets.
 - **M24. [Prove signed arithmetic](design/verification.md#signed-arithmetic).** Focus checks both ends of each signed range. Use `trunc_div` and `trunc_rem` in contracts for machine division and remainder.
 - **M23. [Prove concrete uses of a generic function](tools/focus.md#prove-a-generic-function).** Focus lists the instances it checked, resolves `T.max` in unsigned contracts and reports the type arguments for a failing instance.

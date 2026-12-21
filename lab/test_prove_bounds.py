@@ -87,7 +87,9 @@ class RangeProof(unittest.TestCase):
                          "only a branch with an else child can visit it", "no negative guard traversal without else",
                          "empty input and end position skip the guarded read",
                          "local lookup index in bounds", "zero means no binding",
-                         "most recent matching binding", "rewind restores the saved count"):
+                         "most recent matching binding", "rewind restores the saved count",
+                         "inference checks only match arms", "inference visits every arm",
+                         "inference never repeats an arm"):
                 self.assertIn(goal, check["goals"])
 
     def test_equivalent_predicates(self):
@@ -224,7 +226,18 @@ class RangeProof(unittest.TestCase):
             ("check_match", "payload==TUnit,label", "true,label", "match label annotation"),
             ("emit_match", "0..label_count(pattern)", "1..label_count(pattern)", "match label emission"),
             ("emit_match", "number_of(arm_label(pattern,j))", "number_of(pattern)", "match label emission"),
-            ("emit_match", "function_body(child(arm,arity(arm)-1)", "function_body(child(arm,1)", "match label emission"),
+            ("arm_body", "child(arm,arity(arm)-1)", "child(arm,1)", "match label emission"),
+            ("leading_arm", "ArmOrder(i,rank)", "ArmOrder(i+1,rank)", "match inference order"),
+            ("check_match", "i<=first", "i<first", "checked match subject or traversal"),
+            ("check_match", "check_local_arm(arm,output)", "check_local_arm(arm,TUnknown)", "checked match"),
+            ("check_local_arm", "statements_of(body,0", "statements_of(body,1", "local match checking"),
+            ("arm_tail", "arity(body)-1", "0", "match arm tail"),
+            ("arm_exit", "k==KBreak", "k==KBlock", "match arm exits"),
+            ("emit_local_arm", "prepared(tail)", "prepared(body)", "local match emission"),
+            ("emit_local_arm", 'render(target,"$i = ")', 'render(tail,"$i = ")', "local match emission"),
+            ("emit_match", 'write("subject_")', 'write("other_")', "match label emission"),
+            ("emit_match", "emit_local_arm(arm,id)", "emit_local_arm(arm,arm)", "match label emission"),
+            ("emit_match", "function_body(arm_body(arm)", "function_body(child(arm,1)", "match label emission"),
         ):
             with self.subTest(name=name, old=old), self.assertRaisesRegex(ValueError, reason):
                 bounds.verify(self.mutate(name, old, new))
@@ -299,6 +312,8 @@ class RangeProof(unittest.TestCase):
             ("check_op", "k==KCompare", "k==KBoth", "unsupported guarded read hook"),
             ("operation", "k==KBinary", "k==KCompare", "guard lowering"),
             ("prepare", "k==KTry", "k==KEither", "guard lowering"),
+            ("prepare", "k==KMatch", "k==KBranch", "guard lowering"),
+            ("prepare", "emit_match(id,TUnit)", "emit_match(child(id,0),TUnit)", "guard lowering"),
             ("operation", "($0$1$2)", "($2$1$0)", "guard lowering"),
             ("field_format", "v_$0.len", "(v_$0.len+1)", "guard lowering"),
             ("render", "operand(id,0)", "operand(id,1)", "guard test slot"),

@@ -246,6 +246,16 @@ process.exitCode = wasi.start(instance)
         self.build_source(EARLY)
         self.check_stream(b"", b"S77\nSPF88\nSPF12\n")
 
+    def test_local_match_values_on_wasm(self):
+        from bootstrap.test_match_values import OWNERS, LOOPS
+
+        self.build(ROOT / "examples/adjust.slop", ROOT)
+        self.check_stream(b"", b"-7\n25\noverflow\noverflow\n")
+        self.build_source(OWNERS)
+        self.check_stream(b"", b"20\n8\n123\n9\n")
+        self.build_source(LOOPS)
+        self.check_stream(b"", b"0\n2\n")
+
     def test_integer_modes_recover_and_propagate_on_wasm(self):
         from bootstrap.test_integer_modes import ORDER, ORDER_OUTPUT
 

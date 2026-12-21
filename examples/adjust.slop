@@ -1,0 +1,20 @@
+use std.arithmetic.{Overflow}
+use std.option.{Option}
+
+fn adjust(reading:Option[i16],bias:i16)->Result[i16,Overflow] !{}
+= {
+  let value = match reading { None => 0, Some(n) => n }
+  value +? bias
+}
+
+fn show(reading:Option[i16],bias:i16)->Unit = match adjust(reading,bias) {
+  Ok(n) => print_num(n),
+  Err(e) => print_line("overflow")
+}
+
+fn main()->Unit = {
+  show(None,-7)
+  show(Some(32),-7)
+  show(Some(32767),1)
+  show(Some(-32768),-1)
+}

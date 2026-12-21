@@ -251,6 +251,8 @@ Both ordinary programs and the compiler can declare tagged unions. A variant can
 
 Several [match labels](../compiler/sums.slop) can share one body when none carry data. The checker records an index on every label and still requires complete, duplicate-free coverage. The C emitter uses one switch label per case and emits the shared body once.
 
+[Local matches](../GUIDE.md#bind-a-match-result) also use a switch. The compiler prepares the subject once and stores the chosen value in a separate temporary before cleaning up that arm. `make prove-bounds` checks that type inference visits every arm exactly once on both native word widths. [Execution tests](test_match_values.py) also check the effects and release of storage on early exits.
+
 The compiler emits a [comparison helper](../compiler/equality.slop) only for a record or union that needs one, including dependencies. Comparing plain values visits their fields or active payload and ignores padding. A braced [guard](../design/language.md#native-guards-shared-arms-and-equality) without an `else` has just two children in the tree. The bounds pass checks that a third child exists before passing an inverted condition to it.
 
 Add `--json` to ordinary compilation, `--compiler` or `--tree` for structured source diagnostics on stderr. Success output stays the same. A diagnostic includes a category, code, message and a zero-based, half-open UTF-8 byte range (`start`, `end`). Type mismatches can include `expected`, `actual`, `callee` and `argument`, counting arguments as written from 1. An implicit receiver takes no argument number. Incomplete matches report the first missing case in declaration order.

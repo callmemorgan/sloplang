@@ -211,6 +211,65 @@ def string(text):
     return ("string", f'"{text}"')
 
 
+def local_match_loop(functions, loop):
+    """Move one in-range arm first for inference. Visit every other arm once."""
+    node, i, first = map(var, ("id", "i", "first"))
+    one, four = ("number", "1"), ("number", "4")
+    # best.first starts at 1 and can only be replaced with a loop index.
+    # The ranking policy doesn't change the set of labels. The checker
+    # visits first, then [1, first), then (first, arity) in order.
+    match functions["leading_arm"][-1]:
+        case ("block", initial, (*header, ("bind", "tail", _), ("bind", "k", _),
+              ("bind", "rank", _), ("branch", _, ("block", update))), end) if (
+                initial == ("mutable", "best", ("call", "ArmOrder", one, four))
+                and tuple(header) == loop[:4]
+                and update == ("assign", "best", ("call", "ArmOrder", i, var("rank")))
+                and end == var("best")):
+            pass
+        case _:
+            raise ValueError("review match inference order")
+    pos = ("branch", ("compare", i, "==", one), first,
+           ("branch", ("compare", i, "<=", first), ("sub", i, one), i))
+    return (*loop[:4], ("bind", "arm", ("call", "child", node, pos)), loop[-1])
+
+
+def check_local_arm(functions):
+    """Check and emit the same statements and the same last expression."""
+    arm, body, tail, target, want = map(var, ("arm", "body", "tail", "target", "want"))
+    zero, one = ("number", "0"), ("number", "1")
+    last = ("sub", ("call", "arity", body), one)
+    block = node_is(body, "block")
+    present = ("compare", ("call", "arity", body), ">", zero)
+    if functions["arm_tail"][-1] != ("branch", ("both", block, present), ("call", "child", body, last), body):
+        raise ValueError("review match arm tail")
+    k = var("k")
+    if functions["arm_exit"][-1] != ("either", ("either", kind_is(k, "return"), kind_is(k, "break")),
+                                      kind_is(k, "continue")):
+        raise ValueError("review match arm exits")
+    read = ("bind", "body", ("call", "arm_body", arm))
+    final = ("bind", "tail", ("call", "arm_tail", body))
+    exit_test = ("call", "arm_exit", ("call", "node_kind", tail))
+    check = ("branch", node_is(tail, "match"), ("call", "check_match", tail, want, ("yes",)),
+             ("call", "check", tail, want))
+    match functions["check_local_arm"][-1]:
+        case ("block", source, ("branch", test, ("block", ("call", "need", valid, _, _), prefix)), end,
+              ("branch", exits, jump, ("block", value, ty, ("call", "need", plain, _, _), note))) if (
+                source == read and test == block and valid == present and end == final
+                and prefix == ("call", "statements_of", body, zero, last)
+                and exits == exit_test and jump == ("call", "check_stmt", tail) and value == check
+                and ty == ("bind", "ty", ("call", "inferred_type", tail))
+                and plain == ("call", "value_type", var("ty")) and note == ("call", "annotate", arm, var("ty"))):
+            pass
+        case _:
+            raise ValueError("review local match checking")
+    write = ("block", ("call", "prepare", tail), ("call", "render", target, string("$i = ")),
+             ("call", "prepared", tail), ("call", "write", string(r";\n")))
+    if functions["emit_local_arm"][-1] != (
+            "block", read, ("branch", block, ("block", ("call", "sequence", body, zero, last))), final,
+            ("branch", exit_test, ("call", "write_stmt", tail), write)):
+        raise ValueError("review local match emission")
+
+
 def check_match_labels(functions):
     """Follow each case number from its declaration to the shared C body."""
     node, arm, pattern, label = map(var, ("id", "arm", "pattern", "label"))
@@ -236,14 +295,29 @@ def check_match_labels(functions):
             ("bind", "arm", ("call", "child", node, i)), ("bind", "pattern", ("call", "child", arm, zero)))
     count = ("call", "label_count", pattern)
     leaf = ("call", "arm_label", pattern, j)
-    body = ("call", "child", arm, ("sub", ("call", "arity", arm), one))
+    if functions["arm_body"][-1] != ("call", "child", arm, ("sub", ("call", "arity", arm), one)):
+        raise ValueError("review match label emission")
+    body = ("call", "arm_body", arm)
+    check_local_arm(functions)
+    checked_loop = local_match_loop(functions, loop)
+    local, result, output = map(var, ("local", "result", "output"))
+    select = ("branch", ("both", local, type_is(result, "TUnknown")),
+              ("project", ("call", "leading_arm", node), "first"), one)
+    ty = ("call", "inferred_type", arm)
+    checked = ("block", ("call", "check_local_arm", arm, output),
+               ("branch", ("compare", ty, "!=", var("TUnknown")),
+                ("block", ("assign", "output", ty), ("assign", "yields", ("yes",)))))
     match functions["check_match"][-1]:
-        case ("block", value, _, ("bind", "d", decl), _, source, _,
-              (*head, ("bind", "count", size), _, _, labels, check, _), _) if (
+        case ("block", _, value, _, ("bind", "d", decl), _, source, _, ("bind", "first", order),
+              ("mutable", "output", initial), ("mutable", "yields", ("no",)),
+              (*head, ("bind", "count", size), _, _, labels, check, _), _,
+              ("branch", flag, ("block", ("call", "need", some, _, _), finish))) if (
                 value == ("bind", "value", ("call", "child", node, zero))
                 and decl == ("call", "sum_id", ("call", "inferred_type", var("value")))
                 and source == ("bind", "cases", ("call", "match_cases", node, d))
-                and tuple(head) == loop and size == count and check == ("call", "check_body", body, var("result"))):
+                and order == select and initial == result and tuple(head) == checked_loop and size == count
+                and check == ("branch", local, checked, ("call", "check_body", body, result))
+                and flag == local and some == var("yields") and finish == ("call", "annotate", node, output)):
             pass
         case _:
             raise ValueError("review checked match subject or traversal")
@@ -263,12 +337,20 @@ def check_match_labels(functions):
             raise ValueError("review match label annotation")
     cases = ("range_loop", "j", zero, count, ("call", "write", string("case ")),
              ("call", "digits", ("call", "number_of", leaf), ("number", "10"), one), ("call", "write", string(": ")))
+    subject = ("branch", local, string(r" subject_$i = $0;\nswitch (subject_$i.tag) {\n"),
+               string(r" $i = $0;\nswitch ($i.tag) {\n"))
+    prefix = ("branch", local, ("block", ("call", "write", string("subject_"))))
     match functions["emit_match"][-1]:
-        case ("block", _, _, _, _, _, switch, (*head, emitted, _, _, ("branch", binds, _), emit, _, _, _), _) if (
-                switch == ("call", "render", node, string(r" $i = $0;\nswitch ($i.tag) {\n"))
+        case ("block", _, _, _, _, _, ("bind", "local", kind), switch,
+              (*head, emitted, _, _, ("branch", binds, ("block", _, _, _, _, _, marker, temp, *_)),
+               emit, _, _, _), _) if (
+                kind == ("compare", ("call", "inferred_type", node), "!=", var("TUnknown"))
+                and switch == ("call", "render", node, subject)
                 and tuple(head) == loop and emitted == cases
                 and binds == ("compare", ("call", "arity", arm), "==", ("number", "3"))
-                and emit == ("call", "function_body", body, var("result"))):
+                and marker == prefix and temp == ("call", "temp", node)
+                and emit == ("branch", local, ("call", "emit_local_arm", arm, node),
+                             ("call", "function_body", body, result))):
             return
     raise ValueError("review match label emission")
 
@@ -387,6 +469,9 @@ def check_types(program, functions, records):
     if functions["view_type"][-1] != ("either", type_is(t, "TByteView"), ("call", "vector_view", t)):
         raise ValueError("review view_type test")
     check_union_equality(functions)
+    if records.get("ArmOrder") != ("record", "ArmOrder", ("field_decl", "first", "usize"),
+                                   ("field_decl", "rank", "usize")):
+        raise ValueError("review match inference layout")
     check_match_labels(functions)
 
 

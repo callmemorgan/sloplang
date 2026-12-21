@@ -221,3 +221,24 @@ Each entry is a median over 12 trials after one warmup, compiled at `-O3` and pi
 **Language comparison.** The window runner also compiles and executes [the stream example](../../examples/stream.slop) twice. Changing only its three read-only parameters from `in xs:Vec[u32]` to `in xs:[u32]` takes the full program from 213 to 210 tokens on `o200k_base` and from 212 to 209 on `cl100k_base`.
 
 **Editing.** Four independent requests returning unchanged bodies in [the pipeline](../../examples/pipeline.slop) cost 1,123 tokens with whole-file context on both encodings. With Focus the counts were 677 on `o200k_base` and 678 on `cl100k_base`. These counts exclude prompts, metadata, commands and retries.
+
+## Binding a match result
+
+```sh
+.venv/bin/python -m benchmarks.matching
+.venv/bin/python -m benchmarks.tokens --against bc35470
+.venv/bin/python -m benchmarks.edits --files examples/adjust.slop --root . --check
+```
+
+**Language comparison.** The [runner](../matching.py) compiles and runs each complete program before counting its tokens. All five programs handle a missing reading, a present reading and both directions of signed overflow. The counts below agree on `o200k_base` and `cl100k_base`.
+
+| When a reading is missing | Separate helper | Local match | Library `unwrap_or` |
+| --- | ---: | ---: | ---: |
+| Use zero | 155 | 145 | 133 |
+| Print a message and use zero | 166 | 154 | — |
+
+For a constant fallback, `unwrap_or` is the shortest, even including the import. Function arguments are eager, so a call that logs while computing the fallback would also log for present readings. Both match versions print the message only once.
+
+**Whole source.** From M25 to M26 the Slop compiler grew from 113,343 to 114,149 tokens on `o200k_base`. Handwritten C support stayed at 70,539. These counts exclude the generated snapshot.
+
+**Editing.** For three cold reads and unchanged body submissions in [adjust.slop](../../examples/adjust.slop), whole-file context used 525 tokens and Focus used 400 on `o200k_base`. On `cl100k_base` they used 525 and 403 respectively. This control excludes prompts, commands, metadata and retries.

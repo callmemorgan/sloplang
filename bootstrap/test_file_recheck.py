@@ -155,6 +155,23 @@ class FileRecheckTests(unittest.TestCase):
         library.write_bytes(original)
         self.check(base, 3, reused=3)
 
+    def test_local_matches_recheck_inferred_type_and_cleanup_after_edits(self):
+        source = b"""type Reply = Empty | Number(i16)
+fn number(r:Reply)->i16 = {
+ let n=match r { Empty=>0, Number(n)=>n }
+ n +| 1
+}
+fn main()->Unit = print_num(number(Number(7)))
+"""
+        self.start()
+        self.run_c(self.check(source, 2, reused=0), b"8\n")
+        typed = source.replace(b"let n=", b"let n:i16=")
+        self.reject(typed.replace(b"Empty=>0", b"Empty=>true"), "type_mismatch", b"true")
+        self.reject(source.replace(b"Empty=>0, ", b""), "missing_case", b"match r { Number(n)=>n }")
+        changed = source.replace(b"Number(n)=>n", b"Number(n)=>{let mut xs=Vec[i16]()\n xs.push(n)\n xs[0]+1}")
+        self.run_c(self.check(changed, 2, reused=1), b"9\n")
+        self.run_c(self.check(source, 2, reused=2), b"8\n")
+
     def test_transitive_dependency_is_reread_and_errors_are_recoverable(self):
         leaf = self.root / "data.slop"
         original = b"pub fn seed()->usize = 4\n"

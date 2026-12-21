@@ -53,6 +53,8 @@ In a contract, write `out == Some(n)` or `out == None`. Focus gets the concrete 
 
 [Tests](../lab/test_option_contracts.py) compare all nine pairs of possible `Option[Bool]` values against native execution. They also exercise nested options, private invariants, a helper from another module and two different declarations with the same spelling. The [cache](../lab/proof_cache.py) includes the concrete types and which declaration each module can see.
 
+A local binding or reassignment can take its value from a match. Focus merges the result and any changes to outer variables under the selected case. [Adjust a reading](../GUIDE.md#bind-a-match-result) checks the default and both ends of the signed range. The [tests](../lab/test_option_contracts.py) exercise writes and early errors in a single arm. Explicit jumps remain outside the profile.
+
 ## Generic function proofs
 
 The [generic first-element query](../examples/contracts/generic_first.slop) has one definition and two callers. The verifier checks both `first[u16]` and `first[u32]`. These results cover every valid input for the listed specializations. A different type needs its own check.

@@ -8,7 +8,7 @@ fn unit_success(in self:Compiler,id:usize)->Bool =
 fn needs_steps(in self:Compiler,id:usize)->Bool = {
  let mut found=false
  if !compiler_mode() {
-  found=is_kind(id,KTry) || unit_success(id) || slot_method(id)
+  found=is_kind(id,KTry) || (is_kind(id,KMatch) && inferred_type(id)!=TUnknown) || unit_success(id) || slot_method(id)
   for i in 0..arity(id) { found=found || needs_steps(child(id,i)) }
  }
  found
@@ -66,6 +66,11 @@ fn prepare(mut self:Compiler,id:usize)->Unit = {
  if needs_steps(id) {
   let k=node_kind(id)
   if k==KTry then prepare_try(id)
+  else if k==KMatch then {
+   prepare(child(id,0))
+   render(id,"$T $i;\n")
+   emit_match(id,TUnit)
+  }
   else if k==KBranch || k==KBoth || k==KEither then prepare_choice(id,k)
   else {
    let base=local_count()

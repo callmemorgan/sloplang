@@ -15,7 +15,7 @@ fn check_body(mut self:Compiler,id:usize,result:Type)->Unit = if result==TUnit t
  } else check_tail(id,result)
 
 fn check_tail(mut self:Compiler,id:usize,result:Type)->Unit =
- if is_kind(id,KMatch) then check_match(id,result)
+ if is_kind(id,KMatch) then check_match(id,result,false)
  else if is_kind(id,KReturn) then check_stmt(id)
  else if owner(result) then take_owner(id,result)
  else if owner_result(result) && is_kind(id,KCall) && original(child(id,0))=="Ok" then {
@@ -73,7 +73,9 @@ fn check_stmt(mut self:Compiler,id:usize)->Unit = {
    let ty=binding_type(name)
    need(ty!=TUnknown,target,"unknown local")
    need(writable(name),target,"cannot assign to immutable binding")
-   if scoped_type(ty) then error_at(target,"cannot reassign scoped storage") else check(value,ty)
+   if scoped_type(ty) then error_at(target,"cannot reassign scoped storage")
+   else if is_kind(value,KMatch) && !compiler_mode() then check_match(value,ty,true)
+   else check(value,ty)
   } else {
    let changing=k==KMutable || k==KTypedMutable
    let mut want=TUnknown
@@ -84,7 +86,8 @@ fn check_stmt(mut self:Compiler,id:usize)->Unit = {
     if wasm_mode() && host_type(want) { unavailable(ref) }
     need(value_type(want) || owner(want) || view_type(want),ref,"unknown or unsupported binding type")
    }
-   check_init(value,changing,want)
+   if is_kind(value,KMatch) && !compiler_mode() then check_match(value,want,true)
+   else check_init(value,changing,want)
    let ty=inferred_type(value)
    let prior=ty==TCompilerIn && k==KBind && hosted() && named_call(value,"baseline")
    need(value_type(ty) || scoped_type(ty) || prior,value,"cannot bind Unit or a loan")
@@ -98,7 +101,7 @@ fn check_stmt(mut self:Compiler,id:usize)->Unit = {
  // locate_exits reports a jump outside a loop before any body is checked.
  } else if k==KBreak || k==KContinue then need(number_of(id)!=0,id,"internal error: loop jump was not resolved")
  else if k==KStore then check_store(id)
- else if k==KMatch then check_match(id,TUnit)
+ else if k==KMatch then check_match(id,TUnit,false)
  else if k==KCall || k==KMethod || k==KTry then check(id,TUnit)
  else if k==KUnit then annotate(id,TUnit)
  else error_at(id,"unsupported statement")

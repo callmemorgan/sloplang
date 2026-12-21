@@ -59,6 +59,7 @@ flowchart LR
     R --> P2
     V --> P2
     O --> M["M26 · Bind the result of a match"]
+    M --> X["M27 · Use a match inside an expression"]
 ```
 
 | Milestone | Status | Decision test |
@@ -76,7 +77,8 @@ flowchart LR
 | M23 · Check generic instances | [Delivered](#m23-check-generic-instances) | Use one contracted body with several concrete types. List every checked instance. Reject an unused target and show which instance failed after an edit. |
 | M24 · Prove signed arithmetic | [Delivered](#m24-prove-signed-arithmetic) | Check both ends of the signed range, including negative operands. Compare native behavior with proofs and check minimum-value corner cases. |
 | M25 · Prove the checked fold | [Delivered](#m25-prove-the-checked-fold) | Check the sum and the first failing row for borrowed input of arbitrary length. Tie the proof to the generated loops. |
-| M26 · Bind the result of a match | Next | Use a match to initialize a local. Evaluate the subject once, run only the chosen arm and preserve cleanup, effects and type checks. |
+| M26 · Bind the result of a match | [Delivered](#m26-bind-the-result-of-a-match) | Use a match to initialize a local. Evaluate the subject once, run only the chosen arm and preserve cleanup, effects and type checks. |
+| M27 · Use a match inside an expression | Next | Pass a match directly to a function. Preserve left-to-right evaluation, short-circuiting, borrowing and cleanup. |
 
 ## How we judge progress
 
@@ -126,6 +128,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M23 | [Check generic instances](#m23-check-generic-instances) |
 | M24 | [Prove signed arithmetic](#m24-prove-signed-arithmetic) |
 | M25 | [Prove the checked fold](#m25-prove-the-checked-fold) |
+| M26 | [Bind the result of a match](#m26-bind-the-result-of-a-match) |
+
+### M26. Bind the result of a match
+
+[Adjust a reading](../GUIDE.md#bind-a-match-result) with a local `match`, then prove the result for every signed 16-bit reading and adjustment. [The tests](../bootstrap/test_match_values.py) check inference, single evaluation and cleanup, including `?` and jumps out of loops.
+
+The [token comparison](../benchmarks/iteration/README.md#binding-a-match-result) separates a constant default from work that should happen only for a missing value.
 
 ### M25. Prove the checked fold
 

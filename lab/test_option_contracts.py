@@ -124,6 +124,50 @@ fn main()->Unit = {{
 """, code="postcondition")
         self.assertEqual(issue["outcome"]["out"], {"Some": "None"})
 
+    def test_local_signed_reading_matches_the_native_body(self):
+        entry = EXAMPLES / "adjust.slop"
+        native = (focus.EXAMPLES / "adjust.slop").read_text()
+        self.assertIn("\n".join(executable(entry.read_text())[2:]), native)
+        result = self.query("adjust", entry=entry)
+        self.assertEqual(result["functions"][0]["guarantee"], "contract")
+        error = self.query("adjust", "--against", result["revision"], "--replace",
+                           "None => 0", "None => 1", entry=entry, expect=1)
+        self.assertEqual((error["code"], error["inputs"]["reading"]), ("postcondition", "None"))
+        self.assertNotEqual(error["outcome"]["out"], {"Ok": error["inputs"]["bias"]})
+
+    def test_local_match_evaluates_selected_writes_and_propagation(self):
+        source = OPTION + """fn f(mut y z:i16,x:Option[i16])->Unit !{state}
+ ensures match x { None=>y==1 && z==old(y), Some(n)=>y==n && z==n }
+= {
+ let mut value=match x {
+   None=>{ let before=y
+     y=1
+     before },
+   Some(n)=>{ y=n
+     n }
+ }
+ value=match x { Some(n)=>y, None=>value }
+ z=value
+}
+"""
+        self.check(source)
+        wrong = self.check(source.replace("None=>value", "None=>y"), code="postcondition")
+        self.assertEqual(wrong["inputs"]["x"], "None")
+        self.assertNotEqual(wrong["inputs"]["y"], 1)
+        self.check(OPTION + """fn validate(n:i16)->Result[i16,usize]
+ ensures match out { Ok(v)=>n>=0 && v==n, Err(e)=>n<0 && e==9 }
+= if n<0 then Err(9) else Ok(n)
+fn f(x:Option[i16])->Result[i16,usize]
+ ensures match out {
+   Ok(v)=>match x { None=>v==0, Some(n)=>n>=0 && n==v },
+   Err(e)=>match x { None=>false, Some(n)=>n<0 && e==9 }
+ }
+= {
+ let n=match x { None=>0, Some(k)=>validate(k)? }
+ Ok(n)
+}
+""")
+
     def test_option_in_a_record_and_a_mutable_arm(self):
         self.check(OPTION + """type Sample = {n:u16}
 type Box = {x:Option[Sample]}

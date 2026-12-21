@@ -70,7 +70,48 @@ fn empty_variant(in self:Compiler,name:Bytes)->Bool = {
  d!=0 && is_kind(d,KTags) && arg_count(name)==0 && variant_index(d,name)!=0
 }
 
-fn check_match(mut self:Compiler,id:usize,result:Type)->Unit = {
+// A value match uses the same arm scopes as a tail match. Prefer a
+// concrete arm to a literal or a constructor that needs a result type.
+// This ordering is for inference only. The switch stays in source order.
+fn arm_body(in self:Compiler,arm:usize)->usize = child(arm,arity(arm)-1)
+
+fn arm_tail(in self:Compiler,body:usize)->usize =
+ if is_kind(body,KBlock) && arity(body)>0 then child(body,arity(body)-1) else body
+
+fn arm_exit(k:NodeKind)->Bool = k==KReturn || k==KBreak || k==KContinue
+
+type ArmOrder = {first:usize,rank:usize}
+
+fn leading_arm(in self:Compiler,id:usize)->ArmOrder = {
+ let mut best=ArmOrder(1,4)
+ for i in 1..arity(id) {
+  let tail=arm_tail(arm_body(child(id,i)))
+  let k=node_kind(tail)
+  let rank=if arm_exit(k) then 4 else if k==KMatch then leading_arm(tail).rank else priority(tail)
+  if rank<best.rank { best=ArmOrder(i,rank) }
+ }
+ best
+}
+
+fn check_local_arm(mut self:Compiler,arm:usize,want:Type)->Unit = {
+ let body=arm_body(arm)
+ if is_kind(body,KBlock) {
+  need(arity(body)>0,body,"missing match value")
+  statements_of(body,0,arity(body)-1)
+ }
+ let tail=arm_tail(body)
+ if arm_exit(node_kind(tail)) then check_stmt(tail)
+ else {
+  if is_kind(tail,KMatch) then check_match(tail,want,true)
+  else check(tail,want)
+  let ty=inferred_type(tail)
+  need(value_type(ty),tail,"match arm must yield a plain value")
+  annotate(arm,ty)
+ }
+}
+
+fn check_match(mut self:Compiler,id:usize,result:Type,local:Bool)->Unit = {
+ if local && result!=TUnknown { need(value_type(result),id,"match binding requires a plain value") }
  let value=child(id,0)
  check(value,TUnknown)
  let d=sum_id(inferred_type(value))
@@ -78,8 +119,11 @@ fn check_match(mut self:Compiler,id:usize,result:Type)->Unit = {
  let cases=match_cases(id,d)
  // Count the subject too, just as the declaration includes its type name.
  let mut covered=1
+ let first=if local && result==TUnknown then leading_arm(id).first else 1
+ let mut output=result
+ let mut yields=false
  for i in 1..arity(id) {
-  let arm=child(id,i)
+  let arm=child(id,if i==1 then first else if i<=first then i-1 else i)
   let pattern=child(arm,0)
   let count=label_count(pattern)
   covered=covered+count
@@ -100,7 +144,13 @@ fn check_match(mut self:Compiler,id:usize,result:Type)->Unit = {
     if payload!=TUnit { bind(child(arm,1),payload,false,false) }
    }
   }
-  check_body(child(arm,arity(arm)-1),result)
+  if local then {
+   check_local_arm(arm,output)
+   if inferred_type(arm)!=TUnknown {
+    output=inferred_type(arm)
+    yields=true
+   }
+  } else check_body(arm_body(arm),result)
   rewind_locals(base)
  }
  if covered!=arity(d) {
@@ -110,6 +160,10 @@ fn check_match(mut self:Compiler,id:usize,result:Type)->Unit = {
     missing_case(NodeId(id),NodeId(d),ChildIndex(i))
    }
   }
+ }
+ if local {
+  need(yields,id,"match binding needs a value on at least one path")
+  annotate(id,output)
  }
 }
 
@@ -157,6 +211,21 @@ fn emit_sum(mut self:Compiler,d:usize)->Unit = {
  }
 }
 
+// Copy the selected value before dropping arm locals. An explicit exit
+// already targets the enclosing function or loop and runs its cleanup.
+fn emit_local_arm(mut self:Compiler,arm target:usize)->Unit = {
+ let body=arm_body(arm)
+ if is_kind(body,KBlock) { sequence(body,0,arity(body)-1) }
+ let tail=arm_tail(body)
+ if arm_exit(node_kind(tail)) then write_stmt(tail)
+ else {
+  prepare(tail)
+  render(target,"$i = ")
+  prepared(tail)
+  write(";\n")
+ }
+}
+
 // Save the value once, even when producing it has effects. Each case owns
 // a separate C block so a binding cannot leak into the next arm.
 fn emit_match(mut self:Compiler,id:usize,result:Type)->Unit = {
@@ -165,7 +234,8 @@ fn emit_match(mut self:Compiler,id:usize,result:Type)->Unit = {
  let d=sum_id(t)
  write("{\n")
  write_type(t)
- render(id," $i = $0;\nswitch ($i.tag) {\n")
+ let local=inferred_type(id)!=TUnknown
+ render(id,if local then " subject_$i = $0;\nswitch (subject_$i.tag) {\n" else " $i = $0;\nswitch ($i.tag) {\n")
  for i in 1..arity(id) {
   let arm=child(id,i)
   let pattern=child(arm,0)
@@ -182,12 +252,13 @@ fn emit_match(mut self:Compiler,id:usize,result:Type)->Unit = {
    write_type(payload)
    if owner(payload) { bind_local(spelling(arm,1),payload,false) }
    render(arm," v_$1 = ")
+   if local { write("subject_") }
    temp(id)
    write(".data.p_")
    write(name)
    render(arm,";\n(void)v_$1;\n")
   }
-  function_body(child(arm,arity(arm)-1),result)
+  if local then emit_local_arm(arm,id) else function_body(arm_body(arm),result)
   if result==TUnit {
    drop_to(base,false)
    write("break;\n")

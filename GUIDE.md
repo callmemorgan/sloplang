@@ -192,6 +192,26 @@ The first call prints nothing. The second prints `reconnect` because the port ch
 
 See the [rules for guards, shared arms and equality](design/language.md#native-guards-shared-arms-and-equality) for comparisons on other types.
 
+### Bind a match result
+
+```slop
+let value = match reading { None => 0, Some(n) => n }
+value +? bias
+```
+
+Run `./slop run examples/adjust.slop`. The [example](examples/adjust.slop) uses zero when the reading is missing, then adds a signed adjustment. The caller sees either the exact value or an overflow error. A missing reading gives `-7` in the first call. The next three calls print `25`, `overflow` and `overflow`.
+
+For a constant fallback, [`unwrap_or(reading,0)`](std/option.slop) is shorter. A match lets you do work only if the reading is missing, such as printing a warning. [Compare the two cases](benchmarks/iteration/README.md#binding-a-match-result).
+
+With the [proof tools](#development-setup) installed, verify [the same body](examples/contracts/adjust.slop) and try changing the default in memory.
+
+```sh
+./slop focus adjust --file examples/contracts/adjust.slop --prove
+./slop focus adjust --file examples/contracts/adjust.slop --prove --replace 'None => 0' 'None => 1'
+```
+
+The first command succeeds. The second shows how a missing reading can produce the wrong answer. Neither changes the file.
+
 ## Reuse a definition with generics
 
 Write a type or function once and reuse it with different concrete types. Slop can infer the type from a call like `identity(42)`, or you can give it explicitly.
