@@ -3,7 +3,7 @@ use apps.awk.plan.{Program,Node,node,symbol,first_rule}
 use apps.awk.fast.{phase,column,first_active}
 use apps.awk.fields.{Separator,space_end,skip_space,field_count}
 use apps.awk.state.{State,Frame,Row,Value,source,string,append_value,load,store,slot,member,numeric,number,as_num,as_text,compare,current_fs,refresh_fs,changed_fs,ofs,ors,reset_fields,sync}
-use apps.awk.values.{read_number,numeric_text,compare_num,append_number,scalar_text}
+use apps.awk.values.{read_number,numeric_text,compare_num,append_number}
 use apps.awk.eval.{relates,replace_literal,condition}
 use apps.awk.pattern.{Literal}
 
@@ -195,7 +195,7 @@ fn branch(s:State,p:Batch,id:usize,want:Bool,tail:usize)->usize = {
  }
  if lhs.op=="field" {
   let index=track(p,column(g,x.a))
-  let text=if rhs.op=="var" then as_text(load(s,rhs.a)) else scalar_text(value)
+  let text=as_text(s,if rhs.op=="var" then load(s,rhs.a) else numeric(value))
   return emit(p,4,tail,index,test,intern(g.p.pool,text),0,value)
  }
  let op=op_code(lhs.op)
@@ -355,6 +355,8 @@ fn guarded(s:State,base:usize)->Batch = {
 }
 
 pub fn compile_batch(s:State,base:usize)->Batch = {
+ // A program can change the spelling of precomputed comparison strings.
+ if map_has(s.g.writes,"CONVFMT") || map_has(s.g.writes,"OFMT") { return no_batch() }
  let p=new_batch()
  let g=s.g
  let mut id=first_rule(g)
@@ -434,7 +436,7 @@ fn resolve(s:State,row:Record,prior:Row,count spec:usize)->Value = {
 }
 
 fn label_of(s:State,row:Record,prior:Row,count spec:usize)->Bytes =
- if spec%8==0 then cell(row,spec/8) else as_text(resolve(s,row,prior,count,spec))
+ if spec%8==0 then cell(row,spec/8) else as_text(s,resolve(s,row,prior,count,spec))
 
 fn accepts(mask order:usize)->Bool !{} =
  if order==0 then mask%2==1 else if order==1 then (mask/2)%2==1
@@ -520,9 +522,9 @@ pub fn batch_rows(s:State,p:Batch,prior:Row,src:Bytes,invoke:Action)->Row = {
    } else if op==21 then {
     let actual=resolve(s,row,prior,count,c)
     let entry=load(s,slot(s,a,label_of(s,row,prior,count,d)))
-    pc=if accepts(b,compare(actual,entry)) then word_get(code,pc+1) else next
+    pc=if accepts(b,compare(s,actual,entry)) then word_get(code,pc+1) else next
    } else if op==22 || op==23 then {
-    let label=if op==22 then label_of(s,row,prior,count,b) else scalar_text(updated(s,b,d,k))
+    let label=if op==22 then label_of(s,row,prior,count,b) else as_text(s,numeric(updated(s,b,d,k)))
     store(s,slot(s,a,label),resolve(s,row,prior,count,c))
     pc=next
    } else if op==25 || op==26 then {
@@ -563,15 +565,15 @@ pub fn batch_rows(s:State,p:Batch,prior:Row,src:Bytes,invoke:Action)->Row = {
     store(s,a,resolve(s,row,prior,count,b))
     pc=next
    } else if op==16 || op==17 then {
-    let v=as_text(load(s,a))
+    let v=as_text(s,load(s,a))
     buf_clear(s.scratch)
     let changes=replace_literal(s.scratch,v,Literal(d,symbol(s.g,c)),symbol(s.g,b),op==17,s.g.p.posix)
     if changes!=0 { store(s,a,string(buf_bytes(s.scratch))) }
     pc=next
    } else {
     if op==12 then buf_append(s.buf,cell(row,a))
-    else if op==13 then append_number(s.buf,calc(c,read_number(cell(row,a)),read_number(cell(row,d))))
-    else if op==18 then append_value(s.buf,load(s,a))
+    else if op==13 then append_value(s,numeric(calc(c,read_number(cell(row,a)),read_number(cell(row,d)))))
+    else if op==18 then append_value(s,load(s,a))
     else if op==19 || op==20 then append_number(s.buf,real((if op==19 then prior.nr else prior.fnr)+count))
     else buf_append(s.buf,symbol(s.g,a))
     if b!=2 { buf_append(s.buf,if b==0 then between else after) }

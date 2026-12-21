@@ -1,0 +1,78 @@
+// Validate an AWK directive before passing a single numeric conversion
+// and a bounded precision to the runtime. No user format becomes C code.
+pub type Spec = {mode:Bytes,end:usize,width:usize,precise:Bool,digits:usize,
+ left:Bool,zero:Bool,plus:Bool,space:Bool,alternate:Bool}
+
+fn bounded(text:Bytes,max:usize)->Result[usize,Bytes] !{} = {
+ let mut n=0
+ for i in 0..text.len {
+  n=n*10+(widen(text[i])-48)
+  if n>max { return Err("printf width or precision too large") }
+ }
+ Ok(n)
+}
+
+pub fn directive(s:Bytes,start:usize)->Result[Spec,Bytes] !{} = {
+ let w=skip_any(s,start,"-0+ #")
+ let flags=s[start..w]
+ let dot=skip_any(s,w,"0123456789")
+ let width=bounded(s[w..dot],1048576)?
+ let precise=dot<s.len && s[dot]==46
+ let p=if precise then dot+1 else dot
+ let end=skip_any(s,p,"0123456789")
+ let digits=bounded(s[p..end],1024)?
+ // A percent before a line break or at the end is literal. A width
+ // on a percent conversion is ignored and consumes no argument.
+ let trailing=end==s.len || s[end]<32
+ if trailing || s[end]==37 {
+  return Ok(Spec("%",if trailing then start else end+1,0,false,0,false,false,false,false,false))
+ }
+ if !contains("scdiuoxXeEfFgG",s[end]) { return Err("unsupported printf conversion") }
+ let alternate=contains(flags,35)
+ if alternate && !contains("oxX",s[end]) { return Err("unsupported alternate format") }
+ Ok(Spec(s[end..end+1],end+1,width,precise,digits,contains(flags,45),contains(flags,48),
+   contains(flags,43),contains(flags,32),alternate))
+}
+
+pub fn number_spec(fmt:Bytes)->Result[Spec,Bytes] !{} = {
+ if !starts_with(fmt,0,"%") { return Err("expected a numeric format") }
+ let spec=directive(fmt,1)?
+ let mode=spec.mode
+ if spec.end!=fmt.len || !contains("eEfFgG",mode[0]) { return Err("expected one floating-point conversion") }
+ Ok(spec)
+}
+
+pub fn append_padded(mut output:ByteVec,spec:Spec,text:Bytes)->Unit = {
+ let mode=spec.mode
+ let bytes=mode=="s" || mode=="c"
+ let whole=contains("diuoxX",mode[0])
+ let signed=contains("difFeEgG",mode[0])
+ let neg=signed && starts_with(text,0,"-")
+ let prefix=if neg then "-" else if signed && spec.plus then "+" else if signed && spec.space then " "
+  else if spec.alternate && text!="0" then (if mode=="o" then "0" else if mode=="X" then "0X" else "0x") else ""
+ let body=if neg then text[1..text.len]
+  else if whole && spec.precise && spec.digits==0 && text=="0" && !spec.alternate then "" else text
+ let count=if whole && spec.precise && spec.digits>body.len then spec.digits else body.len
+ let width=prefix.len+count
+ let zero=spec.zero && !spec.left && !bytes && !(whole && spec.precise)
+ if !spec.left && !zero {
+  for i in width..spec.width { vec_push(mut output,32) }
+ }
+ vec_extend(mut output,prefix)
+ if zero {
+  for i in width..spec.width { vec_push(mut output,48) }
+ }
+ for i in body.len..count { vec_push(mut output,48) }
+ vec_extend(mut output,body)
+ if spec.left {
+  for i in width..spec.width { vec_push(mut output,32) }
+ }
+}
+
+pub fn decimal_text(spec:Spec,x:f64)->Bytes = {
+ let text=real_format(x,spec.mode,if spec.precise then spec.digits else 6)
+ if spec.width==0 && !spec.plus && !spec.space { return text }
+ let mut result=byte_vec()
+ append_padded(mut result,spec,text)
+ vec_bytes(result)
+}

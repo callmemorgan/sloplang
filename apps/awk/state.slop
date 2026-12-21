@@ -1,3 +1,4 @@
+use apps.awk.directive.{number_spec,decimal_text}
 use apps.awk.reader.{intern,argument,assignment,fail}
 use apps.awk.plan.{Program,symbol}
 use apps.awk.fields.{Separator,separator,field,field_count,first_cell,cell}
@@ -20,19 +21,38 @@ pub fn truth(v:Value)->Bool !{} = {
 
 pub fn as_num(v:Value)->f64 !{} = if v.kind==3 then v.num else read_number(v.text)
 
-pub fn append_value(buf:Buffer,v:Value)->Unit !{alloc,state} =
- if v.kind==3 then append_number(buf,v.num) else buf_append(buf,v.text)
+// AWK leaves fields and integral values alone. Print uses OFMT for
+// fractions, while concatenation, array keys and %s use CONVFMT.
+fn spelling(s:State,v:Value,fmt:usize)->Bytes = {
+ if v.kind!=3 { return v.text }
+ let n=v.num
+ if !real_finite(n) || n==real_trunc(n) { return scalar_text(n) }
+ let format=text_get(s.values,fmt)
+ if format=="%.6g" { return scalar_text(n) }
+ match number_spec(format) {
+  Ok(spec) => decimal_text(spec,n),
+  Err(reason) => {
+   fail(s.g.p,reason)
+   ""
+  }
+ }
+}
 
-pub fn as_text(v:Value)->Bytes !{alloc} = if v.kind==3 then scalar_text(v.num) else v.text
+pub fn as_text(s:State,v:Value)->Bytes = spelling(s,v,s.options.convfmt)
+fn printed(s:State,v:Value)->Bytes = spelling(s,v,s.options.ofmt)
+
+pub fn append_value(s:State,v:Value)->Unit =
+ if v.kind==3 && real_fits(v.num) && real_trunc(v.num)==v.num then append_number(s.buf,v.num)
+ else buf_append(s.buf,printed(s,v))
 
 fn numeric_value(v:Value)->Bool !{} =
  v.kind==3 || v.kind==0 || (v.kind==2 && numeric_text(v.text))
 
-pub fn compare(a b:Value)->usize !{alloc} =
+pub fn compare(s:State,a b:Value)->usize =
  if numeric_value(a) && numeric_value(b) then compare_num(as_num(a),as_num(b))
- else compare_bytes(as_text(a),as_text(b))
+ else compare_bytes(as_text(s,a),as_text(s,b))
 
-pub type Settings = {fs:usize,ofs:usize,ors:usize,rstart:usize,rlength:usize,result:usize}
+pub type Settings = {fs:usize,ofs:usize,ors:usize,ofmt:usize,convfmt:usize,rstart:usize,rlength:usize,result:usize}
 pub type Cursor = {handle:Input,lines:Strings,carry:Buffer,meta:Words}
 pub type State = {g:Program,vars:Words,keys:WordMap,links:Words,heads:Words,ranges:Words,
  buf:Buffer,scratch:Buffer,values:Strings,fields:Strings,options:Settings,control:Words,cursor:Cursor}
@@ -54,8 +74,17 @@ pub fn load(s:State,id:usize)->Value = {
 
 pub fn store(s:State,id:usize,v:Value)->Unit = {
  let i=id*3
+ if id==s.options.ofmt || id==s.options.convfmt {
+  match number_spec(v.text) {
+   Ok(spec) => (),
+   Err(reason) => {
+    fail(s.g.p,join_bytes(if id==s.options.ofmt then "invalid OFMT: " else "invalid CONVFMT: ",reason))
+    return ()
+   }
+  }
+ }
  if id==s.options.fs {
-  let fs=as_text(v)
+  let fs=as_text(s,v)
   if fs.len>1 {
    let issue=regex_error(fs,false)
    if issue.len!=0 {
@@ -79,13 +108,15 @@ pub fn state(g:Program)->State = {
  let p=g.p
  let subsep=intern(p.pool,"SUBSEP")
  let names=Settings(intern(p.pool,"FS"),intern(p.pool,"OFS"),intern(p.pool,"ORS"),
-  intern(p.pool,"RSTART"),intern(p.pool,"RLENGTH"),intern(p.pool,"@return"))
+  intern(p.pool,"OFMT"),intern(p.pool,"CONVFMT"),intern(p.pool,"RSTART"),intern(p.pool,"RLENGTH"),intern(p.pool,"@return"))
  for i in 0..map_len(p.bindings) {
   let id=intern(p.pool,map_key(p.bindings,i))
  }
  let n=map_len(p.pool)+1
  let s=State(g,words(n*3),word_map(),words(5),words(n),words(word_len(g.nodes)),
   buffer(),buffer(),strings(),strings(),names,words(5),Cursor(open_input("-"),strings(),buffer(),words(8)))
+ store(s,names.ofmt,string("%.6g"))
+ store(s,names.convfmt,string("%.6g"))
  // The default subscript separator is ASCII file separator (octal 034).
  store(s,subsep,string(argument("\\034")))
  store(s,names.rstart,number(0))
@@ -175,14 +206,14 @@ pub fn apply_assignment(s:State,text:Bytes)->Bool = {
  // A trailing FS assignment changes future input only. Slot zero is
  // reserved for the separator of the last still-unmaterialized row.
  if name=="FS" && word_get(s.control,3)==0 {
-  text_set(s.values,0,as_text(load(s,s.options.fs)))
+  text_set(s.values,0,as_text(s,load(s,s.options.fs)))
   word_set(s.control,3,1)
  }
  store(s,map_get(s.g.p.pool,name),source(argument(text[n+1..text.len])))
  true
 }
 
-pub fn current_fs(s:State)->Separator = separator(as_text(load(s,s.options.fs)))
+pub fn current_fs(s:State)->Separator = separator(as_text(s,load(s,s.options.fs)))
 // A record uses the separator in effect when it was read. Only an
 // actual FS write invalidates the cached separator for the next row.
 pub fn changed_fs(s:State)->Bool !{state} = word_get(s.control,4)!=0
@@ -192,8 +223,8 @@ pub fn refresh_fs(s:State)->Separator = {
  current_fs(s)
 }
 
-pub fn ofs(s:State)->Bytes = as_text(load(s,s.options.ofs))
-pub fn ors(s:State)->Bytes = as_text(load(s,s.options.ors))
+pub fn ofs(s:State)->Bytes = as_text(s,load(s,s.options.ofs))
+pub fn ors(s:State)->Bytes = as_text(s,load(s,s.options.ors))
 
 // A zero in control[1] means all fields still refer to the input. After a
 // write, it holds NF + 1 and slots 0..NF retain the materialized fields.

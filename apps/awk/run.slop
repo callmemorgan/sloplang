@@ -74,7 +74,7 @@ fn records(s:State,plan:Scan,batch:Batch,prior:Row,src:Bytes)->Row = {
   if predicate {
    let v=if test.index==0 then line else field(line,fs,test.index)
    let yes=if natural then integer_match(v,test.rhs,test.number,rule)
-    else if variable then relates(compare(source(v),load(s,test.binding)),test.op)
+    else if variable then relates(compare(s,source(v),load(s,test.binding)),test.op)
     else string_match(test,v)
    active=yes!=test.negate
   }

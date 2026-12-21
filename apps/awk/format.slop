@@ -1,37 +1,6 @@
-use apps.awk.state.{Value,as_num,as_text}
+use apps.awk.directive.{Spec}
+use apps.awk.state.{State,Value,as_num,as_text}
 use apps.awk.values.{numeric_text,byte_code}
-
-// Validate an AWK directive before passing a single numeric conversion
-// and a bounded precision to the runtime. No user format becomes C code.
-pub type Spec = {mode:Bytes,end:usize,width:usize,precise:Bool,digits:usize,
- left:Bool,zero:Bool,plus:Bool,space:Bool,alternate:Bool}
-
-fn bounded(text:Bytes,max:usize)->Result[usize,Bytes] !{} = {
- let mut n=0
- for i in 0..text.len {
-  n=n*10+(widen(text[i])-48)
-  if n>max { return Err("printf width or precision too large") }
- }
- Ok(n)
-}
-
-pub fn directive(s:Bytes,start:usize)->Result[Spec,Bytes] !{} = {
- let w=skip_any(s,start,"-0+ #")
- let flags=s[start..w]
- let dot=skip_any(s,w,"0123456789")
- let width=bounded(s[w..dot],1048576)?
- let precise=dot<s.len && s[dot]==46
- let p=if precise then dot+1 else dot
- let end=skip_any(s,p,"0123456789")
- let digits=bounded(s[p..end],1024)?
- if end==s.len || !contains("scdiuoxXeEfFgG",s[end]) {
-  return Err("unsupported printf conversion")
- }
- let alternate=contains(flags,35)
- if alternate && !contains("oxX",s[end]) { return Err("unsupported alternate format") }
- Ok(Spec(s[end..end+1],end+1,width,precise,digits,contains(flags,45),contains(flags,48),
-   contains(flags,43),contains(flags,32),alternate))
-}
 
 fn radix(n base:usize,upper:Bool)->Bytes !{alloc,state} = {
  let digits=if upper then "0123456789ABCDEF" else "0123456789abcdef"
@@ -62,10 +31,10 @@ fn signed_digits(n:f64)->Bytes = {
  if n==real(0) || !real_finite(n) then "0" else real_format(n,"f",0)
 }
 
-pub fn converted(spec:Spec,v:Value)->Result[Bytes,Bytes] = {
+pub fn converted(s:State,spec:Spec,v:Value)->Result[Bytes,Bytes] = {
  let mode=spec.mode
  if mode=="s" {
-  let text=as_text(v)
+  let text=as_text(s,v)
   if spec.precise && spec.digits<text.len { return Ok(text[0..spec.digits]) }
   return Ok(text)
  }

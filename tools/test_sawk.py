@@ -582,9 +582,75 @@ class AwkTests(AppTests):
             print sprintf("(%s)%s", sprintf("%.2f", 2/3), "!")
         }'''
         self.assertEqual(self.invoke(program), b"start\n+0031 0xff 1B 13 B 3.450e+01 0.00125\n(0.67)!\n")
-        for fmt in ("%", "%99999999999999999999f", "%.1025g", "%q"):
+        for fmt in ("%99999999999999999999f", "%.1025g", "%q"):
             self.assertEqual(self.invoke('BEGIN {print sprintf("prefix '+fmt+'",2)}',
                                          status=2), b"")
+
+    def test_percent_literals_do_not_consume_arguments(self):
+        program = r'''BEGIN {
+            printf "100%\n"
+            printf "%5%|%d|%#05.2%|%%\n",42
+            print sprintf("done%")
+            printf "tail%"
+        }'''
+        self.assertEqual(self.invoke(program), b"100%\n%|42|%|%\ndone%\ntail%")
+
+    def test_output_and_conversion_formats_are_independent(self):
+        program = r'''BEGIN {
+            print OFMT, CONVFMT
+            OFMT="%.2f"; CONVFMT="%.3g"
+            x=3.14159
+            print x, (x ""), 2.0, -5
+            print sprintf("%s|%.4f",x,x)
+            a[x]=1
+            for (k in a) print k, a[3.14], x=="3.14"
+            CONVFMT="%.1f"; print x, (x ""), (x in a)
+        }'''
+        self.assertEqual(self.invoke(program),
+                         b"%.6g %.6g\n3.14 3.14 2 -5\n3.14|3.1416\n3.14 1 1\n3.14 3.1 0\n")
+        for args in (("-vOFMT=%.2f", "{print $1/$2}"), ("{print $1/$2}", "OFMT=%.2f")):
+            self.assertEqual(self.invoke(*args, data=b"1 3\n5 3\n3 3\n"), b"0.33\n1.67\n1\n")
+        self.assertEqual(self.invoke('BEGIN {OFMT="%+07.2f"; print 3.456, -3.456}'),
+                         b"+003.46 -003.46\n")
+        self.assertEqual(self.invoke('-v', 'CONVFMT=%.2f', '{ print ($1/3) "", $1 }',
+                                     data=b"2.0\n"), b"0.67 2.0\n")
+        self.assertEqual(self.invoke('BEGIN {OFMT="%.2f"; print 1/3, (OFMT="%.3g"), 1/7}'),
+                         b"0.333 %.3g 0.143\n")
+
+    def test_invalid_formats_and_record_variable_options_are_rejected(self):
+        for name in ("OFMT", "CONVFMT"):
+            for fmt in ("%s", "%d", "%g%g", "%.1025g", "%10000000f", "bad", "%"):
+                self.assertEqual(self.invoke(f'BEGIN {{{name}="{fmt}"; print 1}}', status=2), b"")
+        for name in ("NR", "FNR", "NF", "FILENAME", "RS"):
+            arg = name + "=4"
+            for args in (("-v", arg, "{print}"), ("-v" + arg, "{print}"), ("{print}", arg)):
+                self.assertEqual(self.invoke(*args, data=b"no\n", status=2), b"")
+        result = subprocess.run([self.exe, "-version"], capture_output=True, input=b"", timeout=5)
+        self.assertEqual((result.returncode, result.stderr), (2, b"sawk: unknown option -version\n"))
+
+    def test_for_in_keys_compare_as_strings(self):
+        program = 'BEGIN { a[10]=1; a[9]=1; for (k in a) if (k<9) print k }'
+        self.assertEqual(self.invoke(program), b"10\n")
+
+    def test_composite_keys_use_the_current_subsep(self):
+        program = r'''{ sum[$1,$2]+=$3 }
+            END {
+                print sum["east:blue"], (("east","blue") in sum)
+                SUBSEP="-"
+                print ("east","blue") in sum
+                sum["east","blue",3]=9
+                print sum["east-blue-3"], length(sum)
+                delete sum["east","blue",3]
+                print length(sum)
+            }'''
+        self.assertEqual(self.invoke("-vSUBSEP=:", program, data=b"east blue 2\neast blue 5\n"),
+                         b"7 1\n0\n9 2\n1\n")
+        self.assertEqual(self.invoke('BEGIN {CONVFMT="%.2f"; a[1/3,2]=5; for(k in a) print k}'),
+                         b"0.33\x1c2\n")
+        self.assertEqual(self.invoke('BEGIN {a[1/3, CONVFMT="%.1f", SUBSEP="-"]=1; for(k in a) print k}'),
+                         b"0.3-%.1f--\n")
+        for expr in ("a[1,]", "a[,2]", "(1,2)", "a[1,,2]"):
+            self.assertEqual(self.invoke("BEGIN{x="+expr+"}", status=2), b"")
 
     def test_combined_reductions_preserve_final_scalars_and_keys(self):
         data = b"red -5 8 blue\nblue 4 6 red\nred 9 8 blue\nred 2 3 blue\n"

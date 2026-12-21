@@ -1,6 +1,7 @@
 use std.regex.{pattern}
 use apps.awk.reader.{failed,fail}
-use apps.awk.format.{directive,converted}
+use apps.awk.directive.{directive,append_padded}
+use apps.awk.format.{converted}
 use apps.awk.input.{reads,pull,filename,record_number,file_number}
 use apps.awk.pattern.{Literal,locate_literal,extent}
 use apps.awk.plan.{Node,node,symbol}
@@ -33,7 +34,7 @@ fn position(f:Frame,id:usize)->usize = {
 fn address(f:Frame,id:usize)->Address = {
  let t=node(f.s.g,id)
  if t.op=="entry" {
-  let key=as_text(operand(f,t.b))
+  let key=as_text(f.s,operand(f,t.b))
   return Address(false,slot(f.s,t.a,key))
  }
  if t.op=="field" then Address(true,if t.b==0 then position(f,t.a) else t.b-1) else Address(false,t.a)
@@ -43,7 +44,7 @@ fn read_at(f:Frame,a:Address)->Value =
  if a.field then read_field(f,a.id) else load(f.s,a.id)
 
 fn write_at(f:Frame,a:Address,v:Value)->Unit =
- if a.field then write_field(f,a.id,as_text(v)) else set_variable(f,a.id,v)
+ if a.field then write_field(f,a.id,as_text(f.s,v)) else set_variable(f,a.id,v)
 
 fn arithmetic(f:Frame,op:Bytes,x y:f64)->f64 = {
  if op=="+" || op=="+=" { return x+y }
@@ -65,7 +66,7 @@ pub fn relates(order:usize,op:Bytes)->Bool !{} =
 
 fn regex_text(f:Frame,id:usize)->Bytes = {
  let t=node(f.s.g,id)
- if t.op=="regex" then symbol(f.s.g,t.a) else as_text(eval(f,id))
+ if t.op=="regex" then symbol(f.s.g,t.a) else as_text(f.s,eval(f,id))
 }
 
 fn literal(f:Frame,id:usize)->Literal = {
@@ -88,7 +89,7 @@ fn test_pattern(f:Frame,id:usize,text:Bytes)->Bool = {
 // Capture APIs distinguish no match from a zero-width match at EOF.
 fn locate(f:Frame,id:usize)->Value = {
  let s=f.s
- let text=as_text(operand(f,id))
+ let text=as_text(f.s,operand(f,id))
  let arg=node(s.g,id).tail
  let direct=literal(f,arg)
  let mut start=usize_max()
@@ -117,14 +118,14 @@ fn locate(f:Frame,id:usize)->Value = {
 
 fn split(f:Frame,id:usize)->Value = {
  let s=f.s
- let text=as_text(operand(f,id))
+ let text=as_text(f.s,operand(f,id))
  let array=node(s.g,node(s.g,id).tail)
  let arg3=node(s.g,array.tail)
  let mut fs=f.fs
  if arg3.op=="regex" then {
   fs=Separator(false,false,0,true,regex_compile(symbol(s.g,arg3.a),false))
  } else if array.tail!=0 then {
-  let sep=as_text(operand(f,array.tail))
+  let sep=as_text(f.s,operand(f,array.tail))
   if sep.len>1 {
    let issue=regex_error(sep,false)
    if issue.len!=0 {
@@ -218,9 +219,9 @@ fn substitute(f:Frame,id:usize,all:Bool)->Value = {
  let direct=lit.mode!=0 && extent(lit)!=0
  let source_pattern=if direct then "" else regex_text(f,id)
  let arg2=node(f.s.g,id).tail
- let by=as_text(operand(f,arg2))
+ let by=as_text(f.s,operand(f,arg2))
  let target=address(f,node(f.s.g,arg2).tail)
- let s=as_text(read_at(f,target))
+ let s=as_text(f.s,read_at(f,target))
  let buf=f.s.scratch
  buf_clear(buf)
  let mut count=0
@@ -244,13 +245,13 @@ fn transform(f:Frame,op:Bytes,id:usize)->Value = {
   return numeric(real_trunc(as_num(operand(f,id))))
  }
  let first=operand(f,id)
- let text=as_text(first)
+ let text=as_text(f.s,first)
  if op=="length" { return number(text.len) }
  if op=="index" || op=="substr" {
   let arg2=node(f.s.g,id).tail
   let second=eval(f,arg2)
   if op=="index" {
-   let needle=as_text(second)
+   let needle=as_text(f.s,second)
    let pos=find_bytes(text,0,needle)
    return number(if pos==text.len && needle.len!=0 then 0 else pos+1)
   }
@@ -282,49 +283,26 @@ fn transform(f:Frame,op:Bytes,id:usize)->Value = {
 // directive parser or conversion unwinds it before an error is reported.
 pub fn formatted(f:Frame,first:usize)->Result[ByteVec,Bytes] = {
  let g=f.s.g
- let fmt=as_text(eval(f,first))
+ let fmt=as_text(f.s,eval(f,first))
  let mut output=byte_vec()
- let mut arg=node(g,first).tail
+ let args=argument_values(f,node(g,first).tail)
+ let mut arg=0
  let mut pos=0
  while pos<fmt.len && !failed(g.p) decreases fmt.len-pos {
   let end=find_byte(fmt,pos,37)
   vec_extend(mut output,fmt[pos..end])
   if end==fmt.len { break }
   pos=end+1
-  if pos<fmt.len && fmt[pos]==37 {
+  let spec=directive(fmt,pos)?
+  pos=spec.end
+  if spec.mode=="%" {
    vec_push(mut output,37)
-   pos=pos+1
    continue
   }
-  let spec=directive(fmt,pos)?
-  if arg==0 { return Err("missing printf argument") }
-  let text=converted(spec,operand(f,arg))?
-  arg=node(g,arg).tail
-  pos=spec.end
-  let mode=spec.mode
-  let bytes=mode=="s" || mode=="c"
-  let whole=contains("diuoxX",mode[0])
-  let signed=contains("difFeEgG",mode[0])
-  let neg=signed && starts_with(text,0,"-")
-  let prefix=if neg then "-" else if signed && spec.plus then "+" else if signed && spec.space then " "
-   else if spec.alternate && text!="0" then (if mode=="o" then "0" else if mode=="X" then "0X" else "0x") else ""
-  let body=if neg then text[1..text.len]
-   else if whole && spec.precise && spec.digits==0 && text=="0" && !spec.alternate then "" else text
-  let count=if whole && spec.precise && spec.digits>body.len then spec.digits else body.len
-  let width=prefix.len+count
-  let zero=spec.zero && !spec.left && !bytes && !(whole && spec.precise)
-  if !spec.left && !zero {
-   for i in width..spec.width { vec_push(mut output,32) }
-  }
-  vec_extend(mut output,prefix)
-  if zero {
-   for i in width..spec.width { vec_push(mut output,48) }
-  }
-  for i in body.len..count { vec_push(mut output,48) }
-  vec_extend(mut output,body)
-  if spec.left {
-   for i in width..spec.width { vec_push(mut output,32) }
-  }
+  if arg==args.len { return Err("missing printf argument") }
+  let text=converted(f.s,spec,args[arg])?
+  arg=arg+1
+  append_padded(mut output,spec,text)
  }
  if failed(g.p) { return Err("printf argument failed") }
  Ok(move(output))
@@ -364,14 +342,14 @@ pub fn condition(f:Frame,id:usize)->Bool = {
  if x.op=="&&" { return (condition(f,x.a) && condition(f,x.b))!=invert }
  if x.op=="||" { return (condition(f,x.a) || condition(f,x.b))!=invert }
  if x.op=="regex" && x.b!=0 {
-  let line=if edited(f.s)==0 then f.row.line else as_text(read_field(f,0))
+  let line=if edited(f.s)==0 then f.row.line else as_text(f.s,read_field(f,0))
   return (locate_literal(Literal(x.b,symbol(g,x.c)),line,0)!=usize_max())!=invert
  }
  if x.op=="==" || x.op=="!=" {
   let a=node(g,x.a)
   let b=node(g,x.b)
   if a.op=="field" && a.b>0 && b.op=="string" {
-   let equal=as_text(read_field(f,a.b-1))==symbol(g,b.a)
+   let equal=as_text(f.s,read_field(f,a.b-1))==symbol(g,b.a)
    return (equal==(x.op=="=="))!=invert
   }
  }
@@ -390,30 +368,33 @@ fn printf(f:Frame,first:usize)->Unit = match formatted(f,first) {
  Err(reason) => fail(f.s.g.p,reason)
 }
 
-// A called function can print or change OFS while evaluating a later
-// argument. Finish evaluating the list before emitting any of its bytes.
-fn print_arguments(f:Frame,first:usize)->Unit = {
- let values=strings()
- let mut count=0
+// Evaluate each argument once, in order. A later argument can change
+// the separator or numeric format that will apply to the entire list.
+fn argument_values(f:Frame,first:usize)->Vec[Value] = {
+ let mut values=Vec[Value]()
  let mut id=first
  let mut left=word_len(f.s.g.nodes)
  while id!=0 && !failed(f.s.g.p) decreases left {
-  text_set(values,count,as_text(eval(f,id)))
+  values.push(eval(f,id))
   id=node(f.s.g,id).tail
-  count=count+1
   left=left-1
  }
+ move(values)
+}
+
+fn print_arguments(f:Frame,first:usize)->Unit = {
+ let values=argument_values(f,first)
  if failed(f.s.g.p) { return () }
  let between=ofs(f.s)
- for i in 0..count {
+ for i in 0..values.len {
   if i!=0 { buf_append(f.s.buf,between) }
-  text_append(f.s.buf,values,i)
+  append_value(f.s,values[i])
  }
  buf_append(f.s.buf,ors(f.s))
 }
 
 fn print_list(f:Frame,first:usize)->Unit = {
- if map_len(f.s.g.functions)!=0 || reads(f.s) {
+ if map_len(f.s.g.functions)!=0 || reads(f.s) || map_has(f.s.g.writes,"OFMT") || map_has(f.s.g.writes,"OFS") {
   scratch { print_arguments(f,first) }
   return ()
  }
@@ -425,7 +406,7 @@ fn print_list(f:Frame,first:usize)->Unit = {
   let x=node(f.s.g,id)
   if x.op=="field" && x.b!=0 && edited(f.s)!=0 then {
    if x.b-1<edited(f.s) { text_append(f.s.buf,f.s.fields,x.b-1) }
-  } else append_value(f.s.buf,eval(f,id))
+  } else append_value(f.s,eval(f,id))
   id=x.tail
   left=left-1
  }
@@ -515,7 +496,7 @@ pub fn execute(f:Frame,id:usize)->Flow = {
  }
  else if cmd.op=="delete" then {
   let entry=node(g,cmd.a)
-  erase(s,entry.a,as_text(eval(f,entry.b)))
+  erase(s,entry.a,as_text(f.s,eval(f,entry.b)))
  }
  else if cmd.op=="if" then {
   let branch=if condition(f,cmd.a) then cmd.b else cmd.c
@@ -539,7 +520,7 @@ pub fn execute(f:Frame,id:usize)->Flow = {
    let index=word_get(s.links,link+4)
    if present(s,index) {
     let key=map_key(s.keys,word_get(s.links,link+1))
-    set_variable(f,cmd.a,source(key))
+    set_variable(f,cmd.a,string(key))
     let flow=execute(f,cmd.c)
     if escapes(flow) { return flow }
     if breaks(flow) { break }
@@ -618,6 +599,17 @@ fn call(f:Frame,id arguments:usize)->Value = {
  result.value
 }
 
+fn subscript(f:Frame,x:Node)->Value = {
+ let parts=argument_values(f,x.a)
+ let separator=as_text(f.s,load(f.s,x.b))
+ let mut key=byte_vec()
+ for i in 0..parts.len {
+  if i!=0 { vec_extend(mut key,separator) }
+  vec_extend(mut key,as_text(f.s,parts[i]))
+ }
+ string(vec_bytes(key))
+}
+
 pub fn eval(f:Frame,id:usize)->Value = {
  let g=f.s.g
  if id==0 || failed(g.p) { return blank() }
@@ -632,6 +624,7 @@ pub fn eval(f:Frame,id:usize)->Value = {
   return read_field(f,position(f,x.a))
  }
  if op=="entry" { return read_at(f,address(f,id)) }
+ if op=="subscript" { return subscript(f,x) }
  if op=="var" {
   let name=symbol(g,x.a)
   if name=="NR" { return number(if reads(f.s) then record_number(f.s) else f.row.nr) }
@@ -644,7 +637,7 @@ pub fn eval(f:Frame,id:usize)->Value = {
  if op=="number" { return number(x.b) }
  if op=="float" { return numeric(real_bits(x.b,x.c)) }
  if op=="regex" {
-  return boolean(test_pattern(f,id,as_text(read_field(f,0))))
+  return boolean(test_pattern(f,id,as_text(f.s,read_field(f,0))))
  }
  if op=="getline" {
   let line=pull(f.s)
@@ -671,19 +664,19 @@ pub fn eval(f:Frame,id:usize)->Value = {
   return result
  }
  let a=operand(f,x.a)
- if op=="in" { return boolean(member(f.s,x.b,as_text(a))) }
+ if op=="in" { return boolean(member(f.s,x.b,as_text(f.s,a))) }
  if op=="pre!" { return boolean(!truth(a)) }
  if op=="pre-" { return numeric(-as_num(a)) }
  if op=="pre+" { return numeric(as_num(a)) }
  if op=="&&" { return boolean(truth(a) && truth(eval(f,x.b))) }
  if op=="||" { return boolean(truth(a) || truth(eval(f,x.b))) }
  if op=="~" || op=="!~" {
-  return boolean(test_pattern(f,x.b,as_text(a))!=(op=="!~"))
+  return boolean(test_pattern(f,x.b,as_text(f.s,a))!=(op=="!~"))
  }
  let b=operand(f,x.b)
- if op=="concat" { return string(join_bytes(as_text(a),as_text(b))) }
+ if op=="concat" { return string(join_bytes(as_text(f.s,a),as_text(f.s,b))) }
  if op=="+" || op=="-" || op=="*" || op=="/" || op=="%" || op=="^" {
   return numeric(arithmetic(f,op,as_num(a),as_num(b)))
  }
- boolean(relates(compare(a,b),op))
+ boolean(relates(compare(f.s,a,b),op))
 }

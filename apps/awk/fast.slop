@@ -465,7 +465,7 @@ fn reduce(s:State,q:Scan,prior:Row,src:Bytes,fs:Separator)->Row = {
    let row=Row(last,prior.file,prior.nr+lines,prior.fnr+lines)
    last_key=eval(Frame(s,row,fs),q.b)
    if failed(s.g.p) { return row }
-   map_add(keys,as_text(last_key),1)
+   map_add(keys,as_text(s,last_key),1)
    continue
   }
   let mut key=""

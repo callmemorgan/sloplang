@@ -61,7 +61,7 @@ fn array_id(g:Program,name:Bytes,write:Bool)->usize = {
  intern(g.p.pool,name)
 }
 
-fn readonly(name:Bytes)->Bool = name=="NR" || name=="FNR" || name=="NF" || name=="FILENAME"
+pub fn readonly(name:Bytes)->Bool = name=="NR" || name=="FNR" || name=="NF" || name=="FILENAME"
 
 fn writable(g:Program,id:usize)->Unit = {
  let x=node(g,id)
@@ -144,6 +144,19 @@ fn builtin(g:Program,name:Bytes,depth:usize)->usize = {
  build(g,name,first,0,0)
 }
 
+// A comma-separated subscript is one string key. Reuse the argument
+// list representation so a wide key does not deepen the expression tree.
+fn subscript(g:Program,first depth:usize)->usize = {
+ let p=g.p
+ let mut last=first
+ while !failed(p) && eat(p,",") decreases left(p) {
+  let part=expr(g,0,depth+1)
+  link(g,last,part)
+  last=part
+ }
+ if first==last then first else build(g,"subscript",first,scalar_id(g,"SUBSEP"),0)
+}
+
 fn primary(g:Program,depth:usize)->usize = {
  let p=g.p
  if depth>96 || failed(p) {
@@ -152,8 +165,9 @@ fn primary(g:Program,depth:usize)->usize = {
  }
  let t=take(p)
  if t=="(" {
-  let x=expr(g,0,depth+1)
+  let x=subscript(g,expr(g,0,depth+1),depth)
   expect(p,")")
+  if node(g,x).op=="subscript" && peek(p)!="in" { fail(p,"expected in after composite subscript") }
   return x
  }
  if t=="$" {
@@ -208,7 +222,7 @@ fn primary(g:Program,depth:usize)->usize = {
   }
   if t=="length" { return build(g,"length",field_node(g,number_node(g,"0")),0,0) }
   if eat(p,"[") {
-   let key=expr(g,0,depth+1)
+   let key=subscript(g,expr(g,0,depth+1),depth)
    expect(p,"]")
    return build(g,"entry",array_id(g,t,false),key,0)
   }
@@ -309,6 +323,10 @@ fn print_stmt(g:Program,format:Bool,depth:usize)->usize = {
  }
  if paren {
   expect(p,")")
+  if first!=last && peek(p)=="in" {
+   first=build(g,"subscript",first,scalar_id(g,"SUBSEP"),0)
+   last=first
+  }
   // The first pair of parentheses can enclose a single subexpression.
   if first==last {
    first=rest(g,first,0,depth+1,true)
