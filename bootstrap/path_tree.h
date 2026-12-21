@@ -4,6 +4,9 @@
 #ifndef SLOP_PATH_TREE_H
 #define SLOP_PATH_TREE_H
 #include <stddef.h>
+#ifdef SLOP_OUTPUT_GROUPS
+#include "collections.h"
+#endif
 
 enum {
     // Low flags control visibility, metadata and ordering. Bits 16 and up
