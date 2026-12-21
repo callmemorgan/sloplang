@@ -45,6 +45,7 @@ printf 'item-12\n' | ./slop grep -o '[0-9]+'
 - `-g` and `--iglob` support nested and repeated brace groups, and rule order still matters. Without PCRE2, `-w` can pick a shorter match at the same starting point, so `-w -o '[0-9]+\.?'` matches `12` in `12.x`.
 - Uses PCRE2 (`libpcre2-8.so.0`) for Unicode, `-P` and richer matching. Without it, the fallback uses POSIX regexes and may reject unsupported expressions.
 - Supports `-z` for compressed inputs through `libz.so.1` (gzip) and `libzstd.so.1` (Zstandard), with a default decoded limit of 256 MiB per input.
+- If a parallel search hits a read error, `grep` keeps the matches it found, reports one failing path per affected root, and exits with status 2. Passing `--no-messages` hides that search diagnostic. A missing `-f` pattern file still reports an option error.
 - Pass `--no-mmap` when searching files that may change.
 - `--json` prints events and `--stats` reports search totals. You can style matches and filter with ignore files and file types.
 - `--line-buffered` can return matching lines right away on an open stdin pipe. Complex searches like context lines, JSON reports and multiline queries still read the whole input first.

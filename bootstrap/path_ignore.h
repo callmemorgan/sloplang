@@ -89,13 +89,21 @@ static PtRule *pt_parse_rules(PtWorker *w, PtRule *rules, char *line, size_t len
 }
 
 static PtRule *pt_rules(PtWorker *w, PtRule *rules, int fd, size_t base,
-                        const char *prefix, const char *file, unsigned priority) {
+                        const char *directory, const char *prefix, const char *file, unsigned priority) {
     // Ignore rule files must be ordinary files, never symlinks or FIFOs.
     struct stat st;
     if (fstatat(fd, file, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode)) return rules;
     int error = 0;
     Bytes text = pt_read(w, fd, file, false, &error, false, NULL);
-    if (error) w->failed = true;
+    if (error && w->pool->visit && !w->failure) {
+        // For inherited rules, prefix points just after the ancestor's
+        // slash in the resolved path. Local rules use the displayed path.
+        size_t n = prefix ? (size_t)(prefix - directory) : strlen(directory);
+        PtItem *parent = pt_new(w, NULL, directory, n);
+        const char *leaf = priority == PT_EXCLUDE ? ".git/info/exclude" : file;
+        w->failure = pt_new(w, parent, leaf, strlen(leaf));
+        pt_error(w->failure, error);
+    }
     return pt_parse_rules(w, rules, (char *)text.data, text.len, base, prefix, priority);
 }
 
@@ -341,8 +349,8 @@ static bool pt_control(int fd, const char *name, bool directory) {
 
 // A nested repository ends inheritance of Git rules, but leaves ordinary
 // ignore rules alone. A zero-priority marker avoids copying whole lists.
-static void pt_push_rules(PtWorker *w, PtTask *job, int fd, const char *prefix,
-                          size_t files, bool new_repo) {
+static void pt_push_rules(PtWorker *w, PtTask *job, int fd, const char *directory,
+                          const char *prefix, size_t files, bool new_repo) {
     const PtFilter *inherited = job->filter;
     PtRule *rules = inherited ? inherited->rules : NULL;
     bool repo = inherited && inherited->repo;
@@ -361,7 +369,7 @@ static void pt_push_rules(PtWorker *w, PtTask *job, int fd, const char *prefix,
             if (git >= 0) {
                 int info = openat(git, "info", mode);
                 if (info >= 0) {
-                    rules = pt_rules(w, rules, info, base, prefix, "exclude", PT_EXCLUDE);
+                    rules = pt_rules(w, rules, info, base, directory, prefix, "exclude", PT_EXCLUDE);
                     close(info);
                 }
                 close(git);
@@ -371,12 +379,12 @@ static void pt_push_rules(PtWorker *w, PtTask *job, int fd, const char *prefix,
     // The opt-in extends to the selected root and its descendants. Git
     // files inherited from ancestors still require a repository there.
     if ((files & 1) && (repo || (!prefix && (policy & PT_NO_REQUIRE_GIT))))
-        rules = pt_rules(w, rules, fd, base, prefix, ".gitignore", PT_GIT_RULE);
+        rules = pt_rules(w, rules, fd, base, directory, prefix, ".gitignore", PT_GIT_RULE);
     if ((files & 2) && !(policy & PT_NO_DOT))
-        rules = pt_rules(w, rules, fd, base, prefix, ".ignore", PT_DOT_RULE);
-    if (files & 4) rules = pt_rules(w, rules, fd, base, prefix, ".fdignore", PT_TOOL_RULE);
+        rules = pt_rules(w, rules, fd, base, directory, prefix, ".ignore", PT_DOT_RULE);
+    if (files & 4) rules = pt_rules(w, rules, fd, base, directory, prefix, ".fdignore", PT_TOOL_RULE);
     if ((files & 8) && !(policy & PT_NO_DOT))
-        rules = pt_rules(w, rules, fd, base, prefix, ".rgignore", PT_TOOL_RULE);
+        rules = pt_rules(w, rules, fd, base, directory, prefix, ".rgignore", PT_TOOL_RULE);
     if (rules != (inherited ? inherited->rules : NULL) || (new_repo && !(inherited && inherited->repo)))
         job->filter = pt_filter(w, rules, repo);
 }
@@ -405,7 +413,7 @@ static void pt_ancestors(PtWorker *w, PtTask *job) {
             if ((flags & PT_FD_IGNORE) && pt_control(fd, ".fdignore", false)) files |= 4;
             if ((flags & PT_RG_IGNORE) && pt_control(fd, ".rgignore", false)) files |= 8;
         }
-        pt_push_rules(w, job, fd, slash + 1, files, marker);
+        pt_push_rules(w, job, fd, path, slash + 1, files, marker);
         close(fd);
     }
 }
@@ -423,7 +431,8 @@ static inline void pt_filter_entry(PtControls *found, size_t flags, int fd, cons
 }
 
 static inline void pt_filter_directory(PtWorker *w, PtTask *job, int fd, PtControls found) {
-    if (found.files || found.marker) pt_push_rules(w, job, fd, NULL, found.files, found.marker);
+    if (found.files || found.marker)
+        pt_push_rules(w, job, fd, job->dir->path, NULL, found.files, found.marker);
 }
 
 static inline void pt_filter_root(PtWorker *w, PtTask *job, const Bytes *rules) {

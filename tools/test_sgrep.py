@@ -1,5 +1,6 @@
 """Exercise Slop's search CLI on independently constructed files and pipes."""
 
+import errno
 import gzip
 import os
 from pathlib import Path
@@ -742,6 +743,39 @@ class GrepTests(AppTests):
         self.assertEqual(self.invoke("-Uc", r"\w+", data=b"one two\nthree"), b"2\n")
         self.assertEqual(self.invoke("-Uc", r"[^\n ]+", data=b"one two\nthree"), b"2\n")
         self.assertEqual(self.invoke("-Uc", "[[:space:]]+", data=b"a b c\n"), b"3\n")
+
+    def test_file_failures_keep_the_path_and_partial_output(self):
+        missing = os.fsencode(os.strerror(errno.ENOENT))
+        for args in (("-f", "missing", "-"), ("needle", "missing"), ("-l", "needle", "missing")):
+            run = subprocess.run([self.exe, *args], cwd=self.root, input=b"", capture_output=True, timeout=5)
+            self.assertEqual((run.returncode, run.stdout, run.stderr),
+                             (2, b"", b"sgrep: missing: " + missing + b"\n"))
+        self.write("d/found.txt", b"needle\n")
+        self.assertEqual(self.invoke("-f", "-", "d/found.txt", data=b"needle\r\n"), b"needle\n")
+        (self.root / "d/broken.txt").symlink_to("absent")
+        for i in range(40):
+            self.write(f"d/other-{i}.txt", b"hay\n")
+        for flags in ((), ("-l",), ("-g", "*.txt"), ("--sort", "path"), ("--no-messages",)):
+            with self.subTest(flags=flags):
+                run = subprocess.run([self.exe, "-L", "-j8", *flags, "needle", "d"], cwd=self.root,
+                                     input=b"", capture_output=True, timeout=5)
+                out = b"d/found.txt\n" if "-l" in flags else b"d/found.txt:needle\n"
+                err = b"" if "--no-messages" in flags else b"sgrep: d/broken.txt: " + missing + b"\n"
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (2, out, err))
+
+    def test_unreadable_file_and_inherited_ignore_file(self):
+        self.write("d/sub/hit", b"x\n")
+        for name in ("d/sub/blocked", "d/sub/.ignore", "d/.ignore", "d/.git/info/exclude"):
+            blocked = self.write(name, b"")
+            blocked.chmod(0)
+            if os.access(blocked, os.R_OK):
+                self.skipTest("this account can read files with mode 000")
+            run = subprocess.run([self.exe, "x", "d/sub"], cwd=self.root,
+                                 input=b"", capture_output=True, timeout=5)
+            shown = name if name.startswith("d/sub/") else str(blocked)
+            error = f"sgrep: {shown}: {os.strerror(errno.EACCES)}\n"
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (2, b"d/sub/hit:x\n", os.fsencode(error)))
+            blocked.unlink()
 
     def test_input_errors(self):
         for args in ((), ("--bogus",), ("-m", "x", "test"), ("[",), ("--sort", "bogus", "x"),

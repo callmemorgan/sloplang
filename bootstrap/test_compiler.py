@@ -585,7 +585,7 @@ int main(int argc, char **argv) {
                         if call == "library_native":
                             self.assertEqual(routine, "library_services")
                             self.assertEqual(json.loads(node.children[1].text(source)),
-                                             "fs" if name == "file_replace_sync" else "process")
+                                             "fs" if name.startswith("file_") else "process")
                         else:
                             self.assertEqual(call != "provide", source == self.source and name in (BUILTINS | CORE))
                         self.assertNotIn(name, found)

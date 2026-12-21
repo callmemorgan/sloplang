@@ -202,8 +202,33 @@ typedef struct {
 #ifdef SLOP_OUTPUT_GROUPS
     SlopOutputCount written;
 #endif
-    bool failed;
+    PtItem *failure;
 } PtWorker;
+
+#ifdef SLOP_OUTPUT_GROUPS
+// Only the program thread publishes and reads this record. A walk can end
+// inside scratch, so retain one reusable path in the root arena. Readers
+// get an immutable copy in their own scope, never a pointer into the tree.
+static struct {
+    Buffer path;
+    size_t total, error;
+} pt_last_walk;
+
+static inline void pt_record_walk(size_t total, const PtItem *failure) {
+    pt_last_walk.total = total;
+    pt_last_walk.error = failure ? (size_t)failure->error : 0;
+    if (!failure) return;
+    if (!pt_last_walk.path) pt_last_walk.path = slop_buffer_in(&slop_root_arena);
+    sl_buf_clear(pt_last_walk.path);
+    sl_buf_append(pt_last_walk.path, (Bytes){(const uint8_t *)failure->path, failure->len});
+}
+
+static inline Bytes sl_0N_file_walk_status(Words info) {
+    sl_word_set(info, 0, pt_last_walk.total);
+    sl_word_set(info, 1, pt_last_walk.error);
+    return pt_last_walk.error ? sl_buf_bytes(pt_last_walk.path) : (Bytes){(const uint8_t *)"", 0};
+}
+#endif
 
 static inline void *pt_alloc(PtWorker *w, size_t size) {
     size_t align = _Alignof(max_align_t);
@@ -534,7 +559,7 @@ static void pt_entries(PtWorker *w, PtItem **items, size_t count, int fd,
                 pt_queue(w, p, filter, NULL, 0);
             }
         } else if ((flags & PT_READ) && p->kind == PT_FILE) pt_file(w, p, fd, name, follow);
-        if (p->error) w->failed = true;
+        if (p->error && !w->failure) w->failure = p;
         // A fold only publishes entries with buffered output. Their path
         // and output both belong to the arena until all workers have joined.
         if (!w->pool->visit || p->bytes.len) w->items[w->count++] = p;
@@ -699,7 +724,7 @@ static inline void *pt_worker(void *context) {
         ++pool->active;
         pthread_mutex_unlock(&pool->lock);
         pt_visit(w, task);
-        if (task->dir->error) w->failed = true;
+        if (task->dir->error && !w->failure) w->failure = task->dir;
         pthread_mutex_lock(&pool->lock);
         --pool->active;
         pt_publish(w);
@@ -761,7 +786,7 @@ static inline PathTree pt_walk_rules(Bytes path, size_t flags, size_t workers, s
                 PtTask *task = pool.tasks;
                 pool.tasks = task->next;
                 pt_visit(team, task);
-                if (task->dir->error) team->failed = true;
+                if (task->dir->error && !team->failure) team->failure = task->dir;
                 pt_publish(team);
             }
             if (pool.tasks) {
@@ -787,14 +812,14 @@ static inline PathTree pt_walk_rules(Bytes path, size_t flags, size_t workers, s
     pthread_mutex_destroy(&pool.lock);
     pthread_cond_destroy(&pool.ready);
     if (team->scratch) pt_finish_worker(team);
-    bool failed = root->error != 0;
+    PtItem *failure = root->error ? root : NULL;
     size_t total = 0;
     for (size_t i = 0; i < used; ++i) {
 #ifdef SLOP_OUTPUT_GROUPS
         slop_account(&slop_written, team[i].written.bytes);
         if (team[i].written.overflow) slop_written.overflow = true;
 #endif
-        failed = failed || team[i].failed;
+        if (!failure) failure = team[i].failure;
         total = add(total, team[i].sum);
         require(total != SIZE_MAX, "file sum overflow");
         free(team[i].items);
@@ -818,7 +843,10 @@ static inline PathTree pt_walk_rules(Bytes path, size_t flags, size_t workers, s
                 pool.wrote_group = true;
             }
         }
-        *sum = failed ? SIZE_MAX : total;
+#ifdef SLOP_OUTPUT_GROUPS
+        pt_record_walk(total, failure);
+#endif
+        *sum = failure ? SIZE_MAX : total;
         pt_free_tree(t);
         return NULL;
     }

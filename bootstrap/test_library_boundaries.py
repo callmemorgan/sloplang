@@ -61,7 +61,7 @@ class LibraryBoundaries(unittest.TestCase):
 
     def test_private_names_are_neither_global_nor_exported_by_the_wrapper(self):
         for name, (params, result) in NATIVE_ONLY.items():
-            owner = "fs" if name == "file_replace_sync" else "process"
+            owner = "fs" if name.startswith("file_") else "process"
             with self.subTest(name=name):
                 # Keep the full native signature valid so visibility is the
                 # only reason to reject the call.
@@ -156,6 +156,35 @@ class LibraryBoundaries(unittest.TestCase):
         for imports in (project + standard, standard + project):
             self.entry.write_bytes(imports + b"fn main()->usize = x()+y()")
             self.reject("module_alias", "--std-root", root)
+
+    def test_file_walk_status_survives_scratch_and_resets_on_success(self):
+        files = self.work / "files"
+        files.mkdir()
+        (files / "ok").write_bytes(b"abc")
+        (files / "broken").symlink_to("missing")
+        program = b"""use std.fs.{last_file_walk}
+fn count(n:usize,path data:Bytes)->usize !{} = data.len
+fn main()->Unit = {
+  scratch {
+    let n=sum_files("files",512,3,0,count)
+    print_num(if n==usize_max() then 1 else 0)
+  }
+  let first=last_file_walk()
+  let other=sum_files("missing",0,1,0,count)
+  let second=last_file_walk()
+  let ok=sum_files("files/ok",0,1,0,count)
+  let done=last_file_walk()
+  print_line(first.path)
+  print_num(first.total)
+  print_num(if first.code>0 then 1 else 0)
+  print_line(second.path)
+  print_num(second.total)
+  print_num(done.total)
+  print_num(done.code)
+  print_line(done.path)
+}
+"""
+        self.run_c(self.compile("--overlay-stdin", data=program).stdout, b"1\nfiles/broken\n3\n1\nmissing\n0\n3\n0\n\n")
 
     def test_ignore_options_are_explicit_and_not_reexported(self):
         self.reject("compile", "--overlay-stdin",

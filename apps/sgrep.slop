@@ -1,6 +1,6 @@
 // Recursive byte search. File walking and pattern primitives are shared
 // with other Slop programs. Search policy and output are selected here.
-use apps.grep.options.{Args,Walk,Rules,Ignored,new_args,on,parse_args,walk_plan,allowed,name_rules,name_allowed,ignore_rules}
+use apps.grep.options.{Args,Walk,Rules,Ignored,new_args,on,parse_args,walk_plan,allowed,name_rules,name_allowed,ignore_rules,file_error}
 use apps.grep.query.{Query,prepare}
 use apps.grep.search.{Search,plan,print_name,search,search_decoded,search_mapped,complete_prefix}
 use apps.grep.report.{Totals,totals,report,finish_report}
@@ -8,6 +8,7 @@ use apps.grep.stream.{streamable,stream_lines}
 use std.tree.{EntryKind,entry_kind,tree_is,mode_kind,is_kind,snapshot}
 use std.ignore.{ignore_flags,filtered_snapshot}
 use std.io.{FileError,mapped}
+use std.fs.{last_file_walk}
 use std.encoding.{decode,utf16_marked}
 
 type Visit = {root:Bytes,implicit:Bool,single:Search,batch:Search,rules:Rules,encoding:usize}
@@ -50,14 +51,6 @@ fn file_search(run:Run,job:Search,path raw:Bytes,explicit prior:Bool)->Result[Bo
   }
   if valid then Ok(matched) else Err("PCRE2 is required to apply this pattern to non-ASCII text")
 }
-
-fn file_error(opts:WordMap,path:Bytes,code:usize)->Unit =
-  if !on(opts,"no-messages") {
-    err_bytes("sgrep: ")
-    err_bytes(path)
-    err_bytes(": ")
-    err_line(error_text(code))
-  }
 
 // An explicit regular file may be shared read-only for this search.
 // Directory walks always keep independent file bytes. --no-mmap is for
@@ -128,11 +121,9 @@ fn search_root(run:Run,args:Args,w:Walk,q:Query,root:Bytes,implicit many prior:B
       else if ordinary then sum_files(root,flags,w.jobs,v,visit)
       else walk_files(root,flags,w.jobs,w.limit,separator,v,accept_file,visit)
     if n==usize_max() {
-      if !on(opts,"no-messages") {
-        err_bytes("sgrep: error reading ")
-        err_line(root)
-      }
-      return Ok(Status(false,true))
+      let issue=last_file_walk()
+      if !on(opts,"no-messages") { file_error(display(issue.path,implicit),issue.code) }
+      return Ok(Status(issue.total>0,true))
     }
     return Ok(Status(n>0,false))
   }
@@ -148,7 +139,7 @@ fn search_root(run:Run,args:Args,w:Walk,q:Query,root:Bytes,implicit many prior:B
     let i = if backwards then tree_len(tree)-1-index else index
     let kind = entry_kind(tree,i)
     if is_kind(kind,EntryError) then {
-      file_error(opts,display(tree_path(tree,i),implicit),tree_error(tree,i))
+      if !on(opts,"no-messages") { file_error(display(tree_path(tree,i),implicit),tree_error(tree,i)) }
       failed = true
     } else if is_kind(kind,File) &&
         (i==0 || (if prefilter then tree_depth(tree,i)<=w.depth else allowed(w,tree,i))) {

@@ -219,13 +219,15 @@ static inline Bytes slop_copy_bytes(const uint8_t *data, size_t n) {
     return slop_copy_bytes_in(slop_current_arena, data, n);
 }
 
-static inline Buffer sl_buffer(void) {
+static inline Buffer slop_buffer_in(SlopArena *arena) {
     slop_init_collections();
     Buffer b = slop_zero_array(1, sizeof *b);
-    b->next = slop_current_arena->buffers;
-    slop_current_arena->buffers = b;
+    b->next = arena->buffers;
+    arena->buffers = b;
     return b;
 }
+
+static inline Buffer sl_buffer(void) { return slop_buffer_in(slop_current_arena); }
 
 static inline void sl_buf_push(Buffer b, uint8_t c) {
     if (b->len == b->cap)

@@ -137,9 +137,15 @@ fn option(opts:WordMap,k:Bytes)->Bool = {
   true
 }
 
-fn parse_file(args:Args,path:Bytes)->Unit = {
+pub fn file_error(path:Bytes,code:usize)->Unit = {
+  err_bytes("sgrep: ")
+  err_bytes(path)
+  err_bytes(": ")
+  err_line(error_text(code))
+}
+
+fn parse_file(args:Args,src:Bytes)->Unit = {
   map_put(args.flags,"f",1)
-  let src = read_file(path)
   let mut pos = 0
   while pos<src.len decreases src.len-pos {
     let line = find_byte(src,pos,10)
@@ -232,7 +238,6 @@ fn add_glob(args:Args,value:Bytes,fold:Bool)->Bool = {
 fn setting(args:Args,k value:Bytes)->Bool = {
   let opts = args.flags
   if k=="e" then map_put(args.exprs,value,1)
-  else if k=="f" then parse_file(args,value)
   else if k=="g" || k=="iglob" then {
     return add_glob(args,value,k=="iglob")
   } else if k=="t" || k=="T" then {
@@ -338,7 +343,15 @@ pub fn parse_args(args:Args)->usize = {
             value = arg(i)
             i = i+1
           }
-          if !setting(args,k,value) {
+          if k=="f" then {
+            match read(value) {
+              Ok(data) => parse_file(args,data),
+              Err(problem) => {
+                file_error(problem.path,problem.code)
+                return 2
+              }
+            }
+          } else if !setting(args,k,value) {
             if k=="E" {
               err_bytes("sgrep: error parsing flag -E: unknown encoding '")
               err_bytes(value)

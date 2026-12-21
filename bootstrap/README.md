@@ -106,6 +106,8 @@ PCRE2 versions can behave differently on malformed UTF-8. For Unicode patterns t
 
 [File folds](../compiler/parallel.slop) can share immutable context and call a named visitor. `scan_tree_if` uses pure predicates on file name and kind. `walk_files` can filter files before reading, cap file size and insert separators between nonempty groups. The explicit root path is never filtered.
 
+When `sum_files`, `probe_files`, or `walk_files` returns `usize_max()`, call [`last_file_walk()`](../std/fs.slop) from `std.fs` before the next file fold. Its `total` field holds the sum from successful visits, and `path` and `code` identify one failing path and its system error number. If more than one file fails, the reported path can vary from run to run. A successful file fold clears the error.
+
 A file worker has its own temporary storage. It can write output, unpack data and build local `Vec[T]` and `ByteVec` values. Shared collection mutation, arbitrary I/O, environment access and nested workers stay unavailable. The caller flushes earlier output before starting workers. A fatal trap still ends the process and can discard unfinished worker output.
 
 [`probe_files(root,flags,jobs,ctx,enough,visit)`](../bootstrap/test_probe_files.py) works like `sum_files`. For files larger than 64 KiB, it first calls the pure predicate `enough(ctx,prefix,size)` with immutable context, the opening 65,536 bytes and the file size at open. If the predicate returns true, the visitor receives only that prefix. Otherwise, reading continues on the same file descriptor before calling the visitor. Smaller files pass their full contents straight to the visitor.

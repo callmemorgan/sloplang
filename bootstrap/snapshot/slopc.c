@@ -14647,12 +14647,15 @@ size_t t_43;
 size_t t_67;
 size_t t_64;
 size_t t_61;
-size_t t_94;
-size_t t_109;
-size_t t_127;
-size_t t_124;
+size_t t_88;
+size_t t_85;
+size_t t_82;
+size_t t_115;
+size_t t_130;
+size_t t_148;
 size_t t_145;
-size_t t_142;
+size_t t_166;
+size_t t_163;
 {
 size_t v_io = ((size_t)1);
 (void)v_io;
@@ -14673,11 +14676,12 @@ size_t v_serial = ((size_t)512);
 size_t v_command = (t_49 = (t_46 = (t_43 = add(v_process, v_io), add(t_43, v_alloc)), add(t_46, v_serial)), add(t_49, v_state));
 (void)v_command;
 (t_67 = (t_64 = (t_61 = add(v_io, v_fs), add(t_61, v_alloc)), add(t_64, v_serial)), sl_library_native(v_self, SL_BYTES("fs"), t_67, SL_BYTES("usize"), SL_BYTES("Bytes,Bytes"), SL_BYTES("file_replace_sync")));
+(t_88 = (t_85 = (t_82 = add(v_fs, v_alloc), add(t_82, v_state)), add(t_85, v_serial)), sl_library_native(v_self, SL_BYTES("fs"), t_88, SL_BYTES("Bytes"), SL_BYTES("Words"), SL_BYTES("file_walk_status")));
 sl_library_native(v_self, SL_BYTES("process"), v_command, SL_BYTES("usize"), SL_BYTES("Strings,usize,Bytes,Buffer,Buffer"), SL_BYTES("proc_capture"));
-(t_94 = add(v_command, v_clock), sl_library_native(v_self, SL_BYTES("process"), t_94, SL_BYTES("usize"), SL_BYTES("Strings,usize,Bytes,Buffer,Buffer,usize"), SL_BYTES("proc_capture_for")));
-(t_109 = add(v_command, v_clock), sl_library_native(v_self, SL_BYTES("process"), t_109, SL_BYTES("usize"), SL_BYTES("Bytes,Strings,usize,Bytes,Buffer,Buffer,usize"), SL_BYTES("proc_capture_in")));
-(t_127 = (t_124 = add(v_command, v_clock), add(t_124, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_127, SL_BYTES("usize"), SL_BYTES("Strings,Words,Strings,usize,Words,Strings,Strings"), SL_BYTES("proc_batch")));
-(t_145 = (t_142 = add(v_command, v_clock), add(t_142, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_145, SL_BYTES("usize"), SL_BYTES("Strings,Words,Strings,Words,Strings,usize,Words,Strings,Strings"), SL_BYTES("proc_batch_in")));
+(t_115 = add(v_command, v_clock), sl_library_native(v_self, SL_BYTES("process"), t_115, SL_BYTES("usize"), SL_BYTES("Strings,usize,Bytes,Buffer,Buffer,usize"), SL_BYTES("proc_capture_for")));
+(t_130 = add(v_command, v_clock), sl_library_native(v_self, SL_BYTES("process"), t_130, SL_BYTES("usize"), SL_BYTES("Bytes,Strings,usize,Bytes,Buffer,Buffer,usize"), SL_BYTES("proc_capture_in")));
+(t_148 = (t_145 = add(v_command, v_clock), add(t_145, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_148, SL_BYTES("usize"), SL_BYTES("Strings,Words,Strings,usize,Words,Strings,Strings"), SL_BYTES("proc_batch")));
+(t_166 = (t_163 = add(v_command, v_clock), add(t_163, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_166, SL_BYTES("usize"), SL_BYTES("Strings,Words,Strings,Words,Strings,usize,Words,Strings,Strings"), SL_BYTES("proc_batch_in")));
 }
 }
 static void sl_resolve_library_call(Compiler * v_self, size_t v_node) {

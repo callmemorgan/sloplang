@@ -220,6 +220,7 @@ SYSTEM = {
 # public functions in std.process and std.fs, including in Focus queries.
 NATIVE_ONLY = {
     "file_replace_sync": (["Bytes", "Bytes"], "usize"),
+    "file_walk_status": (["Words"], "Bytes"),
     "proc_batch": (["Strings", "Words", "Strings", "usize", "Words", "Strings", "Strings"], "usize"),
     "proc_batch_in": (["Strings", "Words", "Strings", "Words", "Strings", "usize",
                        "Words", "Strings", "Strings"], "usize"),

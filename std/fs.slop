@@ -1,5 +1,15 @@
 use std.io.{FileError}
 
+// Inspect the most recent file fold after its workers have joined. A
+// failed fold still counts successful visits. Code zero means no error.
+pub type FileWalk = {total:usize,path:Bytes,code:usize}
+
+pub fn last_file_walk()->FileWalk !{fs,alloc,state} = {
+  let info=words(2)
+  let path=file_walk_status(info)
+  FileWalk(word_get(info,0),path,word_get(info,1))
+}
+
 // A late error can leave the new record visible. Reconcile the attempt
 // before retrying, even if the caller never received a success response.
 pub type ReplaceError = NotReplaced(FileError) | DurabilityUnknown(FileError)

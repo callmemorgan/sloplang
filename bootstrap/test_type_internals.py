@@ -90,6 +90,7 @@ class TypeInternalsTests(unittest.TestCase):
  ensure(builtin_effects(library_key("proc_batch"))==885 && has_effect(service_mask(library_key("proc_batch")),1024),"batch")
  ensure(builtin_effects(library_key("proc_capture_in"))==821 && builtin_effects(library_key("proc_batch_in"))==885,"child directories")
  ensure(builtin_effects(library_key("file_replace_sync"))==519 && has_effect(service_mask(library_key("file_replace_sync")),1024),"durable file")
+ ensure(builtin_effects(library_key("file_walk_status"))==550 && has_effect(service_mask(library_key("file_walk_status")),1024),"file walk result")
  // A familiar prefix cannot supply permissions for an unclassified name.
  declare("word_extra","Unit",false)
  ensure(builtin_effects("word_extra")==1023 && builtin_effects("tree_unknown")==1023,"unknown")
