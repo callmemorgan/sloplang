@@ -1,0 +1,174 @@
+// Field ends refer to the original record. Quoted fields are decoded only
+// when requested, and the caller never needs to retain the input block.
+pub type Row = {raw:Bytes,ends:Words}
+pub type Visitor[T] = fn(T,Row,usize)->Result[Unit,Bytes] !{alloc,io,state}
+
+pub fn width(row:Row)->usize = word_len(row.ends)
+
+pub fn cell(row:Row,i:usize)->Bytes = {
+  let first=if i==0 then 0 else word_get(row.ends,i-1)+1
+  let stop=word_get(row.ends,i)
+  let s=row.raw
+  if first==stop || s[first]!=34 { return s[first..stop] }
+  let end=stop-1
+  let mut pos=first+1
+  let mut quote=find_byte(s,pos,34)
+  if quote==end { return s[pos..end] }
+  let b=buffer()
+  while quote<end decreases end-quote {
+    buf_append(b,s[pos..quote+1])
+    pos=quote+2
+    quote=find_byte(s,pos,34)
+  }
+  buf_append(b,s[pos..end])
+  buf_take_bytes(b)
+}
+
+// A single empty field needs quotes to distinguish it from a blank line.
+pub fn encode(b:Buffer,value:Bytes,delimiter:u8,single:Bool)->Unit = {
+  if !(single && value.len==0) && !contains(value,delimiter) &&
+     find_any(value,0,"\"\r\n")==value.len {
+    buf_append(b,value)
+    return ()
+  }
+  buf_push(b,34)
+  let mut i=0
+  while i<value.len decreases value.len-i {
+    let q=find_byte(value,i,34)
+    buf_append(b,value[i..q])
+    if q==value.len { break }
+    buf_append(b,"\"\"")
+    i=q+1
+  }
+  buf_push(b,34)
+}
+
+pub fn output_row(b:Buffer,row:Row,delimiter:u8)->Unit = {
+  for i in 0..width(row) {
+    if i>0 { buf_push(b,delimiter) }
+    encode(b,cell(row,i),delimiter,width(row)==1)
+  }
+}
+
+fn problem(path:Bytes,n:usize,message:Bytes)->Bool = {
+  err_bytes("scsv: ")
+  err_bytes(path)
+  if n>0 {
+    err_bytes(": record ")
+    err_bytes(number_text(n))
+  }
+  err_bytes(": ")
+  err_line(message)
+  false
+}
+
+fn deliver[T](path:Bytes,n expected:usize,data:Bytes,ends:Words,ctx:T,visit:Visitor[T])->Bool = {
+  word_push(ends,data.len)
+  let fields=word_len(ends)
+  if expected!=0 && expected!=fields {
+    return problem(path,n,join_bytes(join_bytes("expected ",number_text(expected)),
+                   join_bytes(" fields, found ",number_text(fields))))
+  }
+  // A tiny left row can match a very large right row. Reclaim its output
+  // buffer now instead of retaining one per match until the next read.
+  scratch {
+    match visit(ctx,Row(data,ends),n) {
+      Ok => (),
+      Err(reason) => { return problem(path,n,reason) }
+    }
+  }
+  true
+}
+
+// Avoid waiting for a full block on a pipe. Only read ahead if a UTF-8
+// mark might straddle the very first two reads.
+fn initial(cursor:Input)->Bytes = {
+  let s=input_chunk(cursor,65536)
+  let prefix=if s.len==1 && s[0]==239 then join_bytes(s,input_chunk(cursor,1)) else s
+  let data=if prefix.len==2 && prefix[0]==239 && prefix[1]==187 then join_bytes(prefix,input_chunk(cursor,1)) else prefix
+  if data.len>=3 && data[0]==239 && data[1]==187 && data[2]==191 {
+    if data.len==3 { return input_chunk(cursor,65536) }
+    return data[3..data.len]
+  }
+  data
+}
+
+pub fn scan[T](path:Bytes,delim:u8,first_only:Bool,ctx:T,visit:Visitor[T])->Bool = {
+  let cursor=open_input(path)
+  let pending=buffer()
+  let ends=words(0)
+  let mut expected=0
+  let mut n=0
+  let mut first=true
+  let mut at_start=true
+  let mut quoted=false
+  let mut closed=false
+  let mut after_cr=false
+  let mut left=usize_max()
+  while left>0 decreases left {
+    left=left-1
+    scratch {
+      let block=if first then initial(cursor) else input_chunk(cursor,65536)
+      first=false
+      if input_error(cursor)!=0 { return problem(path,0,error_text(input_error(cursor))) }
+      if block.len==0 {
+        if quoted { return problem(path,n+1,"unterminated quoted field") }
+        if buf_size(pending)==0 { return true }
+        return deliver(path,n+1,expected,buf_take_bytes(pending),ends,ctx,visit)
+      }
+      let mut start=if after_cr && block[0]==10 then 1 else 0
+      after_cr=false
+      let mut i=start
+      while i<block.len decreases block.len-i {
+        if quoted {
+          let stop=find_byte(block,i,34)
+          if stop==block.len { break }
+          i=stop+1
+          quoted=false
+          closed=true
+          continue
+        }
+        let c=block[i]
+        if c==34 then {
+          // A quote right after a closing quote escapes it, even when
+          // the two bytes arrived in different blocks.
+          if !at_start && !closed { return problem(path,n+1,"quote in unquoted field") }
+          quoted=true
+          closed=false
+          at_start=false
+        } else if c==delim then {
+          word_push(ends,buf_size(pending)+(i-start))
+          at_start=true
+          closed=false
+        } else if c==10 || c==13 then {
+          if i!=start || buf_size(pending)>0 {
+            let mut data=block[start..i]
+            if buf_size(pending)>0 {
+              buf_append(pending,data)
+              data=buf_take_bytes(pending)
+            }
+            n=n+1
+            if !deliver(path,n,expected,data,ends,ctx,visit) { return false }
+            if first_only {
+              input_close(cursor)
+              return true
+            }
+            expected=word_len(ends)
+            word_truncate(ends,0)
+          }
+          at_start=true
+          closed=false
+          if c==13 && i+1==block.len { after_cr=true }
+          start=i+1
+        } else {
+          if closed { return problem(path,n+1,"unexpected byte after closing quote") }
+          at_start=false
+        }
+        i=i+1
+      }
+      if start<block.len { buf_append(pending,block[start..block.len]) }
+      if path=="-" { flush_stdout() }
+    }
+  }
+  problem(path,0,"input too large")
+}

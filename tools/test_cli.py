@@ -296,7 +296,7 @@ exit 23
             result = subprocess.run([script, mode, *args], env=self.env, capture_output=True, timeout=5, check=False)
             self.assertEqual(result.returncode, 2)
             self.assertIn(hint, result.stderr)
-        for mode in ("grep", "fd", "du", "jq", "awk", "wasm"):
+        for mode in ("grep", "fd", "du", "jq", "awk", "csv", "wasm"):
             with self.subTest(mode=mode):
                 app = self.write("build/s" + mode, '#!/bin/sh\nprintf "%s\\n" "$@"\n', executable=True)
                 args = ["--help", "two words"]

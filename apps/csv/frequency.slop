@@ -1,0 +1,100 @@
+use apps.csv.records.{Row,cell,scan,encode}
+use apps.csv.columns.{Projection,projection,resolve}
+use apps.csv.options.{Options,path}
+
+// The map owns one copy of each distinct (column, value) pair. Labels,
+// column positions and counts live past the block that produced them.
+type Counts = {p:Projection,skip_empty:Bool,labels:Strings,keys:WordMap,fields:Words,totals:Words}
+
+fn observe(t:Counts,row:Row,n:usize)->Result[Unit,Bytes] !{alloc,state,io} = {
+  let cols=t.p.columns
+  if n==1 {
+    resolve(t.p,row)?
+    for j in 0..word_len(cols) {
+      let i=word_get(cols,j)
+      text_set(t.labels,j,if t.p.header then cell(row,i) else number_text(i+1))
+    }
+    if t.p.header { return Ok() }
+  }
+  for j in 0..word_len(cols) {
+    let value=cell(row,word_get(cols,j))
+    if value.len==0 && t.skip_empty { continue }
+    let key=if word_len(cols)==1 then value else join_bytes(number_text(j),join_bytes(":",value))
+    let slot=map_get(t.keys,key)
+    if slot==0 then {
+      map_put(t.keys,key,map_len(t.keys)+1)
+      word_push(t.fields,j)
+      word_push(t.totals,1)
+    } else word_set(t.totals,slot-1,word_get(t.totals,slot-1)+1)
+  }
+  Ok()
+}
+
+fn before(t:Counts,a b:usize,asc:Bool)->Bool = {
+  let x=word_get(t.fields,a)
+  let y=word_get(t.fields,b)
+  if x!=y { return x<y }
+  let p=word_get(t.totals,a)
+  let q=word_get(t.totals,b)
+  if p==q { return compare_bytes(map_key(t.keys,a),map_key(t.keys,b))==0 }
+  if asc then p<q else p>q
+}
+
+fn sort(t:Counts,ids tmp:Words,lo hi:usize,asc:Bool)->Unit = {
+  if hi-lo<2 { return () }
+  let mid=lo+(hi-lo)/2
+  sort(t,ids,tmp,lo,mid,asc)
+  sort(t,ids,tmp,mid,hi,asc)
+  let mut i=lo
+  let mut j=mid
+  for k in lo..hi {
+    if j==hi || (i<mid && before(t,word_get(ids,i),word_get(ids,j),asc)) then {
+      word_set(tmp,k,word_get(ids,i))
+      i=i+1
+    } else {
+      word_set(tmp,k,word_get(ids,j))
+      j=j+1
+    }
+  }
+  for k in lo..hi { word_set(ids,k,word_get(tmp,k)) }
+}
+
+fn line(b:Buffer,d:u8,name value count:Bytes)->Unit = {
+  buf_clear(b)
+  encode(b,name,d,false)
+  buf_push(b,d)
+  encode(b,value,d,false)
+  buf_push(b,d)
+  encode(b,count,d,false)
+  buf_push(b,10)
+  buf_write(b)
+}
+
+pub fn frequency(o:Options)->Bool = {
+  let t=Counts(projection(o.select,o.header),o.skip_empty,strings(),word_map(),words(0),words(0))
+  if !scan(path(o),o.delimiter,false,t,observe) { return false }
+  let n=map_len(t.keys)
+  let ids=words(n)
+  for i in 0..n { word_set(ids,i,i) }
+  sort(t,ids,words(n),0,n,o.ascending)
+  let b=buffer()
+  line(b,o.output,"field","value","count")
+  let mut last=usize_max()
+  let mut seen=0
+  for i in 0..n {
+    let id=word_get(ids,i)
+    let field=word_get(t.fields,id)
+    if field!=last {
+      last=field
+      seen=0
+    }
+    if o.limit!=0 && seen>=o.limit { continue }
+    seen=seen+1
+    scratch {
+      let key=map_key(t.keys,id)
+      let start=if word_len(t.p.columns)==1 then 0 else find_byte(key,0,58)+1
+      line(b,o.output,text_get(t.labels,field),key[start..key.len],number_text(word_get(t.totals,id)))
+    }
+  }
+  true
+}

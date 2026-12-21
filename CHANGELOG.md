@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **[Work with CSV](apps/README.md#csv).** Use `./slop csv` to inspect headers, count records, select columns, tally values or join two files. Quoted fields can span lines and input blocks.
 - **Run tests in Slop.** [`./slop test`](tools/testing.md) runs named examples or your own test suite. Each test gets private input and output, a deadline and an output limit. Interrupted tests retry only when you mark them safe. Pass `--jobs 4` to build and run in parallel while keeping results in suite order. Run trusted code only, because workers have no security sandbox.
 - **Store one collection inside another.** [Vectors](design/card.md#growable-vectors) can own vectors, byte buffers and records with owned fields. Generic records and functions can work with owned values. Try the [transpose example](examples/transpose.slop).
 - **Find callers across imports.** [Focus](tools/focus.md#follow-callers-across-files) can follow direct and indirect callers from a helper in a library back to your program.

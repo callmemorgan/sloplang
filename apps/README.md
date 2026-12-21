@@ -1,6 +1,6 @@
 # Slop command-line tools
 
-Slop ships five command-line tools written as ordinary Slop programs. They cover [selected Blood workflows](../benchmarks/blood/README.md), and every app supports `--help`.
+Each command-line tool is an ordinary Slop program. Run `./slop TOOL --help` for its options. The [Blood benchmarks](../benchmarks/blood/README.md) cover selected workflows for the original five tools.
 
 ## Build and run
 
@@ -24,13 +24,35 @@ printf '%s\n' '{"status":503,"ms":137}' '{"status":200,"ms":200}' '{"status":404
   ./slop awk '{ sum += $1 } END { print NR, sum }'
 ```
 
-You should see `2 190`. The two failed requests took 190 ms in total. Run `make check-apps` to test all five tools on this example, including `fd` to find the log and `du` to measure its directory. This test works without Blood.
+You should see `2 190`. The two failed requests took 190 ms in total. Run `make check-apps` to try this example with `fd` to find the log and `du` to measure its directory. The same command tests the other tools offline.
 
 ### Runtime requirements
 
 A shared C runtime handles memory, byte and regex operations, I/O, file traversal and worker threads. Keep memory-mapped files unchanged while a tool is using them. Tools can read whole files or retain shared allocations, while [scratch scopes](../bootstrap/README.md#storage-and-borrowing) reclaim temporary strings and collections. Streaming limits vary by operation.
 
 By default, `grep` and `fd` search all depths. Both accept `--max-depth` with values from 0 through 65534, and `fd --exact-depth` uses the same range.
+
+## csv
+
+Use [scsv](scsv.slop) to work with CSV files or a stream. Omit the file or use `-` for stdin. The first record supplies column names unless you pass `-n`.
+
+```sh
+printf 'id,city\n1,"Portland, OR"\n2,London\n3,London\n' > build/cities.csv
+./slop csv headers build/cities.csv
+./slop csv count build/cities.csv
+./slop csv select city,id build/cities.csv
+./slop csv frequency -s city -l 1 build/cities.csv
+printf 'id,team\n3,blue\n1,red\n' | ./slop csv join --left id build/cities.csv id -
+```
+
+- `headers -j` prints just the names. `count` prints the number of data records. The example counts three records, even though one city contains a comma.
+- `select` accepts names, one-based numbers and inclusive ranges like `3-1` or `2-`. Use `'!2,4'` to omit columns. Quote a name inside the selector, as in `'"last, first",id'`, to keep a comma or select a numeric name. Select duplicate names by position.
+- `frequency` writes `field,value,count` for every column or the columns chosen by `-s`. Counts start with the most common value. Use `-a` for the least common first, `-l N` to limit each column and `--no-nulls` to skip empty fields. Ties use byte order.
+- `join KEY LEFT KEY RIGHT` indexes the right input and streams the left. Both keys can list several columns. It prints both rows, including both keys, in left input order. Duplicate matches keep their order from the right input. Use `--left` to keep unmatched left rows with empty right fields. An empty key field prevents a match unless you pass `--nulls`. Only one input can be stdin.
+
+The reader accepts LF, CRLF and CR, skips blank lines and removes an initial UTF-8 byte order mark. Write a single empty field as `""`. To change the input or output delimiter, pass `-d` or `-D` with one byte or `'\t'` for a tab. Both default to a comma. CSV output uses LF.
+
+The [reader](csv/records.slop) keeps an unfinished record across reads. If quotes are malformed or field counts differ, scsv prints the record number and exits with status 2. Earlier rows may already be on stdout. Memory use depends on the largest record. Frequency tables also hold distinct values, and joins keep an index of the right input.
 
 ## grep
 

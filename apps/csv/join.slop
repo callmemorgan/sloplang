@@ -1,0 +1,100 @@
+use apps.csv.records.{Row,width,cell,scan,output_row}
+use apps.csv.columns.{Projection,projection,resolve}
+use apps.csv.options.{Options}
+
+// Row zero holds the right header. Duplicate keys form insertion-order
+// chains, so the left stream and all of its matches keep input order.
+type Index = {heads:WordMap,tails:Words,links:Words,rows:Strings,schema:Words}
+type Side = {cols:Projection,index:Index,delim:u8,nulls:Bool,outer:Bool}
+
+fn key_of(s:Side,row:Row)->Bytes = {
+  let b=buffer()
+  for i in 0..word_len(s.cols.columns) {
+    let field=cell(row,word_get(s.cols.columns,i))
+    if field.len==0 && !s.nulls { return "" }
+    // Length prefixes distinguish ("a,b","c") from ("a","b,c").
+    buf_append(b,number_text(field.len))
+    buf_push(b,58)
+    buf_append(b,field)
+  }
+  buf_take_bytes(b)
+}
+
+fn index_row(s:Side,row:Row,n:usize)->Result[Unit,Bytes] !{alloc,state,io} = {
+  let t=s.index
+  let b=buffer()
+  if n==1 {
+    resolve(s.cols,row)?
+    word_set(t.schema,0,width(row))
+    word_set(t.schema,1,word_len(s.cols.columns))
+    if s.cols.header {
+      output_row(b,row,s.delim)
+      text_set(t.rows,0,buf_take_bytes(b))
+      return Ok()
+    }
+  }
+  let key=key_of(s,row)
+  if key.len==0 { return Ok() }
+  let id=word_len(t.links)
+  word_push(t.links,0)
+  word_push(t.tails,0)
+  let head=map_get(t.heads,key)
+  if head==0 then {
+    map_put(t.heads,key,id)
+    word_set(t.tails,id,id)
+  } else {
+    word_set(t.links,word_get(t.tails,head),id)
+    word_set(t.tails,head,id)
+  }
+  output_row(b,row,s.delim)
+  text_set(t.rows,id,buf_take_bytes(b))
+  Ok()
+}
+
+fn matches(s:Side,row:Row,n:usize)->Result[Unit,Bytes] !{alloc,state,io} = {
+  let t=s.index
+  if n==1 {
+    resolve(s.cols,row)?
+    if word_len(s.cols.columns)!=word_get(t.schema,1) { return Err("join keys differ in width") }
+  }
+  let header=n==1 && s.cols.header
+  let mut id=if header then 0 else map_get(t.heads,key_of(s,row))
+  if !header && id==0 && !s.outer { return Ok() }
+  let b=buffer()
+  output_row(b,row,s.delim)
+  if header then {
+    buf_push(b,s.delim)
+    text_append(b,t.rows,0)
+    buf_push(b,10)
+    buf_write(b)
+  } else if id==0 then {
+    for i in 0..word_get(t.schema,0) { buf_push(b,s.delim) }
+    buf_push(b,10)
+    buf_write(b)
+  } else {
+    buf_push(b,s.delim)
+    let prefix=buf_size(b)
+    let mut remaining=word_len(t.links)
+    while id!=0 decreases remaining {
+      remaining=remaining-1
+      text_append(b,t.rows,id)
+      buf_push(b,10)
+      buf_write(b)
+      buf_truncate(b,prefix)
+      id=word_get(t.links,id)
+    }
+  }
+  Ok()
+}
+
+pub fn join(o:Options)->Bool = {
+  let t=Index(word_map(),words(1),words(1),strings(),words(2))
+  let right=Side(projection(arg(word_get(o.paths,2)),o.header),t,o.output,o.nulls,false)
+  if !scan(arg(word_get(o.paths,3)),o.delimiter,false,right,index_row) { return false }
+  if word_get(t.schema,0)==0 {
+    err_line("scsv: right join input has no columns")
+    return false
+  }
+  let left=Side(projection(arg(word_get(o.paths,0)),o.header),t,o.output,o.nulls,o.left)
+  scan(arg(word_get(o.paths,1)),o.delimiter,false,left,matches)
+}

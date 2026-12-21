@@ -1,0 +1,108 @@
+use apps.common.decimal.{number}
+use apps.csv.records.{Row,width,cell}
+
+// Resolve a selector once and retain column numbers across input blocks.
+pub type Projection = {spec:Bytes,header:Bool,columns:Words}
+
+pub fn projection(spec:Bytes,header:Bool)->Projection = Projection(spec,header,words(0))
+
+fn position(token:Bytes,n:usize)->Result[usize,Bytes] = {
+  let index=number(token)?
+  if index==0 || index>n { return Err(join_bytes("column out of range: ",token)) }
+  Ok(index-1)
+}
+
+fn column(names:WordMap,token:Bytes,literal:Bool,n:usize,dst:Words)->Result[Unit,Bytes] = {
+  if !literal && token.len>0 && skip_range(token,0,48,57)==token.len {
+    let i=position(token,n)?
+    word_push(dst,i)
+    return Ok()
+  }
+  if map_has(names,token) {
+    let i=map_get(names,token)
+    if i==0 { return Err(join_bytes("ambiguous column: ",token)) }
+    word_push(dst,i-1)
+    return Ok()
+  }
+  let dash=find_byte(token,0,45)
+  if !literal && dash<token.len && token.len>1 &&
+     skip_range(token,0,48,57)==dash && skip_range(token,dash+1,48,57)==token.len {
+    let mut a=0
+    let mut b=n-1
+    if dash>0 { a=position(token[0..dash],n)? }
+    if dash+1<token.len { b=position(token[dash+1..token.len],n)? }
+    if a<=b then {
+      for i in a..b+1 { word_push(dst,i) }
+    } else {
+      for k in 0..a-b+1 { word_push(dst,a-k) }
+    }
+    return Ok()
+  }
+  Err(join_bytes("unknown column: ",token))
+}
+
+// Quoted selectors name headers exactly, including digits, commas, empty
+// names and doubled quotes. Unquoted numbers are one-based positions.
+fn choose(s:Bytes,n:usize,names:WordMap,dst:Words)->Result[Unit,Bytes] = {
+  let mut i=0
+  while i<s.len decreases s.len-i {
+    if s[i]==34 then {
+      let label=buffer()
+      let mut closed=false
+      i=i+1
+      while i<s.len decreases s.len-i {
+        let end=find_byte(s,i,34)
+        if end==s.len { return Err("unterminated column name") }
+        buf_append(label,s[i..end])
+        i=end+1
+        if i==s.len || s[i]!=34 {
+          closed=true
+          break
+        }
+        buf_push(label,34)
+        i=i+1
+      }
+      if !closed { return Err("unterminated column name") }
+      if i<s.len && s[i]!=44 { return Err("unexpected byte after column name") }
+      column(names,buf_take_bytes(label),true,n,dst)?
+    } else {
+      let end=find_byte(s,i,44)
+      if end==i { return Err("empty column selector") }
+      column(names,s[i..end],false,n,dst)?
+      i=end
+    }
+    if i<s.len {
+      i=i+1
+      if i==s.len { return Err("empty column selector") }
+    }
+  }
+  Ok()
+}
+
+pub fn resolve(p:Projection,row:Row)->Result[Unit,Bytes] = {
+  let n=width(row)
+  let s=p.spec
+  if s.len==0 {
+    for i in 0..n { word_push(p.columns,i) }
+    return Ok()
+  }
+  let names=word_map()
+  if p.header {
+    for i in 0..n {
+      let name=cell(row,i)
+      map_put(names,name,if map_has(names,name) then 0 else i+1)
+    }
+  }
+  if s[0]==33 then {
+    if s.len==1 { return Err("expected columns after !") }
+    let omitted=words(0)
+    choose(s[1..s.len],n,names,omitted)?
+    let skip=words(n)
+    for j in 0..word_len(omitted) { word_set(skip,word_get(omitted,j),1) }
+    for i in 0..n {
+      if word_get(skip,i)==0 { word_push(p.columns,i) }
+    }
+    if word_len(p.columns)==0 { return Err("selection removes every column") }
+  } else choose(s,n,names,p.columns)?
+  Ok()
+}

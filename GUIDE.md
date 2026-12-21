@@ -435,5 +435,5 @@ Next, try [checking both sides of a call](tools/focus.md#check-a-payment) or [pi
 
 - [Build Slop from its own source](bootstrap/README.md#self-hosting) or [verify the C snapshot](bootstrap/snapshot/README.md). The [source count](bootstrap/README.md#measuring-the-compiler-core) separates Slop, compiler-specific C and shared runtime code.
 - [Inspect the tokenizer and parser](bootstrap/README.md#inspect-individual-passes) or [see how the checker handles a change](design/building-slop.md).
-- [Build and test the five command-line tools](apps/README.md). [Saved measurements](benchmarks/blood/README.md) compare selected workflows with Blood.
+- [Build and test the command-line tools](apps/README.md). [Saved measurements](benchmarks/blood/README.md) compare selected workflows with Blood.
 - Read the [roadmap](design/roadmap.md) and [language design](design/language.md) for proposals, including [pipelines and lambdas](examples/pipeline.slop).

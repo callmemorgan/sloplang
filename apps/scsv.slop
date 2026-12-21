@@ -1,0 +1,89 @@
+// A streaming CSV reader shared by projection, aggregation and joins.
+use apps.csv.options.{Action,Options,parse,path}
+use apps.csv.records.{Row,scan,cell,width,encode}
+use apps.csv.columns.{Projection,projection,resolve}
+use apps.csv.frequency.{frequency}
+use apps.csv.join.{join}
+
+fn help()->Unit = {
+  print_line("usage: scsv COMMAND [OPTIONS] [FILE]")
+  print_line("  headers [-j]                     list column names (-j hides numbers)")
+  print_line("  count                            count data records")
+  print_line("  select COLUMNS                   select and reorder columns")
+  print_line("  frequency [-s COLUMNS] [-l N]    count each value per column")
+  print_line("  join [--left] KEY LEFT KEY RIGHT join matching rows, indexing RIGHT")
+  print_line("Use header names or one-based positions, e.g. name,3-5 or !2.")
+  print_line("Read stdin with - or omit FILE. Only one join input may be stdin.")
+  print_line("  -n, --no-headers          first row is data (except headers)")
+  print_line("  -d, --delimiter CHAR      input delimiter (default comma, \\t for tab)")
+  print_line("  -D, --output-delimiter C  output delimiter (default comma)")
+  print_line("  -s, --select COLUMNS      frequency columns (default all)")
+  print_line("  -l, --limit N             frequencies per column (default 0 for all)")
+  print_line("  -a, --asc                 smallest frequencies first")
+  print_line("      --no-nulls            skip empty values in frequency tables")
+  print_line("      --nulls               match empty join keys")
+}
+
+type Report = {action:Action,p:Projection,delimiter:u8,names:Bool,records:Words}
+
+fn visit(r:Report,row:Row,n:usize)->Result[Unit,Bytes] !{alloc,state,io} = {
+  if r.action==Count {
+    word_set(r.records,0,if r.p.header then n-1 else n)
+    return Ok()
+  }
+  if r.action==Headers {
+    let digits=number_text(width(row)).len
+    for i in 0..width(row) {
+      if !r.names {
+        let num=number_text(i+1)
+        print_bytes(num)
+        for j in num.len..digits+3 { write_byte(32) }
+      }
+      print_line(cell(row,i))
+    }
+    return Ok()
+  }
+  if n==1 { resolve(r.p,row)? }
+  let cols=r.p.columns
+  let b=buffer()
+  for i in 0..word_len(cols) {
+    if i!=0 { buf_push(b,r.delimiter) }
+    encode(b,cell(row,word_get(cols,i)),r.delimiter,word_len(cols)==1)
+  }
+  buf_push(b,10)
+  buf_write(b)
+  Ok()
+}
+
+fn run(o:Options)->Bool = {
+  if o.action==Join { return join(o) }
+  if o.action==Frequency { return frequency(o) }
+  let r=Report(o.action,projection(o.select,o.header),o.output,o.names,words(1))
+  if !scan(path(o),o.delimiter,o.action==Headers,r,visit) { return false }
+  if o.action==Count { print_num(word_get(r.records,0)) }
+  true
+}
+
+fn main()->usize = {
+  if argc()==0 {
+    err_line("usage: scsv {headers|count|select|frequency|join} [OPTIONS] [FILE]")
+    return 2
+  }
+  if arg(0)=="--help" || arg(0)=="-h" ||
+     (argc()==2 && (arg(1)=="--help" || arg(1)=="-h")) {
+    help()
+    return 0
+  }
+  if arg(0)=="-V" || arg(0)=="--version" {
+    print_line("scsv (Slop)")
+    return 0
+  }
+  match parse() {
+    Ok(o) => if run(o) then 0 else 2,
+    Err(reason) => {
+      err_bytes("scsv: ")
+      err_line(reason)
+      2
+    }
+  }
+}
