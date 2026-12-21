@@ -5,7 +5,7 @@ type RangeChange = {start:Bytes,end:Bytes,text:Bytes}
 type FocusEdit = NoEdit | NewBody(Bytes) | LiteralEdit(TextPair) | PatchInput | ByteEdit(RangeChange)
 type CaseOptions = {variant:Bytes,binding:Bytes,arm:Bytes,overrides:usize,call:Bytes}
 type FocusOptions = {name:Bytes,project:Bytes,callers:Bool,group:Bool,compact:Bool,checked:Bool,matches:Bool,across:Bool,transitive:Bool,
- point:Bytes,edit:FocusEdit,against:Bytes,emit:Bool,add_import:Bytes,preview:Bool,proof:Bool,cases:CaseOptions}
+ point:Bytes,edit:FocusEdit,against:Bytes,emit:Bool,add_import:Bytes,preview:Bool,proof:Bool,proof_unit:Bool,cases:CaseOptions}
 type FocusIndex = {functions:WordMap,types:WordMap,imports:WordMap,cases:WordMap,
  tokens:WordMap,fields:WordMap,ambiguous:Bool}
 type FocusUses = {calls:WordMap,types:WordMap,members:WordMap,fields:WordMap,flags:WordMap,sites:Words}

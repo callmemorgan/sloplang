@@ -1,0 +1,8 @@
+fn add_one(n:u8)->u8 !{}
+  requires n < 255
+  ensures out == n+1
+= n+1
+
+fn main()->usize !{}
+  ensures out == 0
+= if add_one(41)==42 then 0 else 1

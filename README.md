@@ -23,6 +23,17 @@ fn main()->Unit = print_line("Hello from Slop!")
 
 These docs follow `main`. The [first release](https://github.com/callmemorgan/sloplang/releases/tag/v0.1.0) and `main` both report `slop 0.1.0`. See [what changed since the release](CHANGELOG.md#unreleased-on-main) or [read the tagged guide](https://github.com/callmemorgan/sloplang/blob/v0.1.0/GUIDE.md).
 
+## Prove and run the same file
+
+With [Python and Z3 installed](GUIDE.md#verify-a-program-before-you-run-it), try a program whose caller has to prove that adding one cannot overflow a byte.
+
+```sh
+./slop check --verify examples/contracts/increment.slop
+./slop run --verify examples/contracts/increment.slop
+```
+
+Change the call to `add_one(255)` and the proof fails before the C compiler runs. The [proof covers the Slop source](design/verification.md#verified-builds) within a restricted part of the language. The native backend and runtime are still trusted.
+
 ## Try Focus
 
 How many times does `ana` appear in `banana`? The [overlap example](examples/overlap.slop) finds both starting positions. Ask Focus for the counting function and its caller, then try changing what happens on each hit.

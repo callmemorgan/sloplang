@@ -19,6 +19,7 @@ fn usage()->Unit = {
   err_bytes("             [--against REVISION] [--emit-c]\n")
   err_bytes("             [--import 'module.{name}'] [--preview] (file edits)\n")
   err_bytes("             [--proof-input --json [--against REVISION]] (verifier input, needs --file)\n")
+  err_bytes("             [--proof-unit --json] (build input for main, needs --file)\n")
  }
  err_bytes("       native --file and --compiler builds accept --cache-dir DIR [--cache-stats]\n")
  err_bytes("       ordinary programs accept --target native|wasm32-wasi\n")
@@ -68,6 +69,7 @@ fn read_options()->Settings = {
  let mut added=""
  let mut preview=false
  let mut proof=false
+ let mut proof_unit=false
  let mut i=0
  while i<argc() decreases argc()-i {
   let opt=arg(i)
@@ -111,6 +113,10 @@ fn read_options()->Settings = {
   else if !emit && opt=="--emit-c" then { emit=true }
   else if !preview && opt=="--preview" then { preview=true }
   else if !proof && opt=="--proof-input" then { proof=true }
+  else if !proof && opt=="--proof-unit" then {
+   proof=true
+   proof_unit=true
+  }
   else if added=="" && opt=="--import" then {
    added=join_bytes("use ",join_bytes(option_value(i),"\n"))
    i=i+1
@@ -188,9 +194,10 @@ fn read_options()->Settings = {
  if added!="" || (preview && variant=="") || proof {
   if name=="" || file=="" || core_file || target!="" || overlay || callers || group || matches || point!="" { usage() }
   if preview && (edit==NoEdit || emit) { usage() }
-  // This is a one-way export for the optional verifier. Never compile or
-  // run a program based on a solver answer passed back through the CLI.
+  // Both formats are inputs to the solver. Neither accepts a proof
+  // verdict from the command line or writes an executable.
   if proof && (!json || emit || checked || compact) { usage() }
+  if proof_unit && (name!="main" || edit!=NoEdit || added!="" || against!="") { usage() }
  }
  if (across || transitive) && ((file=="" && project=="") || core_file || mode=="--core" || !(callers || group)) { usage() }
  let tree=mode=="--tree"
@@ -205,7 +212,7 @@ fn read_options()->Settings = {
  if directory!="" && (session || index || name!="" || target=="wasm32-wasi" || (!compiler && file=="")) { usage() }
  let cases=CaseOptions(variant,binding,arm,overrides,call)
  let query=FocusOptions(name,project,callers,group,compact,checked,matches,across || transitive,transitive,
-  point,edit,against,emit,added,preview,proof,cases)
+  point,edit,against,emit,added,preview,proof,proof_unit,cases)
  Settings(compiler,mode=="--core" || core_file,target=="wasm32-wasi",index || checked || preview || proof || added!="",spans,symbols,tree,json || session,session,overlay,
   file,root_dir,std_root,file!="",root_dir!="",directory,stats,query)
 }

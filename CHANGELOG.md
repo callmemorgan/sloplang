@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **V1. [Prove and compile the same program](GUIDE.md#verify-a-program-before-you-run-it).** Add `--verify` to `check`, `build` or `run` to check the contracts and safety of every loaded function in the supported subset. A failed proof leaves the previous executable intact.
 - **M33. [Validate UTF-8 in chunks](GUIDE.md#validate-utf-8-in-chunks).** `std.utf8` counts bytes and scalars and keeps the original offset of a malformed sequence. Flat records of numbers and booleans can now cross a `scratch` boundary. `make prove-text` also checks the streaming rules.
 - **M32. [Validate UTF-8 once](GUIDE.md#validate-utf-8-once).** `std.text` provides an opaque `Text` view, byte and scalar counts and checked slices. `make prove-text` checks the UTF-8 reader and slice boundaries.
 - **M31. [Inspect files and links](GUIDE.md#inspect-a-file-or-link-on-linux).** On Linux, `std.inspect` reads a regular file in chunks or within a byte limit, or returns a link's raw target. It rejects symlinks in parent directories. Regular file reads use procfs.

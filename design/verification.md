@@ -1,6 +1,16 @@
 # Proofs and model edits
 
-[Focus](../tools/focus.md#prove-an-edit) can check contracts across functions and modules in a limited subset of Slop. The [original scalar lab](lab.md) checks one function per file. [Separate proof jobs](../GUIDE.md#verification-experiments) cover specific compiler operations. Ordinary builds still reject source contracts.
+[Focus](../tools/focus.md#prove-an-edit) can check contracts across functions and modules in a limited subset of Slop. The [original scalar lab](lab.md) checks one function per file. [Separate proof jobs](../GUIDE.md#verification-experiments) cover specific compiler operations.
+
+## Verified builds
+
+The [verified build](../GUIDE.md#verify-a-program-before-you-run-it) checks one executable program. The compiler resolves imports, specializes generic functions, checks types and loans, and computes effects once for the candidate. It exports both the proof input and candidate C from that tree. The backend emits only runtime fields and function bodies. A record's `where` clause and function contracts stay in the tree for the verifier.
+
+The [build driver](../lab/verified.py) checks **every** function in the loaded modules, including unused helpers. All declared contracts must hold. A public function or `main` that returns a value or has a writable parameter needs a postcondition that rules out at least one possible output. The process has no verified caller, so `main` cannot declare preconditions. A private helper or a `Unit` function with no writable argument can prove safety alone. The report lists every function checked that way. A proof can establish exactly what a weak contract promises and still miss the behavior the author intended.
+
+`check --verify` stops before invoking the C compiler. For `build --verify` and `run --verify`, the driver releases the candidate to the C compiler only after the proof succeeds. An unresolved obligation, stale input, missing solver or unsupported feature stops the build. The driver rechecks the revision after proof and again after linking. It checks the candidate's digest, enforces the proved word size at C compilation and records the executable digest before installation. The [build tests](../lab/test_verified.py) include a changed dependency during compilation and an inconclusive solver result. Run `make check-verified` to try them.
+
+A report labeled `verification: source` refers to the checked Slop program. The digests identify the bytes involved. They give no assurance that the generated C or machine code implements the source correctly. The compiler, verifier, solver, runtime and toolchain are trusted. An explicitly selected [proof cache](#when-a-proof-can-be-reused) must also be trusted. The internal compiler option `--proof-unit` exports input to this process and carries no proof verdict.
 
 ## What Focus proves today
 

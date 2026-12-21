@@ -14,7 +14,7 @@ fn copyable_value(in self:Compiler,t:Type)->Bool = {
    let key=number_text(d)
    if !map_has(seen,key) {
     map_put(seen,key,1)
-    for i in 1..arity(d) {
+    for i in 1..layout_end(d) {
      let item=member_type(d,i)
      if item!=TUnit && !scalar(item) {
       if resource(item) || !value_type(item) then { valid=false }

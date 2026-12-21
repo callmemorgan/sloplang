@@ -399,6 +399,12 @@ def check_union_equality(functions):
                 write(r"}; }\n"))):
         raise ValueError("review union constructor tags")
 
+    # A record invariant is outside its layout. Unions must still visit
+    # every tag, including the last one, even in a proof-enabled build.
+    if functions["layout_end"][-1] != (
+            "branch", node_is(d, "record"), ("call", "record_end", d), ("call", "arity", d)):
+        raise ValueError("review union layout bound")
+
     # Pin the template itself. A same-tag default is valid for nullary
     # variants only. Each nonempty variant must return its own comparison.
     payload = (
@@ -418,7 +424,7 @@ def check_union_equality(functions):
             "block", ("bind", "record", node_is(d, "record")), write("SL_LOCAL bool eq_"),
             write(("call", "type_key", t)), write("("), ("call", "write_type", t), write(" a, "), ("call", "write_type", t),
             write(choice(record, r" b) {\n", r" b) {\nif (a.tag != b.tag) return false;\nswitch (a.tag) {\n")),
-            ("range_loop", "i", one, ("call", "arity", d), ("bind", "field", ("call", "member_type", d, i)),
+            ("range_loop", "i", one, ("call", "layout_end", d), ("bind", "field", ("call", "member_type", d, i)),
              ("branch", ("compare", field, "!=", var("TUnit")), payload)),
             write(choice(record, r";\n}\n", r"default: return true;\n}}\n"))):
         raise ValueError("review structural equality emitter")

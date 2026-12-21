@@ -5,10 +5,10 @@ if [ "$root" = "$0" ]; then root=.; fi
 
 print_help() {
     printf '%s\n' \
-        'usage: slop build [--root DIR] [--std-root DIR] [--json] FILE -o EXECUTABLE' \
+        'usage: slop build [--verify] [--root DIR] [--std-root DIR] [--json] FILE -o EXECUTABLE' \
         '       slop test [--suite FILE] [--root DIR] [--std-root DIR] [--built DIR] [--list] [--timing] [--jobs N] [--timeout MS] [--retry-safe NAME] [--retries N] [NAME ...]' \
-        '       slop check [--root DIR] [--std-root DIR] [--json] FILE' \
-        '       slop run [--root DIR] [--std-root DIR] [--json] FILE [-- PROGRAM-ARGS...]' \
+        '       slop check [--verify] [--root DIR] [--std-root DIR] [--json] FILE' \
+        '       slop run [--verify] [--root DIR] [--std-root DIR] [--json] FILE [-- PROGRAM-ARGS...]' \
         '       slop focus NAME [--file FILE [--root DIR] [--std-root DIR]] [--compact] [--json]' \
         '                       [--callers | --with-callers] [--checked] [--at BYTE]' \
         '                       [--all-files] [--transitive] (caller queries)' \
@@ -32,7 +32,8 @@ print_help() {
         'Use --matches --json for site numbers. --add-case previews a new case across files.' \
         'Use --prove with a contracted file for optional checks with Python and Z3.' \
         'Add --session to try independent JSON line edits against the same revision.' \
-        'Proofs do not emit C. Repeat --import when using its revision with --against.' \
+        'Focus proofs do not emit C. Repeat --import when using its revision with --against.' \
+        'Use --verify on check, build or run to require proof of the exact program being compiled.' \
         'Check validates a program without linking or running it.' \
         "Project imports start in the entry file's directory unless you set --root." \
         'Use --std-root DIR to select a trusted std/ directory for std.* imports.' \
@@ -64,6 +65,7 @@ case ${1-} in
             if [ "$skip" -gt 0 ]; then skip=$((skip - 1)); continue; fi
             case $opt in
                 --body|--arm|--bind|--add-case|--append-main) skip=1 ;;
+                --proof-unit) usage ;;
                 --replace|--arm-at) skip=2 ;;
                 --range) skip=3 ;;
                 --prove)
@@ -118,7 +120,7 @@ if [ -n "$app" ]; then
     exec "$root/build/$app" "$@"
 fi
 
-file='' output='' imports='' stdroot='' json='' cache='' stats=''
+file='' output='' imports='' stdroot='' json='' cache='' stats='' verify=''
 while [ "$#" -gt 0 ]; do
     case $1 in
         -h|--help) print_help; exit 0 ;;
@@ -142,6 +144,7 @@ while [ "$#" -gt 0 ]; do
             fi
             shift ;;
         --json) [ -z "$json" ] || usage; json=--json ;;
+        --verify) [ -z "$verify" ] || usage; verify=yes ;;
         --) [ "$mode" = run ] && [ -n "$file" ] || usage; shift; break ;;
         ''|-*) usage ;;
         *) [ -z "$file" ] || usage; file=$1 ;;
@@ -167,18 +170,41 @@ fi
 
 compiler=${SLOPC:-$root/build/slopc}
 command -v "$compiler" >/dev/null || fail "cannot find $compiler. Run make check or set SLOPC."
+if [ -n "$verify" ]; then
+    python=${PYTHON:-"$root/.venv/bin/python"}
+    if [ -z "${PYTHON:-}" ] && [ ! -x "$python" ]; then python=python3; fi
+    if ! command -v "$python" >/dev/null; then
+        if [ -n "$json" ]; then
+            echo '{"category":"proof","code":"proof_dependencies","message":"verification needs Python and Z3"}' >&2
+            exit 2
+        fi
+        fail 'Verification needs Python and Z3. See GUIDE.md.'
+    fi
+fi
 compile_source() {
+    phase=$1
     set -- --file "$file"
     if [ -n "$imports" ]; then set -- "$@" --root "$imports"; fi
     if [ -n "$stdroot" ]; then set -- "$@" --std-root "$stdroot"; fi
     if [ -n "$json" ]; then set -- "$@" "$json"; fi
     if [ -n "$cache" ]; then set -- "$@" --cache-dir "$cache"; fi
     if [ -n "$stats" ]; then set -- "$@" "$stats"; fi
+    if [ -n "$verify" ]; then
+        if [ "$mode" = check ]; then
+            exec "$python" "$root/lab/verified.py" "$compiler" "$root" check "$@" </dev/null
+        fi
+        if [ -n "$output" ]; then set -- "$@" --output "$output"; fi
+        run_child "$python" "$root/lab/verified.py" "$compiler" "$root" "$phase" --work "$work" "$@" </dev/null
+        return
+    fi
     # A check owns no temporary files and needs no supervising shell.
     if [ "$mode" = check ]; then exec "$compiler" "$@" </dev/null; fi
     run_child "$compiler" "$@" </dev/null
 }
-if [ "$mode" = check ]; then compile_source >/dev/null; exit 0; fi
+if [ "$mode" = check ]; then
+    if [ -n "$verify" ]; then compile_source check; else compile_source check >/dev/null; fi
+    exit 0
+fi
 
 work='' child='' stop=TERM
 cleanup() {
@@ -229,15 +255,25 @@ run_child() {
 case $dir in -*|@*) dir=./$dir ;; esac
 work=$(mktemp -d "$dir/.slop.XXXXXXXX")
 program=$work/program
-compile_source > "$program.c"
+if [ -n "$verify" ]; then
+    compile_source prepare
+    [ -s "$program.c" ] && [ -s "$work/verification.json" ] || fail 'missing verified translation'
+else
+    compile_source prepare > "$program.c"
+fi
 TMPDIR=$work run_child "${CC:-cc}" -std=c11 -O2 -pthread -I "$root/bootstrap" \
     "$program.c" -lm -o "$program" </dev/null
 if [ ! -f "$program" ] || [ ! -s "$program" ] || [ ! -x "$program" ] || [ -L "$program" ]; then
     fail 'the C compiler did not produce an executable'
 fi
+if [ -n "$verify" ]; then
+    compile_source confirm > "$work/report"
+    [ -s "$work/report" ] || fail 'missing build report'
+fi
 if [ "$mode" = build ]; then
     check_output
     mv -f "$program" "$output"
+    if [ -n "$verify" ]; then cat "$work/report"; fi
 else
     run_child "$program" "$@"
 fi

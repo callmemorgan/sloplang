@@ -1,0 +1,5 @@
+use validated.{selected}
+
+fn main()->usize !{}
+  ensures out == 0
+= if selected(499) || !selected(500) || !selected(599) || selected(600) then 1 else 0

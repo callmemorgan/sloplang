@@ -196,7 +196,7 @@ The changed program still passes the compiler check. The verifier prints `passed
 
 ## Verify a contract
 
-After [setting up Python](../GUIDE.md#development-setup), try [Focus proofs](../tools/focus.md#prove-an-edit). These examples stay in memory. Ordinary builds reject contracts.
+After [setting up Python](../GUIDE.md#development-setup), try [Focus proofs](../tools/focus.md#prove-an-edit). These edits stay in memory. For a [verified executable](../GUIDE.md#verify-a-program-before-you-run-it), try `./slop run --verify examples/contracts/service.slop`.
 
 ```sh
 ./slop focus example --file examples/contracts/payment.slop --prove

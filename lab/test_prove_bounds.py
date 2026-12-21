@@ -193,6 +193,8 @@ class RangeProof(unittest.TestCase):
             ("emit_sum", "arity(v)==2", "false", "union constructor tags"),
             ("variant_name", "spelling(child(d,i),0)", "spelling(child(d,1),0)", "union payload lookup"),
             ("member_type", "arity(child(d,i))==1", "arity(child(d,i))==2", "union payload lookup"),
+            ("layout_end", "else arity(d)", "else arity(d)-1", "union layout bound"),
+            ("emit_equality", "layout_end(d)", "layout_end(d)-1", "structural equality emitter"),
             ("emit_equality", "a.tag != b.tag", "a.tag == b.tag", "structural equality emitter"),
             ("emit_equality", "default: return true", "default: return false", "structural equality emitter"),
             ("emit_equality", "digits(i,10,1)", "digits(1,10,1)", "structural equality emitter"),

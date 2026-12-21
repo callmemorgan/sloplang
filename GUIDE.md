@@ -490,9 +490,41 @@ The root starts at depth 0, and `enable(mut options,MaxDepth(1))` stops at its i
 
 `SkipHidden` hides dotfiles. `UseIgnore` reads `.ignore` and repository rules. Add `enable_ignore(mut options,SkipVcs)` to keep `.ignore` and skip Git rules. The same module supplies `UseFdIgnore`, `UseRgIgnore`, `InheritIgnore` and `IgnoreDirsOnly`. For older code, change `enable(mut options,UseIgnore)` to `enable_ignore(mut options,UseIgnore)` and import `IgnoreOption` and `enable_ignore` from `std.ignore`.
 
+## Verify a program before you run it
+
+[This program](examples/contracts/increment.slop) adds one to a byte. At 255 the result would overflow, so every caller must establish `n < 255`. The proof checks the body for every permitted input, even though `main` only calls it with 41.
+
+```slop
+fn add_one(n:u8)->u8 !{}
+  requires n < 255
+  ensures out == n+1
+= n+1
+
+fn main()->usize !{}
+  ensures out == 0
+= if add_one(41)==42 then 0 else 1
+```
+
+After `make check`, install the solver once with Python 3.11 or later. You can skip this step if you've already done the [development setup](#development-setup).
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r lab/verification-requirements.txt
+./slop check --verify examples/contracts/increment.slop
+./slop run --verify examples/contracts/increment.slop
+./slop build --verify --json examples/contracts/service.slop -o build/service
+./build/service
+```
+
+The first check proves four obligations. Both programs exit successfully without printing anything. The [service](examples/contracts/service.slop) checks the boundaries of a server error across three files. The JSON report lists the files, functions, solver, native word size and hashes of the generated C and executable. `run` keeps the program's output and exit status.
+
+Try changing `add_one(41)` to `add_one(255)` in a copy. The caller fails the precondition. In a fresh copy, change the body of `add_one` to `n` and the function fails its own postcondition. With `--verify`, neither broken build can overwrite a working executable.
+
+A verified program needs a contract on `main` and public functions if they return a value or write to a parameter. A private helper can skip the postcondition. Its callers can then rely only on the output types. Look for `safety_only` in the report. [See the supported language and trusted components](design/verification.md#verified-builds). Use [Focus](tools/focus.md#prove-an-edit) for a library without a `main` or for trying an edit in memory.
+
 ## Work on one function
 
-After `make check`, ordinary [Focus](tools/focus.md) requests run entirely inside the Slop compiler. It looks at the compiler itself unless you select a program with `--file`. Only the optional [`--prove` check](tools/focus.md#prove-an-edit) needs Python and Z3.
+After `make check`, ordinary [Focus](tools/focus.md) requests run entirely inside the Slop compiler. It looks at the compiler itself unless you select a program with `--file`. The optional [`--prove` check](tools/focus.md#prove-an-edit) needs Python and Z3.
 
 ```sh
 ./slop focus show --file examples/reply.slop --with-callers
@@ -540,6 +572,7 @@ Choose a check by what you changed.
 | --- | --- |
 | `make test` | The compiler, lab, benchmarks and developer tools |
 | `make check-focus` | Focus views against the Python reference, plus edits and errors against clean compiles |
+| `make check-verified` | Verified builds, source revisions and failures that must stop compilation |
 | `make check-proofs` | Focus previews, cached and fresh proofs, counterexamples and 10,000 small integer functions checked against all their permitted inputs |
 | `make check-cache` | Edits in entry files and imported modules, errors and repeat builds against clean compiler processes |
 | `make test-repairs` | [Behavior of edited native compilers](benchmarks/README.md#repair-scoring-and-behavioral-checks). Use trusted inputs only. There is no sandbox. |
@@ -610,7 +643,7 @@ For a signed example, run `./slop focus distance --file examples/contracts/dista
 
 ### The scalar lab
 
-Ordinary builds reject proof contracts. Both [Focus proofs](tools/focus.md#prove-an-edit) and the original [scalar lab](design/lab.md) can check [the midpoint example](examples/mid.slop).
+Both [Focus proofs](tools/focus.md#prove-an-edit) and the original [scalar lab](design/lab.md) can check [the midpoint example](examples/mid.slop).
 
 ```slop
 fn mid(lo hi:u32)->u32

@@ -9,7 +9,22 @@
 | [M22–M28 · Contracts and pattern matching](#contracts-and-pattern-matching) | Prove a generic function at concrete types and find a misclassified payload. |
 | [M29–M33 · Files and text](#files-and-text) | Copy a large file, inspect a link and validate UTF-8 across read boundaries. |
 
-**M34 is the proposed next step.** It would bring [generic function proofs](#m23-check-generic-instances) and [custom variant proofs](#m28-prove-custom-variants) together so a caller can pass a user-defined generic union at two integer widths and see which use fails. The [decision tests](#decision-tests) lay out what to check.
+## Make proof part of the language
+
+A program should say what it promises and carry enough information for the compiler to check those promises. This work takes priority over the proposed M34. The V numbers keep the existing milestone references stable.
+
+| Step | Acceptance test |
+| --- | --- |
+| V1 · [Verified builds](verification.md#verified-builds) · Delivered | Check the same tree that supplies the executable. Reject a bad caller or a changed import and preserve the last good binary. |
+| V2 · Default verification | Require proof unless the developer explicitly opts out. Never fall back on an unsupported program or solver failure. |
+| V3 · Induction and termination | Prove that a loop starts and stays within its invariant and makes progress. Check that recursive calls decrease. |
+| V4 · Data | Check accesses to real input, slices and generic values, including bounds and arithmetic. |
+| V5 · Ownership | Connect the proof of a function to the lifetime and contents of its storage. |
+| V6 · Effects | Give I/O and other external operations explicit assumptions and check what the caller promises under them. |
+| V7 · Concurrency | Check what workers can share and which results a supervisor may accept. |
+| V8 · Executable behavior | Validate that the emitted program preserves the proved properties and identify what still has to be trusted. |
+
+The [generic variant proposal](#decision-tests) can contribute to V4. A caller should be able to use the same user-defined union at two integer widths and see which use fails.
 
 [How we judge progress](#how-we-judge-progress) · [All shipped milestones](#delivered-work) · [Language card](card.md#native-compiler) · [Open design questions](feature-map.md)
 

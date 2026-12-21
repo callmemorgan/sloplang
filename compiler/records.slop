@@ -5,6 +5,10 @@ fn record_end(in self:Compiler,d:usize)->usize = {
  if proof_mode() && private_constructor(d) && is_kind(child(d,size-1),KWhere) then size-1 else size
 }
 
+// All other layouts already consist of runtime members only.
+fn layout_end(in self:Compiler,d:usize)->usize =
+ if is_kind(d,KRecord) then record_end(d) else arity(d)
+
 // A record type and its positional constructor share a name. Reuse the
 // ordinary call checker, including argument order and literal constraints.
 fn record_header(mut self:Compiler,d:usize)->Unit = {
@@ -91,7 +95,7 @@ fn field_format(in self:Compiler,id:usize,nested:Bool)->Bytes =
 
 fn emit_record(mut self:Compiler,d:usize)->Unit = {
  write("typedef struct {\n")
- for i in 1..arity(d) {
+ for i in 1..record_end(d) {
   let f=child(d,i)
   write_type(child_type(f,1))
   render(f," f_$0;\n")
@@ -103,14 +107,14 @@ fn emit_record(mut self:Compiler,d:usize)->Unit = {
 
 fn emit_record_constructor(mut self:Compiler,d:usize)->Unit = {
  render(d,"SL_LOCAL ty_$0 sl_$0(")
- for i in 1..arity(d) {
+ for i in 1..record_end(d) {
   let f=child(d,i)
   if i>1 { write(", ") }
   write_type(child_type(f,1))
   render(f," v_$0")
  }
  render(d,") { return (ty_$0){")
- for i in 1..arity(d) {
+ for i in 1..record_end(d) {
   if i>1 { write(", ") }
   render(child(d,i),"v_$0")
  }
@@ -124,7 +128,7 @@ fn dependency_of(in self:Compiler,d i:usize)->usize =
 
 fn blocked_by(in self:Compiler,d:usize)->usize = {
  let mut blocked=0
- for i in 1..arity(d) {
+ for i in 1..layout_end(d) {
   let mut dependency=dependency_of(d,i)
   // Owners form a finite drop graph, even through a vector descriptor.
   if !compiler_mode() {
@@ -147,7 +151,7 @@ fn measure_layout(mut self:Compiler,d:usize)->Unit = {
  let mut words=0
  let mut shared=true
  let mut handles=false
- for i in 1..arity(d) {
+ for i in 1..layout_end(d) {
   let dep=dependency_of(d,i)
   let t=member_type(d,i)
   if state && dep!=0 {

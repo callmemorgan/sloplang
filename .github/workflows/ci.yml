@@ -16,6 +16,9 @@ on:
       - 'std/**/*.slop'
       - 'apps/**/*.slop'
       - 'examples/*.slop'
+      - 'examples/contracts/*.slop'
+      - 'lab/*.py'
+      - lab/verification-requirements.txt
       - examples/tests.tsv
       - 'examples/*.txt'
       - tools/test.slop
@@ -41,3 +44,8 @@ jobs:
         run: |
           make -s check check-apps CFLAGS=-O0 APPFLAGS=-O0
           ./slop focus NodeKind --matches
+      - name: Check verified builds, including rejected programs
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r lab/verification-requirements.txt
+          make -s check-verified

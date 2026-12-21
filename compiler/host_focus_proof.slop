@@ -1,5 +1,6 @@
 // Proof requests share the native parser, import bindings, edit isolation,
-// type checker, loans and effect analysis. No path from this mode emits C.
+// type checker, loans and effect analysis. A build also carries a private
+// C candidate for the solver driver, derived from this same checked tree.
 // The logical clauses stay in their original child slots. Only the last
 // child is executable, just as in an ordinary function without a contract.
 fn proof_mode(in self:Compiler)->Bool = self.config.query.proof
@@ -205,7 +206,14 @@ fn focus_proof(mut self:Compiler,subject:NodeId,revision entry:Bytes)->Unit = {
  let span=focus_body(subject)
  driver_number(dst,",\"body\":[",if self.editing then self.change.start.raw else span.start.raw)
  driver_number(dst,",",if self.editing then self.replacement_end.raw else span.end.raw)
- buf_append(dst,"]}\n")
+ buf_append(dst,"]")
+ if self.config.query.proof_unit {
+  // Contracts remain in place. The backend emits the final function
+  // child and only the fields before a record's invariant.
+  emit_program()
+  json_detail(dst,"candidate_c",buf_bytes(self.output))
+ }
+ buf_append(dst,"}\n")
  focus_current(entry)
  buf_write(dst)
 }

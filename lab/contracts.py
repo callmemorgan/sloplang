@@ -282,9 +282,26 @@ class Program:
                               "goal": self.source(record, rule)})
         return rules
 
-    def verify(self, cache=None):
+    def verify(self, cache=None, *, executable=False):
+        if executable:
+            if self.data["target"] != "main" or self.targets[0].result not in ("Unit", "usize"):
+                raise ValueError("expected an executable entry point")
+            entry = self.targets[0]
+            if entry.pre:
+                self.reject(entry, entry.pre[0], "entry_precondition",
+                            "main must handle every input. Check the condition in its body instead")
+            # Public results and writable outputs are the observable contract
+            # of a module. Private helpers are always checked for safety too.
+            required = {f.symbol for f in self.functions.values()
+                        if (f.public or f.symbol == "main") and
+                        (f.result != "Unit" or any(mode == "exclusive" for _, _, mode in f.params))}
+            for name in sorted(required):
+                f = self.functions[name]
+                if not f.post:
+                    self.reject(f, f.node.args[0], "missing_contract",
+                                "an entry or public function with outputs needs an ensures clause")
         for target in self.targets:
-            if not target.post:
+            if not executable and not target.post:
                 self.reject(target, target.node.args[0], "missing_contract",
                             "the selected function needs an ensures clause")
         invariants = self.check_invariants()
@@ -307,7 +324,11 @@ class Program:
             # passed first. A changed body cannot certify itself via a caller.
             fn = self.functions[name]
             prior = cache.lookup(self, fn, graph[name]) if cache is not None else None
-            reports.append(prior if prior is not None else Check(self, fn).verify())
+            report = prior if prior is not None else Check(self, fn).verify()
+            if executable and name in required and report["guarantee"] != "contract":
+                self.reject(fn, fn.post[0], "vacuous_postcondition",
+                            "this contract permits every well-typed output", goal=self.source(fn, fn.post[0]))
+            reports.append(report)
         return {
             "proved": self.data["name"], "effects": self.effects,
             **({"instances": [f.name for f in self.targets]} if self.targets[0].template else {}),

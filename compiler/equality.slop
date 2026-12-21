@@ -12,7 +12,7 @@ fn require_equality(mut self:Compiler,t:Type,site:usize)->Unit = {
    let n=pending
    pending=number_of(n)-1
    annotate(n,if is_kind(n,KTypeApply) then type_at(n) else child_type(n,0))
-   for i in 1..arity(n) {
+   for i in 1..layout_end(n) {
     let field=member_type(n,i)
     if field!=TUnit && !scalar(field) {
      let dep=type_id(field)
@@ -36,7 +36,7 @@ fn emit_equality(mut self:Compiler,d:usize,t:Type)->Unit = {
  write(" a, ")
  write_type(t)
  write(if record then " b) {\n" else " b) {\nif (a.tag != b.tag) return false;\nswitch (a.tag) {\n")
- for i in 1..arity(d) {
+ for i in 1..layout_end(d) {
   let field=member_type(d,i)
   if field!=TUnit {
    if record then write(if i==1 then "return " else " && ")
