@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **M32. [Validate UTF-8 once](GUIDE.md#validate-utf-8-once).** `std.text` provides an opaque `Text` view, byte and scalar counts and checked slices. `make prove-text` checks the UTF-8 reader and slice boundaries.
 - **M31. [Inspect files and links](GUIDE.md#inspect-a-file-or-link-on-linux).** On Linux, `std.inspect` reads a regular file in chunks or within a byte limit, or returns a link's raw target. It rejects symlinks in parent directories. Regular file reads use procfs.
 - **M30. [Check publication and cleanup](design/verification.md#publishing-a-new-file).** `make prove-copy` checks the generated copy loop and a model of the Linux output helpers after a successful open. It covers short writes, lost rename replies and repeated calls through an alias.
 - **M29. [Copy a file in bounded memory](GUIDE.md#copy-a-binary-file-on-linux).** On Linux, `std.fs.copy_new` copies a file or stdin to a fresh destination. Use `create_new`, `write_chunk`, `finish_new` and `cancel_new` for custom output. `FileSink` is now a reserved native type name.

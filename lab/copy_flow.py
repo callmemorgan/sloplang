@@ -6,9 +6,8 @@ Each capture is consumed by the model. Any other change requires review.
 
 from hashlib import sha256
 from pathlib import Path
-import re
 
-from lab.emitted import extract as extract_c
+from lab.emitted import Captures, extract as extract_c
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,32 +37,11 @@ def digest(s):
     return sha256(s.encode("ascii")).hexdigest()
 
 
-class Reader:
-    def __init__(self, code):
-        self.code = code
-        self.facts = {}
-
-    def capture(self, key, before, pattern, after):
-        expression = re.escape(before) + "(" + pattern + ")" + re.escape(after)
-        matches = list(re.finditer(expression, self.code))
-        if len(matches) != 1:
-            raise ValueError(f"review copy operation {key}")
-        match, = matches
-        self.facts[key] = match.group(1)
-        self.code = self.code[:match.start(1)] + f"<{key}>" + self.code[match.end(1):]
-
-    def check(self, name, expected):
-        actual = digest(self.code)
-        if actual != expected:
-            raise ValueError(f"review changed {name} and copy model ({actual})")
-        return self.facts
-
-
 def emitted_facts(bodies):
     def body(name):
         return bodies[name].decode("ascii")
 
-    r = Reader("\0".join(body(name) for name in ("copy_new", "creation_error", "finish_new", "cancel_new")))
+    r = Captures("\0".join(body(name) for name in ("copy_new", "creation_error", "finish_new", "cancel_new")))
     r.capture("initial", "bool v_complete = ", "true|false", ";")
     r.capture("test", "for (; v_i ", "<|<=", " stop; ++v_i)")
     r.capture("block", "sl_input_chunk(v_input, ((size_t)", "0|[1-9][0-9]{0,4}", "));")
@@ -90,7 +68,7 @@ def emitted_facts(bodies):
 
 
 def runtime_facts(code):
-    r = Reader(code)
+    r = Captures(code)
     r.capture("noreplace", "dir, tmp, dir, leaf, ", "[01]", "u);")
     r.capture("conflict", "sink->finished && sink->commit ", "==|!=", " commit)")
     r.capture("once", "if (", "!?", "sink->finished) {\n        sink->finished = true;")

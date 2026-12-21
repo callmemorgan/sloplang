@@ -1,0 +1,39 @@
+// Only this module constructs Text. Its bytes must stay immutable for
+// the lifetime of the view, just like any other Bytes value.
+pub type Text = opaque {data:Bytes}
+pub type InvalidUtf8 = {offset:usize}
+pub type TextRangeError = ReversedRange | PastEnd(usize) | SplitCodePoint(usize)
+
+pub fn from_utf8(data:Bytes)->Result[Text,InvalidUtf8] !{} = {
+  let at=utf8_error(data)
+  if at==data.len then Ok(Text(data)) else Err(InvalidUtf8(at))
+}
+
+pub fn text_bytes(value:Text)->Bytes !{} = value.data
+pub fn byte_len(value:Text)->usize !{} = value.data.len
+
+// In a valid stream, only continuation bytes can be inside a scalar.
+fn starts_scalar(byte:u8)->Bool !{} = byte<128 || byte>=192
+
+pub fn is_boundary(value:Text,i:usize)->Bool !{} = {
+  let data=value.data
+  i==data.len || (i<data.len && starts_scalar(data[i]))
+}
+
+pub fn text_slice(value:Text,lo hi:usize)->Result[Text,TextRangeError] !{} = {
+  if lo>hi { return Err(ReversedRange) }
+  if hi>value.data.len { return Err(PastEnd(hi)) }
+  if !is_boundary(value,lo) { return Err(SplitCodePoint(lo)) }
+  if !is_boundary(value,hi) { return Err(SplitCodePoint(hi)) }
+  let data=value.data
+  Ok(Text(data[lo..hi]))
+}
+
+pub fn scalar_count(value:Text)->usize !{} = {
+  let data=value.data
+  let mut total=0
+  for i in 0..data.len {
+    if starts_scalar(data[i]) { total=total+1 }
+  }
+  total
+}

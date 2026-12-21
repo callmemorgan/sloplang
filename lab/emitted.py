@@ -9,6 +9,29 @@ import subprocess
 from bootstrap.sources import compiler_path
 
 
+class Captures:
+    """Extract selected choices once and pin the surrounding translation."""
+
+    def __init__(self, code):
+        self.code = code
+        self.facts = {}
+
+    def capture(self, key, before, pattern, after):
+        expression = re.escape(before) + "(" + pattern + ")" + re.escape(after)
+        matches = list(re.finditer(expression, self.code))
+        if len(matches) != 1:
+            raise ValueError(f"review operation {key}")
+        match, = matches
+        self.facts[key] = match.group(1)
+        self.code = self.code[:match.start(1)] + f"<{key}>" + self.code[match.end(1):]
+
+    def check(self, name, expected):
+        actual = sha256(self.code.encode("ascii")).hexdigest()
+        if actual != expected:
+            raise ValueError(f"review changed {name} and its model ({actual})")
+        return self.facts
+
+
 class Lines:
     def __init__(self, name, body):
         self.name = name

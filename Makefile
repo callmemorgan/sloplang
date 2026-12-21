@@ -16,7 +16,7 @@ NATIVE = $(CC) -std=c11 $(1) $(CPPFLAGS) $(CFLAGS) -Ibootstrap -pthread $(LDFLAG
 
 .PHONY: all bootstrap selfhost check check-focus check-cache check-proofs check-map test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline outline prove-scan prove-decimal prove-tokenizer
 .PHONY: apps check-apps blood-fetch blood-check blood-extra blood-benchmark blood-series blood-series-full blood-memory blood-options blood-validation blood-summary blood-confirmation
-.PHONY: prove-bounds prove-successor prove-range prove-vector prove-integers prove-format prove-report prove-stream prove-copy prove-history prove-workers $(addprefix build/,$(APPS))
+.PHONY: prove-bounds prove-successor prove-range prove-vector prove-integers prove-format prove-report prove-stream prove-copy prove-text prove-history prove-workers $(addprefix build/,$(APPS))
 .NOTPARALLEL:
 .DELETE_ON_ERROR:
 
@@ -168,7 +168,7 @@ selfhost: build/compiler.slop
 ready: | build
 	@if [ "$(SLOPC)" = build/slopc ] && [ ! -x build/slopc ]; then $(MAKE) --no-print-directory bootstrap >&2; fi
 
-EXAMPLES := hello factorial overlap reply wc first_line read_sizes unhex log_offsets generics line_offsets deltas inventory accumulate status report history workers worker_filter threshold sum_even stream pipeline row_error adjust copy_file inspect_file
+EXAMPLES := hello factorial overlap reply wc first_line read_sizes unhex log_offsets generics line_offsets deltas inventory accumulate status report history workers worker_filter threshold sum_even stream pipeline row_error adjust copy_file inspect_file text
 EXAMPLE_BINS := $(addprefix build/examples/,$(EXAMPLES))
 .PHONY: build/slop-test $(EXAMPLE_BINS)
 
@@ -262,6 +262,9 @@ prove-stream: ready
 
 prove-copy: ready
 	@$(PYTHON) -m lab.prove_copy --compiler "$(SLOPC)"
+
+prove-text: ready
+	@$(PYTHON) -m lab.prove_text --compiler "$(SLOPC)"
 
 prove-history:
 	@$(PYTHON) -m lab.prove_history

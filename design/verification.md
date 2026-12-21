@@ -162,6 +162,18 @@ Z3 checks 12 obligations on the plain fold and 13 on the indexed fold. It repeat
 
 This experiment uses the [integer](../lab/prove_integers.py) and [vector](../lab/prove_vector.py) helper models. It assumes a valid immutable slice, four-byte elements, matching pointer and word widths, correct tag and payload layouts, and stack guards that return normally. It trusts the readers, hand translation, C arithmetic and Z3. It leaves arbitrary callbacks, compilers and machine code unproved. `focus --prove` still excludes loops.
 
+## UTF-8 and text slices
+
+Run `make prove-text` to check the [UTF-8 reader](../bootstrap/runtime.h) and [text operations](../std/text.slop) in the native and WebAssembly translations of [the example](../examples/text.slop). The [model](../lab/prove_text.py) reads selected comparisons and constants from the C code and checks the rest against a reviewed digest.
+
+The reader starts at a scalar boundary. When a word contains only ASCII, the reader advances by eight bytes. Otherwise the reader examines one leading byte and up to three continuation bytes. The independent specification reconstructs the scalar from its payload bits. It requires the shortest encoding, excludes surrogates and limits the value to U+10FFFF. A failed step leaves the offending sequence's start as the error offset.
+
+Eleven checks cover the word mask, continuation reads, accepted prefixes and progress. Another 13 at each word width cover construction, guarded reads, slicing and the scalar count. In a valid sequence, every byte whose high bits are `10` belongs to a scalar that began earlier. A slice can use any two ordered boundaries, including the end of the text.
+
+[Mutation tests](../lab/test_prove_text.py) require counterexamples for 20 changes. [Execution tests](../bootstrap/test_text.py) check every Unicode scalar value and compare all 65,792 one- and two-byte inputs with Python's strict UTF-8 decoder. Running the WebAssembly version requires Zig and Node.
+
+The proof assumes valid immutable storage, the module's construction rules, the reviewed translation of its loops and helpers, C semantics and Z3. It leaves compiler correctness and storage lifetimes open. These operations preserve the original bytes. They leave out normalization and grapheme segmentation.
+
 ## Publishing a new file
 
 A short write succeeds for only part of the data. If a write accepts 3 bytes out of 10, the next request must start at byte 3. `make prove-copy` checks that step and the decision to publish the finished file. It uses the native translation of [the copy example](../examples/copy_file.slop) and the [Linux output helpers](../bootstrap/file_sink.h).

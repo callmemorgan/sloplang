@@ -65,6 +65,7 @@ flowchart LR
     D["M29 · Copy a file in bounded memory"] --> P3["M30 · Check publication and cleanup"]
     D --> I3["M31 · Inspect files and links"]
     I3 --> T3["M32 · Validate UTF-8 once"]
+    T3 --> D3["M33 · Validate a stream of UTF-8"]
 ```
 
 | Milestone | Status | Decision test |
@@ -88,7 +89,8 @@ flowchart LR
 | M29 · Copy a file in bounded memory | [Delivered](#m29-copy-a-file-in-bounded-memory) | Stream binary data to a new file. Protect existing destinations, surface write and close failures and measure memory as the input grows. |
 | M30 · Check publication and cleanup | [Delivered](#m30-check-publication-and-cleanup) | Check the conditions for publishing a staged file. Cover short writes, early exits, failure after publication and repeated calls through an alias. |
 | M31 · Inspect files and links | [Delivered](#m31-inspect-files-and-links) | Read a regular file in chunks without following a final symlink. Return a link target as bytes on request. Distinguish a missing file from an entry of the wrong kind. |
-| M32 · Validate UTF-8 once | Next | Distinguish arbitrary bytes from checked text. Report the first invalid sequence and reject slices that split a code point. |
+| M32 · Validate UTF-8 once | [Delivered](#m32-validate-utf-8-once) | Distinguish arbitrary bytes from checked text. Report the first invalid sequence and reject slices that split a code point. |
+| M33 · Validate a stream of UTF-8 | Next | Split a multibyte sequence anywhere. Keep at most three pending bytes, report the original error offset and catch unfinished input at EOF. |
 
 ## How we judge progress
 
@@ -144,6 +146,11 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M29 | [Copy a file in bounded memory](#m29-copy-a-file-in-bounded-memory) |
 | M30 | [Check publication and cleanup](#m30-check-publication-and-cleanup) |
 | M31 | [Inspect files and links](#m31-inspect-files-and-links) |
+| M32 | [Validate UTF-8 once](#m32-validate-utf-8-once) |
+
+### M32. Validate UTF-8 once
+
+[Convert bytes to text](../GUIDE.md#validate-utf-8-once) and take a slice without copying or revalidating the data. The [checks](verification.md#utf-8-and-text-slices) cover valid encodings, scalar counts and the byte offsets a slice may use. Native and WebAssembly tests cover all 1,112,064 Unicode scalar values.
 
 ### M31. Inspect files and links
 

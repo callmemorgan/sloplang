@@ -171,6 +171,20 @@ fn main()->usize = match read_regular("examples/line.txt",4096) {
 
 The [regular file reader](bootstrap/README.md#inspect-files-and-links) requires Linux procfs. Renaming the path cannot redirect an open cursor. Another process can still change the contents of the file.
 
+### Validate UTF-8 once
+
+`Bytes` can hold arbitrary data. Use [`from_utf8`](std/text.slop) to check those bytes and pass a read-only `Text` view to functions that need valid UTF-8. If a sequence is invalid, `InvalidUtf8.offset` gives the zero-based byte offset where it starts.
+
+```sh
+printf 'Aé🎯' | ./slop run examples/text.slop
+printf 'Aé🎯' | ./slop run examples/text.slop -- 1 3
+printf 'Aé🎯' | ./slop run examples/text.slop -- 1 2
+```
+
+The first command reports 7 bytes and 3 Unicode scalar values. The second prints `é`, which occupies bytes 1 and 2. The last command exits with status 1 and reports `split code point at byte 2`.
+
+[The example](examples/text.slop) checks the input once. `text_slice(value,lo,hi)` checks that both byte offsets fall on code point boundaries and returns a view of `[lo,hi)` without copying or validating the bytes again. Keep the underlying bytes immutable, especially when using mapped files. See [text operations](design/card.md#validated-utf-8) and [the verification checks](design/verification.md#utf-8-and-text-slices).
+
 ### Copy a binary file on Linux
 
 Choose a fresh destination in a trusted local directory. This example also works with binary data on stdin.
@@ -538,6 +552,8 @@ Use `make prove-workers` to check the [worker protocol model](design/verificatio
 Run `./slop run examples/history.slop` to compare an original report with two later versions. See the [history API](design/card.md#immutable-versions), [memory measurements](benchmarks/history/README.md) and [arithmetic checks](design/verification.md#history-search-and-reference-counts) from `make prove-history`.
 
 Use `make prove-report` for a [worked cleanup proof](design/verification.md#report-storage-and-cleanup). It checks the current compiler's output for the report, including an overflow after a partial collection. See [the tests](lab/test_prove_report.py) for failures that the proof must catch.
+
+Run `make prove-text` to check [the UTF-8 reader, scalar count and slice boundaries](design/verification.md#utf-8-and-text-slices).
 
 Run `make prove-copy` to check [when a copy can become visible](design/verification.md#publishing-a-new-file). The proof covers short writes, early exits and repeated calls through a second handle.
 

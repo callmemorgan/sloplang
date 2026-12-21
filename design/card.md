@@ -98,6 +98,21 @@ Use `pub type Status = private {code:u32}` to keep construction in one module. C
 
 Import `FileError` with `use std.io.{FileError}`. Use `Result[usize,FileError]` with `Ok(n)` or `Err(e)`. A postfix `?` unwraps a success value or returns the same error payload. `Result[Unit,E]` accepts `Ok()` and matches `Ok` without a binding. Proof contracts remain outside the native backend.
 
+### Validated UTF-8
+
+Use `std.text` to [validate a byte string](../GUIDE.md#validate-utf-8-once). Only [this module](../std/text.slop) can construct a `Text`. All operations are pure. The backing bytes must stay immutable.
+
+| Call | Result |
+| --- | --- |
+| `from_utf8(data)` | `Result[Text,InvalidUtf8]`. On error, `offset` locates the first invalid sequence. |
+| `text_bytes(t)` | Original bytes, including any NUL or byte order mark. |
+| `byte_len(t)` | Byte length in constant time. |
+| `scalar_count(t)` | Number of Unicode scalar values, counted in one pass. One displayed character can contain several scalars. |
+| `is_boundary(t,i)` | True at the start of a scalar or at the end of the text. |
+| `text_slice(t,lo,hi)` | `Result[Text,TextRangeError]` for the half-open byte range `[lo,hi)`. |
+
+A slice checks for `ReversedRange`, `PastEnd(hi)` and `SplitCodePoint(i)` in that order. It checks the start before the end. Even an empty range must start on a boundary. The result shares storage.
+
 ### Inspect a path on Linux
 
 Import `open_regular`, `read_link` and `InspectError` from [std.inspect](../std/inspect.slop). A file cursor and a link's raw target are separate requests. Neither follows symlinks. Use `read_regular(path,limit)` with `ReadError` to check and keep a file's bytes within a limit. Regular reads need Linux procfs. See [the guide](../GUIDE.md#inspect-a-file-or-link-on-linux) and [error cases](../bootstrap/README.md#inspect-files-and-links).
