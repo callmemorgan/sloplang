@@ -34,6 +34,7 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 | [line_offsets](line_offsets.slop) | Read a vector in reverse, including blank lines | `ab\n\ncd\n` | `4`, `3`, `0` |
 | [deltas](deltas.slop) | Store signed differences in an owned record | `BAC` | `byte deltas`, `-1`, `2` |
 | [transpose](transpose.slop) | Store rows as nested vectors | `dog\ncat\n` | `dc`, `oa`, `gt` |
+| [copy_file](copy_file.slop) | Copy binary data to a new path on Linux | Source path or `-`, then a new destination path | Silent on success, exit 1 on a copy error, 2 for usage |
 | [read_sizes](read_sizes.slop) | Report a file error and continue | Two file arguments as above | `8`, `2` |
 | [generics](generics.slop) | Read a setting or use a default | `port=8080\n` with arguments `port 80` | `8080` |
 | [inventory](inventory.slop) | Combine duplicate keys in an ordered map | `washers 4\nbolts 2\nbolts 3\n` | `bolts 5`, `washers 4` |
@@ -50,6 +51,8 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 | [status](status.slop) | Validate raw codes, then keep server errors | None | `500`, `599` |
 | [accumulate](accumulate.slop) | Collect two durations in order and add them | None | `3`, `5`, `8` |
 | [dispatch](dispatch.slop) | Pass owned buffers to a pair of child processes | None | `sender kept three`, `one`, `two`, `three` |
+
+[Try a file copy](../GUIDE.md#copy-a-binary-file-on-linux) in a fresh directory. The default suite checks the usage message. The [file tests](../bootstrap/test_file_sink.py) run actual copies and check failure cases.
 
 [`./slop test`](../tools/testing.md) checks the programs listed in [tests.tsv](tests.tsv) using that file's inputs. The [nested vector tests](../bootstrap/test_nested_vectors.py) cover `transpose` and the [launcher tests](../tools/test_cli.py) cover `verify_pair`.
 

@@ -149,6 +149,29 @@ The [compiler](../compiler/host_library.slop) reserves these operations for the 
 
 Use `available`, `pending` and `live` for dispatcher counts. The dispatcher may only notice an exited worker during communication. `storage_bytes` reports the requested input and bitmap storage, excluding mapping alignment and process overhead. The [benchmark](../benchmarks/workers/README.md) measures those costs separately. The [language card](../design/card.md#supervised-workers) explains the events and the [tests](test_workers.py) cover cancellation, partial launch, signals and a lost acknowledgement.
 
+### Create a file without replacing one
+
+Use [std.fs](../std/fs.slop) to write a new file in an existing, trusted local directory on Linux. The [runtime](file_sink.h) opens the parent once, creates a temporary file with mode `0600` subject to the umask and closes it before publication. The final `renameat2` uses `RENAME_NOREPLACE`. An existing file, directory or symlink at the destination blocks publication, including one created after the first check. Parent paths can follow symlinks. The API requires filesystem and kernel support for this operation.
+
+| Call | Result | Behavior |
+| --- | --- | --- |
+| `create_new(path)` | `Result[NewFile,FileError]` | Stage a new output in the destination directory. |
+| `write_chunk(file,data)` | `Result[Unit,FileError]` | Handle short writes and retry interrupted writes. Keep the first failure even if the caller tries to write again. |
+| `finish_new(file)` | `Result[Unit,CreateError]` | Close the file. Publish only if all writes and the close succeeded. |
+| `cancel_new(file)` | `Result[Unit,FileError]` | Close and remove the temporary file. |
+
+`NewFile` is opaque. The underlying `FileSink` is a native resource type. Its operations are private to `std.fs`. Copies of a handle share the same file and terminal result. Repeating a finish or cancellation returns the saved result. Finishing after a cancellation, cancelling after a finish or writing after either one fails. Leaving the enclosing scratch scope cancels unfinished output. Call `finish_new` or `cancel_new` explicitly to check for cleanup errors.
+
+`NotCreated(e)` means this attempt did not publish the file. `CreationUnknown(e)` means it may be visible, for example after an I/O error during publication or a failed close of the directory afterward. Check the destination before deciding whether to retry. Staging files have names like `.slop-out-0123456789abcdef.tmp`. A crash or failed cleanup can leave one behind. This API does no file or directory sync and makes no power-loss guarantee.
+
+[The copy example](../examples/copy_file.slop) uses `copy_new(source,destination)`. A source of `"-"` borrows stdin. Other sources use the normal input cursor, including its handling of symlinks. The destination is always a path. The Slop loop releases each chunk before the next read. Both handles belong to an outer scratch scope that ends before the call returns.
+
+- `SourceError(e)` covers failure to open, read or close the input.
+- `DestinationError(reason)` carries `NotCreated` or `CreationUnknown`.
+- `CopyLimit` means the loop used all `usize_max()` reads without reaching EOF. It discards the pending output.
+
+[Tests](test_file_sink.py) force partial writes, failed closes, a lost rename response and a race between eight writers. The [memory measurement](../benchmarks/README.md#copying-binary-files) includes a file larger than the process address-space limit.
+
 ### Durable file replacement
 
 To save a small local record on Linux, add `use std.fs.{replace_durable,ReplaceError}` before the first declaration. [`replace_durable(path,data)`](../std/fs.slop) returns `Result[Unit,ReplaceError]` and requires `io`, `fs` and `alloc`.

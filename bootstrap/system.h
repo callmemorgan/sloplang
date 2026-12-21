@@ -341,6 +341,7 @@ static inline Bytes sl_map_file(Bytes path) { return slop_read_file(path, true);
 #include "stream.h"
 #ifndef SLOP_WASM_TARGET
 #include "durable.h"
+#include "file_sink.h"
 #include "process.h"
 #include "workers.h"
 #endif

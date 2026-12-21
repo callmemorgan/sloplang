@@ -318,6 +318,7 @@ SL_LOCAL ty_Type sl_TVector(Bytes x) { return (ty_Type){.tag=37,.data.p_TVector=
 SL_LOCAL ty_Type sl_TVectorView(Bytes x) { return (ty_Type){.tag=38,.data.p_TVectorView=x}; }
 SL_LOCAL ty_Type sl_TVectorLoan(Bytes x) { return (ty_Type){.tag=39,.data.p_TVectorLoan=x}; }
 SL_LOCAL ty_Type sl_TRecordLoan(Bytes x) { return (ty_Type){.tag=40,.data.p_TRecordLoan=x}; }
+SL_LOCAL ty_Type sl_TFileSink(void) { return (ty_Type){.tag=41}; }
 SL_LOCAL bool eq_Type(ty_Type a, ty_Type b) {
 if (a.tag != b.tag) return false;
 switch (a.tag) {
@@ -17173,25 +17174,34 @@ size_t t_368;
 size_t t_425;
 size_t t_422;
 size_t t_419;
-size_t t_446;
-size_t t_443;
 size_t t_440;
+size_t t_458;
+size_t t_455;
+size_t t_479;
+size_t t_476;
 size_t t_473;
-size_t t_488;
-size_t t_506;
-size_t t_503;
-size_t t_524;
+size_t t_500;
+size_t t_497;
+size_t t_494;
 size_t t_521;
-size_t t_542;
-size_t t_539;
-size_t t_560;
-size_t t_557;
+size_t t_518;
+size_t t_515;
+size_t t_548;
+size_t t_563;
+size_t t_581;
 size_t t_578;
-size_t t_575;
+size_t t_599;
 size_t t_596;
-size_t t_593;
+size_t t_617;
 size_t t_614;
-size_t t_611;
+size_t t_635;
+size_t t_632;
+size_t t_653;
+size_t t_650;
+size_t t_671;
+size_t t_668;
+size_t t_689;
+size_t t_686;
 {
 size_t v_pure = ((size_t)0);
 (void)v_pure;
@@ -17237,18 +17247,22 @@ size_t v_command = (t_53 = (t_50 = (t_47 = add(v_process, v_io), add(t_47, v_all
 sl_library_native(v_self, SL_BYTES("workers"), v_pure, SL_BYTES("usize"), SL_BYTES("Bytes"), SL_BYTES("crew_count"));
 sl_library_native(v_self, SL_BYTES("workers"), v_pure, SL_BYTES("u32"), SL_BYTES("Bytes,usize"), SL_BYTES("crew_tag"));
 sl_library_native(v_self, SL_BYTES("workers"), v_pure, SL_BYTES("usize"), SL_BYTES("Bytes,usize"), SL_BYTES("crew_value"));
-(t_425 = (t_422 = (t_419 = add(v_io, v_fs), add(t_419, v_alloc)), add(t_422, v_serial)), sl_library_native(v_self, SL_BYTES("fs"), t_425, SL_BYTES("usize"), SL_BYTES("Bytes,Bytes"), SL_BYTES("file_replace_sync")));
-(t_446 = (t_443 = (t_440 = add(v_fs, v_alloc), add(t_440, v_state)), add(t_443, v_serial)), sl_library_native(v_self, SL_BYTES("fs"), t_446, SL_BYTES("Bytes"), SL_BYTES("Words"), SL_BYTES("file_walk_status")));
+(t_425 = (t_422 = (t_419 = add(v_io, v_fs), add(t_419, v_alloc)), add(t_422, v_serial)), sl_library_native(v_self, SL_BYTES("fs"), t_425, SL_BYTES("FileSink"), SL_BYTES("Bytes"), SL_BYTES("file_stage")));
+(t_440 = add(v_state, v_serial), sl_library_native(v_self, SL_BYTES("fs"), t_440, SL_BYTES("usize"), SL_BYTES("FileSink"), SL_BYTES("file_stage_error")));
+(t_458 = (t_455 = add(v_io, v_state), add(t_455, v_serial)), sl_library_native(v_self, SL_BYTES("fs"), t_458, SL_BYTES("usize"), SL_BYTES("FileSink,Bytes"), SL_BYTES("file_stage_write")));
+(t_479 = (t_476 = (t_473 = add(v_io, v_fs), add(t_473, v_state)), add(t_476, v_serial)), sl_library_native(v_self, SL_BYTES("fs"), t_479, SL_BYTES("usize"), SL_BYTES("FileSink,Bool"), SL_BYTES("file_stage_finish")));
+(t_500 = (t_497 = (t_494 = add(v_io, v_fs), add(t_494, v_alloc)), add(t_497, v_serial)), sl_library_native(v_self, SL_BYTES("fs"), t_500, SL_BYTES("usize"), SL_BYTES("Bytes,Bytes"), SL_BYTES("file_replace_sync")));
+(t_521 = (t_518 = (t_515 = add(v_fs, v_alloc), add(t_515, v_state)), add(t_518, v_serial)), sl_library_native(v_self, SL_BYTES("fs"), t_521, SL_BYTES("Bytes"), SL_BYTES("Words"), SL_BYTES("file_walk_status")));
 sl_library_native(v_self, SL_BYTES("process"), v_command, SL_BYTES("usize"), SL_BYTES("Strings,usize,Bytes,Buffer,Buffer"), SL_BYTES("proc_capture"));
-(t_473 = add(v_command, v_clock), sl_library_native(v_self, SL_BYTES("process"), t_473, SL_BYTES("usize"), SL_BYTES("Strings,usize,Bytes,Buffer,Buffer,usize"), SL_BYTES("proc_capture_for")));
-(t_488 = add(v_command, v_clock), sl_library_native(v_self, SL_BYTES("process"), t_488, SL_BYTES("usize"), SL_BYTES("Bytes,Strings,usize,Bytes,Buffer,Buffer,usize"), SL_BYTES("proc_capture_in")));
-(t_506 = (t_503 = add(v_command, v_clock), add(t_503, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_506, SL_BYTES("usize"), SL_BYTES("Strings,Words,Strings,usize,Words,Strings,Strings"), SL_BYTES("proc_batch")));
-(t_524 = (t_521 = add(v_command, v_clock), add(t_521, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_524, SL_BYTES("usize"), SL_BYTES("Strings,Words,Strings,Words,Strings,usize,Words,Strings,Strings"), SL_BYTES("proc_batch_in")));
-(t_542 = (t_539 = add(v_command, v_clock), add(t_539, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_542, SL_BYTES("usize"), SL_BYTES("Words,usize"), SL_BYTES("proc_pool_open")));
-(t_560 = (t_557 = add(v_command, v_clock), add(t_557, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_560, SL_BYTES("usize"), SL_BYTES("Words,usize,Strings,usize,Bytes,usize"), SL_BYTES("proc_pool_submit")));
-(t_578 = (t_575 = add(v_command, v_clock), add(t_575, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_578, SL_BYTES("usize"), SL_BYTES("Words,usize,Bool,Words,Buffer,Buffer"), SL_BYTES("proc_pool_wait")));
-(t_596 = (t_593 = add(v_command, v_clock), add(t_593, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_596, SL_BYTES("usize"), SL_BYTES("Words,usize"), SL_BYTES("proc_pool_cancel")));
-(t_614 = (t_611 = add(v_command, v_clock), add(t_611, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_614, SL_BYTES("usize"), SL_BYTES("Words"), SL_BYTES("proc_pool_close")));
+(t_548 = add(v_command, v_clock), sl_library_native(v_self, SL_BYTES("process"), t_548, SL_BYTES("usize"), SL_BYTES("Strings,usize,Bytes,Buffer,Buffer,usize"), SL_BYTES("proc_capture_for")));
+(t_563 = add(v_command, v_clock), sl_library_native(v_self, SL_BYTES("process"), t_563, SL_BYTES("usize"), SL_BYTES("Bytes,Strings,usize,Bytes,Buffer,Buffer,usize"), SL_BYTES("proc_capture_in")));
+(t_581 = (t_578 = add(v_command, v_clock), add(t_578, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_581, SL_BYTES("usize"), SL_BYTES("Strings,Words,Strings,usize,Words,Strings,Strings"), SL_BYTES("proc_batch")));
+(t_599 = (t_596 = add(v_command, v_clock), add(t_596, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_599, SL_BYTES("usize"), SL_BYTES("Strings,Words,Strings,Words,Strings,usize,Words,Strings,Strings"), SL_BYTES("proc_batch_in")));
+(t_617 = (t_614 = add(v_command, v_clock), add(t_614, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_617, SL_BYTES("usize"), SL_BYTES("Words,usize"), SL_BYTES("proc_pool_open")));
+(t_635 = (t_632 = add(v_command, v_clock), add(t_632, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_635, SL_BYTES("usize"), SL_BYTES("Words,usize,Strings,usize,Bytes,usize"), SL_BYTES("proc_pool_submit")));
+(t_653 = (t_650 = add(v_command, v_clock), add(t_650, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_653, SL_BYTES("usize"), SL_BYTES("Words,usize,Bool,Words,Buffer,Buffer"), SL_BYTES("proc_pool_wait")));
+(t_671 = (t_668 = add(v_command, v_clock), add(t_668, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_671, SL_BYTES("usize"), SL_BYTES("Words,usize"), SL_BYTES("proc_pool_cancel")));
+(t_689 = (t_686 = add(v_command, v_clock), add(t_686, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_689, SL_BYTES("usize"), SL_BYTES("Words"), SL_BYTES("proc_pool_close")));
 }
 }
 static void sl_resolve_library_call(Compiler * v_self, size_t v_node) {
@@ -24337,7 +24351,7 @@ return (((((eq_Type(v_t, sl_TUsize())) || (eq_Type(v_t, sl_TU8()))) || (eq_Type(
 }
 static bool sl_host_type(ty_Type v_t) {
 (void)v_t;
-return (((eq_Type(v_t, sl_TPathTree())) || (eq_Type(v_t, sl_TFileMapping()))) || (eq_Type(v_t, sl_TInput())));
+return ((((eq_Type(v_t, sl_TPathTree())) || (eq_Type(v_t, sl_TFileMapping()))) || (eq_Type(v_t, sl_TInput()))) || (eq_Type(v_t, sl_TFileSink())));
 }
 static bool sl_resource(ty_Type v_t) {
 (void)v_t;
@@ -24892,8 +24906,8 @@ return out_t_61;
 static size_t sl_type_code(ty_Type v_t) {
 (void)v_t;
 {
-ty_Type t_175 = v_t;
-switch (t_175.tag) {
+ty_Type t_179 = v_t;
+switch (t_179.tag) {
 case 1: {
 return ((size_t)0);
 }
@@ -24994,39 +25008,42 @@ case 33: {
 return ((size_t)32);
 }
 case 34: {
-Bytes v_key = t_175.data.p_TNamed;
+Bytes v_key = t_179.data.p_TNamed;
 (void)v_key;
 return ((size_t)33);
 }
 case 35: {
-Bytes v_key = t_175.data.p_TInstance;
+Bytes v_key = t_179.data.p_TInstance;
 (void)v_key;
 return ((size_t)34);
 }
 case 36: {
-Bytes v_key = t_175.data.p_TResult;
+Bytes v_key = t_179.data.p_TResult;
 (void)v_key;
 return ((size_t)35);
 }
 case 37: {
-Bytes v_key = t_175.data.p_TVector;
+Bytes v_key = t_179.data.p_TVector;
 (void)v_key;
 return ((size_t)36);
 }
 case 38: {
-Bytes v_key = t_175.data.p_TVectorView;
+Bytes v_key = t_179.data.p_TVectorView;
 (void)v_key;
 return ((size_t)37);
 }
 case 39: {
-Bytes v_key = t_175.data.p_TVectorLoan;
+Bytes v_key = t_179.data.p_TVectorLoan;
 (void)v_key;
 return ((size_t)38);
 }
 case 40: {
-Bytes v_key = t_175.data.p_TRecordLoan;
+Bytes v_key = t_179.data.p_TRecordLoan;
 (void)v_key;
 return ((size_t)39);
+}
+case 41: {
+return ((size_t)40);
 }
 default: abort();
 }}
@@ -25034,8 +25051,8 @@ default: abort();
 static ty_TypeInfo sl_type_info(ty_Type v_t) {
 (void)v_t;
 {
-ty_Type t_335 = v_t;
-switch (t_335.tag) {
+ty_Type t_343 = v_t;
+switch (t_343.tag) {
 case 1: {
 return sl_TypeInfo(SL_BYTES(""), SL_BYTES(""));
 }
@@ -25126,6 +25143,9 @@ return sl_TypeInfo(SL_BYTES("Strings"), SL_BYTES("Strings"));
 case 30: {
 return sl_TypeInfo(SL_BYTES("Input"), SL_BYTES("Input"));
 }
+case 41: {
+return sl_TypeInfo(SL_BYTES("FileSink"), SL_BYTES("FileSink"));
+}
 case 31: {
 return sl_TypeInfo(SL_BYTES("PathTree"), SL_BYTES("PathTree"));
 }
@@ -25136,37 +25156,37 @@ case 33: {
 return sl_TypeInfo(SL_BYTES("FileMapping"), SL_BYTES("FileMapping"));
 }
 case 34: {
-Bytes v_key = t_335.data.p_TNamed;
+Bytes v_key = t_343.data.p_TNamed;
 (void)v_key;
 return sl_TypeInfo(v_key, v_key);
 }
 case 35: {
-Bytes v_key = t_335.data.p_TInstance;
+Bytes v_key = t_343.data.p_TInstance;
 (void)v_key;
 return sl_TypeInfo(v_key, v_key);
 }
 case 36: {
-Bytes v_key = t_335.data.p_TResult;
+Bytes v_key = t_343.data.p_TResult;
 (void)v_key;
 return sl_TypeInfo(v_key, v_key);
 }
 case 37: {
-Bytes v_key = t_335.data.p_TVector;
+Bytes v_key = t_343.data.p_TVector;
 (void)v_key;
 return sl_TypeInfo(v_key, SL_BYTES("SlopVec"));
 }
 case 38: {
-Bytes v_key = t_335.data.p_TVectorView;
+Bytes v_key = t_343.data.p_TVectorView;
 (void)v_key;
 return sl_TypeInfo(v_key, SL_BYTES("SlopView"));
 }
 case 39: {
-Bytes v_key = t_335.data.p_TVectorLoan;
+Bytes v_key = t_343.data.p_TVectorLoan;
 (void)v_key;
 return sl_TypeInfo(v_key, SL_BYTES("SlopVec"));
 }
 case 40: {
-Bytes v_key = t_335.data.p_TRecordLoan;
+Bytes v_key = t_343.data.p_TRecordLoan;
 (void)v_key;
 return sl_TypeInfo(v_key, v_key);
 }
@@ -25185,7 +25205,7 @@ return (t_10 = sl_type_code(v_a), (t_10==sl_type_code(v_b)));
 }
 static ty_Type sl_parse_type(Bytes v_key) {
 (void)v_key;
-return ((v_key.len==((size_t)0)) ? sl_TUnknown() : ((v_key.len==((size_t)2)) ? (equal(v_key, SL_BYTES("u8")) ? sl_TU8() : (equal(v_key, SL_BYTES("i8")) ? sl_TI8() : sl_TNamed(v_key))) : ((v_key.len==((size_t)3)) ? (equal(v_key, SL_BYTES("u16")) ? sl_TU16() : (equal(v_key, SL_BYTES("u32")) ? sl_TU32() : (equal(v_key, SL_BYTES("u64")) ? sl_TU64() : (equal(v_key, SL_BYTES("i16")) ? sl_TI16() : (equal(v_key, SL_BYTES("i32")) ? sl_TI32() : (equal(v_key, SL_BYTES("i64")) ? sl_TI64() : (equal(v_key, SL_BYTES("f64")) ? sl_TF64() : sl_named_type(v_key)))))))) : ((v_key.len==((size_t)4)) ? (equal(v_key, SL_BYTES("Unit")) ? sl_TUnit() : (equal(v_key, SL_BYTES("Bool")) ? sl_TBool() : (equal(v_key, SL_BYTES("Mark")) ? sl_TMark() : sl_named_type(v_key)))) : ((v_key.len==((size_t)5)) ? (equal(v_key, SL_BYTES("Bytes")) ? sl_TBytes() : (equal(v_key, SL_BYTES("usize")) ? sl_TUsize() : (equal(v_key, SL_BYTES("isize")) ? sl_TIsize() : (equal(v_key, SL_BYTES("Token")) ? sl_TToken() : (equal(v_key, SL_BYTES("Words")) ? sl_TWords() : (equal(v_key, SL_BYTES("Input")) ? sl_TInput() : sl_named_type(v_key))))))) : ((v_key.len==((size_t)6)) ? (equal(v_key, SL_BYTES("Buffer")) ? sl_TBuffer() : sl_named_type(v_key)) : ((v_key.len==((size_t)7)) ? (equal(v_key, SL_BYTES("ByteVec")) ? sl_TByteVec() : (equal(v_key, SL_BYTES("WordMap")) ? sl_TWordMap() : (equal(v_key, SL_BYTES("Strings")) ? sl_TStrings() : (equal(v_key, SL_BYTES("Pattern")) ? sl_TPattern() : sl_named_type(v_key))))) : ((v_key.len==((size_t)8)) ? (equal(v_key, SL_BYTES("ByteView")) ? sl_TByteView() : (equal(v_key, SL_BYTES("PathTree")) ? sl_TPathTree() : sl_named_type(v_key))) : ((v_key.len==((size_t)9)) ? (equal(v_key, SL_BYTES("in Parser")) ? sl_TParserIn() : sl_named_type(v_key)) : ((v_key.len==((size_t)10)) ? (equal(v_key, SL_BYTES("mut Parser")) ? sl_TParserMut() : sl_named_type(v_key)) : ((v_key.len==((size_t)11)) ? (equal(v_key, SL_BYTES("mut ByteVec")) ? sl_TByteSlot() : (equal(v_key, SL_BYTES("in Compiler")) ? sl_TCompilerIn() : (equal(v_key, SL_BYTES("FileMapping")) ? sl_TFileMapping() : sl_named_type(v_key)))) : ((v_key.len==((size_t)12)) ? (equal(v_key, SL_BYTES("loan ByteVec")) ? sl_TByteLoan() : (equal(v_key, SL_BYTES("mut Compiler")) ? sl_TCompilerMut() : sl_named_type(v_key))) : sl_named_type(v_key)))))))))))));
+return ((v_key.len==((size_t)0)) ? sl_TUnknown() : ((v_key.len==((size_t)2)) ? (equal(v_key, SL_BYTES("u8")) ? sl_TU8() : (equal(v_key, SL_BYTES("i8")) ? sl_TI8() : sl_TNamed(v_key))) : ((v_key.len==((size_t)3)) ? (equal(v_key, SL_BYTES("u16")) ? sl_TU16() : (equal(v_key, SL_BYTES("u32")) ? sl_TU32() : (equal(v_key, SL_BYTES("u64")) ? sl_TU64() : (equal(v_key, SL_BYTES("i16")) ? sl_TI16() : (equal(v_key, SL_BYTES("i32")) ? sl_TI32() : (equal(v_key, SL_BYTES("i64")) ? sl_TI64() : (equal(v_key, SL_BYTES("f64")) ? sl_TF64() : sl_named_type(v_key)))))))) : ((v_key.len==((size_t)4)) ? (equal(v_key, SL_BYTES("Unit")) ? sl_TUnit() : (equal(v_key, SL_BYTES("Bool")) ? sl_TBool() : (equal(v_key, SL_BYTES("Mark")) ? sl_TMark() : sl_named_type(v_key)))) : ((v_key.len==((size_t)5)) ? (equal(v_key, SL_BYTES("Bytes")) ? sl_TBytes() : (equal(v_key, SL_BYTES("usize")) ? sl_TUsize() : (equal(v_key, SL_BYTES("isize")) ? sl_TIsize() : (equal(v_key, SL_BYTES("Token")) ? sl_TToken() : (equal(v_key, SL_BYTES("Words")) ? sl_TWords() : (equal(v_key, SL_BYTES("Input")) ? sl_TInput() : sl_named_type(v_key))))))) : ((v_key.len==((size_t)6)) ? (equal(v_key, SL_BYTES("Buffer")) ? sl_TBuffer() : sl_named_type(v_key)) : ((v_key.len==((size_t)7)) ? (equal(v_key, SL_BYTES("ByteVec")) ? sl_TByteVec() : (equal(v_key, SL_BYTES("WordMap")) ? sl_TWordMap() : (equal(v_key, SL_BYTES("Strings")) ? sl_TStrings() : (equal(v_key, SL_BYTES("Pattern")) ? sl_TPattern() : sl_named_type(v_key))))) : ((v_key.len==((size_t)8)) ? (equal(v_key, SL_BYTES("ByteView")) ? sl_TByteView() : (equal(v_key, SL_BYTES("PathTree")) ? sl_TPathTree() : (equal(v_key, SL_BYTES("FileSink")) ? sl_TFileSink() : sl_named_type(v_key)))) : ((v_key.len==((size_t)9)) ? (equal(v_key, SL_BYTES("in Parser")) ? sl_TParserIn() : sl_named_type(v_key)) : ((v_key.len==((size_t)10)) ? (equal(v_key, SL_BYTES("mut Parser")) ? sl_TParserMut() : sl_named_type(v_key)) : ((v_key.len==((size_t)11)) ? (equal(v_key, SL_BYTES("mut ByteVec")) ? sl_TByteSlot() : (equal(v_key, SL_BYTES("in Compiler")) ? sl_TCompilerIn() : (equal(v_key, SL_BYTES("FileMapping")) ? sl_TFileMapping() : sl_named_type(v_key)))) : ((v_key.len==((size_t)12)) ? (equal(v_key, SL_BYTES("loan ByteVec")) ? sl_TByteLoan() : (equal(v_key, SL_BYTES("mut Compiler")) ? sl_TCompilerMut() : sl_named_type(v_key))) : sl_named_type(v_key)))))))))))));
 }
 static ty_Type sl_named_type(Bytes v_key) {
 (void)v_key;

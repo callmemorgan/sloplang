@@ -10,6 +10,18 @@ The [independent Python compiler](python/slopc.py) is frozen at `f9d9ee0` for th
 - For a historical measurement, use the revision named in that section. [Saved repair prompts](#native-focus) include exact source text, so even an unrelated change to the compiler can invalidate a replay.
 - We measure [whole files](#compilers-and-runtime), [syntax changes](#what-the-language-changes-saved) and [editing costs](#editing) separately. Prompt size tells us how much text a model sees. To check whether a fix works, use [behavioral tests](#repair-scoring-and-behavioral-checks).
 
+## Copying binary files
+
+Run `.venv/bin/python -m benchmarks.copy_file` on Linux, then repeat with `CC=clang`. The [runner](copy_file.py) builds the [copy example](../examples/copy_file.slop) at `-O2` and runs it under a 16 MiB address-space limit. It compares every output with the original file byte for byte. Each 64 KiB block includes its position.
+
+| Input | GCC 16.2.1 peak RSS | Clang 23.1.7 peak RSS |
+| --- | ---: | ---: |
+| 1 MiB | 2,100 KiB | 2,108 KiB |
+| 16 MiB | 2,112 KiB | 2,096 KiB |
+| 128 MiB | 2,112 KiB | 2,104 KiB |
+
+These are the highest process resident set sizes across three fresh runs per size and compiler on Linux x86-64. All 18 outputs matched. The address-space limit and RSS measure different things. The [loop](../std/fs.slop) bounds the amount of live input by releasing each chunk before the next read. A staging file still needs room on disk for the whole copy.
+
 ## Sharing batches with workers
 
 The [worker comparison](workers/README.md) runs a direct loop, a reusable vector, long-lived Slop workers and fresh commands. It checks ordered sums and reports how batch size changes throughput and queue storage.

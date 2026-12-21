@@ -62,7 +62,7 @@ flowchart LR
     M --> X["M27 · Use a match inside an expression"]
     X --> U["M28 · Prove custom variants"]
     O --> U
-    S --> D["M29 · Copy a file in bounded memory"]
+    D["M29 · Copy a file in bounded memory"] --> P3["M30 · Check publication and cleanup"]
 ```
 
 | Milestone | Status | Decision test |
@@ -83,7 +83,8 @@ flowchart LR
 | M26 · Bind the result of a match | [Delivered](#m26-bind-the-result-of-a-match) | Use a match to initialize a local. Evaluate the subject once, run only the chosen arm and preserve cleanup, effects and type checks. |
 | M27 · Use a match inside an expression | [Delivered](#m27-use-a-match-inside-an-expression) | Pass a match directly to a function. Preserve left-to-right evaluation, short-circuiting, borrowing and cleanup. |
 | M28 · Prove custom variants | [Delivered](#m28-prove-custom-variants) | Check a contract over a user-defined tagged union. Report the failing case and payload, cover grouped labels and distinguish imported types. |
-| M29 · Copy a file in bounded memory | Next | Stream binary data to a new file. Protect existing destinations, surface write and close failures and measure memory as the input grows. |
+| M29 · Copy a file in bounded memory | [Delivered](#m29-copy-a-file-in-bounded-memory) | Stream binary data to a new file. Protect existing destinations, surface write and close failures and measure memory as the input grows. |
+| M30 · Check publication and cleanup | Next | Check the conditions for publishing a staged file. Cover short writes, early exits, failure after publication and repeated calls through an alias. |
 
 ## How we judge progress
 
@@ -136,6 +137,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M26 | [Bind the result of a match](#m26-bind-the-result-of-a-match) |
 | M27 | [Use a match inside an expression](#m27-use-a-match-inside-an-expression) |
 | M28 | [Prove custom variants](#m28-prove-custom-variants) |
+| M29 | [Copy a file in bounded memory](#m29-copy-a-file-in-bounded-memory) |
+
+### M29. Copy a file in bounded memory
+
+[Copy a file on Linux](../GUIDE.md#copy-a-binary-file-on-linux) or write a new file in chunks. The [staging API](../bootstrap/README.md#create-a-file-without-replacing-one) refuses to replace an existing path. If a late error leaves the outcome unclear, the caller gets `CreationUnknown`.
+
+[The tests](../bootstrap/test_file_sink.py) exercise short writes, interruptions, cleanup and a competing writer. The [measurements](../benchmarks/README.md#copying-binary-files) compare peak memory across three input sizes and two C compilers.
 
 ### M28. Prove custom variants
 

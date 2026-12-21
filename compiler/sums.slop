@@ -2,7 +2,7 @@
 fn scalar(in self:Compiler,t:Type)->Bool =
  t==TUsize || t==TU8 || t==TBool || t==TBytes || (!compiler_mode() && (t==TF64 || integer_type(t)))
 
-fn host_type(t:Type)->Bool = t==TPathTree || t==TFileMapping || t==TInput
+fn host_type(t:Type)->Bool = t==TPathTree || t==TFileMapping || t==TInput || t==TFileSink
 
 fn resource(t:Type)->Bool =
  t==TWords || t==TStrings || t==TBuffer || t==TWordMap || t==TPattern || host_type(t)

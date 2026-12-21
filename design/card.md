@@ -98,6 +98,12 @@ Use `pub type Status = private {code:u32}` to keep construction in one module. C
 
 Import `FileError` with `use std.io.{FileError}`. Use `Result[usize,FileError]` with `Ok(n)` or `Err(e)`. A postfix `?` unwraps a success value or returns the same error payload. `Result[Unit,E]` accepts `Ok()` and matches `Ok` without a binding. Proof contracts remain outside the native backend.
 
+### Write a new file on Linux
+
+Import `copy_new`, `CopyError` and `CreateError` from [std.fs](../std/fs.slop). `copy_new(source,destination)` returns `Result[Unit,CopyError]` and uses `!{io,fs,alloc,state}`. Use `"-"` as the source for stdin. The destination must be a new path in a trusted local directory.
+
+Use `create_new(path)` for custom output. Write to the returned `NewFile` with `write_chunk(file,data)`, then call `finish_new(file)` or `cancel_new(file)`. Copies of the handle share one file. On `CreationUnknown`, inspect the destination before deciding whether to retry. See [the failure rules](../bootstrap/README.md#create-a-file-without-replacing-one) and [the copy example](../examples/copy_file.slop).
+
 ### Generics
 
 Give a function, record, tagged union or callback one or more comma-separated type parameters.

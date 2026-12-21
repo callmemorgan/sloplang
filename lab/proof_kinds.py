@@ -199,7 +199,7 @@ TYPES = {
     **{f"T{sign.upper()}{bits}": (f"{sign}{bits}", f"{prefix}int{bits}_t")
        for sign, prefix in (("u", "u"), ("i", "")) for bits in (8, 16, 32, 64)},
     **{"T" + name: (name, name) for name in ("Bytes", "ByteVec", "ByteView", "Token", "Mark", "Buffer",
-                                              "Words", "WordMap", "Strings", "Input", "PathTree", "Pattern", "FileMapping")},
+                                              "Words", "WordMap", "Strings", "Input", "FileSink", "PathTree", "Pattern", "FileMapping")},
 }
 KEYED = {
     "TNamed": None, "TInstance": None, "TResult": None, "TRecordLoan": None,

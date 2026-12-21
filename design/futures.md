@@ -142,6 +142,8 @@ Hylo’s `set` offers a way to fill an empty output slot without inventing a dum
 
 **M17 result.** The [pipeline](../examples/pipeline.slop) can read part of a vector without allocating another one. The [overlapping-window comparison](../benchmarks/iteration/README.md#borrowing-overlapping-windows) counts the extra storage requests when the caller asks for copies.
 
+**M29 result.** [Binary copies](../examples/copy_file.slop) release each input chunk before the next read. [All 18 runs](../benchmarks/README.md#copying-binary-files) matched the original bytes, including copies of a 128 MiB file under a 16 MiB address-space limit.
+
 ### 5. Functional pipelines
 
 Write the filter and projection once, then either collect the durations or add them. Combine [F# pipes](https://learn.microsoft.com/en-us/dotnet/fsharp/language-reference/functions/#pipelines), [Haskell constraints](https://www.haskell.org/tutorial/classes.html), [Clojure transducers](https://clojure.org/reference/transducers) and [Koka’s polymorphic effects](https://koka-lang.github.io/koka/doc/book.html#sec-polymorphic-effects). Pipes keep the steps readable, and a reusable transformation lets the caller choose where results go.

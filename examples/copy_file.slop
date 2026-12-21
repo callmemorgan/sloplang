@@ -1,0 +1,31 @@
+use std.fs.{copy_new,CopyError,CreateError}
+use std.io.{FileError}
+
+fn failure(kind:Bytes,e:FileError)->usize = {
+  err_bytes(kind)
+  err_bytes(e.path)
+  err_bytes(": ")
+  err_line(error_text(e.code))
+  1
+}
+
+fn main()->usize = {
+  if argc()!=2 {
+    err_line("usage: copy_file SOURCE NEW_PATH")
+    return 2
+  }
+  match copy_new(arg(0),arg(1)) {
+    Ok => 0,
+    Err(e) => match e {
+      SourceError(problem) => failure("read ",problem),
+      DestinationError(problem) => match problem {
+        NotCreated(cause) => failure("create ",cause),
+        CreationUnknown(cause) => failure("check destination ",cause)
+      },
+      CopyLimit => {
+        err_line("too many input chunks")
+        1
+      }
+    }
+  }
+}

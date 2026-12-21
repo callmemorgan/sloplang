@@ -20,3 +20,75 @@ pub fn replace_durable(path data:Bytes)->Result[Unit,ReplaceError] !{io,fs,alloc
   let error = FileError(path,status/2)
   if status%2==0 then Err(NotReplaced(error)) else Err(DurabilityUnknown(error))
 }
+
+// Keep the destination absent while writing. Copies of NewFile share
+// the same pending output. Leaving its arena cancels unfinished output.
+pub type NewFile = opaque {path:Bytes,sink:FileSink}
+pub type CreateError = NotCreated(FileError) | CreationUnknown(FileError)
+pub type CopyError = SourceError(FileError) | DestinationError(CreateError) | CopyLimit
+
+pub fn create_new(path:Bytes)->Result[NewFile,FileError] !{io,fs,alloc,state} = {
+  let sink=file_stage(path)
+  let code=file_stage_error(sink)
+  if code==0 then Ok(NewFile(path,sink)) else Err(FileError(path,code))
+}
+
+pub fn write_chunk(file:NewFile,data:Bytes)->Result[Unit,FileError] !{io,state} = {
+  let code=file_stage_write(file.sink,data)
+  if code==0 then Ok() else Err(FileError(file.path,code))
+}
+
+fn creation_error(path:Bytes,status:usize)->CreateError !{} = {
+  let error=FileError(path,status/2)
+  if status%2==0 then NotCreated(error) else CreationUnknown(error)
+}
+
+pub fn finish_new(file:NewFile)->Result[Unit,CreateError] !{io,fs,state} = {
+  let status=file_stage_finish(file.sink,true)
+  if status==0 then Ok() else Err(creation_error(file.path,status))
+}
+
+pub fn cancel_new(file:NewFile)->Result[Unit,FileError] !{io,fs,state} = {
+  let status=file_stage_finish(file.sink,false)
+  if status==0 then Ok() else Err(FileError(file.path,status/2))
+}
+
+// Both cursors belong to this copy. Retire each input chunk before the
+// next read. Only integers leave the scratch scopes, so repeated calls
+// also release the cursor and path allocations.
+pub fn copy_new(source destination:Bytes)->Result[Unit,CopyError] !{io,fs,alloc,state} = {
+  let mut read_error=0
+  let mut status=0
+  let mut complete=false
+  scratch {
+    let input=open_input(source)
+    read_error=input_error(input)
+    if read_error==0 {
+      let sink=file_stage(destination)
+      status=file_stage_error(sink)*2
+      if status==0 {
+        for i in 0..usize_max() {
+          scratch {
+            let chunk=input_chunk(input,65536)
+            if chunk.len==0 {
+              complete=true
+              break
+            }
+            status=file_stage_write(sink,chunk)*2
+            if status!=0 { break }
+          }
+        }
+      }
+      input_close(input)
+      // An earlier output failure takes precedence over an input close
+      // error. A failed read or close must never publish a partial copy.
+      if status==0 {
+        read_error=input_error(input)
+        if read_error==0 && complete { status=file_stage_finish(sink,true) }
+      }
+    }
+  }
+  if read_error!=0 { return Err(SourceError(FileError(source,read_error))) }
+  if status!=0 { return Err(DestinationError(creation_error(destination,status))) }
+  if complete then Ok() else Err(CopyLimit)
+}

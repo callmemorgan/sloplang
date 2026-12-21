@@ -6,7 +6,7 @@ type Type =
  TI32 | TI64 | TF64 | TByteVec | TByteView | TByteSlot | TByteLoan | TParserIn | TParserMut |
  TCompilerIn | TCompilerMut | TToken | TMark | TBuffer | TWords | TWordMap | TStrings | TInput |
  TPathTree | TPattern | TFileMapping | TNamed(Bytes) | TInstance(Bytes) | TResult(Bytes) |
- TVector(Bytes) | TVectorView(Bytes) | TVectorLoan(Bytes) | TRecordLoan(Bytes)
+ TVector(Bytes) | TVectorView(Bytes) | TVectorLoan(Bytes) | TRecordLoan(Bytes) | TFileSink
 
 // Payloads carry a resolved declaration key, including the module or
 // concrete specialization. The discriminant is private to comparisons.
@@ -17,7 +17,7 @@ fn type_code(t:Type)->usize = match t {
  TCompilerIn => 21, TCompilerMut => 22, TToken => 23, TMark => 24, TBuffer => 25, TWords => 26,
  TWordMap => 27, TStrings => 28, TInput => 29, TPathTree => 30, TPattern => 31,
  TFileMapping => 32, TNamed(key) => 33, TInstance(key) => 34, TResult(key) => 35, TVector(key) => 36,
- TVectorView(key) => 37, TVectorLoan(key) => 38, TRecordLoan(key) => 39
+ TVectorView(key) => 37, TVectorLoan(key) => 38, TRecordLoan(key) => 39, TFileSink => 40
 }
 
 type TypeInfo = {key:Bytes,native:Bytes}
@@ -53,6 +53,7 @@ fn type_info(t:Type)->TypeInfo = match t {
  TWordMap => TypeInfo("WordMap","WordMap"),
  TStrings => TypeInfo("Strings","Strings"),
  TInput => TypeInfo("Input","Input"),
+ TFileSink => TypeInfo("FileSink","FileSink"),
  TPathTree => TypeInfo("PathTree","PathTree"),
  TPattern => TypeInfo("Pattern","Pattern"),
  TFileMapping => TypeInfo("FileMapping","FileMapping"),
@@ -89,8 +90,8 @@ fn parse_type(key:Bytes)->Type =
   if key=="ByteVec" then TByteVec else if key=="WordMap" then TWordMap else if key=="Strings"
   then TStrings else if key=="Pattern" then TPattern else named_type(key)
  else if key.len==8 then
-  if key=="ByteView" then TByteView else if key=="PathTree" then TPathTree else
-  named_type(key)
+  if key=="ByteView" then TByteView else if key=="PathTree" then TPathTree else if
+  key=="FileSink" then TFileSink else named_type(key)
  else if key.len==9 then
   if key=="in Parser" then TParserIn else named_type(key)
  else if key.len==10 then

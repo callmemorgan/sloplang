@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **M29. [Copy a file in bounded memory](GUIDE.md#copy-a-binary-file-on-linux).** On Linux, `std.fs.copy_new` copies a file or stdin to a fresh destination. Use `create_new`, `write_chunk`, `finish_new` and `cancel_new` for custom output. `FileSink` is now a reserved native type name.
 - **M28. [Prove custom variants](tools/focus.md#prove-a-custom-variant).** Focus checks nongeneric tagged unions, including shared labels, nested payloads and imported types. A counterexample names the active case and its value.
 - **M27. [Use a match in an expression](GUIDE.md#use-a-match-in-an-expression).** A match can supply an argument, an index or an operand. Earlier arguments keep their values, and skipped arms have no effects.
 - **M26. [Bind the result of a match](GUIDE.md#bind-a-match-result).** Use `match` to initialize a local or assign a new value to it. The selected arm can use owned data, return early or propagate an error.

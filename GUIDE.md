@@ -138,6 +138,21 @@ The `?` takes the bytes out of `Ok` or returns the original `Err` from `size`. T
 
 If `missing` is absent, the program reports the error on stderr, still prints both sizes on stdout and exits with status 1.
 
+### Copy a binary file on Linux
+
+Choose a fresh destination in a trusted local directory. This example also works with binary data on stdin.
+
+```sh
+d=$(mktemp -d)
+./slop run examples/copy_file.slop -- examples/count.txt "$d/copied"
+cmp examples/count.txt "$d/copied"
+printf 'a\000b\377c' | ./slop run examples/copy_file.slop -- - "$d/binary"
+```
+
+The [program](examples/copy_file.slop) uses [`copy_new`](std/fs.slop) to copy at most 64 KiB per read. It leaves an existing destination alone. If another writer has claimed that path by the time the copy finishes, the final rename fails. Use [`replace_durable`](bootstrap/README.md#durable-file-replacement) when you intend to replace a small record and need to sync it to disk.
+
+For custom output, [open a new file and write chunks](bootstrap/README.md#create-a-file-without-replacing-one). This API needs Linux and a local filesystem that supports no-replace renames.
+
 ## Handle every possible reply
 
 A tagged union lets a value take exactly one of several forms. Here a successful reply carries a number, a failure carries a message and a pending reply carries no data.
