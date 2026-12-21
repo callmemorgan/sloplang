@@ -236,6 +236,8 @@ def scoped_nodes(fn, data):
                 names = child.children[:1]
             elif node.kind == "range_loop" and i == 2:
                 names = node.children[:1]
+            elif node.kind == "lambda" and i < len(node.children) - 1:
+                names = (child,)
             elif node.kind == "arm" and 0 < i < len(node.children) - 1:
                 names = (child,)
             else:

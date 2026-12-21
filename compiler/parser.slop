@@ -299,6 +299,12 @@ fn expression(mut self:Parser)->Unit = {
   list("arm",",")
   expect("}")
   finish(m,"match")
+ } else if at("||") then {
+  // In prefix position this is an empty parameter list. The operator
+  // leaf gives the callback a source site even without a parameter.
+  leaf("OP")
+  expression()
+  finish(m,"lambda")
  } else if at("|") then {
   advance()
   names()

@@ -295,11 +295,19 @@ At each call, Slop combines the helper's own operations and explicit effects wit
 
 The checker repeats this analysis after a body edit, including on reused definitions. [Focus](../tools/focus.md#inspect-callback-effects) shows the effects at a call. A [diagnostic path](../compiler/host_effect_trace.slop) can lead through a helper and its callback to the operation or the declared effect that requires permission.
 
+### Scoped callbacks
+
+[Lambda lifting](../compiler/host_lambdas.slop) gives each inline callback a private function with concrete argument types and its own control flow. The copy starts with fresh bounds and arithmetic facts. The [proof checks](../lab/prove_bounds.py) recognize the header, body copy and the two syntax forms used for a provider and a case preview. They leave general closure safety to the checker and tests.
+
+[Captured values](../compiler/host_captures.slop) become additional parameters to that function. For each concrete callback type that needs an environment, the C output passes a function pointer and a pointer to a block-local record. Named functions can use the same type. Other callback types keep the original function-pointer representation. No environment needs a heap allocation. Copying a large plain value can still be expensive. A captured `Bytes` copies the slice descriptor and keeps the same backing data.
+
+The [tests](test_lambdas.py) cover recursive calls with different active captures, mixed providers, local cleanup and capture rejection. The [benchmark](../benchmarks/iteration/README.md#capturing-a-threshold) checks the emitted report against a direct loop.
+
 ## Generics
 
 [Generic records, tagged unions, functions and callback types](../design/card.md#generics) specialize on demand. The [parser](../compiler/parser.slop) reads `name[types](args)` as a typed call while `src[i]` stays an index. A call can also omit its type arguments. The [inference pass](../compiler/inference.slop) uses the expected result, other arguments and named callback signatures. A local type annotation can guide a constructor or a generic call. For `let rows:Rows[i16] = load()?`, the binding supplies the success type and the enclosing function supplies the error type. It never inserts implicit casts. Use explicit arguments when local clues are insufficient.
 
-The compiler validates template interfaces up front. It parses unused bodies, which can still contain type errors. Each combination of a resolved declaration and an ordered list of concrete types gets one [fresh syntax tree](../compiler/host_instances.slop) with the original source locations. The [Slop compiler](../compiler/generics.slop) applies the usual checks for concrete layouts, moves, calls and effects before emitting C. A recursive call at the same types reuses the instance. Each generic callback becomes a concrete function pointer type. Passing a closure or a generic function directly as a callback is unsupported.
+The compiler validates template interfaces up front. It parses unused bodies, which can still contain type errors. Each combination of a resolved declaration and an ordered list of concrete types gets one [fresh syntax tree](../compiler/host_instances.slop) with the original source locations. The [Slop compiler](../compiler/generics.slop) applies the usual checks for concrete layouts, moves, calls and effects before emitting C. A recursive call at the same types reuses the instance. Each generic callback gets a concrete signature. Pass a named concrete function or an inline lambda. You can call a generic function from inside that lambda.
 
 Layouts must be finite. The compiler limits chains of new instances to 64 levels and caps distinct user specializations at 4,096 per compilation. It also limits cloned nodes and type argument slots to 1,048,576 each. Specialization can increase build time and binary size. The [generic benchmark](../benchmarks/generics.py) compares a small example with separate definitions.
 

@@ -3,6 +3,26 @@
 fn focus_value_type(in self:Compiler,t:Type)->Bytes =
  display_name(diagnostic_type(t))
 
+fn inline_provider(in self:Compiler,id:usize)->Bool =
+ is_kind(id,KVariable) && starts_with(spelling(id,0),0,"0L")
+
+// The lifted function has one group per written parameter, followed by
+// its captured values. Hide the compiler's internal name from the reader.
+fn focus_captures(in self:Compiler,dst:Buffer,id:usize)->Unit = {
+ let params=child(number_of(child(id,0)),1)
+ let first=closure_start(callback_id(inferred_type(id)))
+ buf_append(dst,",\"captures\":[")
+ for i in first..arity(params) {
+  if i>first { buf_append(dst,",") }
+  let group=child(params,i)
+  buf_append(dst,"{\"name\":")
+  json_string(dst,spelling(group,0))
+  json_detail(dst,"type",focus_value_type(param_type(group)))
+  buf_append(dst,"}")
+ }
+ buf_append(dst,"]")
+}
+
 // Show the effect of this invocation separately from evaluating its
 // arguments. Forwarded parameters still have their full declared bound.
 fn focus_providers(in self:Compiler,dst:Buffer,call:usize)->Unit = {
@@ -24,6 +44,7 @@ fn focus_providers(in self:Compiler,dst:Buffer,call:usize)->Unit = {
     buf_append(dst,"{\"parameter\":")
     json_string(dst,text(leaf))
     json_detail(dst,"provider",display_name(text(name)))
+    if inline_provider(arg) { focus_captures(dst,arg) }
     buf_append(dst,if number_of(name)==0 then ",\"forwarded\":true" else ",\"forwarded\":false")
     buf_append(dst,if invoked_callback(arg)==0 then ",\"invoked\":false" else ",\"invoked\":true")
     buf_append(dst,",\"bound\":")
@@ -48,11 +69,12 @@ fn focus_expression(in self:Compiler,dst:Buffer,body:Span,id:NodeId)->Unit = {
  let end=source_end(n)-body.start.raw
  if self.config.json then {
   buf_append(dst,"{\"kind\":")
-  json_string(dst,tag(n))
+  json_string(dst,if inline_provider(n) then "lambda" else tag(n))
   driver_number(dst,",\"span\":[",start)
   driver_number(dst,",",end)
   buf_append(dst,"],\"type\":")
   json_string(dst,ty)
+  if inline_provider(n) { focus_captures(dst,n) }
   if is_binding(kind) { json_detail(dst,"name",original(child(n,0))) }
   if kind==KCall {
    let callee=child(n,0)
@@ -100,7 +122,8 @@ fn focus_instance(in self:Compiler,dst:Buffer,d:NodeId,offset:ByteOffset)->Unit 
  // The body occupies one postorder interval. The first enclosing typed
  // expression is therefore the innermost one, including in nested calls.
  let mut first=true
- for id in signature_end(d.raw)+1..d.raw {
+ for source in signature_end(d.raw)+1..d.raw {
+  let id=checked_node(source)
   let k=node_kind(id)
   if inferred_type(id)!=TUnknown {
    if point then {

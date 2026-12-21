@@ -84,6 +84,15 @@ printf 'INFO\nERROR disk\nWARN ERROR\nERROR' | ./slop run examples/log_offsets.s
 
 [The log example](examples/log_offsets.slop) prints `5`, `27` and `errors 2` on separate lines. The first two numbers are byte offsets for rows that start with `ERROR` as a word. It uses [`sum_chunks`](bootstrap/README.md#streams-files-and-workers), which can process large inputs in parallel while keeping output in source order.
 
+## Pass an inline callback
+
+```sh
+./slop run examples/threshold.slop
+./slop focus slow --file examples/threshold.slop --at 8 --json
+```
+
+The [example](examples/threshold.slop) prints `8`, `5` and `0`. It runs the same checked fold with three minimum durations. Focus shows that only the selector captures `minimum`. Both callbacks are pure. The [language card](design/card.md#scoped-lambdas) explains when to use an inline callback.
+
 ## Read files and handle errors
 
 [`read_sizes.slop`](examples/read_sizes.slop) reports the sizes of the files you name. It imports `read` from `std.io` in the bundled standard library. Arguments after `--` go to the program.
@@ -445,4 +454,4 @@ Next, try [checking both sides of a call](tools/focus.md#check-a-payment) or [pi
 - [Build Slop from its own source](bootstrap/README.md#self-hosting) or [verify the C snapshot](bootstrap/snapshot/README.md). The [source count](bootstrap/README.md#measuring-the-compiler-core) separates Slop, compiler-specific C and shared runtime code.
 - [Inspect the tokenizer and parser](bootstrap/README.md#inspect-individual-passes) or [see how the checker handles a change](design/building-slop.md).
 - [Build and test the command-line tools](apps/README.md). [Saved measurements](benchmarks/blood/README.md) compare selected workflows with Blood.
-- Read the [roadmap](design/roadmap.md) and [language design](design/language.md) for proposals, including [pipelines and lambdas](examples/pipeline.slop).
+- Read the [roadmap](design/roadmap.md) and [language design](design/language.md) for proposals, including [scoped filtering and fallible arithmetic](examples/pipeline.slop).

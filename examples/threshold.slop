@@ -1,0 +1,33 @@
+use std.iter.{try_fold}
+use std.option.{Option}
+use std.http.{parse_status,is_server_error}
+
+type Request = {status:u32,ms:usize}
+type Overflow = {row:usize}
+
+fn server(code:u32)->Bool !{} = match parse_status(code) {
+  Ok(s) => is_server_error(s),
+  Err(raw) => false
+}
+
+fn slow(in rows:Vec[Request],minimum:usize)->Result[usize,Overflow] !{} =
+  rows |> try_fold(
+    |r| if r.ms>=minimum && server(r.status) then Some(r.ms) else None,
+    0,
+    |total ms i| if ms>usize_max()-total then Err(Overflow(i)) else Ok(total+ms))
+
+fn show(in rows:Vec[Request],minimum:usize)->Unit = match slow(rows,minimum) {
+  Ok(total) => print_num(total),
+  Err(e) => print_num(e.row)
+}
+
+fn main()->Unit = {
+  let mut rows=Vec[Request]()
+  rows.push(Request(499,2))
+  rows.push(Request(500,3))
+  rows.push(Request(599,5))
+  rows.push(Request(600,7))
+  show(rows,0)
+  show(rows,5)
+  show(rows,6)
+}

@@ -2,7 +2,9 @@
 // exits against the enclosing function and loop, independent of arm types.
 fn locate_exits(mut self:Compiler,id loop_id fn_id:usize)->Unit = {
  let k=node_kind(id)
- if k==KBreak || k==KContinue then {
+ // A lifted callback resolves its exits against its own function.
+ if k==KLambda then ()
+ else if k==KBreak || k==KContinue then {
   need(!compiler_mode(),id,"loop jumps are unavailable in compiler mode")
   need(loop_id!=0,id,"jump outside loop")
   note_number(id,loop_id)

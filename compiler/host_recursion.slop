@@ -48,7 +48,7 @@ fn recursive_functions(in self:Compiler,file:usize)->Words = {
   if is_kind(d,KFunction) {
    // Each function owns a contiguous interval of postorder nodes.
    for j in signature_end(d)+1..d {
-    if is_kind(j,KCall) {
+    if is_kind(j,KCall) && checked_node(j)==j {
      let target=number_of(child(j,0))
      if target!=0 {
       let next=word_get(indices,target)

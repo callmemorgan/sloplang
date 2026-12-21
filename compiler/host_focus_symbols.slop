@@ -60,7 +60,7 @@ fn symbol_effects(in self:Compiler,dst:Buffer)->Unit = {
  let masks=word_map()
  for i in 0..self.definitions.len {
   let d=self.definitions[i].node
-  if module_of(d.raw)==0 {
+  if module_of(d.raw)==0 && !lambda_function(d.raw) {
    let name=focus_name(d)
    map_put(masks,name,merge_effects(map_get(masks,name),number_of(d.raw)))
   }

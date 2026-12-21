@@ -226,6 +226,16 @@ process.exitCode = wasi.start(instance)
         self.build_source(EXITS)
         self.check_stream(b"", b"0\n1\n2\n6\n0\n0\n")
 
+    def test_scoped_lambda_uses_the_callers_environment_and_owns_its_exits(self):
+        from bootstrap.test_lambdas import EXITS, RECURSIVE
+
+        self.build(ROOT / "examples/threshold.slop", ROOT)
+        self.check_stream(b"", b"8\n5\n0\n")
+        self.build_source(RECURSIVE)
+        self.check_stream(b"", b"210\n15\n11\n9\n")
+        self.build_source(EXITS)
+        self.check_stream(b"", b"77\n3\n99\n")
+
     def test_staged_history_keeps_the_batch_on_validation_error(self):
         from bootstrap.test_history import STAGED
 

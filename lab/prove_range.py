@@ -37,7 +37,7 @@ class Proof:
         self.goals = []
 
     def prove(self, name, path, claim):
-        solver = z3.SolverFor(self.logic)
+        solver = z3.SolverFor(self.logic, ctx=claim.ctx if z3.is_expr(claim) else None)
         solver.set(**OPTIONS)
         solver.add(path)
         status = solver.check()
@@ -59,7 +59,7 @@ def scalar(x, low, high):
 
 
 def cmp_byte(equal):
-    return z3.If(equal, z3.BitVecVal(255, 8), z3.BitVecVal(0, 8))
+    return z3.If(equal, z3.BitVecVal(255, 8, equal.ctx), z3.BitVecVal(0, 8, equal.ctx))
 
 
 def lane(x, low, high):
@@ -75,7 +75,7 @@ def miss_mask(flags):
 
 
 def ctz(mask):
-    count = z3.BitVecVal(32, 6)
+    count = z3.BitVecVal(32, 6, mask.ctx)
     for j in reversed(range(32)):
         count = z3.If(z3.Extract(j, j, mask) == 1, j, count)
     return count
@@ -83,7 +83,10 @@ def ctz(mask):
 
 def check_bytes():
     p = Proof("QF_BV")
-    x, low, high = z3.BitVecs("x low high", 8)
+    # Keep the fixed solver budget independent of term IDs allocated by
+    # previous compiler proofs and mutation tests in the same process.
+    ctx = z3.Context()
+    x, low, high = z3.BitVecs("x low high", 8, ctx)
     ordered = z3.ULE(low, high)
     inside = z3.And(z3.ULE(low, x), z3.ULE(x, high))
     p.prove("reversed range consumes nothing", z3.Not(ordered), z3.Not(inside))
@@ -96,7 +99,7 @@ def check_bytes():
 
     # The lane result above holds independently for every byte. Allow all
     # possible vectors of membership flags, including an all-inside block.
-    flags = [z3.Bool(f"inside_{j}") for j in range(32)]
+    flags = [z3.Bool(f"inside_{j}", ctx) for j in range(32)]
     mask = miss_mask(flags)
     p.prove("empty miss mask", True, (mask == 0) == z3.And(*flags))
     offset = ctz(mask)

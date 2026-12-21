@@ -64,6 +64,7 @@ class SuccessorProof(unittest.TestCase):
              "unsupported successor hook"),
             ("locate_exits", "0..arity(id)", "1..arity(id)", "unsupported successor hook"),
             ("locate_exits", "nested,fn_id", "nested,id", "unsupported successor hook"),
+            ("locate_exits", "k==KLambda", "k==KAdd", "unsupported successor hook"),
             ("inspect", "locate_exits(body,0,id)", "locate_exits(body,0,body)", "unsupported function traversal"),
             ("check_as", 'let byte=want==TU8', 'note_number(child(id,0),1)\n let byte=want==TU8',
              "review extra numeric annotations"),

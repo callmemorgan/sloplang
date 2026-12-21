@@ -150,11 +150,16 @@ fn apply(identity:Step)->usize = identity(1)
 fn main()->Unit = print_num(apply(inc))
 """)
 
-    def test_only_named_concrete_functions_or_callback_parameters(self):
+    def test_concrete_providers_and_inline_callbacks(self):
         prefix = APPLY + INC + IDENTITY + MAIN + "fn bad(offset:usize)->usize = "
-        for provider in ("identity", "inc(1)", "if true then inc else inc", "|x| x+offset"):
+        for provider in ("identity", "inc(1)", "if true then inc else inc"):
             with self.subTest(provider=provider):
                 self.reject(prefix + f"apply[usize,usize](1,{provider})")
+        example = prefix + "apply[usize,usize](1,|x| x+offset)"
+        if self.precise_callbacks:
+            self.check(example, b"")
+        else:
+            self.reject(example)
 
     def test_callbacks_cannot_be_stored_nested_or_used_as_values(self):
         for bad in (

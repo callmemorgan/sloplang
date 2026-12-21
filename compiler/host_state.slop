@@ -6,7 +6,7 @@ type Settings = {compiler:Bool,core:Bool,wasm:Bool,index:Bool,spans:Bool,symbols
 // relative to that list. Output offsets belong to the generated C buffer.
 type ChildOffset = {raw:usize}
 type OutputOffset = {raw:usize}
-type NodeLink = NoLink | ImportedFile(FileId) | InstanceParent(NodeId)
+type NodeLink = NoLink | ImportedFile(FileId) | InstanceParent(NodeId) | LambdaPart(NodeId) | InlineArgs(usize)
 type SyntaxNode = {kind:NodeKind,span:Span,first:ChildOffset,count:usize,height:usize,
  outer:ByteOffset,sealed:Bool,hidden:Bool,restricted:Bool,fact:NodeFact,receiver:usize,
  link:NodeLink,qualified:Bytes,usage:usize,enclosing:NodeId}
@@ -33,6 +33,7 @@ type CompilerState = {
  signatures:Vec[Signature],signature_ids:WordMap,parameters:Vec[Type],definitions:Vec[Definition],
  templates:Vec[NodeId],uses:Vec[TypeUse],arguments:Vec[Type],instances:Vec[NodeId],
  effects:Vec[EffectInfo],via_path:Vec[Bytes],via_truncated:Bool,cache:Vec[Bytes],
+ has_captures:Bool,captured_callbacks:WordMap,
  root_capacity:usize,cloned_nodes:usize,copied_pattern:NodeId,local_base:NodeId,
  reused:usize,header_count:usize,output:Buffer,saved_output:Bytes,
  input:Bytes,current:Lookahead,following:Lookahead,last_end:usize,events:usize,depth:usize,

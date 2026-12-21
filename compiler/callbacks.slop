@@ -102,13 +102,14 @@ fn check_providers(mut self:Compiler,id:usize)->Unit = {
 
 fn emit_callback(mut self:Compiler,d:usize)->Unit = {
  let params=child(d,1)
- write("typedef ")
+ let captured=has_environment(d)
+ write(if captured then "typedef struct { " else "typedef ")
  write_type(child_type(d,2))
- render(d," (*ty_$0)(")
- if arity(params)==0 { write("void") }
+ if captured then write(" (*call)(const void *") else render(d," (*ty_$0)(")
+ if arity(params)==0 && !captured { write("void") }
  for i in 0..arity(params) {
-  if i>0 { write(", ") }
+  if captured || i>0 { write(", ") }
   write_type(child_type(params,i))
  }
- write(");\n")
+ if captured then render(d,"); const void *scope; } ty_$0;\n") else write(");\n")
 }

@@ -325,6 +325,18 @@ class FileRecheckTests(unittest.TestCase):
         api.write_bytes(direct)
         self.assertEqual(self.check(source, 3), before)
 
+    def test_scoped_callback_rechecks_when_the_environment_appears_or_disappears(self):
+        from bootstrap.test_lambdas import SWITCH
+
+        self.start()
+        captured = SWITCH.encode()
+        plain = captured.replace(b"|x| x+offset", b"inc")
+        for _ in range(2):
+            self.run_c(self.check(plain, 6), b"5\n")
+            self.run_c(self.check(captured, 7), b"11\n")
+            self.run_c(self.check(captured.replace(b"x+offset", b"x*offset"), 7), b"22\n")
+            self.reject(captured.replace(b"x+offset", b"x+missing"), "compile", b"missing")
+
     def test_opaque_edits_recheck_the_unchanged_client(self):
         api = self.root / "api.slop"
         visible = b"pub type T = private {n:usize}\npub fn make()->T = T(8)\n"

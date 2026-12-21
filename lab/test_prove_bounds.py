@@ -132,6 +132,12 @@ class RangeProof(unittest.TestCase):
             ("append_node", "kind==KPublic", "kind==KIndex", "public syntax event"),
             ("append_node", "SyntaxNode(kind,", "SyntaxNode(KIndex,", "node kind storage"),
             ("clone_tree", "SyntaxNode(node.kind,", "SyntaxNode(KNumber,", "node kind storage"),
+            ("lambda_body", "SyntaxNode(node.kind,", "SyntaxNode(KNumber,", "node kind storage"),
+            ("lambda_body", "NodeId(item+offset)", "NodeId(item)", "lambda body copy"),
+            ("lambda_body", "NoFact,0,node.link", "node.fact,0,node.link", "initial numeric markers"),
+            ("lambda_parameter", "lambda_node(KValues,", "lambda_node(KIndex,", "lambda header kind"),
+            ("bind_lambda", ".kind=KVariable", ".kind=KNumber", "lambda provider"),
+            ("restore_lambda", ".count=count", ".count=1", "lambda provider"),
         ):
             with self.subTest(name=name, new=new), self.assertRaisesRegex(ValueError, reason):
                 bounds.verify(self.mutate(name, old, new))

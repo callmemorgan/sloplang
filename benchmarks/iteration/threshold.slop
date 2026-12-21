@@ -1,0 +1,14 @@
+// Control for the inline callback in examples/threshold.slop.
+fn direct(in rows:Vec[Request],minimum seed:usize)->Result[usize,Overflow] !{} = {
+  let mut total=seed
+  for i in 0..rows.len {
+    let r=rows[i]
+    if r.ms>=minimum && server(r.status) {
+      if r.ms>usize_max()-total { return Err(Overflow(i)) }
+      total=total+r.ms
+    }
+  }
+  Ok(total)
+}
+
+fn main()->Unit = ()

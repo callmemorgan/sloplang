@@ -1,0 +1,204 @@
+// Give each inline callback a private function with the concrete types
+// from its callback parameter. Each checked function owns a contiguous
+// range of nodes, including a fresh copy of its body and local facts.
+fn lambda_function(in self:Compiler,d:usize)->Bool =
+ is_kind(d,KFunction) && starts_with(spelling(d,0),0,"0L")
+
+fn lambda_arity(in self:Compiler,id:usize)->usize =
+ if is_kind(child(id,0),KOp) then 0 else arity(id)-1
+
+fn lambda_node(mut self:Compiler,kind:NodeKind,site start:usize,name:Bytes)->Unit = {
+ let span=source_span(NodeId(site))
+ let scope=NodeId(enclosing(site))
+ self.nodes.push(SyntaxNode(kind,span,ChildOffset(start),self.children.len-start,1,span.start,
+    false,false,false,NoFact,0,NoLink,name,0,scope))
+}
+
+fn lambda_parameter(mut self:Compiler,param:usize,t:Type)->Unit = {
+ let start=self.children.len
+ let leaf=self.nodes.len
+ let name=text(param)
+ lambda_node(KName,param,start,name)
+ lambda_node(KName,param,start,type_key(t))
+ self.children.push(NodeId(leaf))
+ self.children.push(NodeId(leaf+1))
+ lambda_node(KValues,param,start,"")
+}
+
+fn lambda_body(mut self:Compiler,site first:usize)->Unit = {
+ let count=site-first
+ need(count<=1048576 && self.cloned_nodes<=1048576-count,site,"lambda expansion too large")
+ self.cloned_nodes=self.cloned_nodes+count
+ let offset=self.nodes.len-first
+ for n in first..site {
+  let node=self.nodes[n]
+  let start=self.children.len
+  for i in 0..node.count {
+   let item=child(n,i)
+   ensure(item>=first && item<n,"invalid lambda tree")
+   self.children.push(NodeId(item+offset))
+  }
+  self.nodes.push(SyntaxNode(node.kind,node.span,ChildOffset(start),node.count,node.height,node.outer,
+    false,false,false,NoFact,0,node.link,node.qualified,0,node.enclosing))
+ }
+}
+
+// Focus follows the copy to report facts at the author's original byte
+// offsets, even for a callback inside a second inline callback.
+fn checked_node(in self:Compiler,n:usize)->usize = match self.nodes[n].link {
+ LambdaPart(next) => checked_node(next.raw),
+ InlineArgs(count) => n,
+ InstanceParent(parent) => n,
+ ImportedFile(file) => n,
+ NoLink => n
+}
+
+// Replace a lambda expression with a reference to its checked provider.
+// Keep the original children for source queries and case previews.
+fn bind_lambda(mut self:Compiler,id:usize)->Unit = {
+ ensure(is_kind(id,KLambda) && arity(id)>1,"expected lambda syntax")
+ let count=arity(id)
+ self.nodes[id].link=InlineArgs(count)
+ self.nodes[id].kind=KVariable
+ self.nodes[id].count=1
+}
+
+// Case previews compare the original syntax with a fresh parse. Keep
+// the earlier child list intact so this operation needs no second parse.
+fn restore_lambda(mut self:Compiler,id:usize)->Unit = match self.nodes[id].link {
+ InlineArgs(count) => {
+  self.nodes[id].kind=KLambda
+  self.nodes[id].count=count
+ },
+ LambdaPart(node) => (),
+ ImportedFile(file) => (),
+ InstanceParent(parent) => (),
+ NoLink => ()
+}
+
+// Resolve a callback input through two signatures. In map[A,B](...,
+// f:Transform[A,B]), the argument of Transform[X,Y] is X, which points
+// back to A. A may itself be a concrete application such as Option[T].
+fn bind_inline_input(mut self:Compiler,site pattern target ref param:usize,first:Bool)->Unit = {
+ let mut t=TUnknown
+ if is_kind(ref,KName) {
+  let index=formal(target,text(ref))
+  if index==0 then { t=type_at(ref) }
+  else {
+   let arg=child(pattern,index)
+   if is_kind(arg,KName) then {
+    let key=formal(template_of(site),text(arg))
+    t=if key==0 then type_at(arg) else type_argument(site,key-1)
+   } else if !unbound(site,arg) {
+    copy_pattern(site,arg)
+    let copy=copied_pattern()
+    concrete_type(copy)
+    t=type_at(copy)
+   }
+  }
+ }
+ if t!=TUnknown { bind(param,t,false,first) }
+}
+
+// When only the callback result is missing, probe an independent expression
+// on a fresh tree. Keep the original for the eventual concrete check. A
+// body with exits, patterns or nested lambdas needs a result context.
+fn infer_lambda(mut self:Compiler,site pattern id:usize)->Unit = {
+ let target=if is_kind(pattern,KTypeApply) then template_type(spelling(pattern,0)) else 0
+ if target!=0 && is_kind(target,KCallback) && unbound(site,pattern) {
+  let args=child(target,2)
+  let count=arity(args)
+  need(lambda_arity(id)==count,id,"lambda parameter count does not match callback")
+  let first=child(id,arity(id)-2)+1
+  let mut known=true
+  for n in first..id {
+   let k=node_kind(n)
+   if k==KBlock || k==KReturn || k==KTry || k==KLambda || k==KMatch { known=false }
+  }
+  let base=local_count()
+  for i in 0..count {
+   let ref=child(args,i)
+   let before=local_count()
+   let param=child(id,i)
+   bind_inline_input(site,pattern,target,ref,param,i==0)
+   if local_count()==before { known=false }
+  }
+  if known {
+   lambda_body(id,first)
+   let probe=self.nodes.len-1
+   check(probe,TUnknown)
+   let result=inferred_type(probe)
+   let output=child(target,3)
+   infer_projected(site,output,result,id,pattern)
+  }
+  rewind_locals(base)
+ }
+}
+
+fn lift_lambda(mut self:Compiler,id:usize,want:Type)->Unit = {
+ let cb=callback_id(want)
+ let args=child(cb,1)
+ let count=arity(args)
+ need(lambda_arity(id)==count,id,"lambda parameter count does not match callback")
+ let program=root()
+ let key=join_bytes("0L",number_text(arity(program)))
+ let first=child(id,arity(id)-2)+1
+ let captures=captured_locals(first,id)
+ let extra=map_len(captures)
+ if extra!=0 {
+  if !self.has_captures {
+   self.has_captures=true
+   self.captured_callbacks=word_map()
+  }
+  map_put(self.captured_callbacks,type_key(want),1)
+ }
+ let start=self.nodes.len
+ lambda_node(KName,id,self.children.len,key)
+ for i in 0..count {
+  let param=child(id,i)
+  need(binding_type(text(param))==TUnknown,param,"lambda parameter hides an active binding")
+  let t=child_type(args,i)
+  lambda_parameter(param,t)
+ }
+ for i in 0..extra {
+  let name=map_key(captures,i)
+  let param=map_get(captures,name)
+  let t=binding_type(name)
+  if writable(name) || name=="self" || !capture_value(t) {
+   report(source_span(NodeId(param)),"lambda_capture","capture an immutable plain local value","","",name,0)
+  }
+  lambda_parameter(param,t)
+ }
+ let groups=self.children.len
+ for i in 0..count+extra { self.children.push(NodeId(start+3*(i+1))) }
+ lambda_node(KParams,id,groups,"")
+ let params=self.nodes.len-1
+ let result=spelling(cb,2)
+ lambda_node(KName,id,self.children.len,result)
+ let offset=self.nodes.len-first
+ lambda_body(id,first)
+ let body=self.nodes.len-1
+ let index=self.children.len
+ self.children.push(NodeId(start))
+ self.children.push(NodeId(params))
+ self.children.push(NodeId(params+1))
+ self.children.push(NodeId(body))
+ lambda_node(KFunction,id,index,"")
+ let d=self.nodes.len-1
+ append_declaration(d)
+ inspect(d,true)
+
+ // Only the lifted function executes these nodes. Detach the old interval
+ // so linear scans of the caller cannot charge effects or calls twice.
+ for n in first..id {
+  self.nodes[n].link=LambdaPart(NodeId(n+offset))
+ }
+ let name=child(id,0)
+ bind_lambda(id)
+ let span=source_span(NodeId(id))
+ self.nodes[name].span=span
+ self.nodes[name].outer=span.start
+ rename_node(name,key)
+ note_number(name,d)
+ annotate(id,want)
+}

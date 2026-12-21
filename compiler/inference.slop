@@ -261,7 +261,7 @@ fn owner_argument(in self:Compiler,d pattern:usize)->Bool = {
 }
 
 fn infer_argument(mut self:Compiler,site pattern arg pass:usize)->Unit = {
- if inferred_type(arg)==TUnknown && unbound(site,pattern) && priority(arg)==pass {
+ if !is_kind(arg,KLambda) && inferred_type(arg)==TUnknown && unbound(site,pattern) && priority(arg)==pass {
   let target=if is_kind(pattern,KTypeApply) then template_type(spelling(pattern,0)) else 0
   if target!=0 && is_kind(target,KCallback) then infer_provider(site,pattern,arg,target)
   else {
@@ -292,13 +292,17 @@ fn infer_function(mut self:Compiler,site d:usize,want:Type)->Unit = {
   let g=child(params,0)
   infer_pattern(site,child(g,arity(g)-1),read_type(binding_type("self")),site)
  }
- for pass in 0..4 {
+ for pass in 0..(if compiler_mode() then 4 else 5) {
   let mut index=if skip then 0 else 1
   for i in 0..arity(params) {
    let group=child(params,i)
    let pattern=child(group,arity(group)-1)
    for j in 0..arity(group)-1 {
-    if index>0 { infer_argument(site,pattern,child(site,index),pass) }
+    if index>0 {
+     let arg=child(site,index)
+     if pass<4 then infer_argument(site,pattern,arg,pass)
+     else if is_kind(arg,KLambda) { infer_lambda(site,pattern,arg) }
+    }
     index=index+1
    }
   }

@@ -279,7 +279,9 @@ fn check_as(mut self:Compiler,id:usize,want:Type,callee:Bytes,argument:usize)->U
  if k==KVariable && binding_type(spelling(id,0))==TUnknown && callback_id(want)==0 {
   resolve_bare(id)
  }
- if callback_id(want)!=0 then supply_callback(id,want)
+ if callback_id(want)!=0 then {
+  if k==KLambda then lift_lambda(id,want) else supply_callback(id,want)
+ }
  else match k {
   KNumber => {
    let byte=want==TU8
@@ -324,7 +326,7 @@ fn check_as(mut self:Compiler,id:usize,want:Type,callee:Bytes,argument:usize)->U
  }
  let actual=inferred_type(id)
  if callback_id(actual)!=0 {
-  need(same_type(actual,want) && k==KVariable,id,"callback escapes its parameter")
+  need(same_type(actual,want) && (k==KVariable || k==KLambda),id,"callback escapes its parameter")
  }
  if owner_result(actual) { need(k==KCall,id,"an owned Result requires a direct call") }
  if scoped_type(actual) { check_scoped_operand(id,actual,want) }

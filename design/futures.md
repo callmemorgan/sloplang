@@ -138,6 +138,8 @@ For this report, passing the collector explicitly shows a model exactly which fu
 
 **Decision test.** The same operation should accept both a pure sum and a stateful collector, with the sum needing neither allocation nor mutation permission for its callback. A printing callback in a pure context must fail. Compare allocations and speed against the handwritten loop.
 
+**M13 result.** [An inline selector](../examples/threshold.slop) can capture an immutable cutoff. The [comparison](../benchmarks/iteration/README.md#capturing-a-threshold) checks the sum and overflow position against a loop. It also shows how repeating a callback can reverse a token saving.
+
 ### 6. Persistent values
 
 In [Clojure’s terms](https://clojure.org/about/state), the report has a stable identity, while the old 190 ms result and the new 137 ms result are two distinct values. Ordinary copies are enough to keep both around. [Persistent collections](https://clojure.org/reference/data_structures) could share unchanged parts, and [transients](https://clojure.org/reference/transients) could build a new value under exclusive access. The key design choice is whether every collection supports this or callers opt in through a library.

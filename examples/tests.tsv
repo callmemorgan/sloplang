@@ -18,3 +18,4 @@ report	examples/report.slop		3\n5\n8\n		0
 history	examples/history.slop		190\n183\n137\n		0
 workers	examples/workers.slop		137\n5\n142\n		0
 worker_filter	examples/worker_filter.slop		3\n5\n137\n145\n		0
+threshold	examples/threshold.slop		8\n5\n0\n		0

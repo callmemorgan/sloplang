@@ -156,7 +156,8 @@ fn reuse_definitions(mut self:Compiler)->Unit = {
   }
  }
  for i in k..prior.definitions.len {
-  ensure(template_of(prior,prior.definitions[i].node.raw)!=0,"unmatched base definition")
+  let id=prior.definitions[i].node.raw
+  ensure(template_of(prior,id)!=0 || lambda_function(prior,id),"unmatched base definition")
  }
 }
 

@@ -23,7 +23,11 @@ static SlopVec borrow(Request *data, size_t n) {
 #ifndef OUTPUTS
 __attribute__((noinline))
 static int reduce(Request *data, size_t n, size_t seed, size_t *out) {
+#ifdef CAPTURE_MINIMUM
+    SUM_TYPE result = KERNEL(borrow(data, n), data[0].f_ms / 2, seed);
+#else
     SUM_TYPE result = KERNEL(borrow(data, n), seed);
+#endif
     if (result.tag == 1) { *out = result.data.p_Ok; return 0; }
     if (result.tag != 2) abort();
     *out = result.data.p_Err.f_row;
@@ -37,7 +41,7 @@ _Static_assert(sizeof(Request) == 16 && offsetof(Request, f_ms) == 8, "requires 
 // Observe allocator calls linked from the executable. This excludes
 // allocations inside dynamic libraries, including any thread setup.
 static volatile int observing;
-static size_t allocations, resizes, releases, largest, growth_live;
+static volatile size_t allocations, resizes, releases, largest, growth_live;
 void *__real_malloc(size_t);
 void *__real_calloc(size_t, size_t);
 void *__real_realloc(void *, size_t);
@@ -97,7 +101,11 @@ static Expected fill(Request *data, size_t n, uint32_t *state) {
     for (size_t i = 0; i < n; ++i) {
         *state = 1664525u * *state + 1013904223u;
         data[i] = (Request){(*state >> 16) % 700, 1 + *state % 1000};
-        if (data[i].f_status / 100 == 5) {
+        if (data[i].f_status / 100 == 5
+#ifdef CAPTURE_MINIMUM
+            && data[i].f_ms >= data[0].f_ms / 2
+#endif
+        ) {
             result.sum += data[i].f_ms;
             ++result.hits;
             result.last = i;

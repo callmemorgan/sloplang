@@ -37,6 +37,7 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 | [generics](generics.slop) | Read a setting or use a default | `port=8080\n` with arguments `port 80` | `8080` |
 | [inventory](inventory.slop) | Combine duplicate keys in an ordered map | `washers 4\nbolts 2\nbolts 3\n` | `bolts 5`, `washers 4` |
 | [verify_pair](verify_pair.slop) | Check two workspaces in parallel and save both results | [Two copies of overlap](#check-two-workspaces) | `passed`, `passed` |
+| [threshold](threshold.slop) | Capture a minimum duration in a callback | None | `8`, `5`, `0` |
 | [workers](workers.slop) | Confirm two sums before combining them | None | `137`, `5`, `142` |
 | [worker_filter](worker_filter.slop) | Collect selected durations in input order across batches | None | `3`, `5`, `137`, `145` |
 | [history](history.slop) | Keep a baseline, a correction and a refiltered report | None | `190`, `183`, `137` |
@@ -46,6 +47,15 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 | [dispatch](dispatch.slop) | Pass owned buffers to a pair of child processes | None | `sender kept three`, `one`, `two`, `three` |
 
 [`./slop test`](../tools/testing.md) checks the programs listed in [tests.tsv](tests.tsv) using that file's inputs. The [nested vector tests](../bootstrap/test_nested_vectors.py) cover `transpose` and the [launcher tests](../tools/test_cli.py) cover `verify_pair`.
+
+## Capture a report threshold
+
+```sh
+./slop run examples/threshold.slop
+./slop focus slow --file examples/threshold.slop --at 8 --json
+```
+
+[The example](threshold.slop) sums the durations of server errors that took at least `minimum` milliseconds. At 0 ms both matching rows contribute, for a total of 8. At 5 ms just the second one contributes. At 6 ms neither does. [The inline selector](../design/card.md#scoped-lambdas) captures the threshold. Its fold step needs only the total, duration and index supplied by the iterator.
 
 ## Run the report on supervised workers
 

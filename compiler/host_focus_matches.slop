@@ -68,8 +68,9 @@ fn checked_matches(in self:Compiler,sites:WordMap)->Vec[CheckedMatch] = {
  let program=root()
  for i in 0..arity(program) {
   let d=child(program,i)
-  if is_kind(d,KFunction) {
-   for n in signature_end(d)+1..d {
+  if is_kind(d,KFunction) && !lambda_function(d) {
+   for source in signature_end(d)+1..d {
+    let n=checked_node(source)
     if is_kind(n,KMatch) && selected_sum(NodeId(sum_id(inferred_type(child(n,0))))) {
      let key=match_key(n)
      if self.case_edits.len==0 && !map_has(sites,key) { map_put(sites,key,map_len(sites)+1) }

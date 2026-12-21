@@ -32,6 +32,25 @@ We use [one shared report](futures.md#one-change-seven-designs) to test these mi
 
 The [verifier plan](lab.md#build-order) tracks a separate question. Which parts of a running program can we prove? A feature may work in the native compiler while its proof remains open.
 
+## Beyond the first report
+
+The report now works in all six milestones above. The next question is how much of its code a model can omit while keeping the same guarantees. Use the [pipeline sketch](../examples/pipeline.slop) as a target. Keep each step independently usable.
+
+```mermaid
+flowchart LR
+    P["M9 · One-pass pipelines"] --> C["M13 · Scoped lambdas"]
+    C --> F["M15 · Filter and fold"]
+    A["M14 · Recoverable arithmetic"] --> F
+    A --> V["Check arithmetic contracts"]
+    B["M8 · Verified boundaries"] --> V
+```
+
+| Milestone | Status | Decision test |
+| --- | --- | --- |
+| M13 · Scoped lambdas | [Delivered](#m13-pass-a-scoped-lambda) | Capture a threshold in the report. Check effect bounds, cleanup on early exits and the absence of heap allocations for captures. |
+| M14 · Recoverable arithmetic | Next | Let a checked sum return an error on overflow. Test every integer width and keep error handling visible. |
+| M15 · Filter and fold | Candidate | Feed a filter directly to a checked fold. Keep a single pass, observable callback order, original error positions and a bounded loan. |
+
 ## How we judge progress
 
 The same seven questions apply across releases. Check the first four at each milestone and the remaining three as those capabilities develop. Record what was tested, proved, assumed or left open. Keep failures visible even when another measure improves.
@@ -67,6 +86,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M10 | [Check the report's storage and cleanup](#m10-check-the-reports-storage-and-cleanup) |
 | M11 | [Keep old reports available](#m11-keep-old-reports-available) |
 | M12 | [Run the report on supervised workers](#m12-run-the-report-on-supervised-workers) |
+| M13 | [Pass a scoped lambda](#m13-pass-a-scoped-lambda) |
+
+### M13. Pass a scoped lambda
+
+[The selector](../examples/threshold.slop) captures a different minimum duration on each call. The [checker](../compiler/host_captures.slop) allows immutable plain data and rejects owners, views and resource handles. [Tests](../bootstrap/test_lambdas.py) exercise nested and recursive calls, local returns and cleanup.
+
+The [measurements](../benchmarks/iteration/README.md#capturing-a-threshold) cover compiler growth, callback spelling and the cost of reading and returning four bodies. In this example, inlining a callback once saves tokens. Reusing a named helper four times costs less than repeating the lambda.
 
 ### M12. Run the report on supervised workers
 

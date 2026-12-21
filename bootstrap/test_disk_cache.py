@@ -284,6 +284,17 @@ pub fn value(n:usize)->usize = if same(Key(n),Key(0)) then 0 else first(n-1)
         api.write_bytes(direct)
         self.assertEqual(self.paired()["reused"], 0)
 
+    def test_lambda_and_named_callback_abi_changes_do_not_reuse_stale_bodies(self):
+        from bootstrap.test_lambdas import SWITCH
+
+        captured = SWITCH.encode()
+        plain = captured.replace(b"|x| x+offset", b"inc")
+        self.assertEqual(self.paired(source=plain)["cache"], "miss")
+        for source in (captured, plain, captured, captured.replace(b"x+offset", b"x+3")):
+            self.assertEqual(self.paired(source=source)["cache"], "partial")
+            self.assertEqual(self.paired(source=source)["cache"], "hit")
+        self.paired(source=captured.replace(b"x+offset", b"x+missing"), status=1)
+
     def test_hiding_a_field_invalidates_a_cached_reader(self):
         api = self.work / "api.slop"
         visible = b"pub type T = private {x:usize}\npub fn make()->T = T(1)\n"

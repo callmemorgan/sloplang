@@ -61,6 +61,8 @@ Both calls use [the same helper](../examples/accumulate.slop). The first passes 
 
 For a call that accepts callbacks, `--checked --json` and `--at BYTE --json` include `callee_effects`. This list excludes the cost of evaluating arguments, which still counts toward the enclosing function's effects. Each entry in `callback_arguments` gives the parameter, provider, allowed `bound` and provider's `effects`. If `forwarded` is true, the provider is a parameter and its bound still applies. If `invoked` is true, the helper might call that callback, even if only on one branch.
 
+Run `./slop focus slow --file examples/threshold.slop --at 8 --json` to inspect two [scoped lambdas](../design/card.md#scoped-lambdas). An inline provider has `provider` set to `lambda` and a `captures` list with each name and type. The selector captures `minimum` of type `usize`. The step captures nothing. Querying a call inside the lambda still uses offsets in the original function body.
+
 ## Follow callers across files
 
 Run `./slop focus run_batch --file tools/test.slop --root . --callers --all-files` to see both `tools/test.slop.compile_window` and `tools/test.slop.execute_window`. To follow `std/process.slop.run_batch` all the way to `main`, try the first command below. The second searches Slop's own compiler.

@@ -190,6 +190,7 @@ fn plan_case(mut self:Compiler,plan:CasePlan,shared:Bytes)->Unit = {
 // of the intended declaration, match or main block. The source outside
 // those edits is copied verbatim, including all grouping and comments.
 fn isolate_case(mut self:Compiler,plan:CasePlan,before after:usize)->Unit = {
+ restore_lambda(before)
  let k=node_kind(before)
  let editable=k==KTags || k==KMatch || k==KBlock || k==KFunction
  let extra=if editable then map_get(plan.changes,number_text(before)) else 0
@@ -267,6 +268,7 @@ fn reparse_case(mut self:Compiler,plan:CasePlan,base:CaseBuiltins)->Unit = {
  self.instances.clear()
  self.copied_pattern=NodeId(0)
  self.cloned_nodes=0
+ self.has_captures=false
  self.root_capacity=0
  self.templates=collect_templates()
  check_unit()

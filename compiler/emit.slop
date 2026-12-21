@@ -146,7 +146,8 @@ fn emit_call(mut self:Compiler,id:usize)->Unit =
  else if parallel_fold(spelling(id,0)) then emit_fold(id)
  else if !compiler_mode() && integer_primitive(spelling(id,0)) then emit_integer_call(id)
  else if number_of(child(id,0))!=0 && is_kind(number_of(child(id,0)),KCallback) then
-  render(id,"v_$0($*)")
+  render(id,if !has_environment(number_of(child(id,0))) then "v_$0($*)"
+    else if arity(id)==1 then "v_$0.call(v_$0.scope)" else "v_$0.call(v_$0.scope, $*)")
  else render(id,"sl_$0($*)")
 
 fn bad_emit(mut self:Compiler,id:usize)->Unit = error_at(id,"cannot emit expression")
@@ -164,7 +165,7 @@ fn write_expr(mut self:Compiler,id:usize)->Unit = {
   KNo => render(id,"false"),
   KVariable => if is_fact(child(id,0),GenericCase) then emit_generic_case(id)
    else if is_fact(child(id,0),EmptyConstructor) then render(id,"sl_$0()")
-   else if number_of(child(id,0))!=0 then render(id,"sl_$0")
+   else if number_of(child(id,0))!=0 then emit_provider(id)
    else render(id,"v_$0"),
   KBorrowMut => if !compiler_mode() || vector(inferred_type(id)) then write_place(id)
    else render(id,"v_$0"),
@@ -415,6 +416,7 @@ fn emit_program(mut self:Compiler)->Unit = {
  functions(true)
  if !compiler {
   emit_guards(file)
+  emit_adapters()
   emit_visitors(file)
  }
  functions(false)

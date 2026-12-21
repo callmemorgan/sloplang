@@ -241,6 +241,49 @@ fn main()->usize = choose(now(),nil,now)
         self.assertEqual(main["effects"], ["clock"])
         self.assertEqual(main["expression"]["callee_effects"], [])
 
+    def test_lambda_source_slots_effects_and_capture_types(self):
+        path = ROOT / "examples/threshold.slop"
+        source = path.read_bytes()
+        info = self.query("slow", "--file", path, "--at", "8")
+        start, end = info["body"]
+        body = source[start:end]
+        pick, step = info["instances"][0]["expression"]["callback_arguments"]
+        self.assertEqual((pick["provider"], pick["effects"], step["captures"]), ("lambda", [], []))
+        self.assertEqual(pick["captures"], [{"name": "minimum", "type": "usize"}])
+        for target, kind in [(b"|r|", "lambda"), (b"server", "call"), (b"|total", "lambda")]:
+            data = self.query("slow", "--file", path, "--at", str(body.index(target)))
+            expr = data["instances"][0]["expression"]
+            self.assertEqual(expr["kind"], kind)
+            self.assertTrue(body[slice(*expr["span"])].startswith(target))
+        self.assertEqual(self.invoke("server", "--file", path, "--callers"), b"slow\n")
+        symbols = json.loads(self.invoke("--symbols", "--checked", "--file", path, "--json", raw=True))
+        self.assertNotIn("lambda", symbols["effects"])
+        self.assertFalse(any(k.startswith("0L") for k in symbols["effects"]))
+
+    def test_lambda_match_case_preview_and_parameter_scope(self):
+        self.entry.write_text("""type Reply = Start | Stop
+type Ord = fn(Reply)->usize !{}
+fn run(x:Reply,f:Ord)->usize = f(x)
+fn main()->Unit = {
+ let n=4
+ print_num(run(Start,|answer| match answer { Start=>n,Stop=>0 }))
+}
+""")
+        q = ("Reply", "--file", self.entry)
+        match, = self.query(*q, "--matches")["matches"]
+        self.assertEqual((match["function"], match["site"]), ("main", 1))
+        change = self.query(*q, "--add-case", "Pause", "--arm", "3")
+        self.assertEqual([e["text"] for e in change["edits"]], [" | Pause", ", Pause => 3"])
+        self.assertEqual(self.entry.read_text().count("Pause"), 0)
+        self.entry.write_text("""type Hidden = Foo | Bar
+type Step = fn(usize)->usize !{}
+fn apply(f:Step)->usize = f(3)
+fn main()->usize = apply(|Foo| Foo+2)
+""")
+        context = self.invoke("main", "--file", self.entry).decode()
+        self.assertNotIn("Hidden", context)
+        self.assertEqual(context, Program.load(self.entry, compiler=SLOPC).context("main"))
+
     def test_pipeline_call_context_spans_and_forwarding(self):
         report = ROOT / "examples/report.slop"
         query = "sum", "--file", report

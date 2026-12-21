@@ -86,11 +86,28 @@ type Transform[A,B] = fn(A)->B !{}
 fn identity[T](x:T)->T = x
 ```
 
-Slop infers type arguments from the expected result, other arguments and named callback signatures. If the type is unclear, write it out with `None[usize]()` or `Pair[u8,Bytes](65,"A")`. A callback argument must be a concrete named function or a forwarded callback with compatible effects.
+Slop infers type arguments from the expected result, other arguments and named callback signatures. If the type is unclear, write it out with `None[usize]()` or `Pair[u8,Bytes](65,"A")`. A callback argument can be a concrete named function, a forwarded callback or a [scoped lambda](#scoped-lambdas) with compatible effects.
 
 Import the [standard helpers](../examples/generics.slop) with `use std.option.{Option,map,unwrap_or}`, `use std.pair.{Pair,swap}` or `use std.result.{map_ok,map_error,and_then}`. The compiler checks each concrete specialization. An unused generic function body can still have type errors.
 
 Records and functions can specialize on owned types. For `type Box[T] = {value:T}`, a `Box[usize]` stays copyable while a `Box[Vec[usize]]` owns its vector. A function can borrow an owned value with `in` or `mut`, or return a fresh or moved one. Ordinary union payloads and callbacks still require copyable values. Views, callbacks and `Unit` cannot fill a user-defined type parameter. Built-in `Result` also permits `Unit`, `ByteVec`, `Vec[T]` and owning records as its success type. Trait bounds and recursive layouts are unsupported.
+
+### Scoped lambdas
+
+Pass a lambda directly to a callback parameter. Write `|x| x+1`, `|a b| a+b` or `|| 42`. The last form takes no arguments. A Boolean OR still goes between two expressions. The [threshold example](../examples/threshold.slop) uses a selector and a three-argument fold step.
+
+```slop
+use std.option.{Option,map,unwrap_or}
+fn main()->Unit = {
+  let offset=5
+  let result=map(Some(3),|x| x+offset)
+  print_num(unwrap_or(result,0))
+}
+```
+
+The callback type supplies the parameter types. A simple expression can help infer a missing result type. For a block, match, nested lambda or `?`, give the call a result context when needed. You can spell out the types as `map[usize,usize](Some(3),|x| x+offset)`. An early `return` or `?` exits the lambda itself.
+
+A lambda can copy immutable plain locals, including `Bytes` and records without handles. It cannot capture a mutable binding, owner, view, resource handle, callback or implicit `self`. Bind the plain value you need before the call. You can forward a callback to another helper. You cannot store or return it. The [cost comparison](../benchmarks/iteration/README.md#capturing-a-threshold) shows when a named helper uses fewer tokens.
 
 ### Growable vectors
 
@@ -223,7 +240,7 @@ Pass `in rows:Rows[i16]` for reading or `mut rows:Rows[i16]` for exclusive updat
 
 ### Effects and storage
 
-Slop has nine services, written as `!{io,fs,alloc,args,clock,state,parallel,env,process}`. A missing effect list infers effects, while `!{}` allows none. Calls count transitively. Declare `type Sink = fn(u8)->Unit !{io}` to accept a named function as a callback, provided its signature and effects fit. Stored callbacks, closures and lambda arguments are unsupported.
+Slop has nine services, written as `!{io,fs,alloc,args,clock,state,parallel,env,process}`. A missing effect list infers effects, while `!{}` allows none. Calls count transitively. Declare `type Sink = fn(u8)->Unit !{io}` to accept a named function or scoped lambda whose signature and effects fit.
 
 The callback type sets a ceiling. When a helper infers its effects, each call counts the effects of the functions the helper might invoke, including through another helper. A function's explicit list always counts in full. An unused callback must still fit its type. See [one helper that sums or collects](../examples/accumulate.slop).
 
@@ -272,7 +289,7 @@ fn transfer(mut src dst:u32,n:u32)->Unit
 
 ## Proposed syntax
 
-The [design](language.md#functional-programming-under-an-explicit-cost-model) proposes pipelines, lambdas and fallible arithmetic. The parser can read the following sketch. Neither the native compiler nor the scalar lab can execute it.
+The native compiler supports pipes and [scoped lambdas](#scoped-lambdas). The following sketch also needs the proposed slice type, scoped filter and fallible arithmetic. The parser can read it. Neither the native compiler nor the scalar lab can execute the whole sketch.
 
 ```slop
 fn sum_even(in xs:[u32])->Result[u32,Overflow]

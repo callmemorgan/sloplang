@@ -108,7 +108,9 @@ fn use_target(in self:Compiler,n:usize)->usize = {
  match self.nodes[n].link {
   ImportedFile(id) => { file=id.raw },
   NoLink => ensure(false,"unresolved import"),
-  InstanceParent(id) => ensure(false,"expected an import")
+  InstanceParent(id) => ensure(false,"expected an import"),
+  LambdaPart(id) => ensure(false,"expected an import"),
+  InlineArgs(count) => ensure(false,"expected an import")
  }
  file
 }

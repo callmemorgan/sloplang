@@ -8,6 +8,7 @@ fn display_symbol(in self:Compiler,name:Bytes)->Bytes = {
  }
  let mut symbol=name
  if starts_with(name,0,"0N_") then { symbol=name[3..name.len] }
+ else if starts_with(name,0,"0L") then { symbol="lambda" }
  else if file<module_count() && i>0 && starts_with(name,i,"_") {
   symbol=file_symbol(FileId(file),name[i+1..name.len])
  }

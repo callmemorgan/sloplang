@@ -55,8 +55,9 @@ def check_context(functions):
     if ("call", "locate_exits", scan.var("body"), ZERO, ID) not in nodes(functions["inspect"]):
         raise ValueError("unsupported function traversal")
     match functions["locate_exits"][-1]:
-        case ("block", binding, ("branch", jumps, _, ("block", *_, hook, _, loop))):
-            if (binding != tag or jumps != ("either", kind_is(kind, "break"), kind_is(kind, "continue"))
+        case ("block", binding, ("branch", inline, ("unit",), ("branch", jumps, _, ("block", *_, hook, _, loop)))):
+            if (binding != tag or inline != kind_is(kind, "lambda")
+                    or jumps != ("either", kind_is(kind, "break"), kind_is(kind, "continue"))
                     or hook != ("branch", is_range, ("block", ("call", "mark_successors", ID)))
                     or loop != ("range_loop", "i", ZERO, ("call", "arity", ID), visit)):
                 raise ValueError("unsupported successor hook")

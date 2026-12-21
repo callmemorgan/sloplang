@@ -151,7 +151,9 @@ fn instantiate(mut self:Compiler,site:usize)->Unit = {
    match self.nodes[frame].link {
     InstanceParent(id) => { frame=id.raw },
     NoLink => { frame=0 },
-    ImportedFile(id) => ensure(false,"expected an instance parent")
+    ImportedFile(id) => ensure(false,"expected an instance parent"),
+    LambdaPart(id) => ensure(false,"expected an instance parent"),
+    InlineArgs(count) => ensure(false,"expected an instance parent")
    }
   }
   need(self.instances.len<4096,site,"too many generic specializations")

@@ -60,7 +60,7 @@ def check_node_table_use(node):
         case ("project", _, "len") | ("slot_index", _, _):
             return
         case ("method", _, "push", ("call", "SyntaxNode", *_)):
-            # host_functions checks both constructors and their owners.
+            # host_functions checks each constructor and its owner.
             return
         case ("borrow_mut", "self", "nodes"):
             raise ValueError("review mutable syntax node table loan")
@@ -78,6 +78,50 @@ def check_node_table_use(node):
                 raise ValueError("review nested syntax node write")
 
 
+def check_lambda_nodes(functions):
+    """Only a lambda can turn into a provider. Restore only its saved arity."""
+    slot = ("slot_index", ("field", "self", "nodes"), ID)
+    link, kind, count = (("project", slot, f) for f in ("link", "kind", "count"))
+    size = ("call", "arity", ID)
+    saved = scan.var("count")
+    test = ("both", node_is(ID, "lambda"), ("compare", size, ">", ONE))
+    bind = ("block", ("call", "ensure", test, string("expected lambda syntax")),
+            ("bind", "count", size), ("store", link, ("call", "InlineArgs", saved)),
+            ("store", kind, scan.var("KVariable")), ("store", count, ONE))
+    undo = ("block", ("store", kind, scan.var("KLambda")), ("store", count, saved))
+    restore = ("match", link, ("arm", "InlineArgs", "count", undo),
+               ("arm", "LambdaPart", "node", ("unit",)), ("arm", "ImportedFile", "file", ("unit",)),
+               ("arm", "InstanceParent", "parent", ("unit",)), ("arm", "NoLink", ("unit",)))
+    if (functions["bind_lambda"][-1] != bind or functions["restore_lambda"][-1] != restore
+            or sum(scan.call_count(fn, "InlineArgs") for fn in functions.values()) != 1
+            or sum(scan.call_count(fn, "bind_lambda") for fn in functions.values()) != 1
+            or sum(scan.call_count(fn, "restore_lambda") for fn in functions.values()) != 1
+            or ("call", "bind_lambda", ID) not in nodes(functions["lift_lambda"])
+            or ("call", "restore_lambda", scan.var("before")) not in nodes(functions["isolate_case"])):
+        raise ValueError("review lambda provider or preview transformation")
+    # Synthetic headers cannot supply expression nodes or proven reads.
+    headers = {scan.var(k) for k in ("KName", "KValues", "KParams", "KFunction")}
+    for fn in functions.values():
+        for call in nodes(fn):
+            if call[:2] == ("call", "lambda_node") and call[2] not in headers:
+                raise ValueError("review lambda header kind")
+    n, first, offset, item = map(scan.var, ("n", "first", "offset", "item"))
+    table = ("field", "self", "nodes")
+    children = ("field", "self", "children")
+    copy = ("range_loop", "i", ZERO, ("field", "node", "count"),
+            ("bind", "item", ("call", "child", n, scan.var("i"))),
+            ("call", "ensure", ("both", ("compare", item, ">=", first), ("compare", item, "<", n)),
+             string("invalid lambda tree")),
+            ("method", children, "push", ("call", "NodeId", ("add", item, offset))))
+    body = functions["lambda_body"][-1]
+    if (body[-2] != ("bind", "offset", ("sub", ("project", table, "len"), first))
+            or body[-1][:-1] != ("range_loop", "n", first, scan.var("site"),
+                                 ("bind", "node", ("slot_index", table, n)),
+                                 ("bind", "start", ("project", children, "len")), copy)
+            or body[-1][-1][:3] != ("method", table, "push")):
+        raise ValueError("review lambda body copy")
+
+
 def host_functions(compiler, data):
     """Check the live Slop tables that supply mutability and marker facts."""
     program = [scan.tree(node, data) for node in declarations(compiler, data)]
@@ -86,6 +130,7 @@ def host_functions(compiler, data):
     check_kinds(program, functions, records)
     check_types(program, functions, records)
     check_facts(program, functions)
+    check_lambda_nodes(functions)
     signatures = scan.prelude_signatures(functions)
     scan.check_registration(signatures, "baseline", "host", "in Compiler", "")
     if any(scope != "legacy" and functions.keys() & set(names.split(" ")) for scope, _, _, names in signatures):
@@ -138,14 +183,16 @@ def host_functions(compiler, data):
     position = syntax.index(("field_decl", "fact", "NodeFact"))
     constructors = [(name, call) for name, fn in functions.items() for call in nodes(fn)
                     if call[:2] == ("call", "SyntaxNode")]
-    sources = {"append_node": scan.var("kind"), "clone_tree": ("field", "node", "kind")}
+    sources = {"append_node": scan.var("kind"), "clone_tree": ("field", "node", "kind"),
+               "lambda_node": scan.var("kind"), "lambda_body": ("field", "node", "kind")}
     kind = syntax.index(("field_decl", "kind", "NodeKind"))
     if (sorted(name for name, _ in constructors) != sorted(sources)
             or any(len(call) != len(syntax) or call[position] != scan.var("NoFact") for _, call in constructors)):
         raise ValueError("review initial numeric markers")
     for field in ("restricted", "hidden"):
         visibility = syntax.index(("field_decl", field, "Bool"))
-        flags = {"append_node": ("no",), "clone_tree": ("field", "node", field)}
+        flags = {"append_node": ("no",), "clone_tree": ("field", "node", field),
+                 "lambda_node": ("no",), "lambda_body": ("no",)}
         if any(call[visibility] != flags[name] for name, call in constructors):
             raise ValueError("review record constructor visibility")
     entry = scan.var("entry")
@@ -167,7 +214,9 @@ def host_functions(compiler, data):
     first_at = syntax.index(("field_decl", "first", "ChildOffset"))
     count_at = syntax.index(("field_decl", "count", "usize"))
     intervals = {"append_node": (("call", "ChildOffset", scan.var("first")), count),
-                 "clone_tree": (("call", "ChildOffset", start), ("sub", ("project", children, "len"), start))}
+                 "clone_tree": (("call", "ChildOffset", start), ("sub", ("project", children, "len"), start)),
+                 "lambda_body": (("call", "ChildOffset", start), ("field", "node", "count"))}
+    intervals["lambda_node"] = intervals["clone_tree"]
     size = ("project", slot, "count")
     first = ("project", ("project", slot, "first"), "raw")
     child = ("project", ("slot_index", children, ("add", first, i)), "raw")
@@ -185,12 +234,15 @@ def host_functions(compiler, data):
             or functions["annotate"][-1] != ("call", "set_fact", ID, ("call", "HasType", scan.var("t")))):
         raise ValueError("review numeric marker storage")
     # Public declaration offsets now live outside the fact slot. Only
-    # note_number may construct a numeric fact. No direct kind updates.
+    # note_number may construct a numeric fact. The two lambda updates
+    # already checked in full above never touch a marked read or addition.
     stores = []
     roles = {scan.var(role) for role in ("ResultCall", "EmptyConstructor", "GenericCase", "VectorCall", "OwningRecord")}
     for name, fn in functions.items():
         for node in nodes(fn):
             check_node_table_use(node)
+            if name in ("bind_lambda", "restore_lambda"):
+                continue
             match node:
                 case ("store", ("project", ("slot_index", ("field", "self", "nodes"), _), "fact" | "kind"), _):
                     stores.append((name, node))
@@ -519,7 +571,8 @@ def check_guard_lowering(functions, checked, emitted):
     # read of a local variable must still render the original spelling.
     variable = ("branch", ("call", "is_fact", NAME, scan.var("GenericCase")), ("call", "emit_generic_case", ID),
                 ("branch", ("call", "is_fact", NAME, scan.var("EmptyConstructor")), render("sl_$0()"),
-                 ("branch", ("compare", ("call", "number_of", NAME), "!=", ZERO), render("sl_$0"), local)))
+                 ("branch", ("compare", ("call", "number_of", NAME), "!=", ZERO),
+                  ("call", "emit_provider", ID), local)))
     place = ("either", ("negate", ("call", "compiler_mode")), ("call", "vector", ("call", "inferred_type", ID)))
     expected = {
         "KBranch": render("($0 ? $1 : $2)"), "KBoth": render("($0 && $1)"), "KEither": render("($0 || $1)"),

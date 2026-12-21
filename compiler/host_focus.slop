@@ -259,6 +259,7 @@ fn focus_walk(in self:Compiler,index:FocusIndex,uses:FocusUses,scope:FocusScope,
     map_put(scope.contexts,spelling(item.raw,0),1)
    }
   } else if k==KRangeLoop && i==2 then focus_bind(scope,child(id,0))
+  else if k==KLambda && i+1<arity(id) then focus_bind(scope,item.raw)
   else if k==KArm && i>0 && i+1<arity(id) { focus_bind(scope,item.raw) }
  }
  while word_len(scope.bindings)>base decreases word_len(scope.bindings) {

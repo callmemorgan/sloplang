@@ -266,7 +266,10 @@ fn write_index(in self:Compiler)->Unit = {
    json_string(dst,self.modules[file].path)
   } else buf_append(dst,"null")
   buf_append(dst,",\"name\":")
-  json_string(dst,original(name))
+  if lambda_function(d.node.raw) then {
+   json_string(dst,"lambda")
+   buf_append(dst,",\"lambda\":true")
+  } else json_string(dst,original(name))
   if template_of(d.node.raw)!=0 {
    buf_append(dst,",\"specialization\":")
    json_string(dst,display_name(text(name)))

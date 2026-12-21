@@ -51,7 +51,7 @@ fn callback_flow(mut self:Compiler,program:usize)->Unit = {
   if is_kind(d,KFunction) {
    let params=child(d,1)
    for n in signature_end(d)+1..d {
-    if is_kind(n,KCall) {
+    if is_kind(n,KCall) && checked_node(n)==n {
      let name=child(n,0)
      let target=number_of(name)
      if target!=0 {
@@ -115,7 +115,8 @@ fn applied_effects(in self:Compiler,call:usize)->usize = {
 fn local_effects(in self:Compiler,d:usize,users:CallEdges)->usize = {
  let mut bits=number_of(d)
  for id in signature_end(d)+1..d {
-  if is_kind(id,KMethod) then { bits=merge_effects(bits,method_effects(id)) }
+  if checked_node(id)!=id then ()
+  else if is_kind(id,KMethod) then { bits=merge_effects(bits,method_effects(id)) }
   else if is_kind(id,KScratch) then { bits=merge_effects(bits,516) }
   else if is_kind(id,KCall) {
    let site=child(id,0)

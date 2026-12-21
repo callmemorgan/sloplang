@@ -51,3 +51,44 @@ These measurements use `o200k_base` at M9.
 - **Whole source.** The compiler grew from 100,886 tokens after M6 to 104,111 at M9. The handwritten C support stayed at 65,247. The [counting rules](../README.md#compilers-and-runtime) exclude generated C.
 - **Syntax only.** Changing just the three pipes in the report to direct calls kept the source at 331 tokens and produced identical C. Both spellings also used 334 tokens on `cl100k_base`.
 - **Editing.** Six cold requests, each returning one unchanged body, used 2,161 tokens with whole-file context or 1,166 with Focus. This adds the source view and returned body for each request. It excludes commands, metadata, prompts and retries. The [model evaluation](../../design/lab.md#tests-that-could-change-the-design) still needs actual repairs and reading checks.
+
+## Capturing a threshold
+
+[The threshold example](../../examples/threshold.slop) changes the minimum duration on each call. Its selector reads the captured number. Its fold step receives the running total, duration and original row index.
+
+```sh
+.venv/bin/python -m benchmarks.lambdas --trials 12
+CC=clang .venv/bin/python -m benchmarks.lambdas --trials 12
+```
+
+The [runner](../lambdas.py) adds a starting total to the example so the sum can continue across 256 batches of 65,536 rows each. It reuses the [driver](driver.c) above. The minimum for each batch is half of the first duration, rounded down. The [direct Slop loop](threshold.slop) uses the same test and overflow guard.
+
+Each build selected 1,786,570 of the 16,777,216 rows. The sum was 1,092,862,823. With a starting total one above the largest safe value, both programs reported row 16,777,212 as the first overflow. The wrappers observed no direct allocator calls during reduction.
+
+| Build | Sum with lambda, ms | Sum with loop, ms | Overflow with lambda, ms | Overflow with loop, ms | Executable `.text` bytes, lambda / loop |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| GCC 16.2.1 | 19.451 | 19.319 | 19.381 | 19.346 | 2,908 / 2,188 |
+| Clang 23.1.7 | 37.187 | 37.674 | 37.272 | 37.548 | 2,789 / 2,360 |
+
+These are medians over 12 trials on the same model of processor, pinned to logical CPU 4, using `-O3`. Code size includes the driver. The callback version also includes the indirect call guard. The close timings within each build are specific to this workload. The two compilers produced substantially different timings on the same input.
+
+### Three token measures at M13
+
+```sh
+.venv/bin/python -m benchmarks.tokens --against 6c98e3c
+.venv/bin/python -m benchmarks.lambdas --tokens
+.venv/bin/python -m benchmarks.edits --files examples/threshold.slop --root . --check
+```
+
+**Whole source.** On `o200k_base` the compiler grew from 104,928 tokens at M12 to 108,620 at M13. Handwritten C support stayed at 69,789 tokens. The [counting rules](../README.md#compilers-and-runtime) exclude the generated snapshot.
+
+**Callback spelling.** The runner builds and executes complete programs using `std.option.map`. One spells the increment as `|x| x+1` at each use. The other defines `fn inc(x:usize)->usize = x+1` once and passes `inc`. The inputs, imports, output operations and whitespace outside the change are identical. Both `o200k_base` and `cl100k_base` gave these counts.
+
+| Uses | Inline | Named |
+| ---: | ---: | ---: |
+| 1 | 37 | 44 |
+| 2 | 57 | 59 |
+| 4 | 97 | 89 |
+| 8 | 177 | 149 |
+
+**Editing.** Reading and returning the four unchanged bodies of the threshold example used 1,244 tokens with whole-file context and 709 with Focus on `o200k_base`. On `cl100k_base` the counts were 1,252 and 717. Each request starts cold. The counts exclude prompts, commands, metadata and retries. This control checks context size and compiler acceptance. The [model evaluation](../../design/lab.md#tests-that-could-change-the-design) still needs independent reading and repair tasks.

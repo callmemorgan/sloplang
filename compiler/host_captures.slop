@@ -1,0 +1,138 @@
+// A callback cannot be stored. It and the address of its immutable
+// environment live only through this call and any direct forwarding.
+// Nominal callback types with no captures keep their function-pointer ABI.
+fn has_environment(in self:Compiler,cb:usize)->Bool =
+ self.has_captures && cb!=0 && map_has(self.captured_callbacks,spelling(cb,0))
+
+// A plain record may contain a handle several fields deep. Walk the type
+// graph once and leave recursive layout rejection to the normal checker.
+fn capture_value(in self:Compiler,t:Type)->Bool = {
+ let mut valid=value_type(t) && !resource(t)
+ if valid && !scalar(t) {
+  let seen=word_map()
+  let pending=words(0)
+  word_push(pending,type_id(t))
+  let mut fuel=self.nodes.len+1
+  while valid && word_len(pending)>0 decreases fuel {
+   ensure(fuel>0,"invalid capture layout")
+   fuel=fuel-1
+   let d=word_pop(pending)
+   let key=number_text(d)
+   if !map_has(seen,key) {
+    map_put(seen,key,1)
+    for i in 1..arity(d) {
+     let item=member_type(d,i)
+     if item!=TUnit && !scalar(item) {
+      if resource(item) || !value_type(item) then { valid=false }
+      else word_push(pending,type_id(item))
+     }
+    }
+   }
+  }
+ }
+ valid
+}
+
+// The checker disallows active-name shadowing. A root that already
+// resolves in the caller is a free variable of this callback. Include
+// nested lambda bodies since they may forward a surrounding value.
+fn captured_locals(in self:Compiler,first id:usize)->WordMap = {
+ let found=word_map()
+ for n in first..id {
+  let k=node_kind(n)
+  if k==KVariable || k==KField || k==KLength || k==KIndex || k==KSlice || k==KBorrowMut || k==KAssign ||
+     (k==KCall && callback_id(binding_type(spelling(n,0)))!=0) {
+   let leaf=child(n,0)
+   let name=text(leaf)
+   if binding_type(name)!=TUnknown && !map_has(found,name) { map_put(found,name,leaf) }
+  }
+ }
+ found
+}
+
+// Extra parameters belong only to the private lifted function. Calls
+// through the public callback type still see the original argument list.
+fn closure_start(in self:Compiler,cb:usize)->usize = arity(child(cb,1))
+
+fn emit_adapter(mut self:Compiler,d cb:usize)->Unit = {
+ let params=child(d,1)
+ let args=child(cb,1)
+ let result=child_type(cb,2)
+ let first=closure_start(cb)
+ let extra=lambda_function(d) && arity(params)>first
+ if extra {
+  write("typedef struct { ")
+  for i in first..arity(params) {
+   let group=child(params,i)
+   write_type(param_type(group))
+   render(group," f_$0; ")
+  }
+  render(d,"} scope_$0;\n")
+ }
+ write("SL_LOCAL ")
+ write_type(result)
+ render(d," adapt_$0(const void *raw")
+ for i in 0..first {
+  write(", ")
+  let t=child_type(args,i)
+  write_type(t)
+  write(" a")
+  digits(i,10,1)
+ }
+ write(") {\n")
+ if extra then render(d,"const scope_$0 *scope = raw;\n") else write("(void)raw;\n")
+ if result!=TUnit { write("return ") }
+ render(d,"sl_$0(")
+ for i in 0..first {
+  if i>0 { write(", ") }
+  write("a")
+  digits(i,10,1)
+ }
+ if extra {
+  for i in first..arity(params) {
+   if i>0 { write(", ") }
+   render(child(params,i),"scope->f_$0")
+  }
+ }
+ write(");\n}\n")
+}
+
+// Named functions can also supply a captured callback type. Emit one
+// adapter per provider, even when several nominal signatures use it.
+fn emit_adapters(mut self:Compiler)->Unit = if self.has_captures {
+ let seen=word_map()
+ for id in 0..self.effects.len {
+  if self.effects[id].formal!=0 {
+   let d=number_of(child(id,0))
+   let cb=callback_id(inferred_type(id))
+   if d!=0 && has_environment(cb) {
+    let name=spelling(d,0)
+    if !map_has(seen,name) {
+     map_put(seen,name,1)
+     emit_adapter(d,cb)
+    }
+   }
+  }
+ }
+}
+
+fn emit_provider(mut self:Compiler,id:usize)->Unit = {
+ let cb=callback_id(inferred_type(id))
+ let d=number_of(child(id,0))
+ if !has_environment(cb) then render(d,"sl_$0")
+ else {
+  let params=child(d,1)
+  let first=closure_start(cb)
+  render(id,"(($T){")
+  render(d,"adapt_$0, ")
+  if lambda_function(d) && arity(params)>first then {
+   render(d,"&(scope_$0){")
+   for i in first..arity(params) {
+    if i>first { write(", ") }
+    render(child(params,i),"v_$0")
+   }
+   write("}")
+  } else write("NULL")
+  write("})")
+ }
+}

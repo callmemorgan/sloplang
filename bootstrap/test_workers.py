@@ -406,6 +406,13 @@ fn main()->Unit = {
         self.assertGreater(int(result[0]), 0)
         self.assertIn("map", [e[0] for e in trace])
 
+    def test_inline_worker_keeps_an_immutable_cutoff_in_each_child(self):
+        source = PROGRAM.replace("let mut team=start(2,2,sum)?",
+                                "let limit=10\n  let mut team=start(2,2,|job| "
+                                "if item(job,0).value>=limit then sum(job) else Value(0))?")
+        output, _ = self.invoke(self.build("inline", source))
+        self.assertEqual(output, ["137", "0", "137"])
+
     def test_worker_is_pure_and_payload_access_is_private(self):
         changes = [
             ("let mut total=0", "let t=monotonic_ms()\n  let mut total=0", "missing_effect"),

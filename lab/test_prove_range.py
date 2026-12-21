@@ -46,6 +46,20 @@ class RangeProof(unittest.TestCase):
                 with self.subTest(bits=bits), self.assertRaisesRegex(ValueError, "32-byte load counterexample"):
                     proof.check_indices(bits)
 
+    def test_each_byte_proof_has_its_own_solver_context(self):
+        contexts = []
+        scalar = proof.scalar
+
+        def observe(x, low, high):
+            contexts.append(x.ctx)
+            return scalar(x, low, high)
+
+        with patch.object(proof, "scalar", observe):
+            self.assertEqual(proof.check_bytes(), proof.check_bytes())
+        self.assertEqual(len(contexts), 2)
+        self.assertIsNot(contexts[0], contexts[1])
+        self.assertNotIn(z3.main_ctx(), contexts)
+
     def test_changed_source_requires_review(self):
         read = Path.read_bytes
         for file, old, new in (

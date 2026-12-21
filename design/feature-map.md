@@ -27,7 +27,7 @@ Two smaller tools would help here. A formatter should leave already formatted co
 | Collections | [Nested vectors](../examples/transpose.slop) own rows. [Ordered maps](card.md#ordered-maps) pair copyable keys and values. [Histories](card.md#immutable-versions) can share unchanged pages. | How should a map transfer an owned value on replacement or removal? What would sets, fixed arrays and arenas with checked handles cost? |
 | Modules | [Explicit imports](../bootstrap/README.md#local-modules) resolve local files from a root. | How can local packages preserve stable identities and reproducible builds across machines? |
 | Files and text | [Input cursors](../bootstrap/README.md#streams-files-and-workers) read chunks. `Bytes` can contain any bytes. | Can a program copy a binary file in bounded memory, report a failed write and close the file reliably? How should validated UTF-8 differ from raw bytes? |
-| Functional code | Pipes and [one-pass reductions](card.md#filter-and-fold-a-vector) with named callbacks | Can [`sum_even`](../examples/pipeline.slop) use scoped lambdas with the same guarantees about borrowing, allocation and the first error? |
+| Functional code | Pipes, [scoped lambdas](card.md#scoped-lambdas) and [one-pass reductions](card.md#filter-and-fold-a-vector) | Can [`sum_even`](../examples/pipeline.slop) fuse a filter with a checked fold while preserving borrowing, allocation and the first error? |
 | Read-only views | Records have distinct types. A `match` exposes the payload of one variant. | Can a token and a diagnostic share a read-only `span` interface while keeping their layouts and identities? When can a condition narrow a value's type? |
 | Effects and costs | [Native effects](card.md#effects-and-storage) follow ordinary calls and callbacks. | How should cleanup, suspension and indirect calls contribute to effects? Can the compiler report copies, allocations and remaining runtime checks? |
 | Arithmetic and proofs | Native arithmetic checks for overflow. [Focus](verification.md#what-focus-proves-today) can prove small contracts across modules. | When should the programmer choose a fallible, wrapping or saturating operation? Which checks can a proof remove? |
@@ -70,7 +70,7 @@ A worker can fail after changing a file and before reporting success. Restarting
 
 ## What can wait
 
-- Try ordinary closures and scoped iteration before higher-kinded abstractions, active patterns, units of measure or opt-in lazy streams.
+- Try consuming closures and scoped iteration before higher-kinded abstractions, active patterns, units of measure or opt-in lazy streams.
 - Measure real builds before choosing a persistent language server, another native backend or automatic specialization heuristics.
 - Make local packages and worker recovery reliable before a package registry, distribution or live upgrades.
 
