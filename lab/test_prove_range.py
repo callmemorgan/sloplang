@@ -70,6 +70,10 @@ class RangeProof(unittest.TestCase):
         job = proof.Proof("QF_BV")
         with self.assertRaisesRegex(ValueError, "reachable path"):
             job.prove("impossible", False, True)
+        with (patch.object(z3.Solver, "check", return_value=z3.unknown),
+              patch.object(z3.Solver, "reason_unknown", return_value="timeout"),
+              self.assertRaisesRegex(ValueError, "pending reachability unknown: timeout")):
+            job.prove("pending", True, True)
         with patch.object(z3.Solver, "check", side_effect=[z3.sat, z3.unknown]):
             with self.assertRaisesRegex(ValueError, "unknown"):
                 job.prove("unfinished", True, True)

@@ -16,6 +16,9 @@ class FormatProof(unittest.TestCase):
     def test_all_decimal_lengths_on_both_targets(self):
         output = subprocess.check_output([sys.executable, "-B", "-m", "lab.prove_format"],
                                          cwd=proof.SOURCE.parents[1], timeout=30)
+        direct = subprocess.check_output([sys.executable, "-B", proof.__file__],
+                                         cwd=proof.SOURCE.parents[2], timeout=30)
+        self.assertEqual(output, direct)
         report = json.loads(output)
         self.assertEqual(report["number_text_sha256"], proof.FORMATTER)
         self.assertEqual(set(report["checks"]), {"32", "64"})

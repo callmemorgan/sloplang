@@ -131,6 +131,22 @@ class ScanProof(unittest.TestCase):
             with self.subTest(new=new), self.assertRaisesRegex(ValueError, reason):
                 scan.verify(self.mutate(old, new))
 
+    def test_pure_is_the_identity_of_a_service_mask(self):
+        for left, right in (("io", "pure"), ("pure", "io"), ("pure", "pure")):
+            mask = scan.service_mask(("add", scan.var(left), scan.var(right)), scan.SERVICE_BITS)
+            self.assertEqual(mask, scan.SERVICE_BITS[left] | scan.SERVICE_BITS[right])
+        source = self.source.replace(b'service(io,"Unit","usize"', b'service(pure+io,"Unit","usize"', 1)
+        self.assertNotEqual(source, self.source)
+        scan.verify(source)
+
+    def test_reviewed_runtime_requires_unique_anchors(self):
+        runtime = (scan.ROOT / "bootstrap/runtime.h").read_bytes()
+        declaration, = (line for line in runtime.splitlines() if line.endswith(b"} Bytes;"))
+        for extra in (declaration, b"static inline bool sl_starts_with(", b"static inline size_t add("):
+            with (self.subTest(extra=extra), patch.object(Path, "read_bytes", return_value=runtime + extra),
+                  self.assertRaisesRegex(ValueError, "duplicate")):
+                scan.check_runtime()
+
     def test_dependency_and_caller_drift(self):
         for old, new, reason in (
             (b'"self Bytes,u8","contains"', b'"self Bytes,usize","contains"', "contains declaration"),

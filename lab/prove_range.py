@@ -41,6 +41,8 @@ class Proof:
         solver.set(**OPTIONS)
         solver.add(path)
         status = solver.check()
+        if status == z3.unknown:
+            raise ValueError(f"{name} reachability unknown: {solver.reason_unknown()}")
         if status != z3.sat:
             raise ValueError(f"{name} requires a reachable path, got {status}")
         solver.add(z3.Not(claim))

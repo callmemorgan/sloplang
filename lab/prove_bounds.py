@@ -29,13 +29,8 @@ HELPERS = "39430d0fb53c974bb5b2f7b0911e0e4611f1925f9500c1fd3e6b22bbe5bd06d1"
 
 def check_runtime():
     data = (ROOT / "bootstrap/runtime.h").read_bytes().replace(b"\r\n", b"\n")
-
-    def section(first, last):
-        start = data.index(first)
-        return data[start:data.index(last, start) + len(last)]
-
-    trusted = (section(b"typedef struct", b"} Bytes;") + section(b"static inline uint8_t at(", b"\n}")
-               + section(b"#ifdef SLOP_KEEP_CHECKS", b"#endif"))
+    trusted = (scan.reviewed_bytes(data) + scan.reviewed_section(data, b"static inline uint8_t at(")
+               + scan.reviewed_section(data, b"#ifdef SLOP_KEEP_CHECKS\n#define SL_AT_PROVEN(", b"#endif"))
     if sha256(trusted).hexdigest() != HELPERS or data.count(b"SL_AT_PROVEN") != 2:
         raise ValueError("review changed byte access helpers")
 
@@ -56,6 +51,31 @@ LEFT, RIGHT = ("call", "child", TEST, ZERO), ("call", "child", TEST, TWO)
 
 def equals(expr, text):
     return ("compare", expr, "==", ("string", f'"{text}"'))
+
+
+def check_node_table_use(node):
+    """Only fresh constructors may append to the table. No slot replacement."""
+    table = ("field", "self", "nodes")
+    match node:
+        case ("project", _, "len") | ("slot_index", _, _):
+            return
+        case ("method", _, "push", ("call", "SyntaxNode", *_)):
+            # host_functions checks both constructors and their owners.
+            return
+        case ("borrow_mut", "self", "nodes"):
+            raise ValueError("review mutable syntax node table loan")
+        case _ if table in node:
+            raise ValueError("review syntax node table mutation")
+    if node[0] == "store":
+        place = node[1]
+        if place[:2] == ("slot_index", table):
+            raise ValueError("review whole syntax node write")
+        # A write through a subfield of a protected field is also a write.
+        while place[0] == "project":
+            place = place[1]
+            if (place[0] == "project" and place[1][:2] == ("slot_index", table)
+                    and place[2] in ("fact", "kind", "first", "count")):
+                raise ValueError("review nested syntax node write")
 
 
 def host_functions(compiler, data):
@@ -165,6 +185,7 @@ def host_functions(compiler, data):
     roles = {scan.var(role) for role in ("ResultCall", "EmptyConstructor", "GenericCase", "VectorCall", "OwningRecord")}
     for name, fn in functions.items():
         for node in nodes(fn):
+            check_node_table_use(node)
             match node:
                 case ("store", ("project", ("slot_index", ("field", "self", "nodes"), _), "fact" | "kind"), _):
                     stores.append((name, node))
@@ -882,7 +903,8 @@ def main():
     args = parser.parse_args()
     try:
         print(json.dumps(verify(compiler=args.compiler), indent=2))
-    except (KeyError, ValueError, OSError, RecursionError, z3.Z3Exception) as error:
+    except (KeyError, IndexError, TypeError, AttributeError, ValueError, OSError,
+            RecursionError, z3.Z3Exception) as error:
         print(json.dumps({"error": str(error)}), file=sys.stderr)
         return 1
     return 0

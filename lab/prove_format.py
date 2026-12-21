@@ -8,7 +8,10 @@ from pathlib import Path
 
 import z3
 
-from lab.prove_range import OPTIONS, Proof
+if __spec__ is None:
+    from prove_range import OPTIONS, Proof
+else:
+    from lab.prove_range import OPTIONS, Proof
 
 SOURCE = Path(__file__).resolve().parents[1] / "std/core.slop"
 FORMATTER = "7cae6789360479ccf18fc47c25d21d1ae9e128af24927e9eb4f255dfbf068308"

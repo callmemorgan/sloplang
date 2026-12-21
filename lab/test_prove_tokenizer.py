@@ -187,6 +187,9 @@ class TokenizerProof(unittest.TestCase):
             (b"word.len <= s.len - at", b"true", "changed runtime helpers"),
             (b"strlen(token.kind)", b"0", "changed parser host helpers"),
             (b"return token.end;", b"return 0;", "changed parser host helpers"),
+            (b"return token.end; }", b"return token.end; } /* longer line */", "changed parser host helpers"),
+            (b"return token.end; }", b"\n if (token.end) { return token.end; }\n return 0;\n}",
+             "changed parser host helpers"),
             (b"if (test) return;", b"if (!test) return;", "changed parser host helpers"),
         ):
             with self.subTest(old=old), patch.object(Path, "read_bytes", lambda path: read(path).replace(old, new)):

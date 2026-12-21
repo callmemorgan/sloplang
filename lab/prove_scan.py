@@ -29,9 +29,28 @@ def reviewed_section(source, first, last=b"\n}"):
     return source[start:source.index(last, start) + len(last)]
 
 
+def reviewed_bytes(source, before=None):
+    """Pin the specific Bytes declaration and any subsequent reviewed helpers."""
+    declaration = b"typedef struct { const uint8_t *data; size_t len; } Bytes;"
+    if source.count(declaration) != 1 or source.count(b"} Bytes;") != 1:
+        raise ValueError("review missing or duplicate Bytes declaration")
+    if before is None:
+        return declaration
+    if source.count(before) != 1:
+        raise ValueError(f"review missing or duplicate {before!r}")
+    start = source.index(declaration)
+    block = source[start:source.index(before, start)]
+    for line in block.splitlines():
+        if line.startswith(b"static ") and b"(" in line:
+            signature = line.split(b"(", 1)[0] + b"("
+            if source.count(signature) != 1:
+                raise ValueError(f"review duplicate {signature!r}")
+    return block
+
+
 def check_runtime():
     runtime = (ROOT / "bootstrap/runtime.h").read_bytes().replace(b"\r\n", b"\n")
-    trusted = runtime[runtime.index(b"typedef struct"):runtime.index(b"static inline bool sl_starts_with")]
+    trusted = reviewed_bytes(runtime, b"static inline bool sl_starts_with(")
     if sha256(trusted).hexdigest() != HELPERS:
         raise ValueError("review changed runtime helpers")
     if BUILTINS.get("contains") != (["Bytes", "u8"], "Bool") or "contains" not in HOST_RECEIVERS:
@@ -92,7 +111,7 @@ def service_mask(expr, bindings):
             return bindings[name]
         case ("add", left, right):
             a, b = service_mask(left, bindings), service_mask(right, bindings)
-            if a and b and not a & b:
+            if not (a & b):
                 return a | b
     raise ValueError("unsupported or overlapping service mask")
 

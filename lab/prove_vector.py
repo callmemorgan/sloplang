@@ -7,7 +7,10 @@ import sys
 
 import z3
 
-from lab.prove_range import OPTIONS, Proof
+if __spec__ is None:
+    from prove_range import OPTIONS, Proof
+else:
+    from lab.prove_range import OPTIONS, Proof
 
 
 ROOT = Path(__file__).resolve().parents[1]

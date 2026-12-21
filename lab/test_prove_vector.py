@@ -1,13 +1,22 @@
 """The arithmetic model must distinguish off-by-one errors and source drift."""
 
+import subprocess
+import sys
+import unittest
 from pathlib import Path
 from unittest.mock import patch
-import unittest
 
 from lab import prove_vector as vector
 
 
 class VectorProof(unittest.TestCase):
+    def test_direct_invocation_matches_module(self):
+        direct = subprocess.check_output([sys.executable, "-B", vector.__file__],
+                                         cwd=vector.ROOT.parent, timeout=30)
+        module = subprocess.check_output([sys.executable, "-B", "-m", "lab.prove_vector"],
+                                         cwd=vector.ROOT, timeout=30)
+        self.assertEqual(direct, module)
+
     def test_concrete_targets_and_arbitrary_element_width(self):
         report = vector.verify()
         self.assertIn("complete element fits allocation", report["byte_goals"])

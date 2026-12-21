@@ -20,7 +20,7 @@ BUFFER = "1aa1e753dde9ff2de45cd0fb1081b4def4e0974e18ee01f69d9c8cd9ed5b1fe3"
 
 def check_runtime():
     runtime = (ROOT / "bootstrap/runtime.h").read_bytes().replace(b"\r\n", b"\n")
-    helpers = runtime[runtime.index(b"typedef struct"):runtime.index(b"static inline bool sl_contains")]
+    helpers = scan.reviewed_bytes(runtime, b"static inline bool sl_contains(")
     if sha256(helpers).hexdigest() != HELPERS:
         raise ValueError("review changed runtime helpers")
     collections = (ROOT / "bootstrap/collections.h").read_bytes().replace(b"\r\n", b"\n")

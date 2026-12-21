@@ -104,6 +104,9 @@ class SuccessorProof(unittest.TestCase):
         with (patch.object(Path, "read_bytes", return_value=data.replace(b"((a) + (b))", b"((a) - (b))")),
               self.assertRaisesRegex(ValueError, "changed successor helpers")):
             successor.check_runtime()
+        with (patch.object(Path, "read_bytes", return_value=data + b"\nstatic inline size_t add("),
+              self.assertRaisesRegex(ValueError, "duplicate")):
+            successor.check_runtime()
 
     def test_index_cannot_be_lent_for_mutation(self):
         with self.assertRaisesRegex(ValueError, "cannot borrow an immutable place"):

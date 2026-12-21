@@ -1,5 +1,6 @@
 """Source mutations and native comparisons for immutable, bounded byte reads."""
 
+import io
 import json
 import os
 import shutil
@@ -333,6 +334,34 @@ class RangeProof(unittest.TestCase):
         ):
             with self.subTest(name=name, new=new), self.assertRaisesRegex(ValueError, reason):
                 bounds.verify(self.mutate(name, old, new))
+
+    def test_source_shape_errors_remain_machine_readable(self):
+        for error in (IndexError, TypeError, AttributeError):
+            with (self.subTest(error=error), patch.object(sys, "argv", ["prove_bounds"]),
+                  patch.object(bounds, "verify", side_effect=error("unexpected node shape")),
+                  patch.object(sys, "stderr", new_callable=io.StringIO) as errors):
+                self.assertEqual(bounds.main(), 1)
+                self.assertEqual(json.loads(errors.getvalue()), {"error": "unexpected node shape"})
+
+    def test_unreviewed_node_table_mutations(self):
+        for statement in ("let n=self.nodes.pop()", "self.nodes=Vec[SyntaxNode]()",
+                          "let n=self.nodes[1]\n self.nodes.push(n)"):
+            source = self.source + f"\nfn change(mut self:Compiler)->Unit = {{ {statement} }}\n".encode()
+            with self.subTest(statement=statement):
+                bounds.native(bounds.DEFAULT_COMPILER, source, "--compiler")
+                with self.assertRaisesRegex(ValueError, "syntax node"):
+                    bounds.host_functions(bounds.DEFAULT_COMPILER, source)
+        # The parser currently accepts only projected slot writes. Exercise
+        # the shape of a future whole-slot store independently of that guard.
+        table = ("field", "self", "nodes")
+        dst = ("slot_index", table, ("variable", "dst"))
+        src = ("slot_index", table, ("variable", "src"))
+        with self.assertRaisesRegex(ValueError, "whole syntax node write"):
+            bounds.check_node_table_use(("store", dst, src))
+        with self.assertRaisesRegex(ValueError, "nested syntax node write"):
+            bounds.check_node_table_use(("store", ("project", ("project", dst, "first"), "raw"), bounds.ZERO))
+        with self.assertRaisesRegex(ValueError, "syntax node table loan"):
+            bounds.check_node_table_use(("borrow_mut", "self", "nodes"))
 
     def test_host_tables_and_state_writes(self):
         for name, old, new, reason in (

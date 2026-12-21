@@ -31,8 +31,7 @@ LEFT, RIGHT = ("call", "child", ID, ZERO), ("call", "child", ID, ONE)
 
 def check_runtime():
     data = (ROOT / "bootstrap/runtime.h").read_bytes().replace(b"\r\n", b"\n")
-    start = data.index(b"static inline size_t add(")
-    add = data[start:data.index(b"\n}", start) + 2]
+    add = scan.reviewed_section(data, b"static inline size_t add(")
     start = data.rindex(b"#ifdef SLOP_KEEP_CHECKS", 0, data.index(b"#define SL_NEXT_PROVEN("))
     macro = data[start:data.index(b"#endif", start) + 6]
     if sha256(add + macro).hexdigest() != HELPERS or data.count(b"SL_NEXT_PROVEN") != 2:
@@ -251,7 +250,8 @@ def main():
     args = parser.parse_args()
     try:
         print(json.dumps(verify(compiler=args.compiler), indent=2))
-    except (KeyError, ValueError, OSError, RecursionError, z3.Z3Exception) as error:
+    except (KeyError, IndexError, TypeError, AttributeError, ValueError, OSError,
+            RecursionError, z3.Z3Exception) as error:
         print(json.dumps({"error": str(error)}), file=sys.stderr)
         return 1
     return 0

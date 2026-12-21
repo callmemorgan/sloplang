@@ -29,12 +29,17 @@ MINIMUM = {"word": 1, "has_exponent": 1, "exponent": 1, "fraction": 1,
 
 def check_runtime():
     runtime = (ROOT / "bootstrap/runtime.h").read_bytes().replace(b"\r\n", b"\n")
-    helpers = runtime[runtime.index(b"typedef struct"):runtime.index(b"static inline size_t sl_widen")]
+    helpers = scan.reviewed_bytes(runtime, b"static inline size_t sl_widen(")
     if sha256(helpers).hexdigest() != HELPERS:
         raise ValueError("review changed runtime helpers")
     host = (ROOT / "bootstrap/host.h").read_bytes().replace(b"\r\n", b"\n")
+    # This helper is intentionally pinned to one complete line. Reject a
+    # longer definition even if its first closing brace looks familiar.
+    end = scan.reviewed_section(host, b"static inline size_t sl_token_end(", b"\n")[:-1]
+    if end != b"static inline size_t sl_token_end(Token token) { return token.end; }":
+        raise ValueError("review changed parser host helpers")
     bridge = (scan.reviewed_section(host, b"static inline Bytes sl_token_tag(")
-              + scan.reviewed_section(host, b"static inline size_t sl_token_end(", b"}")
+              + end
               + scan.reviewed_section(host, b"static inline void sl_ensure("))
     if sha256(bridge).hexdigest() != HOST_HELPERS:
         raise ValueError("review changed parser host helpers")
