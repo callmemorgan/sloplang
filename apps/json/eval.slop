@@ -2,7 +2,7 @@ use apps.json.query.{Query,Scope,after}
 use apps.json.arithmetic.{CalcError,add_values,arithmetic,to_number,numeric,rounded,retained}
 use apps.json.update.{Step,computed,target,replace_child,replace_slice}
 use apps.json.edit.{delete_paths,explode,find_index,trimmed,regex_matches}
-use apps.json.data.{Json,synthetic,rendered,next_rendered,children_end,field,item,kind,value,inner,object_keys,json,next_json,name_of}
+use apps.json.data.{Json,synthetic,rendered,next_rendered,children_end,field,item,kind,truth,value,inner,object_keys,json,next_json,name_of}
 use apps.json.strings.{decoded,skip_space,quote}
 use apps.json.transforms.{segment,split_text,join_row,string_result,convert}
 use apps.json.ordering.{compare,compare_nodes,predicate}
@@ -32,8 +32,6 @@ pub fn lookup(j:Json,q:Query,root start stop:usize)->Access = {
  }
  Access(id,1)
 }
-
-fn truth(c:u8)->Bool = c!=110 && c!=102
 
 // Sort pairs of node IDs and keys. The left run wins ties, preserving
 // input order within each group even when distinct rows share a key.

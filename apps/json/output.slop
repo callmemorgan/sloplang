@@ -1,6 +1,6 @@
 use apps.json.strings.{decoded,put_string,quote,put_num,string_length}
 use apps.json.numbers.{put_number}
-use apps.json.data.{Json,rendered,children_end,field,kind,value,name_of,inner,object_keys,sorted_keys}
+use apps.json.data.{Json,rendered,children_end,field,kind,truth,value,name_of,inner,object_keys,sorted_keys}
 
 pub type Output = {b:Buffer,compact:Bool,raw:Bool,sorted:Bool,ending:usize,unbuffered:Bool}
 
@@ -126,11 +126,13 @@ pub fn type_name(f:Output,j:Json,id depth:usize)->usize = {
  1
 }
 
+// Keys use .key // .Key // .name // .Name. Values use the first
+// present spelling, so an explicit false or null value survives.
 fn entry_key(j:Json,i:usize)->usize = {
  let mut key=field(j,i,"key")
- if key==0 { key=field(j,i,"Key") }
- if key==0 { key=field(j,i,"name") }
- if key==0 { key=field(j,i,"Name") }
+ if !truth(kind(j,key)) { key=field(j,i,"Key") }
+ if !truth(kind(j,key)) { key=field(j,i,"name") }
+ if !truth(kind(j,key)) { key=field(j,i,"Name") }
  key
 }
 

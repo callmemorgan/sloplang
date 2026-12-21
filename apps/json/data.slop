@@ -12,6 +12,9 @@ pub fn kind(j:Json,id:usize)->u8 = {
  if id==0 then 110 else s[word_get(j.tape,id)]
 }
 
+// Only null and false fall through jq's alternative operator.
+pub fn truth(c:u8)->Bool = c!=110 && c!=102
+
 pub fn value(j:Json,id:usize)->Bytes = {
  let s=j.src
  if id==0 then "null" else s[word_get(j.tape,id)..word_get(j.tape,id+1)]

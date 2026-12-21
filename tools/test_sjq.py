@@ -120,9 +120,12 @@ class JsonTests(AppTests):
         self.check(["-c", "from_entries"],
                    b'[{"Name":"a","Value":1},{"key":"b","value":false,"Value":4}]',
                    b'{"a":1,"b":false}\n')
-        # jq 1.8.2 requires a string key, even if a later alias would work.
-        for row in (b'{"k":"a","v":1}', b'{"K":"a","V":2}', b'{"key":null,"name":"a"}',
-                    b'{"key":1}', b'{"key":false}'):
+        self.check(["-c", "from_entries"],
+                   b'[{"key":null,"name":"a","value":1},{"key":false,"Key":"b","name":"later","Value":2},'
+                   b'{"key":null,"Key":false,"name":null,"Name":"c","value":null,"Value":3},'
+                   b'{"key":"","name":"later","value":4}]', b'{"a":1,"b":2,"c":null,"":4}\n')
+        for row in (b'{"k":"a","v":1}', b'{"K":"a","V":2}', b'{"key":null}',
+                    b'{"key":0,"name":"a"}', b'{"key":true,"Name":"a"}', b'{"key":false}'):
             self.check(["-c", "from_entries"], b"[" + row + b"]", b"", 5)
 
     def test_from_entries_and_slurp_files(self):
