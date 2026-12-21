@@ -135,7 +135,7 @@ transfer(mut xs[i],mut xs[j],3)         // reject unless disjointness is proved
 
 **Scoped producers.** [The native example](../examples/stream.slop) borrows a vector through one call to [`std.stream`](../std/stream.slop). A filter must be the first argument of `try_fold`, `try_fold_at` or `collect`. The compiler resolves the consumer and passes the vector and predicate as separate arguments. No producer value is stored. Focus can show the stage as `scoped Producer[T]` and identify its consumer. A second filter in the same chain is outside this first version.
 
-The [slice example](../examples/pipeline.slop) uses library functions with ordinary callback parameters. A more general design could expose the following interfaces.
+The [slice example](../examples/pipeline.slop) uses library functions with ordinary callback parameters. A [separate proof](verification.md#checked-folds-over-borrowed-slices) checks its sum and the indexed variant. A more general design could expose the following interfaces.
 
 ```slop
 fn filter[T:Copy](in xs:[T],p:Fn(T)->Bool)->scoped Producer[T]

@@ -7,12 +7,10 @@ callback wiring and changes to the reviewed runtime all require review.
 
 from dataclasses import dataclass
 from hashlib import sha256
-import json
 from pathlib import Path
-import re
-import subprocess
 
-from bootstrap.sources import compiler_path
+from lab import emitted
+from lab.emitted import Lines
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -73,45 +71,6 @@ class Caller:
     ok: tuple
     err: tuple
     end: tuple
-
-
-class Lines:
-    def __init__(self, name, body):
-        self.name = name
-        if not body.endswith(b"\n") or b"\r" in body:
-            raise ValueError(f"{name}: unexpected line ending")
-        self.lines = body.decode("ascii").split("\n")[:-1]
-        self.at = 0
-
-    def peek(self):
-        return self.lines[self.at] if self.at < len(self.lines) else None
-
-    def unknown(self):
-        raise ValueError(f"review emitted {self.name}, line {self.at+1}: {self.peek()!r}")
-
-    def expect(self, *lines):
-        for line in lines:
-            if self.peek() != line:
-                self.unknown()
-            self.at += 1
-
-    def match(self, pattern):
-        found = re.fullmatch(pattern, self.peek() or "")
-        if not found:
-            self.unknown()
-        self.at += 1
-        return found.groups()
-
-    def finish(self):
-        if self.peek() is not None:
-            self.unknown()
-
-    def actions(self, allowed):
-        result = []
-        while self.peek() in allowed:
-            result.append(allowed[self.peek()])
-            self.at += 1
-        return tuple(result)
 
 
 DROPS = {"slop_vec_drop(&v_xs);": "drop_input", "slop_vec_drop(&v_values);": "drop_prefix"}
@@ -208,27 +167,6 @@ def caller(body):
 
 def extract(compiler, target):
     """Check the entire translation unit, including the actual call sites."""
-    command = [compiler_path(compiler), "--file", ENTRY, "--std-root", LIBRARY, "--target", target]
-    data = subprocess.check_output(command, timeout=30)
-    index = json.loads(subprocess.check_output([*command, "--index"], timeout=30))
-    cursor = 0
-    parts = []
-    bodies = {}
-    for row in index:
-        name = row["name"]
-        if name not in CONSUMERS and name != "main":
-            continue
-        start, end = row["c_start"], row["c_end"]
-        path = ENTRY if name == "main" else ITER
-        if (name in bodies or Path(row["file"]).resolve() != path or not cursor <= start < end <= len(data)
-                or data[start-1:start] != b"\n"):
-            raise ValueError(f"invalid report index for {name}")
-        parts += [data[cursor:start], f"<{name}>\n".encode()]
-        bodies[name] = data[start:end]
-        cursor = end
-    if set(bodies) != CONSUMERS.keys() | {"main"}:
-        raise ValueError("missing report definition")
-    context = sha256(b"".join(parts) + data[cursor:]).hexdigest()
-    if context != CONTEXT[target]:
-        raise ValueError(f"review changed {target} report context {context}")
-    return bodies, sha256(data).hexdigest()
+    definitions = {name: (ITER, (name,)) for name in CONSUMERS}
+    definitions["main"] = ENTRY, ("main",)
+    return emitted.extract(compiler, target, ENTRY, definitions, CONTEXT[target])

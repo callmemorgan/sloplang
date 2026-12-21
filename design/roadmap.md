@@ -58,6 +58,7 @@ flowchart LR
     S --> P2["M25 · Prove the checked fold"]
     R --> P2
     V --> P2
+    O --> M["M26 · Bind the result of a match"]
 ```
 
 | Milestone | Status | Decision test |
@@ -74,7 +75,8 @@ flowchart LR
 | M22 · Prove an optional result | [Delivered](#m22-prove-an-optional-result) | Check the empty and nonempty cases using `None` and `Some`. Reject the wrong case or the wrong payload. State which element types the proof covers. |
 | M23 · Check generic instances | [Delivered](#m23-check-generic-instances) | Use one contracted body with several concrete types. List every checked instance. Reject an unused target and show which instance failed after an edit. |
 | M24 · Prove signed arithmetic | [Delivered](#m24-prove-signed-arithmetic) | Check both ends of the signed range, including negative operands. Compare native behavior with proofs and check minimum-value corner cases. |
-| M25 · Prove the checked fold | Next | Check the sum and the first failing row for borrowed input of arbitrary length. Tie the proof to the generated loops. |
+| M25 · Prove the checked fold | [Delivered](#m25-prove-the-checked-fold) | Check the sum and the first failing row for borrowed input of arbitrary length. Tie the proof to the generated loops. |
+| M26 · Bind the result of a match | Next | Use a match to initialize a local. Evaluate the subject once, run only the chosen arm and preserve cleanup, effects and type checks. |
 
 ## How we judge progress
 
@@ -123,6 +125,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M22 | [Prove an optional result](#m22-prove-an-optional-result) |
 | M23 | [Check generic instances](#m23-check-generic-instances) |
 | M24 | [Prove signed arithmetic](#m24-prove-signed-arithmetic) |
+| M25 | [Prove the checked fold](#m25-prove-the-checked-fold) |
+
+### M25. Prove the checked fold
+
+`make prove-stream` checks [two generated loops](verification.md#checked-folds-over-borrowed-slices) for every valid input length. The [original sum](../examples/pipeline.slop) returns the exact sum of the even values or reports overflow. The [indexed sum](../examples/row_error.slop) also returns the first failing row, relative to the supplied slice.
+
+[The tests](../lab/test_prove_stream.py) change the initial value, the filter and the operation in Slop. Each edit must produce a counterexample. Separate tests change how the generated code passes along the row.
 
 ### M24. Prove signed arithmetic
 

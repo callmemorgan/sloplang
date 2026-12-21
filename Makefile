@@ -16,7 +16,7 @@ NATIVE = $(CC) -std=c11 $(1) $(CPPFLAGS) $(CFLAGS) -Ibootstrap -pthread $(LDFLAG
 
 .PHONY: all bootstrap selfhost check check-focus check-cache check-proofs check-map test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline outline prove-scan prove-decimal prove-tokenizer
 .PHONY: apps check-apps blood-fetch blood-check blood-extra blood-benchmark blood-series blood-series-full blood-memory blood-options blood-validation blood-summary blood-confirmation
-.PHONY: prove-bounds prove-successor prove-range prove-vector prove-integers prove-format prove-report prove-history prove-workers $(addprefix build/,$(APPS))
+.PHONY: prove-bounds prove-successor prove-range prove-vector prove-integers prove-format prove-report prove-stream prove-history prove-workers $(addprefix build/,$(APPS))
 .NOTPARALLEL:
 .DELETE_ON_ERROR:
 
@@ -256,6 +256,9 @@ prove-vector:
 
 prove-report: ready
 	@$(PYTHON) -m lab.prove_report --compiler "$(SLOPC)"
+
+prove-stream: ready
+	@$(PYTHON) -m lab.prove_stream --compiler "$(SLOPC)"
 
 prove-history:
 	@$(PYTHON) -m lab.prove_history

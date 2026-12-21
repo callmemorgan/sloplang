@@ -134,6 +134,18 @@ The job checks 36 loop obligations for each native word width (32 and 64 bits) a
 
 [Mutation tests](../lab/test_prove_report.py) rebuild the compiler with the cleanup for `?` removed. The resulting proof fails on an overflow after a successful append. They also test shallow copies, wrong bounds, view escapes and missing caller cleanup. [Native tests](../bootstrap/test_iter.py) trace allocations and exercise both early exits. The [WebAssembly tests](../tools/test_wasm.py) compare execution with native output.
 
+## Checked folds over borrowed slices
+
+Run `make prove-stream` to check [the original sum](../examples/pipeline.slop) and [the version that reports the row](../examples/row_error.slop). Each adds the even elements of a read-only `[u32]` slice. If the exact sum fits, the result is `Ok(sum)`. Otherwise the fold returns `Err` at the first addition that would overflow. The indexed version keeps `Overflow` and the zero-based index in the supplied slice. Odd elements still count toward that index.
+
+The [reader](../lab/stream_flow.py) follows the generated C from `sum_even` through the specialized loop, the predicate, the step and, where present, `at_row`. It checks that each iteration reads once and that failure returns immediately. There is no intermediate collection. The [shared reader](../lab/emitted.py) checks the indexed spans and a digest of the remaining C, including callback signatures, layouts and the stack wrapper. An unrecognized statement or a change to that surrounding code stops the proof.
+
+The [induction](../lab/prove_stream.py) starts at zero. At the top of iteration `i`, the accumulator equals the mathematical sum of all even values strictly before `i`. That sum is even and fits in `u32`. The next element can be any `u32`. Skipping an odd value leaves the sum unchanged. Adding an even value either preserves the invariant or crosses the limit. Every earlier step stayed in range. Since no element can reduce the sum, later elements can never undo an overflow. The index counts all inputs and the remaining length decreases on each continuing step.
+
+Z3 checks 12 obligations on the plain fold and 13 on the indexed fold. It repeats those checks for 32-bit native, 64-bit native and 32-bit WebAssembly. Every obligation needs a reachable path. A solver limit or an unknown result fails the run. [Tests](../lab/test_prove_stream.py) compile three incorrect Slop edits and check that each produces a counterexample. They also compare each function with a separate calculation on 163,296 slices, including empty slices and nonzero offsets. WebAssembly execution requires Zig and Node.
+
+This experiment uses the [integer](../lab/prove_integers.py) and [vector](../lab/prove_vector.py) helper models. It assumes a valid immutable slice, four-byte elements, matching pointer and word widths, correct tag and payload layouts, and stack guards that return normally. It trusts the readers, hand translation, C arithmetic and Z3. It leaves arbitrary callbacks, compilers and machine code unproved. `focus --prove` still excludes loops.
+
 ## History search and reference counts
 
 Run `make prove-history` to check the arithmetic behind [`std.history`](../std/history.slop). The [model](../lab/prove_history.py) reads selected comparisons and count changes from Slop and the stamp guard from C. It checks the rest of those definitions against a reviewed digest. Any change outside the recognized expressions needs a fresh review.

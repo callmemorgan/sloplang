@@ -83,7 +83,7 @@ Run `./slop run examples/sum_even.slop`. The [example](sum_even.slop) adds 2 and
 ./slop focus sum_even --file examples/row_error.slop --checked --json
 ```
 
-[The example](row_error.slop) uses `at_row(sum +? x,i)` to return a [`RowError[Overflow]`](../std/stream.slop). The first sum succeeds with 6. After two more pushes, the same sum overflows at row 3. When the last call skips the first element, the same value is at row 2 in that slice. Filtering odd values does not renumber the rows.
+[The example](row_error.slop) uses `at_row(sum +? x,i)` to return a [`RowError[Overflow]`](../std/stream.slop). The first sum succeeds with 6. After two more pushes, the same sum overflows at row 3. When the last call skips the first element, the same value is at row 2 in that slice. Filtering odd values does not renumber the rows. The [loop proof](../design/verification.md#checked-folds-over-borrowed-slices) checks this for every valid input length.
 
 ## Capture a report threshold
 

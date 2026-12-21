@@ -454,6 +454,8 @@ Run `./slop run examples/history.slop` to compare an original report with two la
 
 Use `make prove-report` for a [worked cleanup proof](design/verification.md#report-storage-and-cleanup). It checks the current compiler's output for the report, including an overflow after a partial collection. See [the tests](lab/test_prove_report.py) for failures that the proof must catch.
 
+Run `make prove-stream` to check [both versions of `sum_even`](design/verification.md#checked-folds-over-borrowed-slices) on borrowed input of any valid length, including which row the indexed version reports on overflow.
+
 ### Check more than one repair
 
 Use a [proof session](tools/focus.md#try-several-edits-against-one-revision) to send several proposed bodies against one revision. Each proposal starts from the original file. Focus can show a failing input for one attempt and the exact checked patch for the next.

@@ -203,6 +203,8 @@ The first form also works as `try_fold(filter(xs,keep),seed,step)` or `try_fold(
 
 To keep the error and its row, add `use std.stream.{try_fold_at,RowError,at_row}`. In [the step](../examples/row_error.slop), `at_row(sum +? x,i)` leaves `Ok(n)` alone and turns `Err(e)` into `Err(RowError(i,e))`. Both payload types must satisfy `Copy`. The index argument is evaluated even on success. Only the error path builds the record. Use [`map_error`](../std/result.slop) for a custom conversion.
 
+Run `make prove-stream` to check [both even sums](verification.md#checked-folds-over-borrowed-slices), including the first failing index in a slice.
+
 #### Select and transform
 
 [The report](../examples/report.slop) uses `std.iter` with a named selector that returns `None` to skip an item or `Some(value)` to keep it. Each consumer borrows the input vector for one pass.
