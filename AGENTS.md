@@ -3,6 +3,8 @@
 These preferences apply to the maintainer's own agent sessions. Contributors
 can use their preferred tools without a model subscription.
 
+Use Antigravity for all Gemini 4 Neon requests.
+
 ## Finishing a milestone
 
 Unless the maintainer asks otherwise, run the relevant checks, commit only
