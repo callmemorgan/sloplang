@@ -13,14 +13,14 @@ static inline int slop_sync_record(int fd) {
     return 0;
 }
 
-static inline int slop_record_temp(int dir, const char *leaf, char tmp[32]) {
+static inline int slop_record_temp(int dir, const char *leaf, const char *prefix, char tmp[32]) {
     for (int i = 0; i < 16; ++i) {
         uint64_t nonce;
         ssize_t n;
         do { n = getrandom(&nonce, sizeof nonce, 0); } while (n < 0 && errno == EINTR);
         if (n < 0) return -1;
         if (n != sizeof nonce) { errno = EIO; return -1; }
-        snprintf(tmp, 32, ".slop-%016llx.tmp", (unsigned long long)nonce);
+        snprintf(tmp, 32, "%s%016llx.tmp", prefix, (unsigned long long)nonce);
         if (!strcmp(tmp, leaf)) continue;
         int fd = openat(dir, tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
         if (fd >= 0 || errno != EEXIST) return fd;
@@ -38,7 +38,7 @@ static inline int slop_replace_record(int dir, const char *leaf, Bytes data, boo
     } else if (errno != ENOENT) return errno;
 
     char tmp[32];
-    int fd = slop_record_temp(dir, leaf, tmp);
+    int fd = slop_record_temp(dir, leaf, ".slop-", tmp);
     if (fd < 0) return errno;
     int error = 0;
     for (size_t pos = 0; pos < data.len;) {

@@ -3,6 +3,11 @@
 // functions are reusable. A private cache still requires a trusted owner.
 #include <dlfcn.h>
 #include <sys/stat.h>
+#if defined(__linux__)
+#include <dirent.h>
+#include <sys/file.h>
+#include <time.h>
+#endif
 
 #define SLOP_CACHE_LIMIT (64u * 1024 * 1024)
 #define SLOP_CACHE_MAGIC "SlopC02\n"
@@ -118,6 +123,7 @@ static void slop_cache_read(SlopDisk *disk, Compiler *unit) {
     unit->f_disk_prior = payload;
 }
 
+#if defined(__linux__)
 static bool slop_cache_put(int fd, Bytes data) {
     size_t pos = 0;
     while (pos < data.len) {
@@ -129,31 +135,69 @@ static bool slop_cache_put(int fd, Bytes data) {
     return true;
 }
 
+// The old .slop- prefix is also used by durable record writers. Only the
+// cache owns this namespace. A stopped writer can be older than the cutoff,
+// so take its lock before deciding that the file has been abandoned.
+#define SLOP_CACHE_TEMP ".slopc-"
+static void slop_cache_sweep(int dir) {
+    time_t now = time(NULL);
+    if (now < 86400) return;
+    int fd = openat(dir, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return;
+    DIR *files = fdopendir(fd);
+    if (!files) { close(fd); return; }
+    struct dirent *item;
+    while ((item = readdir(files))) {
+        const char *name = item->d_name;
+        size_t prefix = sizeof SLOP_CACHE_TEMP - 1;
+        if (strncmp(name, SLOP_CACHE_TEMP, prefix) ||
+            strspn(name + prefix, "0123456789abcdef") != 16 ||
+            strcmp(name + prefix + 16, ".tmp")) continue;
+        struct stat st, locked;
+        if (fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) || !slop_cache_file(&st) ||
+            st.st_mtime > now - 86400) continue;
+        int candidate = openat(dir, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+        if (candidate < 0) continue;
+        if (!flock(candidate, LOCK_EX | LOCK_NB) && !fstat(candidate, &locked) &&
+            locked.st_dev == st.st_dev && locked.st_ino == st.st_ino &&
+            locked.st_mtime <= now - 86400 && slop_cache_file(&locked) && locked.st_nlink == 1)
+            unlinkat(dir, name, 0);
+        close(candidate);
+    }
+    closedir(files);
+}
+
 static bool slop_cache_publish(SlopDisk *disk, Bytes payload) {
     if (!payload.len || payload.len > SLOP_CACHE_LIMIT - SLOP_CACHE_HEADER) return false;
     int dir = disk->dir;
     Bytes sum = slop_cache_digest(payload);
-    // An interrupted writer may have left a temporary file. A fresh name
-    // avoids PID reuse without removing a different writer's in-flight data.
     char tmp[32];
-#if defined(__linux__)
-    int fd = slop_record_temp(dir, disk->name, tmp);
-#else
-    int fd = -1;
-#endif
+    slop_cache_sweep(dir);
+    int fd = slop_record_temp(dir, disk->name, SLOP_CACHE_TEMP, tmp);
     if (fd < 0) return false;
-    bool ok = slop_cache_put(fd, SL_BYTES(SLOP_CACHE_MAGIC)) &&
-              slop_cache_put(fd, disk->image) && slop_cache_put(fd, sum) &&
-              slop_cache_put(fd, payload);
+    // Keep the lock across close and rename, including a delayed close error.
+    int guard = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    bool ok = guard >= 0 && !flock(guard, LOCK_EX | LOCK_NB);
+    ok = ok && slop_cache_put(fd, SL_BYTES(SLOP_CACHE_MAGIC)) &&
+         slop_cache_put(fd, disk->image) && slop_cache_put(fd, sum) &&
+         slop_cache_put(fd, payload);
     if (close(fd)) ok = false;
     struct stat st;
     if (!fstatat(dir, disk->name, &st, AT_SYMLINK_NOFOLLOW)) {
         if (!slop_cache_file(&st)) ok = false;
     } else if (errno != ENOENT) ok = false;
-    if (ok && !renameat(dir, tmp, dir, disk->name)) return true;
-    unlinkat(dir, tmp, 0);
+    ok = ok && !renameat(dir, tmp, dir, disk->name);
+    if (!ok) unlinkat(dir, tmp, 0);
+    if (guard >= 0) close(guard);
+    return ok;
+}
+#else
+static bool slop_cache_publish(SlopDisk *disk, Bytes payload) {
+    (void)disk;
+    (void)payload;
     return false;
 }
+#endif
 
 static void slop_cache_close(SlopDisk *disk, Compiler *unit, bool accepted) {
     bool written = accepted && unit->f_disk_enabled && !unit->f_disk_hit &&

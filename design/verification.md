@@ -39,6 +39,8 @@ Try the [payment walkthrough](../tools/focus.md#reuse-proofs-after-an-edit). The
 
 Focus writes one complete cache file only after the entire program passes and the revision still matches. The file holds fingerprints, obligation counts and warnings about vacuous promises. It contains no source or solver expressions. To replay a failed witness, Focus rebuilds any missing helper equations from the current checked bodies. The [tests](../lab/test_proof_cache.py) compare reports and diagnostics with fresh proofs.
 
+When Focus publishes a proof snapshot, it also tries to clean up private proof temporary files that are at least a day old. Active writers hold a lock through the rename, so a paused writer can still finish.
+
 Use a trusted directory accessible only to its owner. Checksums detect corruption, though anyone who can replace the cache could supply a false result since there is no independently checkable proof certificate. Leave off `--cache-dir` for a fresh run.
 
 ## What a contract means

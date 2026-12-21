@@ -392,6 +392,32 @@ os.execv(sys.argv[2], sys.argv[2:])
         other, = set(self.dir.iterdir()) - {path}
         self.assertEqual(other.read_bytes(), b"unfinished")
 
+    def test_publication_only_recovers_abandoned_compiler_temporaries(self):
+        import fcntl
+
+        self.dir.mkdir(mode=0o700)
+
+        def temp(number):
+            return self.dir / f".slopc-{number:016x}.tmp"
+
+        stale, busy, recent, linked, alias, shared = map(temp, range(6))
+        record = self.dir / ".slop-0123456789abcdef.tmp"
+        other = self.dir / ".slopc-unrelated.tmp"
+        for path in (stale, busy, recent, linked, shared, record, other):
+            path.touch(mode=0o600)
+            if path != recent:
+                os.utime(path, (1, 1))
+        shared.chmod(0o644)
+        (self.work / "other").hardlink_to(linked)
+        alias.symlink_to(record)
+        before = set(self.dir.iterdir())
+        with busy.open("rb") as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX)
+            self.assertTrue(self.paired()["stored"])
+            self.assertEqual(before - set(self.dir.iterdir()), {stale})
+        self.assertTrue(self.paired(source=BASE.replace(b"x+1", b"x+2"))["stored"])
+        self.assertEqual(before - set(self.dir.iterdir()), {stale, busy})
+
     def test_unsafe_storage_requests_fall_back_without_replacing_other_files(self):
         self.dir.mkdir(mode=0o755)
         self.dir.chmod(0o755)

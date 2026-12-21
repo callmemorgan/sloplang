@@ -10,13 +10,18 @@ import hashlib
 import json
 import mmap
 import os
+import re
 import secrets
 import shutil
 import stat
 import struct
 import sys
+import time
 from contextlib import suppress
 from pathlib import Path
+
+if sys.platform.startswith("linux"):
+    import fcntl
 
 MAGIC = b"SlopP01\n"
 LIMIT = 16 * 1024 * 1024
@@ -24,6 +29,7 @@ LIMIT = 16 * 1024 * 1024
 HEADER = struct.Struct(">8s32s32s")
 # Function fingerprint, obligation count, vacuous postcondition.
 ROW = struct.Struct(">32sIB")
+TEMP_NAME = re.compile(r"\.slop-proof-[0-9a-f]{64}\.cache\.[0-9a-f]{20}")
 
 
 def digest(value):
@@ -210,17 +216,44 @@ class ProofCache:
             return
         self.stored = True
 
+    def sweep(self):
+        # Only a publisher scans the directory. A paused writer may have
+        # an old mtime, so take a nonblocking lock and recheck the inode.
+        cutoff = time.time() - 86400
+        with os.scandir(self.fd) as items:
+            for item in items:
+                if not TEMP_NAME.fullmatch(item.name):
+                    continue
+                with suppress(OSError):
+                    meta = item.stat(follow_symlinks=False)
+                    if not private_file(meta) or meta.st_mtime > cutoff:
+                        continue
+                    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                    fd = os.open(item.name, flags, dir_fd=self.fd)
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        locked = os.fstat(fd)
+                        if (os.path.samestat(meta, locked) and private_file(locked)
+                                and locked.st_nlink == 1 and locked.st_mtime <= cutoff):
+                            os.unlink(item.name, dir_fd=self.fd)
+                    finally:
+                        os.close(fd)
+
     def replace(self, data):
+        with suppress(OSError):
+            self.sweep()
         tmp = f".{self.slot}.{secrets.token_hex(10)}"
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=self.fd)
         try:
-            with os.fdopen(fd, "wb") as stream:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with os.fdopen(fd, "wb", closefd=False) as stream:
                 stream.write(data)
             with suppress(FileNotFoundError):
                 if not private_file(os.stat(self.slot, dir_fd=self.fd, follow_symlinks=False)):
                     raise OSError("expected a private file")
             os.replace(tmp, self.slot, src_dir_fd=self.fd, dst_dir_fd=self.fd)
         finally:
+            os.close(fd)
             with suppress(FileNotFoundError):
                 os.unlink(tmp, dir_fd=self.fd)
 

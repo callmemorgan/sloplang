@@ -342,6 +342,34 @@ fn example()->u8 ensures out == 1 = Cell(1,2).a
         self.directory = other
         self.assertEqual(self.solve(data)["cache"], "bypass")
 
+    def test_publication_only_recovers_abandoned_proof_temporaries(self):
+        import fcntl
+
+        self.entry.write_text("fn example(x:u8)->u8 ensures out == x = x")
+        data = self.export()
+        self.directory.mkdir(mode=0o700)
+
+        def temp(number):
+            return self.directory / f".slop-proof-{'a' * 64}.cache.{number:020x}"
+
+        stale, busy, fresh, linked, alias, shared = map(temp, range(6))
+        other = self.directory / ".slop-proof-unrelated.cache.1234"
+        for path in (stale, busy, fresh, linked, shared, other):
+            path.touch(mode=0o600)
+            if path != fresh:
+                os.utime(path, (1, 1))
+        shared.chmod(0o644)
+        (self.root / "other").hardlink_to(linked)
+        alias.symlink_to(other)
+        before = set(self.directory.iterdir())
+        with busy.open("rb") as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX)
+            self.assertTrue(self.solve(data)["stored"])
+            self.assertEqual(before - set(self.directory.iterdir()), {stale})
+        self.artifact().unlink()
+        self.assertTrue(self.solve(data)["stored"])
+        self.assertEqual(before - set(self.directory.iterdir()), {stale, busy})
+
     def test_concurrent_publish_and_cli_usage(self):
         self.entry.write_text("fn example(x:u8)->u8 ensures out == x = x")
         args = [("--body", f"if x=={v} then {v} else x") for v in range(8)]
