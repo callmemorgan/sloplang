@@ -22,7 +22,7 @@ Two smaller tools would help here. A formatter should leave already formatted co
 
 | Area | Starting point | Open question |
 | --- | --- | --- |
-| Data and types | Named records, distinct IDs, tagged unions and [generic functions](card.md#generics) | Can we allow `match` in more expressions and support reusable operations through coherent traits? |
+| Data and types | Named records, distinct IDs, tagged unions and [generics with a built-in `Copy` bound](card.md#generics) | Can we allow `match` in more expressions and support reusable operations through coherent traits? |
 | Errors | [`Result[T,E]` and `?`](../examples/unhex.slop) preserve error types. A successful result can carry an owner. | How can an ordinary union hold an owned value and still clean it up exactly once on every path? |
 | Collections | [Nested vectors](../examples/transpose.slop) own rows. [Ordered maps](card.md#ordered-maps) pair copyable keys and values. [Histories](card.md#immutable-versions) can share unchanged pages. | How should a map transfer an owned value on replacement or removal? What would sets, fixed arrays and arenas with checked handles cost? |
 | Modules | [Explicit imports](../bootstrap/README.md#local-modules) resolve local files from a root. | How can local packages preserve stable identities and reproducible builds across machines? |

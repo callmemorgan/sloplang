@@ -58,7 +58,7 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 ./slop focus main --file examples/pipeline.slop --at 121 --json
 ```
 
-In [the pipeline](pipeline.slop) the sum over the whole vector overflows. The slice starting at index 1 contains 3, 4 and 6. Its even values sum to 10. The first element is 3, and the smaller range `window[1..2]` contains only 4. When the block ends, the program can append 8. The last two calls read the new element and an empty range.
+In [the pipeline](pipeline.slop) the sum over the whole vector overflows. The helper `first[T:Copy]` borrows a range and copies one element if present. The slice starting at index 1 contains 3, 4 and 6. Its even values sum to 10. The first element is 3, and the smaller range `window[1..2]` contains only 4. When the block ends, the program can append 8. The last two calls read the new element and an empty range.
 
 The [language card](../design/card.md#typed-slices) explains how long the owner stays borrowed. The [design](../design/language.md#reading-a-definition) keeps the proposed contract for `first`.
 

@@ -34,6 +34,7 @@ type CompilerState = {
  templates:Vec[NodeId],uses:Vec[TypeUse],arguments:Vec[Type],instances:Vec[NodeId],
  effects:Vec[EffectInfo],via_path:Vec[Bytes],via_truncated:Bool,cache:Vec[Bytes],
  has_captures:Bool,captured_callbacks:WordMap,
+ copy_ready:Bool,pending_copy:Vec[CopyCheck],
  root_capacity:usize,cloned_nodes:usize,copied_pattern:NodeId,local_base:NodeId,
  reused:usize,header_count:usize,output:Buffer,saved_output:Bytes,
  input:Bytes,current:Lookahead,following:Lookahead,last_end:usize,events:usize,depth:usize,

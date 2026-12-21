@@ -198,6 +198,24 @@ class GenericFileSessionTests(unittest.TestCase):
         self.assertEqual(line, fresh.stderr)
         self.assertEqual(json.loads(line)["file"], str(path))
 
+    def test_changed_opaque_layout_rechecks_copy(self):
+        api = self.root / "api.slop"
+        start = "pub type Private = opaque {field:Bytes}\n"
+        api.write_text(start)
+        source = b"""use api.{Private}
+type Checked[T:Copy] = {value:T}
+type Wrap = {x:Checked[Private]}
+fn main()->Unit = print_num(42)
+"""
+        self.start()
+        self.check(source, b"42\n")
+        api.write_text(start.replace("Bytes", "Buffer"))
+        self.reject(source, self.entry)
+        self.check(source.replace(b":Copy", b""), b"42\n")
+        self.reject(source, self.entry)
+        api.write_text(start)
+        self.check(source, b"42\n")
+
     def test_pure_constructors_remain_pure_on_replay(self):
         source = b"""type Box[T] = {x:T}
 fn make()->Box[usize] !{} = Box(42)

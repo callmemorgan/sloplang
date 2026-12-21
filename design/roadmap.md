@@ -56,8 +56,8 @@ flowchart LR
 | M15 · Filter and fold | [Delivered](#m15-feed-a-filter-directly-to-its-consumer) | Feed a filter directly to a checked fold. Keep a single pass, observable callback order, original error positions and a bounded loan. |
 | M16 · Arithmetic contracts | [Delivered](#m16-prove-what-happens-on-overflow) | Prove when an unsigned sum succeeds. Find a concrete counterexample when a contract rules out a possible overflow. Replay the proof after a code change. |
 | M17 · Typed input slices | [Delivered](#m17-borrow-a-typed-slice) | Run the sum over a borrowed range of a vector. Keep the owner live, reject conflicting access and make bounds failures predictable. |
-| M18 · Copy constraints | Next | Let a generic helper state that its argument type can be copied. Reject an owner or a hidden handle before entering the helper. |
-| M19 · Prove the first element | Candidate | Specify the empty and nonempty cases of a read-only query. Reject an invalid read and show an input that distinguishes first from last. |
+| M18 · Copy constraints | [Delivered](#m18-check-copy-at-specialization) | Let a generic helper state that its argument type can be copied. Reject an owner or a hidden handle before entering the helper. |
+| M19 · Prove the first element | Next | Specify the empty and nonempty cases of a read-only query. Reject an invalid read and show an input that distinguishes first from last. |
 
 ## How we judge progress
 
@@ -99,6 +99,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M15 | [Feed a filter directly to its consumer](#m15-feed-a-filter-directly-to-its-consumer) |
 | M16 | [Prove what happens on overflow](#m16-prove-what-happens-on-overflow) |
 | M17 | [Borrow a typed slice](#m17-borrow-a-typed-slice) |
+| M18 | [Check Copy at specialization](#m18-check-copy-at-specialization) |
+
+### M18. Check Copy at specialization
+
+The [pipeline](../examples/pipeline.slop) and [standard vector helpers](../std/vec.slop) spell out which elements they copy. The compiler checks `T:Copy` when it knows the concrete type. A handle hidden inside a private field or an unused variant still rules out copying.
+
+The [tests](../bootstrap/test_copy.py) cover inference, explicit types, forward references and diagnostics. The constraint adds nothing at runtime. User-defined traits and a proof for every possible specialization remain open.
 
 ### M17. Borrow a typed slice
 

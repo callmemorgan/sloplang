@@ -1,0 +1,56 @@
+// A plain record may contain a handle several fields deep. Walk the type
+// graph once and leave recursive layout rejection to the normal checker.
+fn copyable_value(in self:Compiler,t:Type)->Bool = {
+ let mut valid=value_type(t) && !resource(t)
+ if valid && !scalar(t) {
+  let seen=word_map()
+  let pending=words(0)
+  word_push(pending,type_id(t))
+  let mut fuel=self.nodes.len+1
+  while valid && word_len(pending)>0 decreases fuel {
+   ensure(fuel>0,"invalid copy layout")
+   fuel=fuel-1
+   let d=word_pop(pending)
+   let key=number_text(d)
+   if !map_has(seen,key) {
+    map_put(seen,key,1)
+    for i in 1..arity(d) {
+     let item=member_type(d,i)
+     if item!=TUnit && !scalar(item) {
+      if resource(item) || !value_type(item) then { valid=false }
+      else word_push(pending,type_id(item))
+     }
+    }
+   }
+  }
+ }
+ valid
+}
+
+// A constrained argument may be a forward reference. Once all initial
+// headers have concrete fields, check these before reuse or body checking.
+type CopyCheck = {source:NodeId,decl:NodeId,index:usize,actual:Type}
+
+fn check_copy(mut self:Compiler,c:CopyCheck)->Unit = {
+ if !copyable_value(c.actual) {
+  let p=child(child(c.decl.raw,1),c.index)
+  let expected=join_bytes(spelling(p,0),":Copy")
+  report(source_span(c.source),"copy_bound","type argument must satisfy Copy",
+   expected,diagnostic_type(c.actual),spelling(c.decl.raw,0),0)
+ }
+}
+
+fn require_copy(mut self:Compiler,d i:usize,t:Type,source:usize)->Unit = {
+ let obligation=CopyCheck(NodeId(source),NodeId(d),i,t)
+ if self.copy_ready || resource(t) || !value_type(t) then check_copy(obligation)
+ else self.pending_copy.push(obligation)
+}
+
+fn check_pending_copy(mut self:Compiler)->Unit = {
+ self.copy_ready=true
+ for i in 0..self.pending_copy.len {
+  let check=self.pending_copy[i]
+  check_copy(check)
+ }
+ self.pending_copy.clear()
+}

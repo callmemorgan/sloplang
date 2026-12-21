@@ -4,7 +4,7 @@ pub type Predicate[T] = fn(T)->Bool !{io,alloc,state}
 pub type Step[A,T,E] = fn(A,T)->Result[A,E] !{io,alloc,state}
 pub type IndexedStep[A,T,E] = fn(A,T,usize)->Result[A,E] !{io,alloc,state}
 
-pub fn try_fold[T,A,E](in xs:[T],keep:Predicate[T],seed:A,step:Step[A,T,E])->Result[A,E] = {
+pub fn try_fold[T:Copy,A,E](in xs:[T],keep:Predicate[T],seed:A,step:Step[A,T,E])->Result[A,E] = {
   let mut total=seed
   for i in 0..xs.len {
     let x=xs[i]
@@ -13,7 +13,7 @@ pub fn try_fold[T,A,E](in xs:[T],keep:Predicate[T],seed:A,step:Step[A,T,E])->Res
   Ok(total)
 }
 
-pub fn try_fold_at[T,A,E](in xs:[T],keep:Predicate[T],seed:A,step:IndexedStep[A,T,E])->Result[A,E] = {
+pub fn try_fold_at[T:Copy,A,E](in xs:[T],keep:Predicate[T],seed:A,step:IndexedStep[A,T,E])->Result[A,E] = {
   let mut total=seed
   for i in 0..xs.len {
     let x=xs[i]
@@ -22,7 +22,7 @@ pub fn try_fold_at[T,A,E](in xs:[T],keep:Predicate[T],seed:A,step:IndexedStep[A,
   Ok(total)
 }
 
-pub fn collect[T](in xs:[T],keep:Predicate[T])->Vec[T] = {
+pub fn collect[T:Copy](in xs:[T],keep:Predicate[T])->Vec[T] = {
   let mut values=Vec[T]()
   for i in 0..xs.len {
     let x=xs[i]

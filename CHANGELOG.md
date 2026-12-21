@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **M18. [Require a copyable type](design/card.md#generics).** Add `T:Copy` to a type or function. The compiler checks the concrete type, including private fields and every variant. The [vector](std/vec.slop) and [stream](std/stream.slop) helpers now require copyable elements.
 - **M17. [Borrow a typed slice](examples/README.md#borrow-a-window).** Pass `xs[lo..hi]` to a read-only parameter such as `in xs:[u32]`. The original [pipeline](examples/pipeline.slop) now runs. Focus shows the source and both bounds of a slice.
 - **M16. [Prove what happens on overflow](tools/focus.md#prove-an-overflow-policy).** Focus can check contracts for fallible, wrapping and saturating unsigned operations. It follows `?` through the first error. Multiplication still requires a literal right operand.
 - **M15. [Filter in one pass](examples/README.md#filter-in-one-pass).** Feed `filter` to a checked fold or collect the selected values. [Focus](tools/focus.md#inspect-callback-effects) shows which consumer holds the loan. A filter cannot escape its expression.

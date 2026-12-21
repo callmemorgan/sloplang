@@ -270,6 +270,7 @@ fn reparse_case(mut self:Compiler,plan:CasePlan,base:CaseBuiltins)->Unit = {
  self.copied_pattern=NodeId(0)
  self.cloned_nodes=0
  self.has_captures=false
+ self.copy_ready=false
  self.root_capacity=0
  self.templates=collect_templates()
  check_unit()

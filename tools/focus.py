@@ -147,7 +147,7 @@ def type_names(node, data):
     else:
         roots = [t for item in node.children[i:] if item.kind in ("field_decl", "variant")
                  for t in item.children[1:]]
-    roots.extend(t for param in node.generics for t in param.children[1:])
+    roots.extend(t for param in node.generics for t in param.children[1:] if t.text(data) != "Copy")
     yield from referenced_types(roots, data, node.type_parameters(data))
 
 

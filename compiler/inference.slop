@@ -199,8 +199,8 @@ fn share_fields(mut self:Compiler,first peer d pass:usize)->Unit = {
  if template_of(first)==0 { begin_types(first,d) }
  for i in 1..arity(first) {
   let field=child(child(d,i+1),1)
-  infer_argument(first,field,child(first,i),pass)
-  infer_argument(first,field,child(peer,i),pass)
+  infer_argument(first,field,child(first,i),pass,KValues)
+  infer_argument(first,field,child(peer,i),pass,KValues)
  }
 }
 
@@ -250,31 +250,18 @@ fn infer_provider(mut self:Compiler,site pattern arg target:usize)->Unit = {
  }
 }
 
-fn owner_argument(in self:Compiler,d pattern:usize)->Bool = {
- let params=child(d,2)
- let mut shared=false
- for i in 0..arity(params) {
-  let g=child(params,i)
-  if is_kind(g,KShared) && child(g,arity(g)-1)==pattern { shared=true }
- }
- shared
+// A named argument constrained by Copy can be inspected before checking
+// value passing. Reject an owner at the bound, with its concrete type.
+fn copy_argument(in self:Compiler,d pattern arg:usize)->Bool = {
+ let key=if is_kind(pattern,KName) then formal(d,text(pattern)) else 0
+ key!=0 && copy_bound(d,key-1) && is_kind(arg,KVariable) && binding_type(spelling(arg,0))!=TUnknown
 }
 
-fn slice_pattern(in self:Compiler,d pattern:usize)->Bool = {
- let params=child(d,2)
- let mut borrowed=false
- for i in 0..arity(params) {
-  let g=child(params,i)
-  if is_kind(g,KBorrowed) && child(g,arity(g)-1)==pattern { borrowed=true }
- }
- borrowed
-}
-
-fn infer_argument(mut self:Compiler,site pattern arg pass:usize)->Unit = {
+fn infer_argument(mut self:Compiler,site pattern arg pass:usize,mode:NodeKind)->Unit = {
  if !is_kind(arg,KLambda) && inferred_type(arg)==TUnknown && unbound(site,pattern) && priority(arg)==pass {
   let target=if is_kind(pattern,KTypeApply) then template_type(spelling(pattern,0)) else 0
   if target!=0 && is_kind(target,KCallback) then infer_provider(site,pattern,arg,target)
-  else if !compiler_mode() && is_kind(template_of(site),KFunction) && slice_pattern(template_of(site),pattern) then {
+  else if !compiler_mode() && mode==KBorrowed then {
    check_slice_argument(arg,TUnknown,"",0)
    infer_pattern(site,pattern,element(inferred_type(arg)),arg)
   } else {
@@ -282,7 +269,8 @@ fn infer_argument(mut self:Compiler,site pattern arg pass:usize)->Unit = {
    let storage=owner_pattern(d,pattern)
    if storage && is_kind(d,KRecord) then take_owner(arg,TUnknown)
    else if is_kind(arg,KBorrowMut) then check_place(arg,TUnknown,"",0)
-   else if (storage || (is_kind(d,KFunction) && owner_argument(d,pattern))) && (path_parts(arg)>0 || indexed_path(arg)) then check_named_path(arg)
+   else if (storage || mode==KShared || (!compiler_mode() && copy_argument(d,pattern,arg))) &&
+           (path_parts(arg)>0 || indexed_path(arg)) then check_named_path(arg)
    else {
     share_arguments(site,pattern,arg)
     guide_constructor(site,pattern,arg)
@@ -315,7 +303,7 @@ fn infer_function(mut self:Compiler,site d:usize,want:Type)->Unit = {
    for j in 0..arity(group)-1 {
     if index>0 {
      let arg=child(site,index)
-     if pass<4 then infer_argument(site,pattern,arg,pass)
+     if pass<4 then infer_argument(site,pattern,arg,pass,node_kind(group))
      else if is_kind(arg,KLambda) { infer_lambda(site,pattern,arg) }
     }
     index=index+1
@@ -333,12 +321,12 @@ fn infer_data(mut self:Compiler,site d variant:usize,want:Type)->Unit = {
   let item=child(d,variant+1)
   need(arity(site)==arity(item),site,"wrong number of constructor arguments")
   if arity(item)==2 {
-   for pass in 0..4 { infer_argument(site,child(item,1),child(site,1),pass) }
+   for pass in 0..4 { infer_argument(site,child(item,1),child(site,1),pass,KValues) }
   }
  } else {
   need(arity(site)+1==arity(d),site,"wrong number of constructor arguments")
   for pass in 0..4 {
-   for i in 1..arity(site) { infer_argument(site,child(child(d,i+1),1),child(site,i),pass) }
+   for i in 1..arity(site) { infer_argument(site,child(child(d,i+1),1),child(site,i),pass,KValues) }
   }
  }
 }

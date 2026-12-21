@@ -92,7 +92,8 @@ fn validate_template(mut self:Compiler,d:usize)->Unit = {
  for i in 0..arity(params) {
   let p=child(params,i)
   let key=spelling(p,0)
-  need(arity(p)==1,p,"generic constraints are unavailable")
+  need(arity(p)==1 || (!compiler_mode() && arity(p)==2 && is_kind(child(p,1),KName) && spelling(p,1)=="Copy"),
+   p,"only the Copy constraint is supported")
   need(nominal_name(parse_type(key)) && key!="Result",p,"reserved type parameter")
   need(formal(d,key)==i+1,p,"duplicate type parameter")
  }
@@ -159,9 +160,14 @@ fn separate_templates(mut self:Compiler,program:usize)->Unit = {
 
 // A record or function may specialize on an owner. The concrete signature
 // still has to use a loan or transfer. Variants and callbacks stay copyable.
+fn copy_bound(in self:Compiler,d i:usize)->Bool = arity(child(child(d,1),i))==2
+
 fn bind_type(mut self:Compiler,site i:usize,t:Type,source:usize)->Unit = {
  if wasm_mode() && host_type(t) { unavailable(source) }
  let d=template_of(site)
+ if !compiler_mode() && copy_bound(d,i) && !scalar(t) && type_argument(site,i)==TUnknown {
+  require_copy(d,i,t,source)
+ }
  let owned=!compiler_mode() && owner(t) && (is_kind(d,KFunction) || is_kind(d,KRecord))
  need(owned || (value_type(t) && (!compiler_mode() || (t!=TToken && t!=TMark))),source,"expected a value or owned type")
  let prior=type_argument(site,i)

@@ -139,6 +139,20 @@ fn main()->Unit = {
                                      "--replace", "c>=65", "c>=65", "--emit-c"),
                          (ROOT / "bootstrap/core.h").read_bytes())
 
+    def test_copy_bound_is_not_a_reference_to_an_unrelated_record(self):
+        self.entry.write_text("""type Copy = {value:usize}
+fn id[T:Copy](x:T)->T = x
+fn make(x:Copy)->Copy = id(x)
+fn main()->usize = make(Copy(42)).value
+""")
+        program = Program.load(self.entry, compiler=SLOPC)
+        for name in ("id", "make"):
+            found = self.invoke(name, "--file", self.entry).decode()
+            self.assertEqual(found, program.context(name))
+            self.assertEqual("type Copy =" in found, name == "make")
+        instance, = self.query("id", "--file", self.entry, "--checked")["instances"]
+        self.assertEqual(instance["effects"], [])
+
     def test_scope_callback_labels_and_unknown_names(self):
         self.entry.write_text("""type Choice = A | B | Value(usize)
 type Sink = fn(usize)->Unit !{io}
@@ -275,6 +289,22 @@ fn main()->usize = choose(now(),nil,now)
         self.assertEqual(provider["effects"], [])
         self.assertTrue(provider["invoked"])
         self.assertNotIn(b"0S_filter", self.invoke(*q, "--checked", "--json"))
+
+    def test_case_preview_rechecks_copy_on_forward_references(self):
+        source = """type Reply = Ok | Empty
+type Hidden = {raw:Buffer}
+type Slot[T:Copy] = {value:T}
+type Record = {reply:Slot[Reply]}
+fn show(r:Reply)->usize = match r { Ok=>1,Empty=>0 }
+fn main()->Unit = print_num(show(Ok))
+"""
+        self.entry.write_text(source)
+        args = ("Reply", "--file", self.entry, "--add-case")
+        issue = self.query(*args, "Full(Hidden)", "--bind", "v", "--arm", "0", status=1)
+        self.assertEqual((issue["code"], issue["actual"]), ("copy_bound", "main.slop.Reply"))
+        change = self.query(*args, "Full(usize)", "--bind", "v", "--arm", "v")
+        self.assertEqual([e["text"] for e in change["edits"]], [" | Full(usize)", ", Full(v) => v"])
+        self.assertEqual(self.entry.read_text(), source)
 
     def test_filter_case_preview_compares_the_unexpanded_tree(self):
         from bootstrap.test_streams import PREVIEW

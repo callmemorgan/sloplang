@@ -4,35 +4,6 @@
 fn has_environment(in self:Compiler,cb:usize)->Bool =
  self.has_captures && cb!=0 && map_has(self.captured_callbacks,spelling(cb,0))
 
-// A plain record may contain a handle several fields deep. Walk the type
-// graph once and leave recursive layout rejection to the normal checker.
-fn capture_value(in self:Compiler,t:Type)->Bool = {
- let mut valid=value_type(t) && !resource(t)
- if valid && !scalar(t) {
-  let seen=word_map()
-  let pending=words(0)
-  word_push(pending,type_id(t))
-  let mut fuel=self.nodes.len+1
-  while valid && word_len(pending)>0 decreases fuel {
-   ensure(fuel>0,"invalid capture layout")
-   fuel=fuel-1
-   let d=word_pop(pending)
-   let key=number_text(d)
-   if !map_has(seen,key) {
-    map_put(seen,key,1)
-    for i in 1..arity(d) {
-     let item=member_type(d,i)
-     if item!=TUnit && !scalar(item) {
-      if resource(item) || !value_type(item) then { valid=false }
-      else word_push(pending,type_id(item))
-     }
-    }
-   }
-  }
- }
- valid
-}
-
 // The checker disallows active-name shadowing. A root that already
 // resolves in the caller is a free variable of this callback. Include
 // nested lambda bodies since they may forward a surrounding value.

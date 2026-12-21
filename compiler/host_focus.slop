@@ -143,7 +143,9 @@ fn focus_interface(in self:Compiler,index:FocusIndex,uses:FocusUses,d:NodeId)->U
     let group=child_at(item,ChildIndex(j))
     let start=if k==KParams then arity(group.raw)-1 else 1
     for pos in start..arity(group.raw) {
-     focus_type_ref(index,uses,d,child_at(group,ChildIndex(pos)))
+     if k!=KGenerics || spelling(group.raw,pos)!="Copy" {
+      focus_type_ref(index,uses,d,child_at(group,ChildIndex(pos)))
+     }
     }
    }
   } else if k==KVariant || k==KFieldDecl || k==KCallbackArgs then {

@@ -111,7 +111,9 @@ Slop infers type arguments from the expected result, other arguments and named c
 
 Import the [standard helpers](../examples/generics.slop) with `use std.option.{Option,map,unwrap_or}`, `use std.pair.{Pair,swap}` or `use std.result.{map_ok,map_error,and_then}`. The compiler checks each concrete specialization. An unused generic function body can still have type errors.
 
-Records and functions can specialize on owned types. For `type Box[T] = {value:T}`, a `Box[usize]` stays copyable while a `Box[Vec[usize]]` owns its vector. A function can borrow an owned value with `in` or `mut`, or return a fresh or moved one. Ordinary union payloads and callbacks still require copyable values. Views, callbacks and `Unit` cannot fill a user-defined type parameter. Built-in `Result` also permits `Unit`, `ByteVec`, `Vec[T]` and owning records as its success type. Trait bounds and recursive layouts are unsupported.
+Records and functions can specialize on owned types. For `type Box[T] = {value:T}`, a `Box[usize]` stays copyable while a `Box[Vec[usize]]` owns its vector. A function can borrow an owned value with `in` or `mut`, or return a fresh or moved one. Ordinary union payloads and callbacks still require copyable values. Views, callbacks and `Unit` cannot fill a user-defined type parameter. Built-in `Result` also permits `Unit`, `ByteVec`, `Vec[T]` and owning records as its success type. Recursive layouts are unsupported.
+
+Use `T:Copy` to require a plain value. Numbers, `Bool`, immutable `Bytes` and aggregates built from them qualify. The compiler checks every field and variant, including private ones. An owning vector, borrowed view, callback or resource handle fails the check. [`first`](../examples/pipeline.slop) borrows the slice and returns a copy of one element. `Copy` is the only supported bound.
 
 ### Scoped lambdas
 
@@ -348,6 +350,6 @@ fn transfer(mut src dst:u32,n:u32)->Unit
 
 ## Proposed syntax
 
-The [working `first`](../examples/pipeline.slop) borrows a typed slice. The [design sketch](language.md#reading-a-definition) adds an explicit `Copy` constraint and an `ensures` clause.
+The [working `first`](../examples/pipeline.slop) uses `T:Copy` to read from a typed slice. The [design sketch](language.md#reading-a-definition) adds an `ensures` clause.
 
 The proposed [proof rules](verification.md) would require proof before using direct arithmetic. Native arithmetic today uses [runtime checks](../bootstrap/README.md#runtime-checks).

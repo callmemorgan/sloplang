@@ -15,7 +15,7 @@ This is a **design proposal** with notes on what the current compiler already su
 
 ## Reading a definition
 
-The [native version](../examples/pipeline.slop) accepts an empty or nonempty slice. This sketch adds a proposed constraint and a contract. [`std.vec.first`](../std/vec.slop) works on a whole vector or a borrowed range.
+The [native version](../examples/pipeline.slop) accepts an empty or nonempty slice. It already checks the [`Copy` bound](card.md#generics). This sketch adds a contract. [`std.vec.first`](../std/vec.slop) works on a whole vector or a borrowed range.
 
 ```slop
 fn first[T:Copy](in xs:[T])->Option[T]

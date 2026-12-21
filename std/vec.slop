@@ -1,20 +1,20 @@
 use std.option.{Option}
 
 // Return an element by value. Borrow the whole vector or just a range.
-pub fn get[T](in xs:[T],i:usize)->Option[T] !{} =
+pub fn get[T:Copy](in xs:[T],i:usize)->Option[T] !{} =
   if i<xs.len then Some(xs[i]) else None
 
-pub fn first[T](in xs:[T])->Option[T] !{} = get(xs,0)
+pub fn first[T:Copy](in xs:[T])->Option[T] !{} = get(xs,0)
 
-pub fn last[T](in xs:[T])->Option[T] !{} =
+pub fn last[T:Copy](in xs:[T])->Option[T] !{} =
   if xs.len==0 then None else Some(xs[xs.len-1])
 
-pub fn extend[T](mut dst:Vec[T],in src:[T])->Unit !{alloc,state} = {
+pub fn extend[T:Copy](mut dst:Vec[T],in src:[T])->Unit !{alloc,state} = {
   for i in 0..src.len { dst.push(src[i]) }
 }
 
 // Make a separate array. Bytes elements keep their original backing storage.
-pub fn copy[T](in xs:[T])->Vec[T] !{alloc,state} = {
+pub fn copy[T:Copy](in xs:[T])->Vec[T] !{alloc,state} = {
   let mut result = Vec[T]()
   extend(mut result,xs)
   move(result)

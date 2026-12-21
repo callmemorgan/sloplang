@@ -284,6 +284,24 @@ pub fn value(n:usize)->usize = if same(Key(n),Key(0)) then 0 else first(n-1)
         api.write_bytes(direct)
         self.assertEqual(self.paired()["reused"], 0)
 
+    def test_adding_a_copy_bound_rechecks_callers(self):
+        api = self.work / "api.slop"
+        before = "pub fn id[T](x:T)->T = x\n"
+        api.write_text(before)
+        self.entry.write_bytes(b"""use api.{id}
+type Box = {value:Buffer}
+fn get(x:Box)->Box = id(x)
+fn main()->Unit = ()
+""")
+        self.assertEqual(self.paired()["cache"], "miss")
+        self.assertEqual(self.paired()["cache"], "hit")
+        old = self.artifact().read_bytes()
+        api.write_text(before.replace("[T]", "[T:Copy]"))
+        self.assertEqual(self.paired(status=1)["code"], "copy_bound")
+        self.assertEqual(self.artifact().read_bytes(), old)
+        api.write_text(before)
+        self.assertEqual(self.paired()["cache"], "hit")
+
     def test_view_and_owner_parameters_have_different_cache_keys(self):
         source = b"""fn read(in xs:Vec[u32])->u32 = xs[0]
 fn main()->Unit = {

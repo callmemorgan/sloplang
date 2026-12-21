@@ -205,6 +205,8 @@ fn main()->Unit = {
 }
 ```
 
+If a helper copies a value, you can make that requirement explicit. The [pipeline](examples/pipeline.slop) defines `fn first[T:Copy](in xs:[T])->Option[T]`. It borrows the slice and returns either `None` or a copy of the first element. A `u32` works. A record with a `Buffer` field fails the [`Copy` check](design/card.md#generics).
+
 The compiler uses generics itself. Its [function lookup](compiler/locations.slop) returns `Option[NodeId]`, so a `match` must cover both `Some(node)` for a hit and `None` for a missing function.
 
 Try reading a setting with the [generics example](examples/generics.slop).

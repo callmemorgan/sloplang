@@ -6,7 +6,7 @@ fn sum_even(in xs:[u32])->Result[u32,Overflow]
 = xs |> filter(|x| x%2 == 0)
      |> try_fold(0,|acc x| acc +? x)
 
-fn first[T](in xs:[T])->Option[T]
+fn first[T:Copy](in xs:[T])->Option[T]
 = if xs.len == 0 then None else Some(xs[0])
 
 fn show(in xs:[u32])->Unit = match sum_even(xs) {

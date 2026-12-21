@@ -284,7 +284,7 @@ fn compile(mut self:Compiler)->Unit = {
             "fn bad[T](x:Missing)->T = x",
             "fn bad[T](x:T)->Unknown = x",
             "fn bad[T](x:T)->T = x\nfn other(x:T)->T = x",
-            "fn bad[T:Copy](x:T)->T = x",
+            "fn bad[T:Unknown](x:T)->T = x",
             "fn print_num[T](x:T)->Unit = ()",
             "fn identity[T](x:T)->T = x\nfn identity(x:usize)->usize = x",
         ):
@@ -525,6 +525,9 @@ fn main()->usize !{} = relay(10)
 
 class PythonGenericTests(GenericChecks, unittest.TestCase):
     compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+
+    def test_frozen_compiler_rejects_copy_bounds(self):
+        self.reject(MAIN + "fn bad[T:Copy](x:T)->T = x")
 
     def test_frozen_compiler_rejects_owner_fields(self):
         self.reject("fn main()->Unit = ()\ntype Bad[T] = {value:ByteVec}")

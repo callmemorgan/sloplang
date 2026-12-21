@@ -1,4 +1,0 @@
-// A typed vector slice reuses the owner's resolved element key. The
-// access mode is still TVectorView, never an owning vector or Bytes.
-fn slice_type(in self:Compiler,t:Type)->Type =
- if value_type(t) && !resource(t) then TVectorView(join_bytes("0V",type_key(t))) else TUnknown

@@ -157,7 +157,7 @@ fn lift_lambda(mut self:Compiler,id:usize,want:Type)->Unit = {
   let name=map_key(captures,i)
   let param=map_get(captures,name)
   let t=binding_type(name)
-  if writable(name) || name=="self" || !capture_value(t) {
+  if writable(name) || name=="self" || !copyable_value(t) {
    report(source_span(NodeId(param)),"lambda_capture","capture an immutable plain local value","","",name,0)
   }
   lambda_parameter(param,t)
