@@ -174,6 +174,10 @@ Eleven checks cover the word mask, continuation reads, accepted prefixes and pro
 
 The proof assumes valid immutable storage, the module's construction rules, the reviewed translation of its loops and helpers, C semantics and Z3. It leaves compiler correctness and storage lifetimes open. These operations preserve the original bytes. They leave out normalization and grapheme segmentation.
 
+The same job checks [streaming validation](../std/utf8.slop). The [incremental model](../lab/utf8_flow.py) compares the leading byte and first continuation rules with the whole-input reader. At each word width, nine checks cover these rules, absolute offsets, progress, counter limits and what happens when the input ends. They assume chunks arrive once in order and `find_non_ascii` returns the exact end of an ASCII run. [Ten more mutations](../lab/test_prove_text.py) test those assumptions about the generated code.
+
+[Execution tests](../bootstrap/test_utf8_stream.py) try all split positions in every scalar, including empty chunks. They feed each two-byte input one byte at a time and compare the result with whole-input validation. They also check errors across a 64 KiB read boundary and counters near `usize_max()`.
+
 ## Publishing a new file
 
 A short write succeeds for only part of the data. If a write accepts 3 bytes out of 10, the next request must start at byte 3. `make prove-copy` checks that step and the decision to publish the finished file. It uses the native translation of [the copy example](../examples/copy_file.slop) and the [Linux output helpers](../bootstrap/file_sink.h).

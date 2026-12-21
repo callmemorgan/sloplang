@@ -1279,6 +1279,7 @@ static void sl_check_lifetime(Compiler * v_self, size_t v_scope, size_t v_slot);
 static bool sl_borrowed_receiver(const Compiler * v_self, size_t v_id);
 static void sl_check_owners(Compiler * v_self, size_t v_id);
 static bool sl_independent(ty_Type v_t);
+static bool sl_scratch_value(const Compiler * v_self, ty_Type v_t);
 static void sl_check_scratch(Compiler * v_self, size_t v_id);
 static void sl_drop_to(Compiler * v_self, size_t v_base, bool v_jump);
 static void sl_emit_scoped_block(Compiler * v_self, size_t v_id);
@@ -22289,6 +22290,36 @@ static bool sl_independent(ty_Type v_t) {
 (void)v_t;
 return (((((sl_integer_type(v_t) || (eq_Type(v_t, sl_TF64()))) || (eq_Type(v_t, sl_TBool()))) || (eq_Type(v_t, sl_TUnit()))) || (eq_Type(v_t, sl_TByteVec()))) || (sl_vector(v_t) && sl_independent(sl_element(v_t))));
 }
+static bool sl_scratch_value(const Compiler * v_self, ty_Type v_t) {
+(void)v_self;
+(void)v_t;
+bool v_valid = sl_independent(v_t);
+(void)v_valid;
+if ((!v_valid)) {
+{
+size_t v_d = sl_type_id(v_self, v_t);
+(void)v_d;
+if (((v_d!=((size_t)0)) && sl_is_kind(v_self, v_d, sl_KRecord()))) {
+{
+v_valid = true;
+{
+size_t v_i = ((size_t)1);
+size_t stop = sl_record_end(v_self, v_d);
+for (; v_i < stop; ++v_i) {
+ty_Type v_field = sl_member_type(v_self, v_d, v_i);
+(void)v_field;
+if ((((!sl_integer_type(v_field)) && (!eq_Type(v_field, sl_TF64()))) && (!eq_Type(v_field, sl_TBool())))) {
+{
+v_valid = false;
+}
+}
+}}
+}
+}
+}
+}
+return v_valid;
+}
 static void sl_check_scratch(Compiler * v_self, size_t v_id) {
 (void)v_self;
 (void)v_id;
@@ -22308,19 +22339,19 @@ if (!eq_Type(v_outer, sl_TUnknown())) {
 {
 ty_Type v_place = ((eq_NodeKind(v_k, sl_KAssign())) ? v_outer : sl_inferred_type(v_self, v_target));
 (void)v_place;
-(t_90 = (sl_independent(v_place) || (eq_Type(v_place, sl_TByteSlot()))), sl_need(v_self, t_90, v_id, SL_BYTES("scratch value cannot escape through an outer binding")));
+(t_90 = (sl_scratch_value(v_self, v_place) || (eq_Type(v_place, sl_TByteSlot()))), sl_need(v_self, t_90, v_id, SL_BYTES("scratch value cannot escape through an outer binding")));
 }
 }
 }
 } else {
 if (eq_NodeKind(v_k, sl_KReturn())) {
-(t_111 = sl_independent(sl_inferred_type(v_self, v_id)), sl_need(v_self, t_111, v_id, SL_BYTES("scratch value cannot escape through return")));
+(t_111 = sl_scratch_value(v_self, sl_inferred_type(v_self, v_id)), sl_need(v_self, t_111, v_id, SL_BYTES("scratch value cannot escape through return")));
 } else {
 if (eq_NodeKind(v_k, sl_KTry())) {
 {
 size_t v_source = sl_type_id(v_self, sl_inferred_type(v_self, sl_child(v_self, v_id, ((size_t)0))));
 (void)v_source;
-(t_143 = sl_independent(sl_child_type(v_self, v_source, ((size_t)2))), sl_need(v_self, t_143, v_id, SL_BYTES("scratch value cannot escape through \077")));
+(t_143 = sl_scratch_value(v_self, sl_child_type(v_self, v_source, ((size_t)2))), sl_need(v_self, t_143, v_id, SL_BYTES("scratch value cannot escape through \077")));
 }
 }
 }

@@ -10,6 +10,19 @@ The [independent Python compiler](python/slopc.py) is frozen at `f9d9ee0` for th
 - For a historical measurement, use the revision named in that section. [Saved repair prompts](#native-focus) include exact source text, so even an unrelated change to the compiler can invalidate a replay.
 - We measure [whole files](#compilers-and-runtime), [syntax changes](#what-the-language-changes-saved) and [editing costs](#editing) separately. Prompt size tells us how much text a model sees. To check whether a fix works, use [behavioral tests](#repair-scoring-and-behavioral-checks).
 
+## From M6 to M33
+
+These measurements use the same checkout on Linux. The starting revision is `2d025da`. Use `.venv/bin/python -m benchmarks.tokens --against 2d025da` for [whole files](tokens.py), `.venv/bin/python -m benchmarks.matching` for [equivalent Slop programs](matching.py) and `.venv/bin/python -m benchmarks.guided` for [scripted edits](#complete-proof-repairs).
+
+| Whole source | M6, o200k | M33, o200k | M6, cl100k | M33, cl100k |
+| --- | ---: | ---: | ---: | ---: |
+| Slop compiler | 100,886 | 115,076 | 100,454 | 114,585 |
+| Native C support | 65,247 | 73,373 | 64,996 | 73,133 |
+
+**Language only.** The [adjustment example](../examples/adjust.slop) uses 155 tokens with a helper, 145 with a local match and 138 with an inline match on both encodings. A constant fallback also works with `unwrap_or` in 133 tokens. When the fallback prints a message, the inline match takes 147 tokens and prints only for a missing value. All counts cover the complete example in each version.
+
+**Editing cost.** Running the three scripted repairs at M33 took 3,026 tokens with separate commands, 2,326 in Focus sessions with detailed replies and 1,637 in Focus sessions with short replies on `o200k_base`. On `cl100k_base`, the counts were 3,065, 2,342 and 1,642. Paths and revisions can change the exact totals. These runs measure the cost of a fixed exchange. The [model evaluation](../design/lab.md#tests-that-could-change-the-design) still needs unseen tasks and actual model attempts.
+
 ## Copying binary files
 
 Run `.venv/bin/python -m benchmarks.copy_file` on Linux, then repeat with `CC=clang`. The [runner](copy_file.py) builds the [copy example](../examples/copy_file.slop) at `-O2` and runs it under a 16 MiB address-space limit. It compares every output with the original file byte for byte. Each 64 KiB block includes its position.

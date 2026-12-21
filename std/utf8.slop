@@ -1,0 +1,73 @@
+// The next byte must lie in [lo,hi] when left is nonzero. Keep only
+// counters and the current bounds so every chunk can be released.
+pub type Utf8Check = opaque {
+  bytes:usize,scalars:usize,start:usize,left:usize,lo:usize,hi:usize,failure:usize
+}
+pub type Utf8Count = {bytes:usize,scalars:usize}
+pub type Utf8Error = BadSequence(usize) | OffsetOverflow
+
+pub fn utf8_check()->Utf8Check !{} = Utf8Check(0,0,0,0,128,191,0)
+
+// Failure is sticky. Use finish_utf8 to inspect the first error.
+pub fn utf8_failed(state:Utf8Check)->Bool !{} = state.failure!=0
+
+pub fn feed_utf8(mut state:Utf8Check,data:Bytes)->Unit !{state} = {
+  if utf8_failed(state) { return () }
+  let mut seen=state.bytes
+  let mut count=state.scalars
+  let mut start=state.start
+  let mut left=state.left
+  let mut lo=state.lo
+  let mut hi=state.hi
+  let mut error=0
+  let mut i=0
+  while i<data.len decreases data.len-i {
+    if seen==usize_max() {
+      error=2
+      break
+    }
+    let byte=widen(data[i])
+    if left==0 {
+      if byte<128 {
+        let end=find_non_ascii(data,i)
+        let run=end-i
+        if run>usize_max()-seen {
+          error=2
+          break
+        }
+        seen=seen+run
+        count=count+run
+        i=end
+        continue
+      }
+      start=seen
+      if byte<194 || byte>244 {
+        error=1
+        break
+      }
+      left=if byte<224 then 1 else if byte<240 then 2 else 3
+      lo=if byte==224 then 160 else if byte==240 then 144 else 128
+      hi=if byte==237 then 159 else if byte==244 then 143 else 191
+    } else {
+      if byte<lo || byte>hi {
+        error=1
+        break
+      }
+      left=left-1
+      if left==0 { count=count+1 }
+      lo=128
+      hi=191
+    }
+    seen=seen+1
+    i=i+1
+  }
+  state=Utf8Check(seen,count,start,left,lo,hi,error)
+}
+
+// A snapshot treats the current position as EOF. A partial scalar may
+// still be completed by another feed if the caller has more data.
+pub fn finish_utf8(state:Utf8Check)->Result[Utf8Count,Utf8Error] !{} = {
+  if state.failure==2 { return Err(OffsetOverflow) }
+  if state.failure!=0 || state.left!=0 { return Err(BadSequence(state.start)) }
+  Ok(Utf8Count(state.bytes,state.scalars))
+}

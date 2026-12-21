@@ -113,6 +113,12 @@ Use `std.text` to [validate a byte string](../GUIDE.md#validate-utf-8-once). Onl
 
 A slice checks for `ReversedRange`, `PastEnd(hi)` and `SplitCodePoint(i)` in that order. It checks the start before the end. Even an empty range must start on a boundary. The result shares storage.
 
+### Streaming UTF-8
+
+In [std.utf8](../std/utf8.slop), start with `let mut s=utf8_check()`, call `feed_utf8(mut s,chunk)` for each chunk and match `finish_utf8(s)` at EOF. Success carries `Utf8Count` with `bytes` and `scalars`. Errors are `BadSequence(offset)` and `OffsetOverflow`.
+
+`utf8_failed(s)` stays true after an invalid sequence or counter overflow. A partial scalar alone leaves it false. `finish_utf8(s)` reports a partial scalar as an error at its original byte offset. Calling `finish_utf8(s)` leaves the checker unchanged.
+
 ### Inspect a path on Linux
 
 Import `open_regular`, `read_link` and `InspectError` from [std.inspect](../std/inspect.slop). A file cursor and a link's raw target are separate requests. Neither follows symlinks. Use `read_regular(path,limit)` with `ReadError` to check and keep a file's bytes within a limit. Regular reads need Linux procfs. See [the guide](../GUIDE.md#inspect-a-file-or-link-on-linux) and [error cases](../bootstrap/README.md#inspect-files-and-links).
@@ -344,7 +350,7 @@ The callback type sets a ceiling. When a helper infers its effects, each call co
 
 `let mut data = byte_vec()` gives one owner. Append with `vec_push(mut data,65)`. Read without copying with `let view = vec_view(data)` and `print_view(view)`. A view prevents mutation and moves until the end of its block. `move(data)` hands off ownership at the same block level or returns it, including `Ok(move(data))` in `Result[ByteVec,E]`. Use `vec_bytes(data)` for a lasting snapshot. A `Buffer` is a separate, shared handle. `ByteVec` cleanup runs on normal scope exits, loop jumps, early returns and `?`. Fatal traps terminate the process.
 
-Use `in data:ByteVec` for a read-only loan or `mut data:ByteVec` for exclusive access in a helper returning `Unit`. Shared `Buffer`, `Words`, `WordMap` and `Strings` last for the current [`scratch { ... }` block](../bootstrap/README.md#storage-and-borrowing) or the process lifetime. Keep temporary bytes inside that block.
+Use `in data:ByteVec` for a read-only loan or `mut data:ByteVec` for exclusive access in a helper returning `Unit`. Shared `Buffer`, `Words`, `WordMap` and `Strings` last for the current [`scratch { ... }` block](../bootstrap/README.md#storage-and-borrowing) or the process lifetime. Keep temporary bytes inside that block. A flat record whose fields are all integers, `f64` or `Bool` can cross the boundary. See [the streaming example](../examples/check_utf8.slop).
 
 See [unhex](../examples/unhex.slop) and [read_sizes](../examples/read_sizes.slop). From the repository root, `printf '41 0a' | ./slop run --root . examples/unhex.slop` prints `A`.
 

@@ -5,7 +5,7 @@ import unittest
 
 import z3
 
-from lab import prove_text as text
+from lab import prove_text as text, utf8_flow
 
 
 class TextProof(unittest.TestCase):
@@ -20,6 +20,32 @@ class TextProof(unittest.TestCase):
         self.assertEqual(set(summary["checks"]), {32, 64})
         self.assertEqual(summary["checks"][32], summary["checks"][64])
         self.assertEqual(len(summary["checks"][32]), 13)
+        incremental = summary["incremental"]["checks"]
+        self.assertEqual(incremental[32], incremental[64])
+        self.assertEqual(len(incremental[32]), 9)
+
+    def test_streaming_counterexamples_at_chunk_boundaries(self):
+        original = utf8_flow.extract(None, "native")
+        batch = text.read(self.code, self.runtime)
+        for old, new, goal in [
+            ("v_start = v_seen;", "v_start = v_i;", "absolute offset"),
+            ("v_byte<((size_t)194)", "v_byte<((size_t)193)", "lead and first"),
+            ("((size_t)144) :", "((size_t)143) :", "lead and first"),
+            ("((size_t)159) :", "((size_t)160) :", "lead and first"),
+            ("v_seen==sl_usize_max", "v_seen!=sl_usize_max", "next byte"),
+            ("v_run>(t_122", "v_run>=(t_122", "ASCII run"),
+            ("sub(v_left, ((size_t)1))", "sub(v_left, ((size_t)0))", "consume one"),
+            ("add(v_count, ((size_t)1))", "add(v_count, ((size_t)2))", "last continuation"),
+            ("t_33!=", "t_33==", "EOF rejects"),
+            ("t_9!=", "t_9==", "prior failure"),
+        ]:
+            with self.subTest(change=new):
+                self.assertEqual(original.count(old.encode()), 1)
+                facts = utf8_flow.read(original.replace(old.encode(), new.encode()))
+                with self.assertRaisesRegex(ValueError, goal + ".*counterexample"):
+                    utf8_flow.check(facts, batch, 32)
+        with self.assertRaisesRegex(ValueError, "review"):
+            utf8_flow.read(original.replace(b"v_lo = ((size_t)128);", b"v_lo = ((size_t)129);"))
 
     def test_encoding_errors_produce_counterexamples(self):
         for old, new, goal in [

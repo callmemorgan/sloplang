@@ -10,6 +10,7 @@ import sys
 import z3
 
 from bootstrap.sources import compiler_path
+from lab import utf8_flow
 from lab.emitted import Captures
 from lab.prove_range import OPTIONS, Proof
 from lab.prove_scan import RELATIONS
@@ -178,12 +179,13 @@ def verify(compiler=None):
         raise ValueError("review divergent WebAssembly text operations")
     facts = read(native, runtime)
     encoding = check_encoding(facts)
+    incremental = utf8_flow.verify(compiler, facts)
     widths = {bits: check_width(facts, bits) for bits in (32, 64)}
     if RUNTIME.read_bytes() != runtime:
         raise ValueError("runtime changed during text proof")
     return {
         "proved": "UTF-8 step, scalar counting and slicing of validated text",
-        "encoding": encoding, "checks": widths,
+        "encoding": encoding, "checks": widths, "incremental": incremental,
         "native_c_sha256": sha256(native).hexdigest(), "wasi_c_sha256": sha256(wasm).hexdigest(),
         "runtime_sha256": sha256(runtime).hexdigest(),
         "solver": {"z3": z3.get_version_string(), "logic": "QF_BV and QF_LIA", **OPTIONS},

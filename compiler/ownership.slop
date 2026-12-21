@@ -227,6 +227,24 @@ fn independent(t:Type)->Bool =
  integer_type(t) || t==TF64 || t==TBool || t==TUnit || t==TByteVec ||
  (vector(t) && independent(element(t)))
 
+// A flat record of numbers and booleans cannot retain a pointer into
+// scratch. Inspect the concrete field types, including hidden fields.
+// Copy alone is insufficient because a Bytes descriptor is copyable.
+fn scratch_value(in self:Compiler,t:Type)->Bool = {
+ let mut valid=independent(t)
+ if !valid {
+  let d=type_id(t)
+  if d!=0 && is_kind(d,KRecord) {
+   valid=true
+   for i in 1..record_end(d) {
+    let field=member_type(d,i)
+    if !integer_type(field) && field!=TF64 && field!=TBool { valid=false }
+   }
+  }
+ }
+ valid
+}
+
 fn check_scratch(mut self:Compiler,id:usize)->Unit = {
  let k=node_kind(id)
  if k==KAssign || k==KBorrowMut || mutating_method(id) then {
@@ -234,13 +252,13 @@ fn check_scratch(mut self:Compiler,id:usize)->Unit = {
   let outer=binding_type(place_root(target))
   if outer!=TUnknown {
    let place=if k==KAssign then outer else inferred_type(target)
-   need(independent(place) || place==TByteSlot,id,"scratch value cannot escape through an outer binding")
+   need(scratch_value(place) || place==TByteSlot,id,"scratch value cannot escape through an outer binding")
   }
  } else if k==KReturn then
-  need(independent(inferred_type(id)),id,"scratch value cannot escape through return")
+  need(scratch_value(inferred_type(id)),id,"scratch value cannot escape through return")
  else if k==KTry {
   let source=type_id(inferred_type(child(id,0)))
-  need(independent(child_type(source,2)),id,"scratch value cannot escape through ?")
+  need(scratch_value(child_type(source,2)),id,"scratch value cannot escape through ?")
  }
  for i in 0..arity(id) { check_scratch(child(id,i)) }
 }

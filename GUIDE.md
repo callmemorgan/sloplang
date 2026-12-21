@@ -185,6 +185,19 @@ The first command reports 7 bytes and 3 Unicode scalar values. The second prints
 
 [The example](examples/text.slop) checks the input once. `text_slice(value,lo,hi)` checks that both byte offsets fall on code point boundaries and returns a view of `[lo,hi)` without copying or validating the bytes again. Keep the underlying bytes immutable, especially when using mapped files. See [text operations](design/card.md#validated-utf-8) and [the verification checks](design/verification.md#utf-8-and-text-slices).
 
+### Validate UTF-8 in chunks
+
+Use [`std.utf8`](std/utf8.slop) when you need to check a stream without keeping all its bytes. [The example](examples/check_utf8.slop) keeps one small record across reads and releases each chunk in a `scratch` block.
+
+```sh
+printf 'Aé🎯' | ./slop run examples/check_utf8.slop
+printf 'abc\360\220' | ./slop run examples/check_utf8.slop
+```
+
+The first command reports 7 bytes and 3 scalar values. The second stops during a four-byte sequence and reports `invalid UTF-8 at byte 3`. A partial sequence at the end of a chunk is fine if the next chunk completes it. Call `finish_utf8` when the stream ends.
+
+Use [`std.text`](std/text.slop) when you need to keep or slice the validated bytes. The streaming checker keeps only counts, offsets and the bounds for the next byte.
+
 ### Copy a binary file on Linux
 
 Choose a fresh destination in a trusted local directory. This example also works with binary data on stdin.

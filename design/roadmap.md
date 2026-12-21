@@ -1,14 +1,21 @@
 # Sloplang roadmap
 
-**Slop is pursuing [all seven goals](futures.md).** [M9](#m9-run-a-report-in-one-pass) brings callback effects and validated statuses together in a one-pass report. [M10](#m10-check-the-reports-storage-and-cleanup) checks how it borrows input and releases temporary storage. [M11](#m11-keep-old-reports-available) measures the cost of keeping old reports. [M12](#m12-run-the-report-on-supervised-workers) tests what happens when a worker publishes a result and disappears before sending its acknowledgement.
+**M7 through M33 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. Programs opt into [shared history](#m11-keep-old-reports-available), [workers](#m12-run-the-report-on-supervised-workers) or [proofs](verification.md) when they need them.
 
-[Milestones](#milestones-after-m6) · [Beyond the first report](#beyond-the-first-report) · [Seven goals](#how-we-judge-progress) · [Delivered work](#delivered-work) · [Language card](card.md#native-compiler)
+| Start here | What to try |
+| --- | --- |
+| [M7–M12 · One report, seven goals](#milestones-after-m6) | Change a filter. Check its callers, measure allocations and handle a lost worker reply. |
+| [M13–M21 · Pipelines and edits](#pipelines-and-edits) | Borrow a slice, pass a callback and keep the first failing row. Compare three complete repairs. |
+| [M22–M28 · Contracts and pattern matching](#contracts-and-pattern-matching) | Prove a generic function at concrete types and find a misclassified payload. |
+| [M29–M33 · Files and text](#files-and-text) | Copy a large file, inspect a link and validate UTF-8 across read boundaries. |
 
-Keep ordinary source usable on its own. Give each buffer one owner by default. Let a program opt into shared history or supervised workers, and let the developer request a proof. A byte scanner should run without a solver, a garbage collector or a scheduler.
+**M34 is the proposed next step.** It would bring [generic function proofs](#m23-check-generic-instances) and [custom variant proofs](#m28-prove-custom-variants) together so a caller can pass a user-defined generic union at two integer widths and see which use fails. The [decision tests](#decision-tests) lay out what to check.
+
+[How we judge progress](#how-we-judge-progress) · [All shipped milestones](#delivered-work) · [Language card](card.md#native-compiler) · [Open design questions](feature-map.md)
 
 ## Milestones after M6
 
-The numbers identify pieces of work. The arrows show which results we want to use together. M7 and M8 address independent questions. M11 and M12 are independent experiments.
+M7 and M8 address independent questions that meet in the same report. After checking its storage in M10, we tried two independent ways to extend it with shared history and supervised workers.
 
 ```mermaid
 flowchart LR
@@ -34,39 +41,60 @@ The [verifier plan](lab.md#build-order) tracks a separate question. Which parts 
 
 ## Beyond the first report
 
-The report now works in all six milestones above. The next question is how much of its code a model can omit while keeping the same guarantees. The [original pipeline](../examples/pipeline.slop) now runs on a whole vector or a borrowed range. Keep each step independently usable.
+### Pipelines and edits
+
+The [same report](../examples/pipeline.slop) now runs on a whole vector or a borrowed range. A caller can keep an error's original row without building an intermediate list.
 
 ```mermaid
-flowchart LR
-    P["M9 · One-pass pipelines"] --> C["M13 · Scoped lambdas"]
+flowchart TD
+    P["M9 · One-pass report"] --> C["M13 · Scoped lambdas"]
     C --> F["M15 · Filter and fold"]
-    A["M14 · Recoverable arithmetic"] --> F
+    A["M14 · Arithmetic policies"] --> F
     A --> V["M16 · Arithmetic contracts"]
-    B["M8 · Verified boundaries"] --> V
-    F --> S["M17 · Typed input slices"]
-    S --> T["M18 · Copy constraints"]
+    F --> S["M17 · Borrowed slices"]
+    S --> T["M18 · Copy bounds"]
     S --> I["M19 · Prove the first element"]
     V --> I
-    B --> G["M20 · Measure a complete repair"]
-    I --> G
-    F --> R["M21 · Label errors on demand"]
-    I --> O["M22 · Prove an optional result"]
-    T --> O
-    O --> G2["M23 · Check generic instances"]
-    V --> N["M24 · Prove signed arithmetic"]
-    G2 --> N
-    S --> P2["M25 · Prove the checked fold"]
-    R --> P2
-    V --> P2
-    O --> M["M26 · Bind the result of a match"]
-    M --> X["M27 · Use a match inside an expression"]
-    X --> U["M28 · Prove custom variants"]
-    O --> U
-    D["M29 · Copy a file in bounded memory"] --> P3["M30 · Check publication and cleanup"]
-    D --> I3["M31 · Inspect files and links"]
-    I3 --> T3["M32 · Validate UTF-8 once"]
-    T3 --> D3["M33 · Validate a stream of UTF-8"]
+    I --> G["M20 · Measure a repair"]
+    B["M8 · Verified boundaries"] --> G
+    F --> R["M21 · Keep the error row"]
 ```
+
+[The latest measurements](../benchmarks/README.md#from-m6-to-m33) separate compiler size, language choices and editing cost. [The repair measurement](#m20-measure-a-complete-repair) includes failed attempts, diagnostics and a final proof. The tasks and proposals were scripted. Whether models solve unfamiliar tasks more reliably remains an [evaluation question](#how-we-judge-progress).
+
+### Contracts and pattern matching
+
+[Focus](../tools/focus.md#prove-an-edit) checks a restricted part of the language. [M25](#m25-prove-the-checked-fold) uses a separate proof job for two generated loops. M34 is the proposed next step.
+
+```mermaid
+flowchart TD
+    I["M19 · Slice queries"] --> O["M22 · Optional results"]
+    T["M18 · Copy bounds"] --> O
+    O --> G["M23 · Generic calls"]
+    G --> N["M24 · Signed arithmetic"]
+    V["M16 · Arithmetic contracts"] --> N
+    V --> F["M25 · Prove the checked fold"]
+    S["M17 and M21 · Slices and rows"] --> F
+    O --> M["M26 · Bind a match result"]
+    M --> X["M27 · Match expressions"]
+    X --> U["M28 · Custom variants"]
+    G -.-> A["M34 · Generic variants"]
+    U -.-> A
+```
+
+### Files and text
+
+The [file helpers](../bootstrap/README.md#inspect-files-and-links) use Linux facilities. The [text examples](../GUIDE.md#validate-utf-8-once) also run on WebAssembly. File inspection and text validation are separate choices. A program can always work directly with bytes.
+
+```mermaid
+flowchart TD
+    D["M29 · Bounded file copy"] --> P["M30 · Check publication"]
+    D --> I["M31 · Inspect files and links"]
+    I --> T["M32 · Validated text"]
+    T --> U["M33 · Streaming UTF-8"]
+```
+
+### Decision tests
 
 | Milestone | Status | Decision test |
 | --- | --- | --- |
@@ -90,7 +118,8 @@ flowchart LR
 | M30 · Check publication and cleanup | [Delivered](#m30-check-publication-and-cleanup) | Check the conditions for publishing a staged file. Cover short writes, early exits, failure after publication and repeated calls through an alias. |
 | M31 · Inspect files and links | [Delivered](#m31-inspect-files-and-links) | Read a regular file in chunks without following a final symlink. Return a link target as bytes on request. Distinguish a missing file from an entry of the wrong kind. |
 | M32 · Validate UTF-8 once | [Delivered](#m32-validate-utf-8-once) | Distinguish arbitrary bytes from checked text. Report the first invalid sequence and reject slices that split a code point. |
-| M33 · Validate a stream of UTF-8 | Next | Split a multibyte sequence anywhere. Keep at most three pending bytes, report the original error offset and catch unfinished input at EOF. |
+| M33 · Validate a stream of UTF-8 | [Delivered](#m33-validate-a-stream-of-utf-8) | Split a multibyte sequence anywhere. Carry only the information needed for up to three continuation bytes, report the original error offset and catch unfinished input at EOF. |
+| M34 · Prove generic variants | Proposed | Check a user-defined generic union at two widths. Reject a faulty payload at one width, keep type identities separate across modules and replay the same counterexample after an edit. |
 
 ## How we judge progress
 
@@ -147,6 +176,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M30 | [Check publication and cleanup](#m30-check-publication-and-cleanup) |
 | M31 | [Inspect files and links](#m31-inspect-files-and-links) |
 | M32 | [Validate UTF-8 once](#m32-validate-utf-8-once) |
+| M33 | [Validate a stream of UTF-8](#m33-validate-a-stream-of-utf-8) |
+
+### M33. Validate a stream of UTF-8
+
+[The streaming reader](../examples/check_utf8.slop) counts bytes and scalar values across arbitrary chunks. It reports the original byte offset for a malformed sequence, even when the sequence started in an earlier chunk. Its record of counters, bounds and error status can [outlive a scratch block](../bootstrap/README.md#storage-and-borrowing) without retaining any input bytes.
+
+[The checks](verification.md#utf-8-and-text-slices) compare the incremental and whole-input rules. [Native and WebAssembly tests](../bootstrap/test_utf8_stream.py) split every scalar at each possible byte offset and test counter overflow.
 
 ### M32. Validate UTF-8 once
 

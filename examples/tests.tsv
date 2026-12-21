@@ -27,3 +27,4 @@ adjust	examples/adjust.slop		-7\n25\noverflow\noverflow\n		0
 copy_file	examples/copy_file.slop			usage: copy_file SOURCE NEW_PATH\n	2
 inspect_file	examples/inspect_file.slop			usage: inspect_file file|link PATH\n	2
 text	examples/text.slop	A\xc3\xa9\xf0\x9f\x8e\xaf	bytes 7\nscalars 3\n		0
+check_utf8	examples/check_utf8.slop	A\xc3\xa9\xf0\x9f\x8e\xaf	bytes 7\nscalars 3\n		0

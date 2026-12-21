@@ -34,6 +34,7 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 | [line_offsets](line_offsets.slop) | Read a vector in reverse, including blank lines | `ab\n\ncd\n` | `4`, `3`, `0` |
 | [deltas](deltas.slop) | Store signed differences in an owned record | `BAC` | `byte deltas`, `-1`, `2` |
 | [transpose](transpose.slop) | Store rows as nested vectors | `dog\ncat\n` | `dc`, `oa`, `gt` |
+| [check_utf8](check_utf8.slop) | [Validate a stream](../GUIDE.md#validate-utf-8-in-chunks) without keeping earlier chunks | `Aé🎯` on stdin | `bytes 7`, `scalars 3` |
 | [text](text.slop) | [Validate UTF-8 and slice at byte boundaries](../GUIDE.md#validate-utf-8-once) | `Aé🎯` on stdin, optional start and end | `bytes 7`, `scalars 3`, or `é` for `1 3` |
 | [inspect_file](inspect_file.slop) | [Inspect a file or link](../GUIDE.md#inspect-a-file-or-link-on-linux) on Linux | `file` or `link`, then a path | File bytes or the raw link target without an added newline |
 | [copy_file](copy_file.slop) | Copy binary data to a new path on Linux | Source path or `-`, then a new destination path | Silent on success, exit 1 on a copy error, 2 for usage |

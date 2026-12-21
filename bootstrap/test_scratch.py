@@ -466,11 +466,11 @@ fn bad(mut param:Bytes)->Unit = {
 """
         for statement in (
             'text = "literal"', 'param = join_bytes("a","b")', 'box = Wrap(text)',
-            'n = Count(1)', 'item = Held(Wrap(join_bytes("a","b")))',
+            'item = Held(Wrap(join_bytes("a","b")))',
             'if false then { save(mut param) } else ()',
             'for i in 0..2 { save(mut box.data) }',
             'match item { None => { text = "new" }, Held(t) => () }',
-            'keep(mut n)', 'scratch { save(mut box.data) }',
+            'scratch { save(mut box.data) }',
             'let mut local = "ok"\nscratch { save(mut local) }',
         ):
             with self.subTest(statement=statement):
@@ -478,7 +478,7 @@ fn bad(mut param:Bytes)->Unit = {
 
     def test_crossing_return_is_restricted_by_the_whole_function_result(self):
         for typ, value in (
-            ("Bytes", 'join_bytes("temp","!")'), ("Count", "Count(1)"),
+            ("Bytes", 'join_bytes("temp","!")'),
             ("Result[usize,usize]", "Err(2)"), ("Result[ByteVec,usize]", "Ok(byte_vec())"),
             ("Buffer", "buffer()"), ("WordMap", "word_map()"), ("Words", "words(0)"),
             ("Strings", "strings()"), ("Pattern", 'regex_compile("p",false)'),
@@ -488,8 +488,8 @@ fn bad(mut param:Bytes)->Unit = {
                 self.reject_escape("type Count = {n:usize}\n" + MAIN
                                    + f"fn bad()->{typ} = {{ scratch {{ return {value} }}\n{value} }}")
 
-    def test_propagation_cannot_send_managed_or_aggregate_errors(self):
-        for typ, value in (("Bytes", 'join_bytes("x","y")'), ("Issue", "Issue(1)"),
+    def test_propagation_cannot_send_managed_or_result_errors(self):
+        for typ, value in (("Bytes", 'join_bytes("x","y")'),
                            ("Result[usize,Bytes]", 'Err("hidden")'), ("Buffer", "buffer()")):
             with self.subTest(typ=typ):
                 self.reject_escape("type Issue = {n:usize}\n" + MAIN + f"""
@@ -529,6 +529,58 @@ fn main()->usize = sum_files(".",0,1,0,visit)
 class NativeScratchTests(ScratchChecks, unittest.TestCase):
     compiler = [ROOT / "build/slopc"]
 
+    def test_flat_records_cross_by_assignment_loan_return_and_propagation(self):
+        self.check("""
+type Count = {n:usize}
+type Stats[T] = {n:T,ok:Bool,score:f64}
+fn count()->Count = {
+ scratch { return Count(join_bytes("a","bc").len) }
+ Count(0)
+}
+fn update(mut value:Stats[usize],part:Bytes)->Unit = {
+ value=Stats(value.n+part.len,true,2.5)
+}
+fn reject()->Result[Unit,Count] = Err(Count(5))
+fn check()->Result[usize,Count] = {
+ scratch { reject()? }
+ Ok(1)
+}
+fn main()->Unit = {
+ let mut c=Count(0)
+ let mut s:Stats[usize]=Stats(1,false,0.5)
+ scratch {
+  c=count()
+  update(mut s,join_bytes("ab","cd"))
+ }
+ print_num(c.n)
+ if s.ok && s.score>2.0 { print_num(s.n) }
+ match check() { Ok(x)=>print_num(x), Err(error)=>print_num(error.n) }
+}
+""", b"3\n5\n5\n")
+
+    def test_reject_handles_bytes_and_nested_records_including_specializations(self):
+        for typ, value in [("Bytes", 'join_bytes("a","b")'), ("Words", "words(1)"),
+                           ("Count", "Count(1)"), ("Input", 'open_input("x")')]:
+            prefix = "type Count = {n:usize}\ntype Box[T] = {ok:Bool,value:T}\n"
+            box = f"Box[{typ}]"
+            make = f"Box[{typ}](true,{value})"
+            with self.subTest(field=typ):
+                self.reject_escape(prefix + MAIN + f"""
+fn bad()->{box} = {{
+ scratch {{ return {make} }}
+ {make}
+}}
+""")
+                update = prefix + MAIN + f"""
+fn replace(mut dst:{box})->Unit = {{ dst={make} }}
+fn bad(mut dst:{box})->Unit = {{ scratch {{ replace(mut dst) }} }}
+"""
+                if typ in ("Words", "Input"):
+                    self.reject(update.replace("scratch {", "{"), reason=b"shared resource")
+                    self.reject(update, reason=b"scratch value cannot escape")
+                else:
+                    self.reject_escape(update)
+
     def test_tree_and_effect_diagnostic_cover_the_scratch_statement(self):
         body = "scratch { let n = 0\n let m = n }"
         source = "// 🦕\r\nfn main()->Unit !{} = { " + body + " }\n"
@@ -546,6 +598,20 @@ class NativeScratchTests(ScratchChecks, unittest.TestCase):
 
 class PythonScratchTests(ScratchChecks, unittest.TestCase):
     compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+
+    def test_frozen_baseline_rejects_flat_records_across_scratch(self):
+        prefix = "type Count = {n:usize}\n" + MAIN
+        self.reject_escape(prefix + "fn keep(mut dst:Count)->Unit = ()\n"
+                           "fn bad(mut n:Count)->Unit = { scratch { keep(mut n) } }")
+        self.reject_escape(prefix + "fn bad(mut n:Count)->Unit = { scratch { n=Count(1) } }")
+        self.reject_escape(prefix + "fn bad()->Count = { scratch { return Count(1) }\n Count(1) }")
+        self.reject_escape(prefix + """
+fn gate()->Result[Unit,Count] = Err(Count(1))
+fn bad()->Result[usize,Count] = {
+ scratch { if false then gate()? else () }
+ Ok(1)
+}
+""")
 
 
 if __name__ == "__main__":

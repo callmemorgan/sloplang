@@ -230,7 +230,9 @@ Shared `Buffer`, `Words`, `WordMap` and `Strings` values last for the current `s
 
 An [ordered `Map[K,V]`](../design/card.md#ordered-maps) owns two vectors. Storing a `Bytes` key or value copies the descriptor and keeps the same backing bytes. The checker rejects a write through `mut` to an outer map from inside `scratch`. To keep a key from a temporary buffer, copy the bytes to an outer `ByteVec` named `data`, leave the block, then pass `vec_bytes(data)` to `put`.
 
-The checker rejects assignments or arguments that store temporary data outside the block. Only primitive scalars and independent owners can cross the boundary. For example, a `Vec[usize]` owns all its storage. The checker conservatively rejects writing to an outer `Vec[Bytes]` or a vector of records from inside `scratch`. Inside `scratch`, `?` is limited to primitive errors.
+The checker rejects assignments or arguments that store temporary data outside the block. Primitive scalars, independent owners and flat records made of integers, `f64` and `Bool` can cross the boundary. The [checker](../compiler/ownership.slop) inspects each concrete field type, including hidden fields. It applies the record rule to assignment, a `mut` call, a direct return and the error sent by `?`. A `Copy` bound alone is not enough because a copied `Bytes` value still points to its original storage.
+
+In [the UTF-8 reader](../examples/check_utf8.slop), the counters live outside `scratch` and the input chunk lives inside. Each iteration can update the outer record before the chunk disappears. The [scratch tests](test_scratch.py) cover all four ways out. Nested records and records with handles stay restricted. A `Vec[usize]` owns all its storage. The checker still rejects writes from inside `scratch` to an outer `Vec[Bytes]` or a vector of records.
 
 ## Local modules
 

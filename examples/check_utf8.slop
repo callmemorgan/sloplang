@@ -1,0 +1,29 @@
+use std.utf8.{Utf8Error,utf8_check,feed_utf8,utf8_failed,finish_utf8}
+
+fn main()->usize = {
+  let mut check=utf8_check()
+  for i in 0..usize_max() {
+    scratch {
+      let chunk=stdin_chunk(65536)
+      if chunk.len==0 { break }
+      feed_utf8(mut check,chunk)
+      if utf8_failed(check) { break }
+    }
+  }
+  match finish_utf8(check) {
+    Ok(n)=>{
+      print_bytes("bytes ")
+      print_num(n.bytes)
+      print_bytes("scalars ")
+      print_num(n.scalars)
+      0
+    },
+    Err(e)=>{
+      match e {
+        BadSequence(at)=>report_error("invalid UTF-8",at),
+        OffsetOverflow=>err_line("byte count overflow")
+      }
+      1
+    }
+  }
+}
