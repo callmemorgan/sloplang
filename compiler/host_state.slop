@@ -23,7 +23,7 @@ type CompilerState = {
  config:Settings,source:Bytes,root_dir:Bytes,std_dir:Bytes,current_file:FileId,
  nodes:Vec[SyntaxNode],children:Vec[NodeId],stack:Vec[NodeId],
  editing:Bool,change:Span,replacement_end:ByteOffset,edit_outer:ByteOffset,boundary_issue:Bytes,
- focus_unit_id:NodeId,parts:Vec[SourcePart],match_subject:NodeId,omissions:Vec[MissingArm],
+ focus_unit_id:NodeId,proof_instance:NodeId,parts:Vec[SourcePart],match_subject:NodeId,omissions:Vec[MissingArm],
  caller_edges:Vec[FocusEdge],case_edits:Vec[CaseEdit],filters:Vec[FilterSite],
  disk_enabled:Bool,disk_hit:Bool,disk_reason:Bytes,
  disk_prior:Bytes,disk_tail:Bytes,disk_inputs:Bytes,disk_header:Bytes,disk_output:Bytes,disk_keys:Vec[Bytes],

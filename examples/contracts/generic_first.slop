@@ -1,0 +1,13 @@
+type Option[T] = None | Some(T)
+
+fn first[T:Copy](in xs:[T])->Option[T]
+  ensures out == (if xs.len == 0 then None else Some(xs[0]))
+= if xs.len == 0 then None else Some(xs[0])
+
+fn small(in xs:[u16])->Option[u16]
+  ensures out == (if xs.len == 0 then None else Some(xs[0]))
+= first(xs)
+
+fn large(in xs:[u32])->Option[u32]
+  ensures out == (if xs.len == 0 then None else Some(xs[0]))
+= first[u32](xs)

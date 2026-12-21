@@ -16,9 +16,10 @@ Run `./slop focus example --file examples/contracts/payment.slop --prove`. The p
 | Values | `Bool`, `u8`, `u16`, `u32`, `u64`, native `usize`, plain records, the [singleton `Overflow` marker](../std/arithmetic.slop), `Result[T,E]` and [`Option[T]`](#optional-results) with supported value payloads, and `Unit` returns |
 | Slices | Read-only `in xs:[T]` for concrete `u16`, `u32`, `u64` and `usize` elements. Lengths, indexing, subranges and calls that borrow them. |
 | Code | Local bindings, assignment, blocks, conditionals, short-circuit tests, nonrecursive named calls, disjoint `mut` arguments, unsigned conversions, record constructors, `Ok`, `Err`, propagation with `?` and exhaustive `Result` and `Option` matches |
+| Generics | [Concrete specializations](#generic-function-proofs) of contracted functions. Each needs a call site. |
 | Arithmetic | Ordinary arithmetic must fit its inferred type. Unsigned addition, subtraction and multiplication also support explicit overflow policies. Multiplication, division and remainder need a literal right operand. Divisors must be positive. |
 | Contracts | Mathematical integers, comparisons and chains, Boolean operators, implication, conditions, unsigned type limits, `old(place)`, `out`, `match` on a `Result` or `Option` and `where` on a record with a private constructor. Only parameters are in scope at function entry. Locals never enter the contract. |
-| Limits | Only the `state` effect is allowed. No loops, explicit `return`, `Unit` payloads, generic functions, generic types other than `Option` and `Result`, owning collections, callbacks, external code or function calls inside specifications. Unsupported constructs fail even in dead branches. |
+| Limits | Only the `state` effect is allowed. No loops, explicit `return`, `Unit` payloads, generic types other than `Option` and `Result`, owning collections, callbacks, external code or function calls inside specifications. Unsupported constructs fail even in dead branches. |
 
 The selected function needs a postcondition. A function without one proves only safety within this profile. The verifier also checks whether arbitrary well-typed results and writes already satisfy all the postconditions under the entry conditions. If so, the report marks the function `safety_only` with a `vacuous_postcondition` warning. This check cannot tell whether a stronger specification matches what you meant.
 
@@ -44,13 +45,23 @@ The slice proof assumes valid input storage. It excludes `[u8]` byte strings, mu
 
 ## Optional results
 
-[The optional query](../examples/contracts/optional.slop) uses the same declaration as [the library](../std/option.slop), `type Option[T] = None | Some(T)`. The proof module declares the type locally because the library's generic functions and callbacks are outside the profile. The [native exporter](../compiler/host_focus_proof.slop) checks both constructors, their order and the reference to the type parameter. Each specialization keeps its resolved payload and the identity of its defining module.
+[The optional query](../examples/contracts/optional.slop) uses the same declaration as [the library](../std/option.slop), `type Option[T] = None | Some(T)`. The proof module declares the type locally because the library also defines callbacks and functions without proof contracts. The [native exporter](../compiler/host_focus_proof.slop) checks both constructors, their order and the reference to the type parameter. Each specialization keeps its resolved payload and the identity of its defining module.
 
 A result is either `None` or `Some(value)`. The payload matters only in the `Some` case. That rule applies to comparison, pattern matching, counterexamples and replay. A match needs exactly one arm for each case. Bind the payload in the `Some` arm only.
 
 In a contract, write `out == Some(n)` or `out == None`. Focus gets the concrete `Option` type from the typed side. Payload comparisons work on unsigned integers, Booleans and nested options of those types. Use a match to inspect a record or `Result` payload. Leave off explicit type arguments on constructors in contracts. Function calls in contracts remain unsupported.
 
 [Tests](../lab/test_option_contracts.py) compare all nine pairs of possible `Option[Bool]` values against native execution. They also exercise nested options, private invariants, a helper from another module and two different declarations with the same spelling. The [cache](../lab/proof_cache.py) includes the concrete types and which declaration each module can see.
+
+## Generic function proofs
+
+The [generic first-element query](../examples/contracts/generic_first.slop) has one definition and two callers. The verifier checks both `first[u16]` and `first[u32]`. These results cover every valid input for the listed specializations. A different type needs its own check.
+
+The [native compiler](../compiler/host_focus_proof.slop) exports each concrete body once, with its resolved calls and type arguments. Focus checks all the functions in the program, including imported helpers and the instances they use. Each generic function needs an `ensures` clause and at least one concrete use. A template without a call stops the proof with `unused_generic`. Recursion still needs a termination proof and falls outside this profile.
+
+In a contract, `T.max` is the maximum value of the concrete unsigned type bound to `T`. Even when `T` appears only in a contract, the [cache](../lab/proof_cache.py) keeps each concrete binding separate. At a call, the callee's type parameters and constructors keep their original meanings.
+
+[The tests](../lab/test_generic_contracts.py) check inferred and explicit types, calls through another template, mutation, failed edits, effect changes and replay. [The walkthrough](../tools/focus.md#prove-a-generic-function) shows why one successful specialization can leave a bug undetected.
 
 ## Explicit arithmetic and propagation
 

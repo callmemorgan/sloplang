@@ -4,6 +4,14 @@
 // child is executable, just as in an ordinary function without a contract.
 fn proof_mode(in self:Compiler)->Bool = self.config.query.proof
 
+// Body errors occur before a checked proof tree can reach the solver.
+// The same source positions can belong to several concrete instances.
+fn inspect_body(mut self:Compiler,d:usize)->Unit = {
+ if proof_mode() && template_of(d)!=0 { self.proof_instance=NodeId(d) }
+ inspect(d,false)
+ self.proof_instance=NodeId(0)
+}
+
 // Recognize the declaration, including the payload's reference to the
 // parameter. A matching constructor spelling alone is insufficient.
 fn proof_option(in self:Compiler,d:usize)->Bool = {
@@ -21,14 +29,34 @@ fn proof_option(in self:Compiler,d:usize)->Bool = {
 
 fn proof_header(mut self:Compiler,d:usize)->Unit = {
  need(!hidden_fields(d),d,"opaque records are outside the proof profile")
- need(proof_option(d) || (!generic(d) && (is_kind(d,KFunction) || is_kind(d,KRecord) || overflow_marker(d))),d,
-  "proof modules support ordinary functions, records, Option[T] and the Overflow marker")
+ need(is_kind(d,KFunction) || proof_option(d) || (!generic(d) && (is_kind(d,KRecord) || overflow_marker(d))),d,
+  "proof modules support functions, records, Option[T] and the Overflow marker")
  if is_kind(d,KFunction) {
-  let prefix=if has_effect_row(d) then 4 else 3
+  let start=if generic(d) then 4 else 3
+  let prefix=if is_kind(child(d,start),KEffects) then start+1 else start
+  let mut promised=false
   for i in prefix..arity(d)-1 {
    let clause=child(d,i)
    need(is_kind(clause,KRequires) || is_kind(clause,KEnsures),clause,
     "only requires and ensures are supported in proofs")
+   if is_kind(clause,KEnsures) { promised=true }
+  }
+  need(!generic(d) || promised,d,"a generic proof needs an ensures clause")
+ }
+}
+
+// A template has no checked body of its own. The proof covers every
+// concrete instance discovered by the native checker, including callees.
+fn proof_uses(mut self:Compiler)->Unit = {
+ let used=word_map()
+ for i in 0..self.instances.len {
+  let d=template_of(self.instances[i].raw)
+  if is_kind(d,KFunction) { map_put(used,spelling(d,0),1) }
+ }
+ for i in 0..generic_count() {
+  let d=generic_at(i)
+  if is_kind(d,KFunction) && !map_has(used,spelling(d,0)) {
+   report(source_span(NodeId(child(d,0))),"unused_generic","proof needs a concrete call to this function","","",spelling(d,0),0)
   }
  }
 }
@@ -63,8 +91,9 @@ fn proof_types(mut self:Compiler,dst:Buffer,program count:usize,options:Bool)->U
  for i in count..arity(program) {
   let d=child(program,i)
   let option=is_kind(d,KTags) && proof_option(template_of(d))
-  need(option || (is_kind(d,KTypeApply) && result_key(type_at(d))),d,"unsupported type in proof")
-  if option==options {
+  let function=is_kind(d,KFunction) && template_of(d)!=0
+  need(function || option || (is_kind(d,KTypeApply) && result_key(type_at(d))),d,"unsupported type in proof")
+  if !function && option==options {
    if started then buf_append(dst,",")
    else buf_append(dst,if options then ",\"option_types\":{" else ",\"result_types\":{")
    started=true
@@ -79,6 +108,34 @@ fn proof_types(mut self:Compiler,dst:Buffer,program count:usize,options:Bool)->U
  if started { buf_append(dst,"}") }
 }
 
+fn proof_definition(in self:Compiler,dst:Buffer,d:usize)->Unit = {
+ driver_number(dst,"{\"file\":",module_of(d))
+ if private_constructor(d) { buf_append(dst,",\"private_constructor\":true") }
+ let decl=template_of(d)
+ if decl!=0 {
+  json_detail(dst,"template",spelling(decl,0))
+  buf_append(dst,",\"substitution\":[")
+  for j in 0..parameter_count(decl) {
+   if j!=0 { buf_append(dst,",") }
+   let key=type_key(type_argument(d,j))
+   buf_append(dst,"[")
+   json_string(dst,spelling(child(child(decl,1),j),0))
+   buf_append(dst,",")
+   json_string(dst,key)
+   buf_append(dst,",")
+   json_string(dst,display_name(key))
+   buf_append(dst,"]")
+  }
+  buf_append(dst,"]")
+ }
+ buf_append(dst,if is_public(d) then ",\"public\":true" else ",\"public\":false")
+ buf_append(dst,",\"effects\":")
+ index_effects(dst,number_of(d))
+ buf_append(dst,",\"node\":")
+ proof_node(dst,d)
+ buf_append(dst,"}")
+}
+
 fn focus_proof(mut self:Compiler,subject:NodeId,revision entry:Bytes)->Unit = {
  self.focus_unit_id=focus_unit(FileId(0))
  // Share the native cache's import identity, including every lookup and
@@ -90,7 +147,9 @@ fn focus_proof(mut self:Compiler,subject:NodeId,revision entry:Bytes)->Unit = {
  self.templates=collect_templates()
  let count=arity(program)-generic_count()
  for i in 0..arity(program) { proof_header(child(program,i)) }
+ if count==0 { proof_uses() }
  check_unit()
+ if generic_count()>0 { proof_uses() }
  let dst=buffer()
  buf_append(dst,"{\"proof_ir\":1")
  json_detail(dst,"revision",revision)
@@ -113,17 +172,14 @@ fn focus_proof(mut self:Compiler,subject:NodeId,revision entry:Bytes)->Unit = {
   buf_append(dst,"}")
  }
  buf_append(dst,"],\"definitions\":[")
- for i in 0..count {
+ let mut emitted=false
+ for i in 0..arity(program) {
   let d=child(program,i)
-  if i!=0 { buf_append(dst,",") }
-  driver_number(dst,"{\"file\":",module_of(d))
-  if private_constructor(d) { buf_append(dst,",\"private_constructor\":true") }
-  buf_append(dst,if is_public(d) then ",\"public\":true" else ",\"public\":false")
-  buf_append(dst,",\"effects\":")
-  index_effects(dst,number_of(d))
-  buf_append(dst,",\"node\":")
-  proof_node(dst,d)
-  buf_append(dst,"}")
+  if i<count || is_kind(d,KFunction) {
+   if emitted { buf_append(dst,",") }
+   proof_definition(dst,d)
+   emitted=true
+  }
  }
  buf_append(dst,"]")
  let span=focus_body(subject)

@@ -476,6 +476,14 @@ Use a [proof session](tools/focus.md#try-several-edits-against-one-revision) to 
 
 If you only need to know whether the element exists, use [the `Option` version](examples/contracts/optional.slop). [Check its caller](tools/focus.md#prove-a-first-element-or-a-fallback) to verify exactly when it uses the fallback.
 
+### Prove a generic query
+
+```sh
+./slop focus first --file examples/contracts/generic_first.slop --prove
+```
+
+The [example](examples/contracts/generic_first.slop) has callers for `u16` and `u32`. Focus checks the body and its contract separately at each type. See [what happens when an edit works for only one of them](tools/focus.md#prove-a-generic-function).
+
 ### The scalar lab
 
 Ordinary builds reject proof contracts. Both [Focus proofs](tools/focus.md#prove-an-edit) and the original [scalar lab](design/lab.md) can check [the midpoint example](examples/mid.slop).

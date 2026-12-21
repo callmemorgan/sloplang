@@ -70,6 +70,6 @@ The separate [compiler loop proof](building-slop.md#prove-a-real-compiler-loop) 
 
 Focus now supports [value payloads and matches on `Result`](verification.md#private-record-invariants), [optional results](verification.md#optional-results) and [queries on read-only slices](verification.md#read-only-slice-contracts). A [separate report proof](verification.md#report-storage-and-cleanup) covers three specific vector loops, including cleanup on overflow.
 
-1. Extend proofs to user-defined sum types, general matches, more slice element types and monomorphized closures. Generalize the [concrete proof](../examples/contracts/optional.slop) to the proposed [`first`](language.md#reading-a-definition) and lower [`sum_even`](card.md#proposed-syntax) to one short-circuiting loop with zero allocation.
+1. Extend proofs to user-defined sum types, general matches, more slice element types and monomorphized closures. Extend the [two checked instances](../examples/contracts/generic_first.slop) of `first` to a proof independent of the element type and lower [`sum_even`](card.md#proposed-syntax) to one short-circuiting loop with zero allocation.
 2. Model owned aggregates, cleanup and individual execution steps. Exercise early returns and aliasing before extending verification to concurrency or raw foreign storage.
 3. Run the comparative evaluations before stabilizing surface syntax or adding more abstractions.

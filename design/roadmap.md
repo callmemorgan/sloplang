@@ -53,6 +53,8 @@ flowchart LR
     I --> O["M22 · Prove an optional result"]
     T --> O
     O --> G2["M23 · Check generic instances"]
+    V --> N["M24 · Prove signed arithmetic"]
+    G2 --> N
 ```
 
 | Milestone | Status | Decision test |
@@ -67,7 +69,8 @@ flowchart LR
 | M20 · Measure a complete repair | [Delivered](#m20-measure-a-complete-repair) | Fix a filter across imports under a fixed contract. Count queries, diagnostics, metadata and retries. Reproduce a failing edit and a clean repair. |
 | M21 · Label errors on demand | [Delivered](#m21-label-errors-on-demand) | Attach a row to the first overflow. Measure how much work happens on successful rows and keep stack protection on indirect calls. |
 | M22 · Prove an optional result | [Delivered](#m22-prove-an-optional-result) | Check the empty and nonempty cases using `None` and `Some`. Reject the wrong case or the wrong payload. State which element types the proof covers. |
-| M23 · Check generic instances | Next | Use one contracted body with several concrete types. List every checked instance. Reject an unused target and show which instance failed after an edit. |
+| M23 · Check generic instances | [Delivered](#m23-check-generic-instances) | Use one contracted body with several concrete types. List every checked instance. Reject an unused target and show which instance failed after an edit. |
+| M24 · Prove signed arithmetic | Next | Check both ends of the signed range, including negative operands. Compare native behavior with proofs and check minimum-value corner cases. |
 
 ## How we judge progress
 
@@ -114,6 +117,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M20 | [Measure a complete repair](#m20-measure-a-complete-repair) |
 | M21 | [Label errors on demand](#m21-label-errors-on-demand) |
 | M22 | [Prove an optional result](#m22-prove-an-optional-result) |
+| M23 | [Check generic instances](#m23-check-generic-instances) |
+
+### M23. Check generic instances
+
+The original [`first[T:Copy]` contract](../examples/contracts/generic_first.slop) now passes for both `u16` and `u32` slices. Focus names each checked instance and refuses templates without a concrete call.
+
+[An edit to the successor](../tools/focus.md#prove-a-generic-function) passes for one width and fails for the other. The [proof rules](verification.md#generic-function-proofs) explain how the cache keeps type arguments distinct. A proof for every possible `T:Copy` remains open.
 
 ### M22. Prove an optional result
 
@@ -149,7 +159,7 @@ The [tests](../bootstrap/test_copy.py) cover inference, explicit types, forward 
 
 [The original `sum_even`](../examples/pipeline.slop) accepts a whole vector and a half-open subrange. Neither case needs a copy. [Tests](../bootstrap/test_slices.py) cover nested ranges, record fields, empty storage, alias conflicts and all 703 valid ranges of a 36-element vector.
 
-The [window benchmark](../benchmarks/iteration/README.md#borrowing-overlapping-windows) compares borrowing and copying the same ranges. The next question is how to express and verify the [generic `first` contract](language.md#reading-a-definition).
+The [window benchmark](../benchmarks/iteration/README.md#borrowing-overlapping-windows) compares borrowing and copying the same ranges. [M23](#m23-check-generic-instances) checks the generic first-element query for two slice types.
 
 ### M16. Prove what happens on overflow
 

@@ -99,8 +99,9 @@ fn validate_template(mut self:Compiler,d:usize)->Unit = {
  }
  if k==KFunction then {
   let groups=child(d,2)
-  need(arity(d)==5 || (arity(d)==6 && is_kind(child(d,4),KEffects) && !compiler_mode()),d,"unsupported generic function declaration")
-  if arity(d)==6 {
+  let effects=arity(d)>5 && is_kind(child(d,4),KEffects)
+  need(arity(d)==5 || (arity(d)==6 && effects && !compiler_mode()) || proof_mode(),d,"unsupported generic function declaration")
+  if effects {
    register_effects(child(d,4))
    if wasm_mode() { check_wasm(child(d,4)) }
   }
@@ -113,7 +114,7 @@ fn validate_template(mut self:Compiler,d:usize)->Unit = {
    if mode==KExclusive && !compiler_mode() then {
     need(!resource(type_at(ref)),ref,"unsupported writable parameter type")
     need(spelling(d,3)=="Unit",g,"a writable parameter requires a Unit result")
-    if arity(d)==6 { need(has_effect(number_of(child(d,4)),32),g,"missing effect state") }
+    if effects { need(has_effect(number_of(child(d,4)),32),g,"missing effect state") }
    } else need(mode==KValues || (mode==KBorrowed && (text(ref)=="u8" || (!compiler_mode() && !resource(type_at(ref))))) ||
       (mode==KShared && !compiler_mode() && (owner_pattern(d,ref) ||
         formal(d,text(ref))!=0 || (is_kind(ref,KTypeApply) && template_type(spelling(ref,0))!=0))),g,"unsupported parameter type or mode")

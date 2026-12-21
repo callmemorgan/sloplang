@@ -1,0 +1,11 @@
+fn next[T:Copy](x:T)->T !{}
+  ensures out == (if x == T.max then 0 else x+1)
+= x +% 1
+
+fn next16(x:u16)->u16 !{}
+  ensures out == (if x == u16.max then 0 else x+1)
+= next(x)
+
+fn next32(x:u32)->u32 !{}
+  ensures out == (if x == u32.max then 0 else x+1)
+= next(x)

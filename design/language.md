@@ -15,7 +15,7 @@ This is a **design proposal** with notes on what the current compiler already su
 
 ## Reading a definition
 
-The [native version](../examples/pipeline.slop) accepts an empty or nonempty slice. It checks the [`Copy` bound](card.md#generics). This sketch adds a generic contract. Focus proves [the same contract for `u32`](../examples/contracts/optional.slop). Another [version](../examples/contracts/first.slop) returns the failed index with `Result[u32,usize]`. [`std.vec.first`](../std/vec.slop) works on a whole vector or a borrowed range.
+The [native version](../examples/pipeline.slop) accepts an empty or nonempty slice. It checks the [`Copy` bound](card.md#generics). Focus proves [the generic contract below](../examples/contracts/generic_first.slop) for the `u16` and `u32` callers in that example. Another [version](../examples/contracts/first.slop) returns the failed index with `Result[u32,usize]`. [`std.vec.first`](../std/vec.slop) works on a whole vector or a borrowed range.
 
 ```slop
 fn first[T:Copy](in xs:[T])->Option[T]

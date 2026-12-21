@@ -169,7 +169,7 @@ fn f(x:Boxa,y:Boxb)->Bool ensures true = true
         # The callee's postcondition must resolve constructors in its own module.
         self.check(source.replace("= true", "= { let n=valueb()\n true }"))
 
-    def test_only_the_reviewed_shape_and_concrete_functions(self):
+    def test_only_the_reviewed_shape_and_contracted_templates(self):
         for declaration in ("type Option[A] = None | Some(u32)", "type Option[T] = None | Some(T) | More",
                             "type Maybe[T] = None | Some(T)", "type Option[T] = Some(T) | None",
                             "type Option[A,B] = None | Some(A)", "type Option[T] = None | Some(Result[T,T])",

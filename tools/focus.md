@@ -211,6 +211,20 @@ The first command proves both functions. The second tries a body that always ret
 
 With `--json`, a missing value appears as `"None"` and a present zero as `{"Some":0}`. The [proof profile](../design/verification.md#optional-results) covers this concrete `u32` query.
 
+### Prove a generic function
+
+```sh
+./slop focus first --file examples/contracts/generic_first.slop --prove
+./slop focus next --file examples/contracts/successor.slop --prove --json
+./slop focus next --file examples/contracts/successor.slop --prove --body 'if x==65535 then 0 else x +% 1'
+```
+
+[The first example](../examples/contracts/generic_first.slop) uses the definition in the [language design](../design/language.md#reading-a-definition). Focus reports `first[u16]` and `first[u32]` because those are the two types its callers use. The proof covers exactly those specializations.
+
+[The successor](../examples/contracts/successor.slop) wraps at `T.max`. The last command tries to wrap at 65,535 regardless of the type. It works for `u16`. Focus points to `next[u32]` with input 65,535, where the proposed body returns 0 and the contract requires 65,536.
+
+A JSON reply lists the selected function's `instances`. If a body fails native type checking before the solver runs, the `instance` field names the specialization being checked. The full report includes `type_arguments` and effects for each generic function instance. The top-level effects combine the effects of the selected instances. For an edit, `effect_changes` uses `null` on the missing side of a new or retired instance. An [unused generic function](../design/verification.md#generic-function-proofs) needs a concrete caller before the proof can succeed.
+
 ### Prove an overflow policy
 
 [The charge example](../examples/contracts/charge.slop) doubles a price and adds a fee. The contract uses mathematical integers. An `Ok` must carry the exact total. An `Err` is allowed only when the total exceeds `u32.max`.

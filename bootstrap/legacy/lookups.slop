@@ -37,6 +37,7 @@ fn missing_case(mut self:Compiler,site decl:NodeId,index:ChildIndex)->Unit =
  report(source_span(site),"missing_case","non-exhaustive match",variant_name(decl.raw,index.raw),"","",0)
 fn core_mode(in self:Compiler)->Bool = false
 fn proof_mode(in self:Compiler)->Bool = false
+fn inspect_body(mut self:Compiler,d:usize)->Unit = inspect(d,false)
 fn private_constructor(in self:Compiler,n:usize)->Bool = false
 fn hidden_fields(in self:Compiler,n:usize)->Bool = false
 fn lift_lambda(mut self:Compiler,n:usize,t:Type)->Unit = error_at(n,"use the live compiler for lambdas")

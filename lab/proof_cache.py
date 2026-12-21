@@ -155,7 +155,8 @@ class ProofCache:
         # A caller sees signatures, effects and contracts. The dependency
         # walk checks each implementation separately before any of its users.
         self.interfaces = {
-            fn.symbol: fingerprint(fn.file, fn.public, fn.effects, list(map(term, fn.node.args[:-1]))).hex()
+            fn.symbol: fingerprint(fn.file, fn.public, fn.effects, fn.template, fn.substitution,
+                                   list(map(term, fn.node.args[:-1]))).hex()
             for fn in program.functions.values()
         }
 

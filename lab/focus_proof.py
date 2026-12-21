@@ -125,15 +125,22 @@ def verify(compiler, project, name, base, edit, cache=None, *, stdin=True):
     result.update(version=1, revision=data["revision"], file=program.paths[0],
                   edits=data["edits"], body_checked=True)
     if changed:
-        result["effects_before"] = before.target.effects if before else None
-        result["effect_changes"] = None if not before else [
-            {"name": f.name, "file": program.paths[f.file],
-             "before": before.functions[key].effects, "after": f.effects}
-            for key, f in program.functions.items() if before.functions[key].effects != f.effects
-        ]
+        result["effects_before"] = before.effects if before else None
+        result["effect_changes"] = effect_changes(before, program) if before else None
     if cache is not None:
         cache.publish(result["functions"])
     return result, data["modules"][0]["source"]
+
+
+def effect_changes(before, after):
+    # Discovery order can change specialization ordinals between edits.
+    # Report newly used and retired instances separately, even when pure.
+    def by_name(program):
+        return {(program.paths[f.file], f.name): f.effects for f in program.functions.values()}
+
+    old, new = by_name(before), by_name(after)
+    return [{"name": name, "file": file, "before": old.get((file, name)), "after": new.get((file, name))}
+            for file, name in dict.fromkeys([*old, *new]) if old.get((file, name)) != new.get((file, name))]
 
 
 # Frames go to the native editor as literal arguments. Keep each below
@@ -238,7 +245,8 @@ def show_argument(value):
 
 def explain(info):
     pos = f'{info["file"]}:{info["line"]}:{info["column"]} ' if info.get("file") else ""
-    head = f'{info["function"]} — ' if "function" in info else ""
+    name = info.get("instance", info.get("function"))
+    head = f"{name} — " if name else ""
     lines = [pos + head + info["message"]]
     if info.get("goal"):
         lines.append(info["goal"])
@@ -294,7 +302,8 @@ def main(compiler, project, name, *args):
         elif "--preview" in opts:
             sys.stdout.buffer.write(source.encode())
         else:
-            lines = ["  ·  ".join([f"proved {name}", count(result["obligations"], "obligation"),
+            checked = ", ".join(result.get("instances", [name]))
+            lines = ["  ·  ".join([f"proved {checked}", count(result["obligations"], "obligation"),
                                    count(len(result["functions"]), "function"), count(result["calls"], "call")])]
             for rule in result.get("invariants", []):
                 lines.append(f'{rule["record"]}  ·  {rule["goal"]}')

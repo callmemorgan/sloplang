@@ -231,6 +231,44 @@ class ProofCacheTests(unittest.TestCase):
         self.assertEqual(self.paired()["reused"], 0)
         self.assertEqual(self.paired()["cache"], "hit")
 
+    def test_phantom_type_arguments_affect_the_proof_cache(self):
+        # T changes only the contract. The executable body, concrete
+        # parameter types and specialization ordinal are identical.
+        from lab.test_generic_contracts import PHANTOM
+
+        self.name = "fits"
+        self.entry.write_text(PHANTOM)
+        self.assertEqual(self.paired()["checked"], 2)
+        self.assertEqual(self.paired()["reused"], 2)
+        saved = self.artifact().read_bytes()
+        self.entry.write_text(PHANTOM.replace("fits[u32]", "fits[u16]"))
+        problem = self.paired(code="postcondition")
+        self.assertEqual((problem["function"], problem["inputs"]), ("fits[u16]", {"x": 65536}))
+        self.assertEqual(self.artifact().read_bytes(), saved)
+        self.entry.write_text(PHANTOM)
+        self.assertEqual(self.paired()["cache"], "hit")
+
+    def test_each_generic_use_needs_its_own_current_proof(self):
+        from lab.test_generic_contracts import NEXT, NARROW
+
+        self.name = "next"
+        source = NEXT.read_text()
+        self.entry.write_text(source)
+        self.assertEqual(self.paired()["checked"], 4)
+        saved = self.artifact().read_bytes()
+        self.assertEqual(self.paired()["reused"], 4)
+        issue = self.paired("--body", NARROW, code="postcondition")
+        self.assertEqual((issue["function"], issue["inputs"]), ("next[u32]", {"x": 65535}))
+        self.assertEqual(self.artifact().read_bytes(), saved)
+        meta = self.paired("--body", "1 +% x")
+        self.assertEqual([r["name"] for r in meta["functions"] if r["reused"]], ["next16", "next32"])
+        self.entry.write_text(source.split("fn next32")[0])
+        self.assertEqual(self.paired("--body", NARROW)["checked"], 1)
+        self.entry.write_text(source)
+        self.paired("--body", NARROW, code="postcondition")
+        self.entry.write_text(source.split("fn next16")[0])
+        self.paired(code="unused_generic")
+
     def test_checked_arithmetic_replay_and_cache_rejection_after_an_edit(self):
         self.name = "pair_cost"
         self.entry.write_text((EXAMPLES / "charge.slop").read_text())

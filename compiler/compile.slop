@@ -346,7 +346,7 @@ fn check_unit(mut self:Compiler)->Unit = {
   let end=arity(program)
   for i in first..end {
    let d=child(program,i)
-   if is_kind(d,KFunction) && cached(d)=="" { inspect(d,false) }
+   if is_kind(d,KFunction) && cached(d)=="" { inspect_body(d) }
   }
   first=end
  }

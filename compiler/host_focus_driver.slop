@@ -166,6 +166,9 @@ fn focus_local(mut self:Compiler,index:FocusIndex,revision:Bytes)->Unit = {
 // offsets always describe the submitted replacement, including UTF-8 bytes.
 fn focus_diagnostic(in self:Compiler,dst:Buffer,category:Bytes,part:SourcePart,start end:usize)->Unit =
  if category!="focus" {
+  if self.proof_instance.raw!=0 {
+   json_detail(dst,"instance",display_name(spelling(self.proof_instance.raw,0)))
+  }
   if part.path!="" {
    focus_range(dst,"file_span",part,ByteOffset(start),ByteOffset(end))
   }

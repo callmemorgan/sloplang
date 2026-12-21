@@ -196,6 +196,7 @@ After [setting up Python](../GUIDE.md#development-setup), try [Focus proofs](../
 ./slop focus selected --file examples/contracts/report.slop --prove --import 'http.{is_server_error}' --body 'is_server_error(status)'
 ```
 
+- [Generic first element](contracts/generic_first.slop) checks the same body on `u16` and `u32` slices. Run `./slop focus first --file examples/contracts/generic_first.slop --prove`. The [successor](contracts/successor.slop) shows how to [find a width-specific failure](../tools/focus.md#prove-a-generic-function).
 - [Optional first element](contracts/optional.slop) returns `None` or `Some`. Run `./slop focus first_or --file examples/contracts/first_or.slop --prove` to check both this helper and [its caller](contracts/first_or.slop). [Try two incorrect answers](../tools/focus.md#prove-a-first-element-or-a-fallback).
 - [First element](contracts/first.slop) uses [an indexed read](contracts/lookup.slop) on a borrowed slice. Run `./slop focus first --file examples/contracts/first.slop --prove` or [try two incorrect edits](../tools/focus.md#prove-a-slice-read).
 - [Pair cost](contracts/charge.slop) doubles a price and adds a fee using [a checked helper](contracts/checked.slop). Run `./slop focus pair_cost --file examples/contracts/charge.slop --prove` to verify both successful charges and overflows. [Try a change to the overflow policy](../tools/focus.md#prove-an-overflow-policy).

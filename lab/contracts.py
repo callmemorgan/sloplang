@@ -59,24 +59,38 @@ class Function:
     result: str
     pre: tuple
     post: tuple
+    template: str
+    substitution: tuple
 
     @classmethod
-    def read(cls, file, node, effects, public=False):
+    def read(cls, item, node):
         _, groups, result, *clauses, _ = node.args
         params = tuple((name.text, group.args[-1].text, group.kind)
                        for group in groups.args for name in group.args[:-1])
-        return cls(file, node, public, effects, params, result.text,
+        template = item.get("template", "")
+        args = tuple(tuple(triple) for triple in item.get("substitution", ()))
+        if (bool(template) != bool(args) or bool(args) != node.args[0].text.startswith("0G")
+                or template and not template.startswith(str(item["file"]) + "_")
+                or any(len(a) != 3 or not all(a) for a in args) or len({a[0] for a in args}) != len(args)):
+            raise ValueError("invalid function specialization in proof input")
+        return cls(item["file"], node, item.get("public", False), item["effects"], params, result.text,
                    tuple(c for c in clauses if c.kind == "requires"),
-                   tuple(c for c in clauses if c.kind == "ensures"))
+                   tuple(c for c in clauses if c.kind == "ensures"), template, args)
 
     @property
     def symbol(self):
         return self.node.args[0].text
 
     @property
-    def name(self):
+    def base(self):
         # The linker entry "main" is the only name without a module prefix.
-        return self.symbol.split("_", 1)[-1]
+        return (self.template or self.symbol).split("_", 1)[-1]
+
+    @property
+    def name(self):
+        if not self.template:
+            return self.base
+        return self.base + "[" + ",".join(label for _, _, label in self.substitution) + "]"
 
     @property
     def body(self):
@@ -85,6 +99,7 @@ class Function:
     def report(self, program, obligations, calls, vacuous):
         return {
             "name": self.name, "file": program.paths[self.file], "effects": self.effects,
+            **({"type_arguments": {p: name for p, _, name in self.substitution}} if self.template else {}),
             "guarantee": "contract" if self.post and not vacuous else "safety_only",
             "obligations": obligations, "calls": calls,
             **({"warning": "vacuous_postcondition"} if vacuous else {}),
@@ -155,14 +170,19 @@ class Program:
                     raise ValueError("invalid Overflow marker in proof input")
                 self.markers[name] = node
             elif node.kind == "function":
-                self.functions[name] = Function.read(item["file"], node, item["effects"], item.get("public", False))
+                self.functions[name] = Function.read(item, node)
             else:
                 raise ValueError("unsupported declaration in proof input")
-        self.target = self.functions[data["target"]]
+        self.targets = [f for f in self.functions.values() if (f.template or f.symbol) == data["target"]]
+        self.specialized = any(f.template for f in self.functions.values())
         slices = any(mode == "borrowed" for f in self.functions.values() for _, _, mode in f.params)
         self.logic = "QF_AUFLIA" if slices else LOGIC
-        if self.target.file != 0 or self.target.name != data["name"]:
+        if not self.targets or any(f.file != 0 or f.base != data["name"] for f in self.targets):
             raise ValueError("invalid target in proof input")
+
+    @property
+    def effects(self):
+        return list(dict.fromkeys(label for fn in self.targets for label in fn.effects))
 
     def source(self, fn, node):
         return self.sources[fn.file][node.start:node.end].decode()
@@ -176,7 +196,7 @@ class Program:
                     file=self.paths[fn.file], start=lo, end=hi, file_span=[lo, hi],
                     line=line, column=col, revision=self.data["revision"], **extra)
         base, end = self.data["body"]
-        if fn is self.target and base <= lo <= hi <= end:
+        if any(fn is target for target in self.targets) and base <= lo <= hi <= end:
             info["body"] = [lo - base, hi - base]
         raise Rejected(info)
 
@@ -210,9 +230,10 @@ class Program:
         return rules
 
     def verify(self, cache=None):
-        if not self.target.post:
-            self.reject(self.target, self.target.node.args[0], "missing_contract",
-                        "the selected function needs an ensures clause")
+        for target in self.targets:
+            if not target.post:
+                self.reject(target, target.node.args[0], "missing_contract",
+                            "the selected function needs an ensures clause")
         invariants = self.check_invariants()
         # Check every caller and every imported function, including code that
         # does not occur in the editor's compact view. Never assume a cycle.
@@ -235,7 +256,8 @@ class Program:
             prior = cache.lookup(self, fn, graph[name]) if cache is not None else None
             reports.append(prior if prior is not None else Check(self, fn).verify())
         return {
-            "proved": self.target.name, "effects": self.target.effects,
+            "proved": self.data["name"], "effects": self.effects,
+            **({"instances": [f.name for f in self.targets]} if self.targets[0].template else {}),
             "obligations": sum(row["obligations"] for row in reports),
             "calls": sum(row["calls"] for row in reports), "functions": reports,
             "usize_bits": self.data["usize_bits"],
@@ -473,11 +495,11 @@ class Check:
     def __init__(self, program, fn):
         self.program = program
         self.fn = fn
-        self.scope = fn.file
+        self.scope = fn
         # A cache hit skips earlier declarations. Keep their allocation
         # order out of array solving so cold and warm witnesses agree.
         # Only the solver needs this context. Replay shares the outer one.
-        self.context = z3.Context() if program.logic != LOGIC else None
+        self.context = z3.Context() if program.logic != LOGIC or program.specialized else None
         self.solver = z3.SolverFor(program.logic, ctx=self.context)
         self.solver.set(**OPTIONS)
         self.serial = 0
@@ -658,7 +680,7 @@ class Check:
         guard = z3.BoolVal(True) if check_reads else None
         # A substituted contract still sees its defining module's constructors.
         previous = self.scope
-        self.scope = (owner or self.fn).file
+        self.scope = owner or self.fn
         try:
             return self.boolean(self.expr(clause.args[0], env, None, old, guard), clause)
         finally:
@@ -794,7 +816,7 @@ class Check:
 
     def option_owner(self, ty, node):
         owner, _ = self.program.options[ty]
-        if self.program.visible_option[self.scope] != owner:
+        if self.program.visible_option[self.scope.file] != owner:
             self.reject(node, "option_scope", "import the matching Option type to use its constructors")
 
     def option_equal(self, left, right, node):
@@ -871,9 +893,12 @@ class Check:
             bounds = [self.integer(evaluate(b), b) for b in a[1:]]
             return self.access(node, base, bounds, path, logic)
         if k in ("field", "length", "project"):
-            if (path is None and k == "field" and a[0].text not in env
-                    and a[0].text in self.program.limits and a[1].text == "max"):
-                return z3.IntVal(self.program.limits[a[0].text])
+            if path is None and k == "field" and a[0].text not in env and a[1].text == "max":
+                name = a[0].text
+                if isinstance(self.scope, Function):
+                    name = next((key for p, key, _ in self.scope.substitution if p == name), name)
+                if name in self.program.limits:
+                    return z3.IntVal(self.program.limits[name])
             base = evaluate(a[0]) if k == "project" else self.field(env, a[0])
             return self.field(base, a[1])
         if k == "call" and path is None:
