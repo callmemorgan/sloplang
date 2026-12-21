@@ -1003,6 +1003,7 @@ static void sl_proof_header(Compiler * v_self, size_t v_d);
 static void sl_proof_uses(Compiler * v_self);
 static void sl_proof_node(const Compiler * v_self, Buffer v_dst, size_t v_n);
 static void sl_proof_types(Compiler * v_self, Buffer v_dst, size_t v_program, size_t v_count, bool v_options);
+static void sl_proof_unions(const Compiler * v_self, Buffer v_dst, size_t v_file);
 static void sl_proof_definition(const Compiler * v_self, Buffer v_dst, size_t v_d);
 static void sl_focus_proof(Compiler * v_self, ty_NodeId v_subject, Bytes v_revision, Bytes v_entry);
 static void sl_focus_frame(Buffer v_dst, Bytes v_data);
@@ -14505,36 +14506,36 @@ static void sl_proof_header(Compiler * v_self, size_t v_d) {
 (void)v_self;
 (void)v_d;
 bool t_14;
-bool t_49;
-size_t t_79;
-size_t t_101;
-bool t_126;
-bool t_152;
+bool t_51;
+size_t t_81;
+size_t t_103;
+bool t_128;
+bool t_154;
 {
 (t_14 = (!sl_hidden_fields(v_self, v_d)), sl_need(v_self, t_14, v_d, SL_BYTES("opaque records are outside the proof profile")));
-(t_49 = ((sl_is_kind(v_self, v_d, sl_KFunction()) || sl_proof_option(v_self, v_d)) || ((!sl_generic(v_self, v_d)) && (sl_is_kind(v_self, v_d, sl_KRecord()) || sl_overflow_marker(v_self, v_d)))), sl_need(v_self, t_49, v_d, SL_BYTES("proof modules support functions, records, Option[T] and the Overflow marker")));
+(t_51 = ((sl_is_kind(v_self, v_d, sl_KFunction()) || sl_proof_option(v_self, v_d)) || ((!sl_generic(v_self, v_d)) && (sl_is_kind(v_self, v_d, sl_KRecord()) || sl_is_kind(v_self, v_d, sl_KTags())))), sl_need(v_self, t_51, v_d, SL_BYTES("proof modules support functions, records, plain tagged unions and Option[T]")));
 if (sl_is_kind(v_self, v_d, sl_KFunction())) {
 {
 size_t v_start = (sl_generic(v_self, v_d) ? ((size_t)4) : ((size_t)3));
 (void)v_start;
-size_t v_prefix = ((t_79 = sl_child(v_self, v_d, v_start), sl_is_kind(v_self, t_79, sl_KEffects())) ? add(v_start, ((size_t)1)) : v_start);
+size_t v_prefix = ((t_81 = sl_child(v_self, v_d, v_start), sl_is_kind(v_self, t_81, sl_KEffects())) ? add(v_start, ((size_t)1)) : v_start);
 (void)v_prefix;
 bool v_promised = false;
 (void)v_promised;
 {
 size_t v_i = v_prefix;
-size_t stop = (t_101 = sl_arity(v_self, v_d), sub(t_101, ((size_t)1)));
+size_t stop = (t_103 = sl_arity(v_self, v_d), sub(t_103, ((size_t)1)));
 for (; v_i < stop; ++v_i) {
 size_t v_clause = sl_child(v_self, v_d, v_i);
 (void)v_clause;
-(t_126 = (sl_is_kind(v_self, v_clause, sl_KRequires()) || sl_is_kind(v_self, v_clause, sl_KEnsures())), sl_need(v_self, t_126, v_clause, SL_BYTES("only requires and ensures are supported in proofs")));
+(t_128 = (sl_is_kind(v_self, v_clause, sl_KRequires()) || sl_is_kind(v_self, v_clause, sl_KEnsures())), sl_need(v_self, t_128, v_clause, SL_BYTES("only requires and ensures are supported in proofs")));
 if (sl_is_kind(v_self, v_clause, sl_KEnsures())) {
 {
 v_promised = true;
 }
 }
 }}
-(t_152 = ((!sl_generic(v_self, v_d)) || v_promised), sl_need(v_self, t_152, v_d, SL_BYTES("a generic proof needs an ensures clause")));
+(t_154 = ((!sl_generic(v_self, v_d)) || v_promised), sl_need(v_self, t_154, v_d, SL_BYTES("a generic proof needs an ensures clause")));
 }
 }
 }
@@ -14580,6 +14581,7 @@ static void sl_proof_node(const Compiler * v_self, Buffer v_dst, size_t v_n) {
 size_t t_31;
 Bytes t_55;
 size_t t_78;
+size_t t_188;
 {
 ty_NodeKind v_k = sl_node_kind(v_self, v_n);
 (void)v_k;
@@ -14592,7 +14594,7 @@ sl_driver_number(v_dst, SL_BYTES(","), sl_source_end(v_self, v_n));
 sl_buf_append(v_dst, SL_BYTES(","));
 sl_json_string(v_dst, sl_type_key(sl_inferred_type(v_self, v_n)));
 sl_buf_append(v_dst, SL_BYTES(","));
-sl_json_string(v_dst, ((((((eq_NodeKind(v_k, sl_KName())) || (eq_NodeKind(v_k, sl_KTypeApply()))) || (eq_NodeKind(v_k, sl_KNumberToken()))) || (eq_NodeKind(v_k, sl_KCmp()))) || (eq_NodeKind(v_k, sl_KOp()))) ? sl_text(v_self, v_n) : ((eq_NodeKind(v_k, sl_KArm())) ? sl_original(v_self, sl_child(v_self, v_n, ((size_t)0))) : SL_BYTES(""))));
+sl_json_string(v_dst, ((((((eq_NodeKind(v_k, sl_KName())) || (eq_NodeKind(v_k, sl_KTypeApply()))) || (eq_NodeKind(v_k, sl_KNumberToken()))) || (eq_NodeKind(v_k, sl_KCmp()))) || (eq_NodeKind(v_k, sl_KOp()))) ? sl_text(v_self, v_n) : (((eq_NodeKind(v_k, sl_KArm())) && (t_188 = sl_child(v_self, v_n, ((size_t)0)), sl_is_kind(v_self, t_188, sl_KName()))) ? sl_original(v_self, sl_child(v_self, v_n, ((size_t)0))) : SL_BYTES(""))));
 {
 size_t v_i = ((size_t)0);
 size_t stop = sl_arity(v_self, v_n);
@@ -14651,17 +14653,54 @@ sl_buf_append(v_dst, SL_BYTES("}"));
 }
 }
 }
+static void sl_proof_unions(const Compiler * v_self, Buffer v_dst, size_t v_file) {
+(void)v_self;
+(void)v_dst;
+(void)v_file;
+{
+size_t v_link = (SL_VEC_AT(ty_SourceFile, v_self->f_modules, (v_file))).f_bindings;
+(void)v_link;
+bool v_started = false;
+(void)v_started;
+while (v_link>((size_t)0)) {
+size_t before = v_link;
+ty_Symbol v_symbol = SL_VEC_AT(ty_Symbol, v_self->f_symbols, (sub(v_link, ((size_t)1))));
+(void)v_symbol;
+size_t v_d = (v_symbol.f_decl).f_raw;
+(void)v_d;
+if ((((v_symbol.f_types && sl_is_kind(v_self, v_d, sl_KTags())) && (!sl_generic(v_self, v_d))) && (!sl_overflow_marker(v_self, v_d)))) {
+{
+sl_buf_append(v_dst, (v_started ? SL_BYTES(",") : SL_BYTES(",\"unions\":[")));
+sl_json_string(v_dst, sl_spelling(v_self, v_d, ((size_t)0)));
+v_started = true;
+}
+}
+v_link = v_symbol.f_previous;
+require(v_link < before, "loop measure did not decrease");
+}
+if (v_started) {
+{
+sl_buf_append(v_dst, SL_BYTES("]"));
+}
+}
+}
+}
 static void sl_proof_definition(const Compiler * v_self, Buffer v_dst, size_t v_d) {
 (void)v_self;
 (void)v_dst;
 (void)v_d;
-size_t t_114;
-size_t t_111;
+size_t t_134;
+size_t t_131;
 {
 sl_driver_number(v_dst, SL_BYTES("{\"file\":"), sl_module_of(v_self, v_d));
 if (sl_private_constructor(v_self, v_d)) {
 {
 sl_buf_append(v_dst, SL_BYTES(",\"private_constructor\":true"));
+}
+}
+if ((sl_is_kind(v_self, v_d, sl_KTags()) && (!sl_overflow_marker(v_self, v_d)))) {
+{
+sl_buf_append(v_dst, SL_BYTES(",\"union\":true"));
 }
 }
 size_t v_decl = sl_template_of(v_self, v_d);
@@ -14682,7 +14721,7 @@ sl_buf_append(v_dst, SL_BYTES(","));
 Bytes v_key = sl_type_key(sl_type_argument(v_self, v_d, v_j));
 (void)v_key;
 sl_buf_append(v_dst, SL_BYTES("["));
-sl_json_string(v_dst, (t_114 = (t_111 = sl_child(v_self, v_decl, ((size_t)1)), sl_child(v_self, t_111, v_j)), sl_spelling(v_self, t_114, ((size_t)0))));
+sl_json_string(v_dst, (t_134 = (t_131 = sl_child(v_self, v_decl, ((size_t)1)), sl_child(v_self, t_131, v_j)), sl_spelling(v_self, t_134, ((size_t)0))));
 sl_buf_append(v_dst, SL_BYTES(","));
 sl_json_string(v_dst, v_key);
 sl_buf_append(v_dst, SL_BYTES(","));
@@ -14771,6 +14810,7 @@ sl_buf_append(v_dst, SL_BYTES(","));
 }
 sl_buf_append(v_dst, SL_BYTES("{\"path\":"));
 sl_json_string(v_dst, (SL_VEC_AT(ty_SourceFile, v_self->f_modules, (v_i))).f_path);
+sl_proof_unions(v_self, v_dst, v_i);
 size_t v_choice = sl_lookup(v_self, v_i, SL_BYTES("Option"), true);
 (void)v_choice;
 if (sl_proof_option(v_self, v_choice)) {

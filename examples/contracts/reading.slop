@@ -1,0 +1,19 @@
+type Reading = Missing | Offline | Sample(i16)
+type Band = Unknown | Low | Normal | High
+
+fn classify(r:Reading)->Band !{}
+  ensures match r {
+    Missing | Offline => out == Unknown,
+    Sample(n) => out == (if n < 0 then Low else if n >= 100 then High else Normal)
+  }
+= match r {
+  Missing | Offline => Unknown,
+  Sample(n) => if n < 0 then Low else if n >= 100 then High else Normal
+}
+
+fn alert(r:Reading)->Bool !{}
+  ensures match r {
+    Missing | Offline => !out,
+    Sample(n) => out == (n >= 100)
+  }
+= match classify(r) { High => true, Unknown | Low | Normal => false }

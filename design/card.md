@@ -331,6 +331,8 @@ Focus can check the [explicit overflow policies](#choose-an-overflow-policy) on 
 
 For [signed arithmetic](verification.md#signed-arithmetic), use `i16.min`, `i16.max` or the bounds of another integer type. In a contract, `/` rounds down. Use `trunc_div(x,10)` and `trunc_rem(x,10)` for the quotient and remainder a body computes with `x/10` and `x%10`.
 
+Use exhaustive matches in contracts for [custom tagged unions](verification.md#user-defined-tagged-unions). For example, `Missing | Offline => out == Unknown` can cover both cases without a payload. [Classify a reading](../tools/focus.md#prove-a-custom-variant) to try it.
+
 ## Scalar lab
 
 The [lab](lab.md) checks **one function per file**. Keep [`mid.slop`](../examples/mid.slop) and [`transfer.slop`](../examples/transfer.slop) separate. The ordinary compiler rejects `requires` and `ensures`.

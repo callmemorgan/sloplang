@@ -248,6 +248,24 @@ class ProofCacheTests(unittest.TestCase):
         self.entry.write_text(PHANTOM)
         self.assertEqual(self.paired()["cache"], "hit")
 
+    def test_union_layout_changes_invalidate_cached_calls_and_counterexamples_replay(self):
+        self.name = "alert"
+        source = (EXAMPLES / "reading.slop").read_text()
+        self.entry.write_text(source)
+        self.assertEqual(self.paired()["checked"], 2)
+        self.assertEqual(self.paired()["reused"], 2)
+        prior = self.artifact().read_bytes()
+        bad = self.paired("--replace", "High => true", "High => false", code="postcondition")
+        self.assertEqual(bad["replay"]["status"], "reproduced")
+        self.assertGreaterEqual(bad["inputs"]["r"]["Sample"], 100)
+        self.assertEqual(self.artifact().read_bytes(), prior)
+        self.assertEqual(self.paired()["reused"], 2)
+        for changed in (source.replace("Low | Normal | High", "High | Low | Normal"),
+                        source.replace("i16", "i32")):
+            self.entry.write_text(changed)
+            self.assertEqual(self.paired()["checked"], 2)
+            self.assertEqual(self.paired()["reused"], 2)
+
     def test_signed_proofs_keep_the_last_valid_bodies_after_a_failed_repair(self):
         from lab.test_signed_contracts import DISTANCE
 

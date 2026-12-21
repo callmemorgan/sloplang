@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **M28. [Prove custom variants](tools/focus.md#prove-a-custom-variant).** Focus checks nongeneric tagged unions, including shared labels, nested payloads and imported types. A counterexample names the active case and its value.
 - **M27. [Use a match in an expression](GUIDE.md#use-a-match-in-an-expression).** A match can supply an argument, an index or an operand. Earlier arguments keep their values, and skipped arms have no effects.
 - **M26. [Bind the result of a match](GUIDE.md#bind-a-match-result).** Use `match` to initialize a local or assign a new value to it. The selected arm can use owned data, return early or propagate an error.
 - **M25. [Prove the checked fold](design/verification.md#checked-folds-over-borrowed-slices).** `make prove-stream` checks the even sum and the first overflowing row against the generated loops for native and WebAssembly targets.

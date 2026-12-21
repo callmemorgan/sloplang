@@ -62,6 +62,7 @@ flowchart LR
     M --> X["M27 · Use a match inside an expression"]
     X --> U["M28 · Prove custom variants"]
     O --> U
+    S --> D["M29 · Copy a file in bounded memory"]
 ```
 
 | Milestone | Status | Decision test |
@@ -81,7 +82,8 @@ flowchart LR
 | M25 · Prove the checked fold | [Delivered](#m25-prove-the-checked-fold) | Check the sum and the first failing row for borrowed input of arbitrary length. Tie the proof to the generated loops. |
 | M26 · Bind the result of a match | [Delivered](#m26-bind-the-result-of-a-match) | Use a match to initialize a local. Evaluate the subject once, run only the chosen arm and preserve cleanup, effects and type checks. |
 | M27 · Use a match inside an expression | [Delivered](#m27-use-a-match-inside-an-expression) | Pass a match directly to a function. Preserve left-to-right evaluation, short-circuiting, borrowing and cleanup. |
-| M28 · Prove custom variants | Next | Check a contract over a user-defined tagged union. Report the failing case and payload, cover grouped labels and distinguish imported types. |
+| M28 · Prove custom variants | [Delivered](#m28-prove-custom-variants) | Check a contract over a user-defined tagged union. Report the failing case and payload, cover grouped labels and distinguish imported types. |
+| M29 · Copy a file in bounded memory | Next | Stream binary data to a new file. Protect existing destinations, surface write and close failures and measure memory as the input grows. |
 
 ## How we judge progress
 
@@ -133,6 +135,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M25 | [Prove the checked fold](#m25-prove-the-checked-fold) |
 | M26 | [Bind the result of a match](#m26-bind-the-result-of-a-match) |
 | M27 | [Use a match inside an expression](#m27-use-a-match-inside-an-expression) |
+| M28 | [Prove custom variants](#m28-prove-custom-variants) |
+
+### M28. Prove custom variants
+
+Check the [classifier](../examples/contracts/reading.slop), then try a [threshold edit](../tools/focus.md#prove-a-custom-variant). Focus reports `Sample(100)` and the incorrect result, `Normal`.
+
+[Tests](../lab/test_union_contracts.py) compare native execution with a reference calculation for all 65,538 inputs. They also check nested payloads, grouped labels and two modules with identically named variants.
 
 ### M27. Use a match inside an expression
 

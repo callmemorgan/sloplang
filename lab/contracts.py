@@ -121,15 +121,19 @@ class Function:
 
 
 @dataclass(frozen=True, slots=True)
-class Record:
+class TypeDeclaration:
     file: int
     node: Node
-    private: bool
-    invariant: Node | None
 
     @property
     def name(self):
         return self.node.args[0].text.split("_", 1)[-1]
+
+
+@dataclass(frozen=True, slots=True)
+class Record(TypeDeclaration):
+    private: bool
+    invariant: Node | None
 
 
 class Program:
@@ -148,6 +152,9 @@ class Program:
         self.records = {}
         self.layouts = {}
         self.markers = {}
+        self.unions = {}
+        self.union_decls = {}
+        self.visible_unions = [tuple(module.get("unions", ())) for module in data["modules"]]
         self.results = data.get("result_types", {})
         self.options = data.get("option_types", {})
         self.visible_option = [module.get("option") for module in data["modules"]]
@@ -165,7 +172,7 @@ class Program:
         for item in data["definitions"]:
             node = Node.read(item["node"])
             name = node.args[0].text
-            if name in self.functions or name in self.records or name in self.markers:
+            if name in self.functions or name in self.records or name in self.markers or name in self.unions:
                 raise ValueError("duplicate resolved name in proof input")
             if node.kind == "record":
                 private = item.get("private_constructor", False)
@@ -179,9 +186,25 @@ class Program:
                     raise ValueError("invalid record fields in proof input")
                 self.records[name] = {f.args[0].text: f.args[1].text for f in fields}
                 self.layouts[name] = Record(item["file"], node, private, rule)
+            elif node.kind == "tags" and item.get("union"):
+                file = item["file"]
+                prefix = f"{file}_"
+                if not name.startswith(prefix) or name not in self.visible_unions[file] or len(node.args) < 2:
+                    raise ValueError("invalid tagged union in proof input")
+                variants = {}
+                for variant in node.args[1:]:
+                    if (variant.kind != "variant" or len(variant.args) not in (1, 2)
+                            or variant.args[0].kind != "NAME" or not variant.args[0].text.startswith(prefix)):
+                        raise ValueError("invalid union variant in proof input")
+                    label = variant.args[0].text[len(prefix):]
+                    payload = variant.args[1].text if len(variant.args) == 2 else None
+                    if not label or label in variants or payload == "":
+                        raise ValueError("invalid union layout in proof input")
+                    variants[label] = payload
+                self.unions[name] = variants
+                self.union_decls[name] = TypeDeclaration(file, node)
             elif node.kind == "tags":
-                # Only the reviewed singleton is part of this proof profile.
-                # Its identity includes the declaring module.
+                # Only this exact singleton may stand for an arithmetic error.
                 if (name != f"{item['file']}_Overflow" or len(node.args) != 2
                         or node.args[1].kind != "variant" or len(node.args[1].args) != 1
                         or node.args[1].args[0].text != name):
@@ -191,6 +214,14 @@ class Program:
                 self.functions[name] = Function.read(item, node)
             else:
                 raise ValueError("unsupported declaration in proof input")
+        self.constructors = []
+        for names in self.visible_unions:
+            scope = {}
+            for name in names:
+                if name not in self.unions or scope.keys() & self.unions[name].keys():
+                    raise ValueError("missing or conflicting union in proof input")
+                scope.update(dict.fromkeys(self.unions[name], name))
+            self.constructors.append(scope)
         self.targets = [f for f in self.functions.values() if (f.template or f.symbol) == data["target"]]
         self.specialized = any(f.template for f in self.functions.values())
         slices = any(mode == "borrowed" for f in self.functions.values() for _, _, mode in f.params)
@@ -221,17 +252,21 @@ class Program:
     def check_invariants(self):
         # An inconsistent refinement must never supply a false assumption,
         # even for an unused record or a symbolic result in a dead branch.
-        types = self.records.keys() | self.results.keys() | self.options.keys()
+        types = self.records.keys() | self.results.keys() | self.options.keys() | self.unions.keys()
         graph = {k: [t for t in fields.values() if t in types] for k, fields in self.records.items()}
         graph.update({k: [t for t in payloads if t in types] for k, payloads in self.results.items()})
         graph.update({k: [t] if t in types else [] for k, (_, t) in self.options.items()})
+        graph.update({k: [t for t in cases.values() if t in types] for k, cases in self.unions.items()})
         try:
             order = tuple(TopologicalSorter(graph).static_order())
         except CycleError as exc:
             record = next((self.layouts[k] for k in exc.args[1] if k in self.layouts), None)
-            if record is None:
-                raise ValueError("recursive payload in proof input") from exc
-            self.reject(record, record.node, "recursive_record", "recursive record layout")
+            if record is not None:
+                self.reject(record, record.node, "recursive_record", "recursive record layout")
+            union = next((self.union_decls[k] for k in exc.args[1] if k in self.union_decls), None)
+            if union is not None:
+                self.reject(union, union.node, "recursive_union", "recursive tagged union layout")
+            raise ValueError("recursive payload in proof input") from exc
         rules = []
         for symbol in order:
             if symbol not in self.layouts:
@@ -290,6 +325,24 @@ class Marker:
 
 
 @dataclass(frozen=True, slots=True)
+class Union:
+    """Only the active variant's payload is observable."""
+
+    ty: str
+    tag: z3.ArithRef
+    slots: dict
+
+    def active(self, model, *, complete=False):
+        resolved = model.eval(self.tag, model_completion=complete)
+        if not z3.is_int_value(resolved):
+            raise ValueError("incomplete variant tag")
+        tag = resolved.as_long()
+        if not 0 <= tag < len(self.slots):
+            raise ValueError("invalid variant tag")
+        return tuple(self.slots)[tag]
+
+
+@dataclass(frozen=True, slots=True)
 class Option:
     ty: str
     present: z3.BoolRef
@@ -343,6 +396,10 @@ class Outcome:
 
 
 def values(model, value):
+    if isinstance(value, Union):
+        name = value.active(model, complete=True)
+        payload = value.slots[name]
+        return name if payload is None else {name: values(model, payload)}
     if isinstance(value, Option):
         return {"Some": values(model, value.payload)} if values(model, value.present) else "None"
     if isinstance(value, Slice):
@@ -373,6 +430,10 @@ def update(scope, path, value):
 def merge(test, yes, no):
     if yes is no:
         return yes
+    if isinstance(yes, Union):
+        if not isinstance(no, Union) or yes.ty != no.ty:
+            raise ValueError("incompatible tagged unions")
+        return Union(yes.ty, z3.If(test, yes.tag, no.tag), merge(test, yes.slots, no.slots))
     if isinstance(yes, Option):
         if not isinstance(no, Option) or yes.ty != no.ty:
             raise ValueError("incompatible option types")
@@ -439,6 +500,14 @@ class Replay:
             elif isinstance(formal, Marker):
                 if actual != formal:
                     raise ValueError("different replay markers")
+            elif isinstance(formal, Union):
+                if formal.ty != actual.ty:
+                    raise ValueError("incompatible replay union")
+                self.spend()
+                label = actual.active(src)
+                dest.update_value(formal.tag, src.eval(actual.tag))
+                if formal.slots[label] is not None:
+                    self.bind(dest, {label: formal.slots[label]}, src, actual.slots)
             elif isinstance(formal, Option):
                 present = src.eval(actual.present)
                 if formal.ty != actual.ty or not (z3.is_true(present) or z3.is_false(present)):
@@ -519,7 +588,7 @@ class Check:
         # A cache hit skips earlier declarations. Keep their allocation
         # order out of array solving so cold and warm witnesses agree.
         # Only the solver needs this context. Replay shares the outer one.
-        self.context = z3.Context() if program.logic != LOGIC or program.specialized else None
+        self.context = z3.Context() if program.logic != LOGIC or program.specialized or program.unions else None
         self.solver = z3.SolverFor(program.logic, ctx=self.context)
         self.solver.set(**OPTIONS)
         self.serial = 0
@@ -570,6 +639,11 @@ class Check:
         name = f"v{self.serial}"
         if ty in self.program.markers:
             return Marker(ty)
+        if ty in self.program.unions:
+            cases = self.program.unions[ty]
+            tag = z3.Int(name)
+            self.add(0 <= tag, tag < len(cases))
+            return Union(ty, tag, {k: self.fresh(t, site) if t else None for k, t in cases.items()})
         if ty == "Bool":
             return z3.Bool(name)
         if ty not in self.program.bounds:
@@ -735,42 +809,73 @@ class Check:
     def match(self, node, env, path, old=None, returns=True, logic=None):
         subject, *arms = node.args
         value = self.expr(subject, env, path, old, logic)
-        if isinstance(value, Option):
+        prefix = ""
+        if isinstance(value, Union):
+            if value.ty not in self.program.visible_unions[self.scope.file]:
+                self.reject(subject, "union_scope", "import the tagged union to match its variants")
+            if path is not None:
+                prefix = value.ty.split("_", 1)[0] + "_"
+            cases = {label: (value.tag == i, data) for i, (label, data) in enumerate(value.slots.items())}
+            issue = "union_pattern"
+        elif isinstance(value, Option):
             self.option_owner(value.ty, subject)
-            tag, yes, no, issue = value.present, "Some", "None", "option_pattern"
-            payloads = {yes: value.payload}
+            cases = {"Some": (value.present, value.payload), "None": (z3.Not(value.present), None)}
+            issue = "option_pattern"
         elif isinstance(value, Outcome):
-            tag, yes, no, issue = value.ok, "Ok", "Err", "result_pattern"
-            payloads = {yes: value.success, no: value.error}
+            cases = {"Ok": (value.ok, value.success), "Err": (z3.Not(value.ok), value.error)}
+            issue = "result_pattern"
         else:
-            self.reject(subject, "contract_type", "expected a Result or Option")
-        if len(arms) != 2 or {arm.text for arm in arms} != {yes, no}:
-            self.reject(node, issue, f"expected one {yes} arm and one {no} arm")
-        branches = {}
+            self.reject(subject, "contract_type", "expected a tagged union, Result or Option")
+
+        # Check the complete partition before using the last alternative as
+        # the default. A shared arm contributes one body and one set of calls.
+        pending = cases.copy()
+        choices = []
         for arm in arms:
-            if arm.args[0].kind != "NAME" or len(arm.args) != (3 if arm.text in payloads else 2):
-                self.reject(arm, issue, f"invalid pattern for {arm.text}")
-            body = arm.args[-1]
+            pattern = arm.args[0]
+            labels = pattern.args if pattern.kind == "alternatives" else (pattern,)
+            tests = []
+            payload = None
+            for label in labels:
+                name = label.text.removeprefix(prefix) if isinstance(value, Union) else arm.text
+                if label.kind != "NAME" or not label.text.startswith(prefix) or name not in pending:
+                    self.reject(label, issue, f"duplicate or unknown case {name}")
+                test, payload = pending.pop(name)
+                if len(labels) > 1 and payload is not None:
+                    self.reject(label, issue, "shared cases cannot bind a payload")
+                tests.append(test)
+            if not tests or len(arm.args) != (3 if payload is not None else 2):
+                self.reject(arm, issue, "wrong number of pattern bindings")
             local = env.copy()
-            if arm.text in payloads:
+            if payload is not None:
                 binding = arm.args[1]
                 if binding.text in env:
                     self.reject(binding, issue, "payload binding hides an existing name")
-                local[binding.text] = payloads[arm.text]
-            taken = tag if arm.text == yes else z3.Not(tag)
+                local[binding.text] = payload
+            choices.append((tests[0] if len(tests) == 1 else z3.Or(*tests), arm.args[-1], local))
+        if pending:
+            self.reject(node, issue, f"missing case {next(iter(pending))}")
+
+        branches = []
+        for taken, body, local in choices:
             if path is None:
                 result = self.expr(body, local, None, old, z3.And(logic, taken) if logic is not None else None)
+                if not z3.is_expr(result) or (branches and result.sort() != branches[0][1].sort()):
+                    self.reject(node, "contract_type", "expected matching scalar arm types")
             else:
                 result = self.body(body, local, z3.And(path, taken), returns)
-            branches[arm.text] = (result, local)
-        (a, left), (b, right) = branches[yes], branches[no]
-        if path is None:
-            if not z3.is_expr(a) or not z3.is_expr(b) or a.sort() != b.sort():
-                self.reject(node, "contract_type", "expected matching scalar arm types")
-        else:
+            branches.append((taken, result, local))
+        _, result, changes = branches.pop()
+        for taken, item, local in reversed(branches):
+            if returns:
+                result = merge(taken, item, result)
+            if path is not None:
+                for key in env:
+                    changes[key] = merge(taken, local[key], changes[key])
+        if path is not None:
             for key in env:
-                env[key] = merge(tag, left[key], right[key])
-        return merge(tag, a, b) if returns else None
+                env[key] = changes[key]
+        return result if returns else None
 
     def active(self, path):
         # An earlier evaluation, including a sibling operand, may have
@@ -861,6 +966,59 @@ class Check:
         self.add(lo <= value, value <= hi)
         return value
 
+    def payload_equal(self, ty, left, right, node):
+        # The enclosing union establishes one concrete layout on both
+        # sides. Do not infer nominal record types from field spellings.
+        if ty in self.program.bounds or ty == "Bool":
+            return left == right
+        if ty in self.program.markers:
+            return z3.BoolVal(True)
+        if ty in self.program.unions:
+            return self.union_equal(left, right, node)
+        if ty in self.program.options:
+            return self.option_equal(left, right, node)
+        if ty in self.program.records:
+            return z3.And(*(self.payload_equal(t, left[k], right[k], node)
+                            for k, t in self.program.records[ty].items()))
+        if ty in self.program.results:
+            ok, err = self.program.results[ty]
+            return z3.And(left.ok == right.ok,
+                          z3.If(left.ok, self.payload_equal(ok, left.success, right.success, node),
+                                self.payload_equal(err, left.error, right.error, node)))
+        self.unsupported(node, "equality on this variant payload")
+
+    def union_equal(self, left, right, node):
+        if not isinstance(right, Union) or left.ty != right.ty:
+            self.reject(node, "contract_type", "expected the same tagged union")
+        tests = [left.tag == right.tag]
+        for i, (name, ty) in enumerate(self.program.unions[left.ty].items()):
+            if ty is None:
+                continue
+            if any(z3.is_int_value(tag) and tag.as_long() != i for tag in (left.tag, right.tag)):
+                continue
+            equal = self.payload_equal(ty, left.slots[name], right.slots[name], node)
+            tests.append(z3.Implies(left.tag == i, equal))
+        return z3.And(*tests)
+
+    def construct_union(self, ty, label, node, evaluate, logical):
+        cases = self.program.unions[ty]
+        element = cases[label]
+        if len(node.args) != (2 if element else 1):
+            self.reject(node, "contract_type", f"wrong number of arguments for {label}")
+        payload = evaluate(node.args[1], want=element) if element else None
+        if logical and element:
+            if element == "Bool":
+                self.boolean(payload, node)
+            elif element in self.program.bounds:
+                self.integer(payload, node)
+            elif element in self.program.unions or element in self.program.options:
+                if not isinstance(payload, (Union, Option)) or payload.ty != element:
+                    self.reject(node, "contract_type", "expected the declared variant payload type")
+            else:
+                self.unsupported(node, "this variant constructor in a contract")
+        slots = {k: payload if k == label else self.fresh(t, node) if t else None for k, t in cases.items()}
+        return Union(ty, z3.IntVal(tuple(cases).index(label)), slots)
+
     def option_owner(self, ty, node):
         owner, _ = self.program.options[ty]
         if self.program.visible_option[self.scope.file] != owner:
@@ -873,12 +1031,7 @@ class Check:
         if z3.is_false(left.present) or z3.is_false(right.present):
             return tag
         _, element = self.program.options[left.ty]
-        if element in self.program.options:
-            equal = self.option_equal(left.payload, right.payload, node)
-        elif element in self.program.bounds or element == "Bool":
-            equal = left.payload == right.payload
-        else:
-            self.unsupported(node, "equality on this Option payload")
+        equal = self.payload_equal(element, left.payload, right.payload, node)
         return z3.And(tag, z3.Implies(left.present, equal))
 
     def expr(self, node, env, path, old=None, logic=None, expected=None):
@@ -887,7 +1040,7 @@ class Check:
         if (path is not None and node.ty and node.ty not in ("Bool", "Unit")
                 and node.ty not in self.program.bounds and node.ty not in self.program.records
                 and node.ty not in self.program.results and node.ty not in self.program.markers
-                and node.ty not in self.program.options
+                and node.ty not in self.program.options and node.ty not in self.program.unions
                 and not (node.ty.startswith("0V") and node.ty[2:] in SLICE_ELEMENTS)):
             self.unsupported(node, f"type {node.ty}")
 
@@ -924,6 +1077,17 @@ class Check:
         # Native constructors have already been resolved. In a contract
         # the opposite side of an equality supplies the specialization.
         choice = node.ty if path is not None else expected
+        if k in ("variable", "call") and a[0].kind == "NAME":
+            name = a[0].text
+            if path is None and name not in env and name not in ("old", "trunc_div", "trunc_rem"):
+                ty = self.program.constructors[self.scope.file].get(name)
+                if ty is not None:
+                    return self.construct_union(ty, name, node, evaluate, True)
+            elif path is not None and choice in self.program.unions:
+                prefix = choice.split("_", 1)[0] + "_"
+                label = name.removeprefix(prefix)
+                if name.startswith(prefix) and label in self.program.unions[choice]:
+                    return self.construct_union(choice, label, node, evaluate, False)
         if k in ("variable", "call") and choice in self.program.options:
             owner, element = self.program.options[choice]
             prefix = owner.removesuffix("Option") if path is not None else ""
@@ -941,8 +1105,8 @@ class Check:
                         self.boolean(payload, node)
                     elif element in self.program.bounds:
                         self.integer(payload, node)
-                    elif element in self.program.options:
-                        if not isinstance(payload, Option) or payload.ty != element:
+                    elif element in self.program.options or element in self.program.unions:
+                        if not isinstance(payload, (Option, Union)) or payload.ty != element:
                             self.reject(node, "contract_type", "expected a matching Option payload")
                     else:
                         self.unsupported(node, "this Some payload in a contract")
@@ -996,8 +1160,8 @@ class Check:
             test = self.boolean(evaluate(a[0]), a[0])
             yes = evaluate(a[1], test, expected)
             no = evaluate(a[2], z3.Not(test), expected)
-            options = isinstance(yes, Option) and isinstance(no, Option) and yes.ty == no.ty
-            if path is None and not options and (not z3.is_expr(yes) or not z3.is_expr(no) or yes.sort() != no.sort()):
+            tagged = isinstance(yes, (Option, Union)) and type(yes) is type(no) and yes.ty == no.ty
+            if path is None and not tagged and (not z3.is_expr(yes) or not z3.is_expr(no) or yes.sort() != no.sort()):
                 self.reject(node, "contract_type", "expected matching scalar branch types")
             return merge(test, yes, no)
         if k in ("both", "either"):
@@ -1014,8 +1178,9 @@ class Check:
             facts = []
             for op, term in zip(a[1::2], a[2::2]):
                 right = evaluate(term, want=left.ty if isinstance(left, Option) else None)
-                if isinstance(left, Option) and op.text in ("==", "!="):
-                    equal = self.option_equal(left, right, op)
+                if isinstance(left, (Union, Option)) and op.text in ("==", "!="):
+                    equal = (self.option_equal(left, right, op) if isinstance(left, Option)
+                             else self.union_equal(left, right, op))
                     facts.append(equal if op.text == "==" else z3.Not(equal))
                     left = right
                     continue

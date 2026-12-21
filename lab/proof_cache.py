@@ -104,6 +104,7 @@ def profile(compiler, program, solver):
     return fingerprint(implementation, sys.version, solver_build(), solver, data["proof_ir"],
                        data["usize_bits"], data["import_graph"], program.paths, layouts,
                        program.results, program.options, program.visible_option,
+                       [(name, list(cases.items())) for name, cases in program.unions.items()], program.visible_unions,
                        [(name, term(node)) for name, node in program.markers.items()])
 
 

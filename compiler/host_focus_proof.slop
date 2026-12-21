@@ -29,8 +29,8 @@ fn proof_option(in self:Compiler,d:usize)->Bool = {
 
 fn proof_header(mut self:Compiler,d:usize)->Unit = {
  need(!hidden_fields(d),d,"opaque records are outside the proof profile")
- need(is_kind(d,KFunction) || proof_option(d) || (!generic(d) && (is_kind(d,KRecord) || overflow_marker(d))),d,
-  "proof modules support functions, records, Option[T] and the Overflow marker")
+ need(is_kind(d,KFunction) || proof_option(d) || (!generic(d) && (is_kind(d,KRecord) || is_kind(d,KTags))),d,
+  "proof modules support functions, records, plain tagged unions and Option[T]")
  if is_kind(d,KFunction) {
   let start=if generic(d) then 4 else 3
   let prefix=if is_kind(child(d,start),KEffects) then start+1 else start
@@ -76,7 +76,7 @@ fn proof_node(in self:Compiler,dst:Buffer,n:usize)->Unit = {
  json_string(dst,type_key(inferred_type(n)))
  buf_append(dst,",")
  json_string(dst,if k==KName || k==KTypeApply || k==KNumberToken || k==KCmp || k==KOp then text(n)
-   else if k==KArm then original(child(n,0)) else "")
+   else if k==KArm && is_kind(child(n,0),KName) then original(child(n,0)) else "")
  for i in 0..arity(n) {
   buf_append(dst,",")
   proof_node(dst,child(n,i))
@@ -108,9 +108,28 @@ fn proof_types(mut self:Compiler,dst:Buffer,program count:usize,options:Bool)->U
  if started { buf_append(dst,"}") }
 }
 
+// A proof clause uses the constructor's spelling at its definition.
+// Export each visible plain union with its resolved module identity.
+fn proof_unions(in self:Compiler,dst:Buffer,file:usize)->Unit = {
+ let mut link=self.modules[file].bindings
+ let mut started=false
+ while link>0 decreases link {
+  let symbol=self.symbols[link-1]
+  let d=symbol.decl.raw
+  if symbol.types && is_kind(d,KTags) && !generic(d) && !overflow_marker(d) {
+   buf_append(dst,if started then "," else ",\"unions\":[")
+   json_string(dst,spelling(d,0))
+   started=true
+  }
+  link=symbol.previous
+ }
+ if started { buf_append(dst,"]") }
+}
+
 fn proof_definition(in self:Compiler,dst:Buffer,d:usize)->Unit = {
  driver_number(dst,"{\"file\":",module_of(d))
  if private_constructor(d) { buf_append(dst,",\"private_constructor\":true") }
+ if is_kind(d,KTags) && !overflow_marker(d) { buf_append(dst,",\"union\":true") }
  let decl=template_of(d)
  if decl!=0 {
   json_detail(dst,"template",spelling(decl,0))
@@ -165,6 +184,7 @@ fn focus_proof(mut self:Compiler,subject:NodeId,revision entry:Bytes)->Unit = {
   if i!=0 { buf_append(dst,",") }
   buf_append(dst,"{\"path\":")
   json_string(dst,self.modules[i].path)
+  proof_unions(dst,i)
   let choice=lookup(i,"Option",true)
   if proof_option(choice) { json_detail(dst,"option",spelling(choice,0)) }
   buf_append(dst,",\"source\":")

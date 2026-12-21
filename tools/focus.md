@@ -211,6 +211,18 @@ The first command proves both functions. The second tries a body that always ret
 
 With `--json`, a missing value appears as `"None"` and a present zero as `{"Some":0}`. The [proof profile](../design/verification.md#optional-results) covers this concrete `u32` query.
 
+### Prove a custom variant
+
+```sh
+./slop focus alert --file examples/contracts/reading.slop --prove
+./slop focus classify --file examples/contracts/reading.slop --prove \
+  --replace 'n >= 100' 'n > 100'
+```
+
+The [classifier](../examples/contracts/reading.slop) groups `Missing` and `Offline` in one arm. It reads a signed value only in the `Sample(n)` arm. A separate function calls the classifier and raises an alert for the `High` band.
+
+The second command changes just the implementation. Focus reports `Sample(100)`. The new body returns `Normal` where the contract requires `High`. [Read the proof rules](../design/verification.md#user-defined-tagged-unions) for grouped labels and imported types.
+
 ### Prove a generic function
 
 ```sh

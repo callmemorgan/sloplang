@@ -497,6 +497,10 @@ Run `make prove-stream` to check [both versions of `sum_even`](design/verificati
 
 Use a [proof session](tools/focus.md#try-several-edits-against-one-revision) to send several proposed bodies against one revision. Each proposal starts from the original file. Focus can show a failing input for one attempt and the exact checked patch for the next.
 
+### Prove a classifier and its caller
+
+Run `./slop focus alert --file examples/contracts/reading.slop --prove`. The [two functions](examples/contracts/reading.slop) use custom variants for both the input and the result of classification. [Move the threshold](tools/focus.md#prove-a-custom-variant) to see the first misclassified reading.
+
 ### Prove both outcomes of a charge
 
 ```sh

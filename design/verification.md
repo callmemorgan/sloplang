@@ -13,12 +13,12 @@ Run `./slop focus example --file examples/contracts/payment.slop --prove`. The p
 
 | Area | Supported in this experiment |
 | --- | --- |
-| Values | `Bool`, signed and unsigned 8-, 16-, 32-, 64-bit and native word integers, plain records, the [singleton `Overflow` marker](../std/arithmetic.slop), `Result[T,E]` and [`Option[T]`](#optional-results) with supported value payloads, and `Unit` returns |
+| Values | `Bool`, signed and unsigned 8-, 16-, 32-, 64-bit and native word integers, plain records, [user-defined tagged unions](#user-defined-tagged-unions), the [singleton `Overflow` marker](../std/arithmetic.slop), `Result[T,E]` and [`Option[T]`](#optional-results) with supported value payloads, and `Unit` returns |
 | Slices | Read-only `in xs:[T]` for concrete integer elements except `u8`. The spelling `[u8]` means `Bytes`. Lengths, indexing, subranges and calls that borrow them. |
-| Code | Local bindings, assignment, blocks, conditionals, short-circuit tests, nonrecursive named calls, disjoint `mut` arguments, integer conversions, record constructors, `Ok`, `Err`, propagation with `?` and exhaustive `Result` and `Option` matches |
+| Code | Local bindings, assignment, blocks, conditionals, short-circuit tests, nonrecursive named calls, disjoint `mut` arguments, integer conversions, record constructors, `Ok`, `Err`, propagation with `?` and exhaustive matches, including grouped cases without payloads |
 | Generics | [Concrete specializations](#generic-function-proofs) of contracted functions. Each needs a call site. |
 | Arithmetic | Ordinary arithmetic must fit its inferred type. Both signed and unsigned addition, subtraction and multiplication support explicit overflow policies. Multiplication, division and remainder need a literal right operand. Machine divisors can have either sign and must be nonzero. |
-| Contracts | Mathematical integers, comparisons and chains, Boolean operators, implication, conditions, integer type limits, `trunc_div` and `trunc_rem`, `old(place)`, `out`, `match` on a `Result` or `Option` and `where` on a record with a private constructor. Only parameters are in scope at function entry. Locals never enter the contract. |
+| Contracts | Mathematical integers, comparisons and chains, Boolean operators, implication, conditions, integer type limits, `trunc_div` and `trunc_rem`, `old(place)`, `out`, `match` on a tagged union, `Result` or `Option` and `where` on a record with a private constructor. Only parameters are in scope at function entry. Locals never enter the contract. |
 | Limits | Only the `state` effect is allowed. No loops, explicit `return`, `Unit` payloads, generic types other than `Option` and `Result`, owning collections, callbacks, external code or function calls inside specifications. Unsupported constructs fail even in dead branches. |
 
 The selected function needs a postcondition. A function without one proves only safety within this profile. The verifier also checks whether arbitrary well-typed results and writes already satisfy all the postconditions under the entry conditions. If so, the report marks the function `safety_only` with a `vacuous_postcondition` warning. This check cannot tell whether a stronger specification matches what you meant.
@@ -49,13 +49,25 @@ The slice proof assumes valid input storage. It excludes `[u8]` byte strings, mu
 
 A result is either `None` or `Some(value)`. The payload matters only in the `Some` case. That rule applies to comparison, pattern matching, counterexamples and replay. A match needs exactly one arm for each case. Bind the payload in the `Some` arm only.
 
-In a contract, write `out == Some(n)` or `out == None`. Focus gets the concrete `Option` type from the typed side. Payload comparisons work on integers, Booleans and nested options of those types. Use a match to inspect a record or `Result` payload. Leave off explicit type arguments on constructors in contracts. Function calls in contracts remain unsupported.
+In a contract, write `out == Some(n)` or `out == None`. Focus gets the concrete `Option` type from the typed side. Equality compares active payloads, including supported nested records and tagged unions. Use a match to inspect a record or `Result` payload. Leave off explicit type arguments on constructors in contracts. Function calls in contracts remain unsupported.
 
 [Tests](../lab/test_option_contracts.py) compare all nine pairs of possible `Option[Bool]` values against native execution. They also exercise nested options, private invariants, a helper from another module and two different declarations with the same spelling. The [cache](../lab/proof_cache.py) includes the concrete types and which declaration each module can see.
 
 A local binding or reassignment can take its value from a match. Focus merges the result and any changes to outer variables under the selected case. [Adjust a reading](../GUIDE.md#bind-a-match-result) checks the default and both ends of the signed range. The [tests](../lab/test_option_contracts.py) exercise writes and early errors in a single arm. Explicit jumps remain outside the profile.
 
 A [match inside another expression](../GUIDE.md#use-a-match-in-an-expression) can have an arm that updates a local. Focus preserves earlier argument values and applies writes only when the corresponding operand runs. [An execution test](../lab/test_option_contracts.py) compares both fields of the resulting record for a missing byte, every present byte and both choices of a Boolean guard.
+
+## User-defined tagged unions
+
+[Classify a reading](../tools/focus.md#prove-a-custom-variant) using two finite types. A `Reading` is `Missing`, `Offline` or `Sample(i16)`. A `Band` has four cases without payloads. The caller `alert` promises to return true exactly when a sample is at least 100.
+
+The [native exporter](../compiler/host_focus_proof.slop) lists the unions visible in each module. Each declaration has its own identity, including when two modules use the same case names. Import the type to bring its constructors into scope. At a call, a contract uses the names from its defining module.
+
+The [verifier](../lab/contracts.py) gives a symbolic input one tag in the declared range and a slot for each payload. A match must cover every tag exactly once. Labels without payloads may share an arm. Focus checks that shared arm once, assuming one of those labels matched. Equality compares tags and only the active payload. A witness and its replay also use only that payload.
+
+Use comparisons such as `out == High` or `r == Sample(100)` in contracts. A constructor in a contract can take an integer, a Boolean or a supported tagged or optional value. Match a record or `Result` payload to inspect its contents. User-defined unions must be nongeneric and nonrecursive. A generic function can still accept one. The separate `Option[T]` and `Result[T,E]` rules still apply.
+
+[Tests](../lab/test_union_contracts.py) compare the classifier and alert with native execution on every signed 16-bit reading plus both empty cases. Other checks cover nested results, writes, bounds guarded by the selected case, module identity, and the difference between an allowed witness and an actual result from the callee.
 
 ## Generic function proofs
 
@@ -105,7 +117,7 @@ Try the [payment walkthrough](../tools/focus.md#reuse-proofs-after-an-edit). The
 
 - A function's key covers its resolved signature, visibility, effects, contracts, typed body and the interfaces of its direct callees. Node offsets are only used to locate diagnostics. A comment can change the edit revision without changing a proof.
 - A changed body requires a fresh proof of that function. Callers may reuse their results if the helper keeps its guarantees and the rest of their inputs match. Changing a precondition or postcondition also requires new proofs of the direct callers.
-- Changing the import graph, source roots, record layouts, constructor visibility, record invariants, `Result` payload types, marker identities, target width, compiler, verifier or solver settings invalidates the shared context. On Linux, Focus checks the Z3 version along with the identity of the loaded library. A change to the library's device, inode, size, or timestamps can trigger a fresh proof, even when its contents stay the same. If Focus cannot identify the environment or access a private cache, it runs the proofs from scratch.
+- Changing the import graph, source roots, record layouts, constructor visibility, record invariants, union case order or payloads, `Result` payload types, marker identities, target width, compiler, verifier or solver settings invalidates the shared context. On Linux, Focus checks the Z3 version along with the identity of the loaded library. A change to the library's device, inode, size, or timestamps can trigger a fresh proof, even when its contents stay the same. If Focus cannot identify the environment or access a private cache, it runs the proofs from scratch.
 
 Focus rechecks that each record invariant has a solution even on a cache hit. It writes one complete cache file only after the entire program passes and the revision still matches. The file holds fingerprints, obligation counts and warnings about vacuous promises. It contains no source or solver expressions. To replay a failed witness, Focus rebuilds any missing helper equations from the current checked bodies. The [tests](../lab/test_proof_cache.py) compare reports and diagnostics with fresh proofs.
 
