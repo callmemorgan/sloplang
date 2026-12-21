@@ -25,3 +25,4 @@ pipeline	examples/pipeline.slop		overflow\n10\n3\n4\n8\n0\n		0
 row_error	examples/row_error.slop		6\noverflow at row 3\noverflow at row 2\n		0
 adjust	examples/adjust.slop		-7\n25\noverflow\noverflow\n		0
 copy_file	examples/copy_file.slop			usage: copy_file SOURCE NEW_PATH\n	2
+inspect_file	examples/inspect_file.slop			usage: inspect_file file|link PATH\n	2

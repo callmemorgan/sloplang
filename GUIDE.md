@@ -138,6 +138,39 @@ The `?` takes the bytes out of `Ok` or returns the original `Err` from `size`. T
 
 If `missing` is absent, the program reports the error on stderr, still prints both sizes on stdout and exits with status 1.
 
+### Inspect a file or link on Linux
+
+Use [`std.inspect`](std/inspect.slop) when a path must lead to a regular file without going through a symlink. Run the [example](examples/inspect_file.slop) with `file` to print a file's bytes in chunks, or with `link` to print a symlink's stored target even when it points to a missing file.
+
+```sh
+./slop run examples/inspect_file.slop -- file examples/count.txt
+d=$(mktemp -d)
+ln -s ../missing "$d/link"
+./slop run examples/inspect_file.slop -- link "$d/link"
+```
+
+The last command prints `../missing` without adding a newline. Using `file` on that same path reports the wrong entry kind. Neither operation follows a symlink in a parent directory.
+
+For a small file, read up to a byte limit so you check and use the exact same bytes. This program prints `one two` after checking that the input fits and contains valid UTF-8.
+
+```slop
+use std.inspect.{read_regular,ReadError}
+
+fn main()->usize = match read_regular("examples/line.txt",4096) {
+  Ok(bytes) => {
+    if utf8_error(bytes)!=bytes.len { return 1 }
+    print_bytes(bytes)
+    0
+  },
+  Err(e) => match e {
+    TooLarge(path) => 2,
+    ReadFailed(reason) => 1
+  }
+}
+```
+
+The [regular file reader](bootstrap/README.md#inspect-files-and-links) requires Linux procfs. Renaming the path cannot redirect an open cursor. Another process can still change the contents of the file.
+
 ### Copy a binary file on Linux
 
 Choose a fresh destination in a trusted local directory. This example also works with binary data on stdin.

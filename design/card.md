@@ -98,6 +98,10 @@ Use `pub type Status = private {code:u32}` to keep construction in one module. C
 
 Import `FileError` with `use std.io.{FileError}`. Use `Result[usize,FileError]` with `Ok(n)` or `Err(e)`. A postfix `?` unwraps a success value or returns the same error payload. `Result[Unit,E]` accepts `Ok()` and matches `Ok` without a binding. Proof contracts remain outside the native backend.
 
+### Inspect a path on Linux
+
+Import `open_regular`, `read_link` and `InspectError` from [std.inspect](../std/inspect.slop). A file cursor and a link's raw target are separate requests. Neither follows symlinks. Use `read_regular(path,limit)` with `ReadError` to check and keep a file's bytes within a limit. Regular reads need Linux procfs. See [the guide](../GUIDE.md#inspect-a-file-or-link-on-linux) and [error cases](../bootstrap/README.md#inspect-files-and-links).
+
 ### Write a new file on Linux
 
 Import `copy_new`, `CopyError` and `CreateError` from [std.fs](../std/fs.slop). `copy_new(source,destination)` returns `Result[Unit,CopyError]` and uses `!{io,fs,alloc,state}`. Use `"-"` as the source for stdin. The destination must be a new path in a trusted local directory.

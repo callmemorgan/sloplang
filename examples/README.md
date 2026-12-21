@@ -34,6 +34,7 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 | [line_offsets](line_offsets.slop) | Read a vector in reverse, including blank lines | `ab\n\ncd\n` | `4`, `3`, `0` |
 | [deltas](deltas.slop) | Store signed differences in an owned record | `BAC` | `byte deltas`, `-1`, `2` |
 | [transpose](transpose.slop) | Store rows as nested vectors | `dog\ncat\n` | `dc`, `oa`, `gt` |
+| [inspect_file](inspect_file.slop) | [Inspect a file or link](../GUIDE.md#inspect-a-file-or-link-on-linux) on Linux | `file` or `link`, then a path | File bytes or the raw link target without an added newline |
 | [copy_file](copy_file.slop) | Copy binary data to a new path on Linux | Source path or `-`, then a new destination path | Silent on success, exit 1 on a copy error, 2 for usage |
 | [read_sizes](read_sizes.slop) | Report a file error and continue | Two file arguments as above | `8`, `2` |
 | [generics](generics.slop) | Read a setting or use a default | `port=8080\n` with arguments `port 80` | `8080` |

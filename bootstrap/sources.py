@@ -243,6 +243,8 @@ NATIVE_ONLY = {
     "crew_count": (["Bytes"], "usize"),
     "crew_tag": (["Bytes", "usize"], "u32"),
     "crew_value": (["Bytes", "usize"], "usize"),
+    "inspect_regular": (["Bytes", "Words"], "Input"),
+    "inspect_link": (["Bytes", "Words"], "Bytes"),
     "file_stage": (["Bytes"], "FileSink"),
     "file_stage_error": (["FileSink"], "usize"),
     "file_stage_write": (["FileSink", "Bytes"], "usize"),

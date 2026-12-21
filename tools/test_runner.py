@@ -39,7 +39,8 @@ class RunnerTests(unittest.TestCase):
 
     def test_default_names_and_filter(self):
         lines = subprocess.check_output([SLOP, "test", "--list"], cwd=ROOT).splitlines()
-        self.assertEqual(len(set(lines)), 26)
+        self.assertEqual(len(set(lines)), 27)
+        self.assertIn(b"inspect_file", lines)
         self.assertIn(b"copy_file", lines)
         self.assertIn(b"adjust", lines)
         self.assertIn(b"row_error", lines)

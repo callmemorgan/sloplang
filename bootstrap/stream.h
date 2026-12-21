@@ -35,7 +35,7 @@ static inline void sl_input_reopen(Input input, Bytes path) {
     }
 }
 
-static inline Input sl_open_input(Bytes path) {
+static inline Input slop_new_input(void) {
     slop_init_collections();
     Input input = slop_zero_array(1, sizeof *input);
     input->fd = -1;
@@ -43,6 +43,11 @@ static inline Input sl_open_input(Bytes path) {
         slop_current_arena->external, (uint8_t *)input, 0, slop_release_stream
     };
     slop_current_arena->external = &input->resource;
+    return input;
+}
+
+static inline Input sl_open_input(Bytes path) {
+    Input input = slop_new_input();
     sl_input_reopen(input, path);
     return input;
 }
@@ -76,5 +81,6 @@ static inline Bytes sl_input_chunk(Input input, size_t request) {
     return (Bytes){(const uint8_t *)"", 0};
 }
 
+#include "inspect.h"
 #endif
 #endif

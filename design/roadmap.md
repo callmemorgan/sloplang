@@ -64,6 +64,7 @@ flowchart LR
     O --> U
     D["M29 · Copy a file in bounded memory"] --> P3["M30 · Check publication and cleanup"]
     D --> I3["M31 · Inspect files and links"]
+    I3 --> T3["M32 · Validate UTF-8 once"]
 ```
 
 | Milestone | Status | Decision test |
@@ -86,7 +87,8 @@ flowchart LR
 | M28 · Prove custom variants | [Delivered](#m28-prove-custom-variants) | Check a contract over a user-defined tagged union. Report the failing case and payload, cover grouped labels and distinguish imported types. |
 | M29 · Copy a file in bounded memory | [Delivered](#m29-copy-a-file-in-bounded-memory) | Stream binary data to a new file. Protect existing destinations, surface write and close failures and measure memory as the input grows. |
 | M30 · Check publication and cleanup | [Delivered](#m30-check-publication-and-cleanup) | Check the conditions for publishing a staged file. Cover short writes, early exits, failure after publication and repeated calls through an alias. |
-| M31 · Inspect files and links | Next | Read a regular file in chunks without following a final symlink. Return a link target as bytes on request. Distinguish a missing file from an entry of the wrong kind. |
+| M31 · Inspect files and links | [Delivered](#m31-inspect-files-and-links) | Read a regular file in chunks without following a final symlink. Return a link target as bytes on request. Distinguish a missing file from an entry of the wrong kind. |
+| M32 · Validate UTF-8 once | Next | Distinguish arbitrary bytes from checked text. Report the first invalid sequence and reject slices that split a code point. |
 
 ## How we judge progress
 
@@ -141,6 +143,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M28 | [Prove custom variants](#m28-prove-custom-variants) |
 | M29 | [Copy a file in bounded memory](#m29-copy-a-file-in-bounded-memory) |
 | M30 | [Check publication and cleanup](#m30-check-publication-and-cleanup) |
+| M31 | [Inspect files and links](#m31-inspect-files-and-links) |
+
+### M31. Inspect files and links
+
+[Read a regular file or a link target](../GUIDE.md#inspect-a-file-or-link-on-linux) without following symlinks. The [Linux implementation](../bootstrap/README.md#inspect-files-and-links) checks the kind of the entry it opened. It can return a cursor, a complete file within a byte limit or a link's raw target.
+
+[The tests](../bootstrap/test_inspect.py) replace a file, its parent directory and a link during separate reads. Each read returns the original bytes.
 
 ### M30. Check publication and cleanup
 

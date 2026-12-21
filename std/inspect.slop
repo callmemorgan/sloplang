@@ -1,0 +1,56 @@
+use std.io.{FileError}
+
+// Both helpers take a literal path, including "-". A link may be the
+// final entry for read_link. Neither operation follows a directory link.
+pub type InspectError = MissingPath(FileError) | WrongKind(FileError) | InspectFailed(FileError)
+
+fn problem(path:Bytes,status:Words)->InspectError !{state} = {
+  let cause=FileError(path,word_get(status,1))
+  let kind=word_get(status,0)
+  if kind==1 then MissingPath(cause) else if kind==2 then WrongKind(cause) else InspectFailed(cause)
+}
+
+pub fn open_regular(path:Bytes)->Result[Input,InspectError] !{io,fs,alloc,state} = {
+  let status=words(2)
+  let input=inspect_regular(path,status)
+  if word_get(status,0)==0 then Ok(input) else Err(problem(path,status))
+}
+
+pub fn read_link(path:Bytes)->Result[Bytes,InspectError] !{io,fs,alloc,state} = {
+  let status=words(2)
+  let target=inspect_link(path,status)
+  if word_get(status,0)==0 then Ok(target) else Err(problem(path,status))
+}
+
+// Limit the retained bytes and look one byte beyond the limit to tell
+// an exact fit from a larger file. No partial data escapes on failure.
+pub type ReadError = ReadFailed(InspectError) | TooLarge(Bytes)
+
+fn gather(path:Bytes,input:Input,limit:usize)->Result[Bytes,ReadError] !{io,alloc,state} = {
+  let data=buffer()
+  let mut over=false
+  let max=if limit<usize_max()/2 then limit else usize_max()/2
+  for i in 0..max+1 {
+    scratch {
+      let left=max-buf_size(data)
+      let chunk=input_chunk(input,left+1)
+      if chunk.len==0 { break }
+      if chunk.len>left {
+        over=true
+        break
+      }
+      buf_append(data,chunk)
+    }
+  }
+  input_close(input)
+  if over { return Err(TooLarge(path)) }
+  let code=input_error(input)
+  if code!=0 { return Err(ReadFailed(InspectFailed(FileError(path,code)))) }
+  Ok(buf_take_bytes(data))
+}
+
+pub fn read_regular(path:Bytes,limit:usize)->Result[Bytes,ReadError] !{io,fs,alloc,state} =
+  match open_regular(path) {
+    Err(e)=>Err(ReadFailed(e)),
+    Ok(input)=>gather(path,input,limit)
+  }

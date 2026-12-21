@@ -149,6 +149,26 @@ The [compiler](../compiler/host_library.slop) reserves these operations for the 
 
 Use `available`, `pending` and `live` for dispatcher counts. The dispatcher may only notice an exited worker during communication. `storage_bytes` reports the requested input and bitmap storage, excluding mapping alignment and process overhead. The [benchmark](../benchmarks/workers/README.md) measures those costs separately. The [language card](../design/card.md#supervised-workers) explains the events and the [tests](test_workers.py) cover cancellation, partial launch, signals and a lost acknowledgement.
 
+### Inspect files and links
+
+[std.inspect](../std/inspect.slop) treats every argument as a literal path, including `"-"`. Its three operations use `!{io,fs,alloc,state}`. Use [the example](../examples/inspect_file.slop) to read a file or the target of a link.
+
+| Call | Result | When to use it |
+| --- | --- | --- |
+| `open_regular(path)` | `Result[Input,InspectError]` | Read a regular file in chunks. Call `input_close` and check `input_error` when you're done. |
+| `read_regular(path,limit)` | `Result[Bytes,ReadError]` | Check and keep the same bytes. Reject a larger file without returning a partial result. |
+| `read_link(path)` | `Result[Bytes,InspectError]` | Read the final link itself, including a relative, dangling or non-UTF-8 target. |
+
+`InspectError` distinguishes `MissingPath`, `WrongKind` and `InspectFailed`. Each carries a [`FileError`](../std/io.slop) with the path and system error number. A link to a missing file is still a link. For that path, `open_regular` returns `WrongKind` and `read_link` returns the target.
+
+`read_regular` wraps inspection, read and close errors in `ReadFailed`. It reads up to one byte past the requested limit, capped at `usize_max()/2` for the largest representable buffer length. On excess input it returns `TooLarge(path)`. The limit bounds the accepted byte count. Buffer capacity and temporary reads also use memory. Use a scratch scope for each attempt when processing many files.
+
+The [Linux runtime](inspect.h) opens one path component at a time with `O_PATH` and `O_NOFOLLOW`. Each parent must be a directory. It checks the final entry before trying to read data, so a FIFO won't block waiting for a writer. The regular file reader requires a trusted procfs at `/proc/self/fd`. It opens the pinned object there, checks its device and inode and never looks up the original name again. A link uses `readlinkat` on its own descriptor, including when the buffer has to grow.
+
+These operations allow absolute paths and `..`. They provide no directory confinement or guarantee against concurrent changes to file contents. Calling `input_reopen` on a returned cursor starts a new lookup with the ordinary input rules.
+
+[Tests](test_inspect.py) replace files, directory entries and links during lookup. They also check interrupted reads, cleanup failures, a missing procfs and repeated calls with a 32-descriptor limit.
+
 ### Create a file without replacing one
 
 Use [std.fs](../std/fs.slop) to write a new file in an existing, trusted local directory on Linux. The [runtime](file_sink.h) opens the parent once, creates a temporary file with mode `0600` subject to the umask and closes it before publication. The final `renameat2` uses `RENAME_NOREPLACE`. An existing file, directory or symlink at the destination blocks publication, including one created after the first check. Parent paths can follow symlinks. The API requires filesystem and kernel support for this operation.

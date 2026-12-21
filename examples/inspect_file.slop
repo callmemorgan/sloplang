@@ -1,0 +1,59 @@
+use std.inspect.{InspectError,open_regular,read_link}
+use std.io.{FileError}
+
+fn report(kind:Bytes,error:FileError)->usize = {
+  err_bytes(kind)
+  err_bytes(error.path)
+  err_bytes(": ")
+  err_line(error_text(error.code))
+  1
+}
+
+fn problem(error:InspectError)->usize = match error {
+  MissingPath(e) => report("missing ",e),
+  WrongKind(e) => report("wrong kind ",e),
+  InspectFailed(e) => report("inspect ",e)
+}
+
+fn show(path:Bytes,input:Input)->usize = {
+  let mut done=false
+  for i in 0..usize_max() {
+    scratch {
+      let chunk=input_chunk(input,65536)
+      if chunk.len==0 {
+        done=true
+        break
+      }
+      print_bytes(chunk)
+    }
+  }
+  input_close(input)
+  let code=input_error(input)
+  if code!=0 { return report("read ",FileError(path,code)) }
+  if done { return 0 }
+  err_line("too many input chunks")
+  1
+}
+
+fn main()->usize = {
+  if argc()==2 {
+    let path=arg(1)
+    if arg(0)=="file" {
+      return match open_regular(path) {
+        Ok(input) => show(path,input),
+        Err(e) => problem(e)
+      }
+    }
+    if arg(0)=="link" {
+      return match read_link(path) {
+        Ok(target) => {
+          print_bytes(target)
+          0
+        },
+        Err(e) => problem(e)
+      }
+    }
+  }
+  err_line("usage: inspect_file file|link PATH")
+  2
+}

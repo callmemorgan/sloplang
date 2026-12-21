@@ -146,6 +146,8 @@ Hylo’s `set` offers a way to fill an empty output slot without inventing a dum
 
 **M30 result.** [The publication checks](verification.md#publishing-a-new-file) cover short writes, cleanup and the difference between a definite failure and a lost rename reply. They assume a trusted local Linux directory and a successful open.
 
+**M31 result.** [File inspection](../GUIDE.md#inspect-a-file-or-link-on-linux) keeps an open file or link stable when another process replaces its name. A bounded read lets a program check and use the same bytes. Concurrent writes can still change the file during a read.
+
 ### 5. Functional pipelines
 
 Write the filter and projection once, then either collect the durations or add them. Combine [F# pipes](https://learn.microsoft.com/en-us/dotnet/fsharp/language-reference/functions/#pipelines), [Haskell constraints](https://www.haskell.org/tutorial/classes.html), [Clojure transducers](https://clojure.org/reference/transducers) and [Koka’s polymorphic effects](https://koka-lang.github.io/koka/doc/book.html#sec-polymorphic-effects). Pipes keep the steps readable, and a reusable transformation lets the caller choose where results go.
