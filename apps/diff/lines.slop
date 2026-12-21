@@ -1,0 +1,37 @@
+// Lines own their terminators. The final offset is always the byte length,
+// even for an empty file or an unterminated final line.
+pub type Lines = {data:Bytes,offsets:Words}
+
+pub fn lines(data:Bytes)->Lines = {
+  let offsets=words(0)
+  word_push(offsets,0)
+  let mut i=0
+  while i<data.len decreases data.len-i {
+    let end=find_byte(data,i,10)
+    i=if end==data.len then end else end+1
+    word_push(offsets,i)
+  }
+  Lines(data,offsets)
+}
+
+pub fn length(self:Lines)->usize = word_len(self.offsets)-1
+pub fn offset(self:Lines,i:usize)->usize = word_get(self.offsets,i)
+pub fn line(self:Lines,i:usize)->Bytes = {
+  let data=self.data
+  data[offset(i)..offset(i+1)]
+}
+
+// Half-open line ranges in the old and new file respectively.
+pub type Range = {a:usize,end_a:usize,b:usize,end_b:usize}
+
+pub fn store(table:Words,r:Range)->Unit = {
+  word_push(table,r.a)
+  word_push(table,r.end_a)
+  word_push(table,r.b)
+  word_push(table,r.end_b)
+}
+
+pub fn get(table:Words,i:usize)->Range =
+  Range(word_get(table,4*i),word_get(table,4*i+1),word_get(table,4*i+2),word_get(table,4*i+3))
+
+pub fn changes(table:Words)->usize = word_len(table)/4

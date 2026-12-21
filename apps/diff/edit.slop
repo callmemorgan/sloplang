@@ -1,0 +1,176 @@
+use apps.diff.lines.{Lines,Range,length,line,changes,get,store}
+
+// Bidirectional Myers search. A frontier stores the furthest x reached on
+// each diagonal after exactly d edits. Index m+1+(x-y) and store x+1 so
+// both the diagonal and an unreachable slot fit an unsigned word.
+type Grid = {a:Lines,b:Lines,front:Words,back:Words}
+type Point = {x:usize,y:usize}
+type Cut = Split(Point) | Apart
+
+fn smaller(x y:usize)->usize !{} = if x<y then x else y
+fn floor_sub(x y:usize)->usize !{} = if x<y then 0 else x-y
+
+fn advance(g:Grid,r:Range,d:usize,reverse:Bool)->Cut = {
+  let n=r.end_a-r.a
+  let m=r.end_b-r.b
+  let current=if reverse then g.back else g.front
+  let other=if reverse then g.front else g.back
+  let meet=if reverse then (n+m)%2==0 else d!=0 && (n+m)%2==1
+  let prior=if reverse || d==0 then d else d-1
+  let low=m+1+2*floor_sub(prior,m)-prior
+  let high=m+1+2*smaller(prior,n)-prior
+  // j deletions and d-j insertions must both fit the rectangle. Slots
+  // outside the previous sweep may still belong to an earlier subproblem.
+  for j in floor_sub(d,m)..smaller(d,n)+1 {
+    let k=m+1+j-(d-j)
+    let mut slot=if d==0 then 1 else 0
+    if j<d {
+      let above=word_get(current,k+1)
+      if above<=k { slot=above }
+    }
+    if j>0 {
+      let left=word_get(current,k-1)
+      if left>0 && left<=n && left>=slot { slot=left+1 }
+    }
+    if slot==0 {
+      word_set(current,k,0)
+      continue
+    }
+    let mut x=slot-1
+    let mut y=slot+m-k
+    while x<n && y<m decreases n-x {
+      let i=if reverse then r.end_a-x-1 else r.a+x
+      let t=if reverse then r.end_b-y-1 else r.b+y
+      if line(g.a,i)!=line(g.b,t) { break }
+      x=x+1
+      y=y+1
+    }
+    word_set(current,k,x+1)
+    let opposite=n+m+2-k
+    if meet && opposite>=low && opposite<=high &&
+       word_get(other,opposite)>n-x {
+      return Split(if reverse then Point(r.end_a-x,r.end_b-y) else Point(r.a+x,r.b+y))
+    }
+  }
+  Apart
+}
+
+// For very different inputs, look for an equal line near the middle of
+// both ranges. No shared line means the entire range is one replacement.
+// --minimal keeps searching for the shortest path when an anchor exists.
+fn anchor(g:Grid,r:Range)->Cut = {
+  let middle_a=r.a+(r.end_a-r.a)/2
+  let middle_b=r.b+(r.end_b-r.b)/2
+  let mut best=usize_max()
+  let mut a=0
+  let mut b=0
+  scratch {
+    let index=word_map()
+    for j in r.b..r.end_b {
+      let value=line(g.b,j)
+      let prior=map_get(index,value)
+      if prior==0 || j<=middle_b || (prior<=middle_b && middle_b-(prior-1)>j-middle_b) {
+        map_put(index,value,j+1)
+      }
+    }
+    for i in r.a..r.end_a {
+      let hit=map_get(index,line(g.a,i))
+      if hit==0 { continue }
+      let j=hit-1
+      let distance=(if i<middle_a then middle_a-i else i-middle_a)+
+                   (if j<middle_b then middle_b-j else j-middle_b)
+      if distance<best {
+        best=distance
+        a=i
+        b=j
+      }
+    }
+  }
+  if best==usize_max() then Apart else Split(Point(a,b))
+}
+
+fn bisect(g:Grid,r:Range,minimal:Bool)->Cut = {
+  let n=r.end_a-r.a
+  let m=r.end_b-r.b
+  if n==1 || m==1 { return anchor(g,r) }
+  for d in 0..(n+m+1)/2+1 {
+    if d==512 {
+      let pick=anchor(g,r)
+      if !minimal || pick==Apart { return pick }
+    }
+    match advance(g,r,d,false) {
+      Split(p) => { return Split(p) },
+      Apart => ()
+    }
+    match advance(g,r,d,true) {
+      Split(p) => { return Split(p) },
+      Apart => ()
+    }
+  }
+  Apart
+}
+
+fn trim(a b:Lines,r:Range)->Range = {
+  let mut x=r.a
+  let mut y=r.b
+  let mut stop=r.end_a
+  let mut end=r.end_b
+  while x<stop && y<end && line(a,x)==line(b,y) decreases stop-x {
+    x=x+1
+    y=y+1
+  }
+  while x<stop && y<end && line(a,stop-1)==line(b,end-1) decreases stop-x {
+    stop=stop-1
+    end=end-1
+  }
+  Range(x,stop,y,end)
+}
+
+fn record(edits:Words,r:Range)->Unit = {
+  let size=changes(edits)
+  if size>0 {
+    let prev=get(edits,size-1)
+    if prev.end_a==r.a && prev.end_b==r.b {
+      word_set(edits,4*size-3,r.end_a)
+      word_set(edits,4*size-1,r.end_b)
+      return ()
+    }
+  }
+  store(edits,r)
+}
+
+pub fn compare(a b:Lines,minimal:Bool)->Words = {
+  let edits=words(0)
+  let middle=trim(a,b,Range(0,length(a),0,length(b)))
+  let n=(middle.end_a-middle.a)+(middle.end_b-middle.b)
+  if n==0 { return edits }
+  if middle.a==middle.end_a || middle.b==middle.end_b {
+    store(edits,middle)
+    return edits
+  }
+  let g=Grid(a,b,words(n+3),words(n+3))
+  let todo=words(0)
+  store(todo,middle)
+  // Each split produces two nonempty children, so the binary tree has
+  // fewer than 2*n nodes. Use a worklist even for very uneven splits.
+  let mut budget=2*n+1
+  while changes(todo)>0 decreases budget {
+    budget=budget-1
+    let last=changes(todo)-1
+    let r=trim(a,b,get(todo,last))
+    word_truncate(todo,4*last)
+    if r.a==r.end_a && r.b==r.end_b { continue }
+    if r.a==r.end_a || r.b==r.end_b {
+      record(edits,r)
+      continue
+    }
+    match bisect(g,r,minimal) {
+      Apart => record(edits,r),
+      Split(p) => {
+        store(todo,Range(p.x,r.end_a,p.y,r.end_b))
+        store(todo,Range(r.a,p.x,r.b,p.y))
+      }
+    }
+  }
+  edits
+}

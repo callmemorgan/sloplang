@@ -5,7 +5,7 @@ CC ?= cc
 CFLAGS ?= -O2
 FILE ?= examples/hello.slop
 APPFLAGS ?= -O3 -march=native
-APPS := sgrep sfd sdu sjq sawk scsv
+APPS := sgrep sfd sdu sjq sawk scsv sdiff
 
 # Match bootstrap.sources.compiler_source(), including original line endings.
 FRONT := compiler/tokenizer.slop compiler/parser.slop
@@ -303,6 +303,10 @@ check-apps: apps
 	  printf 'service,status\n"front,end",503\napi,200\n"front,end",404\n' > calls.csv; \
 	  ../scsv frequency -s service calls.csv > services; \
 	  printf 'field,value,count\nservice,"front,end",2\nservice,api,1\n' | cmp - services; \
+	  printf '2 180\n' > before; \
+	  status=0; ../sdiff -u before report > changes || status=$$?; \
+	  test "$$status" = 1; \
+	  printf '%s\n' '--- before' '+++ report' '@@ -1 +1 @@' '-2 180' '+2 190' | cmp - changes; \
 	)
 	@echo 'All $(words $(APPS)) Slop tools passed. The two failed requests took 190 ms in total.'
 

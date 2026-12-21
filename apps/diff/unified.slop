@@ -1,0 +1,76 @@
+use apps.diff.lines.{Lines,Range,length,line,changes,get}
+use apps.usage.names.{quoted}
+
+fn header(prefix name:Bytes)->Unit = {
+  print_bytes(prefix)
+  let mut escape=false
+  for i in 0..name.len {
+    if name[i]<=32 || contains("\"\\",name[i]) || name[i]==127 { escape=true }
+  }
+  if escape then {
+    let b=buffer()
+    quoted(b,name)
+    buf_write(b)
+    write_byte(10)
+  } else print_line(name)
+}
+
+fn interval(start stop:usize)->Unit = {
+  let size=stop-start
+  write_num(if size==0 then start else start+1)
+  if size!=1 {
+    write_byte(44)
+    write_num(size)
+  }
+}
+
+fn emit(text:Lines,lo hi:usize,tag:u8)->Unit = {
+  for i in lo..hi {
+    let s=line(text,i)
+    write_byte(tag)
+    print_bytes(s)
+    if s[s.len-1]!=10 {
+      write_byte(10)
+      print_line("\\ No newline at end of file")
+    }
+  }
+}
+
+fn hunk(a b:Lines,edits:Words,first stop context:usize)->Unit = {
+  let start=get(edits,first)
+  let end=get(edits,stop-1)
+  let before=if context>start.a then start.a else context
+  let after=if context>length(a)-end.end_a then length(a)-end.end_a else context
+  print_bytes("@@ -")
+  interval(start.a-before,end.end_a+after)
+  print_bytes(" +")
+  interval(start.b-before,end.end_b+after)
+  print_line(" @@")
+  let mut pos=start.a-before
+  for i in first..stop {
+    let r=get(edits,i)
+    emit(a,pos,r.a,32)
+    emit(a,r.a,r.end_a,45)
+    emit(b,r.b,r.end_b,43)
+    pos=r.end_a
+  }
+  emit(a,pos,pos+after,32)
+}
+
+pub fn unified(a b:Lines,edits:Words,from_name to_name:Bytes,context:usize)->Unit = {
+  let n=changes(edits)
+  if n==0 { return () }
+  header("--- ",from_name)
+  header("+++ ",to_name)
+  let mut first=0
+  for i in 1..n {
+    let gap=get(edits,i).a-get(edits,i-1).end_a
+    // Two touching context windows form one hunk. Avoid doubling a
+    // potentially very large context argument.
+    if gap>context && gap-context>context {
+      hunk(a,b,edits,first,i,context)
+      first=i
+    }
+  }
+  hunk(a,b,edits,first,n,context)
+}

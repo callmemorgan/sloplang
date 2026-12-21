@@ -1,0 +1,92 @@
+use std.io.{FileError,read}
+use apps.diff.options.{Format,Options,parse}
+use apps.diff.lines.{lines}
+use apps.diff.edit.{compare}
+use apps.diff.unified.{unified}
+use apps.diff.json.{json_diff,total}
+use apps.usage.names.{label}
+
+fn help()->Unit = {
+  print_line("usage: sdiff [OPTIONS] OLD NEW")
+  print_line("Compare two files. Use - for one input from stdin.")
+  print_line("  -u, --unified          unified patch (default)")
+  print_line("  -U N, --unified=N      context lines per side (default 3)")
+  print_line("  -L NAME, --label NAME  label the old file, then the new file")
+  print_line("  -a, --text             show lines even if they contain NUL bytes")
+  print_line("  -d, --minimal          always find a shortest line edit script")
+  print_line("  -q, --brief            report only whether the files differ")
+  print_line("  -s, --report-identical-files   report identical inputs")
+  print_line("      --stat             count added and removed lines")
+  print_line("      --json             byte edits in the original file, in ascending order")
+  print_line("Exit statuses are 0 for equal, 1 for different and 2 for an error.")
+}
+
+fn report(o:Options,binary equal:Bool)->Unit = {
+  print_bytes(if binary then "Binary files " else "Files ")
+  print_bytes(label(o.from_name))
+  print_bytes(" and ")
+  print_bytes(label(o.to_name))
+  print_line(if equal then " are identical" else " differ")
+}
+
+fn run(o:Options)->Result[usize,FileError] = {
+  let left=read(o.left)?
+  let right=read(o.right)?
+  let equal=left==right
+  let status=if equal then 0 else 1
+  if o.mode==Brief || o.mode==Unified {
+    if equal {
+      if o.identical { report(o,false,true) }
+      return Ok(0)
+    }
+    if o.mode==Brief {
+      report(o,false,false)
+      return Ok(1)
+    }
+    if !o.text && (contains(left,0) || contains(right,0)) {
+      report(o,true,false)
+      return Ok(1)
+    }
+  }
+  let a=lines(left)
+  let b=lines(right)
+  let edits=compare(a,b,o.minimal)
+  if o.mode==JsonDiff then json_diff(a,b,edits,o.from_name,o.to_name,"")
+  else if o.mode==Summary then {
+    let counts=total(edits)
+    write_num(counts.added)
+    print_bytes(" added, ")
+    write_num(counts.removed)
+    print_line(" removed")
+  } else unified(a,b,edits,o.from_name,o.to_name,o.context)
+  Ok(status)
+}
+
+fn main()->usize = {
+  if argc()==1 && (arg(0)=="-h" || arg(0)=="--help") {
+    help()
+    return 0
+  }
+  if argc()==1 && (arg(0)=="-V" || arg(0)=="--version") {
+    print_line("sdiff (Slop)")
+    return 0
+  }
+  match parse() {
+    Err(reason) => {
+      err_bytes("sdiff: ")
+      err_line(reason)
+      err_line("usage: sdiff [OPTIONS] OLD NEW")
+      2
+    },
+    Ok(o) => match run(o) {
+      Ok(status) => status,
+      Err(error) => {
+        err_bytes("sdiff: ")
+        err_bytes(label(error.path))
+        err_bytes(": ")
+        err_line(error_text(error.code))
+        2
+      }
+    }
+  }
+}

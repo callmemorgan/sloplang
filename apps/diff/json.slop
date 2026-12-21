@@ -1,0 +1,85 @@
+use apps.diff.lines.{Lines,Range,offset,changes,get}
+use apps.usage.names.{quoted}
+use apps.json.strings.{put_num,quote}
+
+pub type Total = {removed:usize,added:usize}
+
+pub fn total(edits:Words)->Total = {
+  let mut removed=0
+  let mut added=0
+  for i in 0..changes(edits) {
+    let r=get(edits,i)
+    removed=removed+(r.end_a-r.a)
+    added=added+(r.end_b-r.b)
+  }
+  Total(removed,added)
+}
+
+fn continuation(s:Bytes,i:usize)->Bool =
+  i<s.len && s[i]>=128 && s[i]<192
+
+// A line edit can often be reduced to a few bytes. Keep the replacement
+// boundaries on full UTF-8 characters when the input is text.
+fn replacement(dst:Buffer,a b:Bytes,start:usize)->Unit = {
+  let n=if a.len<b.len then a.len else b.len
+  let mut lo=0
+  while lo<n && a[lo]==b[lo] decreases n-lo { lo=lo+1 }
+  while lo>0 && (continuation(a,lo) || continuation(b,lo)) decreases lo { lo=lo-1 }
+  let mut suffix=0
+  while suffix<n-lo && a[a.len-suffix-1]==b[b.len-suffix-1] decreases n-suffix {
+    suffix=suffix+1
+  }
+  while suffix>0 && (continuation(a,a.len-suffix) || continuation(b,b.len-suffix)) decreases suffix {
+    suffix=suffix-1
+  }
+  buf_append(dst,"{\"start\":")
+  put_num(dst,start+lo)
+  buf_append(dst,",\"end\":")
+  put_num(dst,start+(a.len-suffix))
+  let value=b[lo..b.len-suffix]
+  if utf8_error(value)==value.len then {
+    buf_append(dst,",\"text\":")
+    quote(dst,value)
+  } else {
+    let hex="0123456789abcdef"
+    buf_append(dst,",\"hex\":\"")
+    for i in 0..value.len {
+      buf_push(dst,hex[widen(value[i])/16])
+      buf_push(dst,hex[widen(value[i])%16])
+    }
+    buf_push(dst,34)
+  }
+  buf_push(dst,125)
+}
+
+pub fn json_diff(a b:Lines,edits:Words,from_name to_name:Bytes,extra:Bytes)->Unit = {
+  let dst=buffer()
+  let counts=total(edits)
+  buf_append(dst,"{\"version\":1,\"old\":")
+  quoted(dst,from_name)
+  buf_append(dst,",\"new\":")
+  quoted(dst,to_name)
+  buf_append(dst,",\"equal\":")
+  buf_append(dst,if changes(edits)==0 then "true" else "false")
+  buf_append(dst,",\"removed\":")
+  put_num(dst,counts.removed)
+  buf_append(dst,",\"added\":")
+  put_num(dst,counts.added)
+  buf_append(dst,",\"edits\":[")
+  let left=a.data
+  let right=b.data
+  for i in 0..changes(edits) {
+    if i>0 { buf_push(dst,44) }
+    let r=get(edits,i)
+    let lo=offset(a,r.a)
+    replacement(dst,left[lo..offset(a,r.end_a)],right[offset(b,r.b)..offset(b,r.end_b)],lo)
+    if buf_size(dst)>=65536 {
+      buf_write(dst)
+      buf_clear(dst)
+    }
+  }
+  buf_push(dst,93)
+  buf_append(dst,extra)
+  buf_append(dst,"}\n")
+  buf_write(dst)
+}

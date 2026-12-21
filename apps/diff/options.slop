@@ -1,0 +1,64 @@
+use apps.common.decimal.{number}
+
+pub type Format = Unified | Brief | Summary | JsonDiff
+pub type Options = {left:Bytes,right:Bytes,from_name:Bytes,to_name:Bytes,mode:Format,
+                   context:usize,identical:Bool,text:Bool,minimal:Bool}
+
+fn name(labels:Strings,i n:usize,path:Bytes)->Bytes =
+  if i<n then text_get(labels,i) else path
+
+pub fn parse()->Result[Options,Bytes] = {
+  let paths=words(0)
+  let labels=strings()
+  let mut count=0
+  let mut ctx=3
+  let mut mode=Unified
+  let mut same=false
+  let mut text=false
+  let mut minimal=false
+  let mut options=true
+  let mut i=0
+  while i<argc() decreases argc()-i {
+    let s=arg(i)
+    i=i+1
+    if options && s=="--" {
+      options=false
+      continue
+    }
+    if !options || s.len<2 || s[0]!=45 {
+      word_push(paths,i-1)
+      continue
+    }
+    if s=="-s" || s=="--report-identical-files" then { same=true }
+    else if s=="-a" || s=="--text" then { text=true }
+    else if s=="-d" || s=="--minimal" then { minimal=true }
+    else if s=="-u" || s=="--unified" then { ctx=3 }
+    else if s=="--stat" || s=="--json" || s=="-q" || s=="--brief" then {
+      if mode!=Unified { return Err("choose just one of --brief, --stat and --json") }
+      mode=if s=="--stat" then Summary else if s=="--json" then JsonDiff else Brief
+    } else {
+      let stop=if s[1]==45 then find_byte(s,2,61) else 2
+      let flag=s[0..stop]
+      let label=flag=="-L" || flag=="--label"
+      if !label && flag!="-U" && flag!="--unified" { return Err(join_bytes("unknown option ",s)) }
+      let mut value=""
+      if stop<s.len then {
+        value=s[if s[1]==45 then stop+1 else stop..s.len]
+      } else {
+        if i==argc() { return Err(join_bytes("expected a value for ",s)) }
+        value=arg(i)
+        i=i+1
+      }
+      if label then {
+        if count==2 { return Err("at most two labels are allowed") }
+        text_set(labels,count,value)
+        count=count+1
+      } else { ctx=number(value)? }
+    }
+  }
+  if word_len(paths)!=2 { return Err("expected two files") }
+  let a=arg(word_get(paths,0))
+  let b=arg(word_get(paths,1))
+  if a=="-" && b=="-" { return Err("only one input may be stdin") }
+  Ok(Options(a,b,name(labels,0,count,a),name(labels,1,count,b),mode,ctx,same,text,minimal))
+}

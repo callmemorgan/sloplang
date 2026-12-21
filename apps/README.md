@@ -54,6 +54,23 @@ The reader accepts LF, CRLF and CR, skips blank lines and removes an initial UTF
 
 The [reader](csv/records.slop) keeps an unfinished record across reads. If quotes are malformed or field counts differ, scsv prints the record number and exits with status 2. Earlier rows may already be on stdout. Memory use depends on the largest record. Frequency tables also hold distinct values, and joins keep an index of the right input.
 
+## diff
+
+[`sdiff`](sdiff.slop) compares two files and prints a unified patch. Pass `-` to read one input from stdin. It exits with 0 when the files match, 1 when they differ and 2 on error. Both comparisons below return 1.
+
+```sh
+printf 'red\nblue\n' > build/before
+printf 'red\ngreen\n' > build/after
+./slop diff -U1 build/before build/after
+./slop diff --json build/before build/after
+```
+
+Use `-U N` to set the context size and pass `-L NAME` twice to label the old and new files. Use `-q` for a brief report, `-s` to report identical files or `--stat` to count added and removed lines. In patch mode, a NUL byte triggers a binary file notice unless you pass `-a`.
+
+`--json` returns line counts and an ordered list of `edits`. Each edit replaces the original bytes from `start` up to `end`, excluding `end`. Offsets start at zero. Encode `text` as UTF-8 or decode `hex` when a replacement contains invalid UTF-8. Apply edits from last to first so the offsets stay valid. In the example, replacing bytes 4 through 7 with `green` leaves the final newline in place.
+
+The [line comparison](diff/edit.slop) holds both files and uses linear working space. For very different files it can split the search around a shared line. Pass `--minimal` to request a shortest sequence of line insertions and deletions. This can take much longer.
+
 ## grep
 
 [Search](sgrep.slop) files or standard input with case options, globs, context lines and capture replacement.
