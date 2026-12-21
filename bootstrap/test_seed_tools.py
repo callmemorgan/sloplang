@@ -53,6 +53,8 @@ class SeedToolTests(unittest.TestCase):
             with mock.patch.dict(os.environ, SLOPC="previous", PATH=""):
                 with self.assertRaises(FileNotFoundError):
                     sources.previous_source()
+            with mock.patch.dict(os.environ, SLOPC=""):
+                self.assertEqual(sources.compiler_path(), sources.HERE.parent / "build/slopc")
 
     def test_lex_build_uses_configured_compiler_and_flags(self):
         with mock.patch.dict(os.environ, CC="my-cc '--name=a b'"), mock.patch.object(subprocess, "run") as run:

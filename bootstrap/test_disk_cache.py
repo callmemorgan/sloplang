@@ -11,11 +11,11 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from bootstrap.sources import compiler_source
+from bootstrap.sources import compiler_path, compiler_source
 from bootstrap.test_compiler import ROOT
 
 SLOP = ROOT / "slop"
-SLOPC = Path(os.environ.get("SLOPC", ROOT / "build/slopc")).resolve()
+SLOPC = compiler_path()
 BASE = b"""fn bump(x:usize)->usize = x+1
 fn twice(x:usize)->usize = bump(bump(x))
 fn main()->Unit = print_num(twice(5))

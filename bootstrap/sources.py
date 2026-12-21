@@ -12,12 +12,29 @@ HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parent / "compiler" / "tokenizer.slop"
 
 
+def compiler_path(compiler=None):
+    """Resolve a command before changing cwd or clearing PATH in a child."""
+    if compiler is None:
+        compiler = os.environ.get("SLOPC") or HERE.parent / "build/slopc"
+    raw = os.fspath(compiler)
+    if not os.path.dirname(raw):
+        found = shutil.which(raw)
+        if found is None:
+            raise FileNotFoundError(f"compiler not found on PATH: {raw}")
+        raw = found
+    return Path(raw).resolve()
+
+
+def source_paths(root, pattern):
+    """Ignore editor files and hidden directories in source inventories."""
+    return sorted(path for path in root.glob(pattern)
+                  if not any(p.startswith(".") for p in path.relative_to(root).parts))
+
+
 def compiler_files():
     # Match the order and dotfile exclusion of compiler/*.slop in Make.
     first = [SOURCE, SOURCE.with_name("parser.slop")]
-    rest = sorted(path for path in SOURCE.parent.glob("*.slop")
-                  if path not in first and not path.name.startswith("."))
-    return first + rest
+    return first + [path for path in source_paths(SOURCE.parent, "*.slop") if path not in first]
 
 
 def compiler_source():
@@ -43,14 +60,7 @@ def lower_previous(source, compiler):
 def previous_source(compiler=None):
     """Match make build/previous for cross-checks with the earlier C host."""
     if compiler is None:
-        raw = os.environ.get("SLOPC", str(HERE.parent / "build/slopc"))
-        if os.path.basename(raw) == raw:
-            # The adapter runs in a temporary directory with an empty PATH.
-            found = shutil.which(raw)
-            if found is None:
-                raise FileNotFoundError(f"compiler not found on PATH: {raw}")
-            raw = found
-        compiler = [Path(raw).resolve()]
+        compiler = [compiler_path()]
     parts = [path for path in compiler_files()
              if path.name != "templates.slop" and not path.name.startswith("host_")]
     source = b"".join(path.read_bytes() for path in [*parts, HERE / "legacy/lookups.slop"])

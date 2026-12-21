@@ -22,7 +22,7 @@ import sys
 from time import monotonic, perf_counter_ns
 
 from .diagnostics import Diagnostic, locate, native
-from .focus import AmbiguousEdit, DEFAULT_COMPILER, Program, replace_once
+from .focus import AmbiguousEdit, Program, replace_once
 from .impact import control_body, index
 
 
@@ -319,7 +319,7 @@ def benchmark(program, timeout=10):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compiler", default=DEFAULT_COMPILER)
+    parser.add_argument("--compiler")
     parser.add_argument("--file", type=Path, help="ordinary Slop entry file (default: compiler sources)")
     parser.add_argument("--root", type=Path, help="module root (default: entry file's directory)")
     parser.add_argument("--std-root", type=Path, help="trusted std directory")

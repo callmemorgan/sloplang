@@ -2,17 +2,20 @@
 
 import argparse
 import json
+import os
 import subprocess
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from bootstrap.sources import compiler_path, source_paths
 from .focus import DEFAULT_COMPILER, ROOT, Program
 from .impact import control_body
 
 
 def run(compiler, flags, data, status):
     result = subprocess.run([compiler, *flags], input=data, capture_output=True,
+                            env=dict(os.environ, SLOP_FOCUS_EXE=str(compiler)),
                             timeout=30, check=False)
     if result.returncode != status or (result.stdout if status else result.stderr):
         raise ValueError(f"{flags[:3]} exited {result.returncode}, expected {status}: {result.stderr[:300]!r}")
@@ -99,15 +102,16 @@ def compare(entry, compiler=DEFAULT_COMPILER, workers=1):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compiler", type=Path, default=DEFAULT_COMPILER)
+    parser.add_argument("--compiler")
     parser.add_argument("--jobs", type=int, default=1, help="concurrent checks (default 1)")
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     count = 0
     try:
-        for entry in [None, *sorted((ROOT / "apps").glob("*.slop"))]:
-            n = compare(entry, args.compiler.resolve(), args.jobs)
+        compiler = compiler_path(args.compiler)
+        for entry in [None, *source_paths(ROOT / "apps", "*.slop")]:
+            n = compare(entry, compiler, args.jobs)
             count += n
             print(f"{entry.name if entry else 'compiler'}  {n} functions checked", flush=True)
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:

@@ -81,7 +81,11 @@ static inline size_t sl_find_bytes(Bytes s, size_t from, Bytes needle) {
         } else {
             size_t i = 1;
             while (i < n && p[i] == needle.data[i]) ++i;
+#ifdef SLOP_SEARCH_TRACE
+            SLOP_SEARCH_TRACE(i == n ? n - 1 : i);
+#endif
             if (i == n) return from;
+            if (from + 1 == limit) return s.len;
             if (i > SIZE_MAX - work) return slop_find_long(s, from + 1, needle, false);
             work += i;
             if (work > 4096 && (work - 4096) / 2 > from - start)

@@ -10,11 +10,11 @@ from statistics import median
 import subprocess
 from tempfile import TemporaryDirectory
 
-from bootstrap.sources import compiler_source
+from bootstrap.sources import compiler_path, compiler_source
 
 
 ROOT = Path(__file__).resolve().parents[1]
-COMPILER = Path(os.environ.get("SLOPC", ROOT / "build/slopc")).resolve()
+COMPILER = compiler_path()
 RUNTIME = ROOT / "bootstrap"
 
 

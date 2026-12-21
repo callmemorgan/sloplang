@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from bootstrap.sources import source_paths
 from tools.focus import (DEFAULT_COMPILER, Program, ROOT, declaration_spans, declarations,
                          replace_once, source)
 
@@ -20,6 +21,23 @@ class FocusTests(unittest.TestCase):
         self.file.write_bytes(source.encode())
         return Program.load(self.file)
 
+    def test_compiler_searches_path_but_honors_an_explicit_relative_path(self):
+        self.file.write_text("fn main()->usize = 42")
+        installed = self.file.parent / "bin"
+        installed.mkdir()
+        (installed / "local-slopc").symlink_to(DEFAULT_COMPILER)
+        local = self.file.parent / "local-slopc"
+        local.write_text("#!/bin/sh\nexit 7\n")
+        local.chmod(0o700)
+        command = [sys.executable, "-m", "tools.focus", "main", "--file", self.file]
+        env = {"PATH": str(installed), "PYTHONPATH": str(ROOT), "SLOPC": "local-slopc"}
+        for args, status in (([], 0), (["--compiler", "local-slopc"], 0),
+                             (["--compiler", "./local-slopc"], 1)):
+            result = subprocess.run([*command, *args], cwd=self.file.parent, env=env,
+                                    capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, status, result.stderr)
+            self.assertIn(b"exited 7" if status else b"main", result.stderr if status else result.stdout)
+
     def test_compact_edit_boundaries_match_all_top_level_nodes(self):
         # The grammar permits incomplete draft constructs in --tree and
         # --spans. Neither mode follows imports or performs type checking.
@@ -31,7 +49,7 @@ class FocusTests(unittest.TestCase):
                 'type R={a:usize} pub type K=A|B(T)\nfn main()->Unit=()')
         data = [source(None), unit.encode()]
         for directory in ("apps", "examples", "std"):
-            data.extend(path.read_bytes() for path in sorted((ROOT / directory).rglob("*.slop")))
+            data.extend(path.read_bytes() for path in source_paths(ROOT / directory, "**/*.slop"))
         for text in data:
             with self.subTest(prefix=text[:50]):
                 expected = [shape(node) for node in declarations(DEFAULT_COMPILER, text)]

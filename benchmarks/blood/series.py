@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 
+from bootstrap.sources import source_paths
 from . import campaign, releases, run
 
 
@@ -38,7 +39,7 @@ def sources(root):
     }
     result = {}
     for group, patterns in groups.items():
-        files = sorted(p for pattern in patterns for p in root.glob(pattern))
+        files = sorted(p for pattern in patterns for p in source_paths(root, pattern))
         if not files:
             raise ValueError(f"missing {group} sources")
         digest = sha256()

@@ -7,10 +7,11 @@ import subprocess
 import tempfile
 import unittest
 
+from bootstrap.sources import compiler_path
 from bootstrap.test_compiler import ROOT
 
 
-SLOPC = Path(os.environ.get("SLOPC", ROOT / "build/slopc")).resolve()
+SLOPC = compiler_path()
 FIELDS = """type P = {count:usize}
 fn read(x:usize)->usize = x
 fn bump(mut x:usize)->Unit = { x = x+1 }

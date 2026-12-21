@@ -7,7 +7,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .focus import DEFAULT_COMPILER, ROOT, Program, declarations, separator
+from bootstrap.sources import compiler_path, source_paths
+from .focus import ROOT, Program, declarations, separator
 from .impact import control_body, control_definition
 
 
@@ -133,14 +134,14 @@ def compare_imports(entry, compiler):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compiler", type=Path, default=DEFAULT_COMPILER)
+    parser.add_argument("--compiler")
     parser.add_argument("--jobs", type=int, default=1)
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     try:
-        compiler = args.compiler.resolve()
-        apps = sorted((ROOT / "apps").glob("*.slop"))
+        compiler = compiler_path(args.compiler)
+        apps = source_paths(ROOT / "apps", "*.slop")
         count = sum(compare(entry, compiler, args.jobs) for entry in [None, *apps])
         entries = [ROOT / "tools/outline.slop", ROOT / "tools/test.slop", *apps]
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:

@@ -1,6 +1,7 @@
 """Cross-process proof reuse must agree with a full proof, including diagnostics."""
 
 import json
+import mmap
 import os
 import shutil
 import subprocess
@@ -13,14 +14,16 @@ from unittest.mock import patch
 
 import z3
 
+from bootstrap.sources import compiler_path
 from lab import contracts, focus_proof, proof_cache
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples/contracts"
-COMPILER = Path(os.environ.get("SLOPC", ROOT / "build/slopc")).resolve()
+COMPILER = compiler_path()
 
 
-@unittest.skipUnless(sys.platform.startswith("linux"), "private proof cache requires Linux")
+@unittest.skipUnless(sys.platform.startswith("linux") and Path("/proc/self/maps").is_file(),
+                     "private proof cache requires Linux with procfs")
 class ProofCacheTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="proof cache "))).resolve()
@@ -83,6 +86,33 @@ class ProofCacheTests(unittest.TestCase):
             result = program.verify(cache)
             cache.publish(result["functions"])
             return cache.stats(result["functions"])
+
+    def test_file_mapping_identity_requires_both_device_and_inode(self):
+        # A mapping can report a different device than stat on Btrfs.
+        with open(self.entry, "rb") as stream:
+            inode = str(os.fstat(stream.fileno()).st_ino).encode()
+            with mmap.mmap(stream.fileno(), 1, access=mmap.ACCESS_READ):
+                devices = {line.split()[3] for line in Path("/proc/self/maps").read_bytes().splitlines()
+                           if line.endswith(os.fsencode(self.entry))}
+            device, = devices
+            self.assertTrue(proof_cache.mapping_matches(stream, device, inode))
+            self.assertFalse(proof_cache.mapping_matches(stream, b"00:00", inode))
+            self.assertFalse(proof_cache.mapping_matches(stream, device, b"0"))
+
+    def test_changed_or_ambiguous_solver_image_bypasses_cache(self):
+        first = self.root / "libz3.so"
+        first.write_bytes(b"example")
+        second = self.root / "libz3.so.2"
+        second.write_bytes(b"another")
+
+        def mapping(path, ino):
+            return b"1000-2000 r--p 0 00:00 %d %s\n" % (ino, os.fsencode(path))
+
+        one = mapping(first, first.stat().st_ino)
+        for maps in (b"", one, mapping(first, 0), one + mapping(second, second.stat().st_ino)):
+            with self.subTest(maps=maps), patch.object(Path, "read_bytes", return_value=maps):
+                with self.assertRaises(OSError):
+                    proof_cache.solver_build()
 
     def test_payment_proves_the_changed_body_before_reusing_both_callers(self):
         first = self.paired()

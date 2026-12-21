@@ -47,7 +47,7 @@ class TokenizerTests(unittest.TestCase):
             self.assertEqual(rebuild(tokens), self.c_source)
 
     def test_examples(self):
-        for path in sorted((ROOT / "examples").glob("*.slop")):
+        for path in sorted((ROOT / "examples").glob("[!.]*.slop")):
             with self.subTest(path=path):
                 tokens = self.tokens(path.read_bytes().decode("utf-8"))
                 self.assertFalse([t for t in tokens if t.kind in ERRORS])

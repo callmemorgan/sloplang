@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 
+from bootstrap.sources import source_paths
 from .encodings import counters, tokenizer_options
 
 
@@ -17,18 +18,18 @@ def git(*args):
 
 
 def inputs(commit=None):
-    compiler = sorted((ROOT / "compiler").glob("*.slop"))
-    apps = sorted((ROOT / "apps").rglob("*.slop"))
+    compiler = source_paths(ROOT, "compiler/*.slop")
+    apps = source_paths(ROOT, "apps/**/*.slop")
     support = ROOT / "bootstrap"
     library = ROOT / "std/core.slop"
     # All handwritten native headers plus the compiler driver. The generated
     # core header is a second copy of the standard library, outside the compiler.
-    runtime = sorted(support.glob("*.h")) + [support / "compile_driver.c"]
+    runtime = source_paths(support, "*.h") + [support / "compile_driver.c"]
     core = [library] if library.exists() else []
     if commit:
         tree = git("ls-tree", "-r", "--name-only", commit, "--", "compiler", "apps", "bootstrap",
                    "std/core.slop")
-        paths = tree.decode().splitlines()
+        paths = [p for p in tree.decode().splitlines() if not any(part.startswith(".") for part in p.split("/"))]
         compiler = [ROOT / p for p in paths if p.startswith("compiler/") and p.endswith(".slop")]
         apps = [ROOT / p for p in paths if p.startswith("apps/") and p.endswith(".slop")]
         runtime = [ROOT / p for p in paths if p == "bootstrap/compile_driver.c" or

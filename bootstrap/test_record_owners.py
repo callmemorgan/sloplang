@@ -8,11 +8,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from bootstrap.sources import compiler_path
 from bootstrap.test_compiler import ROOT
 from bootstrap.test_ownership import ALLOC, FREE
 from bootstrap.test_scratch import ENTER, LEAVE
 
-SLOPC = Path(os.environ.get("SLOPC", ROOT / "build/slopc")).resolve()
+SLOPC = compiler_path()
 MAIN = "fn main()->Unit = ()\n"
 TABLE = "type Table = {ids:Vec[usize],name:Bytes}\n"
 FACTORIES = TABLE + """

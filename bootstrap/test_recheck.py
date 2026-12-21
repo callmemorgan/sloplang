@@ -6,13 +6,12 @@ import os
 import select
 import subprocess
 import unittest
-from pathlib import Path
 
-from bootstrap.sources import compiler_source
+from bootstrap.sources import compiler_path, compiler_source
 from bootstrap.test_compiler import ROOT, SCANNER
 
 
-SLOPC = Path(os.environ.get("SLOPC", ROOT / "build/slopc")).resolve()
+SLOPC = compiler_path()
 SESSION = ("--compiler", "--session")
 TYPES = b"type Flag = On | Off\ntype Pair = {left:usize,right:usize}\n"
 CHOOSE = b"fn choose(flag:Flag,p:Pair)->usize = match flag { On => p.left, Off => p.right }\n"

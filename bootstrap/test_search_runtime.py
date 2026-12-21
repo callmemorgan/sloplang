@@ -43,6 +43,8 @@ static inline size_t counted_utf8(Bytes s) {
     validated += s.len;
     return sl_utf8_error(s);
 }
+// Count the manual long-needle loop too. Its first byte was found by memchr.
+#define SLOP_SEARCH_TRACE(n) (compared += (n))
 #define malloc counted_alloc
 #define memcmp counted_compare
 #define sl_utf8_error counted_utf8
@@ -50,6 +52,7 @@ static inline size_t counted_utf8(Bytes s) {
 #undef sl_utf8_error
 #undef memcmp
 #undef malloc
+#undef SLOP_SEARCH_TRACE
 
 static uint8_t *take(FILE *in, size_t n) {
     uint8_t *p = malloc(n ? n : 1);
@@ -355,6 +358,8 @@ class SearchRuntimeTests(unittest.TestCase):
             cases.append((needle, subject, start))
         cases.append((b"a" * 40 + b"b", b"a" * 20000 + b"b", 0))
         cases.append((b"a" * 40 + b"b", b"a" * 20000 + b"b" + b"a" * 40 + b"b", 0))
+        # The budget is exceeded at the last possible starting position.
+        cases.append((b"a" * 4095 + b"b", b"a" * 4097, 0))
         data = b"".join(record("F", *c) for c in cases)
         for flags in ((), ("-DSEARCH_GNU",)):
             exe = self.build("find" if not flags else "plain", *flags)
@@ -368,6 +373,8 @@ class SearchRuntimeTests(unittest.TestCase):
         out = subprocess.check_output([self.build("find"), "work", "find", str(size)], timeout=20)
         result, _, compared, _ = map(int, out.split())
         self.assertEqual(result, size)
+        # At least two 4095-byte mismatches before switching to two-way search.
+        self.assertGreaterEqual(compared, 2 * 4095)
         self.assertLessEqual(compared, size * 2)
 
     def test_folded_long_search_still_agrees(self):

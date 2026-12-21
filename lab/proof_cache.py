@@ -5,8 +5,10 @@ diagnostics or executable code. The checksum detects damaged data only.
 Just like the native build cache, the directory must have a trusted owner.
 """
 
+import ctypes
 import hashlib
 import json
+import mmap
 import os
 import secrets
 import shutil
@@ -38,25 +40,42 @@ def term(node):
     return [node.kind, node.ty, node.text, *map(term, node.args)]
 
 
+def mapping_matches(stream, device, inode):
+    # On Btrfs a subvolume can have a different stat device from the
+    # filesystem identifier in /proc/self/maps. Check a one-page mapping
+    # of this open file in the same namespace as the loaded image.
+    with mmap.mmap(stream.fileno(), 1, access=mmap.ACCESS_COPY) as probe:
+        address = ctypes.addressof(ctypes.c_char.from_buffer(probe))
+        for line in Path("/proc/self/maps").read_bytes().splitlines():
+            bounds, _, _, dev, ino, *_ = line.split(None, 5)
+            start, end = bounds.split(b"-")
+            if int(start, 16) <= address < int(end, 16):
+                return (dev, ino) == (device, inode)
+    return False
+
+
 def solver_build():
     # The Python bindings can load a different shared library from the one
     # in their package. Pin the actual local build without reading its many
     # megabytes on each hit. If its identity is unclear, bypass the cache.
     import z3
+    version = z3.get_full_version()
     images = set()
     for line in Path("/proc/self/maps").read_bytes().splitlines():
         fields = line.split(None, 5)
-        if len(fields) != 6 or not os.path.basename(fields[-1]).startswith(b"libz3.so"):
-            continue
-        dev, ino, path = fields[3:]
-        meta = os.stat(path)
-        if (meta.st_ino != int(ino) or
-                meta.st_dev != os.makedev(*(int(n, 16) for n in dev.split(b":")))):
-            raise OSError("Z3 image changed")
-        images.add((meta.st_dev, meta.st_ino, meta.st_ctime_ns, meta.st_mtime_ns, meta.st_size))
+        if len(fields) == 6 and os.path.basename(fields[-1]).startswith(b"libz3.so"):
+            images.add(tuple(fields[3:]))
     if len(images) != 1:
         raise OSError("cannot identify the loaded Z3 image")
-    return z3.get_full_version(), images.pop()
+    dev, ino, path = images.pop()
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        meta = os.fstat(fd)
+        device = os.makedev(*(int(n, 16) for n in dev.split(b":")))
+        if (not stat.S_ISREG(meta.st_mode) or not meta.st_size or meta.st_ino != int(ino) or
+                (meta.st_dev != device and not mapping_matches(stream, dev, ino))):
+            raise OSError("Z3 image changed")
+    return version, (meta.st_dev, meta.st_ino, meta.st_ctime_ns, meta.st_mtime_ns, meta.st_size)
 
 
 def profile(compiler, program, solver):

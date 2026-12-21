@@ -8,6 +8,7 @@ from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from bootstrap.sources import compiler_path
 from lab.contracts import Check, Program, Rejected
 from lab.focus_proof import native
 from lab.proof_cache import ProofCache
@@ -59,6 +60,7 @@ def export(compiler, src, batch):
 
 
 def compare(compiler, *, check_reuse=False):
+    compiler = compiler_path(compiler)
     totals = Counter()
     hits = 0
     pending = cases()
@@ -100,10 +102,10 @@ def compare(compiler, *, check_reuse=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compiler", type=Path, default=Path("build/slopc"))
+    parser.add_argument("--compiler")
     parser.add_argument("--check-reuse", action="store_true", help="also check every Linux proof cache lookup")
     args = parser.parse_args()
-    if args.check_reuse and not sys.platform.startswith("linux"):
+    if args.check_reuse and not (sys.platform.startswith("linux") and Path("/proc/self/maps").is_file()):
         print("Skipping the Linux proof cache check on this host.", file=sys.stderr)
         args.check_reuse = False
     print(json.dumps(compare(args.compiler, check_reuse=args.check_reuse), sort_keys=True))

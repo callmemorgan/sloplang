@@ -34,6 +34,12 @@ class RepairFixture(unittest.TestCase):
 
 
 class ReplayTests(RepairFixture):
+    def test_compiler_command_with_quoted_flags(self):
+        with (patch.dict("os.environ", CC="my-cc '--flag=a b'"),
+              patch.object(behavior, "run", return_value=CompletedProcess([], 0)) as run):
+            behavior._build(self.directory, "fixture", b"")
+        self.assertEqual(run.call_args.args[0][:3], ["my-cc", "--flag=a b", "-std=c11"])
+
     def test_native_focus_checks_the_broken_view_before_repair(self):
         name, good, bad, _ = repairs.MATCH_CASE
         original = self.program.body(name)

@@ -182,11 +182,12 @@ build/slop-test: tools/test.slop std/process.slop std/option.slop std/supervisor
 build/examples: | build
 	@mkdir -p build/examples
 
-$(EXAMPLE_BINS): build/examples/%: examples/%.slop | build/examples
-	build/slopc --root . --file $< > $@.c
+$(EXAMPLE_BINS): build/examples/%: examples/%.slop | build/examples ready
+	"$(SLOPC)" --root . --file $< > $@.c
 	$(NATIVE) $@ < $@.c
 
-check: all $(EXAMPLE_BINS)
+check: all
+	$(MAKE) --no-print-directory $(EXAMPLE_BINS) SLOPC=build/slopc
 	build/slop-test --built build/examples
 	printf 'fn add(a b:usize)->usize = a+b\n' | build/slop-outline > build/outline.out
 	printf 'add\t0\n' | cmp - build/outline.out

@@ -9,10 +9,11 @@ import subprocess
 import tempfile
 import unittest
 
-from tools.focus import DEFAULT_COMPILER, ROOT
+from bootstrap.sources import compiler_path
+from tools.focus import ROOT
 
 
-SLOPC = Path(os.environ.get("SLOPC", DEFAULT_COMPILER)).resolve()
+SLOPC = compiler_path()
 ADD = ("--add-case", "Cancelled")
 SHOW = (*ADD, "--arm", 'print_line("cancelled")', "--append-main", "show(Cancelled)")
 

@@ -1,15 +1,16 @@
 """Regressions for Focus usage, import splicing and diagnostics."""
 
 import json
-import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+from bootstrap.sources import compiler_path
+
 ROOT = Path(__file__).resolve().parents[1]
-SLOPC = Path(os.environ.get("SLOPC", ROOT / "build/slopc")).resolve()
+SLOPC = compiler_path()
 STD = ("--std-root", str(ROOT / "std"))
 
 

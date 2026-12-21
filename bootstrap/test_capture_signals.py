@@ -9,10 +9,11 @@ import tempfile
 import time
 import unittest
 
+from bootstrap.sources import compiler_path
 from bootstrap.test_file_input import ROOT, build_c
 
 
-SLOPC = Path(os.environ.get("SLOPC", ROOT / "build/slopc")).resolve()
+SLOPC = compiler_path()
 STD = Path(os.environ.get("SLOP_STD_ROOT", ROOT / "std")).resolve()
 SH = "/bin/sh"
 

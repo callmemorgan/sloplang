@@ -11,8 +11,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from bootstrap.sources import compiler_path
+
 ROOT = Path(__file__).resolve().parents[1]
-SLOPC = Path(os.environ.get("SLOPC", ROOT / "build/slopc")).resolve()
+SLOPC = compiler_path()
 ZIG = os.environ.get("ZIG", "zig")
 DOWN = b"""fn down(n:usize)->usize = if n==0 then 0 else 1+down(n-1)
 fn main()->Unit = print_num(down(parse_num(arg(0))))

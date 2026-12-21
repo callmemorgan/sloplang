@@ -8,10 +8,11 @@ import sys
 import tempfile
 import unittest
 
+from bootstrap.sources import compiler_path
 from bootstrap.test_file_input import ROOT, build_c
 
 
-SLOPC = Path(os.environ.get("SLOPC", ROOT / "build/slopc")).resolve()
+SLOPC = compiler_path()
 PROGRAM = r'''
 use std.process.{Status,Report,capture_for,capture_in,batch,enqueue,enqueue_in,run_batch}
 

@@ -8,11 +8,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from bootstrap.sources import compiler_files, compiler_source
+from bootstrap.sources import compiler_files, compiler_path, compiler_source
 from bootstrap.test_compiler import ROOT
 from bootstrap.test_recheck import BASE
 
-SLOPC = Path(os.environ.get("SLOPC", ROOT / "build/slopc")).resolve()
+SLOPC = compiler_path()
 CC = [*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Ibootstrap", "-pthread"]
 
 

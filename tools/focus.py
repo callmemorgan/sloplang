@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import sys
 
-from bootstrap.sources import BUILTINS, CORE, HOST, HOST_RECEIVERS, compiler_source
+from bootstrap.sources import BUILTINS, CORE, HOST, HOST_RECEIVERS, compiler_path, compiler_source
 from tools.diagnostics import Diagnostic, edit_error, locate, native
 
 
@@ -273,7 +273,7 @@ class Program:
 
     @classmethod
     def load(cls, file=None, compiler=DEFAULT_COMPILER, root=None, std_root=None):
-        return cls(file, Path(compiler).resolve(), root, std_root)
+        return cls(file, compiler_path(compiler), root, std_root)
 
     def __init__(self, file, compiler, root=None, std_root=None):
         if root is not None and file is None:
@@ -849,7 +849,7 @@ def main():
     parser.add_argument("--file", type=Path, help="ordinary Slop program (default: compiler sources)")
     parser.add_argument("--root", type=Path, help="module directory (default: --file's parent)")
     parser.add_argument("--std-root", type=Path, help="trusted std directory")
-    parser.add_argument("--compiler", type=Path, default=DEFAULT_COMPILER)
+    parser.add_argument("--compiler")
     parser.add_argument("--json", action="store_true", help="return structured diagnostics and revision metadata")
     parser.add_argument("--compact", action="store_true",
                         help="shorten large tagged unions and records for functions without a match. "

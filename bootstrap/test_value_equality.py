@@ -8,8 +8,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from bootstrap.sources import compiler_path
+
 ROOT = Path(__file__).resolve().parent.parent
-SLOPC = Path(os.environ.get("SLOPC", ROOT / "build/slopc")).resolve()
+SLOPC = compiler_path()
 EXPECT = """
 fn expect[T](a b:T,same:Bool,label:Bytes)->Unit !{io} = {
   let equal = a==b

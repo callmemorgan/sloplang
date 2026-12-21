@@ -5,11 +5,10 @@ import json
 import operator
 import sys
 from hashlib import sha256
-from pathlib import Path
 
 import z3
 
-from bootstrap.sources import BUILTINS, HOST, HOST_RECEIVERS, compiler_source
+from bootstrap.sources import BUILTINS, HOST, HOST_RECEIVERS, compiler_path, compiler_source
 from tools.focus import DEFAULT_COMPILER, ROOT, declarations, native
 
 WIDTHS = (32, 64)
@@ -416,7 +415,7 @@ class Proof:
 def verify(data=None, compiler=DEFAULT_COMPILER):
     check_runtime()
     data = compiler_source().encode() if data is None else data
-    compiler = Path(compiler).resolve()
+    compiler = compiler_path(compiler)
     binary = sha256(compiler.read_bytes()).hexdigest()
     body, lengths = checked_body(compiler, data)
     if sha256(compiler.read_bytes()).hexdigest() != binary:
@@ -446,7 +445,7 @@ def verify(data=None, compiler=DEFAULT_COMPILER):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compiler", type=Path, default=DEFAULT_COMPILER,
+    parser.add_argument("--compiler",
                         help="native slopc executable (default: build/slopc)")
     args = parser.parse_args()
     try:

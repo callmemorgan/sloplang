@@ -9,8 +9,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from bootstrap.sources import compiler_path
+
 ROOT = Path(__file__).resolve().parent.parent
-SLOPC = Path(os.environ.get("SLOPC", ROOT / "build/slopc")).resolve()
+SLOPC = compiler_path()
 ZIG = os.environ.get("ZIG", "zig")
 WASI = ("--target", "wasm32-wasi")
 MAIN = "fn main()->Unit = ()\n"

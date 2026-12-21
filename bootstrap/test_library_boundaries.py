@@ -2,20 +2,19 @@
 
 import io
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
 
-from bootstrap.sources import NATIVE_ONLY
+from bootstrap.sources import NATIVE_ONLY, compiler_path
 from bootstrap.test_file_input import ROOT, build_c
 from bootstrap.test_recheck import frame
 from tools.focus import Program
 from tools.recheck import Session
 
-COMPILER = Path(os.environ.get("SLOPC", ROOT / "build/slopc")).resolve()
+COMPILER = compiler_path()
 STD = ROOT / "std"
 SAVE = b'''use std.fs.{replace_durable,ReplaceError}
 fn save()->usize = match replace_durable("record","hello") {

@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import re
+import shlex
 from tempfile import TemporaryDirectory
 
 from tools.focus import ROOT, replace_once
@@ -22,7 +23,7 @@ def _success(result, step):
 
 def _build(directory, name, c):
     target = directory / name
-    command = [os.environ.get("CC", "cc"), "-std=c11", "-O0", "-I", ROOT / "bootstrap",
+    command = [*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O0", "-I", ROOT / "bootstrap",
                "-x", "c", "-", "-o", target]
     _success(run(command, cwd=directory, data=c, timeout=30), f"build {name}")
     return target

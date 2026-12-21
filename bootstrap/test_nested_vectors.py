@@ -8,9 +8,10 @@ import subprocess
 import tempfile
 import unittest
 
+from bootstrap.sources import compiler_path
 from bootstrap.test_compiler import ROOT
 
-SLOPC = Path(os.environ.get("SLOPC", ROOT / "build/slopc")).resolve()
+SLOPC = compiler_path()
 
 HELPERS = """
 type Box[T] = {value:T}

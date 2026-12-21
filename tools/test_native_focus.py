@@ -10,10 +10,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from bootstrap.sources import compiler_source
-from tools.focus import DEFAULT_COMPILER, ROOT, Program
+from bootstrap.sources import compiler_path, compiler_source
+from tools.focus import ROOT, Program
 
-SLOPC = Path(os.environ.get("SLOPC", DEFAULT_COMPILER)).resolve()
+SLOPC = compiler_path()
 LAUNCHER = ROOT / "slop"
 REPLY = ROOT / "examples/reply.slop"
 

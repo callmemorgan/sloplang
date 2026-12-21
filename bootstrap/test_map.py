@@ -11,11 +11,12 @@ import subprocess
 import tempfile
 import unittest
 
+from bootstrap.sources import compiler_path
 from bootstrap.test_ownership import ALLOC, FREE
 
 
 ROOT = Path(__file__).resolve().parents[1]
-COMPILER = Path(os.environ.get("SLOPC", ROOT / "build/slopc")).resolve()
+COMPILER = compiler_path()
 INVENTORY = ROOT / "examples/inventory.slop"
 IMPORTS = """use std.map.{Map,Order,Entry,empty,put,lookup,size,clear,entry_at,put_by,lookup_by,by_usize}
 use std.option.{Option,unwrap_or,is_none}

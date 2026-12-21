@@ -22,6 +22,8 @@ class NativeBootstrapTests(unittest.TestCase):
         for pattern in ("Makefile", "compiler/*.slop", "std/*.slop", "examples/*.slop",
                         "tools/outline.slop", "tools/test.slop", "examples/*.txt", "examples/tests.tsv", "bootstrap/*.c", "bootstrap/*.h", SNAPSHOT, MANIFEST):
             for source in ROOT.glob(pattern):
+                if source.name.startswith("."):
+                    continue
                 target = self.work / source.relative_to(ROOT)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, target)
@@ -58,6 +60,13 @@ class NativeBootstrapTests(unittest.TestCase):
         self.make("verify-seed", "SLOPC=/no-installed-compiler")
         for path, generated in ((SNAPSHOT, "verified-seed.c"), (CORE, "verified-core.h")):
             self.assertEqual((self.work / path).read_bytes(), (self.build / generated).read_bytes())
+
+    def test_single_example_bootstraps_or_uses_selected_compiler(self):
+        self.make("build/examples/hello")
+        hello = self.build / "examples/hello"
+        self.assertEqual(subprocess.check_output([hello]), b"Hello from Slop!\n")
+        # A direct request must honor SLOPC even when a live compiler exists.
+        self.make("build/examples/hello", "SLOPC=/no-such-compiler", error="no-such-compiler")
 
     def test_damaged_inputs_fail_before_compiling_or_running_the_seed(self):
         self.build.mkdir()

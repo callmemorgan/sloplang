@@ -1,17 +1,16 @@
 """Exercise Vec[T] across imports, native indexes and in-memory source edits."""
 
-import os
-from pathlib import Path
 import shutil
 import unittest
 from unittest.mock import patch
 
 from bootstrap import test_file_recheck, test_generic_modules
+from bootstrap.sources import compiler_path
 from tools import impact, recheck
-from tools.focus import DEFAULT_COMPILER, Diagnostic, Program, native
+from tools.focus import Diagnostic, Program, native
 
 
-SLOPC = Path(os.environ.get("SLOPC", DEFAULT_COMPILER)).resolve()
+SLOPC = compiler_path()
 
 
 class NativeVectorModuleTests(unittest.TestCase):

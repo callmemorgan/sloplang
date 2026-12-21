@@ -8,12 +8,13 @@ import subprocess
 import tempfile
 import unittest
 
+from bootstrap.sources import compiler_path
 from tools.diagnostics import Diagnostic
-from tools.focus import DEFAULT_COMPILER, ROOT, Program
+from tools.focus import ROOT, Program
 from tools.recheck import Session
 
 
-SLOPC = Path(os.environ.get("SLOPC", DEFAULT_COMPILER)).resolve()
+SLOPC = compiler_path()
 PAIR = """type Pair={left:Vec[usize],right:Vec[usize]}
 fn push[T](mut xs:Vec[T],x:T)->Unit = xs.push(x)
 fn fill(mut pair:Pair)->Unit = pair.left.push(9)

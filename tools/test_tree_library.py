@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 from benchmarks.test_baseline import PYTHON
+from bootstrap.sources import compiler_path
 from bootstrap.test_file_input import ROOT, build_c
 
 OPTIONS = (
@@ -201,7 +202,7 @@ fn main()->Unit = {
 
 
 class NativeTreeTests(TreeChecks, unittest.TestCase):
-    compiler = (Path(os.environ.get("SLOPC", ROOT / "build/slopc")).resolve(),)
+    compiler = (compiler_path(),)
 
 
 class PythonTreeTests(TreeChecks, unittest.TestCase):

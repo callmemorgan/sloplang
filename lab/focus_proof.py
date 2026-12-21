@@ -1,6 +1,8 @@
 """Optional solver front end for ./slop focus NAME --file FILE --prove."""
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 
@@ -51,7 +53,10 @@ def split(args):
 
 
 def native(command, *, stdin=False):
-    run = subprocess.run(command, stdin=None if stdin else subprocess.DEVNULL, capture_output=True, check=False)
+    # Native revisions use the selected executable on hosts without /proc/self/exe.
+    env = dict(os.environ, SLOP_FOCUS_EXE=shutil.which(command[0]) or os.fspath(command[0]))
+    run = subprocess.run(command, stdin=None if stdin else subprocess.DEVNULL,
+                         capture_output=True, check=False, env=env)
     if run.returncode == 1 and not run.stdout:
         info = json.loads(run.stderr)
         raise Failure(info["code"], info["message"], fields=info)

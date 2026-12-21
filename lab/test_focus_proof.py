@@ -12,11 +12,12 @@ from unittest.mock import patch
 
 import z3
 
+from bootstrap.sources import compiler_path
 from lab import contracts, focus_proof
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
-SLOPC = Path(os.environ.get("SLOPC", ROOT / "build/slopc")).resolve()
+SLOPC = compiler_path()
 LAUNCHER = ROOT / "slop"
 
 
@@ -45,6 +46,14 @@ class FocusProofTests(unittest.TestCase):
         if code:
             self.assertEqual(result["code"], code, result)
         return result
+
+    def test_direct_proof_supplies_executable_identity_without_procfs(self):
+        wrapper = self.root / "proof-compiler"
+        wrapper.write_text('#!/bin/sh\n[ "$SLOP_FOCUS_EXE" = "$0" ] || exit 2\necho \'{"ok":true}\'\n')
+        wrapper.chmod(0o700)
+        with patch.dict(os.environ, PATH=str(self.root), SLOP_FOCUS_EXE="/stale"):
+            for name in (wrapper.name, wrapper):
+                self.assertEqual(focus_proof.native([name]), {"ok": True})
 
     def test_original_examples_match_scalar_lab_obligation_counts(self):
         for name, count in (("mid", 4), ("advance", 2), ("gap", 3), ("transfer", 3)):

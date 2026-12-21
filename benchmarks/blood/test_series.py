@@ -14,6 +14,21 @@ from .releases import RELEASES
 from .test_campaign import digest, report
 
 
+class InventoryTests(unittest.TestCase):
+    def test_hidden_files_do_not_change_source_identity(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("compiler/one.slop", "apps/tool.slop", "std/core.slop", "bootstrap/host.h"):
+            path = root / name
+            path.parent.mkdir()
+            path.write_bytes(b"source")
+        original = series.sources(root)
+        (root / "compiler/._parser.slop").write_bytes(b"junk")
+        (root / "compiler/.#lock.slop").symlink_to("missing")
+        (root / "apps/.save").mkdir()
+        (root / "apps/.save/tool.slop").write_bytes(b"copy")
+        self.assertEqual(series.sources(root), original)
+
+
 class SeriesTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))

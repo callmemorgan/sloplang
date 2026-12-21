@@ -31,7 +31,7 @@ def programs():
     # Some language examples are supported by the parser only.
     parse_only = {"advance", "gap", "meter", "mid", "pipeline", "transfer"}
     for folder in ("examples", "apps", "benchmarks/workloads"):
-        for path in sorted((ROOT / folder).glob("*.slop")):
+        for path in sorted((ROOT / folder).glob("[!.]*.slop")):
             name = str(path.relative_to(ROOT))
             source = path.read_bytes()
             yield Case(name, ("--tree",), source)

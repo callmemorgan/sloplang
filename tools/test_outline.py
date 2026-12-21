@@ -60,7 +60,7 @@ class OutlineChecks:
         self.check_outline(source, expected)
 
     def test_compiler_examples_and_outline_match_parser(self):
-        for path in [*compiler_files(), *sorted((ROOT / "examples").glob("*.slop")), OUTLINE]:
+        for path in [*compiler_files(), *sorted((ROOT / "examples").glob("[!.]*.slop")), OUTLINE]:
             with self.subTest(file=path.name):
                 self.compare_parser(path.read_bytes())
         self.compare_parser(compiler_source().encode())

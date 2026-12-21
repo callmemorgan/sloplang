@@ -3,13 +3,12 @@
 import argparse
 from hashlib import sha256
 import json
-from pathlib import Path
 import re
 import sys
 
 import z3
 
-from bootstrap.sources import BUILTINS, HOST_RECEIVERS, compiler_source
+from bootstrap.sources import BUILTINS, HOST_RECEIVERS, compiler_path, compiler_source
 from lab import prove_scan as scan
 from tools.focus import DEFAULT_COMPILER, ROOT, declarations, native
 
@@ -304,7 +303,7 @@ class Progress(scan.Proof):
 def verify(data=None, compiler=DEFAULT_COMPILER):
     check_runtime()
     data = compiler_source().encode() if data is None else data
-    compiler = Path(compiler).resolve()
+    compiler = compiler_path(compiler)
     binary = sha256(compiler.read_bytes()).hexdigest()
     kinds, bodies = checked_bodies(compiler, data)
     if sha256(compiler.read_bytes()).hexdigest() != binary:
@@ -335,7 +334,7 @@ def verify(data=None, compiler=DEFAULT_COMPILER):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compiler", type=Path, default=DEFAULT_COMPILER)
+    parser.add_argument("--compiler")
     args = parser.parse_args()
     try:
         print(json.dumps(verify(compiler=args.compiler), indent=2))

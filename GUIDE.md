@@ -373,7 +373,9 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -r lab/requirements.txt
 ```
 
-The Makefile uses `.venv/bin/python` when available. Choose a check by what you changed.
+The Makefile uses `.venv/bin/python` when it is available. Set `SLOPC` to choose a compiler for checks like `make check-focus` and `make prove-scan`. A bare name like `slopc` searches `PATH`, and `./slopc` points to an executable in the current directory.
+
+Choose a check by what you changed.
 
 | Command | What it checks |
 | --- | --- |
