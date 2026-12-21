@@ -10,6 +10,10 @@ The [independent Python compiler](python/slopc.py) is frozen at `f9d9ee0` for th
 - For a historical measurement, use the revision named in that section. [Saved repair prompts](#native-focus) include exact source text, so even an unrelated change to the compiler can invalidate a replay.
 - We measure [whole files](#compilers-and-runtime), [syntax changes](#what-the-language-changes-saved) and [editing costs](#editing) separately. Prompt size tells us how much text a model sees. To check whether a fix works, use [behavioral tests](#repair-scoring-and-behavioral-checks).
 
+## Sharing batches with workers
+
+The [worker comparison](workers/README.md) runs a direct loop, a reusable vector, long-lived Slop workers and fresh commands. It checks ordered sums and reports how batch size changes throughput and queue storage.
+
 ## Keeping old versions
 
 The [history benchmark](history/README.md) compares copying, sharing pages and replaying edits on the same data. It checks every row in a separate run and reports peak memory, memory after release and timings for each step.

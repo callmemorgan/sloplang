@@ -158,6 +158,8 @@ One useful rule from [Clojure’s atoms](https://clojure.org/reference/atoms) is
 
 **Decision test.** Stop one worker after it publishes a result and before it replies. Its sibling must still finish, and the system must report the uncertain outcome without blindly replaying the write. Check cleanup on cancellation, queue memory and throughput against the sequential implementation.
 
+**M12 result.** [The dispatcher](../examples/workers.slop) keeps the sibling's answer and labels the missing acknowledgement as uncertain. A [separate list consumer](../examples/worker_filter.slop) commits only confirmed selections. The [benchmark](../benchmarks/workers/README.md) shows why the direct loop remains useful for small batches.
+
 ## What the evidence can tell us
 
 These controls come from the version with [separate library roots](../bootstrap/README.md#standard-library-root), identified by the compiler source digest below. Every figure counts text including whitespace, and leaves out model reasoning, task instructions, retries and test outcomes.
@@ -192,7 +194,7 @@ Use the [benchmark dependencies and optional tokenizers](../benchmarks/README.md
 
 Keep plain source usable without an editing service. Default to one owner and opt into shared versions only where keeping history pays off. Keep supervision in libraries so a single-threaded filter can run without a scheduler.
 
-The [next milestones](roadmap.md#milestones-after-m6) use the same report to test callback effects, module boundaries and pipelines. The [seven goals](roadmap.md#how-we-judge-progress) give us a way to assess each result.
+[M7 through M12](roadmap.md#milestones-after-m6) use the same report to test callback effects, module boundaries, pipelines, cleanup, shared history and supervision. The [seven goals](roadmap.md#how-we-judge-progress) give us a way to assess each result.
 
 Ask a model to introduce a checked helper for the new status rule, import it and update both consumers. Judge the run against three separate questions.
 

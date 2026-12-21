@@ -37,6 +37,8 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 | [generics](generics.slop) | Read a setting or use a default | `port=8080\n` with arguments `port 80` | `8080` |
 | [inventory](inventory.slop) | Combine duplicate keys in an ordered map | `washers 4\nbolts 2\nbolts 3\n` | `bolts 5`, `washers 4` |
 | [verify_pair](verify_pair.slop) | Check two workspaces in parallel and save both results | [Two copies of overlap](#check-two-workspaces) | `passed`, `passed` |
+| [workers](workers.slop) | Confirm two sums before combining them | None | `137`, `5`, `142` |
+| [worker_filter](worker_filter.slop) | Collect selected durations in input order across batches | None | `3`, `5`, `137`, `145` |
 | [history](history.slop) | Keep a baseline, a correction and a refiltered report | None | `190`, `183`, `137` |
 | [report](report.slop) | Collect matching durations and add them in one pass | None | `3`, `5`, `8` |
 | [status](status.slop) | Validate raw codes, then keep server errors | None | `500`, `599` |
@@ -44,6 +46,19 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 | [dispatch](dispatch.slop) | Pass owned buffers to a pair of child processes | None | `sender kept three`, `one`, `two`, `three` |
 
 [`./slop test`](../tools/testing.md) checks the programs listed in [tests.tsv](tests.tsv) using that file's inputs. The [nested vector tests](../bootstrap/test_nested_vectors.py) cover `transpose` and the [launcher tests](../tools/test_cli.py) cover `verify_pair`.
+
+## Run the report on supervised workers
+
+On native Linux, run both examples from the repository root.
+
+```sh
+./slop run examples/workers.slop
+./slop run examples/worker_filter.slop
+```
+
+[The sum example](workers.slop) gives each of two workers a pair of rows. It prints each confirmed sum in input order. Both workers must confirm before the dispatcher prints the total of 142. [The interrupted run](../bootstrap/test_workers.py) prints `uncertain 137`, then `5`, and exits with status 1.
+
+[The filter example](worker_filter.slop) runs three batches through two slots. It receives the matching rows in order and uses their original positions to report any overflow. The final batch has just one row. The [language card](../design/card.md#supervised-workers) explains submission, cancellation and cleanup.
 
 ## Keep old reports available
 

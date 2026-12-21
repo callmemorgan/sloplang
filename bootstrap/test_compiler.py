@@ -588,6 +588,7 @@ int main(int argc, char **argv) {
                             self.assertEqual(call == "library_service", name == "history_stamp")
                             self.assertEqual(json.loads(node.children[1].text(source)),
                                              "history" if name == "history_stamp" else
+                                             "workers" if name.startswith("crew_") else
                                              "fs" if name.startswith("file_") else "process")
                         else:
                             self.assertEqual(call != "provide", source == self.source and name in (BUILTINS | CORE))
@@ -619,7 +620,7 @@ int main(int argc, char **argv) {
         # Check exact C function types, including constness. Ordinary calls
         # could silently convert a Bool to a usize, for instance.
         assertions = []
-        c_types = TYPES | {t: "ty_" + t for t in ("SourceRead", "NodeKind", "NodeFact", "Type")}
+        c_types = TYPES | {"0Vusize": "SlopVec", "u32": "uint32_t"} | {t: "ty_" + t for t in ("SourceRead", "NodeKind", "NodeFact", "Type")}
         for name, (params, result) in (live | {"0N_" + k: v for k, v in NATIVE_ONLY.items()}).items():
             args = ", ".join(c_types[t] for t in params) or "void"
             assertions.append(f'_Static_assert(_Generic(&sl_{name}, {c_types[result]} (*)({args}): 1, '

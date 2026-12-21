@@ -1,0 +1,173 @@
+// The runner prepends the actual example selector and worker. Each mode
+// generates the same rows and emits one checked sum per batch, in order.
+fn code(i:usize)->u32 =
+  if i==0 then 200 else if i==1 then 400 else if i==2 then 499
+  else if i==3 then 500 else if i==4 then 503 else if i==5 then 599
+  else if i==6 then 600 else 700
+
+fn advance(x:usize)->usize = (x*25173+13849)%65536
+
+fn decode(x:usize)->Row = Row(code(x/8192),1+x%251)
+
+fn direct(count width:usize)->usize = {
+  for i in 0..count {
+    let mut state=(i+42)%65536
+    let mut total=0
+    for j in 0..width {
+      state=advance(state)
+      let r=decode(state)
+      if selected(r.tag) {
+        if r.value>usize_max()-total { return 1 }
+        total=total+r.value
+      }
+    }
+    print_num(total)
+  }
+  0
+}
+
+fn serial(count width:usize)->usize = {
+  let mut rows=Vec[Row]()
+  for i in 0..count {
+    let mut state=(i+42)%65536
+    rows.clear()
+    for j in 0..width {
+      state=advance(state)
+      rows.push(decode(state))
+    }
+    let mut total=0
+    for j in 0..rows.len {
+      let r=rows[j]
+      if selected(r.tag) {
+        if r.value>usize_max()-total { return 1 }
+        total=total+r.value
+      }
+    }
+    print_num(total)
+  }
+  0
+}
+
+fn produce(in team:Team,i width:usize)->Result[Bool,ReserveError] = {
+  let mut b=reserve(team)?
+  let mut state=(i+42)%65536
+  let mut accepted=false
+  for j in 0..width {
+    state=advance(state)
+    push(mut b,decode(state),mut accepted)
+    if !accepted { return Ok(false) }
+  }
+  let mut status=Empty
+  send(mut b,mut status)
+  Ok(status==Sent(i))
+}
+
+fn drain(in team:Team,i width:usize)->Bool = match wait(team) {
+  Next(r) => {
+    if r.number!=i || r.rows!=width { return false }
+    match r.outcome {
+      Confirmed(a) => match a {
+        Value(n) => { print_num(n)
+          true },
+        Failed(pos) => false
+      },
+      Uncertain(published) => false
+    }
+  },
+  Idle | Waiting | Stopped => false
+}
+
+fn stream(in team:Team,count width workers:usize)->Result[Bool,ReserveError] = {
+  let mut first=0
+  for i in 0..count {
+    if i-first==workers {
+      if !drain(team,first,width) { return Ok(false) }
+      first=first+1
+    }
+    if !produce(team,i,width)? { return Ok(false) }
+    if pending(team)>workers { return Ok(false) }
+  }
+  for i in first..count {
+    if !drain(team,i,width) { return Ok(false) }
+  }
+  Ok(pending(team)==0)
+}
+
+fn shared(count width workers:usize)->Result[Bool,usize] = {
+  let mut team=start(workers,width,sum)?
+  let bytes=storage_bytes(team)
+  let result=stream(team,count,width,workers)
+  stop(mut team)
+  print_num(bytes)
+  match result { Ok(done)=>Ok(done), Err(reason)=>Ok(false) }
+}
+
+// Process control. The tag index and duration fit in two bytes per row.
+fn pipe_child(src:Bytes)->usize = {
+  if src.len%2!=0 { return 1 }
+  let mut total=0
+  for i in 0..src.len/2 {
+    let r=Row(code(widen(src[2*i])),widen(src[2*i+1]))
+    if selected(r.tag) {
+      if r.value>usize_max()-total { return 1 }
+      total=total+r.value
+    }
+  }
+  print_num(total)
+  0
+}
+
+fn pack(i width:usize)->ByteVec = {
+  let mut state=(i+42)%65536
+  let mut message=byte_vec()
+  for j in 0..width {
+    state=advance(state)
+    vec_push(mut message,narrow(state/8192))
+    vec_push(mut message,narrow(1+state%251))
+  }
+  move(message)
+}
+
+fn window(in command:Vec[Bytes],first last width:usize)->Bool = {
+  let mut jobs=batch()
+  for i in first..last {
+    let message=pack(i,width)
+    enqueue(mut jobs,command,vec_bytes(message))
+  }
+  let reports=run_batch(jobs,30000)
+  for i in 0..reports.len {
+    if reports[i].status!=Exited(0) || reports[i].stderr.len!=0 { return false }
+    print_bytes(reports[i].stdout)
+  }
+  true
+}
+
+fn pipes(count width workers:usize)->usize = {
+  let mut command=Vec[Bytes]()
+  command.push(arg(4))
+  command.push("child")
+  for i in 0..((count+workers-1)/workers) {
+    let first=i*workers
+    let last=if first+workers<count then first+workers else count
+    let mut ok=false
+    scratch { ok=window(command,first,last,width) }
+    if !ok { return 1 }
+  }
+  0
+}
+
+fn main(in src:[u8])->usize = {
+  let mode=arg(0)
+  if mode=="child" { return pipe_child(src) }
+  let n=parse_num(arg(1))
+  let width=parse_num(arg(2))
+  let workers=parse_num(arg(3))
+  if mode=="direct" { return direct(n,width) }
+  if mode=="serial" { return serial(n,width) }
+  if mode=="pipes" { return pipes(n,width,workers) }
+  match shared(n,width,workers) {
+    Ok(pass) => if pass then 0 else 1,
+    Err(e) => { err_line(error_text(e))
+      2 }
+  }
+}

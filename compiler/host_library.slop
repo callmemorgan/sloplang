@@ -15,6 +15,7 @@ fn library_service(mut self:Compiler,owner:Bytes,mask:usize,result args name:Byt
 }
 
 fn library_services(mut self:Compiler)->Unit = {
+ let pure=0
  let io=1
  let fs=2
  let alloc=4
@@ -25,6 +26,29 @@ fn library_services(mut self:Compiler)->Unit = {
  let serial=512
  let command=process+io+alloc+serial+state
  library_service("history",serial+state,"usize","","history_stamp")
+ library_native("workers",command+parallel,"usize","usize,usize,Bool","crew_start")
+ library_native("workers",command+parallel,"0Vusize","","crew_owner")
+ library_native("workers",command+parallel,"0Vusize","usize","crew_reserve")
+ library_native("workers",serial+state,"usize","usize","crew_capacity")
+ library_native("workers",serial+state,"usize","usize","crew_available")
+ library_native("workers",serial+state,"usize","usize","crew_pending")
+ library_native("workers",serial+state,"usize","usize","crew_storage")
+ library_native("workers",serial+state,"Bool","usize,usize,u32,usize","crew_push")
+ library_native("workers",serial+state,"usize","usize,usize","crew_room")
+ library_native("workers",command+parallel,"usize","usize,usize","crew_send")
+ library_native("workers",command+parallel+clock,"usize","usize,usize","crew_wait")
+ library_native("workers",serial+state,"usize","usize","crew_field")
+ library_native("workers",command+parallel,"Bool","usize,usize","crew_cancel")
+ library_native("workers",command+parallel,"Unit","usize","crew_stop")
+ library_native("workers",command+parallel,"Bytes","","crew_receive")
+ library_native("workers",serial+state,"usize","","crew_number")
+ library_native("workers",command+parallel,"Unit","Bool,usize","crew_reply")
+ library_native("workers",serial+state,"Unit","usize,Bool","crew_mark")
+ library_native("workers",serial+state,"Bytes","usize","crew_rows")
+ library_native("workers",serial+state,"Bool","usize","crew_hit")
+ library_native("workers",pure,"usize","Bytes","crew_count")
+ library_native("workers",pure,"u32","Bytes,usize","crew_tag")
+ library_native("workers",pure,"usize","Bytes,usize","crew_value")
  library_native("fs",io+fs+alloc+serial,"usize","Bytes,Bytes","file_replace_sync")
  library_native("fs",fs+alloc+state+serial,"Bytes","Words","file_walk_status")
  library_native("process",command,"usize","Strings,usize,Bytes,Buffer,Buffer","proc_capture")

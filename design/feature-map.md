@@ -64,7 +64,7 @@ The [two-workspace example](../examples/README.md#check-two-workspaces) runs a c
 
 The [first implementation](roadmap.md#m6-send-owned-data-through-a-bounded-queue) uses a local queue and separate child processes. The dispatcher knows who owns each buffer and which jobs still need results. Each child receives an input snapshot.
 
-Could long-lived Slop workers exchange typed messages directly? A useful experiment would transfer a buffer between workers without taking a snapshot, keep the same guarantees when the receiver stops and measure how much copying that saves. Compare output order, throughput and peak memory with [the process version](roadmap.md#reproduce-the-measurement).
+[M12](roadmap.md#m12-run-the-report-on-supervised-workers) passes batches of `Row` values to long-lived Slop processes. Each worker has a bounded slot. The dispatcher writes directly into that slot and sends only a sequence number and count at handoff. The [measurements](../benchmarks/workers/README.md) cover ordering, queue storage, throughput and peak RSS. Can we generalize this to other pointer-free records without weakening isolation?
 
 A worker can fail after changing a file and before reporting success. Restarting it cannot guarantee that an operation happened exactly once.
 

@@ -1,0 +1,93 @@
+use std.http.{parse_status,is_server_error}
+use std.workers.{Team,Row,Answer,Hit,Event,Outcome,ReserveError,Submission,
+  start_filter,reserve,push,send,receive,available}
+
+type Report = {values:Vec[usize],total:usize}
+type Problem = Launch(usize) | Rejected(ReserveError) | Lost(usize) | Overflow(usize) | Unexpected
+
+fn selected(r:Row)->Bool !{} = match parse_status(r.tag) {
+  Ok(status) => is_server_error(status),
+  Err(raw) => false
+}
+
+fn submit(in team:Team,in rows:Vec[Row],first last:usize)->Result[Unit,ReserveError] = {
+  let mut b=reserve(team)?
+  let mut ok=false
+  for i in first..last {
+    push(mut b,rows[i],mut ok)
+    if !ok { return Err(Full) }
+  }
+  let mut result=Empty
+  send(mut b,mut result)
+  match result {
+    Sent(id) => Ok(),
+    Empty | Expired => Err(Closed),
+    SequenceFull => Err(Exhausted)
+  }
+}
+
+// Keep the workers busy, but commit only the next batch in input order.
+// An early return drops the prefix and the team cancels unfinished work.
+fn collect(in team:Team,in rows:Vec[Row],width:usize)->Result[Report,Problem] = {
+  let mut values=Vec[usize]()
+  let mut hits=Vec[Hit]()
+  let mut total=0
+  let mut sent=0
+  let mut first=0
+  let batches=rows.len/width+(if rows.len%width==0 then 0 else 1)
+  for i in 0..batches {
+    while sent<rows.len && available(team)>0 decreases rows.len-sent {
+      let last=if width>=rows.len-sent then rows.len else sent+width
+      match submit(team,rows,sent,last) {
+        Ok => { sent=last },
+        Err(reason) => { return Err(Rejected(reason)) }
+      }
+    }
+    hits.clear()
+    let mut event=Idle
+    receive(team,0,mut hits,mut event)
+    match event {
+      Next(receipt) => {
+        if receipt.number!=i { return Err(Unexpected) }
+        match receipt.outcome {
+          Uncertain(publication) => { return Err(Lost(i)) },
+          Confirmed(a) => {
+            if a!=Value(hits.len) { return Err(Unexpected) }
+            for j in 0..hits.len {
+              let n=hits[j].row.value
+              if n>usize_max()-total { return Err(Overflow(first+hits[j].index)) }
+              values.push(n)
+              total=total+n
+            }
+          }
+        }
+        first=first+receipt.rows
+      },
+      Stopped | Waiting | Idle => { return Err(Unexpected) }
+    }
+  }
+  Ok(Report(move(values),total))
+}
+
+fn report(in rows:Vec[Row],workers width:usize)->Result[Report,Problem] =
+  match start_filter(workers,width,selected) {
+    Ok(team) => collect(team,rows,width),
+    Err(e) => Err(Launch(e))
+  }
+
+fn main()->usize = {
+  let mut rows=Vec[Row]()
+  rows.push(Row(499,2))
+  rows.push(Row(500,3))
+  rows.push(Row(599,5))
+  rows.push(Row(600,7))
+  rows.push(Row(503,137))
+  match report(rows,2,2) {
+    Ok(r) => {
+      for i in 0..r.values.len { print_num(r.values[i]) }
+      print_num(r.total)
+      0
+    },
+    Err(problem) => 1
+  }
+}

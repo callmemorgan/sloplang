@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**Slop is pursuing [all seven goals](futures.md).** [M9](#m9-run-a-report-in-one-pass) brings callback effects and validated statuses together in a one-pass report. [M10](#m10-check-the-reports-storage-and-cleanup) checks how it borrows input and releases temporary storage. [M11](#m11-keep-old-reports-available) measures the cost of keeping old reports. Next, M12 tests supervision.
+**Slop is pursuing [all seven goals](futures.md).** [M9](#m9-run-a-report-in-one-pass) brings callback effects and validated statuses together in a one-pass report. [M10](#m10-check-the-reports-storage-and-cleanup) checks how it borrows input and releases temporary storage. [M11](#m11-keep-old-reports-available) measures the cost of keeping old reports. [M12](#m12-run-the-report-on-supervised-workers) tests what happens when a worker publishes a result and disappears before sending its acknowledgement.
 
 [Milestones](#milestones-after-m6) · [Seven goals](#how-we-judge-progress) · [Delivered work](#delivered-work) · [Language card](card.md#native-compiler)
 
@@ -28,7 +28,7 @@ We use [one shared report](futures.md#one-change-seven-designs) to test these mi
 | M9 · One-pass pipelines | [Delivered](#m9-run-a-report-in-one-pass) | Reuse one filter for collection and summation. Preserve order and the first error. Show the sum takes one pass without an intermediate list. Measure actual allocations separately from effect permissions. |
 | M10 · Ownership and cleanup proofs | [Delivered](#m10-check-the-reports-storage-and-cleanup) | Prove that the report's borrowed view stays inside its loop and each temporary buffer is released once, including on early exits. Identify the assumptions about the runtime. |
 | M11 · Shared snapshots | [Delivered](#m11-keep-old-reports-available) | Compare opt-in snapshots, copying and replay for a single correction and a full refilter. Measure retained memory before and after releasing old versions. |
-| M12 · Supervised workers | Next experiment | Transfer owned batches to long-lived workers. Interrupt a worker after publication and before its reply. Keep the sibling's result, flag the uncertain outcome and prevent double counting. |
+| M12 · Supervised workers | [Delivered](#m12-run-the-report-on-supervised-workers) | Transfer owned batches to long-lived workers. Interrupt a worker after publication and before its reply. Keep the sibling's result, flag the uncertain outcome and prevent double counting. |
 
 The [verifier plan](lab.md#build-order) tracks a separate question. Which parts of a running program can we prove? A feature may work in the native compiler while its proof remains open.
 
@@ -66,6 +66,15 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M9 | [Run a report in one pass](#m9-run-a-report-in-one-pass) |
 | M10 | [Check the report's storage and cleanup](#m10-check-the-reports-storage-and-cleanup) |
 | M11 | [Keep old reports available](#m11-keep-old-reports-available) |
+| M12 | [Run the report on supervised workers](#m12-run-the-report-on-supervised-workers) |
+
+### M12. Run the report on supervised workers
+
+Each of [the two examples](../examples/README.md#run-the-report-on-supervised-workers) gives every worker one bounded input slot. One returns partial sums. The other keeps selected durations in order and can name the original row if the total overflows.
+
+The [tests](../bootstrap/test_workers.py) kill a worker after it publishes 137 and before it acknowledges the job. The dispatcher reports the uncertainty, accepts the sibling's 5 and withholds the combined total. A test journal records just one write. The [protocol model](verification.md#ordered-worker-receipts) checks when a result can reach the caller.
+
+**Keep supervision optional.** In the [local comparison](../benchmarks/workers/README.md), four workers finished ahead of a direct loop for batches of 4,096 rows and up. At 256 rows per batch the direct loop finished first. The implementation supports short records on native Linux. Arbitrary typed messages, automatic recovery and durable delivery remain open.
 
 ### M11. Keep old reports available
 
@@ -109,7 +118,7 @@ Run `./slop run examples/dispatch.slop` to watch [three buffers pass through two
 
 The [queue tests](../bootstrap/test_queue.py) stop the receiver with both internal vectors holding messages. They check that allocations and frees balance and that each sender can recover its unsent buffer. The [process tests](../bootstrap/test_process_pool.py) cancel a job after it writes a file. Its sibling finishes and the file records just one attempt.
 
-The queue lives in one dispatcher. Moving a buffer through it transfers ownership without copying the contents. In `--pipe` mode the dispatcher copies each group into an owned buffer, takes a snapshot and writes the bytes to the child's private input. [Long-lived workers exchanging messages directly](feature-map.md#exchange-owned-data-between-workers) remain an open question.
+The queue lives in one dispatcher. Moving a buffer through it transfers ownership without copying the contents. In `--pipe` mode the dispatcher copies each group into an owned buffer, takes a snapshot and writes the bytes to the child's private input. [M12](#m12-run-the-report-on-supervised-workers) tests direct handoff of typed rows to long-lived workers.
 
 ### Reproduce the measurement
 

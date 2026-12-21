@@ -139,6 +139,16 @@ The [dispatch example](../examples/dispatch.slop) uses [`std.process`](../std/pr
 
 Keep calling the event functions to drain pipes and check deadlines. Each reply includes the child's output, with each stream capped at 1 MiB. A timeout or interruption can happen after a command changes a file. The pool never retries a job. See the [process pool tests](test_process_pool.py) for examples of cancellation and cleanup.
 
+### Supervised Slop workers
+
+On Linux, [`std.workers`](../std/workers.slop) runs a pure Slop callback in each long-lived child process. The dispatcher calls `fork` at startup. This is process isolation for trusted code. Children inherit a copy of the parent's address space and can inherit file descriptors. The API provides no sandbox. One program can have one active team. Close it before using `std.process`, which needs the same signal handlers.
+
+The [native support](workers.h) maps a bounded array of rows for each slot. The dispatcher fills the array directly. The child mapping is read-only. The filter mode adds a separate bitmap the child can write and the dispatcher can only read. A child receives a sequence number and count over a dedicated socket. It publishes a scalar answer in one packet and acknowledges it in another. No snapshot of the array travels through the socket.
+
+The [compiler](../compiler/host_library.slop) reserves these operations for the selected standard library and keeps process management out of parallel file visitors. The opaque team and batch each own a two-word vector with a cleanup function. A unique ticket protects each slot. Sending a batch invalidates that ticket. Counters stop issuing new IDs before they would wrap. Normal scope exit drops an unsent reservation or closes the whole team. Shutdown kills and reaps remaining children and releases the mappings. A cancelled worker stays retired. The team never starts a replacement or retries a pending job.
+
+Use `available`, `pending` and `live` for dispatcher counts. The dispatcher may only notice an exited worker during communication. `storage_bytes` reports the requested input and bitmap storage, excluding mapping alignment and process overhead. The [benchmark](../benchmarks/workers/README.md) measures those costs separately. The [language card](../design/card.md#supervised-workers) explains the events and the [tests](test_workers.py) cover cancellation, partial launch, signals and a lost acknowledgement.
+
 ### Durable file replacement
 
 To save a small local record on Linux, add `use std.fs.{replace_durable,ReplaceError}` before the first declaration. [`replace_durable(path,data)`](../std/fs.slop) returns `Result[Unit,ReplaceError]` and requires `io`, `fs` and `alloc`.

@@ -86,6 +86,16 @@ The 19 checks at each of 32 and 64 bits distinguish a page's inclusive highest k
 
 The model assumes sorted nonempty pages, correct directory boundaries, one link per page per directory, one release per link, serialized publication and valid vector operations. It trusts the hand translation and Z3. The [execution tests](../bootstrap/test_history.py) check how the code builds and retires pages. Directory construction, allocation, destructors and general memory safety remain open proof obligations. The separate `focus --prove` profile rejects opaque records.
 
+## Ordered worker receipts
+
+`make prove-workers` checks the [worker protocol model](../lab/prove_workers.py) on 32-bit and 64-bit targets. It reads selected ticket, sequence, publication and overflow checks from [the C runtime](../bootstrap/workers.h) and [the list consumer](../examples/worker_filter.slop). It checks the rest of those sources and [the Slop library](../std/workers.slop) against a reviewed digest.
+
+At each width, 19 checks cover queue capacity, ticket freshness, retirement in order, publication, acknowledgement, selection bounds and the arithmetic of a checked sum. A batch that loses its reply consumes one sequence number. Its result cannot appear as a confirmed selection. [Mutation tests](../lab/test_prove_workers.py) challenge those guards and require a counterexample or a fresh review.
+
+The model assumes one serial dispatcher, exclusive ownership of each active ticket, valid mappings, ordered packets per socket, one publication at most per job and a worker that waits for a new job after replying. It trusts the hand translation, slot transitions, vector cleanup and Z3. It leaves scheduling, eventual delivery, process termination, external writes and crash recovery open.
+
+[The execution tests](../bootstrap/test_workers.py) interrupt real processes before and after publication. A test hook appends and syncs a journal entry after sending a publication, then kills the child before acknowledgement. The dispatcher returns an uncertain receipt. The journal shows one write. This test leaves durable delivery across dispatcher crashes as a separate problem.
+
 ## What a contract means
 
 The scalar lab can prove the body of [`transfer.slop`](../examples/transfer.slop). Focus also checks the [version with callers](../examples/contracts/payment.slop). The rest of this section describes the broader design, including features outside today's proof profile.

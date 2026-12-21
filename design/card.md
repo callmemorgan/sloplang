@@ -161,6 +161,18 @@ fn main()->Unit = {
 
 The queue uses two vectors. Each item moves between the vectors at most once, and moving a `ByteVec` leaves its bytes in place. Use the helpers to preserve the queue's capacity and order. Only the dispatcher touches the queue. [Child processes](../bootstrap/README.md#refill-a-process-pool) get their own input snapshots.
 
+### Supervised workers
+
+Use [`std.workers`](../std/workers.slop) on native Linux. A `Row` carries a `u32` tag and a `usize` value. In [the report](../examples/workers.slop) they stand for status and duration. Each child can have one batch in flight. One dispatcher handles submissions and replies.
+
+- `start(workers,rows,handler)` returns `Result[Team,usize]`. Choose 1 through 32 processes and a positive row limit per slot. A pure `fn(Job)->Answer !{}` receives `number(job)` and can read `item(job,i)` for `i<size(job)`. Return `Value(n)` or `Failed(n)`. A handler error is still an answer.
+- `reserve(team)` returns an owned `Batch` or a reason such as `Full`. Each reservation takes one slot. Use `room(b)` and `push(mut b,Row(503,137),mut ok)`. If the row does not fit, `ok` is false. Dropping an unsent batch returns its slot.
+- `send(mut b,mut status)` sets `Sent(id)` and seals the batch on admission. IDs start at zero. `Empty` leaves the ticket available for filling. `Expired` means the ticket is no longer usable. `SequenceFull` means the team ran out of IDs.
+- `wait(team)` returns the oldest pending receipt as `Next(r)`, or `Idle` when nothing is pending. `wait_for(team,ms)` can also return `Waiting`. Passing `0` for `ms` waits without a deadline. A timeout leaves the job pending.
+- `Confirmed(answer)` means the worker published and acknowledged its answer. `Uncertain(Some(answer))` preserves a publication with a missing acknowledgement. `Uncertain(None)` means no publication reached the dispatcher. The library never resubmits a job.
+- For [ordered selection](../examples/worker_filter.slop), call `start_filter(workers,rows,keep)` with a pure `fn(Row)->Bool !{}`. Use `receive(team,ms,mut hits,mut event)` to append confirmed matches to a `Vec[Hit]`. Each hit contains the batch-local `index` and `row`. A confirmed `Value(n)` gives the number of matches. Sum-only handlers need no selection bitmap.
+- `cancel(team,id)` stops that worker. Drain its receipt because it might already have replied. Surviving workers can take new work. `stop(mut team)` or dropping the owner reaps all children and discards pending replies. Stopped teams return `Stopped` from waits. See [runtime limits](../bootstrap/README.md#supervised-slop-workers).
+
 ### Ordered maps
 
 [`std.map`](../std/map.slop) implements `Map[K,V]` in Slop using two owned vectors. Use copyable keys and values. Start with [the short example](../GUIDE.md#count-items-by-name) or [count inventory from stdin](../examples/README.md#count-inventory).

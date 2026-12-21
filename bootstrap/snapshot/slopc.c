@@ -15640,33 +15640,56 @@ SL_STATE_SLOT(ty_Signature, v_self->f_signatures, pos).f_owner = value;
 }
 static void sl_library_services(Compiler * v_self) {
 (void)v_self;
-size_t t_49;
-size_t t_46;
-size_t t_43;
-size_t t_61;
-size_t t_82;
-size_t t_79;
-size_t t_76;
-size_t t_103;
-size_t t_100;
-size_t t_97;
-size_t t_130;
-size_t t_145;
-size_t t_163;
-size_t t_160;
-size_t t_181;
-size_t t_178;
-size_t t_199;
-size_t t_196;
-size_t t_217;
-size_t t_214;
-size_t t_235;
-size_t t_232;
-size_t t_253;
-size_t t_250;
-size_t t_271;
-size_t t_268;
+size_t t_53;
+size_t t_50;
+size_t t_47;
+size_t t_65;
+size_t t_80;
+size_t t_95;
+size_t t_110;
+size_t t_125;
+size_t t_140;
+size_t t_155;
+size_t t_170;
+size_t t_185;
+size_t t_200;
+size_t t_215;
+size_t t_233;
+size_t t_230;
+size_t t_248;
+size_t t_263;
+size_t t_278;
+size_t t_293;
+size_t t_308;
+size_t t_323;
+size_t t_338;
+size_t t_353;
+size_t t_368;
+size_t t_425;
+size_t t_422;
+size_t t_419;
+size_t t_446;
+size_t t_443;
+size_t t_440;
+size_t t_473;
+size_t t_488;
+size_t t_506;
+size_t t_503;
+size_t t_524;
+size_t t_521;
+size_t t_542;
+size_t t_539;
+size_t t_560;
+size_t t_557;
+size_t t_578;
+size_t t_575;
+size_t t_596;
+size_t t_593;
+size_t t_614;
+size_t t_611;
 {
+size_t v_pure = ((size_t)0);
+(void)v_pure;
 size_t v_io = ((size_t)1);
 (void)v_io;
 size_t v_fs = ((size_t)2);
@@ -15683,21 +15706,44 @@ size_t v_process = ((size_t)256);
 (void)v_process;
 size_t v_serial = ((size_t)512);
 (void)v_serial;
-size_t v_command = (t_49 = (t_46 = (t_43 = add(v_process, v_io), add(t_43, v_alloc)), add(t_46, v_serial)), add(t_49, v_state));
+size_t v_command = (t_53 = (t_50 = (t_47 = add(v_process, v_io), add(t_47, v_alloc)), add(t_50, v_serial)), add(t_53, v_state));
 (void)v_command;
-(t_61 = add(v_serial, v_state), sl_library_service(v_self, SL_BYTES("history"), t_61, SL_BYTES("usize"), SL_BYTES(""), SL_BYTES("history_stamp")));
-(t_82 = (t_79 = (t_76 = add(v_io, v_fs), add(t_76, v_alloc)), add(t_79, v_serial)), sl_library_native(v_self, SL_BYTES("fs"), t_82, SL_BYTES("usize"), SL_BYTES("Bytes,Bytes"), SL_BYTES("file_replace_sync")));
-(t_103 = (t_100 = (t_97 = add(v_fs, v_alloc), add(t_97, v_state)), add(t_100, v_serial)), sl_library_native(v_self, SL_BYTES("fs"), t_103, SL_BYTES("Bytes"), SL_BYTES("Words"), SL_BYTES("file_walk_status")));
+(t_65 = add(v_serial, v_state), sl_library_service(v_self, SL_BYTES("history"), t_65, SL_BYTES("usize"), SL_BYTES(""), SL_BYTES("history_stamp")));
+(t_80 = add(v_command, v_parallel), sl_library_native(v_self, SL_BYTES("workers"), t_80, SL_BYTES("usize"), SL_BYTES("usize,usize,Bool"), SL_BYTES("crew_start")));
+(t_95 = add(v_command, v_parallel), sl_library_native(v_self, SL_BYTES("workers"), t_95, SL_BYTES("0Vusize"), SL_BYTES(""), SL_BYTES("crew_owner")));
+(t_110 = add(v_command, v_parallel), sl_library_native(v_self, SL_BYTES("workers"), t_110, SL_BYTES("0Vusize"), SL_BYTES("usize"), SL_BYTES("crew_reserve")));
+(t_125 = add(v_serial, v_state), sl_library_native(v_self, SL_BYTES("workers"), t_125, SL_BYTES("usize"), SL_BYTES("usize"), SL_BYTES("crew_capacity")));
+(t_140 = add(v_serial, v_state), sl_library_native(v_self, SL_BYTES("workers"), t_140, SL_BYTES("usize"), SL_BYTES("usize"), SL_BYTES("crew_available")));
+(t_155 = add(v_serial, v_state), sl_library_native(v_self, SL_BYTES("workers"), t_155, SL_BYTES("usize"), SL_BYTES("usize"), SL_BYTES("crew_pending")));
+(t_170 = add(v_serial, v_state), sl_library_native(v_self, SL_BYTES("workers"), t_170, SL_BYTES("usize"), SL_BYTES("usize"), SL_BYTES("crew_storage")));
+(t_185 = add(v_serial, v_state), sl_library_native(v_self, SL_BYTES("workers"), t_185, SL_BYTES("Bool"), SL_BYTES("usize,usize,u32,usize"), SL_BYTES("crew_push")));
+(t_200 = add(v_serial, v_state), sl_library_native(v_self, SL_BYTES("workers"), t_200, SL_BYTES("usize"), SL_BYTES("usize,usize"), SL_BYTES("crew_room")));
+(t_215 = add(v_command, v_parallel), sl_library_native(v_self, SL_BYTES("workers"), t_215, SL_BYTES("usize"), SL_BYTES("usize,usize"), SL_BYTES("crew_send")));
+(t_233 = (t_230 = add(v_command, v_parallel), add(t_230, v_clock)), sl_library_native(v_self, SL_BYTES("workers"), t_233, SL_BYTES("usize"), SL_BYTES("usize,usize"), SL_BYTES("crew_wait")));
+(t_248 = add(v_serial, v_state), sl_library_native(v_self, SL_BYTES("workers"), t_248, SL_BYTES("usize"), SL_BYTES("usize"), SL_BYTES("crew_field")));
+(t_263 = add(v_command, v_parallel), sl_library_native(v_self, SL_BYTES("workers"), t_263, SL_BYTES("Bool"), SL_BYTES("usize,usize"), SL_BYTES("crew_cancel")));
+(t_278 = add(v_command, v_parallel), sl_library_native(v_self, SL_BYTES("workers"), t_278, SL_BYTES("Unit"), SL_BYTES("usize"), SL_BYTES("crew_stop")));
+(t_293 = add(v_command, v_parallel), sl_library_native(v_self, SL_BYTES("workers"), t_293, SL_BYTES("Bytes"), SL_BYTES(""), SL_BYTES("crew_receive")));
+(t_308 = add(v_serial, v_state), sl_library_native(v_self, SL_BYTES("workers"), t_308, SL_BYTES("usize"), SL_BYTES(""), SL_BYTES("crew_number")));
+(t_323 = add(v_command, v_parallel), sl_library_native(v_self, SL_BYTES("workers"), t_323, SL_BYTES("Unit"), SL_BYTES("Bool,usize"), SL_BYTES("crew_reply")));
+(t_338 = add(v_serial, v_state), sl_library_native(v_self, SL_BYTES("workers"), t_338, SL_BYTES("Unit"), SL_BYTES("usize,Bool"), SL_BYTES("crew_mark")));
+(t_353 = add(v_serial, v_state), sl_library_native(v_self, SL_BYTES("workers"), t_353, SL_BYTES("Bytes"), SL_BYTES("usize"), SL_BYTES("crew_rows")));
+(t_368 = add(v_serial, v_state), sl_library_native(v_self, SL_BYTES("workers"), t_368, SL_BYTES("Bool"), SL_BYTES("usize"), SL_BYTES("crew_hit")));
+sl_library_native(v_self, SL_BYTES("workers"), v_pure, SL_BYTES("usize"), SL_BYTES("Bytes"), SL_BYTES("crew_count"));
+sl_library_native(v_self, SL_BYTES("workers"), v_pure, SL_BYTES("u32"), SL_BYTES("Bytes,usize"), SL_BYTES("crew_tag"));
+sl_library_native(v_self, SL_BYTES("workers"), v_pure, SL_BYTES("usize"), SL_BYTES("Bytes,usize"), SL_BYTES("crew_value"));
+(t_425 = (t_422 = (t_419 = add(v_io, v_fs), add(t_419, v_alloc)), add(t_422, v_serial)), sl_library_native(v_self, SL_BYTES("fs"), t_425, SL_BYTES("usize"), SL_BYTES("Bytes,Bytes"), SL_BYTES("file_replace_sync")));
+(t_446 = (t_443 = (t_440 = add(v_fs, v_alloc), add(t_440, v_state)), add(t_443, v_serial)), sl_library_native(v_self, SL_BYTES("fs"), t_446, SL_BYTES("Bytes"), SL_BYTES("Words"), SL_BYTES("file_walk_status")));
 sl_library_native(v_self, SL_BYTES("process"), v_command, SL_BYTES("usize"), SL_BYTES("Strings,usize,Bytes,Buffer,Buffer"), SL_BYTES("proc_capture"));
-(t_130 = add(v_command, v_clock), sl_library_native(v_self, SL_BYTES("process"), t_130, SL_BYTES("usize"), SL_BYTES("Strings,usize,Bytes,Buffer,Buffer,usize"), SL_BYTES("proc_capture_for")));
-(t_145 = add(v_command, v_clock), sl_library_native(v_self, SL_BYTES("process"), t_145, SL_BYTES("usize"), SL_BYTES("Bytes,Strings,usize,Bytes,Buffer,Buffer,usize"), SL_BYTES("proc_capture_in")));
-(t_163 = (t_160 = add(v_command, v_clock), add(t_160, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_163, SL_BYTES("usize"), SL_BYTES("Strings,Words,Strings,usize,Words,Strings,Strings"), SL_BYTES("proc_batch")));
-(t_181 = (t_178 = add(v_command, v_clock), add(t_178, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_181, SL_BYTES("usize"), SL_BYTES("Strings,Words,Strings,Words,Strings,usize,Words,Strings,Strings"), SL_BYTES("proc_batch_in")));
-(t_199 = (t_196 = add(v_command, v_clock), add(t_196, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_199, SL_BYTES("usize"), SL_BYTES("Words,usize"), SL_BYTES("proc_pool_open")));
-(t_217 = (t_214 = add(v_command, v_clock), add(t_214, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_217, SL_BYTES("usize"), SL_BYTES("Words,usize,Strings,usize,Bytes,usize"), SL_BYTES("proc_pool_submit")));
-(t_235 = (t_232 = add(v_command, v_clock), add(t_232, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_235, SL_BYTES("usize"), SL_BYTES("Words,usize,Bool,Words,Buffer,Buffer"), SL_BYTES("proc_pool_wait")));
-(t_253 = (t_250 = add(v_command, v_clock), add(t_250, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_253, SL_BYTES("usize"), SL_BYTES("Words,usize"), SL_BYTES("proc_pool_cancel")));
-(t_271 = (t_268 = add(v_command, v_clock), add(t_268, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_271, SL_BYTES("usize"), SL_BYTES("Words"), SL_BYTES("proc_pool_close")));
+(t_473 = add(v_command, v_clock), sl_library_native(v_self, SL_BYTES("process"), t_473, SL_BYTES("usize"), SL_BYTES("Strings,usize,Bytes,Buffer,Buffer,usize"), SL_BYTES("proc_capture_for")));
+(t_488 = add(v_command, v_clock), sl_library_native(v_self, SL_BYTES("process"), t_488, SL_BYTES("usize"), SL_BYTES("Bytes,Strings,usize,Bytes,Buffer,Buffer,usize"), SL_BYTES("proc_capture_in")));
+(t_506 = (t_503 = add(v_command, v_clock), add(t_503, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_506, SL_BYTES("usize"), SL_BYTES("Strings,Words,Strings,usize,Words,Strings,Strings"), SL_BYTES("proc_batch")));
+(t_524 = (t_521 = add(v_command, v_clock), add(t_521, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_524, SL_BYTES("usize"), SL_BYTES("Strings,Words,Strings,Words,Strings,usize,Words,Strings,Strings"), SL_BYTES("proc_batch_in")));
+(t_542 = (t_539 = add(v_command, v_clock), add(t_539, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_542, SL_BYTES("usize"), SL_BYTES("Words,usize"), SL_BYTES("proc_pool_open")));
+(t_560 = (t_557 = add(v_command, v_clock), add(t_557, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_560, SL_BYTES("usize"), SL_BYTES("Words,usize,Strings,usize,Bytes,usize"), SL_BYTES("proc_pool_submit")));
+(t_578 = (t_575 = add(v_command, v_clock), add(t_575, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_578, SL_BYTES("usize"), SL_BYTES("Words,usize,Bool,Words,Buffer,Buffer"), SL_BYTES("proc_pool_wait")));
+(t_596 = (t_593 = add(v_command, v_clock), add(t_593, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_596, SL_BYTES("usize"), SL_BYTES("Words,usize"), SL_BYTES("proc_pool_cancel")));
+(t_614 = (t_611 = add(v_command, v_clock), add(t_611, v_parallel)), sl_library_native(v_self, SL_BYTES("process"), t_614, SL_BYTES("usize"), SL_BYTES("Words"), SL_BYTES("proc_pool_close")));
 }
 }
 static void sl_resolve_library_call(Compiler * v_self, size_t v_node) {
@@ -19977,10 +20023,12 @@ size_t t_33;
 bool t_79;
 bool t_89;
 Bytes t_119;
-bool t_215;
-ty_Span t_241;
-Bytes t_249;
-Bytes t_253;
+size_t t_164;
+ty_Type t_176;
+bool t_235;
+ty_Span t_261;
+Bytes t_269;
+Bytes t_273;
 {
 if (sl_named_call(v_self, v_value, SL_BYTES("move"))) {
 {
@@ -20004,7 +20052,7 @@ sl_check_vector_new(v_self, v_value);
 if (sl_generic_call(v_self, v_value)) {
 sl_check_generic(v_self, v_value, v_want);
 } else {
-if ((sl_is_kind(v_self, v_value, sl_KCall()) && sl_owner(v_self, sl_return_type(v_self, sl_spelling(v_self, v_value, ((size_t)0)))))) {
+if ((sl_is_kind(v_self, v_value, sl_KCall()) && (sl_owner(v_self, sl_return_type(v_self, sl_spelling(v_self, v_value, ((size_t)0)))) || ((t_164 = sl_module_count(v_self), (t_164==((size_t)0))) && (t_176 = sl_return_type(v_self, sl_spelling(v_self, v_value, ((size_t)0))), (eq_Type(t_176, sl_TUnknown()))))))) {
 sl_check_call(v_self, sl_call_site(v_self, sl_NodeId(v_value)));
 } else {
 if (sl_is_kind(v_self, v_value, sl_KTry())) {
@@ -20019,10 +20067,10 @@ sl_error_at(v_self, v_value, SL_BYTES("expected a new owner or move"));
 }
 ty_Type v_actual = sl_inferred_type(v_self, v_value);
 (void)v_actual;
-(t_215 = (sl_owner(v_self, v_actual) && ((!sl_compiler_mode(v_self)) || sl_vector(v_actual))), sl_need(v_self, t_215, v_value, SL_BYTES("expected an owned value")));
+(t_235 = (sl_owner(v_self, v_actual) && ((!sl_compiler_mode(v_self)) || sl_vector(v_actual))), sl_need(v_self, t_235, v_value, SL_BYTES("expected an owned value")));
 if (((!eq_Type(v_want, sl_TUnknown())) && (!sl_same_type(v_actual, v_want)))) {
 {
-(t_241 = sl_source_span(v_self, sl_NodeId(v_value)), t_249 = sl_diagnostic_type(v_self, v_want), t_253 = sl_diagnostic_type(v_self, v_actual), sl_report(v_self, t_241, SL_BYTES("type_mismatch"), SL_BYTES("owner type mismatch"), t_249, t_253, SL_BYTES(""), ((size_t)0)));
+(t_261 = sl_source_span(v_self, sl_NodeId(v_value)), t_269 = sl_diagnostic_type(v_self, v_want), t_273 = sl_diagnostic_type(v_self, v_actual), sl_report(v_self, t_261, SL_BYTES("type_mismatch"), SL_BYTES("owner type mismatch"), t_269, t_273, SL_BYTES(""), ((size_t)0)));
 }
 }
 }

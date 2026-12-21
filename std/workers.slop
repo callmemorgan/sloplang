@@ -1,0 +1,141 @@
+// Each child owns one bounded input slot. The dispatcher fills its pages
+// directly. A successful send retires the sender's ticket. The child only
+// sees an immutable batch for the duration of one handler call.
+use std.option.{Option}
+
+pub type Team = opaque {owner:Vec[usize]}
+pub type Batch = opaque {ticket:Vec[usize]}
+pub type Job = opaque {number:usize,rows:Bytes}
+pub type Row = {tag:u32,value:usize}
+pub type Answer = Value(usize) | Failed(usize)
+pub type Handler = fn(Job)->Answer !{}
+pub type Select = fn(Row)->Bool !{}
+pub type Hit = {index:usize,row:Row}
+pub type ReserveError = Full | Closed | NoWorkers | Exhausted
+pub type Submission = Sent(usize) | Empty | Expired | SequenceFull
+pub type Outcome = Confirmed(Answer) | Uncertain(Option[Answer])
+pub type Receipt = {number:usize,worker:usize,rows:usize,outcome:Outcome}
+pub type Event = Next(Receipt) | Idle | Waiting | Stopped
+
+pub fn number(job:Job)->usize !{} = job.number
+pub fn size(job:Job)->usize !{} = crew_count(job.rows)
+pub fn item(job:Job,i:usize)->Row !{} = Row(crew_tag(job.rows,i),crew_value(job.rows,i))
+
+// Only the child takes this branch. Losing the dispatcher closes the
+// channel and ends the process. A handler cannot keep its input or do IO.
+fn serve(handle:Handler)->Unit = {
+  for i in 0..usize_max() {
+    let rows=crew_receive()
+    let job=Job(crew_number(),rows)
+    match handle(job) {
+      Value(n) => crew_reply(true,n),
+      Failed(n) => crew_reply(false,n)
+    }
+  }
+}
+
+pub fn start(workers rows:usize,handle:Handler)->Result[Team,usize] = {
+  let status=crew_start(workers,rows,false)
+  if status==usize_max() { serve(handle) }
+  if status!=0 { return Err(status) }
+  Ok(Team(crew_owner()))
+}
+
+// A separate selection bitmap is needed only for the list consumer.
+fn select_rows(keep:Select)->Unit = {
+  for i in 0..usize_max() {
+    let rows=crew_receive()
+    let job=Job(crew_number(),rows)
+    let mut hits=0
+    for j in 0..size(job) {
+      let take=keep(item(job,j))
+      crew_mark(j,take)
+      if take { hits=hits+1 }
+    }
+    crew_reply(true,hits)
+  }
+}
+
+pub fn start_filter(workers rows:usize,keep:Select)->Result[Team,usize] = {
+  let status=crew_start(workers,rows,true)
+  if status==usize_max() { select_rows(keep) }
+  if status!=0 { return Err(status) }
+  Ok(Team(crew_owner()))
+}
+
+fn key(in team:Team)->usize !{} = if team.owner.len==0 then 0 else team.owner[0]
+
+pub fn live(in team:Team)->usize = crew_capacity(key(team))
+pub fn available(in team:Team)->usize = crew_available(key(team))
+pub fn pending(in team:Team)->usize = crew_pending(key(team))
+pub fn storage_bytes(in team:Team)->usize = crew_storage(key(team))
+
+pub fn reserve(in team:Team)->Result[Batch,ReserveError] = {
+  if key(team)==0 { return Err(Closed) }
+  let mut ticket=crew_reserve(key(team))
+  if ticket.len==0 {
+    if live(team)==0 { return Err(NoWorkers) }
+    if available(team)==0 { return Err(Full) }
+    return Err(Exhausted)
+  }
+  Ok(Batch(move(ticket)))
+}
+
+pub fn room(in b:Batch)->usize =
+  if b.ticket.len==0 then 0 else crew_room(b.ticket[0],b.ticket[1])
+
+pub fn push(mut b:Batch,r:Row,mut accepted:Bool)->Unit = {
+  accepted=b.ticket.len!=0 && crew_push(b.ticket[0],b.ticket[1],r.tag,r.value)
+}
+
+// A rejected send leaves the batch with its sender. An accepted send
+// produces exactly one receipt, including when the child later disappears.
+pub fn send(mut b:Batch,mut result:Submission)->Unit = {
+  if b.ticket.len==0 { result=Expired
+    return () }
+  let id=crew_send(b.ticket[0],b.ticket[1])
+  if id==usize_max() then { result=Empty }
+  else if id==usize_max()-1 then { result=Expired }
+  else if id==usize_max()-2 then { result=SequenceFull }
+  else {
+    b.ticket.clear()
+    result=Sent(id)
+  }
+}
+
+// A publication is distinct from the child's acknowledgement. Keep any
+// observed value with the uncertain receipt. Never repeat an admitted job.
+pub fn wait_for(in team:Team,ms:usize)->Event = {
+  if key(team)==0 { return Stopped }
+  let code=crew_wait(key(team),ms)
+  if code==0 { return Idle }
+  if code==4 { return Waiting }
+  let n=crew_field(4)
+  let answer=if crew_field(3)!=0 then Value(n) else Failed(n)
+  let outcome=if code==1 then Confirmed(answer)
+    else if code==2 then Uncertain(Some(answer)) else Uncertain(None)
+  Next(Receipt(crew_field(0),crew_field(1),crew_field(2),outcome))
+}
+
+pub fn wait(in team:Team)->Event = wait_for(team,0)
+pub fn cancel(in team:Team,id:usize)->Bool = crew_cancel(key(team),id)
+
+// Append only a confirmed filter result. Keep the original row index
+// inside its batch so that a checked consumer can identify an overflow.
+pub fn receive(in team:Team,ms:usize,mut hits:Vec[Hit],mut event:Event)->Unit = {
+  event=wait_for(team,ms)
+  match event {
+    Next(r) => {
+      let rows=crew_rows(key(team))
+      for i in 0..crew_count(rows) {
+        if crew_hit(i) { hits.push(Hit(i,Row(crew_tag(rows,i),crew_value(rows,i)))) }
+      }
+    },
+    Idle | Waiting | Stopped => ()
+  }
+}
+
+pub fn stop(mut team:Team)->Unit = {
+  crew_stop(key(team))
+  team.owner.clear()
+}

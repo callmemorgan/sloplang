@@ -308,6 +308,7 @@ Import only the names you use. Put `use` lines before any definitions, as in `us
 | Compile regular expressions | [`std.regex`](std/regex.slop) and [`std.pcre`](std/pcre.slop) | `pattern`, `perl_pattern`, `byte_pattern` |
 | Run trusted commands | [`std.process`](std/process.slop) | `capture_for`, `capture_in`, `batch`, `enqueue`, `enqueue_in`, `run_batch` |
 | [Refill worker slots](bootstrap/README.md#refill-a-process-pool) as jobs finish | [`std.process`](std/process.slop) | `open_pool`, `submit`, `wait_event`, `poll_event`, `cancel_job`, `close_pool` |
+| [Send bounded row batches to Slop workers](examples/README.md#run-the-report-on-supervised-workers) | [`std.workers`](std/workers.slop) | `start`, `start_filter`, `reserve`, `push`, `send`, `wait`, `receive`, `cancel`, `stop` |
 | Decide whether to retry | [`std.supervisor`](std/supervisor.slop) | `Recovery`, `recovery` |
 
 [`std/core.slop`](std/core.slop) supplies built-in operations such as `parse_num` and `number_text`. You can call these without an import. Run `./slop focus number_text --file std/core.slop` to inspect the formatter.
@@ -404,6 +405,8 @@ These optional jobs use Z3. The first group checks selected rules and loops in t
 | `make prove-bounds` and `make prove-successor` | When can the compiler [omit an index or increment check](bootstrap/README.md#runtime-checks)? |
 
 A second group checks handwritten models of [byte scanning](lab/prove_range.py), [vector storage](lab/prove_vector.py), [integer guards](lab/prove_integers.py) and [decimal formatting](lab/prove_format.py). Run `make prove-range`, `make prove-vector`, `make prove-integers` or `make prove-format`. Source digests tie the models to the reviewed code. These checks leave generated machine code, general memory safety and overall compiler correctness unproved.
+
+Use `make prove-workers` to check the [worker protocol model](design/verification.md#ordered-worker-receipts), including the difference between publication and acknowledgement. The [process tests](bootstrap/test_workers.py) interrupt real children at this boundary.
 
 Run `./slop run examples/history.slop` to compare an original report with two later versions. See the [history API](design/card.md#immutable-versions), [memory measurements](benchmarks/history/README.md) and [arithmetic checks](design/verification.md#history-search-and-reference-counts) from `make prove-history`.
 

@@ -25,7 +25,10 @@ fn take_owner(mut self:Compiler,value:usize,want:Type)->Unit = {
  } else if is_kind(value,KMethod) && spelling(value,1)=="pop" then check_method(value)
  else if vector_new(value) then check_vector_new(value)
  else if generic_call(value) then check_generic(value,want)
- else if is_kind(value,KCall) && owner(return_type(spelling(value,0))) then check_call(call_site(NodeId(value)))
+ // File inputs already resolved private operations. On stdin, give
+ // unknown owner-producing calls the same visibility check as values.
+ else if is_kind(value,KCall) && (owner(return_type(spelling(value,0))) ||
+         (module_count()==0 && return_type(spelling(value,0))==TUnknown)) then check_call(call_site(NodeId(value)))
  else if is_kind(value,KTry) then check_try(value,want)
  else error_at(value,"expected a new owner or move")
  let actual=inferred_type(value)

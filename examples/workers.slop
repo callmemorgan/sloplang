@@ -1,0 +1,99 @@
+use std.http.{parse_status,is_server_error}
+use std.option.{Option}
+use std.workers.{Team,Job,Batch,Answer,Row,ReserveError,Submission,Event,Outcome,
+  start,reserve,push,send,wait,item,size,stop}
+
+fn selected(code:u32)->Bool !{} = match parse_status(code) {
+  Ok(status) => is_server_error(status),
+  Err(raw) => false
+}
+
+// The worker reports either its checked sum or the first overflowing
+// row within this batch. It has no access to the running total.
+fn sum(job:Job)->Answer !{} = {
+  let mut total=0
+  for i in 0..size(job) {
+    let r=item(job,i)
+    if selected(r.tag) {
+      if r.value>usize_max()-total { return Failed(i) }
+      total=total+r.value
+    }
+  }
+  Value(total)
+}
+
+fn submit(in team:Team,first second:Row)->Result[Unit,ReserveError] = {
+  let mut b=reserve(team)?
+  let mut ok=false
+  push(mut b,first,mut ok)
+  if !ok { return Err(Full) }
+  push(mut b,second,mut ok)
+  if !ok { return Err(Full) }
+  let mut admission=Empty
+  send(mut b,mut admission)
+  match admission {
+    Sent(id) => Ok(),
+    Empty | Expired => Err(Closed),
+    SequenceFull => Err(Exhausted)
+  }
+}
+
+fn show(answer:Answer)->Unit = match answer {
+  Value(n) => print_num(n),
+  Failed(i) => print_line("overflow")
+}
+
+// Only a confirmed answer can update the total. Drain the sibling's
+// receipt even when the first acknowledgement never arrives.
+fn report(in team:Team)->Result[Bool,ReserveError] = {
+  submit(team,Row(503,137),Row(404,53))?
+  submit(team,Row(599,5),Row(600,7))?
+  let mut complete=true
+  let mut total=0
+  for i in 0..2 {
+    match wait(team) {
+      Next(r) => {
+        if r.number!=i { return Ok(false) }
+        match r.outcome {
+          Confirmed(a) => {
+            show(a)
+            match a {
+              Value(n) => {
+                if n>usize_max()-total then { complete=false }
+                else { total=total+n }
+              },
+              Failed(row) => { complete=false }
+            }
+          },
+          Uncertain(publication) => {
+            complete=false
+            print_bytes("uncertain ")
+            match publication {
+              Some(a) => show(a),
+              None => print_line("unknown")
+            }
+          }
+        }
+      },
+      Idle | Stopped | Waiting => { return Ok(false) }
+    }
+  }
+  if complete { print_num(total) }
+  Ok(complete)
+}
+
+fn run()->Result[Bool,usize] = {
+  let mut team=start(2,2,sum)?
+  let result=report(team)
+  stop(mut team)
+  match result {
+    Ok(done) => Ok(done),
+    Err(reason) => Ok(false)
+  }
+}
+
+fn main()->usize = match run() {
+  Ok(done) => if done then 0 else 1,
+  Err(code) => { err_line(error_text(code))
+    2 }
+}
