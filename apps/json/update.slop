@@ -21,18 +21,13 @@ pub fn computed(s:Bytes)->Step = {
 pub fn target(j:Json,id:usize,key:Step)->Result[usize,PathError] = {
  let c=kind(j,id)
  if key.op==0 { return Err(InvalidKey) }
- if c==110 {
-  if key.op==3 { return Err(MissingFromEnd) }
-  return Ok(0)
- }
+ if c==110 { return Ok(0) }
  if key.op==1 {
   if c!=123 { return Err(WrongContainer) }
   return Ok(field(j,id,key.name))
  }
  if c!=91 { return Err(WrongContainer) }
- let child=item(j,id,key.index,key.op==3)
- if child==0 && key.op==3 { return Err(MissingFromEnd) }
- Ok(child)
+ Ok(item(j,id,key.index,key.op==3))
 }
 
 fn elements(j:Json,id:usize)->usize = {
@@ -50,6 +45,9 @@ fn elements(j:Json,id:usize)->usize = {
 // write a new member before the closing delimiter. Bound sparse array growth
 // before looping, even when the supplied offset is near the machine limit.
 pub fn replace_child(j:Json,id:usize,key:Step,child:usize,text:Bytes)->Result[Bytes,PathError] = {
+ // Deleting an absent index is harmless. Only an insertion needs the
+ // negative index to identify an existing slot.
+ if child==0 && key.op==3 { return Err(MissingFromEnd) }
  let limit=67108864
  if text.len>limit { return Err(UpdateLimit) }
  let b=buffer()

@@ -20,7 +20,8 @@ fn hex4(s:Bytes,start:usize)->usize = {
  n
 }
 
-// Zero means invalid. Accept Unicode pairs only in high, low order.
+// A high surrogate must start a pair. A lone low surrogate decodes to
+// the replacement character, as in jq. Zero means invalid.
 pub fn quoted_end(s:Bytes,start:usize)->usize = {
  let i=part_end(s,start+1,false)
  if i<s.len then i+1 else 0
@@ -38,7 +39,7 @@ pub fn part_end(s:Bytes,start:usize,interpolate:Bool)->usize = {
   i=i+2
   if c==117 then {
    let u=hex4(s,i)
-   if u==65536 || (u>=56320 && u<57344) { return s.len }
+   if u==65536 { return s.len }
    i=i+4
    if u>=55296 && u<56320 {
     if !starts_with(s,i,"\\u") { return s.len }
@@ -121,10 +122,10 @@ pub fn put_string(b:Buffer,s:Bytes,raw:Bool)->Unit = {
    if c==117 {
     n=hex4(s,i)
     i=i+4
-    if n>=55296 && n<56320 {
+    if n>=55296 && n<56320 then {
      n=65536+(n-55296)*1024+(hex4(s,i+2)-56320)
      i=i+6
-    }
+    } else if n>=56320 && n<57344 { n=65533 }
    }
    if raw then unicode(b,n) else escaped(b,n)
   }

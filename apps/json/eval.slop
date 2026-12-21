@@ -1,5 +1,5 @@
 use apps.json.query.{Query,Scope,after}
-use apps.json.arithmetic.{CalcError,add_values,arithmetic,to_number,numeric,rounded}
+use apps.json.arithmetic.{CalcError,add_values,arithmetic,to_number,numeric,rounded,retained}
 use apps.json.update.{Step,computed,target,replace_child,replace_slice}
 use apps.json.edit.{delete_paths,explode,find_index,trimmed,regex_matches}
 use apps.json.data.{Json,synthetic,rendered,next_rendered,children_end,field,item,kind,value,inner,object_keys,json,next_json,name_of}
@@ -301,7 +301,7 @@ fn output(j:Json,q:Query,f:Output,id pc stop depth:usize)->usize = {
  }
  if op==71 || op==72 { return emit_operand(f,depth,operand(key_at(q,pc)),op==71) }
  if (op>=40 && op<=48) || (op>=64 && op<=68) {
-  return emit_operand(f,depth,binary(j,q,id,pc,stop,op),op>=64)
+  return emit_operand(f,depth,binary(j,q,id,pc,stop,op),op==40 || op>=64)
  }
  5
 }
@@ -431,7 +431,10 @@ pub fn resolve(j:Json,q:Query,id start stop:usize)->Operand = {
   } else if op==70 then {
    pc=next
    continue
-  } else if (op==71 || op==72) && next==stop then { return operand(key_at(q,pc)) }
+  } else if (op==71 || op==72) && next==stop then {
+   let s=key_at(q,pc)
+   return operand(if op==71 then s else retained(s))
+  }
   else if op==5 then {
    let selected=select_value(j,q,node,pc,next)
    if selected!=1 { return Operand("",selected) }
@@ -440,14 +443,19 @@ pub fn resolve(j:Json,q:Query,id start stop:usize)->Operand = {
    if selected.status!=1 { return Operand("",if selected.status==5 then 5 else 0) }
   } else if op==13 && next==stop then {
    let s=q.src
-   return operand(s[word_get(q.code,pc+2)..word_get(q.code,pc+3)])
+   return operand(retained(s[word_get(q.code,pc+2)..word_get(q.code,pc+3)]))
   } else if op==89 && next==stop then {
    return empty_result(j,q,node,pc+3,next)
   } else if ((op>=40 && op<=48) || (op>=64 && op<=68)) && next==stop then { return binary(j,q,node,pc,stop,op) }
   else { break }
   pc=next
  }
- if pc==stop && !synthetic(j,node) { return operand(value(j,node)) }
+ if pc==stop && !synthetic(j,node) {
+  // Normalize source decimals before a binding or accumulator can lose
+  // their origin. Computed binary64 results already have their final text.
+  let s=value(j,node)
+  return operand(if rendered(j) then s else retained(s))
+ }
  let b=buffer()
  let result=eval_at(j,q,capture_output(b,false,10),node,base,pc,stop,0,0)
  if result==0 || result==5 { return Operand("",result) }
@@ -811,7 +819,8 @@ fn reduce_step(q:Query,j:Json,id:usize,cache:Json,slot:Strings,update stop:usize
  scratch {
   let current=text_get(slot,0)
   let acc=Json(current,cache.tape,cache.scratch)
-  if next_json(acc,0)!=current.len { return false }
+  let end=if numeric(current[0]) then next_rendered(acc,0) else next_json(acc,0)
+  if end!=current.len { return false }
   let nested=bound(q,j,id)
   if nested.scope.level==0 { return false }
   let result=resolve(acc,nested,1,update,stop)
@@ -837,19 +846,25 @@ fn access_key(j:Json,id:usize,key:Bytes,optional:Bool)->Access = {
  Access(0,if optional then 0 else 5)
 }
 
-// Plain and arithmetic assignment evaluate their right side on the
-// original input. Update assignment instead filters the prior field.
+// Plain and arithmetic assignments evaluate their right side once, on
+// the original input, even when an optional path selects nothing. Only
+// update assignment filters each selected field independently.
+type Assignment = {root:usize,right:usize,stop:usize,op:usize,rhs:Operand}
+
 fn assignment(j:Json,q:Query,id pc stop:usize)->Operand = {
- let right=pc+word_get(q.code,pc+2)
- let op=word_get(q.code,pc)
- let mut result=Operand("",5)
- if synthetic(j,id) then {
+ if synthetic(j,id) {
   let b=buffer()
   append_node(b,j,id)
   let data=json(buf_take_bytes(b))
   if next_rendered(data,0)==0 { return Operand("",5) }
-  result=update(data,q,1,1,pc+3,right,stop,op,0)
- } else { result=update(j,q,id,id,pc+3,right,stop,op,0) }
+  return assignment(data,q,1,pc,stop)
+ }
+ let right=pc+word_get(q.code,pc+2)
+ let op=word_get(q.code,pc)
+ let rhs=if op==87 then Operand("",0) else resolve(j,q,id,right,stop)
+ if op!=87 && (rhs.status==0 || rhs.status==5) { return rhs }
+ let edit=Assignment(id,right,stop,op,rhs)
+ let result=update(j,q,edit,id,pc+3,0)
  if (result.status==0 && op==87) || result.status==8 then operand("null") else result
 }
 
@@ -859,32 +874,46 @@ fn changed(old_value:Bytes,rhs:Operand,op:usize)->Operand = {
  calculated(arithmetic(old_value,rhs.text,op-17))
 }
 
-fn update(j:Json,q:Query,root id pc right stop op depth:usize)->Operand = {
+// If the skipped step is under a missing parent, keep that parent absent.
+fn unchanged(j:Json,id:usize)->Operand =
+ if id==0 then Operand("null",8) else operand(value(j,id))
+
+fn update(j:Json,q:Query,edit:Assignment,id pc depth:usize)->Operand = {
  if depth>256 { return Operand("",5) }
- if pc==right {
-  let rhs=resolve(j,q,if op==87 then id else root,right,stop)
-  return changed(value(j,id),rhs,op)
+ if pc==edit.right {
+  let rhs=if edit.op==87 then resolve(j,q,id,edit.right,edit.stop) else edit.rhs
+  return changed(value(j,id),rhs,edit.op)
  }
- let code=word_get(q.code,pc)
+ let raw=word_get(q.code,pc)
+ let code=raw%100
+ let optional=raw>=100
  let next=after(q,pc)
- if code==77 { return update(j,q,root,id,next,right,stop,op,depth) }
- if code==4 { return update_many(j,q,root,id,next,right,stop,op,depth) }
- if code==21 && next==right { return update_slice(j,q,root,id,pc,right,stop,op) }
+ if code==77 { return update(j,q,edit,id,next,depth) }
+ if code==4 {
+  let c=kind(j,id)
+  if c!=123 && c!=91 { return if optional then unchanged(j,id) else Operand("",5) }
+  return update_many(j,q,edit,id,next,depth)
+ }
+ if code==21 && next==edit.right {
+  let c=kind(j,id)
+  if optional && c!=91 && c!=34 && c!=110 { return unchanged(j,id) }
+  return update_slice(j,q,edit,id,pc)
+ }
  let arg0=word_get(q.code,pc+2)
  let mut key=Step(0,"",0)
  if code==1 then { key=Step(1,map_key(q.names,arg0),0) }
  else if code==2 || code==3 then { key=Step(code,"",arg0) }
  else if code==73 then { key=computed(value(q.scope.data,local_id(q.scope,arg0))) }
  else if code==78 then {
-  let sub=resolve(j,q,root,pc+3,next)
+  let sub=resolve(j,q,edit.root,pc+3,next)
   if sub.status==0 || sub.status==5 { return sub }
   key=computed(sub.text)
  } else { return Operand("",5) }
  match target(j,id,key) {
-  Err(error) => Operand("",5),
+  Err(error) => if optional then unchanged(j,id) else Operand("",5),
   Ok(child) => {
-   let change=update(j,q,root,child,next,right,stop,op,depth+1)
-   if change.status==8 || (op==87 && change.status==0) {
+   let change=update(j,q,edit,child,next,depth+1)
+   if change.status==8 || (edit.op==87 && change.status==0) {
     return remove_child(j,id,if change.status==8 then 0 else child)
    }
    if change.status==0 || change.status==5 { return change }
@@ -899,8 +928,7 @@ fn update(j:Json,q:Query,root id pc right stop op depth:usize)->Operand = {
 // An empty update removes an existing slot. A missing parent is left
 // absent throughout the enclosing path (internal status 8).
 fn remove_child(j:Json,id child:usize)->Operand = {
- if id==0 { return Operand("null",8) }
- if child==0 { return operand(value(j,id)) }
+ if id==0 || child==0 { return unchanged(j,id) }
  let end=word_get(j.tape,child+1)
  word_set(j.tape,child+1,0)
  let b=buffer()
@@ -909,9 +937,8 @@ fn remove_child(j:Json,id child:usize)->Operand = {
  Operand(buf_take_bytes(b),status)
 }
 
-fn update_many(j:Json,q:Query,root id next right stop op depth:usize)->Operand = {
+fn update_many(j:Json,q:Query,edit:Assignment,id next depth:usize)->Operand = {
  let c=kind(j,id)
- if c!=123 && c!=91 { return Operand("",5) }
  let w=j.scratch
  let base=if c==123 then object_keys(j,id,false) else word_len(w)
  if c==91 {
@@ -928,8 +955,8 @@ fn update_many(j:Json,q:Query,root id next right stop op depth:usize)->Operand =
  for k in base..word_len(w) {
   scratch {
    let child=word_get(w,k)
-   let change=update(j,q,root,child,next,right,stop,op,depth+1)
-   if change.status==0 && op==87 { continue }
+   let change=update(j,q,edit,child,next,depth+1)
+   if change.status==0 && edit.op==87 { continue }
    if change.status==5 || change.status==0 {
     status=change.status
     break
@@ -951,18 +978,24 @@ fn update_many(j:Json,q:Query,root id next right stop op depth:usize)->Operand =
  Operand(buf_take_bytes(b),status)
 }
 
-fn update_slice(j:Json,q:Query,root id pc right stop op:usize)->Operand = {
- if kind(j,id)!=91 { return Operand("",5) }
+fn update_slice(j:Json,q:Query,edit:Assignment,id pc:usize)->Operand = {
+ let missing=kind(j,id)==110
+ if !missing && kind(j,id)!=91 { return Operand("",5) }
  let low=word_get(q.code,pc+2)
  let high=word_get(q.code,pc+3)
  let tmp=capture_output(buffer(),false,256)
  let status=segment(tmp,j,id,0,low,high,false,false)
- if status!=1 { return Operand("",5) }
+ if status==5 { return Operand("",5) }
  let old_data=json(buf_take_bytes(tmp.b))
  if next_rendered(old_data,0)==0 { return Operand("",5) }
- let rhs=if op==87 then resolve(old_data,q,1,right,stop) else resolve(j,q,root,right,stop)
- let change=changed(old_data.src,rhs,op)
- if change.status==5 || (change.status==0 && op!=87) { return change }
+ let rhs=if edit.op==87 then resolve(old_data,q,1,edit.right,edit.stop) else edit.rhs
+ let change=changed(old_data.src,rhs,edit.op)
+ if change.status==5 || (change.status==0 && edit.op!=87) { return change }
+ if missing {
+  if change.status==0 { return unchanged(j,id) }
+  let text=change.text
+  return if text[0]==91 then change else Operand("",5)
+ }
  match replace_slice(j,id,low,high,if change.status==0 then "[]" else change.text) {
   Ok(text) => operand(text),
   Err(error) => Operand("",5)

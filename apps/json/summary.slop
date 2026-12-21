@@ -50,7 +50,7 @@ fn lower(q:Query,code w:Words,pc stop start end:usize)->Bool = {
  if op==7 || op==50 || op==51 || op==53 {
   return next==pc+3 && register(q,code,w,pc,op,start,end)
  }
- if op==13 || op==19 || op==71 { return true }
+ if op==13 || op==19 || op==71 || op==72 { return true }
  if op==11 || op==69 { return lower(q,code,w,pc+3,stop,start,end) }
  if op==6 {
   let mut i=pc+3

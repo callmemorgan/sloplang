@@ -95,6 +95,9 @@ printf '%s\n' '{"alerts":[false]}' '{"alerts":[]}' '{"alerts":[null]}' | ./slop 
 - The second command prints `false`, `true` and `false`. `isempty(filter)` stops after the first result, even when that value is `false` or `null`. Errors before any result still matter.
 - You can put options after the filter or `-f FILE`. Add `--` before any filename or positional argument that starts with a dash.
 - Use `*` to merge objects recursively. When both objects share a key, the right value wins unless both values are objects. Assignment binds more tightly than `//`, so write `.a = (.b // 1)` to assign the fallback.
+- A single-valued object member can use a pipe, as in `{n: .items | length}`. In an update like `.items[]?.count += 1`, `?` skips values you can't iterate over. Errors in later steps still stop the filter.
+- In `test`, `n` ignores empty matches, and `p` lets a dot match a newline just like `m`. The `l` flag picks the longest match in jq, so it has no effect on this yes-or-no check. Regex support depends on the installed engine.
+- A lone low surrogate escape turns into U+FFFD. A high surrogate still needs a matching low surrogate.
 - Each `reduce` accumulator can hold up to 64 MiB of JSON. This limit applies separately to the initial value and to the result of each step.
 - Handles ordinary JSON and raw `-R` input on stdin in batches. `--unbuffered` flushes each result as it finishes.
 - Memory use depends on the largest incomplete document or line. Slurp mode can hold a whole input in memory, while the count-only path caps incomplete inputs at 64 MiB.

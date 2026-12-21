@@ -210,8 +210,8 @@ fn difference(a b:Bytes)->Result[Bytes,CalcError] = {
 
 // Adding null preserves the original decimal's precision. Converted
 // arithmetic results instead use binary64's shortest round-tripping digits.
-fn retained(s:Bytes)->Bytes = {
- if !numeric(s[0]) { return s }
+pub fn retained(s:Bytes)->Bytes = {
+ if !numeric(s[0]) || find_any(s,0,"eE.")==s.len { return s }
  let b=buffer()
  put_number(b,s)
  buf_bytes(b)

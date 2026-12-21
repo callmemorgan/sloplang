@@ -115,6 +115,16 @@ class JsonTests(AppTests):
         self.check(["-c", "[.[] | select(.k == \"b\") | .n[]]"], data, b"[1,2,4,5]\n")
         self.check(["-c", "keys"], b'{"z":1,"a":2}', b'["a","z"]\n')
 
+    def test_null_reverse_and_supported_entry_spellings(self):
+        self.check(["-c", '[reverse,has("a"),.[:1]]'], b"null", b"[[],false,null]\n")
+        self.check(["-c", "from_entries"],
+                   b'[{"Name":"a","Value":1},{"key":"b","value":false,"Value":4}]',
+                   b'{"a":1,"b":false}\n')
+        # jq 1.8.2 requires a string key, even if a later alias would work.
+        for row in (b'{"k":"a","v":1}', b'{"K":"a","V":2}', b'{"key":null,"name":"a"}',
+                    b'{"key":1}', b'{"key":false}'):
+            self.check(["-c", "from_entries"], b"[" + row + b"]", b"", 5)
+
     def test_from_entries_and_slurp_files(self):
         data = b'[{"key":"x","value":1},{"name":"a","Value":2},{"Key":"x","value":3}]'
         self.check(["-c", "from_entries"], data, b'{"x":3,"a":2}\n')
@@ -197,6 +207,15 @@ group_by(.team) | map({
         self.check(["-Rsc", "."], b"a\nb\r\n", b'"a\\nb\\r\\n"\n')
         self.check(["-e", ".x"], b'{"x":false}', b"false\n", 1)
 
+    def test_lone_low_surrogates_become_replacement_characters(self):
+        data = br'{"a":"\udc00\ud83e\udd95\udfff","b":1}'
+        self.check(["-c", ".b"], data, b"1\n")
+        self.check(["-c", "[.a, (.a | length), (.a | explode)]"], data,
+                   '["�🦕�",3,[65533,129429,65533]]\n'.encode())
+        self.check(["-r", ".a"], data, "�🦕�\n".encode())
+        self.check(["-c", '."�"'], br'{"\udc00":1}', b"1\n")
+        self.check(["-c", "."], br'"\ud800\u0041"', b"", 5)
+
     def test_invalid_json_even_in_unselected_subtrees(self):
         for invalid in (b'{"x":1,"other":[2,]}', b'{"x":1}x', b'{"x":1,"other":03}',
                         b'{"x":1,"y":"\\ud800"}', b'{"q": ["\\q"]}', b'{"a":"\xff"}',
@@ -224,6 +243,10 @@ group_by(.team) | map({
         self.check(["-c", "map({x: .x?})"], rows, b'[{"x":1},{"x":3}]\n')
         self.check(["-c", "{a:.x,b:.x,a:.z}"], b'{"x":1,"z":2}', b'{"a":2,"b":1}\n')
         self.check(["-c", "{n: (.x | length)}"], b'{"x":-2.40}', b'{"n":2.4}\n')
+        self.check(["-c", "{n: .x | length, a:.x | reverse | .[0]}"],
+                   b'{"x":[1,2]}', b'{"n":2,"a":2}\n')
+        self.check(["-c", "{n:.x | length | .+1, y}"], b'{"x":"ab","y":4}', b'{"n":3,"y":4}\n')
+        self.check(["-c", "{n:.x as $x | $x}"], b'{"x":1}', b"", 3)
         self.check(["-c", "{x, n:length, ok:true}"], b'{"x":1,"z":2}', b'{"x":1,"n":2,"ok":true}\n')
 
     def test_wide_object_and_duplicate_keys(self):
@@ -651,6 +674,21 @@ group_by(.team) | map({
             self.check(["-c", expr], b'")" "!"', b"true\nfalse\n")
         self.check(["-c", 'test("[^^]")'], b'"x"', b"true\n")
 
+    def test_regex_nonempty_dotall_and_longest_flags(self):
+        query = '[test("B";"in"),test("a.b";"p"),test("a.b";"m"),test("B";"l"),test("z*";"n")]'
+        self.check(["-c", query], b'"a\\nb"', b"[true,true,true,false,false]\n")
+        self.check(["-c", 'test("a*";"nl")'], b'"xxa" "xx" ""', b"true\nfalse\nfalse\n")
+        self.check(["-c", '[test("^b"),test("a$";"p")]'], b'"a\\nb"', b"[false,false]\n")
+
+    def test_reduce_preserves_source_and_computed_number_spellings(self):
+        self.check(["-c", "reduce .[] as $x (0; $x)"], b"[1e3] [1e-8]", b"1E+3\n1E-8\n")
+        self.check(["-c", "reduce .[] as $x (1e3; .)"], b"[] [1]", b"1E+3\n1E+3\n")
+        self.check(["-c", "reduce .[] as $x (1e-8 + 0; .)"], b"[1,2]", b"1e-08\n")
+        self.check(["-c", "reduce .[] as $x (0; . + $x)"], b"[1e-8]", b"1e-08\n")
+        self.check(["-c", "reduce .[] as $x (.5e-9; .)"], b"[1]", b"5E-10\n")
+        self.check(["-nc", "[1e-8 + 0 // 1, null // 1e-8, .5e-9]"],
+                   b"", b"[1e-08,1E-8,5E-10]\n")
+
     def test_arithmetic_and_decimal_spellings_survive_composition(self):
         self.check(["-nc", "[1e-8 + 0, 1e-8] | map(tostring)"], b"", b'["1e-08","1E-8"]\n')
         self.check(["-nr", '[1e-8 + 0, 1e-8] | join(" ")'], b"", b"1e-08 1E-8\n")
@@ -718,6 +756,19 @@ group_by(.team) | map({
         self.check(["-c", ".[-2:] = [9]"], b"[1,2,3]", b"[1,9]\n")
         self.check(["-c", ".items[].checked = true"], b'{"items":[{},{"id":2}]}',
                    b'{"items":[{"checked":true},{"id":2,"checked":true}]}\n')
+
+    def test_optional_updates_only_skip_invalid_path_steps(self):
+        self.check(["-c", ".[]? |= ."], b'[1,"a"] 2 null', b'[1,"a"]\n2\nnull\n')
+        self.check(["-c", ".a? = 1"], b"[1] {} null", b'[1]\n{"a":1}\n{"a":1}\n')
+        self.check(["-c", ".a[]? |= 2"], b'{} {"a":3} {"a":[1]}', b'{}\n{"a":3}\n{"a":[2]}\n')
+        self.check(["-c", ".[]?.x? += 1"], b'[4,{"x":3},{}]', b'[4,{"x":4},{"x":1}]\n')
+        self.check(["-c", ".[.k]? = 2"], b'{"k":"a"} {"k":0}', b'{"k":"a","a":2}\n{"k":0}\n')
+        self.check(["-c", ".[1:2]? = [5]"], b"42 null [1,2]", b"42\n[5]\n[1,5]\n")
+        self.check(["-c", ".[-3]? |= empty"], b"[1] null", b"[1]\nnull\n")
+        self.check(["-c", ".[-3]? = 1"], b"[1]", b"", 5)
+        self.check(["-c", ".a? |= (1/0)"], b"[1]", b"[1]\n")
+        self.check(["-c", ".a? = (1/0)"], b"[1]", b"", 5)
+        self.check(["-c", ".a?.b = 1"], b'{"a":3}', b"", 5)
 
     def test_update_errors_are_atomic_and_bounded(self):
         for query in (".x +=", ".x = ", ".x //=", ".x |=", ".a[.x = ]"):

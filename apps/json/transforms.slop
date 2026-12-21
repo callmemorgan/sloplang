@@ -1,5 +1,5 @@
 use apps.json.data.{Json,json,next_json,rendered,children_end,kind,value,inner}
-use apps.json.output.{Output,capture_output,show,separator,line}
+use apps.json.output.{Output,capture_output,show,scalar,separator,line}
 use apps.json.strings.{decoded,quote,string_length,skip_space}
 use apps.json.numbers.{put_number}
 
@@ -34,7 +34,7 @@ fn offset(s:Bytes,n:usize)->usize = {
 
 pub fn segment(f:Output,j:Json,id depth lower upper:usize,reverse optional:Bool)->usize = {
  let c=kind(j,id)
- if c==110 && !reverse { return show(f,j,id,depth) }
+ if c==110 { return if reverse then scalar(f,depth,"[]") else show(f,j,id,depth) }
  if c==34 && !reverse {
   let text=inner(value(j,id))
   let s=decoded(text)

@@ -41,24 +41,44 @@ fn grouped(expr:Bytes)->Bool !{} = {
  depth==0
 }
 
+// A POSIX search returns the longest match at each starting point.
+// An empty match there cannot hide a longer alternative at that point.
+fn nonempty_match(p:Pattern,s:Bytes)->Bool = {
+ let mut i=0
+ while i<s.len decreases s.len-i {
+  if !regex_found(p,s,i) { return false }
+  let start=regex_start(p,s,i)
+  if regex_end(p,s,i)>start { return true }
+  if start==s.len { break }
+  i=start+1
+ }
+ false
+}
+
 // Only constant and command-line patterns reach this operation. Invalid
 // expressions are ordinary filter errors, including errors inside a group.
 pub fn regex_matches(s expr flags:Bytes)->usize = {
  if expr.len>65536 || flags.len>16 { return 5 }
  for i in 0..flags.len {
-  if !contains("gimsx",flags[i]) { return 5 }
+  // Global and longest matching do not change this boolean result.
+  if !contains("gimnsplx",flags[i]) { return 5 }
  }
  let fold=contains(flags,105)
+ let nonempty=contains(flags,110)
+ let dotall=contains(flags,109) || contains(flags,112)
  let pcre=pcre_available()
  let mut source=expr
  if pcre then {
   if contains(flags,120) { source=join_bytes("(?x)",source) }
-  if contains(flags,109) { source=join_bytes("(?s)",source) }
-  if !contains(flags,115) { source=join_bytes("(?m)",source) }
- } else if contains(flags,120) || contains(flags,109) || contains(flags,115) || !grouped(source) { return 5 }
+  if dotall { source=join_bytes("(?s)",source) }
+  if nonempty { source=join_bytes("(*NOTEMPTY)",source) }
+ } else if contains(flags,120) || (!dotall && contains(flags,115)) || !grouped(source) { return 5 }
  let compiled=if pcre then perl_pattern(source,fold) else pattern(source,fold)
  match compiled {
-  Ok(p) => if regex_test(p,s) then 1 else 2,
+  Ok(p) => {
+   let hit=if nonempty && !pcre then nonempty_match(p,s) else regex_test(p,s)
+   if hit then 1 else 2
+  },
   Err(problem) => 5
  }
 }

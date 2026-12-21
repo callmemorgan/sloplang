@@ -445,7 +445,9 @@ fn primary(q:Builder,start depth:usize,many:Bool)->usize = {
   let text=join_bytes("0",s[start..s.len])
   let stop=number_end(text,0)
   if stop==0 { return 0 }
-  let pc=instruction(q,71,symbol(q.names,text[0..stop]))
+  // The leading zero makes this a JSON literal. Keep its decimal
+  // precision until rendering, just like a literal spelled with the zero.
+  let pc=instruction(q,72,symbol(q.names,text[0..stop]))
   return start+stop-1
  }
  if c==46 { return path(q,start,depth,many,true) }
@@ -617,15 +619,16 @@ fn expression(q:Builder,start depth minimum:usize,many:Bool)->usize = {
 }
 
 // Pipes have lower precedence than comma, defaults, boolean operators and
-// comparisons. Object values only allow a pipe inside explicit parentheses.
-fn chain(q:Builder,start depth:usize,many pipe:Bool)->usize = {
+// comparisons. An object member can pipe its value, while the enclosing
+// object owns the next comma. A binding there needs parentheses.
+fn chain(q:Builder,start depth:usize,many bindings:Bool)->usize = {
  let s=q.src
  let mut i=start
  while i<s.len decreases s.len-i {
   let first=word_len(q.code)
   i=expression(q,i,depth,38,many)
   if i==0 { return 0 }
-  if pipe && keyword(s,i,"as") {
+  if bindings && keyword(s,i,"as") {
    let name=gap(s,i+2)
    let end=binding_end(s,name)
    if end==0 { return 0 }
@@ -639,7 +642,6 @@ fn chain(q:Builder,start depth:usize,many pipe:Bool)->usize = {
    return i
   }
   if i==s.len || s[i]!=124 { return i }
-  if !pipe { return 0 }
   i=gap(s,i+1)
  }
  0
