@@ -1,4 +1,4 @@
-"""Integer vector operations on the resolved, loan-checked Slop tree."""
+"""Vector operations on the resolved, loan-checked Slop tree."""
 
 from dataclasses import replace
 
@@ -22,9 +22,10 @@ def element(ty):
     return ty[2:] if ty.startswith("0V") else None
 
 
-def limit(bounds, ty):
+def limit(bounds, ty, functions=()):
     """slop_grow_array permits at most PTRDIFF_MAX bytes."""
-    lo, hi = bounds[ty]
+    # Check this slot width against the C function pointer typedef at link time.
+    lo, hi = bounds["usize" if ty in functions else ty]
     width = (hi - lo).bit_length() // 8
     return bounds["isize"][1] // width
 
@@ -48,11 +49,12 @@ def operation(node):
     return None
 
 
-def profile(functions, bounds, records, results):
+def profile(functions, bounds, records, results, static_types=()):
     elements = {elt for fields in records.values() for ty in fields.values() if (elt := element(ty))}
     elements.update(elt for fields in results.values() for ty in fields if (elt := element(ty)))
     operations = set()
     for fn in functions:
+        elements.update(ty for _, ty, mode in fn.params if mode == "borrowed" and ty in static_types)
         for ty in (fn.result, *(ty for _, ty, _ in fn.params)):
             if item := element(ty):
                 elements.add(item)
@@ -70,9 +72,13 @@ def profile(functions, bounds, records, results):
                     elements.add(item)
     if not elements and not operations:
         return None
-    report = {"element_limits": {k: limit(bounds, k) for k in sorted(elements) if k in bounds},
+    stored = sorted(elements.intersection(static_types))
+    report = {"element_limits": {k: limit(bounds, k, static_types) for k in sorted(elements)
+                                  if k in bounds or k in static_types},
               "operations": sorted(operations), "loans": "native",
               "requires_successful_allocation": bool(operations & {"push", "extend", "snapshot"})}
+    if stored:
+        report["function_elements"] = stored
     if "snapshot" in operations:
         report["snapshot_limit"] = snapshot_limit(bounds)
     return report
@@ -103,7 +109,7 @@ def extend(data, length, view):
     return z3.Lambda(i, z3.If(i < length, data[i], view.data[view.start + (i-length)]))
 
 
-def change(view, op, args, guard, prove, node, bounds):
+def change(view, op, args, guard, prove, node, bounds, static_types=()):
     """Each version is immutable, so old values and copies retain their cells."""
     import z3
 
@@ -113,7 +119,7 @@ def change(view, op, args, guard, prove, node, bounds):
     result = None
     if op in ("push", "extend"):
         extra = z3.IntVal(1) if op == "push" else args[0].length
-        maximum = limit(bounds, view.element)
+        maximum = limit(bounds, view.element, static_types)
         prove(z3.Implies(guard, size + extra <= maximum), node, "storage_limit",
               "the vector may exceed the target allocation limit",
               outcome={"length": size, "additional": extra, "limit": z3.IntVal(maximum)})

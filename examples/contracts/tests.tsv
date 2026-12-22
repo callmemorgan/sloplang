@@ -6,6 +6,7 @@ flags	examples/contracts/flags.slop				0
 cursor	examples/contracts/cursor.slop				0
 accept	examples/contracts/accept.slop				0
 steps	examples/contracts/steps.slop				0
+routes	examples/contracts/routes.slop				0
 tree	examples/contracts/trees.slop	(x,(x,x))			3
 missing_branch	examples/contracts/trees.slop	(x,)			0
 trailing_tree	examples/contracts/trees.slop	(x,x)x			0

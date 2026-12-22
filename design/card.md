@@ -232,7 +232,7 @@ A static function captures nothing. You can store one in a record, union, vector
 
 Bind a stored function to a local before you call it. Each call counts every effect listed in the type, because Slop cannot tell which function is inside. Storing a function has no effects. Two function types with the same signature are still different types. Executable code cannot compare functions with `==`.
 
-Without `static`, a callback can [capture local values](#scoped-lambdas) but only lasts for the call that receives it. [Prove a stored call](../GUIDE.md#prove-a-stored-call) by describing the input each function accepts. In a contract, `step==up` tests which declaration `step` refers to. [The commands example](../examples/commands.slop) uses a vector of records outside the current proof rules, so run that example with `--no-verify`.
+Without `static`, a callback can [capture local values](#scoped-lambdas) but only lasts for the call that receives it. [Prove a stored call](../GUIDE.md#prove-a-stored-call) by describing the input each function accepts. In a contract, `step==up` tests which declaration `step` refers to. You can also [prove a change to a vector of functions](../GUIDE.md#replace-one-stored-function). [The commands example](../examples/commands.slop) uses a vector of records outside the current proof rules, so run that example with `--no-verify`.
 
 ### Growable vectors
 

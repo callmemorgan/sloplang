@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
 if not __package__:
@@ -109,6 +110,11 @@ def prove_unit(command, cache=None, *, library=False, evidence=None):
     if program.typed_slices or "storage" in report or "parallel" in report:
         check += ('_Static_assert(PTRDIFF_MAX == SIZE_MAX/2 && sizeof(ptrdiff_t) == sizeof(size_t) '
                   '&& CHAR_BIT == 8, "proof storage width mismatch");\n')
+        for ty in report.get("storage", {}).get("function_elements", ()):
+            if not re.fullmatch(r"(?:[0-9]+_[A-Za-z0-9_]+|0G[0-9]+)", ty):
+                raise ValueError("invalid function type key in vector layout")
+            check += (f'_Static_assert(sizeof(ty_{ty}) == sizeof(size_t) && '
+                      f'_Alignof(ty_{ty}) <= _Alignof(size_t), "proof function slot layout mismatch");\n')
         if "snapshot_limit" in report.get("storage", {}):
             check += '_Static_assert(sizeof(SlByteBlock) <= 3*sizeof(size_t), "proof snapshot header mismatch");\n'
     if "parallel" in report:

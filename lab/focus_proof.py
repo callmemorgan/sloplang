@@ -231,7 +231,14 @@ def session(compiler, project, name, base, edit, opts, directory):
     return 0
 
 
-def show_argument(value):
+def function_name(value, source):
+    if (source and isinstance(value, dict) and value.keys() == {"function", "file"}
+            and value["file"] == source and isinstance(value["function"], str)):
+        return value["function"]
+    return value
+
+
+def show_argument(value, source=None):
     # Keep the machine-readable witness sparse even if the length is huge.
     # In the terminal, a handful of actual elements is easier to replay.
     if (isinstance(value, dict) and value.keys() == {"len", "default", "items"}
@@ -239,11 +246,14 @@ def show_argument(value):
         elements = [value["default"]] * value["len"]
         for i, item in value["items"]:
             elements[i] = item
-        return json.dumps(elements)
-    return json.dumps(value)
+        return json.dumps([function_name(item, source) for item in elements])
+    return json.dumps(function_name(value, source))
 
 
-def show_outcome(name, value):
+def show_outcome(name, value, source=None):
+    if (isinstance(value, dict) and value.keys() == {"len", "default", "items"}
+            and isinstance(value["default"], dict)):
+        return show_argument(value, source)
     # Preserve the sparse representation in JSON, but show short output
     # as escaped text or bytes in the terminal, including the final LF.
     if (name in ("stdout", "stderr") and isinstance(value, dict)
@@ -251,16 +261,17 @@ def show_outcome(name, value):
         contents = [value["default"]] * value["len"]
         for i, byte in value["items"]:
             contents[i] = byte
-        if all(0 <= v <= 255 for v in contents):
+        if all(type(v) is int and 0 <= v <= 255 for v in contents):
             data = bytes(contents)
             try:
                 return json.dumps(data.decode("utf-8"))
             except UnicodeDecodeError:
                 return repr(data)
-    return json.dumps(value)
+    return json.dumps(function_name(value, source))
 
 
 def explain(info):
+    source = info.get("file")
     pos = f'{info["file"]}:{info["line"]}:{info["column"]} ' if info.get("file") else ""
     name = info.get("instance", info.get("function"))
     head = f"{name} — " if name else ""
@@ -273,9 +284,9 @@ def explain(info):
     for key in ("inputs", "arguments"):
         if info.get(key):
             owner = info["function"] if key == "inputs" else info["callee"]
-            lines.append(owner + "(" + ", ".join(f"{k}={show_argument(v)}" for k, v in info[key].items()) + ")")
+            lines.append(owner + "(" + ", ".join(f"{k}={show_argument(v, source)}" for k, v in info[key].items()) + ")")
     if info.get("outcome"):
-        lines.append("  → " + ", ".join(f"{k}={show_outcome(k, v)}" for k, v in info["outcome"].items()))
+        lines.append("  → " + ", ".join(f"{k}={show_outcome(k, v, source)}" for k, v in info["outcome"].items()))
     if info.get("witness") == "chunk":
         chunk = info["chunk"]
         lines.append(f'Check {chunk["worker"]} on the possible chunk [{chunk["start"]}..{chunk["end"]}].')

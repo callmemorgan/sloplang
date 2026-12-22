@@ -200,7 +200,7 @@ Run `./slop focus example --file examples/contracts/payment.slop --prove`. The p
 | Slices | Read-only `in xs:[T]` for concrete integer elements. The spelling `[u8]` means [`Bytes`](#byte-strings-and-bounded-quantifiers). Lengths, indexing, subranges and calls that borrow them. |
 | Output | [Per-call `stdout` and `stderr`](#output-contracts), including writes by helpers, integer formatting and byte views. |
 | Parallel work | [Native `sum_chunks`](#parallel-chunk-proofs) with ordered output and [`try_sum_chunks`](#supervised-chunk-results) with pure workers and explicit failure. Both require immutable shared context. |
-| Storage | [Owned vectors](#owned-vectors) of integers, `ByteVec`, records holding them, moves, typed views and byte snapshots. |
+| Storage | [Owned vectors](#owned-vectors) of integers or [stored functions](#vectors-of-functions), `ByteVec`, records holding them, moves, typed views and byte snapshots. |
 | Code | Local bindings, assignment, blocks, conditionals, short-circuit tests, [loops, early returns and recursion](#induction-and-termination), named calls, disjoint `mut` arguments, integer conversions, record constructors, `Ok`, `Err`, propagation with `?` and exhaustive matches, including grouped cases without payloads |
 | Generics | [Concrete specializations](#generic-function-proofs) of contracted functions and [user-defined records and unions](#generic-records-and-variants). Each generic function needs a call site. |
 | Arithmetic | Ordinary arithmetic must fit its inferred type. [Bitwise operations](#bitwise-operations) use the width and sign of the word. Both signed and unsigned addition, subtraction and multiplication support explicit overflow policies. Both factors and the divisor [can vary](#variable-operands). Machine divisors can have either sign and must be nonzero. |
@@ -237,7 +237,7 @@ The caller evaluates the function and arguments once, from left to right. For ea
 
 A contract such as `ensures out==step(n)` uses each possible target's [checked equation](#proof-calls). This requires a pure function type with scalar arguments and a scalar result. For a capture-free lambda made of scalar operators, branches and integer conversions, Slop can reuse the checked result expression directly. It checks the lambda on its entire input domain and rebuilds its expression even when other proofs are cached. The lambda itself has no written contract, so its function report still says `safety_only`.
 
-The [tests](../lab/test_static_calls.py) cover stored values in parameters, results, locals, record fields and union payloads. Scoped callbacks, vectors of functions and instruction proofs for indirect calls are outside these rules. Eligible source proofs can still [replay without Z3](#source-proof-certificates).
+The [tests](../lab/test_static_calls.py) cover stored values in parameters, results, locals, record fields and union payloads. [Vectors of functions](#vectors-of-functions) also have storage and bounds checks. Scoped callbacks and instruction proofs for indirect calls are outside these rules. Eligible source proofs can still [replay without Z3](#source-proof-certificates).
 
 ## Lemmas
 
@@ -318,7 +318,15 @@ Every indexed read and replacement must stay in bounds. An append must fit in `i
 
 The JSON `storage` section lists the operations, element limits and allocation assumption. It reports 25 checks on a [model of the runtime helpers](../lab/prove_vector.py) separately from the obligations in Slop functions. Verification runs that model for the target width and stops if the reviewed helpers change. The build driver confirms their digest again after compilation.
 
-**What remains trusted.** The proof assumes valid incoming storage, successful allocation, correct copying and cleanup, and agreement between the model and the C implementation. It covers integer elements, including native word sizes. A vector of owners or records still falls outside this profile. [Execution tests](../lab/test_storage.py) check growth boundaries and trace allocations and releases on success, early return and propagated errors. The [report proof](#report-storage-and-cleanup) checks generated cleanup code for one particular program.
+**What remains trusted.** The proof assumes valid incoming storage, successful allocation, correct copying and cleanup, and agreement between the model and the C implementation. It covers integer elements, including native word sizes, and static function values. A vector of owners or records still falls outside this profile. [Execution tests](../lab/test_storage.py) check growth boundaries and trace allocations and releases on success, early return and propagated errors. The [report proof](#report-storage-and-cleanup) checks generated cleanup code for one particular program.
+
+### Vectors of functions
+
+The [replacement example](../GUIDE.md#replace-one-stored-function) reads a function from a vector, updates one slot and returns the saved function. Old copies keep their meaning even if the vector grows or moves. The same bounds rules apply to borrowed ranges and popped entries.
+
+The proof numbers the possible targets of a [stored call](#stored-functions) starting from zero, and the model reads each slot modulo the target count. That covers every valid choice and keeps the exact number written by `push` or `set`. The executable stores function pointers. The [build driver](../lab/verified.py) checks that each function pointer type in a vector matches the native word size and has no stricter alignment than a native word. Slop uses that size when it proves an append fits.
+
+The [tests](../lab/test_function_vectors.py) exercise every replacement position for table lengths 1 through 257, check the allocation boundary at both word sizes and reject a write while a borrowed view is live. These checks use the solver. Saved source proofs do not yet cover mutable vectors.
 
 ## Byte strings and bounded quantifiers
 

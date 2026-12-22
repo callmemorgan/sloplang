@@ -641,6 +641,33 @@ Use these saved proofs to run on a 64-bit host or build WebAssembly without Z3.
 
 Each command replays 27 source questions. [Calls through stored functions](design/verification.md#stored-functions) use the runtime stack guard. The linked instruction checker does not cover these calls.
 
+## Replace one stored function
+
+[This table](examples/contracts/routes.slop) holds functions that move a byte up or down. Calling `replace` returns the previous function so the caller can still use it.
+
+```slop
+pub fn replace(mut table:Vec[Action],i:usize,next:Action)->Action !{state}
+  requires i<table.len
+  ensures out==old(table[i])
+  ensures table.len==old(table.len) &&
+          all(0,table.len,|j| table[j]==(if i==j then next else old(table[j])))
+= {
+  let previous=table[i]
+  table.set(i,next)
+  previous
+}
+```
+
+The second promise covers every entry. Slot `i` gets `next`, and every other slot keeps its old function. Try writing to slot 0 every time.
+
+```sh
+./slop run examples/contracts/routes.slop
+./slop focus replace --file examples/contracts/routes.slop --prove \
+  --replace 'table.set(i,next)' 'table.set(0,next)'
+```
+
+Expect `postcondition`. In a two-entry table, writing to slot 0 leaves slot 1 unchanged when the caller asked to update slot 1. The counterexample shows the function names. Read the [vector proof rules](design/verification.md#vectors-of-functions) for the allocation assumptions.
+
 ## Prove a lemma once
 
 A **lemma** is a fact you prove once and use in other proofs. For example, splitting a nonempty range at its midpoint gives two useful facts. The midpoint is inside the range, and the right half gets the extra element when the length is odd.

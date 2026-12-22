@@ -334,7 +334,7 @@ class Program:
         self.specialized = any(f.template for f in self.functions.values())
         self.typed_slices = any(mode == "borrowed" and ty != "u8"
                                 for f in self.functions.values() for _, ty, mode in f.params)
-        self.storage = storage.profile(self.functions.values(), self.bounds, self.records, self.results)
+        self.storage = storage.profile(self.functions.values(), self.bounds, self.records, self.results, function_types)
         self.static = static_calls.Registry(self, function_types)
         self.output = output_logic.Effects(self.functions, self.static.targets)
         # Count resolved source calls once, including named chunk workers.
@@ -566,6 +566,7 @@ class Slice:
     reads: list
     literal: bytes | None = None
     encoding: byte_logic.Decimal | byte_logic.Choice | None = None
+    labels: tuple = ()
 
     def concrete(self, model):
         import z3
@@ -582,9 +583,25 @@ class Slice:
                     cells = z3.Store(cells, i, n)
         return cells
 
+    def decode(self, raw):
+        if not self.labels:
+            return raw
+        # Each function slot denotes one of a finite set of providers.
+        # Reading modulo its size covers all choices, preserves every tag
+        # stored by push/set, and needs no quantified bound on raw cells.
+        return static_calls.Reference(self.element, raw % len(self.labels), self.labels)
+
     def describe(self, model):
         start, size = values(model, self.start), values(model, self.length)
-        return byte_logic.describe(model, self.data, start, size)
+        description = byte_logic.describe(model, self.data, start, size)
+        if self.labels and "default" in description:
+            def label(index):
+                name, file = self.labels[index % len(self.labels)]
+                return {"function": name, "file": file}
+            description["default"] = label(description["default"])
+            description["items"] = [[i, value] for i, index in description["items"]
+                                    if (value := label(index)) != description["default"]]
+        return description
 
 
 @dataclass(frozen=True, slots=True)
@@ -655,7 +672,8 @@ def merge(ops, test, yes, no):
         if not isinstance(no, Slice) or yes.element != no.element:
             raise ValueError("incompatible vector elements")
         return Slice(yes.element, ops.If(test, yes.data, no.data), ops.If(test, yes.start, no.start),
-                     ops.If(test, yes.length, no.length), [], encoding=byte_logic.choice(test, yes, no))
+                     ops.If(test, yes.length, no.length), [], encoding=byte_logic.choice(test, yes, no),
+                     labels=yes.labels)
     if isinstance(yes, Marker):
         if yes != no:
             raise ValueError("incompatible markers")
@@ -856,22 +874,31 @@ class Check:
     def unsupported(self, node, feature):
         self.reject(node, "unsupported_proof", f"cannot prove {feature} in this profile")
 
+    def element_labels(self, ty, site):
+        if ty in SLICE_ELEMENTS:
+            return ()
+        static = self.program.static
+        if ty not in static.types:
+            self.unsupported(site, f"vector element {ty}")
+        if not static.targets[ty]:
+            self.unsupported(site, "a vector of functions without any stored targets")
+        return static.labels[ty][:len(static.targets[ty])]
+
     def borrowed(self, ty, site, *, owner=False):
-        if ty not in SLICE_ELEMENTS:
-            self.unsupported(site, f"borrowed [{ty}]")
+        labels = self.element_labels(ty, site)
         length = self.fresh("usize", site)
         start = self.ops.Int(f"start{self.serial}")
         data = self.ops.Array(f"slice{self.serial}", self.ops.IntSort(), self.ops.IntSort())
-        lo, hi = self.program.bounds[ty]
         self.add(start == 0)
         # Only typed vector storage has the slop_grow_array size bound.
         # Byte strings include files, stdin, literals and subranges.
         if ty != "u8" or owner:
-            self.add(length <= storage.limit(self.program.bounds, ty))
-        if self.program.quantified:
+            self.add(length <= storage.limit(self.program.bounds, ty, self.program.static.types))
+        if self.program.quantified and not labels:
+            lo, hi = self.program.bounds[ty]
             i = self.ops.Int("cell")
             self.add(self.ops.ForAll(i, self.ops.And(lo <= data[i], data[i] <= hi)))
-        return Slice(ty, data, start, length, [])
+        return Slice(ty, data, start, length, [], labels=labels)
 
     def literal(self, data):
         if data not in self.literals:
@@ -901,8 +928,6 @@ class Check:
         if ty == "Bytes":
             return self.borrowed("u8", site)
         if item := storage.element(ty):
-            if item not in SLICE_ELEMENTS:
-                self.unsupported(site, f"vector element {item}")
             return self.borrowed(item, site, owner=True)
         if ty in self.program.options:
             _, element = self.program.options[ty]
@@ -972,13 +997,14 @@ class Check:
         terms = self.terms((test, *assumptions))
         result = self.solver.check(*terms)
         solver = self.solver
-        expanded = self.words.used or self.substituted
-        if result == self.ops.unknown and expanded and self.program.logic in (LOGIC, "QF_NIA"):
-            # Substitute equalities for call results before splitting words
-            # into cases. Keep the entire original question, including all
-            # guards. A second unknown still cannot discharge an obligation.
-            solver = self.ops.Then("simplify", "propagate-values", "solve-eqs", "simplify",
-                                   "smt", ctx=self.context).solver()
+        expanded = (self.words.used or self.substituted) and self.program.logic in (LOGIC, "QF_NIA")
+        dispatch = self.program.storage and self.program.storage.get("function_elements")
+        if result == self.ops.unknown and (expanded or dispatch):
+            # Simplify quantified table updates or substitute equalities
+            # before splitting words. Keep the original facts and guards.
+            # A second unknown still cannot discharge an obligation.
+            passes = ("qe-light",) if dispatch else ("propagate-values", "solve-eqs", "simplify")
+            solver = self.ops.Then("simplify", *passes, "smt", ctx=self.context).solver()
             solver.set(rlimit=OPTIONS["rlimit"])
             solver.add(*self.solver.assertions(), *terms)
             if evidence is not None:
@@ -1496,16 +1522,16 @@ class Check:
             self.prove(self.ops.Implies(logic, safe), node, "contract_bounds",
                        f"contract is undefined because the {message}", outcome=detail)
         if node.kind == "slice":
-            return Slice(base.element, base.data, base.start + lo, hi - lo, base.reads)
+            return Slice(base.element, base.data, base.start + lo, hi - lo, base.reads, labels=base.labels)
         # Each observed cell has the element type's range. Unobserved
         # cells can always be filled with zero. Never assume index safety.
         position = base.start + i
         base.reads.append(position)
         value = base.data[position]
-        if not self.program.quantified:
+        if not self.program.quantified and not base.labels:
             lo, hi = self.program.bounds[base.element]
             self.add(lo <= value, value <= hi)
-        return value
+        return base.decode(value)
 
     def payload_equal(self, ty, left, right, node):
         # The enclosing union establishes one concrete layout on both
@@ -1671,7 +1697,8 @@ class Check:
                 and node.ty not in self.program.results and node.ty not in self.program.markers
                 and node.ty not in self.program.options and node.ty not in self.program.unions
                 and node.ty not in self.program.static.types
-                and not (node.ty.startswith("0V") and node.ty[2:] in SLICE_ELEMENTS)):
+                and not (node.ty.startswith("0V") and (node.ty[2:] in SLICE_ELEMENTS or
+                                                       node.ty[2:] in self.program.static.types))):
             self.unsupported(node, f"type {node.ty}")
 
         def evaluate(part, when=None, want=None):
@@ -2030,10 +2057,9 @@ class Check:
     def storage_operation(self, node, env, path, op):
         if op == "new":
             item = storage.element(node.ty)
-            if item not in SLICE_ELEMENTS:
-                self.unsupported(node, f"vector element {item}")
+            labels = self.element_labels(item, node)
             zero = self.ops.IntVal(0)
-            return Slice(item, self.ops.K(self.ops.IntSort(), zero), zero, zero, [])
+            return Slice(item, self.ops.K(self.ops.IntSort(), zero), zero, zero, [], labels=labels)
         if op == "move":
             # Native move checking consumes the binding. All reads of the
             # new name see the transferred contents. No copy of data occurs.
@@ -2065,7 +2091,12 @@ class Check:
             self.unsupported(receiver, "this vector receiver")
         if op == "extend":
             self.require_bytes(operands[0], node)
-        updated, result = storage.change(view, op, operands, self.active(path), self.prove, node, self.program.bounds)
+        if view.labels and op in ("set", "push"):
+            operands[-1] = static_calls.require(self, operands[-1], view.element, node).tag
+        updated, result = storage.change(view, op, operands, self.active(path), self.prove, node,
+                                         self.program.bounds, self.program.static.types)
+        if op == "pop":
+            result = view.decode(result)
         update(env, place, updated)
         return result
 

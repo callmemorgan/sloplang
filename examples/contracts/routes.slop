@@ -1,0 +1,35 @@
+pub type Action = static fn(u8)->u8 !{}
+
+fn up(n:u8)->u8 !{}
+  requires n<255
+  ensures out==n+1
+= n+1
+
+fn down(n:u8)->u8 !{}
+  requires n>0
+  ensures out==n-1
+= n-1
+
+// Return the previous action and leave the other entries alone.
+pub fn replace(mut table:Vec[Action],i:usize,next:Action)->Action !{state}
+  requires i<table.len
+  ensures out==old(table[i])
+  ensures table.len==old(table.len) &&
+          all(0,table.len,|j| table[j]==(if i==j then next else old(table[j])))
+= {
+  let previous=table[i]
+  table.set(i,next)
+  previous
+}
+
+fn main()->usize !{state,alloc}
+  ensures out==0
+= {
+  let mut table=Vec[Action]()
+  table.push(up)
+  table.push(up)
+  let previous=replace(mut table,1,down)
+  let first=table[0]
+  let current=table.pop()
+  if previous(0)==1 && first(0)==1 && current(255)==254 && table.len==1 then 0 else 1
+}
