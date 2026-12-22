@@ -68,12 +68,14 @@ fn check_wasm(mut self:Compiler,id:usize)->Unit = {
    if text(label)=="fs" || text(label)=="env" || text(label)=="parallel" || text(label)=="process" { unavailable(label) }
   }
  }
- for i in 0..arity(id) { check_wasm(child(id,i)) }
+ if !proof_only(k) {
+  for i in 0..arity(id) { check_wasm(child(id,i)) }
+ }
 }
 
 // Call names retain a declaration ID, with zero denoting a builtin or a
 // constructor. Qualified names already distinguish same-spelled imports.
-fn connect_calls(mut self:Compiler,id:usize)->Unit = if is_kind(id,KInvariant) then () else {
+fn connect_calls(mut self:Compiler,id:usize)->Unit = if proof_only(node_kind(id)) then () else {
  if is_kind(id,KCall) {
   let name=child(id,0)
   if number_of(name)==0 && !is_fact(name,ResultCall) && !is_fact(name,GenericCase) && !is_fact(name,VectorCall) {

@@ -147,6 +147,9 @@ def describe(report, as_json):
     safety = [item["name"] for item in rows if item["guarantee"] == "safety_only"]
     summary = " · ".join(["verified source", count(len(rows), "function"),
                           count(report["obligations"], "obligation")])
+    assertions = sum(len(row.get("assertions", [])) for row in rows)
+    if assertions:
+        summary += " · " + count(assertions, "prove statement")
     loops = sum(len(row.get("loops", [])) for row in rows)
     recursive = sum(row.get("recursive", False) for row in rows)
     if loops:

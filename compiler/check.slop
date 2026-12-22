@@ -103,6 +103,7 @@ fn check_stmt(mut self:Compiler,id:usize)->Unit = {
  else if k==KStore then check_store(id)
  else if k==KMatch then check_match(id,TUnit,false)
  else if k==KCall || k==KMethod || k==KTry then check(id,TUnit)
+ else if k==KProve then need(contracts_allowed(),id,"prove needs verification or explicit --no-verify")
  else if k==KUnit then annotate(id,TUnit)
  else error_at(id,"unsupported statement")
 }
@@ -329,7 +330,7 @@ fn check_as(mut self:Compiler,id:usize,want:Type,callee:Bytes,argument:usize)->U
    KUse | KFunction | KParams | KValues | KBorrowed | KShared | KExclusive |
    KExclusiveSlice | KRecord | KFieldDecl | KTags | KVariant | KCallback | KCallbackArgs |
    KEffects | KGenerics | KGeneric | KTypeApply | KWhere | KRequires | KEnsures |
-   KDecreases | KInvariant | KBlock | KBind | KMutable | KTypedBind | KTypedMutable |
+   KDecreases | KInvariant | KProve | KBlock | KBind | KMutable | KTypedBind | KTypedMutable |
    KAssign | KStore | KReturn | KBreak | KContinue | KScratch | KRangeLoop | KLoop |
    KArm | KLambda | KAlternatives | KUnit | KInvalid => bad_expr(id)
  }

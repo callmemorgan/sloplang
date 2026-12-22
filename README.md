@@ -41,6 +41,8 @@ On Linux x86-64, [build the increment example from its saved proof](GUIDE.md#bui
 
 Try `make check-certificate` to [replay the status filter’s proof](GUIDE.md#save-and-replay-a-proof). It uses the Slop compiler and Python 3.11 or later with no third-party packages. You can also save a proof for your own program if it fits the linear integer and Boolean profile.
 
+[Prove a fact inside a function](GUIDE.md#prove-a-fact-inside-a-function) with `prove lo+half <= hi`. See how to take a midpoint without overflowing, even when the two indices add up to more than `u32.max`.
+
 [Try a loop proof](GUIDE.md#prove-a-loop-and-a-recursive-call) to catch a packing error or a recursive call that makes no progress. [Prove a byte search](GUIDE.md#prove-a-search-over-binary-input) to check that the result is the first match.
 
 You can [build a native library](GUIDE.md#build-a-verified-native-library) and prove its exported functions for every input. Slop can also [check the linked WebAssembly instructions](GUIDE.md#prove-the-linked-webassembly) for a small set of programs. The included proofs let you [check both versions of the status filter](GUIDE.md#check-every-input-without-z3) for every `u32` input without Z3. You can recheck an existing library or module without running it.

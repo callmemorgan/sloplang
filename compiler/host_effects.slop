@@ -157,7 +157,7 @@ fn infer_effects(mut self:Compiler,program:usize,callbacks:Bool)->Unit = {
  self.effects.clear()
  let logical=words(if contracts_allowed() then self.nodes.len else 0)
  for n in 1..word_len(logical) {
-  if is_kind(n,KInvariant) { mark_logical(n,logical) }
+  if proof_only(node_kind(n)) { mark_logical(n,logical) }
  }
  if callbacks {
   for i in 0..self.nodes.len { self.effects.push(EffectInfo(0,0,0)) }

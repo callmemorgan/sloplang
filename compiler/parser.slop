@@ -213,7 +213,8 @@ fn statements(mut self:Parser)->Unit = {
 
 fn statement(mut self:Parser)->Unit = {
  let m=mark()
- if at("return") then {
+ if at("prove") then clause("prove")
+ else if at("return") then {
   advance()
   expression()
   finish(m,"return")

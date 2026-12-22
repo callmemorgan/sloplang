@@ -352,6 +352,9 @@ def main(compiler, project, name, *args):
             checked = ", ".join(result.get("instances", [name]))
             lines = ["  ·  ".join([f"proved {checked}", count(result["obligations"], "obligation"),
                                    count(len(result["functions"]), "function"), count(result["calls"], "call")])]
+            assertions = sum(len(row.get("assertions", [])) for row in result["functions"])
+            if assertions:
+                lines[0] += "  ·  " + count(assertions, "prove statement")
             lines.extend(assumptions(result))
             for rule in result.get("invariants", []):
                 lines.append(f'{rule["record"]}  ·  {rule["goal"]}')

@@ -526,6 +526,35 @@ Try changing `add_one(41)` to `add_one(255)` in a copy. The caller fails the pre
 
 A verified program needs a contract on `main` and public functions if they return a value or write to a parameter. It must [cover each output](design/verification.md#cover-each-output). A private helper that writes no stream can skip the postcondition. Its callers can then rely only on the output types. Look for `safety_only` in the report. [See the supported language and trusted components](design/verification.md#verified-builds). Use [Focus](tools/focus.md#prove-an-edit) for a library without a `main` or for trying an edit in memory.
 
+## Prove a fact inside a function
+
+How do you find the midpoint of two `u32` indices when their sum might overflow? The [midpoint example](examples/contracts/midpoint.slop) halves the distance between them first.
+
+```slop
+pub fn midpoint(lo hi:u32)->u32 !{}
+  requires lo <= hi
+  ensures lo <= out <= hi
+  ensures 2*out <= lo+hi < 2*out+2
+= {
+  let half = (hi-lo)/2
+  prove half <= hi-lo
+  prove lo+half <= hi
+  lo+half
+}
+```
+
+The first `prove` checks that half the distance fits in the gap. The second checks that adding it to `lo` stays within the upper bound. The contract can use `lo+hi` because it works with mathematical integers. The executable never adds the two indices.
+
+```sh
+./slop check examples/contracts/midpoint.slop
+./slop focus midpoint --file examples/contracts/midpoint.slop --prove \
+  --replace 'prove lo+half <= hi' 'prove lo+half < hi'
+```
+
+The second command should fail. When both indices are 1, the distance is zero and the midpoint equals the upper bound. Focus points to the failed claim and leaves the file untouched.
+
+Use [`prove`](design/verification.md#local-proof-statements) for a fact you need inside a function. Use `ensures` for a promise callers can rely on. A `prove` statement generates no runtime check, even with `--no-verify`.
+
 ## Save and replay a proof
 
 The [status filter](examples/contracts/service.slop) comes with a [saved proof](examples/contracts/service.proof). Try it from a fresh checkout with the usual bootstrap tools and Python 3.11 or later.

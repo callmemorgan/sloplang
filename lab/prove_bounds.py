@@ -748,7 +748,8 @@ def check_guard_lowering(functions, checked, emitted):
         case ("block", _, ("range_loop", "i", ("number", "0"), _, ("bind", "n", child),
               ("branch", ("both", eager, _), ("block", *_)), recurse), _) if (
                 child == ("call", "child", ID, i) and eager == ("call", "needs_temp", ID, i)
-                and recurse == ("branch", ("both", scan.var("declare_only"), ("negate", node_is(n, "invariant"))),
+                and recurse == ("branch", ("both", scan.var("declare_only"),
+                                           ("negate", ("call", "proof_only", ("call", "node_kind", n)))),
                                 ("block", ("call", "lower", n, ("yes",))))):
             pass
         case _:

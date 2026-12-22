@@ -14,6 +14,7 @@ from tools import certify
 
 SERVICE = builds.EXAMPLES/"service.slop"
 BATCHES = builds.EXAMPLES/"batches.slop"
+MIDPOINT = builds.EXAMPLES/"midpoint.slop"
 
 
 class ProofBuilds(unittest.TestCase):
@@ -29,7 +30,7 @@ class ProofBuilds(unittest.TestCase):
         return certify.certify(source or self.source, output=self.proof, compiler=builds.COMPILER, **options)
 
     def test_check_build_run_and_source_identity(self):
-        for source in (SERVICE, BATCHES, builds.EXAMPLES/"swap.slop"):
+        for source in (SERVICE, BATCHES, builds.EXAMPLES/"swap.slop", MIDPOINT):
             original = self.save(source)
             args = (source, "--proof", self.proof, "--json")
             check = json.loads(self.call("check", *args).stdout)
@@ -43,7 +44,7 @@ class ProofBuilds(unittest.TestCase):
             build = json.loads(self.call("build", *args, "-o", self.output).stdout)
             self.assertEqual(build.pop("executable_sha256"), sha256(self.output.read_bytes()).hexdigest())
             linked = build.pop("executable_proof", None)
-            self.assertEqual(linked is not None, source==SERVICE and native_proof.supported(64))
+            self.assertEqual(linked is not None, source in (SERVICE, MIDPOINT) and native_proof.supported(64))
             self.assertEqual(build, check)
             self.assertEqual(subprocess.check_output([self.output], timeout=5), b"")
             run = self.call("run", *args)

@@ -79,7 +79,7 @@ class Node:
         return cls(kind, start, end, ty, text, tuple(cls.read(item) for item in children))
 
     def nonlinear(self):
-        # Include contracts and loop invariants, even though call graph
+        # Include contracts and proof statements, even though call graph
         # traversal skips them. A constant on either side is still linear.
         if self.kind == "binary":
             left, op, right = self.args
@@ -102,7 +102,7 @@ class Node:
         return any(child.uses_arrays() for child in self.args)
 
     def calls(self):
-        if self.kind == "invariant":
+        if self.kind in ("invariant", "prove"):
             return
         if self.kind in ("call", "implicit_call"):
             yield self.args[0].text
@@ -172,10 +172,12 @@ class Function:
 
     def report(self, program, obligations, calls, vacuous):
         induction = list(loops(self.body))
+        assertions = [{"start": n.start, "end": n.end} for n in preorder(self.body) if n.kind == "prove"]
         return {
             **({"input": "stdin"} if self.stdin else {}),
             **({"writes": list(program.output.writes[self.symbol])} if program.output.writes[self.symbol] else {}),
             **({"loops": induction} if induction else {}),
+            **({"assertions": assertions} if assertions else {}),
             **({"decreases": program.source(self, self.measures[0])} if self.measures else {}),
             **({"recursive": True} if self.symbol in program.recursive else {}),
             "name": self.name, "file": program.paths[self.file], "effects": self.effects,
@@ -1708,7 +1710,7 @@ class Check:
             if a[0].text != "old" or len(a) != 2:
                 self.unsupported(node, "calls inside a contract")
             if old is None:
-                self.reject(node, "old_outside_ensures", "old needs an ensures clause or a loop invariant")
+                self.reject(node, "old_outside_ensures", "old needs an ensures clause, loop invariant or prove statement")
             place = a[1]
             if place.kind in ("index", "slot_index"):
                 base = place.args[0]
@@ -2175,7 +2177,19 @@ class Check:
             return None
         if returns:
             return self.expr(node, env, path)
-        if node.kind in ("loop", "range_loop"):
+        if node.kind == "prove":
+            # Discharge the claim before making it available. Both the
+            # obligation and the new fact refer to this path and state.
+            guard = self.active(path)
+            claim = self.predicate(node, env, self.initial, guard=guard)
+            fact = self.ops.Implies(guard, claim)
+            names = {term.text for term in preorder(node.args[0]) if term.kind == "NAME"}
+            self.prove(fact, node, "assertion", "the claim may be false here",
+                       goal=self.program.source(self.fn, node),
+                       outcome={k: v for k, v in env.items() if k in names and
+                                (k not in self.initial or k in self.locals)})
+            self.add(fact)
+        elif node.kind in ("loop", "range_loop"):
             self.loop(node, env, path)
         elif node.kind == "match":
             self.match(node, env, path, returns=False)

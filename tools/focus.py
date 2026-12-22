@@ -222,7 +222,7 @@ def scoped_nodes(fn, data):
     stack = [(fn, frozenset())]
     while stack:
         node, bound = stack.pop()
-        if node.kind in ("requires", "ensures", "decreases"):
+        if node.kind in ("requires", "ensures", "decreases", "invariant", "prove"):
             # Logical operators such as old(...) are not runtime calls.
             # Loop measures are plain expression children in the parser.
             continue

@@ -66,7 +66,7 @@ def loop_parts(node):
 
 def preorder(node):
     yield node
-    if node.kind != "invariant":
+    if node.kind not in ("invariant", "prove"):
         for child in node.args:
             yield from preorder(child)
 

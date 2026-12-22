@@ -254,7 +254,7 @@ fn focus_walk(in self:Compiler,index:FocusIndex,uses:FocusUses,scope:FocusScope,
  for i in 0..arity(id) {
   let item=child_at(n,ChildIndex(i))
   let kind=node_kind(item.raw)
-  if kind!=KName { focus_walk(index,uses,scope,item) }
+  if kind!=KName && !proof_only(kind) { focus_walk(index,uses,scope,item) }
   if is_binding(kind) then {
    focus_bind(scope,child(item.raw,0))
    if (kind==KBind || kind==KTypedBind) && named_call(initializer(item.raw),"baseline") {

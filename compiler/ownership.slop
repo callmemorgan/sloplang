@@ -111,7 +111,9 @@ fn forbid_access(mut self:Compiler,id loan:usize,guard:AccessGuard)->Unit = {
    DuringView(origin) => live_view_issue(here,loan,origin,moving)
   }
  }
- for i in 0..arity(id) { forbid_access(child(id,i),loan,guard) }
+ if !proof_only(k) {
+  for i in 0..arity(id) { forbid_access(child(id,i),loan,guard) }
+ }
 }
 
 // Active names cannot be shadowed. A binding inside the returned expression
@@ -119,7 +121,9 @@ fn forbid_access(mut self:Compiler,id loan:usize,guard:AccessGuard)->Unit = {
 fn binds_name(in self:Compiler,id:usize,name:Bytes)->Bool = {
  let mut found=(is_binding(node_kind(id)) && spelling(id,0)==name) ||
   (is_kind(id,KArm) && arity(id)==3 && spelling(id,1)==name)
- for i in 0..arity(id) { found=found || binds_name(child(id,i),name) }
+ if !proof_only(node_kind(id)) {
+  for i in 0..arity(id) { found=found || binds_name(child(id,i),name) }
+ }
  found
 }
 
@@ -141,7 +145,7 @@ fn check_transfers(mut self:Compiler,scope slot expr:usize,binding:Bool)->Unit =
   if !is_kind(site,KReturn) || !binds_name(site,spelling(source,0)) {
    for i in slot+1..arity(scope) { forbid_access(child(scope,i),source,AfterMove) }
   }
- } else if is_kind(site,KReturn) then {
+ } else if is_kind(site,KReturn) && !proof_only(node_kind(expr)) then {
   // A return can transfer an outer owner through a block or any match arm.
   for i in 0..arity(expr) { check_transfers(scope,slot,child(expr,i),false) }
  } else if owner_constructor(expr) {
@@ -215,7 +219,7 @@ fn check_owners(mut self:Compiler,id:usize)->Unit = {
    if owner(inferred_type(value)) { check_transfers(id,i,value,true) }
   }
   if is_kind(n,KReturn) && i+1<arity(id) { check_transfers(id,i,child(n,0),false) }
-  if !is_kind(n,KInvariant) { check_owners(n) }
+  if !proof_only(node_kind(n)) { check_owners(n) }
  }
 }
 
@@ -260,7 +264,9 @@ fn check_scratch(mut self:Compiler,id:usize)->Unit = {
   let source=type_id(inferred_type(child(id,0)))
   need(scratch_value(child_type(source,2)),id,"scratch value cannot escape through ?")
  }
- for i in 0..arity(id) { check_scratch(child(id,i)) }
+ if !proof_only(k) {
+  for i in 0..arity(id) { check_scratch(child(id,i)) }
+ }
 }
 
 // The type checker has emptied the local table. During emission use it

@@ -19,7 +19,7 @@ fn statement_start(in self:Compiler,id:usize)->usize = {
 fn locate_exits(mut self:Compiler,id loop_id fn_id:usize)->Unit = {
  let k=node_kind(id)
  // A lifted callback resolves its exits against its own function.
- if k==KLambda || k==KInvariant then ()
+ if k==KLambda || proof_only(k) then ()
  else if k==KBreak || k==KContinue then {
   need(!compiler_mode(),id,"loop jumps are unavailable in compiler mode")
   need(loop_id!=0,id,"jump outside loop")

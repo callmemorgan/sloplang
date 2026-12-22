@@ -35,6 +35,8 @@ fn main()->Unit = print_num(square(7))
 
 Use `while p decreases n { ... }` with a measure that falls on each completed iteration. Both `for` and `while` support `break` and `continue`. Exit a function early with `return value` or `return ()`. Use braces around a conditional return, as in `if done { return 0 }`. A local name cannot shadow an active binding.
 
+Use [`prove condition`](verification.md#local-proof-statements) inside a block to check a fact at that point. Slop checks every path that reaches it and emits no runtime instructions for the statement. Use `ensures` for facts callers need.
+
 Write `while p invariant rule decreases n { ... }` or `for i in lo..hi invariant rule { ... }`. You can repeat `invariant` for independent facts. In a recursive function, add `decreases n` before `=`. See [how Slop checks termination](verification.md#induction-and-termination).
 
 Write `x |> f(y)` for `f(x,y)` or `x |> f` for `f(x)`. Each input runs once, before the other arguments. A chain can continue on a new line starting with `|>`. Use parentheses in `(x |> f)==0`. Use `x |> parse()?` to propagate a failed result.

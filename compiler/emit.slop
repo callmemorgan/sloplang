@@ -92,7 +92,7 @@ fn lower(mut self:Compiler,id:usize,declare_only:Bool)->Unit = {
     write(", ")
    }
   }
-  if declare_only && !is_kind(n,KInvariant) { lower(n,true) }
+  if declare_only && !proof_only(node_kind(n)) { lower(n,true) }
  }
  if !declare_only {
   write_expr(id)
@@ -223,7 +223,7 @@ fn write_expr(mut self:Compiler,id:usize)->Unit = {
    KUse | KFunction | KParams | KValues | KBorrowed | KShared | KExclusive |
    KExclusiveSlice | KRecord | KFieldDecl | KTags | KVariant | KCallback | KCallbackArgs |
    KEffects | KGenerics | KGeneric | KTypeApply | KWhere | KRequires | KEnsures |
-   KDecreases | KInvariant | KBlock | KBind | KMutable | KTypedBind | KTypedMutable |
+   KDecreases | KInvariant | KProve | KBlock | KBind | KMutable | KTypedBind | KTypedMutable |
    KAssign | KStore | KReturn | KBreak | KContinue | KScratch | KRangeLoop | KLoop | KMatch |
    KArm | KLambda | KAlternatives | KUnit | KTry | KMinus | KInvalid => bad_emit(id)
  }
@@ -291,7 +291,7 @@ fn write_stmt(mut self:Compiler,id:usize)->Unit = {
  else if k==KCall || k==KMethod then {
   lower(id,false)
   write(";\n")
- } else if k==KUnit then () else error_at(id,"cannot emit statement")
+ } else if k==KUnit || k==KProve then () else error_at(id,"cannot emit statement")
 }
 
 fn function_body(mut self:Compiler,body:usize,result:Type)->Unit =

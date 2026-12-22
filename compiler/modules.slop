@@ -79,7 +79,7 @@ fn resolve_bare(mut self:Compiler,id:usize)->Unit =
 
 // Logical clauses use the declaring module's proof vocabulary. Do not
 // resolve old(...) or contract patterns as executable names.
-fn resolve_calls(mut self:Compiler,d id params:usize)->Unit = if is_kind(id,KInvariant) then () else {
+fn resolve_calls(mut self:Compiler,d id params:usize)->Unit = if proof_only(node_kind(id)) then () else {
  let k=node_kind(id)
  if k==KCall && arity(id)>1 && is_kind(child(id,1),KCall) { resolve_filter(id,params) }
  if typed_binding(k) then resolve_type(d,child(id,1),false)

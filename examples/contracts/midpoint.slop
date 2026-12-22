@@ -1,0 +1,19 @@
+// The sum of two valid indices can overflow. Halve their distance first.
+pub fn midpoint(lo hi:u32)->u32 !{}
+  requires lo <= hi
+  ensures lo <= out <= hi
+  ensures 2*out <= lo+hi < 2*out+2
+= {
+  let half = (hi-lo)/2
+  prove half <= hi-lo
+  prove lo+half <= hi
+  lo+half
+}
+
+fn main()->usize !{}
+  ensures out == 0
+= {
+  let mid = midpoint(4294967292,4294967295)
+  prove mid == 4294967293
+  if mid==4294967293 then 0 else 1
+}

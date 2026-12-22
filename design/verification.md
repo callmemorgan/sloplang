@@ -145,6 +145,16 @@ The proof trusts the native parser, name resolver, type, effect and loan checks,
 
 Run `make check-proofs` with the [development dependencies](../GUIDE.md#development-setup). One [test](../lab/test_focus_proof.py) checks a transfer over two bytes and compares the same bodies compiled without the clauses against an independent calculation for all 65,536 input pairs. A [second check](../lab/check_focus_proofs.py) varies one byte rotation, compares 10,000 functions against exhaustive input tables and checks each reported witness. It starts from proved implementations of the same contracts and checks that only the 500 unchanged bodies get cache hits. These exercises cover specific programs and leave the verifier itself unproved.
 
+## Local proof statements
+
+Write `prove condition` as a statement in a block. The [midpoint example](../GUIDE.md#prove-a-fact-inside-a-function) checks two intermediate bounds before it adds two machine integers. The condition must be a Boolean expression in the contract language. It can refer to locals, current values and `old(place)` at function entry. The result name `out` belongs to postconditions.
+
+The [verifier](../lab/contracts.py) checks that the expression is defined and true on every path that reaches the statement. A return, a failed `?` or a loop jump can rule out a path. In a loop the claim must hold for any iteration allowed by the invariant and the guard. Once the check succeeds, later steps can use the fact under its original path condition and with the values it described. The fact stays private to the body. A caller still needs an `ensures` clause to rely on a result.
+
+An unproved claim stops verification at the statement. When a counterexample is available, the report includes the claim, inputs and relevant local values. A loop witness can describe a state allowed by the invariant that an actual run never reaches. On success, `--json` lists the source byte ranges of `assertions` for each function that contains them. [Saved proofs](#source-proof-certificates) include these obligations within the supported arithmetic subset.
+
+The compiler erases the statement. With `--no-verify`, it skips the proof too. A program that must reject bad input at runtime needs an executable guard.
+
 ## Induction and termination
 
 [Try both examples](../GUIDE.md#prove-a-loop-and-a-recursive-call). The [verifier](../lab/contracts.py) proves a single arbitrary step under the loop invariant. This covers any number of iterations.

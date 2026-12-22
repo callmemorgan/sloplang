@@ -56,7 +56,7 @@ def check_context(functions):
         raise ValueError("unsupported function traversal")
     match functions["locate_exits"][-1]:
         case ("block", binding, ("branch", inline, ("unit",), ("branch", jumps, _, ("block", *_, hook, _, loop)))):
-            if (binding != tag or inline != ("either", kind_is(kind, "lambda"), kind_is(kind, "invariant"))
+            if (binding != tag or inline != ("either", kind_is(kind, "lambda"), ("call", "proof_only", kind))
                     or jumps != ("either", kind_is(kind, "break"), kind_is(kind, "continue"))
                     or hook != ("branch", is_range, ("block", ("call", "mark_successors", ID)))
                     or loop != ("range_loop", "i", ZERO, ("call", "arity", ID), visit)):

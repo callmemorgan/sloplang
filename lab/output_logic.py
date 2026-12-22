@@ -90,7 +90,7 @@ class Effects:
             # An edit that removes the only write still has a contract
             # about that stream. Interpret it as the empty sequence.
             declared = {s for clause in fn.post for s in mentions(clause)}
-            declared.update(s for n in preorder(fn.body) if n.kind == "invariant"
+            declared.update(s for n in preorder(fn.body) if n.kind in ("invariant", "prove")
                             for rule in n.args for s in mentions(rule))
             ordinary = {p for p, _, _ in fn.params}
             self.used[name] = tuple(s for s in STREAMS if s in emissions[name] or

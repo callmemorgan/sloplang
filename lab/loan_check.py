@@ -44,9 +44,24 @@ class Scope:
 def check(program):
     moves = views = 0
 
+    def reads(node, scope):
+        # A logical expression observes names but never moves or borrows
+        # storage. old(...) refers to the function's entry snapshot.
+        if node.kind == "call" and node.args[0].text == "old":
+            return
+        if node.kind in ("variable", "field", "length", "index", "slice") and node.args[0].kind == "NAME":
+            owner = node.args[0].text
+            if owner in scope.moved:
+                program.reject(fn, node, "use_after_move", "an owner has already been transferred", owner=owner)
+        for child in node.args:
+            reads(child, scope)
+
     def visit(node, scope):
         nonlocal moves, views
         k, a = node.kind, node.args
+        if k in ("invariant", "prove"):
+            reads(node, scope)
+            return
         if k in ("block", "range_loop", "loop", "return"):
             # A view ends with its block. Transfers between bindings stay
             # inside one block. A return transfers only on its exiting path.
@@ -68,9 +83,6 @@ def check(program):
                     program.reject(fn, init, "loan_origin", "a vector view needs a named source")
                 scope.views[a[0].text] = source
                 views += 1
-            return
-        if k == "call" and a[0].text == "old":
-            # This occurrence names the entry snapshot.
             return
         moving = operation(node) == "move"
         if moving:
