@@ -73,7 +73,9 @@ class Equations:
 
         def pure(fn):
             return (not fn.effects and not program.output.used[fn.symbol]
-                    and all(mode == "values" and ty in scalar for _, ty, mode in fn.params))
+                    and all((mode == "values" and (ty in scalar or ty == "Bytes")) or
+                            (mode == "borrowed" and ty in program.bounds)
+                            for _, ty, mode in fn.params))
 
         # A lemma is a property of its inputs. Classify the declaration
         # the same way when focused on its own or imported by a caller.
@@ -119,7 +121,8 @@ class Equations:
                                        "a stored proof call needs a pure function type and a scalar result")
                 if not pure(target):
                     program.reject(caller, site, "unsupported_proof",
-                                   "a proof call needs a pure function with scalar arguments", callee=target.name)
+                                   "a proof call needs a pure function taking scalars, bytes or read-only integer slices",
+                                   callee=target.name)
                 if target.result == "Unit":
                     if id(site) not in statements:
                         program.reject(caller, site, "unsupported_proof",
@@ -163,9 +166,12 @@ def arguments(check, node, evaluate, guard):
     if check.expansions > MAX_EXPANSIONS:
         check.reject(check.fn.node, "proof_limit", "too many proof calls in one function")
     actual = {}
-    for arg, (name, ty, _) in zip(node.args[1:], target.params, strict=True):
+    for arg, (name, ty, mode) in zip(node.args[1:], target.params, strict=True):
         value = evaluate(arg)
-        if ty == "Bool":
+        if mode == "borrowed" or ty == "Bytes":
+            element = ty if mode == "borrowed" else "u8"
+            actual[name] = check.proof_slice(value, element, arg, guard, target, name)
+        elif ty == "Bool":
             actual[name] = check.boolean(value, arg)
         else:
             actual[name] = check.integer(value, arg)

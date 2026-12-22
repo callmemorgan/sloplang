@@ -431,9 +431,9 @@ A verified `main(in src:[u8])` can read arbitrary bytes. In a specification or i
 
 ## Proof calls
 
-Use a [pure helper](verification.md#proof-calls) in a contract or proof statement if its `ensures` defines `out` by equality. Keep the helper non-generic and use only integer or Boolean inputs and results. The verifier checks its preconditions wherever the equation applies. Try the [page counter](../GUIDE.md#reuse-a-verified-helper).
+Use a [pure helper](verification.md#proof-calls) in a contract or proof statement if its `ensures` defines `out` by equality. The helper must be non-generic and return an integer or Boolean. It can take integers, Booleans, `Bytes` and [read-only integer slices](../GUIDE.md#read-a-slice-in-a-proof). The verifier checks its preconditions wherever the equation applies. Try the [page counter](../GUIDE.md#reuse-a-verified-helper).
 
-Write [`prove split_fits(n)`](verification.md#lemmas) to apply a verified lemma. A lemma is a pure, non-generic `Unit` function with an `ensures` clause and integer or Boolean arguments passed by value. The [binary search](../GUIDE.md#prove-a-lemma-once) uses one to show that its midpoint stays inside a nonempty range.
+Write [`prove split_fits(n)`](verification.md#lemmas) to apply a verified lemma. A lemma is a pure, non-generic `Unit` function with an `ensures` clause. It accepts the same inputs as a proof helper. The [binary search](../GUIDE.md#prove-a-lemma-once) uses one to show that its midpoint stays inside a nonempty range.
 
 ## Focus proofs
 

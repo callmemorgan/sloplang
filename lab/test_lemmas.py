@@ -105,9 +105,9 @@ fn f(x:u8)->u8 ensures out==x = {
         self.check(POSITIVE+USE.replace("ensures out", "requires positive(x) ensures out"),
                    code="unsupported_proof")
 
-    def test_no_effects_borrows_or_mutation(self):
+    def test_no_effects_owners_or_mutation(self):
         for helper in ("fn positive(mut n:u8)->Unit ensures n==old(n) = ()",
-                       "fn positive(in n:[u8])->Unit ensures n.len>=0 = ()",
+                       "fn positive(in n:Vec[u8])->Unit ensures n.len>=0 = ()",
                        "fn positive(n:u8)->Unit !{state} ensures n>=0 = ()",
                        'fn positive(n:u8)->Unit !{io} ensures stdout==byte(n) = write_byte(n)',
                        'fn positive(n:u8)->Unit ensures stdout=="" = ()'):
@@ -285,7 +285,14 @@ class LemmaBuilds(unittest.TestCase):
     @unittest.skipUnless(native_proof.supported(64), "Linux x86-64 required")
     def test_linked_integer_checks_include_the_lemma(self):
         proof = self.work/"upper.proof"
-        certify.certify(UPPER, compiler=builds.COMPILER, output=proof, library="upper_half")
+        report = certify.certify(UPPER, compiler=builds.COMPILER, output=proof, library="upper_half")
+        if report["usize_bits"] != 64:
+            # A 64-bit test runner can be driving a 32-bit Slop compiler.
+            for saved in (None, proof):
+                with self.assertRaises(verified.Failure) as caught:
+                    library.build(UPPER, ["upper_half"], compiler=builds.COMPILER, proof=saved, output=self.output)
+                self.assertEqual(caught.exception.fields["code"], "code_profile")
+            return
         native = library.build(UPPER, ["upper_half"], compiler=builds.COMPILER, cc="cc", output=self.output)
         again = library.build(UPPER, ["upper_half"], compiler=builds.COMPILER, proof=proof, recheck=self.output)
         self.assertEqual(native["executable_proof"]["functions"], again["executable_proof"]["functions"])

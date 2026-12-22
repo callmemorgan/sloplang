@@ -1,0 +1,26 @@
+// A read at or past the end yields zero, including on an empty input.
+fn at(s:Bytes,i:usize)->usize !{}
+  ensures out==(if i<s.len then widen(s[i]) else 0)
+= if i<s.len then widen(s[i]) else 0
+
+fn head(in src:[u8])->u8 !{}
+  requires src.len>0
+  ensures out==at(src,0)
+= src[0]
+
+// The first byte of this nonempty suffix is byte i of the whole input.
+fn suffix(in src:[u8],i:usize)->Unit !{}
+  requires i<src.len
+  ensures head(src[i..src.len])==src[i]
+= ()
+
+pub fn peek(src:Bytes,i:usize)->usize !{}
+  ensures out==at(src,i)
+= {
+  if i>=src.len { return 0 }
+  prove suffix(src,i)
+  widen(head(src[i..src.len]))
+}
+
+fn main()->usize ensures out==0 =
+  if peek("abc",1)==98 && peek("abc",3)==0 && peek("",usize_max())==0 then 0 else 1

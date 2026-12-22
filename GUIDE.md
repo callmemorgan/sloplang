@@ -608,6 +608,35 @@ pub fn pages(length:usize)->usize !{}
 
 The first command [shows both helper contracts](tools/focus.md#see-the-helpers-in-a-proof), and the second verifies the program. The edit should fail. At exactly 4,096 bytes the last byte is at offset 4,095. The edited function would count two pages. See [which helpers a proof can use](design/verification.md#proof-calls).
 
+## Read a slice in a proof
+
+[`peek`](examples/contracts/peek.slop) returns the byte at offset `i`, or zero if the input ends before that byte. Its contract uses `at` to describe the answer. The implementation takes a slice starting at `i` and reads its first byte.
+
+```slop
+pub fn peek(src:Bytes,i:usize)->usize !{}
+  ensures out==at(src,i)
+= {
+  if i>=src.len { return 0 }
+  prove suffix(src,i)
+  widen(head(src[i..src.len]))
+}
+```
+
+The [lemma](#prove-a-lemma-once) `suffix` says that the first byte of `src[i..src.len]` is `src[i]`. Its precondition requires `i<src.len`. Try letting the end position through.
+
+```sh
+./slop run examples/contracts/peek.slop
+./slop focus peek --file examples/contracts/peek.slop --prove \
+  --replace 'i>=src.len' 'i>src.len'
+```
+
+Expect `precondition`. An empty input with `i=0` reaches the lemma with no first byte to read. You can also [replay the saved proof](examples/contracts/peek-wasm.proof) of the original program without installing Z3.
+
+```sh
+./slop certify examples/contracts/peek.slop --target wasm32-wasi \
+  --recheck examples/contracts/peek-wasm.proof
+```
+
 ## Prove a stored call
 
 [This example](examples/contracts/steps.slop) moves a byte up one step. At 255 it goes down to 254. The two functions accept different inputs. `up` requires `n<255`, and `down` requires `n>0`.

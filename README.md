@@ -39,7 +39,7 @@ Change the call to `add_one(255)` and the proof fails before the C compiler runs
 
 On Linux x86-64, [build the increment example from its saved proof](GUIDE.md#build-with-a-saved-proof) without installing Z3. Slop checks the source and the exit instructions of the executable.
 
-Try `make check-certificate` to replay eleven proofs, including a [stored call](GUIDE.md#prove-a-stored-call), a [cursor update](GUIDE.md#prove-a-cursor-update), a [scan that breaks ties](GUIDE.md#find-the-first-maximum) and a [binary search over sorted bytes](GUIDE.md#build-a-byte-search-without-z3). It uses the Slop compiler and Python 3.11 or later with no third-party packages. You can also save a proof for your own program if it fits the [supported proof rules](design/verification.md#source-proof-certificates).
+Try `make check-certificate` to replay twelve proofs, including a [slice read](GUIDE.md#read-a-slice-in-a-proof), a [stored call](GUIDE.md#prove-a-stored-call), a [cursor update](GUIDE.md#prove-a-cursor-update), a [scan that breaks ties](GUIDE.md#find-the-first-maximum) and a [binary search over sorted bytes](GUIDE.md#build-a-byte-search-without-z3). It uses the Slop compiler and Python 3.11 or later with no third-party packages. You can also save a proof for your own program if it fits the [supported proof rules](design/verification.md#source-proof-certificates).
 
 [Prove a fact inside a function](GUIDE.md#prove-a-fact-inside-a-function) with `prove lo+half <= hi`. See how to take a midpoint without overflowing, even when the two indices add up to more than `u32.max`.
 

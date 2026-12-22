@@ -237,9 +237,11 @@ check-certificate: ready
 	    --target wasm32-wasi --recheck examples/contracts/accept-wasm.proof
 	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/steps.slop \
 	    --target wasm32-wasi --recheck examples/contracts/steps-wasm.proof
+	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/peek.slop \
+	    --target wasm32-wasi --recheck examples/contracts/peek-wasm.proof
 
 check-verified: ready build/slop-test
-	SLOPC="$(SLOPC)" $(PYTHON) -m unittest lab.test_verified lab.test_policy lab.test_induction lab.test_assertions lab.test_ghosts lab.test_proof_calls lab.test_lemmas \
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest lab.test_verified lab.test_policy lab.test_induction lab.test_assertions lab.test_ghosts lab.test_proof_calls lab.test_slice_calls lab.test_lemmas \
 	    lab.test_byte_contracts lab.test_bit_contracts lab.test_data_contracts lab.test_storage lab.test_output_contracts \
 	    lab.test_parallel_contracts lab.test_supervised_contracts lab.test_invariants lab.test_wasm_proof lab.test_native_proof \
 	    lab.test_library lab.test_local_state lab.test_mut_contracts lab.test_module_contracts lab.test_static_calls lab.test_function_vectors lab.test_variable_arithmetic lab.test_code_division lab.test_machine_words lab.test_output_coverage \

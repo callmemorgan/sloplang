@@ -310,7 +310,14 @@ class LinkedEquations(unittest.TestCase):
     @unittest.skipUnless(native_proof.supported(64), "Linux x86-64 required")
     def test_native_code_has_to_meet_the_expanded_postcondition(self):
         proof = self.work/"pages.proof"
-        certify.certify(PAGES, compiler=builds.COMPILER, output=proof, library="pages")
+        report = certify.certify(PAGES, compiler=builds.COMPILER, output=proof, library="pages")
+        if report["usize_bits"] != 64:
+            # A 64-bit test runner can be driving a 32-bit Slop compiler.
+            for saved in (None, proof):
+                with self.assertRaises(verified.Failure) as caught:
+                    library.build(PAGES, ["pages"], compiler=builds.COMPILER, proof=saved, output=self.output)
+                self.assertEqual(caught.exception.fields["code"], "code_profile")
+            return
         for cc in ("cc", "clang"):
             if shutil.which(cc):
                 with self.subTest(cc=cc):

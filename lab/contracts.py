@@ -852,6 +852,7 @@ class Check:
         self.expansions = 0
         self.calls = []
         self.counts = tally.Counts()
+        self.precondition = None
         self.windows = []
         self.reductions = []
         self.losses = []
@@ -1169,9 +1170,9 @@ class Check:
             if mode == "exclusive":
                 self.locals[name] = ty
         for clause in f.pre:
-            if any(n.kind == "call" and n.args[0].text == "count_byte" for n in preorder(clause)):
-                self.unsupported(clause, "count_byte in a precondition")
+            self.precondition = clause
             self.add(self.predicate(clause, self.initial, check_reads=True))
+            self.precondition = None
         if self.model(self.ops.BoolVal(True), f.node) is None:
             self.reject(f.pre[0] if f.pre else f.node, "empty_domain", "no input meets the precondition")
 
@@ -1809,7 +1810,10 @@ class Check:
             if a[0].text == "count_byte":
                 if len(a) != 3:
                     self.reject(node, "contract_type", "count_byte expects a byte string and a byte")
-                if isinstance(self.scope, Record):
+                # A checked equation can contain a count several calls away.
+                if self.precondition is not None:
+                    self.unsupported(self.precondition, "count_byte in a precondition")
+                if isinstance(self.fn, Record) or isinstance(self.scope, Record):
                     self.unsupported(node, "count_byte in a record invariant")
                 view = self.require_bytes(evaluate(a[1]), a[1])
                 value = self.integer(evaluate(a[2]), a[2])
@@ -2023,6 +2027,21 @@ class Check:
         self.prove(self.ops.Implies(self.active(path), fits), node, "out_of_range",
                    f"operation can leave the {node.ty} range",
                    outcome={"value": value})
+
+    def proof_slice(self, value, element, node, guard, target, name):
+        if not isinstance(value, Slice) or value.element != element:
+            self.reject(node, "contract_type", f"expected a read-only [{element}] argument to {target.name}")
+        if guard is not None:
+            # Logical byte strings (e.g. concat or an output trace) can be
+            # longer than any runtime argument. Establish the same bounds
+            # that the helper's proof assumed at entry.
+            limit = (self.program.bounds["usize"][1] if element == "u8"
+                     else storage.limit(self.program.bounds, element))
+            fits = self.ops.And(0 <= value.length, value.length <= limit)
+            self.prove(self.ops.Implies(guard, fits), node, "contract_range",
+                       f"argument {name} to {target.name} may be too long",
+                       callee=target.name, outcome={"length": value.length, "limit": self.ops.IntVal(limit)})
+        return value
 
     def require_bytes(self, value, node):
         if not isinstance(value, Slice) or value.element != "u8":
