@@ -13,13 +13,15 @@ from graphlib import CycleError, TopologicalSorter
 import z3
 
 if __package__:
+    from . import byte_logic
     from .induction import loop_parts, loops, preorder, proof_order
 else:
+    import byte_logic
     from induction import loop_parts, loops, preorder, proof_order
 
 OPTIONS = {"rlimit": 100_000, "random_seed": 0}
 LOGIC = "QF_LIA"
-SLICE_ELEMENTS = {"u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize"}
+SLICE_ELEMENTS = {"u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize"}
 COMPARE = {"<": operator.lt, ">": operator.gt, "<=": operator.le, ">=": operator.ge,
            "==": operator.eq, "!=": operator.ne}
 ARITHMETIC = {"+": operator.add, "-": operator.sub, "*": operator.mul,
@@ -60,6 +62,15 @@ class Node:
     def read(cls, row):
         kind, start, end, ty, text, *children = row
         return cls(kind, start, end, ty, text, tuple(cls.read(item) for item in children))
+
+    def uses_arrays(self):
+        if self.kind == "string" or self.ty == "Bytes":
+            return True
+        if self.kind == "NAME" and self.text == "Bytes":
+            return True
+        if self.kind == "call" and self.args[0].text == "all":
+            return True
+        return any(child.uses_arrays() for child in self.args)
 
     def calls(self):
         if self.kind == "invariant":
@@ -118,12 +129,18 @@ class Function:
         return self.node.args[-1]
 
     @property
+    def stdin(self):
+        return (self.symbol == "main" and len(self.params) == 1
+                and self.params[0][1:] == ("u8", "borrowed"))
+
+    @property
     def measures(self):
         return tuple(c for c in self.node.args[3:-1] if c.kind == "decreases")
 
     def report(self, program, obligations, calls, vacuous):
         induction = list(loops(self.body))
         return {
+            **({"input": "stdin"} if self.stdin else {}),
             **({"loops": induction} if induction else {}),
             **({"decreases": program.source(self, self.measures[0])} if self.measures else {}),
             **({"recursive": True} if self.symbol in program.recursive else {}),
@@ -242,7 +259,13 @@ class Program:
         self.targets = [f for f in self.functions.values() if (f.template or f.symbol) == data["target"]]
         self.specialized = any(f.template for f in self.functions.values())
         slices = any(mode == "borrowed" for f in self.functions.values() for _, _, mode in f.params)
-        self.logic = "QF_AUFLIA" if slices else LOGIC
+        self.quantified = (any(f.node.uses_arrays() or
+                               any(ty == "u8" and mode == "borrowed" for _, ty, mode in f.params)
+                               for f in self.functions.values())
+                           or any(record.node.uses_arrays() for record in self.layouts.values())
+                           or any(tag.node.uses_arrays() for tag in self.union_decls.values())
+                           or any("Bytes" in t for t in (*self.results.values(), *self.options.values())))
+        self.logic = "AUFLIA" if self.quantified else "QF_AUFLIA" if slices else LOGIC
         if not self.targets or any(f.file != 0 or f.base != data["name"] for f in self.targets):
             raise ValueError("invalid target in proof input")
 
@@ -356,7 +379,10 @@ class Program:
                 self.reject(fn, fn.post[0], "vacuous_postcondition",
                             "this contract permits every well-typed output", goal=self.source(fn, fn.post[0]))
             reports.append(report)
+        runtime = sorted({name for f in self.functions.values() for name in f.body.calls()
+                          if name in byte_logic.PRIMITIVES})
         return {
+            **({"runtime_functions": runtime} if runtime else {}),
             "proved": self.data["name"], "effects": self.effects,
             **({"instances": [f.name for f in self.targets]} if self.targets[0].template else {}),
             "obligations": sum(row["obligations"] for row in reports),
@@ -408,6 +434,7 @@ class Slice:
     start: z3.ArithRef
     length: z3.ArithRef
     reads: list
+    literal: bytes | None = None
 
     def concrete(self, model):
         # No expression can inspect a complete array. Preserve every index
@@ -424,16 +451,7 @@ class Slice:
 
     def describe(self, model):
         start, size = values(model, self.start), values(model, self.length)
-        data = model.eval(self.data)
-        items = []
-        while z3.is_store(data):
-            data, key, value = data.children()
-            i = key.as_long() - start
-            if 0 <= i < size:
-                items.append([i, value.as_long()])
-        if not z3.is_const_array(data) or data.arg(0).as_long() != 0:
-            raise ValueError("expected a materialized slice witness")
-        return {"len": size, "default": 0, "items": sorted(items)}
+        return byte_logic.describe(model, self.data, start, size)
 
 
 @dataclass(frozen=True, slots=True)
@@ -489,10 +507,10 @@ def merge(test, yes, no):
             raise ValueError("incompatible option types")
         return Option(yes.ty, z3.If(test, yes.present, no.present), merge(test, yes.payload, no.payload))
     if isinstance(yes, Slice):
-        # A view binding cannot be reassigned by either branch.
-        if yes is not no:
-            raise ValueError("a slice cannot change across branches")
-        return yes
+        if not isinstance(no, Slice) or yes.element != "u8" or no.element != "u8":
+            raise ValueError("a typed slice cannot change across branches")
+        return Slice("u8", z3.If(test, yes.data, no.data), z3.If(test, yes.start, no.start),
+                     z3.If(test, yes.length, no.length), [])
     if isinstance(yes, Marker):
         if yes != no:
             raise ValueError("incompatible markers")
@@ -653,6 +671,7 @@ class Check:
         self.jumps = []
         self.heads = []
         self.locals = {}
+        self.literals = {}
         self.rank = None
 
     def reject(self, node, code, message, **extra):
@@ -662,7 +681,6 @@ class Check:
         self.reject(node, "unsupported_proof", f"cannot prove {feature} in this profile")
 
     def borrowed(self, ty, site):
-        # Literal [u8] uses the Bytes ABI. Keep that profile separate.
         if ty not in SLICE_ELEMENTS:
             self.unsupported(site, f"borrowed [{ty}]")
         length = self.fresh("usize", site)
@@ -670,11 +688,19 @@ class Check:
         data = z3.Array(f"slice{self.serial}", z3.IntSort(), z3.IntSort())
         lo, hi = self.program.bounds[ty]
         width = (hi - lo).bit_length() // 8
-        # slop_grow_array limits the backing allocation to PTRDIFF_MAX.
-        self.add(start == 0, length <= self.program.bounds["usize"][1] // 2 // width)
+        self.add(start == 0)
+        # Only typed vector storage has the slop_grow_array size bound.
+        # Byte strings include files, stdin, literals and subranges.
+        if ty != "u8":
+            self.add(length <= self.program.bounds["usize"][1] // 2 // width)
+        if self.program.quantified:
+            i = z3.Int("cell")
+            self.add(z3.ForAll(i, z3.And(lo <= data[i], data[i] <= hi)))
         return Slice(ty, data, start, length, [])
 
     def fresh(self, ty, site):
+        if ty == "Bytes":
+            return self.borrowed("u8", site)
         if ty in self.program.options:
             _, element = self.program.options[ty]
             return Option(ty, self.fresh("Bool", site), self.fresh(element, site))
@@ -749,6 +775,10 @@ class Check:
             smaller = self.model(violation, None, *sizes, *bits)
             if smaller is not None:
                 model = smaller
+        if self.program.quantified:
+            # Whole-range predicates also observe indices not explicitly
+            # selected in the tree. Keep the solver's complete model.
+            return model
         # Materialize all inputs before replacing any array. A read on
         # one slice may select the index to observe on a different slice.
         arrays = [(x.data, x.concrete(model)) for x in inputs]
@@ -797,7 +827,10 @@ class Check:
 
     def verify(self):
         f = self.fn
-        if set(f.effects) - {"state"}:
+        # The native driver reads the input before calling the body.
+        # Calls in the body must still have a supported contract or model.
+        allowed = {"state", "io", "alloc"} if f.stdin else {"state"}
+        if set(f.effects) - allowed:
             self.reject(f.node.args[0], "unsupported_effect", "proofs allow only local computation and state",
                         effects=f.effects)
         for name, ty, mode in f.params:
@@ -973,8 +1006,12 @@ class Check:
         for taken, body, local in choices:
             if path is None:
                 result = self.expr(body, local, None, old, z3.And(logic, taken) if logic is not None else None)
-                if not z3.is_expr(result) or (branches and result.sort() != branches[0][1].sort()):
-                    self.reject(node, "contract_type", "expected matching scalar arm types")
+                first = branches[0][1] if branches else result
+                scalars = z3.is_expr(result) and z3.is_expr(first) and result.sort() == first.sort()
+                binary = (isinstance(result, Slice) and isinstance(first, Slice)
+                          and result.element == first.element == "u8")
+                if not (scalars or binary):
+                    self.reject(node, "contract_type", "expected matching scalar or byte string arm types")
             else:
                 result = self.body(body, local, z3.And(path, taken), returns)
                 if returns and result is None:
@@ -1090,8 +1127,9 @@ class Check:
         position = base.start + i
         base.reads.append(position)
         value = base.data[position]
-        lo, hi = self.program.bounds[base.element]
-        self.add(lo <= value, value <= hi)
+        if not self.program.quantified:
+            lo, hi = self.program.bounds[base.element]
+            self.add(lo <= value, value <= hi)
         return value
 
     def payload_equal(self, ty, left, right, node):
@@ -1099,6 +1137,8 @@ class Check:
         # sides. Do not infer nominal record types from field spellings.
         if ty in self.program.bounds or ty == "Bool":
             return left == right
+        if ty == "Bytes":
+            return byte_logic.equal(left, right)
         if ty in self.program.markers:
             return z3.BoolVal(True)
         if ty in self.program.unions:
@@ -1139,6 +1179,8 @@ class Check:
                 self.boolean(payload, node)
             elif element in self.program.bounds:
                 self.integer(payload, node)
+            elif element == "Bytes":
+                self.require_bytes(payload, node)
             elif element in self.program.unions or element in self.program.options:
                 if not isinstance(payload, (Union, Option)) or payload.ty != element:
                     self.reject(node, "contract_type", "expected the declared variant payload type")
@@ -1165,7 +1207,7 @@ class Check:
     def expr(self, node, env, path, old=None, logic=None, expected=None):
         # None is contract logic. A Boolean guard (even false) is machine code.
         k, a = node.kind, node.args
-        if (path is not None and node.ty and node.ty not in ("Bool", "Unit")
+        if (path is not None and node.ty and node.ty not in ("Bool", "Unit", "Bytes")
                 and node.ty not in self.program.bounds and node.ty not in self.program.records
                 and node.ty not in self.program.results and node.ty not in self.program.markers
                 and node.ty not in self.program.options and node.ty not in self.program.unions
@@ -1186,6 +1228,13 @@ class Check:
                 return value
             return self.expr(part, env, under(path), old, under(logic), want)
 
+        if k == "string":
+            raw = a[0].text
+            if raw not in self.literals:
+                data = byte_logic.decode_literal(raw)
+                self.literals[raw] = Slice("u8", byte_logic.literal_array(data), z3.IntVal(0),
+                                           z3.IntVal(len(data)), [], data)
+            return self.literals[raw]
         if k == "number":
             digits = a[0].text.lstrip("0") or "0"
             if len(digits) > 20 or int(digits) >= 2**64:
@@ -1233,6 +1282,8 @@ class Check:
                         self.boolean(payload, node)
                     elif element in self.program.bounds:
                         self.integer(payload, node)
+                    elif element == "Bytes":
+                        self.require_bytes(payload, node)
                     elif element in self.program.options or element in self.program.unions:
                         if not isinstance(payload, (Option, Union)) or payload.ty != element:
                             self.reject(node, "contract_type", "expected a matching Option payload")
@@ -1260,6 +1311,23 @@ class Check:
             base = evaluate(a[0]) if k == "project" else self.field(env, a[0])
             return self.field(base, a[1])
         if k == "call" and path is None:
+            if a[0].text == "all":
+                if (len(a) != 4 or a[3].kind != "lambda" or len(a[3].args) != 2
+                        or a[3].args[0].kind != "NAME"):
+                    self.reject(node, "contract_type", "expected all(lo,hi,|i| condition)")
+                start = self.integer(evaluate(a[1]), a[1])
+                end = self.integer(evaluate(a[2]), a[2])
+                binding, body = a[3].args
+                if binding.text in env or binding.text == "out":
+                    self.reject(binding, "duplicate_binder", "a quantified index needs its own name")
+                self.serial += 1
+                i = z3.Int(f"index{self.serial}")
+                inside = z3.And(start <= i, i < end)
+                guard = z3.And(logic, inside) if logic is not None else None
+                value = self.expr(body, {**env, binding.text: i}, None, old, guard)
+                return z3.ForAll(i, z3.Implies(inside, self.boolean(value, body)))
+            if a[0].text in byte_logic.PREDICATES or a[0].text == "widen":
+                return self.byte_call(node, [evaluate(arg) for arg in a[1:]])
             if a[0].text in ("trunc_div", "trunc_rem") and len(a) == 3 and a[0].kind == "NAME":
                 left = self.integer(evaluate(a[1]), a[1])
                 right = self.integer(evaluate(a[2]), a[2])
@@ -1289,7 +1357,9 @@ class Check:
             yes = evaluate(a[1], test, expected)
             no = evaluate(a[2], z3.Not(test), expected)
             tagged = isinstance(yes, (Option, Union)) and type(yes) is type(no) and yes.ty == no.ty
-            if path is None and not tagged and (not z3.is_expr(yes) or not z3.is_expr(no) or yes.sort() != no.sort()):
+            binary = isinstance(yes, Slice) and isinstance(no, Slice) and yes.element == no.element == "u8"
+            if path is None and not (tagged or binary or
+                                     z3.is_expr(yes) and z3.is_expr(no) and yes.sort() == no.sort()):
                 self.reject(node, "contract_type", "expected matching scalar branch types")
             return merge(test, yes, no)
         if k in ("both", "either"):
@@ -1306,9 +1376,19 @@ class Check:
             facts = []
             for op, term in zip(a[1::2], a[2::2]):
                 right = evaluate(term, want=left.ty if isinstance(left, Option) else None)
+                if (isinstance(left, Slice) and isinstance(right, Slice)
+                        and left.element == right.element == "u8" and op.text in ("==", "!=")):
+                    same = byte_logic.equal(left, right)
+                    if path is not None:
+                        same = self.runtime_predicate(same, op)
+                    facts.append(same if op.text == "==" else z3.Not(same))
+                    left = right
+                    continue
                 if isinstance(left, (Union, Option)) and op.text in ("==", "!="):
                     equal = (self.option_equal(left, right, op) if isinstance(left, Option)
                              else self.union_equal(left, right, op))
+                    if path is not None and self.program.quantified:
+                        equal = self.runtime_predicate(equal, op)
                     facts.append(equal if op.text == "==" else z3.Not(equal))
                     left = right
                     continue
@@ -1356,9 +1436,56 @@ class Check:
         self.prove(z3.Implies(self.active(path), fits), node, "out_of_range", f"operation can leave the {node.ty} range",
                    outcome={"value": value})
 
+    def require_bytes(self, value, node):
+        if not isinstance(value, Slice) or value.element != "u8":
+            self.reject(node, "contract_type", "expected a byte string")
+        return value
+
+    def runtime_predicate(self, result, node):
+        # A quantified condition may not reduce when evaluated directly in
+        # a model. Give its machine Bool a concrete slot for diagnostics.
+        if not z3.is_bool(result):
+            return result
+        value = self.fresh("Bool", node)
+        self.add(value == result)
+        return value
+
+    def byte_call(self, node, args):
+        name = node.args[0].text
+        if name == "widen" and len(args) == 1:
+            return self.integer(args[0], node)
+        if args and isinstance(args[0], Slice) and args[0].element == "u8":
+            if name == "is_ascii" and len(args) == 1:
+                return byte_logic.is_ascii(args[0])
+            if name == "ascii_eq" and len(args) == 2:
+                return byte_logic.ascii_equal(args[0], self.require_bytes(args[1], node))
+            if name == "contains" and len(args) == 2:
+                return byte_logic.contains(args[0], self.integer(args[1], node))
+            if (name == "starts_with" and len(args) == 3
+                    and isinstance(args[2], Slice) and args[2].element == "u8"):
+                return byte_logic.starts_with(args[0], self.integer(args[1], node), args[2])
+        self.reject(node, "contract_type", f"invalid arguments to {name}")
+
     def call(self, node, env, path):
         name, *args = node.args
         symbol = name.text
+        if symbol in byte_logic.PRIMITIVES:
+            actual = [env["self"]] if node.kind == "implicit_call" else []
+            actual.extend(self.expr(arg, env, path) for arg in args)
+            if symbol == "narrow":
+                value = self.integer(actual[0], node)
+                self.range_check(node, value, path)
+                return value
+            if symbol in byte_logic.SEARCHES:
+                view, start, *terms = actual
+                path = self.active(path)
+                self.prove(z3.Implies(path, z3.And(0 <= start, start <= view.length)),
+                           node, "out_of_bounds", "search offset may be outside the byte string",
+                           outcome={"offset": start, "length": view.length})
+                result = self.fresh("usize", node)
+                self.add(z3.Implies(path, byte_logic.search(symbol, view, start, terms, result)))
+                return result
+            return self.runtime_predicate(self.byte_call(node, actual), node)
         if symbol in self.program.bounds and len(args) == 1:
             value = self.integer(self.expr(args[0], env, path), args[0])
             self.range_check(node, value, path)

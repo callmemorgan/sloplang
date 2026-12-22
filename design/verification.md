@@ -30,16 +30,16 @@ Run `./slop focus example --file examples/contracts/payment.slop --prove`. The p
 | Area | Supported in this experiment |
 | --- | --- |
 | Values | `Bool`, signed and unsigned 8-, 16-, 32-, 64-bit and native word integers, plain records, [user-defined tagged unions](#user-defined-tagged-unions), the [singleton `Overflow` marker](../std/arithmetic.slop), `Result[T,E]` and [`Option[T]`](#optional-results) with supported value payloads, and `Unit` returns |
-| Slices | Read-only `in xs:[T]` for concrete integer elements except `u8`. The spelling `[u8]` means `Bytes`. Lengths, indexing, subranges and calls that borrow them. |
+| Slices | Read-only `in xs:[T]` for concrete integer elements. The spelling `[u8]` means [`Bytes`](#byte-strings-and-bounded-quantifiers). Lengths, indexing, subranges and calls that borrow them. |
 | Code | Local bindings, assignment, blocks, conditionals, short-circuit tests, [loops, early returns and recursion](#induction-and-termination), named calls, disjoint `mut` arguments, integer conversions, record constructors, `Ok`, `Err`, propagation with `?` and exhaustive matches, including grouped cases without payloads |
 | Generics | [Concrete specializations](#generic-function-proofs) of contracted functions. Each needs a call site. |
 | Arithmetic | Ordinary arithmetic must fit its inferred type. Both signed and unsigned addition, subtraction and multiplication support explicit overflow policies. Multiplication, division and remainder need a literal right operand. Machine divisors can have either sign and must be nonzero. |
-| Contracts | Mathematical integers, comparisons and chains, Boolean operators, implication, conditions, integer type limits, `trunc_div` and `trunc_rem`, `old(place)`, `out`, `match` on a tagged union, `Result` or `Option` and `where` on a record with a private constructor. Only parameters are in scope at function entry. Locals never enter the contract. |
-| Limits | Only the `state` effect is allowed. No `Unit` payloads, generic types other than `Option` and `Result`, owning collections, callbacks, external code or function calls inside specifications. Unsupported constructs fail even in dead branches. |
+| Contracts | Mathematical integers, comparisons and chains, Boolean operators, implication, conditions, integer type limits, `trunc_div` and `trunc_rem`, `old(place)`, `out`, `match` on a tagged union, `Result` or `Option` and `where` on a record with a private constructor. Only parameters are in scope at function entry. Loop invariants can also use locals, and `all` checks a bounded range. |
+| Limits | Local computation, `state` and the stdin driver for `main` are supported. No `Unit` payloads, generic types other than `Option` and `Result`, owning collections, callbacks, external code or user function calls inside specifications. Unsupported constructs fail even in dead branches. |
 
 The selected function needs a postcondition. A function without one proves only safety within this profile. The verifier also checks whether arbitrary well-typed results and writes already satisfy all the postconditions under the entry conditions. If so, the report marks the function `safety_only` with a `vacuous_postcondition` warning. This check cannot tell whether a stronger specification matches what you meant.
 
-Z3 uses quantifier-free linear integer arithmetic (`QF_LIA`). A program with borrowed slices adds arrays (`QF_AUFLIA`). Both use seed 0 and a resource limit of 100,000 per query. A function can introduce at most 4,096 fresh scalar values. Feasibility and vacuity checks are separate from the obligation count. A solver limit or unknown result leaves the proof open and the command fails.
+Z3 uses quantifier-free linear integer arithmetic (`QF_LIA`). Typed slices add arrays (`QF_AUFLIA`). Byte strings and `all` use arrays with quantifiers (`AUFLIA`). All three use seed 0 and a resource limit of 100,000 per query. A function can introduce at most 4,096 fresh scalar values. Feasibility and vacuity checks are separate from the obligation count. A solver limit or unknown result leaves the proof open and the command fails.
 
 If a failure depends on a symbolic call result, Focus [replays that input](../tools/focus.md#when-a-helper-promises-too-little) using the previously proved equations. Each call gets a fresh model for its arguments, return value and writable slots. Replay stops at a depth of 64 nested calls or a budget of 4,096 call sites and scalar bindings. Incomplete replay reports `unknown`. The proof failure stays final either way, and neither replay nor the solver ever runs native code from the edited program.
 
@@ -74,9 +74,25 @@ Each input has an independent array. Subranges of the same input share its cells
 
 A contract must be defined on every allowed input and every well-typed result, even a result the implementation never returns. For example, the `Ok(n)` arm in [the contract](../examples/contracts/first.slop) checks `xs.len > 0` before reading `xs[0]`. Earlier requirements, branch conditions and short-circuit logic can guard a read. An unsafe contract reports `contract_bounds`. A possible runtime bounds failure reports `out_of_bounds`.
 
-After a failure, the verifier tries shorter slices and smaller values. These optional queries cannot change the proof result. The failing example keeps every cell the proof read and fills the remaining positions with zero. A replayed helper sees those same values. The [tests](../lab/test_slice_contracts.py) compare 72 edits with every binary slice of length zero through four and every index from zero through four. They also check 32-bit and 64-bit length limits and run two versions of the query as native programs.
+After a failure, the verifier tries shorter slices and smaller values. These optional queries cannot change the proof result. For quantifier-free proofs, the failing example keeps every cell the proof read and fills the remaining positions with zero. Whole-range properties need the full array model, so the failure report shows a default value with exceptions, or `symbolic` when a large array has no short concrete form. A replayed helper sees those same values. The [tests](../lab/test_slice_contracts.py) compare 72 edits with every binary slice of length zero through four and every index from zero through four. They also check 32-bit and 64-bit length limits and run two versions of the query as native programs.
 
-The slice proof assumes valid input storage. It excludes `[u8]` byte strings, mutation of backing storage and allocation.
+The slice proof assumes valid input storage and excludes mutation of the backing storage and allocation.
+
+## Byte strings and bounded quantifiers
+
+Use the same `Bytes` or `in src:[u8]` spelling in verified and ordinary code. A byte string is an immutable array view with a starting offset and a length that fits in `usize`. The [input driver](../bootstrap/program_input.h) owns stdin storage through the return from `main`. The proof assumes a successful read, valid backing storage and enough memory. The normal 16 MiB input limit and I/O failures remain runtime concerns. A verified report for a program that accepts stdin includes `input.requires_successful_read`.
+
+[The search example](../GUIDE.md#prove-a-search-over-binary-input) uses `all(lo,hi,|i| condition)` in an invariant and a postcondition. It quantifies over mathematical integers with `lo <= i < hi`. An empty or reversed interval makes the expression true. The binder must be a fresh name. Every access in the condition must be safe throughout the interval. These rules apply to typed integer slices too.
+
+Byte strings compare by length and contents. Slices share their parent's array, including at nonzero offsets. [Literal decoding](../lab/byte_logic.py) follows the Slop tokenizer's five escapes and counts UTF-8 bytes. The native proof input includes the literal spelling, so changing even one byte can invalidate a cached proof.
+
+The verifier models the following [runtime operations](../bootstrap/byte_search.h). A successful report lists the primitives used by executable bodies in `runtime_functions`. Their implementations remain trusted.
+
+- `widen` preserves the byte's value. `narrow` requires a value in the byte range.
+- `widen`, `contains`, `starts_with`, `is_ascii` and `ascii_eq` are also available in specifications. A prefix test past the end returns false.
+- `find_byte`, `find_bytes`, `find_any`, `skip_any`, `skip_range`, `find_control` and `find_non_ascii` return the first qualifying offset at or after the supplied offset. `rfind_byte` looks strictly before it. Each requires an offset at most the length and returns the length on a miss.
+
+The [tests](../lab/test_byte_contracts.py) compare the compiled Slop search with an independent calculation for every pair of input bytes and every possible search byte. They also test all eight runtime searches on every byte pair at offsets 0, 1 and 2, including examples with empty patterns and reversed limits.
 
 ## Optional results
 

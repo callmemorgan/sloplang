@@ -1,0 +1,15 @@
+// Find the first occurrence of a byte. The input need not be UTF-8.
+pub fn locate(in src:[u8],needle:u8)->usize !{}
+  ensures (out<=src.len && (out==src.len || src[out]==needle)
+           && all(0,out,|j| src[j]!=needle))
+= {
+  for i in 0..src.len
+    invariant all(0,i,|j| src[j]!=needle) {
+    if src[i]==needle { return i }
+  }
+  src.len
+}
+
+fn main(in src:[u8])->usize !{io,alloc}
+  ensures out == (if contains(src,10) then 0 else 1)
+= if locate(src,10)<src.len then 0 else 1

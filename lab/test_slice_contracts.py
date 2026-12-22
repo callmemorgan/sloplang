@@ -292,7 +292,8 @@ fn f(in xs:[u32])->Result[u32,usize]
     def test_the_scalar_profile_and_unsupported_elements(self):
         scalar = self.check("fn f(n:usize)->usize ensures out==n = n")
         self.assertEqual(scalar["solver"]["logic"], "QF_LIA")
-        for ty in ("u8", "f64", "Bool", "Row"):
+        self.check("fn f(in xs:[u8])->usize ensures out==xs.len = xs.len")
+        for ty in ("f64", "Bool", "Row"):
             with self.subTest(ty=ty):
                 self.check(f"type Row = {{id:u32}}\nfn f(in xs:[{ty}])->usize ensures out==xs.len = xs.len",
                            code="unsupported_proof")

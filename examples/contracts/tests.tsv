@@ -3,3 +3,8 @@ increment	examples/contracts/increment.slop				0
 service	examples/contracts/service.slop				0
 batches	examples/contracts/batches.slop				0
 parity	examples/contracts/parity.slop				0
+newline	examples/contracts/newline.slop	\x00\xff\nx			0
+no_newline	examples/contracts/newline.slop	\x00\xff			1
+empty	examples/contracts/newline.slop				1
+header	examples/contracts/header.slop	S:hi			0
+short	examples/contracts/header.slop	S			1

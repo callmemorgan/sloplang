@@ -76,7 +76,7 @@ fn proof_node(in self:Compiler,dst:Buffer,n:usize)->Unit = {
  buf_append(dst,",")
  json_string(dst,type_key(inferred_type(n)))
  buf_append(dst,",")
- json_string(dst,if k==KName || k==KTypeApply || k==KNumberToken || k==KCmp || k==KOp then text(n)
+ json_string(dst,if k==KName || k==KTypeApply || k==KNumberToken || k==KStringToken || k==KCmp || k==KOp then text(n)
    else if k==KArm && is_kind(child(n,0),KName) then original(child(n,0)) else "")
  for i in 0..arity(n) {
   buf_append(dst,",")

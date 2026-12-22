@@ -1,0 +1,8 @@
+// Remove an optional S: prefix without copying the remaining bytes.
+fn strip(s:Bytes)->Bytes
+  ensures out==(if starts_with(s,0,"S:") then s[2..s.len] else s)
+= if starts_with(s,0,"S:") then s[2..s.len] else s
+
+fn main(in s:[u8])->usize !{io,alloc}
+  ensures out==(if s=="S:hi" || s=="hi" then 0 else 1)
+= if strip(s)=="hi" then 0 else 1

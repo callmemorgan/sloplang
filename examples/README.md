@@ -205,6 +205,8 @@ After [setting up Python](../GUIDE.md#development-setup), try [Focus proofs](../
 ./slop focus selected --file examples/contracts/report.slop --prove --import 'http.{is_server_error}' --body 'is_server_error(status)'
 ```
 
+- [Search stdin](contracts/newline.slop) returns status 0 for a newline and 1 on a miss. [See how the proof establishes the first match](../GUIDE.md#prove-a-search-over-binary-input).
+- [Remove a prefix](contracts/header.slop) accepts exactly `hi` and `S:hi`, with no trailing newline. Try `printf 'S:hi' | ./slop run examples/contracts/header.slop`.
 - [Pack three items per box](contracts/batches.slop) proves that a `while` loop accounts for every item and a `for` loop counts the packed ones. [Try changing the subtraction](../GUIDE.md#prove-a-loop-and-a-recursive-call).
 - [Check parity](contracts/parity.slop) proves that two functions calling each other return the correct answers and make progress on every call.
 - [Classify a reading](contracts/reading.slop) checks a signed threshold and a caller that raises an alert. [Try an off-by-one change](../tools/focus.md#prove-a-custom-variant).

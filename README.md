@@ -37,7 +37,7 @@ fn add_one(n:u8)->u8 !{}
 
 Change the call to `add_one(255)` and the proof fails before the C compiler runs. See [how to build and inspect the report](GUIDE.md#verify-a-program-before-you-run-it). The [proof covers the Slop source](design/verification.md#verified-builds) within a restricted part of the language. The native backend and runtime are still trusted.
 
-[Try a loop proof](GUIDE.md#prove-a-loop-and-a-recursive-call) to see how Slop catches a packing error or a recursive call that makes no progress.
+[Try a loop proof](GUIDE.md#prove-a-loop-and-a-recursive-call) to catch a packing error or a recursive call that makes no progress. [Prove a byte search](GUIDE.md#prove-a-search-over-binary-input) to check that the result is the first match.
 
 ## Try Focus
 

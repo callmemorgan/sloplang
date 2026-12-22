@@ -18,13 +18,14 @@ A program should say what it promises and carry enough information for the compi
 | V1 · [Verified builds](verification.md#verified-builds) · Delivered | Check the same tree that supplies the executable. Reject a bad caller or a changed import and preserve the last good binary. |
 | V2 · [Default verification](verification.md#verified-builds) · Delivered | Require proof in native, WebAssembly and test builds. Only `--no-verify` opts out. |
 | V3 · [Induction and termination](verification.md#induction-and-termination) · Delivered | Prove loop invariants, progress and early exits. Check recursive descent and the target's guarded call depth. |
-| V4 · Data | Check accesses to real input, slices and generic values, including bounds and arithmetic. |
+| V4a · [Byte input](verification.md#byte-strings-and-bounded-quantifiers) · Delivered | Prove every access in a byte search and show that no earlier position matches. |
+| V4b · Generic data | Check the same generic union at different payload types and widths. |
 | V5 · Ownership | Connect the proof of a function to the lifetime and contents of its storage. |
 | V6 · Effects | Give I/O and other external operations explicit assumptions and check what the caller promises under them. |
 | V7 · Concurrency | Check what workers can share and which results a supervisor may accept. |
 | V8 · Executable behavior | Validate that the emitted program preserves the proved properties and identify what still has to be trusted. |
 
-The [generic variant proposal](#decision-tests) can contribute to V4. A caller should be able to use the same user-defined union at two integer widths and see which use fails.
+The [generic variant proposal](#decision-tests) can contribute to V4b. A caller should be able to use the same user-defined union at two integer widths and see which use fails.
 
 [How we judge progress](#how-we-judge-progress) · [All shipped milestones](#delivered-work) · [Language card](card.md#native-compiler) · [Open design questions](feature-map.md)
 

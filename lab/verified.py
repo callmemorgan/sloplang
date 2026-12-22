@@ -87,6 +87,8 @@ def prove(command, cache=None):
                   c_sha256=sha256(code).hexdigest(),
                   modules=[{"path": path, "sha256": sha256(source).hexdigest()}
                            for path, source in zip(program.paths, program.sources, strict=True)])
+    if any(fn.stdin for fn in program.functions.values()):
+        report["input"] = {"source": "stdin", "element": "u8", "requires_successful_read": True}
     if cache is not None:
         cache.publish(report["functions"])
     return code, report
@@ -105,6 +107,8 @@ def describe(report, as_json):
         summary += " · " + count(loops, "loop")
     if recursive:
         summary += " · " + count(recursive, "recursive function")
+    if "input" in report:
+        summary += "\nAssumes stdin was read successfully"
     if safety:
         summary += "\nSafety only for " + ", ".join(safety)
     return summary

@@ -185,6 +185,8 @@ The [proof rules](../design/verification.md#private-record-invariants) explain w
 
 ### Prove a slice read
 
+For byte input, [check a complete search loop](../GUIDE.md#prove-a-search-over-binary-input). Its `all` invariant proves that none of the earlier bytes matched.
+
 The [first-element query](../examples/contracts/first.slop) calls [`get`](../examples/contracts/lookup.slop) with index zero. It must return `Ok(xs[0])` for any nonempty input and `Err(0)` for an empty one.
 
 ```sh

@@ -556,6 +556,35 @@ The last command should fail. Starting with three items, the proposed loop packs
 
 At `n = 1`, the call goes from 1 to 1. Slop rejects the edit before assuming anything about the answer. [Executable builds](design/verification.md#induction-and-termination) also check a bound on recursion depth for the chosen target.
 
+## Prove a search over binary input
+
+[The newline program](examples/contracts/newline.slop) exits with status 0 if stdin contains a newline and 1 otherwise. Its helper has a stronger contract. It returns the **first** occurrence of any byte, or the input length if the byte is absent.
+
+```slop
+pub fn locate(in src:[u8],needle:u8)->usize !{}
+  ensures (out<=src.len && (out==src.len || src[out]==needle)
+           && all(0,out,|j| src[j]!=needle))
+= {
+  for i in 0..src.len
+    invariant all(0,i,|j| src[j]!=needle) {
+    if src[i]==needle { return i }
+  }
+  src.len
+}
+```
+
+`all(0,i,|j| src[j]!=needle)` says that no position before `i` holds the byte. At the start, there are no earlier positions. Every time the loop continues it adds one more known mismatch. On a match, the invariant rules out any earlier match. On a miss, it covers the whole input.
+
+```sh
+./slop check examples/contracts/newline.slop
+printf 'first\nsecond' | ./slop run examples/contracts/newline.slop
+./slop focus locate --file examples/contracts/newline.slop --prove --replace 'return i' 'return src.len'
+```
+
+The last command should fail. A one-byte input containing the search byte already disproves that edit. Another [example](examples/contracts/header.slop) removes an optional `S:` prefix and proves exactly which byte strings are accepted.
+
+The proof starts with the bytes supplied to `main` after a successful read. They can include zeroes and invalid UTF-8. Slop still relies on the [input driver and runtime](design/verification.md#byte-strings-and-bounded-quantifiers) to load and preserve them.
+
 ## Work on one function
 
 After `make check`, ordinary [Focus](tools/focus.md) requests run entirely inside the Slop compiler. It looks at the compiler itself unless you select a program with `--file`. The optional [`--prove` check](tools/focus.md#prove-an-edit) needs Python and Z3.

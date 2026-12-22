@@ -14698,7 +14698,7 @@ static void sl_proof_node(const Compiler * v_self, Buffer v_dst, size_t v_n) {
 size_t t_31;
 Bytes t_55;
 size_t t_78;
-size_t t_188;
+size_t t_195;
 {
 ty_NodeKind v_k = sl_node_kind(v_self, v_n);
 (void)v_k;
@@ -14711,7 +14711,7 @@ sl_driver_number(v_dst, SL_BYTES(","), sl_source_end(v_self, v_n));
 sl_buf_append(v_dst, SL_BYTES(","));
 sl_json_string(v_dst, sl_type_key(sl_inferred_type(v_self, v_n)));
 sl_buf_append(v_dst, SL_BYTES(","));
-sl_json_string(v_dst, ((((((eq_NodeKind(v_k, sl_KName())) || (eq_NodeKind(v_k, sl_KTypeApply()))) || (eq_NodeKind(v_k, sl_KNumberToken()))) || (eq_NodeKind(v_k, sl_KCmp()))) || (eq_NodeKind(v_k, sl_KOp()))) ? sl_text(v_self, v_n) : (((eq_NodeKind(v_k, sl_KArm())) && (t_188 = sl_child(v_self, v_n, ((size_t)0)), sl_is_kind(v_self, t_188, sl_KName()))) ? sl_original(v_self, sl_child(v_self, v_n, ((size_t)0))) : SL_BYTES(""))));
+sl_json_string(v_dst, (((((((eq_NodeKind(v_k, sl_KName())) || (eq_NodeKind(v_k, sl_KTypeApply()))) || (eq_NodeKind(v_k, sl_KNumberToken()))) || (eq_NodeKind(v_k, sl_KStringToken()))) || (eq_NodeKind(v_k, sl_KCmp()))) || (eq_NodeKind(v_k, sl_KOp()))) ? sl_text(v_self, v_n) : (((eq_NodeKind(v_k, sl_KArm())) && (t_195 = sl_child(v_self, v_n, ((size_t)0)), sl_is_kind(v_self, t_195, sl_KName()))) ? sl_original(v_self, sl_child(v_self, v_n, ((size_t)0))) : SL_BYTES(""))));
 {
 size_t v_i = ((size_t)0);
 size_t stop = sl_arity(v_self, v_n);

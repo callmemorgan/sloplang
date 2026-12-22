@@ -92,7 +92,7 @@ def profile(compiler, program, solver):
         raise OSError("cannot identify the compiler")
     files = (exe, __file__, Path(__file__).with_name("contracts.py"),
              Path(__file__).with_name("focus_proof.py"), Path(__file__).with_name("induction.py"),
-             z3.z3.__file__, z3.z3core.__file__)
+             Path(__file__).with_name("byte_logic.py"), z3.z3.__file__, z3.z3core.__file__)
     implementation = []
     for path in files:
         with open(path, "rb") as stream:
