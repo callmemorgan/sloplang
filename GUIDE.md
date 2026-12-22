@@ -624,6 +624,27 @@ Each command replays the source proof and runs a fresh check on the linked instr
 
 For your own library, run `./slop certify FILE --library NAME -o PROOF`, using the first function you plan to export for `NAME`. For WebAssembly, use `./slop certify FILE --target wasm32-wasi -o PROOF`. Creating a certificate still requires Z3.
 
+## Check every pair of indices
+
+The [midpoint example](examples/contracts/midpoint.slop) has two functions for the same calculation. `midpoint` requires ordered indices. A caller from another language could pass them in either order, so the library exports `average`, which checks the order itself.
+
+```slop
+pub fn average(x y:u32)->u32 !{}
+  ensures 2*out <= x+y < 2*out+2
+= if x<=y then midpoint(x,y) else midpoint(y,x)
+```
+
+This promises the average rounded down. The contract uses mathematical integers, so it holds even when the sum would overflow a `u32`. Slop also proves that each call to `midpoint` meets its precondition.
+
+After `make ready`, try the [native proof](examples/contracts/midpoint-native.proof) on Linux x86-64 or the [WebAssembly proof](examples/contracts/midpoint-wasm.proof) with Zig. Both commands need Python 3.11 or later. Neither needs Z3.
+
+```sh
+./slop lib examples/contracts/midpoint.slop --proof examples/contracts/midpoint-native.proof --export average -o build/average.so
+./slop wasm examples/contracts/midpoint.slop --proof examples/contracts/midpoint-wasm.proof --export average -o build/average.wasm
+```
+
+Each build replays 18 source questions. Then Slop [checks the linked instructions](design/verification.md#checking-every-input-word) for all 2⁶⁴ pairs of `u32` values. It uses symbolic inputs, so it can cover the full range without running the function once per pair. Replace `-o` with `--recheck` to check an existing file.
+
 ## Prove both sides of a swap
 
 [The swap example](examples/contracts/swap.slop) promises where both values end up. `old(right)` means the value of `right` when the function started.

@@ -213,16 +213,18 @@ check-cache: ready
 	    bootstrap.test_generic_modules.GenericFileSessionTests bootstrap.test_library_boundaries
 	$(PYTHON) -m tools.check_cache --compiler "$(SLOPC)" --jobs 3
 
-# Replay the checked-in example before installing any solver package.
+# Replay the portable WASI examples before installing any solver package.
 check-certificate: ready
 	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/service.slop \
 	    --target wasm32-wasi --recheck examples/contracts/service.proof
+	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/midpoint.slop \
+	    --target wasm32-wasi --recheck examples/contracts/midpoint-wasm.proof
 
 check-verified: ready build/slop-test
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest lab.test_verified lab.test_policy lab.test_induction lab.test_assertions \
 	    lab.test_byte_contracts lab.test_data_contracts lab.test_storage lab.test_output_contracts \
 	    lab.test_parallel_contracts lab.test_supervised_contracts lab.test_invariants lab.test_wasm_proof lab.test_native_proof \
-	    lab.test_library lab.test_variable_arithmetic lab.test_code_division lab.test_output_coverage \
+	    lab.test_library lab.test_variable_arithmetic lab.test_code_division lab.test_machine_words lab.test_output_coverage \
 	    lab.test_certificates lab.test_integer_kernel lab.test_proof_build lab.test_linked_proof
 	PYTHON="$(PYTHON)" SLOPC="$(SLOPC)" ./slop test --suite examples/contracts/tests.tsv --root examples/contracts
 

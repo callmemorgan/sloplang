@@ -10,10 +10,15 @@ pub fn midpoint(lo hi:u32)->u32 !{}
   lo+half
 }
 
+// The exported function accepts either order and rounds down.
+pub fn average(x y:u32)->u32 !{}
+  ensures 2*out <= x+y < 2*out+2
+= if x<=y then midpoint(x,y) else midpoint(y,x)
+
 fn main()->usize !{}
   ensures out == 0
 = {
-  let mid = midpoint(4294967292,4294967295)
+  let mid = average(4294967295,4294967292)
   prove mid == 4294967293
   if mid==4294967293 then 0 else 1
 }

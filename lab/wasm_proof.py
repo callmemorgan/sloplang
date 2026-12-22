@@ -74,8 +74,19 @@ def binary(proof, op, bits, x, y, live):
         return q if op == 3 else a-q*b
     if op == 7:
         mask = constant(ops, y)
-        if mask is not None and (mask & (mask+1)) == 0:
-            return x % (mask+1)
+        if mask is not None:
+            if (mask & (mask+1)) == 0:
+                return x % (mask+1)
+            # For a single run of ones, discard bits both above and
+            # below the run. The optimizer can fold this into a shift.
+            unit = mask & -mask
+            if mask & (mask+unit) == 0:
+                return (x % (mask+unit)) / unit * unit
+    if op == 9:  # xor with an all-ones word complements every bit
+        if constant(ops, y) == width-1:
+            return width-1-x
+        if constant(ops, x) == width-1:
+            return width-1-y
     if 10 <= op <= 12 and (count := constant(ops, y)) is not None:
         factor = 1 << (count % bits)
         if op == 10:

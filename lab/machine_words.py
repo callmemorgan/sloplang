@@ -1,0 +1,100 @@
+"""Simplify low-bit reads of wider ABI words in linked-code questions.
+
+Every input part has an explicit unsigned bound in the question. A rewrite
+with modulus m only has to preserve the residue modulo m. With no modulus
+it must preserve the exact value. Return a bound for the rewritten term
+when it is known to lie in [0, bound), otherwise None.
+"""
+
+from . import replay_terms
+from .integer_kernel import MAX_NODES
+
+
+def simplify(ops, value, parts):
+    bare = ops is replay_terms
+    if not bare:
+        from .integer_terms import OPS
+    identity = id if bare else ops.AstRef.get_id
+    bounds = {identity(arg): 1 << bits for arg, bits in parts}
+    seen = {}
+
+    def visit(expr, modulus=None):
+        key = identity(expr), modulus
+        if key not in seen:
+            if len(seen) >= MAX_NODES:
+                return expr, None  # Keeping the original is always valid.
+            seen[key] = rewrite(expr, modulus)
+        return seen[key]
+
+    def literal(term):
+        return term.as_long() if ops.is_int_value(term) else None
+
+    def unpack(expr):
+        if bare:
+            return expr.op, expr.args
+        return OPS.get(expr.decl().kind(), (None,))[0], expr.children()
+
+    def rewrite(expr, modulus):
+        if (n := literal(expr)) is not None:
+            n = n if modulus is None else n % modulus
+            return ops.IntVal(n), n+1 if n >= 0 else None
+        op, args = unpack(expr)
+        if not args or op in ("Int", "Bool", "bool"):
+            return expr, bounds.get(identity(expr))
+
+        if op == "mod" and (k := literal(args[1])) is not None and k > 0:
+            # Narrowing a 32-bit difference to a byte, for example, can
+            # discard all multiples of 256 before doing the subtraction.
+            if modulus is not None and k % modulus == 0:
+                return visit(args[0], modulus)
+            inner, bound = visit(args[0], k)
+            if bound is not None and bound <= k:
+                return inner, bound
+            return inner % k, k
+        if op == "if":
+            test, _ = visit(args[0])
+            yes, _ = visit(args[1], modulus)
+            no, _ = visit(args[2], modulus)
+            return ops.If(test, yes, no), None
+        if op in ("+", "-", "*") and len(args) == 2:
+            x, u = visit(args[0], modulus)
+            y, v = visit(args[1], modulus)
+            if op == "*":
+                if literal(x) == 0 or literal(y) == 0:
+                    return ops.IntVal(0), 1
+                if literal(x) == 1:
+                    return y, v
+                if literal(y) == 1:
+                    return x, u
+                # Only propagate small bounds. Large or unknown products
+                # keep the full narrowing operation.
+                limit = 1 << 64
+                bound = (u-1)*(v-1)+1 if u and v and max(u, v) <= limit else None
+                return x*y, bound
+            if literal(y) == 0:
+                return x, u
+            if op == "+":
+                if literal(x) == 0:
+                    return y, v
+                return x+y, u+v-1 if u and v else None
+            return x-y, None
+        if op == "div" and (k := literal(args[1])) is not None and k > 0:
+            # Division needs the full dividend. For a word assembled as
+            # lo + hi*k with 0 <= lo < k, the quotient is exactly hi.
+            x, bound = visit(args[0])
+            head, items = unpack(x)
+            if head == "+" and len(items) == 2:
+                low, rest = items
+                mul, pair = unpack(rest)
+                if (bounds.get(identity(low), k+1) <= k and mul == "*" and len(pair) == 2
+                        and literal(pair[1]) == k):
+                    return pair[0], bounds.get(identity(pair[0]))
+            return x/k, (bound-1)//k+1 if bound else None
+
+        # Comparisons, guards and all other operations need exact inputs.
+        children = [visit(a)[0] for a in args]
+        if bare:
+            return replay_terms.Term(expr.ty, op, *children), None
+        return expr.decl()(*children), None
+
+    return visit(value)[0]

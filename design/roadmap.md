@@ -35,6 +35,7 @@ A program should say what it promises and carry enough information for the compi
 | V11c · [Build with a saved proof](verification.md#builds-with-a-saved-proof) · Delivered | Build and run without Z3, check the native exit instructions and refuse a binary with the wrong exit status. |
 | V11d · [Linked integer checks](verification.md#linked-integer-checks) · Delivered | Check native and WebAssembly exports for every input without Z3. Report the exact value that a changed filter misclassifies. |
 | V12 · [Local proof statements](verification.md#local-proof-statements) · Delivered | Prove a bound inside a block and reject a false claim at its source line. Check that the proof adds no runtime instructions. |
+| V13 · [Check every pair of indices](../GUIDE.md#check-every-pair-of-indices) · Delivered | Prove the linked average for every pair of unsigned 32-bit inputs. Reject a reachable trap, a cycle or a result that depends on an unused upper bit. |
 
 [Try a small edit](../tools/focus.md#prove-a-generic-variant) that breaks a contract at one integer width and leaves the other intact.
 

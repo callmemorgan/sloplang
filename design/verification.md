@@ -55,6 +55,14 @@ The [integer checker](../lab/linked_integer.py) uses the same input widths, inst
 
 The linked instructions have to fit the supported integer rules. Some valid source programs compile to code that needs additional reasoning, such as a variable bit mask. An unsupported instruction or an inconclusive check stops installation. Omit `--proof` to use the regular Z3-backed source and code checks.
 
+### Checking every input word
+
+The [average example](../GUIDE.md#check-every-pair-of-indices) accepts two unsigned 32-bit words. Slop checks the output against the contract for every combination, including both input orders and the case where the indices are equal. It also proves that neither subtraction nor addition can reach an overflow trap.
+
+A narrower argument, such as a byte, still travels in a 32-bit word. The upper 24 bits can have any value. For linear arithmetic, the [checker](../lab/codeproof.py) can represent the word as `lo + 256*hi`, with independent bounds on both parts. The [simplifier](../lab/machine_words.py) uses this identity to remove redundant conversions. A byte read can discard the upper bits. A division or comparison may need the entire word. Counterexamples include both the raw input words and the Slop values they represent.
+
+The [tests](../lab/test_machine_words.py) include a function that returns the right value for all 256 zero-extended bytes and a wrong value when bit 8 is set. The simplifier is part of the trusted instruction model.
+
 ## Native command proofs
 
 [`build` and `run`](../GUIDE.md#check-a-native-executable) automatically check eligible Linux x86-64 commands. The [shared rule](../lab/codeproof.py) requires a pure, argument-free entry point. Its reachable functions must be free of effects, array operations, loops and recursion. For a `usize` result, the checker asks whether any two outcomes allowed by the postconditions could disagree on the low byte. A unique byte determines the exit status. A `Unit` entry exits with zero.
@@ -81,7 +89,9 @@ For the example filter, an export named `selected` becomes `uint32_t slop_export
 
 The [ELF reader](../lab/elf_library.py) checks the actual mappings and the dynamic symbol lookup table. It follows each bucket and collision chain, checks the names against the request and locates each complete function in the read-only executable mapping. It rejects overlapping functions, unexpected imports, relocations, initializers and finalizers. The [linker script](../tools/library.ld) fixes the supported layout.
 
-The [instruction checker](../lab/x86_proof.py) starts with the integer arguments in the System V registers. It tracks register widths, partial writes, arithmetic flags, comparisons, conditional moves and both paths of forward branches. The checker rejects a read of unspecified bits or flags, a branch into another instruction, a backward jump, an ordinary memory access, a call or an adjustment to the stack. Every reachable path must return. The limits are 128 distinct instructions and 1,024 instruction visits per function. An unsupported encoding or undecided proof blocks the build.
+The [instruction checker](../lab/x86_proof.py) starts with the integer arguments in the System V registers. It tracks register widths, partial writes, arithmetic flags, comparisons, conditional moves and both paths of each direct branch. Branches can share an earlier return. The checker rejects a cycle on any path, overlapping instructions, reads of unspecified bits or flags, ordinary memory access, calls and adjustments to the stack.
+
+GCC sometimes places an overflow trap outside the function. The reader allows a branch there only when it lands on the two bytes of a `ud2` instruction in the executable mapping, outside the lookup tables and every exported function. The checker must prove the branch can never reach the trap. Every reachable path must return. The limits are 128 distinct instructions and 1,024 instruction visits per function. An unsupported encoding or undecided proof blocks the build.
 
 [The tests](../lab/test_library.py) exercise C callers, reuse the same bytes with changed contracts, change the machine instructions and challenge lookup and branch rules. The proof trusts the front end, the two readers, the instruction model, Z3 and the platform. It assumes the host resolves the named symbol from the checked file, supplies the declared argument widths and provides a valid return address and stack. It covers the interface contract. It makes no claim about the rest of the calling program.
 

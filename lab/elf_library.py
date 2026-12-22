@@ -1,5 +1,6 @@
 """Recover exported function bytes using the loader's restricted ELF view."""
 
+from dataclasses import dataclass
 import struct
 
 from .codeproof import fail
@@ -58,6 +59,25 @@ def layout(raw):
     return end, table[4], table[6], table[5], table[10]
 
 
+@dataclass(frozen=True)
+class Function:
+    raw: bytes
+    start: int
+    end: int
+    gaps: tuple
+
+    @property
+    def code(self):
+        return self.raw[self.start:self.end]
+
+    def external_trap(self, target):
+        # GCC can put a cold UD2 outside the symbol. Both bytes must
+        # belong to executable space outside all exports and metadata.
+        pos = self.start + target
+        return (any(lo <= pos and pos+2 <= hi for lo, hi in self.gaps)
+                and self.raw[pos:pos+2] == b"\x0f\x0b")
+
+
 def functions(raw, names):
     """Accept only a closed lookup table with disjoint, in-bounds bodies."""
     end, lookup, symtab, strings, size = layout(raw)
@@ -92,8 +112,14 @@ def functions(raw, names):
             index = chain[index]
     require(found.keys() == set(expected.values()),
             "missing requested export")
+    gaps = []
     previous = strings+size
     for lo, hi in sorted(found.values()):
         require(lo >= previous, "overlapping function bodies")
+        if lo > previous:
+            gaps.append((previous, lo))
         previous = hi
-    return {name: raw[lo:hi] for name, (lo, hi) in found.items()}
+    if previous < end:
+        gaps.append((previous, end))
+    outside = tuple(gaps)
+    return {name: Function(raw, lo, hi, outside) for name, (lo, hi) in found.items()}

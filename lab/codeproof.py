@@ -150,12 +150,29 @@ class Obligation:
         self.spec = spec
         self.name = name
         self.params, self.results = spec.signature(name)
-        self.raw = tuple(self.ops.Int(f"machine_arg_{i}") for i in range(len(self.params)))
+        # A narrow argument still occupies a full ABI word. Split it into
+        # independent low and high parts so that ordinary low-byte reads
+        # are easy to prove. Keep both parts in every instruction input.
+        self.parts = []
         self.inputs = {}
-        if name != "_start":
-            self.inputs = {param: spec.decode(arg, ty) for arg, (param, ty, _) in
-                           zip(self.raw, spec.exports[name].params, strict=True)}
-        self.domain = [self.ops.And(0 <= arg, arg < 1 << bits) for arg, bits in zip(self.raw, self.params)]
+        raw = []
+        fn = spec.exports.get(name)
+        params = () if fn is None else fn.params
+        # In nonlinear formulas the unsplit words keep variable divisors
+        # identical to the arguments recognized by operand().
+        split = fn is not None and not fn.node.nonlinear()
+        for i, ((param, ty, _), bits) in enumerate(zip(params, self.params, strict=True)):
+            width = spec.width(ty) if split and ty != "Bool" else bits
+            word = self.ops.Int(f"machine_arg_{i}")
+            self.parts.append((word, width))
+            if width < bits:
+                high = self.ops.Int(f"machine_high_{i}")
+                self.parts.append((high, bits-width))
+                word += high * (1 << width)
+            raw.append(word)
+            self.inputs[param] = spec.decode(word, ty)
+        self.raw = tuple(raw)
+        self.domain = [self.ops.And(0 <= arg, arg < 1 << bits) for arg, bits in self.parts]
         self.count = 0
 
     def operand(self, value):
@@ -182,17 +199,20 @@ class Obligation:
 
     def require(self, condition, message, **observed):
         self.count += 1
+        original = condition
+        if len(self.parts) != len(self.raw):
+            from . import machine_words
+            condition = machine_words.simplify(self.ops, condition, self.parts)
         if self.spec.program.replaying:
             from . import linked_integer
-            linked_integer.require(self, condition, message, observed)
+            linked_integer.require(self, condition, message, observed, original)
             return
         import z3
 
-        # The ABI domain above bounds each raw input to an unsigned
-        # register. Remove only redundant truncations to that same width.
-        # Simplification can expose another such truncation after a move.
+        # The ABI domain bounds each input part. Remove only redundant
+        # truncations to that width, including ones exposed by a move.
         query = z3.And(*self.domain, z3.Not(condition))
-        identities = [(x % (1 << bits), x) for x, bits in zip(self.raw, self.params)]
+        identities = [(x % (1 << bits), x) for x, bits in self.parts]
         if identities:
             for _ in range(4):
                 reduced = z3.simplify(z3.substitute(query, *identities))
@@ -210,6 +230,8 @@ class Obligation:
                  function=self.name, detail=solver.reason_unknown())
         if outcome != z3.unsat:
             model = solver.model().translate(query.ctx)
+            if original is not condition and not z3.is_false(model.eval(original, model_completion=True)):
+                fail("code_unknown", "could not confirm the original instruction witness", function=self.name)
             fail("code_mismatch", f"{self.name} {message}", function=self.name, witness="executable",
                  inputs=values(model, self.inputs), abi_inputs=[values(model, arg) for arg in self.raw],
                  outcome=values(model, observed))

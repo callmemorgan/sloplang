@@ -201,7 +201,7 @@ fn main()->Unit = ()
         _, report = self.verify(edited, cache=cache)
         self.assertIn(report["reuse"]["cache"], ("hit", "bypass"))
         self.assertEqual([edited.encode()[s["start"]:s["end"]].decode()
-                          for f in report["functions"] for s in f["assertions"]],
+                          for f in report["functions"] for s in f.get("assertions", [])],
                          ["prove half <= hi-lo", "prove lo+half <= hi", "prove mid == 4294967293"])
         self.verify(edited.replace("half <= hi-lo", "half < hi-lo"), "assertion", cache=cache)
         self.entry.write_text(edited)

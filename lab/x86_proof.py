@@ -50,12 +50,13 @@ def logical(ops, op, x, y, bits):
 
 
 class Machine:
-    def __init__(self, proof, code):
+    def __init__(self, proof, code, *, external_trap=None):
         self.proof = proof
         self.ops = proof.ops
         self.path = self.ops.BoolVal(True)
         self.or_value = None
         self.code = code
+        self.external_trap = external_trap
         self.pos = 0
         self.start = 0
         self.rex = None
@@ -381,7 +382,7 @@ class Machine:
                 self.or_value = (dst, bits, x, y)
 
     def jump(self):
-        # Only direct forward edges, wholly inside this exported function.
+        # Direct relative branches use the end of the instruction as base.
         op = self.read()
         near = op in (0x0f, 0xe9)
         guard = None
@@ -389,10 +390,7 @@ class Machine:
             cc = (self.read() if near else op) & 15
             guard = self.condition(cc)
         offset = self.read(4 if near else 1, extend=True)
-        target = self.pos + offset
-        if offset < 0 or target >= len(self.code):
-            self.invalid("backward or out-of-body jump")
-        return guard, target
+        return guard, self.pos + offset
 
     def verify(self):
         # Explore both sides of each branch. Decode the join under both
@@ -401,14 +399,22 @@ class Machine:
         starts, owners, cases = set(), {}, []
         visits = 0
 
-        def trace(state):
+        def visit(state, at):
             nonlocal visits
+            visits += 1
+            starts.add(at)
+            if visits > MAX_VISITS or len(starts) > MAX_STEPS:
+                state.invalid("function exceeds instruction budget")
+
+        def trace(state, path_starts):
             while True:
-                visits += 1
                 at = state.start = state.pos
-                starts.add(at)
-                if visits > MAX_VISITS or len(starts) > MAX_STEPS:
-                    state.invalid("function exceeds instruction budget")
+                # A shared return can precede a branch. Reject a repeated
+                # instruction on this path, even under a false guard.
+                if at in path_starts:
+                    state.invalid("cycle in native function")
+                path_starts.add(at)
+                visit(state, at)
                 prefix = state.code[at:at+2]
                 edge = out = None
                 trap = prefix == b"\x0f\x0b"
@@ -434,6 +440,16 @@ class Machine:
                     return
                 if edge:
                     guard, target = edge
+                    if not 0 <= target < len(self.code):
+                        if self.external_trap is None or not self.external_trap(target):
+                            state.invalid("out-of-body jump")
+                        visit(state, target)
+                        trap_path = state.path if guard is None else self.ops.And(state.path, guard)
+                        state.proof.require(self.ops.Not(trap_path), "can reach a native trap")
+                        if guard is None:
+                            return
+                        state.path = self.ops.And(state.path, self.ops.Not(guard))
+                        continue
                     if guard is None:
                         state.pos = target
                         continue
@@ -442,9 +458,9 @@ class Machine:
                     taken.pos = target
                     taken.path = self.ops.And(state.path, guard)
                     state.path = self.ops.And(state.path, self.ops.Not(guard))
-                    trace(taken)
+                    trace(taken, path_starts.copy())
 
-        trace(self)
+        trace(self, set())
         if len(self.code)-1 not in owners:
             self.invalid("trailing code after return")
         codeproof.finish_paths(self.proof, cases)
@@ -456,7 +472,11 @@ def validate(raw, spec):
     errors = (integer_kernel.Invalid,) if spec.program.replaying else (spec.program.ops.Z3Exception,)
     functions = elf_library.functions(raw, spec.exports)
     try:
-        rows = [Machine(codeproof.Obligation(spec, name), functions[name]).verify() for name in spec.exports]
+        rows = []
+        for name in spec.exports:
+            image = functions[name]
+            rows.append(Machine(codeproof.Obligation(spec, name), image.code,
+                                external_trap=image.external_trap).verify())
     except errors as exc:
         codeproof.fail("code_unknown", f"could not decide a native function obligation. {exc}")
     return {"format": "linux-x86_64-sysv", "functions": rows, "imports": [],
