@@ -1,0 +1,12 @@
+fn emit(c:u8)->Unit !{io}
+  ensures stdout==byte(c)
+= write_byte(c)
+
+fn main(in src:[u8])->Unit !{io,alloc}
+  ensures stdout==src
+= {
+  for i in 0..src.len
+    invariant stdout==src[0..i] {
+    emit(src[i])
+  }
+}

@@ -13,12 +13,13 @@ from graphlib import CycleError, TopologicalSorter
 import z3
 
 if __package__:
-    from . import byte_logic, data_types, loan_check, storage
+    from . import byte_logic, data_types, loan_check, output_logic, storage
     from .induction import loop_parts, loops, preorder, proof_order
 else:
     import byte_logic
     import data_types
     import loan_check
+    import output_logic
     import storage
     from induction import loop_parts, loops, preorder, proof_order
 
@@ -71,7 +72,7 @@ class Node:
             return True
         if self.kind == "NAME" and self.text == "Bytes":
             return True
-        if self.kind == "call" and self.args[0].text == "all":
+        if self.kind == "call" and self.args[0].text in ("all", "concat", "byte", "decimal"):
             return True
         return any(child.uses_arrays() for child in self.args)
 
@@ -139,6 +140,7 @@ class Function:
         induction = list(loops(self.body))
         return {
             **({"input": "stdin"} if self.stdin else {}),
+            **({"writes": list(program.output.writes[self.symbol])} if program.output.writes[self.symbol] else {}),
             **({"loops": induction} if induction else {}),
             **({"decreases": program.source(self, self.measures[0])} if self.measures else {}),
             **({"recursive": True} if self.symbol in program.recursive else {}),
@@ -257,7 +259,8 @@ class Program:
         self.specialized = any(f.template for f in self.functions.values())
         slices = any(mode == "borrowed" for f in self.functions.values() for _, _, mode in f.params)
         self.storage = storage.profile(self.functions.values(), self.bounds, self.records, self.results)
-        self.quantified = (self.storage is not None
+        self.output = output_logic.Effects(self.functions)
+        self.quantified = (self.storage is not None or any(self.output.used.values())
                            or any(f.node.uses_arrays() or
                                   any(ty == "u8" and mode == "borrowed" for _, ty, mode in f.params)
                                   for f in self.functions.values())
@@ -343,6 +346,7 @@ class Program:
             if not executable and not selected.post:
                 self.reject(selected, selected.node.args[0], "missing_contract",
                             "the selected function needs an ensures clause")
+        self.output.check(self)
         if self.storage:
             self.storage["lexical_checks"] = loan_check.check(self)
             try:
@@ -390,6 +394,7 @@ class Program:
         return {
             **({"runtime_functions": runtime} if runtime else {}),
             **({"storage": self.storage} if self.storage else {}),
+            **({"output": self.output.report()} if self.output.direct else {}),
             **({"data_types": [t.report(self.paths) for t in self.types.instances.values()]}
                if self.types.instances else {}),
             "proved": self.data["name"], "effects": self.effects,
@@ -670,6 +675,7 @@ class Check:
         self.program = program
         self.fn = fn
         self.scope = fn
+        self.streams = program.output.used[fn.symbol] if isinstance(fn, Function) else ()
         # A cache hit skips earlier declarations. Keep their allocation
         # order out of array solving so cold and warm witnesses agree.
         # Only the solver needs this context. Replay shares the outer one.
@@ -710,6 +716,30 @@ class Check:
             i = z3.Int("cell")
             self.add(z3.ForAll(i, z3.And(lo <= data[i], data[i] <= hi)))
         return Slice(ty, data, start, length, [])
+
+    def literal(self, data):
+        if data not in self.literals:
+            self.literals[data] = Slice("u8", byte_logic.literal_array(data), z3.IntVal(0),
+                                        z3.IntVal(len(data)), [], data)
+        return self.literals[data]
+
+    def trace(self, site):
+        # A trace can span several writes and may exceed a single usize.
+        # Its length is a nonnegative mathematical integer.
+        self.serial += 1
+        if self.serial > 4096:
+            self.reject(site, "proof_limit", "too many symbolic values")
+        size = z3.Int(f"trace_length{self.serial}")
+        data = z3.Array(f"trace{self.serial}", z3.IntSort(), z3.IntSort())
+        start = z3.Int(f"trace_start{self.serial}")
+        i = z3.Int("trace_byte")
+        self.add(start == 0, size >= 0, z3.ForAll(i, z3.And(0 <= data[i], data[i] <= 255)))
+        return Slice("u8", data, start, size, [])
+
+    def add_streams(self, fn, env, site):
+        effects = self.program.output
+        for stream in effects.used[fn.symbol]:
+            env[stream] = self.trace(site) if stream in effects.writes[fn.symbol] else self.literal(b"")
 
     def fresh(self, ty, site):
         if ty == "Bytes":
@@ -754,6 +784,11 @@ class Check:
         return x
 
     def terms(self, facts):
+        # Reduce reads through concatenation and decimal formatting before
+        # the array solver sees them. This is an exact rewrite, including
+        # under a quantifier over a symbolic output position.
+        if self.program.output.expand:
+            facts = [z3.simplify(f, blast_select_store=True, expand_select_ite=True) for f in facts]
         return facts if self.context is None else [t.translate(self.context) for t in facts]
 
     def add(self, *facts):
@@ -849,6 +884,8 @@ class Check:
         allowed = {"state", "io", "alloc"} if f.stdin else {"state"}
         if self.program.storage:
             allowed.add("alloc")
+        if self.streams:
+            allowed.add("io")
         if set(f.effects) - allowed:
             self.reject(f.node.args[0], "unsupported_effect", "this effect has no proof model",
                         effects=f.effects)
@@ -886,11 +923,15 @@ class Check:
                 possible[name] = self.fresh(ty, f.node.args[1])
         if f.result != "Unit":
             possible["out"] = self.fresh(f.result, f.node.args[2])
+        self.add_streams(f, possible, f.node)
         promise = z3.And(*[self.predicate(c, possible, self.initial, check_reads=True) for c in f.post])
         vacuous = bool(f.post) and self.model(z3.Not(promise), f.post[0]) is None
+        empty_output = self.check_output_coverage(possible)
 
         self.default = possible.get("out")
         env = self.initial.copy()
+        for stream in self.streams:
+            env[stream] = self.literal(b"")
         result = self.body(f.body, env, z3.BoolVal(True), f.result != "Unit")
         changes = self.outputs(env, result)
         exits = self.live
@@ -906,8 +947,43 @@ class Check:
             self.prove(promise, clause, "postcondition",
                        "the result can violate the postcondition", goal=self.program.source(f, clause),
                        outcome=changes)
+        if empty_output:
+            code, label = empty_output
+            self.reject(f.post[0], code, f"the contract does not constrain {label}")
         self.program.bodies[f.symbol] = Body(self.initial, changes, self.calls)
         return f.report(self.program, self.obligations, len(self.calls), vacuous)
+
+    def check_output_coverage(self, possible):
+        # Check each written stream separately. A guarantee about an exit
+        # code must not excuse an unrestricted stream, or vice versa.
+        f = self.fn
+        writes = self.program.output.writes[f.symbol]
+        if not writes:
+            return None
+
+        def distinguishes(clauses, other):
+            def holds(env):
+                return z3.And(*[self.predicate(c, env, self.initial) for c in clauses])
+            return self.model(z3.And(holds(possible), z3.Not(holds(other))), f.post[0]) is not None
+
+        for name in writes:
+            if any(output_logic.defines(rule, name) for rule in f.post):
+                continue
+            rules = [c for c in f.post if name in output_logic.mentions(c)]
+            if not distinguishes(rules, {**possible, name: self.trace(f.node)}):
+                return "vacuous_output", name
+        if f.public or f.symbol == "main":
+            slots = {name: ty for name, ty, mode in f.params if mode == "exclusive"}
+            if f.result != "Unit":
+                slots["out"] = f.result
+            if slots:
+                changed = {name: self.fresh(ty, f.node) for name, ty in slots.items()}
+                # Ignore clauses that constrain only a stream. Otherwise a
+                # satisfiability test would need to synthesize that output.
+                rules = [c for c in f.post if any(n.kind == "NAME" and n.text in slots for n in preorder(c))]
+                if not rules or not distinguishes(rules, {**possible, **changed}):
+                    return "vacuous_postcondition", "the result or writable arguments"
+        return None
 
     def measure(self, fn, env, guard=None):
         previous = self.scope
@@ -1063,6 +1139,8 @@ class Check:
 
     def outputs(self, env, value):
         changes = {key: env[key] for key, _, mode in self.fn.params if mode == "exclusive"}
+        for stream in self.streams:
+            changes[stream] = env[stream]
         if self.fn.result != "Unit":
             changes["out"] = self.default if value is None else value
         return changes
@@ -1071,7 +1149,7 @@ class Check:
         self.returns.append((taken, changes))
         self.live = z3.And(self.live, z3.Not(taken))
 
-    def propagate(self, node, value, path):
+    def propagate(self, node, value, path, env):
         source = self.program.results.get(node.args[0].ty)
         result = self.program.results.get(self.fn.result)
         if (not isinstance(value, Outcome) or not source or not result
@@ -1082,7 +1160,8 @@ class Check:
         failed = z3.And(self.active(path), z3.Not(value.ok))
         # The compiler disallows writable arguments on value-returning
         # functions, so a propagated error changes only the result slot.
-        self.leave(failed, {"out": Outcome(z3.BoolVal(False), self.default.success, value.error)})
+        error = Outcome(z3.BoolVal(False), self.default.success, value.error)
+        self.leave(failed, self.outputs(env, error))
         return value.success
 
     def explicit_integer(self, node, policy, value):
@@ -1334,12 +1413,7 @@ class Check:
             return self.expr(part, env, under(path), old, under(logic), want)
 
         if k == "string":
-            raw = a[0].text
-            if raw not in self.literals:
-                data = byte_logic.decode_literal(raw)
-                self.literals[raw] = Slice("u8", byte_logic.literal_array(data), z3.IntVal(0),
-                                           z3.IntVal(len(data)), [], data)
-            return self.literals[raw]
+            return self.literal(byte_logic.decode_literal(a[0].text))
         if k == "number":
             digits = a[0].text.lstrip("0") or "0"
             if len(digits) > 20 or int(digits) >= 2**64:
@@ -1397,7 +1471,7 @@ class Check:
                 return Marker(node.ty)
             return self.field(env, a[0])
         if k == "try" and path is not None:
-            return self.propagate(node, evaluate(a[0]), path)
+            return self.propagate(node, evaluate(a[0]), path, env)
         if k in ("slice", "index", "slot_index"):
             base = self.field(env, a[0]) if a[0].kind == "NAME" else evaluate(a[0])
             bounds = [self.integer(evaluate(b), b) for b in a[1:]]
@@ -1413,6 +1487,24 @@ class Check:
             base = evaluate(a[0]) if k == "project" else self.field(env, a[0])
             return self.field(base, a[1])
         if k == "call" and path is None:
+            if a[0].text == "concat":
+                if len(a) < 3:
+                    self.reject(node, "contract_type", "concat expects at least two byte strings")
+                joined = self.literal(b"")
+                for arg in a[1:]:
+                    joined = output_logic.concat(joined, self.require_bytes(evaluate(arg), arg))
+                return joined
+            if a[0].text in ("byte", "decimal"):
+                if len(a) != 2:
+                    self.reject(node, "contract_type", f"{a[0].text} expects one integer")
+                value = self.integer(evaluate(a[1]), a[1])
+                byte = a[0].text == "byte"
+                lo, hi = (0, 255) if byte else (-2**63, 2**64-1)
+                if logic is not None:
+                    self.prove(z3.Implies(logic, z3.And(lo <= value, value <= hi)), node,
+                               "contract_range", f"{a[0].text} argument may be outside {lo} through {hi}")
+                render = output_logic.single if byte else output_logic.decimal
+                return render(self.literal(b""), value)
             if a[0].text == "all":
                 if (len(a) != 4 or a[3].kind != "lambda" or len(a[3].args) != 2
                         or a[3].args[0].kind != "NAME"):
@@ -1636,6 +1728,21 @@ class Check:
             return self.storage_operation(node, env, path, op)
         name, *args = node.args
         symbol = name.text
+        if symbol in output_logic.WRITERS:
+            actual = [self.expr(arg, env, path) for arg in args]
+            channel = output_logic.destination(symbol)
+            part = actual[0]
+            if symbol in ("write_num", "print_num"):
+                part = output_logic.decimal(self.literal(b""), part)
+            elif symbol == "write_byte":
+                part = output_logic.single(self.literal(b""), part)
+            elif symbol == "report_error":
+                part = output_logic.concat(part, self.literal(b" at byte "))
+                part = output_logic.concat(part, output_logic.decimal(self.literal(b""), actual[1]))
+            if symbol in ("print_num", "print_line", "err_line", "report_error"):
+                part = output_logic.concat(part, self.literal(b"\n"))
+            env[channel] = output_logic.concat(env[channel], self.require_bytes(part, node))
+            return None
         if symbol in byte_logic.PRIMITIVES:
             actual = [env["self"]] if node.kind == "implicit_call" else []
             actual.extend(self.expr(arg, env, path) for arg in args)
@@ -1710,9 +1817,13 @@ class Check:
                 update(env, writes[param], after[param])
         if target.result != "Unit":
             after["out"] = self.fresh(target.result, node)
+        self.add_streams(target, after, node)
         for clause in target.post:
             self.add(z3.Implies(path, self.predicate(clause, after, actual, owner=target)))
         results = {key: after[key] for key in writes}
+        for stream in self.program.output.writes[target.symbol]:
+            results[stream] = after[stream]
+            env[stream] = output_logic.concat(env[stream], after[stream])
         if "out" in after:
             results["out"] = after["out"]
         self.calls.append(Call(path, target, actual, results))
@@ -1724,6 +1835,8 @@ class Check:
         modified = set()
         for item in body:
             for part in preorder(item):
+                if part.kind in ("call", "implicit_call"):
+                    modified.update((key,) for key in self.program.output.changed(part.args[0].text))
                 if part.kind == "method" and storage.operation(part) != "view":
                     place = self.path(part.args[0])
                 elif (part.kind == "implicit_call" and part.args[0].text in self.program.functions
@@ -1745,6 +1858,10 @@ class Check:
                 continue
             ty = self.locals.get(place[0])
             value = env[place[0]]
+            if place[0] in self.streams:
+                fresh = self.trace(body[0])
+                update(head, place, fresh if first is None else merge(first, value, fresh))
+                continue
             for field in place[1:]:
                 ty = self.program.records[ty][field]
                 value = value[field]
@@ -1790,6 +1907,8 @@ class Check:
                         self.unsupported(part, "control flow or a write in a loop header")
                     if part.kind == "method" and storage.operation(part) != "view":
                         self.unsupported(part, "a vector write in a loop header")
+                    if part.kind in ("call", "implicit_call") and self.program.output.changed(part.args[0].text):
+                        self.unsupported(part, "output in a loop header")
                     if (expression is measure and part.kind in ("call", "implicit_call")
                             and part.args[0].text in self.program.functions):
                         self.unsupported(part, "a function call in a loop measure")

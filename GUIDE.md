@@ -10,10 +10,12 @@ On Linux, install GNU Make, a C11 compiler named `cc`, standard shell tools and 
 
 ```sh
 make check
-./slop run --no-verify examples/hello.slop
+python3 -m venv .venv
+.venv/bin/python -m pip install -r lab/verification-requirements.txt
+./slop run examples/contracts/hello.slop
 ```
 
-`make check` builds the compiler, compares two successive generations of C and runs the [example suite](examples/tests.tsv) plus the outline and Focus checks. The second command prints `Hello from Slop!`. Run `./slop --help` for the available commands.
+`make check` builds the compiler, compares two successive generations of C and runs the [example suite](examples/tests.tsv) plus the outline and Focus checks. The final command checks [the greeting](#prove-what-a-program-prints) and prints `Hello from Slop!`. Run `./slop --help` for the available commands.
 
 If you checked out a release tag, use the guide that came with it. The [changelog](CHANGELOG.md) explains which commands and features came after `v0.1.0`.
 
@@ -617,6 +619,27 @@ ensures xs.len==old(xs.len)+1 && xs[old(xs.len)]==n &&
 Here `old(xs[j])` reads slot `j` at function entry. Only the proof uses that earlier state. The executable never copies the vector for this clause. [Try an append that overwrites a previous value](tools/focus.md#prove-an-append).
 
 Slop checks that the requested storage fits on the target. The proof assumes that allocation succeeds. The inner block in `main` ends the view before the call to `pop`. [See what the storage proof covers](design/verification.md#owned-vectors).
+
+## Prove what a program prints
+
+The [greeting](examples/contracts/hello.slop) is the default program for `make run`. Its contract includes the final newline.
+
+```slop
+fn main()->Unit !{io}
+  ensures stdout=="Hello from Slop!\n"
+= print_line("Hello from Slop!")
+```
+
+`io` says that the function can perform I/O. `stdout` describes the bytes it writes during one call. Use `stderr` for error output. A helper's writes become part of its caller's output in call order.
+
+```sh
+printf 'one\r\ntwo' | ./slop run examples/contracts/first_line.slop
+printf 'a\000b' | ./slop run examples/contracts/echo.slop | od -An -tx1
+```
+
+The [first program](examples/contracts/first_line.slop) prints `one` followed by a newline. The [echo loop](examples/contracts/echo.slop) proves that it writes exactly the input, even if a byte is zero. The second command displays `61 00 62`.
+
+[Try an edit that drops a newline](tools/focus.md#prove-an-output-contract). The proof assumes that reads, writes and flushing succeed. [See the exact rules](design/verification.md#output-contracts) for errors and helper calls.
 
 ## Work on one function
 

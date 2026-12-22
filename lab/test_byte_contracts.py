@@ -211,7 +211,8 @@ fn main()->usize ensures out==0 = {{
                        'fn main(in s:[u8])->Unit = print_num(s.len)'):
             self.entry.write_text(source)
             issue = json.loads(self.cli("check", self.entry, "--json", status=1).stderr)
-            self.assertEqual(issue["code"], "unsupported_proof")
+            self.assertEqual(issue["code"], "missing_output_contract")
+            self.assertEqual(issue["stream"], "stdout")
         self.entry.write_text(SEARCH.replace("!{io,alloc}", "!{}"))
         self.assertEqual(json.loads(self.cli("check", self.entry, "--json", status=1).stderr)["code"],
                          "missing_effect")

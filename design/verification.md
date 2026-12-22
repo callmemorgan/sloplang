@@ -8,7 +8,7 @@ The [verified build](../GUIDE.md#verify-a-program-before-you-run-it) is the defa
 
 The verifier checks one executable program at a time. The compiler resolves imports, specializes generic functions and data, checks types and loans, and computes effects once for the candidate. It exports both the proof input and candidate C from that tree. The backend emits only runtime fields and function bodies. A record's `where` clause and function contracts stay in the tree for the verifier.
 
-The [build driver](../lab/verified.py) checks **every** function in the loaded modules, including unused helpers. All declared contracts must hold. A public function or `main` that returns a value or has a writable parameter needs a postcondition that rules out at least one possible output. The process has no verified caller, so `main` cannot declare preconditions. A private helper or a `Unit` function with no writable argument can prove safety alone. The report lists every function checked that way. A proof can establish exactly what a weak contract promises and still miss the behavior the author intended.
+The [build driver](../lab/verified.py) checks **every** function in the loaded modules, including unused helpers. All declared contracts must hold. A public function or `main` that returns a value or has a writable parameter needs a postcondition that rules out at least one possible output. The process has no verified caller, so `main` cannot declare preconditions. A function that prints must also [specify what it writes](#output-contracts), even if it returns `Unit`. A private helper or a `Unit` function without writable arguments can prove safety alone when it has no output. The report lists every function checked that way. A proof can establish exactly what a weak contract promises and still miss the behavior the author intended.
 
 `check` stops before invoking the C compiler. For `build`, `run` and `wasm`, the driver releases the candidate to the C compiler only after the proof succeeds. An unresolved obligation, stale input, missing solver or unsupported feature stops the build. The driver rechecks the revision after proof and again after linking. It checks the candidate's digest, enforces the proved word size at C compilation and records the executable digest before installation. The [build tests](../lab/test_verified.py) include a changed dependency during compilation and an inconclusive solver result. Run `make check-verified` to try them.
 
@@ -31,6 +31,7 @@ Run `./slop focus example --file examples/contracts/payment.slop --prove`. The p
 | --- | --- |
 | Values | `Bool`, signed and unsigned 8-, 16-, 32-, 64-bit and native word integers, plain records, [user-defined tagged unions](#user-defined-tagged-unions), the [singleton `Overflow` marker](../std/arithmetic.slop), `Result[T,E]` and [`Option[T]`](#optional-results) with supported value payloads, and `Unit` returns |
 | Slices | Read-only `in xs:[T]` for concrete integer elements. The spelling `[u8]` means [`Bytes`](#byte-strings-and-bounded-quantifiers). Lengths, indexing, subranges and calls that borrow them. |
+| Output | [Per-call `stdout` and `stderr`](#output-contracts), including writes by helpers, integer formatting and byte views. |
 | Storage | [Owned vectors](#owned-vectors) of integers, `ByteVec`, records holding them, moves, typed views and byte snapshots. |
 | Code | Local bindings, assignment, blocks, conditionals, short-circuit tests, [loops, early returns and recursion](#induction-and-termination), named calls, disjoint `mut` arguments, integer conversions, record constructors, `Ok`, `Err`, propagation with `?` and exhaustive matches, including grouped cases without payloads |
 | Generics | [Concrete specializations](#generic-function-proofs) of contracted functions and [user-defined records and unions](#generic-records-and-variants). Each generic function needs a call site. |
@@ -40,7 +41,7 @@ Run `./slop focus example --file examples/contracts/payment.slop --prove`. The p
 
 The selected function needs a postcondition. A function without one proves only safety within this profile. The verifier also checks whether arbitrary well-typed results and writes already satisfy all the postconditions under the entry conditions. If so, the report marks the function `safety_only` with a `vacuous_postcondition` warning. This check cannot tell whether a stronger specification matches what you meant.
 
-Z3 uses quantifier-free linear integer arithmetic (`QF_LIA`). Typed slices add arrays (`QF_AUFLIA`). Byte strings, owned vectors and `all` use arrays with quantifiers (`AUFLIA`). All three use seed 0 and a resource limit of 100,000 per query. A function can introduce at most 4,096 fresh scalar values. Feasibility and vacuity checks are separate from the obligation count. A solver limit or unknown result leaves the proof open and the command fails.
+Z3 uses quantifier-free linear integer arithmetic (`QF_LIA`). Typed slices add arrays (`QF_AUFLIA`). Byte strings, output, owned vectors and `all` use arrays with quantifiers (`AUFLIA`). All three use seed 0 and a resource limit of 100,000 per query. A function can introduce at most 4,096 fresh scalar values. Feasibility and vacuity checks are separate from the obligation count. A solver limit or unknown result leaves the proof open and the command fails.
 
 If a failure depends on a symbolic call result, Focus [replays that input](../tools/focus.md#when-a-helper-promises-too-little) using the previously proved equations. Each call gets a fresh model for its arguments, return value and writable slots. Replay stops at a depth of 64 nested calls or a budget of 4,096 call sites and scalar bindings. Incomplete replay reports `unknown`. The proof failure stays final either way, and neither replay nor the solver ever runs native code from the edited program.
 
@@ -106,6 +107,23 @@ The verifier models the following [runtime operations](../bootstrap/byte_search.
 - `find_byte`, `find_bytes`, `find_any`, `skip_any`, `skip_range`, `find_control` and `find_non_ascii` return the first qualifying offset at or after the supplied offset. `rfind_byte` looks strictly before it. Each requires an offset at most the length and returns the length on a miss.
 
 The [tests](../lab/test_byte_contracts.py) compare the compiled Slop search with an independent calculation for every pair of input bytes and every possible search byte. They also test all eight runtime searches on every byte pair at offsets 0, 1 and 2, including examples with empty patterns and reversed limits.
+
+## Output contracts
+
+A function's `stdout` and `stderr` start empty. They record the bytes written during that call, including writes from the functions it calls, in order within each stream. A postcondition sees the final bytes. A loop invariant sees the prefix written so far. A return or a propagated error keeps every write that has already happened. These sequences exist only in the proof. Their mathematical lengths can exceed `usize.max` across many writes.
+
+Every function that can write to a stream needs an `ensures` clause that restricts that stream. This includes private helpers, imported functions and recursive calls. A promise about the exit code does not cover written bytes. Likewise, an output promise does not cover a public return value. A weak promise such as `stdout.len==1` still leaves the caller unable to tell which byte was written. [Try removing a newline](../tools/focus.md#prove-an-output-contract) or [check a loop](../examples/contracts/echo.slop).
+
+| In a contract | Meaning |
+| --- | --- |
+| `stdout==src` | Write exactly the input bytes to standard output. |
+| `stdout==concat(text,"\n")` | Write a byte string followed by one LF. `concat` takes two or more byte strings. |
+| `stdout==byte(c)` | Write one byte. The verifier checks that `c` is between 0 and 255. |
+| `stderr==concat("bad at byte ",decimal(i),"\n")` | Write a decimal offset as in `report_error("bad",i)`. The argument to `decimal` must fit a signed or unsigned 64-bit integer. |
+
+The [model](../lab/output_logic.py) covers `print_bytes`, `print_line`, `print_view`, `write_byte`, `write_num`, `print_num`, `err_bytes`, `err_line` and `report_error`. The build checks a digest of these helpers. It also lists the operations and assumptions under `output` and names the streams under each function's `writes`. A repeated loop condition or measure cannot perform output.
+
+**What remains trusted.** The proof assumes sequential execution, successful writes and flushing, and agreement between the modeled operations and the runtime. It makes no claim about interleaving between the two streams, delivery after an I/O error or output from the operating system. A failed write can still stop execution. The [tests](../lab/test_output_contracts.py) include a rejected write on Linux, output on both sides of `?`, binary input and every pair of signed and unsigned byte values printed in decimal.
 
 ## Optional results
 

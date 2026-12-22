@@ -4,7 +4,7 @@ Start at the repository root and run [`make check`](../README.md#build-and-run) 
 
 ## Run a program
 
-For a verified program, try `./slop run examples/contracts/increment.slop` after [installing the solver](../GUIDE.md#verify-a-program-before-you-run-it). The wider examples below use `--no-verify` to exercise parts of Slop outside the proof rules.
+For a verified program, try `./slop run examples/contracts/hello.slop` after [installing the solver](../GUIDE.md#verify-a-program-before-you-run-it). The wider examples below use `--no-verify` to exercise parts of Slop outside the proof rules.
 
 Each program here has a `main` function. Replace `hello` in the command below with a program name from the table and supply its input. Use `--root .` for examples that import from `compiler/`. The toolchain finds [the standard library](../bootstrap/README.md#standard-library-root) separately.
 
@@ -209,6 +209,8 @@ After [setting up Python](../GUIDE.md#development-setup), try [Focus proofs](../
 - [Remove a prefix](contracts/header.slop) accepts exactly `hi` and `S:hi`, with no trailing newline. Try `printf 'S:hi' | ./slop run examples/contracts/header.slop`.
 - [Pack three items per box](contracts/batches.slop) proves that a `while` loop accounts for every item and a `for` loop counts the packed ones. [Try changing the subtraction](../GUIDE.md#prove-a-loop-and-a-recursive-call).
 - [Check parity](contracts/parity.slop) proves that two functions calling each other return the correct answers and make progress on every call.
+- [Verify a greeting](contracts/hello.slop) checks every byte including the newline. [Try removing it](../tools/focus.md#prove-an-output-contract).
+- [Echo stdin](contracts/echo.slop) proves the output equals the input byte for byte. [Print the first line](contracts/first_line.slop) finds the first CR or LF and adds one LF even for empty input.
 - [Count down to one](contracts/countdown.slop) verifies the length and every value in a vector. [Prove that appending preserves the earlier values](../GUIDE.md#prove-what-an-append-preserves).
 - [Advance two counters](contracts/readings.slop) proves the same generic variant at two widths. [Try a change that fails only at the wider type](../tools/focus.md#prove-a-generic-variant).
 - [Classify a reading](contracts/reading.slop) checks a signed threshold and a caller that raises an alert. [Try an off-by-one change](../tools/focus.md#prove-a-custom-variant).

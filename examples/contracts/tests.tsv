@@ -10,3 +10,7 @@ header	examples/contracts/header.slop	S:hi			0
 short	examples/contracts/header.slop	S			1
 readings	examples/contracts/readings.slop				0
 countdown	examples/contracts/countdown.slop				0
+hello	examples/contracts/hello.slop		Hello from Slop!\n		0
+echo	examples/contracts/echo.slop	\x00\xffSlop\n	\x00\xffSlop\n		0
+first_line	examples/contracts/first_line.slop	one two\r\nthree	one two\n		0
+no_line	examples/contracts/first_line.slop		\n		0

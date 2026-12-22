@@ -1,0 +1,3 @@
+fn main()->Unit !{io}
+  ensures stdout=="Hello from Slop!\n"
+= print_line("Hello from Slop!")

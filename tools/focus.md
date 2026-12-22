@@ -213,6 +213,18 @@ The first command proves both functions. The second tries a body that always ret
 
 With `--json`, a missing value appears as `"None"` and a present zero as `{"Some":0}`. The [proof profile](../design/verification.md#optional-results) covers this concrete `u32` query.
 
+### Prove an output contract
+
+```sh
+./slop focus main --file examples/contracts/hello.slop --prove
+./slop focus main --file examples/contracts/hello.slop --prove \
+  --replace print_line print_bytes
+```
+
+The first command proves the [greeting](../examples/contracts/hello.slop). The second checks a version that prints the same text without the final newline. Focus shows the expected output in the contract and the actual bytes as `stdout="Hello from Slop!"`. The edit stays in memory. Use `--json` to see the length and bytes in `outcome.stdout`.
+
+The [echo program](../examples/contracts/echo.slop) calls a helper once per byte. At the start of each iteration, its invariant says that the output so far matches the input prefix. Replace `emit(src[i])` with `emit(42)` to see which [induction step](../design/verification.md#induction-and-termination) can fail.
+
 ### Prove an append
 
 ```sh

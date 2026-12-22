@@ -21,7 +21,7 @@ A program should say what it promises and carry enough information for the compi
 | V4a · [Byte input](verification.md#byte-strings-and-bounded-quantifiers) · Delivered | Prove every access in a byte search and show that no earlier position matches. |
 | V4b · [Generic data](verification.md#generic-records-and-variants) · Delivered as M34 | Check the same generic union at different payload types and widths. |
 | V5 · [Owned vectors](verification.md#owned-vectors) · Delivered | Prove an append preserves earlier elements, check the allocation size, move the result and reject writes under a live view. |
-| V6 · Effects | Give I/O and other external operations explicit assumptions and check what the caller promises under them. |
+| V6 · [Output contracts](verification.md#output-contracts) · Delivered | Prove the bytes written to stdout and stderr, including helper calls and early returns. State the assumptions about writes and flushing. |
 | V7 · Concurrency | Check what workers can share and which results a supervisor may accept. |
 | V8 · Executable behavior | Validate that the emitted program preserves the proved properties and identify what still has to be trusted. |
 

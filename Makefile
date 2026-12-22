@@ -7,7 +7,7 @@ CFLAGS ?= -O2
 ifeq ($(origin VERIFY):$(VERIFY),command line:0)
 FILE ?= examples/hello.slop
 else
-FILE ?= examples/contracts/increment.slop
+FILE ?= examples/contracts/hello.slop
 endif
 APPFLAGS ?= -O3 -march=native
 APPS := sgrep sfd sdu sjq sawk scsv sdiff sparallel
@@ -215,7 +215,7 @@ check-cache: ready
 
 check-verified: ready build/slop-test
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest lab.test_verified lab.test_policy lab.test_induction \
-	    lab.test_byte_contracts lab.test_data_contracts lab.test_storage
+	    lab.test_byte_contracts lab.test_data_contracts lab.test_storage lab.test_output_contracts
 	PYTHON="$(PYTHON)" SLOPC="$(SLOPC)" ./slop test --suite examples/contracts/tests.tsv --root examples/contracts
 
 check-proofs: ready check-verified

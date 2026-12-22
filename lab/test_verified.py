@@ -109,7 +109,7 @@ int main(void) {
         self.issue(INCREMENT.replace("ensures out == 0", "requires false ensures out == 0"),
                    "entry_precondition")
         self.issue(INCREMENT.replace("ensures out == 0", "ensures true"), "vacuous_postcondition")
-        self.issue('fn main()->Unit = print_line("unproved")', "unsupported_effect")
+        self.issue('fn main()->Unit = print_line("unproved")', "missing_output_contract")
         self.assertFalse((self.work / "invoked").exists())
         self.assertEqual(self.output.read_bytes(), b"previous")
 

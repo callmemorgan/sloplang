@@ -456,7 +456,7 @@ fn f(mut w:Wrap)->Unit
         self.check("fn f(x:u8)->u8 ensures out == x = f(x)", code="recursive_call")
         self.check("fn f()->u32 ensures out == 0 = g()\nfn g()->u32 = f()", code="recursive_call")
         self.check("fn f(x:f64)->f64 ensures out == x = x", code="unsupported_proof")
-        self.check("fn f(x:u32)->u32 ensures out == x = { print_num(x)\n x }", code="unsupported_effect")
+        self.check("fn f(x:u32)->u32 ensures out == x = { print_num(x)\n x }", code="missing_output_contract")
         self.check("fn f(x:u8)->u8 ensures out == x = { return 0 }", code="postcondition")
         self.check("fn f(x:u8)->u8 ensures out == x = { for i in 0..1 { () }\n x }")
         self.check("fn f(x:u8)->u8 ensures out == x = x\nfn bad(x:u8)->u8 = x+1", code="out_of_range")

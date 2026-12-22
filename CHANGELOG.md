@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **V6. [Prove what a program prints](GUIDE.md#prove-what-a-program-prints).** Specify `stdout` and `stderr` for each call. The verifier follows writes through helpers, loops and early returns, assuming writes and flushing succeed. `make run` now verifies and prints a greeting.
 - **V5. [Prove what an append preserves](GUIDE.md#prove-what-an-append-preserves).** Check the lengths and contents of integer vectors across writes, views and moves. Slop verifies the target's storage limits and lists successful allocation as an assumption.
 - **M34 and V4b. [Prove generic records and variants](GUIDE.md#prove-a-generic-counter-at-two-widths).** Slop checks the concrete types a program uses. A failed proof names the failing function and type arguments and shows the active case and payload.
 - **M36. [Bind TypeScript](apps/ts/README.md).** `build/sts bind` links names to their declarations and reports errors such as duplicate names. `build/sts graph` also prints every scope and the control flow graph. `make check-ts` compares both with recorded output from TypeScript 7.1.

@@ -13,7 +13,7 @@ else:
     from focus_proof import Failure, ProofCache, assumptions, count, explain, human, native
 
 
-def confirm(command, revision, *, storage=None):
+def confirm(command, revision, *, storage=None, output=None):
     """A post-check can reject a stale snapshot, never supply replacement code."""
     try:
         view = native(command)
@@ -30,6 +30,13 @@ def confirm(command, revision, *, storage=None):
             import prove_vector
         if prove_vector.source_digest() != storage["runtime_helpers_sha256"]:
             raise Failure("stale_context", "vector helpers changed during the build")
+    if output:
+        if __package__:
+            from . import output_logic
+        else:
+            import output_logic
+        if output_logic.source_digest() != output["runtime_helpers_sha256"]:
+            raise Failure("stale_context", "output helpers changed during the build")
 
 
 def check_destination(report, output):
@@ -79,11 +86,14 @@ def prove(command, cache=None):
     except z3.Z3Exception as exc:
         raise Failure("unknown", f"solver error: {exc}") from exc
 
-    confirm(command, revision, storage=report.get("storage"))
+    confirm(command, revision, storage=report.get("storage"), output=report.get("output"))
     # The verifier uses the Slop compiler's usize width. Reject a C target
     # that uses a different width even when all the literals happen to fit.
     bits = report["usize_bits"]
     check = f'\n_Static_assert(sizeof(size_t) * CHAR_BIT == {bits}, "proof target width mismatch");\n'
+    if "output" in report:
+        check += ("_Static_assert(CHAR_BIT == 8 && '\\n' == 10 && '0' == 48 && '-' == 45, "
+                  '"proof output encoding mismatch");\n')
     if "storage" in report:
         check += ('_Static_assert(PTRDIFF_MAX == SIZE_MAX/2 && sizeof(ptrdiff_t) == sizeof(size_t) '
                   '&& CHAR_BIT == 8, "proof storage width mismatch");\n')
@@ -143,7 +153,7 @@ def run(args):
             raise Failure("stale_context", "the checked translation changed during the build")
         with (work / "program").open("rb") as stream:
             report["executable_sha256"] = sha256(stream.read()).hexdigest()
-        confirm(command, report["revision"], storage=report.get("storage"))
+        confirm(command, report["revision"], storage=report.get("storage"), output=report.get("output"))
         check_destination(report, args.output)
         print(describe(report, args.json))
         return

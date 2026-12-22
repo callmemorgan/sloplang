@@ -243,6 +243,23 @@ def show_argument(value):
     return json.dumps(value)
 
 
+def show_outcome(name, value):
+    # Preserve the sparse representation in JSON, but show short output
+    # as escaped text or bytes in the terminal, including the final LF.
+    if (name in ("stdout", "stderr") and isinstance(value, dict)
+            and value.keys() == {"len", "default", "items"} and value["len"] <= 96):
+        contents = [value["default"]] * value["len"]
+        for i, byte in value["items"]:
+            contents[i] = byte
+        if all(0 <= v <= 255 for v in contents):
+            data = bytes(contents)
+            try:
+                return json.dumps(data.decode("utf-8"))
+            except UnicodeDecodeError:
+                return repr(data)
+    return json.dumps(value)
+
+
 def explain(info):
     pos = f'{info["file"]}:{info["line"]}:{info["column"]} ' if info.get("file") else ""
     name = info.get("instance", info.get("function"))
@@ -255,7 +272,7 @@ def explain(info):
             owner = info["function"] if key == "inputs" else info["callee"]
             lines.append(owner + "(" + ", ".join(f"{k}={show_argument(v)}" for k, v in info[key].items()) + ")")
     if info.get("outcome"):
-        lines.append("  → " + ", ".join(f"{k}={json.dumps(v)}" for k, v in info["outcome"].items()))
+        lines.append("  → " + ", ".join(f"{k}={show_outcome(k, v)}" for k, v in info["outcome"].items()))
     if info.get("witness") == "induction":
         for head in info["loop_heads"]:
             lines.append(f'Loop at byte {head["start"]} admits {json.dumps(head["values"])}')
@@ -287,6 +304,8 @@ def assumptions(report):
         yield "Assumes allocation succeeds"
     if "input" in report:
         yield "Assumes stdin was read successfully"
+    if "output" in report:
+        yield "Assumes writes and flushing succeed"
 
 
 def human(text, stream):

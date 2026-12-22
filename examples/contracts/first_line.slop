@@ -1,0 +1,22 @@
+// Keep the prefix before the first CR or LF. Always end the output with LF.
+fn first(in src:[u8])->Bytes !{}
+  ensures out.len<=src.len && out==src[0..out.len]
+  ensures all(0,out.len,|j| !contains("\r\n",out[j]))
+  ensures out.len==src.len || (out.len<src.len && contains("\r\n",src[out.len]))
+= {
+  let mut i=0
+  while i<src.len && !contains("\r\n",src[i])
+    invariant i<=src.len && all(0,i,|j| !contains("\r\n",src[j]))
+    decreases src.len-i {
+    i=i+1
+  }
+  src[0..i]
+}
+
+fn main(in src:[u8])->Unit !{io,alloc}
+  ensures stdout.len>0 && stdout[stdout.len-1]==10
+  ensures (stdout.len>0 && stdout.len-1<=src.len &&
+           stdout[0..stdout.len-1]==src[0..stdout.len-1] &&
+           all(0,stdout.len-1,|j| !contains("\r\n",stdout[j])) &&
+           (stdout.len-1==src.len || contains("\r\n",src[stdout.len-1])))
+= print_line(first(src))

@@ -15,12 +15,12 @@ make check
 python3 -m venv .venv
 .venv/bin/python -m pip install -r lab/verification-requirements.txt
 ./slop check examples/contracts/increment.slop
-./slop run examples/contracts/increment.slop
+./slop run examples/contracts/hello.slop
 ```
 
-`make check` builds the compiler and checks the examples, the outline tool and Focus. The first verified program proves that adding one fits in a byte for all permitted inputs. It exits with status zero.
+`make check` builds the compiler and checks the examples, the outline tool and Focus. The next example proves that adding one fits in a byte for all permitted inputs. The final command checks the [greeting](examples/contracts/hello.slop), including its newline, and prints `Hello from Slop!`.
 
-**Slop verifies programs by default.** The [supported subset](design/verification.md#what-focus-proves-today) is still small. When a program uses features outside it, you can choose `--no-verify` for that command. This skips proof and keeps the native compiler's type, ownership and effect checks. To try the [hello program](examples/hello.slop) with I/O, run `./slop run --no-verify examples/hello.slop`.
+**Slop verifies programs by default.** The [supported subset](design/verification.md#what-focus-proves-today) is still small. When a program uses features outside it, you can choose `--no-verify` for that command. This skips proof and keeps the native compiler's type, ownership and effect checks. [Try dropping the newline](tools/focus.md#prove-an-output-contract) to see a failed proof.
 
 These docs follow `main`. The [first release](https://github.com/callmemorgan/sloplang/releases/tag/v0.1.0) and `main` both report `slop 0.1.0`. See [what changed since the release](CHANGELOG.md#unreleased-on-main) or [read the tagged guide](https://github.com/callmemorgan/sloplang/blob/v0.1.0/GUIDE.md).
 
