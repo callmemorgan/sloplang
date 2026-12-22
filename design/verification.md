@@ -94,6 +94,10 @@ With many reads of the same array, the writer can pick just the [pairs of reads]
 
 [Tests on the scanner’s proof](../lab/test_ts_proofs.py) drop a branch, flip a sign in a resolution step and change a read index. Each edit must stop replay.
 
+A function with several early returns can build a large conditional expression inside a quantified claim. When the solver cannot decide a postcondition directly, the [verifier](../lab/contracts.py) can check the same question under each of the first eight return conditions. It also checks the case where none of those conditions holds, covering the final expression and any remaining returns. Each query keeps the full set of facts and the same resource limit.
+
+Every case must rule out a counterexample, and an unresolved case still blocks the proof. A [saved proof](../lab/test_range_certificates.py) has to justify the original postcondition in one piece. Replay never relies on the choice of return conditions.
+
 ## Builds with a saved proof
 
 [Pass a source certificate](../GUIDE.md#build-with-a-saved-proof) to `check`, `build` or `run` with `--proof FILE`. Slop regenerates and checks every source question before releasing the corresponding C to the compiler. The driver checks the proof file again after linking, along with the source revision and the C and verification records. A stale proof or failed check stops installation. The [tests](../lab/test_proof_build.py) change a certificate during linking and substitute an executable with the wrong exit status.

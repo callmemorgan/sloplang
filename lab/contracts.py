@@ -987,7 +987,7 @@ class Check:
         if self.solver is not None:
             self.solver.add(*self.terms(facts))
 
-    def model(self, test, site, *assumptions, diagnostic=False, defer_failure=False):
+    def model(self, test, site, *assumptions, diagnostic=False, defer_failure=False, split_returns=False):
         # A smaller counterexample after an established failure is only
         # for display. Do not spend proof resources on optional queries.
         evidence = None if diagnostic else self.program.evidence
@@ -1011,6 +1011,20 @@ class Check:
             if evidence is not None:
                 evidence.probe()
             result = solver.check()
+        # A merged return can put a large choice inside a quantified
+        # read. Retry the full question under each of a few path guards.
+        # Their complement covers the fallthrough and any other returns,
+        # even if the guards overlap or do not describe all paths.
+        if result == self.ops.unknown and split_returns and self.program.quantified and self.returns:
+            guards = [taken for taken, _ in self.returns[:8]]
+            guards.append(self.ops.Not(self.ops.Or(*guards)))
+            solver = self.solver
+            for guard in self.terms(guards):
+                if evidence is not None:
+                    evidence.case_probe()
+                result = solver.check(*terms, guard)
+                if result != self.ops.unsat:
+                    break
         model = solver.model() if result == self.ops.sat else None
         if result == self.ops.unknown and expanded and self.program.logic == LOGIC:
             model = bit_logic.small_witness(self.ops, self.solver, terms)
@@ -1082,7 +1096,7 @@ class Check:
     def prove(self, condition, node, code, message, *, args=None, outcome=None, **extra):
         self.obligations += 1
         violation = self.ops.Not(condition)
-        model = self.model(violation, node, defer_failure=True)
+        model = self.model(violation, node, defer_failure=True, split_returns=(code == "postcondition"))
         if model is None:
             return
         if self.program.replaying:

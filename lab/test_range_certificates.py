@@ -277,9 +277,10 @@ class RangeCertificates(unittest.TestCase):
         self.assertGreater(made["certificate"]["instance_queries"], 0)
         self.assertEqual(made["certificate"]["solver_queries"],
                          made["certificate"]["questions"] + made["certificate"]["instance_queries"] +
-                         made["certificate"]["clause_queries"])
+                         made["certificate"]["clause_queries"] + made["certificate"]["case_queries"])
         self.assertEqual(replayed["certificate"]["solver_queries"], 0)
         self.assertEqual(replayed["certificate"]["instance_queries"], 0)
+        self.assertEqual(replayed["certificate"]["case_queries"], 0)
         return replayed
 
     def denied(self, code, *args, replay=False):
@@ -378,6 +379,55 @@ class RangeCertificates(unittest.TestCase):
                 row[field] = []
             self.output.write_bytes(certificates.packed(bad))
             self.denied("certificate_invalid", *args, replay=True)
+
+    def test_an_open_postcondition_can_be_proved_on_every_return_path(self):
+        # The certificate must still settle the original, unsplit claim.
+        body = "\n".join(f"  if s.len=={i} {{ return {i} }}" for i in range(10))
+        source = ("pub fn f(s:Bytes)->usize !{}\n"
+                  "  ensures out==(if s.len<10 then s.len else 10)\n= {\n"+body+"\n  10\n}\n")
+        self.source.write_text(source)
+        checked = self.certify()
+        original = json.loads(self.output.read_bytes())
+        prove = contracts.Check.prove
+        calls = []
+        unknown = {0}
+
+        def retry(check, condition, site, code, *args, **kwargs):
+            if code != "postcondition" or check.program.replaying:
+                return prove(check, condition, site, code, *args, **kwargs)
+            solve = check.solver.check
+            calls.clear()
+
+            def answer(*query):
+                calls.append(len(query))
+                return z3.unknown if len(calls)-1 in unknown else solve(*query)
+
+            with patch.object(check.solver, "check", answer):
+                return prove(check, condition, site, code, *args, **kwargs)
+
+        with patch.object(contracts.Check, "prove", retry):
+            made = self.certify()
+            self.assertEqual(calls, [1]+[2]*9)
+            self.assertEqual(made["certificate"]["case_queries"], 9)
+            self.assertEqual(made["functions"], checked["functions"])
+            saved = json.loads(self.output.read_bytes())
+            self.assertEqual([q["question"] for q in original["questions"]],
+                             [q["question"] for q in saved["questions"]])
+            replayed = self.certify(replay=True)
+            self.assertEqual(replayed["certificate"]["solver_queries"], 0)
+            prior = self.output.read_bytes()
+            # An unknown on a guard or the final complement still blocks.
+            for unresolved in (1, 4, 9):
+                unknown.add(unresolved)
+                self.denied("unknown")
+                self.assertEqual(self.output.read_bytes(), prior)
+                unknown.remove(unresolved)
+            # Cover an early return, a return past the split limit, and
+            # the regular fallthrough. Each can be the only bad case.
+            for old, new in (("return 2", "return 7"), ("return 9", "return 7"), ("  10\n", "  7\n")):
+                self.source.write_text(source.replace(old, new))
+                self.denied("postcondition")
+                self.assertEqual(self.output.read_bytes(), prior)
 
     def test_bounded_diagnostic_search_can_only_reject(self):
         prove = contracts.Check.prove

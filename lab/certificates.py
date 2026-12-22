@@ -91,7 +91,7 @@ class Evidence:
         self.document = parse(data) if self.replaying else {"questions": []}
         self.questions = self.document["questions"]
         self.budget = kernel.Budget(MAX_WORK)
-        self.count = self.witnesses = self.probes = self.clause_queries = 0
+        self.count = self.witnesses = self.probes = self.clause_queries = self.case_queries = 0
         self.bound = False
         self.incomplete = False
 
@@ -159,6 +159,12 @@ class Evidence:
         self.probe()
         self.clause_queries += 1
 
+    def case_probe(self):
+        if self.probes >= MAX_QUESTIONS:
+            reject("case search exceeds the query limit", "certificate_limit")
+        self.probe()
+        self.case_queries += 1
+
     def record(self, fn, site, facts, model, *, failure=False):
         from .integer_search import refutation
         import z3
@@ -207,8 +213,8 @@ class Evidence:
         return {"format": self.format, "replayed": self.replaying, "questions": self.count,
                 "witnesses": self.witnesses, "refutations": self.count-self.witnesses,
                 "solver_queries": 0 if self.replaying else self.count+self.probes,
-                **({"instance_queries": self.probes-self.clause_queries,
-                    "clause_queries": self.clause_queries} if self.format in RANGE_FORMATS else {})}
+                **({"instance_queries": self.probes-self.clause_queries-self.case_queries,
+                    "case_queries": self.case_queries, "clause_queries": self.clause_queries} if self.format in RANGE_FORMATS else {})}
 
     def serialize(self):
         self.finish()
