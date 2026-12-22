@@ -98,6 +98,18 @@ pub fn rescan_jsx(self:P)->Unit = {
   let t=jsx_text(self.sc,from,tok_flags())
   let kind=take(from,t)
 }
+// A JSX child rescan changes the scanner's span and text. The parser
+// keeps its pending token until it advances or starts scanning a name.
+pub fn jsx_child_kind(self:P)->usize = {
+  let pending=tk()
+  rescan_jsx()
+  let kind=tk()
+  set(s_tok(),pending)
+  kind
+}
+pub fn jsx_tag_start(self:P,expected scanned:usize)->Unit = {
+  if !exp(expected) { set(s_tok(),scanned) }
+}
 pub fn rescan_jsx_name(self:P)->Unit = {
   if wordy(tk()) {
     let t=jsx_name(self.sc,token())

@@ -40,6 +40,28 @@ class ParserTests(AppTests):
                 # TypeScript sorts the errors and reports exact repeats once.
                 self.assertEqual(set(got[tree:]), {line for line in want if line.startswith("error")})
 
+    def test_jsx_rescan_preserves_the_pending_token_during_recovery(self):
+        # TypeScript 7.1. Missing identifiers are zero-length nodes of kind 79.
+        # A fragment has no tag name to scan when it reaches the closing </.
+        cases = (
+            ("<><<<", [3,3,5], {(17014,0,2), (1003,3,5), (1005,5,5)}),
+            ("<><<=", [3,3], {(17014,0,2), (1003,3,5), (1005,4,5), (1005,5,5)}),
+            ("<><<<=", [3,3,4], {(17014,0,2), (1003,3,6), (1005,4,6), (1005,5,6), (1005,6,6)}),
+            ("<><b/</*", [7,8], {(2657,0,7), (1005,5,6), (1003,7,8), (1109,8,8)}),
+            ("<A><b/</*", [6,8,9], {(1005,6,7), (1109,8,9), (1109,9,9)}),
+        )
+        path = Path(self.enterContext(tempfile.TemporaryDirectory()))/"input.tsx"
+        for source, names, errors in cases:
+            with self.subTest(source=source):
+                path.write_text(source)
+                result = self.run_sts("tree", path)
+                self.assertEqual((result.returncode,result.stderr), (0,b""))
+                rows = [line.split() for line in result.stdout.splitlines()]
+                self.assertEqual([int(r[1]) for r in rows if r[0]==b"79" and r[1]==r[2]], names)
+                self.assertEqual({tuple(map(int,r[1:])) for r in rows if r[0]==b"error"}, errors)
+                if source=="<><<<":
+                    self.assertIn([b"186",b"4",b"5",b"0"], rows)
+
     def test_recorded_graphs(self):
         graphs = sorted(FIXTURES.glob("*.graph"))
         self.assertGreaterEqual(len(graphs), 3)

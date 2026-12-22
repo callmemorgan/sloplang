@@ -106,7 +106,7 @@ use apps.ts.flags.{f_Ambient,f_AwaitContext,f_DecoratorContext,f_DisallowConditi
 use apps.ts.scanner.{scanner,line_end,has,with,s_end,s_jsx}
 use apps.ts.state.{P,s_ctx,s_await,s_lists,s_source,is_keyword,wordy,tk,pos,tok_start,tok_flags,lb,tok_text,jsx,
   bad_escape,skip_trivia,nx_plain,nx,rescan_greater,rescan_less,rescan_asterisk,rescan_question,
-  rescan_slash,rescan_template,rescan_jsx,rescan_jsx_name,next_jsx_value,opt,exp,exp_as,need,skip,
+  rescan_slash,rescan_template,jsx_child_kind,jsx_tag_start,rescan_jsx_name,next_jsx_value,opt,exp,exp_as,need,skip,
   drop,end_semi,skip_jsx,optk,expk,token_node,literal,token_text_node,can_end,try_semi,err,err_at,
   mark,restore,rewind,token_value,text_of,text_at,with_text,raw_node,m0,m1,m2,m3,m4,m5,m6,m7,m8,
   aux,finish_at,kind_of,set_kind,nflags,set_nflags,slot,npos,nend,is_missing,close_list,list_of,
@@ -2524,14 +2524,15 @@ fn jsx_element(self:P,inside:Bool,bad outer:usize,single:Bool)->usize = {
   let open=jsx_opening(inside)
   let mut e=open
   if kind_of(open)==k_JsxOpeningElement() {
-    let children=jsx_children(open)
+    let parsed=jsx_children(open)
+    let children=parsed.items
     let last=if lcount(children)==0 then 0 else litem(children,lcount(children)-1)
     let mut close=0
     if last!=0 && kind_of(last)==k_JsxElement() && !same_tags(last) && same_tag(slot(open,0),slot(slot(last,2),0)) {
       close=steal_closing(children,last)
     }
     else {
-      close=jsx_closing(slot(open,0),inside)
+      close=jsx_closing(slot(open,0),inside,parsed.scanned)
       if !same_tag(slot(open,0),slot(close,0)) {
         if outer!=0 && kind_of(outer)==k_JsxOpeningElement() && same_tag(slot(close,0),slot(outer,0)) {
           err_node(slot(open,0),d_JSX_element_0_has_no_corresponding_closing_tag())
@@ -2544,7 +2545,7 @@ fn jsx_element(self:P,inside:Bool,bad outer:usize,single:Bool)->usize = {
   else if kind_of(open)==k_JsxOpeningFragment() {
     let children=jsx_children(open)
     let close=jsx_closing_fragment(inside)
-    e=m3(k_JsxFragment(),at,open,children,close)
+    e=m3(k_JsxFragment(),at,open,children.items,close)
   }
   if single || !inside || tk()!=k_LessThanToken() { return e }
   let first=if bad==0 then npos(e) else bad-1
@@ -2576,26 +2577,29 @@ fn steal_closing(self:P,children last:usize)->usize = {
   slot(last,2)
 }
 
-fn jsx_children(self:P,open:usize)->usize = {
+// A JSX rescan updates the scanner but leaves the parser's pending token
+// alone. During recovery they can disagree, for example on << or </*.
+type JsxChildren = {items:usize,scanned:usize}
+fn jsx_children(self:P,open:usize)->JsxChildren = {
   let at=pos()
   let save=word_get(self.s,s_lists())
   set(s_lists(),with(save,pow2(14)))
   let first=word_len(self.open)
+  let mut scanned=tk()
   let mut fuel=self.src.len+2
   while fuel>0 decreases fuel {
     fuel=fuel-1
-    rescan_jsx()
-    let child=jsx_child(open)
+    scanned=jsx_child_kind()
+    let child=jsx_child(open,scanned)
     if child==0 { break }
     word_push(self.open,child)
     if kind_of(open)==k_JsxOpeningElement() && kind_of(child)==k_JsxElement() && !same_tags(child) &&
       same_tag(slot(open,0),slot(slot(child,2),0)) { break }
   }
   set(s_lists(),save)
-  close_list(at,pos(),first)
+  JsxChildren(close_list(at,pos(),first),scanned)
 }
-fn jsx_child(self:P,open:usize)->usize = {
-  let t=tk()
+fn jsx_child(self:P,open t:usize)->usize = {
   if t==k_EndOfFile() {
     if kind_of(open)==k_JsxOpeningFragment() { err_node(open,d_JSX_fragment_has_no_corresponding_closing_tag()) }
     else {
@@ -2608,8 +2612,9 @@ fn jsx_child(self:P,open:usize)->usize = {
   if t==k_JsxText() || t==k_JsxTextAllWhiteSpaces() {
     let at=pos()
     let text=token_value()
+    let white=tk()==k_JsxTextAllWhiteSpaces()
     skip_jsx()
-    return with_text(aux(m0(k_JsxText(),at),if t==k_JsxText() then 0 else 1),text)
+    return with_text(aux(m0(k_JsxText(),at),if white then 1 else 0),text)
   }
   if t==k_OpenBraceToken() { return jsx_expression(false) }
   if t==k_LessThanToken() { return jsx_element(false,0,open,false) }
@@ -2630,9 +2635,9 @@ fn jsx_expression(self:P,inside:Bool)->usize = {
   m2(k_JsxExpression(),at,dots,e)
 }
 
-fn jsx_closing(self:P,tag:usize,inside:Bool)->usize = {
+fn jsx_closing(self:P,tag:usize,inside:Bool,scanned:usize)->usize = {
   let at=pos()
-  need(k_LessThanSlashToken())
+  jsx_tag_start(k_LessThanSlashToken(),scanned)
   let name=jsx_tag()
   if exp_as(k_GreaterThanToken(),0,false) {
     if inside || !same_tag(tag,name) { skip() }
@@ -2652,7 +2657,8 @@ fn jsx_closing_fragment(self:P,inside:Bool)->usize = {
 
 fn jsx_opening(self:P,inside:Bool)->usize = {
   let at=pos()
-  need(k_LessThanToken())
+  // The scanner saw a single < even when the pending token was <<.
+  jsx_tag_start(k_LessThanToken(),k_LessThanToken())
   if tk()==k_GreaterThanToken() {
     skip_jsx()
     return m0(k_JsxOpeningFragment(),at)
