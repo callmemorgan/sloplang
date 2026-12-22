@@ -174,6 +174,9 @@ class Function:
     def report(self, program, obligations, calls, vacuous):
         induction = list(loops(self.body))
         logical = program.equations.report(program, self)
+        guarantee = "contract" if self.post and not vacuous else "safety_only"
+        if self.symbol in program.equations.lemmas:
+            guarantee = "lemma"
         assertions, ghosts = [], []
         for node in preorder(self.body):
             if node.kind == "prove":
@@ -191,7 +194,7 @@ class Function:
             **({"recursive": True} if self.symbol in program.recursive else {}),
             "name": self.name, "file": program.paths[self.file], "effects": self.effects,
             **({"type_arguments": {p: name for p, _, name in self.substitution}} if self.template else {}),
-            "guarantee": "contract" if self.post and not vacuous else "safety_only",
+            "guarantee": guarantee,
             "obligations": obligations, "calls": calls,
             **({"warning": "vacuous_postcondition"} if vacuous else {}),
         }
@@ -1089,7 +1092,10 @@ class Check:
             possible["out"] = self.fresh(f.result, f.node.args[2])
         self.add_streams(f, possible, f.node)
         contract = self.ops.And(*[self.predicate(c, possible, self.initial, check_reads=True) for c in f.post])
-        vacuous = bool(f.post) and self.model(self.ops.Not(contract), f.post[0]) is None
+        # A lemma has no outputs. Its claim about inputs must be proved
+        # below, using any intermediate steps in the body.
+        vacuous = bool(f.post) and f.symbol not in self.program.equations.lemmas and (
+            self.model(self.ops.Not(contract), f.post[0]) is None)
 
         self.default = possible.get("out")
         env = self.initial.copy()
@@ -2221,6 +2227,8 @@ class Check:
             # Discharge the claim before making it available. Both the
             # obligation and the new fact refer to this path and state.
             guard = self.active(path)
+            if proof_calls.use_lemma(self, node, env, guard):
+                return None
             claim = self.predicate(node, env, self.initial, guard=guard)
             fact = self.ops.Implies(guard, claim)
             names = {term.text for term in preorder(node.args[0]) if term.kind == "NAME"}

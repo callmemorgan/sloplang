@@ -608,6 +608,42 @@ pub fn pages(length:usize)->usize !{}
 
 The first command [shows both helper contracts](tools/focus.md#see-the-helpers-in-a-proof), and the second verifies the program. The edit should fail. At exactly 4,096 bytes the last byte is at offset 4,095. The edited function would count two pages. See [which helpers a proof can use](design/verification.md#proof-calls).
 
+## Prove a lemma once
+
+A **lemma** is a fact you prove once and use in other proofs. For example, splitting a nonempty range at its midpoint gives two useful facts. The midpoint is inside the range, and the right half gets the extra element when the length is odd.
+
+The [shared lemma](examples/contracts/halves.slop) states these facts about a length `n`. It returns `Unit` because the promises describe its input.
+
+```slop
+pub fn split_fits(n:usize)->Unit !{}
+  requires n>0
+  ensures n/2<n
+  ensures 0<n-n/2<=n
+  ensures n-n/2==(n+1)/2
+= {
+  prove n==2*(n/2)+n%2
+}
+```
+
+In the [binary search](examples/contracts/lower_bound.slop), the remaining range starts at `lo` and ends just before `hi`. Inside the loop, `lo<hi` establishes the precondition. The next two lines let the verifier use all three promises and check the midpoint calculation.
+
+```slop
+prove split_fits(hi-lo)
+let mid=lo+(hi-lo)/2
+```
+
+For any sorted byte slice, the search returns the first position with a byte at least as large as the key. It returns the length if the key is larger than every byte. The contract covers duplicates and empty slices. Slop checks that the input is sorted at each call, every read is in bounds and every iteration shortens the range.
+
+```sh
+./slop check examples/contracts/lower_bound.slop
+./slop focus lower_bound --file examples/contracts/lower_bound.slop --prove \
+  --replace 'hi=mid' 'hi=mid+1'
+```
+
+The edit should fail. With one byte left, `mid` equals `lo`, so `mid+1` can leave `hi` unchanged.
+
+[Round up a half](examples/contracts/upper_half.slop) uses the same lemma to compute `(n+1)/2` as `n-n/2`. That works even when `n` is `usize.max`. The [integer proof checker](#save-and-replay-a-proof) can replay this example. The search uses quantified arrays and still needs Z3. See the [lemma rules](design/verification.md#lemmas) for what Slop checks at each use.
+
 ## Save and replay a proof
 
 The [status filter](examples/contracts/service.slop) comes with a [saved proof](examples/contracts/service.proof). Try it from a fresh checkout with the usual bootstrap tools and Python 3.11 or later.

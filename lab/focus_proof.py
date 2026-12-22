@@ -176,7 +176,7 @@ def session_result(result):
     # complete patch, solver profile, effect changes and every weak claim.
     row = {k: v for k, v in result.items() if k not in ("functions", "revision", "file", "version")}
     row["checked_functions"] = len(result["functions"])
-    weak = [f for f in result["functions"] if f["guarantee"] != "contract"]
+    weak = [f for f in result["functions"] if f["guarantee"] == "safety_only"]
     if weak:
         row["safety_only"] = weak
     return row
@@ -309,6 +309,17 @@ def count(n, what):
     return f"{n} {what}" + ("" if n == 1 else "s")
 
 
+def proof_counts(rows):
+    for key, label in (("assertions", "prove statement"), ("proof_calls", "proof call"),
+                       ("ghosts", "ghost binding")):
+        n = sum(len(row.get(key, ())) for row in rows)
+        if n:
+            yield count(n, label)
+    lemmas = sum(row["guarantee"] == "lemma" for row in rows)
+    if lemmas:
+        yield count(lemmas, "lemma")
+
+
 def assumptions(report):
     if report.get("storage", {}).get("requires_successful_allocation"):
         yield "Assumes allocation succeeds"
@@ -352,15 +363,8 @@ def main(compiler, project, name, *args):
             checked = ", ".join(result.get("instances", [name]))
             lines = ["  ·  ".join([f"proved {checked}", count(result["obligations"], "obligation"),
                                    count(len(result["functions"]), "function"), count(result["calls"], "call")])]
-            assertions = sum(len(row.get("assertions", [])) for row in result["functions"])
-            if assertions:
-                lines[0] += "  ·  " + count(assertions, "prove statement")
-            logical = sum(len(row.get("proof_calls", [])) for row in result["functions"])
-            if logical:
-                lines[0] += "  ·  " + count(logical, "proof call")
-            ghosts = sum(len(row.get("ghosts", [])) for row in result["functions"])
-            if ghosts:
-                lines[0] += "  ·  " + count(ghosts, "ghost binding")
+            for detail in proof_counts(result["functions"]):
+                lines[0] += "  ·  " + detail
             lines.extend(assumptions(result))
             for rule in result.get("invariants", []):
                 lines.append(f'{rule["record"]}  ·  {rule["goal"]}')

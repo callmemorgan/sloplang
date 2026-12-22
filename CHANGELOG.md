@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **V16. [Prove a lemma once](GUIDE.md#prove-a-lemma-once).** A `prove` statement can reuse a verified fact about a function’s inputs. The [binary search](examples/contracts/lower_bound.slop) and [rounded half](examples/contracts/upper_half.slop) examples share the same proof about splitting a range.
 - **V15b. [Read the proof behind a function](tools/focus.md#see-the-helpers-in-a-proof).** Focus includes the signatures and contracts of visible proof helpers. A proof use alone never adds an executable caller.
 - **V15a. [Reuse a verified helper](GUIDE.md#reuse-a-verified-helper).** Contracts and proof statements can use pure functions that define an exact integer or Boolean result. Slop checks their preconditions, rejects circular proofs and tracks changes to imported equations in the proof cache.
 - **V14. [Remember a value for a proof](GUIDE.md#remember-a-value-for-a-proof).** `ghost name = expression` saves a mathematical value at that line. Use it in later claims and loop invariants without adding instructions or storage to the executable. `ghost` is now a reserved word.

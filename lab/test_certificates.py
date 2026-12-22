@@ -34,7 +34,8 @@ class Certificates(unittest.TestCase):
         self.assertEqual(issue.exception.fields["code"], code, issue.exception.fields)
 
     def test_replay_uses_no_solver_search_or_cache_and_checks_all_loaded_functions(self):
-        for name in ("increment", "service", "parity", "batches", "swap", "readings", "midpoint", "balance", "pages"):
+        for name in ("increment", "service", "parity", "batches", "swap", "readings", "midpoint", "balance", "pages",
+                     "upper_half"):
             for target in ("native", "wasm32-wasi"):
                 with self.subTest(name=name, target=target):
                     original = self.write(name, target=target)

@@ -370,7 +370,7 @@ Focus still checks the current sources and rejects a stale `--against` revision,
 
 ### Read a proof result
 
-- Success reports the function count, the call count and the number of proof obligations. With `--json`, each function lists its effects and reports `contract` or `safety_only`. A condition such as `out >= 0` on a `u32` result allows every value and gets a warning.
+- Success reports the function count, the call count and the number of proof obligations. With `--json`, each function lists its effects and reports `contract`, [`lemma`](../design/verification.md#lemmas) or `safety_only`. A condition such as `out >= 0` on a `u32` result allows every value and gets a warning.
 - For a body edit, `effects_before` and `effect_changes` compare the old and new bodies with the same proposed imports. If the original program fails to type-check, those fields are `null`. An empty list means no change.
 - On failure, `--json` writes a diagnostic to stderr. A witness can include `inputs`, the `arguments` at a call or an `outcome`. An `input` witness comes directly from the checked expression. A `contract` witness uses a result that the callee's contract allows, even if its actual body never returns that value. Check whether the callee needs a tighter promise.
 - Focus rechecks the revision after the solver finishes. A stale input, unsupported construct, unknown solver result or impossible precondition cannot produce a successful proof.

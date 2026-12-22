@@ -11,7 +11,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lab import certificates
-from lab.focus_proof import Failure, ProofCache, assumptions, count, explain, human, native
+from lab.focus_proof import Failure, ProofCache, assumptions, count, explain, human, native, proof_counts
 
 
 def confirm(command, revision, *, storage=None, output=None, parallel=None):
@@ -147,15 +147,8 @@ def describe(report, as_json):
     safety = [item["name"] for item in rows if item["guarantee"] == "safety_only"]
     summary = " · ".join(["verified source", count(len(rows), "function"),
                           count(report["obligations"], "obligation")])
-    assertions = sum(len(row.get("assertions", [])) for row in rows)
-    if assertions:
-        summary += " · " + count(assertions, "prove statement")
-    logical = sum(len(row.get("proof_calls", [])) for row in rows)
-    if logical:
-        summary += " · " + count(logical, "proof call")
-    ghosts = sum(len(row.get("ghosts", [])) for row in rows)
-    if ghosts:
-        summary += " · " + count(ghosts, "ghost binding")
+    for detail in proof_counts(rows):
+        summary += " · " + detail
     loops = sum(len(row.get("loops", [])) for row in rows)
     recursive = sum(row.get("recursive", False) for row in rows)
     if loops:

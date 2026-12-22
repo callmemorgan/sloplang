@@ -1,0 +1,13 @@
+use halves.{split_fits}
+
+pub fn upper_half(n:usize)->usize !{}
+  ensures out==(n+1)/2
+= {
+  if n==0 { return 0 }
+  prove split_fits(n)
+  n-n/2
+}
+
+fn main()->usize !{}
+  ensures out==0
+= if upper_half(0)==0 && upper_half(8)==4 && upper_half(9)==5 then 0 else 1

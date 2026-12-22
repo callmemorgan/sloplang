@@ -1,4 +1,4 @@
-"""Resolve verified scalar equations without executing a user function."""
+"""Use checked equations and lemmas without executing a user function."""
 
 if __package__:
     from .induction import preorder, proof_order
@@ -42,19 +42,29 @@ class Equations:
             self.header[symbol] = tuple(site.text for site in header)
             self.sites[symbol] = header + tuple(applications(fn.body))
         self.values = {}
+        self.lemmas = set()
         self.checked = set()
         self.order = ()
 
     def plan(self, program, runtime):
         self.checked.clear()
         self.values.clear()
+        scalar = set(program.bounds) | {"Bool"}
+
+        def pure(fn):
+            return (not fn.effects and not program.output.used[fn.symbol]
+                    and all(mode == "values" and ty in scalar for _, ty, mode in fn.params))
+
+        # A lemma is a property of its inputs. Classify the declaration
+        # the same way when focused on its own or imported by a caller.
+        self.lemmas = {name for name, fn in program.functions.items()
+                       if name != "main" and not fn.template and fn.result == "Unit" and fn.post and pure(fn)}
         order, recursive, layers = proof_order(runtime)
         if not any(self.sites.values()):
             self.order = order
             return order, recursive, layers
 
         combined = {}
-        scalar = set(program.bounds) | {"Bool"}
         for symbol, sites in self.sites.items():
             caller = program.functions[symbol]
             for site in sites:
@@ -65,22 +75,35 @@ class Equations:
                     program.reject(caller, site, "proof_reference", "invalid function reference in a proof")
             combined[symbol] = runtime[symbol] + tuple(site.text for site in sites)
         self.order, groups, _ = proof_order(combined)
-        # Recursive executable calls have their own termination rule. An
-        # equation can only be used after its defining body has passed.
+        # Recursive executable calls have their own termination rule.
+        # Each proof dependency needs a previously verified body.
         for symbol, sites in self.sites.items():
+            if not sites:
+                continue
             caller = program.functions[symbol]
+            # A Unit lemma is a statement. It has no value to substitute
+            # in a larger expression, even inside another prove statement.
+            statements = {id(n.args[0]) for n in preorder(caller.body) if n.kind == "prove"}
             for site in sites:
                 target = program.functions[site.text]
                 if target.symbol in groups.get(symbol, ()):
                     program.reject(caller, site, "unsupported_proof", "a proof call would be circular",
                                    callee=target.name,
                                    cycle=[program.functions[s].name for s in groups[symbol]])
-                if target.symbol not in self.values:
-                    if (target.effects or program.output.used[target.symbol] or target.result not in scalar
-                            or any(mode != "values" or ty not in scalar for _, ty, mode in target.params)):
+                if not pure(target):
+                    program.reject(caller, site, "unsupported_proof",
+                                   "a proof call needs a pure function with scalar arguments", callee=target.name)
+                if target.result == "Unit":
+                    if id(site) not in statements:
                         program.reject(caller, site, "unsupported_proof",
-                                       "a proof call needs a pure function with scalar arguments and result",
-                                       callee=target.name)
+                                       "use a Unit lemma directly after prove", callee=target.name)
+                    if not target.post:
+                        program.reject(caller, site, "missing_contract",
+                                       "a lemma needs an ensures clause", callee=target.name)
+                elif target.result not in scalar:
+                    program.reject(caller, site, "unsupported_proof",
+                                   "a proof expression needs an integer or Boolean result", callee=target.name)
+                elif target.symbol not in self.values:
                     definition = equation(target)
                     if definition is None:
                         program.reject(caller, site, "missing_equation",
@@ -95,15 +118,15 @@ class Equations:
         for site in self.sites[fn.symbol]:
             target = program.functions[site.text]
             rows.append({"callee": target.name, "callee_file": program.paths[target.file],
+                         "kind": "lemma" if target.symbol in self.lemmas else "equation",
                          "file": program.paths[fn.file], "start": site.start, "end": site.end})
         return rows
 
 
-def apply(check, node, evaluate, guard):
-    """Substitute a checked equation only after establishing its domain."""
+def arguments(check, node, evaluate, guard):
+    """Check every argument and precondition before using a proved promise."""
     program = check.program
-    equations = program.equations
-    if node.text not in equations.checked or node.text not in equations.values:
+    if node.text not in program.equations.checked:
         check.unsupported(node, "an unchecked function in a proof")
     target = program.functions[node.text]
     if len(node.args)-1 != len(target.params):
@@ -111,7 +134,7 @@ def apply(check, node, evaluate, guard):
     # A finite dependency graph can still expand exponentially.
     check.expansions += 1
     if check.expansions > MAX_EXPANSIONS:
-        check.reject(check.fn.node, "proof_limit", "too many equation expansions in one function")
+        check.reject(check.fn.node, "proof_limit", "too many proof calls in one function")
     actual = {}
     for arg, (name, ty, _) in zip(node.args[1:], target.params, strict=True):
         value = evaluate(arg)
@@ -127,6 +150,32 @@ def apply(check, node, evaluate, guard):
                             callee=target.name, outcome={name: value})
     if guard is not None:
         check.preconditions(node, target, actual, guard)
+    return target, actual
+
+
+def use_lemma(check, stmt, env, guard):
+    """A proved input property holds only for these arguments on this path."""
+    site = stmt.args[0]
+    if site.kind != "proof_call" or site.text not in check.program.equations.lemmas:
+        return False
+    local = env | check.ghosts
+
+    def evaluate(arg):
+        return check.expr(arg, local, None, check.initial, guard)
+
+    target, actual = arguments(check, site, evaluate, guard)
+    for clause in target.post:
+        fact = check.predicate(clause, actual, actual, owner=target)
+        check.add(check.ops.Implies(guard, fact))
+    return True
+
+
+def apply(check, node, evaluate, guard):
+    """Substitute a checked equation only after establishing its domain."""
+    equations = check.program.equations
+    if node.text not in equations.values:
+        check.unsupported(node, "a proof call without a defining equation")
+    target, actual = arguments(check, node, evaluate, guard)
     # The definition was checked for all allowed inputs. As at an ordinary
     # call, reuse its definedness proof when substituting the arguments.
     previous = check.scope

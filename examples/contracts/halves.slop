@@ -1,0 +1,10 @@
+// The left half is shorter than a nonempty range. The right half
+// gets the extra element when the length is odd.
+pub fn split_fits(n:usize)->Unit !{}
+  requires n>0
+  ensures n/2<n
+  ensures 0<n-n/2<=n
+  ensures n-n/2==(n+1)/2
+= {
+  prove n==2*(n/2)+n%2
+}
