@@ -528,14 +528,22 @@ A verified program needs a contract on `main` and public functions if they retur
 
 ## Save and replay a proof
 
-You can carry a proof with the [status filter](examples/contracts/service.slop) and its two imports. After [setting up verification](#verify-a-program-before-you-run-it), run both commands from the repository root.
+The [status filter](examples/contracts/service.slop) comes with a [saved proof](examples/contracts/service.proof). Try it from a fresh checkout with the usual bootstrap tools and Python 3.11 or later.
+
+```sh
+make check-certificate
+```
+
+This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It checks the filter and both imports for the 32-bit WebAssembly target. You do not need Zig or Z3 to replay it. Expect 11 witnesses, 7 refutations and `0 solver queries`.
+
+To make a new proof for your native target, [set up verification](#verify-a-program-before-you-run-it) and run both commands from the repository root.
 
 ```sh
 ./slop certify examples/contracts/service.slop -o build/service.proof
 ./slop certify examples/contracts/service.slop --recheck build/service.proof
 ```
 
-The first command uses Z3 to check the source and saves evidence for each question. The second reads the current source, rebuilds the questions and checks the evidence. This example has 11 witnesses and 7 refutations. Replay should report `0 solver queries`. It still uses the Python Z3 package to build expressions.
+The first command uses Z3 to check the source and saves evidence for each question. The second rebuilds the questions from the current source and checks the evidence using only the Slop compiler and Python’s standard library.
 
 The source files and proof can move together. Change a file, even a comment in an import, and Slop asks for a new proof. The proof covers the source. To check the linked instructions, [recheck the executable](#check-a-native-executable) separately.
 

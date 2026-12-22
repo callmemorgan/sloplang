@@ -37,7 +37,7 @@ fn add_one(n:u8)->u8 !{}
 
 Change the call to `add_one(255)` and the proof fails before the C compiler runs. See [how to build and inspect the report](GUIDE.md#verify-a-program-before-you-run-it). The [proof covers the Slop source](design/verification.md#verified-builds) within a restricted part of the language. On x86-64 Linux, Slop can also [check the exit instructions in the linked executable](GUIDE.md#check-a-native-executable) for a small set of commands. Other native programs still rely on the backend and runtime.
 
-For programs using linear integer arithmetic and Booleans, [save the proof and replay it](GUIDE.md#save-and-replay-a-proof) in another checkout. Replay checks the evidence for every question without asking the solver for an answer.
+Try `make check-certificate` to [replay the status filter’s proof](GUIDE.md#save-and-replay-a-proof). It uses the Slop compiler and Python 3.11 or later with no third-party packages. You can also save a proof for your own program if it fits the linear integer and Boolean profile.
 
 [Try a loop proof](GUIDE.md#prove-a-loop-and-a-recursive-call) to catch a packing error or a recursive call that makes no progress. [Prove a byte search](GUIDE.md#prove-a-search-over-binary-input) to check that the result is the first match.
 

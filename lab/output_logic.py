@@ -5,8 +5,6 @@ from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 
-import z3
-
 if __package__:
     from . import byte_logic
     from .induction import preorder
@@ -147,6 +145,8 @@ class Effects:
 
 
 def concat(left, right):
+    import z3
+
     if left.literal == b"":
         return right
     if right.literal == b"":
@@ -168,11 +168,15 @@ def concat(left, right):
 
 
 def single(empty, byte):
+    import z3
+
     return replace(empty, data=z3.K(z3.IntSort(), byte), length=z3.IntVal(1), reads=[], literal=None)
 
 
 def decimal(empty, value):
     """A signed 64-bit value with its sign or an unsigned 64-bit value fits 20 bytes."""
+    import z3
+
     magnitude = z3.If(value < 0, -value, value)
     length = z3.IntVal(1)
     cells = z3.K(z3.IntSort(), z3.IntVal(0))

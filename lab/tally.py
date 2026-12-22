@@ -1,7 +1,5 @@
 """Finite proof rules for counting occurrences of a byte in a slice."""
 
-import z3
-
 
 class Counts:
     """P(data, byte, end) counts the prefix ending just before end.
@@ -17,6 +15,8 @@ class Counts:
         self.counter = None
 
     def __call__(self, check, view, byte):
+        import z3
+
         if view.literal is not None and len(view.literal) <= 128:
             return sum((z3.If(byte == b, 1, 0) for b in view.literal), z3.IntVal(0))
         if self.counter is None:

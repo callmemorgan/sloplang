@@ -1,0 +1,178 @@
+"""Build the certificate's typed expression DAG with the standard library.
+
+These operations only construct syntax. They cannot decide a proposition.
+The integer kernel checks every answer on the reconstructed expressions.
+"""
+
+from .integer_kernel import MAX_NODES, Unsupported
+
+
+class Term:
+    __slots__ = ("ty", "op", "args")
+
+    def __init__(self, ty, op, *args):
+        self.ty, self.op, self.args = ty, op, args
+
+    def sort(self):
+        return self.ty
+
+    def __bool__(self):
+        raise TypeError("a symbolic term is not a truth value")
+
+    def binary(self, op, other):
+        other = term(other, self.ty)
+        if self.ty != "Int" and op not in ("=", "!="):
+            raise TypeError("expected integer operands")
+        ty = "Bool" if op in ("=", "!=", "<", ">", "<=", ">=") else "Int"
+        return Term(ty, op, self, other)
+
+    def __eq__(self, other):
+        return self.binary("=", other)
+
+    def __ne__(self, other):
+        return self.binary("!=", other)
+
+    def __lt__(self, other):
+        return self.binary("<", other)
+
+    def __gt__(self, other):
+        return self.binary(">", other)
+
+    def __le__(self, other):
+        return self.binary("<=", other)
+
+    def __ge__(self, other):
+        return self.binary(">=", other)
+
+    def __neg__(self):
+        return Term("Int", "neg", term(self, "Int"))
+
+    def __add__(self, other):
+        return self.binary("+", other)
+
+    def __radd__(self, other):
+        return term(other, "Int").binary("+", self)
+
+    def __sub__(self, other):
+        return self.binary("-", other)
+
+    def __rsub__(self, other):
+        return term(other, "Int").binary("-", self)
+
+    def __mul__(self, other):
+        return self.binary("*", other)
+
+    def __rmul__(self, other):
+        return term(other, "Int").binary("*", self)
+
+    def __truediv__(self, other):
+        return self.binary("div", other)
+
+    def __mod__(self, other):
+        return self.binary("mod", other)
+
+
+class Numeral(Term):
+    # Python gives a subclass priority in reflected comparisons. This
+    # preserves the operand order of the certificate's original DAG.
+    def as_long(self):
+        return self.args[0]
+
+
+def term(value, ty=None):
+    if type(value) is int:
+        value = IntVal(value)
+    elif type(value) is bool:
+        value = BoolVal(value)
+    if not is_expr(value) or ty is not None and value.ty != ty:
+        raise TypeError("wrong sort for a certificate expression")
+    return value
+
+
+def is_expr(value):
+    return isinstance(value, Term)
+
+
+def is_int(value):
+    return is_expr(value) and value.ty == "Int"
+
+
+def is_bool(value):
+    return is_expr(value) and value.ty == "Bool"
+
+
+def is_int_value(value):
+    return isinstance(value, Numeral)
+
+
+def is_true(value):
+    return is_bool(value) and value.op == "bool" and value.args[0]
+
+
+def is_false(value):
+    return is_bool(value) and value.op == "bool" and not value.args[0]
+
+
+def Int(name):
+    return Term("Int", "Int", name)
+
+
+def Bool(name):
+    return Term("Bool", "Bool", name)
+
+
+def IntVal(value):
+    if type(value) not in (int, str):
+        raise TypeError("expected an integer numeral")
+    return Numeral("Int", "int", int(value))
+
+
+def BoolVal(value):
+    if type(value) is not bool:
+        raise TypeError("expected a Boolean literal")
+    return Term("Bool", "bool", value)
+
+
+def And(*items):
+    return Term("Bool", "and", *(term(v, "Bool") for v in items))
+
+
+def Or(*items):
+    return Term("Bool", "or", *(term(v, "Bool") for v in items))
+
+
+def Not(value):
+    return Term("Bool", "not", term(value, "Bool"))
+
+
+def Implies(test, claim):
+    return Term("Bool", "=>", term(test, "Bool"), term(claim, "Bool"))
+
+
+def If(test, yes, no):
+    yes = term(yes)
+    return Term(yes.ty, "if", term(test, "Bool"), yes, term(no, yes.ty))
+
+
+def encode(questions):
+    """Reproduce structural sharing and number nodes from left to right."""
+    nodes, seen, positions = [], {}, {}
+
+    def visit(item):
+        key = id(item)
+        if key in seen:
+            return seen[key]
+        if item.op in ("int", "bool", "Int", "Bool"):
+            node = (item.op, *item.args)
+        else:
+            node = (item.op, *map(visit, item.args))
+        if node not in positions:
+            if len(nodes) >= MAX_NODES:
+                raise Unsupported("integer question exceeds the node limit")
+            positions[node] = len(nodes)
+            nodes.append(node)
+        seen[key] = positions[node]
+        return seen[key]
+
+    visit(And(*questions))
+    return nodes

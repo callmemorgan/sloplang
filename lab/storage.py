@@ -2,13 +2,9 @@
 
 from dataclasses import replace
 
-import z3
-
 if __package__:
-    from . import prove_vector
     from .induction import preorder
 else:
-    import prove_vector
     from induction import preorder
 
 
@@ -80,6 +76,10 @@ def profile(functions, bounds, records, results):
 
 
 def verify_model(bits):
+    if __package__:
+        from . import prove_vector
+    else:
+        import prove_vector
     # This also runs on a proof cache hit. The model covers arithmetic on
     # slots and byte offsets. C operations and the allocator remain trusted.
     if prove_vector.source_digest() != prove_vector.HELPERS:
@@ -90,6 +90,8 @@ def verify_model(bits):
 
 def extend(data, length, view):
     """Overwrite just the appended region, including nonzero source offsets."""
+    import z3
+
     if view.literal is not None and len(view.literal) <= 128:
         for i, byte in enumerate(view.literal):
             data = z3.Store(data, length+i, byte)
@@ -100,6 +102,8 @@ def extend(data, length, view):
 
 def change(view, op, args, guard, prove, node, bounds):
     """Each version is immutable, so old values and copies retain their cells."""
+    import z3
+
     size = view.length
     zero = z3.IntVal(0)
     data = view.data

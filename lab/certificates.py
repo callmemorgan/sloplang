@@ -81,11 +81,14 @@ class Evidence:
         self.bound = True
 
     def question(self, fn, site, facts):
-        from .integer_terms import encode
-
         if not self.bound or self.count >= MAX_QUESTIONS:
             reject("certificate question limit exceeded", "certificate_limit")
-        nodes, variables = encode(facts)
+        if self.replaying:
+            from . import replay_terms
+            nodes, variables = replay_terms.encode(facts), ()
+        else:
+            from . import integer_terms
+            nodes, variables = integer_terms.encode(facts)
         location = (fn.file, fn.node.start, site.start if site is not None else None)
         key = sha256(packed((location, nodes))).hexdigest()
         self.count += 1
@@ -121,23 +124,16 @@ class Evidence:
             reject(f"cannot certify question {self.count} in {fn.name}. {exc}", "certificate_open")
 
     def replay(self, fn, site, facts):
-        import z3
-
         try:
-            key, nodes, variables = self.question(fn, site, facts)
+            key, nodes, _ = self.question(fn, site, facts)
             if self.count > len(self.questions):
                 reject(f"missing question {self.count} for {fn.name}")
             row = self.questions[self.count-1]
             if type(row) is not dict or row.get("question") != key:
                 reject(f"question {self.count} does not match {fn.name}")
-            if not self.check(nodes, row):
-                return None
-            # Give the ordinary verifier the checked satisfying assignment,
-            # including on an input that should fail a source obligation.
-            model = z3.Model()
-            for symbol, value in zip(variables, row["witness"], strict=True):
-                model.update_value(symbol, z3.BoolVal(value) if type(value) is bool else z3.IntVal(value))
-            return model
+            # Replay needs only the truth of existence, including on
+            # questions about a possible violation of the source.
+            return True if self.check(nodes, row) else None
         except kernel.Invalid as exc:
             reject(f"invalid evidence for question {self.count} in {fn.name}. {exc}")
 

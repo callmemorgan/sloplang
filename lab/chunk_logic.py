@@ -2,16 +2,12 @@
 
 from dataclasses import replace
 
-import z3
-
 if __package__:
-    from . import byte_logic, output_logic, prove_chunks, prove_receipts, storage
+    from . import byte_logic, output_logic, storage
     from .induction import preorder
 else:
     import byte_logic
     import output_logic
-    import prove_chunks
-    import prove_receipts
     import storage
     from induction import preorder
 
@@ -64,6 +60,11 @@ def plan(program):
              for node in preorder(fn.body) if (symbol := visitor(node))]
     if not sites:
         return None
+    if __package__:
+        from . import prove_chunks, prove_receipts
+    else:
+        import prove_chunks
+        import prove_receipts
     rows = []
     supervised = False
     for fn, site, symbol in sites:
@@ -98,6 +99,8 @@ def plan(program):
 
 
 def count_candidates(context, delimiter, worker):
+    import z3
+
     # The needle must not depend on an arbitrary chunk or its offset.
     # Every guess is independently checked against the worker's contract.
     if not any(n.kind == "call" and n.args[0].text == "count_byte"
@@ -118,6 +121,12 @@ def count_candidates(context, delimiter, worker):
 
 
 def fold(check, node, env, path, symbol):
+    import z3
+
+    if __package__:
+        from . import prove_chunks
+    else:
+        import prove_chunks
     program = check.program
     worker = program.functions[symbol]
     source, delimiter, _, context = (check.expr(arg, env, path) for arg in node.args[1:5])

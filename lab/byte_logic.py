@@ -1,8 +1,12 @@
 """Immutable byte strings use the same array and offset model as typed slices."""
 
-from dataclasses import dataclass
+from __future__ import annotations
 
-import z3
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import z3
 
 
 ESCAPES = {ord('"'): 34, ord("\\"): 92, ord("n"): 10, ord("r"): 13, ord("t"): 9}
@@ -30,6 +34,8 @@ def decode_literal(spelling):
 
 
 def literal_array(data):
+    import z3
+
     cells = z3.K(z3.IntSort(), z3.IntVal(0))
     for i, byte in enumerate(data):
         cells = z3.Store(cells, i, byte)
@@ -37,6 +43,8 @@ def literal_array(data):
 
 
 def same_content(left, right, at=0):
+    import z3
+
     # The caller supplies the separate length or fit check. Small fixed
     # patterns need no quantified search, even against a symbolic input.
     if right.literal is not None and len(right.literal) <= 128:
@@ -68,6 +76,8 @@ def choice(test, yes, no):
 
 
 def equal(left, right):
+    import z3
+
     # Keep the full array for indexing and witnesses. Whole-string
     # equality can use the unique canonical decimal spelling instead of
     # splitting into up to twenty digit cases and a quantified comparison.
@@ -85,11 +95,15 @@ def equal(left, right):
 
 
 def starts_with(view, at, pattern):
+    import z3
+
     return z3.And(0 <= at, at <= view.length, pattern.length <= view.length - at,
                   same_content(view, pattern, at))
 
 
 def contains(view, byte):
+    import z3
+
     if view.literal is not None:
         return z3.Or(*[byte == b for b in sorted(set(view.literal))])
     index = z3.Int("byte_member")
@@ -104,11 +118,15 @@ PRIMITIVES = PREDICATES | SEARCHES | {"widen", "narrow"}
 
 
 def is_ascii(view):
+    import z3
+
     i = z3.Int("ascii_offset")
     return z3.ForAll(i, z3.Implies(z3.And(0 <= i, i < view.length), view.data[view.start+i] < 128))
 
 
 def ascii_equal(left, right):
+    import z3
+
     def fold(x):
         return z3.If(z3.And(65 <= x, x <= 90), x+32, x)
 
@@ -120,6 +138,8 @@ def ascii_equal(left, right):
 
 def search(name, view, start, terms, out):
     """Postcondition of the runtime search on a checked input interval."""
+    import z3
+
     def match(i):
         byte = view.data[view.start+i]
         if name in ("find_byte", "rfind_byte"):
@@ -150,6 +170,8 @@ def search(name, view, start, terms, out):
 
 def describe(model, data, start, size):
     """Show finite models sparsely. Don't invent a default for a symbolic array."""
+    import z3
+
     array = model.eval(data, model_completion=True)
     items = {}
     while z3.is_store(array):

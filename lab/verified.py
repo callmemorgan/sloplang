@@ -10,6 +10,8 @@ import sys
 if __package__:
     from .focus_proof import Failure, ProofCache, assumptions, count, explain, human, native
 else:
+    # Isolated Python omits the script directory from its import path.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     from focus_proof import Failure, ProofCache, assumptions, count, explain, human, native
 
 
@@ -77,14 +79,17 @@ def prove(command, cache=None):
 
 
 def prove_unit(command, cache=None, *, library=False, evidence=None):
-    try:
-        import z3
-        if __package__:
-            from .contracts import Program, Rejected
-        else:
-            from contracts import Program, Rejected
-    except ImportError as exc:
-        raise Failure("proof_dependencies", "verification needs Z3. See GUIDE.md for setup", 2) from exc
+    solver_errors = ()
+    if evidence is None or not evidence.replaying:
+        try:
+            import z3
+        except ImportError as exc:
+            raise Failure("proof_dependencies", "verification needs Z3. See GUIDE.md for setup", 2) from exc
+        solver_errors = (z3.Z3Exception,)
+    if __package__:
+        from .contracts import Program, Rejected
+    else:
+        from contracts import Program, Rejected
 
     # One compiler process, one checked tree. Its candidate never reaches
     # cc unless the entire import graph verifies and still matches disk.
@@ -102,7 +107,7 @@ def prove_unit(command, cache=None, *, library=False, evidence=None):
     except Rejected as exc:
         confirm(command, revision)
         raise Failure(exc.diagnostic["code"], str(exc), fields=exc.diagnostic) from exc
-    except z3.Z3Exception as exc:
+    except solver_errors as exc:
         raise Failure("unknown", f"solver error: {exc}") from exc
 
     confirm(command, revision, storage=report.get("storage"), output=report.get("output"),
@@ -139,9 +144,6 @@ def prove_unit(command, cache=None, *, library=False, evidence=None):
         report["input"] = {"source": "stdin", "element": "u8", "requires_successful_read": True}
     if evidence is not None:
         report["certificate"] = evidence.finish()
-        if evidence.replaying:
-            # Z3 constructs expressions on this path. No solver is queried.
-            del report["solver"]
     if cache is not None:
         cache.publish(report["functions"])
     return code, report, program

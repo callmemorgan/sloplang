@@ -2,6 +2,7 @@
 
 import itertools
 import json
+import operator
 import subprocess
 import sys
 import unittest
@@ -9,7 +10,7 @@ from pathlib import Path
 
 import z3
 
-from lab import integer_kernel as kernel, integer_search as search, integer_terms as terms
+from lab import integer_kernel as kernel, integer_search as search, integer_terms as terms, replay_terms
 
 
 def question(*facts):
@@ -30,6 +31,37 @@ assert "z3" not in sys.modules
 """
         subprocess.run([sys.executable, "-S", "-c", script], check=True, timeout=10,
                        cwd=Path(__file__).resolve().parents[1], input=json.dumps([nodes, steps]).encode())
+
+    def test_identical_expressions_with_and_without_solver_bindings(self):
+        # No evaluation or solving here. Check literal dispatch, ordering
+        # and sharing, including reflected operations and nested choices.
+        def formulas(ops):
+            x, y = ops.Int("x"), ops.Int("y")
+            a, b = ops.Bool("a"), ops.Bool("b")
+            numbers = [x, y, ops.IntVal(0), ops.IntVal("42"), ops.IntVal(-9),
+                       x-y, x+42, x*-1, 2*x, x/2, (-x)%3, ops.If(a,x,y)]
+            predicates = [a, b, ops.BoolVal(True), ops.BoolVal(False), ops.Not(b),
+                          x==5, ops.And(), ops.Or()]
+            compare = (operator.eq, operator.lt, operator.le, operator.ne, operator.gt, operator.ge)
+            for left, right in itertools.product(numbers, repeat=2):
+                for op in compare:
+                    yield op(left, right)
+                for op in (operator.add, operator.sub, operator.mul, operator.truediv, operator.mod):
+                    yield op(left, right) == x
+            for left, right in itertools.product(predicates, repeat=2):
+                for op in (operator.eq, operator.ne, ops.And, ops.Or, ops.Implies):
+                    yield op(left, right)
+                yield ops.If(left, right, b)
+            for item in numbers:
+                for op in compare:
+                    yield op(item, 7)
+                    yield op(-7, item)
+                yield 1+item == item+1
+                yield 2*item == item*2
+                yield 5-item == item-5
+
+        for normal, bare in zip(formulas(z3), formulas(replay_terms), strict=True):
+            self.assertEqual(terms.encode([normal])[0], replay_terms.encode([bare]))
 
     def test_rounding_on_negative_and_positive_bounds_and_complements(self):
         for coeff, offset in itertools.product(range(-5,6), repeat=2):

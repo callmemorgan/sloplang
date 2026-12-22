@@ -3,7 +3,9 @@
 from copy import deepcopy
 from hashlib import sha256
 import json
+import shlex
 import shutil
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -54,6 +56,31 @@ class Certificates(unittest.TestCase):
                     self.assertEqual(info["sha256"], sha256(self.output.read_bytes()).hexdigest())
                     self.assertEqual(original["certificate"]["sha256"], info["sha256"])
                     self.assertNotIn(str(builds.ROOT).encode(), self.output.read_bytes())
+
+    def test_recheck_with_only_the_standard_library(self):
+        self.env["PYTHON"] = self.script("bare-python", 'exec '+shlex.quote(sys.executable)+' -I -S "$@"')
+        for name in ("increment", "service", "swap", "batches", "readings", "parity"):
+            with self.subTest(program=name):
+                original = self.write(name)
+                source = builds.EXAMPLES/(name+".slop")
+                result = self.call("certify", source, "--recheck", self.output, "--json")
+                again = json.loads(result.stdout)
+                self.assertEqual(again["functions"], original["functions"])
+                self.assertEqual(again["certificate"]["solver_queries"], 0)
+        # Generation and ordinary builds still need the solver and must
+        # leave the last good proof and executable alone.
+        proof = self.output.read_bytes()
+        binary = self.work/"program"
+        for args in (("certify", "-o", self.output), ("check",), ("build", "-o", binary)):
+            result = self.call(*args, source, "--json", status=2)
+            self.assertEqual(json.loads(result.stderr)["code"], "proof_dependencies")
+        self.assertEqual(self.output.read_bytes(), proof)
+        self.assertFalse(binary.exists())
+        doc = json.loads(proof)
+        doc["questions"][0]["witness"] = [False]
+        self.output.write_bytes(cert.packed(doc))
+        result = self.call("certify", source, "--recheck", self.output, "--json", status=1)
+        self.assertEqual(json.loads(result.stderr)["code"], "certificate_invalid")
 
     def test_commands_use_no_compiler_backend_and_allow_moving_the_tree(self):
         self.env["CC"] = self.env["ZIG"] = self.script("forbidden", "touch invoked; exit 83")

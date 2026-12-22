@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **V11b. [Replay without Z3](GUIDE.md#save-and-replay-a-proof).** Run `make check-certificate` to check the proof that comes with the status filter. Replay needs the Slop compiler and Python’s standard library. Creating a new certificate still requires Z3.
 - **V11a. [Save and replay a proof](GUIDE.md#save-and-replay-a-proof).** `./slop certify` saves witnesses and arithmetic proof steps for linear integer programs. Replay rebuilds the questions from the source and checks every answer without a solver query.
 - **V10. [Cover each output](GUIDE.md#prove-both-sides-of-a-swap).** A verified build checks that the contract says something about each public writable parameter. A promise about an exit status can no longer hide an unrestricted output stream.
 - **V9b. [Check division in the linked code](GUIDE.md#check-a-division-in-the-linked-code).** Slop follows branches in native libraries and WebAssembly exports. It checks that every division is safe when it runs and that each return meets the contract.
