@@ -42,7 +42,7 @@ fn size_class(n:usize)->usize !{} = {
   c
 }
 fn release(self:G,p n:usize)->Unit = {
-  if n>1 {
+  if n>1 && p!=0 {
     let list=64+size_class(n)
     word_set(self.h,p,word_get(self.h,list))
     word_set(self.h,list,p)
@@ -271,94 +271,159 @@ fn clear_slice(self:G,s:Slice,w:usize)->Unit = {
 }
 
 // Maps keep their entries in the order of insertion. A map is eight words:
-// live entries, used entries, their address, room, table address, table mask,
-// key size and value size. An entry is its hash or 0 once deleted, its key
-// and its value. The table holds entry numbers from 1.
+// live entries, used entries, their address, room, table address, address of
+// the dead bits, key and value size in half a word each, and the record of the
+// last cleanup. An entry is its key and its value.
+// A map with room for more than eight has a table with two slots for each
+// entry. A slot is half a word and holds an entry number from 1. The dead
+// bits mark deleted entries, and most maps never need them.
 fn new_map(self:G,k v:usize)->usize = {
   let m=alloc(8)
-  word_set(self.h,m+6,k)
-  word_set(self.h,m+7,v)
+  word_set(self.h,m+6,k<<32|v)
   m
 }
 fn map_size(self:G,m:usize)->isize = if m==0 then 0 else isize(word_get(self.h,m))
 fn map_empty(self:G,m:usize)->Unit = {
-  if m!=0 { for i in 0..6 { word_set(self.h,m+i,0) } }
+  if m==0 { return () }
+  let used=word_get(self.h,m+1)
+  if used==0 { return () }
+  let room=word_get(self.h,m+3)
+  let table=word_get(self.h,m+4)
+  if table!=0 && used>room/8 {
+    let done=clear_frame(table,room)
+  } else if table!=0 {
+    // A big table with few entries. Each one is in the run of slots that
+    // starts at its hash, so empty those runs.
+    for i in 0..used {
+      let mut slot=entry_hash(m,map_entry(m,i+1))&(room*2-1)
+      for turn in 0..room*2 {
+        if table_get(table,slot)==0 { break }
+        let at=table+slot/2
+        word_set(self.h,at,word_get(self.h,at)&~(4294967295<<(slot%2*32)))
+        slot=slot+1&(room*2-1)
+      }
+    }
+  }
+  release(word_get(self.h,m+5),dead_size(room))
+  word_set(self.h,m+5,0)
+  word_set(self.h,m,0)
+  word_set(self.h,m+1,0)
 }
-fn stride(self:G,m:usize)->usize = 1+word_get(self.h,m+6)+word_get(self.h,m+7)
+fn key_size(self:G,m:usize)->usize = word_get(self.h,m+6)>>32
+fn value_size(self:G,m:usize)->usize = word_get(self.h,m+6)&4294967295
+fn stride(self:G,m:usize)->usize = key_size(m)+value_size(m)
 fn map_entry(self:G,m e:usize)->usize = word_get(self.h,m+2)+(e-1)*stride(m)
+fn dead_size(room:usize)->usize !{} = (room+63)/64
+// map_dead says whether entry number i, from 0, was deleted.
+fn map_dead(self:G,m i:usize)->Bool = {
+  let bits=word_get(self.h,m+5)
+  bits!=0 && word_get(self.h,bits+i/64)>>(i%64)&1==1
+}
 fn map_next(self:G,m e:usize)->usize = {
   let n=word_get(self.h,m+1)
-  for i in e+1..n+1 {
-    if word_get(self.h,map_entry(m,i))!=0 { return i }
+  for i in e..n {
+    if !map_dead(m,i) { return i+1 }
   }
   0
 }
 fn map_first(self:G,m:usize)->usize = if m==0 then 0 else map_next(m,0)
+fn map_era(self:G,m:usize)->usize = if m==0 then 0 else word_get(self.h,m+7)
+// map_moved gives the place of a loop that was at entry e before the cleanups
+// since the given one.
+fn map_moved(self:G,log since e:usize)->usize = {
+  if log==since { return e }
+  let was=map_moved(word_get(self.h,log),since,e)
+  let used=word_get(self.h,log+1)
+  word_get(self.h,log+2+(if was<used then was else used))
+}
 fn mixed(x:usize)->usize !{} = {
   let y=(x^x>>32) *% 11400714819323198485
-  y^y>>29 | 1
+  y^y>>29
 }
+fn hash_words(self:G,p n:usize)->usize = {
+  let mut h=n
+  for i in 0..n { h=mixed(h ^ word_get(self.h,p+i)) }
+  h
+}
+fn entry_hash(self:G,m p:usize)->usize = {
+  let size=key_size(m)
+  if size==1 then mixed(word_get(self.h,p)) else hash_words(p,size)
+}
+fn table_get(self:G,table slot:usize)->usize = word_get(self.h,table+slot/2)>>(slot%2*32)&4294967295
 fn map_find(self:G,m k:usize)->usize = {
   if m==0 { return 0 }
-  let mask=word_get(self.h,m+5)
-  if mask==0 {
-    let step=2+word_get(self.h,m+7)
-    let mut p=word_get(self.h,m+2)
+  let base=word_get(self.h,m+2)
+  let step=1+value_size(m)
+  let table=word_get(self.h,m+4)
+  if table==0 {
+    let mut p=base
     for i in 0..word_get(self.h,m+1) {
-      if word_get(self.h,p+1)==k && word_get(self.h,p)!=0 { return p+2 }
+      if word_get(self.h,p)==k && !map_dead(m,i) { return p+1 }
       p=p+step
     }
     return 0
   }
-  let table=word_get(self.h,m+4)
-  let base=word_get(self.h,m+2)
-  let step=2+word_get(self.h,m+7)
+  let mask=word_get(self.h,m+3)*2-1
   let mut slot=mixed(k)&mask
   for i in 0..mask+1 {
-    let e=word_get(self.h,table+slot)
+    let e=table_get(table,slot)
     if e==0 { return 0 }
     let p=base+(e-1)*step
-    if word_get(self.h,p+1)==k && word_get(self.h,p)!=0 { return p+2 }
+    if word_get(self.h,p)==k && !map_dead(m,e-1) { return p+1 }
     slot=slot+1&mask
   }
   0
 }
 fn map_enter(self:G,m hash e:usize)->Unit = {
-  let mask=word_get(self.h,m+5)
-  if mask==0 { return () }
   let table=word_get(self.h,m+4)
+  if table==0 { return () }
+  let mask=word_get(self.h,m+3)*2-1
   let mut slot=hash&mask
   for i in 0..mask+1 {
-    if word_get(self.h,table+slot)==0 { break }
+    if table_get(table,slot)==0 { break }
     slot=slot+1&mask
   }
-  word_set(self.h,table+slot,e)
+  let at=table+slot/2
+  word_set(self.h,at,word_get(self.h,at)|e<<(slot%2*32))
 }
 fn map_room(self:G,m:usize)->Unit = {
   let used=word_get(self.h,m+1)
   let cap=word_get(self.h,m+3)
   if used<cap { return () }
   let live=word_get(self.h,m)
-  let room=if cap==0 then 4 else if live*2<cap then cap else cap*2
+  let room=if cap==0 then 2 else if live*2<cap then cap else cap*2
+  if room>2147483648 { trap("map too large") }
   let step=stride(m)
   let to=reuse(room*step)
   let from=word_get(self.h,m+2)
-  let mut n=0
-  for i in 0..used {
-    if word_get(self.h,from+i*step)!=0 {
-      copy_words(to+n*step,from+i*step,step)
-      n=n+1
+  if live==used {
+    copy_words(to,from,used*step)
+  } else {
+    // A loop over the map may be under way. The record tells it how many
+    // entries are left up to each of the old ones.
+    let log=alloc(used+3)
+    word_set(self.h,log,word_get(self.h,m+7))
+    word_set(self.h,log+1,used)
+    word_set(self.h,m+7,log)
+    let mut n=0
+    for i in 0..used {
+      if !map_dead(m,i) {
+        copy_words(to+n*step,from+i*step,step)
+        n=n+1
+      }
+      word_set(self.h,log+3+i,n)
     }
   }
   release(from,cap*step)
-  if cap>8 { release(word_get(self.h,m+4),cap*2) }
-  word_set(self.h,m+1,n)
+  release(word_get(self.h,m+4),cap)
+  release(word_get(self.h,m+5),dead_size(cap))
+  word_set(self.h,m+1,live)
   word_set(self.h,m+2,to)
   word_set(self.h,m+3,room)
+  word_set(self.h,m+4,if room>8 then reuse(room) else 0)
+  word_set(self.h,m+5,0)
   if room>8 {
-    word_set(self.h,m+4,reuse(room*2))
-    word_set(self.h,m+5,room*2-1)
-    for i in 0..n { map_enter(m,word_get(self.h,to+i*step),i+1) }
+    for i in 0..live { map_enter(m,entry_hash(m,to+i*step),i+1) }
   }
 }
 fn map_add_entry(self:G,m hash:usize)->usize = {
@@ -367,45 +432,38 @@ fn map_add_entry(self:G,m hash:usize)->usize = {
   let n=word_get(self.h,m+1)+1
   word_set(self.h,m+1,n)
   word_set(self.h,m,word_get(self.h,m)+1)
-  let p=map_entry(m,n)
-  word_set(self.h,p,hash)
   map_enter(m,hash,n)
-  p
+  map_entry(m,n)
 }
 fn map_slot(self:G,m k:usize)->usize = {
   let was=map_find(m,k)
   if was!=0 { return was }
   let p=map_add_entry(m,mixed(k))
-  word_set(self.h,p+1,k)
-  p+2
+  word_set(self.h,p,k)
+  // A cleared map leaves old values behind.
+  clear_frame(p+1,value_size(m))
 }
 fn scratch_key()->usize !{} = 2
-fn hash_words(self:G,p n:usize)->usize = {
-  let mut h=n
-  for i in 0..n { h=mixed(h ^ word_get(self.h,p+i)) }
-  h | 1
-}
 fn map_find_wide(self:G,m k:usize)->usize = {
   if m==0 { return 0 }
-  let size=word_get(self.h,m+6)
+  let size=key_size(m)
   let step=stride(m)
   let base=word_get(self.h,m+2)
-  let mask=word_get(self.h,m+5)
-  if mask==0 {
+  let table=word_get(self.h,m+4)
+  if table==0 {
     for i in 0..word_get(self.h,m+1) {
       let p=base+i*step
-      if word_get(self.h,p)!=0 && same_words(p+1,k,size) { return p+1+size }
+      if same_words(p,k,size) && !map_dead(m,i) { return p+size }
     }
     return 0
   }
-  let hash=hash_words(k,size)
-  let table=word_get(self.h,m+4)
-  let mut slot=hash&mask
+  let mask=word_get(self.h,m+3)*2-1
+  let mut slot=hash_words(k,size)&mask
   for i in 0..mask+1 {
-    let e=word_get(self.h,table+slot)
+    let e=table_get(table,slot)
     if e==0 { return 0 }
     let p=base+(e-1)*step
-    if word_get(self.h,p)==hash && same_words(p+1,k,size) { return p+1+size }
+    if same_words(p,k,size) && !map_dead(m,e-1) { return p+size }
     slot=slot+1&mask
   }
   0
@@ -413,23 +471,25 @@ fn map_find_wide(self:G,m k:usize)->usize = {
 fn map_slot_wide(self:G,m k:usize)->usize = {
   let was=map_find_wide(m,k)
   if was!=0 { return was }
-  let size=word_get(self.h,m+6)
+  let size=key_size(m)
   let p=map_add_entry(m,hash_words(k,size))
-  copy_words(p+1,k,size)
-  p+1+size
+  copy_words(p,k,size)
+  clear_frame(p+size,value_size(m))
 }
 fn map_drop(self:G,m p:usize)->Unit = {
-  if p!=0 {
-    word_set(self.h,p-1-word_get(self.h,m+6),0)
-    word_set(self.h,m,word_get(self.h,m)-1)
-  }
+  if p==0 { return () }
+  let i=(p-key_size(m)-word_get(self.h,m+2))/stride(m)
+  if word_get(self.h,m+5)==0 { word_set(self.h,m+5,reuse(dead_size(word_get(self.h,m+3)))) }
+  let at=word_get(self.h,m+5)+i/64
+  word_set(self.h,at,word_get(self.h,at)|1<<(i%64))
+  word_set(self.h,m,word_get(self.h,m)-1)
 }
 
 // Functions as values, and work put off until a function returns.
-fn plain_fn(self:G,id:usize)->usize = {
-  let p=alloc(1)
-  word_set(self.h,p,id)
-  p
+// A function that captures nothing always has the same word among the globals.
+fn plain_fn(self:G,at id:usize)->usize = {
+  word_set(self.h,at,id)
+  at
 }
 fn push_defer(self:G,list f:usize)->Unit = {
   let p=alloc(2)

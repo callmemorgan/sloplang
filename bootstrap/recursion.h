@@ -26,21 +26,33 @@ static SLOP_STACK_LOCAL size_t slop_stack_depth;
 // helps with repeated large frames, but cannot predict the first one.
 static _Thread_local uintptr_t slop_stack_floor;
 static _Thread_local uintptr_t slop_previous_frame, slop_largest_step;
-// Read the frame below the caller's locals even if its wrapper was inlined.
-__attribute__((noinline)) static bool slop_stack_space(void) {
-    if (!slop_stack_floor) {
-        slop_stack_floor = 1;
-        pthread_attr_t attr;
-        if (pthread_getattr_np(pthread_self(), &attr) == 0) {
-            void *base;
-            size_t size;
-            if (pthread_attr_getstack(&attr, &base, &size) == 0)
-                slop_stack_floor = (uintptr_t)base + (size < 262144 ? size / 4 : 65536);
-            pthread_attr_destroy(&attr);
-        }
+__attribute__((noinline, cold)) static void slop_find_stack_floor(void) {
+    slop_stack_floor = 1;
+    pthread_attr_t attr;
+    if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+        void *base;
+        size_t size;
+        if (pthread_attr_getstack(&attr, &base, &size) == 0)
+            slop_stack_floor = (uintptr_t)base + (size < 262144 ? size / 4 : 65536);
+        pthread_attr_destroy(&attr);
     }
-    if (slop_stack_floor == 1) return true;
+}
+// This must be below the caller's locals even if its wrapper was inlined.
+// Reading the stack pointer avoids a call. Elsewhere, use a new frame.
+#if defined(__x86_64__) || defined(__aarch64__)
+static inline __attribute__((always_inline)) bool slop_stack_space(void) {
+    uintptr_t here;
+#if defined(__x86_64__)
+    __asm__ volatile("mov %%rsp, %0" : "=r"(here));
+#else
+    __asm__ volatile("mov %0, sp" : "=r"(here));
+#endif
+#else
+__attribute__((noinline)) static bool slop_stack_space(void) {
     uintptr_t here = (uintptr_t)__builtin_frame_address(0);
+#endif
+    if (__builtin_expect(!slop_stack_floor, 0)) slop_find_stack_floor();
+    if (slop_stack_floor == 1) return true;
     if (!slop_stack_depth) slop_largest_step = 0;
     else if (here < slop_previous_frame && slop_previous_frame - here > slop_largest_step)
         slop_largest_step = slop_previous_frame - here;

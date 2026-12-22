@@ -3,6 +3,8 @@ package main
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -186,6 +188,7 @@ func (t *tree) walk(f func(int)) {
 	}
 }
 
+func side1(n int) int        { return n + 1 }
 func side(p *int, v int) int { *p = *p*10 + v; return v }
 
 type counter struct {
@@ -221,7 +224,135 @@ func grows() (int, int) {
 	return sum, len(m) + s[1] + len(t)
 }
 
+// Maps grow, lose entries and get cleared, with one and two words to a key.
+func churn() {
+	type pair struct{ a, b int }
+	narrow, wide, set := map[int]int{}, map[pair]string{}, map[string]struct{}{}
+	seed := uint32(7)
+	for i := range 6000 {
+		seed = seed*1664525 + 1013904223
+		k := int(seed>>8) % 300
+		switch seed >> 28 {
+		case 0, 1, 2, 3, 4:
+			delete(narrow, k)
+			delete(wide, pair{k % 9, k})
+			delete(set, fmt.Sprint("k", k))
+		default:
+			narrow[k] += i
+			wide[pair{k % 9, k}] += string(rune('a' + i%26))
+			set[fmt.Sprint("k", k)] = struct{}{}
+		}
+		if i%2500 == 2499 {
+			fmt.Println(len(narrow), len(wide), len(set))
+			clear(narrow)
+			if _, ok := narrow[k]; ok || len(narrow) != 0 {
+				fmt.Println("not cleared")
+			}
+		}
+	}
+	sum, text := 0, 0
+	for k, v := range narrow {
+		sum += k * v
+		if w := wide[pair{k % 9, k}]; w == "" {
+			fmt.Println("missing", k)
+		}
+	}
+	for k, v := range wide {
+		text += k.b * len(v)
+		if _, ok := set[fmt.Sprint("k", k.b)]; !ok || k.a != k.b%9 {
+			fmt.Println("wrong", k)
+		}
+	}
+	names := slices.Sorted(maps.Keys(set))
+	// Room for eight and one entry is too few for a table.
+	few := map[int]int{}
+	for i := range 6 {
+		few[i] = i
+	}
+	clear(few)
+	few[3] = 4
+	clear(few)
+	fmt.Println(len(few), few[3])
+	clear(wide)
+	for i := range 20 {
+		for j := range i % 5 {
+			wide[pair{i, j}] = "x"
+		}
+		if len(wide) != i%5 || wide[pair{i, i % 5}] != "" || i%5 > 0 && wide[pair{i, 0}] != "x" {
+			fmt.Println("few entries", i, len(wide))
+		}
+		clear(wide)
+		if len(wide) != 0 || wide[pair{i, 0}] != "" {
+			fmt.Println("still there", i)
+		}
+	}
+	fmt.Println(sum, text, len(names), names[0], names[len(names)-1])
+}
+
+// A loop sees every entry once, unless the loop deletes it first.
+func edits() {
+	for size := 1; size < 40; size++ {
+		m := map[int]bool{}
+		for i := range size {
+			m[i] = true
+		}
+		seen := map[int]int{}
+		turns := 0
+		for k := range m {
+			seen[k]++
+			delete(m, k)
+			if turns++; turns < 200 {
+				m[1000+turns] = true
+				m[2000+turns] = true
+				delete(m, 2000+turns)
+			}
+		}
+		for i := range size {
+			if seen[i] != 1 {
+				fmt.Println("entry", i, "of", size, "seen", seen[i])
+			}
+		}
+	}
+}
+
+// Loops over the library's list and map functions.
+func overLists(xs []int) (out []int) {
+outer:
+	for i, x := range slices.Backward(xs) {
+		for v := range slices.Values(xs) {
+			if v == x {
+				continue outer
+			}
+			if v > 6 {
+				break outer
+			}
+			defer func() { out = append(out, i*v) }()
+		}
+	}
+	for i := range slices.All(xs) {
+		if i == 2 {
+			return append(out, i)
+		}
+	}
+	return nil
+}
+
+func same(a, b func(int) int) bool { return fmt.Sprintf("%d", a(3)) == fmt.Sprintf("%d", b(3)) }
+
+func twoValues() {
+	total := 0
+	for v := range maps.Values(map[string]int{"a": 1, "b": 2}) {
+		total += v
+	}
+	f, g := side1, side1
+	fmt.Println(total, same(f, g))
+}
+
 func main() {
+	churn()
+	edits()
+	fmt.Println(overLists([]int{5, 1, 4, 2, 9, 3}), overLists(nil))
+	twoValues()
 	five, nine := keepsLocal(5), keepsLocal(9)
 	fmt.Println(five(), nine(), five())
 	fmt.Println(grows())

@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/token"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -19,15 +21,24 @@ import (
 type escapes struct {
 	files map[string]bool // files that the compiler reported on
 	moved map[string]bool // places of variables that need the heap
-	local map[string]bool // places of function literals that do not
+	local map[string]bool // places of literals, method values and argument lists that do not
 }
 
-func findEscapes(dir string, patterns ...string) (*escapes, error) {
+func findEscapes(p *program, dir string, patterns ...string) (*escapes, error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
-	args := append([]string{"build", "-o", os.DevNull, "-tags=math_big_pure_go,purego", "-gcflags=all=-m -l"}, patterns...)
+	temp, err := os.MkdirTemp("", "slop")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(temp)
+	plain, err := plainLoops(p, temp)
+	if err != nil {
+		return nil, err
+	}
+	args := append([]string{"build", "-overlay", plain, "-o", os.DevNull, "-tags=math_big_pure_go,purego", "-gcflags=all=-m -l"}, patterns...)
 	cmd := exec.Command("go", args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOARCH=mips64le")
@@ -51,15 +62,55 @@ func findEscapes(dir string, patterns ...string) (*escapes, error) {
 		e.files[file+".go"] = true
 		if strings.HasPrefix(text, "moved to heap: ") {
 			e.moved[at] = true
-		} else if text == "func literal does not escape" {
+		} else if strings.HasSuffix(text, " does not escape") {
 			if _, seen := e.local[at]; !seen {
 				e.local[at] = true
 			}
-		} else if text == "func literal escapes to heap" {
+		} else if strings.HasSuffix(text, " escapes to heap") {
 			e.local[at] = false
 		}
 	}
 	return e, in.Err()
+}
+
+var backward = regexp.MustCompile(`range slices\.Backward\((.+)\) \{`)
+
+// plainLoops makes an overlay for the Go build where loops over
+// slices.Backward go over the slice itself, as they do in the translation.
+// The loop body is then no longer a function that everything escapes into.
+func plainLoops(p *program, temp string) (string, error) {
+	replace := map[string]string{}
+	for _, q := range p.all {
+		for _, file := range q.Files {
+			name := p.fset.Position(file.Package).Filename
+			if !strings.HasPrefix(name, q.Dir) {
+				continue
+			}
+			text, err := os.ReadFile(name)
+			if err != nil {
+				return "", err
+			}
+			if !backward.Match(text) {
+				continue
+			}
+			text = append(backward.ReplaceAll(text, []byte("range $1 {")), "\nvar _ = slices.Backward[[]int]\n"...)
+			replace[name] = filepath.Join(temp, fmt.Sprintf("%d.go", len(replace)))
+			if err := os.WriteFile(replace[name], text, 0o644); err != nil {
+				return "", err
+			}
+		}
+	}
+	list, err := json.Marshal(map[string]any{"Replace": replace})
+	if err != nil {
+		return "", err
+	}
+	name := filepath.Join(temp, "overlay.json")
+	return name, os.WriteFile(name, list, 0o644)
+}
+
+// inFrame says whether the value made at a place can live in the frame.
+func (f *fn) inFrame(at token.Pos) bool {
+	return f.c.escapes != nil && f.yield == nil && f.root != nil && f.c.escapes.local[f.c.p.place(at)]
 }
 
 // onStack says whether a boxed variable of this function can live in its

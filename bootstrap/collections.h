@@ -9,6 +9,13 @@ typedef struct SlBuffer {
     uint8_t *data;
 } *Buffer;
 
+// Through this type a compiler can tell that writing a word leaves the
+// length and address of the vector alone, so it need not load them again.
+typedef struct {
+    size_t value;
+} SlWord;
+_Static_assert(sizeof(SlWord) == sizeof(size_t) && _Alignof(SlWord) == _Alignof(size_t), "a word has no padding");
+
 typedef struct SlWords {
     struct SlWords *next;
     size_t len, cap;
@@ -282,12 +289,12 @@ static inline Words sl_words(size_t n) {
 static inline size_t sl_word_len(Words v) { return v->len; }
 static inline size_t sl_word_get(Words v, size_t i) {
     require(i < v->len, "word index out of range");
-    return v->data[i];
+    return ((SlWord *)v->data)[i].value;
 }
 
 static inline void sl_word_set(Words v, size_t i, size_t value) {
     require(i < v->len, "word index out of range");
-    v->data[i] = value;
+    ((SlWord *)v->data)[i].value = value;
 }
 
 static inline void sl_word_push(Words v, size_t value) {

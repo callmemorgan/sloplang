@@ -27,7 +27,7 @@ func main() {
 	c := newCtx(p)
 	c.globalNext = 128
 	if *stack > 0 {
-		if c.escapes, err = findEscapes(*dir, flag.Arg(0)); err != nil {
+		if c.escapes, err = findEscapes(p, *dir, flag.Arg(0)); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

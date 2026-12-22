@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**M7 through M41 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
+**M7 through M42 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
 
 | Start here | What to try |
 | --- | --- |
@@ -197,6 +197,7 @@ flowchart TD
 | M39 · Let modules import each other | [Delivered](#m39-let-modules-import-each-other) | Load a cycle from any starting file. Keep visibility, layout and reuse checks unchanged. |
 | M40 · Store functions in data | [Delivered](#m40-store-functions-in-data) | Hold a function in a record, union, vector and local. Reject captures, effects outside the type and unbounded recursion. |
 | M41 · Translate the TypeScript compiler | [Delivered](#m41-translate-the-typescript-compiler) | Match the Go compiler's errors, JavaScript, declarations and source maps on TypeScript's own tests and on a large real project. |
+| M42 · Speed up the translated compiler | [Delivered](#m42-speed-up-the-translated-compiler) | Keep every output file the same as Go's. Cut the time and memory needed to check a large real project. |
 
 ## How we judge progress
 
@@ -262,6 +263,15 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M39 | [Let modules import each other](#m39-let-modules-import-each-other) |
 | M40 | [Store functions in data](#m40-store-functions-in-data) |
 | M41 | [Translate the TypeScript compiler](#m41-translate-the-typescript-compiler) |
+| M42 | [Speed up the translated compiler](#m42-speed-up-the-translated-compiler) |
+
+### M42. Speed up the translated compiler
+
+In M41, `tsc` took 1.9 times as long as Go and used over twice the memory on the largest apps. Most maps now take about 40% less space. Short-lived lists and function values share a stack, and loops over library functions such as `slices.Backward` no longer allocate. Because the C compiler knows that writing a word never moves the heap, it can keep the heap's address in a register. Checking for a full stack now takes a few instructions instead of a call.
+
+On T3 Code, `tsc` now takes 1.7 times as long as Go, or 1.5 times with a profile-guided build. T3 Code's two largest apps need 1.2 to 1.3 times Go's memory. All output still matches Go's.
+
+A new test caught a bug that the 12,976 comparison files had missed. Go promises that a loop visits every map entry that is still there, but the old maps could move entries during a loop and skip some. Loops now follow entries when they move.
 
 ### M41. Translate the TypeScript compiler
 

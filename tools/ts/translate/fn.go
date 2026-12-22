@@ -253,7 +253,7 @@ func (f *fn) analyse(root ast.Node) {
 						}
 					}
 				}
-				if t := info.TypeOf(m.X); t != nil {
+				if t := info.TypeOf(m.X); t != nil && f.direct(m) == "" {
 					if _, ok := f.c.subst(t, f.e).Underlying().(*types.Signature); ok {
 						walk(m.X, home)
 						for _, l := range []ast.Expr{m.Key, m.Value} {
@@ -702,20 +702,25 @@ func (f *fn) closure(e *ast.FuncLit) ex {
 	in.body(e.Body, sig.Results())
 	f.c.funcs[i] = in.finish(head)
 	ps, res := f.c.sigReps(f.c.subst(sig, f.e).(*types.Signature))
-	if e2 := f.c.escapes; e2 != nil && f.yield == nil && f.root != nil && e2.local[f.c.p.place(e.Pos())] {
-		size := 1
-		for _, r := range reps {
-			size += r.size
-		}
-		v := f.closureValue(in.name, args, reps, ps, res)
-		maker, rest, _ := strings.Cut(v.s, "(")
-		if rest != ")" {
-			rest = "," + rest
-		}
-		v.s = f.c.closureAt(maker, reps) + "(" + f.spot(size) + rest
-		return v
+	v := f.closureValue(in.name, args, reps, ps, res)
+	if f.inFrame(e.Pos()) {
+		v.s = f.framedClosure(v.s, reps)
 	}
-	return f.closureValue(in.name, args, reps, ps, res)
+	return v
+}
+
+// framedClosure turns the call that makes a closure into one that puts it in
+// the frame.
+func (f *fn) framedClosure(call string, reps []*rep) string {
+	size := 1
+	for _, r := range reps {
+		size += r.size
+	}
+	maker, rest, _ := strings.Cut(call, "(")
+	if rest != ")" {
+		rest = "," + rest
+	}
+	return f.c.closureAt(maker, reps) + "(" + f.spot(size) + rest
 }
 
 func (f *fn) header2(params []types.Object, typ func(int) types.Type, scopes []map[string]bool, load func()) string {

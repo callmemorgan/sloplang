@@ -17,6 +17,8 @@ TS_LIBS=path/to/TypeScript/tsc/internal/bundled/libs build/tsc -p path/to/projec
 
 The first run takes a few minutes, most of it in the C compiler. Add `--cflags=-O0` for a quick build that runs much slower. The heap has a fixed size and the operating system only commits the pages that get used. Pass `--heap 2147483648` for a large project. That is 16 GB of address space.
 
+The script uses Clang when it is installed, because programs built with GCC ran about a third slower in our tests. For a faster `tsc`, add `--profile path/to/project`. The script then builds a version that counts how often each part of the code is used, runs it on that project and builds again with those counts. This takes about three times as long and needs `llvm-profdata`.
+
 ## Compare it with Go
 
 Build the same command with Go, then run both on projects, files or a list of paths.
@@ -40,13 +42,13 @@ On December 22, 2026 we ran the Go and Slop builds on the same inputs and compar
 
 The test files include JavaScript input, JSX and decorators. T3 Code reports the same 10 errors under Go's build, so they are not caused by the translation.
 
-Slop is slower and uses more memory. The numbers below come from single type-checking runs on one Linux x86-64 machine, one project at a time. Peak memory was measured in a separate run.
+Slop is slower and uses more memory. These numbers come from single type-checking runs on one Linux x86-64 machine, one project at a time. Both Slop builds use Clang. The "With a profile" column comes from a `--profile` build that first ran on T3 Code's `packages/client-runtime`. Peak memory was measured in a separate run and is about the same for both Slop builds.
 
-| T3 Code project | Go time | Slop time | Go memory | Slop memory |
-| --- | --- | --- | --- | --- |
-| `apps/server` | 13.3 s | 24.9 s | 4.4 GB | 9.5 GB |
-| `apps/web` | 8.1 s | 15.3 s | 2.4 GB | 5.8 GB |
-| All 40, one after another | 67.9 s | 129.7 s | | |
+| T3 Code project | Go time | Slop time | With a profile | Go memory | Slop memory |
+| --- | --- | --- | --- | --- | --- |
+| `apps/server` | 13.3 s | 21.9 s | 19.4 s | 4.4 GB | 5.5 GB |
+| `apps/web` | 8.1 s | 13.4 s | 11.9 s | 2.4 GB | 3.3 GB |
+| All 40, one after another | 67.8 s | 113.8 s | 99.4 s | | |
 
 Both builds check types on one thread, though Go's garbage collector still uses other cores. TypeScript normally checks across several threads, which these times do not include.
 
@@ -55,7 +57,7 @@ Both builds check types on one thread, though Go's garbage collector still uses 
 The translator loads the program with Go's own parser and type checker, starts at `main` and follows every call. It includes the parts of the standard library that the program reaches. Each generic function becomes one Slop function per set of types.
 
 - **Memory.** Go values live in one array of machine words and a pointer is a position in it. [runtime.slop](runtime.slop) has the maps, slices and text.
-- **Stack.** Go's compiler reports which variables never outlive their function. Those go into frames that are reused. Nothing else is freed except the old tables of a growing map, so a long run uses more memory than it does in Go.
+- **Stack.** Go's compiler reports which variables, short lists and functions never outlive the call that made them. Those go into frames that are reused. Nothing else is freed except the old tables of a growing map, so a long run uses more memory than it does in Go.
 - **Numbers.** Go's `int` stops the program on overflow instead of wrapping. The other integer types wrap as they do in Go.
 - **Threads.** Everything runs on one thread. A `go` statement, channel or `select` is reported as a problem.
 

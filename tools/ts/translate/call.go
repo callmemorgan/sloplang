@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/constant"
+	"go/token"
 	"go/types"
 	"strings"
 )
@@ -99,7 +100,7 @@ func (f *fn) arguments(e *ast.CallExpr, sig *types.Signature) []func() ex {
 					for i := fixed; i < tup.Len(); i++ {
 						vs = append(vs, f.convert(get(i), tup.At(i).Type(), et))
 					}
-					return f.list(vs, f.c.rep(et))
+					return f.list(vs, f.c.rep(et), e.Lparen)
 				})
 			}
 			return fs
@@ -117,7 +118,7 @@ func (f *fn) arguments(e *ast.CallExpr, sig *types.Signature) []func() ex {
 				if len(gs) == 0 {
 					return atom("Slice(0,0,0)", 0, repSlice)
 				}
-				return f.list(f.operands(gs...), f.c.rep(et))
+				return f.list(f.operands(gs...), f.c.rep(et), e.Lparen)
 			})
 			break
 		}
@@ -130,8 +131,8 @@ func (f *fn) arguments(e *ast.CallExpr, sig *types.Signature) []func() ex {
 	return fs
 }
 
-// list builds a slice from its elements.
-func (f *fn) list(vs []ex, r *rep) ex {
+// list builds a slice from its elements, for the literal or call at a place.
+func (f *fn) list(vs []ex, r *rep, at token.Pos) ex {
 	n := len(vs)
 	if n == 0 {
 		return atom("Slice(1,0,0)", 0, repSlice)
@@ -139,23 +140,35 @@ func (f *fn) list(vs []ex, r *rep) ex {
 	if r.size == 0 {
 		return atom(fmt.Sprintf("Slice(1,%d,%d)", n, n), 0, repSlice)
 	}
+	framed := !r.holdsArray() && f.inFrame(at)
 	if n <= 6 {
-		name := f.c.helper(fmt.Sprintf("list:%s:%d", r.sfx, n), fmt.Sprintf("list%d_%s", n, r.sfx), func(name string) string {
+		kind, param, start := "", "", fmt.Sprintf("  let p=alloc(%d)\n", n*r.size)
+		if framed {
+			kind, param, start = "_at", ",p:usize", ""
+		}
+		name := f.c.helper(fmt.Sprintf("list%s:%s:%d", kind, r.sfx, n), fmt.Sprintf("list%d_%s%s", n, r.sfx, kind), func(name string) string {
 			var b, s strings.Builder
 			for i := 0; i < n; i++ {
 				fmt.Fprintf(&b, ",a%d:%s", i, f.c.typeName(r))
 				s.WriteString("  " + f.c.store(r, plus("p", i*r.size), fmt.Sprintf("a%d", i)) + "\n")
 			}
-			return fmt.Sprintf("fn %s(self:G%s)->Slice = {\n  let p=alloc(%d)\n%s  Slice(p,%d,%d)\n}", name, b.String(), n*r.size, s.String(), n, n)
+			return fmt.Sprintf("fn %s(self:G%s)->Slice = {\n%s%s  Slice(p,%d,%d)\n}", name, param+b.String(), start, s.String(), n, n)
 		})
 		var args []string
+		if framed {
+			args = append(args, f.spot(n*r.size))
+		}
 		for _, v := range vs {
 			args = append(args, v.s)
 		}
 		return ex{s: name + "(" + strings.Join(args, ",") + ")", p: pAtom, st: 2, r: repSlice}
 	}
 	l := f.fresh("list")
-	f.line("let %s=alloc(%d)", l, n*r.size)
+	if framed {
+		f.line("let %s=clear_frame(%s,%d)", l, f.spot(n*r.size), n*r.size)
+	} else {
+		f.line("let %s=alloc(%d)", l, n*r.size)
+	}
 	for i, v := range vs {
 		if !v.zero {
 			f.stmtLine(f.c.store(r, plus(l, i*r.size), v.s))
@@ -532,7 +545,7 @@ func (f *fn) composite(e *ast.CompositeLit, t types.Type) ex {
 			for i := range e.Elts {
 				fs = append(fs, func() ex { return f.element(val(i), et) })
 			}
-			return f.list(f.operands(fs...), er)
+			return f.list(f.operands(fs...), er, e.Lbrace)
 		}
 		if r.k == kEmpty || er.size == 0 {
 			if r.k == kSlice {
@@ -541,7 +554,11 @@ func (f *fn) composite(e *ast.CompositeLit, t types.Type) ex {
 			return atom("0", 0, r)
 		}
 		l := f.fresh("list")
-		f.line("let %s=alloc(%d)", l, max(1, n*er.size))
+		if size := n * er.size; size > 0 && r.k == kSlice && !er.holdsArray() && f.inFrame(e.Lbrace) {
+			f.line("let %s=clear_frame(%s,%d)", l, f.spot(size), size)
+		} else {
+			f.line("let %s=alloc(%d)", l, max(1, size))
+		}
 		for i := range e.Elts {
 			v := f.element(val(i), et)
 			if !v.zero {

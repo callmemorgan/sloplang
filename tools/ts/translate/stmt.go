@@ -703,8 +703,42 @@ func not(c ex) string {
 	return "!" + c.at(pUn)
 }
 
+// direct names the library function behind a loop such as
+//
+//	for i, x := range slices.Backward(list)
+//
+// when the loop can go over the list or map itself, without a closure.
+func (f *fn) direct(s *ast.RangeStmt) string {
+	call, ok := ast.Unparen(s.X).(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 {
+		return ""
+	}
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return ""
+	}
+	o, ok := f.q.Info.Uses[sel.Sel].(*types.Func)
+	if !ok || o.Pkg() == nil {
+		return ""
+	}
+	switch name := o.Pkg().Path() + "." + o.Name(); name {
+	case "slices.Backward", "slices.All", "slices.Values", "maps.All", "maps.Keys", "maps.Values":
+		return name
+	}
+	return ""
+}
+
 func (f *fn) rangeStmt(s *ast.RangeStmt, label string) bool {
 	c := f.c
+	how := f.direct(s)
+	if how != "" {
+		n := *s
+		n.X = ast.Unparen(s.X).(*ast.CallExpr).Args[0]
+		if strings.HasSuffix(how, ".Values") {
+			n.Key, n.Value = nil, s.Key
+		}
+		s = &n
+	}
 	t := f.typeOf(s.X)
 	if p, ok := t.Underlying().(*types.Pointer); ok {
 		if _, ok := p.Elem().Underlying().(*types.Array); ok {
@@ -803,6 +837,11 @@ func (f *fn) rangeStmt(s *ast.RangeStmt, label string) bool {
 		k := f.fresh("k")
 		f.line("for %s in 0..%s {", k, n)
 		f.loopBody(l, func() {
+			if how == "slices.Backward" {
+				back := f.fresh("k")
+				f.line("let %s=%s-1-%s", back, n, k)
+				k = back
+			}
 			if !blank(s.Key) {
 				bind(s.Key, ex{s: "isize(" + k + ")", p: pAtom, r: intR}, intT)
 			}
@@ -826,8 +865,16 @@ func (f *fn) rangeStmt(s *ast.RangeStmt, label string) bool {
 		k := f.fresh("entry")
 		kr, vr := c.rep(u.Key()), c.rep(u.Elem())
 		f.line("let mut %s=map_first(%s)", k, m.s)
+		era := f.fresh("era")
+		f.line("let mut %s=map_era(%s)", era, m.s)
 		f.line("for %s in 0..%s {", f.fresh("turn"), forever)
-		next := func() { f.line("%s=map_next(%s,%s)", k, m.s, k) }
+		next := func() {
+			f.line("if map_era(%s)!=%s {", m.s, era)
+			f.line("  %s=map_moved(map_era(%s),%s,%s)", k, m.s, era, k)
+			f.line("  %s=map_era(%s)", era, m.s)
+			f.line("}")
+			f.line("%s=map_next(%s,%s)", k, m.s, k)
+		}
 		l.post = next
 		f.loopBody(l, func() {
 			f.line("if %s==0 { break }", k)
@@ -838,10 +885,10 @@ func (f *fn) rangeStmt(s *ast.RangeStmt, label string) bool {
 				at = e
 			}
 			if !blank(s.Key) {
-				bind(s.Key, ex{s: c.load(kr, plus(at, 1)), p: pAtom, st: 1, r: kr}, u.Key())
+				bind(s.Key, ex{s: c.load(kr, at), p: pAtom, st: 1, r: kr}, u.Key())
 			}
 			if !blank(s.Value) {
-				bind(s.Value, ex{s: c.load(vr, plus(at, 1+kr.size)), p: pAtom, st: 1, r: vr}, u.Elem())
+				bind(s.Value, ex{s: c.load(vr, plus(at, kr.size)), p: pAtom, st: 1, r: vr}, u.Elem())
 			}
 		}, s.Body.List)
 		f.line("}")

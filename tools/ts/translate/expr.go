@@ -700,7 +700,13 @@ func (f *fn) selector(e *ast.SelectorExpr) ex {
 		}
 		l := f.c.closures[f.sigKey(ps, res)]
 		(*l)[len(*l)-1].call = call(f.c.load(rr, "f+1"), args)
-		return ex{s: f.c.closureMaker(id, "bound_"+e.Sel.Name, []*rep{rr}) + "(" + recv.s + ")", p: pAtom, st: 2, r: repPtr}
+		maker := f.c.closureMaker(id, "bound_"+e.Sel.Name, []*rep{rr})
+		f.c.makerID[maker] = id
+		made := maker + "(" + recv.s + ")"
+		if !rr.holdsArray() && f.inFrame(e.Sel.Pos()-1) {
+			made = f.framedClosure(made, []*rep{rr})
+		}
+		return ex{s: made, p: pAtom, st: 2, r: repPtr}
 	case types.MethodExpr:
 		return f.funcValue(e)
 	}
@@ -827,7 +833,9 @@ func (f *fn) funcValue(e ast.Expr) ex {
 		f.c.valueIDs[key] = id
 	}
 	n := f.c.helper(fmt.Sprintf("closure:%d", id), "fn_"+name, func(n string) string {
-		return fmt.Sprintf("fn %s(self:G)->usize = plain_fn(%d)", n, id)
+		at := f.c.globalNext
+		f.c.globalNext++
+		return fmt.Sprintf("fn %s(self:G)->usize = plain_fn(%d,%d)", n, at, id)
 	})
 	return atom(n+"()", 2, repPtr)
 }
