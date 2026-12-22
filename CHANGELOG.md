@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **V23c. [Find the first line break](apps/ts/README.md#where-a-line-ends).** The TypeScript reader proves that its search stops at the first CR, LF, U+2028 or U+2029. Both saved proofs now cover the loop and its termination.
 - **V23b. [Prove the TypeScript scanner’s UTF-8 reader](apps/ts/README.md#what-the-reader-proves).** The proof covers decoding, bounds and progress, even on malformed input. `make build/sts` replays it without Z3 and checks that the generated reader matches. The rest of `sts` uses `--no-verify`. [Focus](tools/focus.md#ask-the-checker) now accepts that flag for checked file views and edits.
 - **V23a. [Read a slice in a proof](GUIDE.md#read-a-slice-in-a-proof).** Proof helpers and lemmas can read byte strings and integer slices. Slop checks the element type, length and preconditions on each path. The example includes a saved proof you can check without Z3.
 - **V22b. [Replace one stored function](GUIDE.md#replace-one-stored-function).** Slop checks the contents of a vector of functions, including moves, borrowed ranges and calls through a selected slot. Counterexamples show the names of the stored functions.

@@ -1,4 +1,4 @@
-// Decode one character for the TypeScript scanner. Offsets count bytes.
+// Read characters and find line breaks in TypeScript source. Offsets count bytes.
 pub type Char = {code:usize,size:usize}
 
 // A read at or past the end supplies zero.
@@ -51,4 +51,32 @@ pub fn char_at(s:Bytes,i:usize)->Char !{}
   let e=at(s,i+3)
   if !tail(e) || (b==240 && c<144) || (b==244 && c>=144) { return Char(65533,1) }
   Char(b%8*262144+low6(c)*4096+low6(d)*64+low6(e),4)
+}
+
+// A line or paragraph separator starts with E2 80 and ends with A8 or A9.
+pub fn wide_break(s:Bytes,i:usize)->Bool !{}
+  ensures out==(i+3<=s.len && s[i]==226 && s[i+1]==128 && (s[i+2]==168 || s[i+2]==169))
+= at(s,i)==226 && at(s,i+1)==128 && (at(s,i+2)==168 || at(s,i+2)==169)
+
+pub fn line_break(s:Bytes,i:usize)->Bool !{}
+  ensures out==(at(s,i)==10 || at(s,i)==13 || wide_break(s,i))
+= {
+  let c=at(s,i)
+  c==10 || c==13 || (c==226 && wide_break(s,i))
+}
+
+// Stop before the first line break. Keep an offset already past the end.
+pub fn first_break(s:Bytes,from:usize)->usize !{}
+  ensures out>=from && (out<=s.len || out==from)
+  ensures all(from,out,|p| !line_break(s,p))
+  ensures out>=s.len || line_break(s,out)
+= {
+  if from>=s.len { return from }
+  let mut i=from
+  while i<s.len && !line_break(s,i)
+    invariant from<=i && i<=s.len && all(from,i,|p| !line_break(s,p))
+    decreases s.len-i {
+    i=i+1
+  }
+  i
 }

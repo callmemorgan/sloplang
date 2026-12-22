@@ -1,5 +1,6 @@
 """Check the scanner's compiled reader and the boundary with the rest of sts."""
 
+from itertools import product
 from pathlib import Path
 import re
 import shutil
@@ -27,7 +28,9 @@ class CompiledReader(unittest.TestCase):
 
     def test_the_same_module_is_used_in_the_scanner(self):
         self.assertEqual(self.report["certificate"]["solver_queries"], 0)
-        self.assertEqual({r["name"] for r in self.report["functions"]}, {"at","low6","tail","char_at"})
+        self.assertEqual({r["name"] for r in self.report["functions"]}, {
+            "at", "low6", "tail", "char_at", "wide_break", "line_break", "first_break"
+        })
         self.assertTrue(all(r["guarantee"] == "contract" for r in self.report["functions"]))
         guard = f"sizeof(size_t) * CHAR_BIT == {self.bits}".encode()
         self.assertIn(guard, self.reader)
@@ -93,6 +96,47 @@ int main(void) {
             data.append(len(encoded))
             data.extend(encoded)
         subprocess.run([binary], input=data, check=True, timeout=35)
+
+    def test_first_line_break_from_every_offset(self):
+        program = self.reader+b"""
+int main(void) {
+    uint8_t bytes[255];
+    int n;
+    while ((n=getchar())!=EOF) {
+        if (fread(bytes,1,(size_t)n,stdin)!=(size_t)n) return 1;
+        Bytes src={bytes,(size_t)n};
+        if (sl_0_first_break(src,SIZE_MAX)!=SIZE_MAX) return 2;
+        for (size_t i=0; i<=src.len+1; ++i) {
+            size_t result=sl_0_first_break(src,i);
+            if (result>255) return 3;
+            putchar((int)result);
+        }
+    }
+    return ferror(stdin) || ferror(stdout);
+}
+"""
+        binary = self.work/"lines"
+        build_c(binary, program)
+        markers = (b"\r", b"\n", "\u2028".encode(), "\u2029".encode())
+        inputs, expected = bytearray(), bytearray()
+
+        def sample(row):
+            inputs.append(len(row))
+            inputs.extend(row)
+            for pos in range(len(row)+2):
+                stops = [row.find(marker, pos) for marker in markers]
+                expected.append(min((n for n in stops if n>=0), default=max(len(row),pos)))
+
+        for n in range(6):
+            for parts in product(b"\0a\r\n\xe2\x80\xa8\xa9\xff", repeat=n):
+                sample(bytes(parts))
+        sample(b"z"*250+b"\xe2\x80\xa8\n")
+        sample(b"\x85\xc2\x85\xe2\x80\xaa")
+        result = subprocess.check_output([binary], input=inputs, timeout=30)
+        self.assertEqual(len(result), len(expected))
+        if result != expected:
+            i = next(j for j,(a,b) in enumerate(zip(result,expected)) if a != b)
+            self.fail(f"offset result {i} gave {result[i]}, expected {expected[i]}")
 
     def test_every_leading_pair_at_the_width_boundaries(self):
         # Python's replacement mode may consume multiple invalid bytes.

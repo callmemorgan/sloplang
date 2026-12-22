@@ -1,5 +1,5 @@
 // The TypeScript scanner over UTF-8 bytes, after scanner.go in TypeScript 7.1.
-use apps.ts.utf8.{at,low6,char_at}
+use apps.ts.utf8.{at,low6,char_at,wide_break,line_break,first_break}
 use apps.ts.kinds.{k_AmpersandAmpersandEqualsToken,k_AmpersandAmpersandToken,k_AmpersandEqualsToken,k_AmpersandToken,
   k_AsteriskAsteriskEqualsToken,k_AsteriskAsteriskToken,k_AsteriskEqualsToken,k_AsteriskToken,
   k_AtToken,k_BarBarEqualsToken,k_BarBarToken,k_BarEqualsToken,k_BarToken,k_BigIntLiteral,
@@ -69,17 +69,8 @@ fn id_part(s:Scan,c:usize)->Bool =
 
 fn blank(c:usize)->Bool !{} = c==32 || (c>=9 && c<=12 && c!=10) || c==160 || c==133 ||
   c==5760 || (c>=8192 && c<=8203) || c==8239 || c==8287 || c==12288 || c==65279
-fn wide_break(s:Bytes,i:usize)->Bool !{} =
-  at(s,i)==226 && at(s,i+1)==128 && (at(s,i+2)==168 || at(s,i+2)==169)
-fn line_break(s:Bytes,i:usize)->Bool !{} = {
-  let c=at(s,i)
-  c==10 || c==13 || (c==226 && wide_break(s,i))
-}
-pub fn line_end(s:Bytes,from:usize)->usize !{} = {
-  let mut i=from
-  while i<s.len && !line_break(s,i) decreases s.len-i { i=i+1 }
-  i
-}
+
+pub fn line_end(s:Bytes,from:usize)->usize !{} = first_break(s,from)
 
 // Join a surrogate pair written as two escapes into one scalar.
 fn put_code(dst:Buffer,code:usize)->Unit = {

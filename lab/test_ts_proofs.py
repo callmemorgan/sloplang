@@ -31,6 +31,32 @@ class ReaderProof(unittest.TestCase):
                 width = len(first.encode()) if first and raw.startswith(first.encode()) else 1
                 self.assertNotEqual(issue["outcome"]["out"], {"code": expected, "size": width})
 
+    def test_line_breaks_include_both_unicode_separators_and_require_all_bytes(self):
+        for fn, before, after in (("wide_break", "==169", "==170"),
+                                  ("wide_break", "(at(s,i+2)==168 || at(s,i+2)==169)", "true"),
+                                  ("wide_break", "at(s,i+1)==128", "at(s,i+1)==129"),
+                                  ("line_break", "c==10 || c==13", "c==10"),
+                                  ("line_break", "c==226", "c==225")):
+            issue = self.query(fn, "--replace", before, after, entry=READER, expect=1)
+            self.assertEqual(issue["code"], "postcondition")
+            raw = bytes(unpack(issue["inputs"]["s"]))[issue["inputs"]["i"]:]
+            markers = ("\u2028".encode(), "\u2029".encode())
+            if fn == "line_break":
+                markers += (b"\r", b"\n")
+            self.assertNotEqual(raw.startswith(markers), issue["outcome"]["out"])
+
+    def test_first_break_has_to_advance_and_preserve_the_skipped_prefix(self):
+        for old, new, code in (("i=i+1", "i=i", "loop_decrease"),
+                               ("i=i+1", "i=i+2", "out_of_range"),
+                               ("let mut i=from", "let mut i=0", "invariant_entry"),
+                               ("!line_break(s,i)", "at(s,i)!=10", "invariant_step"),
+                               ("!line_break(s,i)", "false", "postcondition"),
+                               ("return from", "return s.len", "postcondition")):
+            issue = self.query("first_break", "--replace", old, new, entry=READER, expect=1)
+            self.assertEqual(issue["code"], code, issue)
+            if code == "loop_decrease":
+                self.assertEqual(issue["outcome"]["before"], issue["outcome"]["after"])
+
     def test_lookahead_needs_the_earlier_continuation_guards(self):
         for before, after in (("let c=at(s,i+1)", "let c=at(s,i+2)"), ("if !tail(d) ||", "if false ||")):
             issue = self.query("char_at", "--replace", before, after, entry=READER, expect=1)

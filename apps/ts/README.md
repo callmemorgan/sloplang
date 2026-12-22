@@ -41,9 +41,22 @@ The edit allows overlong encodings. For example, the bytes `193, 129` would deco
 
 When you build `sts`, the [build script](../../tools/ts/compile.py) replays the proof and checks that the reader’s C declarations and definitions match the ones in the full program. Only the module number may differ. The reader takes every possible input, so callers have no preconditions to prove. The C compiler and runtime remain trusted. The rest of the front end uses `--no-verify`.
 
+## Where a line ends
+
+The scanner’s `line_end` calls [`first_break`](utf8.slop). It stops before the first carriage return, line feed, line separator (U+2028) or paragraph separator (U+2029). In a CRLF pair it stops at the CR. If there is no break it returns the input length. An offset already past the end stays where it is.
+
+The loop proves that no byte it passes starts a line break. Each step leaves fewer bytes to check. The same saved proof covers this loop and the character reader.
+
+```sh
+./slop focus first_break --file apps/ts/utf8.slop --prove \
+  --replace '!line_break(s,i)' 'at(s,i)!=10'
+```
+
+That edit makes the loop stop only at a line feed. A single carriage return (byte 13) shows why the loop invariant fails. The edited loop would walk right past it.
+
 ## Check it
 
-`make check-ts` checks every Unicode scalar value, every truncated prefix of its encoding and [262,144 cases at byte boundaries](../../tools/test_ts_reader.py). It compares seven small files with recorded TypeScript trees, and three of those files with recorded graphs. It also parses and binds 300 damaged files and tries one that nests too deeply. It runs offline.
+`make check-ts` checks every Unicode scalar value, every truncated prefix of its encoding and [262,144 cases at byte boundaries](../../tools/test_ts_reader.py). It checks the first line break at 456,971 starting positions. It compares seven small files with recorded TypeScript trees and three of those files with recorded graphs. It also parses and binds 300 damaged files and tries one that nests too deeply. It runs offline.
 
 To run a full check, use `make check-ts-utf8` on a 64-bit host with Go 1.21 or later and cgo enabled. It [compares the compiled reader](../../tools/ts/check_utf8.go) with Go’s `utf8.DecodeRune` across all 4,311,810,304 nonempty inputs of one to four bytes. The scanner’s end sentinel has its own test.
 
@@ -72,7 +85,7 @@ On the 352 files (10.2 MB), `sts` parsed in 68 to 74 ms and bound in 68 to 73 ms
 
 | File | What it holds |
 | --- | --- |
-| [utf8.slop](utf8.slop) | Byte lookup and character decoding with [a checked proof](#what-the-reader-proves) |
+| [utf8.slop](utf8.slop) | [Character decoding](#what-the-reader-proves) and [line breaks](#where-a-line-ends) |
 | [scanner.slop](scanner.slop) | Tokens, escapes, numbers, JSX text and the errors found while scanning |
 | [state.slop](state.slop) | The current token, lookahead, nodes and lists |
 | [parser.slop](parser.slop) | The grammar and error recovery |
