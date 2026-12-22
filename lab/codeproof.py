@@ -294,10 +294,6 @@ class Obligation:
         if self.result_check is None:
             from . import exact_result
             self.result_check, self.expected = exact_result.plan(self, fn)
-            if self.result_check == "unique_contract":
-                self.count += 1
-                if not self.spec.program.replaying:
-                    self.integer_refutations += 1
         if self.expected is not None:
             check_return(out == self.expected, "returns a different value from the checked Slop source",
                          out=out, source=self.expected)

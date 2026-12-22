@@ -16,6 +16,37 @@ def xor_sign(x, y, bits):
     return (x % modulus >= modulus//2) != (y % modulus >= modulus//2)
 
 
+def predicate_bit(ops, word):
+    """Recognize a comparison flag stored as 0 or 1, even after truncation."""
+    for _ in range(8):
+        if ops is replay_terms:
+            op, args = word.op, word.args
+        else:
+            op = {ops.Z3_OP_MOD: "mod", ops.Z3_OP_ITE: "if"}.get(word.decl().kind())
+            args = word.children()
+        if op == "mod" and ops.is_int_value(args[1]) and args[1].as_long() > 1:
+            word = args[0]
+            continue
+        if op == "if" and all(ops.is_int_value(arg) for arg in args[1:]):
+            if (args[1].as_long(), args[2].as_long()) == (1, 0):
+                return args[0]
+        break
+    return None
+
+
+def combine_flags(ops, op, left, right):
+    a = predicate_bit(ops, left)
+    b = predicate_bit(ops, right)
+    if a is not None and b is not None:
+        if op == "and":
+            return ops.If(ops.And(a, b), 1, 0)
+        if op == "or":
+            return ops.If(ops.Or(a, b), 1, 0)
+        if op == "xor":
+            return ops.If(a != b, 1, 0)
+    return None
+
+
 def or_parts(value, disjunction, bits):
     word, a, b = disjunction
     if value is word:

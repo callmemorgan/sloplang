@@ -99,6 +99,10 @@ def binary(proof, op, bits, x, y, live):
         a, b = proof.operand(signed(ops, x, bits)), proof.operand(signed(ops, y, bits))
         q, r = truncating_division(ops, a, b)
         return q if op == 3 else r
+    if 7 <= op <= 9:
+        name = ("and", "or", "xor")[op-7]
+        if (result := machine_words.combine_flags(ops, name, x, y)) is not None:
+            return result
     if op == 7:
         mask = constant(ops, y)
         if mask is None and (other := constant(ops, x)) is not None:

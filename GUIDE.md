@@ -741,7 +741,7 @@ The [status filter](examples/contracts/service.slop) comes with a [saved proof](
 make check-certificate
 ```
 
-This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It creates native proofs for the [TypeScript reader](#prove-the-typescript-reader-from-source) and for the filter with both imports, along with a WebAssembly proof for binary search. It checks all three new proofs and replays 21 saved proofs for the 32-bit WebAssembly target. You do not need Zig or Z3 to run this command. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
+This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It creates native proofs for the [TypeScript reader](#prove-the-typescript-reader-from-source) and for the filter with both imports, along with a WebAssembly proof for binary search. It checks all three new proofs and replays 22 saved proofs for the 32-bit WebAssembly target. You do not need Zig or Z3 to run this command. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
 
 To make a new proof for your native target, [set up verification](#verify-a-program-before-you-run-it) and run both commands from the repository root.
 
@@ -771,7 +771,7 @@ From the repository root, run the [contract suite](examples/contracts/tests.tsv)
 make check-no-z3
 ```
 
-Expect `43/43 passed`. The suite covers 35 programs, and some run on more than one input. For example, the [supervised counter](#handle-a-missing-worker-reply) runs on both empty input and several lines of text.
+Expect `44/44 passed`. The suite covers 36 programs, and some run on more than one input. For example, the [supervised counter](#handle-a-missing-worker-reply) runs on both empty input and several lines of text.
 
 Slop generates a fresh proof, checks it against the source and builds the program from the checked tree. The test runner compares stdout, stderr and the exit status with the expected results. Python runs with third-party packages disabled. [Checking the linked instructions](design/verification.md#linked-integer-checks) is a separate step available for some programs.
 
@@ -1223,6 +1223,30 @@ With Zig installed, try the same change on WebAssembly. Use the edited copy from
 ```sh
 ./slop wasm examples/contracts/retries.slop --export retries --proof examples/contracts/retries-wasm.proof -o build/retries.wasm
 ./slop wasm build/retries-501.slop --export retries --no-z3 --recheck build/retries.wasm
+```
+
+## Check a retry delay through two helpers
+
+The [retry delay](examples/contracts/wait_seconds.slop) uses [a status parser](examples/contracts/status.slop) that returns either a validated status record or the invalid number. For a 429 or a server error, a second helper accepts a suggested delay from 1 through 60 seconds. A zero or a value above 60 gives a one-second wait. The function returns zero for every other status.
+
+On Linux x86-64, build the original policy using its [saved proof](examples/contracts/wait_seconds-native.proof). Then lower the helper's limit to 59 in both its contract and its body. Leave the public contract alone.
+
+```sh
+./slop lib examples/contracts/wait_seconds.slop --export wait_seconds --proof examples/contracts/wait_seconds-native.proof -o build/wait.so
+mkdir -p build/wait-59
+cp examples/contracts/status.slop build/wait-59/
+sed 's/<=60 then/<=59 then/' examples/contracts/wait_seconds.slop > build/wait-59/wait_seconds.slop
+./slop check build/wait-59/wait_seconds.slop --no-z3
+./slop lib build/wait-59/wait_seconds.slop --export wait_seconds --no-z3 --recheck build/wait.so
+```
+
+The source passes. Rechecking the library fails at `seconds=60`. The old code waits 60 seconds. The new helper returns `None`, so the function waits one second. The checker can show status 429 or any status from 500 through 599.
+
+With Zig installed, you can [check the same policy](design/verification.md#exact-export-results) in WebAssembly. Use the edited copy from above.
+
+```sh
+./slop wasm examples/contracts/wait_seconds.slop --export wait_seconds --proof examples/contracts/wait_seconds-wasm.proof -o build/wait.wasm
+./slop wasm build/wait-59/wait_seconds.slop --export wait_seconds --no-z3 --recheck build/wait.wasm
 ```
 
 ## Check a transfer in linked code

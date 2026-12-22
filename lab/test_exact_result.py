@@ -103,7 +103,7 @@ class ExactResults(ExportFixture, unittest.TestCase):
             with patch.object(integer_search, "refutation", return_value=[]):
                 self.assertFalse(exact_result.unique(proof, fn))
             with patch.object(integer_kernel, "MAX_NODES", 0):
-                self.assertIsNone(exact_result.direct(spec.program, fn, proof.inputs))
+                self.assertIsNone(exact_result.direct(proof, fn))
             spec.program.bodies.clear()
             with self.assertRaises(verified.Failure) as error:
                 wasm_proof.validate(raw, spec)

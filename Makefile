@@ -236,6 +236,8 @@ check-certificate: ready
 	    --target wasm32-wasi --recheck examples/contracts/service.proof
 	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/retries.slop \
 	    --target wasm32-wasi --recheck examples/contracts/retries-wasm.proof
+	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/wait_seconds.slop \
+	    --target wasm32-wasi --recheck examples/contracts/wait_seconds-wasm.proof
 	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/midpoint.slop \
 	    --target wasm32-wasi --recheck examples/contracts/midpoint-wasm.proof
 	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/weeks.slop \
@@ -295,7 +297,8 @@ verified-data:
 verified-code:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
 	    bootstrap.test_integer_runtime lab.test_prove_integers lab.test_signed_products \
-	    lab.test_exact_result lab.test_wasm_proof lab.test_native_proof lab.test_library lab.test_local_state \
+	    lab.test_exact_result lab.test_structured_results lab.test_wasm_proof lab.test_native_proof \
+	    lab.test_library lab.test_local_state \
 	    lab.test_variable_arithmetic lab.test_code_division lab.test_machine_words lab.test_output_coverage
 
 verified-replay:

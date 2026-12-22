@@ -39,6 +39,8 @@ def product(ops, left, right):
 def logical(ops, op, x, y, bits):
     if x.eq(y):
         return ops.IntVal(0) if op == "xor" else x
+    if (result := machine_words.combine_flags(ops, op, x, y)) is not None:
+        return result
     mask = ops.simplify(y)
     if ops.is_int_value(mask):
         # Extract a run of set bits by dividing and taking a remainder.
@@ -130,6 +132,10 @@ class Machine:
     def get(self, reg, bits):
         if bits == 8 and self.rex is None and 4 <= reg < 8:
             return self.get(reg-4, 16) / 256  # ah, ch, dh or bh
+        return self.low(reg, bits)
+
+    def low(self, reg, bits):
+        # Here reg is the decoded register, never a high-byte alias.
         self.allowed(reg)
         if reg not in self.regs:
             self.invalid("read of unspecified register bits")
@@ -158,7 +164,11 @@ class Machine:
             self.regs[reg] = (low, 64, low, bits)
             return
         previous, available, _, _ = self.regs.get(reg, (None, 0, None, 0))
-        value = previous - previous % (1 << bits) + low if available > bits else low
+        value = low
+        if available > bits:
+            prior = self.ops.simplify(previous)
+            if not (self.ops.is_int_value(prior) and 0 <= prior.as_long() < 1 << bits):
+                value = previous - previous % (1 << bits) + low
         self.regs[reg] = (value, max(available, bits), low, bits)
 
     def put_signed(self, reg, bits, value, source=None):
@@ -512,6 +522,31 @@ class Machine:
             self.compute(op, bits)
         return None
 
+    def partial(self, name, dst, src, bits):
+        """Keep just the defined low bits of a wider ADD or AND."""
+        if bits == 8 or name not in ("add", "and") or dst not in self.regs or src not in self.regs:
+            return False
+        width = min(self.regs[dst][1], self.regs[src][1])
+        if width >= bits:
+            return False
+        x, y = self.low(dst, width), self.low(src, width)
+        if name == "and":
+            for reg in (dst, src):
+                value, available, low, written = self.regs[reg]
+                if available >= bits and value is low and written <= width:
+                    # One operand is zero above width. AND masks every
+                    # unspecified bit, so even the full flags are known.
+                    self.put(dst, bits, self.arithmetic("and", bits, x, y))
+                    return True
+        result = x+y if name == "add" else logical(self.ops, "and", x, y, width)
+        low = result % (1 << width)
+        # A high bit cannot carry into a lower one. Discard all other
+        # bits, including previously known ones, and the full-width flags.
+        self.forget(dst)
+        self.regs[dst] = low, width, low, width
+        self.zero = self.sign = self.carry = self.overflow = self.comparison = None
+        return True
+
     def compute(self, op, bits):
         src = None
         group = ("add", "or", "adc", None, "and", "sub", "xor", "cmp")
@@ -543,6 +578,8 @@ class Machine:
             if dst == src and name in ("xor", "sub"):
                 # These zeroing idioms have no dependency on an incoming value.
                 x = y = self.ops.IntVal(0)
+            elif self.partial(name, dst, src, bits):
+                return
             else:
                 x, y = self.get(dst, bits), self.get(src, bits)
         else:

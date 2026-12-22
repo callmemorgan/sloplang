@@ -6,7 +6,8 @@ source checker's symbolic value for these exact arguments.
 """
 
 from . import division_kernel, integer_kernel as kernel, integer_search, replay_terms
-from .contracts import Check
+from .contracts import Check, Marker, Option, Outcome, Union
+from .data_types import Product
 from .proof_calls import equation
 
 
@@ -29,6 +30,11 @@ def unique(proof, fn):
         check = Check(program, fn)
         facts.extend(check.predicate(c, env, proof.inputs) for c in fn.post)
     facts.append(results[0] != results[1])
+    return refutes(ops, facts)
+
+
+def refutes(ops, facts):
+    """Use only an independently checked contradiction."""
     try:
         if ops is replay_terms:
             nodes = replay_terms.encode(facts)
@@ -53,6 +59,7 @@ class Expansion:
         self.program = program
         self.ops = program.ops
         self.remaining = kernel.MAX_NODES
+        self.auxiliaries = []
 
     def spend(self):
         self.remaining -= 1
@@ -68,6 +75,50 @@ class Expansion:
             return term.get_id()
         return None
 
+    def visit(self, left, right, leaf):
+        """Pair the leaves of two identically shaped source values."""
+        self.spend()
+        ops = self.ops
+        if ((ops.is_int(left) and ops.is_int(right)) or
+                (ops.is_bool(left) and ops.is_bool(right))):
+            return leaf(left, right)
+        if type(left) is not type(right):
+            raise kernel.Unsupported("different source value types")
+        if left is None or isinstance(left, Marker) and left == right:
+            return left
+        if isinstance(left, (Product, Option, Union)) and left.ty != right.ty:
+            raise kernel.Unsupported("different source declarations")
+
+        def pair(a, b):
+            return self.visit(a, b, leaf)
+
+        if isinstance(left, dict):
+            if left.keys() != right.keys():
+                raise kernel.Unsupported("different argument or result slots")
+            fields = {key: pair(item, right[key]) for key, item in left.items()}
+            return Product(left.ty, fields) if isinstance(left, Product) else fields
+        if isinstance(left, Option):
+            return Option(left.ty, pair(left.present, right.present), pair(left.payload, right.payload))
+        if isinstance(left, Outcome):
+            return Outcome(pair(left.ok, right.ok), pair(left.success, right.success), pair(left.error, right.error))
+        if isinstance(left, Union) and tuple(left.slots) == tuple(right.slots):
+            return Union(left.ty, pair(left.tag, right.tag), pair(left.slots, right.slots))
+        raise kernel.Unsupported("unsupported value in a source equation")
+
+    def auxiliary(self, term):
+        # One arbitrary value per unused slot per invocation. No caller
+        # or callee contract is assumed to constrain these symbols.
+        ops = self.ops
+        name = f"source_aux_{len(self.auxiliaries)}"
+        if ops.is_int(term):
+            fresh, fixed = ops.Int(name), ops.IntVal(0)
+        elif ops.is_bool(term):
+            fresh, fixed = ops.Bool(name), ops.BoolVal(False)
+        else:
+            raise kernel.Unsupported("unsupported auxiliary in source equation")
+        self.auxiliaries.append((fresh, fixed))
+        return fresh
+
     def evaluate(self, fn, inputs, depth=0):
         self.spend()
         body = self.program.bodies.get(fn.symbol)
@@ -77,21 +128,13 @@ class Expansion:
         formals = {}
         seen = set()
 
-        def bind(slots, values):
-            if slots.keys() != values.keys():
-                raise kernel.Unsupported("different argument or result slots")
-            for key, formal in slots.items():
-                self.spend()
-                value = values[key]
-                if not ((ops.is_int(formal) and ops.is_int(value)) or
-                        (ops.is_bool(formal) and ops.is_bool(value))):
-                    raise kernel.Unsupported("expected scalar arguments and results")
-                name = self.name(formal)
-                if name is None or name in formals:
-                    raise kernel.Unsupported("ambiguous formal argument")
-                formals[name] = formal, value
+        def bind(formal, value):
+            name = self.name(formal)
+            if name is None or name in formals:
+                raise kernel.Unsupported("ambiguous formal argument")
+            formals[name] = formal, value
 
-        def close(term):
+        def close(term, _):
             # Substitute all arguments simultaneously. Values are closed
             # over machine inputs before entering another frame, where
             # the same local names can have entirely different meanings.
@@ -115,7 +158,7 @@ class Expansion:
                 name = self.name(item)
                 if name is not None:
                     if name not in formals:
-                        raise kernel.Unsupported("unbound auxiliary in source equation")
+                        formals[name] = item, self.auxiliary(item)
                 elif ops is replay_terms:
                     if item.op not in ("int", "bool"):
                         pending.extend(item.args)
@@ -123,30 +166,51 @@ class Expansion:
                     pending.extend(item.children())
             return ops.substitute(term, *formals.values())
 
-        bind(body.inputs, inputs)
+        self.visit(body.inputs, inputs, bind)
         # The caller's verified expressions already include their path
         # conditions. Replace the fresh results in those expressions,
         # keeping return values and writable parameters from the same call.
         for call in body.calls:
-            actual = {k: close(v) for k, v in call.args.items()}
+            actual = self.visit(call.args, call.args, close)
             changes = self.evaluate(call.target, actual, depth+1)
-            bind(call.results, changes)
-        return {k: close(v) for k, v in body.changes.items()}
+            self.visit(call.results, changes, bind)
+        return self.visit(body.changes, body.changes, close)
 
 
-def direct(program, fn, inputs):
+def direct(proof, fn):
+    """Eliminate arbitrary slots only after proving the result independent of them."""
     try:
-        return Expansion(program).evaluate(fn, inputs)["out"]
+        expansion = Expansion(proof.spec.program)
+        raw = expansion.evaluate(fn, proof.inputs)["out"]
+        if not expansion.auxiliaries:
+            return raw
+        # A None, Err or untaken arm can leave a symbolic payload in a
+        # conditional expression. Ask if *any* values for such slots can
+        # differ from one fixed filling, for the very same input words.
+        words = [(word, word) for word, _ in proof.parts]
+        fixed = proof.ops.substitute(raw, *words, *expansion.auxiliaries)
+        if not raw.eq(fixed):
+            if not refutes(proof.ops, [*proof.domain, raw != fixed]):
+                return None
+            counted(proof)
+        return fixed
     except kernel.Invalid:
         return None
+
+
+def counted(proof):
+    proof.count += 1
+    if not proof.spec.program.replaying:
+        proof.integer_refutations += 1
 
 
 def plan(proof, fn):
     if equation(fn) is not None:
         return "definition", None
     if unique(proof, fn):
+        counted(proof)
         return "unique_contract", None
-    result = direct(proof.spec.program, fn, proof.inputs)
+    result = direct(proof, fn)
     if result is None:
         from .codeproof import fail
         fail("code_result", f"cannot prove one exact return value for {fn.name}. "

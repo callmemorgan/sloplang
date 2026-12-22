@@ -1,0 +1,24 @@
+use status.{parse_status,is_server_error}
+
+type Option[T] = None | Some(T)
+
+fn delay(seconds:u32)->Option[u32] !{}
+  ensures out==(if 1<=seconds<=60 then Some(seconds) else None)
+= if seconds>=1 && seconds<=60 then Some(seconds) else None
+
+// Retry a 429 or server error. Use one second when the suggested
+// delay falls outside 1 through 60. A zero result means no retry.
+pub fn wait_seconds(code seconds:u32)->u32 !{}
+  ensures out<=60
+  ensures code==429 ==> out>0
+  ensures code==429 && seconds==0 ==> out==1
+= match parse_status(code) {
+  Ok(s) => if code==429 || is_server_error(s)
+           then match delay(seconds) { Some(n)=>n, None=>1 }
+           else 0,
+  Err(raw) => 0
+}
+
+fn main()->usize !{}
+  ensures out==0
+= if wait_seconds(429,0)==1 then 0 else 1
