@@ -170,6 +170,10 @@ def Int(name):
     return Term("Int", "Int", name)
 
 
+def Bools(names):
+    return tuple(Bool(name) for name in names.split())
+
+
 def Bool(name):
     return Term("Bool", "Bool", name)
 

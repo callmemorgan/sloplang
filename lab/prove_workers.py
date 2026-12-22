@@ -12,12 +12,10 @@ from pathlib import Path
 import re
 import sys
 
-import z3
-
 if __package__:
-    from .prove_range import OPTIONS, Proof
+    from .runtime_proof import model
 else:
-    from prove_range import OPTIONS, Proof
+    from runtime_proof import model
 
 # Verified builds use this protocol without importing the compiler lab.
 RELATIONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt,
@@ -63,84 +61,90 @@ def extract(source, *, runtime_only=False):
     return facts
 
 
-def check_width(f, bits):
-    p = Proof("QF_LIA")
+def check_width(f, bits, evidence=None):
+    ops, p = model("workers", "QF_LIA", evidence)
     maximum = 2**bits - 1
-    slots, issued, next_id, drafts = z3.Ints("slots issued next drafts")
-    limit = z3.And(slots > 0, slots <= 32)
+    slots, issued, next_id, drafts = ops.Ints("slots issued next drafts")
+    limit = ops.And(slots > 0, slots <= 32)
 
     # All pending numbers lie in [next_id, issued). A draft reserves one
     # previously idle slot. Dead workers can reduce available capacity.
     def queue(lo, hi, owners):
-        return z3.And(limit, 0 <= lo, lo <= hi, hi <= maximum - 2,
+        return ops.And(limit, 0 <= lo, lo <= hi, hi <= maximum - 2,
                       0 <= owners, hi - lo + owners <= slots)
 
     inv = queue(next_id, issued, drafts)
     p.prove("empty team queue", limit, queue(0, 0, 0))
-    p.prove("reserve within the slot bound", z3.And(inv, issued-next_id+drafts < slots),
+    p.prove("reserve within the slot bound", ops.And(inv, issued-next_id+drafts < slots),
             queue(next_id, issued, drafts+1))
-    p.prove("abandoning a draft releases a slot", z3.And(inv, drafts > 0),
+    p.prove("abandoning a draft releases a slot", ops.And(inv, drafts > 0),
             queue(next_id, issued, drafts-1))
-    token, stamp = z3.Ints("token stamp")
-    p.prove("an old ticket cannot name a new batch", z3.And(1 <= token, token < stamp, stamp <= maximum),
-            z3.Not(f["ticket"](stamp, token)))
-    p.prove("a live ticket names its own batch", z3.And(1 <= token, token <= maximum),
+    token, stamp = ops.Ints("token stamp")
+    p.prove("an old ticket cannot name a new batch", ops.And(1 <= token, token < stamp, stamp <= maximum),
+            ops.Not(f["ticket"](stamp, token)))
+    p.prove("a live ticket names its own batch", ops.And(1 <= token, token <= maximum),
             f["ticket"](token, token))
-    send = z3.And(inv, drafts > 0, issued < maximum - int(f["margin"]))
+    send = ops.And(inv, drafts > 0, issued < maximum - int(f["margin"]))
     p.prove("admission excludes each reserved error number", send, issued < maximum-2)
     p.prove("admission converts one draft into one pending job", send,
-            z3.And(queue(next_id, issued+1, drafts-1), issued >= next_id))
+            ops.And(queue(next_id, issued+1, drafts-1), issued >= next_id))
 
-    number = z3.Int("number")
-    pending = z3.And(inv, next_id <= number, number < issued)
+    number = ops.Int("number")
+    pending = ops.And(inv, next_id <= number, number < issued)
     p.prove("only the oldest pending number can retire", pending,
-            z3.Not(f["skip"](number, next_id)) == (number == next_id))
+            ops.Not(f["skip"](number, next_id)) == (number == next_id))
     after = next_id + (1 if f["advance"] == "++" else -1)
-    retire = z3.And(pending, z3.Not(f["skip"](number, next_id)))
+    retire = ops.And(pending, ops.Not(f["skip"](number, next_id)))
     p.prove("any receipt advances once and excludes reissue", retire,
-            z3.And(queue(after, issued, drafts), after == number+1, number < after))
-    p.prove("each later number remains pending", z3.And(pending, number > next_id),
-            z3.And(after <= number, number < issued))
+            ops.And(queue(after, issued, drafts), after == number+1, number < after))
+    p.prove("each later number remains pending", ops.And(pending, number > next_id),
+            ops.And(after <= number, number < issued))
 
-    published, packet_ack, has_marks, succeeded = z3.Bools("published ack filter success")
-    packet = z3.Int("packet")
+    published, packet_ack, has_marks, succeeded = ops.Bools("published ack filter success")
+    packet = ops.Int("packet")
     p.prove("only a matching publication is accepted",
-            z3.And(inv, next_id < issued, packet >= 0, packet <= maximum),
+            ops.And(inv, next_id < issued, packet >= 0, packet <= maximum),
             f["publish"](packet, next_id) == (packet == next_id))
     # With the reviewed C precedence, replacing && by || permits a
     # publication without the one-byte acknowledgement, or vice versa.
-    confirmed = (z3.And if f["ack"] == "&&" else z3.Or)(published, packet_ack)
+    confirmed = (ops.And if f["ack"] == "&&" else ops.Or)(published, packet_ack)
     p.prove("confirmation requires publication and acknowledgement", True,
-            confirmed == z3.And(published, packet_ack))
-    code = z3.If(confirmed, 1, z3.If(published, 2, 3))
+            confirmed == ops.And(published, packet_ack))
+    code = ops.If(confirmed, 1, ops.If(published, 2, 3))
     p.prove("lost acknowledgement preserves an uncertain publication",
-            z3.And(published, z3.Not(packet_ack)), code == 2)
-    p.prove("no publication gives an unknown outcome", z3.Not(published), code == 3)
-    expose = (z3.And(confirmed, has_marks, succeeded) if f["select"] == "&&"
-              else z3.Or(confirmed, z3.And(has_marks, succeeded)))
+            ops.And(published, ops.Not(packet_ack)), code == 2)
+    p.prove("no publication gives an unknown outcome", ops.Not(published), code == 3)
+    expose = (ops.And(confirmed, has_marks, succeeded) if f["select"] == "&&"
+              else ops.Or(confirmed, ops.And(has_marks, succeeded)))
     p.prove("only confirmed selections reach the caller", True,
-            expose == z3.And(code == 1, has_marks, succeeded))
+            expose == ops.And(code == 1, has_marks, succeeded))
 
-    width, count, index = z3.Ints("width count index")
-    valid = z3.And(1 <= width, width <= (maximum//2)//(bits//4), 0 <= count, count <= width)
+    width, count, index = ops.Ints("width count index")
+    valid = ops.And(1 <= width, width <= (maximum//2)//(bits//4), 0 <= count, count <= width)
     p.prove("append guard exactly covers unused rows", valid,
             f["full"](count, width) == (count == width))
-    p.prove("every selection bit fits its mapped array", z3.And(valid, 0 <= index, index < count),
-            z3.And(width+7 <= maximum, 0 <= index/8, index/8 < (width+7)/8,
+    p.prove("every selection bit fits its mapped array", ops.And(valid, 0 <= index, index < count),
+            ops.And(width+7 <= maximum, 0 <= index/8, index/8 < (width+7)/8,
                    0 <= index%8, index%8 < 8))
     if "overflow" not in f:
         return p.goals  # The last two goals belong to the list consumer.
-    first, total, value = z3.Ints("first total value")
+    first, total, value = ops.Ints("first total value")
     p.prove("a local index identifies the original row",
-            z3.And(valid, 0 <= index, index < count, 0 <= first, first+count <= maximum),
-            z3.And(first <= first+index, first+index < first+count))
+            ops.And(valid, 0 <= index, index < count, 0 <= first, first+count <= maximum),
+            ops.And(first <= first+index, first+index < first+count))
     p.prove("selected duration is rejected exactly on overflow",
-            z3.And(0 <= total, total <= maximum, 0 <= value, value <= maximum),
+            ops.And(0 <= total, total <= maximum, 0 <= value, value <= maximum),
             f["overflow"](value, maximum-total) == (total+value > maximum))
     return p.goals
 
 
 def verify(source=None):
+    import z3
+    if __package__:
+        from .prove_range import OPTIONS
+    else:
+        from prove_range import OPTIONS
+
     facts = extract(read_sources() if source is None else source)
     return {
         "proved": "worker queue, publication and selection safety model",
@@ -156,6 +160,7 @@ def verify(source=None):
 
 
 if __name__ == "__main__":
+    import z3
     try:
         print(json.dumps(verify(), indent=2))
     except (OSError, ValueError, z3.Z3Exception) as error:

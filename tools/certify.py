@@ -42,7 +42,8 @@ def certify(source, *, compiler, output=None, recheck=None, root=None, std_root=
         with tempfile.TemporaryDirectory(dir=output.parent, prefix=".slop-cert-") as work:
             candidate = Path(work)/"proof"
             candidate.write_bytes(data)
-            verified.confirm(command, report["revision"])
+            verified.confirm(command, report["revision"], storage=report.get("storage"),
+                             output=report.get("output"), parallel=report.get("parallel"))
             protect(report, output)
             if certificates.read(candidate) != data:
                 raise verified.Failure("stale_context", "certificate changed before installation")

@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **V28f. [Prove the full contract suite without Z3](GUIDE.md#check-the-contract-suite-without-z3).** `make check-no-z3` generates and replays fresh source proofs, then runs all 41 cases. This includes ordered output from parallel workers and a supervised count that can report a missing reply.
 - **V28e. [Prove division without Z3](GUIDE.md#check-a-division-in-the-linked-code).** Slop can now check a divisor supplied by the caller. Prove that the quotient and remainder reconstruct the input, then check the linked `divide_or` function on Linux x86-64 and WebAssembly.
 - **V28d. [Prove products without Z3](GUIDE.md#prove-a-product-and-a-division).** Check products of two variables, including the ordinary, wrapping, saturating and fallible forms. The [area example](examples/contracts/area.slop) also checks the linked native and WebAssembly instructions for every pair of 32-bit inputs.
 - **V28c. [Prove byte counts across recursive calls](GUIDE.md#prove-recursion-across-files).** Save and replay a proof of the tree reader without Z3. Slop now checks byte counts against a complete example before accepting them as evidence that a contract restricts its outputs. This also fixes the ordinary verifier’s check for vacuous contracts.

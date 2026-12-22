@@ -36,7 +36,7 @@ Only the selected branch of an expression changes the caller's state. An early r
 
 ## Source proof certificates
 
-[Save a proof](../GUIDE.md#save-and-replay-a-proof) with `./slop certify`. The [driver](../tools/certify.py) runs the same whole-program checks as a verified build, including preconditions, termination, bounds and the checks for empty domains and vacuous contracts. It uses no proof cache. The checker supports linear integer arithmetic, Booleans, [reads from typed slices](#slice-certificates), [bounded quantifiers](#range-certificates), [immutable byte strings](#byte-certificates), [sequential output](#output-certificates), [owned vectors](#vector-certificates), [byte counts](#byte-count-certificates), [products of variables](#product-certificates) and [division by a variable](#division-certificates). Parallel reductions still require the ordinary verifier. A program that verifies normally can still fail to produce a certificate within the search budget.
+[Save a proof](../GUIDE.md#save-and-replay-a-proof) with `./slop certify`. The [driver](../tools/certify.py) runs the same whole-program checks as a verified build, including preconditions, termination, bounds and the checks for empty domains and vacuous contracts. It uses no proof cache. The checker supports linear integer arithmetic, Booleans, [reads from typed slices](#slice-certificates), [bounded quantifiers](#range-certificates), [immutable byte strings](#byte-certificates), [sequential output](#output-certificates), [owned vectors](#vector-certificates), [byte counts](#byte-count-certificates), [products of variables](#product-certificates), [division by a variable](#division-certificates) and [parallel folds](#parallel-certificates). A program that verifies normally can still fail to produce a certificate within the search budget.
 
 The [certificate](../lab/certificates.py) identifies the target, word width, entry point and ordered contents of all modules. It has one entry per question, including queries that do not count as source obligations. When writing a proof with Z3, the [expression reader](../lab/integer_terms.py) takes each question from the verifier. During replay, a [second expression builder](../lab/replay_terms.py) reconstructs the same questions using only Python’s standard library. Both use the same Slop rules for calls, control flow and contracts. The file cannot supply a replacement premise or goal.
 
@@ -168,6 +168,14 @@ The [checker](../lab/division_kernel.py) relates the quotient `q` and remainder 
 The proof of safety is separate from these arithmetic rules. For instance, `y==0 || x<=255/y` protects the division and proves that a product of two bytes fits in a byte. Reversing the two tests can divide by zero. When checking a witness, the [evaluator](../lab/integer_kernel.py) leaves undefined terms unknown. A guard can make an undefined term irrelevant. The witness cannot rely on its value.
 
 Division can also show that a loop terminates. When a loop runs while `n>0` and updates `n=n/d` with `d>1`, each step cuts `n` to at most half its previous value. With `d==1`, the counter can stay at one forever. The [division tests](../lab/test_division_certificates.py) check both cases.
+
+## Parallel certificates
+
+For a native `slop-parallel-1` certificate, Slop checks the worker contract for every permitted chunk. The [caller](../lab/chunk_logic.py) needs a separate proof before it can use an exact total such as the number of newline bytes. The same rule applies before it can treat ordered output as a copy of the input. The certificate records those checks alongside the other source obligations.
+
+The [count](../examples/contracts/parallel_count-native.proof) and [echo](../examples/contracts/parallel_echo-native.proof) examples each include the 19 claims about [partitioning and publication](#parallel-chunk-proofs). The [supervised count](../examples/contracts/supervised_count-native.proof) adds 17 claims about messages and 11 about [accepting a worker’s reply](#supervised-chunk-results). Each claim takes two questions. Can the premises hold? Can they hold while the claim is false? The checker requires a witness for the first and a refutation for the second.
+
+The [tests](../lab/test_parallel_certificates.py) compare the questions at both word widths, interrupt workers before and after acknowledgement and reject damaged proofs before linking. They also check that a runtime change during proof generation leaves the old file intact. The proofs rely on the reviewed models matching the native runtime. They assume valid storage and synchronization, along with successful allocation and I/O where needed. Worker scheduling and eventual completion remain outside these proofs.
 
 ## Proofs with many branches
 

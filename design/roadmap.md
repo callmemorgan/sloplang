@@ -71,6 +71,7 @@ A program should say what it promises and carry enough information for the compi
 | V28c · [Byte count certificates](verification.md#byte-count-certificates) · Delivered | Prove rollback, leaf counts and termination across three files without Z3. Check exact counts for every saved witness and reject an impossible count as evidence of a restrictive contract. |
 | V28d · [Product certificates](verification.md#product-certificates) · Delivered | Prove all four multiplication policies at both word widths. Check the linked area function on Linux x86-64 and WebAssembly without Z3. Find a concrete mismatch if the product becomes a sum. |
 | V28e · [Division certificates](verification.md#division-certificates) · Delivered | Prove the quotient and remainder for all ten integer types without Z3. Check the linked `divide_or` function on Linux x86-64 and WebAssembly. Catch a missing guard or a wrong fallback. |
+| V28f · [Parallel certificates](verification.md#parallel-certificates) · Delivered | Prove and run all 41 contract cases without Z3. Check worker preconditions, output order and confirmation. Reject a total based on an unconfirmed reply. |
 
 [Try a small edit](../tools/focus.md#prove-a-generic-variant) that breaks a contract at one integer width and leaves the other intact.
 

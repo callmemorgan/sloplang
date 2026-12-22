@@ -241,9 +241,9 @@ fn main()->usize ensures out==0 = {
         self.assertEqual(self.verify(ECHO, cache=cache)[1]["reuse"]["reused"], 2)
 
     def test_mutated_partition_and_publication_rules_need_a_counterexample(self):
-        for name, change in (("boundary", lambda n, lo, hit: lo),
+        for name, change in (("boundary", lambda ops, n, lo, hit: lo),
                              ("publish", lambda current, start: current <= start),
-                             ("jobs", lambda request, cores, possible: request)):
+                             ("jobs", lambda ops, request, cores, possible: request)):
             for bits in (32, 64):
                 with self.subTest(name=name, bits=bits), patch.object(prove_chunks, name, change):
                     with self.assertRaisesRegex(ValueError, "counterexample"):

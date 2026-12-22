@@ -16,7 +16,8 @@ VECTOR_FORMAT = "slop-vector-1"
 COUNT_FORMAT = "slop-count-1"
 PRODUCT_FORMAT = "slop-product-1"
 DIVISION_FORMAT = "slop-division-1"
-RANGE_FORMATS = (RANGE_FORMAT, BYTE_FORMAT, OUTPUT_FORMAT, VECTOR_FORMAT, COUNT_FORMAT)
+PARALLEL_FORMAT = "slop-parallel-1"
+RANGE_FORMATS = (RANGE_FORMAT, BYTE_FORMAT, OUTPUT_FORMAT, VECTOR_FORMAT, COUNT_FORMAT, PARALLEL_FORMAT)
 MAX_SIZE = 8 * 1024 * 1024
 MAX_QUESTIONS = 8192
 MAX_WORK = 20_000_000
@@ -74,23 +75,23 @@ def profile(program):
         return FORMAT
     if program.logic == "QF_AUFLIA":
         return SLICE_FORMAT
-    if not program.called_names.intersection({"sum_chunks", "try_sum_chunks"}):
-        if program.logic.endswith("NIA"):
-            groups = (program.functions, program.layouts, program.union_decls)
-            if not any(item.node.has_variable_divisor(program.bounds)
-                       for group in groups for item in group.values()):
-                return PRODUCT_FORMAT
-            return DIVISION_FORMAT
-        if program.logic == "AUFLIA":
-            if "count_byte" in program.called_names:
-                return COUNT_FORMAT
-            if program.storage:
-                return VECTOR_FORMAT
-            if program.output.expand:
-                return OUTPUT_FORMAT
-            return BYTE_FORMAT if program.byte_terms else RANGE_FORMAT
-    reject("certificates do not yet cover parallel reductions",
-           "certificate_profile")
+    if program.called_names.intersection({"sum_chunks", "try_sum_chunks"}):
+        return PARALLEL_FORMAT
+    if program.logic.endswith("NIA"):
+        groups = (program.functions, program.layouts, program.union_decls)
+        if not any(item.node.has_variable_divisor(program.bounds)
+                   for group in groups for item in group.values()):
+            return PRODUCT_FORMAT
+        return DIVISION_FORMAT
+    if program.logic == "AUFLIA":
+        if "count_byte" in program.called_names:
+            return COUNT_FORMAT
+        if program.storage:
+            return VECTOR_FORMAT
+        if program.output.expand:
+            return OUTPUT_FORMAT
+        return BYTE_FORMAT if program.byte_terms else RANGE_FORMAT
+    reject("certificates do not support this arithmetic profile", "certificate_profile")
 
 
 class Evidence:

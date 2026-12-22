@@ -761,7 +761,19 @@ For a module without a `main` function, name a contracted function with `--libra
 ./slop certify examples/contracts/batches.slop --target wasm32-wasi -o build/boxes.proof
 ```
 
-[The certificate checker](design/verification.md#source-proof-certificates) handles linear integer arithmetic, [multiplication and division](#prove-a-product-and-a-division), Booleans, reads from typed integer slices, [byte strings](#build-a-byte-search-without-z3), [claims about every index in a range](#find-the-first-maximum), [sequential output](#prove-what-a-program-prints), [owned vectors](#prove-what-an-append-preserves) and [byte counts](#prove-recursion-across-files). It can check loops, recursion, records and variants that use those operations. It stops if it cannot build or check the proof. Other verified programs can still use `./slop check`.
+[The certificate checker](design/verification.md#source-proof-certificates) handles linear integer arithmetic, [multiplication and division](#prove-a-product-and-a-division), Booleans, reads from typed integer slices, [byte strings](#build-a-byte-search-without-z3), [claims about every index in a range](#find-the-first-maximum), [sequential output](#prove-what-a-program-prints), [owned vectors](#prove-what-an-append-preserves), [byte counts](#prove-recursion-across-files) and [parallel folds](#prove-a-parallel-byte-count). It can check loops, recursion, records and variants that use those operations. It stops if it cannot build or check the proof. Other verified programs can still use `./slop check`.
+
+## Check the contract suite without Z3
+
+From the repository root, run the [contract suite](examples/contracts/tests.tsv) with the native compiler and Python 3.11 or later.
+
+```sh
+make check-no-z3
+```
+
+Expect `41/41 passed`. The suite covers 33 programs, and some run on more than one input. For example, the [supervised counter](#handle-a-missing-worker-reply) runs on both empty input and several lines of text.
+
+Slop generates a fresh proof, checks it against the source and builds the program from the checked tree. The test runner compares stdout, stderr and the exit status with the expected results. Python runs with third-party packages disabled. [Checking the linked instructions](design/verification.md#linked-integer-checks) is a separate step available for some programs.
 
 ## Build without Z3 or a saved proof
 
@@ -826,7 +838,7 @@ On Linux x86-64 you can use that new proof to check a real executable, still wit
 
 The executable exits with status zero. Slop checks the exit instructions separately from the source proof.
 
-`--no-z3` changes how Slop searches for a proof. Verification stays on. Try it with linear integer arithmetic, [multiplication and division](#prove-a-product-and-a-division), Booleans, [read-only integer slices](#replay-a-proof-about-a-slice), [bounded ranges](#find-the-first-maximum), [byte strings](#build-a-byte-search-without-z3), [owned vectors](#prove-what-an-append-preserves) and [byte counts](#prove-recursion-across-files). The [local search](design/verification.md#local-proof-search) has a work limit. If it cannot finish a proof, the command fails and leaves any previous proof in place. Ordinary `certify` uses Z3 and can find proofs that local search misses.
+`--no-z3` changes how Slop searches for a proof. Verification stays on. Try it with linear integer arithmetic, [multiplication and division](#prove-a-product-and-a-division), Booleans, [read-only integer slices](#replay-a-proof-about-a-slice), [bounded ranges](#find-the-first-maximum), [byte strings](#build-a-byte-search-without-z3), [owned vectors](#prove-what-an-append-preserves), [byte counts](#prove-recursion-across-files) and [parallel folds](#prove-a-parallel-byte-count). The [local search](design/verification.md#local-proof-search) has a work limit. If it cannot finish a proof, the command fails and leaves any previous proof in place. Ordinary `certify` uses Z3 and can find proofs that local search misses.
 
 ## Prove the TypeScript reader from source
 
@@ -1482,8 +1494,8 @@ Expect 5 witnesses and 23 refutations. [Try an edit that drops a newline](tools/
 ## Prove a parallel byte count
 
 ```sh
-printf 'one\ntwo\nlast' | ./slop run examples/contracts/parallel_count.slop
-printf 'one\ntwo\nlast' | ./slop run examples/contracts/parallel_echo.slop
+printf 'one\ntwo\nlast' | ./slop run examples/contracts/parallel_count.slop --no-z3
+printf 'one\ntwo\nlast' | ./slop run examples/contracts/parallel_echo.slop --no-z3
 ```
 
 The [counter](examples/contracts/parallel_count.slop) prints `2`. It counts newline bytes, so the last word adds nothing to the count. The [echo](examples/contracts/parallel_echo.slop) writes every byte in input order.
@@ -1503,7 +1515,7 @@ Short inputs can run entirely on the calling thread. The [proof](design/verifica
 ## Handle a missing worker reply
 
 ```sh
-printf 'one\ntwo\nlast' | ./slop run examples/contracts/supervised_count.slop
+printf 'one\ntwo\nlast' | ./slop run examples/contracts/supervised_count.slop --no-z3
 ```
 
 The [supervised counter](examples/contracts/supervised_count.slop) prints `2` if every worker confirms its count. If a worker disappears before confirming a result, the program writes `incomplete` to stderr, leaves stdout empty and exits with status 1.
@@ -1518,6 +1530,14 @@ fn checked(in src:[u8],jobs:usize)->Result[usize,usize] !{io,alloc,clock,state,p
 ```
 
 The [native supervisor](design/verification.md#supervised-chunk-results) returns `Ok(total)` only for a complete count. `Err(at)` gives the byte offset where the first unconfirmed chunk starts. That can be zero, including when the workers fail to start. Empty input always returns `Ok(0)`. The worker must be pure. [Try returning a made-up count after a lost reply](tools/focus.md#check-a-parallel-worker) to see why both cases matter.
+
+On a 64-bit native target, replay the [saved proof](examples/contracts/supervised_count-native.proof) without starting any workers.
+
+```sh
+./slop certify examples/contracts/supervised_count.slop --recheck examples/contracts/supervised_count-native.proof
+```
+
+Slop checks 30 questions about the source and 94 about the [runtime model](design/verification.md#parallel-certificates). The proof assumes that synchronization, allocation and I/O succeed. A worker may still fail to reply.
 
 ## Work on one function
 
@@ -1571,7 +1591,8 @@ Choose a check by what you changed.
 | `make check-focus` | Focus views against the Python reference, plus edits and errors against clean compiles |
 | `make check-ts-positions` | [Check the machine code](design/verification.md#checking-division-by-five) for the parser’s position helpers in a separate Linux x86-64 library. No Z3 required. |
 | `make check-ts-utf8` | Compare the TypeScript reader with Go on every nonempty input of one to four bytes. This optional check needs Go and cgo. |
-| `make check-verified` | Verified builds, induction, recursion limits and failures that must stop compilation. Use `make -j2 check-verified` to run two groups at a time. |
+| `make check-no-z3` | [Generate and replay proofs for the entire contract suite](#check-the-contract-suite-without-z3) and run the programs without third-party Python packages. |
+| `make check-verified` | Both proof paths, verified builds, induction, recursion limits and failures that must stop compilation. Use `make -j2 check-verified` to run two groups at a time. |
 | `make check-ts` | Check the [UTF-8 reader](apps/ts/README.md#what-the-reader-proves) and compare the TypeScript front end with recorded trees and graphs. The full front end needs a 64-bit target. |
 | `make check-proofs` | Focus previews, cached and fresh proofs, counterexamples and 10,000 small integer functions checked against all their permitted inputs |
 | `make check-cache` | Edits in entry files and imported modules, errors and repeat builds against clean compiler processes |

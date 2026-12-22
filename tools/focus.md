@@ -255,19 +255,19 @@ With `--json`, a missing value appears as `"None"` and a present zero as `{"Some
 ### Check a parallel worker
 
 ```sh
-./slop focus lines --file examples/contracts/parallel_count.slop --prove
-./slop focus lines --file examples/contracts/parallel_count.slop --prove \
+./slop focus lines --file examples/contracts/parallel_count.slop --prove --no-z3
+./slop focus lines --file examples/contracts/parallel_count.slop --prove --no-z3 \
   --replace 'jobs,10,count' 'jobs,11,count'
 ```
 
-The second command changes the byte the worker counts while keeping LF as the chunk delimiter. The postcondition still requires an LF count. A single vertical tab (byte 11) makes the two results differ. The diagnostic may show a different example. A `count` witness shows a possible prefix count, so you may need to replay it with concrete bytes.
+The second command changes the byte the worker counts while keeping LF as the chunk delimiter. The postcondition still requires an LF count. A single vertical tab (byte 11) makes the two results differ. The diagnostic may show a different example. With `--no-z3`, Slop checks the counts against a complete input. With the ordinary verifier, a `count` witness can describe a possible prefix count that still needs checking against concrete bytes.
 
 In [parallel echo](../examples/contracts/parallel_echo.slop), try strengthening the worker's requirement from `part.len>0` to `part.len>=2`. The caller cannot establish that requirement for a one-byte input. A `chunk` witness shows the interval and the worker arguments.
 
 The [supervised counter](../examples/contracts/supervised_count.slop) also handles workers that disappear. Try making it report a successful count of zero after a lost reply.
 
 ```sh
-./slop focus checked --file examples/contracts/supervised_count.slop --prove \
+./slop focus checked --file examples/contracts/supervised_count.slop --prove --no-z3 \
   --body 'match try_sum_chunks(src,10,jobs,10,count) { Ok(n)=>Ok(n), Err(at)=>Ok(0) }'
 ```
 

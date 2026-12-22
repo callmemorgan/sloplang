@@ -19,7 +19,7 @@ SOURCES := $(FRONT) $(sort $(filter-out $(FRONT),$(wildcard compiler/*.slop)))
 # Refresh can put the staged runtime first on the include path.
 NATIVE = $(CC) -std=c11 $(1) $(CPPFLAGS) $(CFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - -lm -o
 
-.PHONY: all bootstrap selfhost check check-focus check-cache check-proofs check-verified check-certificate check-map test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline outline prove-scan prove-decimal prove-tokenizer
+.PHONY: all bootstrap selfhost check check-focus check-cache check-proofs check-verified check-certificate check-no-z3 check-map test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline outline prove-scan prove-decimal prove-tokenizer
 .PHONY: apps check-apps check-ts check-ts-utf8 check-ts-positions blood-fetch blood-check blood-extra blood-benchmark blood-series blood-series-full blood-memory blood-options blood-validation blood-summary blood-confirmation
 .PHONY: prove-bounds prove-successor prove-range prove-vector prove-integers prove-format prove-report prove-stream prove-copy prove-text prove-history prove-workers prove-chunks prove-receipts $(addprefix build/,$(APPS))
 # Compiler stages share files. Only parallelize independent test groups
@@ -298,9 +298,20 @@ verified-replay:
 	    lab.test_certificates lab.test_slice_certificates lab.test_range_certificates lab.test_byte_certificates \
 	    lab.test_integer_kernel lab.test_local_witness lab.test_local_focus lab.test_proof_build \
 	    lab.test_linked_proof lab.test_linked_ranges lab.test_output_certificates lab.test_vector_certificates \
-	    lab.test_count_certificates lab.test_product_certificates lab.test_division_certificates lab.test_module_proofs
+	    lab.test_count_certificates lab.test_product_certificates lab.test_division_certificates \
+	    lab.test_parallel_certificates lab.test_module_proofs
 
-check-verified: verified-language verified-data verified-code verified-replay
+# Prove and run all contract examples with site packages disabled.
+check-no-z3: build/slop-test
+	@set -eu; work=$$(mktemp -d build/check-bare.XXXXXX); \
+	trap 'rm -rf "$$work"' EXIT; \
+	printf '%s\n' '#!/bin/sh' 'exec "$$SLOP_CHECK_PYTHON" -I -S "$$@"' > "$$work/python"; \
+	chmod 700 "$$work/python"; \
+	SLOP_CHECK_PYTHON="$(PYTHON)" PYTHON="$$PWD/$$work/python" SLOPC="$(SLOPC)" \
+	    ./slop test --no-z3 --suite examples/contracts/tests.tsv --root examples/contracts
+
+# Start the two longest groups first on the two-job CI runner.
+check-verified: verified-replay verified-data verified-language verified-code check-no-z3
 	PYTHON="$(PYTHON)" SLOPC="$(SLOPC)" ./slop test --suite examples/contracts/tests.tsv --root examples/contracts
 
 check-proofs: ready check-verified

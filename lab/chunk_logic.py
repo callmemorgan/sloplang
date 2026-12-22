@@ -88,25 +88,23 @@ def plan(program):
                      "visitor": worker.name, "visitor_file": program.paths[worker.file],
                      "start": site.start, "end": site.end})
     try:
-        model = prove_chunks.check(program.data["usize_bits"])
+        model = prove_chunks.check(program.data["usize_bits"], program.evidence)
         if supervised:
-            model["supervision"] = prove_receipts.check(program.data["usize_bits"])
+            model["supervision"] = prove_receipts.check(program.data["usize_bits"], program.evidence)
     except (ValueError, OSError) as exc:
         program.reject(sites[0][0], sites[0][1], "chunk_model", str(exc))
     return {**model, "calls": rows, "requires_successful_synchronization": True,
             "requires_successful_allocation": supervised or any(program.output.writes[s] for _, _, s in sites)}
 
 
-def count_candidates(context, delimiter, worker):
-    import z3
-
+def count_candidates(ops, context, delimiter, worker):
     # The needle must not depend on an arbitrary chunk or its offset.
     # Every guess is independently checked against the worker's contract.
     if not any(n.kind == "call" and n.args[0].text == "count_byte"
                for clause in worker.post for n in preorder(clause)):
         return
     def constants(value):
-        if z3.is_int(value):
+        if ops.is_int(value):
             yield value
         if isinstance(value, dict):
             for v in value.values():
@@ -116,11 +114,11 @@ def count_candidates(context, delimiter, worker):
     for clause in worker.post:
         for n in preorder(clause):
             if n.kind == "call" and n.args[0].text == "count_byte" and n.args[2].kind == "number":
-                yield z3.IntVal(n.args[2].args[0].text)
+                yield ops.IntVal(n.args[2].args[0].text)
 
 
 def fold(check, node, env, path, symbol):
-    import z3
+    ops = check.ops
 
     if __package__:
         from . import prove_chunks
@@ -139,13 +137,13 @@ def fold(check, node, env, path, symbol):
     # byte and ends at a delimiter or EOF. Empty input invokes no worker.
     def boundary(i):
         return source.data[source.start+i-1] == delimiter
-    possible = z3.And(path, lo < hi, hi <= n,
-                      z3.Or(lo == 0, z3.And(lo >= prove_chunks.CHUNK, boundary(lo))),
-                      z3.Or(hi == n, z3.And(hi-lo >= prove_chunks.CHUNK, boundary(hi))))
+    possible = ops.And(path, lo < hi, hi <= n,
+                      ops.Or(lo == 0, ops.And(lo >= prove_chunks.CHUNK, boundary(lo))),
+                      ops.Or(hi == n, ops.And(hi-lo >= prove_chunks.CHUNK, boundary(hi))))
     actual = dict(zip((p[0] for p in worker.params), (context, part, lo), strict=True))
     check.windows.append((possible, worker.name, lo, hi))
     for clause in worker.pre:
-        check.prove(z3.Implies(possible, check.predicate(clause, actual, owner=worker)), node,
+        check.prove(ops.Implies(possible, check.predicate(clause, actual, owner=worker)), node,
                     "precondition", f"a chunk may violate {worker.name}'s precondition",
                     callee=worker.name, args=actual, contract_file=program.paths[worker.file],
                     goal=program.source(worker, clause))
@@ -154,26 +152,30 @@ def fold(check, node, env, path, symbol):
     after = {**actual, "out": contribution}
     check.add_streams(worker, after, node)
     for clause in worker.post:
-        check.add(z3.Implies(possible, check.predicate(clause, after, actual, owner=worker)))
-    check.prove(z3.Implies(possible, contribution <= part.length), node, "chunk_sum",
+        check.add(ops.Implies(possible, check.predicate(clause, after, actual, owner=worker)))
+    check.prove(ops.Implies(possible, contribution <= part.length), node, "chunk_sum",
                 "the worker must contribute at most the number of bytes in its chunk",
                 outcome={"length": part.length, "contribution": contribution})
 
     def entails(fact):
         check.obligations += 1
+        # A summary can replace an entire fold, so its justification
+        # must be in the certificate alongside the worker obligations.
+        if program.evidence is not None:
+            return check.model(ops.Not(fact), node, possible) is None
         # An inconclusive optimization never establishes an equality.
-        return check.solver.check(*check.terms([possible, z3.Not(fact)])) == z3.unsat
+        return check.solver.check(*check.terms([possible, ops.Not(fact)])) == ops.unsat
 
     if "stdout" in program.output.writes[symbol]:
         written = after["stdout"]
         # sl_print_bytes doubles the worker buffer. Even the rounded
         # allocation must fit PTRDIFF_MAX, not only its live prefix.
         maximum = 1 << (program.data["usize_bits"]-2)
-        check.prove(z3.Implies(possible, written.length <= maximum),
+        check.prove(ops.Implies(possible, written.length <= maximum),
                     node, "chunk_output_limit", "the worker's buffered output may be too large",
-                    outcome={"length": written.length, "limit": z3.IntVal(maximum)})
+                    outcome={"length": written.length, "limit": ops.IntVal(maximum)})
         if not entails(written.length == 0):
-            check.prove(z3.Implies(possible, byte_logic.equal(z3, written, part)), node, "chunk_output",
+            check.prove(ops.Implies(possible, byte_logic.equal(ops, written, part)), node, "chunk_output",
                         "a printing worker must copy its entire chunk in order")
             env["stdout"] = byte_logic.concat(check.ops, env["stdout"], source)
     check.windows.pop()
@@ -182,15 +184,15 @@ def fold(check, node, env, path, symbol):
     if entails(contribution == part.length):
         total = n
     elif entails(contribution == 0):
-        total = z3.IntVal(0)
+        total = ops.IntVal(0)
     else:
-        for needle in count_candidates(context, delimiter, worker):
+        for needle in count_candidates(ops, context, delimiter, worker):
             if entails(contribution == check.counts(check, part, needle)):
                 total = check.counts(check, source, needle)
                 break
         else:
             total = check.fresh("usize", node)
-            check.add(z3.Implies(path, total <= n))
+            check.add(ops.Implies(path, total <= n))
             check.reductions.append((path, worker.name))
     if node.args[0].text == "sum_chunks":
         return total
@@ -198,10 +200,10 @@ def fold(check, node, env, path, symbol):
     # Even a total, pure worker can disappear between publication and
     # acknowledgement. Only an empty input is guaranteed to succeed.
     result = check.fresh(node.ty, node)
-    failed = z3.And(path, z3.Not(result.ok))
+    failed = ops.And(path, ops.Not(result.ok))
     offset = result.error
-    check.add(z3.Implies(failed,
-                         z3.And(offset < n, z3.Or(offset == 0,
-                               z3.And(offset >= prove_chunks.CHUNK, boundary(offset))))))
+    check.add(ops.Implies(failed,
+                         ops.And(offset < n, ops.Or(offset == 0,
+                               ops.And(offset >= prove_chunks.CHUNK, boundary(offset))))))
     check.losses.append((failed, worker.name, offset))
     return replace(result, success=total)

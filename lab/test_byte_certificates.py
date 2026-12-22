@@ -236,8 +236,8 @@ int main(void) {
             self.assertEqual(prior.read_bytes(),b"previous")
             self.assertFalse((self.work/"invoked").exists())
 
-    def test_other_runtime_models_cannot_bypass_certificate_limits(self):
+    def test_parallel_proofs_cannot_bypass_target_limits(self):
         for name in ("parallel_count","supervised_count"):
             with self.assertRaises(verified.Failure) as issue:
-                self.both(builds.EXAMPLES/(name+".slop"))
-            self.assertEqual(issue.exception.fields["code"],"certificate_profile")
+                self.both(builds.EXAMPLES/(name+".slop"), target=WASM)
+            self.assertEqual(issue.exception.fields["code"],"unsupported_target")

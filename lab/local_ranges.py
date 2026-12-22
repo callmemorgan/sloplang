@@ -249,6 +249,31 @@ def short_prefixes(nodes, budget, limit):
     return candidate
 
 
+def uniform_prefixes(nodes, budget, fill):
+    """Suggest scalar inputs under the guess that each byte equals fill."""
+    ground = range_kernel.Ground(nodes, budget)
+    put = ground.put
+    byte, zero = put("int", fill), put("int", 0)
+    for (source, _, needle), positions in ground.prefixes.items():
+        if nodes[source][0] != "array":
+            continue
+        for end, count in positions:
+            if end != zero:
+                total = put("if", put("=", byte, needle), end, zero)
+                ground.rules.append(put("=", count, total))
+    for i, term in enumerate(list(ground.nodes)):
+        if term[0] == "read":
+            ground.rules.append(put("=", i, byte))
+    # A contradiction under this guess says nothing about arbitrary
+    # inputs. Only a complete, independently checked witness can help.
+    _, candidate = refine(ground)
+    if candidate is None:
+        return None
+    args, hints = candidate
+    return [[fill, []] if kind == "Array" else value
+            for (kind, _), value in zip(range_kernel.inputs(nodes), args, strict=True)], hints
+
+
 def count_evidence(nodes, budget, *, suggested=None):
     """Only full byte assignments can establish that a count is possible."""
     def attempt(values, indices=()):
@@ -295,6 +320,16 @@ def count_evidence(nodes, budget, *, suggested=None):
                                  for (t, _), value in zip(names, args, strict=True)], indices)
                 if proof is not None:
                     return proof
+                # The first guess can assign a large count to an empty
+                # slice. Solve for compatible lengths and call results.
+                try:
+                    uniform = uniform_prefixes(nodes, budget, byte)
+                except kernel.Unsupported:
+                    continue
+                if uniform is not None:
+                    proof = attempt(*uniform)
+                    if proof is not None:
+                        return proof
             # Only use a bounded question for suggestions. Recheck each
             # one with the entire source and no extra assumptions.
             for limit in (1, 4):
@@ -318,5 +353,26 @@ def evidence(nodes, budget):
     args, indices = candidate
     # Prove the *original* quantified question for these complete inputs
     # by ruling out its negation. Sampled cells only helped choose inputs.
-    proof, _ = search(nodes, budget, values=args, hints=indices)
+    try:
+        proof, _ = search(nodes, budget, values=args, hints=indices)
+    except kernel.Unsupported:
+        # The partial assignment may fix a delimiter in the input and
+        # leave the corresponding output unconstrained. A constant array
+        # can satisfy a copy at any offset, even for a very large chunk.
+        # Only the full quantified check can accept a proposed witness.
+        slots = [i for i, key in enumerate(range_kernel.inputs(nodes)) if key[0] == "Array"]
+        fills = dict.fromkeys(args[i][0] for i in slots)
+        for value in list(fills)[:8]:
+            uniform = args.copy()
+            for i in slots:
+                uniform[i] = [value, []]
+            if uniform == args:
+                continue
+            try:
+                proof, _ = search(nodes, budget, values=uniform, hints=indices)
+                break
+            except kernel.Unsupported:
+                continue
+        else:
+            raise
     return {"witness": proof}
