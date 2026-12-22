@@ -602,6 +602,19 @@ The second command fails. For example, 65,536 squared is 4,294,967,296, one more
 
 The edit lets zero reach the division. In a contract, use `trunc_div(n,d)` and `trunc_rem(n,d)` for [machine rounding](design/verification.md#signed-arithmetic). Use `/` and `%` for mathematical division with a positive divisor.
 
+## Check a division in the linked code
+
+[The `divide_or` example](examples/contracts/divide_or.slop) takes a numerator, a divisor and a fallback. It returns the fallback when the divisor is zero or the quotient would overflow. For example, `divide_or(-17,5,7)` returns `-3` and `divide_or(42,0,7)` returns `7`.
+
+On Linux x86-64, build a [native library](#build-a-verified-native-library). With Zig you can also build a [WebAssembly module](#prove-the-linked-webassembly).
+
+```sh
+./slop lib examples/contracts/divide_or.slop --export divide_or -o build/divide.so
+./slop wasm examples/contracts/divide_or.slop --export divide_or -o build/divide.wasm
+```
+
+Both commands [check the linked instructions](design/verification.md#guarded-division-in-linked-code) for every combination of the three `i32` inputs. Slop must prove that both unsafe cases skip the division and that every path returns the right result.
+
 ## Prove a loop and a recursive call
 
 Imagine packing three items per box. How do you know the loop never loses an item? In [batches.slop](examples/contracts/batches.slop), `full` counts boxes and `left` counts loose items. Their combined value must always equal the original count `n`.

@@ -275,7 +275,7 @@ class Instructions(unittest.TestCase):
         for code in ("", "31 c0", "31 c0 c3 90", "8b 07 c3", "89 07 c3", "0f 05", "ff d0 c3", "eb 00 c3",
                      "89 fb 31 c0 c3", "89 fc 31 c0 c3", "50 58 c3", "48 89 f8 c3", "89 f0 c3",
                      "0f 94 c0 c3", "0f 94 c0 0f b6 c0 c3", "85 ff 0f 94 c0 c3", "31 c0 0f 9a c0 c3",
-                     "8d 05 00 00 00 00 c3", "31 c0 0f be c4 c3", "31 c0 c1 e0 02 0f 90 c0 c3",
+                     "8d 05 00 00 00 00 c3", "31 c0 0f be c7 c3", "31 c0 c1 e0 02 0f 90 c0 c3",
                      "31 c0 0f af c7 0f 94 c0 c3", "31 c0 " * 129 + "c3"):
             with self.subTest(code=code), self.assertRaises(verified.Failure) as error:
                 x86_proof.Machine(codeproof.Obligation(self.spec, "selected"), bytes.fromhex(code)).verify()

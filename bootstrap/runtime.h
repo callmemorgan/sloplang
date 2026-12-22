@@ -30,6 +30,15 @@ static bool slop_workers_active;
 // select their diagnostic prefix once, before starting any workers.
 static const char *slop_failure_prefix = "bootstrap failure: ";
 
+#if defined(SLOP_WASM_STANDALONE) || defined(SLOP_VERIFIED_LIBRARY)
+// A freestanding module has no C diagnostics. The validator must
+// establish that every emitted trap is unreachable before installation.
+__attribute__((always_inline))
+static inline _Noreturn void slop_fail_check(const char *reason) {
+    (void)reason;
+    __builtin_trap();
+}
+#else
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((cold, noinline))
 #endif
@@ -38,6 +47,7 @@ static _Noreturn void slop_fail_check(const char *reason) {
     if (slop_workers_active) _Exit(2);
     exit(2);
 }
+#endif
 
 static inline void require(bool ok, const char *reason) {
     if (!ok) slop_fail_check(reason);

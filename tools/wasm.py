@@ -39,7 +39,8 @@ def standalone(code, spec):
         lines.extend((f'__attribute__((export_name("{name}")))',
                       f'uint{width}_t slop_export_{i}({params}) {{',
                       f'    return sl_{fn.symbol}({args});', '}'))
-    return b"#define main slop_hosted_entry\n" + code + ("\n".join(lines) + "\n").encode()
+    prefix = b"#define SLOP_WASM_STANDALONE 1\n#define main slop_hosted_entry\n"
+    return prefix + code + ("\n".join(lines) + "\n").encode()
 
 
 def compile_module(zig, code, candidate, standalone_code):

@@ -126,7 +126,7 @@ while [ "$1" != -o ]; do shift; done
 cp fixture "$2"
 """)
         for raw, error in ((module(SELECT[:-1]+b"\x4d"), "code_mismatch"),
-                           (module(start=b"\x00"), "code_format"), (wasm_binary.MAGIC, "code_format")):
+                           (module(start=b"\x00"), "code_mismatch"), (wasm_binary.MAGIC, "code_format")):
             (self.work/"fixture").write_bytes(raw)
             failure = self.call("wasm", "--export", "selected", "--json", SERVICE,
                                 "-o", self.output, status=1)
@@ -180,7 +180,8 @@ cp fixture "$2"
             self.denied(altered)
 
     def test_reject_unknown_code_wrong_stack_types_and_hidden_work(self):
-        for code in ("", "00", "0b", "10 00", "20 01", "41 00 41 01", "42 00", "42 01 41 04 6a",
+        self.denied(module(b"\x00"), "code_mismatch")
+        for code in ("", "0b", "10 00", "20 01", "41 00 41 01", "42 00", "42 01 41 04 6a",
                      "41 00 28 00 00", "41 00 40 00", "23 00", "41 02 24 00", "3f 00", "1b", "45",
                      "41 01 42 01 41 01 1b", "20 00 0b 01", "20 00 21 01", "20 00 22 01"):
             with self.subTest(code=code):
@@ -324,12 +325,16 @@ class Concrete:
         self.raw = tuple(z3.IntVal(arg) for arg in args)
         self.answer = None
 
+    def operand(self, value):
+        return value
+
     def require(self, condition, message):
         if z3.is_false(z3.simplify(condition)):
             raise ArithmeticError(message)
 
-    def finish(self, value):
-        self.answer = str(z3.simplify(value).as_long())
+    def finish(self, value, *, guard=None):
+        if guard is None or z3.is_true(z3.simplify(guard)):
+            self.answer = str(z3.simplify(value).as_long())
 
     def report(self):
         return {}

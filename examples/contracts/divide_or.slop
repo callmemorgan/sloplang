@@ -1,0 +1,10 @@
+// Use the caller's fallback for either machine division error.
+pub fn divide_or(n d fallback:i32)->i32 !{}
+  ensures out==(if d==0 || (n==i32.min && d== -1)
+                then fallback else trunc_div(n,d))
+= if d==0 || (n== -2147483648 && d== -1)
+  then fallback else n/d
+
+fn main()->usize !{}
+  ensures out==0
+= if divide_or(-17,5,0)== -3 && divide_or(42,0,7)==7 then 0 else 1

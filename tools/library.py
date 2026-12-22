@@ -29,7 +29,8 @@ def wrappers(code, spec):
         args = ", ".join(f"a{i}" for i in range(len(inputs)))
         lines.extend((f"uint{width}_t {elf_library.PREFIX}{name}({params}) {{",
                       f"    return sl_{fn.symbol}({args});", "}"))
-    return native_proof.inline_functions(code) + ("\n".join(lines) + "\n").encode()
+    return (b"#define SLOP_VERIFIED_LIBRARY 1\n" + native_proof.inline_functions(code)
+            + ("\n".join(lines) + "\n").encode())
 
 
 def validate(command, report, spec, path):

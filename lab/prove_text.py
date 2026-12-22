@@ -19,7 +19,7 @@ from lab.prove_scan import RELATIONS
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = ROOT / "examples/text.slop"
 RUNTIME = ROOT / "bootstrap/runtime.h"
-MODEL = "df2e8c0698c578c602e0fd1181db0d23229556b75aae444f9238a067cc210561"
+MODEL = "25c4098ef269f947e9ae8dbc7dce5cf7427ce10d3ab7535768edad7cb8f2c3a2"
 
 
 def generate(compiler, target):

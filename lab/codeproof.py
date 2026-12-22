@@ -124,6 +124,17 @@ def profile(program, names=(), *, required=False):
     return Profile(program, status, {name: export(program, name) for name in names})
 
 
+def finish_paths(proof, cases):
+    """Prove coverage and verify each possible return under its own guard."""
+    if len(cases) == 1 and z3.is_true(cases[0][0]):
+        proof.finish(cases[0][1])
+        return
+    proof.require(z3.Or(*(guard for guard, _ in cases)), "can fail to return")
+    for guard, result in cases:
+        if not z3.is_false(z3.simplify(guard)):
+            proof.finish(result, guard=guard)
+
+
 class Obligation:
     """One raw ABI input per parameter. No caller promise can narrow this domain."""
     def __init__(self, spec, name):
@@ -138,24 +149,58 @@ class Obligation:
         self.domain = [z3.And(0 <= arg, arg < 1 << bits) for arg, bits in zip(self.raw, self.params)]
         self.count = 0
 
+    def operand(self, value):
+        # Sign extension, truncation and moves often preserve an argument.
+        # Substitute it only after proving equality for the complete ABI
+        # domain. If equality is undecided, keep the original expression.
+        if not z3.is_int_value(value):
+            for original in self.inputs.values():
+                if not z3.is_int(original):
+                    continue
+                if original.eq(value):
+                    return original
+                context = z3.Context()
+                probe = z3.Solver(ctx=context)
+                probe.set(random_seed=0, rlimit=20_000)
+                probe.add(z3.And(*self.domain, value != original).translate(context))
+                if probe.check() == z3.unsat:
+                    return original
+        return value
+
     def require(self, condition, message, **observed):
         self.count += 1
-        solver = z3.Solver()
+        # The ABI domain above bounds each raw input to an unsigned
+        # register. Remove only redundant truncations to that same width.
+        # Simplification can expose another such truncation after a move.
+        query = z3.And(*self.domain, z3.Not(condition))
+        identities = [(x % (1 << bits), x) for x, bits in zip(self.raw, self.params)]
+        if identities:
+            for _ in range(4):
+                reduced = z3.simplify(z3.substitute(query, *identities))
+                if reduced.eq(query):
+                    break
+                query = reduced
+        # Isolate the solver from allocation order in earlier functions.
+        context = z3.Context()
+        solver = z3.Solver(ctx=context)
         solver.set(**OPTIONS)
-        solver.add(*self.domain, z3.Not(condition))
+        solver.add(query.translate(context))
         outcome = solver.check()
         if outcome == z3.unknown:
             fail("code_unknown", f"could not decide the code proof for {self.name}",
                  function=self.name, detail=solver.reason_unknown())
         if outcome != z3.unsat:
-            model = solver.model()
+            model = solver.model().translate(query.ctx)
             fail("code_mismatch", f"{self.name} {message}", function=self.name, witness="executable",
                  inputs=values(model, self.inputs), abi_inputs=[values(model, arg) for arg in self.raw],
                  outcome=values(model, observed))
 
-    def finish(self, result):
+    def finish(self, result, *, guard=None):
+        def check_return(claim, message, **outcome):
+            self.require(claim if guard is None else z3.Implies(guard, claim), message, **outcome)
+
         if self.name == "_start":
-            self.require(result == self.spec.status, f"can exit with a status other than {self.spec.status}",
+            check_return(result == self.spec.status, f"can exit with a status other than {self.spec.status}",
                          status=result)
             return
         fn = self.spec.exports[self.name]
@@ -163,11 +208,11 @@ class Obligation:
         # Narrow returns must be properly extended to the ABI width. In
         # particular a true predicate promises the integer 1, never 2.
         canonical = z3.If(out, 1, 0) if fn.result == "Bool" else out % (1 << self.results[0])
-        self.require(result == canonical, "can return a noncanonical value", raw=result)
+        check_return(result == canonical, "can return a noncanonical value", raw=result)
         check = Check(self.spec.program, fn)
         for clause in fn.post:
             promise = check.predicate(clause, {**self.inputs, "out": out}, self.inputs)
-            self.require(promise, "can violate its Slop postcondition", out=out)
+            check_return(promise, "can violate its Slop postcondition", out=out)
 
     def report(self):
         row = {"name": self.name, "parameters": list(self.params), "results": list(self.results),

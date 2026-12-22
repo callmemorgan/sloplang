@@ -1,6 +1,6 @@
 """Symbolically check register-only x86-64 functions using the System V ABI.
 
-All paths end in ret, with no calls, stack adjustments or data access.
+Each reachable path ends in ret with no calls, stack adjustments or data access.
 Only caller-saved registers may change. We use unsigned
 mathematical integers at every instruction boundary and explicitly model
 the flags read by a conditional move or a setcc.
@@ -52,6 +52,8 @@ def logical(op, x, y, bits):
 class Machine:
     def __init__(self, proof, code):
         self.proof = proof
+        self.path = z3.BoolVal(True)
+        self.or_value = None
         self.code = code
         self.pos = 0
         self.start = 0
@@ -60,8 +62,9 @@ class Machine:
         if len(proof.params) > len(ARGUMENTS):
             self.invalid("more than six arguments")
         # A write to a low byte or word preserves the upper register.
-        # Track how many low bits are defined, including at function entry.
-        self.regs = {reg: (value, bits) for reg, value, bits in zip(ARGUMENTS, proof.raw, proof.params)}
+        # Each entry holds the value, defined bits, most recent low word
+        # and its width. At entry only the declared arguments are defined.
+        self.regs = {reg: (value, bits, value, bits) for reg, value, bits in zip(ARGUMENTS, proof.raw, proof.params)}
 
     def invalid(self, reason):
         codeproof.fail("code_format", f"{self.proof.name} at instruction byte {self.start}. {reason}",
@@ -74,29 +77,39 @@ class Machine:
         self.pos += size
         return int.from_bytes(self.code[start:self.pos], "little", signed=extend)
 
-    def allowed(self, reg, bits):
-        if bits == 8 and self.rex is None and 4 <= reg < 8:
-            self.invalid("high-byte register")
+    def allowed(self, reg):
         if reg not in VOLATILE:
             self.invalid("stack pointer or callee-saved register")
 
     def get(self, reg, bits):
-        self.allowed(reg, bits)
-        value, available = self.regs.get(reg, (None, 0))
-        if available < bits:
+        if bits == 8 and self.rex is None and 4 <= reg < 8:
+            return self.get(reg-4, 16) / 256  # ah, ch, dh or bh
+        self.allowed(reg)
+        if reg not in self.regs:
             self.invalid("read of unspecified register bits")
+        value, available, low, written = self.regs[reg]
+        if bits > available:
+            self.invalid("read of unspecified register bits")
+        # A read confined to the last write cannot observe older high
+        # bits. In particular cwd overwrites all of dx, but not rdx.
+        if bits <= written:
+            return low if bits == written else low % (1 << bits)
         return value if bits == available else value % (1 << bits)
 
     def put(self, reg, bits, value):
-        self.allowed(reg, bits)
-        value = value % (1 << bits)
-        if bits >= 32:
-            self.regs[reg] = (value, 64)
+        if bits == 8 and self.rex is None and 4 <= reg < 8:
+            self.put(reg-4, 16, self.get(reg-4, 8) + 256*(value % 256))
             return
-        previous, available = self.regs.get(reg, (None, 0))
-        if available > bits:
-            value = previous - previous % (1 << bits) + value
-        self.regs[reg] = (value, max(available, bits))
+        self.allowed(reg)
+        if self.or_value and self.or_value[0] == reg:
+            self.or_value = None
+        low = value % (1 << bits)
+        if bits >= 32:
+            self.regs[reg] = (low, 64, low, bits)
+            return
+        previous, available, _, _ = self.regs.get(reg, (None, 0, None, 0))
+        value = previous - previous % (1 << bits) + low if available > bits else low
+        self.regs[reg] = (value, max(available, bits), low, bits)
 
     def arithmetic(self, op, bits, x, y):
         modulus = 1 << bits
@@ -111,8 +124,12 @@ class Machine:
         else:
             value = logical("and" if op == "test" else op, x, y, bits)
             self.carry = self.overflow = z3.BoolVal(False)
-        self.zero = value == 0
-        self.sign = value >= modulus//2
+        if op == "or":
+            self.zero = z3.And(x == 0, y == 0)
+            self.sign = z3.Or(x >= modulus//2, y >= modulus//2)
+        else:
+            self.zero = value == 0
+            self.sign = value >= modulus//2
         return value
 
     def condition(self, cc):
@@ -166,6 +183,42 @@ class Machine:
             value += self.read(1 if mode == 1 else 4, extend=True)
         self.put((part >> 3 & 7)+self.r, bits, value)
 
+    def divide(self, bits, denominator, is_signed):
+        # div and idiv read the entire high:low pair and can fault even
+        # when only the remainder is used. Read all operands before
+        # updating either result register.
+        modulus = 1 << bits
+        low = self.get(0, bits)
+        high = self.get(0, 16) / 256 if bits == 8 else self.get(2, bits)
+        self.proof.require(z3.Implies(self.path, denominator != 0), "can divide by zero")
+        if is_signed:
+            d = signed(denominator, bits)
+            extension = z3.If(low < modulus//2, 0, modulus-1)
+            # put/get narrows a register value. Narrowing this particular
+            # expression cannot change either of its two possible words.
+            expected = extension % modulus
+            if z3.is_true(z3.simplify(high == expected)):
+                dividend = signed(low, bits)
+            else:
+                dividend = signed(high, bits)*modulus + low
+            dividend, d = self.proof.operand(dividend), self.proof.operand(d)
+            magnitude = z3.Abs(dividend) / z3.Abs(d)
+            q = z3.If((dividend < 0) == (d < 0), magnitude, -magnitude)
+            r = dividend - q*d
+            fits = z3.And(-(modulus//2) <= q, q < modulus//2)
+        else:
+            dividend = high*modulus + low
+            q, r = dividend / denominator, dividend % denominator
+            # q < 2^bits iff the upper word is below the divisor.
+            fits = high < denominator
+        self.proof.require(z3.Implies(self.path, fits), "can overflow the machine quotient")
+        if bits == 8:
+            self.put(0, 16, (q % 256) + 256*(r % 256))
+        else:
+            self.put(0, bits, q)
+            self.put(2, bits, r)
+        self.overflow = self.carry = self.sign = self.zero = None
+
     def multiply(self, reg, bits, x, y):
         value = x * y
         self.put(reg, bits, value)
@@ -190,6 +243,11 @@ class Machine:
             overflow = x >= high if action == 5 else z3.BoolVal(False)
         self.overflow = overflow if count == 1 else None
         self.sign, self.zero = out >= high, out == 0
+        # A common width test is (x | y) >> 32 == 0. The high
+        # bits of the OR vanish exactly when both inputs fit.
+        if action == 5 and self.or_value and self.or_value[:2] == (reg, bits):
+            a, b = self.or_value[2:]
+            self.zero = z3.And(a < 1 << count, b < 1 << count)
         self.put(reg, bits, out)
 
     def second(self, bits):
@@ -244,6 +302,9 @@ class Machine:
             self.put(dst, width, self.get(src, width))
         elif op == 0x98:
             self.put(0, bits, signed(self.get(0, bits//2), bits//2))
+        elif op == 0x99:  # cwd, cdq or cqo
+            x = self.get(0, bits)
+            self.put(2, bits, z3.If(x < 1 << (bits-1), 0, (1 << bits)-1))
         elif op in (0xc0, 0xc1, 0xd0, 0xd1):
             self.shift(bits if op & 1 else 8, op >= 0xd0)
         elif op in (0x69, 0x6b):
@@ -254,7 +315,9 @@ class Machine:
             action, dst = self.modrm(group=True)
             width = 8 if op == 0xf6 else bits
             x = self.get(dst, width)
-            if action == 2:
+            if action in (6, 7):
+                self.divide(width, x, action == 7)
+            elif action == 2:
                 self.put(dst, width, (1 << width)-1-x)
             elif action == 3:
                 self.put(dst, width, self.arithmetic("sub", width, z3.IntVal(0), x))
@@ -313,6 +376,8 @@ class Machine:
         result = self.arithmetic(name, bits, x, y)
         if name not in ("cmp", "test"):
             self.put(dst, bits, result)
+            if name == "or" and bits >= 32:
+                self.or_value = (dst, bits, x, y)
 
     def jump(self):
         # Only direct forward edges, wholly inside this exported function.
@@ -330,9 +395,9 @@ class Machine:
 
     def verify(self):
         # Explore both sides of each branch. Decode the join under both
-        # register files, then join the return values with the tested flag.
-        # No branch can enter the middle of another decoded instruction.
-        starts, owners = set(), {}
+        # register files. No branch can enter the middle of another
+        # decoded instruction. Carry each path guard through to the contract.
+        starts, owners, cases = set(), {}, []
         visits = 0
 
         def trace(state):
@@ -345,7 +410,10 @@ class Machine:
                     state.invalid("function exceeds instruction budget")
                 prefix = state.code[at:at+2]
                 edge = out = None
-                if at == 0 and state.code.startswith(b"\xf3\x0f\x1e\xfa"):
+                trap = prefix == b"\x0f\x0b"
+                if trap:
+                    state.pos += 2
+                elif at == 0 and state.code.startswith(b"\xf3\x0f\x1e\xfa"):
                     state.pos += 4
                 elif (prefix and (0x70 <= prefix[0] <= 0x7f or prefix[0] in (0xeb, 0xe9))
                       or len(prefix) == 2 and prefix[0] == 0x0f and 0x80 <= prefix[1] <= 0x8f):
@@ -355,8 +423,14 @@ class Machine:
                 for i in range(at, state.pos):
                     if owners.setdefault(i, at) != at:
                         state.invalid("overlapping instructions")
+                if trap:
+                    state.proof.require(z3.Not(state.path), "can reach a native trap")
+                    return
                 if out is not None:
-                    return out
+                    if len(cases) >= MAX_STEPS:
+                        state.invalid("too many return paths")
+                    cases.append((state.path, out))
+                    return
                 if edge:
                     guard, target = edge
                     if guard is None:
@@ -365,12 +439,14 @@ class Machine:
                     taken = copy(state)
                     taken.regs = state.regs.copy()
                     taken.pos = target
-                    return z3.If(guard, trace(taken), trace(state))
+                    taken.path = z3.And(state.path, guard)
+                    state.path = z3.And(state.path, z3.Not(guard))
+                    trace(taken)
 
-        result = trace(self)
+        trace(self)
         if len(self.code)-1 not in owners:
             self.invalid("trailing code after return")
-        self.proof.finish(result)
+        codeproof.finish_paths(self.proof, cases)
         return {**self.proof.report(), "instructions": len(starts),
                 "symbol": elf_library.PREFIX + self.proof.name}
 
