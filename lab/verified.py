@@ -150,6 +150,9 @@ def describe(report, as_json):
     assertions = sum(len(row.get("assertions", [])) for row in rows)
     if assertions:
         summary += " · " + count(assertions, "prove statement")
+    ghosts = sum(len(row.get("ghosts", [])) for row in rows)
+    if ghosts:
+        summary += " · " + count(ghosts, "ghost binding")
     loops = sum(len(row.get("loops", [])) for row in rows)
     recursive = sum(row.get("recursive", False) for row in rows)
     if loops:

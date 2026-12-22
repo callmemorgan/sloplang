@@ -30,7 +30,7 @@ class ProofBuilds(unittest.TestCase):
         return certify.certify(source or self.source, output=self.proof, compiler=builds.COMPILER, **options)
 
     def test_check_build_run_and_source_identity(self):
-        for source in (SERVICE, BATCHES, builds.EXAMPLES/"swap.slop", MIDPOINT):
+        for source in (SERVICE, BATCHES, builds.EXAMPLES/"swap.slop", MIDPOINT, builds.EXAMPLES/"balance.slop"):
             original = self.save(source)
             args = (source, "--proof", self.proof, "--json")
             check = json.loads(self.call("check", *args).stdout)

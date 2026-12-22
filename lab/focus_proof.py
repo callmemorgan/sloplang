@@ -355,6 +355,9 @@ def main(compiler, project, name, *args):
             assertions = sum(len(row.get("assertions", [])) for row in result["functions"])
             if assertions:
                 lines[0] += "  ·  " + count(assertions, "prove statement")
+            ghosts = sum(len(row.get("ghosts", [])) for row in result["functions"])
+            if ghosts:
+                lines[0] += "  ·  " + count(ghosts, "ghost binding")
             lines.extend(assumptions(result))
             for rule in result.get("invariants", []):
                 lines.append(f'{rule["record"]}  ·  {rule["goal"]}')

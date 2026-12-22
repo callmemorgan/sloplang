@@ -555,6 +555,34 @@ The second command should fail. When both indices are 1, the distance is zero an
 
 Use [`prove`](design/verification.md#local-proof-statements) for a fact you need inside a function. Use `ensures` for a promise callers can rely on. A `prove` statement generates no runtime check, even with `--no-verify`.
 
+## Remember a value for a proof
+
+In the [two-transfer example](examples/contracts/balance.slop), both balances fit in a `u32`. Their sum might need 33 bits. Use a [`ghost` binding](design/verification.md#proof-snapshots) to name the exact total and to remember how much was left after the first transfer.
+
+```slop
+pub fn pay_twice(mut src dst:u32,first second:u32)->Unit !{state}
+  requires first+second <= src && dst+first+second <= u32.max
+  ensures src == old(src)-first-second && dst == old(dst)+first+second
+= {
+  ghost total = src+dst
+  transfer(mut src,mut dst,first)
+  ghost remaining = src
+  transfer(mut src,mut dst,second)
+  prove remaining-src == second
+  prove src+dst == total
+}
+```
+
+`old(src)` always means the balance at function entry. `remaining` means the balance after the first call, even after the second call changes it. Both `ghost` bindings disappear when Slop generates code.
+
+```sh
+./slop check examples/contracts/balance.slop
+./slop focus pay_twice --file examples/contracts/balance.slop --prove \
+  --replace 'src+dst == total' 'total <= u32.max'
+```
+
+The second command should fail. Balances of 2 and 4,294,967,294 add up to 4,294,967,296, which is one more than `u32.max`. The original program proves that the sum stays constant. Slop checks this example at the source level. The [linked-code checks](design/verification.md#linked-integer-checks) currently exclude updates through `mut` parameters.
+
 ## Save and replay a proof
 
 The [status filter](examples/contracts/service.slop) comes with a [saved proof](examples/contracts/service.proof). Try it from a fresh checkout with the usual bootstrap tools and Python 3.11 or later.

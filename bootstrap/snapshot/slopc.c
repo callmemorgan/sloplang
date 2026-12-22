@@ -235,6 +235,7 @@ SL_LOCAL ty_NodeKind sl_KCompare(void) { return (ty_NodeKind){.tag=74}; }
 SL_LOCAL ty_NodeKind sl_KInvalid(void) { return (ty_NodeKind){.tag=75}; }
 SL_LOCAL ty_NodeKind sl_KAlternatives(void) { return (ty_NodeKind){.tag=76}; }
 SL_LOCAL ty_NodeKind sl_KProve(void) { return (ty_NodeKind){.tag=77}; }
+SL_LOCAL ty_NodeKind sl_KGhost(void) { return (ty_NodeKind){.tag=78}; }
 SL_LOCAL bool eq_NodeKind(ty_NodeKind a, ty_NodeKind b) {
 if (a.tag != b.tag) return false;
 switch (a.tag) {
@@ -1448,7 +1449,7 @@ return sl_contains(SL_BYTES("0123456789"), v_c);
 }
 static bool sl_keyword(Bytes v_w) {
 (void)v_w;
-return ((((((((((((((((((((((((((equal(v_w, SL_BYTES("fn")) || equal(v_w, SL_BYTES("type"))) || equal(v_w, SL_BYTES("let"))) || equal(v_w, SL_BYTES("mut"))) || equal(v_w, SL_BYTES("in"))) || equal(v_w, SL_BYTES("if"))) || equal(v_w, SL_BYTES("then"))) || equal(v_w, SL_BYTES("else"))) || equal(v_w, SL_BYTES("match"))) || equal(v_w, SL_BYTES("while"))) || equal(v_w, SL_BYTES("for"))) || equal(v_w, SL_BYTES("true"))) || equal(v_w, SL_BYTES("false"))) || equal(v_w, SL_BYTES("requires"))) || equal(v_w, SL_BYTES("ensures"))) || equal(v_w, SL_BYTES("invariant"))) || equal(v_w, SL_BYTES("decreases"))) || equal(v_w, SL_BYTES("prove"))) || equal(v_w, SL_BYTES("where"))) || equal(v_w, SL_BYTES("old"))) || equal(v_w, SL_BYTES("out"))) || equal(v_w, SL_BYTES("pub"))) || equal(v_w, SL_BYTES("use"))) || equal(v_w, SL_BYTES("move"))) || equal(v_w, SL_BYTES("return"))) || equal(v_w, SL_BYTES("break"))) || equal(v_w, SL_BYTES("continue")));
+return (((((((((((((((((((((((((((equal(v_w, SL_BYTES("fn")) || equal(v_w, SL_BYTES("type"))) || equal(v_w, SL_BYTES("let"))) || equal(v_w, SL_BYTES("mut"))) || equal(v_w, SL_BYTES("in"))) || equal(v_w, SL_BYTES("if"))) || equal(v_w, SL_BYTES("then"))) || equal(v_w, SL_BYTES("else"))) || equal(v_w, SL_BYTES("match"))) || equal(v_w, SL_BYTES("while"))) || equal(v_w, SL_BYTES("for"))) || equal(v_w, SL_BYTES("true"))) || equal(v_w, SL_BYTES("false"))) || equal(v_w, SL_BYTES("requires"))) || equal(v_w, SL_BYTES("ensures"))) || equal(v_w, SL_BYTES("invariant"))) || equal(v_w, SL_BYTES("decreases"))) || equal(v_w, SL_BYTES("prove"))) || equal(v_w, SL_BYTES("ghost"))) || equal(v_w, SL_BYTES("where"))) || equal(v_w, SL_BYTES("old"))) || equal(v_w, SL_BYTES("out"))) || equal(v_w, SL_BYTES("pub"))) || equal(v_w, SL_BYTES("use"))) || equal(v_w, SL_BYTES("move"))) || equal(v_w, SL_BYTES("return"))) || equal(v_w, SL_BYTES("break"))) || equal(v_w, SL_BYTES("continue")));
 }
 static Token sl_word(Bytes v_src, size_t v_i) {
 (void)v_src;
@@ -2025,6 +2026,15 @@ Mark v_m = sl_mark(v_self);
 if (sl_at(v_self, SL_BYTES("prove"))) {
 sl_clause(v_self, SL_BYTES("prove"));
 } else {
+if (sl_at(v_self, SL_BYTES("ghost"))) {
+{
+sl_advance(v_self);
+sl_identifier(v_self);
+sl_expect(v_self, SL_BYTES("="));
+sl_expression(v_self);
+sl_finish(v_self, v_m, SL_BYTES("ghost"));
+}
+} else {
 if (sl_at(v_self, SL_BYTES("return"))) {
 {
 sl_advance(v_self);
@@ -2125,6 +2135,7 @@ sl_expression(v_self);
 sl_finish(v_self, v_m, SL_BYTES("store"));
 }
 } else {
+}
 }
 }
 }
@@ -3023,6 +3034,7 @@ size_t t_507;
 bool t_539;
 size_t t_535;
 bool t_602;
+bool t_616;
 {
 ty_NodeKind v_k = sl_node_kind(v_self, v_id);
 (void)v_k;
@@ -3156,10 +3168,14 @@ sl_check(v_self, v_id, sl_TUnit());
 if (eq_NodeKind(v_k, sl_KProve())) {
 (t_602 = sl_contracts_allowed(v_self), sl_need(v_self, t_602, v_id, SL_BYTES("prove needs verification or explicit --no-verify")));
 } else {
+if (eq_NodeKind(v_k, sl_KGhost())) {
+(t_616 = sl_contracts_allowed(v_self), sl_need(v_self, t_616, v_id, SL_BYTES("ghost needs verification or explicit --no-verify")));
+} else {
 if (eq_NodeKind(v_k, sl_KUnit())) {
 sl_annotate(v_self, v_id, sl_TUnit());
 } else {
 sl_error_at(v_self, v_id, SL_BYTES("unsupported statement"));
+}
 }
 }
 }
@@ -3586,16 +3602,16 @@ size_t t_282;
 size_t t_298;
 size_t t_322;
 size_t t_347;
-size_t t_459;
-bool t_484;
-bool t_502;
-ty_Type t_534;
-Bytes t_545;
-ty_Span t_584;
-Bytes t_594;
-ty_Span t_634;
-Bytes t_642;
-Bytes t_646;
+size_t t_460;
+bool t_485;
+bool t_503;
+ty_Type t_535;
+Bytes t_546;
+ty_Span t_585;
+Bytes t_595;
+ty_Span t_635;
+Bytes t_643;
+Bytes t_647;
 {
 ty_NodeKind v_k = sl_node_kind(v_self, v_id);
 (void)v_k;
@@ -3614,8 +3630,8 @@ sl_supply_callback(v_self, v_id, v_want);
 }
 } else {
 {
-ty_NodeKind t_448 = v_k;
-switch (t_448.tag) {
+ty_NodeKind t_449 = v_k;
+switch (t_449.tag) {
 case 51: {
 {
 bool v_byte = (eq_Type(v_want, sl_TU8()));
@@ -3719,7 +3735,7 @@ case 69: case 70: case 71: case 72: case 73: case 74: {
 sl_check_op(v_self, v_id, v_k, v_want);
 break;
 }
-case 1: case 2: case 3: case 4: case 5: case 6: case 7: case 8: case 9: case 10: case 11: case 12: case 13: case 14: case 15: case 16: case 17: case 18: case 19: case 20: case 21: case 22: case 23: case 24: case 25: case 26: case 27: case 28: case 29: case 30: case 31: case 32: case 77: case 33: case 34: case 35: case 36: case 37: case 38: case 39: case 40: case 41: case 42: case 43: case 44: case 45: case 48: case 49: case 76: case 50: case 75: {
+case 1: case 2: case 3: case 4: case 5: case 6: case 7: case 8: case 9: case 10: case 11: case 12: case 13: case 14: case 15: case 16: case 17: case 18: case 19: case 20: case 21: case 22: case 23: case 24: case 25: case 26: case 27: case 28: case 29: case 30: case 31: case 32: case 77: case 78: case 33: case 34: case 35: case 36: case 37: case 38: case 39: case 40: case 41: case 42: case 43: case 44: case 45: case 48: case 49: case 76: case 50: case 75: {
 sl_bad_expr(v_self, v_id);
 break;
 }
@@ -3728,14 +3744,14 @@ default: abort();
 }
 ty_Type v_actual = sl_inferred_type(v_self, v_id);
 (void)v_actual;
-if (t_459 = sl_callback_id(v_self, v_actual), (t_459!=((size_t)0))) {
+if (t_460 = sl_callback_id(v_self, v_actual), (t_460!=((size_t)0))) {
 {
-(t_484 = (sl_same_type(v_actual, v_want) && ((eq_NodeKind(v_k, sl_KVariable())) || (eq_NodeKind(v_k, sl_KLambda())))), sl_need(v_self, t_484, v_id, SL_BYTES("callback escapes its parameter")));
+(t_485 = (sl_same_type(v_actual, v_want) && ((eq_NodeKind(v_k, sl_KVariable())) || (eq_NodeKind(v_k, sl_KLambda())))), sl_need(v_self, t_485, v_id, SL_BYTES("callback escapes its parameter")));
 }
 }
 if (sl_owner_result(v_self, v_actual)) {
 {
-(t_502 = (eq_NodeKind(v_k, sl_KCall())), sl_need(v_self, t_502, v_id, SL_BYTES("an owned Result requires a direct call")));
+(t_503 = (eq_NodeKind(v_k, sl_KCall())), sl_need(v_self, t_503, v_id, SL_BYTES("an owned Result requires a direct call")));
 }
 }
 if (sl_scoped_type(v_self, v_actual)) {
@@ -3743,20 +3759,20 @@ if (sl_scoped_type(v_self, v_actual)) {
 sl_check_scoped_operand(v_self, v_id, v_actual, v_want);
 }
 }
-if (((eq_NodeKind(v_k, sl_KBorrowMut())) && (t_534 = sl_read_type(v_actual), sl_same_type(t_534, v_actual)))) {
+if (((eq_NodeKind(v_k, sl_KBorrowMut())) && (t_535 = sl_read_type(v_actual), sl_same_type(t_535, v_actual)))) {
 {
-Bytes v_code = ((t_545 = sl_spelling(v_self, v_id, ((size_t)0)), equal(t_545, SL_BYTES("self"))) ? SL_BYTES("receiver_type") : SL_BYTES("borrow_mode"));
+Bytes v_code = ((t_546 = sl_spelling(v_self, v_id, ((size_t)0)), equal(t_546, SL_BYTES("self"))) ? SL_BYTES("receiver_type") : SL_BYTES("borrow_mode"));
 (void)v_code;
 Bytes v_mode = (((eq_Type(v_want, sl_TCompilerMut())) || (eq_Type(v_want, sl_TParserMut()))) ? sl_type_key(v_want) : SL_BYTES("mutable context"));
 (void)v_mode;
-(t_584 = sl_source_span(v_self, sl_NodeId(v_id)), t_594 = sl_diagnostic_type(v_self, v_actual), sl_report(v_self, t_584, v_code, SL_BYTES("cannot borrow mutably"), v_mode, t_594, v_callee, v_argument));
+(t_585 = sl_source_span(v_self, sl_NodeId(v_id)), t_595 = sl_diagnostic_type(v_self, v_actual), sl_report(v_self, t_585, v_code, SL_BYTES("cannot borrow mutably"), v_mode, t_595, v_callee, v_argument));
 }
 } else {
 if (((!eq_Type(v_want, sl_TUnknown())) && (!sl_same_type(v_actual, v_want)))) {
 {
 Bytes v_code = ((v_argument>((size_t)0)) ? SL_BYTES("argument_type") : SL_BYTES("type_mismatch"));
 (void)v_code;
-(t_634 = sl_source_span(v_self, sl_NodeId(v_id)), t_642 = sl_diagnostic_type(v_self, v_want), t_646 = sl_diagnostic_type(v_self, v_actual), sl_report(v_self, t_634, v_code, SL_BYTES("type mismatch"), t_642, t_646, v_callee, v_argument));
+(t_635 = sl_source_span(v_self, sl_NodeId(v_id)), t_643 = sl_diagnostic_type(v_self, v_want), t_647 = sl_diagnostic_type(v_self, v_actual), sl_report(v_self, t_635, v_code, SL_BYTES("type mismatch"), t_643, t_647, v_callee, v_argument));
 }
 }
 }
@@ -5183,8 +5199,8 @@ sl_emit_integer_op(v_self, v_id);
 }
 } else {
 {
-ty_NodeKind t_477 = v_k;
-switch (t_477.tag) {
+ty_NodeKind t_478 = v_k;
+switch (t_478.tag) {
 case 51: {
 sl_emit_integer_literal(v_self, v_id, false);
 break;
@@ -5305,7 +5321,7 @@ case 73: {
 sl_render(v_self, v_id, sl_operation(v_self, v_id, v_k));
 break;
 }
-case 1: case 2: case 3: case 4: case 5: case 6: case 7: case 8: case 9: case 10: case 11: case 12: case 13: case 14: case 15: case 16: case 17: case 18: case 19: case 20: case 21: case 22: case 23: case 24: case 25: case 26: case 27: case 28: case 29: case 30: case 31: case 32: case 77: case 33: case 34: case 35: case 36: case 37: case 38: case 39: case 40: case 41: case 42: case 43: case 44: case 45: case 47: case 48: case 49: case 76: case 50: case 66: case 68: case 75: {
+case 1: case 2: case 3: case 4: case 5: case 6: case 7: case 8: case 9: case 10: case 11: case 12: case 13: case 14: case 15: case 16: case 17: case 18: case 19: case 20: case 21: case 22: case 23: case 24: case 25: case 26: case 27: case 28: case 29: case 30: case 31: case 32: case 77: case 78: case 33: case 34: case 35: case 36: case 37: case 38: case 39: case 40: case 41: case 42: case 43: case 44: case 45: case 47: case 48: case 49: case 76: case 50: case 66: case 68: case 75: {
 sl_bad_emit(v_self, v_id);
 break;
 }
@@ -5468,7 +5484,7 @@ sl_lower(v_self, v_id, false);
 sl_write(v_self, SL_BYTES(";\n"));
 }
 } else {
-if (((eq_NodeKind(v_k, sl_KUnit())) || (eq_NodeKind(v_k, sl_KProve())))) {
+if ((((eq_NodeKind(v_k, sl_KUnit())) || (eq_NodeKind(v_k, sl_KProve()))) || (eq_NodeKind(v_k, sl_KGhost())))) {
 } else {
 sl_error_at(v_self, v_id, SL_BYTES("cannot emit statement"));
 }
@@ -21733,8 +21749,8 @@ sl_resolve_references(v_self, sl_child(v_self, v_program, v_i));
 static Bytes sl_kind_name(ty_NodeKind v_k) {
 (void)v_k;
 {
-ty_NodeKind t_316 = v_k;
-switch (t_316.tag) {
+ty_NodeKind t_320 = v_k;
+switch (t_320.tag) {
 case 1: {
 return SL_BYTES("NAME");
 }
@@ -21966,6 +21982,9 @@ return SL_BYTES("alternatives");
 case 77: {
 return SL_BYTES("prove");
 }
+case 78: {
+return SL_BYTES("ghost");
+}
 default: abort();
 }}
 }
@@ -21978,11 +21997,11 @@ return (t_16 = sl_node_kind(v_self, v_n), sl_same_kind(t_16, v_k));
 }
 static bool sl_proof_only(ty_NodeKind v_k) {
 (void)v_k;
-return ((eq_NodeKind(v_k, sl_KInvariant())) || (eq_NodeKind(v_k, sl_KProve())));
+return (((eq_NodeKind(v_k, sl_KInvariant())) || (eq_NodeKind(v_k, sl_KProve()))) || (eq_NodeKind(v_k, sl_KGhost())));
 }
 static ty_NodeKind sl_parse_kind(Bytes v_name) {
 (void)v_name;
-return ((v_name.len==((size_t)2)) ? (equal(v_name, SL_BYTES("OP")) ? sl_KOp() : (equal(v_name, SL_BYTES("no")) ? sl_KNo() : sl_KInvalid())) : ((v_name.len==((size_t)3)) ? (equal(v_name, SL_BYTES("CMP")) ? sl_KCmp() : (equal(v_name, SL_BYTES("use")) ? sl_KUse() : (equal(v_name, SL_BYTES("arm")) ? sl_KArm() : (equal(v_name, SL_BYTES("yes")) ? sl_KYes() : (equal(v_name, SL_BYTES("try")) ? sl_KTry() : (equal(v_name, SL_BYTES("add")) ? sl_KAdd() : (equal(v_name, SL_BYTES("sub")) ? sl_KSub() : sl_KInvalid()))))))) : ((v_name.len==((size_t)4)) ? (equal(v_name, SL_BYTES("NAME")) ? sl_KName() : (equal(v_name, SL_BYTES("REAL")) ? sl_KRealToken() : (equal(v_name, SL_BYTES("path")) ? sl_KPath() : (equal(v_name, SL_BYTES("tags")) ? sl_KTags() : (equal(v_name, SL_BYTES("bind")) ? sl_KBind() : (equal(v_name, SL_BYTES("loop")) ? sl_KLoop() : (equal(v_name, SL_BYTES("unit")) ? sl_KUnit() : (equal(v_name, SL_BYTES("real")) ? sl_KReal() : (equal(v_name, SL_BYTES("call")) ? sl_KCall() : (equal(v_name, SL_BYTES("both")) ? sl_KBoth() : sl_KInvalid())))))))))) : ((v_name.len==((size_t)5)) ? (equal(v_name, SL_BYTES("prove")) ? sl_KProve() : (equal(v_name, SL_BYTES("start")) ? sl_KStart() : (equal(v_name, SL_BYTES("where")) ? sl_KWhere() : (equal(v_name, SL_BYTES("block")) ? sl_KBlock() : (equal(v_name, SL_BYTES("store")) ? sl_KStore() : (equal(v_name, SL_BYTES("break")) ? sl_KBreak() : (equal(v_name, SL_BYTES("match")) ? sl_KMatch() : (equal(v_name, SL_BYTES("index")) ? sl_KIndex() : (equal(v_name, SL_BYTES("slice")) ? sl_KSlice() : (equal(v_name, SL_BYTES("field")) ? sl_KField() : (equal(v_name, SL_BYTES("minus")) ? sl_KMinus() : sl_KInvalid()))))))))))) : ((v_name.len==((size_t)6)) ? (equal(v_name, SL_BYTES("NUMBER")) ? sl_KNumberToken() : (equal(v_name, SL_BYTES("STRING")) ? sl_KStringToken() : (equal(v_name, SL_BYTES("public")) ? sl_KPublic() : (equal(v_name, SL_BYTES("params")) ? sl_KParams() : (equal(v_name, SL_BYTES("values")) ? sl_KValues() : (equal(v_name, SL_BYTES("shared")) ? sl_KShared() : (equal(v_name, SL_BYTES("record")) ? sl_KRecord() : (equal(v_name, SL_BYTES("assign")) ? sl_KAssign() : (equal(v_name, SL_BYTES("return")) ? sl_KReturn() : (equal(v_name, SL_BYTES("branch")) ? sl_KBranch() : (equal(v_name, SL_BYTES("lambda")) ? sl_KLambda() : (equal(v_name, SL_BYTES("number")) ? sl_KNumber() : (equal(v_name, SL_BYTES("string")) ? sl_KString() : (equal(v_name, SL_BYTES("length")) ? sl_KLength() : (equal(v_name, SL_BYTES("method")) ? sl_KMethod() : (equal(v_name, SL_BYTES("negate")) ? sl_KNegate() : (equal(v_name, SL_BYTES("either")) ? sl_KEither() : (equal(v_name, SL_BYTES("binary")) ? sl_KBinary() : sl_KInvalid())))))))))))))))))) : ((v_name.len==((size_t)7)) ? (equal(v_name, SL_BYTES("variant")) ? sl_KVariant() : (equal(v_name, SL_BYTES("effects")) ? sl_KEffects() : (equal(v_name, SL_BYTES("generic")) ? sl_KGeneric() : (equal(v_name, SL_BYTES("ensures")) ? sl_KEnsures() : (equal(v_name, SL_BYTES("mutable")) ? sl_KMutable() : (equal(v_name, SL_BYTES("scratch")) ? sl_KScratch() : (equal(v_name, SL_BYTES("project")) ? sl_KProject() : (equal(v_name, SL_BYTES("compare")) ? sl_KCompare() : sl_KInvalid())))))))) : ((v_name.len==((size_t)8)) ? (equal(v_name, SL_BYTES("function")) ? sl_KFunction() : (equal(v_name, SL_BYTES("borrowed")) ? sl_KBorrowed() : (equal(v_name, SL_BYTES("callback")) ? sl_KCallback() : (equal(v_name, SL_BYTES("generics")) ? sl_KGenerics() : (equal(v_name, SL_BYTES("requires")) ? sl_KRequires() : (equal(v_name, SL_BYTES("continue")) ? sl_KContinue() : (equal(v_name, SL_BYTES("variable")) ? sl_KVariable() : sl_KInvalid()))))))) : ((v_name.len==((size_t)9)) ? (equal(v_name, SL_BYTES("exclusive")) ? sl_KExclusive() : (equal(v_name, SL_BYTES("decreases")) ? sl_KDecreases() : (equal(v_name, SL_BYTES("invariant")) ? sl_KInvariant() : sl_KInvalid()))) : ((v_name.len==((size_t)10)) ? (equal(v_name, SL_BYTES("field_decl")) ? sl_KFieldDecl() : (equal(v_name, SL_BYTES("type_apply")) ? sl_KTypeApply() : (equal(v_name, SL_BYTES("typed_bind")) ? sl_KTypedBind() : (equal(v_name, SL_BYTES("range_loop")) ? sl_KRangeLoop() : (equal(v_name, SL_BYTES("borrow_mut")) ? sl_KBorrowMut() : (equal(v_name, SL_BYTES("slot_index")) ? sl_KSlotIndex() : sl_KInvalid())))))) : ((v_name.len==((size_t)12)) ? (equal(v_name, SL_BYTES("alternatives")) ? sl_KAlternatives() : sl_KInvalid()) : ((v_name.len==((size_t)13)) ? (equal(v_name, SL_BYTES("callback_args")) ? sl_KCallbackArgs() : (equal(v_name, SL_BYTES("typed_mutable")) ? sl_KTypedMutable() : sl_KInvalid())) : ((v_name.len==((size_t)15)) ? (equal(v_name, SL_BYTES("exclusive_slice")) ? sl_KExclusiveSlice() : sl_KInvalid()) : sl_KInvalid()))))))))))));
+return ((v_name.len==((size_t)2)) ? (equal(v_name, SL_BYTES("OP")) ? sl_KOp() : (equal(v_name, SL_BYTES("no")) ? sl_KNo() : sl_KInvalid())) : ((v_name.len==((size_t)3)) ? (equal(v_name, SL_BYTES("CMP")) ? sl_KCmp() : (equal(v_name, SL_BYTES("use")) ? sl_KUse() : (equal(v_name, SL_BYTES("arm")) ? sl_KArm() : (equal(v_name, SL_BYTES("yes")) ? sl_KYes() : (equal(v_name, SL_BYTES("try")) ? sl_KTry() : (equal(v_name, SL_BYTES("add")) ? sl_KAdd() : (equal(v_name, SL_BYTES("sub")) ? sl_KSub() : sl_KInvalid()))))))) : ((v_name.len==((size_t)4)) ? (equal(v_name, SL_BYTES("NAME")) ? sl_KName() : (equal(v_name, SL_BYTES("REAL")) ? sl_KRealToken() : (equal(v_name, SL_BYTES("path")) ? sl_KPath() : (equal(v_name, SL_BYTES("tags")) ? sl_KTags() : (equal(v_name, SL_BYTES("bind")) ? sl_KBind() : (equal(v_name, SL_BYTES("loop")) ? sl_KLoop() : (equal(v_name, SL_BYTES("unit")) ? sl_KUnit() : (equal(v_name, SL_BYTES("real")) ? sl_KReal() : (equal(v_name, SL_BYTES("call")) ? sl_KCall() : (equal(v_name, SL_BYTES("both")) ? sl_KBoth() : sl_KInvalid())))))))))) : ((v_name.len==((size_t)5)) ? (equal(v_name, SL_BYTES("prove")) ? sl_KProve() : (equal(v_name, SL_BYTES("ghost")) ? sl_KGhost() : (equal(v_name, SL_BYTES("start")) ? sl_KStart() : (equal(v_name, SL_BYTES("where")) ? sl_KWhere() : (equal(v_name, SL_BYTES("block")) ? sl_KBlock() : (equal(v_name, SL_BYTES("store")) ? sl_KStore() : (equal(v_name, SL_BYTES("break")) ? sl_KBreak() : (equal(v_name, SL_BYTES("match")) ? sl_KMatch() : (equal(v_name, SL_BYTES("index")) ? sl_KIndex() : (equal(v_name, SL_BYTES("slice")) ? sl_KSlice() : (equal(v_name, SL_BYTES("field")) ? sl_KField() : (equal(v_name, SL_BYTES("minus")) ? sl_KMinus() : sl_KInvalid())))))))))))) : ((v_name.len==((size_t)6)) ? (equal(v_name, SL_BYTES("NUMBER")) ? sl_KNumberToken() : (equal(v_name, SL_BYTES("STRING")) ? sl_KStringToken() : (equal(v_name, SL_BYTES("public")) ? sl_KPublic() : (equal(v_name, SL_BYTES("params")) ? sl_KParams() : (equal(v_name, SL_BYTES("values")) ? sl_KValues() : (equal(v_name, SL_BYTES("shared")) ? sl_KShared() : (equal(v_name, SL_BYTES("record")) ? sl_KRecord() : (equal(v_name, SL_BYTES("assign")) ? sl_KAssign() : (equal(v_name, SL_BYTES("return")) ? sl_KReturn() : (equal(v_name, SL_BYTES("branch")) ? sl_KBranch() : (equal(v_name, SL_BYTES("lambda")) ? sl_KLambda() : (equal(v_name, SL_BYTES("number")) ? sl_KNumber() : (equal(v_name, SL_BYTES("string")) ? sl_KString() : (equal(v_name, SL_BYTES("length")) ? sl_KLength() : (equal(v_name, SL_BYTES("method")) ? sl_KMethod() : (equal(v_name, SL_BYTES("negate")) ? sl_KNegate() : (equal(v_name, SL_BYTES("either")) ? sl_KEither() : (equal(v_name, SL_BYTES("binary")) ? sl_KBinary() : sl_KInvalid())))))))))))))))))) : ((v_name.len==((size_t)7)) ? (equal(v_name, SL_BYTES("variant")) ? sl_KVariant() : (equal(v_name, SL_BYTES("effects")) ? sl_KEffects() : (equal(v_name, SL_BYTES("generic")) ? sl_KGeneric() : (equal(v_name, SL_BYTES("ensures")) ? sl_KEnsures() : (equal(v_name, SL_BYTES("mutable")) ? sl_KMutable() : (equal(v_name, SL_BYTES("scratch")) ? sl_KScratch() : (equal(v_name, SL_BYTES("project")) ? sl_KProject() : (equal(v_name, SL_BYTES("compare")) ? sl_KCompare() : sl_KInvalid())))))))) : ((v_name.len==((size_t)8)) ? (equal(v_name, SL_BYTES("function")) ? sl_KFunction() : (equal(v_name, SL_BYTES("borrowed")) ? sl_KBorrowed() : (equal(v_name, SL_BYTES("callback")) ? sl_KCallback() : (equal(v_name, SL_BYTES("generics")) ? sl_KGenerics() : (equal(v_name, SL_BYTES("requires")) ? sl_KRequires() : (equal(v_name, SL_BYTES("continue")) ? sl_KContinue() : (equal(v_name, SL_BYTES("variable")) ? sl_KVariable() : sl_KInvalid()))))))) : ((v_name.len==((size_t)9)) ? (equal(v_name, SL_BYTES("exclusive")) ? sl_KExclusive() : (equal(v_name, SL_BYTES("decreases")) ? sl_KDecreases() : (equal(v_name, SL_BYTES("invariant")) ? sl_KInvariant() : sl_KInvalid()))) : ((v_name.len==((size_t)10)) ? (equal(v_name, SL_BYTES("field_decl")) ? sl_KFieldDecl() : (equal(v_name, SL_BYTES("type_apply")) ? sl_KTypeApply() : (equal(v_name, SL_BYTES("typed_bind")) ? sl_KTypedBind() : (equal(v_name, SL_BYTES("range_loop")) ? sl_KRangeLoop() : (equal(v_name, SL_BYTES("borrow_mut")) ? sl_KBorrowMut() : (equal(v_name, SL_BYTES("slot_index")) ? sl_KSlotIndex() : sl_KInvalid())))))) : ((v_name.len==((size_t)12)) ? (equal(v_name, SL_BYTES("alternatives")) ? sl_KAlternatives() : sl_KInvalid()) : ((v_name.len==((size_t)13)) ? (equal(v_name, SL_BYTES("callback_args")) ? sl_KCallbackArgs() : (equal(v_name, SL_BYTES("typed_mutable")) ? sl_KTypedMutable() : sl_KInvalid())) : ((v_name.len==((size_t)15)) ? (equal(v_name, SL_BYTES("exclusive_slice")) ? sl_KExclusiveSlice() : sl_KInvalid()) : sl_KInvalid()))))))))))));
 }
 static bool sl_storage_type(ty_Type v_t) {
 (void)v_t;

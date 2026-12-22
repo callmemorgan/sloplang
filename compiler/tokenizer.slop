@@ -11,7 +11,7 @@ fn digit(c:u8)->Bool = contains("0123456789",c)
 fn keyword(w:Bytes)->Bool = w=="fn" || w=="type" || w=="let" || w=="mut" || w=="in" ||
  w=="if" || w=="then" || w=="else" || w=="match" || w=="while" || w=="for" ||
  w=="true" || w=="false" || w=="requires" || w=="ensures" ||
- w=="invariant" || w=="decreases" || w=="prove" || w=="where" || w=="old" ||
+ w=="invariant" || w=="decreases" || w=="prove" || w=="ghost" || w=="where" || w=="old" ||
  w=="out" || w=="pub" || w=="use" || w=="move" ||
  w=="return" || w=="break" || w=="continue"
 

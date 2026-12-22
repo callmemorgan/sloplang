@@ -9,7 +9,7 @@ type NodeKind =
  KScratch | KRangeLoop | KLoop | KBranch | KMatch | KArm | KLambda | KUnit | KNumber | KReal |
  KString | KYes | KNo | KVariable | KBorrowMut | KIndex | KSlice | KField | KLength | KProject |
  KSlotIndex | KCall | KMethod | KTry | KNegate | KMinus | KAdd | KSub | KBoth | KEither |
- KBinary | KCompare | KInvalid | KAlternatives | KProve
+ KBinary | KCompare | KInvalid | KAlternatives | KProve | KGhost
 
 // Only external consumers such as --spans need the parser spelling.
 fn kind_name(k:NodeKind)->Bytes = match k {
@@ -32,14 +32,14 @@ fn kind_name(k:NodeKind)->Bytes = match k {
  KSlotIndex => "slot_index", KCall => "call", KMethod => "method", KTry => "try",
  KNegate => "negate", KMinus => "minus", KAdd => "add", KSub => "sub", KBoth => "both",
  KEither => "either", KBinary => "binary", KCompare => "compare", KInvalid => "", KAlternatives => "alternatives",
- KProve => "prove"
+ KProve => "prove", KGhost => "ghost"
 }
 
 fn is_kind(in self:Compiler,n:usize,k:NodeKind)->Bool = same_kind(node_kind(n),k)
 
 // Keep logical expressions in the proof tree. Runtime passes must
 // skip the whole subtree, including calls and names inside a claim.
-fn proof_only(k:NodeKind)->Bool = k==KInvariant || k==KProve
+fn proof_only(k:NodeKind)->Bool = k==KInvariant || k==KProve || k==KGhost
 
 // Decode once on entry to the live tree. Reject an unknown event using
 // its original source span before it can become a syntax node.
@@ -56,7 +56,8 @@ fn parse_kind(name:Bytes)->NodeKind =
   if name=="loop" then KLoop else if name=="unit" then KUnit else if name=="real" then KReal else
   if name=="call" then KCall else if name=="both" then KBoth else KInvalid
  else if name.len==5 then
-  if name=="prove" then KProve else if name=="start" then KStart else if name=="where" then KWhere else
+  if name=="prove" then KProve else if name=="ghost" then KGhost else
+  if name=="start" then KStart else if name=="where" then KWhere else
   if name=="block" then KBlock else if name=="store" then KStore else
   if name=="break" then KBreak else if name=="match" then KMatch else
   if name=="index" then KIndex else if name=="slice" then KSlice else

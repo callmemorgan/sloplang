@@ -7,10 +7,10 @@ from pathlib import Path
 
 if __package__:
     from . import byte_logic
-    from .induction import preorder
+    from .induction import PROOF_ONLY, preorder
 else:
     import byte_logic
-    from induction import preorder
+    from induction import PROOF_ONLY, preorder
 
 
 STREAMS = ("stdout", "stderr")
@@ -90,7 +90,7 @@ class Effects:
             # An edit that removes the only write still has a contract
             # about that stream. Interpret it as the empty sequence.
             declared = {s for clause in fn.post for s in mentions(clause)}
-            declared.update(s for n in preorder(fn.body) if n.kind in ("invariant", "prove")
+            declared.update(s for n in preorder(fn.body) if n.kind in PROOF_ONLY
                             for rule in n.args for s in mentions(rule))
             ordinary = {p for p, _, _ in fn.params}
             self.used[name] = tuple(s for s in STREAMS if s in emissions[name] or
@@ -117,7 +117,7 @@ class Effects:
                 if name in emitted:
                     program.reject(fn, fn.node.args[1], "stream_shadow", f"rename the parameter hiding {name}")
             for node in preorder(fn.body):
-                if node.kind in ("bind", "typed_bind", "mutable", "typed_mutable", "range_loop"):
+                if node.kind in ("bind", "typed_bind", "mutable", "typed_mutable", "range_loop", "ghost"):
                     key = node.args[0]
                 elif node.kind == "arm" and len(node.args) == 3:
                     key = node.args[1]

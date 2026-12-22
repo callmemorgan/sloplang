@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 if __package__:
     from . import byte_logic, chunk_logic, data_types, loan_check, output_logic, storage, tally
-    from .induction import loop_parts, loops, preorder, proof_order
+    from .induction import PROOF_ONLY, loop_parts, loops, preorder, proof_order
 else:
     import byte_logic
     import chunk_logic
@@ -28,7 +28,7 @@ else:
     import loan_check
     import output_logic
     import storage
-    from induction import loop_parts, loops, preorder, proof_order
+    from induction import PROOF_ONLY, loop_parts, loops, preorder, proof_order
 
 OPTIONS = {"rlimit": 100_000, "random_seed": 0}
 LOGIC = "QF_LIA"
@@ -102,7 +102,7 @@ class Node:
         return any(child.uses_arrays() for child in self.args)
 
     def calls(self):
-        if self.kind in ("invariant", "prove"):
+        if self.kind in PROOF_ONLY:
             return
         if self.kind in ("call", "implicit_call"):
             yield self.args[0].text
@@ -172,12 +172,18 @@ class Function:
 
     def report(self, program, obligations, calls, vacuous):
         induction = list(loops(self.body))
-        assertions = [{"start": n.start, "end": n.end} for n in preorder(self.body) if n.kind == "prove"]
+        assertions, ghosts = [], []
+        for node in preorder(self.body):
+            if node.kind == "prove":
+                assertions.append({"start": node.start, "end": node.end})
+            if node.kind == "ghost":
+                ghosts.append({"name": node.args[0].text, "start": node.start, "end": node.end})
         return {
             **({"input": "stdin"} if self.stdin else {}),
             **({"writes": list(program.output.writes[self.symbol])} if program.output.writes[self.symbol] else {}),
             **({"loops": induction} if induction else {}),
             **({"assertions": assertions} if assertions else {}),
+            **({"ghosts": ghosts} if ghosts else {}),
             **({"decreases": program.source(self, self.measures[0])} if self.measures else {}),
             **({"recursive": True} if self.symbol in program.recursive else {}),
             "name": self.name, "file": program.paths[self.file], "effects": self.effects,
@@ -780,6 +786,7 @@ class Check:
         self.jumps = []
         self.heads = []
         self.locals = {}
+        self.ghosts = {}
         self.literals = {}
         self.rank = None
 
@@ -1175,6 +1182,10 @@ class Check:
         # Establish totality once at the declaration, including for arbitrary
         # well-typed outputs. Calls can then substitute under their own guards.
         guard = self.ops.BoolVal(True) if check_reads else guard
+        # Only facts written in this body see its proof bindings. A
+        # callee's contract must never capture a name from the caller.
+        if clause.kind in PROOF_ONLY and self.ghosts:
+            env = env | self.ghosts
         # A substituted contract still sees its defining module's constructors.
         previous = self.scope
         self.scope = owner or self.fn
@@ -1250,7 +1261,7 @@ class Check:
             local = env.copy()
             if payload is not None:
                 binding = arm.args[1]
-                if binding.text in env:
+                if binding.text in env or path is not None and binding.text in self.ghosts:
                     self.reject(binding, issue, "payload binding hides an existing name")
                 local[binding.text] = payload
             choices.append((tests[0] if len(tests) == 1 else self.ops.Or(*tests), arm.args[-1], local))
@@ -1710,7 +1721,7 @@ class Check:
             if a[0].text != "old" or len(a) != 2:
                 self.unsupported(node, "calls inside a contract")
             if old is None:
-                self.reject(node, "old_outside_ensures", "old needs an ensures clause, loop invariant or prove statement")
+                self.reject(node, "old_outside_ensures", "old needs an ensures clause, loop invariant or proof statement")
             place = a[1]
             if place.kind in ("index", "slot_index"):
                 base = place.args[0]
@@ -2080,6 +2091,8 @@ class Check:
         if ranged:
             name, lower, upper = node.args[:3]
             index = name.text
+            if index in self.ghosts:
+                self.reject(name, "ghost_shadow", "the loop index hides a proof binding")
             # The endpoints are evaluated once, in order, outside the loop.
             start = self.integer(self.expr(lower, env, path), lower)
             stop = self.integer(self.expr(upper, env, path), upper)
@@ -2128,8 +2141,7 @@ class Check:
             before = self.integer(self.expr(measure, head, taken), measure)
         self.jumps.append({"continue": [], "break": []})
         step = head.copy()
-        for statement in body:
-            self.body(statement, step, taken, False)
+        self.statements(body, step, taken, False)
         jumps = self.jumps.pop()
         continued = jumps["continue"]
         step = self.join_jumps({key: step[key] for key in head}, continued)
@@ -2154,13 +2166,22 @@ class Check:
         self.live = self.ops.Or(self.ops.And(self.live, self.ops.Not(back)), *(guard for guard, _ in breaks))
         env.update(self.join_jumps({key: head[key] for key in env}, breaks))
 
+    def statements(self, items, env, path, returns):
+        # A block and one symbolic iteration each own their proof names.
+        # Back edges keep only the bindings visible at the loop header.
+        outer = self.ghosts
+        self.ghosts = outer.copy()
+        try:
+            for item in items[:-1] if returns else items:
+                self.body(item, env, path, False)
+            return self.body(items[-1], env, path, True) if returns else None
+        finally:
+            self.ghosts = outer
+
     def body(self, node, env, path, returns):
         if node.kind == "block":
             local = env.copy()
-            statements = node.args[:-1] if returns else node.args
-            for item in statements:
-                self.body(item, local, path, False)
-            result = self.body(node.args[-1], local, path, True) if returns else None
+            result = self.statements(node.args, local, path, returns)
             for name in env:
                 env[name] = local[name]
             return result
@@ -2177,7 +2198,15 @@ class Check:
             return None
         if returns:
             return self.expr(node, env, path)
-        if node.kind == "prove":
+        if node.kind == "ghost":
+            name, value = node.args
+            if name.text == "self" or name.text in env or name.text in self.ghosts:
+                self.reject(name, "ghost_shadow", "a proof binding needs its own local name")
+            # Expressions are immutable snapshots. Updates to records
+            # copy the affected fields and vector writes produce new arrays.
+            self.ghosts[name.text] = self.expr(value, env | self.ghosts, None,
+                                               self.initial, self.active(path))
+        elif node.kind == "prove":
             # Discharge the claim before making it available. Both the
             # obligation and the new fact refer to this path and state.
             guard = self.active(path)
@@ -2186,7 +2215,7 @@ class Check:
             names = {term.text for term in preorder(node.args[0]) if term.kind == "NAME"}
             self.prove(fact, node, "assertion", "the claim may be false here",
                        goal=self.program.source(self.fn, node),
-                       outcome={k: v for k, v in env.items() if k in names and
+                       outcome={k: v for k, v in (env | self.ghosts).items() if k in names and
                                 (k not in self.initial or k in self.locals)})
             self.add(fact)
         elif node.kind in ("loop", "range_loop"):
@@ -2202,6 +2231,8 @@ class Check:
             for key in env:
                 env[key] = merge(self.ops, test, yes[key], no[key])
         elif node.kind in ("bind", "typed_bind", "mutable", "typed_mutable", "assign"):
+            if node.args[0].text in self.ghosts:
+                self.reject(node.args[0], "ghost_shadow", "a local cannot hide a proof binding")
             env[node.args[0].text] = self.expr(node.args[-1], env, path)
             if node.kind in ("mutable", "typed_mutable"):
                 self.locals[node.args[0].text] = node.ty

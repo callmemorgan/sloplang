@@ -7,6 +7,7 @@ area	examples/contracts/area.slop				0
 split	examples/contracts/split.slop				0
 divide_or	examples/contracts/divide_or.slop				0
 swap	examples/contracts/swap.slop				0
+balance	examples/contracts/balance.slop				0
 parity	examples/contracts/parity.slop				0
 newline	examples/contracts/newline.slop	\x00\xff\nx			0
 no_newline	examples/contracts/newline.slop	\x00\xff			1

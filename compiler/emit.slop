@@ -223,7 +223,7 @@ fn write_expr(mut self:Compiler,id:usize)->Unit = {
    KUse | KFunction | KParams | KValues | KBorrowed | KShared | KExclusive |
    KExclusiveSlice | KRecord | KFieldDecl | KTags | KVariant | KCallback | KCallbackArgs |
    KEffects | KGenerics | KGeneric | KTypeApply | KWhere | KRequires | KEnsures |
-   KDecreases | KInvariant | KProve | KBlock | KBind | KMutable | KTypedBind | KTypedMutable |
+   KDecreases | KInvariant | KProve | KGhost | KBlock | KBind | KMutable | KTypedBind | KTypedMutable |
    KAssign | KStore | KReturn | KBreak | KContinue | KScratch | KRangeLoop | KLoop | KMatch |
    KArm | KLambda | KAlternatives | KUnit | KTry | KMinus | KInvalid => bad_emit(id)
  }
@@ -291,7 +291,7 @@ fn write_stmt(mut self:Compiler,id:usize)->Unit = {
  else if k==KCall || k==KMethod then {
   lower(id,false)
   write(";\n")
- } else if k==KUnit || k==KProve then () else error_at(id,"cannot emit statement")
+ } else if k==KUnit || k==KProve || k==KGhost then () else error_at(id,"cannot emit statement")
 }
 
 fn function_body(mut self:Compiler,body:usize,result:Type)->Unit =

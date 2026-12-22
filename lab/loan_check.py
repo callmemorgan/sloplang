@@ -8,8 +8,10 @@ and each named view before treating immutable array snapshots as independent.
 from dataclasses import dataclass, field
 
 if __package__:
+    from .induction import PROOF_ONLY
     from .storage import BINDINGS, operation
 else:
+    from induction import PROOF_ONLY
     from storage import BINDINGS, operation
 
 
@@ -59,7 +61,7 @@ def check(program):
     def visit(node, scope):
         nonlocal moves, views
         k, a = node.kind, node.args
-        if k in ("invariant", "prove"):
+        if k in PROOF_ONLY:
             reads(node, scope)
             return
         if k in ("block", "range_loop", "loop", "return"):

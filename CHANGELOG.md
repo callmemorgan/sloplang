@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **V14. [Remember a value for a proof](GUIDE.md#remember-a-value-for-a-proof).** `ghost name = expression` saves a mathematical value at that line. Use it in later claims and loop invariants without adding instructions or storage to the executable. `ghost` is now a reserved word.
 - **V13. [Check every pair of indices](GUIDE.md#check-every-pair-of-indices).** The native and WebAssembly checkers prove the linked average function for all 2⁶⁴ input pairs. Both can replay the supplied proofs without Z3. The native checker accepts jumps to a shared return and rejects cycles.
 - **V12. [Prove a fact inside a function](GUIDE.md#prove-a-fact-inside-a-function).** Write `prove condition` in a block. Slop checks the claim on every path that reaches it and omits it from the executable. `prove` is now a reserved word.
 - **V11d. [Check every input without Z3](GUIDE.md#check-every-input-without-z3).** `lib` and `wasm` accept `--proof FILE`. Slop replays the source certificate and checks the linked instructions against each exported contract.

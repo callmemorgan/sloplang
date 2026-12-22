@@ -1,0 +1,22 @@
+use accounts.{transfer}
+
+pub fn pay_twice(mut src dst:u32,first second:u32)->Unit !{state}
+  requires first+second <= src && dst+first+second <= u32.max
+  ensures src == old(src)-first-second && dst == old(dst)+first+second
+= {
+  ghost total = src+dst
+  transfer(mut src,mut dst,first)
+  ghost remaining = src
+  transfer(mut src,mut dst,second)
+  prove remaining-src == second
+  prove src+dst == total
+}
+
+fn main()->usize !{state}
+  ensures out == 0
+= {
+  let mut a:u32 = 4294967295
+  let mut b:u32 = 4294967290
+  pay_twice(mut a,mut b,2,3)
+  if a==4294967290 && b==4294967295 then 0 else 1
+}

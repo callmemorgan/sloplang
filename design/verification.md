@@ -165,6 +165,14 @@ An unproved claim stops verification at the statement. When a counterexample is 
 
 The compiler erases the statement. With `--no-verify`, it skips the proof too. A program that must reject bad input at runtime needs an executable guard.
 
+## Proof snapshots
+
+A [`ghost` binding](../GUIDE.md#remember-a-value-for-a-proof) names the value of a contract expression at a particular statement. Slop checks that the expression is defined on every path that reaches it, even if nothing uses the name. A Boolean binding can be false, so write `prove name` when you need to prove that it is true.
+
+Later proof statements and loop invariants in the same scope can read the snapshot. A name declared inside a loop body belongs to that iteration. To refer to the same snapshot in the loop invariant, declare it before the loop. A ghost name cannot reuse the name of an active local, and a later local cannot reuse an active ghost name. Ghost bindings stay out of runtime expressions, function contracts and other functions.
+
+The [tests](../lab/test_ghosts.py) cover a record field changed through a loan, a vector that moves and then changes, and output written before a later print. The verifier keeps the earlier value. The executable allocates no copy, and the snapshot takes no runtime loan. With `--no-verify`, Slop erases the binding and skips the proof. The JSON report lists `ghosts` with their names and source byte ranges.
+
 ## Induction and termination
 
 [Try both examples](../GUIDE.md#prove-a-loop-and-a-recursive-call). The [verifier](../lab/contracts.py) proves a single arbitrary step under the loop invariant. This covers any number of iterations.

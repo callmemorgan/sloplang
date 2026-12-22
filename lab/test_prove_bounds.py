@@ -115,6 +115,7 @@ class RangeProof(unittest.TestCase):
             ("same_kind", "a==b", "a!=b", "NodeKind equality"),
             ("is_kind", "node_kind(n)", "KIndex", "NodeKind equality"),
             ("proof_only", "KProve", "KCall", "proof-only kinds"),
+            ("proof_only", "KGhost", "KBind", "proof-only kinds"),
             ("parse_kind", '"prove" then KProve', '"prove" then KCall', "parse_kind spelling"),
             ("parse_kind", '"index" then KIndex', '"index" then KSlice', "parse_kind spelling"),
             ("parse_kind", '"alternatives" then KAlternatives', '"alternatives" then KArm', "parse_kind spelling"),

@@ -12,7 +12,7 @@ EVENTS = (
     "typed_mutable", "assign", "store", "return", "break", "continue", "scratch", "range_loop", "loop",
     "branch", "match", "arm", "alternatives", "lambda", "unit", "number", "real", "string", "yes", "no", "variable",
     "borrow_mut", "index", "slice", "field", "length", "project", "slot_index", "call", "method", "try",
-    "negate", "minus", "add", "sub", "both", "either", "binary", "compare", "prove",
+    "negate", "minus", "add", "sub", "both", "either", "binary", "compare", "prove", "ghost",
 )
 
 
@@ -143,7 +143,8 @@ def check_kinds(program, functions, records):
     if (functions["same_kind"] != equality("same_kind", "NodeKind")
             or functions["is_kind"][-1] != ("call", "same_kind", ("call", "node_kind", n), k)):
         raise ValueError("review NodeKind equality")
-    if functions["proof_only"][-1] != ("either", kind_is(k, "invariant"), kind_is(k, "prove")):
+    checks = ("either", kind_is(k, "invariant"), kind_is(k, "prove"))
+    if functions["proof_only"][-1] != ("either", checks, kind_is(k, "ghost")):
         raise ValueError("review proof-only kinds")
 
     kind, start, end, count = map(var, ("kind", "start", "end", "count"))

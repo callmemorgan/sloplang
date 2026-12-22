@@ -64,9 +64,14 @@ def loop_parts(node):
     return node.args[first:end], None if ranged else node.args[end], node.args[end if ranged else end+1:]
 
 
+# Runtime traversals need the statement location, never the syntax of
+# mathematical expressions that the compiler erases.
+PROOF_ONLY = ("invariant", "prove", "ghost")
+
+
 def preorder(node):
     yield node
-    if node.kind not in ("invariant", "prove"):
+    if node.kind not in PROOF_ONLY:
         for child in node.args:
             yield from preorder(child)
 
