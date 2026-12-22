@@ -1,0 +1,98 @@
+"""Translated Go programs print what Go prints."""
+
+import os
+import pathlib
+import re
+import resource
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from tools.ts import compare_tsc, translate
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+SOURCE = ROOT / "tools/ts/translate"
+
+
+def new_enough():
+    if not shutil.which("go"):
+        return False
+    found = re.search(r"go(\d+)\.(\d+)", subprocess.run(["go", "env", "GOVERSION"], capture_output=True, text=True,
+                                                        env={**os.environ, "GOTOOLCHAIN": "local"}).stdout)
+    return bool(found) and (int(found[1]), int(found[2])) >= (1, 27)
+
+
+def deep_stack():
+    hard = resource.getrlimit(resource.RLIMIT_STACK)[1]
+    resource.setrlimit(resource.RLIMIT_STACK, (hard, hard))
+
+
+@unittest.skipUnless(new_enough(), "needs Go 1.27")
+class TranslateTests(unittest.TestCase):
+    def check(self, name):
+        with tempfile.TemporaryDirectory() as temp:
+            built = pathlib.Path(temp) / name
+            report = translate.translate(SOURCE, f"./testdata/{name}", built, heap=1 << 26, cflags=["-O0"])
+            self.assertIn(" 0 problems", report)
+            got = subprocess.run([built], capture_output=True, timeout=60, preexec_fn=deep_stack)
+        want = subprocess.run(["go", "run", f"./testdata/{name}"], cwd=SOURCE, capture_output=True, check=True)
+        self.assertEqual(got.stderr, b"")
+        self.assertEqual(got.returncode, 0)
+        self.assertEqual(got.stdout.decode(), want.stdout.decode())
+        self.assertGreater(len(want.stdout), 200)
+
+    def test_language(self):
+        self.check("basics")
+
+    def test_library(self):
+        self.check("library")
+
+    def test_limits(self):
+        """A full stack or heap stops the program instead of overwriting the other."""
+        with tempfile.TemporaryDirectory() as temp:
+            built = pathlib.Path(temp) / "limits"
+            translate.translate(SOURCE, "./testdata/limits", built, heap=1 << 20, stack=50_000, cflags=["-O0"])
+            for args, why in ((["deep"], "stack overflow"), ([], "word index out of range")):
+                done = subprocess.run([built, *args], capture_output=True, text=True, timeout=60, preexec_fn=deep_stack)
+                self.assertEqual((done.returncode, done.stdout), (2, ""))
+                self.assertIn(why, done.stderr)
+
+
+class CompareTests(unittest.TestCase):
+    """The comparison notices every kind of difference."""
+
+    def differs(self, left, right, *options):
+        with tempfile.TemporaryDirectory() as temp:
+            temp = pathlib.Path(temp)
+            tools = []
+            for name, text in (("left", left), ("right", right)):
+                tool = temp / name
+                tool.write_text("#!/bin/sh\n" + text)
+                tool.chmod(0o755)
+                tools.append(str(tool))
+            (temp / "a.ts").write_text("")
+            done = subprocess.run(["python3", compare_tsc.__file__, *tools, temp, temp / "a.ts", *options],
+                                  capture_output=True, text=True)
+        return done.returncode, done.stdout
+
+    def test_reports(self):
+        same = "echo 'a.ts(1,1): error TS1: x'; exit 2\n"
+        code, text = self.differs(same, same)
+        self.assertEqual(code, 0)
+        self.assertIn("1 of 1 the same, with 1 errors", text)
+        for other, why in (("echo other; exit 2\n", "text: "), (same.replace("exit 2", "exit 0"), "exit 2 became 0")):
+            code, text = self.differs(same, other)
+            self.assertEqual(code, 1)
+            self.assertIn(why, text)
+
+    def test_files(self):
+        write = 'while [ "$1" != --outDir ]; do shift; done; mkdir -p "$2"; echo %s > "$2/a.js"\n'
+        self.assertEqual(self.differs(write % 1, write % 1, "--emit")[0], 0)
+        code, text = self.differs(write % 1, write % 2, "--emit")
+        self.assertEqual(code, 1)
+        self.assertIn("files: a.js", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

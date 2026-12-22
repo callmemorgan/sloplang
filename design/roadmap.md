@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**M7 through M40 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
+**M7 through M41 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
 
 | Start here | What to try |
 | --- | --- |
@@ -192,6 +192,7 @@ flowchart TD
 | M38 · Return a value and change an argument | [Delivered](#m38-return-a-value-and-change-an-argument) | Compare random expressions with an interpreter that runs them left to right. Update the caller on every exit. |
 | M39 · Let modules import each other | [Delivered](#m39-let-modules-import-each-other) | Load a cycle from any starting file. Keep visibility, layout and reuse checks unchanged. |
 | M40 · Store functions in data | [Delivered](#m40-store-functions-in-data) | Hold a function in a record, union, vector and local. Reject captures, effects outside the type and unbounded recursion. |
+| M41 · Translate the TypeScript compiler | [Delivered](#m41-translate-the-typescript-compiler) | Match the Go compiler's errors, JavaScript, declarations and source maps on TypeScript's own tests and on a large real project. |
 
 ## How we judge progress
 
@@ -256,6 +257,15 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M38 | [Return a value and change an argument](#m38-return-a-value-and-change-an-argument) |
 | M39 | [Let modules import each other](#m39-let-modules-import-each-other) |
 | M40 | [Store functions in data](#m40-store-functions-in-data) |
+| M41 | [Translate the TypeScript compiler](#m41-translate-the-typescript-compiler) |
+
+### M41. Translate the TypeScript compiler
+
+The TypeScript port started with a hand-written scanner, parser and binder. The checker is far larger, so M41 adds [a translator from Go to Slop](../tools/ts/translate/README.md). Starting at `main` in TypeScript 7.1's `tsc`, it follows every call, including the parts of Go's standard library it needs. The result is about 250,000 lines of Slop.
+
+We compared it with the same command built by Go. Errors, JavaScript, declarations and source maps match on 12,976 of TypeScript's own test files. Errors and output files also match on all 40 projects in [T3 Code](https://github.com/pingdotgg/t3code), a large app we chose as the real-world target. Checking those projects takes 1.9 times as long as Go on one thread. Memory use is over twice Go's on the two largest apps because the Slop build frees very little.
+
+The translated code is not verified. It has no watch mode, build mode or language server, and it does not bundle. Next, we plan to reduce time and memory use, then prove properties of the small runtime that every translated function relies on.
 
 ### M40. Store functions in data
 

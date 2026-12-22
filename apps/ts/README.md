@@ -1,6 +1,8 @@
 # TypeScript in Slop
 
-`sts` is the start of a TypeScript compiler written in Slop. Today it scans, parses and binds `.ts`, `.tsx`, `.mts` and `.cts` files. Binding links each name to its declarations and scope. It also builds the control flow graph that type narrowing needs. It cannot check types or write JavaScript yet.
+`sts` is the start of a TypeScript compiler written in Slop. Today it scans, parses and binds `.ts`, `.tsx`, `.mts` and `.cts` files. Binding links each name to its declarations and scope. It also builds the control flow graph that type narrowing needs. This hand-written front end cannot check types or write JavaScript.
+
+For the whole compiler, see [the translated `tsc`](../../tools/ts/translate/README.md). A tool turns TypeScript's Go source into Slop, and the result checks types and writes the same files as the original.
 
 It follows Microsoft's TypeScript 7.1 beta, which is written in Go, at commit [`3e9236361fa9`](https://github.com/microsoft/TypeScript/tree/3e9236361fa97a9e6c685f4833ac457ae2d8c50a). That version is the reference for every node kind, position, flag, symbol and error code.
 

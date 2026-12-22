@@ -1634,7 +1634,7 @@ Choose a check by what you changed.
 | `make check-ts-utf8` | Compare the TypeScript reader with Go on every nonempty input of one to four bytes. This optional check needs Go and cgo. |
 | `make check-no-z3` | [Generate and replay proofs for the entire contract suite](#check-the-contract-suite-without-z3) and run the programs without third-party Python packages. |
 | `make check-verified` | Both proof paths, verified builds, induction, recursion limits and failures that must stop compilation. Use `make -j2 check-verified` to run two groups at a time. |
-| `make check-ts` | Check the [UTF-8 reader](apps/ts/README.md#what-the-reader-proves) and compare the TypeScript front end with recorded trees and graphs. The full front end needs a 64-bit target. |
+| `make check-ts` | Check the [UTF-8 reader](apps/ts/README.md#what-the-reader-proves) and compare the TypeScript front end with recorded trees and graphs. With Go 1.27, also run [translated Go programs](tools/ts/translate/README.md#check-it). The full front end needs a 64-bit target. |
 | `make check-proofs` | Focus previews, cached and fresh proofs, counterexamples and 10,000 small integer functions checked against all their permitted inputs |
 | `make check-cache` | Edits in entry files and imported modules, errors and repeat builds against clean compiler processes |
 | `make test-repairs` | [Behavior of edited native compilers](benchmarks/README.md#repair-scoring-and-behavioral-checks). Use trusted inputs only. There is no sandbox. |

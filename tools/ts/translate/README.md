@@ -1,0 +1,76 @@
+# Go to Slop
+
+This tool turns a Go program into one Slop file. We wrote it to port the TypeScript 7.1 compiler, which is written in Go. It translates the whole `tsc` command: reading `tsconfig.json`, finding modules, checking types and writing JavaScript, declarations and source maps.
+
+The Slop it writes is a build product, so it is not in this repository. The `tsc` command comes to about 250,000 lines.
+
+## Build tsc
+
+You need Go 1.27 or later, a C compiler and a TypeScript checkout at commit [`3e9236361fa9`](https://github.com/microsoft/TypeScript/tree/3e9236361fa97a9e6c685f4833ac457ae2d8c50a). The script copies [a small `main`](../cmd/one/main.go) into the checkout.
+
+```sh
+make
+python3 tools/ts/translate.py path/to/TypeScript/tsc one -o build/tsc
+ulimit -s unlimited
+TS_LIBS=path/to/TypeScript/tsc/internal/bundled/libs build/tsc -p path/to/project
+```
+
+The first run takes a few minutes, most of it in the C compiler. Add `--cflags=-O0` for a quick build that runs much slower. The heap has a fixed size and the operating system only commits the pages that get used. Pass `--heap 2147483648` for a large project. That is 16 GB of address space.
+
+## Compare it with Go
+
+Build the same command with Go, then run both on projects, files or a list of paths.
+
+```sh
+(cd path/to/TypeScript/tsc && GOWORK=off go build -o ~/gotsc ./cmd/one)
+python3 tools/ts/compare_tsc.py ~/gotsc build/tsc path/to/TypeScript/tsc/internal/bundled/libs --emit path/to/project
+```
+
+The [comparison](../compare_tsc.py) requires the same exit status, the same printed text and the same bytes in every output file.
+
+## Results
+
+On December 22, 2026 we ran the Go and Slop builds on the same inputs and compared the results.
+
+| Input | Runs | Result |
+| --- | --- | --- |
+| TypeScript's own test files, writing output | 12,976 | All the same: 56,993 errors and 38,735 output files |
+| [T3 Code](https://github.com/pingdotgg/t3code/tree/22589b5c3920f0b10d138189f71d10343361aee2), writing output | 40 projects | All the same: 10 errors and 13,805 output files |
+| T3 Code, checking types only | 40 projects | All the same: 10 errors |
+
+The test files include JavaScript input, JSX and decorators. T3 Code reports the same 10 errors under Go's build, so they are not caused by the translation.
+
+Slop is slower and uses more memory. The numbers below come from single type-checking runs on one Linux x86-64 machine, one project at a time. Peak memory was measured in a separate run.
+
+| T3 Code project | Go time | Slop time | Go memory | Slop memory |
+| --- | --- | --- | --- | --- |
+| `apps/server` | 13.3 s | 24.9 s | 4.4 GB | 9.5 GB |
+| `apps/web` | 8.1 s | 15.3 s | 2.4 GB | 5.8 GB |
+| All 40, one after another | 67.9 s | 129.7 s | | |
+
+Both builds check types on one thread, though Go's garbage collector still uses other cores. TypeScript normally checks across several threads, which these times do not include.
+
+## How it works
+
+The translator loads the program with Go's own parser and type checker, starts at `main` and follows every call. It includes the parts of the standard library that the program reaches. Each generic function becomes one Slop function per set of types.
+
+- **Memory.** Go values live in one array of machine words and a pointer is a position in it. [runtime.slop](runtime.slop) has the maps, slices and text.
+- **Stack.** Go's compiler reports which variables never outlive their function. Those go into frames that are reused. Nothing else is freed except the old tables of a growing map, so a long run uses more memory than it does in Go.
+- **Numbers.** Go's `int` stops the program on overflow instead of wrapping. The other integer types wrap as they do in Go.
+- **Threads.** Everything runs on one thread. A `go` statement, channel or `select` is reported as a problem.
+
+Anything it cannot translate is printed as a problem, with the chain of calls that leads there. That function stops the program if it is ever called.
+
+The [overlay](overlay) replaces Go code that depends on Go's runtime. Its files follow the import paths. A declaration there replaces the one with the same name, and a file named `replace` drops the original package. For example, Go reads JSON through reflection, so the overlay has a decoder that knows the types TypeScript uses.
+
+## Check it
+
+`make check-ts` translates [two programs](testdata) that cover the language and library, then compares their output with Go's. It skips them without Go 1.27.
+
+## What it leaves out
+
+- The generated code is built with `--no-verify`. The comparisons above are the evidence that it is right.
+- Watch mode, build mode and the language server. An `incremental` project compiles from scratch and writes no `.tsbuildinfo` file.
+- Checks for nil pointers. Where Go would panic, a read through nil gives an arbitrary value. A correct program never notices.
+- Translated messages, content mappers and profiling.
+- Calling `os.Exit` anywhere but in `main`. Elsewhere it stops with exit status 2.

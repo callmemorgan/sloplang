@@ -1,0 +1,511 @@
+use std.fs.{replace_durable}
+use std.process.{Status,Report,capture}
+
+// The heap is one array of words. Word 1 says how much of it is in use.
+// Pointers are word numbers, and 0 is nil.
+type G = {h:Words,names:WordMap}
+type Slice = {at:usize,len:isize,cap:isize}
+type Any = {t:usize,v:usize}
+type Rune = {code:i32,width:usize}
+
+fn trap(self:G,why:Bytes)->Unit = {
+  report_error(why,0)
+  let stop=word_get(self.h,18446744073709551615)
+}
+fn alloc(self:G,n:usize)->usize = {
+  let p=word_get(self.h,1)
+  word_set(self.h,1,p+n)
+  p
+}
+// Variables that never outlive their function sit in frames before the heap.
+// Word 60 is the start of the next frame and word 61 the end of them all. A
+// full heap runs off the end of the array, which stops the program.
+fn enter_frame(self:G,n:usize)->usize = {
+  let frame=word_get(self.h,60)
+  if frame+n>word_get(self.h,61) { trap("stack overflow") }
+  word_set(self.h,60,frame+n)
+  frame
+}
+fn leave_frame(self:G,frame:usize)->Unit = word_set(self.h,60,frame)
+fn clear_frame(self:G,at n:usize)->usize = {
+  for i in at..at+n { word_set(self.h,i,0) }
+  at
+}
+// Only maps give memory back. Words 64 to 127 list free blocks by the power
+// of two that they can hold, and a free block starts with the next one.
+fn size_class(n:usize)->usize !{} = {
+  let mut c=0
+  for i in 0..63 {
+    if n>>i<2 { break }
+    c=i+1
+  }
+  c
+}
+fn release(self:G,p n:usize)->Unit = {
+  if n>1 {
+    let list=64+size_class(n)
+    word_set(self.h,p,word_get(self.h,list))
+    word_set(self.h,list,p)
+  }
+}
+fn reuse(self:G,n:usize)->usize = {
+  let list=64+size_class(n-1)+1
+  let p=word_get(self.h,list)
+  if p==0 { return alloc(n) }
+  word_set(self.h,list,word_get(self.h,p))
+  clear_frame(p,n)
+}
+fn count(n:isize)->usize !{} = if n<0 then 0 else usize(n)
+
+// Scalars as words.
+fn bool_word(b:Bool)->usize !{} = if b then 1 else 0
+fn i8_word(x:i8)->usize !{} = if x<0 then ~usize(~x) else usize(x)
+fn i16_word(x:i16)->usize !{} = if x<0 then ~usize(~x) else usize(x)
+fn i32_word(x:i32)->usize !{} = if x<0 then ~usize(~x) else usize(x)
+fn i64_word(x:i64)->usize !{} = if x<0 then ~usize(~x) else usize(x)
+fn int_word(x:isize)->usize !{} = if x<0 then ~usize(~x) else usize(x)
+fn word_i8(w:usize)->i8 !{} = if w>>63==1 then ~i8(~w) else i8(w)
+fn word_i16(w:usize)->i16 !{} = if w>>63==1 then ~i16(~w) else i16(w)
+fn word_i32(w:usize)->i32 !{} = if w>>63==1 then ~i32(~w) else i32(w)
+fn word_i64(w:usize)->i64 !{} = if w>>63==1 then ~i64(~w) else i64(w)
+fn word_int(w:usize)->isize !{} = if w>>63==1 then ~isize(~w) else isize(w)
+fn f64_word(x:f64)->usize !{} = real_hi(x)<<32 | real_lo(x)
+fn word_f64(w:usize)->f64 !{} = real_bits(w&4294967295,w>>32)
+// Slop stops at a division by zero, where Go gives an infinity or NaN.
+fn real_div(a b:f64)->f64 !{} =
+  if b!=0.0 then a/b
+  else if a==0.0 || a!=a then word_f64(9221120237041090561)
+  else word_f64(9218868437227405312 | (f64_word(a)^f64_word(b))&9223372036854775808)
+fn int_real(x:isize)->f64 !{} = if x<0 then -real(int_word(0-%x)) else real(usize(x))
+fn real_int(x:f64)->isize !{} =
+  if x<0.0 then (if real_fits(-x) && -x<9223372036854775808.0 then -isize(real_uint(-x)) else -9223372036854775808)
+  else if real_fits(x) && x<9223372036854775808.0 then isize(real_uint(x)) else -9223372036854775808
+
+// Text in the heap is a number, the same one for the same bytes. Comparing is
+// faster than hashing, so words 44 to 59 keep recent long texts by length.
+fn text_id(self:G,s:Bytes)->usize = {
+  if s.len==0 { return 0 }
+  if s.len>255 {
+    let kept=44+s.len%16
+    let last=word_get(self.h,kept)
+    if last!=0 && text_of(last)==s { return last }
+    let n=new_text(s)
+    word_set(self.h,kept,n)
+    return n
+  }
+  new_text(s)
+}
+fn new_text(self:G,s:Bytes)->usize = {
+  let i=map_get(self.names,s)
+  if i!=0 { return i }
+  let n=map_len(self.names)+1
+  map_put(self.names,s,n)
+  n
+}
+fn text_of(self:G,i:usize)->Bytes = if i==0 then "" else map_key(self.names,i-1)
+fn byte_of(s:Bytes,i:isize)->u8 !{} = s[usize(i)]
+fn cut(s:Bytes,a b:isize)->Bytes !{} = s[usize(a)..usize(b)]
+fn cut_from(s:Bytes,a:isize)->Bytes !{} = s[usize(a)..s.len]
+fn more(s:Bytes,i:usize)->Bool !{} = i<s.len && s[i]&192==128
+fn low(s:Bytes,i:usize)->i32 !{} = i32(s[i]&63)
+fn rune_at(s:Bytes,i:usize)->Rune !{} = {
+  let a=i32(s[i])
+  if a<128 { return Rune(a,1) }
+  if a>=194 && a<224 && more(s,i+1) { return Rune((a&31)<<6 | low(s,i+1),2) }
+  if a>=224 && a<240 && more(s,i+1) && more(s,i+2) {
+    let r=(a&15)<<12 | low(s,i+1)<<6 | low(s,i+2)
+    if r>=2048 && (r<55296 || r>57343) { return Rune(r,3) }
+  }
+  if a>=240 && a<245 && more(s,i+1) && more(s,i+2) && more(s,i+3) {
+    let r=(a&7)<<18 | low(s,i+1)<<12 | low(s,i+2)<<6 | low(s,i+3)
+    if r>=65536 && r<1114112 { return Rune(r,4) }
+  }
+  Rune(65533,1)
+}
+fn put_rune(b:Buffer,r:i32)->Unit = {
+  let c=if r<0 || r>1114111 || (r>=55296 && r<=57343) then 65533 else usize(r)
+  if c<128 {
+    buf_push(b,u8(c))
+  } else if c<2048 {
+    buf_push(b,u8(192|c>>6))
+    buf_push(b,u8(128|c&63))
+  } else if c<65536 {
+    buf_push(b,u8(224|c>>12))
+    buf_push(b,u8(128|c>>6&63))
+    buf_push(b,u8(128|c&63))
+  } else {
+    buf_push(b,u8(240|c>>18))
+    buf_push(b,u8(128|c>>12&63))
+    buf_push(b,u8(128|c>>6&63))
+    buf_push(b,u8(128|c&63))
+  }
+}
+fn rune_text(r:i32)->Bytes = {
+  let b=buffer()
+  put_rune(b,r)
+  buf_take_bytes(b)
+}
+fn byte_text(c:u8)->Bytes = {
+  let b=buffer()
+  buf_push(b,c)
+  buf_take_bytes(b)
+}
+fn join_texts(self:G,s:Slice)->Bytes = {
+  let b=buffer()
+  for i in 0..count(s.len) { buf_append(b,text_of(word_get(self.h,s.at+i))) }
+  buf_take_bytes(b)
+}
+fn text_from_bytes(self:G,s:Slice)->Bytes = {
+  let b=buffer()
+  for i in 0..count(s.len) { buf_push(b,u8(word_get(self.h,s.at+i))) }
+  buf_take_bytes(b)
+}
+fn text_from_runes(self:G,s:Slice)->Bytes = {
+  let b=buffer()
+  for i in 0..count(s.len) { put_rune(b,word_i32(word_get(self.h,s.at+i))) }
+  buf_take_bytes(b)
+}
+fn bytes_from_text(self:G,s:Bytes)->Slice = append_text(Slice(1,0,0),s)
+fn runes_from_text(self:G,s:Bytes)->Slice = {
+  let p=alloc(s.len)
+  let mut i=0
+  let mut n=0
+  for k in 0..s.len {
+    if i>=s.len { break }
+    let r=rune_at(s,i)
+    word_set(self.h,p+n,i32_word(r.code))
+    i=i+r.width
+    n=n+1
+  }
+  Slice(if n==0 then 1 else p,isize(n),isize(n))
+}
+
+// Slices.
+fn item(s:Slice,i:isize,w:usize)->usize !{} = s.at+(if i>=0 && i<s.len then usize(i)*w else outside())
+fn cell(p:usize,i n:isize,w:usize)->usize !{} = p+(if i>=0 && i<n then usize(i)*w else outside())
+fn outside()->usize !{} = {
+  let none=""
+  usize(none[1])
+}
+fn part(s:Slice,a b:isize,w:usize)->Slice !{} = {
+  let ok=if a>=0 && a<=b && b<=s.cap then 0 else outside()
+  Slice(s.at+usize(a)*w,b-a,s.cap-a)
+}
+fn part_from(s:Slice,a:isize,w:usize)->Slice !{} = {
+  let ok=if a>=0 && a<=s.len then 0 else outside()
+  Slice(s.at+usize(a)*w,s.len-a,s.cap-a)
+}
+fn part_max(s:Slice,a b c:isize,w:usize)->Slice !{} = {
+  let ok=if a>=0 && a<=b && b<=c && c<=s.cap then 0 else outside()
+  Slice(s.at+usize(a)*w,b-a,c-a)
+}
+fn make_slice(self:G,n c:isize,w:usize)->Slice = {
+  let ok=if n>=0 && n<=c then 0 else outside()
+  Slice(if c==0 || w==0 then 1 else alloc(usize(c)*w),n,c)
+}
+fn make_list(self:G,n:isize,w:usize)->Slice = make_slice(n,n,w)
+fn copy_words(self:G,to from n:usize)->Unit = {
+  if to<=from {
+    for i in 0..n { word_set(self.h,to+i,word_get(self.h,from+i)) }
+  } else {
+    for i in 0..n { word_set(self.h,to+(n-1-i),word_get(self.h,from+(n-1-i))) }
+  }
+}
+fn copied(self:G,from n:usize)->usize = {
+  let p=alloc(n)
+  copy_words(p,from,n)
+  p
+}
+fn same_words(self:G,a b n:usize)->Bool = {
+  for i in 0..n {
+    if word_get(self.h,a+i)!=word_get(self.h,b+i) { return false }
+  }
+  true
+}
+fn grown(self:G,s:Slice,n:isize,w:usize)->Slice = {
+  let len=s.len+n
+  if len<=s.cap { return Slice(s.at,len,s.cap) }
+  let twice=if s.cap<256 then s.cap*2 else s.cap+s.cap/4+192
+  let least=if twice<len then len else twice
+  let cap=if least<4 && len>1 then 4 else least
+  if w==0 { return Slice(1,len,cap) }
+  let p=alloc(usize(cap)*w)
+  copy_words(p,s.at,usize(s.len)*w)
+  Slice(p,len,cap)
+}
+// append_zero is append(s,make(T,n)...) without the slice in between.
+fn append_zero(self:G,s:Slice,n:isize,w:usize)->Slice = {
+  if n<0 { trap("makeslice: len out of range") }
+  if n==0 { return s }
+  let d=grown(s,n,w)
+  if d.at==s.at && w>0 {
+    let done=clear_frame(d.at+usize(s.len)*w,usize(n)*w)
+  }
+  d
+}
+fn append_all(self:G,s t:Slice,w:usize)->Slice = {
+  if t.len==0 { return s }
+  let d=grown(s,t.len,w)
+  copy_words(d.at+usize(s.len)*w,t.at,usize(t.len)*w)
+  d
+}
+fn append_text(self:G,s:Slice,t:Bytes)->Slice = {
+  if t.len==0 { return s }
+  let d=grown(s,isize(t.len),1)
+  let p=d.at+usize(s.len)
+  for i in 0..t.len { word_set(self.h,p+i,widen(t[i])) }
+  d
+}
+fn copy_slice(self:G,to from:Slice,w:usize)->isize = {
+  let n=if to.len<from.len then to.len else from.len
+  copy_words(to.at,from.at,usize(n)*w)
+  n
+}
+fn copy_text(self:G,to:Slice,t:Bytes)->isize = {
+  let n=if usize(to.len)<t.len then usize(to.len) else t.len
+  for i in 0..n { word_set(self.h,to.at+i,widen(t[i])) }
+  isize(n)
+}
+fn clear_slice(self:G,s:Slice,w:usize)->Unit = {
+  for i in 0..usize(s.len)*w { word_set(self.h,s.at+i,0) }
+}
+
+// Maps keep their entries in the order of insertion. A map is eight words:
+// live entries, used entries, their address, room, table address, table mask,
+// key size and value size. An entry is its hash or 0 once deleted, its key
+// and its value. The table holds entry numbers from 1.
+fn new_map(self:G,k v:usize)->usize = {
+  let m=alloc(8)
+  word_set(self.h,m+6,k)
+  word_set(self.h,m+7,v)
+  m
+}
+fn map_size(self:G,m:usize)->isize = if m==0 then 0 else isize(word_get(self.h,m))
+fn map_empty(self:G,m:usize)->Unit = {
+  if m!=0 { for i in 0..6 { word_set(self.h,m+i,0) } }
+}
+fn stride(self:G,m:usize)->usize = 1+word_get(self.h,m+6)+word_get(self.h,m+7)
+fn map_entry(self:G,m e:usize)->usize = word_get(self.h,m+2)+(e-1)*stride(m)
+fn map_next(self:G,m e:usize)->usize = {
+  let n=word_get(self.h,m+1)
+  for i in e+1..n+1 {
+    if word_get(self.h,map_entry(m,i))!=0 { return i }
+  }
+  0
+}
+fn map_first(self:G,m:usize)->usize = if m==0 then 0 else map_next(m,0)
+fn mixed(x:usize)->usize !{} = {
+  let y=(x^x>>32) *% 11400714819323198485
+  y^y>>29 | 1
+}
+fn map_find(self:G,m k:usize)->usize = {
+  if m==0 { return 0 }
+  let mask=word_get(self.h,m+5)
+  if mask==0 {
+    let step=2+word_get(self.h,m+7)
+    let mut p=word_get(self.h,m+2)
+    for i in 0..word_get(self.h,m+1) {
+      if word_get(self.h,p+1)==k && word_get(self.h,p)!=0 { return p+2 }
+      p=p+step
+    }
+    return 0
+  }
+  let table=word_get(self.h,m+4)
+  let base=word_get(self.h,m+2)
+  let step=2+word_get(self.h,m+7)
+  let mut slot=mixed(k)&mask
+  for i in 0..mask+1 {
+    let e=word_get(self.h,table+slot)
+    if e==0 { return 0 }
+    let p=base+(e-1)*step
+    if word_get(self.h,p+1)==k && word_get(self.h,p)!=0 { return p+2 }
+    slot=slot+1&mask
+  }
+  0
+}
+fn map_enter(self:G,m hash e:usize)->Unit = {
+  let mask=word_get(self.h,m+5)
+  if mask==0 { return () }
+  let table=word_get(self.h,m+4)
+  let mut slot=hash&mask
+  for i in 0..mask+1 {
+    if word_get(self.h,table+slot)==0 { break }
+    slot=slot+1&mask
+  }
+  word_set(self.h,table+slot,e)
+}
+fn map_room(self:G,m:usize)->Unit = {
+  let used=word_get(self.h,m+1)
+  let cap=word_get(self.h,m+3)
+  if used<cap { return () }
+  let live=word_get(self.h,m)
+  let room=if cap==0 then 4 else if live*2<cap then cap else cap*2
+  let step=stride(m)
+  let to=reuse(room*step)
+  let from=word_get(self.h,m+2)
+  let mut n=0
+  for i in 0..used {
+    if word_get(self.h,from+i*step)!=0 {
+      copy_words(to+n*step,from+i*step,step)
+      n=n+1
+    }
+  }
+  release(from,cap*step)
+  if cap>8 { release(word_get(self.h,m+4),cap*2) }
+  word_set(self.h,m+1,n)
+  word_set(self.h,m+2,to)
+  word_set(self.h,m+3,room)
+  if room>8 {
+    word_set(self.h,m+4,reuse(room*2))
+    word_set(self.h,m+5,room*2-1)
+    for i in 0..n { map_enter(m,word_get(self.h,to+i*step),i+1) }
+  }
+}
+fn map_add_entry(self:G,m hash:usize)->usize = {
+  if m==0 { trap("assignment to an entry of a nil map") }
+  map_room(m)
+  let n=word_get(self.h,m+1)+1
+  word_set(self.h,m+1,n)
+  word_set(self.h,m,word_get(self.h,m)+1)
+  let p=map_entry(m,n)
+  word_set(self.h,p,hash)
+  map_enter(m,hash,n)
+  p
+}
+fn map_slot(self:G,m k:usize)->usize = {
+  let was=map_find(m,k)
+  if was!=0 { return was }
+  let p=map_add_entry(m,mixed(k))
+  word_set(self.h,p+1,k)
+  p+2
+}
+fn scratch_key()->usize !{} = 2
+fn hash_words(self:G,p n:usize)->usize = {
+  let mut h=n
+  for i in 0..n { h=mixed(h ^ word_get(self.h,p+i)) }
+  h | 1
+}
+fn map_find_wide(self:G,m k:usize)->usize = {
+  if m==0 { return 0 }
+  let size=word_get(self.h,m+6)
+  let step=stride(m)
+  let base=word_get(self.h,m+2)
+  let mask=word_get(self.h,m+5)
+  if mask==0 {
+    for i in 0..word_get(self.h,m+1) {
+      let p=base+i*step
+      if word_get(self.h,p)!=0 && same_words(p+1,k,size) { return p+1+size }
+    }
+    return 0
+  }
+  let hash=hash_words(k,size)
+  let table=word_get(self.h,m+4)
+  let mut slot=hash&mask
+  for i in 0..mask+1 {
+    let e=word_get(self.h,table+slot)
+    if e==0 { return 0 }
+    let p=base+(e-1)*step
+    if word_get(self.h,p)==hash && same_words(p+1,k,size) { return p+1+size }
+    slot=slot+1&mask
+  }
+  0
+}
+fn map_slot_wide(self:G,m k:usize)->usize = {
+  let was=map_find_wide(m,k)
+  if was!=0 { return was }
+  let size=word_get(self.h,m+6)
+  let p=map_add_entry(m,hash_words(k,size))
+  copy_words(p+1,k,size)
+  p+1+size
+}
+fn map_drop(self:G,m p:usize)->Unit = {
+  if p!=0 {
+    word_set(self.h,p-1-word_get(self.h,m+6),0)
+    word_set(self.h,m,word_get(self.h,m)-1)
+  }
+}
+
+// Functions as values, and work put off until a function returns.
+fn plain_fn(self:G,id:usize)->usize = {
+  let p=alloc(1)
+  word_set(self.h,p,id)
+  p
+}
+fn push_defer(self:G,list f:usize)->Unit = {
+  let p=alloc(2)
+  word_set(self.h,p,f)
+  word_set(self.h,p+1,word_get(self.h,list))
+  word_set(self.h,list,p)
+}
+fn run_defers(self:G,list:usize)->Unit = {
+  for turn in 0..9223372036854775807 {
+    let p=word_get(self.h,list)
+    if p==0 { break }
+    word_set(self.h,list,word_get(self.h,p+1))
+    call(word_get(self.h,p))
+  }
+}
+
+fn find_text(s t:Bytes)->isize !{} = {
+  if t.len==0 { return 0 }
+  if t.len>s.len { return -1 }
+  let i=find_bytes(s,0,t)
+  if i>=s.len then -1 else isize(i)
+}
+fn find_one(s:Bytes,c:u8)->isize !{} = {
+  let i=find_byte(s,0,c)
+  if i>=s.len then -1 else isize(i)
+}
+// Word 40 keeps the error of the last read.
+fn read_all(self:G,path:Bytes)->Bytes = {
+  let b=buffer()
+  word_set(self.h,40,read_into(b,path))
+  buf_take_bytes(b)
+}
+fn swap_items(self:G,at w i j:usize)->Unit = {
+  for k in 0..w {
+    let a=at+i*w+k
+    let b=at+j*w+k
+    let x=word_get(self.h,a)
+    word_set(self.h,a,word_get(self.h,b))
+    word_set(self.h,b,x)
+  }
+}
+// file_stat gives a file's mode, or 0 when there is none, and keeps its size
+// and time in words 41 and 42.
+fn file_stat(self:G,path:Bytes)->isize = {
+  let w=words(3)
+  if stat_path(path,w)!=0 { return 0 }
+  if word_get(w,0)/4096==10 {
+    if stat_path(real_path(path),w)!=0 { return 0 }
+  }
+  word_set(self.h,41,word_get(w,1))
+  word_set(self.h,42,word_get(w,2))
+  isize(word_get(w,0))
+}
+// list_dir gives "/" and then a kind digit and a name for each entry in a
+// directory, each entry ending in a zero byte. A missing directory gives "".
+fn list_dir(path:Bytes)->Bytes = {
+  let t=scan_tree(path,32+128+131072,1)
+  let b=buffer()
+  if tree_len(t)==0 || tree_error(t,0)!=0 || tree_kind(t,0)!=2 { return "" }
+  buf_push(b,47)
+  for i in 1..tree_len(t) {
+    buf_push(b,u8(48+tree_kind(t,i)))
+    buf_append(b,tree_name(t,i))
+    buf_push(b,0)
+  }
+  buf_take_bytes(b)
+}
+fn save_file(path data:Bytes)->Bool = match replace_durable(path,data) {
+  Ok => true,
+  Err(error) => false
+}
+fn make_dirs(path:Bytes)->Bool = {
+  let mut args=Vec[Bytes]()
+  args.push("/bin/mkdir")
+  args.push("-p")
+  args.push(path)
+  let report:Report=capture(args,"")
+  report.status==Exited(0)
+}
