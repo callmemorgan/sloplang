@@ -1,5 +1,10 @@
-// Parse each file named in a list and describe the trees.
+// Parse each file named in a list and describe the trees, or bind them too
+// and describe the symbols.
+use apps.ts.binder.{B,bind_file,declared,sym,spelling}
+use apps.ts.graph.{graph}
 use apps.ts.parser.{Parsed,parse}
+use apps.ts.flags.{f_InWithStatement}
+use apps.ts.scanner.{has}
 use apps.ts.state.{P,text_of}
 use apps.ts.tables.{identifier_starts,identifier_parts,keywords,long_keywords}
 use std.io.{FileError,read}
@@ -14,48 +19,95 @@ fn unmarked(src:Bytes)->Bytes = {
 }
 
 fn mix(h:u32,x:usize)->u32 !{} = h*%16777619+%u32(x)
+fn mix_text(seed:u32,text:Bytes)->u32 = {
+  let mut h=mix(seed,text.len)
+  for i in 0..text.len { h=mix(h,widen(text[i])) }
+  h
+}
 
-// Visit a node and its children in order. A list adds nothing of its own.
-fn show(p:P,n depth:usize)->Unit = {
-  for i in 0..depth { print_bytes(" ") }
-  for i in 0..4 {
-    write_num(word_get(p.n,n*8+i))
+// Lines of numbers and text, which are either printed or folded into `sum`.
+type Out = {sum:Words,print:Bool}
+fn num(o:Out,x:usize)->Unit = {
+  if o.print {
+    write_num(x)
     print_bytes(" ")
   }
-  print_line(text_of(p,n))
-  each(p,n,depth+1)
+  else { word_set(o.sum,0,usize(mix(u32(word_get(o.sum,0)),x))) }
 }
-fn each(p:P,n depth:usize)->Unit = {
+fn line(o:Out,text:Bytes)->Unit = {
+  if o.print { print_line(text) }
+  else { word_set(o.sum,0,usize(mix_text(u32(word_get(o.sum,0)),text))) }
+}
+
+// Visit a node and its children in order. A list adds nothing of its own.
+fn show(o:Out,p:P,n depth:usize)->Unit = {
+  if o.print { for i in 0..depth { print_bytes(" ") } }
+  for i in 0..4 { num(o,word_get(p.n,n*8+i)) }
+  line(o,text_of(p,n))
   let first=word_get(p.n,n*8+4)
   for i in first..first+word_get(p.n,n*8+5) {
     let c=word_get(p.kids,i)
     if c>=4294967296 {
       let l=(c-4294967296)*5
       let start=word_get(p.ls,l+2)
-      for j in start..start+word_get(p.ls,l+3) { show(p,word_get(p.kids,j),depth) }
+      for j in start..start+word_get(p.ls,l+3) { show(o,p,word_get(p.kids,j),depth+1) }
     }
-    else if c!=0 { show(p,c,depth) }
+    else if c!=0 { show(o,p,c,depth+1) }
   }
+  if !o.print { num(o,1) }
 }
-// The same walk, folded into a number.
-fn fold(p:P,n:usize,seed:u32)->u32 = {
-  let mut h=seed
-  for i in 0..4 { h=mix(h,word_get(p.n,n*8+i)) }
-  let text=text_of(p,n)
-  h=mix(h,text.len)
-  for i in 0..text.len { h=mix(h,widen(text[i])) }
+
+// The symbol of each named declaration: the flags, the declarations with the
+// one that gives the value first, the name and the name of the parent.
+fn show_symbols(o:Out,b:B,n:usize)->Unit = {
+  let p=b.p
+  let s=declared(b,n)
+  // TypeScript answers no questions about the inside of a `with` statement.
+  if s!=0 && !has(word_get(p.n,n*8+3),f_InWithStatement()) {
+    if o.print { print_bytes("symbol ") }
+    num(o,word_get(p.n,n*8+1))
+    num(o,sym(b,s,0))
+    place(o,b,sym(b,s,5))
+    let mut d=sym(b,s,6)
+    let mut fuel=word_len(b.decls)
+    while d!=0 decreases fuel {
+      place(o,b,word_get(b.decls,d*2))
+      d=word_get(b.decls,d*2+1)
+      fuel=fuel-1
+    }
+    line(o,plain(spelling(b,sym(b,s,1))))
+    let up=sym(b,s,2)
+    if o.print { print_bytes("  in ") }
+    line(o,if up==0 then "" else plain(spelling(b,sym(b,up,1))))
+  }
   let first=word_get(p.n,n*8+4)
   for i in first..first+word_get(p.n,n*8+5) {
     let c=word_get(p.kids,i)
     if c>=4294967296 {
       let l=(c-4294967296)*5
       let start=word_get(p.ls,l+2)
-      for j in start..start+word_get(p.ls,l+3) { h=fold(p,word_get(p.kids,j),h) }
+      for j in start..start+word_get(p.ls,l+3) { show_symbols(o,b,word_get(p.kids,j)) }
     }
-    else if c!=0 { h=fold(p,c,h) }
+    else if c!=0 { show_symbols(o,b,c) }
   }
-  mix(h,1)
 }
+fn place(o:Out,b:B,n:usize)->Unit = {
+  num(o,word_get(b.p.n,n*8))
+  num(o,word_get(b.p.n,n*8+1))
+}
+// Private names carry the number of their class, and patterns that of their
+// attributes. Those numbers differ between tools.
+fn plain(name:Bytes)->Bytes = {
+  if name.len>1 && name[0]==254 && name[1]==34 {
+    let mut end=name.len
+    while end>1 && name[end-1]!=64 decreases end { end=end-1 }
+    return name[1..end]
+  }
+  if name.len>1 && name[0]==254 && name[1]==35 { return name[find_byte(name,0,64)+1..name.len] }
+  if name.len>0 && name[0]==254 { return name[1..name.len] }
+  name
+}
+
 // TypeScript sorts the errors and drops exact repeats when it reports them,
 // so the order does not count here and a repeat adds nothing.
 fn repeated(e:Words,i:usize)->Bool = {
@@ -64,6 +116,16 @@ fn repeated(e:Words,i:usize)->Bool = {
       word_get(e,j*3+2)==word_get(e,i*3+2) { return true }
   }
   false
+}
+fn show_errors(e:Words)->Unit = {
+  for i in 0..word_len(e)/3 {
+    print_bytes("error")
+    for j in 0..3 {
+      print_bytes(" ")
+      write_num(word_get(e,i*3+j))
+    }
+    print_line("")
+  }
 }
 fn fold_errors(e:Words)->u32 = {
   let mut sum:u32=0
@@ -77,10 +139,39 @@ fn fold_errors(e:Words)->u32 = {
   sum
 }
 
+// The tree and the syntax errors, or what binding adds to them.
+fn describe(t:Parsed,path:Bytes,binding print:Bool)->Unit = {
+  let o=Out(words(1),print)
+  let symbols=Out(words(1),print)
+  word_set(o.sum,0,2166136261)
+  word_set(symbols.sum,0,2166136261)
+  let mut errors=t.p.errors
+  if binding {
+    let b=bind_file(t.p,t.root,t.module,ambient(path))
+    errors=b.errors
+    show(o,t.p,t.root,0)
+    show_symbols(symbols,b,t.root)
+  }
+  else { show(o,t.p,t.root,0) }
+  if print { return show_errors(errors) }
+  write_num(word_get(o.sum,0))
+  print_bytes(" ")
+  write_num(word_get(symbols.sum,0))
+  print_bytes(" ")
+  write_num(usize(fold_errors(errors)))
+  print_bytes(" ")
+  print_line(path)
+}
+
 fn main()->usize = {
-  if argc()!=2 {
-    err_line("usage: sts tree|hash|time FILE")
-    err_line("  tree prints one file. hash and time read a list of files.")
+  let mode=if argc()==2 then arg(0) else ""
+  if mode!="tree" && mode!="bind" && mode!="hash" && mode!="hash-bind" &&
+    mode!="graph" && mode!="hash-graph" && mode!="time" {
+    err_line("usage: sts tree|bind|graph FILE")
+    err_line("       sts hash|hash-bind|hash-graph|time LIST")
+    err_line("  tree prints a file's syntax tree, and bind adds its symbols.")
+    err_line("  graph prints everything that binding makes.")
+    err_line("  The others read a list of files.")
     return 2
   }
   let starts=identifier_starts()
@@ -94,23 +185,16 @@ fn main()->usize = {
       return 1
     }
   }
-  if arg(0)=="tree" {
+  if mode=="tree" || mode=="bind" || mode=="graph" {
     let t=parse(unmarked(list),starts,parts,names,near,ends(arg(1),".tsx"),ambient(arg(1)))
-    show(t.p,t.root,0)
-    for i in 0..word_len(t.p.errors)/3 {
-      print_bytes("error")
-      for j in 0..3 {
-        print_bytes(" ")
-        write_num(word_get(t.p.errors,i*3+j))
-      }
-      print_line("")
-    }
+    if mode=="graph" { print_bytes(buf_bytes(graph(bind_file(t.p,t.root,t.module,ambient(arg(1))),t.root))) }
+    else { describe(t,arg(1),mode=="bind",true) }
     return 0
   }
-  let hashing=arg(0)=="hash"
   let mut bytes=0
   let mut nodes=0
-  let mut spent=0
+  let mut parsing=0
+  let mut binding=0
   let mut from=0
   while from<list.len decreases list.len-from {
     let stop=find_byte(list,from,10)
@@ -122,26 +206,35 @@ fn main()->usize = {
         Ok(src) => {
           let t0=monotonic_ms()
           let t=parse(unmarked(src),starts,parts,names,near,ends(path,".tsx"),ambient(path))
-          spent=spent+monotonic_ms()-t0
+          let t1=monotonic_ms()
           bytes=bytes+src.len
           nodes=nodes+word_len(t.p.n)/8
-          if hashing {
-            write_num(usize(fold(t.p,t.root,2166136261)))
-            print_bytes(" ")
-            write_num(usize(fold_errors(t.p.errors)))
-            print_bytes(" ")
+          if mode=="time" {
+            let b=bind_file(t.p,t.root,t.module,ambient(path))
+            parsing=parsing+t1-t0
+            binding=binding+monotonic_ms()-t1
+          }
+          else if mode=="hash-graph" {
+            let text=buf_bytes(graph(bind_file(t.p,t.root,t.module,ambient(path)),t.root))
+            let mut h:u32=2166136261
+            for i in 0..text.len { h=mix(h,widen(text[i])) }
+            write_num(usize(h))
+            print_bytes(" 0 0 ")
             print_line(path)
           }
+          else { describe(t,path,mode=="hash-bind",false) }
         }
       }
     }
   }
-  if !hashing {
+  if mode=="time" {
     write_num(bytes)
     print_bytes(" bytes ")
     write_num(nodes)
-    print_bytes(" nodes ")
-    write_num(spent)
+    print_bytes(" nodes, parse ")
+    write_num(parsing)
+    print_bytes(" ms, bind ")
+    write_num(binding)
     print_line(" ms")
   }
   0

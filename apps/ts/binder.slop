@@ -1,0 +1,2229 @@
+// The binder: symbols, their tables, the control flow graph and the errors
+// that need them. It follows TypeScript's own order of work.
+use apps.ts.kinds.{k_AccessorKeyword,k_AmpersandAmpersandEqualsToken,k_AmpersandAmpersandToken,k_ArrayBindingPattern,
+  k_ArrayLiteralExpression,k_ArrowFunction,k_AsyncKeyword,k_AwaitKeyword,k_BarBarEqualsToken,
+  k_BarBarToken,k_BigIntLiteral,k_BinaryExpression,k_BindingElement,k_Block,k_BreakStatement,
+  k_CallExpression,k_CallSignature,k_CaseBlock,k_CaseClause,k_CatchClause,k_ClassDeclaration,
+  k_ClassExpression,k_ClassStaticBlockDeclaration,k_CommaToken,k_ComputedPropertyName,
+  k_ConditionalExpression,k_ConditionalType,k_ConstKeyword,k_ConstructSignature,k_Constructor,
+  k_ConstructorType,k_ContinueStatement,k_Decorator,k_DefaultClause,k_DefaultKeyword,
+  k_DeleteExpression,k_DoStatement,k_ElementAccessExpression,k_EnumDeclaration,k_EnumMember,
+  k_EqualsEqualsEqualsToken,k_EqualsEqualsToken,k_EqualsToken,k_ExclamationEqualsEqualsToken,
+  k_ExclamationEqualsToken,k_ExclamationToken,k_ExportAssignment,k_ExportDeclaration,k_ExportKeyword,
+  k_ExportSpecifier,k_ExpressionStatement,k_ExpressionWithTypeArguments,k_FalseKeyword,
+  k_FirstAssignment,k_FirstFutureReservedWord,k_FirstStatement,k_ForInStatement,k_ForOfStatement,
+  k_ForStatement,k_FunctionDeclaration,k_FunctionExpression,k_FunctionType,k_GetAccessor,
+  k_GlobalKeyword,k_Identifier,k_IfStatement,k_ImportClause,k_ImportDeclaration,
+  k_ImportEqualsDeclaration,k_ImportKeyword,k_ImportSpecifier,k_InKeyword,k_IndexSignature,
+  k_InferType,k_InstanceOfKeyword,k_InterfaceDeclaration,k_JsxAttribute,k_JsxAttributes,
+  k_JsxClosingElement,k_JsxElement,k_JsxFragment,k_JsxNamespacedName,k_JsxOpeningElement,
+  k_JsxSelfClosingElement,k_LabeledStatement,k_LastAssignment,k_LastFutureReservedWord,
+  k_LastStatement,k_LastToken,k_MappedType,k_MetaProperty,k_MethodDeclaration,k_MethodSignature,
+  k_MinusMinusToken,k_MinusToken,k_MissingDeclaration,k_ModuleBlock,k_ModuleDeclaration,
+  k_NamedExports,k_NamespaceExport,k_NamespaceExportDeclaration,k_NamespaceImport,k_NewExpression,
+  k_NoSubstitutionTemplateLiteral,k_NonNullExpression,k_NullKeyword,k_NumericLiteral,
+  k_ObjectBindingPattern,k_ObjectLiteralExpression,k_OverrideKeyword,k_Parameter,
+  k_ParenthesizedExpression,k_PlusPlusToken,k_PlusToken,k_PostfixUnaryExpression,
+  k_PrefixUnaryExpression,k_PrivateIdentifier,k_PrivateKeyword,k_PropertyAccessExpression,
+  k_PropertyAssignment,k_PropertyDeclaration,k_PropertySignature,k_ProtectedKeyword,k_PublicKeyword,
+  k_QualifiedName,k_QuestionQuestionEqualsToken,k_QuestionQuestionToken,k_QuestionToken,
+  k_ReadonlyKeyword,k_RegularExpressionLiteral,k_ReturnStatement,k_SetAccessor,
+  k_ShorthandPropertyAssignment,k_SourceFile,k_SpreadAssignment,k_SpreadElement,k_StaticKeyword,
+  k_StringLiteral,k_SuperKeyword,k_SwitchStatement,k_TaggedTemplateExpression,k_TemplateExpression,
+  k_ThisKeyword,k_ThisType,k_ThrowStatement,k_TrueKeyword,k_TryStatement,k_TypeAliasDeclaration,
+  k_TypeLiteral,k_TypeOfExpression,k_TypeParameter,k_TypeQuery,k_VariableDeclaration,
+  k_VariableDeclarationList,k_VariableStatement,k_WhileStatement,k_WithStatement,k_YieldKeyword}
+use apps.ts.codes.{d_A_label_is_not_allowed_here,d_A_module_cannot_have_multiple_default_exports,
+  d_An_ambient_module_declaration_with_import_attributes_must_use_a_pattern_name_with_an_Asterisk_character,
+  d_Cannot_redeclare_block_scoped_variable_0,
+  d_Code_contained_in_a_class_is_evaluated_in_JavaScript_s_strict_mode_which_does_not_allow_this_use_of_0_For_more_information_see_https_Colon_Slash_Slashdeveloper_mozilla_org_Slashen_US_Slashdocs_SlashWeb_SlashJavaScript_SlashReference_SlashStrict_mode,
+  d_Duplicate_identifier_0,
+  d_Enum_declarations_can_only_merge_with_namespace_or_other_enum_declarations,
+  d_Global_module_exports_may_only_appear_at_top_level,
+  d_Global_module_exports_may_only_appear_in_declaration_files,
+  d_Global_module_exports_may_only_appear_in_module_files,
+  d_Identifier_expected_0_is_a_reserved_word_at_the_top_level_of_a_module,
+  d_Identifier_expected_0_is_a_reserved_word_in_strict_mode,
+  d_Identifier_expected_0_is_a_reserved_word_in_strict_mode_Class_definitions_are_automatically_in_strict_mode,
+  d_Identifier_expected_0_is_a_reserved_word_in_strict_mode_Modules_are_automatically_in_strict_mode,
+  d_Identifier_expected_0_is_a_reserved_word_that_cannot_be_used_here,
+  d_Invalid_use_of_0_Modules_are_automatically_in_strict_mode,d_Invalid_use_of_0_in_strict_mode,
+  d_Modifiers_cannot_appear_here,d_Pattern_0_can_have_at_most_one_Asterisk_character,
+  d_X_constructor_is_a_reserved_word,d_X_delete_cannot_be_called_on_an_identifier_in_strict_mode,
+  d_X_export_modifier_cannot_be_applied_to_ambient_modules_and_module_augmentations_since_they_are_always_visible,
+  d_X_with_statements_are_not_allowed_in_strict_mode}
+use apps.ts.flags.{f_Ambient,f_AwaitContext,f_ContainsThis,f_ExportContext,f_HasAsyncFunctions,f_HasExplicitReturn,
+  f_HasImplicitReturn,f_OptionalChain,f_ThisNodeHasError,f_ThisNodeOrAnySubNodesHasError,
+  f_Unreachable,f_YieldContext}
+use apps.ts.symbols.{y_Accessor,y_AccessorExcludes,y_Alias,y_AliasExcludes,y_All,y_Assignment,y_BlockScopedVariable,
+  y_BlockScopedVariableExcludes,y_Class,y_ClassExcludes,y_ClassMember,y_ConstEnum,
+  y_ConstEnumExcludes,y_ConstEnumOnlyModule,y_Constructor,y_Enum,y_EnumMember,y_EnumMemberExcludes,
+  y_ExportStar,y_ExportValue,y_Function,y_FunctionExcludes,y_FunctionScopedVariable,
+  y_FunctionScopedVariableExcludes,y_GetAccessor,y_GetAccessorExcludes,y_Interface,
+  y_InterfaceExcludes,y_Method,y_MethodExcludes,y_Namespace,y_NamespaceModule,y_ObjectLiteral,
+  y_Optional,y_ParameterExcludes,y_Property,y_PropertyExcludes,y_Prototype,y_RegularEnum,
+  y_RegularEnumExcludes,y_SetAccessor,y_SetAccessorExcludes,y_Signature,y_Type,y_TypeAlias,
+  y_TypeAliasExcludes,y_TypeLiteral,y_TypeParameter,y_TypeParameterExcludes,y_Value,y_ValueModule,
+  y_ValueModuleExcludes,y_Variable}
+use apps.ts.flows.{w_ArrayMutation,w_Assignment,w_BranchLabel,w_Call,w_FalseCondition,w_LoopLabel,w_ReduceLabel,
+  w_Referenced,w_Shared,w_Start,w_SwitchClause,w_TrueCondition,w_Unreachable}
+use apps.ts.state.{P,text_of,slot,lcount,litem,npos,nend,mod_has,is_missing}
+use apps.ts.scanner.{scan,trivia,has,with,s_quiet}
+
+// Nodes keep their numbers from the parser, and the binder adds to their
+// flags. Everything else here is new:
+//   w      four words a node: parent, symbol, flow node, extra record
+//   ext    five words an extra record: local symbol, locals, end flow,
+//          return flow, next container
+//   sy     ten words a symbol: flags, name, parent, members, exports, value
+//          declaration, first and last declaration, export symbol, and
+//          whether a namespace holds more than constant enums
+//   decls  two words a declaration: node, next
+//   ents   four words a table entry: table, name, symbol, next
+//   heads  two words a table: first and last entry
+//   fl     four words a flow node: flags, node, antecedent, extra
+//   lists  two words a list item: flow node, next
+// Number zero stands for nothing in each of them.
+pub type B = {p:P,v:Words,w:Words,ext:Words,sy:Words,decls:Words,ents:Words,heads:Words,slots:Words,
+  fl:Words,lists:Words,labels:Words,later:Words,patterns:Words,states:Words,spine:Words,
+  names:WordMap,spelled:Strings,val:Buffer,errors:Words,module:Bool,ambient:Bool}
+
+// Slots of `v`.
+fn v_container()->usize !{} = 0
+fn v_block()->usize !{} = 1
+fn v_flow()->usize !{} = 2
+fn v_break()->usize !{} = 3
+fn v_continue()->usize !{} = 4
+fn v_return()->usize !{} = 5
+fn v_true()->usize !{} = 6
+fn v_false()->usize !{} = 7
+fn v_exception()->usize !{} = 8
+fn v_switch()->usize !{} = 9
+fn v_labels()->usize !{} = 10
+fn v_emit()->usize !{} = 11
+fn v_this()->usize !{} = 12
+fn v_explicit()->usize !{} = 13
+fn v_effects()->usize !{} = 14
+fn v_pattern()->usize !{} = 15
+fn v_failed()->usize !{} = 16
+fn v_last()->usize !{} = 17
+fn v_round()->usize !{} = 18
+
+fn get(self:B,slot:usize)->usize = word_get(self.v,slot)
+fn put(self:B,slot value:usize)->Unit = word_set(self.v,slot,value)
+fn flow(self:B)->usize = get(v_flow())
+fn go(self:B,f:usize)->Unit = put(v_flow(),f)
+
+// Names that no source text can spell start with byte 254.
+fn n_missing()->usize !{} = 0
+fn n_computed()->usize !{} = 1
+fn n_default()->usize !{} = 2
+fn n_export_equals()->usize !{} = 3
+fn n_constructor()->usize !{} = 4
+fn n_call()->usize !{} = 5
+fn n_new()->usize !{} = 6
+fn n_index()->usize !{} = 7
+fn n_export_star()->usize !{} = 8
+fn n_global()->usize !{} = 9
+fn n_type()->usize !{} = 10
+fn n_object()->usize !{} = 11
+fn n_attributes()->usize !{} = 12
+fn n_class()->usize !{} = 13
+fn n_function()->usize !{} = 14
+fn n_assignment()->usize !{} = 15
+fn n_prototype()->usize !{} = 16
+
+fn intern(self:B,text:Bytes)->usize = {
+  if map_has(self.names,text) { return map_get(self.names,text) }
+  let id=map_len(self.names)
+  map_put(self.names,text,id)
+  text_set(self.spelled,id,text)
+  id
+}
+fn begin(self:B)->Unit = {
+  buf_clear(self.val)
+  buf_push(self.val,254)
+}
+fn hidden(self:B,text:Bytes)->Unit = {
+  begin()
+  buf_append(self.val,text)
+  let id=intern(buf_bytes(self.val))
+}
+pub fn digits(val:Buffer,n:usize)->Unit = {
+  if n>=10 { digits(val,n/10) }
+  buf_push(val,narrow(48+n%10))
+}
+fn built(self:B)->usize = intern(buf_bytes(self.val))
+fn intern_all(self:B)->Unit = {
+  hidden("missing")
+  hidden("computed")
+  let a=intern("default")
+  let b=intern("export=")
+  hidden("constructor")
+  hidden("call")
+  hidden("new")
+  hidden("index")
+  hidden("export")
+  hidden("global")
+  hidden("type")
+  hidden("object")
+  hidden("jsxAttributes")
+  hidden("class")
+  hidden("function")
+  hidden("assignment")
+  let c=intern("prototype")
+}
+
+// Sets of flags.
+pub fn meets(a b:usize)->Bool !{} = {
+  let mut x=a
+  let mut y=b
+  while x>0 && y>0 decreases x {
+    if x%2==1 && y%2==1 { return true }
+    x=x/2
+    y=y/2
+  }
+  false
+}
+fn join(a b:usize)->usize !{} = {
+  let mut sum=a
+  let mut bit=1
+  let mut y=b
+  while y>0 decreases y {
+    if y%2==1 { sum=with(sum,bit) }
+    y=y/2
+    if y>0 { bit=bit*2 }
+  }
+  sum
+}
+fn without(a bit:usize)->usize !{} = if has(a,bit) then a-bit else a
+
+// Nodes.
+fn kd(self:B,n:usize)->usize = word_get(self.p.n,n*8)
+fn nf(self:B,n:usize)->usize = word_get(self.p.n,n*8+3)
+fn set_nf(self:B,n flags:usize)->Unit = word_set(self.p.n,n*8+3,flags)
+fn mark(self:B,n bit:usize)->Unit = set_nf(n,with(nf(n),bit))
+fn unmark(self:B,n bit:usize)->Unit = set_nf(n,without(nf(n),bit))
+fn op(self:B,n:usize)->usize = word_get(self.p.n,n*8+6)
+fn at(self:B,n i:usize)->usize = slot(self.p,n,i)
+fn count(self:B,l:usize)->usize = lcount(self.p,l)
+fn item(self:B,l i:usize)->usize = litem(self.p,l,i)
+fn text(self:B,n:usize)->Bytes = text_of(self.p,n)
+pub fn parent(self:B,n:usize)->usize = word_get(self.w,n*4)
+pub fn symbol(self:B,n:usize)->usize = word_get(self.w,n*4+1)
+fn set_symbol(self:B,n s:usize)->Unit = word_set(self.w,n*4+1,s)
+fn set_flow(self:B,n f:usize)->Unit = word_set(self.w,n*4+2,f)
+fn extra(self:B,n:usize)->usize = {
+  let e=word_get(self.w,n*4+3)
+  if e!=0 { return e }
+  let fresh=word_len(self.ext)/5
+  for i in 0..5 { word_push(self.ext,0) }
+  word_set(self.w,n*4+3,fresh)
+  fresh
+}
+// 0 the local symbol, 1 the table of locals, 2 the flow node at the end,
+// 3 the one after `return`, 4 the next container.
+pub fn linked(self:B,n i:usize)->usize = ext_get(n,i)
+fn ext_get(self:B,n i:usize)->usize = {
+  let e=word_get(self.w,n*4+3)
+  if e==0 then 0 else word_get(self.ext,e*5+i)
+}
+fn ext_set(self:B,n i value:usize)->Unit = word_set(self.ext,extra(n)*5+i,value)
+
+// The slot of a declaration's name, or 9.
+fn name_slot(k:usize)->usize !{} = {
+  if k==k_VariableDeclaration() || k==k_ImportClause() || k==k_NamespaceImport() || k==k_NamespaceExport() ||
+    k==k_EnumMember() || k==k_JsxAttribute() || k==k_MetaProperty() { return 0 }
+  if k==k_ClassDeclaration() || k==k_ClassExpression() || k==k_InterfaceDeclaration() ||
+    k==k_TypeAliasDeclaration() || k==k_EnumDeclaration() || k==k_ModuleDeclaration() ||
+    k==k_ImportEqualsDeclaration() || k==k_ImportSpecifier() || k==k_ExportSpecifier() ||
+    k==k_NamespaceExportDeclaration() || k==k_TypeParameter() || k==k_MethodSignature() ||
+    k==k_PropertySignature() || k==k_PropertyDeclaration() || k==k_GetAccessor() || k==k_SetAccessor() ||
+    k==k_PropertyAssignment() || k==k_ShorthandPropertyAssignment() { return 1 }
+  if k==k_BindingElement() || k==k_FunctionDeclaration() || k==k_FunctionExpression() ||
+    k==k_Parameter() || k==k_MethodDeclaration() || k==k_PropertyAccessExpression() { return 2 }
+  9
+}
+fn name(self:B,n:usize)->usize = {
+  let s=name_slot(kd(n))
+  if s==9 then 0 else at(n,s)
+}
+fn mods(self:B,n:usize)->usize = {
+  let k=kd(n)
+  if k==k_VariableStatement() || k==k_FunctionDeclaration() || k==k_FunctionExpression() ||
+    k==k_ClassDeclaration() || k==k_ClassExpression() || k==k_ClassStaticBlockDeclaration() ||
+    k==k_Constructor() || k==k_GetAccessor() || k==k_SetAccessor() || k==k_MethodDeclaration() ||
+    k==k_PropertyDeclaration() || k==k_InterfaceDeclaration() || k==k_TypeAliasDeclaration() ||
+    k==k_EnumDeclaration() || k==k_ModuleDeclaration() || k==k_ImportEqualsDeclaration() ||
+    k==k_ImportDeclaration() || k==k_ExportAssignment() || k==k_NamespaceExportDeclaration() ||
+    k==k_ExportDeclaration() || k==k_TypeParameter() || k==k_Parameter() || k==k_MethodSignature() ||
+    k==k_PropertySignature() || k==k_IndexSignature() || k==k_ConstructorType() || k==k_ArrowFunction() ||
+    k==k_PropertyAssignment() || k==k_ShorthandPropertyAssignment() { return at(n,0) }
+  0
+}
+fn modified(self:B,n kind:usize)->Bool = mod_has(self.p,mods(n),kind)
+fn body(self:B,n:usize)->usize = {
+  let k=kd(n)
+  if k==k_FunctionDeclaration() || k==k_FunctionExpression() { return at(n,6) }
+  if k==k_Constructor() { return at(n,4) }
+  if k==k_GetAccessor() || k==k_SetAccessor() || k==k_ArrowFunction() { return at(n,5) }
+  if k==k_MethodDeclaration() { return at(n,7) }
+  if k==k_ClassStaticBlockDeclaration() { return at(n,1) }
+  if k==k_ModuleDeclaration() { return at(n,3) }
+  0
+}
+fn initializer(self:B,n:usize)->usize = {
+  let k=kd(n)
+  if k==k_VariableDeclaration() || k==k_BindingElement() || k==k_PropertyAssignment() { return at(n,3) }
+  if k==k_PropertyDeclaration() { return at(n,4) }
+  0
+}
+fn root_declaration(self:B,n:usize)->usize = {
+  let mut r=n
+  let mut fuel=word_len(self.w)
+  while kd(r)==k_BindingElement() decreases fuel {
+    r=parent(parent(r))
+    fuel=fuel-1
+  }
+  r
+}
+fn combined_has(self:B,n kind:usize)->Bool = {
+  let mut r=root_declaration(n)
+  if modified(r,kind) { return true }
+  if kd(r)==k_VariableDeclaration() { r=parent(r) }
+  if kd(r)==k_VariableDeclarationList() { r=parent(r) }
+  kd(r)==k_VariableStatement() && modified(r,kind)
+}
+// Whether `let`, `const` or `using` marks the declaration or its list.
+fn block_flags(self:B,n:usize)->Bool = {
+  let mut r=root_declaration(n)
+  if nf(r)%8!=0 { return true }
+  if kd(r)==k_VariableDeclaration() { r=parent(r) }
+  kd(r)==k_VariableDeclarationList() && nf(r)%8!=0
+}
+fn block_scoped(self:B,n:usize)->Bool = {
+  if block_flags(n) { return true }
+  let r=root_declaration(n)
+  kd(r)==k_VariableDeclaration() && kd(parent(r))==k_CatchClause()
+}
+fn class_like(k:usize)->Bool = k==k_ClassDeclaration() || k==k_ClassExpression()
+fn containing_class(self:B,n:usize)->usize = {
+  let mut r=parent(n)
+  let mut fuel=word_len(self.w)
+  while r!=0 && !class_like(kd(r)) decreases fuel {
+    r=parent(r)
+    fuel=fuel-1
+  }
+  r
+}
+fn pattern(k:usize)->Bool = k==k_ObjectBindingPattern() || k==k_ArrayBindingPattern()
+fn literal_like(k:usize)->Bool = k==k_StringLiteral() || k==k_NoSubstitutionTemplateLiteral() || k==k_NumericLiteral()
+fn signed(self:B,n:usize)->Bool = kd(n)==k_PrefixUnaryExpression() &&
+  (op(n)==k_PlusToken() || op(n)==k_MinusToken()) && kd(at(n,0))==k_NumericLiteral()
+fn unwrap(self:B,n:usize)->usize = {
+  let mut r=n
+  let mut fuel=word_len(self.w)
+  while kd(r)==k_ParenthesizedExpression() decreases fuel {
+    r=at(r,0)
+    fuel=fuel-1
+  }
+  r
+}
+fn dynamic(self:B,name:usize)->Bool = {
+  let k=kd(name)
+  let e=if k==k_ComputedPropertyName() then at(name,0)
+    else if k==k_ElementAccessExpression() then unwrap(at(name,2)) else 0
+  e!=0 && !literal_like(kd(e)) && !signed(e)
+}
+fn dynamic_name(self:B,n:usize)->Bool = {
+  let name=declared_name(n)
+  name!=0 && dynamic(name)
+}
+fn entity(self:B,n:usize)->Bool = {
+  let mut r=n
+  let mut fuel=word_len(self.w)
+  while kd(r)==k_PropertyAccessExpression() && kd(at(r,2))==k_Identifier() decreases fuel {
+    r=at(r,0)
+    fuel=fuel-1
+  }
+  kd(r)==k_Identifier()
+}
+// `f.x = value`, which may add a property to a function.
+fn property_assignment(self:B,n:usize)->Bool = {
+  if kd(at(n,1))!=k_EqualsToken() { return false }
+  let left=at(n,0)
+  let k=kd(left)
+  (k==k_PropertyAccessExpression() && kd(at(left,2))==k_Identifier() || k==k_ElementAccessExpression()) &&
+    entity(at(left,0))
+}
+fn access_name(self:B,n:usize)->usize = {
+  if kd(n)==k_PropertyAccessExpression() { return if kd(at(n,2))==k_Identifier() then at(n,2) else 0 }
+  let arg=unwrap(at(n,2))
+  if literal_like(kd(arg)) then arg else 0
+}
+fn declared_name(self:B,n:usize)->usize = {
+  let k=kd(n)
+  if k==k_BinaryExpression() {
+    if !property_assignment(n) { return 0 }
+    let named=access_name(at(n,0))
+    return if named!=0 then named else at(n,0)
+  }
+  if k==k_ExportAssignment() { return if kd(at(n,2))==k_Identifier() then at(n,2) else 0 }
+  let own=name(n)
+  if own!=0 { return own }
+  if k==k_FunctionExpression() || k==k_ArrowFunction() || k==k_ClassExpression() { return assigned_name(n) }
+  0
+}
+fn assigned_name(self:B,n:usize)->usize = {
+  let up=parent(n)
+  let k=kd(up)
+  if k==k_PropertyAssignment() || k==k_BindingElement() { return name(up) }
+  if k==k_BinaryExpression() && at(up,2)==n {
+    let left=at(up,0)
+    if kd(left)==k_Identifier() { return left }
+    if kd(left)==k_PropertyAccessExpression() { return at(left,2) }
+    if kd(left)==k_ElementAccessExpression() { return access_name(left) }
+  }
+  if k==k_VariableDeclaration() && kd(at(up,0))==k_Identifier() { return at(up,0) }
+  0
+}
+fn global_module(self:B,n:usize)->Bool = op(n)==k_GlobalKeyword()
+fn ambient_module(self:B,n:usize)->Bool =
+  kd(n)==k_ModuleDeclaration() && (kd(at(n,1))==k_StringLiteral() || global_module(n))
+fn augmentation(self:B,n:usize)->Bool = {
+  let up=parent(n)
+  if kd(up)==k_SourceFile() { return self.module }
+  if kd(up)!=k_ModuleBlock() { return false }
+  let outer=parent(up)
+  ambient_module(outer) && kd(parent(outer))==k_SourceFile() && !self.module
+}
+
+// Errors. The spans are those of a declaration's name where it has one.
+fn error(self:B,code start end:usize)->Unit = {
+  word_push(self.errors,code)
+  word_push(self.errors,start)
+  word_push(self.errors,end)
+}
+fn error_first(self:B,n code:usize)->Unit = {
+  word_set(self.p.s,s_quiet(),1)
+  let t=scan(self.p.sc,npos(self.p,n))
+  word_set(self.p.s,s_quiet(),0)
+  error(code,t.start,t.end)
+}
+fn spans_name(k:usize)->Bool = k==k_FunctionDeclaration() || k==k_MethodDeclaration() || k==k_VariableDeclaration() ||
+  k==k_BindingElement() || k==k_ClassDeclaration() || k==k_InterfaceDeclaration() || k==k_ModuleDeclaration() ||
+  k==k_EnumDeclaration() || k==k_EnumMember() || k==k_FunctionExpression() || k==k_GetAccessor() ||
+  k==k_SetAccessor() || k==k_TypeAliasDeclaration() || k==k_PropertyDeclaration() || k==k_PropertySignature() ||
+  k==k_NamespaceImport() || k==k_ClassExpression()
+fn error_on(self:B,n code:usize)->Unit = {
+  let named=if spans_name(kd(n)) then declared_name(n) else n
+  if named==0 { return error_first(n,code) }
+  let start=npos(self.p,named)
+  error(code,if is_missing(self.p,named) then start else trivia(self.p.src,start),nend(self.p,named))
+}
+fn parsed_cleanly(self:B)->Bool = word_len(self.p.errors)==0
+
+// Tables map names to symbols and remember the order of their entries.
+fn new_table(self:B)->usize = {
+  let t=word_len(self.heads)/2
+  word_push(self.heads,0)
+  word_push(self.heads,0)
+  t
+}
+fn seat(self:B,table name:usize)->usize = {
+  let size=word_len(self.slots)
+  let mut i=(table*2654435761+name*1640531527)/65536%size
+  let mut fuel=size
+  while fuel>0 decreases fuel {
+    let e=word_get(self.slots,i)
+    if e==0 || (word_get(self.ents,e*4)==table && word_get(self.ents,e*4+1)==name) { return i }
+    i=if i+1<size then i+1 else 0
+    fuel=fuel-1
+  }
+  i
+}
+fn find(self:B,table name:usize)->usize = {
+  if table==0 { return 0 }
+  let e=word_get(self.slots,seat(table,name))
+  if e==0 then 0 else word_get(self.ents,e*4+2)
+}
+fn store(self:B,table name s:usize)->Unit = {
+  let i=seat(table,name)
+  let old_entry=word_get(self.slots,i)
+  if old_entry!=0 {
+    word_set(self.ents,old_entry*4+2,s)
+    return ()
+  }
+  let e=word_len(self.ents)/4
+  word_push(self.ents,table)
+  word_push(self.ents,name)
+  word_push(self.ents,s)
+  word_push(self.ents,0)
+  word_set(self.slots,i,e)
+  let last=word_get(self.heads,table*2+1)
+  if last==0 { word_set(self.heads,table*2,e) } else { word_set(self.ents,last*4+3,e) }
+  word_set(self.heads,table*2+1,e)
+  if e*2>word_len(self.slots) { widen_table() }
+}
+fn widen_table(self:B)->Unit = {
+  let size=word_len(self.slots)*2
+  word_truncate(self.slots,0)
+  for i in 0..size { word_push(self.slots,0) }
+  for e in 1..word_len(self.ents)/4 {
+    word_set(self.slots,seat(word_get(self.ents,e*4),word_get(self.ents,e*4+1)),e)
+  }
+}
+
+// Symbols.
+pub fn sym(self:B,s i:usize)->usize = word_get(self.sy,s*10+i)
+fn set_sym(self:B,s i value:usize)->Unit = word_set(self.sy,s*10+i,value)
+fn new_symbol(self:B,flags name:usize)->usize = {
+  let s=word_len(self.sy)/10
+  word_push(self.sy,flags)
+  word_push(self.sy,name)
+  for i in 0..8 { word_push(self.sy,0) }
+  s
+}
+fn table_of(self:B,s i:usize)->usize = {
+  let t=sym(s,i)
+  if t!=0 { return t }
+  let fresh=new_table()
+  set_sym(s,i,fresh)
+  fresh
+}
+fn members(self:B,s:usize)->usize = table_of(s,3)
+fn exports(self:B,s:usize)->usize = table_of(s,4)
+fn locals(self:B,n:usize)->usize = {
+  let t=ext_get(n,1)
+  if t!=0 { return t }
+  let fresh=new_table()
+  ext_set(n,1,fresh)
+  fresh
+}
+fn add_declaration(self:B,s n flags:usize)->Unit = {
+  set_sym(s,0,join(sym(s,0),flags))
+  set_symbol(n,s)
+  let mut d=sym(s,6)
+  let mut fuel=word_len(self.decls)
+  while d!=0 && word_get(self.decls,d*2)!=n decreases fuel {
+    d=word_get(self.decls,d*2+1)
+    fuel=fuel-1
+  }
+  if d==0 {
+    let fresh=word_len(self.decls)/2
+    word_push(self.decls,n)
+    word_push(self.decls,0)
+    if sym(s,6)==0 { set_sym(s,6,fresh) } else { word_set(self.decls,sym(s,7)*2+1,fresh) }
+    set_sym(s,7,fresh)
+  }
+  if has(sym(s,0),y_ConstEnumOnlyModule()) &&
+    (has(sym(s,0),y_Function()) || has(sym(s,0),y_Class()) || has(sym(s,0),y_RegularEnum())) {
+    set_sym(s,0,without(sym(s,0),y_ConstEnumOnlyModule()))
+    set_sym(s,9,1)
+  }
+  if meets(flags,y_Value()) { set_value(s,n) }
+}
+fn assigns(k:usize)->Bool = k==k_BinaryExpression() || k==k_PropertyAccessExpression() ||
+  k==k_ElementAccessExpression() || k==k_Identifier() || k==k_CallExpression()
+fn set_value(self:B,s n:usize)->Unit = {
+  let now=sym(s,5)
+  let k=kd(now)
+  if now==0 || (assigns(k) && !assigns(kd(n))) ||
+    (k!=kd(n) && (k==k_ModuleDeclaration() || k==k_Identifier())) { set_sym(s,5,n) }
+}
+
+fn declaration_name(self:B,n:usize)->usize = {
+  let k=kd(n)
+  if k==k_ExportAssignment() { return if op(n)==1 then n_export_equals() else n_default() }
+  let named=declared_name(n)
+  if named!=0 {
+    let t=kd(named)
+    if ambient_module(n) { return module_name(n,named) }
+    if t==k_PrivateIdentifier() {
+      let class=containing_class(n)
+      if class==0 { return n_missing() }
+      begin()
+      buf_append(self.val,"#")
+      digits(self.val,symbol(class))
+      buf_append(self.val,"@")
+      buf_append(self.val,text(named))
+      return built()
+    }
+    if t==k_Identifier() || literal_like(t) { return intern(text(named)) }
+    if t==k_JsxNamespacedName() {
+      buf_clear(self.val)
+      buf_append(self.val,text(at(named,0)))
+      buf_append(self.val,":")
+      buf_append(self.val,text(at(named,1)))
+      return built()
+    }
+    if t==k_ComputedPropertyName() {
+      let e=at(named,0)
+      if literal_like(kd(e)) { return intern(text(e)) }
+      buf_clear(self.val)
+      buf_append(self.val,if op(e)==k_PlusToken() then "+" else "-")
+      buf_append(self.val,text(at(e,0)))
+      return built()
+    }
+    return n_missing()
+  }
+  if k==k_Constructor() { return n_constructor() }
+  if k==k_FunctionType() || k==k_CallSignature() { return n_call() }
+  if k==k_ConstructorType() || k==k_ConstructSignature() { return n_new() }
+  if k==k_IndexSignature() { return n_index() }
+  if k==k_ExportDeclaration() { return n_export_star() }
+  n_missing()
+}
+// The number of `*` in a module name, up to two.
+fn stars(text:Bytes)->usize = {
+  let first=find_byte(text,0,42)
+  if first>=text.len { return 0 }
+  if find_byte(text,first+1,42)<text.len then 2 else 1
+}
+fn module_name(self:B,n named:usize)->usize = {
+  if global_module(n) { return n_global() }
+  let spelling=text(named)
+  let with_attributes=stars(spelling)==1 && at(n,2)!=0
+  if with_attributes { begin() } else { buf_clear(self.val) }
+  buf_append(self.val,"\"")
+  buf_append(self.val,spelling)
+  buf_append(self.val,"\"")
+  if with_attributes {
+    buf_append(self.val,"pattern@")
+    digits(self.val,at(n,2))
+  }
+  built()
+}
+
+fn declare(self:B,table up n includes excludes:usize)->usize = {
+  let default=modified(n,k_DefaultKeyword()) || (kd(n)==k_ExportSpecifier() && text(at(n,1))=="default")
+  let named=if default && up!=0 then n_default() else declaration_name(n)
+  let mut s=0
+  if named==n_missing() { s=new_symbol(0,named) }
+  else {
+    s=find(table,named)
+    if s==0 {
+      s=new_symbol(0,named)
+      store(table,named,s)
+    }
+    else if meets(sym(s,0),excludes) {
+      let flags=sym(s,0)
+      if !((meets(includes,y_Variable()) && has(flags,y_Assignment())) ||
+        (has(includes,y_Assignment()) && meets(flags,y_Variable()))) {
+        conflict(s,n,includes,default)
+        if meets(flags,y_Accessor()) && !same_accessor(flags,includes) { set_sym(s,0,join(flags,y_Accessor())) }
+        s=new_symbol(0,named)
+      }
+    }
+  }
+  add_declaration(s,n,includes)
+  if sym(s,2)==0 { set_sym(s,2,up) }
+  s
+}
+fn same_accessor(a b:usize)->Bool = has(a,y_GetAccessor())==has(b,y_GetAccessor()) &&
+  has(a,y_SetAccessor())==has(b,y_SetAccessor())
+fn conflict(self:B,s n includes:usize,default:Bool)->Unit = {
+  let flags=sym(s,0)
+  let mut code=if has(flags,y_BlockScopedVariable()) then d_Cannot_redeclare_block_scoped_variable_0()
+    else d_Duplicate_identifier_0()
+  if meets(flags,y_Enum()) || meets(includes,y_Enum()) {
+    code=d_Enum_declarations_can_only_merge_with_namespace_or_other_enum_declarations()
+  }
+  if sym(s,6)!=0 && (default || (kd(n)==k_ExportAssignment() && op(n)!=1)) {
+    code=d_A_module_cannot_have_multiple_default_exports()
+  }
+  let mut d=sym(s,6)
+  let mut fuel=word_len(self.decls)
+  while d!=0 decreases fuel {
+    error_on(or_node(word_get(self.decls,d*2)),code)
+    d=word_get(self.decls,d*2+1)
+    fuel=fuel-1
+  }
+  error_on(or_node(n),code)
+}
+fn or_node(self:B,n:usize)->usize = {
+  let named=declared_name(n)
+  if named!=0 then named else n
+}
+fn bind_name(self:B,table up n includes excludes:usize)->Unit = {
+  let s=declare(table,up,n,includes,excludes)
+}
+
+// Where a declaration belongs.
+fn declare_in_module(self:B,n flags excludes:usize)->Unit = {
+  let c=get(v_container())
+  let s=symbol(c)
+  let exported=combined_has(n,k_ExportKeyword())
+  if has(flags,y_Alias()) {
+    if kd(n)==k_ExportSpecifier() || (kd(n)==k_ImportEqualsDeclaration() && exported) {
+      return bind_name(exports(s),s,n,flags,excludes)
+    }
+    return bind_name(locals(c),0,n,flags,excludes)
+  }
+  if !ambient_module(n) && (exported || has(nf(c),f_ExportContext())) {
+    if modified(n,k_DefaultKeyword()) && declaration_name(n)==n_missing() {
+      return bind_name(exports(s),s,n,flags,excludes)
+    }
+    let kind=if meets(flags,y_Value()) then y_ExportValue() else 0
+    let local=declare(locals(c),0,n,kind,excludes)
+    let shown=declare(exports(s),s,n,flags,excludes)
+    set_sym(local,8,shown)
+    ext_set(n,0,local)
+    return ()
+  }
+  bind_name(locals(c),0,n,flags,excludes)
+}
+fn declare_here(self:B,n flags excludes:usize)->Unit = {
+  let c=get(v_container())
+  let k=kd(c)
+  if k==k_ModuleDeclaration() || (k==k_SourceFile() && self.module) { return declare_in_module(n,flags,excludes) }
+  let s=symbol(c)
+  if class_like(k) {
+    let table=if modified(n,k_StaticKeyword()) && class_element(kd(n)) then exports(s) else members(s)
+    return bind_name(table,s,n,flags,excludes)
+  }
+  if k==k_EnumDeclaration() { return bind_name(exports(s),s,n,flags,excludes) }
+  if k==k_TypeLiteral() || k==k_ObjectLiteralExpression() || k==k_InterfaceDeclaration() || k==k_JsxAttributes() {
+    return bind_name(members(s),s,n,flags,excludes)
+  }
+  bind_name(locals(c),0,n,flags,excludes)
+}
+fn class_element(k:usize)->Bool = k==k_Constructor() || k==k_PropertyDeclaration() || k==k_MethodDeclaration() ||
+  k==k_GetAccessor() || k==k_SetAccessor() || k==k_IndexSignature() || k==k_ClassStaticBlockDeclaration()
+fn declare_in_block(self:B,n flags excludes:usize)->Unit = {
+  let b=get(v_block())
+  if kd(b)==k_ModuleDeclaration() || (kd(b)==k_SourceFile() && self.module) {
+    return declare_in_module(n,flags,excludes)
+  }
+  bind_name(locals(b),0,n,flags,excludes)
+}
+fn anonymous(self:B,n flags named:usize)->Unit = {
+  let s=new_symbol(flags,named)
+  if has(flags,y_EnumMember()) || meets(flags,y_ClassMember()) { set_sym(s,2,symbol(get(v_container()))) }
+  add_declaration(s,n,flags)
+}
+
+// Control flow.
+fn new_flow(self:B,flags n from more:usize)->usize = {
+  let f=word_len(self.fl)/4
+  word_push(self.fl,flags)
+  word_push(self.fl,n)
+  word_push(self.fl,from)
+  word_push(self.fl,more)
+  f
+}
+fn dead()->usize !{} = 1
+fn branch(self:B)->usize = new_flow(w_BranchLabel(),0,0,0)
+fn loop_label(self:B)->usize = new_flow(w_LoopLabel(),0,0,0)
+fn refer(self:B,f:usize)->Unit = {
+  let flags=word_get(self.fl,f*4)
+  word_set(self.fl,f*4,with(flags,if has(flags,w_Referenced()) then w_Shared() else w_Referenced()))
+}
+fn joins(self:B,label:usize)->usize = word_get(self.fl,label*4+2)
+fn arrive(self:B,label from:usize)->Unit = {
+  if from==dead() { return () }
+  let mut l=joins(label)
+  let mut last=0
+  let mut fuel=word_len(self.lists)
+  while l!=0 decreases fuel {
+    if word_get(self.lists,l*2)==from { return () }
+    last=l
+    l=word_get(self.lists,l*2+1)
+    fuel=fuel-1
+  }
+  let fresh=new_list(from,0)
+  if last==0 { word_set(self.fl,label*4+2,fresh) } else { word_set(self.lists,last*2+1,fresh) }
+  refer(from)
+}
+fn new_list(self:B,f next:usize)->usize = {
+  let l=word_len(self.lists)/2
+  word_push(self.lists,f)
+  word_push(self.lists,next)
+  l
+}
+// A copy of `l` that goes on with `tail`.
+fn chain(self:B,l tail:usize)->usize = {
+  if l==0 { return tail }
+  let first=new_list(word_get(self.lists,l*2),tail)
+  let mut last=first
+  let mut from=word_get(self.lists,l*2+1)
+  let mut fuel=word_len(self.lists)
+  while from!=0 decreases fuel {
+    let fresh=new_list(word_get(self.lists,from*2),tail)
+    word_set(self.lists,last*2+1,fresh)
+    last=fresh
+    from=word_get(self.lists,from*2+1)
+    fuel=fuel-1
+  }
+  first
+}
+fn finish(self:B,label:usize)->usize = {
+  let l=joins(label)
+  if l==0 { return dead() }
+  if word_get(self.lists,l*2+1)==0 then word_get(self.lists,l*2) else label
+}
+fn condition(self:B,flags from e:usize)->usize = {
+  if from==dead() { return from }
+  let yes=flags==w_TrueCondition()
+  if e==0 { return if yes then from else dead() }
+  let k=kd(e)
+  if (k==k_TrueKeyword() && !yes || k==k_FalseKeyword() && yes) && !starts_chain(e) &&
+    !(kd(parent(e))==k_BinaryExpression() && kd(at(parent(e),1))==k_QuestionQuestionToken()) { return dead() }
+  if !narrowing(e) { return from }
+  refer(from)
+  new_flow(flags,e,from,0)
+}
+fn arrive_both(self:B,yes no e:usize)->Unit = {
+  arrive(yes,condition(w_TrueCondition(),flow(),e))
+  arrive(no,condition(w_FalseCondition(),flow(),e))
+}
+fn mutate(self:B,flags n:usize)->Unit = {
+  refer(flow())
+  put(v_effects(),1)
+  let f=new_flow(flags,n,flow(),0)
+  if get(v_exception())!=0 { arrive(get(v_exception()),f) }
+  go(f)
+}
+fn call_flow(self:B,n:usize)->Unit = {
+  refer(flow())
+  put(v_effects(),1)
+  go(new_flow(w_Call(),n,flow(),0))
+}
+fn clause_flow(self:B,from n first last:usize)->usize = {
+  refer(from)
+  new_flow(w_SwitchClause(),n,from,first+last*4294967296)
+}
+fn reduced(self:B,label l from:usize)->usize = new_flow(w_ReduceLabel(),label,from,l)
+
+// Optional chains.
+fn question(self:B,n:usize)->usize = {
+  let k=kd(n)
+  if k==k_PropertyAccessExpression() || k==k_ElementAccessExpression() || k==k_CallExpression() then at(n,1) else 0
+}
+fn in_chain(self:B,n:usize)->Bool = {
+  let k=kd(n)
+  has(nf(n),f_OptionalChain()) && (k==k_PropertyAccessExpression() || k==k_ElementAccessExpression() ||
+    k==k_CallExpression() || k==k_NonNullExpression())
+}
+fn chain_root(self:B,n:usize)->Bool = in_chain(n) && question(n)!=0
+fn outermost(self:B,n:usize)->Bool = {
+  let up=parent(n)
+  !in_chain(up) || chain_root(up) || at(up,0)!=n
+}
+fn starts_chain(self:B,n:usize)->Bool = chain_root(parent(n)) && at(parent(n),0)==n
+
+// Which expressions can narrow a type.
+fn logical_token(t:usize)->Bool = t==k_AmpersandAmpersandToken() || t==k_BarBarToken() || t==k_QuestionQuestionToken()
+fn logical_assignment(t:usize)->Bool = t==k_AmpersandAmpersandEqualsToken() || t==k_BarBarEqualsToken() ||
+  t==k_QuestionQuestionEqualsToken()
+fn assignment(t:usize)->Bool = t>=k_FirstAssignment() && t<=k_LastAssignment()
+fn negation(self:B,n:usize)->Bool = kd(n)==k_PrefixUnaryExpression() && op(n)==k_ExclamationToken()
+fn narrowing(self:B,n:usize)->Bool = {
+  let k=kd(n)
+  if k==k_Identifier() || k==k_ThisKeyword() { return true }
+  if k==k_PropertyAccessExpression() || k==k_ElementAccessExpression() { return holds_reference(n) }
+  if k==k_CallExpression() {
+    let args=at(n,3)
+    for i in 0..count(args) { if holds_reference(item(args,i)) { return true } }
+    let callee=at(n,0)
+    return kd(callee)==k_PropertyAccessExpression() && holds_reference(at(callee,0))
+  }
+  if k==k_ParenthesizedExpression() || k==k_NonNullExpression() || k==k_TypeOfExpression() || negation(n) {
+    return narrowing(at(n,0))
+  }
+  if k!=k_BinaryExpression() { return false }
+  let t=kd(at(n,1))
+  if t==k_EqualsToken() || logical_assignment(t) { return holds_reference(at(n,0)) }
+  if t==k_EqualsEqualsToken() || t==k_ExclamationEqualsToken() || t==k_EqualsEqualsEqualsToken() ||
+    t==k_ExclamationEqualsEqualsToken() {
+    let left=unwrap(at(n,0))
+    let right=unwrap(at(n,2))
+    return narrowable(left) || narrowable(right) || typeof_test(right,left) || typeof_test(left,right) ||
+      (boolean(kd(right)) && narrowing(left)) || (boolean(kd(left)) && narrowing(right))
+  }
+  if t==k_InstanceOfKeyword() { return narrowable(at(n,0)) }
+  if t==k_InKeyword() || t==k_CommaToken() { return narrowing(at(n,2)) }
+  false
+}
+fn boolean(k:usize)->Bool = k==k_TrueKeyword() || k==k_FalseKeyword()
+fn typeof_test(self:B,n value:usize)->Bool = kd(n)==k_TypeOfExpression() && narrowable(at(n,0)) &&
+  (kd(value)==k_StringLiteral() || kd(value)==k_NoSubstitutionTemplateLiteral())
+fn narrowable(self:B,n:usize)->Bool = {
+  let k=kd(n)
+  if k==k_ParenthesizedExpression() { return narrowable(at(n,0)) }
+  if k==k_BinaryExpression() {
+    let t=kd(at(n,1))
+    if t==k_EqualsToken() { return narrowable(at(n,0)) }
+    if t==k_CommaToken() { return narrowable(at(n,2)) }
+  }
+  holds_reference(n)
+}
+fn holds_reference(self:B,n:usize)->Bool = reference(n) || (in_chain(n) && holds_reference(at(n,0)))
+fn reference(self:B,n:usize)->Bool = {
+  let k=kd(n)
+  if k==k_Identifier() || k==k_ThisKeyword() || k==k_SuperKeyword() || k==k_MetaProperty() { return true }
+  if k==k_PropertyAccessExpression() || k==k_ParenthesizedExpression() || k==k_NonNullExpression() {
+    return reference(at(n,0))
+  }
+  if k==k_ElementAccessExpression() {
+    let arg=at(n,2)
+    return literal_like(kd(arg)) || (entity(arg) && reference(at(n,0)))
+  }
+  if k!=k_BinaryExpression() { return false }
+  let t=kd(at(n,1))
+  (t==k_CommaToken() && reference(at(n,2))) || (assignment(t) && left_side(kd(at(n,0))))
+}
+fn left_side(k:usize)->Bool = k==k_PropertyAccessExpression() || k==k_ElementAccessExpression() ||
+  k==k_NewExpression() || k==k_CallExpression() || k==k_JsxElement() || k==k_JsxSelfClosingElement() ||
+  k==k_JsxFragment() || k==k_TaggedTemplateExpression() || k==k_ArrayLiteralExpression() ||
+  k==k_ParenthesizedExpression() || k==k_ObjectLiteralExpression() || k==k_ClassExpression() ||
+  k==k_FunctionExpression() || k==k_Identifier() || k==k_PrivateIdentifier() || k==k_RegularExpressionLiteral() ||
+  k==k_NumericLiteral() || k==k_BigIntLiteral() || k==k_StringLiteral() || k==k_NoSubstitutionTemplateLiteral() ||
+  k==k_TemplateExpression() || k==k_FalseKeyword() || k==k_NullKeyword() || k==k_ThisKeyword() ||
+  k==k_TrueKeyword() || k==k_SuperKeyword() || k==k_NonNullExpression() || k==k_ExpressionWithTypeArguments() ||
+  k==k_MetaProperty() || k==k_ImportKeyword() || k==k_MissingDeclaration()
+fn dotted(self:B,n:usize)->Bool = {
+  let k=kd(n)
+  if k==k_PropertyAccessExpression() || k==k_ParenthesizedExpression() { return dotted(at(n,0)) }
+  k==k_Identifier() || k==k_ThisKeyword() || k==k_SuperKeyword() || k==k_MetaProperty()
+}
+fn logical(self:B,n:usize)->Bool = {
+  let mut r=n
+  let mut fuel=word_len(self.w)
+  while kd(r)==k_ParenthesizedExpression() || negation(r) decreases fuel {
+    r=at(r,0)
+    fuel=fuel-1
+  }
+  kd(r)==k_BinaryExpression() && logical_token(kd(at(r,1)))
+}
+fn statement_condition(self:B,n:usize)->Bool = {
+  let up=parent(n)
+  let k=kd(up)
+  if k==k_IfStatement() || k==k_WhileStatement() || k==k_ConditionalExpression() { return at(up,0)==n }
+  if k==k_DoStatement() || k==k_ForStatement() { return at(up,1)==n }
+  false
+}
+fn top_logical(self:B,n:usize)->Bool = {
+  let mut r=n
+  let mut fuel=word_len(self.w)
+  while kd(parent(r))==k_ParenthesizedExpression() || negation(parent(r)) decreases fuel {
+    r=parent(r)
+    fuel=fuel-1
+  }
+  let up=parent(r)
+  !statement_condition(r) && !logical(up) && !(in_chain(up) && at(up,0)==r)
+}
+fn steps(t:usize)->Bool = t==k_PlusPlusToken() || t==k_MinusMinusToken()
+fn assigned(self:B,n:usize)->Bool = {
+  let mut r=n
+  let mut fuel=word_len(self.w)
+  while fuel>0 decreases fuel {
+    fuel=fuel-1
+    let up=parent(r)
+    let k=kd(up)
+    if k==k_BinaryExpression() { return assignment(kd(at(up,1))) && at(up,0)==r }
+    if k==k_PrefixUnaryExpression() || k==k_PostfixUnaryExpression() { return steps(op(up)) }
+    if k==k_ForInStatement() || k==k_ForOfStatement() { return at(up,1)==r }
+    if k==k_ParenthesizedExpression() || k==k_ArrayLiteralExpression() || k==k_SpreadElement() ||
+      k==k_NonNullExpression() { r=up }
+    else if k==k_SpreadAssignment() { r=parent(up) }
+    else if k==k_ShorthandPropertyAssignment() {
+      if at(up,1)!=r { return false }
+      r=parent(up)
+    }
+    else if k==k_PropertyAssignment() {
+      if at(up,1)==r { return false }
+      r=parent(up)
+    }
+    else { return false }
+  }
+  false
+}
+
+// Containers. Bits: 1 container, 2 block scope, 4 control flow, 8 function,
+// 16 function expression, 32 locals, 64 interface, 128 method of an object
+// or class expression, 512 passes `this` on.
+fn container_bits(self:B,n:usize)->usize = {
+  let k=kd(n)
+  if class_like(k) || k==k_EnumDeclaration() || k==k_ObjectLiteralExpression() || k==k_TypeLiteral() ||
+    k==k_JsxAttributes() { return 1 }
+  if k==k_InterfaceDeclaration() { return 65 }
+  if k==k_ModuleDeclaration() || k==k_TypeAliasDeclaration() || k==k_MappedType() || k==k_IndexSignature() { return 33 }
+  if k==k_SourceFile() { return 37 }
+  if object_method(n) { return 173 }
+  if k==k_GetAccessor() || k==k_SetAccessor() || k==k_MethodDeclaration() || k==k_Constructor() ||
+    k==k_FunctionDeclaration() || k==k_ClassStaticBlockDeclaration() { return 45 }
+  if k==k_MethodSignature() || k==k_CallSignature() || k==k_FunctionType() || k==k_ConstructSignature() ||
+    k==k_ConstructorType() { return 557 }
+  if k==k_FunctionExpression() { return 61 }
+  if k==k_ArrowFunction() { return 573 }
+  if k==k_ModuleBlock() { return 4 }
+  if k==k_PropertyDeclaration() { return if at(n,4)!=0 then 4 else 0 }
+  if k==k_CatchClause() || k==k_ForStatement() || k==k_ForInStatement() || k==k_ForOfStatement() ||
+    k==k_CaseBlock() { return 34 }
+  if k==k_Block() {
+    let up=kd(parent(n))
+    return if function_like(up) || up==k_ClassStaticBlockDeclaration() then 0 else 34
+  }
+  0
+}
+fn function_like(k:usize)->Bool = k==k_MethodSignature() || k==k_CallSignature() || k==k_ConstructSignature() ||
+  k==k_IndexSignature() || k==k_FunctionType() || k==k_ConstructorType() || k==k_FunctionDeclaration() ||
+  k==k_MethodDeclaration() || k==k_Constructor() || k==k_GetAccessor() || k==k_SetAccessor() ||
+  k==k_FunctionExpression() || k==k_ArrowFunction()
+fn object_method(self:B,n:usize)->Bool = {
+  let k=kd(n)
+  if k!=k_MethodDeclaration() && k!=k_GetAccessor() && k!=k_SetAccessor() { return false }
+  let up=kd(parent(n))
+  up==k_ObjectLiteralExpression() || up==k_ClassExpression()
+}
+
+// Visit one node.
+fn bind(self:B,n:usize)->Unit = {
+  if n==0 { return () }
+  let k=kd(n)
+  if k==k_BinaryExpression() && plain(at(n,0)) && plain(n) { return operators(n) }
+  visit(n,k)
+  let mut failed=has(nf(n),f_ThisNodeHasError())
+  if k>k_LastToken() {
+    let saved=get(v_failed())
+    put(v_failed(),0)
+    let bits=container_bits(n)
+    if bits==0 { children(n,k) } else { container(n,k,bits) }
+    if get(v_failed())!=0 { failed=true }
+    put(v_failed(),saved)
+  }
+  if failed {
+    mark(n,f_ThisNodeOrAnySubNodesHasError())
+    put(v_failed(),1)
+  }
+}
+// Operators such as `+` neither branch nor declare. Generated code can chain
+// thousands of them, so this follows the left operands with a loop.
+fn plain(self:B,n:usize)->Bool = {
+  if kd(n)!=k_BinaryExpression() { return false }
+  let t=kd(at(n,1))
+  !assignment(t) && !logical_token(t) && t!=k_CommaToken()
+}
+fn operators(self:B,n:usize)->Unit = {
+  let failed=get(v_failed())
+  let inside=get(v_pattern())
+  let first=word_len(self.spine)
+  put(v_failed(),0)
+  put(v_pattern(),0)
+  let mut r=n
+  let mut fuel=word_len(self.w)
+  while plain(r) decreases fuel {
+    word_push(self.spine,r)
+    r=at(r,0)
+    fuel=fuel-1
+  }
+  bind(r)
+  while word_len(self.spine)>first decreases word_len(self.spine) {
+    r=word_get(self.spine,word_len(self.spine)-1)
+    word_truncate(self.spine,word_len(self.spine)-1)
+    bind(at(r,1))
+    bind(at(r,2))
+    if has(nf(r),f_ThisNodeHasError()) || get(v_failed())!=0 {
+      mark(r,f_ThisNodeOrAnySubNodesHasError())
+      put(v_failed(),1)
+    }
+  }
+  if failed!=0 { put(v_failed(),1) }
+  put(v_pattern(),inside)
+}
+fn visit(self:B,n k:usize)->Unit = {
+  if k==k_Identifier() {
+    set_flow(n,flow())
+    return check_identifier(n)
+  }
+  if k<=k_LastToken() {
+    if k==k_ThisKeyword() || k==k_SuperKeyword() {
+      if k==k_ThisKeyword() { put(v_this(),1) }
+      set_flow(n,flow())
+    }
+    else if k==k_PrivateIdentifier() && parsed_cleanly() && text(n)=="#constructor" {
+      error_on(n,d_X_constructor_is_a_reserved_word())
+    }
+    return ()
+  }
+  if k==k_QualifiedName() { if in_type_query(n) { set_flow(n,flow()) } }
+  else if k==k_MetaProperty() { set_flow(n,flow()) }
+  else if k==k_PropertyAccessExpression() || k==k_ElementAccessExpression() { if reference(n) { set_flow(n,flow()) } }
+  else if k==k_BinaryExpression() {
+    if property_assignment(n) {
+      word_push(self.later,n)
+      word_push(self.later,get(v_container()))
+      word_push(self.later,get(v_block()))
+    }
+    if assignment(kd(at(n,1))) && left_side(kd(at(n,0))) { check_eval(n,at(n,0)) }
+  }
+  else if k==k_CatchClause() { if at(n,0)!=0 { check_eval(n,at(at(n,0),0)) } }
+  else if k==k_DeleteExpression() {
+    if kd(at(n,0))==k_Identifier() {
+      error_on(at(n,0),d_X_delete_cannot_be_called_on_an_identifier_in_strict_mode())
+    }
+  }
+  else if k==k_PostfixUnaryExpression() { check_eval(n,at(n,0)) }
+  else if k==k_PrefixUnaryExpression() { if steps(op(n)) { check_eval(n,at(n,0)) } }
+  else if k==k_WithStatement() { error_first(n,d_X_with_statements_are_not_allowed_in_strict_mode()) }
+  else if k==k_LabeledStatement() {
+    if declares(kd(at(n,1))) { error_first(at(n,0),d_A_label_is_not_allowed_here()) }
+  }
+  else if k==k_ThisType() { put(v_this(),1) }
+  else { visit_declaration(n,k) }
+}
+fn visit_declaration(self:B,n k:usize)->Unit = {
+  if k==k_TypeParameter() { type_parameter(n) }
+  else if k==k_Parameter() { parameter(n) }
+  else if k==k_VariableDeclaration() { variable(n) }
+  else if k==k_BindingElement() {
+    set_flow(n,flow())
+    variable(n)
+  }
+  else if k==k_PropertyDeclaration() || k==k_PropertySignature() {
+    let auto=k==k_PropertyDeclaration() && modified(n,k_AccessorKeyword())
+    member(n,(if auto then y_Accessor() else y_Property())+optional(n),
+      if auto then y_AccessorExcludes() else y_PropertyExcludes())
+  }
+  else if k==k_PropertyAssignment() || k==k_ShorthandPropertyAssignment() { member(n,y_Property(),y_PropertyExcludes()) }
+  else if k==k_EnumMember() { member(n,y_EnumMember(),y_EnumMemberExcludes()) }
+  else if k==k_CallSignature() || k==k_ConstructSignature() || k==k_IndexSignature() { declare_here(n,y_Signature(),0) }
+  else if k==k_MethodDeclaration() || k==k_MethodSignature() {
+    let literal=k==k_MethodDeclaration() && kd(parent(n))==k_ObjectLiteralExpression()
+    member(n,y_Method()+optional(n),if literal then y_Value() else y_MethodExcludes())
+  }
+  else if k==k_FunctionDeclaration() {
+    note_async(n)
+    if !has(nf(n),f_Ambient()) { check_eval(n,at(n,2)) }
+    declare_in_block(n,y_Function(),y_FunctionExcludes())
+  }
+  else if k==k_Constructor() { declare_here(n,y_Constructor(),0) }
+  else if k==k_GetAccessor() { member(n,y_GetAccessor(),y_GetAccessorExcludes()) }
+  else if k==k_SetAccessor() { member(n,y_SetAccessor(),y_SetAccessorExcludes()) }
+  else if k==k_FunctionType() || k==k_ConstructorType() { signature_type(n) }
+  else if k==k_TypeLiteral() || k==k_MappedType() { anonymous(n,y_TypeLiteral(),n_type()) }
+  else if k==k_ObjectLiteralExpression() { anonymous(n,y_ObjectLiteral(),n_object()) }
+  else if k==k_FunctionExpression() || k==k_ArrowFunction() { function_value(n,k) }
+  else if class_like(k) { class(n,k) }
+  else if k==k_InterfaceDeclaration() { declare_in_block(n,y_Interface(),y_InterfaceExcludes()) }
+  else if k==k_TypeAliasDeclaration() { declare_in_block(n,y_TypeAlias(),y_TypeAliasExcludes()) }
+  else if k==k_EnumDeclaration() {
+    if modified(n,k_ConstKeyword()) { declare_in_block(n,y_ConstEnum(),y_ConstEnumExcludes()) }
+    else { declare_in_block(n,y_RegularEnum(),y_RegularEnumExcludes()) }
+  }
+  else if k==k_ModuleDeclaration() { module(n) }
+  else if k==k_ImportEqualsDeclaration() || k==k_NamespaceImport() || k==k_ImportSpecifier() ||
+    k==k_ExportSpecifier() || (k==k_ImportClause() && at(n,0)!=0) { declare_here(n,y_Alias(),y_AliasExcludes()) }
+  else if k==k_NamespaceExportDeclaration() { global_export(n) }
+  else if k==k_ExportDeclaration() { export_declaration(n) }
+  else if k==k_ExportAssignment() { export_assignment(n) }
+  else if k==k_SourceFile() {
+    export_context(n)
+    if self.module { anonymous(n,y_ValueModule(),n_missing()) }
+  }
+  else if k==k_JsxAttributes() { anonymous(n,y_ObjectLiteral(),n_attributes()) }
+  else if k==k_JsxAttribute() { declare_here(n,y_Property(),y_PropertyExcludes()) }
+}
+fn in_type_query(self:B,n:usize)->Bool = {
+  let mut r=n
+  let mut fuel=word_len(self.w)
+  while kd(r)==k_QualifiedName() || kd(r)==k_Identifier() decreases fuel {
+    r=parent(r)
+    fuel=fuel-1
+  }
+  kd(r)==k_TypeQuery()
+}
+fn declares(k:usize)->Bool = k==k_FunctionDeclaration() || k==k_MissingDeclaration() || k==k_ClassDeclaration() ||
+  k==k_InterfaceDeclaration() || k==k_TypeAliasDeclaration() || k==k_EnumDeclaration() ||
+  k==k_ModuleDeclaration() || k==k_ImportDeclaration() || k==k_ImportEqualsDeclaration() ||
+  k==k_ExportDeclaration() || k==k_ExportAssignment() || k==k_NamespaceExportDeclaration() ||
+  k==k_VariableStatement()
+
+// Declarations.
+fn optional(self:B,n:usize)->usize = {
+  let k=kd(n)
+  let mark=if k==k_MethodDeclaration() then at(n,3) else at(n,2)
+  if kd(mark)==k_QuestionToken() then y_Optional() else 0
+}
+fn is_async(self:B,n:usize)->Bool = {
+  let k=kd(n)
+  if k!=k_FunctionDeclaration() && k!=k_FunctionExpression() && k!=k_ArrowFunction() && k!=k_MethodDeclaration() {
+    return false
+  }
+  body(n)!=0 && (k==k_ArrowFunction() || at(n,1)==0) && modified(n,k_AsyncKeyword())
+}
+fn note_async(self:B,n:usize)->Unit = {
+  if !self.ambient && !has(nf(n),f_Ambient()) && is_async(n) { put(v_emit(),1) }
+}
+fn member(self:B,n flags excludes:usize)->Unit = {
+  note_async(n)
+  if object_method(n) { set_flow(n,flow()) }
+  if dynamic_name(n) { anonymous(n,flags,n_computed()) } else { declare_here(n,flags,excludes) }
+}
+fn function_value(self:B,n k:usize)->Unit = {
+  note_async(n)
+  set_flow(n,flow())
+  let mut named=n_function()
+  if k==k_FunctionExpression() && at(n,2)!=0 {
+    if !has(nf(n),f_Ambient()) { check_eval(n,at(n,2)) }
+    named=intern(text(at(n,2)))
+  }
+  anonymous(n,y_Function(),named)
+}
+fn class(self:B,n k:usize)->Unit = {
+  if k==k_ClassDeclaration() { declare_in_block(n,y_Class(),y_ClassExcludes()) }
+  else { anonymous(n,y_Class(),if at(n,1)!=0 then intern(text(at(n,1))) else n_class()) }
+  let s=symbol(n)
+  let own=new_symbol(y_Property()+y_Prototype(),n_prototype())
+  let taken=find(exports(s),n_prototype())
+  if taken!=0 && sym(taken,6)!=0 { error_on(word_get(self.decls,sym(taken,6)*2),d_Duplicate_identifier_0()) }
+  store(exports(s),n_prototype(),own)
+  set_sym(own,2,s)
+}
+fn signature_type(self:B,n:usize)->Unit = {
+  let named=declaration_name(n)
+  let s=new_symbol(y_Signature(),named)
+  add_declaration(s,n,y_Signature())
+  let holder=new_symbol(y_TypeLiteral(),n_type())
+  add_declaration(holder,n,y_TypeLiteral())
+  store(members(holder),named,s)
+}
+fn variable(self:B,n:usize)->Unit = {
+  let named=name(n)
+  check_eval(n,named)
+  if named==0 || pattern(kd(named)) { return () }
+  if block_scoped(n) { declare_in_block(n,y_BlockScopedVariable(),y_BlockScopedVariableExcludes()) }
+  else if kd(root_declaration(n))==k_Parameter() { declare_here(n,y_FunctionScopedVariable(),y_ParameterExcludes()) }
+  else { declare_here(n,y_FunctionScopedVariable(),y_FunctionScopedVariableExcludes()) }
+}
+fn parameters(self:B,n:usize)->usize = {
+  let k=kd(n)
+  if k==k_FunctionDeclaration() || k==k_FunctionExpression() { return at(n,4) }
+  if k==k_MethodDeclaration() { return at(n,5) }
+  if k==k_Constructor() || k==k_ConstructorType() || k==k_ArrowFunction() { return at(n,2) }
+  if k==k_GetAccessor() || k==k_SetAccessor() { return at(n,3) }
+  if k==k_MethodSignature() { return at(n,4) }
+  if k==k_CallSignature() || k==k_ConstructSignature() || k==k_FunctionType() || k==k_IndexSignature() { return at(n,1) }
+  0
+}
+fn parameter(self:B,n:usize)->Unit = {
+  let named=at(n,2)
+  let up=parent(n)
+  if !has(nf(n),f_Ambient()) { check_eval(n,named) }
+  if pattern(kd(named)) {
+    let all=parameters(up)
+    let mut i=0
+    while i<count(all) && item(all,i)!=n decreases count(all)-i { i=i+1 }
+    buf_clear(self.val)
+    buf_append(self.val,"__")
+    digits(self.val,i)
+    anonymous(n,y_FunctionScopedVariable(),built())
+  }
+  else { declare_here(n,y_FunctionScopedVariable(),y_ParameterExcludes()) }
+  if kd(up)==k_Constructor() && (modified(n,k_PublicKeyword()) || modified(n,k_PrivateKeyword()) ||
+    modified(n,k_ProtectedKeyword()) || modified(n,k_ReadonlyKeyword()) || modified(n,k_OverrideKeyword())) {
+    let s=symbol(parent(up))
+    bind_name(members(s),s,n,y_Property()+(if at(n,3)!=0 then y_Optional() else 0),y_PropertyExcludes())
+  }
+}
+fn type_parameter(self:B,n:usize)->Unit = {
+  if kd(parent(n))!=k_InferType() { return declare_here(n,y_TypeParameter(),y_TypeParameterExcludes()) }
+  // `infer T` belongs to the conditional type whose `extends` part holds it.
+  let mut r=parent(n)
+  let mut fuel=word_len(self.w)
+  while r!=0 && !(kd(parent(r))==k_ConditionalType() && at(parent(r),1)==r) decreases fuel {
+    r=parent(r)
+    fuel=fuel-1
+  }
+  if r==0 { anonymous(n,y_TypeParameter(),declaration_name(n)) }
+  else { bind_name(locals(parent(r)),0,n,y_TypeParameter(),y_TypeParameterExcludes()) }
+}
+fn export_context(self:B,n:usize)->Unit = {
+  if has(nf(n),f_Ambient()) && !has_exports(n) { mark(n,f_ExportContext()) } else { unmark(n,f_ExportContext()) }
+}
+fn has_exports(self:B,n:usize)->Bool = {
+  let holder=if kd(n)==k_SourceFile() then n else body(n)
+  if holder!=n && kd(holder)!=k_ModuleBlock() { return false }
+  let all=at(holder,0)
+  for i in 0..count(all) {
+    let k=kd(item(all,i))
+    if k==k_ExportDeclaration() || k==k_ExportAssignment() { return true }
+  }
+  false
+}
+fn module(self:B,n:usize)->Unit = {
+  export_context(n)
+  if ambient_module(n) {
+    if modified(n,k_ExportKeyword()) {
+      error_first(n,
+        d_X_export_modifier_cannot_be_applied_to_ambient_modules_and_module_augmentations_since_they_are_always_visible())
+    }
+    if augmentation(n) {
+      let state=module_symbol(n)
+      return ()
+    }
+    let named=at(n,1)
+    declare_here(n,y_ValueModule(),y_ValueModuleExcludes())
+    if kd(named)==k_StringLiteral() {
+      let found=stars(text(named))
+      if found==2 { error_first(named,d_Pattern_0_can_have_at_most_one_Asterisk_character()) }
+      else if found==1 {
+        word_push(self.patterns,named)
+        word_push(self.patterns,symbol(n))
+      }
+      else if at(n,2)!=0 {
+        error_on(named,
+          d_An_ambient_module_declaration_with_import_attributes_must_use_a_pattern_name_with_an_Asterisk_character())
+      }
+    }
+    return ()
+  }
+  let state=module_symbol(n)
+  if state==0 { return () }
+  let s=symbol(n)
+  let flags=sym(s,0)
+  if state==1 && sym(s,9)==0 && !has(flags,y_Function()) && !has(flags,y_Class()) && !has(flags,y_RegularEnum()) {
+    set_sym(s,0,with(flags,y_ConstEnumOnlyModule()))
+  }
+  else {
+    set_sym(s,0,without(flags,y_ConstEnumOnlyModule()))
+    set_sym(s,9,1)
+  }
+}
+fn module_symbol(self:B,n:usize)->usize = {
+  put(v_round(),get(v_round())+1)
+  let state=module_state(n)
+  if state==0 { declare_here(n,y_NamespaceModule(),0) }
+  else { declare_here(n,y_ValueModule(),y_ValueModuleExcludes()) }
+  state
+}
+// Whether a namespace makes any code: 0 no, 1 only constant enums, 2 yes.
+// `states` holds the round and the state of each node seen, with 3 for one
+// that is in progress.
+fn module_state(self:B,n:usize)->usize = {
+  let inner=body(n)
+  if inner==0 then 2 else state_of(inner)
+}
+fn state_of(self:B,n:usize)->usize = {
+  if word_len(self.states)==0 { for i in 0..word_len(self.w)/4 { word_push(self.states,0) } }
+  let round=get(v_round())*4
+  let known=word_get(self.states,n)
+  if known>=round { return if known-round==3 then 0 else known-round }
+  word_set(self.states,n,round+3)
+  let state=fresh_state(n)
+  word_set(self.states,n,round+state)
+  state
+}
+fn fresh_state(self:B,n:usize)->usize = {
+  let k=kd(n)
+  if k==k_InterfaceDeclaration() || k==k_TypeAliasDeclaration() { return 0 }
+  if k==k_EnumDeclaration() && modified(n,k_ConstKeyword()) { return 1 }
+  if (k==k_ImportDeclaration() || k==k_ImportEqualsDeclaration()) && !modified(n,k_ExportKeyword()) { return 0 }
+  if k==k_ExportDeclaration() && at(n,2)==0 && kd(at(n,1))==k_NamedExports() {
+    let mut state=0
+    let all=at(at(n,1),0)
+    for i in 0..count(all) {
+      let one=alias_state(item(all,i))
+      if one>state { state=one }
+      if state==2 { return state }
+    }
+    return state
+  }
+  if k==k_ModuleBlock() {
+    let mut state=0
+    let all=at(n,0)
+    for i in 0..count(all) {
+      let one=state_of(item(all,i))
+      if one==2 { return 2 }
+      if one==1 { state=1 }
+    }
+    return state
+  }
+  if k==k_ModuleDeclaration() { return module_state(n) }
+  2
+}
+fn alias_state(self:B,n:usize)->usize = {
+  let named=if at(n,0)!=0 then at(n,0) else at(n,1)
+  if kd(named)!=k_Identifier() { return 2 }
+  let mut p=parent(n)
+  let mut fuel=word_len(self.w)
+  while p!=0 decreases fuel {
+    fuel=fuel-1
+    let k=kd(p)
+    if k==k_Block() || k==k_ModuleBlock() || k==k_SourceFile() {
+      let mut found=3
+      let all=at(p,0)
+      for i in 0..count(all) {
+        let one=item(all,i)
+        if spells(one,text(named)) {
+          let state=state_of(one)
+          if found==3 || state>found { found=state }
+          if found==2 { return found }
+          if kd(one)==k_ImportEqualsDeclaration() { found=2 }
+        }
+      }
+      if found!=3 { return found }
+    }
+    p=parent(p)
+  }
+  2
+}
+fn spells(self:B,n:usize,want:Bytes)->Bool = {
+  let named=name(n)
+  if named!=0 { return kd(named)==k_Identifier() && text(named)==want }
+  if kd(n)!=k_VariableStatement() { return false }
+  let all=at(at(n,1),0)
+  for i in 0..count(all) { if spells(item(all,i),want) { return true } }
+  false
+}
+fn global_export(self:B,n:usize)->Unit = {
+  if at(n,0)!=0 { error_on(n,d_Modifiers_cannot_appear_here()) }
+  let up=parent(n)
+  if kd(up)!=k_SourceFile() { error_on(n,d_Global_module_exports_may_only_appear_at_top_level()) }
+  else if !self.module { error_on(n,d_Global_module_exports_may_only_appear_in_module_files()) }
+  else if !self.ambient { error_on(n,d_Global_module_exports_may_only_appear_in_declaration_files()) }
+  else {
+    // The file's local symbol slot holds the names it exports as globals.
+    if ext_get(up,0)==0 { ext_set(up,0,new_table()) }
+    bind_name(ext_get(up,0),symbol(up),n,y_Alias(),y_AliasExcludes())
+  }
+}
+fn export_declaration(self:B,n:usize)->Unit = {
+  let s=symbol(get(v_container()))
+  let clause=at(n,1)
+  if s==0 { anonymous(n,y_ExportStar(),n_export_star()) }
+  else if clause==0 { bind_name(exports(s),s,n,y_ExportStar(),0) }
+  else if kd(clause)==k_NamespaceExport() { bind_name(exports(s),s,clause,y_Alias(),y_AliasExcludes()) }
+}
+fn export_assignment(self:B,n:usize)->Unit = {
+  let up=symbol(get(v_container()))
+  if up==0 { return anonymous(n,y_Value(),declaration_name(n)) }
+  let value=at(n,2)
+  let alias=entity(value) || kd(value)==k_ClassExpression()
+  let s=declare(exports(up),up,n,if alias then y_Alias() else y_Property(),y_All())
+  if op(n)==1 { set_value(s,n) }
+}
+// Types that a module exports also belong to the value it exports as a whole.
+fn share_types(self:B,s:usize)->Unit = {
+  let whole=find(sym(s,4),n_export_equals())
+  if whole==0 { return () }
+  let mut e=word_get(self.heads,sym(s,4)*2)
+  let mut fuel=word_len(self.ents)
+  while e!=0 decreases fuel {
+    let one=word_get(self.ents,e*4+2)
+    if word_get(self.ents,e*4+1)!=n_export_equals() && (meets(sym(one,0),y_Type()) || meets(sym(one,0),y_Namespace())) {
+      store(exports(whole),sym(one,1),one)
+      set_sym(whole,0,with(sym(whole,0),y_NamespaceModule()))
+    }
+    e=word_get(self.ents,e*4+3)
+    fuel=fuel-1
+  }
+}
+
+// Properties assigned to functions wait until every name is known.
+fn bind_later(self:B)->Unit = {
+  for i in 0..word_len(self.later)/3 {
+    let n=word_get(self.later,i*3)
+    put(v_container(),word_get(self.later,i*3+1))
+    put(v_block(),word_get(self.later,i*3+2))
+    let target=at(at(n,0),0)
+    let mut s=look_up(target,get(v_block()))
+    if s==0 { s=look_up(target,get(v_container())) }
+    s=function_symbol(s)
+    if s!=0 {
+      if dynamic_name(n) {
+        anonymous(n,y_Property()+y_Assignment(),n_computed())
+        late_assignment(s,n)
+      }
+      else {
+        let table=exports(s)
+        let taken=find(table,declaration_name(n))
+        if taken==0 || has(sym(taken,0),y_Assignment()) {
+          bind_name(table,s,n,y_Property()+y_Assignment(),y_PropertyExcludes())
+        }
+      }
+    }
+  }
+}
+fn late_assignment(self:B,s n:usize)->Unit = {
+  let table=exports(s)
+  let mut all=find(table,n_assignment())
+  if all==0 {
+    all=new_symbol(0,n_assignment())
+    store(table,n_assignment(),all)
+  }
+  let own=symbol(n)
+  add_declaration(all,n,0)
+  set_symbol(n,own)
+}
+fn look_up(self:B,n scope:usize)->usize = {
+  if kd(n)==k_Identifier() {
+    let named=intern(text(n))
+    let local=find(ext_get(scope,1),named)
+    if local!=0 { return if sym(local,8)!=0 then sym(local,8) else local }
+    let s=symbol(scope)
+    return if s==0 then 0 else find(sym(s,4),named)
+  }
+  let s=function_symbol(look_up(at(n,0),scope))
+  if s==0 || sym(s,4)==0 { return 0 }
+  let named=access_name(n)
+  if named==0 then 0 else find(sym(s,4),intern(text(named)))
+}
+// The symbol that holds properties assigned to a function or a constant one.
+fn function_symbol(self:B,s:usize)->usize = {
+  if s==0 { return 0 }
+  let d=sym(s,5)
+  if kd(d)==k_FunctionDeclaration() { return s }
+  if kd(d)!=k_VariableDeclaration() || !has(nf(parent(d)),2) { return 0 }
+  let value=at(d,3)
+  if kd(value)==k_FunctionExpression() || kd(value)==k_ArrowFunction() then symbol(value) else 0
+}
+
+// Rules of strict mode.
+fn check_identifier(self:B,n:usize)->Unit = {
+  if !parsed_cleanly() || has(nf(n),f_Ambient()) || name_position(n) { return () }
+  let word=text(n)
+  if word.len<2 || word.len>12 || word[0]<97 || word[0]>122 { return () }
+  if !map_has(self.p.sc.words,word) { return () }
+  let k=map_get(self.p.sc.words,word)
+  if k>=k_FirstFutureReservedWord() && k<=k_LastFutureReservedWord() {
+    if containing_class(n)!=0 {
+      error_on(n,
+        d_Identifier_expected_0_is_a_reserved_word_in_strict_mode_Class_definitions_are_automatically_in_strict_mode())
+    }
+    else if self.module {
+      error_on(n,d_Identifier_expected_0_is_a_reserved_word_in_strict_mode_Modules_are_automatically_in_strict_mode())
+    }
+    else { error_on(n,d_Identifier_expected_0_is_a_reserved_word_in_strict_mode()) }
+  }
+  else if k==k_AwaitKeyword() {
+    if self.module && top_level(n) {
+      error_on(n,d_Identifier_expected_0_is_a_reserved_word_at_the_top_level_of_a_module())
+    }
+    else if has(nf(n),f_AwaitContext()) {
+      error_on(n,d_Identifier_expected_0_is_a_reserved_word_that_cannot_be_used_here())
+    }
+  }
+  else if k==k_YieldKeyword() && has(nf(n),f_YieldContext()) {
+    error_on(n,d_Identifier_expected_0_is_a_reserved_word_that_cannot_be_used_here())
+  }
+}
+// Whether the identifier only names something, as after a dot.
+fn name_position(self:B,n:usize)->Bool = {
+  let up=parent(n)
+  let k=kd(up)
+  if k==k_PropertyDeclaration() || k==k_PropertySignature() || k==k_MethodDeclaration() || k==k_MethodSignature() ||
+    k==k_GetAccessor() || k==k_SetAccessor() || k==k_EnumMember() || k==k_PropertyAssignment() ||
+    k==k_PropertyAccessExpression() { return name(up)==n }
+  if k==k_QualifiedName() || k==k_BindingElement() { return at(up,1)==n }
+  if k==k_ImportSpecifier() { return at(up,0)==n }
+  k==k_ExportSpecifier() || k==k_JsxAttribute() || k==k_JsxSelfClosingElement() || k==k_JsxOpeningElement() ||
+    k==k_JsxClosingElement()
+}
+// Whether `this` at the node would be that of the file.
+fn top_level(self:B,n:usize)->Bool = {
+  let mut r=n
+  if (kd(parent(n))==k_ClassDeclaration() || kd(parent(n))==k_FunctionDeclaration()) && name(parent(n))==n { r=parent(n) }
+  let mut fuel=word_len(self.w)
+  while r!=0 decreases fuel {
+    fuel=fuel-1
+    r=parent(r)
+    let k=kd(r)
+    if k==k_ComputedPropertyName() { r=parent(parent(r)) }
+    else if k==k_Decorator() {
+      let up=parent(r)
+      if kd(up)==k_Parameter() && class_element(kd(parent(up))) { r=parent(up) }
+      else if class_element(kd(up)) { r=up }
+    }
+    else if k==k_SourceFile() { return true }
+    else if k==k_ArrowFunction() || k==k_FunctionDeclaration() || k==k_FunctionExpression() ||
+      k==k_ModuleDeclaration() || k==k_ClassStaticBlockDeclaration() || k==k_PropertyDeclaration() ||
+      k==k_PropertySignature() || k==k_MethodDeclaration() || k==k_MethodSignature() || k==k_Constructor() ||
+      k==k_GetAccessor() || k==k_SetAccessor() || k==k_CallSignature() || k==k_ConstructSignature() ||
+      k==k_IndexSignature() || k==k_EnumDeclaration() { return false }
+  }
+  false
+}
+fn check_eval(self:B,n named:usize)->Unit = {
+  if kd(named)!=k_Identifier() || (text(named)!="eval" && text(named)!="arguments") { return () }
+  if containing_class(n)!=0 {
+    error_on(named,
+      d_Code_contained_in_a_class_is_evaluated_in_JavaScript_s_strict_mode_which_does_not_allow_this_use_of_0_For_more_information_see_https_Colon_Slash_Slashdeveloper_mozilla_org_Slashen_US_Slashdocs_SlashWeb_SlashJavaScript_SlashReference_SlashStrict_mode())
+  }
+  else if self.module { error_on(named,d_Invalid_use_of_0_Modules_are_automatically_in_strict_mode()) }
+  else { error_on(named,d_Invalid_use_of_0_in_strict_mode()) }
+}
+
+// Bind what a scope holds, then put the state around it back.
+fn container(self:B,n k bits:usize)->Unit = {
+  let outer=get(v_container())
+  let outer_block=get(v_block())
+  if has(bits,1) {
+    put(v_container(),n)
+    put(v_block(),n)
+  }
+  else if has(bits,2) { put(v_block(),n) }
+  if has(bits,32) {
+    if get(v_last())!=0 { ext_set(get(v_last()),4,n) }
+    put(v_last(),n)
+  }
+  if has(bits,4) { flow_container(n,k,bits) }
+  else if has(bits,64) {
+    let saved=get(v_this())
+    put(v_this(),0)
+    children(n,k)
+    if get(v_this())!=0 { mark(n,f_ContainsThis()) } else { unmark(n,f_ContainsThis()) }
+    put(v_this(),saved)
+  }
+  else { children(n,k) }
+  if (k==k_SourceFile() && self.module) || ambient_module(n) { share_types(symbol(n)) }
+  put(v_container(),outer)
+  put(v_block(),outer_block)
+}
+fn invoked_at_once(self:B,n:usize)->Bool = {
+  let mut r=n
+  let mut fuel=word_len(self.w)
+  while kd(parent(r))==k_ParenthesizedExpression() decreases fuel {
+    r=parent(r)
+    fuel=fuel-1
+  }
+  kd(parent(r))==k_CallExpression() && at(parent(r),0)==r
+}
+fn flow_container(self:B,n k bits:usize)->Unit = {
+  let saved_flow=flow()
+  let saved_break=get(v_break())
+  let saved_continue=get(v_continue())
+  let saved_return=get(v_return())
+  let saved_exception=get(v_exception())
+  let saved_labels=get(v_labels())
+  let saved_explicit=get(v_explicit())
+  let saved_this=get(v_this())
+  let at_once=k==k_ClassStaticBlockDeclaration() || (has(bits,16) && !modified(n,k_AsyncKeyword()) &&
+    !(k==k_FunctionExpression() && at(n,1)!=0) && invoked_at_once(n))
+  if !at_once { go(new_flow(w_Start(),if has(bits,16) || has(bits,128) then n else 0,0,0)) }
+  put(v_return(),if at_once || k==k_Constructor() then branch() else 0)
+  put(v_exception(),0)
+  put(v_break(),0)
+  put(v_continue(),0)
+  let first=word_len(self.labels)
+  put(v_labels(),first)
+  put(v_explicit(),0)
+  put(v_this(),0)
+  children(n,k)
+  let mut flags=nf(n)
+  flags=without(without(without(without(flags,f_HasImplicitReturn()),f_HasExplicitReturn()),f_HasAsyncFunctions()),
+    f_ContainsThis())
+  // A static block runs once and returns nothing.
+  if flow()!=dead() && has(bits,8) && k!=k_ClassStaticBlockDeclaration() && !is_missing(self.p,body(n)) {
+    flags=with(flags,f_HasImplicitReturn())
+    if get(v_explicit())!=0 { flags=with(flags,f_HasExplicitReturn()) }
+    ext_set(n,2,flow())
+  }
+  if get(v_this())!=0 { flags=with(flags,f_ContainsThis()) }
+  if k==k_SourceFile() && get(v_emit())!=0 { flags=with(flags,f_HasAsyncFunctions()) }
+  set_nf(n,flags)
+  if get(v_return())!=0 {
+    arrive(get(v_return()),flow())
+    go(finish(get(v_return())))
+    if k==k_Constructor() || k==k_ClassStaticBlockDeclaration() { ext_set(n,3,flow()) }
+  }
+  if !at_once { go(saved_flow) }
+  put(v_break(),saved_break)
+  put(v_continue(),saved_continue)
+  put(v_return(),saved_return)
+  put(v_exception(),saved_exception)
+  word_truncate(self.labels,first)
+  put(v_labels(),saved_labels)
+  put(v_explicit(),saved_explicit)
+  if !has(bits,512) || get(v_this())==0 { put(v_this(),saved_this) }
+}
+
+fn each(self:B,l:usize)->Unit = { for i in 0..count(l) { bind(item(l,i)) } }
+fn any(self:B,c:usize)->Unit = { if c>=4294967296 { each(c) } else { bind(c) } }
+fn each_child(self:B,n:usize)->Unit = {
+  for i in 0..word_get(self.p.n,n*8+5) { any(at(n,i)) }
+}
+fn functions_first(self:B,l:usize)->Unit = {
+  for i in 0..count(l) { if kd(item(l,i))==k_FunctionDeclaration() { bind(item(l,i)) } }
+  for i in 0..count(l) { if kd(item(l,i))!=k_FunctionDeclaration() { bind(item(l,i)) } }
+}
+fn executable(self:B,n k:usize)->Bool = {
+  if k==k_VariableStatement() {
+    let list=at(n,1)
+    if nf(list)%8!=0 { return true }
+    let all=at(list,0)
+    for i in 0..count(all) { if at(item(all,i),3)!=0 { return true } }
+    return false
+  }
+  (k>=k_FirstStatement() && k<=k_LastStatement()) || k==k_ClassDeclaration() || k==k_EnumDeclaration() ||
+    k==k_ModuleDeclaration()
+}
+fn children(self:B,n k:usize)->Unit = {
+  let saved=get(v_pattern())
+  put(v_pattern(),0)
+  if flow()==dead() {
+    set_flow(n,0)
+    if executable(n,k) { mark(n,f_Unreachable()) }
+    each_child(n)
+  }
+  else {
+    if k>=k_FirstStatement() && k<=k_LastStatement() { set_flow(n,flow()) }
+    if !statement(n,k) && !expression(n,k,saved) { each_child(n) }
+  }
+  put(v_pattern(),saved)
+}
+// Both of these answer whether they have bound the children.
+fn statement(self:B,n k:usize)->Bool = {
+  if k==k_SourceFile() {
+    functions_first(at(n,0))
+    bind(at(n,1))
+  }
+  else if k==k_Block() || k==k_ModuleBlock() { functions_first(at(n,0)) }
+  else if k==k_WhileStatement() { while_loop(n) }
+  else if k==k_DoStatement() { do_loop(n) }
+  else if k==k_ForStatement() { for_loop(n) }
+  else if k==k_ForInStatement() || k==k_ForOfStatement() { for_each(n,k) }
+  else if k==k_IfStatement() { if_else(n) }
+  else if k==k_ReturnStatement() {
+    bind(at(n,0))
+    if get(v_return())!=0 { arrive(get(v_return()),flow()) }
+    go(dead())
+    put(v_explicit(),1)
+    put(v_effects(),1)
+  }
+  else if k==k_ThrowStatement() {
+    bind(at(n,0))
+    go(dead())
+    put(v_effects(),1)
+  }
+  else if k==k_BreakStatement() || k==k_ContinueStatement() { jump(at(n,0),k==k_BreakStatement()) }
+  else if k==k_TryStatement() { try_catch(n) }
+  else if k==k_SwitchStatement() { switch(n) }
+  else if k==k_CaseBlock() { case_block(n) }
+  else if k==k_CaseClause() || k==k_DefaultClause() {
+    if at(n,0)!=0 {
+      let saved=flow()
+      go(get(v_switch()))
+      bind(at(n,0))
+      go(saved)
+    }
+    each(at(n,1))
+  }
+  else if k==k_ExpressionStatement() {
+    bind(at(n,0))
+    maybe_call(at(n,0))
+  }
+  else if k==k_LabeledStatement() { labeled(n) }
+  else { return false }
+  true
+}
+fn expression(self:B,n k was_pattern:usize)->Bool = {
+  if k==k_PrefixUnaryExpression() {
+    if op(n)==k_ExclamationToken() {
+      let yes=get(v_true())
+      put(v_true(),get(v_false()))
+      put(v_false(),yes)
+      each_child(n)
+      put(v_false(),get(v_true()))
+      put(v_true(),yes)
+    }
+    else {
+      each_child(n)
+      if steps(op(n)) { assign(at(n,0)) }
+    }
+  }
+  else if k==k_PostfixUnaryExpression() {
+    each_child(n)
+    if steps(op(n)) { assign(at(n,0)) }
+  }
+  else if k==k_BinaryExpression() {
+    let left=kd(at(n,0))
+    if kd(at(n,1))==k_EqualsToken() && (left==k_ObjectLiteralExpression() || left==k_ArrayLiteralExpression()) {
+      put(v_pattern(),was_pattern)
+      destructuring(n)
+    }
+    else { binary(n) }
+  }
+  else if k==k_DeleteExpression() {
+    each_child(n)
+    if kd(at(n,0))==k_PropertyAccessExpression() { assign(at(n,0)) }
+  }
+  else if k==k_ConditionalExpression() { conditional(n) }
+  else if k==k_VariableDeclaration() {
+    each_child(n)
+    let loop_kind=kd(parent(parent(n)))
+    if at(n,3)!=0 || loop_kind==k_ForInStatement() || loop_kind==k_ForOfStatement() { initialized(n) }
+  }
+  else if k==k_CallExpression() { call(n) }
+  else if k==k_PropertyAccessExpression() || k==k_ElementAccessExpression() || k==k_NonNullExpression() {
+    if !in_chain(n) { return false }
+    optional_chain(n)
+  }
+  else if k==k_BindingElement() {
+    bind(at(n,0))
+    bind(at(n,1))
+    initial(at(n,3))
+    bind(at(n,2))
+  }
+  else if k==k_Parameter() {
+    each(at(n,0))
+    bind(at(n,1))
+    bind(at(n,3))
+    bind(at(n,4))
+    initial(at(n,5))
+    bind(at(n,2))
+  }
+  else if k==k_ObjectLiteralExpression() || k==k_ArrayLiteralExpression() || k==k_PropertyAssignment() ||
+    k==k_SpreadElement() {
+    put(v_pattern(),was_pattern)
+    each_child(n)
+  }
+  else { return false }
+  true
+}
+
+// Statements.
+fn within(self:B,n yes no:usize)->Unit = {
+  let saved_yes=get(v_true())
+  let saved_no=get(v_false())
+  put(v_true(),yes)
+  put(v_false(),no)
+  bind(n)
+  put(v_true(),saved_yes)
+  put(v_false(),saved_no)
+}
+fn test(self:B,n yes no:usize)->Unit = {
+  within(n,yes,no)
+  if n==0 || (!assigns_logically(n) && !logical(n) && !(in_chain(n) && outermost(n))) { arrive_both(yes,no,n) }
+}
+fn assigns_logically(self:B,n:usize)->Bool = {
+  let e=unwrap(n)
+  kd(e)==k_BinaryExpression() && logical_assignment(kd(at(e,1)))
+}
+fn loop_body(self:B,n stop next:usize)->Unit = {
+  let saved_break=get(v_break())
+  let saved_continue=get(v_continue())
+  put(v_break(),stop)
+  put(v_continue(),next)
+  bind(n)
+  put(v_break(),saved_break)
+  put(v_continue(),saved_continue)
+}
+// Labels are four words: the name, where `break` and `continue` go, and
+// whether anything uses the label.
+fn aim(self:B,n target:usize)->Unit = {
+  let mut r=n
+  let mut l=word_len(self.labels)
+  while l>get(v_labels()) && kd(parent(r))==k_LabeledStatement() decreases l {
+    l=l-4
+    word_set(self.labels,l+2,target)
+    r=parent(r)
+  }
+}
+fn while_loop(self:B,n:usize)->Unit = {
+  let top=loop_label()
+  aim(n,top)
+  let inside=branch()
+  let after=branch()
+  arrive(top,flow())
+  go(top)
+  test(at(n,0),inside,after)
+  go(finish(inside))
+  loop_body(at(n,1),after,top)
+  arrive(top,flow())
+  go(finish(after))
+}
+fn do_loop(self:B,n:usize)->Unit = {
+  let top=loop_label()
+  let check=branch()
+  aim(n,check)
+  let after=branch()
+  arrive(top,flow())
+  go(top)
+  loop_body(at(n,0),after,check)
+  arrive(check,flow())
+  go(finish(check))
+  test(at(n,1),top,after)
+  go(finish(after))
+}
+fn for_loop(self:B,n:usize)->Unit = {
+  bind(at(n,0))
+  if flow()==dead() {
+    bind(at(n,1))
+    bind(at(n,3))
+    return bind(at(n,2))
+  }
+  let top=loop_label()
+  aim(n,top)
+  let inside=branch()
+  let step=branch()
+  let after=branch()
+  arrive(top,flow())
+  go(top)
+  test(at(n,1),inside,after)
+  go(finish(inside))
+  loop_body(at(n,3),after,step)
+  arrive(step,flow())
+  go(finish(step))
+  bind(at(n,2))
+  arrive(top,flow())
+  go(finish(after))
+}
+fn for_each(self:B,n k:usize)->Unit = {
+  bind(at(n,2))
+  let start=at(n,1)
+  if flow()==dead() {
+    bind(start)
+    return bind(at(n,3))
+  }
+  let top=loop_label()
+  aim(n,top)
+  let after=branch()
+  arrive(top,flow())
+  go(top)
+  if k==k_ForOfStatement() { bind(at(n,0)) }
+  arrive(after,flow())
+  bind(start)
+  if kd(start)!=k_VariableDeclarationList() { assign(start) }
+  loop_body(at(n,3),after,top)
+  arrive(top,flow())
+  go(finish(after))
+}
+fn if_else(self:B,n:usize)->Unit = {
+  let yes=branch()
+  let no=branch()
+  let after=branch()
+  test(at(n,0),yes,no)
+  go(finish(yes))
+  bind(at(n,1))
+  arrive(after,flow())
+  go(finish(no))
+  bind(at(n,2))
+  arrive(after,flow())
+  go(finish(after))
+}
+fn jump(self:B,label:usize,breaks:Bool)->Unit = {
+  bind(label)
+  if label==0 { return leave(get(if breaks then v_break() else v_continue())) }
+  let mut l=word_len(self.labels)
+  while l>get(v_labels()) decreases l {
+    l=l-4
+    if text(word_get(self.labels,l))==text(label) {
+      word_set(self.labels,l+3,1)
+      return leave(word_get(self.labels,if breaks then l+1 else l+2))
+    }
+  }
+}
+fn leave(self:B,target:usize)->Unit = {
+  if target!=0 {
+    arrive(target,flow())
+    go(dead())
+    put(v_effects(),1)
+  }
+}
+fn labeled(self:B,n:usize)->Unit = {
+  let after=branch()
+  let l=word_len(self.labels)
+  word_push(self.labels,at(n,0))
+  word_push(self.labels,after)
+  word_push(self.labels,0)
+  word_push(self.labels,0)
+  bind(at(n,0))
+  bind(at(n,1))
+  if word_get(self.labels,l+3)==0 { mark(at(n,0),f_Unreachable()) }
+  word_truncate(self.labels,l)
+  arrive(after,flow())
+  go(finish(after))
+}
+fn try_catch(self:B,n:usize)->Unit = {
+  let saved_return=get(v_return())
+  let saved_exception=get(v_exception())
+  let last=at(n,2)
+  let normal=branch()
+  let returns=branch()
+  let mut throws=branch()
+  if last!=0 { put(v_return(),returns) }
+  arrive(throws,flow())
+  put(v_exception(),throws)
+  bind(at(n,0))
+  arrive(normal,flow())
+  if at(n,1)!=0 {
+    go(finish(throws))
+    throws=branch()
+    arrive(throws,flow())
+    put(v_exception(),throws)
+    bind(at(n,1))
+    arrive(normal,flow())
+  }
+  put(v_return(),saved_return)
+  put(v_exception(),saved_exception)
+  if last==0 { return go(finish(normal)) }
+  let finally=branch()
+  word_set(self.fl,finally*4+2,chain(joins(normal),chain(joins(throws),joins(returns))))
+  go(finally)
+  bind(last)
+  if flow()==dead() { return () }
+  if saved_return!=0 && joins(returns)!=0 { arrive(saved_return,reduced(finally,joins(returns),flow())) }
+  if saved_exception!=0 && joins(throws)!=0 { arrive(saved_exception,reduced(finally,joins(throws),flow())) }
+  go(if joins(normal)!=0 then reduced(finally,joins(normal),flow()) else dead())
+}
+fn switch(self:B,n:usize)->Unit = {
+  let after=branch()
+  bind(at(n,0))
+  let saved_break=get(v_break())
+  let saved_switch=get(v_switch())
+  put(v_break(),after)
+  put(v_switch(),flow())
+  bind(at(n,1))
+  arrive(after,flow())
+  let all=at(at(n,1),0)
+  let mut open=true
+  for i in 0..count(all) { if kd(item(all,i))==k_DefaultClause() { open=false } }
+  if open { arrive(after,clause_flow(get(v_switch()),n,0,0)) }
+  put(v_break(),saved_break)
+  put(v_switch(),saved_switch)
+  go(finish(after))
+}
+fn case_block(self:B,n:usize)->Unit = {
+  let all=at(n,0)
+  let subject=at(parent(n),0)
+  let narrows=kd(subject)==k_TrueKeyword() || narrowing(subject)
+  let mut through=dead()
+  let mut i=0
+  let total=count(all)
+  while i<total decreases total-i {
+    let first=i
+    while i+1<total && count(at(item(all,i),1))==0 decreases total-i {
+      if through==dead() { go(get(v_switch())) }
+      bind(item(all,i))
+      i=i+1
+    }
+    let start=branch()
+    arrive(start,if narrows then clause_flow(get(v_switch()),parent(n),first,i+1) else get(v_switch()))
+    arrive(start,through)
+    go(finish(start))
+    bind(item(all,i))
+    through=flow()
+    if through!=dead() && i+1!=total { ext_set(item(all,i),2,through) }
+    i=i+1
+  }
+}
+
+// Expressions.
+fn maybe_call(self:B,n:usize)->Unit = {
+  if kd(n)==k_CallExpression() && kd(at(n,0))!=k_SuperKeyword() && dotted(at(n,0)) { call_flow(n) }
+}
+fn assign(self:B,n:usize)->Unit = {
+  let k=kd(n)
+  if k==k_ArrayLiteralExpression() {
+    let all=at(n,0)
+    for i in 0..count(all) {
+      let e=item(all,i)
+      if kd(e)==k_SpreadElement() { assign(at(e,0)) } else { assign_part(e) }
+    }
+  }
+  else if k==k_ObjectLiteralExpression() {
+    let all=at(n,0)
+    for i in 0..count(all) {
+      let e=item(all,i)
+      if kd(e)==k_PropertyAssignment() { assign_part(at(e,3)) }
+      else if kd(e)==k_ShorthandPropertyAssignment() { assign(at(e,1)) }
+      else if kd(e)==k_SpreadAssignment() { assign(at(e,0)) }
+    }
+  }
+  else if reference(n) { mutate(w_Assignment(),n) }
+}
+fn assign_part(self:B,n:usize)->Unit =
+  assign(if kd(n)==k_BinaryExpression() && kd(at(n,1))==k_EqualsToken() then at(n,0) else n)
+fn destructuring(self:B,n:usize)->Unit = {
+  if get(v_pattern())!=0 {
+    put(v_pattern(),0)
+    bind(at(n,1))
+    bind(at(n,2))
+    put(v_pattern(),1)
+    bind(at(n,0))
+  }
+  else {
+    put(v_pattern(),1)
+    bind(at(n,0))
+    put(v_pattern(),0)
+    bind(at(n,1))
+    bind(at(n,2))
+  }
+  assign(at(n,0))
+}
+fn settle(self:B,after before effects:usize)->Unit = {
+  if get(v_effects())!=0 { go(finish(after)) }
+  else {
+    go(before)
+    put(v_effects(),effects)
+  }
+}
+fn binary(self:B,n:usize)->Unit = {
+  let left=at(n,0)
+  let right=at(n,2)
+  let t=kd(at(n,1))
+  if logical_token(t) || logical_assignment(t) {
+    if !top_logical(n) { return logical_parts(n,get(v_true()),get(v_false())) }
+    let after=branch()
+    let before=flow()
+    let effects=get(v_effects())
+    put(v_effects(),0)
+    logical_parts(n,after,after)
+    return settle(after,before,effects)
+  }
+  bind(left)
+  if t==k_CommaToken() { maybe_call(left) }
+  bind(at(n,1))
+  bind(right)
+  if t==k_CommaToken() { maybe_call(right) }
+  if assignment(t) && !assigned(n) {
+    assign(left)
+    if t==k_EqualsToken() && kd(left)==k_ElementAccessExpression() && narrowable(at(left,0)) {
+      mutate(w_ArrayMutation(),n)
+    }
+  }
+}
+fn logical_parts(self:B,n yes no:usize)->Unit = {
+  let t=kd(at(n,1))
+  let more=branch()
+  if t==k_AmpersandAmpersandToken() || t==k_AmpersandAmpersandEqualsToken() { test(at(n,0),more,no) }
+  else { test(at(n,0),yes,more) }
+  go(finish(more))
+  bind(at(n,1))
+  if logical_assignment(t) {
+    within(at(n,2),yes,no)
+    assign(at(n,0))
+    arrive_both(yes,no,n)
+  }
+  else { test(at(n,2),yes,no) }
+}
+fn conditional(self:B,n:usize)->Unit = {
+  let yes=branch()
+  let no=branch()
+  let after=branch()
+  let before=flow()
+  let effects=get(v_effects())
+  put(v_effects(),0)
+  test(at(n,0),yes,no)
+  go(finish(yes))
+  bind(at(n,1))
+  bind(at(n,2))
+  arrive(after,flow())
+  go(finish(no))
+  bind(at(n,3))
+  bind(at(n,4))
+  arrive(after,flow())
+  settle(after,before,effects)
+}
+fn initialized(self:B,n:usize)->Unit = {
+  let named=name(n)
+  if named!=0 && pattern(kd(named)) {
+    let all=at(named,0)
+    for i in 0..count(all) { initialized(item(all,i)) }
+  }
+  else { mutate(w_Assignment(),n) }
+}
+fn initial(self:B,n:usize)->Unit = {
+  if n==0 { return () }
+  let before=flow()
+  bind(n)
+  if before==dead() || before==flow() { return () }
+  let after=branch()
+  arrive(after,before)
+  arrive(after,flow())
+  go(finish(after))
+}
+fn optional_chain(self:B,n:usize)->Unit = {
+  if !top_logical(n) { return chain_parts(n,get(v_true()),get(v_false())) }
+  let after=branch()
+  let before=flow()
+  let effects=get(v_effects())
+  chain_parts(n,after,after)
+  settle(after,before,effects)
+}
+fn chain_parts(self:B,n yes no:usize)->Unit = {
+  let root=chain_root(n)
+  let ready=if root then branch() else yes
+  let e=at(n,0)
+  within(e,ready,no)
+  if !in_chain(e) || outermost(e) { arrive_both(ready,no,e) }
+  if root { go(finish(ready)) }
+  let saved_yes=get(v_true())
+  let saved_no=get(v_false())
+  put(v_true(),yes)
+  put(v_false(),no)
+  if kd(n)!=k_NonNullExpression() {
+    bind(at(n,1))
+    any(at(n,2))
+    if kd(n)==k_CallExpression() { each(at(n,3)) }
+  }
+  put(v_true(),saved_yes)
+  put(v_false(),saved_no)
+  if outermost(n) { arrive_both(yes,no,n) }
+}
+fn call(self:B,n:usize)->Unit = {
+  let callee=at(n,0)
+  if in_chain(n) { optional_chain(n) }
+  else {
+    let e=kd(unwrap(callee))
+    if e==k_FunctionExpression() || e==k_ArrowFunction() {
+      each(at(n,2))
+      each(at(n,3))
+      bind(callee)
+    }
+    else {
+      each_child(n)
+      if kd(callee)==k_SuperKeyword() { call_flow(n) }
+    }
+  }
+  if kd(callee)==k_PropertyAccessExpression() {
+    let named=at(callee,2)
+    if kd(named)==k_Identifier() && narrowable(at(callee,0)) && (text(named)=="push" || text(named)=="unshift") {
+      mutate(w_ArrayMutation(),n)
+    }
+  }
+}
+
+// Note the parent of every node that the tree holds.
+fn link(self:B,root:usize)->Unit = {
+  let open=words(0)
+  word_push(open,root)
+  let mut fuel=word_len(self.w)
+  while word_len(open)>0 decreases fuel {
+    fuel=fuel-1
+    let n=word_get(open,word_len(open)-1)
+    word_truncate(open,word_len(open)-1)
+    for i in 0..word_get(self.p.n,n*8+5) {
+      let c=at(n,i)
+      if c>=4294967296 { for j in 0..count(c) { adopt(open,n,item(c,j)) } }
+      else if c!=0 { adopt(open,n,c) }
+    }
+  }
+}
+fn adopt(self:B,open:Words,n c:usize)->Unit = {
+  word_set(self.w,c*4,n)
+  if word_get(self.p.n,c*8+5)>0 { word_push(open,c) }
+}
+
+pub fn bind_file(p:P,root:usize,module ambient:Bool)->B = {
+  let b=B(p,words(19),words(word_len(p.n)/2),words(5),words(10),words(2),words(4),words(2),words(1024),
+    words(8),words(2),words(0),words(0),words(0),words(0),words(0),word_map(),strings(),buffer(),words(0),module,ambient)
+  intern_all(b)
+  word_set(b.fl,4,w_Unreachable())
+  link(b,root)
+  bind(b,root)
+  bind_later(b)
+  b
+}
+pub fn spelling(self:B,name:usize)->Bytes = text_get(self.spelled,name)
+
+// What a node declares, where its name alone tells: its symbol, or zero.
+pub fn declared(self:B,n:usize)->usize = {
+  let named=name(n)
+  let k=kd(n)
+  if named==0 || k==k_PropertyAccessExpression() || k==k_MetaProperty() || pattern(kd(named)) || dynamic(named) ||
+    nend(self.p,named)==npos(self.p,named) { return 0 }
+  symbol(n)
+}

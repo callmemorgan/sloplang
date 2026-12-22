@@ -1,23 +1,26 @@
 # TypeScript in Slop
 
-`sts` is the start of a TypeScript compiler written in Slop. Today it scans and parses `.ts`, `.tsx`, `.mts` and `.cts` files and reports syntax errors. It cannot check types or write JavaScript yet.
+`sts` is the start of a TypeScript compiler written in Slop. Today it scans, parses and binds `.ts`, `.tsx`, `.mts` and `.cts` files. Binding links each name to its declarations and scope. It also builds the control flow graph that type narrowing needs. It cannot check types or write JavaScript yet.
 
-It follows Microsoft's TypeScript 7.1 beta, which is written in Go, at commit [`3e9236361fa9`](https://github.com/microsoft/TypeScript/tree/3e9236361fa97a9e6c685f4833ac457ae2d8c50a). That version is the reference for every node kind, position, flag and error code.
+It follows Microsoft's TypeScript 7.1 beta, which is written in Go, at commit [`3e9236361fa9`](https://github.com/microsoft/TypeScript/tree/3e9236361fa97a9e6c685f4833ac457ae2d8c50a). That version is the reference for every node kind, position, flag, symbol and error code.
 
-## Parse a file
+## Parse and bind a file
 
 ```sh
 make build/sts
 build/sts tree tools/ts/fixtures/view.tsx
+build/sts bind tools/ts/fixtures/bind.ts
 ```
 
-Each line shows a node's kind, start, end, flags and text. Children are indented below their parent. Positions count UTF-8 bytes. A node starts where the previous token ended, so its span includes leading comments. Syntax errors follow the tree as `error CODE START END`.
+Each line of `tree` shows a node's kind, start, end, flags and text. Children are indented below their parent. Positions count UTF-8 bytes. A node starts where the previous token ended, so its span includes leading comments. Syntax errors follow the tree as `error CODE START END`.
 
-For each file named in `LIST`, `sts hash LIST` prints one number for the tree and one for the errors. `sts time LIST` parses the same files and reports the total time.
+`bind` prints the same tree with the flags that binding sets, such as `Unreachable` and `HasImplicitReturn`. After the tree, it prints the symbol for each named declaration and the errors found by binding, such as a duplicate name. It leaves the syntax errors to `tree`. `graph` prints everything that binding builds: every scope, symbol, table and flow node.
+
+`sts hash LIST`, `sts hash-bind LIST` and `sts hash-graph LIST` do the same work for each file named in `LIST`, but print numbers that stand for the output. `sts time LIST` reports the total parsing time and the total binding time for those files.
 
 ## Check it
 
-`make check-ts` parses five small files and compares them with trees recorded from TypeScript. It also parses 300 damaged files and one that nests too deeply. It runs offline.
+`make check-ts` compares seven small files with recorded TypeScript trees, and three of those files with recorded graphs. It also parses and binds 300 damaged files and tries one that nests too deeply. It runs offline.
 
 To compare whole directories, you need Node, the TypeScript source at the commit above and the `typescript@7.1.0-beta` npm package.
 
@@ -25,9 +28,20 @@ To compare whole directories, you need Node, the TypeScript source at the commit
 TS_API=path/to/node_modules/typescript python3 -I tools/ts/compare.py build/sts path/to/TypeScript/tsc/testdata/tests/cases --show 3
 ```
 
-The comparison covers every node, text and flag, along with the code and span of every syntax error. On December 21, 2026, all 12,966 readable test files in that directory matched. So did 352 library declaration files and other TypeScript sources, and 4,104 test files with random damage. It skips files that are not valid UTF-8 and masks the flags that TypeScript's binder adds later.
+The comparison covers every node, text and flag, along with the code and span of every syntax error. It skips files that are not valid UTF-8 and masks the flags that TypeScript's binder adds. Add `--bind` to compare those flags too, along with binding errors and the symbol of each named declaration.
 
-On the 352 files (10.2 MB), `sts` parsed them in 76 to 80 ms over three runs on one machine. The JavaScript parser in TypeScript 6.0.3 took about 240 ms on its first pass in Node and about 135 ms once warm, with JSDoc parsing off. The two versions build different trees, so treat this as a rough guide.
+The npm package does not expose scopes or the control flow graph. To compare them, build [graph.go](../../tools/ts/graph.go) inside the TypeScript checkout, where it can call TypeScript's own binder. This needs Go.
+
+```sh
+mkdir -p path/to/TypeScript/tsc/cmd/graph
+cp tools/ts/graph.go path/to/TypeScript/tsc/cmd/graph/main.go
+(cd path/to/TypeScript/tsc && GOWORK=off go build -o cmd/graph/graph ./cmd/graph)
+TS_GRAPH=path/to/TypeScript/tsc/cmd/graph/graph python3 -I tools/ts/compare.py build/sts path/to/TypeScript/tsc/testdata/tests/cases --graph
+```
+
+On December 21, 2026, all 12,966 readable test files in that directory matched in all three comparisons. So did 352 library declaration files and other TypeScript sources, and 4,104 test files with random damage. In four of those files, TypeScript's checker had already changed some symbols, so `--bind` skips their symbols. `--graph` includes them.
+
+On the 352 files (10.2 MB), `sts` parsed in 68 to 74 ms and bound in 68 to 73 ms over five runs on one machine. TypeScript's Go code took 50 to 55 ms to parse and 24 to 28 ms to bind the same files, with its garbage collector free to use other cores. The JavaScript parser in TypeScript 6.0.3 took about 240 ms on its first pass in Node and about 135 ms once warm, with JSDoc parsing off. TypeScript 6 builds a different tree, so treat that comparison as a rough guide.
 
 ## How it fits together
 
@@ -36,13 +50,17 @@ On the 352 files (10.2 MB), `sts` parsed them in 76 to 80 ms over three runs on 
 | [scanner.slop](scanner.slop) | Tokens, escapes, numbers, JSX text and the errors found while scanning |
 | [state.slop](state.slop) | The current token, lookahead, nodes and lists |
 | [parser.slop](parser.slop) | The grammar and error recovery |
-| `kinds.slop`, `codes.slop`, `flags.slop`, `tables.slop` | Numbers and tables generated by [names.py](../../tools/ts/names.py) from the TypeScript source |
+| [binder.slop](binder.slop) | Scopes, symbols, control flow and the rules of strict mode |
+| [graph.slop](graph.slop) | The text that `sts graph` prints |
+| `kinds.slop`, `codes.slop`, `flags.slop`, `symbols.slop`, `flows.slop`, `tables.slop` | Numbers and tables generated by [names.py](../../tools/ts/names.py) from the TypeScript source |
 
 The tree lives in a few growable `Words` handles. A node is a number that points to eight words: kind, start, end, flags, first child, child count, one extra number and the text. Children stay in the order TypeScript visits them. Zero means an optional child is absent, and a value of at least 2³² names a list.
 
+The binder keeps those node numbers and adds its own handles beside the tree. Symbols, scopes and flow nodes are numbers too. The comment at the top of [binder.slop](binder.slop) lists what each one holds.
+
 Slop cannot store a parse function in a table yet, so lists, lookahead and context changes pick a function by number. Modules cannot import each other in a cycle, which keeps the grammar in one file.
 
-After using a new kind, error code or flag, regenerate the tables and imports.
+After using a new kind, error code or flag of any sort, regenerate the tables and imports.
 
 ```sh
 python3 -I tools/ts/names.py path/to/TypeScript path/to/node_modules/typescript
@@ -50,11 +68,11 @@ python3 -I tools/ts/names.py path/to/TypeScript path/to/node_modules/typescript
 
 ## What it leaves out
 
-- JavaScript and JSON files. TypeScript reads types from JSDoc comments in JavaScript, and that parser has not been ported.
+- JavaScript and JSON files. TypeScript reads types from JSDoc comments in JavaScript, and that parser has not been ported. The binder also leaves out JavaScript-only features such as `module.exports`.
 - The contents of JSDoc comments. A node only records that it has one and whether it mentions `@deprecated`.
 - The words filled into an error message (such as which token was expected) and related notes.
 - Lists of referenced files and `@ts-ignore` comments, though a malformed `/// <reference>` is still reported.
 - Errors inside a regular expression. TypeScript reports those later.
-- Very deep nesting. About 1,000 nested parentheses fit in a default 8 MB stack. Beyond that, `sts` stops with a message.
+- Very deep nesting. About 1,000 nested parentheses fit in a default 8 MB stack. Beyond that, `sts` stops with a message. Long chains of operators such as `a + b + c` do not count as nesting while binding.
 
 The port is based on TypeScript, which Microsoft publishes under the [Apache License 2.0](LICENSE-TypeScript.txt). See the [third-party notices](../../THIRD_PARTY_NOTICES.md#typescript).

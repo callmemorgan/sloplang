@@ -3154,7 +3154,7 @@ fn spelling(a b:Bytes)->usize = {
 }
 
 // The source file.
-pub type Parsed = {root:usize,p:P}
+pub type Parsed = {root:usize,p:P,module:Bool}
 
 pub fn parse(src:Bytes,starts parts:Words,names:WordMap,near:Bytes,jsx ambient:Bool)->Parsed = {
   let s=words(20)
@@ -3166,7 +3166,7 @@ pub fn parse(src:Bytes,starts parts:Words,names:WordMap,near:Bytes,jsx ambient:B
   // Node zero stands for nothing.
   let nothing=raw_node(p,0,0,0)
   let root=source_file(p,ambient)
-  Parsed(root,p)
+  Parsed(root,p,is_module(p,root))
 }
 
 fn source_file(self:P,ambient:Bool)->usize = {

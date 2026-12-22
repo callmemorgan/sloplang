@@ -360,6 +360,7 @@ check-apps: apps
 # The TypeScript parser nests deeper than the default recursion limit. The
 # runtime still stops before the stack runs out.
 build/sts: CPPFLAGS += -DSLOP_RECURSION_LIMIT=1000000
+build/sts: $(wildcard apps/ts/*.slop)
 $(addprefix build/,$(APPS) sts): build/%: apps/%.slop | ready
 	@set -eu; tmp=$@.$$$$; \
 	trap 'rm -f "$$tmp.c" "$$tmp.bin"' EXIT; \

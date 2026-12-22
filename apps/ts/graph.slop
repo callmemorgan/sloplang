@@ -1,0 +1,216 @@
+// Everything the binder builds, as text: scopes, symbols and control flow.
+// tools/ts/graph.go prints the same lines from TypeScript's own binder.
+use apps.ts.binder.{B,digits,parent,symbol,sym,spelling,linked}
+use apps.ts.scanner.{has}
+
+// Flow nodes and symbols get numbers in the order that the walk meets them,
+// and each is described once, after the line that first mentions it.
+type Dump = {b:B,out_text:Buffer,flows:Words,symbols:Words,next_flows:Words,next_symbols:Words}
+
+fn say(self:Dump,text:Bytes)->Unit = buf_append(self.out_text,text)
+fn num(self:Dump,x:usize)->Unit = {
+  buf_push(self.out_text,32)
+  digits(self.out_text,x)
+}
+fn node(self:Dump,n:usize)->Unit = {
+  if n==0 { return num(0) }
+  for i in 0..3 { num(word_get(self.b.p.n,n*8+i)) }
+}
+fn numbered(self:Dump,seen next:Words,x:usize)->Unit = {
+  if x==0 { return num(0) }
+  if word_get(seen,x)==0 {
+    word_push(next,x)
+    word_set(seen,x,word_len(next))
+  }
+  num(word_get(seen,x))
+}
+fn flow(self:Dump,f:usize)->Unit = numbered(self.flows,self.next_flows,f)
+fn sign(self:Dump,s:usize)->Unit = numbered(self.symbols,self.next_symbols,s)
+fn flow_list(self:Dump,first:usize)->Unit = {
+  let mut l=first
+  let mut fuel=word_len(self.b.lists)
+  while l!=0 decreases fuel {
+    flow(word_get(self.b.lists,l*2))
+    l=word_get(self.b.lists,l*2+1)
+    fuel=fuel-1
+  }
+}
+
+// Private names carry the number of their class, and patterns that of their
+// attributes. Those numbers differ between tools, so they are left out. A
+// private name comes back as its part from `@` on, which stands for byte 254.
+// That byte is printed as `%`.
+fn shown(b:B,name:usize)->Bytes = {
+  let text=spelling(b,name)
+  if text.len<2 || text[0]!=254 { return text }
+  if text[1]==35 { return text[find_byte(text,0,64)..text.len] }
+  if text[1]!=34 { return text }
+  let mut end=text.len
+  while end>1 && text[end-1]!=64 decreases end { end=end-1 }
+  text[0..end]
+}
+fn private(b:B,name:usize)->Bool = {
+  let text=spelling(b,name)
+  text.len>1 && text[0]==254 && text[1]==35
+}
+fn say_name(self:Dump,name:usize)->Unit = {
+  let text=shown(self.b,name)
+  let marked=private(self.b,name) || (text.len>0 && text[0]==254)
+  say(if marked then " %" else " ")
+  say(if marked then text[1..text.len] else text)
+}
+fn start(self:Dump,entry:usize)->usize = {
+  let d=sym(self.b,word_get(self.b.ents,entry*4+2),6)
+  if d==0 then 0 else word_get(self.b.p.n,word_get(self.b.decls,d*2)*8+1)
+}
+// Names in order of their bytes.
+fn before(self:Dump,a b:usize)->Bool = {
+  let one=word_get(self.b.ents,a*4+1)
+  let two=word_get(self.b.ents,b*4+1)
+  let left=shown(self.b,one)
+  let right=shown(self.b,two)
+  for i in 0..left.len {
+    if i>=right.len { return false }
+    let x=if i==0 && private(self.b,one) then 254 else widen(left[i])
+    let y=if i==0 && private(self.b,two) then 254 else widen(right[i])
+    if x!=y { return x<y }
+  }
+  left.len<right.len || start(a)<start(b)
+}
+fn table(self:Dump,t:usize)->Unit = {
+  let all=words(0)
+  if t!=0 {
+    let mut e=word_get(self.b.heads,t*2)
+    let mut fuel=word_len(self.b.ents)
+    while e!=0 decreases fuel {
+      word_push(all,e)
+      e=word_get(self.b.ents,e*4+3)
+      fuel=fuel-1
+    }
+  }
+  sort(all,words(word_len(all)),0,word_len(all))
+  num(word_len(all))
+  for i in 0..word_len(all) {
+    say_name(word_get(self.b.ents,word_get(all,i)*4+1))
+    sign(word_get(self.b.ents,word_get(all,i)*4+2))
+  }
+}
+fn sort(self:Dump,all spare:Words,from end:usize)->Unit = {
+  if end-from<2 { return () }
+  let middle=from+(end-from)/2
+  sort(all,spare,from,middle)
+  sort(all,spare,middle,end)
+  let mut a=from
+  let mut b=middle
+  for i in from..end {
+    let left=b>=end || (a<middle && !before(word_get(all,b),word_get(all,a)))
+    word_set(spare,i,word_get(all,if left then a else b))
+    if left { a=a+1 } else { b=b+1 }
+  }
+  for i in from..end { word_set(all,i,word_get(spare,i)) }
+}
+
+fn finish(self:Dump,flows signs:usize)->Unit = {
+  let b=self.b
+  say("\n")
+  let mut i=flows
+  let mut fuel=word_len(b.fl)
+  while i<word_len(self.next_flows) decreases fuel {
+    let f=word_get(self.next_flows,i)*4
+    i=i+1
+    fuel=fuel-1
+    let flags=word_get(b.fl,f)
+    let from=word_get(b.fl,f+2)
+    say("flow")
+    num(i)
+    num(flags)
+    // Labels, then clauses of a switch, then exits from `finally`.
+    if has(flags,4) || has(flags,8) { flow_list(from) }
+    else {
+      let more=word_get(b.fl,f+3)
+      if has(flags,1024) {
+        flow(word_get(b.fl,f+1))
+        flow_list(more)
+      }
+      else { node(word_get(b.fl,f+1)) }
+      if has(flags,128) {
+        num(more%4294967296)
+        num(more/4294967296)
+      }
+      flow(from)
+    }
+    say("\n")
+  }
+  i=signs
+  fuel=word_len(b.sy)
+  while i<word_len(self.next_symbols) decreases fuel {
+    let s=word_get(self.next_symbols,i)
+    i=i+1
+    fuel=fuel-1
+    say("symbol")
+    num(i)
+    num(sym(b,s,0))
+    say_name(sym(b,s,1))
+    sign(sym(b,s,2))
+    sign(sym(b,s,8))
+    node(sym(b,s,5))
+    let found=words(0)
+    let mut d=sym(b,s,6)
+    let mut left=word_len(b.decls)
+    while d!=0 decreases left {
+      word_push(found,word_get(b.decls,d*2))
+      d=word_get(b.decls,d*2+1)
+      left=left-1
+    }
+    num(word_len(found))
+    for j in 0..word_len(found) { node(word_get(found,j)) }
+    table(sym(b,s,3))
+    table(sym(b,s,4))
+    say("\n")
+  }
+}
+fn walk(self:Dump,n:usize)->Unit = {
+  let b=self.b
+  let flows=word_len(self.next_flows)
+  let signs=word_len(self.next_symbols)
+  say("node")
+  node(n)
+  num(word_get(b.p.n,n*8+3))
+  flow(word_get(b.w,n*4+2))
+  flow(linked(b,n,2))
+  flow(linked(b,n,3))
+  sign(symbol(b,n))
+  // A file keeps the names it exports as globals in place of a local symbol.
+  if parent(b,n)==0 { num(0) } else { sign(linked(b,n,0)) }
+  node(linked(b,n,4))
+  table(linked(b,n,1))
+  finish(flows,signs)
+  let first=word_get(b.p.n,n*8+4)
+  for i in first..first+word_get(b.p.n,n*8+5) {
+    let c=word_get(b.p.kids,i)
+    if c>=4294967296 {
+      let l=(c-4294967296)*5
+      let start=word_get(b.p.ls,l+2)
+      for j in start..start+word_get(b.p.ls,l+3) { walk(word_get(b.p.kids,j)) }
+    }
+    else if c!=0 { walk(c) }
+  }
+}
+
+pub fn graph(b:B,root:usize)->Buffer = {
+  let d=Dump(b,buffer(),words(word_len(b.fl)/4),words(word_len(b.sy)/10),words(0),words(0))
+  walk(d,root)
+  let flows=word_len(d.next_flows)
+  let signs=word_len(d.next_symbols)
+  say(d,"file")
+  num(d,word_len(b.sy)/10-1)
+  table(d,linked(b,root,0))
+  for i in 0..word_len(b.patterns)/2 { sign(d,word_get(b.patterns,i*2+1)) }
+  finish(d,flows,signs)
+  for i in 0..word_len(b.errors)/3 {
+    say(d,"error")
+    for j in 0..3 { num(d,word_get(b.errors,i*3+j)) }
+    say(d,"\n")
+  }
+  d.out_text
+}

@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**M7 through M33 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
+**M7 through M33, M35 and M36 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
 
 | Start here | What to try |
 | --- | --- |
@@ -136,6 +136,7 @@ flowchart TD
 | M33 · Validate a stream of UTF-8 | [Delivered](#m33-validate-a-stream-of-utf-8) | Split a multibyte sequence anywhere. Carry only the information needed for up to three continuation bytes, report the original error offset and catch unfinished input at EOF. |
 | M34 · Prove generic variants | Proposed | Check a user-defined generic union at two widths. Reject a faulty payload at one width, keep type identities separate across modules and replay the same counterexample after an edit. |
 | M35 · Parse TypeScript | [Delivered](#m35-parse-typescript) | Match TypeScript's tree, positions, flags and syntax errors on its own test files. Recover from damaged input without stopping. |
+| M36 · Bind TypeScript | [Delivered](#m36-bind-typescript) | Match TypeScript's scopes, symbols, control flow graph and binding errors on the same files. Show that the comparison catches deliberate mistakes. |
 
 ## How we judge progress
 
@@ -194,6 +195,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M32 | [Validate UTF-8 once](#m32-validate-utf-8-once) |
 | M33 | [Validate a stream of UTF-8](#m33-validate-a-stream-of-utf-8) |
 | M35 | [Parse TypeScript](#m35-parse-typescript) |
+| M36 | [Bind TypeScript](#m36-bind-typescript) |
+
+### M36. Bind TypeScript
+
+[`sts`](../apps/ts/README.md) can now bind a file: it works out what each name declares, which scope holds it and how control flows between statements. This is the last step before type checking, and it adds about 2,400 lines of Slop.
+
+[A small Go program](../tools/ts/graph.go) runs TypeScript's own binder and prints everything it builds, so the comparison covers the parts that TypeScript's public API hides. To test the comparison, we broke the Slop binder in six places. The API comparison missed three of those mistakes, while the full comparison caught all six.
 
 ### M35. Parse TypeScript
 
