@@ -76,6 +76,7 @@ type fileStat struct {
 	mode int
 	size int64
 	when int64
+	nano int64
 }
 
 func (s *fileStat) Name() string { return s.name }
@@ -87,7 +88,7 @@ func (s *fileStat) Mode() fs.FileMode {
 	}
 	return m
 }
-func (s *fileStat) ModTime() time.Time { return time.Unix(s.when, 0) }
+func (s *fileStat) ModTime() time.Time { return time.Unix(s.when, s.nano) }
 func (s *fileStat) IsDir() bool        { return s.mode&0o170000 == 0o040000 }
 func (s *fileStat) Sys() any           { return nil }
 
@@ -102,12 +103,15 @@ func statSize() int
 //slop:isize(word_get(self.h,42))
 func statTime() int
 
+//slop:isize(word_get(self.h,62))
+func statNano() int
+
 func Stat(name string) (FileInfo, error) {
 	mode := statMode(name)
 	if mode == 0 {
 		return nil, &PathError{Op: "stat", Path: name, Err: missing{}}
 	}
-	return &fileStat{name[lastSlash(name)+1:], mode, int64(statSize()), int64(statTime())}, nil
+	return &fileStat{name[lastSlash(name)+1:], mode, int64(statSize()), int64(statTime()), int64(statNano())}, nil
 }
 
 func lastSlash(s string) int {
@@ -211,4 +215,32 @@ func MkdirAll(path string, perm FileMode) error {
 func ReadText(name string) (string, bool) {
 	s := readAll(name)
 	return s, readError() == 0
+}
+
+//slop:run_quietly("/bin/rm","--",path,"")
+func remove(path string) bool
+
+func Remove(path string) error {
+	if !remove(path) {
+		return &PathError{Op: "remove", Path: path, Err: missing{}}
+	}
+	return nil
+}
+
+//slop:run_quietly("/usr/bin/touch","-cd",when,path)
+func touch(when, path string) bool
+
+func Chtimes(path string, read, changed time.Time) error {
+	digits := []byte("000000000")
+	for i, n := 8, changed.Nanosecond(); n > 0; i, n = i-1, n/10 {
+		digits[i] = byte('0' + n%10)
+	}
+	seconds := ""
+	for n := changed.Unix(); n > 0; n /= 10 {
+		seconds = string(rune('0'+n%10)) + seconds
+	}
+	if !touch("@"+seconds+"."+string(digits), path) {
+		return &PathError{Op: "chtimes", Path: path, Err: missing{}}
+	}
+	return nil
 }

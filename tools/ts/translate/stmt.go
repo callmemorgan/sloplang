@@ -1064,6 +1064,12 @@ func (f *fn) thunk(e *ast.CallExpr) ex {
 	fun := ast.Unparen(e.Fun)
 	name := ""
 	var fs []func() ex
+	if id, ok := fun.(*ast.Ident); ok {
+		if b, ok := f.q.Info.Uses[id].(*types.Builtin); ok && b.Name() == "close" {
+			id := f.c.addClosure(nil, repUnit, "word_set(self.h,"+f.c.load(repPtr, "f+1")+",1)")
+			return ex{s: f.c.closureMaker(id, "later_close", []*rep{repPtr}) + "(" + f.expr(e.Args[0]).s + ")", p: pAtom, st: 2, r: repPtr}
+		}
+	}
 	sig, _ := f.typeOf(e.Fun).Underlying().(*types.Signature)
 	if s, ok := fun.(*ast.SelectorExpr); ok && f.q.Info.Selections[s] != nil && f.q.Info.Selections[s].Kind() == types.MethodVal {
 		fs = append(fs, func() ex {

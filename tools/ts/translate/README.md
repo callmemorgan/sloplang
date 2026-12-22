@@ -30,6 +30,12 @@ python3 tools/ts/compare_tsc.py ~/gotsc build/tsc path/to/TypeScript/tsc/interna
 
 The [comparison](../compare_tsc.py) requires the same exit status, the same printed text and the same bytes in every output file.
 
+To compare `tsc -b` or an `incremental` project, name a file to edit. The [build comparison](../compare_build.py) copies the project for each compiler and runs a series of builds. Between builds it adds a comment, an export or an error to that file, then puts the original text back. After every build, both compilers must print the same text and leave the same files, including `.tsbuildinfo`.
+
+```sh
+python3 tools/ts/compare_build.py ~/gotsc build/tsc path/to/TypeScript/tsc/internal/bundled/libs path/to/project --edit src/file.ts
+```
+
 ## Results
 
 On December 22, 2026 we ran the Go and Slop builds on the same inputs and compared the results.
@@ -39,6 +45,9 @@ On December 22, 2026 we ran the Go and Slop builds on the same inputs and compar
 | TypeScript's own test files, writing output | 12,976 | All the same: 56,993 errors and 38,735 output files |
 | [T3 Code](https://github.com/pingdotgg/t3code/tree/22589b5c3920f0b10d138189f71d10343361aee2), writing output | 40 projects | All the same: 10 errors and 13,805 output files |
 | T3 Code, checking types only | 40 projects | All the same: 10 errors |
+| T3 Code with `incremental`, writing output | 40 projects | All the same: 10 errors and 13,845 output files |
+| Effect with `tsc -b`, editing a file between builds | 13 builds of 53 projects | All the same |
+| T3 Code's server with `incremental`, editing a file between checks | 8 checks | All the same |
 
 The test files include JavaScript input, JSX and decorators. T3 Code reports the same 10 errors under Go's build, so they are not caused by the translation.
 
@@ -46,11 +55,21 @@ Slop is slower and uses more memory. These numbers come from single type-checkin
 
 | T3 Code project | Go time | Slop time | With a profile | Go memory | Slop memory |
 | --- | --- | --- | --- | --- | --- |
-| `apps/server` | 13.3 s | 21.9 s | 19.4 s | 4.4 GB | 5.5 GB |
-| `apps/web` | 8.1 s | 13.4 s | 11.9 s | 2.4 GB | 3.3 GB |
-| All 40, one after another | 67.8 s | 113.8 s | 99.4 s | | |
+| `apps/server` | 13.3 s | 21.9 s | 19.3 s | 4.4 GB | 5.5 GB |
+| `apps/web` | 8.2 s | 13.4 s | 11.7 s | 2.4 GB | 3.3 GB |
+| All 40, one after another | 68.1 s | 113.2 s | 98.3 s | | |
 
 Both builds check types on one thread, though Go's garbage collector still uses other cores. TypeScript normally checks across several threads, which these times do not include.
+
+[Effect](https://github.com/Effect-TS/effect) has 53 projects that refer to each other, and T3 Code keeps a copy of it. We timed `tsc -b` on that copy.
+
+| Effect build | Go time | Slop time | With a profile |
+| --- | --- | --- | --- |
+| First build | 5.6 s | 15.0 s | 13.9 s |
+| Nothing changed | 0.6 s | 3.2 s | 2.8 s |
+| `--clean` | 0.02 s | 7.3 s | 7.4 s |
+
+An unchanged build spends most of its time reading, parsing and hashing files, which is where Slop is furthest behind. Cleaning is slow because Slop has no way to delete a file yet. It starts `/bin/rm` once for each of about 5,900 files.
 
 ## How it works
 
@@ -59,7 +78,7 @@ The translator loads the program with Go's own parser and type checker, starts a
 - **Memory.** Go values live in one array of machine words and a pointer is a position in it. [runtime.slop](runtime.slop) has the maps, slices and text.
 - **Stack.** Go's compiler reports which variables, short lists and functions never outlive the call that made them. Those go into frames that are reused. Nothing else is freed except the old tables of a growing map, so a long run uses more memory than it does in Go.
 - **Numbers.** Go's `int` stops the program on overflow instead of wrapping. The other integer types wrap as they do in Go.
-- **Threads.** Everything runs on one thread. A `go` statement, channel or `select` is reported as a problem.
+- **Threads.** Everything runs on one thread. A `go` statement runs its call at once. Channels can only be closed and waited for, and a wait that could never end stops the program. Sending or `select` is reported as a problem.
 
 Anything it cannot translate is printed as a problem, with the chain of calls that leads there. That function stops the program if it is ever called.
 
@@ -72,7 +91,7 @@ The [overlay](overlay) replaces Go code that depends on Go's runtime. Its files 
 ## What it leaves out
 
 - The generated code is built with `--no-verify`. The comparisons above are the evidence that it is right.
-- Watch mode, build mode and the language server. An `incremental` project compiles from scratch and writes no `.tsbuildinfo` file.
+- Watch mode and the language server.
 - Checks for nil pointers. Where Go would panic, a read through nil gives an arbitrary value. A correct program never notices.
 - Translated messages, content mappers and profiling.
 - Calling `os.Exit` anywhere but in `main`. Elsewhere it stops with exit status 2.

@@ -1,6 +1,5 @@
-// Command one is tsc as a single pass on one thread: it reads tsconfig.json,
-// checks the program and writes the output, without watch or build mode. The
-// TS_LIBS variable names the directory of the lib.*.d.ts files.
+// Command one is tsc on one thread, without watch mode. The TS_LIBS variable
+// names the directory of the lib.*.d.ts files.
 package main
 
 import (
@@ -97,9 +96,11 @@ func (disk) WriteFile(path tspath.RootedFilePath, data string) error {
 
 var errNever = errors.New("not supported")
 
-func (disk) AppendFile(path tspath.RootedFilePath, data string) error               { return errNever }
-func (disk) Remove(path tspath.RootedPath) error                                    { return errNever }
-func (disk) Chtimes(path tspath.RootedPath, aTime time.Time, mTime time.Time) error { return errNever }
+func (disk) AppendFile(path tspath.RootedFilePath, data string) error { return errNever }
+func (disk) Remove(path tspath.RootedPath) error                      { return os.Remove(string(path)) }
+func (disk) Chtimes(path tspath.RootedPath, read, changed time.Time) error {
+	return os.Chtimes(string(path), read, changed)
+}
 
 type system struct {
 	cwd, libs tspath.RootedDirectoryPath

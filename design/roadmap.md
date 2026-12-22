@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**M7 through M42 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
+**M7 through M43 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
 
 | Start here | What to try |
 | --- | --- |
@@ -198,6 +198,7 @@ flowchart TD
 | M40 · Store functions in data | [Delivered](#m40-store-functions-in-data) | Hold a function in a record, union, vector and local. Reject captures, effects outside the type and unbounded recursion. |
 | M41 · Translate the TypeScript compiler | [Delivered](#m41-translate-the-typescript-compiler) | Match the Go compiler's errors, JavaScript, declarations and source maps on TypeScript's own tests and on a large real project. |
 | M42 · Speed up the translated compiler | [Delivered](#m42-speed-up-the-translated-compiler) | Keep every output file the same as Go's. Cut the time and memory needed to check a large real project. |
+| M43 · Build TypeScript projects incrementally | [Delivered](#m43-build-typescript-projects-incrementally) | Run the same series of builds with both compilers. Keep the printed text and every file the same as Go's after each one. |
 
 ## How we judge progress
 
@@ -264,6 +265,15 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M40 | [Store functions in data](#m40-store-functions-in-data) |
 | M41 | [Translate the TypeScript compiler](#m41-translate-the-typescript-compiler) |
 | M42 | [Speed up the translated compiler](#m42-speed-up-the-translated-compiler) |
+| M43 | [Build TypeScript projects incrementally](#m43-build-typescript-projects-incrementally) |
+
+### M43. Build TypeScript projects incrementally
+
+Large TypeScript repositories split their code into projects that refer to each other. `tsc -b` builds them in order and skips the ones that are up to date. The Slop build of `tsc` now does this too, and it reuses earlier results for `incremental` projects. Go writes its `.tsbuildinfo` files through reflection, so the overlay has its own reader and writer for them.
+
+To test it, [a new script](../tools/ts/compare_build.py) edits a file between builds and compares everything both compilers print and write. All 13 builds match on Effect's 53 projects. They cover new errors, fixed errors, forced builds and cleaning up. Eight incremental checks of T3 Code's server also match.
+
+An early version took 49 seconds for the first Effect build. Two thirds of that time was spent comparing a file's text with itself, over and over, while looking for comments. Slop now stops as soon as it sees that both sides are the same bytes in memory. The build now takes 15 seconds, compared to 5.6 for Go. Parsing is now furthest behind, so we plan to work on that next.
 
 ### M42. Speed up the translated compiler
 

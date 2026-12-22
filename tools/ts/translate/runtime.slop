@@ -279,7 +279,8 @@ fn clear_slice(self:G,s:Slice,w:usize)->Unit = {
 // bits mark deleted entries, and most maps never need them.
 fn new_map(self:G,k v:usize)->usize = {
   let m=alloc(8)
-  word_set(self.h,m+6,k<<32|v)
+  // An entry without a key or value of any size still needs a word.
+  word_set(self.h,m+6,k<<32|(if k+v==0 then 1 else v))
   m
 }
 fn map_size(self:G,m:usize)->isize = if m==0 then 0 else isize(word_get(self.h,m))
@@ -443,7 +444,6 @@ fn map_slot(self:G,m k:usize)->usize = {
   // A cleared map leaves old values behind.
   clear_frame(p+1,value_size(m))
 }
-fn scratch_key()->usize !{} = 2
 fn map_find_wide(self:G,m k:usize)->usize = {
   if m==0 { return 0 }
   let size=key_size(m)
@@ -506,6 +506,12 @@ fn run_defers(self:G,list:usize)->Unit = {
   }
 }
 
+// With one thread, a wait for something that has not happened would never end.
+fn wait_closed(self:G,channel:usize)->usize = {
+  if word_get(self.h,channel)==0 { trap("deadlock") }
+  0
+}
+
 fn find_text(s t:Bytes)->isize !{} = {
   if t.len==0 { return 0 }
   if t.len>s.len { return -1 }
@@ -532,15 +538,16 @@ fn swap_items(self:G,at w i j:usize)->Unit = {
   }
 }
 // file_stat gives a file's mode, or 0 when there is none, and keeps its size
-// and time in words 41 and 42.
+// and time in words 41 and 42, with the nanoseconds in word 62.
 fn file_stat(self:G,path:Bytes)->isize = {
-  let w=words(3)
+  let w=words(4)
   if stat_path(path,w)!=0 { return 0 }
   if word_get(w,0)/4096==10 {
     if stat_path(real_path(path),w)!=0 { return 0 }
   }
   word_set(self.h,41,word_get(w,1))
   word_set(self.h,42,word_get(w,2))
+  word_set(self.h,62,word_get(w,3))
   isize(word_get(w,0))
 }
 // list_dir gives "/" and then a kind digit and a name for each entry in a
@@ -568,4 +575,22 @@ fn make_dirs(path:Bytes)->Bool = {
   args.push(path)
   let report:Report=capture(args,"")
   report.status==Exited(0)
+}
+// run_quietly says whether a command with up to three arguments worked.
+fn run_quietly(tool a b c:Bytes)->Bool = {
+  let mut args=Vec[Bytes]()
+  args.push(tool)
+  if a.len>0 { args.push(a) }
+  if b.len>0 { args.push(b) }
+  if c.len>0 { args.push(c) }
+  let report:Report=capture(args,"")
+  report.status==Exited(0)
+}
+// clock_text gives the nanoseconds since 1970 and the time zone.
+fn clock_text()->Bytes = {
+  let mut args=Vec[Bytes]()
+  args.push("/bin/date")
+  args.push("+%s%N %z")
+  let report:Report=capture(args,"")
+  report.stdout
 }

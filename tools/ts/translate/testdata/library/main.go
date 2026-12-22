@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unsafe"
 )
 
@@ -34,7 +35,20 @@ type options struct {
 	C int
 }
 
+// files writes, dates and removes a file in the working directory.
+func files() {
+	const name = "library-test.tmp"
+	when := time.Unix(1234567890, 12003000)
+	fmt.Println(os.WriteFile(name, []byte("text"), 0o644), os.Chtimes(name, time.Time{}, when))
+	s, err := os.Stat(name)
+	fmt.Println(err, s.Size(), s.ModTime().Equal(when), s.ModTime().Before(when.Add(1)))
+	fmt.Println(os.Remove(name), os.Remove(name) != nil)
+	_, err = os.Stat(name)
+	fmt.Println(err != nil)
+}
+
 func main() {
+	files()
 	for _, p := range []string{`a`, `a+b`, `^x(\d+)y$`, `[a-c]*|zz`, `\s+`, `(?i)foo\.bar`} {
 		re := regexp.MustCompile(p)
 		fmt.Println(p, re.MatchString("aab x12y"), re.FindStringSubmatch("x12y"), re.ReplaceAllString("aab zz FOO.bar", "<$0>"))

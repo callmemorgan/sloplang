@@ -88,6 +88,8 @@ static inline bool equal(Bytes a, Bytes b) {
     // Empty descriptors can carry a null pointer. Keep the nonempty
     // storage invariant visible when comparing payloads inside unions.
     require(a.data && b.data, "missing byte storage");
+    // Equal keys are often the same stored bytes, however long.
+    if (a.data == b.data) return true;
     return memcmp(a.data, b.data, a.len) == 0;
 }
 

@@ -339,6 +339,59 @@ outer:
 
 func same(a, b func(int) int) bool { return fmt.Sprintf("%d", a(3)) == fmt.Sprintf("%d", b(3)) }
 
+func waits() string {
+	done := make(chan struct{})
+	order := ""
+	func() {
+		defer close(done)
+		order += "work "
+	}()
+	<-done
+	return order + "done"
+}
+
+// Keys and values without any size still make an entry.
+func noSize() {
+	unit, counts, list := map[struct{}]struct{}{}, map[struct{}]int{}, map[[0]int][0]int{}
+	_, ok := unit[struct{}{}]
+	fmt.Println(len(unit), ok)
+	for range 3 {
+		unit[struct{}{}] = struct{}{}
+		counts[struct{}{}] += 2
+		list[[0]int{}] = [0]int{}
+	}
+	_, ok = unit[struct{}{}]
+	fmt.Println(len(unit), ok, counts[struct{}{}], len(list))
+	for range unit {
+		delete(unit, struct{}{})
+	}
+	delete(list, [0]int{})
+	fmt.Println(len(unit), len(list))
+	unit[struct{}{}] = struct{}{}
+	clear(unit)
+	fmt.Println(len(unit))
+}
+
+// Keys of many words must not touch anything else.
+func wideKeys() {
+	m := map[[70]int]int{}
+	for i := range 20 {
+		var k [70]int
+		for j := range k {
+			k[j] = i * j
+		}
+		m[k] = i
+	}
+	var k [70]int
+	for j := range k {
+		k[j] = 7 * j
+	}
+	v, ok := m[k]
+	k[69]++
+	_, wrong := m[k]
+	fmt.Println(v, ok, wrong, len(m))
+}
+
 func twoValues() {
 	total := 0
 	for v := range maps.Values(map[string]int{"a": 1, "b": 2}) {
@@ -352,7 +405,10 @@ func main() {
 	churn()
 	edits()
 	fmt.Println(overLists([]int{5, 1, 4, 2, 9, 3}), overLists(nil))
+	noSize()
+	wideKeys()
 	twoValues()
+	fmt.Println(waits())
 	five, nine := keepsLocal(5), keepsLocal(9)
 	fmt.Println(five(), nine(), five())
 	fmt.Println(grows())

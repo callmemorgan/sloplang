@@ -657,3 +657,54 @@ func (e *Encoder) Field(name string, v any) error {
 	e.WriteToken(Token{'"', name})
 	return MarshalEncode(e, v)
 }
+
+// ListTo writes an array, with put writing each item.
+func ListTo[T any](e *Encoder, items []T, put func(T) error) error {
+	e.WriteToken(BeginArray)
+	for _, x := range items {
+		if err := put(x); err != nil {
+			return err
+		}
+	}
+	return e.WriteToken(EndArray)
+}
+
+// ListFrom reads an array, with get reading each item.
+func ListFrom[T any](d *Decoder, out *[]T, get func(*T) error) error {
+	switch d.PeekKind() {
+	case 'n':
+		*out = nil
+		return d.SkipValue()
+	case '[':
+		d.ReadToken()
+	default:
+		if err := d.SkipValue(); err != nil {
+			return err
+		}
+		return errType
+	}
+	items := []T{}
+	for d.PeekKind() != ']' {
+		var item T
+		if err := get(&item); err != nil {
+			return err
+		}
+		items = append(items, item)
+	}
+	*out = items
+	_, err := d.ReadToken()
+	return err
+}
+
+// NumberTo and NumberFrom handle integers of any named type, and TextTo and
+// TextFrom strings.
+func NumberTo[T ~int | ~int32](e *Encoder, x T) error {
+	return e.WriteValue(Value(strconv.Itoa(int(x))))
+}
+func NumberFrom[T ~int | ~int32](d *Decoder, out *T) error {
+	return scalar(d, '0', out, func(s string) T { x, _ := strconv.Atoi(s); return T(x) })
+}
+func TextTo[T ~string](e *Encoder, x T) error { return e.WriteToken(String(string(x))) }
+func TextFrom[T ~string](d *Decoder, out *T) error {
+	return scalar(d, '"', out, func(s string) T { return T(s) })
+}

@@ -9,7 +9,7 @@ import tempfile
 import unittest
 import unittest.mock
 
-from tools.ts import compare_tsc, translate
+from tools.ts import compare_build, compare_tsc, translate
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "tools/ts/translate"
@@ -98,6 +98,27 @@ class CompareTests(unittest.TestCase):
         code, text = self.differs(write % 1, write % 2, "--emit")
         self.assertEqual(code, 1)
         self.assertIn("files: a.js", text)
+
+    def test_builds(self):
+        """A series of builds notices text, an exit status and a stale file."""
+        good = 'date +%H:%M:%S\\ AM; echo "$PWD"; cat src/a.ts > a.js; echo "$PWD" > info\n'
+        stale = '[ -e a.js ] || cat src/a.ts > a.js; date +%H:%M:%S\\ AM; echo "$PWD"; echo "$PWD" > info\n'
+        for right, bad, why in ((good, 0, "13 of 13 runs the same"), (stale, 1, "differs: a.js"),
+                                (good + "exit 3\n", 1, "exit 3")):
+            with tempfile.TemporaryDirectory() as temp:
+                temp = pathlib.Path(temp)
+                (temp / "p/src").mkdir(parents=True)
+                (temp / "p/src/a.ts").write_text("export {}")
+                tools = []
+                for name, text in (("left", good), ("right", right)):
+                    tool = temp / name
+                    tool.write_text("#!/bin/sh\n" + text)
+                    tool.chmod(0o755)
+                    tools.append(tool)
+                done = subprocess.run(["python3", compare_build.__file__, *tools, temp, temp / "p", "--edit", "src/a.ts"],
+                                      capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stderr), (bad, ""))
+            self.assertIn(why, done.stdout)
 
 
 if __name__ == "__main__":

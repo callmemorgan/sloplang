@@ -538,7 +538,10 @@ func (c *ctx) slot(kr *rep, m, k string) string {
 
 func (c *ctx) wideKey(kr *rep) string {
 	return c.helper("wide:"+kr.sfx, "key_"+kr.sfx, func(name string) string {
-		return "fn " + name + "(self:G,k:" + c.typeName(kr) + ")->usize = {\n  " + c.store(kr, "scratch_key()", "k") + "\n  scratch_key()\n}"
+		// Each type of key has words of its own among the globals.
+		at := fmt.Sprint(c.globalNext)
+		c.globalNext += max(kr.size, 1)
+		return "fn " + name + "(self:G,k:" + c.typeName(kr) + ")->usize = {\n  " + c.store(kr, at, "k") + "\n  " + at + "\n}"
 	})
 }
 
@@ -972,6 +975,11 @@ func (f *fn) unary(e *ast.UnaryExpr) ex {
 			return ex{s: "-" + v.at(pAtom), p: pUn, st: v.st, r: v.r}
 		}
 		return ex{s: "0 -% " + v.at(pMul), p: pAdd, st: v.st, r: v.r}
+	case token.ARROW:
+		r := f.c.rep(f.typeOf(e))
+		if r.k == kEmpty {
+			return ex{s: "wait_closed(" + f.expr(e.X).s + ")", p: pAtom, st: 2, r: r}
+		}
 	case token.XOR:
 		v := f.expr(e.X)
 		return ex{s: "~" + v.at(pAtom), p: pUn, st: v.st, r: v.r}

@@ -276,7 +276,12 @@ func (f *fn) builtin(e *ast.CallExpr, name string) ex {
 				f.discard(f.expr(e.Args[1]))
 			}
 			return f.newMap(u)
+		case *types.Chan:
+			// Nothing sends, so all a channel can do is be closed.
+			return ex{s: "alloc(1)", p: pAtom, st: 2, r: repPtr}
 		}
+	case "close":
+		return ex{s: "word_set(self.h," + f.expr(e.Args[0]).s + ",1)", p: pAtom, st: 2, r: repUnit}
 	case "new":
 		if tv := f.q.Info.Types[e.Args[0]]; !tv.IsType() {
 			// new(x) copies a value.
