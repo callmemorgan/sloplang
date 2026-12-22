@@ -1,0 +1,132 @@
+"""Integer vector operations on the resolved, loan-checked Slop tree."""
+
+from dataclasses import replace
+
+import z3
+
+if __package__:
+    from . import prove_vector
+    from .induction import preorder
+else:
+    import prove_vector
+    from induction import preorder
+
+
+# Only the native compiler can introduce these reserved keys. A 0V key
+# also appears on typed views. Inspect the producing expression to tell
+# a new owner from a loan of existing storage.
+BYTE_OPS = {"vec_push": "push", "vec_clear": "clear", "vec_extend": "extend",
+            "vec_len": "len", "vec_view": "view", "view_bytes": "snapshot", "vec_bytes": "snapshot"}
+BINDINGS = {"bind", "typed_bind", "mutable", "typed_mutable"}
+
+
+def element(ty):
+    if ty == "ByteVec":
+        return "u8"
+    return ty[2:] if ty.startswith("0V") else None
+
+
+def limit(bounds, ty):
+    """slop_grow_array permits at most PTRDIFF_MAX bytes."""
+    lo, hi = bounds[ty]
+    width = (hi - lo).bit_length() // 8
+    return bounds["isize"][1] // width
+
+
+def snapshot_limit(bounds):
+    # The C driver asserts the sizes of ptrdiff_t and SlByteBlock. Small
+    # snapshots use a 16 KiB block and always fit the checked targets.
+    return bounds["isize"][1] - 3 * (bounds["usize"][1].bit_length() // 8)
+
+
+def operation(node):
+    if node.kind == "method":
+        return node.args[1].text
+    if node.kind == "call":
+        name = node.args[0].text
+        if name == "byte_vec" or name.startswith("0V"):
+            return "new"
+        if name == "move":
+            return "move"
+        return BYTE_OPS.get(name)
+    return None
+
+
+def profile(functions, bounds, records, results):
+    elements = {elt for fields in records.values() for ty in fields.values() if (elt := element(ty))}
+    elements.update(elt for fields in results.values() for ty in fields if (elt := element(ty)))
+    operations = set()
+    for fn in functions:
+        for ty in (fn.result, *(ty for _, ty, _ in fn.params)):
+            if item := element(ty):
+                elements.add(item)
+        for n in preorder(fn.body):
+            op = operation(n)
+            if op:
+                operations.add(op)
+            if op or n.kind in BINDINGS:
+                if item := element(n.ty):
+                    elements.add(item)
+                if n.kind == "method" and (item := element(n.args[0].ty)):
+                    elements.add(item)
+    if not elements and not operations:
+        return None
+    report = {"element_limits": {k: limit(bounds, k) for k in sorted(elements) if k in bounds},
+              "operations": sorted(operations), "loans": "native",
+              "requires_successful_allocation": bool(operations & {"push", "extend", "snapshot"})}
+    if "snapshot" in operations:
+        report["snapshot_limit"] = snapshot_limit(bounds)
+    return report
+
+
+def verify_model(bits):
+    # This also runs on a proof cache hit. The model covers arithmetic on
+    # slots and byte offsets. C operations and the allocator remain trusted.
+    if prove_vector.source_digest() != prove_vector.HELPERS:
+        raise ValueError("review changed vector helpers and their model")
+    goals = prove_vector.byte_arithmetic() + prove_vector.check_width(bits)["goals"]
+    return {"runtime_helpers_sha256": prove_vector.HELPERS, "arithmetic_checks": len(goals)}
+
+
+def extend(data, length, view):
+    """Overwrite just the appended region, including nonzero source offsets."""
+    if view.literal is not None and len(view.literal) <= 128:
+        for i, byte in enumerate(view.literal):
+            data = z3.Store(data, length+i, byte)
+        return data
+    i = z3.Int("extend_index")
+    return z3.Lambda(i, z3.If(i < length, data[i], view.data[view.start + (i-length)]))
+
+
+def change(view, op, args, guard, prove, node, bounds):
+    """Each version is immutable, so old values and copies retain their cells."""
+    size = view.length
+    zero = z3.IntVal(0)
+    data = view.data
+    result = None
+    if op in ("push", "extend"):
+        extra = z3.IntVal(1) if op == "push" else args[0].length
+        maximum = limit(bounds, view.element)
+        prove(z3.Implies(guard, size + extra <= maximum), node, "storage_limit",
+              "the vector may exceed the target allocation limit",
+              outcome={"length": size, "additional": extra, "limit": z3.IntVal(maximum)})
+        if op == "push":
+            data = z3.Store(data, size, args[0])
+        else:
+            data = extend(data, size, args[0])
+        size = size + extra
+    elif op == "set":
+        i, value = args
+        prove(z3.Implies(guard, z3.And(0 <= i, i < size)), node, "out_of_bounds",
+              "replacement index may be outside the vector", outcome={"length": size, "index": i})
+        data = z3.Store(data, i, value)
+    elif op == "pop":
+        prove(z3.Implies(guard, size > 0), node, "empty_pop", "the vector may be empty",
+              outcome={"length": size})
+        size = size-1
+        result = data[size]
+    elif op == "clear":
+        size = zero
+    else:
+        raise ValueError("invalid operation on a vector")
+    return replace(view, data=data, length=size, literal=None), result

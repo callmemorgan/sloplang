@@ -49,7 +49,7 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
                 raise ValueError("the linker did not write a WebAssembly module")
         if verify:
             report["executable_sha256"] = sha256(candidate.read_bytes()).hexdigest()
-            verified.confirm(command, report["revision"])
+            verified.confirm(command, report["revision"], storage=report.get("storage"))
             verified.check_destination(report, output)
         os.replace(candidate, output)
     return report

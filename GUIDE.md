@@ -598,6 +598,26 @@ Both calls in `main` start at 255. The 8-bit counter wraps to zero and the 16-bi
 
 [Try wrapping both counters at 255](tools/focus.md#prove-a-generic-variant) to see which contract breaks.
 
+## Prove what an append preserves
+
+Run the [countdown](examples/contracts/countdown.slop) example. It builds a vector from `n` down to 1, moves the result to its caller, reads the first value through a view and pops the last one.
+
+```sh
+./slop check examples/contracts/countdown.slop --json
+./slop run examples/contracts/countdown.slop
+```
+
+The contract on `append` promises three things. The vector grows by one, the new slot holds `n` and every earlier slot keeps its value.
+
+```slop
+ensures xs.len==old(xs.len)+1 && xs[old(xs.len)]==n &&
+        all(0,old(xs.len),|j| xs[j]==old(xs[j]))
+```
+
+Here `old(xs[j])` reads slot `j` at function entry. Only the proof uses that earlier state. The executable never copies the vector for this clause. [Try an append that overwrites a previous value](tools/focus.md#prove-an-append).
+
+Slop checks that the requested storage fits on the target. The proof assumes that allocation succeeds. The inner block in `main` ends the view before the call to `pop`. [See what the storage proof covers](design/verification.md#owned-vectors).
+
 ## Work on one function
 
 After `make check`, ordinary [Focus](tools/focus.md) requests run entirely inside the Slop compiler. It looks at the compiler itself unless you select a program with `--file`. The optional [`--prove` check](tools/focus.md#prove-an-edit) needs Python and Z3.

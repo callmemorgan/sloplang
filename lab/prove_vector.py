@@ -7,14 +7,14 @@ import sys
 
 import z3
 
-if __spec__ is None:
-    from prove_range import OPTIONS, Proof
+if __package__:
+    from .prove_range import OPTIONS, Proof
 else:
-    from lab.prove_range import OPTIONS, Proof
+    from prove_range import OPTIONS, Proof
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HELPERS = "13337320a2ead6bfb6dbbb82b9772f205b8f3928c351ad264617a3612d38ec6a"
+HELPERS = "201e77fd643bcc0b2d9c78631c00e3f6959e5d196a5c9dd33c74f731524b1aff"
 
 
 def source_digest():
@@ -28,7 +28,11 @@ def source_digest():
     def read(name):
         return (ROOT / "bootstrap" / name).read_bytes().replace(b"\r\n", b"\n")
 
-    code = read("vector.h")
+    code = read("vector.h") + read("byte_vec.h")
+    code += function("collections.h", b"typedef struct SlByteBlock {")
+    code += function("collections.h", b"static inline uint8_t *slop_alloc_bytes_in(")
+    code += function("collections.h", b"static inline Bytes slop_copy_bytes_in(")
+    code += function("collections.h", b"static inline Bytes slop_copy_bytes(")
     code += function("collections.h", b"static void *slop_grow_array(")
     code += function("runtime.h", b"static inline size_t add(")
     code += function("runtime.h", b"static inline void require(")
@@ -149,6 +153,19 @@ def check_width(bits):
             z3.Xor(i < rest, i == rest))
     p.prove("cleared or moved owner has no live slot",
             z3.And(valid, 0 <= i, i <= maximum), z3.Not(valid_index(i, 0)))
+    extra, header = z3.Ints("extra header")
+    requested = length + extra
+    extending = z3.And(valid, slots == ptrdiff, 0 <= extra, requested <= ptrdiff)
+    reserved = z3.If(requested <= cap, cap, growth(cap, requested, slots))
+    p.prove("byte extension has room for the complete suffix", extending,
+            z3.And(length <= requested, requested <= reserved, reserved <= ptrdiff))
+    p.prove("a byte extension writes after the old prefix", z3.And(extending, 0 <= i, i < extra),
+            z3.And(length <= length+i, length+i < reserved, length+i < requested))
+    header_bound = 3 * (bits // 8)
+    snapshot = z3.And(0 <= header, header <= header_bound, 0 <= length, length <= ptrdiff - header_bound)
+    block = z3.If(length > 4096, length, 16384)
+    p.prove("a snapshot fits its arena block and header", snapshot,
+            z3.And(length <= block, block + header <= ptrdiff))
     return {"usize_max": maximum, "ptrdiff_max": ptrdiff, "goals": p.goals}
 
 

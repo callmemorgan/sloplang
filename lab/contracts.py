@@ -13,11 +13,13 @@ from graphlib import CycleError, TopologicalSorter
 import z3
 
 if __package__:
-    from . import byte_logic, data_types
+    from . import byte_logic, data_types, loan_check, storage
     from .induction import loop_parts, loops, preorder, proof_order
 else:
     import byte_logic
     import data_types
+    import loan_check
+    import storage
     from induction import loop_parts, loops, preorder, proof_order
 
 OPTIONS = {"rlimit": 100_000, "random_seed": 0}
@@ -254,9 +256,11 @@ class Program:
         self.targets = [f for f in self.functions.values() if (f.template or f.symbol) == data["target"]]
         self.specialized = any(f.template for f in self.functions.values())
         slices = any(mode == "borrowed" for f in self.functions.values() for _, _, mode in f.params)
-        self.quantified = (any(f.node.uses_arrays() or
-                               any(ty == "u8" and mode == "borrowed" for _, ty, mode in f.params)
-                               for f in self.functions.values())
+        self.storage = storage.profile(self.functions.values(), self.bounds, self.records, self.results)
+        self.quantified = (self.storage is not None
+                           or any(f.node.uses_arrays() or
+                                  any(ty == "u8" and mode == "borrowed" for _, ty, mode in f.params)
+                                  for f in self.functions.values())
                            or any(record.node.uses_arrays() for record in self.layouts.values())
                            or any(tag.node.uses_arrays() for tag in self.union_decls.values())
                            or any("Bytes" in t for t in (*self.results.values(), *self.options.values())))
@@ -339,6 +343,13 @@ class Program:
             if not executable and not selected.post:
                 self.reject(selected, selected.node.args[0], "missing_contract",
                             "the selected function needs an ensures clause")
+        if self.storage:
+            self.storage["lexical_checks"] = loan_check.check(self)
+            try:
+                self.storage.update(storage.verify_model(self.data["usize_bits"]))
+            except (OSError, ValueError) as exc:
+                f = self.targets[0]
+                self.reject(f, f.node.args[0], "storage_model", str(exc))
         invariants = self.check_invariants()
         # Check every caller and every imported function, including code that
         # does not occur in the editor's compact view. In a recursive group
@@ -378,6 +389,7 @@ class Program:
                           if name in byte_logic.PRIMITIVES})
         return {
             **({"runtime_functions": runtime} if runtime else {}),
+            **({"storage": self.storage} if self.storage else {}),
             **({"data_types": [t.report(self.paths) for t in self.types.instances.values()]}
                if self.types.instances else {}),
             "proved": self.data["name"], "effects": self.effects,
@@ -504,9 +516,9 @@ def merge(test, yes, no):
             raise ValueError("incompatible option types")
         return Option(yes.ty, z3.If(test, yes.present, no.present), merge(test, yes.payload, no.payload))
     if isinstance(yes, Slice):
-        if not isinstance(no, Slice) or yes.element != "u8" or no.element != "u8":
-            raise ValueError("a typed slice cannot change across branches")
-        return Slice("u8", z3.If(test, yes.data, no.data), z3.If(test, yes.start, no.start),
+        if not isinstance(no, Slice) or yes.element != no.element:
+            raise ValueError("incompatible vector elements")
+        return Slice(yes.element, z3.If(test, yes.data, no.data), z3.If(test, yes.start, no.start),
                      z3.If(test, yes.length, no.length), [])
     if isinstance(yes, Marker):
         if yes != no:
@@ -682,19 +694,18 @@ class Check:
     def unsupported(self, node, feature):
         self.reject(node, "unsupported_proof", f"cannot prove {feature} in this profile")
 
-    def borrowed(self, ty, site):
+    def borrowed(self, ty, site, *, owner=False):
         if ty not in SLICE_ELEMENTS:
             self.unsupported(site, f"borrowed [{ty}]")
         length = self.fresh("usize", site)
         start = z3.Int(f"start{self.serial}")
         data = z3.Array(f"slice{self.serial}", z3.IntSort(), z3.IntSort())
         lo, hi = self.program.bounds[ty]
-        width = (hi - lo).bit_length() // 8
         self.add(start == 0)
         # Only typed vector storage has the slop_grow_array size bound.
         # Byte strings include files, stdin, literals and subranges.
-        if ty != "u8":
-            self.add(length <= self.program.bounds["usize"][1] // 2 // width)
+        if ty != "u8" or owner:
+            self.add(length <= storage.limit(self.program.bounds, ty))
         if self.program.quantified:
             i = z3.Int("cell")
             self.add(z3.ForAll(i, z3.And(lo <= data[i], data[i] <= hi)))
@@ -703,6 +714,10 @@ class Check:
     def fresh(self, ty, site):
         if ty == "Bytes":
             return self.borrowed("u8", site)
+        if item := storage.element(ty):
+            if item not in SLICE_ELEMENTS:
+                self.unsupported(site, f"vector element {item}")
+            return self.borrowed(item, site, owner=True)
         if ty in self.program.options:
             _, element = self.program.options[ty]
             return Option(ty, self.fresh("Bool", site), self.fresh(element, site))
@@ -832,12 +847,17 @@ class Check:
         # The native driver reads the input before calling the body.
         # Calls in the body must still have a supported contract or model.
         allowed = {"state", "io", "alloc"} if f.stdin else {"state"}
+        if self.program.storage:
+            allowed.add("alloc")
         if set(f.effects) - allowed:
-            self.reject(f.node.args[0], "unsupported_effect", "proofs allow only local computation and state",
+            self.reject(f.node.args[0], "unsupported_effect", "this effect has no proof model",
                         effects=f.effects)
         for name, ty, mode in f.params:
             if mode == "borrowed":
                 self.initial[name] = self.borrowed(ty, f.node.args[1])
+                continue
+            if mode == "shared" and (storage.element(ty) or ty in self.program.records):
+                self.initial[name] = self.fresh(ty, f.node.args[1])
                 continue
             if mode not in ("values", "exclusive"):
                 self.unsupported(f.node.args[1], f"parameter mode {mode}")
@@ -1108,7 +1128,7 @@ class Check:
 
     def access(self, node, base, bounds, path, logic):
         if not isinstance(base, Slice):
-            self.unsupported(node, "indexing a value other than a borrowed slice")
+            self.unsupported(node, "indexing a value other than a vector or slice")
         length = base.length
         if node.kind == "slice":
             lo, hi = bounds
@@ -1292,7 +1312,7 @@ class Check:
     def expr(self, node, env, path, old=None, logic=None, expected=None):
         # None is contract logic. A Boolean guard (even false) is machine code.
         k, a = node.kind, node.args
-        if (path is not None and node.ty and node.ty not in ("Bool", "Unit", "Bytes")
+        if (path is not None and node.ty and node.ty not in ("Bool", "Unit", "Bytes", "ByteVec", "ByteView")
                 and node.ty not in self.program.bounds and node.ty not in self.program.records
                 and node.ty not in self.program.results and node.ty not in self.program.markers
                 and node.ty not in self.program.options and node.ty not in self.program.unions
@@ -1406,7 +1426,8 @@ class Check:
                 i = z3.Int(f"index{self.serial}")
                 inside = z3.And(start <= i, i < end)
                 guard = z3.And(logic, inside) if logic is not None else None
-                value = self.expr(body, {**env, binding.text: i}, None, old, guard)
+                old_scope = {**old, binding.text: i} if old is not None else None
+                value = self.expr(body, {**env, binding.text: i}, None, old_scope, guard)
                 return z3.ForAll(i, z3.Implies(inside, self.boolean(value, body)))
             if a[0].text in byte_logic.PREDICATES or a[0].text == "widen":
                 return self.byte_call(node, [evaluate(arg) for arg in a[1:]])
@@ -1418,9 +1439,15 @@ class Check:
                 self.unsupported(node, "calls inside a contract")
             if old is None:
                 self.reject(node, "old_outside_ensures", "old needs an ensures clause or a loop invariant")
-            self.path(a[1])
-            return self.expr(a[1], old, None, logic=logic)
-        if k in ("call", "implicit_call") and path is not None:
+            place = a[1]
+            if place.kind in ("index", "slot_index"):
+                base = place.args[0]
+                if base.kind != "NAME":
+                    self.path(base)
+            else:
+                self.path(place)
+            return self.expr(place, old, None, logic=logic)
+        if k in ("call", "implicit_call", "method") and path is not None:
             return self.call(node, env, path)
         if k in ("ok", "err") and path is not None:
             if len(a) != 2 or node.ty not in self.program.results:
@@ -1562,7 +1589,51 @@ class Check:
                 return byte_logic.starts_with(args[0], self.integer(args[1], node), args[2])
         self.reject(node, "contract_type", f"invalid arguments to {name}")
 
+    def storage_operation(self, node, env, path, op):
+        if op == "new":
+            item = storage.element(node.ty)
+            if item not in SLICE_ELEMENTS:
+                self.unsupported(node, f"vector element {item}")
+            return Slice(item, z3.K(z3.IntSort(), z3.IntVal(0)), z3.IntVal(0), z3.IntVal(0), [])
+        if op == "move":
+            # Native move checking consumes the binding. All reads of the
+            # new name see the transferred contents. No copy of data occurs.
+            return self.expr(node.args[1], env, path)
+        if node.kind == "method":
+            receiver, _, *args = node.args
+        else:
+            _, receiver, *args = node.args
+        if op in ("len", "view", "snapshot"):
+            view = self.expr(receiver, env, path)
+            if not isinstance(view, Slice):
+                self.unsupported(receiver, "this vector receiver")
+            if op == "len":
+                return view.length
+            if op == "snapshot":
+                maximum = storage.snapshot_limit(self.program.bounds)
+                self.prove(z3.Implies(self.active(path), view.length <= maximum), node, "storage_limit",
+                           "a byte snapshot may exceed the target allocation limit",
+                           outcome={"length": view.length, "limit": z3.IntVal(maximum)})
+            return view
+        place = self.path(receiver)
+        operands = [self.expr(arg, env, path) for arg in args]
+        # Runtime helpers take the current owner after evaluating the other
+        # operands. A propagation in an operand can skip this mutation.
+        view = env
+        for name in place:
+            view = view[name]
+        if not isinstance(view, Slice):
+            self.unsupported(receiver, "this vector receiver")
+        if op == "extend":
+            self.require_bytes(operands[0], node)
+        updated, result = storage.change(view, op, operands, self.active(path), self.prove, node, self.program.bounds)
+        update(env, place, updated)
+        return result
+
     def call(self, node, env, path):
+        op = storage.operation(node)
+        if op:
+            return self.storage_operation(node, env, path, op)
         name, *args = node.args
         symbol = name.text
         if symbol in byte_logic.PRIMITIVES:
@@ -1609,6 +1680,8 @@ class Check:
         for (param, _, mode), arg in zip(target.params, args, strict=True):
             if arg is None:
                 actual[param] = env["self"]
+                if mode == "exclusive":
+                    writes[param] = ["self"]
             elif mode == "exclusive":
                 place = self.path(arg)
                 value = env
@@ -1651,7 +1724,12 @@ class Check:
         modified = set()
         for item in body:
             for part in preorder(item):
-                if part.kind == "assign":
+                if part.kind == "method" and storage.operation(part) != "view":
+                    place = self.path(part.args[0])
+                elif (part.kind == "implicit_call" and part.args[0].text in self.program.functions
+                      and self.program.functions[part.args[0].text].params[0][2] == "exclusive"):
+                    place = ["self"]
+                elif part.kind == "assign":
                     place = [part.args[0].text]
                 elif part.kind == "store":
                     place = self.path(part.args[0])
@@ -1710,6 +1788,8 @@ class Check:
                     if part.kind in ("assign", "store", "borrow_mut", "try", "return", "loop",
                                      "range_loop", "break", "continue"):
                         self.unsupported(part, "control flow or a write in a loop header")
+                    if part.kind == "method" and storage.operation(part) != "view":
+                        self.unsupported(part, "a vector write in a loop header")
                     if (expression is measure and part.kind in ("call", "implicit_call")
                             and part.args[0].text in self.program.functions):
                         self.unsupported(part, "a function call in a loop measure")
@@ -1808,7 +1888,7 @@ class Check:
                 self.locals[node.args[0].text] = node.ty
         elif node.kind == "store":
             update(env, self.path(node.args[0]), self.expr(node.args[1], env, path))
-        elif node.kind in ("call", "implicit_call"):
+        elif node.kind in ("call", "implicit_call", "method"):
             self.call(node, env, path)
         elif node.kind != "unit":
             self.unsupported(node, node.kind)

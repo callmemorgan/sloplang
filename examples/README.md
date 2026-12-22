@@ -209,6 +209,7 @@ After [setting up Python](../GUIDE.md#development-setup), try [Focus proofs](../
 - [Remove a prefix](contracts/header.slop) accepts exactly `hi` and `S:hi`, with no trailing newline. Try `printf 'S:hi' | ./slop run examples/contracts/header.slop`.
 - [Pack three items per box](contracts/batches.slop) proves that a `while` loop accounts for every item and a `for` loop counts the packed ones. [Try changing the subtraction](../GUIDE.md#prove-a-loop-and-a-recursive-call).
 - [Check parity](contracts/parity.slop) proves that two functions calling each other return the correct answers and make progress on every call.
+- [Count down to one](contracts/countdown.slop) verifies the length and every value in a vector. [Prove that appending preserves the earlier values](../GUIDE.md#prove-what-an-append-preserves).
 - [Advance two counters](contracts/readings.slop) proves the same generic variant at two widths. [Try a change that fails only at the wider type](../tools/focus.md#prove-a-generic-variant).
 - [Classify a reading](contracts/reading.slop) checks a signed threshold and a caller that raises an alert. [Try an off-by-one change](../tools/focus.md#prove-a-custom-variant).
 - [Adjust a reading](contracts/adjust.slop) checks a local `match` on `Option[i16]`. [Try a wrong default](../GUIDE.md#bind-a-match-result) and compare the failure with the original contract.

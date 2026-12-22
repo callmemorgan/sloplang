@@ -282,6 +282,13 @@ def count(n, what):
     return f"{n} {what}" + ("" if n == 1 else "s")
 
 
+def assumptions(report):
+    if report.get("storage", {}).get("requires_successful_allocation"):
+        yield "Assumes allocation succeeds"
+    if "input" in report:
+        yield "Assumes stdin was read successfully"
+
+
 def human(text, stream):
     try:
         print(text, file=stream)
@@ -309,6 +316,7 @@ def main(compiler, project, name, *args):
             checked = ", ".join(result.get("instances", [name]))
             lines = ["  ·  ".join([f"proved {checked}", count(result["obligations"], "obligation"),
                                    count(len(result["functions"]), "function"), count(result["calls"], "call")])]
+            lines.extend(assumptions(result))
             for rule in result.get("invariants", []):
                 lines.append(f'{rule["record"]}  ·  {rule["goal"]}')
             for row in result["functions"]:

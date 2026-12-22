@@ -1,0 +1,32 @@
+fn append(mut xs:Vec[u16],n:u16)->Unit !{alloc,state}
+  requires xs.len < isize.max/2
+  ensures xs.len==old(xs.len)+1 && xs[old(xs.len)]==n &&
+          all(0,old(xs.len),|j| xs[j]==old(xs[j]))
+= xs.push(n)
+
+fn countdown(n:u16)->Vec[u16] !{alloc,state}
+  ensures out.len==n && all(0,out.len,|j| out[j]==n-j)
+= {
+  let mut xs=Vec[u16]()
+  let mut left=n
+  while left>0
+    invariant xs.len+left==n && all(0,xs.len,|j| xs[j]==n-j)
+    decreases usize(left) {
+    append(mut xs,left)
+    left=left-1
+  }
+  move(xs)
+}
+
+fn main()->usize !{alloc,state}
+  ensures out==0
+= {
+  let mut xs=countdown(100)
+  let mut first:u16=0
+  {
+    let view=xs.view()
+    first=view[0]
+  }
+  let last=xs.pop()
+  if first==100 && last==1 && xs.len==99 then 0 else 1
+}

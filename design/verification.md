@@ -31,15 +31,16 @@ Run `./slop focus example --file examples/contracts/payment.slop --prove`. The p
 | --- | --- |
 | Values | `Bool`, signed and unsigned 8-, 16-, 32-, 64-bit and native word integers, plain records, [user-defined tagged unions](#user-defined-tagged-unions), the [singleton `Overflow` marker](../std/arithmetic.slop), `Result[T,E]` and [`Option[T]`](#optional-results) with supported value payloads, and `Unit` returns |
 | Slices | Read-only `in xs:[T]` for concrete integer elements. The spelling `[u8]` means [`Bytes`](#byte-strings-and-bounded-quantifiers). Lengths, indexing, subranges and calls that borrow them. |
+| Storage | [Owned vectors](#owned-vectors) of integers, `ByteVec`, records holding them, moves, typed views and byte snapshots. |
 | Code | Local bindings, assignment, blocks, conditionals, short-circuit tests, [loops, early returns and recursion](#induction-and-termination), named calls, disjoint `mut` arguments, integer conversions, record constructors, `Ok`, `Err`, propagation with `?` and exhaustive matches, including grouped cases without payloads |
 | Generics | [Concrete specializations](#generic-function-proofs) of contracted functions and [user-defined records and unions](#generic-records-and-variants). Each generic function needs a call site. |
 | Arithmetic | Ordinary arithmetic must fit its inferred type. Both signed and unsigned addition, subtraction and multiplication support explicit overflow policies. Multiplication, division and remainder need a literal right operand. Machine divisors can have either sign and must be nonzero. |
 | Contracts | Mathematical integers, comparisons and chains, Boolean operators, implication, conditions, integer type limits, `trunc_div` and `trunc_rem`, `old(place)`, `out`, `match` on a tagged union, `Result` or `Option` and `where` on a record with a private constructor. Only parameters are in scope at function entry. Loop invariants can also use locals, and `all` checks a bounded range. |
-| Limits | Local computation, `state` and the stdin driver for `main` are supported. No `Unit` payloads, recursive layouts, owning collections, callbacks, external code or user function calls inside specifications. Unsupported constructs fail even in dead branches. |
+| Limits | Local computation, `state`, modeled allocation and the stdin driver for `main` are supported. No `Unit` payloads, recursive layouts, vectors of owners, callbacks, external code or user function calls inside specifications. Unsupported constructs fail even in dead branches. |
 
 The selected function needs a postcondition. A function without one proves only safety within this profile. The verifier also checks whether arbitrary well-typed results and writes already satisfy all the postconditions under the entry conditions. If so, the report marks the function `safety_only` with a `vacuous_postcondition` warning. This check cannot tell whether a stronger specification matches what you meant.
 
-Z3 uses quantifier-free linear integer arithmetic (`QF_LIA`). Typed slices add arrays (`QF_AUFLIA`). Byte strings and `all` use arrays with quantifiers (`AUFLIA`). All three use seed 0 and a resource limit of 100,000 per query. A function can introduce at most 4,096 fresh scalar values. Feasibility and vacuity checks are separate from the obligation count. A solver limit or unknown result leaves the proof open and the command fails.
+Z3 uses quantifier-free linear integer arithmetic (`QF_LIA`). Typed slices add arrays (`QF_AUFLIA`). Byte strings, owned vectors and `all` use arrays with quantifiers (`AUFLIA`). All three use seed 0 and a resource limit of 100,000 per query. A function can introduce at most 4,096 fresh scalar values. Feasibility and vacuity checks are separate from the obligation count. A solver limit or unknown result leaves the proof open and the command fails.
 
 If a failure depends on a symbolic call result, Focus [replays that input](../tools/focus.md#when-a-helper-promises-too-little) using the previously proved equations. Each call gets a fresh model for its arguments, return value and writable slots. Replay stops at a depth of 64 nested calls or a budget of 4,096 call sites and scalar bindings. Incomplete replay reports `unknown`. The proof failure stays final either way, and neither replay nor the solver ever runs native code from the edited program.
 
@@ -77,6 +78,18 @@ A contract must be defined on every allowed input and every well-typed result, e
 After a failure, the verifier tries shorter slices and smaller values. These optional queries cannot change the proof result. For quantifier-free proofs, the failing example keeps every cell the proof read and fills the remaining positions with zero. Whole-range properties need the full array model, so the failure report shows a default value with exceptions, or `symbolic` when a large array has no short concrete form. A replayed helper sees those same values. The [tests](../lab/test_slice_contracts.py) compare 72 edits with every binary slice of length zero through four and every index from zero through four. They also check 32-bit and 64-bit length limits and run two versions of the query as native programs.
 
 The slice proof assumes valid input storage and excludes mutation of the backing storage and allocation.
+
+## Owned vectors
+
+The [countdown](../examples/contracts/countdown.slop) proves the length and every element of its result for all `u16` inputs. Its loop relies on a helper that appends one number and preserves the entire prefix. The [walkthrough](../GUIDE.md#prove-what-an-append-preserves) shows how to state that guarantee using `old(xs[j])`.
+
+The [storage model](../lab/storage.py) keeps a length and an array for each version of a vector. `push` writes at the old length, `set` replaces a live element, `pop` requires a nonempty vector and `clear` resets the length. A move transfers the contents. A read-only view exposes a range of the current array. A `ByteVec` can append a range with `vec_extend` and return an independent snapshot with `vec_bytes` or `view_bytes`.
+
+Every indexed read and replacement must stay in bounds. An append must fit in `isize.max` bytes including the previous elements. A byte snapshot also reserves space for the arena header. [The native loan checker](../compiler/ownership.slop) rules out overlapping writes and escaping views. A [second pass](../lab/loan_check.py) checks moves and named views on the proof tree, including individual record fields. Both run on a proof cache hit.
+
+The JSON `storage` section lists the operations, element limits and allocation assumption. It reports 25 checks on a [model of the runtime helpers](../lab/prove_vector.py) separately from the obligations in Slop functions. Verification runs that model for the target width and stops if the reviewed helpers change. The build driver confirms their digest again after compilation.
+
+**What remains trusted.** The proof assumes valid incoming storage, successful allocation, correct copying and cleanup, and agreement between the model and the C implementation. It covers integer elements, including native word sizes. A vector of owners or records still falls outside this profile. [Execution tests](../lab/test_storage.py) check growth boundaries and trace allocations and releases on success, early return and propagated errors. The [report proof](#report-storage-and-cleanup) checks generated cleanup code for one particular program.
 
 ## Byte strings and bounded quantifiers
 
@@ -168,9 +181,9 @@ In the [status proof](../examples/contracts/status.slop), `where 100 <= code < 6
 
 A function can rely on these rules for its inputs and for the results of checked calls. In return, every constructor must establish its rule on every path that reaches it. The native checker limits construction to the defining module and prevents writable loans into the record. Replacing a whole record still requires a value of the same type.
 
-For `Result[T,E]`, the verifier tracks which case is active and checks each arm under that condition. Only a match can expose the payload. A counterexample shows only the active case. Each arm must bind its payload to a fresh name. Both arms of a match inside a contract must return the same scalar type.
+For `Result[T,E]`, the verifier tracks which case is active and checks each arm under that condition. Only a match can expose the payload. A counterexample shows only the active case. Each arm must bind its payload to a fresh name. The arms of a match inside a contract must return compatible types.
 
-Try [the two-module walkthrough](../tools/focus.md#prove-a-status-filter). The [tests](../lab/test_invariants.py) compare the executable definitions in the proof files with those in the native example, after removing logical clauses and adjusting the import path. Ordinary builds continue to reject contracts. Keep the runtime guard in the executable code.
+Try [the two-module walkthrough](../tools/focus.md#prove-a-status-filter). The [tests](../lab/test_invariants.py) compare the executable definitions in the proof files with those in the native example, after removing logical clauses and adjusting the import path. Verified builds check these clauses. The runtime guard remains in the executable code.
 
 ## When a proof can be reused
 

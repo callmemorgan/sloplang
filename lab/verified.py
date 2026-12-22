@@ -8,12 +8,12 @@ from pathlib import Path
 import sys
 
 if __package__:
-    from .focus_proof import Failure, ProofCache, count, explain, human, native
+    from .focus_proof import Failure, ProofCache, assumptions, count, explain, human, native
 else:
-    from focus_proof import Failure, ProofCache, count, explain, human, native
+    from focus_proof import Failure, ProofCache, assumptions, count, explain, human, native
 
 
-def confirm(command, revision):
+def confirm(command, revision, *, storage=None):
     """A post-check can reject a stale snapshot, never supply replacement code."""
     try:
         view = native(command)
@@ -23,6 +23,13 @@ def confirm(command, revision):
         raise Failure("stale_context", "could not confirm the source revision") from exc
     if not revision or view["revision"] != revision:
         raise Failure("stale_context", "source, dependencies or compiler changed during the build")
+    if storage:
+        if __package__:
+            from . import prove_vector
+        else:
+            import prove_vector
+        if prove_vector.source_digest() != storage["runtime_helpers_sha256"]:
+            raise Failure("stale_context", "vector helpers changed during the build")
 
 
 def check_destination(report, output):
@@ -72,11 +79,16 @@ def prove(command, cache=None):
     except z3.Z3Exception as exc:
         raise Failure("unknown", f"solver error: {exc}") from exc
 
-    confirm(command, revision)
+    confirm(command, revision, storage=report.get("storage"))
     # The verifier uses the Slop compiler's usize width. Reject a C target
     # that uses a different width even when all the literals happen to fit.
     bits = report["usize_bits"]
     check = f'\n_Static_assert(sizeof(size_t) * CHAR_BIT == {bits}, "proof target width mismatch");\n'
+    if "storage" in report:
+        check += ('_Static_assert(PTRDIFF_MAX == SIZE_MAX/2 && sizeof(ptrdiff_t) == sizeof(size_t) '
+                  '&& CHAR_BIT == 8, "proof storage width mismatch");\n')
+        if "snapshot_limit" in report["storage"]:
+            check += '_Static_assert(sizeof(SlByteBlock) <= 3*sizeof(size_t), "proof snapshot header mismatch");\n'
     if "recursion_limit" in report:
         limit = report["recursion_limit"]
         check += f'_Static_assert(SLOP_RECURSION_LIMIT >= {limit}, "proof recursion limit mismatch");\n'
@@ -109,8 +121,10 @@ def describe(report, as_json):
         summary += " · " + count(recursive, "recursive function")
     if "data_types" in report:
         summary += " · " + count(len(report["data_types"]), "data specialization")
-    if "input" in report:
-        summary += "\nAssumes stdin was read successfully"
+    if "storage" in report:
+        summary += " · vector contents and bounds"
+    for assumption in assumptions(report):
+        summary += "\n" + assumption
     if safety:
         summary += "\nSafety only for " + ", ".join(safety)
     return summary
@@ -129,7 +143,7 @@ def run(args):
             raise Failure("stale_context", "the checked translation changed during the build")
         with (work / "program").open("rb") as stream:
             report["executable_sha256"] = sha256(stream.read()).hexdigest()
-        confirm(command, report["revision"])
+        confirm(command, report["revision"], storage=report.get("storage"))
         check_destination(report, args.output)
         print(describe(report, args.json))
         return

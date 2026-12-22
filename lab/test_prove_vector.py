@@ -27,6 +27,8 @@ class VectorProof(unittest.TestCase):
             self.assertIn("growth arithmetic fits usize", result["goals"])
             self.assertIn("pop reads the last live element", result["goals"])
             self.assertIn("nested slice lies in the original interval", result["goals"])
+            self.assertIn("byte extension has room for the complete suffix", result["goals"])
+            self.assertIn("a snapshot fits its arena block and header", result["goals"])
 
     def test_broken_helpers_have_counterexamples(self):
         for name, change, reason in (
@@ -49,6 +51,8 @@ class VectorProof(unittest.TestCase):
     def test_modified_c_needs_review(self):
         original = Path.read_bytes
         for file, before, after in (
+            ("byte_vec.h", b"v->len = end;", b"v->len = end+1;"),
+            ("collections.h", b"cap <= PTRDIFF_MAX - sizeof *b", b"cap <= PTRDIFF_MAX"),
             ("vector.h", b"index < len", b"index <= len"),
             ("vector.h", b"owner->len * width", b"end * width"),
             ("vector.h", b"--owner->len", b"owner->len--"),

@@ -68,10 +68,10 @@ This proposed order covers the verifier. See the [project roadmap](roadmap.md) f
 
 The separate [compiler loop proof](building-slop.md#prove-a-real-compiler-loop) checks `end_of`. [Focus](verification.md#what-focus-proves-today) checks calls, disjoint writes and arithmetic for a restricted set of functions. Its optional [proof cache](../tools/focus.md#reuse-proofs-after-an-edit) can reuse a caller's proof when a helper's contract stays the same and its new body passes.
 
-Focus now supports [value payloads and matches on `Result`](verification.md#private-record-invariants), [optional results](verification.md#optional-results), [custom variants](verification.md#user-defined-tagged-unions) and [queries on read-only slices](verification.md#read-only-slice-contracts). A [separate report proof](verification.md#report-storage-and-cleanup) covers three specific vector loops, including cleanup on overflow.
+Focus now supports [value payloads and matches on `Result`](verification.md#private-record-invariants), [optional results](verification.md#optional-results), [custom variants](verification.md#user-defined-tagged-unions), [queries on read-only slices](verification.md#read-only-slice-contracts) and [owned integer vectors](verification.md#owned-vectors). A [separate report proof](verification.md#report-storage-and-cleanup) covers three specific vector loops, including cleanup on overflow.
 
 The [checked fold](verification.md#checked-folds-over-borrowed-slices) lowers `sum_even` to one loop, stops at the first error and allocates no intermediate vector.
 
 1. Build on [generic record and variant proofs](verification.md#generic-records-and-variants) to cover more slice element types and monomorphized closures. Extend the [two checked instances](../examples/contracts/generic_first.slop) of `first` to a proof independent of the element type.
-2. Model owned aggregates, cleanup and individual execution steps. Exercise early returns and aliasing before extending verification to concurrency or raw foreign storage.
+2. Extend ownership proofs to nested collections, generated cleanup and individual execution steps. Exercise early returns and aliasing before extending verification to concurrency or raw foreign storage.
 3. Run the comparative evaluations before stabilizing surface syntax or adding more abstractions.
