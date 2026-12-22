@@ -16,16 +16,6 @@ if not __package__:
 from lab import certificates, verified
 
 
-def read(path):
-    if path.is_symlink() or not path.is_file():
-        raise verified.Failure("certificate_input", "expected a regular certificate file", 2)
-    with path.open("rb") as stream:
-        data = stream.read(certificates.MAX_SIZE+1)
-    if len(data) > certificates.MAX_SIZE:
-        raise verified.Failure("certificate_limit", "certificate exceeds the size limit")
-    return data
-
-
 def protect(report, output):
     if output.suffix == ".slop" or output.is_symlink() or output.exists() and not output.is_file():
         raise verified.Failure("certificate_output", "expected a regular output file outside Slop source", 2)
@@ -39,11 +29,11 @@ def certify(source, *, compiler, output=None, recheck=None, root=None, std_root=
     if library is not None and (not library or library == "main" or target != "native"):
         raise ValueError("use --library with a named function and the native target")
     command = verified.command_for(compiler, ROOT, source.absolute(), root, std_root, target, subject=library or "main")
-    data = read(recheck) if recheck is not None else None
+    data = certificates.read(recheck) if recheck is not None else None
     evidence = certificates.Evidence(data)
     _, report, _ = verified.prove_unit(command, library=library is not None, evidence=evidence)
     if recheck is not None:
-        if read(recheck) != data:
+        if certificates.read(recheck) != data:
             raise verified.Failure("stale_context", "certificate changed during replay")
         report["rechecked"] = str(recheck)
     else:
@@ -54,7 +44,7 @@ def certify(source, *, compiler, output=None, recheck=None, root=None, std_root=
             candidate.write_bytes(data)
             verified.confirm(command, report["revision"])
             protect(report, output)
-            if read(candidate) != data:
+            if certificates.read(candidate) != data:
                 raise verified.Failure("stale_context", "certificate changed before installation")
             os.replace(candidate, output)
         report["written"] = str(output)

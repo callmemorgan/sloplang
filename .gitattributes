@@ -12,8 +12,9 @@ compiler/*.slop text eol=lf
 std/*.slop text eol=lf
 examples/*.txt text eol=lf
 examples/*.tsv text eol=lf
-# The sample certificate names the exact source bytes in its module graph.
-examples/contracts/service.proof text eol=lf
+# The certificates name the exact source bytes in their module graphs.
+examples/contracts/*.proof text eol=lf
+examples/contracts/increment.slop text eol=lf
 examples/contracts/service.slop text eol=lf
 examples/contracts/validated.slop text eol=lf
 examples/contracts/status.slop text eol=lf

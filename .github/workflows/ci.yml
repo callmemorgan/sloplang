@@ -18,7 +18,7 @@ on:
       - 'examples/*.slop'
       - 'examples/contracts/*.slop'
       - examples/contracts/tests.tsv
-      - examples/contracts/service.proof
+      - 'examples/contracts/*.proof'
       - tools/wasm.py
       - tools/command.ld
       - tools/library.ld
@@ -52,6 +52,9 @@ jobs:
           make -s check check-apps CFLAGS=-O1 APPFLAGS=-O0
           ./slop focus NodeKind --matches
           make -s check-certificate
+          ./slop build examples/contracts/increment.slop --proof examples/contracts/increment.proof --require-code-proof -o build/increment
+          ./slop check examples/contracts/increment.slop --proof examples/contracts/increment.proof --recheck build/increment
+          build/increment
       - name: Check verified builds, including rejected programs
         run: |
           python3 -m venv .venv

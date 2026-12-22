@@ -7,12 +7,11 @@ import os
 from pathlib import Path
 import sys
 
-if __package__:
-    from .focus_proof import Failure, ProofCache, assumptions, count, explain, human, native
-else:
-    # Isolated Python omits the script directory from its import path.
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from focus_proof import Failure, ProofCache, assumptions, count, explain, human, native
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from lab import certificates
+from lab.focus_proof import Failure, ProofCache, assumptions, count, explain, human, native
 
 
 def confirm(command, revision, *, storage=None, output=None, parallel=None):
@@ -26,37 +25,28 @@ def confirm(command, revision, *, storage=None, output=None, parallel=None):
     if not revision or view["revision"] != revision:
         raise Failure("stale_context", "source, dependencies or compiler changed during the build")
     if storage:
-        if __package__:
-            from . import prove_vector
-        else:
-            import prove_vector
+        from lab import prove_vector
         if prove_vector.source_digest() != storage["runtime_helpers_sha256"]:
             raise Failure("stale_context", "vector helpers changed during the build")
     if output:
-        if __package__:
-            from . import output_logic
-        else:
-            import output_logic
+        from lab import output_logic
         if output_logic.source_digest() != output["runtime_helpers_sha256"]:
             raise Failure("stale_context", "output helpers changed during the build")
     if parallel:
-        if __package__:
-            from . import prove_chunks
-        else:
-            import prove_chunks
+        from lab import prove_chunks
         if prove_chunks.source_digest() != parallel["runtime_helpers_sha256"]:
             raise Failure("stale_context", "chunk helpers changed during the build")
         if "supervision" in parallel:
-            if __package__:
-                from . import prove_receipts
-            else:
-                import prove_receipts
+            from lab import prove_receipts
             if prove_receipts.digest(*prove_receipts.sources()) != parallel["supervision"]["runtime_helpers_sha256"]:
                 raise Failure("stale_context", "worker supervision changed during the build")
 
 
 def check_destination(report, output):
     if output and os.path.exists(output):
+        proof = report.get("certificate", {}).get("path")
+        if proof and os.path.samefile(proof, output):
+            raise Failure("certificate_output", "refusing to replace the source certificate", 2)
         for module in report["modules"]:
             if os.path.samefile(module["path"], output):
                 raise Failure("source_output", "refusing to replace a source file with an executable", 2)
@@ -86,10 +76,7 @@ def prove_unit(command, cache=None, *, library=False, evidence=None):
         except ImportError as exc:
             raise Failure("proof_dependencies", "verification needs Z3. See GUIDE.md for setup", 2) from exc
         solver_errors = (z3.Z3Exception,)
-    if __package__:
-        from .contracts import Program, Rejected
-    else:
-        from contracts import Program, Rejected
+    from lab.contracts import Program, Rejected
 
     # One compiler process, one checked tree. Its candidate never reaches
     # cc unless the entire import graph verifies and still matches disk.
@@ -144,6 +131,10 @@ def prove_unit(command, cache=None, *, library=False, evidence=None):
         report["input"] = {"source": "stdin", "element": "u8", "requires_successful_read": True}
     if evidence is not None:
         report["certificate"] = evidence.finish()
+        if not evidence.replaying:
+            # Later questions about linked code are separate from the
+            # sealed source proof and must never append to it.
+            program.evidence = None
     if cache is not None:
         cache.publish(report["functions"])
     return code, report, program
@@ -168,6 +159,8 @@ def describe(report, as_json):
         summary += " · " + count(len(report["data_types"]), "data specialization")
     if "storage" in report:
         summary += " · vector contents and bounds"
+    if "certificate" in report and "path" in report["certificate"]:
+        summary += "\nReplayed " + count(report["certificate"]["questions"], "source question")
     if "executable_proof" in report:
         proof = report["executable_proof"]
         summary += f'\nVerified {proof["format"]}'
@@ -189,10 +182,7 @@ def check_linked(command, report, executable, status):
     if not executable.is_file() or executable.is_symlink():
         raise Failure("code_format", "expected a regular executable file")
     if status is not None:
-        if __package__:
-            from . import native_proof
-        else:
-            import native_proof
+        from lab import native_proof
         if executable.stat().st_size > native_proof.MAX_SIZE:
             raise Failure("code_format", "native image exceeds the code proof limit")
     raw = executable.read_bytes()
@@ -202,6 +192,19 @@ def check_linked(command, report, executable, status):
         if executable.is_symlink() or executable.read_bytes() != raw:
             raise Failure("stale_context", "executable changed during validation")
     report["executable_sha256"] = sha256(raw).hexdigest()
+
+
+def confirm_proof(report):
+    """Recheck file identity after verifying the source and after linking."""
+    proof = report.get("certificate")
+    if not proof:
+        return
+    try:
+        data = certificates.read(Path(proof["path"]))
+    except (OSError, Failure) as exc:
+        raise Failure("stale_context", "source certificate disappeared during verification") from exc
+    if sha256(data).hexdigest() != proof["sha256"]:
+        raise Failure("stale_context", "source certificate changed during verification")
 
 
 def run(args):
@@ -219,18 +222,21 @@ def run(args):
         if sha256(candidate.read_bytes()).hexdigest() != report["c_sha256"]:
             raise Failure("stale_context", "the checked translation changed during the build")
         check_linked(command, report, work / "program", status)
+        confirm_proof(report)
         check_destination(report, args.output)
         print(describe(report, args.json))
         return
 
-    with ProofCache(args.cache_dir, args.compiler) as cache:
-        code, report, program = prove_unit(command, cache)
-        if args.cache_stats:
-            print(json.dumps(cache.stats(report["functions"])), file=sys.stderr)
-    if __package__:
-        from . import native_proof
+    if args.proof is not None:
+        data = certificates.read(args.proof)
+        code, report, program = prove_unit(command, evidence=certificates.Evidence(data))
+        report["certificate"].update(path=str(args.proof), sha256=sha256(data).hexdigest(), bytes=len(data))
     else:
-        import native_proof
+        with ProofCache(args.cache_dir, args.compiler) as cache:
+            code, report, program = prove_unit(command, cache)
+            if args.cache_stats:
+                print(json.dumps(cache.stats(report["functions"])), file=sys.stderr)
+    from lab import native_proof
     required = args.require_code_proof or args.recheck is not None
     status = None if args.hosted else native_proof.select(program, required=required)
     if args.recheck:
@@ -240,6 +246,7 @@ def run(args):
     elif status is not None:
         code = native_proof.command(code, program.functions["main"])
         report["c_sha256"] = sha256(code).hexdigest()
+    confirm_proof(report)
     if args.mode == "check":
         print(describe(report, args.json))
     else:
@@ -276,9 +283,12 @@ def main():
     parser.add_argument("--root")
     parser.add_argument("--std-root")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--proof", type=Path)
     parser.add_argument("--cache-dir")
     parser.add_argument("--cache-stats", action="store_true")
     args = parser.parse_args()
+    if args.proof and (args.cache_dir or args.cache_stats):
+        parser.error("use either a proof file or a cache directory")
     if args.recheck and args.mode != "check":
         parser.error("rechecking a saved executable uses check mode")
     try:
@@ -288,7 +298,7 @@ def main():
         error = exc
     except (OSError, ValueError, KeyError, TypeError, RecursionError, IndexError, AttributeError) as exc:
         error = Failure("proof_input", f"could not verify the native proof input: {exc}", 2)
-    return diagnose(error, args.json, allow_skip=not args.recheck and not args.require_code_proof)
+    return diagnose(error, args.json, allow_skip=not args.proof and not args.recheck and not args.require_code_proof)
 
 
 if __name__ == "__main__":

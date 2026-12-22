@@ -556,6 +556,23 @@ For a module without a `main` function, name a contracted function with `--libra
 
 [The certificate checker](design/verification.md#source-proof-certificates) handles linear integer arithmetic and Booleans. It can check loops, recursion, records and variants that use those operations. It stops if it cannot build or check the proof. Other verified programs can still use `./slop check`.
 
+## Build with a saved proof
+
+On Linux x86-64 you can build [the increment example](examples/contracts/increment.slop) using [its native 64-bit certificate](examples/contracts/increment.proof). You need the usual bootstrap tools and Python 3.11 or later. You can run these commands without installing Z3.
+
+```sh
+make ready
+./slop build examples/contracts/increment.slop --proof examples/contracts/increment.proof --require-code-proof -o build/increment
+./slop check examples/contracts/increment.slop --proof examples/contracts/increment.proof --recheck build/increment
+./slop run examples/contracts/increment.slop --proof examples/contracts/increment.proof
+```
+
+The `build` command replays eight source questions before compiling the program and checks that the executable exits with status zero. The `check` command verifies the saved executable without running it. The `run` command builds and runs a fresh copy and prints nothing on success.
+
+For your own program, [save a native proof](#save-and-replay-a-proof) and pass it to `check`, `build` or `run` with `--proof FILE`. The target, word width and source files must match. For example, the [WebAssembly sample](examples/contracts/service.proof) belongs to a different target. A missing or invalid proof stops the command. You cannot combine `--proof` with `--no-verify` or `--cache-dir`.
+
+The same [native code checks](#check-a-native-executable) apply. Use `--require-code-proof` if the build needs to check the linked instructions. A program with a loop can replay its source proof and use the usual C runtime.
+
 ## Prove both sides of a swap
 
 [The swap example](examples/contracts/swap.slop) promises where both values end up. `old(right)` means the value of `right` when the function started.

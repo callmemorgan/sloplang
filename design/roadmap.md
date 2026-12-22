@@ -32,6 +32,7 @@ A program should say what it promises and carry enough information for the compi
 | V10 · [Cover each output](verification.md#cover-each-output) · Delivered | Reject a swap that promises only one side, and catch a command whose exit status makes its output promise meaningless. |
 | V11a · [Source proof certificates](verification.md#source-proof-certificates) · Delivered | Move a proof to another checkout, check every linear integer question without solver queries and reject a missing case or a changed import. |
 | V11b · [Replay without Z3](../GUIDE.md#save-and-replay-a-proof) · Delivered | Rebuild the questions using Python’s standard library and check the saved status filter proof without installing a solver. |
+| V11c · [Build with a saved proof](verification.md#builds-with-a-saved-proof) · Delivered | Build and run without Z3, check the native exit instructions and refuse a binary with the wrong exit status. |
 
 [Try a small edit](../tools/focus.md#prove-a-generic-variant) that breaks a contract at one integer width and leaves the other intact.
 

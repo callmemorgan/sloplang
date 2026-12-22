@@ -88,7 +88,7 @@ class NativeCommands(unittest.TestCase):
         return issue.exception.fields
 
     def test_actual_entry_point_and_all_exit_bytes(self):
-        for value in (0, 1, 127, 128, 255, 256, 512 + 99, 2**64-1):
+        for value in (0, 1, 127, 128, 231, 255, 256, 512 + 99, 2**64-1):
             with self.subTest(value=value):
                 report = self.build(value)
                 raw = self.output.read_bytes()
@@ -101,6 +101,18 @@ class NativeCommands(unittest.TestCase):
             image = changed(raw, pos, bytes([status]))
             self.assertEqual(native.validate(image, status)["exit_status"], status)
             self.refused(image, (status+1) % 256, "code_mismatch")
+
+    def test_reused_syscall_number_needs_an_initialized_register(self):
+        load = bytes.fromhex("b8 e7 00 00 00")
+        copy = bytes.fromhex("48 89 c7")
+        exit_ = bytes.fromhex("0f 05")
+        with patch.object(native, "instructions", return_value=load+copy+exit_):
+            self.assertEqual(native.validate(b"", 231)["exit_status"], 231)
+            self.refused(b"", 230, "code_mismatch")
+        for raw in (copy+load+exit_, load+bytes.fromhex("48 89 cf")+exit_,
+                    load+copy+copy+exit_, load+copy[:-1]+exit_):
+            with self.subTest(raw=raw), patch.object(native, "instructions", return_value=raw):
+                self.refused(b"")
 
     def test_recheck_uses_entry_bytes_and_current_source(self):
         report = self.build(37)

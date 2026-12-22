@@ -41,13 +41,19 @@ Replay needs no solver installation. It trusts the compiler front end, the sourc
 
 `make check-certificate` replays the [saved example](../examples/contracts/service.proof) in Python’s isolated mode with site packages disabled. Its target is fixed so both 32-bit and 64-bit hosts can check the same proof. After a deliberate change to the source or either import, regenerate the example with `./slop certify examples/contracts/service.slop --target wasm32-wasi -o examples/contracts/service.proof` and run `make check-certificate` again.
 
+## Builds with a saved proof
+
+[Pass a source certificate](../GUIDE.md#build-with-a-saved-proof) to `check`, `build` or `run` with `--proof FILE`. Slop regenerates and checks every source question before releasing the corresponding C to the compiler. The driver checks the proof file again after linking, along with the source revision and the C and verification records. A stale proof or failed check stops installation. The [tests](../lab/test_proof_build.py) change a certificate during linking and substitute an executable with the wrong exit status.
+
+For a pure command eligible for a native instruction check, the [exit checker](../lab/certified_exit.py) uses the entry contract to find an allowed result as a witness. It checks that witness and asks the integer checker to rule out every other low byte. This extra arithmetic search runs locally without Z3. Two checked witnesses with different low bytes show that the contract leaves the exit status open. An inconclusive search stops the build. Pass `--hosted` to select a source-only build.
+
 ## Native command proofs
 
 [`build` and `run`](../GUIDE.md#check-a-native-executable) automatically check eligible Linux x86-64 commands. The [shared rule](../lab/codeproof.py) requires a pure, argument-free entry point. Its reachable functions must be free of effects, array operations, loops and recursion. For a `usize` result, the checker asks whether any two outcomes allowed by the postconditions could disagree on the low byte. A unique byte determines the exit status. A `Unit` entry exits with zero.
 
 The launcher compiles the program body with a small entry point that takes the low byte of its result and exits. A [linker script](../tools/command.ld) produces a static ELF image without the C runtime. The launcher retains a digest of the verification record across linking. Changes to that record, the candidate C or the source revision stop the build. A cached source proof still requires a fresh check of the linked code.
 
-The [native checker](../lab/native_proof.py) reads the ELF header and both program headers. It requires a fixed entry point, one read-only executable mapping and a non-executable stack. The allowed code sets the Linux `exit_group` number and status with two register writes and issues the system call. A leading `endbr64` is also permitted. No path can depend on the initial register values. The [tests](../lab/test_native_proof.py) change the mapping, instructions and exit values and substitute a different program during linking.
+The [native checker](../lab/native_proof.py) reads the ELF header and both program headers. It requires a fixed entry point, one read-only executable mapping and a non-executable stack. The allowed code sets the Linux `exit_group` number and status with two register writes and issues the system call. For status 231, the second write can copy the already known system call number. A leading `endbr64` is also permitted. No path can depend on the initial register values. The [tests](../lab/test_native_proof.py) change the mapping, instructions and exit values and substitute a different program during linking.
 
 The proof covers the observable exit of this closed command. It assumes a normal Linux loader, x86-64 execution, a working exit system call and no outside interference. It trusts the source checker, the binary reader and their models. It makes no guarantees about other ELF files, system libraries or code the compiler optimized away. Like the WebAssembly checker, it needs a trusted build environment.
 

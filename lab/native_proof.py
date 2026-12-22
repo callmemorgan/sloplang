@@ -89,14 +89,19 @@ def validate(data, expected):
     registers = {}
     if code.startswith(b"\xf3\x0f\x1e\xfa"):  # endbr64 at the entry point
         pos, steps = 4, 1
-    # The two 32-bit writes also clear the high halves. No instruction
-    # can observe flags, read memory, branch or reach a second system call.
+    # A 32-bit write clears the high half. Only a fully defined register
+    # can supply a copy. No instruction can observe flags, read memory,
+    # branch or reach a second system call.
     while pos < len(code) and len(registers) < 2:
         op = code[pos]
         if op in (0xb8, 0xbf) and pos+5 <= len(code):
             register = op - 0xb8
             value = int.from_bytes(code[pos+1:pos+5], "little")
             pos += 5
+        elif code[pos:pos+3] == b"\x48\x89\xc7" and 0 in registers:
+            # GCC can reuse the exit_group number for status 231.
+            register, value = 7, registers[0]
+            pos += 3
         elif code[pos:pos+2] in (b"\x31\xff", b"\x33\xff"):
             register, value = 7, 0
             pos += 2

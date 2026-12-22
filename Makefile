@@ -223,7 +223,7 @@ check-verified: ready build/slop-test
 	    lab.test_byte_contracts lab.test_data_contracts lab.test_storage lab.test_output_contracts \
 	    lab.test_parallel_contracts lab.test_supervised_contracts lab.test_invariants lab.test_wasm_proof lab.test_native_proof \
 	    lab.test_library lab.test_variable_arithmetic lab.test_code_division lab.test_output_coverage \
-	    lab.test_certificates lab.test_integer_kernel
+	    lab.test_certificates lab.test_integer_kernel lab.test_proof_build
 	PYTHON="$(PYTHON)" SLOPC="$(SLOPC)" ./slop test --suite examples/contracts/tests.tsv --root examples/contracts
 
 check-proofs: ready check-verified

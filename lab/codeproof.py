@@ -3,8 +3,6 @@
 from dataclasses import dataclass
 import re
 
-import z3
-
 if __package__:
     from .contracts import Check, Function, Program, Rejected, values
     from .focus_proof import Failure
@@ -51,7 +49,10 @@ def exit_status(program):
     out = check.fresh("usize", entry.node)
     for clause in entry.post:
         check.add(check.predicate(clause, {"out": out}, {}))
-    example = check.model(z3.BoolVal(True), entry.node)
+    if program.replaying:
+        from . import certified_exit
+        return certified_exit.status(check.facts, out, program.bounds["usize"][1])
+    example = check.model(program.ops.BoolVal(True), entry.node)
     if example is None:
         fail("code_contract", "no exit status meets the proved entry contract")
     status = values(example, out) % 256
@@ -101,7 +102,7 @@ class Profile:
             return raw != 0
         modulus = 1 << self.width(ty)
         n = raw % modulus
-        return z3.If(n < modulus//2, n, n-modulus) if ty.startswith("i") else n
+        return self.program.ops.If(n < modulus//2, n, n-modulus) if ty.startswith("i") else n
 
 
 def library_profile(program, names):
@@ -126,6 +127,8 @@ def profile(program, names=(), *, required=False):
 
 def finish_paths(proof, cases):
     """Prove coverage and verify each possible return under its own guard."""
+    import z3
+
     if len(cases) == 1 and z3.is_true(cases[0][0]):
         proof.finish(cases[0][1])
         return
@@ -138,6 +141,8 @@ def finish_paths(proof, cases):
 class Obligation:
     """One raw ABI input per parameter. No caller promise can narrow this domain."""
     def __init__(self, spec, name):
+        import z3
+
         self.spec = spec
         self.name = name
         self.params, self.results = spec.signature(name)
@@ -150,6 +155,8 @@ class Obligation:
         self.count = 0
 
     def operand(self, value):
+        import z3
+
         # Sign extension, truncation and moves often preserve an argument.
         # Substitute it only after proving equality for the complete ABI
         # domain. If equality is undecided, keep the original expression.
@@ -168,6 +175,8 @@ class Obligation:
         return value
 
     def require(self, condition, message, **observed):
+        import z3
+
         self.count += 1
         # The ABI domain above bounds each raw input to an unsigned
         # register. Remove only redundant truncations to that same width.
@@ -196,6 +205,8 @@ class Obligation:
                  outcome=values(model, observed))
 
     def finish(self, result, *, guard=None):
+        import z3
+
         def check_return(claim, message, **outcome):
             self.require(claim if guard is None else z3.Implies(guard, claim), message, **outcome)
 

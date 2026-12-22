@@ -13,6 +13,16 @@ MAX_QUESTIONS = 8192
 MAX_WORK = 20_000_000
 
 
+def read(path):
+    if path.is_symlink() or not path.is_file():
+        raise Failure("certificate_input", "expected a regular certificate file", 2)
+    with path.open("rb") as stream:
+        data = stream.read(MAX_SIZE+1)
+    if len(data) > MAX_SIZE:
+        raise Failure("certificate_limit", "certificate exceeds the size limit")
+    return data
+
+
 def packed(value):
     return json.dumps(value, separators=(",", ":"), sort_keys=True).encode("ascii")
 
