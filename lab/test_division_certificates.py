@@ -38,14 +38,15 @@ class DivisionRules(unittest.TestCase):
         # Leave the input variables unbounded and the final claim true.
         nodes = [("Int", "n"), ("Int", "d"), ("Int", "x"), ("div", 0, 1),
                  ("mod", 0, 1), ("quot", 0, 1), ("*", 1, 2), ("-", 0, 1),
-                 ("div", 7, 1), ("mod", 7, 1), ("bool", True)]
+                 ("div", 7, 1), ("mod", 7, 1), ("neg", 1), ("div", 0, 10),
+                 ("mod", 0, 10), ("bool", True)]
         problem = division_kernel.InstructionProblem(nodes, k.Budget())
         ctx = z3.Context()
         n, d, x, q, r = z3.Ints("n d x q r", ctx)
         # Out of domain, even an arbitrary quotient must remain possible.
         facts = [z3.Implies(d != 0, prove_integers.truncation(n, d, q, r))]
         values = {0: 1, **dict(zip(problem.symbols.values(), (n, d, x), strict=True))}
-        for (signed, dividend, _), (quotient, remainder) in problem.divisions.items():
+        for (signed, dividend, divisor), (quotient, remainder) in problem.divisions.items():
             var, = quotient
             if signed:
                 values[var] = q
@@ -54,7 +55,8 @@ class DivisionRules(unittest.TestCase):
             # The rules must establish the relationship from their definitions.
             value = sum(values[i]*w for i, w in dividend)
             whole, rest = z3.Ints(f"whole{var} rest{var}", ctx)
-            facts.append(z3.Implies(d > 0, z3.And(value == whole*d+rest, rest >= 0, rest < d)))
+            den = sum(values[i]*w for i, w in divisor)
+            facts.append(z3.Implies(den > 0, z3.And(value == whole*den+rest, rest >= 0, rest < den)))
             rem, = remainder
             values[var], values[rem] = whole, rest
         for (a, b), var in problem.products.items():

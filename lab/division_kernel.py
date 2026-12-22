@@ -138,12 +138,48 @@ class InstructionProblem(Problem):
 
     def strengthen(self, rows):
         super().strengthen(rows)
+        for (i, j), result in self.products.items():
+            self.budget.use(4)
+            y = {j: 1}
+            # Word decoders can conceal a factor's sign until the branch
+            # is chosen. Both sign cases apply at zero, forcing xy == 0.
+            for sign in (-1, 1):
+                a = self.le({}, {i: sign})
+                self.imply((a, self.le({}, y)), self.le({}, {result: sign}))
+                self.imply((a, self.le(y, {})), self.le({result: sign}, {}))
         for (signed, dividend, divisor), (q, _) in self.divisions.items():
-            if not signed or len(divisor) != 1:
+            if len(divisor) != 1:
                 continue
             (index, coefficient), = divisor
-            if index and coefficient == 1:
+            if not index or abs(coefficient) != 1:
+                continue
+            if signed and coefficient == 1:
                 self.signed_limits(dict(dividend), dict(divisor), q, index)
+            elif not signed:
+                self.magnitude_limits(dict(dividend), dict(divisor), q, index, coefficient)
+
+    def magnitude_limits(self, a, d, q, index, factor):
+        # Unsigned instructions can divide magnitudes after the compiler
+        # negates one or both signed factors. Apply the floor rule to the
+        # actual signed forms, under the positive-divisor guard.
+        positive = -self.le(d, {})
+        # When the numerator is at least the positive divisor, the
+        # quotient is nonzero. Its negation is strictly negative.
+        self.imply((positive, self.le(d, a)), -self.le(q, {}))
+        for (i, j), result in self.products.items():
+            self.budget.use()
+            if index not in (i, j):
+                continue
+            x = j if i == index else i
+            if q == {x: 1}:
+                continue
+            for sign in (-1, 1):
+                if sign == factor == 1:
+                    continue  # Already added by the source rules.
+                limit = self.le({x: sign}, q)
+                fits = self.le({result: sign*factor}, a)
+                self.imply((positive, limit), fits)
+                self.imply((positive, fits), limit)
 
     def signed_limits(self, a, d, q, index):
         """Turn a truncating quotient comparison into a product comparison.

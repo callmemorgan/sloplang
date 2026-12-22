@@ -10,10 +10,13 @@ def value(term, environment):
     return kernel.value_of(nodes, witness)
 
 
-def operand(proof, expression, path=None):
+def operand(proof, expression, path=None, *, magnitudes=False):
     """Check a proposed operand on every input reaching this instruction."""
     domain = proof.domain if path is None else [*proof.domain, path]
-    for original in proof.inputs.values():
+    inputs = list(proof.inputs.values())
+    if magnitudes:
+        inputs.extend(-x for x in proof.inputs.values() if replay_terms.is_int(x))
+    for original in inputs:
         if not replay_terms.is_int(original):
             continue
         if expression.eq(original):
@@ -28,6 +31,23 @@ def operand(proof, expression, path=None):
             continue
         return original
     return expression
+
+
+def refuted_product(domain, condition):
+    """Replay a product refutation directly from a solver-built expression."""
+    from . import integer_terms
+    import z3
+
+    try:
+        nodes, _ = integer_terms.encode([*domain, z3.Not(condition)])
+        problem = division_kernel.InstructionProblem(nodes, kernel.Budget())
+        if not problem.products:
+            return False
+        steps = integer_search.refutation(problem, kernel.Budget())
+        division_kernel.InstructionProblem(nodes, kernel.Budget()).refute(steps, kernel.Budget())
+        return True
+    except kernel.Invalid:
+        return False
 
 
 def require(proof, condition, message, observed, original):

@@ -157,7 +157,7 @@ For a `slop-product-1` certificate the [checker](../lab/product_kernel.py) expan
 
 The [tests](../lab/test_product_certificates.py) check ordinary, wrapping, saturating and fallible products on 32-bit and 64-bit targets. They also cover a loop that computes a square, products of slice elements and altered WebAssembly instructions. The linked checker accounts for sign extension and the unused high bits of narrow arguments. A square is always zero or one modulo four, so clearing the second bit preserves its value. Clearing the lowest bit changes the answer when the input is 1.
 
-A source certificate covers the chosen arithmetic policy. The [linked check](#linked-integer-checks) also needs to handle the actual instructions. A compiler can emit instructions outside that profile, for example when saturating a signed product.
+A source certificate covers the chosen arithmetic policy. The [linked check](#linked-integer-checks) also needs to handle the actual instructions. A compiler can still emit instructions outside that profile. For example, the checker rejects a native export that calls a separate multiplication helper.
 
 ## Division certificates
 
@@ -231,6 +231,16 @@ GCC can also widen two unsigned bytes and use signed division to check for overf
 
 The [tests](../lab/test_product_certificates.py) check saturation for `u8`, `u16`, `u32`, `u64` and `usize`. One test changes the machine instruction that selects the maximum from `>` to `>=`. For `1 * 255`, both paths return `255`. Checking a value just inside the limit catches the bug, since the altered function returns `255` for `1 * 254`.
 
+### Signed products in the linked code
+
+For signed bytes, `16 * -128` is below the minimum. Saturation returns `-128`, wrapping gives `0`, and fallible multiplication reports overflow. A caller can choose its own fallback. The [tests](../lab/test_signed_products.py) check these policies in actual linked functions. They also change a saturation contract to a promise to return zero on overflow. Slop checks the new source, then catches the mismatch when it rechecks the old binary.
+
+A compiler can choose the saturation limit by comparing the sign bits of the inputs. For example, after two 16-bit values have been sign-extended to 32 bits, an XOR followed by an arithmetic shift of 15 places leaves either all zeros or all ones. The [native checker](../lab/x86_proof.py) tracks which bits were extended. A later write can invalidate that information. The checker also handles the register form of [`btc` with an immediate bit index](https://www.felixcloutier.com/x86/btc), which flips one bit and copies its old value to the carry flag.
+
+The [WebAssembly checker](../lab/wasm_proof.py) can keep paths with different signs separate at a block boundary. It starts with one pass through the function and can make up to 15 extra passes from block boundaries. After that, it combines remaining states under their branch conditions. It must still prove that every input is covered and that each return satisfies the contract.
+
+During an ordinary build, the [linked checker](../lab/codeproof.py) can prove a product claim by building an integer refutation and checking it independently. The optional JSON field `executable_proof.integer_refutations` counts those obligations, and Z3 handles any remaining ones. With `--no-z3` or a saved proof, the integer checker handles every linked obligation. Either way, an unresolved obligation stops the build.
+
 ### Checking division by five
 
 The TypeScript parser stores each list in five words. Its [`list_id` function](../apps/ts/positions.slop) divides the number of words by five to find the next list number. A C compiler can turn this division into a multiplication by a large constant followed by a shift of the upper half of the product.
@@ -293,7 +303,7 @@ For the example filter, an export named `selected` becomes `uint32_t slop_export
 
 The [ELF reader](../lab/elf_library.py) checks the actual mappings and the dynamic symbol lookup table. It follows each bucket and collision chain, checks the names against the request and locates each complete function in the read-only executable mapping. It rejects overlapping functions, unexpected imports, relocations, initializers and finalizers. The [linker script](../tools/library.ld) fixes the supported layout.
 
-The [instruction checker](../lab/x86_proof.py) starts with the integer arguments in the System V registers. It tracks register widths, partial writes, arithmetic flags, comparisons, conditional moves and both paths of each direct branch. Branches can share an earlier return. The checker rejects a cycle on any path, overlapping instructions, reads of unspecified bits or flags, ordinary memory access, calls and adjustments to the stack.
+The [instruction checker](../lab/x86_proof.py) starts with the integer arguments in the System V registers. It tracks register widths, partial writes, arithmetic flags, comparisons, conditional moves and both paths of each direct branch. A 32-bit move can copy a partially defined result. Only the known low bits remain available in the destination. Branches can share an earlier return. The checker rejects a cycle on any path, overlapping instructions, reads of unspecified bits or flags, ordinary memory access, calls and adjustments to the stack.
 
 GCC sometimes places an overflow trap outside the function. The reader allows a branch there only when it lands on the two bytes of a `ud2` instruction in the executable mapping, outside the lookup tables and every exported function. The checker must prove the branch can never reach the trap. Every reachable path must return. The limits are 128 distinct instructions and 1,024 instruction visits per function. An unsupported encoding or undecided proof blocks the build.
 
@@ -317,7 +327,7 @@ The [binary reader](../lab/wasm_binary.py) checks the module structure, signatur
 
 The [instruction checker](../lab/wasm_proof.py) models each operand at its machine width. It handles integer arithmetic, comparisons, shifts, bit operations, conversions, locals and `select`. It follows forward branches to enclosing blocks, handles `if` with or without `else` and checks early returns. Blocks must have empty input and result stacks. The checker rules out traps on every reachable path and rejects memory operations, loops and internal calls. Limits include 1 MiB per module, 256 locals including arguments, 64 nested blocks, 128 `br` or `br_if` instructions and 2,048 instructions per body. [Tests](../lab/test_wasm_proof.py) change the linked code, check malformed modules and compare operations against a separate WebAssembly engine.
 
-`--recheck` reads the saved bytes without executing them. It checks the current contracts and the requested interface. Two different implementations can meet the same promise. This check says nothing about how the file was built or who built it. It trusts the source front end, the decoder, the translation to logic, Z3 and the execution environment, including WASI exit behavior and enough resources to instantiate the module. The proof covers the command's exit status and the exported contracts. A weak postcondition can leave other differences undetected.
+`--recheck` reads the saved bytes without executing them. It checks the current contracts and the requested interface. Two different implementations can meet the same promise. This check says nothing about how the file was built or who built it. It trusts the source front end, the decoder, the translation to logic, the proof checker and any solver used. It also assumes the execution environment implements WASI exit behavior and has enough resources to instantiate the module. The proof covers the command's exit status and the exported contracts. A weak postcondition can leave other differences undetected.
 
 ## Unsigned 64-bit multiplication
 

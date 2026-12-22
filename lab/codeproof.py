@@ -131,10 +131,13 @@ def profile(program, names=(), *, required=False):
     return Profile(program, status, {name: export(program, name) for name in names})
 
 
-def engine(spec):
+def engine(spec, integer_refutations=0):
     if spec.program.replaying:
         return {"checker": "integer_kernel"}
-    return {"solver": {"z3": spec.program.ops.get_version_string(), **OPTIONS}}
+    info = {"solver": {"z3": spec.program.ops.get_version_string(), **OPTIONS}}
+    if integer_refutations:
+        info["integer_refutations"] = integer_refutations
+    return info
 
 
 def finish_paths(proof, cases):
@@ -160,6 +163,7 @@ class Obligation:
         # independent low and high parts so that ordinary low-byte reads
         # are easy to prove. Keep both parts in every instruction input.
         self.parts = []
+        self.signed_parts = []
         self.inputs = {}
         raw = []
         fn = spec.exports.get(name)
@@ -170,10 +174,14 @@ class Obligation:
         # Keep variable divisors intact for the solver, including both
         # appearances of d in the signed remainder n - trunc_div(n,d)*d.
         self.simplify_words = split or spec.program.replaying
+        self.product_guards = split and fn.node.nonlinear()
+        self.integer_refutations = 0
         for i, ((param, ty, _), bits) in enumerate(zip(params, self.params, strict=True)):
             width = spec.width(ty) if split and ty != "Bool" else bits
             word = self.ops.Int(f"machine_arg_{i}")
             self.parts.append((word, width))
+            if self.product_guards and ty.startswith("i"):
+                self.signed_parts.append((word, width))
             if width < bits:
                 high = self.ops.Int(f"machine_high_{i}")
                 self.parts.append((high, bits-width))
@@ -184,17 +192,21 @@ class Obligation:
         self.domain = [self.ops.And(0 <= arg, arg < 1 << bits) for arg, bits in self.parts]
         self.count = 0
 
-    def operand(self, value):
+    def operand(self, value, *, path=None, magnitudes=False):
         if self.spec.program.replaying:
             from . import linked_integer
-            return linked_integer.operand(self, value)
+            return linked_integer.operand(self, value, path, magnitudes=magnitudes)
         import z3
 
         # Sign extension, truncation and moves often preserve an argument.
-        # Substitute it only after proving equality for the complete ABI
-        # domain. If equality is undecided, keep the original expression.
+        # Prove equality on all inputs reaching the instruction. Keep
+        # the original expression if the equality cannot be decided.
         if not z3.is_int_value(value):
-            for original in self.inputs.values():
+            domain = self.domain if path is None else [*self.domain, path]
+            inputs = list(self.inputs.values())
+            if magnitudes:
+                inputs.extend(-x for x in self.inputs.values() if z3.is_int(x))
+            for original in inputs:
                 if not z3.is_int(original):
                     continue
                 if original.eq(value):
@@ -202,7 +214,7 @@ class Obligation:
                 context = z3.Context()
                 probe = z3.Solver(ctx=context)
                 probe.set(random_seed=0, rlimit=20_000)
-                probe.add(z3.And(*self.domain, value != original).translate(context))
+                probe.add(z3.And(*domain, value != original).translate(context))
                 if probe.check() == z3.unsat:
                     return original
         return value
@@ -214,12 +226,20 @@ class Obligation:
         # narrowed again. Both proof paths can drop redundant casts.
         if self.simplify_words:
             from . import machine_words
-            condition = machine_words.simplify(self.ops, condition, self.parts)
+            condition = machine_words.simplify(self.ops, condition, self.parts, self.signed_parts)
         if self.spec.program.replaying:
             from . import linked_integer
             linked_integer.require(self, condition, message, observed, original)
             return
         import z3
+
+        # Integer bounds can rule out a bad product without nonlinear
+        # solver search. Only a separately checked refutation suffices.
+        if self.product_guards:
+            from . import linked_integer
+            if linked_integer.refuted_product(self.domain, condition):
+                self.integer_refutations += 1
+                return
 
         # The ABI domain bounds each input part. Remove only redundant
         # truncations to that width, including ones exposed by a move.

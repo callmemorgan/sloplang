@@ -20,6 +20,7 @@ MAX_LOCALS = 256
 MAX_STEPS = 2048
 MAX_DEPTH = 64
 MAX_EDGES = 128
+MAX_PATHS = 16
 
 
 @dataclass
@@ -33,6 +34,13 @@ class Block:
         if self.otherwise is not None:
             self.incoming.append(self.otherwise)
         for guard, saved in self.incoming:
+            if ops.is_false(guard):
+                continue
+            if ops.is_false(live):
+                # An unconditional transfer leaves no fallthrough state.
+                slots[:] = saved
+                live = guard
+                continue
             live = ops.Or(live, guard)
             for i, (bits, prior) in enumerate(saved):
                 value = slots[i][1]
@@ -82,6 +90,8 @@ def binary(proof, op, bits, x, y, live):
         # MIN / -1. The signed remainder of MIN and -1 is zero.
         proof.require(ops.Implies(live, y != 0), "can divide by zero")
         if op in (4, 6):
+            if op == 4 and getattr(proof, "product_guards", False):
+                y = proof.operand(y, path=live, magnitudes=True)
             return x / y if op == 4 else x % y
         if op == 3:
             proof.require(ops.Implies(live, ops.Not(ops.And(x == width//2, y == width-1))),
@@ -107,11 +117,19 @@ def binary(proof, op, bits, x, y, live):
             return bit_logic.Words(ops).masked(x, mask, bits, False)
     if op == 8 and not hasattr(ops, "Int2BV"):
         return bit_logic.Words(ops).expand("|", x, y, 0, width-1)
-    if op == 9:  # xor with an all-ones word complements every bit
-        if constant(ops, y) == width-1:
+    if op == 9:
+        if x.eq(y):
+            return ops.IntVal(0)
+        mask = constant(ops, y)
+        if mask is None and (other := constant(ops, x)) is not None:
+            mask, x = other, y
+        if mask == width-1:
             return width-1-x
-        if constant(ops, x) == width-1:
-            return width-1-y
+        if mask is not None and mask & (mask+1) == 0:
+            # Complement just the low run of bits.
+            return x + mask - 2*(x % (mask+1))
+        if not hasattr(ops, "Int2BV"):
+            return bit_logic.Words(ops).expand("^", x, y, 0, width-1)
     if 10 <= op <= 12 and (count := constant(ops, y)) is not None:
         factor = 1 << (count % bits)
         if op == 10:
@@ -138,8 +156,26 @@ def body(proof, data, exits):
     for _ in range(code.count(MAX_LOCALS)):
         count = code.count(MAX_LOCALS - len(slots))
         slots.extend([(code.width(), ops.IntVal(0))] * count)
+    # Every continuation starts just after an empty-stack block. The
+    # first one keeps any pending outer branches. Additional paths only
+    # carry the enclosing block depth and their own incoming edges.
+    cases = []
+    work = [(code.pos, 0, 0, 0, ops.BoolVal(True), slots)]
+    index = 0
+    while index < len(work):
+        steps = trace(proof, code, exits, work[index], work, cases)
+        index += 1
+    codeproof.finish_paths(proof, cases)
+    return {**proof.report(), "instructions": steps}
+
+
+def trace(proof, code, exits, start, work, cases):
+    ops = proof.ops
+    code.pos, previous, edges, depth, live, slots = start
+    frames = [Block() for _ in range(depth)]
     stack = []
-    or_value = None
+    or_value = xor_value = None
+    extended = {}
 
     def pop(expect=None):
         if not stack:
@@ -152,15 +188,24 @@ def body(proof, data, exits):
     def push(width, value):
         stack.append((width, value % (1 << width)))
 
+    def push_signed(width, value):
+        # A sign extension fits its destination. Preserve the signed
+        # value for a later signed comparison of this exact stack word.
+        push(width, value)
+        word = stack[-1][1]
+        extended[id(word)] = word, value
+
+    def as_signed(value, width):
+        if id(value) in extended:
+            return extended[id(value)][1]
+        return signed(ops, value, width)
+
     def flag(test):
         stack.append((32, ops.If(test, 1, 0)))
 
     command = proof.name == "_start"
-    frames, cases = [], []
-    edges = 0
-    live = ops.BoolVal(True)
     closed = False
-    for steps in range(1, MAX_STEPS+1):
+    for steps in range(previous+1, MAX_STEPS+1):
         op = code.byte()
         if closed and op not in (0x05, 0x0b):
             raise Invalid("unexpected instructions after control transfer")
@@ -192,7 +237,24 @@ def body(proof, data, exits):
                 break
             if stack:
                 raise Invalid("block leaves unexpected stack values")
-            live = frames.pop().merge(live, slots, ops)
+            block = frames.pop()
+            # Separate product guards by sign instead of multiplying
+            # across a large disjunction. If we run out of paths, keep
+            # every remaining input in the ordinary merged expression.
+            if (getattr(proof, "product_guards", False) and len(work) < MAX_PATHS
+                    and not any(f.otherwise is not None for f in frames)):
+                if block.otherwise is not None:
+                    block.incoming.append(block.otherwise)
+                    block.otherwise = None
+                while block.incoming and len(work) < MAX_PATHS:
+                    guard, saved = block.incoming.pop()
+                    if ops.is_false(guard):
+                        continue
+                    if ops.is_false(live):
+                        live, slots = guard, saved
+                    else:
+                        work.append((code.pos, steps, edges, len(frames), guard, saved))
+            live = block.merge(live, slots, ops)
             closed = False
             continue
         if op in (0x0c, 0x0d):  # br, br_if
@@ -203,9 +265,9 @@ def body(proof, data, exits):
             test = ops.BoolVal(True) if op == 0x0c else pop(32) != 0
             if stack:
                 raise Invalid("branch carries unexpected stack values")
-            frames[-depth-1].incoming.append((ops.And(live, test), slots.copy()))
-            live = ops.And(live, ops.Not(test))
             closed = op == 0x0c
+            frames[-depth-1].incoming.append((live if closed else ops.And(live, test), slots.copy()))
+            live = ops.BoolVal(False) if closed else ops.And(live, ops.Not(test))
             continue
         if op in (0x00, 0x0f):  # unreachable, return
             if op == 0x00:
@@ -250,7 +312,7 @@ def body(proof, data, exits):
             bits, rel = (32, op-0x46) if op < 0x50 else (64, op-0x51)
             y, x = pop(bits), pop(bits)
             if rel in (2, 4, 6, 8):
-                x, y = signed(ops, x, bits), signed(ops, y, bits)
+                x, y = as_signed(x, bits), as_signed(y, bits)
             if or_value is not None and rel in (3, 5, 7, 9):  # unsigned lt, gt, le, ge
                 if rel in (5, 7):
                     x, y = y, x
@@ -261,17 +323,34 @@ def body(proof, data, exits):
         elif 0x6a <= op <= 0x78 or 0x7c <= op <= 0x8a:
             bits, index = (32, op-0x6a) if op < 0x7c else (64, op-0x7c)
             y, x = pop(bits), pop(bits)
+            # An arithmetic shift can leave only copies of the sign bit.
+            # A preceding sign extension can move that bit to the left.
+            if index == 11 and xor_value and x is xor_value[0]:
+                _, narrow, a, b = xor_value
+                count = constant(ops, y)
+                if count is not None and count % bits >= narrow-1:
+                    push(bits, ops.If(machine_words.xor_sign(a, b, narrow), -1, 0))
+                    continue
             push(bits, binary(proof, index, bits, x, y, live))
             if index == 8:
                 or_value = stack[-1][1], x, y
+            elif index == 9:
+                xor_value = stack[-1][1], bits, x, y
         elif op == 0xa7:
             push(32, pop(64))
         elif op in (0xac, 0xad):
             value = pop(32)
-            push(64, signed(ops, value, 32) if op == 0xac else value)
+            if op == 0xac:
+                push_signed(64, as_signed(value, 32))
+            else:
+                push(64, value)
         elif 0xc0 <= op <= 0xc4:
             bits, narrow = ((32, 8), (32, 16), (64, 8), (64, 16), (64, 32))[op-0xc0]
-            push(bits, signed(ops, pop(bits) % (1 << narrow), narrow))
+            value = pop(bits)
+            push_signed(bits, signed(ops, value % (1 << narrow), narrow))
+            if xor_value and value is xor_value[0]:
+                _, prior, a, b = xor_value
+                xor_value = stack[-1][1], min(prior, narrow), a, b
         else:
             raise Invalid(f"unsupported opcode 0x{op:02x} at body byte {code.pos-1}")
     else:
@@ -279,8 +358,7 @@ def body(proof, data, exits):
     code.finish()
     if stack:
         raise Invalid("extra operands at function end")
-    codeproof.finish_paths(proof, cases)
-    return {**proof.report(), "instructions": steps}
+    return steps
 
 
 def validate(data, spec):
@@ -289,14 +367,16 @@ def validate(data, spec):
     try:
         module = read(data, signatures)
         checked = []
+        count = 0
         for name, code in module.bodies.items():
             proof = codeproof.Obligation(spec, name)
             checked.append(body(proof, code, module.exits))
+            count += proof.integer_refutations
     except Invalid as exc:
         codeproof.fail("code_format", f"cannot validate this WebAssembly module. {exc}")
     except errors as exc:
         codeproof.fail("code_unknown", f"could not decide a WebAssembly obligation. {exc}")
     return {"format": "wasm32-wasi", "exit_status": spec.status, "memory_pages": module.pages,
-            **codeproof.engine(spec),
+            **codeproof.engine(spec, count),
             "imports": ["wasi_snapshot_preview1.proc_exit"] if module.exits else [],
             "functions": checked, "obligations": sum(item["obligations"] for item in checked)}

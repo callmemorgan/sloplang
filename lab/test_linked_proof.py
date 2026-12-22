@@ -79,11 +79,16 @@ class LinkedEvidence(unittest.TestCase):
         self.output.write_bytes(fixtures.module(start=b"\x00"))
         self.error(*WASM, "--recheck", self.output, expected="code_mismatch")
         # A true predicate with a noncanonical ABI result is not enough.
-        for body, issue in (("41 02", "code_mismatch"), ("20 00 20 00 73", "code_format"),
+        for body, issue in (("41 02", "code_mismatch"), ("20 00 20 00 73", "code_mismatch"),
+                            ("20 00 20 00 77", "code_format"),
                             ("20 00 20 00 6c", "code_mismatch"), ("20 00 28 00 00", "code_format")):
             with self.subTest(body=body):
                 self.output.write_bytes(fixtures.module(bytes.fromhex(body)))
                 error = self.error(*WASM, "--recheck", self.output, expected=issue)
+                if body.endswith("73"):
+                    # x ^ x is always zero, even for a selected status.
+                    self.assertIn(error["inputs"]["code"], range(500, 600))
+                    self.assertEqual(error["outcome"], {"out": False})
                 if body.endswith("6c"):
                     n, = error["abi_inputs"]
                     self.assertEqual(error["outcome"]["raw"], n*n % 2**32)

@@ -292,7 +292,7 @@ verified-data:
 
 verified-code:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
-	    bootstrap.test_integer_runtime lab.test_prove_integers \
+	    bootstrap.test_integer_runtime lab.test_prove_integers lab.test_signed_products \
 	    lab.test_wasm_proof lab.test_native_proof lab.test_library lab.test_local_state \
 	    lab.test_variable_arithmetic lab.test_code_division lab.test_machine_words lab.test_output_coverage
 

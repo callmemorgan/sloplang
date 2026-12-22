@@ -7,6 +7,7 @@ the flags read by a conditional move or a setcc.
 """
 
 from copy import copy
+from dataclasses import dataclass, replace
 import operator
 
 from . import bit_logic, codeproof, elf_library, integer_kernel, machine_words, replay_terms
@@ -63,12 +64,41 @@ def logical(ops, op, x, y, bits):
     return ops.BV2Int(fn(ops.Int2BV(x, bits), ops.Int2BV(y, bits)))
 
 
+@dataclass(frozen=True)
+class SignedWrite:
+    word: object
+    width: int
+    value: object
+    source: int
+
+
+@dataclass(frozen=True)
+class XorWrite:
+    reg: int
+    width: int
+    sign_width: int
+    left: object
+    right: object
+    inverted: bool = False
+
+    def shifted_sign(self, ops, bits, count, arithmetic):
+        # If both inputs were sign-extended, their XOR repeats its sign
+        # from the larger source width. Only sar copies it back down.
+        width = min(bits, self.sign_width)
+        if bits > self.width or count < (width if arithmetic else bits)-1:
+            return None
+        sign = machine_words.xor_sign(self.left, self.right, width)
+        return ops.Not(sign) if self.inverted else sign
+
+
 class Machine:
     def __init__(self, proof, code, *, external_trap=None):
         self.proof = proof
         self.ops = proof.ops
         self.path = self.ops.BoolVal(True)
-        self.or_value = self.shifted_or = None
+        self.or_value = self.shifted_or = self.xor_value = None
+        self.comparison = None
+        self.signed_writes = {}
         self.code = code
         self.external_trap = external_trap
         self.pos = 0
@@ -112,11 +142,17 @@ class Machine:
             return low if bits == written else low % (1 << bits)
         return value if bits == available else value % (1 << bits)
 
+    def forget(self, reg):
+        self.signed_writes.pop(reg, None)
+        if self.xor_value and self.xor_value.reg == reg:
+            self.xor_value = None
+
     def put(self, reg, bits, value):
         if bits == 8 and self.rex is None and 4 <= reg < 8:
             self.put(reg-4, 16, self.get(reg-4, 8) + 256*(value % 256))
             return
         self.allowed(reg)
+        self.forget(reg)
         low = value % (1 << bits)
         if bits >= 32:
             self.regs[reg] = (low, 64, low, bits)
@@ -124,6 +160,25 @@ class Machine:
         previous, available, _, _ = self.regs.get(reg, (None, 0, None, 0))
         value = previous - previous % (1 << bits) + low if available > bits else low
         self.regs[reg] = (value, max(available, bits), low, bits)
+
+    def put_signed(self, reg, bits, value, source=None):
+        # Use only for a value known to fit the signed destination.
+        self.put(reg, bits, value)
+        self.signed_writes[reg] = SignedWrite(self.get(reg, bits), bits, value, source or bits)
+
+    def sign_width(self, reg, bits):
+        saved = self.signed_writes.get(reg)
+        # A 32-bit write clears the upper half. Its sign may change if
+        # the register is subsequently read as a 64-bit operand.
+        return min(bits, saved.source) if saved and bits <= saved.width else bits
+
+    def as_signed(self, word, bits):
+        for saved in self.signed_writes.values():
+            if saved.width == bits and saved.word is word:
+                return saved.value
+            if saved.source <= bits < saved.width and word.eq(saved.word % (1 << bits)):
+                return saved.value
+        return signed(self.ops, word, bits)
 
     def arithmetic(self, op, bits, x, y):
         modulus = 1 << bits
@@ -142,11 +197,24 @@ class Machine:
         if op == "or":
             self.zero = self.ops.And(x == 0, y == 0)
             self.sign = self.ops.Or(x >= modulus//2, y >= modulus//2)
+        elif op == "xor":
+            self.sign = machine_words.xor_sign(x, y, bits)
+            self.zero = x == y
+        elif op == "test" and x is y:
+            value_signed = self.as_signed(x, bits)
+            self.sign = value_signed < 0
+            self.zero = value_signed == 0
+            if self.shifted_or and x is self.shifted_or[0]:
+                self.zero = self.shifted_or[1]
         else:
             self.zero = value == 0
             self.sign = value >= modulus//2
-        if op == "test" and x is y and self.shifted_or and x is self.shifted_or[0]:
-            self.zero = self.shifted_or[1]
+        if op == "cmp":
+            # SF != OF exactly when the left signed operand is smaller.
+            # Keep this shortcut only for the flags written by this cmp.
+            self.zero = x == y
+            less = self.as_signed(x, bits) < self.as_signed(y, bits)
+            self.comparison = self.sign, self.overflow, less
         return value
 
     def condition(self, cc):
@@ -168,7 +236,10 @@ class Machine:
         elif cc < 12:
             self.invalid("parity conditions are unsupported")
         else:
-            result = known(self.sign) != known(self.overflow)
+            if self.comparison and self.sign is self.comparison[0] and self.overflow is self.comparison[1]:
+                result = self.comparison[2]
+            else:
+                result = known(self.sign) != known(self.overflow)
             if cc >= 14:
                 result = self.ops.Or(result, known(self.zero))
         return self.ops.Not(result) if cc % 2 else result
@@ -200,10 +271,12 @@ class Machine:
             value += self.read(1 if mode == 1 else 4, extend=True)
         self.put((part >> 3 & 7)+self.r, bits, value)
 
-    def operand(self, value):
+    def operand(self, value, *, magnitudes=False):
         if self.ops is replay_terms:
             from . import linked_integer
-            return linked_integer.operand(self.proof, value, self.path)
+            return linked_integer.operand(self.proof, value, self.path, magnitudes=magnitudes)
+        if getattr(self.proof, "product_guards", False):
+            return self.proof.operand(value, path=self.path, magnitudes=magnitudes)
         return self.proof.operand(value)
 
     def divide(self, bits, denominator, is_signed):
@@ -229,8 +302,9 @@ class Machine:
             fits = self.ops.And(-(modulus//2) <= q, q < modulus//2)
         else:
             dividend = high*modulus + low
-            if self.ops is replay_terms:
-                dividend, denominator = self.operand(dividend), self.operand(denominator)
+            if self.ops is replay_terms or getattr(self.proof, "product_guards", False):
+                dividend = self.operand(dividend)
+                denominator = self.operand(denominator, magnitudes=True)
             q, r = dividend / denominator, dividend % denominator
             # q < 2^bits iff the upper word is below the divisor.
             fits = high < denominator
@@ -238,7 +312,11 @@ class Machine:
         if bits == 8:
             self.put(0, 16, (q % 256) + 256*(r % 256))
         else:
-            self.put(0, bits, q)
+            if is_signed:
+                # The quotient bound was checked on this path above.
+                self.put_signed(0, bits, q)
+            else:
+                self.put(0, bits, q)
             self.put(2, bits, r)
         self.overflow = self.carry = self.sign = self.zero = None
 
@@ -283,10 +361,14 @@ class Machine:
             self.carry = (x / (1 << (bits-count))) % 2 == 1
             overflow = (out >= high) != self.carry
         else:  # shr or sar
-            if count == bits-1:
-                # Only the original sign bit survives. A logical shift
-                # moves it to bit zero, an arithmetic shift repeats it.
-                out = self.ops.If(x >= high, 1 if action == 5 else (1 << bits)-1, 0)
+            negative = None
+            high_byte = bits == 8 and self.rex is None and 4 <= reg < 8
+            if self.xor_value and not high_byte and self.xor_value.reg == reg:
+                negative = self.xor_value.shifted_sign(self.ops, bits, count, action == 7)
+            if negative is None and count == bits-1:
+                negative = x >= high
+            if negative is not None:
+                out = self.ops.If(negative, 1 if action == 5 else (1 << bits)-1, 0)
             else:
                 out = ((x if action == 5 else signed(self.ops, x, bits)) / (1 << count)) % (1 << bits)
             self.carry = (x / (1 << (count-1))) % 2 == 1
@@ -311,6 +393,14 @@ class Machine:
             self.put(rm, 8, self.ops.If(self.condition(op & 15), 1, 0))
         elif 0x40 <= op <= 0x4f:
             self.put(reg, bits, self.ops.If(self.condition(op & 15), self.get(rm, bits), self.get(reg, bits)))
+        elif op == 0xba and reg == 7:  # btc register, imm8
+            # The carry flag receives the old bit. ZF is preserved,
+            # and SF and OF must not be consumed after this instruction.
+            unit = 1 << (self.read() % bits)
+            prior = self.get(rm, bits)
+            self.carry = (prior / unit) % 2 == 1
+            self.sign = self.overflow = None
+            self.put(rm, bits, self.ops.If(self.carry, prior-unit, prior+unit))
         elif op == 0xaf:
             self.multiply(reg, bits, signed(self.ops, self.get(reg, bits), bits), signed(self.ops, self.get(rm, bits), bits))
         elif op in (0xb6, 0xb7, 0xbe, 0xbf):
@@ -318,7 +408,10 @@ class Machine:
             if bits <= source:
                 self.invalid("invalid register extension")
             x = self.get(rm, source)
-            self.put(reg, bits, signed(self.ops, x, source) if op >= 0xbe else x)
+            if op >= 0xbe:
+                self.put_signed(reg, bits, signed(self.ops, x, source), source)
+            else:
+                self.put(reg, bits, x)
         else:
             self.invalid(f"unsupported two-byte opcode 0x{op:02x}")
 
@@ -348,14 +441,22 @@ class Machine:
             self.put(op-0xb8+self.b, bits, self.ops.IntVal(self.read(bits//8)))
         elif op == 0x63 and bits == 64:
             reg, rm = self.modrm()
-            self.put(reg, 64, signed(self.ops, self.get(rm, 32), 32))
+            self.put_signed(reg, 64, signed(self.ops, self.get(rm, 32), 32), 32)
         elif op in (0x88, 0x89, 0x8a, 0x8b):
             reg, rm = self.modrm()
             width = bits if op & 1 else 8
             dst, src = (reg, rm) if op & 2 else (rm, reg)
-            self.put(dst, width, self.get(src, width))
+            if width == 32 and src in self.regs and self.regs[src][1] < width:
+                # A 32-bit move can copy a byte or word result of div.
+                # Keep only its known low bits. Never widen an incoming
+                # ABI argument or reuse any of the old destination bits.
+                self.allowed(dst)
+                self.forget(dst)
+                self.regs[dst] = self.regs[src]
+            else:
+                self.put(dst, width, self.get(src, width))
         elif op == 0x98:
-            self.put(0, bits, signed(self.ops, self.get(0, bits//2), bits//2))
+            self.put_signed(0, bits, signed(self.ops, self.get(0, bits//2), bits//2), bits//2)
         elif op == 0x99:  # cwd, cdq or cqo
             x = self.get(0, bits)
             self.put(2, bits, self.ops.If(x < 1 << (bits-1), 0, (1 << bits)-1))
@@ -374,7 +475,10 @@ class Machine:
             elif action in (6, 7):
                 self.divide(width, x, action == 7)
             elif action == 2:
+                previous = self.xor_value
                 self.put(dst, width, (1 << width)-1-x)
+                if previous and (previous.reg, previous.width) == (dst, width):
+                    self.xor_value = replace(previous, inverted=not previous.inverted)
             elif action == 3:
                 self.put(dst, width, self.arithmetic("sub", width, self.ops.IntVal(0), x))
             elif action == 0:
@@ -394,6 +498,7 @@ class Machine:
         return None
 
     def compute(self, op, bits):
+        src = None
         group = ("add", "or", None, None, "and", "sub", "xor", "cmp")
         if op in (0x80, 0x81, 0x83, 0xc7):
             action, dst = self.modrm(group=True)
@@ -429,11 +534,18 @@ class Machine:
             self.invalid(f"unsupported opcode 0x{op:02x}")
         if name is None:
             self.invalid("unsupported arithmetic operation")
+        if name == "xor" and bits >= 32:
+            width = bits
+            if src is not None:
+                width = max(self.sign_width(dst, bits), self.sign_width(src, bits))
+            xor = XorWrite(dst, bits, width, x, y)
         result = self.arithmetic(name, bits, x, y)
         if name not in ("cmp", "test"):
             self.put(dst, bits, result)
             if name == "or" and bits >= 32:
                 self.or_value = (self.get(dst, bits), x, y)
+            elif name == "xor" and bits >= 32:
+                self.xor_value = xor
 
     def jump(self):
         # Direct relative branches use the end of the instruction as base.
@@ -509,6 +621,7 @@ class Machine:
                         continue
                     taken = copy(state)
                     taken.regs = state.regs.copy()
+                    taken.signed_writes = state.signed_writes.copy()
                     taken.pos = target
                     taken.path = self.ops.And(state.path, guard)
                     state.path = self.ops.And(state.path, self.ops.Not(guard))
@@ -527,12 +640,14 @@ def validate(raw, spec):
     functions = elf_library.functions(raw, spec.exports)
     try:
         rows = []
+        count = 0
         for name in spec.exports:
             image = functions[name]
-            rows.append(Machine(codeproof.Obligation(spec, name), image.code,
-                                external_trap=image.external_trap).verify())
+            proof = codeproof.Obligation(spec, name)
+            rows.append(Machine(proof, image.code, external_trap=image.external_trap).verify())
+            count += proof.integer_refutations
     except errors as exc:
         codeproof.fail("code_unknown", f"could not decide a native function obligation. {exc}")
     return {"format": "linux-x86_64-sysv", "functions": rows, "imports": [],
-            **codeproof.engine(spec),
+            **codeproof.engine(spec, count),
             "obligations": sum(row["obligations"] for row in rows)}

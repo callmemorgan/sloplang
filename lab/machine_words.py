@@ -10,6 +10,12 @@ from . import replay_terms
 from .integer_kernel import MAX_NODES
 
 
+def xor_sign(x, y, bits):
+    """The sign bit of an XOR depends only on the two bits at that position."""
+    modulus = 1 << bits
+    return (x % modulus >= modulus//2) != (y % modulus >= modulus//2)
+
+
 def unsigned_less(ops, x, y, disjunction):
     """Use (a | b) < 2**k iff both unsigned operands fit k bits.
 
@@ -28,13 +34,23 @@ def unsigned_less(ops, x, y, disjunction):
     return x < y
 
 
-def simplify(ops, value, parts):
+def simplify(ops, value, parts, signed_parts=()):
     bare = ops is replay_terms
     if not bare:
         from .integer_terms import OPS
     identity = id if bare else ops.AstRef.get_id
     bounds = {identity(arg): 1 << bits for arg, bits in parts}
+    signed = {identity(arg): 1 << bits for arg, bits in signed_parts}
     seen = {}
+
+    def signed_factor(term, bound, modulus):
+        # Machine multiplication may use the raw argument words even
+        # for a signed contract. Decoding either factor subtracts zero
+        # or an entire word, preserving the low product bits.
+        width = signed.get(identity(term))
+        if modulus and width and width % modulus == 0:
+            return ops.If(term < width//2, term, term-width), None
+        return term, bound
 
     def visit(expr, modulus=None):
         key = identity(expr), modulus
@@ -99,11 +115,15 @@ def simplify(ops, value, parts):
                     return y, v
                 if literal(y) == 1:
                     return x, u
+                x, u = signed_factor(x, u, modulus)
+                y, v = signed_factor(y, v, modulus)
                 # Only propagate small bounds. Large or unknown products
                 # keep the full narrowing operation.
                 limit = 1 << 64
                 bound = (u-1)*(v-1)+1 if u and v and max(u, v) <= limit else None
                 return x*y, bound
+            if op == "-" and x.eq(y):
+                return ops.IntVal(0), 1
             if literal(y) == 0:
                 return x, u
             if op == "+":

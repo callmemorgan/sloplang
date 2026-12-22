@@ -624,6 +624,18 @@ def product_inputs(nodes, problem, rows, budget):
     for x, j in indices.items():
         base[j] = low.get(x, 0) if low.get(x, 0) > 0 else min(high.get(x, 0), 0)
 
+    # A signed word is often an input on one arm and that same input
+    # minus a word modulus on the other. Try both sides of the sign
+    # change. These are hints only. Check the original expression below.
+    aliases, cuts = {}, {}
+    for result, (_, first, second) in getattr(problem, "choices", {}).items():
+        budget.use()
+        if len(first) == 1 and len(second) == 2:
+            x, = first
+            if x in indices and first[x] == second.get(x) == 1 and second.get(0, 0) < 0:
+                aliases[result] = x
+                cuts[x] = -second[0]//2
+
     def choices(x):
         left, right = low.get(x), high.get(x)
         hints = [1, -1, 2, -2, 3, -3]
@@ -637,12 +649,15 @@ def product_inputs(nodes, problem, rows, budget):
             hints.append(right-1)
         if left is not None:
             hints.append(left+1)
+        if x in cuts:
+            hints.extend((cuts[x]-1, cuts[x], cuts[x]+1))
         return [n for n in dict.fromkeys(hints)
                 if (left is None or n >= left) and (right is None or n <= right)]
 
     attempts = 0
     for pair in problem.products:
-        variables = [x for x in dict.fromkeys(pair) if x in indices]
+        factors = (aliases.get(x, x) for x in pair)
+        variables = [x for x in dict.fromkeys(factors) if x in indices]
         for sample in product(*(choices(x) for x in variables)):
             if attempts >= 512:
                 return
