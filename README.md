@@ -39,6 +39,8 @@ Change the call to `add_one(255)` and the proof fails before the C compiler runs
 
 [Try a loop proof](GUIDE.md#prove-a-loop-and-a-recursive-call) to catch a packing error or a recursive call that makes no progress. [Prove a byte search](GUIDE.md#prove-a-search-over-binary-input) to check that the result is the first match.
 
+Slop can also [check the linked WebAssembly instructions](GUIDE.md#prove-the-linked-webassembly) for a small set of programs. Try the status filter to check every possible `u32` input, or recheck an existing module without running it.
+
 ## Try Focus
 
 How many times does `ana` appear in `banana`? The [overlap example](examples/overlap.slop) finds both starting positions. Ask Focus for the counting function and its caller, then try changing what happens on each hit.

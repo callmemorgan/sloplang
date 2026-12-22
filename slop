@@ -20,7 +20,8 @@ print_help() {
         "                       [--import 'module.{name}'] [--preview | --emit-c] [--prove]" \
         '       slop focus NAME --file FILE --prove --session [--details] [--import MODULE] [--against REVISION]' \
         '       slop outline < FILE' \
-        '       slop grep | fd | du | jq | awk | csv | diff | parallel | xargs | wasm [arguments...]' \
+        '       slop wasm FILE [--verify | --no-verify] [--export NAME] [--require-code-proof] [--json] [-o OUTPUT | --recheck MODULE]' \
+        '       slop grep | fd | du | jq | awk | csv | diff | parallel | xargs [arguments...]' \
         '       slop --version' \
         '' \
         'Build, check, run and focus --prove accept --cache-dir DIR [--cache-stats].' \

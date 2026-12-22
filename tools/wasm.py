@@ -19,13 +19,85 @@ if not __package__:
 from lab import verified
 
 
-def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as_json=False):
-    if output.suffix == ".slop" or source.resolve() == output.resolve():
+def standalone(code, spec):
+    """Supply a freestanding entry. Only bytes accepted by the decoder can be installed."""
+    lines = [
+        '#undef main',
+        '__attribute__((import_module("wasi_snapshot_preview1"), import_name("proc_exit"), noreturn))',
+        'void slop_code_exit(uint32_t status);',
+        '__attribute__((export_name("_start"))) void slop_command(void) {',
+    ]
+    if spec.program.functions["main"].result == "Unit":
+        lines.append("    sl_main();")
+    else:
+        lines.extend(("    uint32_t status = sl_main() % 256u;", "    if (status) slop_code_exit(status);"))
+    lines.append("}")
+    for i, (name, fn) in enumerate(spec.exports.items()):
+        inputs, (width,) = spec.signature(name)
+        params = ", ".join(f"uint{bits}_t a{j}" for j, bits in enumerate(inputs)) or "void"
+        args = ", ".join(f"a{j}" for j in range(len(inputs)))
+        lines.extend((f'__attribute__((export_name("{name}")))',
+                      f'uint{width}_t slop_export_{i}({params}) {{',
+                      f'    return sl_{fn.symbol}({args});', '}'))
+    return b"#define main slop_hosted_entry\n" + code + ("\n".join(lines) + "\n").encode()
+
+
+def compile_module(zig, code, candidate, standalone_code):
+    flags = [zig, "cc", "-target", TARGET]
+    cc = [*flags, "-std=c11", "-O2", "-I", ROOT / "bootstrap", "-x", "c", "-"]
+    if standalone_code:
+        # Use the ordinary C headers at compile time. A separate link
+        # discards the hosted main and all unused runtime services.
+        obj = candidate.with_suffix(".o")
+        subprocess.run([*cc, "-c", "-o", obj], input=code, check=True)
+        subprocess.run([*flags, "-nostdlib", "-Wl,--no-entry,-z,stack-size=65536",
+                        "-s", obj, "-o", candidate], stdin=subprocess.DEVNULL, check=True)
+    else:
+        subprocess.run([*cc, "-s", "-o", candidate], input=code, check=True)
+
+
+def confirm(command, report, path, spec):
+    if not path.is_file() or path.is_symlink():
+        raise verified.Failure("code_format", "expected a regular WebAssembly file")
+    if spec:
+        from lab import wasm_binary, wasm_proof
+        if path.stat().st_size > wasm_binary.MAX_SIZE:
+            raise verified.Failure("code_format", "module exceeds the code proof size limit")
+    raw = path.read_bytes()
+    report["executable_sha256"] = sha256(raw).hexdigest()
+    if spec:
+        verified.confirm(command, report["revision"])
+        report["executable_proof"] = wasm_proof.validate(raw, spec)
+        if path.is_symlink() or path.read_bytes() != raw:
+            raise verified.Failure("stale_context", "WebAssembly file changed during validation")
+    elif not raw.startswith(b"\0asm\x01\0\0\0"):
+        raise ValueError("the linker did not write a WebAssembly module")
+    verified.confirm(command, report["revision"], storage=report.get("storage"), output=report.get("output"))
+
+
+def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as_json=False,
+          exports=(), require_code=False, recheck=None):
+    if not verify and (exports or require_code or recheck is not None):
+        raise ValueError("code proofs and exports require source verification")
+    if recheck is None and (output.suffix == ".slop" or source.resolve() == output.resolve()):
         raise ValueError("refusing to replace Slop source with a WebAssembly module")
 
+    spec = None
     if verify:
         command = verified.command_for(compiler, ROOT, source.absolute(), root, std_root, TARGET)
-        code, report = verified.prove(command)
+        code, report, program = verified.prove_unit(command)
+        from lab import codeproof
+        spec = codeproof.profile(program, exports, required=require_code or recheck is not None)
+        if recheck is not None:
+            # This invocation has no evidence of which C (if any) produced
+            # a saved module. Report only identities we actually checked.
+            del report["c_sha256"]
+            confirm(command, report, recheck, spec)
+            report["rechecked"] = str(recheck)
+            return report
+        if spec:
+            code = standalone(code, spec)
+            report["c_sha256"] = sha256(code).hexdigest()
         verified.check_destination(report, output)
     else:
         command = [compiler, "--target", TARGET, "--file", source.absolute(), "--no-verify"]
@@ -41,16 +113,14 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
     # Keep the last good module on proof, compiler or linker failure.
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".slop-wasm-") as tmp:
         candidate = Path(tmp) / "program.wasm"
-        subprocess.run([zig, "cc", "-target", TARGET, "-std=c11", "-O2", "-s",
-                        "-I", ROOT / "bootstrap", "-x", "c", "-", "-o", candidate],
-                       input=code, check=True)
-        with candidate.open("rb") as stream:
-            if stream.read(8) != b"\0asm\x01\0\0\0":
-                raise ValueError("the linker did not write a WebAssembly module")
+        compile_module(zig, code, candidate, spec is not None)
         if verify:
-            report["executable_sha256"] = sha256(candidate.read_bytes()).hexdigest()
-            verified.confirm(command, report["revision"], storage=report.get("storage"), output=report.get("output"))
+            confirm(command, report, candidate, spec)
             verified.check_destination(report, output)
+        else:
+            with candidate.open("rb") as stream:
+                if stream.read(8) != b"\0asm\x01\0\0\0":
+                    raise ValueError("the linker did not write a WebAssembly module")
         os.replace(candidate, output)
     return report
 
@@ -64,7 +134,14 @@ def main():
                         help="path to slopc (default: SLOPC or build/slopc)")
     parser.add_argument("--zig", default=os.environ.get("ZIG", "zig"),
                         help="path to Zig with WASI support (default: ZIG or zig on PATH)")
-    parser.add_argument("-o", "--output", type=Path, help="output path (default: NAME.wasm in cwd)")
+    dest = parser.add_mutually_exclusive_group()
+    dest.add_argument("-o", "--output", type=Path, help="output path (default: NAME.wasm in cwd)")
+    dest.add_argument("--recheck", type=Path, metavar="MODULE",
+                      help="prove a saved module against this source without running it or invoking Zig")
+    parser.add_argument("--require-code-proof", action="store_true",
+                        help="fail unless Slop can prove the linked command's behavior")
+    parser.add_argument("--export", action="append", default=[], metavar="NAME",
+                        help="export a public scalar function and prove its machine instructions")
     parser.add_argument("--json", action="store_true", help="print a machine-readable build report")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--verify", dest="policy", action="append_const", const=True,
@@ -78,7 +155,8 @@ def main():
     try:
         output = args.output or Path(args.file.name).with_suffix(".wasm")
         report = build(args.file, output, root=args.root, compiler=args.compiler, zig=args.zig,
-                       std_root=args.std_root, verify=verify, as_json=args.json)
+                       std_root=args.std_root, verify=verify, as_json=args.json, exports=args.export,
+                       require_code=args.require_code_proof, recheck=args.recheck)
         if verify:
             print(verified.describe(report, args.json))
         elif args.json:

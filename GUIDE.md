@@ -526,6 +526,19 @@ Try changing `add_one(41)` to `add_one(255)` in a copy. The caller fails the pre
 
 A verified program needs a contract on `main` and public functions if they return a value or write to a parameter. A private helper can skip the postcondition. Its callers can then rely only on the output types. Look for `safety_only` in the report. [See the supported language and trusted components](design/verification.md#verified-builds). Use [Focus](tools/focus.md#prove-an-edit) for a library without a `main` or for trying an edit in memory.
 
+## Prove the linked WebAssembly
+
+The [service](examples/contracts/service.slop) calls [`selected`](examples/contracts/validated.slop) at four boundaries. Its contract says that only codes from 500 through 599 count as server errors. You can ask Slop to check that promise on the linked instructions for every `u32` input.
+
+```sh
+./slop wasm examples/contracts/service.slop --export selected -o build/service.wasm
+./slop wasm examples/contracts/service.slop --export selected --recheck build/service.wasm
+```
+
+The first command needs Zig. The second reads the module, proves the source again and checks the instructions against those contracts. It works without Zig or a previous report. Both commands should report a verified exit status of zero and a proof for all inputs to `selected`.
+
+The launcher checks the linked code by default for [eligible commands](design/verification.md#webassembly-code-proofs). Add `--require-code-proof` to stop the build if only a source proof is available. Each `--export NAME` exposes a public function and requires a code proof. Repeat the same names when rechecking. Use `--json` to see the exact scope in `executable_proof`. A failed check leaves your existing module alone.
+
 ## Prove a loop and a recursive call
 
 Imagine packing three items per box. How do you know the loop never loses an item? In [batches.slop](examples/contracts/batches.slop), `full` counts boxes and `left` counts loose items. Their combined value must always equal the original count `n`.

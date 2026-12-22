@@ -16,7 +16,27 @@ WebAssembly proof requests use the 32-bit target even on a 64-bit host. The targ
 
 The offline bootstrap, prebuilt tools and raw `build/slopc` translator carry no proof claim. An edit checked by Focus without `--prove` carries none either. See [how test builds work](../tools/testing.md).
 
-A report labeled `verification: source` refers to the checked Slop program. The digests identify the bytes involved. They give no assurance that the generated C or machine code implements the source correctly. The compiler, verifier, solver, runtime and toolchain are trusted. An explicitly selected [proof cache](#when-a-proof-can-be-reused) must also be trusted. The internal compiler option `--proof-unit` exports input to this process and carries no proof verdict.
+A report labeled `verification: source` refers to the checked Slop program. The digests identify the bytes involved. Only a separate `executable_proof` checks properties of the linked instructions. A source proof trusts the compiler, verifier, solver, runtime and toolchain. An explicitly selected [proof cache](#when-a-proof-can-be-reused) must also be trusted. The internal compiler option `--proof-unit` exports input to this process and carries no proof verdict.
+
+## WebAssembly code proofs
+
+The [launcher](../tools/wasm.py) proves the source first. For a pure command with no arguments, no array operations, no loops or recursion and a single proved exit status, it also checks the finished WebAssembly module. The exit status is `main`'s result modulo 256, or zero for `Unit`. Outside this profile, `--require-code-proof` stops the build. Without that flag the usual source proof applies. Once a code proof starts, an unsupported instruction, inconclusive query or failed check blocks installation.
+
+[Try the server error filter](../GUIDE.md#prove-the-linked-webassembly). With `--export selected`, the [checker](../lab/codeproof.py) uses the original postcondition for every possible input. A compiler can implement the test by subtracting 500 in a 32-bit word and comparing the unsigned result with 100. If the comparison uses 99 instead, the checker reports `code=599` and `out=false`.
+
+### Calling an exported function
+
+Request a public, non-generic function by its unambiguous name. It must be pure, take at most 32 scalar arguments by value and return one scalar. It must have no preconditions. The same restrictions on loops, recursion and array operations apply to its callees. Up to 64 exports may be requested.
+
+Each argument or result is a WebAssembly `i32`, except that Slop's 64-bit integers use `i64`. Narrow inputs use their low bits. Signed integers use two's complement and any nonzero Boolean input means true. A narrow result must be zero-extended or sign-extended according to its type. Boolean results must be zero or one. The checker considers every bit pattern at the interface, including high bits that make no difference to a narrow input.
+
+### What the checker reads
+
+The [binary reader](../lab/wasm_binary.py) checks the module structure, signatures, exports and the complete list of bodies. Every body must correspond to an export, including `_start`. There is no automatic start section. The only import allowed is a terminal WASI `proc_exit` call from `_start`. The memory, optional table and stack pointer are inaccessible to the supported instructions.
+
+The [instruction checker](../lab/wasm_proof.py) models each operand at its machine width. It handles straight-line integer arithmetic, comparisons, shifts, bit operations, conversions, locals and `select`. It must rule out traps, including signed division overflow, before using a result. It rejects memory operations, internal calls and branches. Limits include 1 MiB per module, 256 locals including arguments and 2,048 instructions per body. [Tests](../lab/test_wasm_proof.py) change the linked code, check malformed modules and compare operations against a separate WebAssembly engine.
+
+`--recheck` reads the saved bytes without executing them. It checks the current contracts and the requested interface. Two different implementations can meet the same promise. This check says nothing about how the file was built or who built it. It trusts the source front end, the decoder, the translation to logic, Z3 and the execution environment, including WASI exit behavior and enough resources to instantiate the module. The proof covers the command's exit status and the exported contracts. A weak postcondition can leave other differences undetected.
 
 ## What Focus proves today
 

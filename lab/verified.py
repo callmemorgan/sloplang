@@ -72,6 +72,11 @@ def command_for(compiler, project, source, root=None, std_root=None, target=None
 
 
 def prove(command, cache=None):
+    code, report, _ = prove_unit(command, cache)
+    return code, report
+
+
+def prove_unit(command, cache=None):
     try:
         import z3
         if __package__:
@@ -134,7 +139,7 @@ def prove(command, cache=None):
         report["input"] = {"source": "stdin", "element": "u8", "requires_successful_read": True}
     if cache is not None:
         cache.publish(report["functions"])
-    return code, report
+    return code, report, program
 
 
 def describe(report, as_json):
@@ -156,6 +161,12 @@ def describe(report, as_json):
         summary += " · " + count(len(report["data_types"]), "data specialization")
     if "storage" in report:
         summary += " · vector contents and bounds"
+    if "executable_proof" in report:
+        proof = report["executable_proof"]
+        summary += f'\nVerified {proof["format"]} exit status {proof["exit_status"]}'
+        exports = [f['name'] for f in proof["functions"] if f["name"] != "_start"]
+        if exports:
+            summary += " and all inputs to " + ", ".join(exports)
     for assumption in assumptions(report):
         summary += "\n" + assumption
     if safety:

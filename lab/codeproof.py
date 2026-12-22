@@ -1,0 +1,172 @@
+"""Bind an executable's observable results to an already proved Slop unit."""
+
+from dataclasses import dataclass
+import re
+
+import z3
+
+if __package__:
+    from .contracts import Check, Function, Program, Rejected, values
+    from .focus_proof import Failure
+    from .induction import loops
+else:
+    from contracts import Check, Function, Program, Rejected, values
+    from focus_proof import Failure
+    from induction import loops
+
+
+OPTIONS = {"random_seed": 0, "rlimit": 1_000_000}
+MAX_EXPORTS = 64
+
+
+def fail(code, message, **extra):
+    raise Failure(code, message, fields={"category": "proof", "code": code, "message": message, **extra})
+
+
+def pure(program, fn):
+    """Use the resolved call graph. An unused library function cannot affect the command."""
+    todo = [fn.symbol]
+    seen = set()
+    while todo:
+        symbol = todo.pop()
+        if symbol in seen:
+            continue
+        seen.add(symbol)
+        current = program.functions[symbol]
+        if (current.effects or current.stdin or symbol in program.recursive or
+                current.body.uses_arrays() or any(loops(current.body)) or program.output.used[symbol]):
+            return False
+        todo.extend(name for name in current.body.calls() if name in program.functions)
+    return True
+
+
+def exit_status(program):
+    """An observable process result is the low byte, even when usize is wider."""
+    entry = program.functions["main"]
+    if entry.params or not pure(program, entry):
+        return None
+    if entry.result == "Unit":
+        return 0
+    check = Check(program, entry)
+    out = check.fresh("usize", entry.node)
+    for clause in entry.post:
+        check.add(check.predicate(clause, {"out": out}, {}))
+    example = check.model(z3.BoolVal(True), entry.node)
+    if example is None:
+        fail("code_contract", "no exit status meets the proved entry contract")
+    status = values(example, out) % 256
+    if check.model(out % 256 != status, entry.node) is not None:
+        return None
+    return status
+
+
+def export(program, name):
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name) or name in ("memory", "main"):
+        fail("code_export", f"invalid or reserved export name {name!r}")
+    matches = [fn for fn in program.functions.values() if fn.public and not fn.template and fn.name == name]
+    if len(matches) != 1:
+        fail("code_export", f"expected one public, non-generic function named {name}")
+    fn = matches[0]
+    scalar = {*program.bounds, "Bool"}
+    if (fn.pre or not pure(program, fn) or fn.result not in scalar or len(fn.params) > 32 or
+            any(mode != "values" or ty not in scalar for _, ty, mode in fn.params)):
+        fail("code_export", f"{name} needs a pure scalar signature, a loop-free body and no preconditions")
+    if not re.fullmatch(r"[0-9]+_[A-Za-z0-9_]+", fn.symbol):
+        fail("code_export", f"invalid compiler symbol for {name}")
+    return fn
+
+
+@dataclass(frozen=True)
+class Profile:
+    program: Program
+    status: int
+    exports: dict[str, Function]
+
+    def width(self, ty):
+        if ty == "Bool":
+            return 1
+        low, high = self.program.bounds[ty]
+        return (high-low).bit_length()
+
+    def signature(self, name):
+        if name == "_start":
+            return (), ()
+        fn = self.exports[name]
+        params = tuple(max(32, self.width(ty)) for _, ty, _ in fn.params)
+        return params, (max(32, self.width(fn.result)),)
+
+    def decode(self, raw, ty):
+        if ty == "Bool":
+            return raw != 0
+        modulus = 1 << self.width(ty)
+        n = raw % modulus
+        return z3.If(n < modulus//2, n, n-modulus) if ty.startswith("i") else n
+
+
+def profile(program, names=(), *, required=False):
+    if len(names) != len(set(names)) or len(names) > MAX_EXPORTS:
+        fail("code_export", f"choose up to {MAX_EXPORTS} distinct export names")
+    try:
+        status = exit_status(program)
+    except Rejected as exc:
+        raise Failure(exc.diagnostic["code"], str(exc), fields=exc.diagnostic) from exc
+    if status is None:
+        if required or names:
+            fail("code_profile", "a code proof needs a pure, loop-free command with one proved exit status")
+        return None
+    return Profile(program, status, {name: export(program, name) for name in names})
+
+
+class Obligation:
+    """One raw ABI input per parameter. No caller promise can narrow this domain."""
+    def __init__(self, spec, name):
+        self.spec = spec
+        self.name = name
+        self.params, self.results = spec.signature(name)
+        self.raw = tuple(z3.Int(f"machine_arg_{i}") for i in range(len(self.params)))
+        self.inputs = {}
+        if name != "_start":
+            self.inputs = {param: spec.decode(arg, ty) for arg, (param, ty, _) in
+                           zip(self.raw, spec.exports[name].params, strict=True)}
+        self.domain = [z3.And(0 <= arg, arg < 1 << bits) for arg, bits in zip(self.raw, self.params)]
+        self.count = 0
+
+    def require(self, condition, message, **observed):
+        self.count += 1
+        solver = z3.Solver()
+        solver.set(**OPTIONS)
+        solver.add(*self.domain, z3.Not(condition))
+        outcome = solver.check()
+        if outcome == z3.unknown:
+            fail("code_unknown", f"could not decide the code proof for {self.name}",
+                 function=self.name, detail=solver.reason_unknown())
+        if outcome != z3.unsat:
+            model = solver.model()
+            fail("code_mismatch", f"{self.name} {message}", function=self.name, witness="executable",
+                 inputs=values(model, self.inputs), abi_inputs=[values(model, arg) for arg in self.raw],
+                 outcome=values(model, observed))
+
+    def finish(self, result):
+        if self.name == "_start":
+            self.require(result == self.spec.status, f"can exit with a status other than {self.spec.status}",
+                         status=result)
+            return
+        fn = self.spec.exports[self.name]
+        out = self.spec.decode(result, fn.result)
+        # Narrow returns must be properly extended to the ABI width. In
+        # particular a true predicate promises the integer 1, never 2.
+        canonical = z3.If(out, 1, 0) if fn.result == "Bool" else out % (1 << self.results[0])
+        self.require(result == canonical, "can return a noncanonical value", raw=result)
+        check = Check(self.spec.program, fn)
+        for clause in fn.post:
+            promise = check.predicate(clause, {**self.inputs, "out": out}, self.inputs)
+            self.require(promise, "can violate its Slop postcondition", out=out)
+
+    def report(self):
+        row = {"name": self.name, "parameters": list(self.params), "results": list(self.results),
+               "obligations": self.count}
+        if self.name != "_start":
+            fn = self.spec.exports[self.name]
+            row.update(file=self.spec.program.paths[fn.file], parameter_types=[ty for _, ty, _ in fn.params],
+                       result_type=fn.result)
+        return row
