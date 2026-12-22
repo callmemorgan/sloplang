@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **V11a. [Save and replay a proof](GUIDE.md#save-and-replay-a-proof).** `./slop certify` saves witnesses and arithmetic proof steps for linear integer programs. Replay rebuilds the questions from the source and checks every answer without a solver query.
 - **V10. [Cover each output](GUIDE.md#prove-both-sides-of-a-swap).** A verified build checks that the contract says something about each public writable parameter. A promise about an exit status can no longer hide an unrestricted output stream.
 - **V9b. [Check division in the linked code](GUIDE.md#check-a-division-in-the-linked-code).** Slop follows branches in native libraries and WebAssembly exports. It checks that every division is safe when it runs and that each return meets the contract.
 - **V9a. [Prove variable arithmetic](GUIDE.md#prove-a-product-and-a-division).** Both factors and the divisor can vary. Slop checks that division and remainder are safe wherever they run, including inside contracts.

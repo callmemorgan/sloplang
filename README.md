@@ -37,6 +37,8 @@ fn add_one(n:u8)->u8 !{}
 
 Change the call to `add_one(255)` and the proof fails before the C compiler runs. See [how to build and inspect the report](GUIDE.md#verify-a-program-before-you-run-it). The [proof covers the Slop source](design/verification.md#verified-builds) within a restricted part of the language. On x86-64 Linux, Slop can also [check the exit instructions in the linked executable](GUIDE.md#check-a-native-executable) for a small set of commands. Other native programs still rely on the backend and runtime.
 
+For programs using linear integer arithmetic and Booleans, [save the proof and replay it](GUIDE.md#save-and-replay-a-proof) in another checkout. Replay checks the evidence for every question without asking the solver for an answer.
+
 [Try a loop proof](GUIDE.md#prove-a-loop-and-a-recursive-call) to catch a packing error or a recursive call that makes no progress. [Prove a byte search](GUIDE.md#prove-a-search-over-binary-input) to check that the result is the first match.
 
 You can [build a native library](GUIDE.md#build-a-verified-native-library) and prove its exported functions for every input. Slop can also [check the linked WebAssembly instructions](GUIDE.md#prove-the-linked-webassembly) for a small set of programs. Try the status filter to check every possible `u32` input, or recheck an existing module without running it.

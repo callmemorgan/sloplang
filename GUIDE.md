@@ -526,6 +526,28 @@ Try changing `add_one(41)` to `add_one(255)` in a copy. The caller fails the pre
 
 A verified program needs a contract on `main` and public functions if they return a value or write to a parameter. It must [cover each output](design/verification.md#cover-each-output). A private helper that writes no stream can skip the postcondition. Its callers can then rely only on the output types. Look for `safety_only` in the report. [See the supported language and trusted components](design/verification.md#verified-builds). Use [Focus](tools/focus.md#prove-an-edit) for a library without a `main` or for trying an edit in memory.
 
+## Save and replay a proof
+
+You can carry a proof with the [status filter](examples/contracts/service.slop) and its two imports. After [setting up verification](#verify-a-program-before-you-run-it), run both commands from the repository root.
+
+```sh
+./slop certify examples/contracts/service.slop -o build/service.proof
+./slop certify examples/contracts/service.slop --recheck build/service.proof
+```
+
+The first command uses Z3 to check the source and saves evidence for each question. The second reads the current source, rebuilds the questions and checks the evidence. This example has 11 witnesses and 7 refutations. Replay should report `0 solver queries`. It still uses the Python Z3 package to build expressions.
+
+The source files and proof can move together. Change a file, even a comment in an import, and Slop asks for a new proof. The proof covers the source. To check the linked instructions, [recheck the executable](#check-a-native-executable) separately.
+
+For a module without a `main` function, name a contracted function with `--library`. For a WebAssembly program, use `--target wasm32-wasi` on both commands. Neither example needs a linker.
+
+```sh
+./slop certify examples/contracts/validated.slop --library selected -o build/filter.proof
+./slop certify examples/contracts/batches.slop --target wasm32-wasi -o build/boxes.proof
+```
+
+[The certificate checker](design/verification.md#source-proof-certificates) handles linear integer arithmetic and Booleans. It can check loops, recursion, records and variants that use those operations. It stops if it cannot build or check the proof. Other verified programs can still use `./slop check`.
+
 ## Prove both sides of a swap
 
 [The swap example](examples/contracts/swap.slop) promises where both values end up. `old(right)` means the value of `right` when the function started.

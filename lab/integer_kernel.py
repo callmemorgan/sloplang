@@ -1,0 +1,348 @@
+"""Check evidence for quantifier-free integer and Boolean questions.
+
+This module has no solver dependency. A witness is a value for each
+variable. A refutation covers both sides of every split and ends each case
+in a Boolean conflict or a derived impossible integer inequality. All
+constraints come from the question, never from the supplied evidence.
+"""
+
+from math import gcd
+
+
+MAX_BITS = 2048
+MAX_NODES = 4096
+MAX_ROWS = 8192
+MAX_DEPTH = 128
+MAX_WORK = 2_000_000
+
+
+class Invalid(ValueError):
+    """An invalid certificate, or a question beyond this kernel's limits."""
+
+
+class Unsupported(Invalid):
+    """This question needs more than the supported linear integer rules."""
+
+
+class Budget:
+    def __init__(self, remaining=MAX_WORK):
+        self.remaining = remaining
+
+    def use(self, n=1):
+        self.remaining -= n
+        if self.remaining < 0:
+            raise Unsupported("integer proof exceeds the work limit")
+
+
+def number(n):
+    if type(n) is not int or n.bit_length() > MAX_BITS:
+        raise Invalid("expected a bounded integer")
+    return n
+
+
+# Sparse linear forms. Key 0 is the constant, all other keys are
+# variables. An inequality represents form <= 0.
+def linear(a, b, k=1, m=1):
+    out = {}
+    for factor, form in ((k, a), (m, b)):
+        for key, coefficient in form.items():
+            value = number(out.get(key, 0) + factor*coefficient)
+            if value:
+                out[key] = value
+            else:
+                out.pop(key, None)
+    return out
+
+
+def normalize(form):
+    # If 3*x + 3*y <= 5, then x + y <= floor(5/3). The same
+    # rounding rule applies to a negative bound.
+    divisor = gcd(*(n for key, n in form.items() if key))
+    if divisor < 2:
+        return form
+    out = {key: n//divisor for key, n in form.items() if key}
+    offset = -((-form.get(0, 0))//divisor)
+    if offset:
+        out[0] = offset
+    return out
+
+
+def opposite(form):
+    # not (x <= 0) iff 1 - x <= 0 over the integers.
+    return linear({0: 1}, form, 1, -1)
+
+
+def eliminate(left, right, variable):
+    """Take a positive combination eliminating exactly the requested variable."""
+    a, b = left.get(variable, 0), right.get(variable, 0)
+    if variable <= 0 or a*b >= 0:
+        raise Invalid("elimination requires opposite, nonzero coefficients")
+    divisor = gcd(a, b)
+    return normalize(linear(left, right, abs(b)//divisor, abs(a)//divisor))
+
+
+def impossible(form):
+    return len(form) == 1 and form.get(0, 0) > 0
+
+
+def evaluate(nodes, witness):
+    """Evaluate the original formula, including every Boolean connective."""
+    if type(witness) is not list:
+        raise Invalid("expected a witness list")
+    values = []
+    used = 0
+    for op, *args in nodes:
+        if op in ("int", "bool"):
+            value, = args
+        elif op in ("Int", "Bool"):
+            if used >= len(witness):
+                raise Invalid("missing witness value")
+            value = witness[used]
+            used += 1
+            if type(value) is not (int if op == "Int" else bool):
+                raise Invalid("wrong witness type")
+        else:
+            items = [values[i] for i in args]
+            if op == "and":
+                value = all(items)
+            elif op == "or":
+                value = any(items)
+            elif op == "not":
+                value = not items[0]
+            elif op == "=>":
+                value = not items[0] or items[1]
+            elif op == "if":
+                value = items[1] if items[0] else items[2]
+            elif op == "neg":
+                value = -items[0]
+            else:
+                a, b = items
+                if op == "=":
+                    value = a == b
+                elif op == "!=":
+                    value = a != b
+                elif op == "<=":
+                    value = a <= b
+                elif op == "<":
+                    value = a < b
+                elif op == ">=":
+                    value = a >= b
+                elif op == ">":
+                    value = a > b
+                elif op == "+":
+                    value = a+b
+                elif op == "-":
+                    value = a-b
+                elif op == "*":
+                    value = a*b
+                elif op in ("div", "mod") and b > 0:
+                    value = a//b if op == "div" else a % b
+                else:
+                    raise Unsupported("unknown operation or nonpositive divisor")
+        values.append(value if type(value) is bool else number(value))
+    if used != len(witness) or values[-1] is not True:
+        raise Invalid("witness does not satisfy the question")
+
+
+class Problem:
+    """Translate a trusted, typed expression DAG to clauses and integer bounds.
+
+    Positive and negative Boolean literals are opposite signs of the same
+    atom. Atom 1 is true. Integer terms use a separate variable space.
+    """
+    def __init__(self, nodes):
+        if not 0 < len(nodes) <= MAX_NODES:
+            raise Unsupported("integer question exceeds the node limit")
+        self.atoms = 1
+        self.variables = 0
+        self.clauses = []
+        self.bounds = {}
+        self.quotients = {}
+        self.predicates = {}
+        self.clauses.append((1,))
+        terms = []
+        for op, *args in nodes:
+            if op == "int":
+                term = {0: number(args[0])} if args[0] else {}
+            elif op == "bool":
+                term = 1 if args[0] else -1
+            elif op == "Int":
+                term = self.integer()
+            elif op == "Bool":
+                term = self.atom()
+            else:
+                term = self.operation(op, [terms[i] for i in args])
+            terms.append(term)
+        self.clause(terms[-1])
+
+    def atom(self):
+        self.atoms += 1
+        return self.atoms
+
+    def integer(self):
+        self.variables += 1
+        return {self.variables: 1}
+
+    def clause(self, *literals):
+        if len(self.clauses) >= MAX_ROWS:
+            raise Unsupported("too many Boolean clauses")
+        self.clauses.append(tuple(dict.fromkeys(literals)))
+
+    def both(self, args):
+        literals = set(args)
+        if -1 in literals or any(-i in literals for i in literals):
+            return -1
+        literals.discard(1)
+        if len(literals) <= 1:
+            return next(iter(literals), 1)
+        result = self.atom()
+        ordered = sorted(literals)
+        for i in ordered:
+            self.clause(-result, i)
+        self.clause(result, *(-i for i in ordered))
+        return result
+
+    def either(self, *args):
+        return -self.both([-i for i in args])
+
+    def le(self, a, b):
+        row = normalize(linear(a, b, 1, -1))
+        if not row or len(row) == 1 and 0 in row:
+            return -1 if impossible(row) else 1
+        key = tuple(sorted(row.items()))
+        if key not in self.predicates:
+            atom = self.atom()
+            self.predicates[key] = atom
+            self.predicates[tuple(sorted(opposite(row).items()))] = -atom
+            self.bounds[atom] = row
+        return self.predicates[key]
+
+    def operation(self, op, args):
+        if op == "not":
+            return -args[0]
+        if op == "and":
+            return self.both(args)
+        if op == "or":
+            return self.either(*args)
+        if op == "=>":
+            return self.either(-args[0], args[1])
+        if op == "if":
+            test, a, b = args
+            if test in (1, -1) or a == b:
+                return b if test == -1 else a
+            if type(a) is int:
+                return self.both([self.either(-test, a), self.either(test, b)])
+            result = self.integer()
+            for guard, value in ((test, a), (-test, b)):
+                self.clause(-guard, self.le(result, value))
+                self.clause(-guard, self.le(value, result))
+            return result
+        if op == "neg":
+            return linear({}, args[0], 1, -1)
+        a, b = args
+        if op in ("=", "!="):
+            if type(a) is int:
+                equal = self.both([self.either(-a, b), self.either(a, -b)])
+            else:
+                equal = self.both([self.le(a, b), self.le(b, a)])
+            return equal if op == "=" else -equal
+        if op == "<=":
+            return self.le(a, b)
+        if op == ">=":
+            return self.le(b, a)
+        if op == "<":
+            return -self.le(b, a)
+        if op == ">":
+            return -self.le(a, b)
+        if op in ("+", "-"):
+            return linear(a, b, 1, 1 if op == "+" else -1)
+        if op == "*" and a.keys() <= {0}:
+            a, b = b, a
+        if not b.keys() <= {0}:
+            raise Unsupported("expected a constant factor or divisor")
+        n = b.get(0, 0)
+        if op == "*":
+            return linear(a, {}, n)
+        if op not in ("div", "mod") or n <= 0:
+            raise Unsupported("expected a positive integer divisor")
+        # The unique quotient q satisfies 0 <= a - n*q < n.
+        key = (tuple(sorted(a.items())), n)
+        if key not in self.quotients:
+            q = self.integer()
+            r = linear(a, q, 1, -n)
+            self.clause(self.le({}, r))
+            self.clause(self.le(r, {0: n-1}))
+            self.quotients[key] = q, r
+        return self.quotients[key][op == "mod"]
+
+    def propagate(self, fixed, budget):
+        # A clause with exactly one remaining literal forces that literal.
+        fixed = fixed.copy()
+        while True:
+            changed = False
+            pending = []
+            for clause in self.clauses:
+                budget.use(1+len(clause))
+                if any(lit in fixed for lit in clause):
+                    continue
+                remaining = [lit for lit in clause if -lit not in fixed]
+                if not remaining:
+                    return None
+                if len(remaining) == 1:
+                    fixed.add(remaining[0])
+                    changed = True
+                else:
+                    pending.append(remaining)
+            if not changed:
+                break
+        rows = []
+        for atom, form in self.bounds.items():
+            if atom in fixed:
+                rows.append(form)
+            elif -atom in fixed:
+                rows.append(opposite(form))
+        return fixed, rows, pending
+
+    def refute(self, steps, budget, fixed=None, depth=0):
+        """A split has two children. A leaf lists row eliminations in order."""
+        if type(steps) is not list or depth > MAX_DEPTH:
+            raise Invalid("bad case tree or too deeply nested")
+        state = self.propagate(set() if fixed is None else fixed, budget)
+        if state is None:
+            if steps:
+                raise Invalid("extra steps after Boolean contradiction")
+            return
+        fixed, rows, _ = state
+        if steps and type(steps[0]) is int:
+            atom = steps[0]
+            if len(steps) != 3 or not 1 < atom <= self.atoms or atom in fixed or -atom in fixed:
+                raise Invalid("invalid case split")
+            self.refute(steps[1], budget, fixed | {atom}, depth+1)
+            self.refute(steps[2], budget, fixed | {-atom}, depth+1)
+            return
+        self.refute_rows(rows, steps, budget, depth)
+
+    def refute_rows(self, rows, steps, budget, depth):
+        if type(steps) is not list or depth > MAX_DEPTH:
+            raise Invalid("bad integer split or too deeply nested")
+        if steps and steps[0] == "cut":
+            if len(steps) != 5 or not 1 <= number(steps[1]) <= self.variables:
+                raise Invalid("invalid integer split")
+            # Every integer is <= k or >= k+1, regardless of the search
+            # algorithm's estimate of its range. Require both children.
+            var, k = steps[1], number(steps[2])
+            budget.use(len(rows)+1)
+            cut = {var: 1, 0: -k}
+            self.refute_rows(rows+[cut], steps[3], budget, depth+1)
+            self.refute_rows(rows+[opposite(cut)], steps[4], budget, depth+1)
+            return
+        for step in steps:
+            if type(step) is not list or len(step) != 3 or any(type(i) is not int for i in step):
+                raise Invalid("expected two earlier rows and an integer variable")
+            i, j, var = step
+            if not (0 <= i < len(rows) and 0 <= j < len(rows)) or len(rows) >= MAX_ROWS:
+                raise Invalid("invalid row reference or too many inequalities")
+            budget.use(1+len(rows[i])+len(rows[j]))
+            rows.append(eliminate(rows[i], rows[j], var))
+        if not rows or not impossible(rows[-1]):
+            raise Invalid("case does not end in a contradiction")

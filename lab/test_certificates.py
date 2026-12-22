@@ -1,0 +1,202 @@
+"""Proof certificates must follow the current program, even in a fresh checkout."""
+
+from copy import deepcopy
+from hashlib import sha256
+import json
+import shutil
+import unittest
+from unittest.mock import patch
+
+import z3
+
+from lab import certificates as cert, integer_search, test_policy as policy, test_verified as builds, verified
+from tools import certify
+
+
+class Certificates(unittest.TestCase):
+    setUp = builds.VerifiedBuild.setUp
+    call = policy.ProofPolicy.call
+    script = builds.VerifiedBuild.script
+
+    def write(self, name="increment", **options):
+        src = builds.EXAMPLES/(name+".slop")
+        return certify.certify(src, compiler=builds.COMPILER, output=self.output, **options)
+
+    def replay(self, name="increment", **options):
+        src = builds.EXAMPLES/(name+".slop")
+        return certify.certify(src, compiler=builds.COMPILER, recheck=self.output, **options)
+
+    def denied(self, call, code="certificate_invalid"):
+        with self.assertRaises(verified.Failure) as issue:
+            call()
+        self.assertEqual(issue.exception.fields["code"], code, issue.exception.fields)
+
+    def test_replay_uses_no_solver_search_or_cache_and_checks_all_loaded_functions(self):
+        for name in ("increment", "service", "parity", "batches", "swap", "readings"):
+            for target in ("native", "wasm32-wasi"):
+                with self.subTest(name=name, target=target):
+                    original = self.write(name, target=target)
+                    with patch.object(z3, "SolverFor", side_effect=AssertionError("solver")), \
+                            patch.object(z3.Solver, "check", side_effect=AssertionError("solver")), \
+                            patch.object(integer_search, "refutation", side_effect=AssertionError("search")), \
+                            patch.object(verified.ProofCache, "lookup", side_effect=AssertionError("cache")):
+                        again = self.replay(name, target=target)
+                    self.assertEqual(again["functions"], original["functions"])
+                    self.assertNotIn("solver", again)
+                    self.assertNotIn("executable_proof", again)
+                    self.assertEqual(again["revision"], original["revision"])
+                    info = again["certificate"]
+                    self.assertTrue(info["replayed"])
+                    self.assertEqual(info["solver_queries"], 0)
+                    self.assertEqual(info["questions"], info["witnesses"]+info["refutations"])
+                    self.assertGreaterEqual(info["refutations"], again["obligations"])
+                    self.assertGreaterEqual(info["witnesses"], len(again["functions"]))
+                    self.assertEqual(info["sha256"], sha256(self.output.read_bytes()).hexdigest())
+                    self.assertEqual(original["certificate"]["sha256"], info["sha256"])
+                    self.assertNotIn(str(builds.ROOT).encode(), self.output.read_bytes())
+
+    def test_commands_use_no_compiler_backend_and_allow_moving_the_tree(self):
+        self.env["CC"] = self.env["ZIG"] = self.script("forbidden", "touch invoked; exit 83")
+        name = builds.EXAMPLES/"service.slop"
+        report = json.loads(self.call("certify", name, "-o", self.output, "--json").stdout)
+        for file in ("status.slop","service.slop","validated.slop"):
+            shutil.copyfile(builds.EXAMPLES/file, self.work/file)
+        moved = self.work/"service.slop"
+        args = ("certify", moved, "--recheck", self.output)
+        self.assertIn(b"0 solver queries", self.call(*args).stdout)
+        relocated = json.loads(self.call(*args, "--json").stdout)
+        self.assertEqual(relocated["certificate"]["sha256"], report["certificate"]["sha256"])
+        self.assertEqual(relocated["modules"][0]["path"], str(moved))
+        self.assertFalse((self.work/"invoked").exists())
+        before = self.output.read_bytes()
+        old = (self.work/"status.slop").read_bytes()
+        (self.work/"status.slop").write_bytes(old+b"\n// a changed dependency\n")
+        error = json.loads(self.call(*args, "--json", status=1).stderr)
+        self.assertEqual(error["code"], "certificate_context")
+        self.assertEqual(self.output.read_bytes(), before)
+        self.call(*args, "--no-verify", status=2)
+        self.call(*args, "--cache-dir", self.work/"cache", status=2)
+        self.call(*args, "-o", self.output, status=2)
+
+    def test_library_and_target_are_part_of_the_claim(self):
+        result = self.write("validated", library="selected")
+        self.assertEqual(len(result["functions"]), 4)
+        self.replay("validated", library="selected")
+        self.write("payment", library="pay")
+        self.denied(lambda: self.replay("payment", library="example"), "certificate_context")
+        self.write()
+        self.denied(lambda: self.replay(target="wasm32-wasi"), "certificate_context")
+        proof = json.loads(self.output.read_bytes())
+        for field, value in (("usize_bits",16), ("format","slop-integer-0"), ("library",0)):
+            other = deepcopy(proof)
+            other["unit"][field] = value
+            self.output.write_bytes(cert.packed(other))
+            self.denied(self.replay, "certificate_context")
+
+    def test_omissions_changes_and_extra_questions_do_not_replay(self):
+        self.write()
+        original = json.loads(self.output.read_bytes())
+
+        def invalid(edit):
+            doc = deepcopy(original)
+            edit(doc["questions"])
+            self.output.write_bytes(cert.packed(doc))
+            self.denied(self.replay)
+
+        invalid(lambda xs: xs.pop())
+        invalid(lambda xs: xs.insert(0, xs[0]))
+        invalid(lambda xs: xs.append(xs[0]))
+        invalid(lambda xs: xs.reverse())
+        invalid(lambda xs: xs[0].update(question="0"*64))
+        invalid(lambda xs: xs[0].update(witness=[255]))  # contradicts n < 255
+        invalid(lambda xs: xs[0].update(witness=[True]))
+        invalid(lambda xs: xs[0].update(witness=[-1]))
+        invalid(lambda xs: xs[1].update(witness=[0,1]))  # fails to witness a forbidden result
+        invalid(lambda xs: xs[0].update(proved=True))
+        invalid(lambda xs: xs[2].update(refutation=[]))
+        invalid(lambda xs: xs[2].update(refutation=[[0,0,1]]))
+        invalid(lambda xs: xs[2].update(witness=[0,0]))
+
+    def test_a_forged_metadata_match_cannot_supply_a_question_or_a_verdict(self):
+        self.write()
+        self.source.write_text(builds.INCREMENT.replace("add_one(41)", "add_one(255)"))
+        doc = json.loads(self.output.read_bytes())
+        doc["unit"]["modules"][0] = sha256(self.source.read_bytes()).hexdigest()
+        self.output.write_bytes(cert.packed(doc))
+        self.denied(lambda: certify.certify(self.source, compiler=builds.COMPILER, recheck=self.output))
+        # Even if a forged producer knows the new question digest, it
+        # still needs a valid refutation of a *satisfiable* violation.
+        with patch.object(integer_search, "refutation", return_value=[]):
+            self.denied(self.write, "certificate_open")
+
+    def test_replacing_a_real_counterexample_with_an_empty_refutation_fails(self):
+        # Capture the correct context, hashes and preceding answers, even
+        # for the final failing question. Only the evidence is forged.
+        self.source.write_text("fn main()->usize ensures out==0 = 1\n")
+        command = verified.command_for(builds.COMPILER, builds.ROOT, self.source)
+        evidence = cert.Evidence()
+        self.denied(lambda: verified.prove_unit(command, evidence=evidence), "postcondition")
+        self.assertIn("witness", evidence.questions[-1])
+        proof = evidence.serialize()
+        # A witness of failure can never justify success on replay.
+        self.denied(lambda: verified.prove_unit(command, evidence=cert.Evidence(proof)), "postcondition")
+        evidence.questions[-1].pop("witness")
+        evidence.questions[-1]["refutation"] = []
+        forged = cert.Evidence(evidence.serialize())
+        self.denied(lambda: verified.prove_unit(command, evidence=forged))
+
+    def test_unsupported_unsound_and_inconclusive_runs_preserve_last_good_file(self):
+        self.output.write_bytes(b"previous")
+        for name in ("area","divide_or","countdown","first_line","hello","parallel_count"):
+            self.denied(lambda: self.write(name), "certificate_profile")
+        for edit, code in (("add_one(255)", "precondition"), ("add_one(40)", "postcondition")):
+            self.source.write_text(builds.INCREMENT.replace("add_one(41)", edit))
+            self.denied(lambda: certify.certify(self.source, compiler=builds.COMPILER, output=self.output), code)
+        with patch.object(z3.Solver, "check", return_value=z3.unknown):
+            self.denied(self.write, "unknown")
+        self.assertEqual(self.output.read_bytes(), b"previous")
+        self.assertFalse(list(self.work.glob(".slop-cert-*")))
+
+    def test_size_limits_malformed_json_and_wrong_types(self):
+        for data in (b"", b"\xff", b"{}", b'{"unit":{}, "questions":{}, "questions":[]}',
+                     b'{"unit":{}, "questions":[1.1]}', b'{"unit":NaN, "questions":[]}',
+                     b'{"unit":{}, "questions":' + b"["*5000 + b"]"*5000 + b"}",
+                     b'{"unit":{}, "questions":[], "verified":true}'):
+            with self.subTest(prefix=data[:30]):
+                self.denied(lambda: cert.Evidence(data))
+        self.output.write_bytes(b" "*(cert.MAX_SIZE+1))
+        self.denied(self.replay, "certificate_limit")
+        with patch.object(cert, "MAX_QUESTIONS", 2):
+            self.denied(self.write, "certificate_limit")
+
+    def test_aliases_and_changes_during_proof_or_replay(self):
+        self.output.hardlink_to(self.source)
+        self.denied(lambda: certify.certify(self.source, compiler=builds.COMPILER, output=self.output),
+                    "source_output")
+        self.output.unlink()
+        self.output.symlink_to(self.source)
+        self.denied(self.write, "certificate_output")
+        self.denied(self.replay, "certificate_input")
+        self.output.unlink()
+        self.write()
+        original = self.output.read_bytes()
+        raw = self.source.read_bytes()
+        real = cert.Evidence.serialize
+
+        def edit(proof):
+            self.source.write_bytes(raw+b"\n")
+            return real(proof)
+
+        with patch.object(cert.Evidence, "serialize", edit):
+            self.denied(lambda: certify.certify(self.source, compiler=builds.COMPILER, output=self.output),
+                        "stale_context")
+        self.assertEqual(self.output.read_bytes(), original)
+        self.assertFalse(list(self.work.glob(".slop-cert-*")))
+        finish = cert.Evidence.finish
+
+        def stale(proof):
+            self.output.write_bytes(original+b"\n")
+            return finish(proof)
+
+        with patch.object(cert.Evidence, "finish", stale):
+            self.denied(self.replay, "stale_context")

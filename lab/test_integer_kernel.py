@@ -1,0 +1,147 @@
+"""Independent checks of the integer kernel and the untrusted proof search."""
+
+import itertools
+import json
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+import z3
+
+from lab import integer_kernel as kernel, integer_search as search, integer_terms as terms
+
+
+def question(*facts):
+    nodes, _ = terms.encode(facts)
+    return kernel.Problem(nodes)
+
+
+class IntegerProofs(unittest.TestCase):
+    def test_replay_in_a_python_process_without_site_packages(self):
+        x = z3.Int("x")
+        nodes, _ = terms.encode([x > 7, 3*x < 24])
+        steps = search.refutation(kernel.Problem(nodes), kernel.Budget())
+        script = """import json, sys
+from lab import integer_kernel as k
+question, steps = json.load(sys.stdin)
+k.Problem(question).refute(steps, k.Budget())
+assert "z3" not in sys.modules
+"""
+        subprocess.run([sys.executable, "-S", "-c", script], check=True, timeout=10,
+                       cwd=Path(__file__).resolve().parents[1], input=json.dumps([nodes, steps]).encode())
+
+    def test_rounding_on_negative_and_positive_bounds_and_complements(self):
+        for coeff, offset in itertools.product(range(-5,6), repeat=2):
+            if not coeff:
+                continue
+            raw = {1: coeff, 0: offset}
+            row = kernel.normalize(raw)
+            neg = kernel.opposite(row)
+            for n in range(-10, 11):
+                valid = coeff*n+offset <= 0
+                self.assertEqual(row[1]*n+row.get(0, 0) <= 0, valid)
+                self.assertEqual(neg[1]*n+neg.get(0, 0) <= 0, not valid)
+        self.assertEqual(kernel.normalize({1:3, 2:-6, 0:5}), {1:1, 2:-2, 0:2})
+        self.assertEqual(kernel.normalize({1:3, 2:-6, 0:-5}), {1:1, 2:-2, 0:-1})
+
+    def test_only_positive_combinations_of_known_inequalities(self):
+        x, y = z3.Ints("x y")
+        problem = question(2*x <= 2*y+1, 2*x >= 2*y+2)
+        steps = search.refutation(problem, kernel.Budget())
+        problem.refute(steps, kernel.Budget())
+        # 2*x <= 2*y+1 rounds to x<=y. Its opposite gives a
+        # propositional contradiction without an elimination step.
+        self.assertEqual(steps, [])
+        problem = question(x-2*y <= 3, y<=4, x>=12)
+        steps = search.refutation(problem, kernel.Budget())
+        self.assertGreaterEqual(len(steps), 2)
+        problem.refute(steps, kernel.Budget())
+        for invalid in ([], steps[:-1], [[0,0,1]], [[-1,1,1]], [[0,3,1]], [[0,1,0]],
+                        [[0,True,1]], [[0,1,"1"]], [1,[],[]], [600,[],[]], [False,[],[]]):
+            with self.subTest(proof=invalid), self.assertRaises(kernel.Invalid):
+                problem.refute(invalid, kernel.Budget())
+        with self.assertRaises(kernel.Invalid):
+            kernel.eliminate({1:3, 0:2}, {1:7}, 1)
+        with self.assertRaises(kernel.Invalid):
+            kernel.eliminate({1:1}, {2:-1}, 1)
+
+    def test_boolean_splits_must_cover_both_cases(self):
+        a, b = z3.Bools("a b")
+        problem = question(z3.Or(a,b), z3.Or(a,~b), z3.Or(~a,b), z3.Or(~a,~b))
+        trace = search.refutation(problem, kernel.Budget())
+        self.assertIs(type(trace[0]), int)
+        problem.refute(trace, kernel.Budget())
+        for bad in ([], trace[:2], trace+[[]], [trace[0], [], None], [True, [], []],
+                    [trace[0], [trace[0],[],[]], []]):
+            with self.assertRaises(kernel.Invalid):
+                problem.refute(bad, kernel.Budget())
+
+    def test_integer_splits_need_both_sides_even_if_one_side_is_impossible(self):
+        x = z3.Int("x")
+        easy = question(x >= 2, x <= 0)
+        # Manually split at 1. The two new inequalities are x<=1 and
+        # x>=2. Both branches require an actual contradiction.
+        trace = ["cut", 1, 1, [[0,2,1]], [[1,2,1]]]
+        easy.refute(trace, kernel.Budget())
+        for bad in (trace[:-1], ["cut",1,1,trace[3],[]], ["cut",1,-1,*trace[3:]],
+                    ["cut",0,1,*trace[3:]], ["cut",1,True,*trace[3:]]):
+            with self.assertRaises(kernel.Invalid):
+                easy.refute(bad, kernel.Budget())
+        # A forged range can never exclude the legal solution x=1.
+        valid = question(x>=1, x<=1)
+        with self.assertRaises(kernel.Invalid):
+            valid.refute(["cut",1,0,[[0,2,1]],[[1,2,1]]], kernel.Budget())
+
+    def test_exact_witnesses_include_types_and_negative_dividends(self):
+        x, y = z3.Ints("x y")
+        b = z3.Bool("b")
+        nodes, _ = terms.encode([x == -7, y == 3, b == (x<0), x/3 == -3, x%3 == 2,
+                                 z3.If(b, -x, y) == 7, z3.Implies(b, x!=y)])
+        kernel.evaluate(nodes, [-7,3,True])
+        for bad in ([-7,3,1], [-7,3], [-7,3,True,4], [-7,3,False], [True,3,True], [-7,4,True], None):
+            with self.assertRaises(kernel.Invalid):
+                kernel.evaluate(nodes, bad)
+
+    def test_resource_and_profile_limits_do_not_prove_a_claim(self):
+        x, y = z3.Ints("x y")
+        for expression in (x*y<9, x/y==1, x%0==0, z3.ForAll([x], x==0)):
+            with self.assertRaises(kernel.Unsupported):
+                question(expression)
+        with self.assertRaises(kernel.Unsupported):
+            question(x>3, x<0).refute([], kernel.Budget(0))
+        with self.assertRaises(kernel.Invalid):
+            kernel.normalize(kernel.linear({0:1<<kernel.MAX_BITS}, {}))
+        with self.assertRaises(kernel.Invalid):
+            question(x>=2, x<=0).refute(["cut", 1, 1<<kernel.MAX_BITS, [], []], kernel.Budget())
+
+    def test_differential_small_integer_and_boolean_formulas(self):
+        x, y = z3.Ints("x y")
+        flag = z3.Bool("flag")
+        domain = list(itertools.product(range(-2,3), range(-2,3), (False,True)))
+        successes = 0
+        for k, offset, divisor in itertools.product((-3,-1,0,1,2), range(-3,4), (2,3,5)):
+            lhs = z3.If(flag, k*x+y, offset-x)
+            rhs = z3.If(x+y < 0, x/divisor, y%divisor)
+            nodes, _ = terms.encode([x>=-2, x<=2, y>=-2, y<=2, flag==flag, lhs%divisor==rhs,
+                                     x-y>=offset, z3.Or(y==offset, x<=k)])
+            witnesses = []
+            for a,b,take in domain:
+                left = k*a+b if take else offset-a
+                right = a//divisor if a+b<0 else b%divisor
+                ok = left%divisor==right and a-b>=offset and (b==offset or a<=k)
+                if ok:
+                    kernel.evaluate(nodes, [a,b,take])
+                    witnesses.append((a,b,take))
+                else:
+                    with self.assertRaises(kernel.Invalid):
+                        kernel.evaluate(nodes, [a,b,take])
+            problem = kernel.Problem(nodes)
+            if witnesses:
+                with self.assertRaises(kernel.Unsupported):
+                    search.refutation(problem, kernel.Budget())
+            else:
+                trace = search.refutation(problem, kernel.Budget())
+                problem.refute(trace, kernel.Budget())
+                successes += 1
+        self.assertTrue(0 < successes < 105)

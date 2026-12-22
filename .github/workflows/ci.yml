@@ -22,6 +22,7 @@ on:
       - tools/command.ld
       - tools/library.ld
       - tools/library.py
+      - tools/certify.py
       - 'lab/*.py'
       - lab/verification-requirements.txt
       - examples/tests.tsv

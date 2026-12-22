@@ -26,6 +26,19 @@ For example, a function can promise `out==0` and `out==0 || stdout=="ok"`. Both 
 
 The [tests](../lab/test_output_coverage.py) cover all nonempty relations on two Boolean outputs, including promises that constrain an output only for some inputs. A return value or writable record counts as one output. This check does not require a separate promise for each field or ensure a unique result. You still choose what the program promises.
 
+## Source proof certificates
+
+[Save a proof](../GUIDE.md#save-and-replay-a-proof) with `./slop certify`. The [driver](../tools/certify.py) runs the same whole-program checks as a verified build, including preconditions, termination, bounds and the checks for empty domains and vacuous contracts. It uses no proof cache. The program must fit the quantifier-free linear integer profile. Multiplication by constants and division by positive constants fit this profile. Variable products, variable divisors, arrays and I/O are outside it. A program that verifies normally can still fail to produce a certificate within the search budget.
+
+The [certificate](../lab/certificates.py) identifies the target, word width, entry point and ordered contents of all modules. It has one entry per question, including queries that do not count as source obligations. The [expression reader](../lab/integer_terms.py) takes the question from the current verifier. The file cannot supply a replacement premise or goal.
+
+- A **witness** supplies a value for each variable. The checker evaluates the entire question with those values. For instance, `n=0` shows that the precondition of [the increment example](../examples/contracts/increment.slop) admits at least one input.
+- A **refutation** shows that a proposed counterexample is impossible. In the same example, `n<255` implies `n<=254`. An overflow in `n+1` would require `n>=255`. Adding those bounds gives the contradiction `0<=-1`.
+
+The [integer checker](../lab/integer_kernel.py) follows both sides of every case split. It checks Boolean clauses and combines inequalities with positive integer multipliers. It can divide through by a common factor and round an integer upper bound down. For a positive divisor `d`, the quotient `q` is the unique integer satisfying `0<=n-d*q<d`. The [search procedure](../lab/integer_search.py) proposes steps. The checker must validate them before the driver saves a proof.
+
+Replay makes no solver queries. It trusts the compiler front end, the source rules, the Z3 expression interface, the translation to clauses and integer bounds, and the checker. It makes no guarantees about any compiled executable. The [tests](../lab/test_certificates.py) replay proofs after moving the files and reject changed inputs, missing questions and invalid steps. The [arithmetic tests](../lab/test_integer_kernel.py) compare the checker with direct enumeration.
+
 ## Native command proofs
 
 [`build` and `run`](../GUIDE.md#check-a-native-executable) automatically check eligible Linux x86-64 commands. The [shared rule](../lab/codeproof.py) requires a pure, argument-free entry point. Its reachable functions must be free of effects, array operations, loops and recursion. For a `usize` result, the checker asks whether any two outcomes allowed by the postconditions could disagree on the low byte. A unique byte determines the exit status. A `Unit` entry exits with zero.
@@ -292,7 +305,7 @@ Focus rechecks that each record invariant has a solution even on a cache hit. It
 
 When Focus publishes a proof snapshot, it also tries to clean up private proof temporary files that are at least a day old. Active writers hold a lock through the rename, so a paused writer can still finish.
 
-Use a trusted directory accessible only to its owner. Checksums detect corruption, though anyone who can replace the cache could supply a false result since there is no independently checkable proof certificate. Leave off `--cache-dir` for a fresh run.
+Use a trusted directory accessible only to its owner. Checksums detect corruption, though anyone who can replace the cache could supply a false result. The cache stores no [proof certificates](#source-proof-certificates). Leave off `--cache-dir` for a fresh run.
 
 ## Report storage and cleanup
 
@@ -480,7 +493,7 @@ The checker's deterministic policy should pin solver build, target, seed, assert
 | Assumed | An explicit trusted external contract. Any dependent conclusion is conditional and excluded from a proved-only build. |
 | Open | Missing proof, timeout or unsupported obligation. Cannot be consumed as a theorem. |
 
-The trusted base includes the front end, ownership and effect rules, obligation generator and solver. Correct execution also requires correct lowering, backend, target and boundary implementations. A small independent certificate checker is a possible later reduction of this base. The lab currently trusts Z3 and its own encoding. It proves neither the compiler nor general memory safety.
+The trusted base includes the front end, ownership and effect rules, obligation generator and solver. Correct execution also requires correct lowering, backend, target and boundary implementations. For linear integer questions, [certificate replay](#source-proof-certificates) can check the answers independently of the solver. The lab still trusts its encoding. It proves neither the compiler nor general memory safety.
 
 ## A model edits one body
 

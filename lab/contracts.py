@@ -198,7 +198,8 @@ class Record(TypeDeclaration):
 
 
 class Program:
-    def __init__(self, data):
+    def __init__(self, data, *, evidence=None):
+        self.evidence = evidence
         if data.get("proof_ir") != 1 or data["usize_bits"] not in (32, 64):
             raise ValueError("unsupported native proof input")
         self.data = data
@@ -362,6 +363,10 @@ class Program:
 
     def verify(self, cache=None, *, executable=False, library=False, target="native"):
         deployed = executable or library
+        if self.evidence is not None:
+            if cache is not None or not deployed:
+                raise ValueError("a certificate needs a fresh proof of the entire unit")
+            self.evidence.begin(self, target, library)
         if executable:
             if self.data["target"] != "main" or self.targets[0].result not in ("Unit", "usize"):
                 raise ValueError("expected an executable entry point")
@@ -727,8 +732,11 @@ class Check:
         # order out of array solving so cold and warm witnesses agree.
         # Only the solver needs this context. Replay shares the outer one.
         self.context = z3.Context() if program.logic != LOGIC or program.specialized or program.unions else None
-        self.solver = z3.SolverFor(program.logic, ctx=self.context)
-        self.solver.set(**OPTIONS)
+        self.facts = []
+        self.solver = None
+        if program.evidence is None or not program.evidence.replaying:
+            self.solver = z3.SolverFor(program.logic, ctx=self.context)
+            self.solver.set(**OPTIONS)
         self.serial = 0
         self.obligations = 0
         self.calls = []
@@ -850,13 +858,30 @@ class Check:
         return facts if self.context is None else [t.translate(self.context) for t in facts]
 
     def add(self, *facts):
-        self.solver.add(*self.terms(facts))
+        if self.program.evidence is not None:
+            self.facts.extend(facts)
+        if self.solver is not None:
+            self.solver.add(*self.terms(facts))
 
     def model(self, test, site, *assumptions):
+        evidence = self.program.evidence
+        if evidence is not None:
+            question = (*self.facts, test, *assumptions)
+            if evidence.replaying:
+                return evidence.replay(self.fn, site, question)
         result = self.solver.check(*self.terms((test, *assumptions)))
         if result == z3.sat:
             model = self.solver.model()
-            return model if self.context is None else model.translate(test.ctx)
+            if self.context is not None:
+                model = model.translate(test.ctx)
+            if evidence is not None:
+                evidence.record(self.fn, site, question, model)
+            return model
+        if evidence is not None:
+            if result != z3.unsat:
+                self.reject(site or self.fn.node, "unknown", "cannot certify an undecided query",
+                            detail=self.solver.reason_unknown())
+            evidence.record(self.fn, site, question, None)
         # Only optional witness simplifications have no proof site.
         if result != z3.unsat and site is not None:
             reason = self.solver.reason_unknown()

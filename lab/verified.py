@@ -76,7 +76,7 @@ def prove(command, cache=None):
     return code, report
 
 
-def prove_unit(command, cache=None, *, library=False):
+def prove_unit(command, cache=None, *, library=False, evidence=None):
     try:
         import z3
         if __package__:
@@ -89,7 +89,7 @@ def prove_unit(command, cache=None, *, library=False):
     # One compiler process, one checked tree. Its candidate never reaches
     # cc unless the entire import graph verifies and still matches disk.
     data = native([*command, "--proof-library" if library else "--proof-unit"])
-    program = Program(data)
+    program = Program(data, evidence=evidence)
     if data["edits"] or program.paths[0] != os.path.realpath(command[command.index("--file")+1]):
         raise Failure("stale_context", "expected the unmodified entry source")
     candidate = data.pop("candidate_c")
@@ -137,6 +137,11 @@ def prove_unit(command, cache=None, *, library=False):
                            for path, source in zip(program.paths, program.sources, strict=True)])
     if any(fn.stdin for fn in program.functions.values()):
         report["input"] = {"source": "stdin", "element": "u8", "requires_successful_read": True}
+    if evidence is not None:
+        report["certificate"] = evidence.finish()
+        if evidence.replaying:
+            # Z3 constructs expressions on this path. No solver is queried.
+            del report["solver"]
     if cache is not None:
         cache.publish(report["functions"])
     return code, report, program

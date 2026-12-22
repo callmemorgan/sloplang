@@ -20,6 +20,7 @@ print_help() {
         "                       [--import 'module.{name}'] [--preview | --emit-c] [--prove]" \
         '       slop focus NAME --file FILE --prove --session [--details] [--import MODULE] [--against REVISION]' \
         '       slop outline < FILE' \
+        '       slop certify FILE [--library NAME] [--target native|wasm32-wasi] [--json] (-o PROOF | --recheck PROOF)' \
         '       slop lib FILE --export NAME [--export NAME ...] [--json] (-o LIBRARY | --recheck LIBRARY)' \
         '       slop wasm FILE [--verify | --no-verify] [--export NAME] [--require-code-proof] [--json] [-o OUTPUT | --recheck MODULE]' \
         '       slop grep | fd | du | jq | awk | csv | diff | parallel | xargs [arguments...]' \
@@ -94,11 +95,12 @@ case ${1-} in
         status=0
         wait "$child" || status=$?
         exit "$status" ;;
-    wasm|lib)
+    wasm|lib|certify)
         mode=$1
         shift
         python=${PYTHON:-"$root/.venv/bin/python"}
         if [ -z "${PYTHON:-}" ] && [ ! -x "$python" ]; then python=python3; fi
+        if [ "$mode" = certify ]; then exec "$python" "$root/tools/certify.py" "$@"; fi
         if [ "$mode" = lib ]; then exec "$python" "$root/tools/library.py" "$@"; fi
         exec "$python" "$root/tools/wasm.py" "$@" ;;
     outline)
