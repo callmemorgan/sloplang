@@ -26,8 +26,8 @@ def certify(source, *, compiler, output=None, recheck=None, root=None, std_root=
             target="native", library=None):
     if (output is None) == (recheck is None):
         raise ValueError("choose exactly one output or certificate to recheck")
-    if library is not None and (not library or library == "main" or target != "native"):
-        raise ValueError("use --library with a named function and the native target")
+    if library is not None and (not library or library == "main"):
+        raise ValueError("use --library with a named function other than main")
     command = verified.command_for(compiler, ROOT, source.absolute(), root, std_root, target, subject=library or "main")
     data = certificates.read(recheck) if recheck is not None else None
     evidence = certificates.Evidence(data)
@@ -55,7 +55,7 @@ def certify(source, *, compiler, output=None, recheck=None, root=None, std_root=
 def main():
     parser = argparse.ArgumentParser(prog="slop certify", description=__doc__, allow_abbrev=False)
     parser.add_argument("file", type=Path)
-    parser.add_argument("--library", metavar="NAME", help="use a contracted function in a native module without main")
+    parser.add_argument("--library", metavar="NAME", help="check a source module using a contracted function other than main")
     parser.add_argument("--root", type=Path, help="module root")
     parser.add_argument("--std-root", type=Path, help="trusted standard library")
     parser.add_argument("--target", choices=("native", "wasm32-wasi"), default="native")

@@ -652,7 +652,7 @@ The [status filter](examples/contracts/service.slop) comes with a [saved proof](
 make check-certificate
 ```
 
-This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It checks the filter and both imports for the 32-bit WebAssembly target. You do not need Zig or Z3 to replay it. Expect 11 witnesses, 7 refutations and `0 solver queries`.
+This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It checks the filter and both imports for the 32-bit WebAssembly target. You do not need Zig or Z3 to replay it. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer and slice examples.
 
 To make a new proof for your native target, [set up verification](#verify-a-program-before-you-run-it) and run both commands from the repository root.
 
@@ -672,7 +672,33 @@ For a module without a `main` function, name a contracted function with `--libra
 ./slop certify examples/contracts/batches.slop --target wasm32-wasi -o build/boxes.proof
 ```
 
-[The certificate checker](design/verification.md#source-proof-certificates) handles linear integer arithmetic and Booleans. It can check loops, recursion, records and variants that use those operations. It stops if it cannot build or check the proof. Other verified programs can still use `./slop check`.
+[The certificate checker](design/verification.md#source-proof-certificates) handles linear integer arithmetic, Booleans and reads from typed integer slices. It can check loops, recursion, records and variants that use those operations. It stops if it cannot build or check the proof. Other verified programs can still use `./slop check`.
+
+## Replay a proof about a slice
+
+In a [window of a slice](examples/contracts/window.slop), index 0 is the first element of that window. For example, in `[10,20,30,40]` the window from 1 up to 3 contains `[20,30]`. Looking up index 1 should return `Ok(30)`. Index 2 should return `Err(2)` because the window holds only two elements.
+
+```slop
+pub fn window_at(in xs:[u32],lo hi i:usize)->Result[u32,usize] !{}
+  requires lo<=hi && hi<=xs.len
+  ensures match out {
+    Ok(value) => i<hi-lo && value==xs[lo+i],
+    Err(index) => i>=hi-lo && index==i
+  }
+= {
+  let window=xs[lo..hi]
+  get(window,i)
+}
+```
+
+The [lookup helper](examples/contracts/lookup.slop) reads `window[i]`. The contract refers to `xs[lo+i]`. Slop checks the bounds and proves that both expressions read the same cell. To replay the [saved proof](examples/contracts/window-wasm.proof) without Z3 or Zig, run the following command.
+
+```sh
+./slop certify examples/contracts/window.slop --library window_at \
+  --target wasm32-wasi --recheck examples/contracts/window-wasm.proof
+```
+
+The module has no `main`. Here `--library` selects the function and `--target` fixes the word size. Expect four witnesses, six refutations and zero solver queries. This checks the [source proof](design/verification.md#slice-certificates). The linked-code checkers still require scalar arguments by value.
 
 ## Build with a saved proof
 

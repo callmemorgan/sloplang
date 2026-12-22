@@ -43,6 +43,14 @@ def encode(questions):
             node = ("int", term.as_long())
         elif z3.is_true(term) or z3.is_false(term):
             node = ("bool", z3.is_true(term))
+        elif kind == z3.Z3_OP_SELECT:
+            array, index = term.children()
+            if (ty != "Int" or not z3.is_int(index) or not z3.is_const(array)
+                    or array.decl().kind() != z3.Z3_OP_UNINTERPRETED):
+                raise Unsupported("expected a read from a named integer slice")
+            node = ("read", str(array.decl().name()), visit(index))
+            # Place this cell after any reads used to compute its index.
+            variables.append(term)
         elif kind == z3.Z3_OP_UNINTERPRETED and term.num_args() == 0:
             node = (ty, str(term.decl().name()))
             variables.append(term)

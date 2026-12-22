@@ -1,0 +1,13 @@
+use lookup.{get}
+
+// The index is relative to the half-open interval [lo,hi).
+pub fn window_at(in xs:[u32],lo hi i:usize)->Result[u32,usize] !{}
+  requires lo<=hi && hi<=xs.len
+  ensures match out {
+    Ok(value) => i<hi-lo && value==xs[lo+i],
+    Err(index) => i>=hi-lo && index==i
+  }
+= {
+  let window=xs[lo..hi]
+  get(window,i)
+}

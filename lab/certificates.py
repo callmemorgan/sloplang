@@ -3,11 +3,12 @@
 from hashlib import sha256
 import json
 
-from . import integer_kernel as kernel
+from . import integer_kernel as kernel, slice_terms
 from .focus_proof import Failure
 
 
 FORMAT = "slop-integer-1"
+SLICE_FORMAT = "slop-slice-1"
 MAX_SIZE = 8 * 1024 * 1024
 MAX_QUESTIONS = 8192
 MAX_WORK = 20_000_000
@@ -74,12 +75,13 @@ class Evidence:
     def begin(self, program, target, library):
         if self.bound:
             reject("a certificate is for one verification run")
-        if program.logic != "QF_LIA" or program.storage or program.output.expand:
-            reject("certificates support linear integer and Boolean programs without arrays or I/O",
+        if program.logic not in ("QF_LIA", "QF_AUFLIA") or program.storage or program.output.expand:
+            reject("certificates support linear integers, Booleans and read-only typed slices",
                    "certificate_profile")
+        self.format = SLICE_FORMAT if program.logic == "QF_AUFLIA" else FORMAT
         # Paths and cache identities are machine-local. Bind the content
         # and order of every module and regenerate the resolved program.
-        unit = {"format": FORMAT, "target": target, "usize_bits": program.data["usize_bits"],
+        unit = {"format": self.format, "target": target, "usize_bits": program.data["usize_bits"],
                 "entry": program.data["target"], "library": library,
                 "modules": [sha256(data).hexdigest() for data in program.sources]}
         if self.replaying:
@@ -102,6 +104,10 @@ class Evidence:
         location = (fn.file, fn.node.start, site.start if site is not None else None)
         key = sha256(packed((location, nodes))).hexdigest()
         self.count += 1
+        # Bind the question to the original reads and array identities
+        # before reproducing the finite scalar question on each path.
+        if self.format == SLICE_FORMAT:
+            nodes = slice_terms.lower(nodes)
         self.budget.use(len(nodes))
         return key, nodes, variables
 
@@ -150,7 +156,7 @@ class Evidence:
     def finish(self):
         if not self.bound or not self.count or self.count != len(self.questions):
             reject("the certificate includes missing or unused questions")
-        return {"format": FORMAT, "replayed": self.replaying, "questions": self.count,
+        return {"format": self.format, "replayed": self.replaying, "questions": self.count,
                 "witnesses": self.witnesses, "refutations": self.count-self.witnesses,
                 "solver_queries": 0 if self.replaying else self.count}
 

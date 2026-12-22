@@ -77,6 +77,24 @@ class Term:
         return self.binary("mod", other)
 
 
+def IntSort():
+    return "Int"
+
+
+class Array:
+    """Only selection is meaningful for a read-only slice."""
+    __slots__ = ("name",)
+    __iter__ = None
+
+    def __init__(self, name, domain, element):
+        if not isinstance(name, str) or domain != "Int" or element != "Int":
+            raise Unsupported("expected a named integer slice")
+        self.name = name
+
+    def __getitem__(self, index):
+        return Term("Int", "read", self.name, term(index, "Int"))
+
+
 class Numeral(Term):
     # Python gives a subclass priority in reflected comparisons. This
     # preserves the operand order of the certificate's original DAG.
@@ -166,7 +184,7 @@ def Abs(value):
 def simplify(value):
     """Evaluate a closed expression. Leave open expressions untouched."""
     nodes = encode_value(value)
-    if any(row[0] in ("Int", "Bool") for row in nodes):
+    if any(row[0] in ("Int", "Bool", "read") for row in nodes):
         return value
     return term(value_of(nodes, []))
 
@@ -185,6 +203,8 @@ def encode_value(root):
             return seen[key]
         if item.op in ("int", "bool", "Int", "Bool"):
             node = (item.op, *item.args)
+        elif item.op == "read":
+            node = ("read", item.args[0], visit(item.args[1]))
         else:
             node = (item.op, *map(visit, item.args))
         if node not in positions:

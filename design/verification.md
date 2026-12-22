@@ -28,7 +28,7 @@ The [tests](../lab/test_output_coverage.py) cover all nonempty relations on two 
 
 ## Source proof certificates
 
-[Save a proof](../GUIDE.md#save-and-replay-a-proof) with `./slop certify`. The [driver](../tools/certify.py) runs the same whole-program checks as a verified build, including preconditions, termination, bounds and the checks for empty domains and vacuous contracts. It uses no proof cache. The program must fit the quantifier-free linear integer profile. Multiplication by constants and division by positive constants fit this profile. Variable products, variable divisors, arrays and I/O are outside it. A program that verifies normally can still fail to produce a certificate within the search budget.
+[Save a proof](../GUIDE.md#save-and-replay-a-proof) with `./slop certify`. The [driver](../tools/certify.py) runs the same whole-program checks as a verified build, including preconditions, termination, bounds and the checks for empty domains and vacuous contracts. It uses no proof cache. The checker supports quantifier-free linear integer arithmetic, Booleans and [reads from typed slices](#slice-certificates). Multiplication by constants and division by positive constants fit this profile. Variable products, variable divisors, owned vectors, byte strings, quantifiers and I/O are outside it. A program that verifies normally can still fail to produce a certificate within the search budget.
 
 The [certificate](../lab/certificates.py) identifies the target, word width, entry point and ordered contents of all modules. It has one entry per question, including queries that do not count as source obligations. When writing a proof, the [expression reader](../lab/integer_terms.py) takes each question from the verifier. During replay, a [second expression builder](../lab/replay_terms.py) reconstructs the same questions using only Python’s standard library. Both use the same Slop rules for calls, control flow and contracts. The file cannot supply a replacement premise or goal.
 
@@ -39,7 +39,17 @@ The [integer checker](../lab/integer_kernel.py) follows both sides of every case
 
 Replay needs no solver installation. It trusts the compiler front end, the source rules, the expression builder, the translation to clauses and integer bounds, and the checker. It makes no guarantees about a compiled executable. The [tests](../lab/test_certificates.py) replay proofs after moving the files and reject changed inputs, missing questions and invalid steps. The [arithmetic tests](../lab/test_integer_kernel.py) compare the two expression builders and check the results against direct enumeration.
 
-`make check-certificate` replays the saved proofs for the [filter](../examples/contracts/service.proof), [average](../examples/contracts/midpoint-wasm.proof) and [transfer](../examples/contracts/after_transfer-wasm.proof) in Python’s isolated mode with site packages disabled. The fixed WebAssembly target lets 32-bit and 64-bit hosts check the same proofs. After a deliberate change to the filter or its imports, regenerate its proof with `./slop certify examples/contracts/service.slop --target wasm32-wasi -o examples/contracts/service.proof` and run `make check-certificate` again.
+`make check-certificate` replays the saved proofs for the [filter](../examples/contracts/service.proof), [average](../examples/contracts/midpoint-wasm.proof), [transfer](../examples/contracts/after_transfer-wasm.proof) and [window lookup](../examples/contracts/window-wasm.proof) in Python’s isolated mode with site packages disabled. The fixed WebAssembly target lets 32-bit and 64-bit hosts check the same proofs. After a deliberate change to the filter or its imports, regenerate its proof with `./slop certify examples/contracts/service.slop --target wasm32-wasi -o examples/contracts/service.proof` and run `make check-certificate` again.
+
+## Slice certificates
+
+The [window example](../GUIDE.md#replay-a-proof-about-a-slice) uses `slop-slice-1`. It covers read-only slices of signed and unsigned integers in the [slice proof model](#read-only-slice-contracts). The spelling `[u8]` means `Bytes` and uses a separate model. Naming a subrange retains its loan checks and shares the original storage.
+
+Each proof question has a finite number of reads, even when a slice length is symbolic. The [checker](../lab/slice_terms.py) gives each distinct read an integer value. Whenever two reads from the same input could point to the same cell, it requires equal indices to produce equal values. It can skip this check for different constant offsets from the same starting position. Every index includes the starting offsets of its enclosing subranges, and one read can supply the index for another.
+
+Every real array follows these rules. If a witness gives consistent values for the observed cells, filling the rest with zero yields an array that satisfies the original question. Different inputs can always have separate arrays. The proof still checks every index and the element type's range. It assumes the caller provides valid storage.
+
+Both the writer and the reader reconstruct the rules from the program. The certificate binds each question to its original indices and array identities. The expanded question must fit the integer checker's limit of 4,096 nodes. The [tests](../lab/test_slice_certificates.py) cover shared cells, independent slices, both target widths and forged witnesses.
 
 ## Builds with a saved proof
 

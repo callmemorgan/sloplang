@@ -318,7 +318,8 @@ class Program:
         self.constructors = self.types.scopes(self.unions, self.visible_unions, self.visible_option)
         self.targets = [f for f in self.functions.values() if (f.template or f.symbol) == data["target"]]
         self.specialized = any(f.template for f in self.functions.values())
-        slices = any(mode == "borrowed" for f in self.functions.values() for _, _, mode in f.params)
+        self.typed_slices = any(mode == "borrowed" and ty != "u8"
+                                for f in self.functions.values() for _, ty, mode in f.params)
         self.storage = storage.profile(self.functions.values(), self.bounds, self.records, self.results)
         self.output = output_logic.Effects(self.functions)
         self.equations = proof_calls.Equations(self.functions)
@@ -329,7 +330,7 @@ class Program:
                            or any(record.node.uses_arrays() for record in self.layouts.values())
                            or any(tag.node.uses_arrays() for tag in self.union_decls.values())
                            or any("Bytes" in t for t in (*self.results.values(), *self.options.values())))
-        self.logic = "AUFLIA" if self.quantified else "QF_AUFLIA" if slices else LOGIC
+        self.logic = "AUFLIA" if self.quantified else "QF_AUFLIA" if self.typed_slices else LOGIC
         if (any(fn.node.nonlinear() for fn in self.functions.values()) or
                 any(record.node.nonlinear() for record in self.layouts.values())):
             self.logic = self.logic.replace("LIA", "NIA")
@@ -424,6 +425,10 @@ class Program:
         if self.parallel and "supervision" in self.parallel:
             self.supervisors = chunk_logic.dispatchers(self.functions, ("try_sum_chunks",))
         self.output.check(self)
+        if self.typed_slices and not self.storage:
+            # A named subrange still needs its loan checked even in a
+            # program that never creates or owns a vector.
+            loan_check.check(self)
         if self.storage:
             self.storage["lexical_checks"] = loan_check.check(self)
             try:

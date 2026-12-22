@@ -60,7 +60,10 @@ def profile(functions, bounds, records, results):
             op = operation(n)
             if op:
                 operations.add(op)
-            if op or n.kind in BINDINGS:
+            # The native type key of a named subrange also starts with
+            # 0V. It borrows existing elements. An actual vector owner
+            # or operation elsewhere still selects the storage model.
+            if op or (n.kind in BINDINGS and n.args[-1].kind != "slice"):
                 if item := element(n.ty):
                     elements.add(item)
                 if n.kind == "method" and (item := element(n.args[0].ty)):

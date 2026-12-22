@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **V18a. [Replay a proof about a slice](GUIDE.md#replay-a-proof-about-a-slice).** Saved source proofs can check reads from borrowed integer slices, including nested ranges and indices read from another slice. Use `--library` with `--target wasm32-wasi` to check a module without a `main` on the 32-bit target.
 - **V17. [Check both balances in linked code](GUIDE.md#check-a-transfer-in-linked-code).** The native and WebAssembly checkers now accept updates to local values, including through `mut` helpers. The [transfer example](examples/contracts/after_transfer.slop) includes saved proofs for both targets.
 - **V16. [Prove a lemma once](GUIDE.md#prove-a-lemma-once).** A `prove` statement can reuse a verified fact about a function’s inputs. The [binary search](examples/contracts/lower_bound.slop) and [rounded half](examples/contracts/upper_half.slop) examples share the same proof about splitting a range.
 - **V15b. [Read the proof behind a function](tools/focus.md#see-the-helpers-in-a-proof).** Focus includes the signatures and contracts of visible proof helpers. A proof use alone never adds an executable caller.

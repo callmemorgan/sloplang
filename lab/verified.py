@@ -106,7 +106,7 @@ def prove_unit(command, cache=None, *, library=False, evidence=None):
     if "output" in report:
         check += ("_Static_assert(CHAR_BIT == 8 && '\\n' == 10 && '0' == 48 && '-' == 45, "
                   '"proof output encoding mismatch");\n')
-    if "storage" in report or "parallel" in report:
+    if program.typed_slices or "storage" in report or "parallel" in report:
         check += ('_Static_assert(PTRDIFF_MAX == SIZE_MAX/2 && sizeof(ptrdiff_t) == sizeof(size_t) '
                   '&& CHAR_BIT == 8, "proof storage width mismatch");\n')
         if "snapshot_limit" in report.get("storage", {}):
