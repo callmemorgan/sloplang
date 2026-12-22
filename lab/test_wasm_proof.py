@@ -318,6 +318,7 @@ if (f.selected) for (let x=-3;x<65536;x++)
 class Concrete:
     """Evaluate exactly the same expressions, with actual ABI words as inputs."""
     name = "selected"
+    ops = z3
 
     def __init__(self, params, result, args):
         self.params = params

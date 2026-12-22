@@ -9,9 +9,7 @@ the flags read by a conditional move or a setcc.
 from copy import copy
 import operator
 
-import z3
-
-from . import codeproof, elf_library
+from . import codeproof, elf_library, integer_kernel
 
 
 ARGUMENTS = (7, 6, 2, 1, 8, 9)
@@ -20,19 +18,19 @@ MAX_STEPS = 128
 MAX_VISITS = 1024
 
 
-def signed(value, bits):
-    return z3.If(value < 1 << (bits-1), value, value - (1 << bits))
+def signed(ops, value, bits):
+    return ops.If(value < 1 << (bits-1), value, value - (1 << bits))
 
 
-def logical(op, x, y, bits):
+def logical(ops, op, x, y, bits):
     if x.eq(y):
-        return z3.IntVal(0) if op == "xor" else x
-    mask = z3.simplify(y)
-    if z3.is_int_value(mask):
+        return ops.IntVal(0) if op == "xor" else x
+    mask = ops.simplify(y)
+    if ops.is_int_value(mask):
         # Extract a run of set bits by dividing and taking a remainder.
         # Constant sign and extension masks then stay in integer logic.
         m = mask.as_long()
-        both = z3.IntVal(0)
+        both = ops.IntVal(0)
         i = 0
         while i < bits:
             if not (m >> i) & 1:
@@ -45,14 +43,17 @@ def logical(op, x, y, bits):
         if op == "and":
             return both
         return x+m-both*(2 if op == "xor" else 1)
+    if not hasattr(ops, "Int2BV"):
+        raise integer_kernel.Unsupported("this bit operation requires a bit-vector proof")
     fn = {"and": operator.and_, "or": operator.or_, "xor": operator.xor}[op]
-    return z3.BV2Int(fn(z3.Int2BV(x, bits), z3.Int2BV(y, bits)))
+    return ops.BV2Int(fn(ops.Int2BV(x, bits), ops.Int2BV(y, bits)))
 
 
 class Machine:
     def __init__(self, proof, code):
         self.proof = proof
-        self.path = z3.BoolVal(True)
+        self.ops = proof.ops
+        self.path = self.ops.BoolVal(True)
         self.or_value = None
         self.code = code
         self.pos = 0
@@ -118,15 +119,15 @@ class Machine:
             compute = operator.sub if subtract else operator.add
             if op not in ("inc", "dec"):
                 self.carry = x < y if subtract else x+y >= modulus
-            exact = compute(signed(x, bits), signed(y, bits))
-            self.overflow = z3.Or(exact < -(modulus//2), exact >= modulus//2)
+            exact = compute(signed(self.ops, x, bits), signed(self.ops, y, bits))
+            self.overflow = self.ops.Or(exact < -(modulus//2), exact >= modulus//2)
             value = compute(x, y) % modulus
         else:
-            value = logical("and" if op == "test" else op, x, y, bits)
-            self.carry = self.overflow = z3.BoolVal(False)
+            value = logical(self.ops, "and" if op == "test" else op, x, y, bits)
+            self.carry = self.overflow = self.ops.BoolVal(False)
         if op == "or":
-            self.zero = z3.And(x == 0, y == 0)
-            self.sign = z3.Or(x >= modulus//2, y >= modulus//2)
+            self.zero = self.ops.And(x == 0, y == 0)
+            self.sign = self.ops.Or(x >= modulus//2, y >= modulus//2)
         else:
             self.zero = value == 0
             self.sign = value >= modulus//2
@@ -145,7 +146,7 @@ class Machine:
         elif cc < 6:
             result = known(self.zero)
         elif cc < 8:
-            result = z3.Or(known(self.carry), known(self.zero))
+            result = self.ops.Or(known(self.carry), known(self.zero))
         elif cc < 10:
             result = known(self.sign)
         elif cc < 12:
@@ -153,8 +154,8 @@ class Machine:
         else:
             result = known(self.sign) != known(self.overflow)
             if cc >= 14:
-                result = z3.Or(result, known(self.zero))
-        return z3.Not(result) if cc % 2 else result
+                result = self.ops.Or(result, known(self.zero))
+        return self.ops.Not(result) if cc % 2 else result
 
     def modrm(self, *, group=False):
         part = self.read()
@@ -171,7 +172,7 @@ class Machine:
         mode, base = part >> 6, part & 7
         if mode == 3 or (mode == 0 and base == 5):
             self.invalid("register or instruction-relative lea")
-        value = z3.IntVal(0)
+        value = self.ops.IntVal(0)
         if base == 4:
             sib = self.read()
             base, index = sib & 7, (sib >> 3 & 7) + self.x
@@ -190,28 +191,28 @@ class Machine:
         modulus = 1 << bits
         low = self.get(0, bits)
         high = self.get(0, 16) / 256 if bits == 8 else self.get(2, bits)
-        self.proof.require(z3.Implies(self.path, denominator != 0), "can divide by zero")
+        self.proof.require(self.ops.Implies(self.path, denominator != 0), "can divide by zero")
         if is_signed:
-            d = signed(denominator, bits)
-            extension = z3.If(low < modulus//2, 0, modulus-1)
+            d = signed(self.ops, denominator, bits)
+            extension = self.ops.If(low < modulus//2, 0, modulus-1)
             # put/get narrows a register value. Narrowing this particular
             # expression cannot change either of its two possible words.
             expected = extension % modulus
-            if z3.is_true(z3.simplify(high == expected)):
-                dividend = signed(low, bits)
+            if self.ops.is_true(self.ops.simplify(high == expected)):
+                dividend = signed(self.ops, low, bits)
             else:
-                dividend = signed(high, bits)*modulus + low
+                dividend = signed(self.ops, high, bits)*modulus + low
             dividend, d = self.proof.operand(dividend), self.proof.operand(d)
-            magnitude = z3.Abs(dividend) / z3.Abs(d)
-            q = z3.If((dividend < 0) == (d < 0), magnitude, -magnitude)
+            magnitude = self.ops.Abs(dividend) / self.ops.Abs(d)
+            q = self.ops.If((dividend < 0) == (d < 0), magnitude, -magnitude)
             r = dividend - q*d
-            fits = z3.And(-(modulus//2) <= q, q < modulus//2)
+            fits = self.ops.And(-(modulus//2) <= q, q < modulus//2)
         else:
             dividend = high*modulus + low
             q, r = dividend / denominator, dividend % denominator
             # q < 2^bits iff the upper word is below the divisor.
             fits = high < denominator
-        self.proof.require(z3.Implies(self.path, fits), "can overflow the machine quotient")
+        self.proof.require(self.ops.Implies(self.path, fits), "can overflow the machine quotient")
         if bits == 8:
             self.put(0, 16, (q % 256) + 256*(r % 256))
         else:
@@ -223,7 +224,7 @@ class Machine:
         value = x * y
         self.put(reg, bits, value)
         half = 1 << (bits-1)
-        self.overflow = self.carry = z3.Or(value < -half, value >= half)
+        self.overflow = self.carry = self.ops.Or(value < -half, value >= half)
         self.zero = self.sign = None
 
     def shift(self, bits, one):
@@ -238,16 +239,16 @@ class Machine:
             self.carry = (x / (1 << (bits-count))) % 2 == 1
             overflow = (out >= high) != self.carry
         else:  # shr or sar
-            out = ((x if action == 5 else signed(x, bits)) / (1 << count)) % (1 << bits)
+            out = ((x if action == 5 else signed(self.ops, x, bits)) / (1 << count)) % (1 << bits)
             self.carry = (x / (1 << (count-1))) % 2 == 1
-            overflow = x >= high if action == 5 else z3.BoolVal(False)
+            overflow = x >= high if action == 5 else self.ops.BoolVal(False)
         self.overflow = overflow if count == 1 else None
         self.sign, self.zero = out >= high, out == 0
         # A common width test is (x | y) >> 32 == 0. The high
         # bits of the OR vanish exactly when both inputs fit.
         if action == 5 and self.or_value and self.or_value[:2] == (reg, bits):
             a, b = self.or_value[2:]
-            self.zero = z3.And(a < 1 << count, b < 1 << count)
+            self.zero = self.ops.And(a < 1 << count, b < 1 << count)
         self.put(reg, bits, out)
 
     def second(self, bits):
@@ -256,17 +257,17 @@ class Machine:
         if 0x90 <= op <= 0x9f:
             if reg:
                 self.invalid("unexpected setcc encoding")
-            self.put(rm, 8, z3.If(self.condition(op & 15), 1, 0))
+            self.put(rm, 8, self.ops.If(self.condition(op & 15), 1, 0))
         elif 0x40 <= op <= 0x4f:
-            self.put(reg, bits, z3.If(self.condition(op & 15), self.get(rm, bits), self.get(reg, bits)))
+            self.put(reg, bits, self.ops.If(self.condition(op & 15), self.get(rm, bits), self.get(reg, bits)))
         elif op == 0xaf:
-            self.multiply(reg, bits, signed(self.get(reg, bits), bits), signed(self.get(rm, bits), bits))
+            self.multiply(reg, bits, signed(self.ops, self.get(reg, bits), bits), signed(self.ops, self.get(rm, bits), bits))
         elif op in (0xb6, 0xb7, 0xbe, 0xbf):
             source = 16 if op & 1 else 8
             if bits <= source:
                 self.invalid("invalid register extension")
             x = self.get(rm, source)
-            self.put(reg, bits, signed(x, source) if op >= 0xbe else x)
+            self.put(reg, bits, signed(self.ops, x, source) if op >= 0xbe else x)
         else:
             self.invalid(f"unsupported two-byte opcode 0x{op:02x}")
 
@@ -291,26 +292,26 @@ class Machine:
         elif op == 0x8d:
             self.address(bits)
         elif 0xb8 <= op <= 0xbf:
-            self.put(op-0xb8+self.b, bits, z3.IntVal(self.read(bits//8)))
+            self.put(op-0xb8+self.b, bits, self.ops.IntVal(self.read(bits//8)))
         elif op == 0x63 and bits == 64:
             reg, rm = self.modrm()
-            self.put(reg, 64, signed(self.get(rm, 32), 32))
+            self.put(reg, 64, signed(self.ops, self.get(rm, 32), 32))
         elif op in (0x88, 0x89, 0x8a, 0x8b):
             reg, rm = self.modrm()
             width = bits if op & 1 else 8
             dst, src = (reg, rm) if op & 2 else (rm, reg)
             self.put(dst, width, self.get(src, width))
         elif op == 0x98:
-            self.put(0, bits, signed(self.get(0, bits//2), bits//2))
+            self.put(0, bits, signed(self.ops, self.get(0, bits//2), bits//2))
         elif op == 0x99:  # cwd, cdq or cqo
             x = self.get(0, bits)
-            self.put(2, bits, z3.If(x < 1 << (bits-1), 0, (1 << bits)-1))
+            self.put(2, bits, self.ops.If(x < 1 << (bits-1), 0, (1 << bits)-1))
         elif op in (0xc0, 0xc1, 0xd0, 0xd1):
             self.shift(bits if op & 1 else 8, op >= 0xd0)
         elif op in (0x69, 0x6b):
             reg, rm = self.modrm()
             factor = self.read(1 if op == 0x6b else min(bits//8, 4), extend=True)
-            self.multiply(reg, bits, signed(self.get(rm, bits), bits), factor)
+            self.multiply(reg, bits, signed(self.ops, self.get(rm, bits), bits), factor)
         elif op in (0xf6, 0xf7):
             action, dst = self.modrm(group=True)
             width = 8 if op == 0xf6 else bits
@@ -320,10 +321,10 @@ class Machine:
             elif action == 2:
                 self.put(dst, width, (1 << width)-1-x)
             elif action == 3:
-                self.put(dst, width, self.arithmetic("sub", width, z3.IntVal(0), x))
+                self.put(dst, width, self.arithmetic("sub", width, self.ops.IntVal(0), x))
             elif action == 0:
                 mask = self.read(min(width//8, 4), extend=True) % (1 << width)
-                self.arithmetic("test", width, x, z3.IntVal(mask))
+                self.arithmetic("test", width, x, self.ops.IntVal(mask))
             else:
                 self.invalid("unsupported unary arithmetic")
         elif op in (0xfe, 0xff):
@@ -332,7 +333,7 @@ class Machine:
                 self.invalid("unsupported indirect operation")
             width = 8 if op == 0xfe else bits
             x = self.get(dst, width)
-            self.put(dst, width, self.arithmetic("dec" if action else "inc", width, x, z3.IntVal(1)))
+            self.put(dst, width, self.arithmetic("dec" if action else "inc", width, x, self.ops.IntVal(1)))
         else:
             self.compute(op, bits)
         return None
@@ -344,7 +345,7 @@ class Machine:
             if op == 0x80:
                 bits = 8
             size = 1 if op in (0x80, 0x83) else min(bits//8, 4)
-            y = z3.IntVal(self.read(size, extend=True) % (1 << bits))
+            y = self.ops.IntVal(self.read(size, extend=True) % (1 << bits))
             if op == 0xc7:
                 if action != 0:
                     self.invalid("invalid immediate move")
@@ -356,7 +357,7 @@ class Machine:
             name, dst = group[op >> 3], 0
             if not op & 1:
                 bits = 8
-            y = z3.IntVal(self.read(min(bits//8, 4), extend=True) % (1 << bits))
+            y = self.ops.IntVal(self.read(min(bits//8, 4), extend=True) % (1 << bits))
             x = self.get(dst, bits)
         elif (op <= 0x3b and (op & 7) <= 3) or op in (0x84, 0x85):
             reg, rm = self.modrm()
@@ -366,7 +367,7 @@ class Machine:
                 bits = 8
             if dst == src and name in ("xor", "sub"):
                 # These zeroing idioms have no dependency on an incoming value.
-                x = y = z3.IntVal(0)
+                x = y = self.ops.IntVal(0)
             else:
                 x, y = self.get(dst, bits), self.get(src, bits)
         else:
@@ -424,7 +425,7 @@ class Machine:
                     if owners.setdefault(i, at) != at:
                         state.invalid("overlapping instructions")
                 if trap:
-                    state.proof.require(z3.Not(state.path), "can reach a native trap")
+                    state.proof.require(self.ops.Not(state.path), "can reach a native trap")
                     return
                 if out is not None:
                     if len(cases) >= MAX_STEPS:
@@ -439,8 +440,8 @@ class Machine:
                     taken = copy(state)
                     taken.regs = state.regs.copy()
                     taken.pos = target
-                    taken.path = z3.And(state.path, guard)
-                    state.path = z3.And(state.path, z3.Not(guard))
+                    taken.path = self.ops.And(state.path, guard)
+                    state.path = self.ops.And(state.path, self.ops.Not(guard))
                     trace(taken)
 
         trace(self)
@@ -452,11 +453,12 @@ class Machine:
 
 
 def validate(raw, spec):
+    errors = (integer_kernel.Invalid,) if spec.program.replaying else (spec.program.ops.Z3Exception,)
     functions = elf_library.functions(raw, spec.exports)
     try:
         rows = [Machine(codeproof.Obligation(spec, name), functions[name]).verify() for name in spec.exports]
-    except z3.Z3Exception as exc:
+    except errors as exc:
         codeproof.fail("code_unknown", f"could not decide a native function obligation. {exc}")
     return {"format": "linux-x86_64-sysv", "functions": rows, "imports": [],
-            "solver": {"z3": z3.get_version_string(), **codeproof.OPTIONS},
+            **codeproof.engine(spec),
             "obligations": sum(row["obligations"] for row in rows)}

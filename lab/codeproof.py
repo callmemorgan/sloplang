@@ -125,36 +125,42 @@ def profile(program, names=(), *, required=False):
     return Profile(program, status, {name: export(program, name) for name in names})
 
 
+def engine(spec):
+    if spec.program.replaying:
+        return {"checker": "integer_kernel"}
+    return {"solver": {"z3": spec.program.ops.get_version_string(), **OPTIONS}}
+
+
 def finish_paths(proof, cases):
     """Prove coverage and verify each possible return under its own guard."""
-    import z3
-
-    if len(cases) == 1 and z3.is_true(cases[0][0]):
+    ops = proof.ops
+    if len(cases) == 1 and ops.is_true(cases[0][0]):
         proof.finish(cases[0][1])
         return
-    proof.require(z3.Or(*(guard for guard, _ in cases)), "can fail to return")
+    proof.require(ops.Or(*(guard for guard, _ in cases)), "can fail to return")
     for guard, result in cases:
-        if not z3.is_false(z3.simplify(guard)):
+        if not ops.is_false(ops.simplify(guard)):
             proof.finish(result, guard=guard)
 
 
 class Obligation:
     """One raw ABI input per parameter. No caller promise can narrow this domain."""
     def __init__(self, spec, name):
-        import z3
-
+        self.ops = spec.program.ops
         self.spec = spec
         self.name = name
         self.params, self.results = spec.signature(name)
-        self.raw = tuple(z3.Int(f"machine_arg_{i}") for i in range(len(self.params)))
+        self.raw = tuple(self.ops.Int(f"machine_arg_{i}") for i in range(len(self.params)))
         self.inputs = {}
         if name != "_start":
             self.inputs = {param: spec.decode(arg, ty) for arg, (param, ty, _) in
                            zip(self.raw, spec.exports[name].params, strict=True)}
-        self.domain = [z3.And(0 <= arg, arg < 1 << bits) for arg, bits in zip(self.raw, self.params)]
+        self.domain = [self.ops.And(0 <= arg, arg < 1 << bits) for arg, bits in zip(self.raw, self.params)]
         self.count = 0
 
     def operand(self, value):
+        if self.spec.program.replaying:
+            return self.ops.simplify(value)
         import z3
 
         # Sign extension, truncation and moves often preserve an argument.
@@ -175,9 +181,13 @@ class Obligation:
         return value
 
     def require(self, condition, message, **observed):
+        self.count += 1
+        if self.spec.program.replaying:
+            from . import linked_integer
+            linked_integer.require(self, condition, message, observed)
+            return
         import z3
 
-        self.count += 1
         # The ABI domain above bounds each raw input to an unsigned
         # register. Remove only redundant truncations to that same width.
         # Simplification can expose another such truncation after a move.
@@ -205,10 +215,8 @@ class Obligation:
                  outcome=values(model, observed))
 
     def finish(self, result, *, guard=None):
-        import z3
-
         def check_return(claim, message, **outcome):
-            self.require(claim if guard is None else z3.Implies(guard, claim), message, **outcome)
+            self.require(claim if guard is None else self.ops.Implies(guard, claim), message, **outcome)
 
         if self.name == "_start":
             check_return(result == self.spec.status, f"can exit with a status other than {self.spec.status}",
@@ -218,7 +226,7 @@ class Obligation:
         out = self.spec.decode(result, fn.result)
         # Narrow returns must be properly extended to the ABI width. In
         # particular a true predicate promises the integer 1, never 2.
-        canonical = z3.If(out, 1, 0) if fn.result == "Bool" else out % (1 << self.results[0])
+        canonical = self.ops.If(out, 1, 0) if fn.result == "Bool" else out % (1 << self.results[0])
         check_return(result == canonical, "can return a noncanonical value", raw=result)
         check = Check(self.spec.program, fn)
         for clause in fn.post:

@@ -47,6 +47,14 @@ Replay needs no solver installation. It trusts the compiler front end, the sourc
 
 For a pure command eligible for a native instruction check, the [exit checker](../lab/certified_exit.py) uses the entry contract to find an allowed result as a witness. It checks that witness and asks the integer checker to rule out every other low byte. This extra arithmetic search runs locally without Z3. Two checked witnesses with different low bytes show that the contract leaves the exit status open. An inconclusive search stops the build. Pass `--hosted` to select a source-only build.
 
+## Linked integer checks
+
+[Use a saved source proof](../GUIDE.md#check-every-input-without-z3) with `lib` or `wasm`. The driver first checks the source certificate. Then it reads the linked instructions and builds fresh questions about the return values and possible traps. The source certificate cannot answer those questions. In a JSON report, `executable_proof.checker` is `integer_kernel` when this check succeeds.
+
+The [integer checker](../lab/linked_integer.py) uses the same input widths, instruction models and contracts as the ordinary linked-code checks. Its [search procedure](../lab/integer_search.py) can narrow the range of an intermediate value using known bounds on the operands. Each new bound needs a proof. If the search finds a possible failing input, the checker tests that input against the original question before reporting it. [Tests](../lab/test_linked_proof.py) reject a wrong witness, an invalid derivation and a one-value error in the status filter.
+
+The linked instructions have to fit the supported integer rules. Some valid source programs compile to code that needs additional reasoning, such as a variable bit mask. An unsupported instruction or an inconclusive check stops installation. Omit `--proof` to use the regular Z3-backed source and code checks.
+
 ## Native command proofs
 
 [`build` and `run`](../GUIDE.md#check-a-native-executable) automatically check eligible Linux x86-64 commands. The [shared rule](../lab/codeproof.py) requires a pure, argument-free entry point. Its reachable functions must be free of effects, array operations, loops and recursion. For a `usize` result, the checker asks whether any two outcomes allowed by the postconditions could disagree on the low byte. A unique byte determines the exit status. A `Unit` entry exits with zero.

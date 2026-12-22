@@ -4,7 +4,7 @@ These operations only construct syntax. They cannot decide a proposition.
 The integer kernel checks every answer on the reconstructed expressions.
 """
 
-from .integer_kernel import MAX_NODES, Unsupported
+from .integer_kernel import MAX_NODES, Unsupported, value_of
 
 
 class Term:
@@ -15,6 +15,11 @@ class Term:
 
     def sort(self):
         return self.ty
+
+    def eq(self, other):
+        # Skip redundant work only on structurally identical expressions.
+        return self is other or (is_expr(other) and self.ty == other.ty and self.op == other.op
+                                 and encode_value(self) == encode_value(other))
 
     def __bool__(self):
         raise TypeError("a symbolic term is not a truth value")
@@ -154,7 +159,23 @@ def If(test, yes, no):
     return Term(yes.ty, "if", term(test, "Bool"), yes, term(no, yes.ty))
 
 
+def Abs(value):
+    return If(value < 0, -value, value)
+
+
+def simplify(value):
+    """Evaluate a closed expression. Leave open expressions untouched."""
+    nodes = encode_value(value)
+    if any(row[0] in ("Int", "Bool") for row in nodes):
+        return value
+    return term(value_of(nodes, []))
+
+
 def encode(questions):
+    return encode_value(And(*questions))
+
+
+def encode_value(root):
     """Reproduce structural sharing and number nodes from left to right."""
     nodes, seen, positions = [], {}, {}
 
@@ -174,5 +195,5 @@ def encode(questions):
         seen[key] = positions[node]
         return seen[key]
 
-    visit(And(*questions))
+    visit(term(root))
     return nodes

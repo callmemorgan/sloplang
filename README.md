@@ -43,7 +43,7 @@ Try `make check-certificate` to [replay the status filter’s proof](GUIDE.md#sa
 
 [Try a loop proof](GUIDE.md#prove-a-loop-and-a-recursive-call) to catch a packing error or a recursive call that makes no progress. [Prove a byte search](GUIDE.md#prove-a-search-over-binary-input) to check that the result is the first match.
 
-You can [build a native library](GUIDE.md#build-a-verified-native-library) and prove its exported functions for every input. Slop can also [check the linked WebAssembly instructions](GUIDE.md#prove-the-linked-webassembly) for a small set of programs. Try the status filter to check every possible `u32` input, or recheck an existing module without running it.
+You can [build a native library](GUIDE.md#build-a-verified-native-library) and prove its exported functions for every input. Slop can also [check the linked WebAssembly instructions](GUIDE.md#prove-the-linked-webassembly) for a small set of programs. The included proofs let you [check both versions of the status filter](GUIDE.md#check-every-input-without-z3) for every `u32` input without Z3. You can recheck an existing library or module without running it.
 
 ## Try Focus
 

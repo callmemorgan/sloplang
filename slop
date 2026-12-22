@@ -21,8 +21,8 @@ print_help() {
         '       slop focus NAME --file FILE --prove --session [--details] [--import MODULE] [--against REVISION]' \
         '       slop outline < FILE' \
         '       slop certify FILE [--library NAME] [--target native|wasm32-wasi] [--json] (-o PROOF | --recheck PROOF)' \
-        '       slop lib FILE --export NAME [--export NAME ...] [--json] (-o LIBRARY | --recheck LIBRARY)' \
-        '       slop wasm FILE [--verify | --no-verify] [--export NAME] [--require-code-proof] [--json] [-o OUTPUT | --recheck MODULE]' \
+        '       slop lib FILE [--proof FILE] --export NAME [--export NAME ...] [--json] (-o LIBRARY | --recheck LIBRARY)' \
+        '       slop wasm FILE [--verify | --no-verify] [--proof FILE] [--export NAME] [--require-code-proof] [--json] [-o OUTPUT | --recheck MODULE]' \
         '       slop grep | fd | du | jq | awk | csv | diff | parallel | xargs [arguments...]' \
         '       slop --version' \
         '' \
@@ -37,7 +37,7 @@ print_help() {
         'Add --session to try independent JSON line edits against the same revision.' \
         'Focus proofs do not emit C. Repeat --import when using its revision with --against.' \
         'Check, build, run, test and wasm require source verification by default.' \
-        'Use --proof FILE with check, build or run to replay a saved certificate without Z3.' \
+        'Use --proof FILE with check, build, run, lib or wasm to replay a saved certificate without Z3.' \
         'Use --no-verify to skip proof explicitly. Native type, ownership and effect checks still run.' \
         'Use --require-code-proof to require a checked executable or --hosted to use the C runtime.' \
         'Check validates a program without linking or running it.' \

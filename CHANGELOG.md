@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **V11d. [Check every input without Z3](GUIDE.md#check-every-input-without-z3).** `lib` and `wasm` accept `--proof FILE`. Slop replays the source certificate and checks the linked instructions against each exported contract.
 - **V11c. [Build with a saved proof](GUIDE.md#build-with-a-saved-proof).** Pass `--proof FILE` to `check`, `build` or `run` to use an existing certificate without Z3. Slop still checks the linked code of eligible Linux x86-64 commands.
 - **V11b. [Replay without Z3](GUIDE.md#save-and-replay-a-proof).** Run `make check-certificate` to check the proof that comes with the status filter. Replay needs the Slop compiler and Python’s standard library. Creating a new certificate still requires Z3.
 - **V11a. [Save and replay a proof](GUIDE.md#save-and-replay-a-proof).** `./slop certify` saves witnesses and arithmetic proof steps for linear integer programs. Replay rebuilds the questions from the source and checks every answer without a solver query.

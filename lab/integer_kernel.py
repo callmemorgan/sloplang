@@ -85,8 +85,8 @@ def impossible(form):
     return len(form) == 1 and form.get(0, 0) > 0
 
 
-def matches(nodes, witness):
-    """Evaluate the original formula, including every Boolean connective."""
+def value_of(nodes, witness):
+    """Evaluate the original expression, including every Boolean connective."""
     if type(witness) is not list:
         raise Invalid("expected a witness list")
     values = []
@@ -140,9 +140,16 @@ def matches(nodes, witness):
                 else:
                     raise Unsupported("unknown operation or nonpositive divisor")
         values.append(value if type(value) is bool else number(value))
-    if used != len(witness) or type(values[-1]) is not bool:
-        raise Invalid("wrong number of witnesses or result type")
+    if used != len(witness):
+        raise Invalid("wrong number of witness values")
     return values[-1]
+
+
+def matches(nodes, witness):
+    value = value_of(nodes, witness)
+    if type(value) is not bool:
+        raise Invalid("expected a Boolean question")
+    return value
 
 
 def evaluate(nodes, witness):

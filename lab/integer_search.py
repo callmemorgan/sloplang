@@ -18,11 +18,77 @@ def proof(rows, steps, last):
     return result
 
 
-def derive(rows, budget):
+def tighten(work, steps, budget):
+    """Use known bounds to isolate one variable at a time.
+
+    Narrowing to a machine word introduces a hidden quotient, often
+    fixed by the ranges of earlier instructions. Each new bound carries
+    an ordinary elimination proof. No estimate is an assumption.
+    """
+    bounds, coupled = {}, []
+    for i, row in enumerate(work):
+        terms = [(k, c) for k, c in row.items() if k]
+        if len(terms) != 1:
+            coupled.append((i, terms))
+            continue
+        key = terms[0]
+        if key not in bounds or row.get(0, 0) > work[bounds[key]].get(0, 0):
+            bounds[key] = i
+
+    for _ in range(16):
+        improved = False
+        for i, terms in coupled:
+            budget.use(1+len(terms))
+            partners = {}
+            missing = []
+            minimum = work[i].get(0, 0)
+            for k, c in terms:
+                index = bounds.get((k, -1 if c > 0 else 1))
+                if index is None:
+                    missing.append(k)
+                else:
+                    delta = abs(c)*work[index].get(0, 0)
+                    partners[k] = (index, delta)
+                    minimum += delta
+            if len(missing) > 1:
+                continue
+            for k, c in terms:
+                if missing and k != missing[0]:
+                    continue
+                key = (k, 1 if c > 0 else -1)
+                projected = minimum - (partners[k][1] if k in partners else 0)
+                if key in bounds and projected <= abs(c)*work[bounds[key]].get(0, 0):
+                    continue
+                source = i
+                for variable, (other, _) in partners.items():
+                    if variable == k:
+                        continue
+                    if len(work) >= kernel.MAX_ROWS:
+                        return list(bounds.values())
+                    budget.use(1+len(work[source]))
+                    row = kernel.eliminate(work[source], work[other], variable)
+                    steps.append((source, other, variable))
+                    source = len(work)
+                    work.append(row)
+                bounds[key] = source
+                improved = True
+                other = bounds.get((k, -key[1]))
+                if other is not None and work[source].get(0, 0) + work[other].get(0, 0) > 0:
+                    return list(bounds.values())
+        if not improved:
+            break
+    return list(bounds.values())
+
+
+def derive(rows, budget, *, trail=None, learned=None):
     """Fourier-Motzkin elimination with integer rounding and duplicate removal."""
     work = list(rows)
     steps = []
     active = list(range(len(rows)))
+    if learned is not None:
+        extra = tighten(work, steps, budget)
+        active.extend(i for i in extra if i >= len(rows))
+        learned.extend(work[i] for i in extra)
     while active:
         budget.use(sum(1+len(work[i]) for i in active))
         # Among equal left sides, keep only the tightest bound.
@@ -62,6 +128,8 @@ def derive(rows, budget):
             if len(low)*len(high)+len(work) > kernel.MAX_ROWS:
                 return None
             pairs = [(i, j) for i in low for j in high]
+        if trail is not None:
+            trail.append((variable, [work[i] for i in low+high]))
         active = [i for i in active if variable not in work[i]]
         for i, j in pairs:
             budget.use(1+len(work[i])+len(work[j]))
@@ -82,8 +150,12 @@ def split_range(rows, budget, depth):
     # Projection can lose a divisibility constraint. When that happens,
     # try bisecting a small bounded integer interval. The bounds guide
     # search only. The kernel checks the full two-way split.
+    learned = []
+    result = derive(rows, budget, learned=learned)
+    if result is not None:
+        return result
     low, high = {}, {}
-    for row in rows:
+    for row in learned:
         terms = [(k, c) for k, c in row.items() if k]
         if len(terms) == 1:
             k, c = terms[0]
@@ -122,3 +194,42 @@ def refutation(problem, budget, fixed=None, depth=0):
     atom = abs(next((i for i in clause if abs(i) in problem.bounds), clause[0]))
     return [atom, refutation(problem, budget, fixed | {atom}, depth+1),
             refutation(problem, budget, fixed | {-atom}, depth+1)]
+
+
+def assignments(problem, budget, fixed=None, depth=0):
+    """Suggest integer values by back-substitution. Check them at the call site."""
+    if depth > kernel.MAX_DEPTH:
+        raise kernel.Unsupported("too many cases while looking for a witness")
+    state = problem.propagate(set() if fixed is None else fixed, budget)
+    if state is None:
+        return
+    fixed, rows, pending = state
+    trail = []
+    if derive(rows, budget, trail=trail) is not None:
+        return
+    if pending:
+        atom = abs(min(pending, key=len)[0])
+        yield from assignments(problem, budget, fixed | {atom}, depth+1)
+        yield from assignments(problem, budget, fixed | {-atom}, depth+1)
+        return
+
+    # Reverse each projection. An integer may fail to fit between the
+    # recovered bounds, in which case this attempt gives no witness.
+    chosen = {0: 1}
+    for variable, group in reversed(trail):
+        low = high = None
+        for row in group:
+            budget.use(1+len(row))
+            weight = row[variable]
+            other = sum(c*chosen.get(i, 0) for i, c in row.items() if i != variable)
+            if weight < 0:
+                limit = -(other // weight)
+                low = limit if low is None else max(low, limit)
+            else:
+                limit = -other // weight
+                high = limit if high is None else min(high, limit)
+        if high is not None and low is not None and low > high:
+            return
+        number = low if low is not None and low > 0 else high if high is not None and high < 0 else 0
+        chosen[variable] = kernel.number(number)
+    yield chosen

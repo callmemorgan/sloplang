@@ -55,6 +55,8 @@ jobs:
           ./slop build examples/contracts/increment.slop --proof examples/contracts/increment.proof --require-code-proof -o build/increment
           ./slop check examples/contracts/increment.slop --proof examples/contracts/increment.proof --recheck build/increment
           build/increment
+          ./slop lib examples/contracts/validated.slop --proof examples/contracts/validated.proof --export selected -o build/filter.so
+          ./slop lib examples/contracts/validated.slop --proof examples/contracts/validated.proof --export selected --recheck build/filter.so
       - name: Check verified builds, including rejected programs
         run: |
           python3 -m venv .venv

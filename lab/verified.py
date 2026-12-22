@@ -194,6 +194,14 @@ def check_linked(command, report, executable, status):
     report["executable_sha256"] = sha256(raw).hexdigest()
 
 
+def replay_unit(command, proof, *, library=False):
+    data = certificates.read(proof)
+    code, report, program = prove_unit(command, library=library, evidence=certificates.Evidence(data))
+    report["certificate"].update(path=str(proof), sha256=sha256(data).hexdigest(), bytes=len(data))
+    confirm_proof(report)
+    return code, report, program
+
+
 def confirm_proof(report):
     """Recheck file identity after verifying the source and after linking."""
     proof = report.get("certificate")
@@ -228,9 +236,7 @@ def run(args):
         return
 
     if args.proof is not None:
-        data = certificates.read(args.proof)
-        code, report, program = prove_unit(command, evidence=certificates.Evidence(data))
-        report["certificate"].update(path=str(args.proof), sha256=sha256(data).hexdigest(), bytes=len(data))
+        code, report, program = replay_unit(command, args.proof)
     else:
         with ProofCache(args.cache_dir, args.compiler) as cache:
             code, report, program = prove_unit(command, cache)

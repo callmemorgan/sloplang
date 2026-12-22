@@ -573,6 +573,28 @@ For your own program, [save a native proof](#save-and-replay-a-proof) and pass i
 
 The same [native code checks](#check-a-native-executable) apply. Use `--require-code-proof` if the build needs to check the linked instructions. A program with a loop can replay its source proof and use the usual C runtime.
 
+## Check every input without Z3
+
+Try the status filter as a Linux x86-64 library or a WebAssembly module. The [native certificate](examples/contracts/validated.proof) covers the library and its import. The [WebAssembly certificate](examples/contracts/service.proof) also covers the command that calls the filter.
+
+After `make ready`, build the native library with your C compiler.
+
+```sh
+./slop lib examples/contracts/validated.slop --proof examples/contracts/validated.proof --export selected -o build/filter.so
+./slop lib examples/contracts/validated.slop --proof examples/contracts/validated.proof --export selected --recheck build/filter.so
+```
+
+With Zig installed, you can also build the WebAssembly version.
+
+```sh
+./slop wasm examples/contracts/service.slop --proof examples/contracts/service.proof --export selected -o build/filter.wasm
+./slop wasm examples/contracts/service.slop --proof examples/contracts/service.proof --export selected --recheck build/filter.wasm
+```
+
+Each command replays the source proof and runs a fresh check on the linked instructions for all 4,294,967,296 possible `u32` inputs. Both rechecks work without a linker and never run the supplied file. Add `--json` to see the source evidence under `certificate` and the [linked-code check](design/verification.md#linked-integer-checks) under `executable_proof`.
+
+For your own library, run `./slop certify FILE --library NAME -o PROOF`, using the first function you plan to export for `NAME`. For WebAssembly, use `./slop certify FILE --target wasm32-wasi -o PROOF`. Creating a certificate still requires Z3.
+
 ## Prove both sides of a swap
 
 [The swap example](examples/contracts/swap.slop) promises where both values end up. `old(right)` means the value of `right` when the function started.
