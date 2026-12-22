@@ -144,47 +144,26 @@ class Effects:
                 "requires_successful_writes": True, "requires_successful_flush": True}
 
 
-def concat(left, right):
-    import z3
-
-    if left.literal == b"":
-        return right
-    if right.literal == b"":
-        return left
-    if left.literal is not None and right.literal is not None and len(left.literal)+len(right.literal) <= 128:
-        raw = left.literal + right.literal
-        return replace(left, data=byte_logic.literal_array(z3, raw), start=z3.IntVal(0),
-                       length=z3.IntVal(len(raw)), reads=[], literal=raw)
-    i = z3.Int("output_offset")
-    data = z3.Lambda(i, z3.If(i < left.length, left.data[left.start+i],
-                              right.data[right.start+i-left.length]))
-    encoding = None
-    if isinstance(left.encoding, byte_logic.Decimal) and right.literal is not None:
-        encoding = replace(left.encoding, after=left.encoding.after+right.literal)
-    if isinstance(right.encoding, byte_logic.Decimal) and left.literal is not None:
-        encoding = replace(right.encoding, before=left.literal+right.encoding.before)
-    return replace(left, data=data, start=z3.IntVal(0), length=left.length+right.length,
-                   reads=[], literal=None, encoding=encoding)
+def single(ops, empty, byte):
+    return replace(empty, data=ops.K(ops.IntSort(), byte), length=ops.IntVal(1), reads=[], literal=None)
 
 
-def single(empty, byte):
-    import z3
-
-    return replace(empty, data=z3.K(z3.IntSort(), byte), length=z3.IntVal(1), reads=[], literal=None)
-
-
-def decimal(empty, value):
+def decimal(ops, empty, value):
     """A signed 64-bit value with its sign or an unsigned 64-bit value fits 20 bytes."""
-    import z3
-
-    magnitude = z3.If(value < 0, -value, value)
-    length = z3.IntVal(1)
-    cells = z3.K(z3.IntSort(), z3.IntVal(0))
+    if ops.is_int_value(value):
+        # The operand is a mathematical integer literal on both paths.
+        # Use its canonical ASCII digits directly, including the sign.
+        raw = str(value.as_long()).encode("ascii")
+        return replace(empty, data=byte_logic.literal_array(ops, raw), length=ops.IntVal(len(raw)),
+                       literal=raw, reads=[])
+    magnitude = ops.If(value < 0, -value, value)
+    length = ops.IntVal(1)
+    cells = ops.K(ops.IntSort(), ops.IntVal(0))
     for k in range(20):
         if k:
-            length = z3.If(magnitude >= 10**k, k+1, length)
-        cells = z3.Store(cells, 19-k, 48 + (magnitude / (10**k)) % 10)
-    start = 20 - length - z3.If(value < 0, 1, 0)
-    data = z3.If(value < 0, z3.Store(cells, start, 45), cells)
+            length = ops.If(magnitude >= 10**k, k+1, length)
+        cells = ops.Store(cells, 19-k, 48 + (magnitude / (10**k)) % 10)
+    start = 20 - length - ops.If(value < 0, 1, 0)
+    data = ops.If(value < 0, ops.Store(cells, start, 45), cells)
     return replace(empty, data=data, start=start, length=20-start, reads=[], literal=None,
                    encoding=byte_logic.Decimal(value))

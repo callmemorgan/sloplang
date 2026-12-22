@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -71,6 +71,74 @@ def choice(test, yes, no):
     return None
 
 
+def concat(ops, left, right):
+    if left.literal == b"":
+        return right
+    if right.literal == b"":
+        return left
+    if left.literal is not None and right.literal is not None and len(left.literal)+len(right.literal) <= 128:
+        raw = left.literal + right.literal
+        return replace(left, data=literal_array(ops, raw), start=ops.IntVal(0),
+                       length=ops.IntVal(len(raw)), reads=[], literal=raw)
+    i = ops.Int("output_offset")
+    data = ops.Lambda(i, ops.If(i < left.length, left.data[left.start+i],
+                                right.data[right.start+i-left.length]))
+    encoding = None
+    if isinstance(left.encoding, Decimal) and right.literal is not None:
+        encoding = replace(left.encoding, after=left.encoding.after+right.literal)
+    if isinstance(right.encoding, Decimal) and left.literal is not None:
+        encoding = replace(right.encoding, before=left.literal+right.encoding.before)
+    return replace(left, data=data, start=ops.IntVal(0), length=left.length+right.length,
+                   reads=[], literal=None, encoding=encoding, parts=(left, right))
+
+
+def pieces(view):
+    # A short expression can double a string many times. Leave large
+    # trees intact and fall back to ordinary array equality.
+    todo, result = [view], []
+    while todo:
+        if len(todo)+len(result) > 128:
+            return [view]
+        item = todo.pop()
+        if item.parts:
+            todo.extend(reversed(item.parts))
+        else:
+            result.append(item)
+    return result
+
+
+def identical(a, b):
+    if a is b or a.literal is not None and a.literal == b.literal:
+        return True
+    x, y = a.encoding, b.encoding
+    return (isinstance(x, Decimal) and isinstance(y, Decimal) and x.before == y.before
+            and x.after == y.after and x.value.eq(y.value))
+
+
+def residual(ops, parts):
+    result = parts[0]
+    for part in parts[1:]:
+        result = concat(ops, result, part)
+    return result
+
+
+def cancel(ops, left, right):
+    """Cancel the same prefix or suffix from both sides of a byte-string equality."""
+    a, b = pieces(left), pieces(right)
+    lo, n = 0, min(len(a), len(b))
+    while lo < n and identical(a[lo], b[lo]):
+        lo += 1
+    hi = 0
+    while hi < n-lo and identical(a[-1-hi], b[-1-hi]):
+        hi += 1
+    if not (lo or hi):
+        return None
+    a, b = a[lo:len(a)-hi], b[lo:len(b)-hi]
+    if not a or not b:
+        return ops.And(*(part.length == 0 for part in a+b))
+    return equal(ops, residual(ops, a), residual(ops, b))
+
+
 def equal(ops, left, right):
     # Keep the full array for indexing and witnesses. Whole-string
     # equality can use the unique canonical decimal spelling instead of
@@ -83,6 +151,10 @@ def equal(ops, left, right):
     if (isinstance(a, Decimal) and isinstance(b, Decimal)
             and a.before == b.before and a.after == b.after):
         return a.value == b.value
+    if left.parts or right.parts:
+        reduced = cancel(ops, left, right)
+        if reduced is not None:
+            return reduced
     if left.literal is not None:
         left, right = right, left
     return ops.And(left.length == right.length, same_content(ops, left, right))

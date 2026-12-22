@@ -276,8 +276,8 @@ One LF byte is enough to break that promise. A `supervision` witness tells you w
 ### Prove an output contract
 
 ```sh
-./slop focus main --file examples/contracts/hello.slop --prove
-./slop focus main --file examples/contracts/hello.slop --prove \
+./slop focus main --file examples/contracts/hello.slop --prove --no-z3
+./slop focus main --file examples/contracts/hello.slop --prove --no-z3 \
   --replace print_line print_bytes
 ```
 

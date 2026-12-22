@@ -5,6 +5,7 @@ this diagnostic evaluator or its optional search for a quantified subterm.
 """
 
 from bisect import bisect_right
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from . import integer_kernel as kernel, range_kernel, replay_terms as rt, slice_terms
@@ -70,6 +71,24 @@ def assignment(facts, witness):
     return Model(values, kernel.Budget(), complete=True)
 
 
+@dataclass(frozen=True)
+class Computed:
+    """Read a computed array on demand, without allocating the whole output."""
+
+    at: Callable[[int], int]
+
+    def store(self, index, value):
+        return Computed(lambda i: value if i == index else self.at(i))
+
+    def describe(self, start, size):
+        if size < 0:
+            raise ValueError("invalid slice length")
+        if size > range_kernel.MAX_CELLS:
+            return {"len": size, "symbolic": True}
+        items = [[i, value] for i in range(size) if (value := self.at(start+i))]
+        return {"len": size, "default": 0, "items": items}
+
+
 class Unbound(ValueError):
     """A helper result is unavailable on this path."""
 
@@ -90,7 +109,7 @@ class Model:
         return Model({}, self.budget)
 
     def update_value(self, variable, value):
-        if variable.op == "array" and isinstance(value, Cells):
+        if variable.op == "array" and isinstance(value, (Cells, Computed)):
             key = "Array", variable.args[0]
         elif variable.op in ("Int", "Bool") and value.op == variable.op.lower():
             key = variable.op, variable.args[0]
@@ -117,6 +136,8 @@ class Model:
         inputs = []
         for key in range_kernel.inputs(nodes):
             value = self.lookup(key)
+            if isinstance(value, Computed):
+                raise Unbound("computed array has no fixed breakpoints")
             if isinstance(value, Cells):
                 value = [value.default, list(map(list, value.changes))]
             inputs.append(value)
@@ -152,6 +173,18 @@ class Model:
                 return self.lookup(("Array", args[0]))
             if op == "read":
                 return self.lookup(("Array", args[0])).at(visit(args[1]))
+            if op == "lambda":
+                # Capture a snapshot. A later statement or nested array
+                # definition can bind another variable with the same name.
+                name, body = args
+                bindings = self.values.copy()
+
+                def at(i):
+                    self.budget.use(1+len(bindings))
+                    frame = Model({**bindings, ("Int", name):i}, self.budget, complete=self.complete)
+                    return frame.eval(body).as_long()
+
+                return Computed(at)
             if op == "fill":
                 return Cells(visit(args[0]))
             if op == "store":
@@ -184,7 +217,7 @@ class Model:
             return kernel.value_of([*operands, (op, *range(len(args)))], [])
 
         result = visit(term)
-        return result if isinstance(result, Cells) else rt.term(result)
+        return result if isinstance(result, (Cells, Computed)) else rt.term(result)
 
     def describe_array(self, data, start, size):
         return self.eval(data).describe(start, size)

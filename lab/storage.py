@@ -142,4 +142,4 @@ def change(view, op, args, guard, prove, node, bounds, static_types=()):
         size = zero
     else:
         raise ValueError("invalid operation on a vector")
-    return replace(view, data=data, length=size, literal=None, encoding=None), result
+    return replace(view, data=data, length=size, literal=None, encoding=None, parts=()), result

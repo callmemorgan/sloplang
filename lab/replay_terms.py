@@ -198,6 +198,14 @@ def Implies(test, claim):
     return Term("Bool", "=>", term(test, "Bool"), term(claim, "Bool"))
 
 
+def Lambda(index, body):
+    """A byte array defined by an expression at an arbitrary integer index."""
+    index = term(index, "Int")
+    if index.op != "Int":
+        raise Unsupported("expected an integer binder")
+    return Array.expression("lambda", index.args[0], term(body, "Int"))
+
+
 def ForAll(index, condition):
     index = term(index, "Int")
     if index.op != "Int":
@@ -270,9 +278,9 @@ def encode_value(root):
         key = (id(item), binders)
         if key in seen:
             return seen[key]
-        if item.op == "forall":
+        if item.op in ("forall", "lambda"):
             name, body = item.args
-            node = ("forall", visit(body, (name, *binders)))
+            node = (item.op, visit(body, (name, *binders)))
         elif item.op == "Int" and item.args[0] in binders:
             node = ("bound", binders.index(item.args[0]))
         elif item.op in ("int", "bool", "Int", "Bool", "array"):

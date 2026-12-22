@@ -741,7 +741,7 @@ The [status filter](examples/contracts/service.slop) comes with a [saved proof](
 make check-certificate
 ```
 
-This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It creates native proofs for the [TypeScript reader](#prove-the-typescript-reader-from-source) and for the filter with both imports, along with a WebAssembly proof for binary search. It checks all three new proofs and replays 13 saved proofs for the 32-bit WebAssembly target. You do not need Zig or Z3 to run this command. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
+This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It creates native proofs for the [TypeScript reader](#prove-the-typescript-reader-from-source) and for the filter with both imports, along with a WebAssembly proof for binary search. It checks all three new proofs and replays 14 saved proofs for the 32-bit WebAssembly target. You do not need Zig or Z3 to run this command. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
 
 To make a new proof for your native target, [set up verification](#verify-a-program-before-you-run-it) and run both commands from the repository root.
 
@@ -761,7 +761,7 @@ For a module without a `main` function, name a contracted function with `--libra
 ./slop certify examples/contracts/batches.slop --target wasm32-wasi -o build/boxes.proof
 ```
 
-[The certificate checker](design/verification.md#source-proof-certificates) handles linear integer arithmetic, Booleans, reads from typed integer slices, [byte strings](#build-a-byte-search-without-z3) and [claims about every index in a range](#find-the-first-maximum). It can check loops, recursion, records and variants that use those operations. It stops if it cannot build or check the proof. Other verified programs can still use `./slop check`.
+[The certificate checker](design/verification.md#source-proof-certificates) handles linear integer arithmetic, Booleans, reads from typed integer slices, [byte strings](#build-a-byte-search-without-z3), [claims about every index in a range](#find-the-first-maximum) and [sequential output](#prove-what-a-program-prints). It can check loops, recursion, records and variants that use those operations. It stops if it cannot build or check the proof. Other verified programs can still use `./slop check`.
 
 ## Build without Z3 or a saved proof
 
@@ -1423,13 +1423,19 @@ fn main()->Unit !{io}
 `io` says that the function can perform I/O. `stdout` describes the bytes it writes during one call. Use `stderr` for error output. A helper's writes become part of its caller's output in call order.
 
 ```sh
-printf 'one\r\ntwo' | ./slop run examples/contracts/first_line.slop
-printf 'a\000b' | ./slop run examples/contracts/echo.slop | od -An -tx1
+printf 'one\r\ntwo' | ./slop run examples/contracts/first_line.slop --no-z3
+printf 'a\000b' | ./slop run examples/contracts/echo.slop --no-z3 | od -An -tx1
 ```
 
 The [first program](examples/contracts/first_line.slop) prints `one` followed by a newline. The [echo loop](examples/contracts/echo.slop) proves that it writes exactly the input, even if a byte is zero. The second command displays `61 00 62`.
 
-[Try an edit that drops a newline](tools/focus.md#prove-an-output-contract). The proof assumes that reads, writes and flushing succeed. [See the exact rules](design/verification.md#output-contracts) for errors and helper calls.
+Both commands generate fresh proofs without Z3. To check the [saved first-line proof](examples/contracts/first_line-wasm.proof) for WebAssembly without Zig or Z3, use this command.
+
+```sh
+./slop certify examples/contracts/first_line.slop --target wasm32-wasi --recheck examples/contracts/first_line-wasm.proof
+```
+
+Expect 5 witnesses and 23 refutations. [Try an edit that drops a newline](tools/focus.md#prove-an-output-contract). The proof assumes that reads, writes and flushing succeed. [See the exact rules](design/verification.md#output-contracts) for errors and helper calls.
 
 ## Prove a parallel byte count
 

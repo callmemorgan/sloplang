@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **V28a. [Prove what a program prints](GUIDE.md#prove-what-a-program-prints).** Create and replay proofs about stdout and stderr without Z3. The first-line example proves which bytes it keeps and that it always writes a final newline, assuming successful I/O.
 - **V27c. [Prove proposed edits without Z3](tools/focus.md#prove-edits-without-z3).** `./slop focus` now accepts `--prove --no-z3` for single edits, previews and sessions. Each proposal gets a fresh proof in memory. Builds still require their own checks.
 - **V27b. [See the input that broke a proof](GUIDE.md#read-a-counterexample-without-z3).** Fresh checks with `--no-z3` can show failing arguments and results, distinguish possible loop states and identify a helper contract that promises too little.
 - **V27a. [Build without Z3 or a saved proof](GUIDE.md#build-without-z3-or-a-saved-proof).** Use `--no-z3` with `check`, `build`, `run`, `test`, `lib` or `wasm`. Slop generates a fresh proof in memory and replays it before the build can proceed.

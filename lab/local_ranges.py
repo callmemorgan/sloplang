@@ -4,14 +4,12 @@ Only the range checker may turn these suggestions into proofs. In particular
 a model of a few instances is never enough to justify a universal claim.
 """
 
-from . import integer_kernel as kernel, integer_search, range_instances, range_kernel, slice_terms
+from . import integer_kernel as kernel, integer_search, range_instances, range_kernel
 
 
 def values_for(ground, pairs):
     """Find values of all terms in one weak, quantifier-free question."""
-    question = [*ground.nodes, ("and", ground.root, *ground.rules)]
-    lowered = slice_terms.lower(question, refutation_pairs=pairs)
-    ground.budget.use(len(question)+len(lowered))
+    lowered = ground.lower(pairs)
     problem = integer_search.SearchProblem(lowered)
     # Direct elimination produces short proofs on small inputs. With
     # many clauses, share derived conflicts between alternative paths.

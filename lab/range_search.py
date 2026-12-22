@@ -265,6 +265,16 @@ def evidence(nodes, variables, model, count, count_clause=None):
     pairs = read_pairs(ground, count) if fixed is None else None
     if pairs is not None:
         result["pairs"] = pairs
+    if any(n[0] == "lambda" for n in nodes):
+        # Output at one index usually needs only a few of the writes.
+        # Delay the rest and keep a resolution trace for the checker.
+        problem = integer_search.SearchProblem(ground.lower(pairs))
+        proof, _ = integer_search.solve_cases(problem, budget)
+        if proof is None:
+            raise kernel.Unsupported("could not refute the selected output cases")
+        if fixed is not None:
+            result["values"] = fixed
+        return {**result, **proof}
     problem = ground.problem(pairs)
     # Most formulas need only a few arithmetic steps. Reserve enough
     # work for a second attempt without unrelated branches and aliases.

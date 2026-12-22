@@ -47,9 +47,12 @@ def encode(questions, *, ranges=False):
     def describe(term):
         if ranges and z3.is_var(term) and z3.is_int(term):
             return ("bound", z3.get_var_index(term))
-        if (ranges and z3.is_quantifier(term) and term.is_forall() and term.num_vars() == 1
+        if (ranges and z3.is_quantifier(term) and term.num_vars() == 1
                 and term.var_sort(0) == z3.IntSort()):
-            return ("forall", visit(term.body()))
+            if term.is_forall():
+                return ("forall", visit(term.body()))
+            if term.is_lambda() and z3.is_int(term.body()):
+                return ("lambda", visit(term.body()))
         if not z3.is_app(term):
             raise Unsupported("quantified formula")
         kind = term.decl().kind()

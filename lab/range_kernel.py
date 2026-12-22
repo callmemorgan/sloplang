@@ -109,6 +109,12 @@ class Ground:
             op, *args = self.source[source]
             if op == "array":
                 pos = self.read(args[0], index)
+            elif op == "lambda":
+                # Reading a computed array substitutes the actual index
+                # for its innermost binder. Outer quantifiers stay in scope.
+                if len(scope) >= MAX_BINDERS:
+                    raise kernel.Unsupported("array nesting exceeds the binder limit")
+                pos = self.visit(args[0], (index, *scope))
             elif op == "fill":
                 pos = self.visit(args[0], scope)
             elif op == "store":
@@ -145,7 +151,7 @@ class Ground:
                 pos = self.read(args[0], self.visit(args[1], scope))
             elif op == "select":
                 pos = self.select(args[0], self.visit(args[1], scope), scope)
-            elif op in ("array", "store", "array_if", "fill"):
+            elif op in ("array", "store", "array_if", "fill", "lambda"):
                 raise kernel.Invalid("array used as a scalar")
             elif op in ("Int", "Bool") and type(args[0]) is not str:
                 raise kernel.Invalid("expected a named source variable")
@@ -190,12 +196,15 @@ class Ground:
         self.rules.append(rule)
         return rule
 
-    def problem(self, pairs=None):
+    def lower(self, pairs=None):
         question = [*self.nodes, ("and", self.root, *self.rules)]
         self.budget.use(len(question))
         lowered = slice_terms.lower(question, refutation_pairs=pairs)
         self.budget.use(len(lowered))
-        return kernel.Problem(lowered)
+        return lowered
+
+    def problem(self, pairs=None):
+        return kernel.Problem(self.lower(pairs))
 
 
 def check(nodes, evidence, budget, *, witness):

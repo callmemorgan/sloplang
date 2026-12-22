@@ -11,7 +11,8 @@ FORMAT = "slop-integer-1"
 SLICE_FORMAT = "slop-slice-1"
 RANGE_FORMAT = "slop-range-1"
 BYTE_FORMAT = "slop-bytes-1"
-RANGE_FORMATS = (RANGE_FORMAT, BYTE_FORMAT)
+OUTPUT_FORMAT = "slop-output-1"
+RANGE_FORMATS = (RANGE_FORMAT, BYTE_FORMAT, OUTPUT_FORMAT)
 MAX_SIZE = 8 * 1024 * 1024
 MAX_QUESTIONS = 8192
 MAX_WORK = 20_000_000
@@ -65,21 +66,21 @@ def parse(data):
 
 
 def profile(program):
-    if not program.storage and not program.output.expand:
+    if not program.storage:
         if program.logic == "QF_LIA":
             return FORMAT
         if program.logic == "QF_AUFLIA":
             return SLICE_FORMAT
         if program.logic == "AUFLIA":
-            if not program.byte_terms:
+            if not program.byte_terms and not program.output.expand:
                 return RANGE_FORMAT
             from .induction import preorder
-            excluded = {"count_byte", "sum_chunks", "try_sum_chunks", "concat", "byte", "decimal"}
+            excluded = {"count_byte", "sum_chunks", "try_sum_chunks"}
             groups = (program.functions, program.layouts, program.union_decls)
             if not any(node.kind in ("call", "implicit_call") and node.args[0].text in excluded
                        for group in groups for item in group.values() for node in preorder(item.node)):
-                return BYTE_FORMAT
-    reject("certificates support linear integers, Booleans, read-only slices and bytes, and bounded all",
+                return OUTPUT_FORMAT if program.output.expand else BYTE_FORMAT
+    reject("certificates support linear integers, Booleans, read-only slices, bytes, bounded all and sequential output",
            "certificate_profile")
 
 

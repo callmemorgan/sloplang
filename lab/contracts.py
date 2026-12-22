@@ -567,6 +567,7 @@ class Slice:
     literal: bytes | None = None
     encoding: byte_logic.Decimal | byte_logic.Choice | None = None
     labels: tuple = ()
+    parts: tuple = ()
 
     def concrete(self, model):
         import z3
@@ -1873,7 +1874,7 @@ class Check:
                     self.reject(node, "contract_type", "concat expects at least two byte strings")
                 joined = self.literal(b"")
                 for arg in a[1:]:
-                    joined = output_logic.concat(joined, self.require_bytes(evaluate(arg), arg))
+                    joined = byte_logic.concat(self.ops, joined, self.require_bytes(evaluate(arg), arg))
                 return joined
             if a[0].text in ("byte", "decimal"):
                 if len(a) != 2:
@@ -1885,7 +1886,7 @@ class Check:
                     self.prove(self.ops.Implies(logic, self.ops.And(lo <= value, value <= hi)), node,
                                "contract_range", f"{a[0].text} argument may be outside {lo} through {hi}")
                 render = output_logic.single if byte else output_logic.decimal
-                return render(self.literal(b""), value)
+                return render(self.ops, self.literal(b""), value)
             if a[0].text == "all":
                 if (len(a) != 4 or a[3].kind != "lambda" or len(a[3].args) != 2
                         or a[3].args[0].kind != "NAME"):
@@ -2188,15 +2189,15 @@ class Check:
             channel = output_logic.destination(symbol)
             part = actual[0]
             if symbol in ("write_num", "print_num"):
-                part = output_logic.decimal(self.literal(b""), part)
+                part = output_logic.decimal(self.ops, self.literal(b""), part)
             elif symbol == "write_byte":
-                part = output_logic.single(self.literal(b""), part)
+                part = output_logic.single(self.ops, self.literal(b""), part)
             elif symbol == "report_error":
-                part = output_logic.concat(part, self.literal(b" at byte "))
-                part = output_logic.concat(part, output_logic.decimal(self.literal(b""), actual[1]))
+                part = byte_logic.concat(self.ops, part, self.literal(b" at byte "))
+                part = byte_logic.concat(self.ops, part, output_logic.decimal(self.ops, self.literal(b""), actual[1]))
             if symbol in ("print_num", "print_line", "err_line", "report_error"):
-                part = output_logic.concat(part, self.literal(b"\n"))
-            env[channel] = output_logic.concat(env[channel], self.require_bytes(part, node))
+                part = byte_logic.concat(self.ops, part, self.literal(b"\n"))
+            env[channel] = byte_logic.concat(self.ops, env[channel], self.require_bytes(part, node))
             return None
         if symbol in byte_logic.PRIMITIVES:
             actual = [env["self"]] if node.kind == "implicit_call" else []
@@ -2287,7 +2288,7 @@ class Check:
             update(env, place, results[key])
         for stream in self.program.output.writes[target.symbol]:
             results[stream] = after[stream]
-            env[stream] = output_logic.concat(env[stream], after[stream])
+            env[stream] = byte_logic.concat(self.ops, env[stream], after[stream])
         if "out" in after:
             results["out"] = after["out"]
         self.calls.append(Call(path, target, actual, results))

@@ -3,11 +3,10 @@
 from dataclasses import replace
 
 if __package__:
-    from . import byte_logic, output_logic, storage
+    from . import byte_logic, storage
     from .induction import preorder
 else:
     import byte_logic
-    import output_logic
     import storage
     from induction import preorder
 
@@ -135,7 +134,7 @@ def fold(check, node, env, path, symbol):
     lo = check.fresh("usize", node)
     hi = check.fresh("usize", node)
     n = source.length
-    part = replace(source, start=source.start+lo, length=hi-lo, literal=None, encoding=None)
+    part = replace(source, start=source.start+lo, length=hi-lo, literal=None, encoding=None, parts=())
     # Overapproximate the runtime split. It always consumes at least one
     # byte and ends at a delimiter or EOF. Empty input invokes no worker.
     def boundary(i):
@@ -176,7 +175,7 @@ def fold(check, node, env, path, symbol):
         if not entails(written.length == 0):
             check.prove(z3.Implies(possible, byte_logic.equal(z3, written, part)), node, "chunk_output",
                         "a printing worker must copy its entire chunk in order")
-            env["stdout"] = output_logic.concat(env["stdout"], source)
+            env["stdout"] = byte_logic.concat(check.ops, env["stdout"], source)
     check.windows.pop()
     # The empty prefix contributes zero. These summaries compose across
     # any number of contiguous chunks and any order of worker completion.
