@@ -30,7 +30,7 @@ fn resolve_vector(mut self:Compiler,n:usize)->Unit = {
 // first use until layout checking has seen the complete dependency graph.
 fn note_vector_element(mut self:Compiler,t:Type,item:usize)->Unit = {
  let d=type_id(t)
- if d!=0 && !record_owner(t) && number_of(child(d,0))==0 { note_number(child(d,0),item) }
+ if d!=0 && !record_owner(t) && callback_id(t)==0 && number_of(child(d,0))==0 { note_number(child(d,0),item) }
 }
 
 fn check_vector_new(mut self:Compiler,id:usize)->Unit = {
@@ -40,6 +40,18 @@ fn check_vector_new(mut self:Compiler,id:usize)->Unit = {
  set_fact(site,VectorCall)
  set_receiver(id,false)
  annotate(id,type_at(site))
+}
+
+// r.run(x) reads as a method call. Point at the working form.
+fn function_field(in self:Compiler,t:Type,name:Bytes)->Bool = {
+ let d=type_id(t)
+ let mut found=false
+ if d!=0 && is_kind(d,KRecord) {
+  for i in 1..record_end(d) {
+   found=found || (spelling(child(d,i),0)==name && function_value(member_type(d,i)))
+  }
+ }
+ found
 }
 
 fn check_method(mut self:Compiler,id:usize)->Unit = {
@@ -52,6 +64,7 @@ fn check_method(mut self:Compiler,id:usize)->Unit = {
  else if field { check_named_path(receiver) }
  let t=if field then inferred_type(receiver) else read_type(binding_type(spelling(receiver,0)))
  let bytes=field && t==TByteVec
+ need(!function_field(t,name),id,"bind the stored function to a local before calling it")
  need(vector(t) || bytes,receiver,if field then "non-vector fields are read-only" else "expected a named Vec owner")
  let item=if bytes then TU8 else element(t)
  let view=name=="view"

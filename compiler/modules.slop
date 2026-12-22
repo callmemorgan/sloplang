@@ -77,6 +77,13 @@ fn resolve_value(mut self:Compiler,node:usize,k:NodeKind)->Unit = {
 fn resolve_bare(mut self:Compiler,id:usize)->Unit =
  if module_count()>0 { resolve_value(child(id,0),KVariable) }
 
+// A local can hold a stored function. Its type is unknown this early, so
+// leave a name with no other meaning to the checker if the body binds it.
+fn local_function(in self:Compiler,d id:usize)->Bool = {
+ let name=spelling(id,0)
+ lookup(module_of(id),name,false)==0 && return_type(name)==TUnknown && binds_name(child(d,arity(d)-1),name)
+}
+
 // Logical clauses use the declaring module's proof vocabulary. Do not
 // resolve old(...) or contract patterns as executable names.
 fn resolve_calls(mut self:Compiler,d id params:usize)->Unit = if proof_only(node_kind(id)) then () else {
@@ -90,7 +97,7 @@ fn resolve_calls(mut self:Compiler,d id params:usize)->Unit = if proof_only(node
  } else if k==KArm then {
   let pattern=child(id,0)
   for i in 0..label_count(pattern) { resolve_value(arm_label(pattern,i),k) }
- } else if k==KCall && !callback_parameter(params,spelling(id,0)) {
+ } else if k==KCall && !callback_parameter(params,spelling(id,0)) && !local_function(d,id) {
   resolve_value(child(id,0),k)
  }
  for i in 0..arity(id) { resolve_calls(d,child(id,i),params) }

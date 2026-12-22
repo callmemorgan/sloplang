@@ -32,7 +32,7 @@ fn record_header(mut self:Compiler,d:usize)->Unit = {
   if wasm_mode() && host_type(t) { unavailable(child(f,1)) }
   let dep=type_id(t)
   need(scalar(t) || resource(t) || (state && vector(t)) || (!compiler_mode() && owner(t)) ||
-    (dep!=0 && !state_type(t) && !is_kind(dep,KCallback) && !owner_result(t)),child(f,1),"unsupported field type")
+    (dep!=0 && !state_type(t) && (!is_kind(dep,KCallback) || static_callback(dep)) && !owner_result(t)),child(f,1),"unsupported field type")
   if !state && owner(t) && template_of(d)!=0 { set_fact(child(d,0),OwningRecord) }
   need(!owner(t) || state || owns_fields(d),child(f,1),"unsupported owned field")
   note_number(f,dep)
@@ -93,14 +93,35 @@ fn field_format(in self:Compiler,id:usize,nested:Bool)->Bytes =
  else if inferred_type(child(id,0))==TBytes || view_type(inferred_type(child(id,0))) || vector(inferred_type(child(id,0))) || inferred_type(child(id,0))==TByteVec then (if nested then "($0).len" else "v_$0.len")
  else if nested then "($0).f_$1" else "v_$0.f_$1"
 
-fn emit_record(mut self:Compiler,d:usize)->Unit = {
- write("typedef struct {\n")
+// Most programs define a type and its name together. With stored
+// functions the names come first, so only the tag is left to define.
+fn open_layout(mut self:Compiler,t:Type,named:Bool)->Unit = {
+ write(if named then "struct " else "typedef struct ")
+ if named {
+  write("s_")
+  write(type_key(t))
+  write(" ")
+ }
+}
+
+fn close_layout(mut self:Compiler,t:Type,named:Bool)->Unit = {
+ if !named {
+  write(" ty_")
+  write(type_key(t))
+ }
+ write(";\n")
+}
+
+fn emit_record(mut self:Compiler,d:usize,named:Bool)->Unit = {
+ open_layout(child_type(d,0),named)
+ write("{\n")
  for i in 1..record_end(d) {
   let f=child(d,i)
   write_type(child_type(f,1))
   render(f," f_$0;\n")
  }
- render(d,"} ty_$0;\n")
+ write("}")
+ close_layout(child_type(d,0),named)
  if !state_type(child_type(d,0)) { emit_record_constructor(d) }
  if owns_fields(d) { emit_record_owner(d) }
 }
@@ -123,8 +144,11 @@ fn emit_record_constructor(mut self:Compiler,d:usize)->Unit = {
 
 // An applied type may appear inside another application. Its node owns
 // its own layout, so never reuse that node to store an incoming edge.
-fn dependency_of(in self:Compiler,d i:usize)->usize =
- if is_kind(d,KTypeApply) then type_id(child_type(d,i)) else number_of(child(d,i))
+// A function pointer has a complete type before any record does.
+fn dependency_of(in self:Compiler,d i:usize)->usize = {
+ let dep=if is_kind(d,KTypeApply) then type_id(child_type(d,i)) else number_of(child(d,i))
+ if static_callback(dep) then 0 else dep
+}
 
 fn blocked_by(in self:Compiler,d:usize)->usize = {
  let mut blocked=0
@@ -190,6 +214,9 @@ fn emit_layouts(mut self:Compiler,file:usize)->Unit = {
   let k=node_kind(child(file,i))
   if k!=KFunction && k!=KCallback { left=left+1 }
  }
+ let mut named=false
+ for i in start..arity(file) { named=named || static_callback(child(file,i)) }
+ if named { emit_static_callbacks(file) }
  while left>0 decreases left {
   let before=left
   let mut blocked=file
@@ -199,7 +226,7 @@ fn emit_layouts(mut self:Compiler,file:usize)->Unit = {
     if blocked_by(d)==0 then {
      let compared=inferred_type(d)
      measure_layout(d)
-     if is_kind(d,KRecord) then emit_record(d) else emit_sum(d)
+     if is_kind(d,KRecord) then emit_record(d,named) else emit_sum(d,named)
      if compared!=TUnknown { emit_equality(d,compared) }
      left=left-1
     } else { blocked=d }

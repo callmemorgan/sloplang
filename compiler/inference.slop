@@ -262,7 +262,7 @@ fn copy_argument(in self:Compiler,d pattern arg:usize)->Bool = {
 fn infer_argument(mut self:Compiler,site pattern arg pass:usize,mode:NodeKind)->Unit = {
  if !is_kind(arg,KLambda) && inferred_type(arg)==TUnknown && unbound(site,pattern) && priority(arg)==pass {
   let target=if is_kind(pattern,KTypeApply) then template_type(spelling(pattern,0)) else 0
-  if target!=0 && is_kind(target,KCallback) then infer_provider(site,pattern,arg,target)
+  if target!=0 && is_kind(target,KCallback) && (is_kind(arg,KVariable) || !static_callback(target)) then infer_provider(site,pattern,arg,target)
   else if !compiler_mode() && mode==KBorrowed then {
    check_slice_argument(arg,TUnknown,"",0)
    infer_pattern(site,pattern,element(inferred_type(arg)),arg)

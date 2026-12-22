@@ -26,7 +26,10 @@ fn callback_links(mut self:Compiler,params call target:usize,links:CallEdges)->U
  let mut pos=arity(call)
  for i in 0..arity(callee) {
   let group=child(callee,arity(callee)-i-1)
-  let cb=callback_id(child_type(group,arity(group)-1))
+  // A stored function counts the full bound of its type at every call, so
+  // its providers need no links.
+  let t=child_type(group,arity(group)-1)
+  let cb=if function_value(t) then 0 else callback_id(t)
   for j in 1..arity(group) {
    pos=pos-1
    if cb!=0 {
@@ -65,7 +68,8 @@ fn callback_flow(mut self:Compiler,program:usize,logical:Words)->Unit = {
      let name=child(n,0)
      let target=number_of(name)
      if target!=0 {
-      if is_kind(target,KCallback) then {
+      if static_callback(target) then ()
+      else if is_kind(target,KCallback) then {
        let leaf=callback_slot(params,name)
        if self.effects[leaf].invoked==0 {
         self.effects[leaf].invoked=target
@@ -134,7 +138,7 @@ fn local_effects(in self:Compiler,d:usize,users:CallEdges,logical:Words)->usize 
    if target==0 then { bits=merge_effects(bits,primitive_effects(site)) }
    else if is_kind(target,KCallback) then {
     // Indirect calls remain unavailable in parallel visitors.
-    bits=merge_effects(bits,512)
+    bits=merge_effects(bits,if static_callback(target) then merge_effects(bound_effects(target),512) else 512)
    } else {
     add_edge(users,target,d)
     if parallel_fold(text(site)) then { bits=merge_effects(bits,fold_effects(text(site))) }

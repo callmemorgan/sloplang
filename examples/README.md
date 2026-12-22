@@ -31,6 +31,7 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 | [permissions](permissions.slop) | [Test and clear bits](../design/card.md#work-with-bits) in a file mode | None | `rwxr-xr-x`, `r-xr-xr-x`, `365` |
 | [calculator](calculator.slop) | [Return a value and move the position](../design/card.md#return-a-value-from-a-mut-function) in one call | None | `114`, `11` |
 | [nested](nested.slop) | Two [files that import each other](../design/card.md#modules-and-errors) add up a nested list | None | `325` |
+| [commands](commands.slop) | [Store functions](../design/card.md#stored-functions) in a table and look one up by name | None | `13`, `7`, `42`, `unknown command` |
 | [reply](reply.slop) | Handle each case of a tagged union | None | `42`, `offline`, `waiting` |
 | [wc](wc.slop) | Count newline bytes, words and bytes | `one two\nthree` | `lines 1`, `words 3`, `bytes 13` |
 | [first_line](first_line.slop) | Import the compiler's span types | `one two\nthree` | `one two` |

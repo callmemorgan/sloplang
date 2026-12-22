@@ -1,9 +1,21 @@
 // A callback is an explicitly typed function parameter. It can be called
-// or forwarded, never stored. Each declaration has a nominal identity.
+// or forwarded. Each declaration has a nominal identity. Only a static
+// callback, which has no captures, is a plain value that can be stored.
 fn callback_id(in self:Compiler,t:Type)->usize = {
  let d=if compiler_mode() then 0 else type_id(t)
  if d!=0 && is_kind(d,KCallback) then d else 0
 }
+
+fn static_callback(in self:Compiler,d:usize)->Bool =
+ d!=0 && is_kind(d,KCallback) && private_constructor(d)
+
+fn function_value(in self:Compiler,t:Type)->Bool = static_callback(callback_id(t))
+
+// A static type takes any expression that already has it. Only a lambda or
+// the name of a declared function still needs a signature check.
+fn supplies_callback(in self:Compiler,id:usize,want:Type)->Bool =
+ callback_id(want)!=0 && (is_kind(id,KLambda) || !function_value(want) ||
+  (is_kind(id,KVariable) && binding_type(spelling(id,0))==TUnknown))
 
 fn callback_header(mut self:Compiler,d:usize)->Unit = {
  let name=spelling(d,0)
@@ -98,6 +110,44 @@ fn check_providers(mut self:Compiler,id:usize)->Unit = {
   }
  }
  for i in 0..arity(id) { check_providers(child(id,i)) }
+}
+
+// Function types can mention records that hold functions of the same type.
+// Name every layout first, then print each type after the ones it uses.
+fn emit_static_callbacks(mut self:Compiler,file:usize)->Unit = {
+ let mut left=0
+ for i in 0..arity(file) {
+  let d=child(file,i)
+  if static_callback(d) then { left=left+1 }
+  else if !is_kind(d,KFunction) && !is_kind(d,KCallback) {
+   let key=type_key(if is_kind(d,KTypeApply) then type_at(d) else child_type(d,0))
+   write("typedef struct s_")
+   write(key)
+   write(" ty_")
+   write(key)
+   write(";\n")
+  }
+ }
+ while left>0 decreases left {
+  let before=left
+  let mut blocked=file
+  for i in 0..arity(file) {
+   let d=child(file,i)
+   if static_callback(d) && number_of(d)==0 {
+    let mut ready=true
+    for j in 0..arity(child(d,1))+1 {
+     let used=callback_id(if j==arity(child(d,1)) then child_type(d,2) else child_type(child(d,1),j))
+     if used!=0 && number_of(used)==0 { ready=false }
+    }
+    if ready then {
+     emit_callback(d)
+     note_number(d,1)
+     left=left-1
+    } else { blocked=d }
+   }
+  }
+  if left==before { error_at(blocked,"recursive function type") }
+ }
 }
 
 fn emit_callback(mut self:Compiler,d:usize)->Unit = {

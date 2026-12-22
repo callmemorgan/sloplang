@@ -195,6 +195,14 @@ fn borrowed_receiver(in self:Compiler,id:usize)->Bool = {
 fn check_owners(mut self:Compiler,id:usize)->Unit = {
  let k=node_kind(id)
  if k==KCall then {
+  // C may read a stored function after running its arguments.
+  if static_callback(number_of(child(id,0))) {
+   for i in 1..arity(id) {
+    if writes_name(child(id,i),spelling(id,0)) {
+     report(source_span(NodeId(child(id,i))),"loan_conflict","overlapping access to a mutable argument","",spelling(id,0),"",0)
+    }
+   }
+  }
   let implicit=borrowed_receiver(id)
   let constructor=owner_constructor(id)
   for i in 1..arity(id) {

@@ -57,7 +57,7 @@ fn validate_pattern(mut self:Compiler,d n:usize,unit callback storage:Bool)->Uni
   need(!result || !compiler_mode(),n,"Result is unavailable in compiler mode")
   need(name!="Vec" || storage,n,"Vec requires an owner result or a loan")
   need(storage || builtin || !is_kind(target,KRecord) || !owns_fields(target),n,"an owning record requires a loan or transfer")
-  need(callback || builtin || !is_kind(target,KCallback),n,"callback type requires a parameter")
+  need(callback || builtin || !is_kind(target,KCallback) || static_callback(target),n,"callback type requires a parameter")
   need(arity(n)==1+(if result then 2 else if builtin then 1 else arity(child(target,1))),n,"wrong number of type arguments")
   for i in 1..arity(n) {
    let can_own=(storage && ((result && i==1) || name=="Vec")) ||

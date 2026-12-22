@@ -54,6 +54,9 @@ fn declaration(mut self:Parser)->Unit = {
   if !is_type then function(start)
   else {
    expect("=")
+   // A static function captures nothing, so its value can be stored.
+   let stored=at("static") && ahead("fn")
+   if stored then advance() else ()
    if at("fn") then {
     advance()
     expect("(")
@@ -64,7 +67,7 @@ fn declaration(mut self:Parser)->Unit = {
     expect("->")
     type_ref()
     effect_row()
-    finish(start,"callback")
+    finish(start,if stored then "static_callback" else "callback")
    } else if at("{") || ((at("private") || at("opaque")) && ahead("{")) then {
     // These modifiers remain ordinary identifiers everywhere else.
     let restricted=at("private") || at("opaque")

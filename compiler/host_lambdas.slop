@@ -139,6 +139,7 @@ fn lift_lambda(mut self:Compiler,id:usize,want:Type)->Unit = {
  let captures=captured_locals(first,id)
  let extra=map_len(captures)
  if extra!=0 {
+  need(!static_callback(cb),id,"a static function cannot capture a local value")
   if !self.has_captures {
    self.has_captures=true
    self.captured_callbacks=word_map()

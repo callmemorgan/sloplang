@@ -1,0 +1,33 @@
+// A static function captures nothing, so a record can hold it.
+type Action = static fn(usize,usize)->usize !{}
+type Command = {name:Bytes,run:Action}
+
+fn add(a b:usize)->usize = a+b
+fn larger(a b:usize)->usize = if a>b then a else b
+
+fn commands()->Vec[Command] = {
+  let mut all=Vec[Command]()
+  all.push(Command("add",add))
+  all.push(Command("max",larger))
+  all.push(Command("scale",|a b| a*b))
+  move(all)
+}
+
+fn run(name:Bytes,a b:usize)->Unit = {
+  let all=commands()
+  for i in 0..all.len {
+    if all[i].name==name {
+      let action=all[i].run
+      print_num(action(a,b))
+      return ()
+    }
+  }
+  print_line("unknown command")
+}
+
+fn main()->Unit = {
+  run("add",6,7)
+  run("max",6,7)
+  run("scale",6,7)
+  run("sqrt",6,7)
+}

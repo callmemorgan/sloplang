@@ -85,10 +85,14 @@ fn right()->usize = apply[usize](1,step)
 fn shadow(step:usize)->usize = apply[usize](1,step)
 fn wrong()->usize = apply[usize](step,other)
 fn result()->usize = consume(step)
+fn swapped()->usize = apply[usize](other,step)
 """)
-        self.assertEqual(p.callers("step"), ("right",))
+        # A known function counts wherever its name is a value. An unknown
+        # name counts only in a callback position.
+        self.assertEqual(p.callers("step"), ("right", "wrong", "result", "swapped"))
         self.assertEqual(p.references("apply")[0], set())
-        self.assertEqual(p.references("wrong")[0], {"apply", "other"})
+        self.assertEqual(p.references("wrong")[0], {"apply", "step", "other"})
+        self.assertEqual(p.references("swapped")[0], {"apply", "step"})
         self.assertNotIn("type T =", p.context("right"))
         self.assertNotIn("type Result =", p.context("result"))
 

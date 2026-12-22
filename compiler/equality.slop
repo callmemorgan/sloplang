@@ -2,7 +2,7 @@
 // marks a visited declaration until measure_layout replaces it with a size.
 fn require_equality(mut self:Compiler,t:Type,site:usize)->Unit = {
  let d=type_id(t)
- need(d!=0 && value_type(t),site,"unsupported comparison")
+ need(d!=0 && value_type(t) && callback_id(t)==0,site,"unsupported comparison")
  if inferred_type(d)==TUnknown {
   let mut pending=d
   note_number(d,1)
@@ -16,7 +16,7 @@ fn require_equality(mut self:Compiler,t:Type,site:usize)->Unit = {
     let field=member_type(n,i)
     if field!=TUnit && !scalar(field) {
      let dep=type_id(field)
-     need(dep!=0 && value_type(field),site,"unsupported comparison")
+     need(dep!=0 && value_type(field) && callback_id(field)==0,site,"unsupported comparison")
      if number_of(dep)==0 && inferred_type(dep)==TUnknown {
       note_number(dep,pending+1)
       pending=dep

@@ -175,10 +175,11 @@ fn write_type(mut self:Compiler,t:Type)->Unit = {
  } else write(c_type(t))
 }
 
-fn emit_sum(mut self:Compiler,d:usize)->Unit = {
+fn emit_sum(mut self:Compiler,d:usize,named:Bool)->Unit = {
  let applied=is_kind(d,KTypeApply)
  let t=if applied then type_at(d) else child_type(d,0)
- write("typedef struct { size_t tag; union { bool empty;\n")
+ open_layout(t,named)
+ write("{ size_t tag; union { bool empty;\n")
  for i in 1..arity(d) {
   let payload=member_type(d,i)
   if payload!=TUnit {
@@ -188,9 +189,8 @@ fn emit_sum(mut self:Compiler,d:usize)->Unit = {
    write(";\n")
   }
  }
- write("} data; } ty_")
- write(type_key(t))
- write(";\n")
+ write("} data; }")
+ close_layout(t,named)
  if applied { emit_arithmetic_result(d) }
  for i in 1..(if applied || template_of(d)!=0 then 1 else arity(d)) {
   let v=child(d,i)

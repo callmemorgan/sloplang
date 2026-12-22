@@ -362,11 +362,18 @@ def check_state_writes(functions):
 def check_bindings(functions):
     # These checks tie the frame assumptions to the active binding rules.
     # They do not model all scopes or the implementation of the local table.
+    # A stored function's name gets one more check, which only reports.
     name, ty, target = map(scan.var, ("name", "ty", "target"))
+    stored = ("branch", ("call", "function_value", ty), ("block", ("call", "callback_binding", ID)))
+    match functions["callback_binding"][-1]:
+        case ("block", ("bind", "n", _), ("bind", "conflict", _), ("call", "need", _, ("variable", "site"), _)):
+            pass
+        case _:
+            raise ValueError("review stored function names")
     match functions["bind"][-1]:
         case ("block", ("bind", "name", ("call", "text", ("variable", "id"))), _,
-              ("call", "need", unique, ("variable", "id"), _), push):
-            if (unique != type_is(("call", "binding_type", name), "TUnknown")
+              ("call", "need", unique, ("variable", "id"), _), named, push):
+            if (named != stored or unique != type_is(("call", "binding_type", name), "TUnknown")
                     or push != ("call", "bind_local", name, ty, scan.var("can_write"))):
                 raise ValueError("review shadowing and binding mutability")
         case _:
@@ -454,11 +461,18 @@ def expression_cases(functions):
               ("either", ("either", ("compare", ("call", "inferred_type", ID), "!=", scan.var("TUsize")), complement), explicit))
     binding = ("bind", "k", ("call", "node_kind", ID))
     want = scan.var("want")
+    # Only a callback type can leave the match. Everything after that test
+    # decides which callback values still need a signature check.
+    match functions["supplies_callback"][-1]:
+        case ("both", callback, _) if callback == ("compare", ("call", "callback_id", want), "!=", ZERO):
+            pass
+        case _:
+            raise ValueError("review callback values")
     match functions["write_expr"][-1], functions["check_as"][-1]:
         case (("block", writer, ("branch", guard, _, emitted)),
               ("block", checker, _, ("branch", callback, _, checked), *_)) if (
                 writer == checker == binding and guard == bypass and functions["arithmetic_op"][-1] == arithmetic
-                and callback == ("compare", ("call", "callback_id", want), "!=", ZERO)):
+                and callback == ("call", "supplies_callback", ID, want)):
             arms = kind_cases(emitted, "write_expr")
             check_comparison(functions, arms["KCompare"])
             return kind_cases(checked, "check_as"), arms

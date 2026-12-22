@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**M7 through M39 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
+**M7 through M40 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
 
 | Start here | What to try |
 | --- | --- |
@@ -163,6 +163,7 @@ flowchart TD
 | M37 · Work with bits | [Delivered](#m37-work-with-bits) | Compare every operator with exact arithmetic at every integer width. Stop on a shift count that is out of range. |
 | M38 · Return a value and change an argument | [Delivered](#m38-return-a-value-and-change-an-argument) | Compare random expressions with an interpreter that runs them left to right. Update the caller on every exit. |
 | M39 · Let modules import each other | [Delivered](#m39-let-modules-import-each-other) | Load a cycle from any starting file. Keep visibility, layout and reuse checks unchanged. |
+| M40 · Store functions in data | [Delivered](#m40-store-functions-in-data) | Hold a function in a record, union, vector and local. Reject captures, effects outside the type and unbounded recursion. |
 
 ## How we judge progress
 
@@ -226,6 +227,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M37 | [Work with bits](#m37-work-with-bits) |
 | M38 | [Return a value and change an argument](#m38-return-a-value-and-change-an-argument) |
 | M39 | [Let modules import each other](#m39-let-modules-import-each-other) |
+| M40 | [Store functions in data](#m40-store-functions-in-data) |
+
+### M40. Store functions in data
+
+TypeScript's checker has about 490 closures and several tables of functions. Slop could pass a function to a call, but it could not store one. A `static fn` type now marks a function without captures so it can live in ordinary data. [The commands example](../examples/commands.slop) looks one up by name.
+
+[The tests](../bootstrap/test_static_functions.py) store functions in every kind of value, including a record whose function takes that same record. They also check that a captured local, an effect outside the type, and endless recursion are all caught. This closes the four gaps that the TypeScript port found. A closure that keeps captured values still needs a record to hold them.
 
 ### M39. Let modules import each other
 

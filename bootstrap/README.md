@@ -366,6 +366,10 @@ At each call, Slop combines the helper's own operations and explicit effects wit
 
 The checker repeats this analysis after a body edit, including on reused definitions. [Focus](../tools/focus.md#inspect-callback-effects) shows the effects at a call. A [diagnostic path](../compiler/host_effect_trace.slop) can lead through a helper and its callback to the operation or the declared effect that requires permission.
 
+### Stored functions
+
+A `static fn` type is a plain C function pointer. The [checker](../compiler/callbacks.slop) rejects captures for these types, so a stored value never points at a local. If a program declares one, the C output names every record and union before defining any of them, so a record can hold a function that takes that same record. Calling a stored function counts the full effect row of its type.
+
 ### Scoped callbacks
 
 [Lambda lifting](../compiler/host_lambdas.slop) gives each inline callback a private function with concrete argument types and its own control flow. The copy starts with fresh bounds and arithmetic facts. The [proof checks](../lab/prove_bounds.py) recognize the header, body copy and the two syntax forms used for a provider and a case preview. They leave general closure safety to the checker and tests.

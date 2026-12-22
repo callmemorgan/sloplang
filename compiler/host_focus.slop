@@ -185,9 +185,13 @@ fn focus_reference(in self:Compiler,uses:FocusUses,site:usize)->Unit = {
  if self.config.query.across { word_push(uses.sites,site) }
 }
 
-fn focus_provider(in self:Compiler,uses:FocusUses,bound:WordMap,arg:usize)->Unit =
+// The walk counts names of known functions. Only the other providers, such
+// as built-in ones, are left to record here.
+fn focus_provider(in self:Compiler,index:FocusIndex,uses:FocusUses,bound:WordMap,arg:usize)->Unit =
  if is_kind(arg,KVariable) && map_get(bound,spelling(arg,0))==0 {
-  focus_reference(uses,child(arg,0))
+  if focus_function(index,focus_key(FileId(module_of(arg)),spelling(arg,0))).raw==0 {
+   focus_reference(uses,child(arg,0))
+  }
  }
 
 fn focus_call(in self:Compiler,index:FocusIndex,uses:FocusUses,scope:FocusScope,call:NodeId)->Unit = {
@@ -203,7 +207,9 @@ fn focus_call(in self:Compiler,index:FocusIndex,uses:FocusUses,scope:FocusScope,
  let d=focus_function(index,key)
  let result=!compiler_mode() && result_case(callee) && d.raw==0 &&
   !map_has(index.cases,key) && !map_has(index.imports,key) && !map_has(index.types,key)
- if !result && !map_has(scope.callbacks,callee) {
+ // A local that holds a stored function is not an unresolved call.
+ let local=map_get(scope.bound,callee)!=0 && d.raw==0 && !map_has(index.imports,key)
+ if !result && !local && !map_has(scope.callbacks,callee) {
   focus_reference(uses,if applied then child(target.raw,0) else target.raw)
   let count=arity(call.raw)
   if parallel_fold(callee) && !compiler_mode() && !core_mode() then {
@@ -211,8 +217,8 @@ fn focus_call(in self:Compiler,index:FocusIndex,uses:FocusUses,scope:FocusScope,
    let n=if callee=="walk_files" then 9 else if callee=="sum_files_limited" ||
     callee=="sum_files_joined" || callee=="probe_files" then 7 else 6
    if count==n {
-    focus_provider(uses,scope.bound,child(call.raw,count-1))
-    if two { focus_provider(uses,scope.bound,child(call.raw,count-2)) }
+    focus_provider(index,uses,scope.bound,child(call.raw,count-1))
+    if two { focus_provider(index,uses,scope.bound,child(call.raw,count-2)) }
    }
   } else if d.raw!=0 {
    let params=child(d.raw,if generic(d.raw) then 2 else 1)
@@ -223,7 +229,7 @@ fn focus_call(in self:Compiler,index:FocusIndex,uses:FocusUses,scope:FocusScope,
     for i in 1..arity(group) {
      if pos>1 {
       pos=pos-1
-      if callback { focus_provider(uses,scope.bound,child(call.raw,pos)) }
+      if callback { focus_provider(index,uses,scope.bound,child(call.raw,pos)) }
      }
     }
    }
@@ -254,7 +260,8 @@ fn focus_walk(in self:Compiler,index:FocusIndex,uses:FocusUses,scope:FocusScope,
   }
  } else if k==KVariable then {
   let name=spelling(id,0)
-  if map_has(index.cases,focus_key(FileId(module_of(id)),name)) && map_get(scope.bound,name)==0 {
+  let key=focus_key(FileId(module_of(id)),name)
+  if map_get(scope.bound,name)==0 && (map_has(index.cases,key) || focus_function(index,key).raw!=0) {
    focus_reference(uses,child(id,0))
   }
  } else if k==KField || k==KLength || k==KProject || k==KBorrowMut {

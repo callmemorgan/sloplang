@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from bootstrap.sources import compiler_path
-from tools.focus import ROOT
+from tools.focus import Program, ROOT
 
 SLOPC = compiler_path()
 
@@ -138,6 +138,33 @@ pub fn echo[T](x:T)->T = x
             generic = self.query("echo", *flags)
             self.assertEqual(generic["callers"], ["lib.slop.unused", "lib.slop.run"])
             self.check_sites(generic["sites"])
+
+    def test_stored_functions_are_source_references(self):
+        self.write("entry.slop", "use lib.{run}\nfn main()->Unit = print_num(run())")
+        self.write("lib.slop", """use shared.{Act,inc}
+type Box = {act:Act}
+fn twice(n:usize)->usize = n*2
+fn near()->Box = Box(twice)
+fn far()->Box = Box(inc)
+fn hidden(inc:usize)->usize = inc
+pub fn run()->usize = {
+  let act=near().act
+  let other:Act=inc
+  act(1)+other(2)+hidden(3)
+}
+""")
+        self.write("shared.slop", """pub type Act = static fn(usize)->usize !{}
+pub fn inc(n:usize)->usize = n+1
+""")
+        for flags in [(), ("--checked",)]:
+            for name, callers in (("twice", ["lib.slop.near"]), ("inc", ["lib.slop.far", "lib.slop.run"])):
+                stored = self.query(name, *flags)
+                self.assertEqual(stored["callers"], callers)
+                self.assertEqual(len(stored["sites"]), len(callers))
+                self.check_sites(stored["sites"])
+        for name, callers in (("twice", ("near",)), ("inc", ("far", "run"))):
+            program = Program.load(self.work / "lib.slop", SLOPC, self.work)
+            self.assertEqual(program.callers(name), callers)
 
     def test_constructors_ignore_match_labels_and_shadowing(self):
         self.write("entry.slop", "use lib.{run}\nfn main()->Unit = print_num(run())")

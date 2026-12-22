@@ -27,6 +27,7 @@ adjust	examples/adjust.slop		-7\n25\noverflow\noverflow\n		0
 permissions	examples/permissions.slop		rwxr-xr-x\nr-xr-xr-x\n365\n		0
 calculator	examples/calculator.slop		114\n11\n		0
 nested	examples/nested.slop		325\n		0
+commands	examples/commands.slop		13\n7\n42\nunknown command\n		0
 copy_file	examples/copy_file.slop			usage: copy_file SOURCE NEW_PATH\n	2
 inspect_file	examples/inspect_file.slop			usage: inspect_file file|link PATH\n	2
 text	examples/text.slop	A\xc3\xa9\xf0\x9f\x8e\xaf	bytes 7\nscalars 3\n		0

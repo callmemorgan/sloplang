@@ -456,7 +456,7 @@ fn emit_translation(mut self:Compiler,driver:Bool)->Unit = {
  if hosted() { emit_state() }
  for i in 0..arity(file) {
   let d=child(file,i)
-  if is_kind(d,KCallback) { emit_callback(d) }
+  if is_kind(d,KCallback) && !static_callback(d) { emit_callback(d) }
  }
  functions(true)
  if !compiler {

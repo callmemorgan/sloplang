@@ -192,7 +192,7 @@ fn spelling(in self:Compiler,id index:usize)->Bytes = text(child(id,index))
 
 fn value_type(in self:Compiler,t:Type)->Bool = scalar(t) || resource(t) ||
  (compiler_mode() && (t==TMark || t==TToken)) ||
- (!state_type(t) && type_id(t)!=0 && callback_id(t)==0 && !owner_result(t) && !record_owner(t))
+ (!state_type(t) && type_id(t)!=0 && (callback_id(t)==0 || function_value(t)) && !owner_result(t) && !record_owner(t))
 
 fn param_type(in self:Compiler,g:usize)->Type = {
  let mode=node_kind(g)

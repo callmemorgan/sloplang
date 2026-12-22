@@ -192,7 +192,7 @@ Slop infers type arguments from the expected result, other arguments and named c
 
 Import the [standard helpers](../examples/generics.slop) with `use std.option.{Option,map,unwrap_or}`, `use std.pair.{Pair,swap}` or `use std.result.{map_ok,map_error,and_then}`. The compiler checks each concrete specialization. An unused generic function body can still have type errors.
 
-Records and functions can specialize on owned types. For `type Box[T] = {value:T}`, a `Box[usize]` stays copyable while a `Box[Vec[usize]]` owns its vector. A function can borrow an owned value with `in` or `mut`, or return a fresh or moved one. Ordinary union payloads and callbacks still require copyable values. Views, callbacks and `Unit` cannot fill a user-defined type parameter. Built-in `Result` also permits `Unit`, `ByteVec`, `Vec[T]` and owning records as its success type. Recursive layouts are unsupported.
+Records and functions can specialize on owned types. For `type Box[T] = {value:T}`, a `Box[usize]` stays copyable while a `Box[Vec[usize]]` owns its vector. A function can borrow an owned value with `in` or `mut`, or return a fresh or moved one. Ordinary union payloads and callbacks still require copyable values. Views, scoped callbacks and `Unit` cannot fill a user-defined type parameter. Built-in `Result` also permits `Unit`, `ByteVec`, `Vec[T]` and owning records as its success type. Recursive layouts are unsupported.
 
 Use `T:Copy` to require a plain value. Numbers, `Bool`, immutable `Bytes` and aggregates built from them qualify. The compiler checks every field and variant, including private ones. An owning vector, borrowed view, callback or resource handle fails the check. [`first`](../examples/pipeline.slop) borrows the slice and returns a copy of one element. `Copy` is the only supported bound.
 
@@ -212,6 +212,27 @@ fn main()->Unit = {
 The callback type supplies the parameter types. A simple expression can help infer a missing result type. For a block, match, nested lambda or `?`, give the call a result context when needed. You can spell out the types as `map[usize,usize](Some(3),|x| x+offset)`. An early `return` or `?` exits the lambda itself.
 
 A lambda can copy immutable plain locals, including `Bytes` and records without handles. It cannot capture a mutable binding, owner, view, resource handle, callback or implicit `self`. Bind the plain value you need before the call. You can forward a callback to another helper. You cannot store or return it. The [cost comparison](../benchmarks/iteration/README.md#capturing-a-threshold) shows when a named helper uses fewer tokens.
+
+### Stored functions
+
+Add `static` to a function type when its values need to live in data.
+
+```slop
+type Action = static fn(usize,usize)->usize !{}
+type Command = {name:Bytes,run:Action}
+
+fn add(a b:usize)->usize = a+b
+fn apply(c:Command,a b:usize)->usize = {
+  let action=c.run
+  action(a,b)
+}
+```
+
+A static function captures nothing. You can store one in a record, union, vector or local, pass it to a function, or return it. Use the name of a declared function, such as `Command("add",add)`, or a lambda without captures, such as `Command("scale",|a b| a*b)`. A local needs its type written out, as in `let f:Action=add`.
+
+Bind a stored function to a local before you call it. Each call counts every effect listed in the type, because Slop cannot tell which function is inside. Storing a function has no effects. Two function types with the same signature are still different types, and `==` does not compare functions.
+
+Without `static`, a callback can [capture local values](#scoped-lambdas) but only lasts for the call that receives it. Try [the commands example](../examples/commands.slop). The verifier does not cover stored functions yet, so build code that uses them with `--no-verify`.
 
 ### Growable vectors
 
@@ -240,7 +261,7 @@ fn head[T](in xs:Vec[T])->T !{} = xs[0]
 
 A vector can hold plain values, other vectors, `ByteVec` buffers and records that own their fields. For a `Vec[Vec[u8]]`, transfer a row with `rows.push(move(row))` or start an empty one with `rows.push(Vec[u8]())`. Read `rows[i][j]`, write with `rows[i].push(65)` or take ownership with `let last=rows.pop()`. Indexing an owner borrows it, and each index runs once before the method arguments. Taking a view of a row keeps the whole outer vector borrowed until the block ends because slot indices alone never prove disjointness. Try [the transpose example](../examples/transpose.slop).
 
-Shared resource handles, views, callbacks and `Unit` cannot be elements. Out-of-bounds access and popping from an empty vector stop the program. See [the storage rules](../bootstrap/README.md#storage-and-borrowing) and [line offsets](../examples/line_offsets.slop).
+Shared resource handles, views, scoped callbacks and `Unit` cannot be elements. [Stored functions](#stored-functions) can. Out-of-bounds access and popping from an empty vector stop the program. See [the storage rules](../bootstrap/README.md#storage-and-borrowing) and [line offsets](../examples/line_offsets.slop).
 
 For copyable element types, import the [vector helpers](../std/vec.slop) with `use std.vec.{get,first,last,extend,copy}` and `use std.option.{Option,unwrap_or}`. The read-only queries `get(xs,i)`, `first(xs)` and `last(xs)` return `Option[T]` and produce `None` for missing items. Provide a default with `unwrap_or(get(xs,i),fallback)`.
 

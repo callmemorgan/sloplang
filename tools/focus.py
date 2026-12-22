@@ -77,6 +77,8 @@ def declarations(compiler, data):
         if kind == "private_record" or opaque:
             # Context keeps the source declaration, including the modifier.
             kind = "record"
+        elif kind == "static_callback":
+            kind = "callback"
         base = len(stack) - int(count)
         if event not in ("L", "N") or not 0 <= base <= len(stack) or not 0 <= int(lo) <= int(hi) <= len(data):
             raise ValueError("malformed syntax tree")
@@ -506,6 +508,8 @@ class Program:
                 callee = target.text(self.data)
                 if callee in parameters:
                     continue  # Its type and effect row come from the enclosing signature.
+                if callee in bound and callee not in self.signatures and callee not in self.imported:
+                    continue  # A local holds a stored function.
                 if (self.file is not None and callee in ("Ok", "Err")
                         and callee not in self.signatures and callee not in self.imported):
                     continue
@@ -525,10 +529,12 @@ class Program:
                     tag = case.text(self.data)
                     if tag in self.constructors:
                         types.add(self.constructors[tag])
-            elif self.constructors and item.kind == "variable":
-                case = item.children[0].text(self.data)
-                if case in self.constructors and case not in bound:
-                    calls.add(case)
+            elif item.kind == "variable":
+                # A constructor, or a function passed or stored by name.
+                value = item.children[0].text(self.data)
+                known = value in self.constructors or value in self.functions or value in self.imported
+                if known and value not in bound:
+                    calls.add(value)
         return calls, types, has_match
 
     def callers(self, name):

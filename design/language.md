@@ -40,7 +40,7 @@ binding    = name [":" bound {"+" bound}]
 effects    = "!{" [label {"," label}] ["|" rowvar] "}"
 label      = name | "drop" "[" type "]"
 type_decl  = ["pub"] "type" name [generics] "=" (["private"] record | variant {"|" variant} | callback) ["where" logic]
-callback   = "fn" "(" [type {"," type}] ")" "->" type effects
+callback   = ["static"] "fn" "(" [type {"," type}] ")" "->" type effects
 type_args  = "[" type {"," type} "]"
 call       = name [type_args] "(" [argument {"," argument}] ")"
 variant    = Tag ["(" type {"," type} ")"]

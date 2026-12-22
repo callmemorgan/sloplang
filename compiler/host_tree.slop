@@ -4,10 +4,12 @@
 fn store_node(mut self:Compiler,name:Bytes,start end count:usize)->Unit = {
  // Constructor visibility is a property of a record. Its fields, type
  // identity, layout and equality follow the usual record rules.
+ // The same mark on a callback says that it never carries captures.
  let hidden=name=="opaque_record"
- let restricted=hidden || name=="private_record"
+ let stored=name=="static_callback"
+ let restricted=hidden || name=="private_record" || stored
  let piped=name=="pipe"
- let kind=if restricted then KRecord else if piped then KCall else parse_kind(name)
+ let kind=if stored then KCallback else if restricted then KRecord else if piped then KCall else parse_kind(name)
  if piped { pipe_arguments(count) }
  if kind==KInvalid then syntax_issue("syntax",start,end,"unknown syntax node kind")
  else append_node(kind,start,end,count)

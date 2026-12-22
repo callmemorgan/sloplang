@@ -148,18 +148,22 @@ def check_kinds(program, functions, records):
         raise ValueError("review proof-only kinds")
 
     kind, start, end, count = map(var, ("kind", "start", "end", "count"))
-    # A private record keeps its fields. A pipe swaps the input and name
-    # in the parser's pending stack before constructing one ordinary call.
+    # A private record keeps its fields. A static callback is a callback
+    # with the same mark. A pipe swaps the input and name in the parser's
+    # pending stack before constructing one ordinary call.
     table = ("field", "self", "nodes")
     last = ("slot_index", table, ("sub", ("project", table, "len"), ("number", "1")))
-    hidden, restricted = var("hidden"), var("restricted")
+    hidden, stored, restricted = var("hidden"), var("stored"), var("restricted")
     piped = var("piped")
     if functions["store_node"][-1] != (
             "block", ("bind", "hidden", ("compare", var("name"), "==", string("opaque_record"))),
-            ("bind", "restricted", ("either", hidden, ("compare", var("name"), "==", string("private_record")))),
+            ("bind", "stored", ("compare", var("name"), "==", string("static_callback"))),
+            ("bind", "restricted", ("either", ("either", hidden, ("compare", var("name"), "==",
+                                                                  string("private_record"))), stored)),
             ("bind", "piped", ("compare", var("name"), "==", string("pipe"))),
-            ("bind", "kind", ("branch", restricted, var("KRecord"),
-                              ("branch", piped, var("KCall"), ("call", "parse_kind", var("name"))))),
+            ("bind", "kind", ("branch", stored, var("KCallback"),
+                              ("branch", restricted, var("KRecord"),
+                               ("branch", piped, var("KCall"), ("call", "parse_kind", var("name")))))),
             ("branch", piped, ("block", ("call", "pipe_arguments", count))),
             ("branch", kind_is(kind, "invalid"),
              ("call", "syntax_issue", string("syntax"), start, end, string("unknown syntax node kind")),

@@ -13,7 +13,7 @@ fn call_witness(in self:Compiler,call bit:usize,fixed:Bool)->EffectWitness = {
  if target==0 then {
   if has_effect(primitive_effects(site),bit) { result=local }
  } else if is_kind(target,KCallback) then {
-  if !fixed && has_effect(bound_effects(target),bit) { result=local }
+  if (!fixed || static_callback(target)) && has_effect(bound_effects(target),bit) { result=local }
  } else if fold && has_effect(fold_effects(text(site)),bit) then { result=local }
  else if has_effect(fixed_effects(target),bit) && number_of(child(target,1))!=0 then {
   result=EffectWitness(site,target,if fold then child(target,0) else 0)

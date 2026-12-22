@@ -2,6 +2,7 @@ fn bind(mut self:Compiler,id:usize,ty:Type,can_write first:Bool)->Unit = {
  let name=text(id)
  need(first || name!="self",id,"self must be the first parameter")
  need(binding_type(name)==TUnknown,id,"duplicate local or parameter")
+ if function_value(ty) { callback_binding(id) }
  bind_local(name,ty,can_write)
 }
 
@@ -209,6 +210,8 @@ fn check_local(mut self:Compiler,id:usize,k:NodeKind)->Unit = {
   set_fact(child(id,0),EmptyConstructor)
   annotate(id,return_type(spelling(id,0)))
  } else if k==KVariable || k==KBorrowMut then {
+  need(ty!=TUnknown || k!=KVariable || return_type(spelling(id,0))==TUnknown,id,
+    "a function needs a type here, as in let f:Handler=name")
   // Only a writable parameter accepts a field path. check_place handles it.
   need(arity(id)==1 || k!=KBorrowMut,id,"a mut field argument requires a writable parameter")
   need(arity(id)==1,id,"expected a writable field argument")
@@ -290,7 +293,7 @@ fn check_as(mut self:Compiler,id:usize,want:Type,callee:Bytes,argument:usize)->U
  if k==KVariable && binding_type(spelling(id,0))==TUnknown && callback_id(want)==0 {
   resolve_bare(id)
  }
- if callback_id(want)!=0 then {
+ if supplies_callback(id,want) then {
   if k==KLambda then lift_lambda(id,want) else supply_callback(id,want)
  }
  else match k {
@@ -338,7 +341,7 @@ fn check_as(mut self:Compiler,id:usize,want:Type,callee:Bytes,argument:usize)->U
    KArm | KLambda | KAlternatives | KUnit | KInvalid => bad_expr(id)
  }
  let actual=inferred_type(id)
- if callback_id(actual)!=0 {
+ if callback_id(actual)!=0 && !function_value(actual) {
   need(same_type(actual,want) && (k==KVariable || k==KLambda),id,"callback escapes its parameter")
  }
  if owner_result(actual) { need(k==KCall,id,"an owned Result requires a direct call") }
