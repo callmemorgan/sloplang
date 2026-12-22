@@ -316,7 +316,8 @@ def explain(info):
     source = info.get("file")
     pos = f'{info["file"]}:{info["line"]}:{info["column"]} ' if info.get("file") else ""
     name = info.get("instance", info.get("function"))
-    head = f"{name} — " if name else ""
+    named = name and info.get("witness") == "executable" and info["message"].startswith(name+" ")
+    head = f"{name} — " if name and not named else ""
     lines = [pos + head + info["message"]]
     if info.get("goal"):
         contract = info.get("contract_file")

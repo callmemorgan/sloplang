@@ -174,7 +174,7 @@ def trace(proof, code, exits, start, work, cases):
     code.pos, previous, edges, depth, live, slots = start
     frames = [Block() for _ in range(depth)]
     stack = []
-    or_value = xor_value = None
+    or_value = xor_value = masked = None
     extended = {}
 
     def pop(expect=None):
@@ -199,6 +199,11 @@ def trace(proof, code, exits, start, work, cases):
         if id(value) in extended:
             return extended[id(value)][1]
         return signed(ops, value, width)
+
+    def nonzero(word):
+        if masked and word is masked[0]:
+            return ops.Not(masked[1])
+        return word != 0
 
     def flag(test):
         stack.append((32, ops.If(test, 1, 0)))
@@ -262,7 +267,7 @@ def trace(proof, code, exits, start, work, cases):
             edges += 1
             if depth >= len(frames) or edges > MAX_EDGES:
                 raise Invalid("invalid branch depth or too many branches")
-            test = ops.BoolVal(True) if op == 0x0c else pop(32) != 0
+            test = ops.BoolVal(True) if op == 0x0c else nonzero(pop(32))
             if stack:
                 raise Invalid("branch carries unexpected stack values")
             closed = op == 0x0c
@@ -293,7 +298,7 @@ def trace(proof, code, exits, start, work, cases):
                 raise Invalid("missing select operands")
             bits = stack[-1][0]
             no, yes = pop(bits), pop(bits)
-            stack.append((bits, ops.If(test != 0, yes, no)))
+            stack.append((bits, ops.If(nonzero(test), yes, no)))
         elif 0x20 <= op <= 0x22:  # local.get, set, tee
             index = code.integer()
             if index >= len(slots):
@@ -332,7 +337,11 @@ def trace(proof, code, exits, start, work, cases):
                     push(bits, ops.If(machine_words.xor_sign(a, b, narrow), -1, 0))
                     continue
             push(bits, binary(proof, index, bits, x, y, live))
-            if index == 8:
+            if index == 7 and or_value:
+                empty = machine_words.masked_or_zero(ops, x, y, or_value, bits)
+                if empty is not None:
+                    masked = stack[-1][1], empty
+            elif index == 8:
                 or_value = stack[-1][1], x, y
             elif index == 9:
                 xor_value = stack[-1][1], bits, x, y

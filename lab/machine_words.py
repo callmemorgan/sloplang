@@ -16,21 +16,51 @@ def xor_sign(x, y, bits):
     return (x % modulus >= modulus//2) != (y % modulus >= modulus//2)
 
 
-def unsigned_less(ops, x, y, disjunction):
+def or_parts(value, disjunction, bits):
+    word, a, b = disjunction
+    if value is word:
+        return a, b
+    if bits and value.eq(word % (1 << bits)):
+        # A low-byte read of a wider OR sees only the two low bytes.
+        return a % (1 << bits), b % (1 << bits)
+    return None
+
+
+def masked_or_zero(ops, x, y, disjunction, bits):
+    """Test a run of bits in x | y, preserving unrelated bits in the word."""
+    for word, mask in ((x, y), (y, x)):
+        value = ops.simplify(mask)
+        if not ops.is_int_value(value):
+            continue
+        n = value.as_long()
+        lo = n & -n
+        hi = n + lo
+        if n > 0 and hi & (hi-1) == 0:
+            pair = or_parts(word, disjunction, bits)
+            if pair is not None:
+                a, b = pair
+                return ops.And(a % hi < lo, b % hi < lo)
+    return None
+
+
+def unsigned_less(ops, x, y, disjunction, bits=None):
     """Use (a | b) < 2**k iff both unsigned operands fit k bits.
 
     Keep the actual word for every other use. Identity ties the shortcut
     to the exact value written by OR, even across register overwrites.
     """
     if disjunction is not None:
-        word, a, b = disjunction
-        if x is word or y is word:
-            constant = ops.simplify(y if x is word else x)
-            if ops.is_int_value(constant):
-                limit = constant.as_long() + (0 if x is word else 1)
-                if limit > 0 and limit & (limit-1) == 0:
+        for word, other, reverse in ((x, y, False), (y, x, True)):
+            constant = ops.simplify(other)
+            if not ops.is_int_value(constant):
+                continue
+            limit = constant.as_long() + int(reverse)
+            if limit > 0 and limit & (limit-1) == 0:
+                pair = or_parts(word, disjunction, bits)
+                if pair is not None:
+                    a, b = pair
                     fits = ops.And(a < limit, b < limit)
-                    return fits if x is word else ops.Not(fits)
+                    return ops.Not(fits) if reverse else fits
     return x < y
 
 

@@ -1,0 +1,8 @@
+pub fn retries(code:u32)->u8 !{}
+  ensures out<=2
+  ensures code!=503 || out==2
+= if code>=500 && code<600 then 2 else 0
+
+fn main()->usize !{}
+  ensures out==0
+= if retries(503)==2 then 0 else 1

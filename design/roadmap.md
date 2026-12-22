@@ -75,6 +75,7 @@ A program should say what it promises and carry enough information for the compi
 | V29a · [64-bit overflow checks](verification.md#unsigned-64-bit-multiplication) · Delivered | Link a standalone WebAssembly module without a wide multiplication helper. Verify a handwritten limit check, saturation, a fallback and wrapping on both WebAssembly and Linux x86-64. |
 | V29b · [Optimized overflow checks](verification.md#how-the-compiler-checks-a-product) · Delivered | Verify unsigned saturation at every width. Check two combined bounds and report a failing input when a strict comparison becomes inclusive. |
 | V29c · [Signed products](verification.md#signed-products-in-the-linked-code) · Delivered | Prove signed saturation, wrapping and overflow handling with both proof modes. Reject wrong sign bits, missing return paths and incompatible binaries. |
+| V30a · [Exact export results](verification.md#exact-export-results) · Delivered | Prove that each supported scalar export returns the same value as its source on every input. Accept equivalent instructions. Reject a changed answer that still meets the written contract. |
 
 [Try a small edit](../tools/focus.md#prove-a-generic-variant) that breaks a contract at one integer width and leaves the other intact.
 

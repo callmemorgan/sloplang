@@ -741,7 +741,7 @@ The [status filter](examples/contracts/service.slop) comes with a [saved proof](
 make check-certificate
 ```
 
-This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It creates native proofs for the [TypeScript reader](#prove-the-typescript-reader-from-source) and for the filter with both imports, along with a WebAssembly proof for binary search. It checks all three new proofs and replays 20 saved proofs for the 32-bit WebAssembly target. You do not need Zig or Z3 to run this command. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
+This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It creates native proofs for the [TypeScript reader](#prove-the-typescript-reader-from-source) and for the filter with both imports, along with a WebAssembly proof for binary search. It checks all three new proofs and replays 21 saved proofs for the 32-bit WebAssembly target. You do not need Zig or Z3 to run this command. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
 
 To make a new proof for your native target, [set up verification](#verify-a-program-before-you-run-it) and run both commands from the repository root.
 
@@ -771,7 +771,7 @@ From the repository root, run the [contract suite](examples/contracts/tests.tsv)
 make check-no-z3
 ```
 
-Expect `42/42 passed`. The suite covers 34 programs, and some run on more than one input. For example, the [supervised counter](#handle-a-missing-worker-reply) runs on both empty input and several lines of text.
+Expect `43/43 passed`. The suite covers 35 programs, and some run on more than one input. For example, the [supervised counter](#handle-a-missing-worker-reply) runs on both empty input and several lines of text.
 
 Slop generates a fresh proof, checks it against the source and builds the program from the checked tree. The test runner compares stdout, stderr and the exit status with the expected results. Python runs with third-party packages disabled. [Checking the linked instructions](design/verification.md#linked-integer-checks) is a separate step available for some programs.
 
@@ -1182,7 +1182,7 @@ You can use a Slop function from C or Python without writing a `main`. On Linux 
 ./slop lib examples/contracts/validated.slop --export selected --recheck build/filter.so
 ```
 
-Both commands prove the Slop source and verify that the linked function meets its contract for every `u32` input. The second command reads the file without loading it or calling a C compiler. To use the library you just built, call `slop_export_selected` with the [documented C types](design/verification.md#native-library-proofs).
+Both commands prove the Slop source and verify that the linked function meets its contract and returns the same value as the source for every `u32` input. The second command reads the file without loading it or calling a C compiler. To use the library you just built, call `slop_export_selected` with the [documented C types](design/verification.md#native-library-proofs).
 
 ```python
 from ctypes import CDLL, c_uint32
@@ -1194,6 +1194,36 @@ print([selected(n) for n in (499, 500, 599, 600)])
 ```
 
 This prints `[0, 1, 1, 0]`. Repeat `--export NAME` to include other public functions from the same file. Supply the same names when you recheck the library. The command requires both proofs and stops if the checker encounters an instruction it cannot handle.
+
+## Catch a stale binary even when the contract still holds
+
+The [retry policy](examples/contracts/retries.slop) allows at most two retries and promises two for status 503. The code chooses two retries for every status from 500 through 599. The contract leaves the answer for status 500 open.
+
+On Linux x86-64, build a library with the [saved proof](examples/contracts/retries-native.proof). Then make a copy of the source that starts retrying at 501.
+
+```sh
+./slop lib examples/contracts/retries.slop --export retries --proof examples/contracts/retries-native.proof -o build/retries.so
+sed 's/>=500/>=501/' examples/contracts/retries.slop > build/retries-501.slop
+./slop check build/retries-501.slop --no-z3
+./slop lib build/retries-501.slop --export retries --no-z3 --recheck build/retries.so
+```
+
+The edited source passes. Rechecking the old library fails.
+
+```text
+retries returns a different value from the checked Slop source
+retries(code=500)
+  → out=2, source=0
+```
+
+Here `out` is the value the linked instructions would return. The checker reads the file without executing it. Two different instruction sequences can pass if they return the [same result for every input](design/verification.md#exact-export-results).
+
+With Zig installed, try the same change on WebAssembly. Use the edited copy from above and the [WebAssembly proof](examples/contracts/retries-wasm.proof) for the original file.
+
+```sh
+./slop wasm examples/contracts/retries.slop --export retries --proof examples/contracts/retries-wasm.proof -o build/retries.wasm
+./slop wasm build/retries-501.slop --export retries --no-z3 --recheck build/retries.wasm
+```
 
 ## Check a transfer in linked code
 

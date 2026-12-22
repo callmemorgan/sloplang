@@ -176,6 +176,8 @@ class Obligation:
         self.simplify_words = split or spec.program.replaying
         self.product_guards = split and fn.node.nonlinear()
         self.integer_refutations = 0
+        self.result_check = None
+        self.expected = None
         for i, ((param, ty, _), bits) in enumerate(zip(params, self.params, strict=True)):
             width = spec.width(ty) if split and ty != "Bool" else bits
             word = self.ops.Int(f"machine_arg_{i}")
@@ -287,11 +289,24 @@ class Obligation:
             promise = check.predicate(clause, {**self.inputs, "out": out}, self.inputs)
             check_return(promise, "can violate its Slop postcondition", out=out)
 
+        # A weak postcondition can admit two different implementations.
+        # Justify equality once by the contract, or compare on every path.
+        if self.result_check is None:
+            from . import exact_result
+            self.result_check, self.expected = exact_result.plan(self, fn)
+            if self.result_check == "unique_contract":
+                self.count += 1
+                if not self.spec.program.replaying:
+                    self.integer_refutations += 1
+        if self.expected is not None:
+            check_return(out == self.expected, "returns a different value from the checked Slop source",
+                         out=out, source=self.expected)
+
     def report(self):
         row = {"name": self.name, "parameters": list(self.params), "results": list(self.results),
                "obligations": self.count}
         if self.name != "_start":
             fn = self.spec.exports[self.name]
             row.update(file=self.spec.program.paths[fn.file], parameter_types=[ty for _, ty, _ in fn.params],
-                       result_type=fn.result)
+                       result_type=fn.result, result_check=self.result_check)
         return row

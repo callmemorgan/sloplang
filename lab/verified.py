@@ -188,7 +188,7 @@ def describe(report, as_json):
             summary += f' exit status {proof["exit_status"]}'
         exports = [f["name"] for f in proof["functions"] if f["name"] != "_start"]
         if exports:
-            summary += (" and" if "exit_status" in proof else "") + " all inputs to " + ", ".join(exports)
+            summary += (" and" if "exit_status" in proof else "") + " exact results for all inputs to " + ", ".join(exports)
     for assumption in assumptions(report):
         summary += "\n" + assumption
     if safety:

@@ -182,11 +182,18 @@ class Machine:
 
     def arithmetic(self, op, bits, x, y):
         modulus = 1 << bits
-        if op in ("sub", "cmp", "dec", "add", "inc"):
+        if op == "adc":
+            carry = self.ops.If(self.condition(2), 1, 0)
+            total = x + y + carry
+            exact = signed(self.ops, x, bits) + signed(self.ops, y, bits) + carry
+            self.carry = total >= modulus
+            self.overflow = self.ops.Or(exact < -(modulus//2), exact >= modulus//2)
+            value = total % modulus
+        elif op in ("sub", "cmp", "dec", "add", "inc"):
             subtract = op in ("sub", "cmp", "dec")
             compute = operator.sub if subtract else operator.add
             if op not in ("inc", "dec"):
-                self.carry = (machine_words.unsigned_less(self.ops, x, y, self.or_value)
+                self.carry = (machine_words.unsigned_less(self.ops, x, y, self.or_value, bits)
                               if subtract else x+y >= modulus)
             exact = compute(signed(self.ops, x, bits), signed(self.ops, y, bits))
             self.overflow = self.ops.Or(exact < -(modulus//2), exact >= modulus//2)
@@ -209,6 +216,10 @@ class Machine:
         else:
             self.zero = value == 0
             self.sign = value >= modulus//2
+        if op == "test" and self.or_value:
+            empty = machine_words.masked_or_zero(self.ops, x, y, self.or_value, bits)
+            if empty is not None:
+                self.zero = empty
         if op == "cmp":
             # SF != OF exactly when the left signed operand is smaller.
             # Keep this shortcut only for the flags written by this cmp.
@@ -442,6 +453,10 @@ class Machine:
         elif op == 0x63 and bits == 64:
             reg, rm = self.modrm()
             self.put_signed(reg, 64, signed(self.ops, self.get(rm, 32), 32), 32)
+        elif op in (0xa8, 0xa9):  # test accumulator, immediate
+            width = 8 if op == 0xa8 else bits
+            mask = self.read(min(width//8, 4), extend=True) % (1 << width)
+            self.arithmetic("test", width, self.get(0, width), self.ops.IntVal(mask))
         elif op in (0x88, 0x89, 0x8a, 0x8b):
             reg, rm = self.modrm()
             width = bits if op & 1 else 8
@@ -499,7 +514,7 @@ class Machine:
 
     def compute(self, op, bits):
         src = None
-        group = ("add", "or", None, None, "and", "sub", "xor", "cmp")
+        group = ("add", "or", "adc", None, "and", "sub", "xor", "cmp")
         if op in (0x80, 0x81, 0x83, 0xc7):
             action, dst = self.modrm(group=True)
             if op == 0x80:
