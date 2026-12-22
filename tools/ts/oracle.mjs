@@ -106,5 +106,5 @@ for(const [i,f] of files.entries()){
   console.log(tree,merged?'-':sum,e,f)
  }
 }
+// Let Node drain stdout. A forced exit can discard buffered rows on a busy pipe.
 api.close?.()
-process.exit(0)

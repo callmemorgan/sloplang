@@ -118,6 +118,8 @@ To compare whole directories, you need Node, the TypeScript source at the commit
 TS_API=path/to/node_modules/typescript python3 -I tools/ts/compare.py build/sts path/to/TypeScript/tsc/testdata/tests/cases --show 3
 ```
 
+The [comparison tool](../../tools/ts/compare.py) requires exactly one complete row from each program for every file. If a row is missing, duplicated or malformed, it stops before reporting a match count. The [TypeScript reference tool](../../tools/ts/oracle.mjs) lets Node finish writing all rows before exiting. On Linux with Node installed, `make check-ts` includes an [offline test](../../tools/test_ts_compare.py) with a slow reader.
+
 The comparison covers every node, text and flag, along with the code and span of every syntax error. It skips files that are not valid UTF-8 and masks the flags that TypeScript's binder adds. Add `--bind` to compare those flags too, along with binding errors and the symbol of each named declaration.
 
 The npm package does not expose scopes or the control flow graph. To compare them, build [graph.go](../../tools/ts/graph.go) inside the TypeScript checkout, where it can call TypeScript's own binder. This needs Go.
