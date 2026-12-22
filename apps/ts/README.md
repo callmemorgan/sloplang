@@ -39,7 +39,19 @@ On a 32-bit target use [`utf8-32.proof`](utf8-32.proof). With [Z3 installed](../
 
 The edit allows overlong encodings. For example, the bytes `193, 129` would decode as `A`, which takes just one byte. The two-byte contract requires a value of at least 128, so the proof fails.
 
-When you build `sts`, the [build script](../../tools/ts/compile.py) replays the proofs for the reader and the [position calculations](positions.slop). It checks that each module’s C declarations and definitions match the ones in the full program. Only the module number may differ. Every public function in these two modules accepts every value of its input types. Slop checks the private helpers’ preconditions at each call. The C compiler and runtime remain trusted. The rest of the front end uses `--no-verify`.
+## What the build checks
+
+Running `make build/sts` replays the [listed proofs](modules.json) for the reader and the [position calculations](positions.slop). It checks 399 obligations across 31 functions. Every public function in those two files accepts every value of its input types. Slop checks the private helpers’ preconditions at each call.
+
+To see which files the proofs cover without building the parser, run this command from the repository root.
+
+```sh
+./slop check apps/sts.slop --root . --no-verify --module-proofs apps/ts/modules.json --json
+```
+
+The report says `"verification":"partial"`. In `modules`, the reader and position calculations have `"verification":"source"`. The other 13 files, including the parser and binder, have `"verification":"disabled"`. The C compiler and runtime remain trusted.
+
+The [build script](../../tools/ts/compile.py) uses Slop's [module checker](../../design/verification.md#check-selected-libraries) to compare each library with the generated C in the application. Omitting either proof stops the build. The script checks the inputs again after linking and keeps the previous executable if a check fails. Use `make build/sts` to give the parser the higher recursion limit it needs for deeply nested TypeScript.
 
 ## Where a line ends
 

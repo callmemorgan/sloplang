@@ -97,9 +97,13 @@ class Translation:
                 or type(prefix) is not int or type(end) is not int or not 0 < prefix < end < len(code)
                 or not code[:prefix].endswith(b"sizeof(s)-1})\n")):
             raise Failure("module_map", "invalid module map boundaries")
-        starts = (b"\n_Static_assert(",) if library else (b"int main(", b'#include "program_input.h"')
-        if not code.startswith(starts, end):
-            raise Failure("module_map", "missing target checks or program driver")
+        if library:
+            if not code.startswith(b"\n_Static_assert(", end):
+                raise Failure("module_map", "missing library target checks")
+        else:
+            driver = code[end:].removeprefix(b'#include "program_input.h"\n')
+            if not driver.startswith(b"int main(") or not driver.endswith(b" }\n") or driver.count(b"\n") != 1:
+                raise Failure("module_map", "unexpected code after the last module")
         groups = [[] for _ in data["modules"]]
         pos = prefix
         for part in mapping["parts"]:

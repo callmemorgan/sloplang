@@ -17,6 +17,7 @@ on:
       - 'std/**/*.slop'
       - 'apps/**/*.slop'
       - 'apps/ts/*.proof'
+      - apps/ts/modules.json
       - tools/app_test.py
       - tools/test_sts.py
       - tools/test_ts_reader.py
@@ -59,7 +60,7 @@ jobs:
           make -s check check-apps CFLAGS=-O1 APPFLAGS=-O0
           ./slop focus NodeKind --matches
           python3 -m unittest bootstrap.test_module_map
-          make -s check-certificate check-ts
+          make -s check-certificate check-ts build/sts APPFLAGS=-O0
           ./slop build examples/contracts/increment.slop --proof examples/contracts/increment.proof --require-code-proof -o build/increment
           ./slop check examples/contracts/increment.slop --proof examples/contracts/increment.proof --recheck build/increment
           build/increment

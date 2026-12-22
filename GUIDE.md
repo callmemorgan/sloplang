@@ -860,6 +860,8 @@ Use `--json` with `check` or `build` for a report with `"verification":"partial"
 
 To save a proof for your own library, run `./slop certify FILE --library NAME -o PROOF` with Z3 installed. Choose a pure library with no callbacks, recursion or `main`. Every public function in the library and its dependencies must accept every well-typed input. Private helpers can still use `requires`.
 
+For a larger example, [check the reader and position calculations in the TypeScript front end](apps/ts/README.md#what-the-build-checks). Its build requires both proofs every time.
+
 ## Build a byte search without Z3
 
 In `"abbc"`, both positions 1 and 2 hold `b`. The [binary search](examples/contracts/lower_bound.slop) must return 1 for that key. More generally, it finds the first position where the byte is at least as large as the key. If no byte qualifies, it returns the length.

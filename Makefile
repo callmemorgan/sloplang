@@ -445,11 +445,15 @@ check-apps: apps
 
 # The TypeScript parser nests deeper than the default recursion limit. The
 # runtime still stops before the stack runs out.
+# Replay the proofs for every requested build, even after a compiler change.
+.PHONY: build/sts
 build/sts: CPPFLAGS += -DSLOP_RECURSION_LIMIT=1000000
-build/sts: $(wildcard apps/ts/*.slop) apps/ts/utf8-32.proof apps/ts/utf8-64.proof apps/ts/positions.proof tools/ts/compile.py
-build/sts: private TRANSLATE = SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/ts/compile.py
+build/sts: apps/sts.slop apps/ts/modules.json tools/ts/compile.py | ready
+	@SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/ts/compile.py --no-verify --build \
+	    $(CC) -std=c11 $(CPPFLAGS) $(APPFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - -lm
+
 TRANSLATE = "$(SLOPC)" --root . --file "$<"
-$(addprefix build/,$(APPS) sts): build/%: apps/%.slop | ready
+$(addprefix build/,$(APPS)): build/%: apps/%.slop | ready
 	@set -eu; tmp=$@.$$$$; \
 	trap 'rm -f "$$tmp.c" "$$tmp.bin"' EXIT; \
 	$(TRANSLATE) > "$$tmp.c"; \

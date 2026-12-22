@@ -1,14 +1,87 @@
 """Check the TypeScript front end against trees and graphs recorded from TypeScript 7.1."""
+from hashlib import sha256
+import json
 from pathlib import Path
 import random
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
+from bootstrap.sources import compiler_path
+from lab import module_proofs, verified
 from tools.app_test import AppTests, ROOT
 from tools.ts import compile as sts
 
 FIXTURES = ROOT / "tools" / "ts" / "fixtures"
+
+
+def copy_sources(root):
+    shutil.copytree(ROOT/"apps/ts", root/"apps/ts")
+    shutil.copyfile(ROOT/"apps/sts.slop", root/"apps/sts.slop")
+    (root/"build").mkdir()
+    return root/"apps/ts"
+
+
+def check_attachment(case, compiler, standalone, fragments):
+    code, proof, library = standalone
+    app = module_proofs.application(compiler, ROOT/"apps/sts.slop", ROOT, None)
+    parts = module_proofs.Translation.read(app, app["candidate_c"].encode())
+    match = module_proofs.match_library
+    case.assertTrue(match(app, parts, code, proof, library).startswith(b"\n_Static_assert("))
+    for fragment in fragments:
+        with case.subTest(fragment=fragment):
+            case.assertIn(fragment, code)
+            changed = code.replace(fragment, b"!" * len(fragment))
+            # Recompute the digest to exercise the comparison itself.
+            updated = dict(proof, c_sha256=sha256(changed).hexdigest())
+            with case.assertRaises(verified.Failure):
+                match(app, parts, changed, updated, library)
+    slot = [m["path"] for m in app["modules"]].index(proof["file"])
+    pieces = parts.parts[slot]
+    pieces[-1] = pieces[-1][:-1] + b"!"
+    with case.assertRaisesRegex(verified.Failure, "different C"):
+        match(app, parts, code, proof, library)
+
+
+class BuildTests(unittest.TestCase):
+    def setUp(self):
+        self.compiler = compiler_path()
+        if sts.READER.width(self.compiler, ROOT) != 64:
+            self.skipTest("sts requires 64-bit words")
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.sources = copy_sources(self.root)
+        self.output = self.root/"build/sts"
+        self.output.write_bytes(b"previous")
+
+    def test_shorter_lists_cannot_silently_drop_a_required_proof(self):
+        path = self.sources/"modules.json"
+        rows = json.loads(path.read_bytes())
+        for name in ("positions.slop", "utf8.slop"):
+            with self.subTest(source=name):
+                path.write_text(json.dumps([row for row in rows if row["source"] != name]))
+                with self.assertRaisesRegex(ValueError, "sts requires"):
+                    sts.build(self.compiler, self.root, ["/no-cc"])
+                self.assertEqual(self.output.read_bytes(), b"previous")
+
+    def test_change_during_link_preserves_previous_executable(self):
+        # The driver has passed the C to cc before the proof changes.
+        linker = """from pathlib import Path
+import sys
+assert b"slop_program_init" in sys.stdin.buffer.read()
+output = Path(sys.argv[-1])
+output.write_bytes(b"new")
+output.chmod(0o755)
+with Path(sys.argv[1]).open('ab') as f:
+    f.write(b' ')
+"""
+        command = [sys.executable, "-c", linker, self.sources/"positions.proof"]
+        with self.assertRaises(verified.Failure) as failure:
+            sts.build(self.compiler, self.root, command)
+        self.assertEqual(failure.exception.fields["code"], "stale_context")
+        self.assertEqual(self.output.read_bytes(), b"previous")
+        self.assertEqual(list(self.output.parent.iterdir()), [self.output])
 
 
 class ParserTests(AppTests):

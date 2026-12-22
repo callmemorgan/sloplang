@@ -1,0 +1,4 @@
+[
+  {"source": "utf8.slop", "entry": "char_at", "proof": "utf8-64.proof"},
+  {"source": "positions.slop", "entry": "raw_tag", "proof": "positions.proof"}
+]

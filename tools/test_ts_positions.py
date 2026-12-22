@@ -3,7 +3,6 @@
 from itertools import product
 from pathlib import Path
 import re
-import shutil
 import struct
 import subprocess
 import sys
@@ -12,7 +11,8 @@ import unittest
 
 from bootstrap.sources import compiler_path
 from bootstrap.test_file_input import build_c
-from lab import verified
+from lab import module_proofs, verified
+from tools.test_sts import check_attachment, copy_sources
 from tools.ts import compile as sts
 
 
@@ -25,31 +25,26 @@ class Positions(unittest.TestCase):
             cls.app, cls.reports = sts.translate(cls.compiler)
         except sts.UnsupportedTarget as exc:
             raise unittest.SkipTest(str(exc)) from exc
-        cls.code, _, _ = sts.POSITIONS.verify(cls.compiler)
+        cls.standalone = sts.POSITIONS.verify(cls.compiler)
+        cls.code = cls.standalone[0]
 
     def test_both_modules_have_to_match_before_building(self):
-        self.assertEqual(set(self.reports), {sts.READER.name, sts.POSITIONS.name})
-        for report in self.reports.values():
+        self.assertEqual(self.reports["verification"], "partial")
+        checked = {Path(m["path"]).name for m in self.reports["modules"] if m["verification"] == "source"}
+        self.assertEqual(checked, {sts.READER.source, sts.POSITIONS.source})
+        for report in self.reports["libraries"]:
             self.assertEqual(report["certificate"]["solver_queries"], 0)
-        for fragment in (b'#include "system.h"', b"sl_0_raw_tag(", b"#define slop_body_0_node_index",
-                         b"slop_body_0_list_id(", b"8589934592", b"_Static_assert"):
-            with self.subTest(fragment=fragment):
-                self.assertIn(fragment, self.code)
-                with self.assertRaises(ValueError):
-                    sts.POSITIONS.attach(self.app, self.code.replace(fragment, b"changed"))
-        with self.assertRaises(ValueError):
-            sts.POSITIONS.attach(self.app.replace(b"_raw_tag", b"_other"), self.code)
-        # Two copies of the alias cannot identify a unique module.
+        check_attachment(self, self.compiler, self.standalone,
+                         (b'#include "system.h"', b"sl_0_raw_tag(", b"#define slop_body_0_node_index",
+                          b"slop_body_0_list_id(", b"8589934592", b"_Static_assert"))
         alias = re.search(rb"^#define slop_body_[0-9]+_raw_tag .+$", self.app, re.M)[0]
-        with self.assertRaises(ValueError):
-            sts.POSITIONS.attach(self.app+alias+b"\n", self.code)
+        app = module_proofs.application(self.compiler, sts.ROOT/"apps/sts.slop", sts.ROOT, None)
+        with self.assertRaises(verified.Failure):
+            module_proofs.Translation.read(app, app["candidate_c"].encode()+alias+b"\n")
 
     def test_stale_position_proof_halts_the_build(self):
         root = self.work/"stale"
-        directory = root/"apps/ts"
-        directory.mkdir(parents=True)
-        for name in ("utf8.slop", "utf8-64.proof", "positions.proof"):
-            shutil.copyfile(sts.ROOT/"apps/ts"/name, directory/name)
+        directory = copy_sources(root)
         src = (sts.ROOT/"apps/ts/positions.slop").read_text()
         (directory/"positions.slop").write_text(src.replace("field>=5", "field>5"))
         with self.assertRaises(verified.Failure) as exc:

@@ -3,7 +3,6 @@
 from itertools import product
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -11,6 +10,7 @@ import unittest
 from bootstrap.sources import compiler_path
 from bootstrap.test_file_input import build_c
 from lab import verified
+from tools.test_sts import check_attachment, copy_sources
 from tools.ts import compile as sts
 
 
@@ -22,9 +22,9 @@ class CompiledReader(unittest.TestCase):
     def setUpClass(cls):
         cls.work = Path(cls.enterClassContext(tempfile.TemporaryDirectory())).resolve()
         cls.compiler = compiler_path()
-        cls.reader, cls.report, _ = sts.READER.verify(cls.compiler)
+        cls.standalone = sts.READER.verify(cls.compiler)
+        cls.reader, cls.report, _ = cls.standalone
         cls.bits = cls.report["usize_bits"]
-        cls.proof = READER.with_name(f"utf8-{cls.bits}.proof")
 
     def test_the_same_module_is_used_in_the_scanner(self):
         self.assertEqual(self.report["certificate"]["solver_queries"], 0)
@@ -44,23 +44,19 @@ class CompiledReader(unittest.TestCase):
         self.assertIn(guard, self.app)
         name = re.search(rb"^#define slop_body_([0-9]+)_char_at ", self.app, re.M)[1]
         self.assertGreater(self.app.count(b"sl_"+name+b"_char_at("), 1)
-        for fragment in (b'#include "runtime.h"', b"f_size;", b"sl_0_tail(",
-                         b"#define slop_body_0_at", b"slop_body_0_char_at(", b"65533"):
-            with self.subTest(fragment=fragment):
-                self.assertIn(fragment, self.reader)
-                with self.assertRaises(ValueError):
-                    sts.READER.attach(self.app, self.reader.replace(fragment, b"changed"))
-        with self.assertRaises(ValueError):
-            sts.READER.attach(self.app.replace(b"_char_at", b"_other"), self.reader)
+        check_attachment(self, self.compiler, self.standalone,
+                         (b'#include "runtime.h"', b"f_size;", b"sl_0_tail(",
+                          b"#define slop_body_0_at", b"slop_body_0_char_at(", b"65533"))
 
     def test_source_change_stops_before_building_the_app(self):
         root = self.work/"stale"
-        target = root/"apps/ts"
-        target.mkdir(parents=True)
-        shutil.copyfile(self.proof, target/self.proof.name)
+        target = copy_sources(root)
         (target/READER.name).write_text(READER.read_text().replace("b<194", "b<193"))
         with self.assertRaises(verified.Failure) as fail:
-            sts.translate(self.compiler, root)
+            if self.bits == 64:
+                sts.translate(self.compiler, root)
+            else:
+                sts.READER.verify(self.compiler, root)
         self.assertEqual(fail.exception.fields["code"], "certificate_context")
 
     def test_every_scalar_and_every_truncated_prefix(self):
