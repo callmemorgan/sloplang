@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **V18d. [Build a byte search without Z3](GUIDE.md#build-a-byte-search-without-z3).** Replay source proofs for immutable bytes, including slices, literals, searches and input from stdin. The binary search includes saved proofs for native 64-bit and WebAssembly builds.
 - **V18c. [Count complete pairs](GUIDE.md#count-complete-pairs).** Check `all` in a scalar export's contract or a command's exit contract without Z3. Slop builds a fresh proof from the linked instructions and can show an input where the code rounds the wrong way.
 - **V18b. [Find the first maximum](GUIDE.md#find-the-first-maximum).** Replay proofs with `all` over a range whose length depends on the input. The example proves which index wins a tie. Slop now replays every new source proof before saving it.
 - **V18a. [Replay a proof about a slice](GUIDE.md#replay-a-proof-about-a-slice).** Saved source proofs can check reads from borrowed integer slices, including nested ranges and indices read from another slice. Use `--library` with `--target wasm32-wasi` to check a module without a `main` on the 32-bit target.

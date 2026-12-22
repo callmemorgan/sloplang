@@ -52,16 +52,33 @@ def encode(questions, *, ranges=False):
             return ("forall", visit(term.body()))
         if not z3.is_app(term):
             raise Unsupported("quantified formula")
-        ty = sort(term)
         kind = term.decl().kind()
+        if ranges and z3.is_array(term):
+            if term.domain() != z3.IntSort() or term.range() != z3.IntSort():
+                raise Unsupported("expected an integer array")
+            if kind == z3.Z3_OP_UNINTERPRETED and not term.num_args():
+                name = str(term.decl().name())
+                variables["Array", name] = term
+                return ("array", name)
+            if kind == z3.Z3_OP_CONST_ARRAY:
+                return ("fill", visit(term.arg(0)))
+            if kind == z3.Z3_OP_STORE:
+                return ("store", *map(visit, term.children()))
+            if kind == z3.Z3_OP_ITE:
+                return ("array_if", *map(visit, term.children()))
+            raise Unsupported("unsupported array expression")
+        ty = sort(term)
         if z3.is_int_value(term):
             return ("int", term.as_long())
         if z3.is_true(term) or z3.is_false(term):
             return ("bool", z3.is_true(term))
         if kind == z3.Z3_OP_SELECT:
             array, index = term.children()
-            if (ty != "Int" or not z3.is_int(index) or not z3.is_const(array)
-                    or array.decl().kind() != z3.Z3_OP_UNINTERPRETED):
+            if ty != "Int" or not z3.is_int(index):
+                raise Unsupported("expected an integer slice and index")
+            if not z3.is_const(array) or array.decl().kind() != z3.Z3_OP_UNINTERPRETED:
+                if ranges:
+                    return ("select", visit(array), visit(index))
                 raise Unsupported("expected a read from a named integer slice")
             node = ("read", str(array.decl().name()), visit(index))
             if ranges:
@@ -81,6 +98,8 @@ def encode(questions, *, ranges=False):
             raise Unsupported(f"unsupported proof operation {term.decl().name()}")
         op, arity, expected = OPS[kind]
         items = term.children()
+        if any(z3.is_array(x) for x in items):
+            raise Unsupported("array values can only be selected")
         if arity is not None and arity != len(items) or expected and any(sort(x) != expected for x in items):
             raise Unsupported(f"unexpected operands to {op}")
         return (op, *map(visit, items))

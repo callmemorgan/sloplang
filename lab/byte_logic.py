@@ -33,24 +33,20 @@ def decode_literal(spelling):
     return bytes(data)
 
 
-def literal_array(data):
-    import z3
-
-    cells = z3.K(z3.IntSort(), z3.IntVal(0))
+def literal_array(ops, data):
+    cells = ops.K(ops.IntSort(), ops.IntVal(0))
     for i, byte in enumerate(data):
-        cells = z3.Store(cells, i, byte)
+        cells = ops.Store(cells, i, byte)
     return cells
 
 
-def same_content(left, right, at=0):
-    import z3
-
+def same_content(ops, left, right, at=0):
     # The caller supplies the separate length or fit check. Small fixed
     # patterns need no quantified search, even against a symbolic input.
     if right.literal is not None and len(right.literal) <= 128:
-        return z3.And(*[left.data[left.start + at + i] == b for i, b in enumerate(right.literal)])
-    index = z3.Int("byte_offset")
-    return z3.ForAll(index, z3.Implies(z3.And(0 <= index, index < right.length),
+        return ops.And(*[left.data[left.start + at + i] == b for i, b in enumerate(right.literal)])
+    index = ops.Int("byte_offset")
+    return ops.ForAll(index, ops.Implies(ops.And(0 <= index, index < right.length),
                                      left.data[left.start + at + index] == right.data[right.start + index]))
 
 
@@ -75,40 +71,36 @@ def choice(test, yes, no):
     return None
 
 
-def equal(left, right):
-    import z3
-
+def equal(ops, left, right):
     # Keep the full array for indexing and witnesses. Whole-string
     # equality can use the unique canonical decimal spelling instead of
     # splitting into up to twenty digit cases and a quantified comparison.
     a, b = left.encoding, right.encoding
     if isinstance(a, Choice):
-        return z3.If(a.test, equal(a.yes, right), equal(a.no, right))
+        return ops.If(a.test, equal(ops, a.yes, right), equal(ops, a.no, right))
     if isinstance(b, Choice):
-        return z3.If(b.test, equal(left, b.yes), equal(left, b.no))
+        return ops.If(b.test, equal(ops, left, b.yes), equal(ops, left, b.no))
     if (isinstance(a, Decimal) and isinstance(b, Decimal)
             and a.before == b.before and a.after == b.after):
         return a.value == b.value
     if left.literal is not None:
         left, right = right, left
-    return z3.And(left.length == right.length, same_content(left, right))
+    return ops.And(left.length == right.length, same_content(ops, left, right))
 
 
-def starts_with(view, at, pattern):
-    import z3
-
-    return z3.And(0 <= at, at <= view.length, pattern.length <= view.length - at,
-                  same_content(view, pattern, at))
+def starts_with(ops, view, at, pattern):
+    return ops.And(0 <= at, at <= view.length, pattern.length <= view.length - at,
+                  same_content(ops, view, pattern, at))
 
 
-def contains(view, byte):
-    import z3
-
+def contains(ops, view, byte):
     if view.literal is not None:
-        return z3.Or(*[byte == b for b in sorted(set(view.literal))])
-    index = z3.Int("byte_member")
-    return z3.Exists(index, z3.And(0 <= index, index < view.length,
-                                  view.data[view.start + index] == byte))
+        return ops.Or(*[byte == b for b in sorted(set(view.literal))])
+    index = ops.Int("byte_member")
+    # Express membership with the same universal rule used for all().
+    missing = ops.Implies(ops.And(0 <= index, index < view.length),
+                          view.data[view.start + index] != byte)
+    return ops.Not(ops.ForAll(index, missing))
 
 
 PREDICATES = {"contains", "starts_with", "is_ascii", "ascii_eq"}
@@ -117,55 +109,49 @@ SEARCHES = {"find_byte", "rfind_byte", "find_bytes", "find_any", "skip_any",
 PRIMITIVES = PREDICATES | SEARCHES | {"widen", "narrow"}
 
 
-def is_ascii(view):
-    import z3
-
-    i = z3.Int("ascii_offset")
-    return z3.ForAll(i, z3.Implies(z3.And(0 <= i, i < view.length), view.data[view.start+i] < 128))
+def is_ascii(ops, view):
+    i = ops.Int("ascii_offset")
+    return ops.ForAll(i, ops.Implies(ops.And(0 <= i, i < view.length), view.data[view.start+i] < 128))
 
 
-def ascii_equal(left, right):
-    import z3
-
+def ascii_equal(ops, left, right):
     def fold(x):
-        return z3.If(z3.And(65 <= x, x <= 90), x+32, x)
+        return ops.If(ops.And(65 <= x, x <= 90), x+32, x)
 
-    i = z3.Int("ascii_offset")
+    i = ops.Int("ascii_offset")
     match = fold(left.data[left.start+i]) == fold(right.data[right.start+i])
-    return z3.And(left.length == right.length,
-                  z3.ForAll(i, z3.Implies(z3.And(0 <= i, i < left.length), match)))
+    return ops.And(left.length == right.length,
+                  ops.ForAll(i, ops.Implies(ops.And(0 <= i, i < left.length), match)))
 
 
-def search(name, view, start, terms, out):
+def search(ops, name, view, start, terms, out):
     """Postcondition of the runtime search on a checked input interval."""
-    import z3
-
     def match(i):
         byte = view.data[view.start+i]
         if name in ("find_byte", "rfind_byte"):
             return byte == terms[0]
         if name == "find_bytes":
-            return starts_with(view, i, terms[0])
+            return starts_with(ops, view, i, terms[0])
         if name in ("skip_any", "find_any"):
-            hit = contains(terms[0], byte)
-            return z3.Not(hit) if name == "skip_any" else hit
+            hit = contains(ops, terms[0], byte)
+            return ops.Not(hit) if name == "skip_any" else hit
         if name == "skip_range":
-            return z3.Or(byte < terms[0], byte > terms[1])
+            return ops.Or(byte < terms[0], byte > terms[1])
         if name == "find_control":
-            return z3.Or(byte < 32, byte == terms[0], byte == terms[1])
+            return ops.Or(byte < 32, byte == terms[0], byte == terms[1])
         if name == "find_non_ascii":
             return byte >= 128
         raise ValueError("invalid byte search")
 
-    i = z3.Int("search_offset")
+    i = ops.Int("search_offset")
     absent = out == view.length
     if name == "rfind_byte":
         # The endpoint is exclusive. Absence still returns the full length.
-        later = z3.And(0 <= i, i < start, z3.Or(absent, out < i))
-        return z3.And(z3.Or(absent, z3.And(0 <= out, out < start, match(out))),
-                      z3.ForAll(i, z3.Implies(later, z3.Not(match(i)))))
-    return z3.And(start <= out, out <= view.length, z3.Or(absent, match(out)),
-                  z3.ForAll(i, z3.Implies(z3.And(start <= i, i < out), z3.Not(match(i)))))
+        later = ops.And(0 <= i, i < start, ops.Or(absent, out < i))
+        return ops.And(ops.Or(absent, ops.And(0 <= out, out < start, match(out))),
+                      ops.ForAll(i, ops.Implies(later, ops.Not(match(i)))))
+    return ops.And(start <= out, out <= view.length, ops.Or(absent, match(out)),
+                  ops.ForAll(i, ops.Implies(ops.And(start <= i, i < out), ops.Not(match(i)))))
 
 
 def describe(model, data, start, size):

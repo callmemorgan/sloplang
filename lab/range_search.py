@@ -121,7 +121,70 @@ def next_instance(ground, expressions, model):
     return action
 
 
-def evidence(nodes, variables, model, count):
+def bounds(problem, ctx):
+    terms = [1, *(z3.Int(f"x{i}", ctx) for i in range(problem.variables))]
+    return {i: sum(n*terms[j] for j,n in row.items()) <= 0 for i,row in problem.bounds.items()}
+
+
+def relevant(problem, count):
+    """Ask for a small contradictory subset of the reconstructed clauses.
+
+    The solver only supplies indices. The integer kernel must derive the
+    contradiction from those exact clauses, without a solver on replay.
+    """
+    ctx = z3.Context()
+    solver = z3.SolverFor("QF_LIA", ctx=ctx)
+    solver.set(rlimit=500_000, random_seed=0)
+    atoms = {i: z3.Bool(f"b{i}", ctx) for i in range(1, problem.atoms+1)}
+    atoms.update(bounds(problem, ctx))
+    clauses = [z3.Or(*(atoms[i] if i>0 else z3.Not(atoms[-i]) for i in clause))
+               for clause in problem.clauses]
+    count()
+    if solver.check(*clauses) != z3.unsat:
+        raise kernel.Unsupported("could not isolate a contradiction")
+    keep = {term.get_id() for term in solver.unsat_core()}
+    return [i for i, clause in enumerate(clauses) if i == 0 or clause.get_id() in keep]
+
+
+def conflicts(problem, budget, count):
+    """Share short arithmetic contradictions between Boolean cases."""
+    ctx = z3.Context()
+    boolean = z3.SolverFor("QF_FD", ctx=ctx)
+    theory = z3.SolverFor("QF_LIA", ctx=ctx)
+    for solver in (boolean, theory):
+        solver.set(rlimit=200_000, random_seed=0)
+    atoms = {i: z3.Bool(f"b{i}", ctx) for i in range(1, problem.atoms+1)}
+    atoms.update({-i: z3.Not(t) for i,t in atoms.items()})
+    edges = bounds(problem, ctx)
+    edges.update({-i: z3.Not(t) for i,t in edges.items()})
+    lookup = {term.get_id(): i for i,term in edges.items()}
+    used = sorted({abs(i) for clause in problem.clauses for i in clause if abs(i) in problem.bounds})
+    boolean.add(*(z3.Or(*(atoms[i] for i in clause)) for clause in problem.clauses))
+    result = []
+    for _ in range(512):
+        count()
+        status = boolean.check()
+        if status == z3.unsat:
+            return result
+        if status != z3.sat:
+            raise kernel.Unsupported("could not split the Boolean cases")
+        model = boolean.model()
+        literals = [i if z3.is_true(model.eval(atoms[i])) else -i for i in used]
+        count()
+        if theory.check(*(edges[i] for i in literals)) != z3.unsat:
+            raise kernel.Unsupported("could not isolate an arithmetic conflict")
+        core = sorted(lookup[t.get_id()] for t in theory.unsat_core())
+        rows = [problem.bounds[i] if i > 0 else kernel.opposite(problem.bounds[-i]) for i in core]
+        steps = integer_search.derive(rows, budget)
+        if steps is None:
+            steps = integer_search.split_range(rows, budget, 0)
+        problem.conflict([core, steps], budget)
+        boolean.add(z3.Or(*(atoms[-i] for i in core)))
+        result.append([core, steps])
+    raise kernel.Unsupported("too many arithmetic conflicts")
+
+
+def evidence(nodes, variables, model, count, count_clause=None):
     budget = kernel.Budget()
     fixed = None if model is None else values(nodes, variables, model)
     ground = range_kernel.Ground(nodes, budget, values=fixed)
@@ -141,7 +204,26 @@ def evidence(nodes, variables, model, count):
             rule = ground.instance(action)
             expressions = terms(ground, expressions)
             solver.add(expressions[rule])
-    result = {"instances": ground.actions, "steps": integer_search.refutation(ground.problem(), budget)}
+    result = {"instances": ground.actions}
+    problem = ground.problem()
+    # Most formulas need only a few arithmetic steps. Reserve enough
+    # work for a second attempt without unrelated branches and aliases.
+    limit = min(200_000, max(0, budget.remaining // 2))
+    first = kernel.Budget(limit)
+    try:
+        result["steps"] = integer_search.refutation(problem, first)
+    except kernel.Unsupported:
+        budget.use(limit)
+        count_clause = count_clause or count
+        result["clauses"] = relevant(problem, count_clause)
+        smaller = problem.subset(result["clauses"])
+        limit = min(300_000, max(0, budget.remaining // 2))
+        try:
+            result["steps"] = integer_search.refutation(smaller, kernel.Budget(limit))
+        except kernel.Unsupported:
+            budget.use(limit)
+            result["conflicts"] = conflicts(smaller, budget, count_clause)
+            result["steps"] = integer_search.refutation(smaller, budget)
     if fixed is not None:
         result["values"] = fixed
     return result

@@ -642,7 +642,7 @@ For any sorted byte slice, the search returns the first position with a byte at 
 
 The edit should fail. With one byte left, `mid` equals `lo`, so `mid+1` can leave `hi` unchanged.
 
-[Round up a half](examples/contracts/upper_half.slop) uses the same lemma to compute `(n+1)/2` as `n-n/2`. That works even when `n` is `usize.max`. The [integer proof checker](#save-and-replay-a-proof) can replay this example. The search uses quantified arrays and still needs Z3. See the [lemma rules](design/verification.md#lemmas) for what Slop checks at each use.
+[Round up a half](examples/contracts/upper_half.slop) uses the same lemma to compute `(n+1)/2` as `n-n/2`. That works even when `n` is `usize.max`. Slop can replay the proof for this example and the [binary search](#build-a-byte-search-without-z3). See the [lemma rules](design/verification.md#lemmas) for what Slop checks at each use.
 
 ## Save and replay a proof
 
@@ -652,7 +652,7 @@ The [status filter](examples/contracts/service.slop) comes with a [saved proof](
 make check-certificate
 ```
 
-This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It checks the filter and both imports for the 32-bit WebAssembly target. You do not need Zig or Z3 to replay it. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum and pair count.
+This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It checks the filter and both imports for the 32-bit WebAssembly target. You do not need Zig or Z3 to replay it. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count and binary search.
 
 To make a new proof for your native target, [set up verification](#verify-a-program-before-you-run-it) and run both commands from the repository root.
 
@@ -672,7 +672,7 @@ For a module without a `main` function, name a contracted function with `--libra
 ./slop certify examples/contracts/batches.slop --target wasm32-wasi -o build/boxes.proof
 ```
 
-[The certificate checker](design/verification.md#source-proof-certificates) handles linear integer arithmetic, Booleans, reads from typed integer slices and [claims about every index in a range](#find-the-first-maximum). It can check loops, recursion, records and variants that use those operations. It stops if it cannot build or check the proof. Other verified programs can still use `./slop check`.
+[The certificate checker](design/verification.md#source-proof-certificates) handles linear integer arithmetic, Booleans, reads from typed integer slices, [byte strings](#build-a-byte-search-without-z3) and [claims about every index in a range](#find-the-first-maximum). It can check loops, recursion, records and variants that use those operations. It stops if it cannot build or check the proof. Other verified programs can still use `./slop check`.
 
 ## Replay a proof about a slice
 
@@ -744,6 +744,34 @@ The `build` command replays eight source questions before compiling the program 
 For your own program, [save a native proof](#save-and-replay-a-proof) and pass it to `check`, `build` or `run` with `--proof FILE`. The target, word width and source files must match. For example, the [WebAssembly sample](examples/contracts/service.proof) belongs to a different target. A missing or invalid proof stops the command. You cannot combine `--proof` with `--no-verify` or `--cache-dir`.
 
 The same [native code checks](#check-a-native-executable) apply. Use `--require-code-proof` if the build needs to check the linked instructions. A program with a loop can replay its source proof and use the usual C runtime.
+
+## Build a byte search without Z3
+
+In `"abbc"`, both positions 1 and 2 hold `b`. The [binary search](examples/contracts/lower_bound.slop) must return 1 for that key. More generally, it finds the first position where the byte is at least as large as the key. If no byte qualifies, it returns the length.
+
+The [native proof](examples/contracts/lower_bound-native.proof) covers every sorted byte slice on a 64-bit target. After `make ready`, try it with Python 3.11 or later.
+
+```sh
+file=examples/contracts/lower_bound
+./slop build "$file.slop" --proof "$file-native.proof" -o build/lower-bound
+build/lower-bound
+```
+
+The build checks 34 questions across the search, its caller and the [halving lemma](examples/contracts/halves.slop). The program exits with status 0 after checking duplicate keys, empty input and a key past the end. For a 32-bit WebAssembly build, use the [WebAssembly proof](examples/contracts/lower_bound-wasm.proof) with Zig.
+
+```sh
+./slop wasm "$file.slop" --proof "$file-wasm.proof" -o build/lower-bound.wasm
+```
+
+These builds check the [source](design/verification.md#byte-certificates). They still rely on the compiler and runtime for the loop and the borrowed memory. Adding `--require-code-proof` stops the build because the linked checker cannot verify those operations yet.
+
+The [newline search](examples/contracts/newline.slop) takes arbitrary bytes from stdin. With its [64-bit proof](examples/contracts/newline-native.proof), this command exits with status 0 even with a zero byte before the newline.
+
+```sh
+printf 'a\000b\n' | ./slop run examples/contracts/newline.slop --proof examples/contracts/newline-native.proof
+```
+
+The program exits with status 1 when there is no newline. Its guarantee assumes a successful read.
 
 ## Check every input without Z3
 

@@ -174,7 +174,7 @@ def fold(check, node, env, path, symbol):
                     node, "chunk_output_limit", "the worker's buffered output may be too large",
                     outcome={"length": written.length, "limit": z3.IntVal(maximum)})
         if not entails(written.length == 0):
-            check.prove(z3.Implies(possible, byte_logic.equal(written, part)), node, "chunk_output",
+            check.prove(z3.Implies(possible, byte_logic.equal(z3, written, part)), node, "chunk_output",
                         "a printing worker must copy its entire chunk in order")
             env["stdout"] = output_logic.concat(env["stdout"], source)
     check.windows.pop()

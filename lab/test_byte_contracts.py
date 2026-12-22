@@ -217,7 +217,8 @@ fn main()->usize ensures out==0 = {{
         self.assertEqual(json.loads(self.cli("check", self.entry, "--json", status=1).stderr)["code"],
                          "missing_effect")
 
-    def test_forward_and_reverse_search_models(self):
+    @staticmethod
+    def search_functions():
         # Compare the returned index with a declarative first-hit rule.
         cases = [
             ("find_byte", ",c", "s[{i}]==c"),
@@ -243,6 +244,10 @@ fn main()->usize ensures out==0 = {{
        && all(0,p,|j| (out==s.len || j>out) ==> s[j]!=c))
 = rfind_byte(s,p,c)
 """)
+        return functions
+
+    def test_forward_and_reverse_search_models(self):
+        functions = self.search_functions()
         program = "".join(functions) + "\nfn main()->Unit = ()"
         self.entry.write_text(program)
         code, report = verified.prove(verified.command_for(focus.SLOPC, focus.ROOT, self.entry))

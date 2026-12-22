@@ -6,6 +6,7 @@ in a Boolean conflict or a derived impossible integer inequality. All
 constraints come from the question, never from the supplied evidence.
 """
 
+from copy import copy
 from math import gcd
 
 
@@ -14,7 +15,7 @@ MAX_NODES = 4096
 MAX_ROWS = 8192
 MAX_DEPTH = 128
 MAX_WORK = 2_000_000
-NEEDS_LOWERING = {"read", "bound", "forall"}
+NEEDS_LOWERING = {"read", "bound", "forall", "select", "array", "fill", "store", "array_if"}
 
 
 class Invalid(ValueError):
@@ -299,6 +300,38 @@ class Problem:
             self.clause(self.le(r, {0: n-1}))
             self.quotients[key] = q, r
         return self.quotients[key][op == "mod"]
+
+    def subset(self, indices):
+        """Forget clauses, never add assumptions or change atom meanings."""
+        if type(indices) is not list or not 0 < len(indices) <= len(self.clauses) or indices[0] != 0:
+            raise Invalid("expected a list of clause indices starting at zero")
+        smaller = copy(self)
+        smaller.clauses = []
+        last = -1
+        for i in indices:
+            if type(i) is not int or not last < i < len(self.clauses):
+                raise Invalid("clause indices must increase within the original question")
+            smaller.clauses.append(self.clauses[i])
+            last = i
+        return smaller
+
+    def conflict(self, item, budget):
+        """Prove selected signed inequalities inconsistent before using their negation."""
+        if (type(item) is not list or len(item) != 2 or type(item[0]) is not list
+                or not 0 < len(item[0]) <= len(self.bounds)):
+            raise Invalid("expected signed bounds and a contradiction")
+        literals, steps = item
+        rows = []
+        seen = set()
+        for i in literals:
+            if type(i) is not int or abs(i) not in self.bounds or abs(i) in seen:
+                raise Invalid("invalid or repeated bound in a conflict")
+            seen.add(abs(i))
+            row = self.bounds[abs(i)]
+            budget.use(1+len(row))
+            rows.append(row if i > 0 else opposite(row))
+        self.refute_rows(rows, steps, budget, 0)
+        self.clause(*(-i for i in literals))
 
     def propagate(self, fixed, budget):
         # A clause with exactly one remaining literal forces that literal.

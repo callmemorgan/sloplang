@@ -211,7 +211,8 @@ class RangeCertificates(unittest.TestCase):
         self.assertEqual(made["certificate"]["format"], certificates.RANGE_FORMAT)
         self.assertGreater(made["certificate"]["instance_queries"], 0)
         self.assertEqual(made["certificate"]["solver_queries"],
-                         made["certificate"]["questions"] + made["certificate"]["instance_queries"])
+                         made["certificate"]["questions"] + made["certificate"]["instance_queries"] +
+                         made["certificate"]["clause_queries"])
         self.assertEqual(replayed["certificate"]["solver_queries"], 0)
         self.assertEqual(replayed["certificate"]["instance_queries"], 0)
         return replayed

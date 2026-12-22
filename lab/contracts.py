@@ -834,7 +834,7 @@ class Check:
 
     def literal(self, data):
         if data not in self.literals:
-            self.literals[data] = Slice("u8", byte_logic.literal_array(data), self.ops.IntVal(0),
+            self.literals[data] = Slice("u8", byte_logic.literal_array(self.ops, data), self.ops.IntVal(0),
                                         self.ops.IntVal(len(data)), [], data)
         return self.literals[data]
 
@@ -1449,7 +1449,7 @@ class Check:
         if ty in self.program.bounds or ty == "Bool":
             return left == right
         if ty == "Bytes":
-            return byte_logic.equal(left, right)
+            return byte_logic.equal(self.ops, left, right)
         if ty in self.program.markers:
             return self.ops.BoolVal(True)
         if ty in self.program.unions:
@@ -1813,7 +1813,7 @@ class Check:
                     continue
                 if (isinstance(left, Slice) and isinstance(right, Slice)
                         and left.element == right.element == "u8" and op.text in ("==", "!=")):
-                    same = byte_logic.equal(left, right)
+                    same = byte_logic.equal(self.ops, left, right)
                     if path is not None:
                         same = self.runtime_predicate(same, op)
                     facts.append(same if op.text == "==" else self.ops.Not(same))
@@ -1890,14 +1890,14 @@ class Check:
             return self.integer(args[0], node)
         if args and isinstance(args[0], Slice) and args[0].element == "u8":
             if name == "is_ascii" and len(args) == 1:
-                return byte_logic.is_ascii(args[0])
+                return byte_logic.is_ascii(self.ops, args[0])
             if name == "ascii_eq" and len(args) == 2:
-                return byte_logic.ascii_equal(args[0], self.require_bytes(args[1], node))
+                return byte_logic.ascii_equal(self.ops, args[0], self.require_bytes(args[1], node))
             if name == "contains" and len(args) == 2:
-                return byte_logic.contains(args[0], self.integer(args[1], node))
+                return byte_logic.contains(self.ops, args[0], self.integer(args[1], node))
             if (name == "starts_with" and len(args) == 3
                     and isinstance(args[2], Slice) and args[2].element == "u8"):
-                return byte_logic.starts_with(args[0], self.integer(args[1], node), args[2])
+                return byte_logic.starts_with(self.ops, args[0], self.integer(args[1], node), args[2])
         self.reject(node, "contract_type", f"invalid arguments to {name}")
 
     def storage_operation(self, node, env, path, op):
@@ -1989,7 +1989,7 @@ class Check:
                            node, "out_of_bounds", "search offset may be outside the byte string",
                            outcome={"offset": start, "length": view.length})
                 result = self.fresh("usize", node)
-                self.add(self.ops.Implies(path, byte_logic.search(symbol, view, start, terms, result)))
+                self.add(self.ops.Implies(path, byte_logic.search(self.ops, symbol, view, start, terms, result)))
                 return result
             return self.runtime_predicate(self.byte_call(node, actual), node)
         if symbol in self.program.bounds and len(args) == 1:

@@ -82,17 +82,37 @@ def IntSort():
 
 
 class Array:
-    """Only selection is meaningful for a read-only slice."""
-    __slots__ = ("name",)
+    """Array expressions have no equality operation in the proof language."""
+    __slots__ = ("op", "args")
     __iter__ = None
 
     def __init__(self, name, domain, element):
         if not isinstance(name, str) or domain != "Int" or element != "Int":
             raise Unsupported("expected a named integer slice")
-        self.name = name
+        self.op, self.args = "array", (name,)
+
+    @classmethod
+    def expression(cls, op, *args):
+        result = cls.__new__(cls)
+        result.op, result.args = op, args
+        return result
 
     def __getitem__(self, index):
-        return Term("Int", "read", self.name, term(index, "Int"))
+        if self.op == "array":
+            return Term("Int", "read", self.args[0], term(index, "Int"))
+        return Term("Int", "select", self, term(index, "Int"))
+
+
+def K(domain, value):
+    if domain != "Int":
+        raise Unsupported("expected an integer index")
+    return Array.expression("fill", term(value, "Int"))
+
+
+def Store(array, index, value):
+    if not isinstance(array, Array):
+        raise Unsupported("expected an array to update")
+    return Array.expression("store", array, term(index, "Int"), term(value, "Int"))
 
 
 class Quantifier(Term):
@@ -186,6 +206,8 @@ def ForAll(index, condition):
 
 
 def If(test, yes, no):
+    if isinstance(yes, Array) and isinstance(no, Array):
+        return Array.expression("array_if", term(test, "Bool"), yes, no)
     yes = term(yes)
     return Term(yes.ty, "if", term(test, "Bool"), yes, term(no, yes.ty))
 
@@ -197,7 +219,7 @@ def Abs(value):
 def simplify(value):
     """Evaluate a closed expression. Leave open expressions untouched."""
     nodes = encode_value(value)
-    if any(row[0] in ("Int", "Bool", "read", "forall") for row in nodes):
+    if any(row[0] in ("Int", "Bool", "read", "select", "forall") for row in nodes):
         return value
     return term(value_of(nodes, []))
 
@@ -221,7 +243,7 @@ def encode_value(root):
             node = ("forall", visit(body, (name, *binders)))
         elif item.op == "Int" and item.args[0] in binders:
             node = ("bound", binders.index(item.args[0]))
-        elif item.op in ("int", "bool", "Int", "Bool"):
+        elif item.op in ("int", "bool", "Int", "Bool", "array"):
             node = (item.op, *item.args)
         elif item.op == "read":
             node = ("read", item.args[0], visit(item.args[1], binders))

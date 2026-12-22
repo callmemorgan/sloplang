@@ -19,8 +19,8 @@ def inputs(nodes):
     """Free variables in the original question, including whole input arrays."""
     names = {}
     for op, *args in nodes:
-        if op in ("Int", "Bool", "read"):
-            key = "Array" if op == "read" else op
+        if op in ("Int", "Bool", "read", "array"):
+            key = "Array" if op in ("read", "array") else op
             names[key, args[0]] = None
     return names
 
@@ -101,6 +101,29 @@ class Ground:
             result = self.put("if", match, self.put("int", value), result)
         return result
 
+    def select(self, source, index, scope):
+        """Push a read through a constant array, updates and branch choices."""
+        key = source, scope, index
+        if key not in self.memo:
+            self.budget.use()
+            op, *args = self.source[source]
+            if op == "array":
+                pos = self.read(args[0], index)
+            elif op == "fill":
+                pos = self.visit(args[0], scope)
+            elif op == "store":
+                before, at, value = args
+                match = self.put("=", index, self.visit(at, scope))
+                pos = self.put("if", match, self.visit(value, scope), self.select(before, index, scope))
+            elif op == "array_if":
+                test, yes, no = args
+                pos = self.put("if", self.visit(test, scope), self.select(yes, index, scope),
+                               self.select(no, index, scope))
+            else:
+                raise kernel.Invalid("expected a readable integer array")
+            self.memo[key] = pos
+        return self.memo[key]
+
     def visit(self, source, scope):
         key = source, scope
         if key not in self.memo:
@@ -120,6 +143,10 @@ class Ground:
                 self.claims[pos] = (args[0], scope)
             elif op == "read":
                 pos = self.read(args[0], self.visit(args[1], scope))
+            elif op == "select":
+                pos = self.select(args[0], self.visit(args[1], scope), scope)
+            elif op in ("array", "store", "array_if", "fill"):
+                raise kernel.Invalid("array used as a scalar")
             elif op in ("Int", "Bool") and type(args[0]) is not str:
                 raise kernel.Invalid("expected a named source variable")
             elif op in ("Int", "Bool") and self.fixed is not None:
@@ -173,11 +200,24 @@ class Ground:
 
 def check(nodes, evidence, budget, *, witness):
     required = {"instances", "steps"} | ({"values"} if witness else set())
-    if type(evidence) is not dict or set(evidence) != required or type(evidence["instances"]) is not list:
+    if (type(evidence) is not dict or set(evidence) not in (
+            required, required | {"clauses"}, required | {"clauses", "conflicts"})
+            or type(evidence["instances"]) is not list):
         raise kernel.Invalid("expected range instances and a checked refutation")
     if witness and type(evidence["values"]) is not list:
         raise kernel.Invalid("missing range witness values")
     ground = Ground(nodes, budget, values=evidence.get("values"))
     for action in evidence["instances"]:
         ground.instance(action)
-    ground.problem().refute(evidence["steps"], budget)
+    problem = ground.problem()
+    if "clauses" in evidence:
+        # Removing constraints can only make a refutation harder. A
+        # surviving contradiction therefore applies to the whole question.
+        problem = problem.subset(evidence["clauses"])
+        budget.use(len(problem.clauses))
+    conflicts = evidence.get("conflicts", [])
+    if type(conflicts) is not list or len(conflicts) > kernel.MAX_ROWS:
+        raise kernel.Invalid("expected a bounded list of arithmetic conflicts")
+    for item in conflicts:
+        problem.conflict(item, budget)
+    problem.refute(evidence["steps"], budget)

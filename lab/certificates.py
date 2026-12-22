@@ -10,6 +10,8 @@ from .focus_proof import Failure
 FORMAT = "slop-integer-1"
 SLICE_FORMAT = "slop-slice-1"
 RANGE_FORMAT = "slop-range-1"
+BYTE_FORMAT = "slop-bytes-1"
+RANGE_FORMATS = (RANGE_FORMAT, BYTE_FORMAT)
 MAX_SIZE = 8 * 1024 * 1024
 MAX_QUESTIONS = 8192
 MAX_WORK = 20_000_000
@@ -63,14 +65,21 @@ def parse(data):
 
 
 def profile(program):
-    if not program.storage and not any(program.output.used.values()):
+    if not program.storage and not program.output.expand:
         if program.logic == "QF_LIA":
             return FORMAT
         if program.logic == "QF_AUFLIA":
             return SLICE_FORMAT
-        if program.logic == "AUFLIA" and not program.byte_terms:
-            return RANGE_FORMAT
-    reject("certificates support linear integers, Booleans, typed slices and bounded all",
+        if program.logic == "AUFLIA":
+            if not program.byte_terms:
+                return RANGE_FORMAT
+            from .induction import preorder
+            excluded = {"count_byte", "sum_chunks", "try_sum_chunks", "concat", "byte", "decimal"}
+            groups = (program.functions, program.layouts, program.union_decls)
+            if not any(node.kind in ("call", "implicit_call") and node.args[0].text in excluded
+                       for group in groups for item in group.values() for node in preorder(item.node)):
+                return BYTE_FORMAT
+    reject("certificates support linear integers, Booleans, read-only slices and bytes, and bounded all",
            "certificate_profile")
 
 
@@ -82,7 +91,7 @@ class Evidence:
         self.document = parse(data) if self.replaying else {"questions": []}
         self.questions = self.document["questions"]
         self.budget = kernel.Budget(MAX_WORK)
-        self.count = self.witnesses = self.probes = 0
+        self.count = self.witnesses = self.probes = self.clause_queries = 0
         self.bound = False
         self.incomplete = False
 
@@ -111,7 +120,7 @@ class Evidence:
             nodes, variables = replay_terms.encode(facts), ()
         else:
             from . import integer_terms
-            nodes, variables = integer_terms.encode(facts, ranges=self.format == RANGE_FORMAT)
+            nodes, variables = integer_terms.encode(facts, ranges=self.format in RANGE_FORMATS)
         location = (fn.file, fn.node.start, site.start if site is not None else None)
         key = sha256(packed((location, nodes))).hexdigest()
         self.count += 1
@@ -123,7 +132,7 @@ class Evidence:
         return key, nodes, variables
 
     def check(self, nodes, row):
-        if self.format == RANGE_FORMAT:
+        if self.format in RANGE_FORMATS:
             from . import range_kernel
             witness = "witness" in row
             kind = "witness" if witness else "refutation"
@@ -146,6 +155,10 @@ class Evidence:
         if self.probes > MAX_QUESTIONS:
             raise kernel.Unsupported("range search exceeds the query limit")
 
+    def clause_probe(self):
+        self.probe()
+        self.clause_queries += 1
+
     def record(self, fn, site, facts, model, *, failure=False):
         from .integer_search import refutation
         import z3
@@ -153,10 +166,10 @@ class Evidence:
         try:
             key, nodes, variables = self.question(fn, site, facts)
             row = {"question": key}
-            if self.format == RANGE_FORMAT:
+            if self.format in RANGE_FORMATS:
                 from . import range_search
                 kind = "witness" if model is not None else "refutation"
-                row[kind] = range_search.evidence(nodes, variables, model, self.probe)
+                row[kind] = range_search.evidence(nodes, variables, model, self.probe, self.clause_probe)
             elif model is not None:
                 values = [model.eval(term, model_completion=True) for term in variables]
                 row["witness"] = [z3.is_true(v) if z3.is_bool(v) else v.as_long() for v in values]
@@ -194,7 +207,8 @@ class Evidence:
         return {"format": self.format, "replayed": self.replaying, "questions": self.count,
                 "witnesses": self.witnesses, "refutations": self.count-self.witnesses,
                 "solver_queries": 0 if self.replaying else self.count+self.probes,
-                **({"instance_queries": self.probes} if self.format == RANGE_FORMAT else {})}
+                **({"instance_queries": self.probes-self.clause_queries,
+                    "clause_queries": self.clause_queries} if self.format in RANGE_FORMATS else {})}
 
     def serialize(self):
         self.finish()

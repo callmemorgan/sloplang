@@ -153,7 +153,7 @@ def concat(left, right):
         return left
     if left.literal is not None and right.literal is not None and len(left.literal)+len(right.literal) <= 128:
         raw = left.literal + right.literal
-        return replace(left, data=byte_logic.literal_array(raw), start=z3.IntVal(0),
+        return replace(left, data=byte_logic.literal_array(z3, raw), start=z3.IntVal(0),
                        length=z3.IntVal(len(raw)), reads=[], literal=raw)
     i = z3.Int("output_offset")
     data = z3.Lambda(i, z3.If(i < left.length, left.data[left.start+i],
