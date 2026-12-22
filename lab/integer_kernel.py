@@ -86,7 +86,7 @@ def impossible(form):
     return len(form) == 1 and form.get(0, 0) > 0
 
 
-def value_of(nodes, witness):
+def values_of(nodes, witness):
     """Evaluate the original expression, including every Boolean connective."""
     if type(witness) is not list:
         raise Invalid("expected a witness list")
@@ -145,7 +145,11 @@ def value_of(nodes, witness):
         values.append(value if type(value) is bool else number(value))
     if used != len(witness):
         raise Invalid("wrong number of witness values")
-    return values[-1]
+    return values
+
+
+def value_of(nodes, witness):
+    return values_of(nodes, witness)[-1]
 
 
 def matches(nodes, witness):
@@ -175,6 +179,7 @@ class Problem:
         self.bounds = {}
         self.quotients = {}
         self.predicates = {}
+        self.symbols = {}
         self.clauses.append((1,))
         terms = []
         for op, *args in nodes:
@@ -184,8 +189,10 @@ class Problem:
                 term = 1 if args[0] else -1
             elif op == "Int":
                 term = self.integer()
+                self.symbols[len(terms)] = self.variables
             elif op == "Bool":
                 term = self.atom()
+                self.symbols[len(terms)] = term
             elif op in NEEDS_LOWERING:
                 raise Unsupported("slice and range questions need the corresponding proof rules")
             else:

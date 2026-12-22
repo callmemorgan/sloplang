@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **V18c. [Count complete pairs](GUIDE.md#count-complete-pairs).** Check `all` in a scalar export's contract or a command's exit contract without Z3. Slop builds a fresh proof from the linked instructions and can show an input where the code rounds the wrong way.
 - **V18b. [Find the first maximum](GUIDE.md#find-the-first-maximum).** Replay proofs with `all` over a range whose length depends on the input. The example proves which index wins a tie. Slop now replays every new source proof before saving it.
 - **V18a. [Replay a proof about a slice](GUIDE.md#replay-a-proof-about-a-slice).** Saved source proofs can check reads from borrowed integer slices, including nested ranges and indices read from another slice. Use `--library` with `--target wasm32-wasi` to check a module without a `main` on the 32-bit target.
 - **V17. [Check both balances in linked code](GUIDE.md#check-a-transfer-in-linked-code).** The native and WebAssembly checkers now accept updates to local values, including through `mut` helpers. The [transfer example](examples/contracts/after_transfer.slop) includes saved proofs for both targets.

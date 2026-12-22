@@ -39,7 +39,7 @@ The [integer checker](../lab/integer_kernel.py) follows both sides of every case
 
 Replay needs no solver installation. It trusts the compiler front end, the source rules, the expression builder, the translation to clauses and integer bounds, and the checker. It makes no guarantees about a compiled executable. The [tests](../lab/test_certificates.py) replay proofs after moving the files and reject changed inputs, missing questions and invalid steps. The [arithmetic tests](../lab/test_integer_kernel.py) compare the two expression builders and check the results against direct enumeration.
 
-`make check-certificate` replays the saved proofs for the [filter](../examples/contracts/service.proof), [average](../examples/contracts/midpoint-wasm.proof), [transfer](../examples/contracts/after_transfer-wasm.proof), [window lookup](../examples/contracts/window-wasm.proof) and [first maximum](../examples/contracts/max_index-wasm.proof) in Python’s isolated mode with site packages disabled. The fixed WebAssembly target lets 32-bit and 64-bit hosts check the same proofs. After a deliberate change to the filter or its imports, regenerate its proof with `./slop certify examples/contracts/service.slop --target wasm32-wasi -o examples/contracts/service.proof` and run `make check-certificate` again.
+`make check-certificate` replays the saved proofs for the [filter](../examples/contracts/service.proof), [average](../examples/contracts/midpoint-wasm.proof), [transfer](../examples/contracts/after_transfer-wasm.proof), [window lookup](../examples/contracts/window-wasm.proof), [first maximum](../examples/contracts/max_index-wasm.proof) and [pair count](../examples/contracts/pairs-wasm.proof) in Python’s isolated mode with site packages disabled. The fixed WebAssembly target lets 32-bit and 64-bit hosts check the same proofs. After a deliberate change to the filter or its imports, regenerate its proof with `./slop certify examples/contracts/service.slop --target wasm32-wasi -o examples/contracts/service.proof` and run `make check-certificate` again.
 
 ## Slice certificates
 
@@ -79,6 +79,14 @@ For a command eligible for a native instruction check, the [exit checker](../lab
 The [integer checker](../lab/linked_integer.py) uses the same input widths, instruction models and contracts as the ordinary linked-code checks. Its [search procedure](../lab/integer_search.py) can narrow the range of an intermediate value using known bounds on the operands. Each new bound needs a proof. If the search finds a possible failing input, the checker tests that input against the original question before reporting it. [Tests](../lab/test_linked_proof.py) reject a wrong witness, an invalid derivation and a one-value error in the status filter.
 
 The linked instructions have to fit the supported integer rules. Some valid source programs compile to code that needs additional reasoning, such as a variable bit mask. An unsupported instruction or an inconclusive check stops installation. Omit `--proof` to use the regular Z3-backed source and code checks.
+
+### Ranges in linked code
+
+[Counting complete pairs](../GUIDE.md#count-complete-pairs) checks a range up to the value the instructions return. Slop accepts `all` in the contracts of scalar exports and in the contract for a command's exit status. The restrictions on the executable body and the calling convention still apply. For example, the [slice scan](../examples/contracts/max_index.slop) has a source proof and takes a borrowed slice, which the linked checker cannot accept as an argument.
+
+Without Z3, the [search](../lab/linked_ranges.py) uses integer bounds and Boolean assignments to suggest [range instances](../lab/range_instances.py). The [range checker](../lab/range_kernel.py) has to prove that no failing input exists or verify a complete counterexample. The instructions determine the question. A source proof, an unchecked suggestion or an exhausted search cannot establish the answer.
+
+The [tests](../lab/test_linked_ranges.py) change the instructions to count too many or too few pairs. They also check that a quantified index keeps its own scope when Slop simplifies the low bits of a machine word.
 
 ### Checking every input word
 

@@ -35,6 +35,10 @@ def simplify(ops, value, parts):
         return OPS.get(expr.decl().kind(), (None,))[0], expr.children()
 
     def rewrite(expr, modulus):
+        # An index bound by all() has its own scope and no ABI width.
+        # Preserve the whole claim rather than substituting under a binder.
+        if (expr.op == "forall" if bare else ops.is_quantifier(expr)):
+            return expr, None
         if (n := literal(expr)) is not None:
             n = n if modulus is None else n % modulus
             return ops.IntVal(n), n+1 if n >= 0 else None

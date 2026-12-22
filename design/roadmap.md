@@ -43,6 +43,7 @@ A program should say what it promises and carry enough information for the compi
 | V17 · [Local state in linked code](verification.md#local-state-in-linked-code) · Delivered | Verify the exit of a command that makes two transfers. Prove each balance for every input to a transfer and catch a changed rule when the amount equals the available funds. |
 | V18a · [Slice certificates](verification.md#slice-certificates) · Delivered | Replay a proof about indexing a borrowed window without a solver. Reject inconsistent values for a shared cell and keep distinct inputs independent. |
 | V18b · [Range certificates](verification.md#range-certificates) · Delivered | Replay a proof that a loop returns the first maximum in any nonempty slice of signed readings. Reject a change that picks the last one. |
+| V18c · [Ranges in linked code](verification.md#ranges-in-linked-code) · Delivered | Check that every counted pair fits and that one more would exceed the input. Verify native and WebAssembly instructions without Z3 and catch rounding errors in either direction. |
 
 [Try a small edit](../tools/focus.md#prove-a-generic-variant) that breaks a contract at one integer width and leaves the other intact.
 

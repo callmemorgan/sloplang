@@ -44,6 +44,15 @@ def status(facts, result, maximum):
         return low if kernel.matches(nodes, [low]) else None
 
     try:
+        question = replay_terms.encode(facts)
+        if any(op == "forall" for op, *_ in question):
+            from . import linked_ranges
+            example = linked_ranges.answer(question, budget)
+            if example is None or len(example) != 1:
+                raise kernel.Unsupported("expected a possible exit status")
+            status = example[0] % 256
+            other = replay_terms.encode([*facts, byte != status])
+            return status if linked_ranges.answer(other, budget) is None else None
         example = witness(facts)
         if example is not None:
             other = [*facts, byte != example % 256]

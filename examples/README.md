@@ -209,6 +209,7 @@ After [setting up Python](../GUIDE.md#development-setup), try [Focus proofs](../
 - [Count pages](contracts/pages.slop) uses two [verified helpers](contracts/offsets.slop) to describe the result. [Try a one-byte error](../GUIDE.md#reuse-a-verified-helper) at a page boundary.
 - [Select either balance](contracts/after_transfer.slop) after a transfer. [Check both results in linked code](../GUIDE.md#check-a-transfer-in-linked-code) for every input with the supplied proofs.
 - [Track two transfers](contracts/balance.slop) uses [proof snapshots](../GUIDE.md#remember-a-value-for-a-proof) to remember both the original total and the balance after the first transfer.
+- [Count complete pairs](contracts/pairs.slop) proves that every pair fits and one more would run past the end. [Check the linked instructions](../GUIDE.md#count-complete-pairs) without Z3.
 - [Average two indices](contracts/midpoint.slop) accepts either order and rounds down without overflowing. [Check every pair](../GUIDE.md#check-every-pair-of-indices) on Linux x86-64 or WebAssembly with a saved proof.
 - [Search stdin](contracts/newline.slop) returns status 0 for a newline and 1 on a miss. [See how the proof establishes the first match](../GUIDE.md#prove-a-search-over-binary-input).
 - [Remove a prefix](contracts/header.slop) accepts exactly `hi` and `S:hi`, with no trailing newline. Try `printf 'S:hi' | ./slop run examples/contracts/header.slop`.

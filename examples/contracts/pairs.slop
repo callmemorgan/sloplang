@@ -1,0 +1,9 @@
+// Each pair uses positions 2*i and 2*i+1. Count only complete pairs.
+pub fn complete_pairs(n:usize)->usize !{}
+  ensures all(0,out,|i| 2*i+1<n)
+  ensures 2*out+1>=n
+= n/2
+
+fn main()->usize !{}
+  ensures out==0
+= if complete_pairs(5)==2 && complete_pairs(6)==3 then 0 else 1

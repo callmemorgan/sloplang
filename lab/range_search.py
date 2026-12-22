@@ -1,10 +1,8 @@
 """Suggest instances and witnesses. The checker never imports this search."""
 
-from copy import copy
-
 import z3
 
-from . import integer_kernel as kernel, integer_search, range_kernel
+from . import integer_kernel as kernel, integer_search, range_instances, range_kernel
 
 
 def array_values(array, value, model):
@@ -94,41 +92,7 @@ def terms(ground, prior=()):
     return result
 
 
-def trial(ground, action):
-    ground.budget.use(len(ground.nodes)+len(ground.memo))
-    probe = copy(ground)
-    for field in ("nodes", "ids", "memo", "integers", "claims", "fresh", "actions", "rules", "seen"):
-        setattr(probe, field, getattr(ground, field).copy())
-    probe.instance(action)
-    return probe
-
-
-def candidates(ground):
-    # A counterexample or an actual read usually identifies the desired
-    # index. Try those before other arithmetic expressions in the program.
-    yield from ground.fresh.values()
-    for op, *args in ground.nodes:
-        if op == "read":
-            yield args[1]
-    yield from sorted(ground.integers)
-
-
-def constants(ground):
-    # A useful witness can be a number occurring only inside a quantifier
-    # or at the boundary of an input interval. Try both adjacent positions.
-    starts = {n[1] for n in ground.source if n[0] == "int"}
-    for (sort, _), value in (ground.fixed or {}).items():
-        if sort == "Int":
-            starts.add(value)
-        if sort == "Array":
-            starts.update(i for i, _ in value[1])
-    for n in sorted({v+d for v in starts for d in (-1,0,1)}, key=lambda x: (abs(x), x)):
-        if ("int", n) not in ground.ids and n.bit_length() <= kernel.MAX_BITS:
-            yield n
-
-
-def useful(ground, expressions, model, action):
-    probe = trial(ground, action)
+def useful(ground, expressions, model, probe):
     extended = terms(probe, expressions)
     rule = extended[probe.rules[-1]]
     if z3.is_false(model.eval(rule, model_completion=True)):
@@ -145,46 +109,16 @@ def useful(ground, expressions, model, action):
 
 
 def next_instance(ground, expressions, model):
-    active = []
-    for q in ground.claims:
-        truth = model.eval(expressions[q])
-        if z3.is_false(truth) and q not in ground.fresh:
-            return [q]
-        if z3.is_true(truth):
-            active.append(q)
-    # Distinct fresh counterexamples often name the same position in
-    # this particular model. Instantiating a nested claim again there can
-    # create another identical counterexample indefinitely. Try new values
-    # first. Always reconsider symbolic equality when the model changes.
-    evaluated = {}
+    def value(i):
+        if i in ground.integers:
+            return model.eval(expressions[i], model_completion=True).as_long()
+        truth = model.eval(expressions[i])
+        return True if z3.is_true(truth) else False if z3.is_false(truth) else None
 
-    def position(step):
-        if len(step) == 3:
-            return step[0], step[2]
-        q, i = step
-        if i not in evaluated:
-            evaluated[i] = model.eval(expressions[i], model_completion=True).as_long()
-        return q, evaluated[i]
-
-    def options():
-        choices = list(dict.fromkeys(candidates(ground)))
-        for q in reversed(active):
-            for i in choices:
-                if (q, i) not in ground.seen:
-                    yield [q, i]
-        for n in constants(ground):
-            for q in reversed(active):
-                yield [q, "int", n]
-
-    used = {position(step) for step in ground.actions if len(step) > 1}
-    for revisit in (False, True) if used else (False,):
-        for action in options():
-            ground.budget.use()
-            if used and (position(action) in used) != revisit:
-                continue
-            if useful(ground, expressions, model, action):
-                return action
-    raise kernel.Unsupported("no further range instance found")
+    action = range_instances.choose(ground, value, lambda probe: useful(ground, expressions, model, probe))
+    if action is None:
+        raise kernel.Unsupported("no further range instance found")
+    return action
 
 
 def evidence(nodes, variables, model, count):

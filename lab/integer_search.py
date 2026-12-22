@@ -196,7 +196,7 @@ def refutation(problem, budget, fixed=None, depth=0):
             refutation(problem, budget, fixed | {-atom}, depth+1)]
 
 
-def assignments(problem, budget, fixed=None, depth=0):
+def assignments(problem, budget, fixed=None, depth=0, *, with_atoms=False):
     """Suggest integer values by back-substitution. Check them at the call site."""
     if depth > kernel.MAX_DEPTH:
         raise kernel.Unsupported("too many cases while looking for a witness")
@@ -209,8 +209,8 @@ def assignments(problem, budget, fixed=None, depth=0):
         return
     if pending:
         atom = abs(min(pending, key=len)[0])
-        yield from assignments(problem, budget, fixed | {atom}, depth+1)
-        yield from assignments(problem, budget, fixed | {-atom}, depth+1)
+        yield from assignments(problem, budget, fixed | {atom}, depth+1, with_atoms=with_atoms)
+        yield from assignments(problem, budget, fixed | {-atom}, depth+1, with_atoms=with_atoms)
         return
 
     # Reverse each projection. An integer may fail to fit between the
@@ -232,4 +232,4 @@ def assignments(problem, budget, fixed=None, depth=0):
             return
         number = low if low is not None and low > 0 else high if high is not None and high < 0 else 0
         chosen[variable] = kernel.number(number)
-    yield chosen
+    yield (chosen, fixed) if with_atoms else chosen

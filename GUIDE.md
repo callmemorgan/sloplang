@@ -652,7 +652,7 @@ The [status filter](examples/contracts/service.slop) comes with a [saved proof](
 make check-certificate
 ```
 
-This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It checks the filter and both imports for the 32-bit WebAssembly target. You do not need Zig or Z3 to replay it. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup and first maximum.
+This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It checks the filter and both imports for the 32-bit WebAssembly target. You do not need Zig or Z3 to replay it. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum and pair count.
 
 To make a new proof for your native target, [set up verification](#verify-a-program-before-you-run-it) and run both commands from the repository root.
 
@@ -787,6 +787,29 @@ After `make ready`, try the [native proof](examples/contracts/midpoint-native.pr
 ```
 
 Each build replays 18 source questions. Then Slop [checks the linked instructions](design/verification.md#checking-every-input-word) for all 2⁶⁴ pairs of `u32` values. It uses symbolic inputs, so it can cover the full range without running the function once per pair. Replace `-o` with `--recheck` to check an existing file.
+
+## Count complete pairs
+
+Suppose a reader takes two bytes at a time. With five bytes left, it can read two complete pairs. How do you prove it will stop at the right place? The [pair counter](examples/contracts/pairs.slop) gives two guarantees.
+
+```slop
+pub fn complete_pairs(n:usize)->usize !{}
+  ensures all(0,out,|i| 2*i+1<n)
+  ensures 2*out+1>=n
+= n/2
+```
+
+Pair `i` uses positions `2*i` and `2*i+1`. The first clause says the second byte of every counted pair fits. The second clause says the next pair would need a byte past the end. The contract uses mathematical integers, even at `usize.max`.
+
+Try the [native proof](examples/contracts/pairs-native.proof) on Linux x86-64 or the [WebAssembly proof](examples/contracts/pairs-wasm.proof) with Zig. Both commands work without Z3 after `make ready`.
+
+```sh
+file=examples/contracts/pairs
+./slop lib "$file.slop" --export complete_pairs --proof "$file-native.proof" -o build/pairs.so
+./slop wasm "$file.slop" --export complete_pairs --proof "$file-wasm.proof" -o build/pairs.wasm
+```
+
+Slop replays eight questions about the source. Then it [checks the linked instructions](design/verification.md#ranges-in-linked-code) for every possible `n`. The native function takes a 64-bit word. WebAssembly uses a 32-bit word. Replace `-o` with `--recheck` to check a file without running it. If the instructions round up, a single byte is enough to show the mistake.
 
 ## Prove both sides of a swap
 

@@ -18,6 +18,18 @@ def require(proof, condition, message, observed, original):
         names = [row[1] for row in question if row[0] == "Int"]
         if names != [arg.args[0] for arg, _ in proof.parts] or any(row[0] == "Bool" for row in question):
             raise kernel.Unsupported("expected only the input word parts")
+        if any(row[0] == "forall" for row in question):
+            from . import linked_ranges
+            parts = linked_ranges.answer(question, kernel.Budget())
+            if parts is None:
+                return
+            # Check any alleged violation on the full expressions before
+            # reporting a concrete failing input after a word rewrite.
+            environment = dict(zip(names, parts, strict=True))
+            if original is not condition:
+                raw = replay_terms.encode([*proof.domain, replay_terms.Not(original)])
+                linked_ranges.find(raw, kernel.Budget(), values=parts)
+            mismatch(proof, message, observed, environment)
         problem = kernel.Problem(question)
         try:
             steps = integer_search.refutation(problem, kernel.Budget())
@@ -30,10 +42,7 @@ def require(proof, condition, message, observed, original):
                     environment = dict(zip(names, parts, strict=True))
                     if value(original, environment):
                         continue
-                    fail("code_mismatch", f"{proof.name} {message}", function=proof.name,
-                         witness="executable", abi_inputs=[value(v, environment) for v in proof.raw],
-                         inputs={k: value(v, environment) for k, v in proof.inputs.items()},
-                         outcome={k: value(v, environment) for k, v in observed.items()})
+                    mismatch(proof, message, observed, environment)
             raise error
         # Construct the checker's clauses afresh. No state from search
         # other than the steps themselves can support a successful check.
@@ -41,3 +50,10 @@ def require(proof, condition, message, observed, original):
     except kernel.Invalid as exc:
         fail("code_unknown", f"could not decide the code proof for {proof.name}",
              function=proof.name, detail=str(exc))
+
+
+def mismatch(proof, message, observed, environment):
+    fail("code_mismatch", f"{proof.name} {message}", function=proof.name,
+         witness="executable", abi_inputs=[value(v, environment) for v in proof.raw],
+         inputs={k: value(v, environment) for k, v in proof.inputs.items()},
+         outcome={k: value(v, environment) for k, v in observed.items()})
