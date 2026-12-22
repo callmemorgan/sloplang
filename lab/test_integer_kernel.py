@@ -237,6 +237,35 @@ assert "z3" not in sys.modules
         self.assertTrue(-3 <= a <= 3 and -3 <= b <= 3)
         self.assertEqual((-a+4*b-2)%5, (5*a+7*b)//5)
 
+    def test_difference_cycles_leave_sibling_branches_independent(self):
+        builder = kernel.Problem([("bool", True)])
+        x, y, z = (builder.integer() for _ in range(3))
+        for lo, mid, hi in ((x, y, z), ({}, x, y), (x, {}, y), (x, y, {})):
+            first, second = builder.le(lo, mid), builder.le(mid, hi)
+            end = builder.le(lo, hi)
+            state, conflict = search.differences(({}, {}, {}), builder, {first, second}, kernel.Budget())
+            self.assertIsNone(conflict)
+            _, item = search.differences(state, builder, {-end}, kernel.Budget())
+            self.assertEqual(set(item[0]), {first, second, -end})
+            # The checker derives the contradiction by eliminating only
+            # variables. Zero denotes a constant, never a valid pivot.
+            builder.conflict(item, kernel.Budget())
+            with self.assertRaises(kernel.Invalid):
+                builder.conflict([item[0], item[1][:-1]], kernel.Budget())
+            _, conflict = search.differences(state, builder, {end}, kernel.Budget())
+            self.assertIsNone(conflict)
+
+    def test_adjacent_thresholds_yield_checked_implications(self):
+        x, y = z3.Ints("x y")
+        form = 2*x-3*y
+        problem = question(form<0, form<=4, form>=8, form>17, x>=3)
+        implications = list(search.ordered_bounds(problem))
+        self.assertEqual(len(implications), 3)
+        for literals, proof in implications:
+            problem.conflict([literals, proof], kernel.Budget())
+            with self.assertRaises(kernel.Invalid):
+                problem.conflict([[-a for a in literals], proof], kernel.Budget())
+
     def test_differential_small_integer_and_boolean_formulas(self):
         x, y = z3.Ints("x y")
         flag = z3.Bool("flag")
@@ -260,20 +289,24 @@ assert "z3" not in sys.modules
                         kernel.evaluate(nodes, [a,b,take])
             suggested = search.evidence(nodes, kernel.Budget())
             problem = kernel.Problem(nodes)
-            learned, assignment = search.solve_cases(problem, kernel.Budget())
+            for constructor in (kernel.Problem, search.SearchProblem):
+                learned, assignment = search.solve_cases(constructor(nodes), kernel.Budget())
+                if witnesses:
+                    numbers, atoms = assignment
+                    a, b, condition = problem.symbols.values()
+                    self.assertIn((numbers.get(a, 0), numbers.get(b, 0), condition in atoms), witnesses)
+                else:
+                    # Always replay with the ordinary, fully expanded problem.
+                    reduced = problem.subset(learned["clauses"])
+                    for conflict in learned["conflicts"]:
+                        reduced.conflict(conflict, kernel.Budget())
+                    reduced.refute(learned["steps"], kernel.Budget())
             if witnesses:
-                numbers, atoms = assignment
-                a, b, condition = problem.symbols.values()
-                self.assertIn((numbers.get(a, 0), numbers.get(b, 0), condition in atoms), witnesses)
                 self.assertIn(tuple(suggested["witness"]), witnesses)
                 kernel.evaluate(nodes, suggested["witness"])
                 with self.assertRaises(kernel.Unsupported):
                     search.refutation(problem, kernel.Budget())
             else:
                 problem.refute(suggested["refutation"], kernel.Budget())
-                reduced = problem.subset(learned["clauses"])
-                for conflict in learned["conflicts"]:
-                    reduced.conflict(conflict, kernel.Budget())
-                reduced.refute(learned["steps"], kernel.Budget())
                 successes += 1
         self.assertTrue(0 < successes < 105)

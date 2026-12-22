@@ -108,6 +108,23 @@ class ReaderProof(unittest.TestCase):
                 certify.certify(READER, compiler=focus.SLOPC, recheck=proof, library="char_at")
             self.assertEqual(fail.exception.fields["code"], "certificate_invalid")
 
+    def test_local_search_proves_the_reader_and_catches_wrong_bytes_or_nontermination(self):
+        proof = self.root/"fresh.proof"
+        options = dict(compiler=focus.SLOPC, library="char_at", target="wasm32-wasi")
+        report = certify.certify(READER, output=proof, no_z3=True, **options)
+        self.assertEqual(report["certificate"]["solver_queries"], 0)
+        self.assertEqual(len(report["functions"]), 20)
+        self.assertEqual(report["obligations"], 336)
+        replay = certify.certify(READER, recheck=proof, **options)
+        self.assertEqual(report["functions"], replay["functions"])
+        saved = proof.read_bytes()
+        for old, new, issue in (("c<160", "c<=160", "postcondition"), ("i=i+1", "i=i", "loop_decrease")):
+            self.entry.write_text(READER.read_text().replace(old, new, 1))
+            with self.assertRaises(verified.Failure) as failure:
+                certify.certify(self.entry, output=proof, no_z3=True, **options)
+            self.assertEqual(failure.exception.fields["code"], issue)
+            self.assertEqual(proof.read_bytes(), saved)
+
     def test_search_produces_checked_evidence_for_both_widths(self):
         for target in ("native","wasm32-wasi"):
             proof = self.root/(target+".proof")

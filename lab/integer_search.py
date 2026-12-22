@@ -18,9 +18,10 @@ def proof(rows, steps, last):
     return result
 
 
-def choose_atom(clauses):
-    # Favor frequent literals in short clauses, especially if both
-    # polarities occur. Use the atom number to break ties.
+def choose_atom(clauses, *, lazy=False):
+    # Favor frequent literals in short clauses. In a delayed conjunction
+    # one negative literal suffices to disprove it. Prefer the busiest
+    # polarity's atom and try false first to avoid expanding every child.
     scores = {}
     for clause in clauses:
         weight = 1 << max(0, 12-len(clause))
@@ -30,9 +31,13 @@ def choose_atom(clauses):
         raise kernel.Unsupported("incomplete set of arithmetic conflicts")
 
     def score(atom):
-        return (1+scores.get(atom, 0))*(1+scores.get(-atom, 0)), -atom
+        positive, negative = scores.get(atom, 0), scores.get(-atom, 0)
+        if lazy:
+            return max(positive, negative), -atom
+        return (1+positive)*(1+negative), -atom
 
-    return max(map(abs, scores), key=score)
+    atom = max(map(abs, scores), key=score)
+    return -atom if lazy else atom
 
 
 def compact(literals, steps):
@@ -45,6 +50,119 @@ def compact(literals, steps):
         ids[n+k] = len(used)+k
         proof.append([ids[a], ids[b], var])
     return [[literals[i] for i in used], proof]
+
+
+class SearchProblem(kernel.Problem):
+    """Delay definitions until a branch uses them. The checker rebuilds all of them."""
+
+    def __init__(self, nodes):
+        self.delayed = set()
+        self.implications = {}
+        self.definitions = {}
+        super().__init__(nodes)
+        for atom, row in self.bounds.items():
+            for var in row:
+                if var in self.definitions:
+                    for sign in (atom, -atom):
+                        self.implications.setdefault(sign, []).extend(self.definitions[var])
+
+    def both(self, args):
+        before = len(self.clauses)
+        gate = super().both(args)
+        end = len(self.clauses)
+        if before != end:
+            # A true conjunction needs all its children. A false one
+            # needs the single clause with their negations.
+            self.implications[gate] = list(range(before, end-1))
+            self.implications[-gate] = [end-1]
+            self.delayed.update(range(before, end))
+        return gate
+
+    def operation(self, op, args):
+        variables, start = self.variables, len(self.clauses)
+        result = super().operation(op, args)
+        if self.variables != variables:
+            # A fresh integer holds an if result or a division quotient.
+            self.definitions[self.variables] = range(start, len(self.clauses))
+            self.delayed.update(self.definitions[self.variables])
+        return result
+
+
+def cycle_proof(parent, start):
+    """Sum a cycle of inequalities. Start at zero, if present, to avoid eliminating it."""
+    cycle = [start]
+    while parent[cycle[-1]][0] != start:
+        cycle.append(parent[cycle[-1]][0])
+    if 0 in cycle:
+        n = cycle.index(0)
+        cycle = cycle[n:]+cycle[:n]
+    literals = [parent[k][1] for k in cycle]
+    steps = []
+    source = 0
+    for j, k in enumerate(cycle[1:], 1):
+        steps.append([source, j, k])
+        source = len(cycle)+len(steps)-1
+    return [literals, steps]
+
+
+def differences(state, problem, added, budget):
+    """Propagate new bounds y <= x + c. A negative cycle proves a conflict."""
+    graph, distance, parent = (part.copy() for part in state)
+    pending = []
+    for lit in sorted(added, key=abs):
+        row = problem.bounds.get(abs(lit))
+        if row is None:
+            continue
+        budget.use(1+len(row))
+        x = y = 0
+        for k, c in row.items():
+            if not k:
+                continue
+            if c == 1 and not y:
+                y = k
+            elif c == -1 and not x:
+                x = k
+            else:
+                break
+        else:
+            cap = -row.get(0, 0)
+            if lit < 0:
+                x, y, cap = y, x, -cap-1
+            edge = (x, y, cap, lit)
+            graph[x] = (*graph.get(x, ()), edge)
+            pending.append(edge)
+    while pending:
+        budget.use()
+        x, y, cap, lit = pending.pop()
+        value = distance.get(x, 0)+cap
+        if distance.get(y, 0) <= value:
+            continue
+        distance[y] = value
+        parent[y] = x, lit
+        vertex = x
+        while vertex in parent and vertex != y:
+            budget.use()
+            vertex = parent[vertex][0]
+        if vertex == y:
+            return None, cycle_proof(parent, y)
+        pending.extend(graph.get(y, ()))
+    return (graph, distance, parent), None
+
+
+def ordered_bounds(problem):
+    """Adjacent cuts of the same linear form imply each other in one direction."""
+    families = {}
+    for atom, row in problem.bounds.items():
+        key = tuple(sorted((i, c) for i, c in row.items() if i))
+        if key[0][1] < 0:
+            key = tuple((i, -c) for i, c in key)
+            atom, row = -atom, kernel.opposite(row)
+        families.setdefault(key, []).append((-row.get(0, 0), atom))
+    for key, members in families.items():
+        members.sort()
+        for (lo, a), (hi, b) in zip(members, members[1:]):
+            if lo < hi:
+                yield [[a, -b], [[0, 1, key[0][0]]]]
 
 
 def solve_cases(problem, budget, *, use_bounds=True):
@@ -67,6 +185,11 @@ def solve_cases(problem, budget, *, use_bounds=True):
         budget.use(1+len(left)+len(right))
         return add((left-{pivot}) | (right-{-pivot}), steps, (i, j, pivot))
 
+    def learn(item):
+        index = add(frozenset(-lit for lit in item[0]), conflicts, item)
+        learned.append(index)
+        return index
+
     def arithmetic(fixed, complete):
         literals = sorted((i for i in fixed if abs(i) in problem.bounds), key=abs)
         rows = [problem.bounds[i] if i > 0 else kernel.opposite(problem.bounds[-i]) for i in literals]
@@ -83,18 +206,24 @@ def solve_cases(problem, budget, *, use_bounds=True):
             if values is not None:
                 return (values, fixed)
             item = [literals, split_range(rows, budget, 0)]
-        index = add(frozenset(-lit for lit in item[0]), conflicts, item)
-        learned.append(index)
-        return index
+        return learn(item)
 
-    def case(fixed, depth, pending):
+    lazy = use_bounds and isinstance(problem, SearchProblem)
+    triggers = {a: items.copy() for a, items in problem.implications.items()} if lazy else {}
+
+    def case(fixed, depth, pending, previous, state):
         if depth > kernel.MAX_DEPTH:
             raise kernel.Unsupported("case split depth exceeded")
         reasons, conflict = [], None
+        queue = list(pending.items())
+        if lazy:
+            queue.extend((i, clauses[i]) for lit in sorted(fixed-previous) for i in triggers.get(lit, ()))
         while conflict is None:
             start = len(fixed)
             remaining = {}
-            for i, clause in pending.items():
+            # Append new definitions to this queue so that a chain of
+            # unit clauses can propagate in one pass.
+            for i, clause in queue:
                 budget.use(1+len(clause))
                 if not clause.isdisjoint(fixed):
                     continue
@@ -106,22 +235,29 @@ def solve_cases(problem, budget, *, use_bounds=True):
                     lit, = rest
                     fixed.add(lit)
                     reasons.append((lit, i))
+                    if lazy:
+                        queue.extend((j, clauses[j]) for j in triggers.get(lit, ()))
                 else:
                     remaining[i] = rest
             if conflict is not None:
                 break
             if start != len(fixed):
-                pending = remaining
+                queue = list(remaining.items())
                 continue
-            if use_bounds:
+            if lazy and remaining:
+                state, item = differences(state, problem, fixed-previous, budget)
+                if item is not None:
+                    conflict = learn(item)
+                    break
+            elif use_bounds:
                 conflict = arithmetic(fixed, not remaining)
                 if isinstance(conflict, tuple):
                     return conflict
                 if conflict is not None:
                     break
-            pivot = choose_atom(remaining.values())
+            pivot = choose_atom(remaining.values(), lazy=lazy)
             first = len(learned)
-            yes = case(fixed | {pivot}, depth+1, remaining)
+            yes = case(fixed | {pivot}, depth+1, remaining, fixed, state)
             if isinstance(yes, tuple):
                 return yes
             if -pivot not in clauses[yes]:
@@ -130,7 +266,7 @@ def solve_cases(problem, budget, *, use_bounds=True):
                 other = remaining.copy()
                 for i in learned[first:]:
                     other[i] = clauses[i]
-                no = case(fixed | {-pivot}, depth+1, other)
+                no = case(fixed | {-pivot}, depth+1, other, fixed, state)
                 if isinstance(no, tuple):
                     return no
                 conflict = combine(no, yes, pivot) if pivot in clauses[no] else no
@@ -144,7 +280,16 @@ def solve_cases(problem, budget, *, use_bounds=True):
     # Each case returns either an assignment or the index of a clause
     # that rules out that case. Resolution removes assumptions in reverse
     # order. Arithmetic contributes only previously justified exclusions.
-    last = case(set(), 0, dict(enumerate(clauses)))
+    if use_bounds:
+        for item in ordered_bounds(problem):
+            budget.use(3)
+            index = add(frozenset(-lit for lit in item[0]), conflicts, item)
+            if lazy:
+                for literal in item[0]:
+                    triggers.setdefault(literal, []).append(index)
+    pending = {i: clause for i, clause in enumerate(clauses)
+               if not lazy or i < len(problem.clauses) and i not in problem.delayed}
+    last = case(set(), 0, pending, set(), ({}, {}, {}))
     if isinstance(last, tuple):
         return None, last
     if clauses[last]:

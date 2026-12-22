@@ -227,7 +227,11 @@ check-certificate: ready
 	$(PYTHON) -I -S tools/certify.py examples/contracts/lower_bound.slop --no-z3 \
 	    --target wasm32-wasi -o "$$work/search.proof"; \
 	$(PYTHON) -I -S tools/certify.py examples/contracts/lower_bound.slop \
-	    --target wasm32-wasi --recheck "$$work/search.proof"
+	    --target wasm32-wasi --recheck "$$work/search.proof"; \
+	$(PYTHON) -I -S tools/certify.py apps/ts/utf8.slop --library char_at \
+	    --no-z3 -o "$$work/reader.proof"; \
+	$(PYTHON) -I -S tools/certify.py apps/ts/utf8.slop --library char_at \
+	    --recheck "$$work/reader.proof"
 	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/service.slop \
 	    --target wasm32-wasi --recheck examples/contracts/service.proof
 	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/midpoint.slop \

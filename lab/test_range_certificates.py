@@ -88,12 +88,13 @@ class RangeRules(unittest.TestCase):
         raw = rt.encode([*facts, i==j, a[i]!=a[j]])
         with self.assertRaises(k.Unsupported):
             rk.Ground(raw, k.Budget()).problem()
-        doc = range_search.evidence(raw, {}, None, lambda: None)
-        self.assertLess(len(doc["pairs"]), 90)
-        self.assertGreater(len(doc["pairs"]), 0)
-        rk.check(raw, doc, k.Budget(), witness=False)
-        with self.assertRaises(k.Invalid):
-            rk.check(raw, dict(doc, pairs=[]), k.Budget(), witness=False)
+        for doc in (range_search.evidence(raw, {}, None, lambda: None),
+                    local_ranges.evidence(raw, k.Budget())["refutation"]):
+            self.assertLess(len(doc["pairs"]), 90)
+            self.assertGreater(len(doc["pairs"]), 0)
+            rk.check(raw, doc, k.Budget(), witness=False)
+            with self.assertRaises(k.Invalid):
+                rk.check(raw, dict(doc, pairs=[]), k.Budget(), witness=False)
 
     def test_range_rules_cannot_be_bypassed_in_a_scalar_checker(self):
         i = rt.Int("i")

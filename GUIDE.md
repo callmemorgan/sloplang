@@ -787,6 +787,20 @@ The executable exits with status zero. Slop checks the exit instructions separat
 
 `--no-z3` changes how Slop searches for a proof. Verification stays on. Try it with linear integer arithmetic, Booleans, [read-only integer slices](#replay-a-proof-about-a-slice), [bounded ranges](#find-the-first-maximum) and [byte strings](#build-a-byte-search-without-z3). The [local search](design/verification.md#local-proof-search) has a work limit. If it cannot finish a proof, the command fails and leaves any previous proof in place. Ordinary `certify` uses Z3 and can find proofs that local search misses.
 
+## Prove the TypeScript reader from source
+
+The [TypeScript reader](apps/ts/README.md#what-the-reader-proves) includes the UTF-8 decoder, line searches and the code that skips comments. To make and check a fresh proof with the native compiler and Python’s standard library, run these commands from the repository root.
+
+```sh
+make ready
+./slop certify apps/ts/utf8.slop --library char_at --no-z3 -o build/reader.proof
+./slop certify apps/ts/utf8.slop --library char_at --recheck build/reader.proof
+```
+
+The first `./slop certify` command reads the source and creates a new proof without consulting either saved reader proof. The second checks that new file against the source. Both runs should report `40 witnesses`, `336 refutations` and `0 solver queries`. The proof covers all 20 functions in the module, including the rule that malformed input consumes exactly one byte.
+
+This is a source proof. See [what the TypeScript build checks](apps/ts/README.md#what-the-build-checks) for the other modules and the parts of the toolchain you still trust.
+
 ## Replay a proof about a slice
 
 In a [window of a slice](examples/contracts/window.slop), index 0 is the first element of that window. For example, in `[10,20,30,40]` the window from 1 up to 3 contains `[20,30]`. Looking up index 1 should return `Ok(30)`. Index 2 should return `Err(2)` because the window holds only two elements.

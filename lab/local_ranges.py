@@ -7,8 +7,12 @@ a model of a few instances is never enough to justify a universal claim.
 from . import integer_kernel as kernel, integer_search, range_instances, range_kernel, slice_terms
 
 
-def values_for(ground, problem):
+def values_for(ground, pairs):
     """Find values of all terms in one weak, quantifier-free question."""
+    question = [*ground.nodes, ("and", ground.root, *ground.rules)]
+    lowered = slice_terms.lower(question, refutation_pairs=pairs)
+    ground.budget.use(len(question)+len(lowered))
+    problem = integer_search.SearchProblem(lowered)
     # Direct elimination produces short proofs on small inputs. With
     # many clauses, share derived conflicts between alternative paths.
     if len(problem.clauses) >= 80:
@@ -22,13 +26,40 @@ def values_for(ground, problem):
     integers, atoms = assignment
     values = [key in atoms if ground.nodes[i][0] == "Bool" else integers.get(key, 0)
               for i, key in problem.symbols.items()]
-    nodes = [*ground.nodes, ("and", ground.root, *ground.rules)]
-    lowered = slice_terms.lower(nodes)
+    if pairs is not None:
+        # Independent, unconstrained indices all default to zero. Give
+        # them distinct starting points before looking for real aliases.
+        relevant = {k for lit in atoms for k in problem.bounds.get(abs(lit), {})}
+        positions = {n[2] for n in ground.nodes if n[0] == "read"}
+        for j, (i, var) in enumerate(problem.symbols.items()):
+            if i in positions and ground.nodes[i][0] == "Int" and var not in relevant:
+                values[j] = i
     ground.budget.use(len(lowered))
     terms = kernel.values_of(lowered, values)
+    if pairs is not None:
+        # An unused read defaults to zero, which can cause an unnecessary
+        # collision with a constrained read at the same address. Match their
+        # values when possible, then evaluate the entire question again.
+        pinned, unused = {}, []
+        for j, (i, var) in enumerate(problem.symbols.items()):
+            node = ground.nodes[i]
+            if node[0] == "read":
+                key = node[1], terms[node[2]]
+                if var in relevant:
+                    pinned[key] = terms[i]
+                else:
+                    unused.append((j, key))
+        if unused:
+            for j, key in unused:
+                values[j] = pinned.get(key, 0)
+            ground.budget.use(len(lowered))
+            terms = kernel.values_of(lowered, values)
     if terms[-1] is not True:
         raise kernel.Unsupported("inconsistent candidate for a range proof")
-    return None, terms[:len(ground.nodes)]
+    # Leave irrelevant quantifiers out of the search for instances. Their
+    # default truth values in this assignment need no counterexamples.
+    inactive = {q for q in ground.claims if problem.symbols[q] not in atoms and -problem.symbols[q] not in atoms}
+    return None, (terms[:len(ground.nodes)], inactive)
 
 
 def arrays(ground, terms):
@@ -79,18 +110,41 @@ def extend(probe, terms, cells, truth):
     return at(probe.rules[-1])
 
 
+def collisions(ground, terms):
+    """Two reads may disagree only at different addresses in the same array."""
+    seen = {}
+    for i, node in enumerate(ground.nodes):
+        if node[0] == "read":
+            key = node[1], terms[node[2]]
+            other = seen.setdefault(key, i)
+            if terms[i] != terms[other]:
+                yield other, i
+
+
 def search(nodes, budget, *, values=None, hints=()):
     """Try to refute the question, or its negation for a fixed assignment."""
     ground = range_kernel.Ground(nodes, budget, values=values)
+    # Ground terms are append-only. Retain just the pairs needed to
+    # exclude inconsistent assignments as new instances introduce reads.
+    required = set()
     while True:
-        problem = ground.problem()
-        proof, terms = values_for(ground, problem)
-        if terms is None:
+        sparse = values is None and sum(n[0] == "read" for n in ground.nodes) >= 2
+        pairs = [list(pair) for pair in sorted(required)] if sparse else None
+        proof, candidate = values_for(ground, pairs)
+        if proof is not None:
             doc = {"instances": ground.actions, **proof}
             if values is not None:
                 doc["values"] = values
+            if pairs is not None:
+                doc["pairs"] = pairs
             return doc, None
 
+        terms, inactive = candidate
+        if sparse:
+            before = len(required)
+            required.update(collisions(ground, terms))
+            if len(required) != before:
+                continue
         cells = arrays(ground, terms)
 
         def useful(probe):
@@ -99,7 +153,10 @@ def search(nodes, budget, *, values=None, hints=()):
             # A nested universal can occur under either polarity.
             return len(probe.claims) > len(ground.claims) and extend(probe, terms, cells, True) is False
 
-        action = range_instances.choose(ground, terms.__getitem__, useful, hints, retry=values is not None)
+        def value(i):
+            return None if i in inactive else terms[i]
+
+        action = range_instances.choose(ground, value, useful, hints, retry=values is not None)
         if action is None:
             if values is not None:
                 raise kernel.Unsupported("could not establish the proposed range witness")
