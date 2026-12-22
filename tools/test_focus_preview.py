@@ -106,7 +106,7 @@ class PreviewTests(unittest.TestCase):
             self.query("--import", f"answers.{{{name}}}", status=1)
         self.helper.write_bytes(b"pub fn answer()->usize = 1")
         self.query("--import", "answers.{answer}", status=1)
-        self.helper.write_bytes(b"use main.{answer}\npub fn get()->usize = 1")
+        self.helper.write_bytes(b"use answers.{get}\npub fn get()->usize = 1")
         self.assertEqual(self.query(*self.add, status=1)["code"], "module_cycle")
         self.assertEqual(self.entry.read_bytes(), self.original)
 

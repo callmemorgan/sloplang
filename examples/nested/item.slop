@@ -1,0 +1,21 @@
+// An item is a number or a list. A list holds items, so the two files
+// import each other.
+use examples.nested.list.{list}
+
+pub fn accept(src:Bytes,mut at:usize,c:u8)->Bool = {
+  let found=at<src.len && src[at]==c
+  if found { at=at+1 }
+  found
+}
+
+fn number(src:Bytes,mut at:usize)->usize = {
+  let mut n=0
+  while at<src.len && src[at]>=48 && src[at]<=57 decreases src.len-at {
+    n=n*10+widen(src[at])-48
+    at=at+1
+  }
+  n
+}
+
+pub fn item(src:Bytes,mut at:usize)->usize =
+  if accept(src,mut at,91) then list(src,mut at) else number(src,mut at)

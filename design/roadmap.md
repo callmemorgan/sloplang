@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**M7 through M38 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
+**M7 through M39 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
 
 | Start here | What to try |
 | --- | --- |
@@ -161,6 +161,7 @@ flowchart TD
 | M36 · Bind TypeScript | [Delivered](#m36-bind-typescript) | Match TypeScript's scopes, symbols, control flow graph and binding errors on the same files. Show that the comparison catches deliberate mistakes. |
 | M37 · Work with bits | [Delivered](#m37-work-with-bits) | Compare every operator with exact arithmetic at every integer width. Stop on a shift count that is out of range. |
 | M38 · Return a value and change an argument | [Delivered](#m38-return-a-value-and-change-an-argument) | Compare random expressions with an interpreter that runs them left to right. Update the caller on every exit. |
+| M39 · Let modules import each other | [Delivered](#m39-let-modules-import-each-other) | Load a cycle from any starting file. Keep visibility, layout and reuse checks unchanged. |
 
 ## How we judge progress
 
@@ -223,6 +224,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M36 | [Bind TypeScript](#m36-bind-typescript) |
 | M37 | [Work with bits](#m37-work-with-bits) |
 | M38 | [Return a value and change an argument](#m38-return-a-value-and-change-an-argument) |
+| M39 | [Let modules import each other](#m39-let-modules-import-each-other) |
+
+### M39. Let modules import each other
+
+TypeScript's parser and checker are split across files that call each other. Slop used to reject these cycles, so the port kept its whole grammar in one file. Now the loader reads each file once and resolves names after it has seen them all. [The nested list example](../examples/nested.slop) shows two files that import each other.
+
+[The tests](../bootstrap/test_modules.py) enter a cycle from both sides and check private names, missing names and records that would contain each other. [An edit session](../bootstrap/test_file_recheck.py) that adds a cycle produces the same C as a clean build.
 
 ### M38. Return a value and change an argument
 

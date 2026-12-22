@@ -94,8 +94,9 @@ fn read_module(mut self:Compiler,path:Bytes,site:usize,standard:Bool)->Unit = {
 fn under_root(dir path:Bytes)->Bool =
  starts_with(path,0,dir) && (dir.len==1 || path.len==dir.len || path[dir.len]==47)
 
-// An import of a completed module reuses its tree. Any other previously
-// visited module is still on the active chain and would close a cycle.
+// Every import of a file reuses its first tree, even while that file's own
+// imports are still loading. Names are bound once all the files are known,
+// so modules can import each other. Importing itself would bind a name twice.
 fn visit_module(mut self:Compiler,path:Bytes,item:usize)->Unit = {
  let site=if item==usize_max() then item else child(item,0)
  let standard=item!=usize_max() && standard_import(item)
@@ -113,8 +114,8 @@ fn visit_module(mut self:Compiler,path:Bytes,item:usize)->Unit = {
   file=file+1
  }
  if file==self.modules.len then read_module(path,site,standard)
- else if !self.modules[file].complete {
-  module_issue(site,"module_cycle","cyclic module import")
+ else if item!=usize_max() && file==module_of(item) {
+  module_issue(site,"module_cycle","a module cannot import itself")
  } else if self.modules[file].standard!=standard {
   module_issue(site,"module_alias","a file cannot be both a project and a standard library module")
  }

@@ -58,7 +58,7 @@ The tree lives in a few growable `Words` handles. A node is a number that points
 
 The binder keeps those node numbers and adds its own handles beside the tree. Symbols, scopes and flow nodes are numbers too. The comment at the top of [binder.slop](binder.slop) lists what each one holds.
 
-Slop cannot store a parse function in a table yet, so lists, lookahead and context changes pick a function by number. Modules cannot import each other in a cycle, which keeps the grammar in one file.
+Slop cannot store a parse function in a table yet, so lists, lookahead and context changes pick a function by number.
 
 After using a new kind, error code or flag of any sort, regenerate the tables and imports.
 

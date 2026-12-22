@@ -148,7 +148,10 @@ class LibraryBoundaries(unittest.TestCase):
         module.write_text("use std.helper.{value}\npub fn answer()->usize = value()")
         (self.library / "helper.slop").write_text("pub fn value()->usize = 17")
         self.run_c(self.compile("--std-root", self.library).stdout, b"17\n")
-        (self.library / "helper.slop").write_text("use std.probe.{answer}\npub fn value()->usize = answer()")
+        (self.library / "helper.slop").write_text("use std.probe.{answer}\npub fn other()->usize = answer()\n"
+                                                  "pub fn value()->usize = 18")
+        self.run_c(self.compile("--std-root", self.library).stdout, b"18\n")
+        (self.library / "helper.slop").write_text("use std.helper.{value}\npub fn value()->usize = 17")
         self.reject("module_cycle", "--std-root", self.library)
 
     def test_project_and_library_aliases_cannot_merge_their_roles(self):

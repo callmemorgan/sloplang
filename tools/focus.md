@@ -14,7 +14,7 @@ After [`make check`](../README.md#build-and-run), Focus runs inside the Slop com
 ./slop focus show --file examples/reply.slop --with-callers
 ```
 
-A plain view needs valid syntax and module structure. It can still show unresolved calls marked with `?`. The [module loader](../compiler/host_load.slop) rejects invalid import order, cycles and paths outside the root. Only the entry unit's definitions and explicitly imported public names are visible. For compiler queries, the files in `compiler/` form one unit.
+A plain view needs valid syntax and module structure. It can still show unresolved calls marked with `?`. The [module loader](../compiler/host_load.slop) rejects invalid import order, a module importing itself and paths outside the root. Only the entry unit's definitions and explicitly imported public names are visible. For compiler queries, the files in `compiler/` form one unit.
 
 - `--callers` lists direct references in the entry unit in declaration order. A constructor in a pattern is separate from a call that creates a value.
 - `--with-callers` includes the callers' definitions and shares their dependencies.
@@ -130,7 +130,7 @@ Suppose you want to change [hello](../examples/hello.slop) to use a library func
 
 The first command shows the imported interfaces and returns a revision for the proposed import and the original body. Include the same `--import` when you pass that revision to `--against`. Changing the dependency or using a revision from a view without the import makes the edit stale.
 
-The second command prints the full proposed entry file. Focus adds one `use` line at the top and changes only the selected function body. You can import multiple names from the same module. Normal visibility, cycle and name conflict checks still apply.
+The second command prints the full proposed entry file. Focus adds one `use` line at the top and changes only the selected function body. You can import multiple names from the same module. Normal visibility and name conflict checks still apply.
 
 Use `--preview --json` to get the exact `edits` and checked `instances`, including effects. Each edit has `start`, `end` and `text`. To build the preview in memory, replace those byte ranges in the original file from last to first. The view's `declaration` and `body` ranges still refer to the original file, while diagnostics and line numbers refer to the proposed source, including the added line. A JSON body edit with `--import` includes these fields automatically.
 

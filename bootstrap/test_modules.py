@@ -151,14 +151,11 @@ fn secret()->usize = 1
                 self.write("lib.slop", "pub fn ok()->Unit = ()\n" + bad)
                 self.invoke(*FILE, status=1)
 
-    def test_missing_files_and_cycles(self):
+    def test_missing_files_and_self_imports(self):
         self.write("main.slop", "use a.{f}\n" + MAIN)
         self.invoke(*FILE, status=1)
-        self.write("b.slop", "use a.{f}\npub fn g()->Unit = ()")
-        for edge in ("a.{f}", "b.{g}"):
-            with self.subTest(edge=edge):
-                self.write("a.slop", f"use {edge}\npub fn f()->Unit = ()")
-                self.assertRegex(self.invoke(*FILE, status=1), rb"\b(cycle|cyclic)\b")
+        self.write("a.slop", "use a.{f}\npub fn f()->Unit = ()")
+        self.assertRegex(self.invoke(*FILE, status=1), rb"cyclic|cannot import itself")
 
     def test_root_and_import_syntax(self):
         self.write("../outside.slop", MAIN)
@@ -238,22 +235,60 @@ fn take(x:Id)->usize = x.n
 fn main()->Unit = print_num(take(make()))""")
         self.check_program(b"7\n", *FILE)
 
-    def test_graph_survives_growth_and_detects_back_edges(self):
+    def test_graph_survives_growth(self):
         self.write("main.slop", "use step0.{step_fn0}\nfn main()->Unit = print_num(step_fn0())")
         for i in range(66):
             self.write(f"step{i}.slop", f"use step{i+1}.{{step_fn{i+1}}}\n"
                        f"pub fn step_fn{i}()->usize = step_fn{i+1}()+1")
-        leaf = self.write("step66.slop", "pub fn step_fn66()->usize = 0")
+        self.write("step66.slop", "pub fn step_fn66()->usize = 0")
         self.check_program(b"66\n", *FILE)
-        leaf.write_bytes(b"use step1.{step_fn1}\npub fn step_fn66()->usize = step_fn1()")
-        error = self.invoke(*FILE, status=1)
-        self.assertIn(os.fsencode(leaf), error)
-        self.assertIn(b"cyclic", error)
 
 
 class NativeModuleTests(ModuleChecks, unittest.TestCase):
     compiler = [ROOT / "build/slopc"]
     native = True
+
+    def test_modules_can_import_each_other(self):
+        self.write("main.slop", """use tree.{Node,leaf,total}
+use list.{size}
+pub fn weight(n:usize)->usize = n*10
+fn main()->Unit = {
+  let mut all=Vec[Node]()
+  all.push(leaf(3))
+  all.push(leaf(4))
+  print_num(total(all,2))
+  print_num(size(all))
+}""")
+        tree = """use list.{sum}
+use main.{weight}
+pub type Node = {n:usize}
+pub fn leaf(n:usize)->Node = Node(n)
+pub fn value(n:Node)->usize = weight(n.n)
+pub fn total(in all:Vec[Node],k:usize)->usize = if k==0 then 0 else sum(all,k)"""
+        items = """use tree.{Node,value,total}
+pub fn size(in all:Vec[Node])->usize = all.len
+pub fn sum(in all:Vec[Node],k:usize)->usize = value(all[k-1])+total(all,k-1)"""
+        for a, b in (("tree", "list"), ("list", "tree")):
+            # The entry can reach either file first.
+            text = (self.root / "main.slop").read_text().split("\n")
+            text[:2] = sorted(text[:2], key=lambda line: not line.startswith(f"use {a}"))
+            self.write("main.slop", "\n".join(text))
+            self.write("tree.slop", tree)
+            self.write("list.slop", items)
+            self.check_program(b"70\n2\n", *FILE)
+        self.write("tree.slop", tree.replace("pub fn value", "fn value"))
+        self.assertIn(b"private declaration", self.invoke(*FILE, status=1))
+        self.write("tree.slop", tree.replace("use main.{weight}", "use main.{absent}"))
+        self.assertIn(b"unknown import", self.invoke(*FILE, status=1))
+
+    def test_types_can_refer_across_a_cycle_but_not_contain_each_other(self):
+        self.write("main.slop", "use a.{A,make}\npub type B = {n:usize}\n"
+                   "fn main()->Unit = print_num(make(4).b.n)")
+        self.write("a.slop", "use main.{B}\npub type A = {b:B}\npub fn make(n:usize)->A = A(B(n))")
+        self.check_program(b"4\n", *FILE)
+        self.write("main.slop", "use a.{A}\npub type B = {a:A}\n" + MAIN)
+        self.write("a.slop", "use main.{B}\npub type A = {b:B}")
+        self.assertIn(b"recursive record layout", self.invoke(*FILE, status=1))
 
     def test_tree_parses_imports_without_reading_files(self):
         source = b"use missing.lib.{T,f}\npub fn run()->Unit = f()"

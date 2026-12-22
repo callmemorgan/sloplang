@@ -17914,7 +17914,7 @@ static void sl_visit_module(Compiler * v_self, Bytes v_path, size_t v_item) {
 (void)v_item;
 Bytes t_149;
 size_t t_159;
-bool t_213;
+bool t_219;
 {
 size_t v_site = ((v_item==sl_usize_max()) ? v_item : sl_child(v_self, v_item, ((size_t)0)));
 (void)v_site;
@@ -17952,12 +17952,12 @@ require((t_159 = (v_self->f_modules).len, sub(t_159, v_file)) < before, "loop me
 if (v_file==(v_self->f_modules).len) {
 sl_read_module(v_self, v_path, v_site, v_standard);
 } else {
-if ((!(SL_VEC_AT(ty_SourceFile, v_self->f_modules, (v_file))).f_complete)) {
+if (((v_item!=sl_usize_max()) && (v_file==sl_module_of(v_self, v_item)))) {
 {
-sl_module_issue(v_self, v_site, SL_BYTES("module_cycle"), SL_BYTES("cyclic module import"));
+sl_module_issue(v_self, v_site, SL_BYTES("module_cycle"), SL_BYTES("a module cannot import itself"));
 }
 } else {
-if (t_213 = (SL_VEC_AT(ty_SourceFile, v_self->f_modules, (v_file))).f_standard, (t_213!=v_standard)) {
+if (t_219 = (SL_VEC_AT(ty_SourceFile, v_self->f_modules, (v_file))).f_standard, (t_219!=v_standard)) {
 {
 sl_module_issue(v_self, v_site, SL_BYTES("module_alias"), SL_BYTES("a file cannot be both a project and a standard library module"));
 }

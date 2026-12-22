@@ -1,0 +1,10 @@
+use examples.nested.item.{accept,item}
+
+// Add up everything between the brackets. The opening one is already read.
+pub fn list(src:Bytes,mut at:usize)->usize = {
+  if accept(src,mut at,93) { return 0 }
+  let mut total=item(src,mut at)
+  while accept(src,mut at,44) decreases src.len-at { total=total+item(src,mut at) }
+  let closed=accept(src,mut at,93)
+  total
+}

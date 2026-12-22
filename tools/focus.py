@@ -764,12 +764,12 @@ class Program:
     def module_inputs(self, entry):
         """Remember every import path, including aliases, for revision checks."""
         files, indexed = {}, {}
-        pending = [(entry, frozenset(), False)]
+        pending = [(entry, None, False)]
         while pending:
-            path, parents, standard = pending.pop()
+            path, importer, standard = pending.pop()
             target = module_path(self.std_root if standard else self.root, path)
-            if target in parents:
-                raise ValueError("cyclic module import")
+            if target == importer:
+                raise ValueError("a module cannot import itself")
             if target in indexed:
                 if indexed[target].standard != standard:
                     raise ValueError("a file cannot be both a project and a standard library module")
@@ -790,7 +790,6 @@ class Program:
             uses = tuple(node for node in nodes if node.kind == "use")
             module = Module(target, data, public, {}, uses, standard)
             files[path] = indexed[target] = module
-            parents = parents | {target}
             for use in uses:
                 parts = [part.text(data) for part in use.children[0].children]
                 use_std = len(parts) > 1 and parts[0] == "std"
@@ -806,7 +805,7 @@ class Program:
                     dependency = self.root.joinpath(*parts).with_suffix(".slop")
                 for name in use.children[1:]:
                     module.imports[name.text(data)] = dependency
-                pending.append((dependency, parents, use_std))
+                pending.append((dependency, target, use_std))
         return files
 
     def fingerprint(self, data):

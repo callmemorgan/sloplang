@@ -1,0 +1,6 @@
+use examples.nested.item.{item}
+
+fn main()->Unit = {
+  let mut at=0
+  print_num(item("[1,[20,300],[],4]",mut at))
+}

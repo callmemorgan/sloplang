@@ -15,8 +15,7 @@ on:
       - bootstrap/snapshot/manifest.sha256
       - 'std/**/*.slop'
       - 'apps/**/*.slop'
-      - 'examples/*.slop'
-      - 'examples/contracts/*.slop'
+      - 'examples/**/*.slop'
       - examples/contracts/tests.tsv
       - 'examples/contracts/*.proof'
       - tools/wasm.py

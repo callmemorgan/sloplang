@@ -248,7 +248,7 @@ cc -std=c11 -O2 -Ibootstrap -pthread build/outline.c -lm -o build/outline
 build/outline < examples/reply.slop
 ```
 
-The project root defaults to the entry file's directory. Project imports map to `.slop` files under that root. Imports starting with `std.` use a separate [standard library root](#standard-library-root). Each resolved path must be a regular file inside the selected root. The [loader](../compiler/host_load.slop) reads each resolved path once, rejects cycles and preserves the original bytes of every source. Only the entry file may declare `main`.
+The project root defaults to the entry file's directory. Project imports map to `.slop` files under that root. Imports starting with `std.` use a separate [standard library root](#standard-library-root). Each resolved path must be a regular file inside the selected root. The [loader](../compiler/host_load.slop) reads each resolved path once, allows modules to import each other and preserves the original bytes of every source. Only the entry file may declare `main`.
 
 Place `use` statements before declarations. Export names with `pub fn` and `pub type`. Importing a type includes its public constructors. The [resolver](../compiler/modules.slop) rejects conflicting names and private types in public signatures. There are no wildcards, aliases or implicit reexports. Stdin compilation never follows imports. The compiler itself still builds from one combined source in `--compiler` mode.
 
