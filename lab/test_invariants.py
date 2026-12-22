@@ -96,6 +96,18 @@ class InvariantTests(unittest.TestCase):
         self.check("type R = private {n:R} where true\nfn f()->u8 ensures out==1 = 1",
                    code="recursive_record")
 
+    def test_invariants_are_defined_before_their_own_assumptions(self):
+        for ty, rule, code in (("Bytes", "x[0]==65", "contract_bounds"),
+                               ("Bytes", "x[0]==65 && x.len>0", "contract_bounds"),
+                               ("u16", "byte(x)==byte(x)", "contract_range"),
+                               ("u64", "decimal(x+1)==decimal(x+1)", "contract_range")):
+            with self.subTest(rule=rule):
+                source = f"type R = private {{x:{ty}}} where {rule}\nfn f()->usize ensures out==1 = 1"
+                issue = self.check(source, code=code)
+                self.assertEqual(issue["function"], "R")
+        self.check("type R = private {x:Bytes} where x.len>0 && x[0]==65\n"
+                   "fn f(v:R)->u8 ensures out==65 = { let text=v.x\n text[0] }")
+
     def test_nested_invariants_require_valid_construction_on_every_path(self):
         source = """type Outer = private {a:Inner,limit:u8} where a.n <= limit
 type Inner = private {n:u8} where n>=1

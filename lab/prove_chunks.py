@@ -15,7 +15,7 @@ else:
 CHUNK = 256 * 1024
 WORKERS = 32
 ROOT = Path(__file__).resolve().parents[1]
-MODEL = "5a66bbde9a7882a20fbbc48c91fa8693d20c89b65b6f3392787eec29be63d032"
+MODEL = "4748f04ddbf72338e2d6551a6bb4ead78b353a981a3320e1de8b4a79a58c49f2"
 
 
 def source_digest():

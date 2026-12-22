@@ -225,6 +225,15 @@ The second command changes the byte the worker counts while keeping LF as the ch
 
 In [parallel echo](../examples/contracts/parallel_echo.slop), try strengthening the worker's requirement from `part.len>0` to `part.len>=2`. The caller cannot establish that requirement for a one-byte input. A `chunk` witness shows the interval and the worker arguments.
 
+The [supervised counter](../examples/contracts/supervised_count.slop) also handles workers that disappear. Try making it report a successful count of zero after a lost reply.
+
+```sh
+./slop focus checked --file examples/contracts/supervised_count.slop --prove \
+  --body 'match try_sum_chunks(src,10,jobs,10,count) { Ok(n)=>Ok(n), Err(at)=>Ok(0) }'
+```
+
+One LF byte is enough to break that promise. A `supervision` witness tells you which worker can lose confirmation and where the unconfirmed range begins.
+
 ### Prove an output contract
 
 ```sh

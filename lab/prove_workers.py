@@ -7,18 +7,26 @@ a submission. This is a safety argument, with no scheduling assumption.
 
 from hashlib import sha256
 import json
+import operator
 from pathlib import Path
 import re
 import sys
 
 import z3
 
-from lab.prove_range import OPTIONS, Proof
-from lab.prove_scan import RELATIONS
+if __package__:
+    from .prove_range import OPTIONS, Proof
+else:
+    from prove_range import OPTIONS, Proof
+
+# Verified builds use this protocol without importing the compiler lab.
+RELATIONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt,
+             ">=": operator.ge, "==": operator.eq, "!=": operator.ne}
 
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = "b77efd302dbfa910009791199e92146d8dc787edcf51a0c93679878d05affe55"
+RUNTIME = "8feb9b2eb62fa3d1a06832d4aa0cbceac6cf03ee8247f6cb9f52a849b0ba6387"
 CMP = r"(==|!=|<=|>=|<|>)"
 
 
@@ -27,7 +35,7 @@ def read_sources():
         "bootstrap/workers.h", "std/workers.slop", "examples/worker_filter.slop"))
 
 
-def extract(source):
+def extract(source, *, runtime_only=False):
     facts = {}
 
     def capture(name, left, right, pattern=CMP):
@@ -47,9 +55,10 @@ def extract(source):
     capture("ack", "confirmed = s->published ", " n == 1", r"(&&|\|\|)")
     capture("select", "p->selected = confirmed ", " s->marks", r"(&&|\|\|)")
     capture("advance", "s->pending = false;\n    ", "p->next;", r"(\+\+|--)")
-    capture("overflow", "if n", "usize_max()-total")
+    if not runtime_only:
+        capture("overflow", "if n", "usize_max()-total")
     digest = sha256(source.encode()).hexdigest()
-    if digest != MODEL:
+    if digest != (RUNTIME if runtime_only else MODEL):
         raise ValueError(f"review changed workers and protocol model ({digest})")
     return facts
 
@@ -119,6 +128,8 @@ def check_width(f, bits):
     p.prove("every selection bit fits its mapped array", z3.And(valid, 0 <= index, index < count),
             z3.And(width+7 <= maximum, 0 <= index/8, index/8 < (width+7)/8,
                    0 <= index%8, index%8 < 8))
+    if "overflow" not in f:
+        return p.goals  # The last two goals belong to the list consumer.
     first, total, value = z3.Ints("first total value")
     p.prove("a local index identifies the original row",
             z3.And(valid, 0 <= index, index < count, 0 <= first, first+count <= maximum),

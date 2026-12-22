@@ -158,7 +158,13 @@ def concat(left, right):
     i = z3.Int("output_offset")
     data = z3.Lambda(i, z3.If(i < left.length, left.data[left.start+i],
                               right.data[right.start+i-left.length]))
-    return replace(left, data=data, start=z3.IntVal(0), length=left.length+right.length, reads=[], literal=None)
+    encoding = None
+    if isinstance(left.encoding, byte_logic.Decimal) and right.literal is not None:
+        encoding = replace(left.encoding, after=left.encoding.after+right.literal)
+    if isinstance(right.encoding, byte_logic.Decimal) and left.literal is not None:
+        encoding = replace(right.encoding, before=left.literal+right.encoding.before)
+    return replace(left, data=data, start=z3.IntVal(0), length=left.length+right.length,
+                   reads=[], literal=None, encoding=encoding)
 
 
 def single(empty, byte):
@@ -176,4 +182,5 @@ def decimal(empty, value):
         cells = z3.Store(cells, 19-k, 48 + (magnitude / (10**k)) % 10)
     start = 20 - length - z3.If(value < 0, 1, 0)
     data = z3.If(value < 0, z3.Store(cells, start, 45), cells)
-    return replace(empty, data=data, start=start, length=20-start, reads=[], literal=None)
+    return replace(empty, data=data, start=start, length=20-start, reads=[], literal=None,
+                   encoding=byte_logic.Decimal(value))

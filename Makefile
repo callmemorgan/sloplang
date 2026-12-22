@@ -21,7 +21,7 @@ NATIVE = $(CC) -std=c11 $(1) $(CPPFLAGS) $(CFLAGS) -Ibootstrap -pthread $(LDFLAG
 
 .PHONY: all bootstrap selfhost check check-focus check-cache check-proofs check-verified check-map test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline outline prove-scan prove-decimal prove-tokenizer
 .PHONY: apps check-apps check-ts blood-fetch blood-check blood-extra blood-benchmark blood-series blood-series-full blood-memory blood-options blood-validation blood-summary blood-confirmation
-.PHONY: prove-bounds prove-successor prove-range prove-vector prove-integers prove-format prove-report prove-stream prove-copy prove-text prove-history prove-workers prove-chunks $(addprefix build/,$(APPS))
+.PHONY: prove-bounds prove-successor prove-range prove-vector prove-integers prove-format prove-report prove-stream prove-copy prove-text prove-history prove-workers prove-chunks prove-receipts $(addprefix build/,$(APPS))
 .NOTPARALLEL:
 .DELETE_ON_ERROR:
 
@@ -216,11 +216,11 @@ check-cache: ready
 check-verified: ready build/slop-test
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest lab.test_verified lab.test_policy lab.test_induction \
 	    lab.test_byte_contracts lab.test_data_contracts lab.test_storage lab.test_output_contracts \
-	    lab.test_parallel_contracts
+	    lab.test_parallel_contracts lab.test_supervised_contracts lab.test_invariants
 	PYTHON="$(PYTHON)" SLOPC="$(SLOPC)" ./slop test --suite examples/contracts/tests.tsv --root examples/contracts
 
 check-proofs: ready check-verified
-	SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_focus_preview lab.test_focus_proof lab.test_proof_cache lab.test_invariants lab.test_integer_contracts \
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_focus_preview lab.test_focus_proof lab.test_proof_cache lab.test_integer_contracts \
 	    lab.test_signed_contracts lab.test_slice_contracts lab.test_option_contracts lab.test_union_contracts lab.test_generic_contracts \
 	    lab.test_proof_session benchmarks.test_guided
 	$(PYTHON) -m lab.check_focus_proofs --compiler "$(SLOPC)" --check-reuse
@@ -285,6 +285,9 @@ prove-workers:
 
 prove-chunks:
 	@$(PYTHON) -m lab.prove_chunks
+
+prove-receipts:
+	@$(PYTHON) -m lab.prove_receipts
 
 prove-integers:
 	@$(PYTHON) -m lab.prove_integers

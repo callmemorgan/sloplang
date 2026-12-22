@@ -1,5 +1,7 @@
 """Immutable byte strings use the same array and offset model as typed slices."""
 
+from dataclasses import dataclass
+
 import z3
 
 
@@ -44,7 +46,39 @@ def same_content(left, right, at=0):
                                      left.data[left.start + at + index] == right.data[right.start + index]))
 
 
+@dataclass(frozen=True, slots=True)
+class Decimal:
+    value: z3.ArithRef
+    before: bytes = b""
+    after: bytes = b""
+
+
+@dataclass(frozen=True, slots=True)
+class Choice:
+    test: z3.BoolRef
+    yes: object
+    no: object
+
+
+def choice(test, yes, no):
+    # Keep only a single branch level to avoid expanding arbitrary trees.
+    if all(v.literal is not None or isinstance(v.encoding, Decimal) for v in (yes, no)):
+        return Choice(test, yes, no)
+    return None
+
+
 def equal(left, right):
+    # Keep the full array for indexing and witnesses. Whole-string
+    # equality can use the unique canonical decimal spelling instead of
+    # splitting into up to twenty digit cases and a quantified comparison.
+    a, b = left.encoding, right.encoding
+    if isinstance(a, Choice):
+        return z3.If(a.test, equal(a.yes, right), equal(a.no, right))
+    if isinstance(b, Choice):
+        return z3.If(b.test, equal(left, b.yes), equal(left, b.no))
+    if (isinstance(a, Decimal) and isinstance(b, Decimal)
+            and a.before == b.before and a.after == b.after):
+        return a.value == b.value
     if left.literal is not None:
         left, right = right, left
     return z3.And(left.length == right.length, same_content(left, right))

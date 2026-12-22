@@ -47,6 +47,11 @@ fn emit_adapters(mut self:Compiler)->Unit = ()
 fn emit_provider(mut self:Compiler,id:usize)->Unit = render(id,"sl_$0")
 fn arithmetic_result(mut self:Compiler,id:usize,t:Type)->Unit = error_at(id,"use the live compiler for fallible arithmetic")
 fn emit_arithmetic_result(mut self:Compiler,d:usize)->Unit = ()
+// Only the live host interns new Result layouts. The intermediate
+// compiler never emits a supervised visitor.
+fn emit_supervised_result(mut self:Compiler)->Unit = ()
+fn infer_result(mut self:Compiler,id:usize,value key:Bytes)->Unit =
+ error_at(id,"use the live compiler for supervised chunks")
 fn core_services(mut self:Compiler)->Unit = ()
 fn emit_core(mut self:Compiler)->Unit = ()
 

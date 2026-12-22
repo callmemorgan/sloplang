@@ -59,7 +59,7 @@ fn focus_worker_signature(dst:Buffer,name:Bytes)->Unit = {
  let walk=name=="walk_files"
  let probe=name=="probe_files"
  let filter=name=="scan_tree_if"
- buf_append(dst,if name=="sum_chunks" then "Bytes,u8,usize," else "Bytes,usize,usize,")
+ buf_append(dst,if chunk_fold(name) then "Bytes,u8,usize," else "Bytes,usize,usize,")
  if name=="sum_files_limited" || walk { buf_append(dst,"usize,") }
  if name=="sum_files_joined" || walk { buf_append(dst,"Bytes,") }
  buf_append(dst,"T,")
@@ -69,6 +69,7 @@ fn focus_worker_signature(dst:Buffer,name:Bytes)->Unit = {
  }
  if filter then buf_append(dst,")->PathTree")
  else if name=="sum_chunks" then buf_append(dst,"fn(T,Bytes,usize)->usize)->usize")
+ else if name=="try_sum_chunks" then buf_append(dst,"fn(T,Bytes,usize)->usize !{})->Result[usize,usize]")
  else buf_append(dst,"fn(T,Bytes,Bytes)->usize)->usize")
 }
 

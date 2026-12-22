@@ -74,7 +74,7 @@ class Node:
             return True
         if self.kind == "NAME" and self.text == "Bytes":
             return True
-        if self.kind == "call" and self.args[0].text in ("all", "concat", "byte", "decimal", "count_byte", "sum_chunks"):
+        if self.kind == "call" and self.args[0].text in ("all", "concat", "byte", "decimal", "count_byte", "sum_chunks", "try_sum_chunks"):
             return True
         return any(child.uses_arrays() for child in self.args)
 
@@ -210,6 +210,7 @@ class Program:
         self.frame_budget = 0
         self.parallel = None
         self.dispatchers = set()
+        self.supervisors = set()
         for item in data["definitions"]:
             node = Node.read(item["node"])
             name = node.args[0].text
@@ -354,6 +355,8 @@ class Program:
                             "the selected function needs an ensures clause")
         self.parallel = chunk_logic.plan(self)
         self.dispatchers = chunk_logic.dispatchers(self.functions) if self.parallel else set()
+        if self.parallel and "supervision" in self.parallel:
+            self.supervisors = chunk_logic.dispatchers(self.functions, ("try_sum_chunks",))
         self.output.check(self)
         if self.storage:
             self.storage["lexical_checks"] = loan_check.check(self)
@@ -458,6 +461,7 @@ class Slice:
     length: z3.ArithRef
     reads: list
     literal: bytes | None = None
+    encoding: byte_logic.Decimal | byte_logic.Choice | None = None
 
     def concrete(self, model):
         # No expression can inspect a complete array. Preserve every index
@@ -533,7 +537,7 @@ def merge(test, yes, no):
         if not isinstance(no, Slice) or yes.element != no.element:
             raise ValueError("incompatible vector elements")
         return Slice(yes.element, z3.If(test, yes.data, no.data), z3.If(test, yes.start, no.start),
-                     z3.If(test, yes.length, no.length), [])
+                     z3.If(test, yes.length, no.length), [], encoding=byte_logic.choice(test, yes, no))
     if isinstance(yes, Marker):
         if yes != no:
             raise ValueError("incompatible markers")
@@ -641,7 +645,7 @@ class Replay:
             if not z3.is_true(active):
                 raise ValueError("unknown call guard")
             if (call.target.symbol in self.program.recursive or any(loops(call.target.body))
-                    or "sum_chunks" in call.target.body.calls()):
+                    or not set(call.target.body.calls()).isdisjoint(chunk_logic.FOLDS)):
                 # An arbitrary induction state is not a concrete trace.
                 raise ValueError("replay would need to execute an induction proof")
             if call.target.symbol not in self.program.bodies:
@@ -698,6 +702,7 @@ class Check:
         self.counts = tally.Counts()
         self.windows = []
         self.reductions = []
+        self.losses = []
         self.folds = 0
         self.initial = {}
         self.live = z3.BoolVal(True)
@@ -773,9 +778,15 @@ class Check:
             # Inputs and results of already checked calls are well-formed.
             # Private fields cannot be lent for mutation. Every construction
             # in every body must establish this property under its path guard.
-            rule = self.program.layouts[ty].invariant
+            owner = self.program.layouts[ty]
+            rule = owner.invariant
             if rule:
-                self.add(self.predicate(rule, value, owner=self.program.layouts[ty]))
+                # Check definedness on arbitrary fields once, before the
+                # invariant itself can establish a bound on those fields.
+                defining = self.fn is owner
+                if defining:
+                    self.initial = value
+                self.add(self.predicate(rule, value, owner=owner, check_reads=defining))
             return value
         self.serial += 1
         if self.serial > 4096:
@@ -897,6 +908,8 @@ class Check:
         if abstract:
             extra["contract_calls"] = abstract
         summaries = [name for path, name in self.reductions if values(model, path)]
+        losses = [{"worker": name, "unconfirmed_from": values(model, start)}
+                  for path, name, start in self.losses if values(model, path)]
         witness = "input"
         if self.windows:
             _, worker, lo, hi = self.windows[-1]
@@ -905,6 +918,9 @@ class Check:
         elif heads:
             extra["loop_heads"] = heads
             witness = "induction"
+        elif losses:
+            extra["worker_losses"] = losses
+            witness = "supervision"
         elif summaries:
             extra["bounded_workers"] = summaries
             witness = "reduction"
@@ -924,6 +940,8 @@ class Check:
             allowed.add("alloc")
         if f.symbol in self.program.dispatchers:
             allowed.update(("alloc", "parallel"))
+        if f.symbol in self.program.supervisors:
+            allowed.update(("io", "process", "clock"))
         if self.streams:
             allowed.add("io")
         if set(f.effects) - allowed:
@@ -968,7 +986,6 @@ class Check:
         self.add_streams(f, possible, f.node)
         promise = z3.And(*[self.predicate(c, possible, self.initial, check_reads=True) for c in f.post])
         vacuous = bool(f.post) and self.model(z3.Not(promise), f.post[0]) is None
-        empty_output = self.check_output_coverage(possible)
 
         self.default = possible.get("out")
         env = self.initial.copy()
@@ -989,13 +1006,14 @@ class Check:
             self.prove(promise, clause, "postcondition",
                        "the result can violate the postcondition", goal=self.program.source(f, clause),
                        outcome=changes)
+        empty_output = self.check_output_coverage(possible, after, exits)
         if empty_output:
             code, label = empty_output
             self.reject(f.post[0], code, f"the contract does not constrain {label}")
         self.program.bodies[f.symbol] = Body(self.initial, changes, self.calls)
         return f.report(self.program, self.obligations, len(self.calls)+self.folds, vacuous)
 
-    def check_output_coverage(self, possible):
+    def check_output_coverage(self, possible, actual, exits):
         # Check each written stream separately. A guarantee about an exit
         # code must not excuse an unrestricted stream, or vice versa.
         f = self.fn
@@ -1003,16 +1021,23 @@ class Check:
         if not writes:
             return None
 
-        def distinguishes(clauses, other):
+        def distinguishes(clauses, changed):
             def holds(env):
                 return z3.And(*[self.predicate(c, env, self.initial) for c in clauses])
-            return self.model(z3.And(holds(possible), z3.Not(holds(other))), f.post[0]) is not None
+            # The body proof above established holds(actual) on every exit.
+            # Try that known solution first. Vary only the tested slots,
+            # avoiding synthesis of a matching, formatted output array.
+            if self.model(z3.And(exits, z3.Not(holds({**actual, **changed}))), None) is not None:
+                return True
+            # A different permitted outcome could still witness relevance.
+            test = z3.And(holds(possible), z3.Not(holds({**possible, **changed})))
+            return self.model(test, f.post[0]) is not None
 
         for name in writes:
             if any(output_logic.defines(rule, name) for rule in f.post):
                 continue
             rules = [c for c in f.post if name in output_logic.mentions(c)]
-            if not distinguishes(rules, {**possible, name: self.trace(f.node)}):
+            if not distinguishes(rules, {name: self.trace(f.node)}):
                 return "vacuous_output", name
         if f.public or f.symbol == "main":
             slots = {name: ty for name, ty, mode in f.params if mode == "exclusive"}
@@ -1023,7 +1048,7 @@ class Check:
                 # Ignore clauses that constrain only a stream. Otherwise a
                 # satisfiability test would need to synthesize that output.
                 rules = [c for c in f.post if any(n.kind == "NAME" and n.text in slots for n in preorder(c))]
-                if not rules or not distinguishes(rules, {**possible, **changed}):
+                if not rules or not distinguishes(rules, changed):
                     return "vacuous_postcondition", "the result or writable arguments"
         return None
 

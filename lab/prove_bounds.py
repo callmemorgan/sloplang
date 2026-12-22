@@ -104,7 +104,7 @@ def check_lambda_nodes(functions):
     for name, fn in functions.items():
         for call in nodes(fn):
             if call[:2] == ("call", "header_node") and call[2] not in headers:
-                if name != "arithmetic_result" or call != (
+                if name != "infer_result" or call != (
                         "call", "header_node", scan.var("KTypeApply"), ID, scan.var("start"), string("")):
                     raise ValueError("review synthetic header kind")
     n, first, offset, item = map(scan.var, ("n", "first", "offset", "item"))

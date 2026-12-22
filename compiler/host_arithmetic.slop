@@ -13,14 +13,19 @@ fn arithmetic_result(mut self:Compiler,id:usize,t:Type)->Unit = {
   report(source_span(NodeId(child(id,1))),"overflow_type","fallible arithmetic needs use std.arithmetic.{Overflow} or type Overflow = Overflow",
    "type Overflow = Overflow","","",0)
  }
- let key=spelling(d,0)
- let slot=result_slot(type_key(t),key)
+ infer_result(id,type_key(t),spelling(d,0))
+}
+
+// A builtin that returns Result can supply both concrete types before
+// its enclosing expression has a type of its own.
+fn infer_result(mut self:Compiler,id:usize,value key:Bytes)->Unit = {
+ let slot=result_slot(value,key)
  if slot.prior!=0 then annotate(id,type_at(slot.prior))
  else {
   let start=self.children.len
   let first=self.nodes.len
   header_node(KName,id,start,"Result")
-  header_node(KName,id,start,type_key(t))
+  header_node(KName,id,start,value)
   header_node(KName,id,start,key)
   for i in first..first+3 { self.children.push(NodeId(i)) }
   let ref=self.nodes.len
@@ -29,6 +34,15 @@ fn arithmetic_result(mut self:Compiler,id:usize,t:Type)->Unit = {
   instance_header(ref)
   annotate(id,type_at(ref))
  }
+}
+
+// Use the interned Result layout for both arms of the process fold.
+fn emit_supervised_result(mut self:Compiler)->Unit = {
+ let slot=result_slot("usize","usize")
+ ensure(slot.prior!=0,"missing supervised chunk result")
+ write("SLOP_TRY_CHUNKS(")
+ write_type(type_at(slot.prior))
+ write(")\n")
 }
 
 // Only concrete Result layouts with the nullary marker can use these helpers.

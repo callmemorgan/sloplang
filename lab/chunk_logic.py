@@ -5,18 +5,22 @@ from dataclasses import replace
 import z3
 
 if __package__:
-    from . import byte_logic, output_logic, prove_chunks, storage
+    from . import byte_logic, output_logic, prove_chunks, prove_receipts, storage
     from .induction import preorder
 else:
     import byte_logic
     import output_logic
     import prove_chunks
+    import prove_receipts
     import storage
     from induction import preorder
 
 
+FOLDS = ("sum_chunks", "try_sum_chunks")
+
+
 def visitor(node):
-    if node.kind != "call" or node.args[0].text != "sum_chunks":
+    if node.kind != "call" or node.args[0].text not in FOLDS:
         return None
     if (len(node.args) != 6 or node.args[-1].kind != "variable"
             or len(node.args[-1].args) != 1 or node.args[-1].args[0].kind != "NAME"):
@@ -45,9 +49,9 @@ def shareable(program, ty, seen):
     return all(shareable(program, item, seen) for item in fields if item)
 
 
-def dispatchers(functions):
+def dispatchers(functions, folds=FOLDS):
     edges = {name: set(fn.body.calls()) for name, fn in functions.items()}
-    active = {name for name, calls in edges.items() if "sum_chunks" in calls}
+    active = {name for name, calls in edges.items() if not calls.isdisjoint(folds)}
     while True:
         added = {name for name, calls in edges.items() if not calls.isdisjoint(active)} - active
         if not added:
@@ -61,6 +65,7 @@ def plan(program):
     if not sites:
         return None
     rows = []
+    supervised = False
     for fn, site, symbol in sites:
         worker = program.functions.get(symbol)
         if (worker is None or worker.result != "usize" or len(worker.params) != 3
@@ -73,15 +78,23 @@ def plan(program):
             program.reject(fn, site, "worker_contract", "a chunk worker needs a result contract")
         if set(worker.effects) - {"state", "alloc", "io"} or "stderr" in program.output.writes[symbol]:
             program.reject(fn, site, "worker_effect", "the worker needs local state and ordered output only")
-        rows.append({"function": fn.name, "file": program.paths[fn.file],
+        if site.args[0].text == "try_sum_chunks":
+            supervised = True
+            if program.results.get(site.ty) != ["usize", "usize"]:
+                program.reject(fn, site, "worker_result", "expected Result[usize,usize]")
+            if worker.effects or program.output.writes[symbol]:
+                program.reject(fn, site, "worker_effect", "try_sum_chunks needs a pure worker")
+        rows.append({"operation": site.args[0].text, "function": fn.name, "file": program.paths[fn.file],
                      "visitor": worker.name, "visitor_file": program.paths[worker.file],
                      "start": site.start, "end": site.end})
     try:
         model = prove_chunks.check(program.data["usize_bits"])
+        if supervised:
+            model["supervision"] = prove_receipts.check(program.data["usize_bits"])
     except (ValueError, OSError) as exc:
         program.reject(sites[0][0], sites[0][1], "chunk_model", str(exc))
     return {**model, "calls": rows, "requires_successful_synchronization": True,
-            "requires_successful_allocation": any(program.output.writes[s] for _, _, s in sites)}
+            "requires_successful_allocation": supervised or any(program.output.writes[s] for _, _, s in sites)}
 
 
 def count_candidates(context, delimiter, worker):
@@ -113,7 +126,7 @@ def fold(check, node, env, path, symbol):
     lo = check.fresh("usize", node)
     hi = check.fresh("usize", node)
     n = source.length
-    part = replace(source, start=source.start+lo, length=hi-lo, literal=None)
+    part = replace(source, start=source.start+lo, length=hi-lo, literal=None, encoding=None)
     # Overapproximate the runtime split. It always consumes at least one
     # byte and ends at a delimiter or EOF. Empty input invokes no worker.
     def boundary(i):
@@ -159,13 +172,28 @@ def fold(check, node, env, path, symbol):
     # The empty prefix contributes zero. These summaries compose across
     # any number of contiguous chunks and any order of worker completion.
     if entails(contribution == part.length):
-        return n
-    if entails(contribution == 0):
-        return z3.IntVal(0)
-    for needle in count_candidates(context, delimiter, worker):
-        if entails(contribution == check.counts(check, part, needle)):
-            return check.counts(check, source, needle)
-    total = check.fresh("usize", node)
-    check.add(z3.Implies(path, total <= n))
-    check.reductions.append((path, worker.name))
-    return total
+        total = n
+    elif entails(contribution == 0):
+        total = z3.IntVal(0)
+    else:
+        for needle in count_candidates(context, delimiter, worker):
+            if entails(contribution == check.counts(check, part, needle)):
+                total = check.counts(check, source, needle)
+                break
+        else:
+            total = check.fresh("usize", node)
+            check.add(z3.Implies(path, total <= n))
+            check.reductions.append((path, worker.name))
+    if node.args[0].text == "sum_chunks":
+        return total
+
+    # Even a total, pure worker can disappear between publication and
+    # acknowledgement. Only an empty input is guaranteed to succeed.
+    result = check.fresh(node.ty, node)
+    failed = z3.And(path, z3.Not(result.ok))
+    offset = result.error
+    check.add(z3.Implies(failed,
+                         z3.And(offset < n, z3.Or(offset == 0,
+                               z3.And(offset >= prove_chunks.CHUNK, boundary(offset))))))
+    check.losses.append((failed, worker.name, offset))
+    return replace(result, success=total)

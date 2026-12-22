@@ -5,12 +5,17 @@ fn shareable(in self:Compiler,t:Type,d:usize)->Bool =
  if scoped_type(t) then false else if resource(t) then t==TPattern
  else d==0 || number_of(child(d,0))!=1
 
+fn chunk_fold(n:Bytes)->Bool = n=="sum_chunks" || n=="try_sum_chunks"
+
 fn parallel_fold(n:Bytes)->Bool =
- n=="sum_chunks" || n=="sum_files" || n=="sum_files_limited" || n=="sum_files_joined" ||
+ chunk_fold(n) || n=="sum_files" || n=="sum_files_limited" || n=="sum_files_joined" ||
  n=="scan_tree_if" || n=="walk_files" || n=="probe_files"
 
-// A chunk fold needs only alloc and parallel. File walks add fs.
-fn fold_effects(n:Bytes)->usize = if n=="sum_chunks" then 68 else 70
+// A supervised fold uses the same process, clock and serial services
+// as a worker team. A threaded fold needs only alloc and parallel.
+fn fold_effects(n:Bytes)->usize =
+ if n=="try_sum_chunks" then 1+4+16+32+64+256+512
+ else if n=="sum_chunks" then 68 else 70
 
 // The worker argument is a named function. It receives all three arguments,
 // even if its first one is named self. Worker effects are checked separately.
@@ -19,7 +24,7 @@ fn check_worker(mut self:Compiler,visitor site:usize,filter:Bool)->Unit = {
  let target=child(visitor,0)
  if module_count()>0 { resolve_value(target,KCall) }
  let name=text(target)
- let chunks=!filter && text(site)=="sum_chunks"
+ let chunks=!filter && chunk_fold(text(site))
  let signature=if filter then "expected predicate(T,Bytes,usize)->Bool"
   else if chunks then "expected visitor(T,Bytes,usize)->usize" else "expected visitor(T,Bytes,Bytes)->usize"
  match function_id(name) {
@@ -30,7 +35,10 @@ fn check_worker(mut self:Compiler,visitor site:usize,filter:Bool)->Unit = {
         argument_type(name,1)==TBytes && same_type(argument_type(name,2),if filter || chunks then TUsize else TBytes),visitor,signature)
    need(callback_id(argument_type(name,0))==0,visitor,"callback cannot be a worker context")
    // Each visitor signature has one compatible C wrapper.
-   note_number(child(d,0),if filter then 2 else if chunks then 3 else 1)
+   // A visitor shared by both chunk folds keeps the stronger purity
+   // requirement regardless of which call the checker visited first.
+   let supervised=text(site)=="try_sum_chunks" || number_of(child(d,0))==6
+   note_number(child(d,0),if supervised then 6 else if filter then 2 else if chunks then 3 else 1)
    note_number(site,d)
   }
  }
@@ -38,9 +46,10 @@ fn check_worker(mut self:Compiler,visitor site:usize,filter:Bool)->Unit = {
 
 fn check_fold(mut self:Compiler,id:usize)->Unit = {
  let fold=spelling(id,0)
- let chunks=fold=="sum_chunks"
+ let chunks=chunk_fold(fold)
  let probe=fold=="probe_files"
- need(!compiler_mode(),id,if chunks then "sum_chunks is unavailable in compiler mode"
+ need(!compiler_mode(),id,if fold=="try_sum_chunks" then "try_sum_chunks is unavailable in compiler mode"
+  else if chunks then "sum_chunks is unavailable in compiler mode"
    else if probe then "probe_files is unavailable in compiler mode"
    else "sum_files is unavailable in compiler mode")
  let limited=fold=="sum_files_limited"
@@ -50,6 +59,7 @@ fn check_fold(mut self:Compiler,id:usize)->Unit = {
  let slot=if walk then 6 else if limited || joined then 5 else 4
  need(arity(id)==slot+(if walk || probe then 3 else 2),id,if walk then "walk_files expects eight arguments"
   else if probe then "probe_files expects six arguments"
+  else if fold=="try_sum_chunks" then "try_sum_chunks expects five arguments"
   else if chunks then "sum_chunks expects five arguments"
   else if filter then "scan_tree_if expects five arguments"
   else if joined then "sum_files_joined expects six arguments"
@@ -69,19 +79,25 @@ fn check_fold(mut self:Compiler,id:usize)->Unit = {
   check_as(child(id,i),t,fold,i)
  }
  check_as(child(id,slot),ctx,fold,slot)
- annotate(id,if filter then TPathTree else TUsize)
+ if fold=="try_sum_chunks" then infer_result(id,"usize","usize")
+ else annotate(id,if filter then TPathTree else TUsize)
 }
 
 fn emit_visitors(mut self:Compiler,program:usize)->Unit = {
+ let mut prepared=false
  for i in 0..arity(program) {
   let d=child(program,i)
   if is_kind(d,KFunction) && number_of(child(d,0))!=0 {
    let t=argument_type(spelling(d,0),0)
    need(shareable(t,type_id(t)),child(d,1),"mutable resource in visitor context")
    let role=number_of(child(d,0))
+   if role==6 && !prepared {
+    emit_supervised_result()
+    prepared=true
+   }
    if role==2 || role==4 || role==5 then
     render(d,"static bool visit_$0(const void *context, Bytes path, size_t data) {\nreturn sl_$0(*(const ")
-   else if role==3 then
+   else if role==3 || role==6 then
     render(d,"static size_t visit_$0(const void *context, Bytes path, size_t data) {\nreturn sl_$0(*(const ")
    else render(d,"static size_t visit_$0(const void *context, Bytes path, Bytes data) {\nreturn sl_$0(*(const ")
    write_type(t)
@@ -96,6 +112,7 @@ fn emit_fold(mut self:Compiler,id:usize)->Unit = {
  let walk=spelling(id,0)=="walk_files"
  render(id,if walk then "slop_walk_files($1, $2, $3, $4, $5, ("
   else if probe then "slop_probe_files($1, $2, $3, ("
+  else if spelling(id,0)=="try_sum_chunks" then "slop_try_sum_chunks($1, $2, $3, ("
   else if spelling(id,0)=="sum_chunks" then "slop_sum_chunks($1, $2, $3, ("
   else if spelling(id,0)=="scan_tree_if" then "slop_scan_tree_if($1, $2, $3, ("
   else if spelling(id,0)=="sum_files_joined" then "slop_sum_files_joined($1, $2, $3, $4, ("

@@ -111,6 +111,28 @@ class OutputContracts(unittest.TestCase):
         self.assertEqual(binary.materialize(error["outcome"]["stdout"]), b"Hello from Slop!")
         self.assertEqual(exe.read_bytes(), original)
 
+    def test_conditional_decimal_keeps_framing_and_indexed_bytes(self):
+        source = r"""fn label(n:u8,ok:Bool)->Unit !{io}
+  ensures stdout==(if ok then concat("(",decimal(n),")") else "-")
+  ensures stdout.len>0 && stdout[0]==(if ok then 40 else 45)
+= {
+  if ok {
+    print_bytes("(")
+    write_num(n)
+    print_bytes(")")
+  } else { print_bytes("-") }
+}
+fn main()->Unit ensures stdout=="(72)-" = {
+  label(72,true)
+  label(0,false)
+}
+"""
+        self.verify(source)
+        for old, new in (("decimal(n)", "decimal(0)"), ('"(",decimal', '"[",decimal'),
+                         ('decimal(n),")"', 'decimal(n),"]"'), ("then 40", "then 41"), ('else "-"', 'else "+"')):
+            with self.subTest(change=new):
+                self.verify(source.replace(old, new), "postcondition")
+
     def test_first_line_and_echo_handle_all_bytes(self):
         first, report = self.build(LINE)
         self.assertIn("input", report)

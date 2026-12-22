@@ -344,5 +344,6 @@ static inline Bytes sl_map_file(Bytes path) { return slop_read_file(path, true);
 #include "file_sink.h"
 #include "process.h"
 #include "workers.h"
+#include "supervised_chunks.h"
 #endif
 #endif

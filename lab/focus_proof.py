@@ -276,6 +276,9 @@ def explain(info):
     if info.get("witness") == "chunk":
         chunk = info["chunk"]
         lines.append(f'Check {chunk["worker"]} on the possible chunk [{chunk["start"]}..{chunk["end"]}].')
+    if info.get("witness") == "supervision":
+        for loss in info["worker_losses"]:
+            lines.append(f'{loss["worker"]} can lose confirmation at byte {loss["unconfirmed_from"]}.')
     if info.get("witness") == "reduction":
         lines.append("The worker contracts bound the total but leave its exact value open.")
     if info.get("witness") == "count":
@@ -314,6 +317,8 @@ def assumptions(report):
     if "output" in report:
         yield "Assumes writes and flushing succeed"
     if "parallel" in report:
+        if "supervision" in report["parallel"]:
+            yield "Only confirmed worker results contribute to a successful supervised fold"
         yield "Assumes worker synchronization succeeds"
         if (report["parallel"]["requires_successful_allocation"]
                 and not report.get("storage", {}).get("requires_successful_allocation")):

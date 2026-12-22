@@ -118,6 +118,8 @@ A file worker has its own temporary storage. It can write output, unpack data an
 
 [Verified chunk folds](../design/verification.md#parallel-chunk-proofs) check shared context, partial sums and ordered copies. Run `make prove-chunks` to check the arithmetic and publication model on both word sizes.
 
+[`try_sum_chunks`](supervised_chunks.h) uses a separate process for each worker, even with one job. It sends offsets into the inherited input and requires a pure visitor. Empty input returns `Ok(0)` immediately. A failed launch returns `Err(0)`. The supervisor accepts a sum only after [confirming each result in order](../design/verification.md#supervised-chunk-results). On failure it stops the team and returns the first unconfirmed byte offset. The runtime makes no automatic retries.
+
 Using [`sum_chunks`](chunks.h) requires `alloc` and `parallel` plus the visitor's effects, with the same visitor restrictions as `sum_files`. A job count of zero chooses up to eight workers. One stays serial. The worker count is capped at 32. Large records or output groups can still need significant memory. [`grep`](../apps/grep/search.slop) uses `sum_chunks` for independent records in large mapped files and falls back for queries that need context across records.
 
 ### Running other programs

@@ -18,6 +18,7 @@ INTEGER_TYPES = ("usize", "isize", "u8", "u16", "u32", "u64", "i8", "i16", "i32"
 FIELD_SCALARS = (*INTEGER_TYPES, "Bool", "Bytes", "f64")
 PARALLEL_FOLDS = {
     "sum_chunks": ("Bytes,u8,usize", "fn(T,Bytes,usize)->usize", "usize"),
+    "try_sum_chunks": ("Bytes,u8,usize", "fn(T,Bytes,usize)->usize !{}", "Result[usize,usize]"),
     "probe_files": ("Bytes,usize,usize", "fn(T,Bytes,usize)->Bool,fn(T,Bytes,Bytes)->usize", "usize"),
     "sum_files": ("Bytes,usize,usize", "fn(T,Bytes,Bytes)->usize", "usize"),
     "sum_files_limited": ("Bytes,usize,usize,usize", "fn(T,Bytes,Bytes)->usize", "usize"),

@@ -44,6 +44,13 @@ def confirm(command, revision, *, storage=None, output=None, parallel=None):
             import prove_chunks
         if prove_chunks.source_digest() != parallel["runtime_helpers_sha256"]:
             raise Failure("stale_context", "chunk helpers changed during the build")
+        if "supervision" in parallel:
+            if __package__:
+                from . import prove_receipts
+            else:
+                import prove_receipts
+            if prove_receipts.digest(*prove_receipts.sources()) != parallel["supervision"]["runtime_helpers_sha256"]:
+                raise Failure("stale_context", "worker supervision changed during the build")
 
 
 def check_destination(report, output):
@@ -110,6 +117,9 @@ def prove(command, cache=None):
     if "parallel" in report:
         block = report["parallel"]["chunk_bytes"]
         check += f'_Static_assert(SLOP_CHUNK_BYTES == {block}, "proof chunk size mismatch");\n'
+        if "supervision" in report["parallel"]:
+            check += ('_Static_assert(SLOP_JOB_LIMIT == 32 && sizeof(SlopCrewRow) <= 2*sizeof(size_t), '
+                      '"proof worker layout mismatch");\n')
     if "recursion_limit" in report:
         limit = report["recursion_limit"]
         check += f'_Static_assert(SLOP_RECURSION_LIMIT >= {limit}, "proof recursion limit mismatch");\n'

@@ -97,6 +97,7 @@ def profile(compiler, program, solver):
              Path(__file__).with_name("prove_range.py"), Path(__file__).with_name("loan_check.py"),
              Path(__file__).with_name("output_logic.py"), Path(__file__).with_name("chunk_logic.py"),
              Path(__file__).with_name("tally.py"), Path(__file__).with_name("prove_chunks.py"),
+             Path(__file__).with_name("prove_receipts.py"), Path(__file__).with_name("prove_workers.py"),
              z3.z3.__file__, z3.z3core.__file__)
     implementation = []
     for path in files:
@@ -110,7 +111,7 @@ def profile(compiler, program, solver):
     return fingerprint(implementation, sys.version, solver_build(), solver, data["proof_ir"],
                        data["usize_bits"], data["import_graph"], program.paths, layouts,
                        sorted(set(program.recursive.values())), program.frame_budget, program.types.cache_key(),
-                       program.output.cache_key(), sorted(program.dispatchers),
+                       program.output.cache_key(), sorted(program.dispatchers), sorted(program.supervisors),
                        program.results, program.options, program.visible_option,
                        [(name, list(cases.items())) for name, cases in program.unions.items()], program.visible_unions,
                        [(name, term(node)) for name, node in program.markers.items()])

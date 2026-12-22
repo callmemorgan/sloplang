@@ -1,0 +1,32 @@
+// Count LF bytes using any number of nonempty chunks.
+fn count(needle:u8,part:Bytes,base:usize)->usize !{}
+  ensures out==count_byte(part,needle)
+= {
+  let mut n=0
+  for i in 0..part.len
+    invariant n==count_byte(part[0..i],needle) {
+    if part[i]==needle { n=n+1 }
+  }
+  n
+}
+
+fn checked(in src:[u8],jobs:usize)->Result[usize,usize] !{io,alloc,clock,state,parallel,process}
+  ensures match out {
+    Ok(n) => n==count_byte(src,10),
+    Err(at) => at<src.len && (at==0 || src[at-1]==10)
+  }
+= try_sum_chunks(src,10,jobs,10,count)
+
+fn main(in src:[u8])->usize !{io,alloc,clock,state,parallel,process}
+  ensures (out==0 && stdout==concat(decimal(count_byte(src,10)),"\n") && stderr=="") ||
+          (out==1 && src.len>0 && stdout=="" && stderr=="incomplete\n")
+= match checked(src,3) {
+  Ok(n) => {
+    print_num(n)
+    0
+  },
+  Err(at) => {
+    err_line("incomplete")
+    1
+  }
+}

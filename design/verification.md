@@ -32,7 +32,7 @@ Run `./slop focus example --file examples/contracts/payment.slop --prove`. The p
 | Values | `Bool`, signed and unsigned 8-, 16-, 32-, 64-bit and native word integers, plain records, [user-defined tagged unions](#user-defined-tagged-unions), the [singleton `Overflow` marker](../std/arithmetic.slop), `Result[T,E]` and [`Option[T]`](#optional-results) with supported value payloads, and `Unit` returns |
 | Slices | Read-only `in xs:[T]` for concrete integer elements. The spelling `[u8]` means [`Bytes`](#byte-strings-and-bounded-quantifiers). Lengths, indexing, subranges and calls that borrow them. |
 | Output | [Per-call `stdout` and `stderr`](#output-contracts), including writes by helpers, integer formatting and byte views. |
-| Parallel work | [Native `sum_chunks`](#parallel-chunk-proofs) with immutable shared context, named workers and ordered publication. |
+| Parallel work | [Native `sum_chunks`](#parallel-chunk-proofs) with ordered output and [`try_sum_chunks`](#supervised-chunk-results) with pure workers and explicit failure. Both require immutable shared context. |
 | Storage | [Owned vectors](#owned-vectors) of integers, `ByteVec`, records holding them, moves, typed views and byte snapshots. |
 | Code | Local bindings, assignment, blocks, conditionals, short-circuit tests, [loops, early returns and recursion](#induction-and-termination), named calls, disjoint `mut` arguments, integer conversions, record constructors, `Ok`, `Err`, propagation with `?` and exhaustive matches, including grouped cases without payloads |
 | Generics | [Concrete specializations](#generic-function-proofs) of contracted functions and [user-defined records and unions](#generic-records-and-variants). Each generic function needs a call site. |
@@ -196,7 +196,7 @@ The [signed tests](../lab/test_signed_contracts.py) prove the division identity 
 
 ## Private record invariants
 
-In the [status proof](../examples/contracts/status.slop), `where 100 <= code < 600` describes the valid values of a `Status`. The field names are in scope in this clause. Focus checks that at least one value can satisfy each rule, including those on nested fields. An impossible rule or unknown result stops the proof, even for an unused type.
+In the [status proof](../examples/contracts/status.slop), `where 100 <= code < 600` describes the valid values of a `Status`. The field names are in scope in this clause. First, the verifier checks that the rule can evaluate safely for every possible set of fields. For instance, `where x.len>0 && x[0]==65` checks the length before reading a byte. Swapping those two checks fails on empty input. Focus also checks that at least one value can satisfy each rule, including those on nested fields. An impossible rule or unknown result stops the proof, even for an unused type.
 
 A function can rely on these rules for its inputs and for the results of checked calls. In return, every constructor must establish its rule on every path that reaches it. The native checker limits construction to the defining module and prevents writable loans into the record. Replacing a whole record still requires a value of the same type.
 
@@ -312,6 +312,16 @@ A worker can stay silent or [copy its entire chunk](../examples/contracts/parall
 Run `make prove-chunks` to check the [runtime model](../lab/prove_chunks.py) at 32 and 64 bits. A verified build runs 19 checks for its own target. The JSON report names each worker, its call site and the digest of the reviewed sources. [The tests](../lab/test_parallel_contracts.py) change publication and partition rules, force partial launches and compare actual output across chunk boundaries.
 
 **What remains trusted.** The model assumes valid storage, correct synchronization, successful allocation where needed and agreement between the model and the C runtime. It proves safety of claims and publication under those assumptions. It leaves OS scheduling, eventual completion and the implementation of the thread primitives open. WebAssembly builds reject `sum_chunks`.
+
+## Supervised chunk results
+
+[`try_sum_chunks`](../bootstrap/supervised_chunks.h) uses the same chunk boundaries and sum rules as [`sum_chunks`](#parallel-chunk-proofs). Each pure worker runs in a separate process with a read-only view of the input. The dispatcher sends the two byte offsets of a chunk and accepts its result in input order. It needs both a matching publication and an acknowledgement. It never sends the same job twice.
+
+The [counter](../examples/contracts/supervised_count.slop) proves that `Ok(n)` carries the exact number of LF bytes. `Err(at)` gives the start of the first unconfirmed chunk. The caller can rely on `at<src.len` and on `at` being zero or immediately after a delimiter. Even a worker that computes the right answer can disappear before confirming it. Because of that, the proof allows failure on every nonempty input. A `supervision` witness shows a possible loss, including the offset. Empty input needs no workers and gives `Ok(0)`.
+
+Run `make prove-receipts` for 32-bit and 64-bit targets. The [model](../lab/prove_receipts.py) uses 17 checks from the [worker protocol](#ordered-worker-receipts) and 11 checks on the code that accepts contributions. It checks sequence numbers, confirmation, bounds and the rule that only a complete sum can be returned. The build runs these checks for its target and records the runtime digest in `parallel.supervision`. [The tests](../lab/test_supervised_contracts.py) reverse each guard, interrupt real workers before and after confirmation, and check that a new team can start after a failed run.
+
+The proof assumes the runtime follows the model, including how each slot maps to its submitted range. It also assumes valid storage, successful synchronization and enough memory. It cannot promise that a worker replies, that a blocked process will finish or that the dispatcher survives a crash. WebAssembly builds reject this operation.
 
 ## Ordered worker receipts
 

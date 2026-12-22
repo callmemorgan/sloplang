@@ -662,6 +662,25 @@ Each worker gets a read-only chunk and its starting offset. The worker's loop pr
 
 Short inputs can run entirely on the calling thread. The [proof](design/verification.md#parallel-chunk-proofs) works for every allowed worker count. These examples need a native target.
 
+## Handle a missing worker reply
+
+```sh
+printf 'one\ntwo\nlast' | ./slop run examples/contracts/supervised_count.slop
+```
+
+The [supervised counter](examples/contracts/supervised_count.slop) prints `2` if every worker confirms its count. If a worker disappears before confirming a result, the program writes `incomplete` to stderr, leaves stdout empty and exits with status 1.
+
+```slop
+fn checked(in src:[u8],jobs:usize)->Result[usize,usize] !{io,alloc,clock,state,parallel,process}
+  ensures match out {
+    Ok(n) => n==count_byte(src,10),
+    Err(at) => at<src.len && (at==0 || src[at-1]==10)
+  }
+= try_sum_chunks(src,10,jobs,10,count)
+```
+
+The [native supervisor](design/verification.md#supervised-chunk-results) returns `Ok(total)` only for a complete count. `Err(at)` gives the byte offset where the first unconfirmed chunk starts. That can be zero, including when the workers fail to start. Empty input always returns `Ok(0)`. The worker must be pure. [Try returning a made-up count after a lost reply](tools/focus.md#check-a-parallel-worker) to see why both cases matter.
+
 ## Work on one function
 
 After `make check`, ordinary [Focus](tools/focus.md) requests run entirely inside the Slop compiler. It looks at the compiler itself unless you select a program with `--file`. The optional [`--prove` check](tools/focus.md#prove-an-edit) needs Python and Z3.
@@ -733,7 +752,7 @@ These optional jobs use Z3. The first group checks selected rules and loops in t
 
 A second group checks handwritten models of [byte scanning](lab/prove_range.py), [vector storage](lab/prove_vector.py), [integer guards](lab/prove_integers.py) and [decimal formatting](lab/prove_format.py). Run `make prove-range`, `make prove-vector`, `make prove-integers` or `make prove-format`. Source digests tie the models to the reviewed code. These checks leave generated machine code, general memory safety and overall compiler correctness unproved.
 
-Use `make prove-workers` to check the [worker protocol model](design/verification.md#ordered-worker-receipts), including the difference between publication and acknowledgement. The [process tests](bootstrap/test_workers.py) interrupt real children at this boundary.
+Use `make prove-workers` to check the [worker protocol model](design/verification.md#ordered-worker-receipts), including the difference between publication and acknowledgement. The [process tests](bootstrap/test_workers.py) interrupt real children at this boundary. Run `make prove-receipts` to check how `try_sum_chunks` uses those replies.
 
 Run `./slop run --no-verify examples/history.slop` to compare an original report with two later versions. See the [history API](design/card.md#immutable-versions), [memory measurements](benchmarks/history/README.md) and [arithmetic checks](design/verification.md#history-search-and-reference-counts) from `make prove-history`.
 
