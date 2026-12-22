@@ -50,9 +50,9 @@ fn check_stmt(mut self:Compiler,id:usize)->Unit = {
    bind(child(id,0),TUsize,false,false)
   } else if k==KLoop {
    check(child(id,0),TBool)
-   check(child(id,1),TUsize)
+   check(child(id,after_invariants(id,1)),TUsize)
   }
-  statements_of(id,if range then 3 else if k==KLoop then 2 else 0,arity(id))
+  statements_of(id,statement_start(id),arity(id))
   rewind_locals(base)
  } else if k==KScratch then {
   need(!compiler_mode(),id,"scratch is unavailable in compiler mode")

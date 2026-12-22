@@ -31,11 +31,11 @@ Run `./slop focus example --file examples/contracts/payment.slop --prove`. The p
 | --- | --- |
 | Values | `Bool`, signed and unsigned 8-, 16-, 32-, 64-bit and native word integers, plain records, [user-defined tagged unions](#user-defined-tagged-unions), the [singleton `Overflow` marker](../std/arithmetic.slop), `Result[T,E]` and [`Option[T]`](#optional-results) with supported value payloads, and `Unit` returns |
 | Slices | Read-only `in xs:[T]` for concrete integer elements except `u8`. The spelling `[u8]` means `Bytes`. Lengths, indexing, subranges and calls that borrow them. |
-| Code | Local bindings, assignment, blocks, conditionals, short-circuit tests, nonrecursive named calls, disjoint `mut` arguments, integer conversions, record constructors, `Ok`, `Err`, propagation with `?` and exhaustive matches, including grouped cases without payloads |
+| Code | Local bindings, assignment, blocks, conditionals, short-circuit tests, [loops, early returns and recursion](#induction-and-termination), named calls, disjoint `mut` arguments, integer conversions, record constructors, `Ok`, `Err`, propagation with `?` and exhaustive matches, including grouped cases without payloads |
 | Generics | [Concrete specializations](#generic-function-proofs) of contracted functions. Each needs a call site. |
 | Arithmetic | Ordinary arithmetic must fit its inferred type. Both signed and unsigned addition, subtraction and multiplication support explicit overflow policies. Multiplication, division and remainder need a literal right operand. Machine divisors can have either sign and must be nonzero. |
 | Contracts | Mathematical integers, comparisons and chains, Boolean operators, implication, conditions, integer type limits, `trunc_div` and `trunc_rem`, `old(place)`, `out`, `match` on a tagged union, `Result` or `Option` and `where` on a record with a private constructor. Only parameters are in scope at function entry. Locals never enter the contract. |
-| Limits | Only the `state` effect is allowed. No loops, explicit `return`, `Unit` payloads, generic types other than `Option` and `Result`, owning collections, callbacks, external code or function calls inside specifications. Unsupported constructs fail even in dead branches. |
+| Limits | Only the `state` effect is allowed. No `Unit` payloads, generic types other than `Option` and `Result`, owning collections, callbacks, external code or function calls inside specifications. Unsupported constructs fail even in dead branches. |
 
 The selected function needs a postcondition. A function without one proves only safety within this profile. The verifier also checks whether arbitrary well-typed results and writes already satisfy all the postconditions under the entry conditions. If so, the report marks the function `safety_only` with a `vacuous_postcondition` warning. This check cannot tell whether a stronger specification matches what you meant.
 
@@ -46,6 +46,25 @@ If a failure depends on a symbolic call result, Focus [replays that input](../to
 The proof trusts the native parser, name resolver, type, effect and loan checks, tree export, the Python translation and Z3. It leaves C lowering, runtime storage, resource exhaustion and general memory safety outside the guarantee. A revision detects stale edits. It does not authenticate a compiler or a proof.
 
 Run `make check-proofs` with the [development dependencies](../GUIDE.md#development-setup). One [test](../lab/test_focus_proof.py) checks a transfer over two bytes and compares the same bodies compiled without the clauses against an independent calculation for all 65,536 input pairs. A [second check](../lab/check_focus_proofs.py) varies one byte rotation, compares 10,000 functions against exhaustive input tables and checks each reported witness. It starts from proved implementations of the same contracts and checks that only the 500 unchanged bodies get cache hits. These exercises cover specific programs and leave the verifier itself unproved.
+
+## Induction and termination
+
+[Try both examples](../GUIDE.md#prove-a-loop-and-a-recursive-call). The [verifier](../lab/contracts.py) proves a single arbitrary step under the loop invariant. This covers any number of iterations.
+
+1. At entry, prove that each invariant is defined and true. It can mention parameters and locals that are in scope at the loop head. `old(n)` refers to a parameter on entry to the function.
+2. Introduce fresh values of the right types for the places the body can change. This includes fields passed through `mut`, writes in nested loops and assignments inside match arms. Keep the other places unchanged. Assume the invariant at this arbitrary loop head.
+3. Check the guard and the body. Every path that finishes an iteration or reaches `continue` must reestablish the invariant. In a `while` loop, prove that the executable `usize` measure stays in range and strictly decreases, even on the final iteration. The runtime still checks it. The `while` condition and measure must be read-only, and the measure cannot call user functions.
+4. After the loop, consider both a false guard and each `break` with the values at that jump. A `return` or a propagated error has its own exit state. Check the function's promises on all those exits.
+
+A `for` loop evaluates its endpoints once. Its index starts at the lower endpoint, advances by one and never exceeds the larger endpoint. An empty or reversed range leaves the initial state intact. If the type bounds and index facts are enough, you can leave out the invariant.
+
+A failed induction proof can report a state allowed by the invariant that no execution actually reaches. Look for `witness` set to `induction` and the corresponding `loop_heads` in JSON. Replay of a helper that needs induction can report `unknown`.
+
+The [call graph](../lab/induction.py) groups mutually recursive functions. Each member needs one integer `decreases` expression, nonnegative on every permitted input. A call within the group must satisfy its preconditions and have a strictly smaller measure than the caller had at function entry. Only then can the proof use the callee's promises. All members must pass.
+
+**Termination and stack space are separate questions.** Focus checks descent. A verified executable must also respect the [runtime depth limit](../bootstrap/recursion.h) of 512 guarded calls on native targets or 128 on WASI. Slop divides that allowance by the greatest number of recursive groups on any call chain. Every entry from outside a group, including public entry points, needs a measure below the group's allowance. For example, a measure of 127 allows at most 128 calls. This conservative rule can reject a terminating program. The build checks that the runtime limit is at least the value used in the proof. The proof still assumes enough physical stack memory is available.
+
+The [tests](../lab/test_induction.py) compare 384 loop variants with an independent byte calculation on every permitted input. They check all 512 directed graphs on three functions, change a call to introduce a cycle under a warm cache, and compare compiled code with independent arithmetic for every byte and for item counts from 0 through 4,096.
 
 ## Read-only slice contracts
 
@@ -129,7 +148,7 @@ Try [the two-module walkthrough](../tools/focus.md#prove-a-status-filter). The [
 
 ## When a proof can be reused
 
-Try the [payment walkthrough](../tools/focus.md#reuse-proofs-after-an-edit). The optional [proof cache](../lab/proof_cache.py) remembers successful checks for one program per canonical entry path. Each request still loads the complete program, performs native checks, rebuilds the call graph and rejects cycles. The verifier considers a caller only after every current callee has passed.
+Try the [payment walkthrough](../tools/focus.md#reuse-proofs-after-an-edit). The optional [proof cache](../lab/proof_cache.py) remembers successful checks for one program per canonical entry path. Each request still loads the complete program, performs native checks and rebuilds the call graph. The cache also tracks groups of recursive functions and their stack allowances. A change that creates a cycle can require a new proof of an unchanged caller.
 
 - A function's key covers its resolved signature, visibility, effects, contracts, typed body and the interfaces of its direct callees. Node offsets are only used to locate diagnostics. A comment can change the edit revision without changing a proof.
 - A changed body requires a fresh proof of that function. Callers may reuse their results if the helper keeps its guarantees and the rest of their inputs match. Changing a precondition or postcondition also requires new proofs of the direct callers.
@@ -143,7 +162,7 @@ Use a trusted directory accessible only to its owner. Checksums detect corruptio
 
 ## Report storage and cleanup
 
-Run `make prove-report` after [setting up the lab](../GUIDE.md#development-setup). It checks one program, [the report](../examples/report.slop), with the current compiler. This is a separate experiment from `focus --prove`. The ordinary build still needs no solver.
+Run `make prove-report` after [setting up the lab](../GUIDE.md#development-setup). It checks one program, [the report](../examples/report.slop), with the current compiler. This is a separate experiment from `focus --prove`. The standalone example can still run with `--no-verify`.
 
 The [reader](../lab/report_flow.py) asks for the generated C and the function index for native and `wasm32-wasi` builds. It recognizes the complete bodies of three specialized consumers and their example caller. Each consumer creates a view in the block around its loop. The only reads through that view are its length and an indexed copy of a request. The callbacks get plain values. The view goes out of scope before a successful return, and the error path returns just a row index.
 

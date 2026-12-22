@@ -215,7 +215,7 @@ fn check_owners(mut self:Compiler,id:usize)->Unit = {
    if owner(inferred_type(value)) { check_transfers(id,i,value,true) }
   }
   if is_kind(n,KReturn) && i+1<arity(id) { check_transfers(id,i,child(n,0),false) }
-  check_owners(n)
+  if !is_kind(n,KInvariant) { check_owners(n) }
  }
 }
 

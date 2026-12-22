@@ -43,7 +43,17 @@ fn callback_links(mut self:Compiler,params call target:usize,links:CallEdges)->U
  }
 }
 
-fn callback_flow(mut self:Compiler,program:usize)->Unit = {
+// The linear scans below visit the entire postorder interval, including
+// logical clauses nested inside loops. Only executable calls have effects.
+fn mark_logical(in self:Compiler,id:usize,logical:Words)->Unit = {
+ word_set(logical,id,1)
+ for i in 0..arity(id) { mark_logical(child(id,i),logical) }
+}
+
+fn logical_node(logical:Words,id:usize)->Bool =
+ word_len(logical)!=0 && word_get(logical,id)!=0
+
+fn callback_flow(mut self:Compiler,program:usize,logical:Words)->Unit = {
  let links=call_edges(self.nodes.len)
  let todo=words(0)
  for i in 0..arity(program) {
@@ -51,7 +61,7 @@ fn callback_flow(mut self:Compiler,program:usize)->Unit = {
   if is_kind(d,KFunction) {
    let params=child(d,1)
    for n in signature_end(d)+1..d {
-    if is_kind(n,KCall) && checked_node(n)==n {
+    if is_kind(n,KCall) && checked_node(n)==n && !logical_node(logical,n) {
      let name=child(n,0)
      let target=number_of(name)
      if target!=0 {
@@ -112,10 +122,10 @@ fn applied_effects(in self:Compiler,call:usize)->usize = {
 
 // Scan a body once. Intrinsic effects belong to the function. Propagate
 // later changes only to callers, including uses of a named provider.
-fn local_effects(in self:Compiler,d:usize,users:CallEdges)->usize = {
+fn local_effects(in self:Compiler,d:usize,users:CallEdges,logical:Words)->usize = {
  let mut bits=number_of(d)
  for id in signature_end(d)+1..d {
-  if checked_node(id)!=id then ()
+  if checked_node(id)!=id || logical_node(logical,id) then ()
   else if is_kind(id,KMethod) then { bits=merge_effects(bits,method_effects(id)) }
   else if is_kind(id,KScratch) then { bits=merge_effects(bits,516) }
   else if is_kind(id,KCall) {
@@ -145,16 +155,20 @@ fn local_effects(in self:Compiler,d:usize,users:CallEdges)->usize = {
 
 fn infer_effects(mut self:Compiler,program:usize,callbacks:Bool)->Unit = {
  self.effects.clear()
+ let logical=words(if contracts_allowed() then self.nodes.len else 0)
+ for n in 1..word_len(logical) {
+  if is_kind(n,KInvariant) { mark_logical(n,logical) }
+ }
  if callbacks {
   for i in 0..self.nodes.len { self.effects.push(EffectInfo(0,0,0)) }
-  callback_flow(program)
+  callback_flow(program,logical)
  }
  let users=call_edges(self.nodes.len)
  let todo=words(0)
  for i in 0..arity(program) {
   let d=child(program,i)
   if is_kind(d,KFunction) {
-   let bits=local_effects(d,users)
+   let bits=local_effects(d,users,logical)
    note_number(d,bits)
    if bits!=0 { word_push(todo,d) }
   }

@@ -1,0 +1,36 @@
+// Pack three items per box. Count full boxes and the unpacked items.
+type Batches = {full:usize,spare:usize}
+
+fn split(n:usize)->Batches !{}
+  ensures out.full*3 + out.spare == n
+  ensures out.spare < 3
+= {
+  let mut full = 0
+  let mut left = n
+  while left>=3
+    invariant full*3 + left == n
+    decreases left {
+    left = left-3
+    full = full+1
+  }
+  Batches(full,left)
+}
+
+fn packed(full:usize)->usize !{}
+  requires full <= usize.max/3
+  ensures out == full*3
+= {
+  let mut count = 0
+  for i in 0..full
+    invariant count == i*3 {
+    count = count+3
+  }
+  count
+}
+
+fn main()->usize !{}
+  ensures out == 0
+= {
+  let boxes = split(101)
+  if boxes.full==33 && packed(boxes.full)+boxes.spare==101 then 0 else 1
+}

@@ -205,6 +205,8 @@ After [setting up Python](../GUIDE.md#development-setup), try [Focus proofs](../
 ./slop focus selected --file examples/contracts/report.slop --prove --import 'http.{is_server_error}' --body 'is_server_error(status)'
 ```
 
+- [Pack three items per box](contracts/batches.slop) proves that a `while` loop accounts for every item and a `for` loop counts the packed ones. [Try changing the subtraction](../GUIDE.md#prove-a-loop-and-a-recursive-call).
+- [Check parity](contracts/parity.slop) proves that two functions calling each other return the correct answers and make progress on every call.
 - [Classify a reading](contracts/reading.slop) checks a signed threshold and a caller that raises an alert. [Try an off-by-one change](../tools/focus.md#prove-a-custom-variant).
 - [Adjust a reading](contracts/adjust.slop) checks a local `match` on `Option[i16]`. [Try a wrong default](../GUIDE.md#bind-a-match-result) and compare the failure with the original contract.
 - [Signed distance](contracts/distance.slop) checks both subtraction and magnitude. [Try two failing edits](../tools/focus.md#prove-a-signed-distance). [Division](contracts/division.slop) shows how to describe the quotient and remainder for negative inputs.

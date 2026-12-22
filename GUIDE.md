@@ -524,6 +524,38 @@ Try changing `add_one(41)` to `add_one(255)` in a copy. The caller fails the pre
 
 A verified program needs a contract on `main` and public functions if they return a value or write to a parameter. A private helper can skip the postcondition. Its callers can then rely only on the output types. Look for `safety_only` in the report. [See the supported language and trusted components](design/verification.md#verified-builds). Use [Focus](tools/focus.md#prove-an-edit) for a library without a `main` or for trying an edit in memory.
 
+## Prove a loop and a recursive call
+
+Imagine packing three items per box. How do you know the loop never loses an item? In [batches.slop](examples/contracts/batches.slop), `full` counts boxes and `left` counts loose items. Their combined value must always equal the original count `n`.
+
+```slop
+while left>=3
+  invariant full*3 + left == n
+  decreases left {
+  left = left-3
+  full = full+1
+}
+```
+
+Slop checks this equation before the loop and after every iteration. It checks that subtracting three is safe, that `full+1` fits, and that each iteration leaves fewer items. Once the loop stops, fewer than three items remain. The same program uses `for i in 0..full invariant count == i*3` to count the packed items.
+
+```sh
+./slop check examples/contracts/batches.slop
+./slop run examples/contracts/batches.slop
+./slop focus split --file examples/contracts/batches.slop --prove --replace 'left-3' 'left-2'
+```
+
+The last command should fail. Starting with three items, the proposed loop packs a box and still has one item left. Focus checks the change in memory. A diagnostic can show any state the invariant allows. If that state is impossible in your program, consider what your invariant leaves out.
+
+[Parity](examples/contracts/parity.slop) uses two functions that call each other. Both declare `decreases n`. Try keeping the argument unchanged in one direction.
+
+```sh
+./slop check examples/contracts/parity.slop
+./slop focus odd --file examples/contracts/parity.slop --prove --replace 'even(n-1)' 'even(n)'
+```
+
+At `n = 1`, the call goes from 1 to 1. Slop rejects the edit before assuming anything about the answer. [Executable builds](design/verification.md#induction-and-termination) also check a bound on recursion depth for the chosen target.
+
 ## Work on one function
 
 After `make check`, ordinary [Focus](tools/focus.md) requests run entirely inside the Slop compiler. It looks at the compiler itself unless you select a program with `--file`. The optional [`--prove` check](tools/focus.md#prove-an-edit) needs Python and Z3.
@@ -574,7 +606,7 @@ Choose a check by what you changed.
 | --- | --- |
 | `make test` | The compiler, lab, benchmarks and developer tools |
 | `make check-focus` | Focus views against the Python reference, plus edits and errors against clean compiles |
-| `make check-verified` | Verified builds, source revisions and failures that must stop compilation |
+| `make check-verified` | Verified builds, induction, recursion limits and failures that must stop compilation |
 | `make check-proofs` | Focus previews, cached and fresh proofs, counterexamples and 10,000 small integer functions checked against all their permitted inputs |
 | `make check-cache` | Edits in entry files and imported modules, errors and repeat builds against clean compiler processes |
 | `make test-repairs` | [Behavior of edited native compilers](benchmarks/README.md#repair-scoring-and-behavioral-checks). Use trusted inputs only. There is no sandbox. |

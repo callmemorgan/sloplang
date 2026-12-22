@@ -2,8 +2,8 @@
 
 Contracts use mathematical integers. Ordinary machine arithmetic carries
 a range obligation. Explicit overflow policies have their own equations.
-A call sees only a previously proved contract, the result and parameter types,
-and the frame enforced by Slop's loan checker.
+Calls rely on contracts, types and the frame enforced by Slop's loan checker.
+A recursive edge can use the induction hypothesis only after proving descent.
 """
 
 import operator
@@ -11,6 +11,11 @@ from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
 
 import z3
+
+if __package__:
+    from .induction import loop_parts, loops, preorder, proof_order
+else:
+    from induction import loop_parts, loops, preorder, proof_order
 
 OPTIONS = {"rlimit": 100_000, "random_seed": 0}
 LOGIC = "QF_LIA"
@@ -57,6 +62,8 @@ class Node:
         return cls(kind, start, end, ty, text, tuple(cls.read(item) for item in children))
 
     def calls(self):
+        if self.kind == "invariant":
+            return
         if self.kind in ("call", "implicit_call"):
             yield self.args[0].text
         for item in self.args:
@@ -110,8 +117,16 @@ class Function:
     def body(self):
         return self.node.args[-1]
 
+    @property
+    def measures(self):
+        return tuple(c for c in self.node.args[3:-1] if c.kind == "decreases")
+
     def report(self, program, obligations, calls, vacuous):
+        induction = list(loops(self.body))
         return {
+            **({"loops": induction} if induction else {}),
+            **({"decreases": program.source(self, self.measures[0])} if self.measures else {}),
+            **({"recursive": True} if self.symbol in program.recursive else {}),
             "name": self.name, "file": program.paths[self.file], "effects": self.effects,
             **({"type_arguments": {p: name for p, _, name in self.substitution}} if self.template else {}),
             "guarantee": "contract" if self.post and not vacuous else "safety_only",
@@ -169,6 +184,8 @@ class Program:
                 raise ValueError("invalid Option declaration in proof input")
         self.functions = {}
         self.bodies = {}
+        self.recursive = {}
+        self.frame_budget = 0
         for item in data["definitions"]:
             node = Node.read(item["node"])
             name = node.args[0].text
@@ -282,7 +299,7 @@ class Program:
                               "goal": self.source(record, rule)})
         return rules
 
-    def verify(self, cache=None, *, executable=False):
+    def verify(self, cache=None, *, executable=False, target="native"):
         if executable:
             if self.data["target"] != "main" or self.targets[0].result not in ("Unit", "usize"):
                 raise ValueError("expected an executable entry point")
@@ -300,28 +317,38 @@ class Program:
                 if not f.post:
                     self.reject(f, f.node.args[0], "missing_contract",
                                 "an entry or public function with outputs needs an ensures clause")
-        for target in self.targets:
-            if not executable and not target.post:
-                self.reject(target, target.node.args[0], "missing_contract",
+        for selected in self.targets:
+            if not executable and not selected.post:
+                self.reject(selected, selected.node.args[0], "missing_contract",
                             "the selected function needs an ensures clause")
         invariants = self.check_invariants()
         # Check every caller and every imported function, including code that
-        # does not occur in the editor's compact view. Never assume a cycle.
+        # does not occur in the editor's compact view. In a recursive group
+        # the induction hypothesis is available only at a smaller argument.
         graph = {symbol: tuple(c for c in fn.body.calls() if c in self.functions)
                  for symbol, fn in self.functions.items()}
         reports = []
         self.bodies.clear()
         solver = {"z3": z3.get_version_string(), "logic": self.logic, **OPTIONS}
-        try:
-            order = tuple(TopologicalSorter(graph).static_order())
-        except CycleError as exc:
-            fn = self.functions[exc.args[1][0]]
-            self.reject(fn, fn.node.args[0], "recursive_call", "recursive calls need a termination proof")
+        order, self.recursive, layers = proof_order(graph)
+        limit = 128 if target == "wasm32-wasi" else 512
+        # A group consumes one guarded frame per call, down to rank zero.
+        # Reserve disjoint allowances for nested groups on a single stack.
+        self.frame_budget = limit // layers if executable and layers else 0
+        for name in order:
+            fn = self.functions[name]
+            if len(fn.measures) > 1:
+                self.reject(fn, fn.measures[1], "duplicate_measure", "use one integer decreases clause")
+            if name in self.recursive:
+                if not fn.measures:
+                    self.reject(fn, fn.node.args[0], "recursive_call", "recursive functions need a decreases clause")
+                if executable and not self.frame_budget:
+                    self.reject(fn, fn.measures[0], "recursion_limit", "too many nested recursive groups")
         if cache is not None:
             cache.prepare(self, solver)
         for name in order:
-            # Even a hit is conditional on *every* current callee having
-            # passed first. A changed body cannot certify itself via a caller.
+            # A cache hit is conditional on the whole program passing.
+            # The cache includes induction groups and the stack allowance.
             fn = self.functions[name]
             prior = cache.lookup(self, fn, graph[name]) if cache is not None else None
             report = prior if prior is not None else Check(self, fn).verify()
@@ -335,6 +362,8 @@ class Program:
             "obligations": sum(row["obligations"] for row in reports),
             "calls": sum(row["calls"] for row in reports), "functions": reports,
             "usize_bits": self.data["usize_bits"],
+            **({"recursion_limit": limit, "frames_per_group": self.frame_budget}
+               if self.frame_budget else {}),
             "solver": solver,
             **({"invariants": invariants} if invariants else {}),
         }
@@ -565,6 +594,9 @@ class Replay:
                 continue
             if not z3.is_true(active):
                 raise ValueError("unknown call guard")
+            if call.target.symbol in self.program.recursive or any(loops(call.target.body)):
+                # An arbitrary induction state is not a concrete trace.
+                raise ValueError("replay would need to execute an induction proof")
             if call.target.symbol not in self.program.bodies:
                 # Cache hits have no equations. Rebuild only the bodies that
                 # this failed witness visits, using today's checked trees.
@@ -617,7 +649,11 @@ class Check:
         self.calls = []
         self.initial = {}
         self.live = z3.BoolVal(True)
-        self.failure = None
+        self.returns = []
+        self.jumps = []
+        self.heads = []
+        self.locals = {}
+        self.rank = None
 
     def reject(self, node, code, message, **extra):
         self.program.reject(self.fn, node, code, message, **extra)
@@ -728,6 +764,18 @@ class Check:
         model = self.model(violation, node)
         if model is None:
             return
+        if self.heads:
+            # Try a readable counterexample after failure. Inconclusive
+            # shrinking never changes the verdict or discards a witness.
+            operands = [v for state in (self.initial, self.heads[-1][2])
+                        for v in state.values() if z3.is_int(v)]
+            if operands:
+                for cap in (1, 3, 8, 16, 255):
+                    small = self.model(violation, None, z3.And(
+                        *[z3.And(-cap <= term, term <= cap) for term in operands]))
+                    if small is not None:
+                        model = small
+                        break
         model = self.slice_witness(model, violation, node)
         if args is not None:
             extra["arguments"] = values(model, args)
@@ -736,11 +784,16 @@ class Check:
         # A callee's contract can allow more than its particular body does.
         # Never present arbitrary allowed outputs as observed executions.
         abstract = [call.target.name for call in self.calls if values(model, call.guard)]
+        heads = [{"start": loop.start, "values": values(model, state)}
+                 for guard, loop, state in self.heads if values(model, guard)]
         if abstract:
             extra["contract_calls"] = abstract
+        if heads:
+            extra["loop_heads"] = heads
+        elif abstract:
             extra["replay"] = Replay(self.program, model).explain(self.initial, self.calls, condition)
         self.reject(node, code, message, inputs=values(model, self.initial),
-                    witness="contract" if abstract else "input", **extra)
+                    witness="induction" if heads else "contract" if abstract else "input", **extra)
 
     def verify(self):
         f = self.fn
@@ -754,10 +807,20 @@ class Check:
             if mode not in ("values", "exclusive"):
                 self.unsupported(f.node.args[1], f"parameter mode {mode}")
             self.initial[name] = self.fresh(ty, f.node.args[1])
+            if mode == "exclusive":
+                self.locals[name] = ty
         for clause in f.pre:
             self.add(self.predicate(clause, self.initial, check_reads=True))
         if self.model(z3.BoolVal(True), f.node) is None:
             self.reject(f.pre[0] if f.pre else f.node, "empty_domain", "no input meets the precondition")
+
+        if f.measures:
+            self.rank = self.measure(f, self.initial, z3.BoolVal(True))
+            self.prove(self.rank >= 0, f.measures[0], "negative_measure",
+                       "a termination measure must be nonnegative", outcome={"rank": self.rank})
+            if (f.symbol in self.program.recursive and self.program.frame_budget
+                    and (f.public or f.symbol == "main")):
+                self.frame_check(f, self.rank, f.measures[0], z3.BoolVal(True))
 
         # Would every well-typed outcome already satisfy this contract?
         # Check against arbitrary result and write slots, before using the
@@ -771,30 +834,59 @@ class Check:
         promise = z3.And(*[self.predicate(c, possible, self.initial, check_reads=True) for c in f.post])
         vacuous = bool(f.post) and self.model(z3.Not(promise), f.post[0]) is None
 
+        self.default = possible.get("out")
         env = self.initial.copy()
         result = self.body(f.body, env, z3.BoolVal(True), f.result != "Unit")
-        after = {name: env[name] for name in self.initial}
-        changes = {key: env[key] for key, _, mode in f.params if mode == "exclusive"}
-        if self.failure is not None:
-            # Native checking allows writable parameters only for Unit
-            # functions. There is no outstanding write-back on a ? exit.
-            if changes or not isinstance(result, Outcome):
-                self.unsupported(f.body, "propagation with mutable outputs")
-            result = Outcome(z3.And(self.live, result.ok), result.success,
-                             merge(self.live, result.error, self.failure))
-        if f.result != "Unit":
-            after["out"] = changes["out"] = result
+        changes = self.outputs(env, result)
+        exits = self.live
+        for taken, change in self.returns:
+            changes = merge(taken, change, changes)
+            exits = z3.Or(exits, taken)
+        after = {**self.initial, **changes}
         for clause in f.post:
-            self.prove(self.predicate(clause, after, self.initial), clause, "postcondition",
+            promise = self.predicate(clause, after, self.initial)
+            # A symbolic back edge is neither a normal nor an early exit.
+            if self.heads:
+                promise = z3.Implies(exits, promise)
+            self.prove(promise, clause, "postcondition",
                        "the result can violate the postcondition", goal=self.program.source(f, clause),
                        outcome=changes)
         self.program.bodies[f.symbol] = Body(self.initial, changes, self.calls)
         return f.report(self.program, self.obligations, len(self.calls), vacuous)
 
-    def predicate(self, clause, env, old=None, *, check_reads=False, owner=None):
+    def measure(self, fn, env, guard=None):
+        previous = self.scope
+        self.scope = fn
+        try:
+            term = fn.measures[0].args[0]
+            return self.integer(self.expr(term, env, None, logic=guard), term)
+        finally:
+            self.scope = previous
+
+    def frame_check(self, target, rank, site, path):
+        budget = self.program.frame_budget
+        self.prove(z3.Implies(path, rank < budget), site, "recursion_limit",
+                   f"{target.name} needs an initial rank below {budget} for this target",
+                   callee=target.name, outcome={"rank": rank}, frames=budget)
+
+    def induction_call(self, node, target, actual, path):
+        group = self.program.recursive.get(target.symbol)
+        if group is None:
+            return
+        rank = self.measure(target, actual)
+        if self.fn.symbol in group:
+            # Prove descent before importing the callee's postcondition.
+            self.prove(z3.Implies(path, z3.And(0 <= rank, rank < self.rank)), node,
+                       "recursive_decrease", "a recursive call must decrease the measure",
+                       callee=target.name, args=actual, outcome={"before": self.rank, "after": rank},
+                       goal=self.program.source(target, target.measures[0]))
+        elif self.program.frame_budget:
+            self.frame_check(target, rank, node, path)
+
+    def predicate(self, clause, env, old=None, *, check_reads=False, owner=None, guard=None):
         # Establish totality once at the declaration, including for arbitrary
         # well-typed outputs. Calls can then substitute under their own guards.
-        guard = z3.BoolVal(True) if check_reads else None
+        guard = z3.BoolVal(True) if check_reads else guard
         # A substituted contract still sees its defining module's constructors.
         previous = self.scope
         self.scope = owner or self.fn
@@ -885,6 +977,10 @@ class Check:
                     self.reject(node, "contract_type", "expected matching scalar arm types")
             else:
                 result = self.body(body, local, z3.And(path, taken), returns)
+                if returns and result is None:
+                    # A return or loop jump has no value in this arm. Its
+                    # guard has already been removed from the continuation.
+                    result = self.fresh(node.ty or self.fn.result, body)
             branches.append((taken, result, local))
         _, result, changes = branches.pop()
         for taken, item, local in reversed(branches):
@@ -901,7 +997,17 @@ class Check:
     def active(self, path):
         # An earlier evaluation, including a sibling operand, may have
         # returned an error. A path alone describes only enclosing branches.
-        return path if self.failure is None else z3.And(path, self.live)
+        return path if z3.is_true(self.live) else z3.And(path, self.live)
+
+    def outputs(self, env, value):
+        changes = {key: env[key] for key, _, mode in self.fn.params if mode == "exclusive"}
+        if self.fn.result != "Unit":
+            changes["out"] = self.default if value is None else value
+        return changes
+
+    def leave(self, taken, changes):
+        self.returns.append((taken, changes))
+        self.live = z3.And(self.live, z3.Not(taken))
 
     def propagate(self, node, value, path):
         source = self.program.results.get(node.args[0].ty)
@@ -912,8 +1018,9 @@ class Check:
         # Guards are disjoint by construction. Retain the first payload
         # from an active failure, including when the two Ok types differ.
         failed = z3.And(self.active(path), z3.Not(value.ok))
-        self.failure = value.error if self.failure is None else merge(failed, value.error, self.failure)
-        self.live = z3.And(self.live, z3.Not(failed))
+        # The compiler disallows writable arguments on value-returning
+        # functions, so a propagated error changes only the result slot.
+        self.leave(failed, {"out": Outcome(z3.BoolVal(False), self.default.success, value.error)})
         return value.success
 
     def explicit_integer(self, node, policy, value):
@@ -1160,7 +1267,7 @@ class Check:
             if a[0].text != "old" or len(a) != 2:
                 self.unsupported(node, "calls inside a contract")
             if old is None:
-                self.reject(node, "old_outside_ensures", "old is available only in ensures")
+                self.reject(node, "old_outside_ensures", "old needs an ensures clause or a loop invariant")
             self.path(a[1])
             return self.expr(a[1], old, None, logic=logic)
         if k in ("call", "implicit_call") and path is not None:
@@ -1296,6 +1403,8 @@ class Check:
                        callee=target.name, contract_file=self.program.paths[target.file],
                        goal=self.program.source(target, clause))
 
+        self.induction_call(node, target, actual, path)
+
         # Only these slots may change. Native checking has already established
         # that the mutable paths do not overlap, including nested fields.
         after = actual.copy()
@@ -1313,19 +1422,154 @@ class Check:
         self.calls.append(Call(path, target, actual, results))
         return after.get("out")
 
+    def loop_head(self, body, env, first):
+        # Native checking forbids shadowing. Preserve the frame, including
+        # untouched siblings of a field which is written or lent via mut.
+        modified = set()
+        for item in body:
+            for part in preorder(item):
+                if part.kind == "assign":
+                    place = [part.args[0].text]
+                elif part.kind == "store":
+                    place = self.path(part.args[0])
+                elif part.kind == "borrow_mut":
+                    place = self.path(part)
+                else:
+                    continue
+                if place[0] in env:
+                    modified.add(tuple(place))
+        head = env.copy()
+        for place in sorted(modified):
+            if any(place[:i] in modified for i in range(1, len(place))):
+                continue
+            ty = self.locals.get(place[0])
+            value = env[place[0]]
+            for field in place[1:]:
+                ty = self.program.records[ty][field]
+                value = value[field]
+            if not ty:
+                self.unsupported(body[0], "mutation without a local type")
+            fresh = self.fresh(ty, body[0])
+            update(head, place, fresh if first is None else merge(first, value, fresh))
+        return head, {p[0]: head[p[0]] for p in sorted(modified)}
+
+    def check_rules(self, rules, env, guard, stage):
+        for rule in rules:
+            claim = self.predicate(rule, env, self.initial, guard=guard)
+            self.prove(z3.Implies(guard, claim), rule, "invariant_" + stage,
+                       ("loop invariant may fail on entry" if stage == "entry" else
+                        "an iteration may break the loop invariant"), goal=self.program.source(self.fn, rule),
+                       outcome={k: v for k, v in env.items() if k in self.locals and not isinstance(v, Slice)})
+
+    @staticmethod
+    def join_jumps(state, jumps):
+        # Each jump freezes the state at that statement. Discard any locals
+        # declared inside the body or a match arm.
+        for guard, local in jumps:
+            state = {key: merge(guard, local[key], value) for key, value in state.items()}
+        return state
+
+    def loop(self, node, env, path):
+        rules, measure, body = loop_parts(node)
+        ranged = measure is None
+        start = stop = index = None
+        if ranged:
+            name, lower, upper = node.args[:3]
+            index = name.text
+            # The endpoints are evaluated once, in order, outside the loop.
+            start = self.integer(self.expr(lower, env, path), lower)
+            stop = self.integer(self.expr(upper, env, path), upper)
+        else:
+            # Both expressions run repeatedly. Keep the header read-only,
+            # and use the same machine operations as the runtime check.
+            for expression in (node.args[0], measure):
+                for part in preorder(expression):
+                    if part.kind in ("assign", "store", "borrow_mut", "try", "return", "loop",
+                                     "range_loop", "break", "continue"):
+                        self.unsupported(part, "control flow or a write in a loop header")
+                    if (expression is measure and part.kind in ("call", "implicit_call")
+                            and part.args[0].text in self.program.functions):
+                        self.unsupported(part, "a function call in a loop measure")
+
+        entry = self.active(path)
+        initial = env.copy()
+        if ranged:
+            initial[index] = start
+        # Establish every invariant before introducing any assumption.
+        self.check_rules(rules, initial, entry, "entry")
+        if ranged:
+            counter = self.fresh("usize", name)
+            # Reversed and empty ranges execute zero iterations.
+            self.add(start <= counter, counter <= z3.If(start <= stop, stop, start))
+        head, changed = self.loop_head(body, env, counter == start if ranged else None)
+        if ranged:
+            changed[index] = head[index] = counter
+        self.heads.append((entry, node, changed))
+        for rule in rules:
+            self.add(z3.Implies(entry, self.predicate(rule, head, self.initial)))
+
+        if ranged:
+            test = counter < stop
+        else:
+            guard = node.args[0]
+            test = self.boolean(self.expr(guard, head, entry), guard)
+        taken = z3.And(entry, test)
+        if not ranged:
+            before = self.integer(self.expr(measure, head, taken), measure)
+        self.jumps.append({"continue": [], "break": []})
+        step = head.copy()
+        for statement in body:
+            self.body(statement, step, taken, False)
+        jumps = self.jumps.pop()
+        continued = jumps["continue"]
+        step = self.join_jumps({key: step[key] for key in head}, continued)
+        if continued:
+            self.live = z3.Or(self.live, *(guard for guard, _ in continued))
+        back = self.active(taken)
+        if ranged:
+            step[index] = counter + 1
+            # The implicit increment is safe even when stop is usize.max.
+            self.prove(z3.Implies(back, z3.And(counter < step[index], step[index] <= stop)),
+                       node, "range_progress", "the induction variable must advance within the range")
+        else:
+            after = self.integer(self.expr(measure, step, back), measure)
+            self.prove(z3.Implies(back, z3.And(0 <= after, after < before)), measure, "loop_decrease",
+                       "the loop measure must decrease on every back edge",
+                       goal=self.program.source(self.fn, measure), outcome={"before": before, "after": after})
+        self.check_rules(rules, step, back, "step")
+
+        # The induction step ends here. Only a false test or a break can
+        # reach the next statement. Earlier returns have their own guards.
+        breaks = jumps["break"]
+        self.live = z3.Or(z3.And(self.live, z3.Not(back)), *(guard for guard, _ in breaks))
+        env.update(self.join_jumps({key: head[key] for key in env}, breaks))
+
     def body(self, node, env, path, returns):
         if node.kind == "block":
             local = env.copy()
             statements = node.args[:-1] if returns else node.args
             for item in statements:
                 self.body(item, local, path, False)
-            result = self.expr(node.args[-1], local, path) if returns else None
+            result = self.body(node.args[-1], local, path, True) if returns else None
             for name in env:
                 env[name] = local[name]
             return result
+        if node.kind == "return":
+            value = self.body(node.args[0], env, path, self.fn.result != "Unit")
+            self.leave(self.active(path), self.outputs(env, value))
+            return None
+        if node.kind in ("break", "continue"):
+            if not self.jumps:
+                self.unsupported(node, "a jump outside a loop")
+            taken = self.active(path)
+            self.jumps[-1][node.kind].append((taken, env.copy()))
+            self.live = z3.And(self.live, z3.Not(taken))
+            return None
         if returns:
             return self.expr(node, env, path)
-        if node.kind == "match":
+        if node.kind in ("loop", "range_loop"):
+            self.loop(node, env, path)
+        elif node.kind == "match":
             self.match(node, env, path, returns=False)
         elif node.kind == "branch":
             test = self.boolean(self.expr(node.args[0], env, path), node.args[0])
@@ -1337,6 +1581,8 @@ class Check:
                 env[key] = merge(test, yes[key], no[key])
         elif node.kind in ("bind", "typed_bind", "mutable", "typed_mutable", "assign"):
             env[node.args[0].text] = self.expr(node.args[-1], env, path)
+            if node.kind in ("mutable", "typed_mutable"):
+                self.locals[node.args[0].text] = node.ty
         elif node.kind == "store":
             update(env, self.path(node.args[0]), self.expr(node.args[1], env, path))
         elif node.kind in ("call", "implicit_call"):

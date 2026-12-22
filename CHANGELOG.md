@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **V3. [Prove loops and recursive calls](GUIDE.md#prove-a-loop-and-a-recursive-call).** Slop checks invariants, progress and early exits. Recursive functions can call each other with a decreasing integer measure. Verified builds also check the target's recursion limit.
 - **M35. [Parse TypeScript](apps/ts/README.md).** `make build/sts` builds a TypeScript parser written in Slop. It follows TypeScript 7.1 and prints the syntax tree and syntax errors for `.ts` and `.tsx` files. `make check-ts` compares it with recorded trees.
 - **V2. [Verify by default](GUIDE.md#verify-a-program-before-you-run-it).** `check`, `build`, `run`, `wasm` and test builds now require source verification. Install the solver or pass `--no-verify` to opt out explicitly. Existing programs that use unsupported features will need that flag. The compiler still bootstraps offline.
 - **V1. [Prove and compile the same program](GUIDE.md#verify-a-program-before-you-run-it).** Add `--verify` to `check`, `build` or `run` to check the contracts and safety of every loaded function in the supported subset. A failed proof leaves the previous executable intact.

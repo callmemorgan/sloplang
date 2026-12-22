@@ -63,8 +63,9 @@ def prove(command, cache=None):
     if not isinstance(candidate, str) or not candidate or "\0" in candidate:
         raise ValueError("invalid native translation")
     revision = data["revision"]
+    target = command[command.index("--target")+1] if "--target" in command else "native"
     try:
-        report = program.verify(cache, executable=True)
+        report = program.verify(cache, executable=True, target=target)
     except Rejected as exc:
         confirm(command, revision)
         raise Failure(exc.diagnostic["code"], str(exc), fields=exc.diagnostic) from exc
@@ -76,10 +77,12 @@ def prove(command, cache=None):
     # that uses a different width even when all the literals happen to fit.
     bits = report["usize_bits"]
     check = f'\n_Static_assert(sizeof(size_t) * CHAR_BIT == {bits}, "proof target width mismatch");\n'
-    code = (candidate + check).encode()
-    target = command[command.index("--target")+1] if "--target" in command else "native"
+    if "recursion_limit" in report:
+        limit = report["recursion_limit"]
+        check += f'_Static_assert(SLOP_RECURSION_LIMIT >= {limit}, "proof recursion limit mismatch");\n'
     if target == "wasm32-wasi" and bits != 32:
         raise ValueError("expected a 32-bit proof for WebAssembly")
+    code = (candidate + check).encode()
     report.update(version=1, verification="source", target=target, revision=revision, file=program.paths[0],
                   c_sha256=sha256(code).hexdigest(),
                   modules=[{"path": path, "sha256": sha256(source).hexdigest()}
@@ -96,6 +99,12 @@ def describe(report, as_json):
     safety = [item["name"] for item in rows if item["guarantee"] == "safety_only"]
     summary = " · ".join(["verified source", count(len(rows), "function"),
                           count(report["obligations"], "obligation")])
+    loops = sum(len(row.get("loops", [])) for row in rows)
+    recursive = sum(row.get("recursive", False) for row in rows)
+    if loops:
+        summary += " · " + count(loops, "loop")
+    if recursive:
+        summary += " · " + count(recursive, "recursive function")
     if safety:
         summary += "\nSafety only for " + ", ".join(safety)
     return summary

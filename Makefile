@@ -214,7 +214,7 @@ check-cache: ready
 	$(PYTHON) -m tools.check_cache --compiler "$(SLOPC)" --jobs 3
 
 check-verified: ready build/slop-test
-	SLOPC="$(SLOPC)" $(PYTHON) -m unittest lab.test_verified lab.test_policy
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest lab.test_verified lab.test_policy lab.test_induction
 	PYTHON="$(PYTHON)" SLOPC="$(SLOPC)" ./slop test --suite examples/contracts/tests.tsv --root examples/contracts
 
 check-proofs: ready check-verified

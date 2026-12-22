@@ -91,7 +91,8 @@ def profile(compiler, program, solver):
     if not exe:
         raise OSError("cannot identify the compiler")
     files = (exe, __file__, Path(__file__).with_name("contracts.py"),
-             Path(__file__).with_name("focus_proof.py"), z3.z3.__file__, z3.z3core.__file__)
+             Path(__file__).with_name("focus_proof.py"), Path(__file__).with_name("induction.py"),
+             z3.z3.__file__, z3.z3core.__file__)
     implementation = []
     for path in files:
         with open(path, "rb") as stream:
@@ -103,6 +104,7 @@ def profile(compiler, program, solver):
                for name, record in program.layouts.items()]
     return fingerprint(implementation, sys.version, solver_build(), solver, data["proof_ir"],
                        data["usize_bits"], data["import_graph"], program.paths, layouts,
+                       sorted(set(program.recursive.values())), program.frame_budget,
                        program.results, program.options, program.visible_option,
                        [(name, list(cases.items())) for name, cases in program.unions.items()], program.visible_unions,
                        [(name, term(node)) for name, node in program.markers.items()])

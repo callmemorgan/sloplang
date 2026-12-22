@@ -43,7 +43,7 @@ fn find_effect(in self:Compiler,id bit:usize,fixed:Bool)->EffectWitness = {
   else if is_kind(id,KMethod) && has_effect(method_effects(id),bit) then EffectWitness(child(id,1),0,0)
   else if is_kind(id,KCall) then call_witness(id,bit,fixed) else EffectWitness(0,0,0)
  for i in 0..arity(id) {
-  if found.site==0 { found=find_effect(child(id,i),bit,fixed) }
+  if found.site==0 && !is_kind(id,KInvariant) { found=find_effect(child(id,i),bit,fixed) }
  }
  found
 }

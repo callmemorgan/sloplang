@@ -17,7 +17,7 @@ A program should say what it promises and carry enough information for the compi
 | --- | --- |
 | V1 · [Verified builds](verification.md#verified-builds) · Delivered | Check the same tree that supplies the executable. Reject a bad caller or a changed import and preserve the last good binary. |
 | V2 · [Default verification](verification.md#verified-builds) · Delivered | Require proof in native, WebAssembly and test builds. Only `--no-verify` opts out. |
-| V3 · Induction and termination | Prove that a loop starts and stays within its invariant and makes progress. Check that recursive calls decrease. |
+| V3 · [Induction and termination](verification.md#induction-and-termination) · Delivered | Prove loop invariants, progress and early exits. Check recursive descent and the target's guarded call depth. |
 | V4 · Data | Check accesses to real input, slices and generic values, including bounds and arithmetic. |
 | V5 · Ownership | Connect the proof of a function to the lifetime and contents of its storage. |
 | V6 · Effects | Give I/O and other external operations explicit assumptions and check what the caller promises under them. |

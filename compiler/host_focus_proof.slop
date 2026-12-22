@@ -38,8 +38,8 @@ fn proof_header(mut self:Compiler,d:usize)->Unit = {
   let mut promised=false
   for i in prefix..arity(d)-1 {
    let clause=child(d,i)
-   need(is_kind(clause,KRequires) || is_kind(clause,KEnsures),clause,
-    "only requires and ensures are supported in proofs")
+   need(is_kind(clause,KRequires) || is_kind(clause,KEnsures) || is_kind(clause,KDecreases),clause,
+    "expected requires, ensures or decreases")
    if is_kind(clause,KEnsures) { promised=true }
   }
   need(!generic(d) || promised,d,"a generic proof needs an ensures clause")

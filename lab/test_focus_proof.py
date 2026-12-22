@@ -457,8 +457,8 @@ fn f(mut w:Wrap)->Unit
         self.check("fn f()->u32 ensures out == 0 = g()\nfn g()->u32 = f()", code="recursive_call")
         self.check("fn f(x:f64)->f64 ensures out == x = x", code="unsupported_proof")
         self.check("fn f(x:u32)->u32 ensures out == x = { print_num(x)\n x }", code="unsupported_effect")
-        self.check("fn f(x:u8)->u8 ensures out == x = { return x }", code="unsupported_proof")
-        self.check("fn f(x:u8)->u8 ensures out == x = { for i in 0..1 { () }\n x }", code="unsupported_proof")
+        self.check("fn f(x:u8)->u8 ensures out == x = { return 0 }", code="postcondition")
+        self.check("fn f(x:u8)->u8 ensures out == x = { for i in 0..1 { () }\n x }")
         self.check("fn f(x:u8)->u8 ensures out == x = x\nfn bad(x:u8)->u8 = x+1", code="out_of_range")
 
     def test_solver_unknown_and_interruption_cannot_admit_a_candidate(self):
@@ -513,7 +513,8 @@ fn f(mut w:Wrap)->Unit
                     self.assertEqual(self.query("f")["effects"], [])
                 else:
                     self.assertEqual(self.query("f", expect=1)["code"], "missing_contract")
-        self.check("fn f()->u32 ensures out == 1 decreases 0 = 1", code="compile")
+        self.check("fn f()->u32 ensures out == 1 decreases 0 = 1")
+        self.check("fn f()->u32 ensures out == 1 decreases 0 decreases 1 = 1", code="duplicate_measure")
 
 
 if __name__ == "__main__":

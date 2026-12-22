@@ -1,3 +1,5 @@
 # name	program	stdin	stdout	stderr	status
 increment	examples/contracts/increment.slop				0
 service	examples/contracts/service.slop				0
+batches	examples/contracts/batches.slop				0
+parity	examples/contracts/parity.slop				0

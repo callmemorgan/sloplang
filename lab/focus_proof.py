@@ -256,6 +256,10 @@ def explain(info):
             lines.append(owner + "(" + ", ".join(f"{k}={show_argument(v)}" for k, v in info[key].items()) + ")")
     if info.get("outcome"):
         lines.append("  → " + ", ".join(f"{k}={json.dumps(v)}" for k, v in info["outcome"].items()))
+    if info.get("witness") == "induction":
+        for head in info["loop_heads"]:
+            lines.append(f'Loop at byte {head["start"]} admits {json.dumps(head["values"])}')
+        lines.append("The invariant allows this state. An actual run might never reach it.")
     if info.get("witness") == "contract":
         replay = info["replay"]
         if replay["status"] == "reproduced":

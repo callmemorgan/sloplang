@@ -44,7 +44,7 @@ jobs:
           persist-credentials: false
       - name: Rebuild Slop and check the examples, Focus and command-line tools
         run: |
-          make -s check check-apps CFLAGS=-O0 APPFLAGS=-O0
+          make -s check check-apps CFLAGS=-O1 APPFLAGS=-O0
           ./slop focus NodeKind --matches
       - name: Check verified builds, including rejected programs
         run: |

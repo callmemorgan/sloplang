@@ -1,15 +1,31 @@
+// Invariants remain in the tree for the verifier. Skip only the
+// contiguous clauses between a loop's test and its measure or body.
+fn after_invariants(in self:Compiler,id first:usize)->usize = {
+ let mut i=first
+ if contracts_allowed() {
+  while i<arity(id) && is_kind(child(id,i),KInvariant) decreases arity(id)-i { i=i+1 }
+ }
+ i
+}
+
+fn statement_start(in self:Compiler,id:usize)->usize = {
+ let k=node_kind(id)
+ if k==KRangeLoop then after_invariants(id,3)
+ else if k==KLoop then after_invariants(id,1)+1 else 0
+}
+
 // A match arm can produce Unit inside a value-returning function. Resolve
 // exits against the enclosing function and loop, independent of arm types.
 fn locate_exits(mut self:Compiler,id loop_id fn_id:usize)->Unit = {
  let k=node_kind(id)
  // A lifted callback resolves its exits against its own function.
- if k==KLambda then ()
+ if k==KLambda || k==KInvariant then ()
  else if k==KBreak || k==KContinue then {
   need(!compiler_mode(),id,"loop jumps are unavailable in compiler mode")
   need(loop_id!=0,id,"jump outside loop")
   // A match can contain a block even in a loop endpoint or test.
   // A jump there would enter the body before its locals exist.
-  let header=child(loop_id,if is_kind(loop_id,KRangeLoop) then 2 else 1)
+  let header=child(loop_id,if is_kind(loop_id,KRangeLoop) then 2 else after_invariants(loop_id,1))
   need(source_start(id)>=source_end(header),id,"cannot jump from a loop header")
   note_number(id,loop_id)
   let flags=number_of(loop_id)
@@ -33,22 +49,22 @@ fn locate_exits(mut self:Compiler,id loop_id fn_id:usize)->Unit = {
 // actual loop and run the decreases check even on a continued iteration.
 fn emit_loop(mut self:Compiler,id:usize,range:Bool)->Unit = {
  if range then render(id,"{\nsize_t v_$0 = $1;\nsize_t stop = $2;\nfor (; v_$0 < stop; ++v_$0) {\n$*")
- else if needs_steps(child(id,0)) || needs_steps(child(id,1)) then {
+ else if needs_steps(child(id,0)) || needs_steps(child(id,after_invariants(id,1))) then {
   write("for (;;) {\n")
   prepare(child(id,0))
   render(id,"if (!($0)) break;\nsize_t before;\n{\n")
-  prepare(child(id,1))
-  render(id,"before = $1;\n}\n$*")
+  prepare(child(id,after_invariants(id,1)))
+  render(id,"before = $m;\n}\n$*")
  }
- else render(id,"while $? {\nsize_t before = $1;\n$*")
+ else render(id,"while $? {\nsize_t before = $m;\n$*")
  let flags=number_of(id)
  if flags>=2 { render(id,"next_$i: ;\n") }
  if range then write("}}\n")
- else if needs_steps(child(id,1)) then {
+ else if needs_steps(child(id,after_invariants(id,1))) then {
   write("{\n")
-  prepare(child(id,1))
-  render(id,"require($1 < before, \"loop measure did not decrease\");\n}\n}\n")
+  prepare(child(id,after_invariants(id,1)))
+  render(id,"require($m < before, \"loop measure did not decrease\");\n}\n}\n")
  }
- else render(id,"require($1 < before, \"loop measure did not decrease\");\n}\n")
+ else render(id,"require($m < before, \"loop measure did not decrease\");\n}\n")
  if rem(flags,2)==1 { render(id,"done_$i: ;\n") }
 }

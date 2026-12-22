@@ -35,6 +35,8 @@ fn main()->Unit = print_num(square(7))
 
 Use `while p decreases n { ... }` with a measure that falls on each completed iteration. Both `for` and `while` support `break` and `continue`. Exit a function early with `return value` or `return ()`. Use braces around a conditional return, as in `if done { return 0 }`. A local name cannot shadow an active binding.
 
+Write `while p invariant rule decreases n { ... }` or `for i in lo..hi invariant rule { ... }`. You can repeat `invariant` for independent facts. In a recursive function, add `decreases n` before `=`. See [how Slop checks termination](verification.md#induction-and-termination).
+
 Write `x |> f(y)` for `f(x,y)` or `x |> f` for `f(x)`. Each input runs once, before the other arguments. A chain can continue on a new line starting with `|>`. Use parentheses in `(x |> f)==0`. Use `x |> parse()?` to propagate a failed result.
 
 ### Choose an overflow policy
@@ -356,7 +358,7 @@ See [unhex](../examples/unhex.slop) and [read_sizes](../examples/read_sizes.slop
 
 ## Focus proofs
 
-Use `./slop focus NAME --file FILE --prove` with [Python and Z3](../GUIDE.md#development-setup). The selected function needs an `ensures` clause. Keep `requires` and `ensures` fixed during a repair. Use `old(place)` for entry values and `out` for a result. The verifier checks signed and unsigned integers, Booleans, plain records and nonrecursive calls across modules. See the [supported operations](verification.md#what-focus-proves-today) and [payment example](../examples/contracts/payment.slop). This command emits no C.
+Use `./slop focus NAME --file FILE --prove` with [Python and Z3](../GUIDE.md#development-setup). The selected function needs an `ensures` clause. Keep `requires` and `ensures` fixed during a repair. Use `old(place)` for entry values and `out` for a result. The verifier checks signed and unsigned integers, Booleans, plain records and calls across modules, including [recursion](verification.md#induction-and-termination). See the [supported operations](verification.md#what-focus-proves-today) and [payment example](../examples/contracts/payment.slop). This command emits no C.
 
 Focus can check the [explicit overflow policies](#choose-an-overflow-policy) on signed and unsigned integers. Multiplication requires a literal right operand. Write the contract in mathematical integers, and use `match out` to specify both outcomes. The [charge example](../examples/contracts/charge.slop) propagates an error with `?` before adding a fee.
 

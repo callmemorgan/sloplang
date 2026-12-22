@@ -92,7 +92,7 @@ fn lower(mut self:Compiler,id:usize,declare_only:Bool)->Unit = {
     write(", ")
    }
   }
-  if declare_only { lower(n,true) }
+  if declare_only && !is_kind(n,KInvariant) { lower(n,true) }
  }
  if !declare_only {
   write_expr(id)
@@ -115,7 +115,8 @@ fn operand(mut self:Compiler,id i:usize)->Unit = {
 }
 
 // Templates contain only trusted C text and checked child slots.
-// $0..$2 select children, $* expands a list, $T/$i emit a C type and temporary.
+// $0..$2 select children, $* expands a list, $m reads a loop's measure
+// and $T/$i emit a C type and temporary.
 fn render(mut self:Compiler,id:usize,fmt:Bytes)->Unit = {
  let mut start=0
  let mut i=0
@@ -126,7 +127,7 @@ fn render(mut self:Compiler,id:usize,fmt:Bytes)->Unit = {
    let key=fmt[i..i+1]
    if key=="*" then {
     let k=node_kind(id)
-    let first=if k==KBlock then 0 else if k==KRangeLoop then 3 else if k==KLoop then 2 else 1
+    let first=if k==KBlock || k==KRangeLoop || k==KLoop then statement_start(id) else 1
     sequence(id,first,arity(id))
    } else if key=="?" then {
     // A scalar comparison already supplies the parentheses of an if or while.
@@ -135,7 +136,8 @@ fn render(mut self:Compiler,id:usize,fmt:Bytes)->Unit = {
     else render(id,"($0)")
    } else if key=="T" then {
     write_type(inferred_type(id))
-   } else if key=="i" then temp(id)
+   } else if key=="m" then operand(id,after_invariants(id,1))
+   else if key=="i" then temp(id)
    else operand(id,widen(fmt[i])-48)
    start=i+1
   }

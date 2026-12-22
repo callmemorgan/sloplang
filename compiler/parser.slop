@@ -247,6 +247,7 @@ fn statement(mut self:Parser)->Unit = {
   expression()
   expect("..")
   expression()
+  while at("invariant") decreases remaining() { clause("invariant") }
   statements()
   finish(m,"range_loop")
  } else if at("while") then {

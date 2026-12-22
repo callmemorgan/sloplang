@@ -1,0 +1,17 @@
+// Each call crosses to the other function with a smaller argument.
+fn even(n:u8)->Bool !{}
+  ensures out == (n%2 == 0)
+  decreases n
+= if n==0 then true else odd(n-1)
+
+fn odd(n:u8)->Bool !{}
+  ensures out == (n%2 == 1)
+  decreases n
+= {
+  if n==0 { return false }
+  even(n-1)
+}
+
+fn main()->usize !{}
+  ensures out == 0
+= if even(42) && odd(99) then 0 else 1

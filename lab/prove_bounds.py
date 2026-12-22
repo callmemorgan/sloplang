@@ -466,11 +466,33 @@ def expression_cases(functions):
 
 def range_guard(functions):
     # The induction variable is immutable. Check both endpoints before
-    # binding it and enter the body at child three with this binding live.
+    # binding it. From slot three skip only contiguous logical clauses.
     is_range = kind_is(KIND, "range_loop")
     loop = kind_is(KIND, "loop")
     group = ("either", ("either", kind_is(KIND, "block"), loop), is_range)
     binding = ("bind", "k", ("call", "node_kind", ID))
+    i = scan.var("i")
+    end = ("call", "arity", ID)
+    more = ("both", ("compare", i, "<", end), node_is(("call", "child", ID, i), "invariant"))
+    advance = ("loop", more, ("sub", end, i), ("assign", "i", ("add", i, ONE)))
+    if (functions["after_invariants"][-1] != (
+            "block", ("mutable", "i", scan.var("first")),
+            ("branch", ("call", "contracts_allowed"), ("block", advance)), i)
+            or functions["statement_start"][-1] != (
+                "block", binding, ("branch", is_range, ("call", "after_invariants", ID, THREE),
+                                   ("branch", loop, ("add", ("call", "after_invariants", ID, ONE), ONE), ZERO)))):
+        raise ValueError("unsupported loop body boundary")
+    # The same boundary must select the emitted statements. A logical
+    # clause must never be substituted for the executable measure.
+    key = scan.var("key")
+    dispatch = ("either", ("either", kind_is(KIND, "block"), is_range), loop)
+    arm = ("block", binding, ("bind", "first", ("branch", dispatch, ("call", "statement_start", ID), ONE)),
+           ("call", "sequence", ID, scan.var("first"), end))
+    measure = ("call", "operand", ID, ("call", "after_invariants", ID, ONE))
+    for char, expected in (("*", arm), ("m", measure)):
+        pick = ("compare", key, "==", string(char))
+        if [n[2] for n in nodes(functions["render"]) if n[:2] == ("branch", pick)] != [expected]:
+            raise ValueError("review loop statement or measure slot")
     match functions["check_stmt"][-1]:
         case ("block", kind, ("branch", dispatch, ("block", ("bind", "base", ("call", "local_count")),
               ("bind", "range", test), ("branch", ("variable", "range"), setup, _), body, rewind), _)):
@@ -478,7 +500,7 @@ def range_guard(functions):
             expected = ("block", ("call", "check", OFFSET, usize),
                         ("call", "check", ("call", "child", ID, TWO), usize),
                         ("call", "mark_range", ID), ("call", "bind", NAME, usize, ("no",), ("no",)))
-            first = ("branch", scan.var("range"), THREE, ("branch", loop, TWO, ZERO))
+            first = ("call", "statement_start", ID)
             if (kind != binding or dispatch != group or test != is_range or setup != expected
                     or body != ("call", "statements_of", ID, first, ("call", "arity", ID))
                     or rewind != ("call", "rewind_locals", scan.var("base"))):
@@ -726,7 +748,8 @@ def check_guard_lowering(functions, checked, emitted):
         case ("block", _, ("range_loop", "i", ("number", "0"), _, ("bind", "n", child),
               ("branch", ("both", eager, _), ("block", *_)), recurse), _) if (
                 child == ("call", "child", ID, i) and eager == ("call", "needs_temp", ID, i)
-                and recurse == ("branch", scan.var("declare_only"), ("block", ("call", "lower", n, ("yes",))))):
+                and recurse == ("branch", ("both", scan.var("declare_only"), ("negate", node_is(n, "invariant"))),
+                                ("block", ("call", "lower", n, ("yes",))))):
             pass
         case _:
             raise ValueError("review eager evaluation of guarded operands")
