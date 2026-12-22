@@ -581,7 +581,7 @@ pub fn pay_twice(mut src dst:u32,first second:u32)->Unit !{state}
   --replace 'src+dst == total' 'total <= u32.max'
 ```
 
-The second command should fail. Balances of 2 and 4,294,967,294 add up to 4,294,967,296, which is one more than `u32.max`. The original program proves that the sum stays constant. Slop checks this example at the source level. The [linked-code checks](design/verification.md#linked-integer-checks) currently exclude updates through `mut` parameters.
+The second command should fail. Balances of 2 and 4,294,967,294 add up to 4,294,967,296, which is one more than `u32.max`. The original program proves that the sum stays constant. The source proof covers both balances. You can also [check the exit instructions](#check-a-native-executable) of this command or [check a transfer for every input](#check-a-transfer-in-linked-code).
 
 ## Reuse a verified helper
 
@@ -762,7 +762,7 @@ On Linux x86-64, try the same service with a check on the final machine instruct
 
 Both commands should report a verified exit status of zero. The second command verifies the current source again and checks the saved executable without running it. Add `--json` and look for `executable_proof` to see what the checker established.
 
-Slop automatically checks the executable for [eligible commands](design/verification.md#native-command-proofs). They must be pure, take no input and have a single proved exit status. The linked instructions must fit a small set the checker can read. Use `--require-code-proof` on `build` or `run` to reject a program that would get only a source proof.
+Slop automatically checks the executable for [eligible commands](design/verification.md#native-command-proofs). They can update local variables. Each eligible command takes no input, has no external effects and finishes with a single proved exit status. The linked instructions must fit a small set the checker can read. Use `--require-code-proof` on `build` or `run` to reject a program that would get only a source proof.
 
 If you need the C runtime, for example to run a sanitizer, choose `--hosted` on `build` or `run`. Slop still verifies the source. Only `--no-verify` skips that proof.
 
@@ -787,6 +787,22 @@ print([selected(n) for n in (499, 500, 599, 600)])
 ```
 
 This prints `[0, 1, 1, 0]`. Repeat `--export NAME` to include other public functions from the same file. Supply the same names when you recheck the library. The command requires both proofs and stops if the checker encounters an instruction it cannot handle.
+
+## Check a transfer in linked code
+
+The [transfer example](examples/contracts/after_transfer.slop) takes two balances, an amount and a Boolean. It returns the debit balance when the Boolean is false and the credit balance when it’s true. A transfer of 4 from 10 to 3 leaves 6 and 7. If the debit account has too little or the credit would overflow, both balances stay the same.
+
+The function updates local copies by calling [`transfer`](examples/contracts/accounts.slop) with two `mut` arguments. The caller passes only values. Slop checks the helper’s preconditions and both updates in the source. Then it checks the linked function's return value for every input, including both choices of balance.
+
+Try the [native proof](examples/contracts/after_transfer-native.proof) on Linux x86-64 or the [WebAssembly proof](examples/contracts/after_transfer-wasm.proof) with Zig. Both work without Z3.
+
+```sh
+file=examples/contracts/after_transfer
+./slop lib "$file.slop" --export after_transfer --proof "$file-native.proof" -o build/after.so
+./slop wasm "$file.slop" --export after_transfer --proof "$file-wasm.proof" -o build/after.wasm
+```
+
+Each build replays 15 source questions and checks the new binary. To check an existing file, replace `-o` with `--recheck`. The interface takes four 32-bit words. Any nonzero final word selects the credit balance. See [what local state allows](design/verification.md#local-state-in-linked-code).
 
 ## Prove the linked WebAssembly
 

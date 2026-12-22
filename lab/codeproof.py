@@ -21,8 +21,14 @@ def fail(code, message, **extra):
     raise Failure(code, message, fields={"category": "proof", "code": code, "message": message, **extra})
 
 
-def pure(program, fn):
-    """Use the resolved call graph. An unused library function cannot affect the command."""
+def local_computation(program, fn):
+    """Allow internal mutation only behind a closed or scalar-by-value boundary."""
+    # No caller supplies writable storage. A mut parameter on a helper
+    # refers to a local value, and the source checker verifies each loan.
+    # The linked code must still pass the same instruction and effect checks.
+    scalar = {*program.bounds, "Bool"}
+    if any(mode != "values" or ty not in scalar for _, ty, mode in fn.params):
+        return False
     todo = [fn.symbol]
     seen = set()
     while todo:
@@ -31,7 +37,7 @@ def pure(program, fn):
             continue
         seen.add(symbol)
         current = program.functions[symbol]
-        if (current.effects or current.stdin or symbol in program.recursive or
+        if (set(current.effects) - {"state"} or current.stdin or symbol in program.recursive or
                 current.body.uses_arrays() or any(loops(current.body)) or program.output.used[symbol]):
             return False
         todo.extend(name for name in current.body.calls() if name in program.functions)
@@ -41,7 +47,7 @@ def pure(program, fn):
 def exit_status(program):
     """An observable process result is the low byte, even when usize is wider."""
     entry = program.functions["main"]
-    if entry.params or not pure(program, entry):
+    if entry.params or not local_computation(program, entry):
         return None
     if entry.result == "Unit":
         return 0
@@ -70,9 +76,8 @@ def export(program, name, *, local=False):
         fail("code_export", f"expected one public, non-generic function named {name}")
     fn = matches[0]
     scalar = {*program.bounds, "Bool"}
-    if (fn.pre or not pure(program, fn) or fn.result not in scalar or len(fn.params) > 32 or
-            any(mode != "values" or ty not in scalar for _, ty, mode in fn.params)):
-        fail("code_export", f"{name} needs a pure scalar signature, a loop-free body and no preconditions")
+    if fn.pre or not local_computation(program, fn) or fn.result not in scalar or len(fn.params) > 32:
+        fail("code_export", f"{name} needs scalar values, no external effects, no loops and no preconditions")
     if not re.fullmatch(r"[0-9]+_[A-Za-z0-9_]+", fn.symbol):
         fail("code_export", f"invalid compiler symbol for {name}")
     return fn
@@ -120,7 +125,7 @@ def profile(program, names=(), *, required=False):
         raise Failure(exc.diagnostic["code"], str(exc), fields=exc.diagnostic) from exc
     if status is None:
         if required or names:
-            fail("code_profile", "a code proof needs a pure, loop-free command with one proved exit status")
+            fail("code_profile", "a code proof needs a loop-free command with no external effects and one proved exit status")
         return None
     return Profile(program, status, {name: export(program, name) for name in names})
 

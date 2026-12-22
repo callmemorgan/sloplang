@@ -1,0 +1,22 @@
+use accounts.{transfer}
+
+// Return one balance after a transfer. Leave both alone if the debit
+// exceeds the available funds or the credit would overflow.
+pub fn after_transfer(src dst amount:u32,credit:Bool)->u32 !{state}
+  ensures out==(if amount<=src && dst+amount<=u32.max
+                then (if credit then dst+amount else src-amount)
+                else (if credit then dst else src))
+= {
+  let mut a=src
+  let mut b=dst
+  if amount<=a && b<=4294967295-amount {
+    transfer(mut a,mut b,amount)
+  }
+  if credit then b else a
+}
+
+fn main()->usize !{state}
+  ensures out==0
+= if (after_transfer(10,3,4,false)==6 && after_transfer(10,3,4,true)==7 &&
+      after_transfer(10,4294967295,1,false)==10 && after_transfer(1,3,4,true)==3)
+  then 0 else 1

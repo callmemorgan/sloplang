@@ -39,13 +39,13 @@ The [integer checker](../lab/integer_kernel.py) follows both sides of every case
 
 Replay needs no solver installation. It trusts the compiler front end, the source rules, the expression builder, the translation to clauses and integer bounds, and the checker. It makes no guarantees about a compiled executable. The [tests](../lab/test_certificates.py) replay proofs after moving the files and reject changed inputs, missing questions and invalid steps. The [arithmetic tests](../lab/test_integer_kernel.py) compare the two expression builders and check the results against direct enumeration.
 
-`make check-certificate` replays the [saved example](../examples/contracts/service.proof) in Python’s isolated mode with site packages disabled. Its target is fixed so both 32-bit and 64-bit hosts can check the same proof. After a deliberate change to the source or either import, regenerate the example with `./slop certify examples/contracts/service.slop --target wasm32-wasi -o examples/contracts/service.proof` and run `make check-certificate` again.
+`make check-certificate` replays the saved proofs for the [filter](../examples/contracts/service.proof), [average](../examples/contracts/midpoint-wasm.proof) and [transfer](../examples/contracts/after_transfer-wasm.proof) in Python’s isolated mode with site packages disabled. The fixed WebAssembly target lets 32-bit and 64-bit hosts check the same proofs. After a deliberate change to the filter or its imports, regenerate its proof with `./slop certify examples/contracts/service.slop --target wasm32-wasi -o examples/contracts/service.proof` and run `make check-certificate` again.
 
 ## Builds with a saved proof
 
 [Pass a source certificate](../GUIDE.md#build-with-a-saved-proof) to `check`, `build` or `run` with `--proof FILE`. Slop regenerates and checks every source question before releasing the corresponding C to the compiler. The driver checks the proof file again after linking, along with the source revision and the C and verification records. A stale proof or failed check stops installation. The [tests](../lab/test_proof_build.py) change a certificate during linking and substitute an executable with the wrong exit status.
 
-For a pure command eligible for a native instruction check, the [exit checker](../lab/certified_exit.py) uses the entry contract to find an allowed result as a witness. It checks that witness and asks the integer checker to rule out every other low byte. This extra arithmetic search runs locally without Z3. Two checked witnesses with different low bytes show that the contract leaves the exit status open. An inconclusive search stops the build. Pass `--hosted` to select a source-only build.
+For a command eligible for a native instruction check, the [exit checker](../lab/certified_exit.py) uses the entry contract to find an allowed result as a witness. It checks that witness and asks the integer checker to rule out every other low byte. This extra arithmetic search runs locally without Z3. Two checked witnesses with different low bytes show that the contract leaves the exit status open. An inconclusive search stops the build. Pass `--hosted` to select a source-only build.
 
 ## Linked integer checks
 
@@ -65,7 +65,7 @@ The [tests](../lab/test_machine_words.py) include a function that returns the ri
 
 ## Native command proofs
 
-[`build` and `run`](../GUIDE.md#check-a-native-executable) automatically check eligible Linux x86-64 commands. The [shared rule](../lab/codeproof.py) requires a pure, argument-free entry point. Its reachable functions must be free of effects, array operations, loops and recursion. For a `usize` result, the checker asks whether any two outcomes allowed by the postconditions could disagree on the low byte. A unique byte determines the exit status. A `Unit` entry exits with zero.
+[`build` and `run`](../GUIDE.md#check-a-native-executable) automatically check eligible Linux x86-64 commands. The [shared rule](../lab/codeproof.py) requires an argument-free entry point. The only effect it permits is [local state](#local-state-in-linked-code). All reachable functions must be free of array operations, loops and recursion. For a `usize` result, the checker asks whether any two outcomes allowed by the postconditions could disagree on the low byte. A unique byte determines the exit status. A `Unit` entry exits with zero.
 
 The launcher compiles the program body with a small entry point that takes the low byte of its result and exits. A [linker script](../tools/command.ld) produces a static ELF image without the C runtime. The launcher retains a digest of the verification record across linking. Changes to that record, the candidate C or the source revision stop the build. A cached source proof still requires a fresh check of the linked code.
 
@@ -75,13 +75,23 @@ The proof covers the observable exit of this closed command. It assumes a normal
 
 Outside the supported source profile the standard build verifies the source and uses the C runtime. `--require-code-proof` rejects that case. If a compiler emits instructions the checker cannot validate, the build stops. You can explicitly select `--hosted` for a source-verified build with the normal C runtime. `check --recheck FILE` always requires a code proof and leaves the file alone.
 
+## Local state in linked code
+
+The [source verifier](../lab/contracts.py) allows a function to update a local variable or pass it to a helper with a writable parameter. It checks the loans and the helper's contract. For a linked-code check, a command takes no arguments and an exported function accepts only integers and Booleans by value. The function can update local copies without changing the caller’s memory.
+
+The [shared eligibility check](../lab/codeproof.py) follows executable calls. It permits `state` and excludes all other effects, including allocation and I/O. The instruction checkers still reject ordinary memory accesses. In a freestanding build, a failed runtime check produces a trap. An executable proof must rule out every reachable trap.
+
+The [two-transfer command](../examples/contracts/balance.slop) has one observable result, its exit status. Its source proof covers the intermediate balances. To check both balances in linked code, the [exported example](../GUIDE.md#check-a-transfer-in-linked-code) lets the caller choose either result. The linked proof covers all four argument words. It makes no claim about a function that receives pointers to the caller's balances.
+
+[The tests](../lab/test_local_state.py) tighten the transfer rule from `amount<=src` to `amount<src` in both the contract and implementation. The new source passes. Checking the old library or WebAssembly module against that updated source fails when a positive transfer would leave the debit balance at zero.
+
 ## Native library proofs
 
 [Build a shared library](../GUIDE.md#build-a-verified-native-library) on Linux x86-64 with `./slop lib`. The [driver](../tools/library.py) asks the compiler for the checked Slop tree and the corresponding C definitions without a program entry point. All loaded functions have to pass the usual source checks, including unused helpers. Public functions with outputs need meaningful postconditions. Library builds and rechecks also require proofs of every requested export in the linked file.
 
 ### Calling from C
 
-Export one to 64 public, non-generic functions from the entry file. The names must start with an ASCII letter. `main` and `memory` are reserved. Each function must take at most six integers or Booleans by value and return one integer or Boolean. It must handle every input. The same [purity restrictions](#native-command-proofs) apply to each exported function and its callees.
+Export one to 64 public, non-generic functions from the entry file. The names must start with an ASCII letter. `main` and `memory` are reserved. Each function must take at most six integers or Booleans by value and return one integer or Boolean. It must handle every input. The same [limits on effects and control flow](#native-command-proofs) apply to each exported function and its callees.
 
 For the example filter, an export named `selected` becomes `uint32_t slop_export_selected(uint32_t)`. Use `uint64_t` for 64-bit integers, including native word types. Use `uint32_t` for everything else. Narrow arguments use their low bits. Signed integers use two's complement, and signed results are sign-extended to the interface width. Any nonzero Boolean input is true. A Boolean result must be zero or one. The JSON report records the symbol name, Slop types and register widths.
 
@@ -97,13 +107,13 @@ GCC sometimes places an overflow trap outside the function. The reader allows a 
 
 ## WebAssembly code proofs
 
-The [launcher](../tools/wasm.py) proves the source first. For a pure command with no arguments, no array operations, no loops or recursion and a single proved exit status, it also checks the finished WebAssembly module. The exit status is `main`'s result modulo 256, or zero for `Unit`. Outside this profile, `--require-code-proof` stops the build. Without that flag the usual source proof applies. Once a code proof starts, an unsupported instruction, inconclusive query or failed check blocks installation.
+The [launcher](../tools/wasm.py) proves the source first. It also checks the finished WebAssembly module for a command with no arguments, no external effects, no array operations, no loops or recursion and a single proved exit status. The exit status is `main`'s result modulo 256, or zero for `Unit`. Outside this profile, `--require-code-proof` stops the build. Without that flag the usual source proof applies. Once a code proof starts, an unsupported instruction, inconclusive query or failed check blocks installation.
 
 [Try the server error filter](../GUIDE.md#prove-the-linked-webassembly). With `--export selected`, the [checker](../lab/codeproof.py) uses the original postcondition for every possible input. A compiler can implement the test by subtracting 500 in a 32-bit word and comparing the unsigned result with 100. If the comparison uses 99 instead, the checker reports `code=599` and `out=false`.
 
 ### Calling an exported function
 
-Request a public, non-generic function by its unambiguous name. It must be pure, take at most 32 scalar arguments by value and return one scalar. It must have no preconditions. The same restrictions on loops, recursion and array operations apply to its callees. Up to 64 exports may be requested.
+Request a public, non-generic function by its unambiguous name. It can take at most 32 scalar arguments by value and must return one scalar. It must have no preconditions. The same [limits on effects](#local-state-in-linked-code), loops, recursion and array operations apply to the export and its callees. Up to 64 exports may be requested.
 
 Each argument or result is a WebAssembly `i32`, except that Slop's 64-bit integers use `i64`. Narrow inputs use their low bits. Signed integers use two's complement and any nonzero Boolean input means true. A narrow result must be zero-extended or sign-extended according to its type. Boolean results must be zero or one. The checker considers every bit pattern at the interface, including high bits that make no difference to a narrow input.
 

@@ -40,6 +40,7 @@ A program should say what it promises and carry enough information for the compi
 | V15a · [Proof calls](verification.md#proof-calls) · Delivered | Check a helper before using its equation in another contract. Reject a circular dependency and recheck callers when an imported equation changes. |
 | V15b · [Proofs in Focus](../tools/focus.md#see-the-helpers-in-a-proof) · Delivered | Show the equations that a contract uses. Keep private helpers in their own module and proof calls out of the executable caller list. |
 | V16 · [Lemmas](verification.md#lemmas) · Delivered | Prove one fact about halving a range and use it in two functions. Verify a binary search on sorted bytes, reject a step that can stall and recheck the rounded half in linked code. |
+| V17 · [Local state in linked code](verification.md#local-state-in-linked-code) · Delivered | Verify the exit of a command that makes two transfers. Prove each balance for every input to a transfer and catch a changed rule when the amount equals the available funds. |
 
 [Try a small edit](../tools/focus.md#prove-a-generic-variant) that breaks a contract at one integer width and leaves the other intact.
 

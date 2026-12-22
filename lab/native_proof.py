@@ -47,7 +47,9 @@ def inline_functions(code):
 
 def command(code, entry):
     # Compile the actual body. No expected answer is passed to the backend.
-    code = inline_functions(code)
+    # Freestanding commands cannot call the hosted error printer. Any
+    # surviving trap or helper call still fails instruction validation.
+    code = b"#define SLOP_VERIFIED_COMMAND 1\n" + inline_functions(code)
     evaluate = "sl_main(); size_t status = 0;" if entry.result == "Unit" else "size_t status = sl_main() % 256u;"
     return code + ("""
 #if !defined(__linux__) || !defined(__x86_64__) || defined(__ILP32__)

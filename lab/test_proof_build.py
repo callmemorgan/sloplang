@@ -44,7 +44,7 @@ class ProofBuilds(unittest.TestCase):
             build = json.loads(self.call("build", *args, "-o", self.output).stdout)
             self.assertEqual(build.pop("executable_sha256"), sha256(self.output.read_bytes()).hexdigest())
             linked = build.pop("executable_proof", None)
-            self.assertEqual(linked is not None, source in (SERVICE, MIDPOINT) and native_proof.supported(64))
+            self.assertEqual(linked is not None, source != BATCHES and native_proof.supported(64))
             self.assertEqual(build, check)
             self.assertEqual(subprocess.check_output([self.output], timeout=5), b"")
             run = self.call("run", *args)
