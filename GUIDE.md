@@ -1078,6 +1078,44 @@ The last command should fail. Starting with three items, the proposed loop packs
 
 At `n = 1`, the call goes from 1 to 1. Slop rejects the edit before assuming anything about the answer. [Executable builds](design/verification.md#induction-and-termination) also check a bound on recursion depth for the chosen target.
 
+## Prove recursion across files
+
+A tree is either `x` or two trees inside parentheses, separated by a comma. [This reader](examples/contracts/trees.slop) returns the number of leaves as its exit status. Zero means the input was invalid or longer than 63 bytes. Use `printf` so the input ends at the closing parenthesis.
+
+```sh
+./slop check examples/contracts/trees.slop
+./slop build examples/contracts/trees.slop -o build/trees
+printf '%s' '(x,(x,x))' | build/trees
+echo "$?"
+```
+
+The last line prints `3`. [One file](examples/contracts/tree_reader.slop) reads a leaf or an opening parenthesis. [The other](examples/contracts/pair_reader.slop) reads both children and the closing parenthesis. If either reader fails, it leaves the caller's cursor where it started.
+
+On success, each reader proves that its answer equals the number of `x` bytes it consumed. A whole tree with `n` leaves has `n-1` opening parentheses, `n-1` closing parentheses and `n-1` commas. That adds up to exactly `4*n-3` bytes. The [tests](lab/test_module_contracts.py) check syntax separately by reducing each innermost `(x,x)` to `x`. The contracts alone don't prove which strings the reader accepts.
+
+Try updating the cursor even when the second reader fails.
+
+```sh
+./slop focus tree --file examples/contracts/tree_reader.slop --prove \
+  --replace 'if leaves>0' 'if leaves>=0'
+```
+
+Expect `postcondition`. A single opening parenthesis is enough to show the problem. The changed reader reports zero leaves and moves to position 1. The contract says `out==0 ==> at==old(at)`, so it should stay at position 0.
+
+The two files import each other. To see why the calls terminate, let `r` be the number of unread bytes.
+
+- `tree` starts at `2*r`. It reads the opening parenthesis before calling `pair`, so the next measure is `2*(r-1)+1`.
+- `pair` starts at `2*r+1`. It can call `tree` at the same position because `2*r` is already smaller.
+
+Try leaving the opening parenthesis unread.
+
+```sh
+./slop focus tree --file examples/contracts/tree_reader.slop --prove \
+  --replace 'next=at+1' 'next=at'
+```
+
+Expect `recursive_decrease`. The message names the call in `tree_reader.slop` and the measure in `pair_reader.slop`. With a 63-byte limit, even the larger starting measure is at most 127. This fits the WebAssembly allowance of 128 guarded calls, including the last call at zero.
+
 ## Prove a search over binary input
 
 [The newline program](examples/contracts/newline.slop) exits with status 0 if stdin contains a newline and 1 otherwise. Its helper has a stronger contract. It returns the **first** occurrence of any byte, or the input length if the byte is absent.

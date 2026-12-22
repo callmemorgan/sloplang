@@ -1,0 +1,27 @@
+use pair_reader.{pair}
+
+// A tree is x or two trees in parentheses separated by a comma.
+// Leave the cursor alone on failure. On success, count the leaves.
+pub fn tree(src:Bytes,mut at:usize)->usize !{state}
+  requires at<=src.len && src.len-at<=63
+  ensures out==0 ==> at==old(at)
+  ensures out>0 ==>
+          (at>old(at) && at<=src.len &&
+           at+3==old(at)+4*out && count_byte(src[old(at)..at],120)==out &&
+           count_byte(src[old(at)..at],40)==out-1 &&
+           count_byte(src[old(at)..at],41)==out-1 &&
+           count_byte(src[old(at)..at],44)==out-1)
+  ensures (out==1)==(old(at)<src.len && src[old(at)]==120)
+  decreases 2*(src.len-at)
+= {
+  if at==src.len { return 0 }
+  if src[at]==120 {
+    at=at+1
+    return 1
+  }
+  if src[at]!=40 { return 0 }
+  let mut next=at+1
+  let leaves=pair(src,mut next)
+  if leaves>0 { at=next }
+  leaves
+}

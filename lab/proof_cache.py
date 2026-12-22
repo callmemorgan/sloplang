@@ -226,7 +226,7 @@ class ProofCache:
         if saved is None:
             return None
         obligations, vacuous = saved
-        return fn.report(program, obligations, len(calls), vacuous)
+        return fn.report(program, obligations, vacuous)
 
     def publish(self, reports):
         # Only reached after the final source revision check, and only if

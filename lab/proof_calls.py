@@ -89,7 +89,8 @@ class Equations:
                 if target.symbol in groups.get(symbol, ()):
                     program.reject(caller, site, "unsupported_proof", "a proof call would be circular",
                                    callee=target.name,
-                                   cycle=[program.functions[s].name for s in groups[symbol]])
+                                   cycle=[program.functions[s].name for s in groups[symbol]],
+                                   cycle_files=[program.paths[program.functions[s].file] for s in groups[symbol]])
                 if not pure(target):
                     program.reject(caller, site, "unsupported_proof",
                                    "a proof call needs a pure function with scalar arguments", callee=target.name)

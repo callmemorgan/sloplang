@@ -204,6 +204,16 @@ class ProofCacheTests(unittest.TestCase):
         helper.write_text(source.replace("u32", "u64"))
         self.assertEqual(self.paired()["reused"], 0)
 
+    def test_lookahead_checks_a_second_iteration_without_adding_a_call_site(self):
+        self.entry.write_bytes((EXAMPLES / "accept.slop").read_bytes())
+        self.name = "prefix"
+        self.assertEqual(self.paired()["checked"], 3)
+        self.assertEqual(self.paired()["reused"], 3)
+        report = json.loads(self.invoke(cache=False).stdout)
+        self.assertEqual(report["calls"], 4)
+        self.assertEqual({r["name"]: r["calls"] for r in report["functions"]},
+                         {"main": 3, "prefix": 1, "accept": 0})
+
     def test_optional_results_recheck_tag_payload_and_declaration(self):
         from lab.test_option_contracts import BODY, CALLER, LAST, OPTIONAL
 

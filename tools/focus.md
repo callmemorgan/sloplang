@@ -362,7 +362,7 @@ sed -i 's/dst = dst+n/dst = n+dst/' "$work/accounts.slop"
 ./slop focus example --file "$work/payment.slop" --prove --cache-dir "$work/cache" --cache-stats
 ```
 
-The first request proves `transfer`, `pay` and `example`. The second proves the changed `transfer` and reuses both callers' proofs. The eight obligations in the report cover the whole program. On success, `--cache-stats` writes a separate JSON line to stderr with `checked` and `reused` function counts and a decision for each function. A third unchanged request can reuse all three.
+The first request proves `transfer`, `pay` and `example`. The second proves the changed `transfer` and reuses both callers' proofs. The eight obligations in the report cover the whole program. In proof JSON, `calls` gives the number of calls to Slop functions in the source. If a loop proof checks a test twice, the report includes the extra obligations and counts that call once. On success, `--cache-stats` writes a separate JSON line to stderr with `checked` and `reused` function counts and a decision for each function. A third unchanged request can reuse all three.
 
 Now try changing the helper's requirement from `n <= src` to `n < src`. The caller still allows a transfer of the entire balance, so Focus should report a precondition failure in `pay`. A broken helper also blocks the proof even when its contract stays the same. A failed edit leaves the last successful cache entry intact.
 

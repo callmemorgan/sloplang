@@ -273,6 +273,16 @@ The [call graph](../lab/induction.py) groups mutually recursive functions. Each 
 
 The [tests](../lab/test_induction.py) compare 384 loop variants with an independent byte calculation on every permitted input. They check all 512 directed graphs on three functions, change a call to introduce a cycle under a warm cache, and compare compiled code with independent arithmetic for every byte and for item counts from 0 through 4,096.
 
+## Proofs across module cycles
+
+[Two modules can import each other](card.md#modules-and-errors) without any function calling itself. The verifier uses resolved function names to group recursive calls, so entering the same files in another order leaves the termination rules unchanged. The [tree reader](../GUIDE.md#prove-recursion-across-files) checks a recursive group spanning two files.
+
+An equation or lemma used in a proof must already be proved. Slop rejects any cycle that includes a proof call, even one that loops back through an executable call. In a circular proof diagnostic, `cycle` and `cycle_files` list the functions and their defining files in the same order. When a recursive call fails to decrease, `file` points to the caller and `contract_file` points to the callee.
+
+If the solver can't decide a claim about byte counts, Slop can look for a counterexample on short inputs. Finding one refutes the claim under the count rules. If the search doesn't find one, the result stays undecided.
+
+The [tests](../lab/test_module_contracts.py) enter a cycle from either file, change a dependency under a warm cache and reject a saved proof after an imported body changes. They also check that changing a transitive equation makes the caller prove its own promise again.
+
 ## Read-only slice contracts
 
 [Try the first-element query](../tools/focus.md#prove-a-slice-read). A parameter such as `in xs:[u32]` represents an immutable sequence of unsigned values. Its length can be zero. The verifier assumes valid Slop storage and a signed pointer limit of the native word width, as in the [vector runtime](../bootstrap/collections.h). The length cannot exceed that limit divided by the element size.

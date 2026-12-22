@@ -1,0 +1,24 @@
+use tree_reader.{tree}
+
+// The opening parenthesis has already been read. Commit both children
+// together, after checking the closing parenthesis.
+pub fn pair(src:Bytes,mut at:usize)->usize !{state}
+  requires at<=src.len && src.len-at<=63
+  ensures out==0 ==> at==old(at)
+  ensures out>0 ==>
+          (out>=2 && at>old(at) && at<=src.len &&
+           at+4==old(at)+4*out && count_byte(src[old(at)..at],120)==out &&
+           count_byte(src[old(at)..at],40)==out-2 &&
+           count_byte(src[old(at)..at],41)==out-1 &&
+           count_byte(src[old(at)..at],44)==out-1)
+  decreases 2*(src.len-at)+1
+= {
+  let mut next=at
+  let left=tree(src,mut next)
+  if left==0 || next==src.len || src[next]!=44 { return 0 }
+  next=next+1
+  let right=tree(src,mut next)
+  if right==0 || next==src.len || src[next]!=41 { return 0 }
+  at=next+1
+  left+right
+}

@@ -1,0 +1,15 @@
+use tree_reader.{tree}
+
+// Read up to 63 bytes, with no trailing newline. Return the leaf count
+// for a complete tree and zero for invalid or longer input.
+fn main(in src:[u8])->usize !{io,alloc,state}
+  ensures out==0 || (src.len<=63 && src.len+3==4*out &&
+                     count_byte(src,120)==out && count_byte(src,40)==out-1 &&
+                     count_byte(src,41)==out-1 && count_byte(src,44)==out-1)
+  ensures (out==1)==(src.len==1 && src[0]==120)
+= {
+  if src.len>63 { return 0 }
+  let mut at=0
+  let n=tree(src,mut at)
+  if at==src.len then n else 0
+}

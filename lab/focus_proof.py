@@ -266,6 +266,9 @@ def explain(info):
     head = f"{name} — " if name else ""
     lines = [pos + head + info["message"]]
     if info.get("goal"):
+        contract = info.get("contract_file")
+        if contract and contract != info.get("file"):
+            lines.append(f'{contract} — {info["callee"]}')
         lines.append(info["goal"])
     for key in ("inputs", "arguments"):
         if info.get(key):

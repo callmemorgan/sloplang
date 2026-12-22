@@ -176,7 +176,7 @@ class Function:
     def measures(self):
         return tuple(c for c in self.node.args[3:-1] if c.kind == "decreases")
 
-    def report(self, program, obligations, calls, vacuous):
+    def report(self, program, obligations, vacuous):
         induction = list(loops(self.body))
         logical = program.equations.report(program, self)
         guarantee = "contract" if self.post and not vacuous else "safety_only"
@@ -200,7 +200,7 @@ class Function:
             "name": self.name, "file": program.paths[self.file], "effects": self.effects,
             **({"type_arguments": {p: name for p, _, name in self.substitution}} if self.template else {}),
             "guarantee": guarantee,
-            "obligations": obligations, "calls": calls,
+            "obligations": obligations, "calls": len(program.runtime_calls[self.symbol]),
             **({"warning": "vacuous_postcondition"} if vacuous else {}),
         }
 
@@ -327,6 +327,11 @@ class Program:
                                 for f in self.functions.values() for _, ty, mode in f.params)
         self.storage = storage.profile(self.functions.values(), self.bounds, self.records, self.results)
         self.output = output_logic.Effects(self.functions)
+        # Count resolved source calls once, including named chunk workers.
+        # Induction may evaluate the same test twice. Both checks contribute
+        # obligations, but a fresh and a cached proof have the same callers.
+        self.runtime_calls = {name: tuple(c for c in fn.body.calls() if c in self.functions)
+                              for name, fn in self.functions.items()}
         self.equations = proof_calls.Equations(self.functions)
         clauses = [item.node for group in (self.functions, self.layouts, self.union_decls)
                    for item in group.values()]
@@ -446,8 +451,7 @@ class Program:
         # Check every caller and every imported function, including code that
         # does not occur in the editor's compact view. In a recursive group
         # the induction hypothesis is available only at a smaller argument.
-        graph = {symbol: tuple(c for c in fn.body.calls() if c in self.functions)
-                 for symbol, fn in self.functions.items()}
+        graph = self.runtime_calls
         reports = []
         self.bodies.clear()
         solver = None if self.replaying else {"z3": self.ops.get_version_string(), "logic": self.logic, **OPTIONS}
@@ -799,7 +803,6 @@ class Check:
         self.windows = []
         self.reductions = []
         self.losses = []
-        self.folds = 0
         self.initial = {}
         self.live = self.ops.BoolVal(True)
         self.returns = []
@@ -956,12 +959,14 @@ class Check:
             return None
         if site is not None or evidence is not None:
             reason = solver.reason_unknown()
-            # A quantified array model can be hard to construct at an
-            # arbitrary iteration. A bounded search may refute the original
-            # claim, but can never prove it or clear an unknown result.
-            if self.heads and self.program.quantified and (evidence is None or defer_failure):
+            # Finding a counterexample can be expensive with an arbitrary
+            # loop head or several related byte counts. A bounded witness
+            # can refute the full claim. An empty search proves nothing.
+            if ((self.heads or (defer_failure and self.counts.positions))
+                    and self.program.quantified and (evidence is None or defer_failure)):
+                states = (self.initial, self.heads[-1][2]) if self.heads else (self.initial,)
                 small = [v.length if isinstance(v, Slice) else v
-                         for state in (self.initial, self.heads[-1][2])
+                         for state in states
                          for v in state.values() if isinstance(v, Slice) or self.ops.is_int(v)]
                 if small:
                     counterexample = self.model(test, None, *assumptions,
@@ -1149,7 +1154,7 @@ class Check:
                        outcome=changes)
         self.check_output_coverage(possible, contract, after, exits)
         self.program.bodies[f.symbol] = Body(self.initial, changes, self.calls)
-        return f.report(self.program, self.obligations, len(self.calls)+self.folds, vacuous)
+        return f.report(self.program, self.obligations, vacuous)
 
     def check_output_coverage(self, possible, contract, actual, exits):
         f = self.fn
@@ -1205,7 +1210,9 @@ class Check:
         budget = self.program.frame_budget
         self.prove(self.ops.Implies(path, rank < budget), site, "recursion_limit",
                    f"{target.name} needs an initial rank below {budget} for this target",
-                   callee=target.name, outcome={"rank": rank}, frames=budget)
+                   callee=target.name, outcome={"rank": rank}, frames=budget,
+                   contract_file=self.program.paths[target.file],
+                   goal=self.program.source(target, target.measures[0]))
 
     def induction_call(self, node, target, actual, path):
         group = self.program.recursive.get(target.symbol)
@@ -1217,6 +1224,7 @@ class Check:
             self.prove(self.ops.Implies(path, self.ops.And(0 <= rank, rank < self.rank)), node,
                        "recursive_decrease", "a recursive call must decrease the measure",
                        callee=target.name, args=actual, outcome={"before": self.rank, "after": rank},
+                       contract_file=self.program.paths[target.file],
                        goal=self.program.source(target, target.measures[0]))
         elif self.program.frame_budget:
             self.frame_check(target, rank, node, path)
@@ -2018,7 +2026,6 @@ class Check:
         if symbol == "usize_max":
             return self.ops.IntVal(self.program.bounds["usize"][1])
         if worker := chunk_logic.visitor(node):
-            self.folds += 1
             return chunk_logic.fold(self, node, env, path, worker)
         if symbol in output_logic.WRITERS:
             actual = [self.expr(arg, env, path) for arg in args]

@@ -132,7 +132,7 @@ An index or slice bound cannot write to the value being read, so `s[take(mut s)]
 
 For local modules, put `use` before declarations. Export with `pub fn` or `pub type`. Importing a type includes its public constructors. Only the entry file declares `main`. The [first line example](../examples/first_line.slop) shares these span types with the compiler. Use `--root .` to resolve project imports from the repository root. [`std.*` imports](../bootstrap/README.md#standard-library-root) use the bundled library unless you select a trusted one with `--std-root DIR`.
 
-Modules can import each other, directly or through other files. In [the nested list example](../examples/nested.slop), [items](../examples/nested/item.slop) can be lists and [lists](../examples/nested/list.slop) hold items. A module cannot import itself. Types can refer to each other across files, but two records still cannot contain each other.
+Modules can import each other, directly or through other files. In [the nested list example](../examples/nested.slop), [items](../examples/nested/item.slop) can be lists and [lists](../examples/nested/list.slop) hold items. [The tree reader](../GUIDE.md#prove-recursion-across-files) shows how to prove that calls between two modules terminate. A module cannot import itself. Types can refer to each other across files, but two records still cannot contain each other.
 
 ```slop
 use compiler.positions.{FileId,ByteOffset,Span}
