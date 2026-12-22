@@ -140,30 +140,61 @@ fn put_rune(b:Buffer,r:i32)->Unit = {
     buf_push(b,u8(128|c&63))
   }
 }
-fn rune_text(r:i32)->Bytes = {
-  let b=buffer()
-  put_rune(b,r)
-  buf_take_bytes(b)
+// Slop frees what a scratch block allocates. So each new text is put together
+// in one and only stays in the table.
+fn rune_text(self:G,r:i32)->Bytes = {
+  let mut id=0
+  scratch {
+    let b=buffer()
+    put_rune(b,r)
+    id=text_id(buf_take_bytes(b))
+  }
+  text_of(id)
 }
-fn byte_text(c:u8)->Bytes = {
-  let b=buffer()
-  buf_push(b,c)
-  buf_take_bytes(b)
+fn join_two(self:G,s t:Bytes)->Bytes = {
+  if s.len==0 { return t }
+  if t.len==0 { return s }
+  let mut id=0
+  scratch {
+    let b=buffer()
+    buf_append(b,s)
+    buf_append(b,t)
+    id=text_id(buf_take_bytes(b))
+  }
+  text_of(id)
 }
-fn join_texts(self:G,s:Slice)->Bytes = {
-  let b=buffer()
-  for i in 0..count(s.len) { buf_append(b,text_of(word_get(self.h,s.at+i))) }
-  buf_take_bytes(b)
+fn push_slice(self:G,b:Buffer,s:Slice)->Unit = {
+  let n=count(s.len)
+  for k in 0..n>>3 {
+    let x=eight_at(s.at+(k<<3))
+    buf_push(b,u8(x&255))
+    buf_push(b,u8(x>>8&255))
+    buf_push(b,u8(x>>16&255))
+    buf_push(b,u8(x>>24&255))
+    buf_push(b,u8(x>>32&255))
+    buf_push(b,u8(x>>40&255))
+    buf_push(b,u8(x>>48&255))
+    buf_push(b,u8(x>>56&255))
+  }
+  for i in n>>3<<3..n { buf_push(b,byte_at(s.at+i)) }
 }
 fn text_from_bytes(self:G,s:Slice)->Bytes = {
-  let b=buffer()
-  for i in 0..count(s.len) { buf_push(b,u8(word_get(self.h,s.at+i))) }
-  buf_take_bytes(b)
+  let mut id=0
+  scratch {
+    let b=buffer()
+    push_slice(b,s)
+    id=text_id(buf_take_bytes(b))
+  }
+  text_of(id)
 }
 fn text_from_runes(self:G,s:Slice)->Bytes = {
-  let b=buffer()
-  for i in 0..count(s.len) { put_rune(b,word_i32(word_get(self.h,s.at+i))) }
-  buf_take_bytes(b)
+  let mut id=0
+  scratch {
+    let b=buffer()
+    for i in 0..count(s.len) { put_rune(b,word_i32(word_get(self.h,s.at+i))) }
+    id=text_id(buf_take_bytes(b))
+  }
+  text_of(id)
 }
 fn bytes_from_text(self:G,s:Bytes)->Slice = append_text(Slice(1,0,0),s)
 fn runes_from_text(self:G,s:Bytes)->Slice = {
@@ -178,6 +209,94 @@ fn runes_from_text(self:G,s:Bytes)->Slice = {
     n=n+1
   }
   Slice(if n==0 then 1 else p,isize(n),isize(n))
+}
+
+// Bytes behind a pointer or in a slice or array sit eight to a word. Their
+// address is the word's address times 8, plus their place in it.
+fn byte_at(self:G,p:usize)->u8 = u8(word_get(self.h,p>>3)>>((p&7)<<3)&255)
+fn put_byte(self:G,p:usize,v:u8)->Unit = {
+  let i=p>>3
+  let shift=(p&7)<<3
+  word_set(self.h,i,word_get(self.h,i)&~(255<<shift)|widen(v)<<shift)
+}
+// eight_at reads the eight bytes from p on, which can sit in two words.
+fn eight_at(self:G,p:usize)->usize = {
+  let i=p>>3
+  let shift=(p&7)<<3
+  if shift==0 { return word_get(self.h,i) }
+  word_get(self.h,i)>>shift|word_get(self.h,i+1)<<(64-shift)
+}
+fn four_at(self:G,p:usize)->usize = eight_at(p)&4294967295
+fn word_pointer(self:G,p:usize)->usize = {
+  if p&7!=0 { trap("unsafe pointer into the middle of a word") }
+  p>>3
+}
+fn copy_bytes(self:G,to from n:usize)->Unit = {
+  if to<=from || to>=from+n {
+    let gap=(8-(to&7))&7
+    let head=if gap<n then gap else n
+    for i in 0..head { put_byte(to+i,byte_at(from+i)) }
+    let whole=(n-head)>>3
+    let at=(to+head)>>3
+    for i in 0..whole { word_set(self.h,at+i,eight_at(from+head+(i<<3))) }
+    for i in head+(whole<<3)..n { put_byte(to+i,byte_at(from+i)) }
+  } else {
+    for i in 0..n { put_byte(to+(n-1-i),byte_at(from+(n-1-i))) }
+  }
+}
+fn clear_byte_range(self:G,at n:usize)->Unit = {
+  let gap=(8-(at&7))&7
+  let head=if gap<n then gap else n
+  for i in 0..head { put_byte(at+i,0) }
+  let whole=(n-head)>>3
+  for i in 0..whole { word_set(self.h,((at+head)>>3)+i,0) }
+  for i in head+(whole<<3)..n { put_byte(at+i,0) }
+}
+fn make_bytes(self:G,n c:isize)->Slice = {
+  let ok=if n>=0 && n<=c then 0 else outside()
+  Slice(if c==0 then 1 else alloc((usize(c)+7)>>3)<<3,n,c)
+}
+fn make_byte_list(self:G,n:isize)->Slice = make_bytes(n,n)
+fn grown_bytes(self:G,s:Slice,n:isize)->Slice = {
+  let len=s.len+n
+  if len<=s.cap { return Slice(s.at,len,s.cap) }
+  let twice=s.cap*2
+  let least=if twice<len then len else twice
+  let cap=if least<16 then 16 else least+7 & ~7
+  let p=alloc(usize(cap)>>3)<<3
+  copy_bytes(p,s.at,usize(s.len))
+  Slice(p,len,cap)
+}
+fn append_zero_bytes(self:G,s:Slice,n:isize)->Slice = {
+  if n<0 { trap("makeslice: len out of range") }
+  if n==0 { return s }
+  let d=grown_bytes(s,n)
+  if d.at==s.at { clear_byte_range(d.at+usize(s.len),usize(n)) }
+  d
+}
+fn append_bytes(self:G,s t:Slice)->Slice = {
+  if t.len==0 { return s }
+  let d=grown_bytes(s,t.len)
+  copy_bytes(d.at+usize(s.len),t.at,usize(t.len))
+  d
+}
+fn copy_byte_slice(self:G,to from:Slice)->isize = {
+  let n=if to.len<from.len then to.len else from.len
+  copy_bytes(to.at,from.at,usize(n))
+  n
+}
+fn clear_bytes(self:G,s:Slice)->Unit = clear_byte_range(s.at,usize(s.len))
+fn text_to(self:G,to:usize,t:Bytes,n:usize)->Unit = {
+  let gap=(8-(to&7))&7
+  let head=if gap<n then gap else n
+  for i in 0..head { put_byte(to+i,t[i]) }
+  let whole=(n-head)>>3
+  let at=(to+head)>>3
+  for k in 0..whole {
+    let i=head+(k<<3)
+    word_set(self.h,at+k,widen(t[i])|widen(t[i+1])<<8|widen(t[i+2])<<16|widen(t[i+3])<<24|widen(t[i+4])<<32|widen(t[i+5])<<40|widen(t[i+6])<<48|widen(t[i+7])<<56)
+  }
+  for i in head+(whole<<3)..n { put_byte(to+i,t[i]) }
 }
 
 // Slices.
@@ -198,6 +317,16 @@ fn part_from(s:Slice,a:isize,w:usize)->Slice !{} = {
 fn part_max(s:Slice,a b c:isize,w:usize)->Slice !{} = {
   let ok=if a>=0 && a<=b && b<=c && c<=s.cap then 0 else outside()
   Slice(s.at+usize(a)*w,b-a,c-a)
+}
+fn array_in(self:G,s:Slice,n:isize)->usize = {
+  if s.len<n { trap("a slice is too short for an array") }
+  s.at
+}
+fn array_of_bytes(self:G,s:Slice,n:isize)->usize = {
+  let from=array_in(s,n)
+  let to=alloc((usize(n)+7)/8)
+  copy_bytes(to*8,from,usize(n))
+  to
 }
 fn make_slice(self:G,n c:isize,w:usize)->Slice = {
   let ok=if n>=0 && n<=c then 0 else outside()
@@ -251,9 +380,8 @@ fn append_all(self:G,s t:Slice,w:usize)->Slice = {
 }
 fn append_text(self:G,s:Slice,t:Bytes)->Slice = {
   if t.len==0 { return s }
-  let d=grown(s,isize(t.len),1)
-  let p=d.at+usize(s.len)
-  for i in 0..t.len { word_set(self.h,p+i,widen(t[i])) }
+  let d=grown_bytes(s,isize(t.len))
+  text_to(d.at+usize(s.len),t,t.len)
   d
 }
 fn copy_slice(self:G,to from:Slice,w:usize)->isize = {
@@ -263,7 +391,7 @@ fn copy_slice(self:G,to from:Slice,w:usize)->isize = {
 }
 fn copy_text(self:G,to:Slice,t:Bytes)->isize = {
   let n=if usize(to.len)<t.len then usize(to.len) else t.len
-  for i in 0..n { word_set(self.h,to.at+i,widen(t[i])) }
+  text_to(to.at,t,n)
   isize(n)
 }
 fn clear_slice(self:G,s:Slice,w:usize)->Unit = {
@@ -497,6 +625,33 @@ fn push_defer(self:G,list f:usize)->Unit = {
   word_set(self.h,p+1,word_get(self.h,list))
   word_set(self.h,list,p)
 }
+// run_catching is run_defers for a program that catches panics. A thrown value
+// waits in words 4 and 5 meanwhile, and throw.go explains the rest.
+fn run_catching(self:G,list:usize)->Unit = {
+  let kind=word_get(self.h,4)
+  let value=word_get(self.h,5)
+  word_set(self.h,4,0)
+  for turn in 0..9223372036854775807 {
+    if word_get(self.h,2)!=0 {
+      word_set(self.h,4,word_get(self.h,2))
+      word_set(self.h,5,word_get(self.h,3))
+      word_set(self.h,2,0)
+    }
+    let p=word_get(self.h,list)
+    if p==0 { break }
+    word_set(self.h,list,word_get(self.h,p+1))
+    call(word_get(self.h,p))
+  }
+  word_set(self.h,2,word_get(self.h,4))
+  word_set(self.h,3,word_get(self.h,5))
+  word_set(self.h,4,kind)
+  word_set(self.h,5,value)
+}
+fn recovered(self:G)->Any = {
+  let x=Any(word_get(self.h,4),word_get(self.h,5))
+  word_set(self.h,4,0)
+  x
+}
 fn run_defers(self:G,list:usize)->Unit = {
   for turn in 0..9223372036854775807 {
     let p=word_get(self.h,list)
@@ -506,10 +661,43 @@ fn run_defers(self:G,list:usize)->Unit = {
   }
 }
 
-// With one thread, a wait for something that has not happened would never end.
-fn wait_closed(self:G,channel:usize)->usize = {
-  if word_get(self.h,channel)==0 { trap("deadlock") }
-  0
+// A channel is a queue that can always grow, so sending never waits. Its words
+// say whether it is closed, where the queue is, how many values have been
+// taken, how many were ever put there and how many fit.
+fn new_channel(self:G)->usize = alloc(5)
+fn close_channel(self:G,channel:usize)->Unit = {
+  if word_get(self.h,channel)!=0 { trap("close of closed channel") }
+  word_set(self.h,channel,1)
+}
+// channel_put gives the address for one more value of w words.
+fn channel_put(self:G,channel w:usize)->usize = {
+  if word_get(self.h,channel)!=0 { trap("send on closed channel") }
+  let taken=word_get(self.h,channel+2)
+  let put=word_get(self.h,channel+3)
+  if put==word_get(self.h,channel+4) {
+    let left=put-taken
+    let room=if left<2 then 4 else left*2
+    let p=if w==0 then 1 else alloc(room*w)
+    copy_words(p,word_get(self.h,channel+1)+taken*w,left*w)
+    word_set(self.h,channel+1,p)
+    word_set(self.h,channel+2,0)
+    word_set(self.h,channel+3,left+1)
+    word_set(self.h,channel+4,room)
+    return p+left*w
+  }
+  word_set(self.h,channel+3,put+1)
+  word_get(self.h,channel+1)+put*w
+}
+// channel_take gives the address of the next value, which the caller reads at
+// once. With one thread, a wait for a value that is not there would never end.
+fn channel_take(self:G,channel w:usize)->usize = {
+  let taken=word_get(self.h,channel+2)
+  if taken==word_get(self.h,channel+3) {
+    if word_get(self.h,channel)==0 { trap("deadlock") }
+    return if w==0 then 1 else alloc(w)
+  }
+  word_set(self.h,channel+2,taken+1)
+  word_get(self.h,channel+1)+taken*w
 }
 
 fn find_text(s t:Bytes)->isize !{} = {
@@ -524,11 +712,21 @@ fn find_one(s:Bytes,c:u8)->isize !{} = {
 }
 // Word 40 keeps the error of the last read.
 fn read_all(self:G,path:Bytes)->Bytes = {
-  let b=buffer()
-  word_set(self.h,40,read_into(b,path))
-  buf_take_bytes(b)
+  let mut id=0
+  scratch {
+    let b=buffer()
+    word_set(self.h,40,read_into(b,path))
+    id=text_id(buf_take_bytes(b))
+  }
+  text_of(id)
 }
 fn swap_items(self:G,at w i j:usize)->Unit = {
+  if ~w==0 {
+    let x=byte_at(at+i)
+    put_byte(at+i,byte_at(at+j))
+    put_byte(at+j,x)
+    return ()
+  }
   for k in 0..w {
     let a=at+i*w+k
     let b=at+j*w+k
@@ -539,10 +737,10 @@ fn swap_items(self:G,at w i j:usize)->Unit = {
 }
 // file_stat gives a file's mode, or 0 when there is none, and keeps its size
 // and time in words 41 and 42, with the nanoseconds in word 62.
-fn file_stat(self:G,path:Bytes)->isize = {
+fn file_stat(self:G,path:Bytes,follow:Bool)->isize = {
   let w=words(4)
   if stat_path(path,w)!=0 { return 0 }
-  if word_get(w,0)/4096==10 {
+  if follow && word_get(w,0)/4096==10 {
     if stat_path(real_path(path),w)!=0 { return 0 }
   }
   word_set(self.h,41,word_get(w,1))
@@ -564,6 +762,15 @@ fn list_dir(path:Bytes)->Bytes = {
   }
   buf_take_bytes(b)
 }
+fn save_slice(self:G,path:Bytes,data:Slice)->Bool = {
+  let mut done=false
+  scratch {
+    let b=buffer()
+    push_slice(b,data)
+    done=save_file(path,buf_take_bytes(b))
+  }
+  done
+}
 fn save_file(path data:Bytes)->Bool = match replace_durable(path,data) {
   Ok => true,
   Err(error) => false
@@ -583,6 +790,16 @@ fn run_quietly(tool a b c:Bytes)->Bool = {
   if a.len>0 { args.push(a) }
   if b.len>0 { args.push(b) }
   if c.len>0 { args.push(c) }
+  let report:Report=capture(args,"")
+  report.status==Exited(0)
+}
+// run_list is the same for a command with one argument and a list of files.
+fn run_list(self:G,tool a:Bytes,files:Slice)->Bool = {
+  let mut args=Vec[Bytes]()
+  args.push(tool)
+  args.push(a)
+  args.push("--")
+  for i in 0..count(files.len) { args.push(text_of(word_get(self.h,files.at+i))) }
   let report:Report=capture(args,"")
   report.status==Exited(0)
 }

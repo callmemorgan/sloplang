@@ -3,8 +3,8 @@
     compare_tsc.py GO SLOP LIBS [--emit] [--jobs N] [--time S] [--option=X]... PATH...
 
 A PATH is a project directory, a source file, or @LIST with one path a line.
-The exit status, the printed text and, with --emit, every written file must
-be the same.
+The exit status, the printed text and, with --emit, the bytes and permissions of
+every written file must be the same.
 """
 import argparse
 import collections
@@ -24,7 +24,8 @@ def deep_stack():
 
 
 def files_in(root):
-    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+    """Map each file under a directory to its bytes and permissions."""
+    return {str(p.relative_to(root)): (p.read_bytes(), p.stat().st_mode) for p in sorted(root.rglob("*")) if p.is_file()}
 
 
 def run(tool, path, args, out):

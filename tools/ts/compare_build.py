@@ -47,7 +47,8 @@ def files(root):
             path = pathlib.Path(folder) / name
             if not path.is_symlink():
                 # Messages kept in a .tsbuildinfo file can hold whole paths.
-                out[str(path.relative_to(root))] = path.read_bytes().replace(str(root).encode(), b"ROOT")
+                data = path.read_bytes().replace(str(root).encode(), b"ROOT")
+                out[str(path.relative_to(root))] = data, path.stat().st_mode
     return out
 
 

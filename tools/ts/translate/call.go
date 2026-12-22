@@ -71,7 +71,7 @@ func (f *fn) call(e *ast.CallExpr) ex {
 		}
 	}
 	// A call that spreads several results fills its arguments late.
-	return ex{s: name + "(" + strings.Join(args, ",") + ")", p: pAtom, st: 2, r: res}
+	return f.checked(e, ex{s: name + "(" + strings.Join(args, ",") + ")", p: pAtom, st: 2, r: res})
 }
 
 func (f *fn) arguments(e *ast.CallExpr, sig *types.Signature) []func() ex {
@@ -100,7 +100,7 @@ func (f *fn) arguments(e *ast.CallExpr, sig *types.Signature) []func() ex {
 					for i := fixed; i < tup.Len(); i++ {
 						vs = append(vs, f.convert(get(i), tup.At(i).Type(), et))
 					}
-					return f.list(vs, f.c.rep(et), e.Lparen)
+					return f.list(vs, f.c.elem(et), e.Lparen)
 				})
 			}
 			return fs
@@ -118,7 +118,7 @@ func (f *fn) arguments(e *ast.CallExpr, sig *types.Signature) []func() ex {
 				if len(gs) == 0 {
 					return atom("Slice(0,0,0)", 0, repSlice)
 				}
-				return f.list(f.operands(gs...), f.c.rep(et), e.Lparen)
+				return f.list(f.operands(gs...), f.c.elem(et), e.Lparen)
 			})
 			break
 		}
@@ -142,7 +142,7 @@ func (f *fn) list(vs []ex, r *rep, at token.Pos) ex {
 	}
 	framed := !r.holdsArray() && f.inFrame(at)
 	if n <= 6 {
-		kind, param, start := "", "", fmt.Sprintf("  let p=alloc(%d)\n", n*r.size)
+		kind, param, start := "", "", fmt.Sprintf("  let p=alloc(%d)\n", r.words(n))
 		if framed {
 			kind, param, start = "_at", ",p:usize", ""
 		}
@@ -150,13 +150,13 @@ func (f *fn) list(vs []ex, r *rep, at token.Pos) ex {
 			var b, s strings.Builder
 			for i := 0; i < n; i++ {
 				fmt.Fprintf(&b, ",a%d:%s", i, f.c.typeName(r))
-				s.WriteString("  " + f.c.store(r, plus("p", i*r.size), fmt.Sprintf("a%d", i)) + "\n")
+				s.WriteString("  " + f.c.store(r, plus(r.first("p"), i*r.size), fmt.Sprintf("a%d", i)) + "\n")
 			}
-			return fmt.Sprintf("fn %s(self:G%s)->Slice = {\n%s%s  Slice(p,%d,%d)\n}", name, param+b.String(), start, s.String(), n, n)
+			return fmt.Sprintf("fn %s(self:G%s)->Slice = {\n%s%s  Slice(%s,%d,%d)\n}", name, param+b.String(), start, s.String(), r.first("p"), n, n)
 		})
 		var args []string
 		if framed {
-			args = append(args, f.spot(n*r.size))
+			args = append(args, f.spot(r.words(n)))
 		}
 		for _, v := range vs {
 			args = append(args, v.s)
@@ -165,16 +165,16 @@ func (f *fn) list(vs []ex, r *rep, at token.Pos) ex {
 	}
 	l := f.fresh("list")
 	if framed {
-		f.line("let %s=clear_frame(%s,%d)", l, f.spot(n*r.size), n*r.size)
+		f.line("let %s=clear_frame(%s,%d)", l, f.spot(r.words(n)), r.words(n))
 	} else {
-		f.line("let %s=alloc(%d)", l, n*r.size)
+		f.line("let %s=alloc(%d)", l, r.words(n))
 	}
 	for i, v := range vs {
 		if !v.zero {
-			f.stmtLine(f.c.store(r, plus(l, i*r.size), v.s))
+			f.stmtLine(f.c.store(r, plus(r.first(l), i*r.size), v.s))
 		}
 	}
-	return atom(fmt.Sprintf("Slice(%s,%d,%d)", l, n, n), 0, repSlice)
+	return atom(fmt.Sprintf("Slice(%s,%d,%d)", r.first(l), n, n), 0, repSlice)
 }
 
 func (f *fn) builtin(e *ast.CallExpr, name string) ex {
@@ -199,7 +199,7 @@ func (f *fn) builtin(e *ast.CallExpr, name string) ex {
 		}
 	case "append":
 		st := f.typeOf(e).Underlying().(*types.Slice)
-		r := c.rep(st.Elem())
+		r := c.elem(st.Elem())
 		if len(e.Args) == 1 {
 			return f.to(e.Args[0], f.typeOf(e))
 		}
@@ -210,6 +210,9 @@ func (f *fn) builtin(e *ast.CallExpr, name string) ex {
 						v := f.operands(func() ex { return f.to(e.Args[0], f.typeOf(e)) }, func() ex {
 							return f.toInt(f.typed(f.expr(m.Args[1])), c.rep(types.Typ[types.Int]))
 						})
+						if r == repByte {
+							return ex{s: fmt.Sprintf("append_zero_bytes(%s,%s)", v[0].s, v[1].s), p: pAtom, st: 2, r: repSlice}
+						}
 						return ex{s: fmt.Sprintf("append_zero(%s,%s,%d)", v[0].s, v[1].s, r.size), p: pAtom, st: 2, r: repSlice}
 					}
 				}
@@ -227,6 +230,9 @@ func (f *fn) builtin(e *ast.CallExpr, name string) ex {
 			if text {
 				return ex{s: "append_text(" + v[0].s + "," + v[1].s + ")", p: pAtom, st: 2, r: repSlice}
 			}
+			if r == repByte {
+				return ex{s: fmt.Sprintf("append_bytes(%s,%s)", v[0].s, v[1].s), p: pAtom, st: 2, r: repSlice}
+			}
 			return ex{s: fmt.Sprintf("append_all(%s,%s,%d)", v[0].s, v[1].s, r.size), p: pAtom, st: 2, r: repSlice}
 		}
 		fs := []func() ex{func() ex { return f.to(e.Args[0], f.typeOf(e)) }}
@@ -239,8 +245,17 @@ func (f *fn) builtin(e *ast.CallExpr, name string) ex {
 			if s != "" {
 				s = "  " + s + "\n"
 			}
+			if r == repByte {
+				return "fn " + name + "(self:G,s:Slice,x:u8)->Slice = {\n  let d=grown_bytes(s,1)\n  put_byte(d.at+usize(s.len),x)\n  d\n}"
+			}
 			return fmt.Sprintf("fn %s(self:G,s:Slice,x:%s)->Slice = {\n  let d=grown(s,1,%d)\n%s  d\n}", name, c.typeName(r), r.size, s)
 		})
+		// append(list[:i], x, list[i]) reads the last value before it writes x.
+		if len(v) > 2 && worst(v[2:]...) > 0 {
+			for i := range v {
+				v[i] = f.spill(v[i], "v")
+			}
+		}
 		s := v[0].s
 		for _, x := range v[1:] {
 			s = n + "(" + s + "," + x.s + ")"
@@ -253,6 +268,9 @@ func (f *fn) builtin(e *ast.CallExpr, name string) ex {
 		}
 		v := f.operands(arg(0), arg(1))
 		r := c.rep(f.typeOf(e.Args[0]).Underlying().(*types.Slice).Elem())
+		if isByte(f.typeOf(e.Args[0]).Underlying().(*types.Slice).Elem()) {
+			return ex{s: fmt.Sprintf("copy_byte_slice(%s,%s)", v[0].s, v[1].s), p: pAtom, st: 2, r: intR}
+		}
 		return ex{s: fmt.Sprintf("copy_slice(%s,%s,%d)", v[0].s, v[1].s, r.size), p: pAtom, st: 2, r: intR}
 	case "make":
 		t := f.typeOf(e)
@@ -264,6 +282,12 @@ func (f *fn) builtin(e *ast.CallExpr, name string) ex {
 				fs = append(fs, func() ex { return f.indexValue(e.Args[2]) })
 			}
 			v := f.operands(fs...)
+			if isByte(u.Elem()) {
+				if len(v) == 1 {
+					return ex{s: "make_byte_list(" + v[0].s + ")", p: pAtom, st: 2, r: repSlice}
+				}
+				return ex{s: "make_bytes(" + v[0].s + "," + v[1].s + ")", p: pAtom, st: 2, r: repSlice}
+			}
 			if len(v) == 1 {
 				v = append(v, v[0])
 				if v[0].st > 0 {
@@ -277,21 +301,23 @@ func (f *fn) builtin(e *ast.CallExpr, name string) ex {
 			}
 			return f.newMap(u)
 		case *types.Chan:
-			// Nothing sends, so all a channel can do is be closed.
-			return ex{s: "alloc(1)", p: pAtom, st: 2, r: repPtr}
+			if len(e.Args) > 1 {
+				f.discard(f.expr(e.Args[1]))
+			}
+			return ex{s: "new_channel()", p: pAtom, st: 2, r: repPtr}
 		}
 	case "close":
-		return ex{s: "word_set(self.h," + f.expr(e.Args[0]).s + ",1)", p: pAtom, st: 2, r: repUnit}
+		return ex{s: "close_channel(" + f.expr(e.Args[0]).s + ")", p: pAtom, st: 2, r: repUnit}
 	case "new":
 		if tv := f.q.Info.Types[e.Args[0]]; !tv.IsType() {
 			// new(x) copies a value.
 			t := f.typeOf(e).Underlying().(*types.Pointer).Elem()
 			r := c.rep(t)
 			v := f.to(e.Args[0], t)
-			return ex{s: c.boxer(r) + "(" + v.s + ")", p: pAtom, st: 2, r: repPtr}
+			return ex{s: c.elem(t).first(c.boxer(r) + "(" + v.s + ")"), p: pMul, st: 2, r: repPtr}
 		}
-		r := c.rep(f.typeOf(e.Args[0]))
-		return ex{s: fmt.Sprintf("alloc(%d)", max(1, r.size)), p: pAtom, st: 2, r: repPtr}
+		r := c.elem(f.typeOf(e.Args[0]))
+		return ex{s: r.first(fmt.Sprintf("alloc(%d)", max(1, r.size))), p: pMul, st: 2, r: repPtr}
 	case "delete":
 		m := f.typeOf(e.Args[0]).Underlying().(*types.Map)
 		v := f.operands(arg(0), func() ex { return f.to(e.Args[1], m.Key()) })
@@ -303,6 +329,9 @@ func (f *fn) builtin(e *ast.CallExpr, name string) ex {
 		case *types.Map:
 			return ex{s: "map_empty(" + v.s + ")", p: pAtom, st: 2, r: repUnit}
 		case *types.Slice:
+			if isByte(u.Elem()) {
+				return ex{s: "clear_bytes(" + v.s + ")", p: pAtom, st: 2, r: repUnit}
+			}
 			return ex{s: fmt.Sprintf("clear_slice(%s,%d)", v.s, c.rep(u.Elem()).size), p: pAtom, st: 2, r: repUnit}
 		}
 	case "panic":
@@ -314,6 +343,9 @@ func (f *fn) builtin(e *ast.CallExpr, name string) ex {
 		f.discard(v)
 		return ex{s: "trap(\"panic\")", p: pAtom, st: 2, r: repUnit}
 	case "recover":
+		if c.throwing != nil {
+			return ex{s: "recovered()", p: pAtom, st: 2, r: repIface}
+		}
 		return atom("Any(0,0)", 0, repIface)
 	case "min", "max":
 		r := c.rep(f.typeOf(e))
@@ -356,12 +388,29 @@ func (f *fn) newMap(u *types.Map) ex {
 	return ex{s: fmt.Sprintf("new_map(%d,%d)", kr.size, vr.size), p: pAtom, st: 2, r: repPtr}
 }
 
+func isUnsafe(t types.Type) bool {
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Kind() == types.UnsafePointer
+}
+
+// pointsToWords says whether a type is a pointer to anything but a byte.
+func pointsToWords(t types.Type) bool {
+	p, ok := t.Underlying().(*types.Pointer)
+	return ok && !isByte(p.Elem())
+}
+
 func (f *fn) conversion(e ast.Expr, to types.Type) ex {
 	c := f.c
 	if f.isNil(e) {
 		return f.zeroEx(to)
 	}
 	from := f.typeOf(e)
+	if in, ok := ast.Unparen(e).(*ast.CallExpr); ok && isUnsafe(from) && pointsToWords(to) && f.q.Info.Types[in.Fun].IsType() && pointsToWords(f.typeOf(in.Args[0])) {
+		// (*T)(unsafe.Pointer(p)) only changes the type.
+		v := f.expr(in.Args[0])
+		v.r = c.rep(to)
+		return v
+	}
 	// An address that becomes a number is only compared, never read through.
 	b, ok := to.Underlying().(*types.Basic)
 	kept := f.asNumber
@@ -378,6 +427,29 @@ func (f *fn) conversion(e ast.Expr, to types.Type) ex {
 		}
 	}
 	one := func(s string) ex { return ex{s: s + "(" + v.s + ")", p: pAtom, st: max(1, v.st), r: tr} }
+	// An unsafe.Pointer counts bytes, so that adding to one works as in Go.
+	if in, out := pointsToWords(from), pointsToWords(to); in && isUnsafe(to) {
+		return ex{s: v.at(pMul) + "*8", p: pMul, st: v.st, r: tr}
+	} else if out && isUnsafe(from) {
+		return one("word_pointer")
+	}
+	if fr.k == kSlice && tr.k != kSlice {
+		// A slice becomes a copy as an array, or a pointer to where it is.
+		if a, ok := to.Underlying().(*types.Array); ok && isByte(a.Elem()) {
+			return ex{s: fmt.Sprintf("array_of_bytes(%s,%d)", v.s, a.Len()), p: pAtom, st: 2, r: tr, fresh: true}
+		} else if ok {
+			return ex{s: fmt.Sprintf("array_in(%s,%d)", v.s, a.Len()), p: pAtom, st: max(1, v.st), r: tr}
+		}
+		if p, ok := to.Underlying().(*types.Pointer); ok {
+			if a, ok := p.Elem().Underlying().(*types.Array); ok {
+				at := fmt.Sprintf("array_in(%s,%d)", v.s, a.Len())
+				if isByte(a.Elem()) {
+					at = "word_pointer(" + at + ")"
+				}
+				return ex{s: at, p: pAtom, st: max(1, v.st), r: tr}
+			}
+		}
+	}
 	switch {
 	case tr.k == kIface:
 		return f.convert(v, from, to)
@@ -525,7 +597,7 @@ func (f *fn) composite(e *ast.CompositeLit, t types.Type) ex {
 		} else {
 			et = u.(*types.Slice).Elem()
 		}
-		er := c.rep(et)
+		er := c.elem(et)
 		var at []int
 		next := 0
 		keyed := false
@@ -559,7 +631,8 @@ func (f *fn) composite(e *ast.CompositeLit, t types.Type) ex {
 			return atom("0", 0, r)
 		}
 		l := f.fresh("list")
-		if size := n * er.size; size > 0 && r.k == kSlice && !er.holdsArray() && f.inFrame(e.Lbrace) {
+		size := er.words(n)
+		if size > 0 && r.k == kSlice && !er.holdsArray() && f.inFrame(e.Lbrace) {
 			f.line("let %s=clear_frame(%s,%d)", l, f.spot(size), size)
 		} else {
 			f.line("let %s=alloc(%d)", l, max(1, size))
@@ -567,11 +640,11 @@ func (f *fn) composite(e *ast.CompositeLit, t types.Type) ex {
 		for i := range e.Elts {
 			v := f.element(val(i), et)
 			if !v.zero {
-				f.stmtLine(c.store(er, plus(l, at[i]*er.size), v.s))
+				f.stmtLine(c.store(er, plus(er.first(l), at[i]*er.size), v.s))
 			}
 		}
 		if r.k == kSlice {
-			return atom(fmt.Sprintf("Slice(%s,%d,%d)", l, n, n), 0, r)
+			return atom(fmt.Sprintf("Slice(%s,%d,%d)", er.first(l), n, n), 0, r)
 		}
 		x := atom(l, 0, r)
 		x.fresh = true

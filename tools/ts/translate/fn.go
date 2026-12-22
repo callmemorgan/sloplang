@@ -547,6 +547,13 @@ func (f *fn) body(b *ast.BlockStmt, results *types.Tuple) {
 				f.let(f.vars[v].name, ex{s: f.c.zero(r), lit: r.k == kInt}, r, hasDefer(b))
 				continue
 			}
+			if hasDefer(b) {
+				// Every return with values sets it.
+				if f.use[v] == nil {
+					f.use[v] = &usage{}
+				}
+				f.use[v].assigns++
+			}
 			f.declare(v, f.zeroEx(f.objType(v)))
 		}
 	}
@@ -591,7 +598,11 @@ func hasDefer(b *ast.BlockStmt) bool {
 func (f *fn) runDefers() {
 	if f.defers != "" {
 		f.c.dispatcher(nil, repUnit)
-		f.line("run_defers(%s)", f.defers)
+		if f.c.throwing != nil {
+			f.line("run_catching(%s)", f.defers)
+		} else {
+			f.line("run_defers(%s)", f.defers)
+		}
 	}
 }
 

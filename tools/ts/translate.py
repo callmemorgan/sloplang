@@ -3,8 +3,9 @@
     translate.py DIR PACKAGE -o FILE [--heap WORDS] [--cflags=-O2] [--profile PROJECT] [--keep]
 
 DIR is a Go module and PACKAGE is a command in it. For TypeScript, pass the
-tsc directory of a checkout and `one` or `check` as the package. The script
-copies that command from tools/ts/cmd into the checkout first.
+tsc directory of a checkout and `one` or `check` as the package. For esbuild,
+pass a checkout and `bundle`. The script copies that command from tools/ts/cmd
+into the checkout first.
 
 Translating TypeScript needs Go 1.27, about 3 GB of memory and a C compiler.
 Clang makes a faster program than GCC here, so the script uses it when it can.
@@ -24,7 +25,7 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-OWN = ("one", "check")
+OWN = ("one", "check", "bundle")
 
 
 def deep_stack():

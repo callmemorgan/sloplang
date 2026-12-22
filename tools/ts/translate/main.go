@@ -25,6 +25,7 @@ func main() {
 		os.Exit(1)
 	}
 	c := newCtx(p)
+	c.throwing = findThrowing(p)
 	c.globalNext = 128
 	if *stack > 0 {
 		if c.escapes, err = findEscapes(p, *dir, flag.Arg(0)); err != nil {
@@ -61,6 +62,13 @@ func main() {
 			}
 		}
 	}
+	ending := ""
+	if q := p.pkgs["os"]; q != nil && len(c.pkgFns["os"]) > 0 {
+		if o, ok := q.Types.Scope().Lookup("atExit").(*types.Func); ok {
+			ending = "  " + c.fnRef(o, nil) + "()\n"
+			c.settle()
+		}
+	}
 	var starts []string
 	for _, q := range p.all {
 		for _, o := range p.setup[q.Path] {
@@ -82,6 +90,9 @@ func main() {
 	for _, s := range starts {
 		first = append(first, "  "+s+"()")
 	}
+	if c.throwing != nil {
+		ending += "  if word_get(self.h,2)!=0 { trap(\"panic\") }\n"
+	}
 	var b strings.Builder
 	b.WriteString(runtimeText)
 	for _, part := range [][]string{c.typeDecls, c.consts, c.helpers, c.funcs, tail} {
@@ -91,8 +102,8 @@ func main() {
 			}
 		}
 	}
-	fmt.Fprintf(&b, "fn start(self:G)->Unit = {\n  word_set(self.h,1,%d)\n  word_set(self.h,60,%d)\n  word_set(self.h,61,%d)\n%s\n  %s()\n}\n",
-		c.globalNext+*stack, c.globalNext, c.globalNext+*stack, strings.Join(first, "\n"), entry)
+	fmt.Fprintf(&b, "fn start(self:G)->Unit = {\n  word_set(self.h,1,%d)\n  word_set(self.h,60,%d)\n  word_set(self.h,61,%d)\n%s\n  %s()\n%s}\n",
+		c.globalNext+*stack, c.globalNext, c.globalNext+*stack, strings.Join(first, "\n"), entry, ending)
 	fmt.Fprintf(&b, "fn main()->usize = {\n  let g=G(words(%d),word_map())\n  start(g)\n  let code=word_get(g.h,43)\n  if code==0 then 0 else code-1\n}\n", *heap+*stack)
 	if *out == "" {
 		os.Stdout.WriteString(b.String())

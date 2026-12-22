@@ -80,6 +80,16 @@ func (f *fn) stmt(s ast.Stmt, label string) bool {
 	case *ast.DeferStmt:
 		c := f.thunk(s.Call)
 		f.line("push_defer(%s,%s)", f.defers, c.s)
+	case *ast.SendStmt:
+		t := f.typeOf(s.Chan).Underlying().(*types.Chan).Elem()
+		v := f.operands(func() ex { return f.expr(s.Chan) }, func() ex { return f.to(s.Value, t) })
+		if v[1].lit {
+			v[1] = f.typed(v[1])
+		}
+		sent, r := f.spill(v[1], "sent"), f.c.rep(t)
+		at := f.fresh("put")
+		f.line("let %s=channel_put(%s,%d)", at, v[0].s, r.size)
+		f.stmtLine(f.c.store(r, at, sent.s))
 	case *ast.GoStmt:
 		// There is one thread, so the work happens now.
 		f.stmtLine(f.expr(s.Call).s)
@@ -90,6 +100,21 @@ func (f *fn) stmt(s ast.Stmt, label string) bool {
 }
 
 func (f *fn) exprStmt(s *ast.ExprStmt) bool {
+	if call, ok := ast.Unparen(s.X).(*ast.CallExpr); ok && builtin(f.q.Info, call.Fun, "panic") && f.throw(call) {
+		return true
+	}
+	if call, ok := ast.Unparen(s.X).(*ast.CallExpr); ok {
+		// Nothing in Slop ends the program from deep inside, but main can
+		// return after os.Exit has stored the code.
+		if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok && f.name == f.c.entry && f.defers == "" {
+			if o := f.q.Info.Uses[sel.Sel]; o != nil && o.Pkg() != nil && o.Pkg().Path() == "os" && o.Name() == "Exit" {
+				v := f.expr(call.Args[0])
+				f.line("word_set(self.h,43,usize(%s)+1)", v.s)
+				f.line("return ()")
+				return true
+			}
+		}
+	}
 	v := f.expr(s.X)
 	if v.r == nil || v.r.k == kUnit {
 		if v.s != "()" {
@@ -99,16 +124,6 @@ func (f *fn) exprStmt(s *ast.ExprStmt) bool {
 		f.discard(v)
 	}
 	if call, ok := ast.Unparen(s.X).(*ast.CallExpr); ok {
-		// Nothing in Slop ends the program from deep inside, but main can
-		// return after os.Exit has stored the code.
-		if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok && f.name == f.c.entry && f.defers == "" {
-			if o := f.q.Info.Uses[sel.Sel]; o != nil && o.Pkg() != nil && o.Pkg().Path() == "os" && o.Name() == "Exit" {
-				f.out = f.out[:len(f.out)-1]
-				f.line("word_set(self.h,43,usize(%s)+1)", f.expr(call.Args[0]).s)
-				f.line("return ()")
-				return true
-			}
-		}
 		if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok {
 			if b, ok := f.q.Info.Uses[id].(*types.Builtin); ok && b.Name() == "panic" {
 				f.leave()
@@ -645,7 +660,7 @@ func (f *fn) forStmt(s *ast.ForStmt, label string) {
 		outer *lvar
 	}
 	var cs []carried
-	if a, ok := s.Init.(*ast.AssignStmt); ok && a.Tok == token.DEFINE {
+	if a, ok := s.Init.(*ast.AssignStmt); ok && a.Tok == token.DEFINE && !f.q.Old {
 		for _, l := range a.Lhs {
 			o := f.q.Info.Defs[l.(*ast.Ident)]
 			if lv := f.vars[o]; o != nil && lv != nil && lv.boxed && f.use[o].captured {
@@ -745,6 +760,20 @@ func (f *fn) rangeStmt(s *ast.RangeStmt, label string) bool {
 			t = p.Elem()
 		}
 	}
+	// Before Go 1.22 all rounds of a loop shared its variables. That only
+	// matters when something else can hold on to them.
+	shared := map[types.Object]bool{}
+	for _, e := range []ast.Expr{s.Key, s.Value} {
+		if id, ok := e.(*ast.Ident); ok && f.q.Old && id.Name != "_" {
+			if o := f.q.Info.Defs[id]; o != nil && f.use[o] != nil && (f.use[o].captured || f.use[o].addr) {
+				if f.use[o].captured {
+					f.use[o].assigns++
+				}
+				f.declare(o, f.zeroEx(f.objType(o)))
+				shared[o] = true
+			}
+		}
+	}
 	bind := func(e ast.Expr, v ex, vt types.Type) {
 		if e == nil {
 			return
@@ -753,7 +782,10 @@ func (f *fn) rangeStmt(s *ast.RangeStmt, label string) bool {
 			if id.Name == "_" {
 				return
 			}
-			if o := f.q.Info.Defs[id]; o != nil {
+			if o := f.q.Info.Defs[id]; shared[o] {
+				f.save(f.placeOf(o), f.convert(v, vt, f.objType(o)))
+				return
+			} else if o != nil {
 				f.declare(o, f.convert(v, vt, f.objType(o)))
 				return
 			}
@@ -833,7 +865,7 @@ func (f *fn) rangeStmt(s *ast.RangeStmt, label string) bool {
 			n = "count(" + x.s + ".len)"
 			x.s += ".at"
 		}
-		er := c.rep(et)
+		er := c.elem(et)
 		k := f.fresh("k")
 		f.line("for %s in 0..%s {", k, n)
 		f.loopBody(l, func() {
@@ -846,14 +878,17 @@ func (f *fn) rangeStmt(s *ast.RangeStmt, label string) bool {
 				bind(s.Key, ex{s: "isize(" + k + ")", p: pAtom, r: intR}, intT)
 			}
 			if !blank(s.Value) {
-				at := x.s + "+" + k
+				at := er.first(x.s) + "+" + k
+				if _, ok := u.(*types.Slice); ok {
+					at = x.s + "+" + k
+				}
 				if er.size != 1 {
 					at += fmt.Sprintf("*%d", er.size)
 				}
 				if er.k == kArray {
 					bind(s.Value, ex{s: "(" + at + ")", p: pAtom, st: 1, r: er}, et)
 				} else {
-					bind(s.Value, ex{s: c.load(er, at), p: pAtom, st: 1, r: er}, et)
+					bind(s.Value, ex{s: c.load(er, at), p: pAtom, st: 1, r: c.rep(et)}, et)
 				}
 			}
 		}, s.Body.List)
@@ -1066,7 +1101,7 @@ func (f *fn) thunk(e *ast.CallExpr) ex {
 	var fs []func() ex
 	if id, ok := fun.(*ast.Ident); ok {
 		if b, ok := f.q.Info.Uses[id].(*types.Builtin); ok && b.Name() == "close" {
-			id := f.c.addClosure(nil, repUnit, "word_set(self.h,"+f.c.load(repPtr, "f+1")+",1)")
+			id := f.c.addClosure(nil, repUnit, "close_channel("+f.c.load(repPtr, "f+1")+")")
 			return ex{s: f.c.closureMaker(id, "later_close", []*rep{repPtr}) + "(" + f.expr(e.Args[0]).s + ")", p: pAtom, st: 2, r: repPtr}
 		}
 	}

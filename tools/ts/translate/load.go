@@ -10,6 +10,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"go/version"
 	"io"
 	"os"
 	"os/exec"
@@ -25,6 +26,8 @@ type pkg struct {
 	Types     *types.Package
 	Info      *types.Info
 	ImportMap map[string]string
+	Module    bool // not from Go's own library
+	Old       bool // from before Go 1.22, when loops shared their variables
 }
 
 type program struct {
@@ -45,6 +48,7 @@ type listed struct {
 	Dir        string
 	GoFiles    []string
 	ImportMap  map[string]string
+	Module     *struct{ GoVersion string }
 }
 
 // An overlay directory holds Go files for a package. Each declaration in
@@ -142,7 +146,7 @@ func dropDecls(f *ast.File, gone map[string]bool, types map[string]bool) {
 }
 
 func load(dir, overlay string, patterns ...string) (*program, error) {
-	args := append([]string{"list", "-deps", "-tags=math_big_pure_go,purego", "-json=ImportPath,Dir,GoFiles,ImportMap"}, patterns...)
+	args := append([]string{"list", "-deps", "-tags=math_big_pure_go,purego", "-json=ImportPath,Dir,GoFiles,ImportMap,Module"}, patterns...)
 	cmd := exec.Command("go", args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOARCH=mips64le")
@@ -174,6 +178,9 @@ func load(dir, overlay string, patterns ...string) (*program, error) {
 			continue
 		}
 		q := &pkg{Path: l.ImportPath, Dir: l.Dir, ImportMap: l.ImportMap}
+		if q.Module = l.Module != nil; q.Module {
+			q.Old = version.Compare("go"+l.Module.GoVersion, "go1.22") < 0
+		}
 		over, replace := overlayFiles(overlay, l.ImportPath)
 		gone, goneTypes := map[string]bool{}, map[string]bool{}
 		var added []*ast.File
@@ -248,6 +255,9 @@ func (p *program) check(q *pkg) {
 		}
 	}}
 	q.Types, _ = conf.Check(q.Path, p.fset, q.Files, q.Info)
+	for _, f := range q.Files {
+		lowerGotos(f)
+	}
 	for i, f := range q.Files {
 		for _, d := range f.Decls {
 			if fd, ok := d.(*ast.FuncDecl); ok {

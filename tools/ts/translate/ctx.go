@@ -14,14 +14,15 @@ import (
 
 // ctx holds what the whole output shares.
 type ctx struct {
-	entry   string // the name of main
-	escapes *escapes
-	makerID map[string]int // the closure number behind each maker
-	p       *program
-	tctx    *types.Context
-	keys    map[types.Type]string
-	reps    map[types.Type]*rep
-	repKeys map[string]*rep
+	entry    string // the name of main
+	escapes  *escapes
+	makerID  map[string]int // the closure number behind each maker
+	p        *program
+	throwing *throwing // nil when nothing catches a panic
+	tctx     *types.Context
+	keys     map[types.Type]string
+	reps     map[types.Type]*rep
+	repKeys  map[string]*rep
 
 	names  map[string]string // key to Slop name
 	taken  map[string]bool
@@ -208,6 +209,16 @@ func (c *ctx) helper(key, want string, body func(name string) string) string {
 // The heap stores each scalar in a word. These turn one into the other.
 func (c *ctx) toWord(r *rep, v string) string {
 	switch r.k {
+	case kStruct:
+		for _, fd := range r.fields {
+			if fd.r.size == 1 {
+				return c.toWord(fd.r, v+"."+fd.name)
+			}
+		}
+	case kArray:
+		return "word_get(self.h," + v + ")"
+	}
+	switch r.k {
 	case kBool:
 		return "bool_word(" + v + ")"
 	case kInt:
@@ -254,6 +265,9 @@ func (c *ctx) load(r *rep, at string) string {
 	case kArray:
 		return fmt.Sprintf("copied(%s,%d)", at, r.size)
 	}
+	if r == repByte {
+		return "byte_at(" + at + ")"
+	}
 	return c.loader(r) + "(" + at + ")"
 }
 
@@ -297,6 +311,9 @@ func (c *ctx) store(r *rep, at, v string) string {
 		return ""
 	case kArray:
 		return fmt.Sprintf("copy_words(%s,%s,%d)", at, v, r.size)
+	}
+	if r == repByte {
+		return "put_byte(" + at + "," + v + ")"
 	}
 	return c.storer(r) + "(" + at + "," + v + ")"
 }
@@ -430,6 +447,16 @@ func (c *ctx) box2iface(t types.Type, v string) string {
 var blocked = map[string]bool{"runtime": true, "internal/abi": true, "internal/runtime/sys": true, "internal/runtime/maps": true,
 	"internal/reflectlite": true, "syscall": true, "net": true, "encoding/json": true, "encoding/json/v2": true, "encoding/json/jsontext": true, "crypto": true, "internal/poll": true}
 
+// Parts of them that work anywhere.
+var open = map[string]bool{"net/url": true, "net/netip": true, "net/http": true, "net/http/internal": true, "(syscall.Errno).Error": true, "(syscall.Errno).Is": true}
+
+func (c *ctx) closed(o *types.Func) bool {
+	if c.p.added[o] || o.Pkg() == nil || open[o.Pkg().Path()] || open[o.FullName()] {
+		return false
+	}
+	return blocked[strings.Split(o.Pkg().Path(), "/")[0]] || blocked[o.Pkg().Path()]
+}
+
 // goKind numbers a type as package reflect does.
 func goKind(t types.Type) int {
 	switch u := t.Underlying().(type) {
@@ -511,7 +538,7 @@ func (c *ctx) fnRef(f *types.Func, targs []types.Type) string {
 			c.pkgFns[o.Pkg().Path()] = append(c.pkgFns[o.Pkg().Path()], name)
 		}
 		d := c.p.decls[o]
-		if d == nil || !c.p.added[o] && o.Pkg() != nil && (blocked[strings.Split(o.Pkg().Path(), "/")[0]] || blocked[o.Pkg().Path()]) {
+		if d == nil || c.closed(o) {
 			c.queue = append(c.queue, func() {
 				c.current = name
 				c.problem(o.Pos(), "no translation for %s", o.FullName())
@@ -715,7 +742,11 @@ func (c *ctx) finish() []string {
 			}
 		}
 		if u, ok := t.Underlying().(*types.Slice); ok {
-			fmt.Fprintf(&widths, "  if t==%s { return %d }\n", c.typeNumber(t), c.rep(u.Elem()).size)
+			w := fmt.Sprint(c.rep(u.Elem()).size)
+			if isByte(u.Elem()) {
+				w = "18446744073709551615"
+			}
+			fmt.Fprintf(&widths, "  if t==%s { return %s }\n", c.typeNumber(t), w)
 		}
 		fmt.Fprintf(&goKinds, "  if t==%s { return %d }\n", c.typeNumber(t), goKind(t))
 		if k != 0 {

@@ -259,6 +259,40 @@ var (
 	repEmpty = &rep{k: kEmpty, name: "usize", sfx: "empty"}
 )
 
+// Slices, arrays and pointers pack bytes eight to a word, so a *byte or the
+// start of a []byte is a word's address times 8 plus the place in the word.
+// Any other byte, such as a field, has a word of its own.
+var repByte = &rep{k: kInt, name: "u8", sfx: "byte", size: 1, bits: 8}
+
+func isByte(t types.Type) bool {
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Kind() == types.Uint8
+}
+
+// elem is rep for a value behind a pointer or in a slice or array.
+func (c *ctx) elem(t types.Type) *rep {
+	if isByte(t) {
+		return repByte
+	}
+	return c.rep(t)
+}
+
+// words gives the words that n elements take, and first turns the address of
+// those words into the address of the first element.
+func (r *rep) words(n int) int {
+	if r == repByte {
+		return (n + 7) / 8
+	}
+	return n * r.size
+}
+
+func (r *rep) first(at string) string {
+	if r == repByte {
+		return at + "*8"
+	}
+	return at
+}
+
 func (c *ctx) rep(t types.Type) *rep {
 	t = types.Unalias(t)
 	if r, ok := c.reps[t]; ok {
@@ -307,11 +341,11 @@ func (c *ctx) makeRep(t types.Type) *rep {
 	case *types.Tuple:
 		return c.tupleRep(u)
 	case *types.Array:
-		e := c.rep(u.Elem())
+		e := c.elem(u.Elem())
 		if u.Len() == 0 || e.size == 0 {
 			return repEmpty
 		}
-		return &rep{k: kArray, name: "usize", sfx: fmt.Sprintf("arr%d_%s", u.Len(), e.sfx), size: int(u.Len()) * e.size, elem: e, n: int(u.Len())}
+		return &rep{k: kArray, name: "usize", sfx: fmt.Sprintf("arr%d_%s", u.Len(), e.sfx), size: e.words(int(u.Len())), elem: e, n: int(u.Len())}
 	case *types.Struct:
 		var fs []field
 		off := 0

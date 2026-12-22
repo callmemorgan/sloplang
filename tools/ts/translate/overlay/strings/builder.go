@@ -5,58 +5,44 @@ import (
 	"unicode/utf8"
 )
 
-// A Builder keeps the pieces and joins them when asked. Text in the
-// translated heap is a number, so a piece costs one word whatever its length.
+// A Builder adds to a slice of bytes. It keeps the last text that it gave out,
+// because making one means looking it up in the table of all texts.
 type Builder struct {
-	parts []string
-	size  int
+	buf  []byte
+	last string
 }
 
 func (b *Builder) String() string {
-	if len(b.parts) > 1 {
-		b.parts = append(b.parts[:0], join(b.parts))
+	if len(b.last) != len(b.buf) {
+		b.last = string(b.buf)
 	}
-	if len(b.parts) == 0 {
-		return ""
-	}
-	return b.parts[0]
+	return b.last
 }
 
-// Tail is String()[from:] without joining what comes before.
-func (b *Builder) Tail(from int) string {
-	i, n := len(b.parts), b.size
-	for n > from {
-		i--
-		n -= len(b.parts[i])
-	}
-	return join(b.parts[i:])[from-n:]
-}
+// Tail is String()[from:] without the text that comes before.
+func (b *Builder) Tail(from int) string { return string(b.buf[from:]) }
 
-func (b *Builder) add(s string) {
-	if s != "" {
-		b.parts = append(b.parts, s)
-		b.size += len(s)
-	}
+func (b *Builder) Len() int   { return len(b.buf) }
+func (b *Builder) Cap() int   { return cap(b.buf) }
+func (b *Builder) Reset()     { b.buf, b.last = nil, "" }
+func (b *Builder) Grow(n int) {}
+func (b *Builder) Write(p []byte) (int, error) {
+	b.buf = append(b.buf, p...)
+	return len(p), nil
 }
-
-func (b *Builder) Len() int                          { return b.size }
-func (b *Builder) Cap() int                          { return b.size }
-func (b *Builder) Reset()                            { b.parts, b.size = nil, 0 }
-func (b *Builder) Grow(n int)                        {}
-func (b *Builder) Write(p []byte) (int, error)       { b.add(string(p)); return len(p), nil }
-func (b *Builder) WriteByte(c byte) error            { b.add(oneByte(c)); return nil }
-func (b *Builder) WriteString(s string) (int, error) { b.add(s); return len(s), nil }
-func (b *Builder) WriteRune(r rune) (int, error) {
-	s := string(r)
-	b.add(s)
+func (b *Builder) WriteByte(c byte) error {
+	b.buf = append(b.buf, c)
+	return nil
+}
+func (b *Builder) WriteString(s string) (int, error) {
+	b.buf = append(b.buf, s...)
 	return len(s), nil
 }
-
-//slop:join_texts(parts)
-func join(parts []string) string
-
-//slop:byte_text(c)
-func oneByte(c byte) string
+func (b *Builder) WriteRune(r rune) (int, error) {
+	n := len(b.buf)
+	b.buf = utf8.AppendRune(b.buf, r)
+	return len(b.buf) - n, nil
+}
 
 func Clone(s string) string { return s }
 

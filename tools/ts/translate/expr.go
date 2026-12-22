@@ -375,7 +375,7 @@ func (f *fn) place(e ast.Expr) place {
 		}
 		return place{kind: asValue, v: atom(f.trapValue(e, "variable %s in %s", e.Name, f.name), 0, f.c.rep(t)), r: f.c.rep(t), t: t}
 	case *ast.StarExpr:
-		return place{kind: atHeap, v: f.expr(e.X), i: -1, r: f.c.rep(t), t: t}
+		return place{kind: atHeap, v: f.expr(e.X), i: -1, r: f.c.elem(t), t: t}
 	case *ast.SelectorExpr:
 		if s := f.q.Info.Selections[e]; s != nil && s.Kind() == types.FieldVal {
 			p := f.place2(e.X)
@@ -388,13 +388,13 @@ func (f *fn) place(e ast.Expr) place {
 		xt := f.typeOf(e.X)
 		switch u := xt.Underlying().(type) {
 		case *types.Slice:
-			r := f.c.rep(u.Elem())
+			r := f.c.elem(u.Elem())
 			v := f.operands(func() ex { return f.expr(e.X) }, func() ex { return f.indexValue(e.Index) })
 			return place{kind: atHeap, v: ex{s: fmt.Sprintf("item(%s,%s,%d)", v[0].s, v[1].s, r.size), p: pAtom, st: max(1, worst(v...)), r: repPtr}, i: -1, r: r, t: t}
 		case *types.Array, *types.Pointer:
 			a, ok := u.(*types.Array)
 			var base ex
-			r := f.c.rep(t)
+			r := f.c.elem(t)
 			v := f.operands(func() ex {
 				if ok {
 					base = f.address(f.place2(e.X))
@@ -404,7 +404,7 @@ func (f *fn) place(e ast.Expr) place {
 				}
 				return base
 			}, func() ex { return f.indexValue(e.Index) })
-			return place{kind: atHeap, v: ex{s: fmt.Sprintf("cell(%s,%s,%d,%d)", v[0].s, v[1].s, a.Len(), r.size), p: pAtom, st: worst(v...), r: repPtr}, i: -1, r: r, t: t}
+			return place{kind: atHeap, v: ex{s: fmt.Sprintf("cell(%s,%s,%d,%d)", r.first(v[0].at(pMul)), v[1].s, a.Len(), r.size), p: pAtom, st: worst(v...), r: repPtr}, i: -1, r: r, t: t}
 		case *types.Map:
 			v := f.operands(func() ex { return f.expr(e.X) }, func() ex { return f.to(e.Index, u.Key()) })
 			return place{kind: inMap, m: v[0], k: v[1], mt: u, r: f.c.rep(u.Elem()), t: t}
@@ -475,7 +475,24 @@ func (f *fn) address(p place) ex {
 	return atom("0", 0, repPtr)
 }
 
+// pointer is address for a pointer that the program can see.
+func (f *fn) pointer(p place) ex {
+	a := f.address(p)
+	if p.r.k == kInt && p.r.name == "u8" && p.r != repByte {
+		return ex{s: a.at(pMul) + "*8", p: pMul, st: a.st, r: repPtr}
+	}
+	return a
+}
+
 func (f *fn) load(p place) ex {
+	v := f.loadAs(p)
+	if v.r == repByte {
+		v.r = f.c.rep(types.Typ[types.Uint8])
+	}
+	return v
+}
+
+func (f *fn) loadAs(p place) ex {
 	switch p.kind {
 	case atHeap:
 		if p.r.k == kEmpty {
@@ -795,13 +812,13 @@ func (f *fn) methodPlace(p place, m *types.Func, index []int, targs []types.Type
 	_, havePtr := p.t.Underlying().(*types.Pointer)
 	switch {
 	case wantPtr && !havePtr:
-		a := f.address(p)
+		a := f.pointer(p)
 		a.r = repPtr
 		return a, name
 	case !wantPtr && havePtr:
 		v := f.load(p)
 		el := p.t.Underlying().(*types.Pointer).Elem()
-		return f.load(place{kind: atHeap, v: v, i: -1, r: f.c.rep(el), t: el}), name
+		return f.load(place{kind: atHeap, v: v, i: -1, r: f.c.elem(el), t: el}), name
 	}
 	return f.load(p), name
 }
@@ -899,7 +916,7 @@ func (f *fn) index(e *ast.IndexExpr) ex {
 		if v[1].lit {
 			i = v[1].s
 		}
-		if isName(strings.ReplaceAll(v[0].s, ".", "")) {
+		if isName(v[0].s) {
 			return ex{s: v[0].s + "[" + i + "]", p: pAtom, st: worst(v...), r: f.c.rep(types.Typ[types.Uint8])}
 		}
 		return ex{s: "byte_of(" + v[0].s + "," + v[1].s + ")", p: pAtom, st: worst(v...), r: f.c.rep(types.Typ[types.Uint8])}
@@ -933,14 +950,14 @@ func (f *fn) slice(e *ast.SliceExpr) ex {
 		size = f.c.rep(u.Elem()).size
 		base = func() ex {
 			a := f.address(f.place(e.X))
-			return ex{s: fmt.Sprintf("Slice(%s,%d,%d)", a.s, u.Len(), u.Len()), p: pAtom, st: a.st, r: repSlice}
+			return ex{s: fmt.Sprintf("Slice(%s,%d,%d)", f.c.elem(u.Elem()).first(a.at(pMul)), u.Len(), u.Len()), p: pAtom, st: a.st, r: repSlice}
 		}
 	case *types.Pointer:
 		a := u.Elem().Underlying().(*types.Array)
 		size = f.c.rep(a.Elem()).size
 		base = func() ex {
 			p := f.expr(e.X)
-			return ex{s: fmt.Sprintf("Slice(%s,%d,%d)", p.s, a.Len(), a.Len()), p: pAtom, st: p.st, r: repSlice}
+			return ex{s: fmt.Sprintf("Slice(%s,%d,%d)", f.c.elem(a.Elem()).first(p.at(pMul)), a.Len(), a.Len()), p: pAtom, st: p.st, r: repSlice}
 		}
 	}
 	v := f.operands(base, opt(e.Low), opt(e.High), opt(e.Max))
@@ -962,7 +979,7 @@ func (f *fn) unary(e *ast.UnaryExpr) ex {
 		if cl, ok := x.(*ast.CompositeLit); ok {
 			return f.newComposite(cl, f.typeOf(cl))
 		}
-		a := f.address(f.place(x))
+		a := f.pointer(f.place(x))
 		return a
 	case token.NOT:
 		v := f.cond(e.X)
@@ -971,14 +988,20 @@ func (f *fn) unary(e *ast.UnaryExpr) ex {
 		return f.expr(e.X)
 	case token.SUB:
 		v := f.expr(e.X)
-		if v.r.k == kReal || v.r.signed {
+		if v.r.k == kReal || v.lit {
 			return ex{s: "-" + v.at(pAtom), p: pUn, st: v.st, r: v.r}
 		}
 		return ex{s: "0 -% " + v.at(pMul), p: pAdd, st: v.st, r: v.r}
 	case token.ARROW:
-		r := f.c.rep(f.typeOf(e))
-		if r.k == kEmpty {
-			return ex{s: "wait_closed(" + f.expr(e.X).s + ")", p: pAtom, st: 2, r: r}
+		if r := f.c.rep(f.typeOf(e)); !types.Identical(f.typeOf(e), f.typeOf(e.X).Underlying().(*types.Chan).Elem()) {
+			break // v, ok := <-c
+		} else {
+			at := f.fresh("taken")
+			f.line("let %s=channel_take(%s,%d)", at, f.expr(e.X).s, r.size)
+			if r.k == kArray {
+				return ex{s: fmt.Sprintf("copied(%s,%d)", at, r.size), p: pAtom, st: 2, r: r, fresh: true}
+			}
+			return f.spill(ex{s: f.c.load(r, at), p: pAtom, st: 1, r: r}, "value")
 		}
 	case token.XOR:
 		v := f.expr(e.X)
@@ -993,15 +1016,16 @@ func (f *fn) cond(e ast.Expr) ex { return f.expr(e) }
 func (f *fn) logic(e *ast.BinaryExpr) ex {
 	a := f.cond(e.X)
 	var b ex
+	n := f.fresh("both")
 	lines, _ := f.sub(func() { b = f.cond(e.Y) })
 	and := e.Op == token.LAND
 	if len(lines) == 0 {
+		delete(f.scopes[len(f.scopes)-1], n)
 		if and {
 			return ex{s: a.at(pLand) + " && " + b.at(pLand), p: pLand, st: worst(a, b), r: repBool}
 		}
 		return ex{s: a.at(pLor) + " || " + b.at(pLor), p: pLor, st: worst(a, b), r: repBool}
 	}
-	n := f.fresh("both")
 	f.line("let mut %s=%s", n, a.s)
 	if and {
 		f.line("if %s {", n)
@@ -1060,13 +1084,13 @@ func (f *fn) arith(n ast.Node, op token.Token, a, b ex) ex {
 		}
 	}
 	if r.k == kText && op == token.ADD {
-		return ex{s: "join_bytes(" + a.s + "," + b.s + ")", p: pAtom, st: st, r: r}
+		return ex{s: "join_two(" + a.s + "," + b.s + ")", p: pAtom, st: st, r: r}
 	}
 	if a.lit {
 		a = f.typed(a)
 	}
 	wrap := ""
-	if r.k == kInt && r.sfx != "int" {
+	if r.k == kInt {
 		wrap = "%"
 	}
 	sp := ""

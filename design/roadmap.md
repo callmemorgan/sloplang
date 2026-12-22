@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**M7 through M43 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
+**M7 through M44 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
 
 | Start here | What to try |
 | --- | --- |
@@ -199,6 +199,7 @@ flowchart TD
 | M41 · Translate the TypeScript compiler | [Delivered](#m41-translate-the-typescript-compiler) | Match the Go compiler's errors, JavaScript, declarations and source maps on TypeScript's own tests and on a large real project. |
 | M42 · Speed up the translated compiler | [Delivered](#m42-speed-up-the-translated-compiler) | Keep every output file the same as Go's. Cut the time and memory needed to check a large real project. |
 | M43 · Build TypeScript projects incrementally | [Delivered](#m43-build-typescript-projects-incrementally) | Run the same series of builds with both compilers. Keep the printed text and every file the same as Go's after each one. |
+| M44 · Bundle an app with a translated esbuild | [Delivered](#m44-bundle-an-app-with-a-translated-esbuild) | Translate a second large Go program with the same tool. Write the same bundles as Go for a large real app. |
 
 ## How we judge progress
 
@@ -266,6 +267,17 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M41 | [Translate the TypeScript compiler](#m41-translate-the-typescript-compiler) |
 | M42 | [Speed up the translated compiler](#m42-speed-up-the-translated-compiler) |
 | M43 | [Build TypeScript projects incrementally](#m43-build-typescript-projects-incrementally) |
+| M44 | [Bundle an app with a translated esbuild](#m44-bundle-an-app-with-a-translated-esbuild) |
+
+### M44. Bundle an app with a translated esbuild
+
+`tsc` checks types and writes one JavaScript file for each source file. To ship an app, you also need a bundler, which joins those files and shrinks them. esbuild is a widely used bundler written in Go, so it was a good test of whether the translator works on more than one program. It now builds with little left out: watch mode, the development server, packages inside Yarn's zip files and colored messages.
+
+Both builds of esbuild write the same bundles for T3 Code's server and web app: 2,960 files and 289 MB, down to the last byte. The server bundle starts under Node. The two also agree on 8,783 snippets and 1,603 entry points from esbuild's own tests, each with three sets of options. Only one warning differs, and Go itself does not always print that one the same way.
+
+The first version needed 13.5 GB for the server bundle because every byte took a whole word of memory. Packing eight bytes into a word and freeing temporary text cut that to 3.5 GB, or about twice what Go uses. Slop now uses slightly less processor time than Go. Go still finishes about nine times sooner because it spreads the work over many threads, so threads are what the port needs next.
+
+Preparing the tests turned up a few bugs that `tsc` never ran into. For example, inserting several bytes into the middle of a slice used the wrong bytes.
 
 ### M43. Build TypeScript projects incrementally
 

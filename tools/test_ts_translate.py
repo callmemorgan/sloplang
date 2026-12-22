@@ -9,7 +9,7 @@ import tempfile
 import unittest
 import unittest.mock
 
-from tools.ts import compare_build, compare_tsc, translate
+from tools.ts import compare_build, compare_bundle, compare_tsc, translate
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "tools/ts/translate"
@@ -25,13 +25,14 @@ def new_enough():
 
 @unittest.skipUnless(new_enough(), "needs Go 1.27")
 class TranslateTests(unittest.TestCase):
-    def check(self, name):
+    def check(self, name, module=SOURCE, package=None):
+        package = package or f"./testdata/{name}"
         with tempfile.TemporaryDirectory() as temp:
             built = pathlib.Path(temp) / name
-            report = translate.translate(SOURCE, f"./testdata/{name}", built, heap=1 << 26, cflags=["-O0"])
+            report = translate.translate(module, package, built, heap=1 << 26, cflags=["-O0"])
             self.assertIn(" 0 problems", report)
             got = subprocess.run([built], capture_output=True, timeout=60, preexec_fn=translate.deep_stack)
-        want = subprocess.run(["go", "run", f"./testdata/{name}"], cwd=SOURCE, capture_output=True, check=True)
+        want = subprocess.run(["go", "run", package], cwd=module, capture_output=True, check=True)
         self.assertEqual(got.stderr, b"")
         self.assertEqual(got.returncode, 0)
         self.assertEqual(got.stdout.decode(), want.stdout.decode())
@@ -42,6 +43,18 @@ class TranslateTests(unittest.TestCase):
 
     def test_library(self):
         self.check("library")
+
+    def test_bytes(self):
+        """Bytes sit eight to a word, and copies can start anywhere in one."""
+        self.check("bytes")
+
+    def test_panics(self):
+        """Panics that a recover asks for, forward gotos and channels."""
+        self.check("panics")
+
+    def test_old_loops(self):
+        """A module from before Go 1.22 shares each loop's variables."""
+        self.check("old", SOURCE / "testdata/old", ".")
 
     @unittest.skipUnless(shutil.which("clang") and shutil.which("llvm-profdata"), "needs Clang")
     def test_profile(self):
@@ -117,6 +130,27 @@ class CompareTests(unittest.TestCase):
                     tools.append(tool)
                 done = subprocess.run(["python3", compare_build.__file__, *tools, temp, temp / "p", "--edit", "src/a.ts"],
                                       capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stderr), (bad, ""))
+            self.assertIn(why, done.stdout)
+
+    def test_bundles(self):
+        """Messages can change places, but not text, files or permissions."""
+        start = 'for a in "$@"; do case $a in --outdir=*) out=${a#*=};; esac; done; mkdir -p "$out"; echo 1 > "$out/a.js"; '
+        good = start + 'printf "red\\n\\nblue\\n\\nDone in 3ms\\n" >&2\n'
+        moved = start + 'printf "blue\\n\\nred\\n\\nDone in 9ms\\n" >&2\n'
+        for right, bad, why in ((moved, 0, "1 of 1"), (good.replace("blue", "green"), 1, "text: blue | green"),
+                                (good.replace("echo 1", "echo 2"), 1, "files: a.js"),
+                                (good + 'chmod 755 "$out/a.js"', 1, "files: a.js"), (good + "exit 3\n", 1, "exit 0 became 3")):
+            with tempfile.TemporaryDirectory() as temp:
+                temp = pathlib.Path(temp)
+                (temp / "a.ts").write_text("")
+                tools = []
+                for name, text in (("left", good), ("right", right)):
+                    tool = temp / name
+                    tool.write_text("#!/bin/sh\n" + text)
+                    tool.chmod(0o755)
+                    tools.append(tool)
+                done = subprocess.run(["python3", compare_bundle.__file__, *tools, temp / "a.ts"], capture_output=True, text=True)
             self.assertEqual((done.returncode, done.stderr), (bad, ""))
             self.assertIn(why, done.stdout)
 

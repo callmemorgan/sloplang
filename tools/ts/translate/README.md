@@ -1,8 +1,8 @@
 # Go to Slop
 
-This tool turns a Go program into one Slop file. We wrote it to port the TypeScript 7.1 compiler, which is written in Go. It translates the whole `tsc` command: reading `tsconfig.json`, finding modules, checking types and writing JavaScript, declarations and source maps.
+This tool turns a Go program into one Slop file. We wrote it to port the TypeScript 7.1 compiler, which is written in Go. It translates the whole `tsc` command: reading `tsconfig.json`, finding modules, checking types and writing JavaScript, declarations and source maps. It also translates [esbuild](https://esbuild.github.io), a bundler that joins the modules of an app into a few JavaScript files.
 
-The Slop it writes is a build product, so it is not in this repository. The `tsc` command comes to about 250,000 lines.
+The Slop it writes is a build product, so it is not in this repository. The `tsc` command comes to about 270,000 lines and esbuild to about 128,000.
 
 ## Build tsc
 
@@ -28,13 +28,26 @@ Build the same command with Go, then run both on projects, files or a list of pa
 python3 tools/ts/compare_tsc.py ~/gotsc build/tsc path/to/TypeScript/tsc/internal/bundled/libs --emit path/to/project
 ```
 
-The [comparison](../compare_tsc.py) requires the same exit status, the same printed text and the same bytes in every output file.
+The [comparison](../compare_tsc.py) requires the same exit status, the same printed text and the same bytes and permissions in every output file.
 
 To compare `tsc -b` or an `incremental` project, name a file to edit. The [build comparison](../compare_build.py) copies the project for each compiler and runs a series of builds. Between builds it adds a comment, an export or an error to that file, then puts the original text back. After every build, both compilers must print the same text and leave the same files, including `.tsbuildinfo`.
 
 ```sh
 python3 tools/ts/compare_build.py ~/gotsc build/tsc path/to/TypeScript/tsc/internal/bundled/libs path/to/project --edit src/file.ts
 ```
+
+## Build and compare esbuild
+
+Get the source of esbuild 0.28.2, for example with `go mod download`. The folder must be one you can write to.
+
+```sh
+python3 tools/ts/translate.py path/to/esbuild bundle -o build/esbuild
+build/esbuild app.ts --bundle --minify --outdir=out
+(cd path/to/esbuild && GOWORK=off go build -o ~/goesbuild ./cmd/bundle)
+python3 tools/ts/compare_bundle.py ~/goesbuild build/esbuild --option=--bundle --option=--log-limit=0 app.ts
+```
+
+It takes esbuild's usual command-line options. The [bundle comparison](../compare_bundle.py) runs both builds on each entry point. It requires the same exit status, messages, output files and file permissions. Messages can come in any order because Go reads files on several threads and its own order changes between runs.
 
 ## Results
 
@@ -55,9 +68,9 @@ Slop is slower and uses more memory. These numbers come from single type-checkin
 
 | T3 Code project | Go time | Slop time | With a profile | Go memory | Slop memory |
 | --- | --- | --- | --- | --- | --- |
-| `apps/server` | 13.3 s | 21.9 s | 19.3 s | 4.4 GB | 5.5 GB |
-| `apps/web` | 8.2 s | 13.4 s | 11.7 s | 2.4 GB | 3.3 GB |
-| All 40, one after another | 68.1 s | 113.2 s | 98.3 s | | |
+| `apps/server` | 13.3 s | 21.1 s | 18.6 s | 4.4 GB | 5.0 GB |
+| `apps/web` | 8.1 s | 13.0 s | 11.4 s | 2.5 GB | 2.9 GB |
+| All 40, one after another | 68.0 s | 108.9 s | 95.0 s | | |
 
 Both builds check types on one thread, though Go's garbage collector still uses other cores. TypeScript normally checks across several threads, which these times do not include.
 
@@ -65,11 +78,34 @@ Both builds check types on one thread, though Go's garbage collector still uses 
 
 | Effect build | Go time | Slop time | With a profile |
 | --- | --- | --- | --- |
-| First build | 5.6 s | 15.0 s | 13.9 s |
-| Nothing changed | 0.6 s | 3.2 s | 2.8 s |
-| `--clean` | 0.02 s | 7.3 s | 7.4 s |
+| First build | 5.6 s | 14.2 s | 13.2 s |
+| Nothing changed | 0.6 s | 2.9 s | 2.6 s |
+| `--clean` | 0.02 s | 7.4 s | 7.3 s |
 
 An unchanged build spends most of its time reading, parsing and hashing files, which is where Slop is furthest behind. Cleaning is slow because Slop has no way to delete a file yet. It starts `/bin/rm` once for each of about 5,900 files.
+
+### Bundling
+
+The same day we ran both builds of esbuild on these inputs.
+
+| Input | Runs | Result |
+| --- | --- | --- |
+| Code snippets from esbuild's tests, with three sets of options | 26,349 | All the same |
+| Projects from esbuild's bundler tests, with three sets of options | 4,809 | All the same but one project, explained below |
+| Some of TypeScript's test files, minified | 1,500 | All the same |
+| T3 Code's server: two entry points with code splitting | 1 | The same: 1,243 files, 112 MB |
+| T3 Code's web app | 1 | The same: 1,717 files, 177 MB |
+
+The one project that differs has stylesheets that import each other in a circle. Which file the warning names depends on the order Go's threads finish in. Go usually names one file and sometimes another. Slop always names the second.
+
+T3 Code's bundles are minified and have source maps. They leave out Tailwind and the imports that end in `?url` or `?worker`, which T3 Code's own build handles with plugins. T3 Code itself uses a different bundler, so this shows that the two builds of esbuild agree. It does not replace T3 Code's build. The server bundle that Slop made starts under Node and prints its help.
+
+| T3 Code bundle | Go time | Slop time | Go processor time | Slop processor time | Go memory | Slop memory |
+| --- | --- | --- | --- | --- | --- | --- |
+| Server | 0.6 s | 6.1 s | 6.7 s | 5.8 s | 1.8 GB | 3.5 GB |
+| Web app | 1.1 s | 9.3 s | 10.1 s | 8.9 s | 2.8 GB | 5.8 GB |
+
+Each number is the middle of three runs. Go finishes about nine times sooner because it uses many threads. Counting the work of all threads, Slop uses slightly less processor time.
 
 ## How it works
 
@@ -77,8 +113,10 @@ The translator loads the program with Go's own parser and type checker, starts a
 
 - **Memory.** Go values live in one array of machine words and a pointer is a position in it. [runtime.slop](runtime.slop) has the maps, slices and text.
 - **Stack.** Go's compiler reports which variables, short lists and functions never outlive the call that made them. Those go into frames that are reused. Nothing else is freed except the old tables of a growing map, so a long run uses more memory than it does in Go.
-- **Numbers.** Go's `int` stops the program on overflow instead of wrapping. The other integer types wrap as they do in Go.
-- **Threads.** Everything runs on one thread. A `go` statement runs its call at once. Channels can only be closed and waited for, and a wait that could never end stops the program. Sending or `select` is reported as a problem.
+- **Bytes.** Slices and arrays of bytes hold eight bytes per word, so a pointer to a byte counts bytes instead of words. Everything else takes at least one word.
+- **Numbers.** Integers wrap on overflow as they do in Go.
+- **Panics.** A panic stops the program unless a `recover` in the program's own modules asks for its exact type. The translator finds every function that such a panic can pass through and checks for it after each call. A `recover` that asks for any value or for an interface such as `error` never catches anything.
+- **Threads.** Everything runs on one thread. A `go` statement runs its call at once. A channel holds any number of values, so sending never waits. Receiving from an empty channel stops the program because nothing else could fill it. `select` is reported as a problem.
 
 Anything it cannot translate is printed as a problem, with the chain of calls that leads there. That function stops the program if it is ever called.
 
@@ -86,12 +124,16 @@ The [overlay](overlay) replaces Go code that depends on Go's runtime. Its files 
 
 ## Check it
 
-`make check-ts` translates [two programs](testdata) that cover the language and library, then compares their output with Go's. It skips them without Go 1.27.
+`make check-ts` translates [a few programs](testdata) that cover the language and library, then compares their output with Go's. It skips them without Go 1.27.
 
 ## What it leaves out
 
 - The generated code is built with `--no-verify`. The comparisons above are the evidence that it is right.
-- Watch mode and the language server.
+- Watch mode, the language server and esbuild's own server.
+- A `goto` that jumps backward or into another block, and reading from a channel with `range` or `v, ok := <-c`.
+- Printing a whole struct, map or array with `fmt`, or a slice of anything but bytes, `int`, text or `any`. It prints `?` and the name of the type.
+- Packages inside Yarn's zip files, which esbuild can normally read.
+- Colors in messages. The programs never notice that they are writing to a terminal.
 - Checks for nil pointers. Where Go would panic, a read through nil gives an arbitrary value. A correct program never notices.
 - Translated messages, content mappers and profiling.
 - Calling `os.Exit` anywhere but in `main`. Elsewhere it stops with exit status 2.

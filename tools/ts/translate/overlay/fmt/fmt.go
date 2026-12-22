@@ -62,6 +62,8 @@ func plain(x any, verb byte, plus bool) string {
 		return slop.Text(x)
 	}
 	switch x := x.(type) {
+	case []byte:
+		return items(len(x), verb, plus, func(i int) any { return x[i] })
 	case []string:
 		return items(len(x), verb, plus, func(i int) any { return x[i] })
 	case []int:
@@ -166,6 +168,9 @@ func Sprintf(format string, a ...any) string {
 		x := a[next]
 		next++
 		s := ""
+		if b, ok := x.([]byte); ok && (verb == 's' || verb == 'q' || verb == 'x' || verb == 'X') {
+			x = string(b)
+		}
 		k := slop.Kind(x)
 		switch verb {
 		case 'T':
