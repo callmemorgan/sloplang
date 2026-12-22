@@ -92,7 +92,7 @@ def profile(compiler, program, solver):
         raise OSError("cannot identify the compiler")
     files = (exe, __file__, Path(__file__).with_name("contracts.py"),
              Path(__file__).with_name("focus_proof.py"), Path(__file__).with_name("induction.py"),
-             Path(__file__).with_name("proof_calls.py"),
+             Path(__file__).with_name("proof_calls.py"), Path(__file__).with_name("bit_logic.py"),
              Path(__file__).with_name("byte_logic.py"), Path(__file__).with_name("data_types.py"),
              Path(__file__).with_name("storage.py"), Path(__file__).with_name("prove_vector.py"),
              Path(__file__).with_name("prove_range.py"), Path(__file__).with_name("loan_check.py"),

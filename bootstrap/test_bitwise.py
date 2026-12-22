@@ -75,8 +75,9 @@ class Bitwise(IntegerPrograms, unittest.TestCase):
 """), b"masked\nshifted\n-6\n9\n")
 
     def test_literals_take_the_width_of_the_other_operand(self):
+        last = self.bounds["usize"][1].bit_length()-1
         self.check_values([
-            ("1<<40", 1 << 40), ("1<<3|u8(1)", 9), ("u8(1)|1<<3", 9), ("~1&u8(255)", 254),
+            (f"1<<{last}", 1 << last), ("1<<3|u8(1)", 9), ("u8(1)|1<<3", 9), ("~1&u8(255)", 254),
             ("u64(1)<<u8(63)", 1 << 63), ("mask(3)", 8), ("low(i16(-1))", 255), ("wide(1<<9)", 512),
         ], """fn mask(n:usize)->u8 = 1<<n
 fn low(n:i16)->i16 = n&255
@@ -116,10 +117,11 @@ fn main()->Unit = print_num(mark(1)<<mark(2)|mark(3)^~mark(4))
 """), b"1\n2\n3\n4\n252\n")
 
     def test_shift_counts_are_checked(self):
+        width = self.bounds["usize"][1].bit_length()
         message = "shift count out of range"
         self.check_traps([
             ("u8(1)<<8", message), ("u64(1)>>64", message), ("i32(1)<<i8(-1)", message),
-            ("i8(-1)>>i64(-9223372036854775808)", message), ("usize(1)<<usize(64)", message),
+            ("i8(-1)>>i64(-9223372036854775808)", message), (f"usize(1)<<usize({width})", message),
         ])
 
     def test_type_errors(self):

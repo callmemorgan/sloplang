@@ -18,9 +18,10 @@ if TYPE_CHECKING:
     from .replay_terms import Term
 
 if __package__:
-    from . import byte_logic, chunk_logic, data_types, loan_check, output_logic, proof_calls, storage, tally
+    from . import bit_logic, byte_logic, chunk_logic, data_types, loan_check, output_logic, proof_calls, storage, tally
     from .induction import PROOF_ONLY, loop_parts, loops, preorder
 else:
+    import bit_logic
     import byte_logic
     import chunk_logic
     import tally
@@ -805,6 +806,8 @@ class Check:
         self.jumps = []
         self.heads = []
         self.locals = {}
+        self.word_locals = {}
+        self.words = bit_logic.Words(self.ops)
         self.ghosts = {}
         self.literals = {}
         self.rank = None
@@ -926,9 +929,12 @@ class Check:
             question = (*self.facts, test, *assumptions)
             if evidence.replaying:
                 return evidence.replay(self.fn, site, question)
-        result = self.solver.check(*self.terms((test, *assumptions)))
-        if result == self.ops.sat:
-            model = self.solver.model()
+        terms = self.terms((test, *assumptions))
+        result = self.solver.check(*terms)
+        model = self.solver.model() if result == self.ops.sat else None
+        if result == self.ops.unknown and self.words.used and self.program.logic == LOGIC:
+            model = bit_logic.small_witness(self.ops, self.solver, terms)
+        if model is not None:
             if self.context is not None:
                 model = model.translate(test.ctx)
             if evidence is not None and not defer_failure:
@@ -1632,6 +1638,8 @@ class Check:
             if len(digits) > 20 or int(digits) >= 2**64:
                 self.reject(node, "literal_out_of_range", "integer literal exceeds u64")
             return self.ops.IntVal(digits)
+        if bit_logic.operation(node):
+            return self.bitwise(node, env, path, logic, expected, evaluate)
         if k == "minus":
             operand = self.integer(evaluate(a[0]), a[0])
             if a[0].kind == "number":
@@ -1700,6 +1708,10 @@ class Check:
             base = evaluate(a[0]) if k == "project" else self.field(env, a[0])
             return self.field(base, a[1])
         if k == "call" and path is None:
+            if a[0].text in self.program.bounds and len(a) == 2:
+                ty = a[0].text
+                arg = self.integer(evaluate(a[1], want=ty), a[1])
+                return bit_logic.operand(self, arg, ty, node, logic)
             if a[0].text == "count_byte":
                 if len(a) != 3:
                     self.reject(node, "contract_type", "count_byte expects a byte string and a byte")
@@ -1802,10 +1814,16 @@ class Check:
                         name in ("None", "Some") or name in self.program.constructors[self.scope.file]
                         or name in self.program.types.visible[self.scope.file]):
                     a = a[::-1]
-            left = evaluate(a[0])
+            # A comparison such as out==~0 gives the literal its word
+            # width from out. A named operand always keeps its own type.
+            hint = bit_logic.declared(self, a[2], env) if path is None and bit_logic.operation(a[0]) else None
+            left = evaluate(a[0], want=hint)
             facts = []
-            for op, term in zip(a[1::2], a[2::2]):
-                right = evaluate(term, want=left.ty if isinstance(left, (Option, Union, data_types.Product)) else None)
+            for prior, op, term in zip(a[::2], a[1::2], a[2::2]):
+                hint = left.ty if isinstance(left, (Option, Union, data_types.Product)) else None
+                if path is None and bit_logic.operation(term):
+                    hint = bit_logic.declared(self, prior, env)
+                right = evaluate(term, want=hint)
                 if isinstance(left, data_types.Product) and op.text in ("==", "!="):
                     if not isinstance(right, data_types.Product) or left.ty != right.ty:
                         self.reject(op, "contract_type", "expected the same record specialization")
@@ -1864,6 +1882,38 @@ class Check:
                 self.range_check(node, value, path)
             return value
         self.unsupported(node, k)
+
+    def bitwise(self, node, env, path, logic, expected, evaluate):
+        args = node.args
+        op = "~" if node.kind == "complement" else args[1].text
+        ty = node.ty if path is not None else bit_logic.logical_width(self, node, env, expected)
+        if ty not in self.program.bounds:
+            self.unsupported(node, "bitwise operation on a non-integer")
+        lo, hi = self.program.bounds[ty]
+        width = (hi-lo).bit_length()
+
+        def word(part):
+            if path is not None and part.ty != ty:
+                self.unsupported(part, "inconsistent bitwise operand type")
+            value = self.integer(evaluate(part, want=ty), part)
+            if path is None and not bit_logic.operation(part):
+                return bit_logic.operand(self, value, ty, part, logic)
+            return value
+
+        left = word(args[0])
+        right = None
+        if op in bit_logic.SHIFTS:
+            count = args[-1]
+            right = self.integer(evaluate(count), count)
+            guard = self.active(path) if path is not None else logic
+            if guard is not None:
+                safe = self.ops.And(0 <= right, right < width)
+                self.prove(self.ops.Implies(guard, safe), count, "shift_count",
+                           f"shift count must be between 0 and {width-1} for {ty}",
+                           outcome={"count": right, "width": self.ops.IntVal(width)})
+        elif op != "~":
+            right = word(args[-1])
+        return self.words.combine(op, left, right, lo, hi)
 
     def range_check(self, node, value, path):
         if node.ty not in self.program.bounds:
@@ -2206,13 +2256,16 @@ class Check:
         # A block and one symbolic iteration each own their proof names.
         # Back edges keep only the bindings visible at the loop header.
         outer = self.ghosts
+        words = self.word_locals
         self.ghosts = outer.copy()
+        self.word_locals = words.copy()
         try:
             for item in items[:-1] if returns else items:
                 self.body(item, env, path, False)
             return self.body(items[-1], env, path, True) if returns else None
         finally:
             self.ghosts = outer
+            self.word_locals = words
 
     def body(self, node, env, path, returns):
         if node.kind == "block":
@@ -2272,6 +2325,8 @@ class Check:
             if node.args[0].text in self.ghosts:
                 self.reject(node.args[0], "ghost_shadow", "a local cannot hide a proof binding")
             env[node.args[0].text] = self.expr(node.args[-1], env, path)
+            if node.kind != "assign":
+                self.word_locals[node.args[0].text] = node.ty or node.args[-1].ty
             if node.kind in ("mutable", "typed_mutable"):
                 self.locals[node.args[0].text] = node.ty
         elif node.kind == "store":

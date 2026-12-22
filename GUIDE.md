@@ -652,7 +652,7 @@ The [status filter](examples/contracts/service.slop) comes with a [saved proof](
 make check-certificate
 ```
 
-This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It checks the filter and both imports for the 32-bit WebAssembly target. You do not need Zig or Z3 to replay it. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count and binary search.
+This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It checks the filter and both imports for the 32-bit WebAssembly target. You do not need Zig or Z3 to replay it. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
 
 To make a new proof for your native target, [set up verification](#verify-a-program-before-you-run-it) and run both commands from the repository root.
 
@@ -838,6 +838,46 @@ file=examples/contracts/pairs
 ```
 
 Slop replays eight questions about the source. Then it [checks the linked instructions](design/verification.md#ranges-in-linked-code) for every possible `n`. The native function takes a 64-bit word. WebAssembly uses a 32-bit word. Replace `-o` with `--recheck` to check a file without running it. If the instructions round up, a single byte is enough to show the mistake.
+
+## Prove a change to flags
+
+Suppose you want to remove write access from a file. Clearing the write bits should leave every other permission alone. [This example](examples/contracts/flags.slop) checks that promise for every pair of 32-bit words.
+
+```slop
+pub fn clear(flags mask:u32)->u32 !{}
+  ensures out==flags & ~mask
+  ensures out & mask == 0
+  ensures out | (flags & mask) == flags
+= flags & ~mask
+```
+
+The second clause says that none of the selected bits remain set. The third says that putting back the selected bits from the original value restores the whole word.
+
+Try replacing the operation with XOR. This edits the body in memory and leaves the file alone.
+
+```sh
+./slop focus clear --file examples/contracts/flags.slop --prove \
+  --replace 'flags & ~mask' 'flags ^ mask'
+```
+
+Expect `postcondition`. For example, when `flags=0` and `mask=1`, XOR turns a bit on.
+
+The helper `has` reads a single flag with `flags & 1<<bit != 0`. Its precondition `bit<32` makes the shift safe. The next edit fails with `precondition` because the caller passes 32.
+
+```sh
+./slop focus main --file examples/contracts/flags.slop --prove \
+  --replace 'has(changed,7)' 'has(changed,32)'
+```
+
+You can check the [native proof](examples/contracts/flags-native.proof) on Linux x86-64 without Z3. Slop replays 28 source questions and checks the command's exit status in the linked instructions.
+
+```sh
+./slop build examples/contracts/flags.slop --proof examples/contracts/flags-native.proof \
+  --require-code-proof -o build/flags
+build/flags
+```
+
+Use the [WebAssembly proof](examples/contracts/flags-wasm.proof) with `./slop wasm`. The source proof covers every input to the helpers. The instruction check here covers the command's exit status. See the [bitwise proof rules](design/verification.md#bitwise-operations) for the types and shift counts allowed in a contract.
 
 ## Prove both sides of a swap
 

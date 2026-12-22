@@ -1,0 +1,19 @@
+// Clear selected flags, leaving every other bit unchanged.
+pub fn clear(flags mask:u32)->u32 !{}
+  ensures out==flags & ~mask
+  ensures out & mask == 0
+  ensures out | (flags & mask) == flags
+= flags & ~mask
+
+pub fn has(flags:u32,bit:u8)->Bool !{}
+  requires bit<32
+  ensures out==(flags & 1<<bit != 0)
+= flags & 1<<bit != 0
+
+fn main()->usize !{}
+  ensures out==0
+= {
+  let writes=u32(1<<7|1<<4|1<<1)
+  let changed=clear(493,writes)
+  if changed==365 && has(changed,8) && !has(changed,7) then 0 else 1
+}

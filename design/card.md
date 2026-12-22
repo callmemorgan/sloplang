@@ -84,7 +84,7 @@ The operands of `&`, `|` and `^` must have the same integer type. A shift count 
 
 From tightest to loosest, the order is `~`, then `*`, `+`, the shifts, `&`, `^`, `|` and comparisons. Python and Rust use the same order. In `flags & mask == 0`, the mask applies before the comparison. Go and C group some of these differently, so add parentheses when you copy code from them.
 
-[The permissions example](../examples/permissions.slop) tests and clears the bits in a file mode. The verifier has no rules for these operators yet, so build code that uses them with `--no-verify`.
+[The permissions example](../examples/permissions.slop) tests and clears the bits in a file mode. [Prove a change to flags](../GUIDE.md#prove-a-change-to-flags) shows how to check the bit pattern and prove that a shift count is in range.
 
 ### Tagged unions and records
 
