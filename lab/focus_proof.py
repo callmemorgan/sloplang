@@ -273,6 +273,13 @@ def explain(info):
             lines.append(owner + "(" + ", ".join(f"{k}={show_argument(v)}" for k, v in info[key].items()) + ")")
     if info.get("outcome"):
         lines.append("  → " + ", ".join(f"{k}={show_outcome(k, v)}" for k, v in info["outcome"].items()))
+    if info.get("witness") == "chunk":
+        chunk = info["chunk"]
+        lines.append(f'Check {chunk["worker"]} on the possible chunk [{chunk["start"]}..{chunk["end"]}].')
+    if info.get("witness") == "reduction":
+        lines.append("The worker contracts bound the total but leave its exact value open.")
+    if info.get("witness") == "count":
+        lines.append("The count rules admit this case. The bytes may need further checks to reproduce it.")
     if info.get("witness") == "induction":
         for head in info["loop_heads"]:
             lines.append(f'Loop at byte {head["start"]} admits {json.dumps(head["values"])}')
@@ -306,6 +313,11 @@ def assumptions(report):
         yield "Assumes stdin was read successfully"
     if "output" in report:
         yield "Assumes writes and flushing succeed"
+    if "parallel" in report:
+        yield "Assumes worker synchronization succeeds"
+        if (report["parallel"]["requires_successful_allocation"]
+                and not report.get("storage", {}).get("requires_successful_allocation")):
+            yield "Assumes allocation succeeds"
 
 
 def human(text, stream):

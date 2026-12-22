@@ -14,3 +14,6 @@ hello	examples/contracts/hello.slop		Hello from Slop!\n		0
 echo	examples/contracts/echo.slop	\x00\xffSlop\n	\x00\xffSlop\n		0
 first_line	examples/contracts/first_line.slop	one two\r\nthree	one two\n		0
 no_line	examples/contracts/first_line.slop		\n		0
+parallel_count	examples/contracts/parallel_count.slop	a\nb\nc	2\n		0
+parallel_empty	examples/contracts/parallel_count.slop		0\n		0
+parallel_echo	examples/contracts/parallel_echo.slop	\x00first\n\xfflast	\x00first\n\xfflast		0

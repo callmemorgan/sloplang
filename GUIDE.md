@@ -641,6 +641,27 @@ The [first program](examples/contracts/first_line.slop) prints `one` followed by
 
 [Try an edit that drops a newline](tools/focus.md#prove-an-output-contract). The proof assumes that reads, writes and flushing succeed. [See the exact rules](design/verification.md#output-contracts) for errors and helper calls.
 
+## Prove a parallel byte count
+
+```sh
+printf 'one\ntwo\nlast' | ./slop run examples/contracts/parallel_count.slop
+printf 'one\ntwo\nlast' | ./slop run examples/contracts/parallel_echo.slop
+```
+
+The [counter](examples/contracts/parallel_count.slop) prints `2`. It counts newline bytes, so the last word adds nothing to the count. The [echo](examples/contracts/parallel_echo.slop) writes every byte in input order.
+
+```slop
+fn lines(in src:[u8],jobs:usize)->usize !{alloc,parallel}
+  ensures out==count_byte(src,10)
+= sum_chunks(src,10,jobs,10,count)
+```
+
+The first `10` tells the runtime where it can split the input. The second tells the worker which byte to count. [Change just the second one](tools/focus.md#check-a-parallel-worker) and the proof fails.
+
+Each worker gets a read-only chunk and its starting offset. The worker's loop proves the count for that chunk. Because the chunks cover the input exactly once, the sum is the count for the whole input. No partial sum can exceed the input length.
+
+Short inputs can run entirely on the calling thread. The [proof](design/verification.md#parallel-chunk-proofs) works for every allowed worker count. These examples need a native target.
+
 ## Work on one function
 
 After `make check`, ordinary [Focus](tools/focus.md) requests run entirely inside the Slop compiler. It looks at the compiler itself unless you select a program with `--file`. The optional [`--prove` check](tools/focus.md#prove-an-edit) needs Python and Z3.

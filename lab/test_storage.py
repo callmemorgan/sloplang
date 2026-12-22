@@ -7,6 +7,8 @@ import sys
 import unittest
 from unittest.mock import patch
 
+import z3
+
 from bootstrap.test_file_input import build_c
 from lab import (contracts, focus_proof, prove_vector,
                  test_focus_proof as focus, test_induction as induction, verified)
@@ -144,6 +146,34 @@ int main(void) {
         # caller must consider an append that also changes an earlier slot.
         weak = COUNTDOWN.replace(" &&\n          all(0,old(xs.len),|j| xs[j]==old(xs[j]))", "")
         self.verify(weak, "invariant_step")
+
+    def test_bounded_induction_search_can_only_supply_a_counterexample(self):
+        # Force the first unrestricted induction query to be inconclusive.
+        # A restricted SAT result explains a failure. Restricted UNSAT
+        # cannot turn the original unknown into a proof.
+        original = contracts.Check.prove
+
+        def uncertain(check, condition, site, code, message, **details):
+            if code != "invariant_step" or check.fn.name != "countdown":
+                return original(check, condition, site, code, message, **details)
+            solver_check = check.solver.check
+            first = True
+
+            def once(*args):
+                nonlocal first
+                if first:
+                    first = False
+                    return z3.unknown
+                return solver_check(*args)
+
+            with patch.object(check.solver, "check", once):
+                return original(check, condition, site, code, message, **details)
+
+        with patch.object(contracts.Check, "prove", uncertain):
+            self.verify(COUNTDOWN, "unknown")
+            failure = self.verify(COUNTDOWN.replace("append(mut xs,left)", "append(mut xs,left-1)"),
+                                  "invariant_step")
+            self.assertLessEqual(failure["inputs"]["n"], 4)
 
     def test_live_view_overlap_and_read_after_move_stop_the_build(self):
         invalid = COUNTDOWN.replace("first=view[0]", "first=xs.pop()")

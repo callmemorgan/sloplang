@@ -209,6 +209,7 @@ After [setting up Python](../GUIDE.md#development-setup), try [Focus proofs](../
 - [Remove a prefix](contracts/header.slop) accepts exactly `hi` and `S:hi`, with no trailing newline. Try `printf 'S:hi' | ./slop run examples/contracts/header.slop`.
 - [Pack three items per box](contracts/batches.slop) proves that a `while` loop accounts for every item and a `for` loop counts the packed ones. [Try changing the subtraction](../GUIDE.md#prove-a-loop-and-a-recursive-call).
 - [Check parity](contracts/parity.slop) proves that two functions calling each other return the correct answers and make progress on every call.
+- [Count LF bytes](contracts/parallel_count.slop) across input chunks. [Parallel echo](contracts/parallel_echo.slop) checks ordered output. [Try both on a native target](../GUIDE.md#prove-a-parallel-byte-count).
 - [Verify a greeting](contracts/hello.slop) checks every byte including the newline. [Try removing it](../tools/focus.md#prove-an-output-contract).
 - [Echo stdin](contracts/echo.slop) proves the output equals the input byte for byte. [Print the first line](contracts/first_line.slop) finds the first CR or LF and adds one LF even for empty input.
 - [Count down to one](contracts/countdown.slop) verifies the length and every value in a vector. [Prove that appending preserves the earlier values](../GUIDE.md#prove-what-an-append-preserves).

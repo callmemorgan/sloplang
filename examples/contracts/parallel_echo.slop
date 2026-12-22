@@ -1,0 +1,19 @@
+type Config = {size:usize}
+
+fn echo(ctx:Config,part:Bytes,base:usize)->usize !{io}
+  requires part.len>0 && base+part.len<=ctx.size
+  ensures stdout==part
+  ensures out==part.len
+= {
+  print_bytes(part)
+  part.len
+}
+
+fn main(in src:[u8])->usize !{io,alloc,parallel}
+  ensures stdout==(if src.len>usize.max/4 then "" else src)
+  ensures out==(if src.len>usize.max/4 then 2 else 0)
+= {
+  if src.len>usize_max()/4 { return 2 }
+  let total=sum_chunks(src,10,4,Config(src.len),echo)
+  if total==src.len then 0 else 1
+}

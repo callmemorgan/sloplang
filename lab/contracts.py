@@ -13,10 +13,12 @@ from graphlib import CycleError, TopologicalSorter
 import z3
 
 if __package__:
-    from . import byte_logic, data_types, loan_check, output_logic, storage
+    from . import byte_logic, chunk_logic, data_types, loan_check, output_logic, storage, tally
     from .induction import loop_parts, loops, preorder, proof_order
 else:
     import byte_logic
+    import chunk_logic
+    import tally
     import data_types
     import loan_check
     import output_logic
@@ -72,7 +74,7 @@ class Node:
             return True
         if self.kind == "NAME" and self.text == "Bytes":
             return True
-        if self.kind == "call" and self.args[0].text in ("all", "concat", "byte", "decimal"):
+        if self.kind == "call" and self.args[0].text in ("all", "concat", "byte", "decimal", "count_byte", "sum_chunks"):
             return True
         return any(child.uses_arrays() for child in self.args)
 
@@ -81,6 +83,8 @@ class Node:
             return
         if self.kind in ("call", "implicit_call"):
             yield self.args[0].text
+            if worker := chunk_logic.visitor(self):
+                yield worker
         for item in self.args:
             yield from item.calls()
 
@@ -204,6 +208,8 @@ class Program:
         self.bodies = {}
         self.recursive = {}
         self.frame_budget = 0
+        self.parallel = None
+        self.dispatchers = set()
         for item in data["definitions"]:
             node = Node.read(item["node"])
             name = node.args[0].text
@@ -346,6 +352,8 @@ class Program:
             if not executable and not selected.post:
                 self.reject(selected, selected.node.args[0], "missing_contract",
                             "the selected function needs an ensures clause")
+        self.parallel = chunk_logic.plan(self)
+        self.dispatchers = chunk_logic.dispatchers(self.functions) if self.parallel else set()
         self.output.check(self)
         if self.storage:
             self.storage["lexical_checks"] = loan_check.check(self)
@@ -395,6 +403,7 @@ class Program:
             **({"runtime_functions": runtime} if runtime else {}),
             **({"storage": self.storage} if self.storage else {}),
             **({"output": self.output.report()} if self.output.direct else {}),
+            **({"parallel": self.parallel} if self.parallel else {}),
             **({"data_types": [t.report(self.paths) for t in self.types.instances.values()]}
                if self.types.instances else {}),
             "proved": self.data["name"], "effects": self.effects,
@@ -631,7 +640,8 @@ class Replay:
                 continue
             if not z3.is_true(active):
                 raise ValueError("unknown call guard")
-            if call.target.symbol in self.program.recursive or any(loops(call.target.body)):
+            if (call.target.symbol in self.program.recursive or any(loops(call.target.body))
+                    or "sum_chunks" in call.target.body.calls()):
                 # An arbitrary induction state is not a concrete trace.
                 raise ValueError("replay would need to execute an induction proof")
             if call.target.symbol not in self.program.bodies:
@@ -685,6 +695,10 @@ class Check:
         self.serial = 0
         self.obligations = 0
         self.calls = []
+        self.counts = tally.Counts()
+        self.windows = []
+        self.reductions = []
+        self.folds = 0
         self.initial = {}
         self.live = z3.BoolVal(True)
         self.returns = []
@@ -801,8 +815,20 @@ class Check:
             return model if self.context is None else model.translate(test.ctx)
         # Only optional witness simplifications have no proof site.
         if result != z3.unsat and site is not None:
-            self.reject(site, "unknown", "solver could not decide this obligation",
-                        detail=self.solver.reason_unknown())
+            reason = self.solver.reason_unknown()
+            # A quantified array model can be hard to construct at an
+            # arbitrary iteration. A bounded search may refute the original
+            # claim, but can never prove it or clear an unknown result.
+            if self.heads and self.program.quantified:
+                small = [v.length if isinstance(v, Slice) else v
+                         for state in (self.initial, self.heads[-1][2])
+                         for v in state.values() if isinstance(v, Slice) or z3.is_int(v)]
+                if small:
+                    counterexample = self.model(test, None, *assumptions,
+                                                z3.And(*(z3.And(-4 <= x, x <= 4) for x in small)))
+                    if counterexample is not None:
+                        return counterexample
+            self.reject(site, "unknown", "solver could not decide this obligation", detail=reason)
         return None
 
     def slice_witness(self, model, violation, node):
@@ -870,12 +896,24 @@ class Check:
                  for guard, loop, state in self.heads if values(model, guard)]
         if abstract:
             extra["contract_calls"] = abstract
-        if heads:
+        summaries = [name for path, name in self.reductions if values(model, path)]
+        witness = "input"
+        if self.windows:
+            _, worker, lo, hi = self.windows[-1]
+            extra["chunk"] = {"worker": worker, "start": values(model, lo), "end": values(model, hi)}
+            witness = "chunk"
+        elif heads:
             extra["loop_heads"] = heads
+            witness = "induction"
+        elif summaries:
+            extra["bounded_workers"] = summaries
+            witness = "reduction"
+        elif self.counts.positions:
+            witness = "count"
         elif abstract:
             extra["replay"] = Replay(self.program, model).explain(self.initial, self.calls, condition)
-        self.reject(node, code, message, inputs=values(model, self.initial),
-                    witness="induction" if heads else "contract" if abstract else "input", **extra)
+            witness = "contract"
+        self.reject(node, code, message, inputs=values(model, self.initial), witness=witness, **extra)
 
     def verify(self):
         f = self.fn
@@ -884,6 +922,8 @@ class Check:
         allowed = {"state", "io", "alloc"} if f.stdin else {"state"}
         if self.program.storage:
             allowed.add("alloc")
+        if f.symbol in self.program.dispatchers:
+            allowed.update(("alloc", "parallel"))
         if self.streams:
             allowed.add("io")
         if set(f.effects) - allowed:
@@ -902,6 +942,8 @@ class Check:
             if mode == "exclusive":
                 self.locals[name] = ty
         for clause in f.pre:
+            if any(n.kind == "call" and n.args[0].text == "count_byte" for n in preorder(clause)):
+                self.unsupported(clause, "count_byte in a precondition")
             self.add(self.predicate(clause, self.initial, check_reads=True))
         if self.model(z3.BoolVal(True), f.node) is None:
             self.reject(f.pre[0] if f.pre else f.node, "empty_domain", "no input meets the precondition")
@@ -951,7 +993,7 @@ class Check:
             code, label = empty_output
             self.reject(f.post[0], code, f"the contract does not constrain {label}")
         self.program.bodies[f.symbol] = Body(self.initial, changes, self.calls)
-        return f.report(self.program, self.obligations, len(self.calls), vacuous)
+        return f.report(self.program, self.obligations, len(self.calls)+self.folds, vacuous)
 
     def check_output_coverage(self, possible):
         # Check each written stream separately. A guarantee about an exit
@@ -1487,6 +1529,17 @@ class Check:
             base = evaluate(a[0]) if k == "project" else self.field(env, a[0])
             return self.field(base, a[1])
         if k == "call" and path is None:
+            if a[0].text == "count_byte":
+                if len(a) != 3:
+                    self.reject(node, "contract_type", "count_byte expects a byte string and a byte")
+                if isinstance(self.scope, Record):
+                    self.unsupported(node, "count_byte in a record invariant")
+                view = self.require_bytes(evaluate(a[1]), a[1])
+                value = self.integer(evaluate(a[2]), a[2])
+                if logic is not None:
+                    self.prove(z3.Implies(logic, z3.And(0 <= value, value <= 255)), node,
+                               "contract_range", "count_byte needs a byte from 0 through 255")
+                return self.counts(self, view, value)
             if a[0].text == "concat":
                 if len(a) < 3:
                     self.reject(node, "contract_type", "concat expects at least two byte strings")
@@ -1728,6 +1781,11 @@ class Check:
             return self.storage_operation(node, env, path, op)
         name, *args = node.args
         symbol = name.text
+        if symbol == "usize_max":
+            return z3.IntVal(self.program.bounds["usize"][1])
+        if worker := chunk_logic.visitor(node):
+            self.folds += 1
+            return chunk_logic.fold(self, node, env, path, worker)
         if symbol in output_logic.WRITERS:
             actual = [self.expr(arg, env, path) for arg in args]
             channel = output_logic.destination(symbol)
@@ -1836,7 +1894,8 @@ class Check:
         for item in body:
             for part in preorder(item):
                 if part.kind in ("call", "implicit_call"):
-                    modified.update((key,) for key in self.program.output.changed(part.args[0].text))
+                    callee = chunk_logic.visitor(part) or part.args[0].text
+                    modified.update((key,) for key in self.program.output.changed(callee))
                 if part.kind == "method" and storage.operation(part) != "view":
                     place = self.path(part.args[0])
                 elif (part.kind == "implicit_call" and part.args[0].text in self.program.functions
@@ -1907,6 +1966,8 @@ class Check:
                         self.unsupported(part, "control flow or a write in a loop header")
                     if part.kind == "method" and storage.operation(part) != "view":
                         self.unsupported(part, "a vector write in a loop header")
+                    if chunk_logic.visitor(part):
+                        self.unsupported(part, "a parallel fold in a loop header")
                     if part.kind in ("call", "implicit_call") and self.program.output.changed(part.args[0].text):
                         self.unsupported(part, "output in a loop header")
                     if (expression is measure and part.kind in ("call", "implicit_call")

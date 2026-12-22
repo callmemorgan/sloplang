@@ -116,6 +116,8 @@ A file worker has its own temporary storage. It can write output, unpack data an
 
 [`sum_chunks(data,10,0,level,locate)`](../examples/log_offsets.slop) returns a checked `usize` sum across consecutive chunks of `data`. Each chunk ends at the first separator at or beyond 256 KiB, including that byte, or at the end of the data. Empty input returns zero without calling the visitor. The named visitor `fn locate(level block:Bytes,base:usize)->usize` receives the immutable shared context, a whole-record chunk and its absolute starting byte offset. Output from callbacks is printed in input order.
 
+[Verified chunk folds](../design/verification.md#parallel-chunk-proofs) check shared context, partial sums and ordered copies. Run `make prove-chunks` to check the arithmetic and publication model on both word sizes.
+
 Using [`sum_chunks`](chunks.h) requires `alloc` and `parallel` plus the visitor's effects, with the same visitor restrictions as `sum_files`. A job count of zero chooses up to eight workers. One stays serial. The worker count is capped at 32. Large records or output groups can still need significant memory. [`grep`](../apps/grep/search.slop) uses `sum_chunks` for independent records in large mapped files and falls back for queries that need context across records.
 
 ### Running other programs

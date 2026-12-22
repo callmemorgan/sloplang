@@ -213,6 +213,18 @@ The first command proves both functions. The second tries a body that always ret
 
 With `--json`, a missing value appears as `"None"` and a present zero as `{"Some":0}`. The [proof profile](../design/verification.md#optional-results) covers this concrete `u32` query.
 
+### Check a parallel worker
+
+```sh
+./slop focus lines --file examples/contracts/parallel_count.slop --prove
+./slop focus lines --file examples/contracts/parallel_count.slop --prove \
+  --replace 'jobs,10,count' 'jobs,11,count'
+```
+
+The second command changes the byte the worker counts while keeping LF as the chunk delimiter. The postcondition still requires an LF count. A single vertical tab (byte 11) makes the two results differ. The diagnostic may show a different example. A `count` witness shows a possible prefix count, so you may need to replay it with concrete bytes.
+
+In [parallel echo](../examples/contracts/parallel_echo.slop), try strengthening the worker's requirement from `part.len>0` to `part.len>=2`. The caller cannot establish that requirement for a one-byte input. A `chunk` witness shows the interval and the worker arguments.
+
 ### Prove an output contract
 
 ```sh

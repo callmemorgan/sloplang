@@ -21,7 +21,7 @@ NATIVE = $(CC) -std=c11 $(1) $(CPPFLAGS) $(CFLAGS) -Ibootstrap -pthread $(LDFLAG
 
 .PHONY: all bootstrap selfhost check check-focus check-cache check-proofs check-verified check-map test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline outline prove-scan prove-decimal prove-tokenizer
 .PHONY: apps check-apps check-ts blood-fetch blood-check blood-extra blood-benchmark blood-series blood-series-full blood-memory blood-options blood-validation blood-summary blood-confirmation
-.PHONY: prove-bounds prove-successor prove-range prove-vector prove-integers prove-format prove-report prove-stream prove-copy prove-text prove-history prove-workers $(addprefix build/,$(APPS))
+.PHONY: prove-bounds prove-successor prove-range prove-vector prove-integers prove-format prove-report prove-stream prove-copy prove-text prove-history prove-workers prove-chunks $(addprefix build/,$(APPS))
 .NOTPARALLEL:
 .DELETE_ON_ERROR:
 
@@ -215,7 +215,8 @@ check-cache: ready
 
 check-verified: ready build/slop-test
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest lab.test_verified lab.test_policy lab.test_induction \
-	    lab.test_byte_contracts lab.test_data_contracts lab.test_storage lab.test_output_contracts
+	    lab.test_byte_contracts lab.test_data_contracts lab.test_storage lab.test_output_contracts \
+	    lab.test_parallel_contracts
 	PYTHON="$(PYTHON)" SLOPC="$(SLOPC)" ./slop test --suite examples/contracts/tests.tsv --root examples/contracts
 
 check-proofs: ready check-verified
@@ -281,6 +282,9 @@ prove-history:
 
 prove-workers:
 	@$(PYTHON) -m lab.prove_workers
+
+prove-chunks:
+	@$(PYTHON) -m lab.prove_chunks
 
 prove-integers:
 	@$(PYTHON) -m lab.prove_integers
