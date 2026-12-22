@@ -58,6 +58,23 @@ class LinkedEvidence(unittest.TestCase):
             self.assertEqual(error["outcome"], {"out": value})
         self.assertFalse((self.work/"invoked").exists())
 
+    def test_fresh_wasm_source_proof_still_requires_matching_instructions(self):
+        self.env["ZIG"] = self.script("forbidden", "touch invoked; exit 81")
+        args = ("wasm", fixtures.SERVICE, "--no-z3", "--export", "selected", "--recheck", self.output)
+        self.output.write_bytes(fixtures.module())
+        self.assertEqual(self.check(*args)["exit_status"], 0)
+        self.output.write_bytes(fixtures.module(fixtures.SELECT.replace(b"\xe4", b"\xe3")))
+        self.assertEqual(self.error(*args, expected="code_mismatch")["inputs"], {"code": 599})
+        self.assertFalse((self.work/"invoked").exists())
+
+    @unittest.skipUnless(NATIVE, "Linux x86-64 required")
+    def test_native_library_can_prove_both_source_and_instructions_from_scratch(self):
+        args = ("lib", native.STATUS, "--no-z3", "--export", "selected")
+        proof = self.check(*args, "-o", self.output)
+        self.env["CC"] = "/missing"
+        self.assertEqual(self.check(*args, "--recheck", self.output), proof)
+        self.assertFalse(self.proof.exists())
+
     def test_reject_unjustified_inputs_and_instructions(self):
         self.output.write_bytes(fixtures.module(start=b"\x00"))
         self.error(*WASM, "--recheck", self.output, expected="code_mismatch")

@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **V27a. [Build without Z3 or a saved proof](GUIDE.md#build-without-z3-or-a-saved-proof).** Use `--no-z3` with `check`, `build`, `run`, `test`, `lib` or `wasm`. Slop generates a fresh proof in memory and replays it before the build can proceed.
 - **V26c. [Prove the TypeScript reader from source](GUIDE.md#prove-the-typescript-reader-from-source).** Slop can now build fresh proofs for all 20 reader functions without Z3 on 32-bit and 64-bit targets. `make check-certificate` generates a new reader proof and checks it with Python’s site packages disabled.
 - **V26b. [Prove a binary search without Z3](GUIDE.md#build-a-byte-search-without-z3).** `./slop certify --no-z3` now covers bounded ranges and byte strings. The checker can reject a witness with a single bad cell, even in a range of length `2^63`.
 - **V26a. [Make a fresh proof without Z3](GUIDE.md#make-a-proof-without-z3).** `./slop certify --no-z3` can find and check a proof for programs using linear integer arithmetic, Booleans and read-only integer slices. The saved proof works with the usual check, build and run commands.

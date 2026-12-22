@@ -78,8 +78,8 @@ def confirm(command, report, path, spec):
 
 
 def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as_json=False,
-          exports=(), require_code=False, recheck=None, proof=None):
-    if not verify and (exports or require_code or recheck is not None or proof is not None):
+          exports=(), require_code=False, recheck=None, proof=None, no_z3=False):
+    if not verify and (exports or require_code or recheck is not None or proof is not None or no_z3):
         raise ValueError("code proofs and exports require source verification")
     if recheck is None and (output.suffix == ".slop" or source.resolve() == output.resolve()):
         raise ValueError("refusing to replace Slop source with a WebAssembly module")
@@ -87,10 +87,7 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
     spec = None
     if verify:
         command = verified.command_for(compiler, ROOT, source.absolute(), root, std_root, TARGET)
-        if proof is not None:
-            code, report, program = verified.replay_unit(command, proof)
-        else:
-            code, report, program = verified.prove_unit(command)
+        code, report, program = verified.build_unit(command, proof=proof, no_z3=no_z3)
         from lab import codeproof
         spec = codeproof.profile(program, exports, required=require_code or recheck is not None)
         if recheck is not None:
@@ -143,8 +140,6 @@ def main():
     dest.add_argument("-o", "--output", type=Path, help="output path (default: NAME.wasm in cwd)")
     dest.add_argument("--recheck", type=Path, metavar="MODULE",
                       help="prove a saved module against this source without running it or invoking Zig")
-    parser.add_argument("--proof", type=Path, action="append", metavar="FILE",
-                        help="replay a source certificate for wasm32-wasi")
     parser.add_argument("--require-code-proof", action="store_true",
                         help="fail unless Slop can prove the linked command's behavior")
     parser.add_argument("--export", action="append", default=[], metavar="NAME",
@@ -155,18 +150,18 @@ def main():
                        help="verify the source for the 32-bit target (default)")
     group.add_argument("--no-verify", dest="policy", action="append_const", const=False,
                        help="build without a source proof")
-    args = parser.parse_args()
+    args = verified.parse_build_args(parser)
     if args.policy and len(args.policy) > 1:
         parser.error("choose one verification option")
     verify = args.policy != [False]
-    if args.proof and (len(args.proof) != 1 or not verify):
-        parser.error("choose one proof file and do not combine it with --no-verify")
+    if (args.proof or args.no_z3) and not verify:
+        parser.error("a source proof cannot be combined with --no-verify")
     try:
         output = args.output or Path(args.file.name).with_suffix(".wasm")
         report = build(args.file, output, root=args.root, compiler=args.compiler, zig=args.zig,
                        std_root=args.std_root, verify=verify, as_json=args.json, exports=args.export,
                        require_code=args.require_code_proof, recheck=args.recheck,
-                       proof=args.proof[0] if args.proof else None)
+                       proof=args.proof, no_z3=args.no_z3)
         if verify:
             print(verified.describe(report, args.json))
         elif args.json:
@@ -174,7 +169,7 @@ def main():
         else:
             print("verification disabled (--no-verify)")
     except verified.Failure as exc:
-        strict = args.export or args.recheck or args.require_code_proof or args.proof
+        strict = args.export or args.recheck or args.require_code_proof or args.proof or args.no_z3
         return verified.diagnose(exc, args.json, allow_skip=not strict)
     except subprocess.CalledProcessError as exc:
         return exc.returncode if exc.returncode > 0 else 1

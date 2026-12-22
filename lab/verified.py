@@ -80,7 +80,8 @@ def prove_unit(command, cache=None, *, library=False, evidence=None):
         try:
             import z3
         except ImportError as exc:
-            raise Failure("proof_dependencies", "verification needs Z3. See GUIDE.md for setup", 2) from exc
+            raise Failure("proof_dependencies", "default verification needs Z3. For supported programs, "
+                          "try --no-z3 without a cache. See GUIDE.md for setup", 2) from exc
         solver_errors = (z3.Z3Exception,)
     from lab.contracts import Program, Rejected
 
@@ -175,8 +176,11 @@ def describe(report, as_json):
         summary += " · " + count(len(report["data_types"]), "data specialization")
     if "storage" in report:
         summary += " · vector contents and bounds"
-    if "certificate" in report and "path" in report["certificate"]:
-        summary += "\nReplayed " + count(report["certificate"]["questions"], "source question")
+    proof = report.get("certificate", {})
+    if "path" in proof:
+        summary += "\nReplayed " + count(proof["questions"], "source question")
+    elif proof.get("replayed") and "generator" in proof:
+        summary += "\nGenerated and replayed " + count(proof["questions"], "source question") + " without Z3"
     if "executable_proof" in report:
         proof = report["executable_proof"]
         summary += f'\nVerified {proof["format"]}'
@@ -215,6 +219,34 @@ def check_linked(command, report, executable, status):
     report["executable_sha256"] = sha256(raw).hexdigest()
 
 
+def replay_generated(command, report, evidence, *, library=False):
+    """Regenerate every question from the sources before publishing proof or code."""
+    data = evidence.serialize()
+    confirm(command, report["revision"])
+    result = prove_unit(command, library=library, evidence=certificates.Evidence(data))
+    _, checked, _ = result
+    for field in ("revision", "modules", "c_sha256", "functions", "target", "usize_bits", "obligations"):
+        if checked[field] != report[field]:
+            raise Failure("stale_context", "program changed during certificate generation")
+    return data, result
+
+
+def build_unit(command, *, library=False, proof=None, no_z3=False):
+    """Select one source verification route. Only the replayed tree supplies C for a certificate."""
+    if proof is not None:
+        if no_z3:
+            raise ValueError("choose either a fresh proof or a proof file")
+        return replay_unit(command, proof, library=library)
+    if not no_z3:
+        return prove_unit(command, library=library)
+    evidence = certificates.Evidence(no_z3=True)
+    _, initial, _ = prove_unit(command, library=library, evidence=evidence)
+    data, (code, report, program) = replay_generated(command, initial, evidence, library=library)
+    report["certificate"].update(generator=initial["certificate"]["generator"],
+                                 sha256=sha256(data).hexdigest(), bytes=len(data))
+    return code, report, program
+
+
 def replay_unit(command, proof, *, library=False):
     data = certificates.read(proof)
     code, report, program = prove_unit(command, library=library, evidence=certificates.Evidence(data))
@@ -226,7 +258,7 @@ def replay_unit(command, proof, *, library=False):
 def confirm_proof(report):
     """Recheck file identity after verifying the source and after linking."""
     proof = report.get("certificate")
-    if not proof:
+    if not proof or "path" not in proof:
         return
     try:
         data = certificates.read(Path(proof["path"]))
@@ -237,8 +269,8 @@ def confirm_proof(report):
 
 
 def whole_program(args, command):
-    if args.proof is not None:
-        code, report, program = replay_unit(command, args.proof)
+    if args.proof is not None or args.no_z3:
+        code, report, program = build_unit(command, proof=args.proof, no_z3=args.no_z3)
     else:
         with ProofCache(args.cache_dir, args.compiler) as cache:
             code, report, program = prove_unit(command, cache)
@@ -311,6 +343,22 @@ def diagnose(error, as_json, *, allow_skip=True):
     return error.status
 
 
+def parse_build_args(parser):
+    """Share the certificate choices across native commands, libraries and Wasm."""
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--proof", type=Path, metavar="FILE", action="append",
+                        help="replay a saved source certificate for this target and entry point")
+    source.add_argument("--no-z3", action="count", default=0,
+                        help="construct and replay a fresh source proof without Z3")
+    args = parser.parse_args()
+    if args.no_z3 > 1 or args.proof and len(args.proof) > 1:
+        parser.error("choose one source proof option")
+    args.no_z3 = bool(args.no_z3)
+    if args.proof:
+        args.proof, = args.proof
+    return args
+
+
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("compiler")
@@ -327,19 +375,18 @@ def main():
     parser.add_argument("--root")
     parser.add_argument("--std-root")
     parser.add_argument("--json", action="store_true")
-    parser.add_argument("--proof", type=Path)
     parser.add_argument("--module-proofs", type=Path)
     parser.add_argument("--no-verify", action="store_true")
     parser.add_argument("--cache-dir")
     parser.add_argument("--cache-stats", action="store_true")
-    args = parser.parse_args()
+    args = parse_build_args(parser)
     if bool(args.module_proofs) != args.no_verify:
         parser.error("partial verification requires both --module-proofs and --no-verify")
-    if args.module_proofs and (args.proof or args.cache_dir or args.cache_stats or args.hosted
+    if args.module_proofs and (args.proof or args.no_z3 or args.cache_dir or args.cache_stats or args.hosted
                                or args.require_code_proof or args.recheck):
         parser.error("module proofs cannot be combined with a cache or whole-program proof options")
-    if args.proof and (args.cache_dir or args.cache_stats):
-        parser.error("use either a proof file or a cache directory")
+    if (args.proof or args.no_z3) and (args.cache_dir or args.cache_stats):
+        parser.error("certificate verification cannot use a cache directory")
     if args.recheck and args.mode != "check":
         parser.error("rechecking a saved executable uses check mode")
     try:
@@ -349,7 +396,7 @@ def main():
         error = exc
     except (OSError, ValueError, KeyError, TypeError, RecursionError, IndexError, AttributeError) as exc:
         error = Failure("proof_input", f"could not verify the native proof input: {exc}", 2)
-    required = args.proof or args.module_proofs or args.recheck or args.require_code_proof
+    required = args.proof or args.no_z3 or args.module_proofs or args.recheck or args.require_code_proof
     return diagnose(error, args.json, allow_skip=not required)
 
 

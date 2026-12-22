@@ -509,7 +509,7 @@ fn main()->usize !{}
 = if add_one(41)==42 then 0 else 1
 ```
 
-After `make check`, install the solver once with Python 3.11 or later. You can skip this step if you've already done the [development setup](#development-setup).
+For this example you can [build without Z3](#build-without-z3-or-a-saved-proof). For the default verifier, run `make check` and install the solver once with Python 3.11 or later. You can skip this step if you've already done the [development setup](#development-setup).
 
 ```sh
 python3 -m venv .venv
@@ -762,6 +762,29 @@ For a module without a `main` function, name a contracted function with `--libra
 ```
 
 [The certificate checker](design/verification.md#source-proof-certificates) handles linear integer arithmetic, Booleans, reads from typed integer slices, [byte strings](#build-a-byte-search-without-z3) and [claims about every index in a range](#find-the-first-maximum). It can check loops, recursion, records and variants that use those operations. It stops if it cannot build or check the proof. Other verified programs can still use `./slop check`.
+
+## Build without Z3 or a saved proof
+
+You can prove and run the [increment example](examples/contracts/increment.slop) with the native compiler, the usual C toolchain and Python 3.11 or later. Run these commands from the repository root.
+
+```sh
+make ready
+./slop check examples/contracts/increment.slop --no-z3
+./slop run examples/contracts/increment.slop --no-z3
+```
+
+`check` should report two functions and four obligations. `run` repeats the proof, builds the program and exits with status zero. Neither command needs a proof file.
+
+With `--no-z3`, Slop [constructs a proof](design/verification.md#local-proof-search) in memory, reads the source again and replays the proof before letting the build proceed. If the sources change, the proof is incomplete or the program needs a rule the local checker lacks, the command stops. To keep a copy of the proof, use [`certify --no-z3`](#make-a-proof-without-z3).
+
+On Linux x86-64 you can also require Slop to check the exit instructions and then recheck the executable without running it.
+
+```sh
+./slop build examples/contracts/increment.slop --no-z3 --require-code-proof -o build/direct
+./slop check examples/contracts/increment.slop --no-z3 --recheck build/direct
+```
+
+The [test runner](tools/testing.md), [native libraries](#build-a-verified-native-library) and [WebAssembly builds](#prove-the-linked-webassembly) also accept `--no-z3`. Each uses the same source proof rules. You cannot combine `--no-z3` with `--proof FILE`, `--cache-dir` or `--no-verify`.
 
 ## Make a proof without Z3
 

@@ -5,11 +5,11 @@ use std.process.{Status,Report,Batch,batch,enqueue,run_batch}
 use std.supervisor.{Recovery,recovery}
 
 type Case = {name:Bytes,source:Bytes,input:Bytes,output:Bytes,errors:Bytes,code:usize,first:usize,end:usize}
-type Options = {file:Bytes,root:Bytes,standard:Bytes,built:Bytes,list:Bool,timing:Bool,timeout:usize,retries:usize,jobs:usize,verify:Bool}
+type Options = {file:Bytes,root:Bytes,standard:Bytes,built:Bytes,list:Bool,timing:Bool,timeout:usize,retries:usize,jobs:usize,policy:Bytes}
 type Verdict = Pass | Fail(Bytes) | Error(Bytes) | Crash(usize) | Deadline | TooMuchOutput
 
 fn usage()->Bytes =
-  "usage: slop test [--verify | --no-verify] [--suite FILE] [--root DIR] [--std-root DIR] [--built DIR] [--list] [--timing] [--jobs N] [--timeout MS] [--retry-safe NAME] [--retries N] [NAME ...]\nDefault suite: examples/tests.tsv. Run only trusted test programs."
+  "usage: slop test [--verify | --no-verify] [--no-z3] [--suite FILE] [--root DIR] [--std-root DIR] [--built DIR] [--list] [--timing] [--jobs N] [--timeout MS] [--retry-safe NAME] [--retries N] [NAME ...]\nDefault suite: examples/tests.tsv. Run only trusted test programs."
 
 fn options(names safe:WordMap)->Result[Options,Bytes] = {
   let mut file="examples/tests.tsv"
@@ -18,6 +18,7 @@ fn options(names safe:WordMap)->Result[Options,Bytes] = {
   let mut built=""
   let paths=word_map()
   let mut policy=""
+  let mut local_proof=false
   let mut list=false
   let mut timing=false
   let mut timeout=10000
@@ -31,6 +32,9 @@ fn options(names safe:WordMap)->Result[Options,Bytes] = {
     if flag=="--verify" || flag=="--no-verify" then {
       if policy!="" { return Err("choose one verification option") }
       policy=flag
+    } else if flag=="--no-z3" then {
+      if local_proof { return Err("use --no-z3 only once") }
+      local_proof=true
     } else if flag=="--list" then { list=true }
     else if flag=="--timing" then { timing=true }
     else if flag=="--jobs" then {
@@ -76,8 +80,10 @@ fn options(names safe:WordMap)->Result[Options,Bytes] = {
   }
   if changed && map_len(safe)==0 { return Err("--retries requires --retry-safe NAME") }
   let verify=policy!="--no-verify"
+  if local_proof && !verify { return Err("--no-z3 requires verification") }
   if built!="" && !list && verify { return Err("--built needs --no-verify because prebuilt programs have no source proof") }
-  Ok(Options(file,root,standard,built,list,timing,timeout,retries,jobs,verify))
+  let mode=if local_proof then "--no-z3" else if verify then "--verify" else "--no-verify"
+  Ok(Options(file,root,standard,built,list,timing,timeout,retries,jobs,mode))
 }
 
 fn hex_digit(c:u8)->usize = {
@@ -291,7 +297,7 @@ fn compile_window(opts:Options,window:Window,in cases:Vec[Case])->Unit = {
     let mut command=Vec[Bytes]()
     command.push(env_value("SLOP_TEST_DRIVER"))
     command.push("build")
-    command.push(if opts.verify then "--verify" else "--no-verify")
+    command.push(opts.policy)
     command.push("--root")
     command.push(opts.root)
     if opts.standard!="" {

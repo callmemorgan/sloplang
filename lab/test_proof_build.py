@@ -52,6 +52,103 @@ class ProofBuilds(unittest.TestCase):
         text = self.call("check", source, "--proof", self.proof).stdout
         self.assertIn(b"Replayed ", text)
 
+    def test_builds_can_generate_and_replay_their_own_certificate(self):
+        for source in (self.source, builds.EXAMPLES/"lower_bound.slop"):
+            reference = self.save(source, no_z3=True)
+            self.proof.unlink()
+            args = (source, "--verify", "--no-z3", "--json")
+            check = json.loads(self.call("check", *args).stdout)
+            self.assertEqual(check["functions"], reference["functions"])
+            self.assertNotIn("solver", check)
+            self.assertEqual(check["certificate"], dict(reference["certificate"], replayed=True))
+            build = json.loads(self.call("build", *args, "-o", self.output).stdout)
+            self.assertEqual(build.pop("executable_sha256"), sha256(self.output.read_bytes()).hexdigest())
+            linked = build.pop("executable_proof", None)
+            self.assertEqual(build, check)
+            if source == self.source and native_proof.supported(check["usize_bits"]):
+                self.assertEqual(linked["exit_status"], 0)
+                again = self.call("check", *args, "--recheck", self.output)
+                self.assertEqual(json.loads(again.stdout)["executable_proof"], linked)
+            self.assertEqual(self.call("run", *args, "--", "--no-verify").stdout, b"")
+            self.assertFalse(self.proof.exists())
+        self.assertIn(b"Generated and replayed ", self.call("check", self.source, "--no-z3").stdout)
+
+    def test_local_build_checks_the_serialized_steps_and_source_identity(self):
+        command = verified.command_for(builds.COMPILER, builds.ROOT, self.source)
+        self.save(no_z3=True)
+        invalid = json.loads(self.proof.read_bytes())
+        invalid["questions"].pop()
+        with patch.object(certificates.Evidence, "serialize", return_value=certificates.packed(invalid)):
+            with self.assertRaises(verified.Failure) as bad:
+                verified.build_unit(command, no_z3=True)
+        self.assertEqual(bad.exception.fields["code"], "certificate_invalid")
+        self.output.write_bytes(b"prior")
+        self.env["CC"] = self.script("stale", "cc \"$@\"\necho >> 'my main.slop'")
+        fail = self.call("build", self.source, "--hosted", "--no-z3", "--json", "-o", self.output, status=1)
+        self.assertEqual(json.loads(fail.stderr)["code"], "stale_context")
+        self.assertEqual(self.output.read_bytes(), b"prior")
+
+    def test_generated_code_has_to_match_both_checks_of_the_source(self):
+        command = verified.command_for(builds.COMPILER, builds.ROOT, self.source)
+        native = verified.native
+        attempts = 0
+
+        def changed(args):
+            nonlocal attempts
+            result = native(args)
+            if "--proof-unit" in args:
+                attempts += 1
+                if attempts == 2:
+                    result["candidate_c"] += "\n"
+            return result
+
+        with patch.object(verified, "native", side_effect=changed):
+            with self.assertRaises(verified.Failure) as stale:
+                verified.build_unit(command, no_z3=True)
+        self.assertEqual(attempts, 2)
+        self.assertEqual(stale.exception.fields["code"], "stale_context")
+
+    def test_no_solver_build_fails_closed_before_linking(self):
+        self.output.write_bytes(b"previous")
+        self.env["CC"] = self.env["ZIG"] = self.script("forbidden", "touch invoked; exit 83")
+        for text, code in ((builds.INCREMENT.replace("41", "255"), "precondition"),
+                           ((builds.EXAMPLES/"area.slop").read_text(), "certificate_profile")):
+            self.source.write_text(text)
+            for command in (("run",), ("build", "-o", self.output), ("wasm", "-o", self.output)):
+                failure = self.call(*command, self.source, "--no-z3", "--json", status=1)
+                self.assertEqual(json.loads(failure.stderr)["code"], code)
+                self.assertEqual(failure.stdout, b"")
+        self.assertFalse((self.work/"invoked").exists())
+        self.assertEqual(self.output.read_bytes(), b"previous")
+        self.env["PYTHON"] = "/missing"
+        failed = self.call("check", self.source, "--no-z3", "--json", status=2)
+        message = json.loads(failed.stderr)
+        self.assertEqual(message["code"], "proof_dependencies")
+        self.assertNotIn("Z3", message["message"])
+
+    def test_local_proof_policy_is_explicit_in_suites_and_builds(self):
+        failed = self.call("run", self.source, "--json", "--", "--no-z3", status=2)
+        message = json.loads(failed.stderr)
+        self.assertEqual(message["code"], "proof_dependencies")
+        self.assertIn("--no-z3", message["message"])
+        for command in (("test", "--list"), ("check", self.source), ("wasm", self.source)):
+            for flag in ("--no-z3", "--no-verify"):
+                for left, right in (("--no-z3", flag), (flag, "--no-z3")):
+                    self.call(*command, left, right, status=2)
+        for command in (("check", self.source), ("wasm", self.source), ("lib", SERVICE, "--export", "selected")):
+            dest = () if command[0] != "lib" else ("-o", self.output)
+            self.call(*command, *dest, "--no-z3", "--proof", self.proof, status=2)
+            self.call(*command, *dest, "--proof", self.proof, "--no-z3", status=2)
+        self.call("check", self.source, "--cache-dir", self.work/"cache", "--no-z3", status=2)
+        suite = self.work/"suite.tsv"
+        suite.write_text(f"sample\t{self.source.name}\t\t\t\t0\n")
+        opts = ("test", "--no-z3", "--verify", "--suite", suite)
+        self.assertIn(b"1/1 passed", self.call(*opts).stdout)
+        self.source.write_text(policy.BAD)
+        fail = self.call(*opts, status=2)
+        self.assertIn(b"postcondition", fail.stdout + fail.stderr)
+        self.call(*opts, "--built", self.work, status=2)
+
     def test_invalid_or_stale_proof_stops_before_any_link_or_run(self):
         self.save()
         self.env["CC"] = self.script("forbidden", "touch invoked; exit 83")

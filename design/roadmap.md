@@ -63,6 +63,7 @@ A program should say what it promises and carry enough information for the compi
 | V26a · [Make a proof without Z3](../GUIDE.md#make-a-proof-without-z3) · Delivered | Create and replay fresh proofs for linear integers, Booleans and read-only integer slices. Use a fresh proof to check the linked exit instructions. |
 | V26b · [Fresh range and byte proofs](../GUIDE.md#build-a-byte-search-without-z3) · Delivered | Prove without Z3 that binary search finds the first byte at least as large as the key, or the end of the input. Check complete array witnesses and reuse arithmetic contradictions across branches. |
 | V26c · [Prove the reader from source](../GUIDE.md#prove-the-typescript-reader-from-source) · Delivered | Generate fresh proofs for the TypeScript reader on both word sizes without Z3. Check all 336 obligations across 20 functions. |
+| V27a · [Prove a build from source](../GUIDE.md#build-without-z3-or-a-saved-proof) · Delivered | Construct and replay a fresh proof in memory for native builds, Wasm, libraries and test programs. Reject a changed source file or incomplete proof before publishing. |
 
 [Try a small edit](../tools/focus.md#prove-a-generic-variant) that breaks a contract at one integer width and leaves the other intact.
 

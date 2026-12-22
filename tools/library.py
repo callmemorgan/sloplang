@@ -49,16 +49,14 @@ def validate(command, report, spec, path):
     report["executable_sha256"] = sha256(raw).hexdigest()
 
 
-def build(source, names, *, compiler, root=None, std_root=None, output=None, recheck=None, cc=None, proof=None):
+def build(source, names, *, compiler, root=None, std_root=None, output=None, recheck=None, cc=None,
+          proof=None, no_z3=False):
     if (output is None) == (recheck is None):
         raise ValueError("choose exactly one output or library to recheck")
     if not names or any(not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", n) or n == "main" for n in names):
         raise verified.Failure("code_export", "expected at least one public Slop function name")
     command = verified.command_for(compiler, ROOT, source.absolute(), root, std_root, subject=names[0])
-    if proof is not None:
-        code, report, program = verified.replay_unit(command, proof, library=True)
-    else:
-        code, report, program = verified.prove_unit(command, library=True)
+    code, report, program = verified.build_unit(command, library=True, proof=proof, no_z3=no_z3)
     from lab import codeproof, native_proof
 
     if not native_proof.supported(report["usize_bits"]):
@@ -97,19 +95,15 @@ def main():
     parser.add_argument("--export", action="append", required=True, metavar="NAME",
                         help="prove and expose a public scalar function in this module")
     parser.add_argument("--json", action="store_true")
-    parser.add_argument("--proof", type=Path, metavar="FILE", action="append",
-                        help="replay the certificate issued for the first exported name")
     dest = parser.add_mutually_exclusive_group(required=True)
     dest.add_argument("-o", "--output", type=Path, help="destination for the checked shared library")
     dest.add_argument("--recheck", type=Path, metavar="LIBRARY",
                       help="check a saved library against the source without loading it")
-    args = parser.parse_args()
-    if args.proof and len(args.proof) != 1:
-        parser.error("choose one proof file")
+    args = verified.parse_build_args(parser)
     try:
         report = build(args.file, args.export, root=args.root, std_root=args.std_root,
                        compiler=os.environ.get("SLOPC", ROOT / "build/slopc"),
-                       output=args.output, recheck=args.recheck, proof=args.proof[0] if args.proof else None)
+                       output=args.output, recheck=args.recheck, proof=args.proof, no_z3=args.no_z3)
         print(verified.describe(report, args.json))
     except verified.Failure as exc:
         return verified.diagnose(exc, args.json, allow_skip=False)

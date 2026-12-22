@@ -10,6 +10,12 @@ After [`make check`](../README.md#build-and-run), the [test runner](test.slop) c
 
 The first command lists test names. The second runs two tests and reports elapsed milliseconds for each program, excluding build time. The third runs the full suite with up to four workers.
 
+For cases within the [local proof rules](../GUIDE.md#build-without-z3-or-a-saved-proof), you can build each program with a fresh proof and no Z3 installation. This command should report `2/2 passed`.
+
+```sh
+./slop test --suite examples/contracts/tests.tsv --root examples/contracts --no-z3 increment lower_bound
+```
+
 ## Write a suite
 
 To test your own project, run `/path/to/slop test --suite tests.tsv --root .` from your project directory. Each line uses tab-separated fields for the test name, Slop source, input, expected stdout, expected stderr, exit code (0–255) and optional literal arguments. Empty fields matter. Use `\n`, `\r`, `\t`, `\\` or `\xHH` for bytes. The runner skips blank lines and lines starting with `#`.

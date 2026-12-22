@@ -5,10 +5,10 @@ if [ "$root" = "$0" ]; then root=.; fi
 
 print_help() {
     printf '%s\n' \
-        'usage: slop build [--verify | --no-verify] [--proof FILE] [--require-code-proof | --hosted] [--root DIR] [--std-root DIR] [--json] FILE -o EXECUTABLE' \
-        '       slop test [--verify | --no-verify] [--suite FILE] [--root DIR] [--std-root DIR] [--built DIR] [--list] [--timing] [--jobs N] [--timeout MS] [--retry-safe NAME] [--retries N] [NAME ...]' \
-        '       slop check [--verify | --no-verify] [--proof FILE] [--recheck EXECUTABLE] [--root DIR] [--std-root DIR] [--json] FILE' \
-        '       slop run [--verify | --no-verify] [--proof FILE] [--require-code-proof | --hosted] [--root DIR] [--std-root DIR] [--json] FILE [-- PROGRAM-ARGS...]' \
+        'usage: slop build [--verify | --no-verify] [--no-z3 | --proof FILE] [--require-code-proof | --hosted] [--root DIR] [--std-root DIR] [--json] FILE -o EXECUTABLE' \
+        '       slop test [--verify | --no-verify] [--no-z3] [--suite FILE] [--root DIR] [--std-root DIR] [--built DIR] [--list] [--timing] [--jobs N] [--timeout MS] [--retry-safe NAME] [--retries N] [NAME ...]' \
+        '       slop check [--verify | --no-verify] [--no-z3 | --proof FILE] [--recheck EXECUTABLE] [--root DIR] [--std-root DIR] [--json] FILE' \
+        '       slop run [--verify | --no-verify] [--no-z3 | --proof FILE] [--require-code-proof | --hosted] [--root DIR] [--std-root DIR] [--json] FILE [-- PROGRAM-ARGS...]' \
         '       slop focus NAME [--file FILE [--root DIR] [--std-root DIR]] [--compact] [--json]' \
         '                       [--callers | --with-callers] [--checked] [--at BYTE]' \
         '                       [--all-files] [--transitive] (caller queries)' \
@@ -21,8 +21,8 @@ print_help() {
         '       slop focus NAME --file FILE --prove --session [--details] [--import MODULE] [--against REVISION]' \
         '       slop outline < FILE' \
         '       slop certify FILE [--library NAME] [--target native|wasm32-wasi] [--no-z3] [--json] (-o PROOF | --recheck PROOF)' \
-        '       slop lib FILE [--proof FILE] --export NAME [--export NAME ...] [--json] (-o LIBRARY | --recheck LIBRARY)' \
-        '       slop wasm FILE [--verify | --no-verify] [--proof FILE] [--export NAME] [--require-code-proof] [--json] [-o OUTPUT | --recheck MODULE]' \
+        '       slop lib FILE [--no-z3 | --proof FILE] --export NAME [--export NAME ...] [--json] (-o LIBRARY | --recheck LIBRARY)' \
+        '       slop wasm FILE [--verify | --no-verify] [--no-z3 | --proof FILE] [--export NAME] [--require-code-proof] [--json] [-o OUTPUT | --recheck MODULE]' \
         '       slop grep | fd | du | jq | awk | csv | diff | parallel | xargs [arguments...]' \
         '       slop --version' \
         '' \
@@ -38,6 +38,7 @@ print_help() {
         'Add --session to try independent JSON line edits against the same revision.' \
         'Focus proofs do not emit C. Repeat --import when using its revision with --against.' \
         'Check, build, run, test and wasm require source verification by default.' \
+        'Use --no-z3 to generate and replay a fresh proof with check, build, run, test, lib or wasm.' \
         'Use --proof FILE with check, build, run, lib or wasm to replay a saved certificate without Z3.' \
         'Use --no-verify to skip proof explicitly. Native type, ownership and effect checks still run.' \
         'Use --require-code-proof to require a checked executable or --hosted to use the C runtime.' \
@@ -134,7 +135,7 @@ if [ -n "$app" ]; then
     exec "$root/build/$app" "$@"
 fi
 
-file='' output='' imports='' stdroot='' json='' cache='' stats='' verify='' profile='' recheck='' proof='' module_proofs=''
+file='' output='' imports='' stdroot='' json='' cache='' stats='' verify='' profile='' recheck='' proof='' module_proofs='' no_z3=''
 while [ "$#" -gt 0 ]; do
     case $1 in
         -h|--help) print_help; exit 0 ;;
@@ -152,8 +153,9 @@ while [ "$#" -gt 0 ]; do
             case ${2-} in ''|-*) usage ;; esac
             module_proofs=$2
             shift ;;
+        --no-z3) [ -z "$no_z3$proof" ] || usage; no_z3=--no-z3 ;;
         --proof)
-            [ -z "$proof" ] || usage
+            [ -z "$proof$no_z3" ] || usage
             case ${2-} in ''|-*) usage ;; esac
             proof=$2
             shift ;;
@@ -185,8 +187,8 @@ while [ "$#" -gt 0 ]; do
 done
 [ -n "$file" ] || usage
 if [ -n "$stats" ] && [ -z "$cache" ]; then usage; fi
-if [ "$verify" = --no-verify ] && [ -n "$profile$recheck$proof" ]; then usage; fi
-if [ -n "$proof" ] && [ -n "$cache" ]; then usage; fi
+if [ "$verify" = --no-verify ] && [ -n "$profile$recheck$proof$no_z3" ]; then usage; fi
+if [ -n "$proof$no_z3" ] && [ -n "$cache" ]; then usage; fi
 if [ -n "$module_proofs" ]; then
     [ "$verify" = --no-verify ] && [ -z "$cache" ] || usage
 fi
@@ -215,12 +217,12 @@ if [ "$proof_driver" = yes ]; then
     python=${PYTHON:-"$root/.venv/bin/python"}
     if [ -z "${PYTHON:-}" ] && [ ! -x "$python" ]; then python=python3; fi
     if ! command -v "$python" >/dev/null; then
-        if [ -n "$proof$module_proofs" ]; then
+        if [ -n "$proof$module_proofs$no_z3" ]; then
             if [ -n "$json" ]; then
-                echo '{"category":"proof","code":"proof_dependencies","message":"replaying a proof needs Python"}' >&2
+                echo '{"category":"proof","code":"proof_dependencies","message":"checking a certificate needs Python"}' >&2
                 exit 2
             fi
-            fail 'Replaying a proof needs Python. See GUIDE.md.'
+            fail 'Checking a certificate needs Python. See GUIDE.md.'
         fi
         if [ -n "$json" ]; then
             echo '{"category":"proof","code":"proof_dependencies","message":"verification needs Python and Z3"}' >&2
@@ -240,6 +242,7 @@ compile_source() {
     if [ "$proof_driver" = yes ]; then
         if [ -n "$profile" ]; then set -- "$@" "$profile"; fi
         if [ -n "$proof" ]; then set -- "$@" --proof "$proof"; fi
+        if [ -n "$no_z3" ]; then set -- "$@" --no-z3; fi
         if [ -n "$module_proofs" ]; then set -- "$@" --no-verify --module-proofs "$module_proofs"; fi
         if [ "$phase" = confirm ]; then set -- "$@" --receipt "$receipt"; fi
         if [ "$mode" = check ]; then
