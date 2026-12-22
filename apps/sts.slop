@@ -1,0 +1,148 @@
+// Parse each file named in a list and describe the trees.
+use apps.ts.parser.{Parsed,parse}
+use apps.ts.state.{P,text_of}
+use apps.ts.tables.{identifier_starts,identifier_parts,keywords,long_keywords}
+use std.io.{FileError,read}
+
+fn ends(path tail:Bytes)->Bool !{} = path.len>=tail.len && path[path.len-tail.len..path.len]==tail
+fn ambient(path:Bytes)->Bool = ends(path,".d.ts") || ends(path,".d.mts") || ends(path,".d.cts")
+
+// TypeScript drops a byte order mark before it counts positions.
+fn unmarked(src:Bytes)->Bytes = {
+  if src.len>=3 && src[0]==239 && src[1]==187 && src[2]==191 { return src[3..src.len] }
+  src
+}
+
+fn mix(h:u32,x:usize)->u32 !{} = h*%16777619+%u32(x)
+
+// Visit a node and its children in order. A list adds nothing of its own.
+fn show(p:P,n depth:usize)->Unit = {
+  for i in 0..depth { print_bytes(" ") }
+  for i in 0..4 {
+    write_num(word_get(p.n,n*8+i))
+    print_bytes(" ")
+  }
+  print_line(text_of(p,n))
+  each(p,n,depth+1)
+}
+fn each(p:P,n depth:usize)->Unit = {
+  let first=word_get(p.n,n*8+4)
+  for i in first..first+word_get(p.n,n*8+5) {
+    let c=word_get(p.kids,i)
+    if c>=4294967296 {
+      let l=(c-4294967296)*5
+      let start=word_get(p.ls,l+2)
+      for j in start..start+word_get(p.ls,l+3) { show(p,word_get(p.kids,j),depth) }
+    }
+    else if c!=0 { show(p,c,depth) }
+  }
+}
+// The same walk, folded into a number.
+fn fold(p:P,n:usize,seed:u32)->u32 = {
+  let mut h=seed
+  for i in 0..4 { h=mix(h,word_get(p.n,n*8+i)) }
+  let text=text_of(p,n)
+  h=mix(h,text.len)
+  for i in 0..text.len { h=mix(h,widen(text[i])) }
+  let first=word_get(p.n,n*8+4)
+  for i in first..first+word_get(p.n,n*8+5) {
+    let c=word_get(p.kids,i)
+    if c>=4294967296 {
+      let l=(c-4294967296)*5
+      let start=word_get(p.ls,l+2)
+      for j in start..start+word_get(p.ls,l+3) { h=fold(p,word_get(p.kids,j),h) }
+    }
+    else if c!=0 { h=fold(p,c,h) }
+  }
+  mix(h,1)
+}
+// TypeScript sorts the errors and drops exact repeats when it reports them,
+// so the order does not count here and a repeat adds nothing.
+fn repeated(e:Words,i:usize)->Bool = {
+  for j in 0..i {
+    if word_get(e,j*3)==word_get(e,i*3) && word_get(e,j*3+1)==word_get(e,i*3+1) &&
+      word_get(e,j*3+2)==word_get(e,i*3+2) { return true }
+  }
+  false
+}
+fn fold_errors(e:Words)->u32 = {
+  let mut sum:u32=0
+  for i in 0..word_len(e)/3 {
+    if !repeated(e,i) {
+      let mut h:u32=2166136261
+      for j in 0..3 { h=mix(h,word_get(e,i*3+j)) }
+      sum=sum+%h
+    }
+  }
+  sum
+}
+
+fn main()->usize = {
+  if argc()!=2 {
+    err_line("usage: sts tree|hash|time FILE")
+    err_line("  tree prints one file. hash and time read a list of files.")
+    return 2
+  }
+  let starts=identifier_starts()
+  let parts=identifier_parts()
+  let names=keywords()
+  let near=long_keywords()
+  let list=match read(arg(1)) {
+    Ok(data) => data,
+    Err(e) => {
+      err_line("cannot read the file")
+      return 1
+    }
+  }
+  if arg(0)=="tree" {
+    let t=parse(unmarked(list),starts,parts,names,near,ends(arg(1),".tsx"),ambient(arg(1)))
+    show(t.p,t.root,0)
+    for i in 0..word_len(t.p.errors)/3 {
+      print_bytes("error")
+      for j in 0..3 {
+        print_bytes(" ")
+        write_num(word_get(t.p.errors,i*3+j))
+      }
+      print_line("")
+    }
+    return 0
+  }
+  let hashing=arg(0)=="hash"
+  let mut bytes=0
+  let mut nodes=0
+  let mut spent=0
+  let mut from=0
+  while from<list.len decreases list.len-from {
+    let stop=find_byte(list,from,10)
+    let path=list[from..stop]
+    from=stop+1
+    scratch {
+      match read(path) {
+        Err(e) => { err_line(path) },
+        Ok(src) => {
+          let t0=monotonic_ms()
+          let t=parse(unmarked(src),starts,parts,names,near,ends(path,".tsx"),ambient(path))
+          spent=spent+monotonic_ms()-t0
+          bytes=bytes+src.len
+          nodes=nodes+word_len(t.p.n)/8
+          if hashing {
+            write_num(usize(fold(t.p,t.root,2166136261)))
+            print_bytes(" ")
+            write_num(usize(fold_errors(t.p.errors)))
+            print_bytes(" ")
+            print_line(path)
+          }
+        }
+      }
+    }
+  }
+  if !hashing {
+    write_num(bytes)
+    print_bytes(" bytes ")
+    write_num(nodes)
+    print_bytes(" nodes ")
+    write_num(spent)
+    print_line(" ms")
+  }
+  0
+}

@@ -1,0 +1,348 @@
+// The parser's state: the current token, the syntax tree and its lists.
+use apps.ts.kinds.{k_AsteriskEqualsToken,k_BreakKeyword,k_CloseBraceToken,k_EndOfFile,k_EqualsToken,
+  k_GreaterThanToken,k_Identifier,k_LessThanLessThanToken,k_LessThanToken,k_QuestionQuestionToken,
+  k_QuestionToken,k_SemicolonToken,k_SourceKeyword}
+use apps.ts.codes.{d_Keywords_cannot_contain_escape_characters,d_X_0_expected}
+use apps.ts.flags.{f_HasJSDoc,f_PossiblyContainsDeprecatedTag,f_ThisNodeHasError}
+use apps.ts.scanner.{Scan,Tok,scan,template,greater,regex,trivia,jsx_text,jsx_name,jsx_gap,jsx_value,report,has,with,
+  s_tok,s_full,s_start,s_end,s_flags,s_raw,s_jsx,s_quiet,s_failed}
+
+// Every field is a shared handle, so a function can take the parser by value,
+// change it and still return a result.
+pub type P = {src:Bytes,sc:Scan,s:Words,n:Words,kids:Words,ls:Words,open:Words,awaits:Words,errors:Words,
+  arrows:Words,texts:Strings,val:Buffer,near:Bytes}
+
+// Slots of `s` after those of the scanner.
+pub fn s_ctx()->usize !{} = 9
+pub fn s_await()->usize !{} = 10
+pub fn s_lists()->usize !{} = 11
+pub fn s_source()->usize !{} = 12
+pub fn s_value()->usize !{} = 13
+pub fn s_texts()->usize !{} = 14
+
+pub fn is_keyword(t:usize)->Bool !{} = t>=k_BreakKeyword() && t<=k_SourceKeyword()
+pub fn wordy(t:usize)->Bool !{} = t>=k_Identifier()
+
+// Token helpers. `nx` moves on and reports a keyword spelled with escapes.
+pub fn tk(self:P)->usize = word_get(self.s,s_tok())
+pub fn pos(self:P)->usize = word_get(self.s,s_full())
+pub fn tok_start(self:P)->usize = word_get(self.s,s_start())
+pub fn tok_flags(self:P)->usize = word_get(self.s,s_flags())
+pub fn lb(self:P)->Bool = tok_flags()%2==1
+pub fn tok_text(self:P)->Bytes = self.src[tok_start()..word_get(self.s,s_end())]
+pub fn jsx(self:P)->Bool = word_get(self.s,s_jsx())!=0
+pub fn bad_escape(self:P)->Bool = has(tok_flags(),2048)
+pub fn skip_trivia(self:P,at:usize)->usize = trivia(self.src,at)
+
+pub fn take(self:P,full:usize,t:Tok)->usize = {
+  set(s_tok(),t.kind)
+  set(s_full(),full)
+  set(s_start(),t.start)
+  set(s_end(),t.end)
+  set(s_flags(),t.flags)
+  set(s_raw(),if t.raw then 1 else 0)
+  set(s_value(),t.start+1)
+  t.kind
+}
+pub fn token(self:P)->Tok = Tok(tk(),tok_start(),word_get(self.s,s_end()),tok_flags(),word_get(self.s,s_raw())==1)
+pub fn nx_plain(self:P)->usize = {
+  let from=word_get(self.s,s_end())
+  let t=scan(self.sc,from)
+  take(from,t)
+}
+pub fn nx(self:P)->usize = {
+  if is_keyword(tk()) && (has(tok_flags(),1024) || has(tok_flags(),8)) {
+    err(d_Keywords_cannot_contain_escape_characters())
+  }
+  nx_plain()
+}
+pub fn rescan_greater(self:P)->usize = {
+  if tk()==k_GreaterThanToken() {
+    let t=greater(self.sc,token())
+    set(s_tok(),t.kind)
+    set(s_end(),t.end)
+  }
+  tk()
+}
+pub fn shorten(self:P,from to:usize)->usize = {
+  if tk()==from {
+    set(s_tok(),to)
+    set(s_end(),tok_start()+1)
+  }
+  tk()
+}
+pub fn rescan_less(self:P)->usize = shorten(k_LessThanLessThanToken(),k_LessThanToken())
+pub fn rescan_asterisk(self:P)->Unit = {
+  let t=shorten(k_AsteriskEqualsToken(),k_EqualsToken())
+}
+pub fn rescan_question(self:P)->Unit = {
+  let t=shorten(k_QuestionQuestionToken(),k_QuestionToken())
+}
+pub fn rescan_slash(self:P)->usize = {
+  let t=regex(self.sc,token())
+  take(pos(),t)
+}
+pub fn rescan_template(self:P,tagged:Bool)->Unit = {
+  let t=template(self.sc,tok_start(),tok_flags(),!tagged)
+  let kind=take(pos(),t)
+}
+pub fn next_jsx(self:P)->usize = {
+  let from=word_get(self.s,s_end())
+  let t=jsx_text(self.sc,from,tok_flags())
+  take(from,t)
+}
+pub fn rescan_jsx(self:P)->Unit = {
+  let from=pos()
+  let t=jsx_text(self.sc,from,tok_flags())
+  let kind=take(from,t)
+}
+pub fn rescan_jsx_name(self:P)->Unit = {
+  if wordy(tk()) {
+    let t=jsx_name(self.sc,token())
+    let kind=take(pos(),t)
+  }
+}
+// A string starts where the gap before it does, but any other token does not.
+pub fn next_jsx_value(self:P)->usize = {
+  let from=word_get(self.s,s_end())
+  let gap=jsx_gap(self.sc,from)
+  let t=jsx_value(self.sc,gap,tok_flags())
+  let src=self.src
+  let quote=gap<src.len && (src[gap]==34 || src[gap]==39)
+  take(if quote then from else gap,t)
+}
+
+pub fn opt(self:P,kind:usize)->Bool = {
+  if tk()!=kind { return false }
+  skip()
+  true
+}
+pub fn exp(self:P,kind:usize)->Bool = exp_as(kind,0,true)
+pub fn exp_as(self:P,kind code:usize,advance:Bool)->Bool = {
+  if tk()==kind {
+    if advance { skip() }
+    return true
+  }
+  err(if code!=0 then code else d_X_0_expected())
+  false
+}
+// The same two steps where a branch must give Unit.
+pub fn need(self:P,kind:usize)->Unit = {
+  let ok=exp(kind)
+}
+pub fn skip(self:P)->Unit = {
+  let t=nx()
+}
+pub fn drop(self:P,kind:usize)->Unit = {
+  let ok=opt(kind)
+}
+pub fn end_semi(self:P)->Unit = {
+  let ok=semi()
+}
+pub fn skip_jsx(self:P)->Unit = {
+  let t=next_jsx()
+}
+pub fn optk(self:P,kind:usize)->usize = if tk()==kind then token_node() else 0
+pub fn expk(self:P,kind:usize)->usize = {
+  if tk()==kind { return token_node() }
+  err(d_X_0_expected())
+  m0(kind,pos())
+}
+pub fn token_node(self:P)->usize = {
+  let at=pos()
+  let kind=tk()
+  skip()
+  m0(kind,at)
+}
+pub fn literal(self:P)->usize = token_text_node()
+pub fn token_text_node(self:P)->usize = {
+  let at=pos()
+  let kind=tk()
+  let flags=tok_flags()
+  let text=token_value()
+  skip()
+  with_text(aux(m0(kind,at),flags),text)
+}
+pub fn can_end(self:P)->Bool = tk()==k_SemicolonToken() || tk()==k_CloseBraceToken() || tk()==k_EndOfFile() || lb()
+pub fn try_semi(self:P)->Bool = {
+  if !can_end() { return false }
+  drop(k_SemicolonToken())
+  true
+}
+pub fn semi(self:P)->Bool = try_semi() || exp(k_SemicolonToken())
+pub fn err(self:P,code:usize)->Unit = report(self.sc,code,tok_start(),word_get(self.s,s_end()))
+pub fn err_at(self:P,start end code:usize)->Unit = report(self.sc,code,start,end)
+
+// Everything a failed attempt may have changed.
+pub type Spot = {tok:usize,full:usize,start:usize,end:usize,flags:usize,raw:usize,failed:usize,ctx:usize,
+  await:usize,errors:usize,nodes:usize,kids:usize,lists:usize}
+pub fn mark(self:P)->Spot = Spot(tk(),pos(),tok_start(),word_get(self.s,s_end()),tok_flags(),
+  word_get(self.s,s_raw()),word_get(self.s,s_failed()),ctx(),word_get(self.s,s_await()),
+  word_len(self.errors),word_len(self.n),word_len(self.kids),word_len(self.ls))
+pub fn restore(self:P,m:Spot)->Unit = {
+  set(s_tok(),m.tok)
+  set(s_full(),m.full)
+  set(s_start(),m.start)
+  set(s_end(),m.end)
+  set(s_flags(),m.flags)
+  set(s_raw(),m.raw)
+  set(s_failed(),m.failed)
+  set(s_ctx(),m.ctx)
+  set(s_await(),m.await)
+}
+pub fn rewind(self:P,m:Spot)->Unit = {
+  restore(m)
+  word_truncate(self.errors,m.errors)
+  word_truncate(self.n,m.nodes)
+  word_truncate(self.kids,m.kids)
+  word_truncate(self.ls,m.lists)
+}
+
+// A text is twice its slice of the source, or one more than twice its
+// index among the cooked texts.
+pub fn token_value(self:P)->usize = {
+  let start=tok_start()
+  let end=word_get(self.s,s_end())
+  if word_get(self.s,s_raw())==1 { return (start+(end-start)*4294967296)*2 }
+  if word_get(self.s,s_value())!=start+1 {
+    // A lookahead has overwritten the text, so read it again.
+    set(s_quiet(),1)
+    let src=self.src
+    let t=if src[start]==125 || src[start]==96 then template(self.sc,start,0,false) else scan(self.sc,start)
+    set(s_quiet(),0)
+    set(s_value(),start+1)
+  }
+  let i=word_get(self.s,s_texts())
+  text_set(self.texts,i,buf_bytes(self.val))
+  set(s_texts(),i+1)
+  i*2+1
+}
+pub fn text_of(self:P,n:usize)->Bytes = text_at(word_get(self.n,n*8+7))
+pub fn text_at(self:P,t:usize)->Bytes = {
+  if t%2==1 { return text_get(self.texts,t/2) }
+  let start=t/2%4294967296
+  self.src[start..start+t/8589934592]
+}
+pub fn with_text(self:P,n text:usize)->usize = {
+  word_set(self.n,n*8+7,text)
+  n
+}
+
+// Nodes are eight words: kind, start, end, flags, first child, child count,
+// an extra number and the text. Children and list items share `kids`.
+pub fn list_bit()->usize !{} = 4294967296
+pub fn raw_node(self:P,kind start end:usize)->usize = {
+  let n=word_len(self.n)/8
+  word_push(self.n,kind)
+  word_push(self.n,start)
+  word_push(self.n,end)
+  word_push(self.n,0)
+  word_push(self.n,word_len(self.kids))
+  word_push(self.n,0)
+  word_push(self.n,0)
+  word_push(self.n,0)
+  n
+}
+pub fn m0(self:P,kind at:usize)->usize = {
+  let n=raw_node(kind,at,pos())
+  let failed=word_get(self.s,s_failed())
+  if failed!=0 { set(s_failed(),0) }
+  word_set(self.n,n*8+3,ctx()+(if failed!=0 then f_ThisNodeHasError() else 0))
+  n
+}
+pub fn kid(self:P,n child:usize)->usize = {
+  word_push(self.kids,child)
+  word_set(self.n,n*8+5,word_get(self.n,n*8+5)+1)
+  n
+}
+pub fn m1(self:P,kind at a:usize)->usize = kid(m0(kind,at),a)
+pub fn m2(self:P,kind at a b:usize)->usize = kid(m1(kind,at,a),b)
+pub fn m3(self:P,kind at a b c:usize)->usize = kid(m2(kind,at,a,b),c)
+pub fn m4(self:P,kind at a b c d:usize)->usize = kid(m3(kind,at,a,b,c),d)
+pub fn m5(self:P,kind at a b c d e:usize)->usize = kid(m4(kind,at,a,b,c,d),e)
+pub fn m6(self:P,kind at a b c d e f:usize)->usize = kid(m5(kind,at,a,b,c,d,e),f)
+pub fn m7(self:P,kind at a b c d e f g:usize)->usize = kid(m6(kind,at,a,b,c,d,e,f),g)
+pub fn m8(self:P,kind at a b c d e f g h:usize)->usize = kid(m7(kind,at,a,b,c,d,e,f,g),h)
+pub fn aux(self:P,n value:usize)->usize = {
+  word_set(self.n,n*8+6,value)
+  n
+}
+pub fn finish_at(self:P,n end:usize)->usize = {
+  word_set(self.n,n*8+2,end)
+  n
+}
+pub fn kind_of(self:P,n:usize)->usize = word_get(self.n,n*8)
+pub fn set_kind(self:P,n kind:usize)->Unit = word_set(self.n,n*8,kind)
+pub fn nflags(self:P,n:usize)->usize = word_get(self.n,n*8+3)
+pub fn set_nflags(self:P,n flags:usize)->Unit = word_set(self.n,n*8+3,flags)
+pub fn slot(self:P,n i:usize)->usize = word_get(self.kids,word_get(self.n,n*8+4)+i)
+pub fn npos(self:P,n:usize)->usize =
+  if n>=list_bit() then word_get(self.ls,(n-list_bit())*5) else word_get(self.n,n*8+1)
+pub fn nend(self:P,n:usize)->usize =
+  if n>=list_bit() then word_get(self.ls,(n-list_bit())*5+1) else word_get(self.n,n*8+2)
+pub fn is_missing(self:P,n:usize)->Bool = n==0 || (npos(n)==nend(n) && kind_of(n)!=k_EndOfFile())
+
+pub fn new_list(self:P,at end first count missing:usize)->usize = {
+  let id=word_len(self.ls)/5
+  word_push(self.ls,at)
+  word_push(self.ls,end)
+  word_push(self.ls,first)
+  word_push(self.ls,count)
+  word_push(self.ls,missing)
+  list_bit()+id
+}
+// Move the open items above `first` into a finished list.
+pub fn close_list(self:P,at end first:usize)->usize = {
+  let start=word_len(self.kids)
+  let count=word_len(self.open)-first
+  for i in 0..count { word_push(self.kids,word_get(self.open,first+i)) }
+  word_truncate(self.open,first)
+  new_list(at,end,start,count,0)
+}
+pub fn list_of(self:P,n at end:usize)->usize = {
+  let start=word_len(self.kids)
+  word_push(self.kids,n)
+  new_list(at,end,start,1,0)
+}
+pub fn missing_list(self:P)->usize = new_list(pos(),pos(),0,0,1)
+pub fn is_missing_list(self:P,l:usize)->Bool = word_get(self.ls,(l-list_bit())*5+4)==1
+pub fn lcount(self:P,l:usize)->usize = if l==0 then 0 else word_get(self.ls,(l-list_bit())*5+3)
+pub fn litem(self:P,l i:usize)->usize = word_get(self.kids,word_get(self.ls,(l-list_bit())*5+2)+i)
+pub fn replace_last(self:P,l n end:usize)->Unit = {
+  let at=(l-list_bit())*5
+  word_set(self.ls,at+1,end)
+  word_set(self.kids,word_get(self.ls,at+2)+word_get(self.ls,at+3)-1,n)
+}
+pub fn mod_has(self:P,mods kind:usize)->Bool = {
+  for i in 0..lcount(mods) { if kind_of(litem(mods,i))==kind { return true } }
+  false
+}
+
+// Bits: 1 has a JSDoc comment, 2 the comment names @deprecated.
+pub fn jd(self:P)->usize = {
+  let f=tok_flags()
+  if !has(f,2) then 0 else if has(f,131072) then 3 else 1
+}
+pub fn doc(self:P,n js:usize)->usize = {
+  if js%2==1 {
+    let f=with(nflags(n),f_HasJSDoc())
+    set_nflags(n,if js==3 then with(f,f_PossiblyContainsDeprecatedTag()) else f)
+  }
+  n
+}
+
+// State.
+pub fn set(self:P,slot value:usize)->Unit = word_set(self.s,slot,value)
+pub fn ctx(self:P)->usize = word_get(self.s,s_ctx())
+pub fn setc(self:P,flag:usize,value:Bool)->Unit = {
+  let now=ctx()
+  if has(now,flag)!=value { set(s_ctx(),if value then now+flag else now-flag) }
+}
+pub fn source_flag(self:P,flag:usize)->Unit = set(s_source(),with(word_get(self.s,s_source()),flag))
+pub fn pow2(n:usize)->usize !{} = {
+  let mut v=1
+  for i in 0..n { v=v*2 }
+  v
+}
+pub fn seen_not_arrow(self:P,at:usize)->Bool = has(word_get(self.arrows,at/32),pow2(at%32))
+pub fn note_not_arrow(self:P,at:usize)->Unit = word_set(self.arrows,at/32,with(word_get(self.arrows,at/32),pow2(at%32)))

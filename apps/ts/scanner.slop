@@ -1,0 +1,987 @@
+// The TypeScript scanner over UTF-8 bytes, after scanner.go in TypeScript 7.1.
+use apps.ts.kinds.{k_AmpersandAmpersandEqualsToken,k_AmpersandAmpersandToken,k_AmpersandEqualsToken,k_AmpersandToken,
+  k_AsteriskAsteriskEqualsToken,k_AsteriskAsteriskToken,k_AsteriskEqualsToken,k_AsteriskToken,
+  k_AtToken,k_BarBarEqualsToken,k_BarBarToken,k_BarEqualsToken,k_BarToken,k_BigIntLiteral,
+  k_CaretEqualsToken,k_CaretToken,k_CloseBraceToken,k_CloseBracketToken,k_CloseParenToken,
+  k_ColonToken,k_CommaToken,k_ConflictMarkerTrivia,k_DotDotDotToken,k_DotToken,k_EndOfFile,
+  k_EqualsEqualsEqualsToken,k_EqualsEqualsToken,k_EqualsGreaterThanToken,k_EqualsToken,
+  k_ExclamationEqualsEqualsToken,k_ExclamationEqualsToken,k_ExclamationToken,
+  k_GreaterThanEqualsToken,k_GreaterThanGreaterThanEqualsToken,
+  k_GreaterThanGreaterThanGreaterThanEqualsToken,k_GreaterThanGreaterThanGreaterThanToken,
+  k_GreaterThanGreaterThanToken,k_GreaterThanToken,k_Identifier,k_JsxText,k_JsxTextAllWhiteSpaces,
+  k_LessThanEqualsToken,k_LessThanLessThanEqualsToken,k_LessThanLessThanToken,k_LessThanSlashToken,
+  k_LessThanToken,k_MinusEqualsToken,k_MinusMinusToken,k_MinusToken,k_NoSubstitutionTemplateLiteral,
+  k_NonTextFileMarkerTrivia,k_NumericLiteral,k_OpenBraceToken,k_OpenBracketToken,k_OpenParenToken,
+  k_PercentEqualsToken,k_PercentToken,k_PlusEqualsToken,k_PlusPlusToken,k_PlusToken,
+  k_PrivateIdentifier,k_QuestionDotToken,k_QuestionQuestionEqualsToken,k_QuestionQuestionToken,
+  k_QuestionToken,k_RegularExpressionLiteral,k_SemicolonToken,k_SlashEqualsToken,k_SlashToken,
+  k_StringLiteral,k_TemplateHead,k_TemplateMiddle,k_TemplateTail,k_TildeToken,k_Unknown}
+use apps.ts.codes.{d_A_bigint_literal_cannot_use_exponential_notation,d_A_bigint_literal_must_be_an_integer,
+  d_An_extended_Unicode_escape_value_must_be_between_0x0_and_0x10FFFF_inclusive,
+  d_An_identifier_or_keyword_cannot_immediately_follow_a_numeric_literal,d_Asterisk_Slash_expected,
+  d_Binary_digit_expected,d_Decimals_with_leading_zeros_are_not_allowed,d_Digit_expected,
+  d_Escape_sequence_0_is_not_allowed,d_File_appears_to_be_binary,d_Hexadecimal_digit_expected,
+  d_Invalid_character,d_Merge_conflict_marker_encountered,
+  d_Multiple_consecutive_numeric_separators_are_not_permitted,
+  d_Numeric_separators_are_not_allowed_here,d_Octal_digit_expected,
+  d_Octal_escape_sequences_are_not_allowed_Use_the_syntax_0,
+  d_Octal_literals_are_not_allowed_Use_the_syntax_0,d_Unexpected_end_of_text,
+  d_Unexpected_token_Did_you_mean_or_gt,d_Unexpected_token_Did_you_mean_or_rbrace,
+  d_Unterminated_Unicode_escape_sequence,d_Unterminated_regular_expression_literal,
+  d_Unterminated_string_literal,d_Unterminated_template_literal,
+  d_X_can_only_be_used_at_the_start_of_a_file}
+
+pub type Scan = {src:Bytes,starts:Words,parts:Words,words:WordMap,val:Buffer,errors:Words,st:Words}
+// A raw value is the source text of the token. Otherwise it is in val.
+pub type Tok = {kind:usize,start:usize,end:usize,flags:usize,raw:Bool}
+type Step = {pos:usize,flags:usize}
+type Char = {code:usize,size:usize}
+type Punct = {kind:usize,len:usize}
+
+pub fn scanner(src:Bytes,starts parts:Words,words:WordMap,val:Buffer,errors st:Words)->Scan =
+  Scan(src,starts,parts,words,val,errors,st)
+
+pub fn with(flags bit:usize)->usize !{} = if flags/bit%2==1 then flags else flags+bit
+pub fn has(flags bit:usize)->Bool !{} = flags/bit%2==1
+
+// Byte zero stands in for the end of the text, as NaN does in JavaScript.
+fn at(s:Bytes,i:usize)->usize !{} = if i<s.len then widen(s[i]) else 0
+fn low6(b:usize)->usize !{} = b%64
+fn tail(b:usize)->Bool !{} = b>=128 && b<192
+
+// Bytes that are not UTF-8 count one at a time as U+FFFD.
+fn char_at(s:Bytes,i:usize)->Char !{} = {
+  let b=at(s,i)
+  if b<128 { return Char(b,1) }
+  let c=at(s,i+1)
+  if b<194 || b>244 || !tail(c) { return Char(65533,1) }
+  if b<224 { return Char(b%32*64+low6(c),2) }
+  let d=at(s,i+2)
+  if !tail(d) || (b==224 && c<160) || (b==237 && c>=160) { return Char(65533,1) }
+  if b<240 { return Char(b%16*4096+low6(c)*64+low6(d),3) }
+  let e=at(s,i+3)
+  if !tail(e) || (b==240 && c<144) || (b==244 && c>=144) { return Char(65533,1) }
+  Char(b%8*262144+low6(c)*4096+low6(d)*64+low6(e),4)
+}
+
+fn digit(c:usize)->Bool !{} = c>=48 && c<=57
+fn octal(c:usize)->Bool !{} = c>=48 && c<=55
+fn hex(c:usize)->Bool !{} = digit(c) || (c>=65 && c<=70) || (c>=97 && c<=102)
+fn hex_value(c:usize)->usize !{} = if c<=57 then c-48 else if c<=70 then c-55 else c-87
+fn letter(c:usize)->Bool !{} = (c>=97 && c<=122) || (c>=65 && c<=90)
+fn ascii_word(c:usize)->Bool !{} = letter(c) || digit(c) || c==95 || c==36
+
+fn in_ranges(t:Words,c:usize)->Bool = {
+  let mut lo=0
+  let mut hi=word_len(t)/2
+  while lo<hi decreases hi-lo {
+    let mid=lo+(hi-lo)/2
+    if c<word_get(t,mid*2) { hi=mid }
+    else if c>word_get(t,mid*2+1) { lo=mid+1 }
+    else { return true }
+  }
+  false
+}
+fn id_start(s:Scan,c:usize)->Bool =
+  if c<128 then letter(c) || c==95 || c==36 else in_ranges(s.starts,c)
+fn id_part(s:Scan,c:usize)->Bool =
+  if c<128 then ascii_word(c) else in_ranges(s.parts,c)
+
+fn blank(c:usize)->Bool !{} = c==32 || (c>=9 && c<=12 && c!=10) || c==160 || c==133 ||
+  c==5760 || (c>=8192 && c<=8203) || c==8239 || c==8287 || c==12288 || c==65279
+fn wide_break(s:Bytes,i:usize)->Bool !{} =
+  at(s,i)==226 && at(s,i+1)==128 && (at(s,i+2)==168 || at(s,i+2)==169)
+fn line_break(s:Bytes,i:usize)->Bool !{} = {
+  let c=at(s,i)
+  c==10 || c==13 || (c==226 && wide_break(s,i))
+}
+pub fn line_end(s:Bytes,from:usize)->usize !{} = {
+  let mut i=from
+  while i<s.len && !line_break(s,i) decreases s.len-i { i=i+1 }
+  i
+}
+
+// Join a surrogate pair written as two escapes into one scalar.
+fn put_code(dst:Buffer,code:usize)->Unit = {
+  if code<128 { buf_push(dst,narrow(code)) }
+  else if code<2048 {
+    buf_push(dst,narrow(192+code/64))
+    buf_push(dst,narrow(128+code%64))
+  }
+  else if code>=65536 {
+    buf_push(dst,narrow(240+code/262144))
+    buf_push(dst,narrow(128+code/4096%64))
+    buf_push(dst,narrow(128+code/64%64))
+    buf_push(dst,narrow(128+code%64))
+  }
+  else {
+    if code>=56320 && code<=57343 && buf_size(dst)>=3 {
+      let prior=buf_bytes(dst)
+      let n=prior.len-3
+      if at(prior,n)==237 && at(prior,n+1)>=160 && at(prior,n+1)<176 {
+        let high=(at(prior,n+1)-160)*64+low6(at(prior,n+2))
+        buf_truncate(dst,n)
+        put_code(dst,65536+high*1024+code-56320)
+        return ()
+      }
+    }
+    buf_push(dst,narrow(224+code/4096))
+    buf_push(dst,narrow(128+code/64%64))
+    buf_push(dst,narrow(128+code%64))
+  }
+}
+
+type Hex = {end:usize,value:usize}
+// An out-of-range value stays above the last scalar.
+fn hex_run(src:Bytes,from limit:usize)->Hex !{} = {
+  let mut i=from
+  let mut value=0
+  while i<limit && hex(at(src,i)) decreases limit-i {
+    value=if value>1114111 then value else value*16+hex_value(at(src,i))
+    i=i+1
+  }
+  Hex(i,value)
+}
+
+// `from` is the backslash in \u{...}.
+fn long_escape(s:Scan,from flags:usize,tell:Bool)->Step = {
+  let run=hex_run(s.src,from+3,s.src.len)
+  let mut i=run.end
+  let mut good=run.end>from+3
+  if !good {
+    if tell { report(s,d_Hexadecimal_digit_expected(),i,i) }
+  }
+  else {
+    if run.value>1114111 {
+      if tell { report(s,d_An_extended_Unicode_escape_value_must_be_between_0x0_and_0x10FFFF_inclusive(),from+3,i) }
+      good=false
+    }
+    if i>=s.src.len {
+      if tell { report(s,d_Unexpected_end_of_text(),i,i) }
+      good=false
+    }
+    else if at(s.src,i)==125 { i=i+1 }
+    else {
+      if tell { report(s,d_Unterminated_Unicode_escape_sequence(),i,i) }
+      good=false
+    }
+  }
+  if good {
+    put_code(s.val,run.value)
+    return Step(i,with(flags,8))
+  }
+  buf_append(s.val,s.src[from..i])
+  Step(i,with(flags,2048))
+}
+
+fn fixed_escape(s:Scan,from count flags bit:usize,tell:Bool)->Step = {
+  let limit=from+2+count
+  let run=hex_run(s.src,from+2,if limit<s.src.len then limit else s.src.len)
+  // TypeScript sets the \u flag before it reads the digits.
+  let f=if count==4 || run.end==limit then with(flags,bit) else flags
+  if run.end<limit {
+    if tell { report(s,d_Hexadecimal_digit_expected(),run.end,run.end) }
+    buf_append(s.val,s.src[from..run.end])
+    return Step(run.end,with(f,2048))
+  }
+  put_code(s.val,run.value)
+  Step(run.end,f)
+}
+
+fn octal_escape(s:Scan,from flags:usize,tell:Bool)->Step = {
+  let first=at(s.src,from+1)
+  let limit=if first<=51 then from+4 else from+3
+  let mut i=from+2
+  let mut value=first-48
+  while i<limit && octal(at(s.src,i)) decreases limit-i {
+    value=value*8+at(s.src,i)-48
+    i=i+1
+  }
+  if tell {
+    report(s,d_Octal_escape_sequences_are_not_allowed_Use_the_syntax_0(),from,i)
+    put_code(s.val,value)
+  }
+  else { buf_append(s.val,s.src[from..i]) }
+  Step(i,with(flags,2048))
+}
+
+fn escape(s:Scan,from flags:usize,tell:Bool)->Step = {
+  let i=from+1
+  if i>=s.src.len {
+    report(s,d_Unexpected_end_of_text(),i,i)
+    return Step(i,flags)
+  }
+  let c=at(s.src,i)
+  if c==48 && !digit(at(s.src,i+1)) {
+    buf_push(s.val,0)
+    return Step(i+1,flags)
+  }
+  if octal(c) { return octal_escape(s,from,flags,tell) }
+  if digit(c) {
+    if tell {
+      report(s,d_Escape_sequence_0_is_not_allowed(),from,i+1)
+      buf_push(s.val,narrow(c))
+    }
+    else { buf_append(s.val,s.src[from..i+1]) }
+    return Step(i+1,with(flags,2048))
+  }
+  if c==117 {
+    return if at(s.src,i+1)==123 then long_escape(s,from,flags,tell) else fixed_escape(s,from,4,flags,1024,tell)
+  }
+  if c==120 { return fixed_escape(s,from,2,flags,4096,tell) }
+  if c==13 { return Step(if at(s.src,i+1)==10 then i+2 else i+1,flags) }
+  if c==10 { return Step(i+1,flags) }
+  if c==226 && wide_break(s.src,i) { return Step(i+3,flags) }
+  let plain=if c==98 then 8 else if c==116 then 9 else if c==110 then 10
+    else if c==118 then 11 else if c==102 then 12 else if c==114 then 13 else c
+  buf_push(s.val,narrow(plain))
+  Step(i+1,flags)
+}
+
+fn quoted(s:Scan,start flags:usize,jsx:Bool)->Tok = {
+  let quote=at(s.src,start)
+  let mut i=start+1
+  let mut from=i
+  let mut f=if quote==39 then with(flags,65536) else flags
+  let mut closed=0
+  while i<s.src.len decreases s.src.len-i {
+    let c=at(s.src,i)
+    if c==quote {
+      closed=1
+      break
+    }
+    if !jsx && (c==10 || c==13) { break }
+    if c==92 && !jsx {
+      buf_append(s.val,s.src[from..i])
+      let next=escape(s,i,f,true)
+      i=next.pos
+      f=next.flags
+      from=i
+    }
+    else { i=i+1 }
+  }
+  buf_append(s.val,s.src[from..i])
+  if closed==0 {
+    f=with(f,4)
+    report(s,d_Unterminated_string_literal(),i,i)
+  }
+  Tok(k_StringLiteral(),start,i+closed,f,false)
+}
+
+pub fn template(s:Scan,start flags:usize,tell:Bool)->Tok = {
+  buf_clear(s.val)
+  let head=at(s.src,start)==96
+  let mut i=start+1
+  let mut from=i
+  let mut f=flags
+  while i<s.src.len decreases s.src.len-i {
+    let c=at(s.src,i)
+    if c==96 {
+      buf_append(s.val,s.src[from..i])
+      return Tok(if head then k_NoSubstitutionTemplateLiteral() else k_TemplateTail(),start,i+1,f,false)
+    }
+    if c==36 && at(s.src,i+1)==123 {
+      buf_append(s.val,s.src[from..i])
+      return Tok(if head then k_TemplateHead() else k_TemplateMiddle(),start,i+2,f,false)
+    }
+    if c==92 {
+      buf_append(s.val,s.src[from..i])
+      let next=escape(s,i,f,tell)
+      i=next.pos
+      f=next.flags
+      from=i
+    }
+    else if c==13 {
+      buf_append(s.val,s.src[from..i])
+      i=if at(s.src,i+1)==10 then i+2 else i+1
+      buf_push(s.val,10)
+      from=i
+    }
+    else { i=i+1 }
+  }
+  buf_append(s.val,s.src[from..i])
+  report(s,d_Unterminated_template_literal(),i,i)
+  Tok(if head then k_NoSubstitutionTemplateLiteral() else k_TemplateTail(),start,i,with(f,4),false)
+}
+
+type Peek = NoEscape | Long(usize) | Short(usize)
+fn peek_escape(src:Bytes,i:usize)->Peek !{} = {
+  if at(src,i+1)!=117 { return NoEscape }
+  if at(src,i+2)==123 {
+    let run=hex_run(src,i+3,src.len)
+    return if run.end>i+3 && run.value<=1114111 && at(src,run.end)==125 then Long(run.value) else NoEscape
+  }
+  if i+5>=src.len { return NoEscape }
+  let run=hex_run(src,i+2,i+6)
+  if run.end==i+6 then Short(run.value) else NoEscape
+}
+
+// A JSX name may also hold dashes.
+fn word_run(s:Scan,from:usize,jsx:Bool)->usize = {
+  let mut i=from
+  while i<s.src.len decreases s.src.len-i {
+    let b=at(s.src,i)
+    if b<128 {
+      if !ascii_word(b) && !(jsx && b==45) { break }
+      i=i+1
+    }
+    else {
+      let c=char_at(s.src,i)
+      if !in_ranges(s.parts,c.code) { break }
+      i=i+c.size
+    }
+  }
+  i
+}
+
+fn id_parts(s:Scan,start flags:usize,jsx:Bool)->Step = {
+  let mut i=start
+  let mut f=flags
+  while i<s.src.len decreases s.src.len-i {
+    let stop=word_run(s,i,jsx)
+    buf_append(s.val,s.src[i..stop])
+    let next=if at(s.src,stop)==92 then peek_escape(s.src,stop) else NoEscape
+    let code=match next { NoEscape => 0, Long(c) => c, Short(c) => c }
+    if !id_part(s,code) && !(jsx && code==45) { return Step(stop,f) }
+    let step=match next {
+      Long(c) => long_escape(s,stop,f,true),
+      Short(c) => fixed_escape(s,stop,4,f,1024,true),
+      NoEscape => Step(stop,f)
+    }
+    i=step.pos
+    f=step.flags
+  }
+  Step(i,f)
+}
+
+fn word_kind(s:Scan,word:Bytes)->usize = {
+  if word.len<2 || word.len>12 { return k_Identifier() }
+  let c=at(word,0)
+  if c<97 || c>122 { return k_Identifier() }
+  let k=map_get(s.words,word)
+  if k==0 then k_Identifier() else k
+}
+
+// `from` is the first character of a name whose start was already accepted.
+fn name(s:Scan,start from flags:usize)->Tok = {
+  let stop=word_run(s,from,false)
+  let private=from>start
+  if at(s.src,stop)==92 {
+    buf_append(s.val,s.src[start..stop])
+    let rest=id_parts(s,stop,flags,false)
+    let kind=if private then k_PrivateIdentifier() else word_kind(s,buf_bytes(s.val))
+    return Tok(kind,start,rest.pos,rest.flags,false)
+  }
+  Tok(if private then k_PrivateIdentifier() else word_kind(s,s.src[start..stop]),start,stop,flags,true)
+}
+
+fn escaped_name(s:Scan,start from flags:usize)->Tok = {
+  if from>start { buf_push(s.val,35) }
+  let first=match peek_escape(s.src,from) {
+    NoEscape => Step(0,flags),
+    Long(code) => if id_start(s,code) then long_escape(s,from,flags,true) else Step(0,flags),
+    Short(code) => if id_start(s,code) then fixed_escape(s,from,4,flags,1024,true) else Step(0,flags)
+  }
+  if first.pos==0 {
+    report(s,d_Invalid_character(),start,start+1)
+    return if from>start then Tok(k_PrivateIdentifier(),start,from,flags,true) else Tok(k_Unknown(),start,start+1,flags,true)
+  }
+  let rest=id_parts(s,first.pos,first.flags,false)
+  let kind=if from>start then k_PrivateIdentifier() else word_kind(s,buf_bytes(s.val))
+  Tok(kind,start,rest.pos,rest.flags,false)
+}
+
+// A run of digits with separators. `flags` marks a bad separator only for
+// decimal numbers, as TypeScript does.
+fn digits(s:Scan,start flags base:usize)->Step = {
+  let mut i=start
+  let mut f=flags
+  let mut allowed=false
+  let mut prior=false
+  while i<s.src.len decreases s.src.len-i {
+    let c=at(s.src,i)
+    if c==95 {
+      f=with(f,512)
+      if allowed {
+        allowed=false
+        prior=true
+      }
+      else {
+        if base==10 { f=with(f,16384) }
+        report(s,if prior then d_Multiple_consecutive_numeric_separators_are_not_permitted()
+          else d_Numeric_separators_are_not_allowed_here(),i,i+1)
+      }
+    }
+    else if hex(c) && hex_value(c)<base {
+      allowed=true
+      prior=false
+    }
+    else { break }
+    i=i+1
+  }
+  if prior {
+    if base==10 { f=with(f,16384) }
+    report(s,d_Numeric_separators_are_not_allowed_here(),i-1,i)
+  }
+  Step(i,f)
+}
+
+fn put_digits(dst:Buffer,text:Bytes)->Unit = {
+  for i in 0..text.len { if text[i]!=95 { buf_push(dst,text[i]) } }
+}
+
+// Lay out the shortest round-trip digits by JavaScript's rules. `point` is
+// the decimal exponent when the digits are read as 0.ddd.
+fn put_real(dst:Buffer,value:f64)->Unit = {
+  if !real_finite(value) {
+    buf_append(dst,"Infinity")
+    return ()
+  }
+  if value==0.0 {
+    buf_push(dst,48)
+    return ()
+  }
+  let text=real_text(value)
+  let all=buffer()
+  let mut whole=0
+  let mut dot=false
+  let mut i=0
+  while i<text.len && text[i]!=101 decreases text.len-i {
+    if text[i]==46 { dot=true }
+    else {
+      buf_push(all,text[i])
+      if !dot { whole=whole+1 }
+    }
+    i=i+1
+  }
+  let mut point=isize(whole)
+  if i<text.len {
+    let down=text[i+1]==45
+    let from=if digit(at(text,i+1)) then i+1 else i+2
+    let power=isize(parse_num(text[from..text.len]))
+    point=if down then point-power else point+power
+  }
+  let ds=buf_bytes(all)
+  let mut lo=0
+  while lo<ds.len && ds[lo]==48 decreases ds.len-lo { lo=lo+1 }
+  let mut hi=ds.len
+  while hi>lo && ds[hi-1]==48 decreases hi { hi=hi-1 }
+  point=point-isize(lo)
+  put_layout(dst,ds[lo..hi],point)
+}
+
+fn put_layout(dst:Buffer,ds:Bytes,point:isize)->Unit = {
+  if point>21 || point<= -6 {
+    buf_append(dst,ds[0..1])
+    if ds.len>1 {
+      buf_push(dst,46)
+      buf_append(dst,ds[1..ds.len])
+    }
+    buf_append(dst,if point>0 then "e+" else "e-")
+    buf_append(dst,number_text(usize(if point>0 then point-1 else 1-point)))
+  }
+  else if point<=0 {
+    buf_append(dst,"0.")
+    for z in 0..usize(0-point) { buf_push(dst,48) }
+    buf_append(dst,ds)
+  }
+  else {
+    let n=usize(point)
+    if n<ds.len {
+      buf_append(dst,ds[0..n])
+      buf_push(dst,46)
+      buf_append(dst,ds[n..ds.len])
+    }
+    else {
+      buf_append(dst,ds)
+      for z in ds.len..n { buf_push(dst,48) }
+    }
+  }
+}
+
+fn bigint_suffix(s:Scan,start i flags:usize)->Tok = {
+  if at(s.src,i)==110 {
+    put_digits(s.val,s.src[start..i])
+    buf_push(s.val,110)
+    return Tok(k_BigIntLiteral(),start,i+1,flags,false)
+  }
+  let text=buffer()
+  put_digits(text,s.src[start..i])
+  put_real(s.val,parse_real(buf_bytes(text)))
+  Tok(k_NumericLiteral(),start,i,flags,false)
+}
+
+// A name may not follow a number directly. Only a stray `n` is consumed.
+fn after_number(s:Scan,start i flags:usize,whole big:Bool)->Step = {
+  let c=char_at(s.src,i)
+  if i>=s.src.len || !id_start(s,c.code) { return Step(i,flags) }
+  let size=buf_size(s.val)
+  let rest=id_parts(s,i,flags,false)
+  let lone=buf_size(s.val)==size+1 && c.code==110 && !big
+  buf_truncate(s.val,size)
+  if lone && has(rest.flags,16) {
+    report(s,d_A_bigint_literal_cannot_use_exponential_notation(),start,rest.pos)
+    return rest
+  }
+  if lone && !whole {
+    report(s,d_A_bigint_literal_must_be_an_integer(),start,rest.pos)
+    return rest
+  }
+  report(s,d_An_identifier_or_keyword_cannot_immediately_follow_a_numeric_literal(),i,rest.pos)
+  Step(i,rest.flags)
+}
+
+fn number(s:Scan,start flags:usize)->Tok = {
+  let mut now=Step(start,flags)
+  if at(s.src,start)==48 && digit(at(s.src,start+1)) {
+    let mut i=start+1
+    let mut eight=true
+    let mut value=0
+    while i<s.src.len && digit(at(s.src,i)) decreases s.src.len-i {
+      eight=eight && octal(at(s.src,i))
+      value=if value>=1152921504606846976 then 9223372036854775807 else value*8+(at(s.src,i)-48)%8
+      i=i+1
+    }
+    if eight {
+      let minus=if start>0 && word_get(s.st,s_tok())==k_MinusToken() then 1 else 0
+      report(s,d_Octal_literals_are_not_allowed_Use_the_syntax_0(),start-minus,i)
+      buf_append(s.val,number_text(value))
+      return Tok(k_NumericLiteral(),start,i,with(flags,32),false)
+    }
+    now=Step(i,with(flags,8192))
+  }
+  else {
+    let mut f=flags
+    if at(s.src,start)==48 && at(s.src,start+1)==95 {
+      f=with(with(flags,16384),512)
+      report(s,d_Numeric_separators_are_not_allowed_here(),start+1,start+2)
+    }
+    now=digits(s,start,f,10)
+  }
+  let mut whole=true
+  if at(s.src,now.pos)==46 {
+    now=digits(s,now.pos+1,now.flags,10)
+    whole=false
+  }
+  let mut end=now.pos
+  if at(s.src,end)==101 || at(s.src,end)==69 {
+    let sign=at(s.src,end+1)
+    let from=if sign==43 || sign==45 then end+2 else end+1
+    now=digits(s,from,with(now.flags,16),10)
+    let mut found=false
+    for j in from..now.pos { if digit(at(s.src,j)) { found=true } }
+    if found { end=now.pos }
+    else { report(s,d_Digit_expected(),now.pos,now.pos) }
+    whole=false
+  }
+  if whole && !has(now.flags,8192) {
+    let t=bigint_suffix(s,start,end,now.flags)
+    let last=after_number(s,start,t.end,t.flags,true,t.kind==k_BigIntLiteral())
+    return Tok(t.kind,start,last.pos,last.flags,false)
+  }
+  let text=buffer()
+  put_digits(text,s.src[start..end])
+  put_real(s.val,parse_real(buf_bytes(text)))
+  if has(now.flags,8192) { report(s,d_Decimals_with_leading_zeros_are_not_allowed(),start,now.pos) }
+  else { now=after_number(s,start,now.pos,now.flags,false,false) }
+  Tok(k_NumericLiteral(),start,now.pos,now.flags,false)
+}
+
+fn radix(s:Scan,start base bit flags:usize)->Tok = {
+  let run=digits(s,start+2,flags,base)
+  let i=run.pos
+  let f=with(run.flags,bit)
+  let mut count=0
+  let mut value=0.0
+  let mut whole=0
+  for j in start+2..i {
+    let c=at(s.src,j)
+    if c!=95 {
+      count=count+1
+      value=value*real(base)+real(hex_value(c))
+      whole=whole*%base+%hex_value(c)
+    }
+  }
+  if count==0 {
+    report(s,if base==16 then d_Hexadecimal_digit_expected()
+      else if base==8 then d_Octal_digit_expected() else d_Binary_digit_expected(),i,i)
+  }
+  if at(s.src,i)!=110 {
+    put_real(s.val,value)
+    return Tok(k_NumericLiteral(),start,i,f,false)
+  }
+  if base==16 {
+    buf_append(s.val,"0x")
+    if count==0 { buf_push(s.val,48) }
+    for j in start+2..i {
+      let c=at(s.src,j)
+      if c!=95 { buf_push(s.val,narrow(if c>=65 && c<=70 then c+32 else c)) }
+    }
+  }
+  else { buf_append(s.val,number_text(whole)) }
+  buf_push(s.val,110)
+  Tok(k_BigIntLiteral(),start,i+1,f,false)
+}
+
+fn pair(c d e:usize,one same same_eq eq:usize)->Punct !{} =
+  if d==c && same!=0 then
+    if e==61 && same_eq!=0 then Punct(same_eq,3) else Punct(same,2)
+  else if d==61 && eq!=0 then Punct(eq,2) else Punct(one,1)
+
+fn punct(src:Bytes,i:usize)->Punct !{} = {
+  let c=at(src,i)
+  let d=at(src,i+1)
+  let e=at(src,i+2)
+  if c==40 { return Punct(k_OpenParenToken(),1) }
+  if c==41 { return Punct(k_CloseParenToken(),1) }
+  if c==44 { return Punct(k_CommaToken(),1) }
+  if c==58 { return Punct(k_ColonToken(),1) }
+  if c==59 { return Punct(k_SemicolonToken(),1) }
+  if c==123 { return Punct(k_OpenBraceToken(),1) }
+  if c==125 { return Punct(k_CloseBraceToken(),1) }
+  if c==91 { return Punct(k_OpenBracketToken(),1) }
+  if c==93 { return Punct(k_CloseBracketToken(),1) }
+  if c==46 { return if d==46 && e==46 then Punct(k_DotDotDotToken(),3) else Punct(k_DotToken(),1) }
+  if c==61 {
+    if d==62 { return Punct(k_EqualsGreaterThanToken(),2) }
+    return if d==61 then if e==61 then Punct(k_EqualsEqualsEqualsToken(),3) else Punct(k_EqualsEqualsToken(),2) else Punct(k_EqualsToken(),1)
+  }
+  if c==33 { return if d==61 then if e==61 then Punct(k_ExclamationEqualsEqualsToken(),3) else Punct(k_ExclamationEqualsToken(),2) else Punct(k_ExclamationToken(),1) }
+  if c==38 { return pair(c,d,e,k_AmpersandToken(),k_AmpersandAmpersandToken(),k_AmpersandAmpersandEqualsToken(),k_AmpersandEqualsToken()) }
+  if c==124 { return pair(c,d,e,k_BarToken(),k_BarBarToken(),k_BarBarEqualsToken(),k_BarEqualsToken()) }
+  if c==42 { return pair(c,d,e,k_AsteriskToken(),k_AsteriskAsteriskToken(),k_AsteriskAsteriskEqualsToken(),k_AsteriskEqualsToken()) }
+  if c==43 { return pair(c,d,e,k_PlusToken(),k_PlusPlusToken(),0,k_PlusEqualsToken()) }
+  if c==45 { return pair(c,d,e,k_MinusToken(),k_MinusMinusToken(),0,k_MinusEqualsToken()) }
+  if c==60 { return pair(c,d,e,k_LessThanToken(),k_LessThanLessThanToken(),k_LessThanLessThanEqualsToken(),k_LessThanEqualsToken()) }
+  if c==37 { return pair(c,d,e,k_PercentToken(),0,0,k_PercentEqualsToken()) }
+  if c==94 { return pair(c,d,e,k_CaretToken(),0,0,k_CaretEqualsToken()) }
+  if c==47 { return pair(c,d,e,k_SlashToken(),0,0,k_SlashEqualsToken()) }
+  if c==63 {
+    if d==46 && !digit(e) { return Punct(k_QuestionDotToken(),2) }
+    return pair(c,d,e,k_QuestionToken(),k_QuestionQuestionToken(),k_QuestionQuestionEqualsToken(),0)
+  }
+  if c==62 { return Punct(k_GreaterThanToken(),1) }
+  if c==126 { return Punct(k_TildeToken(),1) }
+  if c==64 { return Punct(k_AtToken(),1) }
+  Punct(0,0)
+}
+
+fn conflict(s:Bytes,i:usize)->Bool !{} = {
+  let c=at(s,i)
+  if i+1>=s.len || at(s,i+1)!=c { return false }
+  // The second test looks two bytes back, exactly as TypeScript 7.1 does.
+  if i>0 && at(s,i-1)!=10 && at(s,i-1)!=13 &&
+    !(i>2 && (at(s,i-3)==10 || at(s,i-3)==13)) && !(i>4 && wide_break(s,i-5)) { return false }
+  if i+7>=s.len { return false }
+  for j in 0..7 { if at(s,i+j)!=c { return false } }
+  c==61 || at(s,i+7)==32
+}
+fn skip_conflict(s:Bytes,from:usize)->usize !{} = {
+  let c=at(s,from)
+  if c==60 || c==62 { return line_end(s,from) }
+  let mut i=from
+  while i<s.len decreases s.len-i {
+    let d=at(s,i)
+    if (d==61 || d==62) && d!=c && conflict(s,i) { break }
+    i=i+1
+  }
+  i
+}
+
+fn block_comment(s:Scan,start flags:usize)->Step = {
+  let src=s.src
+  let mut i=start+2
+  let doc=at(src,i)==42 && at(src,i+1)!=47
+  let mut f=if doc then with(flags,2) else flags
+  let mut closed=false
+  while i<src.len decreases src.len-i {
+    let c=at(src,i)
+    if c==42 && at(src,i+1)==47 {
+      i=i+2
+      closed=true
+      break
+    }
+    if line_break(src,i) { f=with(f,1) }
+    i=i+1
+  }
+  if doc { f=comment_tags(src,start,i,f) }
+  if !closed { report(s,d_Asterisk_Slash_expected(),i,i) }
+  Step(i,f)
+}
+
+pub fn scan(s:Scan,from:usize)->Tok = {
+  buf_clear(s.val)
+  let mut i=from
+  let mut f=0
+  if i==0 && starts_with(s.src,0,"#!") { i=line_end(s.src,0) }
+  while i<s.src.len decreases s.src.len-i {
+    let c=at(s.src,i)
+    if c==32 || c==9 || c==11 || c==12 { i=i+1 }
+    else if c==10 || c==13 {
+      f=with(f,1)
+      i=i+1
+    }
+    else if letter(c) || c==95 || c==36 { return name(s,i,i,f) }
+    else if digit(c) || (c==46 && digit(at(s.src,i+1))) {
+      let d=if c==48 then at(s.src,i+1) else 0
+      if d==120 || d==88 { return radix(s,i,16,64,f) }
+      if d==98 || d==66 { return radix(s,i,2,128,f) }
+      if d==111 || d==79 { return radix(s,i,8,256,f) }
+      return number(s,i,f)
+    }
+    else if c==34 || c==39 { return quoted(s,i,f,false) }
+    else if c==96 { return template(s,i,f,false) }
+    else if c==47 && at(s.src,i+1)==47 { i=line_end(s.src,i) }
+    else if c==47 && at(s.src,i+1)==42 {
+      let step=block_comment(s,i,f)
+      i=step.pos
+      f=step.flags
+    }
+    else if (c==60 || c==61 || c==62 || c==124) && conflict(s.src,i) {
+      report(s,d_Merge_conflict_marker_encountered(),i,i+7)
+      i=skip_conflict(s.src,i)
+    }
+    else if c==60 && at(s.src,i+1)==47 && at(s.src,i+2)!=42 && word_get(s.st,s_jsx())!=0 {
+      return Tok(k_LessThanSlashToken(),i,i+2,f,true)
+    }
+    else if c==92 { return escaped_name(s,i,i,f) }
+    else if c==35 {
+      let next=char_at(s.src,i+1)
+      if next.code==33 {
+        report(s,d_X_can_only_be_used_at_the_start_of_a_file(),i,i+2)
+        return Tok(k_Unknown(),i,i+2,f,true)
+      }
+      if next.code==92 { return escaped_name(s,i,i+1,f) }
+      if id_start(s,next.code) { return name(s,i,i+1,f) }
+      report(s,d_Invalid_character(),i,i+1)
+      return Tok(k_PrivateIdentifier(),i,i+1,f,true)
+    }
+    else if c<128 {
+      let p=punct(s.src,i)
+      if p.len==0 {
+        report(s,d_Invalid_character(),i,i+1)
+        return Tok(k_Unknown(),i,i+1,f,true)
+      }
+      return Tok(p.kind,i,i+p.len,f,true)
+    }
+    else {
+      let w=char_at(s.src,i)
+      if w.code==65533 {
+        report(s,d_File_appears_to_be_binary(),0,0)
+        return Tok(k_NonTextFileMarkerTrivia(),i,s.src.len,f,true)
+      }
+      if id_start(s,w.code) { return name(s,i,i,f) }
+      if line_break(s.src,i) { f=with(f,1) }
+      else if !blank(w.code) {
+        report(s,d_Invalid_character(),i,i+w.size)
+        return Tok(k_Unknown(),i,i+w.size,f,true)
+      }
+      i=i+w.size
+    }
+  }
+  Tok(k_EndOfFile(),s.src.len,s.src.len,f,true)
+}
+
+pub fn greater(s:Scan,t:Tok)->Tok !{} = {
+  let i=t.end
+  if at(s.src,i)==61 { return Tok(k_GreaterThanEqualsToken(),t.start,i+1,t.flags,true) }
+  if at(s.src,i)!=62 { return t }
+  if at(s.src,i+1)==61 { return Tok(k_GreaterThanGreaterThanEqualsToken(),t.start,i+2,t.flags,true) }
+  if at(s.src,i+1)!=62 { return Tok(k_GreaterThanGreaterThanToken(),t.start,i+1,t.flags,true) }
+  if at(s.src,i+2)==61 then Tok(k_GreaterThanGreaterThanGreaterThanEqualsToken(),t.start,i+3,t.flags,true) else Tok(k_GreaterThanGreaterThanGreaterThanToken(),t.start,i+2,t.flags,true)
+}
+
+// Recover the likely end of an expression that has no closing slash.
+fn open_regex(s:Bytes,from end:usize)->usize !{} = {
+  let mut i=from
+  let mut skip=false
+  let mut class=0
+  let mut braces=false
+  let mut group=0
+  while i<end decreases end-i {
+    let c=at(s,i)
+    if skip { skip=false }
+    else if c==92 { skip=true }
+    else if c==91 { class=class+1 }
+    else if c==93 && class>0 { class=class-1 }
+    else if class==0 {
+      if c==123 { braces=true }
+      else if c==125 && braces { braces=false }
+      else if !braces {
+        if c==40 { group=group+1 }
+        else if c==41 && group>0 { group=group-1 }
+        else if c==41 || c==93 || c==125 { break }
+      }
+    }
+    i=i+1
+  }
+  for step in 0..end {
+    let mut j=i-1
+    while j>0 && at(s,j)>=128 && at(s,j)<192 decreases j { j=j-1 }
+    let c=char_at(s,j).code
+    if c!=59 && !blank(c) && !line_break(s,j) { break }
+    i=j
+  }
+  i
+}
+
+pub fn regex(s:Scan,t:Tok)->Tok = {
+  let mut i=t.start+1
+  let mut skip=false
+  let mut class=false
+  while i<s.src.len && at(s.src,i)!=10 && at(s.src,i)!=13 decreases s.src.len-i {
+    let c=at(s.src,i)
+    if skip { skip=false }
+    else if c==47 && !class { return Tok(k_RegularExpressionLiteral(),t.start,word_run(s,i+1,false),t.flags,true) }
+    else if c==91 { class=true }
+    else if c==92 { skip=true }
+    else if c==93 { class=false }
+    i=i+1
+  }
+  let end=open_regex(s.src,t.start+1,i)
+  report(s,d_Unterminated_regular_expression_literal(),t.start,end)
+  Tok(k_RegularExpressionLiteral(),t.start,end,with(t.flags,4),true)
+}
+
+
+// Like TypeScript, keep only the first of two errors in a row at one place.
+pub fn report(s:Scan,code start end:usize)->Unit = {
+  if word_get(s.st,s_quiet())!=0 { return () }
+  let n=word_len(s.errors)
+  if n==0 || word_get(s.errors,n-2)!=start {
+    word_push(s.errors,code)
+    word_push(s.errors,start)
+    word_push(s.errors,end)
+  }
+  word_set(s.st,s_failed(),1)
+}
+
+fn tag_ends(s:Bytes,i end:usize)->Bool !{} = {
+  if i>=end { return true }
+  let c=at(s,i)
+  c==32 || c==9 || c==10 || c==13 || c==125 || c==42
+}
+
+// Note @deprecated, and @see or a link, without parsing the comment.
+fn comment_tags(s:Bytes,start end flags:usize)->usize = {
+  let mut f=flags
+  let mut i=start
+  while i<end decreases end-i {
+    i=find_byte(s,i,64)+1
+    if i<end {
+      if starts_with(s,i,"deprecated") && tag_ends(s,i+10,end) { f=with(f,131072) }
+      if (starts_with(s,i,"see") && tag_ends(s,i+3,end)) || (starts_with(s,i,"link") && tag_ends(s,i+4,end)) ||
+        ((starts_with(s,i,"linkcode") || starts_with(s,i,"linkplain")) &&
+          tag_ends(s,if at(s,i+4)==99 then i+8 else i+9,end)) { f=with(f,262144) }
+    }
+    else { i=end }
+  }
+  f
+}
+
+// Skip spaces, comments and conflict markers without reporting anything.
+pub fn trivia(s:Bytes,from:usize)->usize = {
+  let mut i=from
+  if i==0 && starts_with(s,0,"#!") { i=line_end(s,0) }
+  while i<s.len decreases s.len-i {
+    let c=at(s,i)
+    if c==32 || (c>=9 && c<=13) { i=i+1 }
+    else if c==47 && at(s,i+1)==47 { i=line_end(s,i+2) }
+    else if c==47 && at(s,i+1)==42 {
+      i=i+2
+      while i<s.len && !(at(s,i)==42 && at(s,i+1)==47) decreases s.len-i { i=i+1 }
+      i=if i<s.len then i+2 else i
+    }
+    else if (c==60 || c==61 || c==62 || c==124) && conflict(s,i) { i=skip_conflict(s,i) }
+    else if c>=128 {
+      let w=char_at(s,i)
+      if !blank(w.code) && !line_break(s,i) { return i }
+      i=i+w.size
+    }
+    else { return i }
+  }
+  i
+}
+
+// Text between JSX tags starts at `from` and keeps its spaces.
+pub fn jsx_text(s:Scan,from flags:usize)->Tok = {
+  buf_clear(s.val)
+  let c=at(s.src,from)
+  if from>=s.src.len { return Tok(k_EndOfFile(),from,from,flags,true) }
+  if c==60 {
+    return if at(s.src,from+1)==47 then Tok(k_LessThanSlashToken(),from,from+2,flags,true)
+      else Tok(k_LessThanToken(),from,from+1,flags,true)
+  }
+  if c==123 { return Tok(k_OpenBraceToken(),from,from+1,flags,true) }
+  let mut i=from
+  // 0 is no line break yet, 1 is only spaces since one, 2 is real text.
+  let mut seen=0
+  while i<s.src.len decreases s.src.len-i {
+    let w=char_at(s.src,i)
+    if w.code==123 { break }
+    if w.code==60 {
+      if conflict(s.src,i) {
+        report(s,d_Merge_conflict_marker_encountered(),i,i+7)
+        return Tok(k_ConflictMarkerTrivia(),from,skip_conflict(s.src,i),flags,true)
+      }
+      break
+    }
+    if w.code==62 { report(s,d_Unexpected_token_Did_you_mean_or_gt(),i,i+1) }
+    if w.code==125 { report(s,d_Unexpected_token_Did_you_mean_or_rbrace(),i,i+1) }
+    // The offset itself is the mark in TypeScript, so text at zero is unseen.
+    if line_break(s.src,i) && seen==0 { seen=1 }
+    else if !line_break(s.src,i) && !blank(w.code) && i>0 { seen=2 }
+    i=i+w.size
+  }
+  Tok(if seen==1 then k_JsxTextAllWhiteSpaces() else k_JsxText(),from,i,flags,true)
+}
+
+// Extend a name with dashes and the parts that follow them.
+pub fn jsx_name(s:Scan,t:Tok)->Tok = {
+  let stop=word_run(s,t.end,true)
+  if t.raw && at(s.src,stop)!=92 {
+    return Tok(word_kind(s,s.src[t.start..stop]),t.start,stop,t.flags,true)
+  }
+  if t.raw {
+    buf_clear(s.val)
+    buf_append(s.val,s.src[t.start..t.end])
+  }
+  let rest=id_parts(s,t.end,t.flags,true)
+  Tok(word_kind(s,buf_bytes(s.val)),t.start,rest.pos,rest.flags,false)
+}
+
+// The start of an attribute value.
+pub fn jsx_gap(s:Scan,from:usize)->usize = {
+  let mut i=from
+  while i<s.src.len decreases s.src.len-i {
+    let w=char_at(s.src,i)
+    if !blank(w.code) && !line_break(s.src,i) { break }
+    i=i+w.size
+  }
+  i
+}
+// A string here has no escapes and may span lines.
+pub fn jsx_value(s:Scan,i flags:usize)->Tok = {
+  if at(s.src,i)!=34 && at(s.src,i)!=39 { return scan(s,i) }
+  buf_clear(s.val)
+  quoted(s,i,flags,true)
+}
+
+// Slots of the token state, shared with the parser.
+pub fn s_tok()->usize !{} = 0
+
+pub fn s_full()->usize !{} = 1
+
+pub fn s_start()->usize !{} = 2
+
+pub fn s_end()->usize !{} = 3
+
+pub fn s_flags()->usize !{} = 4
+
+pub fn s_raw()->usize !{} = 5
+
+pub fn s_jsx()->usize !{} = 6
+
+pub fn s_quiet()->usize !{} = 7
+
+pub fn s_failed()->usize !{} = 8

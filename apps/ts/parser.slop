@@ -1,0 +1,3342 @@
+// A TypeScript parser for .ts and .tsx files, after parser.go in TypeScript 7.1.
+use apps.ts.kinds.{k_AbstractKeyword,k_AccessorKeyword,k_AmpersandAmpersandToken,k_AmpersandToken,k_AnyKeyword,
+  k_ArrayBindingPattern,k_ArrayLiteralExpression,k_ArrayType,k_ArrowFunction,k_AsExpression,
+  k_AsKeyword,k_AssertKeyword,k_AssertsKeyword,k_AsteriskAsteriskToken,k_AsteriskEqualsToken,
+  k_AsteriskToken,k_AsyncKeyword,k_AtToken,k_AwaitExpression,k_AwaitKeyword,k_BarBarToken,k_BarToken,
+  k_BigIntKeyword,k_BigIntLiteral,k_BinaryExpression,k_BindingElement,k_Block,k_BooleanKeyword,
+  k_BreakKeyword,k_BreakStatement,k_CallExpression,k_CallSignature,k_CaretEqualsToken,k_CaretToken,
+  k_CaseBlock,k_CaseClause,k_CaseKeyword,k_CatchClause,k_CatchKeyword,k_ClassDeclaration,
+  k_ClassExpression,k_ClassKeyword,k_ClassStaticBlockDeclaration,k_CloseBraceToken,
+  k_CloseBracketToken,k_CloseParenToken,k_ColonToken,k_CommaToken,k_ComputedPropertyName,
+  k_ConditionalExpression,k_ConditionalType,k_ConstKeyword,k_ConstructSignature,k_Constructor,
+  k_ConstructorKeyword,k_ConstructorType,k_ContinueKeyword,k_ContinueStatement,k_DebuggerKeyword,
+  k_DebuggerStatement,k_DeclareKeyword,k_Decorator,k_DefaultClause,k_DefaultKeyword,k_DeferKeyword,
+  k_DeleteExpression,k_DeleteKeyword,k_DoKeyword,k_DoStatement,k_DotDotDotToken,k_DotToken,
+  k_ElementAccessExpression,k_ElseKeyword,k_EmptyStatement,k_EndOfFile,k_EnumDeclaration,
+  k_EnumKeyword,k_EnumMember,k_EqualsEqualsEqualsToken,k_EqualsEqualsToken,k_EqualsGreaterThanToken,
+  k_EqualsToken,k_ExclamationEqualsEqualsToken,k_ExclamationEqualsToken,k_ExclamationToken,
+  k_ExportAssignment,k_ExportDeclaration,k_ExportKeyword,k_ExportSpecifier,k_ExpressionStatement,
+  k_ExpressionWithTypeArguments,k_ExtendsKeyword,k_ExternalModuleReference,k_FalseKeyword,
+  k_FinallyKeyword,k_ForInStatement,k_ForKeyword,k_ForOfStatement,k_ForStatement,k_FromKeyword,
+  k_FunctionDeclaration,k_FunctionExpression,k_FunctionKeyword,k_FunctionType,k_GetAccessor,
+  k_GetKeyword,k_GlobalKeyword,k_GreaterThanEqualsToken,k_GreaterThanGreaterThanGreaterThanToken,
+  k_GreaterThanGreaterThanToken,k_GreaterThanToken,k_HeritageClause,k_Identifier,k_IfKeyword,
+  k_IfStatement,k_ImplementsKeyword,k_ImportAttribute,k_ImportAttributes,k_ImportClause,
+  k_ImportDeclaration,k_ImportEqualsDeclaration,k_ImportKeyword,k_ImportSpecifier,k_ImportType,
+  k_InKeyword,k_IndexSignature,k_IndexedAccessType,k_InferKeyword,k_InferType,k_InstanceOfKeyword,
+  k_InterfaceDeclaration,k_InterfaceKeyword,k_IntersectionType,k_IntrinsicKeyword,k_IsKeyword,
+  k_JSDocAllType,k_JSDocNonNullableType,k_JSDocNullableType,k_JsxAttribute,k_JsxAttributes,
+  k_JsxClosingElement,k_JsxClosingFragment,k_JsxElement,k_JsxExpression,k_JsxFragment,
+  k_JsxNamespacedName,k_JsxOpeningElement,k_JsxOpeningFragment,k_JsxSelfClosingElement,
+  k_JsxSpreadAttribute,k_JsxText,k_JsxTextAllWhiteSpaces,k_KeyOfKeyword,k_LabeledStatement,
+  k_LessThanEqualsToken,k_LessThanLessThanToken,k_LessThanSlashToken,k_LessThanToken,k_LetKeyword,
+  k_LiteralType,k_MappedType,k_MetaProperty,k_MethodDeclaration,k_MethodSignature,k_MinusMinusToken,
+  k_MinusToken,k_MissingDeclaration,k_ModuleBlock,k_ModuleDeclaration,k_ModuleKeyword,k_NamedExports,
+  k_NamedImports,k_NamedTupleMember,k_NamespaceExport,k_NamespaceExportDeclaration,k_NamespaceImport,
+  k_NamespaceKeyword,k_NeverKeyword,k_NewExpression,k_NewKeyword,k_NoSubstitutionTemplateLiteral,
+  k_NonNullExpression,k_NullKeyword,k_NumberKeyword,k_NumericLiteral,k_ObjectBindingPattern,
+  k_ObjectKeyword,k_ObjectLiteralExpression,k_OfKeyword,k_OmittedExpression,k_OpenBraceToken,
+  k_OpenBracketToken,k_OpenParenToken,k_OptionalType,k_OutKeyword,k_OverrideKeyword,k_Parameter,
+  k_ParenthesizedExpression,k_ParenthesizedType,k_PercentToken,k_PlusPlusToken,k_PlusToken,
+  k_PostfixUnaryExpression,k_PrefixUnaryExpression,k_PrivateIdentifier,k_PrivateKeyword,
+  k_PropertyAccessExpression,k_PropertyAssignment,k_PropertyDeclaration,k_PropertySignature,
+  k_ProtectedKeyword,k_PublicKeyword,k_QualifiedName,k_QuestionDotToken,k_QuestionQuestionToken,
+  k_QuestionToken,k_ReadonlyKeyword,k_RegularExpressionLiteral,k_RequireKeyword,k_RestType,
+  k_ReturnKeyword,k_ReturnStatement,k_SatisfiesExpression,k_SatisfiesKeyword,k_SemicolonClassElement,
+  k_SemicolonToken,k_SetAccessor,k_SetKeyword,k_ShorthandPropertyAssignment,k_SlashEqualsToken,
+  k_SlashToken,k_SourceFile,k_SourceKeyword,k_SpreadAssignment,k_SpreadElement,k_StaticKeyword,
+  k_StringKeyword,k_StringLiteral,k_SuperKeyword,k_SwitchKeyword,k_SwitchStatement,k_SymbolKeyword,
+  k_TaggedTemplateExpression,k_TemplateExpression,k_TemplateHead,k_TemplateLiteralType,
+  k_TemplateLiteralTypeSpan,k_TemplateMiddle,k_TemplateSpan,k_TemplateTail,k_ThisKeyword,k_ThisType,
+  k_ThrowKeyword,k_ThrowStatement,k_TildeToken,k_TrueKeyword,k_TryKeyword,k_TryStatement,k_TupleType,
+  k_TypeAliasDeclaration,k_TypeAssertionExpression,k_TypeKeyword,k_TypeLiteral,k_TypeOfExpression,
+  k_TypeOfKeyword,k_TypeOperator,k_TypeParameter,k_TypePredicate,k_TypeQuery,k_TypeReference,
+  k_UndefinedKeyword,k_UnionType,k_UniqueKeyword,k_Unknown,k_UnknownKeyword,k_UsingKeyword,
+  k_VarKeyword,k_VariableDeclaration,k_VariableDeclarationList,k_VariableStatement,k_VoidExpression,
+  k_VoidKeyword,k_WhileKeyword,k_WhileStatement,k_WithKeyword,k_WithStatement,k_YieldExpression,
+  k_YieldKeyword}
+use apps.ts.codes.{
+  d_A_type_assertion_expression_is_not_allowed_in_the_left_hand_side_of_an_exponentiation_expression_Consider_enclosing_the_expression_in_parentheses,
+  d_A_type_predicate_is_only_allowed_in_return_type_position_for_functions_and_methods,
+  d_An_element_access_expression_should_take_an_argument,
+  d_An_enum_member_name_must_be_followed_by_a_or,
+  d_An_instantiation_expression_cannot_be_followed_by_a_property_access,
+  d_An_optional_chain_cannot_contain_private_identifiers,
+  d_An_unary_expression_with_the_0_operator_is_not_allowed_in_the_left_hand_side_of_an_exponentiation_expression_Consider_enclosing_the_expression_in_parentheses,
+  d_Argument_expression_expected,d_Array_element_destructuring_pattern_expected,
+  d_Cannot_start_a_function_call_in_a_type_annotation,
+  d_Constructor_type_notation_must_be_parenthesized_when_used_in_a_union_type,
+  d_Constructor_type_notation_must_be_parenthesized_when_used_in_an_intersection_type,
+  d_Declaration_expected,d_Declaration_or_statement_expected,
+  d_Declaration_or_statement_expected_This_follows_a_block_of_statements_so_if_you_intended_to_write_a_destructuring_assignment_you_might_need_to_wrap_the_whole_assignment_in_parentheses,
+  d_Decorators_must_precede_the_name_and_all_keywords_of_property_declarations,
+  d_Enum_member_expected,d_Expected_corresponding_JSX_closing_tag_for_0,
+  d_Expected_corresponding_closing_tag_for_JSX_fragment,d_Expected_for_property_initializer,
+  d_Expression_expected,d_Expression_or_comma_expected,
+  d_Function_type_notation_must_be_parenthesized_when_used_in_a_union_type,
+  d_Function_type_notation_must_be_parenthesized_when_used_in_an_intersection_type,
+  d_Identifier_expected,d_Identifier_expected_0_is_a_reserved_word_that_cannot_be_used_here,
+  d_Identifier_or_string_literal_expected,
+  d_Import_assertions_have_been_replaced_by_import_attributes_Use_with_instead_of_assert,
+  d_Interface_must_be_given_a_name,d_Interface_name_cannot_be_0,
+  d_Invalid_optional_chain_from_new_expression_Did_you_mean_to_call_0,
+  d_Invalid_reference_directive_syntax,d_JSX_element_0_has_no_corresponding_closing_tag,
+  d_JSX_expressions_must_have_one_parent_element,d_JSX_fragment_has_no_corresponding_closing_tag,
+  d_Keywords_cannot_contain_escape_characters,d_Line_break_not_permitted_here,
+  d_Module_declaration_names_may_only_use_or_quoted_strings,d_Namespace_must_be_given_a_name,
+  d_Namespace_name_cannot_be_0,d_Neither_decorators_nor_modifiers_may_be_applied_to_this_parameters,
+  d_Parameter_declaration_expected,d_Private_identifiers_are_not_allowed_in_variable_declarations,
+  d_Private_identifiers_are_not_allowed_outside_class_bodies,
+  d_Private_identifiers_cannot_be_used_as_parameters,d_Property_assignment_expected,
+  d_Property_destructuring_pattern_expected,d_Property_or_signature_expected,d_Statement_expected,
+  d_Type_alias_must_be_given_a_name,d_Type_alias_name_cannot_be_0,d_Type_argument_expected,
+  d_Type_expected,d_Type_parameter_declaration_expected,d_Unexpected_keyword_or_identifier,
+  d_Unexpected_token_A_constructor_method_accessor_or_property_was_expected,
+  d_Unexpected_token_expected,d_Unicode_escape_sequence_cannot_appear_here,
+  d_Unknown_keyword_or_identifier_Did_you_mean_0,d_Variable_declaration_expected,
+  d_Variable_declaration_not_allowed_at_this_location,d_X_0_expected,
+  d_X_0_is_not_allowed_as_a_parameter_name,d_X_0_is_not_allowed_as_a_variable_declaration_name,
+  d_X_case_or_default_expected,d_X_catch_or_finally_expected,d_X_or_JSX_element_expected,
+  d_X_or_expected,d_X_resolution_mode_should_be_either_require_or_import,
+  d_X_super_may_not_use_type_arguments,
+  d_X_super_must_be_followed_by_an_argument_list_or_member_access}
+use apps.ts.flags.{f_Ambient,f_AwaitContext,f_DecoratorContext,f_DisallowConditionalTypesContext,f_DisallowInContext,
+  f_InWithStatement,f_OptionalChain,f_PossiblyContainsDynamicImport,f_PossiblyContainsImportMeta,
+  f_Reparsed,f_YieldContext}
+use apps.ts.scanner.{scanner,line_end,has,with,s_end,s_jsx}
+use apps.ts.state.{P,s_ctx,s_await,s_lists,s_source,is_keyword,wordy,tk,pos,tok_start,tok_flags,lb,tok_text,jsx,
+  bad_escape,skip_trivia,nx_plain,nx,rescan_greater,rescan_less,rescan_asterisk,rescan_question,
+  rescan_slash,rescan_template,rescan_jsx,rescan_jsx_name,next_jsx_value,opt,exp,exp_as,need,skip,
+  drop,end_semi,skip_jsx,optk,expk,token_node,literal,token_text_node,can_end,try_semi,err,err_at,
+  mark,restore,rewind,token_value,text_of,text_at,with_text,raw_node,m0,m1,m2,m3,m4,m5,m6,m7,m8,
+  aux,finish_at,kind_of,set_kind,nflags,set_nflags,slot,npos,nend,is_missing,close_list,list_of,
+  missing_list,is_missing_list,lcount,litem,replace_last,mod_has,jd,doc,set,ctx,setc,source_flag,
+  pow2,seen_not_arrow,note_not_arrow}
+
+// Lists and error recovery. A list element is chosen by number because
+// Slop cannot store a parse function in a table.
+fn e_top()->usize !{} = 0
+fn e_statement()->usize !{} = 1
+fn e_clause()->usize !{} = 2
+fn e_class()->usize !{} = 3
+fn e_var()->usize !{} = 4
+fn e_var_bang()->usize !{} = 5
+fn e_array_binding()->usize !{} = 6
+fn e_object_binding()->usize !{} = 7
+fn e_heritage()->usize !{} = 8
+fn e_heritage_interface()->usize !{} = 9
+fn e_with_types()->usize !{} = 10
+fn e_type_heritage()->usize !{} = 11
+fn e_enum()->usize !{} = 12
+fn e_import_spec()->usize !{} = 13
+fn e_export_spec()->usize !{} = 14
+fn e_type()->usize !{} = 15
+fn e_import_attribute()->usize !{} = 16
+fn e_type_member()->usize !{} = 17
+fn e_type_parameter()->usize !{} = 18
+fn e_tuple()->usize !{} = 19
+fn e_parameter()->usize !{} = 20
+fn e_argument()->usize !{} = 21
+fn e_array_item()->usize !{} = 22
+fn e_object_item()->usize !{} = 23
+fn e_jsx_attribute()->usize !{} = 24
+// Parameters carry their options above this base.
+fn e_params()->usize !{} = 32
+
+fn elt(self:P,e i:usize)->usize = {
+  if e==1 { return statement() }
+  if e==0 { return top_statement(i) }
+  if e>=32 { return parameter_ex((e-32)%2==1,(e-32)/2%2==1) }
+  if e==2 { return clause() }
+  if e==3 { return class_element() }
+  if e==4 { return variable(false) }
+  if e==5 { return variable(true) }
+  if e==6 { return array_binding() }
+  if e==7 { return object_binding() }
+  if e==8 { return heritage(false) }
+  if e==9 { return heritage(true) }
+  if e==10 { return with_type_arguments() }
+  if e==11 { return type_heritage() }
+  if e==12 { return enum_member() }
+  if e==13 { return import_specifier() }
+  if e==14 { return export_specifier() }
+  if e==15 { return type_node() }
+  if e==16 { return import_attribute() }
+  if e==17 { return type_member() }
+  if e==18 { return type_parameter() }
+  if e==19 { return tuple_element() }
+  if e==20 { return parameter_ex(false,true) }
+  if e==21 { return argument() }
+  if e==22 { return argument_or_array_item() }
+  if e==23 { return object_item() }
+  jsx_attribute()
+}
+
+fn list_run(self:P,kind e from:usize)->Unit = {
+  let save=word_get(self.s,s_lists())
+  set(s_lists(),with(save,pow2(kind)))
+  let first=word_len(self.open)
+  let mut fuel=self.src.len*2+8
+  while !list_end(kind) decreases fuel {
+    fuel=fuel-1
+    if list_item(kind,false) {
+      let item=elt(e,word_len(self.open)-first+from)
+      word_push(self.open,item)
+    }
+    else if skip_or_abort(kind) { break }
+  }
+  set(s_lists(),save)
+}
+
+fn list(self:P,kind e:usize)->usize = {
+  let at=pos()
+  let first=word_len(self.open)
+  list_run(kind,e,0)
+  close_list(at,pos(),first)
+}
+
+// Zero means that one element could not be parsed at all.
+fn delimited(self:P,kind e:usize)->usize = {
+  let at=pos()
+  let save=word_get(self.s,s_lists())
+  set(s_lists(),with(save,pow2(kind)))
+  let first=word_len(self.open)
+  let mut fuel=self.src.len*2+8
+  while fuel>0 decreases fuel {
+    fuel=fuel-1
+    if list_item(kind,false) {
+      let start=pos()
+      let item=elt(e,0)
+      if item==0 {
+        set(s_lists(),save)
+        word_truncate(self.open,first)
+        return 0
+      }
+      word_push(self.open,item)
+      if opt(k_CommaToken()) { continue }
+      if list_end(kind) { break }
+      if tk()!=k_CommaToken() && kind==6 { err(d_An_enum_member_name_must_be_followed_by_a_or()) }
+      else { need(k_CommaToken()) }
+      if (kind==12 || kind==24) && tk()==k_SemicolonToken() && !lb() { skip() }
+      if start==pos() { skip() }
+      continue
+    }
+    if list_end(kind) { break }
+    if skip_or_abort(kind) { break }
+  }
+  set(s_lists(),save)
+  close_list(at,pos(),first)
+}
+
+fn bracketed(self:P,kind e open close:usize)->usize = {
+  if !exp(open) { return missing_list() }
+  let result=delimited(kind,e)
+  need(close)
+  result
+}
+
+fn skip_or_abort(self:P,kind:usize)->Bool = {
+  context_error(kind)
+  if in_some_context() { return true }
+  skip()
+  false
+}
+
+fn in_some_context(self:P)->Bool = {
+  let all=word_get(self.s,s_lists())
+  for kind in 0..26 {
+    if has(all,pow2(kind)) && (list_item(kind,true) || list_end(kind)) { return true }
+  }
+  false
+}
+
+fn context_error(self:P,c:usize)->Unit = {
+  let t=tk()
+  err(if c==0 then
+    if t==k_DefaultKeyword() then d_X_0_expected() else d_Declaration_or_statement_expected()
+  else if c==1 then d_Declaration_or_statement_expected()
+  else if c==2 then d_X_case_or_default_expected()
+  else if c==3 then d_Statement_expected()
+  else if c==18 || c==4 then d_Property_or_signature_expected()
+  else if c==5 then d_Unexpected_token_A_constructor_method_accessor_or_property_was_expected()
+  else if c==6 then d_Enum_member_expected()
+  else if c==7 then d_Expression_expected()
+  else if c==8 then
+    if is_keyword(t) then d_X_0_is_not_allowed_as_a_variable_declaration_name() else d_Variable_declaration_expected()
+  else if c==9 then d_Property_destructuring_pattern_expected()
+  else if c==10 then d_Array_element_destructuring_pattern_expected()
+  else if c==11 then d_Argument_expression_expected()
+  else if c==12 then d_Property_assignment_expected()
+  else if c==15 then d_Expression_or_comma_expected()
+  else if c==17 then d_Parameter_declaration_expected()
+  else if c==16 then
+    if is_keyword(t) then d_X_0_is_not_allowed_as_a_parameter_name() else d_Parameter_declaration_expected()
+  else if c==19 then d_Type_parameter_declaration_expected()
+  else if c==20 then d_Type_argument_expected()
+  else if c==21 then d_Type_expected()
+  else if c==22 then d_Unexpected_token_expected()
+  else if c==23 then
+    if t==k_FromKeyword() then d_X_0_expected() else d_Identifier_expected()
+  else if c==24 then d_Identifier_or_string_literal_expected()
+  else d_Identifier_expected())
+}
+
+fn list_item(self:P,c:usize,recovering:Bool)->Bool = {
+  let t=tk()
+  if c==0 || c==1 || c==3 { return !(t==k_SemicolonToken() && recovering) && starts_statement() }
+  if c==2 { return t==k_CaseKeyword() || t==k_DefaultKeyword() }
+  if c==4 { return look(l_type_member()) }
+  if c==5 { return look(l_class_member()) || (t==k_SemicolonToken() && !recovering) }
+  if c==6 { return t==k_OpenBracketToken() || literal_property_name() }
+  if c==12 {
+    return t==k_OpenBracketToken() || t==k_AsteriskToken() || t==k_DotDotDotToken() ||
+      t==k_DotToken() || literal_property_name()
+  }
+  if c==18 { return literal_property_name() }
+  if c==9 { return t==k_OpenBracketToken() || t==k_DotDotDotToken() || literal_property_name() }
+  if c==24 { return import_attribute_name() }
+  if c==7 {
+    if t==k_OpenBraceToken() { return heritage_object_literal() }
+    if !recovering { return starts_left_hand_side() && !heritage_keyword() }
+    return is_identifier() && !heritage_keyword()
+  }
+  if c==8 { return binding_name_or_pattern() }
+  if c==10 { return t==k_CommaToken() || t==k_DotDotDotToken() || binding_name_or_pattern() }
+  if c==19 { return t==k_InKeyword() || t==k_ConstKeyword() || is_identifier() }
+  if c==15 && (t==k_CommaToken() || t==k_DotToken()) { return true }
+  if c==15 || c==11 { return t==k_DotDotDotToken() || starts_expression() }
+  if c==16 { return starts_parameter(false) }
+  if c==17 { return starts_parameter(true) }
+  if c==20 || c==21 { return t==k_CommaToken() || starts_type(false) }
+  if c==22 { return heritage_clause_start() }
+  if c==23 {
+    if t==k_FromKeyword() && look(l_string()) { return false }
+    return t==k_StringLiteral() || wordy(t)
+  }
+  if c==13 { return wordy(t) || t==k_OpenBraceToken() }
+  true
+}
+
+fn list_end(self:P,c:usize)->Bool = {
+  let t=tk()
+  if t==k_EndOfFile() { return true }
+  if c==1 || c==2 || c==4 || c==5 || c==6 || c==12 || c==9 || c==23 || c==24 { return t==k_CloseBraceToken() }
+  if c==3 { return t==k_CloseBraceToken() || t==k_CaseKeyword() || t==k_DefaultKeyword() }
+  if c==7 { return t==k_OpenBraceToken() || t==k_ExtendsKeyword() || t==k_ImplementsKeyword() }
+  if c==8 { return can_end() || t==k_InKeyword() || t==k_OfKeyword() || t==k_EqualsGreaterThanToken() }
+  if c==19 {
+    return t==k_GreaterThanToken() || t==k_OpenParenToken() || t==k_OpenBraceToken() ||
+      t==k_ExtendsKeyword() || t==k_ImplementsKeyword()
+  }
+  if c==11 { return t==k_CloseParenToken() || t==k_SemicolonToken() }
+  if c==15 || c==21 || c==10 { return t==k_CloseBracketToken() }
+  if c==17 || c==16 || c==18 { return t==k_CloseParenToken() || t==k_CloseBracketToken() }
+  if c==20 { return t!=k_CommaToken() }
+  if c==22 { return t==k_OpenBraceToken() || t==k_CloseBraceToken() }
+  if c==13 { return t==k_GreaterThanToken() || t==k_SlashToken() }
+  if c==14 { return t==k_LessThanToken() && look(l_slash()) }
+  false
+}
+
+// Statements.
+fn statement(self:P)->usize = {
+  let t=tk()
+  if t==k_SemicolonToken() {
+    let at=pos()
+    let js=jd()
+    skip()
+    return doc(m0(k_EmptyStatement(),at),js)
+  }
+  if t==k_OpenBraceToken() { return block(false,0) }
+  if t==k_VarKeyword() { return variable_statement(pos(),jd(),0) }
+  if t==k_LetKeyword() && look(l_binding_start()) { return variable_statement(pos(),jd(),0) }
+  if t==k_AwaitKeyword() && await_using() { return variable_statement(pos(),jd(),0) }
+  if t==k_UsingKeyword() && using_declaration() { return variable_statement(pos(),jd(),0) }
+  if t==k_FunctionKeyword() { return function_declaration(pos(),jd(),0) }
+  if t==k_ClassKeyword() { return class_like(pos(),jd(),0,k_ClassDeclaration()) }
+  if t==k_IfKeyword() { return if_statement() }
+  if t==k_DoKeyword() { return do_statement() }
+  if t==k_WhileKeyword() { return while_statement() }
+  if t==k_ForKeyword() { return for_statement() }
+  if t==k_ContinueKeyword() { return jump(k_ContinueStatement()) }
+  if t==k_BreakKeyword() { return jump(k_BreakStatement()) }
+  if t==k_ReturnKeyword() { return return_statement() }
+  if t==k_WithKeyword() { return with_statement() }
+  if t==k_SwitchKeyword() { return switch_statement() }
+  if t==k_ThrowKeyword() { return throw_statement() }
+  if t==k_TryKeyword() || t==k_CatchKeyword() || t==k_FinallyKeyword() { return try_statement() }
+  if t==k_DebuggerKeyword() {
+    let at=pos()
+    let js=jd()
+    skip()
+    end_semi()
+    return doc(m0(k_DebuggerStatement(),at),js)
+  }
+  if t==k_AtToken() { return declaration() }
+  if declaration_keyword(t) && starts_declaration() { return declaration() }
+  expression_statement()
+}
+
+fn declaration_keyword(t:usize)->Bool !{} = t==k_AsyncKeyword() || t==k_InterfaceKeyword() ||
+  t==k_TypeKeyword() || t==k_ModuleKeyword() || t==k_NamespaceKeyword() || t==k_DeclareKeyword() ||
+  t==k_ConstKeyword() || t==k_EnumKeyword() || t==k_ExportKeyword() || t==k_ImportKeyword() ||
+  t==k_PrivateKeyword() || t==k_ProtectedKeyword() || t==k_PublicKeyword() || t==k_AbstractKeyword() ||
+  t==k_AccessorKeyword() || t==k_StaticKeyword() || t==k_ReadonlyKeyword() || t==k_GlobalKeyword()
+
+// A top-level statement that used `await` as a name may be parsed again.
+fn top_statement(self:P,i:usize)->usize = {
+  set(s_await(),0)
+  let n=statement()
+  if word_get(self.s,s_await())==1 && !has(nflags(n),f_AwaitContext()) {
+    let last=word_len(self.awaits)
+    if last==0 || word_get(self.awaits,last-1)!=i {
+      word_push(self.awaits,i)
+      word_push(self.awaits,i+1)
+    }
+    else { word_set(self.awaits,last-1,i+1) }
+  }
+  n
+}
+
+// Mark the modifiers and everything after a `declare` as ambient.
+fn ambient(self:P,mods:usize)->Bool = {
+  if !mod_has(mods,k_DeclareKeyword()) { return false }
+  for i in 0..lcount(mods) {
+    let m=litem(mods,i)
+    set_nflags(m,with(nflags(m),f_Ambient()))
+  }
+  true
+}
+
+fn declaration(self:P)->usize = {
+  let at=pos()
+  let js=jd()
+  let mods=modifiers(true,false,false)
+  let save=ctx()
+  if ambient(mods) { setc(f_Ambient(),true) }
+  let n=declaration_rest(at,js,mods)
+  set(s_ctx(),save)
+  n
+}
+
+fn declaration_rest(self:P,at js mods:usize)->usize = {
+  let t=tk()
+  if t==k_VarKeyword() || t==k_LetKeyword() || t==k_ConstKeyword() || t==k_UsingKeyword() ||
+    (t==k_AwaitKeyword() && await_using()) { return variable_statement(at,js,mods) }
+  if t==k_FunctionKeyword() { return function_declaration(at,js,mods) }
+  if t==k_ClassKeyword() { return class_like(at,js,mods,k_ClassDeclaration()) }
+  if t==k_InterfaceKeyword() { return interface_declaration(at,js,mods) }
+  if t==k_TypeKeyword() { return type_alias(at,js,mods) }
+  if t==k_EnumKeyword() { return enum_declaration(at,js,mods) }
+  if t==k_GlobalKeyword() || t==k_ModuleKeyword() || t==k_NamespaceKeyword() { return module_declaration(at,js,mods) }
+  if t==k_ImportKeyword() { return import_declaration(at,js,mods) }
+  if t==k_ExportKeyword() {
+    let after=nx()
+    if after==k_DefaultKeyword() || after==k_EqualsToken() { return export_assignment(at,js,mods) }
+    if after==k_AsKeyword() { return namespace_export_declaration(at,js,mods) }
+    return export_declaration(at,js,mods)
+  }
+  err_at(pos(),pos(),d_Declaration_expected())
+  m1(k_MissingDeclaration(),at,mods)
+}
+
+fn block(self:P,open_optional:Bool,code:usize)->usize = {
+  let at=pos()
+  let js=jd()
+  let open=tok_start()
+  let opened=exp_as(k_OpenBraceToken(),code,true)
+  if !opened && !open_optional { return doc(m1(k_Block(),at,missing_list()),js) }
+  let body=list(1,e_statement())
+  need(k_CloseBraceToken())
+  let n=doc(m1(k_Block(),at,body),js)
+  if tk()==k_EqualsToken() {
+    err(d_Declaration_or_statement_expected_This_follows_a_block_of_statements_so_if_you_intended_to_write_a_destructuring_assignment_you_might_need_to_wrap_the_whole_assignment_in_parentheses())
+    skip()
+  }
+  n
+}
+
+fn paren_expression(self:P)->usize = {
+  need(k_OpenParenToken())
+  let e=expression_in()
+  need(k_CloseParenToken())
+  e
+}
+
+fn if_statement(self:P)->usize = {
+  let at=pos()
+  let js=jd()
+  skip()
+  let test=paren_expression()
+  let yes=statement()
+  let no=if opt(k_ElseKeyword()) then statement() else 0
+  doc(m3(k_IfStatement(),at,test,yes,no),js)
+}
+
+fn do_statement(self:P)->usize = {
+  let at=pos()
+  let js=jd()
+  skip()
+  let body=statement()
+  need(k_WhileKeyword())
+  let test=paren_expression()
+  drop(k_SemicolonToken())
+  doc(m2(k_DoStatement(),at,body,test),js)
+}
+
+fn while_statement(self:P)->usize = {
+  let at=pos()
+  let js=jd()
+  skip()
+  let test=paren_expression()
+  let body=statement()
+  doc(m2(k_WhileStatement(),at,test,body),js)
+}
+
+fn for_statement(self:P)->usize = {
+  let at=pos()
+  let js=jd()
+  skip()
+  let wait=optk(k_AwaitKeyword())
+  need(k_OpenParenToken())
+  let t=tk()
+  let start=if t==k_SemicolonToken() then 0
+    else if t==k_VarKeyword() || t==k_LetKeyword() || t==k_ConstKeyword() ||
+      (t==k_UsingKeyword() && look(l_using_not_of())) || (t==k_AwaitKeyword() && look(l_await_using())) then
+      variable_list(true)
+    else in_context(f_DisallowInContext(),true,c_expression())
+  let of=if wait!=0 then exp(k_OfKeyword()) else opt(k_OfKeyword())
+  if of {
+    let from=in_context(f_DisallowInContext(),false,c_assignment())
+    need(k_CloseParenToken())
+    let body=statement()
+    return doc(m4(k_ForOfStatement(),at,wait,start,from,body),js)
+  }
+  if opt(k_InKeyword()) {
+    let from=expression_in()
+    need(k_CloseParenToken())
+    let body=statement()
+    return doc(m4(k_ForInStatement(),at,0,start,from,body),js)
+  }
+  need(k_SemicolonToken())
+  let test=if tk()!=k_SemicolonToken() && tk()!=k_CloseParenToken() then expression_in() else 0
+  need(k_SemicolonToken())
+  let step=if tk()!=k_CloseParenToken() then expression_in() else 0
+  need(k_CloseParenToken())
+  let body=statement()
+  doc(m4(k_ForStatement(),at,start,test,step,body),js)
+}
+
+fn jump(self:P,kind:usize)->usize = {
+  let at=pos()
+  let js=jd()
+  skip()
+  let label=if can_end() then 0 else identifier()
+  end_semi()
+  doc(m1(kind,at,label),js)
+}
+
+fn return_statement(self:P)->usize = {
+  let at=pos()
+  let js=jd()
+  skip()
+  let value=if can_end() then 0 else expression_in()
+  end_semi()
+  doc(m1(k_ReturnStatement(),at,value),js)
+}
+
+fn with_statement(self:P)->usize = {
+  let at=pos()
+  let js=jd()
+  skip()
+  let value=paren_expression()
+  let body=in_context(f_InWithStatement(),true,c_statement())
+  doc(m2(k_WithStatement(),at,value,body),js)
+}
+
+fn clause(self:P)->usize = {
+  let at=pos()
+  let js=jd()
+  let case=tk()==k_CaseKeyword()
+  need(if case then k_CaseKeyword() else k_DefaultKeyword())
+  let value=if case then expression_in() else 0
+  need(k_ColonToken())
+  let body=list(3,e_statement())
+  doc(m2(if case then k_CaseClause() else k_DefaultClause(),at,value,body),js)
+}
+
+fn switch_statement(self:P)->usize = {
+  let at=pos()
+  let js=jd()
+  skip()
+  let value=paren_expression()
+  let inner=pos()
+  let inner_js=jd()
+  need(k_OpenBraceToken())
+  let clauses=list(2,e_clause())
+  need(k_CloseBraceToken())
+  let cases=doc(m1(k_CaseBlock(),inner,clauses),inner_js)
+  doc(m2(k_SwitchStatement(),at,value,cases),js)
+}
+
+fn throw_statement(self:P)->usize = {
+  let at=pos()
+  let js=jd()
+  skip()
+  let value=if lb() then missing_identifier() else expression_in()
+  if !try_semi() { missing_semi_after(value) }
+  doc(m1(k_ThrowStatement(),at,value),js)
+}
+
+fn try_statement(self:P)->usize = {
+  let at=pos()
+  let js=jd()
+  need(k_TryKeyword())
+  let body=block(false,0)
+  let mut handler=0
+  if tk()==k_CatchKeyword() {
+    let start=pos()
+    skip()
+    let mut name=0
+    if opt(k_OpenParenToken()) {
+      name=variable(false)
+      need(k_CloseParenToken())
+    }
+    let inner=block(false,0)
+    handler=m2(k_CatchClause(),start,name,inner)
+  }
+  let mut last=0
+  if handler==0 || tk()==k_FinallyKeyword() {
+    let found=exp_as(k_FinallyKeyword(),d_X_catch_or_finally_expected(),true)
+    last=block(false,0)
+  }
+  doc(m3(k_TryStatement(),at,body,handler,last),js)
+}
+
+fn expression_statement(self:P)->usize = {
+  let at=pos()
+  let js=jd()
+  let paren=tk()==k_OpenParenToken()
+  let value=expression()
+  if kind_of(value)==k_Identifier() && opt(k_ColonToken()) {
+    let body=statement()
+    return doc(m2(k_LabeledStatement(),at,value,body),js)
+  }
+  if !try_semi() { missing_semi_after(value) }
+  let n=m1(k_ExpressionStatement(),at,value)
+  // The parenthesized expression already owns the comment.
+  doc(n,if paren && js%2==1 then js-1 else js)
+}
+
+fn variable_statement(self:P,at js mods:usize)->usize = {
+  let names=variable_list(false)
+  end_semi()
+  doc(m2(k_VariableStatement(),at,mods,names),js)
+}
+
+fn variable_list(self:P,in_for:Bool)->usize = {
+  let at=pos()
+  let t=tk()
+  let mut flags=if t==k_LetKeyword() then 1 else if t==k_ConstKeyword() then 2
+    else if t==k_UsingKeyword() then 4 else 0
+  if t==k_AwaitKeyword() && await_using() {
+    flags=6
+    skip()
+  }
+  skip()
+  let mut names=0
+  if tk()==k_OfKeyword() && look(l_identifier_close_paren()) { names=missing_list() }
+  else {
+    let save=ctx()
+    setc(f_DisallowInContext(),in_for)
+    names=delimited(8,if in_for then e_var() else e_var_bang())
+    set(s_ctx(),save)
+  }
+  let n=m1(k_VariableDeclarationList(),at,names)
+  set_nflags(n,nflags(n)+flags)
+  n
+}
+
+fn variable(self:P,bang:Bool)->usize = {
+  let at=pos()
+  let js=jd()
+  let name=name_or_pattern(d_Private_identifiers_are_not_allowed_in_variable_declarations())
+  let sure=if bang && kind_of(name)==k_Identifier() && tk()==k_ExclamationToken() && !lb() then token_node() else 0
+  let ty=type_annotation()
+  let value=if tk()!=k_InKeyword() && tk()!=k_OfKeyword() then initializer() else 0
+  doc(m4(k_VariableDeclaration(),at,name,sure,ty,value),js)
+}
+
+fn name_or_pattern(self:P,private_code:usize)->usize = {
+  if tk()==k_OpenBracketToken() { return pattern(k_ArrayBindingPattern(),10,e_array_binding(),k_CloseBracketToken()) }
+  if tk()==k_OpenBraceToken() { return pattern(k_ObjectBindingPattern(),9,e_object_binding(),k_CloseBraceToken()) }
+  binding_identifier(private_code)
+}
+
+fn pattern(self:P,kind c e close:usize)->usize = {
+  let at=pos()
+  skip()
+  let save=ctx()
+  setc(f_DisallowInContext(),false)
+  let items=delimited(c,e)
+  set(s_ctx(),save)
+  need(close)
+  m1(kind,at,items)
+}
+
+fn array_binding(self:P)->usize = {
+  let at=pos()
+  if tk()==k_CommaToken() { return m4(k_BindingElement(),at,0,0,0,0) }
+  let dots=optk(k_DotDotDotToken())
+  let name=name_or_pattern(0)
+  let value=initializer()
+  m4(k_BindingElement(),at,dots,0,name,value)
+}
+
+fn object_binding(self:P)->usize = {
+  let at=pos()
+  let dots=optk(k_DotDotDotToken())
+  let plain=is_binding_identifier()
+  let first=property_name()
+  let short=plain && tk()!=k_ColonToken()
+  if !short { need(k_ColonToken()) }
+  let name=if short then first else name_or_pattern(0)
+  let value=initializer()
+  m4(k_BindingElement(),at,dots,if short then 0 else first,name,value)
+}
+
+fn initializer(self:P)->usize = if opt(k_EqualsToken()) then assignment(true) else 0
+fn type_annotation(self:P)->usize = if opt(k_ColonToken()) then type_node() else 0
+
+fn function_declaration(self:P,at js mods:usize)->usize = {
+  need(k_FunctionKeyword())
+  let star=optk(k_AsteriskToken())
+  let name=if !mod_has(mods,k_DefaultKeyword()) || is_binding_identifier() then binding_identifier(0) else 0
+  let sig=signature_flags(star!=0,mod_has(mods,k_AsyncKeyword()))
+  let types=type_parameters()
+  let save=ctx()
+  if mod_has(mods,k_ExportKeyword()) { setc(f_AwaitContext(),true) }
+  let params=parameters(sig)
+  let ty=return_type(k_ColonToken(),false)
+  let body=body_or_semi(sig,d_X_or_expected())
+  set(s_ctx(),save)
+  doc(m7(k_FunctionDeclaration(),at,mods,star,name,types,params,ty,body),js)
+}
+
+// Bits: 1 yield, 2 await, 4 type, 16 a missing open brace is fine.
+fn signature_flags(star async:Bool)->usize !{} = (if star then 1 else 0)+(if async then 2 else 0)
+
+fn class_like(self:P,at js mods kind:usize)->usize = {
+  let save=ctx()
+  let saw=word_get(self.s,s_await())
+  need(k_ClassKeyword())
+  let name=if is_binding_identifier() && !(tk()==k_ImplementsKeyword() && look(l_word())) then
+    quiet_identifier() else 0
+  let types=type_parameters()
+  let lists=word_get(self.s,s_lists())
+  if has(lists,1) && !has(lists,2) && !has(lists,8) && mod_has(mods,k_ExportKeyword()) { setc(f_AwaitContext(),true) }
+  let bases=heritage_clauses(false)
+  let mut members=0
+  if exp(k_OpenBraceToken()) {
+    members=list(5,e_class())
+    need(k_CloseBraceToken())
+  }
+  else { members=missing_list() }
+  set(s_ctx(),save)
+  if mod_has(mods,k_DeclareKeyword()) { set(s_await(),saw) }
+  doc(m5(kind,at,mods,name,types,bases,members),js)
+}
+
+fn quiet_identifier(self:P)->usize = {
+  let saw=word_get(self.s,s_await())
+  let id=create_identifier(true,0,0)
+  set(s_await(),saw)
+  id
+}
+
+fn heritage_clauses(self:P,face:Bool)->usize =
+  if heritage_clause_start() then list(22,if face then e_heritage_interface() else e_heritage()) else 0
+
+fn heritage(self:P,face:Bool)->usize = {
+  let at=pos()
+  let word=tk()
+  skip()
+  let typed=if face then word==k_ExtendsKeyword() else word==k_ImplementsKeyword()
+  let types=delimited(7,if typed then e_type_heritage() else e_with_types())
+  aux(m1(k_HeritageClause(),at,types),word)
+}
+
+fn type_heritage(self:P)->usize = {
+  let at=pos()
+  let n=with_type_arguments()
+  let base=slot(n,0)
+  if !entity_expression(base) { return n }
+  let name=entity_name_of(base)
+  m2(k_TypeReference(),at,name,slot(n,1))
+}
+fn entity_expression(self:P,n:usize)->Bool = {
+  if kind_of(n)==k_Identifier() { return !is_missing(n) }
+  kind_of(n)==k_PropertyAccessExpression() && !has(nflags(n),f_OptionalChain()) &&
+    !is_missing(slot(n,2)) && entity_expression(slot(n,0))
+}
+fn entity_name_of(self:P,n:usize)->usize = {
+  if kind_of(n)==k_Identifier() { return n }
+  let left=entity_name_of(slot(n,0))
+  finish_at(m2(k_QualifiedName(),npos(n),left,slot(n,2)),nend(n))
+}
+
+fn with_type_arguments(self:P)->usize = {
+  let at=pos()
+  let e=left_hand_side()
+  if kind_of(e)==k_ExpressionWithTypeArguments() { return e }
+  let types=type_arguments()
+  m2(k_ExpressionWithTypeArguments(),at,e,types)
+}
+
+fn class_element(self:P)->usize = {
+  let at=pos()
+  let js=jd()
+  if tk()==k_SemicolonToken() {
+    skip()
+    return doc(m0(k_SemicolonClassElement(),at),js)
+  }
+  let mods=modifiers(true,true,true)
+  if tk()==k_StaticKeyword() && look(l_open_brace()) {
+    skip()
+    let save=ctx()
+    setc(f_YieldContext(),false)
+    setc(f_AwaitContext(),true)
+    let body=block(false,0)
+    set(s_ctx(),save)
+    return doc(m2(k_ClassStaticBlockDeclaration(),at,mods,body),js)
+  }
+  if contextual(k_GetKeyword()) { return accessor(at,js,mods,k_GetAccessor(),0) }
+  if contextual(k_SetKeyword()) { return accessor(at,js,mods,k_SetAccessor(),0) }
+  let t=tk()
+  if t==k_ConstructorKeyword() ||
+    (t==k_StringLiteral() && text_at(token_value())=="constructor" && look(l_open_paren())) {
+    skip()
+    let types=type_parameters()
+    let params=parameters(0)
+    let ty=return_type(k_ColonToken(),false)
+    let body=body_or_semi(0,d_X_or_expected())
+    return doc(m5(k_Constructor(),at,mods,types,params,ty,body),js)
+  }
+  if index_signature_start() { return index_signature(at,js,mods) }
+  if wordy(t) || t==k_StringLiteral() || t==k_NumericLiteral() || t==k_BigIntLiteral() ||
+    t==k_AsteriskToken() || t==k_OpenBracketToken() {
+    let save=ctx()
+    if ambient(mods) { setc(f_Ambient(),true) }
+    let n=property_or_method(at,js,mods)
+    set(s_ctx(),save)
+    return n
+  }
+  err_at(pos(),pos(),d_Declaration_expected())
+  let name=missing_identifier()
+  property_declaration(at,js,mods,name,0)
+}
+
+fn property_or_method(self:P,at js mods:usize)->usize = {
+  let star=optk(k_AsteriskToken())
+  let name=property_name()
+  let maybe=optk(k_QuestionToken())
+  if star!=0 || tk()==k_OpenParenToken() || tk()==k_LessThanToken() {
+    return method(at,js,mods,star,name,maybe,d_X_or_expected())
+  }
+  property_declaration(at,js,mods,name,maybe)
+}
+
+fn method(self:P,at js mods star name maybe code:usize)->usize = {
+  let sig=signature_flags(star!=0,mod_has(mods,k_AsyncKeyword()))
+  let types=type_parameters()
+  let params=parameters(sig)
+  let ty=return_type(k_ColonToken(),false)
+  let body=body_or_semi(sig,code)
+  doc(m8(k_MethodDeclaration(),at,mods,star,name,maybe,types,params,ty,body),js)
+}
+
+fn property_declaration(self:P,at js mods name maybe:usize)->usize = {
+  let mark=if maybe==0 && !lb() then optk(k_ExclamationToken()) else maybe
+  let ty=type_annotation()
+  let save=ctx()
+  setc(f_YieldContext(),false)
+  setc(f_AwaitContext(),false)
+  setc(f_DisallowInContext(),false)
+  let value=initializer()
+  set(s_ctx(),save)
+  semi_after_property(name,ty,value)
+  doc(m5(k_PropertyDeclaration(),at,mods,name,mark,ty,value),js)
+}
+
+fn semi_after_property(self:P,name ty value:usize)->Unit = {
+  if tk()==k_AtToken() && !lb() {
+    err(d_Decorators_must_precede_the_name_and_all_keywords_of_property_declarations())
+    return ()
+  }
+  if tk()==k_OpenParenToken() {
+    err(d_Cannot_start_a_function_call_in_a_type_annotation())
+    skip()
+    return ()
+  }
+  if ty!=0 && !can_end() {
+    err(if value!=0 then d_X_0_expected() else d_Expected_for_property_initializer())
+    return ()
+  }
+  if try_semi() { return () }
+  if value!=0 { err(d_X_0_expected()) }
+  else { missing_semi_after(name) }
+}
+
+fn missing_semi_after(self:P,n:usize)->Unit = {
+  if kind_of(n)==k_TaggedTemplateExpression() {
+    let t=slot(n,3)
+    err_at(skip_trivia(npos(t)),nend(t),d_Module_declaration_names_may_only_use_or_quoted_strings())
+    return ()
+  }
+  let text=if kind_of(n)==k_Identifier() then text_of(n) else ""
+  if text.len==0 {
+    err(d_X_0_expected())
+    return ()
+  }
+  let at=skip_trivia(npos(n))
+  if text=="const" || text=="let" || text=="var" { err_at(at,nend(n),d_Variable_declaration_not_allowed_at_this_location()) }
+  else if text=="declare" { return () }
+  else if text=="interface" {
+    err(if tk()==k_OpenBraceToken() then d_Interface_must_be_given_a_name() else d_Interface_name_cannot_be_0())
+  }
+  else if text=="is" {
+    err_at(at,tok_start(),d_A_type_predicate_is_only_allowed_in_return_type_position_for_functions_and_methods())
+  }
+  else if text=="module" || text=="namespace" {
+    err(if tk()==k_OpenBraceToken() then d_Namespace_must_be_given_a_name() else d_Namespace_name_cannot_be_0())
+  }
+  else if text=="type" {
+    err(if tk()==k_EqualsToken() then d_Type_alias_must_be_given_a_name() else d_Type_alias_name_cannot_be_0())
+  }
+  else if near_keyword(text) { err_at(at,nend(n),d_Unknown_keyword_or_identifier_Did_you_mean_0()) }
+  else if tk()!=k_Unknown() { err_at(at,nend(n),d_Unexpected_keyword_or_identifier()) }
+}
+
+fn interface_declaration(self:P,at js mods:usize)->usize = {
+  skip()
+  let name=identifier()
+  let types=type_parameters()
+  let bases=heritage_clauses(true)
+  let members=object_type_members()
+  doc(m5(k_InterfaceDeclaration(),at,mods,name,types,bases,members),js)
+}
+
+fn type_alias(self:P,at js mods:usize)->usize = {
+  skip()
+  if lb() { err(d_Line_break_not_permitted_here()) }
+  let name=identifier()
+  let types=type_parameters()
+  need(k_EqualsToken())
+  let ty=if tk()==k_IntrinsicKeyword() && look(l_not_dot()) then token_node() else type_node()
+  end_semi()
+  doc(m4(k_TypeAliasDeclaration(),at,mods,name,types,ty),js)
+}
+
+fn enum_member(self:P)->usize = {
+  let at=pos()
+  let js=jd()
+  let name=property_name()
+  let value=in_context(f_DisallowInContext(),false,c_initializer())
+  doc(m2(k_EnumMember(),at,name,value),js)
+}
+
+fn enum_declaration(self:P,at js mods:usize)->usize = {
+  let saw=word_get(self.s,s_await())
+  skip()
+  let name=identifier()
+  let mut members=0
+  if exp(k_OpenBraceToken()) {
+    let save=ctx()
+    setc(f_YieldContext(),false)
+    setc(f_AwaitContext(),false)
+    members=delimited(6,e_enum())
+    set(s_ctx(),save)
+    need(k_CloseBraceToken())
+  }
+  else { members=missing_list() }
+  let n=doc(m3(k_EnumDeclaration(),at,mods,name,members),js)
+  set(s_await(),saw)
+  n
+}
+
+
+// Modules, imports and exports.
+fn module_declaration(self:P,at js mods:usize)->usize = {
+  if tk()==k_GlobalKeyword() { return ambient_module(at,js,mods) }
+  if opt(k_NamespaceKeyword()) { return namespace(at,js,mods,false,k_NamespaceKeyword()) }
+  need(k_ModuleKeyword())
+  if tk()==k_StringLiteral() { return ambient_module(at,js,mods) }
+  namespace(at,js,mods,false,k_ModuleKeyword())
+}
+
+fn ambient_module(self:P,at js mods:usize)->usize = {
+  let saw=word_get(self.s,s_await())
+  let global=tk()==k_GlobalKeyword()
+  let name=if global then identifier() else literal()
+  let extra=if !global && opt(k_WithKeyword()) then type_literal() else 0
+  let mut body=0
+  if tk()==k_OpenBraceToken() { body=module_block() }
+  else { end_semi() }
+  let n=doc(m4(k_ModuleDeclaration(),at,mods,name,extra,body),js)
+  set(s_await(),saw)
+  aux(n,if global then k_GlobalKeyword() else k_ModuleKeyword())
+}
+
+fn module_block(self:P)->usize = {
+  let at=pos()
+  let mut body=0
+  if exp(k_OpenBraceToken()) {
+    body=list(1,e_statement())
+    need(k_CloseBraceToken())
+  }
+  else { body=missing_list() }
+  m1(k_ModuleBlock(),at,body)
+}
+
+fn namespace(self:P,at js mods:usize,nested:Bool,word:usize)->usize = {
+  let saw=word_get(self.s,s_await())
+  let name=if nested then identifier_name() else identifier()
+  let mut body=0
+  if opt(k_DotToken()) {
+    let here=pos()
+    let hidden=finish_at(m0(k_ExportKeyword(),here),here)
+    set_nflags(hidden,f_Reparsed())
+    body=namespace(here,0,list_of(hidden,here,here),true,word)
+  }
+  else { body=module_block() }
+  let n=doc(m4(k_ModuleDeclaration(),at,mods,name,0,body),js)
+  set(s_await(),saw)
+  aux(n,word)
+}
+
+fn import_declaration(self:P,at js mods:usize)->usize = {
+  need(k_ImportKeyword())
+  let after=pos()
+  let saw=word_get(self.s,s_await())
+  let word=tok_text()
+  let candidate=if word=="defer" then k_DeferKeyword() else if word=="source" then k_SourceKeyword() else 0
+  let mut id=if is_identifier() then identifier() else 0
+  let mut phase=0
+  let typed=id!=0 && text_of(id)=="type" &&
+    (tk()!=k_FromKeyword() || (is_identifier() && look(l_from_or_equals()))) &&
+    (is_identifier() || tk()==k_AsteriskToken() || tk()==k_OpenBraceToken())
+  if typed { phase=k_TypeKeyword() }
+  else if id!=0 && candidate!=0 && tk()!=k_CommaToken() && tk()!=k_EqualsToken() &&
+    !(tk()==k_FromKeyword() && look(l_string())) { phase=candidate }
+  if phase!=0 { id=if is_identifier() then identifier() else 0 }
+  if id!=0 && tk()!=k_CommaToken() && tk()!=k_FromKeyword() && (phase==0 || phase==k_TypeKeyword()) {
+    need(k_EqualsToken())
+    let from=module_reference()
+    end_semi()
+    let n=doc(m3(k_ImportEqualsDeclaration(),at,mods,id,from),js)
+    set(s_await(),saw)
+    return aux(n,if phase!=0 then 1 else 0)
+  }
+  let mut names=0
+  if id!=0 || tk()==k_AsteriskToken() || tk()==k_OpenBraceToken() {
+    names=import_clause(id,after,phase)
+    need(k_FromKeyword())
+  }
+  else if phase==k_DeferKeyword() || phase==k_SourceKeyword() { names=aux(m2(k_ImportClause(),after,0,0),phase) }
+  set(s_await(),saw)
+  let from=module_specifier()
+  let extra=if tk()==k_WithKeyword() || (tk()==k_AssertKeyword() && !lb()) then attributes_here() else 0
+  end_semi()
+  doc(m4(k_ImportDeclaration(),at,mods,names,from,extra),js)
+}
+
+fn attributes_here(self:P)->usize = {
+  if tk()==k_AssertKeyword() { err(d_Import_assertions_have_been_replaced_by_import_attributes_Use_with_instead_of_assert()) }
+  import_attributes(tk(),false)
+}
+
+fn module_reference(self:P)->usize = {
+  if !(tk()==k_RequireKeyword() && look(l_open_paren())) { return entity_name(false,false,0) }
+  let saw=word_get(self.s,s_await())
+  let at=pos()
+  skip()
+  need(k_OpenParenToken())
+  let from=module_specifier()
+  need(k_CloseParenToken())
+  let n=m1(k_ExternalModuleReference(),at,from)
+  set(s_await(),saw)
+  n
+}
+fn module_specifier(self:P)->usize = if tk()==k_StringLiteral() then literal() else expression()
+
+fn import_clause(self:P,id at phase:usize)->usize = {
+  let saw=word_get(self.s,s_await())
+  let mut names=0
+  if id==0 || opt(k_CommaToken()) {
+    let start=pos()
+    if tk()==k_AsteriskToken() {
+      skip()
+      need(k_AsKeyword())
+      let name=identifier()
+      names=m1(k_NamespaceImport(),start,name)
+    }
+    else {
+      let items=bracketed(23,e_import_spec(),k_OpenBraceToken(),k_CloseBraceToken())
+      names=m1(k_NamedImports(),start,items)
+    }
+  }
+  let n=aux(m2(k_ImportClause(),at,id,names),phase)
+  set(s_await(),saw)
+  n
+}
+
+type Specifier = {typed:Bool,prop:usize,name:usize}
+type ExportName = {node:usize,good:Bool}
+
+fn import_specifier(self:P)->usize = {
+  let at=pos()
+  let sp=specifier(true)
+  let mut name=sp.name
+  if kind_of(name)!=k_Identifier() {
+    err_at(skip_trivia(npos(name)),nend(name),d_Identifier_expected())
+    name=missing_at(npos(sp.name))
+  }
+  aux(m2(k_ImportSpecifier(),at,sp.prop,name),if sp.typed then 1 else 0)
+}
+
+fn export_specifier(self:P)->usize = {
+  let at=pos()
+  let js=jd()
+  let sp=specifier(false)
+  aux(doc(m2(k_ExportSpecifier(),at,sp.prop,sp.name),js),if sp.typed then 1 else 0)
+}
+
+fn specifier(self:P,strict:Bool)->Specifier = {
+  let mut typed=false
+  let mut rename=true
+  let mut prop=0
+  let mut name=export_name(strict)
+  if kind_of(name.node)==k_Identifier() && text_of(name.node)=="type" {
+    if tk()==k_AsKeyword() {
+      let first=identifier_name()
+      if tk()==k_AsKeyword() {
+        let second=identifier_name()
+        rename=false
+        if export_name_start() {
+          typed=true
+          prop=first
+          name=export_name(strict)
+        }
+        else {
+          prop=name.node
+          name=ExportName(second,name.good)
+        }
+      }
+      else if export_name_start() {
+        prop=name.node
+        rename=false
+        name=export_name(strict)
+      }
+      else {
+        typed=true
+        name=ExportName(first,name.good)
+      }
+    }
+    else if export_name_start() {
+      typed=true
+      name=export_name(strict)
+    }
+  }
+  if rename && tk()==k_AsKeyword() {
+    prop=name.node
+    skip()
+    name=export_name(strict)
+  }
+  if !name.good { err_at(skip_trivia(npos(name.node)),nend(name.node),d_Identifier_expected()) }
+  Specifier(typed,prop,name.node)
+}
+fn export_name_start(self:P)->Bool = wordy(tk()) || tk()==k_StringLiteral()
+fn export_name(self:P,strict:Bool)->ExportName = {
+  if tk()==k_StringLiteral() { return ExportName(literal(),true) }
+  let good=!(strict && is_keyword(tk()) && !is_identifier())
+  ExportName(identifier_name(),good)
+}
+
+fn export_assignment(self:P,at js mods:usize)->usize = {
+  let save=ctx()
+  let saw=word_get(self.s,s_await())
+  setc(f_AwaitContext(),true)
+  let equals=opt(k_EqualsToken())
+  if !equals { need(k_DefaultKeyword()) }
+  let value=assignment(true)
+  end_semi()
+  set(s_ctx(),save)
+  set(s_await(),saw)
+  aux(doc(m3(k_ExportAssignment(),at,mods,0,value),js),if equals then 1 else 0)
+}
+
+fn namespace_export_declaration(self:P,at js mods:usize)->usize = {
+  skip()
+  need(k_NamespaceKeyword())
+  let saw=word_get(self.s,s_await())
+  let name=identifier()
+  set(s_await(),saw)
+  end_semi()
+  doc(m2(k_NamespaceExportDeclaration(),at,mods,name),js)
+}
+
+fn export_declaration(self:P,at js mods:usize)->usize = {
+  let save=ctx()
+  let saw=word_get(self.s,s_await())
+  setc(f_AwaitContext(),true)
+  let mut names=0
+  let mut from=0
+  let typed=opt(k_TypeKeyword())
+  let start=pos()
+  if opt(k_AsteriskToken()) {
+    if opt(k_AsKeyword()) {
+      let name=export_name(false)
+      names=m1(k_NamespaceExport(),start,name.node)
+    }
+    need(k_FromKeyword())
+    from=module_specifier()
+  }
+  else {
+    let items=bracketed(23,e_export_spec(),k_OpenBraceToken(),k_CloseBraceToken())
+    names=m1(k_NamedExports(),start,items)
+    if tk()==k_FromKeyword() || (tk()==k_StringLiteral() && !lb()) {
+      need(k_FromKeyword())
+      from=module_specifier()
+    }
+  }
+  let extra=if from!=0 && (tk()==k_WithKeyword() || tk()==k_AssertKeyword()) && !lb() then attributes_here() else 0
+  end_semi()
+  set(s_ctx(),save)
+  set(s_await(),saw)
+  aux(doc(m4(k_ExportDeclaration(),at,mods,names,from,extra),js),if typed then 1 else 0)
+}
+
+// Types.
+fn no_conditional()->usize !{} = f_DisallowConditionalTypesContext()
+
+fn type_node(self:P)->usize = {
+  let save=ctx()
+  setc(f_YieldContext(),false)
+  setc(f_AwaitContext(),false)
+  let mut ty=0
+  if starts_function_type() { ty=function_type() }
+  else {
+    let at=pos()
+    ty=union_type(true)
+    if !has(ctx(),no_conditional()) && !lb() && opt(k_ExtendsKeyword()) {
+      let bound=in_context(no_conditional(),true,c_type())
+      need(k_QuestionToken())
+      let yes=in_context(no_conditional(),false,c_type())
+      need(k_ColonToken())
+      let no=in_context(no_conditional(),false,c_type())
+      ty=m4(k_ConditionalType(),at,ty,bound,yes,no)
+    }
+  }
+  set(s_ctx(),save)
+  ty
+}
+
+fn union_type(self:P,bars:Bool)->usize = {
+  let at=pos()
+  let op=if bars then k_BarToken() else k_AmpersandToken()
+  let leading=opt(op)
+  let one=if leading then union_part_checked(bars) else union_part(bars)
+  if tk()!=op && !leading { return one }
+  let first=word_len(self.open)
+  word_push(self.open,one)
+  let mut fuel=self.src.len+1
+  while opt(op) decreases fuel {
+    fuel=fuel-1
+    word_push(self.open,union_part_checked(bars))
+  }
+  let parts=close_list(at,pos(),first)
+  m1(if bars then k_UnionType() else k_IntersectionType(),at,parts)
+}
+fn union_part(self:P,bars:Bool)->usize = if bars then union_type(false) else type_operator()
+fn union_part_checked(self:P,bars:Bool)->usize = {
+  if !starts_function_type() { return union_part(bars) }
+  let ty=function_type()
+  let plain=kind_of(ty)==k_FunctionType()
+  err_at(npos(ty),nend(ty),if plain then
+    if bars then d_Function_type_notation_must_be_parenthesized_when_used_in_a_union_type()
+    else d_Function_type_notation_must_be_parenthesized_when_used_in_an_intersection_type()
+  else if bars then d_Constructor_type_notation_must_be_parenthesized_when_used_in_a_union_type()
+  else d_Constructor_type_notation_must_be_parenthesized_when_used_in_an_intersection_type())
+  ty
+}
+
+fn type_operator(self:P)->usize = {
+  let op=tk()
+  let at=pos()
+  if op==k_KeyOfKeyword() || op==k_UniqueKeyword() || op==k_ReadonlyKeyword() {
+    skip()
+    let of=type_operator()
+    return aux(m1(k_TypeOperator(),at,of),op)
+  }
+  if op==k_InferKeyword() {
+    skip()
+    let inner=pos()
+    let name=identifier()
+    let bound=infer_constraint()
+    let param=m5(k_TypeParameter(),inner,0,name,bound,0,0)
+    return m1(k_InferType(),at,param)
+  }
+  in_context(no_conditional(),false,c_postfix_type())
+}
+
+fn infer_constraint(self:P)->usize = {
+  let back=mark()
+  if opt(k_ExtendsKeyword()) {
+    let bound=in_context(no_conditional(),true,c_type())
+    if has(ctx(),no_conditional()) || tk()!=k_QuestionToken() { return bound }
+  }
+  rewind(back)
+  0
+}
+
+fn postfix_type(self:P)->usize = {
+  let at=pos()
+  let mut ty=plain_type()
+  let mut fuel=self.src.len+1
+  while !lb() decreases fuel {
+    fuel=fuel-1
+    let t=tk()
+    if t==k_ExclamationToken() {
+      skip()
+      ty=m1(k_JSDocNonNullableType(),at,ty)
+    }
+    else if t==k_QuestionToken() {
+      if look(l_type()) { return ty }
+      skip()
+      ty=m1(k_JSDocNullableType(),at,ty)
+    }
+    else if t==k_OpenBracketToken() {
+      skip()
+      if starts_type(false) {
+        let index=type_node()
+        need(k_CloseBracketToken())
+        ty=m2(k_IndexedAccessType(),at,ty,index)
+      }
+      else {
+        need(k_CloseBracketToken())
+        ty=m1(k_ArrayType(),at,ty)
+      }
+    }
+    else { return ty }
+  }
+  ty
+}
+
+fn type_keyword(t:usize)->Bool !{} = t==k_AnyKeyword() || t==k_UnknownKeyword() || t==k_StringKeyword() ||
+  t==k_NumberKeyword() || t==k_BigIntKeyword() || t==k_SymbolKeyword() || t==k_BooleanKeyword() ||
+  t==k_UndefinedKeyword() || t==k_NeverKeyword() || t==k_ObjectKeyword()
+
+fn plain_type(self:P)->usize = {
+  let t=tk()
+  let at=pos()
+  if type_keyword(t) {
+    let back=mark()
+    let n=token_node()
+    if tk()!=k_DotToken() { return n }
+    rewind(back)
+    return type_reference()
+  }
+  if t==k_AsteriskEqualsToken() || t==k_AsteriskToken() {
+    if t==k_AsteriskEqualsToken() { rescan_asterisk() }
+    skip()
+    return m0(k_JSDocAllType(),at)
+  }
+  if t==k_QuestionQuestionToken() || t==k_QuestionToken() || t==k_ExclamationToken() {
+    if t==k_QuestionQuestionToken() { rescan_question() }
+    skip()
+    let of=type_operator()
+    return m1(if t==k_ExclamationToken() then k_JSDocNonNullableType() else k_JSDocNullableType(),at,of)
+  }
+  if t==k_NoSubstitutionTemplateLiteral() || t==k_StringLiteral() || t==k_NumericLiteral() ||
+    t==k_BigIntLiteral() || t==k_TrueKeyword() || t==k_FalseKeyword() || t==k_NullKeyword() { return literal_type(false) }
+  if t==k_MinusToken() { return if look(l_number()) then literal_type(true) else type_reference() }
+  if t==k_VoidKeyword() { return token_node() }
+  if t==k_ThisKeyword() {
+    skip()
+    let this=m0(k_ThisType(),at)
+    if tk()!=k_IsKeyword() || lb() { return this }
+    skip()
+    let ty=type_node()
+    return m3(k_TypePredicate(),npos(this),0,this,ty)
+  }
+  if t==k_TypeOfKeyword() { return if look(l_import()) then import_type() else type_query() }
+  if t==k_OpenBraceToken() { return if look(l_mapped()) then mapped_type() else type_literal() }
+  if t==k_OpenBracketToken() {
+    let items=bracketed(21,e_tuple(),k_OpenBracketToken(),k_CloseBracketToken())
+    return m1(k_TupleType(),at,items)
+  }
+  if t==k_OpenParenToken() {
+    skip()
+    let ty=type_node()
+    need(k_CloseParenToken())
+    return m1(k_ParenthesizedType(),at,ty)
+  }
+  if t==k_ImportKeyword() { return import_type() }
+  if t==k_AssertsKeyword() && look(l_word_same_line()) {
+    let word=token_node()
+    let start=pos()
+    let mut name=0
+    if tk()==k_ThisKeyword() {
+      skip()
+      name=m0(k_ThisType(),start)
+    }
+    else { name=identifier() }
+    let ty=if opt(k_IsKeyword()) then type_node() else 0
+    return m3(k_TypePredicate(),at,word,name,ty)
+  }
+  if t==k_TemplateHead() {
+    let head=template_head(false)
+    let spans=template_spans(true,false)
+    return m2(k_TemplateLiteralType(),at,head,spans)
+  }
+  type_reference()
+}
+
+fn literal_type(self:P,negative:Bool)->usize = {
+  let at=pos()
+  if negative { skip() }
+  let t=tk()
+  let mut value=if t==k_TrueKeyword() || t==k_FalseKeyword() || t==k_NullKeyword() then token_node() else literal()
+  if negative { value=aux(m1(k_PrefixUnaryExpression(),at,value),k_MinusToken()) }
+  m1(k_LiteralType(),at,value)
+}
+
+fn type_reference(self:P)->usize = {
+  let at=pos()
+  let name=entity_name(true,false,d_Type_expected())
+  let types=type_arguments_after_name()
+  m2(k_TypeReference(),at,name,types)
+}
+
+fn entity_name(self:P,reserved private:Bool,code:usize)->usize = {
+  let at=pos()
+  let mut n=if reserved then create_identifier(wordy(tk()),code,0) else create_identifier(is_identifier(),code,0)
+  let mut fuel=self.src.len+1
+  while opt(k_DotToken()) decreases fuel {
+    fuel=fuel-1
+    if tk()==k_LessThanToken() { break }
+    let right=right_of_dot(reserved,private,true)
+    n=m2(k_QualifiedName(),at,n,right)
+  }
+  n
+}
+
+fn right_of_dot(self:P,names private escapes:Bool)->usize = {
+  if lb() && wordy(tk()) && look(l_word_same_line()) {
+    err_at(pos(),pos(),d_Identifier_expected())
+    return missing_identifier()
+  }
+  if tk()==k_PrivateIdentifier() {
+    let n=private_identifier()
+    if private { return n }
+    err_at(pos(),pos(),d_Identifier_expected())
+    return missing_identifier()
+  }
+  if names { return if escapes then identifier_name() else plain_identifier_name() }
+  let saw=word_get(self.s,s_await())
+  let id=identifier()
+  set(s_await(),saw)
+  id
+}
+
+fn type_arguments_after_name(self:P)->usize =
+  if !lb() && rescan_less()==k_LessThanToken() then type_arguments() else 0
+fn type_arguments(self:P)->usize =
+  if tk()==k_LessThanToken() then bracketed(20,e_type(),k_LessThanToken(),k_GreaterThanToken()) else 0
+
+fn import_type(self:P)->usize = {
+  source_flag(f_PossiblyContainsDynamicImport())
+  let at=pos()
+  let of=opt(k_TypeOfKeyword())
+  need(k_ImportKeyword())
+  need(k_OpenParenToken())
+  let ty=type_node()
+  let mut extra=0
+  if opt(k_CommaToken()) {
+    need(k_OpenBraceToken())
+    let word=tk()
+    if word==k_WithKeyword() || word==k_AssertKeyword() {
+      if word==k_AssertKeyword() { err(d_Import_assertions_have_been_replaced_by_import_attributes_Use_with_instead_of_assert()) }
+      skip()
+    }
+    else { err(d_X_0_expected()) }
+    need(k_ColonToken())
+    extra=import_attributes(word,true)
+    drop(k_CommaToken())
+    need(k_CloseBraceToken())
+  }
+  need(k_CloseParenToken())
+  let name=if opt(k_DotToken()) then entity_name(true,false,d_Type_expected()) else 0
+  let types=type_arguments_after_name()
+  aux(m4(k_ImportType(),at,ty,extra,name,types),if of then 1 else 0)
+}
+
+fn import_attribute(self:P)->usize = {
+  let at=pos()
+  let name=if wordy(tk()) then identifier_name() else if tk()==k_StringLiteral() then literal() else 0
+  if name!=0 { need(k_ColonToken()) }
+  else { err(d_Identifier_or_string_literal_expected()) }
+  let value=assignment(true)
+  m2(k_ImportAttribute(),at,name,value)
+}
+
+fn import_attributes(self:P,word:usize,skip:Bool)->usize = {
+  let at=pos()
+  if !skip { need(word) }
+  let mut items=0
+  if exp(k_OpenBraceToken()) {
+    items=delimited(24,e_import_attribute())
+    need(k_CloseBraceToken())
+  }
+  else { items=close_list(pos(),pos(),word_len(self.open)) }
+  aux(m1(k_ImportAttributes(),at,items),word)
+}
+
+fn type_query(self:P)->usize = {
+  let at=pos()
+  skip()
+  let name=entity_name(true,true,0)
+  let types=if lb() then 0 else type_arguments()
+  m2(k_TypeQuery(),at,name,types)
+}
+
+fn mapped_type(self:P)->usize = {
+  let at=pos()
+  skip()
+  let mut read=0
+  if tk()==k_ReadonlyKeyword() || tk()==k_PlusToken() || tk()==k_MinusToken() {
+    read=token_node()
+    if kind_of(read)!=k_ReadonlyKeyword() { need(k_ReadonlyKeyword()) }
+  }
+  need(k_OpenBracketToken())
+  let inner=pos()
+  let name=identifier_name()
+  need(k_InKeyword())
+  let bound=type_node()
+  let param=m5(k_TypeParameter(),inner,0,name,bound,0,0)
+  let rename=if opt(k_AsKeyword()) then type_node() else 0
+  need(k_CloseBracketToken())
+  let mut maybe=0
+  if tk()==k_QuestionToken() || tk()==k_PlusToken() || tk()==k_MinusToken() {
+    maybe=token_node()
+    if kind_of(maybe)!=k_QuestionToken() { need(k_QuestionToken()) }
+  }
+  let ty=type_annotation()
+  end_semi()
+  let members=list(4,e_type_member())
+  need(k_CloseBraceToken())
+  m6(k_MappedType(),at,read,param,rename,maybe,ty,members)
+}
+
+fn type_member(self:P)->usize = {
+  if tk()==k_OpenParenToken() || tk()==k_LessThanToken() { return signature(k_CallSignature()) }
+  if tk()==k_NewKeyword() && look(l_paren_or_less()) { return signature(k_ConstructSignature()) }
+  let at=pos()
+  let js=jd()
+  let mods=modifiers(false,false,false)
+  if contextual(k_GetKeyword()) { return accessor(at,js,mods,k_GetAccessor(),4) }
+  if contextual(k_SetKeyword()) { return accessor(at,js,mods,k_SetAccessor(),4) }
+  if index_signature_start() { return index_signature(at,js,mods) }
+  let name=property_name()
+  let maybe=optk(k_QuestionToken())
+  if tk()==k_OpenParenToken() || tk()==k_LessThanToken() {
+    let types=type_parameters()
+    let params=parameters(4)
+    let ty=return_type(k_ColonToken(),true)
+    member_semi()
+    return doc(m6(k_MethodSignature(),at,mods,name,maybe,types,params,ty),js)
+  }
+  let ty=type_annotation()
+  let value=initializer()
+  member_semi()
+  doc(m5(k_PropertySignature(),at,mods,name,maybe,ty,value),js)
+}
+
+fn signature(self:P,kind:usize)->usize = {
+  let at=pos()
+  let js=jd()
+  if kind==k_ConstructSignature() { skip() }
+  let types=type_parameters()
+  let params=parameters(4)
+  let ty=return_type(k_ColonToken(),true)
+  member_semi()
+  doc(m3(kind,at,types,params,ty),js)
+}
+
+fn type_parameters(self:P)->usize =
+  if tk()==k_LessThanToken() then bracketed(19,e_type_parameter(),k_LessThanToken(),k_GreaterThanToken()) else 0
+
+fn type_parameter(self:P)->usize = {
+  let at=pos()
+  let mods=modifiers(false,true,false)
+  let name=identifier()
+  let mut bound=0
+  let mut value=0
+  if opt(k_ExtendsKeyword()) {
+    if starts_type(false) || !starts_expression() { bound=type_node() }
+    else { value=unary() }
+  }
+  let other=if opt(k_EqualsToken()) then type_node() else 0
+  m5(k_TypeParameter(),at,mods,name,bound,value,other)
+}
+
+fn parameters(self:P,sig:usize)->usize = {
+  if !exp(k_OpenParenToken()) { return missing_list() }
+  let ps=parameters_inside(sig,true)
+  need(k_CloseParenToken())
+  ps
+}
+fn parameters_inside(self:P,sig:usize,ambiguous:Bool)->usize = {
+  let outer=has(ctx(),f_AwaitContext())
+  let save=ctx()
+  setc(f_YieldContext(),has(sig,1))
+  setc(f_AwaitContext(),has(sig,2))
+  let ps=delimited(16,e_params()+(if outer then 1 else 0)+(if ambiguous then 2 else 0))
+  set(s_ctx(),save)
+  ps
+}
+
+fn parameter_ex(self:P,outer ambiguous:Bool)->usize = {
+  let at=pos()
+  let js=jd()
+  let save=ctx()
+  setc(f_AwaitContext(),outer)
+  let mods=modifiers(true,false,false)
+  set(s_ctx(),save)
+  if tk()==k_ThisKeyword() {
+    let name=create_identifier(true,0,0)
+    let ty=type_annotation()
+    if mods!=0 {
+      let m=litem(mods,0)
+      err_at(npos(m),nend(m),d_Neither_decorators_nor_modifiers_may_be_applied_to_this_parameters())
+    }
+    return doc(m6(k_Parameter(),at,mods,0,name,0,ty,0),js)
+  }
+  let dots=optk(k_DotDotDotToken())
+  if !ambiguous && !(is_binding_identifier() || tk()==k_OpenBracketToken() || tk()==k_OpenBraceToken()) { return 0 }
+  let name=name_or_pattern(d_Private_identifiers_cannot_be_used_as_parameters())
+  if npos(name)==nend(name) && mods==0 && is_modifier(tk()) { skip() }
+  let maybe=optk(k_QuestionToken())
+  let ty=type_annotation()
+  let value=initializer()
+  doc(m6(k_Parameter(),at,mods,dots,name,maybe,ty,value),js)
+}
+
+fn return_type(self:P,token:usize,is_type:Bool)->usize = {
+  if token==k_EqualsGreaterThanToken() { need(token) }
+  else if opt(k_ColonToken()) { () }
+  else if is_type && tk()==k_EqualsGreaterThanToken() {
+    err(d_X_0_expected())
+    skip()
+  }
+  else { return 0 }
+  in_context(no_conditional(),false,c_type_or_predicate())
+}
+fn type_or_predicate(self:P)->usize = {
+  if is_identifier() {
+    let back=mark()
+    let at=pos()
+    let id=identifier()
+    if tk()==k_IsKeyword() && !lb() {
+      skip()
+      let ty=type_node()
+      return m3(k_TypePredicate(),at,0,id,ty)
+    }
+    rewind(back)
+  }
+  type_node()
+}
+
+fn member_semi(self:P)->Unit = { if !opt(k_CommaToken()) { end_semi() } }
+
+fn accessor(self:P,at js mods kind flags:usize)->usize = {
+  let name=property_name()
+  let types=type_parameters()
+  let params=parameters(0)
+  let ty=return_type(k_ColonToken(),false)
+  let body=body_or_semi(flags,0)
+  doc(m6(kind,at,mods,name,types,params,ty,body),js)
+}
+
+fn property_name(self:P)->usize = {
+  let saw=word_get(self.s,s_await())
+  let t=tk()
+  let mut n=0
+  if t==k_StringLiteral() || t==k_NumericLiteral() || t==k_BigIntLiteral() { n=literal() }
+  else if t==k_OpenBracketToken() {
+    let at=pos()
+    skip()
+    let e=expression_in()
+    need(k_CloseBracketToken())
+    n=m1(k_ComputedPropertyName(),at,e)
+  }
+  else if t==k_PrivateIdentifier() { n=private_identifier() }
+  else { n=identifier_name() }
+  set(s_await(),saw)
+  n
+}
+
+fn body_or_semi(self:P,flags code:usize)->usize = {
+  if tk()!=k_OpenBraceToken() {
+    if has(flags,4) {
+      member_semi()
+      return 0
+    }
+    if can_end() {
+      end_semi()
+      return 0
+    }
+  }
+  function_block(flags,code)
+}
+fn function_block(self:P,flags code:usize)->usize = {
+  let save=ctx()
+  let saw=word_get(self.s,s_await())
+  setc(f_YieldContext(),has(flags,1))
+  setc(f_AwaitContext(),has(flags,2))
+  setc(f_DecoratorContext(),false)
+  let n=block(has(flags,16),code)
+  set(s_ctx(),save)
+  set(s_await(),saw)
+  n
+}
+
+fn index_signature_start(self:P)->Bool = tk()==k_OpenBracketToken() && look(l_index_signature())
+fn index_signature(self:P,at js mods:usize)->usize = {
+  let params=bracketed(16,e_parameter(),k_OpenBracketToken(),k_CloseBracketToken())
+  let ty=type_annotation()
+  member_semi()
+  doc(m3(k_IndexSignature(),at,mods,params,ty),js)
+}
+
+fn type_literal(self:P)->usize = {
+  let at=pos()
+  let members=object_type_members()
+  m1(k_TypeLiteral(),at,members)
+}
+fn object_type_members(self:P)->usize = {
+  if !exp(k_OpenBraceToken()) { return missing_list() }
+  let members=list(4,e_type_member())
+  need(k_CloseBraceToken())
+  members
+}
+
+fn tuple_element(self:P)->usize = {
+  let at=pos()
+  if look(l_named_tuple()) {
+    let js=jd()
+    let dots=optk(k_DotDotDotToken())
+    let name=identifier_name()
+    let maybe=optk(k_QuestionToken())
+    need(k_ColonToken())
+    let ty=tuple_type()
+    return doc(m4(k_NamedTupleMember(),at,dots,name,maybe,ty),js)
+  }
+  tuple_type()
+}
+fn tuple_type(self:P)->usize = {
+  let at=pos()
+  if opt(k_DotDotDotToken()) {
+    let ty=type_node()
+    return m1(k_RestType(),at,ty)
+  }
+  let ty=type_node()
+  if kind_of(ty)==k_JSDocNullableType() && npos(ty)==npos(slot(ty,0)) { set_kind(ty,k_OptionalType()) }
+  ty
+}
+
+fn template_head(self:P,tagged:Bool)->usize = {
+  if !tagged && bad_escape() { rescan_template(false) }
+  token_text_node()
+}
+fn template_spans(self:P,types tagged:Bool)->usize = {
+  let at=pos()
+  let first=word_len(self.open)
+  let mut fuel=self.src.len+2
+  while fuel>0 decreases fuel {
+    fuel=fuel-1
+    let start=pos()
+    let value=if types then type_node() else expression_in()
+    let mut text=0
+    if tk()==k_CloseBraceToken() {
+      rescan_template(tagged)
+      text=token_text_node()
+    }
+    else {
+      err(d_X_0_expected())
+      text=m0(k_TemplateTail(),pos())
+    }
+    word_push(self.open,m2(if types then k_TemplateLiteralTypeSpan() else k_TemplateSpan(),start,value,text))
+    if kind_of(text)!=k_TemplateMiddle() { break }
+  }
+  close_list(at,pos(),first)
+}
+
+fn starts_function_type(self:P)->Bool = tk()==k_LessThanToken() || (tk()==k_OpenParenToken() && look(l_function_type())) ||
+  tk()==k_NewKeyword() || (tk()==k_AbstractKeyword() && look(l_new()))
+
+fn function_type(self:P)->usize = {
+  let at=pos()
+  let js=jd()
+  let mut mods=0
+  if tk()==k_AbstractKeyword() {
+    let m=token_node()
+    mods=list_of(m,npos(m),nend(m))
+  }
+  let new=opt(k_NewKeyword())
+  let types=type_parameters()
+  let params=parameters(4)
+  let ty=return_type(k_EqualsGreaterThanToken(),false)
+  if new { return doc(m4(k_ConstructorType(),at,mods,types,params,ty),js) }
+  doc(m3(k_FunctionType(),at,types,params,ty),js)
+}
+
+fn skip_parameter_start(self:P)->Bool = {
+  let mods=if is_modifier(tk()) then modifiers(false,false,false) else 0
+  drop(k_DotDotDotToken())
+  if is_identifier() || tk()==k_ThisKeyword() {
+    skip()
+    return true
+  }
+  if tk()!=k_OpenBracketToken() && tk()!=k_OpenBraceToken() { return false }
+  let before=word_len(self.errors)
+  let name=name_or_pattern(0)
+  before==word_len(self.errors)
+}
+
+// Modifiers and decorators.
+fn modifiers(self:P,decorators const_ok stop_static:Bool)->usize = {
+  let at=pos()
+  let first=word_len(self.open)
+  let mut leading=false
+  let mut late_decorator=false
+  let mut trailing=false
+  let mut static=false
+  let mut fuel=self.src.len+2
+  while fuel>0 decreases fuel {
+    fuel=fuel-1
+    if decorators && tk()==k_AtToken() && !trailing {
+      let start=pos()
+      skip()
+      let e=in_context(f_DecoratorContext(),true,c_decorator())
+      word_push(self.open,m1(k_Decorator(),start,e))
+      late_decorator=late_decorator || leading
+    }
+    else {
+      let m=modifier(static,const_ok,stop_static)
+      if m==0 { break }
+      static=static || kind_of(m)==k_StaticKeyword()
+      word_push(self.open,m)
+      if late_decorator { trailing=true }
+      else { leading=true }
+    }
+  }
+  if word_len(self.open)==first then 0 else close_list(at,pos(),first)
+}
+
+fn decorator_expression(self:P)->usize = {
+  if !(has(ctx(),f_AwaitContext()) && tk()==k_AwaitKeyword()) { return left_hand_side() }
+  let at=pos()
+  let id=create_identifier(is_identifier(),d_Expression_expected(),0)
+  skip()
+  let member=member_rest(at,id,true)
+  call_rest(at,member)
+}
+
+fn modifier(self:P,seen_static const_ok stop_static:Bool)->usize = {
+  let at=pos()
+  let kind=tk()
+  if kind==k_ConstKeyword() && const_ok {
+    if !look(l_modifier_same_line()) { return 0 }
+    skip()
+  }
+  else if kind==k_StaticKeyword() && (seen_static || (stop_static && look(l_open_brace()))) { return 0 }
+  else {
+    if !is_modifier(kind) { return 0 }
+    let back=mark()
+    if !can_follow_modifier_keyword() {
+      rewind(back)
+      return 0
+    }
+  }
+  m0(kind,at)
+}
+fn contextual(self:P,kind:usize)->Bool = {
+  if tk()!=kind { return false }
+  let back=mark()
+  if can_follow_modifier_keyword() { return true }
+  rewind(back)
+  false
+}
+fn can_follow_modifier_keyword(self:P)->Bool = {
+  let t=tk()
+  if t==k_ConstKeyword() { return nx()==k_EnumKeyword() }
+  if t==k_ExportKeyword() {
+    let after=nx()
+    if after==k_DefaultKeyword() { return look(l_after_default()) }
+    if after==k_TypeKeyword() { return look(l_after_export()) }
+    return can_follow_export()
+  }
+  if t==k_DefaultKeyword() { return after_default() }
+  skip()
+  if t==k_StaticKeyword() { return can_follow_modifier() }
+  if t==k_GetKeyword() || t==k_SetKeyword() { return tk()==k_OpenBracketToken() || literal_property_name() }
+  !lb() && can_follow_modifier()
+}
+fn after_default(self:P)->Bool = {
+  let t=nx()
+  if t==k_ClassKeyword() || t==k_FunctionKeyword() || t==k_InterfaceKeyword() || t==k_AtToken() { return true }
+  if t==k_AbstractKeyword() { return look(l_class_same_line()) }
+  t==k_AsyncKeyword() && look(l_function_same_line())
+}
+fn can_follow_export(self:P)->Bool = tk()==k_AtToken() || (tk()!=k_AsteriskToken() && tk()!=k_AsKeyword() &&
+  tk()!=k_OpenBraceToken() && can_follow_modifier())
+fn can_follow_modifier(self:P)->Bool = tk()==k_OpenBracketToken() || tk()==k_OpenBraceToken() ||
+  tk()==k_AsteriskToken() || tk()==k_DotDotDotToken() || literal_property_name()
+
+// Expressions down to the conditional operator.
+fn expression(self:P)->usize = {
+  let save=ctx()
+  setc(f_DecoratorContext(),false)
+  let at=pos()
+  let mut e=assignment(true)
+  let mut fuel=self.src.len+1
+  while tk()==k_CommaToken() decreases fuel {
+    fuel=fuel-1
+    let op=token_node()
+    let right=assignment(true)
+    e=binary_node(e,op,right,at)
+  }
+  set(s_ctx(),save)
+  e
+}
+fn expression_in(self:P)->usize = in_context(f_DisallowInContext(),false,c_expression())
+
+fn assignment(self:P,typed_arrow:Bool)->usize = {
+  if tk()==k_YieldKeyword() && (has(ctx(),f_YieldContext()) || look(l_word_or_literal_same_line())) {
+    let at=pos()
+    skip()
+    if lb() || !(tk()==k_AsteriskToken() || starts_expression()) { return m2(k_YieldExpression(),at,0,0) }
+    let star=optk(k_AsteriskToken())
+    let value=assignment(true)
+    return m2(k_YieldExpression(),at,star,value)
+  }
+  let arrow=parenthesized_arrow(typed_arrow)
+  if arrow!=0 { return arrow }
+  if tk()==k_AsyncKeyword() && look(l_async_arrow()) {
+    let at=pos()
+    let js=jd()
+    let mods=async_modifier()
+    let name=binary(0)
+    return simple_arrow(at,name,typed_arrow,js,mods)
+  }
+  let at=pos()
+  let js=jd()
+  let e=binary(0)
+  if kind_of(e)==k_Identifier() && tk()==k_EqualsGreaterThanToken() { return simple_arrow(at,e,typed_arrow,js,0) }
+  if is_left_hand_side(kind_of(e)) && is_assignment_operator(rescan_greater()) {
+    let op=token_node()
+    let right=assignment(typed_arrow)
+    return binary_node(e,op,right,at)
+  }
+  if tk()!=k_QuestionToken() { return e }
+  let mark=token_node()
+  let save=ctx()
+  setc(f_DisallowInContext(),false)
+  let yes=assignment(false)
+  set(s_ctx(),save)
+  let colon=expk(k_ColonToken())
+  let no=if is_missing(colon) then missing_identifier() else assignment(typed_arrow)
+  m5(k_ConditionalExpression(),at,e,mark,yes,colon,no)
+}
+
+// 0 is no, 1 is yes and 2 is perhaps.
+fn arrow_ahead(self:P)->usize = {
+  if tk()==k_AsyncKeyword() {
+    skip()
+    if lb() || (tk()!=k_OpenParenToken() && tk()!=k_LessThanToken()) { return 0 }
+  }
+  let first=tk()
+  let second=nx()
+  if first==k_LessThanToken() {
+    if !is_identifier() && tk()!=k_ConstKeyword() { return 0 }
+    if word_get(self.s,s_jsx())==0 { return 2 }
+    return if look(l_jsx_arrow()) then 1 else 0
+  }
+  if second==k_CloseParenToken() {
+    let third=nx()
+    return if third==k_EqualsGreaterThanToken() || third==k_ColonToken() || third==k_OpenBraceToken() then 1 else 0
+  }
+  if second==k_OpenBracketToken() || second==k_OpenBraceToken() { return 2 }
+  if second==k_DotDotDotToken() { return 1 }
+  if is_modifier(second) && second!=k_AsyncKeyword() && look(l_identifier()) {
+    return if nx()==k_AsKeyword() then 0 else 1
+  }
+  if !is_identifier() && second!=k_ThisKeyword() { return 0 }
+  let third=nx()
+  if third==k_ColonToken() { return 1 }
+  if third==k_QuestionToken() {
+    let t=nx()
+    return if t==k_ColonToken() || t==k_CommaToken() || t==k_EqualsToken() || t==k_CloseParenToken() then 1 else 0
+  }
+  if third==k_CommaToken() || third==k_EqualsToken() || third==k_CloseParenToken() then 2 else 0
+}
+
+fn parenthesized_arrow(self:P,typed_arrow:Bool)->usize = {
+  let t=tk()
+  let mut sure=0
+  if t==k_OpenParenToken() || t==k_LessThanToken() || t==k_AsyncKeyword() {
+    let back=mark()
+    sure=arrow_ahead()
+    rewind(back)
+  }
+  else if t==k_EqualsGreaterThanToken() { sure=1 }
+  if sure==0 { return 0 }
+  if sure==1 { return arrow(true,true) }
+  let start=tok_start()
+  if seen_not_arrow(start) { return 0 }
+  let back=mark()
+  let depth=word_len(self.open)
+  let n=arrow(false,typed_arrow)
+  if n==0 {
+    word_truncate(self.open,depth)
+    note_not_arrow(start)
+    rewind(back)
+  }
+  n
+}
+
+fn arrow(self:P,ambiguous typed_arrow:Bool)->usize = {
+  let at=pos()
+  let js=jd()
+  let mods=async_modifier()
+  let sig=if mods!=0 then 2 else 0
+  let types=type_parameters()
+  let mut params=0
+  if !exp(k_OpenParenToken()) {
+    if !ambiguous { return 0 }
+    params=missing_list()
+  }
+  else {
+    params=parameters_inside(sig,ambiguous)
+    if params==0 { return 0 }
+    if !exp(k_CloseParenToken()) && !ambiguous { return 0 }
+  }
+  let colon=tk()==k_ColonToken()
+  let ty=return_type(k_ColonToken(),false)
+  if ty!=0 && !ambiguous && blocks_arrow(ty) { return 0 }
+  let last=tk()
+  if !ambiguous && last!=k_EqualsGreaterThanToken() && last!=k_OpenBraceToken() { return 0 }
+  let token=expk(k_EqualsGreaterThanToken())
+  let body=if last==k_EqualsGreaterThanToken() || last==k_OpenBraceToken() then arrow_body(sig,typed_arrow) else identifier()
+  if !typed_arrow && colon && tk()!=k_ColonToken() { return 0 }
+  doc(m6(k_ArrowFunction(),at,mods,types,params,ty,token,body),js)
+}
+fn blocks_arrow(self:P,n:usize)->Bool = {
+  let k=kind_of(n)
+  if k==k_TypeReference() { return is_missing(slot(n,0)) }
+  if k==k_FunctionType() { return is_missing_list(slot(n,1)) || blocks_arrow(slot(n,2)) }
+  if k==k_ConstructorType() { return is_missing_list(slot(n,2)) || blocks_arrow(slot(n,3)) }
+  k==k_ParenthesizedType() && blocks_arrow(slot(n,0))
+}
+
+fn async_modifier(self:P)->usize = {
+  if tk()!=k_AsyncKeyword() { return 0 }
+  let m=token_node()
+  list_of(m,npos(m),nend(m))
+}
+
+fn arrow_body(self:P,sig:usize,typed_arrow:Bool)->usize = {
+  let t=tk()
+  if t==k_OpenBraceToken() { return function_block(sig,0) }
+  if t!=k_SemicolonToken() && t!=k_FunctionKeyword() && t!=k_ClassKeyword() && starts_statement() &&
+    !(t!=k_AtToken() && starts_expression()) { return function_block(16+sig,0) }
+  let save=ctx()
+  setc(f_AwaitContext(),sig==2)
+  setc(f_YieldContext(),false)
+  let e=assignment(typed_arrow)
+  set(s_ctx(),save)
+  e
+}
+
+fn simple_arrow(self:P,at name:usize,typed_arrow:Bool,js mods:usize)->usize = {
+  let param=m6(k_Parameter(),npos(name),0,0,name,0,0,0)
+  let params=list_of(param,npos(param),nend(param))
+  let token=expk(k_EqualsGreaterThanToken())
+  let body=arrow_body(if mods!=0 then 2 else 0,typed_arrow)
+  doc(m6(k_ArrowFunction(),at,mods,0,params,0,token,body),js)
+}
+
+// Binary, unary, call and primary expressions.
+fn precedence(t:usize)->usize !{} =
+  if t==k_BarBarToken() || t==k_QuestionQuestionToken() then 5
+  else if t==k_AmpersandAmpersandToken() then 6
+  else if t==k_BarToken() then 7
+  else if t==k_CaretToken() then 8
+  else if t==k_AmpersandToken() then 9
+  else if t==k_EqualsEqualsToken() || t==k_ExclamationEqualsToken() ||
+    t==k_EqualsEqualsEqualsToken() || t==k_ExclamationEqualsEqualsToken() then 10
+  else if t==k_LessThanToken() || t==k_GreaterThanToken() || t==k_LessThanEqualsToken() ||
+    t==k_GreaterThanEqualsToken() || t==k_InstanceOfKeyword() || t==k_InKeyword() ||
+    t==k_AsKeyword() || t==k_SatisfiesKeyword() then 11
+  else if t==k_LessThanLessThanToken() || t==k_GreaterThanGreaterThanToken() ||
+    t==k_GreaterThanGreaterThanGreaterThanToken() then 12
+  else if t==k_PlusToken() || t==k_MinusToken() then 13
+  else if t==k_AsteriskToken() || t==k_SlashToken() || t==k_PercentToken() then 14
+  else if t==k_AsteriskAsteriskToken() then 15
+  else 0
+
+fn binds(op prec:usize)->Bool !{} = precedence(op)>prec || (precedence(op)==prec && op==k_AsteriskAsteriskToken())
+
+fn binary(self:P,prec:usize)->usize = {
+  let at=pos()
+  let left=unary()
+  binary_rest(prec,left,at)
+}
+fn binary_rest(self:P,prec left at:usize)->usize = {
+  let mut e=left
+  let mut last=left
+  let mut fuel=self.src.len+2
+  while fuel>0 decreases fuel {
+    fuel=fuel-1
+    let op=rescan_greater()
+    if !binds(op,prec) { break }
+    if op==k_InKeyword() && has(ctx(),f_DisallowInContext()) { break }
+    if op==k_AsKeyword() || op==k_SatisfiesKeyword() {
+      if lb() { break }
+      skip()
+      let ty=type_node()
+      e=m2(if op==k_AsKeyword() then k_AsExpression() else k_SatisfiesExpression(),npos(e),e,ty)
+      let held=if kind_of(last)==k_BinaryExpression() then precedence(kind_of(slot(last,1))) else 100
+      if binds(rescan_greater(),held) { break }
+    }
+    else {
+      let token=token_node()
+      let right=binary(precedence(op))
+      e=binary_node(e,token,right,at)
+      last=e
+    }
+  }
+  e
+}
+fn binary_node(self:P,left op right at:usize)->usize = m3(k_BinaryExpression(),at,left,op,right)
+
+fn unary(self:P)->usize = {
+  let t=tk()
+  if update_start(t) {
+    let at=pos()
+    let e=update()
+    return if tk()==k_AsteriskAsteriskToken() then binary_rest(15,e,at) else e
+  }
+  let e=simple_unary()
+  if tk()==k_AsteriskAsteriskToken() {
+    err_at(skip_trivia(npos(e)),nend(e),if kind_of(e)==k_TypeAssertionExpression() then
+      d_A_type_assertion_expression_is_not_allowed_in_the_left_hand_side_of_an_exponentiation_expression_Consider_enclosing_the_expression_in_parentheses()
+      else d_An_unary_expression_with_the_0_operator_is_not_allowed_in_the_left_hand_side_of_an_exponentiation_expression_Consider_enclosing_the_expression_in_parentheses())
+  }
+  e
+}
+fn update_start(self:P,t:usize)->Bool = {
+  if t==k_PlusToken() || t==k_MinusToken() || t==k_TildeToken() || t==k_ExclamationToken() ||
+    t==k_DeleteKeyword() || t==k_TypeOfKeyword() || t==k_VoidKeyword() || t==k_AwaitKeyword() { return false }
+  t!=k_LessThanToken() || jsx()
+}
+fn update(self:P)->usize = {
+  let at=pos()
+  let t=tk()
+  if t==k_PlusPlusToken() || t==k_MinusMinusToken() {
+    skip()
+    let e=left_hand_side()
+    return aux(m1(k_PrefixUnaryExpression(),at,e),t)
+  }
+  if t==k_LessThanToken() && jsx() && look(l_word_or_greater()) { return jsx_element(true,0,0,false) }
+  let e=left_hand_side()
+  let op=tk()
+  if (op!=k_PlusPlusToken() && op!=k_MinusMinusToken()) || lb() { return e }
+  skip()
+  aux(m1(k_PostfixUnaryExpression(),at,e),op)
+}
+fn simple_unary(self:P)->usize = {
+  let t=tk()
+  let at=pos()
+  if t==k_LessThanToken() {
+    if jsx() { return jsx_element(true,0,0,true) }
+    skip()
+    let ty=type_node()
+    need(k_GreaterThanToken())
+    let e=simple_unary()
+    return m2(k_TypeAssertionExpression(),at,ty,e)
+  }
+  let sign=t==k_PlusToken() || t==k_MinusToken() || t==k_TildeToken() || t==k_ExclamationToken()
+  if !sign && t!=k_DeleteKeyword() && t!=k_TypeOfKeyword() && t!=k_VoidKeyword() &&
+    !(t==k_AwaitKeyword() && (has(ctx(),f_AwaitContext()) || look(l_word_or_literal_same_line()))) { return update() }
+  skip()
+  let e=simple_unary()
+  if sign { return aux(m1(k_PrefixUnaryExpression(),at,e),t) }
+  m1(if t==k_DeleteKeyword() then k_DeleteExpression() else if t==k_TypeOfKeyword() then k_TypeOfExpression()
+    else if t==k_VoidKeyword() then k_VoidExpression() else k_AwaitExpression(),at,e)
+}
+
+fn left_hand_side(self:P)->usize = {
+  let at=pos()
+  let t=tk()
+  if t==k_SuperKeyword() { return call_rest(at,super_expression()) }
+  if t!=k_ImportKeyword() { return call_rest(at,member()) }
+  if look(l_paren_or_less()) {
+    source_flag(f_PossiblyContainsDynamicImport())
+    return call_rest(at,token_node())
+  }
+  if !look(l_dot()) { return call_rest(at,member()) }
+  skip()
+  skip()
+  let word=tk()
+  if (word==k_DeferKeyword() || word==k_SourceKeyword()) && tok_text()!="defer" && tok_text()!="source" {
+    err(d_Keywords_cannot_contain_escape_characters())
+  }
+  let name=identifier_name()
+  let n=aux(m1(k_MetaProperty(),at,name),k_ImportKeyword())
+  if text_of(name)=="defer" || text_of(name)=="source" {
+    if tk()==k_OpenParenToken() || tk()==k_LessThanToken() { source_flag(f_PossiblyContainsDynamicImport()) }
+  }
+  else { source_flag(f_PossiblyContainsImportMeta()) }
+  call_rest(at,n)
+}
+
+fn super_expression(self:P)->usize = {
+  let at=pos()
+  let mut e=token_node()
+  if tk()==k_LessThanToken() {
+    let start=pos()
+    let types=try_type_arguments()
+    if types!=0 {
+      err_at(start,pos(),d_X_super_may_not_use_type_arguments())
+      if !tagged_start() { e=m2(k_ExpressionWithTypeArguments(),at,e,types) }
+    }
+  }
+  let t=tk()
+  if t==k_OpenParenToken() || t==k_DotToken() || t==k_OpenBracketToken() { return e }
+  err(d_X_super_must_be_followed_by_an_argument_list_or_member_access())
+  let name=right_of_dot(true,true,true)
+  m3(k_PropertyAccessExpression(),at,e,0,name)
+}
+fn tagged_start(self:P)->Bool = tk()==k_NoSubstitutionTemplateLiteral() || tk()==k_TemplateHead()
+
+fn try_type_arguments(self:P)->usize = {
+  if tk()!=k_LessThanToken() && tk()!=k_LessThanLessThanToken() { return 0 }
+  let back=mark()
+  if rescan_less()==k_LessThanToken() {
+    skip()
+    let types=delimited(20,e_type())
+    if rescan_greater()==k_GreaterThanToken() {
+      skip()
+      let t=tk()
+      if t==k_OpenParenToken() || tagged_start() { return types }
+      if t!=k_LessThanToken() && t!=k_GreaterThanToken() && t!=k_PlusToken() && t!=k_MinusToken() &&
+        (lb() || is_binary_operator() || !starts_expression()) { return types }
+    }
+  }
+  rewind(back)
+  0
+}
+
+fn member(self:P)->usize = {
+  let at=pos()
+  let e=primary()
+  member_rest(at,e,true)
+}
+fn member_rest(self:P,at start:usize,chain:Bool)->usize = {
+  let mut e=start
+  let mut fuel=self.src.len+2
+  while fuel>0 decreases fuel {
+    fuel=fuel-1
+    let mut mark=0
+    let mut dotted=false
+    if chain && tk()==k_QuestionDotToken() && look(l_optional_chain()) {
+      mark=token_node()
+      dotted=wordy(tk())
+    }
+    else { dotted=opt(k_DotToken()) }
+    if dotted {
+      e=property_access(at,e,mark)
+      continue
+    }
+    if (mark!=0 || !has(ctx(),f_DecoratorContext())) && opt(k_OpenBracketToken()) {
+      e=element_access(at,e,mark)
+      continue
+    }
+    if tagged_start() {
+      if mark==0 && kind_of(e)==k_ExpressionWithTypeArguments() { e=tagged_template(at,slot(e,0),0,slot(e,1)) }
+      else { e=tagged_template(at,e,mark,0) }
+      continue
+    }
+    if mark!=0 { break }
+    if tk()==k_ExclamationToken() && !lb() {
+      skip()
+      e=m1(k_NonNullExpression(),at,e)
+      continue
+    }
+    let types=try_type_arguments()
+    if types==0 { break }
+    e=m2(k_ExpressionWithTypeArguments(),at,e,types)
+  }
+  e
+}
+
+fn property_access(self:P,at e mark:usize)->usize = {
+  let name=right_of_dot(true,true,true)
+  let chain=mark!=0 || chained(e)
+  if chain && kind_of(name)==k_PrivateIdentifier() {
+    err_at(skip_trivia(npos(name)),nend(name),d_An_optional_chain_cannot_contain_private_identifiers())
+  }
+  if kind_of(e)==k_ExpressionWithTypeArguments() && slot(e,1)!=0 {
+    let types=slot(e,1)
+    err_at(npos(types)-1,skip_trivia(nend(types))+1,
+      d_An_instantiation_expression_cannot_be_followed_by_a_property_access())
+  }
+  chain_flag(m3(k_PropertyAccessExpression(),at,e,mark,name),chain)
+}
+fn chain_flag(self:P,n:usize,chain:Bool)->usize = {
+  if chain { set_nflags(n,with(nflags(n),f_OptionalChain())) }
+  n
+}
+// `a?.b!` joins the chain only when something follows it.
+fn chained(self:P,e:usize)->Bool = {
+  if has(nflags(e),f_OptionalChain()) { return true }
+  if kind_of(e)!=k_NonNullExpression() || !chained(slot(e,0)) { return false }
+  set_nflags(e,with(nflags(e),f_OptionalChain()))
+  true
+}
+
+fn element_access(self:P,at e mark:usize)->usize = {
+  let mut index=missing_identifier()
+  if tk()==k_CloseBracketToken() { err_at(pos(),pos(),d_An_element_access_expression_should_take_an_argument()) }
+  else { index=expression_in() }
+  need(k_CloseBracketToken())
+  let chain=mark!=0 || chained(e)
+  chain_flag(m3(k_ElementAccessExpression(),at,e,mark,index),chain)
+}
+
+fn call_rest(self:P,at start:usize)->usize = {
+  let mut e=start
+  let mut fuel=self.src.len+2
+  while fuel>0 decreases fuel {
+    fuel=fuel-1
+    e=member_rest(at,e,true)
+    let mut types=0
+    let mark=optk(k_QuestionDotToken())
+    if mark!=0 {
+      types=try_type_arguments()
+      if tagged_start() {
+        e=tagged_template(at,e,mark,types)
+        continue
+      }
+    }
+    if types!=0 || tk()==k_OpenParenToken() {
+      if mark==0 && kind_of(e)==k_ExpressionWithTypeArguments() {
+        types=slot(e,1)
+        e=slot(e,0)
+      }
+      let args=arguments()
+      let chain=mark!=0 || chained(e)
+      e=chain_flag(m4(k_CallExpression(),at,e,mark,types,args),chain)
+      continue
+    }
+    if mark!=0 {
+      err(d_Identifier_expected())
+      let name=missing_identifier()
+      e=chain_flag(m3(k_PropertyAccessExpression(),at,e,mark,name),true)
+    }
+    break
+  }
+  e
+}
+fn arguments(self:P)->usize = {
+  need(k_OpenParenToken())
+  let args=delimited(11,e_argument())
+  need(k_CloseParenToken())
+  args
+}
+fn argument(self:P)->usize = {
+  let save=ctx()
+  setc(f_DisallowInContext(),false)
+  setc(f_DecoratorContext(),false)
+  let e=argument_or_array_item()
+  set(s_ctx(),save)
+  e
+}
+fn argument_or_array_item(self:P)->usize = {
+  let at=pos()
+  if tk()==k_CommaToken() { return m0(k_OmittedExpression(),at) }
+  if !opt(k_DotDotDotToken()) { return assignment(true) }
+  let e=assignment(true)
+  m1(k_SpreadElement(),at,e)
+}
+
+fn tagged_template(self:P,at tag mark types:usize)->usize = {
+  let mut text=0
+  if tk()==k_NoSubstitutionTemplateLiteral() {
+    rescan_template(true)
+    text=literal()
+  }
+  else { text=template_expression(true) }
+  let chain=mark!=0 || has(nflags(tag),f_OptionalChain())
+  chain_flag(m4(k_TaggedTemplateExpression(),at,tag,mark,types,text),chain)
+}
+fn template_expression(self:P,tagged:Bool)->usize = {
+  let at=pos()
+  let head=template_head(tagged)
+  let spans=template_spans(false,tagged)
+  m2(k_TemplateExpression(),at,head,spans)
+}
+
+fn primary(self:P)->usize = {
+  let t=tk()
+  if t==k_Identifier() { return identifier() }
+  if t==k_NoSubstitutionTemplateLiteral() {
+    if bad_escape() { rescan_template(false) }
+    return literal()
+  }
+  if t==k_NumericLiteral() || t==k_BigIntLiteral() || t==k_StringLiteral() { return literal() }
+  if t==k_ThisKeyword() || t==k_SuperKeyword() || t==k_NullKeyword() || t==k_TrueKeyword() ||
+    t==k_FalseKeyword() { return token_node() }
+  if t==k_OpenParenToken() {
+    let at=pos()
+    let js=jd()
+    skip()
+    let e=expression_in()
+    need(k_CloseParenToken())
+    return doc(m1(k_ParenthesizedExpression(),at,e),js)
+  }
+  if t==k_OpenBracketToken() {
+    let at=pos()
+    skip()
+    let items=delimited(15,e_array_item())
+    need(k_CloseBracketToken())
+    return m1(k_ArrayLiteralExpression(),at,items)
+  }
+  if t==k_OpenBraceToken() {
+    let at=pos()
+    skip()
+    let items=delimited(12,e_object_item())
+    need(k_CloseBraceToken())
+    return m1(k_ObjectLiteralExpression(),at,items)
+  }
+  if t==k_FunctionKeyword() || (t==k_AsyncKeyword() && look(l_function_same_line())) { return function_expression() }
+  if t==k_AtToken() { return decorated_expression() }
+  if t==k_ClassKeyword() { return class_like(pos(),jd(),0,k_ClassExpression()) }
+  if t==k_NewKeyword() { return new_expression() }
+  if (t==k_SlashToken() || t==k_SlashEqualsToken()) && rescan_slash()==k_RegularExpressionLiteral() { return literal() }
+  if t==k_TemplateHead() { return template_expression(false) }
+  if t==k_PrivateIdentifier() { return private_identifier() }
+  create_identifier(is_identifier(),d_Expression_expected(),0)
+}
+
+fn object_item(self:P)->usize = {
+  let at=pos()
+  let js=jd()
+  if opt(k_DotDotDotToken()) {
+    let e=assignment(true)
+    return doc(m1(k_SpreadAssignment(),at,e),js)
+  }
+  let mods=modifiers(true,false,false)
+  if contextual(k_GetKeyword()) { return accessor(at,js,mods,k_GetAccessor(),0) }
+  if contextual(k_SetKeyword()) { return accessor(at,js,mods,k_SetAccessor(),0) }
+  let star=optk(k_AsteriskToken())
+  let plain=is_identifier()
+  let name=property_name()
+  let mut mark=optk(k_QuestionToken())
+  if mark==0 { mark=optk(k_ExclamationToken()) }
+  if star!=0 || tk()==k_OpenParenToken() || tk()==k_LessThanToken() { return method(at,js,mods,star,name,mark,0) }
+  if plain && tk()!=k_ColonToken() {
+    let equals=optk(k_EqualsToken())
+    let value=if equals!=0 then in_context(f_DisallowInContext(),false,c_assignment()) else 0
+    return doc(m5(k_ShorthandPropertyAssignment(),at,mods,name,mark,equals,value),js)
+  }
+  need(k_ColonToken())
+  let value=in_context(f_DisallowInContext(),false,c_assignment())
+  doc(m4(k_PropertyAssignment(),at,mods,name,mark,value),js)
+}
+
+fn function_expression(self:P)->usize = {
+  let save=ctx()
+  setc(f_DecoratorContext(),false)
+  let at=pos()
+  let js=jd()
+  let mods=modifiers(false,false,false)
+  need(k_FunctionKeyword())
+  let star=optk(k_AsteriskToken())
+  let sig=signature_flags(star!=0,mod_has(mods,k_AsyncKeyword()))
+  let inner=ctx()
+  if has(sig,1) { setc(f_YieldContext(),true) }
+  if has(sig,2) { setc(f_AwaitContext(),true) }
+  let name=if is_binding_identifier() then binding_identifier(0) else 0
+  set(s_ctx(),inner)
+  let types=type_parameters()
+  let params=parameters(sig)
+  let ty=return_type(k_ColonToken(),false)
+  let body=function_block(sig,0)
+  set(s_ctx(),save)
+  doc(m7(k_FunctionExpression(),at,mods,star,name,types,params,ty,body),js)
+}
+
+fn decorated_expression(self:P)->usize = {
+  let at=pos()
+  let js=jd()
+  let mods=modifiers(true,false,false)
+  if tk()==k_ClassKeyword() { return class_like(at,js,mods,k_ClassExpression()) }
+  err_at(pos(),pos(),d_Expression_expected())
+  m1(k_MissingDeclaration(),at,mods)
+}
+
+fn new_expression(self:P)->usize = {
+  let at=pos()
+  skip()
+  if opt(k_DotToken()) {
+    let name=identifier_name()
+    return aux(m1(k_MetaProperty(),at,name),k_NewKeyword())
+  }
+  let start=pos()
+  let first=primary()
+  let mut e=member_rest(start,first,false)
+  let mut types=0
+  if kind_of(e)==k_ExpressionWithTypeArguments() {
+    types=slot(e,1)
+    e=slot(e,0)
+  }
+  if tk()==k_QuestionDotToken() { err(d_Invalid_optional_chain_from_new_expression_Did_you_mean_to_call_0()) }
+  let args=if tk()==k_OpenParenToken() then arguments() else 0
+  m3(k_NewExpression(),at,e,types,args)
+}
+
+// JSX. `bad` is one more than the start of the first of several roots.
+fn jsx_element(self:P,inside:Bool,bad outer:usize,single:Bool)->usize = {
+  let at=pos()
+  let open=jsx_opening(inside)
+  let mut e=open
+  if kind_of(open)==k_JsxOpeningElement() {
+    let children=jsx_children(open)
+    let last=if lcount(children)==0 then 0 else litem(children,lcount(children)-1)
+    let mut close=0
+    if last!=0 && kind_of(last)==k_JsxElement() && !same_tags(last) && same_tag(slot(open,0),slot(slot(last,2),0)) {
+      close=steal_closing(children,last)
+    }
+    else {
+      close=jsx_closing(slot(open,0),inside)
+      if !same_tag(slot(open,0),slot(close,0)) {
+        if outer!=0 && kind_of(outer)==k_JsxOpeningElement() && same_tag(slot(close,0),slot(outer,0)) {
+          err_node(slot(open,0),d_JSX_element_0_has_no_corresponding_closing_tag())
+        }
+        else { err_node(slot(close,0),d_Expected_corresponding_JSX_closing_tag_for_0()) }
+      }
+    }
+    e=m3(k_JsxElement(),at,open,children,close)
+  }
+  else if kind_of(open)==k_JsxOpeningFragment() {
+    let children=jsx_children(open)
+    let close=jsx_closing_fragment(inside)
+    e=m3(k_JsxFragment(),at,open,children,close)
+  }
+  if single || !inside || tk()!=k_LessThanToken() { return e }
+  let first=if bad==0 then npos(e) else bad-1
+  let next=jsx_element(true,first+1,0,false)
+  let comma=raw_node(k_CommaToken(),npos(next),npos(next))
+  err_at(skip_trivia(first),nend(next),d_JSX_expressions_must_have_one_parent_element())
+  binary_node(e,comma,next,at)
+}
+fn err_node(self:P,n code:usize)->Unit = err_at(npos(n),nend(n),code)
+fn same_tags(self:P,n:usize)->Bool = same_tag(slot(slot(n,0),0),slot(slot(n,2),0))
+fn same_tag(self:P,a b:usize)->Bool = {
+  let k=kind_of(a)
+  if k!=kind_of(b) { return false }
+  if k==k_Identifier() { return text_of(a)==text_of(b) }
+  if k==k_ThisKeyword() { return true }
+  if k==k_JsxNamespacedName() {
+    return text_of(slot(a,0))==text_of(slot(b,0)) && text_of(slot(a,1))==text_of(slot(b,1))
+  }
+  text_of(slot(a,2))==text_of(slot(b,2)) && same_tag(slot(a,0),slot(b,0))
+}
+
+// The last child took the closing tag that belongs to its parent.
+fn steal_closing(self:P,children last:usize)->usize = {
+  let end=nend(slot(last,1))
+  let name=finish_at(missing_at(end),end)
+  let close=finish_at(m1(k_JsxClosingElement(),end,name),end)
+  let fixed=finish_at(m3(k_JsxElement(),npos(slot(last,0)),slot(last,0),slot(last,1),close),end)
+  replace_last(children,fixed,end)
+  slot(last,2)
+}
+
+fn jsx_children(self:P,open:usize)->usize = {
+  let at=pos()
+  let save=word_get(self.s,s_lists())
+  set(s_lists(),with(save,pow2(14)))
+  let first=word_len(self.open)
+  let mut fuel=self.src.len+2
+  while fuel>0 decreases fuel {
+    fuel=fuel-1
+    rescan_jsx()
+    let child=jsx_child(open)
+    if child==0 { break }
+    word_push(self.open,child)
+    if kind_of(open)==k_JsxOpeningElement() && kind_of(child)==k_JsxElement() && !same_tags(child) &&
+      same_tag(slot(open,0),slot(slot(child,2),0)) { break }
+  }
+  set(s_lists(),save)
+  close_list(at,pos(),first)
+}
+fn jsx_child(self:P,open:usize)->usize = {
+  let t=tk()
+  if t==k_EndOfFile() {
+    if kind_of(open)==k_JsxOpeningFragment() { err_node(open,d_JSX_fragment_has_no_corresponding_closing_tag()) }
+    else {
+      let tag=slot(open,0)
+      let start=skip_trivia(npos(tag))
+      err_at(if start<nend(tag) then start else nend(tag),nend(tag),d_JSX_element_0_has_no_corresponding_closing_tag())
+    }
+    return 0
+  }
+  if t==k_JsxText() || t==k_JsxTextAllWhiteSpaces() {
+    let at=pos()
+    let text=token_value()
+    skip_jsx()
+    return with_text(aux(m0(k_JsxText(),at),if t==k_JsxText() then 0 else 1),text)
+  }
+  if t==k_OpenBraceToken() { return jsx_expression(false) }
+  if t==k_LessThanToken() { return jsx_element(false,0,open,false) }
+  0
+}
+
+fn jsx_expression(self:P,inside:Bool)->usize = {
+  let at=pos()
+  if !exp(k_OpenBraceToken()) { return 0 }
+  let mut dots=0
+  let mut e=0
+  if tk()!=k_CloseBraceToken() {
+    if !inside { dots=optk(k_DotDotDotToken()) }
+    e=expression()
+  }
+  if inside { need(k_CloseBraceToken()) }
+  else if exp_as(k_CloseBraceToken(),0,false) { skip_jsx() }
+  m2(k_JsxExpression(),at,dots,e)
+}
+
+fn jsx_closing(self:P,tag:usize,inside:Bool)->usize = {
+  let at=pos()
+  need(k_LessThanSlashToken())
+  let name=jsx_tag()
+  if exp_as(k_GreaterThanToken(),0,false) {
+    if inside || !same_tag(tag,name) { skip() }
+    else { skip_jsx() }
+  }
+  m1(k_JsxClosingElement(),at,name)
+}
+fn jsx_closing_fragment(self:P,inside:Bool)->usize = {
+  let at=pos()
+  need(k_LessThanSlashToken())
+  if exp_as(k_GreaterThanToken(),d_Expected_corresponding_closing_tag_for_JSX_fragment(),false) {
+    if inside { skip() }
+    else { skip_jsx() }
+  }
+  m0(k_JsxClosingFragment(),at)
+}
+
+fn jsx_opening(self:P,inside:Bool)->usize = {
+  let at=pos()
+  need(k_LessThanToken())
+  if tk()==k_GreaterThanToken() {
+    skip_jsx()
+    return m0(k_JsxOpeningFragment(),at)
+  }
+  let name=jsx_tag()
+  let types=type_arguments()
+  let start=pos()
+  let items=list(13,e_jsx_attribute())
+  let attributes=m1(k_JsxAttributes(),start,items)
+  if tk()==k_GreaterThanToken() {
+    skip_jsx()
+    return m3(k_JsxOpeningElement(),at,name,types,attributes)
+  }
+  need(k_SlashToken())
+  if exp_as(k_GreaterThanToken(),0,false) {
+    if inside { skip() }
+    else { skip_jsx() }
+  }
+  m3(k_JsxSelfClosingElement(),at,name,types,attributes)
+}
+
+fn jsx_tag(self:P)->usize = {
+  let at=pos()
+  rescan_jsx_name()
+  let this=tk()==k_ThisKeyword()
+  let mut e=plain_identifier_name()
+  if opt(k_ColonToken()) {
+    rescan_jsx_name()
+    let name=plain_identifier_name()
+    return m2(k_JsxNamespacedName(),at,e,name)
+  }
+  if this { e=m0(k_ThisKeyword(),at) }
+  let mut fuel=self.src.len+1
+  while opt(k_DotToken()) decreases fuel {
+    fuel=fuel-1
+    let name=right_of_dot(true,false,false)
+    e=m3(k_PropertyAccessExpression(),at,e,0,name)
+  }
+  e
+}
+
+fn jsx_attribute(self:P)->usize = {
+  let at=pos()
+  if opt(k_OpenBraceToken()) {
+    need(k_DotDotDotToken())
+    let e=expression()
+    need(k_CloseBraceToken())
+    return m1(k_JsxSpreadAttribute(),at,e)
+  }
+  rescan_jsx_name()
+  let mut name=plain_identifier_name()
+  if opt(k_ColonToken()) {
+    rescan_jsx_name()
+    let last=plain_identifier_name()
+    name=m2(k_JsxNamespacedName(),at,name,last)
+  }
+  let mut value=0
+  if tk()==k_EqualsToken() {
+    let t=next_jsx_value()
+    if t==k_StringLiteral() { value=literal() }
+    else if t==k_OpenBraceToken() { value=jsx_expression(true) }
+    else if t==k_LessThanToken() { value=jsx_element(true,0,0,true) }
+    else { err(d_X_or_JSX_element_expected()) }
+  }
+  m2(k_JsxAttribute(),at,name,value)
+}
+
+// Names.
+fn identifier(self:P)->usize = create_identifier(is_identifier(),0,0)
+fn identifier_name(self:P)->usize = create_identifier(wordy(tk()),0,0)
+fn plain_identifier_name(self:P)->usize = {
+  if has(tok_flags(),1024) || has(tok_flags(),8) { err(d_Unicode_escape_sequence_cannot_appear_here()) }
+  identifier_name()
+}
+fn binding_identifier(self:P,private_code:usize)->usize = {
+  let saw=word_get(self.s,s_await())
+  let id=create_identifier(is_binding_identifier(),0,private_code)
+  set(s_await(),saw)
+  id
+}
+fn private_identifier(self:P)->usize = {
+  let at=pos()
+  let text=token_value()
+  skip()
+  with_text(m0(k_PrivateIdentifier(),at),text)
+}
+fn missing_identifier(self:P)->usize = missing_at(pos())
+fn missing_at(self:P,at:usize)->usize = m0(k_Identifier(),at)
+
+fn create_identifier(self:P,good:Bool,code private_code:usize)->usize = {
+  if good {
+    let at=pos()
+    let text=token_value()
+    let next=nx_plain()
+    let n=with_text(m0(k_Identifier(),at),text)
+    if text_of(n)=="await" { set(s_await(),1) }
+    return n
+  }
+  let t=tk()
+  if t==k_PrivateIdentifier() {
+    err(if private_code!=0 then private_code else d_Private_identifiers_are_not_allowed_outside_class_bodies())
+    return create_identifier(true,0,0)
+  }
+  let why=if code!=0 then code
+    else if t>=k_BreakKeyword() && t<=k_WithKeyword() then d_Identifier_expected_0_is_a_reserved_word_that_cannot_be_used_here()
+    else d_Identifier_expected()
+  if t==k_EndOfFile() { err_at(pos(),pos(),why) }
+  else { err(why) }
+  missing_identifier()
+}
+
+// What may start each kind of syntax.
+fn is_modifier(t:usize)->Bool !{} = t==k_AbstractKeyword() || t==k_AccessorKeyword() || t==k_AsyncKeyword() ||
+  t==k_ConstKeyword() || t==k_DeclareKeyword() || t==k_DefaultKeyword() || t==k_ExportKeyword() ||
+  t==k_InKeyword() || class_modifier(t) || t==k_OutKeyword()
+fn class_modifier(t:usize)->Bool !{} = t==k_PrivateKeyword() || t==k_ProtectedKeyword() || t==k_PublicKeyword() ||
+  t==k_ReadonlyKeyword() || t==k_OverrideKeyword() || t==k_StaticKeyword() || t==k_AccessorKeyword()
+fn is_identifier(self:P)->Bool = {
+  let t=tk()
+  if t==k_Identifier() { return true }
+  if (t==k_YieldKeyword() && has(ctx(),f_YieldContext())) || (t==k_AwaitKeyword() && has(ctx(),f_AwaitContext())) {
+    return false
+  }
+  t>k_WithKeyword()
+}
+fn is_binding_identifier(self:P)->Bool = tk()==k_Identifier() || tk()>k_WithKeyword()
+fn is_binary_operator(self:P)->Bool =
+  !(tk()==k_InKeyword() && has(ctx(),f_DisallowInContext())) && precedence(tk())!=0
+fn is_assignment_operator(t:usize)->Bool !{} = t>=k_EqualsToken() && t<=k_CaretEqualsToken()
+fn is_left_hand_side(k:usize)->Bool !{} = k==k_Identifier() || k==k_PropertyAccessExpression() ||
+  k==k_ElementAccessExpression() || k==k_NewExpression() || k==k_CallExpression() || k==k_JsxElement() ||
+  k==k_JsxSelfClosingElement() || k==k_JsxFragment() || k==k_TaggedTemplateExpression() ||
+  k==k_ArrayLiteralExpression() || k==k_ParenthesizedExpression() || k==k_ObjectLiteralExpression() ||
+  k==k_ClassExpression() || k==k_FunctionExpression() || k==k_PrivateIdentifier() ||
+  k==k_RegularExpressionLiteral() || k==k_NumericLiteral() || k==k_BigIntLiteral() || k==k_StringLiteral() ||
+  k==k_NoSubstitutionTemplateLiteral() || k==k_TemplateExpression() || k==k_FalseKeyword() ||
+  k==k_NullKeyword() || k==k_ThisKeyword() || k==k_TrueKeyword() || k==k_SuperKeyword() ||
+  k==k_NonNullExpression() || k==k_ExpressionWithTypeArguments() || k==k_MetaProperty() ||
+  k==k_ImportKeyword() || k==k_MissingDeclaration()
+
+fn literal_property_name(self:P)->Bool = {
+  let t=tk()
+  wordy(t) || t==k_StringLiteral() || t==k_NumericLiteral() || t==k_BigIntLiteral()
+}
+fn import_attribute_name(self:P)->Bool = wordy(tk()) || tk()==k_StringLiteral()
+fn binding_name_or_pattern(self:P)->Bool = tk()==k_OpenBraceToken() || tk()==k_OpenBracketToken() ||
+  tk()==k_PrivateIdentifier() || is_binding_identifier()
+fn heritage_object_literal(self:P)->Bool = look(l_heritage_literal())
+fn heritage_clause_start(self:P)->Bool = tk()==k_ExtendsKeyword() || tk()==k_ImplementsKeyword()
+fn heritage_keyword(self:P)->Bool = heritage_clause_start() && look(l_starts_expression())
+fn using_declaration(self:P)->Bool = look(l_using_target())
+fn await_using(self:P)->Bool = look(l_await_using())
+fn starts_declaration(self:P)->Bool = look(l_declaration())
+
+fn starts_statement(self:P)->Bool = {
+  let t=tk()
+  if t==k_Identifier() { return true }
+  if t==k_ImportKeyword() { return starts_declaration() || look(l_paren_less_dot()) }
+  if t==k_ConstKeyword() || t==k_ExportKeyword() { return starts_declaration() }
+  if t==k_AccessorKeyword() || t==k_PublicKeyword() || t==k_PrivateKeyword() || t==k_ProtectedKeyword() ||
+    t==k_StaticKeyword() || t==k_ReadonlyKeyword() { return starts_declaration() || !look(l_word_same_line()) }
+  t==k_AtToken() || t==k_SemicolonToken() || t==k_OpenBraceToken() || t==k_VarKeyword() || t==k_LetKeyword() ||
+    t==k_UsingKeyword() || t==k_FunctionKeyword() || t==k_ClassKeyword() || t==k_EnumKeyword() ||
+    t==k_IfKeyword() || t==k_DoKeyword() || t==k_WhileKeyword() || t==k_ForKeyword() ||
+    t==k_ContinueKeyword() || t==k_BreakKeyword() || t==k_ReturnKeyword() || t==k_WithKeyword() ||
+    t==k_SwitchKeyword() || t==k_ThrowKeyword() || t==k_TryKeyword() || t==k_DebuggerKeyword() ||
+    t==k_CatchKeyword() || t==k_FinallyKeyword() || t==k_AsyncKeyword() || t==k_DeclareKeyword() ||
+    t==k_InterfaceKeyword() || t==k_ModuleKeyword() || t==k_NamespaceKeyword() || t==k_TypeKeyword() ||
+    t==k_GlobalKeyword() || t==k_DeferKeyword() || t==k_SourceKeyword() || starts_expression()
+}
+fn starts_expression(self:P)->Bool = {
+  let t=tk()
+  starts_left_hand_side() || t==k_PlusToken() || t==k_MinusToken() || t==k_TildeToken() ||
+    t==k_ExclamationToken() || t==k_DeleteKeyword() || t==k_TypeOfKeyword() || t==k_VoidKeyword() ||
+    t==k_PlusPlusToken() || t==k_MinusMinusToken() || t==k_LessThanToken() || t==k_AwaitKeyword() ||
+    t==k_YieldKeyword() || t==k_PrivateIdentifier() || t==k_AtToken() || is_binary_operator()
+}
+fn starts_left_hand_side(self:P)->Bool = {
+  let t=tk()
+  if t==k_ImportKeyword() { return look(l_paren_less_dot()) }
+  is_identifier() || t==k_ThisKeyword() || t==k_SuperKeyword() || t==k_NullKeyword() || t==k_TrueKeyword() ||
+    t==k_FalseKeyword() || t==k_NumericLiteral() || t==k_BigIntLiteral() || t==k_StringLiteral() ||
+    t==k_NoSubstitutionTemplateLiteral() || t==k_TemplateHead() || t==k_OpenParenToken() ||
+    t==k_OpenBracketToken() || t==k_OpenBraceToken() || t==k_FunctionKeyword() || t==k_ClassKeyword() ||
+    t==k_NewKeyword() || t==k_SlashToken() || t==k_SlashEqualsToken()
+}
+fn starts_type(self:P,parameter:Bool)->Bool = {
+  let t=tk()
+  if t==k_FunctionKeyword() { return !parameter }
+  if t==k_MinusToken() { return !parameter && look(l_number()) }
+  if t==k_OpenParenToken() { return !parameter && look(l_paren_type()) }
+  type_keyword(t) || t==k_ReadonlyKeyword() || t==k_UniqueKeyword() || t==k_VoidKeyword() ||
+    t==k_NullKeyword() || t==k_ThisKeyword() || t==k_TypeOfKeyword() || t==k_OpenBraceToken() ||
+    t==k_OpenBracketToken() || t==k_LessThanToken() || t==k_BarToken() || t==k_AmpersandToken() ||
+    t==k_NewKeyword() || t==k_StringLiteral() || t==k_NumericLiteral() || t==k_BigIntLiteral() ||
+    t==k_TrueKeyword() || t==k_FalseKeyword() || t==k_AsteriskToken() || t==k_QuestionToken() ||
+    t==k_ExclamationToken() || t==k_DotDotDotToken() || t==k_InferKeyword() || t==k_ImportKeyword() ||
+    t==k_AssertsKeyword() || t==k_NoSubstitutionTemplateLiteral() || t==k_TemplateHead() || is_identifier()
+}
+fn starts_parameter(self:P,comment:Bool)->Bool = tk()==k_DotDotDotToken() || binding_name_or_pattern() ||
+  is_modifier(tk()) || tk()==k_AtToken() || starts_type(!comment)
+
+// Lookahead by number.
+fn l_after_default()->usize !{} = 0
+fn l_after_export()->usize !{} = 1
+fn l_async_arrow()->usize !{} = 2
+fn l_await_using()->usize !{} = 3
+fn l_binding_start()->usize !{} = 4
+fn l_class_member()->usize !{} = 5
+fn l_class_same_line()->usize !{} = 6
+fn l_declaration()->usize !{} = 7
+fn l_dot()->usize !{} = 8
+fn l_from_or_equals()->usize !{} = 9
+fn l_function_same_line()->usize !{} = 10
+fn l_function_type()->usize !{} = 11
+fn l_heritage_literal()->usize !{} = 12
+fn l_identifier()->usize !{} = 13
+fn l_identifier_close_paren()->usize !{} = 14
+fn l_import()->usize !{} = 15
+fn l_index_signature()->usize !{} = 16
+fn l_jsx_arrow()->usize !{} = 17
+fn l_mapped()->usize !{} = 18
+fn l_modifier_same_line()->usize !{} = 19
+fn l_named_tuple()->usize !{} = 20
+fn l_new()->usize !{} = 21
+fn l_not_dot()->usize !{} = 22
+fn l_number()->usize !{} = 23
+fn l_open_brace()->usize !{} = 24
+fn l_open_paren()->usize !{} = 25
+fn l_optional_chain()->usize !{} = 26
+fn l_paren_less_dot()->usize !{} = 27
+fn l_paren_or_less()->usize !{} = 28
+fn l_paren_type()->usize !{} = 29
+fn l_slash()->usize !{} = 30
+fn l_starts_expression()->usize !{} = 31
+fn l_string()->usize !{} = 32
+fn l_type()->usize !{} = 33
+fn l_type_member()->usize !{} = 34
+fn l_using_not_of()->usize !{} = 35
+fn l_using_target()->usize !{} = 36
+fn l_word()->usize !{} = 37
+fn l_word_or_greater()->usize !{} = 38
+fn l_word_or_literal_same_line()->usize !{} = 39
+fn l_word_same_line()->usize !{} = 40
+fn look(self:P,l:usize)->Bool = {
+  let back=mark()
+  let yes=ahead(l)
+  rewind(back)
+  yes
+}
+fn same_line(self:P)->Bool = !lb()
+fn ahead(self:P,l:usize)->Bool = {
+  // These read the current token first.
+  if l==l_type_member() { return type_member_ahead() }
+  if l==l_class_member() { return class_member_ahead() }
+  if l==l_declaration() { return declaration_ahead() }
+  if l==l_named_tuple() {
+    let word=if tk()==k_DotDotDotToken() then nx() else tk()
+    if !wordy(word) { return false }
+    let t=nx()
+    return t==k_ColonToken() || (t==k_QuestionToken() && nx()==k_ColonToken())
+  }
+  if l==l_jsx_arrow() {
+    drop(k_ConstKeyword())
+    let t=nx()
+    if t!=k_ExtendsKeyword() { return t==k_CommaToken() || t==k_EqualsToken() }
+    let u=nx()
+    return u!=k_EqualsToken() && u!=k_GreaterThanToken() && u!=k_SlashToken()
+  }
+  if l==l_after_default() { return after_default() }
+  let t=nx()
+  if l==l_word_same_line() { return wordy(t) && !lb() }
+  if l==l_word_or_literal_same_line() { return literal_property_name() && !lb() }
+  if l==l_open_paren() { return t==k_OpenParenToken() }
+  if l==l_paren_or_less() { return t==k_OpenParenToken() || t==k_LessThanToken() }
+  if l==l_paren_less_dot() { return t==k_OpenParenToken() || t==k_LessThanToken() || t==k_DotToken() }
+  if l==l_function_type() { return function_type_ahead() }
+  if l==l_paren_type() { return t==k_CloseParenToken() || starts_parameter(false) || starts_type(false) }
+  if l==l_binding_start() { return is_binding_identifier() || t==k_OpenBraceToken() || t==k_OpenBracketToken() }
+  if l==l_optional_chain() { return wordy(t) || t==k_OpenBracketToken() || tagged_start() }
+  if l==l_mapped() {
+    if t==k_PlusToken() || t==k_MinusToken() { return nx()==k_ReadonlyKeyword() }
+    if t==k_ReadonlyKeyword() { skip() }
+    if tk()!=k_OpenBracketToken() { return false }
+    skip()
+    return is_identifier() && nx()==k_InKeyword()
+  }
+  if l==l_index_signature() { return index_signature_ahead() }
+  if l==l_async_arrow() {
+    if lb() || t==k_EqualsGreaterThanToken() || !is_identifier() { return false }
+    let u=nx_plain()
+    return !lb() && u==k_EqualsGreaterThanToken()
+  }
+  if l==l_identifier() { return is_identifier() }
+  if l==l_identifier_close_paren() { return is_identifier() && nx()==k_CloseParenToken() }
+  if l==l_after_export() { return can_follow_export() }
+  if l==l_class_same_line() { return t==k_ClassKeyword() && !lb() }
+  if l==l_function_same_line() { return t==k_FunctionKeyword() && !lb() }
+  if l==l_modifier_same_line() { return !lb() && can_follow_modifier() }
+  if l==l_from_or_equals() { return t==k_FromKeyword() || t==k_EqualsToken() }
+  if l==l_import() { return t==k_ImportKeyword() }
+  if l==l_new() { return t==k_NewKeyword() }
+  if l==l_not_dot() { return t!=k_DotToken() }
+  if l==l_dot() { return t==k_DotToken() }
+  if l==l_number() { return t==k_NumericLiteral() || t==k_BigIntLiteral() }
+  if l==l_open_brace() { return t==k_OpenBraceToken() }
+  if l==l_slash() { return t==k_SlashToken() }
+  if l==l_string() { return t==k_StringLiteral() }
+  if l==l_type() { return starts_type(false) }
+  if l==l_word() { return wordy(t) }
+  if l==l_word_or_greater() { return wordy(t) || t==k_GreaterThanToken() }
+  if l==l_starts_expression() { return starts_expression() }
+  if l==l_using_target() { return using_target() }
+  if l==l_await_using() {
+    if t!=k_UsingKeyword() { return false }
+    skip()
+    return using_target()
+  }
+  if l==l_using_not_of() {
+    if t!=k_OfKeyword() { return using_target() }
+    let u=nx()
+    return u==k_EqualsToken() || u==k_SemicolonToken() || u==k_ColonToken()
+  }
+  // The only one left is an object literal in a heritage clause.
+  if t!=k_CloseBraceToken() { return true }
+  let u=nx()
+  u==k_CommaToken() || u==k_OpenBraceToken() || u==k_ExtendsKeyword() || u==k_ImplementsKeyword()
+}
+fn using_target(self:P)->Bool = (is_binding_identifier() || tk()==k_OpenBraceToken()) && !lb()
+
+fn function_type_ahead(self:P)->Bool = {
+  if tk()==k_CloseParenToken() || tk()==k_DotDotDotToken() { return true }
+  if !skip_parameter_start() { return false }
+  let t=tk()
+  if t==k_ColonToken() || t==k_CommaToken() || t==k_QuestionToken() || t==k_EqualsToken() { return true }
+  t==k_CloseParenToken() && nx()==k_EqualsGreaterThanToken()
+}
+fn index_signature_ahead(self:P)->Bool = {
+  let t=tk()
+  if t==k_DotDotDotToken() || t==k_CloseBracketToken() { return true }
+  if is_modifier(t) {
+    skip()
+    if is_identifier() { return true }
+  }
+  else {
+    if !is_identifier() { return false }
+    skip()
+  }
+  if tk()==k_ColonToken() || tk()==k_CommaToken() { return true }
+  if tk()!=k_QuestionToken() { return false }
+  let u=nx()
+  u==k_ColonToken() || u==k_CommaToken() || u==k_CloseBracketToken()
+}
+fn type_member_ahead(self:P)->Bool = {
+  let first=tk()
+  if first==k_OpenParenToken() || first==k_LessThanToken() || first==k_GetKeyword() || first==k_SetKeyword() { return true }
+  let mut named=false
+  let mut fuel=self.src.len+1
+  while is_modifier(tk()) decreases fuel {
+    fuel=fuel-1
+    named=true
+    skip()
+  }
+  if tk()==k_OpenBracketToken() { return true }
+  if literal_property_name() {
+    named=true
+    skip()
+  }
+  let t=tk()
+  named && (t==k_OpenParenToken() || t==k_LessThanToken() || t==k_QuestionToken() || t==k_ColonToken() ||
+    t==k_CommaToken() || can_end())
+}
+fn class_member_ahead(self:P)->Bool = {
+  if tk()==k_AtToken() { return true }
+  let mut name=0
+  let mut fuel=self.src.len+1
+  while is_modifier(tk()) decreases fuel {
+    fuel=fuel-1
+    name=tk()
+    if class_modifier(name) { return true }
+    skip()
+  }
+  if tk()==k_AsteriskToken() { return true }
+  if literal_property_name() {
+    name=tk()
+    skip()
+  }
+  let t=tk()
+  if t==k_OpenBracketToken() { return true }
+  if name==0 { return false }
+  if !is_keyword(name) || name==k_SetKeyword() || name==k_GetKeyword() { return true }
+  t==k_OpenParenToken() || t==k_LessThanToken() || t==k_ExclamationToken() || t==k_ColonToken() ||
+    t==k_EqualsToken() || t==k_QuestionToken() || can_end()
+}
+fn declaration_ahead(self:P)->Bool = {
+  let mut fuel=self.src.len+2
+  while fuel>0 decreases fuel {
+    fuel=fuel-1
+    let t=tk()
+    if t==k_VarKeyword() || t==k_LetKeyword() || t==k_ConstKeyword() || t==k_FunctionKeyword() ||
+      t==k_ClassKeyword() || t==k_EnumKeyword() { return true }
+    if t==k_UsingKeyword() { return using_declaration() }
+    if t==k_AwaitKeyword() { return await_using() }
+    if t==k_InterfaceKeyword() || t==k_TypeKeyword() || t==k_DeferKeyword() || t==k_SourceKeyword() {
+      skip()
+      return is_identifier() && !lb()
+    }
+    if t==k_ModuleKeyword() || t==k_NamespaceKeyword() {
+      skip()
+      return (is_identifier() || tk()==k_StringLiteral()) && !lb()
+    }
+    if t==k_GlobalKeyword() {
+      let u=nx()
+      return u==k_OpenBraceToken() || u==k_Identifier() || u==k_ExportKeyword()
+    }
+    if t==k_ImportKeyword() {
+      let u=nx()
+      return u==k_StringLiteral() || u==k_AsteriskToken() || u==k_OpenBraceToken() || wordy(u)
+    }
+    if t==k_ExportKeyword() {
+      let u=nx()
+      if u==k_EqualsToken() || u==k_AsteriskToken() || u==k_OpenBraceToken() || u==k_DefaultKeyword() ||
+        u==k_AsKeyword() || u==k_AtToken() { return true }
+      if u==k_TypeKeyword() {
+        let v=nx()
+        return v==k_AsteriskToken() || v==k_OpenBraceToken() || (is_identifier() && !lb())
+      }
+    }
+    else if t==k_StaticKeyword() { skip() }
+    else if t==k_AbstractKeyword() || t==k_AccessorKeyword() || t==k_AsyncKeyword() || t==k_DeclareKeyword() ||
+      t==k_PrivateKeyword() || t==k_ProtectedKeyword() || t==k_PublicKeyword() || t==k_ReadonlyKeyword() {
+      skip()
+      if lb() { return false }
+      if t==k_DeclareKeyword() && tk()==k_TypeKeyword() { return true }
+    }
+    else { return false }
+  }
+  false
+}
+
+// Run a parse function with one context flag changed.
+fn c_assignment()->usize !{} = 0
+fn c_decorator()->usize !{} = 1
+fn c_expression()->usize !{} = 2
+fn c_initializer()->usize !{} = 3
+fn c_postfix_type()->usize !{} = 4
+fn c_statement()->usize !{} = 5
+fn c_type()->usize !{} = 6
+fn c_type_or_predicate()->usize !{} = 7
+fn in_context(self:P,flag:usize,value:Bool,c:usize)->usize = {
+  let save=ctx()
+  setc(flag,value)
+  let n=if c==c_assignment() then assignment(true)
+    else if c==c_decorator() then decorator_expression()
+    else if c==c_expression() then expression()
+    else if c==c_initializer() then initializer()
+    else if c==c_postfix_type() then postfix_type()
+    else if c==c_statement() then statement()
+    else if c==c_type() then type_node()
+    else type_or_predicate()
+  set(s_ctx(),save)
+  n
+}
+
+// Is some keyword a likely spelling of this name? Costs are in tenths:
+// ten to add or drop a letter, one for case and twenty to change one.
+fn near_keyword(self:P,text:Bytes)->Bool = {
+  let list=self.near
+  let limit=text.len*4/10*10+9
+  let room=if text.len*34/100>2 then text.len*34/100 else 2
+  let mut i=0
+  while i<list.len decreases list.len-i {
+    let stop=find_byte(list,i,32)
+    let word=list[i..stop]
+    let gap=if word.len>text.len then word.len-text.len else text.len-word.len
+    if gap<=room && word!=text && spelling(text,word)<=limit { return true }
+    if text.len>word.len+2 && starts_with(text,0,word) { return true }
+    i=if stop<list.len then stop+1 else stop
+  }
+  false
+}
+fn lower(c:u8)->u8 !{} = if c>=65 && c<=90 then c+32 else c
+fn spelling(a b:Bytes)->usize = {
+  let row=words(0)
+  for j in 0..b.len+1 { word_push(row,j*10) }
+  for i in 0..a.len {
+    let mut corner=word_get(row,0)
+    word_set(row,0,(i+1)*10)
+    for j in 0..b.len {
+      let up=word_get(row,j+1)
+      let side=word_get(row,j)
+      let swap=corner+(if a[i]==b[j] then 0 else if lower(a[i])==lower(b[j]) then 1 else 20)
+      let edge=(if up<side then up else side)+10
+      word_set(row,j+1,if swap<edge then swap else edge)
+      corner=up
+    }
+  }
+  word_get(row,b.len)
+}
+
+// The source file.
+pub type Parsed = {root:usize,p:P}
+
+pub fn parse(src:Bytes,starts parts:Words,names:WordMap,near:Bytes,jsx ambient:Bool)->Parsed = {
+  let s=words(20)
+  let errors=words(0)
+  let val=buffer()
+  let sc=scanner(src,starts,parts,names,val,errors,s)
+  let p=P(src,sc,s,words(0),words(0),words(0),words(0),words(0),errors,words(src.len/32+1),strings(),val,near)
+  word_set(s,s_jsx(),if jsx then 1 else 0)
+  // Node zero stands for nothing.
+  let nothing=raw_node(p,0,0,0)
+  let root=source_file(p,ambient)
+  Parsed(root,p)
+}
+
+fn source_file(self:P,ambient:Bool)->usize = {
+  if ambient { set(s_ctx(),f_Ambient()) }
+  let start=nx_plain()
+  let at=pos()
+  let first=word_len(self.open)
+  list_run(0,e_top(),0)
+  let items=close_list(at,pos(),first)
+  let js=jd()
+  let eof=doc(token_node(),js)
+  let mut root=m2(k_SourceFile(),at,items,eof)
+  if !ambient && word_len(self.awaits)>0 && is_module(root) {
+    let again=reparse_awaits(items)
+    root=m2(k_SourceFile(),at,again,eof)
+  }
+  set_nflags(root,nflags(root)+word_get(self.s,s_source()))
+  check_references()
+  root
+}
+
+fn is_module(self:P,root:usize)->Bool = {
+  let items=slot(root,0)
+  for i in 0..lcount(items) {
+    let n=litem(items,i)
+    let k=kind_of(n)
+    if k==k_ImportDeclaration() || k==k_ExportAssignment() || k==k_ExportDeclaration() { return true }
+    if k==k_ImportEqualsDeclaration() && kind_of(slot(n,2))==k_ExternalModuleReference() { return true }
+    if exportable(k) && mod_has(slot(n,0),k_ExportKeyword()) { return true }
+  }
+  has(word_get(self.s,s_source()),f_PossiblyContainsImportMeta()) && has_import_meta()
+}
+fn exportable(k:usize)->Bool !{} = k==k_VariableStatement() || k==k_FunctionDeclaration() || k==k_ClassDeclaration() ||
+  k==k_InterfaceDeclaration() || k==k_TypeAliasDeclaration() || k==k_EnumDeclaration() ||
+  k==k_ModuleDeclaration() || k==k_ImportEqualsDeclaration() || k==k_MissingDeclaration()
+fn has_import_meta(self:P)->Bool = {
+  for n in 1..word_len(self.n)/8 {
+    if kind_of(n)==k_MetaProperty() && word_get(self.n,n*8+6)==k_ImportKeyword() &&
+      text_of(slot(n,0))=="meta" { return true }
+  }
+  false
+}
+
+// A module may await at the top level. Statements that used `await` as a
+// name before the file was known to be a module are parsed again.
+fn reparse_awaits(self:P,items:usize)->usize = {
+  let saved=words(0)
+  for i in 0..word_len(self.errors) { word_push(saved,word_get(self.errors,i)) }
+  word_truncate(self.errors,0)
+  let total=lcount(items)
+  let first=word_len(self.open)
+  let mut done=0
+  let mut i=0
+  let mut spans=word_len(self.awaits)+1
+  while i<word_len(self.awaits) decreases spans {
+    spans=spans-1
+    let next=word_get(self.awaits,i)
+    let start=npos(litem(items,next))
+    keep_errors(saved,npos(litem(items,done)),start)
+    for j in done..next { word_push(self.open,litem(items,j)) }
+    let back=mark()
+    setc(f_AwaitContext(),true)
+    set(s_end(),start)
+    skip()
+    done=word_get(self.awaits,i+1)
+    let mut fuel=self.src.len+2
+    while tk()!=k_EndOfFile() decreases fuel {
+      fuel=fuel-1
+      let from=pos()
+      let n=statement()
+      word_push(self.open,n)
+      if from==pos() { skip() }
+      if done<total {
+        let end=nend(litem(items,done-1))
+        if nend(n)==end { break }
+        if nend(n)>end {
+          i=i+2
+          done=if i<word_len(self.awaits) then word_get(self.awaits,i+1) else total
+        }
+      }
+    }
+    restore(back)
+    i=i+2
+  }
+  if done<total {
+    for j in done..total { word_push(self.open,litem(items,j)) }
+    keep_errors(saved,npos(litem(items,done)),self.src.len+1)
+  }
+  close_list(npos(items),nend(items),first)
+}
+// Copy the run of errors that starts at `from` and ends before `to`.
+fn keep_errors(self:P,saved:Words,from to:usize)->Unit = {
+  let mut on=false
+  for i in 0..word_len(saved)/3 {
+    let at=word_get(saved,i*3+1)
+    if !on && at>=from { on=true }
+    if on {
+      if at>=to { return () }
+      word_push(self.errors,word_get(saved,i*3))
+      word_push(self.errors,at)
+      word_push(self.errors,word_get(saved,i*3+2))
+    }
+  }
+}
+
+// Check the /// <reference ... /> comments that lead the file.
+fn check_references(self:P)->Unit = {
+  let src=self.src
+  let mut i=0
+  if starts_with(src,0,"#!") { i=line_end(src,0) }
+  while i<src.len decreases src.len-i {
+    let c=src[i]
+    if c==32 || (c>=9 && c<=13) { i=i+1 }
+    else if starts_with(src,i,"//") {
+      let end=line_end(src,i)
+      if i+2<end && src[i+2]==47 { check_reference(i,end) }
+      i=end
+    }
+    else if starts_with(src,i,"/*") {
+      i=i+2
+      while i<src.len && !starts_with(src,i,"*/") decreases src.len-i { i=i+1 }
+      i=if i<src.len then i+2 else i
+    }
+    else { return () }
+  }
+}
+fn blanks(src:Bytes,from end:usize)->usize = {
+  let mut i=from
+  while i<end && (src[i]==32 || src[i]==9) decreases end-i { i=i+1 }
+  i
+}
+fn letters(src:Bytes,from end:usize)->usize = {
+  let mut i=from
+  while i<end && ((lower(src[i])>=97 && lower(src[i])<=122) || src[i]==45) decreases end-i { i=i+1 }
+  i
+}
+fn check_reference(self:P,start end:usize)->Unit = {
+  let src=self.src
+  let mut i=blanks(src,start+3,end)
+  if i>=end || src[i]!=60 || !same_name(src[i+1..letters(src,i+1,end)],"reference") { return () }
+  i=i+10
+  let mut known=false
+  let mut types=false
+  let mut mode=0
+  while i<end decreases end-i {
+    i=blanks(src,i,end)
+    let stop=letters(src,i,end)
+    let name=src[i..stop]
+    if starts_with(src,i,"/>") || name.len==0 { break }
+    i=blanks(src,stop,end)
+    if i>=end || src[i]!=61 { break }
+    i=blanks(src,i+1,end)
+    if i>=end || (src[i]!=34 && src[i]!=39) { break }
+    let close=find_byte(src[0..end],i+1,src[i])
+    if close>=end { break }
+    let value=src[i+1..close]
+    if same_name(name,"types") { types=true }
+    if same_name(name,"types") || same_name(name,"lib") || same_name(name,"path") ||
+      (same_name(name,"no-default-lib") && value=="true") { known=true }
+    if same_name(name,"no-default-lib") && value=="true" { mode=1 }
+    if same_name(name,"resolution-mode") && value!="import" && value!="require" && mode==0 { mode=i+2 }
+    i=close+1
+  }
+  if !known { err_at(start,end,d_Invalid_reference_directive_syntax()) }
+  else if types && mode>1 {
+    err_at(mode-1,find_byte(src,mode-1,src[mode-2]),d_X_resolution_mode_should_be_either_require_or_import())
+  }
+}
+fn same_name(name want:Bytes)->Bool = {
+  if name.len!=want.len { return false }
+  for i in 0..name.len { if lower(name[i])!=want[i] { return false } }
+  true
+}

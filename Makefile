@@ -20,7 +20,7 @@ SOURCES := $(FRONT) $(sort $(filter-out $(FRONT),$(wildcard compiler/*.slop)))
 NATIVE = $(CC) -std=c11 $(1) $(CPPFLAGS) $(CFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - -lm -o
 
 .PHONY: all bootstrap selfhost check check-focus check-cache check-proofs check-verified check-map test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline outline prove-scan prove-decimal prove-tokenizer
-.PHONY: apps check-apps blood-fetch blood-check blood-extra blood-benchmark blood-series blood-series-full blood-memory blood-options blood-validation blood-summary blood-confirmation
+.PHONY: apps check-apps check-ts blood-fetch blood-check blood-extra blood-benchmark blood-series blood-series-full blood-memory blood-options blood-validation blood-summary blood-confirmation
 .PHONY: prove-bounds prove-successor prove-range prove-vector prove-integers prove-format prove-report prove-stream prove-copy prove-text prove-history prove-workers $(addprefix build/,$(APPS))
 .NOTPARALLEL:
 .DELETE_ON_ERROR:
@@ -312,6 +312,10 @@ benchmark: test
 # compilation never enters a timed sample. Install each binary atomically.
 apps: $(addprefix build/,$(APPS))
 
+# Compare the TypeScript parser with trees recorded from TypeScript 7.1.
+check-ts: ready
+	@$(PYTHON) -m unittest tools.test_sts
+
 # An offline end-to-end check with known answers. Stage each command's output
 # so an error in an earlier pipeline stage cannot be hidden by a later one.
 check-apps: apps
@@ -353,7 +357,10 @@ check-apps: apps
 	    'affected main  effects [] -> ["io"]' | cmp - "$$work/symbols"
 	@echo 'All $(words $(APPS)) Slop tools passed. The two failed requests took 190 ms in total.'
 
-$(addprefix build/,$(APPS)): build/%: apps/%.slop | ready
+# The TypeScript parser nests deeper than the default recursion limit. The
+# runtime still stops before the stack runs out.
+build/sts: CPPFLAGS += -DSLOP_RECURSION_LIMIT=1000000
+$(addprefix build/,$(APPS) sts): build/%: apps/%.slop | ready
 	@set -eu; tmp=$@.$$$$; \
 	trap 'rm -f "$$tmp.c" "$$tmp.bin"' EXIT; \
 	"$(SLOPC)" --root . --file "$<" > "$$tmp.c"; \

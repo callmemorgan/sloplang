@@ -1,0 +1,66 @@
+"""Check the TypeScript parser against trees recorded from TypeScript 7.1."""
+from pathlib import Path
+import random
+import subprocess
+import tempfile
+
+from tools.app_test import AppTests, ROOT
+
+FIXTURES = ROOT / "tools" / "ts" / "fixtures"
+
+
+class ParserTests(AppTests):
+    name = "ts"
+    cppflags = ("-DSLOP_RECURSION_LIMIT=1000000",)
+
+    def run_sts(self, *argv):
+        return subprocess.run([self.exe, *argv], capture_output=True, timeout=30)
+
+    def test_recorded_trees(self):
+        sources = [path for path in sorted(FIXTURES.iterdir()) if path.suffix != ".tree"]
+        self.assertGreaterEqual(len(sources), 5)
+        for path in sources:
+            with self.subTest(path.name):
+                result = self.run_sts("tree", path)
+                self.assertEqual((result.returncode, result.stderr), (0, b""))
+                want = path.with_name(path.name + ".tree").read_text().splitlines()
+                got = result.stdout.decode().splitlines()
+                errors = [line.startswith("error") for line in got].count(True)
+                tree = len(got) - errors
+                self.assertEqual(got[:tree], [line for line in want if not line.startswith("error")])
+                # TypeScript sorts the errors and reports exact repeats once.
+                self.assertEqual(set(got[tree:]), {line for line in want if line.startswith("error")})
+
+    def test_damaged_input_never_stops_the_parser(self):
+        random.seed(7)
+        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        whole = (FIXTURES / "syntax.ts").read_bytes()
+        pieces = [b"<", b"{", b"(", b"`", b"${", b"\\u{", b'"', b"/*", b"0x", b"\xe2\x80", b"\xff"]
+        names = []
+        for i in range(300):
+            data = bytearray(whole)
+            for _ in range(random.randint(1, 5)):
+                at = random.randrange(len(data) or 1)
+                if random.random() < 0.3:
+                    del data[at:at + random.randrange(200)]
+                elif random.random() < 0.1:
+                    del data[at:]
+                else:
+                    data[at:at] = random.choice(pieces)
+            names.append(work / f"{i}.ts{'x' if i % 3 == 0 else ''}")
+            names[-1].write_bytes(data)
+        listing = work / "list"
+        listing.write_text("".join(f"{name}\n" for name in names))
+        result = self.run_sts("hash", listing)
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        self.assertEqual(len(result.stdout.splitlines()), len(names))
+
+    def test_deep_nesting_stops_cleanly(self):
+        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        source = work / "deep.ts"
+        source.write_text("x=" + "(" * 500 + "1" + ")" * 500 + ";")
+        self.assertEqual(self.run_sts("tree", source).returncode, 0)
+        source.write_text("x=" + "(" * 500000 + "1" + ")" * 500000 + ";")
+        result = self.run_sts("tree", source)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b"recursion limit", result.stderr)

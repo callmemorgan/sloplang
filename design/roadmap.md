@@ -135,6 +135,7 @@ flowchart TD
 | M32 · Validate UTF-8 once | [Delivered](#m32-validate-utf-8-once) | Distinguish arbitrary bytes from checked text. Report the first invalid sequence and reject slices that split a code point. |
 | M33 · Validate a stream of UTF-8 | [Delivered](#m33-validate-a-stream-of-utf-8) | Split a multibyte sequence anywhere. Carry only the information needed for up to three continuation bytes, report the original error offset and catch unfinished input at EOF. |
 | M34 · Prove generic variants | Proposed | Check a user-defined generic union at two widths. Reject a faulty payload at one width, keep type identities separate across modules and replay the same counterexample after an edit. |
+| M35 · Parse TypeScript | [Delivered](#m35-parse-typescript) | Match TypeScript's tree, positions, flags and syntax errors on its own test files. Recover from damaged input without stopping. |
 
 ## How we judge progress
 
@@ -192,6 +193,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M31 | [Inspect files and links](#m31-inspect-files-and-links) |
 | M32 | [Validate UTF-8 once](#m32-validate-utf-8-once) |
 | M33 | [Validate a stream of UTF-8](#m33-validate-a-stream-of-utf-8) |
+| M35 | [Parse TypeScript](#m35-parse-typescript) |
+
+### M35. Parse TypeScript
+
+[`sts`](../apps/ts/README.md) is a scanner and parser for TypeScript, ported from the Go source of TypeScript 7.1 to about 5,500 lines of Slop.
+
+[The comparison](../apps/ts/README.md#check-it) checks the whole tree and every syntax error against TypeScript. The port also shows what the language still lacks for a program this size: bitwise operators, functions that both change a `mut` parameter and return a value, cyclic module imports and tables that can store a function.
 
 ### M33. Validate a stream of UTF-8
 
