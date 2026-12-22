@@ -541,6 +541,28 @@ Slop automatically checks the executable for [eligible commands](design/verifica
 
 If you need the C runtime, for example to run a sanitizer, choose `--hosted` on `build` or `run`. Slop still verifies the source. Only `--no-verify` skips that proof.
 
+## Build a verified native library
+
+You can use a Slop function from C or Python without writing a `main`. On Linux x86-64, build the [status filter](examples/contracts/validated.slop) and check the saved library.
+
+```sh
+./slop lib examples/contracts/validated.slop --export selected -o build/filter.so
+./slop lib examples/contracts/validated.slop --export selected --recheck build/filter.so
+```
+
+Both commands prove the Slop source and verify that the linked function meets its contract for every `u32` input. The second command reads the file without loading it or calling a C compiler. To use the library you just built, call `slop_export_selected` with the [documented C types](design/verification.md#native-library-proofs).
+
+```python
+from ctypes import CDLL, c_uint32
+
+selected = CDLL("./build/filter.so").slop_export_selected
+selected.argtypes = [c_uint32]
+selected.restype = c_uint32
+print([selected(n) for n in (499, 500, 599, 600)])
+```
+
+This prints `[0, 1, 1, 0]`. Repeat `--export NAME` to include other public functions from the same file. Supply the same names when you recheck the library. The command requires both proofs and stops if the checker encounters an instruction it cannot handle.
+
 ## Prove the linked WebAssembly
 
 The [service](examples/contracts/service.slop) calls [`selected`](examples/contracts/validated.slop) at four boundaries. Its contract says that only codes from 500 through 599 count as server errors. You can ask Slop to check that promise on the linked instructions for every `u32` input.

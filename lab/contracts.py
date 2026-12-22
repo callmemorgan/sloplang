@@ -331,7 +331,8 @@ class Program:
                               "goal": self.source(record, rule)})
         return rules
 
-    def verify(self, cache=None, *, executable=False, target="native"):
+    def verify(self, cache=None, *, executable=False, library=False, target="native"):
+        deployed = executable or library
         if executable:
             if self.data["target"] != "main" or self.targets[0].result not in ("Unit", "usize"):
                 raise ValueError("expected an executable entry point")
@@ -339,6 +340,7 @@ class Program:
             if entry.pre:
                 self.reject(entry, entry.pre[0], "entry_precondition",
                             "main must handle every input. Check the condition in its body instead")
+        if deployed:
             # Public results and writable outputs are the observable contract
             # of a module. Private helpers are always checked for safety too.
             required = {f.symbol for f in self.functions.values()
@@ -378,7 +380,7 @@ class Program:
         limit = 128 if target == "wasm32-wasi" else 512
         # A group consumes one guarded frame per call, down to rank zero.
         # Reserve disjoint allowances for nested groups on a single stack.
-        self.frame_budget = limit // layers if executable and layers else 0
+        self.frame_budget = limit // layers if deployed and layers else 0
         for name in order:
             fn = self.functions[name]
             if len(fn.measures) > 1:
@@ -386,7 +388,7 @@ class Program:
             if name in self.recursive:
                 if not fn.measures:
                     self.reject(fn, fn.node.args[0], "recursive_call", "recursive functions need a decreases clause")
-                if executable and not self.frame_budget:
+                if deployed and not self.frame_budget:
                     self.reject(fn, fn.measures[0], "recursion_limit", "too many nested recursive groups")
         if cache is not None:
             cache.prepare(self, solver)
@@ -396,7 +398,7 @@ class Program:
             fn = self.functions[name]
             prior = cache.lookup(self, fn, graph[name]) if cache is not None else None
             report = prior if prior is not None else Check(self, fn).verify()
-            if executable and name in required and report["guarantee"] != "contract":
+            if deployed and name in required and report["guarantee"] != "contract":
                 self.reject(fn, fn.post[0], "vacuous_postcondition",
                             "this contract permits every well-typed output", goal=self.source(fn, fn.post[0]))
             reports.append(report)

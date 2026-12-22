@@ -20,6 +20,7 @@ fn usage()->Unit = {
   err_bytes("             [--import 'module.{name}'] [--preview] (file edits)\n")
   err_bytes("             [--proof-input --json [--against REVISION]] (verifier input, needs --file)\n")
   err_bytes("             [--proof-unit --json] (build input for main, needs --file)\n")
+  err_bytes("             [--proof-library --json] (build input without a main driver, needs --file)\n")
  }
  err_bytes("       native --file and --compiler builds accept --cache-dir DIR [--cache-stats]\n")
  err_bytes("       ordinary programs accept --target native|wasm32-wasi\n")
@@ -70,6 +71,7 @@ fn read_options()->Settings = {
  let mut preview=false
  let mut proof=false
  let mut proof_unit=false
+ let mut proof_library=false
  let mut erase=false
  let mut i=0
  while i<argc() decreases argc()-i {
@@ -115,9 +117,10 @@ fn read_options()->Settings = {
   else if !preview && opt=="--preview" then { preview=true }
   else if !erase && opt=="--no-verify" then { erase=true }
   else if !proof && opt=="--proof-input" then { proof=true }
-  else if !proof && opt=="--proof-unit" then {
+  else if !proof && (opt=="--proof-unit" || opt=="--proof-library") then {
    proof=true
    proof_unit=true
+   proof_library=opt=="--proof-library"
   }
   else if added=="" && opt=="--import" then {
    added=join_bytes("use ",join_bytes(option_value(i),"\n"))
@@ -197,10 +200,10 @@ fn read_options()->Settings = {
  if added!="" || (preview && variant=="") || proof {
   if name=="" || file=="" || core_file || (target!="" && !proof_unit) || overlay || callers || group || matches || point!="" { usage() }
   if preview && (edit==NoEdit || emit) { usage() }
-  // Both formats are inputs to the solver. Neither accepts a proof
+  // These formats supply inputs to the solver. None accepts a proof
   // verdict from the command line or writes an executable.
   if proof && (!json || emit || checked || compact) { usage() }
-  if proof_unit && (name!="main" || edit!=NoEdit || added!="" || against!="") { usage() }
+  if proof_unit && ((name=="main")==proof_library || edit!=NoEdit || added!="" || against!="") { usage() }
  }
  if (across || transitive) && ((file=="" && project=="") || core_file || mode=="--core" || !(callers || group)) { usage() }
  let tree=mode=="--tree"

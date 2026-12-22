@@ -20,6 +20,7 @@ print_help() {
         "                       [--import 'module.{name}'] [--preview | --emit-c] [--prove]" \
         '       slop focus NAME --file FILE --prove --session [--details] [--import MODULE] [--against REVISION]' \
         '       slop outline < FILE' \
+        '       slop lib FILE --export NAME [--export NAME ...] [--json] (-o LIBRARY | --recheck LIBRARY)' \
         '       slop wasm FILE [--verify | --no-verify] [--export NAME] [--require-code-proof] [--json] [-o OUTPUT | --recheck MODULE]' \
         '       slop grep | fd | du | jq | awk | csv | diff | parallel | xargs [arguments...]' \
         '       slop --version' \
@@ -68,7 +69,7 @@ case ${1-} in
             if [ "$skip" -gt 0 ]; then skip=$((skip - 1)); continue; fi
             case $opt in
                 --body|--arm|--bind|--add-case|--append-main) skip=1 ;;
-                --proof-unit) usage ;;
+                --proof-unit|--proof-library) usage ;;
                 --replace|--arm-at) skip=2 ;;
                 --range) skip=3 ;;
                 --prove)
@@ -93,10 +94,12 @@ case ${1-} in
         status=0
         wait "$child" || status=$?
         exit "$status" ;;
-    wasm)
+    wasm|lib)
+        mode=$1
         shift
         python=${PYTHON:-"$root/.venv/bin/python"}
         if [ -z "${PYTHON:-}" ] && [ ! -x "$python" ]; then python=python3; fi
+        if [ "$mode" = lib ]; then exec "$python" "$root/tools/library.py" "$@"; fi
         exec "$python" "$root/tools/wasm.py" "$@" ;;
     outline)
         if [ "$#" -eq 2 ] && { [ "$2" = --help ] || [ "$2" = -h ]; }; then

@@ -16,7 +16,7 @@ WebAssembly proof requests use the 32-bit target even on a 64-bit host. The targ
 
 The offline bootstrap, prebuilt tools and raw `build/slopc` translator carry no proof claim. An edit checked by Focus without `--prove` carries none either. See [how test builds work](../tools/testing.md).
 
-A report labeled `verification: source` refers to the checked Slop program. The digests identify the bytes involved. Only a separate `executable_proof` checks properties of the linked instructions. A source proof trusts the compiler, verifier, solver, runtime and toolchain. An explicitly selected [proof cache](#when-a-proof-can-be-reused) must also be trusted. The internal compiler option `--proof-unit` exports input to this process and carries no proof verdict.
+A report labeled `verification: source` refers to the checked Slop program. The digests identify the bytes involved. Only a separate `executable_proof` checks properties of the linked instructions. A source proof trusts the compiler, verifier, solver, runtime and toolchain. An explicitly selected [proof cache](#when-a-proof-can-be-reused) must also be trusted. The internal compiler options `--proof-unit` and `--proof-library` export inputs for these checks. They carry no proof verdict.
 
 ## Native command proofs
 
@@ -29,6 +29,24 @@ The [native checker](../lab/native_proof.py) reads the ELF header and both progr
 The proof covers the observable exit of this closed command. It assumes a normal Linux loader, x86-64 execution, a working exit system call and no outside interference. It trusts the source checker, the binary reader and their models. It makes no guarantees about other ELF files, system libraries or code the compiler optimized away. Like the WebAssembly checker, it needs a trusted build environment.
 
 Outside the supported source profile the standard build verifies the source and uses the C runtime. `--require-code-proof` rejects that case. If a compiler emits instructions the checker cannot validate, the build stops. You can explicitly select `--hosted` for a source-verified build with the normal C runtime. `check --recheck FILE` always requires a code proof and leaves the file alone.
+
+## Native library proofs
+
+[Build a shared library](../GUIDE.md#build-a-verified-native-library) on Linux x86-64 with `./slop lib`. The [driver](../tools/library.py) asks the compiler for the checked Slop tree and the corresponding C definitions without a program entry point. All loaded functions have to pass the usual source checks, including unused helpers. Public functions with outputs need meaningful postconditions. Library builds and rechecks also require proofs of every requested export in the linked file.
+
+### Calling from C
+
+Export one to 64 public, non-generic functions from the entry file. The names must start with an ASCII letter. `main` and `memory` are reserved. Each function must take at most six integers or Booleans by value and return one integer or Boolean. It must handle every input. The same [purity restrictions](#native-command-proofs) apply to each exported function and its callees.
+
+For the example filter, an export named `selected` becomes `uint32_t slop_export_selected(uint32_t)`. Use `uint64_t` for 64-bit integers, including native word types. Use `uint32_t` for everything else. Narrow arguments use their low bits. Signed integers use two's complement, and signed results are sign-extended to the interface width. Any nonzero Boolean input is true. A Boolean result must be zero or one. The JSON report records the symbol name, Slop types and register widths.
+
+### Following a library call
+
+The [ELF reader](../lab/elf_library.py) checks the actual mappings and the dynamic symbol lookup table. It follows each bucket and collision chain, checks the names against the request and locates each complete function in the read-only executable mapping. It rejects overlapping functions, unexpected imports, relocations, initializers and finalizers. The [linker script](../tools/library.ld) fixes the supported layout.
+
+The [instruction checker](../lab/x86_proof.py) starts with the integer arguments in the System V registers. It tracks register widths, partial writes, arithmetic flags, comparisons, conditional moves and both paths of forward branches. The checker rejects a read of unspecified bits or flags, a branch into another instruction, a backward jump, an ordinary memory access, a call or an adjustment to the stack. Each path must return. The limits are 128 distinct instructions and 1,024 instruction visits per function. An unsupported encoding or undecided proof blocks the build.
+
+[The tests](../lab/test_library.py) exercise C callers, reuse the same bytes with changed contracts, change the machine instructions and challenge lookup and branch rules. The proof trusts the front end, the two readers, the instruction model, Z3 and the platform. It assumes the host resolves the named symbol from the checked file, supplies the declared argument widths and provides a valid return address and stack. It covers the interface contract. It makes no claim about the rest of the calling program.
 
 ## WebAssembly code proofs
 

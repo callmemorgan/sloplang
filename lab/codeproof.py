@@ -60,10 +60,11 @@ def exit_status(program):
     return status
 
 
-def export(program, name):
+def export(program, name, *, local=False):
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name) or name in ("memory", "main"):
         fail("code_export", f"invalid or reserved export name {name!r}")
-    matches = [fn for fn in program.functions.values() if fn.public and not fn.template and fn.name == name]
+    matches = [fn for fn in program.functions.values() if fn.public and not fn.template and
+               fn.name == name and (not local or fn.file == 0)]
     if len(matches) != 1:
         fail("code_export", f"expected one public, non-generic function named {name}")
     fn = matches[0]
@@ -79,7 +80,7 @@ def export(program, name):
 @dataclass(frozen=True)
 class Profile:
     program: Program
-    status: int
+    status: int | None
     exports: dict[str, Function]
 
     def width(self, ty):
@@ -101,6 +102,12 @@ class Profile:
         modulus = 1 << self.width(ty)
         n = raw % modulus
         return z3.If(n < modulus//2, n, n-modulus) if ty.startswith("i") else n
+
+
+def library_profile(program, names):
+    if not names or len(names) != len(set(names)) or len(names) > MAX_EXPORTS:
+        fail("code_export", f"choose between one and {MAX_EXPORTS} distinct export names")
+    return Profile(program, None, {name: export(program, name, local=True) for name in names})
 
 
 def profile(program, names=(), *, required=False):

@@ -216,7 +216,8 @@ check-cache: ready
 check-verified: ready build/slop-test
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest lab.test_verified lab.test_policy lab.test_induction \
 	    lab.test_byte_contracts lab.test_data_contracts lab.test_storage lab.test_output_contracts \
-	    lab.test_parallel_contracts lab.test_supervised_contracts lab.test_invariants lab.test_wasm_proof lab.test_native_proof
+	    lab.test_parallel_contracts lab.test_supervised_contracts lab.test_invariants lab.test_wasm_proof lab.test_native_proof \
+	    lab.test_library
 	PYTHON="$(PYTHON)" SLOPC="$(SLOPC)" ./slop test --suite examples/contracts/tests.tsv --root examples/contracts
 
 check-proofs: ready check-verified

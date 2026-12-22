@@ -26,6 +26,7 @@ A program should say what it promises and carry enough information for the compi
 | V7b · [Supervised processes](verification.md#supervised-chunk-results) · Delivered | Return a complete sum or identify the first unconfirmed chunk, including when a reply loses its acknowledgement. |
 | V8a · [WebAssembly code proofs](verification.md#webassembly-code-proofs) · Delivered | Check the linked command and the contracts of exported scalar functions. Catch a one-value error and recheck a saved module without executing it. |
 | V8b · [Native command proofs](verification.md#native-command-proofs) · Delivered | Check a Linux x86-64 command from the ELF entry point through its exit. Reject a changed instruction or a different exit status. |
+| V8c · [Native library proofs](verification.md#native-library-proofs) · Delivered | Resolve an exported function in a Linux x86-64 shared library and prove its linked code for every input. Reject a one-value error or a misleading symbol table. |
 
 [Try a small edit](../tools/focus.md#prove-a-generic-variant) that breaks a contract at one integer width and leaves the other intact.
 

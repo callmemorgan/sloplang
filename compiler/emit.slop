@@ -419,7 +419,10 @@ fn functions(mut self:Compiler,prototype:Bool)->Unit = {
  }
 }
 
-fn emit_program(mut self:Compiler)->Unit = {
+fn emit_program(mut self:Compiler)->Unit = emit_translation(true)
+
+// A proof library needs the same resolved bodies without an executable driver.
+fn emit_translation(mut self:Compiler,driver:Bool)->Unit = {
  let compiler=compiler_mode()
  if wasm_mode() {
   write("#define SLOP_WASM_TARGET 1\n")
@@ -450,7 +453,7 @@ fn emit_program(mut self:Compiler)->Unit = {
  }
  functions(false)
  if compiler then write("#include \"compile_driver.c\"\n")
- else {
+ else if driver {
   let input=arg_count("main")==1
   let unit=return_type("main")==TUnit
   if input { write("#include \"program_input.h\"\n") }

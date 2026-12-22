@@ -789,6 +789,7 @@ static void sl_emit_variants(Compiler * v_self, size_t v_id);
 static void sl_emit_function(Compiler * v_self, size_t v_id, bool v_prototype);
 static void sl_functions(Compiler * v_self, bool v_prototype);
 static void sl_emit_program(Compiler * v_self);
+static void sl_emit_translation(Compiler * v_self, bool v_driver);
 static void sl_require_equality(Compiler * v_self, ty_Type v_t, size_t v_site);
 static void sl_emit_equality(Compiler * v_self, size_t v_d, ty_Type v_t);
 static size_t sl_after_invariants(const Compiler * v_self, size_t v_id, size_t v_first);
@@ -5732,17 +5733,22 @@ sl_emit_function(v_self, v_id, v_prototype);
 }
 static void sl_emit_program(Compiler * v_self) {
 (void)v_self;
-size_t t_18;
-ty_Type t_62;
-size_t t_157;
-ty_Type t_167;
+sl_emit_translation(v_self, true);
+}
+static void sl_emit_translation(Compiler * v_self, bool v_driver) {
+(void)v_self;
+(void)v_driver;
+size_t t_21;
+ty_Type t_65;
+size_t t_162;
+ty_Type t_172;
 {
 bool v_compiler = sl_compiler_mode(v_self);
 (void)v_compiler;
 if (sl_wasm_mode(v_self)) {
 {
 sl_write(v_self, SL_BYTES("#define SLOP_WASM_TARGET 1\n"));
-if ((t_18 = sl_root(v_self), sl_program_effect(v_self, t_18, ((size_t)16)))) {
+if ((t_21 = sl_root(v_self), sl_program_effect(v_self, t_21, ((size_t)16)))) {
 {
 sl_write(v_self, SL_BYTES("#define SLOP_USE_CLOCK 1\n"));
 }
@@ -5762,7 +5768,7 @@ sl_write(v_self, SL_BYTES("static Token sl_next_token(Bytes, size_t);\n"));
 } else {
 if (v_compiler) {
 {
-if (t_62 = sl_return_type(v_self, SL_BYTES("collect_templates")), (!eq_Type(t_62, sl_TUnknown()))) {
+if (t_65 = sl_return_type(v_self, SL_BYTES("collect_templates")), (!eq_Type(t_65, sl_TUnknown()))) {
 {
 sl_write(v_self, SL_BYTES("#define SLOP_TEMPLATE_TABLE 1\n"));
 }
@@ -5804,10 +5810,11 @@ sl_functions(v_self, false);
 if (v_compiler) {
 sl_write(v_self, SL_BYTES("#include \"compile_driver.c\"\n"));
 } else {
+if (v_driver) {
 {
-bool v_input = (t_157 = sl_arg_count(v_self, SL_BYTES("main")), (t_157==((size_t)1)));
+bool v_input = (t_162 = sl_arg_count(v_self, SL_BYTES("main")), (t_162==((size_t)1)));
 (void)v_input;
-bool v_unit = (t_167 = sl_return_type(v_self, SL_BYTES("main")), (eq_Type(t_167, sl_TUnit())));
+bool v_unit = (t_172 = sl_return_type(v_self, SL_BYTES("main")), (eq_Type(t_172, sl_TUnit())));
 (void)v_unit;
 if (v_input) {
 {
@@ -5825,6 +5832,7 @@ sl_write(v_self, (v_unit ? SL_BYTES("return run_input_unit(sl_main);") : SL_BYTE
 sl_write(v_self, (v_unit ? SL_BYTES("sl_main(); return finish_program(0);") : SL_BYTES("return finish_program(sl_main());")));
 }
 sl_write(v_self, SL_BYTES(" }\n"));
+}
 }
 }
 }
@@ -9142,6 +9150,7 @@ sl_err_bytes(SL_BYTES("             [--against REVISION] [--emit-c]\n"));
 sl_err_bytes(SL_BYTES("             [--import 'module.{name}'] [--preview] (file edits)\n"));
 sl_err_bytes(SL_BYTES("             [--proof-input --json [--against REVISION]] (verifier input, needs --file)\n"));
 sl_err_bytes(SL_BYTES("             [--proof-unit --json] (build input for main, needs --file)\n"));
+sl_err_bytes(SL_BYTES("             [--proof-library --json] (build input without a main driver, needs --file)\n"));
 }
 }
 sl_err_bytes(SL_BYTES("       native --file and --compiler builds accept --cache-dir DIR [--cache-stats]\n"));
@@ -9167,24 +9176,25 @@ sl_check_option_value(v_i);
 return sl_arg(v_i);
 }
 static ty_Settings sl_read_options(void) {
-size_t t_136;
-Bytes t_604;
-size_t t_728;
-size_t t_725;
-Bytes t_743;
-size_t t_779;
-size_t t_776;
-Bytes t_794;
-Bytes t_801;
-Bytes t_1508;
-Bytes t_1517;
-bool t_1966;
-bool t_2000;
-bool t_2006;
-bool t_2024;
-bool t_2035;
-bool t_2051;
+size_t t_139;
+Bytes t_622;
+size_t t_746;
+size_t t_743;
+Bytes t_761;
+size_t t_797;
+size_t t_794;
+Bytes t_812;
+Bytes t_819;
+Bytes t_1526;
+Bytes t_1535;
+bool t_1711;
+bool t_1988;
+bool t_2022;
+bool t_2028;
+bool t_2046;
 bool t_2057;
+bool t_2073;
+bool t_2079;
 Bytes v_mode = SL_BYTES("");
 (void)v_mode;
 Bytes v_target = SL_BYTES("");
@@ -9253,12 +9263,14 @@ bool v_proof = false;
 (void)v_proof;
 bool v_proof_unit = false;
 (void)v_proof_unit;
+bool v_proof_library = false;
+(void)v_proof_library;
 bool v_erase = false;
 (void)v_erase;
 size_t v_i = ((size_t)0);
 (void)v_i;
 while (v_i<sl_argc()) {
-size_t before = (t_136 = sl_argc(), sub(t_136, v_i));
+size_t before = (t_139 = sl_argc(), sub(t_139, v_i));
 Bytes v_opt = sl_arg(v_i);
 (void)v_opt;
 v_i = add(v_i, ((size_t)1));
@@ -9385,15 +9397,16 @@ if (((!v_proof) && equal(v_opt, SL_BYTES("--proof-input")))) {
 v_proof = true;
 }
 } else {
-if (((!v_proof) && equal(v_opt, SL_BYTES("--proof-unit")))) {
+if (((!v_proof) && (equal(v_opt, SL_BYTES("--proof-unit")) || equal(v_opt, SL_BYTES("--proof-library"))))) {
 {
 v_proof = true;
 v_proof_unit = true;
+v_proof_library = equal(v_opt, SL_BYTES("--proof-library"));
 }
 } else {
 if ((equal(v_added, SL_BYTES("")) && equal(v_opt, SL_BYTES("--import")))) {
 {
-v_added = sl_join_bytes(SL_BYTES("use "), (t_604 = sl_option_value(v_i), sl_join_bytes(t_604, SL_BYTES("\n"))));
+v_added = sl_join_bytes(SL_BYTES("use "), (t_622 = sl_option_value(v_i), sl_join_bytes(t_622, SL_BYTES("\n"))));
 v_i = add(v_i, ((size_t)1));
 }
 } else {
@@ -9422,23 +9435,23 @@ v_i = add(v_i, ((size_t)1));
 } else {
 if (((eq_FocusEdit(v_edit, sl_NoEdit())) && equal(v_opt, SL_BYTES("--replace")))) {
 {
-if (t_728 = (t_725 = sl_argc(), sub(t_725, v_i)), (t_728<((size_t)2))) {
+if (t_746 = (t_743 = sl_argc(), sub(t_743, v_i)), (t_746<((size_t)2))) {
 {
 sl_usage();
 }
 }
-v_edit = sl_LiteralEdit((t_743 = sl_arg(v_i), sl_TextPair(t_743, sl_arg(add(v_i, ((size_t)1))))));
+v_edit = sl_LiteralEdit((t_761 = sl_arg(v_i), sl_TextPair(t_761, sl_arg(add(v_i, ((size_t)1))))));
 v_i = add(v_i, ((size_t)2));
 }
 } else {
 if (((eq_FocusEdit(v_edit, sl_NoEdit())) && equal(v_opt, SL_BYTES("--range")))) {
 {
-if (t_779 = (t_776 = sl_argc(), sub(t_776, v_i)), (t_779<((size_t)3))) {
+if (t_797 = (t_794 = sl_argc(), sub(t_794, v_i)), (t_797<((size_t)3))) {
 {
 sl_usage();
 }
 }
-v_edit = sl_ByteEdit((t_794 = sl_arg(v_i), t_801 = sl_arg(add(v_i, ((size_t)1))), sl_RangeChange(t_794, t_801, sl_arg(add(v_i, ((size_t)2))))));
+v_edit = sl_ByteEdit((t_812 = sl_arg(v_i), t_819 = sl_arg(add(v_i, ((size_t)1))), sl_RangeChange(t_812, t_819, sl_arg(add(v_i, ((size_t)2))))));
 v_i = add(v_i, ((size_t)3));
 }
 } else {
@@ -9532,7 +9545,7 @@ sl_usage();
 }
 }
 }
-require((t_136 = sl_argc(), sub(t_136, v_i)) < before, "loop measure did not decrease");
+require((t_139 = sl_argc(), sub(t_139, v_i)) < before, "loop measure did not decrease");
 }
 if (!equal(v_point, SL_BYTES(""))) {
 {
@@ -9615,7 +9628,7 @@ v_mode = SL_BYTES("--compiler");
 }
 bool v_compiler = equal(v_mode, SL_BYTES("--compiler"));
 (void)v_compiler;
-bool v_core_file = (((!equal(v_project, SL_BYTES("")) && !equal(v_file, SL_BYTES(""))) && (t_1508 = sl_real_path(v_file), !equal(t_1508, SL_BYTES("")))) && (t_1517 = sl_real_path(v_file), equal(t_1517, sl_real_path(sl_join_bytes(v_project, SL_BYTES("/std/core.slop"))))));
+bool v_core_file = (((!equal(v_project, SL_BYTES("")) && !equal(v_file, SL_BYTES(""))) && (t_1526 = sl_real_path(v_file), !equal(t_1526, SL_BYTES("")))) && (t_1535 = sl_real_path(v_file), equal(t_1535, sl_real_path(sl_join_bytes(v_project, SL_BYTES("/std/core.slop"))))));
 (void)v_core_file;
 if ((!equal(v_variant, SL_BYTES("")) && v_core_file)) {
 {
@@ -9644,7 +9657,7 @@ if ((v_proof && ((((!v_json) || v_emit) || v_checked) || v_compact))) {
 sl_usage();
 }
 }
-if ((v_proof_unit && (((!equal(v_name, SL_BYTES("main")) || (!eq_FocusEdit(v_edit, sl_NoEdit()))) || !equal(v_added, SL_BYTES(""))) || !equal(v_against, SL_BYTES(""))))) {
+if ((v_proof_unit && ((((t_1711 = equal(v_name, SL_BYTES("main")), (t_1711==v_proof_library)) || (!eq_FocusEdit(v_edit, sl_NoEdit()))) || !equal(v_added, SL_BYTES(""))) || !equal(v_against, SL_BYTES(""))))) {
 {
 sl_usage();
 }
@@ -9702,9 +9715,9 @@ sl_usage();
 }
 ty_CaseOptions v_cases = sl_CaseOptions(v_variant, v_binding, v_arm, v_overrides, v_call);
 (void)v_cases;
-ty_FocusOptions v_query = (t_1966 = (v_across || v_transitive), sl_FocusOptions(v_name, v_project, v_callers, v_group, v_compact, v_checked, v_matches, t_1966, v_transitive, v_point, v_edit, v_against, v_emit, v_added, v_preview, v_proof, v_proof_unit, v_cases));
+ty_FocusOptions v_query = (t_1988 = (v_across || v_transitive), sl_FocusOptions(v_name, v_project, v_callers, v_group, v_compact, v_checked, v_matches, t_1988, v_transitive, v_point, v_edit, v_against, v_emit, v_added, v_preview, v_proof, v_proof_unit, v_cases));
 (void)v_query;
-return (t_2000 = (equal(v_mode, SL_BYTES("--core")) || v_core_file), t_2006 = equal(v_target, SL_BYTES("wasm32-wasi")), t_2024 = ((((v_index || v_checked) || v_preview) || v_proof) || !equal(v_added, SL_BYTES(""))), t_2035 = (v_json || v_session), t_2051 = !equal(v_file, SL_BYTES("")), t_2057 = !equal(v_root_dir, SL_BYTES("")), sl_Settings(v_compiler, t_2000, t_2006, t_2024, v_spans, v_symbols, v_tree, t_2035, v_session, v_overlay, v_file, v_root_dir, v_std_root, t_2051, t_2057, v_directory, v_stats, v_erase, v_query));
+return (t_2022 = (equal(v_mode, SL_BYTES("--core")) || v_core_file), t_2028 = equal(v_target, SL_BYTES("wasm32-wasi")), t_2046 = ((((v_index || v_checked) || v_preview) || v_proof) || !equal(v_added, SL_BYTES(""))), t_2057 = (v_json || v_session), t_2073 = !equal(v_file, SL_BYTES("")), t_2079 = !equal(v_root_dir, SL_BYTES("")), sl_Settings(v_compiler, t_2022, t_2028, t_2046, v_spans, v_symbols, v_tree, t_2057, v_session, v_overlay, v_file, v_root_dir, v_std_root, t_2073, t_2079, v_directory, v_stats, v_erase, v_query));
 }
 static void sl_driver_number(Buffer v_dst, Bytes v_prefix, size_t v_value) {
 (void)v_dst;
@@ -14933,6 +14946,7 @@ size_t t_56;
 size_t t_90;
 size_t t_150;
 size_t t_178;
+Bytes t_464;
 {
 {
 ty_NodeId value = sl_focus_unit(v_self, sl_FileId(((size_t)0)));
@@ -15038,7 +15052,7 @@ sl_driver_number(v_dst, SL_BYTES(","), (v_self->f_editing ? (v_self->f_replaceme
 sl_buf_append(v_dst, SL_BYTES("]"));
 if (((v_self->f_config).f_query).f_proof_unit) {
 {
-sl_emit_program(v_self);
+sl_emit_translation(v_self, (t_464 = ((v_self->f_config).f_query).f_name, equal(t_464, SL_BYTES("main"))));
 sl_json_detail(v_dst, SL_BYTES("candidate_c"), sl_buf_bytes(v_self->f_output));
 }
 }

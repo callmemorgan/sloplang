@@ -1,0 +1,386 @@
+"""Symbolically check register-only x86-64 functions using the System V ABI.
+
+All paths end in ret, with no calls, stack adjustments or data access.
+Only caller-saved registers may change. We use unsigned
+mathematical integers at every instruction boundary and explicitly model
+the flags read by a conditional move or a setcc.
+"""
+
+from copy import copy
+import operator
+
+import z3
+
+from . import codeproof, elf_library
+
+
+ARGUMENTS = (7, 6, 2, 1, 8, 9)
+VOLATILE = {0, 1, 2, 6, 7, 8, 9, 10, 11}
+MAX_STEPS = 128
+MAX_VISITS = 1024
+
+
+def signed(value, bits):
+    return z3.If(value < 1 << (bits-1), value, value - (1 << bits))
+
+
+def logical(op, x, y, bits):
+    if x.eq(y):
+        return z3.IntVal(0) if op == "xor" else x
+    mask = z3.simplify(y)
+    if z3.is_int_value(mask):
+        # Extract a run of set bits by dividing and taking a remainder.
+        # Constant sign and extension masks then stay in integer logic.
+        m = mask.as_long()
+        both = z3.IntVal(0)
+        i = 0
+        while i < bits:
+            if not (m >> i) & 1:
+                i += 1
+                continue
+            start = i
+            while (m >> i) & 1:
+                i += 1
+            both += ((x / (1 << start)) % (1 << (i-start))) * (1 << start)
+        if op == "and":
+            return both
+        return x+m-both*(2 if op == "xor" else 1)
+    fn = {"and": operator.and_, "or": operator.or_, "xor": operator.xor}[op]
+    return z3.BV2Int(fn(z3.Int2BV(x, bits), z3.Int2BV(y, bits)))
+
+
+class Machine:
+    def __init__(self, proof, code):
+        self.proof = proof
+        self.code = code
+        self.pos = 0
+        self.start = 0
+        self.rex = None
+        self.carry = self.overflow = self.zero = self.sign = None
+        if len(proof.params) > len(ARGUMENTS):
+            self.invalid("more than six arguments")
+        # A write to a low byte or word preserves the upper register.
+        # Track how many low bits are defined, including at function entry.
+        self.regs = {reg: (value, bits) for reg, value, bits in zip(ARGUMENTS, proof.raw, proof.params)}
+
+    def invalid(self, reason):
+        codeproof.fail("code_format", f"{self.proof.name} at instruction byte {self.start}. {reason}",
+                       function=self.proof.name, offset=self.start)
+
+    def read(self, size=1, *, extend=False):
+        if self.pos + size > len(self.code):
+            self.invalid("truncated instruction")
+        start = self.pos
+        self.pos += size
+        return int.from_bytes(self.code[start:self.pos], "little", signed=extend)
+
+    def allowed(self, reg, bits):
+        if bits == 8 and self.rex is None and 4 <= reg < 8:
+            self.invalid("high-byte register")
+        if reg not in VOLATILE:
+            self.invalid("stack pointer or callee-saved register")
+
+    def get(self, reg, bits):
+        self.allowed(reg, bits)
+        value, available = self.regs.get(reg, (None, 0))
+        if available < bits:
+            self.invalid("read of unspecified register bits")
+        return value if bits == available else value % (1 << bits)
+
+    def put(self, reg, bits, value):
+        self.allowed(reg, bits)
+        value = value % (1 << bits)
+        if bits >= 32:
+            self.regs[reg] = (value, 64)
+            return
+        previous, available = self.regs.get(reg, (None, 0))
+        if available > bits:
+            value = previous - previous % (1 << bits) + value
+        self.regs[reg] = (value, max(available, bits))
+
+    def arithmetic(self, op, bits, x, y):
+        modulus = 1 << bits
+        if op in ("sub", "cmp", "dec", "add", "inc"):
+            subtract = op in ("sub", "cmp", "dec")
+            compute = operator.sub if subtract else operator.add
+            if op not in ("inc", "dec"):
+                self.carry = x < y if subtract else x+y >= modulus
+            exact = compute(signed(x, bits), signed(y, bits))
+            self.overflow = z3.Or(exact < -(modulus//2), exact >= modulus//2)
+            value = compute(x, y) % modulus
+        else:
+            value = logical("and" if op == "test" else op, x, y, bits)
+            self.carry = self.overflow = z3.BoolVal(False)
+        self.zero = value == 0
+        self.sign = value >= modulus//2
+        return value
+
+    def condition(self, cc):
+        def known(value):
+            if value is None:
+                self.invalid("condition uses undefined flags")
+            return value
+
+        if cc < 2:
+            result = known(self.overflow)
+        elif cc < 4:
+            result = known(self.carry)
+        elif cc < 6:
+            result = known(self.zero)
+        elif cc < 8:
+            result = z3.Or(known(self.carry), known(self.zero))
+        elif cc < 10:
+            result = known(self.sign)
+        elif cc < 12:
+            self.invalid("parity conditions are unsupported")
+        else:
+            result = known(self.sign) != known(self.overflow)
+            if cc >= 14:
+                result = z3.Or(result, known(self.zero))
+        return z3.Not(result) if cc % 2 else result
+
+    def modrm(self, *, group=False):
+        part = self.read()
+        if part < 0xc0:
+            self.invalid("memory access")
+        if group and self.r:
+            self.invalid("unexpected extension on a grouped opcode")
+        return (part >> 3 & 7) + self.r, (part & 7) + self.b
+
+    def address(self, bits):
+        # lea computes a number. It never dereferences that address.
+        # For a 32-bit destination only the low 32 bits affect the result.
+        part = self.read()
+        mode, base = part >> 6, part & 7
+        if mode == 3 or (mode == 0 and base == 5):
+            self.invalid("register or instruction-relative lea")
+        value = z3.IntVal(0)
+        if base == 4:
+            sib = self.read()
+            base, index = sib & 7, (sib >> 3 & 7) + self.x
+            if index != 4:
+                value = self.get(index, bits) * (1 << (sib >> 6))
+        if base != 5 or mode != 0:
+            value += self.get(base+self.b, bits)
+        if mode or base == 5:
+            value += self.read(1 if mode == 1 else 4, extend=True)
+        self.put((part >> 3 & 7)+self.r, bits, value)
+
+    def multiply(self, reg, bits, x, y):
+        value = x * y
+        self.put(reg, bits, value)
+        half = 1 << (bits-1)
+        self.overflow = self.carry = z3.Or(value < -half, value >= half)
+        self.zero = self.sign = None
+
+    def shift(self, bits, one):
+        action, reg = self.modrm(group=True)
+        count = 1 if one else self.read() & (63 if bits == 64 else 31)
+        if not 0 < count < bits or action not in (4, 5, 7):
+            self.invalid("unsupported shift or count")
+        x = self.get(reg, bits)
+        high = 1 << (bits-1)
+        if action == 4:  # shl
+            out = (x * (1 << count)) % (1 << bits)
+            self.carry = (x / (1 << (bits-count))) % 2 == 1
+            overflow = (out >= high) != self.carry
+        else:  # shr or sar
+            out = ((x if action == 5 else signed(x, bits)) / (1 << count)) % (1 << bits)
+            self.carry = (x / (1 << (count-1))) % 2 == 1
+            overflow = x >= high if action == 5 else z3.BoolVal(False)
+        self.overflow = overflow if count == 1 else None
+        self.sign, self.zero = out >= high, out == 0
+        self.put(reg, bits, out)
+
+    def second(self, bits):
+        op = self.read()
+        reg, rm = self.modrm()
+        if 0x90 <= op <= 0x9f:
+            if reg:
+                self.invalid("unexpected setcc encoding")
+            self.put(rm, 8, z3.If(self.condition(op & 15), 1, 0))
+        elif 0x40 <= op <= 0x4f:
+            self.put(reg, bits, z3.If(self.condition(op & 15), self.get(rm, bits), self.get(reg, bits)))
+        elif op == 0xaf:
+            self.multiply(reg, bits, signed(self.get(reg, bits), bits), signed(self.get(rm, bits), bits))
+        elif op in (0xb6, 0xb7, 0xbe, 0xbf):
+            source = 16 if op & 1 else 8
+            if bits <= source:
+                self.invalid("invalid register extension")
+            x = self.get(rm, source)
+            self.put(reg, bits, signed(x, source) if op >= 0xbe else x)
+        else:
+            self.invalid(f"unsupported two-byte opcode 0x{op:02x}")
+
+    def step(self):
+        self.start = self.pos
+        op = self.read()
+        if op == 0xc3:
+            return self.get(0, self.proof.results[0])
+        small = op == 0x66
+        if small:
+            op = self.read()
+        self.rex = op if 0x40 <= op <= 0x4f else None
+        extension = self.rex or 0
+        if self.rex:
+            op = self.read()
+        self.r = (extension & 4) << 1
+        self.x = (extension & 2) << 2
+        self.b = (extension & 1) << 3
+        bits = 64 if extension & 8 else 16 if small else 32
+        if op == 0x0f:
+            self.second(bits)
+        elif op == 0x8d:
+            self.address(bits)
+        elif 0xb8 <= op <= 0xbf:
+            self.put(op-0xb8+self.b, bits, z3.IntVal(self.read(bits//8)))
+        elif op == 0x63 and bits == 64:
+            reg, rm = self.modrm()
+            self.put(reg, 64, signed(self.get(rm, 32), 32))
+        elif op in (0x88, 0x89, 0x8a, 0x8b):
+            reg, rm = self.modrm()
+            width = bits if op & 1 else 8
+            dst, src = (reg, rm) if op & 2 else (rm, reg)
+            self.put(dst, width, self.get(src, width))
+        elif op == 0x98:
+            self.put(0, bits, signed(self.get(0, bits//2), bits//2))
+        elif op in (0xc0, 0xc1, 0xd0, 0xd1):
+            self.shift(bits if op & 1 else 8, op >= 0xd0)
+        elif op in (0x69, 0x6b):
+            reg, rm = self.modrm()
+            factor = self.read(1 if op == 0x6b else min(bits//8, 4), extend=True)
+            self.multiply(reg, bits, signed(self.get(rm, bits), bits), factor)
+        elif op in (0xf6, 0xf7):
+            action, dst = self.modrm(group=True)
+            width = 8 if op == 0xf6 else bits
+            x = self.get(dst, width)
+            if action == 2:
+                self.put(dst, width, (1 << width)-1-x)
+            elif action == 3:
+                self.put(dst, width, self.arithmetic("sub", width, z3.IntVal(0), x))
+            elif action == 0:
+                mask = self.read(min(width//8, 4), extend=True) % (1 << width)
+                self.arithmetic("test", width, x, z3.IntVal(mask))
+            else:
+                self.invalid("unsupported unary arithmetic")
+        elif op in (0xfe, 0xff):
+            action, dst = self.modrm(group=True)
+            if action > 1:
+                self.invalid("unsupported indirect operation")
+            width = 8 if op == 0xfe else bits
+            x = self.get(dst, width)
+            self.put(dst, width, self.arithmetic("dec" if action else "inc", width, x, z3.IntVal(1)))
+        else:
+            self.compute(op, bits)
+        return None
+
+    def compute(self, op, bits):
+        group = ("add", "or", None, None, "and", "sub", "xor", "cmp")
+        if op in (0x80, 0x81, 0x83, 0xc7):
+            action, dst = self.modrm(group=True)
+            if op == 0x80:
+                bits = 8
+            size = 1 if op in (0x80, 0x83) else min(bits//8, 4)
+            y = z3.IntVal(self.read(size, extend=True) % (1 << bits))
+            if op == 0xc7:
+                if action != 0:
+                    self.invalid("invalid immediate move")
+                self.put(dst, bits, y)
+                return
+            name = group[action]
+            x = self.get(dst, bits)
+        elif op <= 0x3d and (op & 7) in (4, 5):
+            name, dst = group[op >> 3], 0
+            if not op & 1:
+                bits = 8
+            y = z3.IntVal(self.read(min(bits//8, 4), extend=True) % (1 << bits))
+            x = self.get(dst, bits)
+        elif (op <= 0x3b and (op & 7) <= 3) or op in (0x84, 0x85):
+            reg, rm = self.modrm()
+            name = "test" if op >= 0x84 else group[op >> 3]
+            dst, src = (reg, rm) if op & 2 else (rm, reg)
+            if not op & 1:
+                bits = 8
+            if dst == src and name in ("xor", "sub"):
+                # These zeroing idioms have no dependency on an incoming value.
+                x = y = z3.IntVal(0)
+            else:
+                x, y = self.get(dst, bits), self.get(src, bits)
+        else:
+            self.invalid(f"unsupported opcode 0x{op:02x}")
+        if name is None:
+            self.invalid("unsupported arithmetic operation")
+        result = self.arithmetic(name, bits, x, y)
+        if name not in ("cmp", "test"):
+            self.put(dst, bits, result)
+
+    def jump(self):
+        # Only direct forward edges, wholly inside this exported function.
+        op = self.read()
+        near = op in (0x0f, 0xe9)
+        guard = None
+        if op not in (0xe9, 0xeb):
+            cc = (self.read() if near else op) & 15
+            guard = self.condition(cc)
+        offset = self.read(4 if near else 1, extend=True)
+        target = self.pos + offset
+        if offset < 0 or target >= len(self.code):
+            self.invalid("backward or out-of-body jump")
+        return guard, target
+
+    def verify(self):
+        # Explore both sides of each branch. Decode the join under both
+        # register files, then join the return values with the tested flag.
+        # No branch can enter the middle of another decoded instruction.
+        starts, owners = set(), {}
+        visits = 0
+
+        def trace(state):
+            nonlocal visits
+            while True:
+                visits += 1
+                at = state.start = state.pos
+                starts.add(at)
+                if visits > MAX_VISITS or len(starts) > MAX_STEPS:
+                    state.invalid("function exceeds instruction budget")
+                prefix = state.code[at:at+2]
+                edge = out = None
+                if at == 0 and state.code.startswith(b"\xf3\x0f\x1e\xfa"):
+                    state.pos += 4
+                elif (prefix and (0x70 <= prefix[0] <= 0x7f or prefix[0] in (0xeb, 0xe9))
+                      or len(prefix) == 2 and prefix[0] == 0x0f and 0x80 <= prefix[1] <= 0x8f):
+                    edge = state.jump()
+                else:
+                    out = state.step()
+                for i in range(at, state.pos):
+                    if owners.setdefault(i, at) != at:
+                        state.invalid("overlapping instructions")
+                if out is not None:
+                    return out
+                if edge:
+                    guard, target = edge
+                    if guard is None:
+                        state.pos = target
+                        continue
+                    taken = copy(state)
+                    taken.regs = state.regs.copy()
+                    taken.pos = target
+                    return z3.If(guard, trace(taken), trace(state))
+
+        result = trace(self)
+        if len(self.code)-1 not in owners:
+            self.invalid("trailing code after return")
+        self.proof.finish(result)
+        return {**self.proof.report(), "instructions": len(starts),
+                "symbol": elf_library.PREFIX + self.proof.name}
+
+
+def validate(raw, spec):
+    functions = elf_library.functions(raw, spec.exports)
+    try:
+        rows = [Machine(codeproof.Obligation(spec, name), functions[name]).verify() for name in spec.exports]
+    except z3.Z3Exception as exc:
+        codeproof.fail("code_unknown", f"could not decide a native function obligation. {exc}")
+    return {"format": "linux-x86_64-sysv", "functions": rows, "imports": [],
+            "solver": {"z3": z3.get_version_string(), **codeproof.OPTIONS},
+            "obligations": sum(row["obligations"] for row in rows)}

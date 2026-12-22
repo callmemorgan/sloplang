@@ -164,7 +164,7 @@ def main():
         else:
             print("verification disabled (--no-verify)")
     except verified.Failure as exc:
-        return verified.diagnose(exc, args.json)
+        return verified.diagnose(exc, args.json, allow_skip=not (args.export or args.recheck or args.require_code_proof))
     except subprocess.CalledProcessError as exc:
         return exc.returncode if exc.returncode > 0 else 1
     except (OSError, ValueError, KeyError, TypeError, RecursionError, IndexError, AttributeError) as exc:

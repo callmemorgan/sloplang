@@ -39,7 +39,7 @@ Change the call to `add_one(255)` and the proof fails before the C compiler runs
 
 [Try a loop proof](GUIDE.md#prove-a-loop-and-a-recursive-call) to catch a packing error or a recursive call that makes no progress. [Prove a byte search](GUIDE.md#prove-a-search-over-binary-input) to check that the result is the first match.
 
-Slop can also [check the linked WebAssembly instructions](GUIDE.md#prove-the-linked-webassembly) for a small set of programs. Try the status filter to check every possible `u32` input, or recheck an existing module without running it.
+You can [build a native library](GUIDE.md#build-a-verified-native-library) and prove its exported functions for every input. Slop can also [check the linked WebAssembly instructions](GUIDE.md#prove-the-linked-webassembly) for a small set of programs. Try the status filter to check every possible `u32` input, or recheck an existing module without running it.
 
 ## Try Focus
 

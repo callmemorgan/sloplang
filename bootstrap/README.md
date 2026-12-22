@@ -348,6 +348,10 @@ In ordinary Slop programs, `1.25`, `5e-3` and `-0.0` have binary64 type `f64`. R
 
 On Linux x86-64 the launcher can link a pure command without the C runtime and [check its exit instructions](../design/verification.md#native-command-proofs). The [linker script](../tools/command.ld) keeps the layout simple enough to check without a disassembler. Use `--hosted` with `./slop build` or `./slop run` for a source-verified build that needs the C runtime, including builds with sanitizers.
 
+## Native libraries
+
+`./slop lib examples/contracts/validated.slop --export selected -o build/filter.so` builds a [verified Linux x86-64 shared library](../GUIDE.md#build-a-verified-native-library) with no `main` function or runtime dependencies. See [the C interface](../design/verification.md#calling-from-c) for integer widths and the symbol prefix. If the compiler emits unsupported instructions, the build stops before replacing the old library.
+
 ## WebAssembly
 
 Run `./slop wasm --no-verify tools/outline.slop --root . -o build/outline.wasm` with Python and Zig on PATH, or set `ZIG` to the executable path. The [wrapper](../tools/wasm.py) builds a `wasm32-wasi` command for a WASI Preview 1 runtime with 32-bit `usize`. Unsupported services, including host files, parallel traversal, PCRE2, decompression and `stdin_is_pipe`, fail in Slop before linking.

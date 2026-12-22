@@ -20,6 +20,8 @@ on:
       - examples/contracts/tests.tsv
       - tools/wasm.py
       - tools/command.ld
+      - tools/library.ld
+      - tools/library.py
       - 'lab/*.py'
       - lab/verification-requirements.txt
       - examples/tests.tsv

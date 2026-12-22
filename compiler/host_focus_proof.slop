@@ -232,7 +232,7 @@ fn focus_proof(mut self:Compiler,subject:NodeId,revision entry:Bytes)->Unit = {
  if self.config.query.proof_unit {
   // Contracts remain in place. The backend emits the final function
   // child and only the fields before a record's invariant.
-  emit_program()
+  emit_translation(self.config.query.name=="main")
   json_detail(dst,"candidate_c",buf_bytes(self.output))
  }
  buf_append(dst,"}\n")

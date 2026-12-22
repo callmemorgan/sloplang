@@ -60,8 +60,8 @@ def check_destination(report, output):
                 raise Failure("source_output", "refusing to replace a source file with an executable", 2)
 
 
-def command_for(compiler, project, source, root=None, std_root=None, target=None):
-    command = [compiler, "--project", project, "--focus", "main", "--json", "--file", source]
+def command_for(compiler, project, source, root=None, std_root=None, target=None, *, subject="main"):
+    command = [compiler, "--project", project, "--focus", subject, "--json", "--file", source]
     if root:
         command.extend(["--root", root])
     if std_root:
@@ -76,7 +76,7 @@ def prove(command, cache=None):
     return code, report
 
 
-def prove_unit(command, cache=None):
+def prove_unit(command, cache=None, *, library=False):
     try:
         import z3
         if __package__:
@@ -88,7 +88,7 @@ def prove_unit(command, cache=None):
 
     # One compiler process, one checked tree. Its candidate never reaches
     # cc unless the entire import graph verifies and still matches disk.
-    data = native([*command, "--proof-unit"])
+    data = native([*command, "--proof-library" if library else "--proof-unit"])
     program = Program(data)
     if data["edits"] or program.paths[0] != os.path.realpath(command[command.index("--file")+1]):
         raise Failure("stale_context", "expected the unmodified entry source")
@@ -98,7 +98,7 @@ def prove_unit(command, cache=None):
     revision = data["revision"]
     target = command[command.index("--target")+1] if "--target" in command else "native"
     try:
-        report = program.verify(cache, executable=True, target=target)
+        report = program.verify(cache, executable=not library, library=library, target=target)
     except Rejected as exc:
         confirm(command, revision)
         raise Failure(exc.diagnostic["code"], str(exc), fields=exc.diagnostic) from exc
@@ -163,10 +163,12 @@ def describe(report, as_json):
         summary += " · vector contents and bounds"
     if "executable_proof" in report:
         proof = report["executable_proof"]
-        summary += f'\nVerified {proof["format"]} exit status {proof["exit_status"]}'
-        exports = [f['name'] for f in proof["functions"] if f["name"] != "_start"]
+        summary += f'\nVerified {proof["format"]}'
+        if "exit_status" in proof:
+            summary += f' exit status {proof["exit_status"]}'
+        exports = [f["name"] for f in proof["functions"] if f["name"] != "_start"]
         if exports:
-            summary += " and all inputs to " + ", ".join(exports)
+            summary += (" and" if "exit_status" in proof else "") + " all inputs to " + ", ".join(exports)
     for assumption in assumptions(report):
         summary += "\n" + assumption
     if safety:
@@ -241,12 +243,12 @@ def run(args):
         print("standalone" if status is not None else "hosted", sha256(payload).hexdigest())
 
 
-def diagnose(error, as_json):
+def diagnose(error, as_json, *, allow_skip=True):
     if as_json:
         print(json.dumps(error.fields), file=sys.stderr)
     else:
         human(explain(error.fields), sys.stderr)
-        if error.fields.get("category") == "proof":
+        if allow_skip and error.fields.get("category") == "proof" and not error.fields["code"].startswith("code_"):
             print("Verification failed. Use --no-verify only to build without proof.", file=sys.stderr)
     return error.status
 
@@ -279,7 +281,7 @@ def main():
         error = exc
     except (OSError, ValueError, KeyError, TypeError, RecursionError, IndexError, AttributeError) as exc:
         error = Failure("proof_input", f"could not verify the native proof input: {exc}", 2)
-    return diagnose(error, args.json)
+    return diagnose(error, args.json, allow_skip=not args.recheck and not args.require_code_proof)
 
 
 if __name__ == "__main__":

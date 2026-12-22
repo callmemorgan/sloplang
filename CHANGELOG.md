@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **V8c. [Build a verified native library](GUIDE.md#build-a-verified-native-library).** `./slop lib` checks the linked functions of a Linux x86-64 shared library against their Slop contracts. The status filter works from C or Python without a `main` function.
 - **V8b. [Check a native executable](GUIDE.md#check-a-native-executable).** On Linux x86-64, Slop proves the exit status of eligible linked commands. Use `check --recheck FILE` to check a saved executable without running it. `--hosted` keeps the C runtime and the source proof.
 - **V8a. [Check linked WebAssembly](GUIDE.md#prove-the-linked-webassembly).** Slop checks the exit status of eligible commands and proves the contracts of explicitly exported scalar functions for every input. `--recheck` checks saved bytes against the current source without running them.
 - **V7b. [Handle a missing worker reply](GUIDE.md#handle-a-missing-worker-reply).** Native `try_sum_chunks` returns a complete sum or the first unconfirmed byte offset. The verifier checks both outcomes. It also rejects record invariants that could read outside a slice or format an out-of-range value.
