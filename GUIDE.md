@@ -608,6 +608,39 @@ pub fn pages(length:usize)->usize !{}
 
 The first command [shows both helper contracts](tools/focus.md#see-the-helpers-in-a-proof), and the second verifies the program. The edit should fail. At exactly 4,096 bytes the last byte is at offset 4,095. The edited function would count two pages. See [which helpers a proof can use](design/verification.md#proof-calls).
 
+## Prove a stored call
+
+[This example](examples/contracts/steps.slop) moves a byte up one step. At 255 it goes down to 254. The two functions accept different inputs. `up` requires `n<255`, and `down` requires `n>0`.
+
+```slop
+pub type Step = static fn(u8)->u8 !{}
+
+pub fn apply(step:Step,n:u8)->u8 !{}
+  requires (if step==up then n<255 else n>0)
+  ensures out==step(n)
+= step(n)
+```
+
+In the contract, `step==up` asks whether `step` holds the named function `up`. The `ensures` clause uses the selected function's proved equation. The executable calls the function once.
+
+```sh
+./slop check examples/contracts/steps.slop --json
+./slop focus bounce --file examples/contracts/steps.slop --prove \
+  --replace 'choose(n<255)' 'choose(true)'
+```
+
+The first command lists the possible targets under `static_functions`. The second makes `bounce` choose `up` every time. Expect `precondition` with `n=255` and `step` set to `up`. The file stays unchanged.
+
+Use these saved proofs to run on a 64-bit host or build WebAssembly without Z3.
+
+```sh
+./slop run examples/contracts/steps.slop --proof examples/contracts/steps-native.proof
+./slop wasm examples/contracts/steps.slop --proof examples/contracts/steps-wasm.proof \
+  -o build/steps.wasm
+```
+
+Each command replays 27 source questions. [Calls through stored functions](design/verification.md#stored-functions) use the runtime stack guard. The linked instruction checker does not cover these calls.
+
 ## Prove a lemma once
 
 A **lemma** is a fact you prove once and use in other proofs. For example, splitting a nonempty range at its midpoint gives two useful facts. The midpoint is inside the range, and the right half gets the extra element when the length is odd.

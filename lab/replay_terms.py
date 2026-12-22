@@ -216,6 +216,38 @@ def Abs(value):
     return If(value < 0, -value, value)
 
 
+def substitute(value, *pairs):
+    """Simultaneously replace the inputs of a closed scalar expression."""
+    mapping = {}
+    for name, argument in pairs:
+        if name.op not in ("Int", "Bool"):
+            raise Unsupported("expected a formal argument")
+        mapping[name.args[0]] = term(argument, name.ty)
+    seen = {}
+
+    def visit(item):
+        if id(item) in seen:
+            return seen[id(item)]
+        if item.op in ("int", "bool"):
+            result = item
+        elif item.op in ("Int", "Bool"):
+            if item.args[0] not in mapping:
+                raise Unsupported("unbound name in a scalar function")
+            result = term(mapping[item.args[0]], item.ty)
+        elif item.op in ("forall", "read", "select"):
+            raise Unsupported("expected a scalar expression")
+        else:
+            result = Term(item.ty, item.op, *(visit(child) for child in item.args))
+        seen[id(item)] = result
+        return result
+
+    # Each substitution returns its own expression object, even for a
+    # lambda returning a formal directly. As in the solver, a later join
+    # must not treat two such results as one unchanged local by identity.
+    result = visit(value)
+    return type(result)(result.ty, result.op, *result.args)
+
+
 def simplify(value):
     """Evaluate a closed expression. Leave open expressions untouched."""
     nodes = encode_value(value)

@@ -220,6 +220,7 @@ After [setting up Python](../GUIDE.md#development-setup), try [Focus proofs](../
 - [Search stdin](contracts/newline.slop) returns status 0 for a newline and 1 on a miss. [See how the proof establishes the first match](../GUIDE.md#prove-a-search-over-binary-input).
 - [Remove a prefix](contracts/header.slop) accepts exactly `hi` and `S:hi`, with no trailing newline. Try `printf 'S:hi' | ./slop run examples/contracts/header.slop`.
 - [Pack three items per box](contracts/batches.slop) proves that a `while` loop accounts for every item and a `for` loop counts the packed ones. [Try changing the subtraction](../GUIDE.md#prove-a-loop-and-a-recursive-call).
+- [Choose a direction](contracts/steps.slop) moves up one byte value or steps back at 255. [Change the selection](../GUIDE.md#prove-a-stored-call) and see which function would get a bad input.
 - [Read a tree](contracts/trees.slop) checks a parser across two files. [Break the termination proof](../GUIDE.md#prove-recursion-across-files) by deleting a single increment.
 - [Check parity](contracts/parity.slop) proves that two functions calling each other return the correct answers and make progress on every call.
 - [Handle a missing reply](contracts/supervised_count.slop) from a worker process. [Try the supervised counter](../GUIDE.md#handle-a-missing-worker-reply) and check both outcomes.

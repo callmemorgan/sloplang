@@ -55,6 +55,41 @@ def proof_order(graph):
     return order, recursive, max(depth.values())
 
 
+def frame_allowance(graph, recursive, invokers, limit):
+    """Largest uniform rank budget after charging indirect call wrappers.
+
+    The runtime guards every function with an indirect call, even those
+    outside any cycle. A wrapper inside a recursive component already
+    counts against that component's bound. Only nested groups add up.
+    """
+    groups = {s: recursive.get(s, (s,)) for s in graph}
+    deps = {g: set() for g in groups.values()}
+    for caller, targets in graph.items():
+        group = groups[caller]
+        deps[group].update(groups[t] for t in targets if groups[t] != group)
+    order = tuple(TopologicalSorter(deps).static_order())
+
+    def fits(allowance):
+        stack = {}
+        for g in order:
+            frames = allowance if g[0] in recursive else int(g[0] in invokers)
+            stack[g] = frames + max((stack[d] for d in deps[g]), default=0)
+            if stack[g] > limit:
+                return False
+        return True
+
+    if not fits(1):
+        return 0
+    low, high = 1, limit
+    while low < high:
+        mid = (low + high + 1)//2
+        if fits(mid):
+            low = mid
+        else:
+            high = mid - 1
+    return low
+
+
 def loop_parts(node):
     """The native tree keeps ghost clauses in source order before the body."""
     ranged = node.kind == "range_loop"

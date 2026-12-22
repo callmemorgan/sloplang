@@ -66,13 +66,13 @@ def destination(name):
 class Effects:
     """Compute actual writes transitively, including all members of a cycle."""
 
-    def __init__(self, functions):
+    def __init__(self, functions, providers=None):
         users = {name: set() for name in functions}
         emissions = {name: set() for name in functions}
         self.used = {}
         self.direct = set()
         for name, fn in functions.items():
-            for callee in fn.body.calls():
+            for callee in fn.body.calls(providers):
                 if callee in WRITERS:
                     emissions[name].add(destination(callee))
                     self.direct.add(callee)

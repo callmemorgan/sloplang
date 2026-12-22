@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **V22a. [Prove a stored call](GUIDE.md#prove-a-stored-call).** A contract can name a stored function and use its checked equation. Slop checks the possible targets, their preconditions and their effect on the result and output. The example includes native and WebAssembly source proofs.
 - **V21. [Prove recursion across files](GUIDE.md#prove-recursion-across-files).** Check the leaf count and cursor position of a tree reader split across two modules. A failed call across files now points to both files. Fresh and cached proofs count each call site once, even when induction checks a loop test twice.
 - **V20. [Prove a cursor update](GUIDE.md#prove-a-cursor-update).** Check the result and the final values of writable arguments together. A `while` test can move the cursor. Slop also checks that the test cannot undo the loop's progress.
 - **V19a. [Prove a change to flags](GUIDE.md#prove-a-change-to-flags).** Use bitwise operators in verified code and contracts. Slop checks shift counts and preserves the signedness and width of the value being shifted.

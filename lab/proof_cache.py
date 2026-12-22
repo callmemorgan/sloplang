@@ -93,6 +93,7 @@ def profile(compiler, program, solver):
     files = (exe, __file__, Path(__file__).with_name("contracts.py"),
              Path(__file__).with_name("focus_proof.py"), Path(__file__).with_name("induction.py"),
              Path(__file__).with_name("proof_calls.py"), Path(__file__).with_name("bit_logic.py"),
+             Path(__file__).with_name("static_calls.py"),
              Path(__file__).with_name("byte_logic.py"), Path(__file__).with_name("data_types.py"),
              Path(__file__).with_name("storage.py"), Path(__file__).with_name("prove_vector.py"),
              Path(__file__).with_name("prove_range.py"), Path(__file__).with_name("loan_check.py"),
@@ -112,7 +113,8 @@ def profile(compiler, program, solver):
     return fingerprint(implementation, sys.version, solver_build(), solver, data["proof_ir"],
                        data["usize_bits"], data["import_graph"], program.paths, layouts,
                        sorted(set(program.recursive.values())), program.frame_budget, program.types.cache_key(),
-                       program.output.cache_key(), sorted(program.dispatchers), sorted(program.supervisors),
+                       program.output.cache_key(), program.static.cache_key(),
+                       sorted(program.dispatchers), sorted(program.supervisors),
                        program.results, program.options, program.visible_option,
                        [(name, list(cases.items())) for name, cases in program.unions.items()], program.visible_unions,
                        [(name, term(node)) for name, node in program.markers.items()])
@@ -167,7 +169,8 @@ class ProofCache:
         # walk checks each implementation separately before any of its users.
         self.interfaces = {
             fn.symbol: fingerprint(fn.file, fn.public, fn.effects, fn.template, fn.substitution,
-                                   list(map(term, fn.node.args[:-1]))).hex()
+                                   list(map(term, fn.node.args[:-1])),
+                                   term(fn.body) if fn.symbol in program.static.expressions else None).hex()
             for fn in program.functions.values()
         }
         # A visible equation can depend on other equations. Fold those
@@ -219,7 +222,9 @@ class ProofCache:
                               [self.interfaces[name] for name in calls],
                               [self.interfaces[site.text] for site in program.equations.sites[fn.symbol]],
                               fn.symbol in program.check_slots)
-        saved = self.prior.get(key)
+        # An inline function supplies its expression to callers. The cache
+        # stores a verdict, so rebuild the checked term on each run.
+        saved = None if fn.symbol in program.static.expressions else self.prior.get(key)
         if saved and (saved[0] < len(fn.post) or (saved[1] and not fn.post)):
             saved = None
         self.entries.append((key, saved is not None))

@@ -18,8 +18,9 @@ if TYPE_CHECKING:
     from .replay_terms import Term
 
 if __package__:
-    from . import bit_logic, byte_logic, chunk_logic, data_types, loan_check, output_logic, proof_calls, storage, tally
-    from .induction import PROOF_ONLY, loop_parts, loops, preorder
+    from . import bit_logic, byte_logic, chunk_logic, data_types, loan_check, output_logic, proof_calls
+    from . import static_calls, storage, tally
+    from .induction import PROOF_ONLY, frame_allowance, loop_parts, loops, preorder
 else:
     import bit_logic
     import byte_logic
@@ -29,8 +30,9 @@ else:
     import loan_check
     import output_logic
     import proof_calls
+    import static_calls
     import storage
-    from induction import PROOF_ONLY, loop_parts, loops, preorder
+    from induction import PROOF_ONLY, frame_allowance, loop_parts, loops, preorder
 
 OPTIONS = {"rlimit": 100_000, "random_seed": 0}
 LOGIC = "QF_LIA"
@@ -107,15 +109,17 @@ class Node:
                 return True
         return any(child.uses_arrays(include_all=include_all) for child in self.args)
 
-    def calls(self):
+    def calls(self, providers=None):
         if self.kind in PROOF_ONLY:
             return
         if self.kind in ("call", "implicit_call"):
             yield self.args[0].text
             if worker := chunk_logic.visitor(self):
                 yield worker
+        if self.kind == "indirect_call" and providers is not None:
+            yield from providers[self.text]
         for item in self.args:
-            yield from item.calls()
+            yield from item.calls(providers)
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +156,8 @@ class Function:
 
     @property
     def name(self):
+        if self.symbol.startswith("0L"):
+            return f"lambda@{self.node.start}"
         if not self.template:
             return self.base
         return self.base + "[" + ",".join(label for _, _, label in self.substitution) + "]"
@@ -200,7 +206,7 @@ class Function:
             "name": self.name, "file": program.paths[self.file], "effects": self.effects,
             **({"type_arguments": {p: name for p, _, name in self.substitution}} if self.template else {}),
             "guarantee": guarantee,
-            "obligations": obligations, "calls": len(program.runtime_calls[self.symbol]),
+            "obligations": obligations, "calls": program.static.call_count(self, program.runtime_calls),
             **({"warning": "vacuous_postcondition"} if vacuous else {}),
         }
 
@@ -263,6 +269,7 @@ class Program:
                     or int(module) >= len(self.paths) or self.visible_option[int(module)] != owner):
                 raise ValueError("invalid Option declaration in proof input")
         self.functions = {}
+        function_types = {}
         self.bodies = {}
         self.recursive = {}
         self.frame_budget = 0
@@ -274,7 +281,7 @@ class Program:
             node = Node.read(item["node"])
             name = node.args[0].text
             if (name in self.functions or name in self.records or name in self.markers or name in self.unions
-                    or name in self.options or name in self.results):
+                    or name in self.options or name in self.results or name in function_types):
                 raise ValueError("duplicate resolved name in proof input")
             if node.kind in ("tags", "record"):
                 self.types.register(item, node, name)
@@ -316,6 +323,8 @@ class Program:
                         or node.args[1].args[0].text != name):
                     raise ValueError("invalid Overflow marker in proof input")
                 self.markers[name] = node
+            elif node.kind == "static_callback":
+                function_types[name] = static_calls.Signature.read(item, node)
             elif node.kind == "function":
                 self.functions[name] = Function.read(item, node)
             else:
@@ -326,13 +335,14 @@ class Program:
         self.typed_slices = any(mode == "borrowed" and ty != "u8"
                                 for f in self.functions.values() for _, ty, mode in f.params)
         self.storage = storage.profile(self.functions.values(), self.bounds, self.records, self.results)
-        self.output = output_logic.Effects(self.functions)
+        self.static = static_calls.Registry(self, function_types)
+        self.output = output_logic.Effects(self.functions, self.static.targets)
         # Count resolved source calls once, including named chunk workers.
         # Induction may evaluate the same test twice. Both checks contribute
         # obligations, but a fresh and a cached proof have the same callers.
-        self.runtime_calls = {name: tuple(c for c in fn.body.calls() if c in self.functions)
+        self.runtime_calls = {name: tuple(c for c in fn.body.calls(self.static.targets) if c in self.functions)
                               for name, fn in self.functions.items()}
-        self.equations = proof_calls.Equations(self.functions)
+        self.equations = proof_calls.Equations(self.functions, self.static)
         clauses = [item.node for group in (self.functions, self.layouts, self.union_decls)
                    for item in group.values()]
         self.byte_terms = (any(node.uses_arrays(include_all=False) for node in clauses)
@@ -403,6 +413,7 @@ class Program:
 
     def verify(self, cache=None, *, executable=False, library=False, target="native"):
         deployed = executable or library
+        self.static.check(self)
         if self.evidence is not None:
             if cache is not None or not deployed:
                 raise ValueError("a certificate needs a fresh proof of the entire unit")
@@ -460,6 +471,14 @@ class Program:
         # A group consumes one guarded frame per call, down to rank zero.
         # Reserve disjoint allowances for nested groups on a single stack.
         self.frame_budget = limit // layers if deployed and layers else 0
+        if deployed and self.static.sites:
+            available = frame_allowance(graph, self.recursive, self.static.sites, limit)
+            if not available:
+                caller, sites = next(iter(self.static.sites.items()))
+                self.reject(self.functions[caller], sites[0], "recursion_limit",
+                            "too many nested guarded calls for this target", frames=limit)
+            if layers:
+                self.frame_budget = available
         for name in order:
             fn = self.functions[name]
             if len(fn.measures) > 1:
@@ -486,6 +505,7 @@ class Program:
                           if name in byte_logic.PRIMITIVES})
         return {
             **({"runtime_functions": runtime} if runtime else {}),
+            **({"static_functions": self.static.report(self)} if self.static.types else {}),
             **({"storage": self.storage} if self.storage else {}),
             **({"output": self.output.report()} if self.output.direct else {}),
             **({"parallel": self.parallel} if self.parallel else {}),
@@ -496,8 +516,8 @@ class Program:
             "obligations": sum(row["obligations"] for row in reports),
             "calls": sum(row["calls"] for row in reports), "functions": reports,
             "usize_bits": self.data["usize_bits"],
-            **({"recursion_limit": limit, "frames_per_group": self.frame_budget}
-               if self.frame_budget else {}),
+            **({"recursion_limit": limit} if deployed and (self.frame_budget or self.static.sites) else {}),
+            **({"frames_per_group": self.frame_budget} if self.frame_budget else {}),
             **({"solver": solver} if solver else {}),
             **({"invariants": invariants} if invariants else {}),
         }
@@ -579,6 +599,12 @@ class Outcome:
 def values(model, value):
     import z3
 
+    if isinstance(value, static_calls.Reference):
+        index = values(model, value.tag)
+        if not 0 <= index < len(value.labels):
+            raise ValueError("invalid stored function choice")
+        name, file = value.labels[index]
+        return {"function": name, "file": file}
     if isinstance(value, Union):
         name = value.active(model, complete=True)
         payload = value.slots[name]
@@ -613,6 +639,10 @@ def update(scope, path, value):
 def merge(ops, test, yes, no):
     if yes is no:
         return yes
+    if isinstance(yes, static_calls.Reference):
+        if not isinstance(no, static_calls.Reference) or no.ty != yes.ty:
+            raise ValueError("incompatible static function types")
+        return yes.select(ops.If(test, yes.tag, no.tag))
     if isinstance(yes, Union):
         if not isinstance(no, Union) or yes.ty != no.ty:
             raise ValueError("incompatible tagged unions")
@@ -687,6 +717,10 @@ class Replay:
                 dest.update_value(formal.data, src.eval(actual.data))
                 self.bind(dest, {"start": formal.start, "len": formal.length}, src,
                           {"start": actual.start, "len": actual.length})
+            elif isinstance(formal, static_calls.Reference):
+                if not isinstance(actual, static_calls.Reference) or formal.ty != actual.ty:
+                    raise ValueError("incompatible stored function in replay")
+                self.bind(dest, {"tag": formal.tag}, src, {"tag": actual.tag})
             elif isinstance(formal, Marker):
                 if actual != formal:
                     raise ValueError("different replay markers")
@@ -811,6 +845,7 @@ class Check:
         self.locals = {}
         self.word_locals = {}
         self.words = bit_logic.Words(self.ops)
+        self.substituted = False
         self.ghosts = {}
         self.literals = {}
         self.rank = None
@@ -894,6 +929,8 @@ class Check:
         if self.serial > 4096:
             self.reject(site, "proof_limit", "too many symbolic values")
         name = f"v{self.serial}"
+        if ty in self.program.static.types:
+            return self.program.static.arbitrary(self, site, ty, name)
         if ty in self.program.markers:
             return Marker(ty)
         if ty in self.program.unions:
@@ -935,7 +972,8 @@ class Check:
         terms = self.terms((test, *assumptions))
         result = self.solver.check(*terms)
         solver = self.solver
-        if result == self.ops.unknown and self.words.used and self.program.logic in (LOGIC, "QF_NIA"):
+        expanded = self.words.used or self.substituted
+        if result == self.ops.unknown and expanded and self.program.logic in (LOGIC, "QF_NIA"):
             # Substitute equalities for call results before splitting words
             # into cases. Keep the entire original question, including all
             # guards. A second unknown still cannot discharge an obligation.
@@ -943,9 +981,11 @@ class Check:
                                    "smt", ctx=self.context).solver()
             solver.set(rlimit=OPTIONS["rlimit"])
             solver.add(*self.solver.assertions(), *terms)
+            if evidence is not None:
+                evidence.probe()
             result = solver.check()
         model = solver.model() if result == self.ops.sat else None
-        if result == self.ops.unknown and self.words.used and self.program.logic == LOGIC:
+        if result == self.ops.unknown and expanded and self.program.logic == LOGIC:
             model = bit_logic.small_witness(self.ops, self.solver, terms)
         if model is not None:
             if self.context is not None:
@@ -1472,6 +1512,8 @@ class Check:
         # sides. Do not infer nominal record types from field spellings.
         if ty in self.program.bounds or ty == "Bool":
             return left == right
+        if ty in self.program.static.types:
+            return static_calls.require(self, left, ty, node).tag == static_calls.require(self, right, ty, node).tag
         if ty == "Bytes":
             return byte_logic.equal(self.ops, left, right)
         if ty in self.program.markers:
@@ -1554,6 +1596,8 @@ class Check:
             self.boolean(payload, node)
         elif element in self.program.bounds:
             self.integer(payload, node)
+        elif element in self.program.static.types:
+            static_calls.require(self, payload, element, node)
         elif element == "Bytes":
             self.require_bytes(payload, node)
         elif element in self.program.unions or element in self.program.options or element in self.program.records:
@@ -1626,6 +1670,7 @@ class Check:
                 and node.ty not in self.program.bounds and node.ty not in self.program.records
                 and node.ty not in self.program.results and node.ty not in self.program.markers
                 and node.ty not in self.program.options and node.ty not in self.program.unions
+                and node.ty not in self.program.static.types
                 and not (node.ty.startswith("0V") and node.ty[2:] in SLICE_ELEMENTS)):
             self.unsupported(node, f"type {node.ty}")
 
@@ -1645,6 +1690,10 @@ class Check:
 
         if k == "proof_call" and path is None:
             return proof_calls.apply(self, node, evaluate, logic)
+        if k == "function_ref" and path is not None:
+            return self.program.static.reference(self, node, node.ty)
+        if k == "indirect_call" and path is not None:
+            return static_calls.invoke(self, node, env, path, merge)
         if k == "string":
             return self.literal(byte_logic.decode_literal(a[0].text))
         if k == "number":
@@ -1702,6 +1751,8 @@ class Check:
                     self.check_payload(element, payload, node)
                 return Option(choice, self.ops.BoolVal(some), payload)
         if k == "variable":
+            if path is None and node.text and a[0].text not in env and expected in self.program.static.types:
+                return self.program.static.reference(self, node, expected)
             if path is not None and node.ty in self.program.markers and a[0].text == node.ty:
                 return Marker(node.ty)
             return self.field(env, a[0])
@@ -1722,6 +1773,8 @@ class Check:
             base = evaluate(a[0]) if k == "project" else self.field(env, a[0])
             return self.field(base, a[1])
         if k == "call" and path is None:
+            if id(node) in self.program.equations.choices:
+                return proof_calls.dispatch(self, node, env, evaluate, logic)
             if a[0].text in self.program.bounds and len(a) == 2:
                 ty = a[0].text
                 arg = self.integer(evaluate(a[1], want=ty), a[1])
@@ -1807,7 +1860,7 @@ class Check:
             test = self.boolean(evaluate(a[0]), a[0])
             yes = evaluate(a[1], test, expected)
             no = evaluate(a[2], self.ops.Not(test), expected)
-            tagged = (isinstance(yes, (Option, Union, data_types.Product))
+            tagged = (isinstance(yes, (Option, Union, data_types.Product, static_calls.Reference))
                       and type(yes) is type(no) and yes.ty == no.ty)
             binary = isinstance(yes, Slice) and isinstance(no, Slice) and yes.element == no.element == "u8"
             if path is None and not (tagged or binary or
@@ -1830,14 +1883,20 @@ class Check:
                     a = a[::-1]
             # A comparison such as out==~0 gives the literal its word
             # width from out. A named operand always keeps its own type.
-            hint = bit_logic.declared(self, a[2], env) if path is None and bit_logic.operation(a[0]) else None
+            hint = (bit_logic.declared(self, a[2], env) if path is None and
+                    (bit_logic.operation(a[0]) or self.program.static.types and a[0].text) else None)
             left = evaluate(a[0], want=hint)
             facts = []
             for prior, op, term in zip(a[::2], a[1::2], a[2::2]):
-                hint = left.ty if isinstance(left, (Option, Union, data_types.Product)) else None
+                hint = left.ty if isinstance(left, (Option, Union, data_types.Product, static_calls.Reference)) else None
                 if path is None and bit_logic.operation(term):
                     hint = bit_logic.declared(self, prior, env)
                 right = evaluate(term, want=hint)
+                if path is None and isinstance(left, static_calls.Reference) and op.text in ("==", "!="):
+                    equal = self.payload_equal(left.ty, left, right, op)
+                    facts.append(equal if op.text == "==" else self.ops.Not(equal))
+                    left = right
+                    continue
                 if isinstance(left, data_types.Product) and op.text in ("==", "!="):
                     if not isinstance(right, data_types.Product) or left.ty != right.ty:
                         self.reject(op, "contract_type", "expected the same record specialization")
@@ -2102,10 +2161,15 @@ class Check:
             else:
                 actual[param] = self.expr(arg, env, path)
         # Arguments run first. A ? in any of them can skip this call.
-        path = self.active(path)
+        return self.invoke(node, target, actual, writes, env, self.active(path))
+
+    def invoke(self, node, target, actual, writes, env, path):
         self.preconditions(node, target, actual, path)
 
         self.induction_call(node, target, actual, path)
+        if target.symbol in self.program.static.expressions:
+            # A closed scalar lambda has no abstract output to replay.
+            return static_calls.substitute(self, target, actual)
 
         # Only these slots may change. Native checking has already established
         # that the mutable paths do not overlap, including nested fields.
@@ -2132,6 +2196,13 @@ class Check:
         self.calls.append(Call(path, target, actual, results))
         return after.get("out")
 
+    def changed_streams(self, part):
+        if part.kind == "indirect_call":
+            return {k for t in self.program.static.targets[part.text] for k in self.program.output.writes[t]}
+        if part.kind in ("call", "implicit_call"):
+            return self.program.output.changed(chunk_logic.visitor(part) or part.args[0].text)
+        return ()
+
     def writes_self(self, part):
         return (part.kind == "implicit_call" and part.args[0].text in self.program.functions
                 and self.program.functions[part.args[0].text].params[0][2] == "exclusive")
@@ -2142,9 +2213,7 @@ class Check:
         modified = set()
         for item in body:
             for part in preorder(item):
-                if part.kind in ("call", "implicit_call"):
-                    callee = chunk_logic.visitor(part) or part.args[0].text
-                    modified.update((key,) for key in self.program.output.changed(callee))
+                modified.update((key,) for key in self.changed_streams(part))
                 if part.kind == "method" and storage.operation(part) != "view":
                     place = self.path(part.args[0])
                 elif self.writes_self(part):
@@ -2222,10 +2291,10 @@ class Check:
                         self.unsupported(part, "a vector write in a loop header")
                     if chunk_logic.visitor(part):
                         self.unsupported(part, "a parallel fold in a loop header")
-                    if part.kind in ("call", "implicit_call") and self.program.output.changed(part.args[0].text):
+                    if self.changed_streams(part):
                         self.unsupported(part, "output in a loop header")
-                    if (expression is measure and part.kind in ("call", "implicit_call")
-                            and part.args[0].text in self.program.functions):
+                    if expression is measure and (part.kind == "indirect_call" or (
+                            part.kind in ("call", "implicit_call") and part.args[0].text in self.program.functions)):
                         self.unsupported(part, "a function call in a loop measure")
 
         entry = self.active(path)
@@ -2373,6 +2442,8 @@ class Check:
                 self.locals[node.args[0].text] = node.ty
         elif node.kind == "store":
             update(env, self.path(node.args[0]), self.expr(node.args[1], env, path))
+        elif node.kind == "indirect_call":
+            static_calls.invoke(self, node, env, path, merge)
         elif node.kind in ("call", "implicit_call", "method"):
             self.call(node, env, path)
         elif node.kind != "unit":

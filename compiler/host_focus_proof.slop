@@ -30,8 +30,8 @@ fn proof_option(in self:Compiler,d:usize)->Bool = {
 
 fn proof_header(mut self:Compiler,d:usize)->Unit = {
  need(!hidden_fields(d),d,"opaque records are outside the proof profile")
- need(is_kind(d,KFunction) || is_kind(d,KRecord) || is_kind(d,KTags),d,
-  "proof modules support functions, records and tagged unions")
+ need(is_kind(d,KFunction) || is_kind(d,KRecord) || is_kind(d,KTags) || static_callback(d),d,
+  "proof modules support functions, records, tagged unions and static function types")
  if is_kind(d,KFunction) {
   let start=if generic(d) then 4 else 3
   let prefix=if is_kind(child(d,start),KEffects) then start+1 else start
@@ -91,10 +91,21 @@ fn proof_target(in self:Compiler,n:usize)->usize = {
 fn proof_node(in self:Compiler,dst:Buffer,n:usize,logical:Bool)->Unit = {
  let k=node_kind(n)
  let target=if logical then proof_target(n) else 0
+ // In a contract an unbound name can denote a visible named provider.
+ // Keep the source name as well, since a formal takes precedence.
+ let binding=if logical && k==KVariable && module_count()>0 then lookup(module_of(n),original(child(n,0)),false) else 0
+ let named=binding!=0 && is_kind(binding,KFunction) && !generic(binding)
  let clause=logical || proof_clause(k)
  let constructor=k==KCall && is_fact(child(n,0),ResultCall)
+ // Distinguish a named provider from a local holding a function, and
+ // record the nominal type of each indirect call after name resolution.
+ let resolved=if !logical && (k==KVariable || k==KCall) then number_of(child(n,0)) else 0
+ let provider=k==KVariable && resolved!=0 && function_value(inferred_type(n))
+ let indirect=k==KCall && static_callback(resolved)
  buf_append(dst,"[")
  json_string(dst,if target!=0 then "proof_call"
+   else if provider then "function_ref" else if indirect then "indirect_call"
+   else if k==KCallback && static_callback(n) then "static_callback"
    else if constructor then (if original(child(n,0))=="Ok" then "ok" else "err")
    else if k==KCall && self.nodes[n].receiver==2 then "implicit_call" else tag(n))
  driver_number(dst,",",source_start(n))
@@ -103,6 +114,8 @@ fn proof_node(in self:Compiler,dst:Buffer,n:usize,logical:Bool)->Unit = {
  json_string(dst,type_key(inferred_type(n)))
  buf_append(dst,",")
  json_string(dst,if target!=0 then spelling(target,0)
+   else if provider || indirect then spelling(resolved,0)
+   else if named then spelling(binding,0)
    else if k==KName || k==KTypeApply || k==KNumberToken || k==KStringToken || k==KCmp || k==KOp then text(n)
    else if k==KArm && is_kind(child(n,0),KName) then original(child(n,0)) else "")
  for i in 0..arity(n) {
@@ -120,8 +133,9 @@ fn proof_types(mut self:Compiler,dst:Buffer,program count:usize,options:Bool)->U
   let d=child(program,i)
   let option=is_kind(d,KTags) && proof_option(template_of(d))
   let result=is_kind(d,KTypeApply) && result_key(type_at(d))
-  let concrete=template_of(d)!=0 && (is_kind(d,KFunction) || is_kind(d,KRecord) || is_kind(d,KTags))
-  need(concrete || result,d,"unsupported type in proof")
+  let concrete=template_of(d)!=0 && (is_kind(d,KFunction) || is_kind(d,KRecord) || is_kind(d,KTags) || static_callback(d))
+  let lifted=is_kind(d,KFunction) && starts_with(spelling(d,0),0,"0L")
+  need(concrete || result || lifted,d,"unsupported type in proof")
   if (option && options) || (result && !options) {
    if started then buf_append(dst,",")
    else buf_append(dst,if options then ",\"option_types\":{" else ",\"result_types\":{")
@@ -176,7 +190,7 @@ fn proof_names(in self:Compiler,dst:Buffer,file:usize)->Unit = {
 
 fn proof_definition(in self:Compiler,dst:Buffer,d:usize)->Unit = {
  driver_number(dst,"{\"file\":",module_of(d))
- if private_constructor(d) { buf_append(dst,",\"private_constructor\":true") }
+ if private_constructor(d) && !static_callback(d) { buf_append(dst,",\"private_constructor\":true") }
  if is_kind(d,KTags) && !overflow_marker(d) { buf_append(dst,",\"union\":true") }
  let decl=template_of(d)
  if decl!=0 {
@@ -197,7 +211,7 @@ fn proof_definition(in self:Compiler,dst:Buffer,d:usize)->Unit = {
  }
  buf_append(dst,if is_public(d) then ",\"public\":true" else ",\"public\":false")
  buf_append(dst,",\"effects\":")
- index_effects(dst,number_of(d))
+ index_effects(dst,if static_callback(d) then bound_effects(d) else number_of(d))
  buf_append(dst,",\"node\":")
  proof_node(dst,d,false)
  buf_append(dst,"}")
@@ -245,7 +259,8 @@ fn focus_proof(mut self:Compiler,subject:NodeId,revision entry:Bytes)->Unit = {
  let mut emitted=false
  for i in 0..arity(program) {
   let d=child(program,i)
-  if i<count || is_kind(d,KFunction) || is_kind(d,KRecord) || (is_kind(d,KTags) && !proof_option(template_of(d))) {
+  if i<count || is_kind(d,KFunction) || is_kind(d,KRecord) || static_callback(d) ||
+     (is_kind(d,KTags) && !proof_option(template_of(d))) {
    if emitted { buf_append(dst,",") }
    proof_definition(dst,d)
    emitted=true

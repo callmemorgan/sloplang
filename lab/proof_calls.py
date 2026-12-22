@@ -1,21 +1,16 @@
 """Use checked equations and lemmas without executing a user function."""
 
+from dataclasses import replace
+
 if __package__:
-    from .induction import preorder, proof_order
+    from . import static_calls
+    from .induction import PROOF_ONLY, preorder, proof_order
 else:
-    from induction import preorder, proof_order
+    import static_calls
+    from induction import PROOF_ONLY, preorder, proof_order
 
 
 MAX_EXPANSIONS = 4096
-
-
-def applications(node):
-    # Include logical clauses within bodies. The runtime call graph skips
-    # their entire subtree, including applications nested in arguments.
-    if node.kind == "proof_call":
-        yield node
-    for part in node.args:
-        yield from applications(part)
 
 
 def equation(fn):
@@ -34,17 +29,42 @@ def equation(fn):
 class Equations:
     """Keep executable edges distinct from proof dependencies."""
 
-    def __init__(self, functions):
+    def __init__(self, functions, static):
         self.header = {}
         self.sites = {}
+        self.choices = {}
         for symbol, fn in functions.items():
-            header = tuple(site for n in fn.node.args[3:-1] for site in applications(n))
+            types = {name: ty for name, ty, _ in fn.params if ty in static.types}
+            if fn.result in static.types:
+                types["out"] = fn.result
+            if static.types:
+                for n in preorder(fn.body):
+                    if n.kind in ("bind", "typed_bind", "mutable", "typed_mutable") and n.ty in static.types:
+                        key = n.args[0].text
+                        if types.setdefault(key, n.ty) != n.ty:
+                            types[key] = None  # ambiguous across disjoint scopes
+            header = tuple(site for n in fn.node.args[3:-1]
+                           for site in self.applications(n, types, static, True))
             self.header[symbol] = tuple(site.text for site in header)
-            self.sites[symbol] = header + tuple(applications(fn.body))
+            self.sites[symbol] = header + tuple(self.applications(fn.body, types, static, False))
         self.values = {}
         self.lemmas = set()
         self.checked = set()
         self.order = ()
+
+    def applications(self, node, types, static, logical):
+        # A logical call through a parameter depends on every possible
+        # provider equation. Keep each edge, even when no invocation runs.
+        if node.kind == "proof_call":
+            yield node
+        elif logical and node.kind == "call" and node.args[0].kind == "NAME":
+            ty = types.get(node.args[0].text)
+            if ty and static.targets[ty]:
+                sites = tuple(replace(node, kind="proof_dispatch", text=s, ty=ty) for s in static.targets[ty])
+                self.choices[id(node)] = ty, sites
+                yield from sites
+        for part in node.args:
+            yield from self.applications(part, types, static, logical or node.kind in PROOF_ONLY)
 
     def plan(self, program, runtime):
         self.checked.clear()
@@ -69,9 +89,11 @@ class Equations:
             caller = program.functions[symbol]
             for site in sites:
                 target = program.functions.get(site.text)
+                direct = site.kind == "proof_call"
                 if (not target or target.template or target.symbol == "main" or
-                        not site.args or site.args[0].kind != "NAME" or site.args[0].text != target.base or
-                        not target.public and caller.file != target.file):
+                        not site.args or site.args[0].kind != "NAME" or
+                        direct and (site.args[0].text != target.base or
+                                    not target.public and caller.file != target.file)):
                     program.reject(caller, site, "proof_reference", "invalid function reference in a proof")
             combined[symbol] = runtime[symbol] + tuple(site.text for site in sites)
         self.order, groups, _ = proof_order(combined)
@@ -91,6 +113,10 @@ class Equations:
                                    callee=target.name,
                                    cycle=[program.functions[s].name for s in groups[symbol]],
                                    cycle_files=[program.paths[program.functions[s].file] for s in groups[symbol]])
+                if site.kind == "proof_dispatch":
+                    if program.static.types[site.ty].effects or target.result == "Unit":
+                        program.reject(caller, site, "unsupported_proof",
+                                       "a stored proof call needs a pure function type and a scalar result")
                 if not pure(target):
                     program.reject(caller, site, "unsupported_proof",
                                    "a proof call needs a pure function with scalar arguments", callee=target.name)
@@ -105,7 +131,7 @@ class Equations:
                     program.reject(caller, site, "unsupported_proof",
                                    "a proof expression needs an integer or Boolean result", callee=target.name)
                 elif target.symbol not in self.values:
-                    definition = equation(target)
+                    definition = target.body if target.symbol in program.static.expressions else equation(target)
                     if definition is None:
                         program.reject(caller, site, "missing_equation",
                                        "a proof call needs an ensures clause defining out by equality",
@@ -171,12 +197,29 @@ def use_lemma(check, stmt, env, guard):
     return True
 
 
+def dispatch(check, node, env, evaluate, guard):
+    """Check dynamic preconditions only along their selecting paths."""
+    ty, sites = check.program.equations.choices[id(node)]
+    key = node.args[0]
+    ref = static_calls.require(check, check.field(env, key), ty, key)
+    args = {id(arg): evaluate(arg) for arg in node.args[1:]}
+    result = None
+    for i, site in enumerate(sites):
+        selected = ref.tag == i
+        path = None if guard is None else check.ops.And(guard, selected)
+        value = apply(check, site, lambda arg: args[id(arg)], path)
+        result = value if i == 0 else check.ops.If(selected, value, result)
+    return result
+
+
 def apply(check, node, evaluate, guard):
     """Substitute a checked equation only after establishing its domain."""
     equations = check.program.equations
     if node.text not in equations.values:
         check.unsupported(node, "a proof call without a defining equation")
     target, actual = arguments(check, node, evaluate, guard)
+    if target.symbol in check.program.static.expressions:
+        return static_calls.substitute(check, target, actual)
     # The definition was checked for all allowed inputs. As at an ordinary
     # call, reuse its definedness proof when substituting the arguments.
     previous = check.scope

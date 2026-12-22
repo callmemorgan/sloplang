@@ -1,0 +1,33 @@
+// The two directions have different preconditions.
+pub type Step = static fn(u8)->u8 !{}
+
+pub fn up(n:u8)->u8 !{}
+  requires n<255
+  ensures out==n+1
+= n+1
+
+pub fn down(n:u8)->u8 !{}
+  requires n>0
+  ensures out==n-1
+= n-1
+
+pub fn apply(step:Step,n:u8)->u8 !{}
+  requires (if step==up then n<255 else n>0)
+  ensures out==step(n)
+= step(n)
+
+fn choose(higher:Bool)->Step !{}
+  ensures out==(if higher then up else down)
+= if higher then up else down
+
+// Step up except at the upper boundary.
+pub fn bounce(n:u8)->u8 !{}
+  ensures out==(if n<255 then n+1 else 254)
+= {
+  let step=choose(n<255)
+  apply(step,n)
+}
+
+fn main()->usize !{}
+  ensures out==0
+= if bounce(0)==1 && bounce(255)==254 then 0 else 1

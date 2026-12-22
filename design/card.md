@@ -230,9 +230,9 @@ fn apply(c:Command,a b:usize)->usize = {
 
 A static function captures nothing. You can store one in a record, union, vector or local, pass it to a function, or return it. Use the name of a declared function, such as `Command("add",add)`, or a lambda without captures, such as `Command("scale",|a b| a*b)`. A local needs its type written out, as in `let f:Action=add`.
 
-Bind a stored function to a local before you call it. Each call counts every effect listed in the type, because Slop cannot tell which function is inside. Storing a function has no effects. Two function types with the same signature are still different types, and `==` does not compare functions.
+Bind a stored function to a local before you call it. Each call counts every effect listed in the type, because Slop cannot tell which function is inside. Storing a function has no effects. Two function types with the same signature are still different types. Executable code cannot compare functions with `==`.
 
-Without `static`, a callback can [capture local values](#scoped-lambdas) but only lasts for the call that receives it. Try [the commands example](../examples/commands.slop). The verifier does not cover stored functions yet, so build code that uses them with `--no-verify`.
+Without `static`, a callback can [capture local values](#scoped-lambdas) but only lasts for the call that receives it. [Prove a stored call](../GUIDE.md#prove-a-stored-call) by describing the input each function accepts. In a contract, `step==up` tests which declaration `step` refers to. [The commands example](../examples/commands.slop) uses a vector of records outside the current proof rules, so run that example with `--no-verify`.
 
 ### Growable vectors
 
