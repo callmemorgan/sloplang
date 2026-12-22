@@ -59,8 +59,7 @@ def status(facts, result, maximum):
             if impossible(other):
                 return example % 256
             if witness(other) is not None:
-                # Two checked results with different low bytes establish
-                # that this command only qualifies for a source proof.
+                # Two different permitted bytes require a body proof.
                 return None
     except kernel.Invalid as exc:
         raise Failure("code_unknown", f"could not check the exit status. {exc}") from exc

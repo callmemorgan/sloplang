@@ -227,7 +227,10 @@ printf '\\n' >> 'source proof'
                 self.assertEqual(source_proof, evidence.serialize())
                 _, _, replay = verified.prove_unit(command, evidence=certificates.Evidence(source_proof))
                 self.assertEqual(native_proof.select(replay), expected)
-                self.assertEqual(expected, status)
+                if status is None:
+                    self.assertEqual(expected, (result % 256, "body"))
+                else:
+                    self.assertEqual(expected, (status, "unique_contract"))
 
     @unittest.skipUnless(native_proof.supported(64), "Linux x86-64 required")
     def test_replay_rechecks_a_native_exit_and_rejects_a_changed_binary_before_running(self):

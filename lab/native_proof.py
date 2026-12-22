@@ -5,9 +5,9 @@ import struct
 import sys
 
 if __package__:
-    from .codeproof import fail, profile
+    from .codeproof import closed_command, fail, profile
 else:
-    from codeproof import fail, profile
+    from codeproof import closed_command, fail, profile
 
 
 HEADER = struct.Struct("<16sHHIQQQIHHHHHH")
@@ -25,13 +25,18 @@ def supported(bits):
             os.uname().machine in ("x86_64", "amd64"))
 
 
+def standalone(program):
+    return supported(program.data["usize_bits"]) and closed_command(program)
+
+
 def select(program, *, required=False):
+    """Return the expected byte and its source justification."""
     if not supported(program.data["usize_bits"]):
         if required:
             fail("code_profile", "native code proofs currently require 64-bit Linux on x86-64")
         return None
     spec = profile(program, required=required)
-    return None if spec is None else spec.status
+    return None if spec is None else (spec.status, spec.exit_check)
 
 
 def inline_functions(code):

@@ -49,8 +49,7 @@ class NativePolicy(unittest.TestCase):
 
     def test_requires_an_eligible_program_before_compilation(self):
         self.env["CC"] = self.script("forbidden", "touch invoked; exit 94")
-        self.source.write_text("fn main()->usize ensures out<3 = 0")
-        for program in (self.source, builds.EXAMPLES/"echo.slop", builds.EXAMPLES/"batches.slop"):
+        for program in (builds.EXAMPLES/"countdown.slop", builds.EXAMPLES/"echo.slop", builds.EXAMPLES/"batches.slop"):
             error = self.call("build", program, "--require-code-proof", "--json", "-o", self.output, status=1)
             self.assertEqual(json.loads(error.stderr)["code"], "code_profile")
         self.assertFalse((self.work/"invoked").exists())
@@ -194,7 +193,7 @@ chmod +x "$last"
         cmd = verified.command_for(builds.COMPILER, builds.ROOT, self.source)
         _, report = verified.prove(cmd)
         with patch.object(native, "validate", change), self.assertRaises(verified.Failure) as raised:
-            verified.check_linked(cmd, report, self.output, 3)
+            verified.check_linked(cmd, report, self.output, (3, "unique_contract"))
         self.assertEqual(raised.exception.fields["code"], "stale_context")
 
     def test_reachable_slop_calls_inline_even_without_optimizer_heuristics(self):

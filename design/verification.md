@@ -197,7 +197,7 @@ Every case must rule out a counterexample, and an unresolved case still blocks t
 
 [Pass a source certificate](../GUIDE.md#build-with-a-saved-proof) to `check`, `build` or `run` with `--proof FILE`. Slop regenerates and checks every source question before releasing the corresponding C to the compiler. The driver checks the proof file again after linking, along with the source revision and the C and verification records. A stale proof or failed check stops installation. The [tests](../lab/test_proof_build.py) change a certificate during linking and substitute an executable with the wrong exit status.
 
-For a command eligible for a native instruction check, the [exit checker](../lab/certified_exit.py) uses the entry contract to find an allowed result as a witness. It checks that witness and asks the integer checker to rule out every other low byte. This extra arithmetic search runs locally without Z3. Two checked witnesses with different low bytes show that the contract leaves the exit status open. An inconclusive search stops the build. Pass `--hosted` to select a source-only build.
+For a command eligible for a native instruction check, the [exit checker](../lab/certified_exit.py) uses the entry contract to find an allowed result as a witness. It checks that witness and asks the integer checker to rule out every other low byte. This extra arithmetic search runs locally without Z3. Two checked witnesses with different low bytes show that the contract leaves the exit status open. Slop then [checks the body](#native-command-proofs). An inconclusive search still stops the build. Pass `--hosted` for a native build with only a source proof.
 
 ## Match generated code to a module
 
@@ -289,7 +289,17 @@ The [tests](../lab/test_machine_words.py) include a function that returns the ri
 
 ## Native command proofs
 
-[`build` and `run`](../GUIDE.md#check-a-native-executable) automatically check eligible Linux x86-64 commands. The [shared rule](../lab/codeproof.py) requires an argument-free entry point. The only effect it permits is [local state](#local-state-in-linked-code). All reachable functions must be free of array operations, loops and recursion. For a `usize` result, the checker asks whether any two outcomes allowed by the postconditions could disagree on the low byte. A unique byte determines the exit status. A `Unit` entry exits with zero.
+[`build` and `run`](../GUIDE.md#check-a-native-executable) automatically check eligible Linux x86-64 commands. The [shared rule](../lab/codeproof.py) requires an argument-free entry point. The only effect it permits is [local state](#local-state-in-linked-code). All reachable functions must be free of array operations, loops and recursion. The JSON field `executable_proof.exit_check` describes how Slop determines the expected status.
+
+| Value | What the checker establishes |
+| --- | --- |
+| `unit` | A `Unit` entry exits with zero. |
+| `unique_contract` | Every result allowed by the postconditions has the same low byte. For example, 1 and 257 both give status 1. |
+| `body` | The contract permits several low bytes. The [source equations](../lab/exact_result.py) determine which one the body returns. |
+
+For [a command with a choice of statuses](../GUIDE.md#check-the-exit-status-when-a-contract-allows-a-choice), Slop substitutes the arguments at each call, including any updates to local state. The integer checker verifies the proposed `usize` result against the closed expression. Slop compares only its low byte with the executable’s exit status. The checker rejects missing equations, unresolved values and exhausted budgets. A plain `check` still verifies only the source.
+
+A [cached source verdict](../lab/proof_cache.py) contains no equation. When the exit check needs a cached function, Slop checks that function again on the current tree to reconstruct the equation. With `--cache-stats`, the optional `exit_rechecked` count shows how many cached functions needed this extra check. The [tests](../lab/test_command_result.py) change a helper and leave its contract and caller unchanged.
 
 The launcher compiles the program body with a small entry point that takes the low byte of its result and exits. A [linker script](../tools/command.ld) produces a static ELF image without the C runtime. The launcher retains a digest of the verification record across linking. Changes to that record, the candidate C or the source revision stop the build. A cached source proof still requires a fresh check of the linked code.
 
@@ -333,7 +343,7 @@ GCC sometimes places an overflow trap outside the function. The reader allows a 
 
 ## WebAssembly code proofs
 
-The [launcher](../tools/wasm.py) proves the source first. It also checks the finished WebAssembly module for a command with no arguments, no external effects, no array operations, no loops or recursion and a single proved exit status. The exit status is `main`'s result modulo 256, or zero for `Unit`. Outside this profile, `--require-code-proof` stops the build. Without that flag the usual source proof applies. Once a code proof starts, an unsupported instruction, inconclusive query or failed check blocks installation.
+The [launcher](../tools/wasm.py) proves the source first. It also checks the finished WebAssembly module for a command with no arguments, no external effects, no array operations, no loops or recursion and a single proved exit status. The exit status is `main`'s result modulo 256, or zero for `Unit`. WebAssembly uses the same [exit checks](#native-command-proofs) as the native target. Outside this profile, `--require-code-proof` stops the build. Without that flag the usual source proof applies. Once a code proof starts, an unsupported instruction, inconclusive query or failed check blocks installation.
 
 [Try the server error filter](../GUIDE.md#prove-the-linked-webassembly). With `--export selected`, the [checker](../lab/codeproof.py) uses the original postcondition for every possible input. A compiler can implement the test by subtracting 500 in a 32-bit word and comparing the unsigned result with 100. If the comparison uses 99 instead, the checker reports `code=599` and `out=false`.
 

@@ -121,9 +121,15 @@ class Expansion:
 
     def evaluate(self, fn, inputs, depth=0):
         self.spend()
+        if fn.symbol not in self.program.equations.checked or depth >= 64:
+            raise kernel.Unsupported("unchecked function or excessive call depth")
+        if fn.symbol not in self.program.bodies and fn.symbol in self.program.cached:
+            # A source cache entry stores only the verdict. Reconstruct
+            # the equation from this build's checked tree on demand.
+            Check(self.program, fn).verify()
         body = self.program.bodies.get(fn.symbol)
-        if body is None or fn.symbol not in self.program.equations.checked or depth >= 64:
-            raise kernel.Unsupported("missing body or excessive call depth")
+        if body is None:
+            raise kernel.Unsupported("missing body")
         ops = self.ops
         formals = {}
         seen = set()
@@ -176,26 +182,57 @@ class Expansion:
             self.visit(call.results, changes, bind)
         return self.visit(body.changes, body.changes, close)
 
-
-def direct(proof, fn):
-    """Eliminate arbitrary slots only after proving the result independent of them."""
-    try:
-        expansion = Expansion(proof.spec.program)
-        raw = expansion.evaluate(fn, proof.inputs)["out"]
-        if not expansion.auxiliaries:
-            return raw
+    def result(self, fn, inputs, *, parts=(), domain=()):
+        """Prove that the result does not depend on arbitrary slots."""
+        raw = self.evaluate(fn, inputs)["out"]
+        if not self.auxiliaries:
+            return raw, False
         # A None, Err or untaken arm can leave a symbolic payload in a
         # conditional expression. Ask if *any* values for such slots can
         # differ from one fixed filling, for the very same input words.
-        words = [(word, word) for word, _ in proof.parts]
-        fixed = proof.ops.substitute(raw, *words, *expansion.auxiliaries)
-        if not raw.eq(fixed):
-            if not refutes(proof.ops, [*proof.domain, raw != fixed]):
-                return None
+        words = [(word, word) for word, _ in parts]
+        fixed = self.ops.substitute(raw, *words, *self.auxiliaries)
+        changed = not raw.eq(fixed)
+        if changed and not refutes(self.ops, [*domain, raw != fixed]):
+            raise kernel.Unsupported("could not eliminate an arbitrary value")
+        return fixed, changed
+
+
+def direct(proof, fn):
+    try:
+        value, checked = Expansion(proof.spec.program).result(
+            fn, proof.inputs, parts=proof.parts, domain=proof.domain)
+        if checked:
             counted(proof)
-        return fixed
+        return value
     except kernel.Invalid:
         return None
+
+
+def command_status(program):
+    """Check a closed source computation before seeing any linked bytes."""
+    ops = program.ops
+    try:
+        result, _ = Expansion(program).result(program.functions["main"], {})
+        proposed = ops.simplify(result)
+        if not ops.is_int_value(proposed):
+            raise kernel.Unsupported("expected a closed integer expression")
+        value = proposed.as_long()
+        if not 0 <= value <= program.bounds["usize"][1]:
+            raise kernel.Unsupported("expected a machine-sized result")
+        # Independently check the *whole* value on the original equation.
+        # The linker gets only the program. Its exit need match only a byte.
+        if ops is replay_terms:
+            nodes = replay_terms.encode([result == value])
+        else:
+            from . import integer_terms
+            nodes, _ = integer_terms.encode([result == value])
+        kernel.evaluate(nodes, [])
+        return value % 256
+    except kernel.Invalid as exc:
+        from .codeproof import fail
+        fail("code_result", "cannot determine the exit byte from the checked Slop body. "
+             "Add an ensures clause that fixes the exit status.", function="main", detail=str(exc))
 
 
 def counted(proof):

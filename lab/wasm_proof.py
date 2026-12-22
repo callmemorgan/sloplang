@@ -389,7 +389,8 @@ def validate(data, spec):
         codeproof.fail("code_format", f"cannot validate this WebAssembly module. {exc}")
     except errors as exc:
         codeproof.fail("code_unknown", f"could not decide a WebAssembly obligation. {exc}")
-    return {"format": "wasm32-wasi", "exit_status": spec.status, "memory_pages": module.pages,
+    return {"format": "wasm32-wasi", "exit_status": spec.status, "exit_check": spec.exit_check,
+            "memory_pages": module.pages,
             **codeproof.engine(spec, count),
             "imports": ["wasi_snapshot_preview1.proc_exit"] if module.exits else [],
             "functions": checked, "obligations": sum(item["obligations"] for item in checked)}

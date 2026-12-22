@@ -287,6 +287,7 @@ class Program:
         self.functions = {}
         function_types = {}
         self.bodies = {}
+        self.cached = set()
         self.recursive = {}
         self.frame_budget = 0
         self.check_slots = set()
@@ -483,6 +484,7 @@ class Program:
         graph = self.runtime_calls
         reports = []
         self.bodies.clear()
+        self.cached.clear()
         solver = None if self.replaying else {"z3": self.ops.get_version_string(), "logic": self.logic, **OPTIONS}
         order, self.recursive, layers = self.equations.plan(self, graph)
         limit = 128 if target == "wasm32-wasi" else 512
@@ -513,6 +515,8 @@ class Program:
             # The cache includes induction groups and the stack allowance.
             fn = self.functions[name]
             prior = cache.lookup(self, fn, graph[name]) if cache is not None else None
+            if prior is not None:
+                self.cached.add(name)
             report = prior if prior is not None else Check(self, fn).verify()
             if deployed and name in required and report["guarantee"] != "contract":
                 self.reject(fn, fn.post[0], "vacuous_postcondition",

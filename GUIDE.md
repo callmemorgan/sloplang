@@ -1173,6 +1173,30 @@ Slop automatically checks the executable for [eligible commands](design/verifica
 
 If you need the C runtime, for example to run a sanitizer, choose `--hosted` on `build` or `run`. Slop still verifies the source. Only `--no-verify` skips that proof.
 
+## Check the exit status when a contract allows a choice
+
+The contract `ensures out<3` allows 0, 1 or 2. For a [closed command](design/verification.md#native-command-proofs), Slop can still prove which status your program returns. It works out that value from the Slop body before reading the executable.
+
+On Linux x86-64, build a command that returns 1. Then change its answer to 2 and recheck the old executable.
+
+```sh
+mkdir -p build
+printf '%s\n' 'fn main()->usize ensures out<3 = 1' > build/choice.slop
+./slop build build/choice.slop --no-z3 -o build/choice
+printf '%s\n' 'fn main()->usize ensures out<3 = 2' > build/choice-new.slop
+./slop check build/choice-new.slop --no-z3
+./slop check build/choice-new.slop --no-z3 --recheck build/choice
+```
+
+The new source passes. The last command fails because the executable still exits with 1. With Zig installed, try the same two files on WebAssembly.
+
+```sh
+./slop wasm build/choice.slop --no-z3 -o build/choice.wasm
+./slop wasm build/choice-new.slop --no-z3 --recheck build/choice.wasm
+```
+
+Add `--json` to either build and look for `"exit_check": "body"` under `executable_proof`. The check covers the low byte of the return value. A return of 257 and a return of 1 give the same exit status. Use a [library export](#build-a-verified-native-library) to check the full integer.
+
 ## Build a verified native library
 
 You can use a Slop function from C or Python without writing a `main`. On Linux x86-64, build the [status filter](examples/contracts/validated.slop) and check the saved library.

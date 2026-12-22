@@ -45,11 +45,16 @@ def local_computation(program, fn):
     return True
 
 
-def exit_status(program):
-    """An observable process result is the low byte, even when usize is wider."""
+def closed_command(program):
     entry = program.functions["main"]
-    if entry.params or not local_computation(program, entry):
+    return not entry.params and local_computation(program, entry)
+
+
+def exit_status(program):
+    """The low byte fixed by the entry contract alone, if unique."""
+    if not closed_command(program):
         return None
+    entry = program.functions["main"]
     if entry.result == "Unit":
         return 0
     check = Check(program, entry)
@@ -89,6 +94,7 @@ class Profile:
     program: Program
     status: int | None
     exports: dict[str, Function]
+    exit_check: str | None = None
 
     def width(self, ty):
         if ty == "Bool":
@@ -122,13 +128,20 @@ def profile(program, names=(), *, required=False):
         fail("code_export", f"choose up to {MAX_EXPORTS} distinct export names")
     try:
         status = exit_status(program)
+        method = "unit" if program.functions["main"].result == "Unit" else "unique_contract"
+        if status is None and closed_command(program):
+            # Two permitted exit bytes say nothing about which one this
+            # particular body returns. Do not use the compiled code to pick.
+            from . import exact_result
+            status = exact_result.command_status(program)
+            method = "body"
     except Rejected as exc:
         raise Failure(exc.diagnostic["code"], str(exc), fields=exc.diagnostic) from exc
     if status is None:
         if required or names:
-            fail("code_profile", "a code proof needs a loop-free command with no external effects and one proved exit status")
+            fail("code_profile", "a code proof needs a loop-free command with no external effects")
         return None
-    return Profile(program, status, {name: export(program, name) for name in names})
+    return Profile(program, status, {name: export(program, name) for name in names}, method)
 
 
 def engine(spec, integer_refutations=0):

@@ -204,13 +204,15 @@ def read_executable(executable, size_limit=None):
     return executable.read_bytes()
 
 
-def check_linked(command, report, executable, status):
+def check_linked(command, report, executable, entry):
     confirm(command, report["revision"], storage=report.get("storage"), output=report.get("output"),
             parallel=report.get("parallel"))
-    if status is not None:
+    if entry is not None:
         from lab import native_proof
+        status, method = entry
         raw = read_executable(executable, native_proof.MAX_SIZE)
         report["executable_proof"] = native_proof.validate(raw, status)
+        report["executable_proof"]["exit_check"] = method
         confirm(command, report["revision"])
         if executable.is_symlink() or executable.read_bytes() != raw:
             raise Failure("stale_context", "executable changed during validation")
@@ -269,25 +271,38 @@ def confirm_proof(report):
 
 
 def whole_program(args, command):
+    stats = None
     if args.proof is not None or args.no_z3:
         code, report, program = build_unit(command, proof=args.proof, no_z3=args.no_z3)
     else:
         with ProofCache(args.cache_dir, args.compiler) as cache:
             code, report, program = prove_unit(command, cache)
             if args.cache_stats:
-                print(json.dumps(cache.stats(report["functions"])), file=sys.stderr)
+                stats = cache.stats(report["functions"])
     from lab import native_proof
-    required = args.require_code_proof or args.recheck is not None
-    status = None if args.hosted else native_proof.select(program, required=required)
+    entry = None
+    source_only = args.mode == "check" and not args.recheck
+    if not args.hosted and not source_only:
+        required = args.require_code_proof or args.recheck is not None
+        entry = native_proof.select(program, required=required)
+    if stats is not None:
+        # Cached verdicts do not contain the expressions needed to
+        # compute a result. Report that extra work separately.
+        rebuilt = len(program.cached.intersection(program.bodies))
+        if rebuilt:
+            stats["exit_rechecked"] = rebuilt
+        print(json.dumps(stats), file=sys.stderr)
     if args.recheck:
         del report["c_sha256"]
-        check_linked(command, report, Path(args.recheck), status)
+        check_linked(command, report, Path(args.recheck), entry)
         report["rechecked"] = args.recheck
-    elif status is not None:
+    elif entry is not None or (source_only and native_proof.standalone(program)):
+        # Plain check reports the same C digest as the corresponding
+        # build. The instruction proof belongs to builds and rechecks.
         code = native_proof.command(code, program.functions["main"])
         report["c_sha256"] = sha256(code).hexdigest()
     confirm_proof(report)
-    return code, report, status
+    return code, report, entry
 
 
 def run(args):
@@ -305,14 +320,14 @@ def run(args):
         payload = record.read_bytes()
         if not args.receipt or sha256(payload).hexdigest() != args.receipt:
             raise Failure("stale_context", "the verification record changed during the build")
-        report, status = json.loads(payload)
+        report, entry = json.loads(payload)
         if sha256(candidate.read_bytes()).hexdigest() != report["c_sha256"]:
             raise Failure("stale_context", "the checked translation changed during the build")
         if args.module_proofs:
             module_proofs.confirm(*inputs, args.module_proofs, report)
             report["executable_sha256"] = sha256(read_executable(work / "program")).hexdigest()
         else:
-            check_linked(command, report, work / "program", status)
+            check_linked(command, report, work / "program", entry)
             confirm_proof(report)
         check_destination(report, args.output)
         print(describe(report, args.json))
@@ -320,17 +335,17 @@ def run(args):
 
     if args.module_proofs:
         code, report = module_proofs.prepare(*inputs, args.module_proofs)
-        status = None
+        entry = None
     else:
-        code, report, status = whole_program(args, command)
+        code, report, entry = whole_program(args, command)
     if args.mode == "check":
         print(describe(report, args.json))
     else:
         check_destination(report, args.output)
         candidate.write_bytes(code)
-        payload = json.dumps([report, status]).encode()
+        payload = json.dumps([report, entry]).encode()
         record.write_bytes(payload)
-        print("standalone" if status is not None else "hosted", sha256(payload).hexdigest())
+        print("standalone" if entry is not None else "hosted", sha256(payload).hexdigest())
 
 
 def diagnose(error, as_json, *, allow_skip=True):
