@@ -1,0 +1,28 @@
+// Consume the next byte only if it matches.
+pub fn accept(src:Bytes,mut at:usize,c:u8)->Bool !{state}
+  requires at<=src.len
+  ensures out==(old(at)<src.len && src[old(at)]==c)
+  ensures at==old(at)+(if out then 1 else 0)
+= {
+  let found=at<src.len && src[at]==c
+  if found { at=at+1 }
+  found
+}
+
+// Count consecutive matches. The first different byte stays unread.
+pub fn prefix(src:Bytes,c:u8)->usize !{state}
+  ensures out<=src.len && all(0,out,|j| src[j]==c)
+  ensures out==src.len || (out<src.len && src[out]!=c)
+= {
+  let mut at=0
+  let mut remaining=src.len
+  while accept(src,mut at,c)
+    invariant at+remaining==src.len && all(0,at,|j| src[j]==c)
+    decreases remaining {
+    remaining=remaining-1
+  }
+  at
+}
+
+fn main()->usize !{state} ensures out==0 =
+  if prefix("aaa.",97)==3 && prefix("aaa",97)==3 && prefix("",97)==0 then 0 else 1

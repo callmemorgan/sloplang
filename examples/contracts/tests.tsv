@@ -3,6 +3,8 @@ increment	examples/contracts/increment.slop				0
 midpoint	examples/contracts/midpoint.slop				0
 pairs	examples/contracts/pairs.slop				0
 flags	examples/contracts/flags.slop				0
+cursor	examples/contracts/cursor.slop				0
+accept	examples/contracts/accept.slop				0
 pages	examples/contracts/pages.slop				0
 upper_half	examples/contracts/upper_half.slop				0
 lower_bound	examples/contracts/lower_bound.slop				0

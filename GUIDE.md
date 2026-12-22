@@ -879,6 +879,51 @@ build/flags
 
 Use the [WebAssembly proof](examples/contracts/flags-wasm.proof) with `./slop wasm`. The source proof covers every input to the helpers. The instruction check here covers the command's exit status. See the [bitwise proof rules](design/verification.md#bitwise-operations) for the types and shift counts allowed in a contract.
 
+## Prove a cursor update
+
+[This helper](examples/contracts/cursor.slop) reserves a span and returns its starting position. The contract describes both the returned value and the position after the call.
+
+```slop
+pub fn reserve(mut at:usize,size:usize)->usize !{state}
+  requires at<=usize.max-size
+  ensures out==old(at) && at==old(at)+size
+= {
+  let start=at
+  at=at+size
+  start
+}
+```
+
+Starting at 2, what does `at*100 + reserve(mut at,1)*10 + reserve(mut at,1)` produce? Slop reads 2, reserves position 2, then reserves position 3. The result is **223** and the cursor ends at **4**.
+
+Try moving the first call ahead of the plain read. Focus checks this change in memory.
+
+```sh
+./slop focus digits --file examples/contracts/cursor.slop --prove \
+  --body 'reserve(mut at,1)*100+at*10+reserve(mut at,1)'
+```
+
+Expect `postcondition`. Starting at 2, the cursor still ends at 4, and the middle digit becomes 3. The expression returns 233.
+
+You can also update a cursor in a loop test. [This reader](examples/contracts/accept.slop) counts the matching bytes at the start of a string. Its proof covers an empty string, a complete match and a mismatch at any position. Try making it consume the first different byte.
+
+```sh
+./slop run examples/contracts/accept.slop
+./slop focus accept --file examples/contracts/accept.slop --prove \
+  --replace 'if found' 'if at<src.len'
+```
+
+The second command fails because the cursor moves even when the function returns `false`. Read the [loop rules](design/verification.md#induction-and-termination) for how Slop checks progress when the test itself can write.
+
+The cursor example also exports `label`, which uses a local cursor and returns zero for any starting position above 8. These commands replay 25 source questions without Z3 and check the linked instructions for every input to `label`. Use Linux x86-64 for the first and Zig for the second.
+
+```sh
+./slop lib examples/contracts/cursor.slop --export label \
+  --proof examples/contracts/cursor-native.proof -o build/cursor.so
+./slop wasm examples/contracts/cursor.slop --export label \
+  --proof examples/contracts/cursor-wasm.proof -o build/cursor.wasm
+```
+
 ## Prove both sides of a swap
 
 [The swap example](examples/contracts/swap.slop) promises where both values end up. `old(right)` means the value of `right` when the function started.

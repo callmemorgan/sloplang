@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **V20. [Prove a cursor update](GUIDE.md#prove-a-cursor-update).** Check the result and the final values of writable arguments together. A `while` test can move the cursor. Slop also checks that the test cannot undo the loop's progress.
 - **V19a. [Prove a change to flags](GUIDE.md#prove-a-change-to-flags).** Use bitwise operators in verified code and contracts. Slop checks shift counts and preserves the signedness and width of the value being shifted.
 - **V18d. [Build a byte search without Z3](GUIDE.md#build-a-byte-search-without-z3).** Replay source proofs for immutable bytes, including slices, literals, searches and input from stdin. The binary search includes saved proofs for native 64-bit and WebAssembly builds.
 - **V18c. [Count complete pairs](GUIDE.md#count-complete-pairs).** Check `all` in a scalar export's contract or a command's exit contract without Z3. Slop builds a fresh proof from the linked instructions and can show an input where the code rounds the wrong way.

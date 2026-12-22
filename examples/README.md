@@ -213,6 +213,7 @@ After [setting up Python](../GUIDE.md#development-setup), try [Focus proofs](../
 - [Count pages](contracts/pages.slop) uses two [verified helpers](contracts/offsets.slop) to describe the result. [Try a one-byte error](../GUIDE.md#reuse-a-verified-helper) at a page boundary.
 - [Select either balance](contracts/after_transfer.slop) after a transfer. [Check both results in linked code](../GUIDE.md#check-a-transfer-in-linked-code) for every input with the supplied proofs.
 - [Track two transfers](contracts/balance.slop) uses [proof snapshots](../GUIDE.md#remember-a-value-for-a-proof) to remember both the original total and the balance after the first transfer.
+- [Reserve two positions](contracts/cursor.slop) checks the value of each read and the final cursor. [Count matching bytes](contracts/accept.slop) moves the cursor inside the loop test. [Try changing the order of the reads](../GUIDE.md#prove-a-cursor-update).
 - [Clear permission bits](contracts/flags.slop) preserves every unselected flag. [Try a bad mask and an invalid shift count](../GUIDE.md#prove-a-change-to-flags).
 - [Count complete pairs](contracts/pairs.slop) proves that every pair fits and one more would run past the end. [Check the linked instructions](../GUIDE.md#count-complete-pairs) without Z3.
 - [Average two indices](contracts/midpoint.slop) accepts either order and rounds down without overflowing. [Check every pair](../GUIDE.md#check-every-pair-of-indices) on Linux x86-64 or WebAssembly with a saved proof.

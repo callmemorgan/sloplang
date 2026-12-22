@@ -1,0 +1,29 @@
+// Reserve a span and return its first position.
+pub fn reserve(mut at:usize,size:usize)->usize !{state}
+  requires at<=usize.max-size
+  ensures out==old(at) && at==old(at)+size
+= {
+  let start=at
+  at=at+size
+  start
+}
+
+// Read the cursor and reserve two consecutive positions, left to right.
+pub fn digits(mut at:usize)->usize !{state}
+  requires at<=8
+  ensures out==111*old(at)+1 && at==old(at)+2
+= at*100 + reserve(mut at,1)*10 + reserve(mut at,1)
+
+pub fn label(start:usize)->usize !{state}
+  ensures out==(if start<=8 then 111*start+1 else 0)
+= {
+  if start>8 { return 0 }
+  let mut at=start
+  let value=digits(mut at)
+  prove at==start+2
+  value
+}
+
+fn main()->usize !{state}
+  ensures out==0
+= if label(2)==223 && label(8)==889 && label(9)==0 then 0 else 1

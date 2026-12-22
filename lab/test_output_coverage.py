@@ -66,13 +66,17 @@ class Coverage(unittest.TestCase):
                                      ("b" if n & 2 else "!b")+")" for n in allowed)
             a = "true" if allowed[0] & 1 else "false"
             b = "true" if allowed[0] & 2 else "false"
-            source = (f"pub fn set(mut a b:Bool)->Unit ensures {expression} = {{ a={a}\n b={b} }}\n"+MAIN)
-            ignored = [s for bit, s in ((1,"a"), (2,"b")) if all(n ^ bit in allowed for n in allowed)]
-            with self.subTest(mask=mask):
-                if ignored:
-                    self.assertEqual(self.verify(source, "vacuous_postcondition")["output"], ignored[0])
-                else:
-                    self.verify(source)
+            for second, signature, result in (("b", "(mut a b:Bool)->Unit", f"b={b}"),
+                                              ("out", "(mut a:Bool)->Bool", b)):
+                with self.subTest(mask=mask, second=second):
+                    rule = expression.replace("b", second)
+                    source = f"pub fn set{signature} ensures {rule} = {{ a={a}\n {result} }}\n"+MAIN
+                    ignored = [s for bit, s in ((1, "a"), (2, second))
+                               if all(n ^ bit in allowed for n in allowed)]
+                    if ignored:
+                        self.assertEqual(self.verify(source, "vacuous_postcondition")["output"], ignored[0])
+                    else:
+                        self.verify(source)
 
     def test_a_second_output_can_make_a_guard_redundant_in_either_direction(self):
         issue = self.verify(PRINT, "vacuous_output")

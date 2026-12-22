@@ -26,6 +26,14 @@ For example, a function can promise `out==0` and `out==0 || stdout=="ok"`. Both 
 
 The [tests](../lab/test_output_coverage.py) cover all nonempty relations on two Boolean outputs, including promises that constrain an output only for some inputs. A return value or writable record counts as one output. This check does not require a separate promise for each field or ensure a unique result. You still choose what the program promises.
 
+## Return values and writes
+
+A call can return a value and change one or more arguments. Each argument runs once, from left to right. Once a call reaches a writable argument, the compiler rejects any later access to an overlapping place during that call. Earlier reads keep their values. The verifier [collects the results](../lab/contracts.py) and applies all the callee's promises together. In those promises, `out` is the returned value and `old(x)` refers to the argument at the start of the call.
+
+Only the selected branch of an expression changes the caller's state. An early return or a failed `?` keeps the writes made so far and skips the remaining operands. The [tests](../lab/test_mut_contracts.py) check that a failed call can update the cursor, that disjoint fields stay independent and that every output of a public function matters to its contract.
+
+[Try a cursor update](../GUIDE.md#prove-a-cursor-update). The [linked code check](#local-state-in-linked-code) covers a scalar interface with internal mutation. It still excludes exported functions that take writable arguments.
+
 ## Source proof certificates
 
 [Save a proof](../GUIDE.md#save-and-replay-a-proof) with `./slop certify`. The [driver](../tools/certify.py) runs the same whole-program checks as a verified build, including preconditions, termination, bounds and the checks for empty domains and vacuous contracts. It uses no proof cache. The checker supports linear integer arithmetic, Booleans, [reads from typed slices](#slice-certificates), [bounded quantifiers](#range-certificates) and [immutable byte strings](#byte-certificates). Multiplication by constants and division by positive constants fit this profile. Variable products, variable divisors, owned vectors, output and parallel reductions are outside it. A program that verifies normally can still fail to produce a certificate within the search budget.
@@ -39,7 +47,7 @@ The [integer checker](../lab/integer_kernel.py) follows both sides of every case
 
 Replay needs no solver installation. It trusts the compiler front end, the source rules, the expression builder, the translation to clauses and integer bounds, and the checker. It makes no guarantees about a compiled executable. The [tests](../lab/test_certificates.py) replay proofs after moving the files and reject changed inputs, missing questions and invalid steps. The [arithmetic tests](../lab/test_integer_kernel.py) compare the two expression builders and check the results against direct enumeration.
 
-`make check-certificate` replays the saved proofs for the [filter](../examples/contracts/service.proof), [average](../examples/contracts/midpoint-wasm.proof), [transfer](../examples/contracts/after_transfer-wasm.proof), [window lookup](../examples/contracts/window-wasm.proof), [first maximum](../examples/contracts/max_index-wasm.proof), [pair count](../examples/contracts/pairs-wasm.proof), [binary search](../examples/contracts/lower_bound-wasm.proof) and [flags](../examples/contracts/flags-wasm.proof) in Python’s isolated mode with site packages disabled. The fixed WebAssembly target lets 32-bit and 64-bit hosts check the same proofs. After a deliberate change to the filter or its imports, regenerate its proof with `./slop certify examples/contracts/service.slop --target wasm32-wasi -o examples/contracts/service.proof` and run `make check-certificate` again.
+`make check-certificate` replays the saved proofs for the [filter](../examples/contracts/service.proof), [average](../examples/contracts/midpoint-wasm.proof), [transfer](../examples/contracts/after_transfer-wasm.proof), [window lookup](../examples/contracts/window-wasm.proof), [first maximum](../examples/contracts/max_index-wasm.proof), [pair count](../examples/contracts/pairs-wasm.proof), [binary search](../examples/contracts/lower_bound-wasm.proof), [flags](../examples/contracts/flags-wasm.proof), [cursor](../examples/contracts/cursor-wasm.proof) and [byte reader](../examples/contracts/accept-wasm.proof) in Python’s isolated mode with site packages disabled. The fixed WebAssembly target lets 32-bit and 64-bit hosts check the same proofs. After a deliberate change to the filter or its imports, regenerate its proof with `./slop certify examples/contracts/service.slop --target wasm32-wasi -o examples/contracts/service.proof` and run `make check-certificate` again.
 
 ## Slice certificates
 
@@ -249,11 +257,13 @@ The [tests](../lab/test_ghosts.py) cover a record field changed through a loan, 
 [Try both examples](../GUIDE.md#prove-a-loop-and-a-recursive-call). The [verifier](../lab/contracts.py) proves a single arbitrary step under the loop invariant. This covers any number of iterations.
 
 1. At entry, prove that each invariant is defined and true. It can mention parameters and locals that are in scope at the loop head. `old(n)` refers to a parameter on entry to the function.
-2. Introduce fresh values of the right types for the places the body can change. This includes fields passed through `mut`, writes in nested loops and assignments inside match arms. Keep the other places unchanged. Assume the invariant at this arbitrary loop head.
-3. Check the guard and the body. Every path that finishes an iteration or reaches `continue` must reestablish the invariant. In a `while` loop, prove that the executable `usize` measure stays in range and strictly decreases, even on the final iteration. The runtime still checks it. The `while` condition and measure must be read-only, and the measure cannot call user functions.
+2. Introduce fresh values of the right types for the places the test or body can change. This includes fields passed through `mut`, writes in nested loops and assignments inside match arms. Keep the other places unchanged. Assume the invariant at this arbitrary loop head.
+3. Check the guard and the body. Every path that finishes an iteration or reaches `continue` must reestablish the invariant. In a `while` loop, prove that the executable `usize` measure stays in range and strictly decreases, even on the final iteration. The runtime still checks it. The measure must be read-only and cannot call user functions.
 4. After the loop, consider both a false guard and each `break` with the values at that jump. A `return` or a propagated error has its own exit state. Check the function's promises on all those exits.
 
-A `for` loop evaluates its endpoints once. Its index starts at the lower endpoint, advances by one and never exceeds the larger endpoint. An empty or reversed range leaves the initial state intact. If the type bounds and index facts are enough, you can leave out the invariant.
+A `while` test can call a helper that writes to an argument. The invariant holds **before** the test. The body sees the new values, and a false test leaves its writes in place. Slop also checks that the measure after each successful test is smaller than after the previous successful test. Without that check, a test could reset a counter to one on each pass, and the body could reduce it to zero every time. The runtime check inside the body would pass forever.
+
+A `for` loop evaluates its endpoints once, from left to right. Its index starts at the lower endpoint, advances by one and never exceeds the larger endpoint. An empty or reversed range leaves the initial state intact. If the type bounds and index facts are enough, you can leave out the invariant.
 
 A failed induction proof can report a state allowed by the invariant that no execution actually reaches. Look for `witness` set to `induction` and the corresponding `loop_heads` in JSON. Replay of a helper that needs induction can report `unknown`.
 

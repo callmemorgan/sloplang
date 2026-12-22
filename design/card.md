@@ -126,7 +126,7 @@ You can call it anywhere an expression fits, such as `while accept(src,mut at,43
 
 Every exit from the function updates the caller's variable, including an early `return` and an error passed on by `?`. If you don't need the result, bind it with `let ignored = accept(src,mut at,43)`.
 
-An index or slice bound cannot write to the value being read, so `s[take(mut s)]` is an error. Try [the calculator example](../examples/calculator.slop). The verifier doesn't cover this form yet, so build code that uses it with `--no-verify`.
+An index or slice bound cannot write to the value being read, so `s[take(mut s)]` is an error. See the [calculator](../examples/calculator.slop) for a longer example. To [prove the reader](../GUIDE.md#prove-a-cursor-update), describe the returned value with `out` and the starting position with `old(at)`.
 
 ### Modules and errors
 

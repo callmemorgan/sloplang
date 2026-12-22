@@ -931,7 +931,17 @@ class Check:
                 return evidence.replay(self.fn, site, question)
         terms = self.terms((test, *assumptions))
         result = self.solver.check(*terms)
-        model = self.solver.model() if result == self.ops.sat else None
+        solver = self.solver
+        if result == self.ops.unknown and self.words.used and self.program.logic in (LOGIC, "QF_NIA"):
+            # Substitute equalities for call results before splitting words
+            # into cases. Keep the entire original question, including all
+            # guards. A second unknown still cannot discharge an obligation.
+            solver = self.ops.Then("simplify", "propagate-values", "solve-eqs", "simplify",
+                                   "smt", ctx=self.context).solver()
+            solver.set(rlimit=OPTIONS["rlimit"])
+            solver.add(*self.solver.assertions(), *terms)
+            result = solver.check()
+        model = solver.model() if result == self.ops.sat else None
         if result == self.ops.unknown and self.words.used and self.program.logic == LOGIC:
             model = bit_logic.small_witness(self.ops, self.solver, terms)
         if model is not None:
@@ -945,7 +955,7 @@ class Check:
                 evidence.record(self.fn, site, question, None)
             return None
         if site is not None or evidence is not None:
-            reason = self.solver.reason_unknown()
+            reason = solver.reason_unknown()
             # A quantified array model can be hard to construct at an
             # arbitrary iteration. A bounded search may refute the original
             # claim, but can never prove it or clear an unknown result.
@@ -1086,10 +1096,6 @@ class Check:
                 self.unsupported(f.node.args[1], f"parameter mode {mode}")
             self.initial[name] = self.fresh(ty, f.node.args[1])
             if mode == "exclusive":
-                # A caller can use the result while its other operands still
-                # hold values from before the write. No rule covers that yet.
-                if f.result != "Unit":
-                    self.unsupported(f.node.args[2], "a result from a function with writable parameters")
                 self.locals[name] = ty
         for clause in f.pre:
             if any(n.kind == "call" and n.args[0].text == "count_byte" for n in preorder(clause)):
@@ -1363,8 +1369,8 @@ class Check:
         # Guards are disjoint by construction. Retain the first payload
         # from an active failure, including when the two Ok types differ.
         failed = self.ops.And(self.active(path), self.ops.Not(value.ok))
-        # The compiler disallows writable arguments on value-returning
-        # functions, so a propagated error changes only the result slot.
+        # An Err writes back everything changed up to this operand. Later
+        # operands and the enclosing assignment run only on the Ok path.
         error = Outcome(self.ops.BoolVal(False), self.default.success, value.error)
         self.leave(failed, self.outputs(env, error))
         return value.success
@@ -2070,6 +2076,9 @@ class Check:
             self.unsupported(name, f"call to {symbol}")
         if node.kind == "implicit_call":
             args.insert(0, None)
+        # Eager arguments run once from left to right. A plain argument
+        # retains its earlier value even if a later one changes its source.
+        # A mutable loan freezes its place through the rest of this call.
         actual, writes = {}, {}
         for (param, _, mode), arg in zip(target.params, args, strict=True):
             if arg is None:
@@ -2097,13 +2106,17 @@ class Check:
         for param, ty, _ in target.params:
             if param in writes:
                 after[param] = self.fresh(ty, node)
-                update(env, writes[param], after[param])
         if target.result != "Unit":
             after["out"] = self.fresh(target.result, node)
         self.add_streams(target, after, node)
         for clause in target.post:
             self.add(self.ops.Implies(path, self.predicate(clause, after, actual, owner=target)))
+        # The result and final values are one outcome constrained by the
+        # entire contract. Publish them only after taking the old snapshot.
+        # update copies the record path, preserving earlier reads of it.
         results = {key: after[key] for key in writes}
+        for key, place in writes.items():
+            update(env, place, results[key])
         for stream in self.program.output.writes[target.symbol]:
             results[stream] = after[stream]
             env[stream] = output_logic.concat(env[stream], after[stream])
@@ -2111,6 +2124,10 @@ class Check:
             results["out"] = after["out"]
         self.calls.append(Call(path, target, actual, results))
         return after.get("out")
+
+    def writes_self(self, part):
+        return (part.kind == "implicit_call" and part.args[0].text in self.program.functions
+                and self.program.functions[part.args[0].text].params[0][2] == "exclusive")
 
     def loop_head(self, body, env, first):
         # Native checking forbids shadowing. Preserve the frame, including
@@ -2123,8 +2140,7 @@ class Check:
                     modified.update((key,) for key in self.program.output.changed(callee))
                 if part.kind == "method" and storage.operation(part) != "view":
                     place = self.path(part.args[0])
-                elif (part.kind == "implicit_call" and part.args[0].text in self.program.functions
-                      and self.program.functions[part.args[0].text].params[0][2] == "exclusive"):
+                elif self.writes_self(part):
                     place = ["self"]
                 elif part.kind == "assign":
                     place = [part.args[0].text]
@@ -2174,6 +2190,7 @@ class Check:
         rules, measure, body = loop_parts(node)
         ranged = measure is None
         start = stop = index = None
+        test_writes = False
         if ranged:
             name, lower, upper = node.args[:3]
             index = name.text
@@ -2183,13 +2200,17 @@ class Check:
             start = self.integer(self.expr(lower, env, path), lower)
             stop = self.integer(self.expr(upper, env, path), upper)
         else:
-            # Both expressions run repeatedly. Keep the header read-only,
-            # and use the same machine operations as the runtime check.
+            # The test may call a mutating helper. The runtime computes
+            # the measure only after a true test, and once more on a back
+            # edge. The measure itself must stay read-only.
             for expression in (node.args[0], measure):
                 for part in preorder(expression):
-                    if part.kind in ("assign", "store", "borrow_mut", "try", "return", "loop",
-                                     "range_loop", "break", "continue"):
-                        self.unsupported(part, "control flow or a write in a loop header")
+                    if part.kind == "borrow_mut" or self.writes_self(part):
+                        if expression is measure:
+                            self.unsupported(part, "a write in a loop measure")
+                        test_writes = True
+                    if part.kind in ("assign", "store", "try", "return", "loop", "range_loop", "break", "continue"):
+                        self.unsupported(part, "control flow or a direct write in a loop header")
                     if part.kind == "method" and storage.operation(part) != "view":
                         self.unsupported(part, "a vector write in a loop header")
                     if chunk_logic.visitor(part):
@@ -2210,7 +2231,10 @@ class Check:
             counter = self.fresh("usize", name)
             # Reversed and empty ranges execute zero iterations.
             self.add(start <= counter, counter <= self.ops.If(start <= stop, stop, start))
-        head, changed = self.loop_head(body, env, counter == start if ranged else None)
+        # The invariant describes the state *before* the test. Anything
+        # the test can change must be arbitrary at an induction head too.
+        repeated = (node.args[0], *body) if test_writes else body
+        head, changed = self.loop_head(repeated, env, counter == start if ranged else None)
         if ranged:
             changed[index] = head[index] = counter
         self.heads.append((entry, node, changed))
@@ -2245,6 +2269,17 @@ class Check:
                        "the loop measure must decrease on every back edge",
                        goal=self.program.source(self.fn, measure), outcome={"before": before, "after": after})
         self.check_rules(rules, step, back, "step")
+        if test_writes:
+            # A test could reset the measure before every iteration even
+            # though the body meets the runtime check. Compare successive
+            # taken iterations. A false test exits with its writes intact.
+            following = step.copy()
+            again = self.boolean(self.expr(guard, following, back), guard)
+            continuing = self.ops.And(back, again)
+            next_before = self.integer(self.expr(measure, following, continuing), measure)
+            self.prove(self.ops.Implies(continuing, self.ops.And(0 <= next_before, next_before < before)),
+                       measure, "loop_decrease", "the next successful loop test can undo progress",
+                       goal=self.program.source(self.fn, measure), outcome={"before": before, "after": next_before})
 
         # The induction step ends here. Only a false test or a break can
         # reach the next statement. Earlier returns have their own guards.

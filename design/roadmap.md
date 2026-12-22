@@ -46,6 +46,7 @@ A program should say what it promises and carry enough information for the compi
 | V18c · [Ranges in linked code](verification.md#ranges-in-linked-code) · Delivered | Check that every counted pair fits and that one more would exceed the input. Verify native and WebAssembly instructions without Z3 and catch rounding errors in either direction. |
 | V18d · [Byte certificates](verification.md#byte-certificates) · Delivered | Build a binary search using saved proofs on both targets. Check duplicates and empty inputs. Replay a search over arbitrary stdin bytes. |
 | V19a · [Bitwise proofs](verification.md#bitwise-operations) · Delivered | Prove that clearing a mask preserves the other bits. Check every shift count and replay the proof on both targets. |
+| V20 · [Return values and writes](verification.md#return-values-and-writes) · Delivered | Prove that a reader consumes exactly the matching bytes. Reject a loop test that resets its measure on each iteration. |
 
 [Try a small edit](../tools/focus.md#prove-a-generic-variant) that breaks a contract at one integer width and leaves the other intact.
 
