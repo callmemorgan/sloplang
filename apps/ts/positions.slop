@@ -1,0 +1,77 @@
+// The parser stores these positions in 64-bit words. An even word holds
+// a 32-bit start and a 31-bit length. An odd word names a stored string.
+pub fn raw_start(t:usize)->usize !{}
+  ensures out==t/2%4294967296
+= t/2%4294967296
+
+pub fn raw_end(t:usize)->usize !{}
+  ensures out==raw_start(t)+t/8589934592
+  ensures raw_start(t)<=out && out<=6442450942
+= raw_start(t)+t/8589934592
+
+// Only even results can be used directly. An odd result tells the
+// parser to store the original bytes in its string table instead.
+pub fn raw_tag(start end:usize)->usize !{}
+  ensures (out%2==0)==(start<=end && start<4294967296 && end-start<2147483648)
+  ensures out%2!=0 || (raw_start(out)==start && raw_end(out)==end)
+  ensures out%2==0 || out==1
+= {
+  if end<start || start>=4294967296 || end-start>=2147483648 { return 1 }
+  (start+(end-start)*4294967296)*2
+}
+
+// The caller's checked conversion to isize keeps the high bit free.
+pub fn stored_tag(i:isize)->usize !{}
+  ensures out==(if i<0 then 0 else i*2+1)
+  ensures i<0 || (out%2==1 && out/2==i)
+= if i<0 then 0 else usize(i)*2+1
+
+pub fn list_base()->usize !{}
+  ensures out==4294967296
+= 4294967296
+
+// An invalid index returns the length. The checked word access in the
+// parser then rejects it, even if a neighboring record has that field.
+pub fn node_index(words n field:usize)->usize !{}
+  ensures out==(if n<list_base() && (n+1)*8<=words && field<8 then n*8+field else words)
+  ensures out==words || (out<words && out/8==n && out%8==field)
+= {
+  if n>=list_base() || n>=words/8 || field>=8 { return words }
+  n*8+field
+}
+
+pub fn list_index(words id field:usize)->usize !{}
+  ensures out==(if id>=list_base() && (id-list_base()+1)*5<=words && field<5
+                then (id-list_base())*5+field else words)
+  ensures out==words || (out<words && out/5+list_base()==id && out%5==field)
+= {
+  if id<list_base() || id-list_base()>=words/5 || field>=5 { return words }
+  (id-list_base())*5+field
+}
+
+pub fn child_index(words first count i:usize)->usize !{}
+  ensures out==(if first+count<=words && i<count then first+i else words)
+  ensures out==words || (first<=out && out<first+count && out<words)
+= {
+  if first>words || count>words-first || i>=count { return words }
+  first+i
+}
+
+pub fn last_child(words first count:usize)->usize !{}
+  ensures out==(if count>0 && first+count<=words then first+count-1 else words)
+= if count==0 then words else child_index(words,first,count,count-1)
+
+// For an aligned append, the new record starts just after the old ones.
+// The parser checks that a new node still fits in the untagged range.
+pub fn node_id(words:usize)->usize !{}
+  ensures out==words/8
+  ensures words%8!=0 || words+8>usize.max || out>=list_base() ||
+    (node_index(words+8,out,0)==words && node_index(words+8,out,7)==words+7)
+= words/8
+
+pub fn list_id(words:usize)->usize !{}
+  ensures out==list_base()+words/5
+  ensures out>=list_base() && (out-list_base())*5==words-words%5
+  ensures words%5!=0 || words+5>usize.max ||
+    (list_index(words+5,out,0)==words && list_index(words+5,out,4)==words+4)
+= list_base()+words/5

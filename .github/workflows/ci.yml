@@ -19,6 +19,7 @@ on:
       - tools/app_test.py
       - tools/test_sts.py
       - tools/test_ts_reader.py
+      - tools/test_ts_positions.py
       - tools/ts/compile.py
       - 'examples/**/*.slop'
       - examples/contracts/tests.tsv

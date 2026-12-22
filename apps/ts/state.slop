@@ -4,6 +4,8 @@ use apps.ts.kinds.{k_AsteriskEqualsToken,k_BreakKeyword,k_CloseBraceToken,k_EndO
   k_QuestionToken,k_SemicolonToken,k_SourceKeyword}
 use apps.ts.codes.{d_Keywords_cannot_contain_escape_characters,d_X_0_expected}
 use apps.ts.flags.{f_HasJSDoc,f_PossiblyContainsDeprecatedTag,f_ThisNodeHasError}
+use apps.ts.positions.{raw_tag,raw_start,raw_end,stored_tag,node_index,list_index,
+  node_id,list_id,list_base,child_index,last_child}
 use apps.ts.scanner.{Scan,Tok,scan,template,greater,regex,trivia,jsx_text,jsx_name,jsx_gap,jsx_value,report,has,with,
   s_tok,s_full,s_start,s_end,s_flags,s_raw,s_jsx,s_quiet,s_failed}
 
@@ -198,12 +200,23 @@ pub fn rewind(self:P,m:Spot)->Unit = {
   word_truncate(self.ls,m.lists)
 }
 
-// A text is twice its slice of the source, or one more than twice its
-// index among the cooked texts.
+// Keep a raw source slice when its start and length fit in one word.
+// Escaped text and larger slices use the same string table.
+fn save_text(self:P,value:Bytes)->usize = {
+  let i=word_get(self.s,s_texts())
+  let tag=stored_tag(isize(i))
+  text_set(self.texts,i,value)
+  set(s_texts(),i+1)
+  tag
+}
 pub fn token_value(self:P)->usize = {
   let start=tok_start()
   let end=word_get(self.s,s_end())
-  if word_get(self.s,s_raw())==1 { return (start+(end-start)*4294967296)*2 }
+  if word_get(self.s,s_raw())==1 {
+    let tag=raw_tag(start,end)
+    if tag%2==0 { return tag }
+    return save_text(self.src[start..end])
+  }
   if word_get(self.s,s_value())!=start+1 {
     // A lookahead has overwritten the text, so read it again.
     set(s_quiet(),1)
@@ -212,27 +225,29 @@ pub fn token_value(self:P)->usize = {
     set(s_quiet(),0)
     set(s_value(),start+1)
   }
-  let i=word_get(self.s,s_texts())
-  text_set(self.texts,i,buf_bytes(self.val))
-  set(s_texts(),i+1)
-  i*2+1
+  save_text(buf_bytes(self.val))
 }
-pub fn text_of(self:P,n:usize)->Bytes = text_at(word_get(self.n,n*8+7))
+pub fn text_of(self:P,n:usize)->Bytes = text_at(node_field(n,7))
 pub fn text_at(self:P,t:usize)->Bytes = {
   if t%2==1 { return text_get(self.texts,t/2) }
-  let start=t/2%4294967296
-  self.src[start..start+t/8589934592]
+  self.src[raw_start(t)..raw_end(t)]
 }
 pub fn with_text(self:P,n text:usize)->usize = {
-  word_set(self.n,n*8+7,text)
+  word_set(self.n,node_at(n,7),text)
   n
 }
 
 // Nodes are eight words: kind, start, end, flags, first child, child count,
 // an extra number and the text. Children and list items share `kids`.
-pub fn list_bit()->usize !{} = 4294967296
+pub fn list_bit()->usize !{} = list_base()
+fn node_at(self:P,n field:usize)->usize = node_index(word_len(self.n),n,field)
+fn list_at(self:P,l field:usize)->usize = list_index(word_len(self.ls),l,field)
+fn node_field(self:P,n field:usize)->usize = word_get(self.n,node_at(n,field))
+fn list_field(self:P,l field:usize)->usize = word_get(self.ls,list_at(l,field))
+fn child_at(self:P,first count i:usize)->usize =
+  word_get(self.kids,child_index(word_len(self.kids),first,count,i))
 pub fn raw_node(self:P,kind start end:usize)->usize = {
-  let n=word_len(self.n)/8
+  let n=usize(u32(node_id(word_len(self.n))))
   word_push(self.n,kind)
   word_push(self.n,start)
   word_push(self.n,end)
@@ -247,12 +262,13 @@ pub fn m0(self:P,kind at:usize)->usize = {
   let n=raw_node(kind,at,pos())
   let failed=word_get(self.s,s_failed())
   if failed!=0 { set(s_failed(),0) }
-  word_set(self.n,n*8+3,ctx()+(if failed!=0 then f_ThisNodeHasError() else 0))
+  word_set(self.n,node_at(n,3),ctx()+(if failed!=0 then f_ThisNodeHasError() else 0))
   n
 }
 pub fn kid(self:P,n child:usize)->usize = {
   word_push(self.kids,child)
-  word_set(self.n,n*8+5,word_get(self.n,n*8+5)+1)
+  let count=node_at(n,5)
+  word_set(self.n,count,word_get(self.n,count)+1)
   n
 }
 pub fn m1(self:P,kind at a:usize)->usize = kid(m0(kind,at),a)
@@ -264,32 +280,32 @@ pub fn m6(self:P,kind at a b c d e f:usize)->usize = kid(m5(kind,at,a,b,c,d,e),f
 pub fn m7(self:P,kind at a b c d e f g:usize)->usize = kid(m6(kind,at,a,b,c,d,e,f),g)
 pub fn m8(self:P,kind at a b c d e f g h:usize)->usize = kid(m7(kind,at,a,b,c,d,e,f,g),h)
 pub fn aux(self:P,n value:usize)->usize = {
-  word_set(self.n,n*8+6,value)
+  word_set(self.n,node_at(n,6),value)
   n
 }
 pub fn finish_at(self:P,n end:usize)->usize = {
-  word_set(self.n,n*8+2,end)
+  word_set(self.n,node_at(n,2),end)
   n
 }
-pub fn kind_of(self:P,n:usize)->usize = word_get(self.n,n*8)
-pub fn set_kind(self:P,n kind:usize)->Unit = word_set(self.n,n*8,kind)
-pub fn nflags(self:P,n:usize)->usize = word_get(self.n,n*8+3)
-pub fn set_nflags(self:P,n flags:usize)->Unit = word_set(self.n,n*8+3,flags)
-pub fn slot(self:P,n i:usize)->usize = word_get(self.kids,word_get(self.n,n*8+4)+i)
+pub fn kind_of(self:P,n:usize)->usize = node_field(n,0)
+pub fn set_kind(self:P,n kind:usize)->Unit = word_set(self.n,node_at(n,0),kind)
+pub fn nflags(self:P,n:usize)->usize = node_field(n,3)
+pub fn set_nflags(self:P,n flags:usize)->Unit = word_set(self.n,node_at(n,3),flags)
+pub fn slot(self:P,n i:usize)->usize = child_at(node_field(n,4),node_field(n,5),i)
 pub fn npos(self:P,n:usize)->usize =
-  if n>=list_bit() then word_get(self.ls,(n-list_bit())*5) else word_get(self.n,n*8+1)
+  if n>=list_bit() then list_field(n,0) else node_field(n,1)
 pub fn nend(self:P,n:usize)->usize =
-  if n>=list_bit() then word_get(self.ls,(n-list_bit())*5+1) else word_get(self.n,n*8+2)
+  if n>=list_bit() then list_field(n,1) else node_field(n,2)
 pub fn is_missing(self:P,n:usize)->Bool = n==0 || (npos(n)==nend(n) && kind_of(n)!=k_EndOfFile())
 
 pub fn new_list(self:P,at end first count missing:usize)->usize = {
-  let id=word_len(self.ls)/5
+  let id=list_id(word_len(self.ls))
   word_push(self.ls,at)
   word_push(self.ls,end)
   word_push(self.ls,first)
   word_push(self.ls,count)
   word_push(self.ls,missing)
-  list_bit()+id
+  id
 }
 // Move the open items above `first` into a finished list.
 pub fn close_list(self:P,at end first:usize)->usize = {
@@ -305,13 +321,13 @@ pub fn list_of(self:P,n at end:usize)->usize = {
   new_list(at,end,start,1,0)
 }
 pub fn missing_list(self:P)->usize = new_list(pos(),pos(),0,0,1)
-pub fn is_missing_list(self:P,l:usize)->Bool = word_get(self.ls,(l-list_bit())*5+4)==1
-pub fn lcount(self:P,l:usize)->usize = if l==0 then 0 else word_get(self.ls,(l-list_bit())*5+3)
-pub fn litem(self:P,l i:usize)->usize = word_get(self.kids,word_get(self.ls,(l-list_bit())*5+2)+i)
+pub fn is_missing_list(self:P,l:usize)->Bool = list_field(l,4)==1
+pub fn lcount(self:P,l:usize)->usize = if l==0 then 0 else list_field(l,3)
+pub fn litem(self:P,l i:usize)->usize = child_at(list_field(l,2),list_field(l,3),i)
 pub fn replace_last(self:P,l n end:usize)->Unit = {
-  let at=(l-list_bit())*5
-  word_set(self.ls,at+1,end)
-  word_set(self.kids,word_get(self.ls,at+2)+word_get(self.ls,at+3)-1,n)
+  let last=last_child(word_len(self.kids),list_field(l,2),list_field(l,3))
+  word_set(self.ls,list_at(l,1),end)
+  word_set(self.kids,last,n)
 }
 pub fn mod_has(self:P,mods kind:usize)->Bool = {
   for i in 0..lcount(mods) { if kind_of(litem(mods,i))==kind { return true } }

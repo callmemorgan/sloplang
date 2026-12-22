@@ -16,4 +16,5 @@ examples/*.tsv text eol=lf
 examples/contracts/*.slop text eol=lf
 examples/contracts/*.proof text eol=lf linguist-generated=true
 apps/ts/utf8.slop text eol=lf
+apps/ts/positions.slop text eol=lf
 apps/ts/*.proof text eol=lf linguist-generated=true

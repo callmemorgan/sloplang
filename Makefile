@@ -377,7 +377,7 @@ apps: $(addprefix build/,$(APPS))
 
 # Compare the TypeScript parser with trees recorded from TypeScript 7.1.
 check-ts: ready
-	@SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_sts tools.test_ts_reader
+	@SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_sts tools.test_ts_reader tools.test_ts_positions
 
 # Go is optional. Feed its UTF-8 decoder exactly the same inputs as Slop.
 check-ts-utf8: ready
@@ -431,7 +431,7 @@ check-apps: apps
 # The TypeScript parser nests deeper than the default recursion limit. The
 # runtime still stops before the stack runs out.
 build/sts: CPPFLAGS += -DSLOP_RECURSION_LIMIT=1000000
-build/sts: $(wildcard apps/ts/*.slop) apps/ts/utf8-32.proof apps/ts/utf8-64.proof tools/ts/compile.py
+build/sts: $(wildcard apps/ts/*.slop) apps/ts/utf8-32.proof apps/ts/utf8-64.proof apps/ts/positions.proof tools/ts/compile.py
 build/sts: private TRANSLATE = SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/ts/compile.py
 TRANSLATE = "$(SLOPC)" --root . --file "$<"
 $(addprefix build/,$(APPS) sts): build/%: apps/%.slop | ready

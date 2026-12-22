@@ -22,7 +22,7 @@ class CompiledReader(unittest.TestCase):
     def setUpClass(cls):
         cls.work = Path(cls.enterClassContext(tempfile.TemporaryDirectory())).resolve()
         cls.compiler = compiler_path()
-        cls.reader, cls.report, _ = sts.verify_reader(cls.compiler)
+        cls.reader, cls.report, _ = sts.READER.verify(cls.compiler)
         cls.bits = cls.report["usize_bits"]
         cls.proof = READER.with_name(f"utf8-{cls.bits}.proof")
 
@@ -49,9 +49,9 @@ class CompiledReader(unittest.TestCase):
             with self.subTest(fragment=fragment):
                 self.assertIn(fragment, self.reader)
                 with self.assertRaises(ValueError):
-                    sts.attach_reader_checks(self.app, self.reader.replace(fragment, b"changed"))
+                    sts.READER.attach(self.app, self.reader.replace(fragment, b"changed"))
         with self.assertRaises(ValueError):
-            sts.attach_reader_checks(self.app.replace(b"_char_at", b"_other"), self.reader)
+            sts.READER.attach(self.app.replace(b"_char_at", b"_other"), self.reader)
 
     def test_source_change_stops_before_building_the_app(self):
         root = self.work/"stale"

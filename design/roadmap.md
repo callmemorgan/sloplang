@@ -54,6 +54,7 @@ A program should say what it promises and carry enough information for the compi
 | V23b · [The TypeScript character reader](../apps/ts/README.md#what-the-reader-proves) · Delivered | Prove the code point and width of each valid prefix. Consume one byte on an invalid prefix. Check the generated C for the reader before building `sts`. |
 | V23c · [Line breaks](../apps/ts/README.md#where-a-line-ends) · Delivered | Find the first line break from any offset. Prove every step stays in bounds and the loop terminates without missing a separator. |
 | V23d · [What the scanner skips](../apps/ts/README.md#what-the-scanner-skips) · Delivered | Prove where each comment, whitespace or merge marker step ends. Check progress and bounds from any offset, including malformed input. |
+| V23e · [Parser positions](../apps/ts/README.md#where-the-parser-finds-text-and-children) · Delivered | Prove that packed text spans round trip and field indices stay in their records. Preserve text beyond the 32-bit offset limit. |
 
 [Try a small edit](../tools/focus.md#prove-a-generic-variant) that breaks a contract at one integer width and leaves the other intact.
 

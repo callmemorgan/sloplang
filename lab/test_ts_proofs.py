@@ -1,4 +1,4 @@
-"""Exercise the exact character reader imported by the TypeScript scanner."""
+"""Check the actual reader and position code used by the TypeScript front end."""
 
 import json
 import unittest
@@ -128,3 +128,59 @@ class ReaderProof(unittest.TestCase):
             with self.assertRaises(verified.Failure) as exc:
                 certify.certify(READER, recheck=proof, **opts)
             self.assertEqual(exc.exception.fields["code"], "certificate_invalid")
+
+
+POSITIONS = focus.ROOT/"apps/ts/positions.slop"
+
+
+class PositionProof(unittest.TestCase):
+    setUp = focus.FocusProofTests.setUp
+    query = focus.FocusProofTests.query
+
+    @classmethod
+    def setUpClass(cls):
+        command = verified.command_for(focus.SLOPC, focus.ROOT, READER, subject="char_at")
+        if verified.native([*command, "--proof-library"])["usize_bits"] != 64:
+            raise unittest.SkipTest("packed positions need 64-bit words")
+
+    def test_all_position_functions_prove_contracts_and_replay(self):
+        proof = self.root/"positions.proof"
+        options = dict(compiler=focus.SLOPC, library="raw_tag")
+        original = certify.certify(POSITIONS, output=proof, **options)
+        self.assertEqual(len(original["functions"]), 11)
+        self.assertTrue(all(f["guarantee"]=="contract" for f in original["functions"]))
+        for path in proof, POSITIONS.with_suffix(".proof"):
+            report = certify.certify(POSITIONS, recheck=path, **options)
+            self.assertEqual(report["functions"], original["functions"])
+            self.assertEqual(report["certificate"]["solver_queries"], 0)
+
+    def test_tags_must_round_trip_and_indices_must_stay_in_their_own_record(self):
+        cases = (
+            ("raw_tag", "start>=4294967296", "start>4294967296", "out_of_range"),
+            ("raw_tag", "end-start>=2147483648", "end-start>2147483648", "out_of_range"),
+            ("raw_tag", "end<start || ", "", "out_of_range"),
+            ("raw_tag", "*4294967296", "*4294967295", "postcondition"),
+            ("raw_start", "%4294967296", "%4294967295", "postcondition"),
+            ("raw_end", "t/8589934592", "t/8589934593", "postcondition"),
+            ("stored_tag", "usize(i)*2+1", "usize(i)*2", "postcondition"),
+            ("stored_tag", "i<0", "i==0", "out_of_range"),
+            ("node_index", "n>=list_base() || ", "", "postcondition"),
+            ("node_index", "field>=8", "field>8", "postcondition"),
+            ("list_index", "id<list_base() || ", "", "out_of_range"),
+            ("list_index", "field>=5", "field>5", "postcondition"),
+            ("child_index", "count>words-first", "count+first>words", "out_of_range"),
+            ("child_index", "i>=count", "i>count", "postcondition"),
+            ("last_child", "count==0", "false", "out_of_range"),
+            ("list_id", "words/5", "words/6", "postcondition"),
+            ("node_id", "words/8", "words/9", "postcondition"),
+        )
+        for fn, old, new, code in cases:
+            with self.subTest(fn=fn, old=old):
+                issue = self.query(fn, "--replace", old, new, entry=POSITIONS, expect=1)
+                self.assertEqual(issue["code"], code, issue)
+                if old == "start>=4294967296":
+                    self.assertEqual(issue["inputs"]["start"], 2**32)
+                if old == "end-start>=2147483648":
+                    self.assertEqual(issue["inputs"]["end"]-issue["inputs"]["start"], 2**31)
+                if old == "i>=count":
+                    self.assertEqual(issue["inputs"]["i"], issue["inputs"]["count"])

@@ -6,7 +6,7 @@ It follows Microsoft's TypeScript 7.1 beta, which is written in Go, at commit [`
 
 ## Parse and bind a file
 
-Building `sts` needs a 64-bit target because the parser [packs a start and length](state.slop) into a single word. You can still check the reader on its own on a 32-bit target. The build also needs Python 3.11 or later and uses only the Python standard library.
+Building `sts` needs a 64-bit target because the parser [packs a start and length](#where-the-parser-finds-text-and-children) into a single word. You can still check the reader on its own on a 32-bit target. The build also needs Python 3.11 or later and uses only the Python standard library.
 
 ```sh
 make build/sts
@@ -39,7 +39,7 @@ On a 32-bit target use [`utf8-32.proof`](utf8-32.proof). With [Z3 installed](../
 
 The edit allows overlong encodings. For example, the bytes `193, 129` would decode as `A`, which takes just one byte. The two-byte contract requires a value of at least 128, so the proof fails.
 
-When you build `sts`, the [build script](../../tools/ts/compile.py) replays the proof and checks that the reader’s C declarations and definitions match the ones in the full program. Only the module number may differ. Every public function in the reader accepts every value of its input types. The proof checks the private helpers’ preconditions at each call. The C compiler and runtime remain trusted. The rest of the front end uses `--no-verify`.
+When you build `sts`, the [build script](../../tools/ts/compile.py) replays the proofs for the reader and the [position calculations](positions.slop). It checks that each module’s C declarations and definitions match the ones in the full program. Only the module number may differ. Every public function in these two modules accepts every value of its input types. Slop checks the private helpers’ preconditions at each call. The C compiler and runtime remain trusted. The rest of the front end uses `--no-verify`.
 
 ## Where a line ends
 
@@ -68,6 +68,29 @@ Try leaving the last slash behind.
 On `/**/` the edit returns offset 3. The closing slash is still there. The contract requires offset 4.
 
 Merge markers follow the pinned TypeScript version’s rule for the start of a line. That rule checks the preceding byte, then the character ending two bytes before the marker. A U+2028 or U+2029 immediately before the marker passes neither check, even though it ends a line comment.
+
+## Where the parser finds text and children
+
+A node’s last word tells the [parser](state.slop) where to find its text. An even word holds a byte offset in 32 bits and a length in 31 bits. The [position helpers](positions.slop) prove that unpacking the word recovers both ends of the original span. If either number is too large, the parser copies the bytes to the same string table it uses for escaped text. An odd word holds the table index.
+
+For example, a three-byte name at offset 4,294,967,296 used to look like four bytes at offset zero. A [Linux test](../../tools/test_ts_positions.py) reads names on both sides of that boundary and at the boundary itself.
+
+Each node takes eight words and each list takes five. The helpers check that a field belongs to its own record and that a child belongs to the requested range. For a bad index, they return the storage length so the runtime rejects the access. The proof covers these calculations. The parser still has to supply the right storage and record information.
+
+You can replay the [saved proof](positions.proof) without a solver on a 64-bit target.
+
+```sh
+./slop certify apps/ts/positions.slop --library raw_tag --recheck apps/ts/positions.proof
+```
+
+With Z3 installed, try rewriting the subtraction in the bounds check as an addition.
+
+```sh
+./slop focus child_index --file apps/ts/positions.slop --prove \
+  --replace 'count>words-first' 'first+count>words'
+```
+
+If `first` is 1 and `count` is the largest machine word, the sum overflows before the comparison. The original code checks `first<=words` before subtracting.
 
 ## Check it
 
@@ -102,6 +125,7 @@ On the 352 files (10.2 MB), `sts` parsed in 68 to 74 ms and bound in 68 to 73 ms
 | --- | --- |
 | [utf8.slop](utf8.slop) | [Characters](#what-the-reader-proves), [line breaks](#where-a-line-ends) and [what the scanner skips](#what-the-scanner-skips) |
 | [scanner.slop](scanner.slop) | Tokens, escapes, numbers, JSX text and the errors found while scanning |
+| [positions.slop](positions.slop) | [Text spans, node fields, lists and child indices](#where-the-parser-finds-text-and-children) |
 | [state.slop](state.slop) | The current token, lookahead, nodes and lists |
 | [parser.slop](parser.slop) | The grammar and error recovery |
 | [binder.slop](binder.slop) | Scopes, symbols, control flow and the rules of strict mode |
