@@ -9,7 +9,8 @@ the flags read by a conditional move or a setcc.
 from copy import copy
 import operator
 
-from . import bit_logic, codeproof, elf_library, integer_kernel
+from . import bit_logic, codeproof, elf_library, integer_kernel, replay_terms
+from .contracts import truncating_division
 
 
 ARGUMENTS = (7, 6, 2, 1, 8, 9)
@@ -192,6 +193,12 @@ class Machine:
             value += self.read(1 if mode == 1 else 4, extend=True)
         self.put((part >> 3 & 7)+self.r, bits, value)
 
+    def operand(self, value):
+        if self.ops is replay_terms:
+            from . import linked_integer
+            return linked_integer.operand(self.proof, value, self.path)
+        return self.proof.operand(value)
+
     def divide(self, bits, denominator, is_signed):
         # div and idiv read the entire high:low pair and can fault even
         # when only the remainder is used. Read all operands before
@@ -206,17 +213,17 @@ class Machine:
             # put/get narrows a register value. Narrowing this particular
             # expression cannot change either of its two possible words.
             expected = extension % modulus
-            if self.ops.is_true(self.ops.simplify(high == expected)):
+            if high.eq(expected) or self.ops.is_true(self.ops.simplify(high == expected)):
                 dividend = signed(self.ops, low, bits)
             else:
                 dividend = signed(self.ops, high, bits)*modulus + low
-            dividend, d = self.proof.operand(dividend), self.proof.operand(d)
-            magnitude = self.ops.Abs(dividend) / self.ops.Abs(d)
-            q = self.ops.If((dividend < 0) == (d < 0), magnitude, -magnitude)
-            r = dividend - q*d
+            dividend, d = self.operand(dividend), self.operand(d)
+            q, r = truncating_division(self.ops, dividend, d)
             fits = self.ops.And(-(modulus//2) <= q, q < modulus//2)
         else:
             dividend = high*modulus + low
+            if self.ops is replay_terms:
+                dividend, denominator = self.operand(dividend), self.operand(denominator)
             q, r = dividend / denominator, dividend % denominator
             # q < 2^bits iff the upper word is below the divisor.
             fits = high < denominator

@@ -138,7 +138,7 @@ class Certificates(unittest.TestCase):
                            (builds.INCREMENT.replace("< 255", "< 256"), "out_of_range"),
                            (builds.INCREMENT.replace("n < 255", "n > 255"), "empty_domain"),
                            ("fn main()->usize ensures out>=0 = 0\n", "vacuous_postcondition"),
-                           ((builds.EXAMPLES/"divide_or.slop").read_text(), "certificate_profile")):
+                           ((builds.EXAMPLES/"parallel_count.slop").read_text(), "certificate_profile")):
             with self.subTest(expected=code):
                 self.source.write_text(text)
                 error = self.call("certify", self.source, "--no-z3", "-o", self.output, "--json", status=1)
@@ -252,8 +252,7 @@ class Certificates(unittest.TestCase):
 
     def test_unsupported_unsound_and_inconclusive_runs_preserve_last_good_file(self):
         self.output.write_bytes(b"previous")
-        for name in ("divide_or","parallel_count"):
-            self.denied(lambda: self.write(name), "certificate_profile")
+        self.denied(lambda: self.write("parallel_count"), "certificate_profile")
         for edit, code in (("add_one(255)", "precondition"), ("add_one(40)", "postcondition")):
             self.source.write_text(builds.INCREMENT.replace("add_one(41)", edit))
             self.denied(lambda: certify.certify(self.source, compiler=builds.COMPILER, output=self.output), code)

@@ -17,6 +17,17 @@ SPLIT = (binary.EXAMPLES / "split.slop").read_text()
 INTEGERS = ("u8", "u16", "u32", "u64", "usize", *signed.SIGNED)
 
 
+def pair(ty):
+    guard = f"d!=0 && !(x=={ty}.min && d== -1)" if ty in signed.SIGNED else "d>0"
+    return f"""type Pair = {{q:{ty},r:{ty}}}
+fn f(x d:{ty})->Pair requires {guard}
+ ensures out.q*d+out.r==x
+ ensures if d>0 then -d<out.r<d else d<out.r< -d
+ ensures out.r==0 || ((out.r<0)==(x<0))
+= Pair(x/d,x%d)
+"""
+
+
 class VariableArithmetic(unittest.TestCase):
     setUp = focus.FocusProofTests.setUp
     query = focus.FocusProofTests.query
@@ -51,14 +62,7 @@ class VariableArithmetic(unittest.TestCase):
 
     def test_division_identity_and_remainder_range_in_every_type(self):
         for ty in INTEGERS:
-            guard = f"d!=0 && !(x=={ty}.min && d== -1)" if ty in signed.SIGNED else "d>0"
-            data = self.export(f"""type Pair = {{q:{ty},r:{ty}}}
-fn f(x d:{ty})->Pair requires {guard}
- ensures out.q*d+out.r==x
- ensures if d>0 then -d<out.r<d else d<out.r< -d
- ensures out.r==0 || ((out.r<0)==(x<0))
-= Pair(x/d,x%d)
-""")
+            data = self.export(pair(ty))
             for bits in (32, 64):
                 with self.subTest(ty=ty, bits=bits):
                     report = contracts.Program(dict(data, usize_bits=bits)).verify()

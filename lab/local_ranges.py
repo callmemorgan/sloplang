@@ -112,7 +112,8 @@ def arrays(ground, terms):
     # integer index. In particular, a final run extends to the right.
     samples = {}
     for i, node in enumerate(ground.nodes):
-        if node[0] == "read":
+        # A division in an inactive arm may have no index value.
+        if node[0] == "read" and terms[node[2]] is not None:
             samples.setdefault(node[1], {})[terms[node[2]]] = terms[i]
     result = {}
     for name, cells in samples.items():
@@ -144,13 +145,15 @@ def extend(probe, terms, cells, truth):
         elif op == "read":
             value, changes = cells.get(args[0], (0, ()))
             index = at(args[1])
-            for pos, item in changes:
-                if pos > index:
-                    break
-                value = item
+            if index is None:
+                value = None
+            else:
+                for pos, item in changes:
+                    if pos > index:
+                        break
+                    value = item
         else:
-            operands = [("bool" if type(v) is bool else "int", v) for v in map(at, args)]
-            value = kernel.value_of([*operands, (op, *range(len(args)))], [])
+            value = kernel.operation_value(op, [at(i) for i in args])
         extra.append(value)
     return at(probe.rules[-1])
 
@@ -159,7 +162,7 @@ def collisions(ground, terms):
     """Two reads may disagree only at different addresses in the same array."""
     seen = {}
     for i, node in enumerate(ground.nodes):
-        if node[0] == "read":
+        if node[0] == "read" and terms[node[2]] is not None:
             key = node[1], terms[node[2]]
             other = seen.setdefault(key, i)
             if terms[i] != terms[other]:

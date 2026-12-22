@@ -3,7 +3,7 @@
 from hashlib import sha256
 import json
 
-from . import integer_kernel as kernel, product_kernel, slice_terms
+from . import division_kernel, integer_kernel as kernel, product_kernel, slice_terms
 from .focus_proof import Failure
 
 
@@ -15,6 +15,7 @@ OUTPUT_FORMAT = "slop-output-1"
 VECTOR_FORMAT = "slop-vector-1"
 COUNT_FORMAT = "slop-count-1"
 PRODUCT_FORMAT = "slop-product-1"
+DIVISION_FORMAT = "slop-division-1"
 RANGE_FORMATS = (RANGE_FORMAT, BYTE_FORMAT, OUTPUT_FORMAT, VECTOR_FORMAT, COUNT_FORMAT)
 MAX_SIZE = 8 * 1024 * 1024
 MAX_QUESTIONS = 8192
@@ -79,6 +80,7 @@ def profile(program):
             if not any(item.node.has_variable_divisor(program.bounds)
                        for group in groups for item in group.values()):
                 return PRODUCT_FORMAT
+            return DIVISION_FORMAT
         if program.logic == "AUFLIA":
             if "count_byte" in program.called_names:
                 return COUNT_FORMAT
@@ -87,7 +89,7 @@ def profile(program):
             if program.output.expand:
                 return OUTPUT_FORMAT
             return BYTE_FORMAT if program.byte_terms else RANGE_FORMAT
-    reject("certificates do not yet cover variable divisors or parallel reductions",
+    reject("certificates do not yet cover parallel reductions",
            "certificate_profile")
 
 
@@ -111,7 +113,8 @@ class Evidence:
         if self.bound:
             reject("a certificate is for one verification run")
         self.format = profile(program)
-        self.ranges = self.format in RANGE_FORMATS or self.format == PRODUCT_FORMAT and program.quantified
+        self.ranges = self.format in RANGE_FORMATS or (
+            self.format in (PRODUCT_FORMAT, DIVISION_FORMAT) and program.quantified)
         self.slices = program.typed_slices and not self.ranges
         # Paths and cache identities are machine-local. Bind the content
         # and order of every module and regenerate the resolved program.
@@ -207,7 +210,7 @@ class Evidence:
             return True
         if set(row) != {"question", "refutation"}:
             reject("expected exactly one witness or refutation")
-        product_kernel.Problem(nodes, self.budget).refute(row["refutation"], self.budget)
+        division_kernel.Problem(nodes, self.budget).refute(row["refutation"], self.budget)
         return False
 
     def probe(self):
@@ -244,7 +247,7 @@ class Evidence:
                 row["witness"] = [z3.is_true(v) if z3.is_bool(v) else v.as_long() for v in values]
             else:
                 budget = kernel.Budget()
-                row["refutation"] = refutation(product_kernel.Problem(nodes, budget), budget)
+                row["refutation"] = refutation(division_kernel.Problem(nodes, budget), budget)
             # Search is untrusted. Replay every step before accepting it.
             witness = self.check(nodes, row)
             if model is None and witness:

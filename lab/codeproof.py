@@ -183,7 +183,8 @@ class Obligation:
 
     def operand(self, value):
         if self.spec.program.replaying:
-            return self.ops.simplify(value)
+            from . import linked_integer
+            return linked_integer.operand(self, value)
         import z3
 
         # Sign extension, truncation and moves often preserve an argument.

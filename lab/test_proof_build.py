@@ -112,7 +112,7 @@ class ProofBuilds(unittest.TestCase):
         self.output.write_bytes(b"previous")
         self.env["CC"] = self.env["ZIG"] = self.script("forbidden", "touch invoked; exit 83")
         for text, code in ((builds.INCREMENT.replace("41", "255"), "precondition"),
-                           ((builds.EXAMPLES/"divide_or.slop").read_text(), "certificate_profile")):
+                           ((builds.EXAMPLES/"divide_or.slop").read_text().replace("d==0 ||", "", 2), "zero_divisor")):
             self.source.write_text(text)
             for command in (("run",), ("build", "-o", self.output), ("wasm", "-o", self.output)):
                 failure = self.call(*command, self.source, "--no-z3", "--json", status=1)

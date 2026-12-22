@@ -88,6 +88,61 @@ def impossible(form):
     return len(form) == 1 and form.get(0, 0) > 0
 
 
+def trunc_div(n, d):
+    """Exact signed quotient for a nonzero divisor, rounded toward zero."""
+    magnitude = abs(n) // abs(d)
+    return magnitude if (n < 0) == (d < 0) else -magnitude
+
+
+def operation_value(op, items):
+    """Propagate an undefined division until its value is immaterial."""
+    if op == "if":
+        test, yes, no = items
+        if test is not None:
+            return yes if test else no
+    elif op in ("and", "or"):
+        decisive = op == "or"
+        if any(v is decisive for v in items):
+            return decisive
+        return None if None in items else not decisive
+    elif op == "=>":
+        if items[0] is False or items[1] is True:
+            return True
+        return None if None in items else False
+    if None in items:
+        return None
+    if op == "not":
+        return not items[0]
+    if op == "neg":
+        return -items[0]
+    a, b = items
+    if op == "=":
+        return a == b
+    if op == "!=":
+        return a != b
+    if op == "<=":
+        return a <= b
+    if op == "<":
+        return a < b
+    if op == ">=":
+        return a >= b
+    if op == ">":
+        return a > b
+    if op == "+":
+        return number(a+b)
+    if op == "-":
+        return number(a-b)
+    if op == "*":
+        return number(a*b)
+    if op == "quot":
+        return trunc_div(a, b) if b else None
+    if op == "div":
+        return a//b if b > 0 else None
+    if op == "mod":
+        return a % b if b > 0 else None
+    raise Unsupported("unknown operation")
+
+
 def values_of(nodes, witness):
     """Evaluate the original expression, including every Boolean connective."""
     if type(witness) is not list:
@@ -107,55 +162,24 @@ def values_of(nodes, witness):
         elif op in NEEDS_LOWERING:
             raise Unsupported("slice and range questions need the corresponding proof rules")
         else:
-            items = [values[i] for i in args]
-            if op == "and":
-                value = all(items)
-            elif op == "or":
-                value = any(items)
-            elif op == "not":
-                value = not items[0]
-            elif op == "=>":
-                value = not items[0] or items[1]
-            elif op == "if":
-                value = items[1] if items[0] else items[2]
-            elif op == "neg":
-                value = -items[0]
-            else:
-                a, b = items
-                if op == "=":
-                    value = a == b
-                elif op == "!=":
-                    value = a != b
-                elif op == "<=":
-                    value = a <= b
-                elif op == "<":
-                    value = a < b
-                elif op == ">=":
-                    value = a >= b
-                elif op == ">":
-                    value = a > b
-                elif op == "+":
-                    value = a+b
-                elif op == "-":
-                    value = a-b
-                elif op == "*":
-                    value = a*b
-                elif op in ("div", "mod") and b > 0:
-                    value = a//b if op == "div" else a % b
-                else:
-                    raise Unsupported("unknown operation or nonpositive divisor")
-        values.append(value if type(value) is bool else number(value))
+            value = operation_value(op, [values[i] for i in args])
+        values.append(value if value is None or type(value) is bool else number(value))
     if used != len(witness):
         raise Invalid("wrong number of witness values")
     return values
 
 
 def value_of(nodes, witness):
-    return values_of(nodes, witness)[-1]
+    value = values_of(nodes, witness)[-1]
+    if value is None:
+        raise Unsupported("division is undefined in this assignment")
+    return value
 
 
 def matches(nodes, witness):
-    value = value_of(nodes, witness)
+    value = values_of(nodes, witness)[-1]
+    if value is None:
+        return False
     if type(value) is not bool:
         raise Invalid("expected a Boolean question")
     return value

@@ -1,6 +1,6 @@
 """Find short linear refutations. The integer kernel checks every returned step."""
 
-from . import integer_kernel as kernel, product_kernel
+from . import integer_kernel as kernel, division_kernel
 
 
 def proof(rows, steps, last):
@@ -52,7 +52,7 @@ def compact(literals, steps):
     return [[literals[i] for i in used], proof]
 
 
-class SearchProblem(product_kernel.Problem):
+class SearchProblem(division_kernel.Problem):
     """Delay definitions until a branch uses them. The checker rebuilds all of them."""
 
     def __init__(self, nodes, budget=None):
@@ -81,8 +81,9 @@ class SearchProblem(product_kernel.Problem):
     def operation(self, op, args):
         variables, start = self.variables, len(self.clauses)
         result = super().operation(op, args)
-        if self.variables != variables:
-            # A fresh integer holds an if result or a division quotient.
+        # Delay only a single variable's definition. The quotient,
+        # remainder and product of a variable division share clauses.
+        if self.variables == variables+1:
             self.definitions[self.variables] = range(start, len(self.clauses))
             self.delayed.update(self.definitions[self.variables])
         return result
@@ -651,7 +652,7 @@ def product_inputs(nodes, problem, rows, budget):
 def evidence(nodes, budget, *, problem=None):
     """Propose a witness or a refutation. Neither is a verification result."""
     if problem is None:
-        problem = product_kernel.Problem(nodes, budget)
+        problem = division_kernel.Problem(nodes, budget)
     initial = problem.propagate(set(), budget)
     if initial is None:
         return {"refutation": []}

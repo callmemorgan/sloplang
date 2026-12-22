@@ -75,6 +75,15 @@ def encode(questions, *, ranges=False):
             return ("int", term.as_long())
         if z3.is_true(term) or z3.is_false(term):
             return ("bool", z3.is_true(term))
+        if kind == z3.Z3_OP_ITE and ty == "Int" and z3.is_app_of(term.arg(1), z3.Z3_OP_IDIV):
+            # Recognize only the exact truncation equation from the
+            # verifier. The two absolute values alone do not fix its sign.
+            left, right = term.arg(1).children()
+            if z3.is_app_of(left, z3.Z3_OP_ITE) and z3.is_app_of(right, z3.Z3_OP_ITE):
+                from .contracts import truncating_division
+                x, d = left.arg(1), right.arg(1)
+                if term.eq(truncating_division(z3, x, d)[0]):
+                    return ("quot", visit(x), visit(d))
         if kind == z3.Z3_OP_SELECT:
             array, index = term.children()
             if ty != "Int" or not z3.is_int(index):

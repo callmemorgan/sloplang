@@ -6,7 +6,7 @@ Consequently a refutation of the weaker ground question rules out a real
 model. A solution of that weaker question would prove nothing.
 """
 
-from . import count_kernel, integer_kernel as kernel, product_kernel, slice_terms
+from . import count_kernel, division_kernel, integer_kernel as kernel, slice_terms
 
 
 MAX_INSTANCES = 512
@@ -87,7 +87,7 @@ class Ground:
             pos = len(self.nodes)
             self.ids[key] = pos
             self.nodes.append(key)
-            if op in ("Int", "int", "+", "-", "neg", "*", "div", "mod", "read") or (
+            if op in ("Int", "int", "+", "-", "neg", "*", "div", "mod", "quot", "read") or (
                     op == "if" and args[1] in self.integers):
                 self.integers.add(pos)
         return self.ids[key]
@@ -209,7 +209,7 @@ class Ground:
         return lowered
 
     def problem(self, pairs=None):
-        return product_kernel.Problem(self.lower(pairs), self.budget)
+        return division_kernel.Problem(self.lower(pairs), self.budget)
 
 
 def check(nodes, evidence, budget, *, witness):

@@ -56,6 +56,8 @@ def truncating_division(ops, left, divisor):
         q = ops.If(left < 0, -((-left) / magnitude), left / magnitude)
         if divisor < 0:
             q = -q
+    elif hasattr(ops, "trunc_div"):
+        q = ops.trunc_div(left, divisor)
     else:
         magnitude = ops.Abs(left) / ops.Abs(divisor)
         q = ops.If((left < 0) == (divisor < 0), magnitude, -magnitude)

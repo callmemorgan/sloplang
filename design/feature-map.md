@@ -30,7 +30,7 @@ Two smaller tools would help here. A formatter should leave already formatted co
 | Functional code | Pipes, [scoped lambdas](card.md#scoped-lambdas), [two checked reductions](verification.md#checked-folds-over-borrowed-slices) and [a generic slice query proved at two widths](../examples/contracts/generic_first.slop) | Can the proof cover the [generic version](../examples/pipeline.slop) for every copyable element type? |
 | Read-only views | Records have distinct types. A `match` exposes the payload of one variant. | Can a token and a diagnostic share a read-only `span` interface while keeping their layouts and identities? When can a condition narrow a value's type? |
 | Effects and costs | [Native effects](card.md#effects-and-storage) follow ordinary calls and callbacks. | How should cleanup, suspension and indirect calls contribute to effects? Can the compiler report copies, allocations and remaining runtime checks? |
-| Arithmetic and proofs | [Fallible, wrapping and saturating operations](card.md#choose-an-overflow-policy). [Focus](verification.md#explicit-arithmetic-and-propagation) can prove signed and unsigned contracts across modules. | Can we support variable divisors while keeping solver work predictable? Which checks can a proof remove? |
+| Arithmetic and proofs | [Fallible, wrapping and saturating operations](card.md#choose-an-overflow-policy). [Focus](verification.md#explicit-arithmetic-and-propagation) can prove signed and unsigned contracts across modules. | Which checks can the compiler remove using a [proof of safe division](verification.md#division-certificates)? How can it show what it removed? |
 
 ### Read files without following symlinks
 

@@ -65,6 +65,11 @@ def simplify(ops, value, parts):
             no, _ = visit(args[2], modulus)
             return (yes if yes.eq(no) else ops.If(test, yes, no)), None
         if op in ("+", "-", "*") and len(args) == 2:
+            # In a signed remainder n - quot(n,d)*d, keep the original
+            # factors together. Narrowing only the outside d would hide
+            # the relationship between quotient and remainder.
+            if bare and op == "-" and args[1].op == "*" and args[1].args[0].op == "quot":
+                modulus = None
             x, u = visit(args[0], modulus)
             y, v = visit(args[1], modulus)
             if op == "*":
@@ -90,6 +95,8 @@ def simplify(ops, value, parts):
             # Dividing (k*x) mod (k*m) by k gives x mod m, even
             # for negative x. Both k and the word modulus are positive.
             x, bound = visit(args[0])
+            if bound is not None and bound <= k:
+                return ops.IntVal(0), 1
             head, items = unpack(x)
             if head == "mod" and (m := literal(items[1])) is not None and m > 0 and m % k == 0:
                 kind, factors = unpack(items[0])

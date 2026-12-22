@@ -102,7 +102,7 @@ def profile(compiler, program, solver):
              Path(__file__).with_name("tally.py"), Path(__file__).with_name("count_kernel.py"),
              Path(__file__).with_name("range_kernel.py"), Path(__file__).with_name("integer_terms.py"),
              Path(__file__).with_name("integer_kernel.py"), Path(__file__).with_name("product_kernel.py"),
-             Path(__file__).with_name("slice_terms.py"),
+             Path(__file__).with_name("division_kernel.py"), Path(__file__).with_name("slice_terms.py"),
              Path(__file__).with_name("prove_chunks.py"),
              Path(__file__).with_name("prove_receipts.py"), Path(__file__).with_name("prove_workers.py"),
              z3.z3.__file__, z3.z3core.__file__)

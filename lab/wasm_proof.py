@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 import operator
 
 from . import bit_logic, codeproof, integer_kernel
+from .contracts import truncating_division
 from .wasm_binary import Invalid, Reader, read
 
 
@@ -86,9 +87,8 @@ def binary(proof, op, bits, x, y, live):
             proof.require(ops.Implies(live, ops.Not(ops.And(x == width//2, y == width-1))),
                           "can overflow in signed division")
         a, b = proof.operand(signed(ops, x, bits)), proof.operand(signed(ops, y, bits))
-        q = ops.Abs(a) / ops.Abs(b)
-        q = ops.If((a < 0) == (b < 0), q, -q)
-        return q if op == 3 else a-q*b
+        q, r = truncating_division(ops, a, b)
+        return q if op == 3 else r
     if op == 7:
         mask = constant(ops, y)
         if mask is None and (other := constant(ops, x)) is not None:

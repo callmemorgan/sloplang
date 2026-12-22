@@ -145,12 +145,20 @@ class Problem(ModelProblem):
                     limits[key] = row
 
         def selected(x):
-            if x in self.choices:
+            # A match may carry a payload through several nested arms.
+            # Follow aliases only to earlier variables of the same DAG.
+            while x in self.choices:
+                budget.use()
                 guard, a, b = self.choices[x]
-                if guard in active:
-                    return a
-                if -guard in active:
-                    return b
+                if guard not in active and -guard not in active:
+                    break
+                arm = a if guard in active else b
+                if len(arm) != 1:
+                    return arm
+                y, coefficient = next(iter(arm.items()))
+                if coefficient != 1 or not 0 < y < x:
+                    return arm
+                x = y
             return {x: 1}
 
         for (x, y), z in self.products.items():

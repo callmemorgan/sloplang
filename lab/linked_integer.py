@@ -1,6 +1,6 @@
 """Discharge a linked-code obligation with independently checked integer steps."""
 
-from . import integer_kernel as kernel, integer_search, product_kernel, replay_terms
+from . import division_kernel, integer_kernel as kernel, integer_search, replay_terms
 from .codeproof import fail
 
 
@@ -8,6 +8,26 @@ def value(term, environment):
     nodes = replay_terms.encode_value(term)
     witness = [environment[node[1]] for node in nodes if node[0] in ("Int", "Bool")]
     return kernel.value_of(nodes, witness)
+
+
+def operand(proof, expression, path=None):
+    """Check a proposed operand on every input reaching this instruction."""
+    domain = proof.domain if path is None else [*proof.domain, path]
+    for original in proof.inputs.values():
+        if not replay_terms.is_int(original):
+            continue
+        if expression.eq(original):
+            return original
+        # A cast can sign-extend a narrow argument and then truncate
+        # it again. x86 also specializes operands within a single path.
+        try:
+            question = replay_terms.encode([*domain, expression != original])
+            steps = integer_search.refutation(kernel.Problem(question), kernel.Budget())
+            kernel.Problem(question).refute(steps, kernel.Budget())
+        except kernel.Invalid:
+            continue
+        return original
+    return expression
 
 
 def require(proof, condition, message, observed, original):
@@ -30,7 +50,7 @@ def require(proof, condition, message, observed, original):
                 raw = replay_terms.encode([*proof.domain, replay_terms.Not(original)])
                 linked_ranges.find(raw, kernel.Budget(), values=parts)
             mismatch(proof, message, observed, environment)
-        problem = product_kernel.Problem(question, kernel.Budget())
+        problem = division_kernel.Problem(question, kernel.Budget())
         try:
             steps = integer_search.refutation(problem, kernel.Budget())
         except kernel.Unsupported as error:
@@ -57,7 +77,7 @@ def require(proof, condition, message, observed, original):
             raise error
         # Construct the checker's clauses afresh. No state from search
         # other than the steps themselves can support a successful check.
-        product_kernel.Problem(question, kernel.Budget()).refute(steps, kernel.Budget())
+        division_kernel.Problem(question, kernel.Budget()).refute(steps, kernel.Budget())
     except kernel.Invalid as exc:
         fail("code_unknown", f"could not decide the code proof for {proof.name}",
              function=proof.name, detail=str(exc))

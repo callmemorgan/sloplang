@@ -231,7 +231,11 @@ def If(test, yes, no):
 
 
 def Abs(value):
-    return If(value < 0, -value, value)
+    return If(value > 0, value, -value)
+
+
+def trunc_div(left, right):
+    return Term("Int", "quot", term(left, "Int"), term(right, "Int"))
 
 
 def substitute(value, *pairs):

@@ -2,6 +2,7 @@
 
 import z3
 
+from .contracts import truncating_division
 from . import integer_kernel as kernel, integer_search, range_instances, range_kernel
 
 
@@ -65,6 +66,7 @@ OPS = {
     "<": lambda x,y: x<y, "<=": lambda x,y: x<=y, ">": lambda x,y: x>y, ">=": lambda x,y: x>=y,
     "+": lambda x,y: x+y, "-": lambda x,y: x-y, "*": lambda x,y: x*y,
     "mod": lambda x,y: x%y, "div": lambda x,y: x/y,
+    "quot": lambda x,y: truncating_division(z3, x, y)[0],
 }
 
 
@@ -274,6 +276,13 @@ def evidence(nodes, variables, model, count, count_clause=None):
             rule = ground.instance(action)
             expressions = terms(ground, expressions)
             solver.add(expressions[rule])
+    # The solver can settle 0/d even with d < 0. The integer rules for
+    # logical division need d > 0, which can follow from the cell type
+    # and a nonzero guard. Include those actual range instances as well.
+    if fixed is None and any(n[0] in ("div", "mod", "quot") and ground.nodes[n[2]][0] != "int"
+                             for n in ground.nodes):
+        from . import local_ranges
+        local_ranges.product_bounds(ground)
     result = {"instances": ground.actions}
     pairs = read_pairs(ground, count) if fixed is None else None
     if pairs is not None:

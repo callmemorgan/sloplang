@@ -37,7 +37,7 @@ fn main()->usize ensures out==0 = if quotient(-17,5)== -3 then 0 else 1
 """
 
 
-class GuardChecks(unittest.TestCase):
+class DivisionGuards:
     setUp = builds.VerifiedBuild.setUp
 
     def spec(self, bits=32):
@@ -150,6 +150,17 @@ class GuardChecks(unittest.TestCase):
             codeproof.finish_paths(proof, [(proof.raw[1] != 0, proof.raw[0] / proof.raw[1])])
         self.assertEqual(issue.exception.fields["inputs"]["d"], 0)
 
+    def test_reject_invalid_targets_block_types_and_stacks(self):
+        spec = self.spec()
+        for text in ("03 40 0b", "02 7f 41 01 0b", "05", "0c 00", "02 40 0c 01 0b", "02 40 0d 00 0b",
+                     "41 00 02 40 0b", "02 40 41 00 0b", "02 40 41 00 0c 00 0b",
+                     "41 01 04 40 05 05 0b", "41 01 0f 01", "02 40 "*(wasm_proof.MAX_DEPTH+1),
+                     "02 40 "+"41 00 0d 00 "*(wasm_proof.MAX_EDGES+1)+"0b"):
+            with self.subTest(text=text[:60]), self.assertRaises(wasm_binary.Invalid):
+                wasm_proof.body(codeproof.Obligation(spec, "ratio"), bytes.fromhex("00 "+text+" 0b"), False)
+
+
+class GuardChecks(DivisionGuards, unittest.TestCase):
     def test_partial_register_write_cannot_hide_or_invent_bits(self):
         proof = codeproof.Obligation(self.spec(), "ratio")
         machine = x86_proof.Machine(proof, b"")
@@ -162,15 +173,6 @@ class GuardChecks(unittest.TestCase):
         machine.put(1, 16, z3.IntVal(42))
         with self.assertRaisesRegex(verified.Failure, "unspecified register bits"):
             machine.get(1, 32)
-
-    def test_reject_invalid_targets_block_types_and_stacks(self):
-        spec = self.spec()
-        for text in ("03 40 0b", "02 7f 41 01 0b", "05", "0c 00", "02 40 0c 01 0b", "02 40 0d 00 0b",
-                     "41 00 02 40 0b", "02 40 41 00 0b", "02 40 41 00 0c 00 0b",
-                     "41 01 04 40 05 05 0b", "41 01 0f 01", "02 40 "*(wasm_proof.MAX_DEPTH+1),
-                     "02 40 "+"41 00 0d 00 "*(wasm_proof.MAX_EDGES+1)+"0b"):
-            with self.subTest(text=text[:60]), self.assertRaises(wasm_binary.Invalid):
-                wasm_proof.body(codeproof.Obligation(spec, "ratio"), bytes.fromhex("00 "+text+" 0b"), False)
 
     def test_argument_replacement_needs_a_proof_of_equality(self):
         proof = codeproof.Obligation(self.spec(8), "quotient")

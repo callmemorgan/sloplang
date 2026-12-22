@@ -741,7 +741,7 @@ The [status filter](examples/contracts/service.slop) comes with a [saved proof](
 make check-certificate
 ```
 
-This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It creates native proofs for the [TypeScript reader](#prove-the-typescript-reader-from-source) and for the filter with both imports, along with a WebAssembly proof for binary search. It checks all three new proofs and replays 17 saved proofs for the 32-bit WebAssembly target. You do not need Zig or Z3 to run this command. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
+This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It creates native proofs for the [TypeScript reader](#prove-the-typescript-reader-from-source) and for the filter with both imports, along with a WebAssembly proof for binary search. It checks all three new proofs and replays 19 saved proofs for the 32-bit WebAssembly target. You do not need Zig or Z3 to run this command. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
 
 To make a new proof for your native target, [set up verification](#verify-a-program-before-you-run-it) and run both commands from the repository root.
 
@@ -761,7 +761,7 @@ For a module without a `main` function, name a contracted function with `--libra
 ./slop certify examples/contracts/batches.slop --target wasm32-wasi -o build/boxes.proof
 ```
 
-[The certificate checker](design/verification.md#source-proof-certificates) handles linear integer arithmetic, [products of variables](#prove-a-product-and-a-division), Booleans, reads from typed integer slices, [byte strings](#build-a-byte-search-without-z3), [claims about every index in a range](#find-the-first-maximum), [sequential output](#prove-what-a-program-prints), [owned vectors](#prove-what-an-append-preserves) and [byte counts](#prove-recursion-across-files). It can check loops, recursion, records and variants that use those operations. It stops if it cannot build or check the proof. Other verified programs can still use `./slop check`.
+[The certificate checker](design/verification.md#source-proof-certificates) handles linear integer arithmetic, [multiplication and division](#prove-a-product-and-a-division), Booleans, reads from typed integer slices, [byte strings](#build-a-byte-search-without-z3), [claims about every index in a range](#find-the-first-maximum), [sequential output](#prove-what-a-program-prints), [owned vectors](#prove-what-an-append-preserves) and [byte counts](#prove-recursion-across-files). It can check loops, recursion, records and variants that use those operations. It stops if it cannot build or check the proof. Other verified programs can still use `./slop check`.
 
 ## Build without Z3 or a saved proof
 
@@ -826,7 +826,7 @@ On Linux x86-64 you can use that new proof to check a real executable, still wit
 
 The executable exits with status zero. Slop checks the exit instructions separately from the source proof.
 
-`--no-z3` changes how Slop searches for a proof. Verification stays on. Try it with linear integer arithmetic, [products](#prove-a-product-and-a-division), Booleans, [read-only integer slices](#replay-a-proof-about-a-slice), [bounded ranges](#find-the-first-maximum), [byte strings](#build-a-byte-search-without-z3), [owned vectors](#prove-what-an-append-preserves) and [byte counts](#prove-recursion-across-files). The [local search](design/verification.md#local-proof-search) has a work limit. If it cannot finish a proof, the command fails and leaves any previous proof in place. Ordinary `certify` uses Z3 and can find proofs that local search misses.
+`--no-z3` changes how Slop searches for a proof. Verification stays on. Try it with linear integer arithmetic, [multiplication and division](#prove-a-product-and-a-division), Booleans, [read-only integer slices](#replay-a-proof-about-a-slice), [bounded ranges](#find-the-first-maximum), [byte strings](#build-a-byte-search-without-z3), [owned vectors](#prove-what-an-append-preserves) and [byte counts](#prove-recursion-across-files). The [local search](design/verification.md#local-proof-search) has a work limit. If it cannot finish a proof, the command fails and leaves any previous proof in place. Ordinary `certify` uses Z3 and can find proofs that local search misses.
 
 ## Prove the TypeScript reader from source
 
@@ -1245,27 +1245,37 @@ With Zig installed, try the [WebAssembly proof](examples/contracts/area-wasm.pro
 
 The [product proof](design/verification.md#product-certificates) covers every pair of `u32` inputs. You can recheck a finished file without a linker or permission to run it.
 
-[Signed division](examples/contracts/split.slop) handles two failures. A zero divisor returns `Err(ZeroDivisor)`. Dividing the smallest `i32` by `-1` returns `Err(TooLarge)`. Otherwise the quotient and remainder must reconstruct the dividend.
+[Signed division](examples/contracts/split.slop) handles two failures. A zero divisor returns `Err(ZeroDivisor)`. Dividing the smallest `i32` by `-1` returns `Err(TooLarge)`. Otherwise the quotient and remainder must reconstruct the dividend. For `split(-17,5)` the quotient is `-3` and the remainder is `-2`, since `-3*5 + (-2) == -17`.
 
 ```sh
-./slop check examples/contracts/split.slop
-./slop focus split --file examples/contracts/split.slop --prove --replace 'if d==0' 'if d==1'
+./slop check examples/contracts/split.slop --no-z3
+./slop certify examples/contracts/split.slop --target wasm32-wasi --recheck examples/contracts/split-wasm.proof
+./slop focus split --file examples/contracts/split.slop --prove --no-z3 --replace 'if d==0' 'if d==1'
 ```
 
-The edit lets zero reach the division. In a contract, use `trunc_div(n,d)` and `trunc_rem(n,d)` for [machine rounding](design/verification.md#signed-arithmetic). Use `/` and `%` for mathematical division with a positive divisor.
+The first command proves the source. The second replays the [saved proof](examples/contracts/split-wasm.proof). The last command tries an edit that lets zero reach the division. Slop reports `split(n=0, d=0)` and leaves the file alone.
+
+In a contract, use `trunc_div(n,d)` and `trunc_rem(n,d)` for [machine rounding](design/verification.md#signed-arithmetic). Use `/` and `%` for mathematical division with a positive divisor.
 
 ## Check a division in the linked code
 
 [The `divide_or` example](examples/contracts/divide_or.slop) takes a numerator, a divisor and a fallback. It returns the fallback when the divisor is zero or the quotient would overflow. For example, `divide_or(-17,5,7)` returns `-3` and `divide_or(42,0,7)` returns `7`.
 
-On Linux x86-64, build a [native library](#build-a-verified-native-library). With Zig you can also build a [WebAssembly module](#prove-the-linked-webassembly).
+On Linux x86-64, build a [native library](#build-a-verified-native-library) with the [saved source proof](examples/contracts/divide_or-native.proof). Then ask Slop to prove the source again and check the same library without Z3.
 
 ```sh
-./slop lib examples/contracts/divide_or.slop --export divide_or -o build/divide.so
-./slop wasm examples/contracts/divide_or.slop --export divide_or -o build/divide.wasm
+./slop lib examples/contracts/divide_or.slop --export divide_or --proof examples/contracts/divide_or-native.proof -o build/divide.so
+./slop lib examples/contracts/divide_or.slop --export divide_or --no-z3 --recheck build/divide.so
 ```
 
-Both commands [check the linked instructions](design/verification.md#guarded-division-in-linked-code) for every combination of the three `i32` inputs. Slop must prove that both unsafe cases skip the division and that every path returns the right result.
+With Zig installed, you can do the same for [WebAssembly](#prove-the-linked-webassembly).
+
+```sh
+./slop wasm examples/contracts/divide_or.slop --export divide_or --proof examples/contracts/divide_or-wasm.proof -o build/divide.wasm
+./slop wasm examples/contracts/divide_or.slop --export divide_or --no-z3 --recheck build/divide.wasm
+```
+
+For both targets, Slop [checks the linked instructions](design/verification.md#guarded-division-in-linked-code) for every combination of the three `i32` inputs. Slop must prove that both unsafe cases skip the division and that every path returns the right result.
 
 ## Split a signed day count
 

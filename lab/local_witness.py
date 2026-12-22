@@ -65,7 +65,7 @@ def assignment(facts, witness):
         for i, node in enumerate(nodes):
             if node[0] in ("Int", "Bool"):
                 values[node] = terms[i]
-            elif node[0] == "read":
+            elif node[0] == "read" and terms[node[2]] is not None:
                 key = "Array", node[1]
                 values[key] = values.get(key, Cells()).store(terms[node[2]], terms[i])
     return Model(values, kernel.Budget(), complete=True)
