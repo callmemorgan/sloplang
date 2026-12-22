@@ -9,7 +9,7 @@ contracts. They never execute provided code or consult a compiler listing.
 from dataclasses import dataclass, field
 import operator
 
-from . import bit_logic, codeproof, integer_kernel
+from . import bit_logic, codeproof, integer_kernel, machine_words
 from .contracts import truncating_division
 from .wasm_binary import Invalid, Reader, read
 
@@ -105,6 +105,8 @@ def binary(proof, op, bits, x, y, live):
             if mask & (mask+unit) == 0:
                 return (x % (mask+unit)) / unit * unit
             return bit_logic.Words(ops).masked(x, mask, bits, False)
+    if op == 8 and not hasattr(ops, "Int2BV"):
+        return bit_logic.Words(ops).expand("|", x, y, 0, width-1)
     if op == 9:  # xor with an all-ones word complements every bit
         if constant(ops, y) == width-1:
             return width-1-x
@@ -137,6 +139,7 @@ def body(proof, data, exits):
         count = code.count(MAX_LOCALS - len(slots))
         slots.extend([(code.width(), ops.IntVal(0))] * count)
     stack = []
+    or_value = None
 
     def pop(expect=None):
         if not stack:
@@ -248,11 +251,19 @@ def body(proof, data, exits):
             y, x = pop(bits), pop(bits)
             if rel in (2, 4, 6, 8):
                 x, y = signed(ops, x, bits), signed(ops, y, bits)
-            flag(CMP[rel](x, y))
+            if or_value is not None and rel in (3, 5, 7, 9):  # unsigned lt, gt, le, ge
+                if rel in (5, 7):
+                    x, y = y, x
+                less = machine_words.unsigned_less(ops, x, y, or_value)
+                flag(ops.Not(less) if rel in (7, 9) else less)
+            else:
+                flag(CMP[rel](x, y))
         elif 0x6a <= op <= 0x78 or 0x7c <= op <= 0x8a:
             bits, index = (32, op-0x6a) if op < 0x7c else (64, op-0x7c)
             y, x = pop(bits), pop(bits)
             push(bits, binary(proof, index, bits, x, y, live))
+            if index == 8:
+                or_value = stack[-1][1], x, y
         elif op == 0xa7:
             push(32, pop(64))
         elif op in (0xac, 0xad):

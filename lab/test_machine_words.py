@@ -134,6 +134,38 @@ class WordTests(unittest.TestCase):
             with self.assertRaises(verified.Failure):
                 x86_proof.Machine(wasm.Concrete((), 32, ()), bytes.fromhex(body)).verify()
 
+    def test_width_test_uses_only_the_word_produced_by_or(self):
+        for ops in (z3, replay_terms):
+            x, y = ops.Int("x"), ops.Int("y")
+            word = x86_proof.logical(ops, "or", x, y, 4)
+            prior = word, x, y
+            for n in (0, 1, 2, 3, 4, 5, 7, 8, 13, 14, 15):
+                limit = ops.IntVal(n)
+                for a, b in ((word, limit), (limit, word), (word % 4, limit), (limit, word % 4)):
+                    test = machine_words.unsigned_less(ops, a, b, prior)
+                    if ops is z3:
+                        solver = z3.Solver()
+                        solver.add(0 <= x, x < 16, 0 <= y, y < 16, test != (a < b))
+                        self.assertEqual(solver.check(), z3.unsat)
+                    else:
+                        for i, j in product(range(4, 9), repeat=2):
+                            env = {"x": i, "y": j}
+                            expected = linked_integer.value(a, env) < linked_integer.value(b, env)
+                            self.assertEqual(linked_integer.value(test, env), expected)
+
+    def test_shifted_or_retest_observes_overwrites_and_operand_width(self):
+        # mov rax,rdi; or rax,rsi; shr rax,16. Replace or narrow the
+        # shifted word before test. A stale zero flag would be unsound.
+        for a, b in ((0, 0), (1, 65535), (65536, 0), (3, 1 << 63)):
+            shifted = (a|b) >> 16
+            for body, zero in (("48 85 c0", shifted == 0), ("85 c0", shifted % 2**32 == 0),
+                               ("b0 01 48 85 c0", False), ("31 c0 48 85 c0", True),
+                               ("48 85 f8", shifted & a == 0)):
+                probe = wasm.Concrete((64, 64), 32, (a, b))
+                data = bytes.fromhex("48 89 f8 48 09 f0 48 c1 e8 10 "+body+" 0f 94 c0 0f b6 c0 c3")
+                x86_proof.Machine(probe, data).verify()
+                self.assertEqual(int(probe.answer), int(zero))
+
     def test_shifting_every_bit_but_the_sign_keeps_the_architectural_flags(self):
         for bits, prefix in ((8,"c0"), (16,"66 c1"), (32,"c1"), (64,"48 c1")):
             mask = (1 << bits)-1

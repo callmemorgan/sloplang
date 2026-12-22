@@ -127,3 +127,44 @@ class Problem(product_kernel.Problem):
                 # Only a unit divisor can preserve a nonzero magnitude.
                 self.imply((*guards, -unit, -self.le(x, {})), -self.le(x, quotient))
                 self.imply((*guards, -self.le(y, x)), self.le(quotient, {}), self.le(x, remainder))
+
+
+class InstructionProblem(Problem):
+    """Extra arithmetic facts for linked code.
+
+    The instruction checker constructs and replays its proof in memory.
+    Keep these extra clauses out of saved source proof row numbers.
+    """
+
+    def strengthen(self, rows):
+        super().strengthen(rows)
+        for (signed, dividend, divisor), (q, _) in self.divisions.items():
+            if not signed or len(divisor) != 1:
+                continue
+            (index, coefficient), = divisor
+            if index and coefficient == 1:
+                self.signed_limits(dict(dividend), dict(divisor), q, index)
+
+    def signed_limits(self, a, d, q, index):
+        """Turn a truncating quotient comparison into a product comparison.
+
+        Truncation toward zero is floor for a nonnegative ratio, ceiling
+        otherwise. Multiplication by a negative divisor reverses order.
+        Each equivalence requires a nonzero divisor of the stated sign.
+        """
+        for (i, j), result in self.products.items():
+            self.budget.use()
+            if index not in (i, j):
+                continue
+            x = {j if i == index else i: 1}
+            if x == q:
+                continue
+            product = {result: 1}
+            nonnegative = self.le({}, a)
+            for positive, divisor in ((True, d), (False, neg(d))):
+                valid = -self.le(divisor, {})
+                for plus, sign in ((True, nonnegative), (False, -nonnegative)):
+                    limit = self.le(x, q) if plus == positive else self.le(q, x)
+                    fits = self.le(product, a) if plus else self.le(a, product)
+                    self.imply((valid, sign, limit), fits)
+                    self.imply((valid, sign, fits), limit)

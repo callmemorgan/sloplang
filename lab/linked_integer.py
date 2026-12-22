@@ -50,7 +50,7 @@ def require(proof, condition, message, observed, original):
                 raw = replay_terms.encode([*proof.domain, replay_terms.Not(original)])
                 linked_ranges.find(raw, kernel.Budget(), values=parts)
             mismatch(proof, message, observed, environment)
-        problem = division_kernel.Problem(question, kernel.Budget())
+        problem = division_kernel.InstructionProblem(question, kernel.Budget())
         try:
             steps = integer_search.refutation(problem, kernel.Budget())
         except kernel.Unsupported as error:
@@ -77,7 +77,7 @@ def require(proof, condition, message, observed, original):
             raise error
         # Construct the checker's clauses afresh. No state from search
         # other than the steps themselves can support a successful check.
-        division_kernel.Problem(question, kernel.Budget()).refute(steps, kernel.Budget())
+        division_kernel.InstructionProblem(question, kernel.Budget()).refute(steps, kernel.Budget())
     except kernel.Invalid as exc:
         fail("code_unknown", f"could not decide the code proof for {proof.name}",
              function=proof.name, detail=str(exc))

@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **V29b. [Check overflow guards in optimized code](design/verification.md#how-the-compiler-checks-a-product).** Slop now checks saturating multiplication at every unsigned width in the tested Linux x86-64 and WebAssembly builds. The checker can also recognize two bounds tests combined into a single bitwise OR.
 - **V29a. [Check multiplication at the 64-bit limit](GUIDE.md#check-multiplication-at-the-64-bit-limit).** Standalone WebAssembly builds can now link `u64` overflow checks that previously failed on a missing `__multi3` helper. The new contract case checks saturation, wrapping and a caller’s fallback in the source and demonstrates how to check the linked instructions.
 - **V28f. [Prove the full contract suite without Z3](GUIDE.md#check-the-contract-suite-without-z3).** `make check-no-z3` generates and replays fresh source proofs, then runs every contract case. This includes ordered output from parallel workers and a supervised count that can report a missing reply.
 - **V28e. [Prove division without Z3](GUIDE.md#check-a-division-in-the-linked-code).** Slop can now check a divisor supplied by the caller. Prove that the quotient and remainder reconstruct the input, then check the linked `divide_or` function on Linux x86-64 and WebAssembly.

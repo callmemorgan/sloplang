@@ -73,6 +73,7 @@ A program should say what it promises and carry enough information for the compi
 | V28e · [Division certificates](verification.md#division-certificates) · Delivered | Prove the quotient and remainder for all ten integer types without Z3. Check the linked `divide_or` function on Linux x86-64 and WebAssembly. Catch a missing guard or a wrong fallback. |
 | V28f · [Parallel certificates](verification.md#parallel-certificates) · Delivered | Prove and run all 41 contract cases without Z3. Check worker preconditions, output order and confirmation. Reject a total based on an unconfirmed reply. |
 | V29a · [64-bit overflow checks](verification.md#unsigned-64-bit-multiplication) · Delivered | Link a standalone WebAssembly module without a wide multiplication helper. Verify a handwritten limit check, saturation, a fallback and wrapping on both WebAssembly and Linux x86-64. |
+| V29b · [Optimized overflow checks](verification.md#how-the-compiler-checks-a-product) · Delivered | Verify unsigned saturation at every width. Check two combined bounds and report a failing input when a strict comparison becomes inclusive. |
 
 [Try a small edit](../tools/focus.md#prove-a-generic-variant) that breaks a contract at one integer width and leaves the other intact.
 

@@ -2,6 +2,7 @@
 
 from itertools import product
 import json
+import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -10,10 +11,10 @@ from unittest.mock import patch
 
 import z3
 
-from lab import (certificates, integer_kernel as k, integer_search, linked_integer,
+from lab import (certificates, codeproof, integer_kernel as k, integer_search, linked_integer,
                  product_kernel, replay_terms as rt, test_byte_contracts as binary,
                  test_linked_proof as linked, test_variable_arithmetic as examples,
-                 test_verified as builds, test_wasm_proof as fixtures, verified, wasm_proof)
+                 test_verified as builds, test_wasm_proof as fixtures, verified, wasm_proof, x86_proof)
 from tools import certify
 
 
@@ -218,6 +219,91 @@ class ProductCertificates(unittest.TestCase):
                 actual = failure["outcome"]["out"]
                 n, rate = (failure["inputs"][k] for k in ("n", "rate"))
                 self.assertNotEqual(actual, min(n*rate, 2**64-1))
+
+    def test_signed_machine_division_in_an_unsigned_overflow_guard(self):
+        # Widen each byte before idiv. Saturate when x > trunc(255/y).
+        # Changing jg to jge makes 1*254 return 255. The exact limit
+        # 1*255 alone cannot distinguish the two implementations.
+        self.source.write_text(policies("u8"))
+        command = verified.command_for(builds.COMPILER, builds.ROOT, self.source)
+        code = bytes.fromhex("40 84 f6 74 1b 31 d2 44 0f b6 c6 b8 ff 00 00 00 "
+                             "40 0f b6 cf 41 f7 f8 39 c1 b8 ff 00 00 00 7f 08 "
+                             "89 f0 0f af c7 0f b6 c0 c3")
+        for local in (True, False):
+            spec = codeproof.profile(verified.build_unit(command, no_z3=local)[2], ["sat"])
+            x86_proof.Machine(codeproof.Obligation(spec, "sat"), code).verify()
+            for at, byte in ((3, 0x75), (12, 253), (26, 254), (30, 0x7d)):
+                wrong = code[:at]+bytes([byte])+code[at+1:]
+                with self.assertRaises(verified.Failure) as err:
+                    x86_proof.Machine(codeproof.Obligation(spec, "sat"), wrong).verify()
+                issue = err.exception.fields
+                self.assertEqual(issue["code"], "code_mismatch", issue)
+                x, y = issue["inputs"]["x"], issue["inputs"]["y"]
+                if at == 3:
+                    self.assertEqual(y, 0)
+                else:
+                    self.assertNotEqual(issue["outcome"]["out"], min(x*y, 255))
+
+    def test_two_unsigned_bounds_in_a_single_wasm_comparison(self):
+        self.source.write_text("""pub fn fits(x y:u64)->Bool !{}
+  ensures out==(x<=4294967295 && y<=4294967295)
+= x<=4294967295 && y<=4294967295
+"""+fixtures.STATUS)
+        cmd = verified.command_for(builds.COMPILER, builds.ROOT, self.source, target=WASI)
+        for local in (True, False):
+            spec = codeproof.profile(verified.build_unit(cmd, no_z3=local)[2], ["fits"])
+            # Exercise both operand orders and both strictness choices.
+            for op in (0x54, 0x56, 0x58, 0x5a):
+                for width in (31, 32, 33):
+                    limit = (1 << width) - int(op >= 0x58)
+                    const = b"\x42"+fixtures.uleb(limit)
+                    word = bytes.fromhex("20 00 20 01 84")
+                    parts = word+const if op in (0x54, 0x58) else const+word
+                    raw = fixtures.module(parts+bytes([op]), name="fits", inputs=(64, 64))
+                    if width == 32:
+                        wasm_proof.validate(raw, spec)
+                    else:
+                        with self.assertRaises(verified.Failure) as err:
+                            wasm_proof.validate(raw, spec)
+                        issue = err.exception.fields
+                        self.assertEqual(issue["code"], "code_mismatch", issue)
+                        x, y = issue["abi_inputs"]
+                        self.assertNotEqual(max(x, y) < 2**32, issue["outcome"]["out"])
+
+    def check_unsigned_products(self, command):
+        types = ("u8", "u16", "u32", "u64", "usize")
+        self.source.write_text("".join(f"""pub fn sat_{ty}(x y:{ty})->{ty} !{{}}
+  ensures out==(if x*y>{ty}.max then {ty}.max else x*y)
+= x *| y
+""" for ty in types)+"""pub fn area(w h:u64)->u64 !{}
+  ensures out==(if w<=4294967295 && h<=4294967295 then w*h else 0)
+= if w<=4294967295 && h<=4294967295 then w*h else 0
+"""+fixtures.STATUS)
+        args = [command, self.source, "--export", "area"]
+        for ty in types:
+            args.extend(("--export", "sat_"+ty))
+        # Compare both checkers on the same linked bytes.
+        proof = self.check(*args, "--no-z3", "-o", self.output)
+        with patch.object(self, "env", dict(self.env, PYTHON=sys.executable)):
+            report = json.loads(self.call(*args, "--recheck", self.output, "--json").stdout)
+        self.assertEqual(proof["functions"], report["executable_proof"]["functions"])
+
+    @unittest.skipUnless(linked.NATIVE, "Linux x86-64 required")
+    def test_native_unsigned_products_at_every_width(self):
+        if json.loads(self.call("check", AREA, "--no-z3", "--json").stdout)["usize_bits"] == 32:
+            self.error("lib", AREA, "--export", "area", "--no-z3", "-o", self.output, expected="code_profile")
+            self.assertFalse(self.output.exists())
+            return
+        for cc in ("cc", "clang"):
+            if shutil.which(cc):
+                with self.subTest(cc=cc):
+                    self.env["CC"] = cc
+                    self.check_unsigned_products("lib")
+
+    @unittest.skipUnless(binary.ZIG, "Zig required")
+    def test_wasm_unsigned_products_at_every_width(self):
+        self.env["ZIG"] = binary.ZIG
+        self.check_unsigned_products("wasm")
 
     def check_scale(self, kind, target):
         args = (kind, SCALE, "--export", "capped", "--export", "scale_or", "--export", "low", "--export", "fits")

@@ -223,6 +223,14 @@ The [integer checker](../lab/linked_integer.py) uses the same input widths, inst
 
 The linked instructions have to fit the supported integer rules. Some valid source programs compile to code that needs additional reasoning, such as a variable bit mask. An unsupported instruction or an inconclusive check stops installation. Omit `--proof` to use the regular Z3-backed source and code checks.
 
+### How the compiler checks a product
+
+Suppose a function accepts two `u64` dimensions and multiplies them only if both fit in 32 bits. The compiler can replace the two comparisons with `(w | h) < 2^32`. Any high bit set in either dimension survives the OR. The [checker](../lab/machine_words.py) uses this fact only for the value produced by that instruction. A [test](../lab/test_machine_words.py) overwrites part of the register before a second comparison to make sure the old result cannot carry over.
+
+GCC can also widen two unsigned bytes and use signed division to check for overflow. For a positive divisor `d`, checking `x <= 255/d` means the same thing as checking `x*d <= 255`. The [instruction checker](../lab/division_kernel.py) tracks how division rounds toward zero and how multiplying by a negative divisor flips the inequality. The check for division by zero is separate. These extra facts apply to the linked instructions, so existing source proofs keep their original step numbers.
+
+The [tests](../lab/test_product_certificates.py) check saturation for `u8`, `u16`, `u32`, `u64` and `usize`. One test changes the machine instruction that selects the maximum from `>` to `>=`. For `1 * 255`, both paths return `255`. Checking a value just inside the limit catches the bug, since the altered function returns `255` for `1 * 254`.
+
 ### Checking division by five
 
 The TypeScript parser stores each list in five words. Its [`list_id` function](../apps/ts/positions.slop) divides the number of words by five to find the next list number. A C compiler can turn this division into a multiplication by a large constant followed by a shift of the upper half of the product.

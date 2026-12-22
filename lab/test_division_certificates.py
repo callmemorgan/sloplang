@@ -39,7 +39,7 @@ class DivisionRules(unittest.TestCase):
         nodes = [("Int", "n"), ("Int", "d"), ("Int", "x"), ("div", 0, 1),
                  ("mod", 0, 1), ("quot", 0, 1), ("*", 1, 2), ("-", 0, 1),
                  ("div", 7, 1), ("mod", 7, 1), ("bool", True)]
-        problem = division_kernel.Problem(nodes, k.Budget())
+        problem = division_kernel.InstructionProblem(nodes, k.Budget())
         ctx = z3.Context()
         n, d, x, q, r = z3.Ints("n d x q r", ctx)
         # Out of domain, even an arbitrary quotient must remain possible.
@@ -87,6 +87,25 @@ class DivisionRules(unittest.TestCase):
             self.assertIsNotNone(next(integer_search.assignments(problem, k.Budget()), None))
             with self.assertRaises(k.Invalid):
                 problem.refute([], k.Budget())
+
+    def test_signed_product_limits_reverse_only_for_the_right_signs(self):
+        a, d, x = rt.Ints("a d x")
+        q = rt.trunc_div(a, d)
+        for numerator, denominator, comparison, bound in (
+                (a >= 0, d > 0, x <= q, x*d <= a),
+                (a >= 0, d < 0, x >= q, x*d <= a),
+                (a < 0, d > 0, x >= q, x*d >= a),
+                (a < 0, d < 0, x <= q, x*d >= a)):
+            # Neither the signs of x nor word-size bounds are assumptions.
+            nodes = rt.encode([numerator, denominator, comparison != bound])
+            proof = integer_search.refutation(division_kernel.InstructionProblem(nodes, k.Budget()), k.Budget())
+            division_kernel.InstructionProblem(nodes, k.Budget()).refute(proof, k.Budget())
+        # With d=0 even a quotient inconsistent with the product must stay
+        # possible in the relaxation. The trap check is a separate obligation.
+        for n, wrong in ((1, -1), (-1, 1)):
+            nodes = rt.encode([a == n, d == 0, x == 0, q == wrong, x*d == 0])
+            problem = division_kernel.InstructionProblem(nodes, k.Budget())
+            self.assertIsNotNone(next(integer_search.assignments(problem, k.Budget()), None))
 
     def test_no_value_for_an_undefined_division_can_justify_a_witness(self):
         d = rt.Int("d")

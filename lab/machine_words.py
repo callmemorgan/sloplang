@@ -10,6 +10,24 @@ from . import replay_terms
 from .integer_kernel import MAX_NODES
 
 
+def unsigned_less(ops, x, y, disjunction):
+    """Use (a | b) < 2**k iff both unsigned operands fit k bits.
+
+    Keep the actual word for every other use. Identity ties the shortcut
+    to the exact value written by OR, even across register overwrites.
+    """
+    if disjunction is not None:
+        word, a, b = disjunction
+        if x is word or y is word:
+            constant = ops.simplify(y if x is word else x)
+            if ops.is_int_value(constant):
+                limit = constant.as_long() + (0 if x is word else 1)
+                if limit > 0 and limit & (limit-1) == 0:
+                    fits = ops.And(a < limit, b < limit)
+                    return fits if x is word else ops.Not(fits)
+    return x < y
+
+
 def simplify(ops, value, parts):
     bare = ops is replay_terms
     if not bare:

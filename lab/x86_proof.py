@@ -9,7 +9,7 @@ the flags read by a conditional move or a setcc.
 from copy import copy
 import operator
 
-from . import bit_logic, codeproof, elf_library, integer_kernel, replay_terms
+from . import bit_logic, codeproof, elf_library, integer_kernel, machine_words, replay_terms
 from .contracts import truncating_division
 
 
@@ -26,7 +26,13 @@ def signed(ops, value, bits):
 def product(ops, left, right):
     # A multiplier loaded into a register may still be a constant
     # after sign extension and truncation. Fold either closed operand.
-    return ops.simplify(left) * ops.simplify(right)
+    # Preserve the structure of open terms. Reassociating an addition
+    # can hide the high-word multiple from a later narrowing operation.
+    def fold(term):
+        reduced = ops.simplify(term)
+        return reduced if ops.is_int_value(reduced) else term
+
+    return fold(left) * fold(right)
 
 
 def logical(ops, op, x, y, bits):
@@ -62,7 +68,7 @@ class Machine:
         self.proof = proof
         self.ops = proof.ops
         self.path = self.ops.BoolVal(True)
-        self.or_value = None
+        self.or_value = self.shifted_or = None
         self.code = code
         self.external_trap = external_trap
         self.pos = 0
@@ -111,8 +117,6 @@ class Machine:
             self.put(reg-4, 16, self.get(reg-4, 8) + 256*(value % 256))
             return
         self.allowed(reg)
-        if self.or_value and self.or_value[0] == reg:
-            self.or_value = None
         low = value % (1 << bits)
         if bits >= 32:
             self.regs[reg] = (low, 64, low, bits)
@@ -127,7 +131,8 @@ class Machine:
             subtract = op in ("sub", "cmp", "dec")
             compute = operator.sub if subtract else operator.add
             if op not in ("inc", "dec"):
-                self.carry = x < y if subtract else x+y >= modulus
+                self.carry = (machine_words.unsigned_less(self.ops, x, y, self.or_value)
+                              if subtract else x+y >= modulus)
             exact = compute(signed(self.ops, x, bits), signed(self.ops, y, bits))
             self.overflow = self.ops.Or(exact < -(modulus//2), exact >= modulus//2)
             value = compute(x, y) % modulus
@@ -140,6 +145,8 @@ class Machine:
         else:
             self.zero = value == 0
             self.sign = value >= modulus//2
+        if op == "test" and x is y and self.shifted_or and x is self.shifted_or[0]:
+            self.zero = self.shifted_or[1]
         return value
 
     def condition(self, cc):
@@ -288,10 +295,12 @@ class Machine:
         self.sign, self.zero = out >= high, out == 0
         # A common width test is (x | y) >> 32 == 0. The high
         # bits of the OR vanish exactly when both inputs fit.
-        if action == 5 and self.or_value and self.or_value[:2] == (reg, bits):
-            a, b = self.or_value[2:]
-            self.zero = self.ops.And(a < 1 << count, b < 1 << count)
         self.put(reg, bits, out)
+        if action == 5 and self.or_value and x is self.or_value[0]:
+            _, a, b = self.or_value
+            self.zero = self.ops.And(a < 1 << count, b < 1 << count)
+            # A later test of the shifted register can restore this flag.
+            self.shifted_or = (self.get(reg, bits), self.zero)
 
     def second(self, bits):
         op = self.read()
@@ -424,7 +433,7 @@ class Machine:
         if name not in ("cmp", "test"):
             self.put(dst, bits, result)
             if name == "or" and bits >= 32:
-                self.or_value = (dst, bits, x, y)
+                self.or_value = (self.get(dst, bits), x, y)
 
     def jump(self):
         # Direct relative branches use the end of the instruction as base.

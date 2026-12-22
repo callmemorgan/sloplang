@@ -631,6 +631,12 @@ def product_inputs(nodes, problem, rows, budget):
             hints[:0] = [isqrt(max(0, right))+1, right]
         if left is not None:
             hints[:0] = [left]
+        # A strictness error in a saturation guard can be invisible at
+        # the exact limit. Try the nearest representable value inside it.
+        if right is not None:
+            hints.append(right-1)
+        if left is not None:
+            hints.append(left+1)
         return [n for n in dict.fromkeys(hints)
                 if (left is None or n >= left) and (right is None or n <= right)]
 
