@@ -58,6 +58,7 @@ A program should say what it promises and carry enough information for the compi
 | V24a · [Full-width products](verification.md#checking-division-by-five) · Delivered | Check both halves of a product. Prove all eleven position helpers in a Linux x86-64 library and reject a one-bit change to the division constant. |
 | V24b · [Signed division by a constant](../GUIDE.md#split-a-signed-day-count) · Delivered | Prove quotient and remainder for positive and negative day counts. Check all input words in a native library and a WebAssembly module without Z3. |
 | V25a · [Trace generated C to its source](verification.md#match-generated-code-to-a-module) · Delivered | Record which module produced each range of C in a program or standalone library. Check that the ranges fit together while leaving the generated C unchanged. |
+| V25b · [Proofs for selected imports](../GUIDE.md#check-selected-libraries-in-a-larger-program) · Delivered | Replay proofs for libraries and their dependencies inside a larger program. Require an explicit opt-out and name every unverified file. |
 
 [Try a small edit](../tools/focus.md#prove-a-generic-variant) that breaks a contract at one integer width and leaves the other intact.
 

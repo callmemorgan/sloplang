@@ -26,6 +26,7 @@ print_help() {
         '       slop grep | fd | du | jq | awk | csv | diff | parallel | xargs [arguments...]' \
         '       slop --version' \
         '' \
+        'Use --no-verify --module-proofs LIST with check, build or run to replay only listed libraries.' \
         'Build, check, run and focus --prove accept --cache-dir DIR [--cache-stats].' \
         'Use a trusted private directory. Native translations and proofs have separate entries.' \
         'Focus reads the live compiler sources by default. Edits are checked in memory.' \
@@ -133,7 +134,7 @@ if [ -n "$app" ]; then
     exec "$root/build/$app" "$@"
 fi
 
-file='' output='' imports='' stdroot='' json='' cache='' stats='' verify='' profile='' recheck='' proof=''
+file='' output='' imports='' stdroot='' json='' cache='' stats='' verify='' profile='' recheck='' proof='' module_proofs=''
 while [ "$#" -gt 0 ]; do
     case $1 in
         -h|--help) print_help; exit 0 ;;
@@ -146,6 +147,11 @@ while [ "$#" -gt 0 ]; do
         --require-code-proof|--hosted)
             [ "$mode" != check ] && [ -z "$profile" ] || usage
             profile=$1 ;;
+        --module-proofs)
+            [ -z "$module_proofs" ] || usage
+            case ${2-} in ''|-*) usage ;; esac
+            module_proofs=$2
+            shift ;;
         --proof)
             [ -z "$proof" ] || usage
             case ${2-} in ''|-*) usage ;; esac
@@ -181,6 +187,12 @@ done
 if [ -n "$stats" ] && [ -z "$cache" ]; then usage; fi
 if [ "$verify" = --no-verify ] && [ -n "$profile$recheck$proof" ]; then usage; fi
 if [ -n "$proof" ] && [ -n "$cache" ]; then usage; fi
+if [ -n "$module_proofs" ]; then
+    [ "$verify" = --no-verify ] && [ -z "$cache" ] || usage
+fi
+# The proof driver still owns preparation and publication for selected libraries.
+proof_driver=yes
+if [ "$verify" = --no-verify ] && [ -z "$module_proofs" ]; then proof_driver=no; fi
 
 check_output() {
     case $output in *.slop) fail "refusing to replace Slop source $output" ;; esac
@@ -199,11 +211,11 @@ fi
 
 compiler=${SLOPC:-$root/build/slopc}
 command -v "$compiler" >/dev/null || fail "cannot find $compiler. Run make check or set SLOPC."
-if [ "$verify" != --no-verify ]; then
+if [ "$proof_driver" = yes ]; then
     python=${PYTHON:-"$root/.venv/bin/python"}
     if [ -z "${PYTHON:-}" ] && [ ! -x "$python" ]; then python=python3; fi
     if ! command -v "$python" >/dev/null; then
-        if [ -n "$proof" ]; then
+        if [ -n "$proof$module_proofs" ]; then
             if [ -n "$json" ]; then
                 echo '{"category":"proof","code":"proof_dependencies","message":"replaying a proof needs Python"}' >&2
                 exit 2
@@ -225,9 +237,10 @@ compile_source() {
     if [ -n "$json" ]; then set -- "$@" "$json"; fi
     if [ -n "$cache" ]; then set -- "$@" --cache-dir "$cache"; fi
     if [ -n "$stats" ]; then set -- "$@" "$stats"; fi
-    if [ "$verify" != --no-verify ]; then
+    if [ "$proof_driver" = yes ]; then
         if [ -n "$profile" ]; then set -- "$@" "$profile"; fi
         if [ -n "$proof" ]; then set -- "$@" --proof "$proof"; fi
+        if [ -n "$module_proofs" ]; then set -- "$@" --no-verify --module-proofs "$module_proofs"; fi
         if [ "$phase" = confirm ]; then set -- "$@" --receipt "$receipt"; fi
         if [ "$mode" = check ]; then
             if [ -n "$recheck" ]; then set -- "$@" --recheck "$recheck"; fi
@@ -245,7 +258,7 @@ unverified_report() {
     else printf '%s\n' 'verification disabled (--no-verify)'; fi
 }
 if [ "$mode" = check ]; then
-    if [ "$verify" != --no-verify ]; then
+    if [ "$proof_driver" = yes ]; then
         compile_source check
     else
         compile_source check >/dev/null
@@ -304,7 +317,7 @@ case $dir in -*|@*) dir=./$dir ;; esac
 work=$(mktemp -d "$dir/.slop.XXXXXXXX")
 program=$work/program
 link=hosted
-if [ "$verify" != --no-verify ]; then
+if [ "$proof_driver" = yes ]; then
     compile_source prepare > "$work/prepared"
     [ -s "$program.c" ] && [ -s "$work/verification.json" ] || fail 'missing verified translation'
     # Retain the expected record digest in the parent across compilation.
@@ -324,14 +337,14 @@ fi
 if [ ! -f "$program" ] || [ ! -s "$program" ] || [ ! -x "$program" ] || [ -L "$program" ]; then
     fail 'the C compiler did not produce an executable'
 fi
-if [ "$verify" != --no-verify ]; then
+if [ "$proof_driver" = yes ]; then
     compile_source confirm > "$work/report"
     [ -s "$work/report" ] || fail 'missing build report'
 fi
 if [ "$mode" = build ]; then
     check_output
     mv -f "$program" "$output"
-    if [ "$verify" != --no-verify ]; then cat "$work/report"; else unverified_report; fi
+    if [ "$proof_driver" = yes ]; then cat "$work/report"; else unverified_report; fi
 else
     run_child "$program" "$@"
 fi

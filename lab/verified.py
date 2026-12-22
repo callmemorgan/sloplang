@@ -48,6 +48,11 @@ def check_destination(report, output):
         proof = report.get("certificate", {}).get("path")
         if proof and os.path.samefile(proof, output):
             raise Failure("certificate_output", "refusing to replace the source certificate", 2)
+        if "manifest" in report and os.path.samefile(report["manifest"]["path"], output):
+            raise Failure("certificate_output", "refusing to replace the module proof list", 2)
+        for library in report.get("libraries", ()):
+            if os.path.samefile(library["certificate"]["path"], output):
+                raise Failure("certificate_output", "refusing to replace a module certificate", 2)
         for module in report["modules"]:
             if os.path.samefile(module["path"], output):
                 raise Failure("source_output", "refusing to replace a source file with an executable", 2)
@@ -149,6 +154,9 @@ def prove_unit(command, cache=None, *, library=False, evidence=None):
 def describe(report, as_json):
     if as_json:
         return json.dumps(report)
+    if report.get("verification") == "partial":
+        from lab import module_proofs
+        return module_proofs.describe(report)
     rows = report["functions"]
     safety = [item["name"] for item in rows if item["guarantee"] == "safety_only"]
     summary = " · ".join(["verified source", count(len(rows), "function"),
@@ -184,21 +192,26 @@ def describe(report, as_json):
     return summary
 
 
+def read_executable(executable, size_limit=None):
+    if not executable.is_file() or executable.is_symlink():
+        raise Failure("code_format", "expected a regular executable file")
+    if size_limit is not None and executable.stat().st_size > size_limit:
+        raise Failure("code_format", "native image exceeds the code proof limit")
+    return executable.read_bytes()
+
+
 def check_linked(command, report, executable, status):
     confirm(command, report["revision"], storage=report.get("storage"), output=report.get("output"),
             parallel=report.get("parallel"))
-    if not executable.is_file() or executable.is_symlink():
-        raise Failure("code_format", "expected a regular executable file")
     if status is not None:
         from lab import native_proof
-        if executable.stat().st_size > native_proof.MAX_SIZE:
-            raise Failure("code_format", "native image exceeds the code proof limit")
-    raw = executable.read_bytes()
-    if status is not None:
+        raw = read_executable(executable, native_proof.MAX_SIZE)
         report["executable_proof"] = native_proof.validate(raw, status)
         confirm(command, report["revision"])
         if executable.is_symlink() or executable.read_bytes() != raw:
             raise Failure("stale_context", "executable changed during validation")
+    else:
+        raw = read_executable(executable)
     report["executable_sha256"] = sha256(raw).hexdigest()
 
 
@@ -223,26 +236,7 @@ def confirm_proof(report):
         raise Failure("stale_context", "source certificate changed during verification")
 
 
-def run(args):
-    command = command_for(args.compiler, args.project, args.file, args.root, args.std_root)
-    if args.mode != "check":
-        work = Path(args.work)
-        candidate = work / "program.c"
-        record = work / "verification.json"
-
-    if args.mode == "confirm":
-        payload = record.read_bytes()
-        if not args.receipt or sha256(payload).hexdigest() != args.receipt:
-            raise Failure("stale_context", "the verification record changed during the build")
-        report, status = json.loads(payload)
-        if sha256(candidate.read_bytes()).hexdigest() != report["c_sha256"]:
-            raise Failure("stale_context", "the checked translation changed during the build")
-        check_linked(command, report, work / "program", status)
-        confirm_proof(report)
-        check_destination(report, args.output)
-        print(describe(report, args.json))
-        return
-
+def whole_program(args, command):
     if args.proof is not None:
         code, report, program = replay_unit(command, args.proof)
     else:
@@ -261,6 +255,42 @@ def run(args):
         code = native_proof.command(code, program.functions["main"])
         report["c_sha256"] = sha256(code).hexdigest()
     confirm_proof(report)
+    return code, report, status
+
+
+def run(args):
+    inputs = (args.compiler, args.project, args.file, args.root, args.std_root)
+    if args.module_proofs:
+        from lab import module_proofs
+    else:
+        command = command_for(*inputs)
+    if args.mode != "check":
+        work = Path(args.work)
+        candidate = work / "program.c"
+        record = work / "verification.json"
+
+    if args.mode == "confirm":
+        payload = record.read_bytes()
+        if not args.receipt or sha256(payload).hexdigest() != args.receipt:
+            raise Failure("stale_context", "the verification record changed during the build")
+        report, status = json.loads(payload)
+        if sha256(candidate.read_bytes()).hexdigest() != report["c_sha256"]:
+            raise Failure("stale_context", "the checked translation changed during the build")
+        if args.module_proofs:
+            module_proofs.confirm(*inputs, args.module_proofs, report)
+            report["executable_sha256"] = sha256(read_executable(work / "program")).hexdigest()
+        else:
+            check_linked(command, report, work / "program", status)
+            confirm_proof(report)
+        check_destination(report, args.output)
+        print(describe(report, args.json))
+        return
+
+    if args.module_proofs:
+        code, report = module_proofs.prepare(*inputs, args.module_proofs)
+        status = None
+    else:
+        code, report, status = whole_program(args, command)
     if args.mode == "check":
         print(describe(report, args.json))
     else:
@@ -298,9 +328,16 @@ def main():
     parser.add_argument("--std-root")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--proof", type=Path)
+    parser.add_argument("--module-proofs", type=Path)
+    parser.add_argument("--no-verify", action="store_true")
     parser.add_argument("--cache-dir")
     parser.add_argument("--cache-stats", action="store_true")
     args = parser.parse_args()
+    if bool(args.module_proofs) != args.no_verify:
+        parser.error("partial verification requires both --module-proofs and --no-verify")
+    if args.module_proofs and (args.proof or args.cache_dir or args.cache_stats or args.hosted
+                               or args.require_code_proof or args.recheck):
+        parser.error("module proofs cannot be combined with a cache or whole-program proof options")
     if args.proof and (args.cache_dir or args.cache_stats):
         parser.error("use either a proof file or a cache directory")
     if args.recheck and args.mode != "check":
@@ -312,7 +349,8 @@ def main():
         error = exc
     except (OSError, ValueError, KeyError, TypeError, RecursionError, IndexError, AttributeError) as exc:
         error = Failure("proof_input", f"could not verify the native proof input: {exc}", 2)
-    return diagnose(error, args.json, allow_skip=not args.proof and not args.recheck and not args.require_code_proof)
+    required = args.proof or args.module_proofs or args.recheck or args.require_code_proof
+    return diagnose(error, args.json, allow_skip=not required)
 
 
 if __name__ == "__main__":

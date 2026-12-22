@@ -834,6 +834,32 @@ For your own program, [save a native proof](#save-and-replay-a-proof) and pass i
 
 The same [native code checks](#check-a-native-executable) apply. Use `--require-code-proof` if the build needs to check the linked instructions. A program with a loop can replay its source proof and use the usual C runtime.
 
+## Check selected libraries in a larger program
+
+If a program uses features the verifier cannot handle yet, you can still check the libraries it imports. This is an explicit opt-out for the rest of the program. Ordinary builds still require proof for the whole program.
+
+Try it on a 64-bit host with the [status filter](examples/contracts/validated.slop). This small example also supports [full verification](#verify-a-program-before-you-run-it), so you can see what changes when you narrow the check.
+
+```sh
+./slop check examples/contracts/service.slop --no-verify --module-proofs examples/contracts/service.modules.json
+./slop build examples/contracts/service.slop --no-verify --module-proofs examples/contracts/service.modules.json -o build/partial-service
+./build/partial-service
+```
+
+The [list](examples/contracts/service.modules.json) names the library, a public function and its saved proof. Paths are relative to the directory containing the list.
+
+```json
+[
+  {"source": "validated.slop", "entry": "selected", "proof": "validated.proof"}
+]
+```
+
+Slop replays six obligations for four functions in `validated.slop` and `status.slop` without Z3. It [compares their generated C](design/verification.md#check-selected-libraries) with the code inside the service. The report lists `service.slop` under **Verification disabled for**. The executable exits with status zero. This partial check says nothing about the caller's exit status.
+
+Use `--json` with `check` or `build` for a report with `"verification":"partial"`. Each file in `modules` has its own verdict. You can pass the same options to `run`, which keeps the program's output separate from diagnostics.
+
+To save a proof for your own library, run `./slop certify FILE --library NAME -o PROOF` with Z3 installed. Choose a pure library with no callbacks, recursion or `main`. Every public function in the library and its dependencies must accept every well-typed input. Private helpers can still use `requires`.
+
 ## Build a byte search without Z3
 
 In `"abbc"`, both positions 1 and 2 hold `b`. The [binary search](examples/contracts/lower_bound.slop) must return 1 for that key. More generally, it finds the first position where the byte is at least as large as the key. If no byte qualifies, it returns the length.

@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **V25b. [Replay proofs for selected imports](GUIDE.md#check-selected-libraries-in-a-larger-program).** Use `--no-verify --module-proofs LIST` with `check`, `build` or `run`. Slop checks each listed library against the code in the program. The report names every file left unverified.
 - **V25a. [Trace generated C to a Slop file](bootstrap/README.md#find-the-source-of-generated-c).** The compiler can report which module produced each type layout, declaration, wrapper and function body. The map leaves the generated C unchanged.
 - **V24b. [Prove signed weeks and days](GUIDE.md#split-a-signed-day-count).** Slop can check more instruction sequences for division by a constant, including ones that multiply a narrow signed input by a negative number. The example includes native and WebAssembly proofs you can replay without Z3.
 - **V24a. [Check the linked position helpers](design/verification.md#checking-division-by-five).** On Linux x86-64, `make check-ts-positions` proves the machine code for all eleven parser position helpers in a separate library. It checks every input without Z3.

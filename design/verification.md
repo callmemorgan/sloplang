@@ -110,6 +110,16 @@ A standalone library proof covers the source files checked together. An applicat
 
 The compiler checks that the ranges cover all the code between the shared headers and the program driver. A map alone proves no contracts. The compiler and its assignment of ranges to modules remain trusted.
 
+## Check selected libraries
+
+With [`--no-verify --module-proofs LIST`](../GUIDE.md#check-selected-libraries-in-a-larger-program), the [driver](../lab/module_proofs.py) checks each listed library and its dependencies. It reports source verification for those files and lists every remaining file as unverified. This mode checks neither the application's behavior nor the linked instructions. It cannot satisfy `--require-code-proof` or use a cached translation.
+
+The driver matches the source paths, exact source bytes, target width and shared headers. For each file it compares every range of C in order, allowing only the compiler's module numbers to change in qualified identifiers. The actual application code stays untouched. A different specialization or a new wrapper can stop the build even if the change would have been safe. The driver adds the library's C target checks and confirms the proof files, module list, compiler, import graph and generated C again after linking.
+
+A caller outside the proof can import a dependency directly, so **every public function** in the checked files must work without a precondition. Calls to private functions still have to prove their preconditions. This mode excludes effects, callbacks that could introduce new call targets and recursion that would need a stack budget shared with the caller. It assumes well-typed inputs and the usual behavior of the runtime, compiler and linker.
+
+The [tests](../lab/test_module_proofs.py) change a private helper's C, remove a proof step, give a dependency a public precondition and edit inputs during linking. They also check that an explicitly unverified caller can break its own contract without receiving a verified verdict.
+
 ## Linked integer checks
 
 [Use a saved source proof](../GUIDE.md#check-every-input-without-z3) with `lib` or `wasm`. The driver first checks the source certificate. Then it reads the linked instructions and builds fresh questions about the return values and possible traps. The source certificate cannot answer those questions. In a JSON report, `executable_proof.checker` is `integer_kernel` when this check succeeds.
