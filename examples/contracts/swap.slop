@@ -1,0 +1,17 @@
+pub fn swap(mut left right:u32)->Unit !{state}
+  ensures left==old(right)
+  ensures right==old(left)
+= {
+  let saved=left
+  left=right
+  right=saved
+}
+
+fn main()->usize !{state}
+  ensures out==0
+= {
+  let mut a:u32=4
+  let mut b:u32=7
+  swap(mut a,mut b)
+  if a==7 && b==4 then 0 else 1
+}

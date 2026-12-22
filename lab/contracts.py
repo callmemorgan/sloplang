@@ -155,6 +155,13 @@ class Function:
                 and self.params[0][1:] == ("u8", "borrowed"))
 
     @property
+    def output_slots(self):
+        slots = {name: ty for name, ty, mode in self.params if mode == "exclusive"}
+        if self.result != "Unit":
+            slots["out"] = self.result
+        return slots
+
+    @property
     def measures(self):
         return tuple(c for c in self.node.args[3:-1] if c.kind == "decreases")
 
@@ -226,6 +233,7 @@ class Program:
         self.bodies = {}
         self.recursive = {}
         self.frame_budget = 0
+        self.check_slots = set()
         self.parallel = None
         self.dispatchers = set()
         self.supervisors = set()
@@ -361,12 +369,14 @@ class Program:
             if entry.pre:
                 self.reject(entry, entry.pre[0], "entry_precondition",
                             "main must handle every input. Check the condition in its body instead")
+        self.check_slots = set()
         if deployed:
-            # Public results and writable outputs are the observable contract
-            # of a module. Private helpers are always checked for safety too.
+            # A public contract must restrict every writable parameter.
+            # A single result without streams is covered by the ordinary
+            # vacuity check. A Focus proof can still study a partial spec.
             required = {f.symbol for f in self.functions.values()
-                        if (f.public or f.symbol == "main") and
-                        (f.result != "Unit" or any(mode == "exclusive" for _, _, mode in f.params))}
+                        if (f.public or f.symbol == "main") and f.output_slots}
+            self.check_slots = {name for name in required if len(self.functions[name].output_slots) > 1}
             for name in sorted(required):
                 f = self.functions[name]
                 if not f.post:
@@ -1007,8 +1017,8 @@ class Check:
         if f.result != "Unit":
             possible["out"] = self.fresh(f.result, f.node.args[2])
         self.add_streams(f, possible, f.node)
-        promise = z3.And(*[self.predicate(c, possible, self.initial, check_reads=True) for c in f.post])
-        vacuous = bool(f.post) and self.model(z3.Not(promise), f.post[0]) is None
+        contract = z3.And(*[self.predicate(c, possible, self.initial, check_reads=True) for c in f.post])
+        vacuous = bool(f.post) and self.model(z3.Not(contract), f.post[0]) is None
 
         self.default = possible.get("out")
         env = self.initial.copy()
@@ -1029,51 +1039,50 @@ class Check:
             self.prove(promise, clause, "postcondition",
                        "the result can violate the postcondition", goal=self.program.source(f, clause),
                        outcome=changes)
-        empty_output = self.check_output_coverage(possible, after, exits)
-        if empty_output:
-            code, label = empty_output
-            self.reject(f.post[0], code, f"the contract does not constrain {label}")
+        self.check_output_coverage(possible, contract, after, exits)
         self.program.bodies[f.symbol] = Body(self.initial, changes, self.calls)
         return f.report(self.program, self.obligations, len(self.calls)+self.folds, vacuous)
 
-    def check_output_coverage(self, possible, actual, exits):
-        # Check each written stream separately. A guarantee about an exit
-        # code must not excuse an unrestricted stream, or vice versa.
+    def check_output_coverage(self, possible, contract, actual, exits):
         f = self.fn
         writes = self.program.output.writes[f.symbol]
-        if not writes:
-            return None
+        if not writes and f.symbol not in self.program.check_slots:
+            return
 
-        def distinguishes(clauses, changed):
-            def holds(env):
-                return z3.And(*[self.predicate(c, env, self.initial) for c in clauses])
-            # The body proof above established holds(actual) on every exit.
-            # Try that known solution first. Vary only the tested slots,
-            # avoiding synthesis of a matching, formatted output array.
-            if self.model(z3.And(exits, z3.Not(holds({**actual, **changed}))), None) is not None:
-                return True
-            # A different permitted outcome could still witness relevance.
-            test = z3.And(holds(possible), z3.Not(holds({**possible, **changed})))
-            return self.model(test, f.post[0]) is not None
+        def check(name, other, *, stream=False):
+            # Hold inputs and all other outputs fixed. Only clauses naming
+            # this output can change, but the original outcome must meet
+            # *every* clause. For example out==0 makes out==0 || x==1
+            # impose no restriction on x.
+            rules = [c for c in f.post if any(n.kind == "NAME" and n.text == name for n in preorder(c))]
+
+            def violates(env):
+                changed = {**env, name: other}
+                return z3.Not(z3.And(*[self.predicate(c, changed, self.initial) for c in rules]))
+
+            # The body just proved the whole contract on every exit. Try
+            # that solution first to avoid synthesizing formatted arrays.
+            if rules:
+                if self.model(z3.And(exits, violates(actual)), None) is not None:
+                    return
+                # Another permitted outcome might distinguish this output.
+                if self.model(z3.And(contract, violates(possible)), rules[0]) is not None:
+                    return
+            # Point to a redundant clause, or the declaration if the
+            # contract leaves the parameter or return value out entirely.
+            site = rules[0] if rules else next((arg for group in f.node.args[1].args
+                                               for arg in group.args[:-1] if arg.text == name), f.node.args[2])
+            message = f"the contract does not constrain {name}"
+            if stream:
+                self.reject(site, "vacuous_output", message, stream=name)
+            self.reject(site, "vacuous_postcondition", message, output=name)
 
         for name in writes:
-            if any(output_logic.defines(rule, name) for rule in f.post):
-                continue
-            rules = [c for c in f.post if name in output_logic.mentions(c)]
-            if not distinguishes(rules, {name: self.trace(f.node)}):
-                return "vacuous_output", name
+            if not any(output_logic.defines(rule, name) for rule in f.post):
+                check(name, self.trace(f.node), stream=True)
         if f.public or f.symbol == "main":
-            slots = {name: ty for name, ty, mode in f.params if mode == "exclusive"}
-            if f.result != "Unit":
-                slots["out"] = f.result
-            if slots:
-                changed = {name: self.fresh(ty, f.node) for name, ty in slots.items()}
-                # Ignore clauses that constrain only a stream. Otherwise a
-                # satisfiability test would need to synthesize that output.
-                rules = [c for c in f.post if any(n.kind == "NAME" and n.text in slots for n in preorder(c))]
-                if not rules or not distinguishes(rules, changed):
-                    return "vacuous_postcondition", "the result or writable arguments"
-        return None
+            for name, ty in f.output_slots.items():
+                check(name, self.fresh(ty, f.node))
 
     def measure(self, fn, env, guard=None):
         previous = self.scope

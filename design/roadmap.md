@@ -29,6 +29,7 @@ A program should say what it promises and carry enough information for the compi
 | V8c · [Native library proofs](verification.md#native-library-proofs) · Delivered | Resolve an exported function in a Linux x86-64 shared library and prove its linked code for every input. Reject a one-value error or a misleading symbol table. |
 | V9a · [Variable operands](verification.md#variable-operands) · Delivered | Prove multiplication at every width and reject unsafe division or remainder on the paths where the operation runs. |
 | V9b · [Guarded division](verification.md#guarded-division-in-linked-code) · Delivered | Check the linked instructions for every input and report a failing pair if a missing guard lets a division trap. |
+| V10 · [Cover each output](verification.md#cover-each-output) · Delivered | Reject a swap that promises only one side, and catch a command whose exit status makes its output promise meaningless. |
 
 [Try a small edit](../tools/focus.md#prove-a-generic-variant) that breaks a contract at one integer width and leaves the other intact.
 

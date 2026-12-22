@@ -204,8 +204,11 @@ class ProofCache:
     def lookup(self, program, fn, calls):
         key = None
         if self.enabled:
+            # An editor proof may have checked a partial contract. A
+            # deployed function with several writable parameters needs
+            # evidence that its contract constrains each one separately.
             key = fingerprint(self.interfaces[fn.symbol], term(fn.body),
-                              [self.interfaces[name] for name in calls])
+                              [self.interfaces[name] for name in calls], fn.symbol in program.check_slots)
         saved = self.prior.get(key)
         if saved and (saved[0] < len(fn.post) or (saved[1] and not fn.post)):
             saved = None

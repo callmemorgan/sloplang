@@ -524,7 +524,24 @@ The first check proves four obligations. Both programs exit successfully without
 
 Try changing `add_one(41)` to `add_one(255)` in a copy. The caller fails the precondition. In a fresh copy, change the body of `add_one` to `n` and the function fails its own postcondition. By default, neither broken build can overwrite a working executable.
 
-A verified program needs a contract on `main` and public functions if they return a value or write to a parameter. A private helper can skip the postcondition. Its callers can then rely only on the output types. Look for `safety_only` in the report. [See the supported language and trusted components](design/verification.md#verified-builds). Use [Focus](tools/focus.md#prove-an-edit) for a library without a `main` or for trying an edit in memory.
+A verified program needs a contract on `main` and public functions if they return a value or write to a parameter. It must [cover each output](design/verification.md#cover-each-output). A private helper that writes no stream can skip the postcondition. Its callers can then rely only on the output types. Look for `safety_only` in the report. [See the supported language and trusted components](design/verification.md#verified-builds). Use [Focus](tools/focus.md#prove-an-edit) for a library without a `main` or for trying an edit in memory.
+
+## Prove both sides of a swap
+
+[The swap example](examples/contracts/swap.slop) promises where both values end up. `old(right)` means the value of `right` when the function started.
+
+```slop
+pub fn swap(mut left right:u32)->Unit !{state}
+  ensures left==old(right)
+  ensures right==old(left)
+= {
+  let saved=left
+  left=right
+  right=saved
+}
+```
+
+Run `./slop check examples/contracts/swap.slop`. In a copy, remove the second `ensures` and check again. Slop reports that the contract leaves `right` unconstrained. Restore both promises and change `right=saved` to `right=left`. This time the promises are clear, and Slop finds an input where the swap breaks one.
 
 ## Check a native executable
 
