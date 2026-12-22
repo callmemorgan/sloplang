@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 from bootstrap.sources import compiler_path, source_paths
 from .focus import ROOT, Program, declarations, separator
-from .impact import control_body, control_definition
+from .impact import control_body, control_definition, control_flags
 
 
 def candidate(label, run, valid, broken, directory):
@@ -36,10 +36,11 @@ def candidate(label, run, valid, broken, directory):
 def compare(entry, compiler, jobs):
     program = Program.load(entry, compiler=compiler, root=ROOT if entry else None)
     label = entry.name if entry else "compiler"
+    erase = control_flags(program)
 
     def run(source, cache=None):
         flags = ["--cache-dir", cache, "--cache-stats"] if cache else []
-        return subprocess.run([compiler, "--json", *program.flags, *flags],
+        return subprocess.run([compiler, "--json", *program.flags, *erase, *flags],
                               input=source, capture_output=True, timeout=60, check=False)
 
     with TemporaryDirectory() as directory:
@@ -82,6 +83,7 @@ def compare(entry, compiler, jobs):
 def compare_imports(entry, compiler):
     """Edit an isolated copy of every dependency, including transitive std modules."""
     program = Program.load(entry, compiler=compiler, root=ROOT, std_root=ROOT / "std")
+    erase = control_flags(program)
     counts = []
     with TemporaryDirectory() as directory:
         root = Path(directory)
@@ -98,7 +100,7 @@ def compare_imports(entry, compiler):
                 edit[0].write_bytes(edit[1])
             flags = ["--cache-dir", directory, "--cache-stats"] if directory else []
             return subprocess.run([compiler, "--json", "--file", entry_copy, "--root", root,
-                                   "--std-root", root / "std", *flags],
+                                   "--std-root", root / "std", *erase, *flags],
                                   input=b"", capture_output=True, timeout=60, check=False)
 
         initial = run(None, cache)

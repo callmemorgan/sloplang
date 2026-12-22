@@ -84,6 +84,8 @@ A case split can involve many comparisons between indices. The [proof writer](..
 
 The writer can also flag a group of integer bounds that cannot hold together, such as `x<=2` and `x>=5`. The [integer checker](../lab/integer_kernel.py) verifies the arithmetic before using that fact in other branches. Each bound must come from the question, with the indicated sign. The checker must still refute every remaining case. [Tests](../lab/test_byte_certificates.py) change the signs, remove evidence, exercise all eight search primitives and compare the compiled binary search to a linear scan.
 
+In a larger proof such as the [TypeScript UTF-8 reader](../apps/ts/README.md#what-the-reader-proves), these arithmetic contradictions can settle the remaining Boolean cases. The writer gives priority to tests that occur on both sides of short clauses. The checker still requires both branches of every split. [The tests](../lab/test_ts_proofs.py) remove one branch from a real proof and check that replay fails.
+
 ## Builds with a saved proof
 
 [Pass a source certificate](../GUIDE.md#build-with-a-saved-proof) to `check`, `build` or `run` with `--proof FILE`. Slop regenerates and checks every source question before releasing the corresponding C to the compiler. The driver checks the proof file again after linking, along with the source revision and the C and verification records. A stale proof or failed check stops installation. The [tests](../lab/test_proof_build.py) change a certificate during linking and substitute an executable with the wrong exit status.

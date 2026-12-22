@@ -133,13 +133,44 @@ class ProofPolicy(unittest.TestCase):
         self.call(*prebuilt, "--no-verify")
         self.assertTrue((self.work / "invoked").exists())
 
-    def test_raw_opt_out_is_limited_to_an_ordinary_file(self):
+    def test_raw_opt_out_never_supplies_a_proof_or_compiler_session(self):
         for flags in (["--compiler"], ["--focus", "main"], ["--focus", "main", "--proof-unit", "--json"],
-                      ["--focus", "main", "--proof-input", "--json"], ["--symbols"], ["--overlay-stdin"],
-                      ["--tree"], ["--index"], ["--no-verify"]):
+                      ["--focus", "main", "--proof-input", "--json"], ["--symbols"], ["--overlay-stdin", "--session"],
+                      ["--focus", "f", "--proof-library", "--json"], ["--tree"], ["--no-verify"]):
             result = subprocess.run([COMPILER, "--no-verify", "--file", self.source, *flags],
                                     capture_output=True, timeout=10)
             self.assertEqual((result.returncode, result.stdout), (2, b""), flags)
+
+    def test_file_views_and_edits_require_an_explicit_opt_out(self):
+        helper = self.work/"value.slop"
+        helper.write_text("pub fn value()->usize ensures out==0 = 1")
+        source = "use value.{value}\nfn main()->usize ensures out==0 = value()\n"
+        self.source.write_text(source)
+        focus = ("focus", "main", "--file", self.source)
+        self.call(*focus, "--checked", status=1)
+        self.call(*focus, "--body", "0", "--emit-c", status=1)
+        self.call(*focus, "--prove", "--no-verify", status=2)
+        self.call(*focus, "--no-verify", "--prove", status=2)
+        self.assertIn(b"verification disabled", self.call(*focus, "--checked", "--no-verify").stderr)
+        opts = (*focus, "--no-verify", "--json")
+        view = json.loads(self.call(*opts, "--checked").stdout)
+        self.assertEqual((view["checked"], view["verification"]), (True, "disabled"))
+        edit = json.loads(self.call(*opts, "--body", "0", "--against", view["revision"]).stdout)
+        self.assertEqual((edit["body_checked"], edit["verification"]), (True, "disabled"))
+        self.call(*opts, "--body", "false", status=1)
+        replacement = source.replace(" = value()", " = 0").encode()
+        raw = [COMPILER, "--file", self.source, "--overlay-stdin"]
+        for extra in ([], ["--index"]):
+            default = subprocess.run([*raw, *extra], input=replacement, capture_output=True, timeout=10)
+            self.assertEqual((default.returncode, default.stdout), (1, b""))
+        checked = subprocess.check_output([*raw, "--index", "--no-verify"], input=replacement, timeout=10)
+        self.assertIn("main", {fn["name"] for fn in json.loads(checked)})
+        direct = subprocess.check_output([*raw, "--no-verify"], input=replacement, timeout=10)
+        edited = self.call(*focus, "--no-verify", "--body", "0", "--emit-c")
+        self.assertEqual(edited.stdout, direct)
+        self.assertEqual(self.source.read_text(), source)
+        failed = self.call("check", self.source, "--json", status=1)
+        self.assertEqual(json.loads(failed.stderr)["code"], "postcondition")
 
     def test_wasm_proof_and_revision_are_target_specific(self):
         self.source.write_text("fn main()->usize ensures usize.max == 4294967295 && out == 0 = 0")

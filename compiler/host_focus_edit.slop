@@ -197,6 +197,7 @@ fn focus_translate(mut self:Compiler,d:NodeId,revision entry:Bytes)->Unit = {
   json_string(dst,q.name)
   buf_append(dst,if checked then ",\"body_checked\":true" else ",\"body_checked\":false")
   json_detail(dst,"revision",revision)
+  if self.config.erase { json_detail(dst,"verification","disabled") }
   if q.preview || q.add_import!="" {
    json_detail(dst,"file",self.modules[0].path)
    focus_changes(dst)

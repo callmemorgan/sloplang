@@ -6,6 +6,8 @@ It follows Microsoft's TypeScript 7.1 beta, which is written in Go, at commit [`
 
 ## Parse and bind a file
 
+Building `sts` needs a 64-bit target because the parser [packs a start and length](state.slop) into a single word. You can still check the reader on its own on a 32-bit target. The build also needs Python 3.11 or later and uses only the Python standard library.
+
 ```sh
 make build/sts
 build/sts tree tools/ts/fixtures/view.tsx
@@ -18,9 +20,32 @@ Each line of `tree` shows a node's kind, start, end, flags and text. Children ar
 
 `sts hash LIST`, `sts hash-bind LIST` and `sts hash-graph LIST` do the same work for each file named in `LIST`, but print numbers that stand for the output. `sts time LIST` reports the total parsing time and the total binding time for those files.
 
+## What the reader proves
+
+The [reader](utf8.slop) starts at any byte offset. If a character starts there, `char_at` returns its Unicode scalar value and its width in bytes. For malformed or incomplete input it returns U+FFFD and consumes one byte. Either way, a read inside the input advances by one to four bytes and stays within the input. At or past the end it returns the scanner’s sentinel of code zero and size one.
+
+To check the [saved proof](utf8-64.proof) on a 64-bit target, run this from the repository root. It works without Z3.
+
+```sh
+./slop certify apps/ts/utf8.slop --library char_at --recheck apps/ts/utf8-64.proof
+```
+
+On a 32-bit target use [`utf8-32.proof`](utf8-32.proof). With [Z3 installed](../../GUIDE.md#development-setup), try accepting one more leading byte.
+
+```sh
+./slop focus char_at --file apps/ts/utf8.slop --prove \
+  --replace 'b<194' 'b<193'
+```
+
+The edit allows overlong encodings. For example, the bytes `193, 129` would decode as `A`, which takes just one byte. The two-byte contract requires a value of at least 128, so the proof fails.
+
+When you build `sts`, the [build script](../../tools/ts/compile.py) replays the proof and checks that the reader’s C declarations and definitions match the ones in the full program. Only the module number may differ. The reader takes every possible input, so callers have no preconditions to prove. The C compiler and runtime remain trusted. The rest of the front end uses `--no-verify`.
+
 ## Check it
 
-`make check-ts` compares seven small files with recorded TypeScript trees, and three of those files with recorded graphs. It also parses and binds 300 damaged files and tries one that nests too deeply. It runs offline.
+`make check-ts` checks every Unicode scalar value, every truncated prefix of its encoding and [262,144 cases at byte boundaries](../../tools/test_ts_reader.py). It compares seven small files with recorded TypeScript trees, and three of those files with recorded graphs. It also parses and binds 300 damaged files and tries one that nests too deeply. It runs offline.
+
+To run a full check, use `make check-ts-utf8` on a 64-bit host with Go 1.21 or later and cgo enabled. It [compares the compiled reader](../../tools/ts/check_utf8.go) with Go’s `utf8.DecodeRune` across all 4,311,810,304 nonempty inputs of one to four bytes. The scanner’s end sentinel has its own test.
 
 To compare whole directories, you need Node, the TypeScript source at the commit above and the `typescript@7.1.0-beta` npm package.
 
@@ -47,6 +72,7 @@ On the 352 files (10.2 MB), `sts` parsed in 68 to 74 ms and bound in 68 to 73 ms
 
 | File | What it holds |
 | --- | --- |
+| [utf8.slop](utf8.slop) | Byte lookup and character decoding with [a checked proof](#what-the-reader-proves) |
 | [scanner.slop](scanner.slop) | Tokens, escapes, numbers, JSX text and the errors found while scanning |
 | [state.slop](state.slop) | The current token, lookahead, nodes and lists |
 | [parser.slop](parser.slop) | The grammar and error recovery |

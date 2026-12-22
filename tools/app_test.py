@@ -15,11 +15,14 @@ class AppTests(unittest.TestCase):
     cppflags = ()
 
     @classmethod
+    def translate(cls, compiler, source):
+        return subprocess.check_output([compiler, "--root", ROOT, "--file", source], cwd=ROOT, timeout=120)
+
+    @classmethod
     def setUpClass(cls):
         cls.exe = Path(cls.enterClassContext(tempfile.TemporaryDirectory())) / ("s" + cls.name)
         source = ROOT / "apps" / (cls.exe.name + ".slop")
-        code = subprocess.check_output([compiler_path(), "--root", ROOT, "--file", source],
-                                       cwd=ROOT, timeout=120)
+        code = cls.translate(compiler_path(), source)
         cc = shlex.split(os.environ.get("CC", "cc"))
         subprocess.run([*cc, *cls.cppflags, "-std=c11", "-O2", "-Ibootstrap", "-pthread",
                         "-x", "c", "-", "-lm", "-o", cls.exe],

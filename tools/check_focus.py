@@ -10,7 +10,7 @@ from pathlib import Path
 
 from bootstrap.sources import compiler_path, source_paths
 from .focus import DEFAULT_COMPILER, ROOT, Program
-from .impact import control_body
+from .impact import control_body, control_flags
 
 
 def run(compiler, flags, data, status):
@@ -56,13 +56,14 @@ def compare(entry, compiler=DEFAULT_COMPILER, workers=1, *, views_only=False):
     args = ["--project", ROOT]
     if entry:
         args.extend(["--file", entry, "--root", root])
+    erase = control_flags(program)
     expected = defaultdict(list)
     if views_only:
         # Contracts use --prove for validation. A regular --checked
         # request would try to compile them without checking a proof.
         args.extend(["--std-root", ROOT / "std"])
     else:
-        index = run(compiler, [*program.flags, "--index"], program.data, 0)
+        index = run(compiler, [*program.flags, *erase, "--index"], program.data, 0)
         for row in json.loads(index.stdout):
             if row["file"] is None or Path(row["file"]) == program.entry_path:
                 expected[row["name"]].append(row)
@@ -83,14 +84,14 @@ def compare(entry, compiler=DEFAULT_COMPILER, workers=1, *, views_only=False):
                 raise ValueError(f"{entry or 'compiler'} {name} differs from Python Focus for {flags}")
         if views_only:
             return
-        view = json.loads(query(["--checked", "--json"]).stdout)
+        view = json.loads(query(["--checked", "--json", *erase]).stdout)
         check_facts(program, name, view, expected[name])
         end = program.function(name).end
         start = end - len(program.body(name).encode())
         for status, body in ((0, control_body(program, name)), (1, "focus_missing_probe()")):
             candidate = program.data[:start] + body.encode() + program.data[end:]
-            clean = run(compiler, [*program.flags, "--json"], candidate, status)
-            flags = ["--against", view["revision"], "--body", body, "--emit-c"]
+            clean = run(compiler, [*program.flags, *erase, "--json"], candidate, status)
+            flags = ["--against", view["revision"], "--body", body, "--emit-c", *erase]
             if status:
                 flags.append("--json")
             edit = query(flags, status)

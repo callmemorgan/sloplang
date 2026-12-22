@@ -1378,7 +1378,9 @@ Choose a check by what you changed.
 | --- | --- |
 | `make test` | The compiler, lab, benchmarks and developer tools |
 | `make check-focus` | Focus views against the Python reference, plus edits and errors against clean compiles |
-| `make check-verified` | Verified builds, induction, recursion limits and failures that must stop compilation |
+| `make check-ts-utf8` | Compare the TypeScript reader with Go on every nonempty input of one to four bytes. This optional check needs Go and cgo. |
+| `make check-verified` | Verified builds, induction, recursion limits and failures that must stop compilation. Use `make -j2 check-verified` to run two groups at a time. |
+| `make check-ts` | Check the [UTF-8 reader](apps/ts/README.md#what-the-reader-proves) and compare the TypeScript front end with recorded trees and graphs. The full front end needs a 64-bit target. |
 | `make check-proofs` | Focus previews, cached and fresh proofs, counterexamples and 10,000 small integer functions checked against all their permitted inputs |
 | `make check-cache` | Edits in entry files and imported modules, errors and repeat builds against clean compiler processes |
 | `make test-repairs` | [Behavior of edited native compilers](benchmarks/README.md#repair-scoring-and-behavioral-checks). Use trusted inputs only. There is no sandbox. |

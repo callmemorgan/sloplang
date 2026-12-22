@@ -3,8 +3,10 @@ from pathlib import Path
 import random
 import subprocess
 import tempfile
+import unittest
 
 from tools.app_test import AppTests, ROOT
+from tools.ts import compile as sts
 
 FIXTURES = ROOT / "tools" / "ts" / "fixtures"
 
@@ -12,6 +14,13 @@ FIXTURES = ROOT / "tools" / "ts" / "fixtures"
 class ParserTests(AppTests):
     name = "ts"
     cppflags = ("-DSLOP_RECURSION_LIMIT=1000000",)
+
+    @classmethod
+    def translate(cls, compiler, source):
+        try:
+            return sts.translate(compiler)[0]
+        except sts.UnsupportedTarget as exc:
+            raise unittest.SkipTest(str(exc)) from exc
 
     def run_sts(self, *argv):
         return subprocess.run([self.exe, *argv], capture_output=True, timeout=30)

@@ -41,6 +41,8 @@ On Linux x86-64, [build the increment example from its saved proof](GUIDE.md#bui
 
 Try `make check-certificate` to replay twelve proofs, including a [slice read](GUIDE.md#read-a-slice-in-a-proof), a [stored call](GUIDE.md#prove-a-stored-call), a [cursor update](GUIDE.md#prove-a-cursor-update), a [scan that breaks ties](GUIDE.md#find-the-first-maximum) and a [binary search over sorted bytes](GUIDE.md#build-a-byte-search-without-z3). It uses the Slop compiler and Python 3.11 or later with no third-party packages. You can also save a proof for your own program if it fits the [supported proof rules](design/verification.md#source-proof-certificates).
 
+The [TypeScript scanner](apps/ts/README.md#what-the-reader-proves) uses a verified UTF-8 reader. Try a one-digit edit that makes the reader accept two different encodings of `A` and see how Slop catches it.
+
 [Prove a fact inside a function](GUIDE.md#prove-a-fact-inside-a-function) with `prove lo+half <= hi`. See how to take a midpoint without overflowing, even when the two indices add up to more than `u32.max`.
 
 [Try a loop proof](GUIDE.md#prove-a-loop-and-a-recursive-call) to catch a packing error or a recursive call that makes no progress. [Prove a byte search](GUIDE.md#prove-a-search-over-binary-input) to check that the result is the first match.

@@ -20,9 +20,13 @@ SOURCES := $(FRONT) $(sort $(filter-out $(FRONT),$(wildcard compiler/*.slop)))
 NATIVE = $(CC) -std=c11 $(1) $(CPPFLAGS) $(CFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - -lm -o
 
 .PHONY: all bootstrap selfhost check check-focus check-cache check-proofs check-verified check-certificate check-map test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline outline prove-scan prove-decimal prove-tokenizer
-.PHONY: apps check-apps check-ts blood-fetch blood-check blood-extra blood-benchmark blood-series blood-series-full blood-memory blood-options blood-validation blood-summary blood-confirmation
+.PHONY: apps check-apps check-ts check-ts-utf8 blood-fetch blood-check blood-extra blood-benchmark blood-series blood-series-full blood-memory blood-options blood-validation blood-summary blood-confirmation
 .PHONY: prove-bounds prove-successor prove-range prove-vector prove-integers prove-format prove-report prove-stream prove-copy prove-text prove-history prove-workers prove-chunks prove-receipts $(addprefix build/,$(APPS))
+# Compiler stages share files. Only parallelize independent test groups
+# when their aggregate is the sole requested goal.
+ifneq ($(strip $(MAKECMDGOALS)),check-verified)
 .NOTPARALLEL:
+endif
 .DELETE_ON_ERROR:
 
 # The release seed is C emitted by Slop. Check the exact set of paths and
@@ -240,12 +244,34 @@ check-certificate: ready
 	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/peek.slop \
 	    --target wasm32-wasi --recheck examples/contracts/peek-wasm.proof
 
-check-verified: ready build/slop-test
-	SLOPC="$(SLOPC)" $(PYTHON) -m unittest lab.test_verified lab.test_policy lab.test_induction lab.test_assertions lab.test_ghosts lab.test_proof_calls lab.test_slice_calls lab.test_lemmas \
-	    lab.test_byte_contracts lab.test_bit_contracts lab.test_data_contracts lab.test_storage lab.test_output_contracts \
-	    lab.test_parallel_contracts lab.test_supervised_contracts lab.test_invariants lab.test_wasm_proof lab.test_native_proof \
-	    lab.test_library lab.test_local_state lab.test_mut_contracts lab.test_module_contracts lab.test_static_calls lab.test_function_vectors lab.test_variable_arithmetic lab.test_code_division lab.test_machine_words lab.test_output_coverage \
-	    lab.test_certificates lab.test_slice_certificates lab.test_range_certificates lab.test_byte_certificates lab.test_integer_kernel lab.test_proof_build lab.test_linked_proof lab.test_linked_ranges
+# Each group runs independently after the compiler and suite runner exist.
+# Use make -j2 check-verified to run two at a time on a small worker.
+.PHONY: verified-language verified-data verified-code verified-replay
+verified-language verified-data verified-code verified-replay: build/slop-test
+
+verified-language:
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
+	    lab.test_verified lab.test_policy lab.test_induction lab.test_assertions \
+	    lab.test_ghosts lab.test_proof_calls lab.test_slice_calls lab.test_lemmas \
+	    lab.test_module_contracts lab.test_mut_contracts
+
+verified-data:
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
+	    lab.test_byte_contracts lab.test_bit_contracts lab.test_data_contracts lab.test_storage \
+	    lab.test_output_contracts lab.test_parallel_contracts lab.test_supervised_contracts lab.test_invariants \
+	    lab.test_ts_proofs lab.test_static_calls lab.test_function_vectors
+
+verified-code:
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
+	    lab.test_wasm_proof lab.test_native_proof lab.test_library lab.test_local_state \
+	    lab.test_variable_arithmetic lab.test_code_division lab.test_machine_words lab.test_output_coverage
+
+verified-replay:
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
+	    lab.test_certificates lab.test_slice_certificates lab.test_range_certificates lab.test_byte_certificates \
+	    lab.test_integer_kernel lab.test_proof_build lab.test_linked_proof lab.test_linked_ranges
+
+check-verified: verified-language verified-data verified-code verified-replay
 	PYTHON="$(PYTHON)" SLOPC="$(SLOPC)" ./slop test --suite examples/contracts/tests.tsv --root examples/contracts
 
 check-proofs: ready check-verified
@@ -351,7 +377,15 @@ apps: $(addprefix build/,$(APPS))
 
 # Compare the TypeScript parser with trees recorded from TypeScript 7.1.
 check-ts: ready
-	@$(PYTHON) -m unittest tools.test_sts
+	@SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_sts tools.test_ts_reader
+
+# Go is optional. Feed its UTF-8 decoder exactly the same inputs as Slop.
+check-ts-utf8: ready
+	@set -eu; work=$$(mktemp -d build/check-utf8.XXXXXX); \
+	trap 'rm -rf "$$work"' EXIT; \
+	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/ts/compile.py --reader > "$$work/reader.h"; \
+	cp tools/ts/check_utf8.go "$$work/main.go"; \
+	GOWORK=off go run "$$work/main.go"
 
 # An offline end-to-end check with known answers. Stage each command's output
 # so an error in an earlier pipeline stage cannot be hidden by a later one.
@@ -397,11 +431,13 @@ check-apps: apps
 # The TypeScript parser nests deeper than the default recursion limit. The
 # runtime still stops before the stack runs out.
 build/sts: CPPFLAGS += -DSLOP_RECURSION_LIMIT=1000000
-build/sts: $(wildcard apps/ts/*.slop)
+build/sts: $(wildcard apps/ts/*.slop) apps/ts/utf8-32.proof apps/ts/utf8-64.proof tools/ts/compile.py
+build/sts: private TRANSLATE = SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/ts/compile.py
+TRANSLATE = "$(SLOPC)" --root . --file "$<"
 $(addprefix build/,$(APPS) sts): build/%: apps/%.slop | ready
 	@set -eu; tmp=$@.$$$$; \
 	trap 'rm -f "$$tmp.c" "$$tmp.bin"' EXIT; \
-	"$(SLOPC)" --root . --file "$<" > "$$tmp.c"; \
+	$(TRANSLATE) > "$$tmp.c"; \
 	$(CC) -std=c11 $(CPPFLAGS) $(APPFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - -lm -o "$$tmp.bin" < "$$tmp.c"; \
 	mv "$$tmp.bin" "$@"
 

@@ -9323,7 +9323,7 @@ Bytes t_42;
 sl_err_bytes(SL_BYTES("usage: slopc [--json] [--index] [--compiler | --tree | --spans | --core] < source.slop\n"));
 sl_err_bytes(SL_BYTES("       slopc --compiler --session < framed-sources\n"));
 sl_err_bytes(SL_BYTES("       slopc --session --file PATH [--root DIR] [--std-root DIR] --overlay-stdin < framed-sources\n"));
-sl_err_bytes(SL_BYTES("       slopc [--json] [--index | --no-verify] --file PATH [--root DIR] [--std-root DIR] [--overlay-stdin]\n"));
+sl_err_bytes(SL_BYTES("       slopc [--json] [--index] [--no-verify] --file PATH [--root DIR] [--std-root DIR] [--overlay-stdin]\n"));
 sl_err_bytes(SL_BYTES("       slopc --symbols [--checked] [--json] [--file PATH [--root DIR] [--std-root DIR] [--overlay-stdin]]\n"));
 bool v_focus = false;
 (void)v_focus;
@@ -9346,7 +9346,7 @@ sl_err_bytes(SL_BYTES("             [--all-files] [--transitive] (caller queries
 sl_err_bytes(SL_BYTES("             [--matches] (list match sites for a tagged union)\n"));
 sl_err_bytes(SL_BYTES("             [--add-case VARIANT [--bind NAME] [--arm EXPR] [--arm-at SITE EXPR] [--append-main CALL]]\n"));
 sl_err_bytes(SL_BYTES("             [--body EXPR | --replace OLD NEW | --patch | --range START END TEXT]\n"));
-sl_err_bytes(SL_BYTES("             [--against REVISION] [--emit-c]\n"));
+sl_err_bytes(SL_BYTES("             [--against REVISION] [--emit-c] [--no-verify] (checked file views or edits)\n"));
 sl_err_bytes(SL_BYTES("             [--import 'module.{name}'] [--preview] (file edits)\n"));
 sl_err_bytes(SL_BYTES("             [--proof-input --json [--against REVISION]] (verifier input, needs --file)\n"));
 sl_err_bytes(SL_BYTES("             [--proof-unit --json] (build input for main, needs --file)\n"));
@@ -9387,14 +9387,14 @@ Bytes t_812;
 Bytes t_819;
 Bytes t_1526;
 Bytes t_1535;
-bool t_1711;
-bool t_1988;
+bool t_1745;
 bool t_2022;
-bool t_2028;
-bool t_2046;
-bool t_2057;
-bool t_2073;
-bool t_2079;
+bool t_2056;
+bool t_2062;
+bool t_2080;
+bool t_2091;
+bool t_2107;
+bool t_2113;
 Bytes v_mode = SL_BYTES("");
 (void)v_mode;
 Bytes v_target = SL_BYTES("");
@@ -9835,9 +9835,18 @@ if ((!equal(v_variant, SL_BYTES("")) && v_core_file)) {
 sl_usage();
 }
 }
-if ((v_erase && ((((((!equal(v_name, SL_BYTES("")) || equal(v_file, SL_BYTES(""))) || v_overlay) || v_symbols) || v_index) || v_session) || !equal(v_mode, SL_BYTES(""))))) {
+if (v_erase) {
+{
+if ((((((equal(v_file, SL_BYTES("")) || v_core_file) || v_proof) || v_symbols) || v_session) || !equal(v_mode, SL_BYTES("")))) {
 {
 sl_usage();
+}
+}
+if ((!equal(v_name, SL_BYTES("")) && (((((((!v_checked) && (eq_FocusEdit(v_edit, sl_NoEdit()))) || !equal(v_added, SL_BYTES(""))) || v_preview) || v_across) || v_transitive) || v_matches))) {
+{
+sl_usage();
+}
+}
 }
 }
 if (((!equal(v_added, SL_BYTES("")) || (v_preview && equal(v_variant, SL_BYTES("")))) || v_proof)) {
@@ -9857,7 +9866,7 @@ if ((v_proof && ((((!v_json) || v_emit) || v_checked) || v_compact))) {
 sl_usage();
 }
 }
-if ((v_proof_unit && ((((t_1711 = equal(v_name, SL_BYTES("main")), (t_1711==v_proof_library)) || (!eq_FocusEdit(v_edit, sl_NoEdit()))) || !equal(v_added, SL_BYTES(""))) || !equal(v_against, SL_BYTES(""))))) {
+if ((v_proof_unit && ((((t_1745 = equal(v_name, SL_BYTES("main")), (t_1745==v_proof_library)) || (!eq_FocusEdit(v_edit, sl_NoEdit()))) || !equal(v_added, SL_BYTES(""))) || !equal(v_against, SL_BYTES(""))))) {
 {
 sl_usage();
 }
@@ -9915,9 +9924,9 @@ sl_usage();
 }
 ty_CaseOptions v_cases = sl_CaseOptions(v_variant, v_binding, v_arm, v_overrides, v_call);
 (void)v_cases;
-ty_FocusOptions v_query = (t_1988 = (v_across || v_transitive), sl_FocusOptions(v_name, v_project, v_callers, v_group, v_compact, v_checked, v_matches, t_1988, v_transitive, v_point, v_edit, v_against, v_emit, v_added, v_preview, v_proof, v_proof_unit, v_cases));
+ty_FocusOptions v_query = (t_2022 = (v_across || v_transitive), sl_FocusOptions(v_name, v_project, v_callers, v_group, v_compact, v_checked, v_matches, t_2022, v_transitive, v_point, v_edit, v_against, v_emit, v_added, v_preview, v_proof, v_proof_unit, v_cases));
 (void)v_query;
-return (t_2022 = (equal(v_mode, SL_BYTES("--core")) || v_core_file), t_2028 = equal(v_target, SL_BYTES("wasm32-wasi")), t_2046 = ((((v_index || v_checked) || v_preview) || v_proof) || !equal(v_added, SL_BYTES(""))), t_2057 = (v_json || v_session), t_2073 = !equal(v_file, SL_BYTES("")), t_2079 = !equal(v_root_dir, SL_BYTES("")), sl_Settings(v_compiler, t_2022, t_2028, t_2046, v_spans, v_symbols, v_tree, t_2057, v_session, v_overlay, v_file, v_root_dir, v_std_root, t_2073, t_2079, v_directory, v_stats, v_erase, v_query));
+return (t_2056 = (equal(v_mode, SL_BYTES("--core")) || v_core_file), t_2062 = equal(v_target, SL_BYTES("wasm32-wasi")), t_2080 = ((((v_index || v_checked) || v_preview) || v_proof) || !equal(v_added, SL_BYTES(""))), t_2091 = (v_json || v_session), t_2107 = !equal(v_file, SL_BYTES("")), t_2113 = !equal(v_root_dir, SL_BYTES("")), sl_Settings(v_compiler, t_2056, t_2062, t_2080, v_spans, v_symbols, v_tree, t_2091, v_session, v_overlay, v_file, v_root_dir, v_std_root, t_2107, t_2113, v_directory, v_stats, v_erase, v_query));
 }
 static void sl_driver_number(Buffer v_dst, Bytes v_prefix, size_t v_value) {
 (void)v_dst;
@@ -12635,11 +12644,11 @@ static void sl_focus_output(const Compiler * v_self, ty_NodeId v_subject, Bytes 
 (void)v_context;
 (void)v_revision;
 (void)v_callers;
-Bytes t_55;
-size_t t_80;
-size_t t_165;
-size_t t_174;
-Bytes t_196;
+Bytes t_70;
+size_t t_95;
+size_t t_180;
+size_t t_189;
+Bytes t_211;
 {
 ty_FocusOptions v_query = (v_self->f_config).f_query;
 (void)v_query;
@@ -12650,13 +12659,18 @@ if ((v_self->f_config).f_json) {
 sl_buf_append(v_dst, SL_BYTES("{\"version\":1,\"name\":"));
 sl_json_string(v_dst, v_query.f_name);
 sl_json_detail(v_dst, SL_BYTES("revision"), v_revision);
-if ((t_55 = v_query.f_add_import, !equal(t_55, SL_BYTES("")))) {
+if ((v_self->f_config).f_erase) {
+{
+sl_json_detail(v_dst, SL_BYTES("verification"), SL_BYTES("disabled"));
+}
+}
+if ((t_70 = v_query.f_add_import, !equal(t_70, SL_BYTES("")))) {
 {
 sl_focus_changes(v_self, v_dst);
 }
 }
 sl_buf_append(v_dst, (v_query.f_checked ? SL_BYTES(",\"checked\":true") : SL_BYTES(",\"checked\":false")));
-if (t_80 = v_subject.f_raw, (t_80!=((size_t)0))) {
+if (t_95 = v_subject.f_raw, (t_95!=((size_t)0))) {
 {
 sl_focus_describe(v_self, v_dst, v_subject);
 }
@@ -12683,7 +12697,7 @@ if ((!v_query.f_callers)) {
 sl_json_detail(v_dst, SL_BYTES("context"), v_context);
 }
 }
-if (((v_query.f_checked && (t_165 = v_subject.f_raw, (t_165!=((size_t)0)))) && (t_174 = v_subject.f_raw, sl_is_kind(v_self, t_174, sl_KFunction())))) {
+if (((v_query.f_checked && (t_180 = v_subject.f_raw, (t_180!=((size_t)0)))) && (t_189 = v_subject.f_raw, sl_is_kind(v_self, t_189, sl_KFunction())))) {
 {
 sl_focus_facts(v_self, v_dst, v_subject);
 }
@@ -12691,7 +12705,7 @@ sl_focus_facts(v_self, v_dst, v_subject);
 sl_buf_append(v_dst, SL_BYTES("}\n"));
 }
 } else {
-if ((t_196 = v_query.f_point, !equal(t_196, SL_BYTES("")))) {
+if ((t_211 = v_query.f_point, !equal(t_211, SL_BYTES("")))) {
 sl_focus_facts(v_self, v_dst, v_subject);
 } else {
 if (v_query.f_callers) {
@@ -12748,10 +12762,10 @@ size_t t_101;
 Bytes t_118;
 size_t t_125;
 size_t t_133;
-ty_FocusEdit t_159;
-Bytes t_207;
-Bytes t_243;
-Bytes t_260;
+ty_FocusEdit t_182;
+Bytes t_230;
+Bytes t_266;
+Bytes t_283;
 {
 ty_FocusOptions v_query = (v_self->f_config).f_query;
 (void)v_query;
@@ -12774,10 +12788,15 @@ if (((t_118 = v_query.f_point, !equal(t_118, SL_BYTES(""))) && ((t_125 = v_d.f_r
 sl_focus_error(v_self, SL_BYTES("not_function"), SL_BYTES("--at expects a function"));
 }
 }
+if ((((v_self->f_config).f_erase && (!(v_self->f_config).f_json)) && (!v_query.f_emit))) {
+{
+sl_err_bytes(SL_BYTES("verification disabled (--no-verify)\n"));
+}
+}
 if (v_query.f_matches) {
 sl_focus_matches(v_self, v_index, v_revision);
 } else {
-if (t_159 = v_query.f_edit, (!eq_FocusEdit(t_159, sl_NoEdit()))) {
+if (t_182 = v_query.f_edit, (!eq_FocusEdit(t_182, sl_NoEdit()))) {
 sl_focus_edit(v_self, v_d, v_revision);
 } else {
 if (v_query.f_proof) {
@@ -12786,7 +12805,7 @@ sl_focus_proof(v_self, v_d, v_revision, sl_node_source(v_self, ((size_t)0)));
 {
 WordMap v_callers = ((v_query.f_group || v_query.f_callers) ? sl_focus_callers(v_self, v_index, v_name) : sl_word_map());
 (void)v_callers;
-Bytes v_context = ((v_query.f_callers || (t_207 = v_query.f_point, !equal(t_207, SL_BYTES("")))) ? SL_BYTES("") : sl_focus_context(v_self, v_index, v_name, v_callers));
+Bytes v_context = ((v_query.f_callers || (t_230 = v_query.f_point, !equal(t_230, SL_BYTES("")))) ? SL_BYTES("") : sl_focus_context(v_self, v_index, v_name, v_callers));
 (void)v_context;
 if (v_query.f_checked) {
 {
@@ -12797,13 +12816,13 @@ v_self->f_focus_unit_id = value;
 sl_focus_validate(v_self);
 }
 } else {
-if ((t_243 = v_query.f_add_import, !equal(t_243, SL_BYTES("")))) {
+if ((t_266 = v_query.f_add_import, !equal(t_266, SL_BYTES("")))) {
 {
 sl_bind_modules(v_self);
 }
 }
 }
-if (((v_self->f_config).f_json || (t_260 = v_query.f_add_import, !equal(t_260, SL_BYTES(""))))) {
+if (((v_self->f_config).f_json || (t_283 = v_query.f_add_import, !equal(t_283, SL_BYTES(""))))) {
 {
 sl_focus_current(v_self, sl_node_source(v_self, ((size_t)0)));
 }
@@ -13369,7 +13388,7 @@ static void sl_focus_translate(Compiler * v_self, ty_NodeId v_d, Bytes v_revisio
 (void)v_entry;
 Bytes t_24;
 Bytes t_41;
-Bytes t_118;
+Bytes t_133;
 {
 ty_FocusOptions v_q = (v_self->f_config).f_query;
 (void)v_q;
@@ -13392,7 +13411,12 @@ sl_buf_append(v_dst, SL_BYTES("{\"version\":1,\"checked\":"));
 sl_json_string(v_dst, v_q.f_name);
 sl_buf_append(v_dst, (v_checked ? SL_BYTES(",\"body_checked\":true") : SL_BYTES(",\"body_checked\":false")));
 sl_json_detail(v_dst, SL_BYTES("revision"), v_revision);
-if ((v_q.f_preview || (t_118 = v_q.f_add_import, !equal(t_118, SL_BYTES(""))))) {
+if ((v_self->f_config).f_erase) {
+{
+sl_json_detail(v_dst, SL_BYTES("verification"), SL_BYTES("disabled"));
+}
+}
+if ((v_q.f_preview || (t_133 = v_q.f_add_import, !equal(t_133, SL_BYTES(""))))) {
 {
 sl_json_detail(v_dst, SL_BYTES("file"), (SL_VEC_AT(ty_SourceFile, v_self->f_modules, (((size_t)0)))).f_path);
 sl_focus_changes(v_self, v_dst);

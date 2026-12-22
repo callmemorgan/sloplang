@@ -184,6 +184,34 @@ def conflicts(problem, budget, count):
     raise kernel.Unsupported("too many arithmetic conflicts")
 
 
+def boolean_refutation(problem, budget, fixed=None, depth=0):
+    """After theory conflicts, only the Boolean case split remains.
+
+    Frequent literals in short clauses make good splits, especially
+    when both signs occur. The checker still visits both children.
+    """
+    if depth > kernel.MAX_DEPTH:
+        raise kernel.Unsupported("case split depth exceeded")
+    state = problem.propagate(set() if fixed is None else fixed, budget)
+    if state is None:
+        return []
+    fixed, _, pending = state
+    if not pending:
+        raise kernel.Unsupported("incomplete set of arithmetic conflicts")
+    scores = {}
+    for clause in pending:
+        weight = 1 << max(0, 12-len(clause))
+        for literal in clause:
+            scores[literal] = scores.get(literal, 0)+weight
+
+    def score(atom):
+        return (1+scores.get(atom, 0))*(1+scores.get(-atom, 0)), -atom
+
+    atom = max(map(abs, scores), key=score)
+    return [atom, boolean_refutation(problem, budget, fixed | {atom}, depth+1),
+            boolean_refutation(problem, budget, fixed | {-atom}, depth+1)]
+
+
 def evidence(nodes, variables, model, count, count_clause=None):
     budget = kernel.Budget()
     fixed = None if model is None else values(nodes, variables, model)
@@ -223,7 +251,7 @@ def evidence(nodes, variables, model, count, count_clause=None):
         except kernel.Unsupported:
             budget.use(limit)
             result["conflicts"] = conflicts(smaller, budget, count_clause)
-            result["steps"] = integer_search.refutation(smaller, budget)
+            result["steps"] = boolean_refutation(smaller, budget)
     if fixed is not None:
         result["values"] = fixed
     return result

@@ -10,7 +10,7 @@ from statistics import median
 import sys
 from time import perf_counter_ns
 
-from .focus import (DEFAULT_COMPILER, Diagnostic, Program, declarations, native,
+from .focus import (DEFAULT_COMPILER, Diagnostic, Program, declarations, has_contract, native,
                     replace_once, separator, signature, type_names, variants)
 
 
@@ -197,6 +197,14 @@ class Impact:
                       written_signature_changed=old["signature_sha256"] != after["signature_sha256"],
                       emitted_sha256=sha256(checked).hexdigest())
         return result
+
+
+def control_flags(program):
+    """C equivalence tests only. A contracted dependency needs explicit erasure."""
+    if program.contracts or any(has_contract(node) for module in program.modules.values()
+                                for node in module.public.values()):
+        return ["--no-verify"]
+    return []
 
 
 def control_body(program, name):

@@ -17,7 +17,7 @@ print_help() {
         '                        [--against REVISION --arm-at SITE EXPR] [--preview | --emit-c] [--json]' \
         '       slop focus NAME [--file FILE [--root DIR] [--std-root DIR]] [--json] [--against REVISION]' \
         '                       [--body EXPR | --replace OLD NEW | --patch | --range START END TEXT]' \
-        "                       [--import 'module.{name}'] [--preview | --emit-c] [--prove]" \
+        "                       [--import 'module.{name}'] [--preview | --emit-c] [--prove | --no-verify]" \
         '       slop focus NAME --file FILE --prove --session [--details] [--import MODULE] [--against REVISION]' \
         '       slop outline < FILE' \
         '       slop certify FILE [--library NAME] [--target native|wasm32-wasi] [--json] (-o PROOF | --recheck PROOF)' \
@@ -33,7 +33,7 @@ print_help() {
         'Use --json to get a revision. A byte range requires --against.' \
         'For a file edit, --preview prints the proposed source or --json edits.' \
         'Use --matches --json for site numbers. --add-case previews a new case across files.' \
-        'Use --prove with a contracted file for optional checks with Python and Z3.' \
+        'Use focus --prove to check contracts. Focus --no-verify accepts checked file views and edits without proofs.' \
         'Add --session to try independent JSON line edits against the same revision.' \
         'Focus proofs do not emit C. Repeat --import when using its revision with --against.' \
         'Check, build, run, test and wasm require source verification by default.' \

@@ -51,6 +51,7 @@ A program should say what it promises and carry enough information for the compi
 | V22a · [Stored calls](verification.md#stored-functions) · Delivered | Check the preconditions of the selected function, reject a circular proof through a stored call and account for the runtime stack guard. |
 | V22b · [Vectors of functions](verification.md#vectors-of-functions) · Delivered | Replace one stored function and return the previous one. Prove that every other slot is unchanged and check that the element size matches the build target. |
 | V23a · [Slices in proof calls](../GUIDE.md#read-a-slice-in-a-proof) · Delivered | Prove that a suffix starts at the requested byte, reject a read at the end and replay the proof without a solver. |
+| V23b · [The TypeScript character reader](../apps/ts/README.md#what-the-reader-proves) · Delivered | Prove the code point and width of each valid prefix. Consume one byte on an invalid prefix. Check the generated C for the reader before building `sts`. |
 
 [Try a small edit](../tools/focus.md#prove-a-generic-variant) that breaks a contract at one integer width and leaves the other intact.
 

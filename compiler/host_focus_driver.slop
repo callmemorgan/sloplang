@@ -97,6 +97,7 @@ fn focus_output(in self:Compiler,subject:NodeId,context revision:Bytes,callers:W
   buf_append(dst,"{\"version\":1,\"name\":")
   json_string(dst,query.name)
   json_detail(dst,"revision",revision)
+  if self.config.erase { json_detail(dst,"verification","disabled") }
   if query.add_import!="" { focus_changes(dst) }
   buf_append(dst,if query.checked then ",\"checked\":true" else ",\"checked\":false")
   if subject.raw!=0 { focus_describe(dst,subject) }
@@ -143,6 +144,7 @@ fn focus_local(mut self:Compiler,index:FocusIndex,revision:Bytes)->Unit = {
  if query.point!="" && (d.raw==0 || !is_kind(d.raw,KFunction)) {
   focus_error("not_function","--at expects a function")
  }
+ if self.config.erase && !self.config.json && !query.emit { err_bytes("verification disabled (--no-verify)\n") }
  if query.matches then focus_matches(index,revision)
  else if query.edit!=NoEdit then focus_edit(d,revision)
  else if query.proof then focus_proof(d,revision,node_source(0))

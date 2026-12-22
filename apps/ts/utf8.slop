@@ -1,0 +1,54 @@
+// Decode one character for the TypeScript scanner. Offsets count bytes.
+pub type Char = {code:usize,size:usize}
+
+// A read at or past the end supplies zero.
+pub fn at(s:Bytes,i:usize)->usize !{}
+  ensures out==(if i<s.len then widen(s[i]) else 0)
+= if i<s.len then widen(s[i]) else 0
+
+pub fn low6(b:usize)->usize !{}
+  ensures out==b%64
+= b%64
+
+fn tail(b:usize)->Bool !{}
+  ensures out==(b>=128 && b<192)
+= b>=128 && b<192
+
+// If the bytes here cannot start a valid encoding, consume one and return U+FFFD.
+// At or past the end, preserve the scanner's zero sentinel and size of one.
+pub fn char_at(s:Bytes,i:usize)->Char !{}
+  ensures out.size>=1 && out.size<=4
+  ensures i>=s.len || i+out.size<=s.len
+  ensures i<s.len || (out.code==0 && out.size==1)
+  ensures out.code<=1114111 && (out.code<55296 || out.code>57343)
+  ensures i>=s.len || at(s,i)>=128 || (out.size==1 && out.code==at(s,i))
+  ensures i>=s.len || at(s,i)<128 || out.size!=1 || out.code==65533
+  ensures out.size!=2 || (out.code>=128 && out.code<2048)
+  ensures out.size!=3 || (out.code>=2048 && out.code<65536)
+  ensures out.size!=4 || out.code>=65536
+  // The width identifies exactly the valid prefixes, including the four special leads.
+  ensures (out.size==2)==(i+2<=s.len && 194<=s[i]<224 && tail(s[i+1]))
+  ensures (out.size==3)==(i+3<=s.len && 224<=s[i]<240 && tail(s[i+1]) && tail(s[i+2]) &&
+                          (s[i]!=224 || s[i+1]>=160) && (s[i]!=237 || s[i+1]<160))
+  ensures (out.size==4)==(i+4<=s.len && 240<=s[i]<=244 && tail(s[i+1]) && tail(s[i+2]) && tail(s[i+3]) &&
+                          (s[i]!=240 || s[i+1]>=144) && (s[i]!=244 || s[i+1]<144))
+  // State the value using the byte ranges, independently of the remainders in the body.
+  ensures out.size!=2 || (i+2<=s.len &&
+          out.code==(s[i]-192)*64+s[i+1]-128)
+  ensures out.size!=3 || (i+3<=s.len &&
+          out.code==(s[i]-224)*4096+(s[i+1]-128)*64+s[i+2]-128)
+  ensures out.size!=4 || (i+4<=s.len &&
+          out.code==(s[i]-240)*262144+(s[i+1]-128)*4096+(s[i+2]-128)*64+s[i+3]-128)
+= {
+  let b=at(s,i)
+  if b<128 { return Char(b,1) }
+  let c=at(s,i+1)
+  if b<194 || b>244 || !tail(c) { return Char(65533,1) }
+  if b<224 { return Char(b%32*64+low6(c),2) }
+  let d=at(s,i+2)
+  if !tail(d) || (b==224 && c<160) || (b==237 && c>=160) { return Char(65533,1) }
+  if b<240 { return Char(b%16*4096+low6(c)*64+low6(d),3) }
+  let e=at(s,i+3)
+  if !tail(e) || (b==240 && c<144) || (b==244 && c>=144) { return Char(65533,1) }
+  Char(b%8*262144+low6(c)*4096+low6(d)*64+low6(e),4)
+}

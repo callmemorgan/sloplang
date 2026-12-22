@@ -2,7 +2,7 @@ fn usage()->Unit = {
  err_bytes("usage: slopc [--json] [--index] [--compiler | --tree | --spans | --core] < source.slop\n")
  err_bytes("       slopc --compiler --session < framed-sources\n")
  err_bytes("       slopc --session --file PATH [--root DIR] [--std-root DIR] --overlay-stdin < framed-sources\n")
- err_bytes("       slopc [--json] [--index | --no-verify] --file PATH [--root DIR] [--std-root DIR] [--overlay-stdin]\n")
+ err_bytes("       slopc [--json] [--index] [--no-verify] --file PATH [--root DIR] [--std-root DIR] [--overlay-stdin]\n")
  err_bytes("       slopc --symbols [--checked] [--json] [--file PATH [--root DIR] [--std-root DIR] [--overlay-stdin]]\n")
  let mut focus=false
  for i in 0..argc() {
@@ -16,7 +16,7 @@ fn usage()->Unit = {
   err_bytes("             [--matches] (list match sites for a tagged union)\n")
   err_bytes("             [--add-case VARIANT [--bind NAME] [--arm EXPR] [--arm-at SITE EXPR] [--append-main CALL]]\n")
   err_bytes("             [--body EXPR | --replace OLD NEW | --patch | --range START END TEXT]\n")
-  err_bytes("             [--against REVISION] [--emit-c]\n")
+  err_bytes("             [--against REVISION] [--emit-c] [--no-verify] (checked file views or edits)\n")
   err_bytes("             [--import 'module.{name}'] [--preview] (file edits)\n")
   err_bytes("             [--proof-input --json [--against REVISION]] (verifier input, needs --file)\n")
   err_bytes("             [--proof-unit --json] (build input for main, needs --file)\n")
@@ -196,7 +196,14 @@ fn read_options()->Settings = {
  let core_file=project!="" && file!="" && real_path(file)!="" &&
    real_path(file)==real_path(join_bytes(project,"/std/core.slop"))
  if variant!="" && core_file { usage() }
- if erase && (name!="" || file=="" || overlay || symbols || index || session || mode!="") { usage() }
+ // A file edit may type-check a program that imports a contracted module.
+ // Opting out never selects a proof request, the compiler or a session.
+ if erase {
+  if file=="" || core_file || proof || symbols || session || mode!="" { usage() }
+  if name!="" && ((!checked && edit==NoEdit) || added!="" || preview || across || transitive || matches) {
+   usage()
+  }
+ }
  if added!="" || (preview && variant=="") || proof {
   if name=="" || file=="" || core_file || (target!="" && !proof_unit) || overlay || callers || group || matches || point!="" { usage() }
   if preview && (edit==NoEdit || emit) { usage() }

@@ -12,6 +12,7 @@ from statistics import median
 
 from bootstrap.sources import compiler_files
 from tools.focus import Program
+from tools.impact import control_flags
 
 from .encodings import counters, tokenizer_options
 
@@ -33,6 +34,8 @@ def measure(check=False, extended=False, *, unigram=False, entries=None, root=No
     samples, files = {}, {}
     for entry in dict.fromkeys(entries or (None,)):
         program = Program.load(entry, root=root)
+        if check and entry is not None:
+            program.flags.extend(control_flags(program))
         if entry is None:
             requests = examples(program)
         else:

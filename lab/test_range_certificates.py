@@ -167,6 +167,27 @@ class RangeRules(unittest.TestCase):
         with patch.object(rk, "MAX_BINDERS", 0), self.assertRaises(k.Unsupported):
             rk.check(raw, doc, k.Budget(), witness=False)
 
+    def test_boolean_splits_after_learning_need_both_branches(self):
+        # No unit clauses. Each possible assignment falsifies one clause.
+        for width in range(1, 6):
+            atoms = [z3.Bool(f"b{i}") for i in range(width)]
+            clauses = [z3.Or(*(atom if bit else z3.Not(atom) for atom,bit in zip(atoms, bits)))
+                       for bits in product((0,1), repeat=width)]
+            raw, _ = integer_terms.encode(clauses)
+            problem = k.Problem(raw)
+            steps = range_search.boolean_refutation(problem, k.Budget())
+            problem.refute(steps, k.Budget())
+            if width > 1:
+                self.assertTrue(steps)
+                with self.assertRaises(k.Invalid):
+                    problem.refute(steps[:2], k.Budget())
+                with self.assertRaises(k.Unsupported):
+                    range_search.boolean_refutation(problem, k.Budget(1))
+            # No proof may be manufactured for a satisfiable clause set.
+            raw, _ = integer_terms.encode(clauses[1:])
+            with self.assertRaises(k.Unsupported):
+                range_search.boolean_refutation(k.Problem(raw), k.Budget())
+
     def test_explicit_small_domains_match_the_checked_assignment(self):
         a, i = array(rt), rt.Int("i")
         examined = 0

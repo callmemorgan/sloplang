@@ -1,4 +1,5 @@
 // The TypeScript scanner over UTF-8 bytes, after scanner.go in TypeScript 7.1.
+use apps.ts.utf8.{at,low6,char_at}
 use apps.ts.kinds.{k_AmpersandAmpersandEqualsToken,k_AmpersandAmpersandToken,k_AmpersandEqualsToken,k_AmpersandToken,
   k_AsteriskAsteriskEqualsToken,k_AsteriskAsteriskToken,k_AsteriskEqualsToken,k_AsteriskToken,
   k_AtToken,k_BarBarEqualsToken,k_BarBarToken,k_BarEqualsToken,k_BarToken,k_BigIntLiteral,
@@ -35,7 +36,6 @@ pub type Scan = {src:Bytes,starts:Words,parts:Words,words:WordMap,val:Buffer,err
 // A raw value is the source text of the token. Otherwise it is in val.
 pub type Tok = {kind:usize,start:usize,end:usize,flags:usize,raw:Bool}
 type Step = {pos:usize,flags:usize}
-type Char = {code:usize,size:usize}
 type Punct = {kind:usize,len:usize}
 
 pub fn scanner(src:Bytes,starts parts:Words,words:WordMap,val:Buffer,errors st:Words)->Scan =
@@ -43,26 +43,6 @@ pub fn scanner(src:Bytes,starts parts:Words,words:WordMap,val:Buffer,errors st:W
 
 pub fn with(flags bit:usize)->usize !{} = if flags/bit%2==1 then flags else flags+bit
 pub fn has(flags bit:usize)->Bool !{} = flags/bit%2==1
-
-// Byte zero stands in for the end of the text, as NaN does in JavaScript.
-fn at(s:Bytes,i:usize)->usize !{} = if i<s.len then widen(s[i]) else 0
-fn low6(b:usize)->usize !{} = b%64
-fn tail(b:usize)->Bool !{} = b>=128 && b<192
-
-// Bytes that are not UTF-8 count one at a time as U+FFFD.
-fn char_at(s:Bytes,i:usize)->Char !{} = {
-  let b=at(s,i)
-  if b<128 { return Char(b,1) }
-  let c=at(s,i+1)
-  if b<194 || b>244 || !tail(c) { return Char(65533,1) }
-  if b<224 { return Char(b%32*64+low6(c),2) }
-  let d=at(s,i+2)
-  if !tail(d) || (b==224 && c<160) || (b==237 && c>=160) { return Char(65533,1) }
-  if b<240 { return Char(b%16*4096+low6(c)*64+low6(d),3) }
-  let e=at(s,i+3)
-  if !tail(e) || (b==240 && c<144) || (b==244 && c>=144) { return Char(65533,1) }
-  Char(b%8*262144+low6(c)*4096+low6(d)*64+low6(e),4)
-}
 
 fn digit(c:usize)->Bool !{} = c>=48 && c<=57
 fn octal(c:usize)->Bool !{} = c>=48 && c<=55

@@ -64,6 +64,14 @@ This diagnostic query collects missing arms for the selected type, exits with st
 
 For a pipe, the call includes the input on the left. Try `./slop focus sum --file examples/report.slop --at 8 --json`. The call has `piped` set to true, and its span covers `rows |> try_fold(duration,0,add)`. At byte 0, Focus returns the type of `rows`.
 
+If a file imports a verified module but the whole application is outside the proof profile, you can still check its types, effects and loans. For example, inspect the entry point of the [TypeScript front end](../apps/ts/README.md#what-the-reader-proves).
+
+```sh
+./slop focus main --file apps/sts.slop --root . --checked --no-verify --json
+```
+
+For a checked file view or a body edit, `--no-verify` skips the proofs and the JSON result reports `"verification":"disabled"`. You cannot combine it with `--prove`. The setting only applies to this command.
+
 ## Inspect callback effects
 
 ```sh
