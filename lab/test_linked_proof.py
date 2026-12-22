@@ -161,6 +161,56 @@ printf '\\n' >> 'proof file'
                     self.assertIn(error["function"], ("list_id","list_index"))
 
     @unittest.skipUnless(NATIVE, "Linux x86-64 required")
+    def test_constant_division_for_every_integer_width(self):
+        text, names = [], []
+        # Both register-held multipliers and separately computed sign
+        # corrections occur in optimized code for these small divisors.
+        for bits in (8,16,32,64):
+            for kind, divisor in (("u",3), ("i",7)):
+                ty = kind+str(bits)
+                name = "divide_"+ty
+                claim = f"trunc_div(n,{divisor})" if kind=="i" else f"n/{divisor}"
+                text.append(f"pub fn {name}(n:{ty})->{ty} ensures out=={claim} = n/{divisor}")
+                names.append(name)
+        self.source.write_text("\n".join(text)+"\n")
+        certify.certify(self.source, compiler=builds.COMPILER, library=names[0], output=self.proof)
+        args = ("lib", self.source, "--proof", self.proof,
+                *(arg for name in names for arg in ("--export", name)))
+        for compiler in ("cc","clang"):
+            if shutil.which(compiler):
+                with self.subTest(compiler=compiler):
+                    self.env["CC"] = compiler
+                    checked = self.check(*args, "-o", self.output)
+                    self.assertEqual([f["name"] for f in checked["functions"]], names)
+                    self.assertEqual(self.check(*args, "--recheck", self.output), checked)
+
+    def test_signed_weeks_and_days_from_saved_proofs(self):
+        modes = (["lib"] if NATIVE else []) + (["wasm"] if binary.ZIG else [])
+        if not modes:
+            self.skipTest("needs Linux x86-64 or Zig")
+        source = builds.EXAMPLES/"weeks.slop"
+        for mode in modes:
+            proof = source.with_name("weeks-native.proof" if mode=="lib" else "weeks-wasm.proof")
+            options = () if mode=="lib" else ("--zig", binary.ZIG)
+            args = (mode, source, "--proof", proof, "--export", "weeks", "--export", "extra_days")
+            checked = self.check(*args, *options, "-o", self.output)
+            self.assertEqual([f["name"] for f in checked["functions"]][-2:], ["weeks","extra_days"])
+            self.assertEqual(self.check(*args, "--recheck", self.output), checked)
+
+            # A new, internally consistent six-day calendar cannot certify
+            # the existing seven-day code. The reported argument must show why.
+            self.source.write_text(source.read_text().replace("7", "6")
+                                   .replace("extra_days(-8)== -1", "extra_days(-8)== -2"))
+            settings = {"library": "weeks"} if mode=="lib" else {"target": "wasm32-wasi"}
+            certify.certify(self.source, compiler=builds.COMPILER, output=self.proof, **settings)
+            issue = self.error(mode, self.source, "--proof", self.proof, "--export", "weeks",
+                               "--export", "extra_days", "--recheck", self.output, expected="code_mismatch")
+            days = issue["inputs"]["days"]
+            self.assertEqual(issue["function"], "weeks")
+            self.assertEqual(issue["outcome"]["out"], int(days/7))
+            self.assertNotEqual(issue["outcome"]["out"], int(days/6))
+
+    @unittest.skipUnless(NATIVE, "Linux x86-64 required")
     def test_integer_proofs_for_registers_shifts_and_constant_division(self):
         self.source.write_text(native.TYPED)
         names = native.EXPORTED

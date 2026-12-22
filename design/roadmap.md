@@ -56,6 +56,7 @@ A program should say what it promises and carry enough information for the compi
 | V23d · [What the scanner skips](../apps/ts/README.md#what-the-scanner-skips) · Delivered | Prove where each comment, whitespace or merge marker step ends. Check progress and bounds from any offset, including malformed input. |
 | V23e · [Parser positions](../apps/ts/README.md#where-the-parser-finds-text-and-children) · Delivered | Prove that packed text spans round trip and field indices stay in their records. Preserve text beyond the 32-bit offset limit. |
 | V24a · [Full-width products](verification.md#checking-division-by-five) · Delivered | Check both halves of a product. Prove all eleven position helpers in a Linux x86-64 library and reject a one-bit change to the division constant. |
+| V24b · [Signed division by a constant](../GUIDE.md#split-a-signed-day-count) · Delivered | Prove quotient and remainder for positive and negative day counts. Check all input words in a native library and a WebAssembly module without Z3. |
 
 [Try a small edit](../tools/focus.md#prove-a-generic-variant) that breaks a contract at one integer width and leaves the other intact.
 

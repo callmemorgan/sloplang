@@ -216,6 +216,7 @@ After [setting up Python](../GUIDE.md#development-setup), try [Focus proofs](../
 - [Reserve two positions](contracts/cursor.slop) checks the value of each read and the final cursor. [Count matching bytes](contracts/accept.slop) moves the cursor inside the loop test. [Try changing the order of the reads](../GUIDE.md#prove-a-cursor-update).
 - [Clear permission bits](contracts/flags.slop) preserves every unselected flag. [Try a bad mask and an invalid shift count](../GUIDE.md#prove-a-change-to-flags).
 - [Count complete pairs](contracts/pairs.slop) proves that every pair fits and one more would run past the end. [Check the linked instructions](../GUIDE.md#count-complete-pairs) without Z3.
+- [Split a signed day count](contracts/weeks.slop) into weeks and leftover days. [Check both exports](../GUIDE.md#split-a-signed-day-count) on Linux x86-64 and WebAssembly without Z3.
 - [Average two indices](contracts/midpoint.slop) accepts either order and rounds down without overflowing. [Check every pair](../GUIDE.md#check-every-pair-of-indices) on Linux x86-64 or WebAssembly with a saved proof.
 - [Search stdin](contracts/newline.slop) returns status 0 for a newline and 1 on a miss. [See how the proof establishes the first match](../GUIDE.md#prove-a-search-over-binary-input).
 - [Remove a prefix](contracts/header.slop) accepts exactly `hi` and `S:hi`, with no trailing newline. Try `printf 'S:hi' | ./slop run examples/contracts/header.slop`.

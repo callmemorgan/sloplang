@@ -1135,6 +1135,33 @@ On Linux x86-64, build a [native library](#build-a-verified-native-library). Wit
 
 Both commands [check the linked instructions](design/verification.md#guarded-division-in-linked-code) for every combination of the three `i32` inputs. Slop must prove that both unsafe cases skip the division and that every path returns the right result.
 
+## Split a signed day count
+
+Eight days before a deadline is one week and one day before it. In the [weeks example](examples/contracts/weeks.slop), `weeks(-8)` and `extra_days(-8)` both return `-1`. The contract for `extra_days` uses the proved result of `weeks` to check that the two answers add up to the original offset.
+
+```slop
+ensures 7*weeks(days)+out==days
+```
+
+The [native proof](examples/contracts/weeks-native.proof) and [WebAssembly proof](examples/contracts/weeks-wasm.proof) let you check the example without Z3. After `make ready`, try the first command on Linux x86-64 or the second with Zig installed.
+
+```sh
+./slop lib examples/contracts/weeks.slop --proof examples/contracts/weeks-native.proof \
+  --export weeks --export extra_days -o build/weeks.so
+./slop wasm examples/contracts/weeks.slop --proof examples/contracts/weeks-wasm.proof \
+  --export weeks --export extra_days -o build/weeks.wasm
+```
+
+Both checks cover all 65,536 signed 16-bit values. Because the argument arrives in a 32-bit word, the linked code also has to work for every value of the upper 16 bits.
+
+With Z3 installed, try shortening the week in just one function.
+
+```sh
+./slop focus extra_days --file examples/contracts/weeks.slop --prove --body 'days%6'
+```
+
+The edit fails. For `-8`, `extra_days` now returns `-2` days. Adding `-1` week gives `-9`, which breaks the contract.
+
 ## Prove a loop and a recursive call
 
 Imagine packing three items per box. How do you know the loop never loses an item? In [batches.slop](examples/contracts/batches.slop), `full` counts boxes and `left` counts loose items. Their combined value must always equal the original count `n`.

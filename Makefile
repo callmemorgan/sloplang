@@ -223,6 +223,8 @@ check-certificate: ready
 	    --target wasm32-wasi --recheck examples/contracts/service.proof
 	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/midpoint.slop \
 	    --target wasm32-wasi --recheck examples/contracts/midpoint-wasm.proof
+	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/weeks.slop \
+	    --target wasm32-wasi --recheck examples/contracts/weeks-wasm.proof
 	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/after_transfer.slop \
 	    --target wasm32-wasi --recheck examples/contracts/after_transfer-wasm.proof
 	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/window.slop \

@@ -22,6 +22,12 @@ def signed(ops, value, bits):
     return ops.If(value < 1 << (bits-1), value, value - (1 << bits))
 
 
+def product(ops, left, right):
+    # A multiplier loaded into a register may still be a constant
+    # after sign extension and truncation. Fold either closed operand.
+    return ops.simplify(left) * ops.simplify(right)
+
+
 def logical(ops, op, x, y, bits):
     if x.eq(y):
         return ops.IntVal(0) if op == "xor" else x
@@ -229,25 +235,23 @@ class Machine:
         modulus = 1 << bits
         if is_signed:
             left, right = signed(self.ops, left, bits), signed(self.ops, right, bits)
-        # Fold closed expressions such as a register loaded with a
-        # constant and narrowed to the instruction width.
-        product = self.ops.simplify(left) * self.ops.simplify(right)
+        value = product(self.ops, left, right)
         if is_signed:
-            carry = self.ops.Or(product < -(modulus//2), product >= modulus//2)
+            carry = self.ops.Or(value < -(modulus//2), value >= modulus//2)
         else:
-            carry = product >= modulus
+            carry = value >= modulus
         if bits == 8:
-            self.put(0, 16, product)
+            self.put(0, 16, value)
         else:
-            self.put(0, bits, product)
+            self.put(0, bits, value)
             # Floor division gives the high bits even for a negative
             # product. put retains just the low word of that quotient.
-            self.put(2, bits, product / modulus)
+            self.put(2, bits, value / modulus)
         self.carry = self.overflow = carry
         self.zero = self.sign = None
 
     def multiply(self, reg, bits, x, y):
-        value = x * y
+        value = product(self.ops, x, y)
         self.put(reg, bits, value)
         half = 1 << (bits-1)
         self.overflow = self.carry = self.ops.Or(value < -half, value >= half)
@@ -265,7 +269,12 @@ class Machine:
             self.carry = (x / (1 << (bits-count))) % 2 == 1
             overflow = (out >= high) != self.carry
         else:  # shr or sar
-            out = ((x if action == 5 else signed(self.ops, x, bits)) / (1 << count)) % (1 << bits)
+            if count == bits-1:
+                # Only the original sign bit survives. A logical shift
+                # moves it to bit zero, an arithmetic shift repeats it.
+                out = self.ops.If(x >= high, 1 if action == 5 else (1 << bits)-1, 0)
+            else:
+                out = ((x if action == 5 else signed(self.ops, x, bits)) / (1 << count)) % (1 << bits)
             self.carry = (x / (1 << (count-1))) % 2 == 1
             overflow = x >= high if action == 5 else self.ops.BoolVal(False)
         self.overflow = overflow if count == 1 else None
@@ -337,7 +346,7 @@ class Machine:
         elif op in (0x69, 0x6b):
             reg, rm = self.modrm()
             factor = self.read(1 if op == 0x6b else min(bits//8, 4), extend=True)
-            self.multiply(reg, bits, signed(self.ops, self.get(rm, bits), bits), factor)
+            self.multiply(reg, bits, signed(self.ops, self.get(rm, bits), bits), self.ops.IntVal(factor))
         elif op in (0xf6, 0xf7):
             action, dst = self.modrm(group=True)
             width = 8 if op == 0xf6 else bits

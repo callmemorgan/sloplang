@@ -206,7 +206,9 @@ class Obligation:
     def require(self, condition, message, **observed):
         self.count += 1
         original = condition
-        if len(self.parts) != len(self.raw):
+        # A full-width input may be extended, multiplied and narrowed
+        # again. Replay also benefits from dropping these redundant casts.
+        if len(self.parts) != len(self.raw) or self.spec.program.replaying:
             from . import machine_words
             condition = machine_words.simplify(self.ops, condition, self.parts)
         if self.spec.program.replaying:

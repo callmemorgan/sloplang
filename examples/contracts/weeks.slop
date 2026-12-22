@@ -1,0 +1,15 @@
+// A signed day offset splits into whole weeks and days of the same sign.
+pub fn weeks(days:i16)->i16 !{}
+  ensures out==trunc_div(days,7)
+= days/7
+
+pub fn extra_days(days:i16)->i16 !{}
+  ensures out==trunc_rem(days,7)
+  ensures -7<out<7
+  ensures (days>=0 && out>=0) || (days<=0 && out<=0)
+  ensures 7*weeks(days)+out==days
+= days%7
+
+fn main()->usize !{}
+  ensures out==0
+= if weeks(-8)== -1 && extra_days(-8)== -1 then 0 else 1

@@ -40,7 +40,11 @@ def simplify(ops, value, parts):
         if (expr.op == "forall" if bare else ops.is_quantifier(expr)):
             return expr, None
         if (n := literal(expr)) is not None:
-            n = n if modulus is None else n % modulus
+            # Keep a negative multiplier small. Replacing -7 with
+            # 2^64-7 preserves the residue but can introduce a huge
+            # intermediate quotient when the input is a signed byte.
+            if modulus is not None and n >= 0:
+                n %= modulus
             return ops.IntVal(n), n+1 if n >= 0 else None
         op, args = unpack(expr)
         if not args or op in ("Int", "Bool", "bool"):

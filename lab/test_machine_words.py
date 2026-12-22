@@ -119,6 +119,28 @@ class WordTests(unittest.TestCase):
             with self.assertRaisesRegex(verified.Failure, "undefined flags"):
                 x86_proof.Machine(probe,code).verify()
 
+    def test_shifting_every_bit_but_the_sign_keeps_the_architectural_flags(self):
+        for bits, prefix in ((8,"c0"), (16,"66 c1"), (32,"c1"), (64,"48 c1")):
+            mask = (1 << bits)-1
+            args = (0, 1, mask//4, mask//2, mask//2+1, mask-1, mask)
+            for ops, action, n in product((replay_terms,z3), ("e8","f8"), args):
+                high = 0x76129381aceb1234 & ~mask
+                raw = high+n
+                code = bytes.fromhex(f"48 89 f8 {prefix} {action} {bits-1:02x}")
+                proof = wasm.Concrete((64,), 64, ())
+                proof.raw, proof.ops = (ops.IntVal(raw),), ops
+                cpu = x86_proof.Machine(proof,code)
+                cpu.step()
+                cpu.step()
+                sign = n > mask//2
+                expected = (1 if action=="e8" else mask) if sign else 0
+                self.assertEqual(ops.simplify(cpu.get(0,64)).as_long(),
+                                 expected + (high if bits<32 else 0))
+                self.assertTrue(ops.is_true(ops.simplify(cpu.zero==(not sign))))
+                self.assertTrue(ops.is_true(ops.simplify(cpu.sign==(expected==mask))))
+                self.assertTrue(ops.is_true(ops.simplify(cpu.carry==bool(n & (1 << (bits-2))))))
+                self.assertIsNone(cpu.overflow)
+
     def test_register_bit_operations_without_a_solver(self):
         x, y = map(replay_terms.Int, ("x","y"))
         for width in (8,16,32,64):
