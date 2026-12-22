@@ -539,10 +539,8 @@ class Union:
     slots: dict
 
     def active(self, model, *, complete=False):
-        import z3
-
         resolved = model.eval(self.tag, model_completion=complete)
-        if not z3.is_int_value(resolved):
+        if not model_ops(model).is_int_value(resolved):
             raise ValueError("incomplete variant tag")
         tag = resolved.as_long()
         if not 0 <= tag < len(self.slots):
@@ -595,7 +593,10 @@ class Slice:
 
     def describe(self, model):
         start, size = values(model, self.start), values(model, self.length)
-        description = byte_logic.describe(model, self.data, start, size)
+        if hasattr(model, "describe_array"):
+            description = model.describe_array(self.data, start, size)
+        else:
+            description = byte_logic.describe(model, self.data, start, size)
         if self.labels and "default" in description:
             def label(index):
                 name, file = self.labels[index % len(self.labels)]
@@ -615,9 +616,14 @@ class Outcome:
     error: object
 
 
-def values(model, value):
+def model_ops(model):
+    if hasattr(model, "ops"):
+        return model.ops
     import z3
+    return z3
 
+
+def values(model, value):
     if isinstance(value, static_calls.Reference):
         index = values(model, value.tag)
         if not 0 <= index < len(value.labels):
@@ -641,7 +647,8 @@ def values(model, value):
     if isinstance(value, dict):
         return {k: values(model, v) for k, v in value.items()}
     result = model.eval(value, model_completion=True)
-    return z3.is_true(result) if z3.is_bool(result) else result.as_long()
+    ops = model_ops(model)
+    return ops.is_true(result) if ops.is_bool(result) else result.as_long()
 
 
 def update(scope, path, value):
@@ -727,8 +734,11 @@ class Replay:
         if self.remaining < 0:
             raise ValueError("replay limit")
 
+    def frame(self):
+        return self.witness.frame() if self.program.replaying else self.program.ops.Model()
+
     def bind(self, dest, formals, src, actuals):
-        import z3
+        ops = self.program.ops
 
         for name, formal in formals.items():
             actual = actuals[name]
@@ -754,19 +764,19 @@ class Replay:
                     self.bind(dest, {label: formal.slots[label]}, src, actual.slots)
             elif isinstance(formal, Option):
                 present = src.eval(actual.present)
-                if formal.ty != actual.ty or not (z3.is_true(present) or z3.is_false(present)):
+                if formal.ty != actual.ty or not (ops.is_true(present) or ops.is_false(present)):
                     raise ValueError("incompatible replay option")
                 self.spend()
                 dest.update_value(formal.present, present)
-                if z3.is_true(present):
+                if ops.is_true(present):
                     self.bind(dest, {"payload": formal.payload}, src, {"payload": actual.payload})
             elif isinstance(formal, Outcome):
                 ok = src.eval(actual.ok)
-                if not (z3.is_true(ok) or z3.is_false(ok)):
+                if not (ops.is_true(ok) or ops.is_false(ok)):
                     raise ValueError("incomplete result tag")
                 self.spend()
                 dest.update_value(formal.ok, ok)
-                a, b = ((formal.success, actual.success) if z3.is_true(ok)
+                a, b = ((formal.success, actual.success) if ops.is_true(ok)
                         else (formal.error, actual.error))
                 self.bind(dest, {"payload": a}, src, {"payload": b})
             elif isinstance(formal, dict):
@@ -774,32 +784,34 @@ class Replay:
             else:
                 self.spend()
                 term = src.eval(actual)
-                if not (z3.is_int_value(term) or z3.is_true(term) or z3.is_false(term)):
+                if not (ops.is_int_value(term) or ops.is_true(term) or ops.is_false(term)):
                     raise ValueError("incomplete replay")
                 dest.update_value(formal, term)
 
     def calls(self, frame, calls, depth):
-        import z3
+        ops = self.program.ops
 
         if depth > 64:
             raise ValueError("replay depth")
         for call in calls:
             self.spend()
             active = frame.eval(call.guard)
-            if z3.is_false(active):
+            if ops.is_false(active):
                 continue
-            if not z3.is_true(active):
+            if not ops.is_true(active):
                 raise ValueError("unknown call guard")
             if (call.target.symbol in self.program.recursive or any(loops(call.target.body))
                     or not set(call.target.body.calls()).isdisjoint(chunk_logic.FOLDS)):
                 # An arbitrary induction state is not a concrete trace.
                 raise ValueError("replay would need to execute an induction proof")
             if call.target.symbol not in self.program.bodies:
+                if self.program.replaying:
+                    raise ValueError("missing helper body in local replay")
                 # Cache hits have no equations. Rebuild only the bodies that
                 # this failed witness visits, using today's checked trees.
                 Check(self.program, call.target).verify()
             body = self.program.bodies[call.target.symbol]
-            child = z3.Model()
+            child = self.frame()
             self.bind(child, body.inputs, frame, call.args)
             self.calls(child, body.calls, depth + 1)
             self.bind(frame, call.results, child, body.changes)
@@ -813,19 +825,22 @@ class Replay:
                     }
 
     def explain(self, initial, calls, condition):
-        import z3
+        ops = self.program.ops
 
+        failures = (Rejected, ValueError, RecursionError)
+        if not self.program.replaying:
+            failures += (ops.Z3Exception,)
         try:
-            frame = z3.Model()
+            frame = self.frame()
             self.bind(frame, initial, self.witness, initial)
             self.calls(frame, calls, 0)
             answer = frame.eval(condition)
-            if z3.is_true(answer) or z3.is_false(answer):
-                result = {"status": "reproduced" if z3.is_false(answer) else "not_reproduced"}
+            if ops.is_true(answer) or ops.is_false(answer):
+                result = {"status": "reproduced" if ops.is_false(answer) else "not_reproduced"}
                 if self.difference:
                     result["difference"] = self.difference
                 return result
-        except (Rejected, ValueError, RecursionError, z3.Z3Exception):
+        except failures:
             # Even if reconstructing a cached callee runs out of solver
             # budget, keep the caller's original counterexample and error.
             pass
@@ -1102,9 +1117,20 @@ class Check:
         if model is None:
             return
         if self.program.replaying:
-            # The kernel checked a real violating assignment. Replay
-            # must stop here even if all file and question hashes match.
-            self.reject(node, code, message)
+            # The kernel has already established a violation. Display
+            # the checked assignment on fresh searches only. A saved
+            # certificate must never trigger search during replay.
+            evidence = self.program.evidence
+            if evidence is not None and not evidence.replaying:
+                from . import local_witness
+                try:
+                    row = evidence.questions[-1]
+                    model = local_witness.assignment((*self.facts, violation), row["witness"])
+                    extra.update(self.counterexample(model, condition, args, outcome))
+                except (ValueError, RecursionError, KeyError, TypeError, IndexError, AttributeError):
+                    # A display limit cannot replace or reverse the source error.
+                    pass
+            self.reject(node, code, message, **extra)
         if self.heads:
             # Try a readable counterexample after failure. Inconclusive
             # shrinking never changes the verdict or discards a witness.
@@ -1122,6 +1148,11 @@ class Check:
             # Only this path rejects a satisfying assignment. Try recording
             # the small example, but always report the original violation.
             self.program.evidence.record(self.fn, node, (*self.facts, violation), model, failure=True)
+        extra.update(self.counterexample(model, condition, args, outcome))
+        self.reject(node, code, message, **extra)
+
+    def counterexample(self, model, condition, args, outcome):
+        extra = {}
         if args is not None:
             extra["arguments"] = values(model, args)
         if outcome is not None:
@@ -1155,7 +1186,7 @@ class Check:
         elif abstract:
             extra["replay"] = Replay(self.program, model).explain(self.initial, self.calls, condition)
             witness = "contract"
-        self.reject(node, code, message, inputs=values(model, self.initial), witness=witness, **extra)
+        return dict(inputs=values(model, self.initial), witness=witness, **extra)
 
     def verify(self):
         f = self.fn

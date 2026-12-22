@@ -741,7 +741,7 @@ The [status filter](examples/contracts/service.slop) comes with a [saved proof](
 make check-certificate
 ```
 
-This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It creates a native proof for the filter and both imports, then a WebAssembly proof for a binary search. It checks both new proofs and replays 13 saved proofs for the 32-bit WebAssembly target. You do not need Zig or Z3 to run this command. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
+This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It creates native proofs for the [TypeScript reader](#prove-the-typescript-reader-from-source) and for the filter with both imports, along with a WebAssembly proof for binary search. It checks all three new proofs and replays 13 saved proofs for the 32-bit WebAssembly target. You do not need Zig or Z3 to run this command. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
 
 To make a new proof for your native target, [set up verification](#verify-a-program-before-you-run-it) and run both commands from the repository root.
 
@@ -785,6 +785,24 @@ On Linux x86-64 you can also require Slop to check the exit instructions and the
 ```
 
 The [test runner](tools/testing.md), [native libraries](#build-a-verified-native-library) and [WebAssembly builds](#prove-the-linked-webassembly) also accept `--no-z3`. Each uses the same source proof rules. You cannot combine `--no-z3` with `--proof FILE`, `--cache-dir` or `--no-verify`.
+
+## Read a counterexample without Z3
+
+Try passing 255 to a function that adds one to a byte. Make the change in a copy so the example stays intact.
+
+```sh
+sed 's/add_one(41)/add_one(255)/' examples/contracts/increment.slop > build/bad-call.slop
+./slop check build/bad-call.slop --no-z3
+```
+
+The check should fail. Slop points to the call in `main` and shows the precondition beside the argument that breaks it.
+
+```text
+requires n < 255
+add_one(n=255)
+```
+
+For a machine-readable report, add `--json` and look for `"code": "precondition"` and `"arguments": {"n": 255}`. Other counterexamples can describe a loop state the invariant allows but the program never reaches, or a result a helper’s contract allows but its body never returns. The [witness and replay fields](design/verification.md#counterexamples-from-local-proofs) tell you which case you’re looking at.
 
 ## Make a proof without Z3
 

@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from bootstrap.sources import compiler_path
+from lab.certificates import Evidence
 from lab.contracts import Check, Program, Rejected
 from lab.focus_proof import native
 from lab.proof_cache import ProofCache
@@ -44,22 +45,35 @@ def check_one(program, fn, case):
         issue = exc.diagnostic
         actual = issue["code"]
         x = issue.get("inputs", {}).get("x")
-        if x is None or not 0 <= x <= cap or table[x] != actual:
+        if type(x) is not int or not 0 <= x <= cap or table[x] != actual:
             raise ValueError(f"incorrect witness for {case}: {issue}") from exc
+        key = "out" if actual == "postcondition" else "value"
+        value = x+add if x < threshold else x-subtract
+        if issue.get("outcome", {}).get(key) != value:
+            raise ValueError(f"incorrect outcome for {case}: {issue}") from exc
     if expected != actual:
         raise ValueError(f"{case}: expected {expected}, got {actual}")
     return actual
 
 
-def export(compiler, src, batch):
+def export(compiler, src, batch, *, no_z3=False):
     src.write_text("".join(
         f"fn p{i}(x:u8)->u8 requires x <= {cap} ensures out == (x+{n})%256 "
         f"= if x < {k} then x+{a} else x-{b}\n"
         for i, (k, a, b, n, cap) in enumerate(batch)))
-    return Program(native([compiler, "--focus", "p0", "--file", src, "--json", "--proof-input"]))
+    data = native([compiler, "--focus", "p0", "--file", src, "--json", "--proof-input"])
+    evidence = Evidence(no_z3=True) if no_z3 else None
+    program = Program(data, evidence=evidence)
+    if evidence is not None:
+        # Check independent functions, including broken ones. No batch
+        # certificate is ever exported or treated as proof of the unit.
+        evidence.begin(program, "native", library=True)
+    return program
 
 
-def compare(compiler, *, check_reuse=False):
+def compare(compiler, *, check_reuse=False, no_z3=False):
+    if no_z3 and check_reuse:
+        raise ValueError("local proof search cannot use a proof cache")
     compiler = compiler_path(compiler)
     totals = Counter()
     hits = 0
@@ -78,7 +92,7 @@ def compare(compiler, *, check_reuse=False):
                     cache.publish(checked["functions"])
                     if not cache.stored:
                         raise ValueError("could not seed a private proof cache, check the environment and rebuild slopc")
-            program = export(compiler, src, batch)
+            program = export(compiler, src, batch, no_z3=no_z3)
             with ProofCache(tmp if check_reuse else None, compiler) as cache:
                 if cache:
                     cache.prepare(program, checked["solver"])
@@ -103,9 +117,11 @@ def compare(compiler, *, check_reuse=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler")
-    parser.add_argument("--check-reuse", action="store_true", help="also check every Linux proof cache lookup")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check-reuse", action="store_true", help="also check every Linux proof cache lookup")
+    mode.add_argument("--no-z3", action="store_true", help="check locally generated proofs and counterexamples")
     args = parser.parse_args()
     if args.check_reuse and not (sys.platform.startswith("linux") and Path("/proc/self/maps").is_file()):
         print("Skipping the Linux proof cache check on this host.", file=sys.stderr)
         args.check_reuse = False
-    print(json.dumps(compare(args.compiler, check_reuse=args.check_reuse), sort_keys=True))
+    print(json.dumps(compare(args.compiler, check_reuse=args.check_reuse, no_z3=args.no_z3), sort_keys=True))

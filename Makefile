@@ -284,7 +284,7 @@ verified-code:
 verified-replay:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
 	    lab.test_certificates lab.test_slice_certificates lab.test_range_certificates lab.test_byte_certificates \
-	    lab.test_integer_kernel lab.test_proof_build lab.test_linked_proof lab.test_linked_ranges \
+	    lab.test_integer_kernel lab.test_local_witness lab.test_proof_build lab.test_linked_proof lab.test_linked_ranges \
 	    lab.test_module_proofs
 
 check-verified: verified-language verified-data verified-code verified-replay
@@ -295,6 +295,7 @@ check-proofs: ready check-verified
 	    lab.test_signed_contracts lab.test_slice_contracts lab.test_option_contracts lab.test_union_contracts lab.test_generic_contracts \
 	    lab.test_proof_session benchmarks.test_guided
 	$(PYTHON) -m lab.check_focus_proofs --compiler "$(SLOPC)" --check-reuse
+	$(PYTHON) -S -m lab.check_focus_proofs --compiler "$(SLOPC)" --no-z3
 
 # The normal native check covers the inventory example without Python.
 check-map: ready

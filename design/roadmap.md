@@ -64,6 +64,7 @@ A program should say what it promises and carry enough information for the compi
 | V26b · [Fresh range and byte proofs](../GUIDE.md#build-a-byte-search-without-z3) · Delivered | Prove without Z3 that binary search finds the first byte at least as large as the key, or the end of the input. Check complete array witnesses and reuse arithmetic contradictions across branches. |
 | V26c · [Prove the reader from source](../GUIDE.md#prove-the-typescript-reader-from-source) · Delivered | Generate fresh proofs for the TypeScript reader on both word sizes without Z3. Check all 336 obligations across 20 functions. |
 | V27a · [Prove a build from source](../GUIDE.md#build-without-z3-or-a-saved-proof) · Delivered | Construct and replay a fresh proof in memory for native builds, Wasm, libraries and test programs. Reject a changed source file or incomplete proof before publishing. |
+| V27b · [Local counterexamples](../GUIDE.md#read-a-counterexample-without-z3) · Delivered | Show failing inputs without Z3. Check possible helper results against their bodies and distinguish a loop state from a program input. |
 
 [Try a small edit](../tools/focus.md#prove-a-generic-variant) that breaks a contract at one integer width and leaves the other intact.
 

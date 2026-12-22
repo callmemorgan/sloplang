@@ -65,6 +65,22 @@ When several branches rely on the same arithmetic contradiction, Slop can derive
 
 The certificate format is unchanged. In the JSON report, `certificate.generator` is `integer_search` for scalar and slice proofs or `local_ranges` for range and byte proofs. The tests [compare its questions with Z3's](../lab/test_certificates.py), reject bad suggestions and [check small formulas by enumeration](../lab/test_integer_kernel.py). The compiler, source rules, expression builder and checker remain trusted.
 
+## Counterexamples from local proofs
+
+When the checker finds an input that violates an obligation, Slop can [show the failing values](../GUIDE.md#read-a-counterexample-without-z3). The [diagnostic code](../lab/local_witness.py) uses the assignment the checker already accepted. It follows the active variant, restores slice indices and evaluates byte predicates on the complete array. For large slices it shows a default and up to 256 exceptions. If the values do not fit, it marks the contents as symbolic.
+
+Read `witness` in the JSON report to see what the example establishes.
+
+| Value | What to check |
+| --- | --- |
+| `input` | The function’s inputs, the failing call’s arguments or the computed result. |
+| `induction` | The state in `loop_heads` satisfies the invariant. An actual run may never reach it. |
+| `contract` | A helper’s contract allows this result. Check `replay.status` to see what its proved body does. |
+
+For a contract witness, Slop evaluates the helper equations with the same inputs. `reproduced` means the obligation still fails. With `not_reproduced`, check `replay.difference` to compare a result the contract allows with the value the helper computes. `unknown` means replay could not decide, for example because it reached a loop. The original proof still fails in all three cases.
+
+This extra work runs only after a failure. If Slop cannot display an example, it keeps the original error. [Replaying a saved certificate](#source-proof-certificates) never starts a new search for diagnostic values.
+
 ## Slice certificates
 
 The [window example](../GUIDE.md#replay-a-proof-about-a-slice) uses `slop-slice-1`. It covers read-only slices of signed and unsigned integers in the [slice proof model](#read-only-slice-contracts). The spelling `[u8]` means `Bytes` and uses a separate model. Naming a subrange retains its loan checks and shares the original storage.
@@ -273,7 +289,7 @@ If a failure depends on a symbolic call result, Focus [replays that input](../to
 
 The proof trusts the native parser, name resolver, type, effect and loan checks, tree export, the Python translation and Z3. It leaves C lowering, runtime storage, resource exhaustion and general memory safety outside the guarantee. A revision detects stale edits. It does not authenticate a compiler or a proof.
 
-Run `make check-proofs` with the [development dependencies](../GUIDE.md#development-setup). One [test](../lab/test_focus_proof.py) checks a transfer over two bytes and compares the same bodies compiled without the clauses against an independent calculation for all 65,536 input pairs. A [second check](../lab/check_focus_proofs.py) varies one byte rotation, compares 10,000 functions against exhaustive input tables and checks each reported witness. It starts from proved implementations of the same contracts and checks that only the 500 unchanged bodies get cache hits. These exercises cover specific programs and leave the verifier itself unproved.
+Run `make check-proofs` with the [development dependencies](../GUIDE.md#development-setup). One [test](../lab/test_focus_proof.py) checks a transfer over two bytes and compares the same bodies compiled without the clauses against an independent calculation for all 65,536 input pairs. A [second check](../lab/check_focus_proofs.py) compares 10,000 variations of a byte rotation with exhaustive input tables. It checks every reported input and outcome with Z3 and again with local proof search. The Z3 run starts from proved implementations of the same contracts and checks that only the 500 unchanged bodies get cache hits. These exercises cover specific programs and leave the verifier itself unproved.
 
 ## Proof calls
 
