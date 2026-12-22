@@ -177,10 +177,19 @@ fn check_lifetime(mut self:Compiler,scope slot:usize)->Unit = {
 // can invalidate an earlier argument even though its outer type is Result.
 // A value receiver normally needs no loan. If an argument can write
 // self before the implicit read in C, require an explicit argument.
+fn writes_receiver(in self:Compiler,id:usize)->Bool = {
+ let mut found=false
+ for i in 1..arity(id) {
+  let arg=child(id,i)
+  found=found || (!is_kind(arg,KBorrowMut) && writes_name(arg,"self"))
+ }
+ found
+}
+
 fn borrowed_receiver(in self:Compiler,id:usize)->Bool = {
  let n=spelling(id,0)
  n!="move" && !parallel_fold(n) && !is_fact(child(id,0),ResultCall) &&
-   uses_receiver(id) && (owner(argument_type(n,0)) || (!compiler_mode() && needs_steps(id) && writes_name(id,"self")))
+   uses_receiver(id) && (owner(argument_type(n,0)) || (!compiler_mode() && writes_receiver(id)))
 }
 
 fn check_owners(mut self:Compiler,id:usize)->Unit = {
@@ -202,11 +211,11 @@ fn check_owners(mut self:Compiler,id:usize)->Unit = {
   }
  } else if mutating_method(id) then {
   for i in 2..arity(id) { check_disjoint(child(id,0),child(id,i)) }
- } else if k==KSlice && (vector_view(inferred_type(id)) || (!compiler_mode() && needs_steps(id))) then {
+ } else if k==KSlice && (vector_view(inferred_type(id)) || !compiler_mode()) then {
   let source=view_source(id)
   forbid_access(child(id,1),source,DuringCall)
   forbid_access(child(id,2),source,DuringCall)
- } else if k==KIndex && (vector(inferred_type(child(id,0))) || (!compiler_mode() && needs_steps(id))) then {
+ } else if k==KIndex && (vector(inferred_type(child(id,0))) || !compiler_mode()) then {
   forbid_access(child(id,1),id,DuringCall)
  } else if k==KSlotIndex && !compiler_mode() {
   forbid_access(child(id,1),view_source(child(id,0)),DuringCall)

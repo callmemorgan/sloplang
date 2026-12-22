@@ -243,7 +243,7 @@ fn bad()->Result[Vec[NodeId],Bytes] = """
         for declaration in (
             "type Vec = Empty", "type Vec[T] = {item:T}",
             "fn bad(xs:Vec[NodeId])->Unit = ()",
-            "fn bad(mut xs:Vec[NodeId])->NodeId = xs.pop()",
+            "fn bad(mut xs:Vec[NodeId])->Vec[NodeId] = move(xs)",
             "fn bad(in xs:Vec)->Unit = ()",
             "type Owner = {xs:Vec[NodeId],view:ByteView}", "type Item = Held(Vec[NodeId])",
             "type Owner[T] = {xs:Vec[T],view:ByteView}", "fn bad[T](xs:Vec[T])->Unit = ()",

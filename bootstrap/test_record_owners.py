@@ -562,7 +562,7 @@ fn set_name(mut name:Bytes)->Unit = { name = number_text(1) }
 
     def test_unavailable_value_storage_and_parameter_modes(self):
         for declaration in (
-            "fn bad(t:Table)->Unit = ()", "fn bad(mut t:Table)->usize = t.ids.len",
+            "fn bad(t:Table)->Unit = ()", "fn bad(mut t:Table)->Table = move(t)",
             "fn bad(in ts:Vec[Table])->Unit = ts[0].ids.clear()", "fn bad()->Result[usize,Table] = Ok(1)",
             "fn bad(x:Result[Table,Bytes])->Unit = ()", "type Action = fn(Table)->Unit !{}",
             "type Held = Hold(Table)", "type Held = {v:ByteView}",

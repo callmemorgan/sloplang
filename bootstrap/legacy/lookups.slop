@@ -123,3 +123,7 @@ fn same_type(a b:Type)->Bool = same_form(a,b) && type_key(a)==type_key(b)
 fn live_view_issue(mut self:Compiler,here:Span,loan:usize,origin:ViewOrigin,moving:Bool)->Unit =
  report(here,"live_view",if moving then "cannot move an owner with a live view"
   else "cannot mutate an owner with a live view","",place_root(loan),"",0)
+
+// Compiler mode returns Unit from every function with a writable context.
+fn slot_result(in self:Compiler)->Bool = false
+fn set_slot_result(mut self:Compiler,on:Bool)->Unit = ()

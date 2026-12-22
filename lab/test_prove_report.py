@@ -112,9 +112,9 @@ class ReportProof(unittest.TestCase):
         # Rebuild the actual translator with one emitter operation omitted.
         # Only run the compiler. Its intentionally incorrect report stays data.
         source = compiler_source()
-        old = ' drop_to(0,false)\n render(input,"return (slop_return_type)'
+        old = ' drop_to(0,false)\n write(if slot_result() then "slop_result = " else "return ")'
         self.assertEqual(source.count(old), 1)
-        mutant = source.replace(old, ' render(input,"return (slop_return_type)')
+        mutant = source.replace(old, old.split("\n")[1])
         generated = subprocess.check_output([self.compiler, "--compiler"], input=mutant.encode(), timeout=30)
         with tempfile.TemporaryDirectory() as work:
             exe = Path(work) / "omit_cleanup"

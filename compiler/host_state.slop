@@ -33,10 +33,15 @@ type CompilerState = {
  signatures:Vec[Signature],signature_ids:WordMap,parameters:Vec[Type],definitions:Vec[Definition],
  templates:Vec[NodeId],uses:Vec[TypeUse],arguments:Vec[Type],instances:Vec[NodeId],
  effects:Vec[EffectInfo],via_path:Vec[Bytes],via_truncated:Bool,cache:Vec[Bytes],
- has_captures:Bool,captured_callbacks:WordMap,
+ has_captures:Bool,slot_result:Bool,captured_callbacks:WordMap,
  copy_ready:Bool,pending_copy:Vec[CopyCheck],
  root_capacity:usize,cloned_nodes:usize,copied_pattern:NodeId,local_base:NodeId,
  reused:usize,header_count:usize,output:Buffer,saved_output:Bytes,
  input:Bytes,current:Lookahead,following:Lookahead,last_end:usize,events:usize,depth:usize,
  wrapped:Bool,last_node:Bytes,diag_path:Bytes,diag_source:Bytes
 }
+
+// A function with writable parameters and a value leaves through one exit,
+// where the result waits while the caller's slots are written.
+fn slot_result(in self:Compiler)->Bool = self.slot_result
+fn set_slot_result(mut self:Compiler,on:Bool)->Unit = { self.slot_result=on }

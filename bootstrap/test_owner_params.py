@@ -344,7 +344,6 @@ fn main()->Unit = {
     def test_effect_rows_storage_callbacks_workers_and_compiler_mode(self):
         self.reject(MAIN + "fn idle(mut x:ByteVec)->Unit !{} = ()", reason=b"missing effect")
         self.reject(MAIN + PUSH.replace("state,alloc", "state"), reason=b"missing effect")
-        self.reject(MAIN + "fn bad(mut x:ByteVec)->usize = vec_len(x)")
         self.reject(MAIN + "fn bad(in x:ByteVec)->Bytes !{} = vec_bytes(x)", reason=b"missing effect")
         for declaration in (
             "type Handler = fn(ByteVec)->Unit !{}",
@@ -371,6 +370,9 @@ class NativeOwnerParamTests(OwnerParamChecks, unittest.TestCase):
 
 class PythonOwnerParamTests(OwnerParamChecks, unittest.TestCase):
     compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+
+    def test_the_reference_compiler_only_returns_unit_with_a_writable_parameter(self):
+        self.reject(MAIN + "fn bad(mut x:ByteVec)->usize = vec_len(x)")
 
     def test_frozen_compiler_rejects_owner_fields(self):
         self.reject("fn main()->Unit = ()\ntype Box = {owner:ByteVec}")

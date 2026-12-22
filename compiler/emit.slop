@@ -33,7 +33,8 @@ fn quoted_text(mut self:Compiler,s:Bytes)->Unit = {
 }
 
 // A later expression can now contain an arm that writes an outer local.
-// Take the earlier plain value before entering that arm. Loans stay under
+// Take the earlier plain value before entering that arm. A call through
+// mut writes in the middle of an expression in the same way. Loans stay under
 // check_owners and cannot be invalidated during the remaining arguments.
 fn writes_name(in self:Compiler,id:usize,name:Bytes)->Bool = {
  let k=node_kind(id)
@@ -48,7 +49,7 @@ fn read_before_write(in self:Compiler,id i:usize)->Bool = {
  if !compiler_mode() && value_type(inferred_type(n)) {
   for j in i+1..arity(id) {
    let later=child(id,j)
-   save=save || (needs_steps(later) && writes_name(later,spelling(n,0)))
+   save=save || writes_name(later,spelling(n,0))
   }
  }
  save
@@ -275,10 +276,7 @@ fn write_stmt(mut self:Compiler,id:usize)->Unit = {
   let result=inferred_type(id)
   write("{\n")
   function_body(child(id,0),result)
-  if result==TUnit {
-   drop_to(0,false)
-   write("goto slop_exit;\n")
-  }
+  if result==TUnit { leave_slots() }
   write("}\n")
  }
  else if k==KAssign then render(id,"v_$0 = $1;\n")
@@ -292,6 +290,13 @@ fn write_stmt(mut self:Compiler,id:usize)->Unit = {
   lower(id,false)
   write(";\n")
  } else if k==KUnit || k==KProve || k==KGhost then () else error_at(id,"cannot emit statement")
+}
+
+// A result is ready before cleanup, and the caller's slots are written
+// after it. Every exit shares the one write-back point.
+fn leave_slots(mut self:Compiler)->Unit = {
+ drop_to(0,false)
+ write("goto slop_exit;\n")
 }
 
 fn function_body(mut self:Compiler,body:usize,result:Type)->Unit =
@@ -309,14 +314,16 @@ fn function_body(mut self:Compiler,body:usize,result:Type)->Unit =
   else if is_kind(tail,KReturn) then write_stmt(tail)
   else {
    prepare(tail)
-   if local_count()==0 then write("return ")
+   if slot_result() then write("slop_result = ")
+   else if local_count()==0 then write("return ")
    else {
     write_type(result)
     render(tail," out_$i = ")
    }
    prepared(tail)
    write(";\n")
-   if local_count()>0 {
+   if slot_result() then leave_slots()
+   else if local_count()>0 {
     drop_to(0,false)
     render(tail,"return out_$i;\n")
    }
@@ -381,6 +388,11 @@ fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
    write_type(result)
    write(" slop_return_type;\n(void)sizeof(slop_return_type);\n")
   }
+  set_slot_result(!compiler && result!=TUnit && writes_slots(id))
+  if slot_result() {
+   write_type(result)
+   write(" slop_result;\n")
+  }
   lower(body,true)
   if cursor!="" {
    write(if host then "sl_enter(v_" else "enter(v_")
@@ -388,10 +400,11 @@ fn emit_function(mut self:Compiler,id:usize,prototype:Bool)->Unit = {
    write(");\n")
   }
   function_body(body,result)
-  if !compiler && result==TUnit {
-   if has_return(body) { write("slop_exit: ;\n") }
+  if !compiler && (result==TUnit || slot_result()) {
+   if slot_result() || has_return(body) { write("slop_exit: ;\n") }
    write_back(params)
   }
+  if slot_result() { write("return slop_result;\n") }
   if cursor!="" {
    write(if host then "sl_leave(v_" else "--v_")
    write(cursor)

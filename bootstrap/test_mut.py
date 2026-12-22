@@ -341,7 +341,6 @@ fn main()->Unit = {
         self.reject("fn idle(mut x:usize)->Unit !{} = ()\n" + MAIN, reason=b"missing effect")
         self.reject(idle + "fn main()->Unit !{} = { let mut n=0\nidle(mut n) }",
                     reason=b"missing effect")
-        self.reject("fn bad(mut n:usize)->usize = n\n" + MAIN)
         self.reject(idle + MAIN + """
 fn bad()->Result[Unit,Bytes] = {
   let mut n = 0
@@ -395,6 +394,9 @@ fn probe(mut self:Pair)->Unit = {
 
 class PythonMutTests(MutChecks, unittest.TestCase):
     compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+
+    def test_the_reference_compiler_only_returns_unit(self):
+        self.reject("fn bad(mut n:usize)->usize = n\n" + MAIN)
 
 
 if __name__ == "__main__":

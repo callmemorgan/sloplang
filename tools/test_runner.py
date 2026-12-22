@@ -39,7 +39,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_default_names_and_filter(self):
         lines = subprocess.check_output([SLOP, "test", "--list"], cwd=ROOT).splitlines()
-        self.assertEqual(len(set(lines)), 30)
+        self.assertEqual(len(set(lines)), 31)
         self.assertIn(b"check_utf8", lines)
         self.assertIn(b"text", lines)
         self.assertIn(b"inspect_file", lines)

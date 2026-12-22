@@ -1080,6 +1080,10 @@ class Check:
                 self.unsupported(f.node.args[1], f"parameter mode {mode}")
             self.initial[name] = self.fresh(ty, f.node.args[1])
             if mode == "exclusive":
+                # A caller can use the result while its other operands still
+                # hold values from before the write. No rule covers that yet.
+                if f.result != "Unit":
+                    self.unsupported(f.node.args[2], "a result from a function with writable parameters")
                 self.locals[name] = ty
         for clause in f.pre:
             if any(n.kind == "call" and n.args[0].text == "count_byte" for n in preorder(clause)):

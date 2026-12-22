@@ -250,8 +250,7 @@ fn inspect(mut self:Compiler,id:usize,header:Bool)->Unit = {
   if header && vector_view(t) { note_vector_element(element(t),child(g,arity(g)-1)) }
   let count=arity(g)-1
   let slot=!compiler_mode() && is_kind(g,KExclusive)
-  if slot then need(result==TUnit,g,"a writable parameter requires a Unit result")
-  else if compiler_mode() && (is_kind(g,KExclusive) || is_kind(g,KShared)) {
+  if compiler_mode() && (is_kind(g,KExclusive) || is_kind(g,KShared)) {
    contexts=contexts+count
    writes=writes || is_kind(g,KExclusive)
    need(!writes || (contexts==1 && result==TUnit),g,"expected a single mutable context and Unit result")

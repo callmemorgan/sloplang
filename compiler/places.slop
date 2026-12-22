@@ -132,7 +132,7 @@ fn has_return(in self:Compiler,id:usize)->Bool = {
 }
 
 // Passing by copy-in/copy-out is sound for statically disjoint slots.
-// Every ordinary Unit return reaches this one write-back point after drops.
+// Every return reaches this one write-back point after drops.
 fn write_back(mut self:Compiler,params:usize)->Unit = {
  for i in 0..arity(params) {
   let g=child(params,i)

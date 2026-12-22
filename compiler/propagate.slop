@@ -55,7 +55,10 @@ fn prepare_try(mut self:Compiler,id:usize)->Unit = {
  // checked error payload into the enclosing function's result layout.
  render(input,"if (try_$i.tag == 2) {\n")
  drop_to(0,false)
- render(input,"return (slop_return_type){.tag=2,.data.p_Err=try_$i.data.p_Err};\n}\n")
+ write(if slot_result() then "slop_result = " else "return ")
+ render(input,"(slop_return_type){.tag=2,.data.p_Err=try_$i.data.p_Err};\n")
+ if slot_result() { write("goto slop_exit;\n") }
+ write("}\n")
  if inferred_type(id)!=TUnit {
   render(id,"$T $i = ")
   render(input,"try_$i.data.p_Ok;\n")

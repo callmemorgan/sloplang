@@ -296,7 +296,6 @@ fn compile(mut self:Compiler)->Unit = {
         for decl in (
             "fn bad[T](x:T,x:T)->T = x",
             "fn bad[T](a self:T)->T = a",
-            "fn bad[T](mut a:T)->T = a",
             "fn bad[T](mut a:T)->Unit !{} = ()",
             "fn bad[T](mut a:Buffer)->Unit = ()",
             "type Bad[T] = {value:Unit}",
@@ -525,6 +524,9 @@ fn main()->usize !{} = relay(10)
 
 class PythonGenericTests(GenericChecks, unittest.TestCase):
     compiler = [sys.executable, "-I", "-S", ROOT / "benchmarks/python/slopc.py"]
+
+    def test_the_reference_compiler_only_returns_unit_with_a_writable_parameter(self):
+        self.reject(MAIN + "fn bad[T](mut a:T)->T = a")
 
     def test_frozen_compiler_rejects_copy_bounds(self):
         self.reject(MAIN + "fn bad[T:Copy](x:T)->T = x")

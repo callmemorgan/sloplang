@@ -108,7 +108,25 @@ Declare a record with `type ByteOffset = {raw:usize}` and construct a value with
 
 Use `==` and `!=` for plain values of the same concrete type. Records compare field by field, tagged unions by case and active payload, and bytes by content. Plain generic instances and `Result` work too. Owners, views, callbacks and shared resource handles rule out comparison.
 
-Writable Slop parameters require a `Unit` result, the `state` effect and an explicit writable local or field. `transfer(mut p.left,mut p.right,3)` is valid for distinct fields. Once a writable argument starts, later arguments cannot access overlapping places.
+Writable Slop parameters require the `state` effect and an explicit writable local or field. `transfer(mut p.left,mut p.right,3)` is valid for distinct fields. Once a writable argument starts, later arguments cannot access overlapping places.
+
+### Return a value from a `mut` function
+
+A function with a writable parameter can also return a value. This reader returns whether the next byte matched and moves past it.
+
+```slop
+fn accept(src:Bytes,mut at:usize,c:u8)->Bool = {
+  let found=at<src.len && src[at]==c
+  if found { at=at+1 }
+  found
+}
+```
+
+You can call it anywhere an expression fits, such as `while accept(src,mut at,43) decreases src.len-at { … }`. Operands run from left to right. In `at + number(src,mut at)`, the first `at` keeps its value from before the call.
+
+Every exit from the function updates the caller's variable, including an early `return` and an error passed on by `?`. If you don't need the result, bind it with `let ignored = accept(src,mut at,43)`.
+
+An index or slice bound cannot write to the value being read, so `s[take(mut s)]` is an error. Try [the calculator example](../examples/calculator.slop). The verifier doesn't cover this form yet, so build code that uses it with `--no-verify`.
 
 ### Modules and errors
 
@@ -207,7 +225,7 @@ Create an owned vector with `let mut ids = Vec[NodeId]()`. Call methods on a nam
 | `ids.clear()` | Empty the vector and keep its capacity | `state` |
 | `let w = ids.view()` | Borrow the contents for `w.len` and `w[i]` | None |
 
-A view prevents writes and moves through the end of its block. Move ownership between bindings in the same block with `let saved = move(ids)`. A function can return `move(ids)` or `Ok(move(ids))` inside `Result[Vec[T],E]`. Pass a named owner for reading with `in xs:Vec[T]`. A helper that takes `mut xs:Vec[T]` must return `Unit`, and its caller writes `mut` explicitly.
+A view prevents writes and moves through the end of its block. Move ownership between bindings in the same block with `let saved = move(ids)`. A function can return `move(ids)` or `Ok(move(ids))` inside `Result[Vec[T],E]`. Pass a named owner for reading with `in xs:Vec[T]`. A helper can take `mut xs:Vec[T]`, and its caller writes `mut` explicitly.
 
 For a [`live_view` diagnostic](../tools/focus.md#find-the-view-blocking-a-write), look for the blocked operation, the view binding and its closing brace. Put the view and its reads in a smaller block if you need to write afterward.
 
@@ -360,7 +378,7 @@ Use [`std.history`](../std/history.slop) to keep several versions of a sorted ma
 
 A [record](../examples/deltas.slop) can own its storage. For example, `type Rows[T] = {ids:Vec[T],data:ByteVec}` takes an ordinary element type and owns two buffers. Use `Rows[i16](Vec[i16](),byte_vec())` to create one. A mutable binding can call `rows.ids.push(-7)`. A view such as `let ids = rows.ids.view()` keeps that field borrowed until the end of the block, and a disjoint field such as `rows.data` can still change.
 
-Pass `in rows:Rows[i16]` for reading or `mut rows:Rows[i16]` for exclusive updates in a `Unit` helper. To transfer ownership, return a fresh record or use `move(rows)`. You cannot move a single field out or store a view. [Storage and borrowing](../bootstrap/README.md#storage-and-borrowing) covers cleanup, nested records and scratch storage.
+Pass `in rows:Rows[i16]` for reading or `mut rows:Rows[i16]` for exclusive updates. To transfer ownership, return a fresh record or use `move(rows)`. You cannot move a single field out or store a view. [Storage and borrowing](../bootstrap/README.md#storage-and-borrowing) covers cleanup, nested records and scratch storage.
 
 ### Effects and storage
 
@@ -380,7 +398,7 @@ The callback type sets a ceiling. When a helper infers its effects, each call co
 
 `let mut data = byte_vec()` gives one owner. Append with `vec_push(mut data,65)`. Read without copying with `let view = vec_view(data)` and `print_view(view)`. A view prevents mutation and moves until the end of its block. `move(data)` hands off ownership at the same block level or returns it, including `Ok(move(data))` in `Result[ByteVec,E]`. Use `vec_bytes(data)` for a lasting snapshot. A `Buffer` is a separate, shared handle. `ByteVec` cleanup runs on normal scope exits, loop jumps, early returns and `?`. Fatal traps terminate the process.
 
-Use `in data:ByteVec` for a read-only loan or `mut data:ByteVec` for exclusive access in a helper returning `Unit`. Shared `Buffer`, `Words`, `WordMap` and `Strings` last for the current [`scratch { ... }` block](../bootstrap/README.md#storage-and-borrowing) or the process lifetime. Keep temporary bytes inside that block. A flat record whose fields are all integers, `f64` or `Bool` can cross the boundary. See [the streaming example](../examples/check_utf8.slop).
+Use `in data:ByteVec` for a read-only loan or `mut data:ByteVec` for exclusive access. Shared `Buffer`, `Words`, `WordMap` and `Strings` last for the current [`scratch { ... }` block](../bootstrap/README.md#storage-and-borrowing) or the process lifetime. Keep temporary bytes inside that block. A flat record whose fields are all integers, `f64` or `Bool` can cross the boundary. See [the streaming example](../examples/check_utf8.slop).
 
 See [unhex](../examples/unhex.slop) and [read_sizes](../examples/read_sizes.slop). From the repository root, `printf '41 0a' | ./slop run --no-verify --root . examples/unhex.slop` prints `A`.
 

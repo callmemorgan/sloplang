@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**M7 through M37 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
+**M7 through M38 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
 
 | Start here | What to try |
 | --- | --- |
@@ -160,6 +160,7 @@ flowchart TD
 | M35 · Parse TypeScript | [Delivered](#m35-parse-typescript) | Match TypeScript's tree, positions, flags and syntax errors on its own test files. Recover from damaged input without stopping. |
 | M36 · Bind TypeScript | [Delivered](#m36-bind-typescript) | Match TypeScript's scopes, symbols, control flow graph and binding errors on the same files. Show that the comparison catches deliberate mistakes. |
 | M37 · Work with bits | [Delivered](#m37-work-with-bits) | Compare every operator with exact arithmetic at every integer width. Stop on a shift count that is out of range. |
+| M38 · Return a value and change an argument | [Delivered](#m38-return-a-value-and-change-an-argument) | Compare random expressions with an interpreter that runs them left to right. Update the caller on every exit. |
 
 ## How we judge progress
 
@@ -221,6 +222,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M35 | [Parse TypeScript](#m35-parse-typescript) |
 | M36 | [Bind TypeScript](#m36-bind-typescript) |
 | M37 | [Work with bits](#m37-work-with-bits) |
+| M38 | [Return a value and change an argument](#m38-return-a-value-and-change-an-argument) |
+
+### M38. Return a value and change an argument
+
+A scanner reads a token and moves its position in one step. Until now, a Slop function with a `mut` parameter had to return `Unit`, so the TypeScript port passed extra parameters around. [The calculator example](../examples/calculator.slop) reads numbers and operators with functions that do both.
+
+C leaves the order of operands open, so a change in the middle of an expression could give different answers under different compilers. [The tests](../bootstrap/test_mut_results.py) build 400 random expressions and check each result and every variable afterwards against a small interpreter in Python. We also restored the old operand handling on purpose, and the tests caught it.
 
 ### M37. Work with bits
 

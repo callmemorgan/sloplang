@@ -56,6 +56,18 @@ fn main()->Unit = ()
                     profile(unit, [name])
                 self.assertEqual(caught.exception.fields["code"], "code_export")
 
+    def test_a_result_with_a_writable_parameter_has_no_model_yet(self):
+        self.source.write_text("""fn next(mut at:usize)->usize requires at<9 ensures out==old(at) && at==old(at)+1
+= { let before=at
+ at=at+1
+ before }
+fn main()->usize ensures out==22 = { let mut at=2
+ at*10+next(mut at) }
+""")
+        with self.assertRaises(verified.Failure) as caught:
+            self.unit(self.source)
+        self.assertEqual(caught.exception.fields["code"], "unsupported_proof")
+
     def test_other_effects_arrays_and_control_flow_are_still_outside_the_profile(self):
         for name in ("echo", "hello", "countdown", "batches", "parity", "lower_bound"):
             with self.subTest(program=name):
