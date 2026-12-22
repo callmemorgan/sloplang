@@ -144,7 +144,7 @@ Use `--preview --json` to get the exact `edits` and checked `instances`, includi
 
 ## Prove an edit
 
-Run [the development setup](../GUIDE.md#development-setup) first. The launcher uses `PYTHON` if set, then `.venv/bin/python` in the checkout, then `python3`. The proof step checks proof trees in Python and Z3 and never emits C or runs the edited program.
+For the default proof search, run [the development setup](../GUIDE.md#development-setup) first. You can also [prove edits without Z3](#prove-edits-without-z3). The launcher uses `PYTHON` if set, then `.venv/bin/python` in the checkout, then `python3`. Proof checks never emit C or run the edited program.
 
 The [report](../examples/contracts/report.slop) should count only statuses from 500 through 599. See what happens if you forget the upper bound.
 
@@ -165,6 +165,23 @@ revision=$(./slop focus selected --file "$file" --import "$add" --json | .venv/b
 
 Focus checks all four functions, including `count_one` and `duration`. It proves the helper's contract before using it at the call. A proof request accepts `--body`, `--replace`, `--patch` or `--range` and can also check the existing program. Use `--preview` on a repair to print the proposed source only if the proof succeeds.
 
+### Prove edits without Z3
+
+For programs within the [local proof rules](../design/verification.md#local-proof-search), add `--no-z3` to `--prove`. You need the native compiler and Python 3.11 or later. This works with a single edit, a preview or a session. Try two changes to the [TypeScript UTF-8 reader](../apps/ts/README.md#what-the-reader-proves).
+
+```sh
+./slop focus char_at --file apps/ts/utf8.slop --prove --no-z3 --session <<'END'
+{"replace":["c<160","c<=160"]}
+{"replace":["c<160","c<=159"]}
+END
+```
+
+The opening view reports the starting revision. The first edit rejects a valid second byte. On `E0 A0 80` (U+0800), the edited reader would return U+FFFD and consume just one byte. Look for a `postcondition` error and its [counterexample](../GUIDE.md#read-a-counterexample-without-z3).
+
+Each edit starts from the original source. The second edit allows exactly the same byte values as the original, so expect 20 checked functions and 336 obligations. The session can exit successfully even when a proposal fails, so check every reply.
+
+Focus builds a fresh proof in memory and replays it against the same proposed source. The report sets `certificate.scope` to `focus` and `certificate.solver_queries` to zero. You cannot combine `--no-z3` with the proof cache. A draft may still have warnings about weak contracts. A [verified build](../GUIDE.md#build-without-z3-or-a-saved-proof) checks the saved source again and enforces the rules for public functions and entry points.
+
 ### Try several edits against one revision
 
 Use `--prove --session` to try one body after another without repeating the file, import and revision. The session uses JSON Lines. This example sends a failed proposal and then a repair.
@@ -179,7 +196,7 @@ END
 
 1. Read the opening view. It includes the original `revision`, byte ranges, context and staged import. `checked:false` means this view can describe a draft with a type error. To reopen a known revision, pass `--against REVISION` on the command line.
 2. Send one UTF-8 JSON object per line. Use `{"body":"expression"}` or `{"replace":["old","new"]}`. Each proposal starts from the opening source and inherits the staged import. A replacement must match exactly once in the original body. Represent line breaks inside a string with `\n`. A request may take up to 64 KiB including its newline.
-3. Read one reply per request. The first proposal above returns an `error` with a counterexample. The second returns `proved`, the exact `edits`, the number of checked functions, effects, solver settings and any `safety_only` rows. Apply the byte ranges to the opening revision in reverse order to preview a patch. Focus never writes to the source file or runs a proposal.
+3. Read one reply per request. The first proposal above returns an `error` with a counterexample. The second returns `proved`, the exact `edits`, the number of checked functions, effects, solver settings or certificate details and any `safety_only` rows. Apply the byte ranges to the opening revision in reverse order to preview a patch. Focus never writes to the source file or runs a proposal.
 
 Use `--details` for the full per-function report and revision on each success. With `--cache-dir DIR --cache-stats`, successful replies include `cache_stats`. A source change ends the session with `stale_context` and exit status 1. An oversized request ends it with status 2. Normal end of input returns 0 even if some proposals failed. Always inspect the reply to each proposal.
 
@@ -381,7 +398,7 @@ Focus still checks the current sources and rejects a stale `--against` revision,
 - Success reports the function count, the call count and the number of proof obligations. With `--json`, each function lists its effects and reports `contract`, [`lemma`](../design/verification.md#lemmas) or `safety_only`. A condition such as `out >= 0` on a `u32` result allows every value and gets a warning.
 - For a body edit, `effects_before` and `effect_changes` compare the old and new bodies with the same proposed imports. If the original program fails to type-check, those fields are `null`. An empty list means no change.
 - On failure, `--json` writes a diagnostic to stderr. A witness can include `inputs`, the `arguments` at a call or an `outcome`. An `input` witness comes directly from the checked expression. A `contract` witness uses a result that the callee's contract allows, even if its actual body never returns that value. Check whether the callee needs a tighter promise.
-- Focus rechecks the revision after the solver finishes. A stale input, unsupported construct, unknown solver result or impossible precondition cannot produce a successful proof.
+- Focus rechecks the revision before reporting the proof result. A stale input, unsupported construct, unknown solver result or impossible precondition cannot produce a successful proof.
 
 Start with signed or unsigned integers, Booleans, records and named calls. Slop also checks [loop invariants and recursive calls](../GUIDE.md#prove-a-loop-and-a-recursive-call). Every function in every loaded file must fit the [proof rules](../design/verification.md#what-focus-proves-today). The selected function needs an `ensures` clause. With a `main` function, you can [check, build or run the same file](../GUIDE.md#verify-a-program-before-you-run-it) directly, since verification is on by default. A successful proof covers the source model and leaves generated C, the runtime and the compiler itself unproved.
 

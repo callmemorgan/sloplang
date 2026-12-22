@@ -67,7 +67,7 @@ When you can state the rule precisely, [ask Focus to prove it](tools/focus.md#pr
 ./slop focus selected --file examples/contracts/report.slop --prove --body 'status>=500'
 ```
 
-This command should fail. A status of `600` would slip through. The proof checks the original contract, including both limits, and leaves your file alone.
+This command should fail. A status of `600` would slip through. The proof checks the original contract, including both limits, and leaves your file alone. Add `--no-z3` to [check the edit with only Python and the native compiler](tools/focus.md#prove-edits-without-z3).
 
 You can also [preview a new case and its match arms across files](tools/focus.md#add-a-reply-case), [find the view blocking a write](tools/focus.md#find-the-view-blocking-a-write) or [follow callers across files](tools/focus.md#follow-callers-across-files).
 

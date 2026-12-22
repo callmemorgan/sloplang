@@ -67,7 +67,7 @@ def export(compiler, src, batch, *, no_z3=False):
     if evidence is not None:
         # Check independent functions, including broken ones. No batch
         # certificate is ever exported or treated as proof of the unit.
-        evidence.begin(program, "native", library=True)
+        evidence.begin(program, "native", library=False, focus=True)
     return program
 
 

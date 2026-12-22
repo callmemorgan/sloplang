@@ -97,7 +97,7 @@ class Evidence:
         self.bound = False
         self.incomplete = False
 
-    def begin(self, program, target, library):
+    def begin(self, program, target, library, *, focus=False):
         if self.bound:
             reject("a certificate is for one verification run")
         self.format = profile(program)
@@ -106,6 +106,10 @@ class Evidence:
         unit = {"format": self.format, "target": target, "usize_bits": program.data["usize_bits"],
                 "entry": program.data["target"], "library": library,
                 "modules": [sha256(data).hexdigest() for data in program.sources]}
+        if focus:
+            # A draft can have missing or weak public contracts. Its
+            # evidence cannot stand in for an executable or library proof.
+            unit["focus"] = True
         if self.replaying:
             saved = self.document["unit"]
             if (set(saved) != set(unit) or any(type(saved[k]) is not type(v) or saved[k] != v

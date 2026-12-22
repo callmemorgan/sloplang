@@ -65,6 +65,8 @@ When several branches rely on the same arithmetic contradiction, Slop can derive
 
 The certificate format is unchanged. In the JSON report, `certificate.generator` is `integer_search` for scalar and slice proofs or `local_ranges` for range and byte proofs. The tests [compare its questions with Z3's](../lab/test_certificates.py), reject bad suggestions and [check small formulas by enumeration](../lab/test_integer_kernel.py). The compiler, source rules, expression builder and checker remain trusted.
 
+[Focus edits](../tools/focus.md#prove-edits-without-z3) use a separate proof scope. The native compiler supplies the proposed source and checked tree in one snapshot. Focus rebuilds each question from that snapshot for replay, then confirms the on-disk revision, including imports. The proof records `focus` in its unit descriptor. A build rejects that descriptor even if the source, word size and entry point match. [Tests](../lab/test_local_focus.py) cover stale imports, missing evidence and independent edits in a session.
+
 ## Counterexamples from local proofs
 
 When the checker finds an input that violates an obligation, Slop can [show the failing values](../GUIDE.md#read-a-counterexample-without-z3). The [diagnostic code](../lab/local_witness.py) uses the assignment the checker already accepted. It follows the active variant, restores slice indices and evaluates byte predicates on the complete array. For large slices it shows a default and up to 256 exceptions. If the values do not fit, it marks the contents as symbolic.

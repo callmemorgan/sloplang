@@ -417,9 +417,9 @@ class Program:
         deployed = executable or library
         self.static.check(self)
         if self.evidence is not None:
-            if cache is not None or not deployed:
+            if cache is not None or not deployed and not self.evidence.uses_kernel:
                 raise ValueError("a certificate needs a fresh proof of the entire unit")
-            self.evidence.begin(self, target, library)
+            self.evidence.begin(self, target, library, focus=not deployed)
         if executable:
             if self.data["target"] != "main" or self.targets[0].result not in ("Unit", "usize"):
                 raise ValueError("expected an executable entry point")

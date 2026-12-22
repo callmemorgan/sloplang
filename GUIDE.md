@@ -509,7 +509,7 @@ fn main()->usize !{}
 = if add_one(41)==42 then 0 else 1
 ```
 
-For this example you can [build without Z3](#build-without-z3-or-a-saved-proof). For the default verifier, run `make check` and install the solver once with Python 3.11 or later. You can skip this step if you've already done the [development setup](#development-setup).
+For this example you can [build without Z3](#build-without-z3-or-a-saved-proof) or [prove a proposed edit](tools/focus.md#prove-edits-without-z3) before saving it. For the default verifier, run `make check` and install the solver once with Python 3.11 or later. You can skip this step if you've already done the [development setup](#development-setup).
 
 ```sh
 python3 -m venv .venv

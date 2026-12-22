@@ -1,10 +1,19 @@
-"""Optional solver front end for ./slop focus NAME --file FILE --prove."""
+"""Check an immutable edit snapshot for ./slop focus NAME --file FILE --prove."""
 
+from hashlib import sha256
 import json
 import os
 import shutil
 import subprocess
 import sys
+
+if __name__ == "__main__":
+    # Load the same package and Failure class as the certificate reader,
+    # including in isolated Python where the script directory is absent.
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+    from lab.focus_proof import main as prove_edit
+    sys.exit(prove_edit(*sys.argv[1:]))
+
 
 if __package__:
     from .proof_cache import ProofCache
@@ -30,7 +39,7 @@ def split(args):
         if flag in opts:
             raise Failure("usage", f"repeated {flag}", 2)
         opts.add(flag)
-        count = {"--prove": 0, "--session": 0, "--details": 0, "--json": 0,
+        count = {"--prove": 0, "--no-z3": 0, "--session": 0, "--details": 0, "--json": 0,
                  "--preview": 0, "--file": 1, "--root": 1,
                  "--std-root": 1, "--import": 1, "--against": 1, "--body": 1,
                  "--replace": 2, "--patch": 0, "--range": 3,
@@ -41,7 +50,7 @@ def split(args):
             directory = args[i+1]
             if not directory or directory.startswith("-"):
                 raise Failure("usage", "expected a directory after --cache-dir", 2)
-        elif flag not in ("--prove", "--session", "--details", "--json", "--preview", "--cache-stats"):
+        elif flag not in ("--prove", "--no-z3", "--session", "--details", "--json", "--preview", "--cache-stats"):
             target = base if flag in ("--file", "--root", "--std-root", "--import") else edit
             target.extend(args[i:i + count + 1])
         i += count + 1
@@ -54,6 +63,8 @@ def split(args):
         raise Failure("usage", "expected --file FILE --prove and an edit for --preview", 2)
     if "--cache-stats" in opts and directory is None:
         raise Failure("usage", "--cache-stats requires --cache-dir", 2)
+    if "--no-z3" in opts and directory is not None:
+        raise Failure("usage", "local proofs cannot use a proof cache", 2)
     return base, edit, opts, directory
 
 
@@ -77,28 +88,59 @@ def native(command, *, stdin=False):
     return json.loads(run.stdout)
 
 
-def verify(compiler, project, name, base, edit, cache=None, *, stdin=True):
-    try:
-        import z3
-        if __package__:
-            from .contracts import Program, Rejected
-        else:
-            from contracts import Program, Rejected
-    except ImportError as exc:
-        raise Failure("proof_dependencies", "install the development dependencies in GUIDE.md to use Z3", 2) from exc
+def replay_proposal(program, result):
+    """Rebuild the proof from the same native edit snapshot, without reading stdin again."""
+    from .certificates import Evidence
+    from .contracts import Program
+
+    created = program.evidence
+    data = created.serialize()
+    reader = Evidence(data)
+    replay = Program(program.data, evidence=reader).verify()
+    if replay != result:
+        raise Failure("certificate_invalid", "the checked edit changed during proof replay")
+    result["certificate"] = dict(reader.finish(), scope="focus",
+                                 generator=created.finish()["generator"],
+                                 sha256=sha256(data).hexdigest(), bytes=len(data))
+
+
+def verify(compiler, project, name, base, edit, cache=None, *, stdin=True, no_z3=False):
+    solver_errors = ()
+    if no_z3:
+        from .certificates import Evidence
+        if cache is not None:
+            raise Failure("usage", "local proofs cannot use a proof cache", 2)
+    else:
+        try:
+            import z3
+        except ImportError as exc:
+            raise Failure("proof_dependencies", "install Z3 as described in GUIDE.md or try --no-z3 "
+                          "for supported edits", 2) from exc
+        solver_errors = (z3.Z3Exception,)
+    if __package__:
+        from .contracts import Program, Rejected
+    else:
+        from contracts import Program, Rejected
+
+    def snapshot(data):
+        return Program(data, evidence=Evidence(no_z3=True)) if no_z3 else Program(data)
 
     command = [compiler, "--project", project, "--focus", name, "--json", *base]
     # Native Focus consumes stdin itself, after checking --against, and
     # supplies all inputs in one immutable snapshot. Never reread a source
     # to reconstruct a term or to locate a diagnostic.
     data = native([*command, "--proof-input", *edit], stdin=stdin)
-    program = Program(data)
+    program = snapshot(data)
     failure = None
     try:
         result = program.verify(cache) if cache is not None else program.verify()
+        if no_z3:
+            replay_proposal(program, result)
+    except Failure as exc:
+        failure = exc
     except Rejected as exc:
         failure = Failure(exc.diagnostic["code"], str(exc), fields=exc.diagnostic)
-    except z3.Z3Exception as exc:
+    except solver_errors as exc:
         failure = Failure("unknown", f"solver error: {exc}")
 
     # A valid repair might start from a type error. In that case the
@@ -107,7 +149,7 @@ def verify(compiler, project, name, base, edit, cache=None, *, stdin=True):
     changed = any(item["end"] > 0 for item in data["edits"])
     if changed and not failure:
         try:
-            before = Program(native([*command, "--proof-input"]))
+            before = snapshot(native([*command, "--proof-input"]))
         except Failure as exc:
             if exc.status != 1:
                 raise
@@ -204,7 +246,7 @@ def session(compiler, project, name, base, edit, opts, directory):
             change = session_edit(raw)
             with ProofCache(directory, compiler) as cache:
                 result, _ = verify(compiler, project, name, base,
-                                   ["--against", revision, *change], cache, stdin=False)
+                                   ["--against", revision, *change], cache, stdin=False, no_z3="--no-z3" in opts)
                 if result["revision"] != revision:
                     raise Failure("stale_context", "source or dependencies changed during proof")
                 row = result if "--details" in opts else session_result(result)
@@ -366,7 +408,7 @@ def main(compiler, project, name, *args):
         if "--session" in opts:
             return session(compiler, project, name, base, edit, opts, directory)
         with ProofCache(directory, compiler) as cache:
-            result, source = verify(compiler, project, name, base, edit, cache)
+            result, source = verify(compiler, project, name, base, edit, cache, no_z3="--no-z3" in opts)
             if "--cache-stats" in opts:
                 print(json.dumps(cache.stats(result["functions"])), file=sys.stderr)
         if as_json:
@@ -379,6 +421,9 @@ def main(compiler, project, name, *args):
                                    count(len(result["functions"]), "function"), count(result["calls"], "call")])]
             for detail in proof_counts(result["functions"]):
                 lines[0] += "  ·  " + detail
+            if "certificate" in result:
+                questions = count(result["certificate"]["questions"], "source question")
+                lines.append(f"Generated and replayed {questions} without Z3")
             lines.extend(assumptions(result))
             for rule in result.get("invariants", []):
                 lines.append(f'{rule["record"]}  ·  {rule["goal"]}')
@@ -400,7 +445,3 @@ def main(compiler, project, name, *args):
     else:
         human(explain(error.fields), sys.stderr)
     return error.status
-
-
-if __name__ == "__main__":
-    sys.exit(main(*sys.argv[1:]))

@@ -17,8 +17,8 @@ print_help() {
         '                        [--against REVISION --arm-at SITE EXPR] [--preview | --emit-c] [--json]' \
         '       slop focus NAME [--file FILE [--root DIR] [--std-root DIR]] [--json] [--against REVISION]' \
         '                       [--body EXPR | --replace OLD NEW | --patch | --range START END TEXT]' \
-        "                       [--import 'module.{name}'] [--preview | --emit-c] [--prove | --no-verify]" \
-        '       slop focus NAME --file FILE --prove --session [--details] [--import MODULE] [--against REVISION]' \
+        "                       [--import 'module.{name}'] [--preview | --emit-c] [--prove [--no-z3] | --no-verify]" \
+        '       slop focus NAME --file FILE --prove [--no-z3] --session [--details] [--import MODULE] [--against REVISION]' \
         '       slop outline < FILE' \
         '       slop certify FILE [--library NAME] [--target native|wasm32-wasi] [--no-z3] [--json] (-o PROOF | --recheck PROOF)' \
         '       slop lib FILE [--no-z3 | --proof FILE] --export NAME [--export NAME ...] [--json] (-o LIBRARY | --recheck LIBRARY)' \
@@ -38,7 +38,7 @@ print_help() {
         'Add --session to try independent JSON line edits against the same revision.' \
         'Focus proofs do not emit C. Repeat --import when using its revision with --against.' \
         'Check, build, run, test and wasm require source verification by default.' \
-        'Use --no-z3 to generate and replay a fresh proof with check, build, run, test, lib or wasm.' \
+        'Use --no-z3 to make a fresh proof with check, build, run, test, lib, wasm or focus --prove.' \
         'Use --proof FILE with check, build, run, lib or wasm to replay a saved certificate without Z3.' \
         'Use --no-verify to skip proof explicitly. Native type, ownership and effect checks still run.' \
         'Use --require-code-proof to require a checked executable or --hosted to use the C runtime.' \
@@ -79,7 +79,7 @@ case ${1-} in
                 --prove)
                     python=${PYTHON:-"$root/.venv/bin/python"}
                     if [ -z "${PYTHON:-}" ] && [ ! -x "$python" ]; then python=python3; fi
-                    command -v "$python" >/dev/null || fail 'Focus proofs need Python and Z3. See GUIDE.md.'
+                    command -v "$python" >/dev/null || fail 'Focus proofs need Python. See GUIDE.md.'
                     exec "$python" "$root/lab/focus_proof.py" "$compiler" "$root" "$@" ;;
             esac
         done
