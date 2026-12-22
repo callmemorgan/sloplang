@@ -600,12 +600,13 @@ pub fn pages(length:usize)->usize !{}
 `last_byte` requires a positive length. The verifier checks that condition on the branch that uses it. It also proves that `last_byte(length)` equals `length-1` and `page_of(offset)` equals `offset/4096`. The contract can use both results without calling either helper at runtime. Subtracting one first avoids overflow near `usize.max`.
 
 ```sh
+./slop focus pages --file examples/contracts/pages.slop
 ./slop check examples/contracts/pages.slop
 ./slop focus pages --file examples/contracts/pages.slop --prove \
   --replace 'length-1' 'length'
 ```
 
-The edit should fail. At exactly 4,096 bytes the last byte is at offset 4,095. The edited function would count two pages. See [which helpers a proof can use](design/verification.md#proof-calls).
+The first command [shows both helper contracts](tools/focus.md#see-the-helpers-in-a-proof), and the second verifies the program. The edit should fail. At exactly 4,096 bytes the last byte is at offset 4,095. The edited function would count two pages. See [which helpers a proof can use](design/verification.md#proof-calls).
 
 ## Save and replay a proof
 

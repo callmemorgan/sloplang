@@ -44,21 +44,28 @@ def check_facts(program, name, view, expected):
                 raise ValueError(f"{name} has an invalid typed span: {item}")
 
 
-def compare(entry, compiler=DEFAULT_COMPILER, workers=1):
+def compare(entry, compiler=DEFAULT_COMPILER, workers=1, *, views_only=False):
     """Check each function against the same immutable unit, without running edited code."""
-    program = Program.load(entry, compiler=compiler, root=ROOT if entry else None)
+    root = entry.parent if views_only else ROOT
+    program = Program.load(entry, compiler=compiler, root=root if entry else None,
+                           std_root=ROOT / "std" if views_only else None)
     calls = defaultdict(list)
     for name in program.names():
         for callee in program.references(name)[0]:
             calls[callee].append(name)
     args = ["--project", ROOT]
     if entry:
-        args.extend(["--file", entry, "--root", ROOT])
+        args.extend(["--file", entry, "--root", root])
     expected = defaultdict(list)
-    index = run(compiler, [*program.flags, "--index"], program.data, 0)
-    for row in json.loads(index.stdout):
-        if row["file"] is None or Path(row["file"]) == program.entry_path:
-            expected[row["name"]].append(row)
+    if views_only:
+        # Contracts use --prove for validation. A regular --checked
+        # request would try to compile them without checking a proof.
+        args.extend(["--std-root", ROOT / "std"])
+    else:
+        index = run(compiler, [*program.flags, "--index"], program.data, 0)
+        for row in json.loads(index.stdout):
+            if row["file"] is None or Path(row["file"]) == program.entry_path:
+                expected[row["name"]].append(row)
 
     def check(name):
         def query(flags, status=0):
@@ -74,6 +81,8 @@ def compare(entry, compiler=DEFAULT_COMPILER, workers=1):
         ):
             if query(flags).stdout != context.encode():
                 raise ValueError(f"{entry or 'compiler'} {name} differs from Python Focus for {flags}")
+        if views_only:
+            return
         view = json.loads(query(["--checked", "--json"]).stdout)
         check_facts(program, name, view, expected[name])
         end = program.function(name).end
@@ -114,6 +123,9 @@ def main():
             n = compare(entry, compiler, args.jobs)
             count += n
             print(f"{entry.name if entry else 'compiler'}  {n} functions checked", flush=True)
+        proofs = sum(compare(entry, compiler, args.jobs, views_only=True)
+                     for entry in source_paths(ROOT / "examples/contracts", "*.slop"))
+        print(f"{5*proofs} views of {proofs} functions in the contract examples matched Python Focus.")
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
         parser.error(str(error))
     print(f"{5*count} views matched Python Focus. {count} checked views agreed with the compiler index.")

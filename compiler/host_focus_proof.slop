@@ -62,21 +62,27 @@ fn proof_uses(mut self:Compiler)->Unit = {
  }
 }
 
-// Resolve a user function in the module that wrote the equation, even
-// when another module will use it. Contract operators keep their existing
-// meaning. Logical applications never create a native call or an instance.
-fn proof_target(in self:Compiler,n:usize)->usize = {
- let mut target=0
- if module_count()>0 && is_kind(n,KCall) && is_kind(child(n,0),KName) {
-  let name=original(child(n,0))
-  let d=lookup(module_of(n),name,false)
-  if d!=0 && is_kind(d,KFunction) && !generic(d) &&
-     name!="all" && name!="byte" && name!="decimal" && name!="concat" && name!="count_byte" &&
-     name!="trunc_div" && name!="trunc_rem" {
-   target=d
-  }
+fn proof_clause(k:NodeKind)->Bool =
+ k==KRequires || k==KEnsures || k==KDecreases || proof_only(k)
+
+// The syntax view and proof exporter agree on which names are operators.
+fn proof_callee(in self:Compiler,n:usize)->Bytes = {
+ let mut name=""
+ if is_kind(n,KCall) && is_kind(child(n,0),KName) {
+  let head=original(child(n,0))
+  if head!="old" && head!="all" && head!="byte" && head!="decimal" && head!="concat" &&
+     head!="count_byte" && head!="trunc_div" && head!="trunc_rem" { name=head }
  }
- target
+ name
+}
+
+// Resolve a user function in the module that wrote the equation, even
+// when another module will use it. Logical applications never create a
+// native call or an instance.
+fn proof_target(in self:Compiler,n:usize)->usize = {
+ let name=proof_callee(n)
+ let d=if name!="" && module_count()>0 then lookup(module_of(n),name,false) else 0
+ if d!=0 && is_kind(d,KFunction) && !generic(d) then d else 0
 }
 
 // A node is [kind, start, end, inferred type, resolved token, ...children].
@@ -85,7 +91,7 @@ fn proof_target(in self:Compiler,n:usize)->usize = {
 fn proof_node(in self:Compiler,dst:Buffer,n:usize,logical:Bool)->Unit = {
  let k=node_kind(n)
  let target=if logical then proof_target(n) else 0
- let clause=logical || k==KRequires || k==KEnsures || k==KDecreases || proof_only(k)
+ let clause=logical || proof_clause(k)
  let constructor=k==KCall && is_fact(child(n,0),ResultCall)
  buf_append(dst,"[")
  json_string(dst,if target!=0 then "proof_call"

@@ -32,6 +32,23 @@ class ProofSession(unittest.TestCase):
         self.assertEqual((p.returncode, p.stderr), (status, b""))
         return [json.loads(line) for line in p.stdout.splitlines()]
 
+    def test_session_opens_with_visible_equations_and_rechecks_the_repair(self):
+        entry = HERE / "pages.slop"
+        before = entry.read_bytes()
+        view, bad, good = self.batch(b'{"replace":["length-1","length"]}\n'
+                                     b'{"replace":["length-1","length - 1"]}\n',
+                                     name="pages", entry=entry)
+        self.assertFalse(view["checked"])
+        self.assertIn("use offsets.{last_byte,page_of}", view["context"])
+        self.assertIn("ensures out==offset/4096", view["context"])
+        self.assertEqual(bad["error"]["code"], "postcondition")
+        length = bad["error"]["inputs"]["length"]
+        self.assertGreater(length, 0)
+        self.assertEqual(length % 4096, 0)
+        self.assertEqual(bad["error"]["outcome"], {"out": length // 4096 + 1})
+        self.assertEqual((good["proved"], good["checked_functions"]), ("pages", 4))
+        self.assertEqual(entry.read_bytes(), before)
+
     def test_two_proposals_keep_import_revision_and_match_fresh_checks(self):
         single = self.query("selected", *IMPORT, proof=False)
         revision = single["revision"]

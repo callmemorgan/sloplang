@@ -232,16 +232,19 @@ fn focus_select(in self:Compiler,view:FocusView,d:NodeId)->Unit = {
  }
 }
 
-// Expand just the types in the requested interfaces. Use the insertion order
-// of the name table as a work list, including cyclic or incomplete drafts.
+// Expand displayed interfaces in insertion order. A contract can add a
+// visible function key at most once, even in cyclic or incomplete drafts.
 fn focus_expand(in self:Compiler,index:FocusIndex,view:FocusView)->Unit = {
  let uses=view.uses
  for i in 0..map_len(uses.fields) {
   let field=map_get(uses.fields,map_key(uses.fields,i))
   focus_type_ref(index,uses,NodeId(field),NodeId(child(field,1)))
  }
- for i in 0..map_len(uses.calls) {
+ let limit=map_len(uses.calls)+map_len(index.functions)
+ let mut i=0
+ while i<map_len(uses.calls) decreases limit-i {
   let name=map_key(uses.calls,i)
+  i=i+1
   let d=focus_function(index,name)
   let sum=map_get(index.cases,name)
   if sum!=0 then map_put(uses.types,spelling(sum,0),sum)
@@ -265,7 +268,8 @@ fn focus_import(in self:Compiler,view:FocusView,dst:Buffer,site:NodeId)->Unit = 
  let mut count=0
  for i in 1..arity(site.raw) {
   let name=spelling(site.raw,i)
-  if map_has(view.uses.types,focus_key(file,name)) || (file.raw==0 && map_has(view.uses.calls,name)) {
+  let key=focus_key(file,name)
+  if map_has(view.uses.types,key) || map_has(view.uses.calls,key) {
    if count!=0 { buf_append(selected,",") }
    buf_append(selected,name)
    count=count+1
@@ -340,6 +344,7 @@ fn focus_render(in self:Compiler,index:FocusIndex,view:FocusView)->Bytes = {
 
 fn focus_context(in self:Compiler,index:FocusIndex,name:Bytes,callers:WordMap)->Bytes = {
  let view=FocusView(focus_uses(),word_map(),word_map(),word_map())
+ map_put(view.uses.flags,"view",1)
  // Show the proposed interface before the model has written its first call.
  if self.config.query.add_import!="" {
   let item=child(module_root(0),0)

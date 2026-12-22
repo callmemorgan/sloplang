@@ -139,6 +139,102 @@ fn main()->Unit = {
                                      "--replace", "c>=65", "c>=65", "--emit-c"),
                          (ROOT / "bootstrap/core.h").read_bytes())
 
+    def test_equation_helpers_belong_to_the_view_only(self):
+        entry = ROOT / "examples/contracts/pages.slop"
+        p = Program.load(entry, compiler=SLOPC)
+        for name in ("pages", "main"):
+            args = name, "--file", entry
+            view = self.query(*args)
+            self.assertEqual(view["context"], p.context(name))
+            self.assertEqual(view["context"], self.invoke(*args, "--compact").decode())
+            self.assertIn("use offsets.{last_byte,page_of}", view["context"])
+            self.assertIn("requires length>0", view["context"])
+            self.assertIn("ensures out==offset/4096", view["context"])
+            self.assertNotIn("= offset/4096", view["context"])
+        self.assertEqual(self.invoke("pages", "--file", entry, "--with-callers").decode(),
+                         p.group_context(["pages", "main"]))
+        for name in ("last_byte", "page_of"):
+            self.assertEqual(p.callers(name), ())
+            self.assertEqual(self.invoke(name, "--file", entry, "--callers"), b"")
+            self.assertEqual(self.query(name, "--file", entry, "--callers", "--transitive")["sites"], [])
+
+    def test_follow_proof_interfaces_under_their_own_imports(self):
+        leaves = self.work / "leaves.slop"
+        leaves.write_text("""pub fn cap(n:u8)->Bool ensures out==(n<10) = n<10
+pub fn unused(n:u8)->Bool ensures out==(n<12) = n<12
+""")
+        parent = self.work / "bounds.slop"
+        parent.write_text("""use leaves.{cap,unused}
+fn secret(n:u8)->Bool ensures out==(n<11) = n<11
+pub fn inside(n:u8)->Bool ensures out==cap(n) = n<10
+pub fn bound(n:u8)->Bool ensures out==(inside(n) && secret(n)) = n<10
+""")
+        self.entry.write_text("""use bounds.{bound,inside}
+fn cap(n:u8)->Bool ensures out==(n<4) = n<4
+fn secret(n:u8)->Bool ensures out==(n<3) = n<3
+fn f(n:u8)->Bool ensures out==bound(n) = n<10
+fn main()->Unit = ()
+""")
+        p = Program.load(self.entry, compiler=SLOPC)
+        for name in ("f", "bound"):
+            args = name, "--file", self.entry
+            text = self.invoke(*args).decode()
+            self.assertEqual(text, p.context(name))
+            self.assertEqual(text, p.context(name, compact=True))
+            self.assertIn("use leaves.{cap}\n", text)
+            self.assertIn("use bounds.{bound}\n", text)
+            self.assertIn("fn inside(", text)
+            self.assertIn("out==(n<10)", text)
+            for excluded in ("fn secret(", "n<3", "n<4", "unused", "n<11"):
+                self.assertNotIn(excluded, text)
+        before = self.query("f", "--file", self.entry)
+        leaves.write_text(leaves.read_text().replace("n<10", "n<9"))
+        self.assertIn("out==(n<9)", self.invoke("f", "--file", self.entry).decode())
+        stale = self.query("f", "--file", self.entry, "--against", before["revision"], "--body", "n<9", status=1)
+        self.assertEqual(stale["code"], "stale_context")
+
+    def test_local_proof_calls_dont_escape_a_hidden_body(self):
+        self.entry.write_text("""fn step(n:u8)->u8 requires n<255 ensures out==n+1 = n+1
+fn fits(i n:usize)->Bool ensures out==(i<=n) = i<=n
+fn enough(n:u8)->Bool ensures out==(n>0) = n>0
+fn f(n:u8)->u8 requires n<255 ensures out==n = {
+ ghost succ=step(n)
+ prove enough(succ)
+ let mut i=0
+ while i<3 invariant fits(i,3) decreases 3-i { i=i+1 }
+ n
+}
+fn main()->usize = if f(1)==1 then 0 else 1
+""")
+        args = "--file", self.entry
+        p = Program.load(self.entry, compiler=SLOPC)
+        f = self.invoke("f", *args).decode()
+        main = self.invoke("main", *args).decode()
+        self.assertEqual(f, p.context("f"))
+        self.assertEqual(main, p.context("main"))
+        entries = self.query("--symbols", *args, raw=True)["symbols"]
+        for name in ("step", "fits", "enough"):
+            self.assertEqual(f.count(f"fn {name}("), 1)
+            self.assertNotIn(f"fn {name}(", main)
+            self.assertEqual(self.invoke(name, *args, "--callers"), b"")
+            self.assertEqual(next(s for s in entries if s["name"] == name)["callers"], [])
+
+    def test_cyclic_draft_contracts_and_logical_operators(self):
+        self.entry.write_text("""fn decimal(x:u8)->u8 = x
+fn other[T](x:T)->T = x
+fn f(n:u8)->u8 requires g(n)>0 ensures decimal(out)==decimal(other(n)) = n
+fn g(n:u8)->u8 ensures out==f(n) = n
+fn main()->u8 = f(1)
+""")
+        p = Program.load(self.entry, compiler=SLOPC)
+        for name in ("main", "f", "g"):
+            text = self.invoke(name, "--file", self.entry).decode()
+            self.assertEqual(text, p.context(name))
+            self.assertEqual(text.count("fn f("), 1)
+            self.assertEqual(text.count("fn g("), 1)
+            self.assertNotIn("fn decimal(", text)
+            self.assertNotIn("fn other", text)
+
     def test_copy_bound_is_not_a_reference_to_an_unrelated_record(self):
         self.entry.write_text("""type Copy = {value:usize}
 fn id[T:Copy](x:T)->T = x

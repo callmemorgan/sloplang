@@ -22,6 +22,20 @@ A plain view needs valid syntax and module structure. It can still show unresolv
 
 An imported [opaque record](../design/language.md#records-and-local-modules) appears as a header such as `pub type History[T] = opaque {...}`. Run `./slop focus total --file examples/history.slop --compact` to see it. When the defining module is the entry file, Focus can show the layout.
 
+### See the helpers in a proof
+
+The [page counter](../examples/contracts/pages.slop) uses two imported functions in its contract. Focus can show the contract alongside both equations.
+
+```sh
+./slop focus pages --file examples/contracts/pages.slop
+```
+
+Focus shows the `use` line and both signatures, including the condition that `last_byte` needs a positive length. It traces references in visible contracts back to the modules where they are defined. Private helpers stay in their own files. A helper used only in a body appears when Focus shows that body in full.
+
+The executable never calls either helper. Running `./slop focus last_byte --file examples/contracts/pages.slop --callers` returns an empty list. The [symbol index](#export-declarations) uses the same rule.
+
+Reading a view needs no solver. Use [`--prove`](#prove-an-edit) to check a contract or an edit. A [proof session](#try-several-edits-against-one-revision) opens with the same context.
+
 ## Export declarations
 
 ```sh
@@ -460,7 +474,7 @@ Get the `revision` from a JSON view and pass it back with `--against` on any edi
 
 The [case tests](test_focus_case.py) apply the returned ranges in a temporary tree and compare generated C with a clean build. The [view tests](test_view_diagnostics.py) compare terminal and JSON locations and exercise fixes with vector allocation tracing.
 
-Run `make check-focus` with the [development dependencies](../GUIDE.md#development-setup) to compare the native views with [Python Focus](focus.py) and check both accepted edits and rejections against fresh compiles. The [comparison](check_focus.py) also checks spans, effects and instance counts against the original files and a separate compiler index. The [native tests](test_native_focus.py) also exercise imports, scope, typed queries, stale revisions and Unicode edits with no tools on the child's `PATH`.
+Run `make check-focus` with the [development dependencies](../GUIDE.md#development-setup) to compare the native views with [Python Focus](focus.py) and check both accepted edits and rejections against fresh compiles. The [comparison](check_focus.py) checks spans, effects and instance counts against the original files and a separate compiler index. For the [contract examples](../examples/contracts), it compares five views per function. Run `make check-proofs` to check the proofs themselves. The [native tests](test_native_focus.py) also exercise imports, scope, typed queries, stale revisions and Unicode edits with no tools on the child's `PATH`.
 
 Python Focus gives each compiler request up to 60 seconds through its [diagnostic helper](diagnostics.py). You can change that limit by setting `SLOP_COMPILER_TIMEOUT` to a positive number of seconds. A timeout reports a compiler failure without a source span. For edit sessions, `tools.recheck --timeout` sets a separate deadline for each frame.
 

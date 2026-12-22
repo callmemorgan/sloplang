@@ -146,7 +146,7 @@ A separate build counts vector pushes and replacements, including tree links. Ev
 
 For `--add-case`, the [preview tests](../tools/test_focus_case.py) apply the edits to a separate tree. The proposed C must match a clean compile there. The fixtures cover two importers, a private type with the same name, a nested match, several generic instances at one site and a dependency that changes while Focus is reading an arm.
 
-Run `make check-focus` to compare five views of each compiler function and each app entry function with [Python Focus](../tools/focus.py). The [comparison](../tools/check_focus.py) checks the generated C after an inert body change and the first diagnostic after an invalid edit against fresh compiles. Neither case runs edited code. See the [guide](../tools/focus.md) for revisions and the limits of the checks.
+Run `make check-focus` to compare five views of each function in the compiler, app entry files and [contract examples](../examples/contracts) with [Python Focus](../tools/focus.py). For the compiler and apps, the [comparison](../tools/check_focus.py) checks the generated C after an inert body change and the first diagnostic after an invalid edit against fresh compiles. Neither case runs edited code. See the [guide](../tools/focus.md) for revisions and the limits of the checks.
 
 ## Check a build against a clean process
 

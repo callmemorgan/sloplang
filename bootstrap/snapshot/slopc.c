@@ -924,6 +924,7 @@ static bool sl_focus_has_contract(const Compiler * v_self, ty_NodeId v_id);
 static void sl_focus_cases(const Compiler * v_self, WordMap v_cases, ty_NodeId v_decl, ty_FileId v_file);
 static ty_FocusIndex sl_focus_index(const Compiler * v_self);
 static void sl_focus_type_ref(const Compiler * v_self, ty_FocusIndex v_index, ty_FocusUses v_uses, ty_NodeId v_owner, ty_NodeId v_ref);
+static void sl_focus_proof_refs(const Compiler * v_self, ty_FocusIndex v_index, ty_FocusUses v_uses, size_t v_id);
 static void sl_focus_interface(const Compiler * v_self, ty_FocusIndex v_index, ty_FocusUses v_uses, ty_NodeId v_d);
 static bool sl_focus_callback(const Compiler * v_self, ty_FocusIndex v_index, ty_NodeId v_d, ty_NodeId v_group);
 static void sl_focus_reference(const Compiler * v_self, ty_FocusUses v_uses, size_t v_site);
@@ -1014,6 +1015,8 @@ static void sl_inspect_body(Compiler * v_self, size_t v_d);
 static bool sl_proof_option(const Compiler * v_self, size_t v_d);
 static void sl_proof_header(Compiler * v_self, size_t v_d);
 static void sl_proof_uses(Compiler * v_self);
+static bool sl_proof_clause(ty_NodeKind v_k);
+static Bytes sl_proof_callee(const Compiler * v_self, size_t v_n);
 static size_t sl_proof_target(const Compiler * v_self, size_t v_n);
 static void sl_proof_node(const Compiler * v_self, Buffer v_dst, size_t v_n, bool v_logical);
 static void sl_proof_types(Compiler * v_self, Buffer v_dst, size_t v_program, size_t v_count, bool v_options);
@@ -11018,6 +11021,38 @@ if (v_d!=((size_t)0)) {
 }
 }
 }
+static void sl_focus_proof_refs(const Compiler * v_self, ty_FocusIndex v_index, ty_FocusUses v_uses, size_t v_id) {
+(void)v_self;
+(void)v_index;
+(void)v_uses;
+(void)v_id;
+ty_FileId t_34;
+size_t t_49;
+WordMap t_64;
+{
+Bytes v_name = sl_proof_callee(v_self, v_id);
+(void)v_name;
+if (!equal(v_name, SL_BYTES(""))) {
+{
+Bytes v_key = (t_34 = sl_FileId(sl_module_of(v_self, v_id)), sl_focus_key(t_34, v_name));
+(void)v_key;
+ty_NodeId v_d = sl_focus_function(v_index, v_key);
+(void)v_d;
+if (((t_49 = v_d.f_raw, (t_49!=((size_t)0))) && (!sl_generic(v_self, v_d.f_raw)))) {
+{
+(t_64 = v_uses.f_calls, sl_map_put(t_64, v_key, ((size_t)1)));
+}
+}
+}
+}
+{
+size_t v_i = ((size_t)0);
+size_t stop = sl_arity(v_self, v_id);
+for (; v_i < stop; ++v_i) {
+sl_focus_proof_refs(v_self, v_index, v_uses, sl_child(v_self, v_id, v_i));
+}}
+}
+}
 static void sl_focus_interface(const Compiler * v_self, ty_FocusIndex v_index, ty_FocusUses v_uses, ty_NodeId v_d) {
 (void)v_self;
 (void)v_index;
@@ -11074,9 +11109,13 @@ sl_focus_type_ref(v_self, v_index, v_uses, v_d, sl_child_at(v_self, v_item, sl_C
 }}
 }
 } else {
+if (sl_proof_clause(v_k)) {
+sl_focus_proof_refs(v_self, v_index, v_uses, v_item.f_raw);
+} else {
 if (((eq_NodeKind(v_k, sl_KTypeApply())) || (eq_NodeKind(v_k, sl_KName())))) {
 {
 sl_focus_type_ref(v_self, v_index, v_uses, v_d, v_item);
+}
 }
 }
 }
@@ -11278,17 +11317,18 @@ WordMap t_271;
 WordMap t_283;
 Bytes t_289;
 WordMap t_293;
-size_t t_376;
-size_t t_399;
-WordMap t_407;
-Bytes t_414;
-size_t t_411;
-size_t t_454;
-size_t t_486;
-size_t t_511;
-WordMap t_533;
-size_t t_542;
-WordMap t_539;
+WordMap t_349;
+size_t t_394;
+size_t t_417;
+WordMap t_425;
+Bytes t_432;
+size_t t_429;
+size_t t_472;
+size_t t_504;
+size_t t_529;
+WordMap t_551;
+size_t t_560;
+WordMap t_557;
 {
 size_t v_id = v_n.f_raw;
 (void)v_id;
@@ -11362,17 +11402,27 @@ ty_NodeId v_item = sl_child_at(v_self, v_n, sl_ChildIndex(v_i));
 (void)v_item;
 ty_NodeKind v_kind = sl_node_kind(v_self, v_item.f_raw);
 (void)v_kind;
-if (((!eq_NodeKind(v_kind, sl_KName())) && (!sl_proof_only(v_kind)))) {
+if (sl_proof_only(v_kind)) {
+{
+if ((t_349 = v_uses.f_flags, sl_map_has(t_349, SL_BYTES("view")))) {
+{
+sl_focus_proof_refs(v_self, v_index, v_uses, v_item.f_raw);
+}
+}
+}
+} else {
+if (!eq_NodeKind(v_kind, sl_KName())) {
 {
 sl_focus_walk(v_self, v_index, v_uses, v_scope, v_item);
 }
 }
+}
 if (sl_is_binding(v_kind)) {
 {
-sl_focus_bind(v_self, v_scope, (t_376 = v_item.f_raw, sl_child(v_self, t_376, ((size_t)0))));
-if ((((eq_NodeKind(v_kind, sl_KBind())) || (eq_NodeKind(v_kind, sl_KTypedBind()))) && (t_399 = sl_initializer(v_self, v_item.f_raw), sl_named_call(v_self, t_399, SL_BYTES("baseline"))))) {
+sl_focus_bind(v_self, v_scope, (t_394 = v_item.f_raw, sl_child(v_self, t_394, ((size_t)0))));
+if ((((eq_NodeKind(v_kind, sl_KBind())) || (eq_NodeKind(v_kind, sl_KTypedBind()))) && (t_417 = sl_initializer(v_self, v_item.f_raw), sl_named_call(v_self, t_417, SL_BYTES("baseline"))))) {
 {
-(t_407 = v_scope.f_contexts, t_414 = (t_411 = v_item.f_raw, sl_spelling(v_self, t_411, ((size_t)0))), sl_map_put(t_407, t_414, ((size_t)1)));
+(t_425 = v_scope.f_contexts, t_432 = (t_429 = v_item.f_raw, sl_spelling(v_self, t_429, ((size_t)0))), sl_map_put(t_425, t_432, ((size_t)1)));
 }
 }
 }
@@ -11380,10 +11430,10 @@ if ((((eq_NodeKind(v_kind, sl_KBind())) || (eq_NodeKind(v_kind, sl_KTypedBind())
 if (((eq_NodeKind(v_k, sl_KRangeLoop())) && (v_i==((size_t)2)))) {
 sl_focus_bind(v_self, v_scope, sl_child(v_self, v_id, ((size_t)0)));
 } else {
-if (((eq_NodeKind(v_k, sl_KLambda())) && (t_454 = SL_NEXT_PROVEN(v_i, ((size_t)1)), (t_454<sl_arity(v_self, v_id))))) {
+if (((eq_NodeKind(v_k, sl_KLambda())) && (t_472 = SL_NEXT_PROVEN(v_i, ((size_t)1)), (t_472<sl_arity(v_self, v_id))))) {
 sl_focus_bind(v_self, v_scope, v_item.f_raw);
 } else {
-if ((((eq_NodeKind(v_k, sl_KArm())) && (v_i>((size_t)0))) && (t_486 = SL_NEXT_PROVEN(v_i, ((size_t)1)), (t_486<sl_arity(v_self, v_id))))) {
+if ((((eq_NodeKind(v_k, sl_KArm())) && (v_i>((size_t)0))) && (t_504 = SL_NEXT_PROVEN(v_i, ((size_t)1)), (t_504<sl_arity(v_self, v_id))))) {
 {
 sl_focus_bind(v_self, v_scope, v_item.f_raw);
 }
@@ -11392,11 +11442,11 @@ sl_focus_bind(v_self, v_scope, v_item.f_raw);
 }
 }
 }}
-while (t_511 = sl_word_len(v_scope.f_bindings), (t_511>v_base)) {
+while (t_529 = sl_word_len(v_scope.f_bindings), (t_529>v_base)) {
 size_t before = sl_word_len(v_scope.f_bindings);
 Bytes v_name = sl_original(v_self, sl_word_pop(v_scope.f_bindings));
 (void)v_name;
-(t_533 = v_scope.f_bound, sl_map_put(t_533, v_name, (t_542 = (t_539 = v_scope.f_bound, sl_map_get(t_539, v_name)), sub(t_542, ((size_t)1)))));
+(t_551 = v_scope.f_bound, sl_map_put(t_551, v_name, (t_560 = (t_557 = v_scope.f_bound, sl_map_get(t_557, v_name)), sub(t_560, ((size_t)1)))));
 require(sl_word_len(v_scope.f_bindings) < before, "loop measure did not decrease");
 }
 }
@@ -14768,62 +14818,73 @@ if ((sl_is_kind(v_self, v_d, sl_KFunction()) && (!sl_map_has(v_used, sl_spelling
 }}
 }
 }
+static bool sl_proof_clause(ty_NodeKind v_k) {
+(void)v_k;
+return ((((eq_NodeKind(v_k, sl_KRequires())) || (eq_NodeKind(v_k, sl_KEnsures()))) || (eq_NodeKind(v_k, sl_KDecreases()))) || sl_proof_only(v_k));
+}
+static Bytes sl_proof_callee(const Compiler * v_self, size_t v_n) {
+(void)v_self;
+(void)v_n;
+size_t t_25;
+Bytes v_name = SL_BYTES("");
+(void)v_name;
+if ((sl_is_kind(v_self, v_n, sl_KCall()) && (t_25 = sl_child(v_self, v_n, ((size_t)0)), sl_is_kind(v_self, t_25, sl_KName())))) {
+{
+Bytes v_head = sl_original(v_self, sl_child(v_self, v_n, ((size_t)0)));
+(void)v_head;
+if ((((((((!equal(v_head, SL_BYTES("old")) && !equal(v_head, SL_BYTES("all"))) && !equal(v_head, SL_BYTES("byte"))) && !equal(v_head, SL_BYTES("decimal"))) && !equal(v_head, SL_BYTES("concat"))) && !equal(v_head, SL_BYTES("count_byte"))) && !equal(v_head, SL_BYTES("trunc_div"))) && !equal(v_head, SL_BYTES("trunc_rem")))) {
+{
+v_name = v_head;
+}
+}
+}
+}
+return v_name;
+}
 static size_t sl_proof_target(const Compiler * v_self, size_t v_n) {
 (void)v_self;
 (void)v_n;
-size_t t_14;
-size_t t_32;
-size_t t_52;
-size_t v_target = ((size_t)0);
-(void)v_target;
-if ((((t_14 = sl_module_count(v_self), (t_14>((size_t)0))) && sl_is_kind(v_self, v_n, sl_KCall())) && (t_32 = sl_child(v_self, v_n, ((size_t)0)), sl_is_kind(v_self, t_32, sl_KName())))) {
-{
-Bytes v_name = sl_original(v_self, sl_child(v_self, v_n, ((size_t)0)));
+size_t t_23;
+size_t t_33;
+Bytes v_name = sl_proof_callee(v_self, v_n);
 (void)v_name;
-size_t v_d = (t_52 = sl_module_of(v_self, v_n), sl_lookup(v_self, t_52, v_name, false));
+size_t v_d = ((!equal(v_name, SL_BYTES("")) && (t_23 = sl_module_count(v_self), (t_23>((size_t)0)))) ? (t_33 = sl_module_of(v_self, v_n), sl_lookup(v_self, t_33, v_name, false)) : ((size_t)0));
 (void)v_d;
-if (((((((((((v_d!=((size_t)0)) && sl_is_kind(v_self, v_d, sl_KFunction())) && (!sl_generic(v_self, v_d))) && !equal(v_name, SL_BYTES("all"))) && !equal(v_name, SL_BYTES("byte"))) && !equal(v_name, SL_BYTES("decimal"))) && !equal(v_name, SL_BYTES("concat"))) && !equal(v_name, SL_BYTES("count_byte"))) && !equal(v_name, SL_BYTES("trunc_div"))) && !equal(v_name, SL_BYTES("trunc_rem")))) {
-{
-v_target = v_d;
-}
-}
-}
-}
-return v_target;
+return ((((v_d!=((size_t)0)) && sl_is_kind(v_self, v_d, sl_KFunction())) && (!sl_generic(v_self, v_d))) ? v_d : ((size_t)0));
 }
 static void sl_proof_node(const Compiler * v_self, Buffer v_dst, size_t v_n, bool v_logical) {
 (void)v_self;
 (void)v_dst;
 (void)v_n;
 (void)v_logical;
-size_t t_75;
-Bytes t_107;
-size_t t_130;
-size_t t_260;
-size_t t_300;
+size_t t_54;
+Bytes t_86;
+size_t t_109;
+size_t t_239;
+size_t t_279;
 {
 ty_NodeKind v_k = sl_node_kind(v_self, v_n);
 (void)v_k;
 size_t v_target = (v_logical ? sl_proof_target(v_self, v_n) : ((size_t)0));
 (void)v_target;
-bool v_clause = ((((v_logical || (eq_NodeKind(v_k, sl_KRequires()))) || (eq_NodeKind(v_k, sl_KEnsures()))) || (eq_NodeKind(v_k, sl_KDecreases()))) || sl_proof_only(v_k));
+bool v_clause = (v_logical || sl_proof_clause(v_k));
 (void)v_clause;
-bool v_constructor = ((eq_NodeKind(v_k, sl_KCall())) && (t_75 = sl_child(v_self, v_n, ((size_t)0)), sl_is_fact(v_self, t_75, sl_ResultCall())));
+bool v_constructor = ((eq_NodeKind(v_k, sl_KCall())) && (t_54 = sl_child(v_self, v_n, ((size_t)0)), sl_is_fact(v_self, t_54, sl_ResultCall())));
 (void)v_constructor;
 sl_buf_append(v_dst, SL_BYTES("["));
-sl_json_string(v_dst, ((v_target!=((size_t)0)) ? SL_BYTES("proof_call") : (v_constructor ? ((t_107 = sl_original(v_self, sl_child(v_self, v_n, ((size_t)0))), equal(t_107, SL_BYTES("Ok"))) ? SL_BYTES("ok") : SL_BYTES("err")) : (((eq_NodeKind(v_k, sl_KCall())) && (t_130 = (SL_VEC_AT(ty_SyntaxNode, v_self->f_nodes, (v_n))).f_receiver, (t_130==((size_t)2)))) ? SL_BYTES("implicit_call") : sl_tag(v_self, v_n)))));
+sl_json_string(v_dst, ((v_target!=((size_t)0)) ? SL_BYTES("proof_call") : (v_constructor ? ((t_86 = sl_original(v_self, sl_child(v_self, v_n, ((size_t)0))), equal(t_86, SL_BYTES("Ok"))) ? SL_BYTES("ok") : SL_BYTES("err")) : (((eq_NodeKind(v_k, sl_KCall())) && (t_109 = (SL_VEC_AT(ty_SyntaxNode, v_self->f_nodes, (v_n))).f_receiver, (t_109==((size_t)2)))) ? SL_BYTES("implicit_call") : sl_tag(v_self, v_n)))));
 sl_driver_number(v_dst, SL_BYTES(","), sl_source_start(v_self, v_n));
 sl_driver_number(v_dst, SL_BYTES(","), sl_source_end(v_self, v_n));
 sl_buf_append(v_dst, SL_BYTES(","));
 sl_json_string(v_dst, sl_type_key(sl_inferred_type(v_self, v_n)));
 sl_buf_append(v_dst, SL_BYTES(","));
-sl_json_string(v_dst, ((v_target!=((size_t)0)) ? sl_spelling(v_self, v_target, ((size_t)0)) : (((((((eq_NodeKind(v_k, sl_KName())) || (eq_NodeKind(v_k, sl_KTypeApply()))) || (eq_NodeKind(v_k, sl_KNumberToken()))) || (eq_NodeKind(v_k, sl_KStringToken()))) || (eq_NodeKind(v_k, sl_KCmp()))) || (eq_NodeKind(v_k, sl_KOp()))) ? sl_text(v_self, v_n) : (((eq_NodeKind(v_k, sl_KArm())) && (t_260 = sl_child(v_self, v_n, ((size_t)0)), sl_is_kind(v_self, t_260, sl_KName()))) ? sl_original(v_self, sl_child(v_self, v_n, ((size_t)0))) : SL_BYTES("")))));
+sl_json_string(v_dst, ((v_target!=((size_t)0)) ? sl_spelling(v_self, v_target, ((size_t)0)) : (((((((eq_NodeKind(v_k, sl_KName())) || (eq_NodeKind(v_k, sl_KTypeApply()))) || (eq_NodeKind(v_k, sl_KNumberToken()))) || (eq_NodeKind(v_k, sl_KStringToken()))) || (eq_NodeKind(v_k, sl_KCmp()))) || (eq_NodeKind(v_k, sl_KOp()))) ? sl_text(v_self, v_n) : (((eq_NodeKind(v_k, sl_KArm())) && (t_239 = sl_child(v_self, v_n, ((size_t)0)), sl_is_kind(v_self, t_239, sl_KName()))) ? sl_original(v_self, sl_child(v_self, v_n, ((size_t)0))) : SL_BYTES("")))));
 {
 size_t v_i = ((size_t)0);
 size_t stop = sl_arity(v_self, v_n);
 for (; v_i < stop; ++v_i) {
 sl_buf_append(v_dst, SL_BYTES(","));
-(t_300 = sl_child(v_self, v_n, v_i), sl_proof_node(v_self, v_dst, t_300, v_clause));
+(t_279 = sl_child(v_self, v_n, v_i), sl_proof_node(v_self, v_dst, t_279, v_clause));
 }}
 sl_buf_append(v_dst, SL_BYTES("]"));
 }
@@ -16038,18 +16099,19 @@ static void sl_focus_expand(const Compiler * v_self, ty_FocusIndex v_index, ty_F
 WordMap t_29;
 WordMap t_33;
 ty_NodeId t_47;
-WordMap t_70;
-WordMap t_87;
-WordMap t_101;
-Bytes t_107;
-size_t t_113;
-WordMap t_136;
-WordMap t_143;
-WordMap t_149;
-size_t t_176;
-WordMap t_185;
-WordMap t_189;
-size_t t_212;
+size_t t_63;
+WordMap t_93;
+WordMap t_117;
+WordMap t_131;
+Bytes t_137;
+size_t t_143;
+WordMap t_166;
+WordMap t_173;
+WordMap t_179;
+size_t t_206;
+WordMap t_215;
+WordMap t_219;
+size_t t_242;
 {
 ty_FocusUses v_uses = v_view.f_uses;
 (void)v_uses;
@@ -16061,47 +16123,51 @@ size_t v_field = (t_29 = v_uses.f_fields, sl_map_get(t_29, (t_33 = v_uses.f_fiel
 (void)v_field;
 (t_47 = sl_NodeId(v_field), sl_focus_type_ref(v_self, v_index, v_uses, t_47, sl_NodeId(sl_child(v_self, v_field, ((size_t)1)))));
 }}
-{
+size_t v_limit = (t_63 = sl_map_len(v_uses.f_calls), add(t_63, sl_map_len(v_index.f_functions)));
+(void)v_limit;
 size_t v_i = ((size_t)0);
-size_t stop = sl_map_len(v_uses.f_calls);
-for (; v_i < stop; ++v_i) {
-Bytes v_name = (t_70 = v_uses.f_calls, sl_map_key(t_70, v_i));
+(void)v_i;
+while (v_i<sl_map_len(v_uses.f_calls)) {
+size_t before = sub(v_limit, v_i);
+Bytes v_name = (t_93 = v_uses.f_calls, sl_map_key(t_93, v_i));
 (void)v_name;
+v_i = add(v_i, ((size_t)1));
 ty_NodeId v_d = sl_focus_function(v_index, v_name);
 (void)v_d;
-size_t v_sum = (t_87 = v_index.f_cases, sl_map_get(t_87, v_name));
+size_t v_sum = (t_117 = v_index.f_cases, sl_map_get(t_117, v_name));
 (void)v_sum;
 if (v_sum!=((size_t)0)) {
-(t_101 = v_uses.f_types, t_107 = sl_spelling(v_self, v_sum, ((size_t)0)), sl_map_put(t_101, t_107, v_sum));
+(t_131 = v_uses.f_types, t_137 = sl_spelling(v_self, v_sum, ((size_t)0)), sl_map_put(t_131, t_137, v_sum));
 } else {
-if (t_113 = v_d.f_raw, (t_113!=((size_t)0))) {
+if (t_143 = v_d.f_raw, (t_143!=((size_t)0))) {
 {
 sl_focus_select(v_self, v_view, v_d);
 sl_focus_interface(v_self, v_index, v_uses, v_d);
 }
 } else {
-if ((t_136 = v_index.f_types, sl_map_has(t_136, v_name))) {
+if ((t_166 = v_index.f_types, sl_map_has(t_166, v_name))) {
 {
-(t_143 = v_uses.f_types, sl_map_put(t_143, v_name, (t_149 = v_index.f_types, sl_map_get(t_149, v_name))));
+(t_173 = v_uses.f_types, sl_map_put(t_173, v_name, (t_179 = v_index.f_types, sl_map_get(t_179, v_name))));
 }
 }
 }
 }
-}}
+require(sub(v_limit, v_i) < before, "loop measure did not decrease");
+}
 size_t v_pos = ((size_t)0);
 (void)v_pos;
 while (v_pos<sl_map_len(v_uses.f_types)) {
-size_t before = (t_176 = sl_map_len(v_index.f_types), sub(t_176, v_pos));
-ty_NodeId v_d = sl_NodeId((t_185 = v_uses.f_types, sl_map_get(t_185, (t_189 = v_uses.f_types, sl_map_key(t_189, v_pos)))));
+size_t before = (t_206 = sl_map_len(v_index.f_types), sub(t_206, v_pos));
+ty_NodeId v_d = sl_NodeId((t_215 = v_uses.f_types, sl_map_get(t_215, (t_219 = v_uses.f_types, sl_map_key(t_219, v_pos)))));
 (void)v_d;
 sl_focus_select(v_self, v_view, v_d);
-if (((!sl_hidden_fields(v_self, v_d.f_raw)) || (t_212 = sl_module_of(v_self, v_d.f_raw), (t_212==((size_t)0))))) {
+if (((!sl_hidden_fields(v_self, v_d.f_raw)) || (t_242 = sl_module_of(v_self, v_d.f_raw), (t_242==((size_t)0))))) {
 {
 sl_focus_interface(v_self, v_index, v_uses, v_d);
 }
 }
 v_pos = add(v_pos, ((size_t)1));
-require((t_176 = sl_map_len(v_index.f_types), sub(t_176, v_pos)) < before, "loop measure did not decrease");
+require((t_206 = sl_map_len(v_index.f_types), sub(t_206, v_pos)) < before, "loop measure did not decrease");
 }
 }
 }
@@ -16111,11 +16177,10 @@ static void sl_focus_import(const Compiler * v_self, ty_FocusView v_view, Buffer
 (void)v_dst;
 (void)v_site;
 size_t t_44;
-WordMap t_54;
-size_t t_64;
-WordMap t_74;
-size_t t_114;
-size_t t_150;
+WordMap t_62;
+WordMap t_71;
+size_t t_110;
+size_t t_146;
 {
 ty_FileId v_file = sl_FileId(sl_module_of(v_self, v_site.f_raw));
 (void)v_file;
@@ -16129,7 +16194,9 @@ size_t stop = sl_arity(v_self, v_site.f_raw);
 for (; v_i < stop; ++v_i) {
 Bytes v_name = (t_44 = v_site.f_raw, sl_spelling(v_self, t_44, v_i));
 (void)v_name;
-if (((t_54 = (v_view.f_uses).f_types, sl_map_has(t_54, sl_focus_key(v_file, v_name))) || ((t_64 = v_file.f_raw, (t_64==((size_t)0))) && (t_74 = (v_view.f_uses).f_calls, sl_map_has(t_74, v_name))))) {
+Bytes v_key = sl_focus_key(v_file, v_name);
+(void)v_key;
+if (((t_62 = (v_view.f_uses).f_types, sl_map_has(t_62, v_key)) || (t_71 = (v_view.f_uses).f_calls, sl_map_has(t_71, v_key)))) {
 {
 if (v_count!=((size_t)0)) {
 {
@@ -16141,13 +16208,13 @@ v_count = add(v_count, ((size_t)1));
 }
 }
 }}
-if (t_114 = add(v_count, ((size_t)1)), (t_114==sl_arity(v_self, v_site.f_raw))) {
+if (t_110 = add(v_count, ((size_t)1)), (t_110==sl_arity(v_self, v_site.f_raw))) {
 sl_focus_line(v_dst, sl_original(v_self, v_site.f_raw));
 } else {
 if (v_count!=((size_t)0)) {
 {
 sl_buf_append(v_dst, SL_BYTES("use "));
-sl_buf_append(v_dst, sl_original(v_self, (t_150 = v_site.f_raw, sl_child(v_self, t_150, ((size_t)0)))));
+sl_buf_append(v_dst, sl_original(v_self, (t_146 = v_site.f_raw, sl_child(v_self, t_146, ((size_t)0)))));
 sl_buf_append(v_dst, SL_BYTES(".{"));
 sl_buf_append(v_dst, sl_buf_take_bytes(v_selected));
 sl_focus_line(v_dst, SL_BYTES("}"));
@@ -16310,42 +16377,44 @@ static Bytes sl_focus_context(const Compiler * v_self, ty_FocusIndex v_index, By
 ty_FocusUses t_18;
 WordMap t_20;
 WordMap t_22;
-Bytes t_33;
-size_t t_43;
-WordMap t_60;
-Bytes t_66;
-size_t t_83;
-size_t t_92;
-WordMap t_101;
-WordMap t_113;
+WordMap t_32;
+Bytes t_44;
+size_t t_54;
+WordMap t_71;
+Bytes t_77;
+size_t t_94;
+size_t t_103;
+WordMap t_112;
 WordMap t_124;
-WordMap t_157;
-WordMap t_183;
-WordMap t_187;
-ty_FocusUses t_199;
-ty_FocusUses t_208;
+WordMap t_135;
+WordMap t_168;
+WordMap t_194;
+WordMap t_198;
+ty_FocusUses t_210;
+ty_FocusUses t_219;
 ty_FocusView v_view = (t_18 = sl_focus_uses(), t_20 = sl_word_map(), t_22 = sl_word_map(), sl_FocusView(t_18, t_20, t_22, sl_word_map()));
 (void)v_view;
-if ((t_33 = ((v_self->f_config).f_query).f_add_import, !equal(t_33, SL_BYTES("")))) {
+(t_32 = (v_view.f_uses).f_flags, sl_map_put(t_32, SL_BYTES("view"), ((size_t)1)));
+if ((t_44 = ((v_self->f_config).f_query).f_add_import, !equal(t_44, SL_BYTES("")))) {
 {
-size_t v_item = (t_43 = sl_module_root(v_self, ((size_t)0)), sl_child(v_self, t_43, ((size_t)0)));
+size_t v_item = (t_54 = sl_module_root(v_self, ((size_t)0)), sl_child(v_self, t_54, ((size_t)0)));
 (void)v_item;
 {
 size_t v_j = ((size_t)1);
 size_t stop = sl_arity(v_self, v_item);
 for (; v_j < stop; ++v_j) {
-(t_60 = (v_view.f_uses).f_calls, t_66 = sl_spelling(v_self, v_item, v_j), sl_map_put(t_60, t_66, ((size_t)1)));
+(t_71 = (v_view.f_uses).f_calls, t_77 = sl_spelling(v_self, v_item, v_j), sl_map_put(t_71, t_77, ((size_t)1)));
 }}
 }
 }
 ty_NodeId v_d = sl_focus_function(v_index, v_name);
 (void)v_d;
-if (((t_83 = v_d.f_raw, (t_83!=((size_t)0))) && (t_92 = sl_module_of(v_self, v_d.f_raw), (t_92==((size_t)0))))) {
-(t_101 = v_view.f_bodies, sl_map_put(t_101, v_name, v_d.f_raw));
+if (((t_94 = v_d.f_raw, (t_94!=((size_t)0))) && (t_103 = sl_module_of(v_self, v_d.f_raw), (t_103==((size_t)0))))) {
+(t_112 = v_view.f_bodies, sl_map_put(t_112, v_name, v_d.f_raw));
 } else {
 {
-(t_113 = (v_view.f_uses).f_calls, sl_map_put(t_113, v_name, ((size_t)1)));
-(t_124 = (v_view.f_uses).f_flags, sl_map_put(t_124, SL_BYTES("complete"), ((size_t)1)));
+(t_124 = (v_view.f_uses).f_calls, sl_map_put(t_124, v_name, ((size_t)1)));
+(t_135 = (v_view.f_uses).f_flags, sl_map_put(t_135, SL_BYTES("complete"), ((size_t)1)));
 }
 }
 if (((v_self->f_config).f_query).f_group) {
@@ -16356,7 +16425,7 @@ size_t stop = sl_map_len(v_callers);
 for (; v_i < stop; ++v_i) {
 Bytes v_fn_name = sl_map_key(v_callers, v_i);
 (void)v_fn_name;
-(t_157 = v_view.f_bodies, sl_map_put(t_157, v_fn_name, sl_map_get(v_callers, v_fn_name)));
+(t_168 = v_view.f_bodies, sl_map_put(t_168, v_fn_name, sl_map_get(v_callers, v_fn_name)));
 }}
 }
 }
@@ -16364,10 +16433,10 @@ Bytes v_fn_name = sl_map_key(v_callers, v_i);
 size_t v_i = ((size_t)0);
 size_t stop = sl_map_len(v_view.f_bodies);
 for (; v_i < stop; ++v_i) {
-ty_NodeId v_target = sl_NodeId((t_183 = v_view.f_bodies, sl_map_get(t_183, (t_187 = v_view.f_bodies, sl_map_key(t_187, v_i)))));
+ty_NodeId v_target = sl_NodeId((t_194 = v_view.f_bodies, sl_map_get(t_194, (t_198 = v_view.f_bodies, sl_map_key(t_198, v_i)))));
 (void)v_target;
-(t_199 = v_view.f_uses, sl_focus_interface(v_self, v_index, t_199, v_target));
-(t_208 = v_view.f_uses, sl_focus_references(v_self, v_index, t_208, v_target));
+(t_210 = v_view.f_uses, sl_focus_interface(v_self, v_index, t_210, v_target));
+(t_219 = v_view.f_uses, sl_focus_references(v_self, v_index, t_219, v_target));
 }}
 sl_focus_expand(v_self, v_index, v_view);
 return sl_focus_render(v_self, v_index, v_view);

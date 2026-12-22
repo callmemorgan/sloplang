@@ -133,6 +133,18 @@ fn focus_type_ref(in self:Compiler,index:FocusIndex,uses:FocusUses,owner ref:Nod
  }
 }
 
+// Resolve only visible helpers. An imported contract can rely on a helper
+// of the same name as an unrelated function in the entry file.
+fn focus_proof_refs(in self:Compiler,index:FocusIndex,uses:FocusUses,id:usize)->Unit = {
+ let name=proof_callee(id)
+ if name!="" {
+  let key=focus_key(FileId(module_of(id)),name)
+  let d=focus_function(index,key)
+  if d.raw!=0 && !generic(d.raw) { map_put(uses.calls,key,1) }
+ }
+ for i in 0..arity(id) { focus_proof_refs(index,uses,child(id,i)) }
+}
+
 fn focus_interface(in self:Compiler,index:FocusIndex,uses:FocusUses,d:NodeId)->Unit = {
  if focus_has_contract(d) { map_put(uses.flags,"complete",1) }
  for i in 1..arity(d.raw) {
@@ -152,7 +164,8 @@ fn focus_interface(in self:Compiler,index:FocusIndex,uses:FocusUses,d:NodeId)->U
    for j in (if k==KCallbackArgs then 0 else 1)..arity(item.raw) {
     focus_type_ref(index,uses,d,child_at(item,ChildIndex(j)))
    }
-  } else if k==KTypeApply || k==KName { focus_type_ref(index,uses,d,item) }
+  } else if proof_clause(k) then focus_proof_refs(index,uses,item.raw)
+  else if k==KTypeApply || k==KName { focus_type_ref(index,uses,d,item) }
  }
 }
 
@@ -254,7 +267,9 @@ fn focus_walk(in self:Compiler,index:FocusIndex,uses:FocusUses,scope:FocusScope,
  for i in 0..arity(id) {
   let item=child_at(n,ChildIndex(i))
   let kind=node_kind(item.raw)
-  if kind!=KName && !proof_only(kind) { focus_walk(index,uses,scope,item) }
+  if proof_only(kind) then {
+   if map_has(uses.flags,"view") { focus_proof_refs(index,uses,item.raw) }
+  } else if kind!=KName { focus_walk(index,uses,scope,item) }
   if is_binding(kind) then {
    focus_bind(scope,child(item.raw,0))
    if (kind==KBind || kind==KTypedBind) && named_call(initializer(item.raw),"baseline") {

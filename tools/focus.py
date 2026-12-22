@@ -217,12 +217,29 @@ class Module:
                 yield f"use {use.children[0].text(self.data)}.{{{','.join(selected)}}}"
 
 
+PROOF_CLAUSES = {"requires", "ensures", "decreases", "invariant", "prove", "ghost"}
+PROOF_OPERATORS = {"old", "all", "byte", "decimal", "concat", "count_byte", "trunc_div", "trunc_rem"}
+
+
+def proof_helpers(fn, data, *, body=False):
+    """Read helpers from visible contracts and only the bodies shown in full."""
+    pending = [(child, False) for child in (fn.children if body else fn.children[:-1])]
+    while pending:
+        node, logical = pending.pop()
+        logical |= node.kind in PROOF_CLAUSES
+        if logical and node.kind == "call" and node.children[0].kind == "NAME":
+            name = node.children[0].text(data)
+            if name not in PROOF_OPERATORS:
+                yield name
+        pending.extend((child, logical) for child in node.children)
+
+
 def scoped_nodes(fn, data):
     """Track local names that can shadow constructors and function values."""
     stack = [(fn, frozenset())]
     while stack:
         node, bound = stack.pop()
-        if node.kind in ("requires", "ensures", "decreases", "invariant", "prove", "ghost"):
+        if node.kind in PROOF_CLAUSES:
             # Logical operators such as old(...) are not runtime calls.
             # Loop measures are plain expression children in the parser.
             continue
@@ -605,6 +622,23 @@ class Program:
         summary = prefix + ",".join([*keep, "..."]) + f"}} // {omitted} fields omitted"
         return summary if len(summary) * 2 <= len(full) else full
 
+    def _proof_dependencies(self, bodies, dependencies):
+        # Keep logical references separate from callers and symbol queries.
+        pending = list(dependencies | bodies.keys())
+        seen = set()
+        while pending:
+            name = pending.pop()
+            if name in seen or name not in self.functions:
+                continue
+            seen.add(name)
+            for helper in proof_helpers(self.functions[name], self.data, body=name in bodies):
+                node = self.functions.get(helper)
+                if node is None and self.modules and helper in self.entry.imports:
+                    node = self.modules[self.entry.imports[helper]].public.get(helper)
+                if node is not None and node.kind == "function" and not node.generics:
+                    dependencies.add(helper)
+                    pending.append(helper)
+
     def group_context(self, names, *, compact=False):
         """Show each requested definition once, sharing types and signatures."""
         bodies = {}
@@ -628,6 +662,7 @@ class Program:
             else:
                 compact = False  # Explicit type and constructor queries stay complete.
                 dependencies.add(name)
+        self._proof_dependencies(bodies, dependencies)
         # Follow payloads and fields transitively, even in unfinished code
         # with cyclic layouts. The native checker still rejects such layouts.
         if self.types or self.imported:
@@ -647,7 +682,7 @@ class Program:
                     if field not in types:
                         types.add(field)
                         pending.append(field)
-        if compact and not self.contracts.isdisjoint(types | dependencies):
+        if compact and not self.contracts.isdisjoint(types | dependencies | bodies.keys()):
             compact = False
         calls = dependencies if compact else None
         lines = (self.module_context(types | dependencies, calls=calls, members=members) if self.modules else
@@ -667,14 +702,16 @@ class Program:
         return "\n".join(lines) + "\n"
 
     def module_context(self, names, *, calls=None, members=()):
-        """Resolve each public signature's types in its own module."""
+        """Resolve each public signature's types and proof helpers in its own module."""
         selected, used = {}, {}
-        pending = [(self.entry, name) for name in names if name in self.entry.imports]
+        pending = [(self.entry, name, "entry") for name in names if name in self.entry.imports]
         while pending:
-            owner, name = pending.pop()
+            owner, name, role = pending.pop()
             origin = self.modules[owner.imports[name]] if name in owner.imports else owner
             node = origin.public.get(name)
-            if node is None or (owner is not self.entry and node.kind == "function"):
+            if node is None or (role == "type" and node.kind == "function"):
+                continue
+            if role == "helper" and (node.kind != "function" or node.generics):
                 continue
             if calls is not None and has_contract(node):
                 calls = None
@@ -683,7 +720,9 @@ class Program:
             if name not in selected.setdefault(origin, set()):
                 selected[origin].add(name)
                 if not node.opaque:
-                    pending.extend((origin, t) for t in type_names(node, origin.data))
+                    pending.extend((origin, t, "type") for t in type_names(node, origin.data))
+                if node.kind == "function":
+                    pending.extend((origin, h, "helper") for h in proof_helpers(node, origin.data))
         if not selected:
             return []
         lines = []
