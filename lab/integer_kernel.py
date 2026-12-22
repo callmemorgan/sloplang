@@ -14,6 +14,7 @@ MAX_NODES = 4096
 MAX_ROWS = 8192
 MAX_DEPTH = 128
 MAX_WORK = 2_000_000
+NEEDS_LOWERING = {"read", "bound", "forall"}
 
 
 class Invalid(ValueError):
@@ -101,6 +102,8 @@ def value_of(nodes, witness):
             used += 1
             if type(value) is not (int if op == "Int" else bool):
                 raise Invalid("wrong witness type")
+        elif op in NEEDS_LOWERING:
+            raise Unsupported("slice and range questions need the corresponding proof rules")
         else:
             items = [values[i] for i in args]
             if op == "and":
@@ -183,6 +186,8 @@ class Problem:
                 term = self.integer()
             elif op == "Bool":
                 term = self.atom()
+            elif op in NEEDS_LOWERING:
+                raise Unsupported("slice and range questions need the corresponding proof rules")
             else:
                 term = self.operation(op, [terms[i] for i in args])
             terms.append(term)

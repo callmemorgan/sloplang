@@ -1,0 +1,183 @@
+"""Check finite instances of quantified claims using the integer kernel.
+
+Each ground occurrence of a universal claim gets a Boolean q. A real
+model can extend to these Booleans and to every fresh counterexample.
+Consequently a refutation of the weaker ground question rules out a real
+model. A solution of that weaker question would prove nothing.
+"""
+
+from . import integer_kernel as kernel, slice_terms
+
+
+MAX_INSTANCES = 512
+MAX_CELLS = 256
+MAX_BINDERS = 16
+LEAVES = {"Int", "Bool", "int", "bool"}
+
+
+def inputs(nodes):
+    """Free variables in the original question, including whole input arrays."""
+    names = {}
+    for op, *args in nodes:
+        if op in ("Int", "Bool", "read"):
+            key = "Array" if op == "read" else op
+            names[key, args[0]] = None
+    return names
+
+
+def fixed_values(nodes, values):
+    names = inputs(nodes)
+    if type(values) is not list or len(values) != len(names):
+        raise kernel.Invalid("expected a value for every free variable")
+    for key, value in zip(names, values, strict=True):
+        if key[0] == "Int":
+            kernel.number(value)
+        elif key[0] == "Bool":
+            if type(value) is not bool:
+                raise kernel.Invalid("expected a Boolean witness")
+        else:
+            if (type(value) is not list or len(value) != 2 or type(value[1]) is not list or
+                    len(value[1]) > MAX_CELLS):
+                raise kernel.Invalid("expected a bounded list of array entries and a default")
+            default, cells = value
+            kernel.number(default)
+            last = None
+            for pair in cells:
+                if type(pair) is not list or len(pair) != 2:
+                    raise kernel.Invalid("invalid array witness entry")
+                i, v = map(kernel.number, pair)
+                if last is not None and i <= last:
+                    raise kernel.Invalid("array witness indices must increase")
+                last = i
+        names[key] = value
+    return names
+
+
+class Ground:
+    """Reconstruct a ground question. No formula is read from the proof."""
+
+    def __init__(self, nodes, budget, *, values=None):
+        self.source = nodes
+        self.budget = budget
+        self.fixed = fixed_values(nodes, values) if values is not None else None
+        self.nodes = []
+        self.ids = {}
+        self.memo = {}
+        self.integers = set()
+        self.claims = {}
+        self.fresh = {}
+        self.actions = []
+        self.rules = []
+        self.seen = set()
+        self.put("int", 0)
+        root = self.visit(len(nodes)-1, ())
+        # A witness needs proof that the *negation* is impossible for the
+        # supplied complete assignment. Sampling a few cells is insufficient.
+        self.root = self.put("not", root) if self.fixed is not None else root
+
+    def put(self, op, *args):
+        self.budget.use(1+len(args))
+        key = op, *args
+        if key not in self.ids:
+            if len(self.nodes) >= kernel.MAX_NODES:
+                raise kernel.Unsupported("ground question exceeds the node limit")
+            pos = len(self.nodes)
+            self.ids[key] = pos
+            self.nodes.append(key)
+            if op in ("Int", "int", "+", "-", "neg", "*", "div", "mod", "read") or (
+                    op == "if" and args[1] in self.integers):
+                self.integers.add(pos)
+        return self.ids[key]
+
+    def read(self, array, index):
+        if self.fixed is None:
+            return self.put("read", array, index)
+        default, cells = self.fixed["Array", array]
+        result = self.put("int", default)
+        for i, value in cells:
+            # Each sorted breakpoint gives the value from i up to the
+            # next breakpoint. This fixes a value at every integer index.
+            match = self.put(">=", index, self.put("int", i))
+            result = self.put("if", match, self.put("int", value), result)
+        return result
+
+    def visit(self, source, scope):
+        key = source, scope
+        if key not in self.memo:
+            self.budget.use()
+            op, *args = self.source[source]
+            if op == "bound":
+                depth, = args
+                if not 0 <= depth < len(scope):
+                    raise kernel.Invalid("unbound index in a range question")
+                pos = scope[depth]
+            elif op == "forall":
+                if len(scope) >= MAX_BINDERS:
+                    raise kernel.Unsupported("range nesting exceeds the binder limit")
+                # Program variables have string names. Internal numbers
+                # identify fresh symbols and cannot capture a program name.
+                pos = self.put("Bool", len(self.claims))
+                self.claims[pos] = (args[0], scope)
+            elif op == "read":
+                pos = self.read(args[0], self.visit(args[1], scope))
+            elif op in ("Int", "Bool") and type(args[0]) is not str:
+                raise kernel.Invalid("expected a named source variable")
+            elif op in ("Int", "Bool") and self.fixed is not None:
+                pos = self.put(op.lower(), self.fixed[op, args[0]])
+            elif op in LEAVES:
+                pos = self.put(op, *args)
+            else:
+                pos = self.put(op, *(self.visit(child, scope) for child in args))
+            self.memo[key] = pos
+        return self.memo[key]
+
+    def instance(self, action):
+        if len(self.actions) >= MAX_INSTANCES:
+            raise kernel.Unsupported("too many range instances")
+        if (type(action) is not list or len(action) not in (1, 2, 3)
+                or type(action[0]) is not int or action[0] not in self.claims
+                or len(action) == 2 and type(action[1]) is not int
+                or len(action) == 3 and (action[1] != "int" or type(action[2]) is not int)):
+            raise kernel.Invalid("invalid range instance")
+        if tuple(action) in self.seen:
+            raise kernel.Invalid("repeated range instance")
+        q = action[0]
+        body, scope = self.claims[q]
+        if len(action) == 1:
+            # If q is false, choose a fresh k where the predicate is false.
+            # Never let the file pick k, or reuse k for a different scope.
+            index = self.put("Int", len(self.fresh))
+            self.fresh[q] = index
+            claim = self.visit(body, (index, *scope))
+            rule = self.put("=>", claim, q)
+        else:
+            # If q is true we can instantiate it with any literal or an
+            # existing integer term. The body still comes from the source.
+            index = self.put("int", kernel.number(action[2])) if len(action) == 3 else action[1]
+            if index not in self.integers:
+                raise kernel.Invalid("a range instance needs an existing integer")
+            claim = self.visit(body, (index, *scope))
+            rule = self.put("=>", q, claim)
+        self.seen.add(tuple(action))
+        self.actions.append(action)
+        self.rules.append(rule)
+        return rule
+
+    def problem(self):
+        question = [*self.nodes, ("and", self.root, *self.rules)]
+        self.budget.use(len(question))
+        lowered = slice_terms.lower(question)
+        self.budget.use(len(lowered))
+        return kernel.Problem(lowered)
+
+
+def check(nodes, evidence, budget, *, witness):
+    required = {"instances", "steps"} | ({"values"} if witness else set())
+    if type(evidence) is not dict or set(evidence) != required or type(evidence["instances"]) is not list:
+        raise kernel.Invalid("expected range instances and a checked refutation")
+    if witness and type(evidence["values"]) is not list:
+        raise kernel.Invalid("missing range witness values")
+    ground = Ground(nodes, budget, values=evidence.get("values"))
+    for action in evidence["instances"]:
+        ground.instance(action)
+    ground.problem().refute(evidence["steps"], budget)

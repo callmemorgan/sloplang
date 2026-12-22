@@ -1,0 +1,14 @@
+// Return the first index with the largest reading.
+pub fn max_index(in xs:[i32])->usize !{}
+  requires xs.len>0
+  ensures (out<xs.len && all(0,xs.len,|i| xs[i]<=xs[out])
+           && all(0,out,|i| xs[i]<xs[out]))
+= {
+  let mut best=0
+  for i in 1..xs.len
+    invariant (best<i && i<=xs.len && all(0,i,|j| xs[j]<=xs[best])
+               && all(0,best,|j| xs[j]<xs[best])) {
+    if xs[i]>xs[best] { best=i }
+  }
+  best
+}

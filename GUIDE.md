@@ -652,7 +652,7 @@ The [status filter](examples/contracts/service.slop) comes with a [saved proof](
 make check-certificate
 ```
 
-This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It checks the filter and both imports for the 32-bit WebAssembly target. You do not need Zig or Z3 to replay it. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer and slice examples.
+This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It checks the filter and both imports for the 32-bit WebAssembly target. You do not need Zig or Z3 to replay it. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup and first maximum.
 
 To make a new proof for your native target, [set up verification](#verify-a-program-before-you-run-it) and run both commands from the repository root.
 
@@ -661,7 +661,7 @@ To make a new proof for your native target, [set up verification](#verify-a-prog
 ./slop certify examples/contracts/service.slop --recheck build/service.proof
 ```
 
-The first command uses Z3 to check the source and saves evidence for each question. The second rebuilds the questions from the current source and checks the evidence using only the Slop compiler and Python’s standard library.
+The first command uses Z3 to check the source. Before it saves the evidence, Slop replays the whole proof with the independent checker. The second rebuilds the questions from the current source and checks the evidence using only the Slop compiler and Python’s standard library.
 
 The source files and proof can move together. Change a file, even a comment in an import, and Slop asks for a new proof. The proof covers the source. To check the linked instructions, [recheck the executable](#check-a-native-executable) separately.
 
@@ -672,7 +672,7 @@ For a module without a `main` function, name a contracted function with `--libra
 ./slop certify examples/contracts/batches.slop --target wasm32-wasi -o build/boxes.proof
 ```
 
-[The certificate checker](design/verification.md#source-proof-certificates) handles linear integer arithmetic, Booleans and reads from typed integer slices. It can check loops, recursion, records and variants that use those operations. It stops if it cannot build or check the proof. Other verified programs can still use `./slop check`.
+[The certificate checker](design/verification.md#source-proof-certificates) handles linear integer arithmetic, Booleans, reads from typed integer slices and [claims about every index in a range](#find-the-first-maximum). It can check loops, recursion, records and variants that use those operations. It stops if it cannot build or check the proof. Other verified programs can still use `./slop check`.
 
 ## Replay a proof about a slice
 
@@ -699,6 +699,34 @@ The [lookup helper](examples/contracts/lookup.slop) reads `window[i]`. The contr
 ```
 
 The module has no `main`. Here `--library` selects the function and `--target` fixes the word size. Expect four witnesses, six refutations and zero solver queries. This checks the [source proof](design/verification.md#slice-certificates). The linked-code checkers still require scalar arguments by value.
+
+## Find the first maximum
+
+Which index should win a tie? [This scan](examples/contracts/max_index.slop) returns 1 for `[2,8,4,8]`. The contract tells you why.
+
+```slop
+  requires xs.len>0
+  ensures (out<xs.len && all(0,xs.len,|i| xs[i]<=xs[out])
+           && all(0,out,|i| xs[i]<xs[out]))
+```
+
+The first `all` says that no reading is larger than the chosen one. The second says that every earlier reading is strictly smaller. The loop maintains both facts for the part of the slice it has already visited.
+
+Replay the [saved proof](examples/contracts/max_index-wasm.proof) without Z3. Slop checks two witnesses and 18 refutations, including the step from one loop iteration to the next.
+
+```sh
+./slop certify examples/contracts/max_index.slop --library max_index \
+  --target wasm32-wasi --recheck examples/contracts/max_index-wasm.proof
+```
+
+With Z3 installed, try a change that picks the last maximum. This leaves the file alone.
+
+```sh
+./slop focus max_index --file examples/contracts/max_index.slop --prove \
+  --replace 'xs[i]>xs[best]' 'xs[i]>=xs[best]'
+```
+
+Expect `invariant_step`. For example, with `[0,0]` the second reading replaces the first. The earlier reading now equals the chosen one, breaking the rule that earlier readings must be strictly smaller.
 
 ## Build with a saved proof
 

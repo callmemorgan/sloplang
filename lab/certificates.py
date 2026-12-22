@@ -9,6 +9,7 @@ from .focus_proof import Failure
 
 FORMAT = "slop-integer-1"
 SLICE_FORMAT = "slop-slice-1"
+RANGE_FORMAT = "slop-range-1"
 MAX_SIZE = 8 * 1024 * 1024
 MAX_QUESTIONS = 8192
 MAX_WORK = 20_000_000
@@ -61,6 +62,18 @@ def parse(data):
     return doc
 
 
+def profile(program):
+    if not program.storage and not any(program.output.used.values()):
+        if program.logic == "QF_LIA":
+            return FORMAT
+        if program.logic == "QF_AUFLIA":
+            return SLICE_FORMAT
+        if program.logic == "AUFLIA" and not program.byte_terms:
+            return RANGE_FORMAT
+    reject("certificates support linear integers, Booleans, typed slices and bounded all",
+           "certificate_profile")
+
+
 class Evidence:
     """The file supplies hints, never assumptions, declarations or questions."""
 
@@ -69,16 +82,14 @@ class Evidence:
         self.document = parse(data) if self.replaying else {"questions": []}
         self.questions = self.document["questions"]
         self.budget = kernel.Budget(MAX_WORK)
-        self.count = self.witnesses = 0
+        self.count = self.witnesses = self.probes = 0
         self.bound = False
+        self.incomplete = False
 
     def begin(self, program, target, library):
         if self.bound:
             reject("a certificate is for one verification run")
-        if program.logic not in ("QF_LIA", "QF_AUFLIA") or program.storage or program.output.expand:
-            reject("certificates support linear integers, Booleans and read-only typed slices",
-                   "certificate_profile")
-        self.format = SLICE_FORMAT if program.logic == "QF_AUFLIA" else FORMAT
+        self.format = profile(program)
         # Paths and cache identities are machine-local. Bind the content
         # and order of every module and regenerate the resolved program.
         unit = {"format": self.format, "target": target, "usize_bits": program.data["usize_bits"],
@@ -100,7 +111,7 @@ class Evidence:
             nodes, variables = replay_terms.encode(facts), ()
         else:
             from . import integer_terms
-            nodes, variables = integer_terms.encode(facts)
+            nodes, variables = integer_terms.encode(facts, ranges=self.format == RANGE_FORMAT)
         location = (fn.file, fn.node.start, site.start if site is not None else None)
         key = sha256(packed((location, nodes))).hexdigest()
         self.count += 1
@@ -112,6 +123,15 @@ class Evidence:
         return key, nodes, variables
 
     def check(self, nodes, row):
+        if self.format == RANGE_FORMAT:
+            from . import range_kernel
+            witness = "witness" in row
+            kind = "witness" if witness else "refutation"
+            if set(row) != {"question", kind}:
+                raise kernel.Invalid("expected a single range proof")
+            range_kernel.check(nodes, row[kind], self.budget, witness=witness)
+            self.witnesses += int(witness)
+            return witness
         if set(row) == {"question", "witness"}:
             kernel.evaluate(nodes, row["witness"])
             self.witnesses += 1
@@ -121,14 +141,23 @@ class Evidence:
         kernel.Problem(nodes).refute(row["refutation"], self.budget)
         return False
 
-    def record(self, fn, site, facts, model):
+    def probe(self):
+        self.probes += 1
+        if self.probes > MAX_QUESTIONS:
+            raise kernel.Unsupported("range search exceeds the query limit")
+
+    def record(self, fn, site, facts, model, *, failure=False):
         from .integer_search import refutation
         import z3
 
         try:
             key, nodes, variables = self.question(fn, site, facts)
             row = {"question": key}
-            if model is not None:
+            if self.format == RANGE_FORMAT:
+                from . import range_search
+                kind = "witness" if model is not None else "refutation"
+                row[kind] = range_search.evidence(nodes, variables, model, self.probe)
+            elif model is not None:
                 values = [model.eval(term, model_completion=True) for term in variables]
                 row["witness"] = [z3.is_true(v) if z3.is_bool(v) else v.as_long() for v in values]
             else:
@@ -137,6 +166,12 @@ class Evidence:
             self.check(nodes, row)
             self.questions.append(row)
         except kernel.Invalid as exc:
+            if failure:
+                # This run has already failed a source obligation. Its
+                # diagnostic takes precedence over search limits. Never
+                # serialize an incomplete proof, even for a failing run.
+                self.incomplete = True
+                return
             reject(f"cannot certify question {self.count} in {fn.name}. {exc}", "certificate_open")
 
     def replay(self, fn, site, facts):
@@ -154,11 +189,12 @@ class Evidence:
             reject(f"invalid evidence for question {self.count} in {fn.name}. {exc}")
 
     def finish(self):
-        if not self.bound or not self.count or self.count != len(self.questions):
+        if self.incomplete or not self.bound or not self.count or self.count != len(self.questions):
             reject("the certificate includes missing or unused questions")
         return {"format": self.format, "replayed": self.replaying, "questions": self.count,
                 "witnesses": self.witnesses, "refutations": self.count-self.witnesses,
-                "solver_queries": 0 if self.replaying else self.count}
+                "solver_queries": 0 if self.replaying else self.count+self.probes,
+                **({"instance_queries": self.probes} if self.format == RANGE_FORMAT else {})}
 
     def serialize(self):
         self.finish()

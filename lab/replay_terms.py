@@ -95,6 +95,12 @@ class Array:
         return Term("Int", "read", self.name, term(index, "Int"))
 
 
+class Quantifier(Term):
+    # Like Numeral, this subclass preserves the solver binding's order
+    # for reflected equality against a plain Boolean expression.
+    pass
+
+
 class Numeral(Term):
     # Python gives a subclass priority in reflected comparisons. This
     # preserves the operand order of the certificate's original DAG.
@@ -172,6 +178,13 @@ def Implies(test, claim):
     return Term("Bool", "=>", term(test, "Bool"), term(claim, "Bool"))
 
 
+def ForAll(index, condition):
+    index = term(index, "Int")
+    if index.op != "Int":
+        raise Unsupported("expected an integer binder")
+    return Quantifier("Bool", "forall", index.args[0], term(condition, "Bool"))
+
+
 def If(test, yes, no):
     yes = term(yes)
     return Term(yes.ty, "if", term(test, "Bool"), yes, term(no, yes.ty))
@@ -184,7 +197,7 @@ def Abs(value):
 def simplify(value):
     """Evaluate a closed expression. Leave open expressions untouched."""
     nodes = encode_value(value)
-    if any(row[0] in ("Int", "Bool", "read") for row in nodes):
+    if any(row[0] in ("Int", "Bool", "read", "forall") for row in nodes):
         return value
     return term(value_of(nodes, []))
 
@@ -197,16 +210,23 @@ def encode_value(root):
     """Reproduce structural sharing and number nodes from left to right."""
     nodes, seen, positions = [], {}, {}
 
-    def visit(item):
-        key = id(item)
+    def visit(item, binders=()):
+        # The same subexpression can appear under different binders.
+        # Index zero names the innermost one, as in the solver's tree.
+        key = (id(item), binders)
         if key in seen:
             return seen[key]
-        if item.op in ("int", "bool", "Int", "Bool"):
+        if item.op == "forall":
+            name, body = item.args
+            node = ("forall", visit(body, (name, *binders)))
+        elif item.op == "Int" and item.args[0] in binders:
+            node = ("bound", binders.index(item.args[0]))
+        elif item.op in ("int", "bool", "Int", "Bool"):
             node = (item.op, *item.args)
         elif item.op == "read":
-            node = ("read", item.args[0], visit(item.args[1]))
+            node = ("read", item.args[0], visit(item.args[1], binders))
         else:
-            node = (item.op, *map(visit, item.args))
+            node = (item.op, *(visit(arg, binders) for arg in item.args))
         if node not in positions:
             if len(nodes) >= MAX_NODES:
                 raise Unsupported("integer question exceeds the node limit")

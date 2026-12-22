@@ -28,18 +28,18 @@ The [tests](../lab/test_output_coverage.py) cover all nonempty relations on two 
 
 ## Source proof certificates
 
-[Save a proof](../GUIDE.md#save-and-replay-a-proof) with `./slop certify`. The [driver](../tools/certify.py) runs the same whole-program checks as a verified build, including preconditions, termination, bounds and the checks for empty domains and vacuous contracts. It uses no proof cache. The checker supports quantifier-free linear integer arithmetic, Booleans and [reads from typed slices](#slice-certificates). Multiplication by constants and division by positive constants fit this profile. Variable products, variable divisors, owned vectors, byte strings, quantifiers and I/O are outside it. A program that verifies normally can still fail to produce a certificate within the search budget.
+[Save a proof](../GUIDE.md#save-and-replay-a-proof) with `./slop certify`. The [driver](../tools/certify.py) runs the same whole-program checks as a verified build, including preconditions, termination, bounds and the checks for empty domains and vacuous contracts. It uses no proof cache. The checker supports linear integer arithmetic, Booleans, [reads from typed slices](#slice-certificates) and [bounded quantifiers](#range-certificates). Multiplication by constants and division by positive constants fit this profile. Variable products, variable divisors, owned vectors, byte strings and I/O are outside it. A program that verifies normally can still fail to produce a certificate within the search budget.
 
 The [certificate](../lab/certificates.py) identifies the target, word width, entry point and ordered contents of all modules. It has one entry per question, including queries that do not count as source obligations. When writing a proof, the [expression reader](../lab/integer_terms.py) takes each question from the verifier. During replay, a [second expression builder](../lab/replay_terms.py) reconstructs the same questions using only Python’s standard library. Both use the same Slop rules for calls, control flow and contracts. The file cannot supply a replacement premise or goal.
 
-- A **witness** supplies a value for each variable. The checker evaluates the entire question with those values. For instance, `n=0` shows that the precondition of [the increment example](../examples/contracts/increment.slop) admits at least one input.
+- A **witness** supplies a value for each variable. The checker verifies the entire question with those values. For instance, `n=0` shows that the precondition of [the increment example](../examples/contracts/increment.slop) admits at least one input.
 - A **refutation** shows that a proposed counterexample is impossible. In the same example, `n<255` implies `n<=254`. An overflow in `n+1` would require `n>=255`. Adding those bounds gives the contradiction `0<=-1`.
 
-The [integer checker](../lab/integer_kernel.py) follows both sides of every case split. It checks Boolean clauses and combines inequalities with positive integer multipliers. It can divide through by a common factor and round an integer upper bound down. For a positive divisor `d`, the quotient `q` is the unique integer satisfying `0<=n-d*q<d`. The [search procedure](../lab/integer_search.py) proposes steps. The checker must validate them before the driver saves a proof.
+The [integer checker](../lab/integer_kernel.py) follows both sides of every case split. It checks Boolean clauses and combines inequalities with positive integer multipliers. It can divide through by a common factor and round an integer upper bound down. For a positive divisor `d`, the quotient `q` is the unique integer satisfying `0<=n-d*q<d`. The [search procedure](../lab/integer_search.py) proposes steps. Before saving, the driver checks the steps and repeats the entire verification with the replay expression builder. Both runs must agree on the revision, modules, generated C, functions and target.
 
 Replay needs no solver installation. It trusts the compiler front end, the source rules, the expression builder, the translation to clauses and integer bounds, and the checker. It makes no guarantees about a compiled executable. The [tests](../lab/test_certificates.py) replay proofs after moving the files and reject changed inputs, missing questions and invalid steps. The [arithmetic tests](../lab/test_integer_kernel.py) compare the two expression builders and check the results against direct enumeration.
 
-`make check-certificate` replays the saved proofs for the [filter](../examples/contracts/service.proof), [average](../examples/contracts/midpoint-wasm.proof), [transfer](../examples/contracts/after_transfer-wasm.proof) and [window lookup](../examples/contracts/window-wasm.proof) in Python’s isolated mode with site packages disabled. The fixed WebAssembly target lets 32-bit and 64-bit hosts check the same proofs. After a deliberate change to the filter or its imports, regenerate its proof with `./slop certify examples/contracts/service.slop --target wasm32-wasi -o examples/contracts/service.proof` and run `make check-certificate` again.
+`make check-certificate` replays the saved proofs for the [filter](../examples/contracts/service.proof), [average](../examples/contracts/midpoint-wasm.proof), [transfer](../examples/contracts/after_transfer-wasm.proof), [window lookup](../examples/contracts/window-wasm.proof) and [first maximum](../examples/contracts/max_index-wasm.proof) in Python’s isolated mode with site packages disabled. The fixed WebAssembly target lets 32-bit and 64-bit hosts check the same proofs. After a deliberate change to the filter or its imports, regenerate its proof with `./slop certify examples/contracts/service.slop --target wasm32-wasi -o examples/contracts/service.proof` and run `make check-certificate` again.
 
 ## Slice certificates
 
@@ -50,6 +50,21 @@ Each proof question has a finite number of reads, even when a slice length is sy
 Every real array follows these rules. If a witness gives consistent values for the observed cells, filling the rest with zero yields an array that satisfies the original question. Different inputs can always have separate arrays. The proof still checks every index and the element type's range. It assumes the caller provides valid storage.
 
 Both the writer and the reader reconstruct the rules from the program. The certificate binds each question to its original indices and array identities. The expanded question must fit the integer checker's limit of 4,096 nodes. The [tests](../lab/test_slice_certificates.py) cover shared cells, independent slices, both target widths and forged witnesses.
+
+## Range certificates
+
+The [first maximum](../GUIDE.md#find-the-first-maximum) example uses `slop-range-1`. It can check `all(lo,hi,|i| P(i))` even when the range length depends on an input. Slop rewrites the range as a condition `B(i)` for any integer `i`. It says that if `lo<=i<hi`, then `P(i)` holds.
+
+The [range checker](../lab/range_kernel.py) gives each universal claim a Boolean `q`. For a nested claim it also tracks which values the surrounding indices have. The [search](../lab/range_search.py) can request two kinds of steps.
+
+- If `q` holds, `B(t)` holds for any integer `t`. The file can suggest an existing integer expression or a literal.
+- If `q` is false, there must be an index `k` where `B(k)` is false. The checker creates a fresh symbol for that possible counterexample. Two different claims may fail at different indices. The file cannot choose `k`.
+
+The checker takes every predicate from the source. Any assignment that satisfies the original question can be extended to satisfy these rules. If the [slice](#slice-certificates) and integer checkers refute the resulting question, the original question has no solution. Checking a few individual indices cannot prove a universal claim on its own.
+
+To establish that an input exists, the file supplies a complete assignment. Each array has a default value and a sorted list of positions where its value changes. These define a value at every integer index. The checker substitutes the assignment and refutes the **negation** of the question. This catches a single bad cell even in a range of length `2^63`.
+
+The checker allows up to 16 nested indices, 512 steps for instantiating ranges and 256 changes per array witness. The integer and total work limits still apply. An exhausted search leaves the last good proof in place. [Tests](../lab/test_range_certificates.py) compare against direct enumeration, check distinct counterexamples for nested claims and reject a change to the tie rule.
 
 ## Builds with a saved proof
 

@@ -27,46 +27,63 @@ def sort(term):
     raise Unsupported("expected an integer or Boolean expression")
 
 
-def encode(questions):
+def encode(questions, *, ranges=False):
     """A deterministic, topologically ordered DAG with the question at its root."""
-    nodes, variables, positions = [], [], {}
+    nodes, positions, shared = [], {}, {}
+    variables = {} if ranges else []
 
     def visit(term):
         key = term.get_id()
-        if key in positions:
-            return positions[key]
+        if key not in positions:
+            node = describe(term)
+            if node not in shared:
+                if len(nodes) >= MAX_NODES:
+                    raise Unsupported("integer question exceeds the node limit")
+                shared[node] = len(nodes)
+                nodes.append(node)
+            positions[key] = shared[node]
+        return positions[key]
+
+    def describe(term):
+        if ranges and z3.is_var(term) and z3.is_int(term):
+            return ("bound", z3.get_var_index(term))
+        if (ranges and z3.is_quantifier(term) and term.is_forall() and term.num_vars() == 1
+                and term.var_sort(0) == z3.IntSort()):
+            return ("forall", visit(term.body()))
         if not z3.is_app(term):
             raise Unsupported("quantified formula")
         ty = sort(term)
         kind = term.decl().kind()
         if z3.is_int_value(term):
-            node = ("int", term.as_long())
-        elif z3.is_true(term) or z3.is_false(term):
-            node = ("bool", z3.is_true(term))
-        elif kind == z3.Z3_OP_SELECT:
+            return ("int", term.as_long())
+        if z3.is_true(term) or z3.is_false(term):
+            return ("bool", z3.is_true(term))
+        if kind == z3.Z3_OP_SELECT:
             array, index = term.children()
             if (ty != "Int" or not z3.is_int(index) or not z3.is_const(array)
                     or array.decl().kind() != z3.Z3_OP_UNINTERPRETED):
                 raise Unsupported("expected a read from a named integer slice")
             node = ("read", str(array.decl().name()), visit(index))
-            # Place this cell after any reads used to compute its index.
-            variables.append(term)
-        elif kind == z3.Z3_OP_UNINTERPRETED and term.num_args() == 0:
+            if ranges:
+                variables["Array", node[1]] = array
+            else:
+                # Place this cell after any reads used to compute its index.
+                variables.append(term)
+            return node
+        if kind == z3.Z3_OP_UNINTERPRETED and term.num_args() == 0:
             node = (ty, str(term.decl().name()))
-            variables.append(term)
-        elif kind in OPS:
-            op, arity, expected = OPS[kind]
-            items = term.children()
-            if arity is not None and arity != len(items) or expected and any(sort(x) != expected for x in items):
-                raise Unsupported(f"unexpected operands to {op}")
-            node = (op, *map(visit, items))
-        else:
+            if ranges:
+                variables[node] = term
+            else:
+                variables.append(term)
+            return node
+        if kind not in OPS:
             raise Unsupported(f"unsupported proof operation {term.decl().name()}")
-        if len(nodes) >= MAX_NODES:
-            raise Unsupported("integer question exceeds the node limit")
-        positions[key] = len(nodes)
-        nodes.append(node)
-        return positions[key]
+        op, arity, expected = OPS[kind]
+        items = term.children()
+        if arity is not None and arity != len(items) or expected and any(sort(x) != expected for x in items):
+            raise Unsupported(f"unexpected operands to {op}")
+        return (op, *map(visit, items))
 
     visit(z3.And(*questions))
     return nodes, variables

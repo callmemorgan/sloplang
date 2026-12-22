@@ -93,14 +93,18 @@ class Node:
             return True
         return any(child.nonlinear() for child in self.args)
 
-    def uses_arrays(self):
+    def uses_arrays(self, *, include_all=True):
         if self.kind == "string" or self.ty == "Bytes":
             return True
         if self.kind == "NAME" and self.text == "Bytes":
             return True
-        if self.kind == "call" and self.args[0].text in ("all", "concat", "byte", "decimal", "count_byte", "sum_chunks", "try_sum_chunks"):
-            return True
-        return any(child.uses_arrays() for child in self.args)
+        if self.kind == "call":
+            name = self.args[0].text
+            if name in ("concat", "byte", "decimal", "count_byte", "sum_chunks", "try_sum_chunks"):
+                return True
+            if include_all and name == "all":
+                return True
+        return any(child.uses_arrays(include_all=include_all) for child in self.args)
 
     def calls(self):
         if self.kind in PROOF_ONLY:
@@ -323,13 +327,14 @@ class Program:
         self.storage = storage.profile(self.functions.values(), self.bounds, self.records, self.results)
         self.output = output_logic.Effects(self.functions)
         self.equations = proof_calls.Equations(self.functions)
-        self.quantified = (self.storage is not None or any(self.output.used.values())
-                           or any(f.node.uses_arrays() or
-                                  any(ty == "u8" and mode == "borrowed" for _, ty, mode in f.params)
-                                  for f in self.functions.values())
-                           or any(record.node.uses_arrays() for record in self.layouts.values())
-                           or any(tag.node.uses_arrays() for tag in self.union_decls.values())
+        clauses = [item.node for group in (self.functions, self.layouts, self.union_decls)
+                   for item in group.values()]
+        self.byte_terms = (any(node.uses_arrays(include_all=False) for node in clauses)
+                           or any(ty == "u8" and mode == "borrowed" for f in self.functions.values()
+                                  for _, ty, mode in f.params)
                            or any("Bytes" in t for t in (*self.results.values(), *self.options.values())))
+        self.quantified = (self.storage is not None or any(self.output.used.values())
+                           or self.byte_terms or any(node.uses_arrays() for node in clauses))
         self.logic = "AUFLIA" if self.quantified else "QF_AUFLIA" if self.typed_slices else LOGIC
         if (any(fn.node.nonlinear() for fn in self.functions.values()) or
                 any(record.node.nonlinear() for record in self.layouts.values())):
@@ -913,8 +918,10 @@ class Check:
         if self.solver is not None:
             self.solver.add(*self.terms(facts))
 
-    def model(self, test, site, *assumptions):
-        evidence = self.program.evidence
+    def model(self, test, site, *assumptions, diagnostic=False, defer_failure=False):
+        # A smaller counterexample after an established failure is only
+        # for display. Do not spend proof resources on optional queries.
+        evidence = None if diagnostic else self.program.evidence
         if evidence is not None:
             question = (*self.facts, test, *assumptions)
             if evidence.replaying:
@@ -924,30 +931,29 @@ class Check:
             model = self.solver.model()
             if self.context is not None:
                 model = model.translate(test.ctx)
-            if evidence is not None:
+            if evidence is not None and not defer_failure:
                 evidence.record(self.fn, site, question, model)
             return model
-        if evidence is not None:
-            if result != self.ops.unsat:
-                self.reject(site or self.fn.node, "unknown", "cannot certify an undecided query",
-                            detail=self.solver.reason_unknown())
-            evidence.record(self.fn, site, question, None)
-        # Only optional witness simplifications have no proof site.
-        if result != self.ops.unsat and site is not None:
+        if result == self.ops.unsat:
+            if evidence is not None:
+                evidence.record(self.fn, site, question, None)
+            return None
+        if site is not None or evidence is not None:
             reason = self.solver.reason_unknown()
             # A quantified array model can be hard to construct at an
             # arbitrary iteration. A bounded search may refute the original
             # claim, but can never prove it or clear an unknown result.
-            if self.heads and self.program.quantified:
+            if self.heads and self.program.quantified and (evidence is None or defer_failure):
                 small = [v.length if isinstance(v, Slice) else v
                          for state in (self.initial, self.heads[-1][2])
                          for v in state.values() if isinstance(v, Slice) or self.ops.is_int(v)]
                 if small:
                     counterexample = self.model(test, None, *assumptions,
-                                                self.ops.And(*(self.ops.And(-4 <= x, x <= 4) for x in small)))
+                                                self.ops.And(*(self.ops.And(-4 <= x, x <= 4) for x in small)),
+                                                diagnostic=True)
                     if counterexample is not None:
                         return counterexample
-            self.reject(site, "unknown", "solver could not decide this obligation", detail=reason)
+            self.reject(site or self.fn.node, "unknown", "solver could not decide this obligation", detail=reason)
         return None
 
     def slice_witness(self, model, violation, node):
@@ -961,7 +967,7 @@ class Check:
             if all(values(model, x.length) <= limit for x in inputs):
                 break
             short = self.ops.And(*(x.length <= limit for x in inputs))
-            smaller = self.model(violation, None, short)
+            smaller = self.model(violation, None, short, diagnostic=True)
             if smaller is not None:
                 model = smaller
                 break
@@ -969,7 +975,7 @@ class Check:
         if any(x.reads for x in inputs):
             sizes = [x.length == values(model, x.length) for x in inputs]
             bits = [self.ops.And(-1 <= x.data[i], x.data[i] <= 1) for x in inputs for i in x.reads]
-            smaller = self.model(violation, None, *sizes, *bits)
+            smaller = self.model(violation, None, *sizes, *bits, diagnostic=True)
             if smaller is not None:
                 model = smaller
         if self.program.quantified:
@@ -988,7 +994,7 @@ class Check:
     def prove(self, condition, node, code, message, *, args=None, outcome=None, **extra):
         self.obligations += 1
         violation = self.ops.Not(condition)
-        model = self.model(violation, node)
+        model = self.model(violation, node, defer_failure=True)
         if model is None:
             return
         if self.program.replaying:
@@ -1003,11 +1009,15 @@ class Check:
             if operands:
                 for cap in (1, 3, 8, 16, 255):
                     small = self.model(violation, None, self.ops.And(
-                        *[self.ops.And(-cap <= term, term <= cap) for term in operands]))
+                        *[self.ops.And(-cap <= term, term <= cap) for term in operands]), diagnostic=True)
                     if small is not None:
                         model = small
                         break
         model = self.slice_witness(model, violation, node)
+        if self.program.evidence is not None:
+            # Only this path rejects a satisfying assignment. Try recording
+            # the small example, but always report the original violation.
+            self.program.evidence.record(self.fn, node, (*self.facts, violation), model, failure=True)
         if args is not None:
             extra["arguments"] = values(model, args)
         if outcome is not None:

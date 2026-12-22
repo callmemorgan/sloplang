@@ -39,6 +39,14 @@ def certify(source, *, compiler, output=None, recheck=None, root=None, std_root=
     else:
         protect(report, output)
         data = evidence.serialize()
+        # Search and replay use different expression builders. Before publishing
+        # even a checked derivation, regenerate all questions via the reader.
+        verified.confirm(command, report["revision"])
+        _, replay, _ = verified.prove_unit(command, library=library is not None,
+                                           evidence=certificates.Evidence(data))
+        for field in ("revision", "modules", "c_sha256", "functions", "target"):
+            if replay[field] != report[field]:
+                raise verified.Failure("stale_context", "program changed during certificate generation")
         with tempfile.TemporaryDirectory(dir=output.parent, prefix=".slop-cert-") as work:
             candidate = Path(work)/"proof"
             candidate.write_bytes(data)

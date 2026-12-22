@@ -168,7 +168,8 @@ class CertifiedSlices(unittest.TestCase):
         check = loan_check.check
         with patch.object(loan_check, "check", record):
             self.both(WINDOW, "window_at")
-        self.assertEqual(seen, [{"moves": 0, "named_views": 1}]*2)
+        # Generation includes a fresh replay before writing the file.
+        self.assertEqual(seen, [{"moves": 0, "named_views": 1}]*3)
         # An owning vector and a borrowed range still need the full
         # storage model, regardless of which one appears first.
         with self.assertRaises(verified.Failure) as failed:
