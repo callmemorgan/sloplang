@@ -185,6 +185,16 @@ chmod +x "$last"
             verified.check_linked(cmd, report, self.output, 3)
         self.assertEqual(raised.exception.fields["code"], "stale_context")
 
+    def test_reachable_slop_calls_inline_even_without_optimizer_heuristics(self):
+        # GCC 13 can leave a helper call and a cold reference to abort
+        # when the tag and payload are both compile-time constants.
+        self.env["CC"] = self.script("limited inlining", 'exec cc -fno-inline "$@"')
+        self.source.write_text((builds.EXAMPLES/"reading.slop").read_text() +
+                               "\nfn main()->usize ensures out==0 = if alert(Sample(100)) then 0 else 1\n")
+        result = self.call("build", self.source, "--require-code-proof", "-o", self.output, "--json")
+        self.assertEqual(json.loads(result.stdout)["executable_proof"]["exit_status"], 0)
+        self.assertEqual(subprocess.check_output([self.output]), b"")
+
     @unittest.skipUnless(shutil.which("clang"), "Clang required")
     def test_two_compilers_and_optional_control_flow_markers(self):
         for cc in ("cc", "clang"):

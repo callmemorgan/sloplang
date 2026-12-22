@@ -34,8 +34,20 @@ def select(program, *, required=False):
     return None if spec is None else spec.status
 
 
+def inline_functions(code):
+    # Even at -O3 GCC 13 can leave a call to a helper whose arguments
+    # are constants. Only the generated, acyclic Slop computation needs
+    # forced inlining. Keep the regular headers and hosted builds intact.
+    headers = b'#include "system.h"\n'
+    if code.count(headers) != 1:
+        fail("code_format", "expected one system header before the Slop definitions")
+    return code.replace(headers, headers + b"#undef SL_LOCAL\n"
+                        b"#define SL_LOCAL static inline __attribute__((unused, always_inline))\n")
+
+
 def command(code, entry):
     # Compile the actual body. No expected answer is passed to the backend.
+    code = inline_functions(code)
     evaluate = "sl_main(); size_t status = 0;" if entry.result == "Unit" else "size_t status = sl_main() % 256u;"
     return code + ("""
 #if !defined(__linux__) || !defined(__x86_64__) || defined(__ILP32__)
