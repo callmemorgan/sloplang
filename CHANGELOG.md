@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **V24a. [Check the linked position helpers](design/verification.md#checking-division-by-five).** On Linux x86-64, `make check-ts-positions` proves the machine code for all eleven parser position helpers in a separate library. It checks every input without Z3.
 - **[JSX error recovery](apps/ts/parser.slop).** For incomplete tags like `<><<<`, the parser now keeps its pending token while the scanner checks the next JSX child. This puts missing names and type arguments back at the positions TypeScript reports.
 - **V23e. [Preserve text at large offsets](apps/ts/README.md#where-the-parser-finds-text-and-children).** The TypeScript parser could read the wrong text at the 4 GiB boundary. When a span does not fit in one word, the parser stores it in its string table. Each `sts` build checks the proofs for text positions, node fields and child indices alongside the scanner proof.
 - **V23d. [Check where scanning resumes](apps/ts/README.md#what-the-scanner-skips).** The TypeScript reader now proves how it skips comments, whitespace and merge markers. [Proof replay](design/verification.md#proofs-with-many-branches) can reuse a contradiction across branches and check just the array reads needed to rule out a counterexample.

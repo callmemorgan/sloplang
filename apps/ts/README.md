@@ -92,6 +92,8 @@ With Z3 installed, try rewriting the subtraction in the bounds check as an addit
 
 If `first` is 1 and `count` is the largest machine word, the sum overflows before the comparison. The original code checks `first<=words` before subtracting.
 
+On Linux x86-64, `make check-ts-positions` takes this one step further. It builds the [position helpers](positions.slop) as a separate library and [checks the linked instructions](../../design/verification.md#checking-division-by-five) for every input, without Z3. The full `sts` executable still relies on the C compiler.
+
 ## Check it
 
 `make check-ts` checks every Unicode scalar value, every truncated prefix of its encoding and [262,144 cases at byte boundaries](../../tools/test_ts_reader.py). It checks the first line break at 456,971 starting positions and tests where the scanner resumes after comments and merge markers. It compares seven small files with recorded TypeScript trees and three of those files with recorded graphs. It also parses and binds 300 damaged files and tries one that nests too deeply. It runs offline.

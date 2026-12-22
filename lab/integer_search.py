@@ -174,6 +174,26 @@ def tighten(work, steps, budget):
     return list(bounds.values())
 
 
+def substitution(rows, best, columns, *, equations):
+    # A lower and upper bound with the same endpoint fix one variable.
+    # Contradictory endpoints can also be combined directly.
+    for var in sorted(columns):
+        lo, hi = best.get(((var, -1),)), best.get(((var, 1),))
+        if lo is not None and hi is not None and rows[lo].get(0, 0) >= -rows[hi].get(0, 0):
+            return var, lo, hi
+    if equations:
+        # On a second attempt, use x = 5*q to substitute for x before
+        # projecting q. Removing q first could lose the divisibility fact.
+        for key, i in best.items():
+            j = best.get(tuple((v, -c) for v, c in key))
+            if j is None or rows[i].get(0, 0)+rows[j].get(0, 0) != 0:
+                continue
+            for var, c in key:
+                if abs(c) == 1:
+                    return (var, i, j) if c < 0 else (var, j, i)
+    return None
+
+
 def derive(rows, budget, *, trail=None, learned=None):
     """Fourier-Motzkin elimination with integer rounding and duplicate removal."""
     work = list(rows)
@@ -206,16 +226,13 @@ def derive(rows, budget, *, trail=None, learned=None):
             exact = all(work[i][k] == -1 for i in lo) or all(work[i][k] == 1 for i in hi)
             return not exact, len(lo)*len(hi), k
 
-        for variable in sorted(columns):
+        fixed = substitution(work, best, columns, equations=learned is not None)
+        if fixed is not None:
+            variable, lower, upper = fixed
             low, high = columns[variable]
-            lower = best.get(((variable, -1),))
-            upper = best.get(((variable, 1),))
-            if (lower is not None and upper is not None and
-                    work[lower].get(0, 0) >= -work[upper].get(0, 0)):
-                # Substitute a fixed integer into each remaining bound.
-                # The two unit bounds suffice, so avoid all other pairs.
-                pairs = [(lower, j) for j in high] + [(i, upper) for i in low if i != lower]
-                break
+            # The two equal bounds suffice. Each substitution still
+            # carries an ordinary elimination step for the checker.
+            pairs = [(lower, j) for j in high] + [(i, upper) for i in low if i != lower]
         else:
             variable = min(columns, key=cost)
             low, high = columns[variable]
@@ -307,8 +324,21 @@ def assignments(problem, budget, fixed=None, depth=0, *, with_atoms=False):
         yield from assignments(problem, budget, fixed | {-atom}, depth+1, with_atoms=with_atoms)
         return
 
-    # Reverse each projection. An integer may fail to fit between the
-    # recovered bounds, in which case this attempt gives no witness.
+    chosen = back_substitute(trail, budget)
+    if chosen is None:
+        # An early projection may have lost a divisibility constraint.
+        # Retry with derived bounds and equalities. A disagreement can
+        # also be confined to the very top of a machine word's range.
+        trail = []
+        if derive(rows, budget, trail=trail, learned=[]) is not None:
+            return
+        chosen = back_substitute(trail, budget) or back_substitute(trail, budget, upper=True)
+    if chosen is not None:
+        yield (chosen, fixed) if with_atoms else chosen
+
+
+def back_substitute(trail, budget, *, upper=False):
+    """Pick an integer in each recovered interval, if possible."""
     chosen = {0: 1}
     for variable, group in reversed(trail):
         low = high = None
@@ -324,6 +354,11 @@ def assignments(problem, budget, fixed=None, depth=0, *, with_atoms=False):
                 high = limit if high is None else min(high, limit)
         if high is not None and low is not None and low > high:
             return
-        number = low if low is not None and low > 0 else high if high is not None and high < 0 else 0
+        if upper and high is not None:
+            number = high
+        elif low is not None and low > 0:
+            number = low
+        else:
+            number = min(0, high) if high is not None else 0
         chosen[variable] = kernel.number(number)
-    yield (chosen, fixed) if with_atoms else chosen
+    return chosen

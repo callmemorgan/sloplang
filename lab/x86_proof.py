@@ -9,7 +9,7 @@ the flags read by a conditional move or a setcc.
 from copy import copy
 import operator
 
-from . import codeproof, elf_library, integer_kernel
+from . import bit_logic, codeproof, elf_library, integer_kernel
 
 
 ARGUMENTS = (7, 6, 2, 1, 8, 9)
@@ -44,7 +44,8 @@ def logical(ops, op, x, y, bits):
             return both
         return x+m-both*(2 if op == "xor" else 1)
     if not hasattr(ops, "Int2BV"):
-        raise integer_kernel.Unsupported("this bit operation requires a bit-vector proof")
+        symbol = {"and": "&", "or": "|", "xor": "^"}[op]
+        return bit_logic.Words(ops).expand(symbol, x, y, 0, (1 << bits)-1)
     fn = {"and": operator.and_, "or": operator.or_, "xor": operator.xor}[op]
     return ops.BV2Int(fn(ops.Int2BV(x, bits), ops.Int2BV(y, bits)))
 
@@ -221,6 +222,30 @@ class Machine:
             self.put(2, bits, r)
         self.overflow = self.carry = self.sign = self.zero = None
 
+    def wide_multiply(self, bits, right, is_signed):
+        # The one-operand forms produce a double-width product. The
+        # source may be part of either destination register.
+        left = self.get(0, bits)
+        modulus = 1 << bits
+        if is_signed:
+            left, right = signed(self.ops, left, bits), signed(self.ops, right, bits)
+        # Fold closed expressions such as a register loaded with a
+        # constant and narrowed to the instruction width.
+        product = self.ops.simplify(left) * self.ops.simplify(right)
+        if is_signed:
+            carry = self.ops.Or(product < -(modulus//2), product >= modulus//2)
+        else:
+            carry = product >= modulus
+        if bits == 8:
+            self.put(0, 16, product)
+        else:
+            self.put(0, bits, product)
+            # Floor division gives the high bits even for a negative
+            # product. put retains just the low word of that quotient.
+            self.put(2, bits, product / modulus)
+        self.carry = self.overflow = carry
+        self.zero = self.sign = None
+
     def multiply(self, reg, bits, x, y):
         value = x * y
         self.put(reg, bits, value)
@@ -317,7 +342,9 @@ class Machine:
             action, dst = self.modrm(group=True)
             width = 8 if op == 0xf6 else bits
             x = self.get(dst, width)
-            if action in (6, 7):
+            if action in (4, 5):
+                self.wide_multiply(width, x, action == 5)
+            elif action in (6, 7):
                 self.divide(width, x, action == 7)
             elif action == 2:
                 self.put(dst, width, (1 << width)-1-x)

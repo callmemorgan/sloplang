@@ -20,7 +20,7 @@ SOURCES := $(FRONT) $(sort $(filter-out $(FRONT),$(wildcard compiler/*.slop)))
 NATIVE = $(CC) -std=c11 $(1) $(CPPFLAGS) $(CFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - -lm -o
 
 .PHONY: all bootstrap selfhost check check-focus check-cache check-proofs check-verified check-certificate check-map test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline outline prove-scan prove-decimal prove-tokenizer
-.PHONY: apps check-apps check-ts check-ts-utf8 blood-fetch blood-check blood-extra blood-benchmark blood-series blood-series-full blood-memory blood-options blood-validation blood-summary blood-confirmation
+.PHONY: apps check-apps check-ts check-ts-utf8 check-ts-positions blood-fetch blood-check blood-extra blood-benchmark blood-series blood-series-full blood-memory blood-options blood-validation blood-summary blood-confirmation
 .PHONY: prove-bounds prove-successor prove-range prove-vector prove-integers prove-format prove-report prove-stream prove-copy prove-text prove-history prove-workers prove-chunks prove-receipts $(addprefix build/,$(APPS))
 # Compiler stages share files. Only parallelize independent test groups
 # when their aggregate is the sole requested goal.
@@ -378,6 +378,18 @@ apps: $(addprefix build/,$(APPS))
 # Compare the TypeScript parser with trees recorded from TypeScript 7.1.
 check-ts: ready
 	@SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_sts tools.test_ts_reader tools.test_ts_positions
+
+# Check a separately linked copy of the parser's arithmetic on Linux x86-64.
+check-ts-positions: ready
+	@set -eu; work=$$(mktemp -d build/check-positions.XXXXXX); \
+	trap 'rm -rf "$$work"' EXIT; \
+	export SLOPC="$(SLOPC)" PYTHON="$(PYTHON)" CC="$(CC)"; \
+	set -- lib apps/ts/positions.slop --proof apps/ts/positions.proof \
+	  --export raw_tag --export raw_start --export raw_end --export stored_tag \
+	  --export list_base --export node_id --export list_id --export node_index \
+	  --export list_index --export child_index --export last_child; \
+	./slop "$$@" -o "$$work/positions.so"; \
+	./slop "$$@" --recheck "$$work/positions.so"
 
 # Go is optional. Feed its UTF-8 decoder exactly the same inputs as Slop.
 check-ts-utf8: ready

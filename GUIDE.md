@@ -1378,6 +1378,7 @@ Choose a check by what you changed.
 | --- | --- |
 | `make test` | The compiler, lab, benchmarks and developer tools |
 | `make check-focus` | Focus views against the Python reference, plus edits and errors against clean compiles |
+| `make check-ts-positions` | [Check the machine code](design/verification.md#checking-division-by-five) for the parser’s position helpers in a separate Linux x86-64 library. No Z3 required. |
 | `make check-ts-utf8` | Compare the TypeScript reader with Go on every nonempty input of one to four bytes. This optional check needs Go and cgo. |
 | `make check-verified` | Verified builds, induction, recursion limits and failures that must stop compilation. Use `make -j2 check-verified` to run two groups at a time. |
 | `make check-ts` | Check the [UTF-8 reader](apps/ts/README.md#what-the-reader-proves) and compare the TypeScript front end with recorded trees and graphs. The full front end needs a 64-bit target. |

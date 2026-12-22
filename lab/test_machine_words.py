@@ -65,6 +65,70 @@ class WordTests(unittest.TestCase):
             with patch.object(machine_words, "MAX_NODES", 1):
                 self.assertTrue(term.eq(machine_words.simplify(ops, term, parts)))
 
+    def test_products_use_both_halves_and_define_only_carry_and_overflow(self):
+        # mov rax,rdi; mul/imul sil, si, esi or rsi. Check the full
+        # registers afterwards, including all untouched upper bits.
+        for bits, prefix in ((8,"40 f6"), (16,"66 f7"), (32,"f7"), (64,"48 f7")):
+            modulus = 1 << bits
+            half = modulus//2
+            def decode(n):
+                return n-modulus if signed and n>=half else n
+
+            top = (1<<64)-1
+            prior = 0x89abcdef12345678
+            numbers = (0, 1, 2, half-1, half, half+1, modulus-1)
+            for signed, a, b in product((False,True), numbers, numbers):
+                raw = top-(modulus-1)+a
+                code = bytes.fromhex("48 89 f8 "+prefix+(" ee" if signed else " e6"))
+                exact = decode(a)*decode(b)
+                carry = not -half<=exact<half if signed else exact>=modulus
+                low = exact%modulus
+                high = (exact//modulus)%modulus
+                if bits==8:
+                    low, high = raw-(raw%65536)+exact%65536, prior
+                if bits==16:
+                    low += raw-(raw%65536)
+                    high += prior-(prior%65536)
+                for ops in replay_terms, z3:
+                    probe = wasm.Concrete((64,64,64), 64, ())
+                    probe.ops = ops
+                    probe.raw = tuple(map(ops.IntVal, (raw,b,prior)))
+                    cpu = x86_proof.Machine(probe,code)
+                    cpu.step()
+                    cpu.step()
+                    self.assertEqual(cpu.pos,len(code))
+                    self.assertEqual(ops.simplify(cpu.get(0,64)).as_long(), low)
+                    self.assertEqual(ops.simplify(cpu.get(2,64)).as_long(), high)
+                    self.assertTrue(ops.is_true(ops.simplify(cpu.carry==carry)))
+                    self.assertTrue(ops.is_true(ops.simplify(cpu.overflow==carry)))
+                    self.assertIsNone(cpu.sign)
+                    self.assertIsNone(cpu.zero)
+
+    def test_product_sources_can_alias_the_accumulator_and_the_high_register(self):
+        for code, result in (
+                ("f6 e4", 0xfe*0x81),              # mul ah
+                ("f6 ec", (-2 * -127)%65536),      # imul ah
+                ("48 f7 e0", 0x81fe**2),           # mul rax
+                ("48 f7 e2 48 89 d0", 0x81fd)):   # mul rdx; mov rax,rdx
+            probe = wasm.Concrete((64,64,64), 64, (0x81fe,0,(1<<64)-1))
+            x86_proof.Machine(probe,bytes.fromhex("48 89 f8 "+code+" c3")).verify()
+            self.assertEqual(int(probe.answer),result)
+        for op, flag in product(("e7","ef"), ("94","98")):
+            probe = wasm.Concrete((32,), 32, (2,))
+            code = bytes.fromhex(f"89 f8 f7 {op} 0f {flag} c0 c3")
+            with self.assertRaisesRegex(verified.Failure, "undefined flags"):
+                x86_proof.Machine(probe,code).verify()
+
+    def test_register_bit_operations_without_a_solver(self):
+        x, y = map(replay_terms.Int, ("x","y"))
+        for width in (8,16,32,64):
+            top = (1<<width)-1
+            nums = (0,1,42,top//3,top//2,top-1,top)
+            expr = [x86_proof.logical(replay_terms, op, x, y, width) for op in ("and","or","xor")]
+            for a,b in product(nums,repeat=2):
+                env = {"x":a,"y":b}
+                self.assertEqual([linked_integer.value(v,env) for v in expr], [a&b,a|b,a^b])
+
     def test_masks_and_complements_at_both_widths(self):
         class Proof:
             ops = replay_terms

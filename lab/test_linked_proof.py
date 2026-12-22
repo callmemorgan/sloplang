@@ -132,6 +132,35 @@ printf '\\n' >> 'proof file'
         self.assertFalse((self.work/"invoked").exists())
 
     @unittest.skipUnless(NATIVE, "Linux x86-64 required")
+    def test_all_parser_position_exports_replay_and_hold_for_the_linked_words(self):
+        src = builds.ROOT/"apps/ts/positions.slop"
+        names = ["raw_tag", "raw_start", "raw_end", "stored_tag", "list_base", "node_id",
+                 "list_id", "node_index", "list_index", "child_index", "last_child"]
+        flags = [part for name in names for part in ("--export", name)]
+        args = ("lib", src, "--proof", src.with_suffix(".proof"), *flags)
+        for compiler in ("cc", "clang"):
+            if not shutil.which(compiler):
+                continue
+            with self.subTest(compiler=compiler):
+                self.env["CC"] = compiler
+                checked = self.check(*args, "-o", self.output)
+                self.assertEqual([f["name"] for f in checked["functions"]], names)
+                self.assertEqual(self.check(*args, "--recheck", self.output), checked)
+                # The compiler may choose any correct division sequence.
+                # If it used this multiplier, changing the last bit must
+                # invalidate the proof even though the file still parses.
+                raw = self.output.read_bytes()
+                factor = ((2**66+4)//5).to_bytes(8, "little")
+                if factor in raw:
+                    changed = raw.replace(factor, (2**66//5).to_bytes(8, "little"))
+                    self.output.write_bytes(changed)
+                    error = self.error(*args, "--recheck", self.output, expected="code_mismatch")
+                    words = error["inputs"]["words"]
+                    self.assertGreater(words,0)
+                    self.assertEqual(words%5,0)
+                    self.assertIn(error["function"], ("list_id","list_index"))
+
+    @unittest.skipUnless(NATIVE, "Linux x86-64 required")
     def test_integer_proofs_for_registers_shifts_and_constant_division(self):
         self.source.write_text(native.TYPED)
         names = native.EXPORTED

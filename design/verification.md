@@ -112,6 +112,14 @@ The [integer checker](../lab/linked_integer.py) uses the same input widths, inst
 
 The linked instructions have to fit the supported integer rules. Some valid source programs compile to code that needs additional reasoning, such as a variable bit mask. An unsupported instruction or an inconclusive check stops installation. Omit `--proof` to use the regular Z3-backed source and code checks.
 
+### Checking division by five
+
+The TypeScript parser stores each list in five words. Its [`list_id` function](../apps/ts/positions.slop) divides the number of words by five to find the next list number. A C compiler can turn this division into a multiplication by a large constant followed by a shift of the upper half of the product.
+
+The [x86-64 checker](../lab/x86_proof.py) tracks both halves of a signed or unsigned product, including which bits of the destination registers survive a short write. It checks the carry and overflow flags and rejects branches that depend on undefined flags. To prove that the instructions compute the right quotient, [proof search](../lab/integer_search.py) can replace `x` using an equality like `x==5*q` before eliminating `q`. That keeps the fact that `x` is divisible by five. The checker verifies each substitution with the existing integer rules.
+
+Run `make check-ts-positions` on Linux x86-64. It builds a separate shared library from the parser’s position module, proves all eleven exports and rechecks the file without loading it. When the compiler uses this sequence, the [test](../lab/test_linked_proof.py) also flips one bit of the multiplier and requires the check to reject the altered code with a concrete failing input. The instruction proof covers this separate library. The [`sts` build](../apps/ts/README.md#what-the-reader-proves) checks the source proofs and generated C, and it still trusts the C compiler.
+
 ### Ranges in linked code
 
 [Counting complete pairs](../GUIDE.md#count-complete-pairs) checks a range up to the value the instructions return. Slop accepts `all` in the contracts of scalar exports and in the contract for a command's exit status. The restrictions on the executable body and the calling convention still apply. For example, the [slice scan](../examples/contracts/max_index.slop) has a source proof and takes a borrowed slice, which the linked checker cannot accept as an argument.
@@ -168,7 +176,7 @@ The [instruction checker](../lab/x86_proof.py) starts with the integer arguments
 
 GCC sometimes places an overflow trap outside the function. The reader allows a branch there only when it lands on the two bytes of a `ud2` instruction in the executable mapping, outside the lookup tables and every exported function. The checker must prove the branch can never reach the trap. Every reachable path must return. The limits are 128 distinct instructions and 1,024 instruction visits per function. An unsupported encoding or undecided proof blocks the build.
 
-[The tests](../lab/test_library.py) exercise C callers, reuse the same bytes with changed contracts, change the machine instructions and challenge lookup and branch rules. The proof trusts the front end, the two readers, the instruction model, Z3 and the platform. It assumes the host resolves the named symbol from the checked file, supplies the declared argument widths and provides a valid return address and stack. It covers the interface contract. It makes no claim about the rest of the calling program.
+[The tests](../lab/test_library.py) exercise C callers, reuse the same bytes with changed contracts, change the machine instructions and challenge lookup and branch rules. The proof trusts the front end, the two readers, the instruction model, the platform and either Z3 or the [integer checker](#linked-integer-checks). It assumes the host resolves the named symbol from the checked file, supplies the declared argument widths and provides a valid return address and stack. It covers the interface contract. It makes no claim about the rest of the calling program.
 
 ## WebAssembly code proofs
 

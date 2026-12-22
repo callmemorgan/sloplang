@@ -98,6 +98,26 @@ assert "z3" not in sys.modules
         with self.assertRaises(kernel.Invalid):
             kernel.eliminate({1:1}, {2:-1}, 1)
 
+    def test_substitution_retains_divisibility_before_projecting_the_quotient(self):
+        x, a, b, y = z3.Ints("x a b y")
+        for m in (2,3,5,17,256):
+            for offset in (-1,0,1,m):
+                # The inequalities specify y = ceil(3*x/100). Eliminating
+                # a and b before x could hide that their remainders differ.
+                facts = [x==m*a, x==m*b+offset, 3*x<=100*y, 100*y<=3*x+99]
+                nodes, _ = terms.encode(facts)
+                problem = kernel.Problem(nodes)
+                with self.subTest(m=m, offset=offset):
+                    if offset%m:
+                        steps = search.refutation(problem, kernel.Budget())
+                        kernel.Problem(nodes).refute(steps, kernel.Budget())
+                    else:
+                        with self.assertRaises(kernel.Unsupported):
+                            search.refutation(problem, kernel.Budget())
+                        witness = next(search.assignments(problem, kernel.Budget()))
+                        words = [witness.get(var, 0) for var in problem.symbols.values()]
+                        kernel.evaluate(nodes, words)
+
     def test_resolutions_use_earlier_clauses_and_opposite_signs(self):
         # (a or b), (!a or b), !b. Resolving on a leaves b, then
         # the last step resolves b with its negation.
