@@ -1,0 +1,7 @@
+pub fn area(w h:u32)->u64 !{}
+  ensures out==w*h
+= u64(w)*u64(h)
+
+fn main()->usize !{}
+  ensures out==0
+= if area(65536,65536)==4294967296 then 0 else 1

@@ -216,12 +216,8 @@ fn f(x:u8)->Result[u8,Overflow]
         self.assertNotIn("contract_calls", err)
 
     def test_bad_policies_marker_layouts_and_logical_machine_operations(self):
-        for expr in ("x*?x", "x*%x", "x*|x"):
-            result = "Result[u8,Overflow]" if "?" in expr else "u8"
-            self.check(MARKER + f"fn f(x:u8)->{result} ensures true = {expr}", code="unsupported_proof")
         for clause in ("out==x+%1", "out==x+|1", "match x+?1 { Ok(n)=>true,Err(e)=>false }"):
             self.check(MARKER + f"fn f(x:u8)->u8 ensures {clause} = x", code="unsupported_proof")
-        self.check("fn f(x:i32)->i32 ensures true = x *% x", code="unsupported_proof")
         self.check(MARKER + "fn f(x:u8)->Result[u8,Overflow] ensures true = (x+1)+?2", code="out_of_range")
         self.check("type Error = Bad\nfn f(x:u8)->Result[u8,Error] ensures true = x +? 1", code="overflow_type")
         self.check("type Overflow = Overflow(u8)\nfn f(x:u8)->Result[u8,Overflow] ensures true = x +? 1",

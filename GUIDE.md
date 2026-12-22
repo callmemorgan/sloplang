@@ -576,6 +576,32 @@ The first command needs Zig. The second reads the module, proves the source agai
 
 The launcher checks the linked code by default for [eligible commands](design/verification.md#webassembly-code-proofs). Add `--require-code-proof` to stop the build if only a source proof is available. Each `--export NAME` exposes a public function and requires a code proof. Repeat the same names when rechecking. Use `--json` to see the exact scope in `executable_proof`. A failed check leaves your existing module alone.
 
+## Prove a product and a division
+
+[Area](examples/contracts/area.slop) multiplies two `u32` dimensions and returns the exact answer as a `u64`. Both dimensions have to be widened before multiplying.
+
+```slop
+pub fn area(w h:u32)->u64 !{}
+  ensures out==w*h
+= u64(w)*u64(h)
+```
+
+```sh
+./slop check examples/contracts/area.slop
+./slop focus area --file examples/contracts/area.slop --prove --body 'u64(w*h)'
+```
+
+The second command fails. For example, 65,536 squared is 4,294,967,296, one more than the largest `u32`. Converting after the multiplication would be too late.
+
+[Signed division](examples/contracts/split.slop) handles two failures. A zero divisor returns `Err(ZeroDivisor)`. Dividing the smallest `i32` by `-1` returns `Err(TooLarge)`. Otherwise the quotient and remainder must reconstruct the dividend.
+
+```sh
+./slop check examples/contracts/split.slop
+./slop focus split --file examples/contracts/split.slop --prove --replace 'if d==0' 'if d==1'
+```
+
+The edit lets zero reach the division. In a contract, use `trunc_div(n,d)` and `trunc_rem(n,d)` for [machine rounding](design/verification.md#signed-arithmetic). Use `/` and `%` for mathematical division with a positive divisor.
+
 ## Prove a loop and a recursive call
 
 Imagine packing three items per box. How do you know the loop never loses an item? In [batches.slop](examples/contracts/batches.slop), `full` counts boxes and `left` counts loose items. Their combined value must always equal the original count `n`.

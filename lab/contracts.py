@@ -40,12 +40,16 @@ def literal(node):
 
 
 def truncating_division(left, divisor):
-    # The divisor is a nonzero integer constant. Divide magnitudes with
-    # mathematical arithmetic, including abs(MIN), then restore the sign.
-    magnitude = abs(divisor)
-    q = z3.If(left < 0, -((-left) / magnitude), left / magnitude)
-    if divisor < 0:
-        q = -q
+    # Take magnitudes in mathematical integers so abs(MIN) is defined.
+    # Keep a literal divisor in linear arithmetic when possible.
+    if isinstance(divisor, int):
+        magnitude = abs(divisor)
+        q = z3.If(left < 0, -((-left) / magnitude), left / magnitude)
+        if divisor < 0:
+            q = -q
+    else:
+        magnitude = z3.Abs(left) / z3.Abs(divisor)
+        q = z3.If((left < 0) == (divisor < 0), magnitude, -magnitude)
     return q, left - q * divisor
 
 
@@ -68,6 +72,20 @@ class Node:
     def read(cls, row):
         kind, start, end, ty, text, *children = row
         return cls(kind, start, end, ty, text, tuple(cls.read(item) for item in children))
+
+    def nonlinear(self):
+        # Include contracts and loop invariants, even though call graph
+        # traversal skips them. A constant on either side is still linear.
+        if self.kind == "binary":
+            left, op, right = self.args
+            if op.text in ("/", "%") and not literal(right):
+                return True
+            if op.text in ("*", "*?", "*%", "*|") and not (literal(left) or literal(right)):
+                return True
+        if (self.kind == "call" and self.args[0].text in ("trunc_div", "trunc_rem")
+                and len(self.args) == 3 and not literal(self.args[2])):
+            return True
+        return any(child.nonlinear() for child in self.args)
 
     def uses_arrays(self):
         if self.kind == "string" or self.ty == "Bytes":
@@ -275,6 +293,9 @@ class Program:
                            or any(tag.node.uses_arrays() for tag in self.union_decls.values())
                            or any("Bytes" in t for t in (*self.results.values(), *self.options.values())))
         self.logic = "AUFLIA" if self.quantified else "QF_AUFLIA" if slices else LOGIC
+        if (any(fn.node.nonlinear() for fn in self.functions.values()) or
+                any(record.node.nonlinear() for record in self.layouts.values())):
+            self.logic = self.logic.replace("LIA", "NIA")
         if not self.targets or any(f.file != 0 or f.base != data["name"] for f in self.targets):
             raise ValueError("invalid target in proof input")
 
@@ -1250,27 +1271,39 @@ class Check:
             return lo + (value - lo) % (hi - lo + 1)
         return z3.If(value < lo, lo, z3.If(value > hi, hi, value))
 
-    def divide(self, node, op, left, right, path):
+    def divide(self, node, op, left, right, path, logic):
         denominator = node.args[-1]
-        if not literal(denominator):
-            self.unsupported(denominator, f"{op} without a literal divisor")
-        divisor = right.as_long()
-        if not divisor:
-            self.reject(denominator, "zero_divisor", "expected a nonzero literal divisor")
-        if path is None and op in ("/", "%"):
-            # Keep the original mathematical meaning in specifications.
-            if divisor < 0:
-                self.unsupported(denominator, "a negative divisor in logical / or %")
-            return ARITHMETIC[op](left, right)
-        if path is not None and node.ty.startswith("u"):
+        known = literal(denominator)
+        floor = path is None and op in ("/", "%")
+        if known:
+            divisor = right.as_long()
+            if not divisor:
+                self.reject(denominator, "zero_divisor", "expected a nonzero divisor")
+            if floor and divisor < 0:
+                self.reject(denominator, "negative_divisor",
+                            "logical / and % need a positive divisor. Use trunc_div or trunc_rem for either sign")
+        else:
+            divisor = right
+            # Substitution reuses the declaration's definedness proof.
+            # In bodies, a preceding ? or return may have left this path.
+            guard = self.active(path) if path is not None else logic
+            if guard is not None:
+                self.prove(z3.Implies(guard, right != 0), denominator, "zero_divisor",
+                           "the divisor can be zero", outcome={"divisor": right})
+                if floor:
+                    self.prove(z3.Implies(guard, right > 0), denominator, "negative_divisor",
+                               "logical / and % need a positive divisor. Use trunc_div or trunc_rem for either sign",
+                               outcome={"divisor": right})
+        if floor or (path is not None and node.ty.startswith("u")):
             return ARITHMETIC[op](left, right)
         quotient, remainder = truncating_division(left, divisor)
         if op in ("/", "trunc_div"):
             return quotient
-        if path is not None and divisor == -1:
+        if path is not None and (not known or divisor == -1):
             # MIN % -1 traps even though its mathematical remainder is zero.
             lo, _ = self.program.bounds[node.ty]
-            self.prove(z3.Implies(self.active(path), left != lo), node, "out_of_range",
+            safe = z3.Or(left != lo, right != -1)
+            self.prove(z3.Implies(self.active(path), safe), node, "out_of_range",
                        f"remainder needs a representable {node.ty} quotient", outcome={"quotient": quotient})
         return remainder
 
@@ -1606,7 +1639,7 @@ class Check:
             if a[0].text in ("trunc_div", "trunc_rem") and len(a) == 3 and a[0].kind == "NAME":
                 left = self.integer(evaluate(a[1]), a[1])
                 right = self.integer(evaluate(a[2]), a[2])
-                return self.divide(node, a[0].text, left, right, None)
+                return self.divide(node, a[0].text, left, right, None, logic)
             if a[0].text != "old" or len(a) != 2:
                 self.unsupported(node, "calls inside a contract")
             if old is None:
@@ -1710,11 +1743,9 @@ class Check:
                 op, policy = op[0], op[1]
             left = self.integer(evaluate(a[0]), a[0])
             right = self.integer(evaluate(a[-1]), a[-1])
-            if op == "*" and not literal(a[-1]):
-                self.unsupported(node, f"{op} without a literal right operand")
             if op not in ARITHMETIC:
                 self.unsupported(node, f"operator {op}")
-            value = (self.divide(node, op, left, right, path) if op in ("/", "%")
+            value = (self.divide(node, op, left, right, path, logic) if op in ("/", "%")
                      else ARITHMETIC[op](left, right))
             if policy is not None:
                 return self.explicit_integer(node, policy, value)

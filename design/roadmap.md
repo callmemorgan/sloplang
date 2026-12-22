@@ -27,6 +27,7 @@ A program should say what it promises and carry enough information for the compi
 | V8a · [WebAssembly code proofs](verification.md#webassembly-code-proofs) · Delivered | Check the linked command and the contracts of exported scalar functions. Catch a one-value error and recheck a saved module without executing it. |
 | V8b · [Native command proofs](verification.md#native-command-proofs) · Delivered | Check a Linux x86-64 command from the ELF entry point through its exit. Reject a changed instruction or a different exit status. |
 | V8c · [Native library proofs](verification.md#native-library-proofs) · Delivered | Resolve an exported function in a Linux x86-64 shared library and prove its linked code for every input. Reject a one-value error or a misleading symbol table. |
+| V9a · [Variable operands](verification.md#variable-operands) · Delivered | Prove multiplication at every width and reject unsafe division or remainder on the paths where the operation runs. |
 
 [Try a small edit](../tools/focus.md#prove-a-generic-variant) that breaks a contract at one integer width and leaves the other intact.
 
@@ -324,7 +325,7 @@ The [window benchmark](../benchmarks/iteration/README.md#borrowing-overlapping-w
 
 [The charge example](../examples/contracts/charge.slop) doubles an unsigned price and adds a fee. Focus checks that the result is exact whenever it fits and that overflow returns an error. The [walkthrough](../tools/focus.md#prove-an-overflow-policy) shows a one-operator edit that gets the answer wrong.
 
-[The tests](../lab/test_integer_contracts.py) check all nine explicit operations on the five unsigned types. They compare a counterexample with native execution and exercise the first error across two `?` expressions. The [proof profile](verification.md#explicit-arithmetic-and-propagation) still requires a literal multiplier. [M24](#m24-prove-signed-arithmetic) adds signed arithmetic.
+[The tests](../lab/test_integer_contracts.py) check all nine explicit operations on the five unsigned types. They compare a counterexample with native execution and exercise the first error across two `?` expressions. [V9a](verification.md#variable-operands) covers products of two variable operands. [M24](#m24-prove-signed-arithmetic) adds signed arithmetic.
 
 ### M15. Feed a filter directly to its consumer
 

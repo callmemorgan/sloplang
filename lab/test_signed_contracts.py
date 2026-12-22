@@ -157,8 +157,11 @@ fn main()->Unit = {
             self.assertLess(issue["inputs"]["x"], 0)
         for expr in ("x/0", "x%-0", "trunc_div(x,0)", "trunc_rem(x,-0)"):
             self.check(f"fn f(x:i8)->i8 ensures out=={expr} = x", code="zero_divisor")
-        for expr in ("x/-2", "x%-2", "trunc_rem(x,x)", "trunc_div(x,-x)", "x*(-x)"):
-            self.check(f"fn f(x:i8)->i8 ensures out=={expr} = x", code="unsupported_proof")
+        for expr in ("x/-2", "x%-2"):
+            self.check(f"fn f(x:i8)->i8 ensures out=={expr} = x", code="negative_divisor")
+        for expr in ("trunc_rem(x,x)", "trunc_div(x,-x)"):
+            self.check(f"fn f(x:i8)->i8 ensures out=={expr} = x", code="zero_divisor")
+        self.check("fn f(x:i8)->i8 ensures out==x*(-x) = x", code="postcondition")
 
     def test_signed_conversions_and_subranges(self):
         for src, dst in (("i16", "u8"), ("u64", "i32"), ("i32", "i8"), ("isize", "usize")):

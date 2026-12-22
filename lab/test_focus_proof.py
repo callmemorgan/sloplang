@@ -410,9 +410,9 @@ fn f(mut w:Wrap)->Unit
         self.assertGreater(err["inputs"]["x"], 255)
         self.check("fn f(x:u32)->u32 ensures out == x = (x+1)-1", code="out_of_range")
         self.check("fn f(x:u32)->u32 ensures out == x = x/0", code="zero_divisor")
-        self.check("fn f(x:u32)->u32 ensures out == x = x*x", code="unsupported_proof")
+        self.check("fn f(x:u32)->u32 ensures out == x = x*x", code="out_of_range")
         self.check("fn f(x:u32)->u32 ensures out == x/0 = x", code="zero_divisor")
-        self.check("fn f(x:u32)->u32 ensures out == x = x/x", code="unsupported_proof")
+        self.check("fn f(x:u32)->u32 ensures out == x = x/x", code="zero_divisor")
         self.check("fn f(x:u32)->u32 ensures out == x = x-1+1", code="out_of_range")
         good = self.check("fn f(x:usize)->usize requires x < usize.max ensures out == x+1 = x+1")
         bad = self.check("fn f(x:usize)->usize ensures out == x+1 = x+1", code="out_of_range")
@@ -420,7 +420,7 @@ fn f(mut w:Wrap)->Unit
 
     def test_unreachable_code_is_still_well_formed(self):
         self.check("fn f(x:u32)->u32 ensures out == x = if true then x else x+1")
-        self.check("fn f(x:u32)->u32 ensures out == x = if true then x else x*x", code="unsupported_proof")
+        self.check("fn f(x:u32)->u32 ensures out == x = if true then x else x*x")
         self.check("fn f(x:u32)->u32 ensures out == x = if true then x else false", code="type_mismatch")
 
     def test_bad_specs_do_not_produce_proofs(self):
