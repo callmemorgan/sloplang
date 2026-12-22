@@ -80,7 +80,9 @@ fn emit_adapters(mut self:Compiler)->Unit = if self.has_captures {
     let name=spelling(d,0)
     if !map_has(seen,name) {
      map_put(seen,name,1)
+     let start=code_offset()
      emit_adapter(d,cb)
+     code_part(d,start)
     }
    }
   }

@@ -131,6 +131,7 @@ fn emit_guards(mut self:Compiler,file:usize)->Unit = {
  for i in 0..arity(file) {
   let d=child(file,i)
   if is_kind(d,KFunction) {
+   let start=code_offset()
    if word_get(guarded,i+1)==0 then render(d,"#define slop_body_$0 sl_$0\n")
    else {
     if !header {
@@ -139,6 +140,7 @@ fn emit_guards(mut self:Compiler,file:usize)->Unit = {
     }
     recursion_wrapper(d)
    }
+   code_part(d,start)
   }
  }
 }

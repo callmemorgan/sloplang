@@ -1,7 +1,7 @@
 // Each compilation owns one set of tables. The first successful request in
 // an edit session can also be retained as an immutable reference compilation.
 type Settings = {compiler:Bool,core:Bool,wasm:Bool,index:Bool,spans:Bool,symbols:Bool,tree:Bool,json:Bool,session:Bool,overlay:Bool,
- file:Bytes,root:Bytes,std_root:Bytes,has_file:Bool,has_root:Bool,cache_dir:Bytes,cache_stats:Bool,erase:Bool,query:FocusOptions}
+ file:Bytes,root:Bytes,std_root:Bytes,has_file:Bool,has_root:Bool,cache_dir:Bytes,cache_stats:Bool,erase:Bool,module_map:Bool,query:FocusOptions}
 // A node's child list starts at an absolute table offset. ChildIndex is
 // relative to that list. Output offsets belong to the generated C buffer.
 type ChildOffset = {raw:usize}
@@ -31,6 +31,7 @@ type CompilerState = {
  modules:Vec[SourceFile],symbols:Vec[Symbol],locals:Vec[Binding],
  indexed:Bool,types:WordMap,functions:WordMap,
  signatures:Vec[Signature],signature_ids:WordMap,parameters:Vec[Type],definitions:Vec[Definition],
+ code_prefix:usize,code_end:usize,code_parts:Vec[Definition],
  templates:Vec[NodeId],uses:Vec[TypeUse],arguments:Vec[Type],instances:Vec[NodeId],
  effects:Vec[EffectInfo],via_path:Vec[Bytes],via_truncated:Bool,cache:Vec[Bytes],
  has_captures:Bool,slot_result:Bool,captured_callbacks:WordMap,

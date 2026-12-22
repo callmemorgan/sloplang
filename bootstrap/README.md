@@ -414,6 +414,20 @@ For [`./slop focus NAME --file FILE --prove`](../tools/focus.md#prove-an-edit), 
 
 [Native revision keys](../compiler/host_focus_revision.slop) include the running executable. On Linux the compiler reads `/proc/self/exe`. If that is unavailable, the launcher supplies `SLOP_FOCUS_EXE`. Revisions also cover the mode, target, name, source root, source contents, paths and import edges. A compact view shares the same key as the full view.
 
+## Find the source of generated C
+
+To trace a program back to its Slop files, ask the native compiler for a [module map](../compiler/host_module_map.slop).
+
+```sh
+build/slopc --file examples/generics.slop --root . --json --module-map --no-verify
+```
+
+The JSON includes `candidate_c`, the target and word size, a revision and the source files in `modules`. The compiler runs its usual type, ownership and effect checks. This command explicitly skips proofs and reports `"verification":"disabled"`.
+
+In `module_map` version 1, each entry in `parts` is `[module, start, end]`. The first number indexes `modules` starting at zero. The other two are UTF-8 byte offsets into the decoded `candidate_c` string. Include `start` and stop before `end`. A specialized function belongs to the file that defines its template.
+
+The ranges run in order from `prefix` to `end` with no gaps or overlaps. The shared C headers come before `prefix`. The executable driver starts at `end`. A `--proof-library` export includes the same map format and ends at the last range because it has no driver. See the [map tests](test_module_map.py) for an example that compares an imported module with its standalone translation.
+
 ## Compiler edit sessions
 
 Use a session to check a series of independent edits against a fixed starting point in one process. To save the last accepted translation between processes, use the [disk cache](#persistent-native-cache). Standalone [Focus](../tools/focus.md) queries start fresh.

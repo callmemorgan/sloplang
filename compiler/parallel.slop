@@ -91,6 +91,7 @@ fn emit_visitors(mut self:Compiler,program:usize)->Unit = {
    let t=argument_type(spelling(d,0),0)
    need(shareable(t,type_id(t)),child(d,1),"mutable resource in visitor context")
    let role=number_of(child(d,0))
+   let start=code_offset()
    if role==6 && !prepared {
     emit_supervised_result()
     prepared=true
@@ -102,6 +103,7 @@ fn emit_visitors(mut self:Compiler,program:usize)->Unit = {
    else render(d,"static size_t visit_$0(const void *context, Bytes path, Bytes data) {\nreturn sl_$0(*(const ")
    write_type(t)
    write(" *)context, path, data);\n}\n")
+   code_part(d,start)
   }
  }
 }

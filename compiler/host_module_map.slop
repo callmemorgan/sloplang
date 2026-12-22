@@ -1,0 +1,68 @@
+// Ranges use byte offsets in the actual translation buffer. The ordinary
+// index describes bodies. The module map also covers types, prototypes,
+// wrappers and aliases, without inserting markers in the generated C.
+fn code_offset(in self:Compiler)->usize =
+ if self.config.module_map then buf_size(self.output) else 0
+
+fn code_preamble(mut self:Compiler)->Unit = {
+ if self.config.module_map { self.code_prefix=code_offset() }
+}
+
+fn code_complete(mut self:Compiler)->Unit = {
+ if self.config.module_map { self.code_end=code_offset() }
+}
+
+fn code_part(mut self:Compiler,d start:usize)->Unit = {
+ if self.config.module_map {
+  let end=buf_size(self.output)
+  if start<end {
+   self.code_parts.push(Definition(NodeId(d),OutputOffset(start),OutputOffset(end)))
+  }
+ }
+}
+
+fn write_module_map(in self:Compiler,dst:Buffer)->Unit = {
+ driver_number(dst,",\"module_map\":{\"version\":1,\"prefix\":",self.code_prefix)
+ driver_number(dst,",\"end\":",self.code_end)
+ let mut pos=self.code_prefix
+ buf_append(dst,",\"parts\":[")
+ for i in 0..self.code_parts.len {
+  let part=self.code_parts[i]
+  ensure(part.start.raw==pos && pos<part.end.raw,"noncontiguous module map")
+  pos=part.end.raw
+  if i!=0 { buf_append(dst,",") }
+  driver_number(dst,"[",module_of(part.node.raw))
+  driver_number(dst,",",part.start.raw)
+  driver_number(dst,",",part.end.raw)
+  buf_append(dst,"]")
+ }
+ ensure(pos==self.code_end,"incomplete module map")
+ buf_append(dst,"]}")
+}
+
+// This is an explicitly unverified application. Give the checker one
+// snapshot of its inputs and output, even if some declarations cannot
+// be represented in the proof language.
+fn mapped_program(mut self:Compiler)->Unit = {
+ let revision=focus_revision()
+ translate_unit()
+ let dst=buffer()
+ buf_append(dst,"{\"verification\":\"disabled\"")
+ json_detail(dst,"revision",revision)
+ json_detail(dst,"target",if wasm_mode() then "wasm32-wasi" else "native")
+ driver_number(dst,",\"usize_bits\":",if small_target() then 32 else 64)
+ buf_append(dst,",\"modules\":[")
+ for i in 0..module_count() {
+  if i!=0 { buf_append(dst,",") }
+  buf_append(dst,"{\"path\":")
+  json_string(dst,self.modules[i].path)
+  json_detail(dst,"source",node_source(i))
+  buf_append(dst,"}")
+ }
+ buf_append(dst,"]")
+ write_module_map(dst)
+ json_detail(dst,"candidate_c",buf_bytes(self.output))
+ buf_append(dst,"}\n")
+ focus_current("")
+ buf_write(dst)
+}

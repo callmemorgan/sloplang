@@ -104,6 +104,12 @@ Every case must rule out a counterexample, and an unresolved case still blocks t
 
 For a command eligible for a native instruction check, the [exit checker](../lab/certified_exit.py) uses the entry contract to find an allowed result as a witness. It checks that witness and asks the integer checker to rule out every other low byte. This extra arithmetic search runs locally without Z3. Two checked witnesses with different low bytes show that the contract leaves the exit status open. An inconclusive search stops the build. Pass `--hosted` to select a source-only build.
 
+## Match generated code to a module
+
+A standalone library proof covers the source files checked together. An application that imports the library may use different types, specializations or recursion guards. To compare the two translations, the [native compiler](../bootstrap/README.md#find-the-source-of-generated-c) records which module produced each range of C, including type layouts, declarations, wrappers and function bodies. It reads the offsets directly from the output buffer and leaves the C unchanged.
+
+The compiler checks that the ranges cover all the code between the shared headers and the program driver. A map alone proves no contracts. The compiler and its assignment of ranges to modules remain trusted.
+
 ## Linked integer checks
 
 [Use a saved source proof](../GUIDE.md#check-every-input-without-z3) with `lib` or `wasm`. The driver first checks the source certificate. Then it reads the linked instructions and builds fresh questions about the return values and possible traps. The source certificate cannot answer those questions. In a JSON report, `executable_proof.checker` is `integer_kernel` when this check succeeds.

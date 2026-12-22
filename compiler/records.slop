@@ -226,8 +226,10 @@ fn emit_layouts(mut self:Compiler,file:usize)->Unit = {
     if blocked_by(d)==0 then {
      let compared=inferred_type(d)
      measure_layout(d)
+     let first=code_offset()
      if is_kind(d,KRecord) then emit_record(d,named) else emit_sum(d,named)
      if compared!=TUnknown { emit_equality(d,compared) }
+     code_part(d,first)
      left=left-1
     } else { blocked=d }
    }

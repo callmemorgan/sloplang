@@ -121,11 +121,13 @@ fn emit_static_callbacks(mut self:Compiler,file:usize)->Unit = {
   if static_callback(d) then { left=left+1 }
   else if !is_kind(d,KFunction) && !is_kind(d,KCallback) {
    let key=type_key(if is_kind(d,KTypeApply) then type_at(d) else child_type(d,0))
+   let start=code_offset()
    write("typedef struct s_")
    write(key)
    write(" ty_")
    write(key)
    write(";\n")
+   code_part(d,start)
   }
  }
  while left>0 decreases left {
@@ -140,7 +142,9 @@ fn emit_static_callbacks(mut self:Compiler,file:usize)->Unit = {
      if used!=0 && number_of(used)==0 { ready=false }
     }
     if ready then {
+     let start=code_offset()
      emit_callback(d)
+     code_part(d,start)
      note_number(d,1)
      left=left-1
     } else { blocked=d }

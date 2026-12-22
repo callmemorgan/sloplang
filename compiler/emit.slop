@@ -419,6 +419,7 @@ fn functions(mut self:Compiler,prototype:Bool)->Unit = {
  let file=root()
  for i in 0..arity(file) {
   let id=child(file,i)
+  let start=code_offset()
   if is_kind(id,KTags) then {
    if prototype && compiler_mode() && i==0 { emit_variants(id) }
   } else if is_kind(id,KRecord) || is_kind(id,KTypeApply) || is_kind(id,KCallback) then ()
@@ -429,6 +430,7 @@ fn functions(mut self:Compiler,prototype:Bool)->Unit = {
    section(0)
   }
   else emit_function(id,prototype)
+  code_part(id,start)
  }
 }
 
@@ -451,12 +453,17 @@ fn emit_translation(mut self:Compiler,driver:Bool)->Unit = {
   write("static Token sl_next_token(Bytes, size_t);\n#include \"input.h\"\n#include \"parser_runtime.h\"\n#include \"compiler_runtime.h\"\n")
  }
  write("#define SL_BYTES(s) ((Bytes){(const uint8_t *)(s), sizeof(s)-1})\n")
+ code_preamble()
  let file=root()
  emit_layouts(file)
  if hosted() { emit_state() }
  for i in 0..arity(file) {
   let d=child(file,i)
-  if is_kind(d,KCallback) && !static_callback(d) { emit_callback(d) }
+  if is_kind(d,KCallback) && !static_callback(d) {
+   let start=code_offset()
+   emit_callback(d)
+   code_part(d,start)
+  }
  }
  functions(true)
  if !compiler {
@@ -465,6 +472,7 @@ fn emit_translation(mut self:Compiler,driver:Bool)->Unit = {
   emit_visitors(file)
  }
  functions(false)
+ code_complete()
  if compiler then write("#include \"compile_driver.c\"\n")
  else if driver {
   let input=arg_count("main")==1
