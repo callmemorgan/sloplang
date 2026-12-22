@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **V26b. [Prove a binary search without Z3](GUIDE.md#build-a-byte-search-without-z3).** `./slop certify --no-z3` now covers bounded ranges and byte strings. The checker can reject a witness with a single bad cell, even in a range of length `2^63`.
 - **V26a. [Make a fresh proof without Z3](GUIDE.md#make-a-proof-without-z3).** `./slop certify --no-z3` can find and check a proof for programs using linear integer arithmetic, Booleans and read-only integer slices. The saved proof works with the usual check, build and run commands.
 - **[Complete TypeScript comparisons](apps/ts/README.md#check-it).** The reference tool could lose the last rows of a large batch when the output pipe filled up. It now finishes writing every row, and the comparison reports missing rows separately from parser differences.
 - **V25c. [Check both libraries on every TypeScript build](apps/ts/README.md#what-the-build-checks).** `make build/sts` uses Slop's module checker, lists the unverified files and checks the inputs again after linking.

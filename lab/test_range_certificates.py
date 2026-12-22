@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import z3
 
-from lab import (certificates, contracts, integer_kernel as k, integer_search, integer_terms, range_kernel as rk,
+from lab import (certificates, contracts, integer_kernel as k, integer_search, integer_terms, local_ranges, range_kernel as rk,
                  range_search, replay_terms as rt, test_policy as policy, test_verified as builds, verified)
 from tools import certify
 
@@ -175,6 +175,26 @@ class RangeRules(unittest.TestCase):
         with self.assertRaises(k.Invalid):
             rk.check(raw, dict(doc, instances=[[q,"int",0],[q,"int",1]]), k.Budget(), witness=True)
 
+    def test_local_search_checks_the_entire_range_with_no_solver(self):
+        a, i, n = array(rt), rt.Int("i"), rt.Int("n")
+        size = 2**63
+        claim = rt.ForAll(i, rt.Implies(rt.And(i>=0, i<n), a[i]>=42))
+        original = rt.encode([n==size, claim])
+        row = local_ranges.evidence(original, k.Budget())
+        rk.check(original, row["witness"], k.Budget(), witness=True)
+        for at in (0, 1, 1048576, size-1):
+            raw = rt.encode([n==size, claim, a[at]==41])
+            doc = local_ranges.evidence(raw, k.Budget())
+            rk.check(raw, doc["refutation"], k.Budget(), witness=False)
+            replacement = [size, [42, [[at, 41], [at+1, 42]]]]
+            damaged = dict(row["witness"], values=replacement)
+            with self.assertRaises(k.Invalid):
+                rk.check(original, damaged, k.Budget(), witness=True)
+        # An exception exactly at the exclusive end is allowed.
+        raw = rt.encode([n==size, claim, a[size]==41])
+        doc = local_ranges.evidence(raw, k.Budget())
+        rk.check(raw, doc["witness"], k.Budget(), witness=True)
+
     def test_declared_intervals_define_every_integer_including_negative_positions(self):
         a, i = array(rt), rt.Int("i")
         raw = rt.encode([rt.ForAll(i, a[i] == rt.If(i < -1, 3, rt.If(i < 4, 7, 8)))])
@@ -252,6 +272,12 @@ class RangeRules(unittest.TestCase):
                 wrong = rt.encode([rt.Not(expr) if yes else expr])
                 with self.assertRaises(k.Invalid):
                     rk.check(wrong, good, k.Budget(), witness=True)
+                # Require the local search to give the same answer as direct
+                # evaluation for the three observed cells and every interval.
+                observed = rt.encode([a[-1]==vals[0], a[0]==vals[1], a[1]==vals[2], expr])
+                doc = local_ranges.evidence(observed, k.Budget())
+                self.assertEqual("witness" in doc, yes)
+                rk.check(observed, doc["witness" if yes else "refutation"], k.Budget(), witness=yes)
                 examined += 1
         self.assertEqual(examined, 432)
 
@@ -305,6 +331,49 @@ class RangeCertificates(unittest.TestCase):
         failure = self.denied("invariant_step", "max_index", TARGET)
         self.assertEqual(failure["function"], "max_index")
         self.assertEqual(self.output.read_bytes(), good)
+
+    def test_local_proofs_cover_bytes_and_ranges_and_need_every_derived_conflict(self):
+        self.env["PYTHON"] = self.script("plain", 'exec '+shlex.quote(sys.executable)+' -I -S "$@"')
+        for name in ("max_index", "accept", "pairs", "header", "lower_bound", "peek"):
+            options = ["--library", name] if name == "max_index" else []
+            source = builds.EXAMPLES/(name+".slop")
+            for target in ("native", TARGET):
+                with self.subTest(name=name, target=target):
+                    args = ["certify", source, "--target", target, "--json", *options]
+                    created = json.loads(self.call(*args, "--no-z3", "-o", self.output).stdout)
+                    info = created["certificate"]
+                    self.assertEqual(info["generator"], "local_ranges")
+                    self.assertEqual(info["solver_queries"], 0)
+                    checked = json.loads(self.call(*args, "--recheck", self.output).stdout)
+                    self.assertEqual(checked["functions"], created["functions"])
+                    self.assertEqual(checked["certificate"]["sha256"], info["sha256"])
+                    if name == "header":
+                        doc = json.loads(self.output.read_bytes())
+                        proof = doc["questions"][-1]["refutation"]
+                        self.assertEqual(proof["steps"][0], "resolve")
+                        self.assertTrue(proof["conflicts"])
+                        proof["conflicts"][0][1].clear()
+                        self.output.write_text(json.dumps(doc))
+                        failure = self.call(*args, "--recheck", self.output, status=1)
+                        self.assertEqual(json.loads(failure.stderr)["code"], "certificate_invalid")
+
+    def test_invalid_quantified_claim_and_failed_search_cannot_replace_an_existing_proof(self):
+        opts = dict(compiler=builds.COMPILER, library="max_index", output=self.output, no_z3=True)
+        good = MAXIMUM.read_text()
+        self.source.write_text(good)
+        certify.certify(self.source, **opts)
+        original = self.output.read_bytes()
+        self.source.write_text(good.replace("xs[i]>xs[best]", "xs[i]>=xs[best]"))
+        with self.assertRaises(verified.Failure) as failure:
+            certify.certify(self.source, **opts)
+        self.assertEqual(failure.exception.fields["code"], "invariant_step")
+        self.assertEqual(self.output.read_bytes(), original)
+        self.source.write_text(good)
+        with patch.object(local_ranges, "evidence", return_value={"refutation": {"steps": [], "instances": []}}):
+            with self.assertRaises(verified.Failure) as invalid:
+                certify.certify(self.source, **opts)
+        self.assertEqual(invalid.exception.fields["code"], "certificate_open")
+        self.assertEqual(self.output.read_bytes(), original)
 
     def test_binary_search_over_a_typed_slice_with_a_proved_lemma(self):
         # Isolate the generic range proof from the byte model and its literals.

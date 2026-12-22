@@ -260,12 +260,20 @@ assert "z3" not in sys.modules
                         kernel.evaluate(nodes, [a,b,take])
             suggested = search.evidence(nodes, kernel.Budget())
             problem = kernel.Problem(nodes)
+            learned, assignment = search.solve_cases(problem, kernel.Budget())
             if witnesses:
+                numbers, atoms = assignment
+                a, b, condition = problem.symbols.values()
+                self.assertIn((numbers.get(a, 0), numbers.get(b, 0), condition in atoms), witnesses)
                 self.assertIn(tuple(suggested["witness"]), witnesses)
                 kernel.evaluate(nodes, suggested["witness"])
                 with self.assertRaises(kernel.Unsupported):
                     search.refutation(problem, kernel.Budget())
             else:
                 problem.refute(suggested["refutation"], kernel.Budget())
+                reduced = problem.subset(learned["clauses"])
+                for conflict in learned["conflicts"]:
+                    reduced.conflict(conflict, kernel.Budget())
+                reduced.refute(learned["steps"], kernel.Budget())
                 successes += 1
         self.assertTrue(0 < successes < 105)

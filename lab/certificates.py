@@ -101,9 +101,6 @@ class Evidence:
         if self.bound:
             reject("a certificate is for one verification run")
         self.format = profile(program)
-        if self.search_budget and self.format not in (FORMAT, SLICE_FORMAT):
-            reject("local proof search supports linear integers, Booleans and read-only integer slices",
-                   "certificate_profile")
         # Paths and cache identities are machine-local. Bind the content
         # and order of every module and regenerate the resolved program.
         unit = {"format": self.format, "target": target, "usize_bits": program.data["usize_bits"],
@@ -201,13 +198,14 @@ class Evidence:
     def decide(self, fn, site, facts):
         if self.replaying:
             return self.replay(fn, site, facts)
-        from . import integer_search
+        from . import integer_search, local_ranges
 
         try:
             key, nodes, _ = self.question(fn, site, facts)
             # Independently reconstruct every bound and check the proposed
             # answer before the source verifier may use it.
-            suggestion = integer_search.evidence(tuple(map(tuple, nodes)), self.search_budget)
+            search = local_ranges if self.format in RANGE_FORMATS else integer_search
+            suggestion = search.evidence(tuple(map(tuple, nodes)), self.search_budget)
             row = dict(suggestion, question=key)
             witness = self.check(nodes, row)
             self.questions.append(row)
@@ -236,7 +234,8 @@ class Evidence:
         return {"format": self.format, "replayed": self.replaying, "questions": self.count,
                 "witnesses": self.witnesses, "refutations": self.count-self.witnesses,
                 "solver_queries": 0 if self.uses_kernel else self.count+self.probes,
-                **({"generator": "integer_search"} if self.search_budget else {}),
+                **({"generator": "local_ranges" if self.format in RANGE_FORMATS else "integer_search"}
+                   if self.search_budget else {}),
                 **({"instance_queries": self.probes-self.clause_queries-self.case_queries,
                     "case_queries": self.case_queries, "clause_queries": self.clause_queries} if self.format in RANGE_FORMATS else {})}
 

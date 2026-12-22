@@ -35,30 +35,62 @@ def choose_atom(clauses):
     return max(map(abs, scores), key=score)
 
 
-def resolution(problem, budget):
-    """Learn a clause from each failed branch. Record its full derivation."""
+def compact(literals, steps):
+    """Renumber an arithmetic contradiction using only the input bounds it cites."""
+    n = len(literals)
+    used = sorted({i for step in steps for i in step[:2] if i < n})
+    ids = {i: j for j, i in enumerate(used)}
+    proof = []
+    for k, (a, b, var) in enumerate(steps):
+        ids[n+k] = len(used)+k
+        proof.append([ids[a], ids[b], var])
+    return [[literals[i] for i in used], proof]
+
+
+def solve_cases(problem, budget, *, use_bounds=True):
+    """Find one consistent branch, or justify the rejection of every branch."""
     clauses = list(map(frozenset, problem.clauses))
     indices = {c: i for i, c in enumerate(clauses)}
-    learned = []
-    steps = []
+    conflicts, steps, learned = {}, {}, []
+
+    def add(clause, table, reason):
+        if clause not in indices:
+            if len(clauses) >= kernel.MAX_ROWS:
+                raise kernel.Unsupported("too many learned clauses")
+            indices[clause] = len(clauses)
+            table[len(clauses)] = reason
+            clauses.append(clause)
+        return indices[clause]
 
     def combine(i, j, pivot):
         left, right = clauses[i], clauses[j]
         budget.use(1+len(left)+len(right))
-        row = (left-{pivot}) | (right-{-pivot})
-        if row not in indices:
-            if len(clauses) >= kernel.MAX_ROWS:
-                raise kernel.Unsupported("too many resolution clauses")
-            indices[row] = len(clauses)
-            clauses.append(row)
-            steps.append([i, j, pivot])
-        return indices[row]
+        return add((left-{pivot}) | (right-{-pivot}), steps, (i, j, pivot))
+
+    def arithmetic(fixed, complete):
+        literals = sorted((i for i in fixed if abs(i) in problem.bounds), key=abs)
+        rows = [problem.bounds[i] if i > 0 else kernel.opposite(problem.bounds[-i]) for i in literals]
+        trail = [] if complete else None
+        trace = derive(rows, budget, trail=trail)
+        if trace is not None:
+            item = compact(literals, trace)
+        elif not complete:
+            return None
+        else:
+            values = back_substitute(trail, budget)
+            if values is None:
+                values = recover(rows, budget, 0)
+            if values is not None:
+                return (values, fixed)
+            item = [literals, split_range(rows, budget, 0)]
+        index = add(frozenset(-lit for lit in item[0]), conflicts, item)
+        learned.append(index)
+        return index
 
     def case(fixed, depth, pending):
         if depth > kernel.MAX_DEPTH:
             raise kernel.Unsupported("case split depth exceeded")
-        reasons = []
-        conflict = None
+        reasons, conflict = [], None
         while conflict is None:
             start = len(fixed)
             remaining = {}
@@ -78,16 +110,20 @@ def resolution(problem, budget):
                     remaining[i] = rest
             if conflict is not None:
                 break
-            if len(fixed) != start:
+            if start != len(fixed):
                 pending = remaining
                 continue
+            if use_bounds:
+                conflict = arithmetic(fixed, not remaining)
+                if isinstance(conflict, tuple):
+                    return conflict
+                if conflict is not None:
+                    break
             pivot = choose_atom(remaining.values())
-            # Children need only the clauses that are still open here.
-            # Keep original indices so every reason resolves full clauses.
             first = len(learned)
             yes = case(fixed | {pivot}, depth+1, remaining)
-            # A conflict independent of this choice already holds for
-            # both branches. Otherwise resolve it with the opposing case.
+            if isinstance(yes, tuple):
+                return yes
             if -pivot not in clauses[yes]:
                 conflict = yes
             else:
@@ -95,21 +131,52 @@ def resolution(problem, budget):
                 for i in learned[first:]:
                     other[i] = clauses[i]
                 no = case(fixed | {-pivot}, depth+1, other)
+                if isinstance(no, tuple):
+                    return no
                 conflict = combine(no, yes, pivot) if pivot in clauses[no] else no
-
-        # Remove local implications in reverse order. The new clause
-        # rules out this combination of decisions wherever it recurs.
         for lit, reason in reversed(reasons):
             if -lit in clauses[conflict]:
                 conflict = combine(reason, conflict, lit)
-        if conflict >= len(problem.clauses):
+        if conflict in steps:
             learned.append(conflict)
         return conflict
 
+    # Each case returns either an assignment or the index of a clause
+    # that rules out that case. Resolution removes assumptions in reverse
+    # order. Arithmetic contributes only previously justified exclusions.
     last = case(set(), 0, dict(enumerate(clauses)))
+    if isinstance(last, tuple):
+        return None, last
     if clauses[last]:
         raise kernel.Unsupported("could not close the resolution proof")
-    return ["resolve", *proof(problem.clauses, steps, last)]
+    if not use_bounds:
+        # The supplied Boolean clauses already include the arithmetic
+        # conflicts. Keep their original numbering.
+        trace = proof(problem.clauses, list(steps.values()), last)
+        return {"steps": ["resolve", *trace]}, None
+    # The checker numbers all arithmetic conflicts before any resolution steps.
+    needed = {0, last}
+    for k in reversed(steps):
+        if k in needed:
+            needed.update(steps[k][:2])
+    chosen = sorted(i for i in needed if i < len(problem.clauses))
+    ids = {i: j for j, i in enumerate(chosen)}
+    theory = []
+    for k in conflicts:
+        if k in needed:
+            ids[k] = len(ids)
+            theory.append(conflicts[k])
+    trace = ["resolve"]
+    for k, (i, j, pivot) in steps.items():
+        if k in needed:
+            ids[k] = len(ids)
+            trace.append([ids[i], ids[j], pivot])
+    return {"clauses": chosen, "conflicts": theory, "steps": trace}, None
+
+
+def resolution(problem, budget):
+    doc, _ = solve_cases(problem, budget, use_bounds=False)
+    return doc["steps"]
 
 
 def tighten(work, steps, budget):

@@ -741,7 +741,7 @@ The [status filter](examples/contracts/service.slop) comes with a [saved proof](
 make check-certificate
 ```
 
-This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It creates and checks a fresh native proof for the filter and both imports, then replays their saved proof for the 32-bit WebAssembly target. You do not need Zig or Z3 to run this command. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
+This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It creates a native proof for the filter and both imports, then a WebAssembly proof for a binary search. It checks both new proofs and replays 13 saved proofs for the 32-bit WebAssembly target. You do not need Zig or Z3 to run this command. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
 
 To make a new proof for your native target, [set up verification](#verify-a-program-before-you-run-it) and run both commands from the repository root.
 
@@ -785,7 +785,7 @@ On Linux x86-64 you can use that new proof to check a real executable, still wit
 
 The executable exits with status zero. Slop checks the exit instructions separately from the source proof.
 
-`--no-z3` changes how Slop searches for a proof. Verification stays on. Try it with linear integer arithmetic, Booleans and [read-only integer slices](#replay-a-proof-about-a-slice). The [local search](design/verification.md#local-proof-search) has a work limit. If it cannot finish a proof, the command fails and leaves any previous proof in place. Ordinary `certify` uses Z3 and handles more programs.
+`--no-z3` changes how Slop searches for a proof. Verification stays on. Try it with linear integer arithmetic, Booleans, [read-only integer slices](#replay-a-proof-about-a-slice), [bounded ranges](#find-the-first-maximum) and [byte strings](#build-a-byte-search-without-z3). The [local search](design/verification.md#local-proof-search) has a work limit. If it cannot finish a proof, the command fails and leaves any previous proof in place. Ordinary `certify` uses Z3 and can find proofs that local search misses.
 
 ## Replay a proof about a slice
 
@@ -897,6 +897,15 @@ file=examples/contracts/lower_bound
 ./slop build "$file.slop" --proof "$file-native.proof" -o build/lower-bound
 build/lower-bound
 ```
+
+You can also create a fresh proof from the [source](examples/contracts/lower_bound.slop) without Z3. This works on both 32-bit and 64-bit hosts.
+
+```sh
+./slop certify examples/contracts/lower_bound.slop --no-z3 -o build/search.proof
+./slop run examples/contracts/lower_bound.slop --proof build/search.proof
+```
+
+Slop finds 5 witnesses and 29 refutations. It proves that every byte before the result is smaller than the key, even when the input is too large to try every index individually.
 
 The build checks 34 questions across the search, its caller and the [halving lemma](examples/contracts/halves.slop). The program exits with status 0 after checking duplicate keys, empty input and a key past the end. For a 32-bit WebAssembly build, use the [WebAssembly proof](examples/contracts/lower_bound-wasm.proof) with Zig.
 

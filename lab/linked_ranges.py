@@ -1,68 +1,19 @@
-"""Find and check range evidence for scalar contracts on linked instructions.
+"""Check evidence about linked instructions using only scalar word inputs."""
 
-A ground assignment can only suggest the next index or a possible input.
-Both a refutation and a complete witness must pass the source range checker.
-No solver or source certificate supplies answers about the linked code.
-"""
-
-from . import integer_kernel as kernel, integer_search, range_instances, range_kernel
-
-
-def suggestion(ground, problem):
-    """Try to satisfy the weaker question, keeping intermediate values."""
-    assignment = next(integer_search.assignments(problem, ground.budget, with_atoms=True), None)
-    if assignment is None:
-        return None
-    integers, atoms = assignment
-    values = [integers.get(key, 0) if ground.nodes[i][0] == "Int" else key in atoms
-              for i, key in problem.symbols.items()]
-    nodes = [*ground.nodes, ("and", ground.root, *ground.rules)]
-    ground.budget.use(len(nodes))
-    terms = kernel.values_of(nodes, values)
-    if terms[-1] is not True:
-        raise kernel.Unsupported("inconsistent candidate for a range proof")
-    return terms, values
+from . import integer_kernel as kernel, local_ranges, range_kernel
 
 
 def find(nodes, budget, *, values=None, hints=()):
-    """Return either checked evidence or a suggestion needing a second proof."""
-    ground = range_kernel.Ground(nodes, budget, values=values)
-    while True:
-        problem = ground.problem()
-        candidate = suggestion(ground, problem)
-        if candidate is None:
-            steps = integer_search.refutation(problem, budget)
-            doc = {"instances": ground.actions, "steps": steps}
-            if values is not None:
-                doc["values"] = values
-            range_kernel.check(nodes, doc, budget, witness=values is not None)
-            return None
-
-        terms, inputs = candidate
-
-        def useful(probe):
-            # Applying a true universal to an integer can introduce
-            # further universals. Try either truth value for those.
-            new = [node[0] for node in probe.nodes[len(ground.nodes):] if node[0] in ("Int", "Bool")]
-            for truth in (False, True) if "Bool" in new else (False,):
-                budget.use(len(probe.nodes))
-                guess = inputs+[0 if ty == "Int" else truth for ty in new]
-                if kernel.values_of(probe.nodes, guess)[probe.rules[-1]] is False:
-                    return True
-            return False
-
-        # Once the candidate has survived every distinct index, try to
-        # prove that input works before adding duplicate nested claims.
-        action = range_instances.choose(ground, terms.__getitem__, useful, hints, retry=values is not None)
-        if action is None:
-            if values is not None:
-                raise kernel.Unsupported("could not establish the proposed range witness")
-            # Some free names may occur only under a binder, so suggest
-            # zero for them. None of these guesses count as evidence.
-            args = [terms[ground.ids[key]] if key in ground.ids else 0 for key in range_kernel.inputs(nodes)]
-            indices = [terms[k] for k in ground.fresh.values()]
-            return args, indices
-        ground.instance(action)
+    """Return an assignment to try, or check a refutation before returning None."""
+    proof, candidate = local_ranges.search(nodes, budget, values=values, hints=hints)
+    if proof is None:
+        if values is not None or candidate is None:
+            raise kernel.Unsupported("missing evidence for a range proof")
+        return candidate
+    if values is not None and proof.get("values") != values:
+        raise kernel.Invalid("wrong inputs in a linked range proof")
+    range_kernel.check(nodes, proof, budget, witness=values is not None)
+    return None
 
 
 def answer(nodes, budget):

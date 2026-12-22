@@ -217,13 +217,17 @@ check-cache: ready
 	    bootstrap.test_generic_modules.GenericFileSessionTests bootstrap.test_library_boundaries
 	$(PYTHON) -m tools.check_cache --compiler "$(SLOPC)" --jobs 3
 
-# Construct a fresh proof and replay the WASI examples without site packages.
+# Construct new proofs and replay the WASI examples without site packages.
 check-certificate: ready
 	@set -eu; work=$$(mktemp -d build/certificate.XXXXXX); \
 	trap 'rm -rf "$$work"' EXIT; \
 	export SLOPC="$(SLOPC)"; \
 	$(PYTHON) -I -S tools/certify.py examples/contracts/service.slop --no-z3 -o "$$work/service.proof"; \
-	$(PYTHON) -I -S tools/certify.py examples/contracts/service.slop --recheck "$$work/service.proof"
+	$(PYTHON) -I -S tools/certify.py examples/contracts/service.slop --recheck "$$work/service.proof"; \
+	$(PYTHON) -I -S tools/certify.py examples/contracts/lower_bound.slop --no-z3 \
+	    --target wasm32-wasi -o "$$work/search.proof"; \
+	$(PYTHON) -I -S tools/certify.py examples/contracts/lower_bound.slop \
+	    --target wasm32-wasi --recheck "$$work/search.proof"
 	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/service.slop \
 	    --target wasm32-wasi --recheck examples/contracts/service.proof
 	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/midpoint.slop \
