@@ -3,7 +3,7 @@
 from hashlib import sha256
 import json
 
-from . import integer_kernel as kernel, slice_terms
+from . import integer_kernel as kernel, product_kernel, slice_terms
 from .focus_proof import Failure
 
 
@@ -14,6 +14,7 @@ BYTE_FORMAT = "slop-bytes-1"
 OUTPUT_FORMAT = "slop-output-1"
 VECTOR_FORMAT = "slop-vector-1"
 COUNT_FORMAT = "slop-count-1"
+PRODUCT_FORMAT = "slop-product-1"
 RANGE_FORMATS = (RANGE_FORMAT, BYTE_FORMAT, OUTPUT_FORMAT, VECTOR_FORMAT, COUNT_FORMAT)
 MAX_SIZE = 8 * 1024 * 1024
 MAX_QUESTIONS = 8192
@@ -72,8 +73,13 @@ def profile(program):
         return FORMAT
     if program.logic == "QF_AUFLIA":
         return SLICE_FORMAT
-    if program.logic == "AUFLIA":
-        if not program.called_names.intersection({"sum_chunks", "try_sum_chunks"}):
+    if not program.called_names.intersection({"sum_chunks", "try_sum_chunks"}):
+        if program.logic.endswith("NIA"):
+            groups = (program.functions, program.layouts, program.union_decls)
+            if not any(item.node.has_variable_divisor(program.bounds)
+                       for group in groups for item in group.values()):
+                return PRODUCT_FORMAT
+        if program.logic == "AUFLIA":
             if "count_byte" in program.called_names:
                 return COUNT_FORMAT
             if program.storage:
@@ -81,7 +87,7 @@ def profile(program):
             if program.output.expand:
                 return OUTPUT_FORMAT
             return BYTE_FORMAT if program.byte_terms else RANGE_FORMAT
-    reject("certificates support linear integers, Booleans, slices, bytes and counts, bounded all, output and vectors",
+    reject("certificates do not yet cover variable divisors or parallel reductions",
            "certificate_profile")
 
 
@@ -105,6 +111,8 @@ class Evidence:
         if self.bound:
             reject("a certificate is for one verification run")
         self.format = profile(program)
+        self.ranges = self.format in RANGE_FORMATS or self.format == PRODUCT_FORMAT and program.quantified
+        self.slices = program.typed_slices and not self.ranges
         # Paths and cache identities are machine-local. Bind the content
         # and order of every module and regenerate the resolved program.
         unit = {"format": self.format, "target": target, "usize_bits": program.data["usize_bits"],
@@ -130,7 +138,7 @@ class Evidence:
 
     def model(self, helper, goal, facts, *, reachable):
         """Check one scalar question in a pinned runtime model."""
-        from . import product_kernel, replay_terms
+        from . import replay_terms
 
         try:
             nodes = replay_terms.encode(facts)
@@ -146,7 +154,7 @@ class Evidence:
             else:
                 from . import integer_search
 
-                problem = product_kernel.Problem(nodes, self.model_budget)
+                problem = product_kernel.ModelProblem(nodes, self.model_budget)
                 if reachable:
                     answer = integer_search.evidence(nodes, self.model_budget, problem=problem)
                 else:
@@ -160,7 +168,7 @@ class Evidence:
             else:
                 if "refutation" not in row:
                     raise kernel.Invalid("missing proof of the runtime claim")
-                product_kernel.Problem(nodes, self.budget).refute(row["refutation"], self.budget)
+                product_kernel.ModelProblem(nodes, self.budget).refute(row["refutation"], self.budget)
             if not self.replaying:
                 self.questions.append(row)
         except kernel.Invalid as exc:
@@ -173,18 +181,18 @@ class Evidence:
             nodes, variables = replay_terms.encode(facts), ()
         else:
             from . import integer_terms
-            nodes, variables = integer_terms.encode(facts, ranges=self.format in RANGE_FORMATS)
+            nodes, variables = integer_terms.encode(facts, ranges=self.ranges)
         location = (fn.file, fn.node.start, site.start if site is not None else None)
         key = self.register(location, nodes)
         # Bind the question to the original reads and array identities
         # before reproducing the finite scalar question on each path.
-        if self.format == SLICE_FORMAT:
+        if self.slices:
             nodes = slice_terms.lower(nodes)
         self.budget.use(len(nodes))
         return key, nodes, variables
 
     def check(self, nodes, row):
-        if self.format in RANGE_FORMATS:
+        if self.ranges:
             from . import range_kernel
             witness = "witness" in row
             kind = "witness" if witness else "refutation"
@@ -199,7 +207,7 @@ class Evidence:
             return True
         if set(row) != {"question", "refutation"}:
             reject("expected exactly one witness or refutation")
-        kernel.Problem(nodes).refute(row["refutation"], self.budget)
+        product_kernel.Problem(nodes, self.budget).refute(row["refutation"], self.budget)
         return False
 
     def probe(self):
@@ -227,7 +235,7 @@ class Evidence:
             if any(n[0] == "prefix" for n in nodes):
                 from . import range_search
                 row.update(range_search.count_evidence(nodes, variables, model, self.model_budget))
-            elif self.format in RANGE_FORMATS:
+            elif self.ranges:
                 from . import range_search
                 kind = "witness" if model is not None else "refutation"
                 row[kind] = range_search.evidence(nodes, variables, model, self.probe, self.clause_probe)
@@ -235,7 +243,8 @@ class Evidence:
                 values = [model.eval(term, model_completion=True) for term in variables]
                 row["witness"] = [z3.is_true(v) if z3.is_bool(v) else v.as_long() for v in values]
             else:
-                row["refutation"] = refutation(kernel.Problem(nodes), kernel.Budget())
+                budget = kernel.Budget()
+                row["refutation"] = refutation(product_kernel.Problem(nodes, budget), budget)
             # Search is untrusted. Replay every step before accepting it.
             witness = self.check(nodes, row)
             if model is None and witness:
@@ -260,7 +269,7 @@ class Evidence:
             key, nodes, _ = self.question(fn, site, facts)
             # Independently reconstruct every bound and check the proposed
             # answer before the source verifier may use it.
-            search = local_ranges if self.format in RANGE_FORMATS else integer_search
+            search = local_ranges if self.ranges else integer_search
             suggestion = search.evidence(tuple(map(tuple, nodes)), self.search_budget)
             row = dict(suggestion, question=key)
             witness = self.check(nodes, row)
@@ -291,10 +300,10 @@ class Evidence:
                 "witnesses": self.witnesses, "refutations": self.count-self.witnesses,
                 "solver_queries": 0 if self.uses_kernel else self.count-self.model_questions+self.probes,
                 **({"model_questions": self.model_questions} if self.model_questions else {}),
-                **({"generator": "local_ranges" if self.format in RANGE_FORMATS else "integer_search"}
+                **({"generator": "local_ranges" if self.ranges else "integer_search"}
                    if self.search_budget else {}),
                 **({"instance_queries": self.probes-self.clause_queries-self.case_queries,
-                    "case_queries": self.case_queries, "clause_queries": self.clause_queries} if self.format in RANGE_FORMATS else {})}
+                    "case_queries": self.case_queries, "clause_queries": self.clause_queries} if self.ranges else {})}
 
     def serialize(self):
         self.finish()

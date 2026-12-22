@@ -33,7 +33,10 @@ class LocalFocus(unittest.TestCase):
         self.assertEqual((info["scope"], info["replayed"], info["solver_queries"]), ("focus", True, 0))
         self.assertEqual(bad["error"]["inputs"], {"status":600})
         self.assertTrue(bad["error"]["outcome"]["out"])
-        self.assertEqual(nonlinear["error"]["code"], "certificate_profile")
+        self.assertEqual(nonlinear["error"]["code"], "out_of_range")
+        status = nonlinear["error"]["inputs"]["status"]
+        self.assertEqual(nonlinear["error"]["outcome"]["value"], status*status)
+        self.assertGreater(status*status, 2**32-1)
         self.assertIn("error", invalid)
         one = self.query("selected", *options, "--body", session.FIX, "--against", view["revision"])
         self.assertEqual(focus_proof.session_result(one), good)

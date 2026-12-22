@@ -281,7 +281,7 @@ def evidence(nodes, variables, model, count, count_clause=None):
     if any(n[0] == "lambda" for n in nodes):
         # Output at one index usually needs only a few of the writes.
         # Delay the rest and keep a resolution trace for the checker.
-        problem = integer_search.SearchProblem(ground.lower(pairs))
+        problem = integer_search.SearchProblem(ground.lower(pairs), budget)
         proof, _ = integer_search.solve_cases(problem, budget)
         if proof is None:
             raise kernel.Unsupported("could not refute the selected output cases")

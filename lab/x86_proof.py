@@ -326,6 +326,8 @@ class Machine:
             self.second(bits)
         elif op == 0x8d:
             self.address(bits)
+        elif 0xb0 <= op <= 0xb7:
+            self.put(op-0xb0+self.b, 8, self.ops.IntVal(self.read()))
         elif 0xb8 <= op <= 0xbf:
             self.put(op-0xb8+self.b, bits, self.ops.IntVal(self.read(bits//8)))
         elif op == 0x63 and bits == 64:

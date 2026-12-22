@@ -1,6 +1,6 @@
 """Find short linear refutations. The integer kernel checks every returned step."""
 
-from . import integer_kernel as kernel
+from . import integer_kernel as kernel, product_kernel
 
 
 def proof(rows, steps, last):
@@ -52,14 +52,14 @@ def compact(literals, steps):
     return [[literals[i] for i in used], proof]
 
 
-class SearchProblem(kernel.Problem):
+class SearchProblem(product_kernel.Problem):
     """Delay definitions until a branch uses them. The checker rebuilds all of them."""
 
-    def __init__(self, nodes):
+    def __init__(self, nodes, budget=None):
         self.delayed = set()
         self.implications = {}
         self.definitions = {}
-        super().__init__(nodes)
+        super().__init__(nodes, budget if budget is not None else kernel.Budget())
         for atom, row in self.bounds.items():
             for var in row:
                 if var in self.definitions:
@@ -598,11 +598,62 @@ def back_substitute(trail, budget, *, upper=False):
     return chosen
 
 
+def product_inputs(nodes, problem, rows, budget):
+    """Try real factors near their bounds when a relaxed product is misleading."""
+    from itertools import product
+    from math import isqrt
+
+    # A variable can share a numeric id with a Boolean atom. Only use
+    # integer inputs, in the same order as the original witness.
+    indices = {var: j for j, (i, var) in enumerate(problem.symbols.items()) if nodes[i][0] == "Int"}
+    zero = [False if nodes[i][0] == "Bool" else 0 for i in problem.symbols]
+    low, high = {}, {}
+    for row in rows:
+        budget.use(1+len(row))
+        if len(row) - (0 in row) == 1:
+            x = next(key for key in row if key)
+            a, c = row[x], row.get(0, 0)
+            if a < 0:
+                n = -(c//a)
+                low[x] = max(low.get(x, n), n)
+            else:
+                n = -c//a
+                high[x] = min(high.get(x, n), n)
+    base = zero.copy()
+    for x, j in indices.items():
+        base[j] = low.get(x, 0) if low.get(x, 0) > 0 else min(high.get(x, 0), 0)
+
+    def choices(x):
+        left, right = low.get(x), high.get(x)
+        hints = [1, -1, 2, -2, 3, -3]
+        if right is not None:
+            hints[:0] = [isqrt(max(0, right))+1, right]
+        if left is not None:
+            hints[:0] = [left]
+        return [n for n in dict.fromkeys(hints)
+                if (left is None or n >= left) and (right is None or n <= right)]
+
+    attempts = 0
+    for pair in problem.products:
+        variables = [x for x in dict.fromkeys(pair) if x in indices]
+        for sample in product(*(choices(x) for x in variables)):
+            if attempts >= 512:
+                return
+            attempts += 1
+            budget.use(len(nodes))
+            values = base.copy()
+            for x, n in zip(variables, sample, strict=True):
+                values[indices[x]] = n
+            if kernel.matches(nodes, values):
+                return values
+
+
 def evidence(nodes, budget, *, problem=None):
     """Propose a witness or a refutation. Neither is a verification result."""
     if problem is None:
-        problem = kernel.Problem(nodes)
-    if problem.propagate(set(), budget) is None:
+        problem = product_kernel.Problem(nodes, budget)
+    initial = problem.propagate(set(), budget)
+    if initial is None:
         return {"refutation": []}
     # A single flipped bit often distinguishes a real contract from a
     # tautology. Checking it is cheaper than splitting the whole word.
@@ -613,6 +664,10 @@ def evidence(nodes, budget, *, problem=None):
                       for j, i in enumerate(problem.symbols)]
             if kernel.matches(nodes, values):
                 return {"witness": values}
+    if problem.products:
+        values = product_inputs(nodes, problem, initial[1], budget)
+        if values is not None:
+            return {"witness": values}
     for numbers, atoms in assignments(problem, budget, with_atoms=True):
         # Auxiliaries for divisions and conditionals can be interleaved with
         # the original inputs. Only the latter belong in the certificate.
@@ -623,7 +678,7 @@ def evidence(nodes, budget, *, problem=None):
             return {"witness": values}
     # A relaxed product can receive a value inconsistent with its factors.
     # Try small exact inputs before abandoning such a candidate.
-    if getattr(problem, "products", None) and len(problem.symbols) <= 8:
+    if problem.products and len(problem.symbols) <= 8:
         from itertools import product
         for choices in product((0, 1), repeat=len(problem.symbols)):
             budget.use(len(nodes))

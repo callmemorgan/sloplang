@@ -166,7 +166,7 @@ class Obligation:
         params = () if fn is None else fn.params
         # In nonlinear formulas the unsplit words keep variable divisors
         # identical to the arguments recognized by operand().
-        split = fn is not None and not fn.node.nonlinear()
+        split = fn is not None and not fn.node.has_variable_divisor(spec.program.bounds)
         for i, ((param, ty, _), bits) in enumerate(zip(params, self.params, strict=True)):
             width = spec.width(ty) if split and ty != "Bool" else bits
             word = self.ops.Int(f"machine_arg_{i}")

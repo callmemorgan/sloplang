@@ -33,7 +33,10 @@ class WordTests(unittest.TestCase):
             parts = [(x, 3), (y, 3)]
             terms = [a, b, a-b, b-a, (a+b)*4, (a-b)*ops.If(a>b, 4, 9),
                      (a-32) % 64, b % 12, a/7, b/8, (a-8*y)/2, (a%16)/2*2,
-                     ops.If(a <= 9, a+1, b-5), (a%32)*(b%16), a*(b-a)]
+                     ops.If(a <= 9, a+1, b-5), (a%32)*(b%16), a*(b-a),
+                     ((a*3)%15)/3, ((2*b)%8)/2, ((2*b)%7)/2, ((a*2)%7)/3,
+                     a*b%(ops.IntVal(10)-3), (x*y)%(ops.IntVal(2)*3),
+                     (x+32*y)/4, (x-32*y)/4, (x+27*y)/3, (x+32*y)/5]
             for value, modulus in product(terms, (2, 3, 4, 8, 9, 32)):
                 term = value % modulus
                 simplified = machine_words.simplify(ops, term, parts)
@@ -118,6 +121,17 @@ class WordTests(unittest.TestCase):
             code = bytes.fromhex(f"89 f8 f7 {op} 0f {flag} c0 c3")
             with self.assertRaisesRegex(verified.Failure, "undefined flags"):
                 x86_proof.Machine(probe,code).verify()
+
+    def test_immediate_byte_writes_preserve_the_rest_of_the_register(self):
+        word = 0x9876543210abcdef
+        for code, wanted in (("b0 12", word-0xef+0x12), ("b4 33", word-0xcd00+0x3300),
+                             ("66 b0 12", word-0xef+0x12), ("48 b0 12", word-0xef+0x12)):
+            proof = wasm.Concrete((64,), 64, (word,))
+            x86_proof.Machine(proof, bytes.fromhex("48 89 f8 "+code+" c3")).verify()
+            self.assertEqual(int(proof.answer), wanted)
+        for body in ("b0 01 c3", "40 b4 00 c3", "b0"):
+            with self.assertRaises(verified.Failure):
+                x86_proof.Machine(wasm.Concrete((), 32, ()), bytes.fromhex(body)).verify()
 
     def test_shifting_every_bit_but_the_sign_keeps_the_architectural_flags(self):
         for bits, prefix in ((8,"c0"), (16,"66 c1"), (32,"c1"), (64,"48 c1")):

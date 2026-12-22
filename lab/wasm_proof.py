@@ -9,7 +9,7 @@ contracts. They never execute provided code or consult a compiler listing.
 from dataclasses import dataclass, field
 import operator
 
-from . import codeproof, integer_kernel
+from . import bit_logic, codeproof, integer_kernel
 from .wasm_binary import Invalid, Reader, read
 
 
@@ -50,6 +50,23 @@ def constant(ops, term):
     return n.as_long() if ops.is_int_value(n) else None
 
 
+def square_word(ops, value):
+    """A square is 0 or 1 modulo four, so clearing its second bit is redundant."""
+    if hasattr(ops, "Int2BV"):
+        if not ops.is_mod(value) or not ops.is_int_value(value.arg(1)):
+            return False
+        if value.arg(1).as_long() < 4 or value.arg(1).as_long() % 4:
+            return False
+        term = value.arg(0)
+        return ops.is_mul(term) and term.num_args() == 2 and term.arg(0).eq(term.arg(1))
+    if value.op != "mod" or not ops.is_int_value(value.args[1]):
+        return False
+    if value.args[1].as_long() < 4 or value.args[1].as_long() % 4:
+        return False
+    term = value.args[0]
+    return term.op == "*" and term.args[0].eq(term.args[1])
+
+
 def binary(proof, op, bits, x, y, live):
     ops = proof.ops
     width = 1 << bits
@@ -74,7 +91,12 @@ def binary(proof, op, bits, x, y, live):
         return q if op == 3 else a-q*b
     if op == 7:
         mask = constant(ops, y)
+        if mask is None and (other := constant(ops, x)) is not None:
+            mask, x = other, y
         if mask is not None:
+            mask &= width-1
+            if mask & 7 == 5 and square_word(ops, x):
+                mask |= 2
             if (mask & (mask+1)) == 0:
                 return x % (mask+1)
             # For a single run of ones, discard bits both above and
@@ -82,6 +104,7 @@ def binary(proof, op, bits, x, y, live):
             unit = mask & -mask
             if mask & (mask+unit) == 0:
                 return (x % (mask+unit)) / unit * unit
+            return bit_logic.Words(ops).masked(x, mask, bits, False)
     if op == 9:  # xor with an all-ones word complements every bit
         if constant(ops, y) == width-1:
             return width-1-x

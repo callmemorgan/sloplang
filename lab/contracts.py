@@ -82,19 +82,31 @@ class Node:
         kind, start, end, ty, text, *children = row
         return cls(kind, start, end, ty, text, tuple(cls.read(item) for item in children))
 
+    def variable_divisor(self):
+        if self.kind == "binary":
+            return self.args[1].text in ("/", "%") and not literal(self.args[2])
+        return (self.kind == "call" and self.args[0].text in ("trunc_div", "trunc_rem")
+                and len(self.args) == 3 and not literal(self.args[2]))
+
+    def has_variable_divisor(self, bounds):
+        # A wrapping contract often spells the word modulus as
+        # T.max-T.min+1. The kernel checks its actual value.
+        def closed(node):
+            if node.kind == "field":
+                return node.args[0].text in bounds and node.args[1].text in ("min", "max")
+            if node.kind in ("add", "sub") or node.kind == "binary" and node.args[1].text == "*":
+                return closed(node.args[0]) and closed(node.args[-1])
+            return literal(node)
+        return any(n.variable_divisor() and not closed(n.args[-1]) for n in preorder(self))
+
     def nonlinear(self):
         # Include contracts and proof statements, even though call graph
         # traversal skips them. A constant on either side is still linear.
         if self.kind == "binary":
             left, op, right = self.args
-            if op.text in ("/", "%") and not literal(right):
-                return True
             if op.text in ("*", "*?", "*%", "*|") and not (literal(left) or literal(right)):
                 return True
-        if (self.kind == "call" and self.args[0].text in ("trunc_div", "trunc_rem")
-                and len(self.args) == 3 and not literal(self.args[2])):
-            return True
-        return any(child.nonlinear() for child in self.args)
+        return self.variable_divisor() or any(child.nonlinear() for child in self.args)
 
     def uses_arrays(self, *, include_all=True):
         if self.kind == "string" or self.ty == "Bytes":

@@ -1,6 +1,6 @@
 """Establish the native process result of an already certified program."""
 
-from . import integer_kernel as kernel, integer_search, replay_terms
+from . import integer_kernel as kernel, integer_search, product_kernel, replay_terms
 from .focus_proof import Failure
 
 
@@ -16,10 +16,10 @@ def status(facts, result, maximum):
     def impossible(question):
         nodes = replay_terms.encode(question)
         try:
-            steps = integer_search.refutation(kernel.Problem(nodes), budget)
+            steps = integer_search.refutation(product_kernel.Problem(nodes, budget), budget)
         except kernel.Unsupported:
             return False
-        kernel.Problem(nodes).refute(steps, kernel.Budget())
+        product_kernel.Problem(nodes, kernel.Budget()).refute(steps, kernel.Budget())
         return True
 
     def witness(question):

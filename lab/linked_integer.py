@@ -1,6 +1,6 @@
 """Discharge a linked-code obligation with independently checked integer steps."""
 
-from . import integer_kernel as kernel, integer_search, replay_terms
+from . import integer_kernel as kernel, integer_search, product_kernel, replay_terms
 from .codeproof import fail
 
 
@@ -30,10 +30,21 @@ def require(proof, condition, message, observed, original):
                 raw = replay_terms.encode([*proof.domain, replay_terms.Not(original)])
                 linked_ranges.find(raw, kernel.Budget(), values=parts)
             mismatch(proof, message, observed, environment)
-        problem = kernel.Problem(question)
+        problem = product_kernel.Problem(question, kernel.Budget())
         try:
             steps = integer_search.refutation(problem, kernel.Budget())
         except kernel.Unsupported as error:
+            # A product can satisfy the linear relaxation but disagree
+            # with its factors. Also try exact inputs near word bounds.
+            if problem.products:
+                budget = kernel.Budget()
+                state = problem.propagate(set(), budget)
+                if state is not None:
+                    parts = integer_search.product_inputs(question, problem, state[1], budget)
+                    if parts is not None:
+                        environment = dict(zip(names, parts, strict=True))
+                        if not value(original, environment):
+                            mismatch(proof, message, observed, environment)
             for suggestion in integer_search.assignments(problem, kernel.Budget()):
                 parts = [suggestion.get(i+1, 0) for i in range(len(names))]
                 # Confirm a counterexample on the instructions before any
@@ -46,7 +57,7 @@ def require(proof, condition, message, observed, original):
             raise error
         # Construct the checker's clauses afresh. No state from search
         # other than the steps themselves can support a successful check.
-        kernel.Problem(question).refute(steps, kernel.Budget())
+        product_kernel.Problem(question, kernel.Budget()).refute(steps, kernel.Budget())
     except kernel.Invalid as exc:
         fail("code_unknown", f"could not decide the code proof for {proof.name}",
              function=proof.name, detail=str(exc))

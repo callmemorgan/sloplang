@@ -50,7 +50,7 @@ def simplify(ops, value, parts):
         if not args or op in ("Int", "Bool", "bool"):
             return expr, bounds.get(identity(expr))
 
-        if op == "mod" and (k := literal(args[1])) is not None and k > 0:
+        if op == "mod" and (k := literal(ops.simplify(args[1]))) is not None and k > 0:
             # Narrowing a 32-bit difference to a byte, for example, can
             # discard all multiples of 256 before doing the subtraction.
             if modulus is not None and k % modulus == 0:
@@ -63,7 +63,7 @@ def simplify(ops, value, parts):
             test, _ = visit(args[0])
             yes, _ = visit(args[1], modulus)
             no, _ = visit(args[2], modulus)
-            return ops.If(test, yes, no), None
+            return (yes if yes.eq(no) else ops.If(test, yes, no)), None
         if op in ("+", "-", "*") and len(args) == 2:
             x, u = visit(args[0], modulus)
             y, v = visit(args[1], modulus)
@@ -87,16 +87,31 @@ def simplify(ops, value, parts):
                 return x+y, u+v-1 if u and v else None
             return x-y, None
         if op == "div" and (k := literal(args[1])) is not None and k > 0:
-            # Division needs the full dividend. For a word assembled as
-            # lo + hi*k with 0 <= lo < k, the quotient is exactly hi.
+            # Dividing (k*x) mod (k*m) by k gives x mod m, even
+            # for negative x. Both k and the word modulus are positive.
             x, bound = visit(args[0])
             head, items = unpack(x)
+            if head == "mod" and (m := literal(items[1])) is not None and m > 0 and m % k == 0:
+                kind, factors = unpack(items[0])
+                if kind == "*" and len(factors) == 2:
+                    for constant, factor in (factors, factors[::-1]):
+                        if literal(constant) == k:
+                            residue, bound = visit(factor, m//k)
+                            if bound is not None and bound <= m//k:
+                                return residue, bound
+                            return residue % (m//k), m//k
+            # For lo + hi*k with 0 <= lo < k, the quotient is hi.
             if head == "+" and len(items) == 2:
                 low, rest = items
                 mul, pair = unpack(rest)
-                if (bounds.get(identity(low), k+1) <= k and mul == "*" and len(pair) == 2
-                        and literal(pair[1]) == k):
-                    return pair[0], bounds.get(identity(pair[0]))
+                if mul == "*" and len(pair) == 2 and (factor := literal(pair[1])) is not None:
+                    width = bounds.get(identity(low))
+                    if width is not None and width <= k and factor == k:
+                        return pair[0], bounds.get(identity(pair[0]))
+                    # Adding k*m to a dividend adds m to its quotient.
+                    # Drop an entire unused high word on a masked read.
+                    if width is not None and modulus is not None and factor % (k*modulus) == 0:
+                        return low/k, (width-1)//k+1
             return x/k, (bound-1)//k+1 if bound else None
 
         # Comparisons, guards and all other operations need exact inputs.

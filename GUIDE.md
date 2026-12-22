@@ -741,7 +741,7 @@ The [status filter](examples/contracts/service.slop) comes with a [saved proof](
 make check-certificate
 ```
 
-This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It creates native proofs for the [TypeScript reader](#prove-the-typescript-reader-from-source) and for the filter with both imports, along with a WebAssembly proof for binary search. It checks all three new proofs and replays 16 saved proofs for the 32-bit WebAssembly target. You do not need Zig or Z3 to run this command. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
+This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It creates native proofs for the [TypeScript reader](#prove-the-typescript-reader-from-source) and for the filter with both imports, along with a WebAssembly proof for binary search. It checks all three new proofs and replays 17 saved proofs for the 32-bit WebAssembly target. You do not need Zig or Z3 to run this command. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
 
 To make a new proof for your native target, [set up verification](#verify-a-program-before-you-run-it) and run both commands from the repository root.
 
@@ -761,7 +761,7 @@ For a module without a `main` function, name a contracted function with `--libra
 ./slop certify examples/contracts/batches.slop --target wasm32-wasi -o build/boxes.proof
 ```
 
-[The certificate checker](design/verification.md#source-proof-certificates) handles linear integer arithmetic, Booleans, reads from typed integer slices, [byte strings](#build-a-byte-search-without-z3), [claims about every index in a range](#find-the-first-maximum), [sequential output](#prove-what-a-program-prints), [owned vectors](#prove-what-an-append-preserves) and [byte counts](#prove-recursion-across-files). It can check loops, recursion, records and variants that use those operations. It stops if it cannot build or check the proof. Other verified programs can still use `./slop check`.
+[The certificate checker](design/verification.md#source-proof-certificates) handles linear integer arithmetic, [products of variables](#prove-a-product-and-a-division), Booleans, reads from typed integer slices, [byte strings](#build-a-byte-search-without-z3), [claims about every index in a range](#find-the-first-maximum), [sequential output](#prove-what-a-program-prints), [owned vectors](#prove-what-an-append-preserves) and [byte counts](#prove-recursion-across-files). It can check loops, recursion, records and variants that use those operations. It stops if it cannot build or check the proof. Other verified programs can still use `./slop check`.
 
 ## Build without Z3 or a saved proof
 
@@ -826,7 +826,7 @@ On Linux x86-64 you can use that new proof to check a real executable, still wit
 
 The executable exits with status zero. Slop checks the exit instructions separately from the source proof.
 
-`--no-z3` changes how Slop searches for a proof. Verification stays on. Try it with linear integer arithmetic, Booleans, [read-only integer slices](#replay-a-proof-about-a-slice), [bounded ranges](#find-the-first-maximum), [byte strings](#build-a-byte-search-without-z3), [owned vectors](#prove-what-an-append-preserves) and [byte counts](#prove-recursion-across-files). The [local search](design/verification.md#local-proof-search) has a work limit. If it cannot finish a proof, the command fails and leaves any previous proof in place. Ordinary `certify` uses Z3 and can find proofs that local search misses.
+`--no-z3` changes how Slop searches for a proof. Verification stays on. Try it with linear integer arithmetic, [products](#prove-a-product-and-a-division), Booleans, [read-only integer slices](#replay-a-proof-about-a-slice), [bounded ranges](#find-the-first-maximum), [byte strings](#build-a-byte-search-without-z3), [owned vectors](#prove-what-an-append-preserves) and [byte counts](#prove-recursion-across-files). The [local search](design/verification.md#local-proof-search) has a work limit. If it cannot finish a proof, the command fails and leaves any previous proof in place. Ordinary `certify` uses Z3 and can find proofs that local search misses.
 
 ## Prove the TypeScript reader from source
 
@@ -998,7 +998,7 @@ With Zig installed, you can also build the WebAssembly version.
 
 Each command replays the source proof and runs a fresh check on the linked instructions for all 4,294,967,296 possible `u32` inputs. Both rechecks work without a linker and never run the supplied file. Add `--json` to see the source evidence under `certificate` and the [linked-code check](design/verification.md#linked-integer-checks) under `executable_proof`.
 
-For your own library, run `./slop certify FILE --library NAME -o PROOF`, using the first function you plan to export for `NAME`. For WebAssembly, use `./slop certify FILE --target wasm32-wasi -o PROOF`. For linear integer and read-only slice programs, you can also [try `--no-z3`](#make-a-proof-without-z3).
+For your own library, run `./slop certify FILE --library NAME -o PROOF`, using the first function you plan to export for `NAME`. For WebAssembly, use `./slop certify FILE --target wasm32-wasi -o PROOF`. For programs within the [supported proof rules](design/verification.md#source-proof-certificates), you can also [try `--no-z3`](#make-a-proof-without-z3).
 
 ## Check every pair of indices
 
@@ -1223,11 +1223,27 @@ pub fn area(w h:u32)->u64 !{}
 ```
 
 ```sh
-./slop check examples/contracts/area.slop
-./slop focus area --file examples/contracts/area.slop --prove --body 'u64(w*h)'
+./slop check examples/contracts/area.slop --no-z3
+./slop focus area --file examples/contracts/area.slop --prove --no-z3 --body 'u64(w*h)'
 ```
 
 The second command fails. For example, 65,536 squared is 4,294,967,296, one more than the largest `u32`. Converting after the multiplication would be too late.
+
+You can also check the compiled `area` function without Z3. On Linux x86-64, build a library with the [saved source proof](examples/contracts/area-native.proof). Then prove the source again and check the instructions in that library.
+
+```sh
+./slop lib examples/contracts/area.slop --export area --proof examples/contracts/area-native.proof -o build/area.so
+./slop lib examples/contracts/area.slop --export area --no-z3 --recheck build/area.so
+```
+
+With Zig installed, try the [WebAssembly proof](examples/contracts/area-wasm.proof).
+
+```sh
+./slop wasm examples/contracts/area.slop --export area --proof examples/contracts/area-wasm.proof -o build/area.wasm
+./slop wasm examples/contracts/area.slop --export area --no-z3 --recheck build/area.wasm
+```
+
+The [product proof](design/verification.md#product-certificates) covers every pair of `u32` inputs. You can recheck a finished file without a linker or permission to run it.
 
 [Signed division](examples/contracts/split.slop) handles two failures. A zero divisor returns `Err(ZeroDivisor)`. Dividing the smallest `i32` by `-1` returns `Err(TooLarge)`. Otherwise the quotient and remainder must reconstruct the dividend.
 

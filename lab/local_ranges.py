@@ -7,10 +7,55 @@ a model of a few instances is never enough to justify a universal claim.
 from . import integer_kernel as kernel, integer_search, range_instances, range_kernel
 
 
+def product_bounds(ground):
+    """Use the declared cell ranges before bounding products of two reads."""
+    # A relaxed product can violate its claimed bound even if the
+    # suggested factors are zero. Do not wait for a bad cell value to
+    # show which universally quantified range to instantiate.
+    reads = [(n[1], n[2]) for n in ground.nodes if n[0] == "read"]
+    used = False
+    for q, (body, _) in list(ground.claims.items()):
+        nodes = ground.source
+        claim = nodes[body]
+        if claim[0] != "and" or len(claim) != 3:
+            continue
+        lower = nodes[claim[1]]
+        if lower[0] not in ("<=", ">="):
+            continue
+        for term in map(nodes.__getitem__, lower[1:]):
+            if term[0] != "read" or nodes[term[2]] != ("bound", 0):
+                continue
+            for name, index in reads:
+                ground.budget.use()
+                if name == term[1] and (q, index) not in ground.seen:
+                    ground.instance([q, index])
+                    used = True
+    return used
+
+
+def adjust_product(nodes, problem, values, budget):
+    """Try changing one factor or output, always evaluating the real product."""
+    for j, i in enumerate(problem.symbols):
+        if nodes[i][0] == "Int":
+            for n in (0, 1, -1):
+                if n == values[j]:
+                    continue
+                budget.use(len(nodes))
+                candidate = values.copy()
+                candidate[j] = n
+                terms = kernel.values_of(nodes, candidate)
+                if terms[-1] is True:
+                    return terms
+    raise kernel.Unsupported("could not find a consistent product assignment")
+
+
 def values_for(ground, pairs):
     """Find values of all terms in one weak, quantifier-free question."""
     lowered = ground.lower(pairs)
-    problem = integer_search.SearchProblem(lowered)
+    problem = integer_search.SearchProblem(lowered, ground.budget)
+    if problem.products and product_bounds(ground):
+        lowered = ground.lower(pairs)
+        problem = integer_search.SearchProblem(lowered, ground.budget)
     # Direct elimination produces short proofs on small inputs. With
     # many clauses, share derived conflicts between alternative paths.
     if len(problem.clauses) >= 80:
@@ -53,7 +98,9 @@ def values_for(ground, pairs):
             ground.budget.use(len(lowered))
             terms = kernel.values_of(lowered, values)
     if terms[-1] is not True:
-        raise kernel.Unsupported("inconsistent candidate for a range proof")
+        if not problem.products:
+            raise kernel.Unsupported("inconsistent candidate for a range proof")
+        terms = adjust_product(lowered, problem, values, ground.budget)
     # Leave irrelevant quantifiers out of the search for instances. Their
     # default truth values in this assignment need no counterexamples.
     inactive = {q for q in ground.claims if problem.symbols[q] not in atoms and -problem.symbols[q] not in atoms}

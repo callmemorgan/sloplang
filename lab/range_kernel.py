@@ -6,7 +6,7 @@ Consequently a refutation of the weaker ground question rules out a real
 model. A solution of that weaker question would prove nothing.
 """
 
-from . import count_kernel, integer_kernel as kernel, slice_terms
+from . import count_kernel, integer_kernel as kernel, product_kernel, slice_terms
 
 
 MAX_INSTANCES = 512
@@ -209,7 +209,7 @@ class Ground:
         return lowered
 
     def problem(self, pairs=None):
-        return kernel.Problem(self.lower(pairs))
+        return product_kernel.Problem(self.lower(pairs), self.budget)
 
 
 def check(nodes, evidence, budget, *, witness):
