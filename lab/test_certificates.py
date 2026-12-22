@@ -252,7 +252,7 @@ class Certificates(unittest.TestCase):
 
     def test_unsupported_unsound_and_inconclusive_runs_preserve_last_good_file(self):
         self.output.write_bytes(b"previous")
-        for name in ("area","divide_or","countdown","parallel_count"):
+        for name in ("area","divide_or","parallel_count"):
             self.denied(lambda: self.write(name), "certificate_profile")
         for edit, code in (("add_one(255)", "precondition"), ("add_one(40)", "postcondition")):
             self.source.write_text(builds.INCREMENT.replace("add_one(41)", edit))

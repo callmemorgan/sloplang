@@ -162,6 +162,10 @@ def is_false(value):
     return is_bool(value) and value.op == "bool" and not value.args[0]
 
 
+def Ints(names):
+    return tuple(Int(name) for name in names.split())
+
+
 def Int(name):
     return Term("Int", "Int", name)
 

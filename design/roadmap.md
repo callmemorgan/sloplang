@@ -67,6 +67,7 @@ A program should say what it promises and carry enough information for the compi
 | V27b · [Local counterexamples](../GUIDE.md#read-a-counterexample-without-z3) · Delivered | Show failing inputs without Z3. Check possible helper results against their bodies and distinguish a loop state from a program input. |
 | V27c · [Prove edits without Z3](../tools/focus.md#prove-edits-without-z3) · Delivered | Reject a broken UTF-8 edit and prove its repair in one Focus session. Keep the file unchanged and prevent a build from accepting draft evidence. |
 | V28a · [Sequential output](verification.md#output-certificates) · Delivered | Prove the bytes written to stdout and stderr without Z3. Check the first-line example, an echo loop and a report with decimal numbers. Reject a missing newline. |
+| V28b · [Vector certificates](verification.md#vector-certificates) · Delivered | Check moves, views, updates and every element of a countdown without Z3. Replay the storage arithmetic at both pointer widths. Reject a push past the allocation limit. |
 
 [Try a small edit](../tools/focus.md#prove-a-generic-variant) that breaks a contract at one integer width and leaves the other intact.
 

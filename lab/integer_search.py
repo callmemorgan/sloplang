@@ -598,9 +598,10 @@ def back_substitute(trail, budget, *, upper=False):
     return chosen
 
 
-def evidence(nodes, budget):
+def evidence(nodes, budget, *, problem=None):
     """Propose a witness or a refutation. Neither is a verification result."""
-    problem = kernel.Problem(nodes)
+    if problem is None:
+        problem = kernel.Problem(nodes)
     if problem.propagate(set(), budget) is None:
         return {"refutation": []}
     # A single flipped bit often distinguishes a real contract from a
@@ -620,5 +621,15 @@ def evidence(nodes, budget):
         budget.use(len(nodes))
         if kernel.matches(nodes, values):
             return {"witness": values}
+    # A relaxed product can receive a value inconsistent with its factors.
+    # Try small exact inputs before abandoning such a candidate.
+    if getattr(problem, "products", None) and len(problem.symbols) <= 8:
+        from itertools import product
+        for choices in product((0, 1), repeat=len(problem.symbols)):
+            budget.use(len(nodes))
+            values = [n if nodes[i][0] == "Int" else bool(n)
+                      for i, n in zip(problem.symbols, choices, strict=True)]
+            if kernel.matches(nodes, values):
+                return {"witness": values}
     # Running out of candidate assignments is never evidence of impossibility.
     return {"refutation": refutation(problem, budget)}

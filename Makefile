@@ -260,6 +260,8 @@ check-certificate: ready
 	    --target wasm32-wasi --recheck examples/contracts/peek-wasm.proof
 	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/first_line.slop \
 	    --target wasm32-wasi --recheck examples/contracts/first_line-wasm.proof
+	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/countdown.slop \
+	    --target wasm32-wasi --recheck examples/contracts/countdown-wasm.proof
 
 # Each group runs independently after the compiler and suite runner exist.
 # Use make -j2 check-verified to run two at a time on a small worker.
@@ -287,7 +289,7 @@ verified-replay:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
 	    lab.test_certificates lab.test_slice_certificates lab.test_range_certificates lab.test_byte_certificates \
 	    lab.test_integer_kernel lab.test_local_witness lab.test_local_focus lab.test_proof_build \
-	    lab.test_linked_proof lab.test_linked_ranges lab.test_output_certificates \
+	    lab.test_linked_proof lab.test_linked_ranges lab.test_output_certificates lab.test_vector_certificates \
 	    lab.test_module_proofs
 
 check-verified: verified-language verified-data verified-code verified-replay

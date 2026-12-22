@@ -456,7 +456,7 @@ class Program:
         if self.storage:
             self.storage["lexical_checks"] = loan_check.check(self)
             try:
-                self.storage.update(storage.verify_model(self.data["usize_bits"]))
+                self.storage.update(storage.verify_model(self.data["usize_bits"], self.evidence))
             except (OSError, ValueError) as exc:
                 f = self.targets[0]
                 self.reject(f, f.node.args[0], "storage_model", str(exc))
@@ -2160,7 +2160,7 @@ class Check:
             self.require_bytes(operands[0], node)
         if view.labels and op in ("set", "push"):
             operands[-1] = static_calls.require(self, operands[-1], view.element, node).tag
-        updated, result = storage.change(view, op, operands, self.active(path), self.prove, node,
+        updated, result = storage.change(self.ops, view, op, operands, self.active(path), self.prove, node,
                                          self.program.bounds, self.program.static.types)
         if op == "pop":
             result = view.decode(result)

@@ -5,12 +5,10 @@ import json
 from pathlib import Path
 import sys
 
-import z3
-
 if __package__:
-    from .prove_range import OPTIONS, Proof
+    from .runtime_proof import model
 else:
-    from prove_range import OPTIONS, Proof
+    from runtime_proof import model
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,44 +37,44 @@ def source_digest():
     return sha256(code).hexdigest()
 
 
-def byte_arithmetic():
+def byte_arithmetic(evidence=None):
     # Universal lemmas for any object size and signed pointer limit. Model
     # floor(limit / width) by the division algorithm, with no fixed width.
-    p = Proof("QF_NIA")
-    width, maximum, slots, remainder, cap, i = z3.Ints("width maximum slots remainder cap i")
-    division = z3.And(width > 0, slots >= 0, maximum == slots * width + remainder,
-                      remainder >= 0, remainder < width)
-    p.prove("allocation fits ptrdiff", z3.And(division, cap >= 0, cap <= slots),
-            z3.And(slots <= maximum, cap * width >= 0, cap * width <= maximum))
-    p.prove("larger allocations exceed ptrdiff", z3.And(division, cap > slots),
+    ops, p = model("vector", "QF_NIA", evidence)
+    width, maximum, slots, remainder, cap, i = ops.Ints("width maximum slots remainder cap i")
+    division = ops.And(width > 0, slots >= 0, maximum == slots * width + remainder,
+                       remainder >= 0, remainder < width)
+    p.prove("allocation fits ptrdiff", ops.And(division, cap >= 0, cap <= slots),
+            ops.And(slots <= maximum, cap * width >= 0, cap * width <= maximum))
+    p.prove("larger allocations exceed ptrdiff", ops.And(division, cap > slots),
             cap * width > maximum)
     # Applies to both memcpy destinations and typed indexing, including pop.
     p.prove("complete element fits allocation",
-            z3.And(width > 0, i >= 0, i < cap, cap * width <= maximum),
-            z3.And(i * width >= 0, i * width + width <= cap * width,
-                   i * width + width <= maximum))
-    lo, hi = z3.Ints("lo hi")
-    span = z3.And(width > 0, 0 <= lo, lo < hi, hi <= cap, cap * width <= maximum)
+            ops.And(width > 0, i >= 0, i < cap, cap * width <= maximum),
+            ops.And(i * width >= 0, i * width + width <= cap * width,
+                    i * width + width <= maximum))
+    lo, hi = ops.Ints("lo hi")
+    span = ops.And(width > 0, 0 <= lo, lo < hi, hi <= cap, cap * width <= maximum)
     offset = lo * width
     size = (hi - lo) * width
     p.prove("nonempty slice offset and byte span fit the allocation", span,
-            z3.And(0 <= offset, 0 < size, offset + size == hi * width,
-                   offset + size <= cap * width, offset + size <= maximum))
+            ops.And(0 <= offset, 0 < size, offset + size == hi * width,
+                    offset + size <= cap * width, offset + size <= maximum))
     return p.goals
 
 
-def growth(cap, need, slots):
-    initial = z3.If(cap == 0, 16, cap)
-    changed = z3.If(z3.And(initial < need, initial <= slots / 2), initial * 2, initial)
-    return z3.If(changed < need, need, changed)
+def growth(ops, cap, need, slots):
+    initial = ops.If(cap == 0, 16, cap)
+    changed = ops.If(ops.And(initial < need, initial <= slots / 2), initial * 2, initial)
+    return ops.If(changed < need, need, changed)
 
 
 def valid_index(i, length):
     return i < length
 
 
-def valid_slice(lo, hi, length):
-    return z3.And(lo <= hi, hi <= length)
+def valid_slice(ops, lo, hi, length):
+    return ops.And(lo <= hi, hi <= length)
 
 
 def slice_length(lo, hi):
@@ -96,80 +94,86 @@ def after_drop(length):
     return length - 1
 
 
-def check_width(bits):
-    p = Proof("QF_LIA")
+def check_width(bits, evidence=None):
+    ops, p = model("vector", "QF_LIA", evidence)
     maximum = 2**bits - 1
     ptrdiff = maximum // 2
-    length, cap, slots, i = z3.Ints("length cap slots i")
-    valid = z3.And(0 <= length, length <= cap, cap <= slots, slots <= ptrdiff)
+    length, cap, slots, i = ops.Ints("length cap slots i")
+    valid = ops.And(0 <= length, length <= cap, cap <= slots, slots <= ptrdiff)
     need = length + 1
-    growing = z3.And(valid, need > cap)
-    new = growth(cap, need, slots)
-    p.prove("checked successor fits usize", valid, z3.And(length < need, need <= maximum))
-    p.prove("reuse reaches next free slot", z3.And(valid, need <= cap), length < cap)
-    p.prove("growth arithmetic fits usize", growing, z3.And(cap < new, new <= maximum))
+    growing = ops.And(valid, need > cap)
+    new = growth(ops, cap, need, slots)
+    p.prove("checked successor fits usize", valid, ops.And(length < need, need <= maximum))
+    p.prove("reuse reaches next free slot", ops.And(valid, need <= cap), length < cap)
+    p.prove("growth arithmetic fits usize", growing, ops.And(cap < new, new <= maximum))
     p.prove("successful push preserves length and capacity",
-            z3.And(growing, new <= slots), z3.And(length < new, need <= new, new <= ptrdiff))
+            ops.And(growing, new <= slots), ops.And(length < new, need <= new, new <= ptrdiff))
     p.prove("insufficient space fails the allocation guard",
-            z3.And(growing, need > slots), new > slots)
+            ops.And(growing, need > slots), new > slots)
     # A fresh allocation requests at least 16 slots, even for a single push.
     p.prove("growth with room for the minimum fits",
-            z3.And(growing, need <= slots, slots >= 16), new <= slots)
+            ops.And(growing, need <= slots, slots >= 16), new <= slots)
     p.prove("read and replacement use a live slot",
-            z3.And(valid, 0 <= i, i <= maximum, valid_index(i, length)),
-            z3.And(i < length, i < cap))
+            ops.And(valid, 0 <= i, i <= maximum, valid_index(i, length)),
+            ops.And(i < length, i < cap))
     p.prove("end and unused capacity rejected",
-            z3.And(valid, length <= i, i <= maximum), z3.Not(valid_index(i, length)))
+            ops.And(valid, length <= i, i <= maximum), ops.Not(valid_index(i, length)))
     p.prove("zero length rejects pop",
-            z3.And(valid, length == 0), z3.Not(can_pop(length)))
+            ops.And(valid, length == 0), ops.Not(can_pop(length)))
     p.prove("pop reads the last live element",
-            z3.And(valid, can_pop(length)),
-            z3.And(0 <= last(length), last(length) < cap, last(length) + 1 == length))
-    lo, hi, j, k = z3.Ints("lo hi j k")
-    bounds = z3.And(valid, 0 <= lo, lo <= maximum, 0 <= hi, hi <= maximum)
-    accepted = valid_slice(lo, hi, length)
+            ops.And(valid, can_pop(length)),
+            ops.And(0 <= last(length), last(length) < cap, last(length) + 1 == length))
+    lo, hi, j, k = ops.Ints("lo hi j k")
+    bounds = ops.And(valid, 0 <= lo, lo <= maximum, 0 <= hi, hi <= maximum)
+    accepted = valid_slice(ops, lo, hi, length)
     count = slice_length(lo, hi)
     p.prove("slice rejects a reversed or past-end range",
-            z3.And(bounds, z3.Or(lo > hi, hi > length)), z3.Not(accepted))
+            ops.And(bounds, ops.Or(lo > hi, hi > length)), ops.Not(accepted))
     p.prove("slice admits the full range and every subrange",
-            z3.And(bounds, lo <= hi, hi <= length),
-            z3.And(accepted, 0 <= count, count <= length, lo + count == hi))
+            ops.And(bounds, lo <= hi, hi <= length),
+            ops.And(accepted, 0 <= count, count <= length, lo + count == hi))
     p.prove("empty slice has no valid index",
-            z3.And(bounds, accepted, lo == hi, i >= 0), z3.Not(valid_index(i, count)))
+            ops.And(bounds, accepted, lo == hi, i >= 0), ops.Not(valid_index(i, count)))
     p.prove("slice index selects a live original slot",
-            z3.And(bounds, accepted, 0 <= i, valid_index(i, count)),
-            z3.And(lo <= lo+i, lo+i < hi, lo+i < length, lo+i < cap))
+            ops.And(bounds, accepted, 0 <= i, valid_index(i, count)),
+            ops.And(lo <= lo+i, lo+i < hi, lo+i < length, lo+i < cap))
     p.prove("nested slice lies in the original interval",
-            z3.And(bounds, accepted, 0 <= j, 0 <= k, valid_slice(j, k, count)),
-            z3.And(lo <= lo+j, lo+j <= lo+k, lo+k <= hi, lo+k <= maximum,
-                   valid_slice(lo+j, lo+k, length), slice_length(lo+j, lo+k) == k-j))
+            ops.And(bounds, accepted, 0 <= j, 0 <= k, valid_slice(ops, j, k, count)),
+            ops.And(lo <= lo+j, lo+j <= lo+k, lo+k <= hi, lo+k <= maximum,
+                    valid_slice(ops, lo+j, lo+k, length), slice_length(lo+j, lo+k) == k-j))
     # For a nonempty prefix, reset retires exactly the next live slot.
     # This models the slot arithmetic, not the behavior of the destructor.
     rest = after_drop(length)
-    p.prove("reset step stays in bounds and decreases", z3.And(valid, length > 0),
-            z3.And(0 <= rest, rest < length, rest < cap))
+    p.prove("reset step stays in bounds and decreases", ops.And(valid, length > 0),
+            ops.And(0 <= rest, rest < length, rest < cap))
     p.prove("reset removes exactly the last live index",
-            z3.And(valid, length > 0, 0 <= i, i < length),
-            z3.Xor(i < rest, i == rest))
+            ops.And(valid, length > 0, 0 <= i, i < length),
+            (i < rest) != (i == rest))
     p.prove("cleared or moved owner has no live slot",
-            z3.And(valid, 0 <= i, i <= maximum), z3.Not(valid_index(i, 0)))
-    extra, header = z3.Ints("extra header")
+            ops.And(valid, 0 <= i, i <= maximum), ops.Not(valid_index(i, 0)))
+    extra, header = ops.Ints("extra header")
     requested = length + extra
-    extending = z3.And(valid, slots == ptrdiff, 0 <= extra, requested <= ptrdiff)
-    reserved = z3.If(requested <= cap, cap, growth(cap, requested, slots))
+    extending = ops.And(valid, slots == ptrdiff, 0 <= extra, requested <= ptrdiff)
+    reserved = ops.If(requested <= cap, cap, growth(ops, cap, requested, slots))
     p.prove("byte extension has room for the complete suffix", extending,
-            z3.And(length <= requested, requested <= reserved, reserved <= ptrdiff))
-    p.prove("a byte extension writes after the old prefix", z3.And(extending, 0 <= i, i < extra),
-            z3.And(length <= length+i, length+i < reserved, length+i < requested))
+            ops.And(length <= requested, requested <= reserved, reserved <= ptrdiff))
+    p.prove("a byte extension writes after the old prefix", ops.And(extending, 0 <= i, i < extra),
+            ops.And(length <= length+i, length+i < reserved, length+i < requested))
     header_bound = 3 * (bits // 8)
-    snapshot = z3.And(0 <= header, header <= header_bound, 0 <= length, length <= ptrdiff - header_bound)
-    block = z3.If(length > 4096, length, 16384)
+    snapshot = ops.And(0 <= header, header <= header_bound, 0 <= length, length <= ptrdiff - header_bound)
+    block = ops.If(length > 4096, length, 16384)
     p.prove("a snapshot fits its arena block and header", snapshot,
-            z3.And(length <= block, block + header <= ptrdiff))
+            ops.And(length <= block, block + header <= ptrdiff))
     return {"usize_max": maximum, "ptrdiff_max": ptrdiff, "goals": p.goals}
 
 
 def verify():
+    import z3
+    if __package__:
+        from .prove_range import OPTIONS
+    else:
+        from prove_range import OPTIONS
+
     if source_digest() != HELPERS:
         raise ValueError("review changed vector helpers and their model")
     return {
@@ -186,6 +190,7 @@ def verify():
 
 
 if __name__ == "__main__":
+    import z3
     try:
         print(json.dumps(verify(), indent=2))
     except (OSError, ValueError, z3.Z3Exception) as error:

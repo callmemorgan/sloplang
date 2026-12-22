@@ -365,6 +365,12 @@ def count(n, what):
     return f"{n} {what}" + ("" if n == 1 else "s")
 
 
+def question_count(certificate):
+    model = certificate.get("model_questions", 0)
+    source = count(certificate["questions"] - model, "source question")
+    return source + " and " + count(model, "runtime model question") if model else source
+
+
 def proof_counts(rows):
     for key, label in (("assertions", "prove statement"), ("proof_calls", "proof call"),
                        ("ghosts", "ghost binding")):
@@ -422,7 +428,7 @@ def main(compiler, project, name, *args):
             for detail in proof_counts(result["functions"]):
                 lines[0] += "  ·  " + detail
             if "certificate" in result:
-                questions = count(result["certificate"]["questions"], "source question")
+                questions = question_count(result["certificate"])
                 lines.append(f"Generated and replayed {questions} without Z3")
             lines.extend(assumptions(result))
             for rule in result.get("invariants", []):

@@ -328,7 +328,7 @@ fn main()->Unit = ()
             with self.assertRaises(verified.Failure) as raised:
                 verified.confirm(command, report["revision"], storage=report["storage"])
             self.assertEqual(raised.exception.fields["code"], "stale_context")
-        with patch.object(prove_vector, "growth", side_effect=lambda cap, need, slots: cap):
+        with patch.object(prove_vector, "growth", side_effect=lambda ops, cap, need, slots: cap):
             self.verify(COUNTDOWN, "storage_model", cache=cache)
         edited = COUNTDOWN.replace("xs.push(n)", "xs.push(n +% 1)")
         bad = self.verify(edited, "postcondition", cache=cache)

@@ -6,6 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import z3
+
 from lab import prove_vector as vector
 
 
@@ -32,16 +34,16 @@ class VectorProof(unittest.TestCase):
 
     def test_broken_helpers_have_counterexamples(self):
         for name, change, reason in (
-            ("growth", lambda cap, need, slots: cap, "growth arithmetic"),
+            ("growth", lambda ops, cap, need, slots: cap, "growth arithmetic"),
             ("valid_index", lambda i, n: i <= n, "live slot"),
             ("can_pop", lambda n: n >= 0, "zero length"),
-            ("valid_slice", lambda lo, hi, n: hi <= n, "slice rejects"),
-            ("valid_slice", lambda lo, hi, n: lo <= hi, "slice rejects"),
+            ("valid_slice", lambda ops, lo, hi, n: hi <= n, "slice rejects"),
+            ("valid_slice", lambda ops, lo, hi, n: lo <= hi, "slice rejects"),
             ("slice_length", lambda lo, hi: hi - lo + 1, "slice admits"),
             ("last", lambda n: n, "last live element"),
             ("after_drop", lambda n: n, "reset step"),
             ("after_drop", lambda n: n - 2, "reset step"),
-            ("after_drop", lambda n: vector.z3.If(n > 1, n - 2, n - 1), "removes exactly"),
+            ("after_drop", lambda n: z3.If(n > 1, n - 2, n - 1), "removes exactly"),
         ):
             for bits in (32, 64):
                 with self.subTest(name=name, bits=bits), patch.object(vector, name, change):

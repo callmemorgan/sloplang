@@ -12,7 +12,8 @@ SLICE_FORMAT = "slop-slice-1"
 RANGE_FORMAT = "slop-range-1"
 BYTE_FORMAT = "slop-bytes-1"
 OUTPUT_FORMAT = "slop-output-1"
-RANGE_FORMATS = (RANGE_FORMAT, BYTE_FORMAT, OUTPUT_FORMAT)
+VECTOR_FORMAT = "slop-vector-1"
+RANGE_FORMATS = (RANGE_FORMAT, BYTE_FORMAT, OUTPUT_FORMAT, VECTOR_FORMAT)
 MAX_SIZE = 8 * 1024 * 1024
 MAX_QUESTIONS = 8192
 MAX_WORK = 20_000_000
@@ -66,21 +67,22 @@ def parse(data):
 
 
 def profile(program):
-    if not program.storage:
-        if program.logic == "QF_LIA":
-            return FORMAT
-        if program.logic == "QF_AUFLIA":
-            return SLICE_FORMAT
-        if program.logic == "AUFLIA":
-            if not program.byte_terms and not program.output.expand:
-                return RANGE_FORMAT
-            from .induction import preorder
-            excluded = {"count_byte", "sum_chunks", "try_sum_chunks"}
-            groups = (program.functions, program.layouts, program.union_decls)
-            if not any(node.kind in ("call", "implicit_call") and node.args[0].text in excluded
-                       for group in groups for item in group.values() for node in preorder(item.node)):
-                return OUTPUT_FORMAT if program.output.expand else BYTE_FORMAT
-    reject("certificates support linear integers, Booleans, read-only slices, bytes, bounded all and sequential output",
+    if program.logic == "QF_LIA":
+        return FORMAT
+    if program.logic == "QF_AUFLIA":
+        return SLICE_FORMAT
+    if program.logic == "AUFLIA":
+        from .induction import preorder
+        excluded = {"count_byte", "sum_chunks", "try_sum_chunks"}
+        groups = (program.functions, program.layouts, program.union_decls)
+        if not any(node.kind in ("call", "implicit_call") and node.args[0].text in excluded
+                   for group in groups for item in group.values() for node in preorder(item.node)):
+            if program.storage:
+                return VECTOR_FORMAT
+            if program.output.expand:
+                return OUTPUT_FORMAT
+            return BYTE_FORMAT if program.byte_terms else RANGE_FORMAT
+    reject("certificates support linear integers, Booleans, slices, bytes, bounded all, sequential output and vectors",
            "certificate_profile")
 
 
@@ -94,6 +96,8 @@ class Evidence:
         self.document = parse(data) if self.replaying else {"questions": []}
         self.questions = self.document["questions"]
         self.budget = kernel.Budget(MAX_WORK)
+        self.model_questions = 0
+        self.model_budget = self.search_budget or kernel.Budget(MAX_WORK)
         self.count = self.witnesses = self.probes = self.clause_queries = self.case_queries = 0
         self.bound = False
         self.incomplete = False
@@ -119,9 +123,52 @@ class Evidence:
         self.document["unit"] = unit
         self.bound = True
 
-    def question(self, fn, site, facts):
+    def register(self, location, nodes):
         if not self.bound or self.count >= MAX_QUESTIONS:
             reject("certificate question limit exceeded", "certificate_limit")
+        self.count += 1
+        return sha256(packed((location, nodes))).hexdigest()
+
+    def model(self, helper, goal, facts, *, reachable):
+        """Check one scalar question in a pinned runtime model."""
+        from . import product_kernel, replay_terms
+
+        try:
+            nodes = replay_terms.encode(facts)
+            key = self.register(("runtime", helper, goal), nodes)
+            self.budget.use(len(nodes))
+            self.model_questions += 1
+            if self.replaying:
+                if self.count > len(self.questions):
+                    reject(f"missing runtime question for {goal}")
+                row = self.questions[self.count-1]
+                if row.get("question") != key:
+                    reject(f"runtime question does not match {goal}")
+            else:
+                from . import integer_search
+
+                problem = product_kernel.Problem(nodes, self.model_budget)
+                if reachable:
+                    answer = integer_search.evidence(nodes, self.model_budget, problem=problem)
+                else:
+                    answer = {"refutation": integer_search.refutation(problem, self.model_budget)}
+                row = dict(answer, question=key)
+            if reachable:
+                if "witness" not in row:
+                    raise kernel.Invalid("missing example for the model premises")
+                kernel.evaluate(nodes, row["witness"])
+                self.witnesses += 1
+            else:
+                if "refutation" not in row:
+                    raise kernel.Invalid("missing proof of the runtime claim")
+                product_kernel.Problem(nodes, self.budget).refute(row["refutation"], self.budget)
+            if not self.replaying:
+                self.questions.append(row)
+        except kernel.Invalid as exc:
+            reject(f"cannot certify {helper} model goal {goal}. {exc}",
+                   "certificate_invalid" if self.replaying else "certificate_open")
+
+    def question(self, fn, site, facts):
         if self.uses_kernel:
             from . import replay_terms
             nodes, variables = replay_terms.encode(facts), ()
@@ -129,8 +176,7 @@ class Evidence:
             from . import integer_terms
             nodes, variables = integer_terms.encode(facts, ranges=self.format in RANGE_FORMATS)
         location = (fn.file, fn.node.start, site.start if site is not None else None)
-        key = sha256(packed((location, nodes))).hexdigest()
-        self.count += 1
+        key = self.register(location, nodes)
         # Bind the question to the original reads and array identities
         # before reproducing the finite scalar question on each path.
         if self.format == SLICE_FORMAT:
@@ -238,7 +284,8 @@ class Evidence:
             reject("the certificate includes missing or unused questions")
         return {"format": self.format, "replayed": self.replaying, "questions": self.count,
                 "witnesses": self.witnesses, "refutations": self.count-self.witnesses,
-                "solver_queries": 0 if self.uses_kernel else self.count+self.probes,
+                "solver_queries": 0 if self.uses_kernel else self.count-self.model_questions+self.probes,
+                **({"model_questions": self.model_questions} if self.model_questions else {}),
                 **({"generator": "local_ranges" if self.format in RANGE_FORMATS else "integer_search"}
                    if self.search_budget else {}),
                 **({"instance_queries": self.probes-self.clause_queries-self.case_queries,

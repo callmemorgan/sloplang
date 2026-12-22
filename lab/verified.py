@@ -12,7 +12,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lab import certificates
-from lab.focus_proof import Failure, ProofCache, assumptions, count, explain, human, native, proof_counts
+from lab.focus_proof import Failure, ProofCache, assumptions, count, explain, human, native, proof_counts, question_count
 
 
 def confirm(command, revision, *, storage=None, output=None, parallel=None):
@@ -178,9 +178,9 @@ def describe(report, as_json):
         summary += " · vector contents and bounds"
     proof = report.get("certificate", {})
     if "path" in proof:
-        summary += "\nReplayed " + count(proof["questions"], "source question")
+        summary += "\nReplayed " + question_count(proof)
     elif proof.get("replayed") and "generator" in proof:
-        summary += "\nGenerated and replayed " + count(proof["questions"], "source question") + " without Z3"
+        summary += "\nGenerated and replayed " + question_count(proof) + " without Z3"
     if "executable_proof" in report:
         proof = report["executable_proof"]
         summary += f'\nVerified {proof["format"]}'

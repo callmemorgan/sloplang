@@ -6,7 +6,7 @@ import subprocess
 import unittest
 
 from bootstrap.test_file_input import build_c
-from lab import focus_proof, test_focus_proof as focus, test_induction as loops, test_storage as storage, verified
+from lab import focus_proof, test_focus_proof as focus, test_induction as loops, test_storage as storage
 from lab.test_slice_contracts import unpack
 from tools import certify
 
@@ -166,10 +166,11 @@ fn main()->usize !{state,alloc} ensures out==0 = {
         self.assertIn(f"sizeof(ty_{ty})".encode(), code)
         self.verify(source.replace("f(255)==0", "f(255)==1"), "postcondition")
         self.entry.write_text(source)
-        # Saving a proof still requires a supported certificate theory.
-        with self.assertRaises(verified.Failure) as caught:
-            certify.certify(self.entry, compiler=focus.SLOPC, output=self.root/"invalid.proof")
-        self.assertEqual(caught.exception.fields["code"], "certificate_profile")
+        proof = self.root/"map.proof"
+        certify.certify(self.entry, compiler=focus.SLOPC, output=proof, no_z3=True)
+        replay = certify.certify(self.entry, compiler=focus.SLOPC, recheck=proof)
+        self.assertEqual(replay["storage"], r["storage"])
+        self.assertEqual(replay["certificate"]["solver_queries"], 0)
 
     def test_a_shared_table_obeys_the_selected_functions_precondition(self):
         source = PREFIX+"""fn read(in table:Vec[Action],i:usize,n:u8)->u8

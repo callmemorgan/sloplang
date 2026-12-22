@@ -690,8 +690,8 @@ pub fn replace(mut table:Vec[Action],i:usize,next:Action)->Action !{state}
 The second promise covers every entry. Slot `i` gets `next`, and every other slot keeps its old function. Try writing to slot 0 every time.
 
 ```sh
-./slop run examples/contracts/routes.slop
-./slop focus replace --file examples/contracts/routes.slop --prove \
+./slop run examples/contracts/routes.slop --no-z3
+./slop focus replace --file examples/contracts/routes.slop --prove --no-z3 \
   --replace 'table.set(i,next)' 'table.set(0,next)'
 ```
 
@@ -741,7 +741,7 @@ The [status filter](examples/contracts/service.slop) comes with a [saved proof](
 make check-certificate
 ```
 
-This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It creates native proofs for the [TypeScript reader](#prove-the-typescript-reader-from-source) and for the filter with both imports, along with a WebAssembly proof for binary search. It checks all three new proofs and replays 14 saved proofs for the 32-bit WebAssembly target. You do not need Zig or Z3 to run this command. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
+This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It creates native proofs for the [TypeScript reader](#prove-the-typescript-reader-from-source) and for the filter with both imports, along with a WebAssembly proof for binary search. It checks all three new proofs and replays 15 saved proofs for the 32-bit WebAssembly target. You do not need Zig or Z3 to run this command. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
 
 To make a new proof for your native target, [set up verification](#verify-a-program-before-you-run-it) and run both commands from the repository root.
 
@@ -761,7 +761,7 @@ For a module without a `main` function, name a contracted function with `--libra
 ./slop certify examples/contracts/batches.slop --target wasm32-wasi -o build/boxes.proof
 ```
 
-[The certificate checker](design/verification.md#source-proof-certificates) handles linear integer arithmetic, Booleans, reads from typed integer slices, [byte strings](#build-a-byte-search-without-z3), [claims about every index in a range](#find-the-first-maximum) and [sequential output](#prove-what-a-program-prints). It can check loops, recursion, records and variants that use those operations. It stops if it cannot build or check the proof. Other verified programs can still use `./slop check`.
+[The certificate checker](design/verification.md#source-proof-certificates) handles linear integer arithmetic, Booleans, reads from typed integer slices, [byte strings](#build-a-byte-search-without-z3), [claims about every index in a range](#find-the-first-maximum), [sequential output](#prove-what-a-program-prints) and [owned vectors](#prove-what-an-append-preserves). It can check loops, recursion, records and variants that use those operations. It stops if it cannot build or check the proof. Other verified programs can still use `./slop check`.
 
 ## Build without Z3 or a saved proof
 
@@ -826,7 +826,7 @@ On Linux x86-64 you can use that new proof to check a real executable, still wit
 
 The executable exits with status zero. Slop checks the exit instructions separately from the source proof.
 
-`--no-z3` changes how Slop searches for a proof. Verification stays on. Try it with linear integer arithmetic, Booleans, [read-only integer slices](#replay-a-proof-about-a-slice), [bounded ranges](#find-the-first-maximum) and [byte strings](#build-a-byte-search-without-z3). The [local search](design/verification.md#local-proof-search) has a work limit. If it cannot finish a proof, the command fails and leaves any previous proof in place. Ordinary `certify` uses Z3 and can find proofs that local search misses.
+`--no-z3` changes how Slop searches for a proof. Verification stays on. Try it with linear integer arithmetic, Booleans, [read-only integer slices](#replay-a-proof-about-a-slice), [bounded ranges](#find-the-first-maximum), [byte strings](#build-a-byte-search-without-z3) and [owned vectors](#prove-what-an-append-preserves). The [local search](design/verification.md#local-proof-search) has a work limit. If it cannot finish a proof, the command fails and leaves any previous proof in place. Ordinary `certify` uses Z3 and can find proofs that local search misses.
 
 ## Prove the TypeScript reader from source
 
@@ -1395,8 +1395,8 @@ Both calls in `main` start at 255. The 8-bit counter wraps to zero and the 16-bi
 Run the [countdown](examples/contracts/countdown.slop) example. It builds a vector from `n` down to 1, moves the result to its caller, reads the first value through a view and pops the last one.
 
 ```sh
-./slop check examples/contracts/countdown.slop --json
-./slop run examples/contracts/countdown.slop
+./slop check examples/contracts/countdown.slop --no-z3 --json
+./slop run examples/contracts/countdown.slop --no-z3
 ```
 
 The contract on `append` promises three things. The vector grows by one, the new slot holds `n` and every earlier slot keeps its value.
@@ -1408,7 +1408,14 @@ ensures xs.len==old(xs.len)+1 && xs[old(xs.len)]==n &&
 
 Here `old(xs[j])` reads slot `j` at function entry. Only the proof uses that earlier state. The executable never copies the vector for this clause. [Try an append that overwrites a previous value](tools/focus.md#prove-an-append).
 
-Slop checks that the requested storage fits on the target. The proof assumes that allocation succeeds. The inner block in `main` ends the view before the call to `pop`. [See what the storage proof covers](design/verification.md#owned-vectors).
+The inner block in `main` ends the view before the call to `pop`. Slop checks that the requested storage fits on the target and assumes allocation succeeds. You can also [replay the saved proof](examples/contracts/countdown-wasm.proof) for a 32-bit target without installing Z3 or Zig.
+
+```sh
+./slop certify examples/contracts/countdown.slop --target wasm32-wasi \
+  --recheck examples/contracts/countdown-wasm.proof
+```
+
+Expect 31 witnesses, 44 refutations and `0 solver queries`. Of the 75 questions, 25 come from the Slop code and 50 check the [runtime’s storage arithmetic](design/verification.md#vector-certificates).
 
 ## Prove what a program prints
 

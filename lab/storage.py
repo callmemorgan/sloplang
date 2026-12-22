@@ -84,7 +84,7 @@ def profile(functions, bounds, records, results, static_types=()):
     return report
 
 
-def verify_model(bits):
+def verify_model(bits, evidence=None):
     if __package__:
         from . import prove_vector
     else:
@@ -93,48 +93,44 @@ def verify_model(bits):
     # slots and byte offsets. C operations and the allocator remain trusted.
     if prove_vector.source_digest() != prove_vector.HELPERS:
         raise ValueError("review changed vector helpers and their model")
-    goals = prove_vector.byte_arithmetic() + prove_vector.check_width(bits)["goals"]
+    goals = prove_vector.byte_arithmetic(evidence) + prove_vector.check_width(bits, evidence)["goals"]
     return {"runtime_helpers_sha256": prove_vector.HELPERS, "arithmetic_checks": len(goals)}
 
 
-def extend(data, length, view):
+def extend(ops, data, length, view):
     """Overwrite just the appended region, including nonzero source offsets."""
-    import z3
-
     if view.literal is not None and len(view.literal) <= 128:
         for i, byte in enumerate(view.literal):
-            data = z3.Store(data, length+i, byte)
+            data = ops.Store(data, length+i, byte)
         return data
-    i = z3.Int("extend_index")
-    return z3.Lambda(i, z3.If(i < length, data[i], view.data[view.start + (i-length)]))
+    i = ops.Int("extend_index")
+    return ops.Lambda(i, ops.If(i < length, data[i], view.data[view.start + (i-length)]))
 
 
-def change(view, op, args, guard, prove, node, bounds, static_types=()):
+def change(ops, view, op, args, guard, prove, node, bounds, static_types=()):
     """Each version is immutable, so old values and copies retain their cells."""
-    import z3
-
     size = view.length
-    zero = z3.IntVal(0)
+    zero = ops.IntVal(0)
     data = view.data
     result = None
     if op in ("push", "extend"):
-        extra = z3.IntVal(1) if op == "push" else args[0].length
+        extra = ops.IntVal(1) if op == "push" else args[0].length
         maximum = limit(bounds, view.element, static_types)
-        prove(z3.Implies(guard, size + extra <= maximum), node, "storage_limit",
+        prove(ops.Implies(guard, size + extra <= maximum), node, "storage_limit",
               "the vector may exceed the target allocation limit",
-              outcome={"length": size, "additional": extra, "limit": z3.IntVal(maximum)})
+              outcome={"length": size, "additional": extra, "limit": ops.IntVal(maximum)})
         if op == "push":
-            data = z3.Store(data, size, args[0])
+            data = ops.Store(data, size, args[0])
         else:
-            data = extend(data, size, args[0])
+            data = extend(ops, data, size, args[0])
         size = size + extra
     elif op == "set":
         i, value = args
-        prove(z3.Implies(guard, z3.And(0 <= i, i < size)), node, "out_of_bounds",
+        prove(ops.Implies(guard, ops.And(0 <= i, i < size)), node, "out_of_bounds",
               "replacement index may be outside the vector", outcome={"length": size, "index": i})
-        data = z3.Store(data, i, value)
+        data = ops.Store(data, i, value)
     elif op == "pop":
-        prove(z3.Implies(guard, size > 0), node, "empty_pop", "the vector may be empty",
+        prove(ops.Implies(guard, size > 0), node, "empty_pop", "the vector may be empty",
               outcome={"length": size})
         size = size-1
         result = data[size]

@@ -172,9 +172,9 @@ class CertifiedSlices(unittest.TestCase):
         self.assertEqual(seen, [{"moves": 0, "named_views": 1}]*3)
         # An owning vector and a borrowed range still need the full
         # storage model, regardless of which one appears first.
-        with self.assertRaises(verified.Failure) as failed:
-            self.certify(builds.EXAMPLES / "countdown.slop", None)
-        self.assertEqual(failed.exception.fields["code"], "certificate_profile")
+        owner = self.certify(builds.EXAMPLES / "countdown.slop", None)
+        self.assertEqual(owner["certificate"]["format"], certificates.VECTOR_FORMAT)
+        self.assertEqual(owner["storage"]["lexical_checks"], {"moves": 1, "named_views": 1})
 
     def test_checked_in_window_proof_travels_without_a_solver(self):
         self.env["PYTHON"] = self.script("plain", "exec " + shlex.quote(sys.executable) + ' -I -S "$@"')

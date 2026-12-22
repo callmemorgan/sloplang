@@ -288,13 +288,13 @@ The [echo program](../examples/contracts/echo.slop) calls a helper once per byte
 ### Prove an append
 
 ```sh
-./slop focus append --file examples/contracts/countdown.slop --prove
-./slop focus append --file examples/contracts/countdown.slop --prove \
+./slop focus append --file examples/contracts/countdown.slop --prove --no-z3
+./slop focus append --file examples/contracts/countdown.slop --prove --no-z3 \
   --body '{ xs.push(n)
   xs.set(0,n) }' --json
 ```
 
-The edit always writes the right value at the end. It also overwrites the first slot. For a nonempty vector whose first value differs from `n`, that breaks [the promise to preserve earlier elements](../GUIDE.md#prove-what-an-append-preserves). Compare `inputs.xs` with `outcome.xs` in the failure report.
+The first command checks 25 questions about the source and 50 about the [storage model](../design/verification.md#vector-certificates) without Z3. The edit always writes the right value at the end. It also overwrites the first slot. For a nonempty vector whose first value differs from `n`, that breaks [the promise to preserve earlier elements](../GUIDE.md#prove-what-an-append-preserves). Compare `inputs.xs` with `outcome.xs` in the failure report.
 
 Try replacing `first=view[0]` with `first=xs.pop()` in `main`. The compiler reports [the live view](#find-the-view-blocking-a-write) before any solver query.
 

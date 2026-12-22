@@ -96,6 +96,7 @@ def profile(compiler, program, solver):
              Path(__file__).with_name("static_calls.py"),
              Path(__file__).with_name("byte_logic.py"), Path(__file__).with_name("data_types.py"),
              Path(__file__).with_name("storage.py"), Path(__file__).with_name("prove_vector.py"),
+             Path(__file__).with_name("runtime_proof.py"),
              Path(__file__).with_name("prove_range.py"), Path(__file__).with_name("loan_check.py"),
              Path(__file__).with_name("output_logic.py"), Path(__file__).with_name("chunk_logic.py"),
              Path(__file__).with_name("tally.py"), Path(__file__).with_name("prove_chunks.py"),
