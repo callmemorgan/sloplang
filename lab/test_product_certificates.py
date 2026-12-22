@@ -2,6 +2,8 @@
 
 from itertools import product
 import json
+import subprocess
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -16,6 +18,7 @@ from tools import certify
 
 
 AREA = builds.EXAMPLES/"area.slop"
+SCALE = builds.EXAMPLES/"scale.slop"
 WASI = "wasm32-wasi"
 SAVED = AREA.with_name("area-wasm.proof")
 NATIVE = AREA.with_name("area-native.proof")
@@ -198,3 +201,68 @@ class ProductCertificates(unittest.TestCase):
         args = ("wasm", AREA, "--export", "area", "--zig", binary.ZIG)
         original = self.check(*args, "--proof", SAVED, "-o", self.output)
         self.assertEqual(original, self.check(*args, "--no-z3", "--recheck", self.output))
+
+    def test_u64_guard_catches_an_off_by_one_in_the_finished_module(self):
+        # Return zero if rate is zero. Otherwise saturate when
+        # n > (u64.max - rate) / rate + 1.
+        args = ("wasm", SCALE, "--export", "capped", "--proof", SCALE.with_name("scale-wasm.proof"),
+                "--recheck", self.output)
+        for add, op in ((1, 0x56), (0, 0x56), (2, 0x56), (1, 0x5a), (1, 0x55)):
+            body = bytes.fromhex("02 40 20 01 50 45 0d 00 42 00 0f 0b 42 7f 20 01 20 00 7e "
+                                 "20 00 20 01 42 7f 85 20 01 80 42") + bytes([add, 0x7c, op, 0x1b])
+            self.output.write_bytes(fixtures.module(body, name="capped", inputs=(64,64), result=64))
+            if (add, op) == (1, 0x56):
+                self.check(*args)
+            else:
+                failure = self.error(*args, expected="code_mismatch")
+                actual = failure["outcome"]["out"]
+                n, rate = (failure["inputs"][k] for k in ("n", "rate"))
+                self.assertNotEqual(actual, min(n*rate, 2**64-1))
+
+    def check_scale(self, kind, target):
+        args = (kind, SCALE, "--export", "capped", "--export", "scale_or", "--export", "low", "--export", "fits")
+        saved = SCALE.with_name("scale-"+target+".proof")
+        proof = self.check(*args, "--proof", saved, "-o", self.output)
+        self.assertEqual(proof, self.check(*args, "--no-z3", "--recheck", self.output))
+        # Exercise the ordinary solver on the same bytes as well.
+        env = dict(self.env, PYTHON=sys.executable)
+        with patch.object(self, "env", env):
+            report = json.loads(self.call(*args, "--recheck", self.output, "--json").stdout)
+        self.assertEqual(report["executable_proof"]["functions"], proof["functions"])
+
+    @unittest.skipUnless(linked.NATIVE, "Linux x86-64 required")
+    def test_native_low_product_and_overflow_paths(self):
+        report = json.loads(self.call("check", SCALE, "--no-z3", "--json").stdout)
+        if report["usize_bits"] == 64:
+            self.check_scale("lib", "native")
+        else:
+            self.error("lib", SCALE, "--export", "capped", "--proof", SCALE.with_name("scale-native.proof"),
+                       "-o", self.output, expected="certificate_context")
+
+    @unittest.skipUnless(binary.ZIG, "Zig required")
+    def test_standalone_u64_exports_link_without_wide_multiply_helpers(self):
+        self.env["ZIG"] = binary.ZIG
+        self.check_scale("wasm", "wasm")
+        if binary.NODE:
+            subprocess.run([binary.NODE, "-e", """
+const assert = require('node:assert/strict')
+const module_ = new WebAssembly.Module(require('node:fs').readFileSync(process.argv[1]))
+assert.deepEqual(WebAssembly.Module.imports(module_), [])
+const f = new WebAssembly.Instance(module_).exports
+f._start()
+const max = (1n<<64n)-1n
+const word = n => BigInt.asUintN(64,n)
+for (let i=0n; i<=64n; ++i) {
+    for (const b of [word((1n<<i)-1n),word(1n<<i),word((1n<<i)+1n)]) {
+        const edge = b ? max/b : max
+        for (const a of [0n,1n,max,edge-1n,edge,word(edge+1n)]) {
+            const expected = a*b
+            assert.equal(f.fits(a,b),Number(expected<=max))
+            assert.equal(word(f.capped(a,b)),expected>max?max:expected)
+            assert.equal(word(f.low(a,b)),word(expected))
+            for (const other of [0n,7n,max])
+                assert.equal(word(f.scale_or(a,b,other)),expected>max?other:expected)
+        }
+    }
+}
+""", self.output], timeout=20, check=True)

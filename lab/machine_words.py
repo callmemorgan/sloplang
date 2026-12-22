@@ -43,7 +43,9 @@ def simplify(ops, value, parts):
             # Keep a negative multiplier small. Replacing -7 with
             # 2^64-7 preserves the residue but can introduce a huge
             # intermediate quotient when the input is a signed byte.
-            if modulus is not None and n >= 0:
+            # A negative multiple of the modulus contributes no bits.
+            # Signed machine words often contain x + (-2**width).
+            if modulus is not None and (n >= 0 or n % modulus == 0):
                 n %= modulus
             return ops.IntVal(n), n+1 if n >= 0 else None
         op, args = unpack(expr)
@@ -90,6 +92,10 @@ def simplify(ops, value, parts):
                 if literal(x) == 0:
                     return y, v
                 return x+y, u+v-1 if u and v else None
+            # For a byte x, 255-x is already a byte. The same
+            # complement identity holds at every word width.
+            if v and (n := literal(x)) is not None and n >= v-1:
+                return x-y, n+1
             return x-y, None
         if op == "div" and (k := literal(args[1])) is not None and k > 0:
             # Dividing (k*x) mod (k*m) by k gives x mod m, even

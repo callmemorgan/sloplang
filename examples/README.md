@@ -235,6 +235,7 @@ After [setting up Python](../GUIDE.md#development-setup), try [Focus proofs](../
 - [Classify a reading](contracts/reading.slop) checks a signed threshold and a caller that raises an alert. [Try an off-by-one change](../tools/focus.md#prove-a-custom-variant).
 - [Adjust a reading](contracts/adjust.slop) checks a local `match` on `Option[i16]`. [Try a wrong default](../GUIDE.md#bind-a-match-result) and compare the failure with the original contract.
 - [Multiply two dimensions](contracts/area.slop) and [divide two signed integers](contracts/split.slop). [Try edits](../GUIDE.md#prove-a-product-and-a-division) that overflow a temporary or let a zero divisor through.
+- [Scale a 64-bit value](contracts/scale.slop). [Check the overflow decision](../GUIDE.md#check-multiplication-at-the-64-bit-limit) and see when the result saturates, uses a fallback or wraps.
 - [Swap two values](contracts/swap.slop) and [check both promises](../GUIDE.md#prove-both-sides-of-a-swap). Try leaving out the guarantee about the second argument.
 - [Choose a fallback](contracts/divide_or.slop) for division by zero or signed overflow. [Prove the result](../GUIDE.md#check-a-division-in-the-linked-code) in the linked library or WebAssembly module.
 - [Signed distance](contracts/distance.slop) checks both subtraction and magnitude. [Try two failing edits](../tools/focus.md#prove-a-signed-distance). [Division](contracts/division.slop) shows how to describe the quotient and remainder for negative inputs.

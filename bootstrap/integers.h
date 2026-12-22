@@ -123,6 +123,18 @@ SLOP_SIGNED_INT(i64, int64_t, INT64_MIN, INT64_MAX)
 SLOP_SIGNED_INT(isize, ptrdiff_t, PTRDIFF_MIN, PTRDIFF_MAX)
 #undef SLOP_SIGNED_INT
 
+// LLVM may turn x <= UINT64_MAX / d into a double-width multiply
+// that needs __multi3. A standalone Wasm module has no such helper.
+// For 0 < d <= hi, (hi-d)/d + 1 is the same floor quotient. Apply
+// this only to a known maximum so general division stays one operation.
+#if defined(SLOP_WASM_STANDALONE) && (defined(__clang__) || defined(__GNUC__))
+#define SLOP_UINT_DIV(n, d, hi) \
+    (((hi) == UINT64_MAX && __builtin_constant_p(n) && (n) == (hi)) \
+     ? ((hi) - (d)) / (d) + 1 : (n) / (d))
+#else
+#define SLOP_UINT_DIV(n, d, hi) ((n) / (d))
+#endif
+
 #define SLOP_UNSIGNED_INT(name, T, hi) \
 static inline T slop_int_##name##_bits(uint64_t bits) { \
     return (T)bits; \
@@ -134,7 +146,7 @@ static inline bool slop_int_##name##_can_sub(T a, T b) { \
     return a >= b; \
 } \
 static inline bool slop_int_##name##_can_mul(T a, T b) { \
-    return !b || a <= hi / b; \
+    return !b || a <= SLOP_UINT_DIV(hi, b, hi); \
 } \
 SLOP_INT_BITS(name, T) \
 static inline T slop_int_##name##_shr(T a, uint64_t n) { \
@@ -146,7 +158,7 @@ SLOP_INT_OP(name, T, sub, -, 0, "subtraction underflow") \
 SLOP_INT_OP(name, T, mul, *, hi, "multiplication overflow") \
 static inline T slop_int_##name##_div(T a, T b) { \
     require(b != 0, "division by zero"); \
-    return (T)(a / b); \
+    return (T)SLOP_UINT_DIV(a, b, hi); \
 } \
 static inline T slop_int_##name##_rem(T a, T b) { \
     require(b != 0, "remainder by zero"); \
@@ -168,6 +180,7 @@ SLOP_UNSIGNED_INT(u64, uint64_t, UINT64_MAX)
 SLOP_UNSIGNED_INT(usize, size_t, SIZE_MAX)
 #undef SLOP_INT_OP
 #undef SLOP_INT_BITS
+#undef SLOP_UINT_DIV
 #undef SLOP_UNSIGNED_INT
 
 // Keep all 64 bits even when the target's size_t is narrower.

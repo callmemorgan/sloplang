@@ -36,7 +36,8 @@ class WordTests(unittest.TestCase):
                      ops.If(a <= 9, a+1, b-5), (a%32)*(b%16), a*(b-a),
                      ((a*3)%15)/3, ((2*b)%8)/2, ((2*b)%7)/2, ((a*2)%7)/3,
                      a*b%(ops.IntVal(10)-3), (x*y)%(ops.IntVal(2)*3),
-                     (x+32*y)/4, (x-32*y)/4, (x+27*y)/3, (x+32*y)/5]
+                     (x+32*y)/4, (x-32*y)/4, (x+27*y)/3, (x+32*y)/5,
+                     ops.If(x<4, x, -8+x)*ops.If(y<4, y, -8+y), (x-32)*y, (-33+x)*y]
             for value, modulus in product(terms, (2, 3, 4, 8, 9, 32)):
                 term = value % modulus
                 simplified = machine_words.simplify(ops, term, parts)
@@ -264,7 +265,7 @@ class MidpointBuilds(unittest.TestCase):
     call = policy.ProofPolicy.call
     check = linked.LinkedEvidence.check
 
-    def exercise(self, mode, bits):
+    def exercise(self, mode, bits, *, target_bits=64):
         native = mode == "lib"
         name = "midpoint-native.proof" if native else "midpoint-wasm.proof"
         source, proof = SOURCE, SOURCE.with_name(name)
@@ -278,6 +279,14 @@ class MidpointBuilds(unittest.TestCase):
         # binary with Z3, reconstructing the source obligations afresh.
         args = (mode, source, "--export", "average")
         saved = (*args, "--proof", proof)
+        if native and target_bits == 32:
+            # The shipped proof targets 64-bit Linux. A fresh 32-bit
+            # proof can validate the source but cannot authorize an ELF64 library.
+            failure = self.call(*saved, "-o", self.output, "--json", status=1)
+            code = "certificate_context" if bits == 32 else "code_profile"
+            self.assertEqual(json.loads(failure.stderr)["code"], code)
+            self.assertFalse(self.output.exists())
+            return
         checked = self.check(*saved, "-o", self.output)
         self.assertEqual(self.check(*saved, "--recheck", self.output), checked)
         row = checked["functions"][-1]
@@ -290,12 +299,13 @@ class MidpointBuilds(unittest.TestCase):
 
     @unittest.skipUnless(native_proof.supported(64), "Linux x86-64 required")
     def test_link_and_recheck_midpoint_across_register_widths(self):
+        target = json.loads(self.call("check", SOURCE, "--no-z3", "--json").stdout)["usize_bits"]
         for cc in ("cc", "clang"):
             if shutil.which(cc):
                 for bits in (8, 16, 32, 64):
                     with self.subTest(cc=cc, bits=bits):
                         self.env["CC"] = cc
-                        self.exercise("lib", bits)
+                        self.exercise("lib", bits, target_bits=target)
 
     @unittest.skipUnless(binary.ZIG, "Zig required for WebAssembly")
     def test_wasm_shift_mask_and_complement(self):

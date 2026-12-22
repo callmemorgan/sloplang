@@ -1,0 +1,29 @@
+use std.arithmetic.{Overflow}
+
+pub fn fits(n rate:u64)->Bool !{}
+  ensures out==(n*rate<=u64.max)
+= rate==0 || n<=18446744073709551615/rate
+
+fn exact(n rate:u64)->u64 !{}
+  requires fits(n,rate)
+  ensures out==n*rate
+= n*rate
+
+pub fn capped(n rate:u64)->u64 !{}
+  ensures out==(if n*rate>u64.max then u64.max else n*rate)
+= n *| rate
+
+pub fn scale_or(n rate fallback:u64)->u64 !{}
+  ensures out==(if n*rate>u64.max then fallback else n*rate)
+= match n *? rate { Ok(v)=>v, Err(e)=>fallback }
+
+pub fn low(n rate:u64)->u64 !{}
+  ensures out==n*rate%(u64.max+1)
+= n *% rate
+
+fn main()->usize !{}
+  ensures out==0
+= if exact(4294967295,4294967297)==18446744073709551615 &&
+     capped(4294967296,4294967296)==18446744073709551615 &&
+     scale_or(4294967296,4294967296,7)==7 &&
+     low(4294967296,4294967296)==0 then 0 else 1

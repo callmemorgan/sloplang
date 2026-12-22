@@ -29,6 +29,7 @@ class IntegerProof(unittest.TestCase):
         self.assertIn("division and remainder reject MIN / -1 even with zero remainder", signed)
         self.assertEqual(sum(g.startswith("multiplication guard exact") for g in signed), 4)
         self.assertIn("multiplication guard exact", report["checks"]["unsigned"])
+        self.assertIn("standalone u64 multiplication guard exact", report["checks"]["unsigned"])
         self.assertEqual(len(report["checks"]["modes"]), 7)
         self.assertEqual(len(report["checks"]["wrap"]), 12)
         self.assertEqual(len(report["checks"]["bits"]), 48)
@@ -82,6 +83,8 @@ class IntegerProof(unittest.TestCase):
         for name, change, goal in (
             ("unsigned_mul", lambda a, b, q: a <= q, "zero multiplier"),
             ("unsigned_mul", lambda a, b, q: z3.Or(b == 0, a < q), "multiplication guard"),
+            ("restore_quotient", lambda q: q, "standalone u64 multiplication"),
+            ("restore_quotient", lambda q: q+2, "standalone u64 multiplication"),
             ("unsigned_div_rem", lambda b: b >= 0, "reject zero"),
         ):
             with (self.subTest(name=name, goal=goal), patch.object(proof, name, change),
@@ -102,6 +105,7 @@ class IntegerProof(unittest.TestCase):
             (b"hi - b", b"hi + b"), (b"lo + b", b"lo - b"), (b"hi / a", b"lo / a"),
             (b"b != -1", b"b != 1"), (b"a % b", b"a / b"), (b"INT16_MIN", b"INT32_MIN"),
             (b"!b ||", b"b ||"), (b"PTRDIFF_MAX", b"SIZE_MAX"),
+            (b"((hi) - (d)) / (d) + 1", b"((hi) - (d)) / (d)"), (b"(n) == (hi)", b"true"),
             (b"mask - bits", b"mask + bits"), (b"bits &= mask", b"bits |= mask"),
             (b"(uint64_t)a op", b"a op"), (b"b > 0 ? hi : lo", b"b > 0 ? lo : hi"),
             (b".tag=2", b".tag=1"), (b"name, mul, *", b"name, mul, +"),

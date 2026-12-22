@@ -167,6 +167,9 @@ class Obligation:
         # In nonlinear formulas the unsplit words keep variable divisors
         # identical to the arguments recognized by operand().
         split = fn is not None and not fn.node.has_variable_divisor(spec.program.bounds)
+        # Keep variable divisors intact for the solver, including both
+        # appearances of d in the signed remainder n - trunc_div(n,d)*d.
+        self.simplify_words = split or spec.program.replaying
         for i, ((param, ty, _), bits) in enumerate(zip(params, self.params, strict=True)):
             width = spec.width(ty) if split and ty != "Bool" else bits
             word = self.ops.Int(f"machine_arg_{i}")
@@ -207,9 +210,9 @@ class Obligation:
     def require(self, condition, message, **observed):
         self.count += 1
         original = condition
-        # A full-width input may be extended, multiplied and narrowed
-        # again. Replay also benefits from dropping these redundant casts.
-        if len(self.parts) != len(self.raw) or self.spec.program.replaying:
+        # A full-width input can be sign-extended, multiplied and
+        # narrowed again. Both proof paths can drop redundant casts.
+        if self.simplify_words:
             from . import machine_words
             condition = machine_words.simplify(self.ops, condition, self.parts)
         if self.spec.program.replaying:

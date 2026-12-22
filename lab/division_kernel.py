@@ -58,13 +58,25 @@ class Problem(product_kernel.Problem):
         # A common overflow guard compares x to floor(limit / d).
         # For d > 0 this is equivalent to comparing x*d to limit.
         # Only connect products that already occur in the question.
-        for (signed, dividend, divisor), (q, _) in self.divisions.items():
+        for (signed, dividend, divisor), (q, r) in self.divisions.items():
             if signed or len(divisor) != 1:
                 continue
             (index, coefficient), = divisor
             if not index or coefficient != 1:
                 continue
             a, d = dict(dividend), dict(divisor)
+            valid = -self.le(d, {})
+            limits = [(q, a)]
+            if a.get(index) == -1:
+                # For d > 0, adding one divisor increases the quotient
+                # by one and leaves the remainder unchanged.
+                top = kernel.linear(a, d)
+                limit = kernel.linear(q, {0: 1})
+                limits.append((limit, top))
+                other = self.divisions.get((False, tuple(sorted(top.items())), divisor))
+                if other is not None:
+                    for left, right in zip((limit, r), other, strict=True):
+                        self.imply((valid,), self.le(left, right), self.le(right, left))
             for (i, j), result in self.products.items():
                 self.budget.use()
                 if index not in (i, j):
@@ -72,11 +84,11 @@ class Problem(product_kernel.Problem):
                 x = {j if i == index else i: 1}
                 if x == q:
                     continue
-                small = self.le(x, q)
-                fits = self.le({result: 1}, a)
-                valid = -self.le(d, {})
-                self.imply((valid, small), fits)
-                self.imply((valid, fits), small)
+                for bound, total in limits:
+                    small = self.le(x, bound)
+                    fits = self.le({result: 1}, total)
+                    self.imply((valid, small), fits)
+                    self.imply((valid, fits), small)
 
     def imply(self, guards, *claims):
         if -1 in guards:

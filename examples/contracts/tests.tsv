@@ -18,6 +18,7 @@ lower_bound	examples/contracts/lower_bound.slop				0
 service	examples/contracts/service.slop				0
 batches	examples/contracts/batches.slop				0
 area	examples/contracts/area.slop				0
+scale	examples/contracts/scale.slop				0
 split	examples/contracts/split.slop				0
 divide_or	examples/contracts/divide_or.slop				0
 swap	examples/contracts/swap.slop				0

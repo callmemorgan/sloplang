@@ -78,14 +78,37 @@ def operands(low, high):
     return sorted(n for n in points if low <= n <= high)
 
 
+def compile_harness(exe, source):
+    subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O2",
+                    "-Wall", "-Wextra", "-Werror", "-pedantic", "-Ibootstrap",
+                    "-x", "c", "-", "-o", exe], cwd=ROOT, input=source, check=True, timeout=60)
+
+
 class IntegerRuntimeTests(unittest.TestCase):
+    def test_standalone_guard_at_unsigned_64_bit_limits(self):
+        # Exercise the freestanding guard even on builders without Zig.
+        # Keep the hosted test harness so we can observe checked traps.
+        source = HARNESS.replace(b'#include "integers.h"',
+                                 b'#define SLOP_WASM_STANDALONE 1\n#include "integers.h"')
+        high = 2**64-1
+        pairs = {(a, 0) for a in (0, 1, high)}
+        for i in range(65):
+            for b in (2**i-1, 2**i, 2**i+1):
+                if 1 <= b <= high:
+                    edge = high // b
+                    pairs.update((a, b) for a in (0, 1, high, edge-1, edge, edge+1) if a <= high)
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "standalone"
+            compile_harness(exe, source)
+            data = "".join(f"u64 {a} {b}\n" for a, b in sorted(pairs))
+            results = subprocess.check_output([exe], input=data, text=True, timeout=30).splitlines()[1:]
+            for (a, b), line in zip(sorted(pairs), results, strict=True):
+                self.assertEqual(line, reference(a, b, 0, high), (a, b))
+
     def test_all_byte_pairs_and_wider_boundaries(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "arithmetic"
-            subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O2",
-                            "-Wall", "-Wextra", "-Werror", "-pedantic", "-Ibootstrap",
-                            "-x", "c", "-", "-o", exe], cwd=ROOT, input=HARNESS,
-                           check=True, timeout=60)
+            compile_harness(exe, HARNESS)
             widths = subprocess.check_output([exe], input=b"", timeout=10).split()
             for prefix, width in zip("iu", widths, strict=True):
                 for size in ("8", "16", "32", "64", "size"):

@@ -14,7 +14,7 @@ else:
     from lab.prove_range import OPTIONS, Proof
 
 ROOT = Path(__file__).resolve().parents[1]
-HELPERS = "754013b054730d41edab758cf1b481502f34e5cce9654d481009129d64d92dfe"
+HELPERS = "81e981c4d9d3b15d5067beb5aa909478c18ca6f82525881885ea38894f2503d0"
 
 
 def source_digest():
@@ -99,6 +99,10 @@ def unsigned_mul(a, b, q):
     return z3.Or(b == 0, a <= q)
 
 
+def restore_quotient(q):
+    return q+1
+
+
 def unsigned_div_rem(b):
     return b != 0
 
@@ -114,6 +118,14 @@ def check_unsigned():
             z3.And(unsigned_mul(a, b, q), a * b == 0))
     p.prove("multiplication guard exact", z3.And(inputs, truncation(hi, b, q, r)),
             z3.And(fits(q, 0, hi), unsigned_mul(a, b, q) == fits(a * b, 0, hi)))
+    p.prove("standalone u64 subtraction fits", z3.And(inputs, b > 0), fits(hi-b, 0, hi))
+    # Subtracting one divisor leaves the remainder unchanged. Prove
+    # both the quotient itself and the overflow test that uses it.
+    limit = restore_quotient(q)
+    p.prove("standalone u64 multiplication guard exact",
+            z3.And(inputs, truncation(hi-b, b, q, r)),
+            z3.And(fits(limit, 0, hi), truncation(hi, b, limit, r),
+                   unsigned_mul(a, b, limit) == fits(a*b, 0, hi)))
     allowed = unsigned_div_rem(b)
     p.prove("division and remainder reject zero", z3.And(inputs, b == 0), z3.Not(allowed))
     p.prove("division and remainder fit for nonzero divisor",

@@ -741,7 +741,7 @@ The [status filter](examples/contracts/service.slop) comes with a [saved proof](
 make check-certificate
 ```
 
-This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It creates native proofs for the [TypeScript reader](#prove-the-typescript-reader-from-source) and for the filter with both imports, along with a WebAssembly proof for binary search. It checks all three new proofs and replays 19 saved proofs for the 32-bit WebAssembly target. You do not need Zig or Z3 to run this command. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
+This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It creates native proofs for the [TypeScript reader](#prove-the-typescript-reader-from-source) and for the filter with both imports, along with a WebAssembly proof for binary search. It checks all three new proofs and replays 20 saved proofs for the 32-bit WebAssembly target. You do not need Zig or Z3 to run this command. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
 
 To make a new proof for your native target, [set up verification](#verify-a-program-before-you-run-it) and run both commands from the repository root.
 
@@ -771,7 +771,7 @@ From the repository root, run the [contract suite](examples/contracts/tests.tsv)
 make check-no-z3
 ```
 
-Expect `41/41 passed`. The suite covers 33 programs, and some run on more than one input. For example, the [supervised counter](#handle-a-missing-worker-reply) runs on both empty input and several lines of text.
+Expect `42/42 passed`. The suite covers 34 programs, and some run on more than one input. For example, the [supervised counter](#handle-a-missing-worker-reply) runs on both empty input and several lines of text.
 
 Slop generates a fresh proof, checks it against the source and builds the program from the checked tree. The test runner compares stdout, stderr and the exit status with the expected results. Python runs with third-party packages disabled. [Checking the linked instructions](design/verification.md#linked-integer-checks) is a separate step available for some programs.
 
@@ -1288,6 +1288,47 @@ With Zig installed, you can do the same for [WebAssembly](#prove-the-linked-weba
 ```
 
 For both targets, Slop [checks the linked instructions](design/verification.md#guarded-division-in-linked-code) for every combination of the three `i32` inputs. Slop must prove that both unsafe cases skip the division and that every path returns the right result.
+
+## Check multiplication at the 64-bit limit
+
+The [scale example](examples/contracts/scale.slop) asks whether `n*rate` fits in a `u64`. The contract can use the mathematical product. The function body has to answer without overflowing, so it checks for zero before dividing.
+
+```slop
+pub fn fits(n rate:u64)->Bool !{}
+  ensures out==(n*rate<=u64.max)
+= rate==0 || n<=18446744073709551615/rate
+```
+
+The ordinary multiplication in `exact` requires the caller to prove `fits(n,rate)`. For example, `4294967295 * 4294967297` fits exactly. Increasing the first factor by one and decreasing the second by one gives `2^64`, one more than the maximum.
+
+| Call | Result for that overflowing product |
+| --- | --- |
+| `capped(4294967296,4294967296)` | Saturates at `18446744073709551615` |
+| `scale_or(4294967296,4294967296,7)` | Returns the fallback `7` |
+| `low(4294967296,4294967296)` | Wraps to `0` |
+
+Try replacing saturation with wrapping. Slop checks the proposed change in memory and reports an input where the contract fails.
+
+```sh
+./slop check examples/contracts/scale.slop --no-z3
+./slop focus capped --file examples/contracts/scale.slop --prove --no-z3 --body 'n *% rate'
+```
+
+With Zig installed, build a WebAssembly module using the [saved proof](examples/contracts/scale-wasm.proof). Then generate fresh source proofs and recheck the same file.
+
+```sh
+./slop wasm examples/contracts/scale.slop --export capped --export scale_or --export low --export fits --proof examples/contracts/scale-wasm.proof -o build/scale.wasm
+./slop wasm examples/contracts/scale.slop --export capped --export scale_or --export low --export fits --no-z3 --recheck build/scale.wasm
+```
+
+On Linux x86-64, check the same four functions in a native library with the [saved proof](examples/contracts/scale-native.proof).
+
+```sh
+./slop lib examples/contracts/scale.slop --export capped --export scale_or --export low --export fits --proof examples/contracts/scale-native.proof -o build/scale.so
+./slop lib examples/contracts/scale.slop --export capped --export scale_or --export low --export fits --no-z3 --recheck build/scale.so
+```
+
+On both targets, Slop checks the [linked instructions](design/verification.md#unsigned-64-bit-multiplication) for every input, including every possible fallback value.
 
 ## Split a signed day count
 

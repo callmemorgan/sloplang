@@ -266,6 +266,8 @@ check-certificate: ready
 	    --target wasm32-wasi --recheck examples/contracts/trees-wasm.proof
 	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/area.slop \
 	    --target wasm32-wasi --recheck examples/contracts/area-wasm.proof
+	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/scale.slop \
+	    --target wasm32-wasi --recheck examples/contracts/scale-wasm.proof
 	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/split.slop \
 	    --target wasm32-wasi --recheck examples/contracts/split-wasm.proof
 	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/divide_or.slop \
@@ -290,6 +292,7 @@ verified-data:
 
 verified-code:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
+	    bootstrap.test_integer_runtime lab.test_prove_integers \
 	    lab.test_wasm_proof lab.test_native_proof lab.test_library lab.test_local_state \
 	    lab.test_variable_arithmetic lab.test_code_division lab.test_machine_words lab.test_output_coverage
 
