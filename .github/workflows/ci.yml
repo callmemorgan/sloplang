@@ -19,6 +19,7 @@ on:
       - 'examples/contracts/*.slop'
       - examples/contracts/tests.tsv
       - tools/wasm.py
+      - tools/command.ld
       - 'lab/*.py'
       - lab/verification-requirements.txt
       - examples/tests.tsv

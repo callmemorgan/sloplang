@@ -18,6 +18,18 @@ The offline bootstrap, prebuilt tools and raw `build/slopc` translator carry no 
 
 A report labeled `verification: source` refers to the checked Slop program. The digests identify the bytes involved. Only a separate `executable_proof` checks properties of the linked instructions. A source proof trusts the compiler, verifier, solver, runtime and toolchain. An explicitly selected [proof cache](#when-a-proof-can-be-reused) must also be trusted. The internal compiler option `--proof-unit` exports input to this process and carries no proof verdict.
 
+## Native command proofs
+
+[`build` and `run`](../GUIDE.md#check-a-native-executable) automatically check eligible Linux x86-64 commands. The [shared rule](../lab/codeproof.py) requires a pure, argument-free entry point. Its reachable functions must be free of effects, array operations, loops and recursion. For a `usize` result, the checker asks whether any two outcomes allowed by the postconditions could disagree on the low byte. A unique byte determines the exit status. A `Unit` entry exits with zero.
+
+The launcher compiles the program body with a small entry point that takes the low byte of its result and exits. A [linker script](../tools/command.ld) produces a static ELF image without the C runtime. The launcher retains a digest of the verification record across linking. Changes to that record, the candidate C or the source revision stop the build. A cached source proof still requires a fresh check of the linked code.
+
+The [native checker](../lab/native_proof.py) reads the ELF header and both program headers. It requires a fixed entry point, one read-only executable mapping and a non-executable stack. The allowed code sets the Linux `exit_group` number and status with two register writes and issues the system call. A leading `endbr64` is also permitted. No path can depend on the initial register values. The [tests](../lab/test_native_proof.py) change the mapping, instructions and exit values and substitute a different program during linking.
+
+The proof covers the observable exit of this closed command. It assumes a normal Linux loader, x86-64 execution, a working exit system call and no outside interference. It trusts the source checker, the binary reader and their models. It makes no guarantees about other ELF files, system libraries or code the compiler optimized away. Like the WebAssembly checker, it needs a trusted build environment.
+
+Outside the supported source profile the standard build verifies the source and uses the C runtime. `--require-code-proof` rejects that case. If a compiler emits instructions the checker cannot validate, the build stops. You can explicitly select `--hosted` for a source-verified build with the normal C runtime. `check --recheck FILE` always requires a code proof and leaves the file alone.
+
 ## WebAssembly code proofs
 
 The [launcher](../tools/wasm.py) proves the source first. For a pure command with no arguments, no array operations, no loops or recursion and a single proved exit status, it also checks the finished WebAssembly module. The exit status is `main`'s result modulo 256, or zero for `Unit`. Outside this profile, `--require-code-proof` stops the build. Without that flag the usual source proof applies. Once a code proof starts, an unsupported instruction, inconclusive query or failed check blocks installation.

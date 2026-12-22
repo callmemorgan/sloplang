@@ -5,10 +5,10 @@ if [ "$root" = "$0" ]; then root=.; fi
 
 print_help() {
     printf '%s\n' \
-        'usage: slop build [--verify | --no-verify] [--root DIR] [--std-root DIR] [--json] FILE -o EXECUTABLE' \
+        'usage: slop build [--verify | --no-verify] [--require-code-proof | --hosted] [--root DIR] [--std-root DIR] [--json] FILE -o EXECUTABLE' \
         '       slop test [--verify | --no-verify] [--suite FILE] [--root DIR] [--std-root DIR] [--built DIR] [--list] [--timing] [--jobs N] [--timeout MS] [--retry-safe NAME] [--retries N] [NAME ...]' \
-        '       slop check [--verify | --no-verify] [--root DIR] [--std-root DIR] [--json] FILE' \
-        '       slop run [--verify | --no-verify] [--root DIR] [--std-root DIR] [--json] FILE [-- PROGRAM-ARGS...]' \
+        '       slop check [--verify | --no-verify] [--recheck EXECUTABLE] [--root DIR] [--std-root DIR] [--json] FILE' \
+        '       slop run [--verify | --no-verify] [--require-code-proof | --hosted] [--root DIR] [--std-root DIR] [--json] FILE [-- PROGRAM-ARGS...]' \
         '       slop focus NAME [--file FILE [--root DIR] [--std-root DIR]] [--compact] [--json]' \
         '                       [--callers | --with-callers] [--checked] [--at BYTE]' \
         '                       [--all-files] [--transitive] (caller queries)' \
@@ -36,6 +36,7 @@ print_help() {
         'Focus proofs do not emit C. Repeat --import when using its revision with --against.' \
         'Check, build, run, test and wasm require source verification by default.' \
         'Use --no-verify to skip proof explicitly. Native type, ownership and effect checks still run.' \
+        'Use --require-code-proof to require a checked executable or --hosted to use the C runtime.' \
         'Check validates a program without linking or running it.' \
         "Project imports start in the entry file's directory unless you set --root." \
         'Use --std-root DIR to select a trusted std/ directory for std.* imports.' \
@@ -126,7 +127,7 @@ if [ -n "$app" ]; then
     exec "$root/build/$app" "$@"
 fi
 
-file='' output='' imports='' stdroot='' json='' cache='' stats='' verify=''
+file='' output='' imports='' stdroot='' json='' cache='' stats='' verify='' profile='' recheck=''
 while [ "$#" -gt 0 ]; do
     case $1 in
         -h|--help) print_help; exit 0 ;;
@@ -136,6 +137,14 @@ while [ "$#" -gt 0 ]; do
             cache=$2
             shift ;;
         --cache-stats) [ -z "$stats" ] || usage; stats=--cache-stats ;;
+        --require-code-proof|--hosted)
+            [ "$mode" != check ] && [ -z "$profile" ] || usage
+            profile=$1 ;;
+        --recheck)
+            [ "$mode" = check ] && [ -z "$recheck" ] || usage
+            case ${2-} in ''|-*) usage ;; esac
+            recheck=$2
+            shift ;;
         --root|--std-root|-o)
             case ${2-} in ''|-*) usage ;; esac
             if [ "$1" = --root ]; then
@@ -159,6 +168,7 @@ while [ "$#" -gt 0 ]; do
 done
 [ -n "$file" ] || usage
 if [ -n "$stats" ] && [ -z "$cache" ]; then usage; fi
+if [ "$verify" = --no-verify ] && [ -n "$profile$recheck" ]; then usage; fi
 
 check_output() {
     case $output in *.slop) fail "refusing to replace Slop source $output" ;; esac
@@ -196,7 +206,10 @@ compile_source() {
     if [ -n "$cache" ]; then set -- "$@" --cache-dir "$cache"; fi
     if [ -n "$stats" ]; then set -- "$@" "$stats"; fi
     if [ "$verify" != --no-verify ]; then
+        if [ -n "$profile" ]; then set -- "$@" "$profile"; fi
+        if [ "$phase" = confirm ]; then set -- "$@" --receipt "$receipt"; fi
         if [ "$mode" = check ]; then
+            if [ -n "$recheck" ]; then set -- "$@" --recheck "$recheck"; fi
             exec "$python" "$root/lab/verified.py" "$compiler" "$root" check "$@" </dev/null
         fi
         if [ -n "$output" ]; then set -- "$@" --output "$output"; fi
@@ -269,14 +282,24 @@ run_child() {
 case $dir in -*|@*) dir=./$dir ;; esac
 work=$(mktemp -d "$dir/.slop.XXXXXXXX")
 program=$work/program
+link=hosted
 if [ "$verify" != --no-verify ]; then
-    compile_source prepare
+    compile_source prepare > "$work/prepared"
     [ -s "$program.c" ] && [ -s "$work/verification.json" ] || fail 'missing verified translation'
+    # Retain the expected record digest in the parent across compilation.
+    read -r link receipt < "$work/prepared" || fail 'missing verification record'
+    case $link in hosted|standalone) ;; *) fail 'invalid verification record' ;; esac
 else
     compile_source prepare > "$program.c"
 fi
-TMPDIR=$work run_child "${CC:-cc}" -std=c11 -O2 -pthread -I "$root/bootstrap" \
-    "$program.c" -lm -o "$program" </dev/null
+if [ "$link" = standalone ]; then
+    TMPDIR=$work run_child "${CC:-cc}" -std=c11 -O3 -pthread -I "$root/bootstrap" \
+        -ffunction-sections -fdata-sections -nostdlib -static -s -Wl,--gc-sections,--build-id=none \
+        -Xlinker -T -Xlinker "$root/tools/command.ld" "$program.c" -o "$program" </dev/null
+else
+    TMPDIR=$work run_child "${CC:-cc}" -std=c11 -O2 -pthread -I "$root/bootstrap" \
+        "$program.c" -lm -o "$program" </dev/null
+fi
 if [ ! -f "$program" ] || [ ! -s "$program" ] || [ ! -x "$program" ] || [ -L "$program" ]; then
     fail 'the C compiler did not produce an executable'
 fi

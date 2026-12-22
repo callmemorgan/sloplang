@@ -526,6 +526,21 @@ Try changing `add_one(41)` to `add_one(255)` in a copy. The caller fails the pre
 
 A verified program needs a contract on `main` and public functions if they return a value or write to a parameter. A private helper can skip the postcondition. Its callers can then rely only on the output types. Look for `safety_only` in the report. [See the supported language and trusted components](design/verification.md#verified-builds). Use [Focus](tools/focus.md#prove-an-edit) for a library without a `main` or for trying an edit in memory.
 
+## Check a native executable
+
+On Linux x86-64, try the same service with a check on the final machine instructions.
+
+```sh
+./slop build examples/contracts/service.slop --require-code-proof -o build/service
+./slop check examples/contracts/service.slop --recheck build/service
+```
+
+Both commands should report a verified exit status of zero. The second command verifies the current source again and checks the saved executable without running it. Add `--json` and look for `executable_proof` to see what the checker established.
+
+Slop automatically checks the executable for [eligible commands](design/verification.md#native-command-proofs). They must be pure, take no input and have a single proved exit status. The linked instructions must fit a small set the checker can read. Use `--require-code-proof` on `build` or `run` to reject a program that would get only a source proof.
+
+If you need the C runtime, for example to run a sanitizer, choose `--hosted` on `build` or `run`. Slop still verifies the source. Only `--no-verify` skips that proof.
+
 ## Prove the linked WebAssembly
 
 The [service](examples/contracts/service.slop) calls [`selected`](examples/contracts/validated.slop) at four boundaries. Its contract says that only codes from 500 through 599 count as server errors. You can ask Slop to check that promise on the linked instructions for every `u32` input.

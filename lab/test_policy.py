@@ -34,6 +34,8 @@ class ProofPolicy(unittest.TestCase):
         self.assertEqual(self.call("check", "--verify", "--json", self.source).stdout, check.stdout)
         build = json.loads(self.call("build", self.source, "--json", "-o", self.output).stdout)
         self.assertEqual(build.pop("executable_sha256"), sha256(self.output.read_bytes()).hexdigest())
+        if builds.native_proof.supported(build["usize_bits"]):
+            self.assertEqual(build.pop("executable_proof")["exit_status"], 0)
         self.assertEqual(build, json.loads(check.stdout))
         self.assertEqual((build["target"], build["verification"]), ("native", "source"))
         self.assertIn(b"verified source", self.call("check", self.source).stdout)

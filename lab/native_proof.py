@@ -1,0 +1,106 @@
+"""Validate a freestanding native command without loading it or reading symbols."""
+
+import os
+import struct
+import sys
+
+if __package__:
+    from .codeproof import fail, profile
+else:
+    from codeproof import fail, profile
+
+
+HEADER = struct.Struct("<16sHHIQQQIHHHHHH")
+SEGMENT = struct.Struct("<IIQQQQQQ")
+IDENT = b"\x7fELF\x02\x01\x01" + bytes(9)
+BASE = 0x400000
+START = HEADER.size + 2 * SEGMENT.size
+MAX_SIZE = 1024 * 1024
+FORMAT = "linux-x86_64"
+EXIT_GROUP = 231
+
+
+def supported(bits):
+    return (bits == 64 and sys.platform.startswith("linux") and
+            os.uname().machine in ("x86_64", "amd64"))
+
+
+def select(program, *, required=False):
+    if not supported(program.data["usize_bits"]):
+        if required:
+            fail("code_profile", "native code proofs currently require 64-bit Linux on x86-64")
+        return None
+    spec = profile(program, required=required)
+    return None if spec is None else spec.status
+
+
+def command(code, entry):
+    # Compile the actual body. No expected answer is passed to the backend.
+    evaluate = "sl_main(); size_t status = 0;" if entry.result == "Unit" else "size_t status = sl_main() % 256u;"
+    return code + ("""
+#if !defined(__linux__) || !defined(__x86_64__) || defined(__ILP32__)
+#error "native code proof requires Linux x86-64"
+#endif
+#include <sys/syscall.h>
+__attribute__((noreturn)) void _start(void) {
+    """ + evaluate + """
+    __asm__ volatile("syscall" :: "a"((size_t)SYS_exit_group), "D"(status) : "rcx","r11","memory");
+    __builtin_unreachable();
+}
+""").encode()
+
+
+def instructions(data):
+    if len(data) < START or len(data) > MAX_SIZE:
+        fail("code_format", "invalid native command size")
+    (ident, kind, arch, version, entry, phoff, _, flags, size, phsize,
+     count, _, _, _) = HEADER.unpack_from(data)
+    # Use exactly the loader's entry and mappings. Section names, symbols
+    # and all other non-loaded metadata carry no evidence of behavior.
+    if (ident, kind, arch, version, entry, phoff, flags, size, phsize, count) != (
+            IDENT, 2, 62, 1, BASE+START, HEADER.size, 0, HEADER.size, SEGMENT.size, 2):
+        fail("code_format", "expected a freestanding Linux x86-64 command")
+    image = SEGMENT.unpack_from(data, phoff)
+    stack = SEGMENT.unpack_from(data, phoff + phsize)
+    end = image[5]
+    if (not START < end <= len(data) or
+            image != (1, 5, 0, BASE, BASE, end, end, 4096) or
+            stack[:-1] != (0x6474e551, 6, 0, 0, 0, 0, 0) or stack[-1] not in (0, 1, 8, 16)):
+        fail("code_format", "expected a single read-only code mapping and a non-executable stack")
+    return data[entry-BASE:end]
+
+
+def validate(data, expected):
+    """Prove a concrete trace from a completely unknown initial register file."""
+    code = instructions(data)
+    pos = steps = 0
+    registers = {}
+    if code.startswith(b"\xf3\x0f\x1e\xfa"):  # endbr64 at the entry point
+        pos, steps = 4, 1
+    # The two 32-bit writes also clear the high halves. No instruction
+    # can observe flags, read memory, branch or reach a second system call.
+    while pos < len(code) and len(registers) < 2:
+        op = code[pos]
+        if op in (0xb8, 0xbf) and pos+5 <= len(code):
+            register = op - 0xb8
+            value = int.from_bytes(code[pos+1:pos+5], "little")
+            pos += 5
+        elif code[pos:pos+2] in (b"\x31\xff", b"\x33\xff"):
+            register, value = 7, 0
+            pos += 2
+        else:
+            fail("code_format", f"unexpected native instruction at entry byte {pos}")
+        if register in registers:
+            fail("code_format", "duplicate register initialization")
+        registers[register] = value
+        steps += 1
+    if code[pos:] != b"\x0f\x05" or registers.get(0) != EXIT_GROUP or 7 not in registers:
+        fail("code_format", "expected an unconditional Linux exit_group")
+    status = registers[7]
+    if status > 255:
+        fail("code_format", "expected a normalized exit status in the range 0 through 255")
+    if status != expected:
+        fail("code_mismatch", f"native code exits with {status} instead of {expected}",
+             function="_start", witness="executable", outcome={"status": status}, expected=expected)
+    return {"format": FORMAT, "exit_status": expected, "obligations": 1, "entry": BASE+START,
+            "functions": [{"name": "_start", "instructions": steps+1, "obligations": 1}]}

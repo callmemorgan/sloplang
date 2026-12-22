@@ -14,7 +14,7 @@ from unittest.mock import patch
 import z3
 
 from bootstrap.sources import compiler_path
-from lab import contracts, verified
+from lab import contracts, native_proof, verified
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -71,6 +71,10 @@ class VerifiedBuild(unittest.TestCase):
         self.env["CC"] = "cc"
         build = json.loads(self.invoke("build").stdout)
         self.assertEqual(build.pop("executable_sha256"), sha256(self.output.read_bytes()).hexdigest())
+        self.assertNotIn("executable_proof", check)
+        if native_proof.supported(build["usize_bits"]):
+            proof = build.pop("executable_proof")
+            self.assertEqual((proof["format"], proof["exit_status"]), ("linux-x86_64", 0))
         self.assertEqual(check, build)
         self.assertEqual(subprocess.check_output([self.output]), b"")
         self.source.write_text("fn main()->usize ensures out == 17 = 17")

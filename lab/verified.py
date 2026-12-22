@@ -174,6 +174,27 @@ def describe(report, as_json):
     return summary
 
 
+def check_linked(command, report, executable, status):
+    confirm(command, report["revision"], storage=report.get("storage"), output=report.get("output"),
+            parallel=report.get("parallel"))
+    if not executable.is_file() or executable.is_symlink():
+        raise Failure("code_format", "expected a regular executable file")
+    if status is not None:
+        if __package__:
+            from . import native_proof
+        else:
+            import native_proof
+        if executable.stat().st_size > native_proof.MAX_SIZE:
+            raise Failure("code_format", "native image exceeds the code proof limit")
+    raw = executable.read_bytes()
+    if status is not None:
+        report["executable_proof"] = native_proof.validate(raw, status)
+        confirm(command, report["revision"])
+        if executable.is_symlink() or executable.read_bytes() != raw:
+            raise Failure("stale_context", "executable changed during validation")
+    report["executable_sha256"] = sha256(raw).hexdigest()
+
+
 def run(args):
     command = command_for(args.compiler, args.project, args.file, args.root, args.std_root)
     if args.mode != "check":
@@ -182,27 +203,42 @@ def run(args):
         record = work / "verification.json"
 
     if args.mode == "confirm":
-        report = json.loads(record.read_text(encoding="utf-8"))
+        payload = record.read_bytes()
+        if not args.receipt or sha256(payload).hexdigest() != args.receipt:
+            raise Failure("stale_context", "the verification record changed during the build")
+        report, status = json.loads(payload)
         if sha256(candidate.read_bytes()).hexdigest() != report["c_sha256"]:
             raise Failure("stale_context", "the checked translation changed during the build")
-        with (work / "program").open("rb") as stream:
-            report["executable_sha256"] = sha256(stream.read()).hexdigest()
-        confirm(command, report["revision"], storage=report.get("storage"), output=report.get("output"),
-                parallel=report.get("parallel"))
+        check_linked(command, report, work / "program", status)
         check_destination(report, args.output)
         print(describe(report, args.json))
         return
 
     with ProofCache(args.cache_dir, args.compiler) as cache:
-        code, report = prove(command, cache)
+        code, report, program = prove_unit(command, cache)
         if args.cache_stats:
             print(json.dumps(cache.stats(report["functions"])), file=sys.stderr)
+    if __package__:
+        from . import native_proof
+    else:
+        import native_proof
+    required = args.require_code_proof or args.recheck is not None
+    status = None if args.hosted else native_proof.select(program, required=required)
+    if args.recheck:
+        del report["c_sha256"]
+        check_linked(command, report, Path(args.recheck), status)
+        report["rechecked"] = args.recheck
+    elif status is not None:
+        code = native_proof.command(code, program.functions["main"])
+        report["c_sha256"] = sha256(code).hexdigest()
     if args.mode == "check":
         print(describe(report, args.json))
     else:
         check_destination(report, args.output)
         candidate.write_bytes(code)
-        record.write_text(json.dumps(report), encoding="utf-8")
+        payload = json.dumps([report, status]).encode()
+        record.write_bytes(payload)
+        print("standalone" if status is not None else "hosted", sha256(payload).hexdigest())
 
 
 def diagnose(error, as_json):
@@ -221,6 +257,11 @@ def main():
     parser.add_argument("project")
     parser.add_argument("mode", choices=("check", "prepare", "confirm"))
     parser.add_argument("--work")
+    parser.add_argument("--receipt")
+    route = parser.add_mutually_exclusive_group()
+    route.add_argument("--hosted", action="store_true")
+    route.add_argument("--require-code-proof", action="store_true")
+    route.add_argument("--recheck")
     parser.add_argument("--file", required=True)
     parser.add_argument("--output")
     parser.add_argument("--root")
@@ -229,6 +270,8 @@ def main():
     parser.add_argument("--cache-dir")
     parser.add_argument("--cache-stats", action="store_true")
     args = parser.parse_args()
+    if args.recheck and args.mode != "check":
+        parser.error("rechecking a saved executable uses check mode")
     try:
         run(args)
         return 0

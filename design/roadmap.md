@@ -25,7 +25,7 @@ A program should say what it promises and carry enough information for the compi
 | V7a · [Parallel chunks](verification.md#parallel-chunk-proofs) · Delivered | Prove a byte count across all chunks, preserve output order and reject a worker that shares writable state. |
 | V7b · [Supervised processes](verification.md#supervised-chunk-results) · Delivered | Return a complete sum or identify the first unconfirmed chunk, including when a reply loses its acknowledgement. |
 | V8a · [WebAssembly code proofs](verification.md#webassembly-code-proofs) · Delivered | Check the linked command and the contracts of exported scalar functions. Catch a one-value error and recheck a saved module without executing it. |
-| V8b · Native code proofs | Check the instructions in a native executable against its source promises and identify the remaining assumptions. |
+| V8b · [Native command proofs](verification.md#native-command-proofs) · Delivered | Check a Linux x86-64 command from the ELF entry point through its exit. Reject a changed instruction or a different exit status. |
 
 [Try a small edit](../tools/focus.md#prove-a-generic-variant) that breaks a contract at one integer width and leaves the other intact.
 

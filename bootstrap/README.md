@@ -344,6 +344,10 @@ In ordinary Slop programs, `1.25`, `5e-3` and `-0.0` have binary64 type `f64`. R
 
 `parse_real("12.5ms")` parses the longest numeric prefix and returns zero when none is present. `real_end` reports where parsing stopped. Guard conversions with `real_fits` before calling `real_uint`, which requires a finite, nonnegative input whose truncated value fits. Division and `real_rem` check for zero. [Floating-point arithmetic](real.h) is outside the proof lab.
 
+## Native command proofs
+
+On Linux x86-64 the launcher can link a pure command without the C runtime and [check its exit instructions](../design/verification.md#native-command-proofs). The [linker script](../tools/command.ld) keeps the layout simple enough to check without a disassembler. Use `--hosted` with `./slop build` or `./slop run` for a source-verified build that needs the C runtime, including builds with sanitizers.
+
 ## WebAssembly
 
 Run `./slop wasm --no-verify tools/outline.slop --root . -o build/outline.wasm` with Python and Zig on PATH, or set `ZIG` to the executable path. The [wrapper](../tools/wasm.py) builds a `wasm32-wasi` command for a WASI Preview 1 runtime with 32-bit `usize`. Unsupported services, including host files, parallel traversal, PCRE2, decompression and `stdin_is_pipe`, fail in Slop before linking.
