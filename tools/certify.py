@@ -23,14 +23,14 @@ def protect(report, output):
 
 
 def certify(source, *, compiler, output=None, recheck=None, root=None, std_root=None,
-            target="native", library=None):
+            target="native", library=None, no_z3=False):
     if (output is None) == (recheck is None):
         raise ValueError("choose exactly one output or certificate to recheck")
     if library is not None and (not library or library == "main"):
         raise ValueError("use --library with a named function other than main")
     command = verified.command_for(compiler, ROOT, source.absolute(), root, std_root, target, subject=library or "main")
     data = certificates.read(recheck) if recheck is not None else None
-    evidence = certificates.Evidence(data)
+    evidence = certificates.Evidence(data, no_z3=no_z3)
     _, report, _ = verified.prove_unit(command, library=library is not None, evidence=evidence)
     if recheck is not None:
         if certificates.read(recheck) != data:
@@ -68,6 +68,7 @@ def main():
     parser.add_argument("--std-root", type=Path, help="trusted standard library")
     parser.add_argument("--target", choices=("native", "wasm32-wasi"), default="native")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--no-z3", action="store_true", help="construct and check evidence locally without Z3")
     dest = parser.add_mutually_exclusive_group(required=True)
     dest.add_argument("-o", "--output", type=Path, help="write the checked proof to this file")
     dest.add_argument("--recheck", type=Path, help="regenerate every question and check the proof without solver queries")
@@ -75,7 +76,7 @@ def main():
     try:
         report = certify(args.file, compiler=os.environ.get("SLOPC", ROOT / "build/slopc"),
                          output=args.output, recheck=args.recheck, root=args.root, std_root=args.std_root,
-                         target=args.target, library=args.library)
+                         target=args.target, library=args.library, no_z3=args.no_z3)
         if args.json:
             print(json.dumps(report))
         else:

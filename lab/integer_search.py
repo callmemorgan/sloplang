@@ -257,14 +257,8 @@ def derive(rows, budget, *, trail=None, learned=None):
     return None
 
 
-def split_range(rows, budget, depth):
-    # Projection can lose a divisibility constraint. When that happens,
-    # try bisecting a small bounded integer interval. The bounds guide
-    # search only. The kernel checks the full two-way split.
-    learned = []
-    result = derive(rows, budget, learned=learned)
-    if result is not None:
-        return result
+def partition(learned, depth):
+    """Bisect a short interval when projection lost an integer constraint."""
     low, high = {}, {}
     for row in learned:
         terms = [(k, c) for k, c in row.items() if k]
@@ -277,9 +271,21 @@ def split_range(rows, budget, depth):
                 high[k] = min(high.get(k, -bound), -bound)
     choices = [(high[k]-low[k], k) for k in low.keys() & high.keys() if 0 < high[k]-low[k] < 4096]
     if not choices or depth >= kernel.MAX_DEPTH:
-        raise kernel.Unsupported("no linear refutation found")
+        return None
     _, variable = min(choices)
-    pivot = (low[variable]+high[variable])//2
+    return variable, (low[variable]+high[variable])//2
+
+
+def split_range(rows, budget, depth):
+    # The bounds guide search only. The kernel checks both sides.
+    learned = []
+    result = derive(rows, budget, learned=learned)
+    if result is not None:
+        return result
+    choice = partition(learned, depth)
+    if choice is None:
+        raise kernel.Unsupported("no linear refutation found")
+    variable, pivot = choice
     cut = {variable: 1, 0: -pivot}
     result = ["cut", variable, pivot]
     for case in (cut, kernel.opposite(cut)):
@@ -329,12 +335,28 @@ def assignments(problem, budget, fixed=None, depth=0, *, with_atoms=False):
         # An early projection may have lost a divisibility constraint.
         # Retry with derived bounds and equalities. A disagreement can
         # also be confined to the very top of a machine word's range.
-        trail = []
-        if derive(rows, budget, trail=trail, learned=[]) is not None:
-            return
-        chosen = back_substitute(trail, budget) or back_substitute(trail, budget, upper=True)
+        chosen = recover(rows, budget, depth)
     if chosen is not None:
         yield (chosen, fixed) if with_atoms else chosen
+
+
+def recover(rows, budget, depth):
+    """An integer solution can lie strictly between both projected endpoints."""
+    trail, learned = [], []
+    if derive(rows, budget, trail=trail, learned=learned) is not None:
+        return None
+    chosen = back_substitute(trail, budget) or back_substitute(trail, budget, upper=True)
+    if chosen is not None:
+        return chosen
+    choice = partition(learned, depth)
+    if choice is not None:
+        key, pivot = choice
+        cut = {key: 1, 0: -pivot}
+        for side in (cut, kernel.opposite(cut)):
+            chosen = recover(rows+[side], budget, depth+1)
+            if chosen is not None:
+                return chosen
+    return None
 
 
 def back_substitute(trail, budget, *, upper=False):
@@ -362,3 +384,29 @@ def back_substitute(trail, budget, *, upper=False):
             number = min(0, high) if high is not None else 0
         chosen[variable] = kernel.number(number)
     return chosen
+
+
+def evidence(nodes, budget):
+    """Propose a witness or a refutation. Neither is a verification result."""
+    problem = kernel.Problem(nodes)
+    if problem.propagate(set(), budget) is None:
+        return {"refutation": []}
+    # A single flipped bit often distinguishes a real contract from a
+    # tautology. Checking it is cheaper than splitting the whole word.
+    if len(problem.symbols) <= 32:
+        for change in range(-1, len(problem.symbols)):
+            budget.use(len(nodes))
+            values = [(j == change) if nodes[i][0] == "Bool" else int(j == change)
+                      for j, i in enumerate(problem.symbols)]
+            if kernel.matches(nodes, values):
+                return {"witness": values}
+    for numbers, atoms in assignments(problem, budget, with_atoms=True):
+        # Auxiliaries for divisions and conditionals can be interleaved with
+        # the original inputs. Only the latter belong in the certificate.
+        values = [numbers.get(key, 0) if nodes[i][0] == "Int" else key in atoms
+                  for i, key in problem.symbols.items()]
+        budget.use(len(nodes))
+        if kernel.matches(nodes, values):
+            return {"witness": values}
+    # Running out of candidate assignments is never evidence of impossibility.
+    return {"refutation": refutation(problem, budget)}

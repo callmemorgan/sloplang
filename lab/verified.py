@@ -76,7 +76,7 @@ def prove(command, cache=None):
 
 def prove_unit(command, cache=None, *, library=False, evidence=None):
     solver_errors = ()
-    if evidence is None or not evidence.replaying:
+    if evidence is None or not evidence.uses_kernel:
         try:
             import z3
         except ImportError as exc:

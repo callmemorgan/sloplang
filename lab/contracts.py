@@ -232,7 +232,9 @@ class Program:
         # Use the same contract and control-flow rules for both paths.
         # Only expression construction and the source of answers change.
         self.evidence = evidence
-        self.replaying = evidence is not None and evidence.replaying
+        # Fresh local search and saved certificates both replay checked
+        # steps on the same expression builder, with no solver context.
+        self.replaying = evidence is not None and evidence.uses_kernel
         if self.replaying:
             from . import replay_terms as operations
         else:
@@ -993,8 +995,8 @@ class Check:
         evidence = None if diagnostic else self.program.evidence
         if evidence is not None:
             question = (*self.facts, test, *assumptions)
-            if evidence.replaying:
-                return evidence.replay(self.fn, site, question)
+            if evidence.uses_kernel:
+                return evidence.decide(self.fn, site, question)
         terms = self.terms((test, *assumptions))
         result = self.solver.check(*terms)
         solver = self.solver

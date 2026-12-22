@@ -86,8 +86,10 @@ def profile(program):
 class Evidence:
     """The file supplies hints, never assumptions, declarations or questions."""
 
-    def __init__(self, data=None):
+    def __init__(self, data=None, *, no_z3=False):
         self.replaying = data is not None
+        self.uses_kernel = self.replaying or no_z3
+        self.search_budget = kernel.Budget(MAX_WORK) if no_z3 and not self.replaying else None
         self.document = parse(data) if self.replaying else {"questions": []}
         self.questions = self.document["questions"]
         self.budget = kernel.Budget(MAX_WORK)
@@ -99,6 +101,9 @@ class Evidence:
         if self.bound:
             reject("a certificate is for one verification run")
         self.format = profile(program)
+        if self.search_budget and self.format not in (FORMAT, SLICE_FORMAT):
+            reject("local proof search supports linear integers, Booleans and read-only integer slices",
+                   "certificate_profile")
         # Paths and cache identities are machine-local. Bind the content
         # and order of every module and regenerate the resolved program.
         unit = {"format": self.format, "target": target, "usize_bits": program.data["usize_bits"],
@@ -115,7 +120,7 @@ class Evidence:
     def question(self, fn, site, facts):
         if not self.bound or self.count >= MAX_QUESTIONS:
             reject("certificate question limit exceeded", "certificate_limit")
-        if self.replaying:
+        if self.uses_kernel:
             from . import replay_terms
             nodes, variables = replay_terms.encode(facts), ()
         else:
@@ -193,6 +198,24 @@ class Evidence:
                 return
             reject(f"cannot certify question {self.count} in {fn.name}. {exc}", "certificate_open")
 
+    def decide(self, fn, site, facts):
+        if self.replaying:
+            return self.replay(fn, site, facts)
+        from . import integer_search
+
+        try:
+            key, nodes, _ = self.question(fn, site, facts)
+            # Independently reconstruct every bound and check the proposed
+            # answer before the source verifier may use it.
+            suggestion = integer_search.evidence(tuple(map(tuple, nodes)), self.search_budget)
+            row = dict(suggestion, question=key)
+            witness = self.check(nodes, row)
+            self.questions.append(row)
+            return True if witness else None
+        except kernel.Invalid as exc:
+            self.incomplete = True
+            reject(f"cannot certify question {self.count} in {fn.name}. {exc}", "certificate_open")
+
     def replay(self, fn, site, facts):
         try:
             key, nodes, _ = self.question(fn, site, facts)
@@ -212,7 +235,8 @@ class Evidence:
             reject("the certificate includes missing or unused questions")
         return {"format": self.format, "replayed": self.replaying, "questions": self.count,
                 "witnesses": self.witnesses, "refutations": self.count-self.witnesses,
-                "solver_queries": 0 if self.replaying else self.count+self.probes,
+                "solver_queries": 0 if self.uses_kernel else self.count+self.probes,
+                **({"generator": "integer_search"} if self.search_budget else {}),
                 **({"instance_queries": self.probes-self.clause_queries-self.case_queries,
                     "case_queries": self.case_queries, "clause_queries": self.clause_queries} if self.format in RANGE_FORMATS else {})}
 

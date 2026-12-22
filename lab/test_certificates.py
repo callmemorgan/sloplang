@@ -68,8 +68,8 @@ class Certificates(unittest.TestCase):
                 again = json.loads(result.stdout)
                 self.assertEqual(again["functions"], original["functions"])
                 self.assertEqual(again["certificate"]["solver_queries"], 0)
-        # Generation and ordinary builds still need the solver and must
-        # leave the last good proof and executable alone.
+        # The default path still needs the solver. Missing dependencies
+        # must leave the last good proof and executable alone.
         proof = self.output.read_bytes()
         binary = self.work/"program"
         for args in (("certify", "-o", self.output), ("check",), ("build", "-o", binary)):
@@ -82,6 +82,83 @@ class Certificates(unittest.TestCase):
         self.output.write_bytes(cert.packed(doc))
         result = self.call("certify", source, "--recheck", self.output, "--json", status=1)
         self.assertEqual(json.loads(result.stderr)["code"], "certificate_invalid")
+
+    def test_fresh_proofs_from_the_standard_library_reproduce_every_question(self):
+        self.env["PYTHON"] = self.script("plain", 'exec '+shlex.quote(sys.executable)+' -I -S "$@"')
+        for name, subject, target in (("increment", None, "native"), ("service", None, "native"),
+                                      ("parity", None, "wasm32-wasi"), ("flags", None, "native"),
+                                      ("readings", None, "native"), ("batches", None, "native"),
+                                      ("window", "window_at", "wasm32-wasi"),
+                                      ("cursor", "reserve", "native"), ("steps", None, "native")):
+            with self.subTest(name=name, target=target):
+                expected = self.write(name, target=target, library=subject)
+                solver = json.loads(self.output.read_bytes())
+                self.output.unlink()
+                source = builds.EXAMPLES/(name+".slop")
+                args = ["certify", source, "--target", target, "--json"]
+                if subject:
+                    args += ["--library", subject]
+                result = self.call(*args, "--no-z3", "-o", self.output)
+                local = json.loads(result.stdout)
+                self.assertNotIn("solver", local)
+                self.assertEqual(local["functions"], expected["functions"])
+                self.assertEqual(local["c_sha256"], expected["c_sha256"])
+                info = local["certificate"]
+                self.assertEqual(info["generator"], "integer_search")
+                self.assertEqual(info["solver_queries"], 0)
+                self.assertFalse(info["replayed"])
+                proof = json.loads(self.output.read_bytes())
+                self.assertEqual(proof["unit"], solver["unit"])
+                self.assertEqual([(q["question"], set(q)) for q in proof["questions"]],
+                                 [(q["question"], set(q)) for q in solver["questions"]])
+                again = json.loads(self.call(*args, "--recheck", self.output).stdout)
+                self.assertTrue(again["certificate"]["replayed"])
+                self.assertEqual(again["certificate"]["sha256"], info["sha256"])
+                if target == "native" and subject is None:
+                    self.call("run", source, "--proof", self.output)
+
+    def test_untrusted_suggestions_and_search_exhaustion_cannot_publish(self):
+        self.output.write_bytes(b"previous")
+        for wrong in ({"witness": [255]}, {"witness": [True]}, {"refutation": []}):
+            with patch.object(integer_search, "evidence", return_value=wrong):
+                self.denied(lambda: self.write(no_z3=True), "certificate_open")
+            self.assertEqual(self.output.read_bytes(), b"previous")
+        with patch.object(integer_search, "evidence", side_effect=cert.kernel.Unsupported("budget")):
+            self.denied(lambda: self.write(no_z3=True), "certificate_open")
+        with patch.object(cert, "MAX_WORK", 1):
+            self.denied(lambda: self.write(no_z3=True), "certificate_open")
+        self.assertEqual(self.output.read_bytes(), b"previous")
+        self.assertFalse(list(self.work.glob(".slop-cert-*")))
+
+    def test_local_search_rejects_a_bad_program_without_z3(self):
+        self.env["PYTHON"] = self.script("bare", 'exec '+shlex.quote(sys.executable)+' -I -S "$@"')
+        self.output.write_bytes(b"previous")
+        for text, code in ((builds.INCREMENT.replace("41", "255"), "precondition"),
+                           (builds.INCREMENT.replace("= n+1\n", "= n\n"), "postcondition"),
+                           (builds.INCREMENT.replace("< 255", "< 256"), "out_of_range"),
+                           (builds.INCREMENT.replace("n < 255", "n > 255"), "empty_domain"),
+                           ("fn main()->usize ensures out>=0 = 0\n", "vacuous_postcondition"),
+                           ((builds.EXAMPLES/"area.slop").read_text(), "certificate_profile")):
+            with self.subTest(expected=code):
+                self.source.write_text(text)
+                error = self.call("certify", self.source, "--no-z3", "-o", self.output, "--json", status=1)
+                self.assertEqual(json.loads(error.stderr)["code"], code, error.stderr[:300])
+                self.assertEqual(error.stdout, b"")
+                self.assertEqual(self.output.read_bytes(), b"previous")
+
+    def test_local_search_checks_the_file_again_before_replacing_an_old_proof(self):
+        self.output.write_bytes(b"prior")
+        generate = integer_search.evidence
+
+        def edit(*args, **kwargs):
+            if self.source.read_text() == builds.INCREMENT:
+                self.source.write_text(builds.INCREMENT + "// edit\n")
+            return generate(*args, **kwargs)
+
+        with patch.object(integer_search, "evidence", side_effect=edit):
+            self.denied(lambda: certify.certify(self.source, compiler=builds.COMPILER, output=self.output,
+                                                no_z3=True), "stale_context")
+        self.assertEqual(self.output.read_bytes(), b"prior")
 
     def test_commands_use_no_compiler_backend_and_allow_moving_the_tree(self):
         self.env["CC"] = self.env["ZIG"] = self.script("forbidden", "touch invoked; exit 83")

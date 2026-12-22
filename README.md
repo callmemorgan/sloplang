@@ -8,7 +8,7 @@ Slop is an experimental systems programming language for people and coding agent
 
 ## Build and run
 
-On Linux, you need GNU Make, a C11 compiler named `cc`, standard shell tools and either `sha256sum` or `shasum`. The compiler bootstraps offline. To verify your programs, install Python 3.11 or later and the solver. Run these commands from the repository root.
+On Linux, you need GNU Make, a C11 compiler named `cc`, standard shell tools and either `sha256sum` or `shasum`. The compiler bootstraps offline. The default verifier needs Python 3.11 or later and Z3. Run these commands from the repository root.
 
 ```sh
 make check
@@ -37,9 +37,9 @@ fn add_one(n:u8)->u8 !{}
 
 Change the call to `add_one(255)` and the proof fails before the C compiler runs. See [how to build and inspect the report](GUIDE.md#verify-a-program-before-you-run-it). The [proof covers the Slop source](design/verification.md#verified-builds) within a restricted part of the language. On x86-64 Linux, Slop can also [check the exit instructions in the linked executable](GUIDE.md#check-a-native-executable) for a small set of commands. Other native programs still rely on the backend and runtime.
 
-On Linux x86-64, [build the increment example from its saved proof](GUIDE.md#build-with-a-saved-proof) without installing Z3. Slop checks the source and the exit instructions of the executable.
+On Linux x86-64, you can [make a fresh proof](GUIDE.md#make-a-proof-without-z3) or [use the saved proof](GUIDE.md#build-with-a-saved-proof) for the increment example without installing Z3. Slop checks the source and the exit instructions of the executable.
 
-Try `make check-certificate` to replay twelve proofs, including a [slice read](GUIDE.md#read-a-slice-in-a-proof), a [stored call](GUIDE.md#prove-a-stored-call), a [cursor update](GUIDE.md#prove-a-cursor-update), a [scan that breaks ties](GUIDE.md#find-the-first-maximum) and a [binary search over sorted bytes](GUIDE.md#build-a-byte-search-without-z3). It uses the Slop compiler and Python 3.11 or later with no third-party packages. You can also save a proof for your own program if it fits the [supported proof rules](design/verification.md#source-proof-certificates).
+Try `make check-certificate` to make and check a fresh native proof, then replay 13 saved proofs, including a [slice read](GUIDE.md#read-a-slice-in-a-proof), a [stored call](GUIDE.md#prove-a-stored-call), a [cursor update](GUIDE.md#prove-a-cursor-update), a [scan that breaks ties](GUIDE.md#find-the-first-maximum) and a [binary search over sorted bytes](GUIDE.md#build-a-byte-search-without-z3). It uses the Slop compiler and Python 3.11 or later with no third-party packages. You can also save a proof for your own program if it fits the [supported proof rules](design/verification.md#source-proof-certificates).
 
 The [TypeScript scanner](apps/ts/README.md#what-the-reader-proves) uses a verified UTF-8 reader. Try a one-digit edit that makes the reader accept two different encodings of `A` and see how Slop catches it.
 

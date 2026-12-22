@@ -227,6 +227,16 @@ assert "z3" not in sys.modules
         with self.assertRaises(kernel.Invalid):
             question(x>=2, x<=0).refute(["cut", 1, 1<<kernel.MAX_BITS, [], []], kernel.Budget())
 
+    def test_witness_after_an_integer_projection_loses_a_remainder(self):
+        x, y = z3.Ints("x y")
+        nodes, _ = terms.encode([x >= -3, x <= 3, y >= -3, y <= 3,
+                                 (-x+4*y-2)%5 == (5*x+7*y)/5])
+        result = search.evidence(nodes, kernel.Budget())
+        kernel.evaluate(nodes, result["witness"])
+        a, b = result["witness"]
+        self.assertTrue(-3 <= a <= 3 and -3 <= b <= 3)
+        self.assertEqual((-a+4*b-2)%5, (5*a+7*b)//5)
+
     def test_differential_small_integer_and_boolean_formulas(self):
         x, y = z3.Ints("x y")
         flag = z3.Bool("flag")
@@ -248,12 +258,14 @@ assert "z3" not in sys.modules
                 else:
                     with self.assertRaises(kernel.Invalid):
                         kernel.evaluate(nodes, [a,b,take])
+            suggested = search.evidence(nodes, kernel.Budget())
             problem = kernel.Problem(nodes)
             if witnesses:
+                self.assertIn(tuple(suggested["witness"]), witnesses)
+                kernel.evaluate(nodes, suggested["witness"])
                 with self.assertRaises(kernel.Unsupported):
                     search.refutation(problem, kernel.Budget())
             else:
-                trace = search.refutation(problem, kernel.Budget())
-                problem.refute(trace, kernel.Budget())
+                problem.refute(suggested["refutation"], kernel.Budget())
                 successes += 1
         self.assertTrue(0 < successes < 105)

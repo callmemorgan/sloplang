@@ -741,7 +741,7 @@ The [status filter](examples/contracts/service.slop) comes with a [saved proof](
 make check-certificate
 ```
 
-This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It checks the filter and both imports for the 32-bit WebAssembly target. You do not need Zig or Z3 to replay it. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
+This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It creates and checks a fresh native proof for the filter and both imports, then replays their saved proof for the 32-bit WebAssembly target. You do not need Zig or Z3 to run this command. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
 
 To make a new proof for your native target, [set up verification](#verify-a-program-before-you-run-it) and run both commands from the repository root.
 
@@ -762,6 +762,30 @@ For a module without a `main` function, name a contracted function with `--libra
 ```
 
 [The certificate checker](design/verification.md#source-proof-certificates) handles linear integer arithmetic, Booleans, reads from typed integer slices, [byte strings](#build-a-byte-search-without-z3) and [claims about every index in a range](#find-the-first-maximum). It can check loops, recursion, records and variants that use those operations. It stops if it cannot build or check the proof. Other verified programs can still use `./slop check`.
+
+## Make a proof without Z3
+
+The [increment example](examples/contracts/increment.slop) adds one to a byte. Its precondition rules out 255. Slop can find the proof, check it and save it with just the native compiler and Python 3.11 or later. Start in the repository root.
+
+```sh
+make ready
+./slop certify examples/contracts/increment.slop --no-z3 -o build/fresh.proof
+./slop certify examples/contracts/increment.slop --recheck build/fresh.proof
+```
+
+Expect four witnesses, four refutations and `0 solver queries`. For example, zero is an allowed input. An overflow would need an input of at least 255, contradicting the precondition. Slop checks each answer before using it and then replays the entire proof before saving the file.
+
+On Linux x86-64 you can use that new proof to check a real executable, still without Z3.
+
+```sh
+./slop build examples/contracts/increment.slop --proof build/fresh.proof --require-code-proof -o build/fresh
+./slop check examples/contracts/increment.slop --proof build/fresh.proof --recheck build/fresh
+./build/fresh
+```
+
+The executable exits with status zero. Slop checks the exit instructions separately from the source proof.
+
+`--no-z3` changes how Slop searches for a proof. Verification stays on. Try it with linear integer arithmetic, Booleans and [read-only integer slices](#replay-a-proof-about-a-slice). The [local search](design/verification.md#local-proof-search) has a work limit. If it cannot finish a proof, the command fails and leaves any previous proof in place. Ordinary `certify` uses Z3 and handles more programs.
 
 ## Replay a proof about a slice
 
@@ -858,7 +882,7 @@ Slop replays six obligations for four functions in `validated.slop` and `status.
 
 Use `--json` with `check` or `build` for a report with `"verification":"partial"`. Each file in `modules` has its own verdict. You can pass the same options to `run`, which keeps the program's output separate from diagnostics.
 
-To save a proof for your own library, run `./slop certify FILE --library NAME -o PROOF` with Z3 installed. Choose a pure library with no callbacks, recursion or `main`. Every public function in the library and its dependencies must accept every well-typed input. Private helpers can still use `requires`.
+To save a proof for your own library, run `./slop certify FILE --library NAME -o PROOF` with Z3 installed or [try `--no-z3`](#make-a-proof-without-z3). Choose a pure library with no callbacks, recursion or `main`. Every public function in the library and its dependencies must accept every well-typed input. Private helpers can still use `requires`.
 
 For a larger example, [check the reader and position calculations in the TypeScript front end](apps/ts/README.md#what-the-build-checks). Its build requires both proofs every time.
 
@@ -910,7 +934,7 @@ With Zig installed, you can also build the WebAssembly version.
 
 Each command replays the source proof and runs a fresh check on the linked instructions for all 4,294,967,296 possible `u32` inputs. Both rechecks work without a linker and never run the supplied file. Add `--json` to see the source evidence under `certificate` and the [linked-code check](design/verification.md#linked-integer-checks) under `executable_proof`.
 
-For your own library, run `./slop certify FILE --library NAME -o PROOF`, using the first function you plan to export for `NAME`. For WebAssembly, use `./slop certify FILE --target wasm32-wasi -o PROOF`. Creating a certificate still requires Z3.
+For your own library, run `./slop certify FILE --library NAME -o PROOF`, using the first function you plan to export for `NAME`. For WebAssembly, use `./slop certify FILE --target wasm32-wasi -o PROOF`. For linear integer and read-only slice programs, you can also [try `--no-z3`](#make-a-proof-without-z3).
 
 ## Check every pair of indices
 
