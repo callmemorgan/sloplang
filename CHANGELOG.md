@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **V28c. [Prove byte counts across recursive calls](GUIDE.md#prove-recursion-across-files).** Save and replay a proof of the tree reader without Z3. Slop now checks byte counts against a complete example before accepting them as evidence that a contract restricts its outputs. This also fixes the ordinary verifier’s check for vacuous contracts.
 - **V28b. [Prove what an append preserves](GUIDE.md#prove-what-an-append-preserves).** Slop can now prove vector updates without Z3. The countdown proof covers every earlier element and checks 25 claims about the runtime’s storage arithmetic. It assumes allocation succeeds.
 - **V28a. [Prove what a program prints](GUIDE.md#prove-what-a-program-prints).** Create and replay proofs about stdout and stderr without Z3. The first-line example proves which bytes it keeps and that it always writes a final newline, assuming successful I/O.
 - **V27c. [Prove proposed edits without Z3](tools/focus.md#prove-edits-without-z3).** `./slop focus` now accepts `--prove --no-z3` for single edits, previews and sessions. Each proposal gets a fresh proof in memory. Builds still require their own checks.

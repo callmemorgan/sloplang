@@ -16,7 +16,7 @@ MAX_NODES = 4096
 MAX_ROWS = 8192
 MAX_DEPTH = 128
 MAX_WORK = 2_000_000
-NEEDS_LOWERING = {"read", "bound", "forall", "select", "array", "fill", "store", "array_if", "lambda"}
+NEEDS_LOWERING = {"read", "bound", "forall", "select", "array", "fill", "store", "array_if", "lambda", "prefix"}
 
 
 class Invalid(ValueError):

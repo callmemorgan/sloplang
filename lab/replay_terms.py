@@ -210,6 +210,12 @@ def Lambda(index, body):
     return Array.expression("lambda", index.args[0], term(body, "Int"))
 
 
+def prefix(data, byte, end):
+    if not isinstance(data, Array):
+        raise Unsupported("expected an array of bytes")
+    return Term("Int", "prefix", data, term(byte, "Int"), term(end, "Int"))
+
+
 def ForAll(index, condition):
     index = term(index, "Int")
     if index.op != "Int":
@@ -246,7 +252,7 @@ def substitute(value, *pairs):
             if item.args[0] not in mapping:
                 raise Unsupported("unbound name in a scalar function")
             result = term(mapping[item.args[0]], item.ty)
-        elif item.op in ("forall", "read", "select"):
+        elif item.op in ("forall", "read", "select", "prefix"):
             raise Unsupported("expected a scalar expression")
         else:
             result = Term(item.ty, item.op, *(visit(child) for child in item.args))
@@ -263,7 +269,7 @@ def substitute(value, *pairs):
 def simplify(value):
     """Evaluate a closed expression. Leave open expressions untouched."""
     nodes = encode_value(value)
-    if any(row[0] in ("Int", "Bool", "read", "select", "forall") for row in nodes):
+    if any(row[0] in ("Int", "Bool", "read", "select", "forall", "prefix") for row in nodes):
         return value
     return term(value_of(nodes, []))
 

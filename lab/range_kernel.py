@@ -6,12 +6,13 @@ Consequently a refutation of the weaker ground question rules out a real
 model. A solution of that weaker question would prove nothing.
 """
 
-from . import integer_kernel as kernel, slice_terms
+from . import count_kernel, integer_kernel as kernel, slice_terms
 
 
 MAX_INSTANCES = 512
 MAX_CELLS = 256
 MAX_BINDERS = 16
+MAX_COUNT_SPAN = 8
 LEAVES = {"Int", "Bool", "int", "bool"}
 
 
@@ -56,7 +57,7 @@ def fixed_values(nodes, values):
 class Ground:
     """Reconstruct a ground question. No formula is read from the proof."""
 
-    def __init__(self, nodes, budget, *, values=None):
+    def __init__(self, nodes, budget, *, values=None, count_span=0):
         self.source = nodes
         self.budget = budget
         self.fixed = fixed_values(nodes, values) if values is not None else None
@@ -66,6 +67,8 @@ class Ground:
         self.integers = set()
         self.claims = {}
         self.fresh = {}
+        self.prefixes = {}
+        self.count_span = count_span
         self.actions = []
         self.rules = []
         self.seen = set()
@@ -151,6 +154,8 @@ class Ground:
                 pos = self.read(args[0], self.visit(args[1], scope))
             elif op == "select":
                 pos = self.select(args[0], self.visit(args[1], scope), scope)
+            elif op == "prefix":
+                pos = count_kernel.prefix(self, args[0], self.visit(args[1], scope), self.visit(args[2], scope), scope)
             elif op in ("array", "store", "array_if", "fill", "lambda"):
                 raise kernel.Invalid("array used as a scalar")
             elif op in ("Int", "Bool") and type(args[0]) is not str:
@@ -209,6 +214,12 @@ class Ground:
 
 def check(nodes, evidence, budget, *, witness):
     required = {"instances", "steps"} | ({"values"} if witness else set())
+    if type(evidence) is dict and "count_span" in evidence:
+        span = evidence["count_span"]
+        if (witness or type(span) is not int or not 1 <= span <= MAX_COUNT_SPAN
+                or not any(n[0] == "prefix" for n in nodes)):
+            raise kernel.Invalid("invalid byte count span")
+        required.add("count_span")
     if type(evidence) is dict and "pairs" in evidence:
         if witness or type(evidence["pairs"]) is not list:
             raise kernel.Invalid("read pairs are only for refutations")
@@ -219,7 +230,7 @@ def check(nodes, evidence, budget, *, witness):
         raise kernel.Invalid("expected range instances and a checked refutation")
     if witness and type(evidence["values"]) is not list:
         raise kernel.Invalid("missing range witness values")
-    ground = Ground(nodes, budget, values=evidence.get("values"))
+    ground = Ground(nodes, budget, values=evidence.get("values"), count_span=evidence.get("count_span", 0))
     for action in evidence["instances"]:
         ground.instance(action)
     problem = ground.problem(evidence.get("pairs"))

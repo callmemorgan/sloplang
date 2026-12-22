@@ -119,9 +119,15 @@ def collisions(ground, terms):
                 yield other, i
 
 
-def search(nodes, budget, *, values=None, hints=()):
+def search(nodes, budget, *, values=None, hints=(), count_span=0):
     """Try to refute the question, or its negation for a fixed assignment."""
-    ground = range_kernel.Ground(nodes, budget, values=values)
+    ground = range_kernel.Ground(nodes, budget, values=values, count_span=count_span)
+    return refine(ground, hints)
+
+
+def refine(ground, hints=()):
+    values = ground.fixed
+    budget, nodes = ground.budget, ground.source
     # Ground terms are append-only. Retain just the pairs needed to
     # exclude inconsistent assignments as new instances introduce reads.
     required = set()
@@ -131,8 +137,10 @@ def search(nodes, budget, *, values=None, hints=()):
         proof, candidate = values_for(ground, pairs)
         if proof is not None:
             doc = {"instances": ground.actions, **proof}
+            if ground.count_span:
+                doc["count_span"] = ground.count_span
             if values is not None:
-                doc["values"] = values
+                doc["values"] = list(values.values())
             if pairs is not None:
                 doc["pairs"] = pairs
             return doc, None
@@ -171,7 +179,89 @@ def search(nodes, budget, *, values=None, hints=()):
         ground.instance(action)
 
 
+def short_prefixes(nodes, budget, limit):
+    """Propose small inputs. Discard every refutation with a size restriction."""
+    ground = range_kernel.Ground(nodes, budget)
+    put = ground.put
+    zero, one = put("int", 0), put("int", 1)
+    for (source, scope, byte), positions in list(ground.prefixes.items()):
+        for end, value in positions:
+            if end == zero:
+                continue
+            ground.rules.extend((put(">=", end, zero), put("<=", end, put("int", limit)),
+                                 put("=>", put("=", end, zero), put("=", value, zero))))
+            total = zero
+            for i in range(limit):
+                item = ground.select(source, put("int", i), scope)
+                total = put("+", total, put("if", put("=", item, byte), one, zero))
+                ground.rules.append(put("=>", put("=", end, put("int", i+1)), put("=", value, total)))
+    _, candidate = refine(ground)
+    return candidate
+
+
+def count_evidence(nodes, budget, *, suggested=None):
+    """Only full byte assignments can establish that a count is possible."""
+    def attempt(values, indices=()):
+        try:
+            proof, _ = search(nodes, budget, values=values, hints=indices)
+            return {"witness": proof}
+        except kernel.Unsupported:
+            return None
+
+    if suggested is not None:
+        proof = attempt(suggested)
+        if proof is not None:
+            return proof
+    # First try just the identities for adjacent prefixes. Add more
+    # monotonicity and exact length facts only when needed.
+    for span in (0, 1, 2, 4, range_kernel.MAX_COUNT_SPAN):
+        doc, candidate = search(nodes, budget, count_span=span)
+        if candidate is None:
+            return {"refutation": doc}
+        args, indices = candidate
+        proof = attempt(args, indices)
+        if proof is not None:
+            return proof
+        if span == 0:
+            # A spurious positive answer may have chosen impossible
+            # counts. Try a small change to an otherwise empty input.
+            names = list(range_kernel.inputs(nodes))
+            empty = [[0, []] if t == "Array" else False if t == "Bool" else 0 for t, _ in names]
+            for index in range(len(names), max(-1, len(names)-9), -1):
+                values = empty.copy()
+                if index < len(names):
+                    if names[index][0] == "Array":
+                        continue
+                    values[index] = True if names[index][0] == "Bool" else 1
+                proof = attempt(values)
+                if proof is not None:
+                    return proof
+            # A long run of one byte still has a constant-size witness.
+            # Try the requested bytes without allocating all the cells.
+            fills = dict.fromkeys(nodes[n[2]][1] for n in nodes
+                                  if n[0] == "prefix" and nodes[n[2]][0] == "int")
+            for byte in list(fills)[:8]:
+                proof = attempt([[byte, []] if t == "Array" else value
+                                 for (t, _), value in zip(names, args, strict=True)], indices)
+                if proof is not None:
+                    return proof
+            # Only use a bounded question for suggestions. Recheck each
+            # one with the entire source and no extra assumptions.
+            for limit in (1, 4):
+                try:
+                    small = short_prefixes(nodes, budget, limit)
+                except kernel.Unsupported:
+                    continue
+                if small is not None:
+                    proof = attempt(*small)
+                    if proof is not None:
+                        return proof
+    raise kernel.Unsupported("could not establish the byte counts for a complete witness")
+
+
 def evidence(nodes, budget):
+    if any(n[0] == "prefix" for n in nodes):
+        return count_evidence(nodes, budget)
     doc, candidate = search(nodes, budget)
     if candidate is None:
         return {"refutation": doc}

@@ -241,6 +241,19 @@ def read_pairs(ground, count):
     return None
 
 
+def count_evidence(nodes, variables, model, budget):
+    """Try a solver model, then search with the actual prefix semantics."""
+    from . import local_ranges
+
+    candidate = None
+    if model is not None:
+        try:
+            candidate = values(nodes, variables, model)
+        except kernel.Invalid:
+            pass
+    return local_ranges.count_evidence(nodes, budget, suggested=candidate)
+
+
 def evidence(nodes, variables, model, count, count_clause=None):
     budget = kernel.Budget()
     fixed = None if model is None else values(nodes, variables, model)

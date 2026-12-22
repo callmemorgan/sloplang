@@ -237,7 +237,7 @@ int main(void) {
             self.assertFalse((self.work/"invoked").exists())
 
     def test_other_runtime_models_cannot_bypass_certificate_limits(self):
-        for name in ("parallel_count","supervised_count","trees"):
+        for name in ("parallel_count","supervised_count"):
             with self.assertRaises(verified.Failure) as issue:
                 self.both(builds.EXAMPLES/(name+".slop"))
             self.assertEqual(issue.exception.fields["code"],"certificate_profile")

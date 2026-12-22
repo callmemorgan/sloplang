@@ -347,6 +347,8 @@ class Program:
         self.equations = proof_calls.Equations(self.functions, self.static)
         clauses = [item.node for group in (self.functions, self.layouts, self.union_decls)
                    for item in group.values()]
+        self.called_names = {n.args[0].text for root in clauses for n in preorder(root)
+                            if n.kind in ("call", "implicit_call")}
         self.byte_terms = (any(node.uses_arrays(include_all=False) for node in clauses)
                            or any(ty == "u8" and mode == "borrowed" for f in self.functions.values()
                                   for _, ty, mode in f.params)
@@ -1000,7 +1002,7 @@ class Check:
         return facts if self.context is None else [t.translate(self.context) for t in facts]
 
     def add(self, *facts):
-        if self.program.evidence is not None:
+        if self.program.evidence is not None or "count_byte" in self.program.called_names:
             self.facts.extend(facts)
         if self.solver is not None:
             self.solver.add(*self.terms(facts))
@@ -1050,7 +1052,24 @@ class Check:
             if self.context is not None:
                 model = model.translate(test.ctx)
             if evidence is not None and not defer_failure:
-                evidence.record(self.fn, site, question, model)
+                if not evidence.record(self.fn, site, question, model):
+                    # A checked refutation can rule out an abstract count.
+                    return None
+            elif not diagnostic and self.counts.used:
+                # An abstract count cannot establish nonvacuity. A checked
+                # refutation can also rule out a spurious counterexample.
+                try:
+                    possible = tally.possible((*self.facts, test, *assumptions), model)
+                except ValueError as exc:
+                    if defer_failure:
+                        return model  # Still reject the unproved obligation.
+                    if site is None:
+                        return None  # An optional coverage probe can fail.
+                    self.reject(site, "unknown", "could not validate a byte count witness", detail=str(exc))
+                if not possible:
+                    if evidence is not None:
+                        evidence.record(self.fn, site, question, None)
+                    return None
             return model
         if result == self.ops.unsat:
             if evidence is not None:
@@ -1061,8 +1080,8 @@ class Check:
             # Finding a counterexample can be expensive with an arbitrary
             # loop head or several related byte counts. A bounded witness
             # can refute the full claim. An empty search proves nothing.
-            if ((self.heads or (defer_failure and self.counts.positions))
-                    and self.program.quantified and (evidence is None or defer_failure)):
+            retry = defer_failure or (evidence is None and not self.counts.used)
+            if self.program.quantified and retry and (self.heads or self.counts.used):
                 states = (self.initial, self.heads[-1][2]) if self.heads else (self.initial,)
                 small = [v.length if isinstance(v, Slice) else v
                          for state in states
@@ -1182,7 +1201,8 @@ class Check:
         elif summaries:
             extra["bounded_workers"] = summaries
             witness = "reduction"
-        elif self.counts.positions:
+        elif self.counts.used and not self.program.replaying:
+            # Local witnesses already checked all prefix counts exactly.
             witness = "count"
         elif abstract:
             extra["replay"] = Replay(self.program, model).explain(self.initial, self.calls, condition)

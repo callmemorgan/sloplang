@@ -741,7 +741,7 @@ The [status filter](examples/contracts/service.slop) comes with a [saved proof](
 make check-certificate
 ```
 
-This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It creates native proofs for the [TypeScript reader](#prove-the-typescript-reader-from-source) and for the filter with both imports, along with a WebAssembly proof for binary search. It checks all three new proofs and replays 15 saved proofs for the 32-bit WebAssembly target. You do not need Zig or Z3 to run this command. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
+This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It creates native proofs for the [TypeScript reader](#prove-the-typescript-reader-from-source) and for the filter with both imports, along with a WebAssembly proof for binary search. It checks all three new proofs and replays 16 saved proofs for the 32-bit WebAssembly target. You do not need Zig or Z3 to run this command. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
 
 To make a new proof for your native target, [set up verification](#verify-a-program-before-you-run-it) and run both commands from the repository root.
 
@@ -761,7 +761,7 @@ For a module without a `main` function, name a contracted function with `--libra
 ./slop certify examples/contracts/batches.slop --target wasm32-wasi -o build/boxes.proof
 ```
 
-[The certificate checker](design/verification.md#source-proof-certificates) handles linear integer arithmetic, Booleans, reads from typed integer slices, [byte strings](#build-a-byte-search-without-z3), [claims about every index in a range](#find-the-first-maximum), [sequential output](#prove-what-a-program-prints) and [owned vectors](#prove-what-an-append-preserves). It can check loops, recursion, records and variants that use those operations. It stops if it cannot build or check the proof. Other verified programs can still use `./slop check`.
+[The certificate checker](design/verification.md#source-proof-certificates) handles linear integer arithmetic, Booleans, reads from typed integer slices, [byte strings](#build-a-byte-search-without-z3), [claims about every index in a range](#find-the-first-maximum), [sequential output](#prove-what-a-program-prints), [owned vectors](#prove-what-an-append-preserves) and [byte counts](#prove-recursion-across-files). It can check loops, recursion, records and variants that use those operations. It stops if it cannot build or check the proof. Other verified programs can still use `./slop check`.
 
 ## Build without Z3 or a saved proof
 
@@ -826,7 +826,7 @@ On Linux x86-64 you can use that new proof to check a real executable, still wit
 
 The executable exits with status zero. Slop checks the exit instructions separately from the source proof.
 
-`--no-z3` changes how Slop searches for a proof. Verification stays on. Try it with linear integer arithmetic, Booleans, [read-only integer slices](#replay-a-proof-about-a-slice), [bounded ranges](#find-the-first-maximum), [byte strings](#build-a-byte-search-without-z3) and [owned vectors](#prove-what-an-append-preserves). The [local search](design/verification.md#local-proof-search) has a work limit. If it cannot finish a proof, the command fails and leaves any previous proof in place. Ordinary `certify` uses Z3 and can find proofs that local search misses.
+`--no-z3` changes how Slop searches for a proof. Verification stays on. Try it with linear integer arithmetic, Booleans, [read-only integer slices](#replay-a-proof-about-a-slice), [bounded ranges](#find-the-first-maximum), [byte strings](#build-a-byte-search-without-z3), [owned vectors](#prove-what-an-append-preserves) and [byte counts](#prove-recursion-across-files). The [local search](design/verification.md#local-proof-search) has a work limit. If it cannot finish a proof, the command fails and leaves any previous proof in place. Ordinary `certify` uses Z3 and can find proofs that local search misses.
 
 ## Prove the TypeScript reader from source
 
@@ -1315,8 +1315,8 @@ At `n = 1`, the call goes from 1 to 1. Slop rejects the edit before assuming any
 A tree is either `x` or two trees inside parentheses, separated by a comma. [This reader](examples/contracts/trees.slop) returns the number of leaves as its exit status. Zero means the input was invalid or longer than 63 bytes. Use `printf` so the input ends at the closing parenthesis.
 
 ```sh
-./slop check examples/contracts/trees.slop
-./slop build examples/contracts/trees.slop -o build/trees
+./slop check examples/contracts/trees.slop --no-z3
+./slop build examples/contracts/trees.slop --no-z3 -o build/trees
 printf '%s' '(x,(x,x))' | build/trees
 echo "$?"
 ```
@@ -1325,10 +1325,19 @@ The last line prints `3`. [One file](examples/contracts/tree_reader.slop) reads 
 
 On success, each reader proves that its answer equals the number of `x` bytes it consumed. A whole tree with `n` leaves has `n-1` opening parentheses, `n-1` closing parentheses and `n-1` commas. That adds up to exactly `4*n-3` bytes. The [tests](lab/test_module_contracts.py) check syntax separately by reducing each innermost `(x,x)` to `x`. The contracts alone don't prove which strings the reader accepts.
 
+To [check the saved proof](examples/contracts/trees-wasm.proof) for a 32-bit target, run this command. You need the compiler and Python 3.11 or later. The command does not run WebAssembly.
+
+```sh
+./slop certify examples/contracts/trees.slop --target wasm32-wasi \
+  --recheck examples/contracts/trees-wasm.proof
+```
+
+Expect 10 witnesses, 50 refutations and `0 solver queries`. When Slop needs an example to show that a contract rules out a result, it [checks the counts against the actual bytes](design/verification.md#byte-count-certificates).
+
 Try updating the cursor even when the second reader fails.
 
 ```sh
-./slop focus tree --file examples/contracts/tree_reader.slop --prove \
+./slop focus tree --file examples/contracts/tree_reader.slop --prove --no-z3 \
   --replace 'if leaves>0' 'if leaves>=0'
 ```
 
@@ -1342,7 +1351,7 @@ The two files import each other. To see why the calls terminate, let `r` be the 
 Try leaving the opening parenthesis unread.
 
 ```sh
-./slop focus tree --file examples/contracts/tree_reader.slop --prove \
+./slop focus tree --file examples/contracts/tree_reader.slop --prove --no-z3 \
   --replace 'next=at+1' 'next=at'
 ```
 

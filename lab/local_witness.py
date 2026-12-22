@@ -185,6 +185,16 @@ class Model:
                     return frame.eval(body).as_long()
 
                 return Computed(at)
+            if op == "prefix":
+                data, byte, end = map(visit, args)
+                lo, hi = sorted((0, end))
+                if isinstance(data, Cells):
+                    cuts = [lo, *(i for i, _ in data.changes if lo < i < hi), hi]
+                    count = sum(b-a for a, b in zip(cuts, cuts[1:]) if data.at(a) == byte)
+                else:
+                    self.budget.use(hi-lo)
+                    count = sum(data.at(i) == byte for i in range(lo, hi))
+                return -count if end < 0 else count
             if op == "fill":
                 return Cells(visit(args[0]))
             if op == "store":

@@ -8,7 +8,7 @@ from . import integer_kernel as kernel
 def trial(ground, action):
     ground.budget.use(len(ground.nodes)+len(ground.memo))
     probe = copy(ground)
-    for field in ("nodes", "ids", "memo", "integers", "claims", "fresh", "actions", "rules", "seen"):
+    for field in ("nodes", "ids", "memo", "integers", "claims", "fresh", "prefixes", "actions", "rules", "seen"):
         setattr(probe, field, getattr(ground, field).copy())
     probe.instance(action)
     return probe

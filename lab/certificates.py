@@ -13,7 +13,8 @@ RANGE_FORMAT = "slop-range-1"
 BYTE_FORMAT = "slop-bytes-1"
 OUTPUT_FORMAT = "slop-output-1"
 VECTOR_FORMAT = "slop-vector-1"
-RANGE_FORMATS = (RANGE_FORMAT, BYTE_FORMAT, OUTPUT_FORMAT, VECTOR_FORMAT)
+COUNT_FORMAT = "slop-count-1"
+RANGE_FORMATS = (RANGE_FORMAT, BYTE_FORMAT, OUTPUT_FORMAT, VECTOR_FORMAT, COUNT_FORMAT)
 MAX_SIZE = 8 * 1024 * 1024
 MAX_QUESTIONS = 8192
 MAX_WORK = 20_000_000
@@ -72,17 +73,15 @@ def profile(program):
     if program.logic == "QF_AUFLIA":
         return SLICE_FORMAT
     if program.logic == "AUFLIA":
-        from .induction import preorder
-        excluded = {"count_byte", "sum_chunks", "try_sum_chunks"}
-        groups = (program.functions, program.layouts, program.union_decls)
-        if not any(node.kind in ("call", "implicit_call") and node.args[0].text in excluded
-                   for group in groups for item in group.values() for node in preorder(item.node)):
+        if not program.called_names.intersection({"sum_chunks", "try_sum_chunks"}):
+            if "count_byte" in program.called_names:
+                return COUNT_FORMAT
             if program.storage:
                 return VECTOR_FORMAT
             if program.output.expand:
                 return OUTPUT_FORMAT
             return BYTE_FORMAT if program.byte_terms else RANGE_FORMAT
-    reject("certificates support linear integers, Booleans, slices, bytes, bounded all, sequential output and vectors",
+    reject("certificates support linear integers, Booleans, slices, bytes and counts, bounded all, output and vectors",
            "certificate_profile")
 
 
@@ -225,7 +224,10 @@ class Evidence:
         try:
             key, nodes, variables = self.question(fn, site, facts)
             row = {"question": key}
-            if self.format in RANGE_FORMATS:
+            if any(n[0] == "prefix" for n in nodes):
+                from . import range_search
+                row.update(range_search.count_evidence(nodes, variables, model, self.model_budget))
+            elif self.format in RANGE_FORMATS:
                 from . import range_search
                 kind = "witness" if model is not None else "refutation"
                 row[kind] = range_search.evidence(nodes, variables, model, self.probe, self.clause_probe)
@@ -235,8 +237,11 @@ class Evidence:
             else:
                 row["refutation"] = refutation(kernel.Problem(nodes), kernel.Budget())
             # Search is untrusted. Replay every step before accepting it.
-            self.check(nodes, row)
+            witness = self.check(nodes, row)
+            if model is None and witness:
+                raise kernel.Invalid("a checked witness contradicts the proposed refutation")
             self.questions.append(row)
+            return witness
         except kernel.Invalid as exc:
             if failure:
                 # This run has already failed a source obligation. Its

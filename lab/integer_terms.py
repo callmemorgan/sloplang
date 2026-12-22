@@ -90,6 +90,10 @@ def encode(questions, *, ranges=False):
                 # Place this cell after any reads used to compute its index.
                 variables.append(term)
             return node
+        if (ranges and kind == z3.Z3_OP_UNINTERPRETED and term.num_args() == 3
+                and term.decl().name() == "byte_prefix" and ty == "Int"
+                and z3.is_array(term.arg(0)) and z3.is_int(term.arg(1)) and z3.is_int(term.arg(2))):
+            return ("prefix", *map(visit, term.children()))
         if kind == z3.Z3_OP_UNINTERPRETED and term.num_args() == 0:
             node = (ty, str(term.decl().name()))
             if ranges:
