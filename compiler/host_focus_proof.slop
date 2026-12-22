@@ -62,25 +62,46 @@ fn proof_uses(mut self:Compiler)->Unit = {
  }
 }
 
+// Resolve a user function in the module that wrote the equation, even
+// when another module will use it. Contract operators keep their existing
+// meaning. Logical applications never create a native call or an instance.
+fn proof_target(in self:Compiler,n:usize)->usize = {
+ let mut target=0
+ if module_count()>0 && is_kind(n,KCall) && is_kind(child(n,0),KName) {
+  let name=original(child(n,0))
+  let d=lookup(module_of(n),name,false)
+  if d!=0 && is_kind(d,KFunction) && !generic(d) &&
+     name!="all" && name!="byte" && name!="decimal" && name!="concat" && name!="count_byte" &&
+     name!="trunc_div" && name!="trunc_rem" {
+   target=d
+  }
+ }
+ target
+}
+
 // A node is [kind, start, end, inferred type, resolved token, ...children].
 // A caller and its callee use the same module-qualified token. A proof
 // must never look up a function by its display name alone.
-fn proof_node(in self:Compiler,dst:Buffer,n:usize)->Unit = {
+fn proof_node(in self:Compiler,dst:Buffer,n:usize,logical:Bool)->Unit = {
  let k=node_kind(n)
+ let target=if logical then proof_target(n) else 0
+ let clause=logical || k==KRequires || k==KEnsures || k==KDecreases || proof_only(k)
  let constructor=k==KCall && is_fact(child(n,0),ResultCall)
  buf_append(dst,"[")
- json_string(dst,if constructor then (if original(child(n,0))=="Ok" then "ok" else "err")
+ json_string(dst,if target!=0 then "proof_call"
+   else if constructor then (if original(child(n,0))=="Ok" then "ok" else "err")
    else if k==KCall && self.nodes[n].receiver==2 then "implicit_call" else tag(n))
  driver_number(dst,",",source_start(n))
  driver_number(dst,",",source_end(n))
  buf_append(dst,",")
  json_string(dst,type_key(inferred_type(n)))
  buf_append(dst,",")
- json_string(dst,if k==KName || k==KTypeApply || k==KNumberToken || k==KStringToken || k==KCmp || k==KOp then text(n)
+ json_string(dst,if target!=0 then spelling(target,0)
+   else if k==KName || k==KTypeApply || k==KNumberToken || k==KStringToken || k==KCmp || k==KOp then text(n)
    else if k==KArm && is_kind(child(n,0),KName) then original(child(n,0)) else "")
  for i in 0..arity(n) {
   buf_append(dst,",")
-  proof_node(dst,child(n,i))
+  proof_node(dst,child(n,i),clause)
  }
  buf_append(dst,"]")
 }
@@ -172,7 +193,7 @@ fn proof_definition(in self:Compiler,dst:Buffer,d:usize)->Unit = {
  buf_append(dst,",\"effects\":")
  index_effects(dst,number_of(d))
  buf_append(dst,",\"node\":")
- proof_node(dst,d)
+ proof_node(dst,d,false)
  buf_append(dst,"}")
 }
 

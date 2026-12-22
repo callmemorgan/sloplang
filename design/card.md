@@ -366,6 +366,10 @@ See [unhex](../examples/unhex.slop) and [read_sizes](../examples/read_sizes.slop
 
 A verified `main(in src:[u8])` can read arbitrary bytes. In a specification or invariant, `all(0,n,|i| src[i]!=10)` means there is no newline before `n`. Prove `n<=src.len` before using that condition. See [the full search proof](../GUIDE.md#prove-a-search-over-binary-input) and [modeled byte operations](verification.md#byte-strings-and-bounded-quantifiers).
 
+## Proof calls
+
+Use a [pure helper](verification.md#proof-calls) in a contract or proof statement if its `ensures` defines `out` by equality. Keep the helper non-generic and use only integer or Boolean inputs and results. The verifier checks its preconditions wherever the equation applies. Try the [page counter](../GUIDE.md#reuse-a-verified-helper).
+
 ## Focus proofs
 
 Use `./slop focus NAME --file FILE --prove` with [Python and Z3](../GUIDE.md#development-setup). The selected function needs an `ensures` clause. Keep `requires` and `ensures` fixed during a repair. Use `old(place)` for entry values and `out` for a result. The verifier checks signed and unsigned integers, Booleans, plain records and calls across modules, including [recursion](verification.md#induction-and-termination). See the [supported operations](verification.md#what-focus-proves-today) and [payment example](../examples/contracts/payment.slop). This command emits no C.

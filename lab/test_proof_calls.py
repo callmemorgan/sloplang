@@ -1,0 +1,332 @@
+"""Checked equations in specifications, including imports and transitive reuse."""
+
+from copy import deepcopy
+import shutil
+import unittest
+from unittest.mock import patch
+
+from lab import (contracts, focus_proof, native_proof, proof_calls, test_byte_contracts as binary,
+                 test_focus_proof as focus, test_induction as induction, test_verified as builds, verified)
+from tools import certify, library, wasm
+
+
+PAGES = builds.EXAMPLES/"pages.slop"
+NEXT = """fn step(x:u8)->u8 !{} requires x<255 ensures out==x+1 = x+1
+"""
+PREDICATE = """fn small(x:u8)->Bool !{} ensures out==(x<10) = x<10
+"""
+CHAIN = PREDICATE+"""fn middle(n:u8)->Bool ensures out==small(n) = small(n)
+fn consumer(y:u8)->Bool ensures out==(y<10) = middle(y)
+fn main()->Unit = ()
+"""
+
+
+class ProofCalls(unittest.TestCase):
+    setUp = focus.FocusProofTests.setUp
+    query = focus.FocusProofTests.query
+    check = focus.FocusProofTests.check
+    verify = induction.InductionTests.verify
+
+    def test_equations_are_checked_before_use_and_never_run(self):
+        source = """fn f(x:u8)->Bool ensures out==small(x) = {
+ ghost saved=small(x)
+ prove small(x)==saved
+ x<10
+}
+""" + PREDICATE + "fn main()->Unit = ()"
+        code, report = self.verify(source)
+        self.assertEqual(report["calls"], 0)
+        by_name = {f["name"]: f for f in report["functions"]}
+        calls = by_name["f"]["proof_calls"]
+        self.assertEqual([source[c["start"]:c["end"]] for c in calls], ["small(x)"]*3)
+        self.assertTrue(all(c["callee"]=="small" and c["file"]==str(self.entry) for c in calls))
+        self.assertIn(b"3 proof calls", self.query("f", as_json=False))
+        raw, _ = self.verify("fn f(x:u8)->Bool ensures out==(x<10) = { x<10 }\n"+
+                             PREDICATE+"fn main()->Unit = ()")
+        self.assertEqual(code, raw)
+        wrong = source.replace("= x<10", "= x<9")
+        failure = self.check(wrong, code="postcondition")
+        self.assertEqual((failure["function"], failure["inputs"]), ("small", {"x": 9}))
+
+    def test_argument_types_ranges_and_preconditions(self):
+        source = NEXT+"""fn f(n:u8)->u8 ensures out==(if n<255 then step(n) else 0)
+= if n<255 then n+1 else 0
+"""
+        self.check(source)
+        error = self.check(source.replace("if n<255 then step(n) else 0", "step(n)"), code="precondition")
+        self.assertEqual((error["inputs"], error["arguments"], error["callee"], error["goal"]),
+                         ({"n": 255}, {"x": 255}, "step", "requires x<255"))
+        for arg, code in (("", "contract_type"), ("true", "expected_integer"),
+                          ("n,1", "contract_type"), ("n-1", "contract_range"),
+                          ("n+2", "contract_range"), ("n+1", "precondition")):
+            with self.subTest(arg=arg):
+                self.check(source.replace("step(n)", "step("+arg+")"), code=code)
+        self.check("fn invert(x:Bool)->Bool ensures !x==out = !x\n"
+                   "fn f(b:Bool)->Bool ensures out==invert(b) = !b")
+        self.check("fn invert(x:Bool)->Bool ensures out== !x = !x\n"
+                   "fn f()->Bool ensures out==invert(1) = true", code="expected_bool")
+
+    def test_guarded_domain_in_a_specification_is_not_the_caller_domain(self):
+        source = NEXT+"""fn f(x:u8)->u8 requires x<255 && step(x)>0 ensures out==step(x) = x+1"""
+        self.check(source)
+        self.check(source.replace("x<255 && step(x)>0", "step(x)>0 && x<255"), code="precondition")
+        self.check(NEXT+"fn f()->u8 ensures out==1 = { if false { prove step(255)==2 }\n 1 }")
+        # An equation is checked over arbitrary possible outputs, even if
+        # this particular implementation never returns the invalid value.
+        self.check(NEXT+"fn f()->u8 ensures step(out)==2 = 1", code="precondition")
+        self.check(NEXT+"fn f()->u8 ensures out<255 && step(out)==2 = 1")
+
+    def test_ghost_scope_quantifiers_loops_and_old(self):
+        source = NEXT+"""fn f(mut x:u8)->Unit requires x<255 ensures x==step(old(x)) = {
+ ghost saved=step(x)
+ x=x+1
+ prove x==saved
+}"""
+        self.check(source)
+        self.check(source.replace("prove x==saved", "prove x==step(x)"), code="precondition")
+        quantified = NEXT+"""fn f(n:u8)->u8 ensures all(0,n,|i| step(i)==i+1) && out==n = n"""
+        self.check(quantified)
+        self.check(quantified.replace("all(0,n,", "all(0,n+1,"), code="precondition")
+        loop = """fn fits(i n:usize)->Bool ensures out==(i<=n) = i<=n
+fn f(n:usize)->usize ensures out==n = {
+ let mut i=0
+ while i<n invariant fits(i,n) decreases n-i { i=i+1 }
+ i
+}"""
+        self.check(loop)
+        self.check(loop.replace("fits(i,n)", "fits(i+1,n)"), code="invariant_entry")
+        self.check(loop.replace("fits(i,n)", "fits(i,n+1)"), code="contract_range")
+
+    def test_no_weak_impure_or_ambiguous_definitions(self):
+        use = "\nfn f(x:u8)->u8 ensures out==other(x) = x"
+        for helper, code in [
+            ("fn other(x:u8)->u8 = x", "missing_equation"),
+            ("fn other(x:u8)->u8 ensures out>=x = x", "missing_equation"),
+            ("fn other(x:u8)->u8 ensures out==out = x", "missing_equation"),
+            ("fn other(x:u8)->u8 ensures out==out+0 = x", "missing_equation"),
+            ("fn other(mut x:u8)->Unit ensures x==old(x) = ()", "unsupported_proof"),
+            ('fn other(x:u8)->u8 !{io} ensures out==x ensures stdout=="a" = { print_bytes("a")\n x }',
+             "unsupported_proof"),
+            ("fn other(x:u8)->Unit ensures x==x = ()", "unsupported_proof"),
+        ]:
+            with self.subTest(helper=helper):
+                self.check(helper+use, code=code)
+        self.check("fn other(x:u8)->u8 ensures x==out ensures out>=x = x"+use)
+
+    def test_cycles_through_specs_and_implementations_are_rejected(self):
+        for g in ("ensures out==f(x) = x", "ensures out==x = f(x)",
+                  "ensures out==x = { prove x==f(x)\n x }"):
+            with self.subTest(g=g):
+                error = self.check("fn f(x:u8)->u8 ensures out==g(x) = x\nfn g(x:u8)->u8 "+g,
+                                   code="unsupported_proof")
+                self.assertCountEqual(error["cycle"], ("f", "g"))
+        issue = self.check("fn f(x:u8)->u8 ensures out==f(x) = x", code="unsupported_proof")
+        self.assertEqual(issue["cycle"], ["f"])
+
+    def test_cached_equations_follow_transitive_interface_changes(self):
+        cache = self.root/"cache"
+        self.verify(CHAIN, cache=cache)
+        _, report = self.verify("\n"+CHAIN, cache=cache)
+        self.assertIn(report["reuse"]["cache"], ("hit", "bypass"))
+        # Only the innermost predicate changes. Both its body and promise
+        # still agree. The outer caller must prove its own contract again.
+        other = CHAIN.replace(PREDICATE, PREDICATE.replace("<10", "<9"))
+        issue = self.verify(other, "postcondition", cache=cache)
+        self.assertEqual((issue["function"], issue["inputs"]), ("consumer", {"y": 9}))
+        # A change to just the implementation invalidates its own proof.
+        _, report = self.verify(CHAIN.replace("= x<10", "= x<=9"), cache=cache)
+        if report["reuse"]["cache"] != "bypass":
+            self.assertEqual([f["name"] for f in report["reuse"]["functions"] if not f["reused"]], ["small"])
+        self.verify(CHAIN.replace("= x<10", "= x<=10"), "postcondition", cache=cache)
+
+    def test_same_name_in_two_modules_resolves_at_the_definition(self):
+        helper = self.root/"rule.slop"
+        helper.write_text(PREDICATE+"pub fn test(x:u8)->Bool ensures out==small(x) = x<10\n")
+        source = "use rule.{test}\n"+PREDICATE.replace("<10", "<5")+"""
+fn f(n:u8)->Bool ensures out==test(n) = n<10
+fn main()->Unit = ()
+"""
+        cache = self.root/"proofs"
+        _, report = self.verify(source, cache=cache)
+        fn = next(r for r in report["functions"] if r["name"]=="test")
+        self.assertEqual(fn["proof_calls"][0]["callee_file"], str(helper))
+        user = next(r for r in report["functions"] if r["name"]=="f")
+        call, = user["proof_calls"]
+        self.assertEqual((call["file"], call["callee_file"]), (str(self.entry), str(helper)))
+        self.assertEqual(source[call["start"]:call["end"]], "test(n)")
+        helper.write_text(helper.read_text().replace("<10", "<11"))
+        issue = self.verify(source, "postcondition", cache=cache)
+        self.assertEqual((issue["function"], issue["inputs"]), ("f", {"n": 10}))
+        self.verify(source.replace("out==test(n)", "out==small(n)"), "postcondition")
+
+    def test_unfinished_expansion_is_not_a_proof(self):
+        with patch.object(proof_calls, "MAX_EXPANSIONS", 1):
+            self.verify(CHAIN, "proof_limit")
+        self.verify(CHAIN)
+
+    def test_a_missing_or_wrong_resolved_name_cannot_be_substituted(self):
+        self.entry.write_text(CHAIN)
+        data = focus_proof.native([focus.SLOPC, "--focus", "main", "--file", self.entry,
+                                   "--json", "--proof-unit"])
+        for name in ("", "9_small", "0_consumer", "main"):
+            damaged = deepcopy(data)
+            node = next(d["node"] for d in damaged["definitions"] if d["node"][5][4]=="0_middle")
+            call = node[-2][5][-1]
+            self.assertEqual(call[0], "proof_call")
+            call[4] = name
+            with self.assertRaises(contracts.Rejected) as error:
+                contracts.Program(damaged).verify(executable=True)
+            self.assertEqual(error.exception.diagnostic["code"], "proof_reference")
+
+    def test_body_only_dependencies_are_not_callers_or_interface_promises(self):
+        src = PREDICATE+"""fn identity(x:u8)->u8 ensures out==x = {
+ prove small(x)==(x<10)
+ x
+}
+fn main()->usize ensures out==0 = if identity(1)==1 then 0 else 1
+"""
+        cache = self.root/"cache"
+        self.verify(src, cache=cache)
+        self.assertEqual(self.query("small", "--callers", proof=False, as_json=False), b"")
+        bad = src.replace(PREDICATE, PREDICATE.replace("<10", "<9"))
+        issue = self.verify(bad, "assertion", cache=cache)
+        self.assertEqual(issue["inputs"], {"x": 9})
+        _, report = self.verify(bad.replace("small(x)==(x<10)", "small(x)==(x<9)"), cache=cache)
+        if report["reuse"]["cache"] != "bypass":
+            used = {r["name"]:r["reused"] for r in report["reuse"]["functions"]}
+            self.assertEqual(used, {"small": False, "identity": False, "main": True})
+
+    def test_preconditions_are_checked_in_each_generic_instance(self):
+        src = """fn fits(x:u16)->Bool ensures out==(x<256) = x<=255
+fn keep[T:Copy](x:T)->T ensures out==x = {
+ prove fits(x)
+ x
+}
+fn small(x:u8)->u8 ensures out==x = keep(x)
+fn large(x:u16)->u16 ensures out==x = keep(x)
+fn main()->Unit = ()
+"""
+        caller = src.replace("large(x:u16)->u16", "large(x:u16)->u16 requires x<=255")
+        # Narrowing a caller never narrows the domain of the helper.
+        self.verify(caller, "assertion")
+        self.verify(caller.replace("x:T)->T", "x:T)->T requires x<=255"))
+        self.verify(src.replace("x:T)->T", "x:T)->T requires x<=255"), "precondition")
+        self.assertEqual(self.verify(src, "assertion")["function"], "keep[u16]")
+        self.assertEqual(self.verify(src.replace("large(x:u16)->u16", "large(x:u32)->u32"),
+                                     "contract_range")["function"], "keep[u32]")
+
+    def test_dependency_order_does_not_consume_runtime_frames(self):
+        source = """fn rank(x:usize)->usize ensures out==x = x
+fn down(x:usize)->usize ensures out==x decreases rank(x) =
+ if x==0 then 0 else 1+down(x-1)
+fn f(x:usize)->usize ensures out==down(x) = x
+fn main()->usize ensures out==0 = if f(4)==4 then 0 else 1
+"""
+        _, report = self.verify(source)
+        self.assertEqual(report["frames_per_group"], report["recursion_limit"])
+        self.assertEqual(next(row for row in report["functions"] if row["name"]=="f")["calls"], 0)
+        self.verify(source.replace("down(x-1)", "down(x)"), "recursive_decrease")
+        self.verify(source.replace("ensures out==x = x", "ensures out==down(x) = x"), "unsupported_proof")
+
+    def test_divisor_and_logical_input_widths(self):
+        src = """fn ratio(x y:u8)->u8 requires y>0 ensures out==x/y = x/y
+fn f(n:u8)->u8 ensures out==(if n==0 then 0 else ratio(n,n)) = if n==0 then 0 else 1
+"""
+        self.check(src)
+        self.check(src.replace("ratio(n,n)", "ratio(n,0)"), code="precondition")
+        self.check(src.replace("ratio(n,n)", "ratio(n,256)"), code="contract_range")
+        self.check(src.replace("ratio(n,n)", "ratio(n,n-1)"), code="precondition")
+        self.check(src.replace("ratio(n,n)", "ratio(n,n-2)"), code="contract_range")
+
+    def test_middle_of_the_proof_chain_must_be_checked(self):
+        invalid = CHAIN.replace("= small(n)", "= false")
+        self.assertEqual(self.verify(invalid, "postcondition")["function"], "middle")
+        self.verify(CHAIN.replace("ensures out==small(n)", "ensures out==(n<10)"))
+        # An unused helper cannot introduce an impossible domain or cycle.
+        self.verify(CHAIN.replace("x:u8)->Bool !{}", "x:u8)->Bool !{} requires false"), "empty_domain")
+
+    def test_imported_page_count_rule_and_bad_repair(self):
+        for file in (PAGES, PAGES.with_name("offsets.slop")):
+            shutil.copy(file, self.root/file.name)
+        self.entry = self.root/PAGES.name
+        report = self.query("pages")
+        row = next(r for r in report["functions"] if r["name"]=="pages")
+        self.assertEqual(row["calls"], 0)
+        self.assertEqual([c["callee"] for c in row["proof_calls"]], ["page_of", "last_byte"])
+        issue = self.query("pages", "--replace", "length-1", "length", expect=1)
+        self.assertEqual(issue["code"], "postcondition")
+        self.assertEqual(issue["inputs"]["length"]%4096, 0)
+        self.assertGreater(issue["inputs"]["length"], 0)
+        before = PAGES.read_text()
+        self.check(before.replace("if length==0 then 0 else page_of(last_byte(length))+1",
+                                  "page_of(last_byte(length))+1"), "pages", "precondition")
+
+
+class LinkedEquations(unittest.TestCase):
+    setUp = builds.VerifiedBuild.setUp
+
+    def test_actual_source_and_saving_reject_changed_import(self):
+        for f in (PAGES, PAGES.with_name("offsets.slop")):
+            shutil.copyfile(f, self.work/f.name)
+        entry = self.work/PAGES.name
+        helper = self.work/"offsets.slop"
+        certify.certify(entry, compiler=builds.COMPILER, output=self.output)
+        checked = certify.certify(entry, compiler=builds.COMPILER, recheck=self.output)
+        self.assertEqual(checked["certificate"]["solver_queries"], 0)
+        helper.write_text(helper.read_text().replace("4096", "2048"))
+        with self.assertRaises(verified.Failure) as error:
+            certify.certify(entry, compiler=builds.COMPILER, recheck=self.output)
+        self.assertEqual(error.exception.fields["code"], "certificate_context")
+        before = self.output.read_bytes()
+        with self.assertRaises(verified.Failure) as error:
+            certify.certify(entry, compiler=builds.COMPILER, output=self.output)
+        self.assertEqual(error.exception.fields["code"], "postcondition")
+        self.assertEqual(before, self.output.read_bytes())
+
+    def reject_old_size(self, native):
+        # The public equation stays byte-for-byte identical, but page_of
+        # now uses 2048. A certified build of the new source cannot justify
+        # the old executable. Check the reported witness at both sizes.
+        code = PAGES.read_text().split("fn main()")[0]
+        self.source.write_text(code.replace("/4096", "/2048") + "fn main()->usize ensures out==0 = 0\n")
+        offsets = PAGES.with_name("offsets.slop")
+        (self.work/offsets.name).write_text(offsets.read_text().replace("4096", "2048"))
+        proof = self.work/"smaller.proof"
+        opts = {"library": "pages"} if native else {"target": wasm.TARGET}
+        certify.certify(self.source, compiler=builds.COMPILER, output=proof, **opts)
+        for saved in (proof, None):
+            check = dict(compiler=builds.COMPILER, recheck=self.output, proof=saved)
+            with self.assertRaises(verified.Failure) as error:
+                if native:
+                    library.build(self.source, ["pages"], **check)
+                else:
+                    wasm.build(self.source, None, root=None, exports=["pages"], zig=None, **check)
+            info = error.exception.fields
+            self.assertEqual(info["code"], "code_mismatch")
+            length = info["inputs"]["length"]
+            self.assertEqual(info["outcome"]["out"], (length+4095)//4096)
+            self.assertNotEqual(info["outcome"]["out"], (length+2047)//2048)
+
+    @unittest.skipUnless(native_proof.supported(64), "Linux x86-64 required")
+    def test_native_code_has_to_meet_the_expanded_postcondition(self):
+        proof = self.work/"pages.proof"
+        certify.certify(PAGES, compiler=builds.COMPILER, output=proof, library="pages")
+        for cc in ("cc", "clang"):
+            if shutil.which(cc):
+                with self.subTest(cc=cc):
+                    table = library.build(PAGES, ["pages"], compiler=builds.COMPILER, cc=cc, output=self.output)
+                    again = library.build(PAGES, ["pages"], compiler=builds.COMPILER, proof=proof, recheck=self.output)
+                    self.assertEqual(again["executable_proof"]["functions"], table["executable_proof"]["functions"])
+                    self.assertEqual(again["executable_proof"]["checker"], "integer_kernel")
+                    self.reject_old_size(native=True)
+
+    @unittest.skipUnless(binary.ZIG, "Zig required for linked WebAssembly")
+    def test_wasm_code_has_to_meet_the_expanded_postcondition(self):
+        proof = self.work/"pages.proof"
+        certify.certify(PAGES, compiler=builds.COMPILER, output=proof, target=wasm.TARGET)
+        opts = dict(root=None, compiler=builds.COMPILER, exports=["pages"], zig=binary.ZIG)
+        table = wasm.build(PAGES, self.output, **opts)
+        again = wasm.build(PAGES, None, recheck=self.output, proof=proof, **opts)
+        self.assertEqual(again["executable_proof"]["functions"], table["executable_proof"]["functions"])
+        self.assertEqual(again["executable_proof"]["checker"], "integer_kernel")
+        self.reject_old_size(native=False)

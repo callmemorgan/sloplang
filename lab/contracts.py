@@ -18,8 +18,8 @@ if TYPE_CHECKING:
     from .replay_terms import Term
 
 if __package__:
-    from . import byte_logic, chunk_logic, data_types, loan_check, output_logic, storage, tally
-    from .induction import PROOF_ONLY, loop_parts, loops, preorder, proof_order
+    from . import byte_logic, chunk_logic, data_types, loan_check, output_logic, proof_calls, storage, tally
+    from .induction import PROOF_ONLY, loop_parts, loops, preorder
 else:
     import byte_logic
     import chunk_logic
@@ -27,8 +27,9 @@ else:
     import data_types
     import loan_check
     import output_logic
+    import proof_calls
     import storage
-    from induction import PROOF_ONLY, loop_parts, loops, preorder, proof_order
+    from induction import PROOF_ONLY, loop_parts, loops, preorder
 
 OPTIONS = {"rlimit": 100_000, "random_seed": 0}
 LOGIC = "QF_LIA"
@@ -172,6 +173,7 @@ class Function:
 
     def report(self, program, obligations, calls, vacuous):
         induction = list(loops(self.body))
+        logical = program.equations.report(program, self)
         assertions, ghosts = [], []
         for node in preorder(self.body):
             if node.kind == "prove":
@@ -184,6 +186,7 @@ class Function:
             **({"loops": induction} if induction else {}),
             **({"assertions": assertions} if assertions else {}),
             **({"ghosts": ghosts} if ghosts else {}),
+            **({"proof_calls": logical} if logical else {}),
             **({"decreases": program.source(self, self.measures[0])} if self.measures else {}),
             **({"recursive": True} if self.symbol in program.recursive else {}),
             "name": self.name, "file": program.paths[self.file], "effects": self.effects,
@@ -315,6 +318,7 @@ class Program:
         slices = any(mode == "borrowed" for f in self.functions.values() for _, _, mode in f.params)
         self.storage = storage.profile(self.functions.values(), self.bounds, self.records, self.results)
         self.output = output_logic.Effects(self.functions)
+        self.equations = proof_calls.Equations(self.functions)
         self.quantified = (self.storage is not None or any(self.output.used.values())
                            or any(f.node.uses_arrays() or
                                   any(ty == "u8" and mode == "borrowed" for _, ty, mode in f.params)
@@ -433,7 +437,7 @@ class Program:
         reports = []
         self.bodies.clear()
         solver = None if self.replaying else {"z3": self.ops.get_version_string(), "logic": self.logic, **OPTIONS}
-        order, self.recursive, layers = proof_order(graph)
+        order, self.recursive, layers = self.equations.plan(self, graph)
         limit = 128 if target == "wasm32-wasi" else 512
         # A group consumes one guarded frame per call, down to rank zero.
         # Reserve disjoint allowances for nested groups on a single stack.
@@ -458,6 +462,7 @@ class Program:
             if deployed and name in required and report["guarantee"] != "contract":
                 self.reject(fn, fn.post[0], "vacuous_postcondition",
                             "this contract permits every well-typed output", goal=self.source(fn, fn.post[0]))
+            self.equations.checked.add(name)
             reports.append(report)
         runtime = sorted({name for f in self.functions.values() for name in f.body.calls()
                           if name in byte_logic.PRIMITIVES})
@@ -774,6 +779,7 @@ class Check:
             self.solver.set(**OPTIONS)
         self.serial = 0
         self.obligations = 0
+        self.expansions = 0
         self.calls = []
         self.counts = tally.Counts()
         self.windows = []
@@ -1592,6 +1598,8 @@ class Check:
                 return value
             return self.expr(part, env, under(path), old, under(logic), want)
 
+        if k == "proof_call" and path is None:
+            return proof_calls.apply(self, node, evaluate, logic)
         if k == "string":
             return self.literal(byte_logic.decode_literal(a[0].text))
         if k == "number":
@@ -1913,6 +1921,13 @@ class Check:
         update(env, place, updated)
         return result
 
+    def preconditions(self, node, target, actual, path):
+        for clause in target.pre:
+            self.prove(self.ops.Implies(path, self.predicate(clause, actual, owner=target)), node, "precondition",
+                       f"call may violate {target.name}'s precondition", args=actual,
+                       callee=target.name, contract_file=self.program.paths[target.file],
+                       goal=self.program.source(target, clause))
+
     def call(self, node, env, path):
         op = storage.operation(node)
         if op:
@@ -1997,11 +2012,7 @@ class Check:
                 actual[param] = self.expr(arg, env, path)
         # Arguments run first. A ? in any of them can skip this call.
         path = self.active(path)
-        for clause in target.pre:
-            self.prove(self.ops.Implies(path, self.predicate(clause, actual, owner=target)), node, "precondition",
-                       f"call may violate {target.name}'s precondition", args=actual,
-                       callee=target.name, contract_file=self.program.paths[target.file],
-                       goal=self.program.source(target, clause))
+        self.preconditions(node, target, actual, path)
 
         self.induction_call(node, target, actual, path)
 

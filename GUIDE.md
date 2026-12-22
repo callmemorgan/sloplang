@@ -583,6 +583,30 @@ pub fn pay_twice(mut src dst:u32,first second:u32)->Unit !{state}
 
 The second command should fail. Balances of 2 and 4,294,967,294 add up to 4,294,967,296, which is one more than `u32.max`. The original program proves that the sum stays constant. Slop checks this example at the source level. The [linked-code checks](design/verification.md#linked-integer-checks) currently exclude updates through `mut` parameters.
 
+## Reuse a verified helper
+
+How many 4,096-byte pages does a file need? An empty file needs none. Otherwise, find the page containing its last byte and add one because pages start at zero.
+
+The [page counter](examples/contracts/pages.slop) uses two [helpers](examples/contracts/offsets.slop) in its contract.
+
+```slop
+use offsets.{last_byte,page_of}
+
+pub fn pages(length:usize)->usize !{}
+  ensures out==(if length==0 then 0 else page_of(last_byte(length))+1)
+= if length==0 then 0 else (length-1)/4096+1
+```
+
+`last_byte` requires a positive length. The verifier checks that condition on the branch that uses it. It also proves that `last_byte(length)` equals `length-1` and `page_of(offset)` equals `offset/4096`. The contract can use both results without calling either helper at runtime. Subtracting one first avoids overflow near `usize.max`.
+
+```sh
+./slop check examples/contracts/pages.slop
+./slop focus pages --file examples/contracts/pages.slop --prove \
+  --replace 'length-1' 'length'
+```
+
+The edit should fail. At exactly 4,096 bytes the last byte is at offset 4,095. The edited function would count two pages. See [which helpers a proof can use](design/verification.md#proof-calls).
+
 ## Save and replay a proof
 
 The [status filter](examples/contracts/service.slop) comes with a [saved proof](examples/contracts/service.proof). Try it from a fresh checkout with the usual bootstrap tools and Python 3.11 or later.

@@ -92,6 +92,7 @@ def profile(compiler, program, solver):
         raise OSError("cannot identify the compiler")
     files = (exe, __file__, Path(__file__).with_name("contracts.py"),
              Path(__file__).with_name("focus_proof.py"), Path(__file__).with_name("induction.py"),
+             Path(__file__).with_name("proof_calls.py"),
              Path(__file__).with_name("byte_logic.py"), Path(__file__).with_name("data_types.py"),
              Path(__file__).with_name("storage.py"), Path(__file__).with_name("prove_vector.py"),
              Path(__file__).with_name("prove_range.py"), Path(__file__).with_name("loan_check.py"),
@@ -169,6 +170,13 @@ class ProofCache:
                                    list(map(term, fn.node.args[:-1]))).hex()
             for fn in program.functions.values()
         }
+        # A visible equation can depend on other equations. Fold those
+        # interfaces into the caller's key in dependency order. A local
+        # proof in the body still belongs only to the function itself.
+        for name in program.equations.order:
+            deps = program.equations.header[name]
+            if deps:
+                self.interfaces[name] = fingerprint(self.interfaces[name], [self.interfaces[d] for d in deps]).hex()
 
     def load(self):
         try:
@@ -208,7 +216,9 @@ class ProofCache:
             # deployed function with several writable parameters needs
             # evidence that its contract constrains each one separately.
             key = fingerprint(self.interfaces[fn.symbol], term(fn.body),
-                              [self.interfaces[name] for name in calls], fn.symbol in program.check_slots)
+                              [self.interfaces[name] for name in calls],
+                              [self.interfaces[site.text] for site in program.equations.sites[fn.symbol]],
+                              fn.symbol in program.check_slots)
         saved = self.prior.get(key)
         if saved and (saved[0] < len(fn.post) or (saved[1] and not fn.post)):
             saved = None

@@ -1,0 +1,10 @@
+use offsets.{last_byte,page_of}
+
+// Count 4096-byte pages without adding 4095 to a possibly full word.
+pub fn pages(length:usize)->usize !{}
+  ensures out==(if length==0 then 0 else page_of(last_byte(length))+1)
+= if length==0 then 0 else (length-1)/4096+1
+
+fn main()->usize !{}
+  ensures out==0
+= if pages(0)==0 && pages(4096)==1 && pages(4097)==2 then 0 else 1

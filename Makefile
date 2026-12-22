@@ -221,7 +221,7 @@ check-certificate: ready
 	    --target wasm32-wasi --recheck examples/contracts/midpoint-wasm.proof
 
 check-verified: ready build/slop-test
-	SLOPC="$(SLOPC)" $(PYTHON) -m unittest lab.test_verified lab.test_policy lab.test_induction lab.test_assertions lab.test_ghosts \
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest lab.test_verified lab.test_policy lab.test_induction lab.test_assertions lab.test_ghosts lab.test_proof_calls \
 	    lab.test_byte_contracts lab.test_data_contracts lab.test_storage lab.test_output_contracts \
 	    lab.test_parallel_contracts lab.test_supervised_contracts lab.test_invariants lab.test_wasm_proof lab.test_native_proof \
 	    lab.test_library lab.test_variable_arithmetic lab.test_code_division lab.test_machine_words lab.test_output_coverage \

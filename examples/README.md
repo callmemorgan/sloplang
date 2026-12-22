@@ -205,6 +205,7 @@ After [setting up Python](../GUIDE.md#development-setup), try [Focus proofs](../
 ./slop focus selected --file examples/contracts/report.slop --prove --import 'http.{is_server_error}' --body 'is_server_error(status)'
 ```
 
+- [Count pages](contracts/pages.slop) uses two [verified helpers](contracts/offsets.slop) to describe the result. [Try a one-byte error](../GUIDE.md#reuse-a-verified-helper) at a page boundary.
 - [Track two transfers](contracts/balance.slop) uses [proof snapshots](../GUIDE.md#remember-a-value-for-a-proof) to remember both the original total and the balance after the first transfer.
 - [Average two indices](contracts/midpoint.slop) accepts either order and rounds down without overflowing. [Check every pair](../GUIDE.md#check-every-pair-of-indices) on Linux x86-64 or WebAssembly with a saved proof.
 - [Search stdin](contracts/newline.slop) returns status 0 for a newline and 1 on a miss. [See how the proof establishes the first match](../GUIDE.md#prove-a-search-over-binary-input).

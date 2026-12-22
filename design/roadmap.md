@@ -37,6 +37,7 @@ A program should say what it promises and carry enough information for the compi
 | V12 · [Local proof statements](verification.md#local-proof-statements) · Delivered | Prove a bound inside a block and reject a false claim at its source line. Check that the proof adds no runtime instructions. |
 | V13 · [Check every pair of indices](../GUIDE.md#check-every-pair-of-indices) · Delivered | Prove the linked average for every pair of unsigned 32-bit inputs. Reject a reachable trap, a cycle or a result that depends on an unused upper bit. |
 | V14 · [Proof snapshots](verification.md#proof-snapshots) · Delivered | Remember the total before two transfers and the balance after the first. Prove that the second transfer preserves the total and that the snapshots add no runtime storage. |
+| V15a · [Proof calls](verification.md#proof-calls) · Delivered | Check a helper before using its equation in another contract. Reject a circular dependency and recheck callers when an imported equation changes. |
 
 [Try a small edit](../tools/focus.md#prove-a-generic-variant) that breaks a contract at one integer width and leaves the other intact.
 

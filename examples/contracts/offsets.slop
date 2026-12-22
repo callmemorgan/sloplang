@@ -1,0 +1,8 @@
+pub fn last_byte(length:usize)->usize !{}
+  requires length>0
+  ensures out==length-1
+= length-1
+
+pub fn page_of(offset:usize)->usize !{}
+  ensures out==offset/4096
+= offset/4096

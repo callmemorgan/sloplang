@@ -355,6 +355,9 @@ def main(compiler, project, name, *args):
             assertions = sum(len(row.get("assertions", [])) for row in result["functions"])
             if assertions:
                 lines[0] += "  ·  " + count(assertions, "prove statement")
+            logical = sum(len(row.get("proof_calls", [])) for row in result["functions"])
+            if logical:
+                lines[0] += "  ·  " + count(logical, "proof call")
             ghosts = sum(len(row.get("ghosts", [])) for row in result["functions"])
             if ghosts:
                 lines[0] += "  ·  " + count(ghosts, "ghost binding")
