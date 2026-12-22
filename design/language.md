@@ -63,7 +63,7 @@ This section and the next four describe working native Slop. Each record declara
 
 Write `pub type Status = private {code:u32}` to let clients read a field while keeping construction inside the defining module. `private` has this meaning only between `=` and `{`. A `private` record, generic or concrete, must have plain fields, with no owners or resource handles at any depth. Even the defining module must replace the whole value to update it. A writable argument cannot reach through a read-only field.
 
-The [optional verifier](verification.md#private-record-invariants) can also check a `where` clause on a nongeneric private record. A private constructor alone makes no promise about which inputs the module accepts.
+The [verifier](verification.md#private-record-invariants) can also check a `where` clause on a nongeneric private record. A private constructor alone makes no promise about which inputs the module accepts.
 
 Use `pub type Store[T] = opaque {rows:Vec[T]}` when the implementation needs to own or update storage. Only the defining module can construct the record or access fields, including through a nested path or a generic helper. It may use a private type in the hidden layout. The ordinary move, loan, equality and cleanup rules still apply to the whole record. Like `private`, `opaque` has this meaning only between `=` and `{`. Focus contract proofs currently reject opaque records.
 

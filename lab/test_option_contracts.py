@@ -278,7 +278,7 @@ fn f()->Positive ensures true = Positive(Some(0))
                 ("out==None(7)", "contract_type"),
                 ("out==Some(1,2)", "contract_type"),
                 ("out==x", "contract_type"),
-                ("out==Some[u32](1)", "unsupported_proof")):
+                ("out==Some[u32](1)", "postcondition"), ("out==Some[u16](1)", "contract_type")):
             with self.subTest(spec=spec):
                 self.check(OPTION + f"fn f(x:Option[u16])->Option[u32] ensures {spec} = None", code=code)
         self.check(OPTION + "fn f()->Option[u16] ensures out==Some(65536) = Some(0)", code="postcondition")
@@ -301,13 +301,18 @@ fn f(x:Boxa,y:Boxb)->Bool ensures true = true
         # The callee's postcondition must resolve constructors in its own module.
         self.check(source.replace("= true", "= { let n=valueb()\n true }"))
 
-    def test_only_the_reviewed_shape_and_contracted_templates(self):
+    def test_only_the_reviewed_shape_uses_the_option_representation(self):
         for declaration in ("type Option[A] = None | Some(u32)", "type Option[T] = None | Some(T) | More",
                             "type Maybe[T] = None | Some(T)", "type Option[T] = Some(T) | None",
-                            "type Option[A,B] = None | Some(A)", "type Option[T] = None | Some(Result[T,T])",
-                            "fn unused[T](x:T)->T = x"):
+                            "type Option[A,B] = None | Some(A)", "type Option[T] = None | Some(Result[T,T])"):
             with self.subTest(declaration=declaration):
-                self.check(declaration + "\nfn f()->usize ensures out==1 = 1", code="compile")
+                self.entry.write_text(declaration + "\nfn f()->usize ensures out==1 = 1")
+                data = focus_proof.native([focus.SLOPC, "--focus", "f", "--file", self.entry,
+                                           "--json", "--proof-input"])
+                self.assertNotIn("option", data["modules"][0])
+                self.assertNotIn("option_types", data)
+                self.assertEqual(len(data["modules"][0]["union_templates"]), 1)
+        self.check("fn unused[T](x:T)->T = x\nfn f()->usize ensures out==1 = 1", code="compile")
         self.check(OPTION + "fn f(x:usize)->Option[usize] ensures out==Some(x) = Some[usize](x)")
         self.check(OPTION + "fn f()->usize ensures out==0 = 0")
 

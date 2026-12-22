@@ -585,6 +585,19 @@ The last command should fail. A one-byte input containing the search byte alread
 
 The proof starts with the bytes supplied to `main` after a successful read. They can include zeroes and invalid UTF-8. Slop still relies on the [input driver and runtime](design/verification.md#byte-strings-and-bounded-quantifiers) to load and preserve them.
 
+## Prove a generic counter at two widths
+
+In [this program](examples/contracts/readings.slop), a reading can be `Pending`, `Dropped` or `Sample(n)`. The function `step` leaves the first two cases alone. It adds one to a sample and wraps to zero at the largest value of its type.
+
+```sh
+./slop check examples/contracts/readings.slop --json
+./slop run examples/contracts/readings.slop
+```
+
+Both calls in `main` start at 255. The 8-bit counter wraps to zero and the 16-bit counter reaches 256. The proof covers every input of each concrete type, including both cases without a sample. The JSON report lists the types under `data_types` and the two versions of `step` under `functions`.
+
+[Try wrapping both counters at 255](tools/focus.md#prove-a-generic-variant) to see which contract breaks.
+
 ## Work on one function
 
 After `make check`, ordinary [Focus](tools/focus.md) requests run entirely inside the Slop compiler. It looks at the compiler itself unless you select a program with `--file`. The optional [`--prove` check](tools/focus.md#prove-an-edit) needs Python and Z3.

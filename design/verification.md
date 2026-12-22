@@ -6,7 +6,7 @@
 
 The [verified build](../GUIDE.md#verify-a-program-before-you-run-it) is the default for `./slop check`, `build`, `run`, `wasm` and programs compiled by `test`. A failed proof stops the command. Pass `--no-verify` to allow a build without a proof, even when a contract is false. Environment settings and cached translations on disk cannot opt out. The [policy tests](../lab/test_policy.py) exercise those boundaries.
 
-The verifier checks one executable program at a time. The compiler resolves imports, specializes generic functions, checks types and loans, and computes effects once for the candidate. It exports both the proof input and candidate C from that tree. The backend emits only runtime fields and function bodies. A record's `where` clause and function contracts stay in the tree for the verifier.
+The verifier checks one executable program at a time. The compiler resolves imports, specializes generic functions and data, checks types and loans, and computes effects once for the candidate. It exports both the proof input and candidate C from that tree. The backend emits only runtime fields and function bodies. A record's `where` clause and function contracts stay in the tree for the verifier.
 
 The [build driver](../lab/verified.py) checks **every** function in the loaded modules, including unused helpers. All declared contracts must hold. A public function or `main` that returns a value or has a writable parameter needs a postcondition that rules out at least one possible output. The process has no verified caller, so `main` cannot declare preconditions. A private helper or a `Unit` function with no writable argument can prove safety alone. The report lists every function checked that way. A proof can establish exactly what a weak contract promises and still miss the behavior the author intended.
 
@@ -32,10 +32,10 @@ Run `./slop focus example --file examples/contracts/payment.slop --prove`. The p
 | Values | `Bool`, signed and unsigned 8-, 16-, 32-, 64-bit and native word integers, plain records, [user-defined tagged unions](#user-defined-tagged-unions), the [singleton `Overflow` marker](../std/arithmetic.slop), `Result[T,E]` and [`Option[T]`](#optional-results) with supported value payloads, and `Unit` returns |
 | Slices | Read-only `in xs:[T]` for concrete integer elements. The spelling `[u8]` means [`Bytes`](#byte-strings-and-bounded-quantifiers). Lengths, indexing, subranges and calls that borrow them. |
 | Code | Local bindings, assignment, blocks, conditionals, short-circuit tests, [loops, early returns and recursion](#induction-and-termination), named calls, disjoint `mut` arguments, integer conversions, record constructors, `Ok`, `Err`, propagation with `?` and exhaustive matches, including grouped cases without payloads |
-| Generics | [Concrete specializations](#generic-function-proofs) of contracted functions. Each needs a call site. |
+| Generics | [Concrete specializations](#generic-function-proofs) of contracted functions and [user-defined records and unions](#generic-records-and-variants). Each generic function needs a call site. |
 | Arithmetic | Ordinary arithmetic must fit its inferred type. Both signed and unsigned addition, subtraction and multiplication support explicit overflow policies. Multiplication, division and remainder need a literal right operand. Machine divisors can have either sign and must be nonzero. |
 | Contracts | Mathematical integers, comparisons and chains, Boolean operators, implication, conditions, integer type limits, `trunc_div` and `trunc_rem`, `old(place)`, `out`, `match` on a tagged union, `Result` or `Option` and `where` on a record with a private constructor. Only parameters are in scope at function entry. Loop invariants can also use locals, and `all` checks a bounded range. |
-| Limits | Local computation, `state` and the stdin driver for `main` are supported. No `Unit` payloads, generic types other than `Option` and `Result`, owning collections, callbacks, external code or user function calls inside specifications. Unsupported constructs fail even in dead branches. |
+| Limits | Local computation, `state` and the stdin driver for `main` are supported. No `Unit` payloads, recursive layouts, owning collections, callbacks, external code or user function calls inside specifications. Unsupported constructs fail even in dead branches. |
 
 The selected function needs a postcondition. A function without one proves only safety within this profile. The verifier also checks whether arbitrary well-typed results and writes already satisfy all the postconditions under the entry conditions. If so, the report marks the function `safety_only` with a `vacuous_postcondition` warning. This check cannot tell whether a stronger specification matches what you meant.
 
@@ -100,11 +100,11 @@ The [tests](../lab/test_byte_contracts.py) compare the compiled Slop search with
 
 A result is either `None` or `Some(value)`. The payload matters only in the `Some` case. That rule applies to comparison, pattern matching, counterexamples and replay. A match needs exactly one arm for each case. Bind the payload in the `Some` arm only.
 
-In a contract, write `out == Some(n)` or `out == None`. Focus gets the concrete `Option` type from the typed side. Equality compares active payloads, including supported nested records and tagged unions. Use a match to inspect a record or `Result` payload. Leave off explicit type arguments on constructors in contracts. Function calls in contracts remain unsupported.
+In a contract, write `out == Some(n)` or `out == None`. Focus gets the concrete `Option` type from the typed side. Equality compares active payloads, including supported nested records and tagged unions. Use a match to inspect a record or `Result` payload. You can also spell out a checked type, as in `Some[u32](n)`. Contracts cannot call user functions.
 
 [Tests](../lab/test_option_contracts.py) compare all nine pairs of possible `Option[Bool]` values against native execution. They also exercise nested options, private invariants, a helper from another module and two different declarations with the same spelling. The [cache](../lab/proof_cache.py) includes the concrete types and which declaration each module can see.
 
-A local binding or reassignment can take its value from a match. Focus merges the result and any changes to outer variables under the selected case. [Adjust a reading](../GUIDE.md#bind-a-match-result) checks the default and both ends of the signed range. The [tests](../lab/test_option_contracts.py) exercise writes and early errors in a single arm. Explicit jumps remain outside the profile.
+A local binding or reassignment can take its value from a match. Focus merges the result and any changes to outer variables under the selected case. [Adjust a reading](../GUIDE.md#bind-a-match-result) checks the default and both ends of the signed range. The [tests](../lab/test_option_contracts.py) exercise writes and early errors in a single arm. See [loop and return rules](#induction-and-termination) for early exits.
 
 A [match inside another expression](../GUIDE.md#use-a-match-in-an-expression) can have an arm that updates a local. Focus preserves earlier argument values and applies writes only when the corresponding operand runs. [An execution test](../lab/test_option_contracts.py) compares both fields of the resulting record for a missing byte, every present byte and both choices of a Boolean guard.
 
@@ -116,15 +116,25 @@ The [native exporter](../compiler/host_focus_proof.slop) lists the unions visibl
 
 The [verifier](../lab/contracts.py) gives a symbolic input one tag in the declared range and a slot for each payload. A match must cover every tag exactly once. Labels without payloads may share an arm. Focus checks that shared arm once, assuming one of those labels matched. Equality compares tags and only the active payload. A witness and its replay also use only that payload.
 
-Use comparisons such as `out == High` or `r == Sample(100)` in contracts. A constructor in a contract can take an integer, a Boolean or a supported tagged or optional value. Match a record or `Result` payload to inspect its contents. User-defined unions must be nongeneric and nonrecursive. A generic function can still accept one. The separate `Option[T]` and `Result[T,E]` rules still apply.
+Use comparisons such as `out == High` or `r == Sample(100)` in contracts. A constructor in a contract can take an integer, a Boolean, bytes, a plain record or a supported tagged or optional value. Match a `Result` payload to inspect it. The verifier requires a finite layout.
 
 [Tests](../lab/test_union_contracts.py) compare the classifier and alert with native execution on every signed 16-bit reading plus both empty cases. Other checks cover nested results, writes, bounds guarded by the selected case, module identity, and the difference between an allowed witness and an actual result from the callee.
+
+## Generic records and variants
+
+A [reading](../examples/contracts/readings.slop) carries one sample of type `T` or one of two empty cases. The verifier gets a layout for each concrete use from the compiler. It checks `Reading[u8]` and `Reading[u16]` separately. Adding a caller at another width creates a new proof obligation.
+
+The [type resolver](../lab/data_types.py) identifies a type by its defining declaration and its ordered type arguments. Two modules can both define `Reading`, and two instances can share the same fields while differing in a type argument. In both cases, the verifier treats them as distinct types.
+
+In `out == Sample(n)`, the type of `out` selects the constructor. A containing field or payload can do the same for a nested value such as `Box(Sample(n))`. To select a type directly, write `Sample[u16](n)` or use a parameter in scope, such as `Sample[T](n)`. The program must already use that concrete type. A contract that leaves the concrete type ambiguous is rejected even when the program uses only one.
+
+Plain records compare field by field. Private constructors stay unavailable in contracts. The [tests](../lab/test_data_contracts.py) cover nested records, imports, cache reuse and a [counter that wraps too early](../tools/focus.md#prove-a-generic-variant). The compiled counters match the expected result for all 256 byte values and all 65,536 unsigned 16-bit values.
 
 ## Generic function proofs
 
 The [generic first-element query](../examples/contracts/generic_first.slop) has one definition and two callers. The verifier checks both `first[u16]` and `first[u32]`. These results cover every valid input for the listed specializations. A different type needs its own check.
 
-The [native compiler](../compiler/host_focus_proof.slop) exports each concrete body once, with its resolved calls and type arguments. Focus checks all the functions in the program, including imported helpers and the instances they use. Each generic function needs an `ensures` clause and at least one concrete use. A template without a call stops the proof with `unused_generic`. Recursion still needs a termination proof and falls outside this profile.
+The [native compiler](../compiler/host_focus_proof.slop) exports each concrete body once, with its resolved calls and type arguments. Focus checks all the functions in the program, including imported helpers and the instances they use. Each generic function needs an `ensures` clause and at least one concrete use. A template without a call stops the proof with `unused_generic`. Recursive calls must also satisfy the [termination rules](#induction-and-termination).
 
 In a contract, `T.min` and `T.max` give the bounds of the concrete integer type bound to `T`. Even when `T` appears only in a contract, the [cache](../lab/proof_cache.py) keeps each concrete binding separate. At a call, the callee's type parameters and constructors keep their original meanings.
 

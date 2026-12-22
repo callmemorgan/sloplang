@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**M7 through M33, M35 and M36 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
+**M7 through M36 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
 
 | Start here | What to try |
 | --- | --- |
@@ -11,7 +11,7 @@
 
 ## Make proof part of the language
 
-A program should say what it promises and carry enough information for the compiler to check those promises. This work takes priority over the proposed M34. The V numbers keep the existing milestone references stable.
+A program should say what it promises and carry enough information for the compiler to check those promises. The V numbers track this work alongside the existing milestones.
 
 | Step | Acceptance test |
 | --- | --- |
@@ -19,13 +19,13 @@ A program should say what it promises and carry enough information for the compi
 | V2 · [Default verification](verification.md#verified-builds) · Delivered | Require proof in native, WebAssembly and test builds. Only `--no-verify` opts out. |
 | V3 · [Induction and termination](verification.md#induction-and-termination) · Delivered | Prove loop invariants, progress and early exits. Check recursive descent and the target's guarded call depth. |
 | V4a · [Byte input](verification.md#byte-strings-and-bounded-quantifiers) · Delivered | Prove every access in a byte search and show that no earlier position matches. |
-| V4b · Generic data | Check the same generic union at different payload types and widths. |
+| V4b · [Generic data](verification.md#generic-records-and-variants) · Delivered as M34 | Check the same generic union at different payload types and widths. |
 | V5 · Ownership | Connect the proof of a function to the lifetime and contents of its storage. |
 | V6 · Effects | Give I/O and other external operations explicit assumptions and check what the caller promises under them. |
 | V7 · Concurrency | Check what workers can share and which results a supervisor may accept. |
 | V8 · Executable behavior | Validate that the emitted program preserves the proved properties and identify what still has to be trusted. |
 
-The [generic variant proposal](#decision-tests) can contribute to V4b. A caller should be able to use the same user-defined union at two integer widths and see which use fails.
+[Try a small edit](../tools/focus.md#prove-a-generic-variant) that breaks a contract at one integer width and leaves the other intact.
 
 [How we judge progress](#how-we-judge-progress) · [All shipped milestones](#delivered-work) · [Language card](card.md#native-compiler) · [Open design questions](feature-map.md)
 
@@ -80,7 +80,7 @@ flowchart TD
 
 ### Contracts and pattern matching
 
-[Focus](../tools/focus.md#prove-an-edit) checks a restricted part of the language. [M25](#m25-prove-the-checked-fold) uses a separate proof job for two generated loops. M34 is the proposed next step.
+[Focus](../tools/focus.md#prove-an-edit) checks a restricted part of the language. [M25](#m25-prove-the-checked-fold) uses a separate proof job for two generated loops. [M34](#m34-prove-generic-variants) brings generic function proofs and custom variants together.
 
 ```mermaid
 flowchart TD
@@ -94,8 +94,8 @@ flowchart TD
     O --> M["M26 · Bind a match result"]
     M --> X["M27 · Match expressions"]
     X --> U["M28 · Custom variants"]
-    G -.-> A["M34 · Generic variants"]
-    U -.-> A
+    G --> A["M34 · Generic variants"]
+    U --> A
 ```
 
 ### Files and text
@@ -135,7 +135,7 @@ flowchart TD
 | M31 · Inspect files and links | [Delivered](#m31-inspect-files-and-links) | Read a regular file in chunks without following a final symlink. Return a link target as bytes on request. Distinguish a missing file from an entry of the wrong kind. |
 | M32 · Validate UTF-8 once | [Delivered](#m32-validate-utf-8-once) | Distinguish arbitrary bytes from checked text. Report the first invalid sequence and reject slices that split a code point. |
 | M33 · Validate a stream of UTF-8 | [Delivered](#m33-validate-a-stream-of-utf-8) | Split a multibyte sequence anywhere. Carry only the information needed for up to three continuation bytes, report the original error offset and catch unfinished input at EOF. |
-| M34 · Prove generic variants | Proposed | Check a user-defined generic union at two widths. Reject a faulty payload at one width, keep type identities separate across modules and replay the same counterexample after an edit. |
+| M34 · Prove generic variants | [Delivered](#m34-prove-generic-variants) | Check a user-defined generic union at two widths. Reject a faulty payload at one width, keep type identities separate across modules and replay the same counterexample after an edit. |
 | M35 · Parse TypeScript | [Delivered](#m35-parse-typescript) | Match TypeScript's tree, positions, flags and syntax errors on its own test files. Recover from damaged input without stopping. |
 | M36 · Bind TypeScript | [Delivered](#m36-bind-typescript) | Match TypeScript's scopes, symbols, control flow graph and binding errors on the same files. Show that the comparison catches deliberate mistakes. |
 
@@ -195,6 +195,7 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M31 | [Inspect files and links](#m31-inspect-files-and-links) |
 | M32 | [Validate UTF-8 once](#m32-validate-utf-8-once) |
 | M33 | [Validate a stream of UTF-8](#m33-validate-a-stream-of-utf-8) |
+| M34 | [Prove generic variants](#m34-prove-generic-variants) |
 | M35 | [Parse TypeScript](#m35-parse-typescript) |
 | M36 | [Bind TypeScript](#m36-bind-typescript) |
 
@@ -209,6 +210,12 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 [`sts`](../apps/ts/README.md) is a scanner and parser for TypeScript, ported from the Go source of TypeScript 7.1 to about 5,500 lines of Slop.
 
 [The comparison](../apps/ts/README.md#check-it) checks the whole tree and every syntax error against TypeScript. The port also shows what the language still lacks for a program this size: bitwise operators, functions that both change a `mut` parameter and return a value, cyclic module imports and tables that can store a function.
+
+### M34. Prove generic variants
+
+The [same function](../examples/contracts/readings.slop) advances a sample in `Reading[u8]` and `Reading[u16]`. A [faulty edit](../tools/focus.md#prove-a-generic-variant) passes at eight bits and fails at sixteen. Focus names the failing instance and shows the input and result.
+
+[The tests](../lab/test_data_contracts.py) check every counter value at both widths against the compiled program. They also verify that identical case names in separate modules stay distinct and that a warm proof cache reproduces the same counterexample.
 
 ### M33. Validate a stream of UTF-8
 
@@ -296,7 +303,7 @@ The [comparison](../benchmarks/README.md#complete-proof-repairs) counts three sc
 
 Focus proves the [first-element query](../examples/contracts/first.slop) for every valid read-only `u32` slice. It checks the empty case, the helper and the return value. [Two edits](../tools/focus.md#prove-a-slice-read) show why a bounds check alone is insufficient. Even an in-bounds read can return the wrong element.
 
-The [slice proof](verification.md#read-only-slice-contracts) uses a concrete `Result` type. The [generic `Option` contract](language.md#reading-a-definition) remains open.
+The [slice proof](verification.md#read-only-slice-contracts) uses a concrete `Result` type. [M23](#m23-check-generic-instances) checks the generic `Option` contract at two widths.
 
 ### M18. Check Copy at specialization
 

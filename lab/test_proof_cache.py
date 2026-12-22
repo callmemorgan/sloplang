@@ -221,15 +221,39 @@ class ProofCacheTests(unittest.TestCase):
         for body in ("None", LAST, "Some(0)"):
             helper.write_text(original.replace("= " + BODY, "= " + body))
             self.assertEqual(self.paired(code="postcondition")["function"], "first")
-        helper.write_text(original.replace("Some(T)", "Some(u32)"))
-        self.paired(code="compile")
+        # A different declaration can describe this particular result too.
+        # It uses ordinary variants and must not inherit the Option proof.
+        plain = original.replace("Some(T)", "Some(u32)")
+        helper.write_text(plain.replace("= " + BODY, "= None"))
+        self.assertEqual(self.paired(code="postcondition")["function"], "first")
         self.assertEqual(self.artifact().read_bytes(), saved)
+        helper.write_text(plain)
+        self.assertEqual(self.paired()["checked"], 2)
+        self.assertEqual(self.paired()["reused"], 2)
+        helper.write_text(original)
+        self.assertEqual(self.paired()["checked"], 2)
         helper.write_text(original.replace("= " + BODY, "= " + BODY.replace("== 0", "< 1")))
         self.assertEqual(self.paired()["reused"], 1)
         helper.write_text(original.replace("u32", "u16"))
         self.entry.write_text(CALLER.read_text().replace("u32", "u16"))
         self.assertEqual(self.paired()["reused"], 0)
         self.assertEqual(self.paired()["cache"], "hit")
+
+    def test_phantom_data_arguments_are_part_of_the_cache_key(self):
+        self.name = "flag"
+        source = """type Flag[T] = Off | On(Bool)
+fn flag()->Flag[u8] ensures out==On[u8](true) = On(true)
+"""
+        self.entry.write_text(source)
+        self.assertEqual(self.paired()["checked"], 1)
+        self.assertEqual(self.paired()["reused"], 1)
+        saved = self.artifact().read_bytes()
+        self.entry.write_text(source.replace("Flag[u8]", "Flag[u16]"))
+        self.paired(code="contract_type")
+        self.assertEqual(self.artifact().read_bytes(), saved)
+        self.entry.write_text(source.replace("u8", "u16"))
+        self.assertEqual(self.paired()["checked"], 1)
+        self.assertEqual(self.paired()["reused"], 1)
 
     def test_phantom_type_arguments_affect_the_proof_cache(self):
         # T changes only the contract. The executable body, concrete

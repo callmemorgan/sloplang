@@ -30,8 +30,8 @@ fn proof_option(in self:Compiler,d:usize)->Bool = {
 
 fn proof_header(mut self:Compiler,d:usize)->Unit = {
  need(!hidden_fields(d),d,"opaque records are outside the proof profile")
- need(is_kind(d,KFunction) || proof_option(d) || (!generic(d) && (is_kind(d,KRecord) || is_kind(d,KTags))),d,
-  "proof modules support functions, records, plain tagged unions and Option[T]")
+ need(is_kind(d,KFunction) || is_kind(d,KRecord) || is_kind(d,KTags),d,
+  "proof modules support functions, records and tagged unions")
  if is_kind(d,KFunction) {
   let start=if generic(d) then 4 else 3
   let prefix=if is_kind(child(d,start),KEffects) then start+1 else start
@@ -92,9 +92,10 @@ fn proof_types(mut self:Compiler,dst:Buffer,program count:usize,options:Bool)->U
  for i in count..arity(program) {
   let d=child(program,i)
   let option=is_kind(d,KTags) && proof_option(template_of(d))
-  let function=is_kind(d,KFunction) && template_of(d)!=0
-  need(function || option || (is_kind(d,KTypeApply) && result_key(type_at(d))),d,"unsupported type in proof")
-  if !function && option==options {
+  let result=is_kind(d,KTypeApply) && result_key(type_at(d))
+  let concrete=template_of(d)!=0 && (is_kind(d,KFunction) || is_kind(d,KRecord) || is_kind(d,KTags))
+  need(concrete || result,d,"unsupported type in proof")
+  if (option && options) || (result && !options) {
    if started then buf_append(dst,",")
    else buf_append(dst,if options then ",\"option_types\":{" else ",\"result_types\":{")
    started=true
@@ -110,15 +111,34 @@ fn proof_types(mut self:Compiler,dst:Buffer,program count:usize,options:Bool)->U
 }
 
 // A proof clause uses the constructor's spelling at its definition.
-// Export each visible plain union with its resolved module identity.
-fn proof_unions(in self:Compiler,dst:Buffer,file:usize)->Unit = {
+// Export visible families by declaration, separately from the instance
+// names. Different instances of one family share constructor spellings.
+fn proof_unions(in self:Compiler,dst:Buffer,file:usize,templates:Bool)->Unit = {
  let mut link=self.modules[file].bindings
  let mut started=false
  while link>0 decreases link {
   let symbol=self.symbols[link-1]
   let d=symbol.decl.raw
-  if symbol.types && is_kind(d,KTags) && !generic(d) && !overflow_marker(d) {
-   buf_append(dst,if started then "," else ",\"unions\":[")
+  if symbol.types && is_kind(d,KTags) && generic(d)==templates && !proof_option(d) && !overflow_marker(d) {
+   buf_append(dst,if started then "," else if templates then ",\"union_templates\":[" else ",\"unions\":[")
+   json_string(dst,spelling(d,0))
+   started=true
+  }
+  link=symbol.previous
+ }
+ if started { buf_append(dst,"]") }
+}
+
+// Type arguments written inside a logical clause resolve at the clause's
+// definition, even when the caller has a different type with that name.
+fn proof_names(in self:Compiler,dst:Buffer,file:usize)->Unit = {
+ let mut link=self.modules[file].bindings
+ let mut started=false
+ while link>0 decreases link {
+  let symbol=self.symbols[link-1]
+  let d=symbol.decl.raw
+  if symbol.types && (is_kind(d,KRecord) || overflow_marker(d)) {
+   buf_append(dst,if started then "," else ",\"named_types\":[")
    json_string(dst,spelling(d,0))
    started=true
   }
@@ -185,7 +205,9 @@ fn focus_proof(mut self:Compiler,subject:NodeId,revision entry:Bytes)->Unit = {
   if i!=0 { buf_append(dst,",") }
   buf_append(dst,"{\"path\":")
   json_string(dst,self.modules[i].path)
-  proof_unions(dst,i)
+  proof_unions(dst,i,false)
+  proof_unions(dst,i,true)
+  proof_names(dst,i)
   let choice=lookup(i,"Option",true)
   if proof_option(choice) { json_detail(dst,"option",spelling(choice,0)) }
   buf_append(dst,",\"source\":")
@@ -196,7 +218,7 @@ fn focus_proof(mut self:Compiler,subject:NodeId,revision entry:Bytes)->Unit = {
  let mut emitted=false
  for i in 0..arity(program) {
   let d=child(program,i)
-  if i<count || is_kind(d,KFunction) {
+  if i<count || is_kind(d,KFunction) || is_kind(d,KRecord) || (is_kind(d,KTags) && !proof_option(template_of(d))) {
    if emitted { buf_append(dst,",") }
    proof_definition(dst,d)
    emitted=true

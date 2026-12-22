@@ -13,10 +13,11 @@ from graphlib import CycleError, TopologicalSorter
 import z3
 
 if __package__:
-    from . import byte_logic
+    from . import byte_logic, data_types
     from .induction import loop_parts, loops, preorder, proof_order
 else:
     import byte_logic
+    import data_types
     from induction import loop_parts, loops, preorder, proof_order
 
 OPTIONS = {"rlimit": 100_000, "random_seed": 0}
@@ -99,12 +100,7 @@ class Function:
         _, groups, result, *clauses, _ = node.args
         params = tuple((name.text, group.args[-1].text, group.kind)
                        for group in groups.args for name in group.args[:-1])
-        template = item.get("template", "")
-        args = tuple(tuple(triple) for triple in item.get("substitution", ()))
-        if (bool(template) != bool(args) or bool(args) != node.args[0].text.startswith("0G")
-                or template and not template.startswith(str(item["file"]) + "_")
-                or any(len(a) != 3 or not all(a) for a in args) or len({a[0] for a in args}) != len(args)):
-            raise ValueError("invalid function specialization in proof input")
+        template, args = data_types.binding(item, node.args[0].text)
         return cls(item["file"], node, item.get("public", False), item["effects"], params, result.text,
                    tuple(c for c in clauses if c.kind == "requires"),
                    tuple(c for c in clauses if c.kind == "ensures"), template, args)
@@ -186,6 +182,7 @@ class Program:
         self.markers = {}
         self.unions = {}
         self.union_decls = {}
+        self.types = data_types.DataTypes(data["modules"])
         self.visible_unions = [tuple(module.get("unions", ())) for module in data["modules"]]
         self.results = data.get("result_types", {})
         self.options = data.get("option_types", {})
@@ -206,8 +203,11 @@ class Program:
         for item in data["definitions"]:
             node = Node.read(item["node"])
             name = node.args[0].text
-            if name in self.functions or name in self.records or name in self.markers or name in self.unions:
+            if (name in self.functions or name in self.records or name in self.markers or name in self.unions
+                    or name in self.options or name in self.results):
                 raise ValueError("duplicate resolved name in proof input")
+            if node.kind in ("tags", "record"):
+                self.types.register(item, node, name)
             if node.kind == "record":
                 private = item.get("private_constructor", False)
                 fields = node.args[1:]
@@ -223,7 +223,9 @@ class Program:
             elif node.kind == "tags" and item.get("union"):
                 file = item["file"]
                 prefix = f"{file}_"
-                if not name.startswith(prefix) or name not in self.visible_unions[file] or len(node.args) < 2:
+                owner = self.types.family(name)
+                if (not owner.startswith(prefix) or len(node.args) < 2 or
+                        (name == owner and name not in self.visible_unions[file])):
                     raise ValueError("invalid tagged union in proof input")
                 variants = {}
                 for variant in node.args[1:]:
@@ -248,14 +250,7 @@ class Program:
                 self.functions[name] = Function.read(item, node)
             else:
                 raise ValueError("unsupported declaration in proof input")
-        self.constructors = []
-        for names in self.visible_unions:
-            scope = {}
-            for name in names:
-                if name not in self.unions or scope.keys() & self.unions[name].keys():
-                    raise ValueError("missing or conflicting union in proof input")
-                scope.update(dict.fromkeys(self.unions[name], name))
-            self.constructors.append(scope)
+        self.constructors = self.types.scopes(self.unions, self.visible_unions, self.visible_option)
         self.targets = [f for f in self.functions.values() if (f.template or f.symbol) == data["target"]]
         self.specialized = any(f.template for f in self.functions.values())
         slices = any(mode == "borrowed" for f in self.functions.values() for _, _, mode in f.params)
@@ -383,6 +378,8 @@ class Program:
                           if name in byte_logic.PRIMITIVES})
         return {
             **({"runtime_functions": runtime} if runtime else {}),
+            **({"data_types": [t.report(self.paths) for t in self.types.instances.values()]}
+               if self.types.instances else {}),
             "proved": self.data["name"], "effects": self.effects,
             **({"instances": [f.name for f in self.targets]} if self.targets[0].template else {}),
             "obligations": sum(row["obligations"] for row in reports),
@@ -519,7 +516,12 @@ def merge(test, yes, no):
         return Outcome(z3.If(test, yes.ok, no.ok), merge(test, yes.success, no.success),
                        merge(test, yes.error, no.error))
     if isinstance(yes, dict):
-        return {k: merge(test, v, no[k]) for k, v in yes.items()}
+        fields = {k: merge(test, v, no[k]) for k, v in yes.items()}
+        if isinstance(yes, data_types.Product):
+            if not isinstance(no, data_types.Product) or no.ty != yes.ty:
+                raise ValueError("incompatible record types")
+            return data_types.Product(yes.ty, fields)
+        return fields
     return z3.If(test, yes, no)
 
 
@@ -708,7 +710,7 @@ class Check:
             success, error = self.program.results[ty]
             return Outcome(self.fresh("Bool", site), self.fresh(success, site), self.fresh(error, site))
         if ty in self.program.records:
-            value = {name: self.fresh(t, site) for name, t in self.program.records[ty].items()}
+            value = data_types.Product(ty, {k: self.fresh(t, site) for k, t in self.program.records[ty].items()})
             # Inputs and results of already checked calls are well-formed.
             # Private fields cannot be lent for mutation. Every construction
             # in every body must establish this property under its path guard.
@@ -952,7 +954,7 @@ class Check:
             return self.path(node.args[0]) + [node.args[1].text]
         self.reject(node, "expected_place", "expected a variable or record field")
 
-    def match(self, node, env, path, old=None, returns=True, logic=None):
+    def match(self, node, env, path, old=None, returns=True, logic=None, expected=None):
         subject, *arms = node.args
         value = self.expr(subject, env, path, old, logic)
         prefix = ""
@@ -960,7 +962,7 @@ class Check:
             if value.ty not in self.program.visible_unions[self.scope.file]:
                 self.reject(subject, "union_scope", "import the tagged union to match its variants")
             if path is not None:
-                prefix = value.ty.split("_", 1)[0] + "_"
+                prefix = f"{self.program.union_decls[value.ty].file}_"
             cases = {label: (value.tag == i, data) for i, (label, data) in enumerate(value.slots.items())}
             issue = "union_pattern"
         elif isinstance(value, Option):
@@ -1005,13 +1007,16 @@ class Check:
         branches = []
         for taken, body, local in choices:
             if path is None:
-                result = self.expr(body, local, None, old, z3.And(logic, taken) if logic is not None else None)
+                result = self.expr(body, local, None, old, z3.And(logic, taken) if logic is not None else None,
+                                   expected)
                 first = branches[0][1] if branches else result
                 scalars = z3.is_expr(result) and z3.is_expr(first) and result.sort() == first.sort()
                 binary = (isinstance(result, Slice) and isinstance(first, Slice)
                           and result.element == first.element == "u8")
-                if not (scalars or binary):
-                    self.reject(node, "contract_type", "expected matching scalar or byte string arm types")
+                nominal = (isinstance(result, (Union, Option, data_types.Product))
+                           and type(result) is type(first) and first.ty == result.ty)
+                if not (scalars or binary or nominal):
+                    self.reject(node, "contract_type", "expected matching arm types")
             else:
                 result = self.body(body, local, z3.And(path, taken), returns)
                 if returns and result is None:
@@ -1168,6 +1173,96 @@ class Check:
             tests.append(z3.Implies(left.tag == i, equal))
         return z3.And(*tests)
 
+    def type_reference(self, ref):
+        """Resolve a written type against the definition, never the caller."""
+        if ref.kind == "NAME":
+            if isinstance(self.scope, Function):
+                for param, key, _ in self.scope.substitution:
+                    if param == ref.text:
+                        return key
+            if ref.text in self.program.bounds or ref.text in ("Unit", "Bool", "Bytes"):
+                return ref.text
+            visible = self.program.types.visible[self.scope.file].get(ref.text)
+            if visible in self.program.records or visible in self.program.unions or visible in self.program.markers:
+                return visible
+        elif ref.kind == "type_apply":
+            base = ref.args[0].text
+            owner = self.program.types.visible[self.scope.file].get(base)
+            arguments = tuple(self.type_reference(x) for x in ref.args[1:])
+            if base == "Result":
+                for ty, types in self.program.results.items():
+                    if tuple(types) == arguments:
+                        return ty
+            elif owner is not None:
+                return self.application(owner, arguments, ref)
+        self.reject(ref, "contract_type", "expected an in-scope concrete type")
+
+    def application(self, owner, arguments, site):
+        ty = self.program.types.applications.get((owner, arguments))
+        if ty is None:
+            ty = next((key for key, (decl, element) in self.program.options.items()
+                       if decl == owner and arguments == (element,)), None)
+        if ty is None:
+            self.reject(site, "contract_type", "no checked instance has these type arguments")
+        return ty
+
+    def constructor_type(self, owner, head, expected):
+        if head.kind == "type_apply":
+            args = tuple(self.type_reference(n) for n in head.args[1:])
+            return self.application(owner, args, head)
+        if owner in self.program.unions or owner in self.program.records:
+            return owner
+        if expected is None:
+            self.reject(head, "ambiguous_constructor",
+                        "supply type arguments or compare with a value of the expected type")
+        if self.program.types.family(expected) != owner:
+            self.reject(head, "contract_type", "constructor belongs to a different declaration")
+        return expected
+
+    def check_payload(self, element, payload, node):
+        if element == "Bool":
+            self.boolean(payload, node)
+        elif element in self.program.bounds:
+            self.integer(payload, node)
+        elif element == "Bytes":
+            self.require_bytes(payload, node)
+        elif element in self.program.unions or element in self.program.options or element in self.program.records:
+            if not isinstance(payload, (Union, Option, data_types.Product)) or payload.ty != element:
+                self.reject(node, "contract_type", "expected the declared payload type")
+        elif element in self.program.markers:
+            if not isinstance(payload, Marker) or payload.symbol != element:
+                self.reject(node, "contract_type", "expected an overflow marker")
+        else:
+            self.unsupported(node, "this constructor payload in a contract")
+
+    def logical_constructor(self, node, env, expected, evaluate):
+        head = node.args[0]
+        label = head.args[0].text if head.kind == "type_apply" else head.text
+        if label in env or label in ("old", "trunc_div", "trunc_rem"):
+            return None
+        file = self.scope.file
+        owner = self.program.constructors[file].get(label)
+        if owner:
+            ty = self.constructor_type(owner, head, expected)
+            return self.construct_union(ty, label, node, evaluate, True)
+        owner = self.program.types.visible[file].get(label)
+        if (node.kind == "call" and owner is not None and
+                (owner in self.program.records or owner in self.program.types.named[file] and
+                 owner in self.program.types.families)):
+            ty = self.constructor_type(owner, head, expected)
+            record = self.program.layouts.get(ty)
+            if record is None or record.private:
+                self.unsupported(node, "a private constructor in a contract")
+            fields = self.program.records[ty]
+            if len(fields) != len(node.args)-1:
+                self.reject(node, "contract_type", "wrong number of record fields")
+            result = data_types.Product(ty, {})
+            for (key, element), arg in zip(fields.items(), node.args[1:], strict=True):
+                result[key] = evaluate(arg, want=element)
+                self.check_payload(element, result[key], arg)
+            return result
+        return None
+
     def construct_union(self, ty, label, node, evaluate, logical):
         cases = self.program.unions[ty]
         element = cases[label]
@@ -1175,17 +1270,7 @@ class Check:
             self.reject(node, "contract_type", f"wrong number of arguments for {label}")
         payload = evaluate(node.args[1], want=element) if element else None
         if logical and element:
-            if element == "Bool":
-                self.boolean(payload, node)
-            elif element in self.program.bounds:
-                self.integer(payload, node)
-            elif element == "Bytes":
-                self.require_bytes(payload, node)
-            elif element in self.program.unions or element in self.program.options:
-                if not isinstance(payload, (Union, Option)) or payload.ty != element:
-                    self.reject(node, "contract_type", "expected the declared variant payload type")
-            else:
-                self.unsupported(node, "this variant constructor in a contract")
+            self.check_payload(element, payload, node)
         slots = {k: payload if k == label else self.fresh(t, node) if t else None for k, t in cases.items()}
         return Union(ty, z3.IntVal(tuple(cases).index(label)), slots)
 
@@ -1254,41 +1339,38 @@ class Check:
         # Native constructors have already been resolved. In a contract
         # the opposite side of an equality supplies the specialization.
         choice = node.ty if path is not None else expected
-        if k in ("variable", "call") and a[0].kind == "NAME":
-            name = a[0].text
-            if path is None and name not in env and name not in ("old", "trunc_div", "trunc_rem"):
-                ty = self.program.constructors[self.scope.file].get(name)
-                if ty is not None:
-                    return self.construct_union(ty, name, node, evaluate, True)
-            elif path is not None and choice in self.program.unions:
-                prefix = choice.split("_", 1)[0] + "_"
+        if k in ("variable", "call"):
+            if path is None:
+                logical = self.logical_constructor(node, env, choice, evaluate)
+                if logical is not None:
+                    return logical
+            elif choice in self.program.unions:
+                prefix = f"{self.program.union_decls[choice].file}_"
+                name = a[0].text
                 label = name.removeprefix(prefix)
                 if name.startswith(prefix) and label in self.program.unions[choice]:
                     return self.construct_union(choice, label, node, evaluate, False)
+        if (path is None and k == "call" and a[0].kind == "type_apply" and
+                a[0].args[0].text in ("Some", "None") and self.program.visible_option[self.scope.file]):
+            owner = self.program.visible_option[self.scope.file]
+            explicit = self.constructor_type(owner, a[0], choice)
+            if choice is not None and explicit != choice:
+                self.reject(a[0], "contract_type", "expected the same Option specialization")
+            choice = explicit
         if k in ("variable", "call") and choice in self.program.options:
             owner, element = self.program.options[choice]
             prefix = owner.removesuffix("Option") if path is not None else ""
-            if path is None and a[0].kind == "type_apply" and a[0].args[0].text in ("Some", "None"):
-                self.unsupported(a[0], "explicit type arguments on a contract constructor")
             label = a[0].text
+            if path is None and a[0].kind == "type_apply":
+                label = a[0].args[0].text
             if label in (prefix + "Some", prefix + "None") and label not in env:
                 self.option_owner(choice, a[0])
                 some = label == prefix + "Some"
-                if len(a) != 1 + int(some) or (path is None and a[0].kind != "NAME"):
+                if len(a) != 1 + int(some):
                     self.reject(node, "contract_type", "expected None or Some(value)")
                 payload = evaluate(a[1], want=element) if some else self.fresh(element, node)
                 if path is None and some:
-                    if element == "Bool":
-                        self.boolean(payload, node)
-                    elif element in self.program.bounds:
-                        self.integer(payload, node)
-                    elif element == "Bytes":
-                        self.require_bytes(payload, node)
-                    elif element in self.program.options or element in self.program.unions:
-                        if not isinstance(payload, (Option, Union)) or payload.ty != element:
-                            self.reject(node, "contract_type", "expected a matching Option payload")
-                    else:
-                        self.unsupported(node, "this Some payload in a contract")
+                    self.check_payload(element, payload, node)
                 return Option(choice, z3.BoolVal(some), payload)
         if k == "variable":
             if path is not None and node.ty in self.program.markers and a[0].text == node.ty:
@@ -1349,14 +1431,15 @@ class Check:
                 return Outcome(z3.BoolVal(True), payload, self.fresh(error, node))
             return Outcome(z3.BoolVal(False), self.fresh(success, node), payload)
         if k == "match":
-            return self.match(node, env, path, old, logic=logic)
+            return self.match(node, env, path, old, logic=logic, expected=expected)
         if k == "negate":
             return z3.Not(self.boolean(evaluate(a[0]), a[0]))
         if k == "branch" and len(a) == 3:
             test = self.boolean(evaluate(a[0]), a[0])
             yes = evaluate(a[1], test, expected)
             no = evaluate(a[2], z3.Not(test), expected)
-            tagged = isinstance(yes, (Option, Union)) and type(yes) is type(no) and yes.ty == no.ty
+            tagged = (isinstance(yes, (Option, Union, data_types.Product))
+                      and type(yes) is type(no) and yes.ty == no.ty)
             binary = isinstance(yes, Slice) and isinstance(no, Slice) and yes.element == no.element == "u8"
             if path is None and not (tagged or binary or
                                      z3.is_expr(yes) and z3.is_expr(no) and yes.sort() == no.sort()):
@@ -1368,14 +1451,27 @@ class Check:
             right = self.boolean(evaluate(a[1], guard), a[1])
             return z3.And(left, right) if k == "both" else z3.Or(left, right)
         if k == "compare":
-            if (path is None and len(a) == 3 and a[1].text in ("==", "!=")
-                    and a[0].kind in ("variable", "call") and a[0].args[0].text in ("None", "Some")
-                    and a[0].args[0].text not in env):
-                a = a[::-1]
+            if path is None and len(a) == 3 and a[1].text in ("==", "!=") and a[0].kind in ("variable", "call"):
+                head = a[0].args[0]
+                name = head.args[0].text if head.kind == "type_apply" else head.text
+                # A typed operand can select the other side's constructor.
+                if head.kind == "NAME" and name not in env and (
+                        name in ("None", "Some") or name in self.program.constructors[self.scope.file]
+                        or name in self.program.types.visible[self.scope.file]):
+                    a = a[::-1]
             left = evaluate(a[0])
             facts = []
             for op, term in zip(a[1::2], a[2::2]):
-                right = evaluate(term, want=left.ty if isinstance(left, Option) else None)
+                right = evaluate(term, want=left.ty if isinstance(left, (Option, Union, data_types.Product)) else None)
+                if isinstance(left, data_types.Product) and op.text in ("==", "!="):
+                    if not isinstance(right, data_types.Product) or left.ty != right.ty:
+                        self.reject(op, "contract_type", "expected the same record specialization")
+                    equal = self.payload_equal(left.ty, left, right, op)
+                    if path is not None and self.program.quantified:
+                        equal = self.runtime_predicate(equal, op)
+                    facts.append(equal if op.text == "==" else z3.Not(equal))
+                    left = right
+                    continue
                 if (isinstance(left, Slice) and isinstance(right, Slice)
                         and left.element == right.element == "u8" and op.text in ("==", "!=")):
                     same = byte_logic.equal(left, right)
@@ -1496,8 +1592,8 @@ class Check:
             record = self.program.layouts[symbol]
             if record.private and self.fn.file != record.file:
                 self.reject(name, "private_constructor", "only the defining module can construct this record")
-            value = {field: self.expr(arg, env, path)
-                     for field, arg in zip(self.program.records[symbol], args, strict=True)}
+            value = data_types.Product(symbol, {field: self.expr(arg, env, path)
+                                                for field, arg in zip(self.program.records[symbol], args, strict=True)})
             rule = record.invariant
             if rule:
                 self.prove(z3.Implies(self.active(path), self.predicate(rule, value, owner=record)), node, "record_invariant",

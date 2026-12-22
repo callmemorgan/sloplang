@@ -107,6 +107,8 @@ def describe(report, as_json):
         summary += " · " + count(loops, "loop")
     if recursive:
         summary += " · " + count(recursive, "recursive function")
+    if "data_types" in report:
+        summary += " · " + count(len(report["data_types"]), "data specialization")
     if "input" in report:
         summary += "\nAssumes stdin was read successfully"
     if safety:

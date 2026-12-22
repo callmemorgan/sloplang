@@ -8,3 +8,4 @@ no_newline	examples/contracts/newline.slop	\x00\xff			1
 empty	examples/contracts/newline.slop				1
 header	examples/contracts/header.slop	S:hi			0
 short	examples/contracts/header.slop	S			1
+readings	examples/contracts/readings.slop				0

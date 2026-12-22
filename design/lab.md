@@ -72,6 +72,6 @@ Focus now supports [value payloads and matches on `Result`](verification.md#priv
 
 The [checked fold](verification.md#checked-folds-over-borrowed-slices) lowers `sum_even` to one loop, stops at the first error and allocates no intermediate vector.
 
-1. Extend proofs to generic data declarations, more slice element types and monomorphized closures. Extend the [two checked instances](../examples/contracts/generic_first.slop) of `first` to a proof independent of the element type.
+1. Build on [generic record and variant proofs](verification.md#generic-records-and-variants) to cover more slice element types and monomorphized closures. Extend the [two checked instances](../examples/contracts/generic_first.slop) of `first` to a proof independent of the element type.
 2. Model owned aggregates, cleanup and individual execution steps. Exercise early returns and aliasing before extending verification to concurrency or raw foreign storage.
 3. Run the comparative evaluations before stabilizing surface syntax or adding more abstractions.

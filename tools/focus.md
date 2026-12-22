@@ -225,6 +225,18 @@ The [classifier](../examples/contracts/reading.slop) groups `Missing` and `Offli
 
 The second command changes just the implementation. Focus reports `Sample(100)`. The new body returns `Normal` where the contract requires `High`. [Read the proof rules](../design/verification.md#user-defined-tagged-unions) for grouped labels and imported types.
 
+### Prove a generic variant
+
+```sh
+./slop focus step --file examples/contracts/readings.slop --prove
+./slop focus step --file examples/contracts/readings.slop --prove \
+  --replace 'n +% 1' 'if n==255 then 0 else n +% 1' --json
+```
+
+The first command proves `step[u8]` and `step[u16]`. The edit forces the counter back to zero at 255. The proof still holds for `u8`. Focus reports a `postcondition` failure in `step[u16]` with input `Sample(255)` and result `Sample(0)`. The contract requires `Sample(256)`.
+
+Focus checks the edit in memory. Run the first command again to see both widths pass. [The tests](../lab/test_data_contracts.py) also check that a cached proof gives the same counterexample after another type is added.
+
 ### Prove a generic function
 
 ```sh

@@ -6,6 +6,7 @@ This page lists what works on `main` today alongside tagged releases. See the [r
 
 These features are on `main` after `v0.1.0`. If you already have a checkout, run `make check` after updating. The launcher still prints `slop 0.1.0`, so include your commit ID when reporting a problem.
 
+- **M34 and V4b. [Prove generic records and variants](GUIDE.md#prove-a-generic-counter-at-two-widths).** Slop checks the concrete types a program uses. A failed proof names the failing function and type arguments and shows the active case and payload.
 - **M36. [Bind TypeScript](apps/ts/README.md).** `build/sts bind` links names to their declarations and reports errors such as duplicate names. `build/sts graph` also prints every scope and the control flow graph. `make check-ts` compares both with recorded output from TypeScript 7.1.
 - **V4a. [Prove a search over binary input](GUIDE.md#prove-a-search-over-binary-input).** Verify byte strings, subranges and programs reading stdin. Use `all(lo,hi,|i| condition)` in a contract or invariant to check every position in a range. The proof assumes a successful input read.
 - **V3. [Prove loops and recursive calls](GUIDE.md#prove-a-loop-and-a-recursive-call).** Slop checks invariants, progress and early exits. Recursive functions can call each other with a decreasing integer measure. Verified builds also check the target's recursion limit.

@@ -1,0 +1,20 @@
+// The same reading can carry an 8-bit or a 16-bit counter.
+type Reading[T] = Pending | Dropped | Sample(T)
+
+fn step[T:Copy](r:Reading[T])->Reading[T] !{}
+  ensures match r {
+    Pending | Dropped => out==r,
+    Sample(n) => out==Sample(if n==T.max then 0 else n+1)
+  }
+= match r {
+  Pending | Dropped => r,
+  Sample(n) => Sample(n +% 1)
+}
+
+fn main()->usize !{}
+  ensures out==0
+= {
+  let small:Reading[u8] = Sample(255)
+  let wide:Reading[u16] = Sample(255)
+  if step(small)==Sample(0) && step(wide)==Sample(256) then 0 else 1
+}
