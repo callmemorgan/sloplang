@@ -13,8 +13,7 @@ std/*.slop text eol=lf
 examples/*.txt text eol=lf
 examples/*.tsv text eol=lf
 # The certificates name the exact source bytes in their module graphs.
-examples/contracts/*.proof text eol=lf
-examples/contracts/increment.slop text eol=lf
-examples/contracts/service.slop text eol=lf
-examples/contracts/validated.slop text eol=lf
-examples/contracts/status.slop text eol=lf
+examples/contracts/*.slop text eol=lf
+examples/contracts/*.proof text eol=lf linguist-generated=true
+apps/ts/utf8.slop text eol=lf
+apps/ts/*.proof text eol=lf linguist-generated=true

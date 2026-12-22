@@ -39,7 +39,7 @@ On a 32-bit target use [`utf8-32.proof`](utf8-32.proof). With [Z3 installed](../
 
 The edit allows overlong encodings. For example, the bytes `193, 129` would decode as `A`, which takes just one byte. The two-byte contract requires a value of at least 128, so the proof fails.
 
-When you build `sts`, the [build script](../../tools/ts/compile.py) replays the proof and checks that the reader’s C declarations and definitions match the ones in the full program. Only the module number may differ. The reader takes every possible input, so callers have no preconditions to prove. The C compiler and runtime remain trusted. The rest of the front end uses `--no-verify`.
+When you build `sts`, the [build script](../../tools/ts/compile.py) replays the proof and checks that the reader’s C declarations and definitions match the ones in the full program. Only the module number may differ. Every public function in the reader accepts every value of its input types. The proof checks the private helpers’ preconditions at each call. The C compiler and runtime remain trusted. The rest of the front end uses `--no-verify`.
 
 ## Where a line ends
 
@@ -54,9 +54,24 @@ The loop proves that no byte it passes starts a line break. Each step leaves few
 
 That edit makes the loop stop only at a line feed. A single carriage return (byte 13) shows why the loop invariant fails. The edited loop would walk right past it.
 
+## What the scanner skips
+
+The scanner calls [`skip_trivia`](utf8.slop) to skip whitespace, comments, a leading `#!` line and merge conflicts. Each step either stops or moves to the end of one of those pieces. For example, a block comment ends just after the first `*/` following its opening `/*`. An unfinished comment runs to the end of the file. The loop proves that each step takes it closer to the end. A byte it leaves for the next token can still be a syntax error.
+
+Try leaving the last slash behind.
+
+```sh
+./slop focus after_one --file apps/ts/utf8.slop --prove \
+  --replace 'j+2 else j' 'j+1 else j'
+```
+
+On `/**/` the edit returns offset 3. The closing slash is still there. The contract requires offset 4.
+
+Merge markers follow the pinned TypeScript version’s rule for the start of a line. That rule checks the preceding byte, then the character ending two bytes before the marker. A U+2028 or U+2029 immediately before the marker passes neither check, even though it ends a line comment.
+
 ## Check it
 
-`make check-ts` checks every Unicode scalar value, every truncated prefix of its encoding and [262,144 cases at byte boundaries](../../tools/test_ts_reader.py). It checks the first line break at 456,971 starting positions. It compares seven small files with recorded TypeScript trees and three of those files with recorded graphs. It also parses and binds 300 damaged files and tries one that nests too deeply. It runs offline.
+`make check-ts` checks every Unicode scalar value, every truncated prefix of its encoding and [262,144 cases at byte boundaries](../../tools/test_ts_reader.py). It checks the first line break at 456,971 starting positions and tests where the scanner resumes after comments and merge markers. It compares seven small files with recorded TypeScript trees and three of those files with recorded graphs. It also parses and binds 300 damaged files and tries one that nests too deeply. It runs offline.
 
 To run a full check, use `make check-ts-utf8` on a 64-bit host with Go 1.21 or later and cgo enabled. It [compares the compiled reader](../../tools/ts/check_utf8.go) with Go’s `utf8.DecodeRune` across all 4,311,810,304 nonempty inputs of one to four bytes. The scanner’s end sentinel has its own test.
 
@@ -85,7 +100,7 @@ On the 352 files (10.2 MB), `sts` parsed in 68 to 74 ms and bound in 68 to 73 ms
 
 | File | What it holds |
 | --- | --- |
-| [utf8.slop](utf8.slop) | [Character decoding](#what-the-reader-proves) and [line breaks](#where-a-line-ends) |
+| [utf8.slop](utf8.slop) | [Characters](#what-the-reader-proves), [line breaks](#where-a-line-ends) and [what the scanner skips](#what-the-scanner-skips) |
 | [scanner.slop](scanner.slop) | Tokens, escapes, numbers, JSX text and the errors found while scanning |
 | [state.slop](state.slop) | The current token, lookahead, nodes and lists |
 | [parser.slop](parser.slop) | The grammar and error recovery |

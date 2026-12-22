@@ -1,9 +1,10 @@
 """Check evidence for quantifier-free integer and Boolean questions.
 
 This module has no solver dependency. A witness is a value for each
-variable. A refutation covers both sides of every split and ends each case
-in a Boolean conflict or a derived impossible integer inequality. All
-constraints come from the question, never from the supplied evidence.
+variable. A refutation can derive the empty clause by resolution or
+cover both sides of every split with a Boolean conflict or impossible
+integer inequality. All constraints come from the question, never from
+the supplied evidence.
 """
 
 from copy import copy
@@ -361,10 +362,39 @@ class Problem:
                 rows.append(opposite(form))
         return fixed, rows, pending
 
+    def resolve(self, proof, budget):
+        """Derive the empty clause using pairs of earlier clauses."""
+        if not proof or len(self.clauses)+len(proof) > MAX_ROWS:
+            raise Invalid("empty or oversized resolution proof")
+        clauses = self.clauses.copy()
+        for step in proof:
+            if type(step) is not list or len(step) != 3 or any(type(n) is not int for n in step):
+                raise Invalid("expected two clause indices and a signed pivot")
+            i, j, pivot = step
+            if not (0 <= i < len(clauses) and 0 <= j < len(clauses)) or i == j:
+                raise Invalid("invalid resolution parents")
+            left, right = clauses[i], clauses[j]
+            budget.use(1+len(left)+len(right))
+            if not 1 <= abs(pivot) <= self.atoms or pivot not in left or -pivot not in right:
+                raise Invalid("resolution requires opposite signs of the same atom")
+            # Whatever the pivot's truth value, at least one parent must
+            # hold by a different literal. Keep all such alternatives.
+            result = (set(left)-{pivot}) | (set(right)-{-pivot})
+            if any(-literal in result for literal in result):
+                raise Invalid("tautological resolution step")
+            clauses.append(tuple(result))
+            if not result and len(clauses) != len(self.clauses)+len(proof):
+                raise Invalid("extra steps after resolution contradiction")
+        if clauses[-1]:
+            raise Invalid("resolution did not derive the empty clause")
+
     def refute(self, steps, budget, fixed=None, depth=0):
-        """A split has two children. A leaf lists row eliminations in order."""
+        """Check a resolution proof or a complete tree of case splits."""
         if type(steps) is not list or depth > MAX_DEPTH:
             raise Invalid("bad case tree or too deeply nested")
+        if depth == 0 and fixed is None and steps and steps[0] == "resolve":
+            self.resolve(steps[1:], budget)
+            return
         state = self.propagate(set() if fixed is None else fixed, budget)
         if state is None:
             if steps:

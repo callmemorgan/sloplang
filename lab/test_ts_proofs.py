@@ -63,6 +63,51 @@ class ReaderProof(unittest.TestCase):
             self.assertEqual(issue["code"], "out_of_range")
             self.assertIn(issue["outcome"]["value"], (2**32, 2**64))
 
+    def test_each_comment_and_marker_step_must_consume_the_right_bytes(self):
+        cases = (("after_one", "return i+1", "return s.len", "postcondition"),
+                 ("after_one", "j+2 else j", "j+1 else j", "postcondition"),
+                 ("after_one", "first_break(s,i+2)", "s.len", "postcondition"),
+                 ("after_one", "first_break(s,0)", "s.len", "postcondition"),
+                 ("after_one", "skip_conflict(s,i)", "s.len", "postcondition"),
+                 ("after_one", "i+wide_gap(s,i)", "s.len", "postcondition"),
+                 ("skip_trivia", "i=next", "i=s.len", "assertion"),
+                 ("skip_trivia", "i=next", "i=i", "assertion"),
+                 ("skip_trivia", "next==i", "next!=i", "assertion"),
+                 ("block_stop", "!closer(s,i)", "true", "invariant_step"),
+                 ("wide_gap", "w.size else 0", "w.size else 1", "postcondition"),
+                 ("skip_conflict", "!marker_change(s,i,c)", "true", "invariant_step"),
+                 ("conflict", "0..7", "0..6", "postcondition"),
+                 ("conflict", "s.len-i<8", "i+7>=s.len", "out_of_range"))
+        bits = self.query("conflict", entry=READER)["usize_bits"]
+        for fn, old, new, code in cases:
+            with self.subTest(fn=fn, old=old, new=new):
+                issue = self.query(fn, "--replace", old, new, entry=READER, expect=1)
+                self.assertEqual(issue["code"], code, issue)
+                if code == "out_of_range":
+                    self.assertGreaterEqual(issue["outcome"]["value"], 2**bits)
+                    self.assertEqual(issue["outcome"]["value"], issue["inputs"]["i"]+7)
+                elif code == "assertion":
+                    outcome = issue["outcome"]
+                    self.assertFalse(outcome["i"]==outcome["next"] and outcome["i"]>outcome["start"])
+
+    def test_a_saved_refutation_needs_every_resolution_and_valid_read_pairs(self):
+        proof = self.root/"reader.proof"
+        bits = self.query("skip_trivia", entry=READER)["usize_bits"]
+        original = READER.with_name(f"utf8-{bits}.proof")
+        for kind in ("resolve", "pairs"):
+            doc = json.loads(original.read_bytes())
+            rows = [q["refutation"] for q in doc["questions"] if "refutation" in q]
+            if kind == "resolve":
+                trace = next(r["steps"] for r in rows if r["steps"][:1]==["resolve"])
+                trace[-1][-1] *= -1
+            else:
+                pairs = next(r["pairs"] for r in rows if r.get("pairs"))
+                pairs[0][0] = -1
+            proof.write_text(json.dumps(doc))
+            with self.assertRaises(verified.Failure) as fail:
+                certify.certify(READER, compiler=focus.SLOPC, recheck=proof, library="char_at")
+            self.assertEqual(fail.exception.fields["code"], "certificate_invalid")
+
     def test_search_produces_checked_evidence_for_both_widths(self):
         for target in ("native","wasm32-wasi"):
             proof = self.root/(target+".proof")
@@ -71,7 +116,7 @@ class ReaderProof(unittest.TestCase):
             replay = certify.certify(READER, recheck=proof, **opts)
             self.assertEqual(original["functions"], replay["functions"])
             self.assertEqual(replay["certificate"]["solver_queries"], 0)
-            self.assertGreater(replay["obligations"], 70)
+            self.assertGreater(replay["obligations"], 300)
             # Leave the source and question fingerprints untouched. Remove
             # one branch of an actual proof after conflict learning.
             doc = json.loads(proof.read_bytes())

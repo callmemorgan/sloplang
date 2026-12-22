@@ -51,6 +51,50 @@ class RangeRules(unittest.TestCase):
         with self.assertRaises(k.Unsupported):
             integer_terms.encode(formulas(z3))
 
+    def test_selected_read_pairs_cannot_equate_unrelated_cells(self):
+        x, y = rt.Int("x"), rt.Int("y")
+        a = array(rt)
+        b = rt.Array("b", rt.IntSort(), rt.IntSort())
+        raw = rt.encode([x==y, a[x]!=a[y], b[x]==0])
+        g = rk.Ground(raw, k.Budget())
+        i, j, other = [idx for idx, n in enumerate(g.nodes) if n[0] == "read"]
+        good = [[i, j]]
+        steps = integer_search.refutation(g.problem(good), k.Budget())
+        doc = {"instances": [], "pairs": good, "steps": steps}
+        rk.check(raw, doc, k.Budget(), witness=False)
+        for bad in (None, [], [[j,i]], [[i,i]], [[i,other]], [[False,j]], [[i,len(g.nodes)]],
+                    [[0,j]], [[-1,j]], [i,j], [[i,j],[i,j]], [[i,j,other]]):
+            with self.subTest(pairs=bad), self.assertRaises(k.Invalid):
+                rk.check(raw, dict(doc,pairs=bad), k.Budget(), witness=False)
+        # The same pair must be harmless at distinct indices.
+        distinct = rk.Ground(rt.encode([x!=y, a[x]!=a[y], b[x]==0]), k.Budget())
+        with self.assertRaises(k.Invalid):
+            distinct.problem(good).refute(steps, k.Budget())
+        # A satisfiable witness must fix the entire array, even if the
+        # proof contains no explicit pairs at all.
+        yes = rt.encode([a[x]==0])
+        fixed = [[0,[]] if sort == "Array" else 0 for sort, _ in rk.inputs(yes)]
+        g = rk.Ground(yes, k.Budget(), values=fixed)
+        witness = dict(proof(g), values=fixed)
+        rk.check(yes, witness, k.Budget(), witness=True)
+        with self.assertRaises(k.Invalid):
+            rk.check(yes, dict(witness, pairs=[]), k.Budget(), witness=True)
+
+    def test_refutation_uses_only_necessary_pairs_in_a_large_slice(self):
+        a = array(rt)
+        positions = [rt.Int(f"x{i}") for i in range(90)]
+        facts = [a[i]>=0 for i in positions]
+        i, j = positions[0], positions[-1]
+        raw = rt.encode([*facts, i==j, a[i]!=a[j]])
+        with self.assertRaises(k.Unsupported):
+            rk.Ground(raw, k.Budget()).problem()
+        doc = range_search.evidence(raw, {}, None, lambda: None)
+        self.assertLess(len(doc["pairs"]), 90)
+        self.assertGreater(len(doc["pairs"]), 0)
+        rk.check(raw, doc, k.Budget(), witness=False)
+        with self.assertRaises(k.Invalid):
+            rk.check(raw, dict(doc, pairs=[]), k.Budget(), witness=False)
+
     def test_range_rules_cannot_be_bypassed_in_a_scalar_checker(self):
         i = rt.Int("i")
         for q in (rt.ForAll(i, i==i), rt.ForAll(i, rt.BoolVal(True)), array(rt)[0]==1):

@@ -62,11 +62,16 @@ def choose(ground, value, useful, hints=(), *, retry=True):
         return q, evaluated[i]
 
     def options():
-        choices = list(dict.fromkeys(candidates(ground)))
-        for q in reversed(active):
-            for i in choices:
-                if (q, i) not in ground.seen:
-                    yield [q, i]
+        # First try each counterexample against every live universal.
+        # Trying all offsets of an unrelated claim first can exhaust the
+        # search before reaching the one that mentions this position.
+        fresh = set(ground.fresh.values())
+        choices = [i for i in dict.fromkeys(candidates(ground)) if i not in fresh]
+        for group in (ground.fresh.values(), choices):
+            for q in reversed(active):
+                for i in group:
+                    if (q, i) not in ground.seen:
+                        yield [q, i]
         for n in constants(ground, hints):
             for q in reversed(active):
                 yield [q, "int", n]

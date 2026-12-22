@@ -18,6 +18,100 @@ def proof(rows, steps, last):
     return result
 
 
+def choose_atom(clauses):
+    # Favor frequent literals in short clauses, especially if both
+    # polarities occur. Use the atom number to break ties.
+    scores = {}
+    for clause in clauses:
+        weight = 1 << max(0, 12-len(clause))
+        for lit in clause:
+            scores[lit] = scores.get(lit, 0)+weight
+    if not scores:
+        raise kernel.Unsupported("incomplete set of arithmetic conflicts")
+
+    def score(atom):
+        return (1+scores.get(atom, 0))*(1+scores.get(-atom, 0)), -atom
+
+    return max(map(abs, scores), key=score)
+
+
+def resolution(problem, budget):
+    """Learn a clause from each failed branch. Record its full derivation."""
+    clauses = list(map(frozenset, problem.clauses))
+    indices = {c: i for i, c in enumerate(clauses)}
+    learned = []
+    steps = []
+
+    def combine(i, j, pivot):
+        left, right = clauses[i], clauses[j]
+        budget.use(1+len(left)+len(right))
+        row = (left-{pivot}) | (right-{-pivot})
+        if row not in indices:
+            if len(clauses) >= kernel.MAX_ROWS:
+                raise kernel.Unsupported("too many resolution clauses")
+            indices[row] = len(clauses)
+            clauses.append(row)
+            steps.append([i, j, pivot])
+        return indices[row]
+
+    def case(fixed, depth, pending):
+        if depth > kernel.MAX_DEPTH:
+            raise kernel.Unsupported("case split depth exceeded")
+        reasons = []
+        conflict = None
+        while conflict is None:
+            start = len(fixed)
+            remaining = {}
+            for i, clause in pending.items():
+                budget.use(1+len(clause))
+                if not clause.isdisjoint(fixed):
+                    continue
+                rest = frozenset(lit for lit in clause if -lit not in fixed)
+                if not rest:
+                    conflict = i
+                    break
+                if len(rest) == 1:
+                    lit, = rest
+                    fixed.add(lit)
+                    reasons.append((lit, i))
+                else:
+                    remaining[i] = rest
+            if conflict is not None:
+                break
+            if len(fixed) != start:
+                pending = remaining
+                continue
+            pivot = choose_atom(remaining.values())
+            # Children need only the clauses that are still open here.
+            # Keep original indices so every reason resolves full clauses.
+            first = len(learned)
+            yes = case(fixed | {pivot}, depth+1, remaining)
+            # A conflict independent of this choice already holds for
+            # both branches. Otherwise resolve it with the opposing case.
+            if -pivot not in clauses[yes]:
+                conflict = yes
+            else:
+                other = remaining.copy()
+                for i in learned[first:]:
+                    other[i] = clauses[i]
+                no = case(fixed | {-pivot}, depth+1, other)
+                conflict = combine(no, yes, pivot) if pivot in clauses[no] else no
+
+        # Remove local implications in reverse order. The new clause
+        # rules out this combination of decisions wherever it recurs.
+        for lit, reason in reversed(reasons):
+            if -lit in clauses[conflict]:
+                conflict = combine(reason, conflict, lit)
+        if conflict >= len(problem.clauses):
+            learned.append(conflict)
+        return conflict
+
+    last = case(set(), 0, dict(enumerate(clauses)))
+    if clauses[last]:
+        raise kernel.Unsupported("could not close the resolution proof")
+    return ["resolve", *proof(problem.clauses, steps, last)]
+
+
 def tighten(work, steps, budget):
     """Use known bounds to isolate one variable at a time.
 

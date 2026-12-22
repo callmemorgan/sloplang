@@ -98,6 +98,66 @@ assert "z3" not in sys.modules
         with self.assertRaises(kernel.Invalid):
             kernel.eliminate({1:1}, {2:-1}, 1)
 
+    def test_resolutions_use_earlier_clauses_and_opposite_signs(self):
+        # (a or b), (!a or b), !b. Resolving on a leaves b, then
+        # the last step resolves b with its negation.
+        problem = kernel.Problem([("bool", True)])
+        a, b = problem.atom(), problem.atom()
+        start = len(problem.clauses)
+        problem.clause(a,b)
+        problem.clause(-a,b)
+        problem.clause(-b)
+        last = start+3
+        first = [start, start+1, a]
+        second = [last, start+2, b]
+        good = ["resolve", first, second]
+        problem.refute(good, kernel.Budget())
+        problem.refute(["resolve", [start+1, start, -a], second], kernel.Budget())
+        for invalid in (good[:1], good[:2], good+[second], ["resolve", first, []],
+                        ["resolve", first, [last+1, start+2, b]],
+                        ["resolve", [start,start,a], second],
+                        ["resolve", [start,start+1,-a], second],
+                        ["resolve", [start,start+1,b], second],
+                        ["resolve", [-1,start+1,a], second],
+                        ["resolve", first, [last,start+2,True]],
+                        ["resolve", [True,start+1,a], second],
+                        ["resolve", first, [last,start+2,0]],
+                        ["resolve", first, [last,start+2,1<<2000]]):
+            with self.subTest(steps=invalid), self.assertRaises(kernel.Invalid):
+                problem.refute(invalid, kernel.Budget())
+        with self.assertRaises(kernel.Unsupported):
+            problem.refute(good, kernel.Budget(1))
+        with self.assertRaises(kernel.Invalid):
+            problem.refute(["resolve"]+[first]*kernel.MAX_ROWS, kernel.Budget())
+        # Removing both complementary pairs at once would turn these
+        # satisfiable clauses into an invalid empty clause.
+        problem.clauses[start+1] = (-a, -b)
+        with self.assertRaises(kernel.Invalid):
+            problem.refute(["resolve", first], kernel.Budget())
+
+    def test_resolution_search_agrees_with_every_two_variable_clause_set(self):
+        for subset in range(256):
+            problem = kernel.Problem([("bool", True)])
+            a, b = problem.atom(), problem.atom()
+            start = len(problem.clauses)
+            options = [(a,), (-a,), (b,), (-b,), (a,b), (a,-b), (-a,b), (-a,-b)]
+            for i, clause in enumerate(options):
+                if subset & (1 << i):
+                    problem.clause(*clause)
+            rows = problem.clauses[start:]
+            possible = any(all(x in c or y in c for c in rows)
+                           for x,y in itertools.product((a,-a),(b,-b)))
+            with self.subTest(subset=subset):
+                if possible:
+                    with self.assertRaises(kernel.Unsupported):
+                        search.resolution(problem, kernel.Budget())
+                else:
+                    steps = search.resolution(problem, kernel.Budget())
+                    self.assertEqual(steps[0], "resolve")
+                    problem.refute(steps, kernel.Budget())
+                    with self.assertRaises(kernel.Invalid):
+                        problem.refute(steps[:-1], kernel.Budget())
+
     def test_boolean_splits_must_cover_both_cases(self):
         a, b = z3.Bools("a b")
         problem = question(z3.Or(a,b), z3.Or(a,~b), z3.Or(~a,b), z3.Or(~a,~b))

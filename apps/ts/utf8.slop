@@ -1,4 +1,4 @@
-// Read characters and find line breaks in TypeScript source. Offsets count bytes.
+// Read TypeScript source and skip trivia. All offsets count bytes.
 pub type Char = {code:usize,size:usize}
 
 // A read at or past the end supplies zero.
@@ -77,6 +77,169 @@ pub fn first_break(s:Bytes,from:usize)->usize !{}
     invariant from<=i && i<=s.len && all(from,i,|p| !line_break(s,p))
     decreases s.len-i {
     i=i+1
+  }
+  i
+}
+
+pub fn blank(c:usize)->Bool !{}
+  ensures out==(c==9 || c==11 || c==12 || c==32 || c==133 || c==160 || c==5760 ||
+                8192<=c<=8203 || c==8239 || c==8287 || c==12288 || c==65279)
+= c==32 || (c>=9 && c<=12 && c!=10) || c==160 || c==133 ||
+  c==5760 || (c>=8192 && c<=8203) || c==8239 || c==8287 || c==12288 || c==65279
+
+// Match the separate lookbehind distances used by TypeScript 7.1.
+fn marker_start(s:Bytes,i:usize)->Bool !{}
+  ensures out==(i==0 || (i>0 && (at(s,i-1)==10 || at(s,i-1)==13)) ||
+               (i>2 && (at(s,i-3)==10 || at(s,i-3)==13)) || (i>4 && wide_break(s,i-5)))
+= i==0 || at(s,i-1)==10 || at(s,i-1)==13 ||
+  (i>2 && (at(s,i-3)==10 || at(s,i-3)==13)) || (i>4 && wide_break(s,i-5))
+
+// The seventh repeated byte needs a following byte, even for an equals marker.
+pub fn conflict(s:Bytes,i:usize)->Bool !{}
+  ensures out==(i+7<s.len && marker_start(s,i) && all(i,i+7,|j| s[j]==s[i]) &&
+                (s[i]==61 || s[i+7]==32))
+= {
+  if i>=s.len || s.len-i<8 { return false }
+  let c=at(s,i)
+  if at(s,i+1)!=c || !marker_start(s,i) { return false }
+  for j in 0..7 invariant all(i,i+j,|k| s[k]==s[i]) {
+    if at(s,i+j)!=c { return false }
+  }
+  c==61 || at(s,i+7)==32
+}
+
+fn marker_change(s:Bytes,i c:usize)->Bool !{}
+  ensures out==((at(s,i)==61 || at(s,i)==62) && at(s,i)!=c && conflict(s,i))
+= {
+  let d=at(s,i)
+  (d==61 || d==62) && d!=c && conflict(s,i)
+}
+
+// Less-than and greater-than markers end at the line break. Other markers
+// end at the next different equals or greater-than marker.
+pub fn skip_conflict(s:Bytes,from:usize)->usize !{}
+  ensures out>=from && (out==from || out<=s.len)
+  ensures from>=s.len || out>from
+  ensures all(from,out,|j| if at(s,from)==60 || at(s,from)==62 then !line_break(s,j)
+                            else !marker_change(s,j,at(s,from)))
+  ensures out>=s.len || (if at(s,from)==60 || at(s,from)==62 then line_break(s,out)
+                         else marker_change(s,out,at(s,from)))
+= {
+  if from>=s.len { return from }
+  let c=at(s,from)
+  if c==60 || c==62 { return first_break(s,from) }
+  let mut i=from
+  while i<s.len && !marker_change(s,i,c)
+    invariant from<=i && i<=s.len && all(from,i,|p| !marker_change(s,p,c))
+    decreases s.len-i {
+    i=i+1
+  }
+  i
+}
+
+fn closer(s:Bytes,i:usize)->Bool !{}
+  ensures out==(i+2<=s.len && s[i]==42 && s[i+1]==47)
+= at(s,i)==42 && at(s,i+1)==47
+
+fn block_stop(s:Bytes,from:usize)->usize !{}
+  requires from<=s.len
+  ensures from<=out && out<=s.len
+  ensures all(from,out,|p| !closer(s,p))
+  ensures out>=s.len || closer(s,out)
+= {
+  let mut i=from
+  while i<s.len && !closer(s,i)
+    invariant from<=i && i<=s.len && all(from,i,|p| !closer(s,p))
+    decreases s.len-i {
+    i=i+1
+  }
+  i
+}
+
+fn gap(c:usize)->Bool !{}
+  ensures out==(c==32 || (9<=c<=13))
+= c==32 || (c>=9 && c<=13)
+
+fn marker(c:usize)->Bool !{}
+  ensures out==(c==60 || c==61 || c==62 || c==124)
+= c==60 || c==61 || c==62 || c==124
+
+// Non-ASCII whitespace and line breaks occupy either two or three bytes.
+fn wide_gap(s:Bytes,i:usize)->usize !{}
+  requires i<s.len && at(s,i)>=128
+  ensures out==(if i+2<=s.len && s[i]==194 && (s[i+1]==133 || s[i+1]==160) then 2
+     else if i+3<=s.len && ((s[i]==225 && s[i+1]==154 && s[i+2]==128) ||
+          (s[i]==226 && s[i+1]==128 && (128<=s[i+2]<=139 || s[i+2]==168 || s[i+2]==169 || s[i+2]==175)) ||
+          (s[i]==226 && s[i+1]==129 && s[i+2]==159) ||
+          (s[i]==227 && s[i+1]==128 && s[i+2]==128) ||
+          (s[i]==239 && s[i+1]==187 && s[i+2]==191)) then 3 else 0)
+  ensures i+out<=s.len
+= {
+  let w=char_at(s,i)
+  if blank(w.code) || line_break(s,i) then w.size else 0
+}
+
+// This offset starts something other than trivia. It may be a syntax error.
+fn is_token(s:Bytes,i:usize)->Bool !{}
+  ensures out==(i<s.len && (if at(s,i)>=128 then wide_gap(s,i)==0
+         else !gap(at(s,i)) && !(i==0 && starts_with(s,0,"#!")) &&
+              !starts_with(s,i,"//") && !starts_with(s,i,"/*") && !(marker(at(s,i)) && conflict(s,i))))
+= {
+  if i>=s.len { return false }
+  let c=at(s,i)
+  if c>=128 { return wide_gap(s,i)==0 }
+  !gap(c) && !(i==0 && starts_with(s,0,"#!")) &&
+   !starts_with(s,i,"//") && !starts_with(s,i,"/*") && !(marker(c) && conflict(s,i))
+}
+
+// One pass either stops on a token or advances past one piece of trivia.
+fn after_one(s:Bytes,i:usize)->usize !{}
+  requires i<s.len
+  ensures i<=out && out<=s.len
+  ensures (out==i)==is_token(s,i)
+  ensures !gap(at(s,i)) || out==i+1
+  ensures at(s,i)<128 || out==i+wide_gap(s,i)
+  ensures i!=0 || !starts_with(s,0,"#!") ||
+           (all(i,out,|p| !line_break(s,p)) && (out>=s.len || line_break(s,out)))
+  ensures !starts_with(s,i,"//") ||
+           (out>=i+2 && all(i+2,out,|p| !line_break(s,p)) && (out>=s.len || line_break(s,out)))
+  ensures !starts_with(s,i,"/*") || (out>=i+2 &&
+           (out>=s.len || (out>=i+4 && closer(s,out-2))) &&
+           all(i+2,out-2,|p| !closer(s,p)))
+  ensures out==i || (at(s,i)!=60 && at(s,i)!=62) ||
+           (all(i,out,|p| !line_break(s,p)) && (out>=s.len || line_break(s,out)))
+  ensures out==i || (at(s,i)!=61 && at(s,i)!=124) ||
+           (all(i,out,|p| !marker_change(s,p,at(s,i))) &&
+            (out>=s.len || marker_change(s,out,at(s,i))))
+= {
+  let c=at(s,i)
+  if gap(c) { return i+1 }
+  if i==0 && starts_with(s,0,"#!") { return first_break(s,0) }
+  if c==47 && at(s,i+1)==47 { return first_break(s,i+2) }
+  if c==47 && at(s,i+1)==42 {
+    let j=block_stop(s,i+2)
+    return if j<s.len then j+2 else j
+  }
+  if marker(c) && conflict(s,i) { return skip_conflict(s,i) }
+  if c>=128 { return i+wide_gap(s,i) }
+  i
+}
+
+pub fn skip_trivia(s:Bytes,from:usize)->usize !{}
+  ensures out>=from && (out<=s.len || out==from)
+  ensures out>=s.len || is_token(s,out)
+  ensures !is_token(s,from) || out==from
+= {
+  let mut i=from
+  while i<s.len
+    invariant from<=i && (i==from || i<=s.len)
+    invariant i==from || !is_token(s,from)
+    decreases s.len-i {
+    ghost start=i
+    let next=after_one(s,i)
+    if next==i { break }
+    i=next
+    prove i==next && i>start
   }
   i
 }

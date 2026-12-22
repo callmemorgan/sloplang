@@ -190,16 +190,20 @@ class Ground:
         self.rules.append(rule)
         return rule
 
-    def problem(self):
+    def problem(self, pairs=None):
         question = [*self.nodes, ("and", self.root, *self.rules)]
         self.budget.use(len(question))
-        lowered = slice_terms.lower(question)
+        lowered = slice_terms.lower(question, refutation_pairs=pairs)
         self.budget.use(len(lowered))
         return kernel.Problem(lowered)
 
 
 def check(nodes, evidence, budget, *, witness):
     required = {"instances", "steps"} | ({"values"} if witness else set())
+    if type(evidence) is dict and "pairs" in evidence:
+        if witness or type(evidence["pairs"]) is not list:
+            raise kernel.Invalid("read pairs are only for refutations")
+        required.add("pairs")
     if (type(evidence) is not dict or set(evidence) not in (
             required, required | {"clauses"}, required | {"clauses", "conflicts"})
             or type(evidence["instances"]) is not list):
@@ -209,7 +213,7 @@ def check(nodes, evidence, budget, *, witness):
     ground = Ground(nodes, budget, values=evidence.get("values"))
     for action in evidence["instances"]:
         ground.instance(action)
-    problem = ground.problem()
+    problem = ground.problem(evidence.get("pairs"))
     if "clauses" in evidence:
         # Removing constraints can only make a refutation harder. A
         # surviving contradiction therefore applies to the whole question.

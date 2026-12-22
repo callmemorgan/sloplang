@@ -29,7 +29,9 @@ class CompiledReader(unittest.TestCase):
     def test_the_same_module_is_used_in_the_scanner(self):
         self.assertEqual(self.report["certificate"]["solver_queries"], 0)
         self.assertEqual({r["name"] for r in self.report["functions"]}, {
-            "at", "low6", "tail", "char_at", "wide_break", "line_break", "first_break"
+            "at", "low6", "tail", "char_at", "wide_break", "line_break", "first_break",
+            "blank", "marker_start", "conflict", "marker_change", "skip_conflict", "closer",
+            "block_stop", "gap", "marker", "wide_gap", "is_token", "after_one", "skip_trivia"
         })
         self.assertTrue(all(r["guarantee"] == "contract" for r in self.report["functions"]))
         guard = f"sizeof(size_t) * CHAR_BIT == {self.bits}".encode()
@@ -137,6 +139,72 @@ int main(void) {
         if result != expected:
             i = next(j for j,(a,b) in enumerate(zip(result,expected)) if a != b)
             self.fail(f"offset result {i} gave {result[i]}, expected {expected[i]}")
+
+    def test_skip_stops_at_the_first_token_or_error_byte(self):
+        # Join known pieces at byte boundaries, including incomplete
+        # encodings and comments where no closing delimiter follows.
+        program = self.reader+b"""
+int main(void) {
+    uint8_t bytes[255];
+    int n;
+    while ((n=getchar())!=EOF) {
+        int start=getchar();
+        if (start<0 || fread(bytes,1,(size_t)n,stdin)!=(size_t)n) return 1;
+        Bytes src={bytes,(size_t)n};
+        if (sl_0_conflict(src,SIZE_MAX) || sl_0_skip_trivia(src,SIZE_MAX)!=SIZE_MAX) return 2;
+        size_t result=sl_0_skip_trivia(src,(size_t)start);
+        if (result>255) return 3;
+        putchar((int)result);
+    }
+    return ferror(stdin) || ferror(stdout);
+}
+"""
+        binary = self.work/"skip"
+        build_c(binary, program)
+        inputs, expected = bytearray(), bytearray()
+
+        def case(prefix, token=b"x", before=b""):
+            row = before+prefix+token
+            inputs.extend((len(row), len(before)))
+            inputs.extend(row)
+            expected.append(len(before)+len(prefix))
+
+        spaces = (" ", "\r", "\t", "\n", "\v", "\f", "\u0085", "\u00a0", "\u1680", "\u2028",
+                  "\u2029", "\u202f", "\u205f", "\u3000", "\ufeff", *map(chr, range(8192,8204)))
+        tokens = (b"name", b"0", b"+", b";", b"\0", b"\xff", b"\x80", b"\xe2\x80",
+                  b"\xf0\x90", b"<<<<<<<", b"=======", b"/", b"*/", "é".encode())
+        for a, b in product((b"", *(v.encode() for v in spaces)), repeat=2):
+            for token in tokens:
+                case(a+b"/*text*/"+b, token, before=b"a")
+        for end in (b"\n", b"\r", b"\r\n", b"\xe2\x80\xa8", b"\xe2\x80\xa9"):
+            case(b"//line"+end)
+            case(b"#!cmd"+end+b"//other"+end)
+            case(b"<<<<<<< ours"+end)
+            group = b"||||||| base"+end+b"discard"+end+b"======="+end+b"discard"+end+b">>>>>>> theirs"+end
+            # TypeScript 7.1 checks the preceding byte, then decodes the
+            # rune ending two bytes back. An immediately preceding U+2028
+            # or U+2029 does not satisfy either marker-start test.
+            if len(end)==3:
+                case(group+b"x", token=b"")
+                case(b"<<<<<<< ours"+end, before=end+b"ab")
+            else:
+                case(group)
+        for prefix in (b"//", b"/*", b"/*/", b"/*one*/ /*two", b"#!", b"=======\ntext", b"/**/"):
+            case(prefix, token=b"")
+        case(b" ", b"#!cmd")
+        case(b"", b"#!cmd", before=b"!")
+        case(b"", b"<<<<<<< ours\n", before=b"!")
+        case(b"/**/", b"*/")
+        case(b"\xef\xbb\xbf", b"#!cmd")
+        result = subprocess.check_output([binary], input=inputs, timeout=30)
+        self.assertEqual(len(result), len(expected))
+        pos = 0
+        for got, want in zip(result, expected):
+            size, start = inputs[pos:pos+2]
+            if got != want:
+                raw = bytes(inputs[pos+2:pos+2+size])
+                self.fail(f"skip_trivia({raw!r}, {start}) returned {got}, expected {want}")
+            pos += 2+size
 
     def test_every_leading_pair_at_the_width_boundaries(self):
         # Python's replacement mode may consume multiple invalid bytes.

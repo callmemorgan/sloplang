@@ -68,7 +68,7 @@ OPS = {
 }
 
 
-def terms(ground, prior=()):
+def terms(ground, prior=(), *, cells=False):
     """Give the untrusted search a solver view of the current ground formulas."""
     # A fresh context keeps earlier queries and allocation order from
     # changing the search. Every ground question starts with integer zero.
@@ -81,6 +81,8 @@ def terms(ground, prior=()):
             value = z3.BoolVal(args[0], ctx)
         elif op in ("Int", "Bool"):
             value = (z3.Int if op == "Int" else z3.Bool)(f"term{len(result)}", ctx)
+        elif op == "read" and cells:
+            value = z3.Int(f"cell{len(result)}", ctx)
         elif op == "read":
             data = z3.Array("data:"+args[0], z3.IntSort(ctx), z3.IntSort(ctx))
             value = data[result[args[1]]]
@@ -196,20 +198,47 @@ def boolean_refutation(problem, budget, fixed=None, depth=0):
     if state is None:
         return []
     fixed, _, pending = state
-    if not pending:
-        raise kernel.Unsupported("incomplete set of arithmetic conflicts")
-    scores = {}
-    for clause in pending:
-        weight = 1 << max(0, 12-len(clause))
-        for literal in clause:
-            scores[literal] = scores.get(literal, 0)+weight
-
-    def score(atom):
-        return (1+scores.get(atom, 0))*(1+scores.get(-atom, 0)), -atom
-
-    atom = max(map(abs, scores), key=score)
+    atom = integer_search.choose_atom(pending)
     return [atom, boolean_refutation(problem, budget, fixed | {atom}, depth+1),
             boolean_refutation(problem, budget, fixed | {-atom}, depth+1)]
+
+
+def read_pairs(ground, count):
+    """Refine independent integer cells only where a model disagrees.
+
+    If the weaker question is already impossible, every actual array
+    satisfies the chosen equalities too. No candidate model from this
+    search ever supplies a witness.
+    """
+    reads = [(i, *node[1:]) for i, node in enumerate(ground.nodes) if node[0] == "read"]
+    if len(reads) < 20:
+        return None
+    expr = terms(ground, cells=True)
+    solver = z3.SolverFor("QF_AUFLIA", ctx=expr[0].ctx)
+    solver.set(rlimit=500_000, random_seed=0)
+    solver.add(expr[ground.root], *(expr[i] for i in ground.rules))
+    pairs = {}
+    for _ in range(128):
+        count()
+        status = solver.check(*pairs.values())
+        if status == z3.unsat:
+            keep = {term.get_id() for term in solver.unsat_core()}
+            return [list(pair) for pair in sorted(pairs) if pairs[pair].get_id() in keep]
+        if status != z3.sat:
+            break
+        model = solver.model()
+        seen = {}
+        before = len(pairs)
+        for i, name, at in reads:
+            index = model.eval(expr[at], model_completion=True).as_long()
+            value = model.eval(expr[i], model_completion=True).as_long()
+            j, prev, other = seen.setdefault((name, index), (i, at, value))
+            if value != other and (j, i) not in pairs:
+                pairs[j, i] = z3.Implies(expr[at] == expr[prev], expr[i] == expr[j])
+        if len(pairs) == before or len(pairs)*3 >= kernel.MAX_NODES:
+            break
+    # Fall back to all read pairs. Unsuccessful search is never evidence.
+    return None
 
 
 def evidence(nodes, variables, model, count, count_clause=None):
@@ -233,7 +262,10 @@ def evidence(nodes, variables, model, count, count_clause=None):
             expressions = terms(ground, expressions)
             solver.add(expressions[rule])
     result = {"instances": ground.actions}
-    problem = ground.problem()
+    pairs = read_pairs(ground, count) if fixed is None else None
+    if pairs is not None:
+        result["pairs"] = pairs
+    problem = ground.problem(pairs)
     # Most formulas need only a few arithmetic steps. Reserve enough
     # work for a second attempt without unrelated branches and aliases.
     limit = min(200_000, max(0, budget.remaining // 2))
@@ -251,7 +283,12 @@ def evidence(nodes, variables, model, count, count_clause=None):
         except kernel.Unsupported:
             budget.use(limit)
             result["conflicts"] = conflicts(smaller, budget, count_clause)
-            result["steps"] = boolean_refutation(smaller, budget)
+            limit = min(200_000, max(0, budget.remaining // 4))
+            try:
+                result["steps"] = boolean_refutation(smaller, kernel.Budget(limit))
+            except kernel.Unsupported:
+                budget.use(limit)
+                result["steps"] = integer_search.resolution(smaller, budget)
     if fixed is not None:
         result["values"] = fixed
     return result

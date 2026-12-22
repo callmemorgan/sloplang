@@ -33,33 +33,50 @@ def aliases(groups, nodes, index, value):
         else:
             for cells in offsets.values():
                 yield from cells
-    groups.setdefault(base, {}).setdefault(delta, []).append((index, value))
+    groups.setdefault(base, {}).setdefault(delta, []).append(value)
 
 
-def lower(nodes):
-    """Replace each read with a fresh integer, keeping node order for witnesses.
-
-    If a real array satisfies a question, its cells satisfy every added
-    implication. Conversely, consistent cells define a partial array. Give
-    every other index the value zero to obtain a total array. This argument
-    requires read-only arrays and no comparisons of the arrays themselves.
-    """
-    result = list(nodes)
+def all_pairs(nodes):
     reads = {}
-    conditions = []
     for value, node in enumerate(nodes):
-        if node[0] != "read":
-            continue
-        _, array, index = node
-        result[value] = ("Int", f"$cell{value}")
-        for other, prior in aliases(reads.setdefault(array, {}), nodes, index, value):
-            # Leave room for the final conjunction. Bound the expansion
-            # even on a question with thousands of distinct reads.
-            if len(result) + 4 > MAX_NODES:
-                raise Unsupported("slice read constraints exceed the node limit")
-            base = len(result)
-            result.extend((("=", index, other), ("=", value, prior), ("=>", base, base+1)))
-            conditions.append(base+2)
+        if node[0] == "read":
+            _, array, index = node
+            for prior in aliases(reads.setdefault(array, {}), nodes, index, value):
+                yield prior, value
+
+
+def lower(nodes, *, refutation_pairs=None):
+    """Replace reads with integers. Rebuild every implication from the source.
+
+    Full consistency is required for a witness. Consistent cells define a
+    partial array, with zero at every unobserved index. A refutation can
+    omit pairs, which only admits additional assignments. In either case
+    equality of cell values follows only if their addresses coincide.
+    """
+    selected = refutation_pairs is not None
+    if selected and type(refutation_pairs) is not list:
+        raise Unsupported("expected a list of read pairs")
+    result = [("Int", f"$cell{i}") if node[0] == "read" else node for i, node in enumerate(nodes)]
+    conditions = []
+    previous = None
+    for pair in (refutation_pairs if selected else all_pairs(nodes)):
+        if selected:
+            if (type(pair) is not list or len(pair) != 2 or any(type(i) is not int for i in pair)
+                    or previous is not None and pair <= previous):
+                raise Unsupported("expected ordered read pairs")
+            previous = pair
+        a, b = pair
+        if not 0 <= a < b < len(nodes) or nodes[a][0] != "read" or nodes[b][0] != "read":
+            raise Unsupported("invalid read pair")
+        if nodes[a][1] != nodes[b][1]:
+            raise Unsupported("paired reads require the same array")
+        # Reserve one node for the final conjunction, including when
+        # there are thousands of distinct reads of the same array.
+        if len(result)+4 > MAX_NODES:
+            raise Unsupported("slice read constraints exceed the node limit")
+        pos = len(result)
+        result.extend((("=", nodes[b][2], nodes[a][2]), ("=", b, a), ("=>", pos, pos+1)))
+        conditions.append(pos+2)
     if conditions:
         result.append(("and", len(nodes)-1, *conditions))
     return result
