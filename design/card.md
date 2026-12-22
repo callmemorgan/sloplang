@@ -64,6 +64,28 @@ A fallible operator returns `Ok(value)` when the answer fits. Postfix `?` propag
 
 To replace the error with a row number, [map the error](../examples/sum_even.slop) with `map_error(sum +? x,|e| At(i))`. Each operand runs once, left to right. The operators also work on signed integers. For example, `i8(127)+%1` gives `-128`. Division, remainder, unary minus and conversions keep their usual checks.
 
+### Work with bits
+
+These operators work on the bits of any integer type. Signed values use two's complement.
+
+| Operators | Result |
+| --- | --- |
+| `a & b`, `a \| b`, `a ^ b` | The bits set in both, in either or in just one operand |
+| `~a` | Every bit flipped |
+| `a << n` | Bits moved up by `n`. Bits past the top are dropped |
+| `a >> n` | Bits moved down by `n`. A signed value keeps its sign |
+
+```slop
+fn has(flags:u32,bit:usize)->Bool !{} = flags & 1<<bit != 0
+fn clear(flags mask:u32)->u32 !{} = flags & ~mask
+```
+
+The operands of `&`, `|` and `^` must have the same integer type. A shift count can be any integer type, and the result keeps the type of `a`. The program stops with a runtime error if the count is negative or is at least the width of the type.
+
+From tightest to loosest, the order is `~`, then `*`, `+`, the shifts, `&`, `^`, `|` and comparisons. Python and Rust use the same order. In `flags & mask == 0`, the mask applies before the comparison. Go and C group some of these differently, so add parentheses when you copy code from them.
+
+[The permissions example](../examples/permissions.slop) tests and clears the bits in a file mode. The verifier has no rules for these operators yet, so build code that uses them with `--no-verify`.
+
 ### Tagged unions and records
 
 Each variant holds one copyable value, such as a record or another finite union, or no payload. Construct an empty case with `Pending` or `Pending()`.

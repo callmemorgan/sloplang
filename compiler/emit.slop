@@ -154,7 +154,7 @@ fn operation(in self:Compiler,id:usize,k:NodeKind)->Bytes = {
  else if op=="==" then "equal($0, $2)" else "!equal($0, $2)"
 }
 
-fn arithmetic_op(k:NodeKind)->Bool = k==KAdd || k==KSub || k==KBinary || k==KMinus
+fn arithmetic_op(k:NodeKind)->Bool = k==KAdd || k==KSub || k==KBinary || k==KMinus || k==KComplement
 
 fn real_expr(in self:Compiler,id:usize,k:NodeKind)->Bytes =
  if k==KAdd then "(($0)+($1))"
@@ -179,7 +179,7 @@ fn bad_emit(mut self:Compiler,id:usize)->Unit = error_at(id,"cannot emit express
 
 fn write_expr(mut self:Compiler,id:usize)->Unit = {
  let k=node_kind(id)
- if arithmetic_op(k) && (inferred_type(id)!=TUsize || (k==KBinary && integer_mode(spelling(id,1)))) then {
+ if arithmetic_op(k) && (inferred_type(id)!=TUsize || k==KComplement || (k==KBinary && machine_op(spelling(id,1)))) then {
   if inferred_type(id)==TF64 then render(id,real_expr(id,k)) else emit_integer_op(id)
  }
  else match k {
@@ -225,7 +225,7 @@ fn write_expr(mut self:Compiler,id:usize)->Unit = {
    KEffects | KGenerics | KGeneric | KTypeApply | KWhere | KRequires | KEnsures |
    KDecreases | KInvariant | KProve | KGhost | KBlock | KBind | KMutable | KTypedBind | KTypedMutable |
    KAssign | KStore | KReturn | KBreak | KContinue | KScratch | KRangeLoop | KLoop | KMatch |
-   KArm | KLambda | KAlternatives | KUnit | KTry | KMinus | KInvalid => bad_emit(id)
+   KArm | KLambda | KAlternatives | KUnit | KTry | KMinus | KComplement | KInvalid => bad_emit(id)
  }
 }
 

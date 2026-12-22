@@ -91,7 +91,7 @@ fn focus_expression(in self:Compiler,dst:Buffer,body:Span,id:NodeId)->Unit = {
    driver_number(dst,",",source_end(child(n,2))-body.start.raw)
    buf_append(dst,"]")
   }
-  if kind==KBinary && integer_mode(spelling(n,1)) {
+  if kind==KBinary && machine_op(spelling(n,1)) {
    json_detail(dst,"operator",spelling(n,1))
    json_detail(dst,"operand_type",focus_value_type(inferred_type(child(n,0))))
   }

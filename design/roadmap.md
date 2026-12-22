@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**M7 through M36 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
+**M7 through M37 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
 
 | Start here | What to try |
 | --- | --- |
@@ -159,6 +159,7 @@ flowchart TD
 | M34 · Prove generic variants | [Delivered](#m34-prove-generic-variants) | Check a user-defined generic union at two widths. Reject a faulty payload at one width, keep type identities separate across modules and replay the same counterexample after an edit. |
 | M35 · Parse TypeScript | [Delivered](#m35-parse-typescript) | Match TypeScript's tree, positions, flags and syntax errors on its own test files. Recover from damaged input without stopping. |
 | M36 · Bind TypeScript | [Delivered](#m36-bind-typescript) | Match TypeScript's scopes, symbols, control flow graph and binding errors on the same files. Show that the comparison catches deliberate mistakes. |
+| M37 · Work with bits | [Delivered](#m37-work-with-bits) | Compare every operator with exact arithmetic at every integer width. Stop on a shift count that is out of range. |
 
 ## How we judge progress
 
@@ -219,6 +220,13 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M34 | [Prove generic variants](#m34-prove-generic-variants) |
 | M35 | [Parse TypeScript](#m35-parse-typescript) |
 | M36 | [Bind TypeScript](#m36-bind-typescript) |
+| M37 | [Work with bits](#m37-work-with-bits) |
+
+### M37. Work with bits
+
+TypeScript's checker uses about 4,200 bitwise operations, most of them on flags. Slop now has `&`, `|`, `^`, `~`, `<<` and `>>` for every integer type. [The permissions example](../examples/permissions.slop) tests and clears bits in a file mode.
+
+[The tests](../bootstrap/test_bitwise.py) check all pairs of bytes, along with boundary values for wider types, against Python's integers. `make prove-integers` checks the C helpers for every input. [The operator table](card.md#work-with-bits) lists the precedence and the rules for shift counts.
 
 ### M36. Bind TypeScript
 

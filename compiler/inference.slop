@@ -133,7 +133,8 @@ fn projected_priority(in self:Compiler,id pattern result:usize)->usize = {
  else if k==KMinus then {
   let inner=priority(child(id,0))
   rank=if inner==2 then 1 else inner
- } else if (k==KBranch && (generic_count()!=0 || !compiler_mode())) ||
+ } else if k==KComplement || is_shift(id) then { rank=priority(child(id,0)) }
+ else if (k==KBranch && (generic_count()!=0 || !compiler_mode())) ||
      (!compiler_mode() && (k==KAdd || k==KSub || k==KBinary)) then {
   let left=priority(child(id,if k==KBranch then 1 else 0))
   let right=priority(child(id,arity(id)-1))

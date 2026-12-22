@@ -28,6 +28,7 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 | [factorial](factorial.slop) | A loop with a decreasing measure | None | `3628800` |
 | [overlap](overlap.slop) | Find both copies of `ana` in `banana` | None | `2` |
 | [adjust](adjust.slop) | Use the value of a match before checked addition | None | `-7`, `25`, `overflow`, `overflow` |
+| [permissions](permissions.slop) | [Test and clear bits](../design/card.md#work-with-bits) in a file mode | None | `rwxr-xr-x`, `r-xr-xr-x`, `365` |
 | [reply](reply.slop) | Handle each case of a tagged union | None | `42`, `offline`, `waiting` |
 | [wc](wc.slop) | Count newline bytes, words and bytes | `one two\nthree` | `lines 1`, `words 3`, `bytes 13` |
 | [first_line](first_line.slop) | Import the compiler's span types | `one two\nthree` | `one two` |

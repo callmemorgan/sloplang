@@ -14,7 +14,7 @@ else:
     from lab.prove_range import OPTIONS, Proof
 
 ROOT = Path(__file__).resolve().parents[1]
-HELPERS = "7a66bd625b8961de58a68abf79b19055924f0e1802de0da3cd4983b59adb2deb"
+HELPERS = "754013b054730d41edab758cf1b481502f34e5cce9654d481009129d64d92dfe"
 
 
 def source_digest():
@@ -169,16 +169,44 @@ def check_wrap():
     return p.goals
 
 
+def signed_shr(bits, a, n):
+    return z3.If(a < 0, ~z3.LShR(~bits, n), z3.LShR(bits, n))
+
+
+def check_bits():
+    # Each helper works on the 64-bit conversion of its operands and keeps
+    # the low bits. The count has already passed the width check, so list
+    # every count it can have.
+    p = Proof("QF_BV")
+    ctx = z3.Context()
+    anything = z3.BoolVal(True, ctx)
+    for width in (8, 16, 32, 64):
+        x, y = z3.BitVecs(f"x{width} y{width}", width, ctx=ctx)
+        low = lambda bits: z3.Extract(width - 1, 0, bits)
+        for sign, widen in (("signed", z3.SignExt), ("unsigned", z3.ZeroExt)):
+            a, b = widen(64 - width, x), widen(64 - width, y)
+            for name, wide, direct in (("and", a & b, x & y), ("or", a | b, x | y),
+                                       ("xor", a ^ b, x ^ y), ("not", ~a, ~x)):
+                p.prove(f"{width}-bit {sign} {name}", anything, low(wide) == direct)
+            right = (lambda n: signed_shr(a, x, n)) if sign == "signed" else (lambda n: z3.LShR(a, n))
+            exact = (lambda n: x >> n) if sign == "signed" else (lambda n: z3.LShR(x, n))
+            counts = range(width)
+            p.prove(f"{width}-bit {sign} shl", anything, z3.And([low(a << n) == x << n for n in counts]))
+            p.prove(f"{width}-bit {sign} shr", anything, z3.And([low(right(n)) == exact(n) for n in counts]))
+    return p.goals
+
+
 def verify():
     if source_digest() != HELPERS:
         raise ValueError("review changed integer helpers and their model")
     return {
-        "proved": "integer arithmetic guards and explicit overflow modes", "runtime_helpers_sha256": HELPERS,
+        "proved": "integer arithmetic guards, explicit overflow modes and bitwise operators", "runtime_helpers_sha256": HELPERS,
         "checks": {"signed": check_signed(), "unsigned": check_unsigned(),
-                   "modes": check_modes(), "wrap": check_wrap()},
+                   "modes": check_modes(), "wrap": check_wrap(), "bits": check_bits()},
         "solver": {"z3": z3.get_version_string(), "logics": ["QF_NIA", "QF_BV"], **OPTIONS},
         "requires": "Operands in [-H-1,H] for signed or [0,H] for unsigned, for any integer H >= 1",
-        "ensures": "Guards are exact, saturation selects the correct bound and wrapping keeps the low bits",
+        "ensures": "Guards are exact, saturation selects the correct bound, "
+                   "wrapping keeps the low bits and bitwise results match the machine operation",
         "assumes": ["the hand translation and Z3", "failed checks stop before the operation",
                     "C11 integer promotions preserve inputs and conditional evaluation short-circuits",
                     "for d != 0, n = q*d + r with |r| < |d| and r zero or the same sign as n"],

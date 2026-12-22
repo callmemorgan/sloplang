@@ -1,0 +1,24 @@
+// Unix keeps nine permission bits in one number, owner first.
+fn allowed(mode:u32,who what:usize)->Bool !{} = mode & 1<<(8-who*3-what) != 0
+
+fn show(mode:u32)->Unit = {
+  let letters="rwx"
+  for who in 0..3 {
+    for what in 0..3 {
+      if allowed(mode,who,what) { write_byte(letters[what]) } else { write_byte(45) }
+    }
+  }
+  write_byte(10)
+}
+
+fn read_only(mode:u32)->u32 !{} = {
+  let write_bits=u32(1<<7|1<<4|1<<1)
+  mode & ~write_bits
+}
+
+fn main()->Unit = {
+  let mode=u32(7<<6|5<<3|5)
+  show(mode)
+  show(read_only(mode))
+  print_num(read_only(mode))
+}

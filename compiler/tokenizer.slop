@@ -74,7 +74,7 @@ fn quoted(src:Bytes,i:usize)->Token = {
 fn pair(a b:u8)->Bool = (contains("=!<>",a) && contains("=",b)) ||
  (contains("=-|",a) && contains(">",b)) ||
  (contains("+-*",a) && contains("?%|",b)) ||
- (a==b && contains("&|.",a))
+ (a==b && contains("&|.<>",a))
 
 // The input is UTF-8. Keep a rejected character in a single diagnostic.
 fn invalid(src:Bytes,i:usize)->Token = {
@@ -86,7 +86,7 @@ fn invalid(src:Bytes,i:usize)->Token = {
 fn symbol(src:Bytes,i:usize)->Token = if starts_with(src,i,"==>") then Operator(i+3)
  else if i+1<src.len && pair(src[i],src[i+1]) then Operator(i+2)
  else if contains("(){}[],:.",src[i]) then Punct(i+1)
- else if contains("+-*/%=<>!?|",src[i]) then Operator(i+1)
+ else if contains("+-*/%=<>!?|&^~",src[i]) then Operator(i+1)
  else invalid(src,i)
 
 fn scan(src:Bytes,i:usize,c:u8)->Token = if letter(c) then word(src,i)

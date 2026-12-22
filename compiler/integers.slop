@@ -123,14 +123,58 @@ fn emit_integer_mode(mut self:Compiler,id:usize)->Unit = {
  render(id,if sign=="+" then "_add($0, $2)" else if sign=="-" then "_sub($0, $2)" else "_mul($0, $2)")
 }
 
+// These act on the bits of a value rather than its size. The operands of a
+// shift are independent, since a count has nothing to do with the width.
+fn shift(op:Bytes)->Bool = op=="<<" || op==">>"
+fn bitwise(op:Bytes)->Bool = op=="&" || op=="|" || op=="^" || shift(op)
+fn machine_op(op:Bytes)->Bool = integer_mode(op) || bitwise(op)
+
+fn is_shift(in self:Compiler,id:usize)->Bool = is_kind(id,KBinary) && shift(spelling(id,1))
+
+fn check_bitwise(mut self:Compiler,id:usize,want:Type)->Unit = {
+ need(!compiler_mode(),id,"bitwise operators are unavailable in compiler mode")
+ let hint=if integer_type(want) then want else TUnknown
+ let first=child(id,0)
+ let last=child(id,2)
+ if is_shift(id) then {
+  check(first,hint)
+  check(last,TUnknown)
+  need(integer_type(inferred_type(last)),last,"a shift count must be an integer")
+ } else check_pair(first,last,hint)
+ let t=inferred_type(first)
+ need(integer_type(t),id,"bitwise operators require integers")
+ annotate(id,t)
+}
+
+fn check_complement(mut self:Compiler,id:usize,want:Type)->Unit = {
+ need(!compiler_mode(),id,"bitwise operators are unavailable in compiler mode")
+ let arg=child(id,0)
+ check(arg,if integer_type(want) then want else TUnknown)
+ let t=inferred_type(arg)
+ need(integer_type(t),id,"bitwise operators require integers")
+ annotate(id,t)
+}
+
+// A negative count becomes a large unsigned one, which no width allows.
+fn emit_bitwise(mut self:Compiler,id:usize)->Unit = {
+ let op=spelling(id,1)
+ write("slop_int_")
+ write(type_key(inferred_type(id)))
+ render(id,if op=="&" then "_and($0, $2)" else if op=="|" then "_or($0, $2)"
+  else if op=="^" then "_xor($0, $2)" else if op=="<<" then "_shl($0, (uint64_t)$2)"
+  else "_shr($0, (uint64_t)$2)")
+}
+
 fn emit_integer_op(mut self:Compiler,id:usize)->Unit = {
  let k=node_kind(id)
  if k==KBinary && integer_mode(spelling(id,1)) then emit_integer_mode(id)
+ else if k==KBinary && bitwise(spelling(id,1)) then emit_bitwise(id)
  else if k==KMinus && is_kind(child(id,0),KNumber) then emit_integer_literal(id,true)
  else {
   write("slop_int_")
   write(type_key(inferred_type(id)))
   if k==KMinus then render(id,"_neg($0)")
+  else if k==KComplement then render(id,"_not($0)")
   else if k==KAdd then render(id,"_add($0, $1)")
   else if k==KSub then render(id,"_sub($0, $1)")
   else if spelling(id,1)=="*" then render(id,"_mul($0, $2)")

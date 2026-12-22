@@ -12,7 +12,7 @@ EVENTS = (
     "typed_mutable", "assign", "store", "return", "break", "continue", "scratch", "range_loop", "loop",
     "branch", "match", "arm", "alternatives", "lambda", "unit", "number", "real", "string", "yes", "no", "variable",
     "borrow_mut", "index", "slice", "field", "length", "project", "slot_index", "call", "method", "try",
-    "negate", "minus", "add", "sub", "both", "either", "binary", "compare", "prove", "ghost",
+    "negate", "minus", "add", "sub", "both", "either", "binary", "compare", "prove", "ghost", "complement",
 )
 
 

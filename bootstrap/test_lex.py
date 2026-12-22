@@ -89,7 +89,7 @@ class TokenizerTests(unittest.TestCase):
         self.assertEqual(self.significant(source), expected)
 
     def test_longest_operator_wins(self):
-        ops = "==> == = => -> ! != <= < >= > && || |> | +? +% +| -? -% -| *? *% *| + - * / % ? .."
+        ops = "==> == = => -> ! != <= < >= > && || |> | +? +% +| -? -% -| *? *% *| + - * / % ? .. << >> & | ^ ~"
         self.assertEqual(self.significant(ops), [("Operator", x) for x in ops.split()])
         self.assertEqual(self.significant("a==>b?//c\nx..y"),
                          [("Name", "a"), ("Operator", "==>"), ("Name", "b"),

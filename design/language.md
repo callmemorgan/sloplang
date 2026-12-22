@@ -215,6 +215,8 @@ These rules apply to the proposed verified language. [Native arithmetic](#native
 | `a +? b` | `Result[T,Overflow]` | Detect overflow, return a tag |
 | `a +% b`, `a +\| b` | Wrap modulo the width, or saturate | Explicit arithmetic semantics |
 | `a/b`, `a%b` | Truncate toward zero, remainder has dividend sign | Prove nonzero divisor and representable quotient |
+| `a & b`, `a \| b`, `a ^ b`, `~a` | Two's complement bits | No proof rules yet |
+| `a << n`, `a >> n` | Drop bits past the top, or copy the sign down | Prove the count is less than the width |
 | `xs[i]`, `get(xs,i)` | Direct access, or optional access | Prove bounds, or branch at runtime |
 | `Box`, `Vec`, shared handles | Explicit storage policies | Allocation, capacity and retain/release appear in the interface or cost report |
 

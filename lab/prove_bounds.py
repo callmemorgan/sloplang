@@ -444,13 +444,14 @@ def check_comparison(functions, comparison):
 
 
 def expression_cases(functions):
-    # Arithmetic on non-usize types and explicit binary modes can bypass
-    # the main match. Comparisons and indices must reach their own cases.
-    add, sub, binary, minus = [kind_is(KIND, name) for name in ("add", "sub", "binary", "minus")]
-    arithmetic = ("either", ("either", ("either", add, sub), binary), minus)
-    explicit = ("both", binary, ("call", "integer_mode", ("call", "spelling", ID, ONE)))
+    # Arithmetic on non-usize types, explicit binary modes and bitwise
+    # operators can bypass the main match. Comparisons and indices must reach their own cases.
+    add, sub, binary, minus, complement = [
+        kind_is(KIND, name) for name in ("add", "sub", "binary", "minus", "complement")]
+    arithmetic = ("either", ("either", ("either", ("either", add, sub), binary), minus), complement)
+    explicit = ("both", binary, ("call", "machine_op", ("call", "spelling", ID, ONE)))
     bypass = ("both", ("call", "arithmetic_op", KIND),
-              ("either", ("compare", ("call", "inferred_type", ID), "!=", scan.var("TUsize")), explicit))
+              ("either", ("either", ("compare", ("call", "inferred_type", ID), "!=", scan.var("TUsize")), complement), explicit))
     binding = ("bind", "k", ("call", "node_kind", ID))
     want = scan.var("want")
     match functions["write_expr"][-1], functions["check_as"][-1]:

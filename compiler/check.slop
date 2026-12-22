@@ -248,7 +248,8 @@ fn check_op(mut self:Compiler,id:usize,k:NodeKind,want:Type)->Unit = {
  } else if k==KBinary && integer_mode(spelling(id,1)) then {
   let t=if result_key(want) && fallible_integer(id) then child_type(type_id(want),1) else want
   check_integer_mode(id,t)
- } else {
+ } else if k==KBinary && bitwise(spelling(id,1)) then check_bitwise(id,want)
+ else {
   check_pair(first,last,if !compiler_mode() && arithmetic_type(want) then want else TUnknown)
   let ty=inferred_type(first)
   need(arithmetic_type(ty),id,"arithmetic requires integers or f64")
@@ -325,6 +326,7 @@ fn check_as(mut self:Compiler,id:usize,want:Type,callee:Bytes,argument:usize)->U
    annotate(id,TBool)
   },
   KMinus => if !compiler_mode() then check_minus(id,want) else bad_expr(id),
+  KComplement => check_complement(id,want),
   KAdd | KSub | KBoth | KEither | KBinary | KCompare => check_op(id,k,want),
   // These forms cannot supply a value in an expression position.
   KName | KNumberToken | KRealToken | KStringToken | KCmp | KOp | KStart | KPublic | KPath |

@@ -4,7 +4,7 @@
 fn digest_add(a b:usize)->usize =
  if a<=4294967295-b then a+b else a-(4294967295-b)-1
 
-// The bootstrap subset has no bitwise operators. Build a byte XOR table
+// Compiler mode has no bitwise operators. Build a byte XOR table
 // once per query by peeling one low bit off each operand.
 fn digest_table()->Words = {
  let table=words(65536)

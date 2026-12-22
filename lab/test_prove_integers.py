@@ -31,6 +31,7 @@ class IntegerProof(unittest.TestCase):
         self.assertIn("multiplication guard exact", report["checks"]["unsigned"])
         self.assertEqual(len(report["checks"]["modes"]), 7)
         self.assertEqual(len(report["checks"]["wrap"]), 12)
+        self.assertEqual(len(report["checks"]["bits"]), 48)
         for checks in (signed, report["checks"]["unsigned"]):
             self.assertIn("division and remainder reject zero", checks)
 
@@ -48,6 +49,11 @@ class IntegerProof(unittest.TestCase):
             with (self.subTest(name=name), patch.object(proof, name, change),
                   self.assertRaisesRegex(ValueError, goal + ".*counterexample")):
                 proof.check_modes()
+
+    def test_a_right_shift_that_drops_the_sign_is_caught(self):
+        with (patch.object(proof, "signed_shr", lambda bits, a, n: z3.LShR(bits, n)),
+              self.assertRaisesRegex(ValueError, "64-bit signed shr counterexample")):
+            proof.check_bits()
 
     def test_signed_counterexamples(self):
         add, sub, mul = proof.signed_add, proof.signed_sub, proof.signed_mul

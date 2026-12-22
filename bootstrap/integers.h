@@ -38,6 +38,25 @@ static inline T slop_int_##name##_wrap_##kind(T a, T b) { \
     return slop_int_##name##_bits((uint64_t)a op (uint64_t)b); \
 }
 
+// Work on a 64-bit copy and keep the low bits, as wrapping does.
+#define SLOP_INT_BITS(name, T) \
+static inline T slop_int_##name##_and(T a, T b) { \
+    return slop_int_##name##_bits((uint64_t)a & (uint64_t)b); \
+} \
+static inline T slop_int_##name##_or(T a, T b) { \
+    return slop_int_##name##_bits((uint64_t)a | (uint64_t)b); \
+} \
+static inline T slop_int_##name##_xor(T a, T b) { \
+    return slop_int_##name##_bits((uint64_t)a ^ (uint64_t)b); \
+} \
+static inline T slop_int_##name##_not(T a) { \
+    return slop_int_##name##_bits(~(uint64_t)a); \
+} \
+static inline T slop_int_##name##_shl(T a, uint64_t n) { \
+    require(n < 8 * sizeof(T), "shift count out of range"); \
+    return slop_int_##name##_bits((uint64_t)a << n); \
+}
+
 // The compiler instantiates these only for Result[T,Overflow]. Its error
 // payload is an ordinary, single-variant sum with no data.
 #define SLOP_FALLIBLE_OP(R, T, name, kind, op) \
@@ -63,6 +82,13 @@ static inline bool slop_int_##name##_can_sub(T a, T b) { \
 } \
 static inline bool slop_int_##name##_can_mul(T a, T b) { \
     return slop_int_can_mul(a, b, lo, hi); \
+} \
+SLOP_INT_BITS(name, T) \
+static inline T slop_int_##name##_shr(T a, uint64_t n) { \
+    require(n < 8 * sizeof(T), "shift count out of range"); \
+    uint64_t bits = (uint64_t)a; \
+    /* Copy the sign down, without relying on what C does. */ \
+    return slop_int_##name##_bits(a < 0 ? ~(~bits >> n) : bits >> n); \
 } \
 SLOP_INT_OP(name, T, add, +, b > 0 ? hi : lo, "addition overflow") \
 SLOP_INT_OP(name, T, sub, -, b > 0 ? lo : hi, "subtraction overflow") \
@@ -110,6 +136,11 @@ static inline bool slop_int_##name##_can_sub(T a, T b) { \
 static inline bool slop_int_##name##_can_mul(T a, T b) { \
     return !b || a <= hi / b; \
 } \
+SLOP_INT_BITS(name, T) \
+static inline T slop_int_##name##_shr(T a, uint64_t n) { \
+    require(n < 8 * sizeof(T), "shift count out of range"); \
+    return (T)((uint64_t)a >> n); \
+} \
 SLOP_INT_OP(name, T, add, +, hi, "addition overflow") \
 SLOP_INT_OP(name, T, sub, -, 0, "subtraction underflow") \
 SLOP_INT_OP(name, T, mul, *, hi, "multiplication overflow") \
@@ -136,6 +167,7 @@ SLOP_UNSIGNED_INT(u32, uint32_t, UINT32_MAX)
 SLOP_UNSIGNED_INT(u64, uint64_t, UINT64_MAX)
 SLOP_UNSIGNED_INT(usize, size_t, SIZE_MAX)
 #undef SLOP_INT_OP
+#undef SLOP_INT_BITS
 #undef SLOP_UNSIGNED_INT
 
 // Keep all 64 bits even when the target's size_t is narrower.
