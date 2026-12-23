@@ -8,23 +8,10 @@ import subprocess
 
 import z3
 
-from lab.ts_heap import (BITS, OPTIONS, RUNTIME, WORD_HELPERS, Checks, Runtime, between, block,
-                         call, check_words, expect, inside, loop, parts, read, value, var,
-                         word, words, write)
-
-
-MAX_ROOM = 1 << 31
-HALF = (1 << 32)-1
-
-
-def number(n):
-    return "number", str(n)
-
-
-def empty_return(statement):
-    test, body = parts(statement, "branch", 2)
-    expect(body, ("block", ("return", ("unit",))))
-    return test
+from lab.ts_growth import check_copy, check_dead, check_growth, check_reuse, check_trap, size_class_facts
+from lab.ts_heap import (BITS, HALF, MAX_ROOM, OPTIONS, RUNTIME, WORD_HELPERS, Checks, Runtime,
+                         between, block, call, check_words, empty_return, expect, inside,
+                         loop, number, offset_of, parts, read, value, var, word, words, write)
 
 
 def check_clear(c, runtime):
@@ -60,8 +47,7 @@ def size_class(c, runtime):
         current = z3.If(active, c.expr(value(update, "c", "assign"), env), current)
     bucket = z3.simplify(c.expr(result, {"c": current, "n": n}))
     # Class 0 contains 0 and 1. Class i>0 is [2^i, 2^(i+1)).
-    c.prove("size_class covers every word", True, z3.ULT(bucket, BITS),
-            z3.Or(bucket == 0, z3.UGE(n, word(1) << bucket)), z3.ULT(z3.LShR(n, bucket), 2))
+    c.prove("size_class covers every word", True, size_class_facts(n, bucket))
     return lambda size: z3.substitute(bucket, (n, size))
 
 
@@ -132,12 +118,6 @@ def check_address(c):
     at = base+offset
     c.prove("a block offset gives a valid word address", region,
             base <= at, at < base+size, at < limit, at < 1 << BITS, logic="QF_LIA")
-
-
-def offset_of(c, address, name, env):
-    base, offset = parts(address, "add", 2)
-    expect(base, var(name))
-    return c.expr(offset, env)
 
 
 def check_table(c, runtime):
@@ -263,9 +243,9 @@ def check_entry(c, runtime):
 def check_dead_size(c, runtime):
     room, i = words("room i")
     size = c.expr(runtime.body("dead_size", "room", pure=True), {"room": room})
-    domain = z3.And(z3.UGT(room, 0), z3.ULE(room, MAX_ROOM))
+    domain = z3.ULE(room, MAX_ROOM)
     c.prove("dead_size rounds up to whole words", domain,
-            size == z3.LShR(room+63, 6), z3.UGT(size, 0), z3.ULE(size, 1 << 25))
+            size == z3.LShR(room+63, 6), (size == 0) == (room == 0), z3.ULE(size, 1 << 25))
     c.prove("each deletion bit fits", z3.And(domain, z3.ULT(i, room)), z3.ULT(z3.LShR(i, 6), size))
 
 
@@ -343,6 +323,8 @@ def check_bodies(runtime):
     check_clear(c, runtime)
     classify = size_class(c, runtime)
     check_release(c, runtime, classify)
+    check_reuse(c, runtime)
+    check_copy(c, runtime)
     check_layout(c, runtime)
     check_address(c)
     check_table(c, runtime)
@@ -350,6 +332,9 @@ def check_bodies(runtime):
     check_entry(c, runtime)
     check_hash_reads(c, runtime)
     check_dead_size(c, runtime)
+    check_dead(c, runtime)
+    check_trap(c, runtime)
+    check_growth(c, runtime)
     check_empty(c, runtime)
     return c.finish()
 
@@ -372,24 +357,27 @@ def verify(compiler=None, *, translated=None):
         raise ValueError("Slop runtime changed during verification")
     check_words()
     return {
-        "proved": "map header layout, insertion slot bounds and clearing writes",
+        "proved": "map layout, block reuse, growth, compaction, insertion slot bounds and clearing writes",
         "usize_bits": BITS, "runtime_sha256": sha256(data).hexdigest(),
         "word_helpers_sha256": WORD_HELPERS, **unit, "goals": goals,
         "solver": {"z3": z3.get_version_string(), "logics": ["QF_BV", "QF_LIA", "QF_NIA"], **OPTIONS},
         "requires": [
-            "A 64-bit heap with 128 reserved words and disjoint live blocks.",
+            "A 64-bit Words heap of at most 2^60-1 words with 128 reserved words.",
+            "Live blocks, free blocks and the untouched zero-filled tail are disjoint.",
+            "Each free list links blocks of its size class. No block is linked twice.",
             "The eight-word header, entry storage and any table and deletion bits fit their allocations.",
-            "Key and value widths fit 32 bits. Capacity is at most 2^31 entries.",
+            "Key and value widths fit 32 bits with a positive stride.",
+            "Capacity is zero or a power of two from 2 to 2^31.",
             "An inserted entry number lies between one and the capacity.",
-            "Used count is at most capacity. Nonempty maps have capacity at least two.",
+            "Used count is at most capacity. The live count agrees with the deletion bits.",
             "The table has one word per entry of capacity above eight, and is absent otherwise.",
         ],
         "assumes": [
             "The native parser, the proof rules for the selected Slop operations and Z3.",
-            "The reviewed word accessors implement indexed reads and writes. Allocations fit the heap.",
+            "The reviewed C allocation and word access helpers. Fresh allocations must fit the heap.",
         ],
         "unproved": [
-            "Whether every caller establishes the required layout and has enough space.",
+            "Whether every caller establishes the layout, maintains the lists and has enough space.",
             "Whether an insertion finds an empty slot, a lookup finds its key or clearing removes every key.",
             "The rest of the translation, code generation and machine code.",
         ],

@@ -1722,7 +1722,7 @@ To build a WebAssembly command, install Zig as well as Python. Run `./slop wasm 
 
 ## Check maps in a translated program
 
-On a 64-bit build with Z3 installed, run `make prove-ts-maps`. This checks [selected Slop functions](design/verification.md#map-writes-in-the-translated-runtime) from the runtime that the Go translator includes in its output. The report lists the functions, the properties the checker proved and the assumptions about the heap. You can run this check without Go or a TypeScript checkout.
+On a 64-bit build with Z3 installed, run `make prove-ts-maps`. This checks [selected Slop functions](design/verification.md#map-writes-in-the-translated-runtime) from the runtime that the Go translator includes in its output. The checks cover table writes, [growth and memory reuse](design/verification.md#map-growth-and-memory-reuse). The report lists the functions, the properties the checker proved and the assumptions about the heap. You can run this check without Go or a TypeScript checkout.
 
 To match the proof to a generated file, keep the Slop source during translation. This example uses Go 1.27 and a small [test program](tools/ts/translate/testdata/basics).
 

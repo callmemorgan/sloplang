@@ -685,9 +685,19 @@ A map has an eight-word header, an array of entries and, when it can hold more t
 
 The proof uses 64-bit unsigned arithmetic and adds separate checks for operations that would trap. For a table access, it first proves that the offset fits inside the block. It then uses mathematical integers to prove that adding the base address cannot overflow. It also checks the multiplication in the entry address. For the probing loops the checker proves the initial slot is in bounds. It then checks a step from any valid slot. The size-class loop has a fixed limit of 63 iterations, so the checker follows each one.
 
-The starting map must have a valid layout. Its blocks must fit in the heap, be disjoint from other live storage and lie past the 128 words reserved for the runtime. The used count must fit the capacity, which is at most 2³¹ entries. The proof trusts the parser, the model of Slop operations, Z3 and the reviewed [C word accessors](../bootstrap/collections.h). A change to the accessors requires a fresh review.
+The starting map must have a valid layout. Its blocks must fit in the heap, be disjoint from other live storage and lie past the 128 words reserved for the runtime. Capacity is zero or a power of two from 2 to 2³¹. The used count must fit the capacity, and the live count must agree with the deletion bits. The proof trusts the parser, the model of Slop operations, Z3 and the reviewed [C allocation and word access helpers](../bootstrap/collections.h). A change to those helpers requires a fresh review.
 
 [Regression tests](../lab/test_prove_ts_maps.py) confirm that the checker catches a missing table guard, a shifted slot offset and the old zero-width calculation. The checks cover these helpers under their stated assumptions. They do not prove that every caller meets those assumptions, that the heap always has room, that a lookup finds its key, or that the entire translated compiler is correct.
+
+### Map growth and memory reuse
+
+When a map fills up, it can remove deleted entries to reuse its current capacity or double that capacity. The [growth checks](../lab/ts_growth.py) follow the Slop code that chooses the new capacity. The first allocation holds two entries. A request above 2³¹ entries stops before allocation. If growth succeeds, at least one entry fits after the live ones.
+
+The runtime keeps a list of free blocks for each size class. A block of seven words goes into the list that promises at least four words. A request for five words uses the list that promises at least eight. This rounding ensures that any block in the selected list fits the request. The checker verifies the list index even when the heap has too little space for a new block. It also checks that the runtime removes the first block from the free list before zeroing the requested words.
+
+The proof assumes each free block appears once, in the correct list. Free blocks, live blocks and unused zeroed storage must be disjoint. Fresh allocations must fit. On the supported 64-bit target, the C allocator limits a word array to 2⁶⁰−1 words. After the first allocation, a full map requests at most twice its existing storage for entries. This bound keeps the free list index in the reserved area.
+
+If every entry is live, the runtime copies all entries at once. The checker verifies that the direction chosen for each copy preserves unread source words, even when the ranges overlap. When some entries have been deleted, the runtime copies each survivor in order and records how many entries it has kept so far. The checker verifies the recorded count after each step and the entry numbers passed to the new table. It does not yet prove that an iterator uses those counts correctly.
 
 ## Report storage and cleanup
 

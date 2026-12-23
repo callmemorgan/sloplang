@@ -20,10 +20,13 @@ from tools.focus import declarations
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / "tools/ts/translate/runtime.slop"
 WORDS = ROOT / "bootstrap/collections.h"
-WORD_HELPERS = "70eb6660ef474281a8d393168eeddaafd8cb72f3780db613f4d85b1180b4b96c"
+WORD_HELPERS = "420ae4622506787373ba51bdfd7d0d7d03cb0b1dbf07f0b19bcbda3840713e1f"
 OPTIONS = {"rlimit": 3_000_000, "random_seed": 0}
 BITS = 64
 MASK = (1 << BITS)-1
+MAX_WORDS = ((1 << (BITS-1))-1) // 8  # slop_zero_array on a 64-bit target
+MAX_ROOM = 1 << 31
+HALF = (1 << 32)-1
 
 
 def word_digest(data):
@@ -32,10 +35,13 @@ def word_digest(data):
     layout = reviewed_section(data, b"typedef struct {\n    size_t value;\n} SlWord;", b"} *Words;")
     get = reviewed_section(data, b"static inline size_t sl_word_get(")
     put = reviewed_section(data, b"static inline void sl_word_set(")
-    return sha256(b"\0".join((layout, get, put))).hexdigest()
+    allocate = reviewed_section(data, b"static inline void *slop_zero_array(")
+    words = reviewed_section(data, b"static inline Words sl_words(")
+    return sha256(b"\0".join((layout, get, put, allocate, words))).hexdigest()
 
 
 def check_words():
+    expect(BUILTINS.get("words"), (["usize"], "Words"))
     expect(BUILTINS.get("word_get"), (["Words", "usize"], "usize"))
     expect(BUILTINS.get("word_set"), (["Words", "usize", "usize"], "Unit"))
     if word_digest(WORDS.read_bytes()) != WORD_HELPERS:
@@ -93,6 +99,22 @@ def write(node):
     return address, expression
 
 
+def number(n):
+    return "number", str(n)
+
+
+def empty_return(statement):
+    test, body = parts(statement, "branch", 2)
+    expect(body, ("block", ("return", ("unit",))))
+    return test
+
+
+def offset_of(c, address, name, env):
+    base, offset = parts(address, "add", 2)
+    expect(base, var(name))
+    return c.expr(offset, env)
+
+
 class Runtime:
     def __init__(self, text, compiler=None):
         self.data = text
@@ -118,7 +140,8 @@ class Runtime:
         """Match the complete signature. Slop inserts the G receiver at calls."""
         fn = self.definition(name)
         expected = [] if pure else [("values", "self", "G")]
-        expected.append(("values", *params.split(), "usize"))
+        groups = [(*params.split(), "usize")] if isinstance(params, str) else params
+        expected.extend(("values", *group) for group in groups)
         header = ("function", name, ("params", *expected), result)
         if pure:
             header += (("effects",),)
@@ -189,6 +212,34 @@ class Checks:
         if self.safety:
             raise ValueError("unchecked word operations")
         return self.goals
+
+    def nat(self, node, env):
+        """Evaluate usize address arithmetic as exact nonnegative integers.
+
+        Callers bound the inputs. Check each intermediate too, before
+        reasoning about the result of a product or a pair of additions.
+        """
+        if node in env:
+            return env[node]
+        match node:
+            case ("variable", name) if name in env:
+                return env[name]
+            case ("number", token) if token.isdecimal() and int(token) <= MASK:
+                return z3.IntVal(int(token))
+            case ("compare", a, op, b) if op in ("<", ">", "<=", ">=", "==", "!="):
+                action = {"<": operator.lt, ">": operator.gt, "<=": operator.le, ">=": operator.ge,
+                          "==": operator.eq, "!=": operator.ne}[op]
+                return action(self.nat(a, env), self.nat(b, env))
+            case ("add", a, b):
+                result = self.nat(a, env) + self.nat(b, env)
+            case ("sub", a, b):
+                result = self.nat(a, env) - self.nat(b, env)
+            case ("binary", a, "*", b):
+                result = self.nat(a, env) * self.nat(b, env)
+            case _:
+                raise ValueError(f"review Slop address expression {str(node)[:120]}")
+        self.safety.append(z3.And(result >= 0, result <= MASK))
+        return result
 
     def expr(self, node, env):
         # Only explicitly supplied bindings can replace a read or a

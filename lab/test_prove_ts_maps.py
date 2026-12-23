@@ -12,7 +12,7 @@ import z3
 
 from bootstrap.sources import compiler_path
 from bootstrap.test_file_input import build_c
-from lab import prove_ts_maps as proof, ts_heap, verified
+from lab import prove_ts_maps as proof, ts_growth as growth, ts_heap, verified
 from lab.ts_heap import Checks, Runtime
 
 
@@ -73,6 +73,119 @@ fn probe(self:G)->Unit = {
   print_num(word_get(self.h,m+1))
 }
 fn main()->Unit = probe(G(words(1024),word_map()))
+"""
+
+
+# Check every deletion pattern through capacity 16. Fill a block before
+# releasing it so missing zeroes and writes past the requested prefix show up.
+GROWTH = b"""
+fn check_map(self:G,cap gone:usize)->usize = {
+  let reset=clear_frame(64,448)
+  word_set(self.h,1,128)
+  let m=new_map(2,1)
+  let base=if cap==0 then 0 else alloc(cap*3)
+  let table=if cap>8 then alloc(cap) else 0
+  let bits=if gone==0 then 0 else alloc(dead_size(cap))
+  if gone!=0 { word_set(self.h,bits,gone) }
+  word_set(self.h,m+1,cap)
+  word_set(self.h,m+2,base)
+  word_set(self.h,m+3,cap)
+  word_set(self.h,m+4,table)
+  word_set(self.h,m+5,bits)
+  let mut live=0
+  for i in 0..cap {
+    let p=map_entry(m,i+1)
+    word_set(self.h,p,21+i)
+    word_set(self.h,p+1,42+i)
+    word_set(self.h,p+2,63+i)
+    map_enter(m,entry_hash(m,p),i+1)
+    if gone>>i&1==0 { live=live+1 }
+  }
+  word_set(self.h,m,live)
+  let room=if cap==0 then 2 else if live*2<cap then cap else cap*2
+  let span=1<<(size_class(room*3-1)+1)
+  let spare=alloc(span+1)
+  for i in spare..spare+span+1 { word_set(self.h,i,817) }
+  release(spare,span)
+  map_room(m)
+  if word_get(self.h,m)!=live || word_get(self.h,m+1)!=live { return 1 }
+  if word_get(self.h,m+2)!=spare || word_get(self.h,m+3)!=room { return 2 }
+  if word_get(self.h,m+5)!=0 || stride(m)!=3 { return 3 }
+  for i in spare+3*live..spare+3*room { if word_get(self.h,i)!=0 { return 4 } }
+  for i in spare+3*room..spare+span+1 { if word_get(self.h,i)!=817 { return 5 } }
+  let log=word_get(self.h,m+7)
+  if (log==0)!=(gone==0) { return 6 }
+  if log!=0 && (word_get(self.h,log+1)!=cap || word_get(self.h,log+2)!=0) { return 7 }
+  let mut n=0
+  for i in 0..cap {
+    if gone>>i&1==0 {
+      let p=spare+3*n
+      if word_get(self.h,p)!=21+i || word_get(self.h,p+1)!=42+i || word_get(self.h,p+2)!=63+i { return 8 }
+      n=n+1
+    }
+    if log!=0 && word_get(self.h,log+3+i)!=n { return 9 }
+  }
+  let fresh=word_get(self.h,m+4)
+  if (fresh!=0)!=(room>8) { return 10 }
+  if fresh!=0 {
+    let mut seen=0
+    for slot in 0..2*room {
+      let e=table_get(fresh,slot)
+      if e>live { return 11 }
+      if e!=0 {
+        if seen>>e&1!=0 { return 12 }
+        seen=seen|1<<e
+        let home=entry_hash(m,map_entry(m,e))%(room*2)
+        for j in 0..2*room {
+          let probe=(home+j)%(room*2)
+          if probe==slot { break }
+          if table_get(fresh,probe)==0 { return 13 }
+        }
+      }
+    }
+    if seen!=(2<<live)-2 { return 14 }
+  }
+  let used=word_get(self.h,1)
+  map_room(m)
+  if word_get(self.h,1)!=used || word_get(self.h,m+2)!=spare { return 15 }
+  0
+}
+fn copy_cases(self:G)->usize = {
+  let mut runs=0
+  for n in 0..18 {
+    for a in 0..18-n {
+      for b in 0..18-n {
+        for i in 0..19 { word_set(self.h,128+i,i+1) }
+        copy_words(129+b,129+a,n)
+        for i in 0..19 {
+          let want=if i>b && i<=b+n then a+(i-b)+1 else i+1
+          if word_get(self.h,128+i)!=want { return 20 }
+        }
+        runs=runs+1
+      }
+    }
+  }
+  print_num(runs)
+  0
+}
+fn exercise(self:G)->usize = {
+  let mut tested=0
+  for power in 0..5 {
+    let cap=if power==0 then 0 else 1<<power
+    for mask in 0..1<<cap {
+      let result=check_map(cap,mask)
+      if result!=0 {
+        print_num(cap)
+        print_num(mask)
+        return result
+      }
+      tested=tested+1
+    }
+  }
+  print_num(tested)
+  copy_cases()
+}
+fn main()->usize = exercise(G(words(512),word_map()))
 """
 
 
@@ -148,6 +261,65 @@ class MapProofs(unittest.TestCase):
             (b"64+size_class(n)\n", b"65+size_class(n)\n", "own list.*sat"),
         ))
 
+    def test_reuse_requires_rounding_up_and_unlinking_first(self):
+        self.reject(growth.check_reuse, (
+            (b"size_class(n-1)+1", b"size_class(n-2)+1", "preceding size.*sat"),
+            (b"64+size_class(n-1)+1", b"63+size_class(n-1)+1", "reserved free list.*sat"),
+            (b"p==0 { return alloc(n) }", b"p==1 { return alloc(n) }", "on a miss.*sat"),
+            (b"p==0 { return alloc(n) }", b"p==0 { return alloc(n+1) }", "on a miss.*sat"),
+            (b"word_set(self.h,list,word_get(self.h,p))", b"word_set(self.h,list,word_get(self.h,p+1))",
+             "unlinks.*sat"),
+            (b"  clear_frame(p,n)\n", b"  clear_frame(p,n+1)\n", "unlinks.*sat"),
+        ))
+        data = ts_heap.WORDS.read_bytes()
+        for before, after in ((b"PTRDIFF_MAX / width", b"PTRDIFF_MAX"),
+                              (b"calloc(count, width)", b"malloc(count*width)")):
+            self.assertNotEqual(ts_heap.word_digest(data.replace(before, after)), ts_heap.WORD_HELPERS)
+
+    def test_copy_direction_and_offsets_are_proved(self):
+        self.reject(growth.check_copy, (
+            (b"if to<=from {", b"if to>=from {", "safe direction.*sat"),
+            (b"to+(n-1-i),word_get", b"to+(n-i),word_get", "backward copy.*sat"),
+            (b"to+i,word_get(self.h,from+i)", b"to+i,word_get(self.h,from+i+1)", "forward copy.*sat"),
+        ))
+        # An algebraically equivalent final index cannot hide a trapping intermediate.
+        c = Checks()
+        expr = ("sub", ("add", proof.number(ts_heap.MASK), proof.number(1)), proof.number(1))
+        with self.assertRaisesRegex(ValueError, "overflow.*sat"):
+            c.prove("overflow", True, c.nat(expr, {}) == ts_heap.MASK, logic="QF_LIA")
+
+    def test_growth_rejects_bad_sizes_and_wrong_blocks(self):
+        self.reject(growth.check_growth, (
+            (b"if used<cap {", b"if used<=cap {", "space remains.*sat"),
+            (b"cap==0 then 2 else if", b"cap==0 then 1 else if", "starts at two.*sat"),
+            (b"live*2<cap then cap", b"live*2<cap then cap+1", "power of two.*sat"),
+            (b"if room>2147483648", b"if room>=2147483648", "at most doubles.*sat"),
+            (b"reuse(room*step)", b"reuse(room*step-1)", "entry block.*sat"),
+            (b"release(from,cap*step)", b"release(from,room*step)", "entry block.*sat"),
+            (b"copy_words(to,from,used*step)", b"copy_words(to,from,used*step+1)", "bulk copy fits.*sat"),
+            (b"then reuse(room) else 0", b"then reuse(room-1) else 0", "installs.*sat"),
+            (b"entry_hash(m,to+i*step)", b"entry_hash(m,to+(i+1)*step)", "retained entry.*sat"),
+        ))
+        self.reject(growth.check_trap, (
+            (b"let stop=word_get(self.h,18446744073709551615)", b"let stop=word_get(self.h,0)", "trap.*sat"),
+        ))
+
+    def test_compaction_uses_deletion_bits_and_preserves_the_history(self):
+        self.reject(growth.check_dead, (
+            (b"bits!=0 && word_get", b"bits==0 && word_get", "skips.*sat"),
+            (b"bits+i/64)", b"bits+i/32)", "bitmap.*sat"),
+            (b">>(i%64)&1==1", b">>(i%32)&1==1", "requested bit.*sat"),
+        ))
+        self.reject(growth.check_growth, (
+            (b"let log=alloc(used+3)", b"let log=alloc(used+2)", "reserves the history.*sat"),
+            (b"copy_words(to+n*step", b"copy_words(to+i*step", "review Slop address"),
+            (b"step)\n        n=n+1", b"step)\n        n=n+2", "live count.*sat"),
+            (b"log+3+i,n)", b"log+2+i,n)", "prefix count.*sat"),
+            (b"log+3+i,n)", b"log+3+i,i)", "prefix count.*sat"),
+            (b"if !map_dead(m,i) {\n        copy_words", b"if map_dead(m,i) {\n        copy_words",
+             "review Slop runtime"),
+        ))
+
     def test_reject_unmodeled_operations_and_changed_runtime_storage(self):
         self.reject(proof.check_empty, (
             (b"fn map_empty(self:G,m:usize)->Unit = {", b"fn map_empty(self:G,m:usize)->Unit = {\n"
@@ -194,15 +366,23 @@ class MapProofs(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "checked runtime"):
                 proof.verify(self.compiler, translated=path)
 
-    def test_native_packed_slots_wrap_and_header_sentinels(self):
+    def run_native(self, probe):
         if self.width != 64:
             self.skipTest("the translated runtime needs a 64-bit compiler")
         runtime = Runtime(self.source, self.compiler)
         proof.check_bodies(runtime)
-        code = subprocess.check_output([self.compiler], input=runtime.excerpt()+PROBE, timeout=30)
+        code = subprocess.check_output([self.compiler], input=runtime.excerpt()+probe, timeout=30)
         with tempfile.TemporaryDirectory() as folder:
             exe = Path(folder)/"map"
             build_c(exe, code)
             got = subprocess.check_output([exe], timeout=10)
+        return list(map(int, got.splitlines()))
+
+    def test_every_small_deletion_pattern_and_overlapping_copy(self):
+        maps = sum(1 << cap for cap in (0, 2, 4, 8, 16))
+        copies = sum((18-n)**2 for n in range(18))
+        self.assertEqual(self.run_native(GROWTH), [maps, copies])
+
+    def test_native_packed_slots_wrap_and_header_sentinels(self):
         expected = [1, 25, 136, 0, 1, 2, 3] + [0]*16 + [28, 29, 1, 0, 180, 16, 512, 900, 800, 0, 0]
-        self.assertEqual(list(map(int, got.splitlines())), expected)
+        self.assertEqual(self.run_native(PROBE), expected)
