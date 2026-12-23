@@ -42,6 +42,8 @@ def logical(ops, op, x, y, bits):
     if (result := machine_words.combine_flags(ops, op, x, y)) is not None:
         return result
     mask = ops.simplify(y)
+    if not ops.is_int_value(mask) and ops.is_int_value(first := ops.simplify(x)):
+        x, mask = y, first  # A compiler can load the constant first. The result is the same.
     if ops.is_int_value(mask):
         # Extract a run of set bits by dividing and taking a remainder.
         # Constant sign and extension masks then stay in integer logic.

@@ -209,6 +209,20 @@ class InstructionTests(ExportFixture, unittest.TestCase):
         with self.assertRaisesRegex(verified.Failure, "undefined flags"):
             x86_proof.Machine(wasm.Concrete((32,), 32, (0,)), bytes.fromhex("89 f8 83 d0 00 c3")).verify()
 
+    def test_a_constant_can_come_before_the_argument(self):
+        # Clang loads some constants first and then combines the argument with them.
+        half = 1 << 63
+        flip = f"pub fn pick(x:u64)->u64 !{{}} ensures out==(if x<{half} then x+{half} else x-{half}) = x +% {half}\n"
+        low = "pub fn pick(x:u64)->u64 !{} ensures out==x%256 = x%256\n"
+        for source, load, right, wrong in (
+                (flip, "48 b8 00 00 00 00 00 00 00 80", "48 31 f8", "48 09 f8"),  # xor rax,rdi or a wrong or
+                (low, "b8 ff 00 00 00", "48 21 f8", "48 31 f8")):                 # and rax,rdi or a wrong xor
+            for spec in self.specs(source):
+                x86_proof.Machine(codeproof.Obligation(spec, "pick"), bytes.fromhex(f"{load} {right} c3")).verify()
+                with self.assertRaises(verified.Failure) as error:
+                    x86_proof.Machine(codeproof.Obligation(spec, "pick"), bytes.fromhex(f"{load} {wrong} c3")).verify()
+                self.assertEqual(error.exception.fields["code"], "code_mismatch", error.exception.fields)
+
     def test_accumulator_masks_only_inspect_selected_bits(self):
         for bits, code in ((8, "a8 fc"), (16, "66 a9 fc ff"), (32, "a9 fc ff ff ff"),
                            (64, "48 a9 fc ff ff ff")):
