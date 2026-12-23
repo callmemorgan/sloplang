@@ -263,7 +263,7 @@ verified-code:
 	    bootstrap.test_integer_runtime lab.test_prove_integers lab.test_signed_products \
 	    lab.test_command_result lab.test_exact_result lab.test_structured_results \
 	    lab.test_local_state lab.test_proven_arithmetic lab.test_variable_arithmetic \
-	    lab.test_code_division lab.test_machine_words lab.test_output_coverage
+	    lab.test_code_division lab.test_machine_words lab.test_native_words lab.test_output_coverage
 
 verified-wasm:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \

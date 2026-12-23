@@ -57,7 +57,7 @@ class WordTests(unittest.TestCase):
                      ops.If(a <= 9, a+1, b-5), (a%32)*(b%16), a*(b-a),
                      ((a*3)%15)/3, ((2*b)%8)/2, ((2*b)%7)/2, ((a*2)%7)/3,
                      a*b%(ops.IntVal(10)-3), (x*y)%(ops.IntVal(2)*3),
-                     (x+32*y)/4, (x-32*y)/4, (x+27*y)/3, (x+32*y)/5,
+                     (x+32*y)/4, (x-32*y)/4, (x+27*y)/3, (x+32*y)/5, (x+y*6)/2,
                      ops.If(x<4, x, -8+x)*ops.If(y<4, y, -8+y), (x-32)*y, (-33+x)*y]
             for value, modulus in product(terms, (2, 3, 4, 8, 9, 32)):
                 term = value % modulus
@@ -218,6 +218,22 @@ class WordTests(unittest.TestCase):
             for a,b in product(nums,repeat=2):
                 env = {"x":a,"y":b}
                 self.assertEqual([linked_integer.value(v,env) for v in expr], [a&b,a|b,a^b])
+
+    def test_bit_operations_on_two_stored_comparisons(self):
+        # A true comparison is stored as one and a false one as zero. Any
+        # other pair of numbers needs the full operation.
+        pairs = ((1, 0), (0, 1), (1, 1), (2, 0))
+        for ops in (replay_terms, z3):
+            x, y = ops.Int("x"), ops.Int("y")
+            for (a, b), (c, d), modulus in product(pairs, pairs, (1, 2, 4)):
+                left, right = ops.If(x < 5, a, b) % modulus, ops.If(y < 5, c, d)
+                for name, op in (("and", operator.and_), ("or", operator.or_), ("xor", operator.xor)):
+                    term = x86_proof.logical(ops, name, left, right, 32)
+                    for i, j in product((4, 5), repeat=2):
+                        value = (linked_integer.value(term, {"x": i, "y": j}) if ops is replay_terms else ops.simplify(
+                            ops.substitute(term, (x, ops.IntVal(i)), (y, ops.IntVal(j)))).as_long())
+                        expected = op((a, b)[i-4] % modulus, (c, d)[j-4])
+                        self.assertEqual(value, expected, (name, left, right, i, j))
 
     def test_constants_on_either_side_of_an_instruction(self):
         """Compare each integer instruction to ordinary arithmetic, for every place a constant can be."""

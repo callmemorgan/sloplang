@@ -415,12 +415,13 @@ class Machine:
         elif 0x40 <= op <= 0x4f:
             self.put(reg, bits, self.ops.If(self.condition(op & 15), self.get(rm, bits), self.get(reg, bits)))
         elif op == 0xba and reg == 7:  # btc register, imm8
-            # The carry flag receives the old bit. ZF is preserved,
-            # and SF and OF must not be consumed after this instruction.
+            # The carry flag receives the old bit. No other flag may be
+            # consumed afterwards. Intel preserves ZF, but AMD's manual
+            # leaves it undefined along with SF and OF.
             unit = 1 << (self.read() % bits)
             prior = self.get(rm, bits)
             self.carry = (prior / unit) % 2 == 1
-            self.sign = self.overflow = None
+            self.zero = self.sign = self.overflow = None
             self.put(rm, bits, self.ops.If(self.carry, prior-unit, prior+unit))
         elif op == 0xaf:
             self.multiply(reg, bits, signed(self.ops, self.get(reg, bits), bits), signed(self.ops, self.get(rm, bits), bits))

@@ -137,7 +137,7 @@ class ProductPaths(unittest.TestCase):
 
 
 class MachineWords(unittest.TestCase):
-    def test_btc_flips_one_bit_and_preserves_only_the_defined_flags(self):
+    def test_btc_flips_one_bit_and_defines_only_the_carry_flag(self):
         for ops, (bits, prefix) in product((rt, z3), ((16, "66"), (32, ""), (64, "48"))):
             for n in (0, bits-1, bits+1, 255):
                 unit = 1 << (n % bits)
@@ -152,8 +152,7 @@ class MachineWords(unittest.TestCase):
                     expected = (a ^ unit) % 2**32 if bits == 32 else a ^ unit
                     self.assertEqual(ops.simplify(cpu.get(0, 64)).as_long(), expected)
                     self.assertTrue(ops.is_true(ops.simplify(cpu.carry == bool(a & unit))))
-                    self.assertTrue(ops.is_true(ops.simplify(cpu.zero == (b == 0))))
-                    for flag in (0, 8, 12):
+                    for flag in (0, 4, 8, 12):
                         with self.assertRaisesRegex(verified.Failure, "undefined flags"):
                             cpu.condition(flag)
         for bad in ("0f ba f0 02", "0f ba f8", "0f ba 38 02", "0f ba fc 02"):
