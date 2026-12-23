@@ -4,6 +4,7 @@ from itertools import product
 import json
 import shutil
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -197,6 +198,41 @@ class WordTests(unittest.TestCase):
             for a,b in product(nums,repeat=2):
                 env = {"x":a,"y":b}
                 self.assertEqual([linked_integer.value(v,env) for v in expr], [a&b,a|b,a^b])
+
+    def test_constants_on_either_side_of_an_instruction(self):
+        """Compare each integer instruction to ordinary arithmetic, for every place a constant can be."""
+        def expected(op, bits, a, b):
+            half, count = 1 << (bits-1), b % bits
+            s, t = (n-2*half if n >= half else n for n in (a, b))
+            q = 0 if t == 0 else abs(s)//abs(t)*(1 if (s < 0) == (t < 0) else -1)
+            return (a+b, a-b, a*b, q, a//(b or 1), s-t*q, a % (b or 1), a & b, a | b, a ^ b, a << count, s >> count,
+                    a >> count, a << count | a >> (bits-count), a >> count | a << (bits-count))[op] % (1 << bits)
+
+        for ops in (replay_terms, z3):
+            x, y = ops.Int("x"), ops.Int("y")
+            proof = SimpleNamespace(ops=ops, require=lambda *args: None, operand=lambda term, **options: term)
+            for bits, op in product((32, 64), range(15)):
+                top = (1 << bits)-1
+                constants = (0, 1, 5, 6, 7, 0xff00, top//2, top//2+1, top-5, top-1, top)
+                words = [(ops.IntVal(n), lambda a, b, n=n: n) for n in constants]
+                left, right = (x, lambda a, b: a), (y, lambda a, b: b)
+                sides = [(left, right), (right, left), (left, left)]
+                sides += [pair for word in words for pair in ((left, word), (word, left), (word, words[2]))]
+                for (first, one), (second, two) in sides:
+                    try:
+                        term = wasm_proof.binary(proof, op, bits, first, second, ops.BoolVal(True))
+                    except wasm_proof.Invalid:
+                        # Without Z3 there is no rotation, and no AND or shift of two unknown words.
+                        unknown = not any(map(ops.is_int_value, (first, second)[op > 9:]))
+                        self.assertTrue(ops is replay_terms and (op > 12 or unknown and op in (7, 10, 11, 12)), op)
+                        continue
+                    for a, b in ((0, 9), (1, 0), (5, 3), (6, top), (255, 5), (top//2, 32), (top//2+1, top), (top, 1)):
+                        n, m = one(a, b), two(a, b)
+                        if 3 <= op <= 6 and m == 0 or op == 3 and (n, m) == (top//2+1, top):
+                            continue  # The instruction traps here. The checker asks for a proof that it cannot.
+                        value = (linked_integer.value(term, {"x": a, "y": b}) if ops is replay_terms else ops.simplify(
+                            ops.substitute(term, (x, ops.IntVal(a)), (y, ops.IntVal(b)))).as_long())
+                        self.assertEqual(value % (1 << bits), expected(op, bits, n, m), (op, bits, first, second, a, b))
 
     def test_masks_and_complements_at_both_widths(self):
         class Proof:

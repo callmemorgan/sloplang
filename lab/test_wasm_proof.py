@@ -183,6 +183,17 @@ cp fixture "$2"
             self.assertEqual(json.loads(failure.stderr)["code"], "code_format")
             self.assertEqual(self.output.read_bytes(), b"last good library")
 
+    def test_a_constant_on_the_left_of_an_xor_changes_the_word(self):
+        # The body is 5 ^ x. Its operands must not become x ^ x, which is always zero.
+        self.output.write_bytes(library_module(bytes.fromhex("41 05 20 00 73")))
+        self.source.write_text("pub fn selected(x:u32)->u32 ensures out==0 = 0\n")
+        for flags in ((), ("--no-z3",)):
+            result = self.call("wasm", self.source, "--library", "selected", "--recheck", self.output,
+                               *flags, "--json", status=1)
+            issue = json.loads(result.stderr)
+            self.assertEqual((issue["code"], issue["outcome"]),
+                             ("code_mismatch", {"out": issue["inputs"]["x"] ^ 5}))
+
     def test_exact_boundary_counterexample_in_the_machine_code(self):
         proof = wasm_proof.validate(module(), self.spec)
         self.assertEqual((proof["exit_status"], proof["obligations"]), (0, 3))

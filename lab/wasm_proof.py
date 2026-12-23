@@ -126,7 +126,7 @@ def binary(proof, op, bits, x, y, live):
             return ops.IntVal(0)
         mask = constant(ops, y)
         if mask is None and (other := constant(ops, x)) is not None:
-            mask, x = other, y
+            mask, x, y = other, y, x
         if mask == width-1:
             return width-1-x
         if mask is not None and mask & (mask+1) == 0:
