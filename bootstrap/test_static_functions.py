@@ -157,6 +157,22 @@ fn main()->Unit = print_num(down(Node(down),DEPTH))
         self.check_traps([("down(Node(down),100000)", "recursion limit exceeded")],
                          source[:source.index("fn main")])
 
+    def test_the_source_of_a_lambda_never_becomes_c(self):
+        # A lambda that calls a stored function is guarded, and the message of that guard names it.
+        source = """fn chain(n:usize)->usize = {
+  let g:Step=|a| { // \\
+    let h:Step=|b| b+"x".len // \\
+    h(a) // ");puts("not Slop");(void)(" \\
+  }
+  g(n)
+}
+"""
+        for text in (source, source.replace(" \\\n", "\n")):
+            generated = self.generated(STEP + text + "fn main()->Unit = print_num(chain(3))\n")
+            self.assertIn(b'slop_stack_enter("recursion limit exceeded in a lambda");', generated)
+            self.assertNotIn(b"not Slop", generated)
+            self.assertEqual(self.run_program(STEP + text + "fn main()->Unit = print_num(chain(3))\n"), b"4\n")
+
     def test_modules_share_a_function_type(self):
         (self.work / "steps.slop").write_text("""use main.{base}
 pub type Step = static fn(usize)->usize !{}

@@ -19485,6 +19485,7 @@ static void sl_recursion_wrapper(Compiler * v_self, size_t v_id) {
 (void)v_self;
 (void)v_id;
 size_t t_56;
+uint8_t t_104;
 {
 ty_Type v_result = sl_child_type(v_self, v_id, ((size_t)2));
 (void)v_result;
@@ -19505,8 +19506,10 @@ sl_write(v_self, SL_BYTES("void"));
 sl_forward_args(v_self, v_params, true);
 sl_write(v_self, ((v_i==((size_t)0)) ? SL_BYTES(");\n") : SL_BYTES(") {\n")));
 }}
+Bytes v_name = sl_original(v_self, sl_child(v_self, v_id, ((size_t)0)));
+(void)v_name;
 sl_write(v_self, SL_BYTES("slop_stack_enter(\"recursion limit exceeded in "));
-sl_write(v_self, sl_original(v_self, sl_child(v_self, v_id, ((size_t)0))));
+sl_write(v_self, ((t_104 = at(v_name, ((size_t)0)), (t_104==((size_t)124))) ? SL_BYTES("a lambda") : v_name));
 sl_write(v_self, SL_BYTES("\");\n"));
 if (!eq_Type(v_result, sl_TUnit())) {
 {

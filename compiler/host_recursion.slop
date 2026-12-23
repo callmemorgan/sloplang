@@ -96,8 +96,11 @@ fn recursion_wrapper(mut self:Compiler,id:usize)->Unit = {
   forward_args(params,true)
   write(if i==0 then ");\n" else ") {\n")
  }
+ // A lambda starts with | and has no name. Its source would become C code
+ // wherever it holds a quote, a new line or a comment ending in a backslash.
+ let name=original(child(id,0))
  write("slop_stack_enter(\"recursion limit exceeded in ")
- write(original(child(id,0)))
+ write(if name[0]==124 then "a lambda" else name)
  write("\");\n")
  if result!=TUnit {
   write_type(result)
