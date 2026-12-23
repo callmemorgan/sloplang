@@ -23,6 +23,13 @@ MUTUAL = b"""fn first(n:usize)->usize = if n==0 then 0 else 1+second(n-1)
 fn second(n:usize)->usize = if n==0 then 0 else 1+first(n-1)
 fn main()->Unit = print_num(first(parse_num(arg(0))))
 """
+WORKERS = b"""fn walk(data:Bytes,n:usize)->usize =
+  if n==0 then count_byte(data,10) else walk(data,n-1)
+fn visit(n:usize,part:Bytes,offset:usize)->usize =
+  walk(part,if offset==0 then n else 7)
+fn main(in data:[u8])->Unit =
+  print_num(sum_chunks(data,10,4,parse_num(arg(0)),visit))
+"""
 ACYCLIC = MUTUAL.replace(b"1+first(n-1)", b"n")
 
 
@@ -37,11 +44,12 @@ class RecursionTests(unittest.TestCase):
         self.assertEqual(result.stderr, b"")
         return result.stdout
 
-    def native(self, source, limit=None, optimization="-O2"):
+    def native(self, source, limit=None, optimization="-O2", *flags):
         exe = self.work / "program"
         cc = shlex.split(os.environ.get("CC", "cc"))
         if limit is not None:
             cc.append(f"-DSLOP_RECURSION_LIMIT={limit}")
+        cc += flags
         subprocess.run([*cc, "-std=c11", optimization, "-Wall", "-Wextra", "-Werror", "-pedantic",
                         "-pthread", "-I", ROOT / "bootstrap", "-x", "c", "-", "-lm", "-o", exe],
                        cwd=self.work, input=self.generated(source), check=True, timeout=60)
@@ -74,6 +82,29 @@ class RecursionTests(unittest.TestCase):
         command = self.native(DOWN, limit=1000000, optimization="-O0")
         self.check([*command, "10"], b"10\n", stack=256 * 1024)
         self.check([*command, "100000"], error="down", stack=256 * 1024)
+
+    @unittest.skipUnless(sys.platform == "linux", "requires Linux stack bounds")
+    def test_one_comparison_stops_at_the_end_of_any_stack(self):
+        import resource
+        by_stack = "-DSLOP_RECURSION_BY_STACK"
+        # The count no longer matters, only the space that is left.
+        command = self.native(DOWN, 1, "-O0", by_stack)
+        for stack, fits in ((64 << 10, 10), (256 << 10, 100), (8 << 20, 20000), (64 << 20, 200000)):
+            with self.subTest(stack=stack):
+                self.check([*command, str(fits)], b"%d\n" % fits, stack=stack)
+                self.check([*command, "100000000"], error="down", stack=stack)
+        # Without a limit, a runaway call still stops after 1 GiB.
+        if resource.getrlimit(resource.RLIMIT_STACK)[1] == resource.RLIM_INFINITY:
+            self.check([*command, "1000000"], b"1000000\n", stack=resource.RLIM_INFINITY)
+            self.check([*command, "100000000"], error="down", stack=resource.RLIM_INFINITY)
+
+    @unittest.skipUnless(sys.platform == "linux", "requires Linux stack bounds")
+    def test_one_comparison_uses_the_stack_of_each_worker(self):
+        command = self.native(WORKERS, 1, "-O0", "-DSLOP_RECURSION_BY_STACK")
+        data = (b"x" * (256 * 1024 - 1) + b"\n") * 12
+        self.check([*command, "7"], b"12\n", data=data)
+        self.check([*command, "10000"], b"12\n", data=data)
+        self.check([*command, "100000000"], error="walk", data=data)
 
     def test_mutual_calls_share_depth_and_acyclic_calls_do_not_consume_it(self):
         self.check([*self.native(ACYCLIC, limit=1), "20"], b"20\n")
@@ -124,14 +155,7 @@ fn main()->Unit = {
         self.check(command, b"4\n13\n" * 20 + b"160\n")
 
     def test_chunk_workers_have_independent_depth_and_report_one_overflow(self):
-        command = self.native(b"""
-fn walk(data:Bytes,n:usize)->usize =
-  if n==0 then count_byte(data,10) else walk(data,n-1)
-fn visit(n:usize,part:Bytes,offset:usize)->usize =
-  walk(part,if offset==0 then n else 7)
-fn main(in data:[u8])->Unit =
-  print_num(sum_chunks(data,10,4,parse_num(arg(0)),visit))
-""", limit=8)
+        command = self.native(WORKERS, limit=8)
         # Only the first chunk can fail, regardless of which worker claims it.
         data = (b"x" * (256 * 1024 - 1) + b"\n") * 12
         self.check([*command, "7"], b"12\n", data=data)

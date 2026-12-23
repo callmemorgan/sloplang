@@ -40,6 +40,19 @@ def deep_stack():
     resource.setrlimit(resource.RLIMIT_STACK, (hard, hard))
 
 
+def check_frames(directory, most=1 << 18):
+    """Reject a C stack frame that could skip the space which recursion.h keeps free."""
+    found = sorted(directory.glob("*.su"))
+    if not found:
+        raise ValueError("the C compiler did not report its stack frames")
+    for path in found:
+        for line in path.read_text().splitlines():
+            place, size, kind = line.rsplit("\t", 2)
+            if int(size) > most or kind == "dynamic":
+                raise ValueError(f"the stack frame of {place.rsplit(':', 1)[-1]} takes {size} bytes ({kind}), and the limit is {most}")
+        path.unlink()
+
+
 def translate(folder, package, output, *, heap=1 << 29, stack=1 << 26, cflags=("-O1",), slopc=None, keep=False, profile=None):
     folder, output = pathlib.Path(folder).resolve(), pathlib.Path(output).resolve()
     if package in OWN:
@@ -77,7 +90,8 @@ def translate(folder, package, output, *, heap=1 << 29, stack=1 << 26, cflags=("
             # Clang would round x*y+z once when it knows the numbers or the
             # processor can. Go and JavaScript on x86-64 round twice.
             subprocess.run([cc, "-ffp-contract=off", *cflags, *more, "-w", f"-I{ROOT / 'bootstrap'}", "-DSLOP_RECURSION_LIMIT=1000000",
-                            "-pthread", code, "-lm", "-o", target], check=True)
+                            "-DSLOP_RECURSION_BY_STACK", "-fstack-usage", "-pthread", code, "-lm", "-o", target], check=True)
+            check_frames(target.parent)
 
         def publish(*more):
             # Keep the last good binary until the compiler, source and

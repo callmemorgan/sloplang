@@ -63,10 +63,50 @@ __attribute__((noinline)) static bool slop_stack_space(void) {
 static inline bool slop_stack_space(void) { return true; }
 #endif
 
+#if defined(SLOP_RECURSION_BY_STACK) && defined(__linux__) && defined(_GNU_SOURCE) && (defined(__x86_64__) || defined(__aarch64__)) \
+    && (defined(__GNUC__) || defined(__clang__))
+// For large programs that call deeply. Compare the stack pointer with this
+// thread's limit and count nothing, so entering takes one comparison and
+// leaving takes none. The build must check that every frame is smaller than
+// half of SLOP_STACK_RESERVE, because a frame may be in use before its check.
+#define SLOP_STACK_RESERVE ((uintptr_t)1 << 19)
+// A stack without a limit stops where Go's does.
+#define SLOP_STACK_MOST ((uintptr_t)1 << 30)
+// Every address is below the first value, so the first entry of each thread
+// finds the real one.
+static _Thread_local uintptr_t slop_stack_limit = UINTPTR_MAX;
+__attribute__((noinline, cold)) static void slop_stack_check(uintptr_t here, const char *message) {
+    if (slop_stack_limit == UINTPTR_MAX) {
+        uintptr_t low = here - (here < (1 << 20) ? here : 1 << 20);
+        pthread_attr_t attr;
+        if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+            void *base;
+            size_t size;
+            if (pthread_attr_getstack(&attr, &base, &size) == 0)
+                low = (uintptr_t)base + (size / 4 < SLOP_STACK_RESERVE ? size / 4 : SLOP_STACK_RESERVE);
+            pthread_attr_destroy(&attr);
+        }
+        if (here > SLOP_STACK_MOST && low < here - SLOP_STACK_MOST) low = here - SLOP_STACK_MOST;
+        slop_stack_limit = low;
+    }
+    require(here > slop_stack_limit, message);
+}
+static inline __attribute__((always_inline)) void slop_stack_enter(const char *message) {
+    uintptr_t here;
+#if defined(__x86_64__)
+    __asm__("mov %%rsp, %0" : "=r"(here));
+#else
+    __asm__("mov %0, sp" : "=r"(here));
+#endif
+    if (__builtin_expect(here <= slop_stack_limit, 0)) slop_stack_check(here, message);
+}
+static inline void slop_stack_leave(void) {}
+#else
 static inline void slop_stack_enter(const char *message) {
     require(slop_stack_depth < SLOP_RECURSION_LIMIT && slop_stack_space(), message);
     ++slop_stack_depth;
 }
 static inline void slop_stack_leave(void) { --slop_stack_depth; }
+#endif
 #undef SLOP_STACK_LOCAL
 #endif

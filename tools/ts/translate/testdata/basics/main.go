@@ -435,8 +435,35 @@ func twoValues() {
 	fmt.Println(total, same(f, g))
 }
 
+// narrow keeps the smallest and largest value of every small type in memory.
+type narrow struct {
+	a int8
+	b int16
+	c int32
+	d uint8
+	e uint16
+	f uint32
+}
+
+func narrowValues() {
+	all := []narrow{{-128, -32768, -2147483648, 0, 0, 0}, {127, 32767, 2147483647, 255, 65535, 4294967295}, {-1, -1, -1, 1, 1, 1}}
+	small, seen := []int8{-128, -1, 0, 127}, map[int32]int16{-2147483648: -32768, -1: -1, 2147483647: 32767}
+	for i := range all {
+		n := &all[i]
+		fmt.Println(n.a, n.b, n.c, n.d, n.e, n.f, n.a < 0, n.c == -1, seen[n.c], int64(n.c)+int64(n.f))
+		n.a, n.b, n.c = n.a-1, n.b-1, n.c-1
+		n.d, n.e, n.f = n.d+1, n.e+1, n.f+1
+		var boxed any = n.b
+		fmt.Println(n.a, n.b, n.c, n.d, n.e, n.f, boxed == any(int16(-2)))
+	}
+	for _, x := range small {
+		fmt.Print(x, " ", uint8(x), " ", int32(x), " ", uint64(x), "\n")
+	}
+}
+
 func main() {
 	churn()
+	narrowValues()
 	edits()
 	manyCleanups()
 	fmt.Println(overLists([]int{5, 1, 4, 2, 9, 3}), overLists(nil))

@@ -248,6 +248,23 @@ class TranslateTests(unittest.TestCase):
         self.assertEqual(names - set(avoided.split()), set())
 
 
+class FrameTests(unittest.TestCase):
+    def test_a_frame_that_could_skip_the_reserve_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            temp = pathlib.Path(temp)
+            with self.assertRaisesRegex(ValueError, "did not report its stack frames"):
+                translate.check_frames(temp)
+            for size, kind, why in ((262144, "static", None), (262145, "static", "frame of f takes 262145 bytes"),
+                                    (64, "dynamic,bounded", None), (64, "dynamic", "frame of f takes 64 bytes .dynamic.")):
+                (temp / "one.su").write_text(f"one.c:1:main\t8\tstatic\none.c:2:f\t{size}\t{kind}\n")
+                if why:
+                    with self.assertRaisesRegex(ValueError, why):
+                        translate.check_frames(temp)
+                else:
+                    translate.check_frames(temp)
+                    self.assertEqual(list(temp.iterdir()), [])
+
+
 class CompareTests(unittest.TestCase):
     """The comparison notices every kind of difference."""
 

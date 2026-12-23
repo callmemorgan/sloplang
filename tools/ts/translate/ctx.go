@@ -336,6 +336,9 @@ func (c *ctx) fromWord(r *rep, w string) string {
 		if r.signed {
 			return "word_" + r.sfx + "(" + w + ")"
 		}
+		if r.bits < 64 {
+			w += fmt.Sprintf("&%d", uint64(1)<<r.bits-1)
+		}
 		return r.name + "(" + w + ")"
 	case kReal:
 		return "word_f64(" + w + ")"

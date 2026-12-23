@@ -78,7 +78,7 @@ The test files include JavaScript input, JSX and decorators. T3 Code reports the
 
 The test files were compared several times: with and without declaration files, and with `--singleThreaded`.
 
-These are the middle times of three type-checking runs on a quiet Linux x86-64 machine with 24 hardware threads, measured with [`race.py`](../race.py). We measured these times on December 22. The translator has changed since then, and `tsc` now executes about 2.5% more instructions when it checks `apps/server`. Both compilers use four checkers unless the row says otherwise. Both Slop builds use Clang. The profile comes from a `--profile` build that first ran on T3 Code's `packages/client-runtime`. Memory shared between copies counts once.
+These are the middle times of three type-checking runs on a quiet Linux x86-64 machine with 24 hardware threads, measured with [`race.py`](../race.py). We measured these times on December 22. The translator has changed since then. On one core, `tsc` now checks `apps/server` with 313 billion instructions instead of 422, or 241 with a profile. Both compilers use four checkers unless the row says otherwise. Both Slop builds use Clang. The profile comes from a `--profile` build that first ran on T3 Code's `packages/client-runtime`. Memory shared between copies counts once.
 
 | Build | `apps/server` | Memory | `apps/web` | Memory |
 | --- | --- | --- | --- | --- |
@@ -144,6 +144,7 @@ The translator loads the program with Go's own parser and type checker, starts a
 
 - **Memory.** Go values live in one array of machine words and a pointer is a position in it. [runtime.slop](runtime.slop) has the maps, slices and text.
 - **Stack.** Go's compiler reports which variables, short lists and functions never outlive the call that made them. Those go into frames that are reused. Nothing else is freed except the old tables of a growing map, so a long run uses more memory than it does in Go. Some cases are easy to miss. Each of these allocates new memory for an array every time it runs: an array literal, a call that returns an array, reading one from a map, building a struct that holds one and passing that struct to a function or reading it whole in some other way.
+- **Recursion.** Every call that could recurse compares the stack pointer with [one limit](../../../bootstrap/README.md#runtime-checks). The build fails if a C stack frame is too big for that check.
 - **Bytes.** Slices and arrays of bytes hold eight bytes per word, so a pointer to a byte counts bytes instead of words. Everything else takes at least one word.
 - **Arrays and structs.** Assigning one copies it, as in Go. `==`, `switch` and map keys compare what a value holds, even inside an interface.
 - **Numbers.** Integers wrap on overflow as they do in Go. In Go, some results depend on the processor, such as `uint8(-1.5)` or the last digit of `math.Exp(0.5)`. Here they always match x86-64.

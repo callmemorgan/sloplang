@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**M7 through M44, M49 and M50 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
+**M7 through M44, M49 to M51 and M56 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
 
 | Start here | What to try |
 | --- | --- |
@@ -49,17 +49,24 @@ The first goal is a small byte-search library that carries its own evidence. It 
 
 ## A faster TypeScript compiler
 
-[ts-rattle](https://github.com/pingdotgg/ts-rattle) checks T3 Code's server in 1.6 seconds on our test computer. We want the Slop build of `tsc`, now at 11.3 seconds, to be faster than that. These are the steps we have in mind. The targets are for the same project and computer, and only the first two steps are done.
+The Slop build of `tsc` is translated from Go. We want it to check a project faster than the Go version does, and to check it again after an edit faster than a fresh run of [ts-rattle](https://github.com/pingdotgg/ts-rattle). On T3 Code's server, a full check takes 7.1 seconds in Go and 1.6 in ts-rattle. We don't have a plan to reach 1.6. Most of the gap comes from the work Go's checker does, not the language it's written in.
+
+The times below are for a full check of that server on our test computer. For steps that aren't done yet, the numbers are estimates from trial builds.
 
 | Step | Target |
 | --- | --- |
 | M49 · [Race the TypeScript compilers](#m49-race-the-typescript-compilers) · Delivered | Time ts-rattle, tsc-rs, Go and Slop with [one script](../tools/ts/race.py) on the same computer. |
 | M50 · [Check types on several cores](#m50-check-types-on-several-cores) · Delivered | 12 seconds. It takes 11.2 with a profile-guided build. |
-| M51 · Choose what to translate | Translate one part of the compiler from both Go and tsc-rs's Rust. Keep the faster one. |
-| M52 · Smaller data | 8 seconds. Stop using eight bytes for every small value and halve the memory. |
-| M53 · Cheaper basics | 4.5 seconds. Speed up text, maps and calls. |
-| M54 · Less checking work | 2.5 seconds. ts-rattle creates as many types as Go but less than half the symbols, so start there. |
-| M55 · Read files in parallel | Under 1.6 seconds. |
+| M51 · [Choose what to translate](#m51-choose-what-to-translate) · Delivered | Decide between Go and tsc-rs's Rust by measuring where the time goes. We're staying with Go. |
+| M56 · [Make calls and loads cheaper](#m56-make-calls-and-loads-cheaper) · Delivered | 241 billion instructions for the server on one core with a profile-guided build, down from 422 without one. |
+| M57 · Keep the heap at one address | 7.3 to 8.2 seconds. Stop looking up where the heap is on every read and write. |
+| M58 · Do less in the checker | 5.5 to 6.5 seconds. Create the members of a class or interface when something reads them, and use shorter cache keys. |
+| M55 · Read files in parallel | 4.5 to 5.6 seconds. |
+| M59 · Share the checking evenly | 3.5 to 5 seconds. Today the slowest of four copies does over twice the work of the fastest. |
+| M60 · Check again after an edit | A few tenths of a second for a small edit. Save the loaded project and notice every change that makes it out of date. |
+| M54 · Skip more checking work | Count what each idea in ts-rust would save before building it. |
+
+M52 and M53 are no longer separate steps. Smaller values cut memory use by about a fifth in a trial build, but they stopped saving time once the other changes were in. M56 to M58 cover cheaper text, maps and calls.
 
 ## Make proof part of the language
 
@@ -335,6 +342,22 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M44 | [Bundle an app with a translated esbuild](#m44-bundle-an-app-with-a-translated-esbuild) |
 | M49 | [Race the TypeScript compilers](#m49-race-the-typescript-compilers) |
 | M50 | [Check types on several cores](#m50-check-types-on-several-cores) |
+| M51 | [Choose what to translate](#m51-choose-what-to-translate) |
+| M56 | [Make calls and loads cheaper](#m56-make-calls-and-loads-cheaper) |
+
+### M56. Make calls and loads cheaper
+
+Programs translated from Go used to spend about a fifth of their instructions checking for runaway recursion, with every call counting itself on the way in and out. Now [each call compares the stack pointer with one limit](../bootstrap/README.md#runtime-checks) and has nothing to do on return. The build fails if the C compiler creates a stack frame too big for that check. Runaway recursion still stops with an error, including on workers and with an unlimited stack.
+
+Loading an 8, 16 or 32-bit number no longer checks that its word fits.
+
+To check T3 Code's server on one core, `tsc` now runs 313 billion instructions instead of 422, or 241 with a profile-guided build. We count instructions because other programs running on the computer affect the timing. In three rounds on a busy computer, the profile-guided build took about 0.8 times as long as the M50 build and about as long as Go. We'll measure the times again when the computer is quiet.
+
+### M51. Choose what to translate
+
+tsc-rs and ts-rattle are both much faster than Go, so we asked whether we should translate the Rust source instead. Version 0.8 of tsc-rs was a direct port of Go, and its authors measured it at 1.4 times Go's speed. Version 0.9 changed how data is stored and skipped more work, reaching 3.7 times. The language didn't change, so the design made the difference. Much of that design can be applied to the Go source, and we can keep comparing every result with Go. Translating the Rust would also mean writing a new translator for about 800,000 lines.
+
+We then counted instructions instead of seconds. On T3 Code's web app on one core, ts-rattle runs 22 billion instructions, Go runs 136 and Slop ran 256. Nearly all of the gap between Slop and Go came from checks added by the translation. M56 and M57 make those checks cheaper.
 
 ### M50. Check types on several cores
 
