@@ -1,0 +1,13 @@
+// A checked caller proves there is room. The executable guard also
+// protects callers built with --no-verify.
+pub fn reserve(at count limit:usize)->usize !{}
+  requires at<=limit && count<=limit-at
+  ensures out==at+count && out<=limit
+= {
+  assert(at<=limit && count<=limit-at,"request exceeds capacity")
+  at+count
+}
+
+fn main()->usize !{}
+  ensures out==0
+= if reserve(60,4,64)==64 then 0 else 1

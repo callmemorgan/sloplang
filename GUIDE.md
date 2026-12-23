@@ -555,6 +555,51 @@ The second command should fail. When both indices are 1, the distance is zero an
 
 Use [`prove`](design/verification.md#local-proof-statements) for a fact you need inside a function. Use `ensures` for a promise callers can rely on. A `prove` statement generates no runtime check, even with `--no-verify`.
 
+## Keep a check at runtime
+
+Use `assert(condition,message)` for a check that should still run with `--no-verify`. In a verified build, Slop proves that the condition is true whenever the call runs.
+
+The [reservation example](examples/contracts/reserve.slop) has four slots left. Its caller asks for exactly four.
+
+```slop
+pub fn reserve(at count limit:usize)->usize !{}
+  requires at<=limit && count<=limit-at
+  ensures out==at+count && out<=limit
+= {
+  assert(at<=limit && count<=limit-at,"request exceeds capacity")
+  at+count
+}
+
+fn main()->usize !{}
+  ensures out==0
+= if reserve(60,4,64)==64 then 0 else 1
+```
+
+Check the example without Z3 or run it with the [saved proof for a 64-bit native build](examples/contracts/reserve-native.proof).
+
+```sh
+./slop check examples/contracts/reserve.slop --no-z3
+./slop run examples/contracts/reserve.slop --proof examples/contracts/reserve-native.proof
+```
+
+To see both checks fail, make a copy that asks for five slots.
+
+```sh
+sed 's/reserve(60,4,64)/reserve(60,5,64)/' examples/contracts/reserve.slop >build/over-capacity.slop
+./slop check build/over-capacity.slop --no-z3
+./slop run build/over-capacity.slop --no-verify
+```
+
+The first Slop command reports the call that violates the precondition. The second runs the program, which prints `Slop runtime error: request exceeds capacity` and exits with status 2.
+
+If you have Zig installed, you can check the linked WebAssembly instructions with the [32-bit proof](examples/contracts/reserve-wasm.proof).
+
+```sh
+./slop wasm examples/contracts/reserve.slop --proof examples/contracts/reserve-wasm.proof --require-code-proof -o build/reserve.wasm
+```
+
+An [assertion](design/verification.md#runtime-assertions) takes a `Bool` and a `Bytes` message. Slop evaluates both arguments even when the condition is true. Use a [`prove` statement](#prove-a-fact-inside-a-function) when the check belongs only in the proof.
+
 ## Remember a value for a proof
 
 In the [two-transfer example](examples/contracts/balance.slop), both balances fit in a `u32`. Their sum might need 33 bits. Use a [`ghost` binding](design/verification.md#proof-snapshots) to name the exact total and to remember how much was left after the first transfer.
@@ -771,7 +816,7 @@ From the repository root, run the [contract suite](examples/contracts/tests.tsv)
 make check-no-z3
 ```
 
-Expect `44/44 passed`. The suite covers 36 programs, and some run on more than one input. For example, the [supervised counter](#handle-a-missing-worker-reply) runs on both empty input and several lines of text.
+Expect `45/45 passed`. The suite covers 37 programs, and some run on more than one input. For example, the [supervised counter](#handle-a-missing-worker-reply) runs on both empty input and several lines of text.
 
 Slop generates a fresh proof, checks it against the source and builds the program from the checked tree. The test runner compares stdout, stderr and the exit status with the expected results. Python runs with third-party packages disabled. [Checking the linked instructions](design/verification.md#linked-integer-checks) is a separate step available for some programs.
 

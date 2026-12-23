@@ -603,7 +603,7 @@ STANDARD = {
     **dict.fromkeys(("find_control", "skip_range"), (SIZE, DATA, SIZE, BYTE, BYTE)),
     "find_non_ascii": (SIZE, DATA, SIZE),
     **dict.fromkeys(("find_bytes", "find_ascii_fold", "find_any", "skip_any"), (SIZE, DATA, SIZE, DATA)),
-    "is_ascii": (BOOL, DATA), "pcre_available": (BOOL,),
+    "assert": (VOID, BOOL, DATA), "is_ascii": (BOOL, DATA), "pcre_available": (BOOL,),
     "ascii_eq": (BOOL, DATA, DATA), "compare_bytes": (SIZE, DATA, DATA),
     "join_bytes": (DATA, DATA, DATA), "glob_test": (BOOL, DATA, DATA, BOOL),
     **dict.fromkeys(("regex_compile", "pcre_compile", "pcre_bytes_compile"), ("Pattern", DATA, BOOL)),
@@ -1092,7 +1092,7 @@ def prototype(fn, types):
 
 
 VISITOR_PRIMITIVES = set("""
-    contains starts_with widen mul div rem utf8_error narrow count_byte find_byte rfind_byte
+    assert contains starts_with widen mul div rem utf8_error narrow count_byte find_byte rfind_byte
     find_bytes find_ascii_fold find_any skip_any skip_range find_control ascii_eq is_ascii find_non_ascii compare_bytes parse_num
     mapping_error mapping_bytes unpack
     real real_uint real_fits real_trunc real_finite real_pow real_rem real_lo real_hi real_bits real_end parse_real

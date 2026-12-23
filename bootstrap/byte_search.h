@@ -241,6 +241,10 @@ static inline size_t sl_usize_max(void) { return SIZE_MAX; }
 // embedded NUL. One fwrite keeps the line whole when several workers fail.
 // Without memory for the line, fall back to a bounded C-string copy.
 static inline void slop_require_bytes(bool condition, Bytes message) {
+#if defined(SLOP_WASM_STANDALONE) || defined(SLOP_VERIFIED_LIBRARY) || defined(SLOP_VERIFIED_COMMAND)
+    (void)message;
+    require(condition, "assertion failed");
+#else
     if (condition) return;
     size_t head = strlen(slop_failure_prefix);
     size_t n = message.len <= SIZE_MAX - head - 1 ? head + message.len + 1 : 0;
@@ -260,6 +264,7 @@ static inline void slop_require_bytes(bool condition, Bytes message) {
     if (n) memcpy(text, message.data, n);
     text[n] = 0;
     slop_fail_check(text);
+#endif
 }
 
 #include "core.h"

@@ -110,7 +110,12 @@ class Node:
                 return True
         return self.variable_divisor() or any(child.nonlinear() for child in self.args)
 
-    def uses_arrays(self, *, include_all=True):
+    def uses_arrays(self, *, include_all=True, skip_assert_literals=False):
+        if (skip_assert_literals and self.kind == "call" and len(self.args) == 3 and
+                self.args[0].text == "assert" and self.args[2].kind == "string"):
+            # The source proof checks both arguments. A literal failure
+            # message has no evaluation effects on the successful path.
+            return self.args[1].uses_arrays(include_all=include_all, skip_assert_literals=True)
         if self.kind == "string" or self.ty == "Bytes":
             return True
         if self.kind == "NAME" and self.text == "Bytes":
@@ -121,7 +126,8 @@ class Node:
                 return True
             if include_all and name == "all":
                 return True
-        return any(child.uses_arrays(include_all=include_all) for child in self.args)
+        return any(child.uses_arrays(include_all=include_all, skip_assert_literals=skip_assert_literals)
+                   for child in self.args)
 
     def calls(self, providers=None):
         if self.kind in PROOF_ONLY:
@@ -202,10 +208,12 @@ class Function:
         guarantee = "contract" if self.post and not vacuous else "safety_only"
         if self.symbol in program.equations.lemmas:
             guarantee = "lemma"
-        assertions, ghosts = [], []
+        assertions, guards, ghosts = [], [], []
         for node in preorder(self.body):
             if node.kind == "prove":
                 assertions.append({"start": node.start, "end": node.end})
+            if node.kind == "call" and node.args[0].text == "assert":
+                guards.append({"start": node.start, "end": node.end})
             if node.kind == "ghost":
                 ghosts.append({"name": node.args[0].text, "start": node.start, "end": node.end})
         return {
@@ -213,6 +221,7 @@ class Function:
             **({"writes": list(program.output.writes[self.symbol])} if program.output.writes[self.symbol] else {}),
             **({"loops": induction} if induction else {}),
             **({"assertions": assertions} if assertions else {}),
+            **({"runtime_assertions": guards} if guards else {}),
             **({"ghosts": ghosts} if ghosts else {}),
             **({"proof_calls": logical} if logical else {}),
             **({"decreases": program.source(self, self.measures[0])} if self.measures else {}),
@@ -2220,6 +2229,17 @@ class Check:
         symbol = name.text
         if symbol == "usize_max":
             return self.ops.IntVal(self.program.bounds["usize"][1])
+        if symbol == "assert":
+            # Evaluate both arguments in source order, including effects and
+            # early exits. Only paths that reach the call owe the assertion.
+            condition, message = args
+            ok = self.boolean(self.expr(condition, env, path), condition)
+            self.require_bytes(self.expr(message, env, self.active(path)), message)
+            fact = self.ops.Implies(self.active(path), ok)
+            self.prove(fact, node, "assertion", "the runtime assertion may fail",
+                       goal=self.program.source(self.fn, condition))
+            self.add(fact)
+            return None
         if worker := chunk_logic.visitor(node):
             return chunk_logic.fold(self, node, env, path, worker)
         if symbol in output_logic.WRITERS:

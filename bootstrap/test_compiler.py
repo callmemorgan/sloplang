@@ -159,6 +159,16 @@ fn empty(in s:[u8])->Bool = s.len == 0 || s[0] == 0
 """)
         self.assertEqual(result.returncode, 37, result.stderr)
 
+    def test_runtime_assertion_keeps_its_check_and_message(self):
+        good = self.execute('fn main()->Unit !{} = assert(true,"should stay silent")')
+        self.assertEqual((good.returncode, good.stdout, good.stderr), (0, b"", b""))
+        failed = self.execute('fn main()->Unit = assert(false,"request exceeds capacity")')
+        self.assertEqual((failed.returncode, failed.stdout), (2, b""))
+        self.assertEqual(failed.stderr, b"Slop runtime error: request exceeds capacity\n")
+        bad = self.compile('fn main()->Unit = assert(1,"needs a Bool")')
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertFalse(bad.stdout)
+
     def test_conditions_with_and_without_comparisons(self):
         result = self.execute("""
 type Value = {n:usize}

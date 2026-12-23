@@ -452,6 +452,14 @@ An unproved claim stops verification at the statement. When a counterexample is 
 
 The compiler erases the statement. With `--no-verify`, it skips the proof too. A program that must reject bad input at runtime needs an executable guard.
 
+## Runtime assertions
+
+[`assert(condition,message)`](../GUIDE.md#keep-a-check-at-runtime) is a built-in function in [Slop’s core library](../std/core.slop). It takes a `Bool` and a `Bytes` value and returns `Unit`. Slop evaluates the condition first, then the message. Both expressions must be safe on the paths that reach them. If a `?` in the message returns early, that path never reaches the assertion.
+
+A verified build proves the condition on every path that reaches the call. Only then can the rest of the function rely on it. A failed proof reports the condition and a counterexample when one is available. The JSON report lists each call’s source range in `runtime_assertions` and each `prove` statement’s range in `assertions`.
+
+With `--no-verify`, a false assertion prints its message and stops the program. The [linked-code checker](#native-command-proofs) accepts a literal message when the rest of the function meets the scalar restrictions. It still has to rule out every reachable trap in the linked instructions.
+
 ## Proof snapshots
 
 A [`ghost` binding](../GUIDE.md#remember-a-value-for-a-proof) names the value of a contract expression at a particular statement. Slop checks that the expression is defined on every path that reaches it, even if nothing uses the name. A Boolean binding can be false, so write `prove name` when you need to prove that it is true.

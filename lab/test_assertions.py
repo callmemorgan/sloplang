@@ -5,7 +5,7 @@ import subprocess
 import unittest
 
 from lab import test_focus_proof as focus, test_induction as induction, test_policy as policy
-from lab import test_verified as builds
+from lab import native_proof, verified, test_verified as builds
 from tools.focus import Program
 
 
@@ -245,3 +245,126 @@ class ProofPolicy(unittest.TestCase):
         self.source.write_text('fn main()->Unit !{} = { prove true\n print_line("NO") }')
         failure = self.call("check", self.source, "--no-verify", "--json", status=1)
         self.assertEqual(json.loads(failure.stderr)["code"], "missing_effect")
+
+
+class RuntimeProofs(unittest.TestCase):
+    setUp = focus.FocusProofTests.setUp
+    query = focus.FocusProofTests.query
+    check = focus.FocusProofTests.check
+    verify = induction.InductionTests.verify
+
+    def test_reachable_counterexample_and_failed_arithmetic(self):
+        source = """fn f(x:u8)->u8 ensures out==x = {
+ if x==0 { return 0 }
+ let n=x-1
+ assert(n<254,"too big")
+ x
+}"""
+        issue = self.check(source, code="assertion")
+        self.assertEqual((issue["inputs"], issue["goal"], issue["line"]), ({"x": 255}, "n<254", 4))
+        self.check(source.replace("n<254", "n<255"))
+        self.check(source.replace("n<254", "x+1>x"), code="out_of_range")
+        self.check(source.replace("n<254", "false"), code="assertion")
+        self.check(source.replace("n<254", "true").replace("out==x", "out==0"), code="postcondition")
+
+    def test_message_is_checked_before_the_assertion(self):
+        code = """fn detail(n:usize)->Bytes requires n==0 ensures out=="ok" = "ok"
+fn main()->Unit = assert(true,detail(1))"""
+        self.verify(code, "precondition")
+        self.verify(code.replace("true", "false"), "precondition")
+        self.verify(code.replace("detail(1)", "detail(0)"))
+        code = """fn explain(x:u8)->Result[Bytes,u8]
+ ensures match out { Ok(t)=>x==0 && t=="zero", Err(e)=>x!=0 && e==x }
+ = if x==0 then Ok("zero") else Err(x)
+fn checked(x:u8)->Result[u8,u8]
+ ensures match out { Ok(v)=>x==0 && v==0, Err(e)=>x!=0 && e==x }
+ = {
+  assert(x==0,explain(x)?)
+  Ok(x)
+}
+fn main()->Unit = { let a=checked(1) }"""
+        self.verify(code)
+        self.verify(code.replace("assert(x==0", "assert(x==1"), "assertion")
+
+    def test_assert_spans_are_distinct_from_erased_claims(self):
+        source = """fn main()->Unit = {
+ prove true
+ assert(true,"checked")
+}"""
+        code, report = self.verify(source)
+        row, = report["functions"]
+        for key, text in (("assertions", b"prove true"), ("runtime_assertions", b'assert(true,"checked")')):
+            point, = row[key]
+            self.assertEqual(source.encode()[point["start"]:point["end"]], text)
+        self.assertIn(b"sl_assert(", code)
+        self.assertNotIn(b"prove true", code)
+
+    def test_dynamic_bytes_do_not_open_the_scalar_code_profile(self):
+        source = 'fn main()->Unit = { let msg="hello"\n assert(true,msg) }'
+        self.entry.write_text(source)
+        command = verified.command_for(focus.SLOPC, focus.ROOT, self.entry)
+        _, _, program = verified.prove_unit(command)
+        self.assertFalse(native_proof.closed_command(program))
+
+
+class RuntimePolicy(unittest.TestCase):
+    setUp = builds.VerifiedBuild.setUp
+    call = policy.ProofPolicy.call
+
+    def test_the_opt_out_still_stops_and_prints_the_supplied_message(self):
+        source = (builds.EXAMPLES/"reserve.slop").read_text().replace("60,4,64", "60,5,64")
+        self.source.write_text(source)
+        self.output.write_bytes(b"previous build")
+        for options in ([], ["--no-z3"]):
+            bad = self.call("build", self.source, *options, "--json", "-o", self.output, status=1)
+            self.assertEqual(json.loads(bad.stderr)["code"], "precondition")
+            self.assertEqual(self.output.read_bytes(), b"previous build")
+        run = self.call("run", self.source, "--no-verify", status=2)
+        self.assertEqual((run.stdout, run.stderr), (b"", b"Slop runtime error: request exceeds capacity\n"))
+
+    def test_argument_effects_run_even_on_success(self):
+        self.source.write_text("""fn check_flag()->Bool ensures out==true ensures stdout=="a" = {
+  print_bytes("a")
+  true
+}
+fn detail()->Bytes ensures out=="message" ensures stdout=="b" = {
+  print_bytes("b")
+  "message"
+}
+fn main()->Unit ensures stdout=="ab" = assert(check_flag(),detail())""")
+        for flags in ([], ["--no-z3"], ["--no-verify"]):
+            run = self.call("run", self.source, *flags)
+            self.assertEqual((run.stdout, run.stderr), (b"ab", b""))
+
+    def test_literal_message_keeps_linked_proofs_and_changed_claims_require_new_evidence(self):
+        source = (builds.EXAMPLES/"reserve.slop").read_text()
+        self.source.write_text(source)
+        proof = self.work/"reserve.proof"
+        self.call("certify", self.source, "--no-z3", "-o", proof)
+        result = self.call("check", self.source, "--proof", proof, "--json")
+        if native_proof.supported(json.loads(result.stdout)["usize_bits"]):
+            self.call("build", self.source, "--proof", proof, "--require-code-proof", "-o", self.output)
+            self.call("check", self.source, "--proof", proof, "--recheck", self.output)
+        self.source.write_text(source.replace("assert(at<=limit", "assert(at<limit"))
+        self.call("check", self.source, "--proof", proof, status=1)
+        for options in ([], ["--no-z3"]):
+            bad = self.call("check", self.source, *options, "--json", status=1)
+            self.assertEqual(json.loads(bad.stderr)["code"], "assertion")
+
+    @unittest.skipUnless(policy.ZIG and policy.NODE, "Zig and Node required for WASI execution")
+    def test_saved_wasm_proof_and_opt_out_runtime_message(self):
+        wasm = self.work/"check.wasm"
+        self.call("wasm", builds.EXAMPLES/"reserve.slop", "--zig", policy.ZIG,
+                  "--proof", builds.EXAMPLES/"reserve-wasm.proof", "--require-code-proof", "-o", wasm,
+                  timeout=180)
+        runner = [policy.NODE, "--no-warnings", "-e", """
+const wasi = new (require("node:wasi").WASI)({version:"preview1"})
+const compiled = new WebAssembly.Module(require("node:fs").readFileSync(process.argv[1]))
+process.exitCode = wasi.start(new WebAssembly.Instance(compiled, {wasi_snapshot_preview1: wasi.wasiImport}))
+""", wasm]
+        subprocess.run(runner, timeout=20, capture_output=True, check=True)
+        self.source.write_text('fn main()->Unit !{} = assert(false,"capacity exhausted")')
+        self.call("wasm", self.source, "--zig", policy.ZIG, "--no-verify", "-o", wasm, timeout=180)
+        failure = subprocess.run(runner, capture_output=True, timeout=20)
+        self.assertEqual((failure.returncode, failure.stdout, failure.stderr),
+                         (2, b"", b"Slop runtime error: capacity exhausted\n"))

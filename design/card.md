@@ -35,7 +35,7 @@ fn main()->Unit = print_num(square(7))
 
 Use `while p decreases n { ... }` with a measure that falls on each completed iteration. Both `for` and `while` support `break` and `continue`. Exit a function early with `return value` or `return ()`. Use braces around a conditional return, as in `if done { return 0 }`. A local name cannot shadow an active binding.
 
-Use [`prove condition`](verification.md#local-proof-statements) inside a block to check a fact at that point. Slop checks every path that reaches it and emits no runtime instructions for the statement. Use `ensures` for facts callers need.
+Use [`prove condition`](verification.md#local-proof-statements) inside a block to check a fact at that point. Slop checks every path that reaches it and emits no runtime instructions for the statement. Use [`assert(ok,message)`](verification.md#runtime-assertions) to keep a check in executable code even with `--no-verify`. Both arguments are evaluated even when the check passes. Use `ensures` for facts callers need.
 
 Write [`ghost saved = x`](verification.md#proof-snapshots) to remember the value of `x` at that line. Later proof statements and loop invariants can use `saved` until the block ends. `old(x)` always refers to function entry.
 

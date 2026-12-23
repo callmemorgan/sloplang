@@ -1,3 +1,7 @@
+// A checked build proves the condition. Keep the check in executable code
+// so it also protects a build made with --no-verify.
+pub fn assert(ok:Bool,message:Bytes)->Unit !{} = core_require(ok,message)
+
 pub fn is_ascii(s:Bytes)->Bool !{} = find_non_ascii(s,0)==s.len
 
 fn core_fold_ascii(c:u8)->u8 !{} =

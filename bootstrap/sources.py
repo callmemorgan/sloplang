@@ -151,6 +151,7 @@ SYSTEM = {
     "real_text": (["f64"], "Bytes"),
     "real_format": (["f64", "Bytes", "usize"], "Bytes"),
     "pcre_available": ([], "Bool"),
+    "assert": (["Bool", "Bytes"], "Unit"),
     "is_ascii": (["Bytes"], "Bool"),
     "find_non_ascii": (["Bytes", "usize"], "usize"),
     "find_ascii_fold": (["Bytes", "usize", "Bytes"], "usize"),

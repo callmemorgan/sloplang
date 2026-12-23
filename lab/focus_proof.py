@@ -373,8 +373,8 @@ def question_count(certificate):
 
 
 def proof_counts(rows):
-    for key, label in (("assertions", "prove statement"), ("proof_calls", "proof call"),
-                       ("ghosts", "ghost binding")):
+    for key, label in (("assertions", "prove statement"), ("runtime_assertions", "runtime assertion"),
+                       ("proof_calls", "proof call"), ("ghosts", "ghost binding")):
         n = sum(len(row.get(key, ())) for row in rows)
         if n:
             yield count(n, label)

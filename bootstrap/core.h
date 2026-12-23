@@ -5,6 +5,7 @@
 #define sl_core_require slop_require_bytes
 #define sl_byte_vec slop_internal_vec
 #define sl_core_fold_ascii slop_private_core_fold_ascii
+SL_LOCAL void sl_assert(bool v_ok, Bytes v_message);
 SL_LOCAL bool sl_is_ascii(Bytes v_s);
 SL_LOCAL uint8_t sl_core_fold_ascii(uint8_t v_c);
 SL_LOCAL bool sl_ascii_eq(Bytes v_a, Bytes v_b);
@@ -13,6 +14,11 @@ SL_LOCAL size_t sl_rfind_byte(Bytes v_s, size_t v_before, uint8_t v_c);
 SL_LOCAL size_t sl_parse_num(Bytes v_s);
 SL_LOCAL Bytes sl_number_text(size_t v_n);
 SL_LOCAL Bytes sl_join_bytes(Bytes v_a, Bytes v_b);
+SL_LOCAL void sl_assert(bool v_ok, Bytes v_message) {
+(void)v_ok;
+(void)v_message;
+sl_core_require(v_ok, v_message);
+}
 SL_LOCAL bool sl_is_ascii(Bytes v_s) {
 (void)v_s;
 size_t t_12;

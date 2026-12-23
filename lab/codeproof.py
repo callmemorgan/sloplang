@@ -38,8 +38,8 @@ def local_computation(program, fn):
         seen.add(symbol)
         current = program.functions[symbol]
         if (set(current.effects) - {"state"} or current.stdin or symbol in program.recursive or
-                symbol in program.static.sites or current.body.uses_arrays() or any(loops(current.body))
-                or program.output.used[symbol]):
+                symbol in program.static.sites or current.body.uses_arrays(skip_assert_literals=True)
+                or any(loops(current.body)) or program.output.used[symbol]):
             return False
         todo.extend(program.runtime_calls[current.symbol])
     return True

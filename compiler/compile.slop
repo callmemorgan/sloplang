@@ -95,6 +95,7 @@ fn prelude(mut self:Compiler)->Unit = {
  service(alloc+serial,"Bytes","f64","real_text")
  service(alloc+serial,"Bytes","f64,Bytes,usize","real_format")
  native(serial,"Bool","","pcre_available")
+ service(pure,"Unit","Bool,Bytes","assert")
  service(pure,"Bool","Bytes","is_ascii")
  service(pure,"usize","Bytes,usize","find_non_ascii")
  service(alloc+serial,"Pattern","Bytes,Bool","regex_compile")
