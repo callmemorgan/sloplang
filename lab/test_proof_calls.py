@@ -66,6 +66,28 @@ class ProofCalls(unittest.TestCase):
         self.check("fn invert(x:Bool)->Bool ensures out== !x = !x\n"
                    "fn f()->Bool ensures out==invert(1) = true", code="expected_bool")
 
+    def test_an_argument_can_depend_on_a_range(self):
+        # Evaluating this argument for one failing case still leaves the range to decide.
+        source = """fn big(n:u8)->Bool ensures out==(n>9) = n>9
+fn f(in xs:[u8],h:usize)->Bool requires h<100
+  ensures big(if all(0,xs.len,|i| (i*2+h)%6!=1) then 99 else 300) = true
+"""
+        self.entry.write_text(source)
+        for flags in ((), ("--no-z3",)):
+            error = self.query("f", *flags, expect=1)
+            self.assertEqual((error["code"], error["outcome"]), ("contract_range", {"n": 300}), error)
+            xs, h = (error["inputs"][name] for name in ("xs", "h"))
+            self.assertTrue(any((i*2+h) % 6 == 1 for i in range(xs["len"])), error)
+        # A Boolean argument has to show the right answer for these inputs too.
+        for claim, holds in (("i<h", True), ("i+h!=9", False)):
+            self.entry.write_text(f"""fn big(b:Bool,n:u8)->Bool requires n<9 ensures out==b = b
+fn f(in xs:[u8],h:usize)->Bool requires h==8 && xs.len==4
+  ensures big(all(0,xs.len,|i| {claim}),9) = true
+""")
+            for flags in ((), ("--no-z3",)):
+                error = self.query("f", *flags, expect=1)
+                self.assertEqual((error["code"], error["arguments"]), ("precondition", {"b": holds, "n": 9}), error)
+
     def test_guarded_domain_in_a_specification_is_not_the_caller_domain(self):
         source = NEXT+"""fn f(x:u8)->u8 requires x<255 && step(x)>0 ensures out==step(x) = x+1"""
         self.check(source)

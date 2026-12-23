@@ -678,6 +678,30 @@ def model_ops(model):
     return z3
 
 
+def settled(ops, term):
+    """Decide the ranges that evaluation left in a term, as in `if all(0,3,...) then 1 else 2`.
+
+    No unknowns are left in it, so each range is either true or false.
+    """
+    ranges, todo = [], [term]
+    while todo:
+        part = todo.pop()
+        if ops.is_quantifier(part):
+            ranges.append(part)
+        else:
+            todo.extend(part.children())
+    answers = []
+    for claim in ranges:
+        solver = ops.Solver()
+        solver.set(**OPTIONS)
+        solver.add(claim)
+        answer = solver.check()
+        if answer == ops.unknown:
+            raise ValueError("found a failing case, but could not work out all of its values")
+        answers.append((claim, ops.BoolVal(answer == ops.sat)))
+    return ops.simplify(ops.substitute(term, *answers))
+
+
 def values(model, value):
     if isinstance(value, static_calls.Reference):
         index = values(model, value.tag)
@@ -703,6 +727,8 @@ def values(model, value):
         return {k: values(model, v) for k, v in value.items()}
     result = model.eval(value, model_completion=True)
     ops = model_ops(model)
+    if not (ops.is_true(result) or ops.is_false(result) or ops.is_int_value(result)):
+        result = settled(ops, result)
     return ops.is_true(result) if ops.is_bool(result) else result.as_long()
 
 
