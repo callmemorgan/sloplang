@@ -247,7 +247,7 @@ def check_entry(c, runtime):
     at = base + (e-1)*step
     c.prove("map_entry and its key fit in the entries block", domain,
             e-1 >= 0, at >= base, at+key <= at+step, at+step <= base+room*step, at+step <= size,
-            logic="QF_NIA")
+            logic="QF_NIA", witness={base: 128, e: 2, step: 2, room: 2, key: 1, size: 132})
 
 
 def check_dead_size(c, runtime):

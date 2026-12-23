@@ -177,7 +177,8 @@ def check_requests(c, step_load, to_load, from_load, releases):
     released = c.nat(entries[1], env)
     c.prove("map_room requests a positive entry block within the free list range", domain,
             amount == room*step, amount > 0, amount <= 1 << 63,
-            released == cap*step, released <= MAX_WORDS, logic="QF_NIA")
+            released == cap*step, released <= MAX_WORDS, logic="QF_NIA",
+            witness={cap: 2, room: 4, step: 2})
 
 
 def entry_start(c, node, base, index, goal, *, one_based=False):
@@ -186,7 +187,8 @@ def entry_start(c, node, base, index, goal, *, one_based=False):
     region = z3.And(p >= 128, size >= 1, 0 <= i, i < count, count <= MAX_ROOM,
                     p+count*size <= end, end <= MASK)
     start = c.nat(node, {base: p, index: i+1 if one_based else i, "step": size})
-    c.prove(goal, region, start == p+i*size, p <= start, start+size <= p+count*size, logic="QF_NIA")
+    c.prove(goal, region, start == p+i*size, p <= start, start+size <= p+count*size,
+            logic="QF_NIA", witness={p: 128, i: 1, size: 2, count: 2, end: 132})
 
 
 def check_history(c, runtime):
@@ -281,7 +283,8 @@ def check_move(c, branch):
     amount = c.nat(size, {"used": used, "step": step})
     c.prove("the bulk copy fits both allocations including a zero length",
             z3.And(counts, live == used, step > 0, room*step <= MAX_WORDS),
-            amount == used*step, amount <= room*step, logic="QF_NIA")
+            amount == used*step, amount <= room*step, logic="QF_NIA",
+            witness={live: 2, used: 2, room: 4, step: 2})
     check_compaction(c, sparse)
 
 

@@ -349,6 +349,16 @@ class MapProofs(RuntimeChecks, unittest.TestCase):
         altered = data.replace(b"((SlWord *)v->data)[i].value", b"((SlWord *)v->data)[i+1].value")
         self.assertNotEqual(ts_heap.word_digest(altered), ts_heap.WORD_HELPERS)
 
+    def test_reachability_witness_does_not_restrict_counterexamples(self):
+        n, k = z3.Ints("n k")
+        guard = z3.And(n > 0, k > 0, n*k <= ts_heap.MAX_WORDS)
+        with self.assertRaisesRegex(ValueError, "valid reachability witness"):
+            Checks().prove("invalid", guard, n*k > 0, logic="QF_NIA", witness={n: 0, k: 2})
+        with self.assertRaisesRegex(ValueError, "valid reachability witness"):
+            Checks().prove("incomplete", guard, n*k > 0, logic="QF_NIA", witness={n: 2})
+        with self.assertRaisesRegex(ValueError, "counterexample.*sat"):
+            Checks().prove("counterexample", guard, n*k <= 4, logic="QF_NIA", witness={n: 2, k: 2})
+
     def test_unknown_and_vacuous_proofs_never_succeed(self):
         c = Checks()
         with self.assertRaisesRegex(ValueError, "reachable"):

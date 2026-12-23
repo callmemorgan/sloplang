@@ -191,15 +191,24 @@ class Checks:
         self.goals = []
         self.safety = []
 
-    def prove(self, name, guard, *claims, logic="QF_BV"):
+    def prove(self, name, guard, *claims, logic="QF_BV", witness=None):
         if not claims:
             raise ValueError("missing conclusion")
-        solver = z3.SolverFor(logic)
-        solver.set(**OPTIONS)
-        solver.add(guard)
-        answer = solver.check()
-        if answer != z3.sat:
-            raise ValueError(f"{name} requires a reachable case, got {answer}")
+        if witness is None:
+            solver = z3.SolverFor(logic)
+            solver.set(**OPTIONS)
+            solver.add(guard)
+            answer = solver.check()
+            if answer != z3.sat:
+                raise ValueError(f"{name} requires a reachable case, got {answer}")
+        else:
+            # Finding a small solution under a machine-sized nonlinear
+            # bound can exhaust the solver budget. Check one assignment
+            # directly. It must satisfy the entire premise and must never
+            # restrict the separate, universal counterexample search.
+            sample = z3.substitute(guard, *((x, z3.IntVal(n)) for x, n in witness.items()))
+            if not z3.is_true(z3.simplify(sample)):
+                raise ValueError(f"{name} needs a valid reachability witness")
         # Start the refutation with the whole formula. In incremental mode
         # the bit-vector solver loses simplifications such as substituting
         # equal inputs before expanding a 64-bit multiplication.
