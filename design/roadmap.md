@@ -21,7 +21,7 @@ Blood [published its compiler](https://github.com/anomalyco/blood/tree/6f9339d) 
 | M46 · Test contracts with generated inputs | Break a function the verifier doesn't support. Shrink the failure to a small input that still meets `requires`, then replay it with one command. Never report a passing run as a proof. |
 | M47 · End a view at its last use | Accept a `push` after a view's last read. Still reject it if a later loop iteration, branch or cleanup can read that view. |
 | M48 · Replace a service in a test | Run the same function with both a real clock and a fixed one. Make an in-memory file write fail and check that the old contents survive. |
-| V32b · Measure the remaining checks | Find a verified program where index or loop measure checks cost at least 10%. If none turns up, keep them. Dropping an index check could turn a verifier bug into a memory safety bug. |
+| V32b · Measure the remaining checks · Decision open | Find a verified program where index or loop measure checks cost at least 10%. A [branch-free search](../benchmarks/README.md#what-limits-a-binary-search) spends about 19% of its time on them with GCC, but nothing measurable when each search waits for the last. The checks stay unless we decide the speed is worth the risk. Dropping an index check could turn a verifier bug into a memory safety bug. |
 
 ## A faster TypeScript compiler
 

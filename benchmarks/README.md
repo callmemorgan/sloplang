@@ -221,15 +221,36 @@ These figures exclude prompts, reasoning and retries. Neither compiler is verifi
 
 ## Dropping proved overflow checks
 
-`python3 -m benchmarks.proven_arithmetic --cc gcc --cc clang` times [three verified functions](proven_arithmetic.slop) with and without `--keep-checks`. Both builds use the same proof, and the [runner](proven_arithmetic.py) checks that their answers match. Times are medians of seven runs at `-O2`.
+`python3 -m benchmarks.proven_arithmetic --cc gcc --cc clang` times [four verified functions](proven_arithmetic.slop) with and without `--keep-checks`. Both builds use the same proof, and the [runner](proven_arithmetic.py) checks that their answers match. It stays on one core, hides the arguments from the optimizer and tries each build at eight code addresses. Times are medians across those addresses, per call at `-O2` on 64 KiB of data in memory.
 
 | Function | GCC 16.2.1, kept | Removed | Clang 23.1.7, kept | Removed |
 | --- | ---: | ---: | ---: | ---: |
-| Sum of `u8` | 73.2 ms | 26.8 ms | 73.3 ms | 36.5 ms |
-| Sum of `i16` as `i64` | 850.5 ms | 74.0 ms | 232.6 ms | 50.2 ms |
-| Binary search | 60.9 ms | 67.0 ms | 67.3 ms | 64.4 ms |
+| Sum of `u8` | 11.9 µs | 4.3 µs | 11.9 µs | 5.9 µs |
+| Sum of `i16` as `i64` | 152.3 µs | 11.9 µs | 40.2 µs | 7.9 µs |
+| Binary search | 32.0 ns | 31.2 ns | 30.9 ns | 29.0 ns |
+| Branch-free search | 11.3 ns | 11.3 ns | 30.8 ns | 29.4 ns |
 
-The sums speed up because the C compiler can now use SIMD. Binary search was about 10% slower with GCC and about 4% faster with Clang. These loops call each function repeatedly on 64 KiB of data in memory. They don't predict whole-program speed.
+The sums speed up because the C compiler can now use SIMD. The searches barely change. These loops don't predict whole-program speed.
+
+An earlier version of this table showed binary search about 10% slower with GCC once the checks were gone. That was an accident of where the code landed in memory. Moving the same instructions to other addresses gave anything from 2% faster to 9% slower than the checked build.
+
+### What limits a binary search
+
+On random keys, an ordinary binary search spends most of its time recovering from wrong branch guesses. In this test the CPU guesses wrong about four times per search. When every key is the same, it guesses right and a search takes 8.2 ns instead of 31.2.
+
+`halving_bound` meets the same contract as [`lower_bound`](../examples/contracts/lower_bound.slop), but its number of steps depends only on the length. GCC compiles its choice without a branch, so there is nothing to guess. Whether that helps depends on how you search:
+
+| GCC, time per search | `lower_bound` | `halving_bound` |
+| --- | ---: | ---: |
+| 64 KiB, random keys known up front | 31.2 ns | 11.3 ns |
+| 64 KiB, each key waits for the last answer | 30.9 ns | 24.8 ns |
+| 64 KiB, same key every time | 8.2 ns | 9.8 ns |
+| 16 MiB, random keys known up front | 59.4 ns | 62.6 ns |
+| 16 MiB, each key waits for the last answer | 62.7 ns | 111.3 ns |
+
+`halving_bound` gains the most when the CPU can overlap separate searches. It loses when the branch is easy to guess. It also loses on large data, where a guess lets the CPU start its next read early. Clang turns the choice back into a branch, so with Clang both functions take 29 to 31 ns on random keys in 64 KiB.
+
+The runner also times a build without index and loop measure checks. Slop never ships that build. With GCC, those checks take about 19% of the branch-free search time when the keys are known up front. They cost nothing we can measure when each search waits for the last.
 
 ## Earlier measurements
 

@@ -1,4 +1,5 @@
 use byte_total.{total}
+use halves.{split_fits}
 use lower_bound.{lower_bound}
 
 // Every reading fits in 16 bits, so the i64 sum stays in range.
@@ -12,6 +13,28 @@ fn signed_total(in xs:[i16])->i64 !{}
     sum=sum+i64(xs[i])
   }
   sum
+}
+
+// The same contract as lower_bound. The number of steps depends only on the
+// length, so a C compiler can choose a half without branching on the data.
+fn halving_bound(in xs:[u8],key:u8)->usize !{}
+  requires all(0,xs.len,|i| all(i,xs.len,|j| xs[i]<=xs[j]))
+  ensures (out<=xs.len && all(0,out,|i| xs[i]<key)
+           && all(out,xs.len,|i| xs[i]>=key))
+= {
+  let mut lo=0
+  let mut n=xs.len
+  while n>1
+    invariant (lo<=xs.len && n<=xs.len-lo
+               && all(0,lo,|i| xs[i]<key)
+               && all(lo+n,xs.len,|i| xs[i]>=key))
+    decreases n {
+    prove split_fits(n)
+    let half=n/2
+    lo=if xs[lo+half]<key then lo+half else lo
+    n=n-half
+  }
+  if n==1 && xs[lo]<key then lo+1 else lo
 }
 
 fn main()->usize !{}
