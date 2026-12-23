@@ -448,7 +448,8 @@ class Obligation:
             found["breaks_precondition"] = True
         if self.loops:
             # The state at the top of a loop may be one that never occurs.
-            fail("code_loop", f"cannot prove every iteration of {self.name}. It {message}", witness="induction", **found)
+            doubt = message.replace("returns ", "can return ", 1).replace("can ", "might ", 1)
+            fail("code_loop", f"cannot prove every iteration of {self.name}. It {doubt}", witness="induction", **found)
         fail("code_mismatch", f"{self.name} {message}", witness="executable", **found)
 
     def broken(self, model):
@@ -469,12 +470,12 @@ class Obligation:
         else:
             self.require(self.kept(self.ops.Not(guard)), "can reach a WebAssembly trap")
 
-    def implied(self, guard, claim, ranges=()):
+    def implied(self, guard, claim, ranges=(), **limit):
         """Try to settle a useful fact about one path. Failure costs nothing but time."""
         ops = self.ops
         if self.spec.program.replaying:
             from . import linked_integer
-            return linked_integer.implied(self, guard, claim, ranges)
+            return linked_integer.implied(self, guard, claim, ranges, **limit)
         import z3
         context = z3.Context()
         probe = z3.Solver(ctx=context)
@@ -497,6 +498,19 @@ class Obligation:
 
     def exact(self, word, guard):
         return self.unwrapped(word, guard, self.simplify(word))
+
+    def amount(self, word, bits, guard):
+        """The part of a shift amount that counts, without a wrap if it stays in range on this path."""
+        from . import machine_words
+        word = self.simplify(word)
+        choices = [word]
+        if (total := machine_words.unwrapped(self.ops, word, 32)) is not None:
+            # Subtracting 9 adds 2^32-9 in the instructions.
+            choices = [total, total-(1 << 32), word]
+        for choice in choices:
+            if self.implied(guard, self.ops.And(0 <= choice, choice < bits), work=200_000):
+                return self.simplify(choice)
+        return word % bits
 
     def load(self, address, offset, size, guard):
         """Read little-endian bytes that belong to a single argument.

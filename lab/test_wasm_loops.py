@@ -134,6 +134,26 @@ pub fn match_at(in text pattern:[u8],at:usize)->Bool !{}
   true
 }
 """
+# The compiler tests each of these sets of characters with one shift and a mask.
+SETS = r"""pub fn blanks(in src:[u8])->usize !{}
+  ensures out<=src.len && all(0,out,|j| contains(" \t\r\n",src[j])) && (out==src.len || !contains(" \t\r\n",src[out]))
+= {
+  let mut i=0
+  while i<src.len && (src[i]==32 || src[i]==9 || src[i]==10 || src[i]==13)
+    invariant i<=src.len && all(0,i,|j| contains(" \t\r\n",src[j]))
+    decreases src.len-i { i=i+1 }
+  i
+}
+pub fn field(in src:[u8])->usize !{}
+  ensures out<=src.len && all(0,out,|j| !contains(" ,;|",src[j])) && (out==src.len || contains(" ,;|",src[out]))
+= {
+  for i in 0..src.len
+    invariant all(0,i,|j| !contains(" ,;|",src[j])) {
+    if src[i]==32 || src[i]==44 || src[i]==59 || src[i]==124 { return i }
+  }
+  src.len
+}
+"""
 # The compiler copies each helper into its caller, loop and all.
 HELPERS = SEARCHES.split("pub fn last")[0].replace("pub ", "") + """pub fn has(in src:[u8],needle:u8)->Bool !{}
   ensures out==!all(0,src.len,|j| src[j]!=needle)
@@ -311,8 +331,8 @@ class Loops(Checks):
             gullible.append(True)
             return found
 
-        for wrong, message in ((anything, "can enter a loop in an unexpected state"),
-                               (anything_true_at_first, "can break a loop invariant")):
+        for wrong, message in ((anything, "might enter a loop in an unexpected state"),
+                               (anything_true_at_first, "might break a loop invariant")):
             with self.subTest(message=message), patch.object(wasm_loops, "inductive", wrong):
                 for error in self.denies(search(FIRST), "code_loop", message, self.locate):
                     self.assertEqual(error["witness"], "induction")
@@ -322,7 +342,7 @@ class Loops(Checks):
             self.denies(search(ENDLESS["no step"]), "code_mismatch", "can repeat a loop forever", self.locate)
             # This counter only ever grows, so nothing about it can keep shrinking.
             forever = search(f"loop; {NEXT} br 0; end; unreachable;")
-            self.denies(forever, "code_loop", "can repeat a loop without progress", self.locate)
+            self.denies(forever, "code_loop", "It might repeat a loop without progress", self.locate)
 
         def missing(proof, *args):
             """Add a claim that no iteration can change and that most inputs break."""
@@ -332,7 +352,7 @@ class Loops(Checks):
 
         with patch.object(wasm_loops, "inductive", missing):
             late = FIRST.replace(MORE, f"{MORE} get 3; i32.const 8; i32.ge_u; if; get 1; return; end;")
-            self.denies(search(late), "code_loop", "can enter a loop in an unexpected state", self.locate)
+            self.denies(search(late), "code_loop", "It might enter a loop in an unexpected state", self.locate)
         # A write that the scan misses would leave an old value in place for every iteration.
         with patch.object(wasm_proof, "written", return_value=()):
             self.denies(search(FIRST), "code_format", "unexpected write inside a loop", self.locate)
@@ -546,6 +566,11 @@ lib[name](...args)
             "record": (field, 1, "byte"),
             "limited": (lambda data, n, b: first(data[:n], b) if b in data[:n] else n, 1, "byte", "byte"),
             "match_at": (lambda text, pattern, at: at <= len(text) and pattern == text[at:at+len(pattern)], 2, "position")})
+
+    def test_loops_over_sets_of_characters_agree_with_plain_ones(self):
+        self.compare(SETS, {
+            "blanks": (lambda data: len(data)-len(data.lstrip(b" \t\r\n")), 1),
+            "field": (lambda data: next((i for i, c in enumerate(data) if c in b" ,;|"), len(data)), 1)})
 
     def test_loops_inside_helpers_agree_with_plain_ones(self):
         self.compare(HELPERS, {

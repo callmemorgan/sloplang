@@ -618,13 +618,18 @@ def random_code(rng, widths, result):
 
         if depth <= 0 or rng.random() < .2:
             return b"\x20"+place(bits) if rng.random() < .7 else constant(bits, rng.choice(NUMBERS[bits]))
-        kind = rng.choice(("arithmetic", "mask", "mask", "shift", "sign", "keep", "select", "extend", "convert", "flag"))
+        kind = rng.choice(("arithmetic", "mask", "mask", "shift", "set", "sign", "keep", "select", "extend", "convert", "flag"))
         if kind == "arithmetic":
             return part() + part() + bytes([start[bits]+rng.choice((0, 1, 2, 4, 6))])  # signed division is slow
         if kind == "mask":
             return part() + part() + bytes([start[bits]+rng.choice((7, 8, 9))])
-        if kind == "shift":
-            return part() + constant(bits, rng.randrange(2*bits)) + bytes([start[bits]+rng.choice((10, 11, 12))])
+        if kind == "shift":  # Only the low bits of the amount count.
+            by = constant(bits, rng.randrange(2*bits)) if rng.random() < .7 else word(bits, rng.choice((0, depth-1)))
+            return part() + by + bytes([start[bits]+rng.randrange(10, 15)])
+        if kind == "set":  # Compilers test a byte against a set of characters with (1 << n) & mask.
+            ones, mask = (constant(bits, rng.choice((1, rng.randrange(1 << bits), rng.choice(NUMBERS[bits])))) for _ in range(2))
+            entry = ones + word(bits, rng.choice((0, depth-1))) + bytes([start[bits]+rng.choice((10, 10, 11, 12, 13, 14))])
+            return b"".join(rng.choice(((entry, mask), (mask, entry)))) + bytes([start[bits]+rng.choice((7, 7, 8, 9))])
         if kind == "sign":  # Spread the sign of a ^ b over the word, perhaps after an extension.
             return (part() + part() + bytes([start[bits]+9]) + rng.choice((b"", *extend[bits])) +
                     constant(bits, rng.choice((6, 7, 14, 15, 30, 31, 62, 63))) + bytes([start[bits]+11]))

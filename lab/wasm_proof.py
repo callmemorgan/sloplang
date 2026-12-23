@@ -144,23 +144,36 @@ def binary(proof, op, bits, x, y, live):
             return x + mask - 2*(x % (mask+1))
         if not hasattr(ops, "Int2BV"):
             return bit_logic.Words(ops).expand("^", x, y, 0, width-1)
-    if 10 <= op <= 12 and (count := constant(ops, y)) is not None:
-        factor = 1 << (count % bits)
-        if op == 10:
-            return x*factor
-        return (signed(ops, x, bits) if op == 11 else x) / factor
+    if 10 <= op <= 14:
+        count = constant(ops, y)
+        if count is not None:
+            return shifted(ops, op, x, count % bits, bits)
+        # Only the low bits of an amount count, so try everything they can hold.
+        amount, result = proof.amount(y, bits, live), ops.IntVal(0)
+        for k in reversed(range(bits)):
+            result = ops.If(amount == k, shifted(ops, op, x, k, bits), result)
+        return result
+    if not 7 <= op <= 9:
+        raise Invalid("unknown integer operation")
     # Mixed bit operations require full bit-vector semantics. If the
     # solver cannot discharge a conversion the build stays unproved.
-    if not hasattr(ops, "Int2BV"):
-        raise Invalid("this bit operation requires a bit-vector proof")
     a, b = ops.Int2BV(x, bits), ops.Int2BV(y, bits)
-    if 7 <= op <= 9:
-        return ops.BV2Int((operator.and_, operator.or_, operator.xor)[op-7](a, b))
-    shift = b & (bits-1)
-    if 10 <= op <= 14:
-        shift_op = (operator.lshift, operator.rshift, ops.LShR, ops.RotateLeft, ops.RotateRight)[op-10]
-        return ops.BV2Int(shift_op(a, shift))
-    raise Invalid("unknown integer operation")
+    return ops.BV2Int((operator.and_, operator.or_, operator.xor)[op-7](a, b))
+
+
+def shifted(ops, op, x, k, bits):
+    """Shift or rotate a word by a known amount. Any bits above its width are dropped later."""
+    if k == 0:
+        return x
+    if op == 10:
+        return x*(1 << k)
+    if op == 11:
+        return signed(ops, x, bits) / (1 << k)
+    if op == 12:
+        return x / (1 << k)
+    if op == 14:
+        k = -k % bits  # Rotating right is the same as rotating left the rest of the way.
+    return x % (1 << (bits-k))*(1 << k) + x / (1 << (bits-k))
 
 
 def body(proof, data, exits, *, rounds=0):
@@ -258,7 +271,7 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
     frames = [loop or Block() for loop in outer]
     stack = []
     or_value = xor_value = masked = None
-    extended = {}
+    extended, tables = {}, {}
 
     def pop(expect=None):
         if not stack:
@@ -290,6 +303,19 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
 
     def flag(test):
         stack.append((32, ops.If(test, 1, 0)))
+
+    def table(index, bits, x, y):
+        """List what this instruction gives for each amount of a shift, if every result is a constant.
+
+        Compilers test a byte against a set of characters with (1 << n) & mask.
+        """
+        if index >= 10 and constant(ops, x) is not None and constant(ops, y) is None:
+            return proof.amount(y, bits, live), [constant(ops, shifted(ops, index, x, k, bits) % (1 << bits)) for k in range(bits)]
+        for word, other in ((x, y), (y, x)):
+            if index == 7 and id(word) in tables and (mask := constant(ops, other)) is not None:
+                _, amount, values = tables[id(word)]
+                return amount, [n & mask for n in values]
+        return None
 
     command = proof.name == "_start"
     closed = False
@@ -478,6 +504,16 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
                 if count is not None and count % bits >= narrow-1:
                     push(bits, ops.If(machine_words.xor_sign(a, b, narrow), -1, 0))
                     continue
+            if (found := table(index, bits, x, y)) is not None:
+                amount, values = found
+                usual = max(values, key=values.count)
+                word = ops.IntVal(usual)
+                for k in reversed(range(bits)):
+                    if values[k] != usual:
+                        word = ops.If(amount == k, values[k], word)
+                stack.append((bits, word))
+                tables[id(word)] = word, amount, values
+                continue
             push(bits, binary(proof, index, bits, x, y, live))
             if index == 7 and or_value:
                 empty = machine_words.masked_or_zero(ops, x, y, or_value, bits)

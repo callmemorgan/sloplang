@@ -267,7 +267,7 @@ verified-code:
 
 verified-wasm:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
-	    lab.test_wasm_proof lab.test_wasm_memory lab.test_wasm_loops lab.test_caller_promises
+	    lab.test_wasm_proof lab.test_wasm_memory lab.test_wasm_loops lab.test_byte_sets lab.test_caller_promises
 
 verified-library:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \

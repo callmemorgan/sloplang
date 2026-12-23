@@ -51,19 +51,19 @@ def refuted_product(domain, condition):
         return False
 
 
-def refute(facts):
+def refute(facts, work=kernel.MAX_WORK):
     """Replay a proof that these facts are inconsistent, built from scratch."""
     question = replay_terms.encode(facts)
     if linked_ranges.needed(question):
-        if linked_ranges.answer(question, kernel.Budget()) is not None:
+        if linked_ranges.answer(question, kernel.Budget(work)) is not None:
             raise kernel.Invalid("the facts have a common solution")
         return
     question = slice_terms.lower(question)
-    steps = integer_search.refutation(division_kernel.InstructionProblem(question, kernel.Budget()), kernel.Budget())
-    division_kernel.InstructionProblem(question, kernel.Budget()).refute(steps, kernel.Budget())
+    steps = integer_search.refutation(division_kernel.InstructionProblem(question, kernel.Budget(work)), kernel.Budget(work))
+    division_kernel.InstructionProblem(question, kernel.Budget(work)).refute(steps, kernel.Budget(work))
 
 
-def implied(proof, guard, claim, ranges=()):
+def implied(proof, guard, claim, ranges=(), work=kernel.MAX_WORK):
     """Settle a helpful fact about one path, or give up."""
     condition = replay_terms.Implies(guard, claim)
     attempts = [lambda: [replay_terms.Not(condition)]]
@@ -74,7 +74,7 @@ def implied(proof, guard, claim, ranges=()):
     for attempt in attempts:
         try:
             if (question := attempt()) is not None:
-                refute([*proof.domain, *question])
+                refute([*proof.domain, *question], work)
                 return True
         except kernel.Invalid:
             continue

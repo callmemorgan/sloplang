@@ -39,6 +39,7 @@ The first goal is a small byte-search library that carries its own evidence. It 
 | V35 · Memory writes | Prove which bytes change and that every other byte stays the same. |
 | V36 · [Loops in linked code](verification.md#loops-in-linked-code) · Delivered | Prove `locate` for every input length, including its first state, each iteration, its progress and every exit. Reject a version that returns the last match. |
 | V36b · [More kinds of loops](verification.md#loops-in-linked-code) · Delivered | Prove loops that keep a flag, step through records or compare two slices at an offset. Keep proving every loop that V36 could. |
+| V36c · [Sets of characters](verification.md#what-the-checker-reads) · Delivered | Prove a check against several characters after the compiler turns it into a shift and a mask. Reject the code if any bit of the mask is wrong. |
 | V37 · Dynamic storage | Prove allocation, growth, copying, ownership and cleanup. |
 | V38 · Components | Combine separately checked libraries without losing what each one guarantees. |
 | V39 · [Programs that carry their evidence](verification.md#libraries-with-their-own-evidence) · First library delivered | Give the byte-search library to another computer. Check it there, offline, against the contract its user expects. Name everything the check still trusts. |

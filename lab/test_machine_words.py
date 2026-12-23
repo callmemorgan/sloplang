@@ -246,7 +246,8 @@ class WordTests(unittest.TestCase):
 
         for ops in (replay_terms, z3):
             x, y = ops.Int("x"), ops.Int("y")
-            proof = SimpleNamespace(ops=ops, require=lambda *args: None, operand=lambda term, **options: term)
+            proof = SimpleNamespace(ops=ops, require=lambda *args: None, operand=lambda term, **options: term,
+                                    amount=lambda word, bits, live: word % bits)
             for bits, op in product((32, 64), range(15)):
                 top = (1 << bits)-1
                 constants = (0, 1, 5, 6, 7, 0xff00, top//2, top//2+1, top-5, top-1, top)
@@ -255,13 +256,7 @@ class WordTests(unittest.TestCase):
                 sides = [(left, right), (right, left), (left, left)]
                 sides += [pair for word in words for pair in ((left, word), (word, left), (word, words[2]))]
                 for (first, one), (second, two) in sides:
-                    try:
-                        term = wasm_proof.binary(proof, op, bits, first, second, ops.BoolVal(True))
-                    except wasm_proof.Invalid:
-                        # Without Z3 there is no rotation, and no shift by an unknown amount.
-                        shifts = op in (10, 11, 12) and not ops.is_int_value(second)
-                        self.assertTrue(ops is replay_terms and (op > 12 or shifts), (op, first, second))
-                        continue
+                    term = wasm_proof.binary(proof, op, bits, first, second, ops.BoolVal(True))
                     for a, b in ((0, 9), (1, 0), (5, 3), (6, top), (255, 5), (top//2, 32), (top//2+1, top), (top, 1)):
                         n, m = one(a, b), two(a, b)
                         if 3 <= op <= 6 and m == 0 or op == 3 and (n, m) == (top//2+1, top):
