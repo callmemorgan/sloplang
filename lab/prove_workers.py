@@ -26,6 +26,13 @@ ROOT = Path(__file__).resolve().parents[1]
 MODEL = "d77843293a61ee93d8b8615706ad03c51297a993673382d12f8b916e67eef5b9"
 RUNTIME = "2627cbaa465d31b450e460058e94d311c9b4cef9c343b714d26f86f112f9edc6"
 CMP = r"(==|!=|<=|>=|<|>)"
+LIMIT = 32
+
+
+def check_limit():
+    """The runtime refuses more workers than the models allow for."""
+    if f"\n#define SLOP_JOB_LIMIT {LIMIT}\n" not in (ROOT / "bootstrap/process.h").read_text():
+        raise ValueError("review changed worker limit and protocol model")
 
 
 def read_sources():
@@ -65,7 +72,7 @@ def check_width(f, bits, evidence=None):
     ops, p = model("workers", "QF_LIA", evidence)
     maximum = 2**bits - 1
     slots, issued, next_id, drafts = ops.Ints("slots issued next drafts")
-    limit = ops.And(slots > 0, slots <= 32)
+    limit = ops.And(slots > 0, slots <= LIMIT)
 
     # All pending numbers lie in [next_id, issued). A draft reserves one
     # previously idle slot. Dead workers can reduce available capacity.
@@ -145,6 +152,7 @@ def verify(source=None):
     else:
         from prove_range import OPTIONS
 
+    check_limit()
     facts = extract(read_sources() if source is None else source)
     return {
         "proved": "worker queue, publication and selection safety model",

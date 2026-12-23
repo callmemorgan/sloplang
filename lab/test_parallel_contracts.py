@@ -251,12 +251,13 @@ fn main()->usize ensures out==0 = {
 
     def test_altered_runtime_and_damaged_visitor_links_are_not_trusted(self):
         original = Path.read_bytes
-        for before, after in ((b"pool->published != start", b"pool->published == start"),
-                              (b"pool->next = end", b"pool->next = start"),
-                              (b"visit(pool->context", b"visit(NULL")):
+        for name, before, after in (("chunks.h", b"pool->published != start", b"pool->published == start"),
+                                    ("chunks.h", b"pool->next = end", b"pool->next = start"),
+                                    ("chunks.h", b"visit(pool->context", b"visit(NULL"),
+                                    ("runtime.h", b"s.data + lo", b"s.data")):
             def changed(path):
                 raw = original(path)
-                return raw.replace(before, after) if path.name == "chunks.h" else raw
+                return raw.replace(before, after) if path.name == name else raw
             with patch.object(Path, "read_bytes", changed):
                 self.verify(ECHO, "chunk_model")
         self.entry.write_text(COUNT)

@@ -1,8 +1,10 @@
 """Challenge the worker model at the acknowledgement and ownership boundaries."""
 
+from pathlib import Path
 import unittest
+from unittest.mock import patch
 
-from lab import prove_workers as workers
+from lab import prove_receipts as receipts, prove_workers as workers
 
 
 class WorkerProof(unittest.TestCase):
@@ -43,3 +45,10 @@ class WorkerProof(unittest.TestCase):
             self.assertIn(before, original)
             with self.subTest(change=after), self.assertRaisesRegex(ValueError, "review"):
                 workers.verify(original.replace(before, after))
+
+    def test_a_larger_worker_limit_requires_review(self):
+        read = Path.read_text
+        with patch.object(Path, "read_text", lambda path: read(path).replace("JOB_LIMIT 32", "JOB_LIMIT 64")):
+            for check in (workers.verify, lambda: receipts.check(64)):
+                with self.assertRaisesRegex(ValueError, "review changed worker limit"):
+                    check()

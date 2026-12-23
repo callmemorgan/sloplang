@@ -13,9 +13,10 @@ from lab import prove_scan as scan
 from tools.focus import DEFAULT_COMPILER, ROOT, declarations, native
 
 
-# Reviewed definitions from Bytes through equal, plus the parser's C helpers.
-# These digests force review on drift. They do not verify the C implementation.
-HELPERS = "8e731f77998a1d333069b1690fcf7103418e37e1129b9da323dc0eeb8635e05f"
+# Reviewed definitions from Bytes through equal, the unchecked read and the
+# parser's C helpers. These digests force review on drift. They do not verify
+# the C implementation.
+HELPERS = "a0d189ca4ff6d97e68db5481c1d0b6d4ed7f0354ccd950eefde2865b90ddef30"
 HOST_HELPERS = "7cc669b43665e023abb1745b35390f6d1f0306ac5376fc404515c2f8afc5247a"
 PRIMITIVES = {"contains": ["Bytes", "u8"], "starts_with": ["Bytes", "usize", "Bytes"]}
 PREDICATES = {"letter": ("c", "u8"), "digit": ("c", "u8"),
@@ -29,7 +30,8 @@ MINIMUM = {"word": 1, "has_exponent": 1, "exponent": 1, "fraction": 1,
 
 def check_runtime():
     runtime = (ROOT / "bootstrap/runtime.h").read_bytes().replace(b"\r\n", b"\n")
-    helpers = scan.reviewed_bytes(runtime, b"static inline size_t sl_widen(")
+    helpers = (scan.reviewed_bytes(runtime, b"static inline size_t sl_widen(")
+               + scan.reviewed_section(runtime, b"#ifdef SLOP_KEEP_CHECKS\n#define SL_AT_PROVEN(", b"#endif"))
     if sha256(helpers).hexdigest() != HELPERS:
         raise ValueError("review changed runtime helpers")
     host = (ROOT / "bootstrap/host.h").read_bytes().replace(b"\r\n", b"\n")

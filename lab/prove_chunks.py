@@ -13,7 +13,7 @@ else:
 CHUNK = 256 * 1024
 WORKERS = 32
 ROOT = Path(__file__).resolve().parents[1]
-MODEL = "7a8f5f90b635f91d6ae0af53a8ff3acfbe93433d02d2002f1b2db9bf280ca7f1"
+MODEL = "3e32ada7f989adbe401e64ca0bc52f974d81767ab072dba61a1ca24bfe42bb81"
 
 
 def source_digest():
@@ -22,8 +22,10 @@ def source_digest():
                  "bootstrap/byte_search.h"):
         fingerprint.update((ROOT / path).read_bytes().replace(b"\r\n", b"\n"))
     runtime = (ROOT / "bootstrap/runtime.h").read_bytes().replace(b"\r\n", b"\n")
-    start = runtime.index(b"#define SLOP_OUTPUT_GROUPS")
-    fingerprint.update(runtime[start:runtime.index(b"static inline void sl_write_byte(", start)])
+    for first, end in ((b"#define SLOP_OUTPUT_GROUPS", b"static inline void sl_write_byte("),
+                       (b"static inline Bytes slice(", b"\n}")):
+        start = runtime.index(first)
+        fingerprint.update(runtime[start:runtime.index(end, start)])
     return fingerprint.hexdigest()
 
 

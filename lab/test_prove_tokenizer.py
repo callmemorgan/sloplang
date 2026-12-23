@@ -185,6 +185,7 @@ class TokenizerProof(unittest.TestCase):
         read = Path.read_bytes
         for old, new, reason in (
             (b"word.len <= s.len - at", b"true", "changed runtime helpers"),
+            (b"((s).data[(i)])", b"((s).data[(i)+1])", "changed runtime helpers"),
             (b"strlen(token.kind)", b"0", "changed parser host helpers"),
             (b"return token.end;", b"return 0;", "changed parser host helpers"),
             (b"return token.end; }", b"return token.end; } /* longer line */", "changed parser host helpers"),

@@ -59,7 +59,7 @@ def check_width(f, bits, evidence=None):
     maximum = 2**bits-1
     issued, next_id, number, jobs = ops.Ints("issued next number jobs")
     queue = ops.And(0 <= next_id, next_id <= issued, issued <= maximum-2,
-                   1 <= jobs, jobs <= 32, issued-next_id <= jobs)
+                   1 <= jobs, jobs <= crew.LIMIT, issued-next_id <= jobs)
     sent = ops.Not(ops.Or(f["sent"](number, issued), f["reserved"](number, maximum-2)))
     p.prove("accept only the next admitted sequence", ops.And(queue, 0 <= number, number <= maximum),
             sent == ops.And(number == issued, number < maximum-2))
@@ -104,6 +104,7 @@ def check_width(f, bits, evidence=None):
 
 
 def check(bits, evidence=None):
+    crew.check_limit()
     protocol, consumer = sources()
     guards = crew.extract(protocol, runtime_only=True)
     transport = crew.check_width(guards, bits, evidence)

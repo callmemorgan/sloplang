@@ -103,6 +103,8 @@ class CopyProof(unittest.TestCase):
 
     def test_unreviewed_code_and_inconclusive_checks_fail(self):
         for code in (self.runtime + "\n", self.runtime.replace("free(item);", ""),
+                     self.runtime.replace("(Bytes){data, len}", "(Bytes){data, len - 1}"),
+                     self.runtime.replace("slop_stdin_eof || feof(stdin)", "true"),
                      self.runtime.replace("sink->fd = -1;", ""), self.runtime.replace("O_EXCL", "0")):
             with self.assertRaisesRegex(ValueError, "review"):
                 flow.runtime_facts(code)
