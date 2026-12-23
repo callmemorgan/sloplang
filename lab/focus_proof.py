@@ -361,7 +361,12 @@ def explain(info):
         lines.append("The worker contracts bound the total but leave its exact value open.")
     if info.get("witness") == "count":
         lines.append("The count rules admit this case. The bytes may need further checks to reproduce it.")
-    if info.get("witness") == "induction":
+    if "memory_pages" in info:
+        lines.append(f'The WebAssembly call is {name}({",".join(map(str, info["abi_inputs"]))}) with '
+                     f'{count(info["memory_pages"], "page")} of memory.')
+    if info.get("witness") == "induction" and info["code"] == "code_loop":
+        lines.append("Slop could not rule out this state at the start of an iteration. An actual run might never reach it.")
+    elif info.get("witness") == "induction":
         for head in info["loop_heads"]:
             lines.append(f'Loop at byte {head["start"]} admits {json.dumps(head["values"])}')
         lines.append("The invariant allows this state. An actual run might never reach it.")

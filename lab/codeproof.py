@@ -4,30 +4,43 @@ from dataclasses import dataclass
 import re
 
 if __package__:
-    from .contracts import Check, Function, Program, Rejected, values
+    from .contracts import Check, Function, Program, Rejected, Slice, values
     from .focus_proof import Failure
     from .induction import loops
 else:
-    from contracts import Check, Function, Program, Rejected, values
+    from contracts import Check, Function, Program, Rejected, Slice, values
     from focus_proof import Failure
     from induction import loops
 
 
 OPTIONS = {"random_seed": 0, "rlimit": 1_000_000}
 MAX_EXPORTS = 64
+PAGE = 65536  # bytes in a WebAssembly page, and the most pages a memory can have
 
 
 def fail(code, message, **extra):
     raise Failure(code, message, fields={"category": "proof", "code": code, "message": message, **extra})
 
 
-def local_computation(program, fn):
+def walk(node):
+    yield node
+    for child in node.args:
+        yield from walk(child)
+
+
+def byte_slice(ty, mode):
+    """Either spelling of a byte slice that the function can only read."""
+    return (ty, mode) in (("u8", "borrowed"), ("Bytes", "values"))
+
+
+def local_computation(program, fn, *, wasm=False):
     """Allow internal mutation only behind a closed or scalar-by-value boundary."""
     # No caller supplies writable storage. A mut parameter on a helper
     # refers to a local value, and the source checker verifies each loan.
     # The linked code must still pass the same instruction and effect checks.
     scalar = {*program.bounds, "Bool"}
-    if any(mode != "values" or ty not in scalar for _, ty, mode in fn.params):
+    slices = [name for name, ty, mode in fn.params if wasm and byte_slice(ty, mode)]
+    if any((mode != "values" or ty not in scalar) and name not in slices for name, ty, mode in fn.params):
         return False
     todo = [fn.symbol]
     seen = set()
@@ -38,8 +51,8 @@ def local_computation(program, fn):
         seen.add(symbol)
         current = program.functions[symbol]
         if (set(current.effects) - {"state"} or current.stdin or symbol in program.recursive or
-                symbol in program.static.sites or current.body.uses_arrays(skip_assert_literals=True)
-                or any(loops(current.body)) or program.output.used[symbol]):
+                symbol in program.static.sites or program.output.used[symbol] or not wasm and any(loops(current.body))
+                or not slices and current.body.uses_arrays(skip_assert_literals=True)):
             return False
         todo.extend(program.runtime_calls[current.symbol])
     return True
@@ -78,7 +91,7 @@ def check_export_name(name):
         fail("code_export", f"invalid or reserved export name {name!r}")
 
 
-def export(program, name, *, local=False):
+def export(program, name, *, local=False, wasm=False):
     check_export_name(name)
     matches = [fn for fn in program.functions.values() if fn.public and not fn.template and
                fn.name == name and (not local or fn.file == 0)]
@@ -86,8 +99,17 @@ def export(program, name, *, local=False):
         fail("code_export", f"expected one public, non-generic function named {name}")
     fn = matches[0]
     scalar = {*program.bounds, "Bool"}
-    if fn.pre or not local_computation(program, fn) or fn.result not in scalar or len(fn.params) > 32:
-        fail("code_export", f"{name} needs scalar values, no external effects, no loops and no preconditions")
+    if fn.pre:
+        fail("code_export", f"{name} has a precondition, but nothing makes an outside caller respect it. "
+             "Export a function that accepts any arguments")
+    if not local_computation(program, fn, wasm=wasm) or fn.result not in scalar:
+        needs = ("scalar values or read-only byte slices, no external effects and no recursion" if wasm else
+                 "scalar values, no external effects and no loops")
+        fail("code_export", f"{name} needs {needs}")
+    if (words := sum(1+byte_slice(ty, mode) for _, ty, mode in fn.params)) > 32:
+        fail("code_export", f"{name} takes {words} machine words of arguments. The limit is 32, and a slice takes two")
+    if any(n.kind == "NAME" and n.text == "count_byte" for clause in fn.post for n in walk(clause)):
+        fail("code_export", f"the contract of {name} counts bytes, which the instruction checker cannot do yet")
     if not re.fullmatch(r"[0-9]+_[A-Za-z0-9_]+", fn.symbol):
         fail("code_export", f"invalid compiler symbol for {name}")
     return fn
@@ -114,8 +136,11 @@ class Profile:
         if name == "_start":
             return (), ()
         fn = self.exports[name]
-        params = tuple(max(32, self.width(ty)) for _, ty, _ in fn.params)
-        return params, (max(32, self.width(fn.result)),)
+        params = []
+        for _, ty, mode in fn.params:
+            # A slice travels as its address and its length in bytes.
+            params.extend([32, 32] if byte_slice(ty, mode) else [max(32, self.width(ty))])
+        return tuple(params), (max(32, self.width(fn.result)),)
 
     def decode(self, raw, ty):
         if ty == "Bool":
@@ -125,13 +150,13 @@ class Profile:
         return self.program.ops.If(n < modulus//2, n, n-modulus) if ty.startswith("i") else n
 
 
-def library_profile(program, names):
+def library_profile(program, names, *, wasm=False):
     if not names or len(names) != len(set(names)) or len(names) > MAX_EXPORTS:
         fail("code_export", f"choose between one and {MAX_EXPORTS} distinct export names")
-    return Profile(program, None, {name: export(program, name, local=True) for name in names})
+    return Profile(program, None, {name: export(program, name, local=True, wasm=wasm) for name in names})
 
 
-def profile(program, names=(), *, required=False):
+def profile(program, names=(), *, required=False, wasm=False):
     if len(names) != len(set(names)) or len(names) > MAX_EXPORTS:
         fail("code_export", f"choose up to {MAX_EXPORTS} distinct export names")
     try:
@@ -149,7 +174,7 @@ def profile(program, names=(), *, required=False):
         if required or names:
             fail("code_profile", "a code proof needs a loop-free command with no external effects")
         return None
-    return Profile(program, status, {name: export(program, name) for name in names}, method)
+    return Profile(program, status, {name: export(program, name, wasm=wasm) for name in names}, method)
 
 
 def engine(spec, integer_refutations=0):
@@ -162,20 +187,33 @@ def engine(spec, integer_refutations=0):
 
 
 def finish_paths(proof, cases):
-    """Prove coverage and verify each possible return under its own guard."""
+    """Prove coverage and verify each possible return under its own guard.
+
+    A case without a result is a trap. Its own obligation already shows
+    that valid input never gets there.
+    """
     ops = proof.ops
     if len(cases) == 1 and ops.is_true(cases[0][0]):
         proof.finish(cases[0][1])
         return
     proof.require(ops.Or(*(guard for guard, _ in cases)), "can fail to return")
     for guard, result in cases:
-        if not ops.is_false(ops.simplify(guard)):
+        if result is not None and not ops.is_false(ops.simplify(guard)):
             proof.finish(result, guard=guard)
 
 
 class Obligation:
-    """One raw ABI input per parameter. No caller promise can narrow this domain."""
-    def __init__(self, spec, name):
+    """Any raw ABI input for each parameter. No caller promise can narrow this domain.
+
+    A byte slice names a range of one memory whose size and contents are
+    also arbitrary. Slices may overlap, since nothing in these profiles
+    can write to memory. The code has to stop, and may only stop, when a
+    range reaches past the end of memory.
+    """
+    trial = False
+    loop = None  # Only a trial follows a single loop.
+
+    def __init__(self, spec, name, pages=(1, PAGE)):
         self.ops = spec.program.ops
         self.spec = spec
         self.name = name
@@ -196,10 +234,25 @@ class Obligation:
         # appearances of d in the signed remainder n - trunc_div(n,d)*d.
         self.simplify_words = split or spec.program.replaying
         self.product_guards = split and fn.node.nonlinear()
+        self.split_paths = self.product_guards or any(byte_slice(ty, mode) for _, ty, mode in params)
         self.integer_refutations = 0
         self.result_check = None
         self.expected = None
-        for i, ((param, ty, _), bits) in enumerate(zip(params, self.params, strict=True)):
+        self.memory = self.ops.Array("machine_memory", self.ops.IntSort(), self.ops.IntSort())
+        self.regions = []
+        self.reads = set()   # positions of the instructions that read memory
+        self.loops = set()   # and of the loops that can repeat
+        self.arbitrary_words = 0
+        abi = iter(enumerate(self.params))
+        for param, ty, mode in params:
+            if byte_slice(ty, mode):
+                start, length = (self.ops.Int(f"machine_arg_{i}") for i, _ in (next(abi), next(abi)))
+                self.parts.extend(((start, 32), (length, 32)))
+                raw.extend((start, length))
+                self.regions.append((start, length))
+                self.inputs[param] = Slice("u8", self.memory, start, length, [])
+                continue
+            i, bits = next(abi)
             width = spec.width(ty) if split and ty != "Bool" else bits
             word = self.ops.Int(f"machine_arg_{i}")
             self.parts.append((word, width))
@@ -212,8 +265,42 @@ class Obligation:
             raw.append(word)
             self.inputs[param] = spec.decode(word, ty)
         self.raw = tuple(raw)
-        self.domain = [self.ops.And(0 <= arg, arg < 1 << bits) for arg, bits in self.parts]
+        self.valid = self.ops.BoolVal(True)
+        limits = []
+        if self.regions:
+            # The host can grow the memory between calls, up to the declared maximum or 4 GiB.
+            self.pages = self.ops.Int("machine_pages")
+            self.parts.append((self.pages, PAGE.bit_length()))
+            limits.append(self.ops.And(pages[0] <= self.pages, self.pages <= pages[1]))
+            self.valid = self.ops.And(*(start+length <= PAGE*self.pages for start, length in self.regions))
+        self.domain = [self.ops.And(0 <= arg, arg < 1 << bits) for arg, bits in self.parts] + limits
+        self.arguments = tuple(self.domain)
+        self.ranges = []  # loop facts that use all(...), kept apart because they cost the most
         self.count = 0
+        if self.split_paths:
+            # A quantified claim keeps its terms as written, so start clean.
+            self.inputs = {name: value if isinstance(value, Slice) else self.simplify(value)
+                           for name, value in self.inputs.items()}
+
+    def contract(self, fn):
+        """Evaluate the clauses of a function about linked memory."""
+        from .address_ranges import Addresses
+        check = Check(self.spec.program, fn)
+        if self.regions:
+            check.ops = Addresses(self.ops)
+        return check
+
+    def simplify(self, term):
+        from . import machine_words
+        return machine_words.simplify(self.ops, term, self.parts, self.signed_parts)
+
+    def arbitrary(self, bits):
+        """A machine word with no known value, such as a local at the top of a loop."""
+        word = self.ops.Int(f"machine_word_{self.arbitrary_words}")
+        self.arbitrary_words += 1
+        self.parts.append((word, bits))
+        self.domain.append(self.ops.And(0 <= word, word < 1 << bits))
+        return word
 
     def operand(self, value, *, path=None, magnitudes=False):
         if self.spec.program.replaying:
@@ -280,16 +367,128 @@ class Obligation:
         solver.set(**OPTIONS)
         solver.add(query.translate(context))
         outcome = solver.check()
+        # Most claims need only the bounds above. Add ranges if they do not
+        # settle it. A contract can also read cells that the code never loads.
+        for fact in (z3.And(*self.ranges), self.every_byte()) if self.regions else ():
+            if outcome == z3.unsat:
+                break
+            solver.add(fact.translate(context))
+            outcome = solver.check()
         if outcome == z3.unknown:
             fail("code_unknown", f"could not decide the code proof for {self.name}",
                  function=self.name, detail=solver.reason_unknown())
         if outcome != z3.unsat:
-            model = solver.model().translate(query.ctx)
-            if original is not condition and not z3.is_false(model.eval(original, model_completion=True)):
+            model = solver.model()
+            for limit in (0, 1, 2, 4, 8) if self.regions else ():
+                # A short slice is easier to read. The claim has already failed.
+                small = z3.And(*(length <= limit for _, length in self.regions))
+                if solver.check(small.translate(context)) == z3.sat:
+                    model = solver.model()
+                    break
+            model = model.translate(query.ctx)
+            if original is not condition and not self.breaks(model, original):
                 fail("code_unknown", "could not confirm the original instruction witness", function=self.name)
-            fail("code_mismatch", f"{self.name} {message}", function=self.name, witness="executable",
-                 inputs=values(model, self.inputs), abi_inputs=[values(model, arg) for arg in self.raw],
-                 outcome=values(model, observed))
+            self.mismatch(model, message, observed)
+
+    def every_byte(self):
+        """Each address holds a byte, whatever the host wrote there."""
+        cell = self.ops.Int("cell")
+        return self.ops.ForAll(cell, self.ops.And(0 <= self.memory[cell], self.memory[cell] <= 255))
+
+    def breaks(self, model, claim):
+        """Confirm that an assignment violates a claim as it stood before any rewriting."""
+        import z3
+
+        if z3.is_false(model.eval(claim, model_completion=True)):
+            return True
+        # Evaluation leaves a quantifier as it is. Fix every input and ask again.
+        terms = [part for part, _ in self.parts] + ([self.memory] if self.regions else [])
+        solver = z3.Solver()
+        solver.set(**OPTIONS)
+        solver.add(*self.domain, *self.ranges, *(term == model.eval(term, model_completion=True) for term in terms), z3.Not(claim))
+        return solver.check() == z3.sat
+
+    def mismatch(self, model, message, observed):
+        """Report inputs for which the linked code breaks a requirement."""
+        if self.loops:
+            # The state at the top of a loop may be one that never occurs.
+            fail("code_loop", f"cannot prove every iteration of {self.name}. It {message}", function=self.name,
+                 witness="induction", inputs=values(model, self.inputs), outcome=values(model, observed))
+        memory = {"memory_pages": values(model, self.pages)} if self.regions else {}
+        fail("code_mismatch", f"{self.name} {message}", function=self.name, witness="executable",
+             inputs=values(model, self.inputs), abi_inputs=[values(model, arg) for arg in self.raw],
+             **memory, outcome=values(model, observed))
+
+    def stop(self, guard):
+        """A trap may only refuse a slice that reaches past the end of memory."""
+        if self.regions:
+            self.require(self.ops.Implies(guard, self.ops.Not(self.valid)), "can stop on valid input")
+        else:
+            self.require(self.ops.Not(guard), "can reach a WebAssembly trap")
+
+    def implied(self, guard, claim, ranges=()):
+        """Try to settle a useful fact about one path. Failure costs nothing but time."""
+        ops = self.ops
+        if self.spec.program.replaying:
+            from . import linked_integer
+            return linked_integer.implied(self, guard, claim, ranges)
+        import z3
+        context = z3.Context()
+        probe = z3.Solver(ctx=context)
+        probe.set(random_seed=0, rlimit=200_000)
+        probe.add(z3.And(*self.domain, guard, ops.Not(claim)).translate(context))
+        if probe.check() == z3.unsat:
+            return True
+        if not ranges:
+            return False
+        probe.add(z3.And(*ranges).translate(context))
+        return probe.check() == z3.unsat
+
+    def unwrapped(self, word, guard, otherwise):
+        """The sum behind a 32-bit word, if it stays in range on this path."""
+        from . import machine_words
+        total = machine_words.unwrapped(self.ops, self.simplify(word), 32)
+        if total is not None and self.implied(guard, self.ops.And(0 <= total, total < 1 << 32)):
+            return total
+        return otherwise
+
+    def exact(self, word, guard):
+        return self.unwrapped(word, guard, self.simplify(word))
+
+    def load(self, address, offset, size, guard):
+        """Read little-endian bytes that belong to a single argument.
+
+        The rule covers every read, even one whose result goes unused.
+        """
+        ops = self.ops
+        address = self.exact(address, guard)
+        if offset:
+            # The sum is exact. An address past 4 GiB traps, never wraps.
+            address += offset
+        inside = ops.Or(*(ops.And(start <= address, address+size <= start+length)
+                          for start, length in self.regions))
+        self.require(ops.Implies(guard, ops.And(self.valid, inside)), "can read outside its arguments",
+                     address=address, bytes=ops.IntVal(size))
+        return self.word(address, size)
+
+    def word(self, address, size):
+        ops = self.ops
+        word = None
+        for i in range(size):
+            byte = self.memory[address+i if i else address]
+            # Each address in the model holds a byte, whatever the host wrote.
+            self.domain.append(ops.And(0 <= byte, byte <= 255))
+            word = byte if word is None else word + byte*(1 << 8*i)
+        return word
+
+    def settle(self):
+        """A weak postcondition can admit two different implementations.
+
+        Justify equality once by the contract, or compare on every path.
+        """
+        if self.result_check is None:
+            from . import exact_result
+            self.result_check, self.expected = exact_result.plan(self, self.spec.exports[self.name])
 
     def finish(self, result, *, guard=None):
         def check_return(claim, message, **outcome):
@@ -300,21 +499,23 @@ class Obligation:
                          status=result)
             return
         fn = self.spec.exports[self.name]
+        if self.regions:
+            check_return(self.valid, "can return for a slice outside memory")
+        if self.split_paths and guard is not None:
+            result = self.exact(result, guard)
         out = self.spec.decode(result, fn.result)
+        if self.split_paths:
+            out = self.simplify(out)
         # Narrow returns must be properly extended to the ABI width. In
         # particular a true predicate promises the integer 1, never 2.
         canonical = self.ops.If(out, 1, 0) if fn.result == "Bool" else out % (1 << self.results[0])
         check_return(result == canonical, "can return a noncanonical value", raw=result)
-        check = Check(self.spec.program, fn)
+        check = self.contract(fn)
         for clause in fn.post:
             promise = check.predicate(clause, {**self.inputs, "out": out}, self.inputs)
             check_return(promise, "can violate its Slop postcondition", out=out)
 
-        # A weak postcondition can admit two different implementations.
-        # Justify equality once by the contract, or compare on every path.
-        if self.result_check is None:
-            from . import exact_result
-            self.result_check, self.expected = exact_result.plan(self, fn)
+        self.settle()
         if self.expected is not None:
             check_return(out == self.expected, "returns a different value from the checked Slop source",
                          out=out, source=self.expected)
@@ -324,6 +525,11 @@ class Obligation:
                "obligations": self.count}
         if self.name != "_start":
             fn = self.spec.exports[self.name]
-            row.update(file=self.spec.program.paths[fn.file], parameter_types=[ty for _, ty, _ in fn.params],
+            row.update(file=self.spec.program.paths[fn.file],
+                       parameter_types=["[u8]" if byte_slice(ty, mode) else ty for _, ty, mode in fn.params],
                        result_type=fn.result, result_check=self.result_check)
+            if self.regions:
+                row["reads"] = len(self.reads)
+            if self.loops:
+                row["loops"] = len(self.loops)
         return row

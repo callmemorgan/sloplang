@@ -222,9 +222,9 @@ class WordTests(unittest.TestCase):
                     try:
                         term = wasm_proof.binary(proof, op, bits, first, second, ops.BoolVal(True))
                     except wasm_proof.Invalid:
-                        # Without Z3 there is no rotation, and no AND or shift of two unknown words.
-                        unknown = not any(map(ops.is_int_value, (first, second)[op > 9:]))
-                        self.assertTrue(ops is replay_terms and (op > 12 or unknown and op in (7, 10, 11, 12)), op)
+                        # Without Z3 there is no rotation, and no shift by an unknown amount.
+                        shifts = op in (10, 11, 12) and not ops.is_int_value(second)
+                        self.assertTrue(ops is replay_terms and (op > 12 or shifts), (op, first, second))
                         continue
                     for a, b in ((0, 9), (1, 0), (5, 3), (6, top), (255, 5), (top//2, 32), (top//2+1, top), (top, 1)):
                         n, m = one(a, b), two(a, b)

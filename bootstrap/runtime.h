@@ -81,7 +81,12 @@ static inline uint8_t at(Bytes s, size_t i) {
 
 static inline Bytes slice(Bytes s, size_t lo, size_t hi) {
     require(lo <= hi && hi <= s.len, "slice out of range");
+#ifdef SLOP_WASM_STANDALONE
+    // A checked module has no data section, so an empty slice keeps its address.
+    return (Bytes){s.len ? s.data + lo : s.data, hi - lo};
+#else
     return (Bytes){s.len ? s.data + lo : (const uint8_t *)"", hi - lo};
+#endif
 }
 
 static inline bool sl_contains(Bytes s, uint8_t c) {

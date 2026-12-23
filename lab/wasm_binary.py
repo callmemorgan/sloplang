@@ -84,20 +84,22 @@ class Reader:
         return (tuple(self.width() for _ in range(self.count(32))),
                 tuple(self.width() for _ in range(self.count(1))))
 
-    def limits(self, cap):
+    def limits(self, cap, most):
+        """A declared size and the largest it can grow to."""
         flag = self.byte()
         if flag not in (0, 1):
             raise Invalid("unsupported limits")
         minimum = self.count(cap)
-        if flag and self.count(cap) < minimum:
+        maximum = self.integer() if flag else most
+        if not minimum <= maximum <= most:
             raise Invalid("invalid limits")
-        return minimum
+        return minimum, maximum
 
 
 @dataclass(frozen=True)
 class Module:
     exits: bool
-    pages: int
+    pages: tuple  # the size of the memory at the start and at most
     bodies: dict
 
 
@@ -112,7 +114,8 @@ def read(data, signatures):
     while not source.done():
         tag = source.byte()
         if tag <= previous or tag not in (1, 2, 3, 4, 5, 6, 7, 10):
-            raise Invalid(f"unexpected WebAssembly section {tag}")
+            why = ". It holds stored data, such as the bytes of a literal" if tag in (11, 12) else ""
+            raise Invalid(f"unexpected WebAssembly section {tag}{why}")
         previous = tag
         sections[tag] = source.block()
     if not {1, 3, 5, 7, 10} <= sections.keys():
@@ -148,11 +151,11 @@ def read(data, signatures):
         refs = sections[4]
         if refs.integer() != 1 or refs.byte() != 0x70:
             raise Invalid("unexpected table declaration")
-        refs.limits(1)
+        refs.limits(1, 1)
     memory = sections[5]
     if memory.integer() != 1:
         raise Invalid("expected a single private memory")
-    pages = memory.limits(256)
+    pages = memory.limits(256, 65536)
     if 6 in sections:
         glob = sections[6]
         if glob.integer() != 1 or glob.width() != 32 or glob.byte() != 1 or glob.byte() != 0x41:

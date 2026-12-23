@@ -1,3 +1,4 @@
+use std.arithmetic.{Overflow}
 use std.offsets.{element_at}
 
 // Read the first byte of a fixed-width row after a header.
@@ -9,6 +10,22 @@ pub fn first_byte(in data:[u8],header width:usize,count index:isize)->u8 !{}
   Err(e) => 0
 }
 
+// For callers that cannot promise a complete table, return their fallback.
+pub fn first_byte_or(in data:[u8],header width:usize,count index:isize,fallback:u8)->u8 !{}
+  ensures out==(if width>0 && 0<=index<count && header+count*width<=data.len
+                then data[header+index*width] else fallback)
+= {
+  prove 0<=index<count ==> count*width>=0
+  if width==0 || index<0 || index>=count || header>data.len { return fallback }
+  match usize(count) *? width {
+    Ok(size) => if size<=data.len-header then first_byte(data,header,width,count,index) else fallback,
+    Err(e) => fallback
+  }
+}
+
 fn main()->usize !{}
   ensures out==0
-= if first_byte("id:ABCD",3,2,2,1)==67 then 0 else 1
+= {
+  let rows="id:ABCD"
+  if first_byte(rows,3,2,2,1)==67 && first_byte_or(rows,3,2,3,2,63)==63 then 0 else 1
+}

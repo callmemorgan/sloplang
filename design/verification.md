@@ -339,7 +339,7 @@ For a [signed day count](../GUIDE.md#split-a-signed-day-count), the compiler can
 
 ### Ranges in linked code
 
-[Counting complete pairs](../GUIDE.md#count-complete-pairs) checks a range up to the value the instructions return. Slop accepts `all` in the contracts of scalar exports and in the contract for a command's exit status. The restrictions on the executable body and the calling convention still apply. For example, the [slice scan](../examples/contracts/max_index.slop) has a source proof and takes a borrowed slice, which the linked checker cannot accept as an argument.
+[Counting complete pairs](../GUIDE.md#count-complete-pairs) checks a range up to the value the instructions return. Slop accepts `all` in the contracts of scalar exports and in the contract for a command's exit status. The restrictions on the executable body and the calling convention still apply. For example, the [slice scan](../examples/contracts/max_index.slop) has a source proof. The linked checkers cannot accept it because it reads 32-bit integers and has a precondition.
 
 Without Z3, the [search](../lab/linked_ranges.py) uses integer bounds and Boolean assignments to suggest [range instances](../lab/range_instances.py). The [range checker](../lab/range_kernel.py) has to prove that no failing input exists or verify a complete counterexample. The instructions determine the question. A source proof, an unchecked suggestion or an exhausted search cannot establish the answer.
 
@@ -377,9 +377,9 @@ Outside the supported source profile the standard build verifies the source and 
 
 ## Local state in linked code
 
-The [source verifier](../lab/contracts.py) allows a function to update a local variable or pass it to a helper with a writable parameter. It checks the loans and the helper's contract. For a linked-code check, a command takes no arguments and an exported function accepts only integers and Booleans by value. The function can update local copies without changing the caller’s memory.
+The [source verifier](../lab/contracts.py) allows a function to update a local variable or pass it to a helper with a writable parameter. It checks the loans and the helper's contract. For a linked-code check, a command takes no arguments. An exported function accepts integers and Booleans by value, and a WebAssembly library can also [read byte slices](#reading-a-slice). The function can update local copies without changing the caller’s memory.
 
-The [shared eligibility check](../lab/codeproof.py) follows executable calls. It permits `state` and excludes all other effects, including allocation and I/O. The instruction checkers still reject ordinary memory accesses. In a freestanding build, a failed runtime check produces a trap. An executable proof must rule out every reachable trap.
+The [shared eligibility check](../lab/codeproof.py) follows executable calls. It permits `state` and excludes all other effects, including allocation and I/O. The instruction checkers still reject writes to ordinary memory and any read outside a slice argument. In a freestanding build, a failed runtime check produces a trap. An executable proof must rule out every reachable trap.
 
 The [two-transfer command](../examples/contracts/balance.slop) has one observable result, its exit status. Its source proof covers the intermediate balances. To check both balances in linked code, the [exported example](../GUIDE.md#check-a-transfer-in-linked-code) lets the caller choose either result. The linked proof covers all four argument words. It makes no claim about a function that receives pointers to the caller's balances.
 
@@ -417,15 +417,43 @@ A [WebAssembly library](../GUIDE.md#build-a-verified-webassembly-library) uses `
 
 ### Calling an exported function
 
-Request a public, non-generic function by its unambiguous name. It can take at most 32 scalar arguments by value and must return one scalar. It must have no preconditions. The same [limits on effects](#local-state-in-linked-code), loops, recursion and array operations apply to the export and its callees. Up to 64 exports may be requested.
+Request a public, non-generic function by its unambiguous name. Each argument is an integer, a Boolean or a read-only [byte slice](#reading-a-slice). Together they can use at most 32 machine words, and a slice uses two. The function must return one integer or Boolean and must have no preconditions. The same [limits on effects](#local-state-in-linked-code) and recursion apply to the export and its callees. They can use loops, and they can read arrays if the export takes a byte slice. You can request up to 64 exports.
 
 Each argument or result is a WebAssembly `i32`, except that Slop's 64-bit integers use `i64`. Narrow inputs use their low bits. Signed integers use two's complement and any nonzero Boolean input means true. A narrow result must be zero-extended or sign-extended according to its type. Boolean results must be zero or one. The checker considers every bit pattern at the interface, including high bits that make no difference to a narrow input.
 
+### Reading a slice
+
+A `[u8]` or `Bytes` argument arrives as two `i32` words: the address of its first byte and its length. The launcher wraps the function in a short range check. It adds both words in 64-bit arithmetic and traps if the slice reaches past the end of memory. The checker does not trust this wrapper. It checks the wrapper's instructions along with the rest.
+
+The [checker](../lab/codeproof.py) models memory as one array of unknown bytes. Its size is also unknown because a caller can grow it between calls, up to 4 GiB or a smaller maximum that the module declares. Slices can sit anywhere and overlap. In the contract, `src[i]` means the byte at the slice's address plus `i`.
+
+- Every byte of every load must lie inside a single slice argument. This includes wide loads and loads whose result the code throws away.
+- If a slice goes outside memory, the function must trap before it reads anything. Its instructions cannot trap for any other reason. An engine can still stop a call on its own, for example when it runs out of stack.
+- Stores, `memory.grow`, shared memories and data segments are rejected. Nothing can change the bytes during a call.
+
+The [tests](../lab/test_wasm_memory.py) shift an address, widen a load, drop a range check and let a 32-bit sum wrap. They also make hundreds of small edits to a working function. Every edited module that the checker accepts has to agree with a real engine at the edges of memory.
+
+### Loops in linked code
+
+A compiler can rename a loop's variables, combine them and move the test to the end. It can also copy a helper's loop into the function that calls it. The source invariant still says what matters, but it no longer matches the instructions. The [checker](../lab/wasm_loops.py) looks for facts that do.
+
+1. Forget the value of every local that the loop can change.
+2. Guess facts about those locals. Most guesses come from a source invariant with machine expressions in place of its variables. The others are simple bounds, such as a counter staying below a slice's length.
+3. Drop any guess that is false on entry or that one iteration can break. Repeat until the rest support each other.
+4. Find a number that gets smaller each time the loop repeats and never goes below zero. That shows the loop has to stop.
+5. Prove the surviving facts again, this time as ordinary obligations. Use only those facts to check the reads, traps and results inside the loop and after it.
+
+A wrong guess can stop a proof but never complete one. When a proof fails, the state that broke it might never occur. The report then says `witness: induction`. Slop also follows the first four iterations exactly as written. If that turns up an input that really fails, the report shows its arguments and the size of memory instead. The same run catches a loop that repeats without changing anything.
+
+Slop builds these modules without jump tables, which need data in memory. It also avoids unrolling loops of unknown length, because unrolling makes them harder to follow. The search tries up to 128 guesses. It assumes nothing about a loop inside another loop, so most nested loops are refused. So are contracts that use `count_byte`. A function that takes a slice needs a contract that [allows one result](#what-a-contract-leaves-open) for each input.
+
+The [tests](../lab/test_wasm_loops.py) prove one search written with an index, with a moving address, with a countdown and two bytes at a time. They also prove functions that leave the search to a helper. They reject versions that return the last match, skip a byte, stop early, read past the end or never finish. Node then confirms that the reported inputs really fail. In a JSON report, `reads` and `loops` count the load instructions and loops in each function.
+
 ### What the checker reads
 
-The [binary reader](../lab/wasm_binary.py) checks the module structure, signatures, exports and the complete list of bodies. Every body must correspond to an export. A command exports `_start` and may call the WASI `proc_exit` service as its final action. A library has no `_start` and no imports. Neither form allows an automatic start section. The memory, optional table and stack pointer are inaccessible to the supported instructions.
+The [binary reader](../lab/wasm_binary.py) checks the module structure, signatures, exports and the complete list of bodies. Every body must correspond to an export. A command exports `_start` and may call the WASI `proc_exit` service as its final action. A library has no `_start` and no imports. Neither form allows an automatic start section. The optional table and stack pointer are inaccessible to the supported instructions. Memory is too, unless the function takes a slice.
 
-The [instruction checker](../lab/wasm_proof.py) models each operand at its machine width. It handles integer arithmetic, comparisons, shifts, bit operations, conversions, locals and `select`. It follows forward branches to enclosing blocks, handles `if` with or without `else` and checks early returns. Blocks must have empty input and result stacks. The checker rules out traps on every reachable path and rejects memory operations, loops and internal calls. Limits include 1 MiB per module, 256 locals including arguments, 64 nested blocks, 128 `br` or `br_if` instructions and 2,048 instructions per body. [Tests](../lab/test_wasm_proof.py) change the linked code, check malformed modules and compare operations against a separate WebAssembly engine.
+The [instruction checker](../lab/wasm_proof.py) models each operand at its machine width. It handles integer arithmetic, comparisons, shifts, bit operations, conversions, locals, `select` and [integer loads](#reading-a-slice). It follows branches to enclosing blocks and [loops](#loops-in-linked-code), handles `if` with or without `else` and checks early returns. Blocks must have empty input and result stacks. The checker accounts for traps on every reachable path and rejects stores and internal calls. Limits include 1 MiB per module, 256 locals including arguments, 64 nested blocks, 128 `br` or `br_if` instructions and 2,048 instructions per body. [Tests](../lab/test_wasm_proof.py) change the linked code and check malformed modules. They also read random code with unknown inputs and compare the result with a separate WebAssembly engine.
 
 `--recheck` reads the saved bytes without executing them. It checks the current contracts, requested interface and [exact return values](#exact-export-results). This check says nothing about how the file was built or who built it. It trusts the source front end, the decoder, the translation to logic, the proof checker and any solver used. The execution environment must have enough resources to instantiate the module. Checking a command covers its exit status and relies on WASI exit behavior. Each requested scalar export also has a proof of its return value.
 

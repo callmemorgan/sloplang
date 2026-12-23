@@ -34,9 +34,9 @@ The first goal is a small byte-search library that carries its own evidence. It 
 | --- | --- |
 | V33a · [What a contract leaves open](verification.md#what-a-contract-leaves-open) · Delivered | Show two allowed results for one input, prove there is only one, or say the search was inconclusive. Check every example without a solver. Say when a body fails because no result could meet its contract. |
 | V33b · [Compare two versions](verification.md#comparing-two-versions) · Delivered | Accept a stricter contract. Catch a new version that promises less or asks its callers for more, and show an input that proves it. |
-| V34 · Memory reads | Prove the linked `peek` and the row read. Accept equivalent instructions. Reject a shifted address, a wide read that crosses the end of the input and an extra read whose result is thrown away. |
+| V34 · [Memory reads](verification.md#reading-a-slice) · Delivered | Prove the linked `peek` and the row read. Accept equivalent instructions. Reject a shifted address, a wide read that crosses the end of the input and an extra read whose result is thrown away. |
 | V35 · Memory writes | Prove which bytes change and that every other byte stays the same. |
-| V36 · Loops in linked code | Prove `locate` for every input length, including its first state, each iteration, its progress and every exit. Reject a version that returns the last match. |
+| V36 · [Loops in linked code](verification.md#loops-in-linked-code) · Delivered | Prove `locate` for every input length, including its first state, each iteration, its progress and every exit. Reject a version that returns the last match. |
 | V37 · Dynamic storage | Prove allocation, growth, copying, ownership and cleanup. |
 | V38 · Components | Combine separately checked libraries without losing what each one guarantees. |
 | V39 · Programs that carry their evidence | Give the byte-search library to another computer. Check it there, offline, against the contract its user expects. Name everything the check still trusts. |

@@ -1,16 +1,17 @@
 """Linked range claims need fresh proofs about the actual instructions."""
 
 from itertools import product
+import random
 import shutil
 import unittest
 from unittest.mock import patch
 
 import z3
 
-from lab import (certificates, certified_exit, codeproof, integer_kernel as kernel, integer_search,
-                 linked_ranges, machine_words, range_kernel, replay_terms as rt, test_byte_contracts as binary,
-                 test_linked_proof as linked, test_verified as builds, test_wasm_proof as fixtures, verified,
-                 wasm_proof)
+from lab import (address_ranges, certificates, certified_exit, codeproof, integer_kernel as kernel,
+                 integer_search, linked_ranges, machine_words, range_kernel, replay_terms as rt,
+                 test_byte_contracts as binary, test_linked_proof as linked, test_verified as builds,
+                 test_wasm_proof as fixtures, verified, wasm_proof)
 from tools import certify
 
 
@@ -31,6 +32,28 @@ def claim(i, lo, hi, body):
 
 def decide(expr):
     return linked_ranges.answer(rt.encode([expr]), kernel.Budget())
+
+
+def python(ops, term, bound=()):
+    """Write a term of either language as a Python expression. Its ranges cover a few small indexes."""
+    op, args = address_ranges.operands(ops, term)
+    if op == "forall":
+        name, body = args if ops is rt else (f"k{len(bound)}", term.body())
+        return f"all({python(ops, body, (*bound, name))} for {name} in range(-10, 60))"
+    if ops is rt and op in ("Int", "int", "bool", "array"):
+        return str(args[0])
+    if ops is z3 and z3.is_var(term):
+        return bound[-1-z3.get_var_index(term)]
+    if not args:
+        return str(term)
+    left, *rest = (python(ops, arg, bound) if ops.is_expr(arg) else str(arg) for arg in args)
+    if op == "read":
+        return f"{left}[{rest[0]}]"
+    if not rest:
+        return f"({'not' if op == 'not' else '-'} {left})"
+    if op in ("and", "or"):
+        return "(" + f" {op} ".join((left, *rest)) + ")"
+    return f"(not {left} or {rest[0]})" if op == "=>" else f"({left} {'==' if op == '=' else op} {rest[0]})"
 
 
 class RangeProofs(unittest.TestCase):
@@ -92,9 +115,59 @@ class RangeProofs(unittest.TestCase):
         with patch.object(range_kernel, "MAX_INSTANCES", 0), self.assertRaises(kernel.Unsupported):
             decide(expr)
         with self.assertRaises(kernel.Unsupported):
-            decide(rt.ForAll(i, rt.Array("a", "Int", "Int")[i]>=0))
-        with self.assertRaises(kernel.Unsupported):
             decide(rt.ForAll(i, rt.Bool("x")))
+
+    def test_addresses_say_the_same_as_indexes(self):
+        claims = {
+            "a slice": lambda ops, i: ops.Implies(ops.And(0 <= i, i < n(ops)), m(ops)[p(ops)+i] < 3),
+            "the index first": lambda ops, i: ops.Implies(ops.And(0 <= i, i < n(ops)), m(ops)[i+p(ops)] < 3),
+            "steps on either side": lambda ops, i: ops.Implies(ops.And(2 <= i, i <= n(ops)), m(ops)[p(ops)+(i-2)+1] < 3),
+            "a difference": lambda ops, i: ops.Implies(ops.And(0 <= i, i < n(ops)), m(ops)[(q(ops)+i)-p(ops)] < 3),
+            "two slices": lambda ops, i: ops.Implies(ops.And(0 <= i, i < n(ops)), m(ops)[p(ops)+i] == m(ops)[q(ops)+i]),
+            "the index as a value": lambda ops, i: ops.Implies(ops.And(0 <= i, i < n(ops)), m(ops)[p(ops)+i] <= i),
+            "an address without a start": lambda ops, i: ops.Implies(ops.And(0 <= i, i < n(ops)), m(ops)[i] < 3),
+            "a mirrored slice": lambda ops, i: ops.Implies(ops.And(0 <= i, i < n(ops)), m(ops)[p(ops)-i] < 3),
+            "every other byte": lambda ops, i: ops.Implies(ops.And(0 <= i, i < n(ops)), m(ops)[p(ops)+2*i] < 3),
+            "a range inside": lambda ops, i: ops.Implies(ops.And(0 <= i, i < n(ops)), ops.ForAll(
+                ops.Int("j"), ops.Implies(ops.And(0 <= ops.Int("j"), ops.Int("j") < i),
+                                          m(ops)[q(ops)+ops.Int("j")] <= m(ops)[p(ops)+i]))),
+            # The inner index is unknown outside its range, so it can't become part of a start.
+            "both indexes in one address": lambda ops, i: ops.Implies(ops.And(0 <= i, i < n(ops)), ops.ForAll(
+                ops.Int("j"), ops.Implies(ops.And(0 <= ops.Int("j"), ops.Int("j") < n(ops)-i),
+                                          m(ops)[p(ops)+(i+ops.Int("j"))] <= m(ops)[q(ops)+ops.Int("j")]))),
+            "both, then one": lambda ops, i: ops.Implies(ops.And(0 <= i, i < n(ops)), ops.ForAll(
+                ops.Int("j"), ops.Implies(ops.And(0 <= ops.Int("j"), ops.Int("j") < n(ops)-i),
+                                          m(ops)[p(ops)+(i+ops.Int("j"))] <= m(ops)[p(ops)+i]))),
+        }
+        m = lambda ops: ops.Array("m", ops.IntSort(), ops.IntSort())
+        n, p, q = (lambda ops, name=name: ops.Int(name) for name in "npq")
+        rng = random.Random(34)
+        for ops in (z3, rt):
+            for name, claim in claims.items():
+                plain, moved = (python(ops, terms.ForAll(ops.Int("i"), claim(terms, ops.Int("i"))))
+                                for terms in (ops, address_ranges.Addresses(ops)))
+                # Only a sum of the index and a start can become an address.
+                self.assertEqual("m[k0]" in moved or "m[i]" in moved,
+                                 name not in ("a mirrored slice", "every other byte", "both indexes in one address"))
+                answers = set()
+                for _ in range(60):
+                    inputs = {"m": rng.choices(range(5), (4, 4, 4, 1, 1), k=80), "n": rng.randrange(5),
+                              "p": rng.randrange(30, 40), "q": rng.randrange(40, 50)}
+                    expected = eval(plain, inputs)
+                    self.assertEqual(eval(moved, inputs), expected, (name, inputs))
+                    answers.add(expected)
+                self.assertEqual(answers, {False, True}, name)
+
+    def test_ranges_can_read_one_memory(self):
+        cells, i = rt.Array("a", "Int", "Int"), rt.Int("i")
+        # An assignment is a default byte and any exceptions to it.
+        self.assertEqual(decide(claim(i, 0, 3, cells[i]>=1)), [[1, []]])
+        self.assertIsNone(decide(rt.And(claim(i, 0, 3, cells[i]>=1), cells[2]==0)))
+        # The next byte is outside the claim, so it can still be zero.
+        default, cases = decide(rt.And(claim(i, 0, 3, cells[i]>=1), cells[3]==0))[0]
+        known = dict(cases)
+        self.assertEqual(known.get(3, default), 0)
+        self.assertTrue(all(known.get(n, default) >= 1 for n in range(3)))
 
 
 class LinkedRanges(unittest.TestCase):

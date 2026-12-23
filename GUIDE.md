@@ -694,7 +694,13 @@ sed 's/data\[at\]/data[at+width]/' examples/contracts/row_byte.slop >build/bad-r
 ./slop check build/bad-read.slop --no-z3
 ```
 
-The edit reads the next row. Slop finds a failing case with one byte, one row and index 0. The [saved WebAssembly proof](examples/contracts/row_byte-wasm.proof) covers the source. The linked-code checker does not yet cover the slice read.
+The edit reads the next row. Slop finds a failing case with one byte, one row and index 0.
+
+`first_byte` relies on its caller to check the table. An outside caller can't make that promise, so the same file also has `first_byte_or`. It accepts any arguments. If the width is zero, the row does not exist or the table does not fit in `data`, it returns a fallback. Slop can check its linked WebAssembly for every slice, header, width, count and index. See how to [call a library that reads your bytes](#search-your-bytes-with-a-verified-library).
+
+```sh
+./slop wasm examples/contracts/row_byte.slop --library first_byte_or --no-z3 -o build/row.wasm
+```
 
 ## Remember a value for a proof
 
@@ -1021,7 +1027,7 @@ The [lookup helper](examples/contracts/lookup.slop) reads `window[i]`. The contr
   --target wasm32-wasi --recheck examples/contracts/window-wasm.proof
 ```
 
-The module has no `main`. Here `--library` selects the function and `--target` fixes the word size. Expect four witnesses, six refutations and zero solver queries. This checks the [source proof](design/verification.md#slice-certificates). The linked-code checkers still require scalar arguments by value.
+The module has no `main`. Here `--library` selects the function and `--target` fixes the word size. Expect four witnesses, six refutations and zero solver queries. This checks the [source proof](design/verification.md#slice-certificates). The linked-code checkers accept [byte slices](#search-your-bytes-with-a-verified-library) but not slices of wider integers.
 
 ## Find the first maximum
 
@@ -1511,9 +1517,9 @@ console.log(fits_range(192,64,256), fits_range(192,65,256))
 JS
 ```
 
-This prints `1 0`. Each `usize` is 32 bits on this target. The library imports nothing and exports only the requested functions and memory. The checked functions cannot access that memory.
+This prints `1 0`. Each `usize` is 32 bits on this target. The library imports nothing and exports only the requested functions and memory. These functions take only numbers, so they cannot access that memory.
 
-Use `--library NAME` to choose the first export. Add `--export NAME` for each additional public scalar function in the entry file. Repeat the same first name and full list when rechecking. For example, you can export [both parts of a signed week calculation](examples/contracts/weeks.slop).
+Use `--library NAME` to choose the first export. Add `--export NAME` for each additional public function in the entry file. Repeat the same first name and full list when rechecking. For example, you can export [both parts of a signed week calculation](examples/contracts/weeks.slop).
 
 ```sh
 ./slop wasm examples/contracts/weeks.slop --library weeks --export extra_days --no-z3 -o build/weeks.wasm
@@ -1525,6 +1531,48 @@ To save a source proof, pass the same target and `--library` name. The second co
 ./slop certify std/bounds.slop --target wasm32-wasi --library fits_range --no-z3 -o build/bounds.proof
 ./slop wasm std/bounds.slop --library fits_range --proof build/bounds.proof --recheck build/bounds.wasm
 ```
+
+## Search your bytes with a verified library
+
+A library can also read bytes that belong to its caller. This [search](examples/contracts/newline.slop) returns the position of the first matching byte, or the length if there is none.
+
+```slop
+pub fn locate(in src:[u8],needle:u8)->usize !{}
+  ensures (out<=src.len && (out==src.len || src[out]==needle)
+           && all(0,out,|j| src[j]!=needle))
+```
+
+Build it, then check the finished module again without Zig.
+
+```sh
+./slop wasm examples/contracts/newline.slop --library locate --no-z3 -o build/search.wasm
+./slop wasm examples/contracts/newline.slop --library locate --no-z3 --recheck build/search.wasm
+```
+
+WebAssembly passes a slice as two numbers: the address of its first byte and its length. Copy your bytes into the exported memory and pass both.
+
+```sh
+node - <<'JS'
+const fs = require("node:fs")
+const mod = new WebAssembly.Module(fs.readFileSync("build/search.wasm"))
+const {memory,locate} = new WebAssembly.Instance(mod, {}).exports
+const text = new TextEncoder().encode("id,name\n42,Ada\n")
+new Uint8Array(memory.buffer).set(text)
+console.log(locate(0,text.length,10), locate(0,text.length,33))
+JS
+```
+
+This prints `7 15`. The first line ends at position 7. The text has no exclamation mark, so the second call returns its length.
+
+Slop proves these facts about the finished module for any memory contents, any address and any length:
+
+- It returns the position that the contract describes.
+- It reads only the bytes in your slice. A read counts even if the code ignores the result.
+- It never writes to memory, so you can put your bytes anywhere.
+- It finishes, however long the slice is.
+- If the slice reaches past the end of memory, the call stops with a trap before reading anything.
+
+Slices can be `[u8]` or `Bytes`. A function can take several, and they can overlap. Its contract has to settle on one result for each input, and [`--outcomes`](#see-what-a-contract-leaves-open) tells you if it does. The function can't have a `requires` clause, because nothing makes an outside caller respect it. The contract can't use `count_byte`, and Slop usually can't follow a loop with another loop inside. The code can't compare a slice with `==` or call `contains`, `find_byte` or `is_ascii` yet, so write a loop for those. Read [how the checker follows a loop](design/verification.md#loops-in-linked-code) for the details. This interface is new and might change.
 
 ## Prove a product and a division
 

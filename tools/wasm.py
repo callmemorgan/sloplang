@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "wasm32-wasi"
+# Unrolling a loop of unknown length hides its invariant, and a jump table
+# needs a data section. Loops with a small fixed count can still disappear.
+PLAIN = ("-fno-jump-tables", "-mllvm", "-unroll-runtime=false", "-mllvm", "-unroll-allow-partial=false")
 
 if not __package__:
     sys.path.insert(0, str(ROOT))
@@ -21,6 +25,8 @@ from lab import verified
 
 def standalone(code, spec):
     """Expose the requested functions and add a freestanding entry for commands."""
+    from lab import codeproof
+
     lines = ['#undef main']
     if not spec.library:
         lines.extend((
@@ -36,10 +42,20 @@ def standalone(code, spec):
     for i, (name, fn) in enumerate(spec.exports.items()):
         inputs, (width,) = spec.signature(name)
         params = ", ".join(f"uint{bits}_t a{j}" for j, bits in enumerate(inputs)) or "void"
-        args = ", ".join(f"a{j}" for j in range(len(inputs)))
-        lines.extend((f'__attribute__((export_name("{name}")))',
-                      f'uint{width}_t slop_export_{i}({params}) {{',
-                      f'    return sl_{fn.symbol}({args});', '}'))
+        lines.extend((f'__attribute__((export_name("{name}")))', f'uint{width}_t slop_export_{i}({params}) {{'))
+        args = []
+        words = iter(f"a{j}" for j in range(len(inputs)))
+        for _, ty, mode in fn.params:
+            word = next(words)
+            if codeproof.byte_slice(ty, mode):
+                # Refuse a range that leaves memory before touching any byte.
+                # Use 64 bits, since both a sum and a full memory pass 2**32.
+                size = next(words)
+                lines.append(f"    if ((uint64_t){word} + {size} > (uint64_t)__builtin_wasm_memory_size(0) * "
+                             f"{codeproof.PAGE}u) __builtin_trap();")
+                word = f"((Bytes){{(const uint8_t *)(uintptr_t){word}, {size}}})"
+            args.append(word)
+        lines.extend((f'    return sl_{fn.symbol}({", ".join(args)});', '}'))
     prefix = b"#define SLOP_WASM_STANDALONE 1\n#define main slop_hosted_entry\n"
     return prefix + code + ("\n".join(lines) + "\n").encode()
 
@@ -51,9 +67,14 @@ def compile_module(zig, code, candidate, standalone_code):
         # Use the ordinary C headers at compile time. A separate link
         # discards the hosted main and all unused runtime services.
         obj = candidate.with_suffix(".o")
-        subprocess.run([*cc, "-c", "-o", obj], input=code, check=True)
-        subprocess.run([*flags, "-nostdlib", "-Wl,--no-entry,-z,stack-size=65536",
-                        "-s", obj, "-o", candidate], stdin=subprocess.DEVNULL, check=True)
+        subprocess.run([*cc, *PLAIN, "-c", "-o", obj], input=code, check=True)
+        link = subprocess.run([*flags, "-nostdlib", "-Wl,--no-entry,-z,stack-size=65536",
+                               "-s", obj, "-o", candidate], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        if missing := sorted(set(re.findall(rb"undefined symbol: (\w+)", link.stderr))):
+            raise verified.Failure("code_link", f"the linked code needs {b', '.join(missing).decode()} from the C library, "
+                                   "which this checker cannot follow. Compare or search the bytes in a loop")
+        sys.stderr.buffer.write(link.stderr)
+        link.check_returncode()
     else:
         subprocess.run([*cc, "-s", "-o", candidate], input=code, check=True)
 
@@ -96,10 +117,10 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
                                        subject=library or "main")
         code, report, program = verified.build_unit(command, library=library is not None, proof=proof, no_z3=no_z3)
         if library is not None:
-            spec = codeproof.library_profile(program, (library, *exports))
+            spec = codeproof.library_profile(program, (library, *exports), wasm=True)
             report["artifact"] = "wasm_library"
         else:
-            spec = codeproof.profile(program, exports, required=require_code or recheck is not None)
+            spec = codeproof.profile(program, exports, required=require_code or recheck is not None, wasm=True)
         if recheck is not None:
             # This invocation has no evidence of which C (if any) produced
             # a saved module. Report only identities we actually checked.
@@ -155,7 +176,7 @@ def main():
     parser.add_argument("--library", action="append", metavar="NAME",
                         help="prove a library with NAME as its first export, no main needed")
     parser.add_argument("--export", action="append", default=[], metavar="NAME",
-                        help="export a public scalar function and prove its machine instructions")
+                        help="export a public function of scalars and byte slices and prove its instructions")
     parser.add_argument("--json", action="store_true", help="print a machine-readable build report")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--verify", dest="policy", action="append_const", const=True,

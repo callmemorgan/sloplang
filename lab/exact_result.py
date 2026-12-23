@@ -5,8 +5,8 @@ result. For weaker contracts compare the actual linked return with the
 source checker's symbolic value for these exact arguments.
 """
 
-from . import division_kernel, integer_kernel as kernel, integer_search, replay_terms
-from .contracts import Check, Marker, Option, Outcome, Union
+from . import division_kernel, integer_kernel as kernel, integer_search, replay_terms, slice_terms
+from .contracts import Check, Marker, Option, Outcome, Slice, Union
 from .data_types import Product
 from .proof_calls import equation
 
@@ -14,7 +14,11 @@ from .proof_calls import equation
 def unique(proof, fn):
     """Refute the existence of two permitted results for the same inputs."""
     program, ops = proof.spec.program, proof.ops
-    facts = list(proof.domain)
+    facts = list(proof.arguments)
+    # A contract knows a slice only by its bytes and length. Ranges of one
+    # memory are a special case, so leave their addresses out.
+    inputs = {name: Slice("u8", ops.Array("source_"+name, ops.IntSort(), ops.IntSort()), ops.IntVal(0), value.length, [])
+              if isinstance(value, Slice) else value for name, value in proof.inputs.items()}
     results = []
     for side in ("left", "right"):
         raw = ops.Int("machine_result_"+side)
@@ -26,9 +30,8 @@ def unique(proof, fn):
             facts.extend((low <= raw, raw <= high))
             out = raw
         results.append(raw)
-        env = {**proof.inputs, "out": out}
         check = Check(program, fn)
-        facts.extend(check.predicate(c, env, proof.inputs) for c in fn.post)
+        facts.extend(check.predicate(c, {**inputs, "out": out}, inputs) for c in fn.post)
     facts.append(results[0] != results[1])
     return refutes(ops, facts)
 
@@ -44,6 +47,7 @@ def refutes(ops, facts):
         if any(op == "forall" for op, *_ in nodes):
             from . import linked_ranges
             return linked_ranges.answer(nodes, kernel.Budget()) is None
+        nodes = slice_terms.lower(nodes)
         problem = division_kernel.InstructionProblem(nodes, kernel.Budget())
         steps = integer_search.refutation(problem, kernel.Budget())
         division_kernel.InstructionProblem(nodes, kernel.Budget()).refute(steps, kernel.Budget())
@@ -250,6 +254,6 @@ def plan(proof, fn):
     result = direct(proof, fn)
     if result is None:
         from .codeproof import fail
-        fail("code_result", f"cannot prove one exact return value for {fn.name}. "
+        fail("code_result", f"cannot prove that the contract of {fn.name} allows only one result. "
              "Add a postcondition that determines the result for each input.", function=fn.name)
     return "body", result

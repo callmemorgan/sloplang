@@ -1,4 +1,4 @@
-"""Check evidence about linked instructions using only scalar word inputs."""
+"""Check evidence about linked instructions using word inputs and one memory."""
 
 from . import integer_kernel as kernel, local_ranges, range_kernel
 
@@ -18,8 +18,8 @@ def find(nodes, budget, *, values=None, hints=()):
 
 def answer(nodes, budget):
     """Return None for an impossibility or a checked assignment for existence."""
-    if any(sort != "Int" for sort, _ in range_kernel.inputs(nodes)):
-        raise kernel.Unsupported("linked ranges need scalar integer word parts")
+    if any(sort == "Bool" for sort, _ in range_kernel.inputs(nodes)):
+        raise kernel.Unsupported("linked ranges need integer word parts and arrays of bytes")
     result = find(nodes, budget)
     if result is None:
         return None

@@ -3,6 +3,7 @@
 from dataclasses import replace
 from hashlib import sha256
 import json
+import random
 import shlex
 import subprocess
 import sys
@@ -12,7 +13,7 @@ from unittest.mock import patch
 import z3
 
 from lab import codeproof, test_byte_contracts as binary, test_policy as policy, test_verified as builds
-from lab import verified, wasm_binary, wasm_proof
+from lab import linked_integer, verified, wasm_binary, wasm_proof
 from tools import wasm
 
 
@@ -22,8 +23,24 @@ TYPES = {32: b"\x7f", 64: b"\x7e"}
 STATUS = "fn main()->usize ensures out==0 = 0\n"
 
 
+# Words at the edges of the ranges and masks that the checker treats specially.
+NUMBERS = {bits: sorted({n % (1 << bits) for n in (0, 1, 2, 5, 6, 7, 31, 32, 127, 128, 255, 0x5a5a, 0xff00, 65535, 1 << 31,
+                                                   (1 << 31)-1, 1 << (bits-1), (1 << (bits-1))-1, -1, -6, -128)})
+           for bits in (32, 64)}
+
+
 def uleb(n):
     return bytes([n]) if n < 128 else bytes([128 | (n & 127)]) + uleb(n >> 7)
+
+
+def signed_leb(n):
+    out = bytearray()
+    while True:
+        byte, n = n & 127, n >> 7
+        done = n in (0, -1) and bool(byte & 64) == (n < 0)
+        out.append(byte | (0 if done else 128))
+        if done:
+            return bytes(out)
 
 
 def prefixed(b):
@@ -159,6 +176,8 @@ class CodeChecks(unittest.TestCase):
         for options in (("--export", "f"), ("--export", "unknown"), ("--export", "main")):
             result = self.call(*args, *options, "--json", status=1)
             self.assertEqual(json.loads(result.stderr)["code"], "code_export")
+        result = self.call("wasm", builds.EXAMPLES / "accept.slop", "--library", "accept", "-o", self.output, status=1)
+        self.assertIn(b"accept has a precondition, but nothing makes an outside caller respect it.", result.stderr)
         for source, reason in ((decl[4:], "code_export"),
                                (decl.replace("ensures", "requires x>0 ensures"), "code_export"),
                                (decl.replace("out==x", "out==1"), "postcondition"),
@@ -286,8 +305,22 @@ cp fixture "$2"
             self.assertEqual(raised.exception.fields["code"], "stale_context")
 
     def test_unknown_and_noncanonical_results_fail_closed(self):
+        proof = codeproof.Obligation(self.spec, "selected")
+        self.assertTrue(proof.implied(z3.BoolVal(True), z3.BoolVal(True)))
         with patch.object(z3.Solver, "check", return_value=z3.unknown):
             self.denied(module(), "code_unknown")
+            self.assertFalse(proof.implied(z3.BoolVal(True), z3.BoolVal(True)))
+        # A join that lost a path would leave some inputs without an answer.
+        code = bytes.fromhex("02 40 20 00 41 f4 03 49 0d 00 20 00 41 d8 04 49 0f 0b 41 00")
+        wasm_proof.validate(module(code), self.spec)
+        merge = wasm_proof.Block.merge
+
+        def forgetful(block, *state):
+            block.incoming.clear()
+            return merge(block, *state)
+
+        with patch.object(wasm_proof.Block, "merge", forgetful):
+            self.assertIn("can fail to return", self.denied(module(code), "code_mismatch")["message"])
         # True as a logical value, invalid as the raw representation of Bool.
         self.denied(module(SELECT+b"\x41\x02\x6c"), "code_mismatch")
 
@@ -365,6 +398,17 @@ cp fixture "$2"
             with self.assertRaises(verified.Failure) as issue:
                 codeproof.export(source_program(self.source), "f")
             self.assertEqual(issue.exception.fields["code"], "code_export")
+        # A slice takes two words.
+        for mode, ty, count, words in (("", "u8", 32, 32), ("", "u8", 33, 33), ("in ", "[u8]", 16, 32), ("in ", "[u8]", 17, 34)):
+            names = " ".join(f"p{i}" for i in range(count))
+            self.source.write_text(f"pub fn f({mode}{names}:{ty})->usize ensures out==1 = 1\n{STATUS}")
+            program = source_program(self.source)
+            if words == 32:
+                self.assertEqual(len(codeproof.export(program, "f", wasm=True).params), count)
+                continue
+            with self.assertRaises(verified.Failure) as issue:
+                codeproof.export(program, "f", wasm=True)
+            self.assertIn(f"takes {words} machine words", issue.exception.fields["message"])
 
 
 TYPED = """pub fn next(x:u8)->u8 !{} ensures out==(x+1)%256 = x +% 1
@@ -472,6 +516,9 @@ class Concrete:
     """Evaluate exactly the same expressions, with actual ABI words as inputs."""
     name = "selected"
     ops = z3
+    trial = False
+    loop = None
+    regions = ()
 
     def __init__(self, params, result, args):
         self.params = params
@@ -494,8 +541,162 @@ class Concrete:
         return {}
 
 
+class Unknown(codeproof.Obligation):
+    """Keep what the checker concludes for unknown inputs, so that it can be tried on real ones."""
+
+    def __init__(self, spec, name):
+        super().__init__(spec, name)
+        self.safe, self.returns = [], []
+
+    def require(self, condition, message, **observed):
+        self.safe.append(self.simplify(condition))
+
+    def finish(self, result, *, guard=None):
+        self.returns.append((self.ops.BoolVal(True) if guard is None else guard, self.simplify(result)))
+
+    def run(self, words):
+        """The word that these arguments return, or None if they reach a trap."""
+        ops, named = self.ops, {}
+        for part, bits in self.parts:
+            # A narrow argument has a separate name for the rest of its word.
+            name = str(part) if ops is z3 else part.args[0]
+            kind, index = name.rsplit("_", 1)
+            word = words[int(index)]
+            named[name] = word >> (self.params[int(index)]-bits) if kind == "machine_high" else word % (1 << bits)
+
+        def value(term):
+            if ops is not z3:
+                return linked_integer.value(term, named)
+            term = z3.simplify(z3.substitute(term, *((z3.Int(name), z3.IntVal(n)) for name, n in named.items())))
+            return z3.is_true(term) if z3.is_bool(term) else term.as_long()
+
+        if not all(map(value, self.safe)):
+            return None
+        result, = {value(result) for guard, result in self.returns if value(guard)}
+        return result
+
+
+def random_code(rng, widths, result):
+    """Instructions without a loop that leave one word, and the constants in them.
+
+    Any operand can be a constant, a flag or a local. The checker reads some
+    common patterns in a special way, so they appear here more often.
+    """
+    used = []
+
+    def constant(bits, n):
+        used.append(n)
+        return (b"\x41" if bits == 32 else b"\x42") + signed_leb(n-(1 << bits) if n >> (bits-1) else n)
+
+    def place(bits):
+        return bytes([rng.choice([i for i, width in enumerate(widths) if width == bits])])
+
+    def either(bits, depth):
+        """The word a | b and a number to test it against. Compilers check two bounds at once this way."""
+        edge = max(0, (1 << rng.randrange(bits+1))-rng.choice((0, 0, 1, 1, 2))) % (1 << bits)
+        edge = constant(bits, rng.choice((edge, edge, rng.choice(NUMBERS[bits]))))
+        pair = [word(bits, rng.choice((0, 0, depth-1))) for _ in range(2)]
+        return b"".join(pair) + bytes([start[bits]+8]), edge
+
+    def condition(depth):
+        """A word that a branch or a choice tests against zero."""
+        if rng.random() < .3:
+            return b"".join(either(32, depth)) + bytes([start[32]+7])
+        return word(32, depth)
+
+    def flag(depth):
+        bits = rng.choice((32, 64))
+        roll = rng.random()
+        if roll < .2:  # not always a flag
+            return constant(32, 1) + constant(32, rng.randrange(3)) + word(32, 0) + b"\x1b"
+        if roll < .6:
+            word_, edge = either(bits, depth)
+            return b"".join(rng.choice(((word_, edge), (edge, word_)))) + bytes([compare[bits]+rng.choice((4, 6, 8, 10))])
+        op = rng.randrange(11)
+        return word(bits, depth-1) + (word(bits, depth-1) if op else b"") + bytes([compare[bits]+op])
+
+    def word(bits, depth):
+        def part(width=bits):
+            return word(width, depth-1)
+
+        if depth <= 0 or rng.random() < .2:
+            return b"\x20"+place(bits) if rng.random() < .7 else constant(bits, rng.choice(NUMBERS[bits]))
+        kind = rng.choice(("arithmetic", "mask", "mask", "shift", "sign", "keep", "select", "extend", "convert", "flag"))
+        if kind == "arithmetic":
+            return part() + part() + bytes([start[bits]+rng.choice((0, 1, 2, 4, 6))])  # signed division is slow
+        if kind == "mask":
+            return part() + part() + bytes([start[bits]+rng.choice((7, 8, 9))])
+        if kind == "shift":
+            return part() + constant(bits, rng.randrange(2*bits)) + bytes([start[bits]+rng.choice((10, 11, 12))])
+        if kind == "sign":  # Spread the sign of a ^ b over the word, perhaps after an extension.
+            return (part() + part() + bytes([start[bits]+9]) + rng.choice((b"", *extend[bits])) +
+                    constant(bits, rng.choice((6, 7, 14, 15, 30, 31, 62, 63))) + bytes([start[bits]+11]))
+        if kind == "keep":  # Later code can read the word again from a local.
+            return part() + b"\x22" + place(bits)
+        if kind == "select":
+            return part() + part() + condition(depth-1) + b"\x1b"
+        if kind == "extend":
+            return part() + rng.choice(extend[bits])
+        if bits == 64:
+            return part(32) + rng.choice((b"\xac", b"\xad"))
+        if kind == "convert":
+            return part(64) + b"\xa7"
+        return flag(depth) if rng.random() < .5 else flag(depth) + flag(depth) + bytes([start[32]+rng.choice((7, 8, 9))])
+
+    def step():
+        """An assignment that some inputs skip."""
+        bits = rng.choice(widths)
+        store = word(bits, 2) + b"\x21" + place(bits)
+        if rng.random() < .5:
+            return condition(2) + b"\x04\x40" + store + b"\x0b"
+        return b"\x02\x40" + condition(2) + b"\x0d\x00" + store + b"\x0b"
+
+    start, compare = {32: 0x6a, 64: 0x7c}, {32: 0x45, 64: 0x50}
+    extend = {32: (b"\xc0", b"\xc1"), 64: (b"\xc2", b"\xc3", b"\xc4")}
+    return b"".join(step() for _ in range(rng.choice((0, 0, 1, 2)))) + word(result, 4), used
+
+
 @unittest.skipUnless(binary.NODE, "Node required to compare WebAssembly semantics")
 class InstructionTests(unittest.TestCase):
+    setUp = builds.VerifiedBuild.setUp
+
+    def compare_with_engine(self, jobs):
+        subprocess.run([binary.NODE, "-e", """
+const assert = require("node:assert/strict")
+for (const [bytes, widths, bits, cases] of JSON.parse(require("node:fs").readFileSync(0,"utf8"))) {
+    const fn = new WebAssembly.Instance(new WebAssembly.Module(Buffer.from(bytes,"hex"))).exports.selected
+    for (const [words, expected] of cases) {
+        const args = words.map((n,i) => widths[i]===32 ? Number(n) : BigInt(n))
+        if (expected===null) assert.throws(() => fn(...args), WebAssembly.RuntimeError)
+        else assert.equal(BigInt.asUintN(bits,BigInt(fn(...args))).toString(), expected, bytes+":"+words)
+    }
+}
+"""], input=json.dumps(jobs).encode(), check=True, timeout=30)
+
+    def test_random_code_on_unknown_words_matches_an_independent_engine(self):
+        """Shortcuts for masks, flags and constants apply only while the other operand is unknown."""
+        self.source.write_text("pub fn selected(a:u32,b:i32,c:u8,d:u64,e:i16)->u64 ensures out==0 = 0\n")
+        widths, rng = (32, 32, 32, 64, 32), random.Random(41)
+        command = verified.command_for(builds.COMPILER, builds.ROOT, self.source, target=wasm.TARGET, subject="selected")
+        specs = [codeproof.library_profile(verified.build_unit(command, library=True, no_z3=local)[2], ["selected"], wasm=True)
+                 for local in (False, True)]
+        jobs = []
+        for _ in range(400):
+            code, used = random_code(rng, widths, 64)
+            for spec in specs:
+                proof = Unknown(spec, "selected")
+                wasm_proof.body(proof, b"\x00"+code+b"\x0b", False)
+                cases = []
+                for _ in range(12):
+                    # Prefer words around one of the constants, where a wrong bound shows.
+                    near = rng.choice(used or [0])
+                    words = [rng.choice((0, 1, near-1, near, near, near+1, rng.choice(NUMBERS[bits]),
+                                         rng.randrange(1 << bits))) % (1 << bits) for bits in widths]
+                    answer = proof.run(words)
+                    cases.append(([str(n) for n in words], None if answer is None else str(answer)))
+                jobs.append([module(code, inputs=widths, result=64).hex(), widths, 64, cases])
+        self.compare_with_engine(jobs)
+
     def test_integer_instructions_against_an_independent_engine(self):
         jobs = []
 
@@ -527,14 +728,4 @@ class InstructionTests(unittest.TestCase):
         for opcode, src, dst in ((0xa7,64,32), (0xac,32,64), (0xad,32,64), (0xc0,32,32),
                                  (0xc1,32,32), (0xc2,64,64), (0xc3,64,64), (0xc4,64,64)):
             compare(a+bytes([opcode]), (src,), dst)
-        subprocess.run([binary.NODE, "-e", """
-const assert = require("node:assert/strict")
-for (const [bytes, widths, bits, cases] of JSON.parse(require("node:fs").readFileSync(0,"utf8"))) {
-    const fn = new WebAssembly.Instance(new WebAssembly.Module(Buffer.from(bytes,"hex"))).exports.selected
-    for (const [words, expected] of cases) {
-        const args = words.map((n,i) => widths[i]===32 ? Number(n) : BigInt(n))
-        if (expected===null) assert.throws(() => fn(...args), WebAssembly.RuntimeError)
-        else assert.equal(BigInt.asUintN(bits,BigInt(fn(...args))).toString(), expected, bytes+":"+words)
-    }
-}
-"""], input=json.dumps(jobs).encode(), check=True, timeout=15)
+        self.compare_with_engine(jobs)

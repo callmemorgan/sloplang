@@ -6,21 +6,28 @@ The decoder and this checker consume only the linked bytes and source
 contracts. They never execute provided code or consult a compiler listing.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import operator
 
-from . import bit_logic, codeproof, integer_kernel, machine_words
+from . import bit_logic, codeproof, integer_kernel, machine_words, wasm_loops
 from .contracts import truncating_division
+from .focus_proof import Failure
 from .wasm_binary import Invalid, Reader, read
 
 
 CMP = (operator.eq, operator.ne, operator.lt, operator.lt, operator.gt,
        operator.gt, operator.le, operator.le, operator.ge, operator.ge)
+# Result width, bytes read and sign extension for each integer load.
+LOADS = {0x28: (32, 4, False), 0x29: (64, 8, False),
+         0x2c: (32, 1, True), 0x2d: (32, 1, False), 0x2e: (32, 2, True), 0x2f: (32, 2, False),
+         0x30: (64, 1, True), 0x31: (64, 1, False), 0x32: (64, 2, True), 0x33: (64, 2, False),
+         0x34: (64, 4, True), 0x35: (64, 4, False)}
 MAX_LOCALS = 256
 MAX_STEPS = 2048
 MAX_DEPTH = 64
 MAX_EDGES = 128
 MAX_PATHS = 16
+MAX_ROUNDS = 4  # iterations to try when looking for a real failing input
 
 
 @dataclass
@@ -119,8 +126,10 @@ def binary(proof, op, bits, x, y, live):
             if mask & (mask+unit) == 0:
                 return (x % (mask+unit)) / unit * unit
             return bit_logic.Words(ops).masked(x, mask, bits, False)
-    if op == 8 and not hasattr(ops, "Int2BV"):
-        return bit_logic.Words(ops).expand("|", x, y, 0, width-1)
+    if op == 8 and (whole := machine_words.joined(ops, x, y, getattr(proof, "parts", ()))) is not None:
+        return whole
+    if op in (7, 8) and not hasattr(ops, "Int2BV"):
+        return bit_logic.Words(ops).expand("&" if op == 7 else "|", x, y, 0, width-1)
     if op == 9:
         if x.eq(y):
             return ops.IntVal(0)
@@ -153,7 +162,7 @@ def binary(proof, op, bits, x, y, live):
     raise Invalid("unknown integer operation")
 
 
-def body(proof, data, exits):
+def body(proof, data, exits, *, rounds=0):
     ops = proof.ops
     code = Reader(data)
     slots = list(zip(proof.params, proof.raw))
@@ -164,19 +173,88 @@ def body(proof, data, exits):
     # first one keeps any pending outer branches. Additional paths only
     # carry the enclosing block depth and their own incoming edges.
     cases = []
-    work = [(code.pos, 0, 0, 0, ops.BoolVal(True), slots)]
-    index = 0
-    while index < len(work):
-        steps = trace(proof, code, exits, work[index], work, cases)
-        index += 1
+    steps = explore(proof, code, exits, (code.pos, 0, 0, (), ops.BoolVal(True), slots), cases, rounds)
+    if proof.trial:
+        return None
+    if rounds:
+        # Longer runs are missing, so this can only find a failure.
+        for guard, result in cases:
+            if result is not None:
+                proof.finish(result, guard=guard)
+        return None
     codeproof.finish_paths(proof, cases)
     return {**proof.report(), "instructions": steps}
 
 
-def trace(proof, code, exits, start, work, cases):
+def explore(proof, code, exits, start, cases, rounds=0):
+    """Follow every continuation of one state, in the order they are found."""
+    work = [start]
+    for item in work:
+        steps = trace(proof, code, exits, item, work, cases, rounds)
+    return steps
+
+
+def kept_loops(frames):
+    """Enclosing loops keep their facts on every path. Blocks start afresh."""
+    return tuple(None if isinstance(frame, Block) else frame for frame in frames)
+
+
+def written(code):
+    """Locals assigned before the end of the loop that starts here.
+
+    Any that the loop reads first come first. The rest usually hold
+    temporary values, which say little about the next iteration.
+    """
+    scan = Reader(code.data)
+    scan.pos = code.pos
+    first, found, depth = {}, set(), 1
+    while depth:
+        op = scan.byte()
+        if op in (0x02, 0x03, 0x04, 0x3f):
+            scan.byte()
+            depth += op != 0x3f
+        elif op == 0x0b:
+            depth -= 1
+        elif op in (0x0c, 0x0d):
+            scan.integer()
+        elif 0x20 <= op <= 0x22:
+            index = scan.integer()
+            first.setdefault(index, op)
+            if op != 0x20:
+                found.add(index)
+        elif op in (0x41, 0x42):
+            scan.integer(32 if op == 0x41 else 64, signed=True)
+        elif op in LOADS:
+            scan.integer(), scan.integer()
+        # Other supported instructions have no operands. The main pass stops
+        # at an unknown one, and at any write that this scan missed.
+    return tuple(sorted(found, key=lambda i: (first[i] != 0x20, i)))
+
+
+def loop_start(proof, code, exits, live, slots):
+    """Learn what every iteration preserves, then continue from an arbitrary one."""
+    changed = written(code)
+    if any(i >= len(slots) for i in changed):
+        raise Invalid("invalid local index")
+
+    def follow(trial, loop, state):
+        position = code.pos
+        explore(trial, code, exits, (position, 0, 0, (loop,), proof.ops.BoolVal(True), state), [])
+        code.pos = position
+
+    new = not proof.trial and code.pos not in proof.loops
+    if new:
+        proof.loops.add(code.pos)
+    loop = wasm_loops.enter(proof, live, slots, changed, follow)
+    if new and loop.measure is None:
+        proof.loops.remove(code.pos)  # Nothing branches back to it.
+    return loop
+
+
+def trace(proof, code, exits, start, work, cases, rounds=0):
     ops = proof.ops
-    code.pos, previous, edges, depth, live, slots = start
-    frames = [Block() for _ in range(depth)]
+    code.pos, previous, edges, outer, live, slots = start
+    frames = [loop or Block() for loop in outer]
     stack = []
     or_value = xor_value = masked = None
     extended = {}
@@ -218,6 +296,14 @@ def trace(proof, code, exits, start, work, cases):
         op = code.byte()
         if closed and op not in (0x05, 0x0b):
             raise Invalid("unexpected instructions after control transfer")
+        if op == 0x03:  # loop
+            if len(frames) >= MAX_DEPTH or code.byte() != 0x40 or stack:
+                raise Invalid("expected a loop without operands or results")
+            if rounds:
+                frames.append(wasm_loops.Rounds(code.pos, rounds, frozenset(written(code)), slots.copy()))
+                continue
+            frames.append(loop_start(proof, code, exits, live, slots))
+            continue
         if op in (0x02, 0x04):  # block, if
             if len(frames) >= MAX_DEPTH or code.byte() != 0x40:
                 raise Invalid("expected an empty block type within the nesting limit")
@@ -247,10 +333,16 @@ def trace(proof, code, exits, start, work, cases):
             if stack:
                 raise Invalid("block leaves unexpected stack values")
             block = frames.pop()
+            if not isinstance(block, Block):
+                # Only a branch goes back. Falling through leaves the loop.
+                closed = False
+                if block is proof.loop:
+                    return steps
+                continue
             # Separate product guards by sign instead of multiplying
             # across a large disjunction. If we run out of paths, keep
             # every remaining input in the ordinary merged expression.
-            if (getattr(proof, "product_guards", False) and len(work) < MAX_PATHS
+            if (getattr(proof, "split_paths", False) and len(work) < MAX_PATHS
                     and not any(f.otherwise is not None for f in frames)):
                 if block.otherwise is not None:
                     block.incoming.append(block.otherwise)
@@ -262,25 +354,40 @@ def trace(proof, code, exits, start, work, cases):
                     if ops.is_false(live):
                         live, slots = guard, saved
                     else:
-                        work.append((code.pos, steps, edges, len(frames), guard, saved))
+                        work.append((code.pos, steps, edges, kept_loops(frames), guard, saved))
             live = block.merge(live, slots, ops)
             closed = False
             continue
         if op in (0x0c, 0x0d):  # br, br_if
             depth = code.integer()
             edges += 1
-            if depth >= len(frames) or edges > MAX_EDGES:
+            if depth >= len(frames) and proof.loop is None or edges > MAX_EDGES:
                 raise Invalid("invalid branch depth or too many branches")
             test = ops.BoolVal(True) if op == 0x0c else nonzero(pop(32))
             if stack:
                 raise Invalid("branch carries unexpected stack values")
             closed = op == 0x0c
-            frames[-depth-1].incoming.append((live if closed else ops.And(live, test), slots.copy()))
+            taken = live if closed else ops.And(live, test)
+            target = frames[-depth-1] if depth < len(frames) else None
+            if isinstance(target, wasm_loops.Rounds):
+                proof.require(ops.Implies(taken, ops.Not(target.same(ops, slots))), "can repeat a loop forever")
+                if target.left > 1 and len(work) < MAX_PATHS:
+                    again = replace(target, left=target.left-1, head=slots.copy())
+                    inside = (*kept_loops(frames[:len(frames)-depth-1]), again)
+                    work.append((target.position, steps, edges, inside, taken, slots.copy()))
+            elif isinstance(target, wasm_loops.Loop):
+                # Progress rules out repeating forever, so this path counts
+                # as settled without a result of its own.
+                target.again(proof, taken, slots.copy())
+                cases.append((taken, None))
+            elif target is not None:
+                target.incoming.append((taken, slots.copy()))
             live = ops.BoolVal(False) if closed else ops.And(live, ops.Not(test))
             continue
         if op in (0x00, 0x0f):  # unreachable, return
             if op == 0x00:
-                proof.require(ops.Not(live), "can reach a WebAssembly trap")
+                proof.stop(live)
+                cases.append((live, None))
             else:
                 cases.append((live, ops.IntVal(0) if command else pop(proof.results[0])))
             if stack:
@@ -308,10 +415,32 @@ def trace(proof, code, exits, start, work, cases):
             if index >= len(slots):
                 raise Invalid("invalid local index")
             if op != 0x20:
+                if any(not isinstance(f, Block) and index not in f.changed for f in frames):
+                    raise Invalid("unexpected write inside a loop")
                 bits = slots[index][0]
-                slots[index] = (bits, pop(bits))
+                value = pop(bits)
+                if bits == 32 and (proof.regions or any(not isinstance(f, Block) for f in frames)):
+                    # Facts are easier to match without a wrap that never happens.
+                    value = proof.unwrapped(value, live, value)
+                slots[index] = (bits, value)
             if op != 0x21:
                 stack.append(slots[index])
+        elif op in LOADS and proof.regions:
+            bits, size, extend = LOADS[op]
+            align, offset = code.integer(), code.integer()
+            if align > 3 or 1 << align > size:
+                raise Invalid("invalid load alignment")
+            value = proof.load(pop(32), offset, size, live)
+            if not proof.trial:
+                proof.reads.add(code.pos)
+            if extend:
+                push_signed(bits, signed(ops, value, 8*size))
+            else:
+                stack.append((bits, value))
+        elif op == 0x3f and proof.regions:  # memory.size
+            if code.byte() != 0:
+                raise Invalid("expected the only memory")
+            stack.append((32, proof.pages))
         elif op in (0x41, 0x42):
             bits = 32 if op == 0x41 else 64
             stack.append((bits, ops.IntVal(code.integer(bits, signed=True) % (1 << bits))))
@@ -374,6 +503,44 @@ def trace(proof, code, exits, start, work, cases):
     return steps
 
 
+class ShortRun(codeproof.Obligation):
+    """Look for a real failing input, and pass over any question left open."""
+
+    def require(self, condition, message, **observed):
+        try:
+            super().require(condition, message, **observed)
+        except Failure as error:
+            if error.fields["code"] == "code_mismatch":
+                raise
+
+
+def check(spec, name, data, exits, pages, errors):
+    """Check every input to one function."""
+    # Read it once without proofs, so a malformed body fails at once.
+    body(wasm_loops.Trial(codeproof.Obligation(spec, name, pages)), data, exits)
+    proof = codeproof.Obligation(spec, name, pages)
+    if proof.regions:
+        # Only the contract can settle the result here. If it can't, say so
+        # before spending any time on the loops.
+        proof.settle()
+    try:
+        return body(proof, data, exits), proof.integer_refutations
+    except Failure as error:
+        if not proof.loops and error.fields["code"] != "code_loop":
+            raise
+        # The state that broke this proof may never occur. Run the first few
+        # iterations as they are to find an input that really goes wrong.
+        attempt = ShortRun(spec, name, pages)
+        attempt.result_check, attempt.expected = proof.result_check, proof.expected
+        try:
+            body(attempt, data, exits, rounds=MAX_ROUNDS)
+        except Failure as example:
+            raise example from error
+        except (Invalid, *errors):
+            pass
+        raise
+
+
 def validate(data, spec):
     errors = (integer_kernel.Invalid,) if spec.program.replaying else (spec.program.ops.Z3Exception,)
     names = spec.exports if spec.library else ("_start", *spec.exports)
@@ -383,15 +550,15 @@ def validate(data, spec):
         checked = []
         count = 0
         for name, code in module.bodies.items():
-            proof = codeproof.Obligation(spec, name)
-            checked.append(body(proof, code, module.exits))
-            count += proof.integer_refutations
+            report, refutations = check(spec, name, code, module.exits, module.pages, errors)
+            checked.append(report)
+            count += refutations
     except Invalid as exc:
         codeproof.fail("code_format", f"cannot validate this WebAssembly module. {exc}")
     except errors as exc:
         codeproof.fail("code_unknown", f"could not decide a WebAssembly obligation. {exc}")
     entry = {} if spec.library else {"exit_status": spec.status, "exit_check": spec.exit_check}
-    return {"format": "wasm32-wasi", **entry, "memory_pages": module.pages,
+    return {"format": "wasm32-wasi", **entry, "memory_pages": module.pages[0],
             **codeproof.engine(spec, count),
             "imports": ["wasi_snapshot_preview1.proc_exit"] if module.exits else [],
             "functions": checked, "obligations": sum(item["obligations"] for item in checked)}

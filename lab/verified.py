@@ -194,7 +194,13 @@ def describe(report, as_json):
         exports = [f["name"] for f in proof["functions"] if f["name"] != "_start"]
         if exports:
             summary += (" and" if "exit_status" in proof else "") + " exact results for all inputs to " + ", ".join(exports)
+        if readers := [f["name"] for f in proof["functions"] if "reads" in f]:
+            summary += f'\nReads stay inside the slices passed to {", ".join(readers)}. A slice that leaves memory stops the call'
+    # The functions in a linked library have no outside effects. Others in the file may.
+    library = "executable_proof" in report and "exit_status" not in report["executable_proof"]
     for assumption in assumptions(report):
+        if library:
+            assumption = "Outside the library: " + assumption[0].lower() + assumption[1:]
         summary += "\n" + assumption
     if safety:
         summary += "\nSafety only for " + ", ".join(safety)

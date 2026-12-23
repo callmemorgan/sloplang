@@ -16,6 +16,17 @@ def xor_sign(x, y, bits):
     return (x % modulus >= modulus//2) != (y % modulus >= modulus//2)
 
 
+def unwrapped(ops, word, bits):
+    """The sum behind a word of this width, or None if nothing wraps."""
+    if ops is replay_terms:
+        head, args = word.op, word.args
+    else:
+        head, args = "mod" if ops.is_mod(word) else None, word.children()
+    if head == "mod" and ops.is_int_value(args[1]) and args[1].as_long() == 1 << bits:
+        return args[0]
+    return None
+
+
 def predicate_bit(ops, word):
     """Recognize a comparison flag stored as 0 or 1, even after truncation."""
     for _ in range(8):
@@ -95,13 +106,58 @@ def unsigned_less(ops, x, y, disjunction, bits=None):
     return x < y
 
 
-def simplify(ops, value, parts, signed_parts=()):
+def low_zeros(ops, term):
+    """A power of two that divides this integer. One is always a safe answer."""
+    if ops is replay_terms:
+        op, args = term.op, term.args
+    else:
+        from .integer_terms import OPS
+        op, args = OPS.get(term.decl().kind(), (None,))[0], term.children()
+    if ops.is_int_value(term):
+        n = term.as_long()
+        return n & -n or 1 << 64
+    if op == "*":
+        return low_zeros(ops, args[0]) * low_zeros(ops, args[1])
+    if op in ("+", "-"):
+        return min(low_zeros(ops, args[0]), low_zeros(ops, args[1]))
+    if op == "if":
+        return min(low_zeros(ops, args[1]), low_zeros(ops, args[2]))
+    if op == "mod" and ops.is_int_value(args[1]) and args[1].as_long() > 0:
+        return min(low_zeros(ops, args[0]), low_zeros(ops, args[1]))
+    return 1
+
+
+def joined(ops, x, y, parts):
+    """x | y is x + y when one side fits in the low bits the other leaves clear.
+
+    Reading a field byte by byte builds it this way.
+    """
+    for high, low in ((x, y), (y, x)):
+        zeros = low_zeros(ops, high)
+        if zeros > 1:
+            _, bound = bounded(ops, low, parts)
+            if bound is not None and bound <= zeros:
+                return high + low
+    return None
+
+
+def simplify(ops, value, parts, signed_parts=(), signs=()):
+    """Keep the value of a question whose inputs lie within their parts.
+
+    Each entry in signs is an argument word, its width and whether it is
+    nonnegative. The caller has proved these and assumes them in the question.
+    """
+    return bounded(ops, value, parts, signed_parts, signs)[0]
+
+
+def bounded(ops, value, parts, signed_parts=(), signs=()):
     bare = ops is replay_terms
     if not bare:
         from .integer_terms import OPS
     identity = id if bare else ops.AstRef.get_id
     bounds = {identity(arg): 1 << bits for arg, bits in parts}
     signed = {identity(arg): 1 << bits for arg, bits in signed_parts}
+    settled = {(identity(arg), 1 << bits-1): positive for arg, bits, positive in signs}
     seen = {}
 
     def signed_factor(term, bound, modulus):
@@ -146,6 +202,12 @@ def simplify(ops, value, parts, signed_parts=()):
         op, args = unpack(expr)
         if not args or op in ("Int", "Bool", "bool"):
             return expr, bounds.get(identity(expr))
+        if op == "read" if bare else ops.is_select(expr):
+            # Linked code reads only machine memory, where a cell is a byte.
+            # Simplify its address, which needs the exact value.
+            array, index = args
+            index, _ = visit(index)
+            return (replay_terms.Term("Int", "read", array, index) if bare else array[index]), 1 << 8
 
         if op == "mod" and (k := literal(ops.simplify(args[1]))) is not None and k > 0:
             # Narrowing a 32-bit difference to a byte, for example, can
@@ -157,6 +219,10 @@ def simplify(ops, value, parts, signed_parts=()):
                 return inner, bound
             return inner % k, k
         if op == "if":
+            if settled:
+                test, sides = unpack(args[0])
+                if test == "<" and (known := settled.get((identity(sides[0]), literal(sides[1])))) is not None:
+                    return visit(args[1] if known else args[2], modulus)
             test, _ = visit(args[0])
             yes, _ = visit(args[1], modulus)
             no, _ = visit(args[2], modulus)
@@ -232,4 +298,4 @@ def simplify(ops, value, parts, signed_parts=()):
             return replay_terms.Term(expr.ty, op, *children), None
         return expr.decl()(*children), None
 
-    return visit(value)[0]
+    return visit(value)
