@@ -696,7 +696,7 @@ sed 's/data\[at\]/data[at+width]/' examples/contracts/row_byte.slop >build/bad-r
 
 The edit reads the next row. Slop finds a failing case with one byte, one row and index 0.
 
-`first_byte` relies on its caller to check the table. An outside caller can't make that promise, so the same file also has `first_byte_or`. It accepts any arguments. If the width is zero, the row does not exist or the table does not fit in `data`, it returns a fallback. Slop can check its linked WebAssembly for every slice, header, width, count and index. See how to [call a library that reads your bytes](#search-your-bytes-with-a-verified-library).
+`first_byte` relies on its caller to check the table. An outside caller can't make that promise, so the same file also has `first_byte_or`. It accepts any arguments. If the width is zero, the row does not exist or the table does not fit in `data`, it returns a fallback. Slop can check its linked WebAssembly for every slice, header, width, count and index. You need [Zig](#development-setup) to build it. See how to [call a library that reads your bytes](#search-your-bytes-with-a-verified-library).
 
 ```sh
 ./slop wasm examples/contracts/row_byte.slop --library first_byte_or --no-z3 -o build/row.wasm
@@ -1088,7 +1088,7 @@ A proof checks the code against the contract it has now. If the same edit also r
 ./slop check build/any-max.slop --library max_index --baseline examples/contracts/max_index.slop
 ```
 
-It should fail with this message:
+It should fail with this message, except that yours shows the full path of the file:
 
 ```text
 examples/contracts/max_index.slop:4:3 max_index now allows a result the baseline ruled out
@@ -1101,7 +1101,7 @@ Your code gives out=0 here. The baseline allows that, but the new contract does 
 
 Swap the two files and the check passes, because a new version may promise more. It may also accept more inputs. It can't ask its callers for more, remove a function, change a signature or gain an effect. If the old contract left a choice on purpose, the new one can keep that choice but can't widen it.
 
-Slop reads the contracts and types of the old version and never checks its code. Get an old file with a command such as `git show v1.2:search.slop >build/old.slop`. If the old file imports others, check out the whole old version and pass its folder with `--baseline-root`. The [design notes](design/verification.md#comparing-two-versions) list what the comparison covers.
+Slop reads the contracts and types of the old version. The old code still has to compile, but Slop never proves it. Get an old file with a command such as `git show v1.2:search.slop >build/old.slop`. If the old file imports others, check out the whole old version and pass its folder with `--baseline-root`. The [design notes](design/verification.md#comparing-two-versions) list what the comparison covers.
 
 ## Build with a saved proof
 
@@ -1499,7 +1499,7 @@ The launcher checks the linked code by default for [eligible commands](design/ve
 
 ## Build a verified WebAssembly library
 
-You can call a Slop function without writing a `main` or setting up a WASI host. This example exports [`fits_range`](std/bounds.slop). It checks whether a range fits without overflowing. Building needs Zig. Rechecking the finished module needs only the Slop compiler and Python.
+You can call a Slop function without writing a `main` or setting up a WASI host. This example exports [`fits_range`](std/bounds.slop). It checks whether a range fits without overflowing. Building needs [Zig](#development-setup). Rechecking the finished module needs only the Slop compiler and Python.
 
 ```sh
 ./slop wasm std/bounds.slop --library fits_range --no-z3 -o build/bounds.wasm
@@ -1572,7 +1572,7 @@ Slop proves these facts about the finished module for any memory contents, any a
 - It finishes, however long the slice is.
 - If the slice reaches past the end of memory, the call stops with a trap before reading anything.
 
-Slices can be `[u8]` or `Bytes`. A function can take several, and they can overlap. Its contract has to settle on one result for each input, and [`--outcomes`](#see-what-a-contract-leaves-open) tells you if it does. The function can't have a `requires` clause, because nothing makes an outside caller respect it. The contract can't use `count_byte`, and Slop usually can't follow a loop with another loop inside. The code can't compare a slice with `==` or call `contains`, `find_byte` or `is_ascii` yet, so write a loop for those. Read [how the checker follows a loop](design/verification.md#loops-in-linked-code) for the details. This interface is new and might change.
+Slices can be `[u8]` or `Bytes`. A function can take several, and they can overlap. Its contract has to settle on one result for each input. [`--outcomes`](#see-what-a-contract-leaves-open) can show you a choice you left open. It assumes 64-bit sizes and searches in a different way, so the library build has the final say. The function can't have a `requires` clause, because nothing makes an outside caller respect it. The contract can't use `count_byte`, not even through a helper. Slop usually can't follow a loop with another loop inside. The code can't compare a slice with `==` yet. It also can't use a built-in search or test such as `contains`, `starts_with`, `find_byte` or `is_ascii`. Write a loop for those. Read [how the checker follows a loop](design/verification.md#loops-in-linked-code) for the details. This interface is new and might change.
 
 ## Prove a product and a division
 
@@ -1972,10 +1972,11 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -r lab/requirements.txt
 ```
 
-Tests that link WebAssembly are skipped unless you have Zig. To include them, install Zig 0.16 in the same environment. The Makefile finds it there.
+Tests that link WebAssembly are skipped unless you have Zig. To include them, install Zig 0.16 in the same environment. The Makefile finds it there. For `./slop wasm`, set `ZIG` as the second line does.
 
 ```sh
 .venv/bin/python -m pip install -r lab/wasm-requirements.txt
+export ZIG=$(realpath .venv/lib/python3*/site-packages/ziglang/zig)
 ```
 
 The Makefile uses `.venv/bin/python` when it is available. Set `SLOPC` to choose a compiler for checks like `make check-focus` and `make prove-scan`. A bare name like `slopc` searches `PATH`, and `./slopc` points to an executable in the current directory.
