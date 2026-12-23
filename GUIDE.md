@@ -696,7 +696,7 @@ sed 's/data\[at\]/data[at+width]/' examples/contracts/row_byte.slop >build/bad-r
 
 The edit reads the next row. Slop finds a failing case with one byte, one row and index 0.
 
-`first_byte` relies on its caller to check the table. An outside caller can't make that promise, so the same file also has `first_byte_or`. It accepts any arguments. If the width is zero, the row does not exist or the table does not fit in `data`, it returns a fallback. Slop can check its linked WebAssembly for every slice, header, width, count and index. You need [Zig](#development-setup) to build it. See how to [call a library that reads your bytes](#search-your-bytes-with-a-verified-library).
+`first_byte` relies on its caller to check the table. Because an outside caller can [break that promise](#rely-on-a-promise-from-the-caller), the same file also includes `first_byte_or`, which checks the table itself and accepts any arguments. If the width is zero, the row does not exist or the table does not fit in `data`, it returns a fallback. Slop can check its linked WebAssembly for every slice, header, width, count and index. You need [Zig](#development-setup) to build it. See how to [call a library that reads your bytes](#search-your-bytes-with-a-verified-library).
 
 ```sh
 ./slop wasm examples/contracts/row_byte.slop --library first_byte_or --no-z3 -o build/row.wasm
@@ -1595,7 +1595,7 @@ JS
 
 This prints `2 3`. Both calls look for the first byte that is at least `b`. The bytes in `caa` are out of order, so the second answer is wrong.
 
-Slop proves the result only for callers that keep the promise. A caller that breaks it can get a wrong result or a trap, but nothing worse. The call still finishes and still reads only its own slice. If a function needs its `requires` clause for either of those, Slop refuses to build the library.
+Slop proves the result only for callers that keep the promise. A caller that breaks it can get a wrong result or a trap, but nothing worse. The call still finishes and only reads from its own slice. The checks Slop leaves in the compiled code usually handle both. If the finished code still needs the `requires` clause for either one, Slop refuses to build the library.
 
 ## Ship a library with its proof
 

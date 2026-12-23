@@ -341,7 +341,7 @@ For a [signed day count](../GUIDE.md#split-a-signed-day-count), the compiler can
 
 ### Ranges in linked code
 
-[Counting complete pairs](../GUIDE.md#count-complete-pairs) checks a range up to the value the instructions return. Slop accepts `all` in the contracts of scalar exports and in the contract for a command's exit status. The restrictions on the executable body and the calling convention still apply. For example, the [slice scan](../examples/contracts/max_index.slop) has a source proof. The linked checkers cannot accept it because it reads 32-bit integers and has a precondition.
+[Counting complete pairs](../GUIDE.md#count-complete-pairs) checks a range up to the value the instructions return. Slop accepts `all` in the contracts of scalar exports and in the contract for a command's exit status. The restrictions on the executable body and the calling convention still apply. For example, the [slice scan](../examples/contracts/max_index.slop) has a source proof. The linked checkers cannot accept it because it reads 32-bit integers.
 
 Without Z3, the [search](../lab/linked_ranges.py) uses integer bounds and Boolean assignments to suggest [range instances](../lab/range_instances.py). The [range checker](../lab/range_kernel.py) has to prove that no failing input exists or verify a complete counterexample. The instructions determine the question. A source proof, an unchecked suggestion or an exhausted search cannot establish the answer.
 
@@ -381,7 +381,7 @@ Outside the supported source profile the standard build verifies the source and 
 
 The [source verifier](../lab/contracts.py) allows a function to update a local variable or pass it to a helper with a writable parameter. It checks the loans and the helper's contract. For a linked-code check, a command takes no arguments. An exported function accepts integers and Booleans by value, and a WebAssembly library can also [read byte slices](#reading-a-slice). The function can update local copies without changing the caller’s memory.
 
-The [shared eligibility check](../lab/codeproof.py) follows executable calls. It permits `state` and excludes all other effects, including allocation and I/O. The instruction checkers still reject writes to ordinary memory and any read outside a slice argument. In a freestanding build, a failed runtime check produces a trap. An executable proof must rule out every reachable trap, except the one that stops a call when a [slice](#reading-a-slice) reaches outside memory.
+The [shared eligibility check](../lab/codeproof.py) follows executable calls. It permits `state` and excludes all other effects, including allocation and I/O. The instruction checkers still reject writes to ordinary memory and any read outside a slice argument. In a freestanding build, a failed runtime check produces a trap. An executable proof must rule out every reachable trap, with two exceptions. A call stops if a [slice](#reading-a-slice) reaches outside memory, and it may stop if the caller breaks a [promise](#promises-from-a-caller).
 
 The [two-transfer command](../examples/contracts/balance.slop) has one observable result, its exit status. Its source proof covers the intermediate balances. To check both balances in linked code, the [exported example](../GUIDE.md#check-a-transfer-in-linked-code) lets the caller choose either result. The linked proof covers all four argument words. It makes no claim about a function that receives pointers to the caller's balances.
 
@@ -425,14 +425,14 @@ Each argument or result is a WebAssembly `i32`, except that Slop's 64-bit intege
 
 ### Promises from a caller
 
-A `requires` clause is a promise that every Slop caller proves. An outside caller can break it, and the checker assumes that some will. Only two things depend on the promise. One is that the result meets the contract. The other is that a call with valid slices doesn't trap. The checker proves the rest for every argument:
+A `requires` clause is a promise that every Slop caller proves. An outside caller can break it, and the checker assumes that some will. Only two things depend on the promise. First, the result meets the contract and matches what the source returns. Second, a call with valid slices doesn't trap. The checker proves the rest for every argument:
 
 - The call finishes.
 - Every load stays inside a slice argument.
 - A slice that reaches past the end of memory still stops the call.
 - The result still fits its type and fills its whole machine word.
 
-A library whose loads or loops are only safe under the promise is rejected. The report shows the input and says that it breaks a `requires` clause. The bounds checks that Slop leaves in the compiled code usually keep the loads safe. In a JSON report, `precondition` marks each function that relies on a promise.
+If the finished code needs the promise to keep a load inside a slice or to end a loop, Slop rejects the library. The checks Slop leaves in the compiled code usually handle both. When Slop finds a failing input, the report shows it. If Slop can tell that the input breaks a `requires` clause, the report notes that too. When Slop can't show that a loop stops, the report names the function but doesn't include an input. In a JSON report, `precondition` marks each function that relies on a promise.
 
 ### Reading a slice
 
@@ -510,7 +510,7 @@ The [division checker](../lab/division_kernel.py) uses that identity only for po
 
 ## Guarded division in linked code
 
-[Try the fallback example](../GUIDE.md#check-a-division-in-the-linked-code). The [checker](../lab/codeproof.py) starts with every possible input word. It follows the branch conditions leading to each division, proves that the operation is safe there and checks the result on every return path. Together those paths must cover all inputs. A trap instruction is allowed only if the checker proves it unreachable. A `select` cannot protect a division because both of its operands have already run.
+[Try the fallback example](../GUIDE.md#check-a-division-in-the-linked-code). The [checker](../lab/codeproof.py) starts with every possible input word. It follows the branch conditions leading to each division, proves that the operation is safe there and checks the result on every return path. Together those paths must cover all inputs. A trap instruction is only allowed if the checker proves it is unreachable. If the export has a `requires` clause, a call that [breaks it](#promises-from-a-caller) may still reach a trap. A `select` cannot protect a division because both of its operands have already run.
 
 On x86-64, `div` and `idiv` divide a double-width dividend by a single-width divisor. The quotient must fit even if the program only uses the remainder. The checker tracks both halves of the dividend, including the high byte for an 8-bit divide. In WebAssembly, dividing the minimum signed integer by `-1` traps, and taking the signed remainder for that pair gives zero. Both targets trap on a zero divisor. The [source rule](#variable-operands) still requires the quotient to fit for both operations.
 
@@ -597,7 +597,7 @@ The compiler erases the statement. With `--no-verify`, it skips the proof too. A
 
 A verified build proves the condition on every path that reaches the call. Only then can the rest of the function rely on it. A failed proof reports the condition and a counterexample when one is available. The JSON report lists each call’s source range in `runtime_assertions` and each `prove` statement’s range in `assertions`.
 
-With `--no-verify`, a false assertion prints its message and stops the program. The [linked-code checker](#native-command-proofs) accepts a literal message when the rest of the function meets the scalar restrictions. It still has to rule out every reachable trap in the linked instructions.
+With `--no-verify`, a false assertion prints its message and stops the program. The [linked-code checker](#native-command-proofs) accepts a literal message when the rest of the function meets the scalar restrictions. The [same rules about traps](#local-state-in-linked-code) apply to the linked instructions.
 
 ## Proof snapshots
 

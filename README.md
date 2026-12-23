@@ -49,9 +49,9 @@ The [TypeScript scanner](apps/ts/README.md#what-the-reader-proves) uses a verifi
 
 [Try a loop proof](GUIDE.md#prove-a-loop-and-a-recursive-call) to catch a packing error or a recursive call that makes no progress. [Prove a byte search](GUIDE.md#prove-a-search-over-binary-input) to check that the result is the first match.
 
-You can build a [native library](GUIDE.md#build-a-verified-native-library) or a [WebAssembly library](GUIDE.md#build-a-verified-webassembly-library) and prove its exported functions for every input. Slop can also [check the linked WebAssembly instructions](GUIDE.md#prove-the-linked-webassembly) for a small set of programs. The included proofs let you [check both versions of the status filter](GUIDE.md#check-every-input-without-z3) for every `u32` input without Z3. You can recheck an existing library or module without running it.
+You can build a [native library](GUIDE.md#build-a-verified-native-library) or a [WebAssembly library](GUIDE.md#build-a-verified-webassembly-library) and prove its exported functions for every allowed input. Slop can also [check the linked WebAssembly instructions](GUIDE.md#prove-the-linked-webassembly) for a small set of programs. The included proofs let you [check both versions of the status filter](GUIDE.md#check-every-input-without-z3) for every `u32` input without Z3. You can recheck an existing library or module without running it.
 
-For supported scalar exports, Slop checks that the linked function returns the same value as its source for every input. [Change a retry policy](GUIDE.md#catch-a-stale-binary-even-when-the-contract-still-holds) and see why an older library fails the check even though it still meets the written contract.
+For supported exports, Slop checks that the linked function returns the same value as its source for every allowed input. [Change a retry policy](GUIDE.md#catch-a-stale-binary-even-when-the-contract-still-holds) and see why an older library fails the check even though it still meets the written contract.
 
 ## Try Focus
 

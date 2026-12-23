@@ -438,24 +438,29 @@ class Obligation:
 
     def mismatch(self, model, message, observed):
         """Report inputs for which the linked code breaks a requirement."""
-        extra = {"breaks_precondition": True} if self.broken(model) else {}
+        found = {"function": self.name, "inputs": values(model, self.inputs), "outcome": values(model, observed)}
+        if not self.loops:
+            found["abi_inputs"] = [values(model, arg) for arg in self.raw]
+            if self.regions:
+                found["memory_pages"] = values(model, self.pages)
+        # This comes last because it can use up the work that a model may do.
+        if self.broken(model):
+            found["breaks_precondition"] = True
         if self.loops:
             # The state at the top of a loop may be one that never occurs.
-            fail("code_loop", f"cannot prove every iteration of {self.name}. It {message}", function=self.name,
-                 witness="induction", inputs=values(model, self.inputs), outcome=values(model, observed), **extra)
-        if self.regions:
-            extra["memory_pages"] = values(model, self.pages)
-        fail("code_mismatch", f"{self.name} {message}", function=self.name, witness="executable",
-             inputs=values(model, self.inputs), abi_inputs=[values(model, arg) for arg in self.raw],
-             **extra, outcome=values(model, observed))
+            fail("code_loop", f"cannot prove every iteration of {self.name}. It {message}", witness="induction", **found)
+        fail("code_mismatch", f"{self.name} {message}", witness="executable", **found)
 
     def broken(self, model):
-        """Whether a caller has to break a precondition to pass these inputs."""
+        """Whether these inputs are known to break a precondition. The code fails for them either way."""
         if self.promised is None:
             return False
-        if self.spec.program.replaying:
+        if not self.spec.program.replaying:
+            return self.breaks(model, self.promised)
+        try:
             return self.ops.is_false(model.eval(self.promised))
-        return self.breaks(model, self.promised)
+        except ValueError:  # This promise takes too much work to evaluate.
+            return False
 
     def stop(self, guard):
         """A trap may refuse a slice that reaches past the end of memory, or a broken precondition."""

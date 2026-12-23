@@ -91,6 +91,19 @@ class Promises(Checks):
         for error in self.denies(late, "code_mismatch", "can return for a slice outside memory", self.at):
             self.assertIs(error["breaks_precondition"], True)
 
+    def test_a_costly_promise_does_not_hide_the_input(self):
+        # Only large numbers fail, and trying all pairs below one of them takes too much work.
+        source = """pub fn prime(n:u32)->u8 !{}
+  requires all(0,n,|i| all(0,n,|j| i*j!=n || i==1 || j==1))
+  requires n<=255
+  ensures out==n
+= u8(n)
+"""
+        code = "get 0; i32.const 100000; i32.lt_u; if; get 0; i32.const 255; i32.and; return; end; get 0"
+        for error in self.denies(reader(code, name="prime", inputs=(32,)), "code_mismatch",
+                                 "can return a noncanonical value", self.source_specs(source, "prime")):
+            self.assertGreaterEqual(error["inputs"]["n"], 100000)
+
     def test_a_kept_promise_brings_every_guarantee(self):
         for code, message in ((REFUSE+"get 2; i32.const 3; i32.eq; br_if 0;"+READ, "can stop on valid input"),
                               (REFUSE+READ.replace("8_u 0 0", "8_s 0 0"), "can return a noncanonical value"),
