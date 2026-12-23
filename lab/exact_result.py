@@ -44,8 +44,8 @@ def refutes(ops, facts):
         else:
             from . import integer_terms
             nodes, _ = integer_terms.encode(facts, ranges=True)
-        if any(op == "forall" for op, *_ in nodes):
-            from . import linked_ranges
+        from . import linked_ranges
+        if linked_ranges.needed(nodes):
             return linked_ranges.answer(nodes, kernel.Budget()) is None
         nodes = slice_terms.lower(nodes)
         problem = division_kernel.InstructionProblem(nodes, kernel.Budget())

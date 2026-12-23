@@ -3,6 +3,11 @@
 from . import integer_kernel as kernel, local_ranges, range_kernel
 
 
+def needed(nodes):
+    """Does a question ask about ranges, computed arrays or counts, not just about integers and single reads?"""
+    return any(op in ("forall", "select", "prefix") for op, *_ in nodes)
+
+
 def find(nodes, budget, *, values=None, hints=()):
     """Return an assignment to try, or check a refutation before returning None."""
     proof, candidate = local_ranges.search(nodes, budget, values=values, hints=hints)

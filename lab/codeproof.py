@@ -58,6 +58,20 @@ def local_computation(program, fn, *, wasm=False):
     return True
 
 
+def counts_bytes(program, fn):
+    """Does this contract use count_byte, perhaps through a function that it mentions?"""
+    todo, seen = [fn.symbol], set()
+    while todo:
+        if (symbol := todo.pop()) not in seen:
+            seen.add(symbol)
+            current = program.functions[symbol]
+            names = {node.text for clause in (*current.pre, *current.post) for node in walk(clause)}
+            if "count_byte" in names:
+                return True
+            todo.extend(names & program.functions.keys())
+    return False
+
+
 def closed_command(program):
     entry = program.functions["main"]
     return not entry.params and local_computation(program, entry)
@@ -108,7 +122,7 @@ def export(program, name, *, local=False, wasm=False):
         fail("code_export", f"{name} needs {needs}")
     if (words := sum(1+byte_slice(ty, mode) for _, ty, mode in fn.params)) > 32:
         fail("code_export", f"{name} takes {words} machine words of arguments. The limit is 32, and a slice takes two")
-    if any(n.kind == "NAME" and n.text == "count_byte" for clause in fn.post for n in walk(clause)):
+    if counts_bytes(program, fn):
         fail("code_export", f"the contract of {name} counts bytes, which the instruction checker cannot do yet")
     if not re.fullmatch(r"[0-9]+_[A-Za-z0-9_]+", fn.symbol):
         fail("code_export", f"invalid compiler symbol for {name}")

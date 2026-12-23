@@ -34,21 +34,35 @@ def decide(expr):
     return linked_ranges.answer(rt.encode([expr]), kernel.Budget())
 
 
+class Computed:
+    """An array described by an expression for the element at each index."""
+    def __init__(self, at):
+        self.at = at
+
+    def __getitem__(self, index):
+        return self.at(index)
+
+
 def python(ops, term, bound=()):
     """Write a term of either language as a Python expression. Its ranges cover a few small indexes."""
     op, args = address_ranges.operands(ops, term)
-    if op == "forall":
+    if op in ("forall", "lambda"):
         name, body = args if ops is rt else (f"k{len(bound)}", term.body())
-        return f"all({python(ops, body, (*bound, name))} for {name} in range(-10, 60))"
+        body = python(ops, body, (*bound, name))
+        if op == "lambda" or ops is z3 and term.is_lambda():
+            return f"Computed(lambda {name}: {body})"
+        return f"all({body} for {name} in range(-10, 60))"
     if ops is rt and op in ("Int", "int", "bool", "array"):
         return str(args[0])
     if ops is z3 and z3.is_var(term):
         return bound[-1-z3.get_var_index(term)]
     if not args:
         return str(term)
-    left, *rest = (python(ops, arg, bound) if ops.is_expr(arg) else str(arg) for arg in args)
-    if op == "read":
+    left, *rest = (str(arg) if isinstance(arg, str) else python(ops, arg, bound) for arg in args)
+    if op in ("read", "select"):
         return f"{left}[{rest[0]}]"
+    if op == "if":
+        return f"({rest[0]} if {left} else {rest[1]})"
     if not rest:
         return f"({'not' if op == 'not' else '-'} {left})"
     if op in ("and", "or"):
@@ -138,6 +152,13 @@ class RangeProofs(unittest.TestCase):
             "both, then one": lambda ops, i: ops.Implies(ops.And(0 <= i, i < n(ops)), ops.ForAll(
                 ops.Int("j"), ops.Implies(ops.And(0 <= ops.Int("j"), ops.Int("j") < n(ops)-i),
                                           m(ops)[p(ops)+(i+ops.Int("j"))] <= m(ops)[p(ops)+i]))),
+            "an inner index of the same name": lambda ops, i: ops.Implies(ops.And(0 <= i, i < n(ops)), ops.And(
+                m(ops)[p(ops)+i] < 4, ops.ForAll(i, ops.Implies(ops.And(0 <= i, i < n(ops)), m(ops)[q(ops)+i] < 4)))),
+            # The first byte of two joined slices, and a byte of a text that is the same for every index.
+            "a joined slice": lambda ops, i: ops.Implies(ops.And(0 <= i, i < n(ops)), ops.And(m(ops)[p(ops)+i] < 4, ops.Lambda(
+                ops.Int("k"), ops.If(ops.Int("k") < i, m(ops)[q(ops)+ops.Int("k")], m(ops)[p(ops)+ops.Int("k")-i]))[0] < 3)),
+            "a fixed text": lambda ops, i: ops.Implies(ops.And(0 <= i, i < n(ops)), m(ops)[p(ops)+i] <= ops.Lambda(
+                ops.Int("k"), ops.If(ops.Int("k") < 1, m(ops)[q(ops)+ops.Int("k")], 3))[i]),
         }
         m = lambda ops: ops.Array("m", ops.IntSort(), ops.IntSort())
         n, p, q = (lambda ops, name=name: ops.Int(name) for name in "npq")
@@ -146,12 +167,14 @@ class RangeProofs(unittest.TestCase):
             for name, claim in claims.items():
                 plain, moved = (python(ops, terms.ForAll(ops.Int("i"), claim(terms, ops.Int("i"))))
                                 for terms in (ops, address_ranges.Addresses(ops)))
-                # Only a sum of the index and a start can become an address.
+                # Only a sum of the index and a start can become an address. Without
+                # the solver, neither can an index that helps to describe an array.
                 self.assertEqual("m[k0]" in moved or "m[i]" in moved,
-                                 name not in ("a mirrored slice", "every other byte", "both indexes in one address"))
+                                 name not in ("a mirrored slice", "every other byte", "both indexes in one address")
+                                 and (name, ops) != ("a joined slice", rt))
                 answers = set()
                 for _ in range(60):
-                    inputs = {"m": rng.choices(range(5), (4, 4, 4, 1, 1), k=80), "n": rng.randrange(5),
+                    inputs = {"Computed": Computed, "m": rng.choices(range(5), (4, 4, 4, 1, 1), k=80), "n": rng.randrange(5),
                               "p": rng.randrange(30, 40), "q": rng.randrange(40, 50)}
                     expected = eval(plain, inputs)
                     self.assertEqual(eval(moved, inputs), expected, (name, inputs))

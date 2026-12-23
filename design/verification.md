@@ -427,6 +427,8 @@ A `[u8]` or `Bytes` argument arrives as two `i32` words: the address of its firs
 
 The [checker](../lab/codeproof.py) models memory as one array of unknown bytes. Its size is also unknown because a caller can grow it between calls, up to 4 GiB or a smaller maximum that the module declares. Slices can sit anywhere and overlap. In the contract, `src[i]` means the byte at the slice's address plus `i`.
 
+An `all` range counts through indexes, while the code works with addresses. To make the two easier to match, the checker [restates the range](../lab/address_ranges.py) in addresses. This step is part of the trusted instruction model. Without Z3, a range stays as written if its index also decides what `concat` joins.
+
 - Every byte of every load must lie inside a single slice argument. This includes wide loads and loads whose result the code throws away.
 - If a slice goes outside memory, the function must trap before it reads anything. Its instructions cannot trap for any other reason. An engine can still stop a call on its own, for example when it runs out of stack.
 - Stores, `memory.grow`, shared memories and data segments are rejected. Nothing can change the bytes during a call.
@@ -445,7 +447,7 @@ A compiler can rename a loop's variables, combine them and move the test to the 
 
 A wrong guess can stop a proof but never complete one. When a proof fails, the state that broke it might never occur. The report then says `witness: induction`. Slop also follows the first four iterations exactly as written. If that turns up an input that really fails, the report shows its arguments and the size of memory instead. The same run catches a loop that repeats without changing anything.
 
-Slop builds these modules without jump tables, which need data in memory. It also avoids unrolling loops of unknown length, because unrolling makes them harder to follow. The search tries up to 128 guesses. It assumes nothing about a loop inside another loop, so most nested loops are refused. So are contracts that use `count_byte`. A function that takes a slice needs a contract that [allows one result](#what-a-contract-leaves-open) for each input.
+Slop builds these modules without jump tables, which need data in memory. It also avoids unrolling loops of unknown length, because unrolling makes them harder to follow. The search tries up to 128 guesses. It assumes nothing about a loop inside another loop, so most nested loops are refused. So are contracts that use `count_byte`, even through a helper. A function that takes a slice needs a contract that [allows one result](#what-a-contract-leaves-open) for each input.
 
 The [tests](../lab/test_wasm_loops.py) prove one search written with an index, with a moving address, with a countdown and two bytes at a time. They also prove functions that leave the search to a helper. They reject versions that return the last match, skip a byte, stop early, read past the end or never finish. Node then confirms that the reported inputs really fail. In a JSON report, `reads` and `loops` count the load instructions and loops in each function.
 

@@ -268,6 +268,51 @@ class Memory(unittest.TestCase):
         self.denies(reader(code, name="pick", inputs=(32, 32)), "code_result", "allows only one result",
                     self.source_specs(loose, "pick"))
 
+    def test_a_contract_can_join_slices_and_write_numbers(self):
+        pair = dict(name="f", inputs=(32, 32))
+        promise = 'src.len>=1 && all(0,1,|i| src[i]==7 || starts_with(concat(src[0..i],"a"),0,"a"))'
+        choices = self.source_specs(f"pub fn f(in src:[u8])->Bool ensures out==({promise}) = src.len>=1\n", "f")
+        self.accepts(reader(guarded("get 1; i32.const 1; i32.ge_u; return;"), **pair), choices)
+        # Nothing comes before the first byte, so the joined text is always "a". Code that tests the
+        # byte itself is wrong everywhere but at address 0, where an index and its address are equal.
+        byte = "get 0; i32.load8_u 0 0; i32.const 7; i32.eq; get 0; i32.load8_u 0 0; i32.const 97; i32.eq; i32.add; return;"
+        code = "get 1; i32.eqz; if; i32.const 0; return; end; get 0; i32.eqz; if; i32.const 1; return; end;"+byte
+        for error in self.denies(reader(guarded(code), **pair), "code_mismatch", "violate its Slop postcondition", choices):
+            self.assertGreater(error["abi_inputs"][0], 0)
+        first = "get 1; i32.eqz; if; i32.const 0; return; end; get 0; i32.load8_u 0 0; i32.const 97; i32.eq; return;"
+        for promise in ('src.len>=1 && src[0..1]==byte(97)', 'src.len>=1 && starts_with(concat(src,"b"),0,"a")',
+                        'src.len>=1 && all(0,1,|i| starts_with(concat(src[0..i],src[i..1]),0,"a"))',
+                        '!all(0,src.len,|i| i>0 || concat(src[0..i],src[i..1])!=concat(byte(97),src[0..i]))'):
+            with self.subTest(promise=promise):
+                choices = self.source_specs(
+                    f"pub fn f(in src:[u8])->Bool ensures out==({promise}) = src.len>=1 && src[0]==97\n", "f")
+                self.accepts(reader(guarded(first), **pair), choices)
+                self.denies(reader(guarded(first.replace("97", "98")), **pair), "code_mismatch", "", choices)
+        choices = self.source_specs('pub fn f(x:u8)->Bool ensures out==(decimal(x)=="7") = x==7\n', "f")
+        self.accepts(reader("get 0; i32.const 255; i32.and; i32.const 7; i32.eq", "f", (32,)), choices)
+        for error in self.denies(reader("get 0; i32.const 7; i32.eq", "f", (32,)), "code_mismatch", "", choices):
+            self.assertEqual(error["inputs"], {"x": 7})
+
+    def test_a_contract_that_counts_bytes_is_refused_early(self):
+        count = """fn spaces(in src:[u8])->usize ensures out==count_byte(src,32) = {
+  let mut n=0
+  for i in 0..src.len invariant n==count_byte(src[0..i],32) && n<=i { if src[i]==32 { n=n+1 } }
+  n
+}
+"""
+        for source in (count.replace("fn spaces", "pub fn f"),
+                       count+"pub fn f(in src:[u8])->usize ensures out==spaces(src) = spaces(src)\n",
+                       count+"fn some(in src:[u8])->Bool ensures out==(spaces(src)>0) = spaces(src)>0\n"
+                       "pub fn f(in src:[u8])->Bool ensures out==!some(src) = !some(src)\n"):
+            with self.subTest(source=source):
+                with self.assertRaises(verified.Failure) as caught:
+                    self.source_specs(source, "f")
+                self.assertEqual(caught.exception.fields["code"], "code_export")
+                self.assertIn("the contract of f counts bytes", str(caught.exception))
+        # A helper that counts is fine as long as the promise does not mention it.
+        self.source_specs(count+"pub fn f(in src:[u8])->usize ensures out==src.len = {\n  let n=spaces(src)\n"
+                          "  if n>src.len then 0 else src.len\n}\n", "f")
+
     def test_native_libraries_and_scalar_exports_keep_their_rules(self):
         command = verified.command_for(builds.COMPILER, builds.ROOT, PEEK, subject="peek")
         program = verified.prove_unit(command, library=True)[2]

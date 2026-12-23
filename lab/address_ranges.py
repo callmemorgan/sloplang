@@ -62,6 +62,26 @@ def fixed(ops, claim, base):
     return not any(part.op == "Int" and part.args[0] in inner for part in visit(ops, base))
 
 
+def computed(ops, claim, index):
+    """Does the index help to describe an array, such as two slices joined end to end?
+
+    Without the solver such an array is no expression, and move() would miss
+    the index inside it. The solver's substitution reaches everywhere.
+    """
+    if ops is not replay_terms:
+        return False
+    todo, seen = [(claim, False)], set()
+    while todo:
+        term, inside = todo.pop()
+        if (key := (id(term), inside)) not in seen:
+            seen.add(key)
+            if inside and term.op == "Int" and term.args[0] == index.args[0]:
+                return True
+            todo.extend((arg, inside or isinstance(arg, replay_terms.Array)) for arg in term.args
+                        if isinstance(arg, (replay_terms.Term, replay_terms.Array)))
+    return False
+
+
 def move(ops, claim, index, base):
     """Replace the index by index-base. A read at base+index is then at index."""
     if ops is not replay_terms:
@@ -74,6 +94,8 @@ def move(ops, claim, index, base):
         if id(term) not in seen:
             if term.op == "Int":
                 result = index-base if term.args[0] == index.args[0] else term
+            elif term.op == "forall" and term.args[0] == index.args[0]:
+                result = term  # An inner range with an index of the same name.
             elif term.op == "read" and (found := start(ops, term.args[1], index)) is not None:
                 result = type(term)(term.ty, "read", term.args[0], index if found.eq(base) else index-base+found)
             else:
@@ -95,7 +117,7 @@ class Addresses:
 
     def ForAll(self, index, claim):
         ops = self.ops
-        for part in visit(ops, claim):
+        for part in visit(ops, claim) if not computed(ops, claim, index) else ():
             op, args = operands(ops, part)
             if op == "read" and (base := start(ops, args[1], index)) is not None and fixed(ops, claim, base):
                 return ops.ForAll(index, move(ops, claim, index, base))

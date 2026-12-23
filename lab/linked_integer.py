@@ -1,7 +1,7 @@
 """Discharge a linked-code obligation with independently checked integer steps."""
 
-from . import division_kernel, integer_kernel as kernel, integer_search, local_witness, range_kernel
-from . import machine_words, replay_terms, slice_terms
+from . import division_kernel, integer_kernel as kernel, integer_search, linked_ranges, local_witness
+from . import machine_words, range_kernel, replay_terms, slice_terms
 from .codeproof import fail
 
 
@@ -54,8 +54,7 @@ def refuted_product(domain, condition):
 def refute(facts):
     """Replay a proof that these facts are inconsistent, built from scratch."""
     question = replay_terms.encode(facts)
-    if any(row[0] == "forall" for row in question):
-        from . import linked_ranges
+    if linked_ranges.needed(question):
         if linked_ranges.answer(question, kernel.Budget()) is not None:
             raise kernel.Invalid("the facts have a common solution")
         return
@@ -121,8 +120,7 @@ def failing(proof, condition, original, assumed=()):
         allowed.append(("Array", proof.memory.args[0]))
     if [key for key in inputs if key[0] != "Array"] != allowed[:len(proof.parts)] or not inputs.keys() <= {*allowed}:
         raise kernel.Unsupported("expected only the input word parts and memory")
-    if any(row[0] == "forall" for row in question):
-        from . import linked_ranges
+    if linked_ranges.needed(question):
         parts = linked_ranges.answer(question, kernel.Budget())
         if parts is None:
             return None

@@ -200,6 +200,8 @@ def bounded(ops, value, parts, signed_parts=(), signs=()):
                 n %= modulus
             return ops.IntVal(n), n+1 if n >= 0 else None
         op, args = unpack(expr)
+        if op in ("select", "prefix"):
+            return expr, None  # The same holds for the index of a computed array.
         if not args or op in ("Int", "Bool", "bool"):
             return expr, bounds.get(identity(expr))
         if op == "read" if bare else ops.is_select(expr):
