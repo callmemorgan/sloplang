@@ -58,6 +58,17 @@ def combine_flags(ops, op, left, right):
     return None
 
 
+def with_flag(ops, op, left, right):
+    """Join a word and a 0 or 1. Only the lowest bit of the word can change."""
+    for word, other in ((left, right), (right, left)):
+        flag = predicate_bit(ops, other)
+        if flag is not None:
+            low = word % 2
+            return ops.If(flag, {"and": low, "or": word-low+1, "xor": word+1-2*low}[op],
+                          0 if op == "and" else word)
+    return None
+
+
 def or_parts(value, disjunction, bits):
     word, a, b = disjunction
     if value is word:

@@ -2,6 +2,7 @@
 
 from itertools import product
 import json
+import operator
 import shutil
 import sys
 from types import SimpleNamespace
@@ -25,6 +26,25 @@ fn main()->usize ensures out==0 = 0
 
 
 class WordTests(unittest.TestCase):
+    def test_a_flag_changes_only_the_lowest_bit_of_a_word(self):
+        for ops in (replay_terms, z3):
+            word, flag = ops.Int("word"), ops.Int("flag")
+            bit = ops.If(flag == 1, 1, 0)
+
+            def value(term, **given):
+                if ops is replay_terms:
+                    return linked_integer.value(term, given)
+                names = ((ops.Int(name), ops.IntVal(n)) for name, n in given.items())
+                return ops.simplify(ops.substitute(term, *names)).as_long()
+
+            for name, join in (("and", operator.and_), ("or", operator.or_), ("xor", operator.xor)):
+                for left, right in ((word, bit), (bit, word), (word, bit % 256)):
+                    term = machine_words.with_flag(ops, name, left, right)
+                    for n, f in product((*range(9), 2**31, 2**32-2, 2**32-1, 2**64-1), (0, 1)):
+                        self.assertEqual(value(term, word=n, flag=f), join(n, f), (name, n, f))
+                # Neither of these is known to be 0 or 1.
+                self.assertIsNone(machine_words.with_flag(ops, name, word, flag))
+
     def test_low_bit_simplifications_preserve_the_original_terms(self):
         # Compare both expression builders to ordinary arithmetic over
         # complete small words. Include negative values and nonpower moduli.

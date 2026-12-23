@@ -81,6 +81,59 @@ pub fn highest(in src:[u8])->u8 !{}
   best
 }
 """
+# The machine code of these loops says less about their variables. It keeps one
+# flag in the lowest bit of a word and drops the other. It steps through records
+# four bytes at a time, and it counts down from zero with a wrap on the first step.
+OTHERS = """pub fn has(in src:[u8],needle:u8)->Bool !{}
+  ensures out==!all(0,src.len,|j| src[j]!=needle)
+= {
+  let mut found=false
+  for i in 0..src.len
+    invariant found==!all(0,i,|j| src[j]!=needle) { if src[i]==needle { found=true } }
+  found
+}
+pub fn without_a(in src:[u8])->Bool !{}
+  ensures out==all(0,src.len,|j| src[j]!=97)
+= {
+  let mut i=0
+  let mut ok=true
+  while i<src.len && ok
+    invariant i<=src.len && ok==all(0,i,|j| src[j]!=97)
+    decreases src.len-i {
+    if src[i]==97 { ok=false }
+    i=i+1
+  }
+  ok
+}
+pub fn record(in src:[u8],tag:u8)->usize !{}
+  ensures (out<=src.len/4 && (out==src.len/4 || src[4*out]==tag) && all(0,out,|j| src[4*j]!=tag))
+= {
+  let n=src.len/4
+  for k in 0..n
+    invariant all(0,k,|j| src[4*j]!=tag) { if src[4*k]==tag { return k } }
+  n
+}
+pub fn limited(in src:[u8],n:u8,needle:u8)->u8 !{}
+  ensures (out<=n && (out==n || (out<src.len && src[out]==needle)) && all(0,out,|j| j>=src.len || src[j]!=needle))
+= {
+  let mut i:u8=0
+  while i<n
+    invariant i<=n && all(0,i,|j| j>=src.len || src[j]!=needle)
+    decreases usize(n-i) {
+    if usize(i)<src.len && src[usize(i)]==needle { return i }
+    i=i+1
+  }
+  n
+}
+pub fn match_at(in text pattern:[u8],at:usize)->Bool !{}
+  ensures out==(at<=text.len && pattern.len<=text.len-at && all(0,pattern.len,|j| text[at+j]==pattern[j]))
+= {
+  if at>text.len || pattern.len>text.len-at { return false }
+  for i in 0..pattern.len
+    invariant all(0,i,|j| text[at+j]==pattern[j]) { if text[at+i]!=pattern[i] { return false } }
+  true
+}
+"""
 # The compiler copies each helper into its caller, loop and all.
 HELPERS = SEARCHES.split("pub fn last")[0].replace("pub ", "") + """pub fn has(in src:[u8],needle:u8)->Bool !{}
   ensures out==!all(0,src.len,|j| src[j]!=needle)
@@ -244,7 +297,7 @@ class Loops(Checks):
         self.enterContext(patch.object(loop_samples, "runs", return_value=[]))
 
         def facts(proof, start, head, guesses):
-            return [wasm_loops.Fact(guess, now := guess(head), wasm_loops.quantified(proof.ops, now)) for guess in guesses]
+            return [wasm_loops.noted(proof.ops, guess, start, head) for guess in guesses]
 
         def anything(proof, entry, start, head, edges, guesses):
             return facts(proof, start, head, guesses)
@@ -481,6 +534,18 @@ lib[name](...args)
             "ascii": (lambda data: max(data, default=0) < 128, 1),
             "starts": (lambda text, prefix: text.startswith(prefix), 2),
             "highest": (lambda data: max(data, default=0), 1)})
+
+    def test_flags_records_and_offsets_agree_with_plain_ones(self):
+        def field(data, tag):
+            tags = data[:len(data)//4*4:4]
+            return tags.index(tag) if tag in tags else len(tags)
+
+        self.compare(OTHERS, {
+            "has": (lambda data, b: b in data, 1, "byte"),
+            "without_a": (lambda data: 97 not in data, 1),
+            "record": (field, 1, "byte"),
+            "limited": (lambda data, n, b: first(data[:n], b) if b in data[:n] else n, 1, "byte", "byte"),
+            "match_at": (lambda text, pattern, at: at <= len(text) and pattern == text[at:at+len(pattern)], 2, "position")})
 
     def test_loops_inside_helpers_agree_with_plain_ones(self):
         self.compare(HELPERS, {

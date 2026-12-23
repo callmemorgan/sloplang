@@ -451,8 +451,8 @@ The [tests](../lab/test_wasm_memory.py) shift an address, widen a load, drop a r
 A compiler can rename a loop's variables, combine them and move the test to the end. It can also copy a helper's loop into the function that calls it. The source invariant still says what matters, but it no longer matches the instructions. The [checker](../lab/wasm_loops.py) looks for facts that do.
 
 1. Forget the value of every local that the loop can change.
-2. Guess facts about those locals. Some guesses take a source invariant, a loop's range or its test, and replace the variables with machine expressions. The others are simple bounds, such as a counter staying below a slice's length.
-3. [Run the loop](../lab/loop_samples.py) on a few small inputs and drop any guess that turns out false.
+2. [Run the loop](../lab/loop_samples.py) on a few small inputs and record those locals before each iteration.
+3. Guess facts about them. Some guesses take a source invariant, a loop's range or its test, and replace the variables with machine expressions. The others are simple, such as a counter staying below a slice's length, a flag being 0 or 1, or an address moving four bytes for each step of a counter. Drop any guess that a run contradicts.
 4. Drop any guess that the checker can't prove on entry or after one more iteration. Repeat until the rest support each other.
 5. Find a number that gets smaller each time the loop repeats and never goes below zero. That shows the loop has to stop.
 6. Prove the surviving facts again, this time as ordinary obligations. Use only those facts to check the reads, traps and results inside the loop and after it.
@@ -463,7 +463,7 @@ A wrong guess can stop a proof but never complete one. When a proof fails, the s
 
 Slop builds these modules without jump tables, which need data in memory. It also avoids unrolling loops of unknown length, because unrolling makes them harder to follow. The search tries up to 128 guesses. It assumes nothing about a loop inside another loop, so most nested loops are refused. So are contracts that use `count_byte`, even through a helper. A function that takes a slice or runs a loop needs a contract that [allows one result](#what-a-contract-leaves-open) for each input.
 
-The [tests](../lab/test_wasm_loops.py) prove one search written with an index, with a moving address, with a countdown and two bytes at a time. They also prove functions that leave the search to a helper. They reject versions that return the last match, skip a byte, stop early, read past the end or never finish. Node then confirms that the reported inputs really fail. In a JSON report, `reads` counts the load instructions in each function that takes a slice, and `loops` counts the loops in each function that has any.
+The [tests](../lab/test_wasm_loops.py) prove one search written with an index, with a moving address, with a countdown and two bytes at a time. They also prove functions that leave the search to a helper, keep a flag, step through records or compare a slice with part of another. They reject versions that return the last match, skip a byte, stop early, read past the end or never finish. Node then confirms that the reported inputs really fail. In a JSON report, `reads` counts the load instructions in each function that takes a slice, and `loops` counts the loops in each function that has any.
 
 ### Libraries with their own evidence
 

@@ -13,7 +13,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from itertools import islice, product
 
-from . import integer_kernel as kernel, loop_samples, replay_terms
+from . import integer_kernel as kernel, loop_samples, machine_words, replay_terms
 from .contracts import Rejected
 from .induction import PROOF_ONLY, loop_parts
 from .wasm_binary import Invalid
@@ -60,7 +60,9 @@ class Fact:
 
     at: object
     now: object
-    ranged: bool  # Whether it contains all(...).
+    ranged: bool                   # Whether it contains all(...).
+    words: frozenset = frozenset()  # The names of the changing locals in it.
+    equation: bool = False          # Whether it ties some of them together exactly.
 
 
 @dataclass(frozen=True)
@@ -259,6 +261,10 @@ def readings(proof, changed, start, ty, places):
             words.append(lambda state, i=i: proof.simplify(spec.decode(state[i][1], ty)))
     # A local that still holds the variable itself is the best guess.
     yield from words
+    if ty == "Bool":
+        # A loop that ends as soon as a flag changes needs no local for it.
+        for flag in (True, False):
+            yield lambda state, flag=flag: proof.ops.BoolVal(flag)
     for word in words:
         for low, length in places:
             yield lambda state, word=word, low=low: word(state)-low
@@ -287,8 +293,21 @@ def translate(claim, choices):
         yield lambda state, picks=picks: claim.build({name: pick(state) for name, pick in zip(claim.used, picks)})
 
 
-def bounds(proof, changed, start, places):
+def bounds(proof, changed, start, places, flags, ratios):
     """Simple facts that a compiler relies on, whatever the source says."""
+    for (i, j), ratio in ratios.items():
+        # An address can take several bytes for each step of a counter.
+        yield lambda state, i=i, j=j, ratio=ratio: state[i][1]-start[i][1] == ratio*(state[j][1]-start[j][1])
+    if flags:
+        for i in changed:
+            yield lambda state, i=i: state[i][1] <= 1
+    limits = []
+    for i, (bits, word) in enumerate(start):
+        word = proof.simplify(word)
+        # A bound that wraps around is only good for counting down to it.
+        if (i not in changed and machine_words.unwrapped(proof.ops, word, bits) is None and
+                not any(word.eq(other) for _, other in limits)):
+            limits.append((bits, word))
     for i in changed:
         first = start[i][1]
         yield lambda state, i=i, first=first: first <= state[i][1]
@@ -299,8 +318,17 @@ def bounds(proof, changed, start, places):
             yield lambda state, i=i, low=low: low <= state[i][1]
             yield lambda state, i=i, low=low, length=length: state[i][1] <= low+length
             yield lambda state, i=i, low=low, length=length: state[i][1] < low+length
+        for bits, limit in limits:
+            # A compiler tests i != n where the source has i < n.
+            if bits == start[i][0]:
+                yield lambda state, i=i, limit=limit: state[i][1] <= limit
+                yield lambda state, i=i, limit=limit: limit <= state[i][1]
     for i in changed:
         for j in changed:
+            if i != j and proof.ops.is_int_value(start[j][1]) and start[j][1].as_long() == 0:
+                # The second counter runs down from zero, so it wraps on its first step.
+                yield lambda state, i=i, j=j: (state[i][1]-start[i][1] ==
+                                               proof.simplify(-state[j][1] % (1 << start[j][0])))
             if i < j:
                 # Two counters that move together, or in opposite directions.
                 a, b = start[i][1], start[j][1]
@@ -328,9 +356,12 @@ def plausible(proof, guesses, start, head, runs):
                         if loop_samples.holds(proof.ops, guess(head), states)), MAX_GUESSES))
 
 
-def quantified(ops, term):
-    bare = ops is replay_terms
-    todo, seen = [term], set()
+def noted(ops, guess, start, head):
+    """A guess as a fact about the start of an iteration."""
+    now = guess(head)
+    changing = {loop_samples.name(ops, now) for (_, was), (_, now) in zip(start, head) if was is not now}
+    bare, ranged, words = ops is replay_terms, False, set()
+    todo, seen = [now], set()
     while todo:
         term = todo.pop()
         key = id(term) if bare else term.get_id()
@@ -338,25 +369,36 @@ def quantified(ops, term):
             continue
         seen.add(key)
         if term.op == "forall" if bare else ops.is_quantifier(term):
-            return True
+            ranged = True
+        if term.op == "Int" if bare else ops.is_const(term) and term.decl().kind() == ops.Z3_OP_UNINTERPRETED:
+            words.add(loop_samples.name(ops, term))
         todo.extend((arg for arg in term.args if isinstance(arg, replay_terms.Term)) if bare else term.children())
+    equation = now.op == "=" if bare else ops.is_eq(now)
+    return Fact(guess, now, ranged, frozenset(words & changing), equation and not ranged)
+
+
+def follows(proof, guard, facts, claim, own=None):
+    """Whether these facts imply a claim, which can be what one of them says after another iteration.
+
+    Most facts need only the ones about the same locals and the equations. A
+    solver can lose its way among the others, so add those last.
+    """
+    near = facts if own is None else [fact for fact in facts if fact.words <= own.words or fact.equation]
+    for some in ([near, facts] if len(near) < len(facts) else [facts]):
+        ranges = [fact.now for fact in some if fact.ranged]
+        if proof.implied(proof.ops.And(guard, *(fact.now for fact in some if not fact.ranged)), claim,
+                         ranges if some is facts or own.ranged else ()):
+            return True
     return False
-
-
-def follows(proof, guard, facts, claim):
-    """Whether these facts imply a claim. Try it without any ranges first."""
-    return proof.implied(proof.ops.And(guard, *(fact.now for fact in facts if not fact.ranged)), claim,
-                         [fact.now for fact in facts if fact.ranged])
 
 
 def inductive(proof, entry, start, head, edges, guesses, known=()):
     """The largest set of guesses that survives entry and every path back."""
     ops = proof.ops
-    kept = [Fact(guess, now := guess(head), quantified(ops, now))
-            for guess in guesses if proof.implied(entry, guess(start))]
+    kept = [noted(ops, guess, start, head) for guess in guesses if proof.implied(entry, guess(start))]
     while True:
         survivors = [fact for fact in kept if all(follows(
-            proof, ops.And(entry, guard), [*known, *kept], fact.at(state)) for guard, state in edges)]
+            proof, ops.And(entry, guard), [*known, *kept], fact.at(state), fact) for guard, state in edges)]
         if len(survivors) == len(kept):
             break
         kept = survivors
@@ -396,6 +438,9 @@ def enter(proof, live, slots, changed, follow):
         proof, [*proof.domain[:before[0]], *proof.ranges], live, changed, start, head, trial.edges)
     known = source(proof)
     near = places(proof, known)
+    order = [*changed]
+    ratios = {(order[i], order[j]): ratio
+              for (i, j), ratio in loop_samples.ratios(ops, [head[i][1] for i in order], runs).items()}
     choices = {name: ranked(proof, live, changed, start, known, name, near, runs)
                for name in dict.fromkeys(name for claim in (*known.facts, *known.measures) for name in claim.used)}
     likely = {name: first for name, (first, _) in choices.items()}
@@ -404,7 +449,7 @@ def enter(proof, live, slots, changed, follow):
     # one iteration out of the loop. Try that only for facts on one local.
     single = [claim for claim in known.facts if len(claim.used) == 1]
     guesses = [*(fact for claim in known.facts for fact in translate(claim, likely)),
-               *bounds(proof, changed, start, near),
+               *bounds(proof, changed, start, near, "Bool" in known.types.values(), ratios),
                *(fact for claim in single for fact in translate(claim, others))]
     kept = inductive(proof, live, start, head, trial.edges, plausible(proof, guesses, start, head, runs))
     if proof.promised is not None:

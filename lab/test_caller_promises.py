@@ -18,6 +18,21 @@ AT = """pub fn at(in src:[u8],i:usize)->u8 !{}
   ensures out==src[i]
 = src[i]
 """
+# Someone who breaks the promise can name a window far outside the slice.
+WINDOW = """pub fn within(in src:[u8],from to:usize,byte:u8)->usize !{}
+  requires from<=to && to<=src.len
+  ensures (from<=out<=to && (out==to || src[out]==byte) && all(from,out,|j| src[j]!=byte))
+= {
+  let mut i=from
+  while i<to
+    invariant from<=i && i<=to && all(from,i,|j| src[j]!=byte)
+    decreases to-i {
+    if src[i]==byte { return i }
+    i=i+1
+  }
+  to
+}
+"""
 # Local 3 is the low end of the search, local 4 the high end and local 5 the middle.
 MIDDLE = "get 3; get 4; get 3; i32.sub; i32.const 1; i32.shr_u; i32.add; set 5;"
 BELOW = "get 0; get 5; i32.add; i32.load8_u 0 0; get 2; i32.const 255; i32.and; i32.lt_u;"
@@ -194,7 +209,18 @@ class Engine(EngineChecks):
                 kept = not gone and width > 0 and 0 <= index < count and 0 <= header and header+count*width <= length
                 yield [start, length, header, width, count, index], gone, kept and memory[start+header+index*width]
 
-        for source, name, rows in ((SORTED, "lower_bound", search), (ROW, "first_byte", row)):
+        def window(memory):
+            for _ in range(3000):
+                start, length = slices()
+                near = 0, 1, length//2, length, length+1, 70000, 2**32-1
+                low, high, byte = rng.choice(near), rng.choice(near), rng.choice(b"\x00a\xff")
+                gone = start+length > 65536
+                place = memory.find(byte, start+low, start+high) if low <= high <= length and not gone else None
+                yield [start, length, low, high, byte], gone, place is not None and (high if place < 0 else place-start)
+
+        ranged = self.work / "window.slop"
+        ranged.write_text(WINDOW)
+        for source, name, rows in ((SORTED, "lower_bound", search), (ROW, "first_byte", row), (ranged, "within", window)):
             output, report = self.build(source, name, no_z3=True)
             self.assertIs(report["executable_proof"]["functions"][0]["precondition"], True)
             for memory in (ordered, mixed):

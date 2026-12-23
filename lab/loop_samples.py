@@ -117,13 +117,13 @@ def inputs(proof, rng):
     """Short slices close together, with few distinct bytes, and scalars that often match them."""
     ops = proof.ops
     letters = rng.sample(BYTES, rng.choice((1, 2, 3)))
-    size = 12
+    size = 16
     data = [rng.choice(letters) for _ in range(size)]
     if rng.random() < .5:
         data.sort(reverse=rng.random() < .2)
     words, places = {}, []
     for start, length in proof.regions:
-        place = rng.choice((0, 1, 3)), rng.choice((0, 1, 2, 3, 5))
+        place = rng.choice((0, 1, 3)), rng.choice((0, 1, 2, 3, 5, 9, 12))
         places.extend(place)
         words[name(ops, start)], words[name(ops, length)] = place
     for word, bits in proof.parts:
@@ -169,6 +169,18 @@ def holds(ops, claim, states):
         question = Question(ops, claim)
         return all(question.value(state) is not False for state in states)
     return True
+
+
+def ratios(ops, words, found):
+    """Pairs of locals where the first one moves a fixed number of times as far as the second in one step."""
+    names, seen = [name(ops, word) for word in words], {}
+    for run in found:
+        for before, after in zip(run.states, run.states[1:]):
+            moved = [after.words[key]-before.words[key] for key in names]
+            for i, a in enumerate(moved):
+                for j, b in enumerate(moved):
+                    seen.setdefault((i, j), set()).add(a//b if b and a % b == 0 else None)
+    return {pair: ratio for pair, (ratio, *others) in seen.items() if not others and ratio not in (None, 0, 1, -1)}
 
 
 def shrinks(ops, measure, found):
