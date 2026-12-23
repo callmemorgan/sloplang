@@ -70,6 +70,17 @@ def memory(pid):
     return total * 1024
 
 
+def busy():
+    """The share of the processor that other programs use, from 0 to 1."""
+    def read():
+        numbers = [int(n) for n in pathlib.Path("/proc/stat").read_text().split("\n", 1)[0].split()[1:9]]
+        return sum(numbers), numbers[3] + numbers[4]
+    total, idle = read()
+    time.sleep(1)
+    after = read()
+    return 1 - (after[1] - idle) / max(after[0] - total, 1)
+
+
 def run(tool, project, options, sample=False):
     _, words, env = tool
     with tempfile.TemporaryFile() as out:
@@ -97,9 +108,9 @@ def main():
     parser.add_argument("project", nargs="+", type=pathlib.Path)
     args = parser.parse_args()
     failed = False
-    busy = os.getloadavg()[0]
-    print(f"{os.cpu_count()} hardware threads, load {busy:.1f} before the first run")
-    if busy > 1:
+    share = busy()
+    print(f"{os.cpu_count()} hardware threads, {share:.0%} busy before the first run")
+    if share > 0.05:
         print("other work is running, so these times can be too high")
     for project in args.project:
         runs = {tool[0]: [] for tool in args.tool}

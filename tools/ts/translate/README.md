@@ -90,6 +90,19 @@ These are the middle times of three type-checking runs on a quiet Linux x86-64 m
 
 With four copies, Slop is about as fast as Go on one thread, or a little faster with a profile. Go with four checkers is still 1.6 to 2 times faster. Only checking runs in copies. Slop still reads and binds every file on one core, which takes about a quarter of the time. Checking all 40 projects one after another takes 75.6 seconds, or 64.9 with a profile, and 39.5 with Go.
 
+We also timed two compilers that aren't written in Go: [ts-rattle](https://github.com/pingdotgg/ts-rattle/tree/7816fdb), which we built from source, and the npm package `tsc-rs` 0.9.0. These are the middle times of nine runs on the same machine.
+
+| Build | `apps/server` | Memory | `apps/web` | Memory |
+| --- | --- | --- | --- | --- |
+| ts-rattle | 1.60 s | 2.4 GB | 0.98 s | 1.6 GB |
+| ts-rattle, `--fast` | 1.90 s | 2.6 GB | 1.15 s | 1.7 GB |
+| ts-rattle, `--singleThreaded` | 3.33 s | 1.6 GB | 2.09 s | 1.1 GB |
+| tsc-rs | 1.66 s | 2.4 GB | 0.96 s | 1.6 GB |
+| tsc-rs, `--fast` | 1.88 s | 2.4 GB | 1.20 s | 1.7 GB |
+| tsc-rs, `--singleThreaded` | 3.44 s | 1.6 GB | 2.37 s | 1.1 GB |
+
+Both report two errors in T3 Code's `packages/client-runtime` where Go and Slop report none. They match Go on the other 39 projects.
+
 [Effect](https://github.com/Effect-TS/effect) has 53 projects that refer to each other, and T3 Code keeps a copy of it. We timed `tsc -b` on that copy, with `--singleThreaded` for Go. By default Go builds several projects at once and takes 2.7 seconds for the first build and 0.2 when nothing has changed. These projects write declaration files, so Slop checks them in one process.
 
 | Effect build | Go time | Slop time | With a profile |

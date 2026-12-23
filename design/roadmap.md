@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**M7 through M44 and M50 are on `main`.** M49 is under way. The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
+**M7 through M44, M49 and M50 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
 
 | Start here | What to try |
 | --- | --- |
@@ -25,17 +25,17 @@ Blood [published its compiler](https://github.com/anomalyco/blood/tree/6f9339d) 
 
 ## A faster TypeScript compiler
 
-[ts-rattle](https://github.com/pingdotgg/ts-rattle) checks T3 Code's server in about a second on its authors' computer. We want the Slop build of `tsc` to be faster than that. These are the steps we have in mind. The targets are for the same project on our test computer, and only the first two steps have started.
+[ts-rattle](https://github.com/pingdotgg/ts-rattle) checks T3 Code's server in 1.6 seconds on our test computer. We want the Slop build of `tsc`, now at 11.3 seconds, to be faster than that. These are the steps we have in mind. The targets are for the same project and computer, and only the first two steps are done.
 
 | Step | Target |
 | --- | --- |
-| M49 · Race the TypeScript compilers · In progress | Time ts-rattle, tsc-rs, Go and Slop with [one script](../tools/ts/race.py) on the same computer. |
+| M49 · [Race the TypeScript compilers](#m49-race-the-typescript-compilers) · Delivered | Time ts-rattle, tsc-rs, Go and Slop with [one script](../tools/ts/race.py) on the same computer. |
 | M50 · [Check types on several cores](#m50-check-types-on-several-cores) · Delivered | 12 seconds. It takes 11.2 with a profile-guided build. |
 | M51 · Choose what to translate | Translate one part of the compiler from both Go and tsc-rs's Rust. Keep the faster one. |
 | M52 · Smaller data | 8 seconds. Stop using eight bytes for every small value and halve the memory. |
 | M53 · Cheaper basics | 4.5 seconds. Speed up text, maps and calls. |
-| M54 · Less checking work | 2.5 seconds. Create types and members only when something needs them. |
-| M55 · Read files in parallel | Under 2 seconds. |
+| M54 · Less checking work | 2.5 seconds. ts-rattle creates as many types as Go but less than half the symbols, so start there. |
+| M55 · Read files in parallel | Under 1.6 seconds. |
 
 ## Make proof part of the language
 
@@ -237,7 +237,7 @@ flowchart TD
 | M42 · Speed up the translated compiler | [Delivered](#m42-speed-up-the-translated-compiler) | Keep every output file the same as Go's. Cut the time and memory needed to check a large real project. |
 | M43 · Build TypeScript projects incrementally | [Delivered](#m43-build-typescript-projects-incrementally) | Run the same series of builds with both compilers. Keep the printed text and every file the same as Go's after each one. |
 | M44 · Bundle an app with a translated esbuild | [Delivered](#m44-bundle-an-app-with-a-translated-esbuild) | Translate a second large Go program with the same tool. Write the same bundles as Go for a large real app. |
-| M49 · Race the TypeScript compilers | [In progress](#a-faster-typescript-compiler) | Time ts-rattle, tsc-rs, Go and Slop on the same files and the same computer with one script. |
+| M49 · Race the TypeScript compilers | [Delivered](#m49-race-the-typescript-compilers) | Time ts-rattle, tsc-rs, Go and Slop on the same files and the same computer with one script. |
 | M50 · Check types on several cores | [Delivered](#m50-check-types-on-several-cores) | Split the work between copies of the program. Keep every message and output file the same as Go's. |
 
 ## How we judge progress
@@ -307,6 +307,7 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M42 | [Speed up the translated compiler](#m42-speed-up-the-translated-compiler) |
 | M43 | [Build TypeScript projects incrementally](#m43-build-typescript-projects-incrementally) |
 | M44 | [Bundle an app with a translated esbuild](#m44-bundle-an-app-with-a-translated-esbuild) |
+| M49 | [Race the TypeScript compilers](#m49-race-the-typescript-compilers) |
 | M50 | [Check types on several cores](#m50-check-types-on-several-cores) |
 
 ### M50. Check types on several cores
@@ -320,6 +321,16 @@ Checking T3 Code's server now takes 12.8 seconds instead of 21.1, or 11.2 with a
 Builds that write declaration files still check in one process. Writing those files needs most of the types that checking finds, so four copies would work them out twice.
 
 All 12,976 of TypeScript's own test files still match Go, both with four copies and in one process. The first full comparison found seven that didn't. In most of them, a copy noticed which imports a file really uses, but the process that writes the JavaScript never heard about it. Now the copies report that too.
+
+### M49. Race the TypeScript compilers
+
+ts-rattle's authors published times from their own server, which we couldn't compare with ours. So we built ts-rattle and the Rattle compiler it needs, then timed it alongside the npm release of tsc-rs, Go and Slop. [One script](../tools/ts/race.py) runs them in turn on the same files.
+
+On T3 Code's server, ts-rattle takes 1.60 seconds, tsc-rs 1.66, Go 7.1 and Slop 11.3 with a profile-guided build. So Slop needs to get seven times faster to catch up. ts-rattle's `--fast` mode was slower than its default on this computer, at 1.90 seconds.
+
+More threads won't close that gap. With one thread each, ts-rattle takes 3.3 seconds and Slop 18.6. Both create between 2.6 and 2.7 million types, so ts-rattle isn't skipping that work. It does the same work in less time and with less memory. Go itself needs 13.3 seconds on one thread, so translating Go more faithfully won't be enough either. That's why the plan compares Go with tsc-rs's Rust as a source and then shrinks the data.
+
+The race also found that ts-rattle and tsc-rs report two errors in one of T3 Code's 40 projects, `packages/client-runtime`, where Go and Slop report none. The other 39 match.
 
 ### M44. Bundle an app with a translated esbuild
 
