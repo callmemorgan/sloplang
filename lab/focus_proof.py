@@ -364,6 +364,8 @@ def explain(info):
     if "memory_pages" in info:
         lines.append(f'The WebAssembly call is {name}({",".join(map(str, info["abi_inputs"]))}) with '
                      f'{count(info["memory_pages"], "page")} of memory.')
+    if info.get("breaks_precondition"):
+        lines.append(f"This input breaks a requires clause of {name}, but an outside caller can still pass it.")
     if info.get("witness") == "induction" and info["code"] == "code_loop":
         lines.append("Slop could not rule out this state at the start of an iteration. An actual run might never reach it.")
     elif info.get("witness") == "induction":

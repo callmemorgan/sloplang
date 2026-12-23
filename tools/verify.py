@@ -151,11 +151,11 @@ def extent(pages):
 def exported(program, fn, row):
     """Join one proved interface with what the instruction checker reports about it."""
     # The claims in check() fit numbers passed by value and byte slices that
-    # a function only reads. A precondition or any other kind of pointer
-    # needs its own account of what a caller must do.
+    # a function only reads. Any other kind of pointer needs its own account
+    # of what a caller must do.
     scalar = {*program.bounds, "Bool"}
     slices = [name for name, ty, mode in fn.params if codeproof.byte_slice(ty, mode)]
-    if (fn.pre or fn.result not in scalar or
+    if (fn.result not in scalar or
             any(name not in slices and (mode != "values" or ty not in scalar) for name, ty, mode in fn.params)):
         raise verified.Failure("bundle_profile", f"cannot describe how to call {fn.name} yet")
     words = [", ".join(f"i{bits}" for bits in row[side]) for side in ("parameters", "results")]
@@ -290,6 +290,7 @@ def check(raw, compiler, expected=None):
     warnings = [f"{m['path']} is {LOCAL[m['local_copy']]}. Names from it may not mean what you expect."
                 for m in modules if m.get("local_copy", "same") != "same"]
     reads = any(row["slices"] for row in exports)
+    promised = [row["name"] for row in exports if row["requires"]]
     certificate = dict(source["certificate"], sha256=sha256(carried.certificate).hexdigest(),
                        bytes=len(carried.certificate))
     report = {
@@ -302,9 +303,11 @@ def check(raw, compiler, expected=None):
         "checked": [
             "The carried sources meet their contracts. The carried proof answers "
             f"{question_count(certificate)}, replayed without Z3.",
-            "Each exported function finishes and returns what its Slop source returns, for every input. " +
-            ("It traps if a slice reaches past the end of memory, and for no other reason." if reads else
-             "No input makes it trap."),
+            "Each exported function finishes and returns what its Slop source returns, for every input" +
+            (" that meets its requires clauses. Such a call " if promised else ". It ") +
+            ("traps if a slice reaches past the end of memory, and for no other reason." if reads else "never traps."),
+            *([f"A call that breaks a requires clause of {', '.join(promised)} can trap or return a wrong result. "
+               "It still finishes, and the rest of this list holds for it."] if promised else []),
             *(["A slice is two words, the address of its first byte and its length. A call reads only the bytes "
                "inside its slices, whatever the rest of memory holds. Nothing in the module writes to memory."]
               if reads else []),

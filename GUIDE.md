@@ -1572,14 +1572,37 @@ Slop proves these facts about the finished module for any memory contents, any a
 - It finishes, however long the slice is.
 - If the slice reaches past the end of memory, the call stops with a trap before reading anything.
 
-Slices can be `[u8]` or `Bytes`. A function can take several, and they can overlap. Its contract has to settle on one result for each input. [`--outcomes`](#see-what-a-contract-leaves-open) can show you a choice you left open. It assumes 64-bit sizes and searches in a different way, so the library build has the final say. The function can't have a `requires` clause, because nothing makes an outside caller respect it. The contract can't use `count_byte`, not even through a helper. Slop usually can't follow a loop with another loop inside. The code can't compare a slice with `==` yet. It also can't use a built-in search or test such as `contains`, `starts_with`, `find_byte` or `is_ascii`. Write a loop for those. Read [how the checker follows a loop](design/verification.md#loops-in-linked-code) for the details. This interface is new and might change.
+Slices can be `[u8]` or `Bytes`. A function can take several, and they can overlap. Its contract has to settle on one result for each input. [`--outcomes`](#see-what-a-contract-leaves-open) can show you a choice you left open. It assumes 64-bit sizes and searches in a different way, so the library build has the final say. The contract can't use `count_byte`, not even through a helper. Slop usually can't follow a loop with another loop inside. The code can't compare a slice with `==` yet. It also can't use a built-in search or test such as `contains`, `starts_with`, `find_byte` or `is_ascii`. Write a loop for those. Read [how the checker follows a loop](design/verification.md#loops-in-linked-code) for the details. This interface is new and might change.
+
+## Rely on a promise from the caller
+
+A binary search needs sorted bytes. Checking the order first would take longer than the search, so [`lower_bound`](examples/contracts/lower_bound.slop) asks for it in a `requires` clause. In Slop, every caller has to prove that it keeps that promise. Nothing can hold a program in another language to it.
+
+```sh
+./slop wasm examples/contracts/lower_bound.slop --library lower_bound --no-z3 -o build/lower.wasm
+node - <<'JS'
+const fs = require("node:fs")
+const mod = new WebAssembly.Module(fs.readFileSync("build/lower.wasm"))
+const {memory,lower_bound} = new WebAssembly.Instance(mod, {}).exports
+const find = text => {
+  const bytes = new TextEncoder().encode(text)
+  new Uint8Array(memory.buffer).set(bytes)
+  return lower_bound(0,bytes.length,98)
+}
+console.log(find("aabbc"), find("caa"))
+JS
+```
+
+This prints `2 3`. Both calls look for the first byte that is at least `b`. The bytes in `caa` are out of order, so the second answer is wrong.
+
+Slop proves the result only for callers that keep the promise. A caller that breaks it can get a wrong result or a trap, but nothing worse. The call still finishes and still reads only its own slice. If a function needs its `requires` clause for either of those, Slop refuses to build the library.
 
 ## Ship a library with its proof
 
-Rechecking a module needs its source files. Add `--certified` and the module carries its own sources and their proof, so anyone with Slop can check the file by itself. This [example library](examples/contracts/byte_search.slop) reads a byte, finds a byte and reads the start of a row. Only the first command needs [Zig](#development-setup).
+Rechecking a module needs its source files. Add `--certified` and the module carries its own sources and their proof, so anyone with Slop can check the file by itself. This [example library](examples/contracts/byte_search.slop) reads a byte, finds a byte, reads the start of a row and searches sorted bytes. Only the first command needs [Zig](#development-setup).
 
 ```sh
-./slop wasm examples/contracts/byte_search.slop --library locate --export peek --export row_start --no-z3 --certified -o build/bytes.wasm
+./slop wasm examples/contracts/byte_search.slop --library locate --export peek --export row_start --export lower_bound --no-z3 --certified -o build/bytes.wasm
 ./slop verify build/bytes.wasm
 ```
 

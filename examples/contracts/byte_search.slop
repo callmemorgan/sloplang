@@ -1,7 +1,8 @@
+use halves.{split_fits}
 use std.arithmetic.{Overflow}
 
-// A library that looks into its caller's bytes. Every function accepts any
-// arguments, so a program in another language can't misuse one.
+// A library that looks into its caller's bytes. It reads only those bytes,
+// whatever arguments a program in another language passes.
 
 // Return the byte at i, or the fallback past the end.
 pub fn peek(in src:[u8],i:usize,fallback:u8)->u8 !{}
@@ -18,6 +19,27 @@ pub fn locate(in src:[u8],needle:u8)->usize !{}
     if src[i]==needle { return i }
   }
   src.len
+}
+
+// Return the first position in sorted bytes that holds key or more. The
+// caller has to promise the order, since checking it would take longer.
+pub fn lower_bound(in src:[u8],key:u8)->usize !{}
+  requires all(0,src.len,|i| all(i,src.len,|j| src[i]<=src[j]))
+  ensures (out<=src.len && all(0,out,|i| src[i]<key)
+           && all(out,src.len,|i| src[i]>=key))
+= {
+  let mut lo=0
+  let mut hi=src.len
+  while lo<hi
+    invariant (lo<=hi && hi<=src.len
+               && all(0,lo,|i| src[i]<key)
+               && all(hi,src.len,|i| src[i]>=key))
+    decreases hi-lo {
+    prove split_fits(hi-lo)
+    let mid=lo+(hi-lo)/2
+    if src[mid]<key then { lo=mid+1 } else { hi=mid }
+  }
+  lo
 }
 
 // Return the first byte of a fixed-width row after a header, or the

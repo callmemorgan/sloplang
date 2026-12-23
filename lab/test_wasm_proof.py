@@ -176,10 +176,7 @@ class CodeChecks(unittest.TestCase):
         for options in (("--export", "f"), ("--export", "unknown"), ("--export", "main")):
             result = self.call(*args, *options, "--json", status=1)
             self.assertEqual(json.loads(result.stderr)["code"], "code_export")
-        result = self.call("wasm", builds.EXAMPLES / "accept.slop", "--library", "accept", "-o", self.output, status=1)
-        self.assertIn(b"accept has a precondition, but nothing makes an outside caller respect it.", result.stderr)
         for source, reason in ((decl[4:], "code_export"),
-                               (decl.replace("ensures", "requires x>0 ensures"), "code_export"),
                                (decl.replace("out==x", "out==1"), "postcondition"),
                                (decl + "pub fn g()->usize = 1\n", "missing_contract")):
             self.source.write_text(source)
@@ -517,7 +514,7 @@ class Concrete:
     name = "selected"
     ops = z3
     trial = False
-    loop = None
+    loop = promised = None
     regions = ()
 
     def __init__(self, params, result, args):

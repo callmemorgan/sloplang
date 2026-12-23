@@ -113,9 +113,9 @@ def export(program, name, *, local=False, wasm=False):
         fail("code_export", f"expected one public, non-generic function named {name}")
     fn = matches[0]
     scalar = {*program.bounds, "Bool"}
-    if fn.pre:
+    if fn.pre and not wasm:
         fail("code_export", f"{name} has a precondition, but nothing makes an outside caller respect it. "
-             "Export a function that accepts any arguments")
+             "In a native library, export a function that accepts any arguments")
     if not local_computation(program, fn, wasm=wasm) or fn.result not in scalar:
         needs = ("scalar values or read-only byte slices, no external effects and no recursion" if wasm else
                  "scalar values, no external effects and no loops")
@@ -207,6 +207,9 @@ def finish_paths(proof, cases):
     that valid input never gets there.
     """
     ops = proof.ops
+    if not proof.trial and all(result is None for _, result in cases):
+        # No input can be both allowed and inside memory. A useful module never does this.
+        fail("code_mismatch", f"{proof.name} stops on every input", function=proof.name)
     if len(cases) == 1 and ops.is_true(cases[0][0]):
         proof.finish(cases[0][1])
         return
@@ -223,6 +226,9 @@ class Obligation:
     also arbitrary. Slices may overlap, since nothing in these profiles
     can write to memory. The code has to stop, and may only stop, when a
     range reaches past the end of memory.
+
+    A caller who breaks a precondition loses the promises about the result,
+    and the call may stop. Everything else holds for that caller too.
     """
     trial = False
     loop = None  # Only a trial follows a single loop.
@@ -295,6 +301,14 @@ class Obligation:
             # A quantified claim keeps its terms as written, so start clean.
             self.inputs = {name: value if isinstance(value, Slice) else self.simplify(value)
                            for name, value in self.inputs.items()}
+        self.promised = None
+        if fn is not None and fn.pre:
+            check = self.contract(fn)
+            self.promised = self.ops.And(*(check.predicate(clause, self.inputs) for clause in fn.pre))
+
+    def kept(self, claim):
+        """A claim that only a caller who keeps the preconditions can rely on."""
+        return claim if self.promised is None else self.ops.Implies(self.promised, claim)
 
     def contract(self, fn):
         """Evaluate the clauses of a function about linked memory."""
@@ -424,21 +438,31 @@ class Obligation:
 
     def mismatch(self, model, message, observed):
         """Report inputs for which the linked code breaks a requirement."""
+        extra = {"breaks_precondition": True} if self.broken(model) else {}
         if self.loops:
             # The state at the top of a loop may be one that never occurs.
             fail("code_loop", f"cannot prove every iteration of {self.name}. It {message}", function=self.name,
-                 witness="induction", inputs=values(model, self.inputs), outcome=values(model, observed))
-        memory = {"memory_pages": values(model, self.pages)} if self.regions else {}
+                 witness="induction", inputs=values(model, self.inputs), outcome=values(model, observed), **extra)
+        if self.regions:
+            extra["memory_pages"] = values(model, self.pages)
         fail("code_mismatch", f"{self.name} {message}", function=self.name, witness="executable",
              inputs=values(model, self.inputs), abi_inputs=[values(model, arg) for arg in self.raw],
-             **memory, outcome=values(model, observed))
+             **extra, outcome=values(model, observed))
+
+    def broken(self, model):
+        """Whether a caller has to break a precondition to pass these inputs."""
+        if self.promised is None:
+            return False
+        if self.spec.program.replaying:
+            return self.ops.is_false(model.eval(self.promised))
+        return self.breaks(model, self.promised)
 
     def stop(self, guard):
-        """A trap may only refuse a slice that reaches past the end of memory."""
+        """A trap may refuse a slice that reaches past the end of memory, or a broken precondition."""
         if self.regions:
-            self.require(self.ops.Implies(guard, self.ops.Not(self.valid)), "can stop on valid input")
+            self.require(self.ops.Implies(guard, self.kept(self.ops.Not(self.valid))), "can stop on valid input")
         else:
-            self.require(self.ops.Not(guard), "can reach a WebAssembly trap")
+            self.require(self.kept(self.ops.Not(guard)), "can reach a WebAssembly trap")
 
     def implied(self, guard, claim, ranges=()):
         """Try to settle a useful fact about one path. Failure costs nothing but time."""
@@ -527,11 +551,11 @@ class Obligation:
         check = self.contract(fn)
         for clause in fn.post:
             promise = check.predicate(clause, {**self.inputs, "out": out}, self.inputs)
-            check_return(promise, "can violate its Slop postcondition", out=out)
+            check_return(self.kept(promise), "can violate its Slop postcondition", out=out)
 
         self.settle()
         if self.expected is not None:
-            check_return(out == self.expected, "returns a different value from the checked Slop source",
+            check_return(self.kept(out == self.expected), "returns a different value from the checked Slop source",
                          out=out, source=self.expected)
 
     def report(self):
@@ -542,6 +566,8 @@ class Obligation:
             row.update(file=self.spec.program.paths[fn.file],
                        parameter_types=["[u8]" if byte_slice(ty, mode) else ty for _, ty, mode in fn.params],
                        result_type=fn.result, result_check=self.result_check)
+            if fn.pre:
+                row["precondition"] = True
             if self.regions:
                 row["reads"] = len(self.reads)
             if self.loops:

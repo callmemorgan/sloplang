@@ -192,10 +192,16 @@ def describe(report, as_json):
         if "exit_status" in proof:
             summary += f' exit status {proof["exit_status"]}'
         exports = [f["name"] for f in proof["functions"] if f["name"] != "_start"]
+        promised = [f["name"] for f in proof["functions"] if "precondition" in f]
+        readers = [f["name"] for f in proof["functions"] if "reads" in f]
         if exports:
-            summary += (" and" if "exit_status" in proof else "") + " exact results for all inputs to " + ", ".join(exports)
-        if readers := [f["name"] for f in proof["functions"] if "reads" in f]:
+            summary += ((" and" if "exit_status" in proof else "") + " exact results for all " +
+                        ("allowed " if promised else "") + "inputs to " + ", ".join(exports))
+        if readers:
             summary += f'\nReads stay inside the slices passed to {", ".join(readers)}. A slice that leaves memory stops the call'
+        if promised:
+            summary += (f'\nA call that breaks a requires clause of {", ".join(promised)} can stop or return a wrong result. '
+                        "It still finishes" + (" and reads only its slices" if {*promised} & {*readers} else ""))
     # The functions in a linked library have no outside effects. Others in the file may.
     library = "executable_proof" in report and "exit_status" not in report["executable_proof"]
     for assumption in assumptions(report):

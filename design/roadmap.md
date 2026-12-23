@@ -28,13 +28,14 @@ Blood [published its compiler](https://github.com/anomalyco/blood/tree/6f9339d) 
 
 Can someone who receives a Slop program check what it does without trusting whoever built it? That takes three answers. Does the contract ask for the right behavior? Does the source keep that contract? Does the executable still do what the source says? This campaign covers all three. Its step numbers are provisional, and several steps can run at once.
 
-The first goal is a small byte-search library that carries its own evidence. It grows from five programs that already have source proofs. They [read a byte](../examples/contracts/peek.slop), [read a row](../examples/contracts/row_byte.slop), [find a byte](../examples/contracts/newline.slop), [search sorted bytes](../examples/contracts/lower_bound.slop) and [print the first line](../examples/contracts/first_line.slop). The [first version](../examples/contracts/byte_search.slop) reads a byte, finds a byte and reads the start of a row.
+The first goal is a small byte-search library that carries its own evidence. It grows from five programs that already have source proofs. They [read a byte](../examples/contracts/peek.slop), [read a row](../examples/contracts/row_byte.slop), [find a byte](../examples/contracts/newline.slop), [search sorted bytes](../examples/contracts/lower_bound.slop) and [print the first line](../examples/contracts/first_line.slop). The [library so far](../examples/contracts/byte_search.slop) covers the first four.
 
 | Step | Acceptance test |
 | --- | --- |
 | V33a · [What a contract leaves open](verification.md#what-a-contract-leaves-open) · Delivered | Show two allowed results for one input, prove there is only one, or say the search was inconclusive. Check each example without a solver, or say that it is too large to check. Say when a body fails because no result could meet its contract. |
 | V33b · [Compare two versions](verification.md#comparing-two-versions) · Delivered | Accept a stricter contract. Catch a new version that promises less or asks its callers for more, and show an input that proves it. |
 | V34 · [Memory reads](verification.md#reading-a-slice) · Delivered | Prove the linked `peek` and the row read. Accept equivalent instructions. Reject a shifted address, a wide read that crosses the end of the input and an extra read outside the input, even if its result is thrown away. |
+| V34b · [Promises from a caller](verification.md#promises-from-a-caller) · Delivered | Export a function with a `requires` clause. Show that a caller that breaks it can get a wrong result or a trap, but can't cause an endless loop or a read outside its slices. |
 | V35 · Memory writes | Prove which bytes change and that every other byte stays the same. |
 | V36 · [Loops in linked code](verification.md#loops-in-linked-code) · Delivered | Prove `locate` for every input length, including its first state, each iteration, its progress and every exit. Reject a version that returns the last match. |
 | V37 · Dynamic storage | Prove allocation, growth, copying, ownership and cleanup. |

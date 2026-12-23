@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 from lab import bundle, certificates, test_byte_contracts as binary, test_verified as builds
-from lab import test_wasm_proof as fixtures, verified, wasm_binary, wasm_proof
+from lab import test_wasm_memory as memory, test_wasm_proof as fixtures, verified, wasm_binary, wasm_proof
 from tools import verify, wasm
 
 
@@ -275,7 +275,7 @@ class RoundTrips(BundleCase):
         for part in (sha256(honest()).hexdigest(),
                      "\nfn selected(code:u32)->Bool !{}\n  ensures out == (500 <= code < 600)\n"
                      "  WebAssembly (i32) -> i32\n  The contract states this value directly.\n",
-                     "\n  validated\n  status\n", "15 source questions, replayed without Z3", "for every input",
+                     "\n  validated\n  status\n", "15 source questions, replayed without Z3", "for every input. It never traps.\n",
                      "low bits of their word", "imports nothing", "Your engine",
                      "slopc, the Python verifier, the proof kernel and the WebAssembly model",
                      "Python and this computer", "Its memory starts with 64 KiB and can grow to 4 GiB.",
@@ -291,7 +291,7 @@ class RoundTrips(BundleCase):
                      "for every input. It traps if a slice reaches past the end of memory, and for no other reason.",
                      "A call reads only the bytes inside its slices"):
             self.assertIn(part, text)
-        self.assertNotIn("No input makes it trap", text)
+        self.assertNotIn("never traps", text)
         row, = self.report()["exports"]
         self.assertEqual((row["slices"], row["reads"], row["loops"]), (["src"], 1, 1))
         self.assertEqual([(row["slices"], row["reads"], row["loops"]) for row in self.check(honest())["exports"]],
@@ -302,6 +302,38 @@ class RoundTrips(BundleCase):
         self.assertEqual(code.count(load), 1)
         fields = self.refused(bundle.attach(code.replace(load, b"\x2d\x00\x01"), document), "code_mismatch")
         self.assertIn("read outside its arguments", fields["message"])
+
+    def test_a_promise_of_the_caller_is_part_of_the_report(self):
+        self.certified(builds.EXAMPLES / "row_byte.slop", "first_byte", "first_byte_or")
+        text = self.verify(self.output).stdout.decode()
+        for part in ("\n  requires width>0 && 0<=index<count && header+count*width<=data.len\n",
+                     "for every input that meets its requires clauses. Such a call traps if a slice",
+                     "A call that breaks a requires clause of first_byte can trap or return a wrong result. "
+                     "It still finishes, and the rest of this list holds for it."):
+            self.assertIn(part, text)
+        self.assertEqual([row.get("precondition") for row in self.report()["exports"]], [True, None])
+        self.assertNotIn("requires", " ".join(self.check(honest())["checked"]))
+        share = self.work / "share.slop"
+        share.write_text("pub fn share(n d:u32)->u32 !{} requires d>0 ensures out==n/d = n/d\n")
+        self.certified(share, "share")
+        text = self.verify(self.output).stdout.decode()
+        self.assertIn("that meets its requires clauses. Such a call never traps.\n  A call that breaks a requires clause of "
+                      "share can trap", text)
+        # A careless call may stop, but it may not read somewhere else.
+        source = "pub fn at(in src:[u8],i:usize)->u8 !{} requires i<src.len ensures out==src[i] = src[i]\n"
+        for code, works in ((memory.REFUSE+memory.READ, True), (memory.READ, False)):
+            raw = produce({"at.slop": source}, memory.reader(memory.guarded(code), name="at"), ("at",))
+            if works:
+                self.output.write_bytes(raw)
+            else:
+                fields = self.refused(raw, "code_mismatch")
+                self.assertIn("read outside its arguments", fields["message"])
+                self.assertIs(fields["breaks_precondition"], True)
+        # A reader who never made that promise can say so.
+        wanted = self.work / "wanted.slop"
+        wanted.write_text(source.replace("requires i<src.len ensures", "ensures i<src.len ==>"))
+        failed = self.verify(self.output, "--expect", wanted, status=1).stderr
+        self.assertIn(b"at refuses an input that your contract allows", failed)
 
     def test_the_report_says_how_each_result_was_tied_to_the_source(self):
         # A square root has one answer, but the search cannot show that here.
@@ -986,15 +1018,14 @@ pub fn selected(code:u32)->Bool ensures out==(!low(code) && fine(code)) = code>=
                           ("c", "low", ["out==(n<600)"], [])])
 
     def test_an_interface_beyond_numbers_and_byte_slices_is_not_described(self):
-        for name, functions in (("peek", ("head", "suffix")), ("pages", ("last_byte",)), ("lower_bound", ("lower_bound",)),
-                                ("wait_seconds", ("delay",))):
-            command = verified.command_for(builds.COMPILER, builds.ROOT, builds.EXAMPLES / (name + ".slop"))
-            program = verified.build_unit(command, no_z3=True)[2]
-            for function in functions:
-                fn, = (fn for fn in program.functions.values() if fn.name == function)
-                with self.subTest(function=function), self.assertRaises(verified.Failure) as caught:
-                    verify.exported(program, fn, {})
-                self.assertEqual(caught.exception.fields["code"], "bundle_profile")
+        # A slice as a result, a slice of wider integers and an argument that the call would change.
+        for name, function in (("peek", "suffix"), ("max_index", "max_index"), ("accept", "accept")):
+            command = verified.command_for(builds.COMPILER, builds.ROOT, builds.EXAMPLES / (name + ".slop"), subject=name)
+            program = verified.build_unit(command, library=True, no_z3=True)[2]
+            fn, = (fn for fn in program.functions.values() if fn.name == function)
+            with self.subTest(function=function), self.assertRaises(verified.Failure) as caught:
+                verify.exported(program, fn, {})
+            self.assertEqual(caught.exception.fields["code"], "bundle_profile")
 
     def test_an_unexpected_error_in_a_checker_is_a_failure_without_private_paths(self):
         for error in (RecursionError("too deep"), MemoryError(), KeyError("missing")):

@@ -8,9 +8,11 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
+import z3
+
 from lab import focus_proof, test_byte_contracts as binary, test_policy as policy, test_verified as builds
-from lab import wasm_loops, wasm_proof
-from lab.test_wasm_memory import Engine as MemoryEngine, Memory, guarded, mutants, reader, specs
+from lab import loop_samples, replay_terms, wasm_loops, wasm_proof
+from lab.test_wasm_memory import Checks, EngineChecks, guarded, mutants, reader, specs
 from tools import wasm
 
 
@@ -135,13 +137,8 @@ ENDLESS = {
 }
 
 
-class Loops(Memory):
+class Loops(Checks):
     call = policy.ProofPolicy.call
-
-    # The memory tests run in their own module.
-    for name in [name for name in dir(Memory) if name.startswith("test_")]:
-        locals()[name] = None
-    del name
 
     @classmethod
     def setUpClass(cls):
@@ -243,6 +240,8 @@ class Loops(Memory):
     def test_a_mistaken_search_proves_nothing(self):
         inductive, follows = wasm_loops.inductive, wasm_loops.follows
         gullible = []
+        # Runs on small inputs would drop most of the wrong guesses first.
+        self.enterContext(patch.object(loop_samples, "runs", return_value=[]))
 
         def facts(proof, start, head, guesses):
             return [wasm_loops.Fact(guess, now := guess(head), wasm_loops.quantified(proof.ops, now)) for guess in guesses]
@@ -284,6 +283,61 @@ class Loops(Memory):
         # A write that the scan misses would leave an old value in place for every iteration.
         with patch.object(wasm_proof, "written", return_value=()):
             self.denies(search(FIRST), "code_format", "unexpected write inside a loop", self.locate)
+
+    def test_runs_on_small_inputs_never_contradict_a_proved_fact(self):
+        inductive, holds, verdicts, checked = wasm_loops.inductive, loop_samples.holds, [], []
+
+        def written(ops, claim):
+            return loop_samples.Question(ops, claim).nodes  # without the names of bound variables
+
+        def watched(ops, claim, states):
+            verdicts.append((written(ops, claim), holds(ops, claim, states), len(states)))
+            return True
+
+        def compared(proof, *args):
+            kept = inductive(proof, *args)
+            for fact in kept:
+                rows = [row for row in verdicts if row[0] == written(proof.ops, fact.now)]
+                self.assertTrue(rows and all(verdict and states > 20 for _, verdict, states in rows), str(fact.now))
+            checked.append((len(kept), sum(not verdict for _, verdict, _ in verdicts)))
+            return kept
+
+        with patch.object(loop_samples, "holds", watched), patch.object(wasm_loops, "inductive", compared):
+            for code in (FIRST, FIRST.replace("get 3; return;", "get 3; set 4; get 4; return;")):
+                verdicts.clear()
+                self.accepts(search(code), self.locate)
+        self.assertEqual(len(checked), 4)
+        for kept, dropped in checked:
+            self.assertGreater(kept, 1)
+            self.assertGreater(dropped, 10)
+
+    def test_a_run_judges_only_ranges_that_it_can_follow(self):
+        for ops in (replay_terms, z3):
+            low, high, i, j = (ops.Int(name) for name in ("low", "high", "i", "j"))
+
+            def value(term, **words):
+                state = loop_samples.State(words, {40: 7}, tuple(range(-1, 17)))
+                return loop_samples.Question(ops, term).value(state)
+
+            def every(index, start, end, claim):
+                return ops.ForAll(index, ops.Implies(ops.And(start <= index, index < end), claim))
+
+            even = every(i, low, high, i % 2 == 0)
+            # None of these odd numbers is close to the inputs, where runs start.
+            self.assertIs(value(even, low=30, high=32), False)
+            self.assertIs(value(even, low=30, high=31), True)
+            self.assertIs(value(even, low=5, high=5), True)
+            self.assertIs(value(every(i, low, high, i != 9), low=0, high=2**32-1), False)
+            self.assertIsNone(value(every(i, low, high, i != 90), low=0, high=2**32-1))
+            # An index can appear with an offset, and a range can hold another one.
+            shifted = ops.ForAll(i, ops.Implies(ops.And(low <= i-high, i-high < 3), i != 42))
+            self.assertIs(value(shifted, low=0, high=40), False)
+            self.assertIs(value(shifted, low=0, high=39), True)
+            pairs = every(i, low, high, every(j, i, high, i+j != 50))
+            self.assertIs(value(pairs, low=20, high=26), False)
+            self.assertIs(value(pairs, low=20, high=25), True)
+            # Any other spelling could mean something else.
+            self.assertIsNone(value(ops.ForAll(i, ops.Or(i < low, i >= high, i % 2 == 0)), low=30, high=32))
 
     def test_a_loop_that_never_repeats_is_ordinary_code(self):
         # The body runs once with the actual state. It needs no invariant.
@@ -335,14 +389,7 @@ def contents(error):
     return bytes(data)
 
 
-@unittest.skipUnless(binary.ZIG and binary.NODE, "Zig and Node required")
-class Engine(MemoryEngine):
-    """Compare proofs and failing inputs with a real engine."""
-
-    for name in [name for name in dir(MemoryEngine) if name.startswith("test_")]:
-        locals()[name] = None
-    del name
-
+class Engine(EngineChecks):
     def test_reported_inputs_fail_in_an_engine(self):
         jobs, endless = [], []
         both = tuple(specs(NEWLINE, "locate"))

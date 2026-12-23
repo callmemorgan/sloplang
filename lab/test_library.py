@@ -187,6 +187,9 @@ for a in (0,1,999999,1000000,2**63-1,2**63,2**64-6,2**64-5,2**64-1):
             with self.subTest(source=source), self.assertRaises(verified.Failure) as caught:
                 self.build(self.source)
             self.assertEqual(caught.exception.fields["code"], "code_export")
+            if "requires" in source:
+                self.assertIn("selected has a precondition, but nothing makes an outside caller respect it",
+                              str(caught.exception))
         for names in (["selected", "selected"], ["selected", "parse_status"], ["selected", "missing"],
                       ["selected", "not-a-symbol"], ["selected", "main"]):
             with self.assertRaises(verified.Failure) as issue:

@@ -461,6 +461,14 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
         elif 0x6a <= op <= 0x78 or 0x7c <= op <= 0x8a:
             bits, index = (32, op-0x6a) if op < 0x7c else (64, op-0x7c)
             y, x = pop(bits), pop(bits)
+            if 3 <= index <= 6 and proof.promised is not None:
+                # A caller who breaks a precondition can end the call here.
+                trap = ops.And(live, y == 0)
+                if index == 3:
+                    trap = ops.And(live, ops.Or(y == 0, ops.And(x == 1 << (bits-1), y == (1 << bits)-1)))
+                proof.stop(trap)
+                cases.append((trap, None))
+                live = ops.And(live, ops.Not(trap))
             # An arithmetic shift can leave only copies of the sign bit.
             # A preceding sign extension can move that bit to the left.
             if index == 11 and xor_value and x is xor_value[0]:

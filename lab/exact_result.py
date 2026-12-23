@@ -19,6 +19,8 @@ def unique(proof, fn):
     # memory are a special case, so leave their addresses out.
     inputs = {name: Slice("u8", ops.Array("source_"+name, ops.IntSort(), ops.IntSort()), ops.IntVal(0), value.length, [])
               if isinstance(value, Slice) else value for name, value in proof.inputs.items()}
+    check = Check(program, fn)
+    facts.extend(check.predicate(clause, inputs) for clause in fn.pre)
     results = []
     for side in ("left", "right"):
         raw = ops.Int("machine_result_"+side)
@@ -204,8 +206,9 @@ class Expansion:
 
 def direct(proof, fn):
     try:
+        promised = [] if proof.promised is None else [proof.promised]
         value, checked = Expansion(proof.spec.program).result(
-            fn, proof.inputs, parts=proof.parts, domain=proof.domain)
+            fn, proof.inputs, parts=proof.parts, domain=[*proof.domain, *promised])
         if checked:
             counted(proof)
         return value

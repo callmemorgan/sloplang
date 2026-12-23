@@ -13,7 +13,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from itertools import islice, product
 
-from . import integer_kernel as kernel, replay_terms
+from . import integer_kernel as kernel, loop_samples, replay_terms
 from .contracts import Rejected
 from .induction import PROOF_ONLY, loop_parts
 from .wasm_binary import Invalid
@@ -268,13 +268,15 @@ def readings(proof, changed, start, ty, places):
         yield lambda state, word=word: word(state)+1
 
 
-def ranked(proof, entry, changed, start, source, name, places):
+def ranked(proof, entry, changed, start, source, name, places, runs):
     """Readings that begin with the source local's own first value, then the others."""
     first, rest = [], []
     for reading in usable(readings(proof, changed, start, source.types[name], places), start):
         same = False
         with suppress(*UNUSABLE):
-            same = proof.implied(entry, reading(start) == source.initial[name].build({}))
+            claim = reading(start) == source.initial[name].build({})
+            same = (loop_samples.holds(proof.ops, claim, [run.states[0] for run in runs])
+                    and proof.implied(entry, claim))
         (first if same else rest).append(reading)
     return first, rest
 
@@ -319,6 +321,13 @@ def usable(facts, state):
             yield fact
 
 
+def plausible(proof, guesses, start, head, runs):
+    """The first few guesses that no run contradicts."""
+    states = [state for run in runs for state in run.states]
+    return list(islice((guess for guess in usable(guesses, start)
+                        if loop_samples.holds(proof.ops, guess(head), states)), MAX_GUESSES))
+
+
 def quantified(ops, term):
     bare = ops is replay_terms
     todo, seen = [term], set()
@@ -340,14 +349,14 @@ def follows(proof, guard, facts, claim):
                          [fact.now for fact in facts if fact.ranged])
 
 
-def inductive(proof, entry, start, head, edges, guesses):
+def inductive(proof, entry, start, head, edges, guesses, known=()):
     """The largest set of guesses that survives entry and every path back."""
     ops = proof.ops
     kept = [Fact(guess, now := guess(head), quantified(ops, now))
             for guess in guesses if proof.implied(entry, guess(start))]
     while True:
-        survivors = [fact for fact in kept
-                     if all(follows(proof, ops.And(entry, guard), kept, fact.at(state)) for guard, state in edges)]
+        survivors = [fact for fact in kept if all(follows(
+            proof, ops.And(entry, guard), [*known, *kept], fact.at(state)) for guard, state in edges)]
         if len(survivors) == len(kept):
             break
         kept = survivors
@@ -355,7 +364,7 @@ def inductive(proof, entry, start, head, edges, guesses):
     # what they assume together nor what they have to preserve.
     for fact in reversed(kept.copy()):
         others = [f for f in kept if f is not fact]
-        if follows(proof, entry, others, fact.now):
+        if follows(proof, entry, [*known, *others], fact.now):
             kept = others
     return kept
 
@@ -382,9 +391,12 @@ def enter(proof, live, slots, changed, follow):
         # Nothing branches back, so the body runs once from the actual state.
         del proof.domain[before[0]:], proof.parts[before[1]:]
         return Loop(frozenset(changed), start)
+    # A loop inside this one has an unknown state, which no run can follow.
+    runs = [] if trial.nested else loop_samples.runs(
+        proof, [*proof.domain[:before[0]], *proof.ranges], live, changed, start, head, trial.edges)
     known = source(proof)
     near = places(proof, known)
-    choices = {name: ranked(proof, live, changed, start, known, name, near)
+    choices = {name: ranked(proof, live, changed, start, known, name, near, runs)
                for name in dict.fromkeys(name for claim in (*known.facts, *known.measures) for name in claim.used)}
     likely = {name: first for name, (first, _) in choices.items()}
     others = {name: rest for name, (_, rest) in choices.items()}
@@ -394,13 +406,18 @@ def enter(proof, live, slots, changed, follow):
     guesses = [*(fact for claim in known.facts for fact in translate(claim, likely)),
                *bounds(proof, changed, start, near),
                *(fact for claim in single for fact in translate(claim, others))]
-    guesses = list(islice(usable(guesses, start), MAX_GUESSES))
-    kept = inductive(proof, live, start, head, trial.edges, guesses)
+    kept = inductive(proof, live, start, head, trial.edges, plausible(proof, guesses, start, head, runs))
+    if proof.promised is not None:
+        # An invariant can depend on a precondition, such as sorted input.
+        rest = (fact for claim in known.facts for fact in translate(claim, likely))
+        rest = plausible(proof, rest, start, head, [run for run in runs if run.kept])
+        rest = [lambda state, fact=fact: proof.kept(fact(state)) for fact in rest]
+        kept += inductive(proof, live, start, head, trial.edges, rest, kept)
 
     def shrinks(measure):
-        return all(follows(proof, ops.And(live, guard), kept,
-                           ops.And(0 <= measure(state), measure(state) < measure(head)))
-                   for guard, state in trial.edges)
+        return loop_samples.shrinks(ops, measure(head), runs) and all(
+            follows(proof, ops.And(live, guard), kept, ops.And(0 <= measure(state), measure(state) < measure(head)))
+            for guard, state in trial.edges)
 
     options = [*(m for claim in known.measures for m in translate(claim, likely)),
                *readings(proof, changed, start, "usize", near)]
@@ -408,6 +425,8 @@ def enter(proof, live, slots, changed, follow):
     del proof.domain[before[0]:], proof.parts[before[1]:]
     if measure is None:
         why = ". It has another loop inside, which this checker can rarely follow" if trial.nested else ""
+        if proof.promised is not None:
+            why += ". It has to stop even if a caller breaks a requires clause"
         fail("code_loop", f"cannot show that a loop in {proof.name} stops{why}", function=proof.name)
     # The search only suggested these. Prove each one like any other claim.
     for fact in kept:

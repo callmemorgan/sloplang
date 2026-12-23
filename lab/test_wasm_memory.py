@@ -20,7 +20,7 @@ OPS = {"unreachable": 0x00, "block": 0x02, "loop": 0x03, "if": 0x04, "else": 0x0
        "memory.size": 0x3f, "memory.grow": 0x40, "i32.const": 0x41, "i64.const": 0x42, "i32.eqz": 0x45,
        "i32.eq": 0x46, "i32.ne": 0x47, "i32.lt_u": 0x49, "i32.gt_u": 0x4b, "i32.le_u": 0x4d, "i32.ge_s": 0x4e,
        "i32.ge_u": 0x4f, "i64.gt_u": 0x56, "i64.le_u": 0x58, "i64.ge_u": 0x5a, "i32.add": 0x6a, "i32.sub": 0x6b,
-       "i32.mul": 0x6c, "i32.and": 0x71, "i32.shl": 0x74, "i32.shr_u": 0x76, "i64.add": 0x7c,
+       "i32.mul": 0x6c, "i32.div_s": 0x6d, "i32.div_u": 0x6e, "i32.and": 0x71, "i32.shl": 0x74, "i32.shr_u": 0x76, "i64.add": 0x7c,
        "i64.mul": 0x7e, "i64.shl": 0x86, "extend": 0xad, "wrap": 0xa7,
        "i32.load": 0x28, "i64.load": 0x29, "i32.load8_s": 0x2c, "i32.load8_u": 0x2d, "i32.load16_s": 0x2e,
        "i32.load16_u": 0x2f, "i64.load8_s": 0x30, "i64.load8_u": 0x31, "i64.load16_s": 0x32,
@@ -28,6 +28,7 @@ OPS = {"unreachable": 0x00, "block": 0x02, "loop": 0x03, "if": 0x04, "else": 0x0
 # Stop unless argument 0, an address, and argument 1, a length, fit in memory.
 CHECK = """get 1; extend; get 0; extend; i64.add; memory.size 0; extend; i64.const 16; i64.shl; i64.gt_u; br_if 0;"""
 PAST = "get 2; get 1; i32.ge_u; if; i32.const 0; return; end;"
+REFUSE = "get 2; get 1; i32.ge_u; br_if 0;"  # Leave the guarded block, and stop.
 READ = "get 0; get 2; i32.add; i32.load8_u 0 0; return;"
 
 
@@ -92,12 +93,10 @@ def specs(source, *names):
         yield codeproof.library_profile(program, names, wasm=True)
 
 
-class Memory(unittest.TestCase):
-    setUp = builds.VerifiedBuild.setUp
+class Checks(unittest.TestCase):
+    """Send a module to both routes and expect the same verdict."""
 
-    @classmethod
-    def setUpClass(cls):
-        cls.peek = tuple(specs(PEEK, "peek"))
+    setUp = builds.VerifiedBuild.setUp
 
     def source_specs(self, text, *names):
         self.source.write_text(text)
@@ -118,6 +117,12 @@ class Memory(unittest.TestCase):
             self.assertIn(message, error["message"])
             errors.append(error)
         return errors
+
+
+class Memory(Checks):
+    @classmethod
+    def setUpClass(cls):
+        cls.peek = tuple(specs(PEEK, "peek"))
 
     def test_equivalent_instructions_are_accepted(self):
         report = self.accepts(reader(guarded(PAST+READ)))
@@ -331,10 +336,8 @@ class Memory(unittest.TestCase):
 
 
 @unittest.skipUnless(binary.ZIG and binary.NODE, "Zig and Node required")
-class Engine(unittest.TestCase):
+class EngineChecks(Checks):
     """Compare the proved meaning with a real engine on real memory."""
-
-    setUp = builds.VerifiedBuild.setUp
 
     def run_node(self, jobs):
         subprocess.run([binary.NODE, "-e", """
@@ -358,6 +361,38 @@ for (const [file, name, bytes, cases] of JSON.parse(require("node:fs").readFileS
                             library=names[0], exports=names[1:], **options)
         return output, report
 
+    def survivors(self, checkers, codes, module, answer, calls):
+        """Whatever the checker accepts has to match a plain answer in the engine."""
+        accepted = {}
+        for n, code in enumerate(codes):
+            raw = module(code)
+            try:
+                wasm_proof.validate(raw, checkers[n % 2])
+                accepted[raw] = code
+            except verified.Failure as error:
+                self.assertIn(error.fields["code"], ("code_format", "code_mismatch", "code_loop", "code_unknown"))
+        rng = random.Random(37)
+        memory = bytes(rng.choice(b"\x00\x01 a\x7f\x80\xff") for _ in range(65536))
+        rows = []
+        for start, length, extra in calls(rng):
+            view = memory[start:start+length] if start+length <= 65536 else None
+            rows.append([[start, length, extra], None if view is None else str(answer(view, extra))])
+        jobs = []
+        for n, raw in enumerate(accepted):
+            path = self.work / f"{n}.wasm"
+            path.write_bytes(raw)
+            jobs.append([str(path), checkers[0].exports.copy().popitem()[0], b64encode(memory).decode(), rows])
+        self.run_node(jobs)
+        return accepted
+
+    def edges(self, rng):
+        for _ in range(400):
+            length = rng.choice((0, 0, 1, 2, 3, rng.randrange(12)))
+            start = rng.choice((0, 1, 40, 65535-length, 65536-length, 65537-length, 65537, 2**32-1))
+            yield start, length, rng.choice((0, 1, 2, max(0, length-1), length, 97, 255, 256, 256+97, 2**32-1))
+
+
+class Engine(EngineChecks):
     def test_compiled_readers_agree_with_their_contracts(self):
         rng = random.Random(34)
         memory = rng.randbytes(65536)
@@ -449,36 +484,6 @@ for (const [file, name, bytes, cases] of JSON.parse(require("node:fs").readFileS
                     view, "little", signed=minus))])
             jobs.append([str(module), "load", b64encode(memory).decode(), rows])
         self.run_node(jobs)
-
-    def survivors(self, checkers, codes, module, answer, calls):
-        """Whatever the checker accepts has to match a plain answer in the engine."""
-        accepted = {}
-        for n, code in enumerate(codes):
-            raw = module(code)
-            try:
-                wasm_proof.validate(raw, checkers[n % 2])
-                accepted[raw] = code
-            except verified.Failure as error:
-                self.assertIn(error.fields["code"], ("code_format", "code_mismatch", "code_loop", "code_unknown"))
-        rng = random.Random(37)
-        memory = bytes(rng.choice(b"\x00\x01 a\x7f\x80\xff") for _ in range(65536))
-        rows = []
-        for start, length, extra in calls(rng):
-            view = memory[start:start+length] if start+length <= 65536 else None
-            rows.append([[start, length, extra], None if view is None else str(answer(view, extra))])
-        jobs = []
-        for n, raw in enumerate(accepted):
-            path = self.work / f"{n}.wasm"
-            path.write_bytes(raw)
-            jobs.append([str(path), checkers[0].exports.copy().popitem()[0], b64encode(memory).decode(), rows])
-        self.run_node(jobs)
-        return accepted
-
-    def edges(self, rng):
-        for _ in range(400):
-            length = rng.choice((0, 0, 1, 2, 3, rng.randrange(12)))
-            start = rng.choice((0, 1, 40, 65535-length, 65536-length, 65537-length, 65537, 2**32-1))
-            yield start, length, rng.choice((0, 1, 2, max(0, length-1), length, 97, 255, 256, 256+97, 2**32-1))
 
     def test_accepted_edits_to_a_reader_agree_with_the_engine(self):
         codes = islice(mutants(guarded(PAST+READ), random.Random(38), 3), 300)

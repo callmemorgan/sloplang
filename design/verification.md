@@ -417,9 +417,20 @@ A [WebAssembly library](../GUIDE.md#build-a-verified-webassembly-library) uses `
 
 ### Calling an exported function
 
-Request a public, non-generic function by its unambiguous name. Each argument is an integer, a Boolean or a read-only [byte slice](#reading-a-slice). Together they can use at most 32 machine words, and a slice uses two. The function must return one integer or Boolean and must have no preconditions. The same [limits on effects](#local-state-in-linked-code) and recursion apply to the export and its callees. They can use loops, and they can read arrays if the export takes a byte slice. You can request up to 64 exports.
+Request a public, non-generic function by its unambiguous name. Each argument is an integer, a Boolean or a read-only [byte slice](#reading-a-slice). Together they can use at most 32 machine words, and a slice uses two. The function must return one integer or Boolean. A WebAssembly export can have [preconditions](#promises-from-a-caller), but a native one can't. The same [limits on effects](#local-state-in-linked-code) and recursion apply to the export and its callees. They can use loops, and they can read arrays if the export takes a byte slice. You can request up to 64 exports.
 
 Each argument or result is a WebAssembly `i32`, except that Slop's 64-bit integers use `i64`. Narrow inputs use their low bits. Signed integers use two's complement and any nonzero Boolean input means true. A narrow result must be zero-extended or sign-extended according to its type. Boolean results must be zero or one. The checker considers every bit pattern at the interface, including high bits that make no difference to a narrow input.
+
+### Promises from a caller
+
+A `requires` clause is a promise that every Slop caller proves. An outside caller can break it, and the checker assumes that some will. Only two things depend on the promise. One is that the result meets the contract. The other is that a call with valid slices doesn't trap. The checker proves the rest for every argument:
+
+- The call finishes.
+- Every load stays inside a slice argument.
+- A slice that reaches past the end of memory still stops the call.
+- The result still fits its type and fills its whole machine word.
+
+A library whose loads or loops are only safe under the promise is rejected. The report shows the input and says that it breaks a `requires` clause. The bounds checks that Slop leaves in the compiled code usually keep the loads safe. In a JSON report, `precondition` marks each function that relies on a promise.
 
 ### Reading a slice
 
@@ -430,7 +441,7 @@ The [checker](../lab/codeproof.py) models memory as one array of unknown bytes. 
 An `all` range counts through indexes, while the code works with addresses. To make the two easier to match, the checker [restates the range](../lab/address_ranges.py) in addresses. This step is part of the trusted instruction model. Without Z3, a range stays as written if its index also decides what `concat` joins.
 
 - Every byte of every load must lie inside a single slice argument. This includes wide loads and loads whose result the code throws away.
-- If a slice goes outside memory, the function must trap before it reads anything. Its instructions cannot trap for any other reason. An engine can still stop a call on its own, for example when it runs out of stack.
+- If a slice goes outside memory, the function must trap before it reads anything. Its instructions cannot trap for any other reason, unless the caller breaks a [promise](#promises-from-a-caller). An engine can still stop a call on its own, for example when it runs out of stack.
 - Stores, `memory.grow`, shared memories and data segments are rejected. Nothing can change the bytes during a call.
 
 The [tests](../lab/test_wasm_memory.py) shift an address, widen a load, drop a range check and let a 32-bit sum wrap. They also make hundreds of small edits to a working function. Every edited module that the checker accepts has to agree with a real engine at the edges of memory.
@@ -441,9 +452,12 @@ A compiler can rename a loop's variables, combine them and move the test to the 
 
 1. Forget the value of every local that the loop can change.
 2. Guess facts about those locals. Some guesses take a source invariant, a loop's range or its test, and replace the variables with machine expressions. The others are simple bounds, such as a counter staying below a slice's length.
-3. Drop any guess that is false on entry or that one iteration can break. Repeat until the rest support each other.
-4. Find a number that gets smaller each time the loop repeats and never goes below zero. That shows the loop has to stop.
-5. Prove the surviving facts again, this time as ordinary obligations. Use only those facts to check the reads, traps and results inside the loop and after it.
+3. [Run the loop](../lab/loop_samples.py) on a few small inputs and drop any guess that turns out false.
+4. Drop any guess that the checker can't prove on entry or after one more iteration. Repeat until the rest support each other.
+5. Find a number that gets smaller each time the loop repeats and never goes below zero. That shows the loop has to stop.
+6. Prove the surviving facts again, this time as ordinary obligations. Use only those facts to check the reads, traps and results inside the loop and after it.
+
+Some facts need a [promise from the caller](#promises-from-a-caller). In `lower_bound`, every byte before `lo` is smaller than the key, but only if the bytes are sorted. The checker looks for those facts in a second pass and records each one with its condition.
 
 A wrong guess can stop a proof but never complete one. When a proof fails, the state that broke it might never occur. The report then says so, and the JSON has `witness: induction`. Slop also follows the first four iterations exactly as written. If that turns up an input that really fails, the report shows its arguments and the size of memory instead. The same run catches a loop that repeats without changing anything.
 

@@ -88,7 +88,7 @@ jobs:
           python3 -m venv .venv
           .venv/bin/python -m pip install -r lab/wasm-requirements.txt
           make -s ready CFLAGS=-O1
-          ./slop wasm examples/contracts/byte_search.slop --library locate --export peek --export row_start --no-z3 --certified --zig .venv/lib/python3*/site-packages/ziglang/zig -o build/bytes.wasm
+          ./slop wasm examples/contracts/byte_search.slop --library locate --export peek --export row_start --export lower_bound --no-z3 --certified --zig .venv/lib/python3*/site-packages/ziglang/zig -o build/bytes.wasm
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: byte-search
