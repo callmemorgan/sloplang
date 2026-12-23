@@ -11,6 +11,7 @@ from __future__ import annotations
 import operator
 from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
+import re
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -42,6 +43,9 @@ COMPARE = {"<": operator.lt, ">": operator.gt, "<=": operator.le, ">=": operator
 ARITHMETIC = {"+": operator.add, "-": operator.sub, "*": operator.mul,
               "/": operator.truediv, "%": operator.mod}
 EXPLICIT = {op + suffix for op in "+-*" for suffix in "?%|"}
+# A call to one of these in a contract is an operator, even beside a function of
+# the same name. The compiler reserves the names of the other operators.
+OPERATORS = {"all", "byte", "concat", "decimal", "trunc_div", "trunc_rem"}
 
 
 def literal(node):
@@ -281,6 +285,7 @@ class Program:
             self.bounds["i" + suffix] = (-half, half - 1)
         self.paths = [item["path"] for item in data["modules"]]
         self.sources = [item["source"].encode() for item in data["modules"]]
+        self.declared = {}
         self.records = {}
         self.layouts = {}
         self.markers = {}
@@ -401,6 +406,14 @@ class Program:
     @property
     def effects(self):
         return list(dict.fromkeys(label for fn in self.targets for label in fn.effects))
+
+    def declares(self, file, name):
+        """Does this module define or import a function of that name? The proof input omits unused ones."""
+        if file not in self.declared:
+            text = re.sub(rb'"(?:[^"\\]|\\.)*"|//[^\r\n]*', b" ", self.sources[file])
+            found = re.findall(rb"\bfn\s+(\w+)|\buse\s+[\w.]+\{([^}]*)\}", text)
+            self.declared[file] = {name.decode() for names in found for text in names for name in re.findall(rb"\w+", text)}
+        return name in self.declared[file]
 
     def source(self, fn, node):
         return self.sources[fn.file][node.start:node.end].decode()
@@ -1931,6 +1944,9 @@ class Check:
         if k == "call" and path is None:
             if id(node) in self.program.equations.choices:
                 return proof_calls.dispatch(self, node, env, evaluate, logic)
+            if a[0].text in OPERATORS and self.program.declares(self.scope.file, a[0].text):
+                self.reject(node, "operator_shadow", f"in a contract {a[0].text} is a built-in operator, not your function. "
+                            "Rename the function")
             if a[0].text in self.program.bounds and len(a) == 2:
                 ty = a[0].text
                 arg = self.integer(evaluate(a[1], want=ty), a[1])

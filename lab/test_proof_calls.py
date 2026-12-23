@@ -113,6 +113,30 @@ fn f(n:usize)->usize ensures out==n = {
                 self.check(helper+use, code=code)
         self.check("fn other(x:u8)->u8 ensures x==out ensures out>=x = x"+use)
 
+    def test_a_function_cannot_look_like_a_contract_operator(self):
+        # Rounds up, although the contract of pages means the operator, which rounds down.
+        up = "pub fn trunc_div(n d:u8)->u8 ensures out==(if n==0 then 0 else 1) = if n==0 then 0 else 1\n"
+        pages = "fn f(n:u8)->u8 ensures out==trunc_div(n,255) = n/255\n"
+        for source in (up+pages, pages+up.replace("pub ", ""), "use round.{lower,trunc_div}\n"+pages):
+            (self.root/"round.slop").write_text(up+"pub fn lower(n:u8)->u8 = n\n")
+            with self.subTest(source=source):
+                error = self.check(source, code="operator_shadow")
+                self.assertIn("trunc_div is a built-in operator", error["message"])
+                self.assertEqual(source[error["start"]:error["end"]], "trunc_div(n,255)")
+        for name, claim in (("trunc_rem", "out==trunc_rem(n,1)"), ("byte", 'n!=65 || byte(n)=="A"'),
+                            ("decimal", 'n!=7 || decimal(n)=="7"'), ("concat", 'concat("a","b")=="ab"'),
+                            ("all", "all(0,n,|i| i<n)")):
+            with self.subTest(name=name):
+                source = f"fn f(n:u8)->u8 ensures {claim} = 0\n"
+                self.check(source)
+                self.check(f"fn {name}(n:u8)->u8 = n\n"+source, code="operator_shadow")
+        # The name is fine if no contract beside it uses the operator, and so is mentioning it.
+        (self.root/"round.slop").write_text("pub fn round(n:u8)->u8 ensures out==trunc_div(n,1) = n\n")
+        self.check(up+"fn f(n:u8)->u8 ensures out==n = n\n")
+        self.check("use round.{round}\n"+up+"fn f(n:u8)->u8 ensures out==round(n) = n\n")
+        self.check('// Like fn trunc_div, but use round.{trunc_div} elsewhere.\n'+pages+
+                   'fn text()->Bytes = "fn trunc_div(n:u8)->u8"\n')
+
     def test_cycles_through_specs_and_implementations_are_rejected(self):
         for g in ("ensures out==f(x) = x", "ensures out==x = f(x)",
                   "ensures out==x = { prove x==f(x)\n x }"):
