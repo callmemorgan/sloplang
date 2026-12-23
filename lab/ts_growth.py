@@ -65,7 +65,9 @@ def check_copy(c, runtime):
     branch, = parts(runtime.body("copy_words", "to from n", "Unit"), "block", 1)
     test, forward, reverse = parts(branch, "branch", 3)
     to, src, count, i, j = z3.Ints("to src count i j")
-    region = z3.And(to >= 0, src >= 0, count >= 0, to+count <= MAX_WORDS, src+count <= MAX_WORDS)
+    # An empty copy can start anywhere.
+    region = z3.And(to >= 0, src >= 0, count >= 0,
+                    z3.Or(count == 0, z3.And(to+count <= MAX_WORDS, src+count <= MAX_WORDS)))
     env = {"to": to, "from": src, "n": count, "i": i}
     direction = c.nat(test, env)
     c.prove("copy_words chooses a safe direction", region, direction == (to <= src), logic="QF_LIA")

@@ -740,7 +740,7 @@ The first two functions return an error if the original extent overflows. A zero
 
 Every build replays the [64-bit proof](../tools/ts/translate/offsets-64.proof) and matches the module's generated C. The [translator](../tools/ts/capacity.py) separately checks the public interface and the syntax of the runtime calls. For example, passing capacity instead of length from `item` to `cell` stops the build. To change a body, regenerate the proof with `./slop certify std/offsets.slop --library element_at --no-z3 -o tools/ts/translate/offsets-64.proof` on a 64-bit host. Changes to the public types or contracts need a review of `OFFSETS_INTERFACE` as well.
 
-These checks rely on the caller to supply the right base, size and width for a live allocation. The remaining generated code still uses `--no-verify`. The Go comparison checks appends of zero-size elements at the largest signed length. That case has a test, but there is no general proof of growth for elements that fill whole words.
+These checks rely on the caller to supply the right base, size and width for a live allocation. The remaining generated code still uses `--no-verify`. The Go comparison checks appends of zero-size elements at the largest signed length. Growth has proofs of its own for [bytes](#packed-bytes-in-translated-programs) and for [elements that fill whole words](#whole-word-slices-in-translated-programs).
 
 ## Packed bytes in translated programs
 
@@ -761,9 +761,28 @@ From then on the checker treats the heap as a function from an address to a byte
 | Swap two bytes | Each byte ends up in the other's place. |
 | Convert to an array | The array gets its own copy of the first bytes. A slice that is too short stops the program. |
 
-Each loop needs a proof for one step from any starting point. The finished part of the range has to grow by one byte or one word while everything else stays the same. A loop that could end early fails the check. The proof also covers when these functions stop a program. They do so only for an invalid length, an address inside a word where a whole word is needed or a new block that does not fit in the heap.
+Each loop needs a proof for one step from any starting point. The finished part of the range has to grow by one byte or one word while everything else stays the same. A loop that could end early fails the check. The proof also covers when these functions stop a program. They do so only for an invalid length, an address inside a word where a whole word is needed or a new block that does not fit in the heap. For a slice that grows, the proof is a little weaker. It shows that the program never stops while the heap has room for twice the old capacity or twice the new length, whichever is more, plus two words.
 
-The proof assumes that the capacity of each slice lies inside a live block, that unused heap words are still zero and that text lives outside the heap. It does not check whether the generated code that calls these functions meets those assumptions, or how the runtime stores a finished text. The [tests](../lab/test_ts_bytes.py) compile the same functions and run 6,000 random operations. They compare every result with a Python model and verify a checksum of the entire heap. They also confirm that the checker rejects broken versions, including one that reads an extra word for four bytes at the end of the heap. An earlier version did this and stopped the program.
+The proof assumes that the capacity of each slice lies inside a live block, that unused heap words are still zero and that text lives outside the heap. It also assumes that both positions of a swap lie inside the slice and that a slice never grows by a negative count. It does not check whether the generated code that calls these functions meets those assumptions, or how the runtime stores a finished text. The [tests](../lab/test_ts_bytes.py) compile the same functions and run 6,000 random operations. They compare every result with a Python model and verify a checksum of the entire heap. They also confirm that the checker rejects broken versions, including one that reads an extra word for four bytes at the end of the heap. An earlier version did this and stopped the program.
+
+## Whole-word slices in translated programs
+
+Most Go slices hold numbers, pointers, text or structs. Each element fills one or more 64-bit words, or takes no space at all. The runtime handles all of them with the same functions and passes the width of an element in words. Addresses then depend on a length times a width, and solvers struggle with products of two unknowns.
+
+The [checker](../lab/ts_slices.py) replaces each product with an unknown function of the length. It first proves three facts about multiplication, for example, that a smaller index always leaves room for one more element. It then applies those facts to the lengths in each function. One proof covers every width and every length.
+
+| Operation | What the proof checks |
+| --- | --- |
+| Make a slice | The length and capacity match the request and every word is zero. An empty slice still differs from nil. |
+| Grow a slice | The old elements keep their values. With enough capacity the slice stays where it is. Otherwise it moves to a new block with at least a quarter more room, so adding elements one at a time stays cheap. Elements that take no space need no block. |
+| Append a slice or zeros | The old elements come first and the new ones follow, even if both come from the same slice. |
+| Copy between slices | The target gets the original elements, even when the two slices overlap. |
+| Clear a slice | Every element becomes zero and the spare capacity keeps its contents. |
+| Swap two elements | Each element ends up in the other's place. |
+
+As with bytes, each claim covers every word of the heap. The functions stop a program only for an invalid length, a size that overflows or a new block that does not fit in the heap. For a slice that grows, the proof is a little weaker. It shows that the program never stops while the heap has room for twice the old capacity or twice the new length, whichever is more, and for at least four elements.
+
+The proof assumes that the capacity of each slice lies inside a live block and that unused heap words are still zero. It also assumes that both positions of a swap lie inside the slice and that a slice never grows by a negative count. Appending single elements calls the proved function to grow the slice, but the translator writes the code that stores those elements, and this proof does not cover that code. The [tests](../lab/test_ts_slices.py) compile the same functions and run 6,000 random operations on elements of zero, one, two and five words. They compare every result with a Python model and verify a checksum of the entire heap. They also confirm that the checker rejects broken versions, including one whose capacity grows too slowly.
 
 ## Map writes in the translated runtime
 

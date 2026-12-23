@@ -14,6 +14,7 @@ from lab.ts_growth import check_copy, check_dead, check_growth, check_reuse, che
 from lab.ts_iteration import check_iteration
 from lab.ts_lookup import check_lookup
 from lab.ts_probes import check_probes
+from lab.ts_slices import check_elements
 from lab.ts_heap import (BITS, HALF, MASK, MAX_ROOM, MAX_WORDS, OPTIONS, RUNTIME, WORD_HELPERS,
                          Checks, Runtime, between, block, call, check_words, empty_return, expect, inside,
                          loop, number, offset_of, parts, read, value, var, word, words, write)
@@ -27,7 +28,7 @@ def check_clear(c, runtime):
     target, item = write(statement)
     at, size, i, limit = words("at size i limit")
     env = {"at": at, "n": size, "i": i}
-    region = block(at, size, limit)
+    region = z3.Or(size == 0, block(at, size, limit))
     lo, hi = c.expr(start, env), c.expr(stop, env)
     c.prove("clear_frame range", region, lo == at, hi == at+size, c.expr(result, env) == at)
     c.prove("clear_frame write", z3.And(region, between(i, lo, hi)),
@@ -357,6 +358,7 @@ def check_bodies(runtime):
     check_reuse(c, runtime)
     check_copy(c, runtime)
     check_bytes(c, runtime)
+    check_elements(c, runtime)
     check_layout(c, runtime)
     check_address(c)
     check_table(c, runtime)
@@ -392,7 +394,7 @@ def verify(compiler=None, *, translated=None):
         raise ValueError("Slop runtime changed during verification")
     check_words()
     return {
-        "proved": "heap and frame limits, packed bytes, map layout, growth, reuse, word-key lookup, insertion, deletion, clearing and iteration",
+        "proved": "heap and frame limits, packed bytes, slices of whole words, map layout, growth, reuse, word-key lookup, insertion, deletion, clearing and iteration",
         "usize_bits": BITS, "runtime_sha256": sha256(data).hexdigest(),
         "word_helpers_sha256": WORD_HELPERS, **unit, "goals": goals,
         "solver": {"z3": z3.get_version_string(), "logics": ["QF_BV", "QF_LIA", "QF_NIA", "QF_AUFLIA", "QF_UFBV", "QF_UFLIA"], **OPTIONS},
@@ -400,7 +402,8 @@ def verify(compiler=None, *, translated=None):
             "A 64-bit Words heap of at most 2^60-1 words with 128 reserved words.",
             "Live blocks, free blocks and the untouched zero-filled tail are disjoint.",
             "Each free list links blocks of its size class. No block is linked twice.",
-            "The capacity of a byte slice fits inside a live block, or is zero. Text lies outside the heap.",
+            "The capacity of a slice fits inside a live block or takes no words. Text lies outside the heap.",
+            "Both positions of a swap lie inside the slice. A slice never grows by a negative count.",
             "The eight-word header, entry storage and any table and deletion bits fit their allocations.",
             "Key and value widths fit 32 bits with a positive stride.",
             "Capacity is zero or a power of two from 2 to 2^31.",

@@ -212,7 +212,7 @@ class Only(Checks):
         self.safety.clear()
 
 
-class ByteProofs(RuntimeChecks, unittest.TestCase):
+class HelperChecks(RuntimeChecks):
     """Each edit names the goal that has to reject it, so no claim can go missing unnoticed."""
 
     def reject(self, checker, edits):
@@ -226,6 +226,8 @@ class ByteProofs(RuntimeChecks, unittest.TestCase):
         head, body = re.match(rb"(.*?\)->\w+(?: !\{\})? = )(.*)", line).groups()
         return line, head+b"{\n  "+statement+(b"" if body == b"{" else b"\n  "+body+b"\n}")
 
+
+class ByteProofs(HelperChecks, unittest.TestCase):
     def check_for(self, helper):
         accessors = b"byte_at", b"put_byte", b"eight_at", b"four_at"
         fills = b"copy_bytes", b"clear_byte_range", b"text_to", b"push_slice"
