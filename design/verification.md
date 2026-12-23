@@ -34,6 +34,25 @@ For example, a function can promise `out==0` and `out==0 || stdout=="ok"`. Both 
 
 The [tests](../lab/test_output_coverage.py) cover all nonempty relations on two Boolean outputs, including promises that constrain an output only for some inputs. A return value or writable record counts as one output. This check does not require a separate promise for each field or ensure a unique result. You still choose what the program promises.
 
+## What a contract leaves open
+
+A contract can [cover every output](#cover-each-output) and still allow several results. Add `--outcomes` to `check` or `focus --prove` to [ask whether one input can have two](../lab/outcomes.py). The question takes any arguments that meet the preconditions and any two outcomes that meet the postconditions. An outcome is everything a caller can observe. That includes the return value, the final value of each writable argument and the bytes written to stdout and stderr. The function's body does not matter here, so a draft that prints nothing yet gets the same answer as the finished code. A function can write only to a stream that its contract mentions, and only if its signature allows `io`. Any other stream stays empty.
+
+| `status` | Meaning |
+| --- | --- |
+| `unique` | A proof rules out two different outcomes for the same input. |
+| `open` | The report shows an input with two allowed outcomes. `differs` names the parts that change. |
+| `none` | The body failed on this input, and a proof rules out every outcome for it. No body can meet the contract there. |
+| `unknown` | The search stopped without an answer. `detail` says why. |
+
+An [evaluator](../lab/evaluate.py) then tests the example without a solver. It works out the contract on those exact values and sets `confirmed` if the contract accepts both outcomes. If the example is too large to work through, `detail` says so. The evaluator also runs the body on the same input. It reports the result as `computed`, and `accepted` says whether the contract allows it. Z3 treats a [byte count](#byte-count-certificates) as an unknown number and can propose one that no string has. An example that depends on byte counts must be confirmed before Slop shows it.
+
+`check` covers `main`, each public function in the entry file and the function you name with `--library`. Focus covers the selected function. If the body fails its proof, Focus first checks whether the contract allows any outcome for the failing input. The evaluator must agree that the input meets the preconditions. The answers never change the exit status or replace a proof error. With `--no-z3` or `--proof`, the [local search](#local-proof-search) answers with a separate budget for each function. These questions never enter the source certificate.
+
+Some contracts get no answer. A clause that can divide by zero or read past the end of a slice has no fixed meaning. A helper that a contract uses needs its own proof first. A result can also hold a [stored function](#stored-functions). The proof covers only the functions that the program currently stores, and another body could store a different one. In that case, Slop can still show two allowed results, but it never says that there is only one or none.
+
+The [tests](../lab/test_outcomes.py) use both routes to ask about choices hidden in an error, a writable argument, written bytes and a string. They also check that Slop never shows an example that the evaluator rejects.
+
 ## Return values and writes
 
 A call can return a value and change one or more arguments. Each argument runs once, from left to right. Once a call reaches a writable argument, the compiler rejects any later access to an overlapping place during that call. Earlier reads keep their values. The verifier [collects the results](../lab/contracts.py) and applies all the callee's promises together. In those promises, `out` is the returned value and `old(x)` refers to the argument at the start of the call.

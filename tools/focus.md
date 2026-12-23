@@ -416,6 +416,27 @@ The [two helpers in this example](../examples/contracts/witness.slop) both promi
 
 With `--json`, look for `replay.status` equal to `not_reproduced`, `reproduced` or `unknown`. A `difference` names the first direct helper whose allowed result differs from its computed value. Replay only explains one input, and the proof failure stays final.
 
+### See what a contract leaves open
+
+Add `--outcomes` to see whether a contract allows two results for the same input. You can do this before the body is right. This draft always returns 0.
+
+```sh
+cat >build/draft.slop <<'END'
+// Return the index of the largest reading.
+pub fn max_index(in xs:[i32])->usize !{}
+  requires xs.len>0
+  ensures out<xs.len && all(0,xs.len,|i| xs[i]<=xs[out])
+= 0
+END
+./slop focus max_index --file build/draft.slop --prove --outcomes
+```
+
+Focus rejects the draft and shows two indices that the contract accepts for the same readings. Which one should win a tie? Settle that in the contract and ask again. Once every input has one result, write the body.
+
+A contract can also ask for the impossible. If it allows no result for the input that failed, Focus says so. Fix the contract first, because no body can meet it.
+
+With `--json`, look for `outcomes` in the report or in the error. Session replies include it too. See [what each status means](../design/verification.md#what-a-contract-leaves-open).
+
 ## Add a reply case
 
 Suppose a worker can now be cancelled. Ask Focus what would break if you added `Cancelled` to [`Reply`](../examples/reply.slop).

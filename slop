@@ -7,7 +7,7 @@ print_help() {
     printf '%s\n' \
         'usage: slop build [--verify | --no-verify] [--no-z3 | --proof FILE] [--keep-checks] [--require-code-proof | --hosted] [--root DIR] [--std-root DIR] [--json] FILE -o EXECUTABLE' \
         '       slop test [--verify | --no-verify] [--no-z3] [--suite FILE] [--root DIR] [--std-root DIR] [--built DIR] [--list] [--timing] [--jobs N] [--timeout MS] [--retry-safe NAME] [--retries N] [NAME ...]' \
-        '       slop check [--verify | --no-verify] [--no-z3 | --proof FILE] [--keep-checks | --recheck EXECUTABLE] [--root DIR] [--std-root DIR] [--json] FILE' \
+        '       slop check [--verify | --no-verify] [--no-z3 | --proof FILE] [--keep-checks | --recheck EXECUTABLE] [--outcomes] [--library NAME] [--root DIR] [--std-root DIR] [--json] FILE' \
         '       slop run [--verify | --no-verify] [--no-z3 | --proof FILE] [--keep-checks] [--require-code-proof | --hosted] [--root DIR] [--std-root DIR] [--json] FILE [-- PROGRAM-ARGS...]' \
         '       slop focus NAME [--file FILE [--root DIR] [--std-root DIR]] [--compact] [--json]' \
         '                       [--callers | --with-callers] [--checked] [--at BYTE]' \
@@ -17,8 +17,8 @@ print_help() {
         '                        [--against REVISION --arm-at SITE EXPR] [--preview | --emit-c] [--json]' \
         '       slop focus NAME [--file FILE [--root DIR] [--std-root DIR]] [--json] [--against REVISION]' \
         '                       [--body EXPR | --replace OLD NEW | --patch | --range START END TEXT]' \
-        "                       [--import 'module.{name}'] [--preview | --emit-c] [--prove [--no-z3] | --no-verify]" \
-        '       slop focus NAME --file FILE --prove [--no-z3] --session [--details] [--import MODULE] [--against REVISION]' \
+        "                       [--import 'module.{name}'] [--preview | --emit-c] [--prove [--no-z3] [--outcomes] | --no-verify]" \
+        '       slop focus NAME --file FILE --prove [--no-z3] [--outcomes] --session [--details] [--import MODULE] [--against REVISION]' \
         '       slop outline < FILE' \
         '       slop certify FILE [--library NAME] [--target native|wasm32-wasi] [--no-z3] [--json] (-o PROOF | --recheck PROOF)' \
         '       slop lib FILE [--no-z3 | --proof FILE] --export NAME [--export NAME ...] [--json] (-o LIBRARY | --recheck LIBRARY)' \
@@ -37,6 +37,8 @@ print_help() {
         'Use focus --prove to check contracts. Focus --no-verify accepts checked file views and edits without proofs.' \
         'Add --session to try independent JSON line edits against the same revision.' \
         'Focus proofs do not emit C. Repeat --import when using its revision with --against.' \
+        'Add --outcomes to check or focus --prove to see if a contract allows two results for one input.' \
+        'Use --library NAME to check a module without main. Name any of its public functions.' \
         'Check, build, run, test and wasm require source verification by default.' \
         'Use --no-z3 to make a fresh proof with check, build, run, test, lib, wasm or focus --prove.' \
         'Use --proof FILE with check, build, run, lib or wasm to replay a saved certificate without Z3.' \
@@ -137,7 +139,7 @@ if [ -n "$app" ]; then
     exec "$root/build/$app" "$@"
 fi
 
-file='' output='' imports='' stdroot='' json='' cache='' stats='' verify='' profile='' recheck='' proof='' module_proofs='' no_z3='' keep=''
+file='' output='' imports='' stdroot='' json='' cache='' stats='' verify='' profile='' recheck='' proof='' module_proofs='' no_z3='' keep='' outcomes='' library=''
 while [ "$#" -gt 0 ]; do
     case $1 in
         -h|--help) print_help; exit 0 ;;
@@ -157,6 +159,12 @@ while [ "$#" -gt 0 ]; do
             shift ;;
         --no-z3) [ -z "$no_z3$proof" ] || usage; no_z3=--no-z3 ;;
         --keep-checks) [ -z "$keep" ] || usage; keep=--keep-checks ;;
+        --outcomes) [ "$mode" = check ] && [ -z "$outcomes" ] || usage; outcomes=--outcomes ;;
+        --library)
+            [ "$mode" = check ] && [ -z "$library" ] || usage
+            case ${2-} in ''|-*|main) usage ;; esac
+            library=$2
+            shift ;;
         --proof)
             [ -z "$proof$no_z3" ] || usage
             case ${2-} in ''|-*) usage ;; esac
@@ -190,7 +198,8 @@ while [ "$#" -gt 0 ]; do
 done
 [ -n "$file" ] || usage
 if [ -n "$stats" ] && [ -z "$cache" ]; then usage; fi
-if [ "$verify" = --no-verify ] && [ -n "$profile$recheck$proof$no_z3$keep" ]; then usage; fi
+if [ "$verify" = --no-verify ] && [ -n "$profile$recheck$proof$no_z3$keep$outcomes$library" ]; then usage; fi
+if [ -n "$library" ] && [ -n "$recheck$keep" ]; then usage; fi
 if [ -n "$keep" ] && [ -n "$recheck" ]; then usage; fi
 if [ -n "$proof$no_z3" ] && [ -n "$cache" ]; then usage; fi
 if [ -n "$module_proofs" ]; then
@@ -252,6 +261,8 @@ compile_source() {
         if [ "$phase" = confirm ]; then set -- "$@" --receipt "$receipt"; fi
         if [ "$mode" = check ]; then
             if [ -n "$recheck" ]; then set -- "$@" --recheck "$recheck"; fi
+            if [ -n "$library" ]; then set -- "$@" --library "$library"; fi
+            if [ -n "$outcomes" ]; then set -- "$@" "$outcomes"; fi
             exec "$python" "$root/lab/verified.py" "$compiler" "$root" check "$@" </dev/null
         fi
         if [ -n "$output" ]; then set -- "$@" --output "$output"; fi

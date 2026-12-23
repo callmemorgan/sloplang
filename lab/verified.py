@@ -12,7 +12,8 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 # Load the proof cache before anything else that a proof uses.
-from lab.focus_proof import Failure, ProofCache, assumptions, count, explain, human, native, proof_counts, question_count
+from lab.focus_proof import (Failure, ProofCache, assumptions, count, explain, human, native, permitted,
+                             proof_counts, question_count)
 from lab import certificates
 
 
@@ -197,6 +198,8 @@ def describe(report, as_json):
         summary += "\n" + assumption
     if safety:
         summary += "\nSafety only for " + ", ".join(safety)
+    for line in permitted(report.get("outcomes", ())):
+        summary += "\n" + line
     return summary
 
 
@@ -276,13 +279,23 @@ def confirm_proof(report):
 
 def whole_program(args, command):
     stats = None
+    library = args.library is not None
     if args.proof is not None or args.no_z3:
-        code, report, program = build_unit(command, proof=args.proof, no_z3=args.no_z3)
+        code, report, program = build_unit(command, library=library, proof=args.proof, no_z3=args.no_z3)
     else:
         with ProofCache(args.cache_dir, args.compiler) as cache:
-            code, report, program = prove_unit(command, cache)
+            code, report, program = prove_unit(command, cache, library=library)
             if args.cache_stats:
                 stats = cache.stats(report["functions"])
+    if args.outcomes:
+        from lab import outcomes
+        report["outcomes"] = outcomes.review(program)
+    if library:
+        # There is no program to link. The report covers the source alone.
+        if stats is not None:
+            print(json.dumps(stats), file=sys.stderr)
+        confirm_proof(report)
+        return code, report, None
     from lab import native_proof
     entry = None
     source_only = args.mode == "check" and not args.recheck
@@ -318,7 +331,7 @@ def run(args):
     if args.module_proofs:
         from lab import module_proofs
     else:
-        command = command_for(*inputs)
+        command = command_for(*inputs, subject=args.library or "main")
     if args.mode != "check":
         work = Path(args.work)
         candidate = work / "program.c"
@@ -401,6 +414,8 @@ def main():
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--module-proofs", type=Path)
     parser.add_argument("--no-verify", action="store_true")
+    parser.add_argument("--library", metavar="NAME")
+    parser.add_argument("--outcomes", action="store_true")
     parser.add_argument("--cache-dir")
     parser.add_argument("--cache-stats", action="store_true")
     args = parse_build_args(parser)
@@ -415,6 +430,10 @@ def main():
         parser.error("--keep-checks applies to verified programs")
     if args.recheck and args.mode != "check":
         parser.error("rechecking a saved executable uses check mode")
+    if (args.library or args.outcomes) and (args.mode != "check" or args.module_proofs):
+        parser.error("--library and --outcomes apply to check")
+    if args.library and (args.library == "main" or args.recheck or args.keep_checks):
+        parser.error("--library checks a module without an executable")
     try:
         run(args)
         return 0

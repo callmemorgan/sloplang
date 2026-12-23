@@ -5,6 +5,7 @@
 | Start here | What to try |
 | --- | --- |
 | [V32a onward · Put the proofs to work](#put-the-proofs-to-work) | Time a proved loop without its overflow checks, then see what comes next. |
+| [V33 onward · Correctness you can distribute](#make-correctness-something-you-can-distribute) | Find a gap in a contract, then follow the work toward a library that proves itself. |
 | [M7–M12 · One report, seven goals](#milestones-after-m6) | Change a filter. Check its callers, measure allocations and handle a lost worker reply. |
 | [M13–M21 · Pipelines and edits](#pipelines-and-edits) | Borrow a slice, pass a callback and keep the first failing row. Compare three complete repairs. |
 | [M22–M28 · Contracts and pattern matching](#contracts-and-pattern-matching) | Prove a generic function at concrete types and find a misclassified payload. |
@@ -22,6 +23,26 @@ Blood [published its compiler](https://github.com/anomalyco/blood/tree/6f9339d) 
 | M47 · End a view at its last use | Accept a `push` after a view's last read. Still reject it if a later loop iteration, branch or cleanup can read that view. |
 | M48 · Replace a service in a test | Run the same function with both a real clock and a fixed one. Make an in-memory file write fail and check that the old contents survive. |
 | V32b · Measure the remaining checks · Decision open | Find a verified program where index or loop measure checks cost at least 10%. A [branch-free search](../benchmarks/README.md#what-limits-a-binary-search) spends about 19% of its time on them with GCC, but nothing measurable when each search waits for the last. The checks stay unless we decide the speed is worth the risk. Dropping an index check could turn a verifier bug into a memory safety bug. |
+
+## Make correctness something you can distribute
+
+Can someone who receives a Slop program check what it does without trusting whoever built it? That takes three answers. Does the contract ask for the right behavior? Does the source keep that contract? Does the executable still do what the source says? This campaign covers all three. Its step numbers are provisional, and several steps can run at once.
+
+The first goal is a small byte-search library that carries its own evidence. It grows from five programs that already have source proofs. They [read a byte](../examples/contracts/peek.slop), [read a row](../examples/contracts/row_byte.slop), [find a byte](../examples/contracts/newline.slop), [search sorted bytes](../examples/contracts/lower_bound.slop) and [print the first line](../examples/contracts/first_line.slop).
+
+| Step | Acceptance test |
+| --- | --- |
+| V33a · [What a contract leaves open](verification.md#what-a-contract-leaves-open) · Delivered | Show two allowed results for one input, prove there is only one, or say the search was inconclusive. Check every example without a solver. Say when a body fails because no result could meet its contract. |
+| V33b · Compare two contracts · Next | Accept a stricter contract. Catch a new version that promises less or asks its callers for more, and show an input that proves it. |
+| V34 · Memory reads | Prove the linked `peek` and the row read. Accept equivalent instructions. Reject a shifted address, a wide read that crosses the end of the input and an extra read whose result is thrown away. |
+| V35 · Memory writes | Prove which bytes change and that every other byte stays the same. |
+| V36 · Loops in linked code | Prove `locate` for every input length, including its first state, each iteration, its progress and every exit. Reject a version that returns the last match. |
+| V37 · Dynamic storage | Prove allocation, growth, copying, ownership and cleanup. |
+| V38 · Components | Combine separately checked libraries without losing what each one guarantees. |
+| V39 · Programs that carry their evidence | Give the byte-search library to another computer. Check it there, offline, against the contract its user expects. Name everything the check still trusts. |
+| V40 · Effects | Establish what a program does with files, output, failures and workers. |
+| V41 · The trusted core | Justify the checker's basic rules without relying on the checker. |
+| V42 onward · Check Slop with Slop | Verify more of the compiler and runtime in the language itself. |
 
 ## A faster TypeScript compiler
 

@@ -40,7 +40,7 @@ def split(args):
             raise Failure("usage", f"repeated {flag}", 2)
         opts.add(flag)
         count = {"--prove": 0, "--no-z3": 0, "--session": 0, "--details": 0, "--json": 0,
-                 "--preview": 0, "--file": 1, "--root": 1,
+                 "--outcomes": 0, "--preview": 0, "--file": 1, "--root": 1,
                  "--std-root": 1, "--import": 1, "--against": 1, "--body": 1,
                  "--replace": 2, "--patch": 0, "--range": 3,
                  "--cache-dir": 1, "--cache-stats": 0}.get(flag)
@@ -50,7 +50,8 @@ def split(args):
             directory = args[i+1]
             if not directory or directory.startswith("-"):
                 raise Failure("usage", "expected a directory after --cache-dir", 2)
-        elif flag not in ("--prove", "--no-z3", "--session", "--details", "--json", "--preview", "--cache-stats"):
+        elif flag not in ("--prove", "--no-z3", "--session", "--details", "--json", "--outcomes", "--preview",
+                          "--cache-stats"):
             target = base if flag in ("--file", "--root", "--std-root", "--import") else edit
             target.extend(args[i:i + count + 1])
         i += count + 1
@@ -61,6 +62,8 @@ def split(args):
         raise Failure("usage", "--details requires --session", 2)
     if "--file" not in opts or "--prove" not in opts or ("--preview" in opts and not changing):
         raise Failure("usage", "expected --file FILE --prove and an edit for --preview", 2)
+    if {"--preview", "--outcomes"} <= opts and "--json" not in opts:
+        raise Failure("usage", "--preview prints only the source. Add --json to see outcomes too", 2)
     if "--cache-stats" in opts and directory is None:
         raise Failure("usage", "--cache-stats requires --cache-dir", 2)
     if "--no-z3" in opts and directory is not None:
@@ -104,7 +107,7 @@ def replay_proposal(program, result):
                                  sha256=sha256(data).hexdigest(), bytes=len(data))
 
 
-def verify(compiler, project, name, base, edit, cache=None, *, stdin=True, no_z3=False):
+def verify(compiler, project, name, base, edit, cache=None, *, stdin=True, no_z3=False, outcomes=False):
     solver_errors = ()
     if no_z3:
         from .certificates import Evidence
@@ -136,12 +139,23 @@ def verify(compiler, project, name, base, edit, cache=None, *, stdin=True, no_z3
         result = program.verify(cache) if cache is not None else program.verify()
         if no_z3:
             replay_proposal(program, result)
+        if outcomes:
+            from .outcomes import review
+            result["outcomes"] = review(program, program.targets)
     except Failure as exc:
         failure = exc
     except Rejected as exc:
         failure = Failure(exc.diagnostic["code"], str(exc), fields=exc.diagnostic)
     except solver_errors as exc:
         failure = Failure("unknown", f"solver error: {exc}")
+    if failure and outcomes:
+        # The question is about the contract. It helps most while the body
+        # is still wrong or only a placeholder.
+        from .outcomes import review
+        rows = [row for row in review(program, program.targets, failure.fields)
+                if row.get("detail") != str(failure)]  # The proof has already said why there is no answer.
+        if rows:
+            failure.fields = {**failure.fields, "outcomes": rows}
 
     # A valid repair might start from a type error. In that case the
     # original effect set is unavailable, even though its revision exists.
@@ -249,7 +263,8 @@ def session(compiler, project, name, base, edit, opts, directory):
                 raise Failure("stale_context", "the verifier changed during the session")
             with ProofCache(directory, compiler) as cache:
                 result, _ = verify(compiler, project, name, base,
-                                   ["--against", revision, *change], cache, stdin=False, no_z3="--no-z3" in opts)
+                                   ["--against", revision, *change], cache, stdin=False, no_z3="--no-z3" in opts,
+                                   outcomes="--outcomes" in opts)
                 if result["revision"] != revision:
                     raise Failure("stale_context", "source or dependencies changed during proof")
                 row = result if "--details" in opts else session_result(result)
@@ -295,14 +310,16 @@ def show_argument(value, source=None):
     return json.dumps(function_name(value, source))
 
 
+def show_outcomes(parts, source=None):
+    return ", ".join(f"{k}={show_outcome(k, v, source)}" for k, v in parts.items())
+
+
 def show_outcome(name, value, source=None):
-    if (isinstance(value, dict) and value.keys() == {"len", "default", "items"}
-            and isinstance(value["default"], dict)):
+    if name not in ("stdout", "stderr"):
         return show_argument(value, source)
     # Preserve the sparse representation in JSON, but show short output
     # as escaped text or bytes in the terminal, including the final LF.
-    if (name in ("stdout", "stderr") and isinstance(value, dict)
-            and value.keys() == {"len", "default", "items"} and value["len"] <= 96):
+    if isinstance(value, dict) and value.keys() == {"len", "default", "items"} and value["len"] <= 96:
         contents = [value["default"]] * value["len"]
         for i, byte in value["items"]:
             contents[i] = byte
@@ -358,7 +375,41 @@ def explain(info):
         if difference := replay.get("difference"):
             lines.append(f'{difference["callee"]} allowed {json.dumps(difference["allowed"])}'
                          f' but computes {json.dumps(difference["computed"])} for this input.')
+    lines.extend(permitted(info.get("outcomes", ()), proved=False))
     return "\n".join(lines)
+
+
+def permitted(rows, *, proved=True):
+    """Say what each contract leaves open, with an input that shows it.
+
+    Only a proved body shows that every input has some result.
+    """
+    for row in rows:
+        name, source = row["name"], row["file"]
+        example = "  " + name + "(" + ", ".join(
+            f"{k}={show_argument(v, source)}" for k, v in row.get("inputs", {}).items()) + ")"
+        if row["status"] == "none":
+            # The failed proof has just shown the input.
+            yield f"{name} allows no result for this input, so no body can meet its contract"
+        elif row["status"] == "unique":
+            yield f"{name} allows {'' if proved else 'at most '}one result for each input"
+        elif row["status"] == "unknown":
+            yield f'Could not tell if {name} allows more than one result: {row["detail"]}'
+        else:
+            yield f"{name} allows more than one result for the same input"
+            yield example
+            if not row["confirmed"]:
+                yield f'  Could not confirm this example by working out the contract: {row["detail"]}'
+            computed = row.get("computed")
+            for outcome in row["allowed"]:
+                yield f"  → {show_outcomes(outcome, source)}" + (" (what your code does)" if outcome == computed else "")
+            if "not_evaluated" in row:
+                yield f'  Could not run {name} on this input: {row["not_evaluated"]}'
+            elif computed not in row["allowed"]:
+                rejected = ", which the contract rejects" if row.get("accepted") is False else ""
+                yield f"  Your code gives {show_outcomes(computed, source)}{rejected}"
+                if "not_checked" in row:
+                    yield f'  Could not check that result against the contract: {row["not_checked"]}'
 
 
 def effects(labels):
@@ -418,7 +469,8 @@ def main(compiler, project, name, *args):
         if "--session" in opts:
             return session(compiler, project, name, base, edit, opts, directory)
         with ProofCache(directory, compiler) as cache:
-            result, source = verify(compiler, project, name, base, edit, cache, no_z3="--no-z3" in opts)
+            result, source = verify(compiler, project, name, base, edit, cache, no_z3="--no-z3" in opts,
+                                    outcomes="--outcomes" in opts)
             if "--cache-stats" in opts:
                 print(json.dumps(cache.stats(result["functions"])), file=sys.stderr)
         if as_json:
@@ -442,6 +494,7 @@ def main(compiler, project, name, *args):
                     lines.append(f'Warning — {row["name"]} allows every well-typed outcome. Only safety was proved.')
                 elif row["guarantee"] == "safety_only":
                     lines.append(f'{row["name"]} has no ensures clause. Only safety was proved.')
+            lines.extend(permitted(result.get("outcomes", ())))
             if "effects_before" in result:
                 lines.append(f'effects {effects(result["effects_before"])} -> {effects(result["effects"])}')
             human("\n".join(lines), sys.stdout)

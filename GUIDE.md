@@ -1051,6 +1051,29 @@ With Z3 installed, try a change that picks the last maximum. This leaves the fil
 
 Expect `invariant_step`. For example, with `[0,0]` the second reading replaces the first. The earlier reading now equals the chosen one, breaking the rule that earlier readings must be strictly smaller.
 
+## See what a contract leaves open
+
+A proof shows that the code keeps its contract. It can't show that the contract asks for enough. Suppose we forgot the second `all` in [the search above](#find-the-first-maximum). These commands remove it and ask whether any input has two allowed results.
+
+```sh
+sed 's/&& all(0,out.*/)/' examples/contracts/max_index.slop >build/any-max.slop
+./slop check build/any-max.slop --library max_index --outcomes
+```
+
+```text
+verified source · 1 function · 16 obligations · 1 loop
+max_index allows more than one result for the same input
+  max_index(xs=[2, 2])
+  → out=1
+  → out=0 (what your code does)
+```
+
+The code still returns the first maximum, so its proof passes. The contract no longer says which one to return, and a rewrite that picked the last would pass too. Run the check on the original file and Slop proves that every input has one result.
+
+Some contracts leave a choice on purpose. A retry policy might promise only the longest delay. `--outcomes` reports the choice and never fails a check because of it. If the search ends without an answer, Slop says so. One result for each input means the contract is precise. It can still ask for the wrong thing.
+
+You can ask before you write the code. Give the function a placeholder body such as `0` and add `--outcomes` to `focus --prove`. [Focus answers](tools/focus.md#see-what-a-contract-leaves-open) even when the body fails its proof. It also tells you if no result could meet the contract for the input that failed.
+
 ## Build with a saved proof
 
 On Linux x86-64 you can build [the increment example](examples/contracts/increment.slop) using [its native 64-bit certificate](examples/contracts/increment.proof). You need the usual bootstrap tools and Python 3.11 or later. You can run these commands without installing Z3.

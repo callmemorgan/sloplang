@@ -1,0 +1,289 @@
+"""Ask whether a contract allows more than one result for the same input.
+
+A body can meet a contract that says too little. Two permitted results for
+one input show what the contract leaves open. A proof that there is only one
+means the contract is precise. It can still ask for the wrong thing.
+
+These questions concern the contract alone, so they also make sense before
+the body is right. The body is run afterwards to show which of the results
+it picks, and never supports the answer. A contract can also ask for too
+much. If a body fails on some input, ask whether any result would do there.
+"""
+
+from . import byte_logic, evaluate, static_calls, storage
+from .contracts import Check, Marker, Option, Outcome, Rejected, Slice, Union, values
+from .focus_proof import Failure
+
+
+# Prefer an example that fits on a line. None of these limits affects a proof
+# that the result is unique, which always covers every input.
+SMALL = (0, 1, 2, 4, 8, 64, 255)
+# Fix the contents of a slice cell by cell up to this length.
+CELLS = 64
+
+
+def inputs(check):
+    """Any arguments that meet the preconditions, as at the start of a proof."""
+    fn = check.fn
+    for name, ty, mode in fn.params:
+        site = fn.node.args[1]
+        check.initial[name] = check.borrowed(ty, site) if mode == "borrowed" else check.fresh(ty, site)
+    for clause in fn.pre:
+        check.precondition = clause
+        check.add(check.predicate(clause, check.initial, check_reads=True))
+        check.precondition = None
+
+
+def result(check):
+    """Any well-typed outcome that meets the postconditions for these inputs."""
+    fn = check.fn
+    env = check.initial.copy()
+    for name, ty, mode in fn.params:
+        if mode == "exclusive":
+            env[name] = check.fresh(ty, fn.node.args[1])
+    if fn.result != "Unit":
+        env["out"] = check.fresh(fn.result, fn.node.args[2])
+    for stream in check.program.output.used[fn.symbol]:
+        env[stream] = check.trace(fn.node) if stream in evaluate.writable(fn) else check.literal(b"")
+    # The proof might have failed before it reached this contract. A clause
+    # that can divide by zero has no fixed meaning, so there is no answer.
+    check.add(*[check.predicate(clause, env, check.initial, check_reads=True) for clause in fn.post])
+    return env
+
+
+def slots(program, fn):
+    """Everything a caller can observe, with the type of each part."""
+    return {**fn.output_slots, **dict.fromkeys(program.output.used[fn.symbol], "Bytes")}
+
+
+def leaves(value):
+    """The numbers, slices and other simple values inside this one."""
+    if isinstance(value, Union):
+        value = value.slots
+    elif isinstance(value, Option):
+        value = {"Some": value.payload}
+    elif isinstance(value, Outcome):
+        value = {"Ok": value.success, "Err": value.error}
+    if isinstance(value, dict):
+        for part in value.values():
+            yield from leaves(part)
+    else:
+        yield value
+
+
+def settled(fn, outcome):
+    """Refuse a claim about every outcome if one can hold a stored function.
+
+    A proof knows only the functions that some body stores now. Another body
+    could store a different one.
+    """
+    for name in fn.output_slots:
+        for part in leaves(outcome[name]):
+            if isinstance(part, static_calls.Reference) or isinstance(part, Slice) and part.labels:
+                raise Failure("unknown", "the result can hold a function that nothing stores yet")
+
+
+def equal(check, ty, left, right):
+    ops = check.ops
+    if storage.element(ty):
+        if not left.labels:
+            return byte_logic.equal(ops, left, right)
+        # A cell names one of a few functions. Compare the names, since
+        # several raw values can stand for the same function.
+        i, count = ops.Int("slot"), len(left.labels)
+        same = left.data[left.start+i] % count == right.data[right.start+i] % count
+        return ops.And(left.length == right.length,
+                       ops.ForAll(i, ops.Implies(ops.And(0 <= i, i < left.length), same)))
+    return check.payload_equal(ty, left, right, check.fn.node)
+
+
+def scalars(check, *states):
+    """The integers and lengths to keep small in an example."""
+    for state in states:
+        for value in leaves(state):
+            if isinstance(value, Slice):
+                yield value.length
+            elif check.ops.is_expr(value) and check.ops.is_int(value):
+                yield value
+
+
+def example(check, *facts):
+    """Values for these facts, or None if a proof rules them out."""
+    from . import local_witness
+
+    test = check.ops.And(*facts)
+    # Z3 can propose byte counts that no string has. Keep such an example
+    # for now. The evaluator has to confirm it before anyone sees it.
+    model = check.model(test, check.fn.node, defer_failure=True)
+    if model is None or not check.program.replaying:
+        return model
+    row = check.program.evidence.questions[-1]
+    return local_witness.assignment((*check.facts, test), row["witness"])
+
+
+def smallest(check, different, states, model):
+    """Look for a shorter example. An empty search proves nothing and changes nothing."""
+    ops = check.ops
+    for limit in SMALL:
+        terms = list(scalars(check, *states))
+        if all(-limit <= values(model, term) <= limit for term in terms):
+            break
+        bounds = [ops.And(-limit <= term, term <= limit) for term in terms]
+        try:
+            smaller = example(check, different, *bounds)
+        except (Failure, Rejected):
+            continue
+        if smaller is not None:
+            return smaller
+    return model
+
+
+def search(check):
+    """Two permitted outcomes for one input, or None if every input has one."""
+    program, fn = check.program, check.fn
+    inputs(check)
+    first, second = result(check), result(check)
+    parts = slots(program, fn)
+    ops = program.ops
+    different = ops.Not(ops.And(*(equal(check, ty, first[name], second[name]) for name, ty in parts.items())))
+    model = example(check, different)
+    if model is None:
+        settled(fn, first)
+        return None
+    model = smallest(check, different, (check.initial, first, second), model)
+    return (values(model, check.initial),
+            [{name: values(model, state[name]) for name in parts} for state in (first, second)])
+
+
+def fixed(ops, term, value):
+    """Facts that give an argument this exact value, in the format of contracts.values."""
+    if isinstance(term, Slice):
+        size, default, items = evaluate.sparse(value)
+        if size > CELLS or term.labels:
+            raise evaluate.Unsupported("cannot fix the contents of this slice")
+        yield term.length == size
+        for i in range(size):
+            yield term.data[term.start+i] == items.get(i, default)
+    elif isinstance(term, dict):
+        for name, part in term.items():
+            yield from fixed(ops, part, value[name])
+    elif isinstance(term, (Option, Union)):
+        label, payload = (value, None) if isinstance(value, str) else next(iter(value.items()))
+        slots = {"None": None, "Some": term.payload} if isinstance(term, Option) else term.slots
+        if isinstance(term, Option):
+            yield term.present if label == "Some" else ops.Not(term.present)
+        else:
+            yield term.tag == list(slots).index(label)
+        if slots[label] is not None:
+            yield from fixed(ops, slots[label], payload)
+    elif isinstance(term, Outcome):
+        (label, payload), = value.items()
+        yield term.ok if label == "Ok" else ops.Not(term.ok)
+        yield from fixed(ops, term.success if label == "Ok" else term.error, payload)
+    elif isinstance(term, static_calls.Reference):
+        yield term.tag == term.labels.index((value["function"], value["file"]))
+    elif isinstance(value, bool):
+        yield term if value else ops.Not(term)
+    elif type(value) is int:
+        yield term == value
+    elif not isinstance(term, Marker):
+        raise evaluate.Unsupported("cannot fix a value of this type")
+
+
+def impossible(program, fn, arguments):
+    """Does a proof rule out every outcome for these arguments?"""
+    try:
+        # An example can be wrong about byte counts. It proves nothing about
+        # the contract unless these exact values meet the preconditions.
+        if not evaluate.admits(program, fn, arguments):
+            return False
+        check = Check(program, fn)
+        inputs(check)
+        for name, term in check.initial.items():
+            check.add(*fixed(check.ops, term, arguments[name]))
+        settled(fn, result(check))
+        return example(check, check.ops.BoolVal(True)) is None
+    except (Rejected, Failure, evaluate.Unsupported, evaluate.Stopped):
+        return False
+
+
+def describe(program, fn, arguments, allowed):
+    """Confirm an example by evaluating the contract, then see what the body does."""
+    parts = slots(program, fn)
+
+    def changes(left, right):
+        return [name for name, ty in parts.items() if not evaluate.same(program, ty, left[name], right[name])]
+
+    row = {"inputs": arguments, "confirmed": False}
+    try:
+        if not changes(*allowed) or not all(evaluate.permits(program, fn, arguments, item) for item in allowed):
+            raise Failure("unknown", "could not confirm the example by evaluating the contract")
+        row["confirmed"] = True
+    except (evaluate.Unsupported, evaluate.Stopped) as exc:
+        row["detail"] = str(exc)  # The solver or the kernel still found it.
+    try:
+        computed = evaluate.call(program, fn, arguments)
+    except (evaluate.Unsupported, evaluate.Stopped) as exc:
+        row["not_evaluated"] = str(exc)
+        return {**row, "allowed": allowed, "differs": changes(*allowed)}
+    row["computed"] = computed
+    try:
+        row["accepted"] = evaluate.permits(program, fn, arguments, computed)
+    except (evaluate.Unsupported, evaluate.Stopped) as exc:
+        row["not_checked"] = str(exc)
+    if row.get("accepted"):
+        # Show the body's own result as one of the two.
+        allowed = [allowed[0] if changes(allowed[0], computed) else allowed[1], computed]
+    return {**row, "allowed": allowed, "differs": changes(*allowed)}
+
+
+def examine(program, fn, failing=None):
+    """Report one answer for one function, whether or not its body is right.
+
+    If its proof failed, pass the arguments from that example. A contract
+    that no result can meet there needs fixing before the body does.
+    """
+    from . import certificates
+
+    saved, equations = program.evidence, program.equations
+    row = {"name": fn.name, "file": program.paths[fn.file], "start": fn.node.args[0].start}
+    # The proof has its own result. Trouble with this question must not replace it.
+    trouble = (Rejected, Failure, evaluate.Stopped, ValueError, KeyError, TypeError, IndexError, AttributeError,
+               RecursionError, *(() if program.replaying else (program.ops.Z3Exception,)))
+    try:
+        for helper in equations.header[fn.symbol]:
+            if helper not in equations.checked:
+                raise Failure("unknown", f"its contract uses {program.functions[helper].name}, which is not proved yet")
+        program.evidence = None
+        if program.replaying:
+            # These questions are not part of the source certificate. Give
+            # each function its own search budget and discard the steps.
+            program.evidence = certificates.Evidence(no_z3=True)
+            program.evidence.begin(program, "native", False, focus=True)
+        if failing is not None and impossible(program, fn, failing):
+            return {**row, "status": "none", "inputs": failing}
+        check = Check(program, fn)
+        found = search(check)
+        if found is None:
+            return {**row, "status": "unique"}
+        found = describe(program, fn, *found)
+        if check.counts.used and not program.replaying and not found["confirmed"]:
+            raise Failure("unknown", "could not confirm the byte counts in a possible example")
+        return {**row, "status": "open", **found}
+    except trouble as exc:
+        return {**row, "status": "unknown", "detail": str(exc)}
+    finally:
+        program.evidence = saved
+
+
+def review(program, functions=None, failure=None):
+    """Examine the entry module's public contracts, or just the given functions.
+
+    Pass the fields of a failed proof to look at its example first.
+    """
+    if functions is None:
+        functions = [fn for fn in program.functions.values() if fn in program.targets or
+                     fn.file == 0 and (fn.public or fn.symbol == "main")]
+    failure = failure or {}
+    return [examine(program, fn, failure.get("inputs") if failure.get("function") == fn.name else None)
+            for fn in functions if slots(program, fn) and fn.symbol not in program.equations.lemmas]
