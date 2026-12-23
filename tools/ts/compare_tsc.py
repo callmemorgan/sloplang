@@ -3,12 +3,13 @@
     compare_tsc.py GO SLOP LIBS [--emit] [--jobs N] [--time S] [--option=X]... PATH...
 
 A PATH is a project directory, a source file, or @LIST with one path a line.
-The exit status, the printed text and, with --emit, the bytes and permissions of
-every written file must be the same.
+The exit status, stdout and stderr must match separately. With --emit, the
+bytes and permissions of every written file must also match.
 """
 import argparse
 import collections
 import concurrent.futures
+from itertools import zip_longest
 import os
 import pathlib
 import resource
@@ -57,21 +58,30 @@ def run(tool, path, args, out):
     return code, text, written, error, seconds
 
 
+def difference(left, right):
+    """Show the first changed line, including a missing final newline."""
+    for a, b in zip_longest(left.splitlines(keepends=True), right.splitlines(keepends=True)):
+        if a != b:
+            return " | ".join("<end>" if line is None else repr(line[:160]) for line in (a, b))
+
+
 def compare(path, args):
     with tempfile.TemporaryDirectory() as temp:
         out = pathlib.Path(temp) / "out"
         want = run(args.go, path, args, out)
         got = run(args.slop, path, args, out)
-    if got[0] == "timeout":
+    if "timeout" in (want[0], got[0]):
         why = "timeout"
     elif b"Slop runtime error" in got[3]:
         why = "stopped: " + got[3].decode(errors="replace").splitlines()[0][:120]
     elif want[0] != got[0]:
         why = f"exit {want[0]} became {got[0]}"
+    elif got[0] < 0:
+        why = f"signal {-got[0]}"
     elif want[1] != got[1]:
-        a, b = want[1].splitlines(), got[1].splitlines()
-        k = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
-        why = "text: " + " | ".join((s[k] if k < len(s) else b"<end>").decode(errors="replace")[:160] for s in (a, b))
+        why = "text: " + difference(want[1], got[1])
+    elif want[3] != got[3]:
+        why = "stderr: " + difference(want[3], got[3])
     elif want[2] != got[2]:
         names = [n for n in sorted(want[2].keys() | got[2].keys()) if want[2].get(n) != got[2].get(n)]
         why = "files: " + ", ".join(names[:4])

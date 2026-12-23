@@ -1,3 +1,4 @@
 [
-  {"source": "../../../std/bounds.slop", "entry": "fits_range", "proof": "bounds-64.proof"}
+  {"source": "../../../std/bounds.slop", "entry": "fits_range", "proof": "bounds-64.proof"},
+  {"source": "../../../std/offsets.slop", "entry": "element_at", "proof": "offsets-64.proof"}
 ]

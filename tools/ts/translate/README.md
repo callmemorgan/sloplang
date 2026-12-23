@@ -40,7 +40,7 @@ Build the same command with Go, then run both on projects, files or a list of pa
 python3 tools/ts/compare_tsc.py ~/gotsc build/tsc path/to/TypeScript/tsc/internal/bundled/libs --emit path/to/project
 ```
 
-The [comparison](../compare_tsc.py) requires the same exit status, the same printed text and the same bytes and permissions in every output file.
+The [comparison](../compare_tsc.py) requires the same exit status, the same bytes on stdout and stderr separately, and the same bytes and permissions in every output file.
 
 To compare `tsc -b` or an `incremental` project, name a file to edit. The [build comparison](../compare_build.py) copies the project for each compiler and runs a series of builds. Between builds it adds a comment, an export or an error to that file, then puts the original text back. After every build, both compilers must print the same text and leave the same files, including `.tsbuildinfo`.
 
@@ -143,7 +143,7 @@ The [overlay](overlay) replaces Go code that depends on Go's runtime. Its files 
 
 `make check-ts` translates [a few programs](testdata) that cover the language and library, then compares their output with Go's. It skips them without Go 1.27.
 
-Every build checks the [saved proof](bounds-64.proof) for [`std.bounds.fits_range`](../../../std/bounds.slop) against the generated C. This step runs without Z3. Add `--keep` to save the Slop and C files beside the executable.
+Every build replays the saved proofs for [heap and stack limits](bounds-64.proof) and [slice offsets](offsets-64.proof) against the generated C. It also checks how the runtime [passes lengths and capacities](../../../design/verification.md#slice-offsets-in-translated-programs). These checks run without Z3. Add `--keep` to save the Slop and C files beside the executable.
 
 Run `make prove-ts-maps` with Z3 on a 64-bit build to check [heap and stack limits](../../../design/verification.md#heap-and-stack-limits), lookup, growth, deletion, clearing and iteration in the Slop map helpers. [Check a translated file](../../../GUIDE.md#check-maps-in-a-translated-program) to confirm that it includes the same runtime. The checks assume a valid heap and compare keys by their stored words.
 

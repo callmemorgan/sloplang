@@ -1,3 +1,4 @@
+use std.offsets.{element_at,subspan,has_prefix}
 use std.bounds.{fits_range}
 use std.fs.{replace_durable}
 use std.process.{Status,Report,capture}
@@ -224,7 +225,14 @@ fn eight_at(self:G,p:usize)->usize = {
   if shift==0 { return word_get(self.h,i) }
   word_get(self.h,i)>>shift|word_get(self.h,i+1)<<(64-shift)
 }
-fn four_at(self:G,p:usize)->usize = eight_at(p)&4294967295
+// Four bytes at the end of the heap can fit in the final word.
+fn four_at(self:G,p:usize)->usize = {
+  let i=p>>3
+  let shift=(p&7)<<3
+  let lo=word_get(self.h,i)>>shift
+  if shift<=32 { return lo&4294967295 }
+  (lo|word_get(self.h,i+1)<<(64-shift))&4294967295
+}
 fn word_pointer(self:G,p:usize)->usize = {
   if p&7!=0 { trap("unsafe pointer into the middle of a word") }
   p>>3
@@ -298,26 +306,23 @@ fn text_to(self:G,to:usize,t:Bytes,n:usize)->Unit = {
 }
 
 // Slices.
-fn item(s:Slice,i:isize,w:usize)->usize !{} = s.at+(if i>=0 && i<s.len then usize(i)*w else outside())
-fn cell(p:usize,i n:isize,w:usize)->usize !{} = p+(if i>=0 && i<n then usize(i)*w else outside())
+fn item(s:Slice,i:isize,w:usize)->usize !{} = cell(s.at,i,s.len,w)
+fn cell(p:usize,i n:isize,w:usize)->usize !{} = match element_at(p,i,n,w) {
+  Ok(q) => q,
+  Err(e) => outside()
+}
 fn outside()->usize !{} = {
-  let none=""
-  usize(none[1])
+  assert(false,"index out of range")
+  0
 }
-fn part(s:Slice,a b:isize,w:usize)->Slice !{} = {
-  let ok=if a>=0 && a<=b && b<=s.cap then 0 else outside()
-  Slice(s.at+usize(a)*w,b-a,s.cap-a)
+fn part(s:Slice,a b:isize,w:usize)->Slice !{} = part_max(s,a,b,s.cap,w)
+fn part_from(s:Slice,a:isize,w:usize)->Slice !{} = part_max(s,a,s.len,s.cap,w)
+fn part_max(s:Slice,a b c:isize,w:usize)->Slice !{} = match subspan(s.at,a,b,c,s.cap,w) {
+  Ok(t) => Slice(t.at,t.len,t.cap),
+  Err(e) => Slice(outside(),0,0)
 }
-fn part_from(s:Slice,a:isize,w:usize)->Slice !{} = {
-  let ok=if a>=0 && a<=s.len then 0 else outside()
-  Slice(s.at+usize(a)*w,s.len-a,s.cap-a)
-}
-fn part_max(s:Slice,a b c:isize,w:usize)->Slice !{} = {
-  let ok=if a>=0 && a<=b && b<=c && c<=s.cap then 0 else outside()
-  Slice(s.at+usize(a)*w,b-a,c-a)
-}
-fn array_in(self:G,s:Slice,n:isize)->usize = {
-  if s.len<n { trap("a slice is too short for an array") }
+fn array_in(s:Slice,n:isize)->usize !{} = {
+  if !has_prefix(n,s.len) { assert(false,"a slice is too short for an array") }
   s.at
 }
 fn array_of_bytes(self:G,s:Slice,n:isize)->usize = {
@@ -352,10 +357,12 @@ fn same_words(self:G,a b n:usize)->Bool = {
 fn grown(self:G,s:Slice,n:isize,w:usize)->Slice = {
   let len=s.len+n
   if len<=s.cap { return Slice(s.at,len,s.cap) }
+  // An empty element takes no storage. Its new length already fits,
+  // even when the capacity calculation for other elements would overflow.
+  if w==0 { return Slice(1,len,len) }
   let twice=if s.cap<256 then s.cap*2 else s.cap+s.cap/4+192
   let least=if twice<len then len else twice
   let cap=if least<4 && len>1 then 4 else least
-  if w==0 { return Slice(1,len,cap) }
   let p=alloc(usize(cap)*w)
   copy_words(p,s.at,usize(s.len)*w)
   Slice(p,len,cap)

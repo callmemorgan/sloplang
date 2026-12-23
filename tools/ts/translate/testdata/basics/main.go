@@ -392,6 +392,20 @@ func noSize() {
 	fmt.Println(len(unit))
 }
 
+// Empty elements need no room even at the largest representable length.
+func emptyElements() {
+	for _, n := range []int{0, 1, 2, 257, int(^uint(0)>>1) - 1} {
+		s := make([]struct{}, n)
+		s = append(s, struct{}{})
+		fmt.Println(n, len(s), cap(s))
+	}
+	s := make([][0]int, 1, 5)
+	s = append(s, make([][0]int, 3)...)
+	fmt.Println(len(s), cap(s))
+	s = append(s, s...)
+	fmt.Println(len(s), cap(s))
+}
+
 // Keys of many words must not touch anything else.
 func wideKeys() {
 	m := map[[70]int]int{}
@@ -427,6 +441,7 @@ func main() {
 	manyCleanups()
 	fmt.Println(overLists([]int{5, 1, 4, 2, 9, 3}), overLists(nil))
 	noSize()
+	emptyElements()
 	wideKeys()
 	twoValues()
 	fmt.Println(waits())

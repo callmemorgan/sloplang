@@ -133,10 +133,12 @@ class Runtime:
         self.compiler = compiler_path(compiler)
         self.nodes = {}
         self.used = set()
-        self.bounds_import = None
+        self.bounds_import = self.offsets_import = None
         for node in declarations(self.compiler, text):
             if node.kind == "use" and capacity.tree(node, text) == ("use", ("path", "std", "bounds"), "fits_range"):
                 self.bounds_import = node
+            if node.kind == "use" and capacity.tree(node, text) == capacity.OFFSETS_IMPORT:
+                self.offsets_import = node
             if node.kind in ("function", "record"):
                 name = node.children[0].text(text)
                 if name in self.nodes:
@@ -144,6 +146,8 @@ class Runtime:
                 self.nodes[name] = node
         if not self.bounds_import:
             raise ValueError("runtime must use fits_range from std.bounds")
+        if not self.offsets_import:
+            raise ValueError("runtime must use std.offsets")
         expect(self.definition("G"), ("record", "G", ("field_decl", "h", "Words"),
                                       ("field_decl", "names", "WordMap")))
 
@@ -166,15 +170,15 @@ class Runtime:
         return fn[-1]
 
     def excerpt(self):
-        used = [self.bounds_import, *(n for name, n in self.nodes.items() if name in self.used)]
+        used = [self.offsets_import, self.bounds_import, *(n for name, n in self.nodes.items() if name in self.used)]
         return b"\n".join(self.data[n.start:n.end] for n in used)
 
     def compile(self, client):
-        """Replay the standard module proof against the exact C for this excerpt."""
+        """Replay the standard module proofs against the exact C for this excerpt."""
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder)/"unit.slop"
             source.write_bytes(self.excerpt() + b"\n" + client)
-            return capacity.prepare(self.compiler, source)
+            return capacity.prepare_imports(self.compiler, source)
 
     def check_unit(self):
         """Type-check the same selected bodies together without a test substitution."""

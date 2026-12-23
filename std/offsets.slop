@@ -1,0 +1,49 @@
+use std.arithmetic.{Overflow}
+
+// Positions count units, such as bytes or words. A span describes a
+// range inside an existing allocation. It carries no ownership.
+pub type Span = {at:usize,len:isize,cap:isize}
+pub type Outside = Outside
+
+// Test the whole extent before calculating an address inside it.
+fn end_at(p:usize,n:isize,w:usize)->Result[usize,Overflow] !{}
+  requires 0<=n
+  ensures match out {
+    Ok(end) => end==p+n*w,
+    Err(e) => p+n*w>usize.max
+  }
+= p +? ((usize(n) *? w)?)
+
+// The index must name an element of the current length.
+pub fn element_at(p:usize,i n:isize,w:usize)->Result[usize,Outside] !{}
+  ensures match out {
+    Ok(q) => 0<=i<n && q==p+i*w && q+w<=p+n*w && p+n*w<=usize.max,
+    Err(e) => !(0<=i<n && p+n*w<=usize.max)
+  }
+= {
+  if i<0 || i>=n { return Err(Outside) }
+  match end_at(p,n,w) {
+    Ok(end) => Ok(p+usize(i)*w),
+    Err(e) => Err(Outside)
+  }
+}
+
+// The range [a,b) may grow as far as c. The old capacity is limit.
+pub fn subspan(p:usize,a b c limit:isize,w:usize)->Result[Span,Outside] !{}
+  ensures match out {
+    Ok(s) => (0<=a<=b<=c<=limit && s.at==p+a*w && s.len==b-a && s.cap==c-a
+      && 0<=s.len<=s.cap && s.at+s.cap*w==p+c*w && p+c*w<=p+limit*w && p+limit*w<=usize.max),
+    Err(e) => !(0<=a<=b<=c<=limit && p+limit*w<=usize.max)
+  }
+= {
+  if !(a>=0 && a<=b && b<=c && c<=limit) { return Err(Outside) }
+  match end_at(p,limit,w) {
+    Ok(end) => Ok(Span(p+usize(a)*w,b-a,c-a)),
+    Err(e) => Err(Outside)
+  }
+}
+
+// Converting a slice to an array needs at least n elements.
+pub fn has_prefix(n length:isize)->Bool !{}
+  ensures out==(0<=n<=length)
+= n>=0 && n<=length

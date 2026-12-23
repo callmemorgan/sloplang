@@ -33,6 +33,7 @@ class TranslateTests(unittest.TestCase):
             report = translate.translate(module, package, built, heap=1 << 26, cflags=["-O0"])
             self.assertIn(" 0 problems", report)
             self.assertIn("Verified std.bounds.fits_range", report)
+            self.assertIn("std.offsets", report)
             self.assertIn("Other modules use --no-verify", report)
             got = subprocess.run([built], capture_output=True, timeout=60, preexec_fn=translate.deep_stack)
         want = subprocess.run(["go", "run", package], cwd=module, capture_output=True, check=True)
@@ -115,6 +116,7 @@ class TranslateTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=90)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("Verified std.bounds.fits_range", result.stdout)
+            self.assertIn("std.offsets", result.stdout)
             for args, why in ((["deep"], "stack overflow"), ([], "translated heap exhausted. Rebuild with a larger --heap")):
                 done = subprocess.run([built, *args], capture_output=True, text=True, timeout=60, preexec_fn=translate.deep_stack)
                 self.assertEqual((done.returncode, done.stdout), (2, ""))
@@ -147,6 +149,18 @@ class CompareTests(unittest.TestCase):
             code, text = self.differs(same, other)
             self.assertEqual(code, 1)
             self.assertIn(why, text)
+
+    def test_stderr_is_compared_separately_even_when_the_exit_status_matches(self):
+        same = "echo first >&2; echo second >&2; exit 2"
+        self.assertEqual(self.differs(same, same)[0], 0)
+        for changed in ("echo first >&2; exit 2", "echo first >&2; printf second >&2; exit 2",
+                        "echo first >&2; echo other >&2; exit 2"):
+            code, text = self.differs(same, changed)
+            self.assertEqual(code, 1)
+            self.assertIn("stderr: ", text)
+            self.assertIn("second", text)
+        # The joined text is the same but a diagnostic moved to stdout.
+        self.assertEqual(self.differs(same, "echo first; echo second >&2; exit 2")[0], 1)
 
     def test_files(self):
         write = 'while [ "$1" != --outDir ]; do shift; done; mkdir -p "$2"; echo %s > "$2/a.js"\n'

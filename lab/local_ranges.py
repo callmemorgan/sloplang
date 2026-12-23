@@ -56,6 +56,26 @@ def values_for(ground, pairs):
     if problem.products and product_bounds(ground):
         lowered = ground.lower(pairs)
         problem = integer_search.SearchProblem(lowered, ground.budget)
+    if problem.products:
+        reads = any(n[0] == "read" for n in ground.nodes)
+        if not ground.claims and not reads and not ground.prefixes:
+            # A slice elsewhere in the unit can select range proofs even
+            # for a scalar helper. Use its ordinary product rules here.
+            answer = integer_search.evidence(lowered, ground.budget, problem=problem)
+            if "refutation" in answer:
+                return {"steps": answer["refutation"]}, None
+            ground.budget.use(len(lowered))
+            terms = kernel.values_of(lowered, answer["witness"])
+            return None, (terms[:len(ground.nodes)], set())
+        # A one-element array can witness a nonvacuous read contract.
+        # Try small inputs before splitting a machine-sized interval.
+        # The complete array still needs its own independent proof.
+        if reads and ground.fixed is None and len(lowered) * (1 << len(problem.symbols)) <= 65536:
+            values = next(integer_search.small_inputs(lowered, problem, ground.budget), None)
+            if values is not None:
+                ground.budget.use(len(lowered))
+                terms = kernel.values_of(lowered, values)
+                return None, (terms[:len(ground.nodes)], set())
     # Direct elimination produces short proofs on small inputs. With
     # many clauses, share derived conflicts between alternative paths.
     if len(problem.clauses) >= 80:
@@ -182,7 +202,11 @@ def refine(ground, hints=()):
     # exclude inconsistent assignments as new instances introduce reads.
     required = set()
     while True:
-        sparse = values is None and sum(n[0] == "read" for n in ground.nodes) >= 2
+        reads = sum(n[0] == "read" for n in ground.nodes)
+        # For a few computed addresses, keeping their alias rules can
+        # avoid searching through impossible independent cell values.
+        keep_pairs = reads <= 4 and any(n[0] == "*" for n in ground.nodes)
+        sparse = values is None and reads >= 2 and not keep_pairs
         pairs = [list(pair) for pair in sorted(required)] if sparse else None
         proof, candidate = values_for(ground, pairs)
         if proof is not None:

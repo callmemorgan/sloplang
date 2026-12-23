@@ -1,0 +1,14 @@
+use std.offsets.{element_at}
+
+// Read the first byte of a fixed-width row after a header.
+pub fn first_byte(in data:[u8],header width:usize,count index:isize)->u8 !{}
+  requires width>0 && 0<=index<count && header+count*width<=data.len
+  ensures out==data[header+index*width]
+= match element_at(header,index,count,width) {
+  Ok(at) => data[at],
+  Err(e) => 0
+}
+
+fn main()->usize !{}
+  ensures out==0
+= if first_byte("id:ABCD",3,2,2,1)==67 then 0 else 1

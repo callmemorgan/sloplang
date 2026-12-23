@@ -298,6 +298,11 @@ def evidence(nodes, variables, model, count, count_clause=None):
             result["values"] = fixed
         return {**result, **proof}
     problem = ground.problem(pairs)
+    if problem.products and not ground.claims and not ground.prefixes and not any(n[0] == "read" for n in ground.nodes):
+        result["steps"] = integer_search.refutation(problem, budget)
+        if fixed is not None:
+            result["values"] = fixed
+        return result
     # Most formulas need only a few arithmetic steps. Reserve enough
     # work for a second attempt without unrelated branches and aliases.
     limit = min(200_000, max(0, budget.remaining // 2))

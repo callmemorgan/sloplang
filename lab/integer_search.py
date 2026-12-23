@@ -764,13 +764,18 @@ def witnesses(nodes, problem, rows, budget):
     # A relaxed product can receive a value inconsistent with its factors.
     # Try small exact inputs before abandoning such a candidate.
     if problem.products and len(problem.symbols) <= 8:
-        from itertools import product
-        for choices in product((0, 1), repeat=len(problem.symbols)):
-            budget.use(len(nodes))
-            values = [n if nodes[i][0] == "Int" else bool(n)
-                      for i, n in zip(problem.symbols, choices, strict=True)]
-            if kernel.matches(nodes, values):
-                yield values
+        yield from small_inputs(nodes, problem, budget)
+
+
+def small_inputs(nodes, problem, budget):
+    """Suggest exact zero/one inputs for a small product question."""
+    from itertools import product
+    for choices in product((0, 1), repeat=len(problem.symbols)):
+        budget.use(len(nodes))
+        values = [n if nodes[i][0] == "Int" else bool(n)
+                  for i, n in zip(problem.symbols, choices, strict=True)]
+        if kernel.matches(nodes, values):
+            yield values
 
 
 def evidence(nodes, budget, *, problem=None):

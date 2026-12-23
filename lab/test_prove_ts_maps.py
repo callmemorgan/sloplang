@@ -308,18 +308,23 @@ class MapProofs(RuntimeChecks, unittest.TestCase):
             listing = project / "tools/ts/translate/modules.json"
             for path in (app, bounds, listing):
                 path.parent.mkdir(parents=True)
-            app.write_text("use std.bounds.{fits_range}\nfn main()->usize = "
+            app.write_text("use std.offsets.{element_at,subspan,has_prefix}\n"
+                           "use std.bounds.{fits_range}\nfn main()->usize = "
                            "if fits_range(5,1,5) then 1 else 0\n")
             listing.write_bytes((proof.RUNTIME.parent / "modules.json").read_bytes())
+            for name in ("offsets.slop", "arithmetic.slop"):
+                bounds.with_name(name).write_bytes((ts_heap.ROOT/"std"/name).read_bytes())
+            certify.certify(bounds.with_name("offsets.slop"), compiler=self.compiler, library="element_at",
+                            output=listing.with_name("offsets-64.proof"), no_z3=True)
             cert = listing.with_name("bounds-64.proof")
             original = (ts_heap.ROOT / "std/bounds.slop").read_text()
             bounds.write_text(original)
             certify.certify(bounds, compiler=self.compiler, output=cert, library="fits_range", no_z3=True)
             if self.width != 64:
                 with self.assertRaisesRegex(verified.Failure, "64-bit words"):
-                    capacity.prepare(self.compiler, app, project)
+                    capacity.prepare_imports(self.compiler, app, project)
                 return
-            _, report = capacity.prepare(self.compiler, app, project)
+            _, report = capacity.prepare_imports(self.compiler, app, project)
             self.assertEqual(report["verification"], "partial")
             self.assertEqual(report["libraries"][0]["certificate"]["solver_queries"], 0)
             self.assertEqual(report["bounds_module_sha256"], sha256(bounds.read_bytes()).hexdigest())
@@ -327,7 +332,7 @@ class MapProofs(RuntimeChecks, unittest.TestCase):
             bounds.write_text(original.replace("at+count<=limit", "at<=limit").replace(" && count<=limit-at", ""))
             certify.certify(bounds, compiler=self.compiler, output=cert, library="fits_range", no_z3=True)
             with self.assertRaisesRegex(verified.Failure, "expected fits_range to prove"):
-                capacity.prepare(self.compiler, app, project)
+                capacity.prepare_imports(self.compiler, app, project)
             with self.assertRaisesRegex(verified.Failure, "changed"):
                 capacity.confirm(self.compiler, app, report, project)
 

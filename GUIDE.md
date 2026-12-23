@@ -669,6 +669,33 @@ Slop can check the linked instructions for `offset_or` on every input. Run the f
 ./slop wasm examples/contracts/byte_window.slop --proof examples/contracts/byte_window-wasm.proof --export offset_or --require-code-proof -o build/offset.wasm
 ```
 
+## Read a fixed-width row
+
+In `"id:ABCD"`, the header takes three bytes. Each row takes two. Row 1 starts with `C` at byte 5. [This program](examples/contracts/row_byte.slop) proves the same calculation for every input its contract allows.
+
+```slop
+use std.offsets.{element_at}
+
+// Read the first byte of a fixed-width row after a header.
+pub fn first_byte(in data:[u8],header width:usize,count index:isize)->u8 !{}
+  requires width>0 && 0<=index<count && header+count*width<=data.len
+  ensures out==data[header+index*width]
+= match element_at(header,index,count,width) {
+  Ok(at) => data[at],
+  Err(e) => 0
+}
+```
+
+The caller proves that every row fits in `data` and that the selected row exists. [`element_at`](std/offsets.slop) checks the entire extent before returning an offset. The verifier uses its contract to prove that the read is safe and returns the promised byte. The error arm is unreachable under these preconditions.
+
+```sh
+./slop run examples/contracts/row_byte.slop --no-z3
+sed 's/data\[at\]/data[at+width]/' examples/contracts/row_byte.slop >build/bad-read.slop
+./slop check build/bad-read.slop --no-z3
+```
+
+The edit reads the next row. Slop finds a failing case with one byte, one row and index 0. The [saved WebAssembly proof](examples/contracts/row_byte-wasm.proof) covers the source. The linked-code checker does not yet cover the slice read.
+
 ## Remember a value for a proof
 
 In the [two-transfer example](examples/contracts/balance.slop), both balances fit in a `u32`. Their sum might need 33 bits. Use a [`ghost` binding](design/verification.md#proof-snapshots) to name the exact total and to remember how much was left after the first transfer.
@@ -855,7 +882,7 @@ The [status filter](examples/contracts/service.slop) comes with a [saved proof](
 make check-certificate
 ```
 
-This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It creates native proofs for the [TypeScript reader](#prove-the-typescript-reader-from-source) and for the filter with both imports, along with a WebAssembly proof for binary search. It checks all three new proofs and replays 23 saved proofs for the 32-bit WebAssembly target, including [byte offsets](#convert-element-positions-to-byte-offsets). You do not need Zig or Z3 to run this command. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
+This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It creates native proofs for the [TypeScript reader](#prove-the-typescript-reader-from-source) and for the filter with both imports, along with a WebAssembly proof for binary search. It checks all three new proofs and replays 24 saved proofs for the 32-bit WebAssembly target, including [byte offsets](#convert-element-positions-to-byte-offsets) and [a fixed-width row read](#read-a-fixed-width-row). You do not need Zig or Z3 to run this command. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
 
 To make a new proof for your native target, [set up verification](#verify-a-program-before-you-run-it) and run both commands from the repository root.
 
@@ -885,7 +912,7 @@ From the repository root, run the [contract suite](examples/contracts/tests.tsv)
 make check-no-z3
 ```
 
-Expect `48/48 passed`. The suite covers 40 programs, and some run on more than one input. For example, the [supervised counter](#handle-a-missing-worker-reply) runs on both empty input and several lines of text.
+Expect `49/49 passed`. The suite covers 41 programs, and some run on more than one input. For example, the [supervised counter](#handle-a-missing-worker-reply) runs on both empty input and several lines of text.
 
 Slop generates a fresh proof, checks it against the source and builds the program from the checked tree. The test runner compares stdout, stderr and the exit status with the expected results. Python runs with third-party packages disabled. [Checking the linked instructions](design/verification.md#linked-integer-checks) is a separate step available for some programs.
 

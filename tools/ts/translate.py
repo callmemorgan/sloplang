@@ -64,8 +64,9 @@ def translate(folder, package, output, *, heap=1 << 29, stack=1 << 26, cflags=("
         compiler = pathlib.Path(slopc).resolve()
         checked, proof = capacity.prepare(compiler, source)
         kept = [(p, output.parent / p.name) for p in (source, code)] if keep else []
-        for path in [output, *(dest for _, dest in kept)]:
-            verified.check_destination(proof, path)
+        destinations = [output, *(dest for _, dest in kept)]
+        for path in destinations:
+            capacity.check_destination(proof, path)
         code.write_bytes(checked)
         cc = os.environ.get("CC") or shutil.which("clang") or "cc"
 
@@ -75,7 +76,7 @@ def translate(folder, package, output, *, heap=1 << 29, stack=1 << 26, cflags=("
 
         def publish(*more):
             # Keep the last good binary until the compiler, source and
-            # selected module proof have passed the final checks.
+            # selected module proofs have passed the final checks.
             with tempfile.TemporaryDirectory(dir=output.parent) as staging:
                 binary = pathlib.Path(staging) / output.name
                 compile_c(binary, *more)
@@ -85,6 +86,8 @@ def translate(folder, package, output, *, heap=1 << 29, stack=1 << 26, cflags=("
                 if code.read_bytes() != checked:
                     raise ValueError("translated C changed during the build")
                 capacity.confirm(compiler, source, proof)
+                for path in destinations:
+                    capacity.check_destination(proof, path)
                 for staged, dest in kept:
                     os.replace(staged, dest)
                 os.replace(binary, output)
@@ -104,7 +107,8 @@ def translate(folder, package, output, *, heap=1 << 29, stack=1 << 26, cflags=("
                 publish(f"-fprofile-use={counts / 'counts'}")
         else:
             publish()
-        report += "Verified std.bounds.fits_range from its saved proof. Other modules use --no-verify.\n"
+        report += ("Verified std.bounds.fits_range and std.offsets from saved proofs. "
+                   "Checked the runtime’s slice calls. Other modules use --no-verify.\n")
     return report
 
 

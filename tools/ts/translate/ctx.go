@@ -114,7 +114,7 @@ const reservedWords = `fn type let mut in if then else match while for true fals
 prove ghost where old out pub use move return break continue self static private opaque shared
 Bool usize isize u8 u16 u32 u64 i8 i16 i32 i64 f64 Bytes Unit Vec Result Ok Err ByteVec ByteView Token Mark Buffer Words
 WordMap Strings Input FileSink PathTree Pattern FileMapping Compiler Parser
-assert fits_range contains starts_with widen narrow print_num write_num print_line print_bytes argc arg stdin_chunk utf8_error report_error
+assert fits_range element_at subspan has_prefix contains starts_with widen narrow print_num write_num print_line print_bytes argc arg stdin_chunk utf8_error report_error
 filter ascii_eq compare_bytes join_bytes real real_uint real_lo real_hi real_fits real_finite real_trunc real_pow real_rem
 real_bits parse_real real_text real_format is_ascii find_non_ascii regex_compile regex_error regex_test regex_start
 regex_end regex_capture_start regex_capture_end glob_test buffer buf_push buf_truncate buf_append buf_clear buf_write

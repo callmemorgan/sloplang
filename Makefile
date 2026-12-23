@@ -270,6 +270,8 @@ check-certificate: ready
 	    --target wasm32-wasi --recheck examples/contracts/trees-wasm.proof
 	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/byte_window.slop \
 	    --target wasm32-wasi --recheck examples/contracts/byte_window-wasm.proof
+	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/row_byte.slop \
+	    --target wasm32-wasi --recheck examples/contracts/row_byte-wasm.proof
 	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/area.slop \
 	    --target wasm32-wasi --recheck examples/contracts/area-wasm.proof
 	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/scale.slop \
@@ -294,7 +296,7 @@ verified-data:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
 	    lab.test_byte_contracts lab.test_bit_contracts lab.test_data_contracts lab.test_storage \
 	    lab.test_output_contracts lab.test_parallel_contracts lab.test_supervised_contracts lab.test_invariants \
-	    lab.test_ts_proofs lab.test_prove_ts_maps lab.test_ts_lookup lab.test_ts_iteration \
+	    lab.test_ts_proofs lab.test_prove_ts_maps lab.test_ts_lookup lab.test_ts_iteration lab.test_ts_offsets \
 	    lab.test_static_calls lab.test_function_vectors
 
 verified-code:
