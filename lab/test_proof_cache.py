@@ -516,12 +516,15 @@ fn example()->u8 ensures out == 1 = Cell(1,2).a
         self.assertEqual(self.solve(wide)["reason"], "context")
 
     def verifier(self):
-        """Copy the verifier, so that a test can replace its files."""
+        """Copy the verifier, so that a test can replace its files.
+
+        Two edits within a second can leave bytecode behind, so Python must not write any.
+        """
         lab = self.root / "lab"
         shutil.copytree(ROOT / "lab", lab, ignore=shutil.ignore_patterns("test_*", "__pycache__"))
         self.entry.write_text("fn example(x:u8)->usize ensures out == x+1 = usize(x)+1")
-        return lab, [sys.executable, lab / "focus_proof.py", self.compiler, ROOT, self.name, "--file", self.entry,
-                     "--prove", "--json", "--cache-dir", self.directory, "--cache-stats"]
+        return lab, [sys.executable, "-B", lab / "focus_proof.py", self.compiler, ROOT, self.name, "--file",
+                     self.entry, "--prove", "--json", "--cache-dir", self.directory, "--cache-stats"]
 
     def broken(self, lab):
         """Return the source of contracts.py and one of the same size that accepts x+2 as x+1."""
