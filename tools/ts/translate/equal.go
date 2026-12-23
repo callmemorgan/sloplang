@@ -70,7 +70,7 @@ func (c *ctx) same(r *rep, a, b string) string {
 			if n > 0 {
 				head += fmt.Sprintf("same_words(a,b,%d) && ", n)
 			}
-			return head + fmt.Sprintf("(word_get(self.h,%s)^word_get(self.h,%s))&%d==0", plus("a", n), plus("b", n), r.mask())
+			return head + fmt.Sprintf("(heap_get(self.h,%s)^heap_get(self.h,%s))&%d==0", plus("a", n), plus("b", n), r.mask())
 		}
 		if r.k == kArray {
 			return head + fmt.Sprintf("{\n  for i in 0..%d {\n    if !(%s) { return false }\n  }\n  true\n}", r.n, c.same(r.elem, c.item(r, "a"), c.item(r, "b")))
@@ -116,7 +116,7 @@ func (c *ctx) canonical(r *rep, v, keep string) string {
 		if r.k == kReal {
 			n := c.globalNext
 			c.globalNext++
-			return head + fmt.Sprintf("{\n  if v==v { return v+0.0 }\n  let n=word_get(self.h,%d)+1\n  word_set(self.h,%d,n)\n  word_f64(9221120237041090560|n)\n}", n, n)
+			return head + fmt.Sprintf("{\n  if v==v { return v+0.0 }\n  let n=heap_get(self.h,%d)+1\n  heap_set(self.h,%d,n)\n  word_f64(9221120237041090560|n)\n}", n, n)
 		}
 		if r.k == kArray {
 			at := fmt.Sprintf("p+i*%d", r.elem.size)
@@ -139,7 +139,7 @@ func (c *ctx) first(r *rep, p string) string {
 	return c.helper("first:"+r.sfx, "first_"+r.sfx, func(name string) string {
 		m := c.globalNext
 		c.globalNext++
-		kept := fmt.Sprintf("word_get(self.h,%d)", m)
+		kept := fmt.Sprintf("heap_get(self.h,%d)", m)
 		own := "p"
 		if !r.byWords() {
 			own = c.box(r, "v") // A lookup with -0 can come before the key itself.
@@ -150,7 +150,7 @@ func (c *ctx) first(r *rep, p string) string {
     let was=%s
     return if was==0 then 0 else ptr_at(was)
   }
-  if %s==0 { word_set(self.h,%d,new_map(%d,1)) }
+  if %s==0 { heap_set(self.h,%d,new_map(%d,1)) }
   let at=%s
   if ptr_at(at)==0 { put_ptr(at,%s) }
   ptr_at(at)

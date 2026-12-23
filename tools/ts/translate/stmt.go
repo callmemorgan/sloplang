@@ -135,7 +135,7 @@ func (f *fn) exprStmt(s *ast.ExprStmt) bool {
 		if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok && f.name == f.c.entry {
 			if o := f.q.Info.Uses[sel.Sel]; o != nil && o.Pkg() != nil && o.Pkg().Path() == "os" && o.Name() == "Exit" {
 				v := f.expr(call.Args[0])
-				f.line("word_set(self.h,43,(int_word(%s)&255)+1)", v.s)
+				f.line("heap_set(self.h,43,(int_word(%s)&255)+1)", v.s)
 				f.line("return ()")
 				return true
 			}

@@ -13,7 +13,7 @@ TYPES = {
     "usize": "size_t", "u8": "uint8_t", "Bool": "bool", "Bytes": "Bytes", "Token": "Token",
     "in Parser": "const Parser *", "mut Parser": "Parser *", "Mark": "Mark", "Unit": "void",
     "in Compiler": "const Compiler *", "mut Compiler": "Compiler *",
-    **{t: t for t in ("Words", "Strings", "WordMap", "Buffer", "Pattern", "PathTree",
+    **{t: t for t in ("Words", "WordHeap", "Strings", "WordMap", "Buffer", "Pattern", "PathTree",
                        "FileMapping", "Input", "ByteVec", "ByteView")},
     "mut ByteVec": "ByteVec *",
 }

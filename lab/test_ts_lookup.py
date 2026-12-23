@@ -14,7 +14,7 @@ DRIVER = b"""
 // the second has two-word keys and the third has zero-word values.
 // For a wide key [2,k], mixed(2 ^ 2) is zero, so both hashes are mixed(k).
 fn exercise(self:G)->usize = {
-  word_set(self.h,1,256)
+  heap_set(self.h,1,256)
   let scalar=new_map(1,2)
   let pair=new_map(2,1)
   let present=new_map(1,0)
@@ -22,7 +22,7 @@ fn exercise(self:G)->usize = {
   let mut found=0
   for i in 0..100000 {
     if mixed(i)&255==255 {
-      word_set(self.h,130+found,i)
+      heap_set(self.h,130+found,i)
       found=found+1
       if found==84 { break }
     }
@@ -30,7 +30,7 @@ fn exercise(self:G)->usize = {
   if found!=84 { return 1 }
   if map_find(0,0)!=0 || map_find_wide(0,128)!=0 { return 2 }
   let none=map_slot_wide(empty,128)
-  word_set(self.h,128,2)
+  heap_set(self.h,128,2)
   if none==0 || map_find_wide(empty,128)!=none { return 3 }
   map_drop(empty,none)
   if map_find_wide(empty,128)!=0 { return 4 }
@@ -40,14 +40,14 @@ fn exercise(self:G)->usize = {
     if text.len==0 { break }
     for i in 0..text.len {
       let op=widen(text[i])
-      let k=word_get(self.h,130+op%84)
-      word_set(self.h,129,k)
+      let k=heap_get(self.h,130+op%84)
+      heap_set(self.h,129,k)
       let a=map_find(scalar,k)
       let b=map_find_wide(pair,128)
       let d=map_find(present,k)
       if (a==0)!=(b==0) || (a==0)!=(d==0) { return 5 }
-      let prior=if a==0 then 0 else word_get(self.h,a)
-      if b!=0 && (word_get(self.h,b)!=prior || word_get(self.h,a+1)!=prior+17) { return 6 }
+      let prior=if a==0 then 0 else heap_get(self.h,a)
+      if b!=0 && (heap_get(self.h,b)!=prior || heap_get(self.h,a+1)!=prior+17) { return 6 }
       print_num(prior)
       turn=turn+1
       if op<84 {
@@ -55,11 +55,11 @@ fn exercise(self:G)->usize = {
         let y=map_slot_wide(pair,128)
         let z=map_slot(present,k)
         if x==0 || y==0 || z==0 { return 7 }
-        if word_get(self.h,x)!=prior || word_get(self.h,y)!=prior { return 8 }
-        if prior==0 && word_get(self.h,x+1)!=0 { return 9 }
-        word_set(self.h,x,turn)
-        word_set(self.h,x+1,turn+17)
-        word_set(self.h,y,turn)
+        if heap_get(self.h,x)!=prior || heap_get(self.h,y)!=prior { return 8 }
+        if prior==0 && heap_get(self.h,x+1)!=0 { return 9 }
+        heap_set(self.h,x,turn)
+        heap_set(self.h,x+1,turn+17)
+        heap_set(self.h,y,turn)
       } else if op<168 {
         map_drop(scalar,a)
         map_drop(pair,b)
@@ -69,14 +69,14 @@ fn exercise(self:G)->usize = {
         map_empty(pair)
         map_empty(present)
       }
-      let live=word_get(self.h,scalar)
-      if word_get(self.h,pair)!=live || word_get(self.h,present)!=live { return 10 }
+      let live=heap_get(self.h,scalar)
+      if heap_get(self.h,pair)!=live || heap_get(self.h,present)!=live { return 10 }
       print_num(live)
     }
   }
   0
 }
-fn main()->usize = exercise(G(words(1048576),word_map()))
+fn main()->usize = exercise(G(word_heap(1048576),word_map()))
 """
 
 
@@ -119,19 +119,19 @@ class LookupChecks(RuntimeChecks, unittest.TestCase):
 
     def test_equal_words_require_all_positions_including_the_last(self):
         self.reject(lookup.check_same, (
-            (b"if word_get(self.h,a+i)!=word_get(self.h,b+i)",
-             b"if word_get(self.h,a+i)==word_get(self.h,b+i)", "differing word.*sat"),
-            (b"word_get(self.h,b+i) { return false }", b"word_get(self.h,b+i+1) { return false }", "review Slop"),
-            (b"word_get(self.h,b+i) { return false }", b"word_get(self.h,b+(i+1)) { return false }",
+            (b"if heap_get(self.h,a+i)!=heap_get(self.h,b+i)",
+             b"if heap_get(self.h,a+i)==heap_get(self.h,b+i)", "differing word.*sat"),
+            (b"heap_get(self.h,b+i) { return false }", b"heap_get(self.h,b+i+1) { return false }", "review Slop"),
+            (b"heap_get(self.h,b+i) { return false }", b"heap_get(self.h,b+(i+1)) { return false }",
              "corresponding.*sat"),
         ))
 
     def test_first_deleted_and_missing_keys(self):
         self.reject(lambda c, r: lookup.check_find(c, r, wide=False), (
-            (b"word_get(self.h,p)==k && !map_dead(m,i)",
-             b"word_get(self.h,p)!=k && !map_dead(m,i)", "compares the key.*sat"),
-            (b"word_get(self.h,p)==k && !map_dead(m,e-1)",
-             b"word_get(self.h,p)==k && map_dead(m,e-1)", "review Slop"),
+            (b"heap_get(self.h,p)==k && !map_dead(m,i)",
+             b"heap_get(self.h,p)!=k && !map_dead(m,i)", "compares the key.*sat"),
+            (b"heap_get(self.h,p)==k && !map_dead(m,e-1)",
+             b"heap_get(self.h,p)==k && map_dead(m,e-1)", "review Slop"),
             (b"let step=1+value_size(m)", b"let step=2+value_size(m)", "stride.*sat"),
             (b"let mut slot=mixed(k)&mask", b"let mut slot=mixed(k)&(mask-1)", "insertion hash.*sat"),
             (b"p=p+step\n", b"p=p+step+1\n", "advances.*sat"),
@@ -149,7 +149,7 @@ class LookupChecks(RuntimeChecks, unittest.TestCase):
 
     def test_insert_requires_the_matching_hash_and_fresh_value(self):
         self.reject(lookup.check_add, (
-            (b"let n=word_get(self.h,m+1)+1", b"let n=word_get(self.h,m+1)+2", "both counts.*sat"),
+            (b"let n=heap_get(self.h,m+1)+1", b"let n=heap_get(self.h,m+1)+2", "both counts.*sat"),
             (b"map_enter(m,hash,n)", b"map_enter(m,hash,n-1)", "review Slop runtime"),
             (b"  map_room(m)\n", b"", "review Slop runtime"),
         ))
@@ -164,11 +164,11 @@ class LookupChecks(RuntimeChecks, unittest.TestCase):
 
     def test_deletion_marks_one_bit_without_breaking_the_probe_chain(self):
         self.reject(lookup.check_drop, (
-            (b"p-key_size(m)-word_get(self.h,m+2)", b"p-1-word_get(self.h,m+2)", "word offset.*sat"),
-            (b"word_get(self.h,m+5)+i/64", b"word_get(self.h,m+5)+i/32", "same word.*sat"),
-            (b"word_get(self.h,at)|1<<(i%64)", b"word_get(self.h,at)|1<<(i%32)", "selected bit.*sat"),
-            (b"word_get(self.h,at)|1<<(i%64)", b"word_get(self.h,at)&1<<(i%64)", "selected bit.*sat"),
-            (b"word_set(self.h,m,word_get(self.h,m)-1)", b"word_set(self.h,m,word_get(self.h,m)-2)",
+            (b"p-key_size(m)-heap_get(self.h,m+2)", b"p-1-heap_get(self.h,m+2)", "word offset.*sat"),
+            (b"heap_get(self.h,m+5)+i/64", b"heap_get(self.h,m+5)+i/32", "same word.*sat"),
+            (b"heap_get(self.h,at)|1<<(i%64)", b"heap_get(self.h,at)|1<<(i%32)", "selected bit.*sat"),
+            (b"heap_get(self.h,at)|1<<(i%64)", b"heap_get(self.h,at)&1<<(i%64)", "selected bit.*sat"),
+            (b"heap_set(self.h,m,heap_get(self.h,m)-1)", b"heap_set(self.h,m,heap_get(self.h,m)-2)",
              "live count.*sat"),
         ))
 

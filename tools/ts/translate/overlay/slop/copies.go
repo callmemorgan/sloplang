@@ -11,7 +11,7 @@ func work(i uint) string { return job(int(i)) }
 //slop:  let all=buf_bytes(replies)
 //slop:  let mut at=0
 //slop:  for i in 0..word_len(ends) {
-//slop:    word_set(self.h,into.at+i,text_id(all[at..word_get(ends,i)]))
+//slop:    heap_set(self.h,into.at+i,text_id(all[at..word_get(ends,i)]))
 //slop:    at=word_get(ends,i)
 //slop:  }
 //slop:  return true

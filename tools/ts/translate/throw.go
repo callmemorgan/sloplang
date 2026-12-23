@@ -596,7 +596,7 @@ func (f *fn) checked(e *ast.CallExpr, v ex) ex {
 const uncaught = "uncaught()"
 
 func (f *fn) unwindIfThrown() {
-	f.line("if word_get(self.h,2)!=0 {")
+	f.line("if heap_get(self.h,2)!=0 {")
 	f.ind++
 	f.unwind()
 	f.ind--
@@ -626,8 +626,8 @@ func (f *fn) throw(e *ast.CallExpr) bool {
 		return false
 	}
 	v := f.spill(f.to(e.Args[0], types.NewInterfaceType(nil, nil)), "thrown")
-	f.line("word_set(self.h,2,%s.t)", v.s)
-	f.line("word_set(self.h,3,%s.v)", v.s)
+	f.line("heap_set(self.h,2,%s.t)", v.s)
+	f.line("heap_set(self.h,3,%s.v)", v.s)
 	f.unwind()
 	return true
 }

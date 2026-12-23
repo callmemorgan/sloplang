@@ -55,7 +55,7 @@ class Words(Paths):
 
     def outcomes(self, node, state):
         match node:
-            case ("call", "word_set", heap, index, item):
+            case ("call", "heap_set", heap, index, item):
                 expect(heap, HEAP)
                 at, content = self.term(index, state), self.term(item, state)
                 state.require(z3.ULT(at, self.limit))
@@ -76,7 +76,7 @@ class Words(Paths):
         # program past 255, which these words would not show.
         env = {("call", "widen", ("variable", name)) if x.type == "u8" else name: x.term
                for name, x in state.env.items()}
-        for fetch in nodes(node, "call", "word_get"):
+        for fetch in nodes(node, "call", "heap_get"):
             index = self.c.expr(read(fetch), env)
             state.require(z3.ULT(index, self.limit))
             env[fetch] = state.heap(index)
@@ -149,7 +149,7 @@ class Bytes(Integers):
                 self.touch(place, 1, state)
                 state.heap = overlay(old, place, 1, lambda j: content)
                 yield None, state
-            case ("call", "word_set", heap, index, item):
+            case ("call", "heap_set", heap, index, item):
                 expect(heap, HEAP)
                 place, content = 8*self.term(index, state), self.word(item, state)
                 self.touch(place, 8, state)

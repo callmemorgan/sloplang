@@ -322,6 +322,7 @@ SL_LOCAL ty_Type sl_TVectorView(Bytes x) { return (ty_Type){.tag=38,.data.p_TVec
 SL_LOCAL ty_Type sl_TVectorLoan(Bytes x) { return (ty_Type){.tag=39,.data.p_TVectorLoan=x}; }
 SL_LOCAL ty_Type sl_TRecordLoan(Bytes x) { return (ty_Type){.tag=40,.data.p_TRecordLoan=x}; }
 SL_LOCAL ty_Type sl_TFileSink(void) { return (ty_Type){.tag=41}; }
+SL_LOCAL ty_Type sl_TWordHeap(void) { return (ty_Type){.tag=42}; }
 SL_LOCAL bool eq_Type(ty_Type a, ty_Type b) {
 if (a.tag != b.tag) return false;
 switch (a.tag) {
@@ -4040,23 +4041,24 @@ size_t t_900;
 size_t t_913;
 size_t t_956;
 size_t t_979;
-size_t t_992;
-size_t t_1005;
-size_t t_1018;
-size_t t_1041;
+size_t t_1022;
+size_t t_1035;
+size_t t_1048;
+size_t t_1061;
 size_t t_1084;
-size_t t_1110;
-size_t t_1107;
-size_t t_1126;
-size_t t_1123;
-size_t t_1142;
-size_t t_1139;
-size_t t_1205;
-size_t t_1218;
-size_t t_1231;
-size_t t_1244;
-size_t t_1257;
-size_t t_1305;
+size_t t_1127;
+size_t t_1153;
+size_t t_1150;
+size_t t_1169;
+size_t t_1166;
+size_t t_1185;
+size_t t_1182;
+size_t t_1248;
+size_t t_1261;
+size_t t_1274;
+size_t t_1287;
+size_t t_1300;
+size_t t_1348;
 {
 size_t v_pure = ((size_t)0);
 (void)v_pure;
@@ -4161,34 +4163,38 @@ sl_service(v_self, v_shared, SL_BYTES("usize"), SL_BYTES("Words,usize"), SL_BYTE
 sl_service(v_self, v_shared, SL_BYTES("Unit"), SL_BYTES("Words,usize,usize"), SL_BYTES("word_set"));
 (t_956 = add(v_alloc, v_shared), sl_service(v_self, t_956, SL_BYTES("Unit"), SL_BYTES("Words,usize"), SL_BYTES("word_push")));
 sl_service(v_self, v_shared, SL_BYTES("Unit"), SL_BYTES("Words,usize"), SL_BYTES("word_truncate"));
-(t_979 = add(v_alloc, v_serial), sl_service(v_self, t_979, SL_BYTES("Strings"), SL_BYTES(""), SL_BYTES("strings")));
-(t_992 = add(v_alloc, v_shared), sl_service(v_self, t_992, SL_BYTES("Unit"), SL_BYTES("Strings,usize,Bytes"), SL_BYTES("text_set")));
-(t_1005 = add(v_alloc, v_shared), sl_service(v_self, t_1005, SL_BYTES("Bytes"), SL_BYTES("Strings,usize"), SL_BYTES("text_get")));
-(t_1018 = add(v_alloc, v_shared), sl_service(v_self, t_1018, SL_BYTES("Unit"), SL_BYTES("Buffer,Strings,usize"), SL_BYTES("text_append")));
+(t_979 = add(v_alloc, v_serial), sl_service(v_self, t_979, SL_BYTES("WordHeap"), SL_BYTES("usize"), SL_BYTES("word_heap")));
+sl_service(v_self, v_shared, SL_BYTES("usize"), SL_BYTES("WordHeap"), SL_BYTES("heap_len"));
+sl_service(v_self, v_shared, SL_BYTES("usize"), SL_BYTES("WordHeap,usize"), SL_BYTES("heap_get"));
+sl_service(v_self, v_shared, SL_BYTES("Unit"), SL_BYTES("WordHeap,usize,usize"), SL_BYTES("heap_set"));
+(t_1022 = add(v_alloc, v_serial), sl_service(v_self, t_1022, SL_BYTES("Strings"), SL_BYTES(""), SL_BYTES("strings")));
+(t_1035 = add(v_alloc, v_shared), sl_service(v_self, t_1035, SL_BYTES("Unit"), SL_BYTES("Strings,usize,Bytes"), SL_BYTES("text_set")));
+(t_1048 = add(v_alloc, v_shared), sl_service(v_self, t_1048, SL_BYTES("Bytes"), SL_BYTES("Strings,usize"), SL_BYTES("text_get")));
+(t_1061 = add(v_alloc, v_shared), sl_service(v_self, t_1061, SL_BYTES("Unit"), SL_BYTES("Buffer,Strings,usize"), SL_BYTES("text_append")));
 sl_service(v_self, v_shared, SL_BYTES("usize"), SL_BYTES("Strings,usize"), SL_BYTES("text_length"));
-(t_1041 = add(v_alloc, v_serial), sl_service(v_self, t_1041, SL_BYTES("WordMap"), SL_BYTES(""), SL_BYTES("word_map")));
+(t_1084 = add(v_alloc, v_serial), sl_service(v_self, t_1084, SL_BYTES("WordMap"), SL_BYTES(""), SL_BYTES("word_map")));
 sl_service(v_self, v_shared, SL_BYTES("usize"), SL_BYTES("WordMap"), SL_BYTES("map_len"));
 sl_service(v_self, v_shared, SL_BYTES("usize"), SL_BYTES("WordMap,Bytes"), SL_BYTES("map_get"));
 sl_service(v_self, v_shared, SL_BYTES("Bool"), SL_BYTES("WordMap,Bytes"), SL_BYTES("map_has"));
-(t_1084 = add(v_alloc, v_shared), sl_service(v_self, t_1084, SL_BYTES("Unit"), SL_BYTES("WordMap,Bytes,usize"), SL_BYTES("map_put map_add")));
+(t_1127 = add(v_alloc, v_shared), sl_service(v_self, t_1127, SL_BYTES("Unit"), SL_BYTES("WordMap,Bytes,usize"), SL_BYTES("map_put map_add")));
 sl_service(v_self, v_shared, SL_BYTES("Bytes"), SL_BYTES("WordMap,usize"), SL_BYTES("map_key"));
-(t_1110 = (t_1107 = add(v_fs, v_alloc), add(t_1107, v_parallel)), sl_native(v_self, t_1110, SL_BYTES("PathTree"), SL_BYTES("Bytes,usize,usize"), SL_BYTES("scan_tree")));
-(t_1126 = (t_1123 = add(v_fs, v_alloc), add(t_1123, v_parallel)), sl_native(v_self, t_1126, SL_BYTES("PathTree"), SL_BYTES("Bytes,usize,usize,usize"), SL_BYTES("scan_tree_limited")));
-(t_1142 = (t_1139 = add(v_fs, v_alloc), add(t_1139, v_parallel)), sl_native(v_self, t_1142, SL_BYTES("PathTree"), SL_BYTES("Bytes,usize,usize,usize,usize,Bytes"), SL_BYTES("scan_tree_rules")));
+(t_1153 = (t_1150 = add(v_fs, v_alloc), add(t_1150, v_parallel)), sl_native(v_self, t_1153, SL_BYTES("PathTree"), SL_BYTES("Bytes,usize,usize"), SL_BYTES("scan_tree")));
+(t_1169 = (t_1166 = add(v_fs, v_alloc), add(t_1166, v_parallel)), sl_native(v_self, t_1169, SL_BYTES("PathTree"), SL_BYTES("Bytes,usize,usize,usize"), SL_BYTES("scan_tree_limited")));
+(t_1185 = (t_1182 = add(v_fs, v_alloc), add(t_1182, v_parallel)), sl_native(v_self, t_1185, SL_BYTES("PathTree"), SL_BYTES("Bytes,usize,usize,usize,usize,Bytes"), SL_BYTES("scan_tree_rules")));
 sl_native(v_self, v_shared, SL_BYTES("usize"), SL_BYTES("PathTree"), SL_BYTES("tree_len"));
 sl_native(v_self, v_shared, SL_BYTES("usize"), SL_BYTES("PathTree,usize"), SL_BYTES("tree_kind tree_parent tree_depth tree_error tree_size"));
 sl_native(v_self, v_shared, SL_BYTES("usize"), SL_BYTES("PathTree,usize"), SL_BYTES("tree_blocks tree_dev tree_inode tree_links tree_mode"));
 sl_native(v_self, v_shared, SL_BYTES("usize"), SL_BYTES("PathTree,usize"), SL_BYTES("tree_mtime tree_mtime_ns"));
 sl_native(v_self, v_shared, SL_BYTES("Bytes"), SL_BYTES("PathTree,usize"), SL_BYTES("tree_path tree_name tree_bytes"));
-(t_1205 = add(v_io, v_serial), sl_native(v_self, t_1205, SL_BYTES("Bool"), SL_BYTES(""), SL_BYTES("stdin_is_pipe stdout_is_tty")));
-(t_1218 = add(v_io, v_serial), sl_service(v_self, t_1218, SL_BYTES("Unit"), SL_BYTES(""), SL_BYTES("flush_stdout")));
-(t_1231 = add(v_io, v_serial), sl_service(v_self, t_1231, SL_BYTES("usize"), SL_BYTES(""), SL_BYTES("stdout_bytes")));
-(t_1244 = add(v_alloc, v_env), sl_native(v_self, t_1244, SL_BYTES("Bytes"), SL_BYTES("Bytes"), SL_BYTES("env_value")));
-(t_1257 = add(v_fs, v_alloc), sl_native(v_self, t_1257, SL_BYTES("Bytes"), SL_BYTES(""), SL_BYTES("working_dir")));
+(t_1248 = add(v_io, v_serial), sl_native(v_self, t_1248, SL_BYTES("Bool"), SL_BYTES(""), SL_BYTES("stdin_is_pipe stdout_is_tty")));
+(t_1261 = add(v_io, v_serial), sl_service(v_self, t_1261, SL_BYTES("Unit"), SL_BYTES(""), SL_BYTES("flush_stdout")));
+(t_1274 = add(v_io, v_serial), sl_service(v_self, t_1274, SL_BYTES("usize"), SL_BYTES(""), SL_BYTES("stdout_bytes")));
+(t_1287 = add(v_alloc, v_env), sl_native(v_self, t_1287, SL_BYTES("Bytes"), SL_BYTES("Bytes"), SL_BYTES("env_value")));
+(t_1300 = add(v_fs, v_alloc), sl_native(v_self, t_1300, SL_BYTES("Bytes"), SL_BYTES(""), SL_BYTES("working_dir")));
 sl_native(v_self, v_shared, SL_BYTES("Bool"), SL_BYTES("PathTree,usize"), SL_BYTES("tree_empty"));
 sl_service(v_self, v_pure, SL_BYTES("usize"), SL_BYTES("Bytes,usize,u8,u8"), SL_BYTES("find_control skip_range"));
 sl_service(v_self, v_pure, SL_BYTES("Bool"), SL_BYTES("Pattern,Bytes,usize"), SL_BYTES("regex_found"));
-if (((sl_compiler_mode(v_self) && sl_has_request(v_self)) && (t_1305 = sl_type_id(v_self, sl_TNamed(SL_BYTES("CompilerState"))), (t_1305!=((size_t)0))))) {
+if (((sl_compiler_mode(v_self) && sl_has_request(v_self)) && (t_1348 = sl_type_id(v_self, sl_TNamed(SL_BYTES("CompilerState"))), (t_1348!=((size_t)0))))) {
 sl_host_services(v_self);
 } else {
 if (sl_compiler_mode(v_self)) {
@@ -25511,7 +25517,7 @@ return ((((eq_Type(v_t, sl_TPathTree())) || (eq_Type(v_t, sl_TFileMapping()))) |
 }
 static bool sl_resource(ty_Type v_t) {
 (void)v_t;
-return ((((((eq_Type(v_t, sl_TWords())) || (eq_Type(v_t, sl_TStrings()))) || (eq_Type(v_t, sl_TBuffer()))) || (eq_Type(v_t, sl_TWordMap()))) || (eq_Type(v_t, sl_TPattern()))) || sl_host_type(v_t));
+return (((((((eq_Type(v_t, sl_TWords())) || (eq_Type(v_t, sl_TWordHeap()))) || (eq_Type(v_t, sl_TStrings()))) || (eq_Type(v_t, sl_TBuffer()))) || (eq_Type(v_t, sl_TWordMap()))) || (eq_Type(v_t, sl_TPattern()))) || sl_host_type(v_t));
 }
 static bool sl_nominal_name(const Compiler * v_self, ty_Type v_t) {
 (void)v_self;
@@ -26063,8 +26069,8 @@ return out_t_61;
 static size_t sl_type_code(ty_Type v_t) {
 (void)v_t;
 {
-ty_Type t_179 = v_t;
-switch (t_179.tag) {
+ty_Type t_183 = v_t;
+switch (t_183.tag) {
 case 1: {
 return ((size_t)0);
 }
@@ -26165,42 +26171,45 @@ case 33: {
 return ((size_t)32);
 }
 case 34: {
-Bytes v_key = t_179.data.p_TNamed;
+Bytes v_key = t_183.data.p_TNamed;
 (void)v_key;
 return ((size_t)33);
 }
 case 35: {
-Bytes v_key = t_179.data.p_TInstance;
+Bytes v_key = t_183.data.p_TInstance;
 (void)v_key;
 return ((size_t)34);
 }
 case 36: {
-Bytes v_key = t_179.data.p_TResult;
+Bytes v_key = t_183.data.p_TResult;
 (void)v_key;
 return ((size_t)35);
 }
 case 37: {
-Bytes v_key = t_179.data.p_TVector;
+Bytes v_key = t_183.data.p_TVector;
 (void)v_key;
 return ((size_t)36);
 }
 case 38: {
-Bytes v_key = t_179.data.p_TVectorView;
+Bytes v_key = t_183.data.p_TVectorView;
 (void)v_key;
 return ((size_t)37);
 }
 case 39: {
-Bytes v_key = t_179.data.p_TVectorLoan;
+Bytes v_key = t_183.data.p_TVectorLoan;
 (void)v_key;
 return ((size_t)38);
 }
 case 40: {
-Bytes v_key = t_179.data.p_TRecordLoan;
+Bytes v_key = t_183.data.p_TRecordLoan;
 (void)v_key;
 return ((size_t)39);
 }
 case 41: {
 return ((size_t)40);
+}
+case 42: {
+return ((size_t)41);
 }
 default: abort();
 }}
@@ -26208,8 +26217,8 @@ default: abort();
 static ty_TypeInfo sl_type_info(ty_Type v_t) {
 (void)v_t;
 {
-ty_Type t_343 = v_t;
-switch (t_343.tag) {
+ty_Type t_351 = v_t;
+switch (t_351.tag) {
 case 1: {
 return sl_TypeInfo(SL_BYTES(""), SL_BYTES(""));
 }
@@ -26294,6 +26303,9 @@ return sl_TypeInfo(SL_BYTES("Words"), SL_BYTES("Words"));
 case 28: {
 return sl_TypeInfo(SL_BYTES("WordMap"), SL_BYTES("WordMap"));
 }
+case 42: {
+return sl_TypeInfo(SL_BYTES("WordHeap"), SL_BYTES("WordHeap"));
+}
 case 29: {
 return sl_TypeInfo(SL_BYTES("Strings"), SL_BYTES("Strings"));
 }
@@ -26313,37 +26325,37 @@ case 33: {
 return sl_TypeInfo(SL_BYTES("FileMapping"), SL_BYTES("FileMapping"));
 }
 case 34: {
-Bytes v_key = t_343.data.p_TNamed;
+Bytes v_key = t_351.data.p_TNamed;
 (void)v_key;
 return sl_TypeInfo(v_key, v_key);
 }
 case 35: {
-Bytes v_key = t_343.data.p_TInstance;
+Bytes v_key = t_351.data.p_TInstance;
 (void)v_key;
 return sl_TypeInfo(v_key, v_key);
 }
 case 36: {
-Bytes v_key = t_343.data.p_TResult;
+Bytes v_key = t_351.data.p_TResult;
 (void)v_key;
 return sl_TypeInfo(v_key, v_key);
 }
 case 37: {
-Bytes v_key = t_343.data.p_TVector;
+Bytes v_key = t_351.data.p_TVector;
 (void)v_key;
 return sl_TypeInfo(v_key, SL_BYTES("SlopVec"));
 }
 case 38: {
-Bytes v_key = t_343.data.p_TVectorView;
+Bytes v_key = t_351.data.p_TVectorView;
 (void)v_key;
 return sl_TypeInfo(v_key, SL_BYTES("SlopView"));
 }
 case 39: {
-Bytes v_key = t_343.data.p_TVectorLoan;
+Bytes v_key = t_351.data.p_TVectorLoan;
 (void)v_key;
 return sl_TypeInfo(v_key, SL_BYTES("SlopVec"));
 }
 case 40: {
-Bytes v_key = t_343.data.p_TRecordLoan;
+Bytes v_key = t_351.data.p_TRecordLoan;
 (void)v_key;
 return sl_TypeInfo(v_key, v_key);
 }
@@ -26362,7 +26374,7 @@ return (t_10 = sl_type_code(v_a), (t_10==sl_type_code(v_b)));
 }
 static ty_Type sl_parse_type(Bytes v_key) {
 (void)v_key;
-return ((v_key.len==((size_t)0)) ? sl_TUnknown() : ((v_key.len==((size_t)2)) ? (equal(v_key, SL_BYTES("u8")) ? sl_TU8() : (equal(v_key, SL_BYTES("i8")) ? sl_TI8() : sl_TNamed(v_key))) : ((v_key.len==((size_t)3)) ? (equal(v_key, SL_BYTES("u16")) ? sl_TU16() : (equal(v_key, SL_BYTES("u32")) ? sl_TU32() : (equal(v_key, SL_BYTES("u64")) ? sl_TU64() : (equal(v_key, SL_BYTES("i16")) ? sl_TI16() : (equal(v_key, SL_BYTES("i32")) ? sl_TI32() : (equal(v_key, SL_BYTES("i64")) ? sl_TI64() : (equal(v_key, SL_BYTES("f64")) ? sl_TF64() : sl_named_type(v_key)))))))) : ((v_key.len==((size_t)4)) ? (equal(v_key, SL_BYTES("Unit")) ? sl_TUnit() : (equal(v_key, SL_BYTES("Bool")) ? sl_TBool() : (equal(v_key, SL_BYTES("Mark")) ? sl_TMark() : sl_named_type(v_key)))) : ((v_key.len==((size_t)5)) ? (equal(v_key, SL_BYTES("Bytes")) ? sl_TBytes() : (equal(v_key, SL_BYTES("usize")) ? sl_TUsize() : (equal(v_key, SL_BYTES("isize")) ? sl_TIsize() : (equal(v_key, SL_BYTES("Token")) ? sl_TToken() : (equal(v_key, SL_BYTES("Words")) ? sl_TWords() : (equal(v_key, SL_BYTES("Input")) ? sl_TInput() : sl_named_type(v_key))))))) : ((v_key.len==((size_t)6)) ? (equal(v_key, SL_BYTES("Buffer")) ? sl_TBuffer() : sl_named_type(v_key)) : ((v_key.len==((size_t)7)) ? (equal(v_key, SL_BYTES("ByteVec")) ? sl_TByteVec() : (equal(v_key, SL_BYTES("WordMap")) ? sl_TWordMap() : (equal(v_key, SL_BYTES("Strings")) ? sl_TStrings() : (equal(v_key, SL_BYTES("Pattern")) ? sl_TPattern() : sl_named_type(v_key))))) : ((v_key.len==((size_t)8)) ? (equal(v_key, SL_BYTES("ByteView")) ? sl_TByteView() : (equal(v_key, SL_BYTES("PathTree")) ? sl_TPathTree() : (equal(v_key, SL_BYTES("FileSink")) ? sl_TFileSink() : sl_named_type(v_key)))) : ((v_key.len==((size_t)9)) ? (equal(v_key, SL_BYTES("in Parser")) ? sl_TParserIn() : sl_named_type(v_key)) : ((v_key.len==((size_t)10)) ? (equal(v_key, SL_BYTES("mut Parser")) ? sl_TParserMut() : sl_named_type(v_key)) : ((v_key.len==((size_t)11)) ? (equal(v_key, SL_BYTES("mut ByteVec")) ? sl_TByteSlot() : (equal(v_key, SL_BYTES("in Compiler")) ? sl_TCompilerIn() : (equal(v_key, SL_BYTES("FileMapping")) ? sl_TFileMapping() : sl_named_type(v_key)))) : ((v_key.len==((size_t)12)) ? (equal(v_key, SL_BYTES("loan ByteVec")) ? sl_TByteLoan() : (equal(v_key, SL_BYTES("mut Compiler")) ? sl_TCompilerMut() : sl_named_type(v_key))) : sl_named_type(v_key)))))))))))));
+return ((v_key.len==((size_t)0)) ? sl_TUnknown() : ((v_key.len==((size_t)2)) ? (equal(v_key, SL_BYTES("u8")) ? sl_TU8() : (equal(v_key, SL_BYTES("i8")) ? sl_TI8() : sl_TNamed(v_key))) : ((v_key.len==((size_t)3)) ? (equal(v_key, SL_BYTES("u16")) ? sl_TU16() : (equal(v_key, SL_BYTES("u32")) ? sl_TU32() : (equal(v_key, SL_BYTES("u64")) ? sl_TU64() : (equal(v_key, SL_BYTES("i16")) ? sl_TI16() : (equal(v_key, SL_BYTES("i32")) ? sl_TI32() : (equal(v_key, SL_BYTES("i64")) ? sl_TI64() : (equal(v_key, SL_BYTES("f64")) ? sl_TF64() : sl_named_type(v_key)))))))) : ((v_key.len==((size_t)4)) ? (equal(v_key, SL_BYTES("Unit")) ? sl_TUnit() : (equal(v_key, SL_BYTES("Bool")) ? sl_TBool() : (equal(v_key, SL_BYTES("Mark")) ? sl_TMark() : sl_named_type(v_key)))) : ((v_key.len==((size_t)5)) ? (equal(v_key, SL_BYTES("Bytes")) ? sl_TBytes() : (equal(v_key, SL_BYTES("usize")) ? sl_TUsize() : (equal(v_key, SL_BYTES("isize")) ? sl_TIsize() : (equal(v_key, SL_BYTES("Token")) ? sl_TToken() : (equal(v_key, SL_BYTES("Words")) ? sl_TWords() : (equal(v_key, SL_BYTES("Input")) ? sl_TInput() : sl_named_type(v_key))))))) : ((v_key.len==((size_t)6)) ? (equal(v_key, SL_BYTES("Buffer")) ? sl_TBuffer() : sl_named_type(v_key)) : ((v_key.len==((size_t)7)) ? (equal(v_key, SL_BYTES("ByteVec")) ? sl_TByteVec() : (equal(v_key, SL_BYTES("WordMap")) ? sl_TWordMap() : (equal(v_key, SL_BYTES("Strings")) ? sl_TStrings() : (equal(v_key, SL_BYTES("Pattern")) ? sl_TPattern() : sl_named_type(v_key))))) : ((v_key.len==((size_t)8)) ? (equal(v_key, SL_BYTES("ByteView")) ? sl_TByteView() : (equal(v_key, SL_BYTES("PathTree")) ? sl_TPathTree() : (equal(v_key, SL_BYTES("FileSink")) ? sl_TFileSink() : (equal(v_key, SL_BYTES("WordHeap")) ? sl_TWordHeap() : sl_named_type(v_key))))) : ((v_key.len==((size_t)9)) ? (equal(v_key, SL_BYTES("in Parser")) ? sl_TParserIn() : sl_named_type(v_key)) : ((v_key.len==((size_t)10)) ? (equal(v_key, SL_BYTES("mut Parser")) ? sl_TParserMut() : sl_named_type(v_key)) : ((v_key.len==((size_t)11)) ? (equal(v_key, SL_BYTES("mut ByteVec")) ? sl_TByteSlot() : (equal(v_key, SL_BYTES("in Compiler")) ? sl_TCompilerIn() : (equal(v_key, SL_BYTES("FileMapping")) ? sl_TFileMapping() : sl_named_type(v_key)))) : ((v_key.len==((size_t)12)) ? (equal(v_key, SL_BYTES("loan ByteVec")) ? sl_TByteLoan() : (equal(v_key, SL_BYTES("mut Compiler")) ? sl_TCompilerMut() : sl_named_type(v_key))) : sl_named_type(v_key)))))))))))));
 }
 static ty_Type sl_named_type(Bytes v_key) {
 (void)v_key;

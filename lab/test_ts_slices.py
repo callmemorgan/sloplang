@@ -17,20 +17,20 @@ DRIVER = b"""
 // can go into the other. Each operation takes eight bytes of input.
 fn slot(self:G,k:usize)->Slice = {
   let p=128+k*3
-  Slice(word_get(self.h,p),isize(word_get(self.h,p+1)),isize(word_get(self.h,p+2)))
+  Slice(heap_get(self.h,p),isize(heap_get(self.h,p+1)),isize(heap_get(self.h,p+2)))
 }
 fn keep(self:G,k:usize,s:Slice)->Unit = {
   let p=128+k*3
-  word_set(self.h,p,s.at)
-  word_set(self.h,p+1,usize(s.len))
-  word_set(self.h,p+2,usize(s.cap))
+  heap_set(self.h,p,s.at)
+  heap_set(self.h,p+1,usize(s.len))
+  heap_set(self.h,p+2,usize(s.cap))
 }
 fn fold(sum x:usize)->usize = sum *% 1099511628211 ^ x
 fn skipping(s:Slice,k w:usize)->Slice = Slice(s.at+k*w,s.len-isize(k),s.cap-isize(k))
 fn exercise(self:G,in src:[u8])->Unit = {
   // The runtime keeps the first 128 words for itself, with the heap cursor in word 1.
-  for i in 0..128 { word_set(self.h,i,i+7) }
-  word_set(self.h,1,160)
+  for i in 0..128 { heap_set(self.h,i,i+7) }
+  heap_set(self.h,1,160)
   for turn in 0..src.len/8 {
     let o=turn*8
     let a=widen(src[o+1])%8
@@ -62,22 +62,22 @@ fn exercise(self:G,in src:[u8])->Unit = {
     if op==7 && to.len>0 { swap_items(to.at,w,x%usize(to.len),y%usize(to.len)) }
     if op==8 {
       let d=grown(to,1,w)
-      for k in 0..w { word_set(self.h,d.at+usize(to.len)*w+k,x*256+y+k) }
+      for k in 0..w { heap_set(self.h,d.at+usize(to.len)*w+k,x*256+y+k) }
       keep(a,d)
     }
     if op==9 { keep(a,make_list(isize(x%12),w)) }
     let s=slot(a)
     let mut sum=fold(fold(s.at,usize(s.len)),usize(s.cap))
-    for i in s.at..s.at+usize(s.cap)*w { sum=fold(sum,word_get(self.h,i)) }
+    for i in s.at..s.at+usize(s.cap)*w { sum=fold(sum,heap_get(self.h,i)) }
     print_num(fold(sum,extra))
   }
   // Each answer above covers one slice. A stray write anywhere else shows up here.
-  for i in 128..152 { word_set(self.h,i,0) }
+  for i in 128..152 { heap_set(self.h,i,0) }
   let mut sum=0
-  for i in 0..word_len(self.h) { sum=fold(sum,word_get(self.h,i)) }
+  for i in 0..heap_len(self.h) { sum=fold(sum,heap_get(self.h,i)) }
   print_num(sum)
 }
-fn main(in src:[u8])->Unit = exercise(G(words(2097152),word_map()),src)
+fn main(in src:[u8])->Unit = exercise(G(word_heap(2097152),word_map()),src)
 """
 
 
@@ -174,7 +174,7 @@ class SliceProofs(HelperChecks, unittest.TestCase):
     def test_no_helper_touches_the_words_of_the_runtime(self):
         # Word 60 is where the next stack frame starts.
         for helper, unusual in HELPERS.items():
-            change = self.starting(helper, b"if "+unusual+b" { word_set(self.h,60,0) }")
+            change = self.starting(helper, b"if "+unusual+b" { heap_set(self.h,60,0) }")
             self.reject(ts_slices.check_elements, ((*change, helper.decode()+" .*: sat"),))
 
     def test_facts_about_products_need_a_proof(self):
@@ -207,10 +207,10 @@ class SliceProofs(HelperChecks, unittest.TestCase):
             # The words just before the new block belong to something else.
             (fit, block+b"  let at=if c==1 && w>0 && p>=128+usize(c)*w then p-usize(c)*w else p\n"
                         b"  if at!=p { let done=clear_frame(at,usize(c)*w) }\n  Slice(at,n,c)", right+": sat"),
-            (fit, block+b"  if n<c && w>0 { word_set(self.h,p+usize(n)*w,1) }\n  Slice(p,n,c)",
+            (fit, block+b"  if n<c && w>0 { heap_set(self.h,p+usize(n)*w,1) }\n  Slice(p,n,c)",
              "make_slice case 1 leaves the right words: sat"),
             (b" = make_slice(n,n,w)\n", b" = make_slice(0,n,w)\n", "make_list case 1 gives the right result: sat"),
-            (b" = make_slice(n,n,w)\n", b" = {\n  let s=make_slice(n,n,w)\n  if n>0 && w>0 { word_set(self.h,s.at,1) }\n  s\n}\n",
+            (b" = make_slice(n,n,w)\n", b" = {\n  let s=make_slice(n,n,w)\n  if n>0 && w>0 { heap_set(self.h,s.at,1) }\n  s\n}\n",
              "make_list case 1 leaves the right words: sat"),
         ))
 
@@ -248,7 +248,7 @@ class SliceProofs(HelperChecks, unittest.TestCase):
             (block, block.replace(b"let p", b"let fresh")
              + b"  let p=if cap==4 && s.cap>0 && w>0 && s.at>=128+4*w then s.at-4*w else fresh\n", right+": sat"),
             # A count above the number of words in use is as good as any other.
-            (copy, copy+b"  if usize(n)>p { word_set(self.h,p+usize(s.len)*w,7) }\n", contents),
+            (copy, copy+b"  if usize(n)>p { heap_set(self.h,p+usize(s.len)*w,7) }\n", contents),
             (copy, b"", contents),
             (copy, copy.replace(b"*w", b""), contents),
             (copy, copy.replace(b"s.len", b"s.cap"), contents),
@@ -277,14 +277,14 @@ class SliceProofs(HelperChecks, unittest.TestCase):
             (copy, copy.replace(b"usize(s.len)*w", b"usize(s.len)"), "append_all case 2 .*: sat"),
             (copy, copy.replace(b"usize(t.len)*w", b"usize(t.len)"), "append_all case 2 .*: sat"),
             (copy, copy.replace(b"  d\n", b"  s\n"), "append_all case 2 gives the right result: sat"),
-            (copy, b"  word_set(self.h,60,0)\n"+copy, "append_all case 2 .* within bounds: sat"),
+            (copy, b"  heap_set(self.h,60,0)\n"+copy, "append_all case 2 .* within bounds: sat"),
         ))
 
     def test_copies_and_clears_move_whole_elements(self):
         block, copied = b"  let p=alloc(n)\n  copy_words(p,from,n)\n", "copied case 1 "
         words = b"  copy_words(to.at,from.at,usize(n)*w)\n"
         copy = words+b"  n\n"
-        clear = b"  for i in 0..usize(s.len)*w { word_set(self.h,s.at+i,0) }\n"
+        clear = b"  for i in 0..usize(s.len)*w { heap_set(self.h,s.at+i,0) }\n"
         self.reject(ts_slices.check_elements, (
             (block, block.replace(b"alloc(n)", b"alloc(n/2)"), copied+".* within bounds: sat"),
             (block, block.replace(b"p,from,n", b"p,from,n/2"), copied+"leaves the right words: sat"),
@@ -298,31 +298,31 @@ class SliceProofs(HelperChecks, unittest.TestCase):
             (copy, b"  let spare=alloc(1)\n"+copy, "copy_slice stops only when it has to: sat"),
             (clear, clear.replace(b"i,0)", b"i,1)"), "clear_slice fills the next part in its word loop: sat"),
             # Even a read whose result goes nowhere has to stay inside the heap.
-            (clear, b"  let spare=word_get(self.h,s.at+usize(s.len)*w)\n"+clear, "clear_slice case 1 .* within bounds: sat"),
+            (clear, b"  let spare=heap_get(self.h,s.at+usize(s.len)*w)\n"+clear, "clear_slice case 1 .* within bounds: sat"),
             (clear, clear.replace(b"*w", b""), "clear_slice .*: sat"),
             (clear, clear.replace(b"s.len", b"s.cap"), "clear_slice case 1 leaves the right words: sat"),
             (clear, clear.replace(b"0..", b"1.."), "clear_slice enters its word loop with the words so far: sat"),
-            (clear, clear.replace(b"{ word_set", b"{\n    if i==3 { break }\n    word_set"), "review Slop runtime, loop"),
+            (clear, clear.replace(b"{ heap_set", b"{\n    if i==3 { break }\n    heap_set"), "review Slop runtime, loop"),
         ))
 
     def test_a_swap_keeps_both_elements(self):
-        turn = (b"  for k in 0..w {\n    let a=at+i*w+k\n    let b=at+j*w+k\n    let x=word_get(self.h,a)\n"
-                b"    word_set(self.h,a,word_get(self.h,b))\n    word_set(self.h,b,x)\n  }\n")
+        turn = (b"  for k in 0..w {\n    let a=at+i*w+k\n    let b=at+j*w+k\n    let x=heap_get(self.h,a)\n"
+                b"    heap_set(self.h,a,heap_get(self.h,b))\n    heap_set(self.h,b,x)\n  }\n")
         fills, contents = "swap_items fills the next part in its word loop", "swap_items case 1 leaves the right words: sat"
         self.reject(ts_slices.check_elements, (
-            (turn, turn.replace(b"    word_set(self.h,b,x)\n", b""), fills+": sat"),
-            (turn, turn.replace(b"self.h,b,x", b"self.h,b,word_get(self.h,a)"), fills+": sat"),
+            (turn, turn.replace(b"    heap_set(self.h,b,x)\n", b""), fills+": sat"),
+            (turn, turn.replace(b"self.h,b,x", b"self.h,b,heap_get(self.h,a)"), fills+": sat"),
             (turn, turn.replace(b"at+j*w+k", b"at+j*w"), fills+": sat"),
             (turn, turn.replace(b"at+i*w+k", b"at+i+k"), fills+".*: sat"),
             (turn, turn.replace(b"0..w", b"0..(if w<1 then w else 1)"), contents),
-            (turn, turn+b"  if i!=j && w>0 { word_set(self.h,at+i*w,0) }\n", contents),
+            (turn, turn+b"  if i!=j && w>0 { heap_set(self.h,at+i*w,0) }\n", contents),
         ))
 
     def test_different_but_correct_code_still_passes(self):
         for before, after in (
             (b"if s.cap<256 then s.cap*2 else s.cap+s.cap/4+192", b"s.cap*2"),
             (b"  copy_words(to.at,from.at,usize(n)*w)\n  n\n", b"  if to.at!=from.at { copy_words(to.at,from.at,usize(n)*w) }\n  n\n"),
-            (b"  for i in 0..usize(s.len)*w { word_set(self.h,s.at+i,0) }\n",
+            (b"  for i in 0..usize(s.len)*w { heap_set(self.h,s.at+i,0) }\n",
              b"  let n=usize(s.len)*w\n  let done=clear_frame(s.at,n)\n"),
         ):
             with self.subTest(change=after):

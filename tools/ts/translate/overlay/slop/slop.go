@@ -21,7 +21,7 @@ func Text(x any) string
 
 // Len is the length of the slice in x.
 //
-//slop:word_int(word_get(self.h,x.v+1))
+//slop:word_int(heap_get(self.h,x.v+1))
 func Len(x any) int
 
 // Size is the number of keys of the map in x.
@@ -31,7 +31,7 @@ func Size(x any) int
 
 // Swap exchanges two items of the slice in x.
 //
-//slop:swap_items(word_get(self.h,x.v),type_width(x.t),usize(i),usize(j))
+//slop:swap_items(heap_get(self.h,x.v),type_width(x.t),usize(i),usize(j))
 func Swap(x any, i, j int)
 
 // Compare gives -1, 0 or 1.
@@ -41,7 +41,7 @@ func Compare(a, b string) int
 
 // First is the address of the first item of the slice in x, or 0 for nil.
 //
-//slop:word_get(self.h,x.v)
+//slop:heap_get(self.h,x.v)
 func First(x any) uint
 
 // TypeID numbers the type of x.

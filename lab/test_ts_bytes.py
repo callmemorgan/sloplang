@@ -14,19 +14,19 @@ DRIVER = b"""
 // input. It names a target and a source, and the rest are lengths and text.
 fn slot(self:G,k:usize)->Slice = {
   let p=128+k*3
-  Slice(word_get(self.h,p),isize(word_get(self.h,p+1)),isize(word_get(self.h,p+2)))
+  Slice(heap_get(self.h,p),isize(heap_get(self.h,p+1)),isize(heap_get(self.h,p+2)))
 }
 fn keep(self:G,k:usize,s:Slice)->Unit = {
   let p=128+k*3
-  word_set(self.h,p,s.at)
-  word_set(self.h,p+1,usize(s.len))
-  word_set(self.h,p+2,usize(s.cap))
+  heap_set(self.h,p,s.at)
+  heap_set(self.h,p+1,usize(s.len))
+  heap_set(self.h,p+2,usize(s.cap))
 }
 fn fold(sum x:usize)->usize = sum *% 1099511628211 ^ x
 fn exercise(self:G,in src:[u8])->Unit = {
   // The runtime keeps the first 128 words for itself, with the heap cursor in word 1.
-  for i in 0..128 { word_set(self.h,i,i+7) }
-  word_set(self.h,1,160)
+  for i in 0..128 { heap_set(self.h,i,i+7) }
+  heap_set(self.h,1,160)
   for turn in 0..src.len/8 {
     let o=turn*8
     let a=widen(src[o+1])%8
@@ -77,12 +77,12 @@ fn exercise(self:G,in src:[u8])->Unit = {
     print_num(fold(sum,extra))
   }
   // Each answer above covers the slices. A stray write anywhere else shows up here.
-  for i in 128..152 { word_set(self.h,i,0) }
+  for i in 128..152 { heap_set(self.h,i,0) }
   let mut sum=0
-  for i in 0..word_len(self.h) { sum=fold(sum,word_get(self.h,i)) }
+  for i in 0..heap_len(self.h) { sum=fold(sum,heap_get(self.h,i)) }
   print_num(sum)
 }
-fn main(in src:[u8])->Unit = exercise(G(words(262144),word_map()),src)
+fn main(in src:[u8])->Unit = exercise(G(word_heap(262144),word_map()),src)
 """
 
 
@@ -185,11 +185,11 @@ HELPERS = {
 # Every loop, its index and a statement that spoils the bytes filled before it.
 LOOPS = (
     (b"for i in 0..head { put_byte(to+i,byte_at(from+i)) }", b"i", b"put_byte(to,0)"),
-    (b"for i in 0..whole { word_set(self.h,at+i,eight_at(from+head+(i<<3))) }", b"i", b"put_byte(to,0)"),
+    (b"for i in 0..whole { heap_set(self.h,at+i,eight_at(from+head+(i<<3))) }", b"i", b"put_byte(to,0)"),
     (b"for i in head+(whole<<3)..n { put_byte(to+i,byte_at(from+i)) }", b"i", b"put_byte(to,0)"),
     (b"for i in 0..n { put_byte(to+(n-1-i),byte_at(from+(n-1-i))) }", b"i", b"put_byte(to,0)"),
     (b"for i in 0..head { put_byte(at+i,0) }", b"i", b"put_byte(at,1)"),
-    (b"for i in 0..whole { word_set(self.h,((at+head)>>3)+i,0) }", b"i", b"put_byte(at,1)"),
+    (b"for i in 0..whole { heap_set(self.h,((at+head)>>3)+i,0) }", b"i", b"put_byte(at,1)"),
     (b"for i in head+(whole<<3)..n { put_byte(at+i,0) }", b"i", b"put_byte(at,1)"),
     (b"for i in 0..head { put_byte(to+i,t[i]) }", b"i", b"put_byte(to,0)"),
     (b"for k in 0..whole {\n    let i=head+(k<<3)\n", b"k", b"put_byte(to,0)"),
@@ -243,7 +243,7 @@ class ByteProofs(HelperChecks, unittest.TestCase):
     def test_no_helper_touches_the_words_of_the_runtime(self):
         # Word 60 is where the next stack frame starts.
         for helper, unusual in HELPERS.items():
-            change = self.starting(helper, b"if "+unusual+b" { word_set(self.h,60,0) }")
+            change = self.starting(helper, b"if "+unusual+b" { heap_set(self.h,60,0) }")
             self.reject(self.check_for(helper), ((*change, helper.decode()+" .*: sat"),))
 
     def test_every_loop_continues_from_the_bytes_so_far_and_runs_to_the_end(self):
@@ -259,7 +259,7 @@ class ByteProofs(HelperChecks, unittest.TestCase):
         self.assertEqual(self.run_native(DRIVER, data), list(answers(data)))
 
     def test_accessors_agree_on_the_order_and_place_of_every_byte(self):
-        one = b"fn byte_at(self:G,p:usize)->u8 = u8(word_get(self.h,p>>3)>>((p&7)<<3)&255)\n"
+        one = b"fn byte_at(self:G,p:usize)->u8 = u8(heap_get(self.h,p>>3)>>((p&7)<<3)&255)\n"
         put = b"fn put_byte(self:G,p:usize,v:u8)->Unit = {\n"
         four = b"if shift<=32 { return lo&4294967295 }"
         self.reject(ts_bytes.check_accessors, (
@@ -268,26 +268,26 @@ class ByteProofs(HelperChecks, unittest.TestCase):
             (one, one.replace(b"(p&7)<<3", b"(p&7)<<4"), "byte_at case 1 .* within bounds: sat"),
             (put, put+b"  if widen(v)==200 { trap(\"no\") }\n", "put_byte never stops inside the heap: sat"),
             (b"&~(255<<shift)|widen(v)<<shift)", b"|widen(v)<<shift)", "put_byte case 1 changes just the byte at its address: sat"),
-            (put, put+b"  word_set(self.h,(p>>3)+1,0)\n", "put_byte case 1 .* within bounds: sat"),
-            (b"word_get(self.h,i)>>shift|word_get(self.h,i+1)<<(64-shift)",
-             b"word_get(self.h,i)<<shift|word_get(self.h,i+1)>>(64-shift)", "eight_at case 2 only reads .* high: sat"),
+            (put, put+b"  heap_set(self.h,(p>>3)+1,0)\n", "put_byte case 1 .* within bounds: sat"),
+            (b"heap_get(self.h,i)>>shift|heap_get(self.h,i+1)<<(64-shift)",
+             b"heap_get(self.h,i)<<shift|heap_get(self.h,i+1)>>(64-shift)", "eight_at case 2 only reads .* high: sat"),
             # An unaligned read is the only one that needs the next word.
-            (b"  if shift==0 { return word_get(self.h,i) }\n", b"", "eight_at case 1 .* within bounds: sat"),
+            (b"  if shift==0 { return heap_get(self.h,i) }\n", b"", "eight_at case 1 .* within bounds: sat"),
             (four, four.replace(b"<=32", b"==0"), "four_at case 2 .* within bounds: sat"),
             (four, four.replace(b"<=32", b"<=40"), "four_at case 1 only reads .* high: sat"),
         ))
 
     def test_a_read_leaves_the_heap_alone(self):
         # Every later proof treats these three as plain reads.
-        one = b"= u8(word_get(self.h,p>>3)>>((p&7)<<3)&255)\n"
+        one = b"= u8(heap_get(self.h,p>>3)>>((p&7)<<3)&255)\n"
         self.reject(ts_bytes.check_accessors, (
-            (one, b"= {\n  let v=u8(word_get(self.h,p>>3)>>((p&7)<<3)&255)\n  word_set(self.h,p>>3,0)\n  v\n}\n",
+            (one, b"= {\n  let v=u8(heap_get(self.h,p>>3)>>((p&7)<<3)&255)\n  heap_set(self.h,p>>3,0)\n  v\n}\n",
              "byte_at case 1 only reads its bytes, from low to high: sat"),
-            (b"  if shift==0 { return word_get(self.h,i) }\n",
-             b"  let x=word_get(self.h,i)\n  word_set(self.h,i,0)\n  if shift==0 { return x }\n",
+            (b"  if shift==0 { return heap_get(self.h,i) }\n",
+             b"  let x=heap_get(self.h,i)\n  heap_set(self.h,i,0)\n  if shift==0 { return x }\n",
              "eight_at case 1 only reads its bytes, from low to high: sat"),
-            (b"  let lo=word_get(self.h,i)>>shift\n",
-             b"  let lo=word_get(self.h,i)>>shift\n  word_set(self.h,i,0)\n",
+            (b"  let lo=heap_get(self.h,i)>>shift\n",
+             b"  let lo=heap_get(self.h,i)>>shift\n  heap_set(self.h,i,0)\n",
              "four_at case 1 only reads its bytes, from low to high: sat"),
         ))
 
@@ -302,7 +302,7 @@ class ByteProofs(HelperChecks, unittest.TestCase):
 
     def test_copies_fill_their_range_once_in_a_safe_direction(self):
         start = b"    let gap=(8-(to&7))&7\n    let head=if gap<n then gap else n\n    for i in 0..head { put_byte(to+i,byte_at"
-        whole = b"    for i in 0..whole { word_set(self.h,at+i,eight_at(from+head+(i<<3))) }\n"
+        whole = b"    for i in 0..whole { heap_set(self.h,at+i,eight_at(from+head+(i<<3))) }\n"
         last = b"    for i in head+(whole<<3)..n { put_byte(to+i,byte_at(from+i)) }\n"
         back = b"put_byte(to+(n-1-i),byte_at(from+(n-1-i)))"
         self.reject(ts_bytes.check_fills, (
@@ -349,8 +349,8 @@ class ByteProofs(HelperChecks, unittest.TestCase):
         ))
 
     def test_a_loop_that_stops_early_is_not_a_finished_copy(self):
-        line = b"for i in 0..whole { word_set(self.h,at+i,eight_at(from+head+(i<<3))) }"
-        turn = b"word_set(self.h,at+i,eight_at(from+head+(i<<3)))"
+        line = b"for i in 0..whole { heap_set(self.h,at+i,eight_at(from+head+(i<<3))) }"
+        turn = b"heap_set(self.h,at+i,eight_at(from+head+(i<<3)))"
         self.reject(ts_bytes.check_fills, (
             (line, b"for i in 0..whole {\n"+turn+b"\nreturn ()\n}", "review Slop runtime, loop"),
             (line, b"for i in 0..whole {\nif i==9 { break }\n"+turn+b"\n}", "review Slop runtime, loop"),
@@ -358,7 +358,7 @@ class ByteProofs(HelperChecks, unittest.TestCase):
             (line, b"for i in 0..whole {\nif i==9 { trap(\"nine\") }\n"+turn+b"\n}", "copy_bytes never stops in its word loop: sat"),
             (line, b"for i in 0..whole {\nlet no=if i==9 then outside() else 0\n"+turn+b"\n}",
              "copy_bytes never stops in its word loop: sat"),
-            (line, b"for i in 0..whole {\nif i==9 { word_set(self.h,at+i,0) } else { "+turn+b" }\n}",
+            (line, b"for i in 0..whole {\nif i==9 { heap_set(self.h,at+i,0) } else { "+turn+b" }\n}",
              "copy_bytes fills the next part in its word loop: sat"),
             (line, b"for i in 0..whole {\nlet spare=alloc(1)\n"+turn+b"\n}", "unexpected allocation"),
         ))
@@ -457,7 +457,7 @@ class ByteProofs(HelperChecks, unittest.TestCase):
             (copy+b"  d\n", copy+b"  s\n", "append_bytes case 2 gives the right result: sat"),
             (clear+b"  d\n", clear+b"  Slice(d.at,s.len,d.cap)\n", "append_zero_bytes case 2 gives the right result: sat"),
             (clear, clear.replace(b"usize(s.len),usize", b"usize(s.len)+1,usize"), "append_zero_bytes case 2 .* within bounds: sat"),
-            (copy, copy+b"  word_set(self.h,60,0)\n", "append_bytes case 2 .* within bounds: sat"),
+            (copy, copy+b"  heap_set(self.h,60,0)\n", "append_bytes case 2 .* within bounds: sat"),
             (write, write.replace(b"t.len)", b"t.len-1)"), "append_text case 2 leaves the right bytes: sat"),
             (write, write.replace(b",t,", b"+1,t,"), "append_text case 2 .* within bounds: sat"),
             (write+b"  d\n", write+b"  Slice(d.at,d.len,d.cap+1)\n", "append_text case 2 gives the right result: sat"),
@@ -524,14 +524,14 @@ class ByteProofs(HelperChecks, unittest.TestCase):
             ts_bytes.check_bytes(Checks(), self.edit(b"{at:usize,len:isize,cap:isize}", b"{at:usize,cap:isize,len:isize}"))
 
     def test_a_different_but_correct_copy_still_passes(self):
-        words = b"    for i in 0..whole { word_set(self.h,at+i,eight_at(from+head+(i<<3))) }\n"
+        words = b"    for i in 0..whole { heap_set(self.h,at+i,eight_at(from+head+(i<<3))) }\n"
         for before, after in (
             (b"    let whole=(n-head)>>3\n    let at=(to+head)>>3\n"+words,
              b"    let whole=(n-head)>>4\n    let at=(to+head)>>3\n"+words),
             (b"for i in 0..head { put_byte(to+i,byte_at(from+i)) }",
              b"for i in 0..head {\n      let v=byte_at(from+i)\n      put_byte(i+to,v)\n    }"),
             (words, b"    for i in 0..whole {\n      let x=eight_at(from+head+(i<<3))\n"
-                    b"      if i==0 { word_set(self.h,at,x) } else { word_set(self.h,at+i,x) }\n    }\n"),
+                    b"      if i==0 { heap_set(self.h,at,x) } else { heap_set(self.h,at+i,x) }\n    }\n"),
         ):
             with self.subTest(change=after):
                 ts_bytes.check_fills(Checks(), self.edit(before, after))

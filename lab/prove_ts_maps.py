@@ -82,8 +82,8 @@ def check_alloc(c, runtime):
     """Every successful reservation fits, even for a machine-sized request."""
     p, n, limit = z3.Ints("base n limit")
     for name, local, cursor, length in (
-        ("alloc", "p", 1, ("call", "word_len", ("field", "self", "h"))),
-        ("enter_frame", "frame", 60, ("call", "word_get", ("field", "self", "h"), number(61))),
+        ("alloc", "p", 1, ("call", "heap_len", ("field", "self", "h"))),
+        ("enter_frame", "frame", 60, ("call", "heap_get", ("field", "self", "h"), number(61))),
     ):
         fetch, guard, save, result = parts(runtime.body(name, "n"), "block", 4)
         expect(read(value(fetch, local)), number(cursor))
@@ -211,7 +211,7 @@ def check_enter(c, runtime):
     c.prove("map_enter locates the table", header,
             c.expr(read(value(fetch, "table")), {"m": m}) == m+4,
             c.expr(empty_return(skip), {"table": table}) == (table == 0))
-    room_load = ("call", "word_get", ("field", "self", "h"), ("add", var("m"), number(3)))
+    room_load = ("call", "heap_get", ("field", "self", "h"), ("add", var("m"), number(3)))
     env["mask"] = c.expr(value(mask, "mask"), {room_load: room})
     lo, hi, stop, step = loop(walk, "i", 2)
     domain = z3.And(z3.UGT(room, 8), z3.ULE(room, MAX_ROOM))
@@ -399,7 +399,7 @@ def verify(compiler=None, *, translated=None):
         "word_helpers_sha256": WORD_HELPERS, **unit, "goals": goals,
         "solver": {"z3": z3.get_version_string(), "logics": ["QF_BV", "QF_LIA", "QF_NIA", "QF_AUFLIA", "QF_UFBV", "QF_UFLIA"], **OPTIONS},
         "requires": [
-            "A 64-bit Words heap of at most 2^60-1 words with 128 reserved words.",
+            "A 64-bit WordHeap of at most 2^60-1 words with 128 reserved words.",
             "Live blocks, free blocks and the untouched zero-filled tail are disjoint.",
             "Each free list links blocks of its size class. No block is linked twice.",
             "The capacity of a slice fits inside a live block or takes no words. Text lies outside the heap.",

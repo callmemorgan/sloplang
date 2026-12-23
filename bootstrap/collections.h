@@ -22,6 +22,34 @@ typedef struct SlWords {
     size_t *data;
 } *Words;
 
+// A program has at most one word heap, and its length never changes.
+typedef struct SlWordHeap {
+    size_t len;
+    SlWord *data;
+} *WordHeap;
+
+// Build with SLOP_HEAP_WORDS set to the length that the program asks for, and
+// 64-bit Linux keeps the heap at an address known in advance. Then an access
+// loads neither the address nor the length. The heap starts below the usual
+// address of a program without PIE, so only a PIE can do this. Address
+// Sanitizer keeps its own data there.
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define SLOP_HEAP_SANITIZED
+#endif
+#elif defined(__SANITIZE_ADDRESS__)
+#define SLOP_HEAP_SANITIZED
+#endif
+#if defined(SLOP_HEAP_WORDS) && defined(__linux__) && defined(__LP64__) && defined(__PIE__) && defined(_GNU_SOURCE) \
+    && !defined(SLOP_HEAP_SANITIZED)
+#include <sys/mman.h>
+#define SLOP_HEAP_BASE ((uintptr_t)1 << 21)
+#ifndef MAP_FIXED_NOREPLACE
+#define MAP_FIXED_NOREPLACE 0x100000
+#endif
+_Static_assert(SLOP_HEAP_WORDS > 0 && SLOP_HEAP_WORDS <= PTRDIFF_MAX / sizeof(SlWord), "SLOP_HEAP_WORDS is out of range");
+#endif
+
 typedef struct {
     Bytes key;
     size_t hash, value;
@@ -311,6 +339,45 @@ static inline size_t sl_word_pop(Words v) {
 static inline void sl_word_truncate(Words v, size_t n) {
     require(n <= v->len, "cannot grow by truncating");
     v->len = n;
+}
+
+static inline WordHeap sl_word_heap(size_t n) {
+    static struct SlWordHeap heap;
+    static bool made;
+    require(!made, "a program can have only one word heap");
+    made = true;
+#ifdef SLOP_HEAP_BASE
+    require(n == SLOP_HEAP_WORDS, "the word heap differs from SLOP_HEAP_WORDS");
+    // The system supplies zeroed pages when they are first used. An older
+    // kernel ignores the flag and may choose another address.
+    void *base = (void *)SLOP_HEAP_BASE;
+    void *p = mmap(base, n * sizeof(SlWord), PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+    require(p == base, "cannot reserve the word heap");
+    heap.data = p;
+#else
+    heap.data = slop_zero_array(n ? n : 1, sizeof *heap.data);
+#endif
+    heap.len = n;
+    return &heap;
+}
+
+#ifdef SLOP_HEAP_BASE
+static inline size_t sl_heap_len(WordHeap h) { (void)h; return SLOP_HEAP_WORDS; }
+static inline SlWord *slop_heap_data(WordHeap h) { (void)h; return (SlWord *)SLOP_HEAP_BASE; }
+#else
+static inline size_t sl_heap_len(WordHeap h) { return h->len; }
+static inline SlWord *slop_heap_data(WordHeap h) { return h->data; }
+#endif
+
+static inline size_t sl_heap_get(WordHeap h, size_t i) {
+    require(i < sl_heap_len(h), "word index out of range");
+    return slop_heap_data(h)[i].value;
+}
+
+static inline void sl_heap_set(WordHeap h, size_t i, size_t value) {
+    require(i < sl_heap_len(h), "word index out of range");
+    slop_heap_data(h)[i].value = value;
 }
 
 // Indexed strings own replaceable copies. Only a snapshot in the caller's

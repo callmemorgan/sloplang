@@ -76,7 +76,7 @@ class Elements(Integers):
     def outcomes(self, node, state):
         old = state.heap
         match node:
-            case ("call", "word_set", heap, index, item):
+            case ("call", "heap_set", heap, index, item):
                 expect(heap, HEAP)
                 at, content = self.term(index, state), self.typed(self.value(item, state), "usize").term
                 self.touch(at, 1, state)
@@ -98,7 +98,7 @@ class Elements(Integers):
 
     def value(self, node, state):
         match node:
-            case ("call", "word_get", heap, index):
+            case ("call", "heap_get", heap, index):
                 expect(heap, HEAP)
                 at = self.term(index, state)
                 self.touch(at, 1, state)

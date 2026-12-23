@@ -8,19 +8,19 @@ from lab.test_prove_ts_maps import RuntimeChecks
 
 CURSORS = b"""
 fn compact(self:G,m turn:usize)->Unit = {
-  for i in word_get(self.h,m+1)..16 {
+  for i in heap_get(self.h,m+1)..16 {
     let p=map_slot(m,turn*100+i+1)
-    word_set(self.h,p,turn+1)
+    heap_set(self.h,p,turn+1)
   }
   for i in 0..16 {
     if (i+turn)%5!=0 {
-      let k=word_get(self.h,map_entry(m,i+1))
+      let k=heap_get(self.h,map_entry(m,i+1))
       map_drop(m,map_find(m,k))
     }
   }
 }
 fn cursors(self:G)->usize = {
-  word_set(self.h,1,256)
+  heap_set(self.h,1,256)
   let m=new_map(1,1)
   let other=new_map(1,1)
   if map_era(0)!=0 || map_first(0)!=0 || map_size(0)!=0 { return 1 }
@@ -32,13 +32,13 @@ fn cursors(self:G)->usize = {
     for e in 0..20 { print_num(map_next(m,e)) }
     map_room(m)
     let log=map_era(m)
-    if log==0 || word_get(self.h,m+3)!=16 { return 3 }
-    word_set(self.h,129+i,log)
+    if log==0 || heap_get(self.h,m+3)!=16 { return 3 }
+    heap_set(self.h,129+i,log)
     // Allocate another history in the gaps. Follow links, not offsets.
     compact(other,i)
     map_room(other)
     for j in 0..i+2 {
-      let since=word_get(self.h,128+j)
+      let since=heap_get(self.h,128+j)
       for e in 0..20 { print_num(map_moved(log,since,e)) }
     }
   }
@@ -51,7 +51,7 @@ fn cursors(self:G)->usize = {
   if map_moved(map_era(m),saved,16)!=0 { return 4 }
   0
 }
-fn main()->usize = cursors(G(words(131072),word_map()))
+fn main()->usize = cursors(G(word_heap(131072),word_map()))
 """
 
 
@@ -78,8 +78,8 @@ class IterationChecks(RuntimeChecks, unittest.TestCase):
     def test_first_entry_size_and_history_follow_the_map_header(self):
         self.reject(iteration.check_accessors, (
             (b"else map_next(m,0)", b"else map_next(m,1)", "review Slop runtime"),
-            (b"else isize(word_get(self.h,m))", b"else isize(word_get(self.h,m+1))", "review Slop runtime"),
-            (b"else word_get(self.h,m+7)", b"else word_get(self.h,m+6)", "review Slop runtime"),
+            (b"else isize(heap_get(self.h,m))", b"else isize(heap_get(self.h,m+1))", "review Slop runtime"),
+            (b"else heap_get(self.h,m+7)", b"else heap_get(self.h,m+6)", "review Slop runtime"),
         ))
         self.reject(iteration.check_next, (
             (b"for i in e..n", b"for i in e+1..n", "scans the suffix.*sat"),
@@ -89,20 +89,20 @@ class IterationChecks(RuntimeChecks, unittest.TestCase):
 
     def test_each_record_links_to_its_successor(self):
         self.reject(growth.check_history, (
-            (b"if prev==0 {\n    word_set(self.h,log,log)", b"if prev==1 {\n    word_set(self.h,log,log)",
+            (b"if prev==0 {\n    heap_set(self.h,log,log)", b"if prev==1 {\n    heap_set(self.h,log,log)",
              "first cleanup.*sat"),
-            (b"word_set(self.h,log,log)", b"word_set(self.h,log,prev)", "links to itself.*sat"),
-            (b"word_set(self.h,log,word_get(self.h,prev))", b"word_set(self.h,log,word_get(self.h,prev+1))",
+            (b"heap_set(self.h,log,log)", b"heap_set(self.h,log,prev)", "links to itself.*sat"),
+            (b"heap_set(self.h,log,heap_get(self.h,prev))", b"heap_set(self.h,log,heap_get(self.h,prev+1))",
              "links the previous.*sat"),
-            (b"word_set(self.h,prev,log)", b"word_set(self.h,prev,prev)", "links the previous.*sat"),
-            (b"word_set(self.h,log+1,used)", b"word_set(self.h,log+2,used)", "review Slop runtime"),
+            (b"heap_set(self.h,prev,log)", b"heap_set(self.h,prev,prev)", "links the previous.*sat"),
+            (b"heap_set(self.h,log+1,used)", b"heap_set(self.h,log+2,used)", "review Slop runtime"),
         ))
 
     def test_replay_stops_at_the_latest_record_and_clamps_the_prefix(self):
         self.reject(iteration.check_moved, (
             (b"if since==0 then log else since", b"if since==0 then since else log", "oldest.*sat"),
             (b"for i in 0..log-since", b"for i in 0..log-since-1", "oldest.*sat"),
-            (b"at=word_get(self.h,at)\n    let used", b"at=word_get(self.h,log)\n    let used", "review Slop runtime"),
+            (b"at=heap_get(self.h,at)\n    let used", b"at=heap_get(self.h,log)\n    let used", "review Slop runtime"),
             (b"if at==log { break }", b"if at!=log { break }", "newest record.*sat"),
             (b"if pos<used then pos else used", b"if pos<used then used else pos", "clamped prefix.*sat"),
             (b"at+2+(if pos", b"at+3+(if pos", "clamped prefix.*sat"),

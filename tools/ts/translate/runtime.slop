@@ -6,29 +6,29 @@ use std.process.{Status,Report,capture}
 
 // The heap is one array of words. Word 1 says how much of it is in use.
 // Pointers are word numbers, and 0 is nil.
-type G = {h:Words,names:WordMap}
+type G = {h:WordHeap,names:WordMap}
 type Slice = {at:usize,len:isize,cap:isize}
 type Any = {t:usize,v:usize}
 type Rune = {code:i32,width:usize}
 
 fn trap(self:G,why:Bytes)->Unit = assert(false,why)
 fn alloc(self:G,n:usize)->usize = {
-  let p=word_get(self.h,1)
-  if !fits_range(p,n,word_len(self.h)) { trap("translated heap exhausted. Rebuild with a larger --heap") }
-  word_set(self.h,1,p+n)
+  let p=heap_get(self.h,1)
+  if !fits_range(p,n,heap_len(self.h)) { trap("translated heap exhausted. Rebuild with a larger --heap") }
+  heap_set(self.h,1,p+n)
   p
 }
 // Variables that never outlive their function sit in frames before the heap.
 // Word 60 is the start of the next frame and word 61 the end of them all.
 fn enter_frame(self:G,n:usize)->usize = {
-  let frame=word_get(self.h,60)
-  if !fits_range(frame,n,word_get(self.h,61)) { trap("stack overflow") }
-  word_set(self.h,60,frame+n)
+  let frame=heap_get(self.h,60)
+  if !fits_range(frame,n,heap_get(self.h,61)) { trap("stack overflow") }
+  heap_set(self.h,60,frame+n)
   frame
 }
-fn leave_frame(self:G,frame:usize)->Unit = word_set(self.h,60,frame)
+fn leave_frame(self:G,frame:usize)->Unit = heap_set(self.h,60,frame)
 fn clear_frame(self:G,at n:usize)->usize = {
-  for i in at..at+n { word_set(self.h,i,0) }
+  for i in at..at+n { heap_set(self.h,i,0) }
   at
 }
 // Only maps give memory back. Words 64 to 127 list free blocks by the power
@@ -44,15 +44,15 @@ fn size_class(n:usize)->usize !{} = {
 fn release(self:G,p n:usize)->Unit = {
   if n>1 && p!=0 {
     let list=64+size_class(n)
-    word_set(self.h,p,word_get(self.h,list))
-    word_set(self.h,list,p)
+    heap_set(self.h,p,heap_get(self.h,list))
+    heap_set(self.h,list,p)
   }
 }
 fn reuse(self:G,n:usize)->usize = {
   let list=64+size_class(n-1)+1
-  let p=word_get(self.h,list)
+  let p=heap_get(self.h,list)
   if p==0 { return alloc(n) }
-  word_set(self.h,list,word_get(self.h,p))
+  heap_set(self.h,list,heap_get(self.h,p))
   clear_frame(p,n)
 }
 fn count(n:isize)->usize !{} = if n<0 then 0 else usize(n)
@@ -133,10 +133,10 @@ fn text_id(self:G,s:Bytes)->usize = {
   if s.len==0 { return 0 }
   if s.len>255 {
     let kept=44+s.len%16
-    let last=word_get(self.h,kept)
+    let last=heap_get(self.h,kept)
     if last!=0 && text_of(last)==s { return last }
     let n=new_text(s)
-    word_set(self.h,kept,n)
+    heap_set(self.h,kept,n)
     return n
   }
   new_text(s)
@@ -237,7 +237,7 @@ fn text_from_runes(self:G,s:Slice)->Bytes = {
   let mut id=0
   scratch {
     let b=buffer()
-    for i in 0..count(s.len) { put_rune(b,word_i32(word_get(self.h,s.at+i))) }
+    for i in 0..count(s.len) { put_rune(b,word_i32(heap_get(self.h,s.at+i))) }
     id=text_id(buf_take_bytes(b))
   }
   text_of(id)
@@ -250,7 +250,7 @@ fn runes_from_text(self:G,s:Bytes)->Slice = {
   for k in 0..s.len {
     if i>=s.len { break }
     let r=rune_at(s,i)
-    word_set(self.h,p+n,i32_word(r.code))
+    heap_set(self.h,p+n,i32_word(r.code))
     i=i+r.width
     n=n+1
   }
@@ -259,26 +259,26 @@ fn runes_from_text(self:G,s:Bytes)->Slice = {
 
 // Bytes behind a pointer or in a slice or array sit eight to a word. Their
 // address is the word's address times 8, plus their place in it.
-fn byte_at(self:G,p:usize)->u8 = u8(word_get(self.h,p>>3)>>((p&7)<<3)&255)
+fn byte_at(self:G,p:usize)->u8 = u8(heap_get(self.h,p>>3)>>((p&7)<<3)&255)
 fn put_byte(self:G,p:usize,v:u8)->Unit = {
   let i=p>>3
   let shift=(p&7)<<3
-  word_set(self.h,i,word_get(self.h,i)&~(255<<shift)|widen(v)<<shift)
+  heap_set(self.h,i,heap_get(self.h,i)&~(255<<shift)|widen(v)<<shift)
 }
 // eight_at reads the eight bytes from p on, which can sit in two words.
 fn eight_at(self:G,p:usize)->usize = {
   let i=p>>3
   let shift=(p&7)<<3
-  if shift==0 { return word_get(self.h,i) }
-  word_get(self.h,i)>>shift|word_get(self.h,i+1)<<(64-shift)
+  if shift==0 { return heap_get(self.h,i) }
+  heap_get(self.h,i)>>shift|heap_get(self.h,i+1)<<(64-shift)
 }
 // Four bytes at the end of the heap can fit in the final word.
 fn four_at(self:G,p:usize)->usize = {
   let i=p>>3
   let shift=(p&7)<<3
-  let lo=word_get(self.h,i)>>shift
+  let lo=heap_get(self.h,i)>>shift
   if shift<=32 { return lo&4294967295 }
-  (lo|word_get(self.h,i+1)<<(64-shift))&4294967295
+  (lo|heap_get(self.h,i+1)<<(64-shift))&4294967295
 }
 fn word_pointer(self:G,p:usize)->usize = {
   if p&7!=0 { trap("unsafe pointer into the middle of a word") }
@@ -291,7 +291,7 @@ fn copy_bytes(self:G,to from n:usize)->Unit = {
     for i in 0..head { put_byte(to+i,byte_at(from+i)) }
     let whole=(n-head)>>3
     let at=(to+head)>>3
-    for i in 0..whole { word_set(self.h,at+i,eight_at(from+head+(i<<3))) }
+    for i in 0..whole { heap_set(self.h,at+i,eight_at(from+head+(i<<3))) }
     for i in head+(whole<<3)..n { put_byte(to+i,byte_at(from+i)) }
   } else {
     for i in 0..n { put_byte(to+(n-1-i),byte_at(from+(n-1-i))) }
@@ -302,7 +302,7 @@ fn clear_byte_range(self:G,at n:usize)->Unit = {
   let head=if gap<n then gap else n
   for i in 0..head { put_byte(at+i,0) }
   let whole=(n-head)>>3
-  for i in 0..whole { word_set(self.h,((at+head)>>3)+i,0) }
+  for i in 0..whole { heap_set(self.h,((at+head)>>3)+i,0) }
   for i in head+(whole<<3)..n { put_byte(at+i,0) }
 }
 fn make_bytes(self:G,n c:isize)->Slice = {
@@ -352,7 +352,7 @@ fn text_to(self:G,to:usize,t:Bytes,n:usize)->Unit = {
   let at=(to+head)>>3
   for k in 0..whole {
     let i=head+(k<<3)
-    word_set(self.h,at+k,widen(t[i])|widen(t[i+1])<<8|widen(t[i+2])<<16|widen(t[i+3])<<24|widen(t[i+4])<<32|widen(t[i+5])<<40|widen(t[i+6])<<48|widen(t[i+7])<<56)
+    heap_set(self.h,at+k,widen(t[i])|widen(t[i+1])<<8|widen(t[i+2])<<16|widen(t[i+3])<<24|widen(t[i+4])<<32|widen(t[i+5])<<40|widen(t[i+6])<<48|widen(t[i+7])<<56)
   }
   for i in head+(whole<<3)..n { put_byte(to+i,t[i]) }
 }
@@ -392,9 +392,9 @@ fn make_slice(self:G,n c:isize,w:usize)->Slice = {
 fn make_list(self:G,n:isize,w:usize)->Slice = make_slice(n,n,w)
 fn copy_words(self:G,to from n:usize)->Unit = {
   if to<=from {
-    for i in 0..n { word_set(self.h,to+i,word_get(self.h,from+i)) }
+    for i in 0..n { heap_set(self.h,to+i,heap_get(self.h,from+i)) }
   } else {
-    for i in 0..n { word_set(self.h,to+(n-1-i),word_get(self.h,from+(n-1-i))) }
+    for i in 0..n { heap_set(self.h,to+(n-1-i),heap_get(self.h,from+(n-1-i))) }
   }
 }
 fn copied(self:G,from n:usize)->usize = {
@@ -404,7 +404,7 @@ fn copied(self:G,from n:usize)->usize = {
 }
 fn same_words(self:G,a b n:usize)->Bool = {
   for i in 0..n {
-    if word_get(self.h,a+i)!=word_get(self.h,b+i) { return false }
+    if heap_get(self.h,a+i)!=heap_get(self.h,b+i) { return false }
   }
   true
 }
@@ -454,7 +454,7 @@ fn copy_text(self:G,to:Slice,t:Bytes)->isize = {
   isize(n)
 }
 fn clear_slice(self:G,s:Slice,w:usize)->Unit = {
-  for i in 0..usize(s.len)*w { word_set(self.h,s.at+i,0) }
+  for i in 0..usize(s.len)*w { heap_set(self.h,s.at+i,0) }
 }
 
 // Maps keep their entries in the order of insertion. A map is eight words:
@@ -467,16 +467,16 @@ fn clear_slice(self:G,s:Slice,w:usize)->Unit = {
 fn new_map(self:G,k v:usize)->usize = {
   let m=alloc(8)
   // An entry without a key or value of any size still needs a word.
-  word_set(self.h,m+6,k<<32|(if k+v==0 then 1 else v))
+  heap_set(self.h,m+6,k<<32|(if k+v==0 then 1 else v))
   m
 }
-fn map_size(self:G,m:usize)->isize = if m==0 then 0 else isize(word_get(self.h,m))
+fn map_size(self:G,m:usize)->isize = if m==0 then 0 else isize(heap_get(self.h,m))
 fn map_empty(self:G,m:usize)->Unit = {
   if m==0 { return () }
-  let used=word_get(self.h,m+1)
+  let used=heap_get(self.h,m+1)
   if used==0 { return () }
-  let room=word_get(self.h,m+3)
-  let table=word_get(self.h,m+4)
+  let room=heap_get(self.h,m+3)
+  let table=heap_get(self.h,m+4)
   if table!=0 && used>room/8 {
     let done=clear_frame(table,room)
   } else if table!=0 {
@@ -487,48 +487,48 @@ fn map_empty(self:G,m:usize)->Unit = {
       for turn in 0..room*2 {
         if table_get(table,slot)==0 { break }
         let at=table+slot/2
-        word_set(self.h,at,word_get(self.h,at)&~(4294967295<<(slot%2*32)))
+        heap_set(self.h,at,heap_get(self.h,at)&~(4294967295<<(slot%2*32)))
         slot=slot+1&(room*2-1)
       }
     }
   }
-  release(word_get(self.h,m+5),dead_size(room))
-  word_set(self.h,m+5,0)
-  word_set(self.h,m,0)
-  word_set(self.h,m+1,0)
+  release(heap_get(self.h,m+5),dead_size(room))
+  heap_set(self.h,m+5,0)
+  heap_set(self.h,m,0)
+  heap_set(self.h,m+1,0)
 }
-fn key_size(self:G,m:usize)->usize = word_get(self.h,m+6)>>32
-fn value_size(self:G,m:usize)->usize = word_get(self.h,m+6)&4294967295
+fn key_size(self:G,m:usize)->usize = heap_get(self.h,m+6)>>32
+fn value_size(self:G,m:usize)->usize = heap_get(self.h,m+6)&4294967295
 fn stride(self:G,m:usize)->usize = key_size(m)+value_size(m)
-fn map_entry(self:G,m e:usize)->usize = word_get(self.h,m+2)+(e-1)*stride(m)
+fn map_entry(self:G,m e:usize)->usize = heap_get(self.h,m+2)+(e-1)*stride(m)
 fn dead_size(room:usize)->usize !{} = (room+63)/64
 // map_dead says whether entry number i, from 0, was deleted.
 fn map_dead(self:G,m i:usize)->Bool = {
-  let bits=word_get(self.h,m+5)
-  bits!=0 && word_get(self.h,bits+i/64)>>(i%64)&1==1
+  let bits=heap_get(self.h,m+5)
+  bits!=0 && heap_get(self.h,bits+i/64)>>(i%64)&1==1
 }
 fn map_next(self:G,m e:usize)->usize = {
-  let n=word_get(self.h,m+1)
+  let n=heap_get(self.h,m+1)
   for i in e..n {
     if !map_dead(m,i) { return i+1 }
   }
   0
 }
 fn map_first(self:G,m:usize)->usize = if m==0 then 0 else map_next(m,0)
-fn map_era(self:G,m:usize)->usize = if m==0 then 0 else word_get(self.h,m+7)
+fn map_era(self:G,m:usize)->usize = if m==0 then 0 else heap_get(self.h,m+7)
 // Each cleanup points to the next. The newest points back to the first,
 // so a loop that predates every cleanup can still find the start.
 fn map_history(self:G,m used:usize)->usize = {
   let log=alloc(used+3)
-  let prev=word_get(self.h,m+7)
+  let prev=heap_get(self.h,m+7)
   if prev==0 {
-    word_set(self.h,log,log)
+    heap_set(self.h,log,log)
   } else {
-    word_set(self.h,log,word_get(self.h,prev))
-    word_set(self.h,prev,log)
+    heap_set(self.h,log,heap_get(self.h,prev))
+    heap_set(self.h,prev,log)
   }
-  word_set(self.h,log+1,used)
-  word_set(self.h,m+7,log)
+  heap_set(self.h,log+1,used)
+  heap_set(self.h,m+7,log)
   log
 }
 // Apply the prefix counts in order. Records come from alloc, so every
@@ -537,9 +537,9 @@ fn map_moved(self:G,log since e:usize)->usize = {
   let mut at=if since==0 then log else since
   let mut pos=e
   for i in 0..log-since {
-    at=word_get(self.h,at)
-    let used=word_get(self.h,at+1)
-    pos=word_get(self.h,at+2+(if pos<used then pos else used))
+    at=heap_get(self.h,at)
+    let used=heap_get(self.h,at+1)
+    pos=heap_get(self.h,at+2+(if pos<used then pos else used))
     if at==log { break }
   }
   pos
@@ -550,60 +550,60 @@ fn mixed(x:usize)->usize !{} = {
 }
 fn hash_words(self:G,p n:usize)->usize = {
   let mut h=n
-  for i in 0..n { h=mixed(h ^ word_get(self.h,p+i)) }
+  for i in 0..n { h=mixed(h ^ heap_get(self.h,p+i)) }
   h
 }
 fn entry_hash(self:G,m p:usize)->usize = {
   let size=key_size(m)
-  if size==1 then mixed(word_get(self.h,p)) else hash_words(p,size)
+  if size==1 then mixed(heap_get(self.h,p)) else hash_words(p,size)
 }
-fn table_get(self:G,table slot:usize)->usize = word_get(self.h,table+slot/2)>>(slot%2*32)&4294967295
+fn table_get(self:G,table slot:usize)->usize = heap_get(self.h,table+slot/2)>>(slot%2*32)&4294967295
 fn map_find(self:G,m k:usize)->usize = {
   if m==0 { return 0 }
-  let base=word_get(self.h,m+2)
+  let base=heap_get(self.h,m+2)
   let step=1+value_size(m)
-  let table=word_get(self.h,m+4)
+  let table=heap_get(self.h,m+4)
   if table==0 {
     let mut p=base
-    for i in 0..word_get(self.h,m+1) {
-      if word_get(self.h,p)==k && !map_dead(m,i) { return p+1 }
+    for i in 0..heap_get(self.h,m+1) {
+      if heap_get(self.h,p)==k && !map_dead(m,i) { return p+1 }
       p=p+step
     }
     return 0
   }
-  let mask=word_get(self.h,m+3)*2-1
+  let mask=heap_get(self.h,m+3)*2-1
   let mut slot=mixed(k)&mask
   for i in 0..mask+1 {
     let e=table_get(table,slot)
     if e==0 { return 0 }
     let p=base+(e-1)*step
-    if word_get(self.h,p)==k && !map_dead(m,e-1) { return p+1 }
+    if heap_get(self.h,p)==k && !map_dead(m,e-1) { return p+1 }
     slot=slot+1&mask
   }
   0
 }
 fn map_enter(self:G,m hash e:usize)->Unit = {
-  let table=word_get(self.h,m+4)
+  let table=heap_get(self.h,m+4)
   if table==0 { return () }
-  let mask=word_get(self.h,m+3)*2-1
+  let mask=heap_get(self.h,m+3)*2-1
   let mut slot=hash&mask
   for i in 0..mask+1 {
     if table_get(table,slot)==0 { break }
     slot=slot+1&mask
   }
   let at=table+slot/2
-  word_set(self.h,at,word_get(self.h,at)|e<<(slot%2*32))
+  heap_set(self.h,at,heap_get(self.h,at)|e<<(slot%2*32))
 }
 fn map_room(self:G,m:usize)->Unit = {
-  let used=word_get(self.h,m+1)
-  let cap=word_get(self.h,m+3)
+  let used=heap_get(self.h,m+1)
+  let cap=heap_get(self.h,m+3)
   if used<cap { return () }
-  let live=word_get(self.h,m)
+  let live=heap_get(self.h,m)
   let room=if cap==0 then 2 else if live*2<cap then cap else cap*2
   if room>2147483648 { trap("map too large") }
   let step=stride(m)
   let to=reuse(room*step)
-  let from=word_get(self.h,m+2)
+  let from=heap_get(self.h,m+2)
   if live==used {
     copy_words(to,from,used*step)
   } else {
@@ -616,17 +616,17 @@ fn map_room(self:G,m:usize)->Unit = {
         copy_words(to+n*step,from+i*step,step)
         n=n+1
       }
-      word_set(self.h,log+3+i,n)
+      heap_set(self.h,log+3+i,n)
     }
   }
   release(from,cap*step)
-  release(word_get(self.h,m+4),cap)
-  release(word_get(self.h,m+5),dead_size(cap))
-  word_set(self.h,m+1,live)
-  word_set(self.h,m+2,to)
-  word_set(self.h,m+3,room)
-  word_set(self.h,m+4,if room>8 then reuse(room) else 0)
-  word_set(self.h,m+5,0)
+  release(heap_get(self.h,m+4),cap)
+  release(heap_get(self.h,m+5),dead_size(cap))
+  heap_set(self.h,m+1,live)
+  heap_set(self.h,m+2,to)
+  heap_set(self.h,m+3,room)
+  heap_set(self.h,m+4,if room>8 then reuse(room) else 0)
+  heap_set(self.h,m+5,0)
   if room>8 {
     for i in 0..live { map_enter(m,entry_hash(m,to+i*step),i+1) }
   }
@@ -634,9 +634,9 @@ fn map_room(self:G,m:usize)->Unit = {
 fn map_add_entry(self:G,m hash:usize)->usize = {
   if m==0 { trap("assignment to an entry of a nil map") }
   map_room(m)
-  let n=word_get(self.h,m+1)+1
-  word_set(self.h,m+1,n)
-  word_set(self.h,m,word_get(self.h,m)+1)
+  let n=heap_get(self.h,m+1)+1
+  heap_set(self.h,m+1,n)
+  heap_set(self.h,m,heap_get(self.h,m)+1)
   map_enter(m,hash,n)
   map_entry(m,n)
 }
@@ -644,7 +644,7 @@ fn map_slot(self:G,m k:usize)->usize = {
   let was=map_find(m,k)
   if was!=0 { return was }
   let p=map_add_entry(m,mixed(k))
-  word_set(self.h,p,k)
+  heap_set(self.h,p,k)
   // A cleared map leaves old values behind.
   clear_frame(p+1,value_size(m))
 }
@@ -652,16 +652,16 @@ fn map_find_wide(self:G,m k:usize)->usize = {
   if m==0 { return 0 }
   let size=key_size(m)
   let step=stride(m)
-  let base=word_get(self.h,m+2)
-  let table=word_get(self.h,m+4)
+  let base=heap_get(self.h,m+2)
+  let table=heap_get(self.h,m+4)
   if table==0 {
-    for i in 0..word_get(self.h,m+1) {
+    for i in 0..heap_get(self.h,m+1) {
       let p=base+i*step
       if same_words(p,k,size) && !map_dead(m,i) { return p+size }
     }
     return 0
   }
-  let mask=word_get(self.h,m+3)*2-1
+  let mask=heap_get(self.h,m+3)*2-1
   let mut slot=hash_words(k,size)&mask
   for i in 0..mask+1 {
     let e=table_get(table,slot)
@@ -682,71 +682,71 @@ fn map_slot_wide(self:G,m k:usize)->usize = {
 }
 fn map_drop(self:G,m p:usize)->Unit = {
   if p==0 { return () }
-  let i=(p-key_size(m)-word_get(self.h,m+2))/stride(m)
-  if word_get(self.h,m+5)==0 { word_set(self.h,m+5,reuse(dead_size(word_get(self.h,m+3)))) }
-  let at=word_get(self.h,m+5)+i/64
-  word_set(self.h,at,word_get(self.h,at)|1<<(i%64))
-  word_set(self.h,m,word_get(self.h,m)-1)
+  let i=(p-key_size(m)-heap_get(self.h,m+2))/stride(m)
+  if heap_get(self.h,m+5)==0 { heap_set(self.h,m+5,reuse(dead_size(heap_get(self.h,m+3)))) }
+  let at=heap_get(self.h,m+5)+i/64
+  heap_set(self.h,at,heap_get(self.h,at)|1<<(i%64))
+  heap_set(self.h,m,heap_get(self.h,m)-1)
 }
 
 // Functions as values, and work put off until a function returns.
 // A function that captures nothing always has the same word among the globals.
 fn plain_fn(self:G,at id:usize)->usize = {
-  word_set(self.h,at,id)
+  heap_set(self.h,at,id)
   at
 }
 fn push_defer(self:G,list f:usize)->Unit = {
   let p=alloc(2)
-  word_set(self.h,p,f)
-  word_set(self.h,p+1,word_get(self.h,list))
-  word_set(self.h,list,p)
+  heap_set(self.h,p,f)
+  heap_set(self.h,p+1,heap_get(self.h,list))
+  heap_set(self.h,list,p)
 }
 // run_catching is run_defers for a program that catches panics. A thrown value
 // waits in words 4 and 5 meanwhile, and throw.go explains the rest.
 fn run_catching(self:G,list:usize)->Unit = {
-  let kind=word_get(self.h,4)
-  let value=word_get(self.h,5)
-  word_set(self.h,4,0)
+  let kind=heap_get(self.h,4)
+  let value=heap_get(self.h,5)
+  heap_set(self.h,4,0)
   for turn in 0..9223372036854775807 {
-    if word_get(self.h,2)!=0 {
-      word_set(self.h,4,word_get(self.h,2))
-      word_set(self.h,5,word_get(self.h,3))
-      word_set(self.h,2,0)
+    if heap_get(self.h,2)!=0 {
+      heap_set(self.h,4,heap_get(self.h,2))
+      heap_set(self.h,5,heap_get(self.h,3))
+      heap_set(self.h,2,0)
     }
-    let p=word_get(self.h,list)
+    let p=heap_get(self.h,list)
     if p==0 { break }
-    word_set(self.h,list,word_get(self.h,p+1))
-    call(word_get(self.h,p))
+    heap_set(self.h,list,heap_get(self.h,p+1))
+    call(heap_get(self.h,p))
   }
-  word_set(self.h,2,word_get(self.h,4))
-  word_set(self.h,3,word_get(self.h,5))
-  word_set(self.h,4,kind)
-  word_set(self.h,5,value)
+  heap_set(self.h,2,heap_get(self.h,4))
+  heap_set(self.h,3,heap_get(self.h,5))
+  heap_set(self.h,4,kind)
+  heap_set(self.h,5,value)
 }
 fn recovered(self:G)->Any = {
-  let kind=word_get(self.h,4)
+  let kind=heap_get(self.h,4)
   if kind==0 { return Any(0,0) }
-  word_set(self.h,4,0)
-  Any(kind,word_get(self.h,5))
+  heap_set(self.h,4,0)
+  Any(kind,heap_get(self.h,5))
 }
 // thrown is for a deferred function that only looks at the panic, which then
 // goes on. throw_again starts that panic once more.
-fn thrown(self:G)->Any = if word_get(self.h,4)==0 then Any(0,0) else Any(word_get(self.h,4),word_get(self.h,5))
+fn thrown(self:G)->Any = if heap_get(self.h,4)==0 then Any(0,0) else Any(heap_get(self.h,4),heap_get(self.h,5))
 // stop shows the program's output before the reason.
 fn stop(self:G,why:Bytes)->Unit = {
   flush_stdout()
   trap(why)
 }
 fn throw_again(self:G,x:Any)->Unit = {
-  word_set(self.h,2,x.t)
-  word_set(self.h,3,x.v)
+  heap_set(self.h,2,x.t)
+  heap_set(self.h,3,x.v)
 }
 fn run_defers(self:G,list:usize)->Unit = {
   for turn in 0..9223372036854775807 {
-    let p=word_get(self.h,list)
+    let p=heap_get(self.h,list)
     if p==0 { break }
-    word_set(self.h,list,word_get(self.h,p+1))
-    call(word_get(self.h,p))
+    heap_set(self.h,list,heap_get(self.h,p+1))
+    call(heap_get(self.h,p))
   }
 }
 
@@ -755,38 +755,38 @@ fn run_defers(self:G,list:usize)->Unit = {
 // taken, how many were ever put there and how many fit.
 fn new_channel(self:G)->usize = alloc(5)
 fn close_channel(self:G,channel:usize)->Unit = {
-  if word_get(self.h,channel)!=0 { trap("close of closed channel") }
-  word_set(self.h,channel,1)
+  if heap_get(self.h,channel)!=0 { trap("close of closed channel") }
+  heap_set(self.h,channel,1)
 }
 // channel_put gives the address for one more value of w words.
 fn channel_put(self:G,channel w:usize)->usize = {
-  if word_get(self.h,channel)!=0 { trap("send on closed channel") }
-  let taken=word_get(self.h,channel+2)
-  let put=word_get(self.h,channel+3)
-  if put==word_get(self.h,channel+4) {
+  if heap_get(self.h,channel)!=0 { trap("send on closed channel") }
+  let taken=heap_get(self.h,channel+2)
+  let put=heap_get(self.h,channel+3)
+  if put==heap_get(self.h,channel+4) {
     let left=put-taken
     let room=if left<2 then 4 else left*2
     let p=if w==0 then 1 else alloc(room*w)
-    copy_words(p,word_get(self.h,channel+1)+taken*w,left*w)
-    word_set(self.h,channel+1,p)
-    word_set(self.h,channel+2,0)
-    word_set(self.h,channel+3,left+1)
-    word_set(self.h,channel+4,room)
+    copy_words(p,heap_get(self.h,channel+1)+taken*w,left*w)
+    heap_set(self.h,channel+1,p)
+    heap_set(self.h,channel+2,0)
+    heap_set(self.h,channel+3,left+1)
+    heap_set(self.h,channel+4,room)
     return p+left*w
   }
-  word_set(self.h,channel+3,put+1)
-  word_get(self.h,channel+1)+put*w
+  heap_set(self.h,channel+3,put+1)
+  heap_get(self.h,channel+1)+put*w
 }
 // channel_take gives the address of the next value, which the caller reads at
 // once. With one thread, a wait for a value that is not there would never end.
 fn channel_take(self:G,channel w:usize)->usize = {
-  let taken=word_get(self.h,channel+2)
-  if taken==word_get(self.h,channel+3) {
-    if word_get(self.h,channel)==0 { trap("deadlock") }
+  let taken=heap_get(self.h,channel+2)
+  if taken==heap_get(self.h,channel+3) {
+    if heap_get(self.h,channel)==0 { trap("deadlock") }
     return if w==0 then 1 else alloc(w)
   }
-  word_set(self.h,channel+2,taken+1)
-  word_get(self.h,channel+1)+taken*w
+  heap_set(self.h,channel+2,taken+1)
+  heap_get(self.h,channel+1)+taken*w
 }
 
 fn find_text(s t:Bytes)->isize !{} = {
@@ -811,7 +811,7 @@ fn next_input(self:G,most:usize)->Bytes = {
     let error=input_error(from)
     // Error 11 is a pipe that says so when it's empty, instead of waiting.
     // Error 9 means that nothing is there to read, which Go takes for the end.
-    word_set(self.h,40,if error==11 || error==9 then 0 else error)
+    heap_set(self.h,40,if error==11 || error==9 then 0 else error)
     id=text_id(if error==11 then late_input(most) else part)
   }
   text_of(id)
@@ -834,7 +834,7 @@ fn read_all(self:G,path:Bytes)->Bytes = {
   flush_stdout()
   scratch {
     let b=buffer()
-    word_set(self.h,40,read_into(b,path))
+    heap_set(self.h,40,read_into(b,path))
     id=text_id(buf_take_bytes(b))
   }
   text_of(id)
@@ -849,9 +849,9 @@ fn swap_items(self:G,at w i j:usize)->Unit = {
   for k in 0..w {
     let a=at+i*w+k
     let b=at+j*w+k
-    let x=word_get(self.h,a)
-    word_set(self.h,a,word_get(self.h,b))
-    word_set(self.h,b,x)
+    let x=heap_get(self.h,a)
+    heap_set(self.h,a,heap_get(self.h,b))
+    heap_set(self.h,b,x)
   }
 }
 // open_error says why a file can't be read, without reading it.
@@ -874,11 +874,11 @@ fn file_stat(self:G,path:Bytes,follow:Bool)->isize = {
     if error!=0 { error=stat_path(join_bytes(path,"/."),w) }
     if error==20 { error=stat_open(path,w) }
   }
-  word_set(self.h,63,error)
+  heap_set(self.h,63,error)
   if error!=0 { return 0 }
-  word_set(self.h,41,word_get(w,1))
-  word_set(self.h,42,word_get(w,2))
-  word_set(self.h,62,word_get(w,3))
+  heap_set(self.h,41,word_get(w,1))
+  heap_set(self.h,42,word_get(w,2))
+  heap_set(self.h,62,word_get(w,3))
   isize(word_get(w,0))
 }
 // stat_open is for a link such as /dev/stdin that leads to something without a
@@ -927,7 +927,7 @@ fn save_file(self:G,path data:Bytes)->Bool = {
     Ok => 0,
     Err(why) => match why { NotReplaced(failed) => failed.code, DurabilityUnknown(failed) => failed.code }
   }
-  word_set(self.h,40,error)
+  heap_set(self.h,40,error)
   error==0
 }
 // pour writes to a pipe or a device. The command that does it can only reach a
@@ -976,7 +976,7 @@ fn run_list(self:G,tool a:Bytes,files:Slice)->Bool = {
   args.push(tool)
   args.push(a)
   args.push("--")
-  for i in 0..count(files.len) { args.push(text_of(word_get(self.h,files.at+i))) }
+  for i in 0..count(files.len) { args.push(text_of(heap_get(self.h,files.at+i))) }
   let report:Report=capture(args,"")
   report.status==Exited(0)
 }

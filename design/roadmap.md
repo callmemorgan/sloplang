@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**M7 through M44, M49 to M51 and M56 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
+**M7 through M44, M49 to M51, M56 and M57 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
 
 | Start here | What to try |
 | --- | --- |
@@ -59,7 +59,7 @@ The times below are for a full check of that server on our test computer. For st
 | M50 · [Check types on several cores](#m50-check-types-on-several-cores) · Delivered | 12 seconds. It takes 11.2 with a profile-guided build. |
 | M51 · [Choose what to translate](#m51-choose-what-to-translate) · Delivered | Decide between Go and tsc-rs's Rust by measuring where the time goes. We're staying with Go. |
 | M56 · [Make calls and loads cheaper](#m56-make-calls-and-loads-cheaper) · Delivered | 241 billion instructions for the server on one core with a profile-guided build, down from 422 without one. |
-| M57 · Keep the heap at one address | 7.3 to 8.2 seconds. Stop looking up where the heap is on every read and write. |
+| M57 · [Keep the heap at one address](#m57-keep-the-heap-at-one-address) · Delivered | 197 billion instructions, measured the same way as M56. Reads and writes no longer look up where the heap is. |
 | M58 · Do less in the checker | 5.5 to 6.5 seconds. Create the members of a class or interface when something reads them, and use shorter cache keys. |
 | M55 · Read files in parallel | 4.5 to 5.6 seconds. |
 | M59 · Share the checking evenly | 3.5 to 5 seconds. Today the slowest of four copies does over twice the work of the fastest. |
@@ -344,6 +344,15 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M50 | [Check types on several cores](#m50-check-types-on-several-cores) |
 | M51 | [Choose what to translate](#m51-choose-what-to-translate) |
 | M56 | [Make calls and loads cheaper](#m56-make-calls-and-loads-cheaper) |
+| M57 | [Keep the heap at one address](#m57-keep-the-heap-at-one-address) |
+
+### M57. Keep the heap at one address
+
+A program translated from Go keeps all its data in one array of words. Every read used to load the array's address and length first, because both could have changed. They never do, so on 64-bit Linux the build now locks them in. The array starts at the same address in every run, and the processor finds a word from its index alone.
+
+This needed a type that can't grow. A `Words` array can, so the new [`WordHeap`](../bootstrap/README.md#storage-and-borrowing) has a length that never changes, and a program can have only one. The checks for a wrong index are still there, and the [proofs about the heap](verification.md#heap-and-stack-limits) still hold for both ways of storing it.
+
+To check T3 Code's server on one core, `tsc` runs 270 billion instructions instead of 313, or 197 with a profile-guided build instead of 241. Large heaps are fastest when the heap and stack together have at most 2,147,483,648 words. The heap size we used to suggest was slightly larger and cost about 4% more instructions.
 
 ### M56. Make calls and loads cheaper
 

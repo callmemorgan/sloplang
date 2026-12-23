@@ -104,9 +104,9 @@ func main() {
 			}
 		}
 	}
-	fmt.Fprintf(&b, "fn start(self:G)->Unit = {\n  word_set(self.h,1,%d)\n  word_set(self.h,60,%d)\n  word_set(self.h,61,%d)\n%s\n  %s()\n%s}\n",
+	fmt.Fprintf(&b, "fn start(self:G)->Unit = {\n  heap_set(self.h,1,%d)\n  heap_set(self.h,60,%d)\n  heap_set(self.h,61,%d)\n%s\n  %s()\n%s}\n",
 		stackEnd, c.globalNext, stackEnd, strings.Join(first, "\n"), c.entry, ending)
-	fmt.Fprintf(&b, "fn main()->usize = {\n  let g=G(words(%d),word_map())\n  start(g)\n  let code=word_get(g.h,43)\n  if code==0 then 0 else code-1\n}\n", uint64(*heap)+uint64(*stack))
+	fmt.Fprintf(&b, "fn main()->usize = {\n  let g=G(word_heap(%d),word_map())\n  start(g)\n  let code=heap_get(g.h,43)\n  if code==0 then 0 else code-1\n}\n", uint64(*heap)+uint64(*stack))
 	if *out == "" {
 		os.Stdout.WriteString(b.String())
 	} else if err := os.WriteFile(*out, []byte(b.String()), 0o644); err != nil {

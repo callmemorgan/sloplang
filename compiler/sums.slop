@@ -5,7 +5,7 @@ fn scalar(in self:Compiler,t:Type)->Bool =
 fn host_type(t:Type)->Bool = t==TPathTree || t==TFileMapping || t==TInput || t==TFileSink
 
 fn resource(t:Type)->Bool =
- t==TWords || t==TStrings || t==TBuffer || t==TWordMap || t==TPattern || host_type(t)
+ t==TWords || t==TWordHeap || t==TStrings || t==TBuffer || t==TWordMap || t==TPattern || host_type(t)
 
 fn nominal_name(in self:Compiler,t:Type)->Bool =
  t!=TUnknown && !scalar(t) && !resource(t) && t!=TUnit && t!=TMark && (t!=TToken || !compiler_mode()) &&

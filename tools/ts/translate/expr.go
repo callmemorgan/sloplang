@@ -214,7 +214,7 @@ func (f *fn) textLiteral(s string) ex {
 		var b strings.Builder
 		at := f.c.globalNext
 		f.c.globalNext++
-		fmt.Fprintf(&b, "fn %s(self:G)->Bytes = {\n  let kept=word_get(self.h,%d)\n  if kept!=0 { return text_of(kept) }\n  let b=buffer()\n", name, at)
+		fmt.Fprintf(&b, "fn %s(self:G)->Bytes = {\n  let kept=heap_get(self.h,%d)\n  if kept!=0 { return text_of(kept) }\n  let b=buffer()\n", name, at)
 		i := 0
 		if len(s) > 8192 { // like a picture from go:embed
 			// One statement for each byte would take the compilers minutes.
@@ -243,7 +243,7 @@ func (f *fn) textLiteral(s string) ex {
 				i++
 			}
 		}
-		fmt.Fprintf(&b, "  let s=buf_bytes(b)\n  word_set(self.h,%d,text_id(s))\n  s\n}", at)
+		fmt.Fprintf(&b, "  let s=buf_bytes(b)\n  heap_set(self.h,%d,text_id(s))\n  s\n}", at)
 		return b.String()
 	})
 	return atom(name+"()", 0, repText)

@@ -34,7 +34,7 @@ fn main()->usize = {
   let s=Slice(7,2,5)
   let k=arg(0)
   if k=="packed" {
-    packed(G(words(2),word_map()))
+    packed(G(word_heap(2),word_map()))
     return 0
   }
   if k=="negative" { return item(s,-1,3) }

@@ -17,7 +17,7 @@ TS_LIBS=path/to/TypeScript/tsc/internal/bundled/libs build/tsc -p path/to/projec
 
 The first run takes a few minutes, most of it in the C compiler. Add `--cflags=-O0` for a quick build that runs much slower.
 
-The heap has a fixed size. If the program reports `translated heap exhausted`, rebuild it with a larger `--heap` value, counted in eight-byte words. The default reserves 4 GiB of address space for the heap, and `--heap 2147483648` gives a large project 16 GiB. Use `--stack` to set a separate limit for translated stack frames, also in eight-byte words. Its default is 512 MiB. With `--stack 0`, all variables go on the heap.
+The heap has a fixed size. If the program reports `translated heap exhausted`, rebuild it with a larger `--heap` value, counted in eight-byte words. The default reserves 4 GiB of address space for the heap, and `--heap 2080374784` gives a large project 15.5 GiB. Use `--stack` to set a separate limit for translated stack frames, also in eight-byte words. Its default is 512 MiB. Programs run fastest when the two add up to 2,147,483,648 words or fewer, because a processor can then check an index with a shorter instruction. On 64-bit Linux, the heap sits [at a fixed address](../../../bootstrap/README.md#storage-and-borrowing). With `--stack 0`, all variables go on the heap.
 
 The script uses Clang when it is installed, because programs built with GCC ran about a third slower in our tests. For a faster `tsc`, add `--profile path/to/project`. The script then builds a version that counts how often each part of the code is used, runs it on that project with `--singleThreaded` and builds again with those counts. This takes about three times as long and needs `llvm-profdata`.
 

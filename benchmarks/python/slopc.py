@@ -549,7 +549,7 @@ class Parser:
 SIZE, BYTE, REAL, DATA, BOOL, VOID = "usize", "u8", "f64", "Bytes", "Bool", "Unit"
 VEC, VIEW, IN_VEC, MUT_VEC = "ByteVec", "ByteView", "in ByteVec", "mut ByteVec"
 P, MP, C, MC = "in Parser", "mut Parser", "in Compiler", "mut Compiler"
-HANDLES = ("Buffer", "Words", "WordMap", "Pattern", "PathTree", "Strings", "FileMapping", "Input")
+HANDLES = ("Buffer", "Words", "WordHeap", "WordMap", "Pattern", "PathTree", "Strings", "FileMapping", "Input")
 SCRATCH_SAFE = {VOID, SIZE, REAL, BOOL, BYTE, VEC}
 SUM_FILES = {
     "walk_files": (DATA, SIZE, SIZE, SIZE, DATA),
@@ -618,6 +618,8 @@ STANDARD = {
     "words": ("Words", SIZE), "word_len": (SIZE, "Words"), "word_get": (SIZE, "Words", SIZE),
     "word_set": (VOID, "Words", SIZE, SIZE), "word_push": (VOID, "Words", SIZE),
     "word_pop": (SIZE, "Words"), "word_truncate": (VOID, "Words", SIZE),
+    "word_heap": ("WordHeap", SIZE), "heap_len": (SIZE, "WordHeap"), "heap_get": (SIZE, "WordHeap", SIZE),
+    "heap_set": (VOID, "WordHeap", SIZE, SIZE),
     "strings": ("Strings",), "text_set": (VOID, "Strings", SIZE, DATA),
     "open_input": ("Input", DATA), "input_reopen": (VOID, "Input", DATA),
     "input_error": (SIZE, "Input"), "input_chunk": (DATA, "Input", SIZE), "input_close": (VOID, "Input"),
@@ -1109,15 +1111,15 @@ EFFECTS = {
            "open_input", "input_reopen", "scan_tree", "scan_tree_limited", "scan_tree_rules", *SUM_FILES},
     "alloc": set("""read_file map_file read_into stdin_chunk read_prefix real_path working_dir
                     scan_tree scan_tree_limited scan_tree_rules try_mapping word_map open_input input_chunk
-                    words buffer strings text_get text_append text_set number_text real_text real_format
+                    words word_heap buffer strings text_get text_append text_set number_text real_text real_format
                     join_bytes error_text env_value unpack regex_compile pcre_compile regex_error pcre_error
                     pcre_bytes_compile pcre_bytes_error
                     buf_bytes buf_take_bytes map_add map_put buf_push buf_append word_push
                     byte_vec vec_bytes view_bytes vec_push vec_extend""".split()) | set(PARALLEL_OPS),
     "args": {"argc", "arg"},
     "clock": {"monotonic_ms", "unix_seconds"},
-    "state": {n for n in STANDARD if n.startswith(("tree_", "word_", "map_", "buf_", "text_"))}
-             - {"word_map", "map_file"} | {"read_into", "stat_path", "vec_clear", "vec_push", "vec_extend",
+    "state": {n for n in STANDARD if n.startswith(("tree_", "word_", "heap_", "map_", "buf_", "text_"))}
+             - {"word_map", "word_heap", "map_file"} | {"read_into", "stat_path", "vec_clear", "vec_push", "vec_extend",
                                             "input_chunk", "input_reopen", "input_error", "input_close"},
     "parallel": {"scan_tree", "scan_tree_limited", "scan_tree_rules", *PARALLEL_OPS},
     "env": {"env_value"},

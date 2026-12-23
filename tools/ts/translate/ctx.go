@@ -132,7 +132,7 @@ assert fits_range element_at subspan has_prefix contains starts_with widen narro
 filter ascii_eq compare_bytes join_bytes real real_uint real_lo real_hi real_fits real_finite real_trunc real_pow real_rem
 real_bits parse_real real_text real_format is_ascii find_non_ascii regex_compile regex_error regex_test regex_start
 regex_end regex_capture_start regex_capture_end glob_test buffer buf_push buf_truncate buf_append buf_clear buf_write
-buf_size buf_bytes buf_take_bytes words word_len word_pop word_get word_set word_push word_truncate strings text_set
+buf_size buf_bytes buf_take_bytes words word_len word_pop word_get word_set word_push word_truncate word_heap heap_len heap_get heap_set strings text_set
 text_get text_append text_length word_map map_len map_get map_has map_put map_add map_key flush_stdout stdout_bytes
 env_value working_dir find_control skip_range regex_found byte_vec vec_push vec_extend vec_bytes number_text parse_num
 rfind_byte usize_max real_end core_require core_fold_ascii main baseline print_error open_read file_error input_chunk
@@ -304,9 +304,9 @@ func (c *ctx) toWord(r *rep, v string) string {
 		}
 	case kArray:
 		if r.partial() {
-			return fmt.Sprintf("word_get(self.h,%s)&%d", v, r.mask())
+			return fmt.Sprintf("heap_get(self.h,%s)&%d", v, r.mask())
 		}
-		return "word_get(self.h," + v + ")"
+		return "heap_get(self.h," + v + ")"
 	}
 	switch r.k {
 	case kBool:
@@ -381,13 +381,13 @@ func (c *ctx) loader(r *rep) string {
 	return c.helper("load:"+r.sfx, r.sfx+"_at", func(name string) string {
 		switch r.k {
 		case kSlice:
-			return "fn " + name + "(self:G,p:usize)->Slice = Slice(word_get(self.h,p),word_int(word_get(self.h,p+1)),word_int(word_get(self.h,p+2)))"
+			return "fn " + name + "(self:G,p:usize)->Slice = Slice(heap_get(self.h,p),word_int(heap_get(self.h,p+1)),word_int(heap_get(self.h,p+2)))"
 		case kIface:
-			return "fn " + name + "(self:G,p:usize)->Any = Any(word_get(self.h,p),word_get(self.h,p+1))"
+			return "fn " + name + "(self:G,p:usize)->Any = Any(heap_get(self.h,p),heap_get(self.h,p+1))"
 		case kStruct:
 			return "fn " + name + "(self:G,p:usize)->" + c.typeName(r) + " = " + c.build(r, "p", c.load)
 		}
-		return "fn " + name + "(self:G,p:usize)->" + r.name + " = " + c.fromWord(r, "word_get(self.h,p)")
+		return "fn " + name + "(self:G,p:usize)->" + r.name + " = " + c.fromWord(r, "heap_get(self.h,p)")
 	})
 }
 
@@ -431,9 +431,9 @@ func (c *ctx) storer(r *rep) string {
 	return c.helper("store:"+r.sfx, "put_"+r.sfx, func(name string) string {
 		switch r.k {
 		case kSlice:
-			return "fn " + name + "(self:G,p:usize,v:Slice)->Unit = {\n  word_set(self.h,p,v.at)\n  word_set(self.h,p+1,int_word(v.len))\n  word_set(self.h,p+2,int_word(v.cap))\n}"
+			return "fn " + name + "(self:G,p:usize,v:Slice)->Unit = {\n  heap_set(self.h,p,v.at)\n  heap_set(self.h,p+1,int_word(v.len))\n  heap_set(self.h,p+2,int_word(v.cap))\n}"
 		case kIface:
-			return "fn " + name + "(self:G,p:usize,v:Any)->Unit = {\n  word_set(self.h,p,v.t)\n  word_set(self.h,p+1,v.v)\n}"
+			return "fn " + name + "(self:G,p:usize,v:Any)->Unit = {\n  heap_set(self.h,p,v.t)\n  heap_set(self.h,p+1,v.v)\n}"
 		case kStruct:
 			var b strings.Builder
 			for _, f := range r.fields {
@@ -443,7 +443,7 @@ func (c *ctx) storer(r *rep) string {
 			}
 			return "fn " + name + "(self:G,p:usize,v:" + c.typeName(r) + ")->Unit = {\n" + b.String() + "}"
 		}
-		return "fn " + name + "(self:G,p:usize,v:" + r.name + ")->Unit = word_set(self.h,p," + c.toWord(r, "v") + ")"
+		return "fn " + name + "(self:G,p:usize,v:" + r.name + ")->Unit = heap_set(self.h,p," + c.toWord(r, "v") + ")"
 	})
 }
 
@@ -901,8 +901,8 @@ func (c *ctx) finish() []string {
 	if c.throwing != nil {
 		out = append(out, `// uncaught stops the program if a panic has nowhere left to go.
 fn uncaught(self:G)->Unit = {
-  let kind=word_get(self.h,2)
-  if kind!=0 { stop(if type_kind(kind)==5 then text_of(word_get(self.h,3)) else "panic") }
+  let kind=heap_get(self.h,2)
+  if kind!=0 { stop(if type_kind(kind)==5 then text_of(heap_get(self.h,3)) else "panic") }
 }`)
 	}
 	if c.filled["fn:"+helpers+".Borrows"] {

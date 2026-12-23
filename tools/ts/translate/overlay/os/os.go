@@ -294,7 +294,7 @@ func readPath(name string) string
 
 // readError is why the last read or write failed.
 //
-//slop:isize(word_get(self.h,40))
+//slop:isize(heap_get(self.h,40))
 func readError() int
 
 func ReadFile(name string) ([]byte, error) {
@@ -393,16 +393,16 @@ func linkMode(name string) int
 
 // statError is why the last statMode or linkMode was 0.
 //
-//slop:isize(word_get(self.h,63))
+//slop:isize(heap_get(self.h,63))
 func statError() int
 
-//slop:isize(word_get(self.h,41))
+//slop:isize(heap_get(self.h,41))
 func statSize() int
 
-//slop:isize(word_get(self.h,42))
+//slop:isize(heap_get(self.h,42))
 func statTime() int
 
-//slop:isize(word_get(self.h,62))
+//slop:isize(heap_get(self.h,62))
 func statNano() int
 
 func Stat(name string) (FileInfo, error) {

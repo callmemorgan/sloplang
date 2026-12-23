@@ -22,11 +22,11 @@ ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / "tools/ts/translate/runtime.slop"
 WORDS = ROOT / "bootstrap/collections.h"
 ASSERT_HELPERS = "4951bd50fc62311ec35dc13e183106c098f805c803d0428f2b4e9348946e9d3b"
-WORD_HELPERS = "58355edffa5ee4300f5f682cd69c7da73565a420750f13c94f7c37e7f5625bc0"
+WORD_HELPERS = "fe75a211daa4254e5eca2c52e71160adb9e5be54c3e5401514ad3d31426ca89f"
 OPTIONS = {"rlimit": 3_000_000, "random_seed": 0}
 BITS = 64
 MASK = (1 << BITS)-1
-MAX_WORDS = ((1 << (BITS-1))-1) // 8  # slop_zero_array on a 64-bit target
+MAX_WORDS = ((1 << (BITS-1))-1) // 8  # sl_word_heap on a 64-bit target
 MAX_ROOM = 1 << 31
 HALF = (1 << 32)-1
 
@@ -34,13 +34,12 @@ HALF = (1 << 32)-1
 def word_digest(data):
     """Pin the reviewed storage representation, bounds checks and word accessors."""
     data = data.replace(b"\r\n", b"\n")
-    layout = reviewed_section(data, b"typedef struct {\n    size_t value;\n} SlWord;", b"} *Words;")
-    get = reviewed_section(data, b"static inline size_t sl_word_get(")
-    put = reviewed_section(data, b"static inline void sl_word_set(")
+    word = reviewed_section(data, b"typedef struct {\n    size_t value;\n} SlWord;", b");")
+    layout = reviewed_section(data, b"typedef struct SlWordHeap {", b"\n#endif\n\n")
     allocate = reviewed_section(data, b"static inline void *slop_zero_array(")
-    words = reviewed_section(data, b"static inline Words sl_words(")
-    length = reviewed_section(data, b"static inline size_t sl_word_len(", b"}")
-    return sha256(b"\0".join((layout, get, put, allocate, words, length))).hexdigest()
+    # Both ways to keep the heap, up to the end of the function that writes.
+    heap = reviewed_section(data, b"static inline WordHeap sl_word_heap(", b".value = value;\n}")
+    return sha256(b"\0".join((word, layout, allocate, heap))).hexdigest()
 
 
 def assertion_digest(core, search):
@@ -55,13 +54,13 @@ def assertion_digest(core, search):
 
 def check_words():
     expect(BUILTINS.get("assert"), (["Bool", "Bytes"], "Unit"))
-    expect(BUILTINS.get("word_len"), (["Words"], "usize"))
+    expect(BUILTINS.get("heap_len"), (["WordHeap"], "usize"))
     if assertion_digest((ROOT/"bootstrap/core.h").read_bytes(),
                         (ROOT/"bootstrap/byte_search.h").read_bytes()) != ASSERT_HELPERS:
         raise ValueError("review changed assertion helpers")
-    expect(BUILTINS.get("words"), (["usize"], "Words"))
-    expect(BUILTINS.get("word_get"), (["Words", "usize"], "usize"))
-    expect(BUILTINS.get("word_set"), (["Words", "usize", "usize"], "Unit"))
+    expect(BUILTINS.get("word_heap"), (["usize"], "WordHeap"))
+    expect(BUILTINS.get("heap_get"), (["WordHeap", "usize"], "usize"))
+    expect(BUILTINS.get("heap_set"), (["WordHeap", "usize", "usize"], "Unit"))
     if word_digest(WORDS.read_bytes()) != WORD_HELPERS:
         raise ValueError("review changed word storage helpers")
 
@@ -100,13 +99,13 @@ def loop(node, index, count):
 
 
 def read(node):
-    heap, address = call(node, "word_get", 2)
+    heap, address = call(node, "heap_get", 2)
     expect(heap, ("field", "self", "h"))
     return address
 
 
 def write(node):
-    heap, address, expression = call(node, "word_set", 3)
+    heap, address, expression = call(node, "heap_set", 3)
     expect(heap, ("field", "self", "h"))
     return address, expression
 
@@ -148,7 +147,7 @@ class Runtime:
             raise ValueError("runtime must use fits_range from std.bounds")
         if not self.offsets_import:
             raise ValueError("runtime must use std.offsets")
-        expect(self.definition("G"), ("record", "G", ("field_decl", "h", "Words"),
+        expect(self.definition("G"), ("record", "G", ("field_decl", "h", "WordHeap"),
                                       ("field_decl", "names", "WordMap")))
 
     def definition(self, name):

@@ -20,59 +20,59 @@ PROBE = b"""
 // Layout and clearing on the actual word store. Guard each table with
 // one nonzero word on either side.
 fn probe(self:G)->Unit = {
-  word_set(self.h,0,25)
-  word_set(self.h,1,128)
+  heap_set(self.h,0,25)
+  heap_set(self.h,1,128)
   let tiny=new_map(0,0)
   print_num(stride(tiny))
-  word_set(self.h,tiny,8)
-  word_set(self.h,tiny+1,8)
-  word_set(self.h,tiny+2,160)
-  word_set(self.h,tiny+3,8)
+  heap_set(self.h,tiny,8)
+  heap_set(self.h,tiny+1,8)
+  heap_set(self.h,tiny+2,160)
+  heap_set(self.h,tiny+3,8)
   map_empty(0)
   map_empty(tiny)
-  print_num(word_get(self.h,0))
-  print_num(word_get(self.h,1))
-  print_num(word_get(self.h,tiny))
+  print_num(heap_get(self.h,0))
+  print_num(heap_get(self.h,1))
+  print_num(heap_get(self.h,tiny))
   let m=new_map(1,1)
-  word_set(self.h,m+2,180)
-  word_set(self.h,m+3,16)
-  word_set(self.h,m+4,512)
-  word_set(self.h,511,28)
-  word_set(self.h,528,29)
+  heap_set(self.h,m+2,180)
+  heap_set(self.h,m+3,16)
+  heap_set(self.h,m+4,512)
+  heap_set(self.h,511,28)
+  heap_set(self.h,528,29)
   map_enter(m,31,1)
   map_enter(m,31,2)
   map_enter(m,31,3)
   print_num(table_get(512,31))
   print_num(table_get(512,0))
   print_num(table_get(512,1))
-  for i in 0..3 { word_set(self.h,180+i*2,13+i) }
-  word_set(self.h,m,3)
-  word_set(self.h,m+1,3)
+  for i in 0..3 { heap_set(self.h,180+i*2,13+i) }
+  heap_set(self.h,m,3)
+  heap_set(self.h,m+1,3)
   map_empty(m)
-  for i in 0..16 { print_num(word_get(self.h,512+i)) }
-  print_num(word_get(self.h,511))
-  print_num(word_get(self.h,528))
-  word_set(self.h,m,1)
-  word_set(self.h,m+1,1)
+  for i in 0..16 { print_num(heap_get(self.h,512+i)) }
+  print_num(heap_get(self.h,511))
+  print_num(heap_get(self.h,528))
+  heap_set(self.h,m,1)
+  heap_set(self.h,m+1,1)
   let hash=entry_hash(m,180)
   map_enter(m,hash,1)
   print_num(table_get(512,hash&31))
   map_empty(m)
   print_num(table_get(512,hash&31))
-  print_num(word_get(self.h,m+2))
-  print_num(word_get(self.h,m+3))
-  print_num(word_get(self.h,m+4))
-  word_set(self.h,m+3,128)
-  word_set(self.h,m+5,800)
-  word_set(self.h,65,900)
-  word_set(self.h,m+1,64)
+  print_num(heap_get(self.h,m+2))
+  print_num(heap_get(self.h,m+3))
+  print_num(heap_get(self.h,m+4))
+  heap_set(self.h,m+3,128)
+  heap_set(self.h,m+5,800)
+  heap_set(self.h,65,900)
+  heap_set(self.h,m+1,64)
   map_empty(m)
-  print_num(word_get(self.h,800))
-  print_num(word_get(self.h,65))
-  print_num(word_get(self.h,m+5))
-  print_num(word_get(self.h,m+1))
+  print_num(heap_get(self.h,800))
+  print_num(heap_get(self.h,65))
+  print_num(heap_get(self.h,m+5))
+  print_num(heap_get(self.h,m+1))
 }
-fn main()->Unit = probe(G(words(1024),word_map()))
+fn main()->Unit = probe(G(word_heap(1024),word_map()))
 """
 
 
@@ -81,51 +81,51 @@ fn main()->Unit = probe(G(words(1024),word_map()))
 GROWTH = b"""
 fn check_map(self:G,cap gone:usize)->usize = {
   let reset=clear_frame(64,448)
-  word_set(self.h,1,128)
+  heap_set(self.h,1,128)
   let m=new_map(2,1)
   let base=if cap==0 then 0 else alloc(cap*3)
   let table=if cap>8 then alloc(cap) else 0
   let bits=if gone==0 then 0 else alloc(dead_size(cap))
-  if gone!=0 { word_set(self.h,bits,gone) }
-  word_set(self.h,m+1,cap)
-  word_set(self.h,m+2,base)
-  word_set(self.h,m+3,cap)
-  word_set(self.h,m+4,table)
-  word_set(self.h,m+5,bits)
+  if gone!=0 { heap_set(self.h,bits,gone) }
+  heap_set(self.h,m+1,cap)
+  heap_set(self.h,m+2,base)
+  heap_set(self.h,m+3,cap)
+  heap_set(self.h,m+4,table)
+  heap_set(self.h,m+5,bits)
   let mut live=0
   for i in 0..cap {
     let p=map_entry(m,i+1)
-    word_set(self.h,p,21+i)
-    word_set(self.h,p+1,42+i)
-    word_set(self.h,p+2,63+i)
+    heap_set(self.h,p,21+i)
+    heap_set(self.h,p+1,42+i)
+    heap_set(self.h,p+2,63+i)
     map_enter(m,entry_hash(m,p),i+1)
     if gone>>i&1==0 { live=live+1 }
   }
-  word_set(self.h,m,live)
+  heap_set(self.h,m,live)
   let room=if cap==0 then 2 else if live*2<cap then cap else cap*2
   let span=1<<(size_class(room*3-1)+1)
   let spare=alloc(span+1)
-  for i in spare..spare+span+1 { word_set(self.h,i,817) }
+  for i in spare..spare+span+1 { heap_set(self.h,i,817) }
   release(spare,span)
   map_room(m)
-  if word_get(self.h,m)!=live || word_get(self.h,m+1)!=live { return 1 }
-  if word_get(self.h,m+2)!=spare || word_get(self.h,m+3)!=room { return 2 }
-  if word_get(self.h,m+5)!=0 || stride(m)!=3 { return 3 }
-  for i in spare+3*live..spare+3*room { if word_get(self.h,i)!=0 { return 4 } }
-  for i in spare+3*room..spare+span+1 { if word_get(self.h,i)!=817 { return 5 } }
-  let log=word_get(self.h,m+7)
+  if heap_get(self.h,m)!=live || heap_get(self.h,m+1)!=live { return 1 }
+  if heap_get(self.h,m+2)!=spare || heap_get(self.h,m+3)!=room { return 2 }
+  if heap_get(self.h,m+5)!=0 || stride(m)!=3 { return 3 }
+  for i in spare+3*live..spare+3*room { if heap_get(self.h,i)!=0 { return 4 } }
+  for i in spare+3*room..spare+span+1 { if heap_get(self.h,i)!=817 { return 5 } }
+  let log=heap_get(self.h,m+7)
   if (log==0)!=(gone==0) { return 6 }
-  if log!=0 && (word_get(self.h,log+1)!=cap || word_get(self.h,log+2)!=0) { return 7 }
+  if log!=0 && (heap_get(self.h,log+1)!=cap || heap_get(self.h,log+2)!=0) { return 7 }
   let mut n=0
   for i in 0..cap {
     if gone>>i&1==0 {
       let p=spare+3*n
-      if word_get(self.h,p)!=21+i || word_get(self.h,p+1)!=42+i || word_get(self.h,p+2)!=63+i { return 8 }
+      if heap_get(self.h,p)!=21+i || heap_get(self.h,p+1)!=42+i || heap_get(self.h,p+2)!=63+i { return 8 }
       n=n+1
     }
-    if log!=0 && word_get(self.h,log+3+i)!=n { return 9 }
+    if log!=0 && heap_get(self.h,log+3+i)!=n { return 9 }
   }
-  let fresh=word_get(self.h,m+4)
+  let fresh=heap_get(self.h,m+4)
   if (fresh!=0)!=(room>8) { return 10 }
   if fresh!=0 {
     let mut seen=0
@@ -145,9 +145,9 @@ fn check_map(self:G,cap gone:usize)->usize = {
     }
     if seen!=(2<<live)-2 { return 14 }
   }
-  let used=word_get(self.h,1)
+  let used=heap_get(self.h,1)
   map_room(m)
-  if word_get(self.h,1)!=used || word_get(self.h,m+2)!=spare { return 15 }
+  if heap_get(self.h,1)!=used || heap_get(self.h,m+2)!=spare { return 15 }
   0
 }
 fn copy_cases(self:G)->usize = {
@@ -155,11 +155,11 @@ fn copy_cases(self:G)->usize = {
   for n in 0..18 {
     for a in 0..18-n {
       for b in 0..18-n {
-        for i in 0..19 { word_set(self.h,128+i,i+1) }
+        for i in 0..19 { heap_set(self.h,128+i,i+1) }
         copy_words(129+b,129+a,n)
         for i in 0..19 {
           let want=if i>b && i<=b+n then a+(i-b)+1 else i+1
-          if word_get(self.h,128+i)!=want { return 20 }
+          if heap_get(self.h,128+i)!=want { return 20 }
         }
         runs=runs+1
       }
@@ -185,7 +185,7 @@ fn exercise(self:G)->usize = {
   print_num(tested)
   copy_cases()
 }
-fn main()->usize = exercise(G(words(512),word_map()))
+fn main()->usize = exercise(G(word_heap(512),word_map()))
 """
 
 
@@ -229,13 +229,13 @@ class MapProofs(RuntimeChecks, unittest.TestCase):
             (b"else if table!=0 {", b"else {", "missing table: sat"),
             (b"clear_frame(table,room)", b"clear_frame(table,room+1)", "dense clear.*sat"),
             (b"if used==0 { return () }", b"if used==1 { return () }", "no entries.*sat"),
-            (b"word_set(self.h,m+5,0)\n  word_set(self.h,m,0)",
-             b"word_set(self.h,m+8,0)\n  word_set(self.h,m,0)", "field 5.*sat"),
+            (b"heap_set(self.h,m+5,0)\n  heap_set(self.h,m,0)",
+             b"heap_set(self.h,m+8,0)\n  heap_set(self.h,m,0)", "field 5.*sat"),
         ))
 
     def test_a_probe_cannot_escape_the_table_or_clear_the_other_half(self):
         self.reject(proof.check_empty, (
-            (b"let at=table+slot/2\n        word_set", b"let at=table+slot\n        word_set", "selected word.*sat"),
+            (b"let at=table+slot/2\n        heap_set", b"let at=table+slot\n        heap_set", "selected word.*sat"),
             (b"~(4294967295<<(slot%2*32))", b"~(4294967295<<(slot%2*31))", "neighboring slot.*sat"),
             (b"map_entry(m,i+1)", b"map_entry(m,i+2)", "existing entry.*sat"),
             (b"slot=slot+1&(room*2-1)", b"slot=slot+1", "next probe.*sat"),
@@ -244,7 +244,7 @@ class MapProofs(RuntimeChecks, unittest.TestCase):
     def test_slot_selection_is_checked_for_every_hash(self):
         self.reject(proof.check_enter, (
             (b"let mut slot=hash&mask", b"let mut slot=hash", "first probe.*sat"),
-            (b"word_get(self.h,at)|e<<(slot%2*32)", b"word_get(self.h,at)|e", "neighboring slot.*sat"),
+            (b"heap_get(self.h,at)|e<<(slot%2*32)", b"heap_get(self.h,at)|e", "neighboring slot.*sat"),
         ))
         self.reject(proof.check_table, (
             (b"table+slot/2)>>(slot", b"table+slot/3)>>(slot", "stays in the table.*sat"),
@@ -266,7 +266,7 @@ class MapProofs(RuntimeChecks, unittest.TestCase):
 
     def test_block_and_free_list_writes_are_checked(self):
         self.reject(proof.check_clear, (
-            (b"at..at+n { word_set(self.h,i,0)", b"at..at+n { word_set(self.h,i+1,0)", "write.*sat"),
+            (b"at..at+n { heap_set(self.h,i,0)", b"at..at+n { heap_set(self.h,i+1,0)", "write.*sat"),
         ))
         self.reject(proof.size_class, ((b"if n>>i<2", b"if n>>i<3", "size_class.*sat"),))
         classify = proof.size_class(Checks(), Runtime(self.source, self.compiler))
@@ -278,20 +278,27 @@ class MapProofs(RuntimeChecks, unittest.TestCase):
     def test_checked_allocator_and_frame_are_bound_to_their_own_limit(self):
         self.reject(proof.check_alloc, (
             (b"if !fits_range(p,n,", b"if fits_range(p,n,", "expected negate"),
-            (b"fits_range(p,n,word_len", b"fits_range(p,n-1,word_len", "request does not fit.*sat"),
-            (b"fits_range(p,n,word_len", b"fits_range(p,n+1,word_len", "request does not fit.*sat"),
-            (b"fits_range(p,n,word_len", b"fits_range(p,0,word_len", "request does not fit.*sat"),
-            (b"word_set(self.h,1,p+n)", b"word_set(self.h,1,p+n+1)", "within the limit.*sat"),
-            (b"fits_range(frame,n,word_get(self.h,61))", b"fits_range(frame,n,word_get(self.h,60))",
+            (b"fits_range(p,n,heap_len", b"fits_range(p,n-1,heap_len", "request does not fit.*sat"),
+            (b"fits_range(p,n,heap_len", b"fits_range(p,n+1,heap_len", "request does not fit.*sat"),
+            (b"fits_range(p,n,heap_len", b"fits_range(p,0,heap_len", "request does not fit.*sat"),
+            (b"heap_set(self.h,1,p+n)", b"heap_set(self.h,1,p+n+1)", "within the limit.*sat"),
+            (b"fits_range(frame,n,heap_get(self.h,61))", b"fits_range(frame,n,heap_get(self.h,60))",
              "review Slop address"),
-            (b"word_set(self.h,60,frame+n)", b"word_set(self.h,60,n)", "within the limit.*sat"),
-            (b"word_set(self.h,60,frame)\n", b"word_set(self.h,60,0)\n", "saved frame.*sat"),
+            (b"heap_set(self.h,60,frame+n)", b"heap_set(self.h,60,n)", "within the limit.*sat"),
+            (b"heap_set(self.h,60,frame)\n", b"heap_set(self.h,60,0)\n", "saved frame.*sat"),
         ))
         with self.assertRaisesRegex(ValueError, "must use fits_range"):
             self.edit(b"use std.bounds.{fits_range}", b"")
         data = ts_heap.WORDS.read_bytes()
-        self.assertNotEqual(ts_heap.word_digest(data.replace(b"return v->len;", b"return v->cap;")),
-                            ts_heap.WORD_HELPERS)
+        for before, after in ((b"(void)h; return SLOP_HEAP_WORDS;", b"(void)h; return SLOP_HEAP_WORDS+1;"),
+                              (b"{ return h->len; }", b"{ return h->len+1; }"),
+                              (b"n == SLOP_HEAP_WORDS", b"n <= SLOP_HEAP_WORDS"),
+                              (b"SLOP_HEAP_WORDS <= PTRDIFF_MAX / sizeof(SlWord)", b"SLOP_HEAP_WORDS <= PTRDIFF_MAX"),
+                              (b"MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE",
+                               b"MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED")):
+            with self.subTest(before=before):
+                self.assertEqual(data.count(before), 1)
+                self.assertNotEqual(ts_heap.word_digest(data.replace(before, after)), ts_heap.WORD_HELPERS)
         core = (ts_heap.ROOT/"bootstrap/core.h").read_bytes()
         search = (ts_heap.ROOT/"bootstrap/byte_search.h").read_bytes()
         changed = core.replace(b"sl_core_require(v_ok,", b"sl_core_require(true,")
@@ -343,9 +350,9 @@ class MapProofs(RuntimeChecks, unittest.TestCase):
         proof.check_bodies(runtime)
         code, _ = runtime.compile(b"""
 fn exercise(self:G)->Unit = {
-  word_set(self.h,1,192)
-  word_set(self.h,60,128)
-  word_set(self.h,61,192)
+  heap_set(self.h,1,192)
+  heap_set(self.h,60,128)
+  heap_set(self.h,61,192)
   let before=enter_frame(64)
   let p=alloc(64)
   if before!=128 || p!=192 || alloc(0)!=256 || enter_frame(0)!=192 { trap("wrong span") }
@@ -356,10 +363,10 @@ fn exercise(self:G)->Unit = {
     if arg(0)=="wrap" { let larger=enter_frame(usize_max()) }
   }
   leave_frame(before)
-  print_num(word_get(self.h,1))
-  print_num(word_get(self.h,60))
+  print_num(heap_get(self.h,1))
+  print_num(heap_get(self.h,60))
 }
-fn main()->Unit = exercise(G(words(256),word_map()))
+fn main()->Unit = exercise(G(word_heap(256),word_map()))
 """)
         with tempfile.TemporaryDirectory() as folder:
             exe = Path(folder)/"reserve"
@@ -378,7 +385,7 @@ fn main()->Unit = exercise(G(words(256),word_map()))
             (b"64+size_class(n-1)+1", b"63+size_class(n-1)+1", "reserved free list.*sat"),
             (b"p==0 { return alloc(n) }", b"p==1 { return alloc(n) }", "on a miss.*sat"),
             (b"p==0 { return alloc(n) }", b"p==0 { return alloc(n+1) }", "on a miss.*sat"),
-            (b"word_set(self.h,list,word_get(self.h,p))", b"word_set(self.h,list,word_get(self.h,p+1))",
+            (b"heap_set(self.h,list,heap_get(self.h,p))", b"heap_set(self.h,list,heap_get(self.h,p+1))",
              "unlinks.*sat"),
             (b"  clear_frame(p,n)\n", b"  clear_frame(p,n+1)\n", "unlinks.*sat"),
         ))
@@ -390,8 +397,8 @@ fn main()->Unit = exercise(G(words(256),word_map()))
     def test_copy_direction_and_offsets_are_proved(self):
         self.reject(growth.check_copy, (
             (b"if to<=from {", b"if to>=from {", "safe direction.*sat"),
-            (b"to+(n-1-i),word_get", b"to+(n-i),word_get", "backward copy.*sat"),
-            (b"to+i,word_get(self.h,from+i)", b"to+i,word_get(self.h,from+i+1)", "forward copy.*sat"),
+            (b"to+(n-1-i),heap_get", b"to+(n-i),heap_get", "backward copy.*sat"),
+            (b"to+i,heap_get(self.h,from+i)", b"to+i,heap_get(self.h,from+i+1)", "forward copy.*sat"),
         ))
         # An algebraically equivalent final index cannot hide a trapping intermediate.
         c = Checks()
@@ -417,7 +424,7 @@ fn main()->Unit = exercise(G(words(256),word_map()))
 
     def test_compaction_uses_deletion_bits_and_preserves_the_history(self):
         self.reject(growth.check_dead, (
-            (b"bits!=0 && word_get", b"bits==0 && word_get", "skips.*sat"),
+            (b"bits!=0 && heap_get", b"bits==0 && heap_get", "skips.*sat"),
             (b"bits+i/64)", b"bits+i/32)", "bitmap.*sat"),
             (b">>(i%64)&1==1", b">>(i%32)&1==1", "requested bit.*sat"),
         ))
@@ -434,16 +441,16 @@ fn main()->Unit = exercise(G(words(256),word_map()))
     def test_reject_unmodeled_operations_and_changed_runtime_storage(self):
         self.reject(proof.check_empty, (
             (b"fn map_empty(self:G,m:usize)->Unit = {", b"fn map_empty(self:G,m:usize)->Unit = {\n"
-                                                    b"  word_set(self.h,0,0)", "review Slop runtime"),
+                                                    b"  heap_set(self.h,0,0)", "review Slop runtime"),
         ))
         self.reject(proof.check_entry, ((b"(e-1)*stride(m)", b"e*stride(m)", "review Slop runtime"),))
         self.reject(proof.check_hash_reads, (
-            (b"mixed(h ^ word_get(self.h,p+i))", b"mixed(h ^ word_get(self.h,p+i+1))", "review Slop runtime"),
-            (b"mixed(h ^ word_get(self.h,p+i))", b"mixed(h ^ word_get(self.h,p+(i+1)))", "only the key.*sat"),
+            (b"mixed(h ^ heap_get(self.h,p+i))", b"mixed(h ^ heap_get(self.h,p+i+1))", "review Slop runtime"),
+            (b"mixed(h ^ heap_get(self.h,p+i))", b"mixed(h ^ heap_get(self.h,p+(i+1)))", "only the key.*sat"),
         ))
         data = ts_heap.WORDS.read_bytes()
         self.assertEqual(ts_heap.word_digest(data), ts_heap.WORD_HELPERS)
-        altered = data.replace(b"((SlWord *)v->data)[i].value", b"((SlWord *)v->data)[i+1].value")
+        altered = data.replace(b"slop_heap_data(h)[i].value", b"slop_heap_data(h)[i+1].value")
         self.assertNotEqual(ts_heap.word_digest(altered), ts_heap.WORD_HELPERS)
 
     def test_reachability_witness_does_not_restrict_counterexamples(self):

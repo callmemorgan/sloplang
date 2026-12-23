@@ -15,7 +15,7 @@ def returned(branch):
 
 
 def header(i):
-    return ("call", "word_get", ("field", "self", "h"), field(i))
+    return ("call", "heap_get", ("field", "self", "h"), field(i))
 
 
 def key_hash(wide):
