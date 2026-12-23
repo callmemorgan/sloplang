@@ -36,6 +36,41 @@ class ProductPaths(unittest.TestCase):
         code.extend((0x41, int(wrong == count), 0x21, 2, 0x0b, 0x20, 2))
         return fixtures.module(bytes(code), name="f", inputs=(32, 32), locals_=b"\x01\x01\x7f")
 
+    def test_saturating_product_with_separate_sign_paths(self):
+        # Clang 18 uses four guarded divisions for signed saturation.
+        # Exercise the same code even when the local compiler emits a
+        # single multiply and a conditional move.
+        source = """pub fn sat(x y:i32)->i32 !{}
+  ensures out==(if x*y<i32.min then i32.min else if x*y>i32.max then i32.max else x*y)
+= x *| y
+"""
+        self.source.write_text(source)
+        command = verified.command_for(builds.COMPILER, builds.ROOT, self.source, subject="sat")
+        _, _, program = verified.build_unit(command, library=True, no_z3=True)
+        spec = codeproof.library_profile(program, ["sat"])
+        code = bytes.fromhex("""
+            4c 63 c6 85 ff 7e 18 85 f6 7e 1d b9 ff ff ff 7f
+            b8 ff ff ff 7f 31 d2 f7 f6 39 f8 72 08 eb 5c 31
+            c9 85 ff 78 22 89 c8 c3 b8 00 00 00 80 31 d2 f7
+            f7 48 f7 d8 4c 39 c0 7e 42 31 fe c1 ee 1f 81 c6
+            ff ff ff 7f 89 f0 c3 85 f6 7e 1b 4c 63 c7 b9 00
+            00 00 80 b8 00 00 00 80 31 d2 f7 f6 48 f7 d8 4c
+            39 c0 77 c1 eb 15 89 f9 f7 d9 b8 ff ff ff 7f 31
+            d2 f7 f1 48 f7 d8 4c 39 c0 7f be 0f af f7 89 f0
+            c3
+        """)
+        result = x86_proof.Machine(codeproof.Obligation(spec, "sat"), code).verify()
+        self.assertEqual(result["result_check"], "definition")
+        # Change only the value returned on positive overflow.
+        self.assertEqual(code[12], 255)
+        with self.assertRaises(verified.Failure) as failed:
+            x86_proof.Machine(codeproof.Obligation(spec, "sat"), code[:12]+b"\xfe"+code[13:]).verify()
+        issue = failed.exception.fields
+        self.assertEqual(issue["code"], "code_mismatch")
+        x, y = issue["inputs"]["x"], issue["inputs"]["y"]
+        self.assertGreater(x*y, (1 << 31)-1)
+        self.assertEqual(issue["outcome"]["out"], (1 << 31)-2)
+
     def test_a_path_limit_merges_the_rest_without_losing_a_bad_edge(self):
         source = "pub fn f(x y:i32)->i32 !{} ensures out==0 = (x *% y) *% 0\n"
         for spec in self.specs(source):

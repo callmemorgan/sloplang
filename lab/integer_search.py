@@ -518,7 +518,11 @@ def refutation(problem, budget, fixed=None, depth=0):
     steps = derive(rows, budget)
     if steps is not None:
         return steps
-    if isinstance(problem, product_kernel.Problem):
+    # Instruction proofs have many intermediate sign and division
+    # branches. Repeating elimination with product bounds at every
+    # split can exhaust the budget before the signs are fixed.
+    wait_for_signs = pending and isinstance(problem, division_kernel.InstructionProblem)
+    if not wait_for_signs and isinstance(problem, product_kernel.Problem):
         extra = problem.ordered_products(rows, budget)
         if extra:
             ordered = derive(rows+extra, budget)
