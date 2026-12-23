@@ -32,6 +32,21 @@ ROW = struct.Struct(">32sIB")
 TEMP_NAME = re.compile(r"\.slop-proof-[0-9a-f]{64}\.cache\.[0-9a-f]{20}")
 
 
+def identity(meta):
+    return meta.st_dev, meta.st_ino, meta.st_ctime_ns, meta.st_mtime_ns, meta.st_size
+
+
+def verifier():
+    """Identify every verifier source. A list of the modules in use goes stale."""
+    return [(path, identity(path.stat())) for path in sorted(Path(__file__).parent.glob("[!.]*.py"))
+            if not path.name.startswith("test_")]
+
+
+# A session keeps running the code it loaded after an update replaces the
+# files. Compare them again before trusting or saving a result.
+LOADED = verifier()
+
+
 def digest(value):
     return hashlib.blake2s(value).digest()
 
@@ -81,7 +96,7 @@ def solver_build():
         if (not stat.S_ISREG(meta.st_mode) or not meta.st_size or meta.st_ino != int(ino) or
                 (meta.st_dev != device and not mapping_matches(stream, dev, ino))):
             raise OSError("Z3 image changed")
-    return version, (meta.st_dev, meta.st_ino, meta.st_ctime_ns, meta.st_mtime_ns, meta.st_size)
+    return version, identity(meta)
 
 
 def profile(compiler, program, solver):
@@ -90,26 +105,12 @@ def profile(compiler, program, solver):
     exe = shutil.which(compiler)
     if not exe:
         raise OSError("cannot identify the compiler")
-    files = (exe, __file__, Path(__file__).with_name("contracts.py"),
-             Path(__file__).with_name("focus_proof.py"), Path(__file__).with_name("induction.py"),
-             Path(__file__).with_name("proof_calls.py"), Path(__file__).with_name("bit_logic.py"),
-             Path(__file__).with_name("static_calls.py"),
-             Path(__file__).with_name("byte_logic.py"), Path(__file__).with_name("data_types.py"),
-             Path(__file__).with_name("storage.py"), Path(__file__).with_name("prove_vector.py"),
-             Path(__file__).with_name("runtime_proof.py"),
-             Path(__file__).with_name("prove_range.py"), Path(__file__).with_name("loan_check.py"),
-             Path(__file__).with_name("output_logic.py"), Path(__file__).with_name("chunk_logic.py"),
-             Path(__file__).with_name("tally.py"), Path(__file__).with_name("count_kernel.py"),
-             Path(__file__).with_name("range_kernel.py"), Path(__file__).with_name("integer_terms.py"),
-             Path(__file__).with_name("integer_kernel.py"), Path(__file__).with_name("product_kernel.py"),
-             Path(__file__).with_name("division_kernel.py"), Path(__file__).with_name("slice_terms.py"),
-             Path(__file__).with_name("prove_chunks.py"),
-             Path(__file__).with_name("prove_receipts.py"), Path(__file__).with_name("prove_workers.py"),
-             z3.z3.__file__, z3.z3core.__file__)
     implementation = []
-    for path in files:
+    for path in (exe, *(path for path, _ in LOADED), z3.z3.__file__, z3.z3core.__file__):
         with open(path, "rb") as stream:
             implementation.append(hashlib.file_digest(stream, "blake2s").hexdigest())
+    if verifier() != LOADED:
+        raise OSError("the verifier changed after it was loaded")
     data = program.data
     # A changed invariant can affect every consumer, even through a nested
     # field or a callee with an unchanged signature and postcondition.
@@ -250,6 +251,8 @@ class ProofCache:
                         for (key, _), report in zip(self.entries, reports, strict=True))
         header = HEADER.pack(MAGIC, digest(self.context + rows), self.context)
         try:
+            if verifier() != LOADED:
+                return
             self.replace(header + rows)
         except OSError:
             return

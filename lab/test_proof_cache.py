@@ -1,5 +1,6 @@
 """Cross-process proof reuse must agree with a full proof, including diagnostics."""
 
+import ast
 import json
 import mmap
 import os
@@ -512,6 +513,63 @@ fn example()->u8 ensures out == 1 = Cell(1,2).a
         self.compiler = other
         self.assertEqual(self.solve(wide)["reason"], "context")
 
+    def test_a_session_cannot_save_results_for_an_updated_verifier(self):
+        # Start with a verifier that accepts every claim, then repair it on
+        # disk. The open session keeps running the broken one.
+        lab = self.root / "lab"
+        shutil.copytree(ROOT / "lab", lab, ignore=shutil.ignore_patterns("test_*", "__pycache__"))
+        source = lab / "contracts.py"
+        repaired = source.read_text()
+        count = "        self.obligations += 1\n"
+        self.assertEqual(repaired.count(count), 1)
+        source.write_text(repaired.replace(count, count + "        return\n"))
+        self.entry.write_text("fn example(x:u8)->usize ensures out == x+1 = usize(x)+1")
+        command = [sys.executable, lab / "focus_proof.py", self.compiler, ROOT, self.name, "--file", self.entry,
+                   "--prove", "--json", "--cache-dir", self.directory, "--cache-stats"]
+        with subprocess.Popen([*command, "--session"], text=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as session:
+            def propose(body):
+                print(json.dumps({"body": body}), file=session.stdin, flush=True)
+                row = json.loads(session.stdout.readline())
+                self.assertEqual(row["proved"], self.name)
+                return row["cache_stats"]
+
+            self.assertIn("revision", json.loads(session.stdout.readline()))
+            self.assertTrue(propose("1+usize(x)")["stored"])
+            source.write_text(repaired)
+            stats = propose("usize(x)+2")
+            self.assertEqual((stats["cache"], stats["stored"]), ("bypass", False))
+            session.stdin.close()
+        wrong = subprocess.run([*command, "--body", "usize(x)+2"], capture_output=True, timeout=30, check=False)
+        self.assertEqual((wrong.returncode, wrong.stdout), (1, b""))
+        self.assertEqual(json.loads(wrong.stderr)["code"], "postcondition")
+        right = subprocess.run([*command, "--body", "1+usize(x)"], capture_output=True, timeout=30, check=True)
+        self.assertEqual(json.loads(right.stderr)["reason"], "context")
+
+    def test_the_key_covers_every_module_the_verifier_can_import(self):
+        lab = ROOT / "lab"
+        covered = {path for path, _ in proof_cache.LOADED}
+        seen, todo = set(), [lab / "focus_proof.py", lab / "verified.py"]
+        while todo:
+            path = todo.pop()
+            if path in seen:
+                continue
+            seen.add(path)
+            self.assertIn(path, covered)
+            for node in ast.walk(ast.parse(path.read_bytes())):
+                if isinstance(node, ast.Import):
+                    names = [item.name for item in node.names]
+                elif isinstance(node, ast.ImportFrom):
+                    names = [f"{node.module}.{item.name}" if node.module else item.name for item in node.names]
+                else:
+                    continue
+                for name in names:
+                    parts = name.split(".")
+                    files = [folder.joinpath(*parts[:n]).with_suffix(".py")
+                             for folder in (lab, ROOT) for n in range(1, len(parts)+1)]
+                    todo.extend(file for file in files if file.is_file())
+        self.assertIn(lab / "local_ranges.py", seen)
+
     def test_cache_never_publishes_a_stale_result(self):
         self.solve(self.export())
         saved = self.artifact().read_bytes()
@@ -530,6 +588,16 @@ fn example()->u8 ensures out == 1 = Cell(1,2).a
                     focus_proof.verify(self.compiler, ROOT, self.name, ["--file", self.entry], edit, cache)
                 self.assertEqual(exc.exception.fields["code"], "stale_context")
             self.assertEqual(saved, self.artifact().read_bytes())
+        # The verifier can load a module late, after an update replaced it.
+        self.helper.write_text(self.transfer.replace("dst+n", "n+dst"))
+        with proof_cache.ProofCache(self.directory, self.compiler) as cache:
+            result = contracts.Program(self.export()).verify(cache)
+            with patch.object(proof_cache, "LOADED", []):
+                cache.publish(result["functions"])
+            self.assertFalse(cache.stored)
+            self.assertEqual(saved, self.artifact().read_bytes())
+            cache.publish(result["functions"])
+            self.assertTrue(cache.stored)
 
     def test_invalid_or_unavailable_cache_never_suppresses_a_check(self):
         self.entry.write_text("fn example(x:u8)->u8 ensures out >= 0 = x\nfn plain()->u8=7")
