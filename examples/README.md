@@ -211,6 +211,7 @@ After [setting up Python](../GUIDE.md#development-setup), try [Focus proofs](../
 
 - [Add up to 16 MiB of bytes](contracts/byte_total.slop) proves the sum fits, so a [verified build](../GUIDE.md#drop-overflow-checks-a-proof-makes-redundant) skips the loop's overflow check.
 - [Search sorted bytes](contracts/lower_bound.slop) proves that each byte before the result is smaller than the key and each byte from there on is at least as large. You can [build it from a saved proof](../GUIDE.md#build-a-byte-search-without-z3). [Round up a half](contracts/upper_half.slop) uses the same [lemma](../GUIDE.md#prove-a-lemma-once) to avoid overflow.
+- [Read and search bytes](contracts/byte_search.slop) in a WebAssembly library with four functions that read a byte, find a byte, read the start of a row and search sorted bytes. [Ship it with its proof](../GUIDE.md#ship-a-library-with-its-proof) so others can check it.
 - [Count pages](contracts/pages.slop) uses two [verified helpers](contracts/offsets.slop) to describe the result. [Try a one-byte error](../GUIDE.md#reuse-a-verified-helper) at a page boundary.
 - [Select either balance](contracts/after_transfer.slop) after a transfer. [Check both results in linked code](../GUIDE.md#check-a-transfer-in-linked-code) for every input with the supplied proofs.
 - [Track two transfers](contracts/balance.slop) uses [proof snapshots](../GUIDE.md#remember-a-value-for-a-proof) to remember both the original total and the balance after the first transfer.
