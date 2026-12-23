@@ -237,54 +237,7 @@ check-certificate: ready
 	    --no-z3 -o "$$work/reader.proof"; \
 	$(PYTHON) -I -S tools/certify.py apps/ts/utf8.slop --library char_at \
 	    --recheck "$$work/reader.proof"
-	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/service.slop \
-	    --target wasm32-wasi --recheck examples/contracts/service.proof
-	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/retries.slop \
-	    --target wasm32-wasi --recheck examples/contracts/retries-wasm.proof
-	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/wait_seconds.slop \
-	    --target wasm32-wasi --recheck examples/contracts/wait_seconds-wasm.proof
-	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/midpoint.slop \
-	    --target wasm32-wasi --recheck examples/contracts/midpoint-wasm.proof
-	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/weeks.slop \
-	    --target wasm32-wasi --recheck examples/contracts/weeks-wasm.proof
-	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/after_transfer.slop \
-	    --target wasm32-wasi --recheck examples/contracts/after_transfer-wasm.proof
-	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/window.slop \
-	    --library window_at --target wasm32-wasi --recheck examples/contracts/window-wasm.proof
-	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/max_index.slop \
-	    --library max_index --target wasm32-wasi --recheck examples/contracts/max_index-wasm.proof
-	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/pairs.slop \
-	    --target wasm32-wasi --recheck examples/contracts/pairs-wasm.proof
-	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/lower_bound.slop \
-	    --target wasm32-wasi --recheck examples/contracts/lower_bound-wasm.proof
-	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/flags.slop \
-	    --target wasm32-wasi --recheck examples/contracts/flags-wasm.proof
-	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/cursor.slop \
-	    --target wasm32-wasi --recheck examples/contracts/cursor-wasm.proof
-	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/accept.slop \
-	    --target wasm32-wasi --recheck examples/contracts/accept-wasm.proof
-	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/steps.slop \
-	    --target wasm32-wasi --recheck examples/contracts/steps-wasm.proof
-	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/peek.slop \
-	    --target wasm32-wasi --recheck examples/contracts/peek-wasm.proof
-	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/first_line.slop \
-	    --target wasm32-wasi --recheck examples/contracts/first_line-wasm.proof
-	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/countdown.slop \
-	    --target wasm32-wasi --recheck examples/contracts/countdown-wasm.proof
-	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/trees.slop \
-	    --target wasm32-wasi --recheck examples/contracts/trees-wasm.proof
-	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/byte_window.slop \
-	    --target wasm32-wasi --recheck examples/contracts/byte_window-wasm.proof
-	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/row_byte.slop \
-	    --target wasm32-wasi --recheck examples/contracts/row_byte-wasm.proof
-	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/area.slop \
-	    --target wasm32-wasi --recheck examples/contracts/area-wasm.proof
-	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/scale.slop \
-	    --target wasm32-wasi --recheck examples/contracts/scale-wasm.proof
-	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/split.slop \
-	    --target wasm32-wasi --recheck examples/contracts/split-wasm.proof
-	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/divide_or.slop \
-	    --target wasm32-wasi --recheck examples/contracts/divide_or-wasm.proof
+	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/replay_proofs.py
 
 # Each group runs independently after the compiler and suite runner exist.
 # Use make -j2 check-verified to run two at a time on a small worker. CI gives
@@ -319,7 +272,7 @@ verified-replay:
 	    lab.test_integer_kernel lab.test_local_witness lab.test_local_focus lab.test_proof_build \
 	    lab.test_linked_proof lab.test_linked_ranges lab.test_output_certificates lab.test_vector_certificates \
 	    lab.test_count_certificates lab.test_product_certificates lab.test_division_certificates \
-	    lab.test_parallel_certificates lab.test_module_proofs
+	    lab.test_parallel_certificates lab.test_module_proofs tools.test_replay_proofs
 
 # Prove and run all contract examples with site packages disabled.
 check-no-z3: build/slop-test

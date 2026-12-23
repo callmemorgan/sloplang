@@ -882,7 +882,9 @@ The [status filter](examples/contracts/service.slop) comes with a [saved proof](
 make check-certificate
 ```
 
-This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It creates native proofs for the [TypeScript reader](#prove-the-typescript-reader-from-source) and for the filter with both imports, along with a WebAssembly proof for binary search. It checks all three new proofs and replays 24 saved proofs for the 32-bit WebAssembly target, including [byte offsets](#convert-element-positions-to-byte-offsets) and [a fixed-width row read](#read-a-fixed-width-row). You do not need Zig or Z3 to run this command. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
+This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It creates native proofs for the [TypeScript reader](#prove-the-typescript-reader-from-source) and for the filter with both imports, along with a WebAssembly proof for binary search. It checks all three new proofs, then replays every saved proof in the repository, including [byte offsets](#convert-element-positions-to-byte-offsets) and [a fixed-width row read](#read-a-fixed-width-row). You do not need Zig or Z3 to run this command. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`.
+
+To replay only the saved proofs, run `python3 tools/replay_proofs.py`. After you change a file, this shows which saved proofs no longer match it. A native proof needs a compiler with the same word size, so a 64-bit build skips the one saved proof for 32-bit computers and says so.
 
 To make a new proof for your native target, [set up verification](#verify-a-program-before-you-run-it) and run both commands from the repository root.
 
