@@ -126,9 +126,20 @@ func operands() {
 	_, _ = any(say("empty", none{})), [2]none{say("first", none{}), say("second", none{})}
 	_, _ = []none{say("item", none{})}, hollow{a: say("a", none{}), b: say("b", [0]int{})}
 	_, _ = &hollow{a: say("a", none{})}, [][0]int{6: say("seven", [0]int{})}
+	_ = say("items", []int{1, 2})[say("index", 1)]
 	at := &none{}
 	_, *say("to", at) = *say("from", at), say("value", none{})
+	_, _ = map[string]hollow{}[say("key", "a")].a, map[string]hollow{"b": {}}[say("key", "b")].b
 	said(len(append([]none{}, say("added", none{}))))
+	for i, v := range say("nothing", [2]none{}) {
+		say("round", i)
+		at = &v
+	}
+	switch v := say("nothing", [2]none{})[say("index", 1)]; say("tag", v) {
+	case say("nothing", [2]none{})[0]:
+		say("same", at)
+	}
+	said()
 	switch {
 	case say("one", true), say("two", true):
 		said("first")
@@ -224,6 +235,44 @@ func upTo(n int) func(func(int) bool) {
 			}
 		}
 	}
+}
+
+type stack struct{ items []int }
+
+// taken takes items off while a loop goes over them.
+func (s *stack) taken(yield func(int) bool) {
+	for len(s.items) > 0 {
+		last := s.items[len(s.items)-1]
+		s.items = s.items[:len(s.items)-1]
+		if !yield(last) {
+			return
+		}
+	}
+}
+
+// overValues loops over functions that aren't the result of a call.
+func overValues() {
+	s, n := stack{[]int{1, 2, 3, 4}}, 0
+	for x := range s.taken {
+		if fmt.Print(x, " "); x == 3 {
+			break
+		}
+	}
+	for x := range s.taken {
+		fmt.Print(x, " ")
+	}
+	for x := range func(yield func(int) bool) { n++; yield(n); n++ } {
+		n += 10 * x
+	}
+	seq := upTo(1)
+	show := func() {
+		for x := range seq {
+			fmt.Print(x, " ")
+		}
+	}
+	seq = upTo(3)
+	show()
+	fmt.Println(len(s.items), n)
 }
 
 func early(stop int) (n int, why string) {
@@ -542,7 +591,7 @@ func failures() {
 func printed() {
 	n, minus := len(log), int8(-128)
 	defer println("deferred", n)
-	println(say("number", 1), n > 0, "text", 1.5, 1e21, minus, uint64(math.MaxUint64), math.Inf(-1), 'x')
+	println(say("number", 1), n > 0, "text", 1.5, 1e21, minus, uint64(math.MaxUint64), math.Inf(-1), 'x', float32(n+1)/3)
 	print(n, " and ", n, "\n")
 	n++
 	println()
@@ -626,6 +675,7 @@ func main() {
 	deferred()
 	fmt.Println(shared(), "in a file for Go 1.21")
 	labels()
+	overValues()
 	closures()
 	loops()
 	fmt.Println("# names")

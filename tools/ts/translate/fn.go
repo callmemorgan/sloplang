@@ -275,7 +275,7 @@ func (f *fn) analyse(root ast.Node) {
 				}
 				if t := info.TypeOf(m.X); t != nil && f.direct(m) == "" {
 					if _, ok := f.c.subst(t, f.e).Underlying().(*types.Signature); ok {
-						walk(m.X, home)
+						walk(&ast.ParenExpr{X: m.X}, home) // walk leaves out the node itself
 						for _, l := range []ast.Expr{m.Key, m.Value} {
 							if id, ok := l.(*ast.Ident); ok && info.Defs[id] != nil {
 								get(info.Defs[id]).home = m
@@ -352,7 +352,7 @@ func (f *fn) boxes(o types.Object, r *rep) bool {
 
 // inArray says whether assigning to a part of a variable changes an array.
 func (f *fn) inArray(e ast.Expr) bool {
-	found := f.c.rep(f.typeOf(e)).holdsArray()
+	found := f.mayHoldArray(f.typeOf(e))
 	for !found {
 		switch x := ast.Unparen(e).(type) {
 		case *ast.IndexExpr:

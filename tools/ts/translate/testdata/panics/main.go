@@ -366,6 +366,18 @@ func main() {
 	}
 	fmt.Println(passed, "went on")
 	fmt.Println(hinted(0), hinted(1), signals(0), signals(5))
+	fmt.Println(collect(func(fail func(string)) int { fail("too long"); return 1 }))
+	fmt.Println(collect(func(func(string)) float64 { return 2.5 }))
+	fmt.Println(gather([]string{"a", "b"}, false), gather([]int{1, 2, 3}, true))
+	fmt.Printf("%v|%5s|%d|%s\n", touchy(-1), touchy(-2), touchy(-3), touchy(4))
+	fmt.Println(find(func(found func(string)) { found("here") }))
+	fmt.Println(find(func(func(int)) { finish(12) }))
+	fmt.Println(find(func(func(bool)) {}))
+	fmt.Println(first[int, tooBig]([]int{1, 20}, func(n int) {
+		if n > 9 {
+			panic(tooBig{n})
+		}
+	}))
 	runs := 0
 	load := sync.OnceValue(func() int { runs++; return risky(runs - 7) })
 	start := sync.OnceFunc(func() { runs++; risky(-runs) })

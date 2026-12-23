@@ -86,6 +86,75 @@ func catch[E any](s *string) {
 	}
 }
 
+// collect and find have their own types to stop with.
+func collect[T any](f func(fail func(string)) T) (v T, why string) {
+	type bail struct{ why string }
+	defer func() {
+		if b, ok := recover().(bail); ok {
+			why = b.why
+		}
+	}()
+	return f(func(why string) { panic(bail{why}) }), ""
+}
+
+// gather stops with a list or a map of a type of its own.
+func gather[T any](list []T, named bool) (n int) {
+	type item struct{ value T }
+	defer func() {
+		switch r := recover().(type) {
+		case []item:
+			n = len(r)
+		case map[string]item:
+			n = -len(r)
+		}
+	}()
+	if named {
+		panic(map[string]item{"first": {list[0]}})
+	}
+	var items []item
+	for _, v := range list {
+		items = append(items, item{v})
+	}
+	panic(items)
+}
+
+// A touchy number has no text if it's negative.
+type touchy int
+
+func (t touchy) String() string {
+	if t < 0 {
+		panic(hint("no text"))
+	}
+	return "text"
+}
+
+type result[T any] struct{ value T }
+
+func find[T any](f func(found func(T))) (v T, ok bool) {
+	defer func() {
+		if r, is := recover().(*result[T]); is {
+			v, ok = r.value, true
+		}
+	}()
+	f(func(v T) { panic(&result[T]{v}) })
+	return
+}
+
+func finish[T any](v T) { panic(&result[T]{v}) }
+
+// first passes the type that catch asks for on to it.
+func first[T, E any](list []T, f func(T)) (s string) {
+	for _, x := range list {
+		func() {
+			defer catch[E](&s)
+			f(x)
+		}()
+	}
+	return s
+}
+
+type tooBig struct{ n int }
+
 func signals(n int) (s string) {
 	if n == 0 {
 		defer catch[signal](&s)

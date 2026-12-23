@@ -117,7 +117,7 @@ func newCtx(p *program) *ctx {
 		c.taken[m[1]] = true
 	}
 	// finish and main write these.
-	for _, name := range strings.Fields("same_any same_inside canonical_any put_error zero_any type_width type_kind type_name go_kind type_comparable plain_type start") {
+	for _, name := range strings.Fields("same_any same_inside canonical_any put_error zero_any type_width type_kind type_name go_kind type_comparable plain_type borrows uncaught start") {
 		c.taken[name] = true
 	}
 	return c
@@ -140,8 +140,10 @@ scan_tree sum_files sum_chunks walk_files probe_files try_sum_chunks sum_files_l
 replace_durable stdin_is_pipe stdout_is_tty move clear find_byte find_bytes read_file map_file unescape
 G Slice Any R Status Report Exited Signalled LaunchError CaptureError TimedOut OutputLimit capture`
 
-// The compiler's other functions. Only functions have to avoid these names.
+// The compiler's other functions, and names that the runtime takes from modules.
+// Only functions and types have to avoid these.
 const primitives = `
+mapped ReplaceError NotReplaced DurabilityUnknown
 count_byte div err_bytes err_line error_text find_any find_ascii_fold input_close input_error input_reopen mapping_bytes
 mapping_error monotonic_ms mul open_input pcre_available pcre_bytes_compile pcre_bytes_error pcre_compile pcre_error
 print_view read_into read_prefix real_path rem scan_tree_limited scan_tree_rules skip_any stat_path tree_blocks tree_bytes
@@ -896,6 +898,16 @@ func (c *ctx) finish() []string {
 	if c.filled["fn:"+helpers+".Zero"] {
 		out = append(out, c.zeros())
 	}
+	if c.throwing != nil {
+		out = append(out, `// uncaught stops the program if a panic has nowhere left to go.
+fn uncaught(self:G)->Unit = {
+  let kind=word_get(self.h,2)
+  if kind!=0 { stop(if type_kind(kind)==5 then text_of(word_get(self.h,3)) else "panic") }
+}`)
+	}
+	if c.filled["fn:"+helpers+".Borrows"] {
+		out = append(out, c.borrows())
+	}
 	out = append(out, c.insides()...)
 	if c.filled["fn:errors.put"] {
 		out = append(out, c.putError())
@@ -958,6 +970,24 @@ func (c *ctx) putError() string {
 		b.WriteString("    return 1\n  }\n")
 	}
 	return "fn put_error(self:G,to x:Any)->isize = {\n" + b.String() + "  -1\n}"
+}
+
+// borrows writes the function behind slop.Borrows. A method that asks whether
+// its receiver is nil can take care of that itself.
+func (c *ctx) borrows() string {
+	var b strings.Builder
+	for _, id := range c.boxedList {
+		t := c.idTypes[id-1]
+		if _, ok := t.Underlying().(*types.Pointer); !ok {
+			continue
+		}
+		for _, name := range []string{"Format", "GoString", "Error", "String"} {
+			if m := types.NewMethodSet(t).Lookup(nil, name); m != nil && c.needsValue(m, map[types.Object]bool{}) {
+				fmt.Fprintf(&b, "  if t==%s && name==%s { return true }\n", c.typeNumber(t), quote(name))
+			}
+		}
+	}
+	return "fn borrows(t:usize,name:Bytes)->Bool !{} = {\n" + b.String() + "  false\n}"
 }
 
 // zeros writes the function behind slop.Zero.

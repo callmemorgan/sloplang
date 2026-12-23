@@ -80,6 +80,12 @@ func NameOf(t uint) string
 //slop:thrown()
 func Thrown() any
 
+// Borrows says whether a method that fmt calls needs the value behind a pointer.
+// In Go, such a call through nil panics.
+//
+//slop:borrows(x.t,name)
+func Borrows(x any, name string) bool
+
 // Throw starts a panic from Thrown again. The caller has to return at once. It
 // also has to call the function that panicked before, because the translator
 // doesn't count Throw as a call that can panic.

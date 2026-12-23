@@ -138,12 +138,36 @@ func (v Value) Len() int {
 	panic("no Len for this type")
 }
 
-// Index works for slices of any, strings and numbers.
+// Index works for slices of any, strings, numbers and bool.
 func (v Value) Index(i int) Value {
-	switch x := v.x.(type) {
+	switch x := slop.Plain(v.x).(type) {
 	case []any:
 		return Value{x[i]}
 	case []string:
+		return Value{x[i]}
+	case []bool:
+		return Value{x[i]}
+	case []int:
+		return Value{x[i]}
+	case []int8:
+		return Value{x[i]}
+	case []int16:
+		return Value{x[i]}
+	case []int32:
+		return Value{x[i]}
+	case []int64:
+		return Value{x[i]}
+	case []uint:
+		return Value{x[i]}
+	case []byte:
+		return Value{x[i]}
+	case []uint16:
+		return Value{x[i]}
+	case []uint32:
+		return Value{x[i]}
+	case []uint64:
+		return Value{x[i]}
+	case []float32:
 		return Value{x[i]}
 	case []float64:
 		return Value{x[i]}

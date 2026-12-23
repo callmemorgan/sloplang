@@ -471,6 +471,7 @@ func main() {
 	emptyElements()
 	wideKeys()
 	twoValues()
+	singles()
 	fmt.Println(waits())
 	five, nine := keepsLocal(5), keepsLocal(9)
 	fmt.Println(five(), nine(), five())
@@ -543,6 +544,7 @@ func main() {
 	var u32 uint32 = 3
 	u32 -= 5
 	fmt.Println(u8, i32, u32, -7/2, -7%3, 7&^2, uint8(300&0xff), int8(u8-10))
+	fmt.Println(-(u32 << 32), 5-(-(uint64(u32)<<64)*2), -(u8 << 8), -(i32 << 32))
 	var root *tree
 	for _, v := range []int{5, 2, 8, 1, 9, 3} {
 		root = root.insert(v)

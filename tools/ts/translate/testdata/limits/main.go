@@ -3,6 +3,7 @@ package main
 
 import (
 	"errors"
+	"math"
 	"os"
 	"sync"
 	"unsafe"
@@ -30,6 +31,7 @@ func once() int {
 }
 
 type giveUp struct{}
+type words string
 
 func stop() { panic(giveUp{}) }
 
@@ -57,6 +59,11 @@ func reuse() (n int) {
 	b := board{side: 3}
 	p, q := &board{}, &board{}
 	at := func(i int) int { return b.cells[i] + b.side }
+	for x := 0.5; x < 1e6; x++ {
+		if math.Floor(x) != x-0.5 || math.Abs(-x) != x {
+			return 0
+		}
+	}
 	for b := (board{}); b.side < 20000; b.side++ {
 		side := func() int { return b.side % 2 }
 		for _, row := range grid {
@@ -74,7 +81,8 @@ func reuse() (n int) {
 
 func main() {
 	defer func() {
-		if _, ok := recover().(giveUp); ok {
+		switch recover().(type) {
+		case giveUp, words:
 			os.Stdout.WriteString("not caught during the start\n")
 		}
 	}()
@@ -106,6 +114,8 @@ func main() {
 			same = reuse() == 130000
 		case "go":
 			go stop()
+		case "words":
+			go func() { panic(words("nobody listens")) }()
 		case "panic":
 			panic([1]int{once()}[0])
 		case "shift":

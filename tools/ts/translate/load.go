@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"go/ast"
 	"go/constant"
@@ -230,7 +231,7 @@ func load(dir, overlay string, patterns ...string) (*program, error) {
 		}
 		p.check(q)
 		for _, e := range files {
-			if err := q.fill(e); err != nil {
+			if err := p.fill(q, e); err != nil {
 				return nil, err
 			}
 		}
@@ -247,11 +248,11 @@ func load(dir, overlay string, patterns ...string) (*program, error) {
 // a package slop of its own, but no path of a package starts with a dot.
 const helpers = "./slop"
 
-// An embed is a variable below a //go:embed comment and the first file that the
-// comment asks for. Text and bytes come from one file.
+// An embed is a variable below //go:embed comments and the files that they ask
+// for.
 type embed struct {
-	v    *ast.ValueSpec
-	file string
+	v     *ast.ValueSpec
+	files []string
 }
 
 func embeds(f *ast.File, files []string) (out []embed) {
@@ -267,52 +268,98 @@ func embeds(f *ast.File, files []string) (out []embed) {
 		for _, c := range group.List {
 			list, ok := strings.CutPrefix(c.Text, "//go:embed")
 			i := slices.IndexFunc(vars, func(s *ast.ValueSpec) bool { return s.Pos() > c.Pos() })
-			if !ok || i < 0 || len(out) > 0 && out[len(out)-1].v == vars[i] {
+			if !ok || i < 0 {
 				continue
 			}
-			pattern := append(strings.Fields(list), "")[0]
-			if quoted, err := strconv.QuotedPrefix(strings.TrimSpace(list)); err == nil {
-				pattern, _ = strconv.Unquote(quoted)
+			if len(out) == 0 || out[len(out)-1].v != vars[i] {
+				out = append(out, embed{v: vars[i]})
 			}
-			j := slices.IndexFunc(files, func(file string) bool {
-				for ; file != "."; file = path.Dir(file) {
-					if ok, _ := path.Match(strings.TrimPrefix(pattern, "all:"), file); ok {
-						return true
+			e := &out[len(out)-1]
+			for list = strings.TrimSpace(list); list != ""; list = strings.TrimSpace(list) {
+				pattern := strings.Fields(list)[0]
+				if quoted, err := strconv.QuotedPrefix(list); err == nil {
+					pattern, _ = strconv.Unquote(quoted)
+					list = list[len(quoted):]
+				} else {
+					list = list[len(pattern):]
+				}
+				for _, file := range files {
+					if embedded(pattern, file) && !slices.Contains(e.files, file) {
+						e.files = append(e.files, file)
 					}
 				}
-				return false
-			})
-			if j >= 0 {
-				out = append(out, embed{vars[i], files[j]})
 			}
 		}
 	}
 	return out
 }
 
-// fill gives a variable the text of its file as a first value.
-func (q *pkg) fill(from embed) error {
+// embedded says whether a pattern stands for a file, alone or in a folder. A
+// folder leaves out names that start with a dot or an underscore.
+func embedded(pattern, file string) bool {
+	pattern, all := strings.CutPrefix(pattern, "all:")
+	for at := file; at != "."; at = path.Dir(at) {
+		if ok, _ := path.Match(pattern, at); ok {
+			return true
+		}
+		if base := path.Base(at); !all && (base[0] == '.' || base[0] == '_') {
+			return false
+		}
+	}
+	return false
+}
+
+// fill gives a variable its files as a first value.
+func (p *program) fill(q *pkg, from embed) error {
 	v, ok := q.Info.Defs[from.v.Names[0]].(*types.Var)
-	if !ok {
+	if !ok || len(from.files) == 0 {
 		return nil // The overlay replaces it.
 	}
-	text, err := os.ReadFile(filepath.Join(q.Dir, from.file))
-	if err != nil {
-		return err
+	text := func(s string) ast.Expr {
+		e := &ast.BasicLit{ValuePos: from.v.Pos(), Kind: token.STRING}
+		q.Info.Types[e] = types.TypeAndValue{Type: types.Typ[types.String], Value: constant.MakeString(s)}
+		return e
 	}
-	var e ast.Expr = &ast.BasicLit{ValuePos: from.v.Pos(), Kind: token.STRING}
-	q.Info.Types[e] = types.TypeAndValue{Type: v.Type(), Value: constant.MakeString(string(text))}
+	read := func(name string) (ast.Expr, error) {
+		data, err := os.ReadFile(filepath.Join(q.Dir, name))
+		return text(string(data)), err
+	}
+	e, err := read(from.files[0])
 	if _, ok := v.Type().Underlying().(*types.Slice); ok {
-		q.Info.Types[e] = types.TypeAndValue{Type: types.Typ[types.String], Value: constant.MakeString(string(text))}
 		e = &ast.CallExpr{Fun: from.v.Type, Args: []ast.Expr{e}}
-		q.Info.Types[e] = types.TypeAndValue{Type: v.Type()}
 	} else if !isText(v.Type()) {
-		// Using it is a problem.
-		e = &ast.Ident{NamePos: from.v.Pos(), Name: v.Name() + " of type " + v.Type().String()}
-		q.Info.Types[e] = types.TypeAndValue{Type: v.Type()}
+		// The overlay's tree makes an embed.FS from names and contents.
+		tree := p.pkgs["embed"].Types.Scope().Lookup("tree")
+		fn := &ast.Ident{NamePos: from.v.Pos(), Name: tree.Name()}
+		q.Info.Uses[fn], q.Info.Types[fn] = tree, types.TypeAndValue{Type: tree.Type()}
+		call := &ast.CallExpr{Fun: fn}
+		names := slices.Clone(from.files)
+		for _, file := range from.files {
+			for dir := path.Dir(file); dir != "." && !slices.Contains(names, dir+"/"); dir = path.Dir(dir) {
+				names = append(names, dir+"/")
+			}
+		}
+		slices.SortFunc(names, func(a, b string) int {
+			a, b = strings.TrimSuffix(a, "/"), strings.TrimSuffix(b, "/")
+			return cmp.Or(cmp.Compare(path.Dir(a), path.Dir(b)), cmp.Compare(a, b))
+		})
+		for _, name := range names {
+			data := text("")
+			if !strings.HasSuffix(name, "/") {
+				if data, err = read(name); err != nil {
+					return err
+				}
+			}
+			call.Args = append(call.Args, text(name), data)
+		}
+		e = call
 	}
-	q.Info.InitOrder = append(q.Info.InitOrder, &types.Initializer{Lhs: []*types.Var{v}, Rhs: e})
-	return nil
+	if tv := q.Info.Types[e]; tv.Value == nil || isText(v.Type()) {
+		tv.Type = v.Type()
+		q.Info.Types[e] = tv
+	}
+	q.Info.InitOrder = append([]*types.Initializer{{Lhs: []*types.Var{v}, Rhs: e}}, q.Info.InitOrder...)
+	return err
 }
 
 type importer struct {

@@ -21,6 +21,10 @@ func (p *pp) printArg(arg any, verb rune) {
 		if !ok {
 			v = reflect.ValueOf(arg)
 		}
+		if verb == 'p' && v.Kind() == reflect.Pointer && v.IsNil() {
+			p.fmtPointer(arg, v, verb) // Go does this before it looks for methods.
+			return
+		}
 		p.printValue(v, verb, 0)
 	}
 }
@@ -35,6 +39,11 @@ func (p *pp) printValue(v reflect.Value, verb rune, depth int) {
 		p.buf.writeString("interface {}(nil)")
 		return
 	} else if arg == nil {
+		p.buf.writeString(nilAngleString)
+		return
+	}
+	if v.Kind() == reflect.Pointer && v.IsNil() && !p.erroring && p.borrowed(arg, verb) {
+		// In Go the method panics, and catchPanic prints this.
 		p.buf.writeString(nilAngleString)
 		return
 	}
@@ -72,7 +81,11 @@ func (p *pp) printValue(v reflect.Value, verb rune, depth int) {
 	case 3:
 		p.fmtInteger(arg, v, uint64(slop.Word(arg)), unsigned, verb)
 	case 4:
-		p.fmtFloat(arg, v, slop.Real(arg), 64, verb)
+		size := 64
+		if v.Kind() == reflect.Float32 {
+			size = 32
+		}
+		p.fmtFloat(arg, v, slop.Real(arg), size, verb)
 	case 5:
 		p.fmtString(arg, v, slop.Text(arg), verb)
 	default:
@@ -83,6 +96,33 @@ func (p *pp) printValue(v reflect.Value, verb rune, depth int) {
 		p.buf.writeByte('?')
 		p.buf.writeString(slop.TypeName(arg))
 	}
+}
+
+// borrowed says whether handleMethods would call a method that needs the value
+// behind a pointer.
+func (p *pp) borrowed(arg any, verb rune) bool {
+	_, isError := arg.(error)
+	if verb == 'w' {
+		if !isError || !p.wrapErrs {
+			return false // It's the wrong verb here.
+		}
+		verb = 'v'
+	}
+	if _, ok := arg.(Formatter); ok {
+		return slop.Borrows(arg, "Format")
+	} else if p.fmt.sharpV {
+		_, ok := arg.(GoStringer)
+		return ok && slop.Borrows(arg, "GoString")
+	}
+	switch verb {
+	case 'v', 's', 'x', 'X', 'q':
+		if isError {
+			return slop.Borrows(arg, "Error")
+		}
+		_, ok := arg.(Stringer)
+		return ok && slop.Borrows(arg, "String")
+	}
+	return false
 }
 
 func (p *pp) printList(list any, verb rune, n int, at func(int) any) {
@@ -102,6 +142,3 @@ func (p *pp) printList(list any, verb rune, n int, at func(int) any) {
 	}
 	p.buf.writeString(end)
 }
-
-// A panic in a String or Error method goes on, instead of becoming text.
-func (p *pp) catchPanic(any, rune, string) {}

@@ -1,6 +1,7 @@
 use std.offsets.{element_at,subspan,has_prefix}
 use std.bounds.{fits_range}
-use std.fs.{replace_durable}
+use std.fs.{ReplaceError,replace_durable}
+use std.io.{mapped}
 use std.process.{Status,Report,capture}
 
 // The heap is one array of words. Word 1 says how much of it is in use.
@@ -77,6 +78,42 @@ fn real_div(a b:f64)->f64 !{} =
   else if a==0.0 || a!=a then word_f64(9221120237041090561)
   else word_f64(9218868437227405312 | (f64_word(a)^f64_word(b))&9223372036854775808)
 fn int_real(x:isize)->f64 !{} = if x<0 then -real(int_word(0-%x)) else real(usize(x))
+// A float32 is kept as the f64 with the same value, so the result of every step
+// is rounded to 24 bits. Adding a number 2^29 times as large drops the others.
+fn single(x:f64)->f64 !{} = {
+  let w=f64_word(x)
+  let sign=w>>63<<63
+  let size=w>>52&2047
+  if size==2047 { return if w<<12==0 then x else word_f64((w|2251799813685248)>>29<<29) }
+  if size>1150 { return word_f64(sign|9218868437227405312) }
+  let large=word_f64((if size<897 then 926 else size+29)<<52 | 2251799813685248)
+  let r=f64_word((x+large)-large)
+  word_f64(if r>>52&2047>1150 then sign|9218868437227405312 else sign|r)
+}
+// A whole number of more than 53 bits is rounded twice on its way to a float32.
+// The bit that stands for what the first step drops keeps the second one right.
+fn word_single(w:usize)->f64 !{} =
+  single(real(if w<9007199254740992 then w else w>>11<<11 | (if w&2047==0 then 0 else 2048)))
+fn int_single(x:isize)->f64 !{} = if x<0 then -word_single(int_word(0-%x)) else word_single(usize(x))
+fn single_bits(x:f64)->u32 !{} = {
+  let w=f64_word(x)
+  let size=w>>52&2047
+  let rest=w&4503599627370495
+  u32(w>>63<<31 | (
+    if size==2047 then 2139095040 | rest>>29
+    else if size>896 then (size-896)<<23 | rest>>29
+    else if size<874 then 0
+    else (rest|4503599627370496)>>(926-size)))
+}
+fn bits_single(b:u32)->f64 !{} = {
+  let w=usize(b)
+  let size=w>>23&255
+  let rest=w&8388607
+  word_f64(w>>31<<63 | (
+    if size==255 then 9218868437227405312 | rest<<29
+    else if size>0 then (size+896)<<52 | rest<<29
+    else f64_word(real(rest)*1.401298464324817e-45)))
+}
 fn real_int(x:f64)->isize !{} =
   if x<0.0 then (if real_fits(-x) && -x<9223372036854775808.0 then -isize(real_uint(-x)) else -9223372036854775808)
   else if real_fits(x) && x<9223372036854775808.0 then isize(real_uint(x)) else -9223372036854775808
@@ -695,6 +732,11 @@ fn recovered(self:G)->Any = {
 // thrown is for a deferred function that only looks at the panic, which then
 // goes on. throw_again starts that panic once more.
 fn thrown(self:G)->Any = if word_get(self.h,4)==0 then Any(0,0) else Any(word_get(self.h,4),word_get(self.h,5))
+// stop shows the program's output before the reason.
+fn stop(self:G,why:Bytes)->Unit = {
+  flush_stdout()
+  trap(why)
+}
 fn throw_again(self:G,x:Any)->Unit = {
   word_set(self.h,2,x.t)
   word_set(self.h,3,x.v)
@@ -757,9 +799,39 @@ fn find_one(s:Bytes,c:u8)->isize !{} = {
   let i=find_byte(s,0,c)
   if i>=s.len then -1 else isize(i)
 }
-// Word 40 keeps the error of the last read.
+// next_input waits until something arrives on standard input. At its end this is
+// empty. A question that the program has printed has to be visible by then. It
+// takes no more than the program wants, because others may read the rest.
+fn next_input(self:G,most:usize)->Bytes = {
+  let mut id=0
+  flush_stdout()
+  scratch {
+    let from=open_input("-")
+    let part=input_chunk(from,most)
+    let error=input_error(from)
+    // Error 11 is a pipe that says so when it's empty, instead of waiting.
+    // Error 9 means that nothing is there to read, which Go takes for the end.
+    word_set(self.h,40,if error==11 || error==9 then 0 else error)
+    id=text_id(if error==11 then late_input(most) else part)
+  }
+  text_of(id)
+}
+fn late_input(most:usize)->Bytes = {
+  let b=buffer()
+  buf_append(b,stdin_chunk(1))
+  if most>1 { buf_append(b,input_chunk(open_input("-"),most-1)) }
+  buf_take_bytes(b)
+}
+// print_error writes to stderr, after everything that was printed before.
+fn print_error(s:Bytes)->Unit = {
+  flush_stdout()
+  err_bytes(s)
+}
+// Word 40 keeps the error of the last read or write. A pipe with a name can wait
+// for someone who has to see the program's output first.
 fn read_all(self:G,path:Bytes)->Bytes = {
   let mut id=0
+  flush_stdout()
   scratch {
     let b=buffer()
     word_set(self.h,40,read_into(b,path))
@@ -782,18 +854,50 @@ fn swap_items(self:G,at w i j:usize)->Unit = {
     word_set(self.h,b,x)
   }
 }
+// open_error says why a file can't be read, without reading it.
+fn open_error(path:Bytes)->usize = {
+  let mut error=0
+  scratch {
+    let from=open_input(path)
+    error=input_error(from)
+    input_close(from)
+  }
+  error
+}
 // file_stat gives a file's mode, or 0 when there is none, and keeps its size
 // and time in words 41 and 42, with the nanoseconds in word 62.
 fn file_stat(self:G,path:Bytes,follow:Bool)->isize = {
   let w=words(4)
-  if stat_path(path,w)!=0 { return 0 }
-  if follow && word_get(w,0)/4096==10 {
-    if stat_path(real_path(path),w)!=0 { return 0 }
+  let mut error=stat_path(path,w)
+  if error==0 && follow && word_get(w,0)/4096==10 {
+    error=stat_path(real_path(path),w)
+    if error!=0 { error=stat_path(join_bytes(path,"/."),w) }
+    if error==20 { error=stat_open(path,w) }
   }
+  word_set(self.h,63,error)
+  if error!=0 { return 0 }
   word_set(self.h,41,word_get(w,1))
   word_set(self.h,42,word_get(w,2))
   word_set(self.h,62,word_get(w,3))
   isize(word_get(w,0))
+}
+// stat_open is for a link such as /dev/stdin that leads to something without a
+// path. Only a deleted file can be mapped. A pipe gives error 22 and a socket 6.
+fn stat_open(path:Bytes,w:Words)->usize = {
+  let mut size=0
+  let mut error=0
+  scratch {
+    match mapped(path) {
+      Ok(data) => { size=data.len },
+      Err(failed) => { error=failed.code }
+    }
+  }
+  if error!=0 && error!=22 && error!=6 { return error }
+  word_set(w,0,if error==0 then 33152 else if error==22 then 4480 else 49663)
+  word_set(w,1,size)
+  word_set(w,2,0)
+  word_set(w,3,0)
+  0
 }
 // list_dir gives "/" and then a kind digit and a name for each entry in a
 // directory, each entry ending in a zero byte. A missing directory gives "".
@@ -818,14 +922,40 @@ fn save_slice(self:G,path:Bytes,data:Slice)->Bool = {
   }
   done
 }
-fn save_file(path data:Bytes)->Bool = match replace_durable(path,data) {
-  Ok => true,
-  Err(error) => false
+fn save_file(self:G,path data:Bytes)->Bool = {
+  let error=match replace_durable(path,data) {
+    Ok => 0,
+    Err(why) => match why { NotReplaced(failed) => failed.code, DurabilityUnknown(failed) => failed.code }
+  }
+  word_set(self.h,40,error)
+  error==0
+}
+// pour writes to a pipe or a device. The command that does it can only reach a
+// file that this process has open through its number.
+fn pour(path data:Bytes)->Bool = {
+  flush_stdout()
+  let mut args=Vec[Bytes]()
+  args.push("/bin/sh")
+  args.push("-c")
+  args.push("case $0 in /dev/fd/*|/proc/self/fd/*) cat >\"/proc/$PPID/fd/${0##*/}\";; *) cat >\"$0\";; esac")
+  args.push(path)
+  let report:Report=capture(args,data)
+  report.status==Exited(0)
+}
+fn read_link(path:Bytes)->Bytes = {
+  let mut args=Vec[Bytes]()
+  args.push("/usr/bin/readlink")
+  args.push("-n")
+  args.push("--")
+  args.push(path)
+  let report:Report=capture(args,"")
+  report.stdout
 }
 fn make_dirs(path:Bytes)->Bool = {
   let mut args=Vec[Bytes]()
   args.push("/bin/mkdir")
   args.push("-p")
+  args.push("--")
   args.push(path)
   let report:Report=capture(args,"")
   report.status==Exited(0)

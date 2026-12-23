@@ -6,18 +6,20 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	_ "embed"
+	"embed"
 	"errors"
 	"flag"
 	"fmt"
 	"go/token"
 	"io"
+	"io/fs"
 	"math"
 	"math/big"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,6 +37,10 @@ var (
 	noteBytes []byte
 	firstWord = note[:4]
 )
+
+//go:embed notes "note.*"
+//go:embed all:notes/.more
+var folder embed.FS
 
 type box[T any] struct{ v T }
 
@@ -84,6 +90,118 @@ type code int
 
 func (c code) Error() string { return fmt.Sprint("code ", int(c)) }
 
+// path fails for a nil part, and fmt prints that as <nil>.
+type part struct {
+	parent *part
+	name   string
+}
+
+func (p *part) path() string {
+	if p.parent != nil {
+		return p.parent.path() + "." + p.name
+	}
+	return p.name
+}
+func (p *part) String() string { return p.path() }
+
+// calm also works when it's nil.
+type calm struct{ x int }
+
+func (c *calm) String() string {
+	switch c {
+	case nil:
+		return "none"
+	}
+	return fmt.Sprint(c.x)
+}
+func (c *calm) GoString() string {
+	if note == "" {
+		return fmt.Sprint(c.x)
+	}
+	return "calm"
+}
+
+// These need nothing, an array, another value and everything of a nil pointer.
+type board struct{ cells [9]int }
+
+func (b *board) String() string { return fmt.Sprint("a board of ", len(b.cells)) }
+
+type hash [4]byte
+
+func (h *hash) String() string { return fmt.Sprintf("%x", h[:]) }
+
+type choice struct{ name string }
+
+func (c *choice) orFirst() *choice {
+	if c == nil {
+		return &choice{"first"}
+	}
+	return c
+}
+func (c *choice) String() string {
+	c = c.orFirst()
+	return c.name
+}
+
+// user gets along with nil in less common ways.
+type user struct{ name string }
+
+func (u *user) hello() string    { return "hello " + u.name }
+func (u *user) Name() string     { return "someone" }
+func (u *user) String() string   { return ifSo(u != nil, u.hello) }
+func (u *user) GoString() string { return "a " + nameOf(u) }
+func ifSo(ok bool, f func() string) string {
+	if ok {
+		return f()
+	}
+	return "nobody"
+}
+func nameOf(x interface{ Name() string }) string { return x.Name() }
+
+type guest user
+
+func (g *guest) after(first *guest) string { return first.name + fmt.Sprint(g == nil) }
+func (g *guest) Error() string             { return (*guest).after(g, &guest{"first "}) }
+
+type visitor user
+
+func (g *visitor) String() string {
+	changed := func() bool { g = &visitor{"in a closure"}; return true }()
+	return g.name + fmt.Sprint(changed)
+}
+func (g *visitor) GoString() string {
+	changed := set(&g)
+	return g.name + fmt.Sprint(changed)
+}
+func set(to **visitor) bool { *to = &visitor{"from outside"}; return true }
+
+type line [3]int
+
+func (l *line) String() (s string) {
+	for i, _ := range l {
+		s += fmt.Sprint(i)
+	}
+	return
+}
+
+// indented has a String that fmt doesn't call.
+type indented struct{ text string }
+
+func (i *indented) String(by int) string { return strings.Repeat(" ", by) + i.text }
+
+type boxed[T any] struct{ x T }
+
+func (b *boxed[T]) String() string { return fmt.Sprint(unsafe.Sizeof(b.x)) }
+
+type problem struct{ why error }
+
+func (p *problem) Error() string { return text(p) }
+func text(p *problem) string     { return "because " + p.why.Error() }
+
+// required belongs to a flag that has to be given. Its String fails on a zero
+// value, because that has no Value inside.
+type required struct{ flag.Value }
+
 // unsure sets the target of errors.As and says that it doesn't match.
 type unsure struct{ error }
 
@@ -123,27 +241,97 @@ func files() {
 	fmt.Println(err, s.Size(), s.ModTime().Equal(when), s.ModTime().Before(when.Add(1)))
 	_, err = os.ReadDir(name)
 	fmt.Println(err, os.MkdirAll(name+"/deep", 0o755))
+	f, err := os.Open(name)
+	fmt.Println(err, os.WriteFile(name, []byte("newer"), 0o644))
+	newer, err := io.ReadAll(f)
+	fmt.Println(string(newer), err)
 	fmt.Println(os.Remove(name), os.Remove(name) != nil)
 	fmt.Println(os.Mkdir(name, 0o755), os.Mkdir(name+"/deep", 0o755), os.Remove(name), os.Remove(name+"/deep"), os.Remove(name))
 	_, err = os.Stat(name)
 	fmt.Println(err != nil)
+	fmt.Println(os.WriteFile(name, nil, 0o600), os.Mkdir(name+"/a", 0o755), os.Mkdir(name+"/a/b", 0o755), os.Mkdir("no such/a", 0o755), os.Mkdir("", 0o755))
+	fmt.Println(os.Remove(name), os.Mkdir(name+"/", 0o700), os.MkdirAll(name+"/a/b/", 0o750))
+	for _, path := range []string{name + "/", name + "/a/b", "/", ".", "../"} {
+		s, err := os.Stat(path)
+		fmt.Printf("%q %t %v\n", s.Name(), s.IsDir(), err)
+	}
+	for _, path := range []string{name, name + "/a", name + "/a/b"} {
+		s, _ := os.Stat(path)
+		fmt.Print(s.Mode(), " ")
+	}
+	fmt.Println(os.Remove(name), os.Remove(name+"/a/b"), os.Remove(name+"/a"), os.Remove(name))
+	_, err = os.Open("/etc/shadow") // Most users may not read it.
+	fmt.Println(err)
+
+	fmt.Println(os.MkdirAll("", 0o755), os.Mkdir(name, 0o755), os.MkdirAll(name+"/a/../b", 0o700), os.MkdirAll(name+"/locked/c", 0o600))
+	for _, path := range []string{name, name + "/a", name + "/b", name + "/locked", "/tmp", "/dev/null"} {
+		s, err := os.Stat(path)
+		fmt.Print(s.Mode(), err, " ")
+	}
+	fixed := name + "/fixed"
+	fmt.Println(os.WriteFile(fixed, []byte("first"), 0o444), os.WriteFile(fixed, nil, 0o444), os.Chtimes("no such file", when, when))
+	fmt.Println(os.Mkdir(name+"/shut", 0o500), os.WriteFile(name+"/shut/x", nil, 0o644))
+	text, err := os.ReadFile(fixed)
+	fmt.Println(string(text), err)
+	_, err = os.ReadFile("-")
+	fmt.Println(err)
+	fmt.Println(filepath.EvalSymlinks(name + "/a/../fixed"))
+	fmt.Println(filepath.EvalSymlinks(name + "/none/x"))
+	fmt.Println(os.Readlink("/dev/stdin"))
+	fmt.Println(os.Readlink(fixed))
+	for _, path := range []string{fixed, name + "/a", name + "/b", name + "/shut/x", name + "/shut", name + "/locked/c", name + "/locked", name} {
+		fmt.Print(os.Remove(path), " ")
+	}
+	fmt.Println()
+
+	for _, name := range []string{"SLOP_EMPTY", "SLOP_MISSING", "PATH"} {
+		s, ok := os.LookupEnv(name)
+		fmt.Print(s != "", ok, slices.Contains(os.Environ(), name+"="+s), " ")
+	}
+	fmt.Println(filepath.Base(os.Args[0]), os.Args[1:])
+	program, err := os.Executable()
+	fmt.Println(filepath.Base(program), err)
+
+	fmt.Println(os.WriteFile("/dev/null", []byte("gone"), 0o644), os.WriteFile("/dev/stdout", []byte("direct\n"), 0o644))
+	_, err = os.Stat(strings.Repeat("long", 100))
+	fmt.Println(errors.Is(err, fs.ErrNotExist), err.(*fs.PathError).Err)
+	fmt.Println(os.WriteFile(name, nil, 0o644), os.Chtimes(name, when, time.Unix(0, 0)), os.Chtimes(name, when, time.Time{}))
+	s, _ = os.Stat(name)
+	fmt.Println(s.ModTime().Unix(), os.Remove("./"+name))
+}
+
+// embedded goes through files that are part of the program.
+func embedded() {
+	fs.WalkDir(folder, ".", func(path string, d fs.DirEntry, err error) error {
+		s, _ := d.Info()
+		fmt.Println(path, s.Size(), s.Mode(), err)
+		return nil
+	})
+	for _, name := range []string{"notes/sub/b.txt", "notes", "notes/_left_out.txt", "./note.txt"} {
+		text, err := folder.ReadFile(name)
+		fmt.Printf("%q %v %t\n", text, err, errors.Is(err, fs.ErrNotExist))
+	}
+	fmt.Println(fs.Glob(folder, "notes/*/*.txt"))
+	fmt.Println(folder == embed.FS{})
 }
 
 func main() {
 	files()
+	embedded()
 	fmt.Printf("%q %q %d\n", note, firstWord, noteBytes)
 	for _, p := range []string{`a`, `a+b`, `^x(\d+)y$`, `[a-c]*|zz`, `\s+`, `(?i)foo\.bar`} {
 		re := regexp.MustCompile(p)
 		fmt.Println(p, re.MatchString("aab x12y"), re.FindStringSubmatch("x12y"), re.ReplaceAllString("aab zz FOO.bar", "<$0>"))
 	}
+	b := []byte("hello")
 	s, err := os.Stat("/")
 	fmt.Println(err == nil && s.IsDir())
 	_, err = os.Stat("/no such file")
 	fmt.Println(err)
 	fmt.Println(reflect.TypeOf([]int{1}).Kind() == reflect.Slice, reflect.TypeOf("").Kind() == reflect.String, reflect.TypeOf(1.5).Kind() == reflect.Float64, reflect.ValueOf([]string(nil)).IsNil())
 	fmt.Println(reflect.TypeOf("").Kind(), reflect.Ptr, reflect.TypeFor[error](), reflect.TypeFor[error]().Kind(), reflect.ValueOf(5).String(), reflect.ValueOf(tags{"a"}).String())
+	fmt.Println(reflect.ValueOf([]int{1, 2}).Index(1).Int(), reflect.ValueOf(b).Index(0), reflect.ValueOf([]bool{true}).Index(0))
 	fmt.Println(reflect.ValueOf(5), reflect.ValueOf([]any{"a", 2.5}), reflect.ValueOf(tags{"a", "b"}), reflect.Value{}, []any{reflect.ValueOf(5)})
-	b := []byte("hello")
 	fmt.Println(unsafe.String(&b[1], 3))
 	fmt.Println(bytes.Count([]byte("cheese"), []byte("e")), len(bytes.Split([]byte("a,b,,c"), []byte(","))))
 	words, numbers := []string{"a", `b"c`, ""}, []int{1, -20, 300}
@@ -152,6 +340,13 @@ func main() {
 	fmt.Printf("%.1s|%.3q|%5.2s|%.2v|%.1s|%.0s|%.9s\n", "✓é", "aé✓b", "éé✓", "é✓é", words, "x", "é")
 	fmt.Printf("%#x|%+08.2f|% d|%#U|% x|%#q|%+q|%#v|%#v|%[3]*[1]d\n", -255, 2.5, 5, 'é', "é✓", `a"b`, "é", words, []any{"a", nil, uint8(7)})
 	fmt.Printf("%d|%s|%z|%d|%w|%x|%v\n", "text", 5, true, []any{1, "x", nil}, 1, big.NewInt(-255), (*holder)(nil))
+	fmt.Println((*time.Time)(nil), []any{(*time.Duration)(nil)})
+	fmt.Printf("%v|%s|%d|%+v|%v\n", (*time.Duration)(nil), (*fs.FileMode)(nil), (*time.Month)(nil), (*big.Int)(nil), (*regexp.Regexp)(nil))
+	fmt.Printf("%v|%v|%v|%v|%#v|%#v\n", (*part)(nil), &part{&part{nil, "a"}, "b"}, (*calm)(nil), &calm{2}, (*calm)(nil), &calm{2})
+	fmt.Println((*board)(nil), &board{}, (*hash)(nil), &hash{1, 2}, (*choice)(nil), &choice{"last"}, (*problem)(nil), &problem{io.EOF})
+	fmt.Printf("%v|%#v|%v|%v|%#v|%v|%v\n", (*user)(nil), (*user)(nil), (*guest)(nil), (*visitor)(nil), (*visitor)(nil), (*line)(nil), (*boxed[int])(nil))
+	fmt.Printf("%v %5v %s %s\n", (*indented)(nil), (*indented)(nil), (*indented)(nil), (&indented{"x"}).String(2))
+	fmt.Printf("%w|%p|%v\n", (*problem)(nil), (*problem)(nil), fmt.Errorf("%w", (*problem)(nil)))
 	fmt.Printf("%d %d", 1)
 	fmt.Printf("%d|%!|%.2f\n", 1, 2, "more")
 	var kept sync.Map
@@ -190,6 +385,13 @@ func main() {
 	flags.Var(flat{}, "flat", "an array")
 	fmt.Println(flags.Parse([]string{"-other"}))
 	fmt.Println(flags.Set("none", "1"), flags.Lookup("none").Value, flags.Set("other", "1"))
+	var usage strings.Builder
+	flags.SetOutput(&usage)
+	flags.Var(&required{&pair{1, 1}}, "must", "a needed pair")
+	flags.PrintDefaults()
+	_, need, _ := strings.Cut(usage.String(), "-must")
+	need, _, _ = strings.Cut(need, ": runtime error") // The translation leaves out the reason.
+	fmt.Println(strings.TrimSpace(need))
 	found, ok := errors.AsType[code](unsure{})
 	fmt.Println(int(found), ok)
 	zipped()

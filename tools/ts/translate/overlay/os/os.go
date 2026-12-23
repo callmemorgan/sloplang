@@ -3,6 +3,7 @@ package os
 import (
 	"io"
 	"io/fs"
+	"slices"
 	"syscall"
 	"time"
 )
@@ -11,10 +12,44 @@ var Args []string = args()
 
 func args() []string {
 	out := []string{"program"}
+	if all := listed("cmdline"); len(all) > 0 {
+		out[0] = all[0]
+	}
 	for i := 0; i < argCount(); i++ {
 		out = append(out, argAt(i))
 	}
 	return out
+}
+
+// listed gives what Linux says this program was started with. Each part ends in
+// a zero byte.
+func listed(what string) (out []string) {
+	text := readPath("/proc/self/" + what)
+	for at := 0; at < len(text); {
+		end := at
+		for end < len(text) && text[end] != 0 {
+			end++
+		}
+		out = append(out, text[at:end])
+		at = end + 1
+	}
+	return
+}
+
+// Environ leaves out the second entry for a name, like Go.
+func Environ() (out []string) {
+	seen := map[string]bool{}
+	for _, entry := range listed("environ") {
+		end := 0
+		for end < len(entry) && entry[end] != '=' {
+			end++
+		}
+		if entry != "" && (end == len(entry) || !seen[entry[:end]]) {
+			seen[entry[:end]] = true
+			out = append(out, entry)
+		}
+	}
+	return
 }
 
 //slop:isize(argc())
@@ -28,7 +63,7 @@ func argAt(i int) string
 type File struct {
 	fd   int
 	name string
-	text string
+	text string // the whole file, once read is set
 	read bool
 	at   int
 }
@@ -38,16 +73,59 @@ var Stdout = &File{fd: 1, name: "/dev/stdout"}
 var Stderr = &File{fd: 2, name: "/dev/stderr"}
 
 func Open(name string) (*File, error) {
-	if statMode(name) == 0 {
+	mode := statMode(name)
+	if mode == 0 {
 		return nil, &PathError{Op: "open", Path: name, Err: reason(name)}
+	} else if err := unreadable(name, mode); err != nil {
+		return nil, &PathError{Op: "open", Path: name, Err: err}
+	} else if name == Stdin.name && !isFile(mode) {
+		return &File{name: name}, nil
 	}
 	return &File{fd: 3, name: name}, nil
 }
 
-func (f *File) Name() string            { return f.name }
-func (f *File) Fd() uintptr             { return uintptr(f.fd) }
-func (f *File) Close() error            { return nil }
+// unreadable is the error for a file that the program may not read. Opening a
+// pipe or a device to find out could wait for someone else.
+func unreadable(name string, mode int) error {
+	switch {
+	case mode&0o170000 == 0o140000:
+		return syscall.ENXIO // Nobody can open a socket.
+	case mode&0o444 == 0o444:
+		return nil
+	case isFile(mode) || mode&0o170000 == 0o040000:
+		if n := openError(named(name)); n != 0 {
+			return failure(n)
+		}
+	case RealPath(name) != "" && !shell(`test -r "$0"`, name):
+		return syscall.EACCES
+	}
+	return nil
+}
+
+//slop:isize(open_error(name))
+func openError(name string) int
+
+// named is a path that Slop doesn't take for standard input.
+func named(path string) string {
+	if path == "-" {
+		return "./-"
+	}
+	return path
+}
+
+// shell runs a command that finds a path in $0.
+//
+//slop:run_quietly("/bin/sh","-c",command,path)
+func shell(command, path string) bool
+
+func (f *File) Name() string { return f.name }
+func (f *File) Fd() uintptr  { return uintptr(f.fd) }
+func (f *File) Close() error { return nil }
+
 func (f *File) Stat() (FileInfo, error) { return Stat(f.name) }
+
+//slop:next_input(usize(most))
+func nextInput(most int) string
 
 // load reads the whole file the first time.
 func (f *File) load() error {
@@ -62,7 +140,9 @@ func (f *File) load() error {
 }
 
 func (f *File) Read(b []byte) (int, error) {
-	if err := f.load(); err != nil {
+	if f.fd == 0 && !f.read {
+		return f.next(b)
+	} else if err := f.load(); err != nil {
 		return 0, err
 	}
 	if f.at >= len(f.text) && len(b) > 0 {
@@ -73,7 +153,36 @@ func (f *File) Read(b []byte) (int, error) {
 	return n, nil
 }
 
+// next reads what has arrived on standard input. If that's a file, it fills all
+// of b.
+func (f *File) next(b []byte) (n int, err error) {
+	for n < len(b) {
+		s := nextInput(len(b) - n)
+		n += copy(b[n:], s)
+		if s == "" || n < len(b) && !isFile(statMode(f.name)) {
+			break
+		}
+	}
+	f.at += n
+	if n > 0 || len(b) == 0 {
+		return n, nil
+	} else if readError() != 0 {
+		return 0, &PathError{Op: "read", Path: f.name, Err: failure(readError())}
+	}
+	return 0, io.EOF
+}
+
+func isFile(mode int) bool { return mode&0o170000 == 0o100000 }
+
 func (f *File) Seek(offset int64, whence int) (int64, error) {
+	if f.fd == 0 && !f.read {
+		mode := statMode(f.name)
+		if mode == 0 || RealPath(f.name) == DevNull {
+			return 0, nil // There is nothing to read, and so only one place to be.
+		} else if !isFile(mode) {
+			return 0, &PathError{Op: "seek", Path: f.name, Err: syscall.ESPIPE}
+		}
+	}
 	if err := f.load(); err != nil {
 		return 0, err
 	}
@@ -95,7 +204,7 @@ func (f *File) Seek(offset int64, whence int) (int64, error) {
 func (f *File) Readdirnames(n int) ([]string, error) {
 	entries, err := ReadDir(f.name)
 	if err != nil {
-		return nil, &SyscallError{Syscall: "getdents64", Err: reason(f.name)}
+		return nil, &PathError{Op: "readdirent", Path: f.name, Err: err.(*PathError).Err}
 	}
 	names := make([]string, len(entries))
 	for i, e := range entries {
@@ -115,7 +224,7 @@ func (e *SyscallError) Unwrap() error { return e.Err }
 //slop:print_bytes(s)
 func writeOut(s string)
 
-//slop:err_bytes(s)
+//slop:print_error(s)
 func writeErr(s string)
 
 func (f *File) WriteString(s string) (int, error) {
@@ -156,43 +265,66 @@ func isKind(err, kind error) bool {
 // reason works out why a file could not be opened.
 func reason(name string) error {
 	mode := statMode(name)
-	if mode&0o170000 == 0o040000 {
+	if mode == 0 {
+		return failure(statError())
+	} else if mode&0o170000 == 0o040000 {
 		return syscall.EISDIR
-	} else if mode != 0 {
-		return syscall.EACCES
 	}
-	for i := lastSlash(name); i > 0; i = lastSlash(name[:i]) {
-		if mode := statMode(name[:i]); mode&0o170000 == 0o040000 {
-			break
-		} else if mode != 0 {
-			return syscall.ENOTDIR
-		}
-	}
-	return syscall.ENOENT
+	return syscall.EACCES
 }
 
-//slop:read_all(name)
-func readAll(name string) string
+// failure is Go's error for a number from the system. The numbers above 34 are
+// others in the files that the translator picks for package syscall.
+func failure(number int) error {
+	switch {
+	case number == 36:
+		return syscall.ENAMETOOLONG
+	case number == 40:
+		return syscall.ELOOP
+	case number > 34:
+		return syscall.EIO
+	}
+	return syscall.Errno(number)
+}
 
+func readAll(name string) string { return readPath(named(name)) }
+
+//slop:read_all(name)
+func readPath(name string) string
+
+// readError is why the last read or write failed.
+//
 //slop:isize(word_get(self.h,40))
 func readError() int
 
 func ReadFile(name string) ([]byte, error) {
 	s := readAll(name)
-	if readError() != 0 {
-		err := reason(name)
+	if n := readError(); n != 0 {
+		op, err := "open", failure(n)
 		if err == syscall.EISDIR {
-			return nil, &PathError{Op: "read", Path: name, Err: err}
+			op = "read"
 		}
-		return nil, &PathError{Op: "open", Path: name, Err: err}
+		return nil, &PathError{Op: op, Path: name, Err: err}
 	}
 	return []byte(s), nil
 }
 
 const (
-	ModeDir     = fs.ModeDir
-	ModeSymlink = fs.ModeSymlink
-	ModePerm    = fs.ModePerm
+	ModeDir        = fs.ModeDir
+	ModeAppend     = fs.ModeAppend
+	ModeExclusive  = fs.ModeExclusive
+	ModeTemporary  = fs.ModeTemporary
+	ModeSymlink    = fs.ModeSymlink
+	ModeDevice     = fs.ModeDevice
+	ModeNamedPipe  = fs.ModeNamedPipe
+	ModeSocket     = fs.ModeSocket
+	ModeSetuid     = fs.ModeSetuid
+	ModeSetgid     = fs.ModeSetgid
+	ModeCharDevice = fs.ModeCharDevice
+	ModeSticky     = fs.ModeSticky
+	ModeIrregular  = fs.ModeIrregular
+	ModeType       = fs.ModeType
+	ModePerm       = fs.ModePerm
 
 	PathSeparator     = '/'
 	PathListSeparator = ':'
@@ -220,10 +352,28 @@ func (s *fileStat) Name() string { return s.name }
 func (s *fileStat) Size() int64  { return s.size }
 func (s *fileStat) Mode() fs.FileMode {
 	m := fs.FileMode(s.mode & 0o777)
-	if s.IsDir() {
+	switch s.mode & 0o170000 {
+	case 0o010000:
+		m |= fs.ModeNamedPipe
+	case 0o020000:
+		m |= fs.ModeDevice | fs.ModeCharDevice
+	case 0o040000:
 		m |= fs.ModeDir
-	} else if s.mode&0o170000 == 0o120000 {
+	case 0o060000:
+		m |= fs.ModeDevice
+	case 0o120000:
 		m |= fs.ModeSymlink
+	case 0o140000:
+		m |= fs.ModeSocket
+	}
+	if s.mode&0o4000 != 0 {
+		m |= fs.ModeSetuid
+	}
+	if s.mode&0o2000 != 0 {
+		m |= fs.ModeSetgid
+	}
+	if s.mode&0o1000 != 0 {
+		m |= fs.ModeSticky
 	}
 	return m
 }
@@ -241,6 +391,11 @@ func statMode(name string) int
 //slop:file_stat(self,name,false)
 func linkMode(name string) int
 
+// statError is why the last statMode or linkMode was 0.
+//
+//slop:isize(word_get(self.h,63))
+func statError() int
+
 //slop:isize(word_get(self.h,41))
 func statSize() int
 
@@ -252,18 +407,48 @@ func statNano() int
 
 func Stat(name string) (FileInfo, error) {
 	mode := statMode(name)
-	if mode == 0 {
-		return nil, &PathError{Op: "stat", Path: name, Err: reason(name)}
+	if mode == 0 && (name == Stdin.name || name == Stdout.name || name == Stderr.name) {
+		mode = statMode(DevNull) // Go opens that when it starts without one of them.
 	}
-	return &fileStat{name[lastSlash(name)+1:], mode, int64(statSize()), int64(statTime()), int64(statNano())}, nil
+	if mode == 0 {
+		return nil, &PathError{Op: "stat", Path: name, Err: failure(statError())}
+	}
+	return &fileStat{baseName(name), mode, int64(statSize()), int64(statTime()), int64(statNano())}, nil
 }
 
 func Lstat(name string) (FileInfo, error) {
 	mode := linkMode(name)
 	if mode == 0 {
-		return nil, &PathError{Op: "lstat", Path: name, Err: reason(name)}
+		return nil, &PathError{Op: "lstat", Path: name, Err: failure(statError())}
 	}
-	return &fileStat{name[lastSlash(name)+1:], mode, int64(statSize()), int64(statTime()), int64(statNano())}, nil
+	return &fileStat{baseName(name), mode, int64(statSize()), int64(statTime()), int64(statNano())}, nil
+}
+
+func baseName(path string) string {
+	path = trimSlashes(path)
+	if path == "/" {
+		return path
+	}
+	return path[lastSlash(path)+1:]
+}
+
+func trimSlashes(path string) string {
+	for len(path) > 1 && path[len(path)-1] == '/' {
+		path = path[:len(path)-1]
+	}
+	return path
+}
+
+// parentDir is where a file is. A name alone is in the working directory.
+func parentDir(path string) string {
+	switch i := lastSlash(path); i {
+	case -1:
+		return "."
+	case 0:
+		return "/"
+	default:
+		return path[:i]
+	}
 }
 
 func lastSlash(s string) int {
@@ -274,30 +459,66 @@ func lastSlash(s string) int {
 	return i
 }
 
-// Exit stops with a code below 256.
-func Exit(code int) {
-	setExit(code)
-	panic("exit")
-}
-
-//slop:word_set(self.h,43,usize(code)+1)
-func setExit(code int)
+// Exit is for calls outside main. In main, the translator takes care of it.
+// This isn't a panic, because a recover could catch that.
+//
+//slop:stop("os.Exit only works in main")
+func Exit(code int)
 
 //slop:env_value(name)
-func Getenv(name string) string
+func envValue(name string) string
+
+func Getenv(name string) string {
+	s, _ := lookup(name)
+	return s
+}
 
 func LookupEnv(name string) (string, bool) {
-	s := Getenv(name)
-	return s, s != ""
+	s, valid := lookup(name)
+	return s, s != "" || valid && slices.Contains(Environ(), name+"=")
 }
+
+func lookup(name string) (value string, valid bool) {
+	for i := 0; i < len(name); i++ {
+		if name[i] == '=' {
+			return "", false // This would find the name before the sign.
+		}
+	}
+	return envValue(name), true
+}
+
+func Executable() (string, error) { return RealPath("/proc/self/exe"), nil }
 
 //slop:working_dir()
 func workingDir() string
 
-func Getwd() (string, error) { return workingDir(), nil }
+func Getwd() (string, error) {
+	here := workingDir()
+	// Like Go, prefer the way in which the shell got here.
+	if dir := Getenv("PWD"); dir != here && dir != "" && dir[0] == '/' && RealPath(dir) == here {
+		return dir, nil
+	}
+	return here, nil
+}
 
 //slop:real_path(name)
 func RealPath(name string) string
+
+//slop:read_link(name)
+func readLink(name string) string
+
+func Readlink(name string) (string, error) {
+	mode := linkMode(name)
+	if mode == 0 {
+		return "", &PathError{Op: "readlink", Path: name, Err: reason(name)}
+	} else if mode&0o170000 != 0o120000 {
+		return "", &PathError{Op: "readlink", Path: name, Err: syscall.EINVAL}
+	}
+	if len(name) > 11 && name[:11] == "/proc/self/" {
+		return RealPath(name), nil // The command would read its own.
+	}
+	return readLink(name), nil
+}
 
 // listDir gives a kind and a name for each entry, each ending in a zero byte.
 //
@@ -321,19 +542,21 @@ func (e *dirEntry) Type() fs.FileMode {
 	case '3':
 		return fs.ModeSymlink
 	}
+	if s, err := e.Info(); err == nil {
+		return s.Mode().Type()
+	}
 	return fs.ModeIrregular
 }
-func (e *dirEntry) Info() (fs.FileInfo, error) { return Stat(e.dir + "/" + e.name) }
+func (e *dirEntry) Info() (fs.FileInfo, error) { return Lstat(e.dir + "/" + e.name) }
 func (e *dirEntry) String() string             { return fs.FormatDirEntry(e) }
 
 func ReadDir(path string) ([]DirEntry, error) {
 	s := listDir(path)
 	if s == "" {
-		err := reason(path)
-		switch err {
-		case syscall.EISDIR:
-			err = syscall.EACCES
-		case syscall.EACCES:
+		mode, err := statMode(path), error(syscall.EACCES)
+		if mode == 0 {
+			err = failure(statError())
+		} else if mode&0o170000 != 0o040000 {
 			err = syscall.ENOTDIR
 		}
 		return nil, &PathError{Op: "open", Path: path, Err: err}
@@ -354,28 +577,90 @@ func ReadDir(path string) ([]DirEntry, error) {
 //slop:save_slice(self,path,data)
 func saveFile(path string, data []byte) bool
 
+// pour writes to a pipe or a device, which a new file can't replace.
+//
+//slop:pour(path,data)
+func pour(path, data string) bool
+
+// numbered says whether pour can find an open file that has no path.
+func numbered(path string) bool {
+	return len(path) > 8 && path[:8] == "/dev/fd/" || len(path) > 14 && path[:14] == "/proc/self/fd/"
+}
+
+// replaceOpen writes to a place that others may have open, so it has to stay the
+// same one. If that is a file, it loses what's in it first.
+func replaceOpen(path, name string, data []byte) error {
+	if !pour(path, string(data)) {
+		return &PathError{Op: "open", Path: name, Err: syscall.EACCES}
+	}
+	return nil
+}
+
 // WriteFile replaces a file with a new one that only its owner can read. When
 // the program ends, atExit gives each of them the permissions of the old file,
 // or the ones asked for.
 func WriteFile(path string, data []byte, perm FileMode) error {
-	mode := linkMode(path)
+	switch path {
+	case Stdout.name, "/dev/fd/1", "/proc/self/fd/1":
+		if !isFile(statMode("/dev/fd/1")) {
+			writeOut(string(data))
+			return nil
+		}
+		return replaceOpen("/dev/fd/1", path, data)
+	case Stderr.name, "/dev/fd/2", "/proc/self/fd/2":
+		if !isFile(statMode("/dev/fd/2")) {
+			writeErr(string(data))
+			return nil
+		}
+		return replaceOpen("/dev/fd/2", path, data)
+	}
+	name, mode := path, linkMode(path)
 	if mode&0o170000 == 0o120000 {
-		path, mode = RealPath(path), statMode(path)
+		mode = statMode(path)
+		if real := RealPath(path); real != "" {
+			path = real
+		} else if mode == 0 {
+			return &PathError{Op: "open", Path: name, Err: reason(path)}
+		} else if !numbered(path) {
+			return &PathError{Op: "open", Path: name, Err: syscall.ENOENT}
+		}
+	}
+	if folder := mode&0o170000 == 0o040000; mode != 0 && !folder {
+		// A new file could replace one that the program must not write to.
+		if mode&0o200 == 0 && !shell(`test -w "$0"`, path) {
+			return &PathError{Op: "open", Path: name, Err: syscall.EACCES}
+		} else if !isFile(mode) {
+			return replaceOpen(path, name, data)
+		}
 	}
 	if !saveFile(path, data) {
-		return &PathError{Op: "open", Path: path, Err: reason(path)}
+		op, err := "open", failure(readError())
+		switch err {
+		case syscall.EINVAL:
+			err = reason(path) // It doesn't end in the name of a file.
+		case syscall.EPERM:
+			err = syscall.EACCES // Somebody else owns the old file.
+		case syscall.ENOSPC, syscall.EIO:
+			op = "write"
+		}
+		return &PathError{Op: op, Path: name, Err: err}
+	}
+	if real := RealPath(path); real != "" {
+		path = real // It can have several names.
 	}
 	if replaced[path] {
 		return nil
 	}
-	replaced[path] = true
 	// chmod leaves out the bits in the umask when nobody is named.
-	change := map[FileMode]string{0o666: "=rw", 0o777: "=rwx"}[perm]
+	change := "=rwx" + without(perm)
 	if mode != 0 {
-		change = octal(mode & 0o777)
-	} else if change == "" {
-		change = octal(int(perm & 0o777))
+		change, perm = octal(mode&0o777), FileMode(mode)
 	}
+	if perm&0o600 != 0o600 {
+		chmod(change, []string{path}) // The next read or write has to fail.
+		return nil
+	}
+	replaced[path] = true
 	for _, list := range written {
 		if list.change == change {
 			list.paths = append(list.paths, path)
@@ -410,32 +695,64 @@ func atExit() {
 func chmod(change string, paths []string) bool
 
 func Mkdir(path string, perm FileMode) error {
-	if linkMode(path) != 0 {
-		return &PathError{Op: "mkdir", Path: path, Err: syscall.EEXIST}
+	name := trimSlashes(path)
+	parent := parentDir(name)
+	var err error = syscall.EACCES
+	switch {
+	case linkMode(name) != 0:
+		err = syscall.EEXIST
+	case statError() != 2 || name == "" || statMode(parent) == 0:
+		err = failure(statError())
+	case makeDirs(name):
+		limit(name, perm)
+		return nil
 	}
-	if parent := path[:max(lastSlash(path), 0)]; parent != "" && statMode(parent) == 0 {
-		return &PathError{Op: "mkdir", Path: path, Err: syscall.ENOENT}
+	return &PathError{Op: "mkdir", Path: path, Err: err}
+}
+
+// limit takes away what perm doesn't allow from a new directory. The umask has
+// already done its part.
+func limit(name string, perm FileMode) {
+	if change := without(perm | ^FileMode(statMode(name))); change != "" {
+		chmod(change[1:], []string{name})
 	}
-	return MkdirAll(path, perm)
+}
+
+// without tells chmod to take away the bits that perm doesn't have.
+func without(perm FileMode) (change string) {
+	for i := 0; i < 9; i++ {
+		if perm>>(8-i)&1 == 0 {
+			change += "," + "ugo"[i/3:i/3+1] + "-" + "rwx"[i%3:i%3+1]
+		}
+	}
+	return
 }
 
 //slop:make_dirs(path)
 func makeDirs(path string) bool
 
 func MkdirAll(path string, perm FileMode) error {
-	if makeDirs(path) {
+	// One command makes them all if there is nothing to take away.
+	if perm&0o777 == 0o777 && path != "" && makeDirs(path) {
 		return nil
 	}
-	// Name the first directory that couldn't be made, or the file in its place.
-	end := 1
-	for end < len(path) && (path[end] != '/' || isDir(path[:end])) {
-		end++
+	// The rest is Go's own way.
+	if mode := statMode(path); mode != 0 {
+		if mode&0o170000 == 0o040000 {
+			return nil
+		}
+		return &PathError{Op: "mkdir", Path: path, Err: syscall.ENOTDIR}
 	}
-	err := syscall.EACCES
-	if statMode(path[:end]) != 0 {
-		err = syscall.ENOTDIR
+	if parent := path[:max(lastSlash(trimSlashes(path)), 0)]; parent != "" {
+		if err := MkdirAll(parent, perm); err != nil {
+			return err
+		}
 	}
-	return &PathError{Op: "mkdir", Path: path[:end], Err: err}
+	err := Mkdir(path, perm)
+	if err != nil && linkMode(path)&0o170000 == 0o040000 {
+		return nil // The path ends in a dot.
+	}
+	return err
 }
 
 func isDir(path string) bool { return statMode(path)&0o170000 == 0o040000 }
@@ -454,15 +771,32 @@ func removeDir(path string) bool
 
 func Remove(path string) error {
 	if linkMode(path)&0o170000 == 0o040000 {
+		err := syscall.EACCES
 		if removeDir(path) {
 			return nil
-		} else if len(listDir(path)) > 1 {
-			return &PathError{Op: "remove", Path: path, Err: syscall.ENOTEMPTY}
+		} else if len(listDir(path)) > 1 && shell(`test -w "$0"`, parentDir(trimSlashes(path))) {
+			err = syscall.ENOTEMPTY
 		}
-		return &PathError{Op: "remove", Path: path, Err: syscall.EACCES}
+		return &PathError{Op: "remove", Path: path, Err: err}
+	}
+	real := path
+	if isFile(linkMode(path)) {
+		real = RealPath(path)
 	}
 	if !remove(path) {
 		return &PathError{Op: "remove", Path: path, Err: reason(path)}
+	}
+	if replaced[real] {
+		// Something else can take its name before the program ends.
+		delete(replaced, real)
+		for _, list := range written {
+			for i, name := range list.paths {
+				if name == real {
+					list.paths = append(list.paths[:i], list.paths[i+1:]...)
+					break
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -471,15 +805,32 @@ func Remove(path string) error {
 func touch(when, path string) bool
 
 func Chtimes(path string, read, changed time.Time) error {
+	if statMode(path) == 0 {
+		return &PathError{Op: "chtimes", Path: path, Err: reason(path)}
+	}
+	if changed.IsZero() {
+		return nil // It keeps the time that it has.
+	}
+	whole, part, sign := changed.Unix(), changed.Nanosecond(), ""
+	if whole < 0 {
+		whole, sign = -whole, "-"
+		if part > 0 {
+			whole, part = whole-1, 1e9-part
+		}
+	}
 	digits := []byte("000000000")
-	for i, n := 8, changed.Nanosecond(); n > 0; i, n = i-1, n/10 {
-		digits[i] = byte('0' + n%10)
+	for i := 8; part > 0; i, part = i-1, part/10 {
+		digits[i] = byte('0' + part%10)
 	}
-	seconds := ""
-	for n := changed.Unix(); n > 0; n /= 10 {
-		seconds = string(rune('0'+n%10)) + seconds
+	seconds := string(rune('0' + whole%10))
+	for whole /= 10; whole > 0; whole /= 10 {
+		seconds = string(rune('0'+whole%10)) + seconds
 	}
-	if !touch("@"+seconds+"."+string(digits), path) {
+	name := path
+	if path[0] == '-' {
+		name = "./" + path // not an option
+	}
+	if !touch("@"+sign+seconds+"."+string(digits), name) {
 		return &PathError{Op: "chtimes", Path: path, Err: reason(path)}
 	}
 	return nil

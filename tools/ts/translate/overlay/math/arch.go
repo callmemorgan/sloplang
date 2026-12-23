@@ -1,5 +1,20 @@
 package math
 
+// Go reads the bits of a number through its address. Here that would take new
+// memory on every call, and a float32 doesn't have its 32 bits in memory.
+//
+//slop:u64(f64_word(f))
+func Float64bits(f float64) uint64
+
+//slop:word_f64(usize(b))
+func Float64frombits(b uint64) float64
+
+//slop:single_bits(f)
+func Float32bits(f float32) uint32
+
+//slop:bits_single(b)
+func Float32frombits(b uint32) float32
+
 // The steps below are those of Go's assembly for x86-64, because the plain
 // versions of Exp and Log can differ from it in the last digit. Pow and others
 // use them too.

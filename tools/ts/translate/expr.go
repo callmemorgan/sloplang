@@ -519,6 +519,10 @@ func (f *fn) field(p place, i int) place {
 	t := st.Field(i).Type()
 	r := f.c.rep(t)
 	if p.r.k == kEmpty {
+		if p.kind == inMap {
+			p.v = f.load(p)
+			p.v.st = 2 // The map or the key can come from a call.
+		}
 		f.drop(p.v)
 		return place{kind: asValue, v: f.zeroEx(t), r: r, t: t}
 	}
@@ -551,6 +555,7 @@ func (f *fn) address(p place) ex {
 			return v
 		}
 		if p.r.k == kEmpty {
+			f.discard(v)
 			return atom("1", 0, repPtr)
 		}
 		return ex{s: f.c.boxer(p.r) + "(" + v.s + ")", p: pAtom, st: 2, r: repPtr}
@@ -1096,7 +1101,7 @@ func (f *fn) unary(e *ast.UnaryExpr) ex {
 		return f.expr(e.X)
 	case token.SUB:
 		v := f.expr(e.X)
-		if v.r.k == kReal || v.lit {
+		if v.r.k == kReal || v.lit && v.r.signed {
 			return ex{s: "-" + v.at(pAtom), p: pUn, st: v.st, r: v.r}
 		}
 		return ex{s: "0 -% " + v.at(pMul), p: pAdd, st: v.st, r: v.r}
@@ -1163,7 +1168,20 @@ func (f *fn) binary(e *ast.BinaryExpr) ex {
 		return ex{s: v[0].at(pCmp+1) + e.Op.String() + v[1].at(pCmp+1), p: pCmp, st: worst(v...), r: repBool}
 	}
 	v := f.operands(func() ex { return f.expr(e.X) }, func() ex { return f.right(e.Op, e.Y) })
-	return f.arith(e, e.Op, v[0], v[1])
+	return f.single(f.arith(e, e.Op, v[0], v[1]), f.typeOf(e))
+}
+
+// single rounds a result that is a float32.
+func (f *fn) single(v ex, t types.Type) ex {
+	if isSingle(t) {
+		return ex{s: "single(" + v.s + ")", p: pAtom, st: v.st, r: v.r}
+	}
+	return v
+}
+
+func isSingle(t types.Type) bool {
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Kind() == types.Float32
 }
 
 func (f *fn) arith(n ast.Node, op token.Token, a, b ex) ex {

@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"reflect"
 	"slices"
 )
 
@@ -84,7 +85,7 @@ func findThrowing(c *ctx) *throwing {
 				}
 				for _, e := range list {
 					if to := q.Info.Types[e]; isTypeParam(to.Type) {
-						t.caught = append(t.caught, p.typeArgs(types.Unalias(to.Type).(*types.TypeParam).Index())...)
+						t.caught = append(t.caught, p.typeArgs()...)
 					} else if !to.IsNil() && !types.IsInterface(to.Type) {
 						t.caught = append(t.caught, to.Type)
 					}
@@ -306,16 +307,18 @@ func (t *throwing) embeds(q *pkg, s *ast.StructType) {
 	}
 }
 
-// typeArgs lists the types that generic code in the program's own modules gets
-// for its type parameter i. Some may belong to other generic code.
-func (p *program) typeArgs(i int) (out []types.Type) {
+// typeArgs lists the types that generic code in the program's own modules gets.
+// It doesn't matter for which parameter, because generic code can pass them on.
+func (p *program) typeArgs() (out []types.Type) {
 	for _, q := range p.all {
 		if !q.Module {
 			continue
 		}
 		for _, in := range q.Info.Instances {
-			if i < in.TypeArgs.Len() && !types.IsInterface(in.TypeArgs.At(i)) {
-				out = append(out, in.TypeArgs.At(i))
+			for a := range in.TypeArgs.Types() {
+				if !types.IsInterface(a) {
+					out = append(out, a)
+				}
 			}
 		}
 	}
@@ -324,6 +327,9 @@ func (p *program) typeArgs(i int) (out []types.Type) {
 
 // signature gives the function behind a type or a type parameter, if any.
 func signature(t types.Type) *types.Signature {
+	if t == nil {
+		return nil // The library can use something that the overlay lacks.
+	}
 	if p, ok := types.Unalias(t).(*types.TypeParam); ok {
 		return behind(p.Constraint())
 	}
@@ -517,13 +523,52 @@ func (t *throwing) loop(q *pkg, s *ast.RangeStmt) bool {
 	return sig != nil && (t.bodies[s] != nil && t.bodies[s].throws || t.value(sig))
 }
 
+// catches says whether a recover may ask for a type.
 func (t *throwing) catches(x types.Type) bool {
-	for _, c := range t.caught {
-		if types.Identical(c, x) {
-			return true
-		}
+	return slices.ContainsFunc(t.caught, func(c types.Type) bool { return fits(c, x) })
+}
+
+// fits says whether two types can be the same once generic code has its types.
+// All instances of a generic type count as one, and so do those of a type
+// inside a generic function. A panic that nothing recovers still stops the
+// program, so a wrong yes only costs time.
+func fits(a, b types.Type) bool {
+	a, b = types.Unalias(a), types.Unalias(b)
+	if isTypeParam(a) || isTypeParam(b) || types.Identical(a, b) {
+		return true
 	}
-	return false
+	if x, ok := a.(*types.Named); ok {
+		y, ok := b.(*types.Named)
+		return ok && x.Obj().Pkg() == y.Obj().Pkg() && x.Obj().Pos() == y.Obj().Pos()
+	}
+	x, y := parts(a), parts(b)
+	return len(x) > 0 && reflect.TypeOf(a) == reflect.TypeOf(b) && slices.EqualFunc(x, y, fits)
+}
+
+// parts lists the types that a type is made of.
+func parts(t types.Type) (out []types.Type) {
+	switch t := t.(type) {
+	case *types.Map:
+		return []types.Type{t.Key(), t.Elem()}
+	case *types.Struct:
+		for v := range t.Fields() {
+			out = append(out, v.Type())
+		}
+	case *types.Signature:
+		for v := range t.Params().Variables() {
+			out = append(out, v.Type())
+		}
+		for v := range t.Results().Variables() {
+			out = append(out, v.Type())
+		}
+	case *types.Interface:
+		for m := range t.Methods() {
+			out = append(out, m.Type())
+		}
+	case interface{ Elem() types.Type }:
+		return []types.Type{t.Elem()}
+	}
+	return
 }
 
 // checked follows a call that can throw with the way out. A panic in a go
@@ -548,7 +593,7 @@ func (f *fn) checked(e *ast.CallExpr, v ex) ex {
 }
 
 // uncaught stops the program if a thrown value has nowhere left to go.
-const uncaught = "if word_get(self.h,2)!=0 { trap(\"panic\") }"
+const uncaught = "uncaught()"
 
 func (f *fn) unwindIfThrown() {
 	f.line("if word_get(self.h,2)!=0 {")

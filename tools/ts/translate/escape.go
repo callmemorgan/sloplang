@@ -278,7 +278,7 @@ func (f *fn) wholes(root ast.Node, local func(types.Object) types.Object, mark f
 			case *ast.StarExpr, *ast.IncDecStmt, *ast.BinaryExpr: // A comparison only looks at it.
 				return true
 			case *ast.RangeStmt:
-				if a, ok := f.typeOf(e).Underlying().(*types.Array); ok && p.X == e && !f.c.rep(a.Elem()).holdsArray() {
+				if a, ok := f.typeOf(e).Underlying().(*types.Array); ok && p.X == e && !f.mayHoldArray(a.Elem()) {
 					return true
 				}
 			case *ast.UnaryExpr:
@@ -298,9 +298,23 @@ func (f *fn) wholes(root ast.Node, local func(types.Object) types.Object, mark f
 			}
 			break
 		}
-		if f.c.rep(f.typeOf(e)).holdsArray() {
+		if f.mayHoldArray(f.typeOf(e)) {
 			mark(o, returned)
 		}
 		return true
 	})
+}
+
+// mayHoldArray says yes for a type that lacks something in the overlay. Only
+// the statement that needs the type can't be translated then.
+func (f *fn) mayHoldArray(t types.Type) (yes bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			if _, ok := r.(unknown); !ok {
+				panic(r)
+			}
+			yes = true
+		}
+	}()
+	return f.c.rep(t).holdsArray()
 }

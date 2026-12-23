@@ -69,7 +69,7 @@ func (f *fn) stmt(s ast.Stmt, label string) bool {
 		if v.r.k == kReal {
 			one = "1.0"
 		}
-		f.save(p, f.arith(s, op, v, ex{s: one, p: pAtom, lit: true, r: v.r}))
+		f.save(p, f.single(f.arith(s, op, v, ex{s: one, p: pAtom, lit: true, r: v.r}), p.t))
 	case *ast.DeclStmt:
 		f.declaration(s.Decl.(*ast.GenDecl))
 	case *ast.BlockStmt:
@@ -262,7 +262,7 @@ func (f *fn) assignment(s *ast.AssignStmt) {
 			token.XOR_ASSIGN: token.XOR, token.SHL_ASSIGN: token.SHL, token.SHR_ASSIGN: token.SHR, token.AND_NOT_ASSIGN: token.AND_NOT}[s.Tok]
 		p := f.steady(f.place(s.Lhs[0]))
 		v := f.operands(func() ex { return f.load(p) }, func() ex { return f.right(op, s.Rhs[0]) })
-		f.save(p, f.arith(s, op, v[0], v[1]))
+		f.save(p, f.single(f.arith(s, op, v[0], v[1]), p.t))
 		return
 	}
 	if len(s.Rhs) == 1 && len(s.Lhs) > 1 {
@@ -338,6 +338,9 @@ func (f *fn) assignOne(l, r ast.Expr) {
 			if x, ok := ast.Unparen(r).(*ast.IndexExpr); ok {
 				if _, ok := f.typeOf(x.X).Underlying().(*types.Slice); ok {
 					v := f.operands(func() ex { return f.expr(x.X) }, func() ex { return f.indexValue(x.Index) })
+					if v[0].st == 2 {
+						v[0] = f.spill(v[0], "list")
+					}
 					f.line("let %s=within(%s,%s.len)", f.fresh("unused"), v[1].s, v[0].at(pAtom))
 					return
 				}

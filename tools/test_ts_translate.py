@@ -1,8 +1,10 @@
 """Translated Go programs print what Go prints."""
 
+import contextlib
 import os
 import pathlib
 import re
+import select
 import shutil
 import subprocess
 import sys
@@ -19,15 +21,28 @@ SOURCE = ROOT / "tools/ts/translate"
 MISSING = """package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"reflect"
+	"unsafe"
 )
+
+type fail struct{}
 
 func name(m reflect.Method) string { return m.Name }
 
+// valid has a recover for a type. That makes the translator look for panics everywhere.
+func valid(s string) (ok bool) {
+	defer func() { _, ok = recover().(fail) }()
+	if s == "" {
+		panic(fail{})
+	}
+	return json.Valid([]byte(s))
+}
+
 func main() {
-	fmt.Println("first")
+	fmt.Println("first", valid(""))
 	if len(os.Args) > 1 {
 		fmt.Println("second")
 		fmt.Println(len(os.Args) > 5 && reflect.DeepEqual(os.Args, os.Environ()))
@@ -35,6 +50,14 @@ func main() {
 	}
 	if len(os.Args) > 5 {
 		fmt.Println(name(reflect.Method{}))
+	}
+	if len(os.Args) > 6 {
+		file, err := os.Create("later")
+		fmt.Println(file.Name(), err)
+	}
+	if len(os.Args) > 7 {
+		one := [2]float32{1, 2}
+		fmt.Println(*(*uint32)(unsafe.Pointer(&one[0])), *(*[2]uint32)(unsafe.Pointer(&one)))
 	}
 	fmt.Println("last")
 }
@@ -49,23 +72,84 @@ import (
 	"fmt"
 	"image"
 	_ "image/png"
+	"log"
+	"os"
 	_ "time/tzdata"
 )
 
 func main() {
+	log.New(os.Stdout, "", log.Lshortfile).Print("started") // Go would name this line.
 	_, name, err := image.DecodeConfig(bytes.NewReader([]byte("\\x89PNG\\r\\n\\x1a\\n")))
 	fmt.Println(name, err)
 }
 """
 
-EMBEDS = """package main
+TALKS = """package main
 
-import "embed"
+import (
+	"bufio"
+	"fmt"
+	"os"
+)
 
-//go:embed go.mod
-var files embed.FS
+func reason() string {
+	fmt.Print("second ")
+	return "third"
+}
 
-func main() { println(files.ReadFile("go.mod")) }
+func main() {
+	if len(os.Args) > 2 {
+		fmt.Print("lost")
+		fmt.Fprintln(os.Stderr, os.WriteFile(os.Args[1], []byte("kept"), 0o666))
+		return
+	}
+	if len(os.Args) > 1 {
+		fmt.Print("first ")
+		panic(reason())
+	}
+	fmt.Print("name? ")
+	name, _ := bufio.NewReader(os.Stdin).ReadString('\\n')
+	fmt.Print("hi ", name)
+	println("careful")
+	fmt.Print("more? ")
+	more, err := os.Stdin.Read(make([]byte, 100000))
+	at, _ := os.Stdin.Seek(0, 1)
+	fmt.Println("bye", more, err, at)
+	fmt.Fprintln(os.Stderr, os.WriteFile("./shared", nil, 0o664), os.WriteFile("shared", nil, 0o664),
+		os.WriteFile("reused", nil, 0o600), os.Remove("./reused"), os.Mkdir("reused", 0o755))
+}
+"""
+
+LEAVES = """package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func leave(code int) {
+	defer func() { println(recover().(string)) }()
+	os.Exit(code)
+}
+
+func reason() string {
+	fmt.Print("second ")
+	return "third"
+}
+
+func main() {
+	if len(os.Args) > 2 {
+		defer fmt.Print("too late")
+		fmt.Print("first ")
+		os.Exit(3)
+	}
+	if len(os.Args) > 1 {
+		fmt.Print("first ")
+		panic(reason())
+	}
+	leave(3)
+	println("went on")
+}
 """
 
 
@@ -86,6 +170,7 @@ def by_heading(output):
 class TranslateTests(unittest.TestCase):
     def check(self, name, module=SOURCE, package=None):
         package = package or f"./testdata/{name}"
+        variables = {**os.environ, "SLOP_EMPTY": ""}
         with tempfile.TemporaryDirectory() as temp:
             built = pathlib.Path(temp) / name
             report = translate.translate(module, package, built, heap=1 << 26, cflags=["-O0"])
@@ -93,8 +178,8 @@ class TranslateTests(unittest.TestCase):
             self.assertIn("Verified std.bounds.fits_range", report)
             self.assertIn("std.offsets", report)
             self.assertIn("Other modules use --no-verify", report)
-            got = subprocess.run([built], capture_output=True, timeout=60, preexec_fn=translate.deep_stack)
-        want = subprocess.run(["go", "run", package], cwd=module, capture_output=True, check=True)
+            got = subprocess.run([built], capture_output=True, timeout=60, env=variables, preexec_fn=translate.deep_stack)
+        want = subprocess.run(["go", "run", package], cwd=module, capture_output=True, check=True, env=variables)
         self.assertEqual(got.stderr, want.stderr)
         self.assertEqual(got.returncode, 0)
         self.assertGreater(len(want.stdout), 200)
@@ -198,7 +283,7 @@ class TranslateTests(unittest.TestCase):
                               (["unlock"], "sync: unlock of unlocked mutex"), (["reader"], "sync: RUnlock of unlocked RWMutex"),
                               (["writer"], "sync: Unlock of unlocked RWMutex"), (["done"], "sync: negative WaitGroup counter"),
                               (["panic"], "Slop runtime error: panic"), (["start"], "Slop runtime error: panic"),
-                              (["go"], "Slop runtime error: panic"), (["exit"], "")):
+                              (["go"], "Slop runtime error: panic"), (["words"], "nobody listens"), (["exit"], "")):
                 with self.subTest(args=args):
                     done = subprocess.run([built, *args], capture_output=True, text=True, timeout=60, preexec_fn=translate.deep_stack)
                     self.assertEqual((done.returncode, done.stdout), (2 if why else 255, ""))
@@ -206,44 +291,97 @@ class TranslateTests(unittest.TestCase):
             done = subprocess.run([built, "reuse"], capture_output=True, text=True, timeout=60, preexec_fn=translate.deep_stack)
             self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "yes\n", ""))
 
-    def with_problems(self, program):
-        """Translate a program that needs something the translator lacks, then run it without and with an argument."""
+    @contextlib.contextmanager
+    def small(self, program):
+        """Translate a program of one file. Gives the translator's report and the path of the result."""
         with tempfile.TemporaryDirectory() as temp:
             temp = pathlib.Path(temp)
             (temp / "go.mod").write_text("module trial\n\ngo 1.27\n")
             (temp / "main.go").write_text(program)
-            report = translate.translate(temp, ".", temp / "trial", heap=1 << 20, cflags=["-O0"])
-            return report, *(subprocess.run([temp / "trial", *args], capture_output=True, text=True, timeout=60, preexec_fn=translate.deep_stack)
+            yield translate.translate(temp, ".", temp / "trial", heap=1 << 20, cflags=["-O0"]), temp / "trial"
+
+    def with_problems(self, program):
+        """Run a program that needs something the translator lacks, without and with an argument."""
+        with self.small(program) as (report, trial):
+            return report, *(subprocess.run([trial, *args], capture_output=True, text=True, timeout=60, preexec_fn=translate.deep_stack)
                              for args in ([], ["more"]))
 
     def test_untranslated(self):
         """Code that can't be translated is reported, and only stops a program that gets there."""
         report, fine, stopped = self.with_problems(MISSING)
-        self.assertEqual((fine.returncode, fine.stdout, fine.stderr), (0, "first\nlast\n", ""))
-        self.assertEqual((stopped.returncode, stopped.stdout), (2, "first\nsecond\n"))
-        self.assertIn("untranslated code at main.go:15", stopped.stderr)
-        self.assertIn(" 3 problems", report)
-        for line in ("main.go:15:35: no reflect.DeepEqual", "main.go:19:20: no such type", "main.go:9:6: no such type"):
+        self.assertEqual((fine.returncode, fine.stdout, fine.stderr), (0, "first true\nlast\n", ""))
+        self.assertEqual((stopped.returncode, stopped.stdout), (2, "first true\nsecond\n"))
+        self.assertIn("untranslated code at main.go:28", stopped.stderr)
+        self.assertIn(" 7 problems", report)
+        for line in ("main.go:28:35: no reflect.DeepEqual", "main.go:32:20: no such type", "main.go:13:6: no such type", "main.go:35:16: no os.Create", "encoding/json.Valid",
+                     "main.go:40:26: the bits of a float32", "main.go:40:66: the bits of a float32"):
             self.assertIn(line, report)
 
     def test_left_out(self):
         """A package of Go's library starts without an init function that would stop the program."""
         report, ran, _ = self.with_problems(STARTS)
-        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, "png unexpected EOF\n", ""))
+        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, "???:0: started\npng unexpected EOF\n", ""))
         self.assertIn("time/tzdata starts without this init function", report)
         self.assertNotIn("png starts without", report)
 
-    def test_embedded_files(self):
-        """A variable for a whole tree of files is reported. The library test embeds single files."""
-        report, ran, _ = self.with_problems(EMBEDS)
-        self.assertIn("main.go:6:5: name files of type embed.FS", report)
-        self.assertEqual((ran.returncode, ran.stdout), (2, ""))
+    def test_conversation(self):
+        """A question shows up before the program waits for the answer, and its output stays in order."""
+        with self.small(TALKS) as (_, trial):
+            talk = subprocess.Popen([trial], cwd=trial.parent, umask=0o022, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, preexec_fn=translate.deep_stack)
+            try:
+                self.assertTrue(select.select([talk.stdout], [], [], 30)[0], "nothing to read")
+                self.assertEqual(os.read(talk.stdout.fileno(), 100), b"name? ")
+                talk.stdin.write(b"Ada\n")
+                talk.stdin.flush()
+                heard = b""
+                while not heard.endswith(b"more? "):
+                    self.assertTrue(select.select([talk.stdout], [], [], 30)[0], heard)
+                    heard += os.read(talk.stdout.fileno(), 100)
+                self.assertEqual(heard, b"hi Ada\ncareful\nmore? ")
+                self.assertEqual(talk.communicate(b"five\n", timeout=60)[0], b"bye 5 <nil> 0\n<nil> <nil> <nil> <nil> <nil>\n")
+                self.assertEqual(talk.returncode, 0)
+            finally:
+                talk.kill()
+            # Files get their permissions when the program ends.
+            self.assertEqual([(trial.parent / name).stat().st_mode & 0o777 for name in ("shared", "reused")], [0o644, 0o755])
+            # A file fills all the room there is, even without a name, like a shell's <<EOF. The first 4096 bytes went to the bufio.Reader.
+            with tempfile.TemporaryFile() as answers:
+                answers.write(b"Ada\n" + bytes(200000))
+                answers.seek(0)
+                done = subprocess.run([trial], cwd=trial.parent, stdin=answers, capture_output=True, timeout=60, preexec_fn=translate.deep_stack)
+            self.assertEqual(done.stdout, b"name? hi Ada\nmore? bye 100000 <nil> 104096\n")
+            # Go opens the file behind /dev/stdout again, which empties it.
+            with open(trial.parent / "log", "ab+") as log:
+                log.write(b"lost ")
+                log.flush()
+                done = subprocess.run([trial, "/dev/stdout", "write"], stdout=log, stderr=subprocess.PIPE, timeout=60, preexec_fn=translate.deep_stack)
+                log.seek(0)
+                self.assertEqual((log.read(), done.stderr), (b"kept", b"<nil>\n"))
+            self.panics_in_order(trial)
+
+    def test_exit(self):
+        """Nothing recovers from os.Exit. In main it gives any status, and elsewhere it stops the program."""
+        with self.small(LEAVES) as (_, trial):
+            done = subprocess.run([trial], capture_output=True, text=True, timeout=60, preexec_fn=translate.deep_stack)
+            self.assertEqual((done.returncode, done.stdout, done.stderr), (2, "", "Slop runtime error: os.Exit only works in main\n"))
+            self.panics_in_order(trial)
+            done = subprocess.run([trial, "in", "main"], capture_output=True, text=True, timeout=60, preexec_fn=translate.deep_stack)
+            self.assertEqual((done.returncode, done.stdout, done.stderr), (3, "first ", ""))
+
+    def panics_in_order(self, trial):
+        """The reason for a panic comes after everything that was printed before it. A program with a recover takes another way there."""
+        done = subprocess.run([trial, "panic"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60, preexec_fn=translate.deep_stack)
+        self.assertEqual((done.returncode, done.stdout), (2, "first second Slop runtime error: third\n"))
 
     def test_names(self):
         """A Go function never takes the name of one that Slop provides."""
         provided = re.search(r"\nfn prelude\(.*?\n}\n", (ROOT / "compiler/compile.slop").read_text(), re.S)[0]
         names = {name for line in re.findall(r'\b(?:service|native)\(.*,"([\w ]+)"\)', provided) for name in line.split()}
         self.assertGreater(len(names), 100)
+        used = re.findall(r"^use [\w.]+\.\{(.*)\}$", (SOURCE / "runtime.slop").read_text(), re.M)
+        self.assertGreater(len(used), 3)
+        names.update(name for line in used for name in line.split(","))
         avoided = " ".join(re.findall(r"const (?:reservedWords|primitives) = `(.*?)`", (SOURCE / "ctx.go").read_text(), re.S))
         self.assertEqual(names - set(avoided.split()), set())
 

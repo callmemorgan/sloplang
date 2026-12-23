@@ -322,11 +322,11 @@ func (f *fn) builtin(e *ast.CallExpr, name string) ex {
 		return ex{s: f.remove(e, v), p: pAtom, st: 2, r: repUnit}
 	case "panic":
 		v := f.expr(e.Args[0])
-		if v.r != nil && v.r.k == kText {
-			return ex{s: "trap(" + v.s + ")", p: pAtom, st: 2, r: repUnit}
+		if v.r == nil || v.r.k != kText {
+			f.discard(v)
+			v = atom(`"panic"`, 0, repText)
 		}
-		f.discard(v)
-		return ex{s: "trap(\"panic\")", p: pAtom, st: 2, r: repUnit}
+		return ex{s: "stop(" + v.s + ")", p: pAtom, st: 2, r: repUnit}
 	case "recover":
 		if c.throwing != nil {
 			return ex{s: "recovered()", p: pAtom, st: 2, r: repIface}
@@ -385,12 +385,12 @@ func (f *fn) builtin(e *ast.CallExpr, name string) ex {
 func (f *fn) print(e *ast.CallExpr, name string, v []ex, line func(string, ...any)) {
 	for i, v := range v {
 		if i > 0 && name == "println" {
-			line(`err_bytes(" ")`)
+			line(`print_error(" ")`)
 		}
-		line("err_bytes(%s)", f.shown(f.typeOf(e.Args[i]), v))
+		line("print_error(%s)", f.shown(f.typeOf(e.Args[i]), v))
 	}
 	if name == "println" {
-		line(`err_bytes("\n")`)
+		line(`print_error("\n")`)
 	}
 }
 
@@ -406,6 +406,8 @@ func (f *fn) shown(t types.Type, v ex) string {
 		return v.s
 	case v.r.k == kBool:
 		return "if " + v.s + ` then "true" else "false"`
+	case v.r.k == kReal && isSingle(t):
+		return number("FormatFloat", types.Float64, "103,-1,32")
 	case v.r.k == kReal:
 		return number("FormatFloat", types.Float64, "103,-1,64")
 	case v.r.k == kInt && v.r.signed:
@@ -486,17 +488,79 @@ func pointsToWords(t types.Type) bool {
 	return ok && !isByte(p.Elem())
 }
 
+// mixesSingles says whether two pointers to the same place disagree about what's
+// a float32. It has other bits in memory than in Go.
+func (c *ctx) mixesSingles(a, b types.Type) bool {
+	p, ok := a.Underlying().(*types.Pointer)
+	q, both := b.Underlying().(*types.Pointer)
+	if !ok || !both || !hasSingle(p.Elem()) && !hasSingle(q.Elem()) {
+		return false
+	}
+	x, y := c.singles(p.Elem(), nil), c.singles(q.Elem(), nil)
+	for i := range min(len(x), len(y)) {
+		if x[i] != y[i] {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSingle(t types.Type) bool {
+	switch u := t.Underlying().(type) {
+	case *types.Array:
+		return hasSingle(u.Elem())
+	case *types.Struct:
+		for i := range u.NumFields() {
+			if hasSingle(u.Field(i).Type()) {
+				return true
+			}
+		}
+	}
+	return isSingle(t)
+}
+
+// singles says which of the first words of a type hold a float32. Eight bytes
+// of an array share a word.
+func (c *ctx) singles(t types.Type, out []bool) []bool {
+	const enough = 64
+	switch u := t.Underlying().(type) {
+	case *types.Array:
+		if isByte(u.Elem()) {
+			break
+		}
+		for i := 0; i < int(u.Len()) && len(out) < enough; i++ {
+			out = c.singles(u.Elem(), out)
+		}
+		return out
+	case *types.Struct:
+		for i := 0; i < u.NumFields() && len(out) < enough; i++ {
+			out = c.singles(u.Field(i).Type(), out)
+		}
+		return out
+	}
+	for range min(c.rep(t).size, enough) {
+		out = append(out, isSingle(t))
+	}
+	return out
+}
+
 func (f *fn) conversion(e ast.Expr, to types.Type) ex {
 	c := f.c
 	if f.isNil(e) {
 		return f.zeroEx(to)
 	}
 	from := f.typeOf(e)
-	if in, ok := ast.Unparen(e).(*ast.CallExpr); ok && isUnsafe(from) && pointsToWords(to) && f.q.Info.Types[in.Fun].IsType() && pointsToWords(f.typeOf(in.Args[0])) {
-		// (*T)(unsafe.Pointer(p)) only changes the type.
-		v := f.expr(in.Args[0])
-		v.r = c.rep(to)
-		return v
+	if in, ok := ast.Unparen(e).(*ast.CallExpr); ok && isUnsafe(from) && f.q.Info.Types[in.Fun].IsType() {
+		was := f.typeOf(in.Args[0])
+		if c.mixesSingles(was, to) {
+			return atom(f.trapValue(e, "the bits of a float32 through a pointer. Use math.Float32bits"), 2, c.rep(to))
+		}
+		if pointsToWords(was) && pointsToWords(to) {
+			// (*T)(unsafe.Pointer(p)) only changes the type.
+			v := f.expr(in.Args[0])
+			v.r = c.rep(to)
+			return v
+		}
 	}
 	// An address that becomes a number is only compared, never read through.
 	b, ok := to.Underlying().(*types.Basic)
@@ -582,10 +646,16 @@ func (f *fn) conversion(e ast.Expr, to types.Type) ex {
 		return f.toInt(ex{s: by + "(" + v.s + ")", p: pAtom, st: v.st, r: c.rep(types.Typ[whole])}, tr)
 	case tr.k == kReal && fr.k == kInt:
 		v = f.typed(v)
+		by, whole := "real", types.Uint
 		if fr.signed {
-			return ex{s: "int_real(" + f.toInt(v, c.rep(types.Typ[types.Int])).s + ")", p: pAtom, st: v.st, r: tr}
+			by, whole = "int_real", types.Int
 		}
-		return ex{s: "real(" + f.toInt(v, c.rep(types.Typ[types.Uint])).s + ")", p: pAtom, st: v.st, r: tr}
+		if isSingle(to) {
+			by = map[string]string{"real": "word_single", "int_real": "int_single"}[by]
+		}
+		return ex{s: by + "(" + f.toInt(v, c.rep(types.Typ[whole])).s + ")", p: pAtom, st: v.st, r: tr}
+	case tr.k == kReal && fr.k == kReal && !isSingle(from):
+		return f.single(v, to)
 	case tr.k == kStruct:
 		return f.recast(v, fr, tr)
 	}

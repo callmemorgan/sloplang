@@ -3,9 +3,11 @@ package filepath
 import "os"
 
 func EvalSymlinks(path string) (string, error) {
-	s := os.RealPath(path)
-	if s == "" {
-		return "", &os.PathError{Op: "lstat", Path: path, Err: os.ErrNotExist}
+	// For a full path, one question to the system is enough.
+	if IsAbs(path) {
+		if s := os.RealPath(path); s != "" {
+			return s, nil
+		}
 	}
-	return s, nil
+	return walkSymlinks(path)
 }
