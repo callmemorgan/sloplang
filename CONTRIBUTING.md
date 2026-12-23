@@ -14,7 +14,7 @@ Keep the patch focused. Review generated changes, remove private data and add a 
 
 The [roadmap](design/roadmap.md) is for open problems and the first test that would show progress. Keep milestone IDs stable when priorities change. When a feature lands, move its ID and a link to a working [example](examples/README.md) to [Unreleased](CHANGELOG.md#unreleased-on-main). Give new milestones the next unused ID.
 
-[CI](.github/workflows/ci.yml) runs six read-only Linux jobs on every push or pull request to `main` that changes more than documentation. One rebuilds Slop and checks the examples, the command-line tools and some [translated Go programs](tools/ts/translate/README.md#check-it). The other five split up `make check-verified`. CI installs Go 1.27 and Zig 0.16, and a job fails if any of its tests are skipped. You can reproduce the first part from a clean checkout with these commands.
+[CI](.github/workflows/ci.yml) runs read-only Linux jobs on every push or pull request to `main` that changes more than documentation. One job rebuilds Slop and checks the examples, the command-line tools and some [translated Go programs](tools/ts/translate/README.md#check-it). Every group in `make check-verified` has its own job. The last two jobs build a library that carries its proof and check that file on a computer with a different processor. CI installs Go 1.27 and Zig 0.16, and a job fails if any of its tests are skipped. You can reproduce the first part from a clean checkout with these commands.
 
 ```sh
 make -s check check-apps CFLAGS=-O0 APPFLAGS=-O0

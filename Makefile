@@ -242,8 +242,8 @@ check-certificate: ready
 # Each group runs independently after the compiler and suite runner exist.
 # Use make -j2 check-verified to run two at a time on a small worker. CI gives
 # each group its own job.
-.PHONY: verified-language verified-data verified-code verified-replay verified-examples
-verified-language verified-data verified-code verified-replay: build/slop-test
+.PHONY: verified-language verified-data verified-code verified-wasm verified-library verified-replay verified-examples
+verified-language verified-data verified-code verified-wasm verified-library verified-replay: build/slop-test
 
 verified-language:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
@@ -262,9 +262,16 @@ verified-code:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
 	    bootstrap.test_integer_runtime lab.test_prove_integers lab.test_signed_products \
 	    lab.test_command_result lab.test_exact_result lab.test_structured_results \
-	    lab.test_wasm_proof lab.test_wasm_memory lab.test_wasm_loops lab.test_bundle lab.test_native_proof \
-	    lab.test_library lab.test_local_state lab.test_proven_arithmetic \
-	    lab.test_variable_arithmetic lab.test_code_division lab.test_machine_words lab.test_output_coverage
+	    lab.test_local_state lab.test_proven_arithmetic lab.test_variable_arithmetic \
+	    lab.test_code_division lab.test_machine_words lab.test_output_coverage
+
+verified-wasm:
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
+	    lab.test_wasm_proof lab.test_wasm_memory lab.test_wasm_loops
+
+verified-library:
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
+	    lab.test_library lab.test_bundle lab.test_native_proof
 
 verified-replay:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
@@ -288,7 +295,7 @@ verified-examples: check-no-z3
 	PYTHON="$(PYTHON)" SLOPC="$(SLOPC)" ./slop test --suite examples/contracts/tests.tsv --root examples/contracts
 
 # Start the two longest groups first when running two at a time.
-check-verified: verified-replay verified-data verified-language verified-code verified-examples
+check-verified: verified-wasm verified-library verified-replay verified-data verified-language verified-code verified-examples
 
 check-proofs: ready check-verified
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_focus_preview lab.test_focus_proof lab.test_proof_cache lab.test_integer_contracts \
