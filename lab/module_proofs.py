@@ -184,8 +184,13 @@ def fingerprint(app):
 
 
 def command_for(compiler, project, file, root, std_root, lib):
-    return verified.command_for(compiler, project, lib.source, root or Path(file).parent.resolve(),
-                                std_root, subject=lib.entry)
+    source_root = Path(root or Path(file).parent).resolve()
+    if not lib.source.is_relative_to(source_root):
+        # An imported file outside the application root came through
+        # std. Give its standalone entry a local root. Its own std.*
+        # imports still use the application's chosen or installed std.
+        source_root = lib.source.parent
+    return verified.command_for(compiler, project, lib.source, source_root, std_root, subject=lib.entry)
 
 
 def prepare(compiler, project, file, root, std_root, path):

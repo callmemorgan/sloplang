@@ -1,0 +1,11 @@
+use std.bounds.{fits_range}
+
+// Return the new position if it fits. Leave the old position on failure.
+pub fn advance(at count limit:usize)->usize !{}
+  ensures out==(if at+count<=limit then at+count else at)
+= if fits_range(at,count,limit) then at+count else at
+
+fn main()->usize !{}
+  ensures out==0
+= if (advance(60,4,64)==64 && advance(60,5,64)==60
+     && advance(usize_max(),1,usize_max())==usize_max()) then 0 else 1

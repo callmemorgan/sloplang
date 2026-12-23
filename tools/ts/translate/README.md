@@ -6,7 +6,7 @@ The Slop it writes is a build product, so it is not in this repository. The `tsc
 
 ## Build tsc
 
-You need Go 1.27 or later, a C compiler and a TypeScript checkout at commit [`3e9236361fa9`](https://github.com/microsoft/TypeScript/tree/3e9236361fa97a9e6c685f4833ac457ae2d8c50a). The script copies [a small `main`](../cmd/one/main.go) into the checkout.
+You need Go 1.27 or later, a 64-bit Slop compiler, Python 3, a C compiler and a TypeScript checkout at commit [`3e9236361fa9`](https://github.com/microsoft/TypeScript/tree/3e9236361fa97a9e6c685f4833ac457ae2d8c50a). The script copies [a small `main`](../cmd/one/main.go) into the checkout.
 
 ```sh
 make
@@ -15,7 +15,9 @@ ulimit -s unlimited
 TS_LIBS=path/to/TypeScript/tsc/internal/bundled/libs build/tsc -p path/to/project
 ```
 
-The first run takes a few minutes, most of it in the C compiler. Add `--cflags=-O0` for a quick build that runs much slower. The heap has a fixed size and the operating system only commits the pages that get used. Pass `--heap 2147483648` for a large project. That is 16 GB of address space.
+The first run takes a few minutes, most of it in the C compiler. Add `--cflags=-O0` for a quick build that runs much slower.
+
+The heap has a fixed size. If the program reports `translated heap exhausted`, rebuild it with a larger `--heap` value, counted in eight-byte words. The default reserves 4 GiB of address space for the heap, and `--heap 2147483648` gives a large project 16 GiB. Use `--stack` to set a separate limit for translated stack frames, also in eight-byte words. Its default is 512 MiB. With `--stack 0`, all variables go on the heap.
 
 The script uses Clang when it is installed, because programs built with GCC ran about a third slower in our tests. For a faster `tsc`, add `--profile path/to/project`. The script then builds a version that counts how often each part of the code is used, runs it on that project and builds again with those counts. This takes about three times as long and needs `llvm-profdata`.
 
@@ -126,11 +128,13 @@ The [overlay](overlay) replaces Go code that depends on Go's runtime. Its files 
 
 `make check-ts` translates [a few programs](testdata) that cover the language and library, then compares their output with Go's. It skips them without Go 1.27.
 
-Run `make prove-ts-maps` with Z3 on a 64-bit build to check lookup, growth, deletion, clearing and iteration in the Slop map helpers. [Check a translated file](../../../GUIDE.md#check-maps-in-a-translated-program) to confirm that it includes the same runtime. The checks assume a valid heap and compare keys by their stored words.
+Every build checks the [saved proof](bounds-64.proof) for [`std.bounds.fits_range`](../../../std/bounds.slop) against the generated C. This step runs without Z3. Add `--keep` to save the Slop and C files beside the executable.
+
+Run `make prove-ts-maps` with Z3 on a 64-bit build to check [heap and stack limits](../../../design/verification.md#heap-and-stack-limits), lookup, growth, deletion, clearing and iteration in the Slop map helpers. [Check a translated file](../../../GUIDE.md#check-maps-in-a-translated-program) to confirm that it includes the same runtime. The checks assume a valid heap and compare keys by their stored words.
 
 ## What it leaves out
 
-- The generated code is built with `--no-verify`. The map proof covers selected runtime helpers. The comparisons above test the translated applications as a whole.
+- The generated callers and the rest of the runtime use `--no-verify`. The map proof covers selected runtime helpers. The comparisons above test the translated applications as a whole.
 - Watch mode, the language server and esbuild's own server.
 - A `goto` that jumps backward or into another block, and reading from a channel with `range` or `v, ok := <-c`.
 - Printing a whole struct, map or array with `fmt`, or a slice of anything but bytes, `int`, text or `any`. It prints `?` and the name of the type.

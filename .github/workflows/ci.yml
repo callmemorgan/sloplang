@@ -24,7 +24,13 @@ on:
       - tools/test_ts_positions.py
       - tools/test_ts_compare.py
       - tools/ts/compile.py
+      - tools/test_ts_translate.py
       - tools/ts/translate/runtime.slop
+      - tools/ts/translate/*.go
+      - tools/ts/translate/*.proof
+      - tools/ts/translate/modules.json
+      - tools/ts/translate.py
+      - tools/ts/capacity.py
       - tools/ts/compare.py
       - tools/ts/oracle.mjs
       - 'examples/**/*.slop'

@@ -41,6 +41,25 @@ class ModuleContracts(unittest.TestCase):
         path.write_text(source)
         return path
 
+    def test_only_the_checked_count_can_advance_a_cursor(self):
+        source = (EXAMPLES / "advance.slop").read_text()
+        wrong = source.replace("fits_range(at,count,limit)", "fits_range(at,0,limit)")
+        for target in ("native", "wasm32-wasi"):
+            with self.subTest(target=target):
+                _, good = self.verify(source, target=target)
+                issue = self.verify(wrong, "out_of_range", target=target)
+                command = verified.command_for(focus.SLOPC, focus.ROOT, self.entry, target=target)
+                with self.assertRaises(verified.Failure) as failed:
+                    verified.build_unit(command, no_z3=True)
+                for failure in (issue, failed.exception.fields):
+                    self.assertEqual(failure["code"], "out_of_range")
+                    self.assertEqual(failure["contract_calls"], ["fits_range"])
+                    args = failure["inputs"]
+                    self.assertLessEqual(args["at"], args["limit"])
+                    total = args["at"] + args["count"]
+                    self.assertEqual(failure["outcome"]["value"], total)
+                    self.assertGreaterEqual(total, 1 << good["usize_bits"])
+
     def test_recursive_group_is_the_same_from_either_side(self):
         for name, source in PARITY.items():
             self.put(name, source)

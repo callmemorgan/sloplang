@@ -1,3 +1,4 @@
+use std.bounds.{fits_range}
 use std.fs.{replace_durable}
 use std.process.{Status,Report,capture}
 
@@ -8,21 +9,18 @@ type Slice = {at:usize,len:isize,cap:isize}
 type Any = {t:usize,v:usize}
 type Rune = {code:i32,width:usize}
 
-fn trap(self:G,why:Bytes)->Unit = {
-  report_error(why,0)
-  let stop=word_get(self.h,18446744073709551615)
-}
+fn trap(self:G,why:Bytes)->Unit = assert(false,why)
 fn alloc(self:G,n:usize)->usize = {
   let p=word_get(self.h,1)
+  if !fits_range(p,n,word_len(self.h)) { trap("translated heap exhausted. Rebuild with a larger --heap") }
   word_set(self.h,1,p+n)
   p
 }
 // Variables that never outlive their function sit in frames before the heap.
-// Word 60 is the start of the next frame and word 61 the end of them all. A
-// full heap runs off the end of the array, which stops the program.
+// Word 60 is the start of the next frame and word 61 the end of them all.
 fn enter_frame(self:G,n:usize)->usize = {
   let frame=word_get(self.h,60)
-  if frame+n>word_get(self.h,61) { trap("stack overflow") }
+  if !fits_range(frame,n,word_get(self.h,61)) { trap("stack overflow") }
   word_set(self.h,60,frame+n)
   frame
 }

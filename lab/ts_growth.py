@@ -96,11 +96,9 @@ def field(index):
 
 
 def check_trap(c, runtime):
-    report, stop = parts(runtime.body("trap", [("why", "Bytes")], "Unit"), "block", 2)
-    expect(call(report, "report_error", 2), (var("why"), number(0)))
-    at = c.expr(read(value(stop, "stop")), {})
-    limit = z3.BitVec("limit", BITS)
-    c.prove("trap cannot return from its final read", z3.ULE(limit, MAX_WORDS), z3.UGE(at, limit))
+    test, why = call(runtime.body("trap", [("why", "Bytes")], "Unit"), "assert", 2)
+    expect(why, var("why"))
+    c.prove("trap always fails the assertion", True, z3.Not(c.expr(test, {})))
 
 
 def trap_guard(node):

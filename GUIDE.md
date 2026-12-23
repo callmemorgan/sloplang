@@ -450,6 +450,7 @@ Import only the names you use. Put `use` lines before any definitions, as in `us
 
 | Task | Module | Useful names |
 | --- | --- | --- |
+| Check whether a range fits without overflowing | [`std.bounds`](std/bounds.slop) | `fits_range` |
 | Work with optional copyable values | [`std.option`](std/option.slop) | `Option`, `map`, `unwrap_or` |
 | Carry two values together | [`std.pair`](std/pair.slop) | `Pair`, `swap` |
 | Transform a success or error | [`std.result`](std/result.slop) | `map_ok`, `map_error`, `and_then` |
@@ -599,6 +600,30 @@ If you have Zig installed, you can check the linked WebAssembly instructions wit
 ```
 
 An [assertion](design/verification.md#runtime-assertions) takes a `Bool` and a `Bytes` message. Slop evaluates both arguments even when the condition is true. Use a [`prove` statement](#prove-a-fact-inside-a-function) when the check belongs only in the proof.
+
+## Check a range before adding
+
+The [cursor example](examples/contracts/advance.slop) advances only if the whole request fits. It keeps the old position when there is too little room. The same rule works when the sum would overflow.
+
+```slop
+use std.bounds.{fits_range}
+
+pub fn advance(at count limit:usize)->usize !{}
+  ensures out==(if at+count<=limit then at+count else at)
+= if fits_range(at,count,limit) then at+count else at
+```
+
+The contract uses mathematical integers. At runtime, the addition runs only when [`fits_range`](std/bounds.slop) confirms that the sum is at most `limit`. Try an exact fit, a request one word too large and a request to add one to `usize_max()`.
+
+```sh
+./slop run examples/contracts/advance.slop --no-z3
+```
+
+On Linux x86-64 you can also check the [linked function](#build-a-verified-native-library) for every input.
+
+```sh
+./slop lib examples/contracts/advance.slop --export advance --no-z3 -o build/advance.so
+```
 
 ## Remember a value for a proof
 
@@ -816,7 +841,7 @@ From the repository root, run the [contract suite](examples/contracts/tests.tsv)
 make check-no-z3
 ```
 
-Expect `45/45 passed`. The suite covers 37 programs, and some run on more than one input. For example, the [supervised counter](#handle-a-missing-worker-reply) runs on both empty input and several lines of text.
+Expect `46/46 passed`. The suite covers 38 programs, and some run on more than one input. For example, the [supervised counter](#handle-a-missing-worker-reply) runs on both empty input and several lines of text.
 
 Slop generates a fresh proof, checks it against the source and builds the program from the checked tree. The test runner compares stdout, stderr and the exit status with the expected results. Python runs with third-party packages disabled. [Checking the linked instructions](design/verification.md#linked-integer-checks) is a separate step available for some programs.
 
@@ -1767,16 +1792,17 @@ To build a WebAssembly command, install Zig as well as Python. Run `./slop wasm 
 
 ## Check maps in a translated program
 
-On a 64-bit build with Z3 installed, run `make prove-ts-maps`. This checks [selected Slop functions](design/verification.md#map-writes-in-the-translated-runtime) from the runtime that the Go translator includes in its output. The checks cover [lookup and deletion](design/verification.md#map-lookup-and-deletion), table writes, [growth and memory reuse](design/verification.md#map-growth-and-memory-reuse) and [iteration after cleanup](design/verification.md#map-iteration-after-cleanup). The report lists the functions, the properties the checker proved and the assumptions about the heap. You can run this check without Go or a TypeScript checkout.
+On a 64-bit build with Z3 installed, run `make prove-ts-maps`. This checks [selected Slop functions](design/verification.md#map-writes-in-the-translated-runtime) from the runtime that the Go translator includes in its output. The checks cover [heap and stack limits](design/verification.md#heap-and-stack-limits), [lookup and deletion](design/verification.md#map-lookup-and-deletion), table writes, [growth and memory reuse](design/verification.md#map-growth-and-memory-reuse) and [iteration after cleanup](design/verification.md#map-iteration-after-cleanup). The report lists the functions, the properties the checker proved and the assumptions about the heap. You can run this check without Go or a TypeScript checkout.
 
 To match the proof to a generated file, keep the Slop source during translation. This example uses Go 1.27 and a small [test program](tools/ts/translate/testdata/basics).
 
 ```sh
 .venv/bin/python tools/ts/translate.py tools/ts/translate ./testdata/basics --keep --cflags=-O0 -o build/translated-example
+./slop check build/translated-example.slop --no-verify --module-proofs tools/ts/translate/modules.json
 .venv/bin/python -m lab.prove_ts_maps --translated build/translated-example.slop
 ```
 
-The second command checks the runtime and compares its bytes with the start of the translated file. When that prefix matches, the same map checks apply to those helpers. The proof leaves the generated callers and the compiled binary unchecked.
+The translator replays the [saved proof](tools/ts/translate/bounds-64.proof) for `std.bounds.fits_range` without Z3. The second command repeats this check and lists the files outside the proof. The last command uses Z3 to check the runtime helpers and compares the runtime source with the start of the translated file. The generated callers and the linked binary remain unchecked.
 
 ## Verification experiments
 

@@ -1,6 +1,6 @@
 """Translate a Go program into Slop and build it.
 
-    translate.py DIR PACKAGE -o FILE [--heap WORDS] [--cflags=-O2] [--profile PROJECT] [--keep]
+    translate.py DIR PACKAGE -o FILE [--heap WORDS] [--stack WORDS] [--cflags=-O2] [--profile PROJECT] [--keep]
 
 DIR is a Go module and PACKAGE is a command in it. For TypeScript, pass the
 tsc directory of a checkout and `one` or `check` as the package. For esbuild,
@@ -21,11 +21,18 @@ import pathlib
 import resource
 import shutil
 import subprocess
+import sys
 import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 OWN = ("one", "check", "bundle")
+
+if not __package__:
+    sys.path.insert(0, str(ROOT))
+
+from lab import verified
+from tools.ts import capacity
 
 
 def deep_stack():
@@ -42,12 +49,8 @@ def translate(folder, package, output, *, heap=1 << 29, stack=1 << 26, cflags=("
         package = f"./cmd/{package}"
     env = {**os.environ, "GOWORK": "off"}
     slopc = slopc or os.environ.get("SLOPC") or str(ROOT / "build/slopc")
-    if keep:
-        work, done = output.parent, lambda: None
-    else:
-        temp = tempfile.TemporaryDirectory()
-        work, done = pathlib.Path(temp.name), temp.cleanup
-    try:
+    with tempfile.TemporaryDirectory(dir=output.parent if keep else None) as directory:
+        work = pathlib.Path(directory)
         with tempfile.TemporaryDirectory() as tools:
             tool = pathlib.Path(tools) / "translate"
             subprocess.run(["go", "build", "-o", tool, "."], cwd=HERE / "translate", env=env, check=True)
@@ -58,14 +61,33 @@ def translate(folder, package, output, *, heap=1 << 29, stack=1 << 26, cflags=("
             if ran.returncode:
                 raise SystemExit(report)
         code = work / (output.name + ".c")
-        with open(code, "wb") as file:
-            subprocess.run([str(pathlib.Path(slopc).resolve()), "--no-verify", "--root", work, "--file", source],
-                           stdout=file, check=True)
+        compiler = pathlib.Path(slopc).resolve()
+        checked, proof = capacity.prepare(compiler, source)
+        kept = [(p, output.parent / p.name) for p in (source, code)] if keep else []
+        for path in [output, *(dest for _, dest in kept)]:
+            verified.check_destination(proof, path)
+        code.write_bytes(checked)
         cc = os.environ.get("CC") or shutil.which("clang") or "cc"
 
         def compile_c(target, *more):
             subprocess.run([cc, *cflags, *more, "-w", f"-I{ROOT / 'bootstrap'}", "-DSLOP_RECURSION_LIMIT=1000000",
                             "-pthread", code, "-lm", "-o", target], check=True)
+
+        def publish(*more):
+            # Keep the last good binary until the compiler, source and
+            # selected module proof have passed the final checks.
+            with tempfile.TemporaryDirectory(dir=output.parent) as staging:
+                binary = pathlib.Path(staging) / output.name
+                compile_c(binary, *more)
+                if (binary.is_symlink() or not binary.is_file() or not binary.stat().st_size
+                        or not os.access(binary, os.X_OK)):
+                    raise ValueError("the C compiler did not produce an executable")
+                if code.read_bytes() != checked:
+                    raise ValueError("translated C changed during the build")
+                capacity.confirm(compiler, source, proof)
+                for staged, dest in kept:
+                    os.replace(staged, dest)
+                os.replace(binary, output)
 
         if profile:
             with tempfile.TemporaryDirectory() as counts:
@@ -77,11 +99,10 @@ def translate(folder, package, output, *, heap=1 << 29, stack=1 << 26, cflags=("
                 if ran.stderr:
                     raise SystemExit(f"the counting run failed: {ran.stderr}")
                 subprocess.run(["llvm-profdata", "merge", "-o", counts / "counts", counts / "raw"], check=True)
-                compile_c(output, f"-fprofile-use={counts / 'counts'}")
+                publish(f"-fprofile-use={counts / 'counts'}")
         else:
-            compile_c(output)
-    finally:
-        done()
+            publish()
+        report += "Verified std.bounds.fits_range from its saved proof. Other modules use --no-verify.\n"
     return report
 
 
@@ -91,12 +112,17 @@ def main():
     parser.add_argument("package")
     parser.add_argument("-o", "--output", required=True)
     parser.add_argument("--heap", type=int, default=1 << 29, help="words of heap, eight bytes each")
+    parser.add_argument("--stack", type=int, default=1 << 26,
+                        help="eight-byte words for translated stack frames, or 0 to use only the heap")
     parser.add_argument("--cflags", default="-O2")
     parser.add_argument("--profile", metavar="PROJECT", help="directory to run in before an optimized build")
     parser.add_argument("--keep", action="store_true", help="leave the Slop and C files beside the output")
     args = parser.parse_args()
-    print(translate(args.folder, args.package, args.output, heap=args.heap, cflags=args.cflags.split(),
-                    keep=args.keep, profile=args.profile), end="")
+    try:
+        print(translate(args.folder, args.package, args.output, heap=args.heap, stack=args.stack,
+                        cflags=args.cflags.split(), keep=args.keep, profile=args.profile), end="")
+    except (verified.Failure, ValueError, OSError) as error:
+        parser.exit(1, str(error)+"\n")
 
 
 if __name__ == "__main__":

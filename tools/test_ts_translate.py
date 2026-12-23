@@ -5,6 +5,7 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import unittest.mock
@@ -31,6 +32,8 @@ class TranslateTests(unittest.TestCase):
             built = pathlib.Path(temp) / name
             report = translate.translate(module, package, built, heap=1 << 26, cflags=["-O0"])
             self.assertIn(" 0 problems", report)
+            self.assertIn("Verified std.bounds.fits_range", report)
+            self.assertIn("Other modules use --no-verify", report)
             got = subprocess.run([built], capture_output=True, timeout=60, preexec_fn=translate.deep_stack)
         want = subprocess.run(["go", "run", package], cwd=module, capture_output=True, check=True)
         self.assertEqual(got.stderr, b"")
@@ -67,12 +70,41 @@ class TranslateTests(unittest.TestCase):
         want = subprocess.run(["go", "run", "./testdata/basics"], cwd=SOURCE, capture_output=True, check=True)
         self.assertEqual((got.returncode, got.stdout, got.stderr), (0, want.stdout, b""))
 
+    def test_invalid_storage_sizes_fail_before_codegen(self):
+        with tempfile.TemporaryDirectory() as temp:
+            built = pathlib.Path(temp) / "basics"
+            built.write_bytes(b"previous")
+            for heap, stack, why in ((127, 0, "at least 128"), (128, -1, "nonnegative stack"),
+                                     ((1 << 60)-1, 1, "words in total"), (128, 0, "globals need")):
+                with self.subTest(heap=heap, stack=stack), self.assertRaisesRegex(SystemExit, why):
+                    translate.translate(SOURCE, "./testdata/basics", built, heap=heap, stack=stack, keep=True)
+                self.assertEqual(built.read_bytes(), b"previous")
+                self.assertFalse(built.with_suffix(".slop").exists())
+
+    def test_final_module_check_precedes_publication(self):
+        with tempfile.TemporaryDirectory() as temp:
+            built = pathlib.Path(temp) / "basics"
+            outputs = (built, built.with_suffix(".slop"), built.with_suffix(".c"))
+            for path in outputs:
+                path.write_bytes(b"previous")
+            failure = translate.verified.Failure("stale_context", "the proof changed")
+            with unittest.mock.patch.object(translate.capacity, "confirm", side_effect=failure) as confirm:
+                with self.assertRaisesRegex(translate.verified.Failure, "proof changed"):
+                    translate.translate(SOURCE, "./testdata/basics", built, keep=True, cflags=["-O0"])
+            confirm.assert_called_once()
+            for path in outputs:
+                self.assertEqual(path.read_bytes(), b"previous")
+
     def test_limits(self):
         """A full stack or heap stops the program instead of overwriting the other."""
         with tempfile.TemporaryDirectory() as temp:
             built = pathlib.Path(temp) / "limits"
-            translate.translate(SOURCE, "./testdata/limits", built, heap=1 << 20, stack=50_000, cflags=["-O0"])
-            for args, why in ((["deep"], "stack overflow"), ([], "word index out of range")):
+            result = subprocess.run([sys.executable, "-I", "-S", translate.__file__, SOURCE, "./testdata/limits",
+                                     "-o", built, "--heap", str(1 << 20), "--stack", "50000", "--cflags=-O0"],
+                                    capture_output=True, text=True, timeout=90)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Verified std.bounds.fits_range", result.stdout)
+            for args, why in ((["deep"], "stack overflow"), ([], "translated heap exhausted. Rebuild with a larger --heap")):
                 done = subprocess.run([built, *args], capture_output=True, text=True, timeout=60, preexec_fn=translate.deep_stack)
                 self.assertEqual((done.returncode, done.stdout), (2, ""))
                 self.assertIn(why, done.stderr)

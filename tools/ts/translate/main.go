@@ -19,6 +19,13 @@ func main() {
 	heap := flag.Int("heap", 1<<29, "words of heap")
 	stack := flag.Int("stack", 1<<26, "words of stack, or 0 to keep every variable in the heap")
 	flag.Parse()
+	// The runtime reserves words 0..127. The target's Words allocator
+	// accepts at most PTRDIFF_MAX bytes, with eight bytes in each word.
+	const maxWords = 1<<60 - 1
+	if *heap < 128 || *stack < 0 || uint64(*heap)+uint64(*stack) > maxWords {
+		fmt.Fprintln(os.Stderr, "need at least 128 heap words, a nonnegative stack and at most 2^60-1 words in total")
+		os.Exit(1)
+	}
 	p, err := load(*dir, *overlay, flag.Arg(0))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -93,6 +100,11 @@ func main() {
 	if c.throwing != nil {
 		ending += "  if word_get(self.h,2)!=0 { trap(\"panic\") }\n"
 	}
+	if c.globalNext < 128 || c.globalNext > *heap {
+		fmt.Fprintf(os.Stderr, "globals need %d words. Rebuild with a larger --heap\n", c.globalNext)
+		os.Exit(1)
+	}
+	stackEnd := uint64(c.globalNext) + uint64(*stack)
 	var b strings.Builder
 	b.WriteString(runtimeText)
 	for _, part := range [][]string{c.typeDecls, c.consts, c.helpers, c.funcs, tail} {
@@ -103,8 +115,8 @@ func main() {
 		}
 	}
 	fmt.Fprintf(&b, "fn start(self:G)->Unit = {\n  word_set(self.h,1,%d)\n  word_set(self.h,60,%d)\n  word_set(self.h,61,%d)\n%s\n  %s()\n%s}\n",
-		c.globalNext+*stack, c.globalNext, c.globalNext+*stack, strings.Join(first, "\n"), entry, ending)
-	fmt.Fprintf(&b, "fn main()->usize = {\n  let g=G(words(%d),word_map())\n  start(g)\n  let code=word_get(g.h,43)\n  if code==0 then 0 else code-1\n}\n", *heap+*stack)
+		stackEnd, c.globalNext, stackEnd, strings.Join(first, "\n"), entry, ending)
+	fmt.Fprintf(&b, "fn main()->usize = {\n  let g=G(words(%d),word_map())\n  start(g)\n  let code=word_get(g.h,43)\n  if code==0 then 0 else code-1\n}\n", uint64(*heap)+uint64(*stack))
 	if *out == "" {
 		os.Stdout.WriteString(b.String())
 	} else if err := os.WriteFile(*out, []byte(b.String()), 0o644); err != nil {

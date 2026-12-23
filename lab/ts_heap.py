@@ -8,19 +8,21 @@ requires review before a proof can be issued.
 from hashlib import sha256
 import operator
 from pathlib import Path
-import subprocess
+import tempfile
 
 import z3
 
 from bootstrap.sources import BUILTINS, compiler_path
 from lab.prove_scan import reviewed_section
 from tools.focus import declarations
+from tools.ts import capacity
 
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / "tools/ts/translate/runtime.slop"
 WORDS = ROOT / "bootstrap/collections.h"
-WORD_HELPERS = "420ae4622506787373ba51bdfd7d0d7d03cb0b1dbf07f0b19bcbda3840713e1f"
+ASSERT_HELPERS = "e7398029fce0fcf8ef019a037f4bf1f72ef26913de3a621237d95a8581bf7bbf"
+WORD_HELPERS = "58355edffa5ee4300f5f682cd69c7da73565a420750f13c94f7c37e7f5625bc0"
 OPTIONS = {"rlimit": 3_000_000, "random_seed": 0}
 BITS = 64
 MASK = (1 << BITS)-1
@@ -37,21 +39,31 @@ def word_digest(data):
     put = reviewed_section(data, b"static inline void sl_word_set(")
     allocate = reviewed_section(data, b"static inline void *slop_zero_array(")
     words = reviewed_section(data, b"static inline Words sl_words(")
-    return sha256(b"\0".join((layout, get, put, allocate, words))).hexdigest()
+    length = reviewed_section(data, b"static inline size_t sl_word_len(", b"}")
+    return sha256(b"\0".join((layout, get, put, allocate, words, length))).hexdigest()
+
+
+def assertion_digest(core, search):
+    """Pin the implementation that must stop before a failed allocation."""
+    core = core.replace(b"\r\n", b"\n")
+    search = search.replace(b"\r\n", b"\n")
+    alias = reviewed_section(core, b"#define sl_core_require", b"\n")
+    wrapper = reviewed_section(core, b"SL_LOCAL void sl_assert(bool v_ok, Bytes v_message) {")
+    guard = reviewed_section(search, b"static inline void slop_require_bytes(")
+    return sha256(b"\0".join((alias, wrapper, guard))).hexdigest()
 
 
 def check_words():
+    expect(BUILTINS.get("assert"), (["Bool", "Bytes"], "Unit"))
+    expect(BUILTINS.get("word_len"), (["Words"], "usize"))
+    if assertion_digest((ROOT/"bootstrap/core.h").read_bytes(),
+                        (ROOT/"bootstrap/byte_search.h").read_bytes()) != ASSERT_HELPERS:
+        raise ValueError("review changed assertion helpers")
     expect(BUILTINS.get("words"), (["usize"], "Words"))
     expect(BUILTINS.get("word_get"), (["Words", "usize"], "usize"))
     expect(BUILTINS.get("word_set"), (["Words", "usize", "usize"], "Unit"))
     if word_digest(WORDS.read_bytes()) != WORD_HELPERS:
         raise ValueError("review changed word storage helpers")
-
-
-def tree(node, data):
-    if node.kind in ("NAME", "CMP", "OP", "NUMBER", "STRING"):
-        return node.text(data)
-    return (node.kind, *(tree(child, data) for child in node.children))
 
 
 def expect(value, wanted):
@@ -121,12 +133,17 @@ class Runtime:
         self.compiler = compiler_path(compiler)
         self.nodes = {}
         self.used = set()
+        self.bounds_import = None
         for node in declarations(self.compiler, text):
+            if node.kind == "use" and capacity.tree(node, text) == ("use", ("path", "std", "bounds"), "fits_range"):
+                self.bounds_import = node
             if node.kind in ("function", "record"):
                 name = node.children[0].text(text)
                 if name in self.nodes:
                     raise ValueError(f"duplicate runtime definition {name}")
                 self.nodes[name] = node
+        if not self.bounds_import:
+            raise ValueError("runtime must use fits_range from std.bounds")
         expect(self.definition("G"), ("record", "G", ("field_decl", "h", "Words"),
                                       ("field_decl", "names", "WordMap")))
 
@@ -134,7 +151,7 @@ class Runtime:
         if name not in self.nodes:
             raise ValueError(f"missing runtime definition {name}")
         self.used.add(name)
-        return tree(self.nodes[name], self.data)
+        return capacity.tree(self.nodes[name], self.data)
 
     def body(self, name, params, result="usize", *, pure=False):
         """Match the complete signature. Slop inserts the G receiver at calls."""
@@ -149,16 +166,23 @@ class Runtime:
         return fn[-1]
 
     def excerpt(self):
-        return b"\n".join(self.data[n.start:n.end] for name, n in self.nodes.items() if name in self.used)
+        used = [self.bounds_import, *(n for name, n in self.nodes.items() if name in self.used)]
+        return b"\n".join(self.data[n.start:n.end] for n in used)
+
+    def compile(self, client):
+        """Replay the standard module proof against the exact C for this excerpt."""
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder)/"unit.slop"
+            source.write_bytes(self.excerpt() + b"\n" + client)
+            return capacity.prepare(self.compiler, source)
 
     def check_unit(self):
         """Type-check the same selected bodies together without a test substitution."""
-        code = self.excerpt()
-        unit = code + b"\nfn main()->Unit = ()\n"
-        result = subprocess.run([self.compiler], input=unit, capture_output=True, timeout=30)
-        if result.returncode or not result.stdout:
-            raise ValueError("type-checking runtime excerpt failed: " + result.stderr.decode()[:320])
-        return {"functions": sorted(self.used - {"G"}), "source_sha256": sha256(code).hexdigest()}
+        code, report = self.compile(b"fn main()->Unit = ()\n")
+        if not code:
+            raise ValueError("empty runtime excerpt translation")
+        return {"functions": sorted(self.used - {"G"}), "source_sha256": sha256(self.excerpt()).hexdigest(),
+                "bounds_module_sha256": report["bounds_module_sha256"], "assertion_helpers_sha256": ASSERT_HELPERS}
 
 
 def word(n):
@@ -267,6 +291,8 @@ class Checks:
                 return env[name]
             case ("number", token) if token.isdecimal():
                 return word(int(token))
+            case ("yes",) | ("no",):
+                return z3.BoolVal(node[0] == "yes")
             case ("complement", arg):
                 return ~self.expr(arg, env)
             case ("both", a, b):

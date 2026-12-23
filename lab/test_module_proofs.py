@@ -42,6 +42,24 @@ class ModuleProofs(unittest.TestCase):
     def save(self):
         certify.certify(self.filter, compiler=builds.COMPILER, library="selected", output=self.proof)
 
+    def test_a_checked_standard_module_can_live_outside_the_application(self):
+        std = self.work / "my std"
+        (std / "math").mkdir(parents=True)
+        bounds = std / "math" / "bounds.slop"
+        shutil.copyfile(builds.ROOT / "std/bounds.slop", bounds)
+        certify.certify(bounds, compiler=builds.COMPILER, output=self.proof, library="fits_range", no_z3=True)
+        self.listing.write_text(json.dumps([dict(self.spec, source="my std/math/bounds.slop", entry="fits_range")]))
+        self.source.write_text("use std.math.bounds.{fits_range}\nfn main()->usize = "
+                               "if fits_range(2,3,5) && !fits_range(5,1,5) then 0 else 1\n")
+        flags = (*self.flags, "--std-root", std, "--json")
+        report = json.loads(self.call("build", *flags, "-o", self.output).stdout)
+        self.assertEqual([m["verification"] for m in report["modules"]], ["disabled", "source"])
+        self.assertEqual(report["libraries"][0]["file"], str(bounds))
+        subprocess.run([self.output], check=True, timeout=5)
+        bounds.write_text(bounds.read_text().replace("limit-at", "limit"))
+        error = self.call("check", *flags, status=1)
+        self.assertEqual(json.loads(error.stderr)["code"], "certificate_context")
+
     def test_reports_cover_the_library_and_dependency_only(self):
         check = json.loads(self.call("check", *self.flags, "--json").stdout)
         self.assertEqual(check["verification"], "partial")

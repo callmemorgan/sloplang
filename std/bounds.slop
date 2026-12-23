@@ -1,0 +1,5 @@
+// Does [at, at+count) fit? The contract uses mathematical integers.
+// Test at first so the subtraction is always defined.
+pub fn fits_range(at count limit:usize)->Bool !{}
+  ensures out==(at+count<=limit)
+= at<=limit && count<=limit-at

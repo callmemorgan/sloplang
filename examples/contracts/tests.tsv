@@ -1,6 +1,7 @@
 # name	program	stdin	stdout	stderr	status
 increment	examples/contracts/increment.slop				0
 reserve	examples/contracts/reserve.slop				0
+advance	examples/contracts/advance.slop				0
 midpoint	examples/contracts/midpoint.slop				0
 weeks	examples/contracts/weeks.slop				0
 pairs	examples/contracts/pairs.slop				0

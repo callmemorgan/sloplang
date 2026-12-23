@@ -214,7 +214,7 @@ class RuntimeChecks:
             self.skipTest("the translated runtime needs a 64-bit compiler")
         runtime = Runtime(self.source, self.compiler)
         proof.check_bodies(runtime)
-        code = subprocess.check_output([self.compiler], input=runtime.excerpt()+probe, timeout=30)
+        code, _ = runtime.compile(probe)
         with tempfile.TemporaryDirectory() as folder:
             exe = Path(folder)/"map"
             build_c(exe, code)
@@ -275,6 +275,98 @@ class MapProofs(RuntimeChecks, unittest.TestCase):
             (b"64+size_class(n)\n", b"65+size_class(n)\n", "own list.*sat"),
         ))
 
+    def test_checked_allocator_and_frame_are_bound_to_their_own_limit(self):
+        self.reject(proof.check_alloc, (
+            (b"if !fits_range(p,n,", b"if fits_range(p,n,", "expected negate"),
+            (b"fits_range(p,n,word_len", b"fits_range(p,n-1,word_len", "request does not fit.*sat"),
+            (b"fits_range(p,n,word_len", b"fits_range(p,n+1,word_len", "request does not fit.*sat"),
+            (b"fits_range(p,n,word_len", b"fits_range(p,0,word_len", "request does not fit.*sat"),
+            (b"word_set(self.h,1,p+n)", b"word_set(self.h,1,p+n+1)", "within the limit.*sat"),
+            (b"fits_range(frame,n,word_get(self.h,61))", b"fits_range(frame,n,word_get(self.h,60))",
+             "review Slop address"),
+            (b"word_set(self.h,60,frame+n)", b"word_set(self.h,60,n)", "within the limit.*sat"),
+            (b"word_set(self.h,60,frame)\n", b"word_set(self.h,60,0)\n", "saved frame.*sat"),
+        ))
+        with self.assertRaisesRegex(ValueError, "must use fits_range"):
+            self.edit(b"use std.bounds.{fits_range}", b"")
+        data = ts_heap.WORDS.read_bytes()
+        self.assertNotEqual(ts_heap.word_digest(data.replace(b"return v->len;", b"return v->cap;")),
+                            ts_heap.WORD_HELPERS)
+        core = (ts_heap.ROOT/"bootstrap/core.h").read_bytes()
+        search = (ts_heap.ROOT/"bootstrap/byte_search.h").read_bytes()
+        changed = core.replace(b"sl_core_require(v_ok,", b"sl_core_require(true,")
+        self.assertNotEqual(ts_heap.assertion_digest(changed, search), ts_heap.ASSERT_HELPERS)
+
+    def test_a_weaker_proved_contract_is_not_an_allocation_check(self):
+        from tools import certify
+        from tools.ts import capacity
+
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder).resolve()
+            app = project / "app/main.slop"
+            bounds = project / "std/bounds.slop"
+            listing = project / "tools/ts/translate/modules.json"
+            for path in (app, bounds, listing):
+                path.parent.mkdir(parents=True)
+            app.write_text("use std.bounds.{fits_range}\nfn main()->usize = "
+                           "if fits_range(5,1,5) then 1 else 0\n")
+            listing.write_bytes((proof.RUNTIME.parent / "modules.json").read_bytes())
+            cert = listing.with_name("bounds-64.proof")
+            original = (ts_heap.ROOT / "std/bounds.slop").read_text()
+            bounds.write_text(original)
+            certify.certify(bounds, compiler=self.compiler, output=cert, library="fits_range", no_z3=True)
+            if self.width != 64:
+                with self.assertRaisesRegex(verified.Failure, "64-bit words"):
+                    capacity.prepare(self.compiler, app, project)
+                return
+            _, report = capacity.prepare(self.compiler, app, project)
+            self.assertEqual(report["verification"], "partial")
+            self.assertEqual(report["libraries"][0]["certificate"]["solver_queries"], 0)
+            self.assertEqual(report["bounds_module_sha256"], sha256(bounds.read_bytes()).hexdigest())
+            # Deliberately prove a weaker but true statement about a broken implementation.
+            bounds.write_text(original.replace("at+count<=limit", "at<=limit").replace(" && count<=limit-at", ""))
+            certify.certify(bounds, compiler=self.compiler, output=cert, library="fits_range", no_z3=True)
+            with self.assertRaisesRegex(verified.Failure, "expected fits_range to prove"):
+                capacity.prepare(self.compiler, app, project)
+            with self.assertRaisesRegex(verified.Failure, "changed"):
+                capacity.confirm(self.compiler, app, report, project)
+
+    def test_heap_and_frames_allow_exact_fits_and_stop_before_overflow(self):
+        if self.width != 64:
+            self.skipTest("the translated runtime needs a 64-bit compiler")
+        runtime = Runtime(self.source, self.compiler)
+        proof.check_bodies(runtime)
+        code, _ = runtime.compile(b"""
+fn exercise(self:G)->Unit = {
+  word_set(self.h,1,192)
+  word_set(self.h,60,128)
+  word_set(self.h,61,192)
+  let before=enter_frame(64)
+  let p=alloc(64)
+  if before!=128 || p!=192 || alloc(0)!=256 || enter_frame(0)!=192 { trap("wrong span") }
+  if argc()>0 {
+    if arg(0)=="heap" { let past=alloc(1) }
+    if arg(0)=="overflow" { let huge=alloc(usize_max()) }
+    if arg(0)=="frame" { let extra=enter_frame(1) }
+    if arg(0)=="wrap" { let larger=enter_frame(usize_max()) }
+  }
+  leave_frame(before)
+  print_num(word_get(self.h,1))
+  print_num(word_get(self.h,60))
+}
+fn main()->Unit = exercise(G(words(256),word_map()))
+""")
+        with tempfile.TemporaryDirectory() as folder:
+            exe = Path(folder)/"reserve"
+            build_c(exe, code)
+            self.assertEqual(subprocess.check_output([exe], timeout=10), b"256\n128\n")
+            for which in ("heap", "overflow", "frame", "wrap"):
+                failure = subprocess.run([exe, which], capture_output=True, timeout=10)
+                reason = (b"translated heap exhausted. Rebuild with a larger --heap" if which in ("heap", "overflow")
+                          else b"stack overflow")
+                self.assertEqual((failure.returncode, failure.stdout, failure.stderr),
+                                 (2, b"", b"Slop runtime error: "+reason+b"\n"))
+
     def test_reuse_requires_rounding_up_and_unlinking_first(self):
         self.reject(growth.check_reuse, (
             (b"size_class(n-1)+1", b"size_class(n-2)+1", "preceding size.*sat"),
@@ -315,7 +407,7 @@ class MapProofs(RuntimeChecks, unittest.TestCase):
             (b"entry_hash(m,to+i*step)", b"entry_hash(m,to+(i+1)*step)", "retained entry.*sat"),
         ))
         self.reject(growth.check_trap, (
-            (b"let stop=word_get(self.h,18446744073709551615)", b"let stop=word_get(self.h,0)", "trap.*sat"),
+            (b"assert(false,why)", b"assert(true,why)", "trap.*sat"),
         ))
 
     def test_compaction_uses_deletion_bits_and_preserves_the_history(self):

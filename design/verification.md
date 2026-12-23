@@ -678,6 +678,18 @@ When Focus publishes a proof snapshot, it also tries to clean up private proof t
 
 Use a trusted directory accessible only to its owner. Checksums detect corruption, though anyone who can replace the cache could supply a false result. The cache stores no [proof certificates](#source-proof-certificates). Leave off `--cache-dir` for a fresh run.
 
+## Heap and stack limits
+
+Suppose a heap has 256 words and the next free word is 192. A request for 64 words fits exactly. A request for 65 fails. Even a request for `usize_max()` must reach the same error without overflowing during the check.
+
+[`fits_range(at,count,limit)`](../std/bounds.slop) promises `out==(at+count<=limit)` over mathematical integers. Its body checks `at<=limit` before comparing `count` with `limit-at`. That subtraction is safe, and the body never needs to add the two inputs. You can use the function in your own Slop programs with `use std.bounds.{fits_range}`.
+
+Every build with [the Go translator](../tools/ts/translate.py) replays a [64-bit source proof](../tools/ts/translate/bounds-64.proof) without Z3. It [checks the contract](../tools/ts/capacity.py) and [matches the library's C](#check-selected-libraries) to the C in the translated program. A weaker contract stops the build even if it has a valid proof.
+
+[The runtime checks](../GUIDE.md#check-maps-in-a-translated-program) use that contract to prove that `alloc` checks the heap length and `enter_frame` checks the stack limit. On success each returns the old position and advances it by the requested number of words. On failure an [assertion](#runtime-assertions) stops the program before the position changes. `leave_frame` restores the saved position.
+
+The checks assume that the initial allocation succeeds, the heap and stack do not overlap and callers release frames in order. They trust the reviewed word and assertion helpers. They leave open how much memory a program needs and whether every caller requests the right amount.
+
 ## Map writes in the translated runtime
 
 [Run the map checks](../GUIDE.md#check-maps-in-a-translated-program) to verify selected Slop helpers in the [Go translator](../tools/ts/translate/README.md). The [checker](../lab/prove_ts_maps.py) reads the selected definitions from [runtime.slop](../tools/ts/translate/runtime.slop) with Slop’s native parser. It type-checks them together and asks Z3 to find a counterexample to each claim. Each case needs a reachable starting state. An unknown answer or an operation outside the [supported expressions](../lab/ts_heap.py) stops the check.
@@ -703,7 +715,7 @@ When a map fills up, it can remove deleted entries to reuse its current capacity
 
 The runtime keeps a list of free blocks for each size class. A block of seven words goes into the list that promises at least four words. A request for five words uses the list that promises at least eight. This rounding ensures that any block in the selected list fits the request. The checker verifies the list index even when the heap has too little space for a new block. It also checks that the runtime removes the first block from the free list before zeroing the requested words.
 
-The proof assumes each free block appears once, in the correct list. Free blocks, live blocks and unused zeroed storage must be disjoint. Fresh allocations must fit. On the supported 64-bit target, the C allocator limits a word array to 2⁶⁰−1 words. After the first allocation, a full map requests at most twice its existing storage for entries. This bound keeps the free list index in the reserved area.
+The proof assumes each free block appears once, in the correct list. Free blocks, live blocks and unused zeroed storage must be disjoint. A [fresh allocation](#heap-and-stack-limits) that runs out of room stops the program before the heap cursor moves. On the supported 64-bit target, the C allocator limits a word array to 2⁶⁰−1 words. After the first allocation, a full map requests at most twice its existing storage for entries. This bound keeps the free list index in the reserved area.
 
 If every entry is live, the runtime copies all entries at once. The checker verifies that the direction chosen for each copy preserves unread source words, even when the ranges overlap. When some entries have been deleted, the runtime copies each survivor in order and records how many entries it has kept so far. The checker verifies the recorded count after each step and the entry numbers passed to the new table. An [iterator](#map-iteration-after-cleanup) uses those counts to resume at the right position.
 

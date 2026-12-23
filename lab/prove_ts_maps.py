@@ -8,12 +8,13 @@ import subprocess
 
 import z3
 
-from lab.ts_growth import check_copy, check_dead, check_growth, check_reuse, check_trap, size_class_facts
+from lab.focus_proof import Failure
+from lab.ts_growth import check_copy, check_dead, check_growth, check_reuse, check_trap, size_class_facts, trap_guard
 from lab.ts_iteration import check_iteration
 from lab.ts_lookup import check_lookup
 from lab.ts_probes import check_probes
-from lab.ts_heap import (BITS, HALF, MAX_ROOM, OPTIONS, RUNTIME, WORD_HELPERS, Checks, Runtime,
-                         between, block, call, check_words, empty_return, expect, inside,
+from lab.ts_heap import (BITS, HALF, MASK, MAX_ROOM, MAX_WORDS, OPTIONS, RUNTIME, WORD_HELPERS,
+                         Checks, Runtime, between, block, call, check_words, empty_return, expect, inside,
                          loop, number, offset_of, parts, read, value, var, word, words, write)
 
 
@@ -76,13 +77,32 @@ def check_release(c, runtime, classify):
 
 
 def check_alloc(c, runtime):
-    fetch, save, result = parts(runtime.body("alloc", "n"), "block", 3)
-    target, bump = write(save)
-    p, n, limit = words("p n limit")
-    env = {"n": n, "p": p}
-    c.prove("alloc preserves the requested block", block(p, n, limit),
-            c.expr(read(value(fetch, "p")), {}) == 1, c.expr(target, env) == 1,
-            c.expr(bump, env) == p+n, c.expr(result, env) == p)
+    """Every successful reservation fits, even for a machine-sized request."""
+    p, n, limit = z3.Ints("base n limit")
+    for name, local, cursor, length in (
+        ("alloc", "p", 1, ("call", "word_len", ("field", "self", "h"))),
+        ("enter_frame", "frame", 60, ("call", "word_get", ("field", "self", "h"), number(61))),
+    ):
+        fetch, guard, save, result = parts(runtime.body(name, "n"), "block", 4)
+        expect(read(value(fetch, local)), number(cursor))
+        condition, = parts(trap_guard(guard), "negate", 1)
+        at, count, end = call(condition, "fits_range", 3)
+        env = {local: p, "n": n, length: limit}
+        # The imported Slop proof establishes this equation on the
+        # mathematical sum for all arguments, even when p+n would trap.
+        fits = c.nat(at, env) + c.nat(count, env) <= c.nat(end, env)
+        valid = z3.And(128 <= p, p <= MAX_WORDS, 128 <= limit, limit <= MAX_WORDS, 0 <= n, n <= MASK)
+        c.prove(name+" stops before changing the cursor exactly when the request does not fit",
+                valid, fits == (p+n <= limit), logic="QF_LIA")
+        target, bump = write(save)
+        updated = c.nat(bump, env)
+        c.prove(name+" returns the previous cursor and advances within the limit", z3.And(valid, fits),
+                c.nat(target, env) == cursor, c.nat(result, env) == p,
+                updated == p+n, p <= updated, updated <= limit, logic="QF_LIA")
+    target, frame = write(runtime.body("leave_frame", "frame", "Unit"))
+    c.prove("leave_frame restores the saved frame pointer",
+            z3.And(128 <= p, p <= limit, limit <= MAX_WORDS),
+            c.nat(target, {}) == 60, c.nat(frame, {"frame": p}) == p, logic="QF_LIA")
 
 
 def check_layout(c, runtime):
@@ -370,7 +390,7 @@ def verify(compiler=None, *, translated=None):
         raise ValueError("Slop runtime changed during verification")
     check_words()
     return {
-        "proved": "map layout, growth, reuse, word-key lookup, insertion, deletion, clearing and iteration",
+        "proved": "heap and frame limits, map layout, growth, reuse, word-key lookup, insertion, deletion, clearing and iteration",
         "usize_bits": BITS, "runtime_sha256": sha256(data).hexdigest(),
         "word_helpers_sha256": WORD_HELPERS, **unit, "goals": goals,
         "solver": {"z3": z3.get_version_string(), "logics": ["QF_BV", "QF_LIA", "QF_NIA", "QF_AUFLIA"], **OPTIONS},
@@ -393,10 +413,11 @@ def verify(compiler=None, *, translated=None):
         ],
         "assumes": [
             "The native parser, the proof rules for the selected Slop operations and Z3.",
-            "The reviewed C allocation and word access helpers. Fresh allocations must fit the heap.",
+            "The reviewed assertion, allocation and word access helpers. Initial word storage must exist.",
+            "The heap cursor and frame bounds delimit valid, disjoint regions. Frames are released in order.",
         ],
         "unproved": [
-            "Whether every caller establishes the layout, maintains the lists and has enough space.",
+            "Whether every caller establishes the layout and maintains the lists. Requests can exhaust memory.",
             "Go key encoding and equality, loop bodies, their termination and concurrent access.",
             "The rest of the translation, code generation and machine code.",
         ],
@@ -410,5 +431,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         print(json.dumps(verify(args.compiler, translated=args.translated), indent=2))
-    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError, z3.Z3Exception) as exc:
+    except (Failure, ValueError, OSError, RuntimeError, subprocess.SubprocessError, z3.Z3Exception) as exc:
         parser.exit(1, str(exc)+"\n")
