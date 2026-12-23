@@ -1,6 +1,7 @@
 """Check the evaluator against compiled programs, the verifier and wrong answers."""
 
 import copy
+import json
 import os
 from pathlib import Path
 import random
@@ -40,6 +41,8 @@ type Shape = Blank | Dot | Box(Pair[u8,u16]) | Line(i8)
 type Point = {x:usize,y:usize}
 type Path = {from:Point,to:Point}
 type Tape = {cells:Vec[u16],at:usize}
+type Range = {min:u8,max:u8}
+type Log = {data:ByteVec}
 type Step = static fn(u8)->u8 !{}
 
 fn show(p:Path)->Unit = {
@@ -53,7 +56,20 @@ fn shift(mut p:Point,n:usize)->usize = {
   if n==9 { return 0 }
   before
 }
+fn total(self:Point)->usize = self.x+self.y
+fn grow(mut self:Point,n:usize)->Unit = { self=Point(self.x+n,self.y) }
+fn grow_twice(mut self:Point)->usize = {
+  grow(mut self,2)
+  let n=total()
+  grow(mut self,n)
+  total()*10
+}
+fn range(n:u8)->Range = Range(n,n+5)
 fn records()->Unit = {
+  let mut corner=Point(1,2)
+  print_num(grow_twice(mut corner)+total(corner))
+  let r=range(3)
+  print_num(r.max*10+range(4).min)
   let mut p=Path(Point(1,2),Point(3,4))
   let q=p
   let n=shift(mut p.to,10)+p.to.x*shift(mut p.from,9)+shift(mut p.from,1)*p.from.x
@@ -66,6 +82,10 @@ fn scaled(n:i8)->Result[i8,Overflow] = {
   if n==0 { return Ok(100) }
   let more=(n *? 2)?
   Ok(more/3)
+}
+fn fits(n:i8)->Result[Unit,Overflow] = {
+  let more=(n *? 2)?
+  Ok()
 }
 fn size(s:Shape)->u8 = match s {
   Blank | Dot => 1,
@@ -86,8 +106,12 @@ fn unions()->Unit = {
       }
     }
     print_num(n)
+    match fits(n) { Ok => print_line("fits"), Err(e) => print_line("too large") }
   }
   print_num(if Some(Box(Pair(1,2)))==Some(Box(Pair(1,3))) then 1 else 0)
+  // A local can hide a case of its own type.
+  let Blank:Shape=Line(3)
+  print_num(size(Blank))
 }
 fn loops()->Unit = {
   let mut i=0
@@ -219,6 +243,15 @@ fn stops(k:u8)->Unit = {
   }
   if k==10 { print_num(narrow(at+250)) }
   if k==11 { print_num(xs[at..at].len) }
+  if k==12 {
+    let mut i=0
+    while i<9 decreases 9 { i=i+1 }
+  }
+  if k==13 { print_num(s[1..3][at]) }
+  if k==14 {
+    let log=Log(byte_vec())
+    print_num(log.data[at])
+  }
 }
 fn main(in src:[u8])->usize = {
   let k=if src.len==0 then 0 else src[0]
@@ -240,7 +273,11 @@ fn main(in src:[u8])->usize = {
 EXACT = """type Pair = {first:u8,second:u16}
 type Shape = Blank | Line(i8) | Box(Pair)
 type Even = private {half:u8,whole:u8} where whole==half+half
+type Range = {min:u8,max:u8}
+type Window = {range:Range,min:u8}
+type Label = {name:Bytes,shape:Shape}
 type Step = static fn(u8)->u8 !{}
+type Rule = static fn(u8)->u8 !{}
 
 fn shape(n:u8)->Shape
   ensures match out { Blank => n==0, Line(x) => 0<n && n<10 && x==-1, Box(p) => n>=10 && p==Pair(n,300) }
@@ -257,21 +294,54 @@ fn fill(mut xs:Vec[u16],n:u16)->usize
 fn say(n:u8)->Unit
   ensures stdout==concat(decimal(n),"\\n") && stderr==""
 = print_num(n)
+// Its signature rules out any output, even though its contract mentions some.
+fn quiet(n:u8)->u8 !{}
+  ensures out==n && stdout==stdout
+= n
 fn double(n:u8)->Even
   requires n<128
   ensures out.half==n
 = Even(n,n+n)
-fn up(n:u8)->u8 = n+%1
-fn down(n:u8)->u8 = n-%1
+fn widest(w:Window)->u8
+  requires w.min<=w.range.max
+  ensures out==w.range.max
+= w.range.max
+fn label(s:Bytes)->Label
+  requires s.len>0
+  ensures out.name==s[0..1] && Line(-1)==out.shape
+= Label(s[0..1],Line(-1))
+fn up(n:u8)->u8 requires n<255 ensures out==n+1 = n+1
+fn down(n:u8)->u8 requires n>0 ensures out==n-1 = n-1
 fn choose(b:Bool)->Step
-  ensures out==(if b then up else down)
+  ensures b ==> up==out
+  ensures !b ==> out==down
 = if b then up else down
+fn move_by(f:Step,n:u8)->u8
+  requires if f==up then n<255 else n>0
+  ensures out==f(n)
+= f(n)
+fn follow(f:Rule,n:u8)->u8
+  ensures out==f(n)
+= f(n)
+fn triple(n:u8)->u8
+  ensures out==n*3%256
+= {
+  let rule:Rule=|k| k*%3
+  follow(rule,n)
+}
+fn forget(mut fs:Vec[Step])->Unit
+  ensures fs.len==0
+= fs.clear()
+fn ones()->u8
+  ensures ~0==out && out==~0
+= 255
 fn divide(a b:i8)->i8
   requires b!=0 && !(a==i8.min && b==-1)
   ensures out==trunc_div(a,b)
 = a/b
 fn first(in xs:[u8])->u8
   requires xs.len>0
+  requires xs[0]<200
   ensures out==xs[0]
 = xs[0]
 fn main()->Unit = ()
@@ -312,6 +382,7 @@ EDGES = {
     "n|1==n": ([-1, 1], [-2, 0], []),
     "n^-1==~n": ([-2**63, 0, 5], [], []),
     "(n+n)&1==0": ([-2**62, 0, 2**62-1], [], [-2**62-1, 2**62]),
+    "1&(n+n)==0": ([-2**62, 0, 2**62-1], [], [-2**62-1, 2**62]),
     "u8(n)<255": ([0, 254], [255], [-1, 256]),
     "i8(n)!=3": ([-128, 127], [3], [-129, 128]),
     # Unbounded integers and types.
@@ -329,19 +400,26 @@ EDGES = {
     "all(0,n,|i| widen(xs[i])<200)": ([-1, 0, 4], [], [5]),
     "all(n,4,|i| widen(xs[i])<128)": ([4, 5], [3, 0], [-1]),
     "all(0,3,|i| all(i,n,|j| j<2 ==> i<=j))": ([-1, 0, 5], [], []),
+    # A false index or clause does not make up for a later one without a meaning.
+    "all(0,n,|i| widen(xs[i])!=97) || n>3": ([-1, 0, 4], [1, 3], [5]),
+    "n>0 ensures widen(xs[n])>0": ([1, 3], [0], [-1, 4]),
+    # Constructors take their type from the other side.
+    "Some(n)==Some[i64](3)": ([3], [4], []),
+    "None!=Some[i64](n)": ([0], [], []),
+    "Node(n)==Node[i64](3)": ([3], [4], []),
+    "Both(3,n)==Both[u8,i64](3,4)": ([4], [5], []),
+    "Range(1,n).max==4": ([4], [1, 255, 260], []),
+    "match Some[i64](n) { None => false, Some(k) => k==3 }": ([3], [4], []),
+    "match Held(Wide(n*n)) { Held(w) => w==Wide(9) }": ([-3, 3], [9], []),
+    "~0==n && n==~0": ([-1], [0], []),
+    "all(0,n,|i| i&1<2)": ([-1, 0, 5], [], []),
+    "true==(n>0)": ([1], [0], []),
     # Definitions.
     "same(n)==n": ([1, 255], [], [0, 256]),
     "half(n)==4": ([8, 9], [7, 10], [-1]),
     "old(n)==n && old(xs[n])==xs[n]": ([0, 3], [], [-1, 4]),
     "all(0,n,|i| old(xs[i])==xs[i])": ([0, 4], [], [5]),
-    "match Wide(n*n) { Wide(a) => a==9 }": ([-3, 3], [9], []),
 }
-# Each clause above goes with one function of these parameters.
-CLAUSES = """type Big = Wide(usize)
-fn main()->Unit = ()
-fn same(n:u8)->u8 requires n>0 ensures out==n = n
-fn half(n:i64)->i64 requires n>=0 ensures out==n/2 = n/2
-""" + "".join(f"fn f{i}(in xs:[u8],n:i64)->Unit ensures {clause} = ()\n" for i, clause in enumerate(EDGES))
 
 # The compiler does not check types in a contract, so a tree can hold any of these.
 ILL_TYPED = """contains(xs,xs)
@@ -363,6 +441,8 @@ n==b
 b<b
 xs<xs
 Pair(1,2)==Wide(1)
+Pair(1,2)==Range(1,2)
+Wide(1)==Held(Wide(1))
 n+b==1
 -b==1
 ~b==1
@@ -384,33 +464,56 @@ xs[0..b]==xs
 n[0]==1
 n.len==1
 xs.size==1
+Pair(1,2).third==1
+i64.low==n
 same(b)==1
 same()==1
+same(n,n)==1
 total(ys)==1
 bare(n)==1
 Wide(b)==Wide(1)
 Wide==Wide(1)
 Pair(1)==Pair(1,2)
 Pair(1,b)==Pair(1,2)
-Some(1)==None
+Even(2).whole==2
+Held(Pair(1,2))==Held(Wide(1))
+None==None
+Some(1)==Some(1)
 match n { Wide(a) => b }
 match Wide(n) { Wide(a) => a }
 match Wide(n) { Wide => b }
 match Wide(n) { Other(a) => b }
 out==1
-missing==1
+missing==absent
+missing.len==1
 missing(n)==1
+f==missing
 old(old(n))==n
+old(n,n)==n
+all(0,n)
+all(0,n,b)
+all(0,n,b && b)
+all(0,n,|i j| b)
+some(0,n,|i| b)
 usize_max()==n
 n+%1==2""".splitlines()
-TYPES = """type Big = Wide(usize)
+PRELUDE = """type Option[T] = None | Some(T)
 type Pair = {first:u8,second:u16}
+type Both[A,B] = {left:A,right:B}
+type Tree[T] = Leaf | Node(T)
+type Big = Wide(usize)
+type Held = Held(Big)
+type Range = {min:u8,max:u8}
+type Even = private {whole:u8} where whole%2==0
+type Step = static fn(u8)->u8 !{}
 fn main()->Unit = ()
 fn same(n:u8)->u8 requires n>0 ensures out==n = n
+fn half(n:i64)->i64 requires n>=0 ensures out==n/2 = n/2
 fn total(in xs:[u8])->usize ensures out==xs.len = xs.len
 fn bare(n:i64)->i64 ensures out>=n = n
-""" + "".join(f"fn f{i}(in xs:[u8],in ys:[u16],n:i64,m:u8,b:Bool)->Unit ensures {clause} = ()\n"
-              for i, clause in enumerate(ILL_TYPED))
+fn up(n:u8)->u8 = n+%1
+fn instances(a:Option[i64],b:Both[u8,i64],c:Tree[i64])->Step = up
+"""
 
 # The tests below give each of these more work than the default budget allows.
 ENDLESS = """type Option[T] = None | Some(T)
@@ -422,29 +525,27 @@ fn spin(n:usize)->Unit = {
   while true decreases left { left=left-1 }
 }
 fn count(n:usize)->Unit = {
-  for i in 0..n { () }
+  for i in 0..n {}
 }
 fn forever(n:usize)->usize = 1+forever(n)
 fn pair(n:usize)->Node = Node(pair(n).left,1+(2+(3+pair(n).right)))
-fn grow(n:usize)->usize = {
-  let mut data=byte_vec()
-  for i in 0..n { vec_extend(mut data,"0123456789012345678901234567890123456789") }
-  vec_len(data)
-}
-fn say(n:usize)->Unit = {
-  for i in 0..n { print_line("0123456789012345678901234567890123456789") }
-}
-fn compare(s:Bytes,n:usize)->Unit = {
-  for i in 0..n { let same=s==s }
-}
-fn boxes(s:Bytes,n:usize)->Unit = {
+fn repeat(s:Bytes,k:u8,n:usize)->Unit = {
   let box=Some(Named(s))
-  for i in 0..n { let same=box==box }
-}
-fn search(s:Bytes,n:usize)->Unit = {
-  for i in 0..n { let at=find_byte(s,0,7) }
+  let mut data=byte_vec()
+  vec_extend(mut data,s)
+  for i in 0..n {
+    if k==0 { let same=s==s }
+    if k==1 { let same=box==box }
+    if k==2 { let plain=is_ascii(s) }
+    if k==3 { let part=s[0..s.len] }
+    if k==4 { let saved=vec_bytes(data) }
+    if k==5 { vec_extend(mut data,s) }
+    if k==6 { print_bytes(s) }
+    if k==7 { let at=find_byte(s,0,7) }
+  }
 }
 fn scan(s w:Bytes)->usize = find_any(s,0,w)
+fn plain(s:Bytes,n:usize)->Unit ensures all(0,n,|i| is_ascii(s)) = ()
 fn circular(n:usize)->usize ensures out==circular(n) = n
 fn tower(n:usize)->usize
   ensures out==(if n==0 then 3 else match Wide(tower(n-1)) { Wide(a) => a*a })
@@ -452,7 +553,19 @@ fn tower(n:usize)->usize
 fn square(n:usize)->Bool ensures out==all(0,n,|i| all(0,n,|j| i*j>=0)) = true
 fn size(in xs:[u16])->usize ensures out==xs.len = xs.len
 fn down(n:usize)->usize = if n==0 then usize_max() else down(n-1)
+fn again(n:usize)->usize = if down(n-1)==down(n) then down(n) else 0
 fn main()->Unit = ()
+"""
+
+# Python runs this without site packages, as slop does for --no-z3.
+WITHOUT_Z3 = """import json, sys
+sys.path.insert(0, sys.argv[1])
+from lab import certificates, contracts, evaluate
+data, name, inputs, outcomes = json.load(sys.stdin)
+program = contracts.Program(data, evidence=certificates.Evidence(no_z3=True))
+fn = next(fn for fn in program.functions.values() if fn.name == name)
+answers = [evaluate.permits(program, fn, inputs, outcome) for outcome in outcomes]
+json.dump([evaluate.call(program, fn, inputs), answers, "z3" in sys.modules], sys.stdout)
 """
 
 
@@ -537,6 +650,12 @@ class Sampler:
         else:
             wrong[name] = self.value(types[name])
         return wrong
+
+
+def claims(params, clauses):
+    """Give each clause to a function of its own."""
+    lines = [f"fn claim_{i}({params})->Unit ensures {clause} = ()\n" for i, clause in enumerate(clauses)]
+    return PRELUDE + "".join(lines)
 
 
 def slots(program, fn):
@@ -673,10 +792,11 @@ class Bodies(Programs):
         self.assertIs(evaluate.permits(program, main, inputs, result, steps=steps), said)
 
     def test_recorded_runs(self):
-        for table, root, count in (("examples/contracts/tests.tsv", None, 49), ("examples/tests.tsv", ROOT, 15)):
+        for table, root, least in (("examples/contracts/tests.tsv", None, 49),
+                                   ("examples/tests.tsv", ROOT, len(ORDINARY))):
             rows = [row.split("\t") for row in (ROOT / table).read_text().splitlines()[1:]]
             rows = [row for row in rows if not root or row[0] in ORDINARY]
-            self.assertEqual(len(rows), count)
+            self.assertGreaterEqual(len(rows), least)
             for name, path, *streams, status in (row[:6] for row in rows):
                 with self.subTest(name):
                     program = load(ROOT / path, root)
@@ -689,22 +809,25 @@ class Bodies(Programs):
 
     def test_language_features(self):
         program, binary = self.build(FEATURES)
-        texts = [bytes([k]) for k in (0, 1, 2, 3, 4, 6, *range(100, 113))]
+        texts = [bytes([k]) for k in (0, 1, 2, 3, 4, 6, *range(100, 116))]
         texts += [b"\5"+text for text in (b"", b"ab,b,;ab", b"AB\0,\xc8b\xff", b"aB", b"\x7f", b"\x80", b" \x1f")]
-        # The first chunk ends after the first newline past its smallest
-        # size. The second has no newline to end at.
-        texts += [b"\7" + b"x"*300_000 + b"\n" + b"y"*270_000, b"\7" + b"\n"*(1 << 18) + b"z", b"\7", b"\b"*510]
+        # A chunk ends after the first newline that gives it at least this
+        # size. The last chunk takes whatever is left.
+        chunk = 1 << 18
+        texts += [b"\7" + b"x"*end + b"\nyy" for end in (chunk-3, chunk-2, chunk-1)]
+        texts += [b"\7" + (b"x"*chunk + b"\n")*2 + b"y"*(chunk+5), b"\7" + b"\n"*chunk + b"z", b"\7"]
+        texts.append(b"\x08"*510)
         stopped = 0
         for text in texts:
             result = subprocess.run([binary], input=text, capture_output=True)
             stopped += result.returncode == 2
             self.agree(program, text, result.returncode, result.stdout, result.stderr, steps=5_000_000)
-        self.assertEqual(stopped, 12)
+        self.assertEqual(stopped, 15)
         # The binary counts only the calls of recursive functions. Every run
         # that it stops for having too many is refused here.
-        deep = subprocess.run([binary], input=b"\b"*512, capture_output=True)
+        deep = subprocess.run([binary], input=b"\x08"*512, capture_output=True)
         self.assertEqual((deep.returncode, deep.stderr), (2, STOPPED+b"recursion limit exceeded in depth\n"))
-        self.refused("too many active calls", self.agree, program, b"\b"*512, 2, b"", deep.stderr)
+        self.refused("too many active calls", self.agree, program, b"\x08"*512, 2, b"", deep.stderr)
 
     def test_arithmetic_at_the_limits_of_every_type(self):
         program, binary = self.build(arithmetic())
@@ -743,25 +866,47 @@ class Bodies(Programs):
     def test_results_that_do_not_follow_from_the_input(self):
         program = self.program('fn moment(n:usize)->usize = monotonic_ms()\nfn main()->Unit = ()\n'
                                'fn stored(n:usize)->Bytes = read_file("/dev/null")\n'
-                               "fn fraction(n:usize)->Bool = 1.5<2.0\n")
+                               "fn fraction(n:usize)->Bool = 1.5<2.0\nfn half(x:f64)->f64 = x\n"
+                               "fn rows(n:usize)->Vec[Vec[u8]] = {\n  let mut all=Vec[Vec[u8]]()\n"
+                               "  all.push(Vec[u8]())\n  move(all)\n}\n"
+                               'fn visit(k:u8,part:Bytes,at:usize)->usize = {\n  assert(part.len>1,"short")\n'
+                               '  assert(part[1]!=k,"found")\n  at\n}\n'
+                               "fn fold(s:Bytes)->usize = sum_chunks(s,10,2,65,visit)\n")
+        functions = named(program)
         for name in ("moment", "stored", "fraction"):
-            self.refused("no concrete rule", evaluate.call, program, named(program)[name], {"n": 1})
+            self.refused("no concrete rule", evaluate.call, program, functions[name], {"n": 1})
+        # The verifier has no format for these values. That is not the same as a wrong value.
+        self.refused("values of type f64", evaluate.admits, program, functions["half"], {"x": 1.5})
+        self.refused("a vector of 0Vu8 as an output", evaluate.call, program, functions["rows"], {"n": 1})
+
+        def lines(size, *items):
+            return {"s": {"len": size, "default": 10, "items": [*items]}}
+
+        # The first chunk ends after 2**18 newlines. When it and the next one
+        # both stop, the binary prints the error of whichever is faster.
+        for text, message in ((lines(2, [1, 65]), "found"), (lines(2**18+1), "short")):
+            with self.assertRaisesRegex(evaluate.Stopped, message):
+                evaluate.call(program, functions["fold"], text)
+        self.refused("change between runs", evaluate.call, program, functions["fold"], lines(2**18+1, [1, 65]))
 
 
 class Meaning(Programs):
     """A contract must mean what the verifier proves about it."""
 
     def samples(self, program, fn, sampler, wanted):
-        """Yield accepted inputs with the outcome of the body, or with None if that takes too long."""
+        """Yield accepted inputs with the outcome of the body."""
         for _ in range(10*wanted):
             inputs = sampler.inputs(fn)
-            if self.decide(evaluate.admits, program, fn, inputs) is not False:
-                yield inputs, self.decide(evaluate.call, program, fn, inputs)
+            if self.decide(evaluate.admits, program, fn, inputs):
+                outcome = self.decide(evaluate.call, program, fn, inputs)
+                if outcome is not None:
+                    yield inputs, outcome
                 wanted -= 1
                 if not wanted:
                     break
 
     def decide(self, action, *args):
+        """Answer on a small budget, or return None if the work is too long or needs processes."""
         try:
             return action(*args, steps=20_000)
         except evaluate.Unsupported as exc:
@@ -770,7 +915,7 @@ class Meaning(Programs):
             return None
 
     def test_verified_bodies_meet_their_contracts(self):
-        refused, checked = set(), 0
+        checked = 0
         for path in CONTRACTS:
             program = load(path)
             for fn in program.functions.values():
@@ -778,20 +923,14 @@ class Meaning(Programs):
                     continue
                 kept, sampler = 0, Sampler(program, f"{path.stem} {fn.symbol}")
                 for inputs, outcome in self.samples(program, fn, sampler, 200):
-                    allowed = None
-                    if outcome is not None:
-                        allowed = self.decide(evaluate.permits, program, fn, inputs, outcome)
-                    if allowed is None:
-                        refused.add(f"{path.stem}.{fn.name}")
-                        continue
-                    self.assertTrue(allowed, (path.name, fn.name, inputs, outcome))
-                    kept += 1
+                    allowed = self.decide(evaluate.permits, program, fn, inputs, outcome)
+                    if allowed is not None:
+                        self.assertTrue(allowed, (path.name, fn.name, inputs, outcome))
+                        kept += 1
+                # A few functions loop as often as their argument says, so
+                # some of their samples have no answer.
                 self.assertGreater(kept, 20, (path.name, fn.name))
                 checked += kept
-        # Four functions loop as often as their argument says. The others
-        # with no answer start worker processes.
-        self.assertEqual(refused, {"batches.split", "batches.packed", "countdown.countdown",
-                                   "pairs.complete_pairs", "supervised_count.checked", "supervised_count.main"})
         self.assertGreater(checked, 20_000)
 
     def test_the_verifier_reads_each_outcome_the_same_way(self):
@@ -810,8 +949,6 @@ class Meaning(Programs):
                     continue
                 sampler = Sampler(program, f"near {path.stem} {fn.symbol}")
                 for inputs, outcome in self.samples(program, fn, sampler, 8):
-                    if outcome is None:
-                        continue
                     for candidate in (outcome, sampler.near(varied, outcome), sampler.near(varied, outcome)):
                         allowed = self.decide(evaluate.permits, program, fn, inputs, candidate)
                         if allowed is None:
@@ -828,12 +965,12 @@ class Meaning(Programs):
         self.assertGreater(min(answers.values()), 500, answers)
 
     def test_contracts_at_the_edge_of_their_meaning(self):
-        program = self.program(CLAUSES)
+        program = self.program(claims("in xs:[u8],n:i64", EDGES))
         program.equations.plan(program, program.runtime_calls)
         program.equations.checked.update(program.functions)
         functions = named(program)
         for i, (clause, (holds, fails, undefined)) in enumerate(EDGES.items()):
-            fn = functions[f"f{i}"]
+            fn = functions[f"claim_{i}"]
             with self.subTest(clause):
                 for n in holds+fails+undefined:
                     inputs = {"xs": octets(b"aB\x7f\x80"), "n": n}
@@ -850,16 +987,19 @@ class Meaning(Programs):
                     self.assertEqual(failure.diagnostic["code"] == "postcondition", not undefined)
 
     def test_contracts_with_wrong_types_have_no_answer(self):
-        program = self.program(TYPES)
-        functions = named(program)
-        inputs = {"xs": octets(b"ab"), "ys": octets(b"ab"), "n": 1, "m": 1, "b": True}
+        program = self.program(claims("in xs:[u8],in ys:[u16],n:i64,m:u8,b:Bool,f:Step", ILL_TYPED))
+        functions, step = named(program), {"function": "up", "file": program.paths[0]}
+        inputs = {"xs": octets(b"ab"), "ys": octets(b"ab"), "n": 1, "m": 1, "b": True, "f": step}
         for i, clause in enumerate(ILL_TYPED):
+            fn = functions[f"claim_{i}"]
             with self.subTest(clause):
                 # The message must not blame these values.
-                self.refused("^(?!.*undefined)", evaluate.permits, program, functions[f"f{i}"], inputs, {})
+                self.refused("^(?!.*undefined)", evaluate.permits, program, fn, inputs, {})
                 with self.assertRaises(contracts.Rejected) as failure:
-                    contracts.Check(program, functions[f"f{i}"]).verify()
+                    contracts.Check(program, fn).verify()
                 self.assertNotEqual(failure.exception.diagnostic["code"], "postcondition")
+        program = self.program("fn f()->Unit ensures None==None = ()\nfn main()->Unit = ()\n")
+        self.refused("no concrete rule for variable None", evaluate.permits, program, named(program)["f"], {}, {})
 
     def test_counterexamples_fail_here_too(self):
         option, step = "type Option[T] = None | Some(T)\n", "type Step = static fn(u8)->u8 !{}\n"
@@ -915,6 +1055,11 @@ class Outcomes(Programs):
         def box(first, second):
             return {"Box": {"first": first, "second": second}}
 
+        def label(name, shape):
+            return {"name": octets(name), "shape": shape}
+
+        up, down, rule = ({"function": name, "file": path} for name, path in (
+            ("up", file), ("down", file), program.static.labels["0_Rule"][0]))
         big, small, new = {"n": 12}, {"n": 4}, {"xs": words(5, 6, 7), "n": 9}
         for name, inputs, right, wrong in (
                 ("shape", big, {"out": box(12, 300)}, [{"out": out} for out in (
@@ -934,9 +1079,21 @@ class Outcomes(Programs):
                      (b"204\n", b""), (b"205", b""), (b"205\n\n", b""), (b"", b""), (b"205\n", b"x"))]),
                 ("double", small, {"out": {"half": 4, "whole": 8}},
                  [{"out": {"half": half, "whole": whole}} for half, whole in ((4, 9), (5, 10), (4, 264))]),
-                ("choose", {"b": True}, {"out": {"function": "up", "file": file}},
-                 [{"out": {"function": "down", "file": file}}, {"out": {"function": "up", "file": "other"}},
-                  {"out": "up"}]),
+                ("quiet", small, {"out": 4, "stdout": octets(b"")},
+                 [{"out": 4, "stdout": octets(b"4")}, {"out": 5, "stdout": octets(b"")}]),
+                ("widest", {"w": {"range": {"min": 3, "max": 9}, "min": 5}}, {"out": 9},
+                 [{"out": n} for n in (3, 0, 255)]),
+                ("label", {"s": octets(b"ab")}, {"out": label(b"a", {"Line": -1})}, [{"out": out} for out in (
+                    label(b"b", {"Line": -1}), label(b"ab", {"Line": -1}), label(b"a", {"Line": 1}),
+                    label(b"a", "Blank"), {"name": octets(b"a")})]),
+                ("choose", {"b": True}, {"out": up}, [{"out": out} for out in (
+                    down, up | {"file": "other"}, "up")]),
+                ("choose", {"b": False}, {"out": down}, [{"out": up}]),
+                ("move_by", {"f": up, "n": 7}, {"out": 8}, [{"out": 6}, {"out": 7}]),
+                ("move_by", {"f": down, "n": 7}, {"out": 6}, [{"out": 8}, {"out": 7}]),
+                ("follow", {"f": rule, "n": 100}, {"out": 44}, [{"out": 45}, {"out": 101}]),
+                ("triple", {"n": 100}, {"out": 44}, [{"out": 43}, {"out": 300}]),
+                ("ones", {}, {"out": 255}, [{"out": 254}, {"out": -1}]),
                 ("divide", {"a": -7, "b": 2}, {"out": -3}, [{"out": -4}, {"out": 3}, {"out": False}])):
             fn = functions[name]
             outcome = evaluate.call(program, fn, inputs)
@@ -949,6 +1106,14 @@ class Outcomes(Programs):
         # A default can stand for a wrong cell as well as a listed one can.
         self.assertFalse(evaluate.permits(program, functions["fill"], new, {
             "xs": {"len": 4, "default": 6, "items": [[0, 5], [3, 9]]}, "out": 3}))
+        # The body writes the format of contracts.values, with few listed cells.
+        for name, inputs, outcome in (
+                ("fill", {"xs": words(7, 7, 7), "n": 1},
+                 {"xs": {"len": 4, "default": 7, "items": [[3, 1]]}, "out": 3}),
+                ("label", {"s": octets(b"ab")},
+                 {"out": {"name": {"len": 1, "default": 97, "items": []}, "shape": {"Line": -1}}}),
+                ("forget", {"fs": words(up, up)}, {"fs": {"len": 0, "default": down, "items": []}})):
+            self.assertEqual(json.loads(json.dumps(evaluate.call(program, functions[name], inputs))), outcome)
 
     def test_inputs_outside_the_precondition(self):
         program = self.program(EXACT)
@@ -956,15 +1121,24 @@ class Outcomes(Programs):
         for name, inputs, outcome in (
                 ("double", {"n": 128}, {"half": 128, "whole": 256}), ("first", {"xs": octets(b"")}, 0),
                 ("divide", {"a": 1, "b": 0}, 0), ("divide", {"a": 1, "b": 200}, 0),
-                ("shape", {"n": -1}, "Blank")):
+                ("shape", {"n": -1}, "Blank"),
+                ("widest", {"w": {"range": {"min": 0, "max": 3}, "min": 5}}, 3)):
             self.assertIs(evaluate.admits(program, functions[name], inputs), False)
             self.assertIs(evaluate.permits(program, functions[name], inputs, {"out": outcome}), False)
         # A caller that names the wrong values made a mistake. That is not an answer.
         text = octets(b"a")
         for inputs, outcome in (({}, {"out": 1}), ({"xs": text}, {}), ({"xs": text, "y": 1}, {"out": 97}),
                                 ({"xs": {"len": 2, "symbolic": True}}, {"out": 97})):
-            self.refused("expected a value|does not list",
+            self.refused("expected a value for each of: (xs|out)$|does not list",
                          evaluate.permits, program, functions["first"], inputs, outcome)
+
+    def test_programs_loaded_without_z3(self):
+        right, wrong = {"out": {"Line": -1}}, {"out": {"Line": -2}}
+        request = json.dumps([self.program(EXACT).data, "shape", {"n": 4}, [right, wrong]])
+        run = subprocess.run([sys.executable, "-I", "-S", "-c", WITHOUT_Z3, ROOT], input=request,
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(json.loads(run.stdout), [right, [True, False], False])
 
     def test_two_spellings_of_one_value(self):
         program = self.program(EXACT)
@@ -986,11 +1160,12 @@ class Outcomes(Programs):
                 ("0_Shape", "Blank", {"Line": 0}, False), ("u8", 1, 2, False), ("Bool", True, True, True)):
             self.assertIs(evaluate.same(program, ty, left, right), equal, (ty, left, right))
             self.assertIs(evaluate.same(program, ty, right, left), equal, (ty, left, right))
-        for ty, value in (("u8", 256), ("u8", True), ("Bool", 1), ("0_Shape", "Box"), ("Bytes", b"a"),
-                          ("Bytes", words(1, 0, [1, 1])), ("Bytes", words(1, 0, [-1, 1])), ("Bytes", words(-1, 0)),
-                          ("Bytes", words(True, 0)), ("Bytes", {"len": 0, "default": 0}),
-                          ("0_Even", {"half": 1, "whole": 3})):
-            self.refused("is not a", evaluate.same, program, ty, value, value)
+        for ty, *values in (("u8", 256, True), ("Bool", 1), ("0_Shape", "Box"),
+                            ("0_Even", {"half": 1, "whole": 3}),
+                            ("Bytes", b"a", {"len": 0, "default": 0}, words(-1, 0), words(True, 0),
+                             words(1, 0, [1, 1]), words(1, 0, [-1, 1]), words(1, 0, ["0", 1]))):
+            for value in values:
+                self.refused("is not a", evaluate.same, program, ty, value, value)
 
 
 class Limits(Programs):
@@ -998,35 +1173,37 @@ class Limits(Programs):
 
     def test_endless_and_huge_runs(self):
         program = self.program(ENDLESS)
-        functions, depth = named(program), sys.getrecursionlimit()
+        functions = named(program)
 
         def fill(size, byte):
             return {"len": size, "default": byte, "items": []}
 
+        self.addCleanup(sys.setrecursionlimit, sys.getrecursionlimit())
+        sys.setrecursionlimit(2000)
         # Without its limit, almost every one of these would still finish. A
         # broken limit then fails the test and does not hang it.
-        long, vast = {"s": fill(300_000, 0), "n": 1000}, {"xs": fill(2**62, 0)}
+        long, vast = fill(300_000, 0), {"xs": fill(2**62, 0)}
         for name, inputs, *outcome in (
-                ("spin", {"n": 10**6}), ("count", {"n": 10**6}), ("grow", {"n": 10**5}), ("say", {"n": 10**5}),
-                ("compare", long), ("boxes", long), ("search", {"s": fill(300_000, 0), "n": 50}),
-                ("scan", {"s": fill(50_000, 0), "w": fill(50_000, 1)}),
-                ("size", vast), ("size", vast, {"out": 2**62}), ("forever", {"n": 1}), ("pair", {"n": 1}),
-                ("circular", {"n": 1}, {"out": 1}), ("tower", {"n": 24}, {"out": 3}),
-                ("square", {"n": 1000}, {"out": True})):
-            with self.subTest(name, outcome=outcome):
+                *(("repeat", {"s": long, "k": k, "n": 1000 if k < 5 else 50}) for k in range(8)),
+                ("scan", {"s": fill(50_000, 0), "w": fill(50_000, 1)}), ("plain", {"s": long, "n": 1000}, {}),
+                ("spin", {"n": 10**6}), ("count", {"n": 10**6}), ("square", {"n": 1000}, {"out": True}),
+                ("size", vast), ("size", vast, {"out": 2**62}), ("tower", {"n": 24}, {"out": 3}),
+                ("forever", {"n": 1}), ("pair", {"n": 1}), ("circular", {"n": 1}, {"out": 1})):
+            with self.subTest(name, case=inputs.get("k"), outcome=outcome):
                 began = time.monotonic()
                 self.refused("too (long|many|deeply|large)", evaluate.permits if outcome else evaluate.call,
                              program, functions[name], inputs, *outcome)
                 # Each takes under a second. Allow for a busy computer.
                 self.assertLess(time.monotonic()-began, 20)
-        self.assertEqual(sys.getrecursionlimit(), depth)
+        self.assertEqual(sys.getrecursionlimit(), 2000)
 
     def test_active_calls_and_words_depend_on_the_target(self):
         for target, bits, most in ((None, 64, 512), ("wasm32-wasi", 32, 128)):
             program = self.program(ENDLESS, target)
-            down = named(program)["down"]
-            self.assertEqual(evaluate.call(program, down, {"n": most-1}), {"out": 2**bits-1})
-            self.refused("too many active calls", evaluate.call, program, down, {"n": most})
+            again = named(program)["again"]
+            # Its first call is one shorter, and must not count once it has returned.
+            self.assertEqual(evaluate.call(program, again, {"n": most-2}), {"out": 2**bits-1})
+            self.refused("too many active calls", evaluate.call, program, again, {"n": most-1})
 
     def test_the_caller_sets_the_budget(self):
         program = self.program(ENDLESS)

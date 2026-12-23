@@ -25,8 +25,9 @@ from .induction import PROOF_ONLY, loop_parts
 from .prove_chunks import CHUNK
 
 
-# One step evaluates a node or creates a vector cell. A witness can declare a
-# length near usize.max, which uses up the steps before anything is allocated.
+# One step evaluates an expression, starts a pass of a loop or creates a vector
+# cell. A witness can declare a length near usize.max. That uses up the steps
+# before anything is allocated.
 STEPS = 1_000_000
 # The compiled program stops when more calls than this are active in a cycle.
 # Count every call here, so that a run which might get there is refused.
@@ -289,7 +290,7 @@ class Frame:
             return self.expect(bool, a[0]) and self.expect(bool, a[1])
         if k == "either":
             return self.expect(bool, a[0]) or self.expect(bool, a[1])
-        if k == "branch" and len(a) == 3:
+        if k == "branch":
             return self.expr(a[1] if self.expect(bool, a[0]) else a[2], want)
         if k in ("index", "slot_index", "slice"):
             return self.read(node)
@@ -325,7 +326,8 @@ class Frame:
         lo, *end = [self.expect(int, part) for part in bounds]
         hi = end[0] if end else lo+1
         if not 0 <= lo <= hi <= len(cells):
-            kind = "vector " if base.ty.startswith("0V") else ""
+            # A slot_index reads any base as a vector, even a slice of a byte string.
+            kind = "vector " if node.kind == "slot_index" or base.ty.startswith("0V") else ""
             self.fault(kind + ("slice" if end else "index") + " out of range")
         return self.run.cells(cells.element, cells[lo:hi]) if end else cells[lo]
 
@@ -374,7 +376,6 @@ class Body(Frame):
 
     def step(self, node, returns=False):
         """Run a statement, or a body whose last item is its value."""
-        self.run.spend()
         k, a = node.kind, node.args
         if k == "block":
             for item in a[:-1] if returns else a:
@@ -461,9 +462,6 @@ class Body(Frame):
 
     def arithmetic(self, node):
         k, a = node.kind, node.args
-        if k == "minus" and a[0].kind == "number":
-            # The compiler accepts the most negative value as one literal.
-            return -int(a[0].args[0].text)
         left, ty = self.expr(a[0]), a[0].ty
         lo, hi = self.program.bounds[ty]
         if k == "minus":
@@ -493,19 +491,19 @@ class Body(Frame):
     def construct(self, node):
         """Build the case that a resolved name stands for, or return None for any other name."""
         name, *payload = node.args
-        if name.text in self.program.functions or plain(name.text) not in cases(self.program, node.ty):
+        if plain(name.text) not in cases(self.program, node.ty):
             return None
         return Case(node.ty, plain(name.text), *map(self.expr, payload))
 
     def call(self, node):
         if op := storage.operation(node):
             return self.vector(node, op)
-        if built := self.construct(node):
-            return built
         program, implicit = self.program, node.kind == "implicit_call"
         name, args = node.args[0].text, node.args[1:]
         if name in program.functions:
             return self.apply(name, args, implicit)
+        if built := self.construct(node):
+            return built
         if chunk_logic.visitor(node):
             return self.fold(node)
         values = [self.env["self"]] if implicit else []
@@ -591,11 +589,17 @@ class Body(Frame):
         total = start = 0
         while start < len(source):
             end = len(source)
-            if end-start > CHUNK and delimiter in source[start+CHUNK-1:]:
+            if delimiter in source[start+CHUNK-1:]:
                 end = source.index(delimiter, start+CHUNK-1) + 1
             chunk = self.run.cells("u8", source[start:end])
-            count = self.run.invoke(worker, dict(zip(parameters(worker), (context, chunk, start), strict=True)))
-            total = self.fit("usize", total+count, "addition overflow")
+            env = dict(zip(parameters(worker), (context, chunk, start), strict=True))
+            try:
+                total = self.fit("usize", total+self.run.invoke(worker, env), "addition overflow")
+            except Stopped as exc:
+                if end == len(source):
+                    raise
+                # A real run may have started a later chunk, which can stop first with another error.
+                raise Unsupported("a chunk before the last stops, so the error can change between runs") from exc
             start = end
         return Case(node.ty, "Ok", total) if supervised else total
 
@@ -604,13 +608,12 @@ class Clause(Frame):
     """One contract expression over unbounded integers. It must be defined for these values."""
 
     # A contract's tree has no types either. These rules of the verifier find
-    # the ones it spells out, and read the attributes below.
+    # the ones it spells out. The rule for widths also reads fn.
     application = Check.application
     constructor_type = Check.constructor_type
     logical_constructor = Check.logical_constructor
     type_reference = Check.type_reference
     unsupported = Check.unsupported
-    word_locals = {}
     fn = None
 
     def __init__(self, run, scope, env, old=None):
@@ -662,7 +665,7 @@ class Clause(Frame):
         built = self.logical_constructor(node, self.env, want, self.expr)
         head, owner = node.args[0], self.program.visible_option[self.scope.file]
         label = head.args[0].text if head.kind == "type_apply" else head.text
-        if built or label not in ("None", "Some") or label in self.env or not owner:
+        if label not in ("None", "Some") or label in self.env or not owner:
             return built
         ty = self.constructor_type(owner, head, want) if head.kind == "type_apply" else want
         if self.program.options.get(ty, (None,))[0] != owner:
@@ -751,7 +754,8 @@ class Clause(Frame):
         if name == "all" and len(args) == 3 and args[2].kind == "lambda" and len(args[2].args) == 2:
             index, claim = args[2].args
             places = range(self.expect(int, args[0]), self.expect(int, args[1]))
-            return all(self.bind(index.text, i).expect(bool, claim) for i in places)
+            # Go on after a false one, because the claim needs a meaning at every index.
+            return all([self.bind(index.text, i).expect(bool, claim) for i in places])
         values = [self.expr(arg, name) for arg in args]
         run.spend(sum(map(weight, values)) // 64)
         shape = "".join("n" if type(value) is int else "b" if matches(program, "Bytes", value) else "?"
@@ -771,9 +775,9 @@ class Clause(Frame):
     def apply(self, symbol, args):
         """Read a call through the function's defining equation, as the verifier does."""
         program = self.program
-        target = program.functions.get(symbol)
-        if target is None or len(args) != len(target.params):
-            raise Unsupported("a proof call with the wrong name or number of arguments")
+        target = program.functions[symbol]
+        if len(args) != len(target.params):
+            raise Unsupported(f"{target.name} with the wrong number of arguments")
         env = {}
         for (name, ty), arg in zip(parameters(target).items(), args):
             value = env[name] = self.expr(arg)
@@ -849,7 +853,10 @@ def permits(program, fn, inputs, outcome, *, steps=STEPS):
             return False
         if any(after[name] for name in streams if name not in writable(fn)):
             return False
-        return Clause(run, fn, before).holds(fn.pre) and Clause(run, fn, before | after, before).holds(fn.post)
+        if not Clause(run, fn, before).holds(fn.pre):
+            return False
+        # A requires clause can rely on the ones before it. Each ensures clause needs a meaning of its own.
+        return all([Clause(run, fn, before | after, before).holds([clause]) for clause in fn.post])
 
 
 def same(program, ty, left, right):
