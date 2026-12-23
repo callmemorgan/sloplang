@@ -1583,7 +1583,7 @@ Rechecking a module needs its source files. Add `--certified` and the module car
 ./slop verify build/bytes.wasm
 ```
 
-`verify` works offline, without Z3, Zig or the original files. Your own copy of Slop checks the carried sources, replays their proof and compares the instructions with what the source returns. It never runs the module. The report quotes each contract, along with the functions and types it refers to from the file. Built-in names such as `contains` and `Option` keep their usual meaning, so the report leaves them out. It also says how far memory can grow and what you still have to trust. WebAssembly engines skip the evidence and load the file like any other module.
+`verify` works offline, without Z3, Zig or the original files. Your own copy of Slop checks the carried sources, replays their proof and compares the instructions with what the source returns. It never runs the module. The report quotes each contract, along with the functions and types it refers to from the file. Built-in names such as `contains` and `Option` keep their usual meaning, so the report leaves them out. It does explain operators that work differently in a contract than in code, such as `/`, which rounds down. It also says how to call each function, how far memory can grow and what you still have to trust. WebAssembly engines skip the evidence and load the file like any other module.
 
 This shows that the library keeps its own contracts. You may need different ones. Write down what you expect, with any body that compiles, such as `0`, and hold the library to it. This contract asks for the last match:
 
@@ -1607,7 +1607,7 @@ locate(text=[0, 0], byte=0)
 This library gives out=0 here. Your contract rules that out too.
 ```
 
-Change the last line of the contract to `&& all(0,out,|i| text[i]!=byte))` and the check passes. Only the contract counts. Slop never proves or runs the body. Your parameter names can differ, and you can write `text:Bytes` for `in text:[u8]`. A contract that allows every result fails the check because it asks for nothing.
+Change the last line of the contract to `&& all(0,out,|i| text[i]!=byte))` and the check passes. Only the contract counts. Slop never proves or runs the body. Your parameter names can differ, and you can write `text:Bytes` for `in text:[u8]`. A contract that allows every result fails the check because it asks for nothing. A helper also fails the check if its `ensures` clauses contradict each other.
 
 A certified library contains the full source of every module it uses, including private functions and comments, so make sure you want to share them. Nothing in the file says who built it. A different version of Slop can refuse a good file, because it may ask different proof questions. Rebuild the file with the version its readers use. [See how the check works](design/verification.md#libraries-with-their-own-evidence).
 

@@ -327,6 +327,37 @@ class RoundTrips(BundleCase):
             self.output.write_bytes(bundle.attach(code.replace(usual, limits), document))
             self.assertIn(words, self.verify(self.output).stdout.decode())
 
+    def test_a_large_result_comes_with_a_hint_for_javascript(self):
+        source = self.work / "big.slop"
+        source.write_text("".join(f"pub fn {ty}_top()->{ty} ensures out=={ty}.max = {top}\n" for ty, top in (
+            ("u16", 2**16-1), ("u32", 2**32-1), ("usize", 2**32-1), ("u64", 2**64-1), ("i64", 2**63-1))))
+        self.certified(source, "u16_top", "u32_top", "usize_top", "u64_top", "i64_top")
+        found = re.findall(r"In JavaScript, write (.*)\. A large", self.verify(self.output).stdout.decode())
+        self.assertEqual(found, ["u32_top(...)>>>0", "usize_top(...)>>>0", "BigInt.asUintN(64,u64_top(...))"])
+        engine([(str(self.output), ["u16_top()===65535", "i64_top()===2n**63n-1n"] + [
+            call.replace("...", "") + "===" + top for call, top in zip(found, ("2**32-1", "2**32-1", "2n**64n-1n"))])])
+
+    def test_the_report_explains_operators_that_work_differently_in_code(self):
+        every, size, rounding, truncating, bits = verify.NOTES.values()
+        accepts, helper = "500<=code<600", "fn hundreds(n:u32)->u32 ensures out==n/100 = n/100\n"
+        for contract, expected in ((accepts, []), ("code/100==5", [rounding]), ("trunc_div(code,100)==5", [truncating]),
+                                   ("code-500>=0 && code+0<600", [size]), ("code*1/100==5", [size, rounding]),
+                                   (accepts+" && code|0==code", [bits]), (accepts+" && ~~code==code", [bits]),
+                                   (accepts+" && all(0,2,|i| i%2==i)", [every, rounding]),
+                                   ("hundreds(code)==5", [rounding])):
+            with self.subTest(contract=contract):
+                source = f"{helper}pub fn selected(code:u32)->Bool ensures out==({contract}) = code>=500 && code<600\n"
+                raw = produce({"filter.slop": source})
+                self.assertEqual(self.check(raw)["notes"], expected)
+        self.output.write_bytes(raw)
+        self.assertIn(f"\n\nHow to read the contracts\n  {rounding}\n\nSources", self.verify(self.output).stdout.decode())
+        # The reader's own contract can use other operators.
+        (self.work / "mine.slop").write_text("pub fn selected(n:u32)->Bool ensures out ==> n-500<100 = false\n")
+        self.assertIn(f"\nHow to read the contracts\n  {size}\n  {rounding}\n",
+                      self.verify(self.output, "--expect", "mine.slop").stdout.decode())
+        self.output.write_bytes(honest())
+        self.assertNotIn(b"How to read", self.verify(self.output).stdout)
+
     def test_functions_named_by_a_contract_are_defined_in_the_report(self):
         self.certified(builds.EXAMPLES / "pages.slop", "pages")
         report = self.report()
@@ -449,6 +480,34 @@ pub fn has(in t:[u8],b:u8)->Bool ensures t.len==0 ==> !out = false
             for name, code in ("trunc_div", "operator_shadow"), ("round_up", "weaker_postcondition"):
                 self.assertEqual(json.loads(self.expect(text.replace("NAME", name), 1, "--json"))["code"], code)
 
+    def test_a_readers_helper_cannot_contradict_itself(self):
+        # The comparison uses one clause of a helper, so another one could say anything.
+        text = """fn is(in t:[u8],i:usize,b:u8)->Bool requires i<t.len ensures out==(t[i]==b) ensures CLAIM = t[i]==b
+pub fn locate(in t:[u8],b:u8)->usize ensures out<t.len ==> is(t,out,b) = 0
+"""
+        self.expect(text.replace("CLAIM", "out ==> t[i]==b"))
+        error = json.loads(self.expect(text.replace("CLAIM", "t[i]==0 ==> !out"), 1, "--json"))
+        self.assertEqual((error["code"], error["inputs"]["b"], error["outcome"]), ("contradictory_helper", 0, {"out": True}))
+        self.library = honest()
+        late = "fn late(n:u32)->Bool\n  ensures out==(n>=500)\n  ensures n<9 ==> CLAIM\n= n>=500\n"
+        want = "pub fn selected(code:u32)->Bool ensures out==(NAME(code) && code<600) = false\n"
+        good, bad = ((late+want).replace("NAME", "late").replace("CLAIM", claim) for claim in ("!out", "out"))
+        self.expect(good)
+        error = json.loads(self.expect(bad, 1, "--json"))
+        self.assertEqual([error[k] for k in ("code", "file", "line", "function", "goal", "inputs", "outcome")],
+                         ["contradictory_helper", "wanted.slop", 3, "late", "ensures n<9 ==> out", {"n": 0}, {"out": False}])
+        self.assertEqual(self.expect(bad, 1).splitlines()[0], "wanted.slop:3:3 late contradicts itself")
+        # It can also sit in another file, or behind another helper.
+        file, use = self.work / "lib.slop", "use lib.{late}\n"
+        for text in (use+want.replace("NAME", "late"),
+                     use+"fn big(n:u32)->Bool ensures out==late(n) = late(n)\n"+want.replace("NAME", "big")):
+            file.write_text("pub "+late.replace("CLAIM", "out"))
+            error = json.loads(self.expect(text, 1, "--json"))
+            self.assertEqual((error["code"], Path(error["file"]).name), ("contradictory_helper", "lib.slop"))
+            file.write_text("pub "+late.replace("CLAIM", "!out"))
+            row, = json.loads(self.expect(text, 0, "--json"))["expected"]["imports"]
+            self.assertEqual((Path(row["file"]).name, row["sha256"]), ("lib.slop", sha256(file.read_bytes()).hexdigest()))
+
     def test_a_library_that_does_something_else_is_refused(self):
         last = """pub fn locate(in text:[u8],byte:u8)->usize !{}
   ensures out<=text.len && all((if out==text.len then 0 else out+1),text.len,|i| text[i]!=byte)
@@ -484,7 +543,10 @@ pub fn has(in t:[u8],b:u8)->Bool ensures t.len==0 ==> !out = false
         for text, code, message in (
                 ("pub fn hidden(n:u8)->u8 ensures out==n = n\n", "removed_function", "does not export hidden"),
                 ("pub fn missing(n:u8)->u8 ensures out==n = n\n", "removed_function", "does not export missing"),
-                (self.SEARCH.replace("byte:u8", "byte:u16"), "changed_signature", "parameter 2 of locate"),
+                (self.SEARCH.replace("byte:u8", "byte:u16"), "changed_signature",
+                 "parameter 2 of locate is u8 here and u16 in your contract"),
+                (self.SEARCH.replace("ensures out<=text.len\n", "requires text.len>9 && text.len<9\n"), "empty_domain",
+                 "no input meets what your contract requires, so nothing was compared"),
                 (self.SEARCH.replace("byte:u8", "byte:u8,from:usize"), "changed_signature", "2 arguments instead of 3"),
                 (self.SEARCH.replace("out<=text.len\n  ensures out<text", "all(0,9,|i| text[i]>0)\n  ensures out<text"),
                  "contract_bounds", "contract is undefined")):
@@ -896,12 +958,20 @@ pub fn selected(code:u32)->Bool !{}
 """}))
         self.assertEqual([(d["name"], d["signature"]) for d in report["definitions"]],
                          [("Maybe", "type Maybe[T] = Nothing | Just(T)")])
-        # A parameter hides a type of the same name, so this contract refers to neither type.
-        report = self.check(produce({"filter.slop": """type Range = {hi:u32,lo:u32}
-type Maybe[T] = Nothing | Just(T)
-pub fn selected(Range:u32)->Bool ensures out==(500<=Range<600) = Range>=500 && Range<600
+        # A parameter or an index hides a type of the same name, but only where that name means it.
+        types = "type Range = {hi:u32,lo:u32}\ntype Maybe = Nothing | Just(u8)\n"
+        for contract, found in (("500<=Range<600", []),
+                                ("500<=Range<600 && all(0,3,|Maybe| Maybe<3)", []),
+                                ("500<=Range<600 && all(0,3,|i| Just(i)==Just(i))", ["filter.Maybe"])):
+            text = f"{types}pub fn selected(Range:u32)->Bool ensures out==({contract}) = Range>=500 && Range<600\n"
+            with self.subTest(contract=contract):
+                report = self.check(produce({"filter.slop": text}))
+                self.assertEqual(report["exports"][0]["refers_to"], found)
+                self.assertEqual([d["name"] for d in report["definitions"]], [name[7:] for name in found])
+        report = self.check(produce({"filter.slop": types+"""pub fn selected(code:u32)->Bool
+  ensures out==(500<=code<600 && all(0,3,|Range| Range<3) && Range(9,code).lo==code) = code>=500 && code<600
 """}))
-        self.assertEqual((report["exports"][0]["refers_to"], report["definitions"]), ([], []))
+        self.assertEqual(report["exports"][0]["refers_to"], ["filter.Range"])
 
     def test_two_functions_with_one_name_are_told_apart(self):
         report = self.check(produce({"filter.slop": """use a.{low}

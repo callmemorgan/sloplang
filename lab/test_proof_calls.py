@@ -135,7 +135,7 @@ fn f(n:usize)->usize ensures out==n = {
                 self.check(helper+use, code=code)
         self.check("fn other(x:u8)->u8 ensures x==out ensures out>=x = x"+use)
 
-    def test_a_function_cannot_look_like_a_contract_operator(self):
+    def test_no_declaration_can_look_like_a_contract_operator(self):
         # Rounds up, although the contract of pages means the operator, which rounds down.
         up = "pub fn trunc_div(n d:u8)->u8 ensures out==(if n==0 then 0 else 1) = if n==0 then 0 else 1\n"
         pages = "fn f(n:u8)->u8 ensures out==trunc_div(n,255) = n/255\n"
@@ -152,6 +152,11 @@ fn f(n:usize)->usize ensures out==n = {
                 source = f"fn f(n:u8)->u8 ensures {claim} = 0\n"
                 self.check(source)
                 self.check(f"fn {name}(n:u8)->u8 = n\n"+source, code="operator_shadow")
+        # Where a constructor cannot stand, a type or a case of that name does not turn into the operator either.
+        for kind in ("trunc_div = {n:u8,d:u8}", "trunc_div = Up | Down", "Pair = trunc_div(u8) | Other"):
+            with self.subTest(kind=kind):
+                self.check(f"type {kind}\n"+pages, code="operator_shadow")
+        self.check("type byte = {n:u8}\nfn f(n:u8)->u8 ensures out==n && byte(n)!=byte(300) = n\n")
         # The name is fine if no contract beside it uses the operator, and so is mentioning it.
         (self.root/"round.slop").write_text("pub fn round(n:u8)->u8 ensures out==trunc_div(n,1) = n\n")
         self.check(up+"fn f(n:u8)->u8 ensures out==n = n\n")

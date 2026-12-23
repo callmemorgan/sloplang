@@ -408,10 +408,10 @@ class Program:
         return list(dict.fromkeys(label for fn in self.targets for label in fn.effects))
 
     def declares(self, file, name):
-        """Does this module define or import a function of that name? The proof input omits unused ones."""
+        """Does this module define or import a function or type of that name? The proof input omits unused ones."""
         if file not in self.declared:
             text = re.sub(rb'"(?:[^"\\]|\\.)*"|//[^\r\n]*', b" ", self.sources[file])
-            found = re.findall(rb"\bfn\s+(\w+)|\buse\s+[\w.]+\{([^}]*)\}", text)
+            found = re.findall(rb"\b(?:fn|type)\s+(\w+)|\buse\s+[\w.]+\{([^}]*)\}", text)
             self.declared[file] = {name.decode() for names in found for text in names for name in re.findall(rb"\w+", text)}
         return name in self.declared[file]
 
@@ -1970,9 +1970,10 @@ class Check:
         if k == "call" and path is None:
             if id(node) in self.program.equations.choices:
                 return proof_calls.dispatch(self, node, env, evaluate, logic)
-            if a[0].text in OPERATORS and self.program.declares(self.scope.file, a[0].text):
-                self.reject(node, "operator_shadow", f"in a contract {a[0].text} is a built-in operator, not your function. "
-                            "Rename the function")
+            if a[0].text in OPERATORS and (self.program.declares(self.scope.file, a[0].text) or
+                                           a[0].text in self.program.constructors[self.scope.file]):
+                self.reject(node, "operator_shadow", f"in a contract, {a[0].text} is a built-in operator, not your own "
+                            f"{a[0].text}. Rename yours")
             if a[0].text in self.program.bounds and len(a) == 2:
                 ty = a[0].text
                 arg = self.integer(evaluate(a[1], want=ty), a[1])

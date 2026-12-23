@@ -42,7 +42,17 @@ ASSUMED = (
 )
 # A comparison normally looks at two versions of one program.
 BROKEN = {"stronger_precondition": "{} refuses an input that your contract allows",
-          "weaker_postcondition": "{} allows a result that your contract rules out"}
+          "weaker_postcondition": "{} allows a result that your contract rules out",
+          "empty_domain": "no input meets what your contract requires, so nothing was compared"}
+# A contract does not always calculate the way code does.
+NOTES = {("all",): "all(a,b,|i| rule) says that the rule holds for every i from a up to but not including b.",
+         ("+", "-", "*"): "Numbers have no size limit, so +, - and * never overflow or wrap around.",
+         ("/", "%"): "/ rounds down and % is never negative.",
+         ("trunc_div", "trunc_rem"): "trunc_div rounds toward zero, and trunc_rem is what remains.",
+         ("<<", ">>", "&", "|", "^", "~"):
+         "Bit operations keep the size of their first operand. << drops the bits that no longer fit."}
+# JavaScript reads every result as a signed number.
+UNSIGNED = {"u32": "{}(...)>>>0", "usize": "{}(...)>>>0", "u64": "BigInt.asUintN(64,{}(...))"}
 LOCAL = {"same": "same as your copy", "different": "NOT the same as your copy",
          "missing": "NOT in your copy of Slop"}
 
@@ -88,12 +98,21 @@ def declaration(program, symbol):
                  if symbol in group), None)
 
 
+def named(node, hidden):
+    """The names in a clause that mean something outside it. The index of a range can hide a type."""
+    if node.kind == "NAME" and node.text not in hidden:
+        yield node.text
+    if node.kind == "lambda":
+        hidden = hidden | {part.text for part in node.args[:-1]}
+    for part in node.args:
+        yield from named(part, hidden)
+
+
 def references(program, fn):
     """Resolve what a contract names, as its own module does. Two modules can mean different things."""
     scope = program.types.visible[fn.file] | program.constructors[fn.file]
-    for name, _, _ in fn.params:
-        scope.pop(name, None)  # A parameter hides a type of the same name.
-    names = (scope.get(n.text) for clause in (*fn.pre, *fn.post) for n in preorder(clause) if n.kind == "NAME")
+    params = frozenset(name for name, _, _ in fn.params)  # A parameter hides a type of the same name.
+    names = (scope.get(name) for clause in (*fn.pre, *fn.post) for name in named(clause, params))
     symbols = dict.fromkeys((*program.equations.header[fn.symbol], *names))
     # Option and Overflow have no declaration here. The compiler accepts only one shape for each.
     return [symbol for symbol in symbols if declaration(program, symbol)]
@@ -145,7 +164,7 @@ def exported(program, fn, row):
 
 
 def mentioned(program, exports):
-    """Find everything else that gives the printed contracts their meaning.
+    """Find everything that gives the contracts of these functions their meaning, starting with them.
 
     A type matters as much as a function. Only its declaration says which
     field of Range(500,600) comes first.
@@ -154,7 +173,22 @@ def mentioned(program, exports):
     for symbol in seen:
         if symbol in program.functions:
             seen.extend(s for s in references(program, program.functions[symbol]) if s not in seen)
-    return [interface(program, symbol) for symbol in seen[len(exports):]]
+    return seen
+
+
+def operator(node):
+    if node.kind == "binary":
+        return node.args[1].text
+    if node.kind == "call":
+        return node.args[0].text
+    return {"add": "+", "sub": "-", "complement": "~"}.get(node.kind)
+
+
+def notes(program, symbols):
+    """Explain the operators in the contracts of these functions."""
+    functions = [program.functions[symbol] for symbol in symbols if symbol in program.functions]
+    found = {operator(n) for fn in functions for clause in (*fn.pre, *fn.post) for n in preorder(clause)}
+    return [text for operators, text in NOTES.items() if found.intersection(operators)]
 
 
 def local_copy(module):
@@ -195,7 +229,12 @@ def expect(program, exports, path, compiler):
         message = broken.format(fields["function"]) if broken else str(exc)
         raise verified.Failure(fields["code"], message,
                                fields=dict(fields, message=message, expected_file=str(path.absolute()))) from exc
+    asked = [fn for fn in baseline.interface(wanted) if fn.symbol != "main"]
     return {"file": str(path), "sha256": sha256(wanted.sources[0]).hexdigest(), "functions": names,
+            # What the contracts mean also depends on the files that they import.
+            "imports": [{"file": file, "sha256": sha256(source).hexdigest()}
+                        for file, source in [*zip(wanted.paths, wanted.sources, strict=True)][1:]],
+            "notes": notes(wanted, mentioned(wanted, asked)),
             "not_mentioned": [name for name in exports if name not in names], "obligations": row["obligations"]}
 
 
@@ -232,7 +271,8 @@ def check(raw, compiler, expected=None):
             least, most = (extent(proof[k]) for k in ("memory_pages", "memory_limit_pages"))
             rows = {row["name"]: row for row in proof.pop("functions")}
             exports = [exported(program, fn, rows[name]) for name, fn in spec.exports.items()]
-            definitions = mentioned(program, list(spec.exports.values()))
+            symbols = mentioned(program, list(spec.exports.values()))
+            definitions = [interface(program, symbol) for symbol in symbols[len(exports):]]
             wanted = None if expected is None else expect(program, carried.exports, expected, compiler)
         except Exception as exc:
             # A hostile file can upset any of the checkers. Report every such
@@ -256,7 +296,8 @@ def check(raw, compiler, expected=None):
         "version": 1, "verification": "bundle", "warnings": warnings, "artifact": "wasm_library",
         "format": bundle.FORMAT, "target": bundle.TARGET, "usize_bits": source["usize_bits"],
         "executable_sha256": sha256(raw).hexdigest(), "bytes": len(raw), "entry": entry.path,
-        "exports": exports, "definitions": definitions, "modules": modules, "certificate": certificate,
+        "exports": exports, "definitions": definitions, "notes": notes(program, symbols),
+        "modules": modules, "certificate": certificate,
         "executable_proof": proof, **({} if wanted is None else {"expected": wanted}),
         "checked": [
             "The carried sources meet their contracts. The carried proof answers "
@@ -300,10 +341,15 @@ def describe(report):
     names = {m["path"]: m["path"] + (f", {LOCAL[m['local_copy']]}" if "local_copy" in m else "")
              for m in report["modules"]}
     for row in report["exports"]:
-        passing = [f"Pass {name} as its address and its length in bytes." for name in row["slices"]]
-        show(row, f"WebAssembly {row['wasm_signature']}", *passing, TIES.get(row["result_check"], row["result_check"]))
+        calls = [f"Pass {name} as its address and its length in bytes." for name in row["slices"]]
+        if wide := UNSIGNED.get(row["result_type"]):
+            calls.append(f"In JavaScript, write {wide.format(row['name'])}. A large result looks negative otherwise.")
+        show(row, f"WebAssembly {row['wasm_signature']}", *calls, TIES.get(row["result_check"], row["result_check"]))
     for row in report["definitions"]:
         show(row, f"Not exported. A contract above refers to it. From {names[row['module']]}.")
+    used = {*report["notes"], *report.get("expected", {}).get("notes", ())}
+    if used:
+        lines += ["", "How to read the contracts", *(f"  {text}" for text in NOTES.values() if text in used)]
     lines += ["", "Sources in the file", *(f"  {name}" for name in names.values())]
     for heading in ("checked", "assumed"):
         lines += ["", {"checked": "Checked on this computer", "assumed": "Still assumed"}[heading]]

@@ -317,6 +317,18 @@ def definitions(old, selected):
     old.equations = equations
 
 
+def helpers(old, selected):
+    """Every function that gives a contract its meaning, each one once."""
+    header, found = old.equations.header, {}
+    todo = [symbol for fn in selected for symbol in header[fn.symbol]]
+    while todo:
+        symbol = todo.pop()
+        if symbol not in found:
+            found[symbol] = old.functions[symbol]
+            todo.extend(header[symbol])
+    return sorted(found.values(), key=lambda fn: (fn.file, fn.node.start))
+
+
 def well_defined(old, fn):
     """A clause that can read out of bounds has no fixed meaning to keep. Check each one on its own."""
     equations = old.equations
@@ -384,7 +396,8 @@ def signature(types, fn, base, linked):
 
     def require(ok, what, site, now, then):
         if not ok:
-            change = f"changed from {then} to {now}" if now != then else "now uses a type from another module"
+            change = ("now uses a type from another module" if now == then else
+                      f"is {now} here and {then} in your contract" if linked else f"changed from {then} to {now}")
             new.reject(fn, site, "changed_signature", f"{what} of {fn.name} {change}", goal=goal)
 
     if len(fn.params) != len(base.params):
@@ -480,6 +493,18 @@ def promises(types, fn, base, source):
     return check.obligations
 
 
+def agrees(old, helper):
+    """A contract uses only the equation of a helper. Its other clauses have to say the same thing."""
+    check = Question(old, helper)
+    inputs = check.arguments()
+    for clause in helper.pre:
+        check.add(check.predicate(clause, inputs))
+    value = check.expr(old.equations.values[helper.symbol], inputs, None, old=inputs, expected=helper.result)
+    for clause in helper.post:
+        check.prove(check.predicate(clause, {**inputs, "out": value}, inputs), clause, "contradictory_helper",
+                    f"{helper.name} contradicts itself", goal=old.source(helper, clause), outcome={"out": value})
+
+
 def restricts(old, base):
     """Slop refuses to prove a contract that allows every result. Nobody has proved this one yet."""
     check = Question(old, base)
@@ -499,7 +524,8 @@ def compare(new, old, *, evidence=None, names=None, linked=False):
     Both programs must use the expression builder that the evidence needs. The new one
     has already passed verify(). Fresh evidence belongs to this comparison alone. With
     `linked`, a reader wrote the old contracts for a WebAssembly library. They describe
-    what a caller of the linked code sees, and no proof has looked at them before.
+    what a caller of the linked code sees. No proof has looked at them before, so this
+    also looks for helpers that contradict themselves and contracts that ask for nothing.
     """
     kernel = evidence is not None and evidence.uses_kernel
     if new.replaying != kernel or old.replaying != kernel:
@@ -524,6 +550,9 @@ def compare(new, old, *, evidence=None, names=None, linked=False):
             begin(evidence, new, old)
         old.check_invariants()
         definitions(old, selected)
+        for fn in helpers(old, selected) if linked else ():
+            well_defined(old, fn)
+            agrees(old, fn)
         types = Types(new, old)
         rows = []
         for base in selected:
