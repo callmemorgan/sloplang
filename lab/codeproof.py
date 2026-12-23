@@ -480,16 +480,16 @@ class Obligation:
         else:
             self.require(self.kept(self.ops.Not(guard)), "can reach a WebAssembly trap")
 
-    def implied(self, guard, claim, ranges=(), **limit):
+    def implied(self, guard, claim, ranges=(), *, quick=False):
         """Try to settle a useful fact about one path. Failure costs nothing but time."""
         ops = self.ops
         if self.spec.program.replaying:
             from . import linked_integer
-            return linked_integer.implied(self, guard, claim, ranges, **limit)
+            return linked_integer.implied(self, guard, claim, ranges, 200_000 if quick else 2_000_000)
         import z3
         context = z3.Context()
         probe = z3.Solver(ctx=context)
-        probe.set(random_seed=0, rlimit=200_000)
+        probe.set(random_seed=0, rlimit=20_000 if quick else 200_000)
         probe.add(z3.And(*self.domain, guard, ops.Not(claim)).translate(context))
         if probe.check() == z3.unsat:
             return True
@@ -520,7 +520,7 @@ class Obligation:
             # Subtracting 9 adds 2^32-9 in the instructions.
             choices = [total, total-(1 << 32), word]
         for choice in choices:
-            if self.implied(guard, self.ops.And(0 <= choice, choice < bits), work=200_000):
+            if self.implied(guard, self.ops.And(0 <= choice, choice < bits), quick=True):
                 return self.simplify(choice)
         return word % bits
 

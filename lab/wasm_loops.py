@@ -109,6 +109,13 @@ class Trial:
     def load(self, address, offset, size, guard):
         return self.proof.word(address+offset if offset else address, size)
 
+    # Dropping a wrap takes a proof. Only the search for facts gains from it.
+    def unwrapped(self, word, guard, otherwise):
+        return self.proof.unwrapped(word, guard, otherwise) if self.loop else otherwise
+
+    def amount(self, word, bits, guard):
+        return self.proof.amount(word, bits, guard) if self.loop else word % bits
+
 
 def conjuncts(node):
     """Either side of && can hold without the other."""

@@ -63,7 +63,7 @@ def refute(facts, work=kernel.MAX_WORK):
     division_kernel.InstructionProblem(question, kernel.Budget(work)).refute(steps, kernel.Budget(work))
 
 
-def implied(proof, guard, claim, ranges=(), work=kernel.MAX_WORK):
+def implied(proof, guard, claim, ranges, work):
     """Settle a helpful fact about one path, or give up."""
     condition = replay_terms.Implies(guard, claim)
     attempts = [lambda: [replay_terms.Not(condition)]]

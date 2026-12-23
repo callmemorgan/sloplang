@@ -3,8 +3,9 @@
 from base64 import b64encode
 import random
 import unittest
+from unittest.mock import patch
 
-from lab import test_byte_contracts as binary
+from lab import codeproof, test_byte_contracts as binary
 from lab.test_wasm_memory import Checks, EngineChecks, reader
 
 
@@ -81,6 +82,13 @@ class Sets(Checks):
             for error in self.denies(module(code.format(more=more, mask=members << more+1), "pick"),
                                      "code_mismatch", "violate its Slop postcondition", both):
                 self.assertIn(error["inputs"]["n"], (2, 3, 5, 6))
+
+    def test_a_malformed_body_costs_no_proof(self):
+        # The amounts here take a proof, but nobody needs it for a body with an unknown instruction.
+        code = (NEAR+TEST+"; memory.grow 0").format(last=23, mask=BLANKS)
+        with patch.object(codeproof.Obligation, "implied") as asked:
+            self.denies(module(code), "code_format", "unsupported opcode 0x40", self.source_specs(BLANK, "blank"))
+        asked.assert_not_called()
 
     def test_bits_past_the_width_are_lost(self):
         # The highest bit of a word falls out unless the amount is a multiple of 32.
