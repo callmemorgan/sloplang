@@ -1876,6 +1876,12 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -r lab/requirements.txt
 ```
 
+Tests that link WebAssembly are skipped unless you have Zig. To include them, install Zig 0.16 in the same environment. The Makefile finds it there.
+
+```sh
+.venv/bin/python -m pip install -r lab/wasm-requirements.txt
+```
+
 The Makefile uses `.venv/bin/python` when it is available. Set `SLOPC` to choose a compiler for checks like `make check-focus` and `make prove-scan`. A bare name like `slopc` searches `PATH`, and `./slopc` points to an executable in the current directory.
 
 Choose a check by what you changed.
@@ -1887,7 +1893,7 @@ Choose a check by what you changed.
 | `make check-ts-positions` | [Check the machine code](design/verification.md#checking-division-by-five) for the parser’s position helpers in a separate Linux x86-64 library. No Z3 required. |
 | `make check-ts-utf8` | Compare the TypeScript reader with Go on every nonempty input of one to four bytes. This optional check needs Go and cgo. |
 | `make check-no-z3` | [Generate and replay proofs for the entire contract suite](#check-the-contract-suite-without-z3) and run the programs without third-party Python packages. |
-| `make check-verified` | Both proof paths, verified builds, induction, recursion limits and failures that must stop compilation. Use `make -j2 check-verified` to run two groups at a time. |
+| `make check-verified` | Both proof paths, verified builds, induction, recursion limits and failures that must stop compilation. Use `make -j2 check-verified` to run two groups at a time. Without Zig, it skips the tests that link WebAssembly and says how many. |
 | `make check-ts` | Check the [UTF-8 reader](apps/ts/README.md#what-the-reader-proves) and compare the TypeScript front end with recorded trees and graphs. With Go 1.27, also run [translated Go programs](tools/ts/translate/README.md#check-it). The full front end needs a 64-bit target. |
 | `make check-proofs` | Focus previews, cached and fresh proofs, counterexamples and 10,000 small integer functions checked against all their permitted inputs |
 | `make check-cache` | Edits in entry files and imported modules, errors and repeat builds against clean compiler processes |

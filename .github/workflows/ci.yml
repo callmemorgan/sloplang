@@ -1,53 +1,14 @@
 name: Native smoke test
 
+# Everything except documentation counts as a change. A list of the files that
+# matter goes out of date whenever a test starts to read another one.
 on:
   push: &changes
     branches: [main]
-    paths:
-      - .github/workflows/ci.yml
-      - .gitattributes
-      - Makefile
-      - slop
-      - 'compiler/*.slop'
-      - 'bootstrap/*.h'
-      - bootstrap/compile_driver.c
-      - bootstrap/test_module_map.py
-      - bootstrap/snapshot/slopc.c
-      - bootstrap/snapshot/manifest.sha256
-      - 'std/**/*.slop'
-      - 'apps/**/*.slop'
-      - 'apps/ts/*.proof'
-      - apps/ts/modules.json
-      - tools/app_test.py
-      - tools/test_sts.py
-      - tools/test_ts_reader.py
-      - tools/test_ts_positions.py
-      - tools/test_ts_compare.py
-      - tools/ts/compile.py
-      - tools/test_ts_translate.py
-      - tools/ts/translate/runtime.slop
-      - tools/ts/translate/*.go
-      - tools/ts/translate/*.proof
-      - tools/ts/translate/modules.json
-      - tools/ts/translate.py
-      - tools/ts/capacity.py
-      - tools/ts/compare.py
-      - tools/ts/oracle.mjs
-      - 'examples/**/*.slop'
-      - examples/contracts/tests.tsv
-      - 'examples/contracts/*.proof'
-      - 'examples/contracts/*.modules.json'
-      - tools/wasm.py
-      - tools/command.ld
-      - tools/library.ld
-      - tools/library.py
-      - tools/certify.py
-      - 'lab/*.py'
-      - lab/verification-requirements.txt
-      - examples/tests.tsv
-      - 'examples/*.txt'
-      - tools/test.slop
-      - tools/outline.slop
+    paths-ignore:
+      - '**/*.md'
+      - 'assets/**'
+      - LICENSE
   pull_request: *changes
 
 permissions:
@@ -57,6 +18,8 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Tests skip themselves when a tool is missing. That suits a laptop, but here it
+# would hide a gap, so each job installs the tools and fails if a test is skipped.
 jobs:
   native:
     runs-on: ubuntu-24.04
@@ -65,20 +28,48 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27'
+          cache: false
+      - name: Find the profile tool that belongs to Clang
+        run: dirname "$(clang -print-prog-name=llvm-profdata)" >> "$GITHUB_PATH"
       - name: Rebuild Slop and check the examples, Focus and command-line tools
         run: |
           make -s check check-apps CFLAGS=-O1 APPFLAGS=-O0
           ./slop focus NodeKind --matches
-          python3 -m unittest bootstrap.test_module_map
-          make -s check-certificate check-ts build/sts APPFLAGS=-O0
+          python3 -m unittest bootstrap.test_module_map bootstrap.test_copies tools.test_ci
+          make -s check-certificate build/sts APPFLAGS=-O0
           ./slop build examples/contracts/increment.slop --proof examples/contracts/increment.proof --require-code-proof -o build/increment
           ./slop check examples/contracts/increment.slop --proof examples/contracts/increment.proof --recheck build/increment
           build/increment
           ./slop check examples/contracts/service.slop --no-verify --module-proofs examples/contracts/service.modules.json
           ./slop lib examples/contracts/validated.slop --proof examples/contracts/validated.proof --export selected -o build/filter.so
           ./slop lib examples/contracts/validated.slop --proof examples/contracts/validated.proof --export selected --recheck build/filter.so
-      - name: Check verified builds, including rejected programs
+      - name: Check the TypeScript tools and translated Go programs
+        shell: bash
+        run: make -s check-ts APPFLAGS=-O0 2>&1 | tee tests.log
+      - name: Fail if a test was skipped
+        run: "! grep 'skipped=' tests.log"
+
+  verified:
+    name: ${{ matrix.group }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [verified-replay, verified-data, verified-language, verified-code, verified-examples]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Z3 and Zig
         run: |
           python3 -m venv .venv
-          .venv/bin/python -m pip install -r lab/verification-requirements.txt
-          make -s -j2 --output-sync=target check-verified
+          .venv/bin/python -m pip install -r lab/verification-requirements.txt -r lab/wasm-requirements.txt
+      - name: Check verified builds, including rejected programs
+        shell: bash
+        run: make -s ${{ matrix.group }} CFLAGS=-O1 2>&1 | tee tests.log
+      - name: Fail if a test was skipped
+        run: "! grep 'skipped=' tests.log"

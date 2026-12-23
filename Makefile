@@ -2,6 +2,11 @@
 PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 SLOPC ?= build/slopc
 CC ?= cc
+# Prefer the Zig from lab/wasm-requirements.txt when it is installed.
+ZIG ?= $(abspath $(firstword $(wildcard .venv/lib/python3*/site-packages/ziglang/zig)))
+ifneq ($(ZIG),)
+export ZIG
+endif
 CFLAGS ?= -O2
 # A caller has to opt out on the command line, never through an inherited setting.
 ifeq ($(origin VERIFY):$(VERIFY),command line:0)
@@ -282,8 +287,9 @@ check-certificate: ready
 	    --target wasm32-wasi --recheck examples/contracts/divide_or-wasm.proof
 
 # Each group runs independently after the compiler and suite runner exist.
-# Use make -j2 check-verified to run two at a time on a small worker.
-.PHONY: verified-language verified-data verified-code verified-replay
+# Use make -j2 check-verified to run two at a time on a small worker. CI gives
+# each group its own job.
+.PHONY: verified-language verified-data verified-code verified-replay verified-examples
 verified-language verified-data verified-code verified-replay: build/slop-test
 
 verified-language:
@@ -324,9 +330,12 @@ check-no-z3: build/slop-test
 	SLOP_CHECK_PYTHON="$(PYTHON)" PYTHON="$$PWD/$$work/python" SLOPC="$(SLOPC)" \
 	    ./slop test --no-z3 --suite examples/contracts/tests.tsv --root examples/contracts
 
-# Start the two longest groups first on the two-job CI runner.
-check-verified: verified-replay verified-data verified-language verified-code check-no-z3
+# The same examples again, with Z3 answering the proof questions.
+verified-examples: check-no-z3
 	PYTHON="$(PYTHON)" SLOPC="$(SLOPC)" ./slop test --suite examples/contracts/tests.tsv --root examples/contracts
+
+# Start the two longest groups first when running two at a time.
+check-verified: verified-replay verified-data verified-language verified-code verified-examples
 
 check-proofs: ready check-verified
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_focus_preview lab.test_focus_proof lab.test_proof_cache lab.test_integer_contracts \
