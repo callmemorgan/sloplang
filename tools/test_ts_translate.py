@@ -403,6 +403,34 @@ class FrameTests(unittest.TestCase):
                     self.assertEqual(list(temp.iterdir()), [])
 
 
+@unittest.skipUnless(shutil.which("patch"), "needs patch")
+class PatchTests(unittest.TestCase):
+    CHANGE = "Why it changes.\n\n--- a/x/one.go\n+++ b/x/one.go\n@@ -1,3 +1,3 @@\n package x\n \n-var n = 1\n+var n = 2\n"
+
+    def test_a_patch_changes_only_the_copy(self):
+        with tempfile.TemporaryDirectory() as temp:
+            temp = pathlib.Path(temp)
+            (temp / "source/x").mkdir(parents=True)
+            source, change = temp / "source/x/one.go", temp / "change.patch"
+            source.write_text("package x\n\nvar n = 1\n")
+            change.write_text(self.CHANGE)
+            copy = translate.patched(temp / "source", change, temp / "copy")
+            self.assertEqual((copy / "x/one.go").read_text(), "package x\n\nvar n = 2\n")
+            self.assertEqual(source.read_text(), "package x\n\nvar n = 1\n")
+            # A line near the change differs, so the patch was made for another version.
+            source.write_text("package y\n\nvar n = 1\n")
+            with self.assertRaisesRegex(ValueError, "change.patch doesn't fit this source.*--unpatched"):
+                translate.patched(temp / "source", change, temp / "other")
+
+    def test_each_patch_names_files_in_the_source_only(self):
+        for patch in set(translate.PATCHES.values()):
+            changed = re.findall(r"^\+\+\+ (\S+)", patch.read_text(), re.M)
+            self.assertGreater(len(changed), 0)
+            for name in changed:
+                with self.subTest(patch=patch.name, name=name):
+                    self.assertRegex(name, r"^b/internal/[a-z_/]+\.go$")
+
+
 class CompareTests(unittest.TestCase):
     """The comparison notices every kind of difference."""
 

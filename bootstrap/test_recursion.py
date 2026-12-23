@@ -102,9 +102,13 @@ class RecursionTests(unittest.TestCase):
     def test_one_comparison_uses_the_stack_of_each_worker(self):
         command = self.native(WORKERS, 1, "-O0", "-DSLOP_RECURSION_BY_STACK")
         data = (b"x" * (256 * 1024 - 1) + b"\n") * 12
-        self.check([*command, "7"], b"12\n", data=data)
-        self.check([*command, "10000"], b"12\n", data=data)
-        self.check([*command, "100000000"], error="walk", data=data)
+        # The limit of the process sets the size of each worker's stack. Without
+        # one, glibc gives a worker only 2 MiB.
+        for stack, fits in ((8 << 20, 10000), (64 << 20, 100000)):
+            with self.subTest(stack=stack):
+                self.check([*command, "7"], b"12\n", data=data, stack=stack)
+                self.check([*command, str(fits)], b"12\n", data=data, stack=stack)
+                self.check([*command, "100000000"], error="walk", data=data, stack=stack)
 
     def test_mutual_calls_share_depth_and_acyclic_calls_do_not_consume_it(self):
         self.check([*self.native(ACYCLIC, limit=1), "20"], b"20\n")

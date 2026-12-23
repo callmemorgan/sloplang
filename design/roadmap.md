@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**M7 through M44, M49 to M51, M56 and M57 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
+**M7 through M44, M49 to M51 and M56 to M58 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
 
 | Start here | What to try |
 | --- | --- |
@@ -49,7 +49,7 @@ The first goal is a small byte-search library that carries its own evidence. It 
 
 ## A faster TypeScript compiler
 
-The Slop build of `tsc` is translated from Go. We want it to check a project faster than the Go version does, and to check it again after an edit faster than a fresh run of [ts-rattle](https://github.com/pingdotgg/ts-rattle). On T3 Code's server, a full check takes 7.1 seconds in Go and 1.6 in ts-rattle. We don't have a plan to reach 1.6. Most of the gap comes from the work Go's checker does, not the language it's written in.
+The Slop build of `tsc` is translated from Go. We want it to check a project faster than the Go version does, and to check it again after an edit faster than a fresh run of [ts-rattle](https://github.com/pingdotgg/ts-rattle). On T3 Code's server, a full check takes 7.2 seconds in Go, 6.1 in Slop with a profile-guided build and 1.6 in ts-rattle. We don't have a plan to reach 1.6. Most of the gap comes from the work Go's checker does, not the language it's written in.
 
 The times below are for a full check of that server on our test computer. For steps that aren't done yet, the numbers are estimates from trial builds.
 
@@ -58,9 +58,9 @@ The times below are for a full check of that server on our test computer. For st
 | M49 · [Race the TypeScript compilers](#m49-race-the-typescript-compilers) · Delivered | Time ts-rattle, tsc-rs, Go and Slop with [one script](../tools/ts/race.py) on the same computer. |
 | M50 · [Check types on several cores](#m50-check-types-on-several-cores) · Delivered | 12 seconds. It takes 11.2 with a profile-guided build. |
 | M51 · [Choose what to translate](#m51-choose-what-to-translate) · Delivered | Decide between Go and tsc-rs's Rust by measuring where the time goes. We're staying with Go. |
-| M56 · [Make calls and loads cheaper](#m56-make-calls-and-loads-cheaper) · Delivered | 241 billion instructions for the server on one core with a profile-guided build, down from 422 without one. |
-| M57 · [Keep the heap at one address](#m57-keep-the-heap-at-one-address) · Delivered | 197 billion instructions, measured the same way as M56. Reads and writes no longer look up where the heap is. |
-| M58 · Do less in the checker | 5.5 to 6.5 seconds. Create the members of a class or interface when something reads them, and use shorter cache keys. |
+| M56 · [Make calls and loads cheaper](#m56-make-calls-and-loads-cheaper) · Delivered | 8.8 seconds with a profile-guided build. |
+| M57 · [Keep the heap at one address](#m57-keep-the-heap-at-one-address) · Delivered | 7.7 seconds with a profile-guided build. Reads and writes no longer look up where the heap is. |
+| M58 · [Do less in the checker](#m58-do-less-in-the-checker) · Delivered | 6.1 seconds with a profile-guided build. Members of a class or interface are created when something reads them, and cache keys take less work. |
 | M55 · Read files in parallel | 4.5 to 5.6 seconds. |
 | M59 · Share the checking evenly | 3.5 to 5 seconds. Today the slowest of four copies does over twice the work of the fastest. |
 | M60 · Check again after an edit | A few tenths of a second for a small edit. Save the loaded project and notice every change that makes it out of date. |
@@ -345,6 +345,21 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M51 | [Choose what to translate](#m51-choose-what-to-translate) |
 | M56 | [Make calls and loads cheaper](#m56-make-calls-and-loads-cheaper) |
 | M57 | [Keep the heap at one address](#m57-keep-the-heap-at-one-address) |
+| M58 | [Do less in the checker](#m58-do-less-in-the-checker) |
+
+### M58. Do less in the checker
+
+Most of what was left was work that Go's checker does too, so we changed the checker itself. When code uses `Array<string>`, Go creates its own copy of every array method for that type, even if nothing calls them. Now all uses of a class or interface share one list of names, and a member is created when something reads it. In T3 Code's `packages/contracts`, that means 508,000 symbols instead of 927,000.
+
+The checker also looks up millions of results by the numbers of the types involved. It used to write those numbers to a buffer and hash the bytes. Now it mixes each number into a 128-bit key directly, and a pair of types needs no hash at all. It also remembers which union a list of types makes.
+
+These changes live in [a patch](../tools/ts/patches/checker.patch) to the Go source, which the build applies to a temporary copy. We also built the patched source with Go and compared it with the original on every test file, so a mistake in the patch can't hide behind the translation.
+
+Two changes to the runtime help as well. Most of the checker's maps have two-word keys, and those now have [their own lookup](verification.md#map-lookup-and-deletion) with its own proofs. Text from the program's table of texts carries its number, so storing it again takes no hash.
+
+To check T3 Code's server on one core, `tsc` now runs 201 billion instructions instead of 270, or 146 with a profile-guided build instead of 197. Go runs 206.
+
+That makes Slop faster than Go on this project for the first time. With four checkers, a full check takes 6.1 seconds in a profile-guided build and 7.6 without a profile, while Go takes 7.2. Checking all 40 of T3 Code's projects takes 34.2 seconds with a profile and 39.7 with Go.
 
 ### M57. Keep the heap at one address
 
@@ -360,7 +375,7 @@ Programs translated from Go used to spend about a fifth of their instructions ch
 
 Loading an 8, 16 or 32-bit number no longer checks that its word fits.
 
-To check T3 Code's server on one core, `tsc` now runs 313 billion instructions instead of 422, or 241 with a profile-guided build. We count instructions because other programs running on the computer affect the timing. In three rounds on a busy computer, the profile-guided build took about 0.8 times as long as the M50 build and about as long as Go. We'll measure the times again when the computer is quiet.
+To check T3 Code's server on one core, `tsc` now runs 313 billion instructions instead of 422, or 241 with a profile-guided build. We count instructions because other programs running on the computer affect the timing. On a quiet computer with four checkers, the profile-guided build takes 8.8 seconds.
 
 ### M51. Choose what to translate
 

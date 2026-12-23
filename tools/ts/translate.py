@@ -1,11 +1,13 @@
 """Translate a Go program into Slop and build it.
 
-    translate.py DIR PACKAGE -o FILE [--heap WORDS] [--stack WORDS] [--cflags=-O2] [--profile PROJECT] [--keep]
+    translate.py DIR PACKAGE -o FILE [--heap WORDS] [--stack WORDS] [--cflags=-O2] [--profile PROJECT] [--unpatched] [--keep]
 
 DIR is a Go module and PACKAGE is a command in it. For TypeScript, pass the
 tsc directory of a checkout and `one` or `check` as the package. For esbuild,
 pass a checkout and `bundle`. The script copies that command from tools/ts/cmd
-into the checkout first.
+into the checkout first. It also makes TypeScript's checker do less work by
+applying tools/ts/patches/checker.patch to a temporary copy of the source.
+Leave that out with --unpatched.
 
 Translating TypeScript needs Go 1.27, about 3 GB of memory and a C compiler.
 Clang makes a faster program than GCC here, so the script uses it when it can.
@@ -27,6 +29,7 @@ import tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 OWN = ("one", "check", "bundle")
+PATCHES = {"one": HERE / "patches/checker.patch", "check": HERE / "patches/checker.patch"}
 
 if not __package__:
     sys.path.insert(0, str(ROOT))
@@ -53,8 +56,18 @@ def check_frames(directory, most=1 << 18):
         path.unlink()
 
 
-def translate(folder, package, output, *, heap=1 << 29, stack=1 << 26, cflags=("-O1",), slopc=None, keep=False, profile=None):
+def patched(folder, patch, copy):
+    """Copy a Go module and change the copy. Every line of the patch must fit."""
+    shutil.copytree(folder, copy, symlinks=True)
+    ran = subprocess.run(["patch", "-p1", "--batch", "-F0", "-i", patch], cwd=copy, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if ran.returncode:
+        raise ValueError(f"{patch.name} doesn't fit this source. Use the commit in tools/ts/translate/README.md or pass --unpatched.\n{ran.stdout}")
+    return copy
+
+
+def translate(folder, package, output, *, heap=1 << 29, stack=1 << 26, cflags=("-O1",), slopc=None, keep=False, profile=None, unpatched=False):
     folder, output = pathlib.Path(folder).resolve(), pathlib.Path(output).resolve()
+    patch = None if unpatched else PATCHES.get(package)
     if package in OWN:
         target = folder / "cmd" / package
         target.mkdir(parents=True, exist_ok=True)
@@ -68,7 +81,8 @@ def translate(folder, package, output, *, heap=1 << 29, stack=1 << 26, cflags=("
             tool = pathlib.Path(tools) / "translate"
             subprocess.run(["go", "build", "-o", tool, "."], cwd=HERE / "translate", env=env, check=True)
             source = work / (output.name + ".slop")
-            ran = subprocess.run([tool, "-C", folder, "-overlay", HERE / "translate/overlay", "-heap", str(heap), "-stack", str(stack),
+            place = patched(folder, patch, pathlib.Path(tools) / "source") if patch else folder
+            ran = subprocess.run([tool, "-C", place, "-overlay", HERE / "translate/overlay", "-heap", str(heap), "-stack", str(stack),
                                      "-o", source, package], env=env, stderr=subprocess.PIPE, text=True)
             report = ran.stderr
             if ran.returncode:
@@ -90,7 +104,7 @@ def translate(folder, package, output, *, heap=1 << 29, stack=1 << 26, cflags=("
             # Clang would round x*y+z once when it knows the numbers or the
             # processor can. Go and JavaScript on x86-64 round twice.
             subprocess.run([cc, "-ffp-contract=off", *cflags, *more, "-w", f"-I{ROOT / 'bootstrap'}", "-DSLOP_RECURSION_LIMIT=1000000",
-                            "-DSLOP_RECURSION_BY_STACK", "-fstack-usage", f"-DSLOP_HEAP_WORDS={heap+stack}", "-fPIE", "-pie",
+                            "-DSLOP_RECURSION_BY_STACK", "-fstack-usage", f"-DSLOP_HEAP_WORDS={heap+stack}", "-DSLOP_NUMBERED_KEYS", "-fPIE", "-pie",
                             "-pthread", code, "-lm", "-o", target], check=True)
             check_frames(target.parent)
 
@@ -142,11 +156,12 @@ def main():
                         help="eight-byte words for translated stack frames, or 0 to use only the heap")
     parser.add_argument("--cflags", default="-O2")
     parser.add_argument("--profile", metavar="PROJECT", help="directory to run in before an optimized build")
+    parser.add_argument("--unpatched", action="store_true", help="translate TypeScript's checker as it is")
     parser.add_argument("--keep", action="store_true", help="leave the Slop and C files beside the output")
     args = parser.parse_args()
     try:
         print(translate(args.folder, args.package, args.output, heap=args.heap, stack=args.stack,
-                        cflags=args.cflags.split(), keep=args.keep, profile=args.profile), end="")
+                        cflags=args.cflags.split(), keep=args.keep, profile=args.profile, unpatched=args.unpatched), end="")
     except (verified.Failure, ValueError, OSError) as error:
         parser.exit(1, str(error)+"\n")
 

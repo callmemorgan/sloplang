@@ -923,11 +923,13 @@ Suppose two keys start at the last slot of a table. The first takes that slot an
 
 The [lookup checks](../lab/ts_lookup.py) follow both the linear scan in small maps and the search through a table. A successful lookup returns the address of the live entry’s value. A miss returns zero. When a value has zero width, the returned address can sit just past the key, and the lookup reads nothing at that address.
 
+Two-word keys have their own lookup, because most of the TypeScript checker's maps use them. It reads the key once and compares both words of each entry. The checks prove that it steps through entries just like the general lookup and uses the same hash as the insertion.
+
 The [table checks](../lab/ts_probes.py) prove that one full turn visits every slot exactly once. A map with capacity for 16 entries has 32 slots. This two-to-one ratio always leaves an empty slot for insertion. The checker represents slots as an array after proving how each write affects the two halves of a word. It checks a lookup after insertion, including earlier collisions, and checks that marking a deletion leaves the other entries reachable.
 
 To clear a large table with few entries, the runtime starts at each used key’s hash and clears occupied slots up to the next empty slot. After each pass, every remaining entry still has an unbroken path from its hash, so its own pass clears it if it is still there. Deleted entries follow the same rule.
 
-The proof assumes a single writer, unique live keys and a valid starting table. Each used entry has one slot, including deleted entries. There are no empty slots between an entry’s starting slot and its location. Unused deletion bits are zero. Deletion takes the result of a current lookup. The runtime compares one-word keys directly and compares the stored words of all other keys, including empty keys. The caller must keep those words separate from map writes. Whether the translator represents Go keys and their equality correctly is a separate question.
+The proof assumes a single writer, unique live keys and a valid starting table. Each used entry has one slot, including deleted entries. There are no empty slots between an entry’s starting slot and its location. Unused deletion bits are zero. Deletion takes the result of a current lookup. The runtime compares one-word and two-word keys directly and compares the stored words of all other keys, including empty keys. The caller must keep those words separate from map writes. Whether the translator represents Go keys and their equality correctly is a separate question.
 
 The [native test](../lab/test_ts_lookup.py) compares insertions, lookups, deletions and clears with a Python dictionary. It chooses keys that collide at the last slot and checks both the previous value and the number of live entries after each operation.
 

@@ -17,6 +17,8 @@ TS_LIBS=path/to/TypeScript/tsc/internal/bundled/libs build/tsc -p path/to/projec
 
 The first run takes a few minutes, most of it in the C compiler. Add `--cflags=-O0` for a quick build that runs much slower.
 
+For `tsc`, the script also makes the checker do less work. It applies [a patch](../patches/checker.patch) to a temporary copy of the source, so your checkout keeps the original. The errors and output files stay the same, but `--extendedDiagnostics` counts fewer symbols and types. Add `--unpatched` to translate the checker as it is.
+
 The heap has a fixed size. If the program reports `translated heap exhausted`, rebuild it with a larger `--heap` value, counted in eight-byte words. The default reserves 4 GiB of address space for the heap, and `--heap 2080374784` gives a large project 15.5 GiB. Use `--stack` to set a separate limit for translated stack frames, also in eight-byte words. Its default is 512 MiB. Programs run fastest when the two add up to 2,147,483,648 words or fewer, because a processor can then check an index with a shorter instruction. On 64-bit Linux, the heap sits [at a fixed address](../../../bootstrap/README.md#storage-and-borrowing). With `--stack 0`, all variables go on the heap.
 
 The script uses Clang when it is installed, because programs built with GCC ran about a third slower in our tests. For a faster `tsc`, add `--profile path/to/project`. The script then builds a version that counts how often each part of the code is used, runs it on that project with `--singleThreaded` and builds again with those counts. This takes about three times as long and needs `llvm-profdata`.
@@ -78,17 +80,18 @@ The test files include JavaScript input, JSX and decorators. T3 Code reports the
 
 The test files were compared several times: with and without declaration files, and with `--singleThreaded`.
 
-These are the middle times of three type-checking runs on a quiet Linux x86-64 machine with 24 hardware threads, measured with [`race.py`](../race.py). We measured these times on December 22. The translator has changed since then. On one core, `tsc` now checks `apps/server` with 313 billion instructions instead of 422, or 241 with a profile. Both compilers use four checkers unless the row says otherwise. Both Slop builds use Clang. The profile comes from a `--profile` build that first ran on T3 Code's `packages/client-runtime`. Memory shared between copies counts once.
+These are the middle times of three or five type-checking runs on December 23, 2026, on a quiet Linux x86-64 machine with 24 hardware threads, measured with [`race.py`](../race.py). Both compilers use four checkers unless the row says otherwise. Both Slop builds use Clang. The profile comes from a `--profile` build that first ran on T3 Code's `packages/client-runtime`. Memory shared between copies counts once.
 
 | Build | `apps/server` | Memory | `apps/web` | Memory |
 | --- | --- | --- | --- | --- |
-| Go | 7.1 s | 7.2 GB | 4.1 s | 4.2 GB |
-| Go, `--singleThreaded` | 13.3 s | 4.6 GB | 8.2 s | 2.6 GB |
-| Slop | 12.8 s | 7.4 GB | 8.2 s | 5.4 GB |
-| Slop with a profile | 11.2 s | 7.4 GB | 7.3 s | 5.4 GB |
-| Slop with a profile, `--singleThreaded` | 18.6 s | 5.3 GB | 11.4 s | 3.1 GB |
+| Go | 7.2 s | 6.8 GB | 4.2 s | 4.1 GB |
+| Go, `--singleThreaded` | 13.7 s | 4.7 GB | 8.2 s | 2.6 GB |
+| Slop | 7.6 s | 6.2 GB | 4.9 s | 4.9 GB |
+| Slop, `--singleThreaded` | 12.7 s | 4.5 GB | 7.7 s | 2.8 GB |
+| Slop with a profile | 6.1 s | 6.2 GB | 4.1 s | 4.9 GB |
+| Slop with a profile, `--singleThreaded` | 10.1 s | 4.5 GB | 6.1 s | 2.8 GB |
 
-With four copies, Slop is about as fast as Go on one thread, or a little faster with a profile. Go with four checkers is still 1.6 to 2 times faster. Only checking runs in copies. Slop still reads and binds every file on one core, which takes about a quarter of the time. Checking all 40 projects one after another takes 75.6 seconds, or 64.9 with a profile, and 39.5 with Go.
+With a profile, Slop is faster than Go on the server and about as fast on the web app. Without one, it's a little slower with four checkers and a little faster with one. It also uses about half of Go's processor time, partly because Go's garbage collector runs on the other threads. Slop never collects garbage. Only checking runs in copies, and the copies don't finish at the same time. Slop still reads and binds every file on one core. Checking all 40 projects one after another takes 43.4 seconds without a profile, 34.2 with one and 39.7 with Go.
 
 We also timed two compilers that aren't written in Go: [ts-rattle](https://github.com/pingdotgg/ts-rattle/tree/7816fdb), which we built from source, and the npm package `tsc-rs` 0.9.0. These are the middle times of nine runs on the same machine.
 
@@ -103,7 +106,7 @@ We also timed two compilers that aren't written in Go: [ts-rattle](https://githu
 
 Both report two errors in T3 Code's `packages/client-runtime` where Go and Slop report none. They match Go on the other 39 projects.
 
-[Effect](https://github.com/Effect-TS/effect) has 53 projects that refer to each other, and T3 Code keeps a copy of it. We timed `tsc -b` on that copy, with `--singleThreaded` for Go. By default Go builds several projects at once and takes 2.7 seconds for the first build and 0.2 when nothing has changed. These projects write declaration files, so Slop checks them in one process.
+[Effect](https://github.com/Effect-TS/effect) has 53 projects that refer to each other, and T3 Code keeps a copy of it. We timed `tsc -b` on that copy, with `--singleThreaded` for Go. By default Go builds several projects at once and takes 2.7 seconds for the first build and 0.2 when nothing has changed. These projects write declaration files, so Slop checks them in one process. We measured these times on December 22, before M56 to M58 made `tsc` faster.
 
 | Effect build | Go time | Slop time | With a profile |
 | --- | --- | --- | --- |

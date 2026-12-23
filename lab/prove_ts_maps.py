@@ -12,7 +12,7 @@ from lab.focus_proof import Failure
 from lab.ts_bytes import check_bytes
 from lab.ts_growth import check_copy, check_dead, check_growth, check_reuse, check_trap, size_class_facts, trap_guard
 from lab.ts_iteration import check_iteration
-from lab.ts_lookup import check_lookup
+from lab.ts_lookup import check_lookup, returned
 from lab.ts_probes import check_probes
 from lab.ts_slices import check_elements
 from lab.ts_heap import (BITS, HALF, MASK, MAX_ROOM, MAX_WORDS, OPTIONS, RUNTIME, WORD_HELPERS,
@@ -229,7 +229,16 @@ def check_hash_reads(c, runtime):
     result = c.expr(finish, {"x": x, "y": y})
     c.prove("mixed uses defined word operations", True, z3.is_bv(result) and result.size() == BITS)
 
-    init, walk, end = parts(runtime.body("hash_words", "p n"), "block", 3)
+    # Insertion hashes a stored pair with hash_words and lookup calls
+    # pair_hash with the two words of its key, so both must agree.
+    expect(runtime.body("pair_hash", "a b", pure=True),
+           ("call", "mixed", ("binary", ("binary", var("a"), "*%", number(14181476777654086739)), "+%", var("b"))))
+    two, init, walk, end = parts(runtime.body("hash_words", "p n"), "block", 4)
+    test, result_of_two = returned(two)
+    expect(test, ("compare", var("n"), "==", number(2)))
+    first, second = call(result_of_two, "pair_hash", 2)
+    expect(read(first), var("p"))
+    c.prove("hash_words reads both words of a pair", True, offset_of(c, read(second), "p", {}) == 1)
     expect(value(init, "h", "mutable"), var("n"))
     expect(end, var("h"))
     lo, hi, update = loop(walk, "i", 1)

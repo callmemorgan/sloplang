@@ -4,20 +4,21 @@ import random
 import unittest
 from unittest.mock import patch
 
-from lab import ts_lookup as lookup, ts_probes as probes
+from lab import prove_ts_maps as proof, ts_lookup as lookup, ts_probes as probes
 from lab.test_prove_ts_maps import RuntimeChecks
 from lab.ts_heap import Checks
 
 
 DRIVER = b"""
-// Three maps see the same operations. The first has two-word values,
-// the second has two-word keys and the third has zero-word values.
-// For a wide key [2,k], mixed(2 ^ 2) is zero, so both hashes are mixed(k).
+// Four maps see the same operations. The first has two-word values, the second
+// has two-word keys, the third has zero-word values and the last has three-word
+// keys. The keys [0,k] and [3,0,k] have the hash mixed(k), as k itself does.
 fn exercise(self:G)->usize = {
   heap_set(self.h,1,256)
   let scalar=new_map(1,2)
   let pair=new_map(2,1)
   let present=new_map(1,0)
+  let triple=new_map(3,1)
   let empty=new_map(0,0)
   let mut found=0
   for i in 0..100000 {
@@ -30,7 +31,8 @@ fn exercise(self:G)->usize = {
   if found!=84 { return 1 }
   if map_find(0,0)!=0 || map_find_wide(0,128)!=0 { return 2 }
   let none=map_slot_wide(empty,128)
-  heap_set(self.h,128,2)
+  heap_set(self.h,128,0)
+  heap_set(self.h,220,3)
   if none==0 || map_find_wide(empty,128)!=none { return 3 }
   map_drop(empty,none)
   if map_find_wide(empty,128)!=0 { return 4 }
@@ -42,35 +44,41 @@ fn exercise(self:G)->usize = {
       let op=widen(text[i])
       let k=heap_get(self.h,130+op%84)
       heap_set(self.h,129,k)
+      heap_set(self.h,222,k)
       let a=map_find(scalar,k)
       let b=map_find_wide(pair,128)
       let d=map_find(present,k)
-      if (a==0)!=(b==0) || (a==0)!=(d==0) { return 5 }
+      let t=map_find_wide(triple,220)
+      if (a==0)!=(b==0) || (a==0)!=(d==0) || (a==0)!=(t==0) { return 5 }
       let prior=if a==0 then 0 else heap_get(self.h,a)
-      if b!=0 && (heap_get(self.h,b)!=prior || heap_get(self.h,a+1)!=prior+17) { return 6 }
+      if b!=0 && (heap_get(self.h,b)!=prior || heap_get(self.h,a+1)!=prior+17 || heap_get(self.h,t)!=prior) { return 6 }
       print_num(prior)
       turn=turn+1
       if op<84 {
         let x=map_slot(scalar,k)
         let y=map_slot_wide(pair,128)
         let z=map_slot(present,k)
-        if x==0 || y==0 || z==0 { return 7 }
+        let w=map_slot_wide(triple,220)
+        if x==0 || y==0 || z==0 || w==0 { return 7 }
         if heap_get(self.h,x)!=prior || heap_get(self.h,y)!=prior { return 8 }
         if prior==0 && heap_get(self.h,x+1)!=0 { return 9 }
         heap_set(self.h,x,turn)
         heap_set(self.h,x+1,turn+17)
         heap_set(self.h,y,turn)
+        heap_set(self.h,w,turn)
       } else if op<168 {
         map_drop(scalar,a)
         map_drop(pair,b)
         map_drop(present,d)
+        map_drop(triple,t)
       } else if op==252 {
         map_empty(scalar)
         map_empty(pair)
         map_empty(present)
+        map_empty(triple)
       }
       let live=heap_get(self.h,scalar)
-      if heap_get(self.h,pair)!=live || heap_get(self.h,present)!=live { return 10 }
+      if heap_get(self.h,pair)!=live || heap_get(self.h,present)!=live || heap_get(self.h,triple)!=live { return 10 }
       print_num(live)
     }
   }
@@ -134,7 +142,7 @@ class LookupChecks(RuntimeChecks, unittest.TestCase):
              b"heap_get(self.h,p)==k && map_dead(m,e-1)", "review Slop"),
             (b"let step=1+value_size(m)", b"let step=2+value_size(m)", "stride.*sat"),
             (b"let mut slot=mixed(k)&mask", b"let mut slot=mixed(k)&(mask-1)", "insertion hash.*sat"),
-            (b"p=p+step\n", b"p=p+step+1\n", "advances.*sat"),
+            (b"{ return p+1 }\n      p=p+step\n", b"{ return p+1 }\n      p=p+step+1\n", "advances.*sat"),
         ))
         self.reject(lambda c, r: lookup.check_find(c, r, wide=True), (
             (b"let mut slot=hash_words(k,size)&mask", b"let mut slot=hash_words(k,size-1)&mask",
@@ -145,6 +153,27 @@ class LookupChecks(RuntimeChecks, unittest.TestCase):
              b"if same_words(p,k,size) && !map_dead(m,e-1) { return p+1 }", "value address.*sat"),
             (b"slot=slot+1&mask\n  }\n  0\n}\nfn map_slot_wide",
              b"slot=slot+2&mask\n  }\n  0\n}\nfn map_slot_wide", "insertion sequence.*sat"),
+        ))
+
+    def test_pair_lookup_compares_both_words_of_the_same_entry(self):
+        both = b"heap_get(self.h,p)==a && heap_get(self.h,p+1)==b && "
+        self.reject(lookup.check_find_pair, (
+            (b"let b=heap_get(self.h,k+1)", b"let b=heap_get(self.h,k+2)", "both words of the key.*sat"),
+            (b"let step=2+value_size(m)", b"let step=1+value_size(m)", "stride.*sat"),
+            (both+b"!map_dead(m,i)", b"heap_get(self.h,p)==a && heap_get(self.h,p+1)!=b && !map_dead(m,i)",
+             "compares both words.*sat"),
+            (both+b"!map_dead(m,e-1)", b"heap_get(self.h,p)==a && heap_get(self.h,p)==b && !map_dead(m,e-1)", "review Slop"),
+            (both+b"!map_dead(m,i) { return p+2 }", both+b"!map_dead(m,i) { return p+1 }", "value address.*sat"),
+            (b"pair_hash(a,b)&mask", b"pair_hash(b,a)&mask", "review Slop"),
+            (b"{ return p+2 }\n      p=p+step\n", b"{ return p+2 }\n      p=p+step+1\n", "advances.*sat"),
+        ))
+        self.reject(lambda c, r: lookup.check_find(c, r, wide=True), (
+            (b"if size==2 { return map_find_pair(m,k) }", b"if size==3 { return map_find_pair(m,k) }", "review Slop"),
+        ))
+        self.reject(proof.check_hash_reads, (
+            (b"pair_hash(heap_get(self.h,p),heap_get(self.h,p+1))", b"pair_hash(heap_get(self.h,p),heap_get(self.h,p+2))",
+             "both words of a pair.*sat"),
+            (b"*% 14181476777654086739 +% b", b"*% 14181476777654086739 +% a", "review Slop"),
         ))
 
     def test_insert_requires_the_matching_hash_and_fresh_value(self):

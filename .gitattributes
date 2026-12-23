@@ -20,3 +20,5 @@ apps/ts/positions.slop text eol=lf
 apps/ts/*.proof text eol=lf linguist-generated=true
 tools/ts/translate/*.proof text eol=lf linguist-generated=true
 tools/ts/translate/runtime.slop text eol=lf
+# A patch must match its source byte for byte.
+tools/ts/patches/*.patch text eol=lf -whitespace

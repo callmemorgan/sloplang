@@ -1,4 +1,8 @@
-"""Bind lookup and update rules to the translator's scalar and wide map bodies."""
+"""Bind lookup and update rules to the translator's scalar, pair and wide map bodies.
+
+A pair is a key of two words. It has its own lookup, and shares the rest with
+wide keys.
+"""
 
 import z3
 
@@ -18,7 +22,9 @@ def header(i):
     return ("call", "heap_get", ("field", "self", "h"), field(i))
 
 
-def key_hash(wide):
+def key_hash(wide, pair=False):
+    if pair:
+        return "call", "pair_hash", var("a"), var("b")
     # entry_hash uses exactly these two functions. A wide key can have
     # zero words. A key of one word must use the scalar calls.
     return ("call", "hash_words", var("k"), var("size")) if wide else ("call", "mixed", var("k"))
@@ -46,21 +52,29 @@ def check_same(c, runtime):
             z3.Implies(z3.And(z3.Not(stop), i+1 == n), common == n))
 
 
-def check_value_address(c, result, wide, name):
+def check_value_address(c, result, wide, name, pair=False):
     """A zero-width value can have a one-past address, never a nil address."""
     p, size, step = z3.Ints("p size step")
     domain = z3.And(128 <= p, p+step <= MAX_WORDS, step >= 1, 0 <= size, size <= step,
-                    size != 1 if wide else size == 1)
+                    size == 2 if pair else size != 1 if wide else size == 1)
     at = c.nat(result, {"p": p, "size": size} if wide else {"p": p})
     c.prove(name+" returns the nonzero value address", domain,
             at == p+size, p <= at, at <= p+step, at > 0, logic="QF_LIA")
 
 
-def check_candidate(c, branch, wide, indexed, name):
+def check_candidate(c, branch, wide, indexed, name, pair=False):
     test, address = returned(branch)
     same, live = parts(test, "both", 2)
     if wide:
         expect(call(same, "same_words", 3), (var("p"), var("k"), var("size")))
+    elif pair:
+        one, two = parts(same, "both", 2)
+        first, second = (read(parts(side, "compare", 3)[0]) for side in (one, two))
+        expect((first, second), (var("p"), ("add", var("p"), number(1))))
+        u, v, a, b = words("data_0 data_1 key_0 key_1")
+        fetched = {("call", "heap_get", ("field", "self", "h"), at): word for at, word in ((first, u), (second, v))}
+        c.prove(name+" compares both words of the key", True,
+                c.expr(same, {**fetched, var("a"): a, var("b"): b}) == z3.And(u == a, v == b))
     else:
         left, _, _ = parts(same, "compare", 3)
         expect(read(left), var("p"))
@@ -73,10 +87,10 @@ def check_candidate(c, branch, wide, indexed, name):
     i = z3.BitVec("i", BITS)
     index = c.expr(ordinal, {"e": i+1} if indexed else {"i": i})
     c.prove(name+" tests the deletion bit of the same entry", z3.ULT(i, MAX_ROOM), index == i)
-    check_value_address(c, address, wide, name)
+    check_value_address(c, address, wide, name, pair)
 
 
-def check_linear(c, branch, wide, name):
+def check_linear(c, branch, wide, name, pair=False):
     test, body = parts(branch, "branch", 2)
     table = z3.BitVec("table", BITS)
     c.prove(name+" scans only when there is no table", True,
@@ -102,10 +116,10 @@ def check_linear(c, branch, wide, name):
                 after == p+step, p < after, after <= end, logic="QF_LIA")
         c.prove(name+" follows the same addresses as map_entry", z3.And(i >= 0, step > 0),
                 base+i*step+step == base+(i+1)*step, logic="QF_NIA")
-    check_candidate(c, match, wide, False, name)
+    check_candidate(c, match, wide, False, name, pair)
 
 
-def check_indexed(c, nodes, wide, name):
+def check_indexed(c, nodes, wide, name, pair=False):
     init, first, walk, miss = nodes
     expect(miss, number(0))
     lo, hi, get, stop, addr, match, update = loop(walk, "i", 5)
@@ -115,7 +129,7 @@ def check_indexed(c, nodes, wide, name):
     room, hashed, slot, e = words("room hash slot e")
     valid = between(room, 9, MAX_ROOM+1)
     mask = c.expr(value(init, "mask"), {header(3): room})
-    start = c.expr(value(first, "slot", "mutable"), {key_hash(wide): hashed, "mask": mask})
+    start = c.expr(value(first, "slot", "mutable"), {key_hash(wide, pair): hashed, "mask": mask})
     c.prove(name+" starts at the insertion hash and allows a full turn", valid,
             mask == 2*room-1, start == (hashed & (2*room-1)),
             c.expr(lo, {}) == 0, c.expr(hi, {"mask": mask}) == room*2)
@@ -124,20 +138,23 @@ def check_indexed(c, nodes, wide, name):
     c.prove(name+" follows the insertion sequence", z3.And(valid, z3.ULT(slot, room*2)),
             following == ((slot+1) & (2*room-1)))
     entry_start(c, value(addr, "p"), "base", "e", name+" reads the selected entry", one_based=True)
-    check_candidate(c, match, wide, True, name)
+    check_candidate(c, match, wide, True, name, pair)
 
 
 def check_find(c, runtime, *, wide):
     name = "map_find_wide" if wide else "map_find"
     body = runtime.body(name, "m k")
-    nil, *init, table, scan, mask, start, walk, miss = parts(body, "block", 10 if wide else 9)
+    nil, *init, table, scan, mask, start, walk, miss = parts(body, "block", 11 if wide else 9)
     test, result = returned(nil)
     expect(result, number(0))
     m, size = words("m size")
     c.prove(name+" returns zero before accessing a nil map", True,
             c.expr(test, {"m": m}) == (m == 0))
     if wide:
-        key, stride, base = init
+        key, two, stride, base = init
+        # The pair lookup gets the same map and key, and the map is not nil.
+        expect(returned(two), (("compare", var("size"), "==", number(2)),
+                               ("call", "map_find_pair", var("m"), var("k"))))
         expect(call(value(key, "size"), "key_size", 1), (var("m"),))
         expect(call(value(stride, "step"), "stride", 1), (var("m"),))
     else:
@@ -147,6 +164,21 @@ def check_find(c, runtime, *, wide):
     expect((read(value(base, "base")), read(value(table, "table"))), (field(2), field(4)))
     check_linear(c, scan, wide, name+" linear")
     check_indexed(c, (mask, start, walk, miss), wide, name+" indexed")
+
+
+def check_find_pair(c, runtime):
+    """The pair lookup reads the key once and then follows map_find."""
+    name = "map_find_pair"
+    first, second, base, stride, table, scan, mask, start, walk, miss = parts(runtime.body(name, "m k"), "block", 10)
+    expect(read(value(first, "a")), var("k"))
+    offset = offset_of(c, read(value(second, "b")), "k", {})
+    c.prove(name+" reads both words of the key", True, offset == 1)
+    size = z3.BitVec("size", BITS)
+    step = c.expr(value(stride, "step"), {("call", "value_size", var("m")): size})
+    c.prove(name+" includes the key in the stride", z3.ULE(size, HALF), step == 2+size)
+    expect((read(value(base, "base")), read(value(table, "table"))), (field(2), field(4)))
+    check_linear(c, scan, False, name+" linear", True)
+    check_indexed(c, (mask, start, walk, miss), False, name+" indexed", True)
 
 
 def check_add(c, runtime):
@@ -258,4 +290,5 @@ def check_lookup(c, runtime):
     for wide in (False, True):
         check_find(c, runtime, wide=wide)
         check_slot(c, runtime, wide=wide)
+    check_find_pair(c, runtime)
     check_drop(c, runtime)

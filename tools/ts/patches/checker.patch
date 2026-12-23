@@ -1,0 +1,1194 @@
+Do less work in TypeScript's checker, with the same results.
+
+translate.py applies this to a temporary copy of the source at commit
+3e9236361fa9. The original Go program needs none of it.
+
+- member_layout.go: instantiations of a class or interface share the names
+  and order of their members, and make a member when something reads it.
+- augment_filter.go: skip looking up names that Object and Function lack.
+- keyBuilder: mix each value into the cache key as it is written, without
+  a buffer. A pair of types is its own key.
+- getUnionTypeWorker: remember the union that a list of types gave.
+- instantiateTypeWithAlias: use the type itself as the key in most caches,
+  and skip caches that nothing can read.
+- Several tables become lists indexed by node or symbol number.
+
+--- a/internal/ast/checkflags.go
++++ b/internal/ast/checkflags.go
+@@ -32,6 +32,7 @@
+ 	CheckFlagsUnresolved             CheckFlags = 1 << 23 // Unresolved type alias symbol
+ 	CheckFlagsIsDiscriminantComputed CheckFlags = 1 << 24 // IsDiscriminant flags has been computed
+ 	CheckFlagsIsDiscriminant         CheckFlags = 1 << 25 // Discriminant property
++	CheckFlagsMaybeMerged            CheckFlags = 1 << 31 // Some checker has merged this symbol into another one
+ 	CheckFlagsIndexSymbol            CheckFlags = 1 << 26 // Synthetic property created from index signature
+ 	CheckFlagsSynthetic                         = CheckFlagsSyntheticProperty | CheckFlagsSyntheticMethod
+ 	CheckFlagsNonUniformAndLiteral              = CheckFlagsHasNonUniformType | CheckFlagsHasLiteralType
+--- a/internal/checker/augment_filter.go
++++ b/internal/checker/augment_filter.go
+@@ -0,0 +1,38 @@
++package checker
++
++// augmentFilter rejects most names that neither Object nor one of the function
++// types has, so that a failed property lookup does not search them.
++type augmentFilter struct {
++	ready bool
++	may   [256]bool
++}
++
++func nameSlot(name string) uint8 {
++	if len(name) == 0 {
++		return 0
++	}
++	return name[0]*31 ^ name[len(name)-1]*7 ^ uint8(len(name))
++}
++
++func (c *Checker) mayBeAugmented(name string) bool {
++	f := &c.augmentNames
++	if !f.ready {
++		types := [...]*Type{c.globalObjectType, c.globalFunctionType, c.globalCallableFunctionType, c.globalNewableFunctionType}
++		for _, t := range types {
++			if t == nil {
++				return true
++			}
++			for _, p := range c.getPropertiesOfObjectType(t) {
++				f.may[nameSlot(p.Name())] = true
++			}
++		}
++		// Resolving a type can ask for a property itself.
++		for _, t := range types {
++			if t.flags&TypeFlagsObject != 0 && t.objectFlags&ObjectFlagsMembersResolved == 0 {
++				return true
++			}
++		}
++		f.ready = true
++	}
++	return f.may[nameSlot(name)]
++}
+--- a/internal/checker/checker.go
++++ b/internal/checker/checker.go
+@@ -2,7 +2,6 @@
+ 
+ import (
+ 	"context"
+-	"encoding/binary"
+ 	"fmt"
+ 	"iter"
+ 	"maps"
+@@ -594,6 +593,11 @@
+ 	compareSymbols                              func(*ast.Symbol, *ast.Symbol) int
+ 	compareSymbolChains                         func([]*ast.Symbol, []*ast.Symbol) int
+ 	TypeCount                                   uint32
++	memberLayouts                               map[CacheHashKey]*memberLayout
++	memberLayoutCount                           uint32
++	augmentNames                                augmentFilter
++	unionCalls                                  map[CacheHashKey]*Type
++	unionCallUnsafe                             bool
+ 	SymbolCount                                 uint32
+ 	SignatureCount                              uint32
+ 	TotalInstantiationCount                     uint32
+@@ -695,7 +699,7 @@
+ 	mergedSymbols                               map[*ast.Symbol]*ast.Symbol
+ 	mergedExportsChecked                        collections.Set[*ast.Symbol]
+ 	factory                                     ast.NodeFactory
+-	nodeLinks                                   core.LinkStore[*ast.Node, NodeLinks]
++	nodeLinks                                   nodeLinkStore[NodeLinks]
+ 	signatureLinks                              nodeLinkStore[SignatureLinks]
+ 	symbolNodeLinks                             nodeLinkStore[SymbolNodeLinks]
+ 	typeNodeLinks                               nodeLinkStore[TypeNodeLinks]
+@@ -705,9 +709,9 @@
+ 	switchStatementLinks                        core.LinkStore[*ast.Node, SwitchStatementLinks]
+ 	jsxElementLinks                             core.LinkStore[*ast.Node, JsxElementLinks]
+ 	computedNameLinks                           core.LinkStore[*ast.Node, ComputedNameNodeLinks]
+-	symbolReferenceLinks                        core.LinkStore[*ast.Symbol, SymbolReferenceLinks]
++	symbolReferenceLinks                        symbolLinkStore[SymbolReferenceLinks]
+ 	valueSymbolLinks                            symbolLinkStore[ValueSymbolLinks]
+-	mappedSymbolLinks                           core.LinkStore[*ast.Symbol, MappedSymbolLinks]
++	mappedSymbolLinks                           symbolLinkStore[MappedSymbolLinks]
+ 	deferredSymbolLinks                         core.LinkStore[*ast.Symbol, DeferredSymbolLinks]
+ 	aliasSymbolLinks                            core.LinkStore[*ast.Symbol, AliasSymbolLinks]
+ 	moduleSymbolLinks                           core.LinkStore[*ast.Symbol, ModuleSymbolLinks]
+@@ -716,7 +720,7 @@
+ 	membersAndExportsLinks                      core.LinkStore[*ast.Symbol, MembersAndExportsLinks]
+ 	typeAliasLinks                              core.LinkStore[*ast.Symbol, TypeAliasLinks]
+ 	declaredTypeLinks                           core.LinkStore[*ast.Symbol, DeclaredTypeLinks]
+-	spreadLinks                                 core.LinkStore[*ast.Symbol, SpreadLinks]
++	spreadLinks                                 symbolLinkStore[SpreadLinks]
+ 	varianceLinks                               core.LinkStore[*ast.Symbol, VarianceLinks]
+ 	ReverseMappedSymbolLinks                    core.LinkStore[*ast.Symbol, ReverseMappedSymbolLinks]
+ 	markedAssignmentSymbolLinks                 core.LinkStore[*ast.Symbol, MarkedAssignmentSymbolLinks]
+@@ -920,7 +924,7 @@
+ 	ctx                                         context.Context
+ 	packagesMap                                 map[string]bool
+ 	activeMappers                               []*TypeMapper
+-	activeTypeMappersCaches                     []map[CacheHashKey]*Type
++	activeTypeMappersCaches                     []activeMapperCache
+ 	ambientModulesOnce                          sync.Once
+ 	ambientModules                              []*ast.Symbol
+ 	withinUnreachableCode                       bool
+@@ -4589,6 +4593,7 @@
+ 			result.objectFlags |= ObjectFlagsMembersResolved
+ 			result.AsObjectType().members = resolved.members
+ 			result.AsObjectType().properties = resolved.properties
++			result.AsObjectType().lazy = resolved.lazy
+ 			return result
+ 		}
+ 	case t.flags&TypeFlagsIntersection != 0:
+@@ -10925,7 +10930,7 @@
+ 					debug.Assert(t.symbol != nil, "Instantiation expression source type must have a symbol")
+ 					symbol.SetDeclarations(t.symbol.Declarations())
+ 					result := c.newObjectType(ObjectFlagsAnonymous|ObjectFlagsInstantiationExpressionType, symbol)
+-					c.setStructuredTypeMembers(result, resolved.members, callSignatures, constructSignatures, resolved.getIndexInfos())
++					c.setStructuredTypeMembers(result, resolved.getMembers(), callSignatures, constructSignatures, resolved.getIndexInfos())
+ 					result.AsInstantiationExpressionType().node = node
+ 					return result
+ 				}
+@@ -14623,7 +14628,7 @@
+ }
+ 
+ func (c *Checker) getMergedSymbol(symbol *ast.Symbol) *ast.Symbol {
+-	if symbol != nil {
++	if symbol != nil && symbol.CheckFlags()&ast.CheckFlagsMaybeMerged != 0 {
+ 		merged := c.mergedSymbols[symbol]
+ 		if merged != nil {
+ 			return merged
+@@ -14640,6 +14645,7 @@
+ }
+ 
+ func (c *Checker) recordMergedSymbol(target *ast.Symbol, source *ast.Symbol) {
++	source.SetCheckFlags(source.CheckFlags() | ast.CheckFlagsMaybeMerged)
+ 	c.mergedSymbols[source] = target
+ }
+ 
+@@ -16137,7 +16143,7 @@
+ 	links.target = symbol
+ 	links.originatingImport = referenceParent
+ 	resolvedModuleType := c.resolveStructuredTypeMembers(moduleType)
+-	c.valueSymbolLinks.Get(result).resolvedType = c.newAnonymousType(result, resolvedModuleType.members, nil, nil, resolvedModuleType.getIndexInfos())
++	c.valueSymbolLinks.Get(result).resolvedType = c.newAnonymousType(result, resolvedModuleType.getMembers(), nil, nil, resolvedModuleType.getIndexInfos())
+ 	return result
+ }
+ 
+@@ -17789,65 +17795,43 @@
+ 	return xxh3.Uint128(k) == xxh3.Uint128{}
+ }
+ 
++// keyBuilder mixes each value into two words as it is written. Every step is
++// one-to-one in both words, so two keys can only meet by a 128-bit accident.
+ type keyBuilder struct {
+-	inlineLength   int
+-	overflowBuffer []byte
+-	inlineBuffer   [192]byte
++	a, b uint64
+ }
+ 
+ func (b *keyBuilder) hash() CacheHashKey {
+-	if b.overflowBuffer == nil {
+-		return CacheHashKey(xxh3.Hash128(b.inlineBuffer[:b.inlineLength]))
+-	}
+-	return CacheHashKey(xxh3.Hash128(append(b.overflowBuffer, b.inlineBuffer[:b.inlineLength]...)))
+-}
+-
+-// spill moves the buffered bytes onto the end of overflowBuffer, so the key's byte
+-// stream stays overflowBuffer followed by inlineBuffer.
+-func (b *keyBuilder) spill() {
+-	b.overflowBuffer = append(b.overflowBuffer, b.inlineBuffer[:b.inlineLength]...)
+-	b.inlineLength = 0
++	return CacheHashKey{Hi: b.b, Lo: b.a}
+ }
+ 
+-func (b *keyBuilder) reserve(size int) {
+-	if b.overflowBuffer != nil || b.inlineLength+size > len(b.inlineBuffer) {
+-		b.overflowBuffer = slices.Grow(b.overflowBuffer, b.inlineLength+size)
+-	}
++func (b *keyBuilder) writeUint64(v uint64) {
++	x := (b.a ^ v) * 0x9e3779b97f4a7c15
++	b.a = x ^ x>>32
++	y := (b.b + v) * 0xff51afd7ed558ccd
++	b.b = (y ^ y>>29) + 0x632be59bd9b4e019
+ }
+ 
+ func (b *keyBuilder) writeByte(c byte) {
+-	if b.inlineLength == len(b.inlineBuffer) {
+-		b.spill()
+-	}
+-	b.inlineBuffer[b.inlineLength] = c
+-	b.inlineLength++
++	b.writeUint64(uint64(c) | 1<<40)
+ }
+ 
+ func (b *keyBuilder) writeString(s string) {
+-	if b.inlineLength+len(s) > len(b.inlineBuffer) {
+-		b.spill()
+-		if len(s) > len(b.inlineBuffer) {
+-			b.overflowBuffer = append(b.overflowBuffer, s...)
+-			return
+-		}
++	b.writeUint64(uint64(len(s)) | 1<<41)
++	// Letters in the high bytes of a word would hardly mix, so take four at a time.
++	for len(s) >= 4 {
++		b.writeUint64(uint64(s[0]) | uint64(s[1])<<8 | uint64(s[2])<<16 | uint64(s[3])<<24)
++		s = s[4:]
++	}
++	var last uint64
++	for i := range len(s) {
++		last = last<<8 | uint64(s[i])
+ 	}
+-	b.inlineLength += copy(b.inlineBuffer[b.inlineLength:], s)
++	b.writeUint64(last)
+ }
+ 
+ func (b *keyBuilder) writeUint32(v uint32) {
+-	if b.inlineLength+4 > len(b.inlineBuffer) {
+-		b.spill()
+-	}
+-	binary.LittleEndian.PutUint32(b.inlineBuffer[b.inlineLength:], v)
+-	b.inlineLength += 4
+-}
+-
+-func (b *keyBuilder) writeUint64(v uint64) {
+-	if b.inlineLength+8 > len(b.inlineBuffer) {
+-		b.spill()
+-	}
+-	binary.LittleEndian.PutUint64(b.inlineBuffer[b.inlineLength:], v)
+-	b.inlineLength += 8
++	b.writeUint64(uint64(v))
+ }
+ 
+ func (b *keyBuilder) writeInt(value int) {
+@@ -17863,7 +17847,6 @@
+ }
+ 
+ func (b *keyBuilder) writeTypes(types []*Type) {
+-	b.reserve(8 + 4*len(types))
+ 	b.writeInt(len(types))
+ 	for _, t := range types {
+ 		b.writeType(t)
+@@ -18052,9 +18035,8 @@
+ 		b.writeByte('g')
+ 		constrained = b.writeGenericTypeReferences(source, target, ignoreConstraints)
+ 	} else {
+-		b.writeByte('s')
+-		b.writeType(source)
+-		b.writeType(target)
++		// Two type ids and a state fit in the key as they are.
++		return CacheHashKey{Hi: uint64(intersectionState) + 1, Lo: uint64(source.id)<<32 | uint64(target.id)}, false
+ 	}
+ 	b.writeUint32(uint32(intersectionState))
+ 	return b.hash(), constrained
+@@ -19289,7 +19271,7 @@
+ 
+ func (c *Checker) getPropertiesOfObjectType(t *Type) []*ast.Symbol {
+ 	if t.flags&TypeFlagsObject != 0 {
+-		return c.resolveStructuredTypeMembers(t).properties
++		return c.resolveStructuredTypeMembers(t).Properties()
+ 	}
+ 	return nil
+ }
+@@ -19300,7 +19282,7 @@
+ 		var checked collections.Set[string]
+ 		props := []*ast.Symbol{}
+ 		for _, current := range d.types {
+-			for _, prop := range c.getPropertiesOfType(current) {
++			for _, prop := range c.getPropertyView(current).declared {
+ 				if !checked.Has(prop.Name()) {
+ 					checked.Add(prop.Name())
+ 					combinedProp := c.getPropertyOfUnionOrIntersectionType(t, prop.Name(), t.flags&TypeFlagsIntersection != 0 /*skipObjectFunctionPropertyAugment*/)
+@@ -19337,7 +19319,7 @@
+ 	switch {
+ 	case t.flags&TypeFlagsObject != 0:
+ 		resolved := c.resolveStructuredTypeMembers(t)
+-		symbol := resolved.members[name]
++		symbol := resolved.getMember(name)
+ 		if symbol != nil {
+ 			if !includeTypeOnlyMembers && t.symbol != nil && t.symbol.Flags()&ast.SymbolFlagsValueModule != 0 && c.moduleSymbolLinks.Get(t.symbol).typeOnlyExportStarMap[name] != nil {
+ 				// If this is the type of a module, `resolved.members.get(name)` might have effectively skipped over
+@@ -19349,7 +19331,7 @@
+ 				return symbol
+ 			}
+ 		}
+-		if skipObjectFunctionPropertyAugment {
++		if skipObjectFunctionPropertyAugment || !c.mayBeAugmented(name) {
+ 			return nil
+ 		}
+ 		var functionType *Type
+@@ -19373,7 +19355,7 @@
+ 		if prop != nil {
+ 			return prop
+ 		}
+-		if !skipObjectFunctionPropertyAugment {
++		if !skipObjectFunctionPropertyAugment && c.mayBeAugmented(name) {
+ 			return c.getPropertyOfUnionOrIntersectionType(t, name, skipObjectFunctionPropertyAugment)
+ 		}
+ 		return nil
+@@ -19549,6 +19531,7 @@
+ 	var constructSignatures []*Signature
+ 	var indexInfos []*IndexInfo
+ 	var instantiated bool
++	var instantiatedBaseTypes []*Type
+ 	resolved := c.resolveDeclaredMembers(source)
+ 	if slices.Equal(typeParameters, typeArguments) {
+ 		members = resolved.declaredMembers
+@@ -19558,7 +19541,6 @@
+ 	} else {
+ 		instantiated = true
+ 		mapper = newTypeMapper(typeParameters, typeArguments)
+-		members = c.instantiateSymbolTable(resolved.declaredMembers, mapper)
+ 		callSignatures = c.instantiateSignatures(resolved.declaredCallSignatures, mapper)
+ 		constructSignatures = c.instantiateSignatures(resolved.declaredConstructSignatures, mapper)
+ 		indexInfos = c.instantiateIndexInfos(resolved.declaredIndexInfos, mapper)
+@@ -19569,12 +19551,20 @@
+ 			members = maps.Clone(members)
+ 		}
+ 		thisArgument := core.LastOrNil(typeArguments)
+-		for _, baseType := range baseTypes {
++		for i, baseType := range baseTypes {
+ 			instantiatedBaseType := baseType
+ 			if thisArgument != nil {
+ 				instantiatedBaseType = c.getTypeWithThisArgument(c.instantiateType(baseType, mapper), thisArgument, false /*needsApparentType*/)
+ 			}
+-			members = c.addInheritedMembers(members, c.getPropertiesOfType(instantiatedBaseType))
++			if instantiated {
++				if i == 0 {
++					instantiatedBaseTypes = make([]*Type, len(baseTypes))
++				}
++				instantiatedBaseTypes[i] = instantiatedBaseType
++				c.getPropertyView(instantiatedBaseType)
++			} else {
++				members = c.addInheritedMembers(members, c.getPropertiesOfType(instantiatedBaseType))
++			}
+ 			callSignatures = core.Concatenate(callSignatures, c.getSignaturesOfType(instantiatedBaseType, SignatureKindCall))
+ 			constructSignatures = core.Concatenate(constructSignatures, c.getSignaturesOfType(instantiatedBaseType, SignatureKindConstruct))
+ 			var inheritedIndexInfos []*IndexInfo
+@@ -19588,6 +19578,10 @@
+ 			}))
+ 		}
+ 	}
++	if instantiated {
++		c.setLazyMembers(t, source, resolved.declaredMembers, mapper, instantiatedBaseTypes, callSignatures, constructSignatures, indexInfos)
++		return
++	}
+ 	c.setStructuredTypeMembers(t, members, callSignatures, constructSignatures, indexInfos)
+ }
+ 
+@@ -19789,7 +19783,7 @@
+ func (c *Checker) getSingleSignature(t *Type, kind SignatureKind, allowMembers bool) *Signature {
+ 	if t.flags&TypeFlagsObject != 0 {
+ 		resolved := c.resolveStructuredTypeMembers(t)
+-		if allowMembers || len(resolved.properties) == 0 && len(resolved.getIndexInfos()) == 0 {
++		if allowMembers || len(resolved.propertyView().declared) == 0 && len(resolved.getIndexInfos()) == 0 {
+ 			if kind == SignatureKindCall && len(resolved.CallSignatures()) == 1 && len(resolved.ConstructSignatures()) == 0 {
+ 				return resolved.CallSignatures()[0]
+ 			}
+@@ -20051,6 +20045,7 @@
+ 		members := c.getMembersOfSymbol(t.symbol)
+ 		d.declaredMembersResolved = true
+ 		d.declaredMembers = members
++		d.declaredVersion++
+ 		d.declaredCallSignatures = c.getSignaturesOfSymbol(d.declaredMembers[ast.InternalSymbolNameCall])
+ 		d.declaredConstructSignatures = c.getSignaturesOfSymbol(d.declaredMembers[ast.InternalSymbolNameNew])
+ 		d.declaredIndexInfos = c.getIndexInfosOfSymbol(t.symbol)
+@@ -21136,7 +21131,7 @@
+ 		if baseConstructorIndexInfo != nil {
+ 			indexInfos = append(indexInfos, baseConstructorIndexInfo)
+ 		}
+-		if symbol.Flags()&ast.SymbolFlagsEnum != 0 && (c.getDeclaredTypeOfSymbol(symbol).flags&TypeFlagsEnum != 0 || core.Some(d.properties, func(prop *ast.Symbol) bool {
++		if symbol.Flags()&ast.SymbolFlagsEnum != 0 && (c.getDeclaredTypeOfSymbol(symbol).flags&TypeFlagsEnum != 0 || core.Some(d.Properties(), func(prop *ast.Symbol) bool {
+ 			return c.getTypeOfSymbol(prop).flags&TypeFlagsNumberLike != 0
+ 		})) {
+ 			indexInfos = append(indexInfos, c.enumNumberIndexInfo)
+@@ -21844,7 +21839,7 @@
+ func (c *Checker) getPropertyOfObjectType(t *Type, name string) *ast.Symbol {
+ 	if t.flags&TypeFlagsObject != 0 {
+ 		resolved := c.resolveStructuredTypeMembers(t)
+-		symbol := resolved.members[name]
++		symbol := resolved.getMember(name)
+ 		if symbol != nil && c.symbolIsValue(symbol) {
+ 			return symbol
+ 		}
+@@ -22624,16 +22619,38 @@
+ 		return c.errorType
+ 	}
+ 	index := c.findActiveMapper(m)
++	var key CacheHashKey
+ 	if index == -1 {
++		if t.flags&TypeFlagsTypeParameter != 0 && (m.kind == TypeMapperKindSimple || m.kind == TypeMapperKindArray) {
++			// The mapper only looks the parameter up, so nothing can ask for its cache.
++			c.TotalInstantiationCount++
++			c.instantiationCount++
++			return getMappedType(t, m)
++		}
++		if t.flags&TypeFlagsObject != 0 && t.objectFlags&(ObjectFlagsAnonymous|ObjectFlagsMapped) != 0 && t.objectFlags&(ObjectFlagsReference|ObjectFlagsReverseMapped|ObjectFlagsInstantiationExpressionType|ObjectFlagsInstantiated) == 0 {
++			if p := t.AsObjectType().outerTypeParameters; p != nil && len(p) == 0 {
++				c.TotalInstantiationCount++
++				c.instantiationCount++
++				return t
++			}
++		}
++		// The cache of a new mapper is empty and does not get the result, so there is no key.
+ 		c.pushActiveMapper(m)
+-	}
+-	var b keyBuilder
+-	b.writeType(t)
+-	b.writeAlias(alias)
+-	key := b.hash()
+-	cache := c.activeTypeMappersCaches[core.IfElse(index != -1, index, len(c.activeTypeMappersCaches)-1)]
+-	if cachedType, ok := cache[key]; ok {
+-		return cachedType
++	} else {
++		var cachedType *Type
++		var ok bool
++		if alias == nil {
++			cachedType, ok = c.activeTypeMappersCaches[index].plain[t]
++		} else {
++			var b keyBuilder
++			b.writeType(t)
++			b.writeAlias(alias)
++			key = b.hash()
++			cachedType, ok = c.activeTypeMappersCaches[index].aliased[key]
++		}
++		if ok {
++			return cachedType
++		}
+ 	}
+ 	c.TotalInstantiationCount++
+ 	c.instantiationCount++
+@@ -22642,13 +22659,58 @@
+ 	if index == -1 {
+ 		c.popActiveMapper()
+ 	} else {
+-		cache[key] = result
++		cache := &c.activeTypeMappersCaches[index]
++		if alias == nil {
++			if cache.plain == nil {
++				cache.plain = make(map[*Type]*Type)
++			}
++			cache.plain[t] = result
++		} else {
++			if cache.aliased == nil {
++				cache.aliased = make(map[CacheHashKey]*Type)
++			}
++			cache.aliased[key] = result
++		}
+ 	}
+ 	c.instantiationStack[len(c.instantiationStack)-1] = nil
+ 	c.instantiationStack = c.instantiationStack[:len(c.instantiationStack)-1]
+ 	return result
+ }
+ 
++// activeMapperCache has the results of an active mapper: by the type, and by
++// the type and the alias when there is a new alias.
++type activeMapperCache struct {
++	plain   map[*Type]*Type
++	aliased map[CacheHashKey]*Type
++}
++
++func (c *Checker) pushActiveMapper(mapper *TypeMapper) {
++	c.activeMappers = append(c.activeMappers, mapper)
++	lastIndex := len(c.activeTypeMappersCaches)
++	if cap(c.activeTypeMappersCaches) > lastIndex {
++		// The cap may contain empty maps from popActiveMapper; reuse them.
++		c.activeTypeMappersCaches = c.activeTypeMappersCaches[:lastIndex+1]
++	} else {
++		c.activeTypeMappersCaches = append(c.activeTypeMappersCaches, activeMapperCache{})
++	}
++}
++
++func (c *Checker) popActiveMapper() {
++	c.activeMappers[len(c.activeMappers)-1] = nil
++	c.activeMappers = c.activeMappers[:len(c.activeMappers)-1]
++
++	// Clear the maps, but leave them in the list for later reuse.
++	lastIndex := len(c.activeTypeMappersCaches) - 1
++	cache := &c.activeTypeMappersCaches[lastIndex]
++	if len(cache.plain) != 0 {
++		clear(cache.plain)
++	}
++	if len(cache.aliased) != 0 {
++		clear(cache.aliased)
++	}
++	c.activeTypeMappersCaches = c.activeTypeMappersCaches[:lastIndex]
++}
++
+ func (c *Checker) getCircularTypeNames() []string {
+ 	typeCounts := make(map[*Type]int)
+ 	var circularTypeNames []string
+@@ -22669,38 +22731,14 @@
+ 	return circularTypeNames
+ }
+ 
+-func (c *Checker) pushActiveMapper(mapper *TypeMapper) {
+-	c.activeMappers = append(c.activeMappers, mapper)
+-
+-	lastIndex := len(c.activeTypeMappersCaches)
+-	if cap(c.activeTypeMappersCaches) > lastIndex {
+-		// The cap may contain an empty map from popActiveMapper; reuse it.
+-		c.activeTypeMappersCaches = c.activeTypeMappersCaches[:lastIndex+1]
+-		if c.activeTypeMappersCaches[lastIndex] == nil {
+-			c.activeTypeMappersCaches[lastIndex] = make(map[CacheHashKey]*Type, 1)
+-		}
+-	} else {
+-		c.activeTypeMappersCaches = append(c.activeTypeMappersCaches, make(map[CacheHashKey]*Type, 1))
+-	}
+-}
+-
+-func (c *Checker) popActiveMapper() {
+-	c.activeMappers[len(c.activeMappers)-1] = nil
+-	c.activeMappers = c.activeMappers[:len(c.activeMappers)-1]
+-
+-	// Clear the map, but leave it in the list for later reuse.
+-	lastIndex := len(c.activeTypeMappersCaches) - 1
+-	clear(c.activeTypeMappersCaches[lastIndex])
+-	c.activeTypeMappersCaches = c.activeTypeMappersCaches[:lastIndex]
+-}
+-
+ func (c *Checker) findActiveMapper(mapper *TypeMapper) int {
+ 	return core.FindLastIndex(c.activeMappers, func(m *TypeMapper) bool { return m == mapper })
+ }
+ 
+ func (c *Checker) clearActiveMapperCaches() {
+ 	for _, cache := range c.activeTypeMappersCaches {
+-		clear(cache)
++		clear(cache.plain)
++		clear(cache.aliased)
+ 	}
+ }
+ 
+@@ -22831,47 +22869,65 @@
+ 	var declaration *ast.Node
+ 	var target *Type
+ 	var typeParameters []*Type
+-	switch {
+-	case t.objectFlags&ObjectFlagsReference != 0: // Deferred type reference
+-		declaration = t.AsTypeReference().node
+-	case t.objectFlags&ObjectFlagsInstantiationExpressionType != 0:
+-		declaration = t.AsInstantiationExpressionType().node
+-	default:
+-		declaration = t.symbol.Declarations()[0]
+-	}
+-	links := c.typeNodeLinks.Get(declaration)
+-	switch {
+-	case t.objectFlags&ObjectFlagsReference != 0: // Deferred type reference
+-		target = links.resolvedType
+-	case t.objectFlags&ObjectFlagsInstantiated != 0:
+-		target = t.Target()
+-	default:
++	// The target keeps the list of its declaration, so most calls do not look for the links of the node.
++	keeps := t.objectFlags&(ObjectFlagsReference|ObjectFlagsInstantiationExpressionType) == 0
++	if keeps {
+ 		target = t
++		if t.objectFlags&ObjectFlagsInstantiated != 0 {
++			target = t.Target()
++		}
++		if target == nil {
++			keeps = false
++		} else {
++			typeParameters = target.AsObjectType().outerTypeParameters
++		}
+ 	}
+-	typeParameters = links.getOuterTypeParameters()
+ 	if typeParameters == nil {
+-		// The first time an anonymous type is instantiated we compute and store a list of the type
+-		// parameters that are in scope (and therefore potentially referenced). For type literals that
+-		// aren't the right hand side of a generic type alias declaration we optimize by reducing the
+-		// set of type parameters to those that are possibly referenced in the literal.
+-		typeParameters = c.getOuterTypeParameters(declaration, true /*includeThisTypes*/)
+-		if len(target.alias.TypeArguments()) == 0 {
+-			if t.objectFlags&(ObjectFlagsReference|ObjectFlagsInstantiationExpressionType) != 0 {
+-				typeParameters = core.Filter(typeParameters, func(tp *Type) bool {
+-					return c.isTypeParameterPossiblyReferenced(tp, declaration)
+-				})
+-			} else if target.symbol.Flags()&(ast.SymbolFlagsMethod|ast.SymbolFlagsTypeLiteral) != 0 {
+-				typeParameters = core.Filter(typeParameters, func(tp *Type) bool {
+-					return core.Some(t.symbol.Declarations(), func(d *ast.Node) bool {
+-						return c.isTypeParameterPossiblyReferenced(tp, d)
++		switch {
++		case t.objectFlags&ObjectFlagsReference != 0: // Deferred type reference
++			declaration = t.AsTypeReference().node
++		case t.objectFlags&ObjectFlagsInstantiationExpressionType != 0:
++			declaration = t.AsInstantiationExpressionType().node
++		default:
++			declaration = t.symbol.Declarations()[0]
++		}
++		links := c.typeNodeLinks.Get(declaration)
++		switch {
++		case t.objectFlags&ObjectFlagsReference != 0: // Deferred type reference
++			target = links.resolvedType
++		case t.objectFlags&ObjectFlagsInstantiated != 0:
++			target = t.Target()
++		default:
++			target = t
++		}
++		typeParameters = links.getOuterTypeParameters()
++		if typeParameters == nil {
++			// The first time an anonymous type is instantiated we compute and store a list of the type
++			// parameters that are in scope (and therefore potentially referenced). For type literals that
++			// aren't the right hand side of a generic type alias declaration we optimize by reducing the
++			// set of type parameters to those that are possibly referenced in the literal.
++			typeParameters = c.getOuterTypeParameters(declaration, true /*includeThisTypes*/)
++			if len(target.alias.TypeArguments()) == 0 {
++				if t.objectFlags&(ObjectFlagsReference|ObjectFlagsInstantiationExpressionType) != 0 {
++					typeParameters = core.Filter(typeParameters, func(tp *Type) bool {
++						return c.isTypeParameterPossiblyReferenced(tp, declaration)
+ 					})
+-				})
++				} else if target.symbol.Flags()&(ast.SymbolFlagsMethod|ast.SymbolFlagsTypeLiteral) != 0 {
++					typeParameters = core.Filter(typeParameters, func(tp *Type) bool {
++						return core.Some(t.symbol.Declarations(), func(d *ast.Node) bool {
++							return c.isTypeParameterPossiblyReferenced(tp, d)
++						})
++					})
++				}
++			}
++			if typeParameters == nil {
++				typeParameters = []*Type{}
+ 			}
++			links.setOuterTypeParameters(c, typeParameters)
+ 		}
+-		if typeParameters == nil {
+-			typeParameters = []*Type{}
++		if keeps {
++			target.AsObjectType().outerTypeParameters = typeParameters
+ 		}
+-		links.setOuterTypeParameters(c, typeParameters)
+ 	}
+ 	if len(typeParameters) == 0 {
+ 		return t
+@@ -25725,6 +25781,7 @@
+ func (c *Checker) setStructuredTypeMembers(t *Type, members ast.SymbolTable, callSignatures []*Signature, constructSignatures []*Signature, indexInfos []*IndexInfo) {
+ 	t.objectFlags |= ObjectFlagsMembersResolved
+ 	data := t.AsStructuredType()
++	data.lazy = nil
+ 	data.members = members
+ 	data.properties = c.getNamedMembers(members, t.symbol)
+ 	c.setStructuredTypeSignatures(data, callSignatures, constructSignatures, indexInfos)
+@@ -26249,6 +26306,29 @@
+ }
+ 
+ func (c *Checker) getUnionTypeWorker(types []*Type, unionReduction UnionReduction, alias *TypeAlias, origin *Type) *Type {
++	if alias != nil || origin != nil || unionReduction == UnionReductionSubtype {
++		return c.getUnionTypeUncached(types, unionReduction, alias, origin)
++	}
++	// The same list of types gives the same union, unless the worker had to relate or match types.
++	var b keyBuilder
++	b.writeUint32(uint32(unionReduction))
++	b.writeTypes(types)
++	key := b.hash()
++	if t := c.unionCalls[key]; t != nil {
++		return t
++	}
++	c.unionCallUnsafe = false
++	t := c.getUnionTypeUncached(types, unionReduction, nil, nil)
++	if !c.unionCallUnsafe && t != c.errorType {
++		if c.unionCalls == nil {
++			c.unionCalls = make(map[CacheHashKey]*Type)
++		}
++		c.unionCalls[key] = t
++	}
++	return t
++}
++
++func (c *Checker) getUnionTypeUncached(types []*Type, unionReduction UnionReduction, alias *TypeAlias, origin *Type) *Type {
+ 	set := c.getTemporaryTypeSet()
+ 	defer c.releaseTemporaryTypeSet(set)
+ 	typeSet, includes := c.addTypesToUnion(types, set.values[:0])
+@@ -26278,9 +26358,11 @@
+ 		}
+ 		if includes&TypeFlagsStringLiteral != 0 && includes&(TypeFlagsTemplateLiteral|TypeFlagsStringMapping) != 0 {
+ 			typeSet = c.removeStringLiteralsMatchedByTemplateLiterals(typeSet)
++			c.unionCallUnsafe = true
+ 		}
+ 		if includes&TypeFlagsIncludesConstrainedTypeVariable != 0 {
+ 			typeSet = c.removeConstrainedTypeVariables(typeSet)
++			c.unionCallUnsafe = true
+ 		}
+ 		if unionReduction == UnionReductionSubtype {
+ 			typeSet = c.removeSubtypes(typeSet, includes&TypeFlagsObject != 0)
+@@ -27080,7 +27162,7 @@
+ }
+ 
+ func (c *Checker) isEmptyResolvedType(t *StructuredType) bool {
+-	return t.AsType() != c.anyFunctionType && len(t.properties) == 0 && len(t.getSignatures()) == 0 && len(t.getIndexInfos()) == 0
++	return t.AsType() != c.anyFunctionType && len(t.propertyView().declared) == 0 && len(t.getSignatures()) == 0 && len(t.getIndexInfos()) == 0
+ }
+ 
+ func (c *Checker) isEmptyObjectType(t *Type) bool {
+@@ -27219,6 +27301,15 @@
+ }
+ 
+ func containsType(types []*Type, t *Type) bool {
++	if len(types) <= 16 {
++		// CompareTypes gives 0 only for the same type.
++		for _, x := range types {
++			if x == t {
++				return true
++			}
++		}
++		return false
++	}
+ 	_, ok := slices.BinarySearchFunc(types, t, CompareTypes)
+ 	return ok
+ }
+@@ -27741,7 +27832,7 @@
+ 					c.addDiagnostic(createDiagnosticForNode(accessExpression, diagnostics.Property_0_does_not_exist_on_type_1, indexType.AsLiteralType().value, c.TypeToString(objectType)))
+ 					return c.undefinedType
+ 				} else if indexType.flags&(TypeFlagsNumber|TypeFlagsString) != 0 {
+-					types := core.Map(objectType.AsStructuredType().properties, func(prop *ast.Symbol) *Type {
++					types := core.Map(objectType.AsStructuredType().Properties(), func(prop *ast.Symbol) *Type {
+ 						return c.getTypeOfSymbol(prop)
+ 					})
+ 					return c.getUnionType(append(types, c.undefinedType))
+@@ -27968,7 +28059,7 @@
+ }
+ 
+ func (c *Checker) isStringIndexSignatureOnlyTypeWorker(t *Type) bool {
+-	return t.flags&TypeFlagsObject != 0 && !c.isGenericMappedType(t) && len(c.getPropertiesOfType(t)) == 0 && len(c.getIndexInfosOfType(t)) == 1 && c.getIndexInfoOfType(t, c.stringType) != nil ||
++	return t.flags&TypeFlagsObject != 0 && !c.isGenericMappedType(t) && len(c.getPropertyView(t).declared) == 0 && len(c.getIndexInfosOfType(t)) == 1 && c.getIndexInfoOfType(t, c.stringType) != nil ||
+ 		t.flags&TypeFlagsUnionOrIntersection != 0 && core.Every(t.Types(), c.isStringIndexSignatureOnlyType)
+ }
+ 
+@@ -31788,7 +31879,7 @@
+ 	// We do a quick check for a "bind" property before performing the more expensive subtype
+ 	// check. This gives us a quicker out in the common case where an object type is not a function.
+ 	resolved := c.resolveStructuredTypeMembers(t)
+-	return len(resolved.getSignatures()) != 0 || resolved.members["bind"] != nil && c.isTypeSubtypeOf(t, c.globalFunctionType)
++	return len(resolved.getSignatures()) != 0 || resolved.getMember("bind") != nil && c.isTypeSubtypeOf(t, c.globalFunctionType)
+ }
+ 
+ func (c *Checker) getTypeWithFacts(t *Type, include TypeFacts) *Type {
+@@ -32284,7 +32375,7 @@
+ 			// member should more exactly be the kind of (declarationless) symbol we want.
+ 			// (See #44364 and #45031 for relevant implementation PRs)
+ 			if metaProp.KeywordToken == ast.KindImportKeyword && node.Text() == "meta" {
+-				return c.getGlobalImportMetaExpressionType().AsObjectType().members["meta"]
++				return c.getGlobalImportMetaExpressionType().AsObjectType().getMember("meta")
+ 			}
+ 			// no other meta properties are valid syntax, thus no others should have symbols
+ 			return nil
+--- a/internal/checker/inference.go
++++ b/internal/checker/inference.go
+@@ -837,10 +837,14 @@
+ }
+ 
+ func (c *Checker) inferFromProperties(n *InferenceState, source *Type, target *Type) {
+-	properties := c.getPropertiesOfObjectType(target)
+-	for _, targetProp := range properties {
++	var properties propertyView
++	if target.flags&TypeFlagsObject != 0 {
++		properties = c.resolveStructuredTypeMembers(target).propertyView()
++	}
++	for i, targetProp := range properties.declared {
+ 		sourceProp := c.getPropertyOfType(source, targetProp.Name())
+ 		if sourceProp != nil && !core.Some(sourceProp.Declarations(), c.isSkipDirectInferenceNode) {
++			targetProp = c.propertyAt(properties, i)
+ 			c.inferFromTypes(n, c.removeMissingType(c.getTypeOfSymbol(sourceProp), sourceProp.Flags()&ast.SymbolFlagsOptional != 0), c.removeMissingType(c.getTypeOfSymbol(targetProp), targetProp.Flags()&ast.SymbolFlagsOptional != 0))
+ 		}
+ 	}
+--- a/internal/checker/member_layout.go
++++ b/internal/checker/member_layout.go
+@@ -0,0 +1,186 @@
++package checker
++
++import (
++	"github.com/microsoft/TypeScript/tsc/internal/ast"
++	"github.com/microsoft/TypeScript/tsc/internal/core"
++)
++
++// memberLayout has what all instantiations of a class or interface have in
++// common: the names and the order of the members, and where each one is from.
++type memberLayout struct {
++	id      uint32
++	symbols []*ast.Symbol // The members before instantiation, in property order
++	index   map[string]int32
++	origins []memberOrigin
++}
++
++type memberOrigin struct {
++	base  int32 // 0: a declared member, else the number of the base type + 1
++	place int32 // The place in the layout of the base, or -1 when the base has its own symbols
++}
++
++// lazyMembers are the members of one instantiation. A member is made when it is read.
++type lazyMembers struct {
++	layout    *memberLayout
++	mapper    *TypeMapper
++	baseTypes []*Type
++	slots     []*ast.Symbol
++	all       bool
++}
++
++func (c *Checker) lazyMemberAt(l *lazyMembers, i int) *ast.Symbol {
++	if l.slots == nil {
++		l.slots = make([]*ast.Symbol, len(l.layout.symbols))
++	} else if s := l.slots[i]; s != nil {
++		return s
++	}
++	origin := l.layout.origins[i]
++	s := l.layout.symbols[i]
++	switch {
++	case origin.base == 0:
++		s = c.instantiateSymbol(s, l.mapper)
++	case origin.place >= 0:
++		s = c.lazyMemberAt(l.baseTypes[origin.base-1].AsStructuredType().lazy, int(origin.place))
++	}
++	l.slots[i] = s
++	return s
++}
++
++func (t *StructuredType) getMember(name string) *ast.Symbol {
++	if t.lazy == nil {
++		return t.members[name]
++	}
++	if i, ok := t.lazy.layout.index[name]; ok {
++		return t.checker.lazyMemberAt(t.lazy, int(i))
++	}
++	return nil
++}
++
++func (t *StructuredType) getMembers() ast.SymbolTable {
++	if t.lazy != nil && t.members == nil {
++		properties := t.Properties()
++		if len(properties) != 0 {
++			t.members = make(ast.SymbolTable, len(properties))
++			for _, p := range properties {
++				t.members[p.Name()] = p
++			}
++		}
++	}
++	return t.members
++}
++
++func (t *StructuredType) Properties() []*ast.Symbol {
++	l := t.lazy
++	if l == nil {
++		return t.properties
++	}
++	if !l.all {
++		for i := range l.layout.symbols {
++			t.checker.lazyMemberAt(l, i)
++		}
++		l.all = true
++	}
++	return l.slots
++}
++
++// propertyView lists properties without making them: declared has their names,
++// flags and declarations.
++type propertyView struct {
++	declared []*ast.Symbol
++	lazy     *lazyMembers
++}
++
++func (c *Checker) propertyAt(v propertyView, i int) *ast.Symbol {
++	if v.lazy == nil {
++		return v.declared[i]
++	}
++	return c.lazyMemberAt(v.lazy, i)
++}
++
++func (t *StructuredType) propertyView() propertyView {
++	if l := t.lazy; l != nil {
++		return propertyView{l.layout.symbols, l}
++	}
++	return propertyView{t.properties, nil}
++}
++
++// getPropertyView is getPropertiesOfType for callers that need few of the symbols.
++func (c *Checker) getPropertyView(t *Type) propertyView {
++	t = c.getReducedApparentType(t)
++	if t.flags&TypeFlagsUnionOrIntersection != 0 {
++		return propertyView{c.getPropertiesOfUnionOrIntersectionType(t), nil}
++	}
++	if t.flags&TypeFlagsObject != 0 {
++		return c.resolveStructuredTypeMembers(t).propertyView()
++	}
++	return propertyView{}
++}
++
++func (c *Checker) setLazyMembers(t *Type, source *Type, declared ast.SymbolTable, mapper *TypeMapper, baseTypes []*Type, callSignatures []*Signature, constructSignatures []*Signature, indexInfos []*IndexInfo) {
++	views := make([]propertyView, len(baseTypes))
++	var b keyBuilder
++	b.writeUint32(uint32(source.id))
++	b.writeUint32(source.AsInterfaceType().declaredVersion) // Late binding can end after a first layout
++	for i, base := range baseTypes {
++		views[i] = c.getPropertyView(base)
++		// A base that is not its own reduced apparent type keeps its symbols.
++		if views[i].lazy != nil && (base.flags&TypeFlagsObject == 0 || base.AsStructuredType().lazy != views[i].lazy) {
++			views[i] = propertyView{c.getPropertiesOfType(base), nil}
++		}
++		if views[i].lazy != nil {
++			b.writeUint32(1)
++			b.writeUint32(views[i].lazy.layout.id)
++		} else {
++			b.writeUint32(2)
++			b.writeUint32(uint32(base.id))
++			b.writeUint32(uint32(len(views[i].declared))) // A base in work has no members yet
++		}
++	}
++	key := b.hash()
++	layout := c.memberLayouts[key]
++	if layout == nil {
++		layout = c.newMemberLayout(source, declared, views)
++		if c.memberLayouts == nil {
++			c.memberLayouts = make(map[CacheHashKey]*memberLayout)
++		}
++		c.memberLayouts[key] = layout
++	}
++	t.objectFlags |= ObjectFlagsMembersResolved
++	data := t.AsStructuredType()
++	data.members = nil
++	data.properties = nil
++	data.lazy = &lazyMembers{layout: layout, mapper: mapper, baseTypes: baseTypes}
++	c.setStructuredTypeSignatures(data, callSignatures, constructSignatures, indexInfos)
++}
++
++func (c *Checker) newMemberLayout(source *Type, declared ast.SymbolTable, views []propertyView) *memberLayout {
++	origins := make(map[string]memberOrigin, len(declared))
++	members := make(ast.SymbolTable, len(declared))
++	for id, symbol := range declared {
++		if c.isNamedMember(symbol, id) {
++			members[symbol.Name()] = symbol
++			origins[symbol.Name()] = memberOrigin{}
++		}
++	}
++	for i, view := range views {
++		for place, symbol := range view.declared {
++			if isStaticPrivateIdentifierProperty(symbol) {
++				continue
++			}
++			name := symbol.Name()
++			if s, ok := members[name]; !ok || s.Flags()&ast.SymbolFlagsValue == 0 {
++				members[name] = symbol
++				origins[name] = memberOrigin{int32(i + 1), core.IfElse(view.lazy != nil, int32(place), -1)}
++			}
++		}
++	}
++	c.memberLayoutCount++
++	layout := &memberLayout{id: c.memberLayoutCount, symbols: c.getNamedMembers(members, source.symbol)}
++	layout.index = make(map[string]int32, len(layout.symbols))
++	layout.origins = make([]memberOrigin, len(layout.symbols))
++	for i, symbol := range layout.symbols {
++		layout.index[symbol.Name()] = int32(i)
++		layout.origins[i] = origins[symbol.Name()]
++	}
++	return layout
++}
+--- a/internal/checker/nodebuilder_hover.go
++++ b/internal/checker/nodebuilder_hover.go
+@@ -263,7 +263,7 @@
+ 		members = append(members, b.signatureToSignatureDeclarationHelper(sig, ast.KindCallSignature, nil))
+ 	}
+ 	// Properties, filtering inherited
+-	filteredProps := b.filterInheritedProperties(interfaceType, baseTypes, resolved.properties)
++	filteredProps := b.filterInheritedProperties(interfaceType, baseTypes, resolved.Properties())
+ 	members = b.serializePropertiesWithTruncation(filteredProps, members)
+ 
+ 	// Heritage clauses
+--- a/internal/checker/nodebuilderimpl.go
++++ b/internal/checker/nodebuilderimpl.go
+@@ -576,7 +576,7 @@
+ 		t.extra.objectTypeWithoutAbstractConstructSignatures = t.AsType()
+ 		return t.AsType()
+ 	}
+-	typeCopy := b.ch.newAnonymousType(t.symbol, t.members, t.CallSignatures(), core.IfElse(len(constructSignatures) > 0, constructSignatures, []*Signature{}), t.getIndexInfos())
++	typeCopy := b.ch.newAnonymousType(t.symbol, t.getMembers(), t.CallSignatures(), core.IfElse(len(constructSignatures) > 0, constructSignatures, []*Signature{}), t.getIndexInfos())
+ 	t.extra.objectTypeWithoutAbstractConstructSignatures = typeCopy
+ 	typeCopy.AsStructuredType().ensureExtra().objectTypeWithoutAbstractConstructSignatures = typeCopy
+ 	return typeCopy
+@@ -2758,7 +2758,7 @@
+ 		typeElements = slices.Concat(typeElements, b.indexInfoToObjectComputedNamesOrSignatureDeclaration(info, typeNode))
+ 	}
+ 
+-	properties := resolvedType.properties
++	properties := resolvedType.Properties()
+ 	if len(properties) == 0 {
+ 		return b.f.NewNodeList(typeElements)
+ 	}
+@@ -2807,7 +2807,7 @@
+ 	resolved := b.ch.resolveStructuredTypeMembers(t)
+ 	callSigs := resolved.CallSignatures()
+ 	ctorSigs := resolved.ConstructSignatures()
+-	if len(resolved.properties) == 0 && len(resolved.getIndexInfos()) == 0 {
++	if len(resolved.Properties()) == 0 && len(resolved.getIndexInfos()) == 0 {
+ 		if len(callSigs) == 0 && len(ctorSigs) == 0 {
+ 			b.ctx.approximateLength += 2
+ 			result := b.f.NewTypeLiteralNode(b.f.NewNodeList([]*ast.Node{}))
+@@ -2836,9 +2836,9 @@
+ 			return b.ch.getOrCreateTypeFromSignature(s)
+ 		})
+ 		// count the number of type elements excluding abstract constructors
+-		typeElementCount := len(callSigs) + (len(ctorSigs) - len(abstractSignatures)) + len(resolved.getIndexInfos()) + core.IfElse(b.ctx.flags&nodebuilder.FlagsWriteClassExpressionAsTypeLiteral != 0, core.CountWhere(resolved.properties, func(p *ast.Symbol) bool {
++		typeElementCount := len(callSigs) + (len(ctorSigs) - len(abstractSignatures)) + len(resolved.getIndexInfos()) + core.IfElse(b.ctx.flags&nodebuilder.FlagsWriteClassExpressionAsTypeLiteral != 0, core.CountWhere(resolved.Properties(), func(p *ast.Symbol) bool {
+ 			return p.Flags()&ast.SymbolFlagsPrototype == 0
+-		}), len(resolved.properties))
++		}), len(resolved.Properties()))
+ 		// don't include an empty object literal if there were no other static-side
+ 		// properties to write, i.e. `abstract class C { }` becomes `abstract new () => {}`
+ 		// and not `(abstract new () => {}) & {}`
+--- a/internal/checker/relater.go
++++ b/internal/checker/relater.go
+@@ -679,7 +679,7 @@
+ func (c *Checker) isWeakType(t *Type) bool {
+ 	if t.flags&TypeFlagsObject != 0 {
+ 		resolved := c.resolveStructuredTypeMembers(t)
+-		return len(resolved.getSignatures()) == 0 && len(resolved.getIndexInfos()) == 0 && len(resolved.properties) > 0 && core.Every(resolved.properties, func(p *ast.Symbol) bool {
++		return len(resolved.getSignatures()) == 0 && len(resolved.getIndexInfos()) == 0 && len(resolved.propertyView().declared) > 0 && core.Every(resolved.propertyView().declared, func(p *ast.Symbol) bool {
+ 			return p.Flags()&ast.SymbolFlagsOptional != 0
+ 		})
+ 	}
+@@ -693,7 +693,7 @@
+ }
+ 
+ func (c *Checker) hasCommonProperties(source *Type, target *Type, isComparingJsxAttributes bool) bool {
+-	for _, prop := range c.getPropertiesOfType(source) {
++	for _, prop := range c.getPropertyView(source).declared {
+ 		if c.isKnownProperty(target, prop.Name(), isComparingJsxAttributes) {
+ 			return true
+ 		}
+@@ -975,8 +975,8 @@
+ }
+ 
+ func (c *Checker) getUnmatchedPropertiesWorker(source *Type, target *Type, requireOptionalProperties bool, matchDiscriminantProperties bool, propsOut *[]*ast.Symbol) *ast.Symbol {
+-	properties := c.getPropertiesOfType(target)
+-	for _, targetProp := range properties {
++	properties := c.getPropertyView(target)
++	for i, targetProp := range properties.declared {
+ 		// TODO: remove this when we support static private identifier fields and find other solutions to get privateNamesAndStaticFields test to pass
+ 		if isStaticPrivateIdentifierProperty(targetProp) {
+ 			continue
+@@ -984,11 +984,13 @@
+ 		if requireOptionalProperties || targetProp.Flags()&ast.SymbolFlagsOptional == 0 && targetProp.CheckFlags()&ast.CheckFlagsPartial == 0 {
+ 			sourceProp := c.getPropertyOfType(source, targetProp.Name())
+ 			if sourceProp == nil {
++				targetProp = c.propertyAt(properties, i)
+ 				if propsOut == nil {
+ 					return targetProp
+ 				}
+ 				*propsOut = append(*propsOut, targetProp)
+ 			} else if matchDiscriminantProperties {
++				targetProp = c.propertyAt(properties, i)
+ 				targetType := c.getTypeOfSymbol(targetProp)
+ 				if targetType.flags&TypeFlagsUnit != 0 {
+ 					sourceType := c.getTypeOfSymbol(sourceProp)
+@@ -1152,7 +1154,9 @@
+ func (c *Checker) getKeyPropertyCandidateName(types []*Type) string {
+ 	for _, t := range types {
+ 		if t.flags&(TypeFlagsObject|TypeFlagsInstantiableNonPrimitive) != 0 {
+-			for _, p := range c.getPropertiesOfType(t) {
++			props := c.getPropertyView(t)
++			for i := range props.declared {
++				p := c.propertyAt(props, i)
+ 				if isUnitType(c.getTypeOfSymbol(p)) {
+ 					return p.Name()
+ 				}
+@@ -2709,7 +2713,7 @@
+ 		isPerformingCommonPropertyChecks := (r.relation != r.c.comparableRelation || isUnitType(source)) &&
+ 			intersectionState&IntersectionStateTarget == 0 &&
+ 			source.flags&(TypeFlagsPrimitive|TypeFlagsObject|TypeFlagsIntersection) != 0 && source != r.c.globalObjectType &&
+-			target.flags&(TypeFlagsObject|TypeFlagsIntersection) != 0 && r.c.isWeakType(target) && (len(r.c.getPropertiesOfType(source)) > 0 || r.c.typeHasCallOrConstructSignatures(source))
++			target.flags&(TypeFlagsObject|TypeFlagsIntersection) != 0 && r.c.isWeakType(target) && (len(r.c.getPropertyView(source).declared) > 0 || r.c.typeHasCallOrConstructSignatures(source))
+ 		isComparingJsxAttributes := source.objectFlags&ObjectFlagsJsxAttributes != 0
+ 		if isPerformingCommonPropertyChecks && !r.c.hasCommonProperties(source, target, isComparingJsxAttributes) {
+ 			if reportErrors {
+@@ -2867,8 +2871,25 @@
+ 
+ func (c *Checker) isTypeSubsetOfUnion(source *Type, target *Type) bool {
+ 	if source.flags&TypeFlagsUnion != 0 {
+-		for _, t := range source.Types() {
+-			if !containsType(target.Types(), t) {
++		sources, targets := source.Types(), target.Types()
++		if len(sources) > len(targets) {
++			return false
++		}
++		if len(targets) <= 16*len(sources) {
++			// Both lists have the same order, so one walk finds every member.
++			i := 0
++			for _, t := range targets {
++				if t == sources[i] {
++					i++
++					if i == len(sources) {
++						return true
++					}
++				}
++			}
++			return false
++		}
++		for _, t := range sources {
++			if !containsType(targets, t) {
+ 				return false
+ 			}
+ 		}
+@@ -4282,12 +4303,18 @@
+ 	}
+ 	// We only call this for union target types when we're attempting to do excess property checking - in those cases, we want to get _all possible props_
+ 	// from the target union, across all members
+-	properties := r.c.getPropertiesOfType(target)
++	properties := r.c.getPropertyView(target)
+ 	numericNamesOnly := isTupleType(source) && isTupleType(target)
+-	for _, targetProp := range excludeProperties(properties, excludedProperties) {
++	for i, targetProp := range properties.declared {
+ 		name := targetProp.Name()
++		if excludedProperties.Len() != 0 && excludedProperties.Has(name) {
++			continue
++		}
+ 		if targetProp.Flags()&ast.SymbolFlagsPrototype == 0 && (!numericNamesOnly || isNumericLiteralName(name) || name == "length") && (!optionalsOnly || targetProp.Flags()&ast.SymbolFlagsOptional != 0) {
+ 			sourceProp := r.c.getPropertyOfType(source, name)
++			if sourceProp != nil {
++				targetProp = r.c.propertyAt(properties, i)
++			}
+ 			if sourceProp != nil && sourceProp != targetProp {
+ 				related := r.propertyRelatedTo(source, target, sourceProp, targetProp, r.c.getNonMissingTypeOfSymbol, reportErrors, intersectionState, r.relation == r.c.comparableRelation)
+ 				if related == TernaryFalse {
+--- a/internal/checker/services.go
++++ b/internal/checker/services.go
+@@ -154,7 +154,7 @@
+ 	if reducedType.flags&TypeFlagsStructuredType == 0 {
+ 		return
+ 	}
+-	for name, symbol := range c.resolveStructuredTypeMembers(reducedType).members {
++	for name, symbol := range c.resolveStructuredTypeMembers(reducedType).getMembers() {
+ 		if c.isNamedMember(symbol, name) {
+ 			cb(symbol, name)
+ 		}
+--- a/internal/checker/types.go
++++ b/internal/checker/types.go
+@@ -1117,6 +1117,7 @@
+ 	members    ast.SymbolTable
+ 	properties []*ast.Symbol
+ 	extra      *structuredTypeExtra
++	lazy       *lazyMembers // Replaces members and properties when not nil
+ }
+ 
+ type structuredTypeExtra struct {
+@@ -1164,10 +1165,6 @@
+ 	return t.extra
+ }
+ 
+-func (t *StructuredType) Properties() []*ast.Symbol {
+-	return t.properties
+-}
+-
+ // Except for tuple type references and reverse mapped types, all object types have an associated symbol.
+ // Possible object type instances are listed in the following.
+ 
+@@ -1203,9 +1200,10 @@
+ 
+ type ObjectType struct {
+ 	StructuredType
+-	target         *Type                  // Target of instantiated type
+-	mapper         *TypeMapper            // Type mapper for instantiated type
+-	instantiations map[CacheHashKey]*Type // Map of type instantiations
++	target              *Type                  // Target of instantiated type
++	mapper              *TypeMapper            // Type mapper for instantiated type
++	instantiations      map[CacheHashKey]*Type // Map of type instantiations
++	outerTypeParameters []*Type                // Of the declaration, for a target type. Not nil when known.
+ }
+ 
+ func (t *ObjectType) AsObjectType() *ObjectType { return t }
+@@ -1235,6 +1233,7 @@
+ 	declaredCallSignatures      []*Signature    // Declared call signatures
+ 	declaredConstructSignatures []*Signature    // Declared construct signatures
+ 	declaredIndexInfos          []*IndexInfo    // Declared index signatures
++	declaredVersion             uint32          // Counts the writes of declaredMembers
+ }
+ 
+ func (t *InterfaceType) AsInterfaceType() *InterfaceType { return t }

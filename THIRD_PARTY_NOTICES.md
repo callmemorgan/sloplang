@@ -95,7 +95,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## TypeScript
 
-The files in [apps/ts](apps/ts/README.md) are a port of parts of [TypeScript](https://github.com/microsoft/TypeScript/tree/3e9236361fa97a9e6c685f4833ac457ae2d8c50a) by Microsoft, rewritten in Slop and changed to suit it. The node kinds, flags, error codes, keywords and identifier tables are generated from its source. The [translator's overlay](tools/ts/translate/overlay/github.com/microsoft/TypeScript) adapts a few more of its functions. TypeScript is available under the [Apache License 2.0](apps/ts/LICENSE-TypeScript.txt).
+The files in [apps/ts](apps/ts/README.md) are a port of parts of [TypeScript](https://github.com/microsoft/TypeScript/tree/3e9236361fa97a9e6c685f4833ac457ae2d8c50a) by Microsoft, rewritten in Slop and changed to suit it. The node kinds, flags, error codes, keywords and identifier tables are generated from its source. The [translator's overlay](tools/ts/translate/overlay/github.com/microsoft/TypeScript) adapts a few more of its functions. A [patch](tools/ts/patches/checker.patch) contains some of its source and changes parts of its checker while `tsc` is built. TypeScript is available under the [Apache License 2.0](apps/ts/LICENSE-TypeScript.txt).
 
 The identifier tables come from Unicode data. TypeScript's notice file includes this license for it.
 

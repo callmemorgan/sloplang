@@ -440,6 +440,44 @@ static inline WordMap slop_word_map_in(SlopArena *owner) {
 
 static inline WordMap sl_word_map(void) { return slop_word_map_in(slop_current_arena); }
 
+// With SLOP_NUMBERED_KEYS, a map that lasts until the program ends stores the
+// number of each entry just before its key. Looking up a key that came out of
+// the map then takes no hash. These keys share one range of addresses, so any
+// other text is recognized as such. The range takes memory only as it fills.
+#if defined(SLOP_NUMBERED_KEYS) && defined(__linux__) && defined(__LP64__) && defined(_GNU_SOURCE)
+#include <sys/mman.h>
+#define SLOP_KEY_SPACE ((size_t)1 << 36)
+static uint8_t *slop_keys;
+static size_t slop_keys_used;
+
+static Bytes slop_number_key(Bytes key, size_t number) {
+    if (!slop_keys) {
+        void *p = mmap(NULL, SLOP_KEY_SPACE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        require(p != MAP_FAILED, "out of memory");
+        slop_keys = p;
+    }
+    require(key.len <= SLOP_KEY_SPACE / 2, "out of memory");
+    size_t size = sizeof number + ((key.len + 7) & ~(size_t)7);
+    require(size <= SLOP_KEY_SPACE - slop_keys_used, "out of memory");
+    uint8_t *p = slop_keys + slop_keys_used;
+    slop_keys_used += size;
+    memcpy(p, &number, sizeof number);
+    if (key.len) memcpy(p + sizeof number, key.data, key.len);
+    return (Bytes){p + sizeof number, key.len};
+}
+
+// The entry whose own key this is, counted from one. Part of a key can follow
+// bytes that look like a number, so the entry must have this very address.
+static inline size_t slop_numbered_entry(WordMap m, Bytes key) {
+    size_t at = (uintptr_t)key.data - (uintptr_t)slop_keys, number;
+    if (!slop_keys || at - sizeof number >= SLOP_KEY_SPACE - sizeof number || at % 8) return 0;
+    memcpy(&number, key.data - sizeof number, sizeof number);
+    if (number >= m->len) return 0;
+    Bytes found = m->entries[number].key;
+    return found.data == key.data && found.len == key.len ? number + 1 : 0;
+}
+#endif
+
 static inline size_t slop_key_hash(Bytes key) {
     // Hash words without unaligned loads or reading beyond the slice.
     // Wrapping is intentional. A match always checks the actual key bytes.
@@ -496,6 +534,10 @@ static inline void slop_map_grow(WordMap m) {
 
 static inline size_t sl_map_len(WordMap m) { return m->len; }
 static inline size_t slop_map_index(WordMap m, Bytes key) {
+#ifdef SLOP_KEY_SPACE
+    size_t numbered = slop_numbered_entry(m, key);
+    if (numbered) return numbered;
+#endif
     return m->len ? m->slots[slop_map_probe(m, key, slop_key_hash(key))] : 0;
 }
 
@@ -520,7 +562,11 @@ static inline size_t *slop_map_slot(WordMap m, Bytes key) {
         slot = slop_map_probe(m, key, hash);
     }
     // A key copied to an older map must outlive the inserting scope.
+#ifdef SLOP_KEY_SPACE
+    Bytes saved = m->owner == &slop_root_arena ? slop_number_key(key, m->len) : slop_copy_bytes_in(m->owner, key.data, key.len);
+#else
     Bytes saved = slop_copy_bytes_in(m->owner, key.data, key.len);
+#endif
     m->entries[m->len] = (SlMapEntry){saved, hash, 0};
     m->slots[slot] = ++m->len;
     return &m->entries[m->len - 1].value;

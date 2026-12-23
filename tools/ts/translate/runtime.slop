@@ -548,7 +548,9 @@ fn mixed(x:usize)->usize !{} = {
   let y=(x^x>>32) *% 11400714819323198485
   y^y>>29
 }
+fn pair_hash(a b:usize)->usize !{} = mixed(a *% 14181476777654086739 +% b)
 fn hash_words(self:G,p n:usize)->usize = {
+  if n==2 { return pair_hash(heap_get(self.h,p),heap_get(self.h,p+1)) }
   let mut h=n
   for i in 0..n { h=mixed(h ^ heap_get(self.h,p+i)) }
   h
@@ -648,9 +650,36 @@ fn map_slot(self:G,m k:usize)->usize = {
   // A cleared map leaves old values behind.
   clear_frame(p+1,value_size(m))
 }
+// Most keys of more than one word have two, such as a 128-bit hash.
+fn map_find_pair(self:G,m k:usize)->usize = {
+  let a=heap_get(self.h,k)
+  let b=heap_get(self.h,k+1)
+  let base=heap_get(self.h,m+2)
+  let step=2+value_size(m)
+  let table=heap_get(self.h,m+4)
+  if table==0 {
+    let mut p=base
+    for i in 0..heap_get(self.h,m+1) {
+      if heap_get(self.h,p)==a && heap_get(self.h,p+1)==b && !map_dead(m,i) { return p+2 }
+      p=p+step
+    }
+    return 0
+  }
+  let mask=heap_get(self.h,m+3)*2-1
+  let mut slot=pair_hash(a,b)&mask
+  for i in 0..mask+1 {
+    let e=table_get(table,slot)
+    if e==0 { return 0 }
+    let p=base+(e-1)*step
+    if heap_get(self.h,p)==a && heap_get(self.h,p+1)==b && !map_dead(m,e-1) { return p+2 }
+    slot=slot+1&mask
+  }
+  0
+}
 fn map_find_wide(self:G,m k:usize)->usize = {
   if m==0 { return 0 }
   let size=key_size(m)
+  if size==2 { return map_find_pair(m,k) }
   let step=stride(m)
   let base=heap_get(self.h,m+2)
   let table=heap_get(self.h,m+4)

@@ -16,8 +16,9 @@ ENTRY = ROOT / "examples/copy_file.slop"
 FS = ROOT / "std/fs.slop"
 CONTEXT = "8a8095e497fbae14c890e82304403fd735414e4b6f34b1fa9825803160442c68"
 EMITTED = "c76b1d9c69500a090bdd3c1a99651037c199fede44071d24e5e5a0af546daac3"
-# The copy never calls slice and never makes a word heap.
-RUNTIME = "b8959e558b88339c538c1ad2815cf44e9358d9ab75acd8de267d49bc42acdc1c"
+# The copy never calls slice, never makes a word heap and never numbers the
+# keys of a map.
+RUNTIME = "2bf9c2919d35a610b2fa7a9db6b74de864f353ccce16be0cbb208fa63d64c76f"
 
 
 def extract(compiler):
