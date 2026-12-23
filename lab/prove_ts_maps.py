@@ -9,6 +9,8 @@ import subprocess
 import z3
 
 from lab.ts_growth import check_copy, check_dead, check_growth, check_reuse, check_trap, size_class_facts
+from lab.ts_lookup import check_lookup
+from lab.ts_probes import check_probes
 from lab.ts_heap import (BITS, HALF, MAX_ROOM, OPTIONS, RUNTIME, WORD_HELPERS, Checks, Runtime,
                          between, block, call, check_words, empty_return, expect, inside,
                          loop, number, offset_of, parts, read, value, var, word, words, write)
@@ -196,7 +198,7 @@ def check_enter(c, runtime):
 
 
 def check_hash_reads(c, runtime):
-    """The address proof only needs a total read-only hash returning a word."""
+    """A read-only hash gives equal results for keys with the same words."""
     p, n, i, limit, x = words("p n i limit x")
     body = runtime.body("mixed", "x", pure=True)
     mix, finish = parts(body, "block", 2)
@@ -215,6 +217,13 @@ def check_hash_reads(c, runtime):
     offset = offset_of(c, read(fetch), "p", {"i": i, "n": n})
     c.prove("hash_words reads only the key", z3.And(z3.ULE(n, HALF), z3.ULT(i, n)),
             offset == i, z3.ULT(offset, n), z3.UGT(i+1, i))
+
+    # Both runs start at n. The matched loop folds the same mixed call
+    # over the words in order, so equal prefixes have equal accumulators.
+    a, b, u, v = words("prior_a prior_b key_a key_b")
+    left = z3.substitute(result, (x, a ^ u))
+    right = z3.substitute(result, (x, b ^ v))
+    c.prove("equal key prefixes keep identical hashes", z3.And(a == b, u == v), left == right)
 
     size, branch = parts(runtime.body("entry_hash", "m p"), "block", 2)
     expect(value(size, "size"), ("call", "key_size", var("m")))
@@ -336,6 +345,8 @@ def check_bodies(runtime):
     check_trap(c, runtime)
     check_growth(c, runtime)
     check_empty(c, runtime)
+    check_lookup(c, runtime)
+    check_probes(c)
     return c.finish()
 
 
@@ -357,10 +368,10 @@ def verify(compiler=None, *, translated=None):
         raise ValueError("Slop runtime changed during verification")
     check_words()
     return {
-        "proved": "map layout, block reuse, growth, compaction, insertion slot bounds and clearing writes",
+        "proved": "map layout, growth, block reuse, lookup by stored key, insertion, deletion and clearing",
         "usize_bits": BITS, "runtime_sha256": sha256(data).hexdigest(),
         "word_helpers_sha256": WORD_HELPERS, **unit, "goals": goals,
-        "solver": {"z3": z3.get_version_string(), "logics": ["QF_BV", "QF_LIA", "QF_NIA"], **OPTIONS},
+        "solver": {"z3": z3.get_version_string(), "logics": ["QF_BV", "QF_LIA", "QF_NIA", "QF_AUFLIA"], **OPTIONS},
         "requires": [
             "A 64-bit Words heap of at most 2^60-1 words with 128 reserved words.",
             "Live blocks, free blocks and the untouched zero-filled tail are disjoint.",
@@ -368,9 +379,14 @@ def verify(compiler=None, *, translated=None):
             "The eight-word header, entry storage and any table and deletion bits fit their allocations.",
             "Key and value widths fit 32 bits with a positive stride.",
             "Capacity is zero or a power of two from 2 to 2^31.",
-            "An inserted entry number lies between one and the capacity.",
+            "Live keys are unique by word equality. Width one uses scalar calls, other widths use wide calls.",
+            "Wide key storage stays readable and separate from map writes. Each operation has one writer.",
+            "Deletion takes a current lookup result. Unused deletion bits are zero.",
+            "Insertion uses the stored key's hash, a fresh entry number and space for it.",
             "Used count is at most capacity. The live count agrees with the deletion bits.",
             "The table has one word per entry of capacity above eight, and is absent otherwise.",
+            "Each used entry, even a deleted one, has one slot and no vacancy on its path from its hash.",
+            "All other slots are empty. A rebuild starts with a zeroed table.",
         ],
         "assumes": [
             "The native parser, the proof rules for the selected Slop operations and Z3.",
@@ -378,7 +394,7 @@ def verify(compiler=None, *, translated=None):
         ],
         "unproved": [
             "Whether every caller establishes the layout, maintains the lists and has enough space.",
-            "Whether an insertion finds an empty slot, a lookup finds its key or clearing removes every key.",
+            "Go key encoding and equality, iteration across mutations and concurrent access.",
             "The rest of the translation, code generation and machine code.",
         ],
     }

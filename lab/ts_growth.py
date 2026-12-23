@@ -180,12 +180,12 @@ def check_requests(c, step_load, to_load, from_load, releases):
             released == cap*step, released <= MAX_WORDS, logic="QF_NIA")
 
 
-def entry_start(c, node, base, index, goal):
+def entry_start(c, node, base, index, goal, *, one_based=False):
     """Relate a multiplication in the runtime to a whole entry, without wrapping."""
     p, i, size, count, end = z3.Ints("p i step count end")
     region = z3.And(p >= 128, size >= 1, 0 <= i, i < count, count <= MAX_ROOM,
                     p+count*size <= end, end <= MASK)
-    start = c.nat(node, {base: p, index: i, "step": size})
+    start = c.nat(node, {base: p, index: i+1 if one_based else i, "step": size})
     c.prove(goal, region, start == p+i*size, p <= start, start+size <= p+count*size, logic="QF_NIA")
 
 

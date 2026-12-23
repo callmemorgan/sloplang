@@ -189,7 +189,7 @@ fn main()->usize = exercise(G(words(512),word_map()))
 """
 
 
-class MapProofs(unittest.TestCase):
+class RuntimeChecks:
     @classmethod
     def setUpClass(cls):
         cls.source = proof.RUNTIME.read_bytes()
@@ -209,6 +209,20 @@ class MapProofs(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, goal):
                     checker(Checks(), runtime)
 
+    def run_native(self, probe, data=None):
+        if self.width != 64:
+            self.skipTest("the translated runtime needs a 64-bit compiler")
+        runtime = Runtime(self.source, self.compiler)
+        proof.check_bodies(runtime)
+        code = subprocess.check_output([self.compiler], input=runtime.excerpt()+probe, timeout=30)
+        with tempfile.TemporaryDirectory() as folder:
+            exe = Path(folder)/"map"
+            build_c(exe, code)
+            got = subprocess.check_output([exe], input=data, timeout=10)
+        return list(map(int, got.splitlines()))
+
+
+class MapProofs(RuntimeChecks, unittest.TestCase):
     def test_clear_requires_a_real_table_in_both_branches(self):
         self.reject(proof.check_empty, (
             (b"if table!=0 && used>room/8", b"if used>room/8", "missing table: sat"),
@@ -365,18 +379,6 @@ class MapProofs(unittest.TestCase):
             path.write_bytes(self.source.replace(b"else if table!=0 {", b"else {"))
             with self.assertRaisesRegex(ValueError, "checked runtime"):
                 proof.verify(self.compiler, translated=path)
-
-    def run_native(self, probe):
-        if self.width != 64:
-            self.skipTest("the translated runtime needs a 64-bit compiler")
-        runtime = Runtime(self.source, self.compiler)
-        proof.check_bodies(runtime)
-        code = subprocess.check_output([self.compiler], input=runtime.excerpt()+probe, timeout=30)
-        with tempfile.TemporaryDirectory() as folder:
-            exe = Path(folder)/"map"
-            build_c(exe, code)
-            got = subprocess.check_output([exe], timeout=10)
-        return list(map(int, got.splitlines()))
 
     def test_every_small_deletion_pattern_and_overlapping_copy(self):
         maps = sum(1 << cap for cap in (0, 2, 4, 8, 16))

@@ -200,7 +200,12 @@ class Checks:
         answer = solver.check()
         if answer != z3.sat:
             raise ValueError(f"{name} requires a reachable case, got {answer}")
-        solver.add(z3.Not(z3.And(*self.safety, *claims)))
+        # Start the refutation with the whole formula. In incremental mode
+        # the bit-vector solver loses simplifications such as substituting
+        # equal inputs before expanding a 64-bit multiplication.
+        solver = z3.SolverFor(logic)
+        solver.set(**OPTIONS)
+        solver.add(guard, z3.Not(z3.And(*self.safety, *claims)))
         answer = solver.check()
         if answer != z3.unsat:
             detail = solver.model() if answer == z3.sat else solver.reason_unknown()

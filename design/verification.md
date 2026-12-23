@@ -687,7 +687,7 @@ The proof uses 64-bit unsigned arithmetic and adds separate checks for operation
 
 The starting map must have a valid layout. Its blocks must fit in the heap, be disjoint from other live storage and lie past the 128 words reserved for the runtime. Capacity is zero or a power of two from 2 to 2³¹. The used count must fit the capacity, and the live count must agree with the deletion bits. The proof trusts the parser, the model of Slop operations, Z3 and the reviewed [C allocation and word access helpers](../bootstrap/collections.h). A change to those helpers requires a fresh review.
 
-[Regression tests](../lab/test_prove_ts_maps.py) confirm that the checker catches a missing table guard, a shifted slot offset and the old zero-width calculation. The checks cover these helpers under their stated assumptions. They do not prove that every caller meets those assumptions, that the heap always has room, that a lookup finds its key, or that the entire translated compiler is correct.
+[Regression tests](../lab/test_prove_ts_maps.py) confirm that the checker catches a missing table guard, a shifted slot offset and the old zero-width calculation. The checks cover these helpers under their stated assumptions. They do not prove that every caller meets those assumptions, that the heap always has room or that the entire translated compiler is correct.
 
 ### Map growth and memory reuse
 
@@ -698,6 +698,20 @@ The runtime keeps a list of free blocks for each size class. A block of seven wo
 The proof assumes each free block appears once, in the correct list. Free blocks, live blocks and unused zeroed storage must be disjoint. Fresh allocations must fit. On the supported 64-bit target, the C allocator limits a word array to 2⁶⁰−1 words. After the first allocation, a full map requests at most twice its existing storage for entries. This bound keeps the free list index in the reserved area.
 
 If every entry is live, the runtime copies all entries at once. The checker verifies that the direction chosen for each copy preserves unread source words, even when the ranges overlap. When some entries have been deleted, the runtime copies each survivor in order and records how many entries it has kept so far. The checker verifies the recorded count after each step and the entry numbers passed to the new table. It does not yet prove that an iterator uses those counts correctly.
+
+### Map lookup and deletion
+
+Suppose two keys start at the last slot of a table. The first takes that slot and the second wraps around to slot zero. Deleting the first key marks its entry as deleted and leaves its number in place. A search for the second key can still reach slot zero. Writing zero in the last slot instead would stop the search too early.
+
+The [lookup checks](../lab/ts_lookup.py) follow both the linear scan in small maps and the search through a table. A successful lookup returns the address of the live entry’s value. A miss returns zero. When a value has zero width, the returned address can sit just past the key, and the lookup reads nothing at that address.
+
+The [table checks](../lab/ts_probes.py) prove that one full turn visits every slot exactly once. A map with capacity for 16 entries has 32 slots. This two-to-one ratio always leaves an empty slot for insertion. The checker represents slots as an array after proving how each write affects the two halves of a word. It checks a lookup after insertion, including earlier collisions, and checks that marking a deletion leaves the other entries reachable.
+
+To clear a large table with few entries, the runtime starts at each used key’s hash and clears occupied slots up to the next empty slot. After each pass, every remaining entry still has an unbroken path from its hash, so its own pass clears it if it is still there. Deleted entries follow the same rule.
+
+The proof assumes a single writer, unique live keys and a valid starting table. Each used entry has one slot, including deleted entries. There are no empty slots between an entry’s starting slot and its location. Unused deletion bits are zero. Deletion takes the result of a current lookup. The runtime compares one-word keys directly and compares the stored words of all other keys, including empty keys. The caller must keep those words separate from map writes. Whether the translator represents Go keys and their equality correctly is a separate question.
+
+The [native test](../lab/test_ts_lookup.py) compares insertions, lookups, deletions and clears with a Python dictionary. It chooses keys that collide at the last slot and checks both the previous value and the number of live entries after each operation.
 
 ## Report storage and cleanup
 
