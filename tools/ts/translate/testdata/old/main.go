@@ -23,5 +23,5 @@ func main() {
 	for _, p := range ps {
 		fmt.Print(*p, " ")
 	}
-	fmt.Println(strings.Repeat("=", 200))
+	fmt.Println(newer(), strings.Repeat("=", 200))
 }

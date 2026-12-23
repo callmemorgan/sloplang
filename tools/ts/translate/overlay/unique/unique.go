@@ -5,13 +5,17 @@ type Handle[T comparable] struct{ value *T }
 
 func (h Handle[T]) Value() T { return *h.value }
 
-var made = map[any]any{}
+// The same value can come as an int and as an any.
+type key struct{ value, kind any }
+
+var made = map[key]any{}
 
 func Make[T comparable](value T) Handle[T] {
-	if p, ok := made[value]; ok {
+	k := key{value, (*T)(nil)}
+	if p, ok := made[k]; ok {
 		return Handle[T]{p.(*T)}
 	}
 	p := &value
-	made[value] = p
+	made[k] = p
 	return Handle[T]{p}
 }

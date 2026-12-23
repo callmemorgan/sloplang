@@ -62,7 +62,10 @@ def translate(folder, package, output, *, heap=1 << 29, stack=1 << 26, cflags=("
                 raise SystemExit(report)
         code = work / (output.name + ".c")
         compiler = pathlib.Path(slopc).resolve()
-        checked, proof = capacity.prepare(compiler, source)
+        try:
+            checked, proof = capacity.prepare(compiler, source)
+        except verified.Failure as error:
+            raise SystemExit(f"{report}{error}")
         kept = [(p, output.parent / p.name) for p in (source, code)] if keep else []
         destinations = [output, *(dest for _, dest in kept)]
         for path in destinations:
@@ -71,7 +74,9 @@ def translate(folder, package, output, *, heap=1 << 29, stack=1 << 26, cflags=("
         cc = os.environ.get("CC") or shutil.which("clang") or "cc"
 
         def compile_c(target, *more):
-            subprocess.run([cc, *cflags, *more, "-w", f"-I{ROOT / 'bootstrap'}", "-DSLOP_RECURSION_LIMIT=1000000",
+            # Clang would round x*y+z once when it knows the numbers or the
+            # processor can. Go and JavaScript on x86-64 round twice.
+            subprocess.run([cc, "-ffp-contract=off", *cflags, *more, "-w", f"-I{ROOT / 'bootstrap'}", "-DSLOP_RECURSION_LIMIT=1000000",
                             "-pthread", code, "-lm", "-o", target], check=True)
 
         def publish(*more):

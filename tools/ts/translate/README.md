@@ -63,7 +63,7 @@ It takes esbuild's usual command-line options. The [bundle comparison](../compar
 
 ## Results
 
-On December 22, 2026 we ran the Go and Slop builds on the same inputs and compared the results.
+On December 23, 2026, we ran the Go and Slop builds on the same inputs and compared the results.
 
 | Input | Runs | Result |
 | --- | --- | --- |
@@ -78,7 +78,7 @@ The test files include JavaScript input, JSX and decorators. T3 Code reports the
 
 The test files were compared several times: with and without declaration files, and with `--singleThreaded`.
 
-These are the middle times of three type-checking runs on a quiet Linux x86-64 machine with 24 hardware threads, measured with [`race.py`](../race.py). Both compilers use four checkers unless the row says otherwise. Both Slop builds use Clang. The profile comes from a `--profile` build that first ran on T3 Code's `packages/client-runtime`. Memory shared between copies counts once.
+These are the middle times of three type-checking runs on a quiet Linux x86-64 machine with 24 hardware threads, measured with [`race.py`](../race.py). We measured these times on December 22. The translator has changed since then, and `tsc` now executes about 2.5% more instructions when it checks `apps/server`. Both compilers use four checkers unless the row says otherwise. Both Slop builds use Clang. The profile comes from a `--profile` build that first ran on T3 Code's `packages/client-runtime`. Memory shared between copies counts once.
 
 | Build | `apps/server` | Memory | `apps/web` | Memory |
 | --- | --- | --- | --- | --- |
@@ -115,19 +115,21 @@ An unchanged build spends most of its time reading, parsing and hashing files, w
 
 ### Bundling
 
-The same day we ran both builds of esbuild on these inputs.
+On December 23, 2026, we also ran both builds of esbuild on these inputs.
 
 | Input | Runs | Result |
 | --- | --- | --- |
 | Code snippets from esbuild's tests, with three sets of options | 26,349 | All the same |
 | Projects from esbuild's bundler tests, with three sets of options | 4,809 | All the same but one project, explained below |
 | Some of TypeScript's test files, minified | 1,500 | All the same |
-| T3 Code's server: two entry points with code splitting | 1 | The same: 1,243 files, 112 MB |
-| T3 Code's web app | 1 | The same: 1,717 files, 177 MB |
+| T3 Code's server: two entry points with code splitting | 1 | The same: 1,243 files, 114 MB |
+| T3 Code's web app | 1 | The same: 1,717 files, 183 MB |
 
 The one project that differs has stylesheets that import each other in a circle. Which file the warning names depends on the order Go's threads finish in. Go usually names one file and sometimes another. Slop always names the second.
 
 T3 Code's bundles are minified and have source maps. They leave out Tailwind and the imports that end in `?url` or `?worker`, which T3 Code's own build handles with plugins. T3 Code itself uses a different bundler, so this shows that the two builds of esbuild agree. It does not replace T3 Code's build. The server bundle that Slop made starts under Node and prints its help.
+
+These times are from December 22 too.
 
 | T3 Code bundle | Go time | Slop time | Go processor time | Slop processor time | Go memory | Slop memory |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -141,16 +143,18 @@ Each number is the middle of three runs. Go finishes about nine times sooner bec
 The translator loads the program with Go's own parser and type checker, starts at `main` and follows every call. It includes the parts of the standard library that the program reaches. Each generic function becomes one Slop function per set of types.
 
 - **Memory.** Go values live in one array of machine words and a pointer is a position in it. [runtime.slop](runtime.slop) has the maps, slices and text.
-- **Stack.** Go's compiler reports which variables, short lists and functions never outlive the call that made them. Those go into frames that are reused. Nothing else is freed except the old tables of a growing map, so a long run uses more memory than it does in Go.
+- **Stack.** Go's compiler reports which variables, short lists and functions never outlive the call that made them. Those go into frames that are reused. Nothing else is freed except the old tables of a growing map, so a long run uses more memory than it does in Go. Some cases are easy to miss. Each of these allocates new memory for an array every time it runs: an array literal, a call that returns an array, reading one from a map, building a struct that holds one and passing that struct to a function or reading it whole in some other way.
 - **Bytes.** Slices and arrays of bytes hold eight bytes per word, so a pointer to a byte counts bytes instead of words. Everything else takes at least one word.
-- **Numbers.** Integers wrap on overflow as they do in Go.
-- **Panics.** A panic stops the program unless a `recover` in the program's own modules asks for its exact type. The translator finds every function that such a panic can pass through and checks for it after each call. A `recover` that asks for any value or for an interface such as `error` never catches anything.
+- **Arrays and structs.** Assigning one copies it, as in Go. `==`, `switch` and map keys compare what a value holds, even inside an interface.
+- **Numbers.** Integers wrap on overflow as they do in Go. In Go, some results depend on the processor, such as `uint8(-1.5)` or the last digit of `math.Exp(0.5)`. Here they always match x86-64.
+- **Order.** Calls run from left to right, as Go requires. Go leaves open whether a variable is read before or after a call in the same expression. Here everything is read from left to right, while Go's own compiler often makes the calls first. Packages start in the same order as in Go. In rare cases two packages that don't import each other start the other way round, because Go's order also depends on which values its compiler can work out itself.
+- **Panics.** A panic stops the program unless a `recover` in the program's own modules asks for its exact type. The translator finds every function that such a panic can pass through and checks for it after each call. The type has to be tested in the function that calls `recover`. A `recover` that asks for any value, or for an interface such as `error`, only catches the types that another `recover` names. Passing on a recovered value with `panic(r)` stops the program. A `recover` in a function called by a deferred function also catches the panic, whereas Go gives it `nil`.
 - **Threads.** The program itself has one thread. A `go` statement runs its call at once. A channel holds any number of values, so sending never waits. Receiving from an empty channel stops the program because nothing else could fill it. `select` is reported as a problem.
 - **Copies.** `tsc` still checks types on several cores. It reads and binds the project once, then [starts copies of itself](../../../bootstrap/README.md#copies-of-a-program) that share that memory. Each copy checks the files Go would give to one checker and sends back its errors. By default there are four copies. Use `--checkers N` to change that or `--singleThreaded` to check everything in one process. If a copy fails, the original process checks all the files itself, which shows the real error. A build that writes declaration files checks in one process, because writing them needs most of the types that checking works out. Everything apart from checking runs on one core.
 
-Anything it cannot translate is printed as a problem, with the chain of calls that leads there. That function stops the program if it is ever called.
+Anything it cannot translate is printed as a problem, with the chain of calls that leads there. The program stops if it ever reaches that point. An `init` function in Go's library is left out if it would stop the program, and that is reported too.
 
-The [overlay](overlay) replaces Go code that depends on Go's runtime. Its files follow the import paths. A declaration there replaces the one with the same name, and a file named `replace` drops the original package. For example, Go reads JSON through reflection, so the overlay has a decoder that knows the types TypeScript uses.
+The [overlay](overlay) replaces Go code that depends on Go's runtime. Its files follow the import paths. A declaration there replaces the one with the same name. An `init` function replaces all of the package's own, and a file named `replace` drops the original package. For example, Go reads JSON through reflection, so the overlay has a decoder that knows the types TypeScript uses.
 
 ## Check it
 
@@ -164,10 +168,23 @@ Run `make prove-ts-maps` with Z3 on a 64-bit build to check [heap and stack limi
 
 - The generated callers and the rest of the runtime use `--no-verify`. The runtime proof covers selected helpers. The comparisons above test the translated applications as a whole.
 - Watch mode, the language server and esbuild's own server.
-- A `goto` that jumps backward or into another block, and reading from a channel with `range` or `v, ok := <-c`.
-- Printing a whole struct, map or array with `fmt`, or a slice of anything but bytes, `int`, text or `any`. It prints `?` and the name of the type.
-- Packages inside Yarn's zip files, which esbuild can normally read.
+- A `goto` that jumps backward or past a `break` without a label, and reading from a channel with `range` or `v, ok := <-c`.
+- Complex numbers, the length of a channel and deferred calls to `copy`, `panic` and `recover`.
+- Printing a whole struct, map or array with `fmt`, or a slice of anything but bytes, `int`, text or `any`. It prints `?` and the name of the type. `println` does the same for every value that isn't a number, text or a `bool`.
+- Reading input with `fmt`. `fmt.Sscan` only works for values that scan themselves, such as a `big.Int`.
+- Packages inside Yarn's zip files, which esbuild can normally read. `archive/zip` only handles uncompressed files and gives Go's own error for others.
+- `//go:embed` for a tree of files, which is reported as a problem. A single file in text or bytes works.
 - Colors in messages. The programs never notice that they are writing to a terminal.
-- Checks for nil pointers. Where Go would panic, a read through nil gives an arbitrary value. A correct program never notices.
+- Checks for nil pointers, except when slicing a pointer to an array. Where Go would panic, a read through nil gives an arbitrary value. A correct program never notices.
+- Checks on the function that a `range` loop calls. Go stops the program if that function goes on after the loop has ended or recovers a panic from its body.
+- Deferred calls when a panic or an error such as an index out of range stops the program.
+- The capacity of a slice. `append` can leave more or less room than in Go. If a program appends to the same slice twice, the second item can overwrite the first in one build and not the other.
+- A program's own processor-specific files. The translator picks files as Go does for `mips64le`, because Go's library has hardly any assembly for it. `runtime.GOARCH` is `mips64le` too.
+- Setting up what the program doesn't use. A package variable gets its first value only if something reads it, it's called `_` or it's in the main package. `init` functions run in packages that the program uses or imports as `_`.
+- 32-bit floating point. A `float32` keeps the precision of a `float64`, and `math.Float32bits` stops the program.
+- The clock. `time.Now` counts whole seconds in UTC and `time.Sleep` returns at once.
+- Some file and environment details. A file that the program writes gets its permissions when the program ends. `os.LookupEnv` treats an empty variable as missing.
+- The sign of a zero used as a map key. A loop over the map gives back `0` for `-0`.
+- Unsafe pointers into the middle of a word, unless they point to a byte. Turning one into a pointer to an array of bytes stops the program. Each array of bytes also starts a new word, so unsafe code can't read from one row of a table into the next.
 - Translated messages, content mappers and profiling.
-- Calling `os.Exit` anywhere but in `main`. Elsewhere it stops with exit status 2.
+- Calling `os.Exit` anywhere but in `main`. In another function or a deferred call, it stops with exit status 2. If `main` calls itself, it only ends the inner call.

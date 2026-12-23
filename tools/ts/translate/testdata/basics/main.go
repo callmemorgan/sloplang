@@ -536,6 +536,16 @@ func main() {
 	x, y := 1, 2
 	x, y = y, x+y
 	fmt.Println(x, y, min(3, 1, 2), max(2.5, 1))
+	s := "text" // Slop's parser has a limit for calls inside each other.
+	fmt.Println(len(s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s +
+		s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s +
+		s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s +
+		s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s +
+		s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s))
+	size := func(s string) { fmt.Println(len(s)) }
+	size(s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s + s)
+	big := 1e21
+	fmt.Println(-100 - float64(100*big))
 	area := shapes[0].Area
 	fmt.Println(area(), (*Rect).Area(&Rect{W: 2, H: 2}))
 	fmt.Printf("%5d|%-5s|%05.1f|%x|%q|%v|%c\n", 42, "ab", 3.14159, 255, "hi\n", true, 'z')

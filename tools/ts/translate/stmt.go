@@ -5,17 +5,35 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"path/filepath"
 	"strings"
 )
 
 // stmts reports whether control never reaches the end of the list.
 func (f *fn) stmts(list []ast.Stmt) bool {
 	for _, s := range list {
-		if f.stmt(s, "") {
+		if f.try(s) {
 			return true
 		}
 	}
 	return false
+}
+
+// try writes a statement, or code that stops the program if the statement
+// can't be translated. Nothing after it in the block can run then.
+func (f *fn) try(s ast.Stmt) (done bool) {
+	before := *f
+	defer func() {
+		if why := recover(); why != nil {
+			f.c.giveUp(s.Pos(), why)
+			*f = before
+			at := f.c.p.fset.Position(s.Pos())
+			f.line("%s", f.c.gap(fmt.Sprintf("untranslated code at %s:%d", filepath.Base(at.Filename), at.Line)))
+			f.leave()
+			done = true
+		}
+	}()
+	return f.stmt(s, "")
 }
 
 // block writes the statements between braces that the caller supplies.
@@ -86,15 +104,23 @@ func (f *fn) stmt(s ast.Stmt, label string) bool {
 		if v[1].lit {
 			v[1] = f.typed(v[1])
 		}
+		if v[0].st == 2 {
+			v[0] = f.spill(v[0], "to")
+		}
 		sent, r := f.spill(v[1], "sent"), f.c.rep(t)
 		at := f.fresh("put")
 		f.line("let %s=channel_put(%s,%d)", at, v[0].s, r.size)
 		f.stmtLine(f.c.store(r, at, sent.s))
 	case *ast.GoStmt:
 		// There is one thread, so the work happens now.
-		f.stmtLine(f.expr(s.Call).s)
+		f.going = s.Call
+		if v := f.expr(s.Call); v.r == nil || v.r.k == kUnit {
+			f.stmtLine(v.s)
+		} else {
+			f.discard(v)
+		}
 	default:
-		f.line("trap(%s)", quote(f.bad(s, "statement %T", s)))
+		f.line("%s", f.c.gap(f.bad(s, "statement %T", s)))
 	}
 	return false
 }
@@ -106,10 +132,10 @@ func (f *fn) exprStmt(s *ast.ExprStmt) bool {
 	if call, ok := ast.Unparen(s.X).(*ast.CallExpr); ok {
 		// Nothing in Slop ends the program from deep inside, but main can
 		// return after os.Exit has stored the code.
-		if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok && f.name == f.c.entry && f.defers == "" {
+		if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok && f.name == f.c.entry {
 			if o := f.q.Info.Uses[sel.Sel]; o != nil && o.Pkg() != nil && o.Pkg().Path() == "os" && o.Name() == "Exit" {
 				v := f.expr(call.Args[0])
-				f.line("word_set(self.h,43,usize(%s)+1)", v.s)
+				f.line("word_set(self.h,43,(int_word(%s)&255)+1)", v.s)
 				f.line("return ()")
 				return true
 			}
@@ -155,19 +181,21 @@ func (f *fn) declaration(d *ast.GenDecl) {
 			f.define(s.Names, f.tuple(s.Values[0]), f.tupleTypes(s.Values[0]))
 			continue
 		}
-		var vs []ex
+		var fs []func() ex
 		for i, n := range s.Names {
 			o := f.q.Info.Defs[n]
-			if len(s.Values) == 0 {
-				vs = append(vs, f.zeroEx(f.objType(o)))
-			} else {
+			fs = append(fs, func() ex {
+				if len(s.Values) == 0 {
+					return f.zeroEx(f.objType(o))
+				}
 				t := f.typeOf(s.Values[i])
 				if o != nil {
 					t = f.objType(o)
 				}
-				vs = append(vs, f.to(s.Values[i], t))
-			}
+				return f.to(s.Values[i], t)
+			})
 		}
+		vs := f.operands(fs...)
 		for i, n := range s.Names {
 			if n.Name == "_" {
 				f.discard(vs[i])
@@ -233,7 +261,7 @@ func (f *fn) assignment(s *ast.AssignStmt) {
 			token.QUO_ASSIGN: token.QUO, token.REM_ASSIGN: token.REM, token.AND_ASSIGN: token.AND, token.OR_ASSIGN: token.OR,
 			token.XOR_ASSIGN: token.XOR, token.SHL_ASSIGN: token.SHL, token.SHR_ASSIGN: token.SHR, token.AND_NOT_ASSIGN: token.AND_NOT}[s.Tok]
 		p := f.steady(f.place(s.Lhs[0]))
-		v := f.operands(func() ex { return f.load(p) }, func() ex { return f.expr(s.Rhs[0]) })
+		v := f.operands(func() ex { return f.load(p) }, func() ex { return f.right(op, s.Rhs[0]) })
 		f.save(p, f.arith(s, op, v[0], v[1]))
 		return
 	}
@@ -282,6 +310,9 @@ func (f *fn) assignment(s *ast.AssignStmt) {
 			t = ps[i].t
 		}
 		v := f.to(r, t)
+		if i > 0 {
+			v = f.hold(v)
+		}
 		if v.st > 0 {
 			v = f.spill(v, "v")
 		}
@@ -303,13 +334,27 @@ func (f *fn) assignOne(l, r ast.Expr) {
 			return
 		}
 		if id.Name == "_" {
-			f.discard(f.expr(r))
+			// Go's library uses _ = b[3] to check only once that b is long enough.
+			if x, ok := ast.Unparen(r).(*ast.IndexExpr); ok {
+				if _, ok := f.typeOf(x.X).Underlying().(*types.Slice); ok {
+					v := f.operands(func() ex { return f.expr(x.X) }, func() ex { return f.indexValue(x.Index) })
+					f.line("let %s=within(%s,%s.len)", f.fresh("unused"), v[1].s, v[0].at(pAtom))
+					return
+				}
+			}
+			f.drop(f.expr(r))
 			return
 		}
 	}
 	var p place
 	st := star(l)
-	v := f.operands(func() ex { p = f.place(l); return f.placeKey(p) }, func() ex {
+	v := f.operands(func() ex {
+		p = f.place(l)
+		if p.kind == inMap {
+			return p.m
+		}
+		return p.v
+	}, func() ex { return p.k }, func() ex {
 		if p.kind == nowhere {
 			return f.expr(r)
 		}
@@ -320,29 +365,17 @@ func (f *fn) assignOne(l, r ast.Expr) {
 		}
 		return f.to(r, p.t)
 	})
-	if v[0].s != "" && p.kind == atHeap {
+	if p.kind == inMap {
+		p.m, p.k = v[0], v[1]
+	} else if p.kind == atHeap {
 		p.v = v[0]
-	} else if p.kind == inMap && v[0].s != f.placeKey(p).s {
-		// The map or key moved to a variable. Both have to.
-		f.bad(l, "map assignment that needs statements")
 	}
-	f.save(p, v[1])
+	f.save(p, v[2])
 }
 
 func star(e ast.Expr) bool {
 	_, ok := ast.Unparen(e).(*ast.StarExpr)
 	return ok
-}
-
-func (f *fn) placeKey(p place) ex {
-	switch p.kind {
-	case atHeap:
-		return p.v
-	case inMap:
-		// Steady operands need no spilling, so ask for that when they are not.
-		return ex{s: p.m.s + "\x00" + p.k.s, st: 0}
-	}
-	return ex{}
 }
 
 func (f *fn) ifStmt(s *ast.IfStmt) bool {
@@ -414,29 +447,39 @@ func (f *fn) returnStmt(s *ast.ReturnStmt) {
 		f.line("return %s", v.s)
 		return
 	}
-	v = f.resultValue(s, res)
-	if f.defers != "" {
-		if f.named != nil {
-			// Deferred functions can change the named results.
-			t := f.spill(v, "r")
-			for i, o := range f.named {
-				x := t.s
-				if len(f.named) > 1 {
-					x += "." + string(rune('a'+i))
-				}
-				f.save(f.placeOf(o), atom(x, 1, f.vars[o].r))
+	f.give(f.resultValue(s, res))
+}
+
+// give returns a value that is ready.
+func (f *fn) give(v ex) {
+	if v.lit && f.defers != "" {
+		v = f.typed(v)
+	}
+	for i, o := range f.named {
+		if f.defers != "" || f.outlives(o) {
+			v = f.spill(v, "r")
+			x := v.s
+			if len(f.named) > 1 {
+				x += "." + string(rune('a'+i))
 			}
-			f.runDefers()
-			f.line("return %s", f.namedResult().s)
-			return
+			f.save(f.placeOf(o), atom(x, 1, f.vars[o].r))
 		}
-		if v.lit {
-			v = f.typed(v)
-		}
+	}
+	if f.defers != "" {
 		v = f.spill(v, "r")
 		f.runDefers()
+		if f.named != nil {
+			v = f.namedResult() // Deferred functions can change them.
+		}
 	}
 	f.line("return %s", v.s)
+}
+
+// outlives says that a closure or a pointer can read a variable after its
+// function returns. A return with values has to set such a named result.
+func (f *fn) outlives(o types.Object) bool {
+	u := f.use[o]
+	return u != nil && (u.addr || len(u.lits) > 0)
 }
 
 func (f *fn) sigResults() []types.Type {
@@ -467,7 +510,13 @@ func (f *fn) resultValue(s *ast.ReturnStmt, res []types.Type) ex {
 	}
 	var fs []func() ex
 	for i, r := range s.Results {
-		fs = append(fs, func() ex { return f.to(r, res[i]) })
+		fs = append(fs, func() ex {
+			v := f.to(r, res[i])
+			if f.alone(f.base(r)) && (f.defers == "" || f.named == nil) {
+				return v // The variable ends here, so nothing can change it.
+			}
+			return f.snapshot(v)
+		})
 	}
 	vs := f.operands(fs...)
 	if len(vs) == 1 {
@@ -487,7 +536,11 @@ func (f *fn) placeOf(o types.Object) place {
 func (f *fn) namedResult() ex {
 	var vs []ex
 	for _, o := range f.named {
-		vs = append(vs, f.load(f.placeOf(o)))
+		v := f.load(f.placeOf(o))
+		if !f.alone(o) {
+			v = f.snapshot(v)
+		}
+		vs = append(vs, v)
 	}
 	if len(vs) == 1 {
 		return vs[0]
@@ -533,7 +586,7 @@ func (f *fn) enter(l *loop) {
 // flagFor gives the variable an inner loop sets to leave an outer one.
 func (f *fn) flagFor(l *loop) string {
 	if l.flag == "" {
-		l.flag = f.fresh("leave")
+		l.flag = f.early("leave")
 		// Every scope inside has to avoid the name, so the outermost holds it.
 		for i := range f.scopes {
 			if i < len(f.scopes)-1 {
@@ -618,7 +671,7 @@ func (f *fn) branch(s *ast.BranchStmt) bool {
 				f.yieldBranch(s, cont)
 				return true
 			}
-			f.line("trap(%s)", quote(f.bad(s, "%s without a loop", s.Tok)))
+			f.line("%s", f.c.gap(f.bad(s, "%s without a loop", s.Tok)))
 			return true
 		}
 		l := f.loops[k]
@@ -646,48 +699,41 @@ func (f *fn) branch(s *ast.BranchStmt) bool {
 	case token.FALLTHROUGH:
 		return false
 	}
-	f.line("trap(%s)", quote(f.bad(s, "%s", s.Tok)))
+	f.line("%s", f.c.gap(f.bad(s, "%s", s.Tok)))
 	return true
 }
+
+// old says that a loop comes from before Go 1.22, when all of its rounds
+// shared their variables.
+func (f *fn) old(loop ast.Node) bool { return f.c.p.old[f.c.p.fset.File(loop.Pos())] }
 
 func (f *fn) forStmt(s *ast.ForStmt, label string) {
 	if s.Init != nil {
 		f.stmt(s.Init, "")
 	}
-	// A captured loop variable is a new one each time round.
-	type carried struct {
-		o     types.Object
-		outer *lvar
-	}
-	var cs []carried
-	if a, ok := s.Init.(*ast.AssignStmt); ok && a.Tok == token.DEFINE && !f.q.Old {
+	// A loop variable is a new one each time round. That matters when a
+	// closure or a pointer can keep it. So its name holds the address of a
+	// cell, and the next round starts with a copy, just before s.Post.
+	var fresh []*lvar
+	if a, ok := s.Init.(*ast.AssignStmt); ok && a.Tok == token.DEFINE && !f.old(s) {
 		for _, l := range a.Lhs {
 			o := f.q.Info.Defs[l.(*ast.Ident)]
-			if lv := f.vars[o]; o != nil && lv != nil && lv.boxed && f.use[o].captured {
-				cs = append(cs, carried{o, lv})
+			if lv := f.vars[o]; o != nil && lv != nil && lv.boxed && (f.use[o].captured || f.use[o].addr) && !f.onStack(o, lv.r) {
+				now := &lvar{name: f.fresh(o.Name()), r: lv.r, boxed: true}
+				f.line("let mut %s=%s", now.name, lv.name)
+				f.vars[o] = now
+				fresh = append(fresh, now)
 			}
 		}
 	}
 	l := &loop{label: label, isLoop: true}
-	back := func() {
-		for _, c := range cs {
-			in := f.vars[c.o]
-			f.stmtLine(f.c.store(in.r, c.outer.name, f.c.load(in.r, in.name)))
-		}
-	}
-	if s.Post != nil || len(cs) > 0 {
+	if s.Post != nil || len(fresh) > 0 {
 		l.post = func() {
-			back()
-			saved := map[types.Object]*lvar{}
-			for _, c := range cs {
-				saved[c.o] = f.vars[c.o]
-				f.vars[c.o] = c.outer
+			for _, v := range fresh {
+				f.line("%s=%s(%s)", v.name, f.c.boxer(v.r), f.c.load(v.r, v.name))
 			}
 			if s.Post != nil {
 				f.stmt(s.Post, "")
-			}
-			for _, c := range cs {
-				f.vars[c.o] = saved[c.o]
 			}
 		}
 	}
@@ -698,15 +744,7 @@ func (f *fn) forStmt(s *ast.ForStmt, label string) {
 			c := f.cond(s.Cond)
 			f.line("if %s { break }", not(c))
 		}
-		for _, c := range cs {
-			n := f.fresh(c.o.Name())
-			f.line("let %s=%s(%s)", n, f.c.boxer(c.outer.r), f.c.load(c.outer.r, c.outer.name))
-			f.vars[c.o] = &lvar{name: n, r: c.outer.r, boxed: true}
-		}
 	}, s.Body.List)
-	for _, c := range cs {
-		f.vars[c.o] = c.outer
-	}
 	f.line("}")
 	f.after()
 }
@@ -764,7 +802,7 @@ func (f *fn) rangeStmt(s *ast.RangeStmt, label string) bool {
 	// matters when something else can hold on to them.
 	shared := map[types.Object]bool{}
 	for _, e := range []ast.Expr{s.Key, s.Value} {
-		if id, ok := e.(*ast.Ident); ok && f.q.Old && id.Name != "_" {
+		if id, ok := e.(*ast.Ident); ok && f.old(s) && id.Name != "_" {
 			if o := f.q.Info.Defs[id]; o != nil && f.use[o] != nil && (f.use[o].captured || f.use[o].addr) {
 				if f.use[o].captured {
 					f.use[o].assigns++
@@ -774,28 +812,42 @@ func (f *fn) rangeStmt(s *ast.RangeStmt, label string) bool {
 			}
 		}
 	}
-	bind := func(e ast.Expr, v ex, vt types.Type) {
-		if e == nil {
-			return
-		}
-		if id, ok := e.(*ast.Ident); ok {
-			if id.Name == "_" {
-				return
-			}
-			if o := f.q.Info.Defs[id]; shared[o] {
-				f.save(f.placeOf(o), f.convert(v, vt, f.objType(o)))
-				return
-			} else if o != nil {
-				f.declare(o, f.convert(v, vt, f.objType(o)))
-				return
-			}
-		}
-		p := f.place(e)
-		f.save(p, f.convert(v, vt, p.t))
-	}
 	blank := func(e ast.Expr) bool {
 		id, ok := e.(*ast.Ident)
 		return e == nil || ok && id.Name == "_"
+	}
+	// bind gives a round its key and value.
+	bind := func(k ex, kt types.Type, v ex, vt types.Type) {
+		var ps [2]place
+		both := s.Tok == token.ASSIGN && !blank(s.Key) && !blank(s.Value)
+		if both {
+			v = f.spill(f.hold(v), "v") // before the key changes it
+		}
+		if both && how == "" {
+			// for i, list[i] = range finds both places before it sets i.
+			ps = [2]place{f.steady(f.place(s.Key)), f.steady(f.place(s.Value))}
+		}
+		for i, e := range []ast.Expr{s.Key, s.Value} {
+			x, xt := k, kt
+			if i == 1 {
+				x, xt = v, vt
+			}
+			if blank(e) {
+				continue
+			}
+			if s.Tok == token.DEFINE {
+				if o := f.q.Info.Defs[e.(*ast.Ident)]; shared[o] {
+					f.save(f.placeOf(o), f.convert(x, xt, f.objType(o)))
+				} else {
+					f.declare(o, f.convert(x, xt, f.objType(o)))
+				}
+				continue
+			}
+			if ps[i].t == nil {
+				ps[i] = f.place(e)
+			}
+			f.save(ps[i], f.convert(x, xt, ps[i].t))
+		}
 	}
 	intT := types.Typ[types.Int]
 	intR := c.rep(intT)
@@ -814,29 +866,29 @@ func (f *fn) rangeStmt(s *ast.RangeStmt, label string) bool {
 				f.line("if %s>=%s.len { break }", at, x.s)
 				r := f.fresh("char")
 				f.line("let %s=rune_at(%s,%s)", r, x.s, at)
-				if !blank(s.Key) {
-					bind(s.Key, ex{s: "isize(" + at + ")", p: pAtom, st: 1, r: intR}, intT)
-				}
+				bind(ex{s: "isize(" + at + ")", p: pAtom, st: 1, r: intR}, intT, atom(r+".code", 0, c.rep(types.Typ[types.Int32])), types.Typ[types.Int32])
 				f.line("%s=%s+%s.width", at, at, r)
-				if !blank(s.Value) {
-					bind(s.Value, atom(r+".code", 0, c.rep(types.Typ[types.Int32])), types.Typ[types.Int32])
-				}
 			}, s.Body.List)
 			f.line("}")
 			f.after()
 			return false
 		}
 		// for i := range n
-		x := f.toInt(f.expr(s.X), intR)
+		x, n := f.expr(s.X), ""
+		if c.rep(t).signed {
+			n = "count(" + f.toInt(x, intR).s + ")"
+		} else {
+			n = f.toInt(x, c.rep(types.Typ[types.Uint])).s
+		}
 		k := f.fresh("k")
-		f.line("for %s in 0..count(%s) {", k, x.s)
+		f.line("for %s in 0..%s {", k, n)
 		f.loopBody(l, func() {
 			if !blank(s.Key) {
 				kt := f.typeOf(s.X)
-				if o := f.q.Info.Defs[s.Key.(*ast.Ident)]; o != nil {
-					kt = f.objType(o)
+				if id, ok := s.Key.(*ast.Ident); ok && f.q.Info.Defs[id] != nil {
+					kt = f.objType(f.q.Info.Defs[id])
 				}
-				bind(s.Key, f.toInt(ex{s: k, p: pAtom, r: c.rep(types.Typ[types.Uint])}, c.rep(kt)), kt)
+				bind(f.toInt(ex{s: k, p: pAtom, r: c.rep(types.Typ[types.Uint])}, c.rep(kt)), kt, ex{}, nil)
 			}
 		}, s.Body.List)
 		f.line("}")
@@ -850,11 +902,20 @@ func (f *fn) rangeStmt(s *ast.RangeStmt, label string) bool {
 			et = a.Elem()
 			n = fmt.Sprint(a.Len())
 			if blank(s.Value) {
+				if f.q.calls(s.X) {
+					f.discard(f.expr(s.X))
+				}
 				x = atom("0", 0, repPtr)
 			} else if _, isPtr := f.typeOf(s.X).Underlying().(*types.Pointer); isPtr {
 				x = f.spill(f.expr(s.X), "list")
 			} else {
-				x = f.spill(f.address(f.place(s.X)), "list")
+				p := f.place(s.X)
+				x = f.address(p)
+				// The arrays in a struct that is not in the heap never change.
+				if p.kind != asLocal && f.changes(s) {
+					x = f.hold(ex{s: x.s, st: x.st, r: c.rep(t), fresh: x.fresh})
+				}
+				x = f.spill(x, "list")
 			}
 		} else {
 			et = u.(*types.Slice).Elem()
@@ -874,9 +935,7 @@ func (f *fn) rangeStmt(s *ast.RangeStmt, label string) bool {
 				f.line("let %s=%s-1-%s", back, n, k)
 				k = back
 			}
-			if !blank(s.Key) {
-				bind(s.Key, ex{s: "isize(" + k + ")", p: pAtom, r: intR}, intT)
-			}
+			var v ex
 			if !blank(s.Value) {
 				at := er.first(x.s) + "+" + k
 				if _, ok := u.(*types.Slice); ok {
@@ -886,11 +945,12 @@ func (f *fn) rangeStmt(s *ast.RangeStmt, label string) bool {
 					at += fmt.Sprintf("*%d", er.size)
 				}
 				if er.k == kArray {
-					bind(s.Value, ex{s: "(" + at + ")", p: pAtom, st: 1, r: er}, et)
+					v = ex{s: "(" + at + ")", p: pAtom, st: 1, r: er}
 				} else {
-					bind(s.Value, ex{s: c.load(er, at), p: pAtom, st: 1, r: c.rep(et)}, et)
+					v = ex{s: c.load(er, at), p: pAtom, st: 1, r: c.rep(et)}
 				}
 			}
+			bind(ex{s: "isize(" + k + ")", p: pAtom, r: intR}, intT, v, et)
 		}, s.Body.List)
 		f.line("}")
 		f.after()
@@ -902,7 +962,9 @@ func (f *fn) rangeStmt(s *ast.RangeStmt, label string) bool {
 		f.line("let mut %s=map_first(%s)", k, m.s)
 		era := f.fresh("era")
 		f.line("let mut %s=map_era(%s)", era, m.s)
-		f.line("for %s in 0..%s {", f.fresh("turn"), forever)
+		// New entries come last, and Go lets a loop leave them out. Without a
+		// limit, one that replaces each entry would never end.
+		f.line("for %s in 0..count(map_size(%s)) {", f.fresh("turn"), m.s)
 		next := func() {
 			f.line("if map_era(%s)!=%s {", m.s, era)
 			f.line("  %s=map_moved(map_era(%s),%s,%s)", k, m.s, era, k)
@@ -919,12 +981,14 @@ func (f *fn) rangeStmt(s *ast.RangeStmt, label string) bool {
 				f.line("let %s=%s", e, at)
 				at = e
 			}
+			var kx, vx ex
 			if !blank(s.Key) {
-				bind(s.Key, ex{s: c.load(kr, at), p: pAtom, st: 1, r: kr}, u.Key())
+				kx = ex{s: c.load(kr, at), p: pAtom, st: 1, r: kr}
 			}
 			if !blank(s.Value) {
-				bind(s.Value, ex{s: c.load(vr, plus(at, kr.size)), p: pAtom, st: 1, r: vr}, u.Elem())
+				vx = ex{s: c.load(vr, plus(at, kr.size)), p: pAtom, st: 1, r: vr}
 			}
+			bind(kx, u.Key(), vx, u.Elem())
 		}, s.Body.List)
 		f.line("}")
 		f.after()
@@ -932,8 +996,68 @@ func (f *fn) rangeStmt(s *ast.RangeStmt, label string) bool {
 	case *types.Signature:
 		return f.rangeFunc(s, u, label)
 	}
-	f.line("trap(%s)", quote(f.bad(s, "range over %s", t)))
+	f.line("%s", f.c.gap(f.bad(s, "range over %s", t)))
 	return false
+}
+
+// calls says whether an expression has a call or a receive in it. Go skips an
+// array that has neither when only its length counts.
+func (q *pkg) calls(e ast.Expr) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.CallExpr:
+			found = found || q.Info.Types[n].Value == nil && !q.Info.Types[n.Fun].IsType()
+		case *ast.UnaryExpr:
+			found = found || n.Op == token.ARROW
+		}
+		return !found
+	})
+	return found
+}
+
+// changes says whether a loop could write to the array that it goes over.
+func (f *fn) changes(s *ast.RangeStmt) bool {
+	array, found := f.base(s.X), false
+	alone := f.alone(array)
+	write := func(e ast.Expr) {
+		if id, ok := e.(*ast.Ident); e == nil || ok && f.q.Info.Uses[id] == nil {
+			return // nothing, _ or a new variable
+		}
+		if to := f.base(e); alone {
+			found = found || to == array
+		} else {
+			found = found || !f.alone(to)
+		}
+	}
+	loop := func(s *ast.RangeStmt) {
+		if s.Tok == token.ASSIGN {
+			write(s.Key)
+			write(s.Value)
+		}
+	}
+	loop(s)
+	ast.Inspect(s.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			for _, l := range n.Lhs {
+				write(l)
+			}
+		case *ast.IncDecStmt:
+			write(n.X)
+		case *ast.RangeStmt:
+			loop(n)
+			if _, ok := f.typeOf(n.X).Underlying().(*types.Signature); ok {
+				found = found || !alone
+			}
+		case *ast.CallExpr:
+			found = found || !alone && !f.q.Info.Types[n.Fun].IsType() && !builtin(f.q.Info, n.Fun, "len")
+		}
+		return !found
+	})
+	return found
 }
 
 func isName(s string) bool {
@@ -946,8 +1070,8 @@ func isName(s string) bool {
 }
 
 // rangeFunc turns the body into a function that says whether to go on. A cell
-// tells the code after the loop why it stopped: 1 for break, 2 for return, and
-// from 3 for the outer loops.
+// tells the code after the loop why it stopped: 1 for break, 2 for a return
+// with values, and from 3 for statements that the function around it runs.
 func (f *fn) rangeFunc(s *ast.RangeStmt, u *types.Signature, label string) bool {
 	seq := f.spill(f.expr(s.X), "seq")
 	ysig := u.Params().At(0).Type().Underlying().(*types.Signature)
@@ -973,8 +1097,7 @@ func (f *fn) rangeFunc(s *ast.RangeStmt, u *types.Signature, label string) bool 
 	args, reps, names := f.capture(in, free)
 	args = append(args, sig)
 	reps = append(reps, repPtr)
-	y := &yield{parent: f, sig: in.fresh("signal")}
-	y.labels = map[string]int{}
+	y := &yield{parent: f, sig: in.fresh("signal"), label: label}
 	in.yield = y
 	i := len(f.c.funcs)
 	f.c.funcs = append(f.c.funcs, "")
@@ -984,6 +1107,11 @@ func (f *fn) rangeFunc(s *ast.RangeStmt, u *types.Signature, label string) bool 
 		off += reps[j].size
 	}
 	in.line("let %s=ptr_at(%s)", y.sig, plus("env", off))
+	if hasDefer(s.Body) {
+		args, reps = append(args, f.defers), append(reps, repPtr)
+		in.defers = in.fresh("defers")
+		in.line("let %s=ptr_at(%s)", in.defers, plus("env", off+1))
+	}
 	var b strings.Builder
 	b.WriteString("fn " + in.name + "(self:G,env:usize")
 	var ps []*rep
@@ -994,17 +1122,19 @@ func (f *fn) rangeFunc(s *ast.RangeStmt, u *types.Signature, label string) bool 
 		pt := ysig.Params().At(j).Type()
 		r := f.c.rep(pt)
 		ps = append(ps, r)
-		n := ""
-		if id, ok := l.(*ast.Ident); ok && id.Name != "_" {
-			n = in.fresh(id.Name + "_in")
-			v := ex{s: n, p: pAtom, st: 1, r: r}
-			if o := f.q.Info.Defs[id]; o != nil {
-				in.declare(o, v)
-			} else {
-				in.save(in.place(id), v)
-			}
-		} else {
-			n = in.fresh("unused")
+		id, ok := l.(*ast.Ident)
+		want := "unused"
+		if ok && id.Name != "_" {
+			want = id.Name + "_in"
+		}
+		n := in.fresh(want)
+		v := ex{s: n, p: pAtom, st: 1, r: r}
+		if ok && f.q.Info.Defs[id] != nil {
+			in.declare(f.q.Info.Defs[id], v)
+		} else if l != nil && !(ok && id.Name == "_") {
+			// Unlike other loops, this one sets l before it looks for the next place.
+			p := in.place(l)
+			in.save(p, in.convert(v, pt, p.t))
 		}
 		b.WriteString("," + n + ":" + f.c.typeName(r))
 	}
@@ -1016,6 +1146,9 @@ func (f *fn) rangeFunc(s *ast.RangeStmt, u *types.Signature, label string) bool 
 	f.c.funcs[i] = b.String() + strings.Join(in.out, "\n") + "\n}"
 	cl := f.closureValue(in.name, args, reps, ps, repBool)
 	f.line("%s(%s,%s)", f.c.dispatcher([]*rep{repPtr}, repUnit), seq.s, cl.s)
+	if t := f.c.throwing; t != nil && t.loop(f.q, s) {
+		f.unwindIfThrown()
+	}
 	if y.ret {
 		if f.yield != nil {
 			// Pass the return on to the function around this body.
@@ -1041,21 +1174,17 @@ func (f *fn) rangeFunc(s *ast.RangeStmt, u *types.Signature, label string) bool 
 			f.ind++
 			v := f.load(place{kind: atHeap, v: ex{s: plus(sig, 1), p: pAdd, r: repPtr}, i: -1, r: f.res, t: types.Typ[types.Int]})
 			v.r = f.res
-			if f.defers != "" {
-				v = f.spill(v, "r")
-				f.runDefers()
-			}
-			f.line("return %s", v.s)
+			f.give(v)
 			f.ind--
 			f.line("}")
 		}
 	}
 	f.c.loader(repPtr)
 	f.c.storer(repPtr)
-	for i, b := range y.branches {
+	for i, b := range y.later {
 		f.line("if ptr_at(%s)==%d {", sig, i+3)
 		f.ind++
-		f.branch(b)
+		f.stmt(b, "")
 		f.ind--
 		f.line("}")
 	}
@@ -1064,20 +1193,29 @@ func (f *fn) rangeFunc(s *ast.RangeStmt, u *types.Signature, label string) bool 
 
 func (f *fn) yieldReturn(s *ast.ReturnStmt) {
 	y := f.yield
+	if len(s.Results) == 0 && f.res.k != kUnit {
+		f.yieldLater(s) // The named results are at hand there.
+		return
+	}
 	y.ret = true
 	if len(s.Results) > 0 {
-		v := f.resultValue(s, f.sigResults())
-		f.stmtLine(f.c.store(f.res, y.sig+"+1", v.s))
-	} else if f.res.k != kUnit {
-		f.line("trap(%s)", quote(f.bad(s, "bare return in a loop over a function")))
+		f.put(f.res, y.sig+"+1", f.resultValue(s, f.sigResults()))
 	}
 	f.line("put_ptr(%s,2)", y.sig)
 	f.line("return false")
 }
 
+// yieldLater ends the loop and leaves a statement to the function around it.
+func (f *fn) yieldLater(s ast.Stmt) {
+	y := f.yield
+	y.later = append(y.later, s)
+	f.line("put_ptr(%s,%d)", y.sig, len(y.later)+2)
+	f.line("return false")
+}
+
 func (f *fn) yieldBranch(s *ast.BranchStmt, cont bool) {
 	y := f.yield
-	if s.Label == nil {
+	if s.Label == nil || s.Label.Name == y.label {
 		if cont {
 			f.line("return true")
 		} else {
@@ -1086,24 +1224,31 @@ func (f *fn) yieldBranch(s *ast.BranchStmt, cont bool) {
 		}
 		return
 	}
-	y.branches = append(y.branches, s)
-	f.line("put_ptr(%s,%d)", y.sig, len(y.branches)+2)
-	f.line("return false")
+	f.yieldLater(s)
 }
 
 // thunk saves a call and its arguments for later.
 func (f *fn) thunk(e *ast.CallExpr) ex {
-	if lit, ok := ast.Unparen(e.Fun).(*ast.FuncLit); ok && len(e.Args) == 0 {
+	if lit, ok := ast.Unparen(e.Fun).(*ast.FuncLit); ok && len(e.Args) == 0 && lit.Type.Results.NumFields() == 0 {
 		return f.closure(lit)
 	}
 	fun := ast.Unparen(e.Fun)
 	name := ""
 	var fs []func() ex
-	if id, ok := fun.(*ast.Ident); ok {
-		if b, ok := f.q.Info.Uses[id].(*types.Builtin); ok && b.Name() == "close" {
-			id := f.c.addClosure(nil, repUnit, "close_channel("+f.c.load(repPtr, "f+1")+")")
-			return ex{s: f.c.closureMaker(id, "later_close", []*rep{repPtr}) + "(" + f.expr(e.Args[0]).s + ")", p: pAtom, st: 2, r: repPtr}
+	switch {
+	case builtin(f.q.Info, fun, "close"):
+		return f.later("close", f.operands(func() ex { return f.expr(e.Args[0]) }), func(v []ex) string { return "close_channel(" + v[0].s + ")" })
+	case builtin(f.q.Info, fun, "delete"), builtin(f.q.Info, fun, "clear"):
+		return f.later("remove", f.operands(f.removed(e)...), func(v []ex) string { return f.remove(e, v) })
+	case builtin(f.q.Info, fun, "print"), builtin(f.q.Info, fun, "println"):
+		for _, x := range e.Args {
+			fs = append(fs, func() ex { return f.expr(x) })
 		}
+		return f.later("print", f.operands(fs...), func(v []ex) string {
+			var b strings.Builder
+			f.print(e, fun.(*ast.Ident).Name, v, func(s string, args ...any) { fmt.Fprintf(&b, s+"\n", args...) })
+			return b.String()
+		})
 	}
 	sig, _ := f.typeOf(e.Fun).Underlying().(*types.Signature)
 	if s, ok := fun.(*ast.SelectorExpr); ok && f.q.Info.Selections[s] != nil && f.q.Info.Selections[s].Kind() == types.MethodVal {
@@ -1121,10 +1266,21 @@ func (f *fn) thunk(e *ast.CallExpr) ex {
 	} else {
 		return atom(f.trapValue(e, "deferred %T", fun), 2, repPtr)
 	}
-	fs = append(fs, f.arguments(e, sig)...)
+	fs = append(fs, f.arguments(e, sig, token.NoPos)...) // Each round of a loop needs a list of its own.
 	vs := f.operands(fs...)
+	return f.later(name, vs, func(v []ex) string {
+		if sig.Results().Len() > 0 {
+			return "let unused=" + name + "(" + joinEx(v) + ")"
+		}
+		return name + "(" + joinEx(v) + ")"
+	})
+}
+
+// later makes a closure that holds some values for a call.
+func (f *fn) later(name string, vs []ex, call func([]ex) string) ex {
 	var reps []*rep
-	var args, loads []string
+	var args []string
+	var loads []ex
 	off := 1
 	for _, v := range vs {
 		if v.lit {
@@ -1132,13 +1288,9 @@ func (f *fn) thunk(e *ast.CallExpr) ex {
 		}
 		reps = append(reps, v.r)
 		args = append(args, v.s)
-		loads = append(loads, f.c.load(v.r, plus("f", off)))
+		loads = append(loads, atom(f.c.load(v.r, plus("f", off)), 1, v.r))
 		off += v.r.size
 	}
-	call := name + "(" + strings.Join(loads, ",") + ")"
-	if sig.Results().Len() > 0 {
-		call = "let unused=" + call
-	}
-	id := f.c.addClosure(nil, repUnit, call)
+	id := f.c.addClosure(nil, repUnit, call(loads))
 	return ex{s: f.c.closureMaker(id, "later_"+name, reps) + "(" + strings.Join(args, ",") + ")", p: pAtom, st: 2, r: repPtr}
 }

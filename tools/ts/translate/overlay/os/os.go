@@ -129,10 +129,17 @@ func (f *File) WriteString(s string) (int, error) {
 
 func (f *File) Write(b []byte) (int, error) { return f.WriteString(string(b)) }
 
-var ErrNotExist = fs.ErrNotExist
+var (
+	ErrInvalid    = fs.ErrInvalid
+	ErrPermission = fs.ErrPermission
+	ErrExist      = fs.ErrExist
+	ErrNotExist   = fs.ErrNotExist
+	ErrClosed     = fs.ErrClosed
+)
 
-func IsNotExist(err error) bool { return isKind(err, ErrNotExist) }
-func IsExist(err error) bool    { return isKind(err, fs.ErrExist) }
+func IsPermission(err error) bool { return isKind(err, ErrPermission) }
+func IsNotExist(err error) bool   { return isKind(err, ErrNotExist) }
+func IsExist(err error) bool      { return isKind(err, ErrExist) }
 
 // isKind looks inside this package's own errors only, like Go.
 func isKind(err, kind error) bool {
@@ -185,7 +192,14 @@ func ReadFile(name string) ([]byte, error) {
 const (
 	ModeDir     = fs.ModeDir
 	ModeSymlink = fs.ModeSymlink
+	ModePerm    = fs.ModePerm
+
+	PathSeparator     = '/'
+	PathListSeparator = ':'
+	DevNull           = "/dev/null"
 )
+
+func IsPathSeparator(c uint8) bool { return c == PathSeparator }
 
 type (
 	PathError = fs.PathError
@@ -310,11 +324,19 @@ func (e *dirEntry) Type() fs.FileMode {
 	return fs.ModeIrregular
 }
 func (e *dirEntry) Info() (fs.FileInfo, error) { return Stat(e.dir + "/" + e.name) }
+func (e *dirEntry) String() string             { return fs.FormatDirEntry(e) }
 
 func ReadDir(path string) ([]DirEntry, error) {
 	s := listDir(path)
 	if s == "" {
-		return nil, &PathError{Op: "open", Path: path, Err: reason(path)}
+		err := reason(path)
+		switch err {
+		case syscall.EISDIR:
+			err = syscall.EACCES
+		case syscall.EACCES:
+			err = syscall.ENOTDIR
+		}
+		return nil, &PathError{Op: "open", Path: path, Err: err}
 	}
 	var out []DirEntry
 	at := 1
@@ -401,11 +423,22 @@ func Mkdir(path string, perm FileMode) error {
 func makeDirs(path string) bool
 
 func MkdirAll(path string, perm FileMode) error {
-	if !makeDirs(path) {
-		return &PathError{Op: "mkdir", Path: path, Err: reason(path)}
+	if makeDirs(path) {
+		return nil
 	}
-	return nil
+	// Name the first directory that couldn't be made, or the file in its place.
+	end := 1
+	for end < len(path) && (path[end] != '/' || isDir(path[:end])) {
+		end++
+	}
+	err := syscall.EACCES
+	if statMode(path[:end]) != 0 {
+		err = syscall.ENOTDIR
+	}
+	return &PathError{Op: "mkdir", Path: path[:end], Err: err}
 }
+
+func isDir(path string) bool { return statMode(path)&0o170000 == 0o040000 }
 
 // ReadText is ReadFile without the slice of bytes.
 func ReadText(name string) (string, bool) {
@@ -416,7 +449,18 @@ func ReadText(name string) (string, bool) {
 //slop:run_quietly("/bin/rm","--",path,"")
 func remove(path string) bool
 
+//slop:run_quietly("/bin/rmdir","--",path,"")
+func removeDir(path string) bool
+
 func Remove(path string) error {
+	if linkMode(path)&0o170000 == 0o040000 {
+		if removeDir(path) {
+			return nil
+		} else if len(listDir(path)) > 1 {
+			return &PathError{Op: "remove", Path: path, Err: syscall.ENOTEMPTY}
+		}
+		return &PathError{Op: "remove", Path: path, Err: syscall.EACCES}
+	}
 	if !remove(path) {
 		return &PathError{Op: "remove", Path: path, Err: reason(path)}
 	}

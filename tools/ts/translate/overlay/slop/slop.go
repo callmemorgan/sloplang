@@ -24,6 +24,11 @@ func Text(x any) string
 //slop:word_int(word_get(self.h,x.v+1))
 func Len(x any) int
 
+// Size is the number of keys of the map in x.
+//
+//slop:map_size(x.v)
+func Size(x any) int
+
 // Swap exchanges two items of the slice in x.
 //
 //slop:swap_items(word_get(self.h,x.v),type_width(x.t),usize(i),usize(j))
@@ -44,6 +49,23 @@ func First(x any) uint
 //slop:x.t
 func TypeID(x any) uint
 
+// Comparable says whether the type of x has ==.
+//
+//slop:type_comparable(x.t)
+func Comparable(x any) bool
+
+// Plain gives x the type that its own type stands for, such as []int for a
+// type that someone declared as []int.
+//
+//slop:if x.t==0 then x else Any(plain_type(x.t),x.v)
+func Plain(x any) any
+
+// Zero gives a zero value of the type of x. If that's a pointer, it points to a
+// new zero value.
+//
+//slop:zero_any(x.t)
+func Zero(x any) any
+
 // GoKind is the reflect.Kind of a type.
 //
 //slop:go_kind(t)
@@ -51,3 +73,16 @@ func GoKind(t uint) uint
 
 //slop:type_name(t)
 func NameOf(t uint) string
+
+// Thrown gives the panic that a deferred function runs for, or nil. Unlike with
+// recover, the panic goes on.
+//
+//slop:thrown()
+func Thrown() any
+
+// Throw starts a panic from Thrown again. The caller has to return at once. It
+// also has to call the function that panicked before, because the translator
+// doesn't count Throw as a call that can panic.
+//
+//slop:throw_again(x)
+func Throw(x any)

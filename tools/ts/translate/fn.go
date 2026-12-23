@@ -5,7 +5,6 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -17,11 +16,14 @@ type usage struct {
 	addr     bool
 	captured bool
 	fields   bool // some field is assigned
+	inArray  bool // that field is an array, holds one or is in one
 	loop     bool // declared by a three part loop
 	home     ast.Node
-	lits     []*ast.FuncLit // the literals that capture it
-	inRange  bool           // captured by the body of a loop over a function
-	whole    bool           // used as a value, not only through its parts
+	lits     []*ast.FuncLit  // the literals that capture it
+	inRange  bool            // captured by the body of a loop over a function
+	whole    bool            // used as a value, not only through its parts
+	returned bool            // by a return, or as a named result
+	clause   *ast.CaseClause // of the type switch that declares it
 }
 
 type lvar struct {
@@ -44,12 +46,11 @@ type loop struct {
 
 // yield replaces `return` in a loop body that has become a function.
 type yield struct {
-	parent   *fn
-	sig      string // address of the signal
-	brk      bool
-	ret      bool
-	labels   map[string]int
-	branches []*ast.BranchStmt
+	parent *fn
+	sig    string // address of the signal
+	label  string // of the loop
+	ret    bool
+	later  []ast.Stmt // these run after the loop
 }
 
 type fn struct {
@@ -60,6 +61,7 @@ type fn struct {
 	out    []string
 	ind    int
 	scopes []map[string]bool
+	given  map[string]bool // every name so far
 	vars   map[types.Object]*lvar
 	use    map[types.Object]*usage
 	loops  []*loop
@@ -71,8 +73,9 @@ type fn struct {
 	nlit   *int
 	// asNumber is true inside a conversion to uintptr.
 	asNumber bool
-	root     ast.Node // the declaration or literal that this function comes from
-	frame    int      // words of stack frame
+	root     ast.Node      // the declaration or literal that this function comes from
+	frame    int           // words of stack frame
+	going    *ast.CallExpr // the call of a go statement
 }
 
 func (f *fn) line(format string, args ...any) {
@@ -101,16 +104,28 @@ func (f *fn) active(n string) bool {
 	return false
 }
 
-func (f *fn) fresh(want string) string {
+func (f *fn) fresh(want string) string { return f.pick(want, f.active) }
+
+// early names a variable that goes in front of code that is already written.
+// Slop has no shadowing, so a block in there must not use the name either.
+func (f *fn) early(want string) string {
+	return f.pick(want, func(n string) bool { return f.given[n] || f.active(n) })
+}
+
+func (f *fn) pick(want string, taken func(string) bool) string {
 	want = slopName(want)
 	if want == "_" {
 		want = "unused"
 	}
 	n := want
-	for i := 1; f.active(n); i++ {
+	for i := 1; taken(n); i++ {
 		n = fmt.Sprintf("%s%d", want, i)
 	}
 	f.scopes[len(f.scopes)-1][n] = true
+	if f.given == nil {
+		f.given = map[string]bool{}
+	}
+	f.given[n] = true
 	return n
 }
 
@@ -128,6 +143,30 @@ func (f *fn) bad(n ast.Node, format string, args ...any) string {
 	return f.c.problem(n.Pos(), format, args...)
 }
 
+// base finds the variable that a place is part of, unless the way there goes
+// through a pointer, slice or map.
+func (f *fn) base(e ast.Expr) types.Object {
+	switch e := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		return f.q.Info.Uses[e]
+	case *ast.SelectorExpr:
+		if s := f.q.Info.Selections[e]; s != nil && s.Kind() == types.FieldVal && !s.Indirect() {
+			return f.base(e.X)
+		}
+	case *ast.IndexExpr:
+		if _, ok := f.typeOf(e.X).Underlying().(*types.Array); ok {
+			return f.base(e.X)
+		}
+	}
+	return nil
+}
+
+// alone says that a variable is local and that only its own name leads to it.
+func (f *fn) alone(o types.Object) bool {
+	u := f.use[o]
+	return u != nil && !u.addr && !u.captured
+}
+
 // analyse walks a declaration once and records how its variables are used.
 func (f *fn) analyse(root ast.Node) {
 	info := f.q.Info
@@ -140,41 +179,16 @@ func (f *fn) analyse(root ast.Node) {
 		}
 		return u
 	}
-	local := func(id *ast.Ident) types.Object {
-		o := info.Uses[id]
-		if o == nil {
-			o = info.Defs[id]
-		}
+	local := func(o types.Object) types.Object {
 		v, ok := o.(*types.Var)
 		if !ok || v.IsField() || v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
 			return nil
 		}
 		return v
 	}
-	var root1 func(e ast.Expr) (types.Object, bool)
-	root1 = func(e ast.Expr) (types.Object, bool) {
-		switch e := e.(type) {
-		case *ast.Ident:
-			o := local(e)
-			return o, true
-		case *ast.ParenExpr:
-			return root1(e.X)
-		case *ast.SelectorExpr:
-			s := info.Selections[e]
-			if s == nil || s.Kind() != types.FieldVal || s.Indirect() {
-				return nil, false
-			}
-			o, _ := root1(e.X)
-			return o, false
-		case *ast.IndexExpr:
-			if t := info.TypeOf(e.X); t != nil {
-				if _, ok := t.Underlying().(*types.Array); ok {
-					o, _ := root1(e.X)
-					return o, false
-				}
-			}
-		}
-		return nil, false
+	root1 := func(e ast.Expr) (types.Object, bool) {
+		_, whole := ast.Unparen(e).(*ast.Ident)
+		return local(f.base(e)), whole
 	}
 	assign := func(e ast.Expr) {
 		if id, ok := e.(*ast.Ident); ok && info.Defs[id] != nil {
@@ -185,6 +199,7 @@ func (f *fn) analyse(root ast.Node) {
 			u.assigns++
 			if !whole {
 				u.fields = true
+				u.inArray = u.inArray || f.inArray(e)
 			}
 		}
 	}
@@ -221,7 +236,11 @@ func (f *fn) analyse(root ast.Node) {
 					if _, ok := o.(*types.Var); ok {
 						get(o).home = home
 					}
-				} else if o := local(m); o != nil {
+				} else if to, ok := info.Uses[m].(*types.PkgName); ok {
+					f.c.uses[to.Imported()] = true
+				} else if o := info.Uses[m]; o != nil && o.Pkg() != nil && o.Pkg() != f.q.Types && o.Parent() == o.Pkg().Scope() {
+					f.c.uses[o.Pkg()] = true // through an import with a dot
+				} else if o := local(info.Uses[m]); o != nil {
 					if u := get(o); u.home != nil && u.home != home {
 						capture(u)
 					}
@@ -229,7 +248,7 @@ func (f *fn) analyse(root ast.Node) {
 			case *ast.TypeSwitchStmt:
 				for _, cl := range m.Body.List {
 					if o := info.Implicits[cl]; o != nil {
-						get(o).home = home
+						get(o).home, get(o).clause = home, cl.(*ast.CaseClause)
 					}
 				}
 			case *ast.AssignStmt:
@@ -258,15 +277,16 @@ func (f *fn) analyse(root ast.Node) {
 					if _, ok := f.c.subst(t, f.e).Underlying().(*types.Signature); ok {
 						walk(m.X, home)
 						for _, l := range []ast.Expr{m.Key, m.Value} {
-							if l != nil {
-								if id, ok := l.(*ast.Ident); ok && info.Defs[id] != nil {
-									get(info.Defs[id]).home = m
-								} else {
-									if o, _ := root1(l); o != nil {
-										get(o).captured, get(o).inRange = true, true
-									}
-									walk(l, home)
+							if id, ok := l.(*ast.Ident); ok && info.Defs[id] != nil {
+								get(info.Defs[id]).home = m
+							} else if l != nil {
+								// The loop body assigns to it, so it reads the parts of the place.
+								if o, _ := root1(l); o != nil {
+									get(o).captured, get(o).inRange = true, true
 								}
+								inside = append(inside, m)
+								walk(l, m)
+								inside = inside[:len(inside)-1]
 							}
 						}
 						inside = append(inside, m)
@@ -280,10 +300,8 @@ func (f *fn) analyse(root ast.Node) {
 					addr(m.X)
 				}
 			case *ast.SliceExpr:
-				if t := info.TypeOf(m.X); t != nil {
-					if _, ok := t.Underlying().(*types.Array); ok {
-						addr(m.X)
-					}
+				if _, ok := f.typeOf(m.X).Underlying().(*types.Array); ok {
+					addr(m.X)
 				}
 			case *ast.SelectorExpr:
 				if s := info.Selections[m]; s != nil && s.Kind() == types.MethodVal {
@@ -314,7 +332,10 @@ func (f *fn) analyse(root ast.Node) {
 		})
 	}
 	walk(root, root)
-	f.wholes(root, local, func(o types.Object) { get(o).whole = true })
+	f.wholes(root, local, func(o types.Object, returned bool) {
+		u := get(o)
+		u.whole, u.returned = true, u.returned || returned
+	})
 	f.root = root
 }
 
@@ -326,7 +347,28 @@ func (f *fn) boxes(o types.Object, r *rep) bool {
 	if u.captured && u.assigns > 0 || u.addr || r.k == kArray {
 		return true
 	}
-	return u.fields && (r.k != kStruct || len(r.fields) > 8)
+	return u.fields && (r.k != kStruct || len(r.fields) > 8 || u.inArray || r.holdsArray() && !u.whole)
+}
+
+// inArray says whether assigning to a part of a variable changes an array.
+func (f *fn) inArray(e ast.Expr) bool {
+	found := f.c.rep(f.typeOf(e)).holdsArray()
+	for !found {
+		switch x := ast.Unparen(e).(type) {
+		case *ast.IndexExpr:
+			found = true
+		case *ast.SelectorExpr:
+			e = x.X
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// copies says whether a function needs its own copy of a parameter.
+func (f *fn) copies(o types.Object, r *rep) bool {
+	return f.boxes(o, r) && r.k != kArray || f.mutable(o) || r.k == kArray && f.use[o] != nil
 }
 
 func (f *fn) mutable(o types.Object) bool {
@@ -396,6 +438,15 @@ func (f *fn) stmtLine(s string) {
 	}
 }
 
+// put stores a value. One without a size can still come from a call.
+func (f *fn) put(r *rep, at string, v ex) {
+	if r.k == kEmpty {
+		f.discard(v)
+		return
+	}
+	f.stmtLine(f.c.store(r, at, v.s))
+}
+
 func (f *fn) let(name string, v ex, r *rep, mut bool) {
 	m := ""
 	if mut {
@@ -414,6 +465,15 @@ func (f *fn) discard(v ex) {
 	}
 }
 
+// drop is discard for a value that a program reads or writes without using
+// it. An index in there can still be out of range.
+func (f *fn) drop(v ex) {
+	if v.st == 1 && !isName(v.s) || strings.Contains(v.s, "cell(") {
+		v.st = 2
+	}
+	f.discard(v)
+}
+
 func (f *fn) spill(v ex, want string) ex {
 	if v.st == 0 {
 		return v
@@ -428,10 +488,7 @@ func (c *ctx) function(name string, o *types.Func, d *ast.FuncDecl, q *pkg, e en
 	c.current = name
 	defer func() {
 		if r := recover(); r != nil {
-			if os.Getenv("CRASH") != "" {
-				panic(r)
-			}
-			c.problem(o.Pos(), "crash: %v", r)
+			c.giveUp(o.Pos(), r)
 			c.funcs = append(c.funcs, c.stub(name, o, e, "untranslated "+o.FullName()))
 		}
 	}()
@@ -518,12 +575,12 @@ func (f *fn) header(params []types.Object, typ func(int) types.Type, envParam st
 	var copies []copyVar
 	for i, p := range params {
 		r := f.c.rep(f.c.subst(typ(i), f.e))
-		want := "unused"
-		if p != nil && p.Name() != "_" && p.Name() != "" {
+		want, named := "unused", p != nil && p.Name() != "_" && p.Name() != ""
+		if named {
 			want = p.Name()
 		}
 		var n string
-		if p != nil && want != "unused" && (f.boxes(p, r) && r.k != kArray || f.mutable(p) || r.k == kArray && f.use[p] != nil) {
+		if named && f.copies(p, r) {
 			n = f.fresh(want + "_in")
 			copies = append(copies, copyVar{p, n, r})
 		} else {
@@ -553,11 +610,12 @@ func (f *fn) body(b *ast.BlockStmt, results *types.Tuple) {
 				f.let(f.vars[v].name, ex{s: f.c.zero(r), lit: r.k == kInt}, r, hasDefer(b))
 				continue
 			}
-			if hasDefer(b) {
+			if f.use[v] == nil {
+				f.use[v] = &usage{}
+			}
+			f.use[v].whole, f.use[v].returned = true, true
+			if hasDefer(b) || f.outlives(v) {
 				// Every return with values sets it.
-				if f.use[v] == nil {
-					f.use[v] = &usage{}
-				}
 				f.use[v].assigns++
 			}
 			f.declare(v, f.zeroEx(f.objType(v)))
@@ -696,7 +754,11 @@ func (c *ctx) closureAt(maker string, reps []*rep) string {
 func (f *fn) loadCaptures(in *fn, free []types.Object, reps []*rep, names []string) {
 	off := 1
 	for i := range free {
-		in.line("let %s=%s", names[i], f.c.load(reps[i], plus("env", off)))
+		load := f.c.load
+		if u := f.use[free[i]]; u != nil && !u.whole {
+			load = f.c.peek // Nothing changes its arrays, and none of them leaves.
+		}
+		in.line("let %s=%s", names[i], load(reps[i], plus("env", off)))
 		off += reps[i].size
 	}
 }
@@ -749,11 +811,11 @@ func (f *fn) header2(params []types.Object, typ func(int) types.Type, scopes []m
 	b.WriteString("fn " + f.name + "(self:G,env:usize")
 	for i, p := range params {
 		r := f.c.rep(f.c.subst(typ(i), f.e))
-		want := "unused"
-		if p != nil && p.Name() != "_" && p.Name() != "" {
+		want, named := "unused", p != nil && p.Name() != "_" && p.Name() != ""
+		if named {
 			want = p.Name()
 		}
-		if p != nil && want != "unused" && (f.boxes(p, r) && r.k != kArray || f.mutable(p)) {
+		if named && f.copies(p, r) {
 			n := f.fresh(want + "_in")
 			b.WriteString("," + n + ":" + f.c.typeName(r))
 			f.declare(p, ex{s: n, p: pAtom, r: r, st: 1})
@@ -785,35 +847,41 @@ func (c *ctx) initializer(in *types.Initializer, q *pkg) {
 	f.name = c.uniq(fmt.Sprintf("init:%s:%d", q.Path, in.Rhs.Pos()), "init_"+in.Lhs[0].Name())
 	c.from[f.name] = c.globalFrom[in]
 	c.current = f.name
+	c.initNames[in] = f.name
+	defer func() {
+		if r := recover(); r != nil {
+			c.giveUp(in.Rhs.Pos(), r)
+			c.funcs = append(c.funcs, "fn "+f.name+"(self:G)->Unit = "+c.gap("untranslated "+in.Lhs[0].Name()))
+		}
+	}()
 	f.analyse(&ast.ExprStmt{X: in.Rhs})
 	f.root = nil // no wrapper, so no frame
 	f.scopes = []map[string]bool{{"self": true, "frame": true}}
 	f.ind = 1
-	if len(in.Lhs) == 1 {
+	if in.Lhs[0].Name() == "_" && len(in.Lhs) == 1 {
+		f.discard(f.expr(in.Rhs))
+	} else if len(in.Lhs) == 1 {
 		v := in.Lhs[0]
-		if v.Name() == "_" {
-			return
-		}
 		r := c.rep(v.Type())
 		f.storeNew(in.Rhs, v.Type(), ex{s: c.global(v), p: pAtom, r: repPtr}, r)
 	} else {
-		t := f.spill(f.tuple(in.Rhs), "r")
+		t, ts := f.spill(f.tuple(in.Rhs), "r"), f.tupleTypes(in.Rhs)
 		for i, v := range in.Lhs {
 			if v.Name() != "_" {
-				f.stmtLine(c.store(c.rep(v.Type()), c.global(v), t.s+"."+string(rune('a'+i))))
+				x := atom(t.s+"."+string(rune('a'+i)), 0, c.rep(ts[i]))
+				f.put(c.rep(v.Type()), c.global(v), f.convert(x, ts[i], v.Type()))
 			}
 		}
 	}
 	if len(f.out) == 0 {
 		f.line("()")
 	}
-	c.initNames[in] = f.name
 	c.funcs = append(c.funcs, "fn "+f.name+"(self:G)->Unit = {\n"+strings.Join(f.out, "\n")+"\n}")
 }
 
 func (f *fn) storeNew(e ast.Expr, t types.Type, at ex, r *rep) {
 	v := f.to(e, t)
 	if !v.zero || v.st > 0 {
-		f.stmtLine(f.c.store(r, at.s, v.s))
+		f.put(r, at.s, v)
 	}
 }

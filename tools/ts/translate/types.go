@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"go/types"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -40,10 +41,11 @@ type rep struct {
 }
 
 type field struct {
-	name string
-	r    *rep
-	off  int
-	t    types.Type
+	name  string
+	r     *rep
+	off   int
+	t     types.Type
+	blank bool // called _ in Go
 }
 
 type env map[*types.TypeParam]types.Type
@@ -108,7 +110,7 @@ func (c *ctx) subst(t types.Type, e env) types.Type {
 	case *types.Named:
 		args := t.TypeArgs()
 		if args.Len() == 0 {
-			return t
+			return c.substLocal(t, e)
 		}
 		changed := false
 		var ts []types.Type
@@ -148,6 +150,38 @@ func (c *ctx) subst(t types.Type, e env) types.Type {
 	return t
 }
 
+// substLocal gives a type that a generic function declares inside itself a
+// version of its own for each set of type arguments.
+func (c *ctx) substLocal(t *types.Named, e env) types.Type {
+	var ps []*types.TypeParam
+	for s := t.Obj().Parent(); s != nil; s = s.Parent() {
+		for p := range e {
+			if p.Obj().Parent() == s {
+				ps = append(ps, p)
+			}
+		}
+	}
+	if ps == nil {
+		return t
+	}
+	sort.Slice(ps, func(i, j int) bool { return ps[i].Obj().Pos() < ps[j].Obj().Pos() })
+	var args []string
+	for _, p := range ps {
+		args = append(args, c.key(e[p]))
+	}
+	key := c.key(t) + "[" + strings.Join(args, ",") + "]"
+	if n := c.locals[key]; n != nil {
+		return n
+	}
+	n := types.NewNamed(types.NewTypeName(t.Obj().Pos(), t.Obj().Pkg(), t.Obj().Name(), nil), nil, nil)
+	c.locals[key], c.keys[n] = n, key
+	for _, p := range ps {
+		c.localArgs[n] = append(c.localArgs[n], e[p])
+	}
+	n.SetUnderlying(c.subst(t.Underlying(), e))
+	return n
+}
+
 func (c *ctx) substTuple(t *types.Tuple, e env) *types.Tuple {
 	changed := false
 	var vs []*types.Var
@@ -174,6 +208,8 @@ func (c *ctx) key(t types.Type) string {
 	}
 	var b strings.Builder
 	switch t := t.(type) {
+	case *types.Basic:
+		b.WriteString(types.Typ[t.Kind()].Name()) // byte is uint8
 	case *types.Named:
 		o := t.Obj()
 		if o.Pkg() != nil {
@@ -201,7 +237,7 @@ func (c *ctx) key(t types.Type) string {
 	case *types.Map:
 		b.WriteString("map[" + c.key(t.Key()) + "]" + c.key(t.Elem()))
 	case *types.Chan:
-		b.WriteString("chan " + c.key(t.Elem()))
+		fmt.Fprintf(&b, "chan%d %s", t.Dir(), c.key(t.Elem()))
 	case *types.Tuple:
 		for i := 0; i < t.Len(); i++ {
 			b.WriteString(c.key(t.At(i).Type()) + ",")
@@ -214,13 +250,13 @@ func (c *ctx) key(t types.Type) string {
 	case *types.Struct:
 		b.WriteString("struct{")
 		for i := 0; i < t.NumFields(); i++ {
-			b.WriteString(t.Field(i).Name() + " " + c.key(t.Field(i).Type()) + ";")
+			fmt.Fprintf(&b, "%s %s %t%q;", t.Field(i).Id(), c.key(t.Field(i).Type()), t.Field(i).Embedded(), t.Tag(i))
 		}
 		b.WriteString("}")
 	case *types.Interface:
 		b.WriteString("interface{")
 		for i := 0; i < t.NumMethods(); i++ {
-			b.WriteString(t.Method(i).Name() + c.key(t.Method(i).Type()) + ";")
+			b.WriteString(t.Method(i).Id() + c.key(t.Method(i).Type()) + ";")
 		}
 		for i := 0; i < t.NumEmbeddeds(); i++ {
 			if _, ok := t.EmbeddedType(i).Underlying().(*types.Interface); !ok {
@@ -293,10 +329,29 @@ func (r *rep) first(at string) string {
 	return at
 }
 
+// partial says that an array of bytes ends inside a word. In a slice, the rest
+// of that word belongs to other bytes. So it may hold anything, here and in a
+// copy, and a write has to leave it alone.
+func (r *rep) partial() bool { return r.k == kArray && r.elem == repByte && r.n%8 != 0 }
+
+// mask covers the bytes of the last word that belong to the array.
+func (r *rep) mask() uint64 { return 1<<(r.n%8*8) - 1 }
+
+// byteAddress turns the address of a word into the address of its first byte.
+func byteAddress(at string) string {
+	if !isName(strings.TrimSuffix(at, "()")) {
+		at = "(" + at + ")"
+	}
+	return at + "*8"
+}
+
 func (c *ctx) rep(t types.Type) *rep {
 	t = types.Unalias(t)
 	if r, ok := c.reps[t]; ok {
 		return r
+	}
+	if c.stubs && t == types.Typ[types.Invalid] {
+		return repPtr // A stub never uses its arguments.
 	}
 	k := c.key(t)
 	r, ok := c.repKeys[k]
@@ -309,6 +364,9 @@ func (c *ctx) rep(t types.Type) *rep {
 }
 
 func (c *ctx) makeRep(t types.Type) *rep {
+	if n, ok := t.(*types.Named); ok && n.Obj().Pkg() != nil {
+		c.uses[n.Obj().Pkg()] = true
+	}
 	switch u := t.Underlying().(type) {
 	case *types.Basic:
 		switch u.Kind() {
@@ -361,7 +419,7 @@ func (c *ctx) makeRep(t types.Type) *rep {
 				name += strconv.Itoa(i)
 			}
 			used[name] = true
-			fs = append(fs, field{name: name, r: fr, off: off, t: f.Type()})
+			fs = append(fs, field{name: name, r: fr, off: off, t: f.Type(), blank: f.Name() == "_"})
 			off += fr.size
 		}
 		if off == 0 {
@@ -377,6 +435,9 @@ func (c *ctx) makeRep(t types.Type) *rep {
 		want = strings.ToUpper(want[:1]) + want[1:]
 		name := c.uniq("type:"+c.key(t), want)
 		return &rep{k: kStruct, name: name, sfx: name, size: off, fields: fs}
+	}
+	if t == types.Typ[types.Invalid] {
+		panic(unknown{name: lacking})
 	}
 	panic("no representation for " + t.String() + " " + fmt.Sprintf("%T", t.Underlying()))
 }
@@ -396,20 +457,20 @@ func (c *ctx) tupleRep(t *types.Tuple) *rep {
 }
 
 func (c *ctx) pack(rs []*rep) *rep {
-	name := "R"
+	key := "tuple:"
 	var fs []field
 	off := 0
 	for i, r := range rs {
-		name += "_" + r.sfx
+		key += "," + r.sfx
 		fs = append(fs, field{name: string(rune('a' + i)), r: r, off: off})
 		off += r.size
 	}
-	if r := c.repKeys["tuple:"+name]; r != nil {
+	if r := c.repKeys[key]; r != nil {
 		return r
 	}
-	r := &rep{k: kStruct, name: c.uniq("tuple:"+name, name), size: off, fields: fs}
-	r.sfx = r.name
-	c.repKeys["tuple:"+name] = r
+	name := c.uniq(key, strings.NewReplacer("tuple:", "R", ",", "_").Replace(key))
+	r := &rep{k: kStruct, name: name, sfx: name, size: off, fields: fs}
+	c.repKeys[key] = r
 	return r
 }
 

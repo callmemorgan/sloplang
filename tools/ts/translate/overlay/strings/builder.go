@@ -22,10 +22,21 @@ func (b *Builder) String() string {
 // Tail is String()[from:] without the text that comes before.
 func (b *Builder) Tail(from int) string { return string(b.buf[from:]) }
 
-func (b *Builder) Len() int   { return len(b.buf) }
-func (b *Builder) Cap() int   { return cap(b.buf) }
-func (b *Builder) Reset()     { b.buf, b.last = nil, "" }
-func (b *Builder) Grow(n int) {}
+func (b *Builder) Len() int { return len(b.buf) }
+func (b *Builder) Cap() int { return cap(b.buf) }
+func (b *Builder) Reset()   { b.buf, b.last = nil, "" }
+
+// Grow makes room for n more bytes. Package strings also uses it to remember
+// that a builder is in use, because Cap isn't 0 any more.
+func (b *Builder) Grow(n int) {
+	if n < 0 {
+		panic("strings.Builder.Grow: negative count")
+	}
+	if cap(b.buf)-len(b.buf) < n {
+		b.buf = append(make([]byte, 0, 2*cap(b.buf)+n), b.buf...)
+	}
+}
+
 func (b *Builder) Write(p []byte) (int, error) {
 	b.buf = append(b.buf, p...)
 	return len(p), nil

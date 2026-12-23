@@ -31,11 +31,9 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	c := newCtx(p)
-	c.throwing = findThrowing(p)
-	c.globalNext = 128
+	var e *escapes
 	if *stack > 0 {
-		if c.escapes, err = findEscapes(p, *dir, flag.Arg(0)); err != nil {
+		if e, err = findEscapes(p, *dir, flag.Arg(0)); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -46,29 +44,14 @@ func main() {
 		fmt.Fprintln(os.Stderr, "no main function in", last.Path)
 		os.Exit(1)
 	}
-	c.loader(repPtr)
-	c.storer(repPtr)
-	entry := c.fnRef(m, nil)
-	c.entry = entry
-	c.dispatcher(nil, repUnit)
-	c.settle()
-	// A package's init functions run when the program uses anything else in it.
-	started := map[string]string{}
-	for again := true; again; {
-		again = false
-		for _, q := range p.all {
-			if len(c.pkgFns[q.Path]) == 0 || !reachable(q.Path, last.Path) {
-				continue
-			}
-			for _, o := range p.setup[q.Path] {
-				if key := fmt.Sprint(o.Pos()); started[key] == "" {
-					started[key] = c.fnRef(o, nil)
-					c.settle()
-					again = true
-				}
-			}
-		}
+	// Leaving out an init function also leaves out all that only it needs, so
+	// the work starts over.
+	left := map[*types.Func]bool{}
+	c, started := begin(p, m, e, left)
+	for c == nil {
+		c, started = begin(p, m, e, left)
 	}
+	c.tell()
 	ending := ""
 	if q := p.pkgs["os"]; q != nil && len(c.pkgFns["os"]) > 0 {
 		if o, ok := q.Types.Scope().Lookup("atExit").(*types.Func); ok {
@@ -76,29 +59,36 @@ func main() {
 			c.settle()
 		}
 	}
-	var starts []string
-	for _, q := range p.all {
-		for _, o := range p.setup[q.Path] {
-			if n := started[fmt.Sprint(o.Pos())]; n != "" {
-				starts = append(starts, n)
-			}
-		}
-	}
 	tail := c.finish()
-	// Variables are set in the order that Go would, one package at a time.
+	// Each package sets its late variables and then runs its init functions.
+	order, late := p.startOrder()
 	var first []string
-	for _, q := range p.all {
+	run := func(name string, throws bool) {
+		first = append(first, "  "+name+"()")
+		if throws {
+			first = append(first, "  "+uncaught)
+		}
+	}
+	set := func(q *pkg, now bool) {
 		for _, in := range q.Info.InitOrder {
-			if n := c.initNames[in]; n != "" {
-				first = append(first, "  "+n+"()")
+			if n := c.initNames[in]; n != "" && late[in.Lhs[0]] == now {
+				run(n, c.throwing != nil && c.throwing.starts(q, in.Rhs))
 			}
 		}
 	}
-	for _, s := range starts {
-		first = append(first, "  "+s+"()")
+	for _, q := range p.all {
+		set(q, false)
+	}
+	for _, q := range order {
+		set(q, true)
+		for _, o := range p.setup[q.Path] {
+			if n := started[o]; n != "" {
+				run(n, c.throwing != nil && c.throwing.bodies[p.decls[o]].throws)
+			}
+		}
 	}
 	if c.throwing != nil {
-		ending += "  if word_get(self.h,2)!=0 { trap(\"panic\") }\n"
+		ending += "  " + uncaught + "\n"
 	}
 	if c.globalNext < 128 || c.globalNext > *heap {
 		fmt.Fprintf(os.Stderr, "globals need %d words. Rebuild with a larger --heap\n", c.globalNext)
@@ -115,7 +105,7 @@ func main() {
 		}
 	}
 	fmt.Fprintf(&b, "fn start(self:G)->Unit = {\n  word_set(self.h,1,%d)\n  word_set(self.h,60,%d)\n  word_set(self.h,61,%d)\n%s\n  %s()\n%s}\n",
-		stackEnd, c.globalNext, stackEnd, strings.Join(first, "\n"), entry, ending)
+		stackEnd, c.globalNext, stackEnd, strings.Join(first, "\n"), c.entry, ending)
 	fmt.Fprintf(&b, "fn main()->usize = {\n  let g=G(words(%d),word_map())\n  start(g)\n  let code=word_get(g.h,43)\n  if code==0 then 0 else code-1\n}\n", uint64(*heap)+uint64(*stack))
 	if *out == "" {
 		os.Stdout.WriteString(b.String())
@@ -135,10 +125,62 @@ func main() {
 			}
 		}
 	}
+	c.tell()
 	fmt.Fprintf(os.Stderr, "%d functions, %d helpers, %d types, %d problems\n", len(c.funcs), len(c.helpers), len(c.typeDecls), len(c.problems))
 }
 
-// The standard library's own set up is left out.
-func reachable(path, entry string) bool {
-	return path == entry || strings.Contains(strings.Split(path, "/")[0], ".")
+// begin translates main and the init functions, with all that they call. If an
+// init function in Go's library would stop the program, it adds it to left and
+// gives up. Most of the library works without them.
+func begin(p *program, m *types.Func, e *escapes, left map[*types.Func]bool) (*ctx, map[*types.Func]string) {
+	c := newCtx(p)
+	c.throwing = findThrowing(c)
+	c.globalNext = 128
+	c.escapes = e
+	c.loader(repPtr)
+	c.storer(repPtr)
+	c.entry = c.fnRef(m, nil)
+	c.dispatcher(nil, repUnit)
+	c.settle()
+	// Init functions run in the packages that the program uses or imports as _.
+	// Calls in the first value of an unused variable only run if the name is _
+	// or the variable is in the main package. Most of the others have no effect.
+	last := p.all[len(p.all)-1]
+	started := map[*types.Func]string{}
+	for again := true; again; {
+		again = false
+		for _, q := range p.all {
+			if q != last && !c.uses[q.Types] && !p.blank[q.Types] {
+				continue
+			}
+			for _, in := range q.Info.InitOrder {
+				if (q == last || in.Lhs[0].Name() == "_") && q.calls(in.Rhs) && c.start(in, q) {
+					c.settle()
+					again = true
+				}
+			}
+			for _, o := range p.setup[q.Path] {
+				if started[o] != "" || left[o] || c.closed(o) {
+					continue
+				}
+				c.current = ""
+				started[o] = c.fnRef(o, nil)
+				c.settle()
+				if !q.Module && len(c.gaps) > 0 && c.stops(started[o]) {
+					left[o] = true
+					return nil, nil
+				}
+				again = true
+			}
+		}
+	}
+	for _, q := range p.all {
+		for _, o := range p.setup[q.Path] {
+			if left[o] {
+				c.current = ""
+				c.problem(o.Pos(), "%s starts without this init function, because the overlay lacks something it needs", q.Path)
+			}
+		}
+	}
+	return c, started
 }

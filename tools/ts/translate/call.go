@@ -6,6 +6,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"sort"
 	"strings"
 )
 
@@ -28,7 +29,7 @@ func (f *fn) call(e *ast.CallExpr) ex {
 	}
 	sig, ok := f.typeOf(e.Fun).Underlying().(*types.Signature)
 	if !ok {
-		return atom(f.trapValue(e, "call of %s", f.typeOf(e.Fun)), 2, repPtr)
+		panic(unknown{e.Pos(), types.ExprString(e.Fun)})
 	}
 	res := f.c.tupleRep(sig.Results())
 	// The receiver or the function value comes first, then the arguments.
@@ -62,7 +63,7 @@ func (f *fn) call(e *ast.CallExpr) ex {
 	if first != nil {
 		fs = append(fs, first)
 	}
-	fs = append(fs, f.arguments(e, sig)...)
+	fs = append(fs, f.arguments(e, sig, e.Lparen)...)
 	v := f.operands(fs...)
 	var args []string
 	for _, a := range v {
@@ -74,7 +75,9 @@ func (f *fn) call(e *ast.CallExpr) ex {
 	return f.checked(e, ex{s: name + "(" + strings.Join(args, ",") + ")", p: pAtom, st: 2, r: res})
 }
 
-func (f *fn) arguments(e *ast.CallExpr, sig *types.Signature) []func() ex {
+// arguments evaluates what a call passes. Extra arguments go in a list, which
+// can live in the frame if Go says so for that place.
+func (f *fn) arguments(e *ast.CallExpr, sig *types.Signature, list token.Pos) []func() ex {
 	n := sig.Params().Len()
 	var fs []func() ex
 	if len(e.Args) == 1 && (n > 1 || sig.Variadic()) {
@@ -100,7 +103,7 @@ func (f *fn) arguments(e *ast.CallExpr, sig *types.Signature) []func() ex {
 					for i := fixed; i < tup.Len(); i++ {
 						vs = append(vs, f.convert(get(i), tup.At(i).Type(), et))
 					}
-					return f.list(vs, f.c.elem(et), e.Lparen)
+					return f.list(vs, f.c.elem(et), list)
 				})
 			}
 			return fs
@@ -118,7 +121,7 @@ func (f *fn) arguments(e *ast.CallExpr, sig *types.Signature) []func() ex {
 				if len(gs) == 0 {
 					return atom("Slice(0,0,0)", 0, repSlice)
 				}
-				return f.list(f.operands(gs...), f.c.elem(et), e.Lparen)
+				return f.list(f.operands(gs...), f.c.elem(et), list)
 			})
 			break
 		}
@@ -138,6 +141,9 @@ func (f *fn) list(vs []ex, r *rep, at token.Pos) ex {
 		return atom("Slice(1,0,0)", 0, repSlice)
 	}
 	if r.size == 0 {
+		for _, v := range vs {
+			f.discard(v)
+		}
 		return atom(fmt.Sprintf("Slice(1,%d,%d)", n, n), 0, repSlice)
 	}
 	framed := !r.holdsArray() && f.inFrame(at)
@@ -193,8 +199,10 @@ func (f *fn) builtin(e *ast.CallExpr, name string) ex {
 		case *types.Map:
 			return ex{s: "map_size(" + v.s + ")", p: pAtom, st: max(1, v.st), r: intR}
 		case *types.Array:
+			f.discard(v)
 			return ex{s: fmt.Sprint(u.Len()), p: pAtom, r: intR, lit: true}
 		case *types.Pointer:
+			f.discard(v)
 			return ex{s: fmt.Sprint(u.Elem().Underlying().(*types.Array).Len()), p: pAtom, r: intR, lit: true}
 		}
 	case "append":
@@ -217,10 +225,7 @@ func (f *fn) builtin(e *ast.CallExpr, name string) ex {
 					}
 				}
 			}
-			text := false
-			if b, ok := f.typeOf(e.Args[1]).Underlying().(*types.Basic); ok && b.Info()&types.IsString != 0 {
-				text = true
-			}
+			text := isText(f.typeOf(e.Args[1]))
 			v := f.operands(func() ex { return f.to(e.Args[0], f.typeOf(e)) }, func() ex {
 				if text {
 					return f.expr(e.Args[1])
@@ -236,33 +241,24 @@ func (f *fn) builtin(e *ast.CallExpr, name string) ex {
 			return ex{s: fmt.Sprintf("append_all(%s,%s,%d)", v[0].s, v[1].s, r.size), p: pAtom, st: 2, r: repSlice}
 		}
 		fs := []func() ex{func() ex { return f.to(e.Args[0], f.typeOf(e)) }}
-		for _, a := range e.Args[1:] {
-			fs = append(fs, func() ex { return f.to(a, st.Elem()) })
+		for i, a := range e.Args[1:] {
+			fs = append(fs, func() ex {
+				v := f.to(a, st.Elem())
+				if i > 0 {
+					// append(list[:i], x, list[i]) reads the last value before it writes x.
+					v = f.hold(v)
+				}
+				return v
+			})
 		}
 		v := f.operands(fs...)
 		n := "append_byte" // The runtime has this one.
-		if r != repByte {
-			n = c.helper("append:"+r.sfx, "append_"+r.sfx, func(name string) string {
-				s := c.store(r, fmt.Sprintf("d.at+usize(s.len)*%d", r.size), "x")
-				if s != "" {
-					s = "  " + s + "\n"
-				}
-				return fmt.Sprintf("fn %s(self:G,s:Slice,x:%s)->Slice = {\n  let d=grown(s,1,%d)\n%s  d\n}", name, c.typeName(r), r.size, s)
-			})
+		if r != repByte || len(v) > 2 {
+			n = f.appender(r, len(v)-1)
 		}
-		// append(list[:i], x, list[i]) reads the last value before it writes x.
-		if len(v) > 2 && worst(v[2:]...) > 0 {
-			for i := range v {
-				v[i] = f.spill(v[i], "v")
-			}
-		}
-		s := v[0].s
-		for _, x := range v[1:] {
-			s = n + "(" + s + "," + x.s + ")"
-		}
-		return ex{s: s, p: pAtom, st: 2, r: repSlice}
+		return ex{s: n + "(" + joinEx(v) + ")", p: pAtom, st: 2, r: repSlice}
 	case "copy":
-		if b, ok := f.typeOf(e.Args[1]).Underlying().(*types.Basic); ok && b.Info()&types.IsString != 0 {
+		if isText(f.typeOf(e.Args[1])) {
 			v := f.operands(arg(0), arg(1))
 			return ex{s: "copy_text(" + v[0].s + "," + v[1].s + ")", p: pAtom, st: 2, r: intR}
 		}
@@ -318,28 +314,17 @@ func (f *fn) builtin(e *ast.CallExpr, name string) ex {
 		}
 		r := c.elem(f.typeOf(e.Args[0]))
 		return ex{s: r.first(fmt.Sprintf("alloc(%d)", max(1, r.size))), p: pMul, st: 2, r: repPtr}
-	case "delete":
-		m := f.typeOf(e.Args[0]).Underlying().(*types.Map)
-		v := f.operands(arg(0), func() ex { return f.to(e.Args[1], m.Key()) })
-		kr := c.rep(m.Key())
-		return ex{s: "map_drop(" + v[0].s + "," + c.find(kr, v[0].s, v[1].s) + ")", p: pAtom, st: 2, r: repUnit}
-	case "clear":
-		v := f.expr(e.Args[0])
-		switch u := f.typeOf(e.Args[0]).Underlying().(type) {
-		case *types.Map:
-			return ex{s: "map_empty(" + v.s + ")", p: pAtom, st: 2, r: repUnit}
-		case *types.Slice:
-			if isByte(u.Elem()) {
-				return ex{s: "clear_bytes(" + v.s + ")", p: pAtom, st: 2, r: repUnit}
-			}
-			return ex{s: fmt.Sprintf("clear_slice(%s,%d)", v.s, c.rep(u.Elem()).size), p: pAtom, st: 2, r: repUnit}
+	case "delete", "clear":
+		v := f.operands(f.removed(e)...)
+		if v[0].st == 2 {
+			v[0] = f.spill(v[0], "from")
 		}
+		return ex{s: f.remove(e, v), p: pAtom, st: 2, r: repUnit}
 	case "panic":
 		v := f.expr(e.Args[0])
 		if v.r != nil && v.r.k == kText {
 			return ex{s: "trap(" + v.s + ")", p: pAtom, st: 2, r: repUnit}
 		}
-		v = f.to(e.Args[0], types.NewInterfaceType(nil, nil))
 		f.discard(v)
 		return ex{s: "trap(\"panic\")", p: pAtom, st: 2, r: repUnit}
 	case "recover":
@@ -362,25 +347,127 @@ func (f *fn) builtin(e *ast.CallExpr, name string) ex {
 			if r.k == kText {
 				test = map[string]string{"min": "compare_bytes(a,b)==0", "max": "compare_bytes(a,b)==2"}[name]
 			}
+			if r.k == kReal {
+				// Equal values differ at most in the sign of a zero, and a sum keeps a NaN.
+				less, op := "<", "|"
+				if name == "max" {
+					less, op = ">", "&"
+				}
+				return fmt.Sprintf("fn %s(a b:f64)->f64 !{} =\n  if a%sb then a\n  else if b%sa then b\n  else if a==b then word_f64(f64_word(a)%sf64_word(b))\n  else a+b", n, less, less, op)
+			}
 			return "fn " + n + "(a b:" + r.name + ")->" + r.name + " !{} = if " + test + " then a else b"
 		})
-		s := v[0].s
+		best := v[0]
 		for _, x := range v[1:] {
-			s = n + "(" + s + "," + x.s + ")"
+			best = f.shallow(ex{s: n + "(" + best.s + "," + x.s + ")", p: pAtom, st: worst(v...), r: r})
 		}
-		return ex{s: s, p: pAtom, st: worst(v...), r: r}
+		return best
 	case "print", "println":
+		var fs []func() ex
 		for i := range e.Args {
-			f.discard(arg(i)())
+			fs = append(fs, func() ex { return f.spill(arg(i)(), "shown") })
 		}
+		f.print(e, name, f.operands(fs...), f.line)
 		return ex{s: "()", p: pAtom, st: 0, r: repUnit}
 	case "String": // unsafe.String(&b[0],n)
-		v := f.operands(arg(0), arg(1))
-		return ex{s: "text_from_bytes(Slice(" + v[0].s + "," + v[1].s + "," + v[1].s + "))", p: pAtom, st: 2, r: c.rep(types.Typ[types.String])}
+		v := f.operands(arg(0), func() ex { return f.indexValue(e.Args[1]) })
+		n := c.helper("unsafe text", "unsafe_text", func(n string) string {
+			return "fn " + n + "(self:G,p:usize,n:isize)->Bytes = {\n  assert(n>=0,\"unsafe.String: len out of range\")\n  text_from_bytes(Slice(p,n,n))\n}"
+		})
+		return ex{s: n + "(" + v[0].s + "," + v[1].s + ")", p: pAtom, st: 2, r: c.rep(types.Typ[types.String])}
 	case "Sizeof":
 		return ex{s: fmt.Sprint(types.SizesFor("gc", "amd64").Sizeof(f.typeOf(e.Args[0]))), p: pAtom, r: c.rep(types.Typ[types.Uintptr]), lit: true}
 	}
 	return atom(f.trapValue(e, "builtin %s", name), 2, c.rep(f.typeOf(e)))
+}
+
+// print writes the statements for a call of print or println.
+func (f *fn) print(e *ast.CallExpr, name string, v []ex, line func(string, ...any)) {
+	for i, v := range v {
+		if i > 0 && name == "println" {
+			line(`err_bytes(" ")`)
+		}
+		line("err_bytes(%s)", f.shown(f.typeOf(e.Args[i]), v))
+	}
+	if name == "println" {
+		line(`err_bytes("\n")`)
+	}
+}
+
+// shown gives the text that print writes for a value. Like fmt, it only names
+// the type of one that isn't a number, text or a bool.
+func (f *fn) shown(t types.Type, v ex) string {
+	number := func(name string, as types.BasicKind, how string) string {
+		o := f.c.p.pkgs["internal/strconv"].Types.Scope().Lookup(name).(*types.Func)
+		return f.c.fnRef(o, nil) + "(" + f.toInt(v, f.c.rep(types.Typ[as])).s + "," + how + ")"
+	}
+	switch {
+	case v.r.k == kText:
+		return v.s
+	case v.r.k == kBool:
+		return "if " + v.s + ` then "true" else "false"`
+	case v.r.k == kReal:
+		return number("FormatFloat", types.Float64, "103,-1,64")
+	case v.r.k == kInt && v.r.signed:
+		return number("FormatInt", types.Int64, "10")
+	case v.r.k == kInt:
+		return number("FormatUint", types.Uint64, "10")
+	}
+	return quote("?" + f.c.spell(t, false))
+}
+
+// removed gives the operands of delete or clear.
+func (f *fn) removed(e *ast.CallExpr) []func() ex {
+	fs := []func() ex{func() ex { return f.expr(e.Args[0]) }}
+	if len(e.Args) > 1 {
+		key := f.typeOf(e.Args[0]).Underlying().(*types.Map).Key()
+		fs = append(fs, func() ex { return f.to(e.Args[1], key) })
+	}
+	return fs
+}
+
+// remove writes the call for delete or clear.
+func (f *fn) remove(e *ast.CallExpr, v []ex) string {
+	switch u := f.typeOf(e.Args[0]).Underlying().(type) {
+	case *types.Map:
+		if len(v) > 1 {
+			return "map_drop(" + v[0].s + "," + f.c.find(f.c.rep(u.Key()), v[0].s, v[1].s) + ")"
+		}
+		return "map_empty(" + v[0].s + ")"
+	case *types.Slice:
+		if isByte(u.Elem()) {
+			return "clear_bytes(" + v[0].s + ")"
+		}
+		return fmt.Sprintf("clear_slice(%s,%d)", v[0].s, f.c.rep(u.Elem()).size)
+	}
+	return f.trapValue(e, "clear of %s", f.typeOf(e.Args[0]))
+}
+
+// appender adds some elements to a slice. It makes room for all of them first,
+// because a slice that moves must leave its old place as it was.
+func (f *fn) appender(r *rep, n int) string {
+	c, want := f.c, "append_"+r.sfx
+	if n > 1 {
+		want += fmt.Sprintf("_%d", n)
+	}
+	return c.helper(fmt.Sprintf("append:%s:%d", r.sfx, n), want, func(name string) string {
+		var ps, s strings.Builder
+		grow, at := fmt.Sprintf("grown(s,%d,%d)", n, r.size), fmt.Sprintf("d.at+usize(s.len)*%d", r.size)
+		if r == repByte {
+			grow, at = fmt.Sprintf("grown_bytes(s,%d)", n), "d.at+usize(s.len)"
+		}
+		for i := 0; i < n; i++ {
+			x := "x"
+			if n > 1 {
+				x += fmt.Sprint(i)
+			}
+			fmt.Fprintf(&ps, ",%s:%s", x, c.typeName(r))
+			if put := c.store(r, plus(at, i*r.size), x); put != "" {
+				s.WriteString("  " + put + "\n")
+			}
+		}
+		return fmt.Sprintf("fn %s(self:G,s:Slice%s)->Slice = {\n  let d=%s\n%s  d\n}", name, ps.String(), grow, s.String())
+	})
 }
 
 func (f *fn) newMap(u *types.Map) ex {
@@ -433,6 +520,10 @@ func (f *fn) conversion(e ast.Expr, to types.Type) ex {
 	} else if out && isUnsafe(from) {
 		return one("word_pointer")
 	}
+	if tr.k == kEmpty {
+		f.discard(v)
+		return atom("0", 0, tr)
+	}
 	if fr.k == kSlice && tr.k != kSlice {
 		// A slice becomes a copy as an array, or a pointer to where it is.
 		if a, ok := to.Underlying().(*types.Array); ok && isByte(a.Elem()) {
@@ -443,7 +534,7 @@ func (f *fn) conversion(e ast.Expr, to types.Type) ex {
 		if p, ok := to.Underlying().(*types.Pointer); ok {
 			if a, ok := p.Elem().Underlying().(*types.Array); ok {
 				at := fmt.Sprintf("array_in(%s,%d)", v.s, a.Len())
-				if isByte(a.Elem()) {
+				if isByte(a.Elem()) && a.Len() > 0 {
 					at = "word_pointer(" + at + ")"
 				}
 				return ex{s: at, p: pAtom, st: max(1, v.st), r: tr}
@@ -457,7 +548,15 @@ func (f *fn) conversion(e ast.Expr, to types.Type) ex {
 		switch fr.k {
 		case kInt:
 			v = f.typed(v)
-			return ex{s: "rune_text(" + f.toInt(v, c.rep(types.Typ[types.Int32])).s + ")", p: pAtom, st: v.st, r: tr}
+			if fr.bits > 32 || fr.bits == 32 && !fr.signed {
+				// A number that is no character gives U+FFFD, as -1 does.
+				v.s = c.helper("rune:"+fr.name, "rune_from_"+fr.sfx, func(n string) string {
+					return "fn " + n + "(x:" + fr.name + ")->i32 !{} = if x>=0 && x<=1114111 then i32(x) else -1"
+				}) + "(" + v.s + ")"
+			} else {
+				v = f.toInt(v, c.rep(types.Typ[types.Int32]))
+			}
+			return ex{s: "rune_text(" + v.s + ")", p: pAtom, st: v.st, r: tr}
 		case kSlice:
 			if c.rep(from.Underlying().(*types.Slice).Elem()).bits == 8 {
 				return one("text_from_bytes")
@@ -474,79 +573,100 @@ func (f *fn) conversion(e ast.Expr, to types.Type) ex {
 		v = f.typed(v)
 		return f.toInt(v, tr)
 	case tr.k == kInt && fr.k == kReal:
-		r := f.toInt(ex{s: "real_int(" + v.s + ")", p: pAtom, st: v.st, r: c.rep(types.Typ[types.Int])}, tr)
-		if tr.name == "usize" || tr.name == "u64" {
-			return ex{s: tr.name + "(real_uint(" + v.s + "))", p: pAtom, st: v.st, r: tr}
+		by, whole := "real_int", types.Int
+		if tr.bits < 32 || tr.bits == 32 && tr.signed {
+			by = "real_short"
+		} else if tr.bits == 64 && !tr.signed {
+			by, whole = "real_word", types.Uint
 		}
-		return r
+		return f.toInt(ex{s: by + "(" + v.s + ")", p: pAtom, st: v.st, r: c.rep(types.Typ[whole])}, tr)
 	case tr.k == kReal && fr.k == kInt:
 		v = f.typed(v)
 		if fr.signed {
 			return ex{s: "int_real(" + f.toInt(v, c.rep(types.Typ[types.Int])).s + ")", p: pAtom, st: v.st, r: tr}
 		}
 		return ex{s: "real(" + f.toInt(v, c.rep(types.Typ[types.Uint])).s + ")", p: pAtom, st: v.st, r: tr}
-	case tr.k == kStruct && fr != tr:
-		// Two struct types with the same fields.
-		t := f.spill(v, "v")
-		var parts []string
-		for _, fd := range fr.fields {
-			parts = append(parts, t.s+"."+fd.name)
-		}
-		return ex{s: c.typeName(tr) + "(" + strings.Join(parts, ",") + ")", p: pAtom, st: t.st, r: tr}
+	case tr.k == kStruct:
+		return f.recast(v, fr, tr)
 	}
 	v.r = tr
 	return v
 }
 
-// fieldValues evaluates a struct literal's values in the order written.
-// nest moves keys that name a field of an embedded struct into a literal for
-// that struct.
-func (f *fn) nest(e *ast.CompositeLit, t types.Type) *ast.CompositeLit {
-	st := t.Underlying().(*types.Struct)
-	var out []ast.Expr
-	inner := map[int]*ast.CompositeLit{}
-	for _, el := range e.Elts {
-		kv, ok := el.(*ast.KeyValueExpr)
-		if !ok {
-			return e
+// fieldValues evaluates a struct literal's values in the order written. A key
+// can name a field of an embedded struct, which then gets a record of its own.
+func (f *fn) fieldValues(e *ast.CompositeLit, t types.Type) (index []int, vs []ex) {
+	var fs []func() ex
+	var paths [][]int
+	nested := false
+	for i, el := range e.Elts {
+		path, x, ft := []int{i}, el, types.Type(nil)
+		if kv, ok := el.(*ast.KeyValueExpr); ok {
+			var o types.Object
+			o, path, _ = types.LookupFieldOrMethod(t, true, f.q.Types, kv.Key.(*ast.Ident).Name)
+			x, ft = kv.Value, o.Type()
+		} else {
+			ft = t.Underlying().(*types.Struct).Field(i).Type()
 		}
-		_, index, _ := types.LookupFieldOrMethod(t, true, f.q.Types, kv.Key.(*ast.Ident).Name)
-		if len(index) < 2 {
-			out = append(out, el)
-			continue
-		}
-		in := inner[index[0]]
-		if in == nil {
-			in = &ast.CompositeLit{}
-			inner[index[0]] = in
-			out = append(out, &ast.KeyValueExpr{Key: ast.NewIdent(st.Field(index[0]).Name()), Value: in})
-		}
-		in.Elts = append(in.Elts, el)
+		nested = nested || len(path) > 1
+		paths = append(paths, path)
+		fs = append(fs, func() ex { return f.element(x, ft) })
 	}
-	if len(inner) == 0 {
-		return e
+	vs = f.operands(fs...)
+	if nested {
+		for i := range vs {
+			vs[i] = f.spill(f.snapshot(vs[i]), "v")
+		}
 	}
-	return &ast.CompositeLit{Type: e.Type, Elts: out}
+	return f.gather(f.c.rep(t), paths, vs)
 }
 
-func (f *fn) fieldValues(e *ast.CompositeLit, st *types.Struct) (index []int, vs []ex) {
-	var fs []func() ex
-	for i, el := range e.Elts {
-		k := i
-		x := el
-		if kv, ok := el.(*ast.KeyValueExpr); ok {
-			x = kv.Value
-			name := kv.Key.(*ast.Ident).Name
-			for j := 0; j < st.NumFields(); j++ {
-				if st.Field(j).Name() == name {
-					k = j
+// gather joins the values that belong to the same embedded struct.
+func (f *fn) gather(r *rep, paths [][]int, vs []ex) (index []int, out []ex) {
+	done := map[int]bool{}
+	for i, p := range paths {
+		k := p[0]
+		if len(p) > 1 && !done[k] {
+			done[k] = true
+			var in [][]int
+			var xs []ex
+			for j, q := range paths {
+				if q[0] == k {
+					in, xs = append(in, q[1:]), append(xs, vs[j])
 				}
 			}
+			er := r.fields[k].r
+			ks, ys := f.gather(er, in, xs)
+			index, out = append(index, k), append(out, f.record(er, ks, ys))
+		} else if len(p) == 1 {
+			index, out = append(index, k), append(out, vs[i])
 		}
-		index = append(index, k)
-		fs = append(fs, func() ex { return f.element(x, st.Field(k).Type()) })
 	}
-	return index, f.operands(fs...)
+	return index, out
+}
+
+// record writes a struct from values for some of its fields.
+func (f *fn) record(r *rep, index []int, vs []ex) ex {
+	if r.k == kEmpty {
+		for _, v := range vs {
+			f.discard(v)
+		}
+		return atom("0", 0, r)
+	}
+	parts := make([]string, len(r.fields))
+	sorted := sort.IntsAreSorted(index)
+	for i, k := range index {
+		if !sorted && worst(vs...) == 2 {
+			vs[i] = f.spill(vs[i], "v")
+		}
+		parts[k] = vs[i].s
+	}
+	for i := range parts {
+		if parts[i] == "" {
+			parts[i] = f.c.zero(r.fields[i].r)
+		}
+	}
+	return ex{s: f.c.typeName(r) + "(" + strings.Join(parts, ",") + ")", p: pAtom, st: worst(vs...), r: r}
 }
 
 // element is an item of a literal, which can leave out its own type.
@@ -565,29 +685,11 @@ func (f *fn) composite(e *ast.CompositeLit, t types.Type) ex {
 	r := c.rep(t)
 	switch u := t.Underlying().(type) {
 	case *types.Struct:
-		if r.k == kEmpty {
-			return atom("0", 0, r)
+		index, vs := f.fieldValues(e, t)
+		for i := range vs {
+			vs[i] = f.snapshot(vs[i])
 		}
-		index, vs := f.fieldValues(f.nest(e, t), u)
-		parts := make([]string, len(r.fields))
-		sorted := true
-		for i, k := range index {
-			if i > 0 && index[i-1] > k {
-				sorted = false
-			}
-		}
-		for i, k := range index {
-			if !sorted && worst(vs...) == 2 {
-				vs[i] = f.spill(vs[i], "v")
-			}
-			parts[k] = vs[i].s
-		}
-		for i := range parts {
-			if parts[i] == "" {
-				parts[i] = c.zero(r.fields[i].r)
-			}
-		}
-		return ex{s: c.typeName(r) + "(" + strings.Join(parts, ",") + ")", p: pAtom, st: worst(vs...), r: r}
+		return f.record(r, index, vs)
 	case *types.Slice, *types.Array:
 		var et types.Type
 		n := 0
@@ -625,6 +727,9 @@ func (f *fn) composite(e *ast.CompositeLit, t types.Type) ex {
 			return f.list(f.operands(fs...), er, e.Lbrace)
 		}
 		if r.k == kEmpty || er.size == 0 {
+			for i := range e.Elts {
+				f.discard(f.element(val(i), et))
+			}
 			if r.k == kSlice {
 				return atom(fmt.Sprintf("Slice(1,%d,%d)", n, n), 0, r)
 			}
@@ -640,7 +745,7 @@ func (f *fn) composite(e *ast.CompositeLit, t types.Type) ex {
 		for i := range e.Elts {
 			v := f.element(val(i), et)
 			if !v.zero {
-				f.stmtLine(c.store(er, plus(er.first(l), at[i]*er.size), v.s))
+				f.put(er, plus(er.first(l), at[i]*er.size), v)
 			}
 		}
 		if r.k == kSlice {
@@ -671,8 +776,7 @@ func (f *fn) composite(e *ast.CompositeLit, t types.Type) ex {
 func (f *fn) newComposite(e *ast.CompositeLit, t types.Type) ex {
 	c := f.c
 	r := c.rep(t)
-	st, ok := t.Underlying().(*types.Struct)
-	if !ok {
+	if _, ok := t.Underlying().(*types.Struct); !ok {
 		v := f.composite(e, t)
 		if r.k == kArray {
 			return v
@@ -680,9 +784,12 @@ func (f *fn) newComposite(e *ast.CompositeLit, t types.Type) ex {
 		return ex{s: c.boxer(r) + "(" + v.s + ")", p: pAtom, st: 2, r: repPtr}
 	}
 	if r.k == kEmpty || len(e.Elts) == 0 {
+		if r.k == kEmpty {
+			f.composite(e, t)
+		}
 		return ex{s: fmt.Sprintf("alloc(%d)", max(1, r.size)), p: pAtom, st: 2, r: repPtr}
 	}
-	index, vs := f.fieldValues(f.nest(e, t), st)
+	index, vs := f.fieldValues(e, t)
 	return ex{s: f.maker(r, index) + "(" + joinEx(vs) + ")", p: pAtom, st: 2, r: repPtr}
 }
 

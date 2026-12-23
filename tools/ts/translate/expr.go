@@ -48,6 +48,29 @@ func (e ex) at(p int) string {
 
 func atom(s string, st int, r *rep) ex { return ex{s: s, p: pAtom, st: st, r: r} }
 
+// snapshot copies an array, because its address would show later changes.
+func (f *fn) snapshot(v ex) ex {
+	if v.r == nil || v.r.k != kArray || v.fresh {
+		return v
+	}
+	return ex{s: f.c.load(v.r, v.s), p: pAtom, st: 2, r: v.r, fresh: true}
+}
+
+// hold is a snapshot that lasts for the rest of a statement or loop. It can
+// live in the frame.
+func (f *fn) hold(v ex) ex {
+	if v.r == nil || v.r.k != kArray || v.fresh {
+		return v
+	}
+	if f.c.escapes == nil || f.yield != nil || f.root == nil {
+		return f.spill(f.snapshot(v), "held")
+	}
+	at := f.fresh("held")
+	f.line("let %s=%s", at, f.spot(v.r.size))
+	f.line("%s", f.c.store(v.r, at, v.s))
+	return atom(at, 0, v.r)
+}
+
 func worst(xs ...ex) int {
 	st := 0
 	for _, x := range xs {
@@ -69,7 +92,7 @@ func (f *fn) operands(fs ...func() ex) []ex {
 				if out[j].st == 0 {
 					continue
 				}
-				name := f.fresh("v")
+				name := f.early("v")
 				t := ""
 				if out[j].lit {
 					t = ":" + f.c.typeName(out[j].r)
@@ -193,6 +216,15 @@ func (f *fn) textLiteral(s string) ex {
 		f.c.globalNext++
 		fmt.Fprintf(&b, "fn %s(self:G)->Bytes = {\n  let kept=word_get(self.h,%d)\n  if kept!=0 { return text_of(kept) }\n  let b=buffer()\n", name, at)
 		i := 0
+		if len(s) > 8192 { // like a picture from go:embed
+			// One statement for each byte would take the compilers minutes.
+			pairs := make([]byte, 0, 2*len(s))
+			for _, ch := range []byte(s) {
+				pairs = append(pairs, 'a'+ch>>4, 'a'+ch&15)
+			}
+			fmt.Fprintf(&b, "  let pairs=%s\n  for i in 0..%d { buf_push(b,u8((usize(pairs[2*i])-97)*16+usize(pairs[2*i+1])-97)) }\n", quote(string(pairs)), len(s))
+			i = len(s)
+		}
 		for i < len(s) {
 			j := i
 			for j < len(s) {
@@ -224,6 +256,9 @@ func (f *fn) isNil(e ast.Expr) bool {
 
 // to evaluates an expression and gives it the type of its destination.
 func (f *fn) to(e ast.Expr, t types.Type) ex {
+	if t == types.Typ[types.Invalid] {
+		panic(unknown{e.Pos(), lacking})
+	}
 	if f.isNil(e) {
 		return f.zeroEx(t)
 	}
@@ -246,10 +281,35 @@ func (f *fn) convert(v ex, from, to types.Type) ex {
 		if b, ok := from.(*types.Basic); ok && b.Info()&types.IsUntyped != 0 {
 			from = types.Default(from)
 		}
-		s := f.c.box2iface(from, f.typed(v).s)
-		return ex{s: s, p: pAtom, st: max(v.st, 1), r: repIface}
+		v = f.snapshot(f.typed(v))
+		if v.r != nil && v.r.k == kEmpty {
+			f.discard(v)
+			v = f.zeroEx(from)
+		}
+		return ex{s: f.c.box2iface(from, v.s), p: pAtom, st: max(v.st, 1), r: repIface}
+	}
+	if _, ok := to.Underlying().(*types.Struct); ok {
+		return f.recast(v, f.c.rep(from), f.c.rep(to))
 	}
 	return v
+}
+
+// recast gives a record the type of another one with the same fields.
+func (f *fn) recast(v ex, from, to *rep) ex {
+	if from == to {
+		v.r = to
+		return v
+	}
+	t := f.spill(v, "v")
+	var parts []string
+	for i, x := range from.fields {
+		part := atom(t.s+"."+x.name, 0, x.r)
+		if y := to.fields[i].r; x.r.k == kStruct {
+			part = f.recast(part, x.r, y)
+		}
+		parts = append(parts, part.s)
+	}
+	return ex{s: f.c.typeName(to) + "(" + strings.Join(parts, ",") + ")", p: pAtom, st: t.st, r: to}
 }
 
 // typed spells out the type of a bare number.
@@ -260,7 +320,30 @@ func (f *fn) typed(v ex) ex {
 	return v
 }
 
-func (f *fn) expr(e ast.Expr) ex {
+func (f *fn) expr(e ast.Expr) ex { return f.shallow(f.anyExpr(e)) }
+
+// shallow moves a value into a variable when it has more calls inside each
+// other than Slop's parser allows.
+func (f *fn) shallow(v ex) ex {
+	depth, most := 0, 0
+	for i := 0; i < len(v.s) && len(v.s) > 200; i++ {
+		switch v.s[i] {
+		case '(':
+			depth++
+			most = max(most, depth)
+		case ')':
+			depth--
+		}
+	}
+	if most < 30 || v.r == nil || v.r.k == kUnit {
+		return v
+	}
+	n := f.fresh("part")
+	f.let(n, v, v.r, false)
+	return ex{s: n, p: pAtom, r: v.r, fresh: v.fresh}
+}
+
+func (f *fn) anyExpr(e ast.Expr) ex {
 	if tv, ok := f.q.Info.Types[e]; ok && tv.Value != nil {
 		t := f.c.subst(tv.Type, f.e)
 		return f.constantEx(e, tv.Value, t)
@@ -297,8 +380,7 @@ func (f *fn) expr(e ast.Expr) ex {
 }
 
 func (f *fn) trapValue(n ast.Node, format string, args ...any) string {
-	m := f.bad(n, format, args...)
-	f.line("trap(%s)", quote(m))
+	f.line("%s", f.c.gap(f.bad(n, format, args...)))
 	if e, ok := n.(ast.Expr); ok {
 		return f.c.zero(f.c.rep(f.typeOf(e)))
 	}
@@ -437,6 +519,7 @@ func (f *fn) field(p place, i int) place {
 	t := st.Field(i).Type()
 	r := f.c.rep(t)
 	if p.r.k == kEmpty {
+		f.drop(p.v)
 		return place{kind: asValue, v: f.zeroEx(t), r: r, t: t}
 	}
 	switch p.kind {
@@ -496,11 +579,12 @@ func (f *fn) loadAs(p place) ex {
 	switch p.kind {
 	case atHeap:
 		if p.r.k == kEmpty {
+			f.drop(p.v)
 			return atom("0", 0, p.r)
 		}
 		if p.i >= 0 {
 			if p.r.k == kArray {
-				return ex{s: f.address(p).s, p: pAtom, st: 1, r: p.r}
+				return ex{s: f.address(p).s, p: pAtom, st: max(1, p.v.st), r: p.r}
 			}
 			return ex{s: f.c.fieldLoad(p.st, p.i) + "(" + p.v.s + ")", p: pAtom, st: max(1, p.v.st), r: p.r}
 		}
@@ -538,19 +622,21 @@ func (f *fn) loadAs(p place) ex {
 
 func (f *fn) mapKey(p place) (kr, vr *rep) { return f.c.rep(p.mt.Key()), f.c.rep(p.mt.Elem()) }
 
-// A key of one word goes in directly. Longer ones are laid out in the heap.
 func (c *ctx) find(kr *rep, m, k string) string {
-	if kr.size == 1 {
-		return "map_find(" + m + "," + c.toWord(kr, k) + ")"
-	}
-	return "map_find_wide(" + m + "," + c.wideKey(kr) + "(" + k + "))"
+	return c.lookup("find", kr, m, c.canonical(kr, k, "false"))
 }
 
 func (c *ctx) slot(kr *rep, m, k string) string {
+	return c.lookup("slot", kr, m, c.canonical(kr, k, "true"))
+}
+
+// lookup finds or makes the place of a canonical key. One word goes in
+// directly. Longer keys are laid out in the heap.
+func (c *ctx) lookup(how string, kr *rep, m, k string) string {
 	if kr.size == 1 {
-		return "map_slot(" + m + "," + c.toWord(kr, k) + ")"
+		return "map_" + how + "(" + m + "," + c.toWord(kr, k) + ")"
 	}
-	return "map_slot_wide(" + m + "," + c.wideKey(kr) + "(" + k + "))"
+	return "map_" + how + "_wide(" + m + "," + c.wideKey(kr) + "(" + k + "))"
 }
 
 func (c *ctx) wideKey(kr *rep) string {
@@ -597,6 +683,7 @@ func (f *fn) save(p place, v ex) {
 		f.discard(v)
 	case atHeap:
 		if p.r.k == kEmpty {
+			f.drop(p.v)
 			f.discard(v)
 			return
 		}
@@ -629,6 +716,10 @@ func (f *fn) save(p place, v ex) {
 		kr, vr := f.mapKey(p)
 		f.line("%s(%s,%s,%s)", f.c.mapSetter(kr, vr), p.m.s, p.k.s, v.s)
 	default:
+		if p.r.k == kEmpty {
+			f.discard(v)
+			return
+		}
 		f.line("trap(%s)", quote("assignment to a value"))
 	}
 }
@@ -642,14 +733,30 @@ func (f *fn) steady(p place) place {
 		}
 	case inMap:
 		p.m = f.spill(p.m, "m")
-		p.k = f.spill(p.k, "k")
+		p.k = f.spill(f.hold(p.k), "k")
 	}
 	return p
 }
 
 func (f *fn) indexValue(e ast.Expr) ex {
-	v := f.expr(e)
-	return f.toInt(v, f.c.rep(types.Typ[types.Int]))
+	return f.toInt(f.wholeNumber(e), f.c.rep(types.Typ[types.Int]))
+}
+
+// wholeNumber evaluates an index, a size or a shift count. Go also takes a constant
+// such as 2.0 there.
+func (f *fn) wholeNumber(e ast.Expr) ex {
+	if v := f.q.Info.Types[e].Value; v != nil && f.c.rep(f.typeOf(e)).k == kReal {
+		return f.integer(constant.ToInt(v), f.c.rep(types.Typ[types.Int]))
+	}
+	return f.expr(e)
+}
+
+// right evaluates the second operand of an operator.
+func (f *fn) right(op token.Token, e ast.Expr) ex {
+	if op == token.SHL || op == token.SHR {
+		return f.wholeNumber(e)
+	}
+	return f.expr(e)
 }
 
 func (f *fn) toInt(v ex, to *rep) ex {
@@ -718,7 +825,7 @@ func (f *fn) selector(e *ast.SelectorExpr) ex {
 		for i := range ps {
 			args = append(args, fmt.Sprintf("a%d", i))
 		}
-		l := f.c.closures[f.sigKey(ps, res)]
+		l := f.c.closures[callKey(ps, res)]
 		(*l)[len(*l)-1].call = call(f.c.load(rr, "f+1"), args)
 		maker := f.c.closureMaker(id, "bound_"+e.Sel.Name, []*rep{rr})
 		f.c.makerID[maker] = id
@@ -731,17 +838,6 @@ func (f *fn) selector(e *ast.SelectorExpr) ex {
 		return f.funcValue(e)
 	}
 	return atom("0", 0, repPtr)
-}
-
-func (f *fn) sigKey(ps []*rep, res *rep) string {
-	k := ""
-	for _, p := range ps {
-		k += "_" + p.sfx
-	}
-	if res.k != kUnit {
-		k += "_to_" + res.sfx
-	}
-	return k
 }
 
 // boundMethod evaluates a receiver and says how to call the method on it.
@@ -838,18 +934,27 @@ func (f *fn) methodOn(recv string, t types.Type, m *types.Func, index []int) fun
 func (f *fn) funcValue(e ast.Expr) ex {
 	sig, _ := f.typeOf(e).(*types.Signature)
 	name, ok := f.funcName(e)
+	key := name
+	call := func(args []string) string { return name + "(" + strings.Join(args, ",") + ")" }
+	if x, is := ast.Unparen(e).(*ast.SelectorExpr); !ok && is && f.q.Info.Selections[x] != nil {
+		// (*T).m for a method of T, or a method that T gets from a field.
+		t := f.typeOf(x.X)
+		o, index, _ := types.LookupFieldOrMethod(t, true, f.q.Info.Selections[x].Obj().Pkg(), x.Sel.Name)
+		name, key, ok = f.c.shortType(t)+"_"+x.Sel.Name, f.c.key(t)+"."+x.Sel.Name, true
+		call = func(args []string) string { return f.methodOn(args[0], t, o.(*types.Func), index)(args[1:]) }
+	}
 	if !ok || sig == nil {
 		return atom(f.trapValue(e, "function value %T", e), 2, repPtr)
 	}
 	ps, res := f.c.sigReps(sig)
-	key := "value:" + name + f.sigKey(ps, res)
+	key = "value:" + key + callKey(ps, res)
 	id, ok := f.c.valueIDs[key]
 	if !ok {
 		var args []string
 		for i := range ps {
 			args = append(args, fmt.Sprintf("a%d", i))
 		}
-		id = f.c.addClosure(ps, res, name+"("+strings.Join(args, ",")+")")
+		id = f.c.addClosure(ps, res, call(args))
 		f.c.valueIDs[key] = id
 	}
 	n := f.c.helper(fmt.Sprintf("closure:%d", id), "fn_"+name, func(n string) string {
@@ -910,7 +1015,7 @@ func (f *fn) index(e *ast.IndexExpr) ex {
 			return f.funcValue(e)
 		}
 	}
-	if b, ok := f.typeOf(e.X).Underlying().(*types.Basic); ok && b.Info()&types.IsString != 0 {
+	if isText(f.typeOf(e.X)) {
 		v := f.operands(func() ex { return f.expr(e.X) }, func() ex { return f.indexValue(e.Index) })
 		i := "usize(" + v[1].s + ")"
 		if v[1].lit {
@@ -934,7 +1039,7 @@ func (f *fn) slice(e *ast.SliceExpr) ex {
 			return f.indexValue(x)
 		}
 	}
-	if b, ok := t.Underlying().(*types.Basic); ok && b.Info()&types.IsString != 0 {
+	if isText(t) {
 		v := f.operands(func() ex { return f.expr(e.X) }, opt(e.Low), opt(e.High))
 		if e.High == nil {
 			return ex{s: "cut_from(" + v[0].s + "," + v[1].s + ")", p: pAtom, st: worst(v...), r: repText}
@@ -957,7 +1062,10 @@ func (f *fn) slice(e *ast.SliceExpr) ex {
 		size = f.c.rep(a.Elem()).size
 		base = func() ex {
 			p := f.expr(e.X)
-			return ex{s: fmt.Sprintf("Slice(%s,%d,%d)", f.c.elem(a.Elem()).first(p.at(pMul)), a.Len(), a.Len()), p: pAtom, st: p.st, r: repSlice}
+			check := f.c.helper("not nil", "not_nil", func(name string) string {
+				return "fn " + name + "(p:usize)->usize !{} = {\n  assert(p!=0,\"nil pointer to an array\")\n  p\n}"
+			})
+			return ex{s: fmt.Sprintf("Slice(%s,%d,%d)", f.c.elem(a.Elem()).first(check+"("+p.s+")"), a.Len(), a.Len()), p: pAtom, st: p.st, r: repSlice}
 		}
 	}
 	v := f.operands(base, opt(e.Low), opt(e.High), opt(e.Max))
@@ -1012,13 +1120,12 @@ func (f *fn) unary(e *ast.UnaryExpr) ex {
 
 func (f *fn) cond(e ast.Expr) ex { return f.expr(e) }
 
-// logic lowers && and || whose right side needs statements.
-func (f *fn) logic(e *ast.BinaryExpr) ex {
-	a := f.cond(e.X)
+// lazy joins two conditions with && or ||. The statements that the second one
+// needs only run when the first leaves the question open.
+func (f *fn) lazy(and bool, a ex, y func() ex) ex {
 	var b ex
 	n := f.fresh("both")
-	lines, _ := f.sub(func() { b = f.cond(e.Y) })
-	and := e.Op == token.LAND
+	lines, _ := f.sub(func() { b = y() })
 	if len(lines) == 0 {
 		delete(f.scopes[len(f.scopes)-1], n)
 		if and {
@@ -1041,7 +1148,7 @@ func (f *fn) logic(e *ast.BinaryExpr) ex {
 func (f *fn) binary(e *ast.BinaryExpr) ex {
 	switch e.Op {
 	case token.LAND, token.LOR:
-		return f.logic(e)
+		return f.lazy(e.Op == token.LAND, f.cond(e.X), func() ex { return f.cond(e.Y) })
 	case token.EQL, token.NEQ:
 		return f.equal(e)
 	case token.LSS, token.GTR, token.LEQ, token.GEQ:
@@ -1055,7 +1162,7 @@ func (f *fn) binary(e *ast.BinaryExpr) ex {
 		}
 		return ex{s: v[0].at(pCmp+1) + e.Op.String() + v[1].at(pCmp+1), p: pCmp, st: worst(v...), r: repBool}
 	}
-	v := f.operands(func() ex { return f.expr(e.X) }, func() ex { return f.expr(e.Y) })
+	v := f.operands(func() ex { return f.expr(e.X) }, func() ex { return f.right(e.Op, e.Y) })
 	return f.arith(e, e.Op, v[0], v[1])
 }
 
@@ -1067,13 +1174,25 @@ func (f *fn) arith(n ast.Node, op token.Token, a, b ex) ex {
 			if a.lit {
 				a = f.typed(a)
 			}
-			if k, _ := strconv.Atoi(b.s); k < r.bits {
-				return ex{s: a.at(pShl) + map[token.Token]string{token.SHL: "<<", token.SHR: ">>"}[op] + b.s, p: pShl, st: st, r: r}
+			k, _ := strconv.Atoi(b.s)
+			if op == token.SHR && r.signed {
+				k = min(k, r.bits-1) // Only the sign is left.
 			}
-			return ex{s: "0", p: pAtom, lit: true, r: r}
+			if k < r.bits {
+				return ex{s: a.at(pShl) + map[token.Token]string{token.SHL: "<<", token.SHR: ">>"}[op] + fmt.Sprint(k), p: pShl, st: st, r: r}
+			}
+			f.discard(a)
+			return f.typed(ex{s: "0", p: pAtom, lit: true, r: r})
 		}
 		dir := map[token.Token]string{token.SHL: "shl", token.SHR: "shr"}[op]
-		b = f.toInt(b, f.c.rep(types.Typ[types.Uint]))
+		if b.r.signed {
+			b = f.toInt(b, f.c.rep(types.Typ[types.Int]))
+			b.s = f.c.helper("shift count", "shift_count", func(n string) string {
+				return "fn " + n + "(n:isize)->usize !{} = {\n  assert(n>=0,\"negative shift amount\")\n  usize(n)\n}"
+			}) + "(" + b.s + ")"
+		} else {
+			b = f.toInt(b, f.c.rep(types.Typ[types.Uint]))
+		}
 		return ex{s: f.c.shifter(dir, r) + "(" + a.s + "," + b.s + ")", p: pAtom, st: st, r: r}
 	}
 	if a.lit && !b.lit {
@@ -1102,13 +1221,14 @@ func (f *fn) arith(n ast.Node, op token.Token, a, b ex) ex {
 		return ex{s: a.at(pAdd) + sp + op.String() + wrap + sp + b.at(pAdd+1), p: pAdd, st: st, r: r}
 	case token.MUL:
 		return ex{s: a.at(pMul) + sp + "*" + wrap + sp + b.at(pMul+1), p: pMul, st: st, r: r}
-	case token.QUO:
+	case token.QUO, token.REM:
 		if r.k == kReal && !b.lit {
 			return ex{s: "real_div(" + a.s + "," + b.s + ")", p: pAtom, st: st, r: r}
 		}
-		return ex{s: a.at(pMul) + "/" + b.at(pMul+1), p: pMul, st: st, r: r}
-	case token.REM:
-		return ex{s: a.at(pMul) + " % " + b.at(pMul+1), p: pMul, st: st, r: r}
+		if r.k == kInt && r.signed && (!b.lit || strings.Contains(b.s, "-")) {
+			return ex{s: f.c.divider(op, r) + "(" + a.s + "," + b.s + ")", p: pAtom, st: st, r: r}
+		}
+		return ex{s: a.at(pMul) + map[token.Token]string{token.QUO: "/", token.REM: " % "}[op] + b.at(pMul+1), p: pMul, st: st, r: r}
 	case token.AND:
 		return ex{s: a.at(pAnd) + " & " + b.at(pAnd+1), p: pAnd, st: st, r: r}
 	case token.OR:
@@ -1123,6 +1243,18 @@ func (f *fn) arith(n ast.Node, op token.Token, a, b ex) ex {
 	}
 	f.bad(n, "operator %s", op)
 	return a
+}
+
+// divider divides signed numbers. The smallest one stays as it is when it's
+// divided by -1, because its opposite doesn't fit.
+func (c *ctx) divider(op token.Token, r *rep) string {
+	want, minus, other := "quotient", "0 -% a", "a/b"
+	if op == token.REM {
+		want, minus, other = "remainder", "0", "a % b"
+	}
+	return c.helper(want+":"+r.name, want+"_"+r.sfx, func(name string) string {
+		return fmt.Sprintf("fn %s(a b:%s)->%s !{} = if b==-1 then %s else %s", name, r.name, r.name, minus, other)
+	})
 }
 
 func (c *ctx) shifter(dir string, r *rep) string {
@@ -1140,14 +1272,10 @@ func (c *ctx) shifter(dir string, r *rep) string {
 }
 
 func (f *fn) equal(e *ast.BinaryExpr) ex {
-	ne := e.Op == token.NEQ
 	wrap := func(s string, st int) ex {
 		return ex{s: s, p: pCmp, st: st, r: repBool}
 	}
-	op := "=="
-	if ne {
-		op = "!="
-	}
+	op := e.Op.String()
 	for _, xy := range [][2]ast.Expr{{e.X, e.Y}, {e.Y, e.X}} {
 		if f.isNil(xy[1]) {
 			v := f.expr(xy[0])
@@ -1165,26 +1293,54 @@ func (f *fn) equal(e *ast.BinaryExpr) ex {
 	if isIface(yt) && !isIface(xt) {
 		t = yt
 	}
-	v := f.operands(func() ex { return f.to(e.X, t) }, func() ex { return f.to(e.Y, t) })
+	look := f.to
+	if !f.q.calls(e) {
+		look = f.seen
+	}
+	v := f.operands(func() ex { return look(e.X, t) }, func() ex { return look(e.Y, t) })
 	if v[0].lit {
 		v[0], v[1] = v[1], v[0]
 		if v[0].lit {
 			v[0] = f.typed(v[0])
 		}
 	}
-	r := f.c.rep(t)
-	if r.k == kArray {
-		s := fmt.Sprintf("same_words(%s,%s,%d)", v[0].s, v[1].s, r.size)
-		if ne {
+	return f.compare(xt, yt, v[0], v[1], op)
+}
+
+// seen is to for a value that is only looked at. The arrays in a struct stay in
+// place then, so nothing may change them before that.
+func (f *fn) seen(e ast.Expr, t types.Type) ex {
+	from := f.typeOf(e)
+	r := f.c.rep(from)
+	if r.k != kStruct || !r.holdsArray() || isIface(t) {
+		return f.to(e, t)
+	}
+	p := f.place(e)
+	if p.kind != atHeap {
+		return f.convert(f.load(p), from, t)
+	}
+	return f.convert(ex{s: f.c.peek(r, f.address(p).s), p: pAtom, st: max(1, p.v.st), r: r}, from, t)
+}
+
+// compare tests two values after any conversion to an interface.
+func (f *fn) compare(xt, yt types.Type, x, y ex, op string) ex {
+	t := xt
+	if isIface(yt) {
+		t = yt
+	}
+	r, st := f.c.rep(t), worst(x, y)
+	if !r.plain() && !f.c.rep(xt).scalar() && !f.c.rep(yt).scalar() {
+		s := f.c.same(r, x.s, y.s)
+		if op == "!=" {
 			s = "!" + s
 		}
-		return ex{s: s, p: pUn, st: max(1, worst(v...)), r: repBool}
+		return ex{s: s, p: pUn, st: max(1, st), r: repBool}
 	}
+	p := pCmp + 1
 	if r.k == kBool {
-		// Comparisons do not chain.
-		return wrap(v[0].at(pAtom)+op+v[1].at(pAtom), worst(v...))
+		p = pAtom // Comparisons do not chain.
 	}
-	return wrap(v[0].at(pCmp+1)+op+v[1].at(pCmp+1), worst(v...))
+	return ex{s: x.at(p) + op + y.at(p), p: pCmp, st: st, r: repBool}
 }
 
 func (f *fn) assert(e *ast.TypeAssertExpr, ok bool) ex {

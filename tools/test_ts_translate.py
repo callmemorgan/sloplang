@@ -16,12 +16,70 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "tools/ts/translate"
 
 
+MISSING = """package main
+
+import (
+	"fmt"
+	"os"
+	"reflect"
+)
+
+func name(m reflect.Method) string { return m.Name }
+
+func main() {
+	fmt.Println("first")
+	if len(os.Args) > 1 {
+		fmt.Println("second")
+		fmt.Println(len(os.Args) > 5 && reflect.DeepEqual(os.Args, os.Environ()))
+		fmt.Println("never")
+	}
+	if len(os.Args) > 5 {
+		fmt.Println(name(reflect.Method{}))
+	}
+	fmt.Println("last")
+}
+"""
+
+
+# The library's tzdata needs something at once, and png needs it only to read a whole picture.
+STARTS = """package main
+
+import (
+	"bytes"
+	"fmt"
+	"image"
+	_ "image/png"
+	_ "time/tzdata"
+)
+
+func main() {
+	_, name, err := image.DecodeConfig(bytes.NewReader([]byte("\\x89PNG\\r\\n\\x1a\\n")))
+	fmt.Println(name, err)
+}
+"""
+
+EMBEDS = """package main
+
+import "embed"
+
+//go:embed go.mod
+var files embed.FS
+
+func main() { println(files.ReadFile("go.mod")) }
+"""
+
+
 def new_enough():
     if not shutil.which("go"):
         return False
     found = re.search(r"go(\d+)\.(\d+)", subprocess.run(["go", "env", "GOVERSION"], capture_output=True, text=True,
                                                         env={**os.environ, "GOTOOLCHAIN": "local"}).stdout)
     return bool(found) and (int(found[1]), int(found[2])) >= (1, 27)
+
+
+def by_heading(output):
+    """Split what a program prints at lines like `# map keys`, so that a failure names what went wrong."""
+    return dict(part.partition("\n")[::2] for part in f"start\n{output.decode()}".split("\n# "))
 
 
 @unittest.skipUnless(new_enough(), "needs Go 1.27")
@@ -37,10 +95,14 @@ class TranslateTests(unittest.TestCase):
             self.assertIn("Other modules use --no-verify", report)
             got = subprocess.run([built], capture_output=True, timeout=60, preexec_fn=translate.deep_stack)
         want = subprocess.run(["go", "run", package], cwd=module, capture_output=True, check=True)
-        self.assertEqual(got.stderr, b"")
+        self.assertEqual(got.stderr, want.stderr)
         self.assertEqual(got.returncode, 0)
-        self.assertEqual(got.stdout.decode(), want.stdout.decode())
         self.assertGreater(len(want.stdout), 200)
+        got, want = by_heading(got.stdout), by_heading(want.stdout)
+        self.assertEqual(list(got), list(want))
+        for name in want:
+            with self.subTest(name):
+                self.assertEqual(got[name], want[name])
 
     def test_language(self):
         self.check("basics")
@@ -51,6 +113,15 @@ class TranslateTests(unittest.TestCase):
     def test_bytes(self):
         """Bytes sit eight to a word, and copies can start anywhere in one."""
         self.check("bytes")
+
+    def test_wholes(self):
+        """Arrays, structs and values in interfaces are copied and compared by what they hold."""
+        self.check("whole")
+
+    def test_order(self):
+        """Calls run once and in Go's order, and each round of a loop has its own variables. Names, types,
+        errors and numbers that once went wrong are here too."""
+        self.check("order")
 
     def test_panics(self):
         """Panics that a recover asks for, forward gotos and channels."""
@@ -108,7 +179,7 @@ class TranslateTests(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), b"previous")
 
     def test_limits(self):
-        """A full stack or heap stops the program instead of overwriting the other."""
+        """A program without room stops with a clear message, and so does one that Go would stop."""
         with tempfile.TemporaryDirectory() as temp:
             built = pathlib.Path(temp) / "limits"
             result = subprocess.run([sys.executable, "-I", "-S", translate.__file__, SOURCE, "./testdata/limits",
@@ -117,10 +188,64 @@ class TranslateTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("Verified std.bounds.fits_range", result.stdout)
             self.assertIn("std.offsets", result.stdout)
-            for args, why in ((["deep"], "stack overflow"), ([], "translated heap exhausted. Rebuild with a larger --heap")):
-                done = subprocess.run([built, *args], capture_output=True, text=True, timeout=60, preexec_fn=translate.deep_stack)
-                self.assertEqual((done.returncode, done.stdout), (2, ""))
-                self.assertIn(why, done.stderr)
+            for args, why in ((["deep"], "stack overflow"), ([], "translated heap exhausted. Rebuild with a larger --heap"),
+                              (["nil"], "nil pointer to an array"), (["index"], "index out of range"), (["empty"], "index out of range"),
+                              (["inside"], "unsafe pointer into the middle of a word"),
+                              (["compare"], "an interface holds a type that has no =="),
+                              (["key"], "an interface holds a type that has no =="),
+                              (["shift"], "negative shift amount"), (["text"], "unsafe.String: len out of range"),
+                              (["target"], "errors: *target must be interface or implement error"),
+                              (["unlock"], "sync: unlock of unlocked mutex"), (["reader"], "sync: RUnlock of unlocked RWMutex"),
+                              (["writer"], "sync: Unlock of unlocked RWMutex"), (["done"], "sync: negative WaitGroup counter"),
+                              (["panic"], "Slop runtime error: panic"), (["start"], "Slop runtime error: panic"),
+                              (["go"], "Slop runtime error: panic"), (["exit"], "")):
+                with self.subTest(args=args):
+                    done = subprocess.run([built, *args], capture_output=True, text=True, timeout=60, preexec_fn=translate.deep_stack)
+                    self.assertEqual((done.returncode, done.stdout), (2 if why else 255, ""))
+                    self.assertIn(why, done.stderr)
+            done = subprocess.run([built, "reuse"], capture_output=True, text=True, timeout=60, preexec_fn=translate.deep_stack)
+            self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "yes\n", ""))
+
+    def with_problems(self, program):
+        """Translate a program that needs something the translator lacks, then run it without and with an argument."""
+        with tempfile.TemporaryDirectory() as temp:
+            temp = pathlib.Path(temp)
+            (temp / "go.mod").write_text("module trial\n\ngo 1.27\n")
+            (temp / "main.go").write_text(program)
+            report = translate.translate(temp, ".", temp / "trial", heap=1 << 20, cflags=["-O0"])
+            return report, *(subprocess.run([temp / "trial", *args], capture_output=True, text=True, timeout=60, preexec_fn=translate.deep_stack)
+                             for args in ([], ["more"]))
+
+    def test_untranslated(self):
+        """Code that can't be translated is reported, and only stops a program that gets there."""
+        report, fine, stopped = self.with_problems(MISSING)
+        self.assertEqual((fine.returncode, fine.stdout, fine.stderr), (0, "first\nlast\n", ""))
+        self.assertEqual((stopped.returncode, stopped.stdout), (2, "first\nsecond\n"))
+        self.assertIn("untranslated code at main.go:15", stopped.stderr)
+        self.assertIn(" 3 problems", report)
+        for line in ("main.go:15:35: no reflect.DeepEqual", "main.go:19:20: no such type", "main.go:9:6: no such type"):
+            self.assertIn(line, report)
+
+    def test_left_out(self):
+        """A package of Go's library starts without an init function that would stop the program."""
+        report, ran, _ = self.with_problems(STARTS)
+        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, "png unexpected EOF\n", ""))
+        self.assertIn("time/tzdata starts without this init function", report)
+        self.assertNotIn("png starts without", report)
+
+    def test_embedded_files(self):
+        """A variable for a whole tree of files is reported. The library test embeds single files."""
+        report, ran, _ = self.with_problems(EMBEDS)
+        self.assertIn("main.go:6:5: name files of type embed.FS", report)
+        self.assertEqual((ran.returncode, ran.stdout), (2, ""))
+
+    def test_names(self):
+        """A Go function never takes the name of one that Slop provides."""
+        provided = re.search(r"\nfn prelude\(.*?\n}\n", (ROOT / "compiler/compile.slop").read_text(), re.S)[0]
+        names = {name for line in re.findall(r'\b(?:service|native)\(.*,"([\w ]+)"\)', provided) for name in line.split()}
+        self.assertGreater(len(names), 100)
+        avoided = " ".join(re.findall(r"const (?:reservedWords|primitives) = `(.*?)`", (SOURCE / "ctx.go").read_text(), re.S))
+        self.assertEqual(names - set(avoided.split()), set())
 
 
 class CompareTests(unittest.TestCase):

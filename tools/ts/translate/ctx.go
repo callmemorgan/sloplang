@@ -8,7 +8,9 @@ import (
 	"go/types"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -21,8 +23,11 @@ type ctx struct {
 	throwing *throwing // nil when nothing catches a panic
 	tctx     *types.Context
 	keys     map[types.Type]string
-	reps     map[types.Type]*rep
-	repKeys  map[string]*rep
+	locals   map[string]*types.Named // types that generic functions declare inside, by key
+	// The type arguments of those functions.
+	localArgs map[*types.Named][]types.Type
+	reps      map[types.Type]*rep
+	repKeys   map[string]*rep
 
 	names  map[string]string // key to Slop name
 	taken  map[string]bool
@@ -55,13 +60,19 @@ type ctx struct {
 	asserts     map[string]*ifaceAssert
 	assertOrder []string
 
-	problems  map[string]int
+	problems  map[string]bool
+	notes     []string        // about problems, not printed yet
+	gaps      map[string]bool // the code in their place
 	valueIDs  map[string]int
 	initNames map[*types.Initializer]string
+	sameAny   bool // something compares interfaces
+	keyAny    bool // some map has them in its keys
 
 	current    string            // the function being translated
+	stubs      bool              // true while writing a stub
 	from       map[string]string // who first called each function
 	pkgFns     map[string][]string
+	uses       map[*types.Package]bool // packages with a function or variable that the program uses
 	globalFrom map[*types.Initializer]string
 }
 
@@ -94,18 +105,21 @@ type ifaceAssert struct {
 }
 
 func newCtx(p *program) *ctx {
-	c := &ctx{p: p, makerID: map[string]int{}, tctx: types.NewContext(), keys: map[types.Type]string{}, reps: map[types.Type]*rep{},
+	c := &ctx{p: p, makerID: map[string]int{}, tctx: types.NewContext(), keys: map[types.Type]string{}, locals: map[string]*types.Named{}, localArgs: map[*types.Named][]types.Type{}, reps: map[types.Type]*rep{},
 		repKeys: map[string]*rep{}, names: map[string]string{}, taken: map[string]bool{}, pkgOf: map[string]string{},
 		filled: map[string]bool{}, globals: map[*types.Var]int{}, inits: map[*types.Initializer]*pkg{},
 		typeIDs: map[string]int{}, boxed: map[int]bool{}, closures: map[string]*[]closure{}, sigs: map[string]*sigInfo{},
-		methods: map[string]*ifaceMethod{}, asserts: map[string]*ifaceAssert{}, problems: map[string]int{}, valueIDs: map[string]int{}, initNames: map[*types.Initializer]string{}, from: map[string]string{}, pkgFns: map[string][]string{}, globalFrom: map[*types.Initializer]string{}}
-	for _, w := range strings.Fields(reservedWords) {
+		methods: map[string]*ifaceMethod{}, asserts: map[string]*ifaceAssert{}, problems: map[string]bool{}, gaps: map[string]bool{}, valueIDs: map[string]int{}, initNames: map[*types.Initializer]string{}, from: map[string]string{}, pkgFns: map[string][]string{}, uses: map[*types.Package]bool{}, globalFrom: map[*types.Initializer]string{}}
+	for _, w := range strings.Fields(reservedWords + primitives) {
 		c.taken[w] = true
 	}
 	for _, m := range regexp.MustCompile(`(?m)^(?:fn|type) (\w+)`).FindAllStringSubmatch(runtimeText, -1) {
 		c.taken[m[1]] = true
 	}
-	c.taken["type_width"], c.taken["type_kind"], c.taken["type_name"], c.taken["go_kind"], c.taken["start"] = true, true, true, true, true
+	// finish and main write these.
+	for _, name := range strings.Fields("same_any same_inside canonical_any put_error zero_any type_width type_kind type_name go_kind type_comparable plain_type start") {
+		c.taken[name] = true
+	}
 	return c
 }
 
@@ -125,6 +139,14 @@ rfind_byte usize_max real_end core_require core_fold_ascii main baseline print_e
 scan_tree sum_files sum_chunks walk_files probe_files try_sum_chunks sum_files_limited sum_files_joined capture_in run_copies
 replace_durable stdin_is_pipe stdout_is_tty move clear find_byte find_bytes read_file map_file unescape
 G Slice Any R Status Report Exited Signalled LaunchError CaptureError TimedOut OutputLimit capture`
+
+// The compiler's other functions. Only functions have to avoid these names.
+const primitives = `
+count_byte div err_bytes err_line error_text find_any find_ascii_fold input_close input_error input_reopen mapping_bytes
+mapping_error monotonic_ms mul open_input pcre_available pcre_bytes_compile pcre_bytes_error pcre_compile pcre_error
+print_view read_into read_prefix real_path rem scan_tree_limited scan_tree_rules skip_any stat_path tree_blocks tree_bytes
+tree_depth tree_dev tree_empty tree_error tree_inode tree_kind tree_len tree_links tree_mode tree_mtime tree_mtime_ns
+tree_name tree_parent tree_path tree_size try_mapping unix_seconds unpack vec_clear vec_len vec_view view_bytes write_byte`
 
 func slopName(s string) string {
 	if s == "_" {
@@ -187,11 +209,74 @@ func (c *ctx) why(name string) string {
 
 func (c *ctx) problem(pos token.Pos, format string, args ...any) string {
 	m := fmt.Sprintf(format, args...)
-	if c.problems[m] == 0 {
-		fmt.Fprintf(os.Stderr, "%s: %s in %s\n", c.p.fset.Position(pos), m, c.why(c.current))
+	if at := fmt.Sprintf("%s: %s", c.p.fset.Position(pos), m); !c.problems[at] {
+		c.problems[at] = true
+		if c.current != "" {
+			at += " in " + c.why(c.current)
+		}
+		c.notes = append(c.notes, at)
 	}
-	c.problems[m]++
 	return m
+}
+
+// gap writes code that stops the program where something is missing.
+func (c *ctx) gap(why string) string {
+	s := "trap(" + quote(why) + ")"
+	c.gaps[s] = true
+	return s
+}
+
+// stops says whether a function can reach a gap through calls that name what
+// they call. Function values and methods of interfaces don't count.
+func (c *ctx) stops(name string) bool {
+	text := map[string]string{}
+	for _, s := range slices.Concat(c.helpers, c.funcs) {
+		head, _, _ := strings.Cut(s, "(")
+		text[strings.TrimPrefix(head, "fn ")] = s
+	}
+	words := regexp.MustCompile(`\w+`)
+	for next := []string{name}; len(next) > 0; next = next[1:] {
+		s := text[next[0]]
+		delete(text, next[0])
+		for gap := range c.gaps {
+			if strings.Contains(s, gap) {
+				return true
+			}
+		}
+		next = append(next, words.FindAllString(s, -1)...)
+	}
+	return false
+}
+
+func (c *ctx) tell() {
+	for _, s := range c.notes {
+		fmt.Fprintln(os.Stderr, s)
+	}
+	c.notes = nil
+}
+
+// unknown stops the translation of a statement that needs something that the
+// type checker didn't find. The overlay may lack that part of a package.
+type unknown struct {
+	at   token.Pos
+	name string
+}
+
+const lacking = "such type in the overlay"
+
+// giveUp reports why a statement or a function can't be translated.
+func (c *ctx) giveUp(at token.Pos, why any) {
+	if u, ok := why.(unknown); ok {
+		if u.at != token.NoPos {
+			at = u.at
+		}
+		c.problem(at, "no %s", u.name)
+		return
+	}
+	if os.Getenv("CRASH") != "" {
+		panic(why)
+	}
+	c.problem(at, "crash: %v", why)
 }
 
 // helper writes a function the first time that its key comes up.
@@ -216,6 +301,9 @@ func (c *ctx) toWord(r *rep, v string) string {
 			}
 		}
 	case kArray:
+		if r.partial() {
+			return fmt.Sprintf("word_get(self.h,%s)&%d", v, r.mask())
+		}
 		return "word_get(self.h," + v + ")"
 	}
 	switch r.k {
@@ -271,6 +359,19 @@ func (c *ctx) load(r *rep, at string) string {
 	return c.loader(r) + "(" + at + ")"
 }
 
+// peek is load for a value that is only looked at. Its arrays stay in place.
+func (c *ctx) peek(r *rep, at string) string {
+	if r.k == kArray {
+		return at
+	}
+	if !r.holdsArray() {
+		return c.load(r, at)
+	}
+	return c.helper("peek:"+r.sfx, r.sfx+"_seen", func(name string) string {
+		return "fn " + name + "(self:G,p:usize)->" + c.typeName(r) + " = " + c.build(r, "p", c.peek)
+	}) + "(" + at + ")"
+}
+
 func (c *ctx) loader(r *rep) string {
 	return c.helper("load:"+r.sfx, r.sfx+"_at", func(name string) string {
 		switch r.k {
@@ -279,7 +380,7 @@ func (c *ctx) loader(r *rep) string {
 		case kIface:
 			return "fn " + name + "(self:G,p:usize)->Any = Any(word_get(self.h,p),word_get(self.h,p+1))"
 		case kStruct:
-			return "fn " + name + "(self:G,p:usize)->" + c.typeName(r) + " = " + c.build(r, "p")
+			return "fn " + name + "(self:G,p:usize)->" + c.typeName(r) + " = " + c.build(r, "p", c.load)
 		}
 		return "fn " + name + "(self:G,p:usize)->" + r.name + " = " + c.fromWord(r, "word_get(self.h,p)")
 	})
@@ -292,14 +393,14 @@ func plus(p string, off int) string {
 	return fmt.Sprintf("%s+%d", p, off)
 }
 
-func (c *ctx) build(r *rep, p string) string {
+func (c *ctx) build(r *rep, p string, load func(*rep, string) string) string {
 	var b strings.Builder
 	b.WriteString(c.typeName(r) + "(")
 	for i, f := range r.fields {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		b.WriteString(c.load(f.r, plus(p, f.off)))
+		b.WriteString(load(f.r, plus(p, f.off)))
 	}
 	b.WriteByte(')')
 	return b.String()
@@ -310,6 +411,9 @@ func (c *ctx) store(r *rep, at, v string) string {
 	case kUnit, kEmpty:
 		return ""
 	case kArray:
+		if r.partial() {
+			return fmt.Sprintf("copy_bytes(%s,%s,%d)", byteAddress(at), byteAddress(v), r.n)
+		}
 		return fmt.Sprintf("copy_words(%s,%s,%d)", at, v, r.size)
 	}
 	if r == repByte {
@@ -400,6 +504,9 @@ func (c *ctx) typeID(t types.Type) int {
 	if id, ok := c.typeIDs[k]; ok {
 		return id
 	}
+	if strings.Contains(k, "invalid type") {
+		panic(unknown{name: lacking})
+	}
 	c.idTypes = append(c.idTypes, t)
 	id := len(c.idTypes)
 	c.typeIDs[k] = id
@@ -410,8 +517,24 @@ func (c *ctx) typeNumber(t types.Type) string {
 	id := c.typeID(t)
 	want := "t_" + c.shortType(t)
 	return c.helper(fmt.Sprintf("typeid:%d", id), want, func(name string) string {
-		return fmt.Sprintf("fn %s()->usize !{} = %d", name, id)
+		return fmt.Sprintf("fn %s()->usize !{} = %d", name, number(t, id))
 	}) + "()"
+}
+
+// simple is above the numbers of all types whose values are equal just when
+// their words in an interface are.
+const simple = 1 << 32
+
+func number(t types.Type, id int) int {
+	switch u := t.Underlying().(type) {
+	case *types.Pointer, *types.Chan:
+		return id
+	case *types.Basic:
+		if u.Info()&(types.IsFloat|types.IsComplex) == 0 {
+			return id
+		}
+	}
+	return simple + id
 }
 
 func (c *ctx) shortType(t types.Type) string {
@@ -536,6 +659,7 @@ func (c *ctx) fnRef(f *types.Func, targs []types.Type) string {
 		c.from[name] = c.current
 		if o.Pkg() != nil {
 			c.pkgFns[o.Pkg().Path()] = append(c.pkgFns[o.Pkg().Path()], name)
+			c.uses[o.Pkg()] = true
 		}
 		d := c.p.decls[o]
 		if d == nil || c.closed(o) {
@@ -552,6 +676,8 @@ func (c *ctx) fnRef(f *types.Func, targs []types.Type) string {
 }
 
 func (c *ctx) stub(name string, f *types.Func, e env, msg string) string {
+	c.stubs = true
+	defer func() { c.stubs = false }()
 	sig := c.subst(f.Type(), e).(*types.Signature)
 	var b strings.Builder
 	b.WriteString("fn " + name + "(self:G")
@@ -564,22 +690,28 @@ func (c *ctx) stub(name string, f *types.Func, e env, msg string) string {
 		fmt.Fprintf(&b, ",a%d:%s", i, c.typeName(c.rep(sig.Params().At(i).Type())))
 	}
 	r := c.tupleRep(sig.Results())
-	b.WriteString(")->" + c.typeName(r) + " = {\n  trap(" + quote(msg) + ")\n  " + c.zero(r) + "\n}")
+	b.WriteString(")->" + c.typeName(r) + " = {\n  " + c.gap(msg) + "\n  " + c.zero(r) + "\n}")
 	return b.String()
+}
+
+// callKey is the shape of a signature.
+func callKey(params []*rep, result *rep) string {
+	k := ""
+	for _, p := range params {
+		k += "," + p.sfx
+	}
+	if result.k != kUnit {
+		k += ",to," + result.sfx
+	}
+	return k
 }
 
 // Calls through function values go by the shape of the signature.
 func (c *ctx) dispatcher(params []*rep, result *rep) string {
-	k := ""
-	for _, p := range params {
-		k += "_" + p.sfx
-	}
-	if result.k != kUnit {
-		k += "_to_" + result.sfx
-	}
+	k := callKey(params, result)
 	n, ok := c.sigs[k]
 	if !ok {
-		n = &sigInfo{name: c.uniq("call:"+k, "call"+k), params: params, result: result}
+		n = &sigInfo{name: c.uniq("call:"+k, "call"+strings.ReplaceAll(k, ",", "_")), params: params, result: result}
 		c.sigs[k] = n
 		c.sigOrder = append(c.sigOrder, k)
 		c.closures[k] = &[]closure{}
@@ -588,16 +720,9 @@ func (c *ctx) dispatcher(params []*rep, result *rep) string {
 }
 
 func (c *ctx) addClosure(params []*rep, result *rep, call string) int {
-	k := ""
-	for _, p := range params {
-		k += "_" + p.sfx
-	}
-	if result.k != kUnit {
-		k += "_to_" + result.sfx
-	}
 	c.dispatcher(params, result)
 	c.nclosure++
-	l := c.closures[k]
+	l := c.closures[callKey(params, result)]
 	*l = append(*l, closure{c.nclosure, call})
 	return c.nclosure
 }
@@ -692,6 +817,7 @@ func (c *ctx) arm(im *ifaceMethod, id int, t types.Type) string {
 }
 
 func (c *ctx) finish() []string {
+	c.stubs = true // A call that needs a missing type never gets this far.
 	var out []string
 	for _, k := range c.methodOrder {
 		im := c.methods[k]
@@ -723,7 +849,7 @@ func (c *ctx) finish() []string {
 		out = append(out, "fn "+a.name+"(t:usize)->Bool !{} = "+strings.Join(ids, " || "))
 	}
 	// What fmt needs to know about a value.
-	var kinds, names, widths, goKinds strings.Builder
+	var kinds, names, widths, goKinds, uneven, plain strings.Builder
 	for _, id := range c.boxedList {
 		t := c.idTypes[id-1]
 		k := 0
@@ -749,14 +875,28 @@ func (c *ctx) finish() []string {
 			fmt.Fprintf(&widths, "  if t==%s { return %s }\n", c.typeNumber(t), w)
 		}
 		fmt.Fprintf(&goKinds, "  if t==%s { return %d }\n", c.typeNumber(t), goKind(t))
+		if id, ok := c.typeIDs[c.key(t.Underlying())]; ok && t != t.Underlying() {
+			fmt.Fprintf(&plain, "  if t==%s { return %d }\n", c.typeNumber(t), number(t, id))
+		}
+		if !types.Comparable(t) {
+			fmt.Fprintf(&uneven, "  if t==%s { return false }\n", c.typeNumber(t))
+		}
 		if k != 0 {
 			fmt.Fprintf(&kinds, "  if t==%s { return %d }\n", c.typeNumber(t), k)
 		}
-		fmt.Fprintf(&names, "  if t==%s { return %s }\n", c.typeNumber(t), quote(types.TypeString(t, func(p *types.Package) string { return p.Name() })))
+		fmt.Fprintf(&names, "  if t==%s { return %s }\n", c.typeNumber(t), quote(c.spell(t, false)))
 	}
 	out = append(out, "fn type_width(t:usize)->usize !{} = {\n"+widths.String()+"  0\n}")
 	out = append(out, "fn type_kind(t:usize)->isize !{} = {\n"+kinds.String()+"  0\n}", "fn type_name(t:usize)->Bytes !{} = {\n"+names.String()+"  \"<nil>\"\n}")
-	out = append(out, "fn go_kind(t:usize)->usize !{} = {\n"+goKinds.String()+"  0\n}")
+	out = append(out, "fn go_kind(t:usize)->usize !{} = {\n"+goKinds.String()+"  0\n}", "fn type_comparable(t:usize)->Bool !{} = {\n"+uneven.String()+"  true\n}")
+	out = append(out, "fn plain_type(t:usize)->usize !{} = {\n"+plain.String()+"  t\n}")
+	if c.filled["fn:"+helpers+".Zero"] {
+		out = append(out, c.zeros())
+	}
+	out = append(out, c.insides()...)
+	if c.filled["fn:errors.put"] {
+		out = append(out, c.putError())
+	}
 	for _, k := range c.sigOrder {
 		s := c.sigs[k]
 		var b strings.Builder
@@ -779,19 +919,170 @@ func (c *ctx) finish() []string {
 	return out
 }
 
+// putError writes the function that stores an error for errors.As. Each pointer
+// that can be a target has a branch with the types of error that fit.
+func (c *ctx) putError() string {
+	isError := types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
+	var errs []types.Type
+	for _, id := range c.boxedList {
+		if t := c.idTypes[id-1]; c.implements(t, isError) {
+			errs = append(errs, t)
+		}
+	}
+	var b strings.Builder
+	for _, id := range c.boxedList {
+		p, ok := c.idTypes[id-1].Underlying().(*types.Pointer)
+		if !ok || !isIface(p.Elem()) && !c.implements(p.Elem(), isError) {
+			continue
+		}
+		to, v := p.Elem(), "x"
+		if !isIface(to) {
+			v = c.unbox(c.rep(to), "x.v")
+		}
+		var fits []string
+		for _, t := range errs {
+			if types.AssignableTo(t, to) {
+				fits = append(fits, "x.t=="+c.typeNumber(t))
+			}
+		}
+		if len(fits) == 0 {
+			fits = []string{"false"}
+		}
+		fmt.Fprintf(&b, "  if to.t==%s {\n    if !(%s) { return 0 }\n", c.typeNumber(c.idTypes[id-1]), strings.Join(fits, " || "))
+		if s := c.store(c.elem(to), "to.v", v); s != "" {
+			b.WriteString("    " + s + "\n")
+		}
+		b.WriteString("    return 1\n  }\n")
+	}
+	return "fn put_error(self:G,to x:Any)->isize = {\n" + b.String() + "  -1\n}"
+}
+
+// zeros writes the function behind slop.Zero.
+func (c *ctx) zeros() string {
+	var b strings.Builder
+	for _, id := range c.boxedList {
+		t := c.idTypes[id-1]
+		r := c.rep(t)
+		if p, ok := t.Underlying().(*types.Pointer); ok {
+			to := c.elem(p.Elem())
+			fmt.Fprintf(&b, "  if t==%s { return Any(t,%s) }\n", c.typeNumber(t), to.first(fmt.Sprintf("alloc(%d)", max(1, to.size))))
+		} else if r.k == kSlice || r.k == kStruct || r.k == kArray {
+			fmt.Fprintf(&b, "  if t==%s { return Any(t,alloc(%d)) }\n", c.typeNumber(t), r.size)
+		}
+	}
+	return "fn zero_any(self:G,t:usize)->Any = {\n" + b.String() + "  Any(t,0)\n}"
+}
+
+// spell writes a type as package reflect does. With paths, each package has its
+// whole path, as it does in the type arguments of a generic type.
+func (c *ctx) spell(t types.Type, paths bool) string {
+	name := func(t types.Type) string { return c.spell(t, paths) }
+	of := func(p *types.Package) string {
+		if p == nil {
+			return ""
+		} else if paths && p.Name() != "main" {
+			return p.Path() + "."
+		}
+		return p.Name() + "."
+	}
+	list := func(t *types.Tuple, variadic bool) string {
+		var out []string
+		for v := range t.Variables() {
+			out = append(out, name(v.Type()))
+		}
+		if last := len(out) - 1; variadic {
+			out[last] = "..." + name(t.At(last).Type().(*types.Slice).Elem())
+		}
+		return "(" + strings.Join(out, ", ") + ")"
+	}
+	braces := func(word string, parts []string) string {
+		if len(parts) == 0 {
+			return word + " {}"
+		}
+		return word + " { " + strings.Join(parts, "; ") + " }"
+	}
+	switch t := types.Unalias(t).(type) {
+	case *types.Basic:
+		if t.Kind() == types.UnsafePointer {
+			return "unsafe.Pointer"
+		}
+		return types.Typ[t.Kind()].Name() // byte is uint8
+	case *types.Named:
+		var args []string
+		for _, a := range slices.AppendSeq(slices.Clone(c.localArgs[t]), t.TypeArgs().Types()) {
+			args = append(args, c.spell(a, true))
+		}
+		s := of(t.Obj().Pkg()) + t.Obj().Name()
+		if args != nil {
+			s += "[" + strings.Join(args, ",") + "]"
+		}
+		return s
+	case *types.Pointer:
+		return "*" + name(t.Elem())
+	case *types.Slice:
+		return "[]" + name(t.Elem())
+	case *types.Array:
+		return fmt.Sprintf("[%d]%s", t.Len(), name(t.Elem()))
+	case *types.Map:
+		return "map[" + name(t.Key()) + "]" + name(t.Elem())
+	case *types.Chan:
+		switch in, ok := types.Unalias(t.Elem()).(*types.Chan); {
+		case t.Dir() == types.RecvOnly:
+			return "<-chan " + name(t.Elem())
+		case t.Dir() == types.SendOnly:
+			return "chan<- " + name(t.Elem())
+		case ok && in.Dir() == types.RecvOnly:
+			return "chan (" + name(in) + ")"
+		}
+		return "chan " + name(t.Elem())
+	case *types.Signature:
+		s := "func" + list(t.Params(), t.Variadic())
+		switch t.Results().Len() {
+		case 0:
+			return s
+		case 1:
+			return s + " " + name(t.Results().At(0).Type())
+		}
+		return s + " " + list(t.Results(), false)
+	case *types.Struct:
+		var parts []string
+		for i := range t.NumFields() {
+			s := name(t.Field(i).Type())
+			if !t.Field(i).Embedded() {
+				s = t.Field(i).Name() + " " + s
+			}
+			if t.Tag(i) != "" {
+				s += " " + strconv.Quote(t.Tag(i))
+			}
+			parts = append(parts, s)
+		}
+		return braces("struct", parts)
+	case *types.Interface:
+		var parts []string
+		for m := range t.Methods() {
+			s := m.Name() + strings.TrimPrefix(name(m.Type()), "func")
+			if !m.Exported() {
+				s = of(m.Pkg()) + s
+			}
+			parts = append(parts, s)
+		}
+		return braces("interface", parts)
+	}
+	return t.String()
+}
+
 // Package variables have fixed addresses.
 func (c *ctx) global(v *types.Var) string {
 	if _, ok := c.globals[v]; !ok {
 		r := c.rep(v.Type())
 		c.globals[v] = c.globalNext
 		c.globalNext += max(r.size, 1)
+		c.uses[v.Pkg()] = true
 		q := c.p.pkgs[v.Pkg().Path()]
 		for _, in := range q.Info.InitOrder {
 			for _, l := range in.Lhs {
-				if l == v && c.inits[in] == nil {
-					c.inits[in] = q
-					c.globalFrom[in] = c.current
-					c.queue = append(c.queue, func() { c.initializer(in, q) })
+				if l == v {
+					c.start(in, q)
 				}
 			}
 		}
@@ -804,6 +1095,17 @@ func (c *ctx) global(v *types.Var) string {
 		c.consts = append(c.consts, fmt.Sprintf("fn %s()->usize !{} = %d", n, c.globals[v]))
 	}
 	return n + "()"
+}
+
+// start queues the code that sets a package variable, unless it's there already.
+func (c *ctx) start(in *types.Initializer, q *pkg) bool {
+	if c.inits[in] != nil {
+		return false
+	}
+	c.inits[in] = q
+	c.globalFrom[in] = c.current
+	c.queue = append(c.queue, func() { c.initializer(in, q) })
+	return true
 }
 
 func (c *ctx) constant(o *types.Const) string {

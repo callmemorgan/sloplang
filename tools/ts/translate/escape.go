@@ -20,7 +20,7 @@ import (
 // the translated heap never frees anything.
 type escapes struct {
 	files map[string]bool // files that the compiler reported on
-	moved map[string]bool // places of variables that need the heap
+	moved map[string]bool // lines and names of variables that need the heap
 	local map[string]bool // places of literals, method values and argument lists that do not
 }
 
@@ -51,7 +51,7 @@ func findEscapes(p *program, dir string, patterns ...string) (*escapes, error) {
 	in.Buffer(nil, 1<<24)
 	for in.Scan() {
 		at, text, ok := strings.Cut(in.Text(), ": ")
-		file, _, place := strings.Cut(at, ".go:")
+		file, where, place := strings.Cut(at, ".go:")
 		if !ok || !place {
 			continue
 		}
@@ -60,8 +60,11 @@ func findEscapes(p *program, dir string, patterns ...string) (*escapes, error) {
 			file = filepath.Join(dir, file)
 		}
 		e.files[file+".go"] = true
-		if strings.HasPrefix(text, "moved to heap: ") {
-			e.moved[at] = true
+		if name, ok := strings.CutPrefix(text, "moved to heap: "); ok {
+			// A place far to the right comes without its column. A variable
+			// of a generic function can come with the name of its package.
+			line, _, _ := strings.Cut(where, ":")
+			e.moved[file+".go:"+line+":"+name[strings.LastIndex(name, ".")+1:]] = true
 		} else if strings.HasSuffix(text, " does not escape") {
 			if _, seen := e.local[at]; !seen {
 				e.local[at] = true
@@ -77,7 +80,8 @@ var backward = regexp.MustCompile(`range slices\.Backward\((.+)\) \{`)
 
 // plainLoops makes an overlay for the Go build where loops over
 // slices.Backward go over the slice itself, as they do in the translation.
-// The loop body is then no longer a function that everything escapes into.
+// The loop body is then no longer a function that everything escapes into. The
+// rest of the line stays in its column, because the reports go by place.
 func plainLoops(p *program, temp string) (string, error) {
 	replace := map[string]string{}
 	for _, q := range p.all {
@@ -93,7 +97,7 @@ func plainLoops(p *program, temp string) (string, error) {
 			if !backward.Match(text) {
 				continue
 			}
-			text = append(backward.ReplaceAll(text, []byte("range $1 {")), "\nvar _ = slices.Backward[[]int]\n"...)
+			text = append(backward.ReplaceAll(text, []byte("range                ($1) {")), "\nvar _ = slices.Backward[[]int]\n"...)
 			replace[name] = filepath.Join(temp, fmt.Sprintf("%d.go", len(replace)))
 			if err := os.WriteFile(replace[name], text, 0o644); err != nil {
 				return "", err
@@ -110,7 +114,7 @@ func plainLoops(p *program, temp string) (string, error) {
 
 // inFrame says whether the value made at a place can live in the frame.
 func (f *fn) inFrame(at token.Pos) bool {
-	return f.c.escapes != nil && f.yield == nil && f.root != nil && f.c.escapes.local[f.c.p.place(at)]
+	return f.c.escapes != nil && f.yield == nil && f.root != nil && !f.c.p.renamed(at) && f.c.escapes.local[f.c.p.place(at)]
 }
 
 // onStack says whether a boxed variable of this function can live in its
@@ -121,9 +125,10 @@ func (f *fn) onStack(o types.Object, r *rep) bool {
 		return false
 	}
 	// Go copies a variable that no longer changes into a closure, where this
-	// translation keeps its address. So the closures have to stay local too.
-	if u.captured && !u.addr {
-		if u.inRange {
+	// translation keeps its address. So the closures have to stay local too. An
+	// address only counts for Go if it isn't taken in code that never runs.
+	if u.captured {
+		if u.inRange && !u.addr {
 			return false
 		}
 		for _, l := range u.lits {
@@ -132,11 +137,27 @@ func (f *fn) onStack(o types.Object, r *rep) bool {
 			}
 		}
 	}
-	// An array travels as its address, so it must not leave as a value.
-	if u.whole && r.holdsArray() {
+	// A return passes on the address of an array. Everything else copies it.
+	if u.returned && r.holdsArray() || f.c.p.renamed(o.Pos()) {
 		return false
 	}
-	return e.files[f.c.p.fset.Position(o.Pos()).Filename] && !e.moved[f.c.p.place(o.Pos())]
+	from, to := f.c.p.fset.Position(o.Pos()), f.c.p.fset.Position(o.Pos())
+	if u.clause != nil {
+		// The report puts the variable of a type switch at a type in its case.
+		from, to = f.c.p.fset.Position(u.clause.Case), f.c.p.fset.Position(u.clause.Colon)
+	}
+	for line := from.Line; line <= to.Line; line++ {
+		if e.moved[fmt.Sprintf("%s:%d:%s", from.Filename, line, o.Name())] {
+			return false
+		}
+	}
+	return e.files[from.Filename]
+}
+
+// renamed says that a //line comment gives a place another name, which need not
+// be the one in the compiler's report.
+func (p *program) renamed(at token.Pos) bool {
+	return p.fset.Position(at) != p.fset.PositionFor(at, false)
 }
 
 func (p *program) place(at token.Pos) string {
@@ -187,15 +208,19 @@ func (f *fn) finish(head string) string {
 	if f.res.k == kUnit {
 		fmt.Fprintf(&b, "  %s\n  leave_frame(frame)\n}\n", call)
 	} else {
-		fmt.Fprintf(&b, "  let result_:%s=%s\n  leave_frame(frame)\n  result_\n}\n", result, call)
+		name := "result_"
+		for strings.Contains(head, ","+name+":") {
+			name += "_"
+		}
+		fmt.Fprintf(&b, "  let %s:%s=%s\n  leave_frame(frame)\n  %s\n}\n", name, result, call, name)
 	}
 	b.WriteString("fn " + inner + "(self:G,frame:usize" + strings.TrimPrefix(head[open:], "(self:G") + strings.Join(f.out, "\n") + "\n}")
 	return b.String()
 }
 
 // wholes marks the variables whose value is used as a whole somewhere, or
-// whose arrays are.
-func (f *fn) wholes(root ast.Node, local func(*ast.Ident) types.Object, mark func(types.Object)) {
+// whose arrays are. It also says whether that's in a return.
+func (f *fn) wholes(root ast.Node, local func(types.Object) types.Object, mark func(o types.Object, returned bool)) {
 	info := f.q.Info
 	var path []ast.Node
 	ast.Inspect(root, func(n ast.Node) bool {
@@ -208,13 +233,16 @@ func (f *fn) wholes(root ast.Node, local func(*ast.Ident) types.Object, mark fun
 		if !ok || info.Uses[id] == nil {
 			return true
 		}
-		o := local(id)
+		o := local(info.Uses[id])
 		if o == nil {
 			return true
 		}
 		var e ast.Expr = id
+		returned := false
 		for i := len(path) - 2; i >= 0; i-- {
 			switch p := path[i].(type) {
+			case *ast.ReturnStmt:
+				returned = true
 			case *ast.ParenExpr:
 				e = p
 				continue
@@ -247,8 +275,12 @@ func (f *fn) wholes(root ast.Node, local func(*ast.Ident) types.Object, mark fun
 				if p.X == e {
 					return true
 				}
-			case *ast.StarExpr, *ast.IncDecStmt:
+			case *ast.StarExpr, *ast.IncDecStmt, *ast.BinaryExpr: // A comparison only looks at it.
 				return true
+			case *ast.RangeStmt:
+				if a, ok := f.typeOf(e).Underlying().(*types.Array); ok && p.X == e && !f.c.rep(a.Elem()).holdsArray() {
+					return true
+				}
 			case *ast.UnaryExpr:
 				if p.Op == token.AND {
 					return true
@@ -260,13 +292,15 @@ func (f *fn) wholes(root ast.Node, local func(*ast.Ident) types.Object, mark fun
 					}
 				}
 			case *ast.CallExpr:
-				if b, ok := ast.Unparen(p.Fun).(*ast.Ident); ok && (b.Name == "len" || b.Name == "cap") {
+				if builtin(f.q.Info, p.Fun, "len") || builtin(f.q.Info, p.Fun, "cap") {
 					return true
 				}
 			}
 			break
 		}
-		mark(o)
+		if f.c.rep(f.typeOf(e)).holdsArray() {
+			mark(o, returned)
+		}
 		return true
 	})
 }

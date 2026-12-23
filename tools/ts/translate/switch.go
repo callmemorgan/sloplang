@@ -28,6 +28,7 @@ func (f *fn) switchStmt(s *ast.SwitchStmt, label string) bool {
 		if tag.lit {
 			tag = f.typed(tag)
 		}
+		tag = f.hold(tag) // A case can call something that changes the array.
 		if tag.st > 0 || !isName(tag.s) {
 			tag = f.spill(ex{s: tag.s, p: tag.p, st: 1, r: tag.r}, "tag")
 		}
@@ -38,7 +39,13 @@ func (f *fn) switchStmt(s *ast.SwitchStmt, label string) bool {
 		a := arm{body: fallen(s.Body.List, i)}
 		for _, e := range cc.List {
 			if s.Tag == nil {
-				a.conds = append(a.conds, func() ex { return f.cond(e) })
+				a.conds = append(a.conds, func() ex {
+					v, b := f.cond(e), types.Typ[types.Bool]
+					if t := f.typeOf(e); isIface(t) {
+						return f.compare(b, t, f.convert(atom("true", 0, repBool), b, t), v, "==")
+					}
+					return v
+				})
 				continue
 			}
 			a.conds = append(a.conds, func() ex {
@@ -53,15 +60,12 @@ func (f *fn) switchStmt(s *ast.SwitchStmt, label string) bool {
 				}
 				et := f.typeOf(e)
 				l, v := tag, f.expr(e)
-				if isIface(tt) && !isIface(et) {
-					v = f.convert(v, et, tt)
-				} else if isIface(et) && !isIface(tt) {
+				if isIface(et) && !isIface(tt) {
 					l = f.convert(tag, tt, et)
+				} else {
+					v = f.convert(v, et, tt)
 				}
-				if v.r != nil && v.r.k == kBool {
-					return ex{s: l.at(pAtom) + "==" + v.at(pAtom), p: pCmp, st: max(tag.st, v.st), r: repBool}
-				}
-				return ex{s: l.at(pCmp+1) + "==" + v.at(pCmp+1), p: pCmp, st: max(tag.st, v.st), r: repBool}
+				return f.compare(tt, et, l, v, "==")
 			})
 		}
 		arms = append(arms, a)
@@ -142,15 +146,11 @@ func leaves(body []ast.Stmt) bool {
 }
 
 func (f *fn) armCond(a arm) ex {
-	vs := f.operands(a.conds...)
-	if len(vs) == 1 {
-		return vs[0]
+	v := a.conds[0]()
+	for _, g := range a.conds[1:] {
+		v = f.lazy(false, v, g)
 	}
-	var parts []string
-	for _, v := range vs {
-		parts = append(parts, v.at(pLor+1))
-	}
-	return ex{s: strings.Join(parts, " || "), p: pLor, st: worst(vs...), r: repBool}
+	return v
 }
 
 func (f *fn) armBody(a arm) bool {
@@ -247,17 +247,19 @@ func (f *fn) longChain(order []arm, last int, all []arm) {
 	}
 }
 
+// switched finds the value that a type switch looks at.
+func switched(s *ast.TypeSwitchStmt) ast.Expr {
+	if a, ok := s.Assign.(*ast.AssignStmt); ok {
+		return a.Rhs[0].(*ast.TypeAssertExpr).X
+	}
+	return s.Assign.(*ast.ExprStmt).X.(*ast.TypeAssertExpr).X
+}
+
 func (f *fn) typeSwitch(s *ast.TypeSwitchStmt, label string) bool {
 	if s.Init != nil {
 		f.stmt(s.Init, "")
 	}
-	var x ast.Expr
-	switch a := s.Assign.(type) {
-	case *ast.ExprStmt:
-		x = a.X.(*ast.TypeAssertExpr).X
-	case *ast.AssignStmt:
-		x = a.Rhs[0].(*ast.TypeAssertExpr).X
-	}
+	x := switched(s)
 	v := f.expr(x)
 	if v.st > 0 || !isName(v.s) {
 		v = f.spill(ex{s: v.s, p: v.p, st: 1, r: v.r}, "x")

@@ -79,6 +79,15 @@ fn int_real(x:isize)->f64 !{} = if x<0 then -real(int_word(0-%x)) else real(usiz
 fn real_int(x:f64)->isize !{} =
   if x<0.0 then (if real_fits(-x) && -x<9223372036854775808.0 then -isize(real_uint(-x)) else -9223372036854775808)
   else if real_fits(x) && x<9223372036854775808.0 then isize(real_uint(x)) else -9223372036854775808
+// The same for unsigned numbers and for those of up to 32 bits. Go leaves open
+// what a number that doesn't fit becomes. This is what it does on x86-64.
+fn real_word(x:f64)->usize !{} =
+  if x<9223372036854775808.0 then int_word(real_int(x))
+  else if real_fits(x) then real_uint(x) else 9223372036854775808
+fn real_short(x:f64)->isize !{} = {
+  let n=real_int(x)
+  if n < -2147483648 || n>2147483647 then -2147483648 else n
+}
 
 // Text in the heap is a number, the same one for the same bytes. Comparing is
 // faster than hashing, so words 44 to 59 keep recent long texts by length.
@@ -320,6 +329,8 @@ fn outside()->usize !{} = {
   assert(false,"index out of range")
   0
 }
+// within is the check in cell without the address.
+fn within(i n:isize)->usize !{} = if i>=0 && i<n then 0 else outside()
 fn part(s:Slice,a b:isize,w:usize)->Slice !{} = part_max(s,a,b,s.cap,w)
 fn part_from(s:Slice,a:isize,w:usize)->Slice !{} = part_max(s,a,s.len,s.cap,w)
 fn part_max(s:Slice,a b c:isize,w:usize)->Slice !{} = match subspan(s.at,a,b,c,s.cap,w) {
@@ -675,9 +686,17 @@ fn run_catching(self:G,list:usize)->Unit = {
   word_set(self.h,5,value)
 }
 fn recovered(self:G)->Any = {
-  let x=Any(word_get(self.h,4),word_get(self.h,5))
+  let kind=word_get(self.h,4)
+  if kind==0 { return Any(0,0) }
   word_set(self.h,4,0)
-  x
+  Any(kind,word_get(self.h,5))
+}
+// thrown is for a deferred function that only looks at the panic, which then
+// goes on. throw_again starts that panic once more.
+fn thrown(self:G)->Any = if word_get(self.h,4)==0 then Any(0,0) else Any(word_get(self.h,4),word_get(self.h,5))
+fn throw_again(self:G,x:Any)->Unit = {
+  word_set(self.h,2,x.t)
+  word_set(self.h,3,x.v)
 }
 fn run_defers(self:G,list:usize)->Unit = {
   for turn in 0..9223372036854775807 {

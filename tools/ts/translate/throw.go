@@ -2,8 +2,9 @@ package main
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
-	"strings"
+	"slices"
 )
 
 // Slop has no exceptions, and a panic normally stops the program. Some Go
@@ -20,38 +21,30 @@ import (
 // that asks for an interface such as error doesn't count: too much would throw.
 type throwing struct {
 	caught []types.Type
-	bodies map[ast.Node]*thrower // by *ast.FuncDecl or *ast.FuncLit
-	// The functions that a call through a value or an interface can reach.
+	bodies map[ast.Node]*thrower // by *ast.FuncDecl, *ast.FuncLit or *ast.RangeStmt
+	// What a call of a function value can reach, by type. A type that mentions
+	// a type parameter goes by its number of parameters instead.
 	values  map[string]bool
-	methods map[string][]types.Type // receivers by name and shape
-	loose   map[int]bool            // values by number of parameters
+	open    map[int]bool
+	loose   map[int]bool          // both kinds
+	methods map[string][]*thrower // by name
+	// Types that some struct embeds, so its methods can come from them, and the
+	// names of the methods that it can get from an interface in the same way.
+	embedded map[*types.TypeName]bool
+	borrowed map[string]bool
 	// Local variables that hold one function and are only ever called.
 	helpers map[types.Object]*ast.FuncLit
-	p       *program
+	c       *ctx
 }
 
 type thrower struct {
 	q      *pkg
 	calls  []*ast.CallExpr
+	loops  []*ast.RangeStmt // over functions
 	throws bool
-	stops  bool // a deferred function calls recover
-	sig    string
-	count  int
-	value  bool // used as a value
-	method string
-	recv   types.Type
-}
-
-func shape(sig *types.Signature) string {
-	var b strings.Builder
-	for i := 0; i < sig.Params().Len(); i++ {
-		b.WriteString(types.TypeString(sig.Params().At(i).Type(), nil) + ",")
-	}
-	b.WriteString(")")
-	for i := 0; i < sig.Results().Len(); i++ {
-		b.WriteString(types.TypeString(sig.Results().At(i).Type(), nil) + ",")
-	}
-	return b.String()
+	stop   token.Pos          // from here on, a deferred function recovers what is thrown
+	values []*types.Signature // the types it has where it's used as a value
+	method *types.Func
 }
 
 func builtin(info *types.Info, e ast.Expr, name string) bool {
@@ -70,28 +63,56 @@ func recovers(info *types.Info, e ast.Expr) bool {
 
 // findThrowing works out which functions can throw, or returns nil when
 // nothing in the program's own modules catches a type.
-func findThrowing(p *program) *throwing {
-	t := &throwing{bodies: map[ast.Node]*thrower{}, values: map[string]bool{}, methods: map[string][]types.Type{}, loose: map[int]bool{}, helpers: map[types.Object]*ast.FuncLit{}, p: p}
+func findThrowing(c *ctx) *throwing {
+	p := c.p
+	t := &throwing{bodies: map[ast.Node]*thrower{}, values: map[string]bool{}, open: map[int]bool{}, loose: map[int]bool{}, methods: map[string][]*thrower{}, embedded: map[*types.TypeName]bool{}, borrowed: map[string]bool{}, helpers: map[types.Object]*ast.FuncLit{}, c: c}
 	for _, q := range p.all {
 		if !q.Module {
 			continue
 		}
 		for _, f := range q.Files {
 			held := map[types.Object]bool{}
+			hold := func(to, from ast.Expr) {
+				if id, ok := to.(*ast.Ident); ok && id.Name != "_" && recovers(q.Info, from) {
+					held[q.Info.ObjectOf(id)] = true
+				}
+			}
+			ask := func(x ast.Expr, list ...ast.Expr) {
+				id, _ := ast.Unparen(x).(*ast.Ident)
+				if !recovers(q.Info, x) && (id == nil || !held[q.Info.ObjectOf(id)]) {
+					return
+				}
+				for _, e := range list {
+					if to := q.Info.Types[e]; isTypeParam(to.Type) {
+						t.caught = append(t.caught, p.typeArgs(types.Unalias(to.Type).(*types.TypeParam).Index())...)
+					} else if !to.IsNil() && !types.IsInterface(to.Type) {
+						t.caught = append(t.caught, to.Type)
+					}
+				}
+			}
+			assign := func(s ast.Stmt) {
+				if n, ok := s.(*ast.AssignStmt); ok && len(n.Lhs) == len(n.Rhs) {
+					for i, x := range n.Rhs {
+						hold(n.Lhs[i], x)
+					}
+				}
+			}
 			ast.Inspect(f, func(n ast.Node) bool {
 				switch n := n.(type) {
 				case *ast.AssignStmt:
-					if len(n.Lhs) == 1 && len(n.Rhs) == 1 && recovers(q.Info, n.Rhs[0]) {
-						if id, ok := n.Lhs[0].(*ast.Ident); ok {
-							held[q.Info.Defs[id]] = true
-						}
+					assign(n)
+				case *ast.ValueSpec:
+					for i, x := range n.Values {
+						hold(n.Names[i], x)
 					}
 				case *ast.TypeAssertExpr:
-					id, _ := ast.Unparen(n.X).(*ast.Ident)
-					if n.Type != nil && (recovers(q.Info, n.X) || id != nil && q.Info.Uses[id] != nil && held[q.Info.Uses[id]]) {
-						if to := q.Info.Types[n.Type].Type; !types.IsInterface(to) {
-							t.caught = append(t.caught, to)
-						}
+					if n.Type != nil {
+						ask(n.X, n.Type)
+					}
+				case *ast.TypeSwitchStmt:
+					assign(n.Init)
+					for _, cl := range n.Body.List {
+						ask(switched(n), cl.(*ast.CaseClause).List...)
 					}
 				}
 				return true
@@ -101,20 +122,26 @@ func findThrowing(p *program) *throwing {
 	if len(t.caught) == 0 {
 		return nil
 	}
-	used := map[types.Object]bool{}
+	used := map[types.Object][]*types.Signature{}
+	named := map[string][]*thrower{} // all methods by name
 	for _, q := range p.all {
 		for _, f := range q.Files {
+			ast.Inspect(f, func(n ast.Node) bool {
+				if s, ok := n.(*ast.StructType); ok {
+					t.embeds(q, s)
+				}
+				return true
+			})
 			for _, d := range f.Decls {
 				if fd, ok := d.(*ast.FuncDecl); ok && fd.Body != nil {
 					o, _ := q.Info.Defs[fd.Name].(*types.Func)
 					if o == nil {
 						continue
 					}
-					sig := o.Type().(*types.Signature)
 					b := t.scan(q, fd, fd.Body, used)
-					b.sig, b.count = shape(sig), sig.Params().Len()
-					if sig.Recv() != nil {
-						b.method, b.recv = o.Name()+"("+b.sig, sig.Recv().Type()
+					if fd.Recv != nil {
+						b.method = o
+						named[o.Name()] = append(named[o.Name()], b)
 					}
 				} else {
 					t.scan(q, d, d, used)
@@ -122,33 +149,46 @@ func findThrowing(p *program) *throwing {
 			}
 		}
 	}
-	for o := range used {
+	for o, as := range used {
 		if f, ok := o.(*types.Func); ok {
 			if b := t.bodies[p.decls[f]]; b != nil {
-				b.value = true
+				b.values = append(b.values, as...)
+			} else if r := f.Signature().Recv(); r != nil && types.IsInterface(r.Type()) {
+				for _, b := range named[f.Name()] {
+					b.values = append(b.values, as...)
+				}
 			}
 		}
 		delete(t.helpers, o)
 	}
 	for _, lit := range t.helpers {
-		t.bodies[lit].value = false
+		t.bodies[lit].values = nil
 	}
 	for again := true; again; {
 		again = false
 		for _, b := range t.bodies {
-			if b.throws || b.stops {
+			if b.throws {
 				continue
 			}
 			for _, c := range b.calls {
-				if t.call(b.q, c) {
-					b.throws, again = true, true
-					if b.value {
-						t.values[b.sig], t.loose[b.count] = true, true
+				b.throws = b.throws || (b.stop == 0 || c.Pos() < b.stop) && t.call(b.q, c)
+			}
+			for _, s := range b.loops {
+				b.throws = b.throws || (b.stop == 0 || s.Pos() < b.stop) && t.loop(b.q, s)
+			}
+			if b.throws {
+				again = true
+				for _, sig := range b.values {
+					n := sig.Params().Len()
+					t.loose[n] = true
+					if hasParam(sig) {
+						t.open[n] = true
+					} else {
+						t.values[t.c.spell(sig, true)] = true
 					}
-					if b.method != "" {
-						t.methods[b.method] = append(t.methods[b.method], b.recv)
-					}
-					break
+				}
+				if b.method != nil {
+					t.methods[b.method.Name()] = append(t.methods[b.method.Name()], b)
 				}
 			}
 		}
@@ -156,19 +196,47 @@ func findThrowing(p *program) *throwing {
 	return t
 }
 
-func (t *throwing) scan(q *pkg, key, body ast.Node, used map[types.Object]bool) *thrower {
+func (t *throwing) scan(q *pkg, key, body ast.Node, used map[types.Object][]*types.Signature) *thrower {
 	b := &thrower{q: q}
 	t.bodies[key] = b
-	called := map[*ast.Ident]bool{}
-	ast.Inspect(body, func(n ast.Node) bool {
+	if block, ok := body.(*ast.BlockStmt); ok {
+		for _, s := range block.List {
+			if d, ok := s.(*ast.DeferStmt); ok && b.stop == 0 && t.stopper(q, d.Call) {
+				b.stop = d.End()
+			}
+		}
+	}
+	called, whole, started := map[*ast.Ident]bool{}, map[*ast.Ident]ast.Expr{}, map[*ast.CallExpr]bool{}
+	var visit func(ast.Node) bool
+	visit = func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.FuncLit:
+			t.scan(q, n, n.Body, used).values = []*types.Signature{q.Info.TypeOf(n).(*types.Signature)}
+			return false
+		case *ast.SelectorExpr:
+			whole[n.Sel] = n
+		case *ast.GoStmt:
+			started[n.Call] = true // Its panic doesn't come back here.
+		case *ast.RangeStmt:
+			over := signature(q.Info.TypeOf(n.X))
+			if over == nil {
+				return true
+			}
+			// The function that the loop goes over calls the body.
+			for _, e := range []ast.Expr{n.Key, n.Value, n.X} {
+				if e != nil {
+					ast.Inspect(e, visit)
+				}
+			}
 			in := t.scan(q, n, n.Body, used)
-			sig := q.Info.TypeOf(n).(*types.Signature)
-			in.sig, in.count, in.value = shape(sig), sig.Params().Len(), true
+			in.values = []*types.Signature{signature(over.Params().At(0).Type())}
+			in.stop = 0 // Its deferred calls run at the end of the function.
+			b.loops = append(b.loops, n)
 			return false
 		case *ast.CallExpr:
-			b.calls = append(b.calls, n)
+			if !started[n] {
+				b.calls = append(b.calls, n)
+			}
 			switch f := ast.Unparen(n.Fun).(type) {
 			case *ast.Ident:
 				called[f] = true
@@ -188,45 +256,124 @@ func (t *throwing) scan(q *pkg, key, body ast.Node, used map[types.Object]bool) 
 					continue
 				}
 				if o := q.Info.Uses[id]; o != nil {
-					used[o] = true
+					used[o] = nil
 				} else if len(n.Rhs) == len(n.Lhs) {
 					if lit, ok := ast.Unparen(n.Rhs[i]).(*ast.FuncLit); ok {
 						t.helpers[q.Info.Defs[id]] = lit
 					}
 				}
 			}
-		case *ast.DeferStmt:
-			b.stops = b.stops || t.stopper(q, n.Call)
 		case *ast.Ident:
-			if o, ok := q.Info.Uses[n].(*types.Func); ok && !called[n] {
-				used[o.Origin()] = true
-			} else if v, ok := q.Info.Uses[n].(*types.Var); ok && !called[n] {
-				used[v] = true
+			if called[n] {
+				break
+			}
+			switch o := q.Info.Uses[n].(type) {
+			case *types.Func:
+				as := q.Info.TypeOf(n)
+				if e := whole[n]; e != nil {
+					as = q.Info.TypeOf(e) // A method expression also takes the receiver.
+				}
+				if in, ok := q.Info.Instances[n]; ok {
+					as = in.Type
+				}
+				if sig, ok := as.(*types.Signature); ok {
+					used[o.Origin()] = append(used[o.Origin()], sig)
+				}
+			case *types.Var:
+				used[o] = nil
 			}
 		}
 		return true
-	})
+	}
+	ast.Inspect(body, visit)
 	return b
 }
 
-// stopper says whether a deferred call has a recover of its own.
+// embeds notes where a struct can get its methods from.
+func (t *throwing) embeds(q *pkg, s *ast.StructType) {
+	for _, fd := range s.Fields.List {
+		if fd.Names != nil {
+			continue
+		}
+		to := q.Info.TypeOf(fd.Type)
+		if it, ok := to.Underlying().(*types.Interface); ok {
+			for m := range it.Methods() {
+				t.borrowed[m.Name()] = true
+			}
+		} else if n := recvNamed(to); n != nil {
+			t.embedded[n.Obj()] = true
+		}
+	}
+}
+
+// typeArgs lists the types that generic code in the program's own modules gets
+// for its type parameter i. Some may belong to other generic code.
+func (p *program) typeArgs(i int) (out []types.Type) {
+	for _, q := range p.all {
+		if !q.Module {
+			continue
+		}
+		for _, in := range q.Info.Instances {
+			if i < in.TypeArgs.Len() && !types.IsInterface(in.TypeArgs.At(i)) {
+				out = append(out, in.TypeArgs.At(i))
+			}
+		}
+	}
+	return out
+}
+
+// signature gives the function behind a type or a type parameter, if any.
+func signature(t types.Type) *types.Signature {
+	if p, ok := types.Unalias(t).(*types.TypeParam); ok {
+		return behind(p.Constraint())
+	}
+	sig, _ := t.Underlying().(*types.Signature)
+	return sig
+}
+
+// behind does the same for a constraint.
+func behind(t types.Type) *types.Signature {
+	switch u := t.Underlying().(type) {
+	case *types.Signature:
+		return u
+	case *types.Interface:
+		for e := range u.EmbeddedTypes() {
+			if list, ok := e.(*types.Union); ok {
+				e = list.Term(0).Type()
+			}
+			if sig := behind(e); sig != nil {
+				return sig
+			}
+		}
+	}
+	return nil
+}
+
+// stopper says whether a deferred call always reaches a recover of its own. It
+// looks no further than the first place where the code can branch.
 func (t *throwing) stopper(q *pkg, c *ast.CallExpr) bool {
 	var body *ast.BlockStmt
 	if lit, ok := ast.Unparen(c.Fun).(*ast.FuncLit); ok {
 		body = lit.Body
-	} else if o := called(q.Info, c); o != nil && t.p.decls[o.Origin()] != nil {
-		body, q = t.p.decls[o.Origin()].Body, t.p.home[o.Origin()]
+	} else if o := called(q.Info, c); o != nil && t.c.p.decls[o.Origin()] != nil {
+		body, q = t.c.p.decls[o.Origin()].Body, t.c.p.home[o.Origin()]
 	}
-	found := false
+	found, branched := false, false
 	if body != nil {
 		ast.Inspect(body, func(n ast.Node) bool {
-			if _, ok := n.(*ast.FuncLit); ok {
+			switch n := n.(type) {
+			case *ast.FuncLit:
 				return false
+			case *ast.BlockStmt:
+				branched = branched || n != body
+			case *ast.CaseClause, *ast.ReturnStmt, *ast.BranchStmt:
+				branched = true
+			case *ast.BinaryExpr:
+				branched = branched || n.Op == token.LAND || n.Op == token.LOR
+			case ast.Expr:
+				found = found || !branched && recovers(q.Info, n)
 			}
-			if e, ok := n.(ast.Expr); ok && recovers(q.Info, e) {
-				found = true
-			}
-			return true
+			return !branched && !found
 		})
 	}
 	return found
@@ -252,33 +399,43 @@ func called(info *types.Info, c *ast.CallExpr) *types.Func {
 	return nil
 }
 
-func hasParam(sig *types.Signature) bool {
-	found := false
-	var walk func(t types.Type, depth int)
-	walk = func(t types.Type, depth int) {
-		switch t := types.Unalias(t).(type) {
-		case *types.TypeParam:
-			found = true
-		case *types.Named:
-			for i := 0; i < t.TypeArgs().Len(); i++ {
-				walk(t.TypeArgs().At(i), depth+1)
+// hasParam says whether a type mentions a type parameter.
+func hasParam(t types.Type) bool {
+	switch t := types.Unalias(t).(type) {
+	case *types.TypeParam:
+		return true
+	case *types.Named:
+		for a := range t.TypeArgs().Types() {
+			if hasParam(a) {
+				return true
 			}
-		case *types.Signature:
-			for i := 0; i < t.Params().Len(); i++ {
-				walk(t.Params().At(i).Type(), depth+1)
-			}
-			for i := 0; i < t.Results().Len(); i++ {
-				walk(t.Results().At(i).Type(), depth+1)
-			}
-		case *types.Map:
-			walk(t.Key(), depth+1)
-			walk(t.Elem(), depth+1)
-		case interface{ Elem() types.Type }:
-			walk(t.Elem(), depth+1)
 		}
+	case *types.Tuple:
+		for v := range t.Variables() {
+			if hasParam(v.Type()) {
+				return true
+			}
+		}
+	case *types.Signature:
+		return hasParam(t.Params()) || hasParam(t.Results())
+	case *types.Struct:
+		for v := range t.Fields() {
+			if hasParam(v.Type()) {
+				return true
+			}
+		}
+	case *types.Interface:
+		for m := range t.Methods() {
+			if hasParam(m.Type()) {
+				return true
+			}
+		}
+	case *types.Map:
+		return hasParam(t.Key()) || hasParam(t.Elem())
+	case interface{ Elem() types.Type }:
+		return hasParam(t.Elem())
 	}
-	walk(sig, 0)
-	return found
+	return false
 }
 
 // call says whether a call can throw.
@@ -289,7 +446,7 @@ func (t *throwing) call(q *pkg, c *ast.CallExpr) bool {
 	}
 	if id, ok := fun.(*ast.Ident); ok {
 		if b, ok := q.Info.Uses[id].(*types.Builtin); ok {
-			return b.Name() == "panic" && t.catches(q.Info.TypeOf(c.Args[0]))
+			return b.Name() == "panic" && (t.catches(q.Info.TypeOf(c.Args[0])) || isTypeParam(q.Info.TypeOf(c.Args[0])))
 		}
 	}
 	if lit, ok := fun.(*ast.FuncLit); ok {
@@ -305,28 +462,59 @@ func (t *throwing) call(q *pkg, c *ast.CallExpr) bool {
 		return false
 	}
 	if o := called(q.Info, c); o != nil {
-		sig := o.Type().(*types.Signature)
-		if r := sig.Recv(); r != nil && (types.IsInterface(r.Type()) || isTypeParam(r.Type())) {
-			// A type parameter could stand for any of them.
-			it, sure := r.Type().Underlying().(*types.Interface)
-			for _, m := range t.methods[o.Name()+"("+shape(sig)] {
-				if _, ok := types.Unalias(m).(*types.Pointer); !ok {
-					m = types.NewPointer(m)
-				}
-				if !sure || isTypeParam(r.Type()) || types.Implements(m, it) {
-					return true
-				}
-			}
-			return false
+		if r := o.Signature().Recv(); r != nil && (types.IsInterface(r.Type()) || isTypeParam(r.Type())) {
+			return slices.ContainsFunc(t.methods[o.Name()], func(b *thrower) bool { return t.reaches(o, b.method) })
 		}
-		b := t.bodies[t.p.decls[o.Origin()]]
+		b := t.bodies[t.c.p.decls[o.Origin()]]
 		return b != nil && b.throws
 	}
-	sig, ok := tt.Underlying().(*types.Signature)
-	if !ok {
+	sig := signature(tt)
+	return sig != nil && t.value(sig)
+}
+
+// value says whether a call of a function value can throw.
+func (t *throwing) value(sig *types.Signature) bool {
+	n := sig.Params().Len()
+	return t.open[n] || t.values[t.c.spell(sig, true)] || hasParam(sig) && t.loose[n]
+}
+
+// reaches says whether a call of an interface's method can end up in m.
+func (t *throwing) reaches(o, m *types.Func) bool {
+	want, sig := o.Signature(), m.Signature()
+	if want.Params().Len() != sig.Params().Len() {
 		return false
 	}
-	return t.values[shape(sig)] || hasParam(sig) && t.loose[sig.Params().Len()]
+	to := recvNamed(sig.Recv().Type())
+	if hasParam(want) || hasParam(sig) || hasParam(want.Recv().Type()) || to.TypeArgs().Len() > 0 {
+		return true
+	}
+	if t.c.spell(want, true) != t.c.spell(sig, true) {
+		return false
+	}
+	it, ok := want.Recv().Type().Underlying().(*types.Interface)
+	if !ok || t.embedded[to.Obj()] || t.borrowed[o.Name()] {
+		return true
+	}
+	missing, _ := types.MissingMethod(types.NewPointer(to), it, true)
+	return missing == nil
+}
+
+// starts says whether setting a package variable can throw.
+func (t *throwing) starts(q *pkg, e ast.Expr) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		c, ok := n.(*ast.CallExpr)
+		found = found || ok && t.call(q, c)
+		_, lit := n.(*ast.FuncLit)
+		return !found && !lit
+	})
+	return found
+}
+
+// loop says whether a loop over a function can throw.
+func (t *throwing) loop(q *pkg, s *ast.RangeStmt) bool {
+	sig := signature(q.Info.TypeOf(s.X))
+	return sig != nil && (t.bodies[s] != nil && t.bodies[s].throws || t.value(sig))
 }
 
 func (t *throwing) catches(x types.Type) bool {
@@ -338,7 +526,8 @@ func (t *throwing) catches(x types.Type) bool {
 	return false
 }
 
-// checked follows a call that can throw with the way out.
+// checked follows a call that can throw with the way out. A panic in a go
+// statement ends the program, because nothing can catch it.
 func (f *fn) checked(e *ast.CallExpr, v ex) ex {
 	t := f.c.throwing
 	if t == nil || !t.call(f.q, e) {
@@ -350,18 +539,30 @@ func (f *fn) checked(e *ast.CallExpr, v ex) ex {
 	} else {
 		v = f.spill(v, "v")
 	}
-	f.line("if word_get(self.h,2)!=0 {")
-	f.ind++
-	f.unwind(e)
-	f.ind--
-	f.line("}")
+	if e == f.going {
+		f.line("%s", uncaught)
+	} else {
+		f.unwindIfThrown()
+	}
 	return v
 }
 
+// uncaught stops the program if a thrown value has nowhere left to go.
+const uncaught = "if word_get(self.h,2)!=0 { trap(\"panic\") }"
+
+func (f *fn) unwindIfThrown() {
+	f.line("if word_get(self.h,2)!=0 {")
+	f.ind++
+	f.unwind()
+	f.ind--
+	f.line("}")
+}
+
 // unwind leaves a function while a value is on its way up.
-func (f *fn) unwind(at ast.Node) {
+func (f *fn) unwind() {
 	if f.yield != nil {
-		f.line("trap(%s)", quote(f.bad(at, "panic in a loop over a function")))
+		f.line("return false") // The function that the loop goes over sees it next.
+		return
 	}
 	f.runDefers()
 	if f.res == nil || f.res.k == kUnit {
@@ -376,12 +577,12 @@ func (f *fn) unwind(at ast.Node) {
 // throw reports whether a panic is one that something catches.
 func (f *fn) throw(e *ast.CallExpr) bool {
 	t := f.c.throwing
-	if t == nil || !t.call(f.q, e) {
+	if t == nil || !t.catches(f.typeOf(e.Args[0])) {
 		return false
 	}
 	v := f.spill(f.to(e.Args[0], types.NewInterfaceType(nil, nil)), "thrown")
 	f.line("word_set(self.h,2,%s.t)", v.s)
 	f.line("word_set(self.h,3,%s.v)", v.s)
-	f.unwind(e)
+	f.unwind()
 	return true
 }

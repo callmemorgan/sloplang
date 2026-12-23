@@ -7,19 +7,6 @@ import (
 	"unicode/utf8"
 )
 
-type ScanState interface {
-	ReadRune() (r rune, size int, err error)
-	UnreadRune() error
-	SkipSpace()
-	Token(skipSpace bool, f func(rune) bool) (token []byte, err error)
-	Width() (wid int, ok bool)
-	Read(buf []byte) (n int, err error)
-}
-
-type Scanner interface {
-	Scan(state ScanState, verb rune) error
-}
-
 type scanText struct {
 	text     string
 	at, last int
@@ -81,7 +68,7 @@ func Sscan(text string, a ...any) (int, error) {
 	for i, x := range a {
 		v, ok := x.(Scanner)
 		if !ok {
-			return i, errors.New("can't scan type")
+			panic("fmt.Sscan only reads values that scan themselves")
 		}
 		if err := v.Scan(s, 'v'); err != nil {
 			return i, err
