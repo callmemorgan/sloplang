@@ -1574,6 +1574,43 @@ Slop proves these facts about the finished module for any memory contents, any a
 
 Slices can be `[u8]` or `Bytes`. A function can take several, and they can overlap. Its contract has to settle on one result for each input. [`--outcomes`](#see-what-a-contract-leaves-open) can show you a choice you left open. It assumes 64-bit sizes and searches in a different way, so the library build has the final say. The function can't have a `requires` clause, because nothing makes an outside caller respect it. The contract can't use `count_byte`, not even through a helper. Slop usually can't follow a loop with another loop inside. The code can't compare a slice with `==` yet. It also can't use a built-in search or test such as `contains`, `starts_with`, `find_byte` or `is_ascii`. Write a loop for those. Read [how the checker follows a loop](design/verification.md#loops-in-linked-code) for the details. This interface is new and might change.
 
+## Ship a library with its proof
+
+Rechecking a module needs its source files. Add `--certified` and the module carries its own sources and their proof, so anyone with Slop can check the file by itself. This [example library](examples/contracts/byte_search.slop) reads a byte, finds a byte and reads the start of a row. Only the first command needs [Zig](#development-setup).
+
+```sh
+./slop wasm examples/contracts/byte_search.slop --library locate --export peek --export row_start --no-z3 --certified -o build/bytes.wasm
+./slop verify build/bytes.wasm
+```
+
+`verify` works offline, without Z3, Zig or the original files. Your own copy of Slop checks the carried sources, replays their proof and compares the instructions with what the source returns. It never runs the module. The report quotes each contract, along with the functions and types it refers to from the file. Built-in names such as `contains` and `Option` keep their usual meaning, so the report leaves them out. It also says how far memory can grow and what you still have to trust. WebAssembly engines skip the evidence and load the file like any other module.
+
+This shows that the library keeps its own contracts. You may need different ones. Write down what you expect, with any body that compiles, such as `0`, and hold the library to it. This contract asks for the last match:
+
+```sh
+cat >build/wanted.slop <<'EOF'
+pub fn locate(in text:[u8],byte:u8)->usize !{}
+  ensures (out<=text.len && (out==text.len || text[out]==byte)
+           && all(0,text.len,|i| i>out ==> text[i]!=byte))
+= 0
+EOF
+./slop verify build/bytes.wasm --expect build/wanted.slop
+```
+
+The library returns the first match, so the check should fail and show an input where the two differ:
+
+```text
+build/wanted.slop:2:3 locate allows a result that your contract rules out
+ensures (out<=text.len && (out==text.len || text[out]==byte) && all(0,text.len,|i| i>out ==> text[i]!=byte))
+locate(text=[0, 0], byte=0)
+  → out=0
+This library gives out=0 here. Your contract rules that out too.
+```
+
+Change the last line of the contract to `&& all(0,out,|i| text[i]!=byte))` and the check passes. Only the contract counts. Slop never proves or runs the body. Your parameter names can differ, and you can write `text:Bytes` for `in text:[u8]`. A contract that allows every result fails the check because it asks for nothing.
+
+A certified library contains the full source of every module it uses, including private functions and comments, so make sure you want to share them. Nothing in the file says who built it. A different version of Slop can refuse a good file, because it may ask different proof questions. Rebuild the file with the version its readers use. [See how the check works](design/verification.md#libraries-with-their-own-evidence).
+
 ## Prove a product and a division
 
 [Area](examples/contracts/area.slop) multiplies two `u32` dimensions and returns the exact answer as a `u64`. Both dimensions have to be widened before multiplying.

@@ -451,6 +451,31 @@ Slop builds these modules without jump tables, which need data in memory. It als
 
 The [tests](../lab/test_wasm_loops.py) prove one search written with an index, with a moving address, with a countdown and two bytes at a time. They also prove functions that leave the search to a helper. They reject versions that return the last match, skip a byte, stop early, read past the end or never finish. Node then confirms that the reported inputs really fail. In a JSON report, `reads` counts the load instructions in each function that takes a slice, and `loops` counts the loops in each function that has any.
 
+### Libraries with their own evidence
+
+[`--certified`](../GUIDE.md#ship-a-library-with-its-proof) adds a custom section named `slop.evidence` after the code. It holds one [JSON document](../lab/bundle.py) with the exports, the target, the [source certificate](#source-proof-certificates) and the text of every module the library uses. [`slop verify`](../tools/verify.py) treats all of it as untrusted.
+
+1. Separate the evidence from the module. The document must use the exact spelling Slop writes, and no other section may follow the code.
+2. Write the carried sources to an empty private directory. The local compiler checks them there. A carried project file can't stand in for `std`.
+3. Rebuild every proof question from those sources and replay the certificate. It can supply answers, never questions.
+4. Check the instructions of each export against the source, using the rules in this section.
+5. With `--expect FILE`, [compare](#comparing-two-versions) the library's contracts with the ones in that file. The library must accept every input they allow and promise at least as much. They describe what a caller sees, so `Bytes` and `in [u8]` count as the same type, and a missing `state` effect doesn't matter. A contract that allows every result is refused. So is a function without `pub` that shares its name with an export, because nothing would compare it.
+
+The build runs the same check on the finished file before it replaces the output.
+
+| You still trust | You don't have to trust |
+| --- | --- |
+| Your copy of `slopc`, which reads the sources | Whoever built the file |
+| The Python verifier, which turns them into questions | The compiler and linker that produced the instructions |
+| The proof kernel and the WebAssembly model | Z3, or the search that found the proof |
+| Your WebAssembly engine, Python and computer | The names and comments in the file |
+
+Slop can't tell whether a contract asks for the right thing. That takes a person reading it, or `--expect` with a contract of their own. The report quotes each contract, along with the functions and types it refers to from the file. Built-in names such as `contains`, `Option` and `Overflow` keep their usual meaning, so the report leaves them out. In JSON, `refers_to` gives their full names, since two modules can use the same name for different things.
+
+A standard module that differs from the reader's copy produces a warning, because its names may not mean what the reader expects. The exit status is still 0, so scripts should check `warnings`. The file records no Slop version. A verifier that asks different questions rejects the certificate. Files can be up to 13 MiB with up to 256 modules. `verify` has no limit on time or memory, and a small hostile file can use a lot of both. Set your own limits if you check files from strangers automatically.
+
+The [tests](../lab/test_bundle.py) change each byte of the code and a sample of the bytes in the evidence, one at a time. They also edit the sources, proof, names and code. Slop must either refuse the file or make the same claims about it.
+
 ### What the checker reads
 
 The [binary reader](../lab/wasm_binary.py) checks the module structure, signatures, exports and the complete list of bodies. Every body must correspond to an export. A command exports `_start` and may call the WASI `proc_exit` service as its final action. A library has no `_start` and no imports. Neither form allows an automatic start section. The optional table and stack pointer are inaccessible to the supported instructions. Memory is too, unless the function takes a slice.

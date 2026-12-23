@@ -1,0 +1,34 @@
+use std.arithmetic.{Overflow}
+
+// A library that looks into its caller's bytes. Every function accepts any
+// arguments, so a program in another language can't misuse one.
+
+// Return the byte at i, or the fallback past the end.
+pub fn peek(in src:[u8],i:usize,fallback:u8)->u8 !{}
+  ensures out==(if i<src.len then src[i] else fallback)
+= if i<src.len then src[i] else fallback
+
+// Return the first position of a byte, or the length without one.
+pub fn locate(in src:[u8],needle:u8)->usize !{}
+  ensures (out<=src.len && (out==src.len || src[out]==needle)
+           && all(0,out,|i| src[i]!=needle))
+= {
+  for i in 0..src.len
+    invariant all(0,i,|j| src[j]!=needle) {
+    if src[i]==needle { return i }
+  }
+  src.len
+}
+
+// Return the first byte of a fixed-width row after a header, or the
+// fallback unless the whole table fits.
+pub fn row_start(in src:[u8],header width count index:usize,fallback:u8)->u8 !{}
+  ensures out==(if width>0 && index<count && header+count*width<=src.len
+                then src[header+index*width] else fallback)
+= {
+  if width==0 || index>=count || header>src.len { return fallback }
+  match count *? width {
+    Ok(size) => if size<=src.len-header then src[header+index*width] else fallback,
+    Err(e) => fallback
+  }
+}

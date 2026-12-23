@@ -22,7 +22,8 @@ print_help() {
         '       slop outline < FILE' \
         '       slop certify FILE [--library NAME] [--target native|wasm32-wasi] [--no-z3] [--json] (-o PROOF | --recheck PROOF)' \
         '       slop lib FILE [--no-z3 | --proof FILE] --export NAME [--export NAME ...] [--json] (-o LIBRARY | --recheck LIBRARY)' \
-        '       slop wasm FILE [--verify | --no-verify] [--no-z3 | --proof FILE] [--library NAME] [--export NAME ...] [--require-code-proof] [--json] [-o OUTPUT | --recheck MODULE]' \
+        '       slop wasm FILE [--verify | --no-verify] [--no-z3 | --proof FILE] [--library NAME [--certified]] [--export NAME ...] [--require-code-proof] [--json] [-o OUTPUT | --recheck MODULE]' \
+        '       slop verify LIBRARY.wasm [--expect CONTRACTS.slop] [--json]' \
         '       slop grep | fd | du | jq | awk | csv | diff | parallel | xargs [arguments...]' \
         '       slop --version' \
         '' \
@@ -43,6 +44,8 @@ print_help() {
         'Check, build, run, test and wasm require source verification by default.' \
         'Use --no-z3 to make a fresh proof with check, build, run, test, lib, wasm or focus --prove.' \
         'Use --proof FILE with check, build, run, lib or wasm to replay a saved certificate without Z3.' \
+        'Use --certified to put the sources and their proof inside a WebAssembly library.' \
+        'Verify checks such a library with your own copy of Slop. It needs no Z3, Zig or original sources.' \
         'Use --no-verify to skip proof explicitly. Native type, ownership and effect checks still run.' \
         'A verified native program drops overflow checks that its proof made redundant.' \
         'Use --keep-checks to retain them for a comparison.' \
@@ -103,13 +106,14 @@ case ${1-} in
         status=0
         wait "$child" || status=$?
         exit "$status" ;;
-    wasm|lib|certify)
+    wasm|lib|certify|verify)
         mode=$1
         shift
         python=${PYTHON:-"$root/.venv/bin/python"}
         if [ -z "${PYTHON:-}" ] && [ ! -x "$python" ]; then python=python3; fi
         if [ "$mode" = certify ]; then exec "$python" "$root/tools/certify.py" "$@"; fi
         if [ "$mode" = lib ]; then exec "$python" "$root/tools/library.py" "$@"; fi
+        if [ "$mode" = verify ]; then exec "$python" "$root/tools/verify.py" "$@"; fi
         exec "$python" "$root/tools/wasm.py" "$@" ;;
     outline)
         if [ "$#" -eq 2 ] && { [ "$2" = --help ] || [ "$2" = -h ]; }; then

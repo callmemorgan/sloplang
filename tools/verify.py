@@ -1,0 +1,341 @@
+"""Check a WebAssembly library against the Slop sources and proof it carries.
+
+Your own copy of Slop reads the sources, asks its own questions, replays the
+carried proof and checks the linked instructions. Nothing in the file is
+trusted or run. This needs no Z3, linker, network or original source files.
+"""
+
+import argparse
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import sys
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+if not __package__:
+    sys.path.insert(0, str(ROOT))
+
+from lab import baseline, bundle, certificates, codeproof, verified, wasm_proof
+from lab.contracts import Rejected
+from lab.focus_proof import assumptions, human, question_count
+from lab.induction import preorder
+
+
+# A comment is not a promise, and it could hide the end of a clause once
+# the lines are joined. Strings are the only place where spaces matter.
+TRIVIA = re.compile(r'("(?:[^"\\]|\\.)*")|(?:[ \t\r\n]|//[^\r\n]*)+')
+# How the instruction check tied each result to the source.
+TIES = {"definition": "The contract states this value directly.",
+        "unique_contract": "The contract allows only this value.",
+        "body": "Slop did not prove that the contract allows only this value. It compared the value with the "
+                "carried Slop body instead."}
+ASSUMED = (
+    "Your copy of Slop is right. That covers slopc, the Python verifier, the proof kernel and the "
+    "WebAssembly model.",
+    "Your engine runs WebAssembly the way that model describes.",
+    "Python and this computer work correctly.",
+)
+# A comparison normally looks at two versions of one program.
+BROKEN = {"stronger_precondition": "{} refuses an input that your contract allows",
+          "weaker_postcondition": "{} allows a result that your contract rules out"}
+LOCAL = {"same": "same as your copy", "different": "NOT the same as your copy",
+         "missing": "NOT in your copy of Slop"}
+
+
+def printable(text):
+    """Show untrusted text without letting it drive a terminal or reorder a line."""
+    text = text.encode("ascii", "backslashreplace").decode()
+    return re.sub(r"[\x00-\x1f\x7f]", lambda c: f"\\x{ord(c[0]):02x}", text)
+
+
+def claim(text):
+    return printable(TRIVIA.sub(lambda part: part[1] or " ", text).strip())
+
+
+def tidy(value, labels, key=None):
+    """Name carried modules by import path. The private directory means nothing to a reader."""
+    if isinstance(value, dict):
+        return {k: tidy(v, labels, k) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [tidy(v, labels) for v in value]
+    if not isinstance(value, str):
+        return value
+    for path, label in labels.items():
+        value = value.replace(path, label)
+    return claim(value) if key == "goal" else printable(value)
+
+
+def read(path):
+    if not path.is_file():
+        raise verified.Failure("bundle_input", f"expected a WebAssembly library, not {path}", 2)
+    with path.open("rb") as stream:
+        data = stream.read(bundle.MAX_FILE+1)
+    if len(data) > bundle.MAX_FILE:
+        raise verified.Failure("bundle_limit", "this file exceeds the size limit for a library with evidence")
+    return data
+
+
+def declaration(program, symbol):
+    """Find a function or data type by its resolved name. Generic instances share a declaration."""
+    if symbol in program.types.families:
+        symbol = next(ty for ty, item in program.types.instances.items() if item.template == symbol)
+    return next((group[symbol] for group in (program.functions, program.layouts, program.union_decls)
+                 if symbol in group), None)
+
+
+def references(program, fn):
+    """Resolve what a contract names, as its own module does. Two modules can mean different things."""
+    scope = program.types.visible[fn.file] | program.constructors[fn.file]
+    for name, _, _ in fn.params:
+        scope.pop(name, None)  # A parameter hides a type of the same name.
+    names = (scope.get(n.text) for clause in (*fn.pre, *fn.post) for n in preorder(clause) if n.kind == "NAME")
+    symbols = dict.fromkeys((*program.equations.header[fn.symbol], *names))
+    # Option and Overflow have no declaration here. The compiler accepts only one shape for each.
+    return [symbol for symbol in symbols if declaration(program, symbol)]
+
+
+def interface(program, symbol):
+    """Quote a declaration from the checked source, with the promises of a function."""
+    item = declaration(program, symbol)
+    source, node = program.sources[item.file], item.node
+    clauses, end, others = (), node.end, ()
+    if node.kind == "function":
+        _, _, result, *clauses, _ = node.args
+        end = next((c.end for c in clauses if c.kind == "effects"), result.end)
+        others = references(program, item)
+
+    def quote(start, end):
+        return claim(source[start:end].decode())
+
+    def name(symbol):
+        return symbol.split("_", 1)[1]
+
+    return {"name": name(symbol), "module": program.paths[item.file], "signature": quote(node.start, end),
+            **{kind: [quote(c.start+len(kind), c.end) for c in clauses if c.kind == kind]
+               for kind in ("requires", "ensures")},
+            "refers_to": [f"{program.paths[declaration(program, s).file]}.{name(s)}" for s in others]}
+
+
+def extent(pages):
+    """Pages of 64 KiB in the largest unit that needs no fraction."""
+    size = pages << 16
+    unit, scale = next(((u, n) for u, n in (("GiB", 30), ("MiB", 20), ("KiB", 10)) if size and not size % (1 << n)),
+                       ("bytes", 0))
+    return f"{size >> scale} {unit}"
+
+
+def exported(program, fn, row):
+    """Join one proved interface with what the instruction checker reports about it."""
+    # The claims in check() fit numbers passed by value and byte slices that
+    # a function only reads. A precondition or any other kind of pointer
+    # needs its own account of what a caller must do.
+    scalar = {*program.bounds, "Bool"}
+    slices = [name for name, ty, mode in fn.params if codeproof.byte_slice(ty, mode)]
+    if (fn.pre or fn.result not in scalar or
+            any(name not in slices and (mode != "values" or ty not in scalar) for name, ty, mode in fn.params)):
+        raise verified.Failure("bundle_profile", f"cannot describe how to call {fn.name} yet")
+    words = [", ".join(f"i{bits}" for bits in row[side]) for side in ("parameters", "results")]
+    return {**interface(program, fn.symbol), "wasm_signature": f"({words[0]}) -> {words[1]}", "slices": slices,
+            "reads": 0, "loops": 0, **{k: v for k, v in row.items() if k not in ("name", "file")}}
+
+
+def mentioned(program, exports):
+    """Find everything else that gives the printed contracts their meaning.
+
+    A type matters as much as a function. Only its declaration says which
+    field of Range(500,600) comes first.
+    """
+    seen = [fn.symbol for fn in exports]
+    for symbol in seen:
+        if symbol in program.functions:
+            seen.extend(s for s in references(program, program.functions[symbol]) if s not in seen)
+    return [interface(program, symbol) for symbol in seen[len(exports):]]
+
+
+def local_copy(module):
+    """A reader takes std names to mean their own library. Say whether they do."""
+    path = ROOT/module.file
+    if not path.is_file():
+        return "missing"
+    return "same" if path.read_bytes() == module.source else "different"
+
+
+def expect(program, exports, path, compiler):
+    """Hold the library to the contracts that the reader wrote. This needs no Z3 either."""
+    if not path.is_file():
+        raise verified.Failure("bundle_input", f"expected a Slop file with your contracts, not {path}", 2)
+    wanted = baseline.load(compiler, ROOT, path.absolute(), target=bundle.TARGET, prefer=exports,
+                           evidence=certificates.Evidence(no_z3=True))
+    names = [fn.base for fn in baseline.interface(wanted) if fn.symbol != "main"]
+    if not names:
+        raise verified.Failure("empty_baseline", f"{path} has no public function to look for", 2)
+    # A function can be public in its source and still be missing from the module.
+    for name in names:
+        if name not in exports:
+            raise verified.Failure("removed_function", f"this library does not export {name}")
+    # Without pub this would count as a helper, and nothing would hold the export to its contract.
+    for found in re.finditer(rb"^[ \t]*fn[ \t]+(\w+)", wanted.sources[0], re.M):
+        if (name := found[1].decode()) in exports:
+            raise verified.Failure("private_expectation", f"{path} describes {name} without pub. Write pub fn {name} "
+                                   "to check the library against it, or rename your helper", 2)
+    evidence = certificates.Evidence(no_z3=True)
+    try:
+        baseline.compare(program, wanted, evidence=evidence, names=names, linked=True)
+        # Ask every question again and replay the answers, as for the sources.
+        row = baseline.compare(program, wanted, evidence=certificates.Evidence(evidence.serialize()), names=names,
+                               linked=True)
+    except Rejected as exc:
+        fields = {k: v for k, v in exc.diagnostic.items() if k != "baseline_file"}
+        broken = BROKEN.get(fields["code"])
+        message = broken.format(fields["function"]) if broken else str(exc)
+        raise verified.Failure(fields["code"], message,
+                               fields=dict(fields, message=message, expected_file=str(path.absolute()))) from exc
+    return {"file": str(path), "sha256": sha256(wanted.sources[0]).hexdigest(), "functions": names,
+            "not_mentioned": [name for name in exports if name not in names], "obligations": row["obligations"]}
+
+
+def check(raw, compiler, expected=None):
+    """Return the engine's module, its proved interface and a report, or raise Failure.
+
+    The report is only text and numbers for a person or a script.
+    """
+    code, document = bundle.split(raw)
+    if document is None:
+        raise verified.Failure("bundle_missing", "this module carries no Slop evidence. Build it with ./slop wasm "
+                               "--certified, or use --recheck with its sources")
+    carried = bundle.decode(document)
+    entry = carried.modules[0]
+    with tempfile.TemporaryDirectory(prefix=".slop-verify-") as tmp:
+        work = Path(tmp).resolve()
+        files = {str(work/module.file): module for module in carried.modules}
+        labels = {path: module.path for path, module in files.items()} | {str(work): "the carried files"}
+        if expected is not None:
+            labels[str(expected.absolute())] = str(expected)
+        try:
+            bundle.unpack(carried.modules, work)
+            command = verified.command_for(compiler, ROOT, work/entry.file, work/"project", work/"std",
+                                           bundle.TARGET, subject=carried.exports[0])
+            evidence = certificates.Evidence(carried.certificate)
+            _, source, program = verified.prove_unit(command, library=True, evidence=evidence)
+            # The certificate fixes the contents of every module the program
+            # reads. This also refuses extra modules and files from elsewhere.
+            if [*zip(program.paths, program.sources, strict=True)] != [(p, m.source) for p, m in files.items()]:
+                raise verified.Failure("bundle_modules",
+                                       "the program does not consist of exactly the carried modules")
+            spec = codeproof.library_profile(program, carried.exports, wasm=True)
+            proof = wasm_proof.validate(code, spec)
+            least, most = (extent(proof[k]) for k in ("memory_pages", "memory_limit_pages"))
+            rows = {row["name"]: row for row in proof.pop("functions")}
+            exports = [exported(program, fn, rows[name]) for name, fn in spec.exports.items()]
+            definitions = mentioned(program, list(spec.exports.values()))
+            wanted = None if expected is None else expect(program, carried.exports, expected, compiler)
+        except Exception as exc:
+            # A hostile file can upset any of the checkers. Report every such
+            # failure in the usual way, without the private paths.
+            failed = (exc if isinstance(exc, verified.Failure) else
+                      verified.Failure("bundle_input", f"cannot check this library. {exc}", 2))
+            fields = tidy({k: v for k, v in failed.fields.items() if k != "revision"}, labels)
+            if fields["code"] in ("certificate_context", "certificate_invalid"):
+                fields["message"] += ". The file may be altered or come from a different version of Slop"
+            raise verified.Failure(fields["code"], fields["message"], failed.status, fields=fields) from exc
+    chosen = (f"The contracts in {wanted['file']} say what you want." if wanted else
+              "The contracts above are the ones you want. Names and comments prove nothing.")
+    modules = [{"path": m.path, "role": m.role, "sha256": sha256(m.source).hexdigest(),
+                **({"local_copy": local_copy(m)} if m.role == "std" else {})} for m in carried.modules]
+    warnings = [f"{m['path']} is {LOCAL[m['local_copy']]}. Names from it may not mean what you expect."
+                for m in modules if m.get("local_copy", "same") != "same"]
+    reads = any(row["slices"] for row in exports)
+    certificate = dict(source["certificate"], sha256=sha256(carried.certificate).hexdigest(),
+                       bytes=len(carried.certificate))
+    report = {
+        "version": 1, "verification": "bundle", "warnings": warnings, "artifact": "wasm_library",
+        "format": bundle.FORMAT, "target": bundle.TARGET, "usize_bits": source["usize_bits"],
+        "executable_sha256": sha256(raw).hexdigest(), "bytes": len(raw), "entry": entry.path,
+        "exports": exports, "definitions": definitions, "modules": modules, "certificate": certificate,
+        "executable_proof": proof, **({} if wanted is None else {"expected": wanted}),
+        "checked": [
+            "The carried sources meet their contracts. The carried proof answers "
+            f"{question_count(certificate)}, replayed without Z3.",
+            "Each exported function finishes and returns what its Slop source returns, for every input. " +
+            ("It traps if a slice reaches past the end of memory, and for no other reason." if reads else
+             "No input makes it trap."),
+            *(["A slice is two words, the address of its first byte and its length. A call reads only the bytes "
+               "inside its slices, whatever the rest of memory holds. Nothing in the module writes to memory."]
+              if reads else []),
+            "Narrow integer arguments use the low bits of their word, and a Bool argument is true unless its word "
+            "is zero. Results fill the whole word, and a Bool result is 0 or 1.",
+            "The module imports nothing, runs nothing when loaded and exports only these functions and its memory. " +
+            (f"Its memory has {least} and cannot grow." if least == most else
+             f"Its memory starts with {least} and can grow to {most}."),
+            *([] if wanted is None else [
+                f"The library keeps every promise that {wanted['file']} makes about {', '.join(wanted['functions'])}."]),
+        ],
+        "assumed": [*ASSUMED, f"{chosen} Nothing here says who built the file.",
+                    *(f"The proof of other carried functions {line[0].lower()}{line[1:]}."
+                      for line in assumptions(source) if line.startswith("Assumes"))],
+    }
+    return code, spec, tidy(report, labels)
+
+
+def describe(report):
+    lines = [f"WARNING {warning}" for warning in report["warnings"]]
+    if skipped := report.get("expected", {}).get("not_mentioned"):
+        lines.append(f"Your contracts say nothing about {', '.join(skipped)}")
+    lines += [f"Verified {printable(report['file'])} for {report['target']}, where usize has "
+              f"{report['usize_bits']} bits",
+              f"sha256 {report['executable_sha256']}"]
+
+    def show(row, *facts):
+        lines.extend(("", row["signature"]))
+        lines.extend(f"  {kind} {text}" for kind in ("requires", "ensures") for text in row[kind])
+        if row["refers_to"]:
+            lines.append(f"  Refers to {', '.join(row['refers_to'])}")
+        lines.extend(f"  {fact}" for fact in facts)
+
+    names = {m["path"]: m["path"] + (f", {LOCAL[m['local_copy']]}" if "local_copy" in m else "")
+             for m in report["modules"]}
+    for row in report["exports"]:
+        passing = [f"Pass {name} as its address and its length in bytes." for name in row["slices"]]
+        show(row, f"WebAssembly {row['wasm_signature']}", *passing, TIES.get(row["result_check"], row["result_check"]))
+    for row in report["definitions"]:
+        show(row, f"Not exported. A contract above refers to it. From {names[row['module']]}.")
+    lines += ["", "Sources in the file", *(f"  {name}" for name in names.values())]
+    for heading in ("checked", "assumed"):
+        lines += ["", {"checked": "Checked on this computer", "assumed": "Still assumed"}[heading]]
+        lines.extend(f"  {text}" for text in report[heading])
+    return "\n".join(lines)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="slop verify", description=__doc__, allow_abbrev=False)
+    parser.add_argument("file", type=Path, help="library built with slop wasm --library NAME --certified")
+    parser.add_argument("--expect", type=Path, metavar="CONTRACTS.slop",
+                        help="also check the library against contracts that you wrote")
+    parser.add_argument("--json", action="store_true", help="print one object instead of text")
+    args = parser.parse_args()
+    # Leave through the usual cleanup, so an interrupted check keeps no files.
+    for number in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        if signal.getsignal(number) in (signal.SIG_DFL, signal.default_int_handler):
+            signal.signal(number, lambda received, _: sys.exit(128+received))
+    try:
+        _, _, report = check(read(args.file), os.environ.get("SLOPC", ROOT/"build/slopc"), args.expect)
+    except verified.Failure as exc:
+        return verified.diagnose(exc, args.json, allow_skip=False)
+    except OSError as exc:
+        return verified.diagnose(verified.Failure("bundle_input", f"cannot check this library. {exc}", 2),
+                                 args.json, allow_skip=False)
+    report = {"file": str(args.file), **report}
+    if args.json:
+        print(json.dumps(report))
+    else:
+        human(describe(report), sys.stdout)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

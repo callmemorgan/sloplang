@@ -10,6 +10,7 @@ from .codeproof import MAX_EXPORTS
 
 
 MAGIC = b"\0asm\x01\0\0\0"
+EVIDENCE = "slop.evidence"
 MAX_SIZE = 1024 * 1024
 MAX_FUNCTIONS = MAX_EXPORTS + 1
 TYPES = {0x7f: 32, 0x7e: 64}
@@ -101,6 +102,30 @@ class Module:
     exits: bool
     pages: tuple  # the size of the memory at the start and at most
     bodies: dict
+
+
+def split(data):
+    """Take one slop.evidence section off the end. The rest is what an engine runs.
+
+    A caller that expects evidence asks for this first. read() still rejects
+    every custom section, so no other check can overlook one.
+    """
+    source = Reader(data)
+    if source.take(8) != MAGIC:
+        raise Invalid("expected a WebAssembly 1 module")
+    previous = 0
+    while not source.done():
+        start = source.pos
+        tag = source.byte()
+        section = source.block()
+        if tag == 0:
+            if previous != 10 or not source.done() or section.name() != EVIDENCE:
+                raise Invalid(f"only one custom section named {EVIDENCE} may follow the code")
+            return data[:start], section.data[section.pos:]
+        if tag <= previous:
+            raise Invalid(f"unexpected WebAssembly section {tag}")
+        previous = tag
+    return data, None
 
 
 def read(data, signatures):

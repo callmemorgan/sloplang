@@ -20,7 +20,7 @@ PLAIN = ("-fno-jump-tables", "-mllvm", "-unroll-runtime=false", "-mllvm", "-unro
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
-from lab import verified
+from lab import certificates, verified
 
 
 def standalone(code, spec):
@@ -79,18 +79,23 @@ def compile_module(zig, code, candidate, standalone_code):
         subprocess.run([*cc, "-s", "-o", candidate], input=code, check=True)
 
 
-def confirm(command, report, path, spec):
+def confirm(command, report, path, spec, *, saved=False):
     if not path.is_file() or path.is_symlink():
         raise verified.Failure("code_format", "expected a regular WebAssembly file")
+    # Only a finished library can carry evidence. A linker never adds any.
+    bundled = saved and spec.library
     if spec:
-        from lab import wasm_binary, wasm_proof
-        if path.stat().st_size > wasm_binary.MAX_SIZE:
+        from lab import bundle, wasm_binary, wasm_proof
+        if path.stat().st_size > (bundle.MAX_FILE if bundled else wasm_binary.MAX_SIZE):
             raise verified.Failure("code_format", "module exceeds the code proof size limit")
     raw = path.read_bytes()
     report["executable_sha256"] = sha256(raw).hexdigest()
     if spec:
+        code, evidence = bundle.split(raw) if bundled else (raw, None)
+        if evidence is not None:
+            report["evidence"] = {"bytes": len(evidence), "checked": False}
         verified.confirm(command, report["revision"])
-        report["executable_proof"] = wasm_proof.validate(raw, spec)
+        report["executable_proof"] = wasm_proof.validate(code, spec)
         if path.is_symlink() or path.read_bytes() != raw:
             raise verified.Failure("stale_context", "WebAssembly file changed during validation")
     elif not raw.startswith(b"\0asm\x01\0\0\0"):
@@ -99,11 +104,44 @@ def confirm(command, report, path, spec):
     verified.confirm_proof(report)
 
 
+def recorded(command):
+    """Prove a library with Z3 and keep every answer as a certificate that replays without it."""
+    evidence = certificates.Evidence()
+    code, report, program = verified.prove_unit(command, library=True, evidence=evidence)
+    data, _ = verified.replay_generated(command, report, evidence, library=True)
+    report["certificate"].update(sha256=sha256(data).hexdigest(), bytes=len(data))
+    return code, report, program, data
+
+
+def seal(report, candidate, document, compiler):
+    """Add the evidence, then check the exact file to publish the way a stranger will."""
+    from lab import bundle
+    from tools import verify
+
+    code = candidate.read_bytes()
+    data = bundle.attach(code, document)
+    candidate.write_bytes(data)
+    try:
+        _, _, checked = verify.check(verify.read(candidate), compiler)
+    except verified.Failure as exc:
+        message = f"the finished library does not verify on its own. {exc}"
+        raise verified.Failure(exc.fields["code"], message, exc.status,
+                               fields=dict(exc.fields, message=message)) from exc
+    if (sha256(code).hexdigest() != report["executable_sha256"] or candidate.read_bytes() != data
+            or checked["executable_sha256"] != sha256(data).hexdigest()):
+        raise verified.Failure("stale_context", "WebAssembly file changed during validation")
+    report["executable_sha256"] = checked["executable_sha256"]
+    report["bundle"] = {"format": checked["format"], "bytes": len(document), "modules": checked["modules"],
+                        "warnings": checked["warnings"]}
+
+
 def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as_json=False,
-          exports=(), require_code=False, recheck=None, proof=None, no_z3=False, library=None):
+          exports=(), require_code=False, recheck=None, proof=None, no_z3=False, library=None, certified=False):
     if not verify and (library is not None or exports or require_code or recheck is not None
                        or proof is not None or no_z3):
         raise ValueError("code proofs and exports require source verification")
+    if certified and (not verify or library is None or recheck is not None):
+        raise ValueError("a certified build needs a new library and source verification")
     if recheck is None and (output.suffix == ".slop" or source.resolve() == output.resolve()):
         raise ValueError("refusing to replace Slop source with a WebAssembly module")
 
@@ -113,9 +151,17 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
 
         if library is not None:
             codeproof.check_export_name(library)
+        if certified and std_root is None:
+            # Name the root so that each module's role is certain.
+            std_root = ROOT / "std"
         command = verified.command_for(compiler, ROOT, source.absolute(), root, std_root, TARGET,
                                        subject=library or "main")
-        code, report, program = verified.build_unit(command, library=library is not None, proof=proof, no_z3=no_z3)
+        if certified and proof is None and not no_z3:
+            code, report, program, certificate = recorded(command)
+        else:
+            code, report, program = verified.build_unit(command, library=library is not None, proof=proof,
+                                                        no_z3=no_z3)
+            certificate = certificates.packed(program.evidence.document) if certified else None
         if library is not None:
             spec = codeproof.library_profile(program, (library, *exports), wasm=True)
             report["artifact"] = "wasm_library"
@@ -125,12 +171,16 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
             # This invocation has no evidence of which C (if any) produced
             # a saved module. Report only identities we actually checked.
             del report["c_sha256"]
-            confirm(command, report, recheck, spec)
+            confirm(command, report, recheck, spec, saved=True)
             report["rechecked"] = str(recheck)
             return report
         if spec:
             code = standalone(code, spec)
             report["c_sha256"] = sha256(code).hexdigest()
+        if certified:
+            from lab import bundle
+            modules = bundle.collect(program, root or source.absolute().parent, std_root)
+            document = bundle.encode((library, *exports), modules, certificate)
         verified.check_destination(report, output)
     else:
         command = [compiler, "--target", TARGET, "--file", source.absolute(), "--no-verify"]
@@ -149,6 +199,9 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
         compile_module(zig, code, candidate, spec is not None)
         if verify:
             confirm(command, report, candidate, spec)
+            if certified:
+                seal(report, candidate, document, compiler)
+                verified.confirm(command, report["revision"])
             verified.check_destination(report, output)
         else:
             with candidate.open("rb") as stream:
@@ -156,6 +209,18 @@ def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as
                     raise ValueError("the linker did not write a WebAssembly module")
         os.replace(candidate, output)
     return report
+
+
+def note(report):
+    """Say what the evidence section contributes to this result."""
+    if "bundle" in report:
+        for warning in report["bundle"]["warnings"]:
+            print(f"WARNING {warning}")
+        size, modules = report["bundle"]["bytes"], len(report["bundle"]["modules"])
+        print(f'Carries {size} bytes of evidence, including the full source of {verified.count(modules, "module")}. '
+              "The finished file passes ./slop verify")
+    if "evidence" in report:
+        print("This check used the sources you named, not the evidence in the file")
 
 
 def main():
@@ -175,6 +240,8 @@ def main():
                         help="fail unless Slop can prove the linked command's behavior")
     parser.add_argument("--library", action="append", metavar="NAME",
                         help="prove a library with NAME as its first export, no main needed")
+    parser.add_argument("--certified", action="store_true",
+                        help="carry the sources and their proof in the library for ./slop verify")
     parser.add_argument("--export", action="append", default=[], metavar="NAME",
                         help="export a public function of scalars and byte slices and prove its instructions")
     parser.add_argument("--json", action="store_true", help="print a machine-readable build report")
@@ -189,6 +256,8 @@ def main():
     verify = args.policy != [False]
     if args.library and (len(args.library) != 1 or not verify):
         parser.error("use --library once with verification enabled")
+    if args.certified and (not args.library or args.recheck):
+        parser.error("use --certified to build a --library. Check the finished file with ./slop verify")
     if (args.proof or args.no_z3) and not verify:
         parser.error("a source proof cannot be combined with --no-verify")
     try:
@@ -196,9 +265,12 @@ def main():
         report = build(args.file, output, root=args.root, compiler=args.compiler, zig=args.zig,
                        std_root=args.std_root, verify=verify, as_json=args.json, exports=args.export,
                        require_code=args.require_code_proof, recheck=args.recheck,
-                       proof=args.proof, no_z3=args.no_z3, library=args.library[0] if args.library else None)
+                       proof=args.proof, no_z3=args.no_z3, library=args.library[0] if args.library else None,
+                       certified=args.certified)
         if verify:
             print(verified.describe(report, args.json))
+            if not args.json:
+                note(report)
         elif args.json:
             print(json.dumps(report))
         else:

@@ -73,3 +73,41 @@ jobs:
         run: make -s ${{ matrix.group }} CFLAGS=-O1 2>&1 | tee tests.log
       - name: Fail if a test was skipped
         run: "! grep 'skipped=' tests.log"
+
+  # One computer builds a library. Another one with a different processor then
+  # checks that file by itself, offline and without Z3 or a linker.
+  library:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build a library that carries its proof
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r lab/wasm-requirements.txt
+          make -s ready CFLAGS=-O1
+          ./slop wasm examples/contracts/byte_search.slop --library locate --export peek --export row_start --no-z3 --certified --zig .venv/lib/python3*/site-packages/ziglang/zig -o build/bytes.wasm
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: byte-search
+          path: build/bytes.wasm
+          if-no-files-found: error
+
+  recipient:
+    needs: library
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: byte-search
+          path: build
+      - name: Check it against another contract without a network
+        run: |
+          make -s ready CFLAGS=-O1
+          sudo unshare --net sudo -u "$USER" ./slop verify build/bytes.wasm --expect examples/contracts/newline.slop

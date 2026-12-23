@@ -336,8 +336,8 @@ def explain(info):
     source = info.get("file")
     pos = f'{info["file"]}:{info["line"]}:{info["column"]} ' if info.get("file") else ""
     name = info.get("instance", info.get("function"))
-    named = (name and (info.get("witness") == "executable" or "baseline_file" in info)
-             and info["message"].startswith(name+" "))
+    compared = "baseline_file" in info or "expected_file" in info
+    named = name and (info.get("witness") == "executable" or compared) and info["message"].startswith(name+" ")
     head = f"{name} — " if name and not named else ""
     lines = [pos + head + info["message"]]
     if info.get("goal"):
@@ -370,14 +370,17 @@ def explain(info):
         for head in info["loop_heads"]:
             lines.append(f'Loop at byte {head["start"]} admits {json.dumps(head["values"])}')
         lines.append("The invariant allows this state. An actual run might never reach it.")
-    if info.get("witness") == "contract" and "baseline_file" in info:
+    if info.get("witness") == "contract" and compared:
         replay = info["replay"]
+        # The reader of a library holds someone else's code to their own contract.
+        code, wanted, given = (("This library", "Your contract", "its own contract") if "expected_file" in info else
+                               ("Your code", "The baseline", "the new contract"))
         if "computed" in replay:
-            lines.append(f'Your code gives {show_outcomes(replay["computed"], source)} here. ' + (
-                "The baseline allows that, but the new contract does not promise it."
-                if replay["status"] == "not_reproduced" else "The baseline rules that out too."))
+            lines.append(f'{code} gives {show_outcomes(replay["computed"], source)} here. ' + (
+                f"{wanted} allows that, but {given} does not promise it."
+                if replay["status"] == "not_reproduced" else f"{wanted} rules that out too."))
         else:
-            lines.append(f'Could not run your code on this input: {replay["detail"]}')
+            lines.append(f'Could not run {code.lower()} on this input: {replay["detail"]}')
     elif info.get("witness") == "contract":
         replay = info["replay"]
         if replay["status"] == "reproduced":

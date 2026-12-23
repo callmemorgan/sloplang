@@ -28,7 +28,7 @@ Blood [published its compiler](https://github.com/anomalyco/blood/tree/6f9339d) 
 
 Can someone who receives a Slop program check what it does without trusting whoever built it? That takes three answers. Does the contract ask for the right behavior? Does the source keep that contract? Does the executable still do what the source says? This campaign covers all three. Its step numbers are provisional, and several steps can run at once.
 
-The first goal is a small byte-search library that carries its own evidence. It grows from five programs that already have source proofs. They [read a byte](../examples/contracts/peek.slop), [read a row](../examples/contracts/row_byte.slop), [find a byte](../examples/contracts/newline.slop), [search sorted bytes](../examples/contracts/lower_bound.slop) and [print the first line](../examples/contracts/first_line.slop).
+The first goal is a small byte-search library that carries its own evidence. It grows from five programs that already have source proofs. They [read a byte](../examples/contracts/peek.slop), [read a row](../examples/contracts/row_byte.slop), [find a byte](../examples/contracts/newline.slop), [search sorted bytes](../examples/contracts/lower_bound.slop) and [print the first line](../examples/contracts/first_line.slop). The [first version](../examples/contracts/byte_search.slop) reads a byte, finds a byte and reads the start of a row.
 
 | Step | Acceptance test |
 | --- | --- |
@@ -39,7 +39,7 @@ The first goal is a small byte-search library that carries its own evidence. It 
 | V36 · [Loops in linked code](verification.md#loops-in-linked-code) · Delivered | Prove `locate` for every input length, including its first state, each iteration, its progress and every exit. Reject a version that returns the last match. |
 | V37 · Dynamic storage | Prove allocation, growth, copying, ownership and cleanup. |
 | V38 · Components | Combine separately checked libraries without losing what each one guarantees. |
-| V39 · Programs that carry their evidence | Give the byte-search library to another computer. Check it there, offline, against the contract its user expects. Name everything the check still trusts. |
+| V39 · [Programs that carry their evidence](verification.md#libraries-with-their-own-evidence) · First library delivered | Give the byte-search library to another computer. Check it there, offline, against the contract its user expects. Name everything the check still trusts. |
 | V40 · Effects | Establish what a program does with files, output, failures and workers. |
 | V41 · The trusted core | Justify the checker's basic rules without relying on the checker. |
 | V42 onward · Check Slop with Slop | Verify more of the compiler and runtime in the language itself. |

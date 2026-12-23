@@ -558,7 +558,7 @@ def validate(data, spec):
     except errors as exc:
         codeproof.fail("code_unknown", f"could not decide a WebAssembly obligation. {exc}")
     entry = {} if spec.library else {"exit_status": spec.status, "exit_check": spec.exit_check}
-    return {"format": "wasm32-wasi", **entry, "memory_pages": module.pages[0],
+    return {"format": "wasm32-wasi", **entry, "memory_pages": module.pages[0], "memory_limit_pages": module.pages[1],
             **codeproof.engine(spec, count),
             "imports": ["wasi_snapshot_preview1.proc_exit"] if module.exits else [],
             "functions": checked, "obligations": sum(item["obligations"] for item in checked)}

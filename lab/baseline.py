@@ -14,6 +14,7 @@ import re
 # Load the proof cache before anything else that a proof uses.
 from .focus_proof import Failure, count, native
 from . import evaluate, proof_calls, storage
+from .codeproof import byte_slice
 from .contracts import (LOGIC, OPTIONS, SLICE_ELEMENTS, Check, Marker, Option, Outcome, Rejected, Slice, Union, values)
 from .data_types import Product
 from .output_logic import mentions
@@ -261,7 +262,7 @@ def begin(evidence, new, old):
     evidence.begin(unit, "baseline", False)
 
 
-def load(compiler, project, path, *, root=None, std_root=None, evidence=None, prefer=()):
+def load(compiler, project, path, *, root=None, std_root=None, target=None, evidence=None, prefer=()):
     """Read the declarations of a version. Its bodies stay unproved, since they promise nothing."""
     from .contracts import Program
     from .verified import command_for
@@ -272,7 +273,7 @@ def load(compiler, project, path, *, root=None, std_root=None, evidence=None, pr
     if not names:
         raise Failure("empty_baseline", f"{path} declares no function to compare", 2)
     subject = next((name for name in ("main", *prefer) if name in names), names[0])
-    command = command_for(compiler, project, path, root, std_root, subject=subject)
+    command = command_for(compiler, project, path, root, std_root, target, subject=subject)
     data = native([*command, "--proof-unit" if subject == "main" else "--proof-library"])
     del data["candidate_c"]
     return Program(data, evidence=evidence)
@@ -367,7 +368,7 @@ def counterpart(types, base):
                f"the new version never uses {base.name}, so there is no proof of it to compare")
 
 
-def signature(types, fn, base):
+def signature(types, fn, base, linked):
     """Arguments bind by position. Names may change, everything else must stay."""
     new, old, goal = types.new, types.old, heading(types.old, base)
 
@@ -376,6 +377,10 @@ def signature(types, fn, base):
             text, names = program.sources[f.file], group.args[:-1]
             mode, ty = text[group.start:names[0].start], text[names[-1].end:group.end].partition(b":")[2]
             yield from [(group, (mode+ty.strip()).decode())]*len(names)
+
+    def argument(ty, mode):
+        # Linked code gets the same address and length for either spelling.
+        return ("Bytes", "values") if linked and byte_slice(ty, mode) else (ty, mode)
 
     def require(ok, what, site, now, then):
         if not ok:
@@ -386,7 +391,7 @@ def signature(types, fn, base):
         new.reject(fn, fn.node.args[0], "changed_signature", f"{fn.name} takes "
                    f"{count(len(fn.params), 'argument')} instead of {len(base.params)}", goal=goal)
     for i, ((site, now), (_, then)) in enumerate(zip(slots(new, fn), slots(old, base), strict=True)):
-        (_, ty, mode), (_, prior, was) = fn.params[i], base.params[i]
+        (ty, mode), (prior, was) = argument(*fn.params[i][1:]), argument(*base.params[i][1:])
         require(mode == was and types.same(ty, prior, fn, site), f"parameter {i+1}", site, now, then)
     site = fn.node.args[2]
     require(types.same(fn.result, base.result, fn, site), "the result type", site,
@@ -394,7 +399,9 @@ def signature(types, fn, base):
     for name, _, _ in base.params:
         if name in old.output.writes[base.symbol]:
             old.reject(base, base.node.args[1], "stream_shadow", f"rename the parameter hiding {name}")
-    added = [label for label in fn.effects if label not in base.effects]
+    # A linked function changes only its own locals, so a caller never sees this effect.
+    unseen = ("state",) if linked else ()
+    added = [label for label in fn.effects if label not in (*base.effects, *unseen)]
     if added:
         new.reject(fn, fn.node.args[0], "added_effect", f"{fn.name} can now use {', '.join(added)}",
                    effects=fn.effects, effects_before=base.effects)
@@ -473,11 +480,26 @@ def promises(types, fn, base, source):
     return check.obligations
 
 
-def compare(new, old, *, evidence=None, names=None):
+def restricts(old, base):
+    """Slop refuses to prove a contract that allows every result. Nobody has proved this one yet."""
+    check = Question(old, base)
+    inputs = check.arguments()
+    for clause in base.pre:
+        check.add(check.predicate(clause, inputs))
+    changes, written = check.outcomes()
+    claim = check.ops.And(*[check.predicate(c, {**inputs, **changes, **written}, inputs) for c in base.post])
+    if not base.post or check.model(check.ops.Not(claim), base.post[0]) is None:
+        check.reject(base.post[0] if base.post else base.node.args[0], "vacuous_postcondition",
+                     f"the contract of {base.name} allows every result, so it asks for nothing")
+
+
+def compare(new, old, *, evidence=None, names=None, linked=False):
     """Raise the first broken promise in the order of the old source, or report what still holds.
 
     Both programs must use the expression builder that the evidence needs. The new one
-    has already passed verify(). Fresh evidence belongs to this comparison alone.
+    has already passed verify(). Fresh evidence belongs to this comparison alone. With
+    `linked`, a reader wrote the old contracts for a WebAssembly library. They describe
+    what a caller of the linked code sees, and no proof has looked at them before.
     """
     kernel = evidence is not None and evidence.uses_kernel
     if new.replaying != kernel or old.replaying != kernel:
@@ -506,11 +528,13 @@ def compare(new, old, *, evidence=None, names=None):
         rows = []
         for base in selected:
             fn = counterpart(types, base)
-            signature(types, fn, base)
+            signature(types, fn, base, linked)
             obligations = sum(invariant(types, *pair) for pair in types.refined)
             types.refined.clear()
             well_defined(old, base)
             obligations += promises(types, fn, base, source)
+            if linked:
+                restricts(old, base)
             silent = [s for s in old.output.writes[base.symbol] if not any(s in mentions(c) for c in base.post)]
             rows.append({
                 "name": fn.name, "file": new.paths[fn.file], "obligations": obligations,
