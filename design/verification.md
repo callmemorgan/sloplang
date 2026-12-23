@@ -670,6 +670,25 @@ When Focus publishes a proof snapshot, it also tries to clean up private proof t
 
 Use a trusted directory accessible only to its owner. Checksums detect corruption, though anyone who can replace the cache could supply a false result. The cache stores no [proof certificates](#source-proof-certificates). Leave off `--cache-dir` for a fresh run.
 
+## Map writes in the translated runtime
+
+[Run the map checks](../GUIDE.md#check-maps-in-a-translated-program) to verify selected Slop helpers in the [Go translator](../tools/ts/translate/README.md). The [checker](../lab/prove_ts_maps.py) reads the selected definitions from [runtime.slop](../tools/ts/translate/runtime.slop) with Slop’s native parser. It type-checks them together and asks Z3 to find a counterexample to each claim. Each case needs a reachable starting state. An unknown answer or an operation outside the [supported expressions](../lab/ts_heap.py) stops the check.
+
+A map has an eight-word header, an array of entries and, when it can hold more than eight entries, a lookup table. Every table word holds two 32-bit entry numbers. Zero means an empty slot. Deleted entries also have a separate set of bits.
+
+| Operation | What the proof checks |
+| --- | --- |
+| Create a map | The header has room for the key and value widths. They decode to the requested sizes, with one word reserved for an entry when both sizes are zero. |
+| Clear a map | A nil map returns without a read. A small map skips the absent table. A dense clear writes exactly the table. A sparse clear hashes only existing entries and updates only the selected half of a table word. |
+| Probe or insert | The first slot and each subsequent slot stay in bounds for any hash. Writing an entry number into an empty slot preserves the other half of the word. |
+| Release deletion bits | The bit count rounds up to whole words. Releasing a block skips nil and single-word blocks. Other releases update the block head and the free list for its size. |
+
+The proof uses 64-bit unsigned arithmetic and adds separate checks for operations that would trap. For a table access, it first proves that the offset fits inside the block. It then uses mathematical integers to prove that adding the base address cannot overflow. It also checks the multiplication in the entry address. For the probing loops the checker proves the initial slot is in bounds. It then checks a step from any valid slot. The size-class loop has a fixed limit of 63 iterations, so the checker follows each one.
+
+The starting map must have a valid layout. Its blocks must fit in the heap, be disjoint from other live storage and lie past the 128 words reserved for the runtime. The used count must fit the capacity, which is at most 2³¹ entries. The proof trusts the parser, the model of Slop operations, Z3 and the reviewed [C word accessors](../bootstrap/collections.h). A change to the accessors requires a fresh review.
+
+[Regression tests](../lab/test_prove_ts_maps.py) confirm that the checker catches a missing table guard, a shifted slot offset and the old zero-width calculation. The checks cover these helpers under their stated assumptions. They do not prove that every caller meets those assumptions, that the heap always has room, that a lookup finds its key, or that the entire translated compiler is correct.
+
 ## Report storage and cleanup
 
 Run `make prove-report` after [setting up the lab](../GUIDE.md#development-setup). It checks one program, [the report](../examples/report.slop), with the current compiler. This is a separate experiment from `focus --prove`. The standalone example can still run with `--no-verify`.

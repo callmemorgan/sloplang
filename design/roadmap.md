@@ -78,6 +78,7 @@ A program should say what it promises and carry enough information for the compi
 | V30a · [Exact export results](verification.md#exact-export-results) · Delivered | Prove that each supported scalar export returns the same value as its source on every input. Accept equivalent instructions. Reject a changed answer that still meets the written contract. |
 | V30b · [Structured helper values](../GUIDE.md#check-a-retry-delay-through-two-helpers) · Delivered | Follow a parser's result and an optional delay through a scalar export. Reject a stale result at 60 seconds and show that unused payloads cannot affect the answer. |
 | V30c · [Exit status from the body](../GUIDE.md#check-the-exit-status-when-a-contract-allows-a-choice) · Delivered | Check the actual exit byte when the contract permits several answers. Reject a stale binary after a helper changes, including on a cache hit. |
+| V31a · [Map writes in the translated runtime](verification.md#map-writes-in-the-translated-runtime) · Delivered | Check entry widths, table slots and clearing writes under the map layout assumptions. Detect an empty entry with no storage or an access to an absent table. |
 
 [Try a small edit](../tools/focus.md#prove-a-generic-variant) that breaks a contract at one integer width and leaves the other intact.
 

@@ -21,7 +21,7 @@ NATIVE = $(CC) -std=c11 $(1) $(CPPFLAGS) $(CFLAGS) -Ibootstrap -pthread $(LDFLAG
 
 .PHONY: all bootstrap selfhost check check-focus check-cache check-proofs check-verified check-certificate check-no-z3 check-map test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline outline prove-scan prove-decimal prove-tokenizer
 .PHONY: apps check-apps check-ts check-ts-utf8 check-ts-positions blood-fetch blood-check blood-extra blood-benchmark blood-series blood-series-full blood-memory blood-options blood-validation blood-summary blood-confirmation
-.PHONY: prove-bounds prove-successor prove-range prove-vector prove-integers prove-format prove-report prove-stream prove-copy prove-text prove-history prove-workers prove-chunks prove-receipts $(addprefix build/,$(APPS))
+.PHONY: prove-ts-maps prove-bounds prove-successor prove-range prove-vector prove-integers prove-format prove-report prove-stream prove-copy prove-text prove-history prove-workers prove-chunks prove-receipts $(addprefix build/,$(APPS))
 # Compiler stages share files. Only parallelize independent test groups
 # when their aggregate is the sole requested goal.
 ifneq ($(strip $(MAKECMDGOALS)),check-verified)
@@ -292,7 +292,7 @@ verified-data:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
 	    lab.test_byte_contracts lab.test_bit_contracts lab.test_data_contracts lab.test_storage \
 	    lab.test_output_contracts lab.test_parallel_contracts lab.test_supervised_contracts lab.test_invariants \
-	    lab.test_ts_proofs lab.test_static_calls lab.test_function_vectors
+	    lab.test_ts_proofs lab.test_prove_ts_maps lab.test_static_calls lab.test_function_vectors
 
 verified-code:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
@@ -348,6 +348,9 @@ build/slop-outline: compiler/tokenizer.slop tools/outline.slop | ready
 
 outline: build/slop-outline
 	@build/slop-outline
+
+prove-ts-maps: ready
+	@$(PYTHON) -m lab.prove_ts_maps --compiler "$(SLOPC)"
 
 prove-scan: ready
 	@$(PYTHON) -m lab.prove_scan --compiler "$(SLOPC)"

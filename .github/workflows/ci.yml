@@ -24,6 +24,7 @@ on:
       - tools/test_ts_positions.py
       - tools/test_ts_compare.py
       - tools/ts/compile.py
+      - tools/ts/translate/runtime.slop
       - tools/ts/compare.py
       - tools/ts/oracle.mjs
       - 'examples/**/*.slop'

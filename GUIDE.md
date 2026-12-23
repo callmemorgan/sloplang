@@ -1720,6 +1720,19 @@ Choose a check by what you changed.
 
 To build a WebAssembly command, install Zig as well as Python. Run `./slop wasm --no-verify tools/outline.slop --root . -o build/outline.wasm`. The [WASI subset](bootstrap/README.md#webassembly) supports fewer services than a native program.
 
+## Check maps in a translated program
+
+On a 64-bit build with Z3 installed, run `make prove-ts-maps`. This checks [selected Slop functions](design/verification.md#map-writes-in-the-translated-runtime) from the runtime that the Go translator includes in its output. The report lists the functions, the properties the checker proved and the assumptions about the heap. You can run this check without Go or a TypeScript checkout.
+
+To match the proof to a generated file, keep the Slop source during translation. This example uses Go 1.27 and a small [test program](tools/ts/translate/testdata/basics).
+
+```sh
+.venv/bin/python tools/ts/translate.py tools/ts/translate ./testdata/basics --keep --cflags=-O0 -o build/translated-example
+.venv/bin/python -m lab.prove_ts_maps --translated build/translated-example.slop
+```
+
+The second command checks the runtime and compares its bytes with the start of the translated file. When that prefix matches, the same map checks apply to those helpers. The proof leaves the generated callers and the compiled binary unchecked.
+
 ## Verification experiments
 
 These optional jobs use Z3. The first group checks selected rules and loops in the compiler's own source under [explicit assumptions](design/building-slop.md#prove-a-real-compiler-loop), at both 32-bit and 64-bit `usize` widths.
