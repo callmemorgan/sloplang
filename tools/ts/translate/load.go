@@ -173,8 +173,8 @@ func load(dir, overlay string, patterns ...string) (*program, error) {
 	if _, err := os.Stat(extra); err == nil {
 		order = append([]listed{{ImportPath: "slop", Dir: extra}}, order...)
 	}
-	for _, l := range order {
-		if l.ImportPath == "unsafe" {
+	for i, l := range order {
+		if l.ImportPath == "unsafe" || i > 0 && l.ImportPath == "slop" {
 			continue
 		}
 		q := &pkg{Path: l.ImportPath, Dir: l.Dir, ImportMap: l.ImportMap}

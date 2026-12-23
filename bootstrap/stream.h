@@ -24,6 +24,7 @@ static void slop_release_stream(uint8_t *storage, size_t size) {
 }
 
 static inline void sl_input_reopen(Input input, Bytes path) {
+    slop_parent_only();
     sl_input_close(input);
     input->error = 0;
     input->borrowed = path.len == 1 && path.data[0] == '-';
@@ -56,6 +57,7 @@ static inline size_t sl_input_error(Input input) { return (size_t)input->error; 
 
 static inline Bytes sl_input_chunk(Input input, size_t request) {
     require(request != 0, "expected a positive chunk size");
+    slop_parent_only();
     if (input->fd >= 0 && (!input->borrowed || !slop_stdin_finished())) {
         // A short read is a complete chunk, including on a still-open pipe.
         // Keep the stack small and retain only the bytes actually read.

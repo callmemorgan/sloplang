@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"go/types"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -439,7 +440,7 @@ func (c *ctx) function(name string, o *types.Func, d *ast.FuncDecl, q *pkg, e en
 	f.sig = o.Type().(*types.Signature)
 	if d.Body == nil {
 		if t := directive(d); t != "" {
-			c.funcs = append(c.funcs, c.primitive(name, d, f, t))
+			c.funcs = append(c.funcs, c.primitive(name, o, f, t))
 			return
 		}
 		c.problem(o.Pos(), "no body for %s", o.FullName())
@@ -486,7 +487,12 @@ func directive(d *ast.FuncDecl) string {
 	return strings.TrimSpace(strings.Join(out, "\n"))
 }
 
-func (c *ctx) primitive(name string, d *ast.FuncDecl, f *fn, body string) string {
+// primitive writes a function whose body is Slop. In it, @name stands for the
+// Slop function translated from name in the same package.
+func (c *ctx) primitive(name string, o *types.Func, f *fn, body string) string {
+	body = regexp.MustCompile(`@\w+`).ReplaceAllStringFunc(body, func(s string) string {
+		return c.fnRef(o.Pkg().Scope().Lookup(s[1:]).(*types.Func), nil)
+	})
 	var ps []string
 	if r := f.sig.Recv(); r != nil {
 		ps = append(ps, r.Name()+":"+c.typeName(c.rep(c.subst(r.Type(), f.e))))

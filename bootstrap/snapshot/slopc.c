@@ -1335,6 +1335,7 @@ static bool sl_chunk_fold(Bytes v_n);
 static bool sl_parallel_fold(Bytes v_n);
 static size_t sl_fold_effects(Bytes v_n);
 static void sl_check_worker(Compiler * v_self, size_t v_visitor, size_t v_site, bool v_filter);
+static void sl_check_copies(Compiler * v_self, size_t v_id);
 static void sl_check_fold(Compiler * v_self, size_t v_id);
 static void sl_emit_visitors(Compiler * v_self, size_t v_program);
 static void sl_emit_fold(Compiler * v_self, size_t v_id);
@@ -4825,8 +4826,9 @@ bool t_210;
 size_t t_224;
 bool t_235;
 size_t t_249;
-bool t_264;
-size_t t_260;
+size_t t_263;
+bool t_278;
+size_t t_274;
 {
 size_t v_actual = sl_number_of(v_self, v_d);
 (void)v_actual;
@@ -4876,9 +4878,14 @@ if (t_224 = sl_number_of(v_self, sl_child(v_self, v_d, ((size_t)0))), (t_224==((
 (t_235 = (v_actual==((size_t)0)), sl_need(v_self, t_235, v_d, SL_BYTES("try_sum_chunks requires a pure visitor")));
 }
 } else {
-if (t_249 = sl_number_of(v_self, sl_child(v_self, v_d, ((size_t)0))), (t_249!=((size_t)0))) {
+if (t_249 = sl_number_of(v_self, sl_child(v_self, v_d, ((size_t)0))), (t_249==((size_t)7))) {
 {
-(t_264 = (t_260 = sl_merge_effects(v_actual, ((size_t)37)), (t_260==((size_t)37))), sl_need(v_self, t_264, v_d, SL_BYTES("unsupported operation in parallel visitor")));
+}
+} else {
+if (t_263 = sl_number_of(v_self, sl_child(v_self, v_d, ((size_t)0))), (t_263!=((size_t)0))) {
+{
+(t_278 = (t_274 = sl_merge_effects(v_actual, ((size_t)37)), (t_274==((size_t)37))), sl_need(v_self, t_278, v_d, SL_BYTES("unsupported operation in parallel visitor")));
+}
 }
 }
 }
@@ -16014,7 +16021,7 @@ bool v_probe = equal(v_name, SL_BYTES("probe_files"));
 (void)v_probe;
 bool v_filter = equal(v_name, SL_BYTES("scan_tree_if"));
 (void)v_filter;
-sl_buf_append(v_dst, (sl_chunk_fold(v_name) ? SL_BYTES("Bytes,u8,usize,") : SL_BYTES("Bytes,usize,usize,")));
+sl_buf_append(v_dst, (equal(v_name, SL_BYTES("run_copies")) ? SL_BYTES("usize,Buffer,Words,") : (sl_chunk_fold(v_name) ? SL_BYTES("Bytes,u8,usize,") : SL_BYTES("Bytes,usize,usize,"))));
 if ((equal(v_name, SL_BYTES("sum_files_limited")) || v_walk)) {
 {
 sl_buf_append(v_dst, SL_BYTES("usize,"));
@@ -16039,6 +16046,9 @@ sl_buf_append(v_dst, SL_BYTES(","));
 if (v_filter) {
 sl_buf_append(v_dst, SL_BYTES(")->PathTree"));
 } else {
+if (equal(v_name, SL_BYTES("run_copies"))) {
+sl_buf_append(v_dst, SL_BYTES("fn(T,usize)->Bytes)->Bool"));
+} else {
 if (equal(v_name, SL_BYTES("sum_chunks"))) {
 sl_buf_append(v_dst, SL_BYTES("fn(T,Bytes,usize)->usize)->usize"));
 } else {
@@ -16046,6 +16056,7 @@ if (equal(v_name, SL_BYTES("try_sum_chunks"))) {
 sl_buf_append(v_dst, SL_BYTES("fn(T,Bytes,usize)->usize !{})->Result[usize,usize]"));
 } else {
 sl_buf_append(v_dst, SL_BYTES("fn(T,Bytes,Bytes)->usize)->usize"));
+}
 }
 }
 }
@@ -23365,7 +23376,7 @@ return (equal(v_n, SL_BYTES("sum_chunks")) || equal(v_n, SL_BYTES("try_sum_chunk
 }
 static bool sl_parallel_fold(Bytes v_n) {
 (void)v_n;
-return ((((((sl_chunk_fold(v_n) || equal(v_n, SL_BYTES("sum_files"))) || equal(v_n, SL_BYTES("sum_files_limited"))) || equal(v_n, SL_BYTES("sum_files_joined"))) || equal(v_n, SL_BYTES("scan_tree_if"))) || equal(v_n, SL_BYTES("walk_files"))) || equal(v_n, SL_BYTES("probe_files")));
+return (((((((sl_chunk_fold(v_n) || equal(v_n, SL_BYTES("sum_files"))) || equal(v_n, SL_BYTES("sum_files_limited"))) || equal(v_n, SL_BYTES("sum_files_joined"))) || equal(v_n, SL_BYTES("scan_tree_if"))) || equal(v_n, SL_BYTES("walk_files"))) || equal(v_n, SL_BYTES("probe_files"))) || equal(v_n, SL_BYTES("run_copies")));
 }
 static size_t sl_fold_effects(Bytes v_n) {
 (void)v_n;
@@ -23374,7 +23385,9 @@ size_t t_25;
 size_t t_22;
 size_t t_19;
 size_t t_16;
-return (equal(v_n, SL_BYTES("try_sum_chunks")) ? (t_28 = (t_25 = (t_22 = (t_19 = (t_16 = add(((size_t)1), ((size_t)4)), add(t_16, ((size_t)16))), add(t_19, ((size_t)32))), add(t_22, ((size_t)64))), add(t_25, ((size_t)256))), add(t_28, ((size_t)512))) : (equal(v_n, SL_BYTES("sum_chunks")) ? ((size_t)68) : ((size_t)70)));
+size_t t_45;
+size_t t_42;
+return (equal(v_n, SL_BYTES("try_sum_chunks")) ? (t_28 = (t_25 = (t_22 = (t_19 = (t_16 = add(((size_t)1), ((size_t)4)), add(t_16, ((size_t)16))), add(t_19, ((size_t)32))), add(t_22, ((size_t)64))), add(t_25, ((size_t)256))), add(t_28, ((size_t)512))) : (equal(v_n, SL_BYTES("run_copies")) ? (t_45 = (t_42 = add(((size_t)4), ((size_t)64)), add(t_42, ((size_t)256))), add(t_45, ((size_t)512))) : (equal(v_n, SL_BYTES("sum_chunks")) ? ((size_t)68) : ((size_t)70))));
 }
 static void sl_check_worker(Compiler * v_self, size_t v_visitor, size_t v_site, bool v_filter) {
 (void)v_self;
@@ -23435,23 +23448,98 @@ default: abort();
 }}
 }
 }
+static void sl_check_copies(Compiler * v_self, size_t v_id) {
+(void)v_self;
+(void)v_id;
+bool t_12;
+bool t_26;
+size_t t_22;
+bool t_59;
+ty_Type t_54;
+size_t t_74;
+bool t_150;
+ty_Type t_126;
+size_t t_134;
+ty_Type t_146;
+bool t_172;
+size_t t_168;
+bool t_183;
+size_t t_195;
+size_t t_205;
+size_t t_215;
+size_t t_229;
+size_t t_243;
+size_t t_257;
+{
+(t_12 = (!sl_compiler_mode(v_self)), sl_need(v_self, t_12, v_id, SL_BYTES("run_copies is unavailable in compiler mode")));
+(t_26 = (t_22 = sl_arity(v_self, v_id), (t_22==((size_t)6))), sl_need(v_self, t_26, v_id, SL_BYTES("run_copies expects five arguments")));
+size_t v_visitor = sl_child(v_self, v_id, ((size_t)5));
+(void)v_visitor;
+(t_59 = (sl_is_kind(v_self, v_visitor, sl_KVariable()) && (t_54 = sl_binding_type(v_self, sl_spelling(v_self, v_visitor, ((size_t)0))), (eq_Type(t_54, sl_TUnknown())))), sl_need(v_self, t_59, v_visitor, SL_BYTES("expected a named visitor function")));
+size_t v_target = sl_child(v_self, v_visitor, ((size_t)0));
+(void)v_target;
+if (t_74 = sl_module_count(v_self), (t_74>((size_t)0))) {
+{
+sl_resolve_value(v_self, v_target, sl_KCall());
+}
+}
+Bytes v_name = sl_text(v_self, v_target);
+(void)v_name;
+Bytes v_signature = SL_BYTES("expected visitor(T,usize)->Bytes");
+(void)v_signature;
+{
+ty_0G1 t_267 = sl_function_id(v_self, v_name);
+switch (t_267.tag) {
+case 1: {
+sl_error_at(v_self, v_visitor, v_signature);
+break;
+}
+case 2: {
+ty_NodeId v_node = t_267.data.p_Some;
+(void)v_node;
+{
+size_t v_d = v_node.f_raw;
+(void)v_d;
+(t_150 = ((((!sl_writes_slots(v_self, v_d)) && (t_126 = sl_return_type(v_self, v_name), sl_same_type(t_126, sl_TBytes()))) && (t_134 = sl_arg_count(v_self, v_name), (t_134==((size_t)2)))) && (t_146 = sl_argument_type(v_self, v_name, ((size_t)1)), sl_same_type(t_146, sl_TUsize()))), sl_need(v_self, t_150, v_visitor, v_signature));
+ty_Type v_ctx = sl_argument_type(v_self, v_name, ((size_t)0));
+(void)v_ctx;
+(t_172 = (t_168 = sl_callback_id(v_self, v_ctx), (t_168==((size_t)0))), sl_need(v_self, t_172, v_visitor, SL_BYTES("callback cannot be a worker context")));
+(t_183 = (!sl_scoped_type(v_self, v_ctx)), sl_need(v_self, t_183, v_visitor, SL_BYTES("a copy cannot own its context")));
+(t_195 = sl_child(v_self, v_d, ((size_t)0)), sl_note_number(v_self, t_195, ((size_t)7)));
+(t_205 = sl_child(v_self, v_id, ((size_t)0)), sl_note_number(v_self, t_205, v_d));
+(t_215 = sl_child(v_self, v_id, ((size_t)1)), sl_check_as(v_self, t_215, sl_TUsize(), SL_BYTES("run_copies"), ((size_t)1)));
+(t_229 = sl_child(v_self, v_id, ((size_t)2)), sl_check_as(v_self, t_229, sl_TBuffer(), SL_BYTES("run_copies"), ((size_t)2)));
+(t_243 = sl_child(v_self, v_id, ((size_t)3)), sl_check_as(v_self, t_243, sl_TWords(), SL_BYTES("run_copies"), ((size_t)3)));
+(t_257 = sl_child(v_self, v_id, ((size_t)4)), sl_check_as(v_self, t_257, v_ctx, SL_BYTES("run_copies"), ((size_t)4)));
+}
+break;
+}
+default: abort();
+}}
+sl_annotate(v_self, v_id, sl_TBool());
+}
+}
 static void sl_check_fold(Compiler * v_self, size_t v_id) {
 (void)v_self;
 (void)v_id;
-bool t_34;
-bool t_127;
-size_t t_112;
-size_t t_179;
+Bytes t_14;
+bool t_48;
+bool t_141;
+size_t t_126;
 size_t t_193;
-Bytes t_204;
-size_t t_240;
-size_t t_237;
-bool t_263;
-ty_Type t_260;
-Bytes t_257;
-size_t t_277;
-size_t t_334;
-size_t t_349;
+size_t t_207;
+Bytes t_218;
+size_t t_254;
+size_t t_251;
+bool t_277;
+ty_Type t_274;
+Bytes t_271;
+size_t t_291;
+size_t t_348;
+size_t t_363;
+if ((t_14 = sl_spelling(v_self, v_id, ((size_t)0)), equal(t_14, SL_BYTES("run_copies")))) {
+sl_check_copies(v_self, v_id);
+} else {
 {
 Bytes v_fold = sl_spelling(v_self, v_id, ((size_t)0));
 (void)v_fold;
@@ -23459,7 +23547,7 @@ bool v_chunks = sl_chunk_fold(v_fold);
 (void)v_chunks;
 bool v_probe = equal(v_fold, SL_BYTES("probe_files"));
 (void)v_probe;
-(t_34 = (!sl_compiler_mode(v_self)), sl_need(v_self, t_34, v_id, (equal(v_fold, SL_BYTES("try_sum_chunks")) ? SL_BYTES("try_sum_chunks is unavailable in compiler mode") : (v_chunks ? SL_BYTES("sum_chunks is unavailable in compiler mode") : (v_probe ? SL_BYTES("probe_files is unavailable in compiler mode") : SL_BYTES("sum_files is unavailable in compiler mode"))))));
+(t_48 = (!sl_compiler_mode(v_self)), sl_need(v_self, t_48, v_id, (equal(v_fold, SL_BYTES("try_sum_chunks")) ? SL_BYTES("try_sum_chunks is unavailable in compiler mode") : (v_chunks ? SL_BYTES("sum_chunks is unavailable in compiler mode") : (v_probe ? SL_BYTES("probe_files is unavailable in compiler mode") : SL_BYTES("sum_files is unavailable in compiler mode"))))));
 bool v_limited = equal(v_fold, SL_BYTES("sum_files_limited"));
 (void)v_limited;
 bool v_joined = equal(v_fold, SL_BYTES("sum_files_joined"));
@@ -23470,35 +23558,36 @@ bool v_walk = equal(v_fold, SL_BYTES("walk_files"));
 (void)v_walk;
 size_t v_slot = (v_walk ? ((size_t)6) : ((v_limited || v_joined) ? ((size_t)5) : ((size_t)4)));
 (void)v_slot;
-(t_127 = (t_112 = sl_arity(v_self, v_id), (t_112==add(v_slot, ((v_walk || v_probe) ? ((size_t)3) : ((size_t)2))))), sl_need(v_self, t_127, v_id, (v_walk ? SL_BYTES("walk_files expects eight arguments") : (v_probe ? SL_BYTES("probe_files expects six arguments") : (equal(v_fold, SL_BYTES("try_sum_chunks")) ? SL_BYTES("try_sum_chunks expects five arguments") : (v_chunks ? SL_BYTES("sum_chunks expects five arguments") : (v_filter ? SL_BYTES("scan_tree_if expects five arguments") : (v_joined ? SL_BYTES("sum_files_joined expects six arguments") : (v_limited ? SL_BYTES("sum_files_limited expects six arguments") : SL_BYTES("sum_files expects five arguments"))))))))));
-size_t v_visitor = sl_child(v_self, v_id, (t_179 = sl_arity(v_self, v_id), sub(t_179, ((size_t)1))));
+(t_141 = (t_126 = sl_arity(v_self, v_id), (t_126==add(v_slot, ((v_walk || v_probe) ? ((size_t)3) : ((size_t)2))))), sl_need(v_self, t_141, v_id, (v_walk ? SL_BYTES("walk_files expects eight arguments") : (v_probe ? SL_BYTES("probe_files expects six arguments") : (equal(v_fold, SL_BYTES("try_sum_chunks")) ? SL_BYTES("try_sum_chunks expects five arguments") : (v_chunks ? SL_BYTES("sum_chunks expects five arguments") : (v_filter ? SL_BYTES("scan_tree_if expects five arguments") : (v_joined ? SL_BYTES("sum_files_joined expects six arguments") : (v_limited ? SL_BYTES("sum_files_limited expects six arguments") : SL_BYTES("sum_files expects five arguments"))))))))));
+size_t v_visitor = sl_child(v_self, v_id, (t_193 = sl_arity(v_self, v_id), sub(t_193, ((size_t)1))));
 (void)v_visitor;
-(t_193 = sl_child(v_self, v_id, ((size_t)0)), sl_check_worker(v_self, v_visitor, t_193, v_filter));
-ty_Type v_ctx = (t_204 = sl_spelling(v_self, v_visitor, ((size_t)0)), sl_argument_type(v_self, t_204, ((size_t)0)));
+(t_207 = sl_child(v_self, v_id, ((size_t)0)), sl_check_worker(v_self, v_visitor, t_207, v_filter));
+ty_Type v_ctx = (t_218 = sl_spelling(v_self, v_visitor, ((size_t)0)), sl_argument_type(v_self, t_218, ((size_t)0)));
 (void)v_ctx;
 if ((v_walk || v_probe)) {
 {
 size_t v_accept = sl_child(v_self, v_id, add(v_slot, ((size_t)1)));
 (void)v_accept;
 sl_check_worker(v_self, v_accept, v_accept, true);
-(t_240 = (t_237 = sl_number_of(v_self, v_accept), sl_child(v_self, t_237, ((size_t)0))), sl_note_number(v_self, t_240, (v_probe ? ((size_t)4) : ((size_t)5))));
-(t_263 = (t_260 = (t_257 = sl_spelling(v_self, v_accept, ((size_t)0)), sl_argument_type(v_self, t_257, ((size_t)0))), sl_same_type(t_260, v_ctx)), sl_need(v_self, t_263, v_accept, SL_BYTES("predicate and visitor need the same context")));
+(t_254 = (t_251 = sl_number_of(v_self, v_accept), sl_child(v_self, t_251, ((size_t)0))), sl_note_number(v_self, t_254, (v_probe ? ((size_t)4) : ((size_t)5))));
+(t_277 = (t_274 = (t_271 = sl_spelling(v_self, v_accept, ((size_t)0)), sl_argument_type(v_self, t_271, ((size_t)0))), sl_same_type(t_274, v_ctx)), sl_need(v_self, t_277, v_accept, SL_BYTES("predicate and visitor need the same context")));
 }
 }
-(t_277 = sl_child(v_self, v_id, ((size_t)1)), sl_check_as(v_self, t_277, sl_TBytes(), v_fold, ((size_t)1)));
+(t_291 = sl_child(v_self, v_id, ((size_t)1)), sl_check_as(v_self, t_291, sl_TBytes(), v_fold, ((size_t)1)));
 {
 size_t v_i = ((size_t)2);
 size_t stop = v_slot;
 for (; v_i < stop; ++v_i) {
 ty_Type v_t = ((v_chunks && (v_i==((size_t)2))) ? sl_TU8() : (((v_joined && (v_i==((size_t)4))) || (v_walk && (v_i==((size_t)5)))) ? sl_TBytes() : sl_TUsize()));
 (void)v_t;
-(t_334 = sl_child(v_self, v_id, v_i), sl_check_as(v_self, t_334, v_t, v_fold, v_i));
+(t_348 = sl_child(v_self, v_id, v_i), sl_check_as(v_self, t_348, v_t, v_fold, v_i));
 }}
-(t_349 = sl_child(v_self, v_id, v_slot), sl_check_as(v_self, t_349, v_ctx, v_fold, v_slot));
+(t_363 = sl_child(v_self, v_id, v_slot), sl_check_as(v_self, t_363, v_ctx, v_fold, v_slot));
 if (equal(v_fold, SL_BYTES("try_sum_chunks"))) {
 sl_infer_result(v_self, v_id, SL_BYTES("usize"), SL_BYTES("usize"));
 } else {
 sl_annotate(v_self, v_id, (v_filter ? sl_TPathTree() : sl_TUsize()));
+}
 }
 }
 }
@@ -23507,8 +23596,8 @@ static void sl_emit_visitors(Compiler * v_self, size_t v_program) {
 (void)v_program;
 size_t t_40;
 Bytes t_53;
-bool t_66;
-size_t t_72;
+bool t_83;
+size_t t_89;
 {
 bool v_prepared = false;
 (void)v_prepared;
@@ -23522,9 +23611,9 @@ if ((sl_is_kind(v_self, v_d, sl_KFunction()) && (t_40 = sl_number_of(v_self, sl_
 {
 ty_Type v_t = (t_53 = sl_spelling(v_self, v_d, ((size_t)0)), sl_argument_type(v_self, t_53, ((size_t)0)));
 (void)v_t;
-(t_66 = sl_shareable(v_self, v_t, sl_type_id(v_self, v_t)), t_72 = sl_child(v_self, v_d, ((size_t)1)), sl_need(v_self, t_66, t_72, SL_BYTES("mutable resource in visitor context")));
 size_t v_role = sl_number_of(v_self, sl_child(v_self, v_d, ((size_t)0)));
 (void)v_role;
+(t_83 = ((v_role==((size_t)7)) || sl_shareable(v_self, v_t, sl_type_id(v_self, v_t))), t_89 = sl_child(v_self, v_d, ((size_t)1)), sl_need(v_self, t_83, t_89, SL_BYTES("mutable resource in visitor context")));
 size_t v_start = sl_code_offset(v_self);
 (void)v_start;
 if (((v_role==((size_t)6)) && (!v_prepared))) {
@@ -23533,6 +23622,9 @@ sl_emit_supervised_result(v_self);
 v_prepared = true;
 }
 }
+if (v_role==((size_t)7)) {
+sl_render(v_self, v_d, SL_BYTES("static Bytes visit_$0(const void *context, size_t index) {\nreturn sl_$0(*(const "));
+} else {
 if ((((v_role==((size_t)2)) || (v_role==((size_t)4))) || (v_role==((size_t)5)))) {
 sl_render(v_self, v_d, SL_BYTES("static bool visit_$0(const void *context, Bytes path, size_t data) {\nreturn sl_$0(*(const "));
 } else {
@@ -23542,8 +23634,9 @@ sl_render(v_self, v_d, SL_BYTES("static size_t visit_$0(const void *context, Byt
 sl_render(v_self, v_d, SL_BYTES("static size_t visit_$0(const void *context, Bytes path, Bytes data) {\nreturn sl_$0(*(const "));
 }
 }
+}
 sl_write_type(v_self, v_t);
-sl_write(v_self, SL_BYTES(" *)context, path, data);\n}\n"));
+sl_write(v_self, ((v_role==((size_t)7)) ? SL_BYTES(" *)context, index);\n}\n") : SL_BYTES(" *)context, path, data);\n}\n")));
 sl_code_part(v_self, v_d, v_start);
 }
 }
@@ -23560,8 +23653,9 @@ Bytes t_63;
 Bytes t_75;
 Bytes t_87;
 Bytes t_99;
-size_t t_174;
-size_t t_188;
+Bytes t_111;
+size_t t_187;
+size_t t_201;
 {
 bool v_probe = (t_15 = sl_spelling(v_self, v_id, ((size_t)0)), equal(t_15, SL_BYTES("probe_files")));
 (void)v_probe;
@@ -23569,15 +23663,15 @@ bool v_extra = ((t_25 = sl_arity(v_self, v_id), (t_25==((size_t)7))) && (!v_prob
 (void)v_extra;
 bool v_walk = (t_41 = sl_spelling(v_self, v_id, ((size_t)0)), equal(t_41, SL_BYTES("walk_files")));
 (void)v_walk;
-sl_render(v_self, v_id, (v_walk ? SL_BYTES("slop_walk_files($1, $2, $3, $4, $5, (") : (v_probe ? SL_BYTES("slop_probe_files($1, $2, $3, (") : ((t_63 = sl_spelling(v_self, v_id, ((size_t)0)), equal(t_63, SL_BYTES("try_sum_chunks"))) ? SL_BYTES("slop_try_sum_chunks($1, $2, $3, (") : ((t_75 = sl_spelling(v_self, v_id, ((size_t)0)), equal(t_75, SL_BYTES("sum_chunks"))) ? SL_BYTES("slop_sum_chunks($1, $2, $3, (") : ((t_87 = sl_spelling(v_self, v_id, ((size_t)0)), equal(t_87, SL_BYTES("scan_tree_if"))) ? SL_BYTES("slop_scan_tree_if($1, $2, $3, (") : ((t_99 = sl_spelling(v_self, v_id, ((size_t)0)), equal(t_99, SL_BYTES("sum_files_joined"))) ? SL_BYTES("slop_sum_files_joined($1, $2, $3, $4, (") : (v_extra ? SL_BYTES("slop_sum_files_limited($1, $2, $3, $4, (") : SL_BYTES("slop_sum_files($1, $2, $3, (")))))))));
+sl_render(v_self, v_id, (v_walk ? SL_BYTES("slop_walk_files($1, $2, $3, $4, $5, (") : (v_probe ? SL_BYTES("slop_probe_files($1, $2, $3, (") : ((t_63 = sl_spelling(v_self, v_id, ((size_t)0)), equal(t_63, SL_BYTES("try_sum_chunks"))) ? SL_BYTES("slop_try_sum_chunks($1, $2, $3, (") : ((t_75 = sl_spelling(v_self, v_id, ((size_t)0)), equal(t_75, SL_BYTES("run_copies"))) ? SL_BYTES("slop_run_copies($1, $2, $3, (") : ((t_87 = sl_spelling(v_self, v_id, ((size_t)0)), equal(t_87, SL_BYTES("sum_chunks"))) ? SL_BYTES("slop_sum_chunks($1, $2, $3, (") : ((t_99 = sl_spelling(v_self, v_id, ((size_t)0)), equal(t_99, SL_BYTES("scan_tree_if"))) ? SL_BYTES("slop_scan_tree_if($1, $2, $3, (") : ((t_111 = sl_spelling(v_self, v_id, ((size_t)0)), equal(t_111, SL_BYTES("sum_files_joined"))) ? SL_BYTES("slop_sum_files_joined($1, $2, $3, $4, (") : (v_extra ? SL_BYTES("slop_sum_files_limited($1, $2, $3, $4, (") : SL_BYTES("slop_sum_files($1, $2, $3, ("))))))))));
 sl_write_type(v_self, sl_inferred_type(v_self, sl_child(v_self, v_id, (v_walk ? ((size_t)6) : (v_extra ? ((size_t)5) : ((size_t)4))))));
 sl_render(v_self, v_id, (v_walk ? SL_BYTES("[]){$6}, ") : (v_extra ? SL_BYTES("[]){$5}, ") : SL_BYTES("[]){$4}, "))));
 if ((v_walk || v_probe)) {
 {
-(t_174 = sl_number_of(v_self, sl_child(v_self, v_id, (v_walk ? ((size_t)7) : ((size_t)5)))), sl_render(v_self, t_174, SL_BYTES("visit_$0, ")));
+(t_187 = sl_number_of(v_self, sl_child(v_self, v_id, (v_walk ? ((size_t)7) : ((size_t)5)))), sl_render(v_self, t_187, SL_BYTES("visit_$0, ")));
 }
 }
-(t_188 = sl_number_of(v_self, sl_child(v_self, v_id, ((size_t)0))), sl_render(v_self, t_188, SL_BYTES("visit_$0)")));
+(t_201 = sl_number_of(v_self, sl_child(v_self, v_id, ((size_t)0))), sl_render(v_self, t_201, SL_BYTES("visit_$0)")));
 }
 }
 static bool sl_writes_slots(const Compiler * v_self, size_t v_d) {

@@ -18,7 +18,7 @@ RELATIONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt,
              ">=": operator.ge, "==": operator.eq, "!=": operator.ne}
 # Reviewed runtime.h from the Bytes typedef through sl_contains, inclusive.
 # Detect drift in the trusted definitions. This is not a proof of the C code.
-HELPERS = "9e48ab7020450807db8292d8e88b5be446f722594b57b6914640d041b9fe924a"
+HELPERS = "0ddaa7a39933d73cf110b9dc2e6183d1b6aeb949a2e2415d4d5921f28832a553"
 
 
 def reviewed_section(source, first, last=b"\n}"):

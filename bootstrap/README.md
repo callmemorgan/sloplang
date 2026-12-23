@@ -122,6 +122,21 @@ A file worker has its own temporary storage. It can write output, unpack data an
 
 Using [`sum_chunks`](chunks.h) requires `alloc` and `parallel` plus the visitor's effects, with the same visitor restrictions as `sum_files`. A job count of zero chooses up to eight workers. One stays serial. The worker count is capped at 32. Large records or output groups can still need significant memory. [`grep`](../apps/grep/search.slop) uses `sum_chunks` for independent records in large mapped files and falls back for queries that need context across records.
 
+### Copies of a program
+
+[`run_copies(n,replies,ends,ctx,work)`](copies.h) splits work that needs a large amount of shared data, such as the syntax trees of a whole project. It starts `n` copies of the running program and calls `work(ctx,i)` in copy `i`. The operating system shares memory between the copies until one of them writes to it, so starting a copy is cheap and nothing has to be sent to it. Each copy returns `Bytes`.
+
+The caller waits for all the copies. Then it either gets every reply or none:
+
+- `true` means that every copy finished. Their replies are appended to `replies` in order, and `ends` gains one position per copy. Each position counts from the start of `replies`, including bytes that were there before the call. An empty reply repeats the previous position.
+- `false` means that something failed. `replies` and `ends` are unchanged and any remaining copies are stopped. The caller can do the work itself to find out why.
+
+Asking for zero copies returns `true` and more than 256 returns `false`. If memory runs out while the finished replies are being appended, the program stops.
+
+A copy can use its own memory, read regular files by name, look at file metadata and read the clock and the environment. Those results can change between runs. Everything else that reaches outside the copy ends it at once and makes the call return `false`: output, standard input, error messages, writing files, opening pipes or devices, starting other programs and nested parallel work. That includes a failed check, which prints nothing. The runtime tests this when the operation happens, so it also covers calls through stored functions.
+
+The program stops if it calls `run_copies` while its own workers are active. The proof tools have no rule for it yet, so verified builds reject it. [The tests](test_copies.py) cover these cases.
+
 ### Running other programs
 
 The [process library](../std/process.slop) runs an explicit executable path with literal arguments. `capture_for` collects output and status for one command. `run_batch` runs commands in groups of up to 32 and returns reports in submission order. Each deadline starts when its command launches. A zero timeout disables the deadline. Both need the `process` effect and are unavailable in file workers and WebAssembly programs.

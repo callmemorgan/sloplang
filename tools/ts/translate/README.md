@@ -19,7 +19,17 @@ The first run takes a few minutes, most of it in the C compiler. Add `--cflags=-
 
 The heap has a fixed size. If the program reports `translated heap exhausted`, rebuild it with a larger `--heap` value, counted in eight-byte words. The default reserves 4 GiB of address space for the heap, and `--heap 2147483648` gives a large project 16 GiB. Use `--stack` to set a separate limit for translated stack frames, also in eight-byte words. Its default is 512 MiB. With `--stack 0`, all variables go on the heap.
 
-The script uses Clang when it is installed, because programs built with GCC ran about a third slower in our tests. For a faster `tsc`, add `--profile path/to/project`. The script then builds a version that counts how often each part of the code is used, runs it on that project and builds again with those counts. This takes about three times as long and needs `llvm-profdata`.
+The script uses Clang when it is installed, because programs built with GCC ran about a third slower in our tests. For a faster `tsc`, add `--profile path/to/project`. The script then builds a version that counts how often each part of the code is used, runs it on that project with `--singleThreaded` and builds again with those counts. This takes about three times as long and needs `llvm-profdata`.
+
+## Time it
+
+[`race.py`](../race.py) times any number of compilers on the same projects. It takes turns between them, prints the middle, fastest and slowest time of each and fails if their errors differ.
+
+```sh
+python3 tools/ts/race.py --memory --option=--noEmit \
+  --tool "go=TS_LIBS=/path/to/libs $HOME/gotsc" \
+  --tool "slop=TS_LIBS=/path/to/libs build/tsc" path/to/project
+```
 
 ## Compare it with Go
 
@@ -66,17 +76,21 @@ On December 22, 2026 we ran the Go and Slop builds on the same inputs and compar
 
 The test files include JavaScript input, JSX and decorators. T3 Code reports the same 10 errors under Go's build, so they are not caused by the translation.
 
-Slop is slower and uses more memory. These numbers come from single type-checking runs on one Linux x86-64 machine, one project at a time. Both Slop builds use Clang. The "With a profile" column comes from a `--profile` build that first ran on T3 Code's `packages/client-runtime`. Peak memory was measured in a separate run and is about the same for both Slop builds.
+The test files were compared several times: with and without declaration files, and with `--singleThreaded`.
 
-| T3 Code project | Go time | Slop time | With a profile | Go memory | Slop memory |
-| --- | --- | --- | --- | --- | --- |
-| `apps/server` | 13.3 s | 21.1 s | 18.6 s | 4.4 GB | 5.0 GB |
-| `apps/web` | 8.1 s | 13.0 s | 11.4 s | 2.5 GB | 2.9 GB |
-| All 40, one after another | 68.0 s | 108.9 s | 95.0 s | | |
+These are the middle times of three type-checking runs on a quiet Linux x86-64 machine with 24 hardware threads, measured with [`race.py`](../race.py). Both compilers use four checkers unless the row says otherwise. Both Slop builds use Clang. The profile comes from a `--profile` build that first ran on T3 Code's `packages/client-runtime`. Memory shared between copies counts once.
 
-Both builds check types on one thread, though Go's garbage collector still uses other cores. TypeScript normally checks across several threads, which these times do not include.
+| Build | `apps/server` | Memory | `apps/web` | Memory |
+| --- | --- | --- | --- | --- |
+| Go | 7.1 s | 7.2 GB | 4.1 s | 4.2 GB |
+| Go, `--singleThreaded` | 13.3 s | 4.6 GB | 8.2 s | 2.6 GB |
+| Slop | 12.8 s | 7.4 GB | 8.2 s | 5.4 GB |
+| Slop with a profile | 11.2 s | 7.4 GB | 7.3 s | 5.4 GB |
+| Slop with a profile, `--singleThreaded` | 18.6 s | 5.3 GB | 11.4 s | 3.1 GB |
 
-[Effect](https://github.com/Effect-TS/effect) has 53 projects that refer to each other, and T3 Code keeps a copy of it. We timed `tsc -b` on that copy.
+With four copies, Slop is about as fast as Go on one thread, or a little faster with a profile. Go with four checkers is still 1.6 to 2 times faster. Only checking runs in copies. Slop still reads and binds every file on one core, which takes about a quarter of the time. Checking all 40 projects one after another takes 75.6 seconds, or 64.9 with a profile, and 39.5 with Go.
+
+[Effect](https://github.com/Effect-TS/effect) has 53 projects that refer to each other, and T3 Code keeps a copy of it. We timed `tsc -b` on that copy, with `--singleThreaded` for Go. By default Go builds several projects at once and takes 2.7 seconds for the first build and 0.2 when nothing has changed. These projects write declaration files, so Slop checks them in one process.
 
 | Effect build | Go time | Slop time | With a profile |
 | --- | --- | --- | --- |
@@ -118,7 +132,8 @@ The translator loads the program with Go's own parser and type checker, starts a
 - **Bytes.** Slices and arrays of bytes hold eight bytes per word, so a pointer to a byte counts bytes instead of words. Everything else takes at least one word.
 - **Numbers.** Integers wrap on overflow as they do in Go.
 - **Panics.** A panic stops the program unless a `recover` in the program's own modules asks for its exact type. The translator finds every function that such a panic can pass through and checks for it after each call. A `recover` that asks for any value or for an interface such as `error` never catches anything.
-- **Threads.** Everything runs on one thread. A `go` statement runs its call at once. A channel holds any number of values, so sending never waits. Receiving from an empty channel stops the program because nothing else could fill it. `select` is reported as a problem.
+- **Threads.** The program itself has one thread. A `go` statement runs its call at once. A channel holds any number of values, so sending never waits. Receiving from an empty channel stops the program because nothing else could fill it. `select` is reported as a problem.
+- **Copies.** `tsc` still checks types on several cores. It reads and binds the project once, then [starts copies of itself](../../../bootstrap/README.md#copies-of-a-program) that share that memory. Each copy checks the files Go would give to one checker and sends back its errors. By default there are four copies. Use `--checkers N` to change that or `--singleThreaded` to check everything in one process. If a copy fails, the original process checks all the files itself, which shows the real error. A build that writes declaration files checks in one process, because writing them needs most of the types that checking works out. Everything apart from checking runs on one core.
 
 Anything it cannot translate is printed as a problem, with the chain of calls that leads there. That function stops the program if it is ever called.
 

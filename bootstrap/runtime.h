@@ -26,6 +26,16 @@ typedef struct { const char *kind; size_t end; } Token;
 // Set before starting workers, cleared after joining the last one. A fatal
 // error must never run global cleanup while another thread is using the data.
 static bool slop_workers_active;
+// Set in a copy made by run_copies. A copy can use its own memory and read
+// ordinary files. Its caller learns only whether it finished, so everything
+// that could reach outside it stops it first, including error messages.
+static bool slop_in_copy;
+static inline void slop_parent_only(void) {
+#if !defined(__wasi__) && !defined(SLOP_WASM_TARGET) && !defined(SLOP_WASM_STANDALONE) && \
+    !defined(SLOP_VERIFIED_LIBRARY) && !defined(SLOP_VERIFIED_COMMAND)
+    if (slop_in_copy) _Exit(2);
+#endif
+}
 // The compiler and archived seeds run their own drivers. User programs
 // select their diagnostic prefix once, before starting any workers.
 static const char *slop_failure_prefix = "bootstrap failure: ";
@@ -43,6 +53,7 @@ static inline _Noreturn void slop_fail_check(const char *reason) {
 __attribute__((cold, noinline))
 #endif
 static _Noreturn void slop_fail_check(const char *reason) {
+    slop_parent_only();
     fprintf(stderr, "%s%s\n", slop_failure_prefix, reason);
     if (slop_workers_active) _Exit(2);
     exit(2);
@@ -115,6 +126,7 @@ static inline size_t sl_rem(size_t a, size_t b) {
 // The buffer always has a valid base, including for empty input. At the
 // limit, read one byte to distinguish an exact fit from a truncated stream.
 static inline Bytes read_stdin(size_t limit) {
+    slop_parent_only();
     size_t len = 0, capacity = limit < 4096 ? limit : 4096;
     uint8_t *data = malloc(capacity ? capacity : 1);
     require(data != NULL, "out of memory");
@@ -197,6 +209,7 @@ static inline void slop_check_write(bool ok, const char *reason) {
 }
 
 static inline void sl_report_error(Bytes message, size_t offset) {
+    slop_parent_only();
     slop_check_write(fwrite(message.data, 1, message.len, stderr) == message.len &&
                      fprintf(stderr, " at byte %zu\n", offset) >= 0, "output error");
 }
@@ -287,6 +300,7 @@ static inline void slop_output_release(void) {
 static inline void sl_print_bytes(Bytes text) {
     if (!text.len) return;
     if (!slop_out.active) {
+        slop_parent_only();
         slop_check_write(fwrite(text.data, 1, text.len, stdout) == text.len, "output error");
         slop_account(&slop_written, text.len);
         return;
@@ -307,6 +321,7 @@ static inline void sl_print_bytes(Bytes text) {
 static inline void sl_write_byte(uint8_t c) {
     if (slop_out.active) sl_print_bytes((Bytes){&c, 1});
     else {
+        slop_parent_only();
         slop_check_write(putchar(c) != EOF, "output error");
         slop_account(&slop_written, 1);
     }

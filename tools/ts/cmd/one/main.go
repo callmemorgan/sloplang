@@ -1,5 +1,5 @@
-// Command one is tsc on one thread, without watch mode. The TS_LIBS variable
-// names the directory of the lib.*.d.ts files.
+// Command one is tsc without watch mode. The TS_LIBS variable names the
+// directory of the lib.*.d.ts files.
 package main
 
 import (
@@ -129,7 +129,6 @@ func main() {
 		os.Exit(2)
 	}
 	s := &system{tspath.RootedDirectoryPathFromAbsolute(cwd), tspath.RootedDirectoryPathFromAbsolute(libs), time.Now()}
-	args := append([]string{}, os.Args[1:]...)
-	result := execute.CommandLine(context.Background(), s, append(args, "--singleThreaded"), nil)
+	result := execute.CommandLine(context.Background(), s, os.Args[1:], nil)
 	os.Exit(int(result.Status))
 }

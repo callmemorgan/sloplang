@@ -133,6 +133,7 @@ static bool slop_crew_write(int fd, const void *message, size_t len) {
 
 static inline size_t sl_0N_crew_start(size_t workers, size_t rows, bool filter) {
     static bool registered;
+    slop_parent_only();
     if (slop_crew || slop_workers_active) return EBUSY;
     if (!workers || workers > SLOP_JOB_LIMIT || !rows ||
         rows > PTRDIFF_MAX / sizeof(SlopCrewRow) / workers) return EINVAL;

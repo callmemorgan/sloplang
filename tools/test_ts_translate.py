@@ -10,7 +10,7 @@ import tempfile
 import unittest
 import unittest.mock
 
-from tools.ts import compare_build, compare_bundle, compare_tsc, translate
+from tools.ts import compare_build, compare_bundle, compare_tsc, race, translate
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "tools/ts/translate"
@@ -58,6 +58,17 @@ class TranslateTests(unittest.TestCase):
     def test_old_loops(self):
         """A module from before Go 1.22 shares each loop's variables."""
         self.check("old", SOURCE / "testdata/old", ".")
+
+    def test_copies(self):
+        """Work in copies of the program comes back in order or not at all."""
+        with tempfile.TemporaryDirectory() as temp:
+            built = pathlib.Path(temp) / "copies"
+            translate.translate(SOURCE / "testdata/copies", ".", built, heap=1 << 22, cflags=["-O1"])
+            got = subprocess.run([built], cwd=temp, capture_output=True, text=True, timeout=60, preexec_fn=translate.deep_stack)
+        self.assertEqual((got.returncode, got.stderr), (0, ""))
+        self.assertEqual(got.stdout.splitlines(), [
+            "order true 3 40 2 0a|41 2 1ab|42 2 2abb", "40 1 true", "none true 0 ", "empty true 2 |", "panic false 3 ||",
+            "print false 1 ", "write false 1 ", "true", "nested false 1 ", "again true 2 ab|abab", "true 400000 3"])
 
     @unittest.skipUnless(shutil.which("clang") and shutil.which("llvm-profdata"), "needs Clang")
     def test_profile(self):
@@ -185,6 +196,23 @@ class CompareTests(unittest.TestCase):
                 done = subprocess.run(["python3", compare_bundle.__file__, *tools, temp / "a.ts"], capture_output=True, text=True)
             self.assertEqual((done.returncode, done.stderr), (bad, ""))
             self.assertIn(why, done.stdout)
+
+    def test_race(self):
+        """The race times every tool and notices one that finds other errors."""
+        error = "echo 'a.ts(1,1): error TS1: x'; echo $HOW; exit 2"
+        with tempfile.TemporaryDirectory() as temp:
+            for name, text in (("quick", error), ("slow", "sleep 0.2; " + error), ("wrong", "echo 'error TS2: y'; exit 2")):
+                (pathlib.Path(temp) / name).write_text("#!/bin/sh\n" + text + "\n")
+                (pathlib.Path(temp) / name).chmod(0o755)
+            for other, bad in (("slow", 0), ("wrong", 1)):
+                done = subprocess.run(["python3", race.__file__, "--runs=2", "--memory", f"--tool=one=HOW=x {temp}/quick",
+                                       f"--tool=two={temp}/{other}", temp], capture_output=True, text=True)
+                self.assertEqual((done.returncode, done.stderr), (bad, ""))
+                self.assertEqual(done.stdout.count("two disagrees with one"), bad)
+                rows = {line.split()[0]: line.split() for line in done.stdout.splitlines()[-2:]}
+                self.assertEqual(list(rows), ["one", "two"])
+                if other == "slow":
+                    self.assertGreaterEqual(float(rows["two"][2][:-1]), 0.2)
 
 
 if __name__ == "__main__":

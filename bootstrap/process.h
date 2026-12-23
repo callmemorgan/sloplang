@@ -52,6 +52,7 @@ static inline void slop_restore_signals(void) {
 }
 
 static inline int slop_watch_signals(void) {
+    slop_parent_only();
     // A live pool owns signal handling across calls. A nested capture or
     // batch must not reset its interruption flag or overwrite its handlers.
     if (slop_watching) return EBUSY;
@@ -134,6 +135,7 @@ static inline int slop_child_directory(posix_spawn_file_actions_t *actions,
 
 static inline int slop_launch(SlopChild *child, Strings args, size_t first, size_t count,
                               Bytes input, size_t timeout, const Bytes *dir) {
+    slop_parent_only();
     if (!count || count > 4096 || first > SIZE_MAX - count) return EINVAL;
     *child = (SlopChild){.fd = {-1, -1}, .timeout = timeout};
     int send[2] = {-1, -1};

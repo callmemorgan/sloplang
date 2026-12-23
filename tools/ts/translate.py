@@ -94,7 +94,9 @@ def translate(folder, package, output, *, heap=1 << 29, stack=1 << 26, cflags=("
                 counts = pathlib.Path(counts)
                 compile_c(counts / "count", f"-fprofile-generate={counts / 'raw'}")
                 libs = os.environ.get("TS_LIBS") or str(folder / "internal/bundled/libs")
-                ran = subprocess.run([counts / "count"], cwd=profile, env={**os.environ, "TS_LIBS": libs},
+                # A copy of the program ends without saving its counts.
+                alone = ["--singleThreaded"] if package == "./cmd/one" else []
+                ran = subprocess.run([counts / "count", *alone], cwd=profile, env={**os.environ, "TS_LIBS": libs},
                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, preexec_fn=deep_stack)
                 if ran.stderr:
                     raise SystemExit(f"the counting run failed: {ran.stderr}")

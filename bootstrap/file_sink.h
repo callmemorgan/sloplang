@@ -35,6 +35,7 @@ static inline int slop_publish_new(int dir, const char *tmp, const char *leaf) {
 // where the destination may be visible. Keep the first I/O failure.
 // Never retry a close or publish. A second identical finish is a query.
 static inline size_t sl_0N_file_stage_finish(FileSink sink, bool commit) {
+    slop_parent_only();
     if (sink->finished && sink->commit != commit)
         return 2u * (size_t)(commit ? ECANCELED : EALREADY);
     if (!sink->finished) {
@@ -99,6 +100,7 @@ static inline int slop_stage_open(FileSink sink, Bytes path) {
 }
 
 static inline FileSink sl_0N_file_stage(Bytes path) {
+    slop_parent_only();
     slop_init_collections();
     FileSink sink = slop_zero_array(1, sizeof *sink);
     sink->dir = sink->fd = -1;
@@ -114,6 +116,7 @@ static inline FileSink sl_0N_file_stage(Bytes path) {
 static inline size_t sl_0N_file_stage_error(FileSink sink) { return (size_t)sink->error; }
 
 static inline size_t sl_0N_file_stage_write(FileSink sink, Bytes data) {
+    slop_parent_only();
     if (sink->finished) return EBADF;
     for (size_t at = 0; !sink->error && at < data.len;) {
         size_t n = data.len - at;

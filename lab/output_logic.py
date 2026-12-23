@@ -17,7 +17,7 @@ STREAMS = ("stdout", "stderr")
 OUTPUT = {"print_bytes", "print_line", "print_view", "write_byte", "write_num", "print_num"}
 ERRORS = {"err_bytes", "err_line", "report_error"}
 WRITERS = OUTPUT | ERRORS
-HELPERS = "1ab28ee6245271b4ab0f740eafc6e42c6d0f7378bf7663afa5e572233f5dd884"
+HELPERS = "3e90d3538f500f34341586b541084eb65ee9ef810d399026ff162a7f88bbff28"
 
 
 def source_digest():

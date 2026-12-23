@@ -9,12 +9,14 @@ fn chunk_fold(n:Bytes)->Bool = n=="sum_chunks" || n=="try_sum_chunks"
 
 fn parallel_fold(n:Bytes)->Bool =
  chunk_fold(n) || n=="sum_files" || n=="sum_files_limited" || n=="sum_files_joined" ||
- n=="scan_tree_if" || n=="walk_files" || n=="probe_files"
+ n=="scan_tree_if" || n=="walk_files" || n=="probe_files" || n=="run_copies"
 
 // A supervised fold uses the same process, clock and serial services
-// as a worker team. A threaded fold needs only alloc and parallel.
+// as a worker team. A threaded fold needs only alloc and parallel. A copy of
+// the program starts and collects processes too.
 fn fold_effects(n:Bytes)->usize =
  if n=="try_sum_chunks" then 1+4+16+32+64+256+512
+ else if n=="run_copies" then 4+64+256+512
  else if n=="sum_chunks" then 68 else 70
 
 // The worker argument is a named function. It receives all three arguments,
@@ -44,7 +46,38 @@ fn check_worker(mut self:Compiler,visitor site:usize,filter:Bool)->Unit = {
  }
 }
 
-fn check_fold(mut self:Compiler,id:usize)->Unit = {
+// A copy has its own memory, so its context can hold mutable resources and
+// its visitor can change them. The runtime stops one that reaches further.
+fn check_copies(mut self:Compiler,id:usize)->Unit = {
+ need(!compiler_mode(),id,"run_copies is unavailable in compiler mode")
+ need(arity(id)==6,id,"run_copies expects five arguments")
+ let visitor=child(id,5)
+ need(is_kind(visitor,KVariable) && binding_type(spelling(visitor,0))==TUnknown,visitor,"expected a named visitor function")
+ let target=child(visitor,0)
+ if module_count()>0 { resolve_value(target,KCall) }
+ let name=text(target)
+ let signature="expected visitor(T,usize)->Bytes"
+ match function_id(name) {
+  None => error_at(visitor,signature),
+  Some(node) => {
+   let d=node.raw
+   need(!writes_slots(d) && same_type(return_type(name),TBytes) && arg_count(name)==2 &&
+        same_type(argument_type(name,1),TUsize),visitor,signature)
+   let ctx=argument_type(name,0)
+   need(callback_id(ctx)==0,visitor,"callback cannot be a worker context")
+   need(!scoped_type(ctx),visitor,"a copy cannot own its context")
+   note_number(child(d,0),7)
+   note_number(child(id,0),d)
+   check_as(child(id,1),TUsize,"run_copies",1)
+   check_as(child(id,2),TBuffer,"run_copies",2)
+   check_as(child(id,3),TWords,"run_copies",3)
+   check_as(child(id,4),ctx,"run_copies",4)
+  }
+ }
+ annotate(id,TBool)
+}
+
+fn check_fold(mut self:Compiler,id:usize)->Unit = if spelling(id,0)=="run_copies" then check_copies(id) else {
  let fold=spelling(id,0)
  let chunks=chunk_fold(fold)
  let probe=fold=="probe_files"
@@ -89,20 +122,22 @@ fn emit_visitors(mut self:Compiler,program:usize)->Unit = {
   let d=child(program,i)
   if is_kind(d,KFunction) && number_of(child(d,0))!=0 {
    let t=argument_type(spelling(d,0),0)
-   need(shareable(t,type_id(t)),child(d,1),"mutable resource in visitor context")
    let role=number_of(child(d,0))
+   need(role==7 || shareable(t,type_id(t)),child(d,1),"mutable resource in visitor context")
    let start=code_offset()
    if role==6 && !prepared {
     emit_supervised_result()
     prepared=true
    }
-   if role==2 || role==4 || role==5 then
+   if role==7 then
+    render(d,"static Bytes visit_$0(const void *context, size_t index) {\nreturn sl_$0(*(const ")
+   else if role==2 || role==4 || role==5 then
     render(d,"static bool visit_$0(const void *context, Bytes path, size_t data) {\nreturn sl_$0(*(const ")
    else if role==3 || role==6 then
     render(d,"static size_t visit_$0(const void *context, Bytes path, size_t data) {\nreturn sl_$0(*(const ")
    else render(d,"static size_t visit_$0(const void *context, Bytes path, Bytes data) {\nreturn sl_$0(*(const ")
    write_type(t)
-   write(" *)context, path, data);\n}\n")
+   write(if role==7 then " *)context, index);\n}\n" else " *)context, path, data);\n}\n")
    code_part(d,start)
   }
  }
@@ -115,6 +150,7 @@ fn emit_fold(mut self:Compiler,id:usize)->Unit = {
  render(id,if walk then "slop_walk_files($1, $2, $3, $4, $5, ("
   else if probe then "slop_probe_files($1, $2, $3, ("
   else if spelling(id,0)=="try_sum_chunks" then "slop_try_sum_chunks($1, $2, $3, ("
+  else if spelling(id,0)=="run_copies" then "slop_run_copies($1, $2, $3, ("
   else if spelling(id,0)=="sum_chunks" then "slop_sum_chunks($1, $2, $3, ("
   else if spelling(id,0)=="scan_tree_if" then "slop_scan_tree_if($1, $2, $3, ("
   else if spelling(id,0)=="sum_files_joined" then "slop_sum_files_joined($1, $2, $3, $4, ("

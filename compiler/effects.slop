@@ -118,6 +118,9 @@ fn enforce_effects(mut self:Compiler,d:usize)->Unit = {
   need(actual==0,d,"walk_files requires a pure predicate")
  } else if number_of(child(d,0))==6 then {
   need(actual==0,d,"try_sum_chunks requires a pure visitor")
+ } else if number_of(child(d,0))==7 then {
+  // A copy of the program keeps every effect inside it or stops.
+  ()
  } else if number_of(child(d,0))!=0 {
   // Worker-local slots and ByteVec storage cannot alias another worker.
   // Shared handles and process services keep the private exclusion bit.

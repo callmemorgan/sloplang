@@ -21,7 +21,7 @@ from tools.ts import capacity
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / "tools/ts/translate/runtime.slop"
 WORDS = ROOT / "bootstrap/collections.h"
-ASSERT_HELPERS = "e7398029fce0fcf8ef019a037f4bf1f72ef26913de3a621237d95a8581bf7bbf"
+ASSERT_HELPERS = "4951bd50fc62311ec35dc13e183106c098f805c803d0428f2b4e9348946e9d3b"
 WORD_HELPERS = "58355edffa5ee4300f5f682cd69c7da73565a420750f13c94f7c37e7f5625bc0"
 OPTIONS = {"rlimit": 3_000_000, "random_seed": 0}
 BITS = 64

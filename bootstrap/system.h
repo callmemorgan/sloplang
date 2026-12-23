@@ -61,6 +61,7 @@ static inline Bytes sl_arg(size_t i) {
 
 #ifndef SLOP_WASM_TARGET
 static inline bool sl_stdin_is_pipe(void) {
+    slop_parent_only();
     struct stat st;
     return fstat(STDIN_FILENO, &st) == 0 &&
            (S_ISREG(st.st_mode) || S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode));
@@ -71,6 +72,7 @@ static inline bool sl_stdout_is_tty(void) { return isatty(STDOUT_FILENO) != 0; }
 // stdin_chunk promises a filled chunk or EOF. The fallible cursor and
 // read_into interfaces keep reporting EAGAIN to the caller instead.
 static inline ssize_t slop_read_stdin_wait(void *data, size_t size) {
+    slop_parent_only();
     for (;;) {
         ssize_t count = read(STDIN_FILENO, data, size);
         if (count >= 0) return count;
@@ -109,6 +111,7 @@ static inline void sl_flush_stdout(void) {
 }
 
 static inline void sl_err_bytes(Bytes text) {
+    slop_parent_only();
     slop_check_write(fwrite(text.data, 1, text.len, stderr) == text.len, "error output failed");
 }
 
@@ -121,6 +124,7 @@ static inline void sl_err_line(Bytes text) {
 // EOF, another reader of the same standard input must not wait for it again.
 static bool slop_stdin_eof;
 static inline bool slop_stdin_finished(void) {
+    slop_parent_only();
     return slop_stdin_eof || feof(stdin);
 }
 
@@ -211,6 +215,10 @@ static inline int slop_open_read(Bytes name, int flags) {
     require(path != NULL, "out of memory");
     memcpy(path, name.data, name.len);
     path[name.len] = 0;
+    // A pipe or device is shared with other programs, and opening one can wait.
+    struct stat st;
+    if (slop_in_copy && !stat(path, &st) && !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))
+        slop_parent_only();
     int fd;
     do { fd = open(path, O_RDONLY | O_CLOEXEC | O_NOCTTY | flags); }
     while (fd < 0 && errno == EINTR);
@@ -225,6 +233,7 @@ static inline int slop_open_read(Bytes name, int flags) {
 static inline size_t sl_read_into(Buffer target, Bytes name) {
     if (memchr(name.data, 0, name.len)) return EINVAL;
     bool from_stdin = name.len == 1 && name.data[0] == '-';
+    if (from_stdin) slop_parent_only();
     int fd = from_stdin ? STDIN_FILENO : slop_open_read(name, 0);
     if (fd < 0) return (size_t)errno;
 
@@ -345,5 +354,6 @@ static inline Bytes sl_map_file(Bytes path) { return slop_read_file(path, true);
 #include "process.h"
 #include "workers.h"
 #include "supervised_chunks.h"
+#include "copies.h"
 #endif
 #endif

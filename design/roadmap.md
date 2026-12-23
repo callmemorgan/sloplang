@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**M7 through M44 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
+**M7 through M44 and M50 are on `main`.** M49 is under way. The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
 
 | Start here | What to try |
 | --- | --- |
@@ -22,6 +22,20 @@ Blood [published its compiler](https://github.com/anomalyco/blood/tree/6f9339d) 
 | M47 · End a view at its last use | Accept a `push` after a view's last read. Still reject it if a later loop iteration, branch or cleanup can read that view. |
 | M48 · Replace a service in a test | Run the same function with both a real clock and a fixed one. Make an in-memory file write fail and check that the old contents survive. |
 | V32b · Measure the remaining checks | Find a verified program where index or loop measure checks cost at least 10%. If none turns up, keep them. Dropping an index check could turn a verifier bug into a memory safety bug. |
+
+## A faster TypeScript compiler
+
+[ts-rattle](https://github.com/pingdotgg/ts-rattle) checks T3 Code's server in about a second on its authors' computer. We want the Slop build of `tsc` to be faster than that. These are the steps we have in mind. The targets are for the same project on our test computer, and only the first two steps have started.
+
+| Step | Target |
+| --- | --- |
+| M49 · Race the TypeScript compilers · In progress | Time ts-rattle, tsc-rs, Go and Slop with [one script](../tools/ts/race.py) on the same computer. |
+| M50 · [Check types on several cores](#m50-check-types-on-several-cores) · Delivered | 12 seconds. It takes 11.2 with a profile-guided build. |
+| M51 · Choose what to translate | Translate one part of the compiler from both Go and tsc-rs's Rust. Keep the faster one. |
+| M52 · Smaller data | 8 seconds. Stop using eight bytes for every small value and halve the memory. |
+| M53 · Cheaper basics | 4.5 seconds. Speed up text, maps and calls. |
+| M54 · Less checking work | 2.5 seconds. Create types and members only when something needs them. |
+| M55 · Read files in parallel | Under 2 seconds. |
 
 ## Make proof part of the language
 
@@ -221,6 +235,8 @@ flowchart TD
 | M42 · Speed up the translated compiler | [Delivered](#m42-speed-up-the-translated-compiler) | Keep every output file the same as Go's. Cut the time and memory needed to check a large real project. |
 | M43 · Build TypeScript projects incrementally | [Delivered](#m43-build-typescript-projects-incrementally) | Run the same series of builds with both compilers. Keep the printed text and every file the same as Go's after each one. |
 | M44 · Bundle an app with a translated esbuild | [Delivered](#m44-bundle-an-app-with-a-translated-esbuild) | Translate a second large Go program with the same tool. Write the same bundles as Go for a large real app. |
+| M49 · Race the TypeScript compilers | [In progress](#a-faster-typescript-compiler) | Time ts-rattle, tsc-rs, Go and Slop on the same files and the same computer with one script. |
+| M50 · Check types on several cores | [Delivered](#m50-check-types-on-several-cores) | Split the work between copies of the program. Keep every message and output file the same as Go's. |
 
 ## How we judge progress
 
@@ -289,6 +305,19 @@ Milestone IDs stay fixed when priorities change. The [changelog](../CHANGELOG.md
 | M42 | [Speed up the translated compiler](#m42-speed-up-the-translated-compiler) |
 | M43 | [Build TypeScript projects incrementally](#m43-build-typescript-projects-incrementally) |
 | M44 | [Bundle an app with a translated esbuild](#m44-bundle-an-app-with-a-translated-esbuild) |
+| M50 | [Check types on several cores](#m50-check-types-on-several-cores) |
+
+### M50. Check types on several cores
+
+The translated `tsc` did everything on one core, while Go's version checks types on four threads. Slop programs have no threads that can share the kind of data `tsc` builds. But most of that data never changes once the files are read, so `tsc` can copy itself instead. The operating system lets the copies share memory until one of them writes to it.
+
+The new operation is [`run_copies`](../bootstrap/README.md#copies-of-a-program). Each copy checks its share of the files and sends back the errors as bytes. A copy can't print, write files or read shared input. If it tries, the call fails and nothing it did is visible.
+
+Checking T3 Code's server now takes 12.8 seconds instead of 21.1, or 11.2 with a profile-guided build. Go takes 13.3 seconds on one thread and 7.1 on four. It costs memory: 7.4 GB, up from 5.0 and about the same as Go with four threads.
+
+Builds that write declaration files still check in one process. Writing those files needs most of the types that checking finds, so four copies would work them out twice.
+
+All 12,976 of TypeScript's own test files still match Go, both with four copies and in one process. The first full comparison found seven that didn't. In most of them, a copy noticed which imports a file really uses, but the process that writes the JavaScript never heard about it. Now the copies report that too.
 
 ### M44. Bundle an app with a translated esbuild
 

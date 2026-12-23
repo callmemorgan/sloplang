@@ -15,7 +15,7 @@ ENTRY = ROOT / "examples/copy_file.slop"
 FS = ROOT / "std/fs.slop"
 CONTEXT = "8a8095e497fbae14c890e82304403fd735414e4b6f34b1fa9825803160442c68"
 EMITTED = "c76b1d9c69500a090bdd3c1a99651037c199fede44071d24e5e5a0af546daac3"
-RUNTIME = "f515e92d459867acd36bf3cceb98b9650cef716f4df36c71ad6c7946ea285718"
+RUNTIME = "b17e3d7a0d3ccc930ffb086c3850f52d81d814edbb7ed5820534e679fd689e71"
 
 
 def extract(compiler):

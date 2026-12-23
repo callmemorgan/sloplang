@@ -246,6 +246,7 @@ static inline void slop_require_bytes(bool condition, Bytes message) {
     require(condition, "assertion failed");
 #else
     if (condition) return;
+    slop_parent_only();
     size_t head = strlen(slop_failure_prefix);
     size_t n = message.len <= SIZE_MAX - head - 1 ? head + message.len + 1 : 0;
     uint8_t *line = n ? malloc(n) : NULL;

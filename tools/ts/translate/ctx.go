@@ -122,7 +122,7 @@ buf_size buf_bytes buf_take_bytes words word_len word_pop word_get word_set word
 text_get text_append text_length word_map map_len map_get map_has map_put map_add map_key flush_stdout stdout_bytes
 env_value working_dir find_control skip_range regex_found byte_vec vec_push vec_extend vec_bytes number_text parse_num
 rfind_byte usize_max real_end core_require core_fold_ascii main baseline print_error open_read file_error input_chunk
-scan_tree sum_files sum_chunks walk_files probe_files try_sum_chunks sum_files_limited sum_files_joined capture_in
+scan_tree sum_files sum_chunks walk_files probe_files try_sum_chunks sum_files_limited sum_files_joined capture_in run_copies
 replace_durable stdin_is_pipe stdout_is_tty move clear find_byte find_bytes read_file map_file unescape
 G Slice Any R Status Report Exited Signalled LaunchError CaptureError TimedOut OutputLimit capture`
 

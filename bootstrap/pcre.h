@@ -137,6 +137,7 @@ static inline SlopPcreCode *slop_pcre_compile(Bytes source, bool fold, bool byte
         snprintf(reason, sizeof reason, "PCRE2 at byte %zu: %s", where,
                  n < 0 ? "invalid expression" : (const char *)message);
         if (!issue) {
+            slop_parent_only();
             fprintf(stderr, "%s\n", reason);
             exit(2);
         }
