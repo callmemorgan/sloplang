@@ -421,6 +421,7 @@ class Loops(Checks):
     def test_loops_keep_the_rules_for_memory_and_structure(self):
         for name, code, message in (
                 ("a store", FIRST.replace(NEXT, NEXT+"get 0; i32.const 0; i32.store8 0 0;"), "unsupported opcode 0x3a"),
+                ("a jump table", FIRST.replace(NEXT, NEXT+"get 3; br_table 1 0 1;"), "unsupported opcode 0x0e"),
                 ("a value left for the next round", FIRST.replace(NEXT, NEXT+"i32.const 1;"), "stack"),
                 ("a value on entry", FIRST.replace("loop;", "i32.const 1; loop;"), "loop without operands"),
                 ("a branch past the function", FIRST.replace("br 0;", "br 9;"), "invalid branch depth")):
@@ -428,6 +429,42 @@ class Loops(Checks):
                 self.denies(search(code), "code_format", message, self.locate)
         nested = FIRST.replace(NEXT, "loop; get 3; i32.const 1; i32.add; tee 3; i32.eqz; br_if 0; end;")
         self.denies(search(nested), "code_loop", "another loop inside", self.locate)
+
+    def test_a_long_chain_of_operations_is_refused(self):
+        there_and_back = "i32.const 1; i32.add; i32.const 1; i32.sub;"
+        for times in (20, 150):
+            code = search(FIRST.replace(NEXT, NEXT.replace("set 3;", there_and_back*times+"set 3;")))
+            if times == 20:
+                self.accepts(code, self.locate)
+            else:
+                self.denies(code, "code_unknown", "It chains too many operations", self.locate)
+
+    def test_spare_counters_do_not_multiply_the_work(self):
+        source = """pub fn sized(in src:[u8])->usize !{}
+  ensures out==src.len
+= {
+  let mut a=0
+  let mut b=0
+  let mut c=0
+  let mut d=0
+  for i in 0..src.len
+    invariant a+b+c+d==i {
+    let x=src[i]
+    if x<16 { a=a+1 } else { if x<32 { b=b+1 } else { if x<48 { c=c+1 } else { d=d+1 } } }
+  }
+  a+b+c+d
+}
+"""
+        # Nothing uses these six, but each one could be any of the four counters in the source.
+        spare = " ".join(f"get {k}; i32.const 1; i32.add; set {k};" for k in range(3, 9))
+        code = f"""get 1; set 2; block; loop; get 2; i32.eqz; br_if 1; get 2; i32.const 1; i32.sub; set 2;
+            {spare} br 0; end; end; get 1; return;"""
+        raw = reader(guarded(code), name="sized", inputs=(32, 32), locals_=b"\x01\x07\x7f")
+        with patch.object(loop_samples, "holds", side_effect=loop_samples.holds) as tried:
+            for spec in self.source_specs(source, "sized"):
+                self.accepts(raw, (spec,))
+                self.assertLess(tried.call_count, 3000)
+                tried.reset_mock()
 
     def test_scalar_loops_need_no_memory(self):
         source = """pub fn halve(n:usize)->usize !{}
@@ -554,6 +591,29 @@ lib[name](...args)
             "ascii": (lambda data: max(data, default=0) < 128, 1),
             "starts": (lambda text, prefix: text.startswith(prefix), 2),
             "highest": (lambda data: max(data, default=0), 1)})
+
+    def test_a_neighbour_does_not_change_the_answer(self):
+        # Z3 stops after a fixed amount of work. A fact that needs most of it could pass or fail by chance.
+        below = """pub fn below(in a b:[u8],n:usize)->Bool !{}
+  ensures out==(n<=a.len && n<=b.len && all(0,n,|j| a[j]<b[j]))
+= {
+  if n>a.len || n>b.len { return false }
+  let mut ok=true
+  let mut i=n
+  while i>0
+    invariant 0<=i && i<=n && ok==all(i,n,|j| a[j]<b[j])
+    decreases i {
+    i=i-1
+    if a[i]>=b[i] { ok=false }
+  }
+  ok
+}
+"""
+        for other in ("", *(f"pub fn {name}" for name in SEARCHES.split("pub fn ")[1:5])):
+            with self.subTest(other=other[:14]):
+                self.source.write_text(other+below)
+                _, report = self.build(self.source, "below")
+                self.assertEqual(report["executable_proof"]["functions"][0]["loops"], 1)
 
     def test_flags_records_and_offsets_agree_with_plain_ones(self):
         def field(data, tag):

@@ -191,6 +191,16 @@ def profile(program, names=(), *, required=False, wasm=False):
     return Profile(program, status, {name: export(program, name, wasm=wasm) for name in names}, method)
 
 
+def undecided(program):
+    """The errors that leave a question open, then those from code that nests too deeply for Python."""
+    if program.replaying:
+        from .integer_kernel import Invalid
+        return (Invalid,), (RecursionError,)
+    # Z3's calls turn the second kind into an error about an argument.
+    from ctypes import ArgumentError
+    return (program.ops.Z3Exception,), (RecursionError, ArgumentError)
+
+
 def engine(spec, integer_refutations=0):
     if spec.program.replaying:
         return {"checker": "integer_kernel"}
@@ -485,6 +495,8 @@ class Obligation:
             return True
         if not ranges:
             return False
+        # A range takes more steps to use than a plain fact.
+        probe.set(rlimit=1_000_000)
         probe.add(z3.And(*ranges).translate(context))
         return probe.check() == z3.unsat
 

@@ -6,8 +6,10 @@ import json
 import random
 import subprocess
 import unittest
+from unittest.mock import patch
 
-from lab import focus_proof, test_byte_contracts as binary, test_policy as policy, test_verified as builds
+from lab import focus_proof, loop_samples, test_byte_contracts as binary, test_policy as policy, test_verified as builds
+from lab import wasm_loops
 from lab.test_wasm_memory import CHECK, PAST, PEEK, READ, REFUSE, Checks, EngineChecks, guarded, reader, specs
 
 
@@ -40,8 +42,25 @@ HALVES = f"""get 1; set 4; block; loop; get 3; get 4; i32.ge_u; br_if 1; {MIDDLE
     {BELOW} if; get 5; i32.const 1; i32.add; set 3; else; get 5; set 4; end; br 0; end; end; get 3; return;"""
 
 
+# No small input has this index, so only a proof can rule these loops out. The
+# first one counts forever. The others read past the slice, either at once or
+# after the first round.
+LATE = "get 2; i32.const 1000; i32.eq; if;"
+TOUCH = "get 0; get 3; i32.add; i32.load8_u 0 0; drop;"
+FOREVER = f"get 2; get 1; i32.ge_u; if; {LATE} loop; get 3; i32.const 1; i32.add; set 3; br 0; end; end; end;"
+START = f"""{LATE} get 2; set 3; block; loop; get 3; i32.eqz; br_if 1; {TOUCH}
+    get 3; i32.const 1; i32.sub; set 3; br 0; end; end; end;"""
+JUMP = f"""get 1; if; {LATE} i32.const 2; set 4; block; loop; get 4; i32.eqz; br_if 1; {TOUCH}
+    get 2; set 3; get 4; i32.const 1; i32.sub; set 4; br 0; end; end; end; end;"""
+
+
 def halves(code):
     return reader(guarded(code), name="lower_bound", locals_=bytes((1, 3, 0x7f)))
+
+
+def counting(code):
+    """The checked read of a byte, after a loop that uses locals 3 and 4."""
+    return reader(guarded(code+REFUSE+READ), name="at", locals_=b"\x01\x02\x7f")
 
 
 def pair(code, name):
@@ -176,6 +195,33 @@ class Promises(Checks):
             xs = items(error, "xs")
             self.assertNotEqual(xs, sorted(xs))
             self.assertIs(error["breaks_precondition"], True)
+
+    def test_loops_follow_the_rules_for_every_caller(self):
+        for code, kind, message in ((FOREVER, "code_loop", "cannot show that a loop in at stops"),
+                                    (START, "code_mismatch", "can read outside its arguments"),
+                                    (JUMP, "code_mismatch", "can read outside its arguments")):
+            with self.subTest(code=code):
+                self.denies(counting(code), kind, message, self.at)
+        # In sorted bytes, the first one is below the key unless the answer is zero.
+        past = """get 3; if; get 0; i32.load8_u 0 0; get 2; i32.const 255; i32.and; i32.ge_u; if;
+            get 0; get 1; i32.add; i32.load8_u 0 0; drop; end; end; get 3; return;"""
+        self.denies(halves(HALVES.replace("get 3; return;", past)), "code_mismatch", "can read outside its arguments",
+                    tuple(specs(SORTED, "lower_bound")))
+
+    def test_a_mistaken_search_proves_nothing_for_a_careless_caller(self):
+        def inside(proof, entry, start, head, *_):
+            """Claim that local 3 is an index of the slice, which only a careful caller can count on."""
+            def claim(state):
+                return state[3][1] < proof.regions[0][1]
+            return [wasm_loops.noted(proof.ops, claim, start, head)]
+
+        for code, message in ((START, "might enter a loop in an unexpected state"), (JUMP, "might break a loop invariant")):
+            with self.subTest(message=message), patch.object(wasm_loops, "inductive", inside):
+                # Without its read this loop is harmless, so only the false claim can stop the proof.
+                self.denies(counting(code.replace(TOUCH, "")), "code_loop", message, self.at)
+        with (patch.object(wasm_loops, "inductive", return_value=[]), patch.object(wasm_loops, "follows", return_value=True),
+              patch.object(loop_samples, "shrinks", return_value=True)):
+            self.denies(counting(FOREVER), "code_loop", "might repeat a loop without progress", self.at)
 
     def test_printed_results_mention_the_promise(self):
         self.source.write_text(AT)

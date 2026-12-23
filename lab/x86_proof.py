@@ -10,7 +10,7 @@ from copy import copy
 from dataclasses import dataclass, replace
 import operator
 
-from . import bit_logic, codeproof, elf_library, integer_kernel, machine_words, replay_terms
+from . import bit_logic, codeproof, elf_library, machine_words, replay_terms
 from .contracts import truncating_division
 
 
@@ -691,7 +691,7 @@ class Machine:
 
 
 def validate(raw, spec):
-    errors = (integer_kernel.Invalid,) if spec.program.replaying else (spec.program.ops.Z3Exception,)
+    errors, too_deep = codeproof.undecided(spec.program)
     functions = elf_library.functions(raw, spec.exports)
     try:
         rows = []
@@ -703,6 +703,8 @@ def validate(raw, spec):
             count += proof.integer_refutations
     except errors as exc:
         codeproof.fail("code_unknown", f"could not decide a native function obligation. {exc}")
+    except too_deep:
+        codeproof.fail("code_unknown", "could not decide a native function obligation. It chains too many operations")
     return {"format": "linux-x86_64-sysv", "functions": rows, "imports": [],
             **codeproof.engine(spec, count),
             "obligations": sum(row["obligations"] for row in rows)}

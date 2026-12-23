@@ -9,7 +9,7 @@ contracts. They never execute provided code or consult a compiler listing.
 from dataclasses import dataclass, field, replace
 import operator
 
-from . import bit_logic, codeproof, integer_kernel, machine_words, wasm_loops
+from . import bit_logic, codeproof, machine_words, wasm_loops
 from .contracts import truncating_division
 from .focus_proof import Failure
 from .wasm_binary import Invalid, Reader, read
@@ -22,6 +22,9 @@ LOADS = {0x28: (32, 4, False), 0x29: (64, 8, False),
          0x2c: (32, 1, True), 0x2d: (32, 1, False), 0x2e: (32, 2, True), 0x2f: (32, 2, False),
          0x30: (64, 1, True), 0x31: (64, 1, False), 0x32: (64, 2, True), 0x33: (64, 2, False),
          0x34: (64, 4, True), 0x35: (64, 4, False)}
+# Instructions that take nothing from the bytes after them.
+BARE = {0x00, 0x01, 0x05, 0x0f, 0x1a, 0x1b, 0x45, *range(0x46, 0x5b), *range(0x6a, 0x79), *range(0x7c, 0x8b),
+        0xa7, 0xac, 0xad, *range(0xc0, 0xc5)}
 MAX_LOCALS = 256
 MAX_STEPS = 2048
 MAX_DEPTH = 64
@@ -213,6 +216,10 @@ def kept_loops(frames):
     return tuple(None if isinstance(frame, Block) else frame for frame in frames)
 
 
+def unsupported(op, code):
+    return Invalid(f"unsupported opcode 0x{op:02x} at body byte {code.pos-1}")
+
+
 def written(code):
     """Locals assigned before the end of the loop that starts here.
 
@@ -229,7 +236,7 @@ def written(code):
             depth += op != 0x3f
         elif op == 0x0b:
             depth -= 1
-        elif op in (0x0c, 0x0d):
+        elif op in (0x0c, 0x0d, 0x10):
             scan.integer()
         elif 0x20 <= op <= 0x22:
             index = scan.integer()
@@ -240,8 +247,9 @@ def written(code):
             scan.integer(32 if op == 0x41 else 64, signed=True)
         elif op in LOADS:
             scan.integer(), scan.integer()
-        # Other supported instructions have no operands. The main pass stops
-        # at an unknown one, and at any write that this scan missed.
+        elif op not in BARE:
+            raise unsupported(op, scan)
+        # The main pass stops at any write that this scan missed.
     return tuple(sorted(found, key=lambda i: (first[i] != 0x20, i)))
 
 
@@ -539,7 +547,7 @@ def trace(proof, code, exits, start, work, cases, rounds=0):
                 _, prior, a, b = xor_value
                 xor_value = stack[-1][1], min(prior, narrow), a, b
         else:
-            raise Invalid(f"unsupported opcode 0x{op:02x} at body byte {code.pos-1}")
+            raise unsupported(op, code)
     else:
         raise Invalid("function exceeds the instruction budget")
     code.finish()
@@ -587,7 +595,7 @@ def check(spec, name, data, exits, pages, errors):
 
 
 def validate(data, spec):
-    errors = (integer_kernel.Invalid,) if spec.program.replaying else (spec.program.ops.Z3Exception,)
+    errors, too_deep = codeproof.undecided(spec.program)
     names = spec.exports if spec.library else ("_start", *spec.exports)
     signatures = {name: spec.signature(name) for name in names}
     try:
@@ -595,13 +603,15 @@ def validate(data, spec):
         checked = []
         count = 0
         for name, code in module.bodies.items():
-            report, refutations = check(spec, name, code, module.exits, module.pages, errors)
+            report, refutations = check(spec, name, code, module.exits, module.pages, errors+too_deep)
             checked.append(report)
             count += refutations
     except Invalid as exc:
         codeproof.fail("code_format", f"cannot validate this WebAssembly module. {exc}")
     except errors as exc:
         codeproof.fail("code_unknown", f"could not decide a WebAssembly obligation. {exc}")
+    except too_deep:
+        codeproof.fail("code_unknown", "could not decide a WebAssembly obligation. It chains too many operations")
     entry = {} if spec.library else {"exit_status": spec.status, "exit_check": spec.exit_check}
     return {"format": "wasm32-wasi", **entry, "memory_pages": module.pages[0], "memory_limit_pages": module.pages[1],
             **codeproof.engine(spec, count),

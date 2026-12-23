@@ -15,7 +15,7 @@ from tools import wasm
 
 PEEK = builds.EXAMPLES / "peek.slop"
 ROW = builds.EXAMPLES / "row_byte.slop"
-OPS = {"unreachable": 0x00, "block": 0x02, "loop": 0x03, "if": 0x04, "else": 0x05, "end": 0x0b, "br": 0x0c, "br_if": 0x0d,
+OPS = {"unreachable": 0x00, "block": 0x02, "loop": 0x03, "if": 0x04, "else": 0x05, "end": 0x0b, "br": 0x0c, "br_if": 0x0d, "br_table": 0x0e,
        "return": 0x0f, "drop": 0x1a, "select": 0x1b, "get": 0x20, "set": 0x21, "tee": 0x22, "i32.store8": 0x3a,
        "memory.size": 0x3f, "memory.grow": 0x40, "i32.const": 0x41, "i64.const": 0x42, "i32.eqz": 0x45,
        "i32.eq": 0x46, "i32.ne": 0x47, "i32.lt_u": 0x49, "i32.gt_u": 0x4b, "i32.le_u": 0x4d, "i32.ge_s": 0x4e,

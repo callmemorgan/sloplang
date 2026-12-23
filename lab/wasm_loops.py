@@ -19,7 +19,9 @@ from .induction import PROOF_ONLY, loop_parts
 from .wasm_binary import Invalid
 
 
-MAX_GUESSES = 128
+MAX_GUESSES = 128  # Guesses to prove, once the runs have ruled out others.
+MAX_TRIES = 1024   # Ways to fill in one source claim.
+MAX_BOUNDS = 4096  # Simple facts to try. Those about two locals add up quickly.
 MAX_FRAMES = 32
 MAX_PLACES = 4
 BINDINGS = ("bind", "typed_bind", "mutable", "typed_mutable")
@@ -288,8 +290,8 @@ def ranked(proof, entry, changed, start, source, name, places, runs):
 
 
 def translate(claim, choices):
-    """Fill in a source claim with every combination of machine expressions."""
-    for picks in product(*(choices[name] for name in claim.used)):
+    """Fill in a source claim with combinations of machine expressions, up to a limit."""
+    for picks in islice(product(*(choices[name] for name in claim.used)), MAX_TRIES):
         yield lambda state, picks=picks: claim.build({name: pick(state) for name, pick in zip(claim.used, picks)})
 
 
@@ -449,7 +451,7 @@ def enter(proof, live, slots, changed, follow):
     # one iteration out of the loop. Try that only for facts on one local.
     single = [claim for claim in known.facts if len(claim.used) == 1]
     guesses = [*(fact for claim in known.facts for fact in translate(claim, likely)),
-               *bounds(proof, changed, start, near, "Bool" in known.types.values(), ratios),
+               *islice(bounds(proof, changed, start, near, "Bool" in known.types.values(), ratios), MAX_BOUNDS),
                *(fact for claim in single for fact in translate(claim, others))]
     kept = inductive(proof, live, start, head, trial.edges, plausible(proof, guesses, start, head, runs))
     if proof.promised is not None:
