@@ -18,6 +18,7 @@ import struct
 import sys
 import time
 from contextlib import suppress
+from importlib.util import cache_from_source, find_spec
 from pathlib import Path
 
 if sys.platform.startswith("linux"):
@@ -37,14 +38,39 @@ def identity(meta):
 
 
 def verifier():
-    """Identify every verifier source. A list of the modules in use goes stale."""
-    return [(path, identity(path.stat())) for path in sorted(Path(__file__).parent.glob("[!.]*.py"))
-            if not path.name.startswith("test_")]
+    """Identify every Python file that a proof can use, including the bindings of Z3."""
+    # A list of the modules in use would go stale. Take all but the tests.
+    solver = find_spec("z3")
+    folders = [Path(__file__).parent, *map(Path, solver and solver.submodule_search_locations or ())]
+    try:
+        return {path: identity(path.stat()) for folder in folders for path in sorted(folder.glob("[!.]*.py"))
+                if not path.name.startswith("test_")}
+    except OSError:
+        return None
 
 
-# A session keeps running the code it loaded after an update replaces the
-# files. Compare them again before trusting or saving a result.
+# A running verifier keeps the modules it has loaded after an update and
+# takes any others from the new version. Record the files before Python
+# reads them. Compare them again before trusting or saving a result.
 LOADED = verifier()
+
+
+def unchanged():
+    return verifier() == LOADED
+
+
+def stale_bytecode(path, meta):
+    """Can Python run the bytecode of an older file in place of this one?"""
+    # It compares only the size and the time in seconds, so an edit that is
+    # undone within a second can leave its bytecode behind.
+    try:
+        with open(cache_from_source(path), "rb") as stream:
+            header = stream.read(16)
+            written = os.fstat(stream.fileno()).st_mtime_ns
+    except OSError:
+        return False
+    current = struct.pack("<III", 0, int(meta.st_mtime) & 0xFFFFFFFF, meta.st_size & 0xFFFFFFFF)
+    return header[4:] == current and written < meta.st_mtime_ns
 
 
 def digest(value):
@@ -105,11 +131,15 @@ def profile(compiler, program, solver):
     exe = shutil.which(compiler)
     if not exe:
         raise OSError("cannot identify the compiler")
+    if LOADED is None or Path(z3.__file__) not in LOADED:
+        raise OSError("cannot identify the verifier")
     implementation = []
-    for path in (exe, *(path for path, _ in LOADED), z3.z3.__file__, z3.z3core.__file__):
+    for path in (exe, *LOADED):
         with open(path, "rb") as stream:
             implementation.append(hashlib.file_digest(stream, "blake2s").hexdigest())
-    if verifier() != LOADED:
+            if path != exe and stale_bytecode(path, os.fstat(stream.fileno())):
+                raise OSError("Python may be running an older verifier")
+    if not unchanged():
         raise OSError("the verifier changed after it was loaded")
     data = program.data
     # A changed invariant can affect every consumer, even through a nested
@@ -119,7 +149,7 @@ def profile(compiler, program, solver):
     return fingerprint(implementation, sys.version, solver_build(), solver, data["proof_ir"],
                        data["usize_bits"], data["import_graph"], program.paths, layouts,
                        sorted(set(program.recursive.values())), program.frame_budget, program.types.cache_key(),
-                       program.output.cache_key(), program.static.cache_key(),
+                       program.output.cache_key(), program.static.cache_key(), program.storage is not None,
                        sorted(program.dispatchers), sorted(program.supervisors),
                        program.results, program.options, program.visible_option,
                        [(name, list(cases.items())) for name, cases in program.unions.items()], program.visible_unions,
@@ -251,7 +281,7 @@ class ProofCache:
                         for (key, _), report in zip(self.entries, reports, strict=True))
         header = HEADER.pack(MAGIC, digest(self.context + rows), self.context)
         try:
-            if verifier() != LOADED:
+            if not unchanged():
                 return
             self.replace(header + rows)
         except OSError:

@@ -16,9 +16,9 @@ if __name__ == "__main__":
 
 
 if __package__:
-    from .proof_cache import ProofCache
+    from .proof_cache import ProofCache, unchanged
 else:
-    from proof_cache import ProofCache
+    from proof_cache import ProofCache, unchanged
 
 
 class Failure(Exception):
@@ -244,6 +244,9 @@ def session(compiler, project, name, base, edit, opts, directory):
             if len(raw) > FRAME_LIMIT:
                 raise Failure("frame_too_large", "proof session request exceeds 64 KiB", 2)
             change = session_edit(raw)
+            # The proof modules load on demand, so an update could mix two versions.
+            if not unchanged():
+                raise Failure("stale_context", "the verifier changed during the session")
             with ProofCache(directory, compiler) as cache:
                 result, _ = verify(compiler, project, name, base,
                                    ["--against", revision, *change], cache, stdin=False, no_z3="--no-z3" in opts)

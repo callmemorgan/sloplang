@@ -11,8 +11,9 @@ import sys
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from lab import certificates
+# Load the proof cache before anything else that a proof uses.
 from lab.focus_proof import Failure, ProofCache, assumptions, count, explain, human, native, proof_counts, question_count
+from lab import certificates
 
 
 def confirm(command, revision, *, storage=None, output=None, parallel=None):
