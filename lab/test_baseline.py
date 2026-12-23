@@ -379,11 +379,14 @@ class PromiseTests(Versions):
             self.assertIn("does not promise it" if body == "n" else "The baseline rules that out too", text)
 
     def test_output_streams(self):
-        for old in (QUIET, QUIET.replace("ensures", 'ensures stdout=="" ensures')):
-            info = self.breaks(SAY, old, "weaker_postcondition", 'stdout==""')
-            self.assertEqual((info["stream"], info["function"], plain(info["outcome"])["stdout"]),
-                             ("stdout", "say", [info["inputs"]["n"]]))
+        info = self.breaks(SAY, QUIET, "weaker_postcondition", 'stdout==""')
+        self.assertEqual((info["stream"], info["function"], plain(info["outcome"])["stdout"]),
+                         ("stdout", "say", [info["inputs"]["n"]]))
+        silent = QUIET.replace("ensures", 'ensures stdout=="" ensures')
+        self.breaks(SAY, silent, "weaker_postcondition", 'ensures stdout==""', lambda x, o: o.stdout == [x.n])
+        self.keeps(silent, QUIET)
         pure = edited(QUIET, (" !{io}", ""))
+        self.keeps(pure, silent)
         self.breaks(pure, SAY, "weaker_postcondition", "ensures stdout==byte(n)",
                     lambda x, o: o.stdout == [] and o.out == x.n)
         never = edited(SAY, ("stdout==byte(n)", "stdout.len==0"), ("write_byte(n)", "if n<n { write_byte(n) }"))
@@ -401,6 +404,33 @@ class PromiseTests(Versions):
         named = pure.replace("n:", "stdout:").replace("==n = n", "==stdout = stdout")
         self.keeps(named, pure)
         self.keeps(pure, named)
+
+    def test_a_contract_allows_output_that_its_body_never_writes(self):
+        # Compare every pair of these claims about one stream, with every text that each body can choose.
+        claims = {"true": [""], 'STREAM==""': [""], 'STREAM=="x"': ["x"], '(STREAM=="" || STREAM=="x")': ["", "x"]}
+        cases, texts = [], ["", ""]
+        for stream, writer in (("stdout", "print_bytes"), ("stderr", "err_bytes")):
+            choices = [(claim.replace("STREAM", stream), allowed, text) for claim, allowed in claims.items() for text in allowed]
+            for now, then in itertools.product(choices, repeat=2):
+                name = f"say{len(cases)}"
+                cases.append((name, stream, now, then))
+                for side, (claim, _, text) in enumerate((now, then)):
+                    body = f'{{\n  {writer}("{text}")\n  n\n}}' if text else "n"
+                    # Slop cannot prove an effect that nothing describes. The baseline is never proved.
+                    effects = "io" if side or claim != "true" else ""
+                    texts[side] += f"pub fn {name}(n:u8)->u8 !{{{effects}}} ensures out==n && {claim} = {body}\n"
+        for local, programs in self.routes(*texts):
+            for name, stream, (claim, allowed, text), (prior, promised, _) in cases:
+                with self.subTest(local=local, stream=stream, new=claim, text=text, old=prior):
+                    if {*allowed} <= {*promised}:
+                        baseline.compare(*programs, evidence=fresh(local), names=[name])
+                        continue
+                    info = self.failure(programs, local, [name])
+                    self.assertEqual((info["code"], info.get("stream")),
+                                     ("weaker_postcondition", stream if prior == "true" else None))
+                    seen = bytes(plain(info["outcome"])[stream]).decode()
+                    self.assertTrue(seen in allowed and seen not in promised, info)
+                    self.assertEqual(info["replay"]["status"], "not_reproduced" if text in promised else "reproduced")
 
     def test_output_that_the_baseline_never_described(self):
         # Printing another byte or nothing breaks no promise here. The report must not hide that.

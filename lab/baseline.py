@@ -120,6 +120,16 @@ class Types:
         return Marker(self.pairs[value.symbol]) if isinstance(value, Marker) else value
 
 
+def streams(program, fn):
+    """The streams on which this contract allows output. Every other one stays empty.
+
+    A contract has to mention a stream to allow output there, and what the body writes
+    plays no part. An old body can also write to a stream that its contract forgot. It
+    would fail its own proof, so it promised nothing about that stream.
+    """
+    return dict.fromkeys((*evaluate.writable(fn), *program.output.writes[fn.symbol]))
+
+
 def numbers(ops, value):
     """The integers that an example shows, with one length for each slice."""
     if isinstance(value, Slice):
@@ -159,15 +169,16 @@ class Question(Check):
         return self.initial
 
     def outcomes(self):
-        """Any well-typed result and final values, and any bytes on each stream the function writes."""
+        """Any well-typed result and final values, and any bytes on each stream that the contract allows."""
         fn = self.fn
         changes = {name: self.fresh(ty, fn.node.args[1]) for name, ty, mode in fn.params if mode == "exclusive"}
         if fn.result != "Unit":
             changes["out"] = self.fresh(fn.result, fn.node.args[2])
-        streams = {}
-        self.add_streams(fn, streams, fn.node)
-        self.shown.update(changes=changes, streams=streams)
-        return changes, streams
+        allowed = streams(self.program, fn)
+        written = {name: self.trace(fn.node) if name in allowed else self.literal(b"")
+                   for name in self.program.output.used[fn.symbol]}
+        self.shown.update(changes=changes, streams=written)
+        return changes, written
 
     def model(self, test, site, *assumptions, **options):
         try:
@@ -318,9 +329,9 @@ def well_defined(old, fn):
         check.precondition = clause
         check.add(check.predicate(clause, inputs, check_reads=True))
         check.precondition = None
-    changes, streams = check.outcomes()
+    changes, written = check.outcomes()
     for clause in fn.post:
-        check.predicate(clause, {**inputs, **changes, **streams}, inputs, check_reads=True)
+        check.predicate(clause, {**inputs, **changes, **written}, inputs, check_reads=True)
     equations.checked.add(fn.symbol)
 
 
@@ -424,10 +435,9 @@ def promises(types, fn, base, source):
         check.prove(accepted, clause, "stronger_precondition",
                     f"{fn.name} no longer accepts an input the baseline accepted", goal=new.source(fn, clause))
         check.add(accepted)
-    changes, streams = check.outcomes()
+    changes, written = check.outcomes()
     for clause in fn.post:
-        check.add(check.predicate(clause, {**current, **changes, **streams}, current))
-    written = {s: streams[s] for s in new.output.writes[fn.symbol]}
+        check.add(check.predicate(clause, {**current, **changes, **written}, current))
 
     def run(inputs):
         """The new contract allows a bad outcome here. See whether the new body has one too."""
@@ -447,8 +457,10 @@ def promises(types, fn, base, source):
 
     check.read(old, base, before)
     outcome = {names.get(k, k): types.translate(v) for k, v in changes.items()}
-    for stream, trace in written.items():
-        if stream not in old.output.writes[base.symbol]:
+    promised = streams(old, base)
+    for stream in streams(new, fn):
+        if stream not in promised:
+            trace = written[stream]
             check.prove(trace.length == 0, base.node.args[0], "weaker_postcondition",
                         f"{fn.name} now allows output on {stream}, which the baseline left empty",
                         goal=f'{stream}==""', stream=stream, outcome={**outcome, stream: trace})
