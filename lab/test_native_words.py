@@ -520,6 +520,51 @@ class RefusalTests(unittest.TestCase):
                         else:
                             state.condition(cc)
 
+    @patch.object(linked_integer, "operand", unsearched)
+    def test_every_opcode_has_a_place_in_the_flag_tables(self):
+        # The letters stand for the carry, zero, sign and overflow flags. An
+        # instruction writes a flag (w), keeps it (k) or leaves it undefined
+        # in the manual of Intel or AMD (u). BTC keeps the zero flag in one of
+        # them only. A digit after a slash is part of the opcode. The shifts
+        # c0 and c1 are by two here. The reader cannot learn an opcode without
+        # a new entry, so look it up in both manuals.
+        tables = {
+            "wwww": "00-05 08-0d 10-15 20-25 28-2d 30-35 38-3d 80/0124567 81/0124567 83/0124567 "
+                    "84 85 a8 a9 d0/457 d1/457 f6/03 f7/03",
+            "wwwu": "c0/457 c1/457", "kwww": "fe/01 ff/01", "wuuw": "69 6b 0faf f6/45 f7/45",
+            "wuuu": "0fba/7", "uuuu": "f6/67 f7/67",
+            "kkkk": "63 88-8b 8d 98 99 b0-b2 b4-ba be bf c3 c7/0 f6/2 f7/2 "
+                    "0f40-0f49 0f4c-0f4f 0f90-0f99/0 0f9c-0f9f/0 0fb6 0fb7 0fbe 0fbf"}
+        expected = {}
+        for effect, items in tables.items():
+            for item in items.split():
+                opcodes, _, digits = item.partition("/")
+                first, _, last = opcodes.partition("-")
+                for op in range(int(first, 16), int(last or first, 16)+1):
+                    expected |= {f"{op:02x}/{digit}": {effect} for digit in digits or [""]}
+        found = {}
+        proof = Recorder(replay_terms, [])
+        words = {reg: replay_terms.Int(f"r{reg}") for reg in REGISTERS}
+        before = [replay_terms.Bool(name) for name in ("carry", "zero", "sign", "overflow")]
+        opcodes = {*range(256), *range(0xf00, 0x1000)}-{0x0f, 0x66, *range(0x40, 0x50)}
+        for op, digit, mode, prefix in product(opcodes, range(8), (0xc1, 1), ("", "66", "48")):
+            # The operand is rcx or an address in it.
+            code = bytes.fromhex(f"{prefix}{op:0{4 if op > 255 else 2}x}{mode | digit << 3:02x} 02")+bytes(8)
+            state = x86_proof.Machine(proof, code)
+            state.regs = {reg: (word, 64, word, 64) for reg, word in words.items()}
+            state.carry, state.zero, state.sign, state.overflow = before
+            try:
+                state.step()
+            except verified.Failure:
+                continue
+            after = state.carry, state.zero, state.sign, state.overflow
+            effect = "".join("u" if new is None else "k" if new is old else "w" for old, new in zip(before, after))
+            name = f"{op:02x}/"
+            found.setdefault(name if name in expected else f"{name}{digit}", set()).add(effect)
+        wrong = {name: (found.get(name), expected.get(name)) for name in found.keys() | expected.keys()
+                 if found.get(name) != expected.get(name)}
+        self.assertEqual(wrong, {})
+
 
 class ClaimTests(unittest.TestCase):
     def test_rewriting_keeps_the_value_of_random_terms(self):
