@@ -33,7 +33,7 @@ The first goal is a small byte-search library that carries its own evidence. It 
 | Step | Acceptance test |
 | --- | --- |
 | V33a · [What a contract leaves open](verification.md#what-a-contract-leaves-open) · Delivered | Show two allowed results for one input, prove there is only one, or say the search was inconclusive. Check every example without a solver. Say when a body fails because no result could meet its contract. |
-| V33b · Compare two contracts · Next | Accept a stricter contract. Catch a new version that promises less or asks its callers for more, and show an input that proves it. |
+| V33b · [Compare two versions](verification.md#comparing-two-versions) · Delivered | Accept a stricter contract. Catch a new version that promises less or asks its callers for more, and show an input that proves it. |
 | V34 · Memory reads | Prove the linked `peek` and the row read. Accept equivalent instructions. Reject a shifted address, a wide read that crosses the end of the input and an extra read whose result is thrown away. |
 | V35 · Memory writes | Prove which bytes change and that every other byte stays the same. |
 | V36 · Loops in linked code | Prove `locate` for every input length, including its first state, each iteration, its progress and every exit. Reject a version that returns the last match. |

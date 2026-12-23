@@ -198,6 +198,16 @@ def describe(report, as_json):
         summary += "\n" + assumption
     if safety:
         summary += "\nSafety only for " + ", ".join(safety)
+    if baseline := report.get("baseline"):
+        kept = baseline["functions"]
+        summary += f'\nKeeps every promise of {count(len(kept), "function")} in {baseline["baseline_file"]}'
+        if silent := [row["name"] for row in kept if row.get("warning") == "no_postcondition"]:
+            summary += "\nThe baseline promised nothing about the results of " + ", ".join(silent)
+        for row in kept:
+            if "streams" in row:
+                summary += f'\nThe baseline promised nothing about what {row["name"]} writes to {" and ".join(row["streams"])}'
+        if baseline["added"]:
+            summary += "\nNot in the baseline: " + ", ".join(baseline["added"])
     for line in permitted(report.get("outcomes", ())):
         summary += "\n" + line
     return summary
@@ -290,6 +300,10 @@ def whole_program(args, command):
     if args.outcomes:
         from lab import outcomes
         report["outcomes"] = outcomes.review(program)
+    if args.baseline:
+        from lab import baseline
+        report["baseline"] = baseline.review(program, args.compiler, args.project, args.baseline,
+                                             root=args.baseline_root, std_root=args.std_root)
     if library:
         # There is no program to link. The report covers the source alone.
         if stats is not None:
@@ -416,6 +430,8 @@ def main():
     parser.add_argument("--no-verify", action="store_true")
     parser.add_argument("--library", metavar="NAME")
     parser.add_argument("--outcomes", action="store_true")
+    parser.add_argument("--baseline", metavar="FILE")
+    parser.add_argument("--baseline-root", metavar="DIR")
     parser.add_argument("--cache-dir")
     parser.add_argument("--cache-stats", action="store_true")
     args = parse_build_args(parser)
@@ -430,8 +446,10 @@ def main():
         parser.error("--keep-checks applies to verified programs")
     if args.recheck and args.mode != "check":
         parser.error("rechecking a saved executable uses check mode")
-    if (args.library or args.outcomes) and (args.mode != "check" or args.module_proofs):
-        parser.error("--library and --outcomes apply to check")
+    if (args.library or args.outcomes or args.baseline) and (args.mode != "check" or args.module_proofs):
+        parser.error("--library, --outcomes and --baseline apply to check")
+    if args.baseline_root and not args.baseline:
+        parser.error("--baseline-root needs --baseline")
     if args.library and (args.library == "main" or args.recheck or args.keep_checks):
         parser.error("--library checks a module without an executable")
     try:
@@ -441,7 +459,8 @@ def main():
         error = exc
     except (OSError, ValueError, KeyError, TypeError, RecursionError, IndexError, AttributeError) as exc:
         error = Failure("proof_input", f"could not verify the native proof input: {exc}", 2)
-    required = args.proof or args.no_z3 or args.module_proofs or args.recheck or args.require_code_proof
+    required = (args.proof or args.no_z3 or args.module_proofs or args.recheck or args.require_code_proof
+                or args.baseline)
     return diagnose(error, args.json, allow_skip=not required)
 
 

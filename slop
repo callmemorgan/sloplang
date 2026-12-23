@@ -7,7 +7,7 @@ print_help() {
     printf '%s\n' \
         'usage: slop build [--verify | --no-verify] [--no-z3 | --proof FILE] [--keep-checks] [--require-code-proof | --hosted] [--root DIR] [--std-root DIR] [--json] FILE -o EXECUTABLE' \
         '       slop test [--verify | --no-verify] [--no-z3] [--suite FILE] [--root DIR] [--std-root DIR] [--built DIR] [--list] [--timing] [--jobs N] [--timeout MS] [--retry-safe NAME] [--retries N] [NAME ...]' \
-        '       slop check [--verify | --no-verify] [--no-z3 | --proof FILE] [--keep-checks | --recheck EXECUTABLE] [--outcomes] [--library NAME] [--root DIR] [--std-root DIR] [--json] FILE' \
+        '       slop check [--verify | --no-verify] [--no-z3 | --proof FILE] [--keep-checks | --recheck EXECUTABLE] [--outcomes] [--library NAME] [--baseline FILE [--baseline-root DIR]] [--root DIR] [--std-root DIR] [--json] FILE' \
         '       slop run [--verify | --no-verify] [--no-z3 | --proof FILE] [--keep-checks] [--require-code-proof | --hosted] [--root DIR] [--std-root DIR] [--json] FILE [-- PROGRAM-ARGS...]' \
         '       slop focus NAME [--file FILE [--root DIR] [--std-root DIR]] [--compact] [--json]' \
         '                       [--callers | --with-callers] [--checked] [--at BYTE]' \
@@ -39,6 +39,7 @@ print_help() {
         'Focus proofs do not emit C. Repeat --import when using its revision with --against.' \
         'Add --outcomes to check or focus --prove to see if a contract allows two results for one input.' \
         'Use --library NAME to check a module without main. Name any of its public functions.' \
+        'Use check --baseline OLD to make sure that a new version keeps the promises in the contracts of an old one.' \
         'Check, build, run, test and wasm require source verification by default.' \
         'Use --no-z3 to make a fresh proof with check, build, run, test, lib, wasm or focus --prove.' \
         'Use --proof FILE with check, build, run, lib or wasm to replay a saved certificate without Z3.' \
@@ -139,7 +140,7 @@ if [ -n "$app" ]; then
     exec "$root/build/$app" "$@"
 fi
 
-file='' output='' imports='' stdroot='' json='' cache='' stats='' verify='' profile='' recheck='' proof='' module_proofs='' no_z3='' keep='' outcomes='' library=''
+file='' output='' imports='' stdroot='' json='' cache='' stats='' verify='' profile='' recheck='' proof='' module_proofs='' no_z3='' keep='' outcomes='' library='' baseline='' baseline_root=''
 while [ "$#" -gt 0 ]; do
     case $1 in
         -h|--help) print_help; exit 0 ;;
@@ -164,6 +165,17 @@ while [ "$#" -gt 0 ]; do
             [ "$mode" = check ] && [ -z "$library" ] || usage
             case ${2-} in ''|-*|main) usage ;; esac
             library=$2
+            shift ;;
+        --baseline|--baseline-root)
+            [ "$mode" = check ] || usage
+            case ${2-} in ''|-*) usage ;; esac
+            if [ "$1" = --baseline ]; then
+                [ -z "$baseline" ] || usage
+                baseline=$2
+            else
+                [ -z "$baseline_root" ] || usage
+                baseline_root=$2
+            fi
             shift ;;
         --proof)
             [ -z "$proof$no_z3" ] || usage
@@ -198,7 +210,8 @@ while [ "$#" -gt 0 ]; do
 done
 [ -n "$file" ] || usage
 if [ -n "$stats" ] && [ -z "$cache" ]; then usage; fi
-if [ "$verify" = --no-verify ] && [ -n "$profile$recheck$proof$no_z3$keep$outcomes$library" ]; then usage; fi
+if [ "$verify" = --no-verify ] && [ -n "$profile$recheck$proof$no_z3$keep$outcomes$library$baseline" ]; then usage; fi
+if [ -n "$baseline_root" ] && [ -z "$baseline" ]; then usage; fi
 if [ -n "$library" ] && [ -n "$recheck$keep" ]; then usage; fi
 if [ -n "$keep" ] && [ -n "$recheck" ]; then usage; fi
 if [ -n "$proof$no_z3" ] && [ -n "$cache" ]; then usage; fi
@@ -263,6 +276,8 @@ compile_source() {
             if [ -n "$recheck" ]; then set -- "$@" --recheck "$recheck"; fi
             if [ -n "$library" ]; then set -- "$@" --library "$library"; fi
             if [ -n "$outcomes" ]; then set -- "$@" "$outcomes"; fi
+            if [ -n "$baseline" ]; then set -- "$@" --baseline "$baseline"; fi
+            if [ -n "$baseline_root" ]; then set -- "$@" --baseline-root "$baseline_root"; fi
             exec "$python" "$root/lab/verified.py" "$compiler" "$root" check "$@" </dev/null
         fi
         if [ -n "$output" ]; then set -- "$@" --output "$output"; fi

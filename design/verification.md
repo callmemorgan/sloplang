@@ -53,6 +53,37 @@ Some contracts get no answer. A clause that can divide by zero or read past the 
 
 The [tests](../lab/test_outcomes.py) use both routes to ask about choices hidden in an error, a writable argument, written bytes and a string. They also check that Slop never shows an example that the evaluator rejects.
 
+## Comparing two versions
+
+An edit can weaken a contract and its code together, and the proof still passes. Add `--baseline OLD` to `check` to [compare the contracts of two versions](../lab/baseline.py). The new version needs its own proof first. Slop then takes `main` and each public function in the old entry file and looks for the function with the same name in the new one. Every input that meets the old preconditions must meet the new ones. For those inputs, every outcome that the new postconditions allow must meet the old ones. An outcome covers the same parts as [above](#what-a-contract-leaves-open). The first broken promise ends the check with status 1:
+
+| `code` | Meaning |
+| --- | --- |
+| `stronger_precondition` | The new version refuses an input that the baseline accepted. |
+| `weaker_postcondition` | The new contract allows an outcome that the baseline ruled out, including output on a stream that the baseline left empty. |
+| `weaker_invariant` | A type that only its own module can construct can now hold a value that its `where` clause ruled out. |
+| `changed_type` | A record or union in a signature has different fields, cases or access. |
+| `changed_signature` | The number, order, types or modes of the parameters changed, or the result type changed. Parameter names can change. |
+| `added_effect` | The function gained an effect such as `io`. |
+| `removed_function` | The function is gone or no longer public. |
+| `missing_instance` | The old version uses a generic function with a type that the new version never uses, so there is no proof to compare. |
+| `empty_domain` | No input in the new version meets the old preconditions, so there is nothing to compare. |
+| `unknown` | The search stopped without an answer. |
+
+The first three show an input. After a `weaker_postcondition`, Slop also runs the new code on that input and reports its result under `replay`. The `status` there is `reproduced` if the baseline rules out what the code returned, `not_reproduced` if the baseline allows it and `unknown` if the code couldn't run.
+
+The old version only supplies declarations. Slop never proves its function bodies, so a false contract in an old file still counts as a promise. A clause that can divide by zero or read past the end of a slice has no fixed meaning, so the comparison stops there. A passing report lists the compared functions under `functions` and new public ones under `added`. It adds a `warning` if the baseline promised nothing about a function's results or about what it prints. With `--no-z3` or `--proof`, the comparison finds its own steps and then checks them again from their saved form. These steps never enter the source certificate.
+
+The comparison has limits.
+
+- It covers the public functions of one file. Compare an imported module by naming its own file. That matters most if it defines a private type with a stricter `where` clause, because its constructor may now refuse some inputs.
+- A generic function is only checked for the types that the old version uses it with. A contract that got weaker for other types still passes.
+- A type is only checked if a compared function mentions it. Moving a type to another module changes the signature.
+- A signature with a [stored function](#stored-functions) stops the comparison.
+- Two contracts that say the same thing in very different ways can end as `unknown`.
+
+The [tests](../lab/test_baseline.py) generate 100 pairs of small contracts and check each verdict against a full table of their inputs and outcomes, with Z3 and without it.
+
 ## Return values and writes
 
 A call can return a value and change one or more arguments. Each argument runs once, from left to right. Once a call reaches a writable argument, the compiler rejects any later access to an overlapping place during that call. Earlier reads keep their values. The verifier [collects the results](../lab/contracts.py) and applies all the callee's promises together. In those promises, `out` is the returned value and `old(x)` refers to the argument at the start of the call.

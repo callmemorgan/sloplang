@@ -1074,6 +1074,29 @@ Some contracts leave a choice on purpose. A retry policy might promise only the 
 
 You can ask before you write the code. Give the function a placeholder body such as `0` and add `--outcomes` to `focus --prove`. [Focus answers](tools/focus.md#see-what-a-contract-leaves-open) even when the body fails its proof. It also tells you if no result could meet the contract for the input that failed.
 
+## Keep the promises of an older version
+
+A proof checks the code against the contract it has now. If the same edit also relaxed the contract, the proof still passes. Compare with an older version to catch that. This command compares the weakened search from the last section with the original:
+
+```sh
+./slop check build/any-max.slop --library max_index --baseline examples/contracts/max_index.slop
+```
+
+It should fail with this message:
+
+```text
+examples/contracts/max_index.slop:4:3 max_index now allows a result the baseline ruled out
+ensures (out<xs.len && all(0,xs.len,|i| xs[i]<=xs[out])
+           && all(0,out,|i| xs[i]<xs[out]))
+max_index(xs=[0, 0])
+  → out=1
+Your code gives out=0 here. The baseline allows that, but the new contract does not promise it.
+```
+
+Swap the two files and the check passes, because a new version may promise more. It may also accept more inputs. It can't ask its callers for more, remove a function, change a signature or gain an effect. If the old contract left a choice on purpose, the new one can keep that choice but can't widen it.
+
+Slop reads the contracts and types of the old version and never checks its code. Get an old file with a command such as `git show v1.2:search.slop >build/old.slop`. If the old file imports others, check out the whole old version and pass its folder with `--baseline-root`. The [design notes](design/verification.md#comparing-two-versions) list what the comparison covers.
+
 ## Build with a saved proof
 
 On Linux x86-64 you can build [the increment example](examples/contracts/increment.slop) using [its native 64-bit certificate](examples/contracts/increment.proof). You need the usual bootstrap tools and Python 3.11 or later. You can run these commands without installing Z3.

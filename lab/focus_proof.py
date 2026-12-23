@@ -336,7 +336,8 @@ def explain(info):
     source = info.get("file")
     pos = f'{info["file"]}:{info["line"]}:{info["column"]} ' if info.get("file") else ""
     name = info.get("instance", info.get("function"))
-    named = name and info.get("witness") == "executable" and info["message"].startswith(name+" ")
+    named = (name and (info.get("witness") == "executable" or "baseline_file" in info)
+             and info["message"].startswith(name+" "))
     head = f"{name} — " if name and not named else ""
     lines = [pos + head + info["message"]]
     if info.get("goal"):
@@ -364,7 +365,15 @@ def explain(info):
         for head in info["loop_heads"]:
             lines.append(f'Loop at byte {head["start"]} admits {json.dumps(head["values"])}')
         lines.append("The invariant allows this state. An actual run might never reach it.")
-    if info.get("witness") == "contract":
+    if info.get("witness") == "contract" and "baseline_file" in info:
+        replay = info["replay"]
+        if "computed" in replay:
+            lines.append(f'Your code gives {show_outcomes(replay["computed"], source)} here. ' + (
+                "The baseline allows that, but the new contract does not promise it."
+                if replay["status"] == "not_reproduced" else "The baseline rules that out too."))
+        else:
+            lines.append(f'Could not run your code on this input: {replay["detail"]}')
+    elif info.get("witness") == "contract":
         replay = info["replay"]
         if replay["status"] == "reproduced":
             lines.append("The same input fails with the proved helper bodies.")
