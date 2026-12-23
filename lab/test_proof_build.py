@@ -8,7 +8,8 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from lab import certificates, integer_search, native_proof, test_policy as policy, test_verified as builds, verified
+from lab import (certificates, codeproof, integer_search, native_proof, test_policy as policy,
+                 test_verified as builds, verified)
 from tools import certify
 
 
@@ -44,7 +45,7 @@ class ProofBuilds(unittest.TestCase):
             build = json.loads(self.call("build", *args, "-o", self.output).stdout)
             self.assertEqual(build.pop("executable_sha256"), sha256(self.output.read_bytes()).hexdigest())
             linked = build.pop("executable_proof", None)
-            self.assertEqual(linked is not None, source != BATCHES and native_proof.supported(64))
+            self.assertEqual(linked is not None, source != BATCHES and native_proof.supported(check["usize_bits"]))
             self.assertEqual(build, check)
             self.assertEqual(subprocess.check_output([self.output], timeout=5), b"")
             run = self.call("run", *args)
@@ -210,11 +211,17 @@ printf '\\n' >> 'source proof'
         self.assertEqual(json.loads(result.stderr)["code"], "stale_context")
         self.assertEqual(self.output.read_bytes(), b"previous")
 
+    def exit_result(self, program):
+        if native_proof.supported(program.data["usize_bits"]):
+            return native_proof.select(program)
+        # The source-level exit proof also works on targets without an ELF checker.
+        self.assertIsNone(native_proof.select(program))
+        spec = codeproof.profile(program, required=True)
+        return spec.status, spec.exit_check
+
     def test_certified_exit_matches_normal_profile_including_ambiguous_contracts(self):
-        if not native_proof.supported(64):
-            self.skipTest("Linux x86-64 required")
         cases = (("out==231", 231, 231), ("out==0 || out==256", 256, 0), ("out%256==13", 269, 13),
-                 ("out==(42+5)*3", 141, 141), ("out==usize.max", 2**64-1, 255), ("out/2==257", 514, None),
+                 ("out==(42+5)*3", 141, 141), ("out==usize.max", "usize_max()", 255), ("out/2==257", 514, None),
                  ("out==900+19 || out==900+23", 919, None), ("out<2", 1, None))
         for contract, result, status in cases:
             with self.subTest(contract=contract):
@@ -223,20 +230,24 @@ printf '\\n' >> 'source proof'
                 evidence = certificates.Evidence()
                 _, _, original = verified.prove_unit(command, evidence=evidence)
                 source_proof = evidence.serialize()
-                expected = native_proof.select(original)
+                expected = self.exit_result(original)
                 self.assertEqual(source_proof, evidence.serialize())
                 _, _, replay = verified.prove_unit(command, evidence=certificates.Evidence(source_proof))
-                self.assertEqual(native_proof.select(replay), expected)
+                self.assertEqual(self.exit_result(replay), expected)
                 if status is None:
                     self.assertEqual(expected, (result % 256, "body"))
                 else:
                     self.assertEqual(expected, (status, "unique_contract"))
 
-    @unittest.skipUnless(native_proof.supported(64), "Linux x86-64 required")
     def test_replay_rechecks_a_native_exit_and_rejects_a_changed_binary_before_running(self):
         self.source.write_text("fn main()->usize ensures out==59367 = 59367\n")
-        self.save()
+        saved = self.save()
         args = (self.source, "--proof", self.proof)
+        if not native_proof.supported(saved["usize_bits"]):
+            denied = self.call("build", *args, "--require-code-proof", "-o", self.output, "--json", status=1)
+            self.assertEqual(json.loads(denied.stderr)["code"], "code_profile")
+            self.assertFalse(self.output.exists())
+            return
         result = self.call("build", *args, "--require-code-proof", "-o", self.output, "--json")
         code = json.loads(result.stdout)["executable_proof"]
         self.assertEqual(code["exit_status"], 231)
@@ -257,7 +268,6 @@ printf '\\n' >> 'source proof'
                              ("code_mismatch", 27, 231))
         self.assertEqual(self.output.read_bytes(), old)
 
-    @unittest.skipUnless(native_proof.supported(64), "Linux x86-64 required")
     def test_an_invalid_arithmetic_derivation_never_authorizes_an_exit(self):
         command = verified.command_for(builds.COMPILER, builds.ROOT, self.source)
         self.source.write_text("fn main()->usize ensures out==37 = 37\n")
@@ -265,5 +275,5 @@ printf '\\n' >> 'source proof'
         evidence = certificates.Evidence(self.proof.read_bytes())
         program = verified.prove_unit(command, evidence=evidence)[2]
         with patch.object(integer_search, "refutation", return_value=[]), self.assertRaises(verified.Failure) as issue:
-            native_proof.select(program)
+            self.exit_result(program)
         self.assertEqual(issue.exception.fields["code"], "code_unknown")

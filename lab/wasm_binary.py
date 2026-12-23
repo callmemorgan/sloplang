@@ -1,7 +1,7 @@
 """Decode the closed integer-only Wasm profile, without loading or running it.
 
-Every function body must be accounted for by an export. The only external
-call allowed by the instruction checker is a terminal WASI proc_exit.
+Every function body must be accounted for by an export. A command may end
+with a WASI proc_exit call. Libraries cannot import any functions.
 """
 
 from dataclasses import dataclass
@@ -129,6 +129,8 @@ def read(data, signatures):
 
     exits = 2 in sections
     if exits:
+        if "_start" not in signatures:
+            raise Invalid("a WebAssembly library cannot import any functions")
         imports = sections[2]
         if (imports.integer() != 1 or imports.name() != "wasi_snapshot_preview1" or
                 imports.name() != "proc_exit" or imports.byte() != 0 or

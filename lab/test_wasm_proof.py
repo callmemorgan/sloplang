@@ -3,7 +3,9 @@
 from dataclasses import replace
 from hashlib import sha256
 import json
+import shlex
 import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -45,6 +47,19 @@ def module(instructions=SELECT, *, name="selected", inputs=(32,), result=32, sta
                     prefixed(locals_ + instructions + b"\x0b")))
 
 
+def library_module(instructions=SELECT, *, imports=False):
+    """One exported function, optionally with a valid but unused proc_exit."""
+    types = b"\x60\x01\x7f\x01\x7f"
+    extra = b""
+    if imports:
+        types += b"\x60\x01\x7f\x00"
+        extra = section(2, b"\x01" + prefixed(b"wasi_snapshot_preview1") + prefixed(b"proc_exit") + b"\x00\x01")
+    interface = b"\x02\x06memory\x02\x00\x08selected\x00" + uleb(int(imports))
+    return (wasm_binary.MAGIC + section(1, uleb(1+int(imports)) + types) + extra +
+            section(3, b"\x01\x00") + section(5, b"\x01\x00\x01") + section(7, interface) +
+            section(10, b"\x01" + prefixed(b"\x00" + instructions + b"\x0b")))
+
+
 def source_program(entry):
     cmd = verified.command_for(builds.COMPILER, builds.ROOT, entry, target=wasm.TARGET)
     return verified.prove_unit(cmd)[2]
@@ -65,6 +80,108 @@ class CodeChecks(unittest.TestCase):
         error = caught.exception.fields
         self.assertEqual(error["code"], code, error)
         return error
+
+    def test_a_library_has_only_its_selected_functions_and_no_imports(self):
+        source = builds.EXAMPLES / "validated.slop"
+        cmd = verified.command_for(builds.COMPILER, builds.ROOT, source, target=wasm.TARGET, subject="selected")
+        program = verified.prove_unit(cmd, library=True)[2]
+        spec = codeproof.library_profile(program, ["selected"])
+        raw = library_module()
+        report = wasm_proof.validate(raw, spec)
+        self.assertEqual(report["imports"], [])
+        self.assertNotIn("exit_status", report)
+        self.assertNotIn("exit_check", report)
+        function, = report["functions"]
+        self.assertEqual((function["name"], function["parameters"], function["results"]), ("selected", [32], [32]))
+        self.denied(raw)  # A library cannot stand in for a command.
+        for bad in (module(), library_module(imports=True), raw.replace(b"selected", b"replaced"),
+                    raw[:8] + section(8, b"\x00") + raw[8:], raw[:-1]):
+            self.denied(bad, spec=spec)
+        issue = self.denied(library_module(SELECT.replace(b"\xe4", b"\xe3")), "code_mismatch", spec)
+        self.assertEqual(issue["inputs"], {"code": 599})
+
+    def test_recheck_library_certificate_without_zig_or_site_packages(self):
+        source = builds.EXAMPLES / "validated.slop"
+        proof = self.work / "selected.proof"
+        self.output.write_bytes(library_module())
+        self.env["PYTHON"] = self.script("plain", "exec " + shlex.quote(sys.executable) + ' -I -S "$@"')
+        self.env["ZIG"] = self.script("forbidden", "touch invoked; exit 81")
+        args = ("wasm", source, "--library", "selected", "--recheck", self.output)
+        self.call("certify", source, "--library", "selected", "--target", wasm.TARGET, "--no-z3", "-o", proof)
+        checked = json.loads(self.call(*args, "--proof", proof, "--json").stdout)
+        self.assertEqual(checked["artifact"], "wasm_library")
+        self.assertNotIn("c_sha256", checked)
+        self.assertEqual(checked["certificate"]["solver_queries"], 0)
+        self.assertEqual(checked["executable_sha256"], sha256(library_module()).hexdigest())
+        fresh = json.loads(self.call(*args, "--no-z3", "--json").stdout)
+        self.assertEqual(fresh["executable_proof"], checked["executable_proof"])
+        self.assertNotIn(b"exit status", self.call(*args, "--proof", proof).stdout)
+        self.call(*args, "--proof", builds.EXAMPLES / "validated.proof", status=1)
+        self.output.write_bytes(library_module(SELECT.replace(b"\xe4", b"\xe3")))
+        bad = self.call(*args, "--proof", proof, "--json", status=1)
+        self.assertEqual(json.loads(bad.stderr)["inputs"], {"code": 599})
+        self.assertFalse((self.work / "invoked").exists())
+
+    def test_a_library_cannot_return_an_older_result_allowed_by_the_contract(self):
+        # The saved function selects 500..599. Both implementations meet
+        # the written promise about 503, but disagree on 500.
+        self.output.write_bytes(library_module())
+        self.source.write_text("pub fn selected(code:u32)->Bool ensures code!=503 || out "
+                               "= code>=501 && code<600\n")
+        for flags in ((), ("--no-z3",)):
+            result = self.call("wasm", self.source, "--library", "selected", "--recheck", self.output,
+                               *flags, "--json", status=1)
+            issue = json.loads(result.stderr)
+            self.assertEqual((issue["code"], issue["inputs"]), ("code_mismatch", {"code": 500}))
+            self.assertEqual(issue["outcome"], {"out": True, "source": False})
+
+    def test_a_command_proof_cannot_authorize_a_library_or_another_entry(self):
+        source = builds.EXAMPLES / "weeks.slop"
+        saved = self.work / "weeks.proof"
+        self.call("certify", source, "--library", "weeks", "--target", wasm.TARGET, "--no-z3", "-o", saved)
+        self.env["ZIG"] = self.script("forbidden", "touch invoked; exit 81")
+        for proof, opts in ((builds.EXAMPLES / "weeks-wasm.proof", ("--library", "weeks")),
+                            (saved, ("--library", "extra_days", "--export", "weeks")),
+                            (saved, ("--export", "weeks"))):
+            result = self.call("wasm", source, *opts, "--proof", proof, "--json", "-o", self.output, status=1)
+            self.assertEqual(json.loads(result.stderr)["code"], "certificate_context")
+        self.assertFalse(self.output.exists())
+        self.assertFalse((self.work / "invoked").exists())
+
+    def test_library_never_falls_back_to_unchecked_or_hosted_code(self):
+        self.env["ZIG"] = self.script("forbidden", "touch invoked; exit 81")
+        self.output.write_bytes(b"previous")
+        decl = "pub fn f(x:u8)->u8 ensures out==x = x\n"
+        self.source.write_text(decl)
+        args = ("wasm", self.source, "--library", "f", "-o", self.output)
+        for options in (("--no-verify",), ("--library", "f")):
+            self.call(*args, *options, status=2)
+        for options in (("--export", "f"), ("--export", "unknown"), ("--export", "main")):
+            result = self.call(*args, *options, "--json", status=1)
+            self.assertEqual(json.loads(result.stderr)["code"], "code_export")
+        for source, reason in ((decl[4:], "code_export"),
+                               (decl.replace("ensures", "requires x>0 ensures"), "code_export"),
+                               (decl.replace("out==x", "out==1"), "postcondition"),
+                               (decl + "pub fn g()->usize = 1\n", "missing_contract")):
+            self.source.write_text(source)
+            result = self.call(*args, "--json", status=1)
+            self.assertEqual(json.loads(result.stderr)["code"], reason, result.stderr)
+        self.assertEqual(self.output.read_bytes(), b"previous")
+        self.assertFalse((self.work / "invoked").exists())
+
+    def test_library_will_not_publish_a_command_or_a_module_with_imports(self):
+        self.output.write_bytes(b"last good library")
+        self.env["ZIG"] = self.script("link", """
+cat >/dev/null
+while [ "$1" != -o ]; do shift; done
+cp fixture "$2"
+""")
+        for raw in (module(), library_module(imports=True)):
+            (self.work / "fixture").write_bytes(raw)
+            failure = self.call("wasm", builds.EXAMPLES / "validated.slop", "--library", "selected",
+                                "--json", "-o", self.output, status=1)
+            self.assertEqual(json.loads(failure.stderr)["code"], "code_format")
+            self.assertEqual(self.output.read_bytes(), b"last good library")
 
     def test_exact_boundary_counterexample_in_the_machine_code(self):
         proof = wasm_proof.validate(module(), self.spec)
@@ -257,6 +374,31 @@ EXPORTS = "next sat signed flag warm diff quarter tail tiny".split()
 class LinkedCode(unittest.TestCase):
     setUp = builds.VerifiedBuild.setUp
     call = policy.ProofPolicy.call
+
+    def test_a_linked_library_needs_neither_main_nor_a_wasi_host(self):
+        self.source.write_text(TYPED.split("fn main(")[0])
+        args = ("wasm", self.source, "--json", "--library", "next", "--export", "diff", "--export", "flag")
+        report = json.loads(self.call(*args, "--zig", binary.ZIG, "-o", self.output, timeout=180).stdout)
+        proof = report["executable_proof"]
+        self.assertEqual((report["artifact"], proof["imports"]), ("wasm_library", []))
+        self.assertNotIn("exit_status", proof)
+        self.assertEqual([row["name"] for row in proof["functions"]], ["next", "diff", "flag"])
+        checked = self.call(*args, "--zig", "/no-linker", "--recheck", self.output)
+        self.assertEqual(json.loads(checked.stdout)["executable_proof"], proof)
+        self.call("wasm", self.source, "--library", "next", "--recheck", self.output, status=1)
+        subprocess.run([binary.NODE, "-e", """
+const assert = require("node:assert/strict")
+const image = new WebAssembly.Module(require("node:fs").readFileSync(process.argv[1]))
+assert.deepEqual(WebAssembly.Module.imports(image), [])
+const f = new WebAssembly.Instance(image, {}).exports
+assert.deepEqual(Object.keys(f).sort(), ["diff", "flag", "memory", "next"])
+for (let x=-32768;x<=32767;x++) {
+  assert.equal(f.next(x), (x+1)&255)
+  assert.equal(f.flag(x), Number(!x))
+}
+assert.equal(f.diff(0n, -1n), -1n)
+assert.equal(f.diff(1n << 61n, 7n), (1n << 61n)-7n)
+""", self.output], check=True, timeout=30)
 
     def test_real_linked_module_and_direct_abi_calls(self):
         self.source.write_text(TYPED)

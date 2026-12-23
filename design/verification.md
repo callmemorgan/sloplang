@@ -347,6 +347,8 @@ The [launcher](../tools/wasm.py) proves the source first. It also checks the fin
 
 [Try the server error filter](../GUIDE.md#prove-the-linked-webassembly). With `--export selected`, the [checker](../lab/codeproof.py) uses the original postcondition for every possible input. A compiler can implement the test by subtracting 500 in a 32-bit word and comparing the unsigned result with 100. If the comparison uses 99 instead, the checker reports `code=599` and `out=false`.
 
+A [WebAssembly library](../GUIDE.md#build-a-verified-webassembly-library) uses `--library NAME` to select its first export. This requires a proof of both the source and the linked code. The source proof covers the entire unit, including any `main` function. The library never runs `main`. A saved certificate must match the `wasm32-wasi` target, the library mode and the first export. Slop checks each requested function in the entry file against the linked module on every build and recheck.
+
 ### Calling an exported function
 
 Request a public, non-generic function by its unambiguous name. It can take at most 32 scalar arguments by value and must return one scalar. It must have no preconditions. The same [limits on effects](#local-state-in-linked-code), loops, recursion and array operations apply to the export and its callees. Up to 64 exports may be requested.
@@ -355,11 +357,11 @@ Each argument or result is a WebAssembly `i32`, except that Slop's 64-bit intege
 
 ### What the checker reads
 
-The [binary reader](../lab/wasm_binary.py) checks the module structure, signatures, exports and the complete list of bodies. Every body must correspond to an export, including `_start`. There is no automatic start section. The only import allowed is a terminal WASI `proc_exit` call from `_start`. The memory, optional table and stack pointer are inaccessible to the supported instructions.
+The [binary reader](../lab/wasm_binary.py) checks the module structure, signatures, exports and the complete list of bodies. Every body must correspond to an export. A command exports `_start` and may call the WASI `proc_exit` service as its final action. A library has no `_start` and no imports. Neither form allows an automatic start section. The memory, optional table and stack pointer are inaccessible to the supported instructions.
 
 The [instruction checker](../lab/wasm_proof.py) models each operand at its machine width. It handles integer arithmetic, comparisons, shifts, bit operations, conversions, locals and `select`. It follows forward branches to enclosing blocks, handles `if` with or without `else` and checks early returns. Blocks must have empty input and result stacks. The checker rules out traps on every reachable path and rejects memory operations, loops and internal calls. Limits include 1 MiB per module, 256 locals including arguments, 64 nested blocks, 128 `br` or `br_if` instructions and 2,048 instructions per body. [Tests](../lab/test_wasm_proof.py) change the linked code, check malformed modules and compare operations against a separate WebAssembly engine.
 
-`--recheck` reads the saved bytes without executing them. It checks the current contracts, requested interface and [exact return values](#exact-export-results). This check says nothing about how the file was built or who built it. It trusts the source front end, the decoder, the translation to logic, the proof checker and any solver used. It also assumes the execution environment implements WASI exit behavior and has enough resources to instantiate the module. The command check covers its exit status. Each requested scalar export also has a proof of its return value.
+`--recheck` reads the saved bytes without executing them. It checks the current contracts, requested interface and [exact return values](#exact-export-results). This check says nothing about how the file was built or who built it. It trusts the source front end, the decoder, the translation to logic, the proof checker and any solver used. The execution environment must have enough resources to instantiate the module. Checking a command covers its exit status and relies on WASI exit behavior. Each requested scalar export also has a proof of its return value.
 
 ## Unsigned 64-bit multiplication
 

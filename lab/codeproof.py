@@ -73,9 +73,13 @@ def exit_status(program):
     return status
 
 
-def export(program, name, *, local=False):
+def check_export_name(name):
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name) or name in ("memory", "main"):
         fail("code_export", f"invalid or reserved export name {name!r}")
+
+
+def export(program, name, *, local=False):
+    check_export_name(name)
     matches = [fn for fn in program.functions.values() if fn.public and not fn.template and
                fn.name == name and (not local or fn.file == 0)]
     if len(matches) != 1:
@@ -95,6 +99,10 @@ class Profile:
     status: int | None
     exports: dict[str, Function]
     exit_check: str | None = None
+
+    @property
+    def library(self):
+        return self.status is None
 
     def width(self, ty):
         if ty == "Bool":

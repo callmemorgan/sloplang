@@ -1,4 +1,4 @@
-"""Compile one Slop program and its imports to a WASI Preview 1 command."""
+"""Build a WASI Preview 1 command or a verified WebAssembly library."""
 
 import argparse
 from hashlib import sha256
@@ -20,18 +20,19 @@ from lab import verified
 
 
 def standalone(code, spec):
-    """Supply a freestanding entry. Only bytes accepted by the decoder can be installed."""
-    lines = [
-        '#undef main',
-        '__attribute__((import_module("wasi_snapshot_preview1"), import_name("proc_exit"), noreturn))',
-        'void slop_code_exit(uint32_t status);',
-        '__attribute__((export_name("_start"))) void slop_command(void) {',
-    ]
-    if spec.program.functions["main"].result == "Unit":
-        lines.append("    sl_main();")
-    else:
-        lines.extend(("    uint32_t status = sl_main() % 256u;", "    if (status) slop_code_exit(status);"))
-    lines.append("}")
+    """Expose the requested functions and add a freestanding entry for commands."""
+    lines = ['#undef main']
+    if not spec.library:
+        lines.extend((
+            '__attribute__((import_module("wasi_snapshot_preview1"), import_name("proc_exit"), noreturn))',
+            'void slop_code_exit(uint32_t status);',
+            '__attribute__((export_name("_start"))) void slop_command(void) {',
+        ))
+        if spec.program.functions["main"].result == "Unit":
+            lines.append("    sl_main();")
+        else:
+            lines.extend(("    uint32_t status = sl_main() % 256u;", "    if (status) slop_code_exit(status);"))
+        lines.append("}")
     for i, (name, fn) in enumerate(spec.exports.items()):
         inputs, (width,) = spec.signature(name)
         params = ", ".join(f"uint{bits}_t a{j}" for j, bits in enumerate(inputs)) or "void"
@@ -78,18 +79,27 @@ def confirm(command, report, path, spec):
 
 
 def build(source, output, *, root, compiler, zig, std_root=None, verify=True, as_json=False,
-          exports=(), require_code=False, recheck=None, proof=None, no_z3=False):
-    if not verify and (exports or require_code or recheck is not None or proof is not None or no_z3):
+          exports=(), require_code=False, recheck=None, proof=None, no_z3=False, library=None):
+    if not verify and (library is not None or exports or require_code or recheck is not None
+                       or proof is not None or no_z3):
         raise ValueError("code proofs and exports require source verification")
     if recheck is None and (output.suffix == ".slop" or source.resolve() == output.resolve()):
         raise ValueError("refusing to replace Slop source with a WebAssembly module")
 
     spec = None
     if verify:
-        command = verified.command_for(compiler, ROOT, source.absolute(), root, std_root, TARGET)
-        code, report, program = verified.build_unit(command, proof=proof, no_z3=no_z3)
         from lab import codeproof
-        spec = codeproof.profile(program, exports, required=require_code or recheck is not None)
+
+        if library is not None:
+            codeproof.check_export_name(library)
+        command = verified.command_for(compiler, ROOT, source.absolute(), root, std_root, TARGET,
+                                       subject=library or "main")
+        code, report, program = verified.build_unit(command, library=library is not None, proof=proof, no_z3=no_z3)
+        if library is not None:
+            spec = codeproof.library_profile(program, (library, *exports))
+            report["artifact"] = "wasm_library"
+        else:
+            spec = codeproof.profile(program, exports, required=require_code or recheck is not None)
         if recheck is not None:
             # This invocation has no evidence of which C (if any) produced
             # a saved module. Report only identities we actually checked.
@@ -142,6 +152,8 @@ def main():
                       help="prove a saved module against this source without running it or invoking Zig")
     parser.add_argument("--require-code-proof", action="store_true",
                         help="fail unless Slop can prove the linked command's behavior")
+    parser.add_argument("--library", action="append", metavar="NAME",
+                        help="prove a library with NAME as its first export, no main needed")
     parser.add_argument("--export", action="append", default=[], metavar="NAME",
                         help="export a public scalar function and prove its machine instructions")
     parser.add_argument("--json", action="store_true", help="print a machine-readable build report")
@@ -154,6 +166,8 @@ def main():
     if args.policy and len(args.policy) > 1:
         parser.error("choose one verification option")
     verify = args.policy != [False]
+    if args.library and (len(args.library) != 1 or not verify):
+        parser.error("use --library once with verification enabled")
     if (args.proof or args.no_z3) and not verify:
         parser.error("a source proof cannot be combined with --no-verify")
     try:
@@ -161,7 +175,7 @@ def main():
         report = build(args.file, output, root=args.root, compiler=args.compiler, zig=args.zig,
                        std_root=args.std_root, verify=verify, as_json=args.json, exports=args.export,
                        require_code=args.require_code_proof, recheck=args.recheck,
-                       proof=args.proof, no_z3=args.no_z3)
+                       proof=args.proof, no_z3=args.no_z3, library=args.library[0] if args.library else None)
         if verify:
             print(verified.describe(report, args.json))
         elif args.json:
@@ -169,7 +183,7 @@ def main():
         else:
             print("verification disabled (--no-verify)")
     except verified.Failure as exc:
-        strict = args.export or args.recheck or args.require_code_proof or args.proof or args.no_z3
+        strict = args.library or args.export or args.recheck or args.require_code_proof or args.proof or args.no_z3
         return verified.diagnose(exc, args.json, allow_skip=not strict)
     except subprocess.CalledProcessError as exc:
         return exc.returncode if exc.returncode > 0 else 1

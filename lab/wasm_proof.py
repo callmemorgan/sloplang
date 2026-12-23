@@ -1,4 +1,4 @@
-"""Check the instructions in a finished command and its scalar exports.
+"""Check the instructions in a linked WebAssembly command or scalar library.
 
 The operand stack carries unsigned mathematical integers. Each opcode
 narrows its own result and requests a new proof for every possible trap.
@@ -376,7 +376,8 @@ def trace(proof, code, exits, start, work, cases):
 
 def validate(data, spec):
     errors = (integer_kernel.Invalid,) if spec.program.replaying else (spec.program.ops.Z3Exception,)
-    signatures = {name: spec.signature(name) for name in ("_start", *spec.exports)}
+    names = spec.exports if spec.library else ("_start", *spec.exports)
+    signatures = {name: spec.signature(name) for name in names}
     try:
         module = read(data, signatures)
         checked = []
@@ -389,8 +390,8 @@ def validate(data, spec):
         codeproof.fail("code_format", f"cannot validate this WebAssembly module. {exc}")
     except errors as exc:
         codeproof.fail("code_unknown", f"could not decide a WebAssembly obligation. {exc}")
-    return {"format": "wasm32-wasi", "exit_status": spec.status, "exit_check": spec.exit_check,
-            "memory_pages": module.pages,
+    entry = {} if spec.library else {"exit_status": spec.status, "exit_check": spec.exit_check}
+    return {"format": "wasm32-wasi", **entry, "memory_pages": module.pages,
             **codeproof.engine(spec, count),
             "imports": ["wasi_snapshot_preview1.proc_exit"] if module.exits else [],
             "functions": checked, "obligations": sum(item["obligations"] for item in checked)}

@@ -360,6 +360,8 @@ Run `./slop wasm --no-verify tools/outline.slop --root . -o build/outline.wasm` 
 
 For a pure, loop-free command, [check the linked code](../GUIDE.md#prove-the-linked-webassembly) with `./slop wasm examples/contracts/service.slop --export selected -o build/service.wasm`. The launcher can also [recheck the module](../design/verification.md#webassembly-code-proofs) with `--recheck build/service.wasm` in place of `-o build/service.wasm`.
 
+Use `./slop wasm std/bounds.slop --library fits_range --no-z3 -o build/bounds.wasm` to build a [verified WebAssembly library](../GUIDE.md#build-a-verified-webassembly-library). The library has no `_start` and imports nothing.
+
 ## Callback effects
 
 A callback type bounds what its provider can do. Slop [tracks each parameter](../compiler/host_effects.slop) that a helper might call, even through recursive forwarding or a conditional branch. The helper's own effect list has to cover every legal provider for those parameters. Its general index entry reports that upper bound.

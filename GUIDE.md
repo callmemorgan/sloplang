@@ -1372,6 +1372,41 @@ The first command needs Zig. The second reads the module, proves the source agai
 
 The launcher checks the linked code by default for [eligible commands](design/verification.md#webassembly-code-proofs). Add `--require-code-proof` to stop the build if only a source proof is available. Each `--export NAME` exposes a public function and requires a code proof. Repeat the same names when rechecking. Use `--json` to see the exact scope in `executable_proof`. A failed check leaves your existing module alone.
 
+## Build a verified WebAssembly library
+
+You can call a Slop function without writing a `main` or setting up a WASI host. This example exports [`fits_range`](std/bounds.slop). It checks whether a range fits without overflowing. Building needs Zig. Rechecking the finished module needs only the Slop compiler and Python.
+
+```sh
+./slop wasm std/bounds.slop --library fits_range --no-z3 -o build/bounds.wasm
+./slop wasm std/bounds.slop --library fits_range --no-z3 --recheck build/bounds.wasm
+```
+
+Both commands prove the source and check the [linked instructions](design/verification.md#webassembly-code-proofs) for every input. Try it in Node with an exact fit and a range one word too large.
+
+```sh
+node - <<'JS'
+const fs = require("node:fs")
+const mod = new WebAssembly.Module(fs.readFileSync("build/bounds.wasm"))
+const {fits_range} = new WebAssembly.Instance(mod, {}).exports
+console.log(fits_range(192,64,256), fits_range(192,65,256))
+JS
+```
+
+This prints `1 0`. Each `usize` is 32 bits on this target. The library imports nothing and exports only the requested functions and memory. The checked functions cannot access that memory.
+
+Use `--library NAME` to choose the first export. Add `--export NAME` for each additional public scalar function in the entry file. Repeat the same first name and full list when rechecking. For example, you can export [both parts of a signed week calculation](examples/contracts/weeks.slop).
+
+```sh
+./slop wasm examples/contracts/weeks.slop --library weeks --export extra_days --no-z3 -o build/weeks.wasm
+```
+
+To save a source proof, pass the same target and `--library` name. The second command replays that proof and checks the module again without Z3 or Zig.
+
+```sh
+./slop certify std/bounds.slop --target wasm32-wasi --library fits_range --no-z3 -o build/bounds.proof
+./slop wasm std/bounds.slop --library fits_range --proof build/bounds.proof --recheck build/bounds.wasm
+```
+
 ## Prove a product and a division
 
 [Area](examples/contracts/area.slop) multiplies two `u32` dimensions and returns the exact answer as a `u64`. Both dimensions have to be widened before multiplying.
