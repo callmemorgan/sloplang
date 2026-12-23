@@ -638,6 +638,37 @@ On Linux x86-64 you can also check the [linked function](#build-a-verified-nativ
 ./slop lib examples/contracts/advance.slop --export advance --no-z3 -o build/advance.so
 ```
 
+## Convert element positions to byte offsets
+
+Suppose each element takes four bytes. The elements starting at index 2 and ending before index 5 occupy bytes 8 through 19. The [byte window](examples/contracts/byte_window.slop) example returns the starting byte and the first byte past the end.
+
+```slop
+pub fn byte_window(first last count width:usize)->Window !{}
+  requires first<=last<=count && count*width<=usize.max
+  ensures out.start==first*width && out.end==last*width
+  ensures out.start<=out.end && out.end<=count*width
+= Window(first*width,last*width)
+```
+
+Slop knows `first<=count` from the two comparisons. Since `width` is unsigned, multiplying both sides by it [preserves their order](design/verification.md#product-certificates). Both offsets fit in `usize` whenever the whole allocation does.
+
+```sh
+./slop run examples/contracts/byte_window.slop --no-z3
+sed '/requires/s/last<=count/last/' examples/contracts/byte_window.slop >build/bad-window.slop
+./slop check build/bad-window.slop --no-z3
+```
+
+The first command succeeds silently. The final command reports an overflow in `first*width` because the edit removed the bound tying the requested range to the allocation.
+
+What if the caller can supply any numbers? The same file defines `offset_or(first,last,count,width,fallback)`. It returns the first byte offset for a valid range. If the range is invalid or the whole allocation is too large for `usize`, it returns `fallback`. The [fallible multiplication](#prove-a-product-and-a-division) `count *? width` catches overflow before the call to `byte_window`.
+
+Slop can check the linked instructions for `offset_or` on every input. Run the first command on Linux x86-64, or run the second if you have Zig installed.
+
+```sh
+./slop lib examples/contracts/byte_window.slop --no-z3 --export offset_or -o build/offset.so
+./slop wasm examples/contracts/byte_window.slop --proof examples/contracts/byte_window-wasm.proof --export offset_or --require-code-proof -o build/offset.wasm
+```
+
 ## Remember a value for a proof
 
 In the [two-transfer example](examples/contracts/balance.slop), both balances fit in a `u32`. Their sum might need 33 bits. Use a [`ghost` binding](design/verification.md#proof-snapshots) to name the exact total and to remember how much was left after the first transfer.
@@ -824,7 +855,7 @@ The [status filter](examples/contracts/service.slop) comes with a [saved proof](
 make check-certificate
 ```
 
-This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It creates native proofs for the [TypeScript reader](#prove-the-typescript-reader-from-source) and for the filter with both imports, along with a WebAssembly proof for binary search. It checks all three new proofs and replays 22 saved proofs for the 32-bit WebAssembly target. You do not need Zig or Z3 to run this command. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
+This builds the compiler if needed, then runs the checker with Python’s third-party packages disabled. It creates native proofs for the [TypeScript reader](#prove-the-typescript-reader-from-source) and for the filter with both imports, along with a WebAssembly proof for binary search. It checks all three new proofs and replays 23 saved proofs for the 32-bit WebAssembly target, including [byte offsets](#convert-element-positions-to-byte-offsets). You do not need Zig or Z3 to run this command. For the filter, expect 11 witnesses, 7 refutations and `0 solver queries`. The same command also checks the average, transfer, slice lookup, first maximum, pair count, binary search and a change to a set of flags.
 
 To make a new proof for your native target, [set up verification](#verify-a-program-before-you-run-it) and run both commands from the repository root.
 
@@ -854,7 +885,7 @@ From the repository root, run the [contract suite](examples/contracts/tests.tsv)
 make check-no-z3
 ```
 
-Expect `47/47 passed`. The suite covers 39 programs, and some run on more than one input. For example, the [supervised counter](#handle-a-missing-worker-reply) runs on both empty input and several lines of text.
+Expect `48/48 passed`. The suite covers 40 programs, and some run on more than one input. For example, the [supervised counter](#handle-a-missing-worker-reply) runs on both empty input and several lines of text.
 
 Slop generates a fresh proof, checks it against the source and builds the program from the checked tree. The test runner compares stdout, stderr and the exit status with the expected results. Python runs with third-party packages disabled. [Checking the linked instructions](design/verification.md#linked-integer-checks) is a separate step available for some programs.
 

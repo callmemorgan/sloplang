@@ -1,0 +1,28 @@
+use std.arithmetic.{Overflow}
+
+// Convert a range of elements to a half-open range of bytes.
+pub type Window = {start:usize,end:usize}
+
+pub fn byte_window(first last count width:usize)->Window !{}
+  requires first<=last<=count && count*width<=usize.max
+  ensures out.start==first*width && out.end==last*width
+  ensures out.start<=out.end && out.end<=count*width
+= Window(first*width,last*width)
+
+// For callers that cannot promise a valid range, return their fallback.
+pub fn offset_or(first last count width fallback:usize)->usize !{}
+  ensures out==(if first<=last<=count && count*width<=usize.max then first*width else fallback)
+= {
+  if !(first<=last && last<=count) { return fallback }
+  match count *? width {
+    Ok(size) => byte_window(first,last,count,width).start,
+    Err(e) => fallback
+  }
+}
+
+fn main()->usize !{}
+  ensures out==0
+= {
+  let bytes=byte_window(2,5,6,4)
+  if bytes.start==8 && bytes.end==20 then 0 else 1
+}

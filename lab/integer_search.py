@@ -1,6 +1,6 @@
 """Find short linear refutations. The integer kernel checks every returned step."""
 
-from . import integer_kernel as kernel, division_kernel
+from . import integer_kernel as kernel, division_kernel, product_kernel
 
 
 def proof(rows, steps, last):
@@ -518,6 +518,12 @@ def refutation(problem, budget, fixed=None, depth=0):
     steps = derive(rows, budget)
     if steps is not None:
         return steps
+    if isinstance(problem, product_kernel.Problem):
+        extra = problem.ordered_products(rows, budget)
+        if extra:
+            ordered = derive(rows+extra, budget)
+            if ordered is not None:
+                return ["ordered", ordered]
     if not pending:
         return split_range(rows, budget, depth)
     clause = min(pending, key=len)
@@ -534,6 +540,8 @@ def assignments(problem, budget, fixed=None, depth=0, *, with_atoms=False):
     if state is None:
         return
     fixed, rows, pending = state
+    if not pending and isinstance(problem, product_kernel.Problem):
+        rows = rows + problem.ordered_products(rows, budget)
     trail = []
     if derive(rows, budget, trail=trail) is not None:
         return
@@ -599,6 +607,26 @@ def back_substitute(trail, budget, *, upper=False):
     return chosen
 
 
+def complete_factors(values, fixed, orders, budget):
+    """Try moving other inputs when a factor forces a bound like first <= last."""
+    initial = len(fixed)
+    for _ in range(min(4, len(orders))):
+        budget.use(len(orders))
+        before = len(fixed)
+        for lo, gap, hi in orders:
+            if values[lo]+gap <= values[hi]:
+                continue
+            if lo in fixed and hi not in fixed:
+                values[hi] = values[lo]+gap
+                fixed.add(hi)
+            elif hi in fixed and lo not in fixed:
+                values[lo] = values[hi]-gap
+                fixed.add(lo)
+        if len(fixed) == before:
+            break
+    return len(fixed) > initial
+
+
 def product_inputs(nodes, problem, rows, budget):
     """Try real factors near their bounds when a relaxed product is misleading."""
     from itertools import product
@@ -608,10 +636,15 @@ def product_inputs(nodes, problem, rows, budget):
     # integer inputs, in the same order as the original witness.
     indices = {var: j for j, (i, var) in enumerate(problem.symbols.items()) if nodes[i][0] == "Int"}
     zero = [False if nodes[i][0] == "Bool" else 0 for i in problem.symbols]
-    low, high = {}, {}
+    low, high, orders = {}, {}, []
     for row in rows:
         budget.use(1+len(row))
-        if len(row) - (0 in row) == 1:
+        if len(row) - (0 in row) == 2:
+            if relation := product_kernel.order(row):
+                start, gap, end = relation
+                if start in indices and end in indices:
+                    orders.append((indices[start], gap, indices[end]))
+        elif len(row) - (0 in row) == 1:
             x = next(key for key in row if key)
             a, c = row[x], row.get(0, 0)
             if a < 0:
@@ -638,7 +671,7 @@ def product_inputs(nodes, problem, rows, budget):
 
     def choices(x):
         left, right = low.get(x), high.get(x)
-        hints = [1, -1, 2, -2, 3, -3]
+        hints = [0, 1, -1, 2, -2, 3, -3]
         if right is not None:
             hints[:0] = [isqrt(max(0, right))+1, right]
         if left is not None:
@@ -668,15 +701,39 @@ def product_inputs(nodes, problem, rows, budget):
                 values[indices[x]] = n
             if kernel.matches(nodes, values):
                 return values
+            # Completion only suggests a witness. Evaluate the original
+            # expression with the actual products before accepting it.
+            if orders and complete_factors(values, {indices[x] for x in variables}, orders, budget):
+                budget.use(len(nodes))
+                if kernel.matches(nodes, values):
+                    return values
 
 
-def evidence(nodes, budget, *, problem=None):
-    """Propose a witness or a refutation. Neither is a verification result."""
-    if problem is None:
-        problem = division_kernel.Problem(nodes, budget)
-    initial = problem.propagate(set(), budget)
-    if initial is None:
-        return {"refutation": []}
+def adjust_factors(nodes, problem, values, numbers, budget):
+    """Try one real factor near the product requested by a linear solution."""
+    indices = {var: j for j, (i, var) in enumerate(problem.symbols.items()) if nodes[i][0] == "Int"}
+    for (x, y), result in problem.products.items():
+        budget.use()
+        if result not in numbers or x == y:
+            continue
+        target = numbers[result]
+        for a, b in ((x, y), (y, x)):
+            other = numbers.get(b)
+            if a not in indices or not other or numbers.get(a, 0)*other == target:
+                continue
+            # Preserve the rest of the assignment. In particular, a
+            # nonzero fallback can be essential on the overflow path.
+            q, r = divmod(target, other)
+            for n in (q, q+1) if r else (q,):
+                budget.use(len(nodes))
+                candidate = values.copy()
+                candidate[indices[a]] = n
+                if kernel.matches(nodes, candidate):
+                    yield candidate
+
+
+def witnesses(nodes, problem, rows, budget):
+    """Suggest concrete inputs for a source or instruction question."""
     # A single flipped bit often distinguishes a real contract from a
     # tautology. Checking it is cheaper than splitting the whole word.
     if len(problem.symbols) <= 32:
@@ -685,11 +742,11 @@ def evidence(nodes, budget, *, problem=None):
             values = [(j == change) if nodes[i][0] == "Bool" else int(j == change)
                       for j, i in enumerate(problem.symbols)]
             if kernel.matches(nodes, values):
-                return {"witness": values}
+                yield values
     if problem.products:
-        values = product_inputs(nodes, problem, initial[1], budget)
+        values = product_inputs(nodes, problem, rows, budget)
         if values is not None:
-            return {"witness": values}
+            yield values
     for numbers, atoms in assignments(problem, budget, with_atoms=True):
         # Auxiliaries for divisions and conditionals can be interleaved with
         # the original inputs. Only the latter belong in the certificate.
@@ -697,7 +754,9 @@ def evidence(nodes, budget, *, problem=None):
                   for i, key in problem.symbols.items()]
         budget.use(len(nodes))
         if kernel.matches(nodes, values):
-            return {"witness": values}
+            yield values
+        elif problem.products:
+            yield from adjust_factors(nodes, problem, values, numbers, budget)
     # A relaxed product can receive a value inconsistent with its factors.
     # Try small exact inputs before abandoning such a candidate.
     if problem.products and len(problem.symbols) <= 8:
@@ -707,6 +766,18 @@ def evidence(nodes, budget, *, problem=None):
             values = [n if nodes[i][0] == "Int" else bool(n)
                       for i, n in zip(problem.symbols, choices, strict=True)]
             if kernel.matches(nodes, values):
-                return {"witness": values}
+                yield values
+
+
+def evidence(nodes, budget, *, problem=None):
+    """Propose a witness or a refutation. Neither is a verification result."""
+    if problem is None:
+        problem = division_kernel.Problem(nodes, budget)
+    initial = problem.propagate(set(), budget)
+    if initial is None:
+        return {"refutation": []}
+    values = next(witnesses(nodes, problem, initial[1], budget), None)
+    if values is not None:
+        return {"witness": values}
     # Running out of candidate assignments is never evidence of impossibility.
     return {"refutation": refutation(problem, budget)}

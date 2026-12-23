@@ -51,6 +51,75 @@ fn main()->usize ensures out==0 = if mult(3,7)==21 then 0 else 1
 
 
 class ProductRules(unittest.TestCase):
+    def test_ordered_products_use_the_sign_of_the_shared_factor(self):
+        a, b, c, width, low = rt.Ints("a b c width low")
+        for constraints in ([a <= b, b <= c, width >= 0, a*width > c*width],
+                            [a <= b, b <= c, width <= 0, a*width < c*width],
+                            [a <= b, b < c, low >= 0, low <= width, a*width > c*width],
+                            [a <= b, b <= c, a >= 0, a*a > c*a]):
+            raw = rt.encode(constraints)
+            proof = integer_search.refutation(product_kernel.Problem(raw, k.Budget()), k.Budget())
+            self.assertEqual(proof[0], "ordered")
+            problem = product_kernel.Problem(raw, k.Budget())
+            problem.refute(proof, k.Budget())
+            for bad in (proof[1], ["ordered"], ["ordered", []], ["ordered", proof[1], 1]):
+                with self.assertRaises(k.Invalid):
+                    problem.refute(bad, k.Budget())
+            with self.assertRaises(k.Unsupported):
+                problem.ordered_products([{1: 1}], k.Budget(0))
+
+    def test_gaps_add_along_a_chain_before_multiplication(self):
+        a, b, c, w = rt.Ints("a b c w")
+        for comparison, sign, wrong in (
+                (a <= b+1, w >= 0, a*w > c*w),
+                (a+1 <= b, w >= 0, a*w+2*w > c*w),
+                (a+1 <= b, w <= 0, a*w+2*w < c*w),
+                (a <= b, w > 0, a*w >= c*w),
+                (a <= b, w < 0, a*w <= c*w)):
+            nodes = rt.encode([comparison, b < c, sign, wrong])
+            steps = integer_search.refutation(product_kernel.Problem(nodes, k.Budget()), k.Budget())
+            product_kernel.Problem(nodes, k.Budget()).refute(steps, k.Budget())
+        # The sign of w alone does not justify a strict comparison.
+        nodes = rt.encode([a < b, b < c, w >= 0, a*w == c*w])
+        result = integer_search.evidence(nodes, k.Budget())
+        k.evaluate(nodes, result["witness"])
+
+    def test_product_witness_preserves_an_independent_fallback(self):
+        x, y, fallback = rt.Ints("x y fallback")
+        for sign in (1, -1):
+            raw = rt.encode([sign*(x*y) >= 37, sign*(x*y) <= 40, y == sign*3, fallback == 7])
+            problem = product_kernel.Problem(raw, k.Budget())
+            symbols = {raw[i][1]: var for i, var in problem.symbols.items()}
+            result, = problem.products.values()
+            # The relaxation allows a product of magnitude 37. With the
+            # other factor fixed at ±3, the real product must be ±39.
+            numbers = {symbols["x"]: 2, symbols["y"]: sign*3, symbols["fallback"]: 7, result: sign*37}
+            start = [numbers[i] for i in problem.symbols.values()]
+            self.assertFalse(k.matches(raw, start))
+            values = next(integer_search.adjust_factors(raw, problem, start, numbers, k.Budget()))
+            self.assertEqual(dict(zip(symbols, values, strict=True)), {"x": 13, "y": sign*3, "fallback": 7})
+            k.evaluate(raw, values)
+
+    def test_order_proof_needs_a_complete_chain_and_a_known_sign(self):
+        a, b, c, w = rt.Ints("a b c w")
+        order = [a <= b, b <= c, w >= 0, a*w > c*w]
+        problem = product_kernel.Problem(rt.encode(order), k.Budget())
+        steps = integer_search.refutation(problem, k.Budget())
+        # Each modified question has a witness. No previous order step
+        # may supply the missing premise or reverse the inequality.
+        for term, replacement, witness in ((0, a <= b+1, (1, 0, 0, 1)), (1, b <= c+1, (1, 1, 0, 1)),
+                                           (2, w >= -1, (0, 1, 1, -1)), (2, w <= 0, (0, 1, 1, -1)),
+                                           (0, a+b <= 0, (1, -1, 0, 1)), (1, b <= 2*c, (2, 2, 1, 1))):
+            facts = order.copy()
+            facts[term] = replacement
+            nodes = rt.encode(facts)
+            candidate = product_kernel.Problem(nodes, k.Budget())
+            values = dict(zip("abcw", witness, strict=True))
+            k.evaluate(nodes, [values[nodes[i][1]] for i in candidate.symbols])
+            with self.assertRaises(k.Invalid):
+                candidate.refute(steps, k.Budget())
+            self.assertIsNotNone(next(integer_search.assignments(candidate, k.Budget()), None))
+
     def test_selector_bounds_and_product_branches_preserve_each_assignment(self):
         x, y = rt.Ints("x y")
         a = rt.If(x < 4, x, x-8)
@@ -103,6 +172,87 @@ class ProductCertificates(unittest.TestCase):
                 self.assertEqual(questions, expected)
             expected = questions
         return result
+
+    def test_byte_offsets_are_checked_with_a_saved_order_step(self):
+        source = (builds.EXAMPLES / "byte_window.slop").read_text()
+        for target in ("native", WASI):
+            with self.subTest(target=target):
+                self.both(source, target)
+                doc = json.loads(self.proof.read_bytes())
+                row = next(q for q in doc["questions"] if q.get("refutation", [])[:1] == ["ordered"])
+                with patch.object(integer_search, "refutation", side_effect=AssertionError("replay searched")):
+                    certify.certify(self.source, compiler=builds.COMPILER, target=target, recheck=self.proof)
+                row["refutation"] = row["refutation"][1]
+                self.proof.write_text(json.dumps(doc))
+                with self.assertRaises(verified.Failure) as refused:
+                    certify.certify(self.source, compiler=builds.COMPILER, target=target, recheck=self.proof)
+                self.assertEqual(refused.exception.fields["code"], "certificate_invalid")
+
+    def check_offset_fallback(self, kind, bits, *proof):
+        # Only the overflow case changes. A reversed or too-long range
+        # must still give the fallback in both versions.
+        source = builds.EXAMPLES/"byte_window.slop"
+        args = ("--export", "offset_or")
+        self.check(kind, source, *args, *proof, "-o", self.output)
+        changed = source.read_text().replace("else fallback)", "else (if first<=last<=count then 0 else fallback))")
+        self.source.write_text(changed.replace("Err(e) => fallback", "Err(e) => 0"))
+        issue = self.error(kind, self.source, *args, "--no-z3", "--recheck", self.output, expected="code_mismatch")
+        data = issue["inputs"]
+        self.assertEqual(issue["witness"], "executable")
+        self.assertLessEqual(data["first"], data["last"])
+        self.assertLessEqual(data["last"], data["count"])
+        self.assertGreaterEqual(data["count"]*data["width"], 1 << bits)
+        self.assertNotEqual(data["fallback"], 0)
+        self.assertEqual(issue["outcome"], {"out": data["fallback"]})
+
+    @unittest.skipUnless(linked.NATIVE, "Linux x86-64 required")
+    def test_native_offset_fallback_on_overflow(self):
+        source = builds.EXAMPLES/"byte_window.slop"
+        if json.loads(self.call("check", source, "--no-z3", "--json").stdout)["usize_bits"] == 64:
+            self.check_offset_fallback("lib", 64, "--no-z3")
+
+    @unittest.skipUnless(binary.ZIG, "Zig required")
+    def test_wasm_offset_fallback_on_overflow(self):
+        self.env["ZIG"] = binary.ZIG
+        self.check_offset_fallback("wasm", 32, "--proof", builds.EXAMPLES/"byte_window-wasm.proof")
+
+    def test_factor_sign_is_local_to_the_selected_branch(self):
+        source = """pub fn scaled(a b c w:i8)->i32 !{}
+  requires a<=b<=c
+  ensures (if w<0 then out>=c*w else out<=c*w)
+= i32(a)*i32(w)
+fn main()->usize !{} ensures out==0 = 0
+"""
+        self.both(source)
+        self.source.write_text(source.replace("out>=c*w", "out<=c*w"))
+        with self.assertRaises(verified.Failure) as refused:
+            certify.certify(self.source, compiler=builds.COMPILER, output=self.proof, no_z3=True)
+        issue = refused.exception.fields
+        self.assertEqual(issue["code"], "postcondition")
+        data = issue["inputs"]
+        self.assertLess(data["w"], 0)
+        self.assertGreater(data["a"]*data["w"], data["c"]*data["w"])
+
+    def test_a_missing_upper_bound_has_a_real_product_witness(self):
+        original = (builds.EXAMPLES / "byte_window.slop").read_text()
+        for target, local in product(("native", WASI), (False, True)):
+            with self.subTest(target=target, no_z3=local):
+                self.source.write_text(original)
+                width = certify.certify(self.source, compiler=builds.COMPILER, target=target, output=self.proof,
+                                        no_z3=local)["usize_bits"]
+                self.source.write_text(original.replace("first<=last<=count", "first<last", 1))
+                with self.assertRaises(verified.Failure) as error:
+                    certify.certify(self.source, compiler=builds.COMPILER, target=target, output=self.proof,
+                                    no_z3=local)
+                issue = error.exception.fields
+                self.assertEqual(issue["code"], "out_of_range")
+                values = issue["inputs"]
+                self.assertLess(values["first"], values["last"])
+                total = values["first"]*values["width"]
+                self.assertEqual(total, issue["outcome"]["value"])
+                self.assertGreater(total, values["count"]*values["width"])
+                self.assertLess(values["count"]*values["width"], 1 << width)
+                self.assertGreaterEqual(total, 1 << width)
 
     def test_all_machine_widths_and_overflow_policies(self):
         for ty, target in product(examples.INTEGERS, ("native", WASI)):

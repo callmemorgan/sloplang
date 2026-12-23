@@ -3,6 +3,23 @@
 from . import integer_kernel as kernel
 
 
+def order(row):
+    """Read a unit inequality as lo + gap <= hi, with 0 for a missing side."""
+    lo = hi = 0
+    for i, coefficient in row.items():
+        if not i:
+            continue
+        if coefficient == 1 and not lo:
+            lo = i
+        elif coefficient == -1 and not hi:
+            hi = i
+        else:
+            return None
+    if lo or hi:
+        return lo, row.get(0, 0), hi
+    return None
+
+
 class ModelProblem(kernel.Problem):
     """Relax each distinct x*y to an integer and preserve distributivity.
 
@@ -127,6 +144,84 @@ class Problem(ModelProblem):
                     self.clause(self.le({x: sign} if sign else {}, {square: 1}))
         self.equal_products(rows)
         super().strengthen(rows + self.tighten(rows))
+
+    def ordered_products(self, rows, budget):
+        """Scale a chain of inequalities by a common factor of known sign."""
+        if len(self.products) < 2:
+            return []
+        # An edge x -> y of weight d means x+d <= y. Vertex 0 denotes
+        # zero, not the constant coefficient of an inequality.
+        edges = {}
+        for row in rows:
+            budget.use(1+len(row))
+            if relation := order(row):
+                lo, gap, hi = relation
+                node = edges.setdefault(lo, {})
+                node[hi] = max(gap, node.get(hi, gap))
+
+        def bounds(start):
+            # Along a path the gaps add, even when one is negative.
+            # A simple path visits each source at most once. Bound the
+            # passes in case contradictory rows form a positive cycle.
+            known, todo = {start: 0}, {start: 0}
+            for _ in range(len(edges)):
+                if not todo:
+                    break
+                changed = {}
+                for x, offset in todo.items():
+                    for y, gap in edges.get(x, {}).items():
+                        budget.use()
+                        d = kernel.number(offset+gap)
+                        if y not in known or d > known[y]:
+                            known[y] = d
+                            changed[y] = d
+                todo = changed
+            return known
+
+        groups = {}
+        for (x, y), product in self.products.items():
+            budget.use(2)
+            groups.setdefault(x, {})[y] = product
+            groups.setdefault(y, {})[x] = product
+
+        lower, extra = bounds(0), []
+        for factor, products in groups.items():
+            if len(products) < 2:
+                continue
+            if lower.get(factor, -1) >= 0:
+                sign = 1
+            elif bounds(factor).get(0, -1) >= 0:
+                sign = -1
+            else:
+                continue
+            for x, left in products.items():
+                for y, gap in sorted(bounds(x).items()):
+                    budget.use()
+                    if gap < 0 or y == x or y not in products:
+                        continue
+                    lo, hi = (left, products[y]) if sign == 1 else (products[y], left)
+                    if gap == 0 and edges.get(lo, {}).get(hi, -1) >= 0:
+                        continue
+                    if len(rows)+len(extra) >= kernel.MAX_ROWS:
+                        raise kernel.Unsupported("too many product bounds")
+                    # (x+d)*w <= y*w if w>=0. Reverse both sides if w<=0.
+                    row = {lo: 1, hi: -1}
+                    if gap:
+                        row[factor] = sign*gap
+                    extra.append(row)
+        return extra
+
+    def refute_rows(self, rows, steps, budget, depth):
+        # Existing certificates index the original rows. Only extend
+        # them on request, and never accept supplied bounds as evidence.
+        if type(steps) is list and steps and steps[0] == "ordered":
+            if len(steps) != 2 or depth > kernel.MAX_DEPTH:
+                raise kernel.Invalid("invalid product ordering proof")
+            extra = self.ordered_products(rows, budget)
+            if not extra:
+                raise kernel.Invalid("no ordered products in this case")
+            rows, steps = rows+extra, steps[1]
+        super().refute_rows(rows, steps, budget, depth)
 
     def propagate(self, fixed, budget):
         """Use newly fixed signs and factor bounds within a single proof branch."""

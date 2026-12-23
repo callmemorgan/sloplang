@@ -268,6 +268,8 @@ check-certificate: ready
 	    --target wasm32-wasi --recheck examples/contracts/countdown-wasm.proof
 	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/trees.slop \
 	    --target wasm32-wasi --recheck examples/contracts/trees-wasm.proof
+	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/byte_window.slop \
+	    --target wasm32-wasi --recheck examples/contracts/byte_window-wasm.proof
 	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/area.slop \
 	    --target wasm32-wasi --recheck examples/contracts/area-wasm.proof
 	SLOPC="$(SLOPC)" $(PYTHON) -I -S tools/certify.py examples/contracts/scale.slop \

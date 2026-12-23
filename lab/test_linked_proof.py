@@ -120,7 +120,10 @@ printf '\\n' >> 'proof file'
             wasm_proof.validate(fixtures.module(), spec)
         self.assertEqual(exc.exception.fields["code"], "code_unknown")
         bad = fixtures.module(fixtures.SELECT.replace(b"\xe4", b"\xe3"))
-        with patch.object(integer_search, "assignments", return_value=[{1: 598}]), \
+        # The answer crosses the search/checker boundary as ABI input
+        # parts. One suggestion agrees at 598. The other would disagree
+        # at 599 after truncation, but is outside the 32-bit domain.
+        with patch.object(integer_search, "witnesses", return_value=[[598], [(1 << 32)+599]]), \
                 self.assertRaises(verified.Failure) as exc:
             wasm_proof.validate(bad, spec)
         self.assertEqual(exc.exception.fields["code"], "code_unknown")

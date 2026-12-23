@@ -74,26 +74,19 @@ def require(proof, condition, message, observed, original):
         try:
             steps = integer_search.refutation(problem, kernel.Budget())
         except kernel.Unsupported as error:
-            # A product can satisfy the linear relaxation but disagree
-            # with its factors. Also try exact inputs near word bounds.
-            if problem.products:
-                budget = kernel.Budget()
-                state = problem.propagate(set(), budget)
-                if state is not None:
-                    parts = integer_search.product_inputs(question, problem, state[1], budget)
-                    if parts is not None:
-                        environment = dict(zip(names, parts, strict=True))
-                        if not value(original, environment):
-                            mismatch(proof, message, observed, environment)
-            for suggestion in integer_search.assignments(problem, kernel.Budget()):
-                parts = [suggestion.get(i+1, 0) for i in range(len(names))]
-                # Confirm a counterexample on the instructions before any
-                # low-bit simplifications or translation to inequalities.
-                if kernel.matches(question, parts):
-                    environment = dict(zip(names, parts, strict=True))
-                    if value(original, environment):
+            # Use the same input search as the source checker, including
+            # combinations of factors with independent fallback values.
+            budget = kernel.Budget()
+            state = problem.propagate(set(), budget)
+            if state is not None:
+                for parts in integer_search.witnesses(question, problem, state[1], budget):
+                    # Confirm the ABI domain and the actual instructions
+                    # before any simplifications of their low bits.
+                    if not kernel.matches(question, parts):
                         continue
-                    mismatch(proof, message, observed, environment)
+                    environment = dict(zip(names, parts, strict=True))
+                    if not value(original, environment):
+                        mismatch(proof, message, observed, environment)
             raise error
         # Construct the checker's clauses afresh. No state from search
         # other than the steps themselves can support a successful check.
