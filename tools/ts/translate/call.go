@@ -240,16 +240,16 @@ func (f *fn) builtin(e *ast.CallExpr, name string) ex {
 			fs = append(fs, func() ex { return f.to(a, st.Elem()) })
 		}
 		v := f.operands(fs...)
-		n := c.helper("append:"+r.sfx, "append_"+r.sfx, func(name string) string {
-			s := c.store(r, fmt.Sprintf("d.at+usize(s.len)*%d", r.size), "x")
-			if s != "" {
-				s = "  " + s + "\n"
-			}
-			if r == repByte {
-				return "fn " + name + "(self:G,s:Slice,x:u8)->Slice = {\n  let d=grown_bytes(s,1)\n  put_byte(d.at+usize(s.len),x)\n  d\n}"
-			}
-			return fmt.Sprintf("fn %s(self:G,s:Slice,x:%s)->Slice = {\n  let d=grown(s,1,%d)\n%s  d\n}", name, c.typeName(r), r.size, s)
-		})
+		n := "append_byte" // The runtime has this one.
+		if r != repByte {
+			n = c.helper("append:"+r.sfx, "append_"+r.sfx, func(name string) string {
+				s := c.store(r, fmt.Sprintf("d.at+usize(s.len)*%d", r.size), "x")
+				if s != "" {
+					s = "  " + s + "\n"
+				}
+				return fmt.Sprintf("fn %s(self:G,s:Slice,x:%s)->Slice = {\n  let d=grown(s,1,%d)\n%s  d\n}", name, c.typeName(r), r.size, s)
+			})
+		}
 		// append(list[:i], x, list[i]) reads the last value before it writes x.
 		if len(v) > 2 && worst(v[2:]...) > 0 {
 			for i := range v {

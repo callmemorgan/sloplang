@@ -280,6 +280,11 @@ fn append_zero_bytes(self:G,s:Slice,n:isize)->Slice = {
   if d.at==s.at { clear_byte_range(d.at+usize(s.len),usize(n)) }
   d
 }
+fn append_byte(self:G,s:Slice,x:u8)->Slice = {
+  let d=grown_bytes(s,1)
+  put_byte(d.at+usize(s.len),x)
+  d
+}
 fn append_bytes(self:G,s t:Slice)->Slice = {
   if t.len==0 { return s }
   let d=grown_bytes(s,t.len)

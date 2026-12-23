@@ -721,7 +721,30 @@ The first two functions return an error if the original extent overflows. A zero
 
 Every build replays the [64-bit proof](../tools/ts/translate/offsets-64.proof) and matches the module's generated C. The [translator](../tools/ts/capacity.py) separately checks the public interface and the syntax of the runtime calls. For example, passing capacity instead of length from `item` to `cell` stops the build. To change a body, regenerate the proof with `./slop certify std/offsets.slop --library element_at --no-z3 -o tools/ts/translate/offsets-64.proof` on a 64-bit host. Changes to the public types or contracts need a review of `OFFSETS_INTERFACE` as well.
 
-These checks rely on the caller to supply the right base, size and width for a live allocation. The remaining generated code still uses `--no-verify`. The [tests](../lab/test_ts_offsets.py) also exercise a four-byte read at the end of the heap. The Go comparison checks appends of zero-size elements at the largest signed length. Those two runtime cases have tests, with no general proof of copying or growth.
+These checks rely on the caller to supply the right base, size and width for a live allocation. The remaining generated code still uses `--no-verify`. The Go comparison checks appends of zero-size elements at the largest signed length. That case has a test, but there is no general proof of growth for elements that fill whole words.
+
+## Packed bytes in translated programs
+
+A Go byte slice can start at any address, but the translator stores eight bytes in each 64-bit word. Copying a slice can mean building one word out of two, and writing a byte has to keep the other seven. [The runtime checks](../GUIDE.md#check-maps-in-a-translated-program) cover the Slop functions that do this work.
+
+The [checker](../lab/ts_bytes.py) first proves that four small functions agree on what the heap holds. `byte_at` reads the byte at an address and `put_byte` changes that byte alone. `eight_at` and `four_at` read bytes from low to high. They touch a second word only when the bytes reach into it, so a read at the very end of the heap stays inside.
+
+From then on the checker treats the heap as a function from an address to a byte. Each claim covers every address, so a write outside the intended range fails too. These functions also have to stay out of the first 128 words, which hold the allocator's cursor and other values the runtime keeps for itself. The proof tracks the cursor separately.
+
+| Operation | What the proof checks |
+| --- | --- |
+| Copy bytes | The target gets the original source bytes, even when the two ranges overlap. |
+| Clear or write text | Exactly the requested range changes. |
+| Copy a slice into a text buffer | The buffer gets each byte once, in order. |
+| Make a slice | The length and capacity match the request and every byte is zero. An empty slice still differs from nil. |
+| Append a byte, a slice or text | The old bytes come first and the new ones follow, even if both come from the same slice. With enough capacity the slice stays where it is. Otherwise it moves to a new block with at least twice the capacity. |
+| Append zeros | Bytes left behind by a longer slice are cleared before they can show up again. |
+| Swap two bytes | Each byte ends up in the other's place. |
+| Convert to an array | The array gets its own copy of the first bytes. A slice that is too short stops the program. |
+
+Each loop needs a proof for one step from any starting point. The finished part of the range has to grow by one byte or one word while everything else stays the same. A loop that could end early fails the check. The proof also covers when these functions stop a program. They do so only for an invalid length, an address inside a word where a whole word is needed or a new block that does not fit in the heap.
+
+The proof assumes that the capacity of each slice lies inside a live block, that unused heap words are still zero and that text lives outside the heap. It does not check whether the generated code that calls these functions meets those assumptions, or how the runtime stores a finished text. The [tests](../lab/test_ts_bytes.py) compile the same functions and run 6,000 random operations. They compare every result with a Python model and verify a checksum of the entire heap. They also confirm that the checker rejects broken versions, including one that reads an extra word for four bytes at the end of the heap. An earlier version did this and stopped the program.
 
 ## Map writes in the translated runtime
 

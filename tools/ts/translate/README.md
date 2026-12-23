@@ -158,11 +158,11 @@ The [overlay](overlay) replaces Go code that depends on Go's runtime. Its files 
 
 Every build replays the saved proofs for [heap and stack limits](bounds-64.proof) and [slice offsets](offsets-64.proof) against the generated C. It also checks how the runtime [passes lengths and capacities](../../../design/verification.md#slice-offsets-in-translated-programs). These checks run without Z3. Add `--keep` to save the Slop and C files beside the executable.
 
-Run `make prove-ts-maps` with Z3 on a 64-bit build to check [heap and stack limits](../../../design/verification.md#heap-and-stack-limits), lookup, growth, deletion, clearing and iteration in the Slop map helpers. [Check a translated file](../../../GUIDE.md#check-maps-in-a-translated-program) to confirm that it includes the same runtime. The checks assume a valid heap and compare keys by their stored words.
+Run `make prove-ts-maps` with Z3 on a 64-bit build to check [heap and stack limits](../../../design/verification.md#heap-and-stack-limits), [packed bytes](../../../design/verification.md#packed-bytes-in-translated-programs) and the Slop map helpers, including lookup, growth, deletion, clearing and iteration. [Check a translated file](../../../GUIDE.md#check-maps-in-a-translated-program) to confirm that it includes the same runtime. The checks assume a valid heap and compare keys by their stored words.
 
 ## What it leaves out
 
-- The generated callers and the rest of the runtime use `--no-verify`. The map proof covers selected runtime helpers. The comparisons above test the translated applications as a whole.
+- The generated callers and the rest of the runtime use `--no-verify`. The runtime proof covers selected helpers. The comparisons above test the translated applications as a whole.
 - Watch mode, the language server and esbuild's own server.
 - A `goto` that jumps backward or into another block, and reading from a channel with `range` or `v, ok := <-c`.
 - Printing a whole struct, map or array with `fmt`, or a slice of anything but bytes, `int`, text or `any`. It prints `?` and the name of the type.

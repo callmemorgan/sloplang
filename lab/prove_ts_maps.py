@@ -1,4 +1,4 @@
-"""Check the translated TypeScript runtime's map operations on a 64-bit heap."""
+"""Check the translated TypeScript runtime's bytes and maps on a 64-bit heap."""
 
 import argparse
 from hashlib import sha256
@@ -9,6 +9,7 @@ import subprocess
 import z3
 
 from lab.focus_proof import Failure
+from lab.ts_bytes import check_bytes
 from lab.ts_growth import check_copy, check_dead, check_growth, check_reuse, check_trap, size_class_facts, trap_guard
 from lab.ts_iteration import check_iteration
 from lab.ts_lookup import check_lookup
@@ -355,6 +356,7 @@ def check_bodies(runtime):
     check_release(c, runtime, classify)
     check_reuse(c, runtime)
     check_copy(c, runtime)
+    check_bytes(c, runtime)
     check_layout(c, runtime)
     check_address(c)
     check_table(c, runtime)
@@ -390,14 +392,15 @@ def verify(compiler=None, *, translated=None):
         raise ValueError("Slop runtime changed during verification")
     check_words()
     return {
-        "proved": "heap and frame limits, map layout, growth, reuse, word-key lookup, insertion, deletion, clearing and iteration",
+        "proved": "heap and frame limits, packed bytes, map layout, growth, reuse, word-key lookup, insertion, deletion, clearing and iteration",
         "usize_bits": BITS, "runtime_sha256": sha256(data).hexdigest(),
         "word_helpers_sha256": WORD_HELPERS, **unit, "goals": goals,
-        "solver": {"z3": z3.get_version_string(), "logics": ["QF_BV", "QF_LIA", "QF_NIA", "QF_AUFLIA"], **OPTIONS},
+        "solver": {"z3": z3.get_version_string(), "logics": ["QF_BV", "QF_LIA", "QF_NIA", "QF_AUFLIA", "QF_UFBV", "QF_UFLIA"], **OPTIONS},
         "requires": [
             "A 64-bit Words heap of at most 2^60-1 words with 128 reserved words.",
             "Live blocks, free blocks and the untouched zero-filled tail are disjoint.",
             "Each free list links blocks of its size class. No block is linked twice.",
+            "The capacity of a byte slice fits inside a live block, or is zero. Text lies outside the heap.",
             "The eight-word header, entry storage and any table and deletion bits fit their allocations.",
             "Key and value widths fit 32 bits with a positive stride.",
             "Capacity is zero or a power of two from 2 to 2^31.",
@@ -414,6 +417,7 @@ def verify(compiler=None, *, translated=None):
         "assumes": [
             "The native parser, the proof rules for the selected Slop operations and Z3.",
             "The reviewed assertion, allocation and word access helpers. Initial word storage must exist.",
+            "Pushing to a buffer adds one byte at its end.",
             "The heap cursor and frame bounds delimit valid, disjoint regions. Frames are released in order.",
         ],
         "unproved": [
