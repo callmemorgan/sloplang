@@ -292,7 +292,8 @@ verified-data:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
 	    lab.test_byte_contracts lab.test_bit_contracts lab.test_data_contracts lab.test_storage \
 	    lab.test_output_contracts lab.test_parallel_contracts lab.test_supervised_contracts lab.test_invariants \
-	    lab.test_ts_proofs lab.test_prove_ts_maps lab.test_ts_lookup lab.test_static_calls lab.test_function_vectors
+	    lab.test_ts_proofs lab.test_prove_ts_maps lab.test_ts_lookup lab.test_ts_iteration \
+	    lab.test_static_calls lab.test_function_vectors
 
 verified-code:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \

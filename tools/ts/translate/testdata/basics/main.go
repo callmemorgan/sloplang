@@ -315,6 +315,26 @@ func edits() {
 	}
 }
 
+// Stay in one range iteration for more cleanups than the translated
+// program's recursion limit. Only the original key survives.
+func manyCleanups() {
+	m := make(map[int]int)
+	m[1] = 1
+	seen := 0
+	for k := range m {
+		if k == 1 {
+			for i := 0; i < 3010000; i++ {
+				m[2] = i
+				delete(m, 2)
+			}
+		}
+		seen += k
+	}
+	if seen != 1 || len(m) != 1 || m[1] != 1 {
+		fmt.Println("lost map entry after cleanups", seen, len(m), m[1])
+	}
+}
+
 // Loops over the library's list and map functions.
 func overLists(xs []int) (out []int) {
 outer:
@@ -404,6 +424,7 @@ func twoValues() {
 func main() {
 	churn()
 	edits()
+	manyCleanups()
 	fmt.Println(overLists([]int{5, 1, 4, 2, 9, 3}), overLists(nil))
 	noSize()
 	wideKeys()

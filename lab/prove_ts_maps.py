@@ -9,6 +9,7 @@ import subprocess
 import z3
 
 from lab.ts_growth import check_copy, check_dead, check_growth, check_reuse, check_trap, size_class_facts
+from lab.ts_iteration import check_iteration
 from lab.ts_lookup import check_lookup
 from lab.ts_probes import check_probes
 from lab.ts_heap import (BITS, HALF, MAX_ROOM, OPTIONS, RUNTIME, WORD_HELPERS, Checks, Runtime,
@@ -347,6 +348,7 @@ def check_bodies(runtime):
     check_empty(c, runtime)
     check_lookup(c, runtime)
     check_probes(c)
+    check_iteration(c, runtime)
     return c.finish()
 
 
@@ -368,7 +370,7 @@ def verify(compiler=None, *, translated=None):
         raise ValueError("Slop runtime changed during verification")
     check_words()
     return {
-        "proved": "map layout, growth, block reuse, lookup by stored key, insertion, deletion and clearing",
+        "proved": "map layout, growth, reuse, word-key lookup, insertion, deletion, clearing and iteration",
         "usize_bits": BITS, "runtime_sha256": sha256(data).hexdigest(),
         "word_helpers_sha256": WORD_HELPERS, **unit, "goals": goals,
         "solver": {"z3": z3.get_version_string(), "logics": ["QF_BV", "QF_LIA", "QF_NIA", "QF_AUFLIA"], **OPTIONS},
@@ -387,6 +389,7 @@ def verify(compiler=None, *, translated=None):
             "The table has one word per entry of capacity above eight, and is absent otherwise.",
             "Each used entry, even a deleted one, has one slot and no vacancy on its path from its hash.",
             "All other slots are empty. A rebuild starts with a zeroed table.",
+            "Saved cursors refer to this map. Its cleanup records follow allocation order and remain live.",
         ],
         "assumes": [
             "The native parser, the proof rules for the selected Slop operations and Z3.",
@@ -394,7 +397,7 @@ def verify(compiler=None, *, translated=None):
         ],
         "unproved": [
             "Whether every caller establishes the layout, maintains the lists and has enough space.",
-            "Go key encoding and equality, iteration across mutations and concurrent access.",
+            "Go key encoding and equality, loop bodies, their termination and concurrent access.",
             "The rest of the translation, code generation and machine code.",
         ],
     }

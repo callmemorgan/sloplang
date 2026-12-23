@@ -235,6 +235,8 @@ class Checks:
                 action = {"<": operator.lt, ">": operator.gt, "<=": operator.le, ">=": operator.ge,
                           "==": operator.eq, "!=": operator.ne}[op]
                 return action(self.nat(a, env), self.nat(b, env))
+            case ("branch", test, a, b):
+                return z3.If(self.nat(test, env), self.nat(a, env), self.nat(b, env))
             case ("add", a, b):
                 result = self.nat(a, env) + self.nat(b, env)
             case ("sub", a, b):

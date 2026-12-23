@@ -189,14 +189,50 @@ def entry_start(c, node, base, index, goal, *, one_based=False):
     c.prove(goal, region, start == p+i*size, p <= start, start+size <= p+count*size, logic="QF_NIA")
 
 
-def check_compaction(c, sparse):
-    save, previous, count, install, zero, sweep = parts(sparse, "block", 6)
+def check_history(c, runtime):
+    """Appending a record preserves the oldest link and all earlier successors."""
+    body = runtime.body("map_history", "m used")
+    save, previous, link, count, install, result = parts(body, "block", 6)
     length, = call(value(save, "log"), "alloc", 1)
-    back, parent = write(previous)
-    offset, old = write(count)
-    header, current = write(install)
-    expect((back, read(parent), offset, old, header, current),
-           (var("log"), field(7), ("add", var("log"), number(1)), var("used"), field(7), var("log")))
+    expect(read(value(previous, "prev")), field(7))
+    expect(write(count), (("add", var("log"), number(1)), var("used")))
+    expect(write(install), (field(7), var("log")))
+    expect(result, var("log"))
+    prev, log, used, other = z3.Ints("prev log used other")
+    valid = z3.And(0 < used, used <= MAX_ROOM)
+    c.prove("compaction reserves the history including the zero prefix", valid,
+            c.nat(length, {"used": used}) == used+3, logic="QF_LIA")
+    # log is freshly allocated above all older records. Its word at +2
+    # is the zero prefix and is untouched by linking and compaction.
+    domain = z3.And(valid, log >= 128, log+used+3 <= MAX_WORDS, 0 <= prev, prev < log)
+    condition, first, later = parts(link, "branch", 3)
+    env = {"log": log, "prev": prev}
+    begin = c.nat(condition, env)
+    c.prove("map_history distinguishes the first cleanup", domain, begin == (prev == 0), logic="QF_LIA")
+    single, = parts(first, "block", 1)
+    target, payload = write(single)
+    c.prove("the first cleanup links to itself", z3.And(domain, begin),
+            c.nat(target, env) == log, c.nat(payload, env) == log, logic="QF_LIA")
+
+    save_first, attach = parts(later, "block", 2)
+    destination, oldest = write(save_first)
+    old_tail, added = write(attach)
+    links = z3.Array("links", z3.IntSort(), z3.IntSort())
+    a = c.nat(destination, env)
+    b = c.nat(old_tail, env)
+    stored = z3.Store(links, a, links[c.nat(read(oldest), env)])
+    new = z3.Store(stored, b, c.nat(added, env))
+    chain = z3.And(domain, 128 <= links[prev], links[prev] <= prev)
+    c.prove("map_history keeps the first cleanup and links the previous tail forward", chain,
+            a == log, b == prev, c.nat(read(oldest), env) == prev,
+            new[log] == links[prev], new[prev] == log,
+            z3.Implies(z3.And(other != prev, other != log), new[other] == links[other]),
+            logic="QF_AUFLIA")
+
+
+def check_compaction(c, sparse):
+    save, zero, sweep = parts(sparse, "block", 3)
+    expect(call(value(save, "log"), "map_history", 2), (var("m"), var("used")))
     lo, hi, conditional, record = loop(sweep, "i", 2)
     test, keep = parts(conditional, "branch", 2)
     dead, = parts(test, "negate", 1)
@@ -210,8 +246,7 @@ def check_compaction(c, sparse):
     log, used, live, i, n = z3.Ints("log used live i n")
     domain = z3.And(0 <= live, live < used, used <= MAX_ROOM)
     env = {"used": used, "live": live, "i": i, "n": n, "log": log}
-    c.prove("compaction reserves the history and starts at the empty prefix", domain,
-            c.nat(length, {"used": used}) == used+3,
+    c.prove("compaction starts at the empty prefix", domain,
             c.nat(value(zero, "n", "mutable"), {"used": used}) == 0,
             c.nat(lo, {"used": used}) == 0, c.nat(hi, {"used": used}) == used, logic="QF_LIA")
     # n counts retained entries before i. Among the remaining entries
@@ -286,6 +321,7 @@ def check_install(c, stores, branch):
 
 def check_growth(c, runtime):
     """The order is significant. Copy before releasing, install before reindexing."""
+    check_history(c, runtime)
     nodes = parts(runtime.body("map_room", "m", "Unit"), "block", 19)
     check_capacity(c, nodes[:6])
     check_requests(c, *nodes[6:9], nodes[10:13])

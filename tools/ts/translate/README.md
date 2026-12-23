@@ -126,9 +126,11 @@ The [overlay](overlay) replaces Go code that depends on Go's runtime. Its files 
 
 `make check-ts` translates [a few programs](testdata) that cover the language and library, then compares their output with Go's. It skips them without Go 1.27.
 
+Run `make prove-ts-maps` with Z3 on a 64-bit build to check lookup, growth, deletion, clearing and iteration in the Slop map helpers. [Check a translated file](../../../GUIDE.md#check-maps-in-a-translated-program) to confirm that it includes the same runtime. The checks assume a valid heap and compare keys by their stored words.
+
 ## What it leaves out
 
-- The generated code is built with `--no-verify`. The comparisons above are the evidence that it is right.
+- The generated code is built with `--no-verify`. The map proof covers selected runtime helpers. The comparisons above test the translated applications as a whole.
 - Watch mode, the language server and esbuild's own server.
 - A `goto` that jumps backward or into another block, and reading from a channel with `range` or `v, ok := <-c`.
 - Printing a whole struct, map or array with `fmt`, or a slice of anything but bytes, `int`, text or `any`. It prints `?` and the name of the type.

@@ -457,13 +457,33 @@ fn map_next(self:G,m e:usize)->usize = {
 }
 fn map_first(self:G,m:usize)->usize = if m==0 then 0 else map_next(m,0)
 fn map_era(self:G,m:usize)->usize = if m==0 then 0 else word_get(self.h,m+7)
-// map_moved gives the place of a loop that was at entry e before the cleanups
-// since the given one.
+// Each cleanup points to the next. The newest points back to the first,
+// so a loop that predates every cleanup can still find the start.
+fn map_history(self:G,m used:usize)->usize = {
+  let log=alloc(used+3)
+  let prev=word_get(self.h,m+7)
+  if prev==0 {
+    word_set(self.h,log,log)
+  } else {
+    word_set(self.h,log,word_get(self.h,prev))
+    word_set(self.h,prev,log)
+  }
+  word_set(self.h,log+1,used)
+  word_set(self.h,m+7,log)
+  log
+}
+// Apply the prefix counts in order. Records come from alloc, so every
+// new address is larger and log-since bounds the number of cleanups.
 fn map_moved(self:G,log since e:usize)->usize = {
-  if log==since { return e }
-  let was=map_moved(word_get(self.h,log),since,e)
-  let used=word_get(self.h,log+1)
-  word_get(self.h,log+2+(if was<used then was else used))
+  let mut at=if since==0 then log else since
+  let mut pos=e
+  for i in 0..log-since {
+    at=word_get(self.h,at)
+    let used=word_get(self.h,at+1)
+    pos=word_get(self.h,at+2+(if pos<used then pos else used))
+    if at==log { break }
+  }
+  pos
 }
 fn mixed(x:usize)->usize !{} = {
   let y=(x^x>>32) *% 11400714819323198485
@@ -530,10 +550,7 @@ fn map_room(self:G,m:usize)->Unit = {
   } else {
     // A loop over the map may be under way. The record tells it how many
     // entries are left up to each of the old ones.
-    let log=alloc(used+3)
-    word_set(self.h,log,word_get(self.h,m+7))
-    word_set(self.h,log+1,used)
-    word_set(self.h,m+7,log)
+    let log=map_history(m,used)
     let mut n=0
     for i in 0..used {
       if !map_dead(m,i) {

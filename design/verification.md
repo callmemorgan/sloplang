@@ -697,7 +697,7 @@ The runtime keeps a list of free blocks for each size class. A block of seven wo
 
 The proof assumes each free block appears once, in the correct list. Free blocks, live blocks and unused zeroed storage must be disjoint. Fresh allocations must fit. On the supported 64-bit target, the C allocator limits a word array to 2⁶⁰−1 words. After the first allocation, a full map requests at most twice its existing storage for entries. This bound keeps the free list index in the reserved area.
 
-If every entry is live, the runtime copies all entries at once. The checker verifies that the direction chosen for each copy preserves unread source words, even when the ranges overlap. When some entries have been deleted, the runtime copies each survivor in order and records how many entries it has kept so far. The checker verifies the recorded count after each step and the entry numbers passed to the new table. It does not yet prove that an iterator uses those counts correctly.
+If every entry is live, the runtime copies all entries at once. The checker verifies that the direction chosen for each copy preserves unread source words, even when the ranges overlap. When some entries have been deleted, the runtime copies each survivor in order and records how many entries it has kept so far. The checker verifies the recorded count after each step and the entry numbers passed to the new table. An [iterator](#map-iteration-after-cleanup) uses those counts to resume at the right position.
 
 ### Map lookup and deletion
 
@@ -712,6 +712,18 @@ To clear a large table with few entries, the runtime starts at each used key’s
 The proof assumes a single writer, unique live keys and a valid starting table. Each used entry has one slot, including deleted entries. There are no empty slots between an entry’s starting slot and its location. Unused deletion bits are zero. Deletion takes the result of a current lookup. The runtime compares one-word keys directly and compares the stored words of all other keys, including empty keys. The caller must keep those words separate from map writes. Whether the translator represents Go keys and their equality correctly is a separate question.
 
 The [native test](../lab/test_ts_lookup.py) compares insertions, lookups, deletions and clears with a Python dictionary. It chooses keys that collide at the last slot and checks both the previous value and the number of live entries after each operation.
+
+### Map iteration after cleanup
+
+A loop over a map can delete entries and add new ones. When the runtime removes deleted entries to make room, the surviving entries move. If a loop has visited five entries and only three of those survive, its next search should start after the third survivor.
+
+For each old position, a cleanup records how many entries up to and including that position survived. The newest record points to the oldest, and the others point forward in allocation order. A loop remembers the last record it saw. To resume, `map_moved` walks the newer records in order and updates the saved position with each count. A loop that started before any cleanup begins with the oldest record.
+
+The [iteration checks](../lab/ts_iteration.py) verify that each step moves to a newer record and the walk stops at the latest one. Record addresses increase, so their difference bounds the number of steps. The walk uses constant stack space. It keeps each surviving entry on the same side of the cursor, and `map_next` skips deleted entries. A cursor beyond the current end scans nothing.
+
+The proof assumes the saved position and cleanup record belong to the same map and that the records stay allocated and linked in order. These checks cover the runtime helpers. They leave out the translated loop body, whether the loop finishes, and which newly inserted entries it visits.
+
+The [cursor tests](../lab/test_ts_iteration.py) interleave cleanups of two maps. The [Go comparison](../tools/ts/translate/testdata/basics/main.go) inserts and deletes a temporary key 3,010,000 times inside one iteration. The old recursive walk hit the recursion limit on that example.
 
 ## Report storage and cleanup
 
