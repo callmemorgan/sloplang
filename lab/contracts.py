@@ -1075,6 +1075,21 @@ class Check:
         model = solver.model() if result == self.ops.sat else None
         if result == self.ops.unknown and expanded and self.program.logic == LOGIC:
             model = bit_logic.small_witness(self.ops, self.solver, terms)
+        if result == self.ops.unknown and self.program.quantified and self.heads and defer_failure:
+            # Small lengths cannot expose index-sum overflow. Try uniform
+            # bytes at any length, retaining the entire original question.
+            # Assert the equalities up front so Z3 can substitute them
+            # before instantiating quantifiers. Only a witness is useful.
+            arrays = [v.data for v in self.initial.values() if isinstance(v, Slice) and v.element == "u8"]
+            if arrays and not self.counts.used:
+                zeros = self.ops.K(self.ops.IntSort(), self.ops.IntVal(0))
+                probe = self.ops.SolverFor(self.program.logic, ctx=self.context)
+                probe.set(**OPTIONS)
+                probe.add(*self.solver.assertions(), *terms, *self.terms([a == zeros for a in arrays]))
+                if evidence is not None:
+                    evidence.probe()
+                if probe.check() == self.ops.sat:
+                    model = probe.model()
         if model is not None:
             if self.context is not None:
                 model = model.translate(test.ctx)

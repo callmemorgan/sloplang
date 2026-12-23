@@ -262,6 +262,33 @@ pub fn within(n:u8)->Unit requires gate(n) ensures n<=9 = ()
         self.verify(src.replace("split_fits(hi-lo)", "split_fits(hi-lo-1)"), "precondition")
         self.verify(src.replace("lo+(hi-lo)/2", "(hi+lo)/2"), "out_of_range")
 
+    def test_large_index_witness_after_an_inconclusive_search(self):
+        import z3
+        from lab import contracts
+
+        shutil.copyfile(HALVES, self.root / HALVES.name)
+        src = SEARCH.read_text()
+        prove = contracts.Check.prove
+
+        def interrupt_sum(check, condition, node, code, message, **kwargs):
+            if check.fn.name == "lower_bound" and node.kind == "add" and code == "out_of_range":
+                with patch.object(check.solver, "check", return_value=z3.unknown):
+                    return prove(check, condition, node, code, message, **kwargs)
+            return prove(check, condition, node, code, message, **kwargs)
+
+        for target in ("native", "wasm32-wasi"):
+            _, good = self.verify(src, target=target)
+            with self.subTest(target=target), patch.object(contracts.Check, "prove", interrupt_sum):
+                # Absence of a witness on uniform bytes must never prove
+                # anything for arbitrary input, even for a sound sum.
+                self.verify(src, "unknown", target=target)
+                bad = self.verify(src.replace("lo+(hi-lo)/2", "(hi+lo)/2"), "out_of_range", target=target)
+                lo, hi = (bad["loop_heads"][-1]["values"][k] for k in ("lo", "hi"))
+                self.assertLess(lo, hi)
+                self.assertLessEqual(hi, bad["inputs"]["xs"]["len"])
+                self.assertEqual(lo + hi, bad["outcome"]["value"])
+                self.assertGreaterEqual(lo + hi, 1 << good["usize_bits"])
+
 
 class LemmaBuilds(unittest.TestCase):
     setUp = builds.VerifiedBuild.setUp
