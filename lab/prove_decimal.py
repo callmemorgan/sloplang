@@ -14,7 +14,7 @@ from tools.focus import DEFAULT_COMPILER, ROOT, declarations, native
 
 # Reviewed definitions of Bytes, checked arithmetic, indexing and slicing,
 # followed by a separate digest for the output buffer. These detect drift only.
-HELPERS = "441fbd7ebcb7269aaf8876303870e00ce1bebc089f229823b4f8622d38912a1c"
+HELPERS = "42a3dfa0239c32152264aeecd5ce1b2b5049d658b4fdd1c7fc1551bd3c550fa7"
 BUFFER = "1aa1e753dde9ff2de45cd0fb1081b4def4e0974e18ee01f69d9c8cd9ed5b1fe3"
 
 

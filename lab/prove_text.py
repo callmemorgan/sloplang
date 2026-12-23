@@ -19,7 +19,9 @@ from lab.prove_scan import RELATIONS
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = ROOT / "examples/text.slop"
 RUNTIME = ROOT / "bootstrap/runtime.h"
-MODEL = "85d788efb20711b2e6e3f2c488fec90eb3ea9729f6fe1dd4ef7675f1fafbd7b4"
+# The two branches of slice differ only in the address of an empty slice, and
+# this model has no addresses.
+MODEL = "a747fa3aa5d4847b3f60892bcd0826b6eef49a8e6218c41b62dda0fdd5367485"
 
 
 def generate(compiler, target):

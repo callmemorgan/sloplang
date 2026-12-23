@@ -18,7 +18,9 @@ RELATIONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt,
              ">=": operator.ge, "==": operator.eq, "!=": operator.ne}
 # Reviewed runtime.h from the Bytes typedef through sl_contains, inclusive.
 # Detect drift in the trusted definitions. This is not a proof of the C code.
-HELPERS = "0ddaa7a39933d73cf110b9dc2e6183d1b6aeb949a2e2415d4d5921f28832a553"
+# A checked WebAssembly module takes the other branch of slice. It changes only
+# the address of an empty slice, and nothing reads a byte there.
+HELPERS = "1ca2961f5f3a40360480747c72a1485ac0fc243d4bda7195a36eb109f1a1692d"
 
 
 def reviewed_section(source, first, last=b"\n}"):

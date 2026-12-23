@@ -18,6 +18,12 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# With this setting a step stops when any command in a pipe fails. By default,
+# "make ... | tee" passes whenever tee does.
+defaults:
+  run:
+    shell: bash
+
 # Tests skip themselves when a tool is missing. That suits a laptop, but here it
 # would hide a gap, so each job installs the tools and fails if a test is skipped.
 jobs:
@@ -38,7 +44,7 @@ jobs:
         run: |
           make -s check check-apps CFLAGS=-O1 APPFLAGS=-O0
           ./slop focus NodeKind --matches
-          python3 -m unittest bootstrap.test_module_map bootstrap.test_copies tools.test_ci
+          python3 -m unittest bootstrap.test_module_map bootstrap.test_copies bootstrap.test_core_library tools.test_ci
           make -s check-certificate build/sts APPFLAGS=-O0
           ./slop build examples/contracts/increment.slop --proof examples/contracts/increment.proof --require-code-proof -o build/increment
           ./slop check examples/contracts/increment.slop --proof examples/contracts/increment.proof --recheck build/increment
@@ -47,7 +53,6 @@ jobs:
           ./slop lib examples/contracts/validated.slop --proof examples/contracts/validated.proof --export selected -o build/filter.so
           ./slop lib examples/contracts/validated.slop --proof examples/contracts/validated.proof --export selected --recheck build/filter.so
       - name: Check the TypeScript tools and translated Go programs
-        shell: bash
         run: make -s check-ts APPFLAGS=-O0 2>&1 | tee tests.log
       - name: Fail if a test was skipped
         run: "! grep 'skipped=' tests.log"
@@ -59,7 +64,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [verified-wasm, verified-library, verified-replay, verified-data, verified-language, verified-code, verified-examples]
+        group: [verified-wasm, verified-library, verified-replay, verified-data, verified-language, verified-code, verified-models, verified-contracts, verified-examples]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,7 +74,6 @@ jobs:
           python3 -m venv .venv
           .venv/bin/python -m pip install -r lab/verification-requirements.txt -r lab/wasm-requirements.txt
       - name: Check verified builds, including rejected programs
-        shell: bash
         run: make -s ${{ matrix.group }} CFLAGS=-O1 2>&1 | tee tests.log
       - name: Fail if a test was skipped
         run: "! grep 'skipped=' tests.log"

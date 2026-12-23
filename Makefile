@@ -242,8 +242,8 @@ check-certificate: ready
 # Each group runs independently after the compiler and suite runner exist.
 # Use make -j2 check-verified to run two at a time on a small worker. CI gives
 # each group its own job.
-.PHONY: verified-language verified-data verified-code verified-wasm verified-library verified-replay verified-examples
-verified-language verified-data verified-code verified-wasm verified-library verified-replay: build/slop-test
+.PHONY: verified-language verified-data verified-code verified-wasm verified-library verified-replay verified-contracts verified-models verified-examples
+verified-language verified-data verified-code verified-wasm verified-library verified-replay verified-contracts verified-models: build/slop-test
 
 verified-language:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
@@ -281,6 +281,22 @@ verified-replay:
 	    lab.test_count_certificates lab.test_product_certificates lab.test_division_certificates \
 	    lab.test_parallel_certificates lab.test_module_proofs tools.test_replay_proofs
 
+verified-contracts:
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
+	    lab.test_integer_contracts lab.test_signed_contracts lab.test_slice_contracts lab.test_option_contracts \
+	    lab.test_union_contracts lab.test_generic_contracts lab.test_focus_proof lab.test_proof_cache \
+	    lab.test_proof_session tools.test_focus_preview
+	$(PYTHON) -m lab.check_focus_proofs --compiler "$(SLOPC)" --check-reuse
+	$(PYTHON) -S -m lab.check_focus_proofs --compiler "$(SLOPC)" --no-z3
+
+# Each of these proofs describes part of the compiler or the C runtime and pins
+# that source. After an edit to it, the proof fails until someone reviews it.
+verified-models:
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
+	    lab.test_prove_bounds lab.test_prove_scan lab.test_prove_tokenizer lab.test_prove_decimal \
+	    lab.test_prove_successor lab.test_prove_report lab.test_prove_stream lab.test_prove_copy lab.test_prove_text \
+	    lab.test_prove_history lab.test_prove_format lab.test_prove_vector lab.test_prove_range lab.test_prove_workers
+
 # Prove and run all contract examples with site packages disabled.
 check-no-z3: build/slop-test
 	@set -eu; work=$$(mktemp -d build/check-bare.XXXXXX); \
@@ -295,14 +311,10 @@ verified-examples: check-no-z3
 	PYTHON="$(PYTHON)" SLOPC="$(SLOPC)" ./slop test --suite examples/contracts/tests.tsv --root examples/contracts
 
 # Start the two longest groups first when running two at a time.
-check-verified: verified-wasm verified-library verified-replay verified-data verified-language verified-code verified-examples
+check-verified: verified-wasm verified-library verified-replay verified-data verified-language verified-code verified-models verified-contracts verified-examples
 
 check-proofs: ready check-verified
-	SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_focus_preview lab.test_focus_proof lab.test_proof_cache lab.test_integer_contracts \
-	    lab.test_signed_contracts lab.test_slice_contracts lab.test_option_contracts lab.test_union_contracts lab.test_generic_contracts \
-	    lab.test_proof_session benchmarks.test_guided
-	$(PYTHON) -m lab.check_focus_proofs --compiler "$(SLOPC)" --check-reuse
-	$(PYTHON) -S -m lab.check_focus_proofs --compiler "$(SLOPC)" --no-z3
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest benchmarks.test_guided
 
 # The normal native check covers the inventory example without Python.
 check-map: ready
