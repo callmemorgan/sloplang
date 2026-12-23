@@ -601,6 +601,19 @@ If you have Zig installed, you can check the linked WebAssembly instructions wit
 
 An [assertion](design/verification.md#runtime-assertions) takes a `Bool` and a `Bytes` message. Slop evaluates both arguments even when the condition is true. Use a [`prove` statement](#prove-a-fact-inside-a-function) when the check belongs only in the proof.
 
+## Drop overflow checks a proof makes redundant
+
+[This program](examples/contracts/byte_total.slop) adds up to 16 MiB of bytes. The loop invariant shows the sum always fits, so checking each addition at runtime only slows it down.
+
+```sh
+./slop build examples/contracts/byte_total.slop -o build/byte_total
+printf 'abc' | ./build/byte_total
+```
+
+The build reports `1 overflow check removed`. The program exits with status 43, the total modulo 251. In a copy, remove the `requires` line from `total`. The proof fails and Slop builds nothing.
+
+Slop drops overflow checks on `+`, `-` and `*` when every function in the program is verified. Index, division, conversion and allocation checks stay. Pass `--keep-checks` to `check`, `build` or `run` to compare against a build that keeps them all. See [what happens if a proof is wrong](design/verification.md#dropping-overflow-checks).
+
 ## Check a range before adding
 
 The [cursor example](examples/contracts/advance.slop) advances only if the whole request fits. It keeps the old position when there is too little room. The same rule works when the sum would overflow.
@@ -841,7 +854,7 @@ From the repository root, run the [contract suite](examples/contracts/tests.tsv)
 make check-no-z3
 ```
 
-Expect `46/46 passed`. The suite covers 38 programs, and some run on more than one input. For example, the [supervised counter](#handle-a-missing-worker-reply) runs on both empty input and several lines of text.
+Expect `47/47 passed`. The suite covers 39 programs, and some run on more than one input. For example, the [supervised counter](#handle-a-missing-worker-reply) runs on both empty input and several lines of text.
 
 Slop generates a fresh proof, checks it against the source and builds the program from the checked tree. The test runner compares stdout, stderr and the exit status with the expected results. Python runs with third-party packages disabled. [Checking the linked instructions](design/verification.md#linked-integer-checks) is a separate step available for some programs.
 

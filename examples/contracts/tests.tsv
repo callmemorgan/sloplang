@@ -45,3 +45,4 @@ parallel_empty	examples/contracts/parallel_count.slop		0\n		0
 supervised_count	examples/contracts/supervised_count.slop	one\ntwo\nlast	2\n		0
 supervised_empty	examples/contracts/supervised_count.slop		0\n		0
 parallel_echo	examples/contracts/parallel_echo.slop	\x00first\n\xfflast	\x00first\n\xfflast		0
+byte_total	examples/contracts/byte_total.slop	abc			43

@@ -4,10 +4,24 @@
 
 | Start here | What to try |
 | --- | --- |
+| [V32a onward · Put the proofs to work](#put-the-proofs-to-work) | Time a proved loop without its overflow checks, then see what comes next. |
 | [M7–M12 · One report, seven goals](#milestones-after-m6) | Change a filter. Check its callers, measure allocations and handle a lost worker reply. |
 | [M13–M21 · Pipelines and edits](#pipelines-and-edits) | Borrow a slice, pass a callback and keep the first failing row. Compare three complete repairs. |
 | [M22–M28 · Contracts and pattern matching](#contracts-and-pattern-matching) | Prove a generic function at concrete types and find a misclassified payload. |
 | [M29–M33 · Files and text](#files-and-text) | Copy a large file, inspect a link and validate UTF-8 across read boundaries. |
+
+## Put the proofs to work
+
+Blood [published its compiler](https://github.com/anomalyco/blood/tree/6f9339d) in December 2026. Slop can prove more about a program, but Blood gets more daily use from what it knows. It drops checks, skips tests that can't have changed and shrinks failing inputs. This campaign brings those ideas to Slop. Each step must pass its test before the next starts.
+
+| Step | Acceptance test |
+| --- | --- |
+| V32a · [Drop proved overflow checks](verification.md#dropping-overflow-checks) · Delivered | Speed up a proved sum using C from the build driver. Match the checked build on every permitted byte pair. Break a premise and show an index check still stops the program. |
+| M45 · Skip unchanged tests · Next | Run the contract suite twice with no edits and launch nothing the second time. Edit a helper and rerun only the programs that import it. Always rerun a test that can read a file, the clock or the environment. |
+| M46 · Test contracts with generated inputs | Break a function the verifier doesn't support. Shrink the failure to a small input that still meets `requires`, then replay it with one command. Never report a passing run as a proof. |
+| M47 · End a view at its last use | Accept a `push` after a view's last read. Still reject it if a later loop iteration, branch or cleanup can read that view. |
+| M48 · Replace a service in a test | Run the same function with both a real clock and a fixed one. Make an in-memory file write fail and check that the old contents survive. |
+| V32b · Measure the remaining checks | Find a verified program where index or loop measure checks cost at least 10%. If none turns up, keep them. Dropping an index check could turn a verifier bug into a memory safety bug. |
 
 ## Make proof part of the language
 

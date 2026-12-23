@@ -314,7 +314,7 @@ The low eight bits of a `usize` entry point result become the exit status. Gener
 
 ## Runtime checks
 
-The native subset checks indices, integer arithmetic and `while` loop measures at runtime, with two specific optimizations. [Counted loops](../design/language.md#counted-loops-and-receivers) need no explicit measure. A failed runtime check in an ordinary program prints `Slop runtime error: ` followed by the reason and exits with status 2.
+The native subset checks indices, integer arithmetic and `while` loop measures at runtime, with two specific optimizations. Verified native programs also [drop proved overflow checks](../design/verification.md#dropping-overflow-checks). [Counted loops](../design/language.md#counted-loops-and-receivers) need no explicit measure. A failed runtime check in an ordinary program prints `Slop runtime error: ` followed by the reason and exits with status 2.
 
 [Integer types](../compiler/integers.slop) cover signed and unsigned 8, 16, 32 and 64-bit values plus target-sized `isize` and `usize`. For native compilation these use the compiler's word size. The WASI target uses 32 bits. Select a matching C toolchain when compiling the output. The portable `--compiler` subset retains its 32-bit ceiling for literals. In ordinary programs the checker rejects out-of-range literals and the [runtime](integers.h) checks arithmetic and conversions. Signed division truncates toward zero. Division or remainder by zero and the minimum signed value divided by or taken modulo −1 are errors.
 

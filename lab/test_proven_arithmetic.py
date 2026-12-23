@@ -1,0 +1,161 @@
+"""A proof may remove an overflow check, and nothing else."""
+
+from contextlib import redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from bootstrap.sources import compiler_path
+from lab import contracts, proven_arithmetic, verified
+
+
+ROOT = Path(__file__).resolve().parents[1]
+COMPILER = compiler_path()
+EXAMPLE = (ROOT / "examples/contracts/byte_total.slop").read_text()
+OPERATORS = {"+": "plus", "-": "minus", "*": "times"}
+
+
+def small(ty):
+    """Every operator on one byte-sized type, called only where it fits."""
+    fns = [f"fn {name}(a b:{ty})->{ty} !{{}}\n  requires {ty}.min<=a{op}b && a{op}b<={ty}.max\n"
+           f"  ensures out==a{op}b\n= a{op}b\n" for op, name in OPERATORS.items()]
+    return "\n".join(fns) + "\nfn main()->usize !{}\n  ensures out==0\n= 0\n"
+
+
+class ProvenArithmetic(unittest.TestCase):
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="Slop arithmetic "))).resolve()
+        self.source = self.work / "main.slop"
+        self.env = dict(os.environ, SLOPC=str(COMPILER), PYTHON=sys.executable, TMPDIR=str(self.work), CC="cc")
+
+    def released(self, text, *options):
+        self.source.write_text(text)
+        args = ["verified.py", str(COMPILER), str(ROOT), "prepare", "--work", str(self.work),
+                "--file", str(self.source), "--hosted", *options]
+        with patch.object(sys, "argv", args), redirect_stdout(io.StringIO()):
+            self.assertEqual(verified.main(), 0)
+        report, _ = json.loads((self.work / "verification.json").read_bytes())
+        return (self.work / "program.c").read_text(), report
+
+    def slop(self, action, text, *options, data=b""):
+        self.source.write_text(text)
+        command = [ROOT / "slop", action, *options, self.source]
+        if action == "build":
+            command += ["-o", self.work / "program"]
+        return subprocess.run(command, input=data, capture_output=True, timeout=60, env=self.env)
+
+    def execute(self, code, driver, *, status=0):
+        exe = self.work / "driver"
+        subprocess.run(["cc", "-std=c11", "-O2", "-pthread", "-I", ROOT / "bootstrap", "-x", "c", "-", "-lm", "-o", exe],
+                       input="#define main slop_entry\n" + code + "\n#undef main\n" + driver,
+                       text=True, check=True, timeout=60)
+        result = subprocess.run([exe], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, status, result.stderr)
+        return result
+
+    def test_report_and_released_translation(self):
+        removed, report = self.released(EXAMPLE)
+        self.assertEqual(report["arithmetic"], {"sites": 1, "overflow_checks": "removed"})
+        self.assertEqual(removed.count("#define add(a, b) slop_int_usize_wrap_add((a), (b))\n"), 1)
+        # The aliases must follow the runtime, which keeps its own checks.
+        self.assertLess(removed.index('#include "system.h"'), removed.index("#define add("))
+        self.assertLess(removed.index("#define slop_int_u64_mul("), removed.index("sl_0_total"))
+        kept, other = self.released(EXAMPLE, "--keep-checks")
+        self.assertEqual(other["arithmetic"], {"sites": 1, "overflow_checks": "kept"})
+        self.assertTrue(kept.startswith("#define SLOP_KEEP_CHECKS 1\n"))
+        self.assertNotIn("#define add(", kept)
+        self.assertNotEqual(report["c_sha256"], other["c_sha256"])
+        self.assertEqual(kept.split("\n", 1)[1], removed.replace(proven_arithmetic.aliases().decode(), ""))
+
+    def test_both_builds_agree_on_every_permitted_byte_pair(self):
+        for ty, ctype, lo, hi in (("u8", "uint8_t", 0, 255), ("i8", "int8_t", -128, 127)):
+            driver = "int main(void) {\n" + f"for (int a = {lo}; a <= {hi}; a++) for (int b = {lo}; b <= {hi}; b++) {{\n"
+            for op, name in OPERATORS.items():
+                driver += (f"if (a{op}b >= {lo} && a{op}b <= {hi} && "
+                           f"sl_0_{name}(({ctype})a, ({ctype})b) != a{op}b) return 1;\n")
+            driver += "}\nreturn 0;\n}\n"
+            for options in ((), ("--keep-checks",)):
+                with self.subTest(type=ty, options=options):
+                    code, report = self.released(small(ty), *options)
+                    self.assertEqual(report["arithmetic"]["sites"], 3)
+                    self.execute(code, driver)
+
+    def test_a_wrong_premise_wraps_but_cannot_read_out_of_bounds(self):
+        # Break each precondition from C, standing in for a verifier bug.
+        text = """fn next(n:u8)->u8 !{}
+  requires n<255
+  ensures out==n+1
+= n+1
+fn pick(in xs:[u8],i:usize)->u8 !{}
+  requires i+1<xs.len
+  ensures out==xs[i+1]
+= xs[i+1]
+fn main()->usize !{}
+  ensures out==0
+= 0
+"""
+        removed, _ = self.released(text)
+        kept, _ = self.released(text, "--keep-checks")
+        wrap = "int main(void) { return sl_0_next(255) == 0 ? 7 : 8; }\n"
+        self.execute(removed, wrap, status=7)
+        self.assertIn("addition overflow", self.execute(kept, wrap, status=2).stderr)
+        for index in ("2", "SIZE_MAX-1"):
+            read = f"int main(void) {{ return sl_0_pick(SL_BYTES(\"abc\"), {index}); }}\n"
+            self.assertIn("index out of range", self.execute(removed, read, status=2).stderr)
+
+    def test_unproved_overflow_never_reaches_the_c_compiler(self):
+        self.env["CC"] = "/no-cc"
+        wide = EXAMPLE.replace("requires xs.len<=16777216", "requires xs.len<=usize.max")
+        result = self.slop("build", wide, "--json")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(json.loads(result.stderr)["code"], ("out_of_range", "precondition"))
+        self.assertFalse((self.work / "program").exists())
+
+    def test_unvisited_arithmetic_fails_closed(self):
+        original = contracts.checked_arithmetic
+
+        def another(body):
+            yield from original(body)
+            yield contracts.Node("add", body.start, body.end, "usize", "", ())
+
+        self.source.write_text(EXAMPLE)
+        command = verified.command_for(str(COMPILER), str(ROOT), str(self.source))
+        with patch.object(contracts, "checked_arithmetic", another), self.assertRaises(verified.Failure) as caught:
+            verified.prove(command)
+        self.assertEqual(caught.exception.fields["code"], "unsupported_proof")
+
+    def test_libraries_keep_every_check(self):
+        # A C caller can ignore the precondition that ruled out overflow.
+        self.source.write_text(EXAMPLE.split("// Exit with", 1)[0])
+        command = verified.command_for(str(COMPILER), str(ROOT), str(self.source), subject="total")
+        code, report, program = verified.build_unit(command, library=True)
+        self.assertNotIn(b"#define add(", code)
+        self.assertNotIn("arithmetic", report)
+        with self.assertRaises(ValueError):
+            proven_arithmetic.release(code, program)
+
+    def test_explicit_opt_out_keeps_checks(self):
+        overflow = "fn main(in src:[u8])->usize !{io,alloc} = usize(u8(250)+src[0])\n"
+        result = self.slop("build", overflow, "--no-verify")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = subprocess.run([self.work / "program"], input=b"a", capture_output=True, timeout=30)
+        self.assertEqual((result.returncode, b"addition overflow" in result.stderr), (2, True))
+        self.assertEqual(self.slop("build", EXAMPLE, "--no-verify", "--keep-checks").returncode, 2)
+
+    def test_cached_proof_releases_the_same_translation(self):
+        cache = self.work / "cache"
+        reports = [json.loads(self.slop("build", EXAMPLE, "--cache-dir", str(cache), "--json").stdout) for _ in range(2)]
+        fresh = json.loads(self.slop("build", EXAMPLE, "--no-z3", "--json").stdout)
+        self.assertEqual(reports[0], reports[1])
+        for field in ("c_sha256", "arithmetic", "executable_sha256"):
+            self.assertEqual(reports[0][field], fresh[field])
+
+
+if __name__ == "__main__":
+    unittest.main()

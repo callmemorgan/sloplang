@@ -219,6 +219,18 @@ We measure tokens across six BPE tokenizers. Smaller counts are better. Whole-so
 
 These figures exclude prompts, reasoning and retries. Neither compiler is verified. Run `make benchmark` to measure your checkout.
 
+## Dropping proved overflow checks
+
+`python3 -m benchmarks.proven_arithmetic --cc gcc --cc clang` times [three verified functions](proven_arithmetic.slop) with and without `--keep-checks`. Both builds use the same proof, and the [runner](proven_arithmetic.py) checks that their answers match. Times are medians of seven runs at `-O2`.
+
+| Function | GCC 16.2.1, kept | Removed | Clang 23.1.7, kept | Removed |
+| --- | ---: | ---: | ---: | ---: |
+| Sum of `u8` | 73.2 ms | 26.8 ms | 73.3 ms | 36.5 ms |
+| Sum of `i16` as `i64` | 850.5 ms | 74.0 ms | 232.6 ms | 50.2 ms |
+| Binary search | 60.9 ms | 67.0 ms | 67.3 ms | 64.4 ms |
+
+The sums speed up because the C compiler can now use SIMD. Binary search was about 10% slower with GCC and about 4% faster with Clang. These loops call each function repeatedly on 64 KiB of data in memory. They don't predict whole-program speed.
+
 ## Earlier measurements
 
 The tables and edit counts below record the `7c5a798` snapshot before tagged unions.

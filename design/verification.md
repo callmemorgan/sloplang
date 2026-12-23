@@ -18,6 +18,14 @@ The offline bootstrap, prebuilt tools and raw `build/slopc` translator carry no 
 
 A report labeled `verification: source` refers to the checked Slop program. The digests identify the bytes involved. Only a separate `executable_proof` checks properties of the linked instructions. A source proof trusts the compiler, verifier, solver, runtime and toolchain. An explicitly selected [proof cache](#when-a-proof-can-be-reused) must also be trusted. The internal compiler options `--proof-unit` and `--proof-library` export inputs for these checks. They carry no proof verdict.
 
+## Dropping overflow checks
+
+A verified native program has a range proof for every `+`, `-` and `*` that would otherwise stop on overflow. The [build driver](../lab/proven_arithmetic.py) uses the runtime's wrapping operations instead. If any such operation in a function has no range proof, the verifier rejects it. That way, a gap in the verifier's walk stops the build.
+
+**A mistaken proof can give a wrong number. It cannot turn an overflow into undefined behavior in C.** Slop keeps every index check it had before, so a wrapped index stops the program instead of reading outside the data. The [tests](../lab/test_proven_arithmetic.py) break a precondition from C to check both cases. They also compare both builds on every permitted pair of `u8` and `i8` inputs.
+
+This applies only to whole native programs that need the C runtime. Outside callers can ignore a library's preconditions, so native libraries keep their checks. Partly verified programs and WebAssembly keep them too. A command that Slop [checks down to its exit instructions](#native-command-proofs) already has no reachable checks left. The JSON report counts these operations under `arithmetic`. A proof cache can now affect which checks a program keeps. That is another reason to use a directory only you can write to.
+
 ## Cover each output
 
 For each return value, writable argument or written stream that needs a contract, Slop asks whether changing just that output could break the contract. Slop holds the inputs and other outputs fixed, starting from an outcome that meets **all** the clauses together. Changing that one output needs to matter for at least one allowed outcome. The contract can still allow more than one result.

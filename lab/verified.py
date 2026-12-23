@@ -170,6 +170,9 @@ def describe(report, as_json):
         summary += " · " + count(loops, "loop")
     if recursive:
         summary += " · " + count(recursive, "recursive function")
+    if report.get("arithmetic", {}).get("sites"):
+        row = report["arithmetic"]
+        summary += " · " + count(row["sites"], "overflow check") + " " + row["overflow_checks"]
     if "parallel" in report:
         summary += " · " + count(len(report["parallel"]["calls"]), "parallel fold")
     if "data_types" in report:
@@ -301,6 +304,10 @@ def whole_program(args, command):
         # build. The instruction proof belongs to builds and rechecks.
         code = native_proof.command(code, program.functions["main"])
         report["c_sha256"] = sha256(code).hexdigest()
+    else:
+        from lab import proven_arithmetic
+        code, report["arithmetic"] = proven_arithmetic.release(code, program, keep=args.keep_checks)
+        report["c_sha256"] = sha256(code).hexdigest()
     confirm_proof(report)
     return code, report, entry
 
@@ -385,6 +392,7 @@ def main():
     route.add_argument("--hosted", action="store_true")
     route.add_argument("--require-code-proof", action="store_true")
     route.add_argument("--recheck")
+    parser.add_argument("--keep-checks", action="store_true")
     parser.add_argument("--file", required=True)
     parser.add_argument("--output")
     parser.add_argument("--root")
@@ -402,6 +410,8 @@ def main():
         parser.error("module proofs cannot be combined with a cache or whole-program proof options")
     if (args.proof or args.no_z3) and (args.cache_dir or args.cache_stats):
         parser.error("certificate verification cannot use a cache directory")
+    if args.keep_checks and (args.module_proofs or args.recheck):
+        parser.error("--keep-checks applies to verified programs")
     if args.recheck and args.mode != "check":
         parser.error("rechecking a saved executable uses check mode")
     try:

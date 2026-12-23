@@ -142,6 +142,13 @@ class Node:
             yield from item.calls(providers)
 
 
+def checked_arithmetic(body):
+    """Runtime +, - and * that stop on overflow, including loop measures."""
+    for node in preorder(body):
+        if node.kind in ("add", "sub") or node.kind == "binary" and node.args[1].text == "*":
+            yield node
+
+
 @dataclass(frozen=True, slots=True)
 class Function:
     file: int
@@ -896,6 +903,7 @@ class Check:
             self.solver.set(**OPTIONS)
         self.serial = 0
         self.obligations = 0
+        self.ranged = set()
         self.expansions = 0
         self.calls = []
         self.counts = tally.Counts()
@@ -1330,6 +1338,11 @@ class Check:
                        "the result can violate the postcondition", goal=self.program.source(f, clause),
                        outcome=changes)
         self.check_output_coverage(possible, contract, after, exits)
+        # A build can drop these overflow checks. Do not infer a range proof
+        # from the absence of an error in code that this walk never visited.
+        for site in checked_arithmetic(f.body):
+            if id(site) not in self.ranged:
+                self.unsupported(site, "arithmetic outside the checked paths")
         self.program.bodies[f.symbol] = Body(self.initial, changes, self.calls)
         return f.report(self.program, self.obligations, vacuous)
 
@@ -2094,6 +2107,7 @@ class Check:
                 return self.explicit_integer(node, policy, value)
             if path is not None:
                 self.range_check(node, value, path)
+                self.ranged.add(id(node))
             return value
         self.unsupported(node, k)
 

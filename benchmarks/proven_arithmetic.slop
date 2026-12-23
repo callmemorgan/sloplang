@@ -1,0 +1,19 @@
+use byte_total.{total}
+use lower_bound.{lower_bound}
+
+// Every reading fits in 16 bits, so the i64 sum stays in range.
+fn signed_total(in xs:[i16])->i64 !{}
+  requires xs.len<=16777216
+  ensures -32768*xs.len<=out && out<=32767*xs.len
+= {
+  let mut sum:i64=0
+  for i in 0..xs.len
+    invariant -32768*i<=sum && sum<=32767*i {
+    sum=sum+i64(xs[i])
+  }
+  sum
+}
+
+fn main()->usize !{}
+  ensures out==0
+= 0

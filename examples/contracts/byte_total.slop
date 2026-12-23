@@ -1,0 +1,18 @@
+// Add every byte. The length limit keeps the sum in range, so a verified
+// build needs no overflow check inside the loop.
+pub fn total(in xs:[u8])->usize !{}
+  requires xs.len<=16777216
+  ensures out<=255*xs.len
+= {
+  let mut sum=0
+  for i in 0..xs.len
+    invariant sum<=255*i {
+    sum=sum+widen(xs[i])
+  }
+  sum
+}
+
+// Exit with the total modulo 251, or 251 when the input is too long.
+fn main(in src:[u8])->usize !{io,alloc}
+  ensures (src.len<=16777216 ==> out<251) && (src.len>16777216 ==> out==251)
+= if src.len<=16777216 then total(src)%251 else 251
