@@ -16,7 +16,7 @@ Suppose a worker can send a new reply, `Cancelled`. [Preview the change](../tool
 
 The compiler should supply the same facts to a person, an editor and a coding agent. Let each choose how much to display and ask for more detail when needed. If an answer depends on missing information, say so. A useful diagnostic for unfinished code should never make that code runnable.
 
-Two smaller tools would help here. A formatter should leave already formatted code unchanged. A rename tool should touch only the intended binding and its uses, preserving strings and unrelated names.
+Two smaller tools help here. [`slop fmt`](../tools/fmt.md) lays out a file and leaves already formatted code unchanged. A rename tool is still missing. It should update only the intended binding and its uses, leaving strings and unrelated names alone.
 
 ## Core language and standard library
 

@@ -24,7 +24,7 @@ SOURCES := $(FRONT) $(sort $(filter-out $(FRONT),$(wildcard compiler/*.slop)))
 # Refresh can put the staged runtime first on the include path.
 NATIVE = $(CC) -std=c11 $(1) $(CPPFLAGS) $(CFLAGS) -Ibootstrap -pthread $(LDFLAGS) -x c - -lm -o
 
-.PHONY: all bootstrap selfhost check check-focus check-cache check-proofs check-verified check-certificate check-no-z3 check-map test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline outline prove-scan prove-decimal prove-tokenizer
+.PHONY: all bootstrap selfhost check check-focus check-cache check-proofs check-verified check-certificate check-no-z3 check-map test test-repairs benchmark run clean ready build/compiler.slop build/slop-outline build/slop-fmt outline prove-scan prove-decimal prove-tokenizer
 .PHONY: apps check-apps check-ts check-ts-utf8 check-ts-positions blood-fetch blood-check blood-extra blood-benchmark blood-series blood-series-full blood-memory blood-options blood-validation blood-summary blood-confirmation
 .PHONY: prove-ts-maps prove-bounds prove-successor prove-range prove-vector prove-integers prove-format prove-report prove-stream prove-copy prove-text prove-history prove-workers prove-chunks prove-receipts $(addprefix build/,$(APPS))
 # Compiler stages share files. Only parallelize independent test groups
@@ -113,7 +113,7 @@ refresh-seed: build/compiler.slop std/core.slop
 	@echo 'Updated bootstrap snapshot. Review the generated C, core header and manifest together.'
 
 all: selfhost
-	$(MAKE) --no-print-directory build/slop-outline build/slop-test SLOPC=build/slopc
+	$(MAKE) --no-print-directory build/slop-outline build/slop-fmt build/slop-test SLOPC=build/slopc
 
 bootstrap: build/seed
 	$(MAKE) --no-print-directory selfhost SLOPC=build/seed
@@ -205,6 +205,9 @@ check: all
 	build/slop-test --no-verify --built build/examples
 	printf 'fn add(a b:usize)->usize = a+b\n' | build/slop-outline > build/outline.out
 	printf 'add\t0\n' | cmp - build/outline.out
+	printf 'fn add( a b:usize )->usize=a + b' | build/slop-fmt > build/fmt.out
+	printf 'fn add(a b:usize)->usize = a+b\n' | cmp - build/fmt.out
+	build/slop-fmt < tools/fmt.slop | cmp - tools/fmt.slop
 	build/slopc --file examples/reply.slop --focus show --callers > build/callers.out
 	printf 'main\n' | cmp - build/callers.out
 	build/slopc --focus count --replace 'hits+1' '1+hits' --emit-c < examples/overlap.slop > build/focus.c
@@ -329,6 +332,16 @@ build/slop-outline: compiler/tokenizer.slop tools/outline.slop | ready
 	"$(SLOPC)" --root . --file tools/outline.slop > "$$tmp.c" || { \
 	    echo 'Cannot build outline. Run make check to upgrade an older compiler.' >&2; exit 1; \
 	}; \
+	$(NATIVE) "$$tmp.bin" < "$$tmp.c"; \
+	mv "$$tmp.bin" $@
+
+# Accept every program that the compiler does. Its parser stops at a few
+# hundred nested expressions.
+build/slop-fmt: CPPFLAGS += -DSLOP_RECURSION_LIMIT=100000
+build/slop-fmt: compiler/tokenizer.slop tools/fmt.slop | ready
+	@set -eu; tmp=build/fmt.$$$$; \
+	trap 'rm -f "$$tmp.c" "$$tmp.bin"' EXIT; \
+	"$(SLOPC)" --root . --file tools/fmt.slop > "$$tmp.c"; \
 	$(NATIVE) "$$tmp.bin" < "$$tmp.c"; \
 	mv "$$tmp.bin" $@
 

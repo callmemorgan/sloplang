@@ -1,0 +1,856 @@
+// Lay out a Slop file. Read it from standard input and write the result to
+// standard output. Every token, comment and line break stays. The result only
+// depends on those and on whether the file indents by one space, so formatting
+// twice changes nothing.
+use compiler.tokenizer.{Token,next_token}
+
+// A piece is a token or a comment. Its row holds the start, the end, the kind,
+// the number of line breaks before it, whether a space comes before it, and
+// its level of indentation when it begins a line.
+type Kind = Word | Reserved | Digits | Text | Symbol | Remark | End | Gap | Break | Bad(Bytes)
+type Scanned = {kind:Kind,end:usize}
+
+fn scanned(src:Bytes,i:usize)->Scanned !{} = match next_token(src,i) {
+  Name(end) => Scanned(Word,end),
+  Keyword(end) => Scanned(Reserved,end),
+  Integer(end) => Scanned(Digits,end),
+  Real(end) => Scanned(Digits,end),
+  StringLit(end) => Scanned(Text,end),
+  Operator(end) => Scanned(Symbol,end),
+  Punct(end) => Scanned(Symbol,end),
+  Space(end) => Scanned(Gap,end),
+  Newline(end) => Scanned(Break,end),
+  Comment(end) => Scanned(Remark,end),
+  Eof(end) => Scanned(End,end),
+  Invalid(end) => Scanned(Bad("invalid character"),end),
+  BadEscape(end) => Scanned(Bad("invalid escape"),end),
+  UnclosedString(end) => Scanned(Bad("unclosed string"),end)
+}
+
+fn code(kind:Kind)->usize !{} = match kind {
+  Word => 0,
+  Reserved => 1,
+  Digits => 2,
+  Text => 3,
+  Symbol => 4,
+  Remark => 5,
+  End => 6,
+  Gap => 7,
+  Break => 8,
+  Bad(why) => 9
+}
+
+fn row(rows:Words,i column:usize)->usize = word_get(rows,6*i+column)
+fn mark(rows:Words,i column value:usize)->Unit = word_set(rows,6*i+column,value)
+fn count(rows:Words)->usize = word_len(rows)/6
+fn unset()->usize !{} = usize_max()
+
+// The last row is always the end of the file. It counts as the start of a
+// line, and so does the first piece.
+type Problem = {at:usize,why:Bytes}
+fn read(src:Bytes,rows:Words)->Problem = {
+  let mut i=0
+  let mut breaks=1
+  for step in 0..src.len+1 {
+    let t=scanned(src,i)
+    match t.kind {
+      Gap => (),
+      Break => { breaks=breaks+1 },
+      Bad(why) => { return Problem(i,why) },
+      Word | Reserved | Digits | Text | Symbol | Remark | End => {
+        let mut end=t.end
+        if t.kind==Remark {
+          while end>i && contains(" \t",src[end-1]) decreases end { end=end-1 }
+        }
+        word_push(rows,i)
+        word_push(rows,end)
+        word_push(rows,code(t.kind))
+        word_push(rows,if t.kind==End then breaks+1 else breaks)
+        word_push(rows,0)
+        word_push(rows,unset())
+        breaks=0
+        if t.kind==End { break }
+      }
+    }
+    i=t.end
+  }
+  Problem(src.len,"")
+}
+
+fn spelling(src:Bytes,rows:Words,i:usize)->Bytes = src[row(rows,i,0)..row(rows,i,1)]
+
+// The parser only sees the kind and text of each token and whether a line
+// break comes before it. If those match, the program is the same.
+fn same(src other:Bytes,a b:Words)->Bool = {
+  if count(a)!=count(b) { return false }
+  for i in 0..count(a) {
+    if row(a,i,2)!=row(b,i,2) || spelling(src,a,i)!=spelling(other,b,i) ||
+        (row(a,i,3)==0)!=(row(b,i,3)==0) { return false }
+  }
+  true
+}
+
+// At is the current row and Level is where the next line would start. Line is
+// the level of the current line. Inner is the level of a comment above a
+// closing bracket. Spaced asks for a space before the current token. Wrapped
+// says that a line break here does not end the expression. Shape is what the
+// last operand was. Trouble is the row of the first error.
+type Slot = At | Level | Line | Inner | Spaced | Wrapped | Shape | Trouble
+type Layout = {src:Bytes,rows:Words,slots:Words,why:Strings}
+
+fn number(slot:Slot)->usize !{} = match slot {
+  At => 0, Level => 1, Line => 2, Inner => 3, Spaced => 4, Wrapped => 5, Shape => 6, Trouble => 7
+}
+fn get(self:Layout,slot:Slot)->usize = word_get(self.slots,number(slot))
+fn set(self:Layout,slot:Slot,value:usize)->Unit = word_set(self.slots,number(slot),value)
+
+// Only a place can be written, and only an indexed item can be indexed again.
+fn other()->usize !{} = 0
+fn place()->usize !{} = 1
+fn item()->usize !{} = 2
+fn braces()->usize !{} = 3
+
+fn text(self:Layout)->Bytes = spelling(self.src,self.rows,get(At))
+fn on(self:Layout,s:Bytes)->Bool = text()==s
+fn done(self:Layout)->Bool = is(End)
+fn left(self:Layout)->usize = count(self.rows)-get(At)
+fn starts(self:Layout)->Bool = row(self.rows,get(At),3)>0
+
+fn after(rows:Words,i:usize)->usize = {
+  let mut j=i+1
+  while row(rows,j,2)==code(Remark) decreases count(rows)-j { j=j+1 }
+  j
+}
+
+// A line break ends an expression unless parentheses surround it.
+fn broken(self:Layout)->Bool = get(Wrapped)==0 && starts()
+fn next_is(self:Layout,s:Bytes)->Bool = {
+  if done() { return false }
+  let i=after(self.rows,get(At))
+  (get(Wrapped)==1 || row(self.rows,i,3)==0) && spelling(self.src,self.rows,i)==s
+}
+fn is(self:Layout,kind:Kind)->Bool = row(self.rows,get(At),2)==code(kind)
+
+// After the first error every question about the current token says no, so the
+// calls in progress return without another check.
+fn fail(self:Layout,why:Bytes)->Unit = {
+  if get(Trouble)==unset() {
+    set(Trouble,get(At))
+    text_set(self.why,0,why)
+  }
+  set(At,count(self.rows)-1)
+}
+
+// Place the current piece if it begins a line, along with the comments above
+// it. Return the level of its line.
+fn settle(self:Layout)->usize = {
+  let i=get(At)
+  if starts() && row(self.rows,i,5)==unset() {
+    mark(self.rows,i,5,get(Level))
+    set(Line,get(Level))
+    let note=if get(Inner)==unset() then get(Level) else get(Inner)
+    let mut j=i
+    while j>0 && row(self.rows,j-1,2)==code(Remark) decreases j {
+      j=j-1
+      mark(self.rows,j,5,note)
+    }
+  }
+  set(Inner,unset())
+  get(Line)
+}
+
+fn larger(a b:usize)->usize !{} = if a<b then b else a
+
+// Two words always need a space between them.
+fn advance(self:Layout)->Unit = {
+  let line=settle()
+  let i=get(At)
+  let words=i>0 && row(self.rows,i,2)<=code(Digits) && row(self.rows,i-1,2)<=code(Digits)
+  if get(Spaced)==1 || words { mark(self.rows,i,4,1) }
+  set(Spaced,0)
+  if !done() { set(At,after(self.rows,i)) }
+}
+
+fn space(self:Layout)->Unit = set(Spaced,1)
+
+fn expect(self:Layout,s:Bytes)->Unit = if on(s) then advance() else fail(s)
+
+fn identifier(self:Layout)->Unit = if is(Word) then advance() else fail("a name")
+
+fn close(self:Layout,end:Bytes,line:usize)->Unit = {
+  set(Level,line)
+  set(Inner,line+1)
+  expect(end)
+}
+
+// Brackets indent their contents one level from the line that opens them, and
+// at least as far as the code around them would continue.
+type Entry = Names | Types | Generics | Fields | Params | Args | Value
+
+fn bracket(self:Layout,open end:Bytes,entry:Entry)->Unit = {
+  let back=get(Level)
+  let line=settle()
+  expect(open)
+  set(Level,larger(line+1,back))
+  if !on(end) { entries(entry) }
+  close(end,line)
+  set(Level,back)
+}
+
+fn entries(self:Layout,entry:Entry)->Unit = {
+  let level=get(Level)
+  one(entry)
+  while on(",") decreases left() {
+    set(Level,level)
+    advance()
+    one(entry)
+  }
+}
+
+fn one(self:Layout,entry:Entry)->Unit = {
+  if starts() { set(Level,settle()+1) }
+  part(entry)
+}
+
+fn part(self:Layout,entry:Entry)->Unit = match entry {
+  Names => identifier(),
+  Types => type_name(),
+  Generics => {
+    identifier()
+    if on(":") {
+      advance()
+      type_name()
+      while on("+") decreases left() {
+        advance()
+        type_name()
+      }
+    }
+  },
+  Fields => {
+    identifier()
+    expect(":")
+    type_name()
+  },
+  Params => {
+    let loan=on("in") || on("mut")
+    if loan { advance() }
+    names()
+    expect(":")
+    if loan && on("[") then bracket("[","]",Types) else type_name()
+  },
+  Args => if on("mut") then {
+    advance()
+    identifier()
+    while on(".") decreases left() {
+      advance()
+      identifier()
+    }
+  } else {
+    let mix=grouped()
+  },
+  Value => {
+    let mix=grouped()
+    if on("..") { range(mix,true) }
+  }
+}
+
+fn names(self:Layout)->Unit = {
+  identifier()
+  while is(Word) decreases left() { identifier() }
+}
+
+fn type_name(self:Layout)->Unit = {
+  identifier()
+  if on("[") { bracket("[","]",Types) }
+}
+
+fn effects(self:Layout)->Unit = {
+  space()
+  expect("!")
+  bracket("{","}",Names)
+}
+
+// Finish a range after its lower bound.
+fn range(self:Layout,low:Mix,inside:Bool)->Unit = {
+  let i=get(At)
+  advance()
+  let j=get(At)
+  let high=if inside then grouped() else expression()
+  if low==Loose || high==Loose { loosen(i,j) }
+}
+
+fn loosen(self:Layout,i j:usize)->Unit = {
+  mark(self.rows,i,4,1)
+  mark(self.rows,j,4,1)
+}
+
+// A clause can sit on its own line under a signature or a loop.
+fn clause(self:Layout)->Unit = {
+  let back=get(Level)
+  space()
+  advance()
+  set(Level,back+1)
+  space()
+  let mix=expression()
+  set(Level,back)
+}
+
+fn program(self:Layout)->Unit = {
+  while !done() decreases left() {
+    set(Level,0)
+    // Declarations can share a line.
+    space()
+    let exported=on("pub")
+    if exported { advance() }
+    if !exported && on("use") then import_names()
+    else if on("type") then type_declaration()
+    else if on("fn") then function()
+    else fail("fn or type")
+  }
+  set(Level,0)
+  let line=settle()
+}
+
+fn import_names(self:Layout)->Unit = {
+  advance()
+  set(Level,1)
+  // The compiler reads a path across line breaks.
+  set(Wrapped,1)
+  identifier()
+  while on(".") && !next_is("{") decreases left() {
+    advance()
+    identifier()
+  }
+  set(Wrapped,0)
+  expect(".")
+  bracket("{","}",Names)
+}
+
+fn type_declaration(self:Layout)->Unit = {
+  advance()
+  set(Level,1)
+  identifier()
+  if on("[") { bracket("[","]",Generics) }
+  space()
+  expect("=")
+  space()
+  if on("static") && next_is("fn") {
+    advance()
+    space()
+  }
+  if on("fn") then {
+    advance()
+    bracket("(",")",Types)
+    expect("->")
+    type_name()
+    effects()
+  } else if on("{") || ((on("private") || on("opaque")) && next_is("{")) then {
+    if !on("{") {
+      advance()
+      space()
+    }
+    bracket("{","}",Fields)
+    if on("where") { clause() }
+  } else {
+    variant()
+    while on("|") decreases left() {
+      space()
+      advance()
+      space()
+      variant()
+    }
+  }
+}
+
+fn variant(self:Layout)->Unit = {
+  identifier()
+  if on("(") { bracket("(",")",Types) }
+}
+
+// A signature continues two levels in, so that it stands apart from the body.
+fn function(self:Layout)->Unit = {
+  advance()
+  set(Level,2)
+  identifier()
+  if on("[") { bracket("[","]",Generics) }
+  bracket("(",")",Params)
+  expect("->")
+  type_name()
+  if on("!") { effects() }
+  set(Level,1)
+  while on("requires") || on("ensures") || on("decreases") decreases left() { clause() }
+  set(Level,0)
+  space()
+  expect("=")
+  set(Level,1)
+  space()
+  let mix=body(0)
+}
+
+// A block that opens on the current line belongs to the construct that began
+// on `line`, even if a long condition came between them.
+fn body(self:Layout,line:usize)->Mix = {
+  if !on("{") || starts() { return expression() }
+  block(line)
+  operators(0)
+}
+
+fn block(self:Layout,line:usize)->Unit = {
+  let back=get(Level)
+  let outer=get(Wrapped)
+  set(Wrapped,0)
+  if starts() { set(Level,line) }
+  expect("{")
+  let empty=on("}")
+  while !on("}") && !done() decreases left() {
+    space()
+    set(Level,line+1)
+    statement()
+    if !on("}") && !done() && !broken() { fail("a new line or }") }
+  }
+  if !empty { space() }
+  close("}",line)
+  set(Wrapped,outer)
+  set(Level,back)
+  set(Shape,braces())
+}
+
+fn assign(self:Layout,line:usize)->Unit = {
+  expect("=")
+  let mix=body(line)
+}
+
+// Continue a statement one level in. A condition continues two levels in, so
+// that it stands apart from the block under it.
+fn statement(self:Layout)->Unit = {
+  let line=settle()
+  set(Level,line+1)
+  if on("prove") || on("return") then {
+    advance()
+    space()
+    let mix=expression()
+  } else if on("ghost") then {
+    advance()
+    identifier()
+    assign(line)
+  } else if on("break") || on("continue") then advance()
+  else if on("let") || (is(Word) && next_is("=")) then {
+    let fresh=on("let")
+    if fresh { advance() }
+    if on("mut") { advance() }
+    identifier()
+    if fresh && on(":") {
+      advance()
+      type_name()
+    }
+    assign(line)
+  } else if on("scratch") && next_is("{") then {
+    advance()
+    space()
+    block(line)
+  } else if on("for") then {
+    advance()
+    set(Level,line+2)
+    identifier()
+    space()
+    expect("in")
+    space()
+    let low=expression()
+    if on("..") then range(low,false) else fail("..")
+    invariants(line)
+    space()
+    block(line)
+  } else if on("while") then {
+    advance()
+    set(Level,line+2)
+    space()
+    let mix=expression()
+    invariants(line)
+    set(Level,line+1)
+    if on("decreases") then clause() else fail("decreases")
+    space()
+    block(line)
+  } else {
+    let mix=expression()
+    if on("=") && !broken() {
+      if get(Shape)!=place() && get(Shape)!=item() { fail("a place to write") }
+      assign(line)
+    }
+  }
+}
+
+fn invariants(self:Layout,line:usize)->Unit = {
+  set(Level,line+1)
+  while on("invariant") decreases left() { clause() }
+}
+
+// What an expression has outside parentheses. Loose means an operator with
+// spaces around it. Tight means arithmetic without them.
+type Mix = Plain | Tight | Loose
+
+fn expression(self:Layout)->Mix = {
+  let back=get(Level)
+  if starts() { set(Level,settle()+1) }
+  let mut mix=Loose
+  if on("if") then branch(unset())
+  else if on("match") then arms()
+  else if on("||") || on("|") then {
+    let bare=on("||")
+    advance()
+    if !bare {
+      names()
+      expect("|")
+    }
+    space()
+    let value=expression()
+    set(Shape,other())
+  } else { mix=infix(0) }
+  set(Level,back)
+  mix
+}
+
+// An else that begins a line goes under the if when that began a line too.
+// All the links in a chain share this place, unless a closing brace on its own
+// line moves the rest of the chain to the brace.
+fn branch(self:Layout,shared:usize)->Unit = {
+  let back=get(Level)
+  let fresh=starts()
+  let line=settle()
+  let mut turn=if shared!=unset() then shared else if fresh then line else larger(line+1,back)
+  advance()
+  set(Level,line+2)
+  space()
+  let test=expression()
+  if on("{") then {
+    space()
+    block(line)
+    if on("else") {
+      if shut() { turn=get(Line) }
+      set(Level,turn)
+      space()
+      advance()
+      space()
+      if on("if") then {
+        set(Level,turn)
+        branch(turn)
+      } else if on("{") then {
+        let start=settle()
+        set(Level,start+1)
+        let no=body(start)
+      } else fail("a block or if")
+    }
+  } else {
+    set(Level,turn)
+    space()
+    let first=if starts() then turn else line
+    expect("then")
+    set(Level,turn+1)
+    space()
+    let yes=body(first)
+    if shut() { turn=get(Line) }
+    set(Level,turn)
+    space()
+    let second=if starts() then turn else line
+    expect("else")
+    space()
+    if on("if") then branch(turn)
+    else {
+      set(Level,turn+1)
+      let no=body(second)
+    }
+  }
+  set(Level,back)
+  set(Shape,other())
+}
+
+// Whether a closing brace that begins a line comes just before this token.
+fn shut(self:Layout)->Bool = {
+  let mut i=get(At)
+  while i>0 decreases i {
+    i=i-1
+    if row(self.rows,i,2)!=code(Remark) { break }
+  }
+  spelling(self.src,self.rows,i)=="}" && row(self.rows,i,3)>0
+}
+
+fn arms(self:Layout)->Unit = {
+  let back=get(Level)
+  let line=settle()
+  advance()
+  set(Level,line+2)
+  space()
+  let mix=expression()
+  space()
+  set(Level,line)
+  expect("{")
+  arm(line)
+  while on(",") decreases left() {
+    set(Level,line+1)
+    advance()
+    arm(line)
+  }
+  space()
+  close("}",line)
+  set(Level,back)
+  set(Shape,other())
+}
+
+fn arm(self:Layout,outer:usize)->Unit = {
+  space()
+  set(Level,outer+1)
+  let line=settle()
+  set(Level,line+1)
+  identifier()
+  if on("(") then bracket("(",")",Names)
+  else {
+    while on("|") decreases left() {
+      space()
+      advance()
+      space()
+      identifier()
+    }
+  }
+  space()
+  expect("=>")
+  space()
+  let mix=body(line)
+}
+
+// These match power() in compiler/parser.slop. Larger numbers bind tighter.
+fn power(self:Layout)->usize = {
+  if !is(Symbol) { return 0 }
+  let s=text()
+  if s=="|>" { return 2 }
+  if broken() { return 0 }
+  if s=="==>" then 1
+  else if s=="||" then 3
+  else if s=="&&" then 4
+  else if s=="<" || s=="<=" || s=="==" || s=="!=" || s==">=" || s==">" then 5
+  else if s=="|" then 6
+  else if s=="^" then 7
+  else if s=="&" then 8
+  else if s=="<<" || s==">>" then 9
+  else if s=="+" || s=="-" || s=="+?" || s=="-?" || s=="+%" || s=="-%" || s=="+|" || s=="-|" then 10
+  else if s=="*" || s=="/" || s=="%" || s=="*?" || s=="*%" || s=="*|" then 11
+  else 0
+}
+
+fn airy(s:Bytes)->Bool !{} = s=="==>" || s=="||" || s=="&&" || s=="|" || (s.len==2 && contains("+-*",s[0]))
+
+fn infix(self:Layout,limit:usize)->Mix = {
+  if on("!") || on("-") || on("~") then {
+    advance()
+    let operand=infix(11)
+    set(Shape,other())
+  } else atom()
+  operators(limit)
+}
+
+// Never make an operator look tighter than one inside its operands. Few people
+// remember where & and ^ rank, so keep them clear of shifts and arithmetic.
+fn operators(self:Layout,limit:usize)->Mix = {
+  if get(Shape)!=other() || on("?") || on(".") { suffixes() }
+  let mut mix=Plain
+  while power()>limit decreases left() {
+    let level=power()
+    if on("|>") then {
+      space()
+      advance()
+      space()
+      pipe_step()
+      mix=Loose
+      if power()>2 { fail("parentheses around a pipeline") }
+    } else {
+      let i=get(At)
+      let bitwise=level==7 || level==8
+      if airy(text()) { mix=Loose }
+      advance()
+      let j=get(At)
+      // Keep a minus sign clear of the operator before it.
+      if on("-") { space() }
+      let inside=infix(if level==1 then 0 else level)
+      if inside==Loose || (bitwise && (mix==Tight || inside==Tight)) then { mix=Loose }
+      else if mix==Plain && level>8 { mix=Tight }
+      if mix==Loose { loosen(i,j) }
+      set(Shape,other())
+    }
+  }
+  mix
+}
+
+fn pipe_step(self:Layout)->Unit = {
+  identifier()
+  if on("[") && !broken() { bracket("[","]",Types) }
+  if on("(") && !broken() { bracket("(",")",Args) }
+  if on("?") && !broken() { advance() }
+  set(Shape,other())
+}
+
+fn suffixes(self:Layout)->Unit = {
+  while !broken() && (on("?") || on(".") || (on("[") && get(Shape)==item())) decreases left() {
+    if on("[") then index()
+    else if on("?") then {
+      advance()
+      set(Shape,other())
+    } else {
+      advance()
+      member(get(Shape)!=other())
+    }
+  }
+}
+
+fn member(self:Layout,callable:Bool)->Unit = {
+  let call=callable && next_is("(")
+  identifier()
+  if call then {
+    bracket("(",")",Args)
+    set(Shape,other())
+  } else {
+    set(Shape,place())
+    if on("[") && !broken() { index() }
+  }
+}
+
+fn index(self:Layout)->Unit = {
+  bracket("[","]",Value)
+  set(Shape,item())
+}
+
+// Parentheses and brackets allow a line break before an operator.
+fn grouped(self:Layout)->Mix = {
+  let outer=get(Wrapped)
+  set(Wrapped,1)
+  let mix=expression()
+  set(Wrapped,outer)
+  mix
+}
+
+// Only an argument list after the brackets tells f[T](x) from an index.
+fn applied(self:Layout)->Bool = {
+  let mut depth=0
+  let mut i=get(At)
+  while row(self.rows,i,2)!=code(End) decreases count(self.rows)-i {
+    let s=spelling(self.src,self.rows,i)
+    if s=="[" { depth=depth+1 }
+    if s=="]" { depth=depth-1 }
+    i=after(self.rows,i)
+    if depth==0 { break }
+  }
+  spelling(self.src,self.rows,i)=="(" && (get(Wrapped)==1 || row(self.rows,i,3)==0)
+}
+
+fn atom(self:Layout)->Unit = {
+  set(Shape,other())
+  if on("(") then bracket("(",")",Value)
+  else if on("{") then {
+    let line=settle()
+    block(line)
+  } else if on("true") || on("false") || is(Digits) || is(Text) then advance()
+  else if is(Word) || on("old") || on("out") || (on("move") && next_is("(")) then {
+    advance()
+    if broken() { return () }
+    if on("[") && applied() { bracket("[","]",Types) }
+    if on(".") then {
+      advance()
+      member(true)
+    } else if on("(") then bracket("(",")",Args)
+    else if on("[") { index() }
+  } else fail("an expression")
+}
+
+// Keep one-space indentation if most of the lines one level in use it. They
+// all agree in the result, so formatting that gives the same answer.
+fn unit(self:Layout)->usize = {
+  let mut ones=0
+  let mut more=0
+  for i in 0..count(self.rows) {
+    if row(self.rows,i,5)==1 {
+      let wide=indent(self.src,row(self.rows,i,0))
+      if wide==1 then { ones=ones+1 } else if wide>1 { more=more+1 }
+    }
+  }
+  if ones>more then 1 else 2
+}
+
+// A tab counts as a wide indent.
+fn indent(src:Bytes,start:usize)->usize = {
+  let mut i=start
+  while i>0 && contains(" \t",src[i-1]) decreases i { i=i-1 }
+  if start==i+1 && src[i]==9 then 2 else start-i
+}
+
+// Keep at most one blank line, and none just inside brackets.
+fn render(self:Layout,dst:Buffer)->Unit = {
+  let wide=unit()
+  let rows=self.rows
+  let mut opened=true
+  for i in 0..count(rows)-1 {
+    let s=spelling(self.src,rows,i)
+    let kind=row(rows,i,2)
+    let breaks=row(rows,i,3)
+    if breaks==0 then {
+      if row(rows,i,4)==1 || kind==code(Remark) { buf_push(dst,32) }
+    } else {
+      if i>0 { buf_push(dst,10) }
+      if breaks>1 && !opened && !contains(")]}",s[0]) { buf_push(dst,10) }
+      for step in 0..wide*row(rows,i,5) { buf_push(dst,32) }
+    }
+    if breaks>0 || kind!=code(Remark) { opened=kind==code(Symbol) && contains("([{",s[0]) }
+    buf_append(dst,s)
+  }
+  if buf_size(dst)>0 { buf_push(dst,10) }
+}
+
+fn complain(src:Bytes,at:usize,why:Bytes)->Unit = {
+  let mut line=1
+  let mut start=0
+  let mut i=0
+  for step in 0..at {
+    if i>=at { break }
+    let t=scanned(src,i)
+    i=t.end
+    if t.kind==Break {
+      line=line+1
+      start=i
+    }
+  }
+  err_bytes(number_text(line))
+  err_bytes(":")
+  err_bytes(number_text(at-start+1))
+  err_bytes(": ")
+  err_line(why)
+}
+
+fn format(self:Layout)->usize = {
+  set(Inner,unset())
+  set(Trouble,unset())
+  if is(Remark) { set(At,after(self.rows,0)) }
+  program()
+  let stop=get(Trouble)
+  if stop!=unset() {
+    complain(self.src,row(self.rows,stop,0),join_bytes("expected ",text_get(self.why,0)))
+    return 1
+  }
+  let laid=buffer()
+  render(laid)
+  let result=buf_bytes(laid)
+  let rows=words(0)
+  let again=read(result,rows)
+  if again.why!="" || !same(self.src,result,self.rows,rows) {
+    err_line("formatting would change this program. Please report it.")
+    return 1
+  }
+  print_bytes(result)
+  0
+}
+
+fn main(in src:[u8])->usize = {
+  let bad=utf8_error(src)
+  let rows=words(0)
+  let problem=if bad<src.len then Problem(bad,"invalid UTF-8") else read(src,rows)
+  if problem.why!="" {
+    complain(src,problem.at,problem.why)
+    return 1
+  }
+  format(Layout(src,rows,words(number(Trouble)+1),strings()))
+}
