@@ -211,6 +211,43 @@ fn main()->usize ensures out==0 =
         self.check("fn f()->usize ensures out==1 = { let mut x=1\n for i in 0..4 { x=2 }\n x }",
                    code="postcondition")
 
+    def test_a_skipped_loop_says_nothing_about_its_path(self):
+        # With n==0 the endpoints are -1, which no counter can equal.
+        skipped = """fn f(n:usize)->usize ensures out==42 = {
+  if n>0 {
+    for i in n-1..n-1 { let x=i }
+    return 42
+  }
+  0
+}
+fn main()->usize ensures out==42 = f(0)
+"""
+        in_other_branch = skipped.replace("    return 42\n  }\n  0", "  } else { return 0 }\n  42")
+        overflow = """fn f(a b:usize)->usize ensures out==a+b = {
+  if a<=usize_max()-b { for i in a+b..9 { let x=i } }
+  a+b
+}
+fn main()->usize ensures out==3 = f(1,2)
+"""
+        nested = """fn f(n:usize)->usize ensures out<=n = {
+  let mut t:usize=0
+  for i in 0..n invariant t==0 {
+    if i>0 { for j in i-1..i-1 { let x=j } } else { t=1 }
+  }
+  t
+}
+fn main()->usize ensures out<=3 = f(3)
+"""
+        for source, code in ((skipped, "postcondition"), (in_other_branch, "postcondition"),
+                             (overflow, "out_of_range"), (nested, "invariant_step")):
+            with self.subTest(source=source):
+                self.verify(source, code)
+                command = verified.command_for(focus.SLOPC, focus.ROOT, self.entry)
+                with self.assertRaises(verified.Failure) as caught:
+                    verified.build_unit(command, no_z3=True)
+                self.assertEqual(caught.exception.fields["code"], code)
+        self.verify(skipped.replace("  0\n}", "  42\n}"))
+
     def test_slice_bounds_in_guards_bodies_and_invariants(self):
         source = """fn f(in xs:[u16])->usize ensures out<=xs.len && (out==xs.len || xs[out]!=0) = {
  for i in 0..xs.len {

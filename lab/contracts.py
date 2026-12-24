@@ -2538,8 +2538,11 @@ class Check:
         self.check_rules(rules, initial, entry, "entry")
         if ranged:
             counter = self.fresh("usize", name)
-            # Reversed and empty ranges execute zero iterations.
-            self.add(start <= counter, counter <= self.ops.If(start <= stop, stop, start))
+            # Reversed and empty ranges execute zero iterations. Say nothing
+            # about a path that skips the loop. Its endpoints may fit no
+            # usize, and then this fact would rule out that whole path.
+            for fact in (start <= counter, counter <= self.ops.If(start <= stop, stop, start)):
+                self.add(fact if self.ops.is_true(entry) else self.ops.Implies(entry, fact))
         # The invariant describes the state *before* the test. Anything
         # the test can change must be arbitrary at an induction head too.
         repeated = (node.args[0], *body) if test_writes else body
