@@ -13,16 +13,28 @@
 
 ## Put the proofs to work
 
-Blood [published its compiler](https://github.com/anomalyco/blood/tree/6f9339d) in December 2026. Slop can prove more about a program, but Blood gets more daily use from what it knows. It drops checks, skips tests that can't have changed and shrinks failing inputs. This campaign brings those ideas to Slop. Each step must pass its test before the next starts.
+Blood [published its compiler](https://github.com/anomalyco/blood/tree/6f9339d) in December 2026. Slop can prove more about a program, but Blood gets more daily use from what it knows. It drops checks, skips tests that can't have changed and shrinks failing inputs. This campaign brings those ideas to Slop.
+
+Today, a proof speeds up a native program only if Slop can prove all of it. That works for the small programs in `examples/contracts/`, but for none of the other 48 programs in `apps/`, `examples/` and `tools/`. V32c to V32i let a proof speed up the part of a program it covers. V32j to V32l teach the verifier to handle more whole programs. Each of these steps must pass its test before the next one starts. M45 to M48 don't depend on them and can be done at any time.
 
 | Step | Acceptance test |
 | --- | --- |
 | V32a · [Drop proved overflow checks](verification.md#dropping-overflow-checks) · Delivered | Speed up a proved sum using C from the build driver. Match the checked build on every permitted byte pair. Break a premise and show an index check still stops the program. |
-| M45 · Skip unchanged tests · Next | Run the contract suite twice with no edits and launch nothing the second time. Edit a helper and rerun only the programs that import it. Always rerun a test that can read a file, the clock or the environment. |
+| V32b · Keep the other checks · Closed | Index checks and loop progress checks stay, even when a proof rules them out. Removing every check from six apps saved only about 2% on average. A [branch-free search](../benchmarks/README.md#what-limits-a-binary-search) spends about 19% of its time on these two with GCC, but nothing measurable when each search waits for the last. If the verifier is wrong, a program without overflow checks can print a wrong number. Without the other two, it could also read outside a slice. |
+| V32c · Drop proved checks in any program · Next | A proved module drops its overflow checks even when the rest of the program isn't proved. Count the bytes that differ between two files. With GCC, the checked build must run at least 1.6 times as many instructions. |
+| V32d · Find the proofs automatically | `slop build --partial app.slop` proves the functions it can and lists them. Prove one in a file that imports `std.io`, which is rejected today. If an edit breaks a proof, the program still builds and gets those checks back. |
+| V32e · Test a promise once | Add `requires a.len==b.len` to the function that counts differing bytes and call it from unproved code. The program tests the promise once per call and runs as fast as in V32c. A call with two different lengths behaves just as it does today. |
+| V32f · Use newer processors | `slop build` adds a second version for AVX2 processors, and the program picks one at startup. Both give the same answer. The checked build must run at least 4 times as many instructions with GCC and 2.5 times as many with Clang. |
+| V32g · Count without a contract | A simple counter in a `for` loop drops its overflow check without a proof. The byte count runs as fast as in V32c with no contract at all. A counter that can go up twice per pass keeps its check. |
+| V32h · Read CSV files faster | `scsv` jumps to the next comma, quote or line end, with a proof that it stops where a byte-by-byte loop would. Today's `scsv count` must run at least twice as many instructions on a 56 MB file. On one-digit fields, the new version stays within 10% of today's speed. |
+| V32i · Compare 64 bytes at once | `sawk` finds commas and line ends together, and the verifier learns rules for bits. With AVX2, today's version must run at least 1.7 times as many instructions to add up a column. The verifier rejects code that skips a comma. |
+| V32j · Check safety only | A new option proves that a program has no overflow, bad index or division by zero, and that every loop ends. Its report says the answer wasn't checked. Prove 14 of the 48 programs and drop their overflow checks. |
+| V32k · Functions and vectors | The verifier also handles functions passed as values, vectors of records and vectors of vectors. Prove 23 of the 48. |
+| V32l · Text, command line and files | The verifier also handles the runtime calls for these, plus private records. Prove 29 of the 48. About half of those need contracts first, up to 31 lines each. |
+| M45 · Skip unchanged tests | Run the contract suite twice with no edits and launch nothing the second time. Edit a helper and rerun only the programs that import it. Always rerun a test that can read a file, the clock or the environment. |
 | M46 · Test contracts with generated inputs | Break a function the verifier doesn't support. Shrink the failure to a small input that still meets `requires`, then replay it with one command. Never report a passing run as a proof. |
 | M47 · End a view at its last use | Accept a `push` after a view's last read. Still reject it if a later loop iteration, branch or cleanup can read that view. |
 | M48 · Replace a service in a test | Run the same function with both a real clock and a fixed one. Make an in-memory file write fail and check that the old contents survive. |
-| V32b · Measure the remaining checks · Decision open | Find a verified program where index or loop measure checks cost at least 10%. A [branch-free search](../benchmarks/README.md#what-limits-a-binary-search) spends about 19% of its time on them with GCC, but nothing measurable when each search waits for the last. The checks stay unless we decide the speed is worth the risk. Dropping an index check could turn a verifier bug into a memory safety bug. |
 
 ## Make correctness something you can distribute
 
