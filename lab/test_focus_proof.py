@@ -460,6 +460,8 @@ fn f(mut w:Wrap)->Unit
         self.check("fn f(x:u8)->u8 ensures out == x = { return 0 }", code="postcondition")
         self.check("fn f(x:u8)->u8 ensures out == x = { for i in 0..1 { () }\n x }")
         self.check("fn f(x:u8)->u8 ensures out == x = x\nfn bad(x:u8)->u8 = x+1", code="out_of_range")
+        self.check('fn work(c i:usize)->Bytes = "x"\n'
+                   "fn f()->Bool = run_copies(2,buffer(),words(0),0,work)", code="unsupported_operation")
 
     def test_solver_unknown_and_interruption_cannot_admit_a_candidate(self):
         self.entry.write_bytes((EXAMPLES / "mid.slop").read_bytes())

@@ -130,6 +130,14 @@ int main(void) {
         self.assertEqual(result["functions"][0]["guarantee"], "safety_only")
         self.assertIn(b"Safety only for main", self.invoke(as_json=False).stdout)
 
+    def test_an_operation_without_a_proof_rule_names_its_place(self):
+        call = "run_copies(2,buffer(),words(0),0,work)"
+        program = f'fn work(c i:usize)->Bytes = "x"\nfn main()->Unit = print_num(if {call} then 1 else 0)\n'
+        for options in ((), ("--no-z3",)):
+            error = self.issue(program, "unsupported_operation", "check", *options)
+            self.assertEqual(program[error["start"]:error["end"]], call)
+            self.assertEqual(error["message"], "run_copies has no proof rule yet")
+
     def test_modules_refinements_and_side_effects(self):
         check = json.loads(self.invoke("build", entry=EXAMPLES / "service.slop").stdout)
         self.assertEqual([Path(item["path"]).name for item in check["modules"]],

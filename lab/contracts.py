@@ -385,11 +385,6 @@ class Program:
                    for item in group.values()]
         self.called_names = {n.args[0].text for root in clauses for n in preorder(root)
                             if n.kind in ("call", "implicit_call")}
-        if "run_copies" in self.called_names:
-            for fn in self.functions.values():
-                for n in preorder(fn.node):
-                    if n.kind == "call" and n.args[0].text == "run_copies":
-                        self.reject(fn, n, "unsupported_operation", "run_copies has no proof rule yet")
         self.byte_terms = (any(node.uses_arrays(include_all=False) for node in clauses)
                            or any(ty == "u8" and mode == "borrowed" for f in self.functions.values()
                                   for _, ty, mode in f.params)
@@ -466,6 +461,11 @@ class Program:
 
     def verify(self, cache=None, *, executable=False, library=False, target="native"):
         deployed = executable or library
+        if "run_copies" in self.called_names:
+            for fn in self.functions.values():
+                for n in preorder(fn.node):
+                    if n.kind == "call" and n.args[0].text == "run_copies":
+                        self.reject(fn, n, "unsupported_operation", "run_copies has no proof rule yet")
         self.static.check(self)
         if self.evidence is not None:
             if cache is not None or not deployed and not self.evidence.uses_kernel:

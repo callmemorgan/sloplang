@@ -813,7 +813,7 @@ fn comment_tags(s:Bytes,start end flags:usize)->usize = {
   let mut f=flags
   let mut i=start
   while i<end decreases end-i {
-    i=find_byte(s,i,64)+1
+    i=find_byte(s[0..end],i,64)+1
     if i<end {
       if starts_with(s,i,"deprecated") && tag_ends(s,i+10,end) { f=with(f,131072) }
       if (starts_with(s,i,"see") && tag_ends(s,i+3,end)) || (starts_with(s,i,"link") && tag_ends(s,i+4,end)) ||

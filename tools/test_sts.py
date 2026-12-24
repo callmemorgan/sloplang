@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from bootstrap.sources import compiler_path
@@ -180,3 +181,19 @@ class ParserTests(AppTests):
         result = self.run_sts("tree", source)
         self.assertEqual(result.returncode, 2)
         self.assertIn(b"recursion limit", result.stderr)
+
+    def test_doc_comments_cost_about_as_much_as_others(self):
+        # The search for a tag used to run on to the end of the file.
+        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        times = []
+        for opening in ("/**", "/* "):
+            source = work / "comments.ts"
+            source.write_text("".join(f"{opening} Item {i}. */\nlet v{i}=1;\n" for i in range(80000)))
+            (work / "list").write_text(f"{source}\n")
+            runs = []
+            for _ in range(3):
+                start = time.perf_counter()
+                self.assertEqual(self.run_sts("hash", work / "list").returncode, 0)
+                runs.append(time.perf_counter() - start)
+            times.append(min(runs))
+        self.assertLess(times[0], 5 * times[1])

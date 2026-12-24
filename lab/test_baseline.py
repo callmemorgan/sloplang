@@ -504,6 +504,11 @@ pub fn capped(n:u8)->u8 requires n<100 ensures out==cap(n) = capped(n)
                 baseline.compare(*programs, evidence=fresh(local))
             with self.assertRaisesRegex(contracts.Rejected, "a proof call needs an ensures clause"):
                 programs[1].verify(library=True)
+        # Nor does the old code need a proof rule for everything it calls.
+        copies = """fn work(c i:usize)->Bytes = "x"
+fn spread()->Bool = run_copies(2,buffer(),words(0),0,work)
+"""
+        self.keeps(CAP, copies+old)
 
     def test_old_contracts_must_make_sense(self):
         new = "pub fn head(s:Bytes)->u8 requires s.len>0 ensures out==s[0] = s[0]\n"
