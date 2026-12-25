@@ -77,6 +77,20 @@ class GrepStyleTests(AppTests):
         self.assertEqual(self.invoke("-pH", "--color=never", "cat", "a/b"), b"a/b\n2: catcat!\n")
         self.assertEqual(self.invoke("--color=auto", "-Hn", "cat", "a/b"), b"a/b:2: catcat!\n")
 
+    def test_headings_separate_the_files_of_a_walk(self):
+        (self.root / "a/c").write_bytes(b"none\n")
+        (self.root / "a/d").write_bytes(b"cat\n1\n2\n3\n4\ncat\n")
+        # The second form reads one file at a time.
+        for walk in ((), ("--max-depth=9",)):
+            for args, expected in (
+                ((), b"a/b\n catcat!\n\na/d\ncat\ncat\n"), (("-n",), b"a/b\n2: catcat!\n\na/d\n1:cat\n6:cat\n"),
+                (("-A1",), b"a/b\n catcat!\nafter\n\na/d\ncat\n1\n--\ncat\n"), (("-l",), b"a/b\na/d\n"),
+                (("-c",), b"a/b:1\na/d:2\n"), (("--vimgrep",), b"a/b:2:2: catcat!\na/b:2:5: catcat!\n"
+                                                             b"a/d:1:1:cat\na/d:6:1:cat\n"),
+            ):
+                with self.subTest(args=args, walk=walk):
+                    self.assertEqual(self.invoke("--sort", "path", "--heading", *walk, *args, "cat", "a"), expected)
+
     def test_null_after_path_only_and_colors_per_field(self):
         prefix = PATH + b"a/b" + RESET + b"\0" + number(2)
         fields = [prefix, RESET + b"2" + RESET, RESET + b"7" + RESET, b" " + hit(b"catcat") + b"!\n"]
@@ -99,6 +113,15 @@ class GrepStyleTests(AppTests):
         self.assertEqual(self.invoke("--color=always", "-o", "cat", data=b"catcat"),
                          (hit(b"cat") + b"\n") * 2)
         self.assertEqual(self.invoke("--color=always", "^", data=b"x\n"), b"x\n")
+        # Only the current match is highlighted, and an empty one is not.
+        self.assertEqual(self.invoke("--color=always", "--vimgrep", "-Ir", "<$1>", "(a)|b", data=b"xaba\n"),
+                         b"".join(number(1) + b":" + RESET + b"%d" % column + RESET + b":" + row + b"\n"
+                                  for column, row in ((2, b"x" + hit(b"<a>") + b"<><a>"),
+                                                      (5, b"x<a>" + hit(b"<>") + b"<a>"),
+                                                      (7, b"x<a><>" + hit(b"<a>")))))
+        self.assertEqual(self.invoke("--color=always", "--vimgrep", "-Ir", "$1", "(a)|b", data=b"xab\n"),
+                         number(1) + b":" + RESET + b"2" + RESET + b":x" + hit(b"a") + b"\n" +
+                         number(1) + b":" + RESET + b"3" + RESET + b":xa\n")
 
     def test_trim_removes_every_kind_of_ascii_space(self):
         data = b" \t\v\f\rfoo \v\n\v \f\n\x1f \xc2\xa0foo\n"
@@ -119,6 +142,13 @@ class GrepStyleTests(AppTests):
         self.assertEqual(self.invoke("--color=always", "-M5", "--max-columns-preview", "cat", data=data),
                          b"  " + hit(b"cat") + b" [... 1 more match]\n")
         self.assertEqual(self.invoke("-M1", "cat", data=data), b"[Omitted long matching line]\n")
+        # A stray byte counts as one character. An empty match does not cut one in half.
+        self.assertEqual(self.invoke("-M8", "--max-columns-preview", "a", data=b"abcde\xa9\xc3\xa9\xa9\xa9xyz\n"),
+                         b"abcde\xa9\xc3\xa9\xa9 [... omitted end of long line]\n")
+        rows = self.invoke("--no-unicode", "--color=always", "--vimgrep", "-IM1", "--max-columns-preview",
+                           "", data=b"\xc3\xa9a\n").splitlines()
+        self.assertEqual([row.split(b" ")[0] for row in rows],
+                         [number(1) + b":" + RESET + b"%d" % n + RESET + b":\xc3\xa9" for n in range(1, 5)])
         for opt in ("--color=always", "--stats"):
             self.assertEqual(self.invoke(opt, "-M1", "cat", data=data).splitlines()[0],
                              b"[Omitted long line with 2 matches]")

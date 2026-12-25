@@ -16,10 +16,14 @@ fn piece(dst:Sink,s:Bytes,highlight:Bool)->Sink = {
   if room==usize_max() then { end=s.len }
   else {
     // Limit detection uses bytes. A preview may include this many whole
-    // Unicode characters and must never truncate a UTF-8 sequence.
+    // Unicode characters and must never truncate a UTF-8 sequence. A stray
+    // byte counts as a character of its own.
     while end<s.len && room>0 decreases s.len-end {
+      let lead = s[end]
+      let width = if lead<192 then 1 else if lead<224 then 2 else if lead<240 then 3 else 4
+      let stop = if width<s.len-end then end+width else s.len
       end = end+1
-      while end<s.len && s[end]>=128 && s[end]<192 decreases s.len-end {
+      while end<stop && s[end]>=128 && s[end]<192 decreases stop-end {
         end = end+1
       }
       room = room-1
@@ -137,18 +141,14 @@ fn preview_end(details:Bool,more:usize)->Unit = {
 // row before printing it. Retain a borrowed fragment and its continuation
 // so only that row is replayed, even if a capture contains many newlines.
 // index == 0 marks untouched text, otherwise it is the next template byte.
-// A nonzero focus picks one match on the row. Only that one is colored.
-// Its column is usize_max() if it began on an earlier row, or if it was
-// replaced with nothing at the very start of this one.
 pub type Rewrite = {text:Bytes,hit:Hit,left:usize,index:usize}
-pub type RewrittenRow = {next:Rewrite,raw:usize,size:usize,hits:usize,more:usize,terminated:Bool,column:usize}
+pub type RewrittenRow = {next:Rewrite,raw:usize,size:usize,hits:usize,more:usize,terminated:Bool}
 
-fn scan_replacement(f:Format,q:Query,s:Bytes,start:Rewrite,finish:usize,delim:u8,emit color:Bool,focus:usize)->RewrittenRow = {
+fn scan_replacement(f:Format,q:Query,s:Bytes,start:Rewrite,finish:usize,delim:u8,emit color:Bool)->RewrittenRow = {
   let mut cursor = start
-  let mut dst = Sink(emit,f.trim,if emit && f.limit!=0 then f.limit else usize_max(),0,0,false)
+  let mut dst = Sink(emit,f.trim,if f.preview && f.limit!=0 then f.limit else usize_max(),0,0,false)
   let mut hits = 0
   let mut more = 0
-  let mut column = usize_max()
   while true decreases cursor.left {
     // All fragments of one replacement count as one match on this row.
     let mut counted = false
@@ -156,7 +156,7 @@ fn scan_replacement(f:Format,q:Query,s:Bytes,start:Rewrite,finish:usize,delim:u8
       let text = cursor.text
       let end = find_byte(text,0,delim)
       let marked = cursor.index!=0
-      dst = piece(dst,text[0..end],color && marked && (focus==0 || hits==focus))
+      dst = piece(dst,text[0..end],color && marked)
       // A replacement starts just after its raw prefix, even if the
       // template expands to nothing. A carried match starts at column 1.
       let starts = !marked && cursor.left>0 && end==text.len
@@ -164,12 +164,11 @@ fn scan_replacement(f:Format,q:Query,s:Bytes,start:Rewrite,finish:usize,delim:u8
         counted = true
         hits = hits+1
         if starts && dst.room==0 { more=more+1 }
-        if hits==focus && starts && (dst.raw>0 || rendered_size(f,q,s,cursor.hit)>0) { column=dst.raw }
       }
       if end<text.len {
         let next = Rewrite(text[end+1..text.len],cursor.hit,cursor.left,cursor.index)
         if dst.colored { reset_color() }
-        return RewrittenRow(next,dst.raw,dst.size,hits,more,true,column)
+        return RewrittenRow(next,dst.raw,dst.size,hits,more,true)
       }
       if cursor.left==0 || cursor.index==f.template.len { break }
       let part = expansion(q,s,cursor.hit,f.template,cursor.index)
@@ -181,17 +180,17 @@ fn scan_replacement(f:Format,q:Query,s:Bytes,start:Rewrite,finish:usize,delim:u8
     cursor = Rewrite(s[cursor.hit.end..h.start],h,left,0)
   }
   if dst.colored { reset_color() }
-  RewrittenRow(cursor,dst.raw,dst.size,hits,more,false,column)
+  RewrittenRow(cursor,dst.raw,dst.size,hits,more,false)
 }
 
-pub fn measure_replacement(f:Format,q:Query,s:Bytes,start:Rewrite,finish:usize,delim:u8,focus:usize)->RewrittenRow =
-  scan_replacement(f,q,s,start,finish,delim,false,false,focus)
+pub fn measure_replacement(f:Format,q:Query,s:Bytes,start:Rewrite,finish:usize,delim:u8)->RewrittenRow =
+  scan_replacement(f,q,s,start,finish,delim,false,false)
 
-pub fn show_replacement(f:Format,q:Query,s:Bytes,start:Rewrite,finish:usize,delim:u8,only color:Bool,row:RewrittenRow,focus:usize)->Bool = {
-  let too_long = f.limit!=0 && (row.size>f.limit || (row.size==f.limit && !only && focus==0 && row.terminated))
+pub fn show_replacement(f:Format,q:Query,s:Bytes,start:Rewrite,finish:usize,delim:u8,only color:Bool,row:RewrittenRow)->Bool = {
+  let too_long = f.limit!=0 && (row.size>f.limit || (row.size==f.limit && !only && row.terminated))
   if too_long && !f.preview then omitted(false,if only then 0 else row.hits)
   else {
-    let shown = scan_replacement(f,q,s,start,finish,delim,true,color,focus)
+    let shown = scan_replacement(f,q,s,start,finish,delim,true,color)
     if too_long { preview_end(shown.hits>0,shown.more) }
   }
   too_long
@@ -222,21 +221,60 @@ pub fn plain(f:Format,s:Bytes,context terminated:Bool)->Unit = {
   }
 }
 
+// Does a row go over the limit? A preview hides the last of its matches.
+pub type Extent = {long:Bool,hits:usize,more:usize}
+
+pub fn measure(f:Format,q:Query,s:Bytes,first:Hit,begin finish:usize,only terminated:Bool,limit:usize)->Extent = {
+  if f.limit==0 { return Extent(false,0,0) }
+  let all = write_parts(f,q,s,first,begin,finish,only,false,false,if f.preview then f.limit else usize_max(),usize_max(),limit)
+  let size = all.dest.size
+  Extent(size>f.limit || (size==f.limit && !only && terminated),all.hits,all.more)
+}
+
 // -M is the only option that may need two passes. A replacement can
 // shrink a very long line or expand a single match past the limit.
 pub fn render_limited(f:Format,q:Query,s:Bytes,first:Hit,begin finish:usize,only context terminated color:Bool,focus limit:usize)->Unit = {
-  if f.limit==0 then {
-    let done = write_parts(f,q,s,first,begin,finish,only,true,color,usize_max(),focus,limit)
-  } else {
-    let length = write_parts(f,q,s,first,begin,finish,only,false,false,usize_max(),focus,limit)
-    let size = length.dest.size
-    let too_long = size>f.limit || (size==f.limit && !only && terminated)
-    if too_long && !f.preview then omitted(context,if only then 0 else length.hits)
-    else {
-      let shown = write_parts(f,q,s,first,begin,finish,only,true,color,if too_long then f.limit else usize_max(),focus,limit)
-      if too_long { preview_end(!context && shown.hits>0,shown.more) }
-    }
+  let row = measure(f,q,s,first,begin,finish,only,terminated,limit)
+  if row.long && !f.preview then omitted(context,if only then 0 else row.hits)
+  else {
+    let done = write_parts(f,q,s,first,begin,finish,only,true,color,if row.long then f.limit else usize_max(),focus,limit)
+    if row.long { preview_end(!context && row.hits>0,row.more) }
   }
+}
+
+// --vimgrep repeats a row for each of its matches. Measure and replace it
+// once, then print copies of the text with only one match colored.
+pub fn show_copy(f:Format,text:Bytes,row:Extent,start end:usize,color:Bool)->Unit = {
+  if row.long && !f.preview { return omitted(false,row.hits) }
+  let mut dst = Sink(true,f.trim,if row.long then f.limit else usize_max(),0,0,false)
+  let split = color && start<end
+  if split { dst = piece(piece(dst,text[0..start],false),text[start..end],true) }
+  let done = finish_parts(piece(dst,text[if split then end else 0..text.len],false),0,0)
+  if row.long { preview_end(row.hits>0,row.more) }
+}
+
+// spans receives the start and end of each replacement in the new text.
+pub fn replaced(f:Format,q:Query,s:Bytes,first:Hit,begin finish limit:usize,mut spans:Vec[usize])->Bytes = {
+  let mut dst = byte_vec()
+  let mut h = first
+  let mut end = begin
+  let mut left = limit
+  while h.found && left>0 decreases left {
+    vec_extend(mut dst,s[end..h.start])
+    spans.push(vec_len(dst))
+    let mut pos = 0
+    while pos<f.template.len decreases f.template.len-pos {
+      let part = expansion(q,s,h,f.template,pos)
+      vec_extend(mut dst,part.text)
+      pos = part.next
+    }
+    spans.push(vec_len(dst))
+    end = h.end
+    left = left-1
+    if left>0 { h=following(q,s,h) }
+  }
+  vec_extend(mut dst,s[end..finish])
+  vec_bytes(dst)
 }
 
 pub fn render_hits(f:Format,q:Query,s:Bytes,first:Hit,begin finish:usize,only context terminated color:Bool,focus:usize)->Unit =

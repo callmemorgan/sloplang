@@ -425,7 +425,6 @@ pub fn walk_plan(args:Args)->Walk = {
   // A size limit filters by metadata before a worker opens a walked file.
   let limit = if map_has(opts,"max-filesize") then map_get(opts,"max-filesize") else usize_max()
   if limit!=usize_max() { enable(mut options,Metadata) }
-  if !on(opts,"files") { enable(mut options,ReadFiles) }
   let depth = if map_has(opts,"d") then map_get(opts,"d") else usize_max()
   if map_has(opts,"d") { enable(mut options,MaxDepth(depth)) }
   // Explicit positive globs are file selection overrides. A negative
@@ -440,12 +439,29 @@ fn strip_dot(path:Bytes)->Bytes =
 // Freeze simple type and glob filters as (mode, glob, NUL) so workers
 // never share a mutable table. Modes 1 and 2 include and exclude a type,
 // 3 and 4 include a glob, and 5 and 6 exclude one. The even glob modes
-// fold ASCII case. Patterns with directory components or character
-// classes keep using the full path matcher.
+// fold ASCII case. A short list such as *.[ch] is spelled out. Patterns with
+// directory components, ranges or other wildcards keep using the full path
+// matcher.
 pub type Rules = {simple:Bool,bytes:Bytes,typed:Bool,include:Bool}
 
-fn simple_name(glob:Bytes)->Bool !{} =
-  glob.len>0 && find_any(glob,0,"?[\\/")==glob.len
+fn add_rule(dst:Buffer,glob:Bytes,mode:usize)->Bool = {
+  if glob.len==0 || find_any(glob,0,"?\\/")<glob.len { return false }
+  let open = find_byte(glob,0,91)
+  if open==glob.len {
+    buf_push(dst,narrow(mode))
+    buf_append(dst,glob)
+    buf_push(dst,0)
+    return true
+  }
+  let close = find_byte(glob,open,93)
+  let list = glob[open+1..close]
+  if list.len==0 || !is_ascii(list) || find_any(list,0,"-[!^*")<list.len || glob.len>64 || buf_size(dst)>1024 { return false }
+  for i in 0..list.len {
+    let rest = join_bytes(list[i..i+1],glob[close+1..glob.len])
+    if !add_rule(dst,join_bytes(glob[0..open],rest),mode) { return false }
+  }
+  true
+}
 
 pub fn name_rules(w:Walk)->Rules = {
   let fallback = Rules(false,"",false,false)
@@ -453,18 +469,12 @@ pub fn name_rules(w:Walk)->Rules = {
   let dst = buffer()
   for i in 0..map_len(w.types) {
     let glob = map_key(w.types,i)
-    if !simple_name(glob) { return fallback }
-    buf_push(dst,narrow(map_get(w.types,glob)))
-    buf_append(dst,glob)
-    buf_push(dst,0)
+    if !add_rule(dst,glob,map_get(w.types,glob)) { return fallback }
   }
   for i in 0..word_len(w.globs.rules)/2 {
     let glob=map_key(w.globs.patterns,word_get(w.globs.rules,i*2))
-    if !simple_name(glob) { return fallback }
     let mode=word_get(w.globs.rules,i*2+1)
-    buf_push(dst,narrow(if w.fold && mode%2==1 then mode+1 else mode))
-    buf_append(dst,glob)
-    buf_push(dst,0)
+    if !add_rule(dst,glob,if w.fold && mode%2==1 then mode+1 else mode) { return fallback }
   }
   Rules(true,buf_take_bytes(dst),w.typed,w.include)
 }

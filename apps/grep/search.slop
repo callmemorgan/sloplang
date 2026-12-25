@@ -1,6 +1,6 @@
 use apps.grep.options.{Args,on,text_opt}
 use apps.grep.query.{Query,Hit,next_hit,following,selected,find_literal,find_set,for_text,sequence_hit,count_folded}
-use apps.grep.render.{Format,expansion,plain,render,rendered_size,render_hits,render_limited,Rewrite,measure_replacement,show_replacement}
+use apps.grep.render.{Format,Extent,expansion,plain,render,rendered_size,render_hits,render_limited,measure,replaced,show_copy,Rewrite,measure_replacement,show_replacement}
 use apps.grep.style.{blanks,path_text,field_number,paint,reset_color,match_color}
 
 pub type Style = {filename:Bool,numbered:Bool,column:Bool,byte:Bool,only:Bool,vim:Bool,heading:Bool,nul:Bool,delim:u8,crlf:Bool,format:Format,separate:Bool,separator:Bytes,match_sep:Bytes,context_sep:Bytes,path_sep:Bytes,color:Bool,hyperlink:Bool,details:Bool}
@@ -200,16 +200,40 @@ fn occurrences(job:Search,path line:Bytes,first:Hit,n offset:usize,crlf emit ter
   let mut hits = 0
   let mut raw = 0
   let mut shown = 0
+  let mut same = 0
+  // --vimgrep repeats the line for each match. Work out its text only once.
+  let repeated = emit && !f.only && (f.color || f.format.replace || f.format.limit!=0) &&
+    following(job.q,line,first).found
+  let row = if repeated then measure(f.format,job.q,line,first,0,line.len,false,terminated,usize_max()) else Extent(false,0,0)
+  let mut spans = Vec[usize]()
+  let text = if repeated && f.format.replace && (!row.long || f.format.preview) then
+      replaced(f.format,job.q,line,first,0,line.len,usize_max(),mut spans)
+    else line
   while h.found && (terminated || h.start<line.len) decreases line.len-h.start {
     hits = hits+1
+    let next = following(job.q,line,h)
     if emit {
       let start = shown+(h.start-raw)
-      emit_row(job,path,line,if f.only then h else first,n,offset+start,start+1,false,
-        crlf || (f.only && f.crlf && f.delim==10),terminated)
       shown = start+rendered_size(f.format,job.q,line,h)
       raw = h.end
+      if !repeated then emit_row(job,path,line,if f.only then h else first,n,offset+start,start+1,false,
+        crlf || (f.only && f.crlf && f.delim==10),terminated)
+      else {
+        // A match replaced with nothing shares its column, and so its color,
+        // with a match right after it.
+        same = same+1
+        if shown>start || !next.found || next.start>h.end || (!terminated && next.start==line.len) {
+          for copy in 0..same {
+            row_prefix(f,path,n,offset+start,start+1,false)
+            show_copy(f.format,text,row,start,shown,f.color)
+            if crlf { write_byte(13) }
+            write_byte(f.delim)
+          }
+          same = 0
+        }
+      }
     }
-    h = following(job.q,line,h)
+    h = next
     if !h.found { break }
   }
   hits
@@ -440,10 +464,10 @@ fn limited_replacement(job:Search,path data:Bytes,first:Hit,begin finish hits li
   let mut offset = begin
   let mut continued = open
   while true decreases usize_max()-n {
-    let row = measure_replacement(f.format,job.q,data,cursor,finish,f.delim,0)
+    let row = measure_replacement(f.format,job.q,data,cursor,finish,f.delim)
     if row.raw==0 && !row.terminated && (!f.only || n>line) { break }
     if !continued { row_prefix(f,path,n,offset,col,false) }
-    let clipped = show_replacement(f.format,job.q,data,cursor,finish,f.delim,f.only,f.color,row,0)
+    let clipped = show_replacement(f.format,job.q,data,cursor,finish,f.delim,f.only,f.color,row)
     continued = !row.terminated
     if !row.terminated {
       break
@@ -462,23 +486,28 @@ fn limited_replacement(job:Search,path data:Bytes,first:Hit,begin finish hits li
 // was replaced with nothing at the start or the unterminated end.
 fn rewritten_rows(job:Search,path data:Bytes,first:Hit,begin finish hits line:usize)->Unit = {
   let f = job.style
+  let mut spans = Vec[usize]()
+  let text = replaced(f.format,job.q,data,first,begin,finish,hits,mut spans)
   let mut cursor = Rewrite(data[begin..first.start],first,hits,0)
   let mut n = line
-  let mut offset = begin
+  let mut pos = 0
+  let mut i = 0
   while true decreases usize_max()-n {
-    let mut id = 1
-    let mut row = measure_replacement(f.format,job.q,data,cursor,finish,f.delim,id)
-    while id<=row.hits decreases row.hits+1-id {
-      if row.column<row.raw || (row.terminated && row.column!=usize_max()) {
-        row_prefix(f,path,n,offset,row.column+1,false)
-        let clipped = show_replacement(f.format,job.q,data,cursor,finish,f.delim,false,f.color,row,id)
-        if clipped || !row.terminated then terminator(f) else write_byte(f.delim)
+    let row = measure_replacement(f.format,job.q,data,cursor,finish,f.delim)
+    let long = f.format.limit!=0 && row.size>f.format.limit
+    let body = text[pos..pos+row.raw]
+    while i<spans.len && spans[i]<=pos+row.raw decreases spans.len-i {
+      let start = spans[i]-pos
+      let end = spans[i+1]-pos
+      if end>0 && (start<row.raw || row.terminated) {
+        row_prefix(f,path,n,begin+pos,start+1,false)
+        show_copy(f.format,body,Extent(long,row.hits,row.more),start,if end<row.raw then end else row.raw,f.color)
+        if long || !row.terminated then terminator(f) else write_byte(f.delim)
       }
-      id = id+1
-      if id<=row.hits { row = measure_replacement(f.format,job.q,data,cursor,finish,f.delim,id) }
+      i = i+2
     }
     if !row.terminated { break }
-    offset = offset+row.raw+1
+    pos = pos+row.raw+1
     n = n+1
     cursor = row.next
   }
@@ -570,6 +599,7 @@ fn multiline(job:Search,path data:Bytes,emit prior:Bool)->usize = {
     let mut joins = false
     let mut cursor = Writer(n,pos,column,false,f.format.trim,false)
     let mut copied = pos
+    let mut extent = Extent(false,0,0)
     while h.found && h.start<=end && h.start<data.len && (q.invert || hits<job.max) decreases data.len-h.start {
       active = h
       cover = h.end
@@ -579,9 +609,11 @@ fn multiline(job:Search,path data:Bytes,emit prior:Bool)->usize = {
         else if emit && f.vim && !rewrite {
           let body = line_text(f,data,pos,end)
           if f.color || f.details then {
+            // -r never gets here.
+            if hits==before+1 { extent=measure(f.format,q,data,first,pos,pos+body.len,false,end<data.len,remaining) }
             row_prefix(f,path,n,h.start,h.start-pos+1,false)
-            let original = Format(false,"",f.format.trim,f.format.limit,f.format.preview)
-            render_limited(original,q,data,first,pos,pos+body.len,false,false,end<data.len,f.color,h.start-pos,remaining)
+            let start = if h.start-pos<body.len then h.start-pos else body.len
+            show_copy(f.format,body,extent,start,if h.end-pos<body.len then h.end-pos else body.len,f.color)
             if final_crlf(f,data,pos,end) { write_byte(13) }
             write_byte(f.delim)
           } else {
@@ -726,10 +758,10 @@ fn simple_mode(job:Search,emit invert_count:Bool)->Bool !{} = {
       !f.format.replace && f.format.limit==0 && !job.pass && job.before==0 && job.after==0))
 }
 
-pub fn search(config:Search,path raw:Bytes,explicit prior:Bool)->Bool !{io} =
+pub fn search(config:Search,path raw:Bytes,explicit prior:Bool)->Bool !{io,alloc,state} =
   search_decoded(config,path,unmark(raw),explicit,prior)
 
-fn matching_rows(job:Search,path data:Bytes,emit prior invert_count ascii:Bool)->usize !{io} = {
+fn matching_rows(job:Search,path data:Bytes,emit prior invert_count ascii:Bool)->usize !{io,alloc,state} = {
   let f = job.style
   let spans = emit && f.only && !job.q.invert && !f.heading && !f.crlf && f.format.trim.len==0 &&
     !f.format.replace && f.format.limit==0 && !job.pass && job.before==0 && job.after==0 &&
@@ -747,7 +779,7 @@ fn write_count(f:Style,path:Bytes,count:usize)->Unit !{io} = {
 
 type Part = {job:Search,path:Bytes}
 
-fn match_chunk(part:Part,data:Bytes,offset:usize)->usize !{io} = {
+fn match_chunk(part:Part,data:Bytes,offset:usize)->usize !{io,alloc,state} = {
   let emit = !part.job.count
   let invert_count = !emit && part.job.q.invert
   let fold = part.job.q.fold && simple_mode(part.job,emit,invert_count)
@@ -757,7 +789,7 @@ fn match_chunk(part:Part,data:Bytes,offset:usize)->usize !{io} = {
 
 // Only split a large, explicitly mapped file when matches and output
 // depend solely on whole records. Directory workers already run in parallel.
-pub fn search_mapped(job:Search,path data:Bytes,prior:Bool,jobs:usize)->Bool !{io,alloc,parallel} = {
+pub fn search_mapped(job:Search,path data:Bytes,prior:Bool,jobs:usize)->Bool !{io,alloc,state,parallel} = {
   let f = job.style
   let across = f.heading || f.byte || f.numbered || f.column || f.vim || job.before>0 || job.after>0
   if jobs==1 || data.len<4194304 || job.q.multiline || job.max!=usize_max() ||
@@ -770,7 +802,7 @@ pub fn search_mapped(job:Search,path data:Bytes,prior:Bool,jobs:usize)->Bool !{i
   hits>0
 }
 
-pub fn search_decoded(config:Search,path data:Bytes,explicit prior:Bool)->Bool !{io} = {
+pub fn search_decoded(config:Search,path data:Bytes,explicit prior:Bool)->Bool !{io,alloc,state} = {
   if config.max==0 { return false }
   let f = config.style
   let emit = !config.count && !config.quiet && !config.names && !config.missing

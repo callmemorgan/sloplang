@@ -5,6 +5,7 @@ import gzip
 import os
 from pathlib import Path
 import re
+import resource
 import select
 import socket
 import subprocess
@@ -26,9 +27,11 @@ class GrepTests(AppTests):
         path.write_bytes(data)
         return path
 
-    def invoke(self, *args, data=b"", status=0):
+    def invoke(self, *args, data=b"", status=0, limit=None):
+        # A limit is a resource and how much of it the search may use.
+        cap = limit and (lambda: resource.setrlimit(limit[0], (limit[1], limit[1])))
         proc = subprocess.run([self.exe, *args], cwd=self.root, input=data,
-                              capture_output=True, timeout=10)
+                              capture_output=True, timeout=60 if limit else 10, preexec_fn=cap)
         self.assertEqual(proc.returncode, status, (args, proc.stderr, proc.stdout[:100]))
         if status != 2:
             self.assertEqual(proc.stderr, b"")
@@ -375,6 +378,15 @@ class GrepTests(AppTests):
         self.assertEqual(self.invoke("-xl", "hit", "files/near", status=1), b"")
         self.assertEqual(self.invoke("-xl", "--no-mmap", "hit", "files/late"), b"files/late\n")
 
+    def test_probed_files_are_released_one_by_one(self):
+        self.write("a", b"needle\n" + b"x" * 70000)
+        names = ["a"] * 9000
+        for args, status, expected in (("-l", 0, b"a\n"), ("-m1", 0, b"a:needle\n"),
+                                       ("--files-without-match", 1, b"")):
+            with self.subTest(args=args):
+                self.assertEqual(self.invoke(args, "needle", *names, status=status,
+                                             limit=(resource.RLIMIT_AS, 300 << 20)), expected * len(names))
+
     def test_filename_probe_with_many_terms_preserves_case_and_file_order(self):
         self.write("words", b"\n".join([b"bird%d" % i for i in range(20)]) + b"\nsandpiper\n")
         self.write("birds/one", b"Sandpiper\n" + b"pipit\n" * 13000)
@@ -690,6 +702,32 @@ class GrepTests(AppTests):
         self.write("overlap/abbc", b"y\n")
         self.assertEqual(self.invoke(*flags, "--files", "-g", "ab*bc", "overlap"), b"overlap/abbc\n")
 
+    def test_short_lists_in_globs_agree_in_workers_and_tree_walks(self):
+        for name in ("a.c", "a.h", "a.C", "a.cc", "a.[ch]", "a-c", "b.c", "Makefile", "makefile", "x/a.h"):
+            self.write("src/" + name, b"needle\n")
+        for globs, expected in ((("-g", "*.[ch]"), "a.c a.h b.c x/a.h"), (("--iglob", "[ab].[c]"), "a.C a.c b.c"),
+                                (("-g", "[Mm]akefile"), "Makefile makefile"), (("-g", "a[.-]c"), "a-c a.c"),
+                                (("-g", "*.[ch]", "-g", "![a]*"), "b.c"), (("-g", "a.[[]ch]"), "a.[ch]"),
+                                (("-g", "*.[!ch]"), "a.C"), (("-g", "*.[a-d]"), "a.c b.c")):
+            for walk in ((), ("--max-depth", "9")):
+                with self.subTest(globs=globs, walk=walk):
+                    self.assertEqual(self.invoke("--sort", "path", "-l", *walk, *globs, "needle", "src").decode(),
+                                     "".join(f"src/{name}\n" for name in expected.split()))
+
+    def test_files_that_no_rule_selects_are_not_read(self):
+        self.write("a.c", b"int needle;\n")
+        big = self.write("data/0.txt", b"x" * (8 << 20))
+        for i in range(1, 100):
+            os.link(big, big.with_name(f"{i}.txt"))
+        # Every worker reserves address space, so use one.
+        for args, expected in ((("-tc",), b"./a.c:int needle;\n"), (("-g", "*.[ch]"), b"./a.c:int needle;\n"),
+                               (("-c", "-tc"), b"./a.c:1\n"), (("-q", "-tc"), b""),
+                               (("--max-depth=3", "-tc"), b"./a.c:int needle;\n"),
+                               (("--heading",), b"./a.c\nint needle;\n"), (("-c", "--max-depth=3"), b"./a.c:1\n")):
+            with self.subTest(args=args):
+                self.assertEqual(self.invoke("-j1", *args, "needle", ".", limit=(resource.RLIMIT_AS, 300 << 20)),
+                                 expected)
+
     def test_multiple_glob_parts_and_excluded_directories(self):
         for name in ("report-blue-a.log", "report-red-a.log", "ReportBlue.LOG",
                      "archive/report-blue-a.log", "live/report-blue-warn.log"):
@@ -854,6 +892,22 @@ class GrepTests(AppTests):
         self.assertEqual(self.invoke("-o", r"aab[0-9]+2;", data=data), b"aab42;\naab012;\n")
         self.assertEqual(self.invoke("-o", r"id_[a-zA-Z0-9_]+\(", data=b"id_A7_( id_x("),
                          b"id_A7_(\nid_x(\n")
+
+    def test_long_runs_are_not_scanned_again_for_every_start(self):
+        run = b"ab" * 400000
+        for args, data, status, expected in (
+            (("-c", "a[a-z]+0"), run, 1, b""), (("-vc", "a[a-z]+0"), run, 0, b"1\n"),
+            (("-c", "b[ab]+0[ab0]+N"), run + b"0" + run, 1, b""),
+            (("-ob", "a[ab]+0[c]+N"), run + b"0" + run + b"0cN", 0, b"800001:" + run + b"0cN\n"),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(self.invoke(*args, data=data + b"\n", status=status,
+                                             limit=(resource.RLIMIT_CPU, 5)), expected)
+        # A later start can match although an earlier one failed after the same run.
+        self.assertEqual(self.invoke("-ob", "a[ab]+0[ab]+c", data=b"aab0ab0abc ab0b1 aab0bc\n"),
+                         b"4:ab0abc\n17:aab0bc\n")
+        self.assertEqual(self.invoke("-ob", "a[ab]+c[abc]+d", data=b"aabac1 abcabcad aabc1acbd abd\n"),
+                         b"7:abcabcad\n")
 
     def test_fixed_ranges_preserve_overlapping_starts_and_record_counts(self):
         expr = r"aa[A-C]{2}word[0-9]{2}"
@@ -1025,6 +1079,22 @@ class GrepTests(AppTests):
         self.assertEqual(self.invoke("-U", "--vimgrep", "-r", "Q", r"a\n", data=b"a\na\nb\n"),
                          b"<stdin>:1:1:QQ\n<stdin>:1:2:QQ\n")
 
+    def test_long_vimgrep_rows_are_measured_once(self):
+        data = b"ab " * 20000
+        omitted = b"[Omitted long line with 20000 matches]"
+        for args, row, step in (
+            (("-M9",), omitted, 3), (("-M9", "--max-columns-preview"), b"ab ab ab  [... 19997 more matches]", 3),
+            (("-M9", "-r", "x"), omitted, 1), (("-M9", "-r", "x", "--max-columns-preview"),
+                                             b"xxxxxxxxx [... 19991 more matches]", 1),
+            (("-M9", "-U", "-r", "x"), omitted, 1),
+        ):
+            with self.subTest(args=args):
+                if "-U" in args:
+                    self.require_pcre()
+                self.assertEqual(self.invoke("--vimgrep", "-I", *args, "ab ", data=data,
+                                             limit=(resource.RLIMIT_CPU, 5)),
+                                 b"".join(b"1:%d:%b\n" % (i * step + 1, row) for i in range(20000)))
+
     def test_file_failures_keep_the_path_and_partial_output(self):
         missing = os.fsencode(os.strerror(errno.ENOENT))
         for args in (("-f", "missing", "-"), ("needle", "missing"), ("-l", "needle", "missing")):
@@ -1057,6 +1127,21 @@ class GrepTests(AppTests):
             error = f"sgrep: {shown}: {os.strerror(errno.EACCES)}\n"
             self.assertEqual((run.returncode, run.stdout, run.stderr), (2, b"d/sub/hit:x\n", os.fsencode(error)))
             blocked.unlink()
+
+    def test_only_selected_files_can_fail_to_open(self):
+        self.write("d/a.c", b"x\n")
+        for name in ("d/b.txt", "d/no.c"):
+            blocked = self.write(name, b"x\n")
+            blocked.chmod(0)
+            if os.access(blocked, os.R_OK):
+                self.skipTest("this account can read files with mode 000")
+        error = f"sgrep: d/no.c: {os.strerror(errno.EACCES)}\n".encode()
+        for args in (("-tc",), ("-g", "*.[ch]"), ("-tc", "--max-depth=2"), ("-tc", "--sortr=path")):
+            with self.subTest(args=args):
+                run = subprocess.run([self.exe, *args, "x", "d"], cwd=self.root,
+                                     input=b"", capture_output=True, timeout=5)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (2, b"d/a.c:x\n", error))
+                self.assertEqual(self.invoke(*args, "-g", "!no.c", "x", "d"), b"d/a.c:x\n")
 
     def test_input_errors(self):
         for args in ((), ("--bogus",), ("-m", "x", "test"), ("[",), ("--sort", "bogus", "x"),

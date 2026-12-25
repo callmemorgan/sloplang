@@ -1,4 +1,4 @@
-use apps.grep.sequence.{sequence,sequence_end}
+use apps.grep.sequence.{Scan,sequence,sequence_end}
 use apps.grep.options.{Args,on,text_opt}
 use apps.grep.dialect.{metacharacters,combine,combine_bytes,hexadecimal,scalar,needs_perl,class_text,inline_flags}
 use apps.grep.terms.{Mode,term_tree,term_hit}
@@ -521,14 +521,15 @@ pub fn sequence_hit(prefix code:Bytes,behind:Bool,s:Bytes,from:usize)->Hit !{} =
   // The next match may reuse some or all of the preceding match as a
   // left guard. Its body must still begin at or after the search offset.
   let mut pos = if !behind then from else if from>=prefix.len then from-prefix.len else 0
+  let mut scan = Scan(0,0,0,0)
   while pos<s.len decreases s.len-pos {
     let start = find_bytes(s,pos,prefix)
     if start==s.len { break }
     let body = start+prefix.len
-    let end = sequence_end(code,s,body)
-    if end!=usize_max() {
+    scan = sequence_end(code,s,body,scan)
+    if scan.end!=usize_max() {
       let first = if behind then body else start
-      return Hit(true,first,end,first)
+      return Hit(true,first,scan.end,first)
     }
     pos = start+1
   }
