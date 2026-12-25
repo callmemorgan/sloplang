@@ -160,6 +160,13 @@ group_by(.team) | map({
                        b'[{"team":"a","share":0.67},{"team":"b","share":0}]\n')
             second.write_bytes(b'{"team":"a","score":4} # invalid JSON')
             self.check(["-sc", "-f", program, first, second], b"", b"", 5)
+            # An odd run of backslashes continues a comment. A lone CR does not end it.
+            for tail, expected in ((b"\\\n + 1\n", 1), (b"\\\r\n + 1\n", 1), (b"\r + 1\n", 1),
+                                   (b"\\\n + 1 \\\n + 1\n + 1\n", 2), (b"\\\\\n + 1\n", 2),
+                                   (b"\r\n + 1\n", 2), (b"\\", 1)):
+                with self.subTest(tail=tail):
+                    program.write_bytes(b"1 # note " + tail)
+                    self.check(["-n", "-f", program], b"", f"{expected}\n".encode())
         self.check(["-c", '# ignored\r\n["#", .["a#b"]] # tail'], b'{"a#b":1}', b'["#",1]\n')
 
     def test_filter_parameters_follow_input_and_capture_their_caller(self):
@@ -180,6 +187,8 @@ group_by(.team) | map({
                    b"[1,2]", b"[5,6]\n")
         self.check(["-c", 'def keep(p): map(select(test(p;"i"))); keep("^a#")'],
                    b'["A#1","b","a#"]', b'["A#1","a#"]\n')
+        self.check(["-nc", "def trueish: 1; def nullable(false_f): [false_f]; [trueish, nullable(2), null]"],
+                   b"", b"[1,[2],null]\n")
 
     def test_invalid_filter_definitions(self):
         for query in ("# comment", "def f: .;", "def f: . f", "def f(x): x; f",
@@ -244,6 +253,12 @@ group_by(.team) | map({
         self.check(["-c", ".[] | {x: .x}"], rows, b'{"x":1}\n', 5)
         self.check(["-c", "map(.x)"], rows, b"", 5)
         self.check(["-c", "map({x: .x?})"], rows, b'[{"x":1},{"x":3}]\n')
+        # Earlier results also survive when they pass through another filter.
+        self.check(["-c", "(.a, .b.c) | . + 1"], b'{"a":1,"b":"x"}', b"2\n", 5)
+        self.check(["-c", "(.[] | . + 1) as $v | $v"], b'[1,2,"x",4]', b"2\n3\n", 5)
+        self.check(["-c", "((.[] | . + 1) as $v | $v) | [.]"], b'[1,2,"x",4]', b"[2]\n[3]\n", 5)
+        self.check(["-c", "if .a then .a, .b.c else 0 end | . + 1"], b'{"a":1,"b":"x"}', b"2\n", 5)
+        self.check(["-c", "[(.a, .b.c) | . + 1]"], b'{"a":1,"b":"x"}', b"", 5)
         self.check(["-c", "{a:.x,b:.x,a:.z}"], b'{"x":1,"z":2}', b'{"a":2,"b":1}\n')
         self.check(["-c", "{n: (.x | length)}"], b'{"x":-2.40}', b'{"n":2.4}\n')
         self.check(["-c", "{n: .x | length, a:.x | reverse | .[0]}"],
@@ -347,6 +362,7 @@ group_by(.team) | map({
         self.check(["-c", '[.user, (.roles | join(", ")), .active] | @csv'],
                    b'{"user":"Sam","roles":["ops","db"],"active":false}',
                    b'"\\"Sam\\",\\"ops, db\\",false"\n')
+        self.check(["-r", "@csv, @tsv, map(@html)[0]"], br'["a\u0000b"]', b'"a\\0b"\na\\0b\na\\0b\n')
 
     def test_structural_comparison_and_order(self):
         data = b'[[2], [1,2], [1,1], [1,2], [], {"x":1,"y":2}, {"y":2,"x":1}]'
@@ -404,6 +420,9 @@ group_by(.team) | map({
         self.check(["-c", "isempty((.[] | .x) as $v | select($v))"],
                    b'[{"x":true},0] [{"x":false},0]', b"false\n", 5)
         self.check(["-c", "isempty([.[] | .x])"], b'[{},0]', b"", 5)
+        self.check(["-c", "isempty(.[] + 1)"], b'[1,{}] [{},1]', b"false\n", 5)
+        self.check(["-c", "isempty((.a, .b)[.k] | select(. > 2))"],
+                   b'{"k":"x","a":{"x":2},"b":{"x":3}} {"k":"x","a":{"x":2}}', b"false\ntrue\n")
         self.check(["-c", "isempty(.[])"], b"[] [null] false", b"true\nfalse\n", 5)
 
     def test_isempty_with_nested_collections_and_short_circuiting(self):
@@ -509,7 +528,9 @@ group_by(.team) | map({
         self.check(["-c", "explode"], json.dumps("¼🏡").encode(), b"[188,127969]\n")
         self.check(["-c", '[index("z"),index("a")]'], '"É🐉a"'.encode(), b"[null,2]\n")
         self.check(["-c", "[index(3),index([2,3]),index([])]"], b"[1,2,3]", b"[2,1,null]\n")
+        self.check(["-c", '[.name, (.name | index(",")), (.name | index(1))]'], b"{}", b"[null,null,null]\n")
         for query, src in (("tonumber", b'"3x"'), ("tonumber", b'""'), ('test("x")', b"3"),
+                           ("index([1])", b"null"), ("index(null)", b"null"), ('index(",")', b"1"),
                            ('test("abc";"z")', b'"abc"'), ("explode", b"{}")):
             self.check(["-c", query], src, b"", 5)
 
@@ -520,6 +541,10 @@ group_by(.team) | map({
         self.check(["-c", "del(.missing)"], b'{"x":1}', b'{"x":1}\n')
         self.check(["-c", "del(.x)"], b'{"x":1} {"x":2}', b"{}\n{}\n")
         self.check(["-c", "del(.x,.y.foo)"], b'{"x":1,"y":3}', b"", 5)
+        for missing in (b'{"a":1}', b'{"a":1,"items":null}'):
+            self.check(["-c", "del(.items[])"], missing, b"", 5)
+            self.check(["-c", "del(.items.x[])"], missing, b"", 5)
+            self.check(["-c", "del(.items[]?,.items.x,.items[0].y)"], missing, missing + b"\n")
 
     def test_reductions_preserve_missing_keys_and_duplicates(self):
         data = b'{"v":7,"ok":true}\n{"v":3,"v":2,"ok":true}\n{"\\u0076":-1}\n{}'
@@ -531,6 +556,18 @@ group_by(.team) | map({
                    b"[4,4,4,1]\n[null,null,null,0]\n[2,2,2,1]\n")
         self.check(["-sc", "map(.v) | add"], b'{"v":"a"}\n{"v":"b"}', b'"ab"\n')
         self.check(["-sc", "map(.v) | add"], b'{"v":2}\n{"v":4,"ignored":[1,]}', b"", 5)
+
+    def test_failed_reduction_keeps_results_of_earlier_branches(self):
+        rows = Path(self.enterContext(tempfile.TemporaryDirectory()), "rows")
+        rows.write_bytes(b'{"v":1}\n2\n')
+        for query in ("length, (map(.v)|add)", "length, (map(.v)|length)",
+                      "length, (map(select(.v > 0))|length)"):
+            with self.subTest(query=query):
+                self.check(["-sc", query], b'{"v":1}\n2\n', b"2\n", 5)
+                self.check(["-sc", query, rows], b"", b"2\n", 5)
+                self.check(["-c", query], b'[{"v":1},2]', b"2\n", 5)
+        self.check(["-sc", "(map(.v)|length), length"], b'{"v":1}\n2\n', b"", 5)
+        self.check(["-sc", "[length, (map(.v)|length)]"], b'{"v":1}\n2\n', b"", 5)
 
     def test_count_stream_handles_partial_tokens_and_invalid_tails(self):
         prefix = b" " * 65534
@@ -581,9 +618,10 @@ group_by(.team) | map({
 
     def test_stream_stdin_read_failure_is_not_eof(self):
         with tempfile.TemporaryDirectory() as tmp, Path(tmp, "write-only").open("wb") as stdin:
-            result = subprocess.run([self.exe, "."], stdin=stdin, capture_output=True, timeout=5)
-            self.assertEqual((result.returncode, result.stdout), (2, b""))
-            self.assertIn(b"sjq: -:", result.stderr)
+            for args in (["."], ["-s", "length"]):
+                result = subprocess.run([self.exe, *args], stdin=stdin, capture_output=True, timeout=5)
+                self.assertEqual((result.returncode, result.stdout), (2, b""))
+                self.assertIn(b"sjq: -:", result.stderr)
 
     def test_unbuffered_pipe_delivers_before_eof(self):
         cases = [
@@ -627,13 +665,15 @@ group_by(.team) | map({
         with tempfile.TemporaryFile() as stdin:
             for _ in range(2048):
                 stdin.write(line + b"\n")
-            for args, expected in ((["-r", ".v"], b"3\n"), (["-R", "length"], f"{len(line)}\n".encode())):
+            for args, expected in ((["-r", ".v"], b"3\n" * 2048),
+                                   (["-R", "length"], f"{len(line)}\n".encode() * 2048),
+                                   (["-s", "length, length"], b"2048\n2048\n")):
                 with self.subTest(args=args):
                     stdin.seek(0)
                     result = subprocess.run([self.exe, *args], stdin=stdin, capture_output=True,
                                             timeout=20, preexec_fn=limit_memory)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(result.stdout, expected * 2048)
+                    self.assertEqual(result.stdout, expected)
                     self.assertEqual(result.stderr, b"")
 
     def test_compound_selector_respects_short_circuit_and_types(self):
@@ -696,6 +736,20 @@ group_by(.team) | map({
         self.check(["-nc", "[1e-8 + 0, 1e-8] | map(tostring)"], b"", b'["1e-08","1E-8"]\n')
         self.check(["-nr", '[1e-8 + 0, 1e-8] | join(" ")'], b"", b"1e-08 1E-8\n")
         self.check(["-nc", "(1e-8 + 0) as $x | 1 as $y | [$x, $y]"], b"", b"[1e-08,1]\n")
+        self.check(["-c", ".x += 0.00001 | .big[0] *= 10"], b'{"x":0,"big":[1e17]}',
+                   b'{"x":1e-05,"big":[1e+18]}\n')
+        self.check(["-c", "[.[0]/1e8] + [1], ([[.[0]/1e8],[2]] | add), ({a:(.[0]/1e8)} | .b=1 | tojson)"],
+                   b"[1e3]", b'[1e-05,1]\n[1e-05,2]\n"{\\"a\\":1e-05,\\"b\\":1}"\n')
+        # Numbers copied from the source keep their own spelling next to computed ones.
+        data = b'{"a":1e3, "l":[0.00000001, 1e3, 2.50], "o":{"z":1E-9}}'
+        self.check(["-c", ".n = .a/1e8 | .l[1] |= .+0"], data,
+                   b'{"a":1E+3,"l":[1E-8,1000,2.50],"o":{"z":1E-9},"n":1e-05}\n')
+        self.check(["-c", ".l[1:] = [.a/1e8], (.l[:1] |= map(.*1) | .l)"], data,
+                   b'{"a":1E+3,"l":[1E-8,1e-05],"o":{"z":1E-9}}\n[1e-08,1E+3,2.50]\n')
+        self.check(["-c", ".l + [.a/1e8], .o * {y:(.a/1e8)}, (.l // 0), (.l - [2.5])"], data,
+                   b'[1E-8,1E+3,2.50,1e-05]\n{"z":1E-9,"y":1e-05}\n[1E-8,1E+3,2.50]\n[1E-8,1E+3]\n')
+        self.check(["-c", "[null + (.a/1e8), ([.a/1e8][0] | length)], ([.a/1e8, .a] | map(tonumber))"],
+                   data, b"[1e-05,1e-05]\n[1e-05,1E+3]\n")
 
     def test_rounding_on_both_sides_of_zero(self):
         data = b"-2.5 -1.2 -0.2 0.1 0.5 2.5 12"
@@ -706,6 +760,10 @@ group_by(.team) | map({
         self.check(["-sc", "[add / length | floor, ceil]"], b"4 6 7", b"[5,6]\n")
         for query in ("floor", "ceil", "round", "abs"):
             self.check(["-c", query], b'"6"', b"", 5)
+        # A sign change must not round the digits through binary64.
+        self.check(["-c", "[-., abs]"], b"9007199254740993 -1.10 1e1000 -0",
+                   b"[-9007199254740993,9007199254740993]\n[1.10,1.10]\n[-1E+1000,1E+1000]\n[0,-0]\n")
+        self.check(["-c", "-."], b'"6"', b"", 5)
 
     def test_computed_fields_and_indices_use_path_input(self):
         data = (b'{"field":"a","i":0,"xs":[5,7,9],"row":{"a":4},'
@@ -716,6 +774,66 @@ group_by(.team) | map({
         self.check(["-c", ".list[] | .row[.field]"], data, b"2\n")
         self.check(["-c", ". as $doc | .row[$doc.field]"], data, b"4\n")
         self.check(["-c", '.row[.xs]?'], data, b"")
+
+    def test_subscript_keys_read_the_input_of_the_whole_term(self):
+        data = (b'{"k":"b","q":"k","i":1,"t":{"b":7,"k":"zz","n":{"b":5,"zz":1}},"x":[10,20,30],'
+                b'"l":[{"b":1,"k":"z"},{"b":2}]}')
+        self.check(["-c", ".t as $x | [$x[.k], $x.n[.k], (.t)[.k], (.t|.n)[.k]]"],
+                   data, b"[7,5,7,5]\n")
+        self.check(["-c", '{b:4}[.k], {b:[1,2]}[.k][.i], [[1,2],[3,4]][.i][.t.n.zz]'], data, b"4\n2\n4\n")
+        self.check(["-c", "(.t|.n[.k])[.q]?, ((.t)[.q] | length)"], data, b"2\n")
+        self.check(["-c", "(.t,.t.n)[.k], .l[][.k]"], data, b"7\n5\n1\n2\n")
+        self.check(["-c", ".l as $l | [$l[][.k]], ($l[.i][.k] | . + 1)"], data, b"[1,2]\n3\n")
+        self.check(["-c", "if (.t)[.k] == 7 then (.t)[.k] + 1 else 0 end"], data, b"8\n")
+        self.check(["-c", "--argjson", "names", '{"b":"Bob"}', "map($names[.])"],
+                   b'["b","c"]', b'["Bob",null]\n')
+        self.check(["-c", "def at(t; k): t[k]; at(.t; .k)"], data, b"7\n")
+        self.check(["-c", "{b:4}[.i]"], data, b"", 5)
+        self.check(["-c", "{b:4}[.i]?"], data, b"")
+        self.check(["-c", ".t as $x | $x" + "[.k]?" * 60], data, b"")
+        self.check(["-c", ".t as $x | $x" + "[.k]?" * 400], data, b"", 3)
+
+    def test_assignment_keys_read_the_input_of_their_term(self):
+        data = b'{"k":"b","q":"k","t":{"b":7,"k":"z","n":{"b":5,"z":{"b":1}}},"l":[{"b":1,"k":"b"}]}'
+        for query, expected in (
+                ("(.t)[.k] = 1 | .t.b", b"1\n"), ("(.t|.n)[.k] |= . + 1 | .t.n.b", b"6\n"),
+                ("(.t|.[.k]) = 1 | .t.z", b"1\n"), ("(.t|.n[.k])[.k] = 3 | .t.n.z", b'{"b":3}\n'),
+                ("(.t|.n[.k]).b += 1 | .t.n.z", b'{"b":2}\n'), ("(.l[])[.k] = 9 | .l", b'[{"b":9,"k":"b"}]\n'),
+                ("(.l[]|.[.k]) = 8 | .l", b'[{"b":8,"k":"b"}]\n'), (".l[][.q] = 0 | .l", b'[{"b":1,"k":0}]\n'),
+                ("(.t.b)[.k]? = 1 | .t.b", b"7\n"), (".new[.k][.q] = 1 | .new", b'{"b":{"k":1}}\n')):
+            with self.subTest(query=query):
+                self.check(["-c", query], data, expected)
+        # A key without a value selects nothing, so the input stays as it was.
+        self.check(["-c", ".[.k?] = 1, (.[.k?] |= 2), map(.[.k?] += 3)"], b'[[0],"x"]',
+                   b'[[0],"x"]\n' * 3)
+        self.check(["-c", "(.t.b)[.k] = 1"], data, b"", 5)
+        self.check(["-c", ".t as $x | $x[.k] = 1"], data, b"", 5)
+
+    def test_operators_accept_several_values_on_the_left(self):
+        self.check(["-c", "[.[] * 10], [.[] == 2], [.[] > 1 or .[0] == 2]"], b"[1,2] [2] []",
+                   b"[10,20]\n[false,true]\n[false,true]\n[20]\n[true]\n[true]\n[]\n[]\n[]\n")
+        self.check(["-c", "[.[] / add], ((1,2)*10 - .[0]), (.[] + 1 | [.])"], b"[1,3]",
+                   b"[0.25,0.75]\n9\n19\n[2]\n[4]\n")
+        self.check(["-c", "[.[] and true], [(if .[0] then 1,2 else 3 end) + 1]"], b"[1,null]",
+                   b"[true,false]\n[2,3]\n")
+        self.check(["-c", ".[0] as $k | [(.[] as $v | $v + $k) * $k]"], b"[2,5]", b"[8,14]\n")
+        self.check(["-c", ".[] + 1"], b'[1,"x",3]', b"2\n", 5)
+        self.check(["-c", ".[] + (.[0] | tonumber)"], b'["x"] []', b"", 5)
+        self.check(["-ce", ".[] < 2"], b"[1,3]", b"true\nfalse\n", 1)
+        self.check(["-c", "def f: 1,2; def g(x): [x + 1]; g(f, 3)"], b"0", b"[2,3,4]\n")
+        # The right side takes a single value, and so does the left side of //.
+        for query in ("10 * .[]", ".[] + .[]", "10 * (1,2)"):
+            self.check(["-c", query], b"[1,2]", b"", 3)
+        self.check(["-c", ".[] // 5"], b"[1,2]", b"", 5)
+
+    def test_one_scientific_number_does_not_slow_down_every_row(self):
+        # Each row must not scan the whole document again.
+        rows = b"[" + b'{"n":1,"o":{"n":2}},' * 20000 + b'{"n":1e-9,"o":null}]'
+        for query, expected in (("map(.n += 1) | length", b"20001\n"), ("map(.o.n = 3) | .[-1]", b'{"n":1E-9,"o":{"n":3}}\n'),
+                                (". as $d | map(if $d // 0 then 1 else 0 end) | add", b"20001\n"),
+                                (". as $d | map(select($d != null)) | length", b"20001\n")):
+            with self.subTest(query=query):
+                self.check(["-c", query], rows, expected)
 
     def test_set_update_and_arithmetic_reassignment(self):
         data = b'{"v":8,"other":3}'

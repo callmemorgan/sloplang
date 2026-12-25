@@ -111,7 +111,7 @@ pub fn length(f:Output,j:Json,id:usize)->usize = {
    while end>start && s[end-1]==48 decreases end-start { end=end-1 }
    if s[end-1]==46 { end=end-1 }
   }
-  put_number(f.b,s[start..end])
+  if rendered(j) then buf_append(f.b,s[start..end]) else put_number(f.b,s[start..end])
   return 1
  }
  put_num(f.b,n)

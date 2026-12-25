@@ -83,8 +83,17 @@ pub fn compare_numbers(x y:Bytes)->usize = {
  if a.negative then 2-result else result
 }
 
+// Does a source number already have its display spelling? An exponent has
+// the only bytes in a number that sort after the digits.
+pub fn plain_number(s:Bytes)->Bool = {
+ for i in 0..s.len {
+  if s[i]>57 { return false }
+ }
+ !starts_with(s,0,"0.000000") && !starts_with(s,0,"-0.000000")
+}
+
 pub fn put_number(b:Buffer,s:Bytes)->Unit = {
- if find_any(s,0,"eE")==s.len && !starts_with(s,0,"0.000000") && !starts_with(s,0,"-0.000000") then buf_append(b,s)
+ if plain_number(s) then buf_append(b,s)
  else {
   let d=decimal(s)
   if d.negative { buf_push(b,45) }

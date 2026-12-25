@@ -92,7 +92,7 @@ fn csv_cell(b:Buffer,s:Bytes)->Unit = {
  buf_push(b,34)
  for i in 0..s.len {
   if s[i]==34 { buf_push(b,34) }
-  buf_push(b,s[i])
+  if s[i]==0 then buf_append(b,"\\0") else buf_push(b,s[i])
  }
  buf_push(b,34)
 }
@@ -104,6 +104,7 @@ fn tsv_cell(b:Buffer,s:Bytes)->Unit = {
   else if c==9 then buf_append(b,"\\t")
   else if c==10 then buf_append(b,"\\n")
   else if c==13 then buf_append(b,"\\r")
+  else if c==0 then buf_append(b,"\\0")
   else buf_push(b,c)
  }
 }
@@ -153,6 +154,7 @@ fn html(b:Buffer,s:Bytes)->Unit = {
   else if c==34 then buf_append(b,"&quot;")
   else if c==60 then buf_append(b,"&lt;")
   else if c==62 then buf_append(b,"&gt;")
+  else if c==0 then buf_append(b,"\\0")
   else buf_push(b,c)
  }
 }

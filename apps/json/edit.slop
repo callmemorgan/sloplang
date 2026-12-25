@@ -143,16 +143,15 @@ pub fn find_index(j:Json,f:Output,id depth:usize,text:Bytes)->usize = {
    n=n+1
    i=children_end(j,i)
   }
- } else { return 5 }
+ } else if c!=110 || contains("[tfn",text[0]) { return 5 }
  scalar(f,depth,"null")
 }
 
 // Mark all paths against the original array indices. Zero is never a real
 // node end. Save every changed end and undo the marks even on a failed path.
 fn omit(j:Json,q:Query,id start stop:usize)->Bool = {
- if id==0 { return true }
  if start==stop {
-  let end=word_get(j.tape,id+1)
+  let end=if id==0 then 0 else word_get(j.tape,id+1)
   if end!=0 {
    word_push(j.scratch,id)
    word_push(j.scratch,end)
@@ -174,7 +173,8 @@ fn omit(j:Json,q:Query,id start stop:usize)->Bool = {
   }
   return true
  }
- if c==110 && op!=4 { return true }
+ // Nothing is below null, but a later step can still fail on it.
+ if c==110 && op!=4 { return omit(j,q,0,next,stop) }
  if c==123 && op==1 { return omit(j,q,field(j,id,map_key(q.names,key)),next,stop) }
  if c==91 && (op==2 || op==3) { return omit(j,q,item(j,id,key,op==3),next,stop) }
  code>=100

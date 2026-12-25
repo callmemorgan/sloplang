@@ -1,7 +1,7 @@
 use apps.json.data.{Json,kind,value,inner,children_end,field,item}
 use apps.json.strings.{decoded,quote,skip_space}
 use apps.json.transforms.{slice_bound}
-use apps.json.arithmetic.{numeric}
+use apps.json.arithmetic.{numeric,settled,put_settled}
 
 // Keys are either UTF-8 object names or array offsets from the front/back.
 // A null in the middle of a path creates the appropriate container.
@@ -51,25 +51,25 @@ pub fn replace_child(j:Json,id:usize,key:Step,child:usize,text:Bytes)->Result[By
  let limit=67108864
  if text.len>limit { return Err(UpdateLimit) }
  let b=buffer()
- let s=j.src
  if child!=0 {
   let lo=word_get(j.tape,id)
   let hi=word_get(j.tape,id+1)
   let start=word_get(j.tape,child)
   let end=word_get(j.tape,child+1)
   if hi-lo-(end-start)>limit-text.len { return Err(UpdateLimit) }
-  buf_append(b,s[lo..start])
+  put_settled(b,j,id,lo,start)
   buf_append(b,text)
-  buf_append(b,s[end..hi])
+  put_settled(b,j,children_end(j,child),end,hi)
   return Ok(buf_take_bytes(b))
  }
  let fresh=kind(j,id)==110
  let object=key.op==1
  if fresh then buf_push(b,if object then 123 else 91)
  else {
-  let container=value(j,id)
-  if container.len>limit-text.len { return Err(UpdateLimit) }
-  buf_append(b,container[0..container.len-1])
+  let lo=word_get(j.tape,id)
+  let hi=word_get(j.tape,id+1)
+  if hi-lo>limit-text.len { return Err(UpdateLimit) }
+  put_settled(b,j,id,lo,hi-1)
   if children_end(j,id)!=id+5 { buf_push(b,44) }
  }
  if object then {
@@ -104,7 +104,7 @@ pub fn replace_slice(j:Json,id low high:usize,text:Bytes)->Result[Bytes,PathErro
   if i<n {
    if i<start || i>=stop {
     if buf_size(b)>1 { buf_push(b,44) }
-    buf_append(b,value(j,child))
+    buf_append(b,settled(j,child))
    }
    child=children_end(j,child)
   }

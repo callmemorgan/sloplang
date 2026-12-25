@@ -192,7 +192,7 @@ fn indexed_row(j:Json,q:Query,p:Plan,id:usize)->usize = {
 fn finish(s:Bytes,q:Query,f:Output,p:Plan)->usize = {
  let names=word_map()
  for i in 0..map_len(q.names) { map_put(names,map_key(q.names,i),i+1) }
- let program=Query(q.src,p.code,names,q.vars,q.scope)
+ let program=Query(q.src,p.code,names,q.vars,q.scope,q.inputs)
  let w=p.steps
  for k in 0..word_len(w)/10 {
   let step=k*10
@@ -212,7 +212,8 @@ fn finish(s:Bytes,q:Query,f:Output,p:Plan)->usize = {
 }
 
 // Status 6 asks the caller to retry the unchanged input with the complete
-// evaluator. No output has been committed when this happens.
+// evaluator. No output has been committed when this happens. The evaluator
+// also reports a reduction that fails, after printing any earlier results.
 pub fn summarize(s:Bytes,q:Query,f:Output,p:Plan)->usize = {
  if word_len(p.steps)==0 { return 6 }
  if utf8_error(s)!=s.len { return 5 }
@@ -226,8 +227,7 @@ pub fn summarize(s:Bytes,q:Query,f:Output,p:Plan)->usize = {
   } else {
    let stop=next_at(j,i,1)
    if stop==0 { return 5 }
-   let status=indexed_row(j,q,p,1)
-   if status!=1 { return status }
+   if indexed_row(j,q,p,1)!=1 { return 6 }
    i=skip_space(s,stop)
   }
  }
@@ -240,8 +240,7 @@ pub fn summarize_array(j:Json,q:Query,f:Output,p:Plan)->usize = {
  let end=children_end(j,1)
  let mut i=6
  while i<end decreases end-i {
-  let status=indexed_row(j,q,p,i)
-  if status!=1 { return status }
+  if indexed_row(j,q,p,i)!=1 { return 6 }
   i=children_end(j,i)
  }
  finish(j.src,q,f,p)
@@ -249,10 +248,17 @@ pub fn summarize_array(j:Json,q:Query,f:Output,p:Plan)->usize = {
 
 // Count-only plans need no surviving value spans. They can consume arbitrary
 // chunks, including several inputs, while keeping just an unfinished document.
-pub fn count_only(p:Plan)->Bool = {
+// Such input cannot be read again. A count with a path or selector can fail,
+// so it must not follow a comma that has already produced a result.
+pub fn count_only(q:Query,p:Plan)->Bool = {
  if word_len(p.steps)==0 { return false }
+ let start=if word_get(p.code,0)==70 then after(q,0) else 0
+ let comma=word_get(p.code,start)==39
  for k in 0..word_len(p.steps)/10 {
-  if word_get(p.steps,k*10+1)!=7 { return false }
+  let step=k*10
+  if word_get(p.steps,step+1)!=7 { return false }
+  let total=word_get(p.steps,step+2)==word_get(p.steps,step+3) && word_get(p.steps,step+8)==0
+  if comma && !total { return false }
  }
  true
 }
@@ -293,7 +299,17 @@ fn count_chunk(s:Bytes,q:Query,f:Output,p:Plan,pending:Buffer,eof:Bool)->Bool = 
 pub fn count_file(s:Bytes,q:Query,f:Output,p:Plan)->Bool =
  count_chunk(s,q,f,p,buffer(),true)
 
-pub fn count_stdin(q:Query,f:Output,p:Plan)->Bool = {
+// Read ahead only for a possible UTF-8 mark split across writes.
+pub fn first_chunk(cursor:Input)->Bytes = {
+ let s=input_chunk(cursor,65536)
+ let prefix=if s.len==1 && s[0]==239 then join_bytes(s,input_chunk(cursor,1)) else s
+ if prefix.len==2 && prefix[0]==239 && prefix[1]==187 then join_bytes(prefix,input_chunk(cursor,1))
+ else prefix
+}
+
+// Return 0, a read error code, or usize_max() for input that cannot be counted.
+pub fn count_stdin(q:Query,f:Output,p:Plan)->usize = {
+ let cursor=open_input("-")
  let pending=buffer()
  let mut first=true
  let mut retry=0
@@ -301,7 +317,8 @@ pub fn count_stdin(q:Query,f:Output,p:Plan)->Bool = {
  while left>0 decreases left {
   left=left-1
   scratch {
-   let chunk=stdin_chunk(65536)
+   let chunk=if first then first_chunk(cursor) else input_chunk(cursor,65536)
+   if input_error(cursor)!=0 { return input_error(cursor) }
    let eof=chunk.len==0
    let mut s=chunk
    if buf_size(pending)>0 {
@@ -314,12 +331,12 @@ pub fn count_stdin(q:Query,f:Output,p:Plan)->Bool = {
    }
    if first && s.len>=3 && s[0]==239 && s[1]==187 && s[2]==191 { s=s[3..s.len] }
    first=false
-   if !count_chunk(s,q,f,p,pending,eof) { return false }
-   if eof { return true }
+   if !count_chunk(s,q,f,p,pending,eof) { return usize_max() }
+   if eof { return 0 }
    retry=if buf_size(pending)>33554432 then 67108864 else buf_size(pending)*2
   }
  }
- false
+ usize_max()
 }
 
 pub fn finish_count(q:Query,f:Output,p:Plan)->usize = finish("",q,f,p)

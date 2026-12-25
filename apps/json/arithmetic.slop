@@ -1,5 +1,5 @@
 use apps.json.data.{Json,json,next_json,rendered,kind,value,inner,name_of,object_keys,children_end}
-use apps.json.numbers.{number_end,put_number}
+use apps.json.numbers.{number_end,put_number,plain_number,compare_numbers}
 use apps.json.ordering.{compare_nodes}
 use apps.json.strings.{decoded,skip_space}
 
@@ -79,7 +79,7 @@ fn normalized(s:Bytes)->Result[Bytes,CalcError] !{state,alloc} = {
  if ascii_eq(unsigned,"inf") || ascii_eq(unsigned,"infinity") {
   return Ok(if text[0]==45 then "-1.7976931348623157e+308" else "1.7976931348623157e+308")
  }
- if number_end(text,0)==text.len { return Ok(text) }
+ if number_end(text,0)==text.len { return Ok(retained(text)) }
  // tonumber also accepts a leading plus, zero padding and a missing
  // integer part. Preserve significant decimal digits and trailing zeroes.
  let neg=text[0]==45
@@ -95,7 +95,7 @@ fn normalized(s:Bytes)->Result[Bytes,CalcError] !{state,alloc} = {
  let stop=if whole+1==text.len && text[whole]==46 then whole else text.len
  vec_extend(mut b,text[i..stop])
  let n=vec_bytes(b)
- if number_end(n,0)==n.len then Ok(n) else Err(BadNumber)
+ if number_end(n,0)==n.len then Ok(retained(n)) else Err(BadNumber)
 }
 
 pub fn to_number(s:Bytes)->Result[Bytes,CalcError] = {
@@ -208,19 +208,83 @@ fn difference(a b:Bytes)->Result[Bytes,CalcError] = {
  Ok(vec_bytes(result))
 }
 
-// Adding null preserves the original decimal's precision. Converted
-// arithmetic results instead use binary64's shortest round-tripping digits.
+// A source decimal keeps its precision. Converted arithmetic results
+// instead use binary64's shortest round-tripping digits.
 pub fn retained(s:Bytes)->Bytes = {
- if !numeric(s[0]) || find_any(s,0,"eE.")==s.len { return s }
+ if !numeric(s[0]) || plain_number(s) { return s }
  let b=buffer()
  put_number(b,s)
  buf_bytes(b)
 }
 
+// Are all numbers in this document already spelled for display? The first
+// container to ask scans it once and leaves the answer in root word 5, 2 for
+// yes and 3 for no. Lookups and updates in a loop then stay cheap.
+fn plain_document(j:Json)->Bool = {
+ if rendered(j) { return true }
+ if word_get(j.tape,5)==0 {
+  word_set(j.tape,5,if plain_numbers(j,1,word_len(j.tape)) then 2 else 3)
+ }
+ word_get(j.tape,5)==2
+}
+
+fn spelled(j:Json,id:usize)->Bool = {
+ let c=kind(j,id)
+ if c!=91 && c!=123 { return !numeric(c) || rendered(j) || plain_number(value(j,id)) }
+ plain_document(j) || plain_numbers(j,id,children_end(j,id))
+}
+
+fn plain_numbers(j:Json,start end:usize)->Bool = {
+ let mut id=start
+ while id<end decreases end-id {
+  if numeric(kind(j,id)) && !plain_number(value(j,id)) { return false }
+  id=id+5
+ }
+ true
+}
+
+// Text that leaves its source document must have its final spelling, since
+// nothing later can tell a source number from a computed one.
+pub fn settled(j:Json,id:usize)->Bytes = {
+ if spelled(j,id) { return value(j,id) }
+ let b=buffer()
+ put_settled(b,j,id,word_get(j.tape,id),word_get(j.tape,id+1))
+ buf_take_bytes(b)
+}
+
+// Copy a source range in one piece except for the numbers that change.
+// The given node is the first one in the range.
+pub fn put_settled(b:Buffer,j:Json,first start end:usize)->Unit = {
+ let s=j.src
+ let mut copied=start
+ if !plain_document(j) {
+  let mut id=first
+  while id<word_len(j.tape) && word_get(j.tape,id)<end decreases word_len(j.tape)-id {
+   if numeric(kind(j,id)) && !plain_number(value(j,id)) {
+    buf_append(b,s[copied..word_get(j.tape,id)])
+    put_number(b,value(j,id))
+    copied=word_get(j.tape,id+1)
+   }
+   id=id+5
+  }
+ }
+ buf_append(b,s[copied..end])
+}
+
+// Flip the sign in the text, so that every digit survives.
+pub fn negated(s:Bytes)->Result[Bytes,CalcError] = {
+ if !numeric(s[0]) { return Err(WrongKind) }
+ if s[0]==45 { return Ok(s[1..s.len]) }
+ Ok(if compare_numbers(s,"0")==1 then s else join_bytes("-",s))
+}
+
+pub fn absolute(s:Bytes)->Result[Bytes,CalcError] =
+ if numeric(s[0]) && compare_numbers(s,"0")!=0 then Ok(s) else negated(s)
+
 pub fn arithmetic(a b:Bytes,op:usize)->Result[Bytes,CalcError] = {
  if op==64 then {
-  if a=="null" { return Ok(retained(b)) }
-  if b=="null" { return Ok(retained(a)) }
+  if a=="null" { return Ok(b) }
+  if b=="null" { return Ok(a) }
   if a[0]==b[0] && contains("\"[{",a[0]) { return combine(a,b) }
  } else if op==65 && a[0]==91 && b[0]==91 then { return difference(a,b) }
  else if op==66 && a[0]==123 && b[0]==123 then { return merge_objects(a,b) }
@@ -248,7 +312,8 @@ fn add_range(j:Json,id base end:usize,object:Bool)->Result[Bytes,CalcError] = {
  while i<end decreases end-i {
   let child=if object then word_get(j.scratch,i) else i
   i=if object then i+1 else children_end(j,i)
-  let term=value(j,child)
+  // A sum of numbers needs no text except when there is only one.
+  let term=if numeric(kind(j,child)) then value(j,child) else settled(j,child)
   if term=="null" { continue }
   count=count+1
   if count==1 { first=term }
@@ -290,10 +355,10 @@ pub fn rounded(s:Bytes,op:usize)->Result[Bytes,CalcError] !{alloc,state} = {
  let mut result=whole
  if op==74 && x<whole then { result=whole-real(1) }
  else if op==75 && x>whole then { result=whole+real(1) }
- else if op==76 then {
+ else if op==76 {
   let half=real(1)/real(2)
   if x-whole>=half then { result=whole+real(1) }
   else if whole-x>=half { result=whole-real(1) }
- } else if op==79 { result=if x<real(0) then -x else x }
+ }
  Ok(formatted(result))
 }

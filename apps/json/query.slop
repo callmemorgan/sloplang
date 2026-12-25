@@ -16,13 +16,16 @@ use apps.json.numbers.{number_end}
 // 50..51  min/max, 52 HTML, 53 add, 54 tonumber, 55..57 trim and index
 // 58..60  test, del, explode, 61..63 as, variable reference, reduce
 // 64..69  arithmetic, 70..72 skip and folded constants, 73 local subscript.
-// 74..76  floor, ceil, round. 77..78 path input and computed key, 79 abs.
-// 80..87  assignment and updates. Optional path steps add 100.
+// 74..76  floor, ceil, round, 79 abs. 77..78 computed key and subscript.
+// 80..87  assignment and updates. Optional path steps add 100. So do the
+//         operators 41..48 and 64..68 when their left side can be a stream.
 // 88      placeholder while checking definitions and arguments, discarded
 //         before evaluation.
 // 89      isempty, whose argument may produce a stream.
 pub type Scope = {data:Json,slot:usize,level:usize}
-pub type Query = {src:Bytes,code:Words,names:WordMap,vars:Json,scope:Scope}
+// While a subscript is active, inputs holds its input node at the position
+// of its key. No filter is recursive, so each position has one user at a time.
+pub type Query = {src:Bytes,code:Words,names:WordMap,vars:Json,scope:Scope,inputs:Words}
 
 pub fn after(q:Query,pc:usize)->usize = pc+word_get(q.code,pc+1)
 
@@ -30,9 +33,19 @@ pub fn after(q:Query,pc:usize)->usize = pc+word_get(q.code,pc+1)
 fn gap(s:Bytes,start:usize)->usize = {
  let mut i=skip_space(s,start)
  while i<s.len && s[i]==35 decreases s.len-i {
-  i=skip_space(s,find_any(s,i,"\r\n"))
+  let mut end=find_byte(s,i,10)
+  while end<s.len && continued(s,end) decreases s.len-end { end=find_byte(s,end+1,10) }
+  i=skip_space(s,end)
  }
  i
+}
+
+// An odd run of backslashes before a line break extends the comment.
+fn continued(s:Bytes,end:usize)->Bool = {
+ let stop=if s[end-1]==13 then end-1 else end
+ let mut i=stop
+ while s[i-1]==92 decreases i { i=i-1 }
+ (stop-i)%2==1
 }
 
 // Lexical links are offsets into a compile-time arena. The output tape
@@ -129,29 +142,11 @@ fn computed_key(s:Bytes,i:usize)->Bool = {
  end<s.len && s[end]!=93 && s[end]!=58
 }
 
-fn path(q:Builder,start depth:usize,each slices:Bool)->usize = {
- let first=word_len(q.code)
- let end=path_steps(q,start,depth,each,slices)
- if end==0 { return 0 }
- // A computed subscript reads the input to this path, even after static
- // field selectors. Record that input once before the first step.
- let stop=word_len(q.code)
- let mut pc=first
- while pc<stop decreases stop-pc {
-  if word_get(q.code,pc)%100==78 {
-   wrap(q,first,77)
-   word_set(q.code,first+1,3)
-   word_set(q.code,first+2,0)
-   break
-  }
-  pc=pc+word_get(q.code,pc+1)
- }
- end
-}
-
-fn path_steps(q:Builder,start depth:usize,each slices:Bool)->usize = {
+// The steps extend the term whose code starts at base.
+fn path(q:Builder,base start depth:usize,each slices:Bool)->usize = {
  let s=q.src
  let mut i=start
+ let mut nested=depth
  while i<s.len && (s[i]==46 || s[i]==91) decreases s.len-i {
   if word_len(q.code)>4096 { return 0 }
   let mut op=1
@@ -180,16 +175,22 @@ fn path_steps(q:Builder,start depth:usize,each slices:Bool)->usize = {
   i=gap(s,i+1)
   if i==s.len { return 0 }
   if computed_key(s,i) {
-   if !slices || depth>=64 { return 0 }
-   let key=instruction(q,78,0)
+   // In $x[.k] the key reads the input of the whole term, not $x. Pair
+   // everything before the key with it, like the two sides of an operator.
+   // Such pairs nest, so a chain of them counts towards the depth limit.
+   if !slices || nested>=64 { return 0 }
+   nested=nested+1
+   wrap(q,base,78)
+   let key=instruction(q,77,0)
    i=chain(q,i,depth+1,false,true)
    if i==0 || i==s.len || s[i]!=93 { return 0 }
    i=i+1
    if i<s.len && s[i]==63 {
-    word_set(q.code,key,178)
+    word_set(q.code,key,177)
     i=i+1
    }
    finish(q,key)
+   finish(q,base)
    i=gap(s,i)
    continue
   }
@@ -236,8 +237,8 @@ fn path_steps(q:Builder,start depth:usize,each slices:Bool)->usize = {
 
 fn scalar_end(s:Bytes,i:usize)->usize =
  if i==s.len then 0 else if s[i]==34 then quoted_end(s,i)
- else if starts_with(s,i,"null") || starts_with(s,i,"true") then i+4
- else if starts_with(s,i,"false") then i+5 else number_end(s,i)
+ else if keyword(s,i,"null") || keyword(s,i,"true") then i+4
+ else if keyword(s,i,"false") then i+5 else number_end(s,i)
 
 fn comparison(s:Bytes,i:usize)->usize =
  if starts_with(s,i,"==") then 1 else if starts_with(s,i,"!=") then 2
@@ -252,7 +253,7 @@ fn select_step(q:Builder,start:usize)->usize = {
  word_push(q.code,0)
  let first=gap(s,start)
  if first==s.len || s[first]!=46 { return 0 }
- let mut i=path(q,first,0,false,false)
+ let mut i=path(q,word_len(q.code),first,0,false,false)
  if i==0 || i==s.len { return 0 }
  if s[i]!=41 {
   let op=comparison(s,i)
@@ -450,7 +451,7 @@ fn primary(q:Builder,start depth:usize,many:Bool)->usize = {
   let pc=instruction(q,72,symbol(q.names,text[0..stop]))
   return start+stop-1
  }
- if c==46 { return path(q,start,depth,many,true) }
+ if c==46 { return path(q,word_len(q.code),start,depth,many,true) }
  if c==40 {
   let end=chain(q,gap(s,start+1),depth+1,many,true)
   if end==0 || end==s.len || s[end]!=41 { return 0 }
@@ -590,6 +591,22 @@ fn operator(s:Bytes,i:usize,many:Bool)->usize = {
  if cmp==0 then 0 else 42+cmp
 }
 
+// Can this code yield several results? A path, conditional or binding passes
+// on the stream of a part. Collections and other operations do not.
+fn streams(q:Builder,start stop:usize)->Bool = {
+ let mut pc=start
+ while pc<stop decreases stop-pc {
+  let code=word_get(q.code,pc)
+  let op=code%100
+  let next=pc+word_get(q.code,pc+1)
+  if op==4 || op==39 || (code>140 && op!=73) { return true }
+  let end=if op==78 then pc+word_get(q.code,pc+2) else next
+  if (op<3 || op==49 || op==61 || op==78) && streams(q,pc+3,end) { return true }
+  pc=next
+ }
+ false
+}
+
 fn expression(q:Builder,start depth minimum:usize,many:Bool)->usize = {
  let s=q.src
  let first=word_len(q.code)
@@ -597,7 +614,7 @@ fn expression(q:Builder,start depth minimum:usize,many:Bool)->usize = {
  if i==0 { return 0 }
  i=gap(s,i)
  if i<s.len && (s[i]==46 || s[i]==91) {
-  i=path(q,i,depth,many,true)
+  i=path(q,first,i,depth,many,true)
   if i==0 { return 0 }
  }
  let mut prior=0
@@ -610,7 +627,8 @@ fn expression(q:Builder,start depth minimum:usize,many:Bool)->usize = {
   if level==prior && (level==40 || level==43) { return 0 }
   prior=level
   let width=if op==86 || op==42 then 3 else if op>80 then 2 else if op==39 || op>=47 then 1 else 2
-  wrap(q,first,op)
+  let each=op>40 && op<80 && streams(q,first,word_len(q.code))
+  wrap(q,first,if each then op+100 else op)
   i=expression(q,gap(s,i+width),depth+1,if op==40 then level else level+1,(many && op==39) || op>=80)
   if i==0 { return 0 }
   finish(q,first)
@@ -792,7 +810,9 @@ pub fn compile_query(q:Query)->Bool = {
   if i==0 || word_len(parser.arena)>4096 { return false }
   parser=context(parser,d,0,0,0,false)
  }
- i<s.len && chain(parser,i,0,true,true)==s.len && word_len(q.code)<=4096
+ if i==s.len || chain(parser,i,0,true,true)!=s.len || word_len(q.code)>4096 { return false }
+ for k in 0..word_len(q.code) { word_push(q.inputs,0) }
+ true
 }
 
 fn binding_end(s:Bytes,i:usize)->usize =
@@ -852,7 +872,7 @@ fn deletion(q:Builder,start:usize)->usize = {
  while i<s.len decreases s.len-i {
   if s[i]!=46 { return 0 }
   let arg0=instruction(q,0,0)
-  i=path(q,i,0,true,false)
+  i=path(q,word_len(q.code),i,0,true,false)
   if i==0 || i==s.len { return 0 }
   finish(q,arg0)
   if s[i]==41 {

@@ -1,7 +1,7 @@
 use apps.json.query.{Query,Scope,compile_query}
 use apps.json.data.{Json,json,next_json,slurp}
 use apps.json.output.{Output,publish}
-use apps.json.summary.{Plan,prepare,summarize,summarize_array,count_only,count_file,count_stdin,finish_count}
+use apps.json.summary.{Plan,prepare,summarize,summarize_array,count_only,count_file,count_stdin,finish_count,first_chunk}
 use std.io.{FileError,read,mapped}
 use apps.json.eval.{run_filter}
 use apps.json.scan.{Batch,batch,plan,compact_value,scan_paths}
@@ -109,14 +109,6 @@ fn file_error(error:FileError)->usize = {
  7
 }
 
-// Read ahead only for a possible UTF-8 mark split across writes.
-fn first_chunk(cursor:Input)->Bytes = {
- let s=input_chunk(cursor,65536)
- let prefix=if s.len==1 && s[0]==239 then join_bytes(s,input_chunk(cursor,1)) else s
- if prefix.len==2 && prefix[0]==239 && prefix[1]==187 then join_bytes(prefix,input_chunk(cursor,1))
- else prefix
-}
-
 fn stream_stdin(q:Query,f:Output,raw:Bool)->usize = {
  let cursor=open_input("-")
  let pending=buffer()
@@ -166,8 +158,11 @@ fn counts(q:Query,f:Output,p:Plan,files:Words)->usize = {
   let i=word_get(files,n)
   scratch {
    let mut ok=false
-   if i==argc() || arg(i)=="-" then { ok=count_stdin(q,f,p) }
-   else {
+   if i==argc() || arg(i)=="-" then {
+    let error=count_stdin(q,f,p)
+    if error!=0 && error!=usize_max() { return file_error(FileError("-",error)) }
+    ok=error==0
+   } else {
     match input_data(i) {
      Ok(s) => { ok=count_file(s,q,f,p) },
      Err(error) => { return file_error(error) }
@@ -187,7 +182,7 @@ fn run_all(q:Query,f:Output,files:Words,all raw:Bool)->usize = {
  if word_len(files)==0 { word_push(files,argc()) }
  if all {
   let p=prepare(q)
-  if !raw && count_only(p) { return counts(q,f,p,files) }
+  if !raw && count_only(q,p) { return counts(q,f,p,files) }
   let b=buffer()
   if !raw { buf_push(b,91) }
   for n in 0..word_len(files) {
@@ -342,7 +337,7 @@ fn main()->usize = {
   err_line("sjq: invalid argument value")
   return 2
  }
- let q=Query(filter,words(0),word_map(),vars,Scope(vars,0,0))
+ let q=Query(filter,words(0),word_map(),vars,Scope(vars,0,0),words(0))
  if !compile_query(q) {
   err_line("sjq: invalid or unsupported filter")
   return 3

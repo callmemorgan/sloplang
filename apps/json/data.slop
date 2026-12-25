@@ -112,6 +112,7 @@ pub fn next_at(j:Json,start depth:usize)->usize = {
 // A root has no object key. Its two unused key words distinguish an
 // implicit slurp array (word 4) from an already rendered result (word 5).
 // Generated JSON is still fully parsed, but its numerical spelling is final.
+// Word 5 of a source document starts at zero. See plain_document() for 2 and 3.
 pub fn next_rendered(j:Json,start:usize)->usize = {
  let end=next_json(j,start)
  if end!=0 { word_set(j.tape,5,1) }
