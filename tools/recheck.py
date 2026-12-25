@@ -37,20 +37,21 @@ class Reply:
     checked: int
     session_ns: int
     specializations: int = 0
+    lambdas: int = 0
 
 
 def _header(line, size, files=None):
     meta = json.loads(line)
     if isinstance(meta, dict):
         counts = {"bytes", "checked", "reused"}
-        if (meta.keys() in (counts, counts | {"specializations"})
+        if (counts <= meta.keys() <= counts | {"specializations", "lambdas"}
                 and all(type(n) is int and n >= 0 for n in meta.values()) and meta["bytes"]):
             return meta
         if (isinstance(meta.get("category"), str) and isinstance(meta.get("message"), str)
                 and type(meta.get("start")) is int and type(meta.get("end")) is int
                 and 0 <= meta["start"] <= meta["end"]
                 and counts.isdisjoint(meta)
-                and {"specializations", "body", "file_span", "function"}.isdisjoint(meta)):
+                and {"specializations", "lambdas", "body", "file_span", "function"}.isdisjoint(meta)):
             if files is None:
                 if "file" not in meta and meta["end"] <= size:
                     return meta
@@ -113,7 +114,7 @@ def _exchange(process, data, timeout, files=None):
                 if not expected:
                     raise Diagnostic(meta)
                 return Reply(bytes(buf), meta["reused"], meta["checked"], perf_counter_ns() - start,
-                             meta.get("specializations", 0))
+                             meta.get("specializations", 0), meta.get("lambdas", 0))
 
 
 class Session:
@@ -178,9 +179,10 @@ class Session:
             files = None if entry is None else {**self.dependencies, entry: data}
             reply = _exchange(self.process, data, self.timeout, files)
             # A body edit can add or remove specializations, including those
-            # emitted from private generic functions in imported modules.
+            # emitted from private generic functions in imported modules. The
+            # compiler also turns each inline lambda into a function of its own.
             if (reply.reused > self.total or (reply.specializations and not self.has_generic_functions)
-                    or reply.reused + reply.checked != self.fixed + reply.specializations):
+                    or reply.reused + reply.checked != self.fixed + reply.specializations + reply.lambdas):
                 raise SessionError("invalid native function counts")
             return reply
         except Diagnostic:
@@ -244,6 +246,8 @@ def response(session, line):
                   "checked": reply.checked, "reused": reply.reused, "bytes": len(reply.output)}
         if session.has_generic_functions:
             result["specializations"] = reply.specializations
+        if reply.lambdas:
+            result["lambdas"] = reply.lambdas
         return result
     except Diagnostic as error:
         return {"ok": False, **error.fields}

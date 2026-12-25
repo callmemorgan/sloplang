@@ -216,6 +216,26 @@ class FileTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "stale"):
                 session.check("main", "a()", rev)
 
+    def test_inline_lambdas_are_counted_with_the_functions_that_hold_them(self):
+        for name, lambdas in (("commands", 1), ("pipeline", 2), ("row_error", 2), ("stream", 3),
+                              ("sum_even", 3), ("threshold", 2)):
+            with self.subTest(name=name):
+                p = Program.load(ROOT/"examples"/(name+".slop"))
+                with Session(p) as session:
+                    self.assertEqual(session.baseline.lambdas, lambdas)
+                    edit = session.check("main", p.body("main"), p.revision("main"))
+                    self.assertEqual(edit.output, session.baseline.output)
+        self.entry.write_text("type Step = fn(usize)->usize !{}\nfn run(f:Step)->usize = f(1)\n"
+                              "fn main()->usize = run(|x| x+1)\n")
+        p = Program.load(self.entry)
+        rev = p.revision("main")
+        with Session(p) as session:
+            # An edit can add or remove a lambda.
+            for body, lambdas in (("7", 0), ("run(|x| x+2)", 1), ("run(|x| x+1)+run(|x| x+2)", 2)):
+                edit = session.check("main", body, rev)
+                self.assertEqual((edit.lambdas, edit.checked + edit.reused), (lambdas, 2+lambdas))
+                self.assertEqual(edit.output, p.check("main", body, rev))
+
     def test_dependency_diagnostic_is_relative_to_its_own_source(self):
         dep = self.root / "lib.slop"
         dep.write_text("pub fn value()->usize = ".ljust(500) + "false")

@@ -496,7 +496,7 @@ Use a session to check a series of independent edits against a fixed starting po
 
 Use `build/slopc --compiler --session` for trusted compiler sources, or `build/slopc --session --file examples/first_line.slop --root . --overlay-stdin` for a regular program. Each request sends a decimal byte count, a newline and the full replacement source bytes. Imported files are read from disk again on every request.
 
-On success, the compiler returns a JSON line with `bytes`, `reused` and `checked`, followed by that many C bytes. The counts refer to emitted functions. If any are generic specializations, the header also includes their count in `specializations`. Edits can change the total. On a source error, it prints a single JSON diagnostic to stdout and leaves the baseline unchanged.
+On success, the compiler returns a JSON line with `bytes`, `reused` and `checked`, followed by that many C bytes. The counts refer to emitted functions. If any are generic specializations, the header also includes their count in `specializations`. It counts the functions made from inline lambdas in `lambdas`. Edits can change the total. On a source error, it prints a single JSON diagnostic to stdout and leaves the baseline unchanged.
 
 The first valid input sets the baseline for that process. Each session edit is independent and stays in memory. Every request parses the whole program, resolves headers again and rebuilds global effect information for ordinary programs.
 

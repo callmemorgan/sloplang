@@ -316,14 +316,18 @@ fn write_index(in self:Compiler)->Unit = {
 
 fn session_header(in self:Compiler)->Unit = {
  let mut specializations=0
+ let mut lambdas=0
  for i in 0..self.definitions.len {
-  if template_of(self.definitions[i].node.raw)!=0 { specializations=specializations+1 }
+  let d=self.definitions[i].node.raw
+  if template_of(d)!=0 then { specializations=specializations+1 }
+  else if lambda_function(d) { lambdas=lambdas+1 }
  }
  let dst=buffer()
  driver_number(dst,"{\"bytes\":",buf_size(self.output))
  driver_number(dst,",\"reused\":",self.reused)
  driver_number(dst,",\"checked\":",self.definitions.len-self.reused)
  if specializations>0 { driver_number(dst,",\"specializations\":",specializations) }
+ if lambdas>0 { driver_number(dst,",\"lambdas\":",lambdas) }
  buf_append(dst,"}\n")
  buf_write(dst)
 }

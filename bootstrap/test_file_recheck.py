@@ -51,7 +51,7 @@ class FileRecheckTests(unittest.TestCase):
         self.assertTrue(line.endswith(b"\n"), line[:120])
         return fresh, line
 
-    def check(self, source, total, *, reused=None, specializations=0):
+    def check(self, source, total, *, reused=None, specializations=0, lambdas=0):
         fresh, line = self.exchange(source, 0)
         self.assertEqual(fresh.stderr, b"")
         header = json.loads(line)
@@ -64,6 +64,8 @@ class FileRecheckTests(unittest.TestCase):
         expected = {"bytes": len(generated), "reused": reused, "checked": total - reused}
         if specializations:
             expected["specializations"] = specializations
+        if lambdas:
+            expected["lambdas"] = lambdas
         self.assertEqual(header, expected)
         return generated
 
@@ -358,8 +360,9 @@ fn main()->Unit = print_num(number(Number(7)))
         piped = STREAM.encode()
         direct = piped.replace(b"xs |> filter(|x| x>=limit) |> collect", b"collect(xs,|x| x>=limit)")
         for s in (piped, direct, piped):
-            self.run_c(self.check(s, 9, specializations=2), b"6\n3\n4\noverflow\n")
-            self.run_c(self.check(s.replace(b">=limit", b">limit"), 9, specializations=2), b"6\n4\noverflow\n")
+            self.run_c(self.check(s, 9, specializations=2, lambdas=3), b"6\n3\n4\noverflow\n")
+            strict = self.check(s.replace(b">=limit", b">limit"), 9, specializations=2, lambdas=3)
+            self.run_c(strict, b"6\n4\noverflow\n")
         self.reject(piped.replace(b" |> collect", b""), "scoped_filter", b"filter")
 
     def test_fallible_operators_rebuild_discovered_result_layouts(self):
@@ -380,8 +383,8 @@ fn main()->Unit = print_num(number(Number(7)))
         plain = captured.replace(b"|x| x+offset", b"inc")
         for _ in range(2):
             self.run_c(self.check(plain, 6), b"5\n")
-            self.run_c(self.check(captured, 7), b"11\n")
-            self.run_c(self.check(captured.replace(b"x+offset", b"x*offset"), 7), b"22\n")
+            self.run_c(self.check(captured, 7, lambdas=1), b"11\n")
+            self.run_c(self.check(captured.replace(b"x+offset", b"x*offset"), 7, lambdas=1), b"22\n")
             self.reject(captured.replace(b"x+offset", b"x+missing"), "compile", b"missing")
 
     def test_opaque_edits_recheck_the_unchanged_client(self):
