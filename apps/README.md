@@ -147,7 +147,7 @@ printf 'item-12\n' | ./slop grep -o '[0-9]+'
 - `-g` and `--iglob` support nested and repeated brace groups, and rule order still matters. Without PCRE2, `-w` can pick a shorter match at the same starting point, so `-w -o '[0-9]+\.?'` matches `12` in `12.x`.
 - Uses PCRE2 (`libpcre2-8.so.0`) for Unicode, `-P` and richer matching. Without it, the fallback uses POSIX regexes and may reject unsupported expressions.
 - Supports `-z` for compressed inputs through `libz.so.1` (gzip) and `libzstd.so.1` (Zstandard), with a default decoded limit of 256 MiB per input.
-- If a parallel search hits a read error, `grep` keeps the matches it found, reports one failing path per affected root, and exits with status 2. An ignore file that can't be read counts as a read error in every mode, including `--files`, `--stats` and `-q`. With `-q`, a match still exits with status 0 unless you also pass `--stats` or `--json`. Passing `--no-messages` hides that search diagnostic. A missing `-f` pattern file still reports an option error.
+- If a parallel search hits a read error, `grep` keeps the matches it found, reports one failing path per affected root, and exits with status 2. An ignore file that can't be read counts as a read error in every mode, including `--files`, `--stats` and `-q`. So does one `grep` can't reach, such as when you can list its folder but not enter it. A `.git` folder that's closed to you isn't an error, since nobody can tell whether it has any rules. With `-q`, a match still exits with status 0 unless you also pass `--stats` or `--json`. Passing `--no-messages` hides that search diagnostic. A missing `-f` pattern file still reports an option error.
 - Some generated files, such as `/proc/self/pagemap`, report no size and are practically endless. `grep` stops reading a file without a reported size at 64 MiB and reports `File too large`.
 - Searching a folder skips the file that receives the output, so `./slop grep foo . >> log.txt` doesn't find its own earlier results. Name the file to search it. Another hard link to it, or a link followed with `-L`, is still searched.
 - Pass `--no-mmap` when searching files that may change.
@@ -157,6 +157,8 @@ printf 'item-12\n' | ./slop grep -o '[0-9]+'
 - A `-g` glob with a slash starts from the working directory, even when you search an absolute path. A glob that matches everything, such as `-g '*'`, also includes hidden and ignored directories like `.git`. Any other glob that matches a hidden or ignored directory won't open it unless you add `--hidden` or `--no-ignore`.
 - `\p{Han}` and other script names match only that script. Use `\p{scx=Han}` to include shared punctuation, or `-P` for PCRE2's default behavior.
 - With `--null-data`, `$` and `-x` match only at the very end of a record, even if it ends with a newline. Add `-U` to match at each line inside a record. `-P` keeps PCRE2's own rule.
+- `-S` ignores case only if the pattern has a literal character and none of its literals is uppercase. Class names such as `\p{Lu}` don't count. With `-P`, any uppercase letter that isn't right after a backslash counts.
+- With `-L`, a link that leads nowhere is reported unless `-g`, `-t` or `-T` excludes it. With `-U`, `-m` finishes the last selected line and shows every match that ends on it.
 - `--json`, `--stats`, `--sortr` and `--max-depth` search a folder one file at a time. When the files aren't cached, `grep` reads the rest of the folder ahead in parallel. It can't do that with `-j1`, `--ignore-file` or a glob such as `-g 'src/*.slop'`, so those searches can be slower.
 - Slop understands UTF-16 marks along with explicit UTF-8, UTF-16 and Windows-1252 encodings. When a UTF-8 mark comes before valid UTF-8 text, a Latin-1 or Windows-1252 request keeps that text intact. Unicode and regular expression support is incomplete.
 - For filename-only searches, [`probe_files`](../bootstrap/README.md#streams-files-and-workers) can stop after a complete matching record. A partial final record cannot establish a match. UTF-16 input and complex cases keep the full-read path.
@@ -170,11 +172,11 @@ printf 'item-12\n' | ./slop grep -o '[0-9]+'
 ```
 
 - If a relative result would start with `-`, `fd` keeps a leading `./` even with `--strip-cwd-prefix` enabled. This also applies to paths inside a directory like `-folder` and to `--tracked` results.
-- `--tracked` reads Git index versions 2–4 with SHA-1 or SHA-256 layouts and works in linked worktrees. It follows symlinks to `.git` and the index, and the index must resolve to a regular file.
-- Smart case checks both the main pattern and every `--and` pattern for literal uppercase ASCII letters. Regex escapes like `\S` and capture names don't count, but a letter written as `\x41` does. An inline flag like `(?i)` still applies to its own pattern.
-- Escapes like `\w`, `\t`, and `\x41` also work inside brackets. Lazy repeats and classes like `\p{L}` need PCRE2. Lookaround, backreferences, nested classes, and class operators like `&&` give an error.
+- `--tracked` reads Git index versions 2–4 with SHA-1 or SHA-256 layouts and works in linked worktrees. It follows symlinks to `.git` and the index, and the index must resolve to a regular file. With `--show-errors`, it also reports files that a size, time or type filter couldn't inspect. Those filters leave out deleted files without a message.
+- Smart case checks both the main pattern and every `--and` pattern for literal uppercase ASCII letters. Regex escapes like `\S` and capture names don't count, but a letter written as `\x41` does. A capital outside ASCII doesn't count, so with PCRE2 both `É` and `^É` also find `é` unless you add `-s`. An inline flag like `(?i)` still applies to its own pattern.
+- Escapes like `\w`, `\t`, and `\x41` also work inside brackets. Lazy repeats, classes like `\p{L}` and inline flags like `(?x)` need PCRE2, except for `(?i)` at the start. Lookaround, backreferences, nested classes, and class operators like `&&` give an error.
 - `-g` and `-E` accept patterns like `*.{c,h}.{in,out}`. Both `fd` and `grep` reject overly large brace expansions before walking the directory.
-- `fd` can discard impossible basename globs before checking file size metadata. It uses PCRE2 when available for case-insensitive non-ASCII literal text, falling back to byte matching without PCRE2. Unicode behavior still differs on some patterns.
+- `fd` can discard impossible basename globs before checking file size metadata. In a regex, a dot, `\D` or a negated set like `[^a]` matches a whole character. Ignoring the case of a letter outside ASCII, or using one in a set like `[é日]`, needs PCRE2. Without it, `fd` matches the bytes of that letter. Unicode behavior still differs on some patterns. For example, `\d` usually finds only ASCII digits.
 - Enforces a 256 MiB limit each for the raw index and expanded names. It checks index length but does not authenticate the checksum.
 - Does not support split or sparse indexes.
 - Clamps pre-1970 timestamps to zero and evaluates relative time cutoffs in seconds.
@@ -194,6 +196,7 @@ printf 'item-12\n' | ./slop grep -o '[0-9]+'
 - If a root fails, `du` keeps scanning the other roots and exits with status 2. A JSON report records the error in that root's place, and only successful roots count toward the combined total. A root fails when it can't be measured at all, such as a missing path. A directory that can be measured but not opened keeps its own row and size, and `du` exits with status 1.
 - The last of `-h`, `--si`, `-b`, `-k` and `-m` controls how sizes are printed. `-b` always counts file lengths instead of disk blocks.
 - Use `-f` to read a saved scan without opening the paths it lists. `-E`, `-x`, and `-l` work from the saved names, device IDs, and hard-link metadata. Re-exporting with `-o -` keeps the saved tree intact and rejects those three flags. Path operands, `-j`, `-L`, and `--exclude-caches` need a live scan.
+- With `--exclude-caches`, a cache whose `CACHEDIR.TAG` can't be read stays in the total. `du` names the file and exits with status 1.
 - In `--tree` output, `--sort` orders siblings by size, name, or item count. The same ordering applies to both live scans and saved archives.
 - Does not support interactive deletion or `--exclude-kernfs`.
 - Tie order can differ.
@@ -214,7 +217,7 @@ printf '%s\n' '{"alerts":[false]}' '{"alerts":[]}' '{"alerts":[null]}' | ./slop 
 - You can put options after the filter or `-f FILE`. Add `--` before any filename or positional argument that starts with a dash.
 - Use `*` to merge objects recursively. When both objects share a key, the right value wins unless both values are objects. Assignment binds more tightly than `//`, so write `.a = (.b // 1)` to assign the fallback.
 - A single-valued object member can use a pipe, as in `{n: .items | length}`. In an update like `.items[]?.count += 1`, `?` skips values you can't iterate over. Errors in later steps still stop the filter.
-- In `test`, `n` ignores empty matches, and `p` lets a dot match a newline just like `m`. The `l` flag picks the longest match in jq, so it has no effect on this yes-or-no check.
+- In `test`, `n` ignores empty matches, and `p` lets a dot match a newline just like `m`. The `l` flag picks the longest match in jq, so it has no effect on this yes-or-no check. With the `i` flag, `\p{Lu}` and an inline `(?-i:...)` around `[[:upper:]]` can still differ from jq.
 - Without PCRE2, `test` exits with status 5 for patterns that the system engine would get wrong, and the first line of the error says why. These include the `x` flag, lookaround, possessive repeats such as `a++`, and repeated groups that contain `^`, `$` or `\b`. For text that isn't ASCII, they also include `\w`, `\b`, back references and some uses of the `i` flag.
 - A filter that is too long or nested too deeply exits with status 3 before reading any input. The limits are about 108 `.[]` stages or 54 nested `map` calls.
 - A lone low surrogate escape turns into U+FFFD. A high surrogate still needs a matching low surrogate.
