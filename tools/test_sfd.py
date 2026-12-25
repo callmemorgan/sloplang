@@ -111,12 +111,23 @@ class FinderCase(AppTests):
     NAMES = ("foo.txt", "a]b", "b.log", "b", "a\tb", "a7b", "atb", "aab", "-x", "don't", r"a\b",
              "new\nline", "end", "end\n", "x" * 200 + ".")
 
+    def check_stray_parentheses(self):
+        # A literal ) needs an escape or a class.
+        self.check_problems([(pattern, "unmatched closing parenthesis")
+                             for pattern in ("a)", ")", ")a(", "a|b)", "(a))", "(?:a))", r"\w)", "(?i)a)")])
+        table = [(pattern, ["a)", "(a)"]) for pattern in (r"a\)", "a[)]", "a[^(a]", r"(a)\)$", "(?P<n>a)[])]")]
+        self.check_names(("a)", "(a)", "b"), [*table, ("()", ["a)", "(a)", "b"])])
+        self.check_names([], [("a)", ["a)", "(a)"])], "-F")
+
 
 class PortableFinderTests(FinderCase):
     cppflags = ("-DSLOP_NO_PCRE2",)
 
     def test_folded_ranges_without_pcre(self):
         self.check_names(("a_b", "ab", "README", "a[b", "7~"), self.RANGES)
+
+    def test_stray_parentheses_without_pcre(self):
+        self.check_stray_parentheses()
 
     def test_escapes_without_pcre(self):
         self.check_names(self.NAMES, self.ESCAPES)
@@ -266,6 +277,17 @@ class FinderTests(FinderCase):
         self.check_names([], [("[ -_]*", names), ("a[A-z]b", ["a_b", "a[b"]), ("?[!A-z]", ["7~"]),
                               ("[^0-z]*", []), ("{[_-z],x}*", ["a_b", "ab", "README", "a[b"])], "-g")
         self.check_names([], [("a[Z-_]b", ["a_b", "a[b"])], "-g", "-s")
+
+    def test_stray_parentheses_are_errors(self):
+        self.check_stray_parentheses()
+        self.require_pcre()
+        # In (?x) a comment can hold one.
+        self.check_names([], [("(?x)a #)", ["a)", "(a)"])])
+
+    def test_script_names_leave_out_shared_punctuation(self):
+        self.require_pcre()
+        self.check_names(["你。.txt", "a。b.txt"], [
+            (r"\p{Han}", ["你。.txt"]), (r"^[^\p{Han}]*$", ["a。b.txt"]), (r"\p{scx=Han}", ["你。.txt", "a。b.txt"])])
 
     def test_lazy_repeats_and_unicode_classes(self):
         self.require_pcre()

@@ -11,7 +11,7 @@ use apps.grep.style.{decode_path,unescape}
 // A later expanded alternative can override an earlier exclusion.
 pub type Globs = {patterns:WordMap,rules:Words}
 pub type Args = {flags:WordMap,exprs:WordMap,paths:Words,globs:Globs,types:WordMap,strings:WordMap,requests:WordMap,definitions:WordMap,cleared:WordMap,ignores:WordMap}
-pub type Walk = {options:TreeOptions,jobs:usize,depth:usize,limit:usize,globs:Globs,types:WordMap,include:Bool,exclude:Bool,typed:Bool,fold:Bool}
+pub type Walk = {options:TreeOptions,jobs:usize,depth:usize,limit:usize,globs:Globs,types:WordMap,include:Bool,exclude:Bool,typed:Bool,fold:Bool,base:Bytes}
 
 pub fn new_args()->Args =
   Args(word_map(),word_map(),words(0),Globs(word_map(),words(0)),word_map(),word_map(),word_map(),word_map(),word_map(),word_map())
@@ -240,6 +240,9 @@ fn add_glob(args:Args,value:Bytes,fold:Bool)->Bool = {
       if !map_has(g.patterns,key) { map_put(g.patterns,key,map_len(g.patterns)) }
       word_push(g.rules,map_get(g.patterns,key))
       word_push(g.rules,mode)
+      if !neg && (key=="*" || key=="**" || key=="/**" || key=="**/*" || key=="/**/*" || key=="**/**") {
+        map_put(args.flags,"every",1)
+      }
     }
   }
   map_put(args.flags,if neg then "exclude" else "include",1)
@@ -406,13 +409,16 @@ pub fn parse_args(args:Args)->usize = {
 pub fn walk_plan(args:Args)->Walk = {
   let opts = args.flags
   let include = on(opts,"include")
+  // If a glob selects everything, no hidden or ignore rule ever decides.
+  let every = on(opts,"every")
   let mut options = tree_options()
   enable(mut options,FollowRoot)
-  if !on(opts,".") {
+  if !on(opts,".") && !every {
     enable(mut options,if include || on(opts,"typed") then SkipHiddenDirs else SkipHidden)
   }
-  // An explicit positive glob can override a file rule, not an excluded directory.
-  if !on(opts,"no-ignore") {
+  // Another positive glob can bring back a file, but the walker never asks it
+  // about a hidden or ignored directory.
+  if !on(opts,"no-ignore") && !every {
     enable_ignore(mut options,UseIgnore)
     enable_ignore(mut options,UseRgIgnore)
     if !on(opts,"no-ignore-parent") { enable_ignore(mut options,InheritIgnore) }
@@ -430,11 +436,16 @@ pub fn walk_plan(args:Args)->Walk = {
   // Explicit positive globs are file selection overrides. A negative
   // glob by itself only removes entries from the type-selected set.
   let types = if include then word_map() else args.types
-  Walk(options,map_get(opts,"j"),depth,limit,args.globs,types,include,on(opts,"exclude"),!include && on(opts,"typed"),on(opts,"glob-case-insensitive"))
+  // This is empty if the working directory no longer exists.
+  let here = real_path(".")
+  Walk(options,map_get(opts,"j"),depth,limit,args.globs,types,include,on(opts,"exclude"),!include && on(opts,"typed"),on(opts,"glob-case-insensitive"),
+    if here.len<2 then here else join_bytes(here,"/"))
 }
 
-fn strip_dot(path:Bytes)->Bytes =
-  if starts_with(path,0,"./") then path[2..path.len] else path
+// Globs with a slash start at the working directory, which is base.
+fn relative(path base:Bytes)->Bytes =
+  if starts_with(path,0,"./") then path[2..path.len]
+  else if starts_with(path,0,base) then path[base.len..path.len] else path
 
 // Freeze simple type and glob filters as (mode, glob, NUL) so workers
 // never share a mutable table. Modes 1 and 2 include and exclude a type,
@@ -563,7 +574,7 @@ fn path_match(pat path:Bytes,fold:Bool)->Bool = {
 // The last matching rule decides. A trailing slash limits a rule to
 // directories but, unlike any other slash, does not anchor it.
 fn glob_keep(w:Walk,tree:PathTree,i:usize,directory fallback:Bool)->Bool = {
-  let path = strip_dot(tree_path(tree,i))
+  let path = relative(tree_path(tree,i),w.base)
   let mut j = word_len(w.globs.rules)/2
   while j>0 decreases j {
     j = j-1
@@ -621,5 +632,5 @@ pub fn ignore_rules(args:Args)->Result[Ignored,Bytes] = {
       }
     }
   }
-  Ok(Ignored(policy,buf_take_bytes(rules)))
+  Ok(Ignored(policy,if on(opts,"every") then "" else buf_take_bytes(rules)))
 }

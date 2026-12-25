@@ -5,7 +5,7 @@ use apps.grep.query.{Query,prepare}
 use apps.grep.search.{Search,plan,print_name,search,search_decoded,search_mapped,complete_prefix}
 use apps.grep.report.{Totals,totals,report,finish_report}
 use apps.grep.stream.{streamable,stream_lines}
-use std.tree.{EntryKind,TreeOption,entry_kind,tree_is,mode_kind,is_kind,snapshot,inspect_root}
+use std.tree.{EntryKind,TreeOption,tree_depth_limit,entry_kind,tree_is,mode_kind,is_kind,snapshot,inspect_root}
 use std.ignore.{ignore_flags,filtered_snapshot}
 use std.io.{FileError,mapped,read}
 use std.fs.{last_file_walk}
@@ -185,6 +185,21 @@ fn search_root(run:Run,args:Args,w:Walk,q:Query,root:Bytes,implicit many prior:B
   Ok(Status(found,failed))
 }
 
+// Did the filters leave nothing to search? This runs only after a miss. A
+// look near the top nearly always finds a file. If not, list the whole tree.
+fn none_selected(run:Run,args:Args,q:Query)->Result[Bool,Bytes] = {
+  let opts = args.flags
+  let depth = if map_has(opts,"d") then map_get(opts,"d") else tree_depth_limit()
+  map_put(opts,"files",1)
+  map_put(opts,"q",1)
+  for pass in 0..2 {
+    map_put(opts,"d",if pass==0 && depth>2 then 2 else depth)
+    let status = search_root(run,args,walk_plan(args),q,".",true,false,false)?
+    if status.found { return Ok(false) }
+  }
+  Ok(true)
+}
+
 fn run(args:Args)->Result[usize,Bytes] !{args,alloc,io,state,fs,parallel,clock} = {
   let opts = args.flags
   let w = walk_plan(args)
@@ -219,6 +234,12 @@ fn run(args:Args)->Result[usize,Bytes] !{args,alloc,io,state,fs,parallel,clock} 
     if on(opts,"q") && found && !details { return Ok(0) }
   }
   if details { finish_report(config.stats,config.json) }
+  // Otherwise a mistyped glob or type looks like proof that nothing matches.
+  if implicit && !piped && !found && !failed && !on(opts,"files") && (!map_has(opts,"m") || on(opts,"m")) &&
+      (!q.empty || q.invert) && none_selected(config,args,q)? {
+    if config.messages { err_line("sgrep: no files were searched. A filter or an ignore rule may have excluded them all.") }
+    return Ok(2)
+  }
   Ok(if failed then 2 else if found then 0 else 1)
 }
 

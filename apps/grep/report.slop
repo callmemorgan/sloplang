@@ -1,5 +1,5 @@
 use apps.grep.events.{Events,Stats,events,begin_file,start_line,submatch,finish_line,end_file,summary}
-use apps.grep.query.{Query,Hit,for_text,next_hit,following}
+use apps.grep.query.{Query,Hit,for_text,next_hit,following,next_row}
 use apps.grep.search.{Search,search_decoded,line_text,text_prefix}
 
 // The serial driver owns one accumulator for the whole invocation. File
@@ -29,7 +29,7 @@ pub fn finish_report(t:Totals,json:Bool)->Unit = {
 }
 
 type Counts = {printed:Bool,searched:usize,lines:usize,matches:usize,limited:Bool}
-type Block = {stop:usize,height:usize,found:Bool,hits:usize,cursor:Hit}
+type Block = {stop:usize,height:usize,found:Bool,hits:usize,cursor:Hit,joined:Bool}
 
 fn through(s:Bytes,start:usize,delim:u8)->usize = {
   let end=find_byte(s,start,delim)
@@ -55,16 +55,19 @@ fn line_hits(w:Words,q:Query,body:Bytes,terminated store:Bool,stop:usize)->Block
     h=following(q,body,h)
     if !h.found { break }
   }
-  Block(stop,1,first.found,hits,h)
+  Block(stop,1,first.found,hits,h,false)
 }
 
 // Use the same matcher and zero-width progress rule as ordinary search.
 // A span can extend the block to cover several complete physical lines.
 // A later match starting on the last of those lines joins the same event.
-fn wide_hits(w:Words,q:Query,data:Bytes,start limit:usize,delim:u8,first:Hit,store:Bool)->Block = {
+// If joined, first is an empty match right where the previous one ended. It
+// selects this line, but there is no match to report.
+fn wide_hits(w:Words,q:Query,data:Bytes,start limit:usize,delim:u8,first:Hit,joined store:Bool)->Block = {
   word_truncate(w,0)
   let mut stop=through(data,start,delim)
-  let mut h=first
+  let mut h=if joined then following(q,data,first) else first
+  let mut next=false
   let mut hits=0
   while h.found && h.start<stop && (q.invert || hits<limit) decreases data.len-h.start {
     if store { remember(w,h) }
@@ -72,12 +75,14 @@ fn wide_hits(w:Words,q:Query,data:Bytes,start limit:usize,delim:u8,first:Hit,sto
     if h.end>stop {
       stop=if data[h.end-1]==delim then h.end else through(data,h.end,delim)
     }
-    h=following(q,data,h)
+    let end=h.end
+    h=next_row(q,data,h,delim)
     if !h.found { break }
+    next=h.end==end
   }
   let tail=if data[stop-1]==delim then 0 else 1
   let height=count_byte(data[start..stop],delim)+tail
-  Block(stop,height,hits!=0,hits,h)
+  Block(stop,height,hits!=0 || (joined && (q.invert || limit>0)),hits,h,next)
 }
 
 fn emit(e:Events,job:Search,q:Query,data body:Bytes,start stop n:usize,w:Words,context:Bool)->Unit = {
@@ -124,6 +129,7 @@ fn scan(e:Events,job:Search,data:Bytes,json stdin:Bool)->Counts = {
   let w=words(0)
   let lead=words(0)
   let mut h=if q.multiline then next_hit(q,data,0) else Hit(false,0,0,0)
+  let mut joined=false
   let mut printed=false
   let mut lines=0
   let mut matches=0
@@ -140,9 +146,10 @@ fn scan(e:Events,job:Search,data:Bytes,json stdin:Bool)->Counts = {
     // A final NUL record is matched with a logical terminator even when
     // the last NUL is absent. Its JSON lines field still uses the source.
     let null_tail=f.delim==0 && end==data.len
-    let block=if q.multiline then wide_hits(w,q,data,pos,job.max-hits,f.delim,h,emit_json)
+    let block=if q.multiline then wide_hits(w,q,data,pos,job.max-hits,f.delim,h,joined,emit_json)
       else line_hits(w,q,body,end<data.len || null_tail,emit_json,stop)
     h=block.cursor
+    joined=block.joined
     let take=block.found!=q.invert && (!pass || q.invert || hits<job.max || null_tail)
     if emit_json && !printed && (take || pass) {
       begin_file(e)
@@ -151,7 +158,7 @@ fn scan(e:Events,job:Search,data:Bytes,json stdin:Bool)->Counts = {
     if take then {
       if emit_json && job.before>0 { before(e,job,q,data,pos,n,last,lead) }
       if hits<job.max then {
-        hits=hits+(if q.multiline && !q.invert then block.hits else 1)
+        hits=hits+(if q.multiline && !q.invert && block.hits>1 then block.hits else 1)
         trailing=if show then job.after else 0
       } else if trailing>0 { trailing=trailing-1 }
       match_end=block.stop

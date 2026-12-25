@@ -232,6 +232,28 @@ class SearchReportTests(AppTests):
         self.assertEqual((stats["matched_lines"], stats["matches"]), (2, 1))
         self.assertEqual(self.stats(*args, data=data)[:4], [1, 2, 1, 1])
 
+    def test_multiline_reports_lines_selected_by_an_empty_match(self):
+        data = b"a\n\n\n\nb\n\n\nc\n"
+        docs, stats = self.events("-U", r"^\s*$", data=data)
+        rows = [doc["data"] for doc in docs[1:-1]]
+        self.assertEqual([(row["line_number"], row["absolute_offset"], row["lines"]["text"], len(row["submatches"]))
+                          for row in rows], [(2, 2, "\n\n", 1), (4, 4, "\n", 0), (6, 7, "\n", 1), (7, 8, "\n", 0)])
+        self.assertEqual((stats["matched_lines"], stats["matches"]), (5, 2))
+        self.assertEqual(self.stats("-U", r"^\s*$", data=data)[:2], [2, 5])
+        docs, stats = self.events("-Um2", r"^\s*$", data=data)
+        self.assertEqual((len(docs), stats["matched_lines"], stats["matches"]), (4, 3, 1))
+        docs, stats = self.events("-U", r"^\s*", data=data)
+        self.assertEqual([(doc["data"]["line_number"], len(doc["data"]["submatches"])) for doc in docs[1:-1]],
+                         [(1, 1), (2, 1), (5, 0), (6, 1), (8, 0)])
+        self.assertEqual((stats["matched_lines"], stats["matches"]), (8, 3))
+        # A match later on such a line is reported as usual.
+        docs, stats = self.events("-U", r"^\s*|b", data=b"a\n\nxb\n")
+        self.assertEqual(docs[3]["data"]["submatches"], [{"match": {"text": "b"}, "start": 1, "end": 2}])
+        self.assertEqual((stats["matched_lines"], stats["matches"]), (3, 3))
+        docs, stats = self.events("-Uv", r"^\s*$", data=data)
+        self.assertEqual([doc["data"]["line_number"] for doc in docs[1:-1]], [1, 5, 8])
+        self.assertEqual((stats["matched_lines"], stats["matches"]), (3, 0))
+
     def test_summary_only_modes_count_all_inputs(self):
         self.write("left", b"x x\n")
         self.write("right", b"x")

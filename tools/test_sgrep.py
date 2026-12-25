@@ -766,6 +766,86 @@ class GrepTests(AppTests):
                     found = self.invoke(*mode, *args, ".", status=0 if expected else 1)
                     self.assertEqual(sorted(found.decode().splitlines()), ["./" + name for name in expected])
 
+    def test_globs_with_a_slash_start_at_the_working_directory(self):
+        for name in ("src/a.ts", "src/gen/g.ts", "web/src/s.ts", "web/w.ts"):
+            self.write(name, b"TODO\n")
+        root = str(self.root.resolve())
+        src, web = ["src/a.ts", "src/gen/g.ts"], ["web/src/s.ts", "web/w.ts"]
+        for cwd, operand, glob, expected in (
+            (".", "", "src/**", src), (".", "", "/src/*.ts", src[:1]), (".", "/", "src/*.ts", src[:1]),
+            (".", "/src", "!src/gen/**", src[:1]), (".", "", "!/src/", web), (".", "", "**/src/*.ts", ["src/a.ts", web[0]]),
+            (".", "", root + "/src/*.ts", []), ("web", "", "/w.ts", web[1:]), ("web", "", "src/*.ts", web[:1]),
+            ("web", "/src", "src/*.ts", []), ("web", "/web/../src", "../src/*.ts", ["web/../src/a.ts"]),
+            ("/", "", root + "/src/*.ts", src[:1]), ("/", "", root[1:] + "/src/**", src),
+        ):
+            for mode in (("--files",), ("-l", "TODO")):
+                with self.subTest(cwd=cwd, operand=operand, glob=glob, mode=mode):
+                    run = subprocess.run([self.exe, "--sort", "path", *mode, root + operand, "-g", glob], cwd=self.root / cwd,
+                                         stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+                    self.assertEqual((run.returncode, run.stdout.decode(), run.stderr),
+                                     (0 if expected else 1, "".join(f"{root}/{name}\n" for name in expected), b""))
+
+    def test_searches_work_from_a_deleted_directory(self):
+        self.write("d/src/f", b"x\n")
+        for args, expected in ((("x",), "x\n"), (("x", "-g", "src/*"), "x\n"), (("-l", "x", f"{self.root}/d"), "{}/d/src/f\n"),
+                               (("--files", "-g", "**/src/*", f"{self.root}/d"), "{}/d/src/f\n")):
+            with self.subTest(args=args):
+                (self.root / "gone").mkdir()
+                run = subprocess.run(["sh", "-c", 'rmdir ../gone && exec "$0" "$@"', self.exe, *args], cwd=self.root / "gone",
+                                     input=b"x\n", capture_output=True, timeout=10)
+                self.assertEqual((run.returncode, run.stdout.decode(), run.stderr), (0, expected.format(self.root), b""))
+
+    def test_a_glob_for_everything_overrides_hidden_and_ignored_directories(self):
+        (self.root / ".git").mkdir()
+        self.write(".gitignore", b"node_modules/\n")
+        self.write("rules", b"web\n")
+        for name in (".env", ".github/ci.yml", "node_modules/left/i.js", "src/a.css", "src/a.js", "web/w.js"):
+            self.write(name, b"TODO\n")
+        everything = [".env", ".github/ci.yml", "node_modules/left/i.js", "src/a.css", "src/a.js", "web/w.js"]
+        for globs, expected in (
+            (("*",), everything), (("**",), everything), (("**/*",), everything), (("/**",), everything),
+            (("{*,x}", "!.github"), everything[:1] + everything[2:]), (("!*.css", "*"), everything),
+            (("*", "!*.css"), [name for name in everything if name != "src/a.css"]),
+            (("*", "!web/"), everything[:-1]), (("*.js",), ["src/a.js", "web/w.js"]), (("/*",), [".env"]),
+        ):
+            for flags in ((), ("-tcss",), ("-j1",), ("--sort", "path", "--max-depth", "9")):
+                with self.subTest(globs=globs, flags=flags):
+                    found = self.invoke("-l", *flags, *(arg for glob in globs for arg in ("-g", glob)), "TODO", ".")
+                    self.assertEqual(sorted(found.decode().splitlines()), ["./" + name for name in expected])
+        self.assertEqual(self.invoke("--ignore-file", "rules", "-g", "*", "-c", "TODO", "."  # nothing is left out
+                                     ).count(b":1\n"), len(everything))
+        self.assertEqual(self.invoke("--ignore-file", "rules", "-g", "*.js", "-l", "TODO", "."), b"./src/a.js\n")
+
+    def test_filters_that_leave_no_file_to_search_are_reported(self):
+        self.write("src/deep/er/b.md", b"TODO\n")
+        self.write("src/a.ts", b"TODO\n")
+        self.write(".hidden/only", b"TODO\n")
+        self.write("src/none", b"")
+        problem = b"sgrep: no files were searched. A filter or an ignore rule may have excluded them all.\n"
+        none = ("-g", "source/**")
+        for cwd, args, expected in (
+            (".", ("TODO", *none), 2), (".", ("TODO", "-tpy"), 2), (".", ("TODO", "--max-depth", "1"), 2),
+            (".", ("-q", "TODO", *none), 2), (".", ("-l", "TODO", *none), 2), (".", ("-vc", "TODO", *none), 2),
+            (".", ("--files-without-match", "TODO", *none), 2), (".", ("--sort", "path", "TODO", *none), 2),
+            (".hidden/..", ("TODO", "-g", "!src"), 2),
+            (".", ("NOPE", "-g", "*.md", "--max-depth", "3"), 2), (".", ("NOPE", "-g", "*.md", "--max-depth", "4"), 1),
+            # A search that opened a file is an ordinary miss, however deep that file is.
+            (".", ("NOPE",), 1), (".", ("NOPE", "-g", "*.md"), 1), (".", ("TODO", "--max-filesize", "1"), 1),
+            # Naming a path, listing files and asking for no match are no searches gone wrong.
+            (".", ("TODO", ".", *none), 1), (".", ("TODO", "src", *none), 1), (".", ("--files", *none), 1),
+            (".", ("-m0", "TODO", *none), 1), (".", ("-f", "src/none", *none), 1),
+        ):
+            for quiet in ((), ("--no-messages",)):
+                with self.subTest(args=args, quiet=quiet):
+                    run = subprocess.run([self.exe, *quiet, *args], cwd=self.root / cwd, stdin=subprocess.DEVNULL,
+                                         capture_output=True, timeout=10)
+                    self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                     (expected, b"", problem if expected == 2 and not quiet else b""))
+        run = subprocess.run([self.exe, "--json", "TODO", *none], cwd=self.root, stdin=subprocess.DEVNULL,
+                             capture_output=True, timeout=10)
+        self.assertEqual((run.returncode, run.stderr, run.stdout.count(b'"searches":0,')), (2, problem, 1))
+        self.assertEqual(self.invoke("TODO", *none, data=b"no\n", status=1), b"")
+
     def test_case_folded_literal_alternatives_and_line_boundaries(self):
         data = b"Alpine\nBERRY RED\nquiet\nred pepper\nother\n"
         args = ("-i", "-e", "alPine", "-e", "berry red", "-e", "other")
@@ -1058,6 +1138,24 @@ class GrepTests(AppTests):
                 self.assertEqual(self.invoke("-U", expr, data=data), b"#!x\nx\n")
                 self.assertEqual(self.invoke("--engine=auto", expr, data=data, status=1), b"")
                 self.assertEqual(self.invoke("-Pc", "--include-zero", expr, data=data, status=1), b"0\n")
+
+    def test_multiline_selects_a_line_by_an_empty_match_after_a_line_break(self):
+        self.require_pcre()
+        data = b"a\n\n\n\nb\n\n\nc\n"
+        blank, every = b"2:\n3:\n4:\n6:\n7:\n", b"1:a\n2:\n3:\n4:\n5:b\n6:\n7:\n8:c\n"
+        for args, expected in (
+            ((r"^\s*$",), blank), ((r"^\s*",), every), (("-v", r"^\s*$"), b"1:a\n5:b\n8:c\n"),
+            (("-vo", r"^\s*$"), b"1:a\n5:b\n8:c\n"), (("-vc", r"^\s*$"), b"3\n"), ((r"a\n|$",), every),
+            (("-C1", r"^\s*$"), b"1-a\n2:\n3:\n4:\n5-b\n6:\n7:\n8-c\n"),
+            (("-b", r"^\s*$"), b"2:2:\n3:3:\n4:4:\n6:7:\n7:8:\n"),
+            # It is no match of its own, so nothing replaces it. The line still appears.
+            (("-c", r"^\s*$"), b"2\n"), (("-IN", "-r", "X", r"^\s*"), b"Xa\nXb\nXc\n"),
+            (("-IN", "-M9", "-r", "X", r"^\s*"), b"Xa\nXb\nXc\n"), (("-IN", "-r", "X", r"^\n+|b"), b"XX\nX\n"),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(self.invoke("-Un", *args, data=data), expected)
+        self.assertEqual(self.invoke("-Uno", r"^\s*c?", data=data), b"8:c\n")
+        self.assertEqual(self.invoke("-Uvn", r"^\s*$", data=b"a\r\n\r\n\r\nb"), b"1:a\r\n4:b\n")
 
     def test_multiline_vimgrep_rows_show_the_replacement(self):
         self.require_pcre()

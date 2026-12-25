@@ -1,6 +1,7 @@
 // Normalize the default syntax before handing a pattern to the engine.
 // An explicit -P or --engine auto permits PCRE2 extensions. Keep errors
 // typed so malformed input can't silently select a different language.
+use std.pcre.{perl_pattern}
 
 pub fn metacharacters()->Bytes !{} = ".^$*+?()[]{}|\\"
 
@@ -89,9 +90,10 @@ fn posix(name:Bytes)->Bytes !{} = {
   if name=="xdigit" then "0-9A-Fa-f" else ""
 }
 
-// Common long names of Unicode general categories. Other properties
-// (including scripts) go to the Unicode engine unchanged.
-fn property(name:Bytes)->Bytes !{} = {
+// Common long names of Unicode general categories. In PCRE2 a plain script
+// name also stands for punctuation that several scripts share. Ask for the
+// characters of that script alone. Other properties stay as they are.
+fn property(name:Bytes)->Bytes !{alloc,state} = {
   if ascii_eq(name,"Letter") { return "L" }
   if ascii_eq(name,"Uppercase_Letter") || ascii_eq(name,"UppercaseLetter") { return "Lu" }
   if ascii_eq(name,"Lowercase_Letter") || ascii_eq(name,"LowercaseLetter") { return "Ll" }
@@ -102,7 +104,12 @@ fn property(name:Bytes)->Bytes !{} = {
   if ascii_eq(name,"Mark") { return "M" }
   if ascii_eq(name,"Symbol") { return "S" }
   if ascii_eq(name,"Punctuation") { return "P" }
-  if ascii_eq(name,"Other") then "C" else name
+  if ascii_eq(name,"Other") { return "C" }
+  let script = join_bytes("sc=",name)
+  match perl_pattern(join_bytes("\\p{",join_bytes(script,"}")),false) {
+    Ok(valid) => script,
+    Err(problem) => name
+  }
 }
 
 // PCRE2 wants a zero-width test for each named boundary. An empty result
@@ -217,6 +224,7 @@ fn normalize(s:Bytes,pcre extended allow_lf dotall bytes:Bool)->Result[Normal,By
       } else if contains("pP",e) && i<s.len && s[i]==123 then {
         let end = find_byte(s,i+1,125)
         if end==s.len || end==i+1 { return Err("incomplete Unicode property") }
+        if s[i+1]==94 { return Err("use \\P{...} to negate a Unicode property (or -P for PCRE2)") }
         vec_extend(mut dst,s[start..i+1])
         vec_extend(mut dst,property(s[i+1..end]))
         vec_push(mut dst,125)

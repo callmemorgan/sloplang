@@ -582,6 +582,11 @@ pub fn following(q:Query,s:Bytes,h:Hit)->Hit = {
   if h.end==s.len then Hit(false,s.len,s.len,h.end) else next_hit(q,s,h.end+1)
 }
 
+// To choose lines, accept an empty match where the previous one ended with a
+// line break. It may be the only match on the next line.
+pub fn next_row(q:Query,s:Bytes,h:Hit,delim:u8)->Hit =
+  if h.start<h.end && h.end<s.len && s[h.end-1]==delim then next_hit(q,s,h.end) else following(q,s,h)
+
 // A yes/no word test can stop at the first valid literal. When the two
 // alternatives begin with different bytes they cannot compete for the
 // same start position, so no longest-match tiebreaker is necessary.

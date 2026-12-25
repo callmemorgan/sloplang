@@ -1,5 +1,5 @@
 use apps.grep.options.{Args,on,text_opt}
-use apps.grep.query.{Query,Hit,next_hit,following,selected,find_literal,find_set,for_text,sequence_hit,count_folded}
+use apps.grep.query.{Query,Hit,next_hit,following,next_row,selected,find_literal,find_set,for_text,sequence_hit,count_folded}
 use apps.grep.render.{Format,Extent,expansion,plain,render,rendered_size,render_hits,render_limited,measure,replaced,show_copy,Rewrite,measure_replacement,show_replacement}
 use apps.grep.style.{blanks,path_text,field_number,paint,reset_color,match_color}
 
@@ -573,6 +573,7 @@ fn multiline(job:Search,path data:Bytes,emit prior:Bool)->usize = {
   let mut block = 0
   let pass = emit && job.pass
   let context = emit && (job.before>0 || job.after>0)
+  let spans = !q.invert && (f.only || f.vim || f.format.replace)
   while pos<data.len decreases data.len-pos {
     n = n+1
     let row = n
@@ -634,13 +635,15 @@ fn multiline(job:Search,path data:Bytes,emit prior:Bool)->usize = {
           }
         }
       }
-      h = following(q,data,h)
+      h = next_row(q,data,h,f.delim)
+      let bare = spans && h.found && h.end==cover
+      if bare { h=following(q,data,h) }
       // If a replacement swallowed a newline, append the next matching
       // row directly. Nonmatching lines never get pulled into the group.
-      if rewrite && cover>end && cover<data.len && hits<job.max && h.found && h.start<data.len {
+      if rewrite && cover>end && cover<data.len && hits<job.max && (bare || (h.found && h.start<data.len)) {
         let boundary = find_byte(data,cover,f.delim)
-        if h.start<=boundary && !stream && !f.vim then { joins=true }
-        else if h.start<=boundary {
+        if !bare && h.start<=boundary && !stream && !f.vim then { joins=true }
+        else if bare || h.start<=boundary {
           end = boundary
           n = n+1
         }

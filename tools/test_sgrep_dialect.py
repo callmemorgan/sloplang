@@ -168,6 +168,26 @@ class GrepDialectTests(DialectCase):
             with self.subTest(expr=expr):
                 self.invoke(expr, data=data, status=2)
 
+    def test_script_names_leave_out_shared_punctuation(self):
+        self.require_pcre()
+        data = "你好,世界。\nコード「テスト」、ー\nonly 、。\nПривет ⷮ\n".encode()
+        for expr, expected in ((r"\p{Han}+", "1:你好\n1:世界\n"), (r"\p{hani}+", "1:你好\n1:世界\n"),
+                               (r"\p{Katakana}+", "2:コ\n2:ド\n2:テスト\n"), (r"\p{Cyrillic}+", "4:Привет\n4:ⷮ\n"),
+                               (r"\p{sc=Han}+", "1:你好\n1:世界\n"), (r"[^\P{Han}你]", "1:好\n1:世\n1:界\n"),
+                               (r"\p{scx=Han}+", "1:你好\n1:世界。\n2:「\n2:」、\n3:、。\n"),
+                               (r"\p{Common}+", "1:,\n1:。\n2:ー\n2:「\n2:」、ー\n3: 、。\n4: \n"),
+                               (r"\p{Letter}+", "1:你好\n1:世界\n2:コード\n2:テスト\n2:ー\n3:only\n4:Привет\n"),
+                               (r"\p{Lu}", "4:П\n"), (r"\p{Uppercase}", "4:П\n")):
+            for flags in ((), ("--engine=auto",), ("-U",)):
+                with self.subTest(expr=expr, flags=flags):
+                    self.assertEqual(self.invoke("-no", *flags, expr, data=data).decode(), expected)
+        self.assertEqual(self.invoke("-c", r"\p{Han}", data=data), b"1\n")
+        self.assertEqual(self.invoke("-Pc", r"\p{Han}", data=data), b"3\n")
+        # PCRE2 also negates a property with ^. In the default syntax that is \P.
+        for expr in (r"\p{^Han}", r"[\P{^Han}]"):
+            self.invoke(expr, data=data, status=2)
+        self.assertEqual(self.invoke("-Pc", r"^\P{^Han}", data=data), b"1\n")
+
     def test_auto_prefers_default_syntax_and_last_engine_wins(self):
         self.require_pcre()
         data = "café 東京 tea\n".encode()
