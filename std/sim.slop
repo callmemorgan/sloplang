@@ -148,21 +148,18 @@ fn runs(s:Sim,what path:Bytes)->Bool !{alloc,state} = {
   false
 }
 
-// A full disk still lets a program read, empty and remove files.
-fn needs_space(what:Bytes)->Bool !{} =
-  !starts_with(what,0,"read") && !starts_with(what,0,"move missing") && what!="empty" && what!="remove"
-
-// Try one file operation. Zero means that it worked.
-fn attempt(s:Sim,what path:Bytes)->usize !{alloc,state} = {
+// Try one file operation. Zero means that it worked. A full disk only stops one that
+// needs space, so a program can still read, empty and remove files.
+fn attempt(s:Sim,what path:Bytes,space:Bool)->usize !{alloc,state} = {
   if !runs(s,what,path) { return 5 }
   let good=value(s.good)
   if good>0 { word_set(s.good,0,good-1) }
   let fills=good==1 && word_get(s.code,1)==1
   if fills { word_set(s.trouble,broken(),28) }
   let mut code=if good==1 && !fills then value(s.code) else word_get(s.trouble,broken())
-  if (good!=1 || fills) && code==28 && !needs_space(what) { code=0 }
+  if (good!=1 || fills) && code==28 && !space { code=0 }
   if code==0 && chance(s,failures()) {
-    code=if needs_space(what) && pick(s,2)==1 then 28 else 5
+    code=if space && pick(s,2)==1 then 28 else 5
     if word_get(s.trouble,lasting())==1 { word_set(s.trouble,broken(),code) }
   }
   note(s,what,path,code)
@@ -285,7 +282,7 @@ fn write(s:Sim,file:usize,name data:Bytes)->usize !{alloc,state} = {
   for i in 0..2 {
     let end=if i==0 then cut else data.len
     if end>(if i==0 then 0 else cut) {
-      let code=attempt(s,"write",name)
+      let code=attempt(s,"write",name,true)
       if code!=0 { return code }
       text_set(s.texts,file,data[0..end])
       word_set(s.synced,file,0)
@@ -299,7 +296,7 @@ fn exists(s:Sim,path:Bytes)->Bool !{state} = map_has(s.names,path) && word_get(s
 fn contents(s:Sim,path:Bytes)->Bytes !{alloc,state} = text_get(s.texts,word_get(s.shown,map_get(s.names,path))-1)
 
 pub fn load_sim(s:Sim,path:Bytes)->Result[Bytes,FileError] !{alloc,state} = {
-  let code=attempt(s,if exists(s,path) then "read" else "read missing",path)
+  let code=attempt(s,if exists(s,path) then "read" else "read missing",path,false)
   if code!=0 { return Err(FileError(path,code)) }
   if exists(s,path) then Ok(contents(s,path)) else Err(FileError(path,2))
 }
@@ -326,7 +323,7 @@ fn unused(s:Sim,path:Bytes)->Bytes !{alloc,state} = {
   let mut name=""
   for tries in 0..usize_max() {
     name=join_bytes(folder(path),join_bytes(".slop-",join_bytes(number_text(number),".tmp")))
-    if !exists(s,name) { break }
+    if name!=path && !exists(s,name) { break }
     number=number+1
   }
   name
@@ -337,7 +334,7 @@ fn unused(s:Sim,path:Bytes)->Bytes !{alloc,state} = {
 pub fn save_sim(s:Sim,path data:Bytes)->Result[Unit,ReplaceError] !{alloc,state} = {
   if path=="" { return Err(NotReplaced(FileError(path,22))) }
   let name=unused(s,path)
-  let mut code=attempt(s,"create",name)
+  let mut code=attempt(s,"create",name,true)
   if code!=0 { return Err(NotReplaced(FileError(path,code))) }
   let file=new_file(s)
   let own=slot(s,name)
@@ -345,21 +342,21 @@ pub fn save_sim(s:Sim,path data:Bytes)->Result[Unit,ReplaceError] !{alloc,state}
   point(s,own,file+1,own,file+1)
   let mut unsure=false
   code=write(s,file,name,data)
-  if code==0 { code=attempt(s,"sync",name) }
+  if code==0 { code=attempt(s,"sync",name,true) }
   if code==0 {
     sync_file(s,file)
-    code=attempt(s,"rename to",path)
+    code=attempt(s,"rename to",path,true)
     unsure=code==5
     let lost=!crashed(s) && happened(s,code)
     if code==0 || lost { point(s,own,0,target,file+1) }
     if code==0 {
-      code=attempt(s,"sync folder of",path)
+      code=attempt(s,"sync folder of",path,true)
       if code!=0 { return Err(DurabilityUnknown(FileError(path,code))) }
       sync_folder(s,path)
       return Ok()
     }
   }
-  if attempt(s,"remove",name)==0 { point(s,own,0,own,0) }
+  if attempt(s,"remove",name,false)==0 { point(s,own,0,own,0) }
   if unsure then Err(DurabilityUnknown(FileError(path,code))) else Err(NotReplaced(FileError(path,code)))
 }
 
@@ -368,7 +365,7 @@ pub fn save_sim(s:Sim,path data:Bytes)->Result[Unit,ReplaceError] !{alloc,state}
 // damage, such as leaving zeros in the file.
 pub fn overwrite_sim(s:Sim,path data:Bytes)->Result[Unit,ReplaceError] !{alloc,state} = {
   if path=="" { return Err(NotReplaced(FileError(path,22))) }
-  let mut code=attempt(s,"empty",path)
+  let mut code=attempt(s,"empty",path,!exists(s,path))
   if code==0 {
     let target=slot(s,path)
     if word_get(s.shown,target)==0 {
@@ -386,7 +383,7 @@ pub fn overwrite_sim(s:Sim,path data:Bytes)->Result[Unit,ReplaceError] !{alloc,s
 // Remove a file. The result is zero or a system error. A power failure can bring the
 // file back, because this doesn't sync the folder.
 pub fn remove_sim(s:Sim,path:Bytes)->usize !{alloc,state} = {
-  let code=attempt(s,"remove",path)
+  let code=attempt(s,"remove",path,false)
   if code!=0 { return code }
   if !exists(s,path) { return 2 }
   let name=slot(s,path)
@@ -398,7 +395,7 @@ pub fn remove_sim(s:Sim,path:Bytes)->usize !{alloc,state} = {
 // The result is zero or a system error. A power failure can undo this.
 pub fn move_sim(s:Sim,path to:Bytes)->usize !{alloc,state} = {
   let there=exists(s,path)
-  let code=attempt(s,join_bytes(if there then "move " else "move missing ",join_bytes(path," to")),to)
+  let code=attempt(s,join_bytes(if there then "move " else "move missing ",join_bytes(path," to")),to,there)
   if crashed(s) || code!=0 && !(there && happened(s,code)) { return code }
   if to=="" || !there { return 2 }
   let own=slot(s,path)

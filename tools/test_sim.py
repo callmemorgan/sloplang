@@ -155,7 +155,7 @@ fn main()->Unit = {
 """
 
 FACTS = """use std.fs.{ReplaceError}
-use std.sim.{Sim,sim,crash_after,crashed,fail_after,restart,cut_power,calm,files,fill_after,pick,place,peek,work,times,now,wait,set_clock,trace,load_sim,save_sim,overwrite_sim,move_sim,remove_sim}
+use std.sim.{Sim,sim,crash_after,crashed,fail_after,restart,cut_power,calm,files,fill_after,steps,pick,place,peek,work,times,now,wait,set_clock,trace,load_sim,save_sim,overwrite_sim,move_sim,remove_sim}
 
 fn put(s:Sim,path data:Bytes)->Unit = match save_sim(s,path,data) {
   Ok => print_line("saved"),
@@ -328,6 +328,38 @@ fn main()->Unit = {
       }
     }
     print_num(bad)
+  } else if fact=="named like a new file" {
+    // The new file needs a name other than the one that it replaces in the end.
+    crash_after(s,2)
+    put(s,".slop-0.tmp","text")
+    restart(s)
+    show(s)
+  } else if fact=="full disk and names" {
+    // Neither the name of a file nor the way to create it matters on a full disk.
+    place(s,"missing report","1")
+    place(s,"report","2")
+    fill_after(s,0)
+    print_num(move_sim(s,"report","a"))
+    print_num(move_sim(s,"missing report","b"))
+    put(s,"c","")
+    match overwrite_sim(s,"d","") {
+      Ok => print_line("saved"),
+      Err(e) => print_line("not saved")
+    }
+    match overwrite_sim(s,"report","") {
+      Ok => print_line("saved"),
+      Err(e) => print_line("not saved")
+    }
+    show(s)
+  } else if fact=="full at any step" {
+    // Every step of a save needs space, apart from the removal of the new file.
+    for i in 0..7 {
+      let t=sim(0)
+      fill_after(t,i)
+      put(t,"b","text")
+      print_num(steps(t))
+      show(t)
+    }
   } else if fact=="old versions" {
     // Only the last version takes memory, even if another folder is never synced or the
     // power fails before each new version is safe.
@@ -601,6 +633,10 @@ class SimTests(unittest.TestCase):
             "one name each": "0\n",
             "taken": "0\ninbox 2\nwork 1\n",
             "same choices": "0\n",
+            "named like a new file": "not saved\n.slop-1.tmp te\n",
+            "full disk and names": "28\n28\nnot saved\nnot saved\nsaved\nmissing report 1\nreport \n",
+            "full at any step": "not saved\n1\nnot saved\n3\nnot saved\n4\nnot saved\n5\nnot saved\n6\n"
+                                "not saved\n6\nb text\nsaved\n6\nb text\n",
             "lost reply": "1\n1\n",
             "filled": "not saved\nnot saved\n0\nsaved\n2\n0\nnot saved\n5\n",
             "full disk": "1\n",
