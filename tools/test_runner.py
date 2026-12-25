@@ -1,5 +1,6 @@
 """Run the native suite through the public launcher, including its error paths."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 import json
 import os
@@ -863,6 +864,186 @@ chmod +x "$1" """)
                 self.run_suite(ran="flaky")
                 self.run_suite(ran="")
 
+    def test_the_clock_does_not_hide_an_edit(self):
+        """After somebody sets the clock back, a new edit looks older than the start of the run."""
+        deep = self.project / "lib/deep.slop"
+        good, broken = deep.read_text(), deep.read_text().replace("hi", "BROKEN")
+        deep.write_text(broken)
+        for name, text in (("good", good), ("broken", broken)):
+            (self.work / name).write_text(text)
+        tools = self.work / "path"
+        tools.mkdir()
+        (tools / "find").write_text(f"""#!/bin/sh
+case "$*" in *-cnewer*) exit 0 ;; esac
+exec {shutil.which("find")} "$@"
+""")
+        (tools / "find").chmod(0o755)
+        env = {"PATH": f"{tools}:{os.environ['PATH']}"}
+        real = f'"{self.work}/slopc" --std-root "{ROOT}/std" "$@"'
+        compiler = self.slop / "build/slopc"
+        self.tool("compiler", f"""case "$*" in *--index*|*--module-map*) exec {real} ;; esac
+cat "{self.work}/good" > "{deep}"
+{real}
+status=$?
+cat "{self.work}/broken" > "{deep}"
+exit $status""", compiler)
+        self.run_suite("one", ran="one", env=env)
+        self.assertEqual(self.records(), [])
+        # A new file in a folder on the way doesn't matter.
+        deep.write_text(good)
+        self.tool("compiler", f"""{real}
+status=$?
+: > "{deep.parent}/note.$$"
+exit $status""", compiler)
+        self.run_suite("one", ran="one", env=env)
+        self.assertEqual(len(self.records()), 1)
+        self.run_suite("one", ran="", env=env)
+
+    def test_a_failure_removes_a_record_that_cannot_be_replaced(self):
+        """A link stands for a full disk here. Neither lets the runner replace the record."""
+        self.run_suite("one", ran="one")
+        record, = self.records()
+        self.stand_in("exit 1")
+        for keep in (False, True):
+            with self.subTest(keep=keep):
+                if keep:
+                    # Not even find can remove a folder.
+                    record.unlink()
+                    record.mkdir()
+                else:
+                    record.rename(self.work / "record")
+                    record.symlink_to(self.work / "record")
+                run = subprocess.run([self.launcher, "test", "--no-verify", "--all", "--suite", self.suite, "one"], cwd=self.project,
+                                     env=self.env, capture_output=True, text=True, timeout=60)
+                self.assertEqual((run.returncode, run.stderr), (2, "cannot remove the saved result of one\n" if keep else ""))
+                if not keep:
+                    self.assertEqual((record.is_symlink(), record.read_bytes()), (False, b""))
+                    self.assertNotEqual((self.work / "record").read_bytes(), b"")
+
+    def test_no_crash_or_power_failure_hides_a_failed_test(self):
+        """Simulate them at every step. Then break the code and check that the simulation notices."""
+        library, simulation = "tools/saved_passes.slop", "tools/saved_passes_test.slop"
+        text, test = ((ROOT / name).read_text() for name in (library, simulation))
+
+        def simulate(item):
+            number, (before, after, expected) = item
+            folder = self.work / f"simulated{number}"
+            shutil.copytree(ROOT / "compiler", folder / "compiler", ignore=lambda _, names: {*names} - {"tokenizer.slop"})
+            (folder / "tools").mkdir()
+            in_test = "save_sim" in before
+            (folder / library).write_text(text if in_test else text.replace(before, after))
+            (folder / simulation).write_text(test.replace(before, after).replace("{Sim,", "{Sim,overwrite_sim,") if in_test else test)
+            run = subprocess.run([SLOP, "run", "--no-verify", "--root", folder, folder / simulation], capture_output=True,
+                                 text=True, timeout=60)
+            return before, before in (test if in_test else text), run.returncode != 0, expected, run.stdout + run.stderr
+
+        cases = [("", "", "no failed test was skipped\n"),
+                 ("in 0..2 {", "in 0..1 {", "a single error keeps the old result\n"),
+                 ("then Unsure else Nothing", "then Nothing else Nothing", "seed 0\n"),
+                 ("e.code!=13 && e.code!=30", "e.code!=13 && e.code!=30 && e.code!=28", "seed 0\n"),
+                 ("e.code!=13 && e.code!=30", "e.code!=13 && e.code!=30 && e.code!=5", "seed "),
+                 ("DurabilityUnknown(e) => { unsure=true }", "DurabilityUnknown(e) => ()", "seed "),
+                 ("DurabilityUnknown(e) => { unsure=true }", "DurabilityUnknown(e) => { return Nothing }",
+                  "an old result is left, but forget doesn't say so\n"),
+                 ("match save_sim(", "match overwrite_sim(", "seed 0\n")]
+        with ThreadPoolExecutor(3) as pool:
+            for before, found, failed, expected, output in pool.map(simulate, enumerate(cases)):
+                with self.subTest(before):
+                    self.assertTrue(found)
+                    self.assertEqual(failed, bool(before), output)
+                    self.assertIn(expected, output)
+
+    def test_a_swap_during_the_build_is_noticed(self):
+        """A move, a copy with its time or a link leaves no trace in the file itself."""
+        compiler = self.slop / "build/slopc"
+        deep = self.project / "lib/deep.slop"
+        good, broken = deep.read_text(), deep.read_text().replace("hi", "BROKEN")
+        deep.write_text(broken)
+        (self.project / "good.slop").write_text(good)
+        (self.project / "broken.slop").write_text(broken)
+        self.project.rename(self.work / "fresh")
+        library = "cp -r project/lib project/library; cp project/good.slop project/library/deep.slop; "
+        linked = library + "mv project/lib project/real; ln -s real project/lib"
+        root = """mkdir project/sub; mv project/one.slop project/sub; cp -r project/lib project/sub; ln -s project/sub current
+            cp project/good.slop project/lib/deep.slop; sed -i s,one.slop,sub/one.slop, project/tests.tsv"""
+        standard = f"""for v in 1 2; do mkdir v$v; cp -r "{ROOT}/std" v$v; done; ln -s v2 current; sed -i s/lib.deep/std.deep/ project/lib/shared.slop
+            cp project/good.slop v1/std/deep.slop; cp project/broken.slop v2/std/deep.slop"""
+        file, base = "project/lib/deep.slop", "project/broken.slop"
+        # Prepare the files, put the good version in place for the build and take it back.
+        cases = {
+            "file": ("", f"mv {file} aside; cp project/good.slop {file}", f"mv aside {file}"),
+            "old time": ("", f"cp -p {file} aside; cat project/good.slop > {file}", f"cp -p aside {file}"),
+            "link": (f"ln -sf ../broken.slop {file}", f"ln -sf ../good.slop {file}", f"ln -sf ../broken.slop {file}"),
+            "file behind a link": (f"ln -sf ../broken.slop {file}", f"mv {base} aside; cp project/good.slop {base}", f"mv aside {base}"),
+            "link behind a link": (f"ln -s broken.slop project/current.slop; ln -sf ../current.slop {file}",
+                                   "ln -sf good.slop project/current.slop", "ln -sf broken.slop project/current.slop"),
+            "folder": (library, "mv project/lib aside; mv project/library project/lib", "mv project/lib project/library; mv aside project/lib"),
+            "link to a folder": (linked, "ln -sfn library project/lib", "ln -sfn real project/lib"),
+            "folder behind a link": (linked, "mv project/real aside; mv project/library project/real",
+                                     "mv project/real project/library; mv aside project/real"),
+            "root": (root, "ln -sfn project current", "ln -sfn project/sub current"),
+            "standard library": (standard, "ln -sfn v1 current", "ln -sfn v2 current"),
+        }
+        for name, (prepare, swap, back) in cases.items():
+            with self.subTest(name):
+                place = self.work / name
+                place.mkdir()
+                shutil.copytree(self.work / "fresh", place / "project")
+                subprocess.run(["sh", "-ec", prepare], cwd=place, check=True, timeout=60)
+                self.project = self.root = place / "project"
+                self.suite = self.project / "tests.tsv"
+                real, flags = f'"{self.work}/slopc" --std-root "{ROOT}/std" "$@"', []
+                if name == "root":
+                    self.root = place / "current"
+                if name == "standard library":
+                    real, flags = f'"{self.work}/slopc" "$@"', ["--std-root", place / "current/std"]
+                self.tool("compiler", f"""case "$*" in *--index*|*--module-map*) exec {real} ;; esac
+(cd "{place}" && {{ {swap}; }})
+{real}
+status=$?
+(cd "{place}" && {{ {back}; }})
+exit $status""", compiler)
+                self.run_suite("one", *flags, ran="one")
+                self.assertEqual(self.records(), [])
+                self.tool("compiler", f"exec {real}", compiler)
+                self.run_suite("one", *flags, ran="one", status=1)
+
+    def test_an_edit_next_to_a_look_at_the_files_is_noticed(self):
+        """The files are read between the two looks. Change one right before the first and right after the second."""
+        deep = self.project / "lib/deep.slop"
+        for name, text in (("good", deep.read_text()), ("broken", deep.read_text().replace("hi", "BROKEN"))):
+            (self.work / name).write_text(text)
+        deep.write_text((self.work / "broken").read_text())
+        tools = self.work / "path"
+        tools.mkdir()
+        find = shutil.which("find")
+        (tools / "find").write_text(f"""#!/bin/sh
+case "$*" in *lib/deep.slop*) ;; *) exec {find} "$@" ;; esac
+if mkdir "{self.work}/looked" 2>/dev/null; then
+    cat "{self.work}/good" > "{deep}"
+    exec {find} "$@"
+fi
+{find} "$@"
+cat "{self.work}/broken" > "{deep}"
+""")
+        (tools / "find").chmod(0o755)
+        self.run_suite("one", ran="one", env={"PATH": f"{tools}:{os.environ['PATH']}"})
+        self.assertTrue((self.work / "looked").exists())
+        self.assertEqual(self.records(), [])
+        deep.write_text((self.work / "broken").read_text())
+        self.run_suite("one", ran="one", status=1)
+
+    def test_a_failure_is_recorded_before_it_is_reported(self):
+        """Nobody reads the report here, so the runner stops at its first line."""
+        self.run_suite("one", ran="one")
+        self.stand_in("exit 1")
+        reader, writer = os.pipe()
+        os.close(reader)
+        with os.fdopen(writer, "w") as closed:
+            subprocess.run([self.launcher, "test", "--no-verify", "--all", "--suite", self.suite, "one"], cwd=self.project,
+                           env=self.env, stdout=closed, stderr=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(self.records(), [])
+
     def test_a_newer_result_of_another_run_wins(self):
         self.run_suite("one", ran="one")
         record, = self.records()
@@ -917,36 +1098,6 @@ exit $status""", compiler)
         self.run_suite("one", ran="one")
         self.tool("compiler", f"exec {real}", compiler)
         self.run_suite("one", ran="one", status=1)
-        # A move, a copy with its time or a link leaves no trace in the file itself.
-        aside = self.work / "aside"
-        (self.project / "good.slop").write_text(good)
-        (self.project / "broken.slop").write_text(broken)
-        for swap, back in ((f'mv "{deep}" "{aside}"; cp "{self.work}/good" "{deep}"', f'mv "{aside}" "{deep}"'),
-                           (f'cp -p "{deep}" "{aside}"; cat "{self.work}/good" > "{deep}"', f'cp -p "{aside}" "{deep}"'),
-                           (f'ln -sf ../good.slop "{deep}"', f'ln -sf ../broken.slop "{deep}"'),
-                           (f'mv "{self.project}/broken.slop" "{aside}"; cp "{self.work}/good" "{self.project}/broken.slop"',
-                            f'mv "{aside}" "{self.project}/broken.slop"'),
-                           (f'ln -sfn other "{deep.parent}"', f'ln -sfn real "{deep.parent}"')):
-            with self.subTest(swap):
-                if "ln -sf " in swap:
-                    deep.unlink()
-                    deep.symlink_to("../broken.slop")
-                if "ln -sfn" in swap:
-                    deep.unlink()
-                    deep.write_text(broken)
-                    shutil.copytree(deep.parent, self.project / "other")
-                    (self.project / "other/deep.slop").write_text(good)
-                    deep.parent.rename(self.project / "real")
-                    deep.parent.symlink_to("real")
-                self.tool("compiler", f"""case "$*" in *--index*|*--module-map*) exec {real} ;; esac
-{swap}
-{real}
-status=$?
-{back}
-exit $status""", compiler)
-                self.run_suite("one", ran="one")
-                self.tool("compiler", f"exec {real}", compiler)
-                self.run_suite("one", ran="one", status=1)
         # A new helper reads the clock, but only after the compiler was asked about that.
         deep.write_text(good)
         (self.work / "clock").write_text("pub fn deep()->Bytes = if unix_seconds()>0 then \"hi\" else \"\"\n")
@@ -995,6 +1146,26 @@ exit $status""", compiler)
         (self.slop / "build/tests").write_text("")
         self.run_suite(ran="one two alone")
         self.run_suite(ran="one two alone")
+
+    def test_a_signal_while_a_folder_is_made_leaves_nothing_behind(self):
+        """Stop the launcher just after mktemp has made its first or its second folder."""
+        tools = self.work / "path"
+        tools.mkdir()
+        for number in (1, 2):
+            with self.subTest(number):
+                (self.work / "made").write_text("")
+                (tools / "mktemp").write_text(f"""#!/bin/sh
+{shutil.which("mktemp")} "$@"
+echo >> "{self.work}/made"
+if [ "$(wc -l < "{self.work}/made")" = {number} ]; then kill -TERM "$(cat "{self.work}/launcher")"; fi
+""")
+                (tools / "mktemp").chmod(0o755)
+                run = subprocess.run(["sh", "-c", f'echo $$ > "{self.work}/launcher"; exec "$@"', "sh", self.launcher, "test",
+                                      "--no-verify", "--suite", self.suite, "one"], cwd=self.project,
+                                     env=self.env | {"PATH": f"{tools}:{os.environ['PATH']}"}, capture_output=True, text=True, timeout=60)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (130, "", ""))
+                store = self.slop / "build/tests"
+                self.assertEqual(list(self.tmp.iterdir()) + (list(store.iterdir()) if store.exists() else []), [])
 
     def test_a_run_that_builds_nothing_saves_nothing(self):
         for flags in (["--list"], ["--built", self.work]):

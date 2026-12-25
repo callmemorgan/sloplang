@@ -56,6 +56,10 @@ Pass `--all` to run every test. The release checks do. `--built` never skips a t
 
 The runner keeps its records in Slop's own `build/tests` directory for 30 days. Each record holds [a copy of the source files](saved_passes.slop) and the settings, and the runner compares all of them before skipping a test. You can delete the directory whenever no tests are running.
 
+A crash or power failure never makes the runner skip a test after it has reported a failure. [A simulation](saved_passes_test.slop) stops it at every step of saving or removing a result and cuts the power. The runner needs to remove the old result when a test fails. If it can't, for example because the disk is broken, it prints a warning such as `cannot remove the saved result of hello`. Pass `--all` to the next run in that case.
+
+You can edit files while the tests run. If a file, folder or link on the path to the source is changed or swapped, even if it's put back, the runner doesn't save a result for the tests that use it. It can't detect a mount or a folder that is put back and then gets another new file. Changing a folder's permissions during a run only makes the tests run again.
+
 ## Isolated workers
 
 Each test runs in its own process group with private input, stdout and stderr. By default, each test has a ten-second deadline. Set a two-second limit with `./slop test --no-verify --timeout 2000 reply`. Values from 1 through 3,600,000 milliseconds are accepted. Builds have a separate 60-second limit.

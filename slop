@@ -201,16 +201,18 @@ case ${1-} in
         runner=$root/build/slop-test
         [ -x "$runner" ] || fail "cannot find $runner. Run make check."
         case ${1-} in -h|--help) exec "$runner" "$@" ;; esac
+        work=''
+        child=''
+        SLOP_TEST_NEW=''
+        # Set these first, so that a signal at any moment leaves no folder behind.
+        trap 'rm -rf -- ${work:+"$work"} ${SLOP_TEST_NEW:+"$SLOP_TEST_NEW"}' EXIT
+        trap 'if [ -n "$child" ]; then kill "$child" 2>/dev/null || :; wait "$child" 2>/dev/null || :; fi; exit 130' HUP INT TERM
         work=$(mktemp -d "${TMPDIR:-/tmp}/.slop-test.XXXXXXXX")
         SLOP_TEST_COMPILER=${SLOPC:-$root/build/slopc}
         SLOP_TEST_COMPILER=$(command -v "$SLOP_TEST_COMPILER" || printf '%s\n' "$SLOP_TEST_COMPILER")
         SLOP_TEST_FIND=$(command -v find) || SLOP_TEST_FIND=''
         SLOP_TEST_STORE=''
-        SLOP_TEST_NEW=''
         SLOP_TEST_TOOLS=''
-        child=''
-        trap 'rm -rf -- "$work"; if [ -n "$SLOP_TEST_NEW" ]; then rm -rf -- "$SLOP_TEST_NEW"; fi' EXIT
-        trap 'if [ -n "$child" ]; then kill "$child" 2>/dev/null || :; wait "$child" 2>/dev/null || :; fi; exit 130' HUP INT TERM
         policy=$(test_policy "$@")
         # Slop's own file service, which writes the results, needs Linux.
         if [ -n "$policy" ] && [ "$(uname -s)" = Linux ]; then

@@ -34,7 +34,7 @@ pub fn sim(seed:u64)->Sim !{alloc,state} = {
   word_set(random,0,usize(seed&4294967295))
   word_set(random,1,usize(seed>>32))
   word_set(random,2,if seed==0 then 0 else 1)
-  let s=Sim(word_map(),words(0),words(0),words(0),strings(),strings(),words(0),random,words(5),words(1),words(1),words(1),words(1),words(1),words(2),word_map(),buffer())
+  let s=Sim(word_map(),words(0),words(0),words(0),strings(),strings(),words(0),random,words(5),words(1),words(1),words(1),words(2),words(1),words(2),word_map(),buffer())
   word_set(s.time,0,1700000000)
   // Some seeds have no failed operations or no trouble with the clock at all.
   if seed!=0 {
@@ -111,6 +111,14 @@ pub fn fail_after(s:Sim,more code:usize)->Unit !{state} = {
   assert(code!=0,"error 0 means success")
   word_set(s.good,0,more +| 1)
   word_set(s.code,0,code)
+  word_set(s.code,1,0)
+}
+
+// Let this many more file operations finish. After that the disk is full until the
+// next restart. This replaces a plan from fail_after.
+pub fn fill_after(s:Sim,more:usize)->Unit !{state} = {
+  word_set(s.good,0,more +| 1)
+  word_set(s.code,1,1)
 }
 
 // Count the calls after a crash, so that a program without a limit stops the test.
@@ -140,15 +148,18 @@ fn runs(s:Sim,what path:Bytes)->Bool !{alloc,state} = {
 }
 
 // A full disk still lets a program read, empty and remove files.
-fn needs_space(what:Bytes)->Bool !{} = !starts_with(what,0,"read") && what!="empty" && what!="remove"
+fn needs_space(what:Bytes)->Bool !{} =
+  !starts_with(what,0,"read") && !starts_with(what,0,"move missing") && what!="empty" && what!="remove"
 
 // Try one file operation. Zero means that it worked.
 fn attempt(s:Sim,what path:Bytes)->usize !{alloc,state} = {
   if !runs(s,what,path) { return 5 }
   let good=value(s.good)
   if good>0 { word_set(s.good,0,good-1) }
-  let mut code=if good==1 then value(s.code) else word_get(s.trouble,broken())
-  if good!=1 && code==28 && !needs_space(what) { code=0 }
+  let fills=good==1 && word_get(s.code,1)==1
+  if fills { word_set(s.trouble,broken(),28) }
+  let mut code=if good==1 && !fills then value(s.code) else word_get(s.trouble,broken())
+  if (good!=1 || fills) && code==28 && !needs_space(what) { code=0 }
   if code==0 && chance(s,failures()) {
     code=if needs_space(what) && pick(s,2)==1 then 28 else 5
     if word_get(s.trouble,lasting())==1 { word_set(s.trouble,broken(),code) }
@@ -207,11 +218,12 @@ fn keep(s:Sim,change:usize)->Unit !{state} = {
   word_set(s.kept,word_get(s.changes,change+2),word_get(s.changes,change+3))
 }
 
-// Both names of a change are in the same folder.
+// A move between folders is one step for the disk, so a sync of either folder keeps it.
 fn sync_folder(s:Sim,path:Bytes)->Unit !{alloc,state} = {
   let mut left=0
   for i in 0..word_len(s.changes)/4 {
-    if folder(map_key(s.names,word_get(s.changes,4*i)))==folder(path) then keep(s,4*i)
+    let near=folder(map_key(s.names,word_get(s.changes,4*i)))==folder(path)
+    if near || folder(map_key(s.names,word_get(s.changes,4*i+2)))==folder(path) then keep(s,4*i)
     else {
       for j in 0..4 { word_set(s.changes,left+j,word_get(s.changes,4*i+j)) }
       left=left+4
@@ -299,9 +311,7 @@ pub fn save_sim(s:Sim,path data:Bytes)->Result[Unit,ReplaceError] !{alloc,state}
     sync_file(s,file)
     code=attempt(s,"rename to",path)
     unsure=code==5
-    // An error can mean that only the reply got lost.
-    let lost=unsure && !crashed(s) && pick(s,2)==1
-    if lost { note(s,"the rename happened anyway","",0) }
+    let lost=!crashed(s) && happened(s,code)
     if code==0 || lost { point(s,own,0,target,file+1) }
     if code==0 {
       code=attempt(s,"sync folder of",path)
@@ -332,6 +342,37 @@ pub fn overwrite_sim(s:Sim,path data:Bytes)->Result[Unit,ReplaceError] !{alloc,s
     code=write(s,file,path,data)
   }
   if code==0 then Ok() else Err(NotReplaced(FileError(path,code)))
+}
+
+// Remove a file. The result is zero or a system error. A power failure can bring the
+// file back, because this doesn't sync the folder.
+pub fn remove_sim(s:Sim,path:Bytes)->usize !{alloc,state} = {
+  let code=attempt(s,"remove",path)
+  if code!=0 { return code }
+  if !exists(s,path) { return 2 }
+  let name=slot(s,path)
+  point(s,name,0,name,0)
+  0
+}
+
+// Give a file another name and replace the file that has it, like a plain rename.
+// The result is zero or a system error. A power failure can undo this.
+pub fn move_sim(s:Sim,path to:Bytes)->usize !{alloc,state} = {
+  let there=exists(s,path)
+  let code=attempt(s,join_bytes(if there then "move " else "move missing ",join_bytes(path," to")),to)
+  if crashed(s) || code!=0 && !(there && happened(s,code)) { return code }
+  if to=="" || !there { return 2 }
+  let own=slot(s,path)
+  let target=slot(s,to)
+  if own!=target { point(s,target,word_get(s.shown,own),own,0) }
+  code
+}
+
+// An input or output error can mean that only the reply to a rename got lost.
+fn happened(s:Sim,code:usize)->Bool !{alloc,state} = {
+  let lost=code==5 && pick(s,2)==1
+  if lost { note(s,"the rename happened anyway","",0) }
+  lost
 }
 
 // Start the program again after a crash or a normal exit. With most seeds, the power

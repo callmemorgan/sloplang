@@ -747,10 +747,12 @@ Operations 10 and 11 wrote that the mail job started, but nothing synced the fil
 | --- | --- |
 | `sim(seed)` | A new computer. With seed 0, nothing goes wrong unless you ask for it, which gives the shortest failures. Other seeds add disk errors, clock jumps and power failures. |
 | `load_sim`, `save_sim`, `overwrite_sim` | Its files. Pass these where the program uses `load` and `save`. |
+| `move_sim`, `remove_sim` | Rename or remove a file. Returns zero or a system error. A power failure can undo either until you save a file in the same folder. |
 | `now`, `wait`, `set_clock` | Its clock, in seconds. To test a long break, call `wait` after `restart`. |
 | `work(s,name)`, `times(s,name)` | Do some other work, such as sending mail, and count how often it really happened. `work` returns false after a crash. |
 | `crash_after(s,n)` | Let `n` more operations finish, then crash. |
 | `fail_after(s,n,code)` | Let `n` more file operations finish, then fail the next one with a system error. |
+| `fill_after(s,n)` | Let `n` more file operations finish, then keep the disk full until the next restart. |
 | `restart`, `cut_power` | Start again after a crash. `cut_power` first discards everything that isn't synced. |
 | `calm` | Stop all trouble, so you can check that the program finishes its work. |
 | `steps`, `crashed`, `trace` | The number of operations so far, whether the program has crashed and the text of the trace. Print the trace when a check fails. |

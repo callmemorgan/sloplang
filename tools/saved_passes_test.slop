@@ -1,0 +1,207 @@
+// Crash the test runner while it saves or removes the result of one test, and check
+// that a failure it has reported is never skipped later. The program under test here
+// is forget. The other steps follow tools/test.slop and the slop launcher.
+use std.fs.{ReplaceError}
+use std.io.{FileError}
+use std.sim.{Sim,sim,calm,crash_after,crashed,cut_power,fail_after,fill_after,load_sim,move_sim,peek,pick,place,remove_sim,restart,save_sim,trace}
+use tools.saved_passes.{Left,forget}
+
+// version stands for everything that the test depends on, and all for --all.
+type Run = {version:Bool,fails:Bool,all:Bool,trouble:Trouble}
+// After an error, ReadOnly refuses every further change, as many file systems do.
+type Trouble = None | Crash(u8) | PowerCut(u8) | Error(u8) | Full(u8) | ReadOnly(u8)
+// What the runs so far have told the user about one version of the test
+type Known = {passed:Bool,failed:Bool}
+
+fn note(version:Bool)->Bytes = if version then "the first version" else "another version"
+
+// refuses is 1 if the next error makes the disk read-only and 2 if it is read-only.
+type Disk = {s:Sim,refuses:Words}
+
+fn after_error(disk:Disk)->Unit = {
+  if word_get(disk.refuses,0)==1 { word_set(disk.refuses,0,2) }
+}
+
+fn read_only(disk:Disk)->Bool = word_get(disk.refuses,0)==2
+
+fn load(disk:Disk,path:Bytes)->Result[Bytes,FileError] = load_sim(disk.s,path)
+
+fn save(disk:Disk,path data:Bytes)->Result[Unit,ReplaceError] = {
+  if read_only(disk) { return Err(NotReplaced(FileError(path,30))) }
+  match save_sim(disk.s,path,data) {
+    Ok => { return Ok() },
+    Err(e) => {
+      after_error(disk)
+      return Err(e)
+    }
+  }
+}
+
+fn remove(disk:Disk,path:Bytes)->Unit = {
+  if read_only(disk) { return () }
+  if remove_sim(disk.s,path)!=0 { after_error(disk) }
+}
+
+fn publish(disk:Disk,path to:Bytes)->Unit = {
+  if read_only(disk) { return () }
+  if move_sim(disk.s,path,to)!=0 { after_error(disk) }
+}
+
+fn skips(s:Sim,version:Bool)->Bool = match load_sim(s,"tests/1") {
+  Ok(record) => record==note(version),
+  Err(e) => false
+}
+
+// Return what the user knows about this version after the run. After a warning, the old
+// result may still be there.
+fn run_test(disk:Disk,run:Run,known:Known)->Known = {
+  let s=disk.s
+  // The crash came before the test could run.
+  if crashed(s) { return known }
+  if run.fails {
+    let left=forget(disk,"tests/1",remove,load,save)
+    if crashed(s) { return known }
+    assert(left==Everything || peek(s,"tests/1")=="","an old result is left, but forget doesn't say so")
+    return Known(known.passed,left==Nothing)
+  }
+  match save(disk,"tests/new/1",note(run.version)) {
+    Ok => publish(disk,"tests/new/1","tests/1"),
+    Err(e) => ()
+  }
+  if crashed(s) then known else Known(true,false)
+}
+
+fn begin(disk:Disk,trouble:Trouble)->Unit = {
+  let s=disk.s
+  word_set(disk.refuses,0,0)
+  match trouble {
+    None => (),
+    Crash(after) => crash_after(s,usize(after)),
+    PowerCut(after) => crash_after(s,usize(after)),
+    Error(after) => fail_after(s,usize(after),5),
+    Full(after) => fill_after(s,usize(after)),
+    ReadOnly(after) => {
+      fail_after(s,usize(after),5)
+      word_set(disk.refuses,0,1)
+    }
+  }
+}
+
+fn end(s:Sim,trouble:Trouble)->Unit = match trouble {
+  // The system writes everything to the disk before the next run.
+  None => { if peek(s,"tests/1")!="" { place(s,"tests/1",peek(s,"tests/1")) } },
+  Crash(after) => restart(s),
+  PowerCut(after) => cut_power(s),
+  Error(after) => cut_power(s),
+  Full(after) => cut_power(s),
+  ReadOnly(after) => cut_power(s)
+}
+
+// Run the test again and again. It may only be skipped if its last result was a pass.
+fn honest(seed:u64,in runs:Vec[Run])->Bool
+  requires runs.len<=8
+  ensures out
+= {
+  let s=sim(seed)
+  let disk=Disk(s,words(1))
+  let mut first=Known(false,false)
+  let mut other=Known(false,false)
+  for i in 0..runs.len {
+    let run=runs[i]
+    begin(disk,run.trouble)
+    let known=if run.version then first else other
+    if !run.all && skips(s,run.version) {
+      if known.failed || !known.passed {
+        print_bytes(trace(s))
+        return false
+      }
+    } else {
+      let now=run_test(disk,run,known)
+      if run.version { first=now } else { other=now }
+    }
+    end(s,run.trouble)
+  }
+  true
+}
+
+// 0 to 4 are the kinds of trouble. Any other number is none.
+fn some(kind after:usize)->Trouble = {
+  if kind==0 { return Crash(u8(after)) }
+  if kind==1 { return PowerCut(u8(after)) }
+  if kind==2 { return Error(u8(after)) }
+  if kind==3 { return Full(u8(after)) }
+  if kind==4 then ReadOnly(u8(after)) else None
+}
+
+fn show(run:Run)->Unit = {
+  print_bytes(if run.version then "first" else "other")
+  print_bytes(if run.fails then " fails" else " passes")
+  if run.all { print_bytes(" --all") }
+  match run.trouble {
+    None => print_line(""),
+    Crash(n) => print_line(join_bytes(", crash after ",number_text(usize(n)))),
+    PowerCut(n) => print_line(join_bytes(", power cut after ",number_text(usize(n)))),
+    Error(n) => print_line(join_bytes(", error after ",number_text(usize(n)))),
+    Full(n) => print_line(join_bytes(", full disk after ",number_text(usize(n)))),
+    ReadOnly(n) => print_line(join_bytes(", read-only disk after ",number_text(usize(n))))
+  }
+}
+
+fn check(seed:u64,in runs:Vec[Run])->Bool = {
+  if honest(seed,runs) { return true }
+  print_bytes("seed ")
+  print_num(seed)
+  for i in 0..runs.len { show(runs[i]) }
+  false
+}
+
+// A single error is no reason to keep an old result.
+fn recovers(after:usize)->Bool = {
+  let s=sim(0)
+  let disk=Disk(s,words(1))
+  place(s,"tests/1",note(true))
+  fail_after(s,after,28)
+  forget(disk,"tests/1",remove,load,save)==Nothing
+}
+
+fn main()->usize = {
+  for after in 0..12 {
+    if !recovers(after) {
+      print_line("a single error keeps the old result")
+      return 1
+    }
+  }
+  // A pass, a failure, up to one more run and a last look, with trouble at every step
+  for kinds in 0..36 {
+    for first in 0..12 {
+      for second in 0..12 {
+        for third in 0..4 {
+          let mut fine=false
+          scratch {
+            let mut runs=Vec[Run]()
+            runs.push(Run(true,false,false,None))
+            runs.push(Run(true,true,true,some(kinds%6,first)))
+            if third>0 { runs.push(Run(third==1,third<3,true,some(kinds/6,second))) }
+            runs.push(Run(true,false,false,None))
+            fine=check(0,runs)
+          }
+          if !fine { return 1 }
+        }
+      }
+    }
+  }
+  for seed in 1..5001 {
+    let mut fine=false
+    scratch {
+      let choice=sim(u64(seed))
+      let mut runs=Vec[Run]()
+      for i in 0..pick(choice,8)+1 {
+        runs.push(Run(pick(choice,3)>0,pick(choice,2)==0,pick(choice,3)==0,some(pick(choice,8),pick(choice,12))))
+      }
+      fine=check(u64(seed),runs)
+    }
+    if !fine { return 1 }
+  }
+  print_line("no failed test was skipped")
+  0
+}

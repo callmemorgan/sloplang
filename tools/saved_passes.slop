@@ -4,7 +4,10 @@
 // A record holds the settings of the test and a copy of every source file it
 // was built from. It is only a shortcut. Any doubt means that the test runs.
 use compiler.tokenizer.{Token,next_token}
-use std.io.{read}
+use std.files.{Load,Save}
+use std.fs.{ReplaceError}
+use std.inspect.{read_link}
+use std.io.{FileError,read}
 
 // Every field starts with its length, so no two lists of fields look the same.
 pub fn field(dst:Buffer,data:Bytes)->Unit = {
@@ -47,27 +50,107 @@ pub fn unchanged(record settings:Bytes)->Bool = {
   false
 }
 
+// What is left of an earlier pass after a failure. Unsure means that it is gone for
+// now, but a power failure could bring it back.
+pub type Left = Nothing | Unsure | Everything
+pub type Remove[F] = fn(F,Bytes)->Unit !{process,io,fs,alloc,state,clock}
+
+fn has_pass[F](files:F,path:Bytes,fetch:Load[F])->Bool = match fetch(files,path) {
+  Ok(data) => data!="",
+  // There is no such file (2) or no such folder (20).
+  Err(e) => e.code!=2 && e.code!=20
+}
+
+// After a failure, no record may vouch for the test. An empty one also keeps a run
+// that started earlier from saving its pass. If a full disk has no room for it, the
+// old record has to go first.
+pub fn forget[F](files:F,path:Bytes,remove:Remove[F],fetch:Load[F],store:Save[F])->Left = {
+  let mut unsure=false
+  for tries in 0..2 {
+    match store(files,path,"") {
+      Ok => { return Nothing },
+      Err(problem) => match problem {
+        NotReplaced(e) => {
+          // Without a folder (2 and 20) or a way to change it (13 and 30), there is no
+          // old result. Otherwise some change may not be safe on the disk yet.
+          if e.code!=2 && e.code!=20 && e.code!=13 && e.code!=30 { unsure=true }
+          remove(files,path)
+        },
+        DurabilityUnknown(e) => { unsure=true }
+      }
+    }
+  }
+  if has_pass(files,path,fetch) { return Everything }
+  if unsure then Unsure else Nothing
+}
+
+// Compare what find printed about the paths of a record before and after the tests
+// ran. Each line has the kind, the number of the file and its times. This works even
+// if somebody sets the clock. A new file in a folder changes both times of the folder
+// and doesn't count. A move changes only the last one, and so does a new mode. A folder
+// that was somewhere else and also got a new file looks like one that never moved.
+pub fn same_files(before after:Bytes)->Bool = {
+  let mut at=0
+  let mut to=0
+  while at<before.len && to<after.len decreases before.len-at {
+    let first=before[at..find_byte(before,at,10)]
+    let second=after[to..find_byte(after,to,10)]
+    at=at+first.len+1
+    to=to+second.len+1
+    if first==second { continue }
+    // Two folders with the same number, but not the same first time
+    let number=find_byte(first,2,32)
+    let times=rfind_byte(first,first.len,32)
+    if !starts_with(first,0,"d ") || times<=number || times==first.len { return false }
+    if !starts_with(second,0,first[0..number+1]) || starts_with(second,0,first[0..times+1]) { return false }
+  }
+  before!="" && at>=before.len && to>=after.len
+}
+
 fn add_path(seen:WordMap,path:Bytes,mut paths:Vec[Bytes])->Unit = {
   if !map_has(seen,path) {
     map_put(seen,path,1)
-    paths.push(if starts_with(path,0,"/") then path else join_bytes("./",path))
+    paths.push(path)
+  }
+}
+
+// Walk along a path like the system does. Add each folder and each link, and go on
+// where the link leads.
+fn add_way(seen:WordMap,path:Bytes,mut paths:Vec[Bytes])->Unit = {
+  let mut here=if starts_with(path,0,"/") then "" else "."
+  let mut rest=path
+  let mut left=1000
+  while rest!="" && left>0 decreases left {
+    left=left-1
+    let end=find_byte(rest,0,47)
+    let part=rest[0..end]
+    rest=if end<rest.len then rest[end+1..rest.len] else ""
+    if part=="" || part=="." { continue }
+    let next=join_bytes(here,join_bytes("/",part))
+    add_path(seen,next,mut paths)
+    match read_link(next) {
+      Ok(target) => {
+        if starts_with(target,0,"/") { here="" }
+        rest=join_bytes(target,join_bytes("/",rest))
+      },
+      Err(e) => { here=next }
+    }
   }
 }
 
 // List each file of a record and everything on the way to it, because any part
-// of the path can be a link.
-pub fn add_paths(record:Bytes,mut paths:Vec[Bytes])->Unit = {
+// of the path can be a link. The same goes for the folders that a test starts from.
+pub fn add_paths(record root library:Bytes,mut paths:Vec[Bytes])->Unit = {
   let seen=word_map()
+  add_way(seen,root,mut paths)
+  add_way(seen,library,mut paths)
   let mut at=field_at(record,0).next
   while at<record.len decreases record.len-at {
     let lookup=field_at(record,at)
     let target=field_at(record,lookup.next)
     let source=field_at(record,target.next)
     if source.next>record.len { return () }
-    add_path(seen,target.data,mut paths)
-    let path=lookup.data
-    for end in 1..path.len { if path[end]==47 { add_path(seen,path[0..end],mut paths) } }
-    add_path(seen,path,mut paths)
+    add_way(seen,lookup.data,mut paths)
     at=source.next
   }
 }

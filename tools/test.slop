@@ -1,10 +1,11 @@
 // Each case names a trusted Slop program. The suite is data, with no shell
 // expansion, interpolation or default acceptance of an unexpected exit.
+use std.files.{Disk,load,save}
 use std.fs.{replace_durable}
 use std.io.{read,FileError}
-use std.process.{Status,Report,Batch,batch,enqueue,run_batch}
+use std.process.{Status,Report,Batch,batch,capture_for,enqueue,run_batch}
 use std.supervisor.{Recovery,recovery}
-use tools.saved_passes.{field,unchanged,add_paths,list_files,steady,record_name}
+use tools.saved_passes.{Left,field,unchanged,add_paths,forget,list_files,record_name,same_files,steady}
 
 type Case = {name:Bytes,source:Bytes,input:Bytes,output:Bytes,errors:Bytes,code:usize,first:usize,end:usize}
 type Options = {file:Bytes,root:Bytes,standard:Bytes,built:Bytes,list:Bool,timing:Bool,timeout:usize,retries:usize,jobs:usize,policy:Bytes,all:Bool}
@@ -283,7 +284,7 @@ fn evaluate(opts:Options,item:Case,allowed:Bool,number:usize,report:Report)->Att
 
 // One bounded window at a time. Only the summary lines cross an attempt's
 // scratch boundary. Captured output is reclaimed before launching retries.
-type Window = {first:usize,count:usize,statuses:Words,logs:Strings,attempts:Words,notes:Strings}
+type Window = {first:usize,count:usize,statuses:Words,logs:Strings,attempts:Words,notes:Strings,looks:Strings}
 type Summary = {passed:usize,status:usize}
 
 fn record(window:Window,slot:usize,entry:Attempt,timing:Bool)->Unit = {
@@ -381,6 +382,8 @@ fn note_window(opts:Options,window:Window,in cases:Vec[Case],in arguments:Vec[By
       noted.push(window.first+j)
     }
   }
+  let looks=look(opts,window,noted)
+  for k in 0..noted.len { text_set(window.looks,noted[k]-window.first,looks[k].stdout) }
   // Ask for the effects after noting the files, so that they belong to the
   // contents in the note unless a file changes. Then nothing is saved.
   let effects=query(opts,"--index",cases,noted)
@@ -392,39 +395,42 @@ fn note_window(opts:Options,window:Window,in cases:Vec[Case],in arguments:Vec[By
   }
 }
 
-// Ask which files or links of some notes have changed since the run started. A
-// file that was moved away and back keeps its contents and its time, but not
-// the time of its status.
-fn find_changes(window:Window,in slots:Vec[usize])->Vec[Report] = {
+// Look at the files, links and folders of some notes. A file that was moved away
+// and back keeps its contents and its time, but not the time of its status.
+fn look(opts:Options,window:Window,in slots:Vec[usize])->Vec[Report] = {
   let mut searches=batch()
   for k in 0..slots.len {
     let mut command=Vec[Bytes]()
     command.push(env_value("SLOP_TEST_FIND"))
-    add_paths(text_get(window.notes,slots[k]),mut command)
+    add_paths(text_get(window.notes,slots[k]-window.first),opts.root,opts.standard,mut command)
     command.push("-maxdepth")
     command.push("0")
-    command.push("!")
-    command.push("-type")
-    command.push("d")
-    command.push("-cnewer")
-    command.push(join_bytes(env_value("SLOP_TEST_WORK"),"/+start"))
+    command.push("-printf")
+    command.push("%y %i %T@ %C@\\n")
     enqueue(mut searches,command,"")
   }
   run_batch(searches,60000)
 }
 
-// After a failure, no record may vouch for the test. An empty one also keeps a
-// run that started earlier from saving its pass.
-fn forget(opts:Options,item:Case)->Unit = {
-  let path=stored(record_file(opts,item))
-  match replace_durable(path,"") {
-    Ok => (),
-    Err(e) => {
-      match read(path) {
-        Ok(data) => { if data!="" { err_line(join_bytes("cannot remove the saved result of ",item.name)) } },
-        Err(missing) => ()
-      }
-    }
+fn remove(find path:Bytes)->Unit = {
+  let mut command=Vec[Bytes]()
+  command.push(find)
+  command.push(path)
+  command.push("-maxdepth")
+  command.push("0")
+  command.push("!")
+  command.push("-type")
+  command.push("d")
+  command.push("-delete")
+  let report=capture_for(command,"",60000)
+}
+
+fn report_failure(opts:Options,item:Case)->Unit = {
+  let find=env_value("SLOP_TEST_FIND")
+  match forget(Disk(""),stored(record_file(opts,item)),|disk path| remove(find,path),load,save) {
+    Nothing => (),
+    Unsure => err_line(join_bytes("cannot be sure that this saved result is gone: ",item.name)),
+    Everything => err_line(join_bytes("cannot remove the saved result of ",item.name))
   }
 }
 
@@ -434,14 +440,19 @@ fn forget(opts:Options,item:Case)->Unit = {
 fn save_window(opts:Options,window:Window,in cases:Vec[Case],in arguments:Vec[Bytes])->Unit = {
   let mut slots=Vec[usize]()
   for j in 0..window.count {
-    if word_get(window.statuses,j)!=0 || word_get(window.attempts,j)>1 then forget(opts,cases[window.first+j])
-    else if text_get(window.notes,j)!="" { slots.push(j) }
+    if word_get(window.statuses,j)!=0 || word_get(window.attempts,j)>1 then report_failure(opts,cases[window.first+j])
+    else {
+      // Read the files between the two looks. If both see the same, so did the build.
+      let note=text_get(window.notes,j)
+      if note!="" && unchanged(note,settings(opts,cases[window.first+j],arguments)) { slots.push(window.first+j) }
+    }
   }
-  let changes=find_changes(window,slots)
+  let looks=look(opts,window,slots)
   for k in 0..slots.len {
-    let item=cases[window.first+slots[k]]
-    let note=text_get(window.notes,slots[k])
-    if changes[k].status==Exited(0) && changes[k].stdout=="" && unchanged(note,settings(opts,item,arguments)) {
+    let item=cases[slots[k]]
+    let note=text_get(window.notes,slots[k]-window.first)
+    let before=text_get(window.looks,slots[k]-window.first)
+    if looks[k].status==Exited(0) && same_files(before,looks[k].stdout) {
       match replace_durable(join_bytes(env_value("SLOP_TEST_NEW"),join_bytes("/",record_file(opts,item))),note) {
         Ok => (),
         Err(e) => err_line(join_bytes("cannot save the result of ",item.name))
@@ -509,7 +520,7 @@ fn execute_window(opts:Options,window:Window,in cases:Vec[Case],in arguments:Vec
 // keeps the order of the suite.
 fn run_window(opts:Options,in cases:Vec[Case],in arguments:Vec[Bytes],safe:WordMap,heads:Strings,
               first count:usize)->Summary = {
-  let window=Window(first,count,words(count),strings(),words(count),strings())
+  let window=Window(first,count,words(count),strings(),words(count),strings(),strings())
   for j in 0..count { word_set(window.statuses,j,3) }
   // Nothing says what a prebuilt program was built from.
   if opts.built=="" {

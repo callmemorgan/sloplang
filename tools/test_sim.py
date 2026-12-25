@@ -155,7 +155,7 @@ fn main()->Unit = {
 """
 
 FACTS = """use std.fs.{ReplaceError}
-use std.sim.{Sim,sim,crash_after,crashed,fail_after,restart,cut_power,calm,files,place,peek,work,times,now,wait,set_clock,trace,load_sim,save_sim,overwrite_sim}
+use std.sim.{Sim,sim,crash_after,crashed,fail_after,restart,cut_power,calm,files,fill_after,place,peek,work,times,now,wait,set_clock,trace,load_sim,save_sim,overwrite_sim,move_sim,remove_sim}
 
 fn put(s:Sim,path data:Bytes)->Unit = match save_sim(s,path,data) {
   Ok => print_line("saved"),
@@ -222,6 +222,65 @@ fn main()->Unit = {
     cut_power(s)
     print_line(peek(s,"a"))
     print_line(peek(s,"b"))
+  } else if fact=="moved" {
+    // A move or a removal is only safe once something syncs the folder.
+    place(s,"new/a","1")
+    place(s,"a","0")
+    place(s,"b","2")
+    print_num(move_sim(s,"new/a","a"))
+    print_num(remove_sim(s,"b"))
+    print_num(remove_sim(s,"b"))
+    print_num(move_sim(s,"b","a"))
+    print_num(move_sim(s,"a","a"))
+    print_line(join_bytes(peek(s,"a"),peek(s,"b")))
+    cut_power(s)
+    print_line(join_bytes(peek(s,"new/a"),join_bytes(peek(s,"a"),peek(s,"b"))))
+    print_num(move_sim(s,"new/a","a"))
+    put(s,"c","3")
+    cut_power(s)
+    let all=files(s)
+    for i in 0..all.len { print_line(join_bytes(all[i],peek(s,all[i]))) }
+  } else if fact=="moved to another folder" {
+    // The move is one step for the disk. A sync of the old folder keeps the new name too.
+    place(s,"new/a","1")
+    print_num(move_sim(s,"new/a","a"))
+    put(s,"new/b","2")
+    cut_power(s)
+    let all=files(s)
+    for i in 0..all.len { print_line(join_bytes(all[i],peek(s,all[i]))) }
+  } else if fact=="lost reply" {
+    // After an error, the file can have either name. A missing file never moves.
+    let mut kept=0
+    let mut moved=0
+    for i in 1..21 {
+      let t=sim(u64(i))
+      place(t,"a","1")
+      calm(t)
+      fail_after(t,0,5)
+      if move_sim(t,"a","b")!=5 { print_line("no error") }
+      if peek(t,"a")=="1" && peek(t,"b")=="" { kept=1 }
+      if peek(t,"a")=="" && peek(t,"b")=="1" { moved=1 }
+      let code=remove_sim(t,"a")+remove_sim(t,"b")
+      fail_after(t,0,5)
+      if move_sim(t,"a","b")!=5 || peek(t,"b")!="" { print_line("a missing file moved") }
+    }
+    print_num(kept)
+    print_num(moved)
+  } else if fact=="filled" {
+    place(s,"a","1")
+    fill_after(s,2)
+    put(s,"b","2")
+    put(s,"b","2")
+    print_num(remove_sim(s,"a"))
+    restart(s)
+    put(s,"b","2")
+    // The plan can start with an operation that needs no space.
+    fill_after(s,0)
+    print_num(move_sim(s,"none","c"))
+    print_num(remove_sim(s,"b"))
+    put(s,"b","2")
+    fail_after(s,0,5)
+    print_num(remove_sim(s,"b"))
   } else if fact=="full disk" {
     // Look for seeds where the disk stays full. The program can still read.
     let mut full=0
@@ -409,6 +468,10 @@ class SimTests(unittest.TestCase):
             "names": "not saved\nsaved\n.slop-1.tmp\n.slop-2.tmp\nother\n",
             "clock": "1700000000\n7\n0\n100\n",
             "placed": "not saved\nnot saved\n\n3\n",
+            "moved": "0\n0\n2\n2\n0\n1\n102\n0\nsaved\na1\nb2\nc3\n",
+            "moved to another folder": "0\nsaved\na1\nnew/b2\n",
+            "lost reply": "1\n1\n",
+            "filled": "not saved\nnot saved\n0\nsaved\n2\n0\nnot saved\n5\n",
             "full disk": "1\n",
             "empty names": "not saved\nnot saved\n0\n",
             "trace": "2\nsaved\nnot saved\nold\n1 read missing b\n2 empty a\n3 write a\n4 write a\n5 create .slop-1.tmp\n"
