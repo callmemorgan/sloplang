@@ -529,6 +529,45 @@ Try changing `add_one(41)` to `add_one(255)` in a copy. The caller fails the pre
 
 A verified program needs a contract on `main` and public functions if they return a value or write to a parameter. It must [cover each output](design/verification.md#cover-each-output). A private helper that writes no stream can skip the postcondition. Its callers can then rely only on the output types. Look for `safety_only` in the report. [See the supported language and trusted components](design/verification.md#verified-builds). Use [Focus](tools/focus.md#prove-an-edit) for a library without a `main` or for trying an edit in memory.
 
+## Test a contract on generated inputs
+
+The verifier doesn't support every feature yet. For example, `./slop check` rejects [this program](examples/cheapest.slop) because it can't handle a vector of records. You can still test the contract of its `cheapest` function, which finds the cheapest item in a list.
+
+```sh
+./slop fuzz examples/cheapest.slop
+```
+
+```text
+cheapest: no failure in 1,000 different inputs. This is a test, not a proof.
+```
+
+Slop generates inputs that meet the `requires` clause, calls the compiled function on each one and checks the `ensures` clauses on the result. Now copy the file and make the loop skip an item.
+
+```sh
+sed 's/in 1\.\./in 2../' examples/cheapest.slop > build/cheapest.slop
+./slop fuzz build/cheapest.slop
+```
+
+```text
+cheapest: FAILED after 2 inputs
+  this ensures clause is false
+    ensures out<items.len && items[out].price<=budget
+    build/cheapest.slop:8:3
+  items  = [Item("", 1), Item("", 0)]
+  budget = 0
+  out    = 0
+  Run this input again:
+    ./slop fuzz build/cheapest.slop cheapest --input '{"items":[{"name":"","price":1},{"name":"","price":0}],"budget":0}'
+```
+
+The first input that fails is often long, so Slop looks for a simpler one that breaks the same clause and still meets `requires`. The last line runs only that input. Use it to check your fix.
+
+By default, `fuzz` tests every function in the file that has a contract. Name one or more to test only those, such as `cheapest` or, for a generic function, `first[u8]`. Try `--runs 10000` for a longer search or `--seed 2` for different inputs. If a function has at most 4,096 possible inputs, Slop tries all of them.
+
+A function also fails if it stops with a runtime error, such as an overflow, or if a clause has no meaning for an input, such as `xs[0]` for an empty list. An input that takes more than a second or uses too much memory counts as neither a pass nor a failure. The report shows one of these inputs. Change the time limit with `--timeout MS`.
+
+Random inputs should never reach your files. If a function can use files, other programs, the clock, environment variables or the program's arguments, Slop refuses to run it. It prints `NOT TESTED` for these and for types it can't generate. The exit status is 0 if nothing failed, 1 after a failure and 2 if a function couldn't be tested. `--json` prints a report with `"proof": false`. See [how the tests work](tools/testing.md#test-contracts-on-generated-inputs).
+
 ## Prove a fact inside a function
 
 How do you find the midpoint of two `u32` indices when their sum might overflow? The [midpoint example](examples/contracts/midpoint.slop) halves the distance between them first.

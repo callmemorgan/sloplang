@@ -1,0 +1,26 @@
+type Item = {name:Bytes,price:u32}
+
+// Find the cheapest item. At least one has to fit the budget.
+// The verifier can't handle a vector of records yet, so test this contract
+// with ./slop fuzz examples/cheapest.slop
+fn cheapest(in items:Vec[Item],budget:u32)->usize !{}
+  requires !all(0,items.len,|i| items[i].price>budget)
+  ensures out<items.len && items[out].price<=budget
+  ensures all(0,items.len,|i| items[out].price<=items[i].price)
+= {
+  let mut best=0
+  for i in 1..items.len {
+    if items[i].price<items[best].price { best=i }
+  }
+  best
+}
+
+fn main()->Unit
+  ensures stdout=="chair\n"
+= {
+  let mut items=Vec[Item]()
+  items.push(Item("lamp",40))
+  items.push(Item("chair",25))
+  items.push(Item("desk",90))
+  print_line(items[cheapest(items,30)].name)
+}

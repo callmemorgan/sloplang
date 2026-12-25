@@ -25,6 +25,7 @@ print_help() {
         '       slop lib FILE [--no-z3 | --proof FILE] --export NAME [--export NAME ...] [--json] (-o LIBRARY | --recheck LIBRARY)' \
         '       slop wasm FILE [--verify | --no-verify] [--no-z3 | --proof FILE] [--library NAME [--certified]] [--export NAME ...] [--require-code-proof] [--json] [-o OUTPUT | --recheck MODULE]' \
         '       slop verify LIBRARY.wasm [--expect CONTRACTS.slop] [--json]' \
+        '       slop fuzz FILE [NAME ...] [--runs N] [--seed N] [--timeout MS] [--input JSON] [--root DIR] [--std-root DIR] [--json]' \
         '       slop grep | fd | du | jq | awk | csv | diff | parallel | xargs [arguments...]' \
         '       slop --version' \
         '' \
@@ -50,6 +51,7 @@ print_help() {
         'Use --certified to put the sources and their proof inside a WebAssembly library.' \
         'Verify checks such a library with your own copy of Slop. It needs no Z3, Zig or original sources.' \
         'Use --no-verify to skip proof explicitly. Native type, ownership and effect checks still run.' \
+        'Fuzz calls functions on generated inputs and checks their contracts. Finding nothing proves nothing.' \
         'A verified native program drops overflow checks that its proof made redundant.' \
         'Use --keep-checks to retain them for a comparison. It also works with --module-proofs.' \
         'Use --require-code-proof to require a checked executable or --hosted to use the C runtime.' \
@@ -109,7 +111,7 @@ case ${1-} in
         status=0
         wait "$child" || status=$?
         exit "$status" ;;
-    wasm|lib|certify|verify|fmt)
+    wasm|lib|certify|verify|fmt|fuzz)
         mode=$1
         shift
         # Only the options and paths of fmt need Python.
@@ -123,6 +125,7 @@ case ${1-} in
             command -v "$python" >/dev/null || fail 'Formatting a path needs Python. slop fmt < FILE does not.'
             exec "$python" "$root/tools/fmt.py" "$@"
         fi
+        if [ "$mode" = fuzz ]; then exec "$python" "$root/tools/fuzz.py" "$@"; fi
         exec "$python" "$root/tools/wasm.py" "$@" ;;
     outline)
         if [ "$#" -eq 2 ] && { [ "$2" = --help ] || [ "$2" = -h ]; }; then

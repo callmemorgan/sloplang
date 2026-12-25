@@ -16,6 +16,8 @@ WebAssembly proof requests use the 32-bit target even on a 64-bit host. The targ
 
 The offline bootstrap, prebuilt tools and raw `build/slopc` translator carry no proof claim. An edit checked by Focus without `--prove` carries none either. See [how test builds work](../tools/testing.md).
 
+`./slop fuzz` [tests a contract on generated inputs](../GUIDE.md#test-a-contract-on-generated-inputs) and makes no proof claim. The verifier never reads its results, and its JSON report always says `"proof": false`.
+
 A report labeled `verification: source` refers to the checked Slop program. The digests identify the bytes involved. Only a separate `executable_proof` checks properties of the linked instructions. A source proof trusts the compiler, verifier, solver, runtime and toolchain. An explicitly selected [proof cache](#when-a-proof-can-be-reused) must also be trusted. The internal compiler options `--proof-unit` and `--proof-library` export inputs for these checks. They carry no proof verdict.
 
 ## Dropping overflow checks

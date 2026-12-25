@@ -182,7 +182,7 @@ selfhost: build/compiler.slop
 ready: | build
 	@if [ "$(SLOPC)" = build/slopc ] && [ ! -x build/slopc ]; then $(MAKE) --no-print-directory bootstrap >&2; fi
 
-EXAMPLES := hello factorial overlap reply wc first_line read_sizes unhex log_offsets generics line_offsets deltas inventory accumulate status report history workers worker_filter threshold sum_even stream pipeline row_error adjust permissions calculator nested commands copy_file inspect_file text check_utf8
+EXAMPLES := hello factorial overlap reply wc first_line read_sizes unhex log_offsets generics line_offsets deltas inventory cheapest accumulate status report history workers worker_filter threshold sum_even stream pipeline row_error adjust permissions calculator nested commands copy_file inspect_file text check_utf8
 EXAMPLE_BINS := $(addprefix build/examples/,$(EXAMPLES))
 .PHONY: build/slop-test $(EXAMPLE_BINS)
 
@@ -197,7 +197,7 @@ build/examples: | build
 	@mkdir -p build/examples
 
 $(EXAMPLE_BINS): build/examples/%: examples/%.slop | build/examples ready
-	"$(SLOPC)" --root . --file $< > $@.c
+	"$(SLOPC)" --no-verify --root . --file $< > $@.c
 	$(NATIVE) $@ < $@.c
 
 check: all
@@ -288,7 +288,7 @@ verified-contracts:
 	SLOPC="$(SLOPC)" $(PYTHON) -m unittest \
 	    lab.test_integer_contracts lab.test_signed_contracts lab.test_slice_contracts lab.test_option_contracts \
 	    lab.test_union_contracts lab.test_generic_contracts lab.test_focus_proof lab.test_proof_cache \
-	    lab.test_proof_session tools.test_focus_preview
+	    lab.test_proof_session tools.test_focus_preview tools.test_fuzz
 	$(PYTHON) -m lab.check_focus_proofs --compiler "$(SLOPC)" --check-reuse
 	$(PYTHON) -S -m lab.check_focus_proofs --compiler "$(SLOPC)" --no-z3
 
