@@ -1,7 +1,7 @@
 use apps.common.decimal.{number,scaled}
 
 pub type Options = {xargs:Bool,jobs:usize,batch:usize,limit:usize,timeout:usize,
-                   split:Bool,delim:u8,pipe:Bool,marker:Bytes,empty:Bool,
+                   split:Bool,skip:Bool,delim:u8,pipe:Bool,marker:Bytes,empty:Bool,
                    ordered:Bool,halt:usize,json:Bool,dry:Bool,trace:Bool,
                    command:Bytes,first:usize,end:usize,items:Bool}
 
@@ -35,6 +35,35 @@ fn halt_mode(s:Bytes)->usize = {
   if s=="soon" || s=="soon,fail=1" { return 1 }
   if s=="now" || s=="now,fail=1" { return 2 }
   0
+}
+
+// Find text that GNU parallel replaces and this runner does not. Passed
+// through, it would give every job the same argument. A bare number counts
+// only at the start of an argument, because x{2} may be a regex interval and
+// ${1} a shell parameter. GNU parallel ignores bare numbers with another -I.
+fn foreign(s marker:Bytes)->Bytes = {
+  let mut perl=true
+  let mut i=0
+  while i<s.len decreases s.len-i {
+    if starts_with(s,i,marker) {
+      i=i+marker.len
+      continue
+    }
+    if s[i]==123 {
+      let form=skip_any(s,i+1,"0123456789")
+      let end=skip_any(s,form,"./%")
+      let known=if end>form then find_bytes("// /. %",0,s[form..end])<7
+                else i==0 && end>1 && marker=="{}"
+      if known && starts_with(s,end,"}") { return s[i..end+1] }
+      // Without =} after one {= there is none after a later one.
+      if perl && starts_with(s,i,"{=") {
+        perl=find_bytes(s,i+2,"=}")<s.len
+        if perl { return "{= =}" }
+      }
+    }
+    i=i+1
+  }
+  ""
 }
 
 // After the executable name every flag belongs to the child. Only the
@@ -123,8 +152,11 @@ pub fn parse(xargs:Bool)->Result[Options,Bytes] = {
   if !xargs {
     for k in i..argc() {
       let s=arg(k)
-      if end<argc() && (s==":::" || s==":::+") { return Err("only one ::: list is supported") }
+      if s==":::+" || (s==":::" && end<argc()) { return Err("only one ::: list is supported") }
+      if s=="::::" || s=="::::+" { return Err(join_bytes(s," is unsupported, pass the items on stdin")) }
       if s==":::" { end=k }
+      let found=if end==argc() then foreign(s,marker) else ""
+      if found!="" { return Err(join_bytes(found," is unsupported, use --xargs to pass it literally")) }
     }
   }
   if i==end && !xargs { return Err("expected a command") }
@@ -140,8 +172,9 @@ pub fn parse(xargs:Bool)->Result[Options,Bytes] = {
     }
   }
   let split=xargs && !map_has(flags,"delim") && !replace && !pipe
+  let skip=xargs && replace && !map_has(flags,"delim")
   let empty=xargs && !replace && !pipe && !map_has(flags,"r")
-  Ok(Options(xargs,jobs,batch,limit,ms,split,narrow(delim),pipe,marker,empty,
+  Ok(Options(xargs,jobs,batch,limit,ms,split,skip,narrow(delim),pipe,marker,empty,
              map_has(flags,"k"),halt,map_has(flags,"json"),map_has(flags,"dry"),map_has(flags,"t"),
              command,i,end,end<argc()))
 }

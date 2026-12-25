@@ -134,6 +134,69 @@ class ParallelTests(AppTests):
         self.assertEqual(self.docs("--xargs", "-I{}", "--dry-run", "echo", "hi", data=b"a\nb\n"),
                          [["echo", "hi"]] * 2)
 
+    def test_other_gnu_parallel_markers_stop_before_any_job(self):
+        usage = b"usage: sparallel [OPTIONS] [--] COMMAND [ARG ...] [::: ITEM ...]\n"
+        files = [self.root / f"f{i}.md" for i in (1, 2)]
+        for f in files:
+            f.write_text(f.name)
+        moved = (":::", *(f.name for f in files))
+        for marker, args in [
+                ("{.}", ("mv", "{}", "{.}.txt", *moved)), ("{/}", ("mv", "{}", "old-{/}", *moved)),
+                ("{//}", ("mv", "{}", "{//}/x", *moved)), ("{/.}", ("mv", "{}", "{{/.}}", *moved)),
+                ("{%}", ("mv", "{}", "{#}{%}", *moved)), ("{1}", ("mv", "{}", "{1}", *moved)),
+                ("{1}", ("mv", "{}", "{1}.txt", *moved)), ("{2}", ("-n2", "mv", "{2}", "new", *moved)),
+                ("{1.}", ("mv", "{}", "{1.}.txt", *moved)), ("{1/.}", ("-I,,", "mv", ",,", "x{1/.}", *moved)),
+                ("{= =}", ("mv", "{}", "a{= s,md,txt, =}", *moved)), ("{= =}", ("mv", "{}", "{==}", *moved)),
+                ("{.}", ("-I,,", "mv", ",,", "{.}", *moved)), ("{.}", ("{.}", *moved)),
+                ("{%}", ("--pipe", "cat", "{%}")), ("{.}", ("--dry-run", "echo", "{.}")),
+                ("::::", ("rm", "::::", "list")), ("::::", ("::::", "list")),
+                ("::::+", ("rm", "::::+", "list")), ("::::", ("rm", *moved, "::::", "list"))]:
+            advice = "pass the items on stdin" if marker[0] == ":" else "use --xargs to pass it literally"
+            with self.subTest(args=args):
+                p = self.invoke(*args, data=b"f1.md\nf2.md\n", status=2, errors=True)
+                self.assertEqual((p.stdout, p.stderr),
+                                 (b"", f"sparallel: {marker} is unsupported, {advice}\n".encode() + usage))
+                self.assertEqual([f.read_text() for f in files], [f.name for f in files])
+        # GNU parallel prints the same, except that it replaces the {1} in x{1} and ${1}.
+        for flags, words, output in [
+                ((), ("{. } {/ {./} {///} {..} {a} {", "x{1}", "${1}"),
+                 "{. } {/ {./} {///} {..} {a} { x{1} ${1} {.}\n"),
+                ((), ("{#}", "{}", "{=}", "{= x"), "1 {.} {=} {= x\n"),
+                ((), ("x{1,2}", "{1..3}", "{1", "{a.}"), "x{1,2} {1..3} {1 {a.} {.}\n"),
+                (("-I,,",), (",,", "{1}", "{2}.x"), "{.} {1} {2}.x\n"),
+                (("-I{.}",), ("{.}",), "{.}\n"), (("-I{%}",), ("{#}{%}",), "1{.}\n"),
+                (("-I{1}",), ("{1}",), "{.}\n")]:
+            with self.subTest(flags=flags, words=words):
+                self.assertEqual(self.invoke(*flags, "echo", *words, ":::", "{.}").stdout.decode(), output)
+        words = "{.} {/} {//} {/.} {%} {1} {1.} {==} :::+ :::: list"
+        self.assertEqual(self.invoke("--xargs", "-I{}", "echo", "{}", *words.split(), data=b"a").stdout,
+                         f"a {words}\n".encode())
+
+    def test_xargs_replacement_skips_blank_lines(self):
+        shown = lambda *items: "".join(f"[{s}]\n" for s in items).encode()
+        long = " " * 65535
+        # GNU xargs prints the same for every row.
+        for data, lines, literal in [
+                ("", [], []),
+                ("\n", [], [""]),
+                (" \t", [], [" \t"]),
+                ("a\n\nb\n", ["a", "b"], ["a", "", "b"]),
+                ("\n\na \n \t\nb\t\nc\n   ", ["a ", "b\t", "c"], ["", "", "a ", " \t", "b\t", "c", "   "]),
+                ("a\n\r\n\v\n\f\nb", ["a", "b"], ["a", "\r", "\v", "\f", "b"]),
+                (f"a\n{long}\n{long}\nb\n\n", ["a", "b"], ["a", long, long, "b", ""])]:
+            for flags in [("-I{}",), ("-n1", "-I{}"), ("-n2", "-I{}")]:
+                with self.subTest(data=data[:20], flags=flags):
+                    p = self.invoke("--xargs", *flags, "printf", "[%s]\\n", "{}", data=data.encode())
+                    self.assertEqual(p.stdout, shown(*lines))
+            for flags, end in [(("-d\\n", "-I{}"), "\n"), (("-I{}", "-d\\n"), "\n"),
+                               (("-0", "-I{}"), "\0"), (("-I{}", "-d,"), ",")]:
+                with self.subTest(data=data[:20], flags=flags):
+                    p = self.invoke("--xargs", *flags, "printf", "[%s]\\n", "{}",
+                                    data=data.replace("\n", end).encode())
+                    self.assertEqual(p.stdout, shown(*literal))
+        # A command without the marker runs once per nonblank line.
+        self.assertEqual(self.invoke("--xargs", "-I{}", "echo", "hi", data=b"a\n\n \nb").stdout, b"hi\nhi\n")
+
     def test_quoted_word_and_records_across_reads(self):
         data = b"x" * 65534
         for word in (b"'" + data + b" y'", data + b"\\ y", b"'" + data + b"'" + b"\\ y"):
@@ -287,6 +350,7 @@ class ParallelTests(AppTests):
                      ("-dlong", "echo"), ("--jobs",), ("-I", "", "echo"),
                      ("--pipe", "echo", ":::", "x"), ("--pipe", "-I!", "echo"),
                      ("echo", ":::", "a", ":::", "b"), ("echo", ":::", "a", ":::+", "b"),
+                     ("echo", ":::+", "a"),
                      ("--halt=never", "echo"), ("--timeout", "-1", "echo"),
                      ("-s0", "echo"), ("-n4096", "echo"), ("--timeout", "9"*50, "echo")]:
             with self.subTest(args=args):

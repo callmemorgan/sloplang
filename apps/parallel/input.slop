@@ -72,9 +72,19 @@ fn finish(r:Reader)->Bytes = {
   buf_take_bytes(r.group)
 }
 
+// With -I, GNU xargs runs nothing for a line that is empty or holds only
+// spaces, tabs, carriage returns, vertical tabs and form feeds.
+fn blank(line:Bytes)->Bool = {
+  for i in 0..line.len {
+    if line[i]!=32 && (line[i]<9 || line[i]>13) { return false }
+  }
+  true
+}
+
 // Back-to-back NUL-terminated strings encode an argument list without
 // losing empty arguments. Pipe mode keeps the exact original record bytes.
 fn add_item(r:Reader,o:Options,item:Bytes)->Result[Bytes,Bytes] = {
+  if o.skip && blank(item) { return Ok("") }
   let size=if o.pipe then item.len else item.len+1
   if size>r.space || r.items==0 { return Err("input item exceeds the job size limit") }
   let prior=if size>r.space-buf_size(r.group) then finish(r) else ""
