@@ -147,7 +147,7 @@ pub fn open_group(s:Bytes,i flags:usize,outer:Words)->usize = {
   inside
 }
 
-fn blank(c:u8)->Bool !{} = c==32 || (c>=9 && c<=13)
+pub fn blank(c:u8)->Bool !{} = c==32 || (c>=9 && c<=13)
 
 // Syntax errors end the scan. A valid construct that PCRE2 would read as
 // something else sets limit, and the scan goes on. --engine auto may only

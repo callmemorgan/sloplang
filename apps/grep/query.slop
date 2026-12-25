@@ -1,6 +1,6 @@
 use apps.grep.sequence.{Scan,sequence,sequence_end}
 use apps.grep.options.{Args,on,text_opt}
-use apps.grep.dialect.{metacharacters,combine,combine_bytes,hexadecimal,scalar,needs_perl,class_text,inline_flags,open_group}
+use apps.grep.dialect.{metacharacters,combine,combine_bytes,hexadecimal,scalar,needs_perl,class_text,inline_flags,open_group,blank}
 use apps.grep.terms.{Mode,term_tree,term_hit}
 use std.regex.{pattern,fold_ranges}
 use std.pcre.{perl_pattern,byte_pattern}
@@ -274,27 +274,30 @@ fn upper_codepoint(value:usize)->Bool !{state,alloc} = {
   regex_test(pcre_compile("\\p{Uppercase}",false),scalar(value))
 }
 
-// Smart case looks at literals and explicitly uppercase classes.
-// A group name or a shorthand such as \D is not a literal letter.
-fn smart_fold(exprs:WordMap,available fixed:Bool)->Result[Bool,Bytes] !{state,alloc} = {
+// Smart case folds if there is a literal character and none is uppercase. A
+// class such as [[:upper:]], \p{Lu} or \D, a name and a flag hold no literal.
+// In PCRE2 syntax, any uppercase letter not right after a backslash counts.
+fn smart_fold(exprs:WordMap,available fixed extended:Bool)->Result[Bool,Bytes] !{state,alloc} = {
+  let mut literal = extended
+  let outer = words(0)
   for i in 0..map_len(exprs) {
     let s = map_key(exprs,i)
     if !is_ascii(s) {
       if !available { return Err("PCRE2 is required for Unicode smart case") }
       if regex_test(pcre_compile("(?=[^A-Z])\\p{Uppercase}",false),s) { return Ok(false) }
     }
+    let mut flags = 0
+    let mut close = 0
     let mut pos = 0
     while pos<s.len decreases s.len-pos {
       let c = s[pos]
-      pos = pos+1
+      let bracket = pos<close
+      let verbose = flags & 1 != 0
       if c>=65 && c<=90 { return Ok(false) }
-      if !fixed && c==40 && (starts_with(s,pos,"?P<") ||
-          (starts_with(s,pos,"?<") && !starts_with(s,pos,"?<=") && !starts_with(s,pos,"?<!"))) then {
-        let close = find_byte(s,pos,62)
-        pos = if close==s.len then close else close+1
-      } else if !fixed && c==91 && (starts_with(s,pos,":upper:]") || starts_with(s,pos,":^upper:]")) then {
-        return Ok(false)
-      } else if !fixed && c==92 && pos<s.len {
+      pos = pos+1
+      if fixed then { literal=true }
+      else if extended then { if c==92 && pos<s.len { pos=pos+1 } }
+      else if c==92 && pos<s.len then {
         let e = s[pos]
         pos = pos+1
         if contains("xuU",e) then {
@@ -302,19 +305,31 @@ fn smart_fold(exprs:WordMap,available fixed:Bool)->Result[Bool,Bytes] !{state,al
           if esc.value>=128 && !available { return Err("PCRE2 is required for Unicode smart case") }
           if upper_codepoint(esc.value) { return Ok(false) }
           pos = esc.end
-        } else if contains("pP",e) && pos<s.len {
-          if s[pos]==123 then {
-            let close = find_byte(s,pos+1,125)
-            let name = s[pos+1..close]
-            if ascii_eq(name,"Lu") || ascii_eq(name,"Lt") || ascii_eq(name,"Upper") ||
-                ascii_eq(name,"Uppercase") { return Ok(false) }
-            pos = if close==s.len then close else close+1
-          } else { pos=pos+1 }
+          literal = true
+        } else if contains("pPb",e) && starts_with(s,pos,"{") then {
+          let end = find_byte(s,pos,125)
+          pos = if end==s.len then end else end+1
+        } else if contains("pP",e) && pos<s.len then { pos=pos+1 }
+        else if !contains("dDwWsSbBAz<>",e) { literal=true }
+      } else if verbose && blank(c) then { continue }
+      else if bracket then {
+        if starts_with(s,pos-1,"[:") && find_bytes(s,pos,":]")<s.len then { pos=find_bytes(s,pos,":]")+2 }
+        else if !contains("^-]",c) { literal=true }
+      } else if verbose && c==35 then { pos=find_byte(s,pos,10) }
+      else if c==91 then { close=class_end(s,pos-1,verbose) }
+      else if c==40 then {
+        flags = open_group(s,pos,flags,outer)
+        if starts_with(s,pos,"?") {
+          pos = skip_any(s,pos,"?^-aimnrsuxDJPRSTUW")
+          if starts_with(s,pos,"<") { pos=find_byte(s,pos,62) }
+          if pos<s.len && s[pos]!=41 { pos=pos+1 }
         }
-      }
+      } else if c==41 && word_len(outer)>0 then { flags=word_pop(outer) }
+      else if c==123 then { pos=skip_any(s,pos,"0123456789, ") }
+      else if !contains(metacharacters(),c) { literal=true }
     }
   }
-  Ok(true)
+  Ok(literal)
 }
 
 // Both Unicode switches control the unit a pattern consumes. A single
@@ -444,7 +459,7 @@ pub fn prepare(args:Args)->Result[Query,Bytes] = {
   // A pure literal needs no dynamic regex engine.
   let available = size>0 && (!simple || word || on(opts,"i") || on(opts,"S")) && pcre_available()
   let extended = explicit || (available && on(opts,"auto") && !fixed && needs_perl(exprs,allow_lf,source.bytes))
-  let fold = if on(opts,"S") then smart_fold(exprs,available,fixed)? else on(opts,"i")
+  let fold = if on(opts,"S") then smart_fold(exprs,available,fixed,extended)? else on(opts,"i")
   let bytes = source.bytes && !(extended && !word && !fold && !fixed && scalar_classes(term))
   let pcre = wide || explicit || available
   if !pcre && !bytes && (fold || word) {

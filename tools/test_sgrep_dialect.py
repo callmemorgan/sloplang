@@ -194,6 +194,34 @@ class GrepDialectTests(DialectCase):
             with self.subTest(flags=flags):
                 self.assertEqual(self.invoke("-Pn", *flags, "(?x)a[ b]", data=data), b"1:ab\n3:a b\n")
 
+    def test_smart_case_looks_only_at_literals(self):
+        self.require_pcre()
+        # Without a literal, case counts. A class or name with an uppercase letter does not hold one.
+        case_counts = ((r"\p{Ll}", b"A"), (r"\pL\p{Ll}", b"aB"), ("[[:lower:]]", b"A"), (r"\p{Ll}{1,2}", b"A"),
+                       (r"(?P<x>\p{Ll})", b"A"), (r"(?x) \p{Ll} # a", b"A"), (r"\b{start}\p{Ll}", b"A"),
+                       (r"(?i-s:)\p{Ll}\s*\b", b"A"), ("(?x)[ [:lower:] ]", b"A"), ("[A]x", b"ax"), (r"\x41x", b"ax"),
+                       ("[:A]x", b"ax"), ("[{A]x", b"ax"), ("(?x:a )#B", b"a#b"), (r"\<\p{Ll}", b"A"))
+        # An older PCRE2 doesn't fold \p{Lu} itself.
+        folds = ((r"\p{Lu}x", b"AX"), (r"\pLx", b"aX"), ("[[:upper:]]x", b"ax"), ("[[:upper:]][x]", b"ax"),
+                 (r"[[:upper:]]\.", b"a."), ("[[:upper:]]1", b"a1"), (r"[[:upper:]]\x20", b"a "), ("[[:upper:]][(?]", b"a?"),
+                 ("[[:upper:]]é", "aé".encode()), ("(?U)[[:upper:]]+x", b"ax"), ("(?P<Key>x)", b"X"),
+                 ("(?x)[[:upper:]]x # B", b"ax"), (r"(?x: [[:upper:]]\ )", b"a "), (r"(?x:x )#\p{Lu}", b"X#A"),
+                 ("(?x)[ ](][[:upper:]]", b"(a"))
+        for table, status in ((case_counts, 1), (folds, 0)):
+            for expr, text in table:
+                for flags in ((), ("--engine=auto",), ("-U",)):
+                    with self.subTest(expr=expr, flags=flags):
+                        self.invoke("-S", *flags, expr, data=text, status=status)
+        # All patterns count together.
+        self.assertEqual(self.invoke("-S", "-e", "foo", "-e", r"\p{Lu}q", data=b"AQ\nFOO\n"), b"AQ\nFOO\n")
+        self.invoke("-S", "-e", "Foo", "-e", r"\p{Lu}q", data=b"AQ\nFOO\n", status=1)
+        self.invoke("-S", "[[:lower]", data=b"a\n", status=2)
+        # In PCRE2 syntax every uppercase letter without a backslash before it counts.
+        for flag, expr, text, status in (("-P", r"\p{Lu}x", b"ax", 1), ("--engine=auto", r"(?=.)\p{Lu}x", b"ax", 1),
+                                         ("-P", ".X", b"ax", 1), ("-P", r"\W?\Sx", b"aX", 0)):
+            with self.subTest(flag=flag, expr=expr):
+                self.invoke(flag, "-S", expr, data=text, status=status)
+
     def test_word_boundary_assertions(self):
         self.require_pcre()
         data = "foo bar\n<foo>\nfoobar\nbarfoo é\n\\<foo\n".encode()
