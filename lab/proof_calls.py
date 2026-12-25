@@ -192,6 +192,7 @@ def use_lemma(check, stmt, env, guard):
     if site.kind != "proof_call" or site.text not in check.program.equations.lemmas:
         return False
     local = env | check.ghosts
+    check.callee(site, local)
 
     def evaluate(arg):
         return check.expr(arg, local, None, check.initial, guard)

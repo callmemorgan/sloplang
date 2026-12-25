@@ -56,7 +56,8 @@ def literal(node):
 @lru_cache(maxsize=16)
 def declared_names(source):
     text = re.sub(rb'"(?:[^"\\]|\\.)*"|//[^\r\n]*', b" ", source)
-    found = re.findall(rb"\b(?:fn|type)\s+(\w+)|\buse\s+[\w.]+\{([^}]*)\}", text)
+    # The parser allows spaces and line breaks around every part of an import.
+    found = re.findall(rb"\b(?:fn|type)\s+(\w+)|\buse\b[^{]*\{([^}]*)\}", text)
     return {name.decode() for names in found for text in names for name in re.findall(rb"\w+", text)}
 
 
@@ -1883,6 +1884,15 @@ class Check:
         equal = self.payload_equal(element, left.payload, right.payload, node)
         return self.ops.And(tag, self.ops.Implies(left.present, equal))
 
+    def callee(self, node, env):
+        """A local, payload or ghost that holds a function hides any function or operator of that name.
+
+        The compiler resolves the calls in a contract without looking at these bindings.
+        """
+        name = node.args[0].text
+        if isinstance(env.get(name), static_calls.Reference) and id(node) not in self.program.equations.choices:
+            self.unsupported(node, f"a call through {name}, which holds a function here,")
+
     def expr(self, node, env, path, old=None, logic=None, expected=None):
         # None is contract logic. A Boolean guard (even false) is machine code.
         k, a = node.kind, node.args
@@ -1909,6 +1919,8 @@ class Check:
                 return value
             return self.expr(part, env, under(path), old, under(logic), want)
 
+        if path is None and k in ("call", "proof_call"):
+            self.callee(node, env)
         if k == "proof_call" and path is None:
             return proof_calls.apply(self, node, evaluate, logic)
         if k == "function_ref" and path is not None:

@@ -294,6 +294,58 @@ fn main()->usize ensures out==0 =
         self.verify(DIRECTIONS.replace("step(n)\n= step(n)", "step(n+256)\n= step(n)"), "contract_range")
         self.verify(DIRECTIONS.replace("then up else down)", "then up else choose)"), "contract_type")
 
+    def test_a_name_that_holds_a_function_hides_functions_and_operators(self):
+        # Slop once read plus(x,y) as the declared function, whatever op held. A body refuses the name.
+        payload = """type F = static fn(usize,usize)->usize !{}
+type Option[T] = None | Some(T)
+fn plus(x y:usize)->usize requires x<100 && y<100 ensures out==x+y = x+y
+fn minus(x y:usize)->usize requires y<=x && x<100 ensures out==x-y = x-y
+fn apply(op:Option[F],x y:usize)->usize requires 0<y<=x && x<100
+ ensures match op { Some(NAME) => out==CALL, None => out==0 }
+= match op { Some(f) => BODY, None => 0 }
+fn main()->Unit = {
+ let m:F=minus
+ let n=apply(Some(m),6,3)
+}
+"""
+        for name, call, body in (("plus", "plus(x,y)", "x+y"), ("trunc_div", "trunc_div(x,y)", "x/y"),
+                                 ("u8", "u8(x)", "x"), ("widen", "widen(x)", "x"), ("held", "held(x,y)", "x-y")):
+            source = payload.replace("CALL", call).replace("BODY", body)
+            with self.subTest(name=name):
+                self.verify(source.replace("NAME", name), "unsupported_proof")
+                if name != "held":
+                    self.verify(source.replace("NAME", "held"))
+        # A binding that holds no function cannot be called, so the declared one is meant. A body agrees.
+        number = payload.replace("Option[F],x", "Option[usize],x").replace("Some(m)", "Some(1)")
+        self.verify(number.replace("NAME", "plus").replace("CALL", "plus(x,y)").replace("BODY", "x+y"))
+        ghost = """type F = static fn(usize)->usize !{}
+type G = static fn(usize)->Unit !{}
+fn next(x:usize)->usize requires x<100 ensures out==x+1 = x+1
+fn same(x:usize)->usize ensures out==x = x
+fn grows(x:usize)->Unit requires x<100 ensures x<x+1 = ()
+fn skip(x:usize)->Unit ensures x==x = ()
+fn main()->Unit = {
+ let f:F=same
+ let g:G=skip
+ ghost NAME=HELD
+ prove CLAIM
+}
+"""
+        for name, held, claim in (("next", "f", "next(3)==4"), ("grows", "g", "grows(3)")):
+            source = ghost.replace("HELD", held).replace("CLAIM", claim)
+            with self.subTest(name=name):
+                self.verify(source.replace("NAME", "saved"))
+                self.verify(source.replace("NAME", name), "unsupported_proof")
+        self.verify("""type F = static fn(usize,usize)->usize !{}
+type G = static fn(usize,usize)->usize !{}
+fn minus(x y:usize)->usize requires y<=x && x<100 ensures out==x-y = x-y
+fn main()->Unit = {
+ if 1==2 { let trunc_div:G=minus }
+ let trunc_div:F=minus
+ prove trunc_div(7,2)==3
+}
+""", "unsupported_proof")
+
     def test_reject_altered_signature_or_target_identity(self):
         self.entry.write_text(DIRECTIONS)
         data = verified.native([*verified.command_for(focus.SLOPC, focus.ROOT, self.entry), "--proof-unit"])

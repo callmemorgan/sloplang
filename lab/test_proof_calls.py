@@ -139,7 +139,10 @@ fn f(n:usize)->usize ensures out==n = {
         # Rounds up, although the contract of pages means the operator, which rounds down.
         up = "pub fn trunc_div(n d:u8)->u8 ensures out==(if n==0 then 0 else 1) = if n==0 then 0 else 1\n"
         pages = "fn f(n:u8)->u8 ensures out==trunc_div(n,255) = n/255\n"
-        for source in (up+pages, pages+up.replace("pub ", ""), "use round.{lower,trunc_div}\n"+pages):
+        # Spaces, comments and line breaks can surround any part of an import.
+        uses = ("round.{lower,trunc_div}", "round. {trunc_div}", "round .{trunc_div}",
+                "round\n .\n {lower,\n trunc_div}", "// {lower}\n round // {lower}\r.\n{ trunc_div }")
+        for source in (up+pages, pages+up.replace("pub ", ""), *(f"use {use}\n{pages}" for use in uses)):
             (self.root/"round.slop").write_text(up+"pub fn lower(n:u8)->u8 = n\n")
             with self.subTest(source=source):
                 error = self.check(source, code="operator_shadow")
