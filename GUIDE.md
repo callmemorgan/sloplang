@@ -511,6 +511,7 @@ Import only the names you use. Put `use` lines before any definitions, as in `us
 | Read files and report errors | [`std.io`](std/io.slop) | `read`, `mapped`, `FileError` |
 | Save a small record on Linux | [`std.fs`](std/fs.slop) | `replace_durable`, `ReplaceError` |
 | [Replace files in a test](#replace-a-service-in-a-test) | [`std.files`](std/files.slop) | `Disk`, `load`, `save`, `memory`, `load_memory`, `save_memory`, `refuse_save` |
+| [Crash a program in a test](#crash-a-program-in-a-test) | [`std.sim`](std/sim.slop) | `sim`, `load_sim`, `save_sim`, `work`, `now`, `crash_after`, `restart`, `cut_power`, `trace` |
 | Walk directories | [`std.tree`](std/tree.slop) | `TreeOptions`, `enable`, `snapshot` |
 | Apply ignore files | [`std.ignore`](std/ignore.slop) | `IgnoreOption`, `enable_ignore`, `IgnorePolicy`, `filtered_snapshot` |
 | Decode text | [`std.encoding`](std/encoding.slop) | `encoding`, `decode` |
@@ -652,13 +653,101 @@ The third save fails, and the first two lines survive. [`std.files`](std/files.s
 
 | Name | Purpose |
 | --- | --- |
-| `Load[F]`, `Save[F]` | The types of the two operations. `F` is `Disk` or `Memory`. |
+| `Load[F]`, `Save[F]` | The types of the two operations. `F` is `Disk`, `Memory` or the [simulated computer](#crash-a-program-in-a-test) `Sim`. |
+| `Now[F]` | The type of a clock that takes the files as its argument. A simulated computer needs this. For the real clock, pass `\|disk\| unix_seconds()`. |
 | `Disk`, `load`, `save` | Files in a folder on disk. `Disk("")` uses each path as it is. `save` calls [`replace_durable`](bootstrap/README.md#durable-file-replacement), which only works on Linux. |
 | `memory`, `load_memory`, `save_memory` | Files in memory. There are no folders, so a path is just a name. Any non-empty name works, even one a disk would refuse. |
 | `refuse_save(files,after,code)` | After `after` more saves, the next one fails and leaves the old contents unchanged. A new call replaces the previous plan. |
 | `doubt_save(files,after,code)` | The same, but the new contents are already visible. The caller gets `DurabilityUnknown`, as it can on disk. |
 
 If you leave out the effect list on a function like this, each call only counts the effects of the functions you pass. With these replacements, the test can't reach the clock or the disk, so [`./slop test`](tools/testing.md#skip-unchanged-tests) can skip it until something changes.
+
+## Crash a program in a test
+
+A program that saves its progress can stop at any moment, and so can the power. Will it lose work or do something twice when it starts again? [`std.sim`](std/sim.slop) lets a test find out. It simulates a computer in memory, with files, a clock and crashes.
+
+[This function](examples/jobs/run.slop) runs a list of jobs. It keeps a record of each start and end, so it can carry on after a crash. A job marked unsafe, such as sending mail, must not start twice. [The program](examples/jobs.slop) runs shell commands and keeps the record on disk. A test can pass a simulated computer instead. Here the list has the safe job `build` and the unsafe job `send mail`.
+
+```slop
+fn perform(s:Sim,name:Bytes)->Bool = work(s,name)
+
+let s=sim(0)
+crash_after(s,12)
+let first=run_jobs(s,"record",list,now,perform,load_sim,save_sim)
+restart(s)
+let second=run_jobs(s,"record",list,now,perform,load_sim,save_sim)
+print_num(times(s,"send mail"))
+print_bytes(trace(s))
+```
+
+This prints `1`, because the mail was sent once, and then a line for each operation. These lines show the crash:
+
+```text
+8 build
+9 create .slop-1.tmp
+10 write .slop-1.tmp
+11 write .slop-1.tmp
+12 sync .slop-1.tmp
+13 crash before rename to record
+13 restart
+14 read record
+```
+
+Each step of a save counts as one operation, and so does each job. The function can't tell that it crashed and runs to the end, but every operation after the crash fails and changes nothing. `restart` then starts the computer with the files that survived. They don't say that the build finished, so it runs again. That's fine for a safe job. For an unsafe one, the function writes `unsure` in the record and doesn't try again. The program then exits with status 1, so someone can check.
+
+To crash everywhere, run the function once without trouble and read `steps(s)`. Then crash a new computer at each smaller number. [The test](examples/jobs_test.slop) also crashes during recovery and adds power failures, disk errors and clock jumps. Its 5,201 runs take about a second.
+
+```sh
+./slop run --no-verify --root . examples/jobs_test.slop
+```
+
+It prints `no job was silently lost and no unsafe job ran twice`. Would it notice a bug? `save_sim` takes the same steps as the real [`replace_durable`](bootstrap/README.md#durable-file-replacement). `overwrite_sim` writes over the old file, as many programs do. Use that in a copy and let [`slop fuzz`](#test-a-contract-on-generated-inputs) look for trouble.
+
+```sh
+mkdir -p build/unsafe
+cp -R examples build/unsafe
+sed 's/load_sim,save_sim/load_sim,overwrite_sim/' examples/jobs_test.slop > build/unsafe/examples/jobs_test.slop
+./slop fuzz build/unsafe/examples/jobs_test.slop --root build/unsafe
+```
+
+```text
+survives: FAILED after 1 input
+  this ensures clause is false
+    ensures out==Fine
+    build/unsafe/examples/jobs_test.slop:121:3
+  seed     = 0
+  troubles = [Error(10)]
+  out      = Repeated("send mail")
+```
+
+The report ends with a command that runs this input again and prints the whole trace. This part explains the failure:
+
+```text
+    10 write record
+    11 write record
+    12 send mail
+    13 empty record: error 5
+    13 restart after a power failure
+    13 - lost the last change to record
+```
+
+Operations 10 and 11 wrote that the mail job started, but nothing synced the file. The power failure erased the record, so the program sent the mail again. The same seed and calls always produce the same result, so the bug can't hide next time.
+
+| Name | Purpose |
+| --- | --- |
+| `sim(seed)` | A new computer. With seed 0, nothing goes wrong unless you ask for it, which gives the shortest failures. Other seeds add disk errors, clock jumps and power failures. |
+| `load_sim`, `save_sim`, `overwrite_sim` | Its files. Pass these where the program uses `load` and `save`. |
+| `now`, `wait`, `set_clock` | Its clock, in seconds. To test a long break, call `wait` after `restart`. |
+| `work(s,name)`, `times(s,name)` | Do some other work, such as sending mail, and count how often it really happened. `work` returns false after a crash. |
+| `crash_after(s,n)` | Let `n` more operations finish, then crash. |
+| `fail_after(s,n,code)` | Let `n` more file operations finish, then fail the next one with a system error. |
+| `restart`, `cut_power` | Start again after a crash. `cut_power` first discards everything that isn't synced. |
+| `calm` | Stop all trouble, so you can check that the program finishes its work. |
+| `steps`, `crashed`, `trace` | The number of operations so far, whether the program has crashed and the text of the trace. Print the trace when a check fails. |
+| `place`, `peek`, `files` | Put a file on the disk, look at one or list them all. |
+| `pick(s,n)` | A number below `n` chosen from the seed. |
+
+Write your function to take the computer as its first argument and pass it to every service, including the clock. A callback can't capture it. Give every retry a limit, because nothing works again until a restart. [See what the simulated disk can do](tools/testing.md#simulate-crashes). A run without a failure is a test, not a proof.
 
 ## Prove a fact inside a function
 

@@ -182,7 +182,7 @@ selfhost: build/compiler.slop
 ready: | build
 	@if [ "$(SLOPC)" = build/slopc ] && [ ! -x build/slopc ]; then $(MAKE) --no-print-directory bootstrap >&2; fi
 
-EXAMPLES := hello factorial overlap reply wc first_line read_sizes unhex log_offsets generics line_offsets deltas inventory line_totals cheapest logbook_test accumulate status report history workers worker_filter threshold sum_even stream pipeline row_error adjust permissions calculator nested commands copy_file inspect_file text check_utf8
+EXAMPLES := hello factorial overlap reply wc first_line read_sizes unhex log_offsets generics line_offsets deltas inventory line_totals cheapest logbook_test jobs_test accumulate status report history workers worker_filter threshold sum_even stream pipeline row_error adjust permissions calculator nested commands copy_file inspect_file text check_utf8
 EXAMPLE_BINS := $(addprefix build/examples/,$(EXAMPLES))
 .PHONY: build/slop-test $(EXAMPLE_BINS)
 
@@ -312,7 +312,7 @@ check-no-z3: build/slop-test
 # The same examples again, with Z3 answering the proof questions.
 verified-examples: check-no-z3
 	PYTHON="$(PYTHON)" SLOPC="$(SLOPC)" ./slop test --all --suite examples/contracts/tests.tsv --root examples/contracts
-	SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_runner tools.test_files tools.test_parse
+	SLOPC="$(SLOPC)" $(PYTHON) -m unittest tools.test_runner tools.test_files tools.test_parse tools.test_sim
 
 # Start the two longest groups first when running two at a time.
 check-verified: verified-wasm verified-library verified-replay verified-data verified-language verified-code verified-models verified-contracts verified-examples

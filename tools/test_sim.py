@@ -1,0 +1,539 @@
+"""std.sim against a real disk, planted crash bugs and the job runner that has to survive both."""
+
+from concurrent.futures import ThreadPoolExecutor
+import errno
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SLOPC = Path(os.environ.get("SLOPC", ROOT / "build/slopc")).absolute()
+RUNNER, TEST = "examples/jobs/run.slop", "examples/jobs_test.slop"
+
+# Count the steps of replace_durable in an otherwise real program. Stop the process before one of them
+# or make it fail. A short first write puts half of the data on the disk, as std.sim does.
+COUNT = rb'''
+#define SLOP_DURABLE_H
+#include "system.h"
+#undef SLOP_DURABLE_H
+static int count_step(void) {
+    static int steps;
+    const char *stop=getenv("STOP"), *fail=getenv("FAIL"), *code=getenv("CODE");
+    ++steps;
+    if (stop && atoi(stop)==steps) _exit(80);
+    if (fail && atoi(fail)==steps) { errno=atoi(code); return 1; }
+    return 0;
+}
+static int count_temp(int dir, const char *leaf, const char *prefix, char tmp[32]) {
+    return count_step() ? -1 : slop_record_temp(dir,leaf,prefix,tmp);
+}
+static ssize_t count_write(int fd, const void *data, size_t len) {
+    static size_t left;
+    size_t now=left ? left : len/2 ? len/2 : len;
+    left=left ? 0 : len-now;
+    return count_step() ? -1 : write(fd,data,now);
+}
+static int count_sync(int fd) { return count_step() ? -1 : fsync(fd); }
+static int count_rename(int a, const char *from, int b, const char *to) {
+    return count_step() ? -1 : renameat(a,from,b,to);
+}
+static int count_unlink(int dir, const char *name, int flags) {
+    return count_step() ? -1 : unlinkat(dir,name,flags);
+}
+#define slop_record_temp count_temp
+#define write count_write
+#define fsync count_sync
+#define renameat count_rename
+#define unlinkat count_unlink
+#include "durable.h"
+#undef slop_record_temp
+#undef write
+#undef fsync
+#undef renameat
+#undef unlinkat
+'''
+
+REPLY = """
+fn tell(reply:Result[Unit,ReplaceError])->Unit = match reply {
+  Ok => print_line("saved"),
+  Err(problem) => match problem {
+    NotReplaced(e) => print_line(join_bytes("kept ",number_text(e.code))),
+    DurabilityUnknown(e) => print_line(join_bytes("unsure ",number_text(e.code)))
+  }
+}
+"""
+REAL = "use std.fs.{ReplaceError}\nuse std.files.{Disk,save}\n" + REPLY + """
+fn main()->Unit = tell(save(Disk(""),"job",arg(0)))
+"""
+# Print the reply unless there was a crash, then what a restarted program finds.
+SIMULATED = "use std.fs.{ReplaceError}\nuse std.sim.{sim,crash_after,crashed,fail_after,restart,files,load_sim,save_sim}\n" + REPLY + """
+fn main()->Unit = {
+  let s=sim(0)
+  if arg(0)!="none" { tell(save_sim(s,"job",arg(0))) }
+  if arg(1)=="STOP" { crash_after(s,parse_num(arg(2))-1) }
+  if arg(1)=="FAIL" { fail_after(s,parse_num(arg(2))-1,parse_num(arg(3))) }
+  let reply=save_sim(s,"job",arg(4))
+  if crashed(s) { print_line("crash") } else { tell(reply) }
+  restart(s)
+  let names=files(s)
+  for i in 0..names.len {
+    match load_sim(s,names[i]) {
+      Ok(text) => print_line(join_bytes(if names[i]=="job" then "job " else "left ",text)),
+      Err(e) => print_line("no file")
+    }
+  }
+}
+"""
+
+RANDOM = """use std.parse.{try_parse_num}
+use std.sim.{sim,pick}
+fn main()->Unit = {
+  for i in 0..argc() {
+    match try_parse_num[u64](arg(i)) {
+      Ok(seed) => {
+        let s=sim(seed)
+        for j in 0..5 { print_num(pick(s,1000003)) }
+      },
+      Err(reason) => err_line(reason)
+    }
+  }
+}
+"""
+
+TWICE = """use examples.jobs.run.{Job,run_jobs}
+use std.lines.{next_line}
+use std.sim.{sim,crash_after,restart,work,times,now,load_sim,save_sim}
+
+fn main(in src:[u8])->Unit = {
+  let mut list=Vec[Job]()
+  let mut rest=src
+  while rest.len>0 decreases rest.len {
+    let line=next_line(mut rest)
+    list.push(Job(line,!starts_with(line,0,"once ")))
+  }
+  let s=sim(0)
+  crash_after(s,parse_num(arg(0)))
+  for i in 0..2 {
+    match run_jobs(s,"record",list,now,work,load_sim,save_sim) {
+      Ok(bad) => (),
+      Err(e) => ()
+    }
+    restart(s)
+  }
+  for i in 0..list.len { print_num(times(s,list[i].name)) }
+  match load_sim(s,"record") {
+    Ok(text) => print_bytes(text),
+    Err(e) => print_line("no record")
+  }
+}
+"""
+
+# Put a record on the disk, run two jobs and print what happened.
+EDITED = """use examples.jobs.run.{Job,run_jobs}
+use std.sim.{sim,place,peek,work,times,now,load_sim,save_sim}
+
+fn main()->Unit = {
+  let s=sim(0)
+  place(s,"record",arg(0))
+  let mut list=Vec[Job]()
+  list.push(Job("make",true))
+  list.push(Job(arg(1),false))
+  match run_jobs(s,"record",list,now,work,load_sim,save_sim) {
+    Ok(bad) => print_num(bad),
+    Err(e) => print_line("stopped")
+  }
+  print_num(times(s,"make"))
+  print_num(times(s,arg(1)))
+  print_bytes(peek(s,"record"))
+}
+"""
+
+FACTS = """use std.fs.{ReplaceError}
+use std.sim.{Sim,sim,crash_after,crashed,fail_after,restart,cut_power,calm,files,place,peek,work,times,now,wait,set_clock,trace,load_sim,save_sim,overwrite_sim}
+
+fn put(s:Sim,path data:Bytes)->Unit = match save_sim(s,path,data) {
+  Ok => print_line("saved"),
+  Err(e) => print_line("not saved")
+}
+
+fn main()->Unit = {
+  let s=sim(0)
+  let fact=arg(0)
+  if fact=="folders" {
+    // Only the folder of the second file gets synced.
+    fail_after(s,4,5)
+    put(s,"a/x","1")
+    put(s,"b/y","2")
+    cut_power(s)
+    print_line(peek(s,"a/x"))
+    print_line(peek(s,"b/y"))
+  } else if fact=="one folder" {
+    fail_after(s,4,5)
+    put(s,"a/x","1")
+    put(s,"a/y","2")
+    cut_power(s)
+    print_line(peek(s,"a/x"))
+    print_line(peek(s,"a/y"))
+  } else if fact=="names" {
+    place(s,".slop-1.tmp","precious")
+    place(s,".slop-2.tmp","precious")
+    fail_after(s,1,28)
+    put(s,"other","x")
+    put(s,"other","x")
+    let all=files(s)
+    for i in 0..all.len { print_line(all[i]) }
+  } else if fact=="clock" {
+    crash_after(s,0)
+    let gone=work(s,"work")
+    let end=now(s)+60
+    for i in 0..usize_max() {
+      if now(s)>=end { break }
+      wait(s,1)
+    }
+    restart(s)
+    print_num(now(s))
+    set_clock(s,5)
+    wait(s,2)
+    print_num(now(s))
+    print_num(times(s,"work"))
+    // The test can move the clock while the program is down.
+    crash_after(s,0)
+    let gone_again=work(s,"work")
+    set_clock(s,100)
+    wait(s,50)
+    restart(s)
+    print_num(now(s))
+  } else if fact=="forever" {
+    crash_after(s,0)
+    for i in 0..usize_max() { put(s,"a","b") }
+  } else if fact=="placed" {
+    // Only the placed file is safe. A lost change to its name can't replace it.
+    fail_after(s,4,5)
+    put(s,"a","1")
+    fail_after(s,4,5)
+    put(s,"b","2")
+    place(s,"b","3")
+    cut_power(s)
+    print_line(peek(s,"a"))
+    print_line(peek(s,"b"))
+  } else if fact=="full disk" {
+    // Look for seeds where the disk stays full. The program can still read.
+    let mut full=0
+    for i in 1..3001 {
+      let t=sim(u64(i))
+      place(t,"a","old")
+      for j in 0..9 {
+        match save_sim(t,"b","text") {
+          Ok => (),
+          Err(e) => ()
+        }
+        match load_sim(t,if j%2==0 then "a" else "none") {
+          Ok(text) => (),
+          Err(e) => { if e.code==28 { print_line("a full disk can be read") } }
+        }
+      }
+      let lines=trace(t)
+      if find_bytes(lines,0,"error 28")<lines.len { full=full+1 }
+      if find_bytes(lines,0,"tmp: error 28\\n")<lines.len && find_bytes(lines,0,"remove .slop-1.tmp: error 28")<lines.len {
+        print_line("a full disk can remove files")
+      }
+    }
+    print_num(if full>500 then 1 else 0)
+  } else if fact=="empty names" {
+    put(s,"","x")
+    match overwrite_sim(s,"","x") {
+      Ok => print_line("saved"),
+      Err(e) => print_line("not saved")
+    }
+    let all=files(s)
+    print_num(all.len)
+  } else if fact=="trace" {
+    place(s,"a","old")
+    match load_sim(s,"b") {
+      Ok(text) => print_line(text),
+      Err(e) => print_num(e.code)
+    }
+    match overwrite_sim(s,"a","new") {
+      Ok => print_line("saved"),
+      Err(e) => print_line("not saved")
+    }
+    crash_after(s,5)
+    match save_sim(s,"b","text") {
+      Ok => print_line("saved"),
+      Err(e) => print_line("not saved")
+    }
+    cut_power(s)
+    print_line(peek(s,"a"))
+    print_bytes(trace(s))
+  } else {
+    // A calm computer keeps everything, whatever the seed.
+    for i in 1..2001 {
+      let t=sim(u64(i))
+      calm(t)
+      match overwrite_sim(t,"a","b") {
+        Ok => (),
+        Err(e) => print_line("not saved")
+      }
+      restart(t)
+      if peek(t,"a")!="b" { print_num(i) }
+    }
+  }
+}
+"""
+
+START = '      add(world,path,store,mut record,"start",start,name)?\n'
+WORK = "      last=if work(world,name) then Done else Failed\n"
+SAVE = "  Err(e) => Err(NotSaved(e))\n"
+AGAIN = '  if record!="" { keep(world,path,store,record)? }\n'
+BUGS = {
+    "trusts what it read": (RUNNER, AGAIN, ""),
+    "ignores that it could not save again": (RUNNER, AGAIN, '  if record!="" { let ignored=keep(world,path,store,record) }\n'),
+    "writes in place": (TEST, "load_sim,save_sim)", "load_sim,overwrite_sim)"),
+    "never says that it starts": (RUNNER, START, ""),
+    "works before it says so": (RUNNER, START + WORK, WORK + START),
+    "repeats an unsafe job": (RUNNER, "if last==Started && !jobs[i].safe {", 'if last==Started && name=="" {'),
+    "never does an unsafe job": (
+        RUNNER, "if last==Started && !jobs[i].safe {", "if (last==Started || last==New) && !jobs[i].safe {"),
+    "gives up on a safe job": (RUNNER, "if last==Started && !jobs[i].safe {", "if last==Started {"),
+    "subtracts times": (RUNNER, "now(world) -| start", "now(world)-start"),
+    "ignores a failed save": (RUNNER, SAVE, "  Err(e) => Ok()\n"),
+    "takes an unsure save for a good one": (
+        RUNNER, SAVE, "  Err(e) => match e {\n    NotReplaced(f) => Err(NotSaved(e)),\n    DurabilityUnknown(f) => Ok()\n  }\n"),
+    "takes a read error for a missing file": (RUNNER, "if e.code!=2 {", "if e.code==1 {"),
+    "calls a failed job done": (RUNNER, 'if last==Done then "done" else "failed"', '"done"'),
+    "stops at a failed job": (RUNNER, "    if last!=Done { bad=bad+1 }\n", "    if last!=Done { return Ok(1) }\n"),
+    "never reports a bad job": (RUNNER, "  Ok(bad)\n", "  Ok(0)\n"),
+    "does not report an unsure job": (RUNNER, "if last!=Done {", "if last==Failed {"),
+    "leaves out the last job": (RUNNER, "  let mut bad=0\n  for i in 0..jobs.len {", "  let mut bad=0\n  for i in 0..jobs.len-1 {"),
+    "compares the end of a name": (
+        RUNNER, "line[number+1..line.len]==name", "line.len>=name.len && line[line.len-name.len..line.len]==name"),
+}
+
+
+def splitmix(state):
+    while True:
+        state = (state + 0x9E3779B97F4A7C15) % 2**64
+        z = (state ^ state >> 30) * 0xBF58476D1CE4E5B9 % 2**64
+        z = (z ^ z >> 27) * 0x94D049BB133111EB % 2**64
+        yield z ^ z >> 31
+
+
+class SimTests(unittest.TestCase):
+    maxDiff = None
+
+    @classmethod
+    def setUpClass(cls):
+        cls.work = Path(cls.enterClassContext(tempfile.TemporaryDirectory(prefix="slop sim "))).resolve()
+        cls.environment = dict(os.environ, SLOPC=str(SLOPC))
+        for name, text in (("real", REAL), ("simulated", SIMULATED), ("random", RANDOM), ("facts", FACTS)):
+            (cls.work / f"{name}.slop").write_text(text)
+        cls.real = cls.counted(cls.work / "real.slop", cls.work)
+        cls.simulated = cls.build(cls.work / "simulated.slop", cls.work)
+
+    @classmethod
+    def slop(cls, *arguments, **options):
+        return subprocess.run([ROOT / "slop", *arguments], capture_output=True, text=True, env=cls.environment, **options)
+
+    @classmethod
+    def build(cls, source, root):
+        binary = cls.work / f"{source.stem}.bin"
+        run = cls.slop("build", "--no-verify", source, "--root", root, "-o", binary)
+        if run.returncode:
+            raise AssertionError(run.stderr)
+        return binary
+
+    @classmethod
+    def counted(cls, source, root):
+        """Build the program with a replace_durable that can stop or fail at any step."""
+        native = subprocess.run([SLOPC, "--no-verify", "--root", root, "--file", source], capture_output=True, check=True)
+        binary = cls.work / f"{source.stem}.counted"
+        text = native.stdout.replace(b'#include "system.h"', COUNT)
+        subprocess.run([*os.environ.get("CC", "cc").split(), "-std=gnu11", "-O1", "-w", "-pthread", "-I", ROOT / "bootstrap",
+                        "-x", "c", "-", "-o", binary, "-lm"], input=text, check=True)
+        return binary
+
+    def on_disk(self, old, plan, data):
+        """Save on the real disk. Return what the simulation prints for the same steps."""
+        with tempfile.TemporaryDirectory(dir=self.work) as folder:
+            found = ""
+            if old is not None:
+                (Path(folder) / "job").write_text(old)
+                found = "saved\n"
+            kind, step, code = plan
+            run = subprocess.run([self.real, data], cwd=folder, capture_output=True, text=True,
+                                 env=dict(os.environ, **{kind: str(step), "CODE": str(code)}))
+            self.assertIn(run.returncode, (0, 80), run.stderr)
+            files = sorted(Path(folder).iterdir(), key=lambda path: path.name != "job")
+            return found + (run.stdout or "crash\n") + "".join(
+                f"{'job' if path.name == 'job' else 'left'} {path.read_text()}\n" for path in files)
+
+    def test_the_simulation_does_what_a_real_disk_does(self):
+        """Stop before every step and make every step fail, with and without old contents."""
+        plans = [("STOP", step, 0) for step in range(1, 9)]
+        plans += [("FAIL", step, code) for step in range(1, 9) for code in (errno.EIO, errno.ENOSPC, errno.EACCES)]
+        seen = set()
+        for old in (None, "", "old text"):
+            for data in ("", "x", "new text"):
+                for plan in plans:
+                    with self.subTest(old=old, data=data, plan=plan):
+                        arguments = ["none" if old is None else old, *map(str, plan), data]
+                        run = subprocess.run([self.simulated, *arguments], capture_output=True, text=True, check=True)
+                        self.assertEqual(run.stdout, self.on_disk(old, plan, data))
+                        seen.add(run.stdout)
+        for reply in ("crash\njob old text\nleft new \n", "crash\njob new text\n", "unsure 5\njob new text\n",
+                      "kept 28\njob old text\n", "unsure 5\njob old text\n"):
+            self.assertIn("saved\n" + reply, seen)
+
+    def test_random_numbers(self):
+        seeds = [1, 2, 2**32 - 1, 2**32, 2**63, 2**64 - 1]
+        run = subprocess.run([self.build(self.work / "random.slop", self.work), "0", *map(str, seeds)], capture_output=True, text=True, check=True)
+        expected = [0] * 5
+        for seed in seeds:
+            numbers = splitmix(seed)
+            # The first three choose what can go wrong with this seed.
+            next(numbers), next(numbers), next(numbers)
+            expected += [next(numbers) % 1000003 for _ in range(5)]
+        self.assertEqual(list(map(int, run.stdout.split())), expected)
+
+    def test_facts(self):
+        program = self.build(self.work / "facts.slop", self.work)
+        for fact, expected in {
+            "folders": "not saved\nsaved\n\n2\n",
+            "one folder": "not saved\nsaved\n1\n2\n",
+            "names": "not saved\nsaved\n.slop-1.tmp\n.slop-2.tmp\nother\n",
+            "clock": "1700000000\n7\n0\n100\n",
+            "placed": "not saved\nnot saved\n\n3\n",
+            "full disk": "1\n",
+            "empty names": "not saved\nnot saved\n0\n",
+            "trace": "2\nsaved\nnot saved\nold\n1 read missing b\n2 empty a\n3 write a\n4 write a\n5 create .slop-1.tmp\n"
+                     "6 write .slop-1.tmp\n7 write .slop-1.tmp\n8 sync .slop-1.tmp\n9 rename to b\n10 crash before sync folder of b\n"
+                     "10 restart after a power failure\n10 - damaged a\n10 - lost the last change to b\n",
+            "calm": "",
+        }.items():
+            with self.subTest(fact):
+                run = subprocess.run([program, fact], capture_output=True, text=True)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, ""))
+        run = subprocess.run([program, "forever"], capture_output=True, text=True)
+        self.assertEqual((run.returncode, run.stderr),
+                         (2, "Slop runtime error: the program goes on forever after a simulated crash\n"))
+
+    def test_a_record_edited_by_hand(self):
+        folder = self.copy("edited")
+        (folder / "edited.slop").write_text(EDITED)
+        program = self.build(folder / "edited.slop", folder)
+        for record, bad, make, mail, last in (
+                # Another tool can leave out the last line break or stop in the middle of a line.
+                ("start 1 make\ndone 5 make", 0, 0, 1, "done 0 send mail"),
+                ("done 5 make\nstart 17000 send ma", 0, 0, 1, "done 0 send mail"),
+                ("done 5 make\nstart 1 send mail", 1, 0, 0, "unsure 0 send mail"),
+                ("done 5 make\n\ndon\n", 0, 0, 1, "done 0 send mail"),
+                ("# rerun make\nto do: send mail\n", 0, 1, 1, "done 0 send mail"),
+                ("done 5 make\r\nfailed 1 send mail\r\n", 1, 0, 0, "failed 1 send mail"),
+                ("done 1 send mail\ndone 1 not make\n", 0, 1, 0, "done 0 make"),
+                ("done 1 make\ndone 1 send mail now\n", 0, 0, 1, "done 0 send mail")):
+            with self.subTest(record=record):
+                run = subprocess.run([program, record, "send mail"], capture_output=True, text=True, check=True)
+                lines = run.stdout.splitlines()
+                self.assertEqual((lines[:3], lines[-1]), ([str(bad), str(make), str(mail)], last))
+        # A name with a line break would read as two lines, so nothing runs at all.
+        for name in ("send\nmail", "send\rmail"):
+            run = subprocess.run([program, "done 5 make\n", name], capture_output=True, text=True, check=True)
+            self.assertEqual(run.stdout, "stopped\n0\n0\ndone 5 make\n")
+
+    def copy(self, name, change=None):
+        folder = self.work / name.replace(" ", "_")
+        for file in (RUNNER, TEST):
+            (folder / file).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / file, folder / file)
+        if change:
+            file, old, new = change
+            text = (folder / file).read_text()
+            self.assertEqual(text.count(old), 1, name)
+            text = text.replace(old, new)
+            (folder / file).write_text(text.replace("load_sim,save_sim}", "load_sim,overwrite_sim}") if "overwrite" in new else text)
+        return folder
+
+    def test_the_example_finds_planted_bugs(self):
+        def sweep(item):
+            name, change = item
+            folder = self.copy(name, change)
+            run = self.slop("run", "--no-verify", folder / TEST, "--root", folder)
+            return name, run.returncode, run.stdout, run.stderr
+        with ThreadPoolExecutor(3) as pool:
+            for name, code, out, error in pool.map(sweep, BUGS.items()):
+                with self.subTest(name):
+                    if name == "subtracts times":
+                        self.assertEqual((code, error), (2, "Slop runtime error: subtraction underflow\n"))
+                    else:
+                        # First comes the trace, then the input for slop fuzz.
+                        self.assertEqual((code, error), (1, ""))
+                        self.assertRegex(out, r"(?s)\A1 .*\n\{\"seed\":.*\]\}\n\Z")
+
+    def test_fuzz_finds_and_replays_a_small_crash(self):
+        folder = self.copy("fuzz", BUGS["writes in place"])
+        fuzz = ["fuzz", folder / TEST, "survives", "--root", folder, "--json"]
+        run = self.slop(*fuzz)
+        self.assertEqual(run.returncode, 1, run.stderr)
+        found, = json.loads(run.stdout)["functions"]
+        # Seed 0 is a quiet computer, so one crash alone breaks this program.
+        self.assertEqual((found["input"]["seed"], len(found["input"]["troubles"])), (0, 1), found["input"])
+        self.assertEqual(found["outcome"]["out"], {"Repeated": "send mail"})
+        for _ in range(2):
+            again = self.slop(*fuzz, "--input", json.dumps(found["input"]))
+            repeated, = json.loads(again.stdout)["functions"]
+            self.assertEqual((again.returncode, repeated["outcome"]), (1, found["outcome"]))
+        # The replay for people shows the whole trace.
+        again = self.slop(*fuzz[:-1], "--input", json.dumps(found["input"]))
+        self.assertIn("\n  stdout:\n    1 read missing record\n    2 empty record\n", again.stdout)
+        self.assertEqual(len(re.findall(r"(?m)^    \d+ send mail$", again.stdout)), 2)
+
+    def test_the_example_can_be_skipped_when_nothing_changed(self):
+        """Its test reaches neither the disk nor the clock. The real program does."""
+        def effects(name):
+            run = self.slop("focus", "main", "--file", ROOT / f"examples/{name}.slop", "--root", ROOT, "--json", "--no-verify",
+                            "--checked")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            return {item["name"]: set(item["effects"]) for item in json.loads(run.stdout)["instances"]}["main"]
+        self.assertEqual(effects("jobs_test"), {"io", "alloc", "state"})
+        self.assertEqual(effects("jobs"), {"io", "fs", "alloc", "args", "clock", "state", "process"})
+
+    def test_a_real_program_that_stops_at_any_step(self):
+        """Stop it before each step of each save and run it again. The simulation has to end the same way."""
+        program = self.counted(ROOT / "examples/jobs.slop", ROOT)
+        (self.work / "examples/jobs").mkdir(parents=True)
+        shutil.copy(ROOT / RUNNER, self.work / RUNNER)
+        (self.work / "twice.slop").write_text(TWICE)
+        simulated = self.build(self.work / "twice.slop", self.work)
+        commands = "echo a >> count\nonce echo b >> count\necho c >> count\n"
+
+        def crash(step):
+            with tempfile.TemporaryDirectory(dir=self.work) as folder:
+                codes = [subprocess.run([program, "record"], input=commands, cwd=folder, capture_output=True, text=True,
+                                        env=dict(os.environ, STOP=str(stop))).returncode for stop in (step, 0, 0)]
+                counts = (Path(folder) / "count").read_text().split()
+                record = (Path(folder) / "record").read_text()
+            # The simulation also counts reading the record and the three commands as steps.
+            before = step + ((step - 1) // 6 + 1) // 2
+            run = subprocess.run([simulated, str(before)], input=commands, capture_output=True, text=True, check=True)
+            real = "".join(f"{counts.count(name)}\n" for name in "abc") + record
+            return codes, *(re.sub(r"(?m)^(\w+) \d+", r"\1", text) for text in (real, run.stdout))
+
+        with ThreadPoolExecutor(3) as pool:
+            results = list(pool.map(crash, range(1, 38)))
+        # There are six saves with six steps each.
+        unsure = [int("unsure" in real) for _, real, _ in results]
+        self.assertEqual([codes for codes, _, _ in results], [[80 if step < 36 else 0, *[unsure[step]] * 2] for step in range(37)])
+        for step, (_, real, simulated) in enumerate(results, 1):
+            self.assertEqual(real, simulated, step)
+        starts = {real[:5].replace("\n", "") for _, real, _ in results}
+        self.assertEqual(starts, {"111", "211", "101", "112"})
+
+
+if __name__ == "__main__":
+    unittest.main()

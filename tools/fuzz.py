@@ -406,7 +406,8 @@ def describe(program, fn, values, failure):
     return report
 
 
-def lines_for(fn, values, failure, report):
+def lines_for(fn, values, failure, report, whole):
+    """Describe a failure. Shorten long output unless the whole report is about one chosen input."""
     yield f"  {failure.message}"
     if clause := report.get("clause"):
         yield f"    {clause['text']}"
@@ -416,11 +417,15 @@ def lines_for(fn, values, failure, report):
         for name, value in failure.outcome.items():
             if name in fn.params:
                 named.append((f"{name} afterwards", show(value)))
-            elif name == "out" or value:
+            elif name == "out" or value and not (whole and name in ("stdout", "stderr")):
                 named.append((name, show(value)))
     width = max((len(name) for name, _ in named), default=0)
     for name, text in named:
         yield f"  {name:<{width}} = {text}"
+    for name in ("stdout", "stderr") if whole else ():
+        if text := report.get("outcome", {}).get(name):
+            yield f"  {name}:"
+            yield from (f"    {line}" for line in text.splitlines())
 
 
 def test(program, name, options):
@@ -495,7 +500,7 @@ def test(program, name, options):
         report |= {"status": "failed", **details, "replay": replay}
         tried = "" if options.input is not NOTHING or not report["inputs"] else f" after {report['inputs']:,} input{'s' * (report['inputs'] != 1)}"
         say(options, f"{fn.name}: FAILED{tried}")
-        for line in lines_for(fn, values, failure, details):
+        for line in lines_for(fn, values, failure, details, options.input is not NOTHING):
             say(options, line)
         if options.input is NOTHING:
             if run.cut_short:

@@ -52,6 +52,8 @@ In the table, `\n` means a newline. Multiple outputs appear on separate lines.
 | [cheapest](cheapest.slop) | [Test a contract](../GUIDE.md#test-a-contract-on-generated-inputs) that the verifier can't check yet | None | `chair` |
 | [logbook](logbook.slop) | Add a line with the time to a file on Linux | A file and a name as arguments | Silent on success, exit 1 on a file error, 2 for usage |
 | [logbook_test](logbook_test.slop) | [Test the logbook](../GUIDE.md#replace-a-service-in-a-test) with a fixed clock and files in memory | None | `signed`, `signed`, `not signed`, `1700000000 Ada`, `1700000060 Grace` |
+| [jobs](jobs.slop) | Run each command of a list once, even after a crash, on Linux | A record file as argument, commands on stdin | The output of the commands, exit 1 if a job failed or may not have finished, 2 for usage |
+| [jobs_test](jobs_test.slop) | [Crash the job runner](../GUIDE.md#crash-a-program-in-a-test) at every step on a simulated computer | None | `no job was silently lost and no unsafe job ran twice` |
 | [verify_pair](verify_pair.slop) | Check two workspaces in parallel and save both results | [Two copies of overlap](#check-two-workspaces) | `passed`, `passed` |
 | [row_error](row_error.slop) | Keep an error and its position in a filtered slice | None | `6`, `overflow at row 3`, `overflow at row 2` |
 | [pipeline](pipeline.slop) | Borrow a window without copying | None | `overflow`, `10`, `3`, `4`, `8`, `0` |

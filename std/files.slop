@@ -6,6 +6,9 @@ use std.io.{FileError,read}
 pub type Load[F] = fn(F,Bytes)->Result[Bytes,FileError] !{io,fs,alloc,state}
 pub type Save[F] = fn(F,Bytes,Bytes)->Result[Unit,ReplaceError] !{io,fs,alloc,state}
 
+// The time in seconds. A callback can't capture Memory, so this takes it too.
+pub type Now[F] = fn(F)->usize !{clock,alloc,state}
+
 // Paths on the disk start at this folder, and so do the paths in errors. Leave
 // it empty to use paths as they are.
 pub type Disk = {folder:Bytes}

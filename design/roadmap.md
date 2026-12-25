@@ -1,6 +1,6 @@
 # Sloplang roadmap
 
-**M7 through M46, M48 to M51 and M55 to M59 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
+**M7 through M46, M48 to M51, M55 to M59 and M61 are on `main`.** The numbers identify shipped work. The arrows show how the pieces fit together. The [seven goals](futures.md) share a small language core. [Proofs](verification.md#verified-builds) are now the default for programs built with the Slop launcher.
 
 | Start here | What to try |
 | --- | --- |
@@ -35,6 +35,7 @@ V32a speeds up a native program only if Slop can prove all of it. That covers th
 | M46 · [Test contracts with generated inputs](../GUIDE.md#test-a-contract-on-generated-inputs) · Delivered | Break a function the verifier doesn't support. Shrink the failure to a small input that still meets `requires`, then replay it with one command. Never report a passing run as a proof. |
 | M47 · End a view at its last use | Accept a `push` after a view's last read. Still reject it if a later loop iteration, branch or cleanup can read that view. |
 | M48 · [Replace a service in a test](../GUIDE.md#replace-a-service-in-a-test) · Delivered | Run the same function with both a real clock and a fixed one. Make an in-memory file write fail and check that the old contents survive. |
+| M61 · [Crash a program in a test](../GUIDE.md#crash-a-program-in-a-test) · Delivered | Crash a job runner at every step, start it again and check that no job is silently lost and no unsafe job runs twice. Plant crash bugs and find each one with a short input that always fails the same way. Stop the real file code at every step and compare what's left on disk. |
 
 ## Make correctness something you can distribute
 

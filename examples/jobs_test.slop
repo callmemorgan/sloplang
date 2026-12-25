@@ -1,0 +1,201 @@
+// Crash a job runner at every step on a simulated computer and check what it did.
+// To search for more crashes, run ./slop fuzz examples/jobs_test.slop --root .
+use examples.jobs.run.{Job,run_jobs}
+use std.lines.{next_line}
+use std.sim.{Sim,sim,crash_after,crashed,fail_after,restart,cut_power,calm,work,times,wait,now,pick,steps,peek,trace,load_sim,save_sim}
+
+// What goes wrong after so many operations. With Error, one operation fails and the
+// power is cut later.
+type Trouble = Crash(u8) | PowerCut(u8) | Error(u8)
+type Outcome = Fine | Stuck | Lost(Bytes) | Repeated(Bytes) | Untrue(Bytes) | Miscounted(usize)
+// Finished has the number of bad jobs that the program reported.
+type End = Stopped | Finished(usize)
+
+// One job is in the list twice, and the name of another is the end of its name.
+fn jobs()->Vec[Job] = {
+  let mut list=Vec[Job]()
+  list.push(Job("build",true))
+  list.push(Job("send mail",false))
+  list.push(Job("send mail",false))
+  list.push(Job("mail",true))
+  move(list)
+}
+
+// Every job takes five seconds, and "mail" always fails.
+fn perform(s:Sim,name:Bytes)->Bool = {
+  wait(s,5)
+  work(s,name) && name!="mail"
+}
+
+// Run the program once. After a crash it goes on without any effect, so its result
+// doesn't count.
+fn run_once(s:Sim)->End = {
+  let list=jobs()
+  match run_jobs(s,"record",list,now,perform,load_sim,save_sim) {
+    Ok(bad) => if crashed(s) then Stopped else Finished(bad),
+    Err(e) => Stopped
+  }
+}
+
+// The words that the record has for a job, such as "start start done "
+fn story(record name:Bytes)->Bytes = {
+  let words=buffer()
+  let mut rest=record
+  while rest.len>0 decreases rest.len {
+    let line=next_line(mut rest)
+    let word=find_byte(line,0,32)
+    let number=find_byte(line,word+1,32)
+    if line[number+1..line.len]==name { buf_append(words,line[0..word+1]) }
+  }
+  buf_bytes(words)
+}
+
+// How many times "start " comes at the beginning
+fn starts(words:Bytes)->usize = {
+  let mut count=0
+  while starts_with(words,6*count,"start ") decreases words.len-6*count { count=count+1 }
+  count
+}
+
+// interrupted is true if a run stopped before the program could finish all jobs.
+fn judge(s:Sim,job:Job,interrupted:Bool)->Outcome = {
+  let words=story(peek(s,"record"),job.name)
+  let started=starts(words)
+  let end=words[6*started..words.len]
+  let count=times(s,job.name)
+  // A job never starts again after its end, and an unsafe job never starts twice.
+  if find_bytes(end,0,"start ")<end.len { return Repeated(job.name) }
+  if !job.safe && (started>1 || count>1) { return Repeated(job.name) }
+  // A crash can hide whether an unsafe job happened. The record has to say so.
+  if !job.safe && interrupted && started==1 && end=="unsure " { return Fine }
+  if started==0 || count==0 { return Lost(job.name) }
+  if end==(if job.name=="mail" then "failed " else "done ") then Fine else Untrue(job.name)
+}
+
+// Run the program with one kind of trouble and start the computer again.
+fn suffer(s:Sim,trouble:Trouble)->End = {
+  match trouble {
+    Crash(after) => crash_after(s,usize(after)),
+    PowerCut(after) => crash_after(s,usize(after)),
+    Error(after) => fail_after(s,usize(after),5)
+  }
+  let end=run_once(s)
+  match trouble {
+    Crash(after) => restart(s),
+    PowerCut(after) => cut_power(s),
+    Error(after) => cut_power(s)
+  }
+  end
+}
+
+// Go through all the trouble. Then let the program finish in peace and check its work.
+fn check(s:Sim,in troubles:Vec[Trouble])->Outcome = {
+  let list=jobs()
+  let mut before=Vec[usize]()
+  let mut interrupted=false
+  for i in 0..troubles.len {
+    let end=suffer(s,troubles[i])
+    if before.len==0 {
+      // Once the program has said that all jobs are over, none may run again.
+      if end==Stopped { interrupted=true }
+      else { for j in 0..list.len { before.push(times(s,list[j].name)) } }
+    }
+  }
+  calm(s)
+  let end=run_once(s)
+  if end==Stopped { return Stuck }
+  let mut bad=0
+  for i in 0..list.len {
+    let name=list[i].name
+    if before.len>0 && times(s,name)!=before[i] { return Repeated(name) }
+    let outcome=judge(s,list[i],interrupted)
+    if outcome!=Fine { return outcome }
+    let words=story(peek(s,"record"),name)
+    if find_bytes(words,0,"done ")==words.len { bad=bad+1 }
+  }
+  if end==Finished(bad) then Fine else Miscounted(bad)
+}
+
+fn survives(seed:u64,in troubles:Vec[Trouble])->Outcome
+  requires troubles.len<=8
+  ensures out==Fine
+= {
+  let s=sim(seed)
+  let outcome=check(s,troubles)
+  if outcome!=Fine { print_bytes(trace(s)) }
+  outcome
+}
+
+fn show(name:Bytes,after:u8)->Unit = {
+  print_bytes("{\"")
+  print_bytes(name)
+  print_bytes("\":")
+  write_num(after)
+  print_bytes("}")
+}
+
+// If the test fails, print its input the way slop fuzz --input takes it.
+fn passes(seed:u64,in troubles:Vec[Trouble])->Bool = {
+  if survives(seed,troubles)==Fine { return true }
+  print_bytes("{\"seed\":")
+  write_num(seed)
+  print_bytes(",\"troubles\":[")
+  for i in 0..troubles.len {
+    if i>0 { print_bytes(",") }
+    match troubles[i] {
+      Crash(after) => show("Crash",after),
+      PowerCut(after) => show("PowerCut",after),
+      Error(after) => show("Error",after)
+    }
+  }
+  print_line("]}")
+  false
+}
+
+// 0 cuts the power, 1 makes an operation fail and any other number is a plain crash.
+fn some(kind after:usize)->Trouble = {
+  if kind==0 { return PowerCut(u8(after)) }
+  if kind==1 then Error(u8(after)) else Crash(u8(after))
+}
+
+// On a quiet computer, crash once and then have a second kind of trouble.
+fn passes_two(first second kind:usize)->Bool = {
+  let mut fine=false
+  scratch {
+    let mut troubles=Vec[Trouble]()
+    troubles.push(Crash(u8(first)))
+    troubles.push(some(kind,second))
+    fine=passes(0,troubles)
+  }
+  fine
+}
+
+// Let the seed choose up to four kinds of trouble.
+fn passes_any(seed steps:usize)->Bool = {
+  let mut fine=false
+  scratch {
+    let choice=sim(u64(seed))
+    let mut troubles=Vec[Trouble]()
+    for i in 0..pick(choice,4)+1 { troubles.push(some(pick(choice,4),pick(choice,steps))) }
+    fine=passes(u64(seed),troubles)
+  }
+  fine
+}
+
+fn main()->usize = {
+  let nothing=Vec[Trouble]()
+  if !passes(0,nothing) { return 1 }
+  let quiet=sim(0)
+  let end=run_once(quiet)
+  let all=steps(quiet)
+  for first in 0..all {
+    for second in 0..all {
+      if !passes_two(first,second,0) || !passes_two(first,second,1) { return 1 }
+    }
+  }
+  for seed in 1..2001 {
+    if !passes_any(seed,all) { return 1 }
+  }
+  print_line("no job was silently lost and no unsafe job ran twice")
+  0
+}

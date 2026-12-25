@@ -116,6 +116,8 @@ A run that finds nothing is not a proof, and no other command treats it as one. 
 
 The same `--seed` generates the same inputs, unless one of them hits the time limit. When that happens, Slop avoids large numbers. The search ends early if eight inputs hit a limit, if the contract takes too long to work out or if it stops finding new inputs.
 
+A search trims what the function printed. When you rerun a single input with `--input`, the report shows all of it.
+
 Slop can't test a function in a few cases:
 
 - A parameter is a function, a map or another type that has no written form.
@@ -123,3 +125,18 @@ Slop can't test a function in a few cases:
 - A type in the signature isn't imported into the file. Import it first.
 - A number in a bit operation could have two types. Write the one you mean, as in `u64(3)<<31`.
 - The contract calls a helper whose own contract doesn't say what it returns, and that helper isn't imported.
+
+## Simulate crashes
+
+[`std.sim`](../std/sim.slop) simulates a computer for [tests that crash a program](../GUIDE.md#crash-a-program-in-a-test). It uses only memory, so `./slop test` can [skip such a test](#skip-unchanged-tests) until something changes and `./slop fuzz` can run it.
+
+[The tests](test_sim.py) compare it with a real disk. They stop the real `replace_durable` before each of its steps or make that step fail, then check that the reply and the files left behind are the same. They also stop [the real job runner](../examples/jobs.slop) at each of the 36 steps of its saves and start it again. The commands run the same number of times as in the simulation and the record matches. We can't cut the power in a test, so the rules for power failures come from how journaling file systems such as ext4 and XFS work.
+
+- A synced file keeps its contents. Until then, a power failure can bring back the old contents or keep any prefix of the new ones. It never fills a file with zeros, which some real disks do.
+- A new name is safe once its folder is synced. Until then, a power failure can undo the latest changes to names. Syncing one folder doesn't help another.
+- A program crash alone loses no files, but a later power failure can still undo what wasn't synced. A program that reads a file after a crash can't rely on it until it saves it again.
+- An error during a rename can mean the rename happened anyway, so the reply is `DurabilityUnknown`.
+- With some seeds, an error persists until the next restart. On a full disk, you can still read, empty and remove files.
+- A sync always tells the truth, and synced data never goes bad.
+- Work from `work` happens completely or not at all, and a power failure doesn't undo it. Files a real command writes may not be synced when it finishes.
+- Only one program runs at a time. Any non-empty path works, even if a real disk would reject it.

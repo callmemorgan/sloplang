@@ -1,0 +1,424 @@
+// A simulated computer with files, a clock and crashes. Everything that happens
+// follows from the seed and the calls, so the same test fails the same way again.
+//
+// After a crash the program under test goes on running, but every operation fails
+// and changes nothing. Ignore its result and call restart. A program that tries
+// again forever needs a limit, because nothing works until the restart.
+//
+// The disk works like one with a journal. Until a file is synced, a power failure
+// can keep any first part of its bytes or bring back the old ones. Until a folder is
+// synced, it can undo the latest changes to names in it. A sync always tells the
+// truth. Any path works, except an empty one, and there are no links or permissions.
+use std.fs.{ReplaceError}
+use std.io.{FileError}
+
+// Copies share one computer. Names and files are numbered from zero. shown and kept
+// give each name the number of its file plus one, or zero if there is no such file.
+// kept is what a power failure can't undo, and changes has the steps from there to
+// shown. left counts down to a crash and good to a failed operation.
+pub type Sim = opaque {
+  names:WordMap,shown:Words,kept:Words,changes:Words,
+  texts:Strings,safe:Strings,synced:Words,
+  random:Words,trouble:Words,steps:Words,left:Words,good:Words,code:Words,late:Words,
+  time:Words,work:WordMap,log:Buffer
+}
+
+fn value(one:Words)->usize !{state} = word_get(one,0)
+
+// Seed 0 is a quiet computer. Nothing fails or moves the clock unless you ask, and a
+// restart keeps all files as they were. With other seeds, file operations can fail,
+// once or until the next restart, the clock can jump and a restart can come after a
+// power failure.
+pub fn sim(seed:u64)->Sim !{alloc,state} = {
+  let random=words(3)
+  word_set(random,0,usize(seed&4294967295))
+  word_set(random,1,usize(seed>>32))
+  word_set(random,2,if seed==0 then 0 else 1)
+  let s=Sim(word_map(),words(0),words(0),words(0),strings(),strings(),words(0),random,words(5),words(1),words(1),words(1),words(1),words(1),words(2),word_map(),buffer())
+  word_set(s.time,0,1700000000)
+  // Some seeds have no failed operations or no trouble with the clock at all.
+  if seed!=0 {
+    let kind=pick(s,4)
+    word_set(s.trouble,failures(),if kind==0 then 0 else if kind==1 then 6 else if kind==2 then 25 else 100)
+    word_set(s.trouble,jumps(),if pick(s,2)==0 then 0 else 10)
+    word_set(s.trouble,cuts(),2)
+    word_set(s.trouble,lasting(),pick(s,4))
+  }
+  s
+}
+
+// One operation in this many fails. Zero means never.
+fn failures()->usize !{} = 0
+// The clock jumps before one operation in this many.
+fn jumps()->usize !{} = 1
+// The power fails before one restart in this many.
+fn cuts()->usize !{} = 2
+// If this is 1, an error stays until the next restart, as on a full disk.
+fn lasting()->usize !{} = 3
+// The error that stays
+fn broken()->usize !{} = 4
+
+fn chance(s:Sim,kind:usize)->Bool !{state} = {
+  let rate=word_get(s.trouble,kind)
+  rate!=0 && pick(s,rate)==0
+}
+
+// SplitMix64, in two halves because a word can have 32 bits.
+fn next(random:Words)->u64 !{state} = {
+  let state=(u64(word_get(random,1))<<32 | u64(word_get(random,0))) +% 11400714819323198485
+  word_set(random,0,usize(state&4294967295))
+  word_set(random,1,usize(state>>32))
+  let a=(state ^ state>>30) *% 13787848793156543929
+  let b=(a ^ a>>27) *% 10723151780598845931
+  b ^ b>>31
+}
+
+fn quiet(s:Sim)->Bool !{state} = word_get(s.random,2)==0
+
+// A number below n from the seed. It is always 0 with seed 0.
+pub fn pick(s:Sim,n:usize)->usize !{state} =
+  if n<2 || quiet(s) then 0 else usize(next(s.random)%u64(n))
+
+fn note(s:Sim,what path:Bytes,code:usize)->Unit !{alloc,state} = {
+  buf_append(s.log,number_text(value(s.steps)))
+  buf_push(s.log,32)
+  buf_append(s.log,what)
+  if path!="" {
+    buf_push(s.log,32)
+    buf_append(s.log,path)
+  }
+  if code!=0 {
+    buf_append(s.log,": error ")
+    buf_append(s.log,number_text(code))
+  }
+  buf_push(s.log,10)
+}
+
+// One line for each operation, with its number and what went wrong.
+pub fn trace(s:Sim)->Bytes !{alloc,state} = buf_bytes(s.log)
+
+pub fn steps(s:Sim)->usize !{state} = value(s.steps)
+
+pub fn crashed(s:Sim)->Bool !{state} = value(s.late)>0
+
+// Let this many more operations finish, then crash before the next one. A restart
+// removes the plan.
+pub fn crash_after(s:Sim,more:usize)->Unit !{state} = word_set(s.left,0,more +| 1)
+
+// Let this many more file operations finish, then fail one with a system error such
+// as 5 or 28. A restart removes the plan.
+pub fn fail_after(s:Sim,more code:usize)->Unit !{state} = {
+  assert(code!=0,"error 0 means success")
+  word_set(s.good,0,more +| 1)
+  word_set(s.code,0,code)
+}
+
+// Count the calls after a crash, so that a program without a limit stops the test.
+fn over(s:Sim)->Bool !{state} = {
+  if !crashed(s) { return false }
+  word_set(s.late,0,value(s.late)+1)
+  assert(value(s.late)<100000,"the program goes on forever after a simulated crash")
+  true
+}
+
+// Count one operation. It is false if the program has crashed.
+fn runs(s:Sim,what path:Bytes)->Bool !{alloc,state} = {
+  if over(s) { return false }
+  if chance(s,jumps()) {
+    let jump=pick(s,200000)
+    set_clock(s,if pick(s,2)==0 then value(s.time) +| jump else value(s.time) -| jump)
+  }
+  word_set(s.steps,0,value(s.steps)+1)
+  word_set(s.time,0,value(s.time) +| pick(s,3))
+  let left=value(s.left)
+  if left>0 { word_set(s.left,0,left-1) }
+  if left!=1 { return true }
+  word_set(s.late,0,1)
+  word_set(s.time,1,value(s.time))
+  note(s,"crash before",join_bytes(what,if path=="" then "" else join_bytes(" ",path)),0)
+  false
+}
+
+// A full disk still lets a program read, empty and remove files.
+fn needs_space(what:Bytes)->Bool !{} = !starts_with(what,0,"read") && what!="empty" && what!="remove"
+
+// Try one file operation. Zero means that it worked.
+fn attempt(s:Sim,what path:Bytes)->usize !{alloc,state} = {
+  if !runs(s,what,path) { return 5 }
+  let good=value(s.good)
+  if good>0 { word_set(s.good,0,good-1) }
+  let mut code=if good==1 then value(s.code) else word_get(s.trouble,broken())
+  if good!=1 && code==28 && !needs_space(what) { code=0 }
+  if code==0 && chance(s,failures()) {
+    code=if needs_space(what) && pick(s,2)==1 then 28 else 5
+    if word_get(s.trouble,lasting())==1 { word_set(s.trouble,broken(),code) }
+  }
+  note(s,what,path,code)
+  code
+}
+
+// Do some work other than files, such as running a command. It is false if the
+// program has crashed, and then the work does not happen.
+pub fn work(s:Sim,name:Bytes)->Bool !{alloc,state} = {
+  if !runs(s,name,"") { return false }
+  map_put(s.work,name,times(s,name)+1)
+  note(s,name,"",0)
+  true
+}
+
+// How often this work has happened so far, over all restarts.
+pub fn times(s:Sim,name:Bytes)->usize !{state} = if map_has(s.work,name) then map_get(s.work,name) else 0
+
+fn slot(s:Sim,name:Bytes)->usize !{alloc,state} = {
+  if !map_has(s.names,name) {
+    map_put(s.names,name,map_len(s.names))
+    word_push(s.shown,0)
+    word_push(s.kept,0)
+  }
+  map_get(s.names,name)
+}
+
+fn new_file(s:Sim)->usize !{alloc,state} = {
+  let file=word_len(s.synced)
+  text_set(s.texts,file,"")
+  text_set(s.safe,file,"")
+  word_push(s.synced,1)
+  file
+}
+
+// Change two names at once, as a rename does. The folder isn't synced yet.
+fn point(s:Sim,a x b y:usize)->Unit !{alloc,state} = {
+  word_set(s.shown,a,x)
+  word_set(s.shown,b,y)
+  word_push(s.changes,a)
+  word_push(s.changes,x)
+  word_push(s.changes,b)
+  word_push(s.changes,y)
+}
+
+// Everything up to the last slash
+fn folder(path:Bytes)->Bytes !{} = {
+  let slash=rfind_byte(path,path.len,47)
+  if slash==path.len then "" else path[0..slash+1]
+}
+
+fn keep(s:Sim,change:usize)->Unit !{state} = {
+  word_set(s.kept,word_get(s.changes,change),word_get(s.changes,change+1))
+  word_set(s.kept,word_get(s.changes,change+2),word_get(s.changes,change+3))
+}
+
+// Both names of a change are in the same folder.
+fn sync_folder(s:Sim,path:Bytes)->Unit !{alloc,state} = {
+  let mut left=0
+  for i in 0..word_len(s.changes)/4 {
+    if folder(map_key(s.names,word_get(s.changes,4*i)))==folder(path) then keep(s,4*i)
+    else {
+      for j in 0..4 { word_set(s.changes,left+j,word_get(s.changes,4*i+j)) }
+      left=left+4
+    }
+  }
+  word_truncate(s.changes,left)
+}
+
+fn sync_file(s:Sim,file:usize)->Unit !{alloc,state} = {
+  text_set(s.safe,file,text_get(s.texts,file))
+  word_set(s.synced,file,1)
+}
+
+// Write in two pieces, so a crash or a full disk can leave the first one behind.
+fn write(s:Sim,file:usize,name data:Bytes)->usize !{alloc,state} = {
+  let cut=if quiet(s) then data.len/2 else pick(s,data.len+1)
+  for i in 0..2 {
+    let end=if i==0 then cut else data.len
+    if end>(if i==0 then 0 else cut) {
+      let code=attempt(s,"write",name)
+      if code!=0 { return code }
+      text_set(s.texts,file,data[0..end])
+      word_set(s.synced,file,0)
+    }
+  }
+  0
+}
+
+fn exists(s:Sim,path:Bytes)->Bool !{state} = map_has(s.names,path) && word_get(s.shown,map_get(s.names,path))!=0
+
+fn contents(s:Sim,path:Bytes)->Bytes !{alloc,state} = text_get(s.texts,word_get(s.shown,map_get(s.names,path))-1)
+
+pub fn load_sim(s:Sim,path:Bytes)->Result[Bytes,FileError] !{alloc,state} = {
+  let code=attempt(s,if exists(s,path) then "read" else "read missing",path)
+  if code!=0 { return Err(FileError(path,code)) }
+  if exists(s,path) then Ok(contents(s,path)) else Err(FileError(path,2))
+}
+
+// Look at a file from outside of the program. This is not an operation, so it always
+// works and changes nothing. The result is empty if there is no such file.
+pub fn peek(s:Sim,path:Bytes)->Bytes !{alloc,state} = if exists(s,path) then contents(s,path) else ""
+
+// Put a file on the disk from outside of the program. A power failure can't undo it.
+pub fn place(s:Sim,path data:Bytes)->Unit !{alloc,state} = {
+  assert(path!="","a file needs a name")
+  let file=new_file(s)
+  text_set(s.texts,file,data)
+  sync_file(s,file)
+  let name=slot(s,path)
+  word_set(s.shown,name,file+1)
+  word_set(s.kept,name,file+1)
+  // Earlier changes to this name can't come back either.
+  for i in 0..word_len(s.changes)/2 {
+    if word_get(s.changes,2*i)==name { word_set(s.changes,2*i+1,file+1) }
+  }
+}
+
+// The name of a new file next to path. Real ones are random.
+fn unused(s:Sim,path:Bytes)->Bytes !{alloc,state} = {
+  let mut number=word_len(s.synced)
+  let mut name=""
+  for tries in 0..usize_max() {
+    name=join_bytes(folder(path),join_bytes(".slop-",join_bytes(number_text(number),".tmp")))
+    if !exists(s,name) { break }
+    number=number+1
+  }
+  name
+}
+
+// Take the same steps as replace_durable. Write and sync a new file, rename it and
+// sync the folder. A crash can leave the new file behind under its own name.
+pub fn save_sim(s:Sim,path data:Bytes)->Result[Unit,ReplaceError] !{alloc,state} = {
+  if path=="" { return Err(NotReplaced(FileError(path,22))) }
+  let name=unused(s,path)
+  let mut code=attempt(s,"create",name)
+  if code!=0 { return Err(NotReplaced(FileError(path,code))) }
+  let file=new_file(s)
+  let own=slot(s,name)
+  let target=slot(s,path)
+  point(s,own,file+1,own,file+1)
+  let mut unsure=false
+  code=write(s,file,name,data)
+  if code==0 { code=attempt(s,"sync",name) }
+  if code==0 {
+    sync_file(s,file)
+    code=attempt(s,"rename to",path)
+    unsure=code==5
+    // An error can mean that only the reply got lost.
+    let lost=unsure && !crashed(s) && pick(s,2)==1
+    if lost { note(s,"the rename happened anyway","",0) }
+    if code==0 || lost { point(s,own,0,target,file+1) }
+    if code==0 {
+      code=attempt(s,"sync folder of",path)
+      if code!=0 { return Err(DurabilityUnknown(FileError(path,code))) }
+      sync_folder(s,path)
+      return Ok()
+    }
+  }
+  if attempt(s,"remove",name)==0 { point(s,own,0,own,0) }
+  if unsure then Err(DurabilityUnknown(FileError(path,code))) else Err(NotReplaced(FileError(path,code)))
+}
+
+// Write over the old contents, as a program without std.fs might. This is unsafe.
+// Put it in place of save_sim to see if your test notices. A real disk can do more
+// damage, such as leaving zeros in the file.
+pub fn overwrite_sim(s:Sim,path data:Bytes)->Result[Unit,ReplaceError] !{alloc,state} = {
+  if path=="" { return Err(NotReplaced(FileError(path,22))) }
+  let mut code=attempt(s,"empty",path)
+  if code==0 {
+    let target=slot(s,path)
+    if word_get(s.shown,target)==0 {
+      let file=new_file(s)+1
+      point(s,target,file,target,file)
+    }
+    let file=word_get(s.shown,target)-1
+    text_set(s.texts,file,"")
+    word_set(s.synced,file,0)
+    code=write(s,file,path,data)
+  }
+  if code==0 then Ok() else Err(NotReplaced(FileError(path,code)))
+}
+
+// Start the program again after a crash or a normal exit. With most seeds, the power
+// fails first every other time. Then what wasn't synced is damaged or lost.
+pub fn restart(s:Sim)->Unit !{alloc,state} = {
+  if chance(s,cuts()) then lose(s,pick(s,word_len(s.changes)/4+1),false)
+  else note(s,"restart","",0)
+  begin(s)
+}
+
+// Start the program again after a power failure that takes everything that wasn't
+// synced. This works with any seed.
+pub fn cut_power(s:Sim)->Unit !{alloc,state} = {
+  lose(s,0,true)
+  begin(s)
+}
+
+fn begin(s:Sim)->Unit !{state} = {
+  // Time only passed for the program that had crashed.
+  if crashed(s) { word_set(s.time,0,word_get(s.time,1)) }
+  word_set(s.late,0,0)
+  word_set(s.left,0,0)
+  word_set(s.good,0,0)
+  word_set(s.trouble,broken(),0)
+}
+
+// Keep the first changes to names and lose the others. A file that wasn't synced
+// goes back to its old contents, stays or loses its end.
+fn lose(s:Sim,count:usize,all:Bool)->Unit !{alloc,state} = {
+  note(s,"restart after a power failure","",0)
+  for i in 0..count { keep(s,4*i) }
+  word_truncate(s.changes,0)
+  for file in 0..word_len(s.synced) {
+    if word_get(s.synced,file)==0 {
+      let text=text_get(s.texts,file)
+      let kind=if all then 1 else pick(s,3)
+      if kind==1 { text_set(s.texts,file,text_get(s.safe,file)) }
+      if kind==2 { text_set(s.texts,file,text[0..pick(s,text.len+1)]) }
+      if text_get(s.texts,file)!=text { word_set(s.synced,file,2) }
+    }
+  }
+  for i in 0..word_len(s.shown) {
+    let file=word_get(s.kept,i)
+    if word_get(s.shown,i)!=file {
+      note(s,"- lost the last change to",map_key(s.names,i),0)
+      word_set(s.shown,i,file)
+    } else if file!=0 && word_get(s.synced,file-1)==2 { note(s,"- damaged",map_key(s.names,i),0) }
+  }
+  for file in 0..word_len(s.synced) {
+    if word_get(s.synced,file)!=1 { sync_file(s,file) }
+  }
+}
+
+// The names of all files, including new files that a crash left behind.
+pub fn files(s:Sim)->Vec[Bytes] !{alloc,state} = {
+  let mut found=Vec[Bytes]()
+  for i in 0..map_len(s.names) {
+    if word_get(s.shown,i)!=0 { found.push(map_key(s.names,i)) }
+  }
+  move(found)
+}
+
+// The time in seconds. It starts at 1700000000.
+pub fn now(s:Sim)->usize !{state} = {
+  let late=over(s)
+  value(s.time)
+}
+
+// Let time pass. After a crash this only counts for the crashed program, so call it
+// after restart to test a long break.
+pub fn wait(s:Sim,seconds:usize)->Unit !{state} = {
+  let late=over(s)
+  word_set(s.time,0,value(s.time) +| seconds)
+}
+
+// Stop all trouble that comes from the seed or a plan. A test can then check that
+// the program finishes its work once things go well again. It doesn't undo a crash.
+pub fn calm(s:Sim)->Unit !{state} = {
+  for i in 0..word_len(s.trouble) { word_set(s.trouble,i,0) }
+  word_set(s.left,0,0)
+  word_set(s.good,0,0)
+}
+
+// Move the clock in either direction from outside of the program, as a time server
+// can. This also works between a crash and a restart.
+pub fn set_clock(s:Sim,time:usize)->Unit !{alloc,state} = {
+  word_set(s.time,0,time)
+  word_set(s.time,1,time)
+  note(s,join_bytes("clock moves to ",number_text(time)),"",0)
+}

@@ -1,0 +1,90 @@
+use std.files.{Load,Now,Save}
+use std.fs.{ReplaceError}
+use std.io.{FileError}
+use std.lines.{next_line}
+
+// A job is safe if it does no harm to run it twice, even while the first one is
+// still going. Two jobs with the same name are the same job, and the first counts.
+pub type Job = {name:Bytes,safe:Bool}
+// True if the job worked.
+pub type Work[W] = fn(W,Bytes)->Bool !{process,io,fs,alloc,state,clock}
+pub type Stopped = BadName(Bytes) | NotRead(FileError) | NotSaved(ReplaceError)
+type State = New | Started | Done | Failed | Unsure
+
+// The record has a line for each step, such as "done 5 make". The last one counts.
+fn state(record name:Bytes)->State !{state} = {
+  let mut rest=record
+  let mut found=New
+  while rest.len>0 decreases rest.len {
+    let line=next_line(mut rest)
+    let word=find_byte(line,0,32)
+    let number=if word<line.len then find_byte(line,word+1,32) else word
+    if number<line.len && line[number+1..line.len]==name {
+      let what=line[0..word]
+      if what=="start" { found=Started }
+      if what=="done" { found=Done }
+      if what=="failed" { found=Failed }
+      if what=="unsure" { found=Unsure }
+    }
+  }
+  found
+}
+
+// Add a line to the record and save it.
+fn add[W](world:W,path:Bytes,store:Save[W],mut record:Bytes,what:Bytes,number:usize,name:Bytes)->Result[Unit,Stopped] = {
+  let line=buffer()
+  buf_append(line,record)
+  if record!="" && record[record.len-1]!=10 { buf_push(line,10) }
+  buf_append(line,what)
+  buf_push(line,32)
+  buf_append(line,number_text(number))
+  buf_push(line,32)
+  buf_append(line,name)
+  buf_push(line,10)
+  record=buf_bytes(line)
+  keep(world,path,store,record)
+}
+
+fn keep[W](world:W,path:Bytes,store:Save[W],record:Bytes)->Result[Unit,Stopped] = match store(world,path,record) {
+  Ok => Ok(),
+  Err(e) => Err(NotSaved(e))
+}
+
+// Do every job that isn't in the record yet. After a crash or an error, call this
+// again. It returns how many entries of the list failed or may not have finished.
+//
+// A job that the record calls done or failed never runs again. Neither does an unsafe
+// one that may have started. Its line then says "unsure". To run a job again, delete
+// its lines. Only one program can use a record at a time.
+pub fn run_jobs[W](world:W,path:Bytes,in jobs:Vec[Job],now:Now[W],work:Work[W],fetch:Load[W],store:Save[W])->Result[usize,Stopped] = {
+  for i in 0..jobs.len {
+    // A name takes up the rest of its line.
+    if contains(jobs[i].name,10) || contains(jobs[i].name,13) { return Err(BadName(jobs[i].name)) }
+  }
+  let mut record=""
+  match fetch(world,path) {
+    Ok(text) => { record=text },
+    // 2 means that there is no such file.
+    Err(e) => { if e.code!=2 { return Err(NotRead(e)) } }
+  }
+  // A power failure can still undo what we just read, so save it before relying on it.
+  if record!="" { keep(world,path,store,record)? }
+  let mut bad=0
+  for i in 0..jobs.len {
+    let name=jobs[i].name
+    let mut last=state(record,name)
+    if last==Started && !jobs[i].safe {
+      add(world,path,store,mut record,"unsure",0,name)?
+      last=Unsure
+    }
+    if last==New || last==Started {
+      let start=now(world)
+      add(world,path,store,mut record,"start",start,name)?
+      last=if work(world,name) then Done else Failed
+      // The clock may have moved back in the meantime.
+      add(world,path,store,mut record,if last==Done then "done" else "failed",now(world) -| start,name)?
+    }
+    if last!=Done { bad=bad+1 }
+  }
+  Ok(bad)
+}

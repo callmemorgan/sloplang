@@ -1,0 +1,52 @@
+// Run each command of a list once, even if this program is interrupted.
+// usage: jobs RECORD < COMMANDS
+// Put "once " before a command that must never start twice.
+use examples.jobs.run.{Job,Stopped,run_jobs}
+use std.files.{Disk,load,save}
+use std.lines.{next_line}
+use std.process.{Status,capture}
+
+fn commands(src:Bytes)->Vec[Job] = {
+  let mut list=Vec[Job]()
+  let mut rest=src
+  while rest.len>0 decreases rest.len {
+    let line=next_line(mut rest)
+    if line!="" { list.push(Job(line,!starts_with(line,0,"once "))) }
+  }
+  move(list)
+}
+
+fn command(disk:Disk,line:Bytes)->Bool = {
+  let mut argv=Vec[Bytes]()
+  argv.push("/bin/sh")
+  argv.push("-c")
+  argv.push(if starts_with(line,0,"once ") then line[5..line.len] else line)
+  let report=capture(argv,"")
+  print_bytes(report.stdout)
+  flush_stdout()
+  err_bytes(report.stderr)
+  report.status==Exited(0)
+}
+
+fn main(in src:[u8])->usize = {
+  if argc()!=1 {
+    err_line("usage: jobs RECORD < COMMANDS")
+    return 2
+  }
+  let list=commands(src)
+  match run_jobs(Disk(""),arg(0),list,|disk| unix_seconds(),command,load,save) {
+    Ok(bad) => {
+      if bad==0 { return 0 }
+      err_line("Some jobs failed or may not have finished. See the record.")
+      1
+    },
+    Err(problem) => {
+      match problem {
+        BadName(name) => err_line("a command contains a line break"),
+        NotRead(e) => err_line("cannot read the record"),
+        NotSaved(e) => err_line("cannot save the record. Run the same command again.")
+      }
+      1
+    }
+  }
+}
